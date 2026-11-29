@@ -128,7 +128,7 @@ func (a *App) npMenuAuxRow(c *ui.Context) {
 // npMenuSizeRow 是歌词大小步进行（写 Style.LyricScale，百分数存储）。
 //
 // 主项目在逐字模式藏这行是因为 AMLL 有自己的排版变量；Astra 的逐字行同样吃
-// LyricScale（karaokeLine 的字号就是缩放后的 size），所以这里行级/逐字都给，
+// LyricScale（karaokeRubyLine 的字号就是缩放后的 size），所以这里行级/逐字都给，
 // 否则逐字模式下没有别的入口能调字号。无歌词时不出现（调了也没东西可调）。
 func (a *App) npMenuSizeRow(c *ui.Context) {
 	lines, state := a.PL.LyricLines()

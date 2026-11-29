@@ -3,13 +3,16 @@ package appui
 import (
 	"image/color"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
 
 // TestRadioClosedCoverIsThemedGradient 钉住无限电台关闭态的封面：不再借用
 // 推荐歌单的图片，而是主题强调色在浅色模式落入纸白、深色模式落入近黑，
-// 中间保留无限图标。打开后的曲目封面走另一条分支，不在这里断言。
+// 中间保留无限图标。首页卡片右侧已换成快捷跳转，关闭态封面只出现在电台
+// 页的主舞台上，所以这里按住自动开台、直接渲染 /guess。打开后的曲目封面
+// 走另一条分支，不在这里断言。
 func TestRadioClosedCoverIsThemedGradient(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -34,9 +37,16 @@ func TestRadioClosedCoverIsThemedGradient(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			app, _ := homeNavApp(t)
 			app.Conf.Set("Style.Theme", tc.mode)
+			// 电台页进场会自动开台；钉住关闭态就把它按住，让封面分支稳定。
+			app.guess = guessState{autoStarted: true}
 			tester := ui.NewTester(app.View, 1280, 900)
 			// 桌面外观故意与强制主题相反，确认封面认的是应用设置。
 			tester.SetDark(tc.dark)
+			app.Router.Push("/guess")
+			tester.Frame()
+			// 推进时间让 260ms 的整页入场播完：动画第一帧整页 Opacity(0)，
+			// 直接采样会取到全透明像素。
+			tester.Advance(300 * time.Millisecond)
 			tester.Frame()
 
 			r, ok := tester.Find("无限电台封面")
@@ -50,7 +60,9 @@ func TestRadioClosedCoverIsThemedGradient(t *testing.T) {
 			}
 
 			// 图标正中会盖住渐变，取图标右侧的环带：仍应保留强调色的青蓝。
-			ring := img.RGBAAt(int(r.X+r.W*0.5)+38, int(r.Y+r.H*0.5))
+			// 电台页的封面是 252 见方、92px 的无限图标，采样点要在图标外
+			// （半径约 46）又在渐变 0.5 渐变档（半径 126×0.5=63）附近。
+			ring := img.RGBAAt(int(r.X+r.W*0.5)+52, int(r.Y+r.H*0.5))
 			if int(ring.B) < int(ring.R)+24 || int(ring.G) < int(ring.R)+24 {
 				t.Errorf("封面内圈没有主题强调色，采样色 %v", ring)
 			}

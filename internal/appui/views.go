@@ -64,7 +64,7 @@ func (a *App) homeView(c *ui.Context) {
 			TrackScroll(&st.scroll).Children(func() {
 			a.homeHeader(c)
 
-			// 无限电台 + 新歌速递。宽屏双栏，窄屏自动换行。
+			// 无限电台 hero + 新歌速递。宽屏双栏，窄屏自动换行。
 			var radio, news ui.Element
 			lead := ui.Row(c).FillWidth().Wrap().GapX(18).GapY(18).AlignItems(ui.Stretch)
 			lead.Children(func() {
@@ -132,38 +132,117 @@ func homeGreeting(h int) string {
 	}
 }
 
-// homeRadioCard 是首页的无限电台入口：未开始时负责开台，播放中则直接
-// 展示当前曲并给出播放/暂停、下一首、收藏。进入详情页只恢复主舞台，
-// 不会打断队列——这正是电台的「退出页面保留」语义。
+// homeRadioCard 是首页的无限电台入口，整张卡就是封面本身：未开播时
+// 强调色从卡心晕开，开播后当前曲封面铺满整卡并压暗。徽章钉在左上，
+// 播放控制悬在卡心，标题落在左下；详情页走顶栏的「猜你喜欢」，只恢复
+// 主舞台，不会打断队列——这正是电台的「退出页面保留」语义。
 func (a *App) homeRadioCard(c *ui.Context) ui.Element {
+	t := c.Theme()
 	cur, hasCur := a.PL.Current()
 	active := a.PL.RadioActive()
 	busy := a.PL.RadioLoading()
 	artURL := ""
 	if active && hasCur {
-		artURL = a.songCoverURL(cur, 300)
+		artURL = a.songCoverURL(cur, 500)
 	}
 	art := a.Covers.Get(artURL, a.invalidate)
 
 	heroBg := ui.Hex("#151b18")
 	heroInk := ui.Hex("#f7f1e4")
 	heroMuted := ui.RGBA(247, 241, 228, 0.64)
-	heroLine := ui.RGBA(247, 241, 228, 0.16)
+	ghostLine := ui.RGBA(247, 241, 228, 0.22)
 
-	card := ui.Row(c).Grow(2).Basis(500).MinWidth(440).Height(236).Padding(22, 24).
-		Gap(22).Radius(16).Background(heroBg).Clip().AlignItems(ui.Center)
+	// 舞台恒为暗色（沿用原 heroBg 的约定）：明暗两种主题下墨色都成立。
+	ground := ui.Hex("#080b09")
+
+	// 卡高即方形封面的边长：专辑画保持原比例，不再被拉成全景条。
+	// 与新歌速递永久五五开：两者 Basis 归零、等权 Grow，任何窗宽都等分。
+	const heroH = 248
+	card := ui.Box(c).Grow(1).Basis(0).MinWidth(480).
+		Height(heroH).Radius(16).Clip().Background(heroBg)
 	card.Children(func() {
-		ui.Column(c).Grow(1).Basis(0).MinWidth(220).Gap(7).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-				ui.Text(c, "∞").FontSize(fz(16)).FontWeight(800).TextColor(ui.Hex("#19c2d8"))
-				ui.Text(c, "无限电台").FontSize(fz(11.5)).FontWeight(700).TextColor(ui.Hex("#19c2d8"))
-				ui.Spacer(c)
-				if active && busy {
-					ui.Text(c, "正在续歌…").FontSize(fz(10.5)).TextColor(heroMuted)
-				}
+		// 左侧方形封面位：开播铺当前曲封面；未开播（或封面未就绪）时是
+		// 强调色从套心晕开落到近黑的封套，与电台页主舞台同一套渐变。
+		sleeve := ui.Box(c).Absolute().Left(0).Top(0).Size(heroH, heroH)
+		sleeve.Children(func() {
+			if art != nil {
+				ui.Image(c, art).Fill().Fit(ui.Cover)
+			} else {
+				glow := ui.Box(c).Fill()
+				glow.RadialGradient(ui.RadialGradient{
+					Stops: []ui.GradientStop{
+						{Color: t.Accent, At: 0},
+						{Color: t.Accent.Mix(ground, 0.55), At: 0.5},
+						{Color: ground, At: 1},
+					},
+					Oklab: true,
+				})
+				glow.Children(func() {
+					ui.Box(c).Fill().Center().Children(func() {
+						ui.Icon(c, Icons["guess"]).FontSize(fz(56)).TextColor(t.AccentText)
+					})
+				})
+			}
+		})
+
+		// 右侧信息区：控制悬在卡心，标题落在左下。
+		ui.Column(c).Absolute().Left(heroH).Right(0).Top(0).Bottom(0).
+			Padding(18, 20).Children(func() {
+			// 控制三键等大：白色主圆键播放/暂停，幽灵圆键下一首与收藏。
+			ui.Box(c).FillWidth().Grow(1).Center().Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(12).Children(func() {
+					play := ui.ButtonBase(c).Size(52, 52).Radius(26).Center().Transition(hoverFade)
+					play.Children(func() {
+						icon := "play"
+						if active && a.PL.Playing() {
+							icon = "pause"
+						}
+						ui.Icon(c, Icons[icon]).FontSize(fz(20)).TextColor(heroBg)
+					})
+					play.Background(heroInk)
+					play.Tooltip("播放/暂停")
+					if play.Clicked() {
+						if active {
+							a.PL.PlayOrPause()
+						} else {
+							a.startRadioFromUI(true)
+						}
+					}
+
+					next := ui.ButtonBase(c).Size(52, 52).Radius(26).Center().Transition(hoverFade)
+					next.Children(func() {
+						ui.Icon(c, Icons["next"]).FontSize(fz(20)).TextColor(heroInk)
+					})
+					next.Background(ui.RGBA(247, 241, 228, 0.1)).Border(1, ghostLine)
+					next.Tooltip("下一首")
+					if next.Hovered() {
+						next.Background(ui.RGBA(247, 241, 228, 0.2))
+					}
+					if next.Clicked() && active {
+						a.PL.Next(false)
+					}
+
+					love := ui.ButtonBase(c).Size(52, 52).Radius(26).Center().Transition(hoverFade)
+					love.Children(func() {
+						icon := "heart"
+						if hasCur && a.PL.IsLoved(cur.Mid) {
+							icon = "heartFill"
+						}
+						ui.Icon(c, Icons[icon]).FontSize(fz(20)).TextColor(heroInk)
+					})
+					love.Background(ui.RGBA(247, 241, 228, 0.1)).Border(1, ghostLine)
+					love.Tooltip("收藏")
+					if love.Hovered() {
+						love.Background(ui.RGBA(247, 241, 228, 0.2))
+					}
+					if love.Clicked() && hasCur {
+						a.PL.ToggleLove(cur)
+					}
+				})
 			})
+
 			title := "猜你喜欢"
-			sub := "按你的口味持续播放。没有列表尽头，只有下一首。"
+			sub := "无限电台 · 按你的口味持续播放"
 			if active && hasCur {
 				title = cur.DisplayName()
 				sub = cur.Artists
@@ -172,53 +251,27 @@ func (a *App) homeRadioCard(c *ui.Context) ui.Element {
 				}
 			} else if busy {
 				title = "正在为你取歌…"
-				sub = "首轮约 5 首，播到轮末会自动续歌"
+				sub = "约 5 首一轮，播到第五首自动续批"
 			} else if e := a.PL.RadioError(); e != "" {
 				sub = e
 			}
-			ui.Text(c, title).FontSize(fz(29)).FontWeight(800).TextColor(heroInk).
-				SingleLine().Ellipsis("…")
-			ui.Text(c, sub).FontSize(fz(12.5)).TextColor(heroMuted).SingleLine().Ellipsis("…")
-			ui.Spacer(c)
-			ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
-				if !active {
-					heroBtn(c, "开始电台", true, heroInk, heroBg, heroLine, func() { a.startRadioFromUI(true) })
-				} else {
-					playLabel := "播放"
-					if a.PL.Playing() {
-						playLabel = "暂停"
-					}
-					heroBtn(c, playLabel, true, heroInk, heroBg, heroLine, func() { a.PL.PlayOrPause() })
-					heroBtn(c, "下一首", false, heroInk, heroBg, heroLine, func() { a.PL.Next(false) })
-					if hasCur {
-						loveLabel := "收藏"
-						if a.PL.IsLoved(cur.Mid) {
-							loveLabel = "已收藏"
-						}
-						heroBtn(c, loveLabel, false, heroInk, heroBg, heroLine, func() { a.PL.ToggleLove(cur) })
-					}
-				}
-				heroBtn(c, "打开电台", false, heroInk, heroBg, heroLine, func() { a.Router.Push("/guess") })
+			ui.Column(c).FillWidth().Gap(4).Children(func() {
+				ui.Text(c, title).FontSize(fz(24)).FontWeight(800).TextColor(heroInk).
+					SingleLine().Ellipsis("…")
+				ui.Text(c, sub).FontSize(fz(12)).TextColor(heroMuted).SingleLine().Ellipsis("…")
 			})
 		})
 
-		// The cover is a physical sleeve rather than a dashboard thumbnail.
-		visual := ui.Box(c).Width(212).Height(188).Shrink(0)
-		visual.Children(func() {
-			box := ui.Box(c).Absolute().Top(20).Right(38).Size(146, 146).Radius(12).
-				Clip().Background(ui.RGBA(247, 241, 228, 0.1)).
-				Shadow(0, 14, 38, 0, ui.RGBA(0, 0, 0, 0.38))
-			box.Children(func() {
-				if art != nil {
-					ui.Image(c, art).Fill().Fit(ui.Cover)
-				} else if !active {
-					a.radioIdleCover(c, fz(58))
-				} else {
-					ui.Box(c).Fill().Center().Children(func() {
-						ui.Text(c, "∞").FontSize(fz(64)).FontWeight(800).TextColor(ui.Hex("#19c2d8"))
-					})
-				}
-			})
+		// 左上徽章压在封面上：跟随主题强调色，与电台页、顶栏选中态同源。
+		pill := ui.Row(c).Absolute().Left(14).Top(14).AlignItems(ui.Center).Gap(6).
+			Padding(4, 11).Radius(999).
+			Background(ui.RGBA(8, 10, 9, 0.55)).Border(1, t.Accent.Alpha(0.38))
+		pill.Children(func() {
+			ui.Text(c, "∞").FontSize(fz(12)).FontWeight(800).TextColor(t.Accent)
+			ui.Text(c, "无限电台").FontSize(fz(11)).FontWeight(700).TextColor(t.Accent)
+			if active && busy {
+				ui.Text(c, "正在续歌…").FontSize(fz(10.5)).TextColor(heroMuted)
+			}
 		})
 	})
 	return card
@@ -252,7 +305,7 @@ func (a *App) radioIdleCover(c *ui.Context, iconSize float32) ui.Element {
 
 func (a *App) homeNewSongs(c *ui.Context, st *homeState) ui.Element {
 	t := c.Theme()
-	panel := ui.Column(c).Grow(1).Basis(370).MinWidth(340).Height(236).
+	panel := ui.Column(c).Grow(1).Basis(0).MinWidth(340).Height(248).
 		Padding(14).Radius(16).Background(t.Surface).Border(1, t.Border)
 	panel.Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
@@ -283,29 +336,6 @@ func (a *App) homeNewSongs(c *ui.Context, st *homeState) ui.Element {
 		}
 	})
 	return panel
-}
-
-// heroBtn is the in-hero action style: one warm paper button, the rest
-// quiet outlines. It deliberately avoids the bright accent fill used by
-// primary buttons elsewhere, so the radio's cover remains the loudest thing
-// in the card.
-func heroBtn(c *ui.Context, label string, primary bool, ink, ground, line ui.Color, onClick func()) {
-	b := ui.ButtonBase(c).Height(32).Padding(0, 13).Radius(8).Center().
-		Border(1, line).Transition(hoverFade)
-	text := ink
-	if primary {
-		b.Background(ink).Border(0, line)
-		text = ground
-	}
-	b.Children(func() {
-		ui.Text(c, label).FontSize(fz(12)).FontWeight(700).TextColor(text)
-	})
-	if !primary && b.Hovered() {
-		b.Background(ui.RGBA(247, 241, 228, 0.1))
-	}
-	if b.Clicked() {
-		onClick()
-	}
 }
 
 func (a *App) homeRecommendations(c *ui.Context, st *homeState) ui.Element {
@@ -798,7 +828,8 @@ type guessState struct {
 }
 
 // guessView 是猜你喜欢无限电台的主舞台。电台状态在 player 里，页面只读：
-// 离开再回来不会重开一轮；「换一批」是唯一主动换歌的入口。
+// 离开再回来不会重开一轮；「换一批」是唯一主动换歌的入口，已播的歌可以
+// 用「上一首」回听。
 func (a *App) guessView(c *ui.Context) {
 	st := &a.guess
 	if !st.autoStarted {
@@ -825,7 +856,7 @@ func (a *App) guessView(c *ui.Context) {
 			if busy {
 				ui.Text(c, "正在续上下一轮…").FontSize(fz(11.5)).TextColor(t.TextMuted)
 			} else if active {
-				ui.Text(c, "只向前播放").FontSize(fz(11.5)).TextColor(t.TextMuted)
+				ui.Text(c, "自动续批 · 可回听上一首").FontSize(fz(11.5)).TextColor(t.TextMuted)
 			}
 		})
 
@@ -856,7 +887,7 @@ func (a *App) guessView(c *ui.Context) {
 				}
 			} else if busy {
 				title = "正在为你取歌…"
-				sub = "首轮约 5 首，播到轮末会自动续歌"
+				sub = "约 5 首一轮，播到第五首自动续批"
 			} else if e := a.PL.RadioError(); e != "" {
 				sub = e
 			}
@@ -872,6 +903,9 @@ func (a *App) guessView(c *ui.Context) {
 						label = "暂停"
 					}
 					primaryBtn(c, label, func() { a.PL.PlayOrPause() })
+					if a.PL.CanPrev() {
+						plainBtn(c, "上一首", func() { a.PL.Prev() })
+					}
 					plainBtn(c, "下一首", func() { a.PL.Next(false) })
 					if hasCur {
 						love := "收藏"

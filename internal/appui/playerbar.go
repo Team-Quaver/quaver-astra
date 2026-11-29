@@ -226,8 +226,8 @@ func (a *App) barTrackMenu(m *ui.Menu, cur player.Song) {
 }
 
 // barTransport keeps the five transport controls together above the time.
-// Radio only moves forward, so shuffle and repeat disappear there rather
-// than sitting around as dead buttons.
+// Radio keeps played history in the queue, so prev stays available there
+// (disabled only at the session head); shuffle and repeat still disappear.
 func (a *App) barTransport(c *ui.Context, t *ui.Theme) []ui.Element {
 	var hits []ui.Element
 	ui.Row(c).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Gap(7).Children(func() {
@@ -235,8 +235,8 @@ func (a *App) barTransport(c *ui.Context, t *ui.Theme) []ui.Element {
 		if !radio {
 			hits = append(hits, a.shuffleBtn(c, t))
 		}
-		if radio {
-			hits = append(hits, a.iconBtnDisabled(c, "prev", "无限电台只向前播放", 20))
+		if radio && !a.PL.CanPrev() {
+			hits = append(hits, a.iconBtnDisabled(c, "prev", "电台开头，没有更早的歌曲", 20))
 		} else {
 			hits = append(hits, a.iconBtn(c, "prev", "上一首"+a.hotkeyTip(hkPrev), 20, func() { a.PL.Prev() }))
 		}

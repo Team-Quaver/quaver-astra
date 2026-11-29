@@ -9,7 +9,8 @@ import (
 // ===== 播放会话持久化 =====
 //
 // 退出时保留播放列表与正在播放的进度：队列（含当前曲目下标、循环模式、随机
-// 开关）与当前曲进度写进 quaver-astra.json 的 Session.* 两个键，Boot 时恢复。
+// 开关、无限电台标志）与当前曲进度写进 quaver-astra.json 的 Session.* 两个
+// 键，Boot 时恢复。
 //
 // 取舍与出处：
 //
@@ -76,6 +77,12 @@ type sessionQueue struct {
 	Index   int           `json:"index"`
 	Mode    string        `json:"mode,omitempty"`
 	Shuffle bool          `json:"shuffle,omitempty"`
+
+	// 无限电台会话：Radio 为真表示退出时正处于电台且本轮已加载（RadioEnd
+	// 有效）。取歌/续批在途的瞬间（radioEnd=-1）不落电台标志，重启退化为
+	// 普通队列——宁可贵一次电台状态，不恢复出轮尾悬空的残局。
+	Radio    bool `json:"radio,omitempty"`
+	RadioEnd int  `json:"radioEnd,omitempty"`
 }
 
 type sessionPos struct {
@@ -164,11 +171,18 @@ func (p *Player) sessionSave(force bool) {
 	defer p.saveMu.Unlock()
 
 	p.mu.RLock()
+	radio := p.radioOn && p.radioEnd >= 0
+	radioEnd := 0
+	if radio {
+		radioEnd = p.radioEnd
+	}
 	snap := sessionQueue{
-		Songs:   make([]sessionSong, 0, len(p.queue)),
-		Index:   p.index,
-		Mode:    p.mode,
-		Shuffle: p.shuf,
+		Songs:    make([]sessionSong, 0, len(p.queue)),
+		Index:    p.index,
+		Mode:     p.mode,
+		Shuffle:  p.shuf,
+		Radio:    radio,
+		RadioEnd: radioEnd,
 	}
 	for _, s := range p.queue {
 		snap.Songs = append(snap.Songs, songToSession(s))
@@ -289,6 +303,17 @@ func (p *Player) restoreSession() {
 	}
 	p.shuf = snap.Shuffle
 	p.shufOrder = nil
+	// 无限电台会话一并恢复：重启后仍记得「正在电台中」，轮尾下标跟着队列
+	// 就位，越界或缺失时收敛到队尾（下一首推进到它时会照常预取续批）。
+	if snap.Radio {
+		p.radioOn = true
+		p.radioEnd = snap.RadioEnd
+		if p.radioEnd < 0 || p.radioEnd >= len(queue) {
+			p.radioEnd = len(queue) - 1
+		}
+	} else {
+		p.radioEnd = -1
+	}
 	if index >= 0 {
 		p.pos = resume
 		if iv := queue[index].Interval; iv > 0 {

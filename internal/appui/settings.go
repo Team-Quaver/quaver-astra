@@ -165,6 +165,24 @@ func (a *App) settingsAppearance(c *ui.Context, t *ui.Theme) {
 				FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
 		})
 
+		// 正在播放页歌词动效两档：KTV 扫色 / 淡显高亮（整词渐亮）。
+		motionLabels := []string{"KTV 模式", "淡显高亮模式"}
+		curMotionLabel := motionLabels[0]
+		if a.Conf.String("Style.LyricMotion", lyricMotionKTV) == lyricMotionFade {
+			curMotionLabel = motionLabels[1]
+		}
+		ui.Column(c).FillWidth().Gap(6).Children(func() {
+			ui.Text(c, "歌词动效").FontSize(fz(12.5)).TextColor(t.TextMuted)
+			sel := ui.Select(c, &curMotionLabel, motionLabels).Width(280)
+			if sel.Changed() {
+				if curMotionLabel == motionLabels[1] {
+					a.Conf.Set("Style.LyricMotion", lyricMotionFade)
+				} else {
+					a.Conf.Set("Style.LyricMotion", lyricMotionKTV)
+				}
+			}
+		})
+
 		// 系统媒体控件（MPRIS）的扩展元数据 xesam:asText。QRC/TTML 解析后
 		// 与 LRC 同形，切格式只重排内存歌词，不重新拉取。
 		mprisLabels := []string{"LRC（带时间戳）", "纯文本"}
