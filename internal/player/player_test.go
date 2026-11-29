@@ -619,7 +619,7 @@ func TestServerAtmosDegradeRejectedWhenDisabled(t *testing.T) {
 	}
 }
 
-func TestRadioMovesForwardOnlyAndExtendsAtRoundEnd(t *testing.T) {
+func TestRadioKeepsHistoryAllowsPrevAndPrefetchesAtRoundTail(t *testing.T) {
 	eng := &fakeEngine{}
 	be := &liveBackend{guessRounds: [][]Song{
 		{{Mid: "r1", SongID: 1, SongType: 1}, {Mid: "r2", SongID: 2, SongType: 1}},
@@ -629,13 +629,16 @@ func TestRadioMovesForwardOnlyAndExtendsAtRoundEnd(t *testing.T) {
 	p.StartRadio(false)
 	wait(t, func() bool { return p.RadioActive() && !p.RadioLoading() && p.QueueLen() == 2 })
 
-	// 上一首、循环、随机与插队都不能破坏单向电台。
+	// 会话开头没有更早的歌：上一首无效；插队、循环与随机仍被拒绝。
 	if cur, _ := p.Current(); cur.Mid != "r1" {
 		t.Fatalf("首轮首曲 = %q", cur.Mid)
 	}
+	if p.CanPrev() {
+		t.Error("电台会话开头不应允许上一首")
+	}
 	p.Prev()
 	if p.Index() != 0 {
-		t.Error("电台不应允许上一首")
+		t.Error("电台会话开头上一首应无效")
 	}
 	before := p.QueueLen()
 	p.EnqueueNext(Song{Mid: "insert", SongID: 9, SongType: 1})
@@ -648,26 +651,42 @@ func TestRadioMovesForwardOnlyAndExtendsAtRoundEnd(t *testing.T) {
 		t.Error("电台中循环/随机设置应被忽略")
 	}
 
+	// 推进到本轮最后一首：立刻预取下一轮，队列只增不裁，当前曲不动。
 	p.Next(false)
 	wait(t, func() bool {
 		if cur, ok := p.Current(); ok {
-			return cur.Mid == "r2"
+			return cur.Mid == "r2" && !p.RadioLoading() && p.QueueLen() == 4 && p.Index() == 1
 		}
 		return false
 	})
-	// 播到轮末：续下一轮、裁掉当前曲之前的历史，并自动落到 r3。
-	p.Next(false)
-	wait(t, func() bool {
-		if cur, ok := p.Current(); ok {
-			return cur.Mid == "r3"
-		}
-		return false
-	})
-	if p.QueueLen() != 3 {
-		t.Errorf("续轮后队列应为 [当前曲+下一轮] 共 3 首，实得 %d", p.QueueLen())
+	if !p.CanPrev() {
+		t.Error("保留历史后应允许上一首")
 	}
-	if p.Index() != 1 {
-		t.Errorf("续轮后当前下标 = %d，期望 1", p.Index())
+
+	// 上一首回退到会话开头，再退无效。
+	p.Prev()
+	wait(t, func() bool {
+		if cur, ok := p.Current(); ok {
+			return cur.Mid == "r1" && p.Index() == 0
+		}
+		return false
+	})
+	p.Prev()
+	if p.Index() != 0 {
+		t.Error("电台不回绕：开头再退应无效")
+	}
+
+	// 前进越过轮尾进入新一轮：历史仍在（队列 4 首），当前落在 r3。
+	p.Next(false)
+	p.Next(false)
+	wait(t, func() bool {
+		if cur, ok := p.Current(); ok {
+			return cur.Mid == "r3" && p.Index() == 2
+		}
+		return false
+	})
+	if p.QueueLen() != 4 {
+		t.Errorf("续轮后应保留历史共 4 首，实得 %d", p.QueueLen())
 	}
 
 	// 手动换整张歌单退出电台，但当前播放队列保留。

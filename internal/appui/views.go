@@ -251,7 +251,7 @@ func (a *App) homeRadioCard(c *ui.Context) ui.Element {
 				}
 			} else if busy {
 				title = "正在为你取歌…"
-				sub = "首轮约 5 首，播到轮末会自动续歌"
+				sub = "约 5 首一轮，播到第五首自动续批"
 			} else if e := a.PL.RadioError(); e != "" {
 				sub = e
 			}
@@ -828,7 +828,8 @@ type guessState struct {
 }
 
 // guessView 是猜你喜欢无限电台的主舞台。电台状态在 player 里，页面只读：
-// 离开再回来不会重开一轮；「换一批」是唯一主动换歌的入口。
+// 离开再回来不会重开一轮；「换一批」是唯一主动换歌的入口，已播的歌可以
+// 用「上一首」回听。
 func (a *App) guessView(c *ui.Context) {
 	st := &a.guess
 	if !st.autoStarted {
@@ -855,7 +856,7 @@ func (a *App) guessView(c *ui.Context) {
 			if busy {
 				ui.Text(c, "正在续上下一轮…").FontSize(fz(11.5)).TextColor(t.TextMuted)
 			} else if active {
-				ui.Text(c, "只向前播放").FontSize(fz(11.5)).TextColor(t.TextMuted)
+				ui.Text(c, "自动续批 · 可回听上一首").FontSize(fz(11.5)).TextColor(t.TextMuted)
 			}
 		})
 
@@ -886,7 +887,7 @@ func (a *App) guessView(c *ui.Context) {
 				}
 			} else if busy {
 				title = "正在为你取歌…"
-				sub = "首轮约 5 首，播到轮末会自动续歌"
+				sub = "约 5 首一轮，播到第五首自动续批"
 			} else if e := a.PL.RadioError(); e != "" {
 				sub = e
 			}
@@ -902,6 +903,9 @@ func (a *App) guessView(c *ui.Context) {
 						label = "暂停"
 					}
 					primaryBtn(c, label, func() { a.PL.PlayOrPause() })
+					if a.PL.CanPrev() {
+						plainBtn(c, "上一首", func() { a.PL.Prev() })
+					}
 					plainBtn(c, "下一首", func() { a.PL.Next(false) })
 					if hasCur {
 						love := "收藏"

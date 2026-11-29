@@ -57,7 +57,8 @@ type Player struct {
 	lyricFormat string    // 逐字来源：qrc|ttml；行级歌词为空
 
 	// 猜你喜欢无限电台。Queue/Index 仍是唯一播放队列；radioEnd 是本轮
-	// 最后一首的下标，播到它时续一轮并裁掉当前曲之前的历史。
+	// 最后一首的下标，刚进入它时预取下一轮。已播历史保留在队列里供
+	// 「上一首」回听，续批只追加、不裁剪。
 	radioOn          bool
 	radioEnd         int
 	radioLoading     bool
@@ -871,12 +872,13 @@ func (p *Player) RadioError() string {
 	return p.radioErr
 }
 
-// CanPrev 报告上一首是否可用。无限电台只向前走，必须把按钮、快捷键和
-// 媒体键的共同底层入口一起关掉，不能只在 UI 里藏按钮。
+// CanPrev 报告上一首是否可用。电台保留已播历史、允许回听，但会话开头
+// 没有更早的歌（不回绕）；必须把按钮、快捷键和媒体键的共同底层入口
+// 一起守住，不能只在 UI 里藏按钮。
 func (p *Player) CanPrev() bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return len(p.queue) > 0 && !p.radioOn
+	return len(p.queue) > 0 && (!p.radioOn || p.index > 0)
 }
 
 func (p *Player) exitRadioLocked() {
@@ -889,8 +891,9 @@ func (p *Player) exitRadioLocked() {
 	p.radioErr = ""
 }
 
-// StartRadio 开始 / 换一批猜你喜欢无限电台。先取一轮 5 首，播到本轮末
-// 自动续下一轮并裁掉当前曲之前的历史；再次调用会换掉整轮队列。
+// StartRadio 开始 / 换一批猜你喜欢无限电台。先取一轮 5 首，刚进入本轮
+// 最后一首时预取下一轮；已播历史保留在队列里供上一首回听。再次调用
+// （换一批）会换掉整个队列重新开始。
 func (p *Player) StartRadio(autoplay bool) {
 	p.mu.Lock()
 	seq := p.radioSeq + 1
@@ -957,13 +960,15 @@ func (p *Player) StopRadio() {
 
 var errRadioEmpty = errors.New("猜你喜欢暂无推荐，登录后可得")
 
-// requestRadioExtendLocked 在轮末请求下一轮。返回 true 表示已经开始请求。
-func (p *Player) requestRadioExtendLocked() bool {
+// requestRadioExtendLocked 请求续下一轮。waiting 表示续批完成时是否立即
+// 跳进新一轮：轮末等歌时为 true；「刚进入本轮最后一首」的预取为 false，
+// 让当前曲安心播完。返回 true 表示已经开始请求。
+func (p *Player) requestRadioExtendLocked(waiting bool) bool {
 	if !p.radioOn || p.radioLoading || p.radioEnd < 0 {
 		return false
 	}
 	p.radioLoading = true
-	p.radioWaitingNext = true
+	p.radioWaitingNext = waiting
 	p.radioRetryAt = time.Time{}
 	p.radioErr = ""
 	seq := p.radioSeq
@@ -993,16 +998,8 @@ func (p *Player) extendRadio(seq uint64) {
 		p.notifyChange()
 		return
 	}
-	anchor := p.index
+	// 历史保留在队列里供上一首回听：续批只追加，index 不动。
 	p.queue = append(p.queue, songs...)
-	drop := max(0, anchor)
-	if drop > 0 {
-		p.queue = append([]Song(nil), p.queue[drop:]...)
-		p.index -= drop
-	}
-	if p.index < 0 {
-		p.index = 0
-	}
 	p.radioEnd = len(p.queue) - 1
 	p.radioLoading = false
 	p.radioRetryAt = time.Time{}
@@ -1264,12 +1261,21 @@ func (p *Player) Next(auto bool) {
 			p.mu.Unlock()
 			return
 		}
-		if p.index >= p.radioEnd || p.index+1 >= len(p.queue) {
+		// 电台保留历史后 radioEnd 恒为队尾下标，轮末判断只看它。
+		if p.index >= p.radioEnd {
 			if auto && time.Now().Before(p.radioRetryAt) {
 				p.mu.Unlock()
 				return
 			}
-			if p.requestRadioExtendLocked() {
+			if p.radioLoading {
+				// 进入本轮最后一首时的预取已在途：标记等待，续批完成时
+				// 自动落进新一轮。
+				p.radioWaitingNext = true
+				p.mu.Unlock()
+				p.notifyChange()
+				return
+			}
+			if p.requestRadioExtendLocked(true) {
 				return
 			}
 			p.mu.Unlock()
@@ -1282,6 +1288,18 @@ func (p *Player) Next(auto bool) {
 		p.sessionSaveSoon(true)
 		p.notifyChange()
 		p.playFrom(0, true, "")
+		if next >= p.radioEnd {
+			// 刚进入本轮最后一首：预取下一批。waiting=false，续批完成时
+			// 不跳歌，当前曲播完再自然前进。requestRadioExtendLocked 在
+			// 成功路径上自己解锁，与上面的轮末分支同一惯例。
+			p.mu.Lock()
+			if p.radioOn && p.radioEnd >= 0 && next >= p.radioEnd &&
+				!time.Now().Before(p.radioRetryAt) &&
+				p.requestRadioExtendLocked(false) {
+				return
+			}
+			p.mu.Unlock()
+		}
 		return
 	}
 	next := p.nextIndexLocked(auto)
@@ -1302,10 +1320,7 @@ func (p *Player) Next(auto bool) {
 
 func (p *Player) Prev() {
 	p.mu.RLock()
-	if p.radioOn {
-		p.mu.RUnlock()
-		return
-	}
+	radio := p.radioOn
 	replay := p.conf.String("Playing.PrevReplay", "replay") == "replay" && p.pos > 3
 	p.mu.RUnlock()
 	if replay {
@@ -1313,6 +1328,21 @@ func (p *Player) Prev() {
 		return
 	}
 	p.mu.Lock()
+	if radio {
+		// 电台可以回听保留下来的历史，但不回绕：到会话开头就停。
+		if p.index <= 0 {
+			p.mu.Unlock()
+			return
+		}
+		p.radioWaitingNext = false
+		p.index--
+		p.navDir = -1
+		p.mu.Unlock()
+		p.sessionSaveSoon(true)
+		p.notifyChange()
+		p.playFrom(0, true, "")
+		return
+	}
 	prev := p.prevIndexLocked()
 	if prev < 0 {
 		p.mu.Unlock()

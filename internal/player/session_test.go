@@ -117,6 +117,64 @@ func TestSessionPersistAndRestore(t *testing.T) {
 	}
 }
 
+// TestSessionRadioStateRestored 校验无限电台会话随队列持久化：退出时保留
+// 「正在电台中」的标志与轮尾下标，重启后仍记得当前是电台——历史队列、
+// 当前曲照常恢复且不自动起播；上一首/下一首的电台语义在重启后继续生效，
+// 推进到轮尾还会照常预取续批。
+func TestSessionRadioStateRestored(t *testing.T) {
+	prefs := newMapPrefs()
+	be := &liveBackend{guessRounds: [][]Song{
+		{{Mid: "r1", SongID: 1, SongType: 1, Interval: 100}, {Mid: "r2", SongID: 2, SongType: 1, Interval: 100}},
+		{{Mid: "r3", SongID: 3, SongType: 1, Interval: 100}, {Mid: "r4", SongID: 4, SongType: 1, Interval: 100}},
+	}}
+	eng1 := &fakeEngine{}
+	p1 := New(be, eng1, prefs)
+	p1.OnNotify(func() {})
+	p1.Boot()
+
+	p1.StartRadio(false)
+	wait(t, func() bool { return p1.RadioActive() && !p1.RadioLoading() && p1.QueueLen() == 2 })
+	p1.Next(false) // 进入本轮最后一首：触发预取，历史保留
+	wait(t, func() bool { return !p1.RadioLoading() && p1.QueueLen() == 4 && p1.Index() == 1 })
+
+	p1.Close()
+
+	// —— 重启：应记得正处于无限电台 ——
+	eng2 := &fakeEngine{}
+	p2 := New(be, eng2, prefs)
+	p2.OnNotify(func() {})
+	p2.Boot()
+
+	if !p2.RadioActive() {
+		t.Fatal("重启后应恢复无限电台状态")
+	}
+	if p2.QueueLen() != 4 || p2.Index() != 1 {
+		t.Fatalf("电台历史队列未恢复: len=%d index=%d", p2.QueueLen(), p2.Index())
+	}
+	if cur, _ := p2.Current(); cur.Mid != "r2" {
+		t.Errorf("恢复的当前曲 = %q，期望 r2", cur.Mid)
+	}
+	if !p2.CanPrev() {
+		t.Error("恢复的历史应允许上一首")
+	}
+	if p2.Playing() || eng2.loadedCount() != 0 {
+		t.Errorf("恢复只应「就位」：playing=%v loaded=%d", p2.Playing(), eng2.loadedCount())
+	}
+
+	// 电台语义在重启后继续：上一首回退、下一首前进，推进到轮尾预取续批。
+	p2.Prev()
+	wait(t, func() bool {
+		if cur, ok := p2.Current(); ok {
+			return cur.Mid == "r1" && p2.Index() == 0
+		}
+		return false
+	})
+	p2.Next(false)
+	p2.Next(false)
+	p2.Next(false)
+	wait(t, func() bool { return !p2.RadioLoading() && p2.QueueLen() == 6 && p2.Index() == 3 })
+}
+
 // TestSessionProgressMidMismatch 钉住「进度跟错歌就丢弃」：队列保留、进度归零。
 func TestSessionProgressMidMismatch(t *testing.T) {
 	prefs := newMapPrefs()
