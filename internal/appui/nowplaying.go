@@ -754,7 +754,7 @@ func (a *App) karaokeLineAt(c *ui.Context, index int, size float32) bool {
 	if !ok || len(ql.Words) == 0 {
 		return false
 	}
-	a.karaokeLine(c, ql, size, ui.Start)
+	a.karaokeRubyLine(c, ql, true, size, npLyricWidth(c), ui.Start, karaokeColor, false)
 	return true
 }
 

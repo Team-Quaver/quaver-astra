@@ -252,6 +252,18 @@ func (a *App) lyricPos(c *ui.Context) float64 {
 
 // ===== 逐字（QRC 卡拉OK）配色 =====
 
+// 正在播放页歌词动效两档的存储值（Style.LyricMotion）：KTV 扫色 /
+// 淡显高亮。只有带词级时间轴的歌词看得出差别，行级歌词两档长得一样。
+const (
+	lyricMotionKTV  = "ktv"
+	lyricMotionFade = "fade"
+)
+
+// lyricKaraoke 报告动效档是否为 KTV 扫色；未知的存储值按默认档 KTV 处理。
+func (a *App) lyricKaraoke() bool {
+	return a.Conf.String("Style.LyricMotion", lyricMotionKTV) != lyricMotionFade
+}
+
 // 逐字配色：未唱的偏暗白，正在唱的词在两个色之间插值，唱完为纯白。
 //
 // 刻意不用封面强调色：亮暖封面下强调色掺白后与背景落进同一亮度区间，对比度
@@ -272,38 +284,18 @@ func karaokeColor(fill float32) ui.Color {
 	return karaDim.Mix(karaLit, fill)
 }
 
-// karaokeLine 画当前句的逐字高亮。RichText 把整句作为一个段落排版，
-// 词间空格、西文 kerning 和换行都交给同一个文本布局；按词拆成 Row 会
-// 丢掉空格宽度，也会让逐字绘制与普通文本行使用不同的行高。
-//
-// 帧驱动：正在唱的这句每帧都要重算，所以叫的是 view 层的 c.AnimationFrame()
-// ——p.AnimationFrame() 只重绘不重跑视图，span 颜色会冻在上一帧。
-func (a *App) karaokeLine(c *ui.Context, ql player.QrcLine, size float32, align ui.Align) {
-	pos := a.lyricPos(c)
-	// 只在「正在播且这句还没唱完」时逐帧推进：暂停时位置不再变化，再叫帧
-	// 就是白烧 CPU（窗口会一直以为自己有东西在动）。
-	if a.PL.Playing() && pos < ql.End() {
-		c.AnimationFrame()
-	}
-	fills := ql.WordFills(pos, a.karaBuf[:0])
-	a.karaBuf = fills
-
-	spans, _ := a.qrcWordSpans(ql.Words, fills, size, func(fill float32) ui.Color {
-		return karaokeColor(fill)
-	})
-	if len(spans) == 0 {
-		return
-	}
-	ui.RichText(c, spans...).Font(a.lyricFontFamily()).FontSize(fz(size)).
-		TextAlign(align).Label(ql.Text)
-}
-
 // karaokeRubyLine lays out a whole lyric line once, colors its words from
 // the word timeline, and draws QRC ruby above the word rectangles of that
 // same layout. It is the shared implementation for both now-playing
 // layouts: keeping the base line as one paragraph preserves Latin spaces,
 // kerning and wrap points, while shaping first gives the ruby exact word
 // positions instead of a second, differently wrapped row of word boxes.
+//
+// 高亮按 Style.LyricMotion 分两档：KTV 扫色——基底按「已唱亮 / 未唱暗」
+// 二值上色，正在唱的词内再把亮色版本按进度裁剪叠上去，边界随时间从左到右
+// 推进；淡显高亮——整词在暗亮两色间随进度渐变。两档都逐帧推进，所以叫的
+// 是 view 层的 c.AnimationFrame()——p.AnimationFrame() 只重绘不重跑视图，
+// span 颜色会冻在上一帧。
 func (a *App) karaokeRubyLine(c *ui.Context, ql player.QrcLine, current bool, size float32, width float32, align ui.Align, colorAt func(float32) ui.Color, shadow bool) {
 	pos := a.lyricPos(c)
 	if current && a.PL.Playing() && pos < ql.End() {
@@ -312,9 +304,28 @@ func (a *App) karaokeRubyLine(c *ui.Context, ql player.QrcLine, current bool, si
 	fills := ql.WordFills(pos, a.karaBuf[:0])
 	a.karaBuf = fills
 
-	spans, starts := a.qrcWordSpans(ql.Words, fills, size, colorAt)
+	ktv := a.lyricKaraoke()
+	// KTV 档的基底只分「已唱 / 未唱」两态：亮暗的过渡交给扫色边界。
+	spans, starts := a.qrcWordSpans(ql.Words, fills, size, func(fill float32) ui.Color {
+		if ktv && current && fill < 1 {
+			return colorAt(0)
+		}
+		return colorAt(fill)
+	})
 	if len(spans) == 0 {
 		return
+	}
+
+	// 扫色层只给当前句的 KTV 档：整句的亮色版本，加上每个词在整句文本里的
+	// rune 累计偏移——边界位置由词的起止 caret 插值。
+	var lit []ui.Span
+	var wordStarts []int
+	if ktv && current {
+		lit, _ = a.qrcWordSpans(ql.Words, nil, size, func(float32) ui.Color { return colorAt(1) })
+		wordStarts = make([]int, len(ql.Words)+1)
+		for i, w := range ql.Words {
+			wordStarts[i+1] = wordStarts[i] + len([]rune(w.Text))
+		}
 	}
 
 	font := ui.Font{Family: a.lyricFontFamily(), Size: fz(size), Weight: 800}
@@ -366,6 +377,9 @@ func (a *App) karaokeRubyLine(c *ui.Context, ql player.QrcLine, current bool, si
 			boxX += r.W - lw
 		}
 		p.RichText(boxX, baseY, width, spans...)
+		if ktv && current {
+			karaokeSweep(p, boxX, baseY, width, layout, wordStarts, fills, size, lit)
+		}
 
 		rubyIndex := 0
 		for _, w := range ql.Words {
@@ -395,11 +409,30 @@ func (a *App) karaokeRubyLine(c *ui.Context, ql player.QrcLine, current bool, si
 				Size:  rubySize,
 				Color: ui.RGBA(255, 255, 255, 0.52),
 			}
-			if current {
-				rubySpan.Color = karaokeColor(rubyFill(w.Ruby, pos)).Alpha(0.78)
+			if !current {
+				rw, _ := p.MeasureText(0, rubySpan)
+				p.RichText(boxX+x-rw/2, r.Y+startCaret.Y, 0, rubySpan)
+				continue
 			}
 			rw, _ := p.MeasureText(0, rubySpan)
-			p.RichText(boxX+x-rw/2, r.Y+startCaret.Y, 0, rubySpan)
+			rx, ry := boxX+x-rw/2, r.Y+startCaret.Y
+			if !ktv {
+				// 淡显高亮：注音整段按自己的时间轴在暗亮两色间渐变。
+				rubySpan.Color = karaokeColor(rubyFill(w.Ruby, pos)).Alpha(0.78)
+				p.RichText(rx, ry, 0, rubySpan)
+				continue
+			}
+			// 注音跟着扫色：底色停在暗态，亮色按注音自己的时间轴从左到右
+			// 裁上去。注音太小，不再叠羽化带。
+			rubySpan.Color = karaokeColor(0).Alpha(0.78)
+			p.RichText(rx, ry, 0, rubySpan)
+			if rf := rubyFill(w.Ruby, pos); rf > 0 {
+				litRuby := rubySpan
+				litRuby.Color = karaokeColor(1).Alpha(0.78)
+				p.Clip(ui.Rect{X: rx, Y: ry, W: rw * min(rf, 1), H: startCaret.H}, 0, func() {
+					p.RichText(rx, ry, 0, litRuby)
+				})
+			}
 		}
 	})
 }
@@ -410,6 +443,55 @@ func textRuneOffset(spans []ui.Span, spanIndex int) int {
 		n += len([]rune(spans[i].Text))
 	}
 	return n
+}
+
+// karaFeatherAlpha 是扫色边界前羽化亮带的透明度：两条从边界向外递减的
+// 亮带把「亮/暗」硬边抹成一小段渐变，读感接近 AMLL 的发光前沿。
+var karaFeatherAlpha = [2]float32{0.66, 0.33}
+
+// karaFeatherW 是单条羽化带的宽度，按字号比例。
+const karaFeatherW = 0.16
+
+// karaokeSweep 在整句排版上推进卡拉OK扫色：对每个正在唱的词（0<fill<1），
+// 把亮色整句裁剪到「从词首唱到的位置」再画一遍，词内于是同时存在亮暗两段，
+// 边界随时间从左到右走。wordStarts 是每个词在整句文本里的 rune 累计偏移。
+func karaokeSweep(p *ui.Painter, boxX, baseY, width float32, layout *ui.TextLayout, wordStarts []int, fills []float32, size float32, litSpans []ui.Span) {
+	var band []ui.Span
+	for i, fill := range fills {
+		if fill <= 0 || fill >= 1 || i+1 >= len(wordStarts) {
+			continue
+		}
+		sc := layout.CaretAt(ui.TextCaretPosition{Index: wordStarts[i]})
+		ec := layout.CaretAt(ui.TextCaretPosition{Index: wordStarts[i+1]})
+		x0, x1 := boxX+sc.X, boxX+ec.X
+		if x1 <= x0 {
+			// 词被折行拆开（长西文词）时行内扫不动，唱完整词由基底翻亮。
+			continue
+		}
+		y, h := baseY+sc.Y, sc.H
+		sx := x0 + (x1-x0)*fill
+		p.Clip(ui.Rect{X: x0, Y: y, W: sx - x0, H: h}, 0, func() {
+			p.RichText(boxX, baseY, width, litSpans...)
+		})
+		// 边界前的羽化亮带：越靠边界越亮，往未唱区淡出；唱到词尾时带宽
+		// 压缩到零，羽化收进词内，不会突然掉到下一个词上。
+		fw := size * karaFeatherW
+		for k, alpha := range karaFeatherAlpha {
+			bx := sx + fw*float32(k)
+			bw := min(fw, x1-bx)
+			if bw <= 0 {
+				continue
+			}
+			band = band[:0]
+			for _, sp := range litSpans {
+				sp.Color = sp.Color.Alpha(alpha)
+				band = append(band, sp)
+			}
+			p.Clip(ui.Rect{X: bx, Y: y, W: bw, H: h}, 0, func() {
+				p.RichText(boxX, baseY, width, band...)
+			})
+		}
+	}
 }
 
 // qrcWordSpans turns QRC words into one paragraph's spans. Space-only words
