@@ -4,7 +4,7 @@ package appui
 
 import (
 	"context"
-	"os"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -48,20 +48,10 @@ func trayReportsShellAppearance() bool { return false }
 // standard query exposes.
 func traySupportsColorIcon() bool { return true }
 
-// trayShellAlwaysDark reports a desktop whose panel is dark regardless of the
-// desktop's color scheme. GNOME Shell's top bar is one.
-func trayShellAlwaysDark() bool {
-	return desktopShellAlwaysDark(
-		os.Getenv("XDG_CURRENT_DESKTOP"),
-		os.Getenv("XDG_SESSION_DESKTOP"),
-		os.Getenv("DESKTOP_SESSION"),
-	)
-}
-
-// trayDesktopDark reads the desktop's own color scheme (not the app's
+// trayReadDesktopDark reads the desktop's own color scheme (not the app's
 // Theme.SetSource override), which is what Plasma and other panel styles
 // usually follow. 1 is dark, 2 is light, 0 is no preference.
-func trayDesktopDark() (bool, bool) {
+func trayReadDesktopDark() (bool, bool) {
 	conn, err := dbus.SessionBus()
 	if err != nil {
 		return false, false
@@ -77,6 +67,10 @@ func trayDesktopDark() (bool, bool) {
 	if err := call.Store(&v); err != nil {
 		return false, false
 	}
+	return trayColorSchemeDark(v)
+}
+
+func trayColorSchemeDark(v dbus.Variant) (bool, bool) {
 	// The portal wraps the value in one or more variants.
 	for {
 		inner, ok := v.Value().(dbus.Variant)
@@ -97,4 +91,72 @@ func trayDesktopDark() (bool, bool) {
 	default:
 		return false, false
 	}
+}
+
+// trayWatchDesktopAppearance subscribes to color-scheme changes from the
+// desktop Settings portal. The signal body contains
+// (namespace, key, variant value).
+func trayWatchDesktopAppearance(onChange func(bool, bool)) func() {
+	conn, err := dbus.SessionBus()
+	if err != nil {
+		return func() {}
+	}
+	match := []dbus.MatchOption{
+		dbus.WithMatchObjectPath("/org/freedesktop/portal/desktop"),
+		dbus.WithMatchInterface("org.freedesktop.portal.Settings"),
+		dbus.WithMatchMember("SettingChanged"),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if err := conn.AddMatchSignalContext(ctx, match...); err != nil {
+		return func() {}
+	}
+	ch := make(chan *dbus.Signal, 4)
+	conn.Signal(ch)
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-done:
+				return
+			case sig := <-ch:
+				if dark, ok := trayDesktopAppearanceSignal(sig); ok {
+					onChange(dark, true)
+				}
+			}
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(done)
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+			_ = conn.RemoveMatchSignalContext(ctx, match...)
+			conn.RemoveSignal(ch)
+			wg.Wait()
+		})
+	}
+}
+
+func trayDesktopAppearanceSignal(sig *dbus.Signal) (bool, bool) {
+	if sig == nil || sig.Name != "org.freedesktop.portal.Settings.SettingChanged" || len(sig.Body) != 3 {
+		return false, false
+	}
+	namespace, ok := sig.Body[0].(string)
+	if !ok || namespace != "org.freedesktop.appearance" {
+		return false, false
+	}
+	key, ok := sig.Body[1].(string)
+	if !ok || key != "color-scheme" {
+		return false, false
+	}
+	v, ok := sig.Body[2].(dbus.Variant)
+	if !ok {
+		return false, false
+	}
+	return trayColorSchemeDark(v)
 }

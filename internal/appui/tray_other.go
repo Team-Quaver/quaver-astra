@@ -10,6 +10,6 @@ func trayReportsShellAppearance() bool { return true }
 
 func traySupportsColorIcon() bool { return false }
 
-func trayShellAlwaysDark() bool { return false }
+func trayReadDesktopDark() (bool, bool) { return false, false }
 
-func trayDesktopDark() (bool, bool) { return false, false }
+func trayWatchDesktopAppearance(func(bool, bool)) func() { return func() {} }

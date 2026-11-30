@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Team-Quaver/quaver-astra/internal/conf"
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 
 	"github.com/egoist/mygo"
@@ -183,16 +184,24 @@ func TestTrayIconModesRespectPlatform(t *testing.T) {
 	}
 }
 
-func TestDesktopShellAlwaysDark(t *testing.T) {
-	for _, desktop := range []string{"GNOME", "ubuntu:GNOME", "Unity", "pop:GNOME"} {
-		if !desktopShellAlwaysDark(desktop) {
-			t.Errorf("desktopShellAlwaysDark(%q) = false, want true", desktop)
-		}
+func TestTrayAutoStyleUsesDesktopAppearance(t *testing.T) {
+	t.Setenv("XDG_CURRENT_DESKTOP", "GNOME")
+	a := &App{Conf: conf.Open(t.TempDir())}
+	a.setTrayDesktopAppearance(true, true)
+	if got := a.trayIconStyle(); got != trayIconWhite {
+		t.Fatalf("深色桌面自动档 = %v, want white", got)
 	}
-	for _, desktop := range []string{"", "KDE", "XFCE", "sway"} {
-		if desktopShellAlwaysDark(desktop) {
-			t.Errorf("desktopShellAlwaysDark(%q) = true, want false", desktop)
-		}
+	a.setTrayDesktopAppearance(false, true)
+	if got := a.trayIconStyle(); got != trayIconBlack {
+		t.Fatalf("GNOME 浅色桌面自动档 = %v, want black", got)
+	}
+	a.Conf.Set(trayIconKey, "light")
+	if got := a.trayIconStyle(); got != trayIconWhite {
+		t.Fatalf("手动浅色图标 = %v, want white", got)
+	}
+	a.Conf.Set(trayIconKey, "dark")
+	if got := a.trayIconStyle(); got != trayIconBlack {
+		t.Fatalf("手动深色图标 = %v, want black", got)
 	}
 }
 

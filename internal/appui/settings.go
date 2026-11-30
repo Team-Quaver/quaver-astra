@@ -147,7 +147,7 @@ func (a *App) settingsAppearance(c *ui.Context, t *ui.Theme) {
 					}
 				}
 			}
-			ui.Text(c, "自动会跟随桌面明暗，若出现问题，可尝试自行设置。").
+			ui.Text(c, "自动会跟随桌面明暗；识别不准或图标看不清时，可手动指定。").
 				FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
 		})
 

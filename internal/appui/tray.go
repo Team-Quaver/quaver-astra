@@ -99,6 +99,9 @@ func (a *App) buildTrayMenu() (*mygo.Menu, *trayMenu) {
 func (a *App) setupTray() {
 	silenceAppIndicatorDeprecationWarning()
 	root, menu := a.buildTrayMenu()
+	if !trayReportsShellAppearance() {
+		a.refreshTrayDesktopAppearance()
+	}
 	style := a.trayIconStyle()
 	icon, iconErr := trayIcon(style)
 	if iconErr != nil {
@@ -125,10 +128,16 @@ func (a *App) setupTray() {
 	a.trayRoot = root
 	a.trayItems = menu
 	if iconErr == nil && !trayReportsShellAppearance() {
-		// 图标已经按面板明暗建好；Linux 不会在托盘创建后得到新信息，
-		// 不必再写一次临时文件触发面板重载。
+		// 初始图标已经按当前桌面外观建好；先记下状态，避免订阅后的
+		// 第二次读取重复写图标。
 		a.trayIconFor = style
 		a.trayIconDone = true
+	}
+	if !trayReportsShellAppearance() {
+		// 先完成一次读取和初始图标，再订阅变化；订阅后的第二次读取补上
+		// 读取与订阅之间的窗口。
+		a.trayDesktopWatchOff = trayWatchDesktopAppearance(a.setTrayDesktopAppearance)
+		a.refreshTrayDesktopAppearance()
 	}
 	// 左键只认双击：第一次点击只记时间，第二次落在系统级双击窗口内才
 	// 把主窗口拉回前台。单击不隐藏、不切换，避免误触让窗口消失。
@@ -148,7 +157,7 @@ func (a *App) setupTray() {
 //
 // 托盘属于桌面面板，不属于应用窗口：不能直接拿应用自己的 Style.Theme
 // 当答案。macOS/Windows 的托盘后端能报告菜单栏/任务栏的明暗；Linux 的
-// AppIndicator 不能，于是按桌面环境与系统色板判断（见 tray_linux.go）。
+// AppIndicator 不能，于是读取并监听桌面设置 Portal 的配色（见 tray_linux.go）。
 // 自动判断仍有歧义时，用户可以在设置里手动指定。
 func (a *App) trayIconStyle() trayIconStyle {
 	mode := "auto"
@@ -186,10 +195,7 @@ func (a *App) trayShellDark() bool {
 	if tray := a.tray; tray != nil && trayReportsShellAppearance() {
 		return tray.Dark()
 	}
-	if trayShellAlwaysDark() {
-		return true
-	}
-	if dark, ok := trayDesktopDark(); ok {
+	if dark, ok := a.trayDesktopAppearance(); ok {
 		return dark
 	}
 	// 没有桌面信息时退回 MyGo 的明暗。它在 Linux 上可能被应用自己的
@@ -197,20 +203,45 @@ func (a *App) trayShellDark() bool {
 	return mygo.Theme.IsDark()
 }
 
+// refreshTrayDesktopAppearance 只在启动阶段同步读取桌面配色；后续变化由
+// Portal 的 SettingChanged 信号推入，避免每次重绘托盘都阻塞在 D-Bus 上。
+func (a *App) refreshTrayDesktopAppearance() {
+	dark, ok := trayReadDesktopDark()
+	a.setTrayDesktopAppearance(dark, ok)
+}
+
+func (a *App) setTrayDesktopAppearance(dark, ok bool) {
+	a.trayDesktopMu.Lock()
+	changed := a.trayDesktopKnown != ok || (ok && a.trayDesktopIsDark != dark)
+	a.trayDesktopIsDark = dark
+	a.trayDesktopKnown = ok
+	a.trayDesktopMu.Unlock()
+	if changed {
+		// Portal 信号来自 D-Bus goroutine。SetIcon 会同步回到主线程，
+		// 这里先异步投递，避免退出时主线程等待订阅协程造成互锁。
+		a.update(a.updateTrayIcon)
+	}
+}
+
+func (a *App) trayDesktopAppearance() (bool, bool) {
+	a.trayDesktopMu.Lock()
+	defer a.trayDesktopMu.Unlock()
+	return a.trayDesktopIsDark, a.trayDesktopKnown
+}
+
 // updateTrayIcon 在面板/系统外观变化后重新生成托盘图标。重复调用是幂等的：
 // 只有目标样式真的变了才碰原生托盘。
 func (a *App) updateTrayIcon() {
+	a.trayIconMu.Lock()
+	defer a.trayIconMu.Unlock()
 	tray := a.tray
 	if tray == nil {
 		return
 	}
 	style := a.trayIconStyle()
-	a.trayIconMu.Lock()
 	if a.trayIconDone && a.trayIconFor == style {
-		a.trayIconMu.Unlock()
 		return
 	}
-	a.trayIconMu.Unlock()
 	icon, err := trayIcon(style)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "appui: 托盘图标生成失败（%v）\n", err)
@@ -220,23 +251,8 @@ func (a *App) updateTrayIcon() {
 		fmt.Fprintf(os.Stderr, "appui: 托盘图标更新失败（%v）\n", err)
 		return
 	}
-	a.trayIconMu.Lock()
 	a.trayIconFor = style
 	a.trayIconDone = true
-	a.trayIconMu.Unlock()
-}
-
-// desktopShellAlwaysDark 报告桌面面板是否默认就是深色。GNOME Shell 的顶栏
-// 一直是深色，菜单栏图标也画在它上面；这时系统色板即使为浅色也不能用深色
-// 图标（Ubuntu 的默认组合正是如此）。
-func desktopShellAlwaysDark(names ...string) bool {
-	for _, name := range names {
-		name = strings.ToLower(name)
-		if strings.Contains(name, "gnome") || strings.Contains(name, "unity") {
-			return true
-		}
-	}
-	return false
 }
 
 // trayView 是托盘菜单一次刷新所需的最小快照。
@@ -491,36 +507,34 @@ func trayIcon(style trayIconStyle) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		dst := image.NewNRGBA(image.Rect(0, 0, 32, 32))
-		draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Over, nil)
-		return encodeTrayIcon(dst)
+		return encodeTrayIcon(scaleTrayIcon(src))
 	}
 	src, err := png.Decode(bytes.NewReader(trayIconLightShell))
 	if err != nil {
 		return nil, err
 	}
-	srcNRGBA, ok := src.(*image.NRGBA)
-	if !ok {
-		srcNRGBA = image.NewNRGBA(src.Bounds())
-		draw.Draw(srcNRGBA, srcNRGBA.Bounds(), src, src.Bounds().Min, draw.Src)
-	}
+	dst := scaleTrayIcon(src)
 	ink := uint8(0)
 	if style == trayIconWhite {
 		// 原来的 #cccccc 在 16px 面板上仍显灰，用户看到的反馈是「几乎
 		// 不可见」；深色面板上的托盘图标应当是纯白。
 		ink = 255
 	}
-	for i := 3; i < len(srcNRGBA.Pix); i += 4 {
-		if srcNRGBA.Pix[i] == 0 {
+	for i := 3; i < len(dst.Pix); i += 4 {
+		if dst.Pix[i] == 0 {
 			continue
 		}
-		srcNRGBA.Pix[i-3] = ink
-		srcNRGBA.Pix[i-2] = ink
-		srcNRGBA.Pix[i-1] = ink
+		dst.Pix[i-3] = ink
+		dst.Pix[i-2] = ink
+		dst.Pix[i-1] = ink
 	}
-	dst := image.NewNRGBA(image.Rect(0, 0, 32, 32))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), srcNRGBA, srcNRGBA.Bounds(), draw.Over, nil)
 	return encodeTrayIcon(dst)
+}
+
+func scaleTrayIcon(src image.Image) *image.NRGBA {
+	dst := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+	draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Over, nil)
+	return dst
 }
 
 func encodeTrayIcon(img image.Image) ([]byte, error) {
