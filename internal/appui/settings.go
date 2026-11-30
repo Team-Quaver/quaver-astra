@@ -126,6 +126,31 @@ func (a *App) settingsAppearance(c *ui.Context, t *ui.Theme) {
 			}
 		})
 
+		ui.Text(c, "托盘图标").FontSize(fz(14)).FontWeight(700)
+		trayLabels := make([]string, len(trayIconModes))
+		curTrayKey := a.Conf.String(trayIconKey, "auto")
+		curTrayLabel := trayIconModes[0].label
+		for i, mode := range trayIconModes {
+			trayLabels[i] = mode.label
+			if mode.key == curTrayKey {
+				curTrayLabel = mode.label
+			}
+		}
+		ui.Column(c).FillWidth().Gap(6).Children(func() {
+			sel := ui.Select(c, &curTrayLabel, trayLabels).Width(280)
+			if sel.Changed() {
+				for _, mode := range trayIconModes {
+					if mode.label == curTrayLabel {
+						a.Conf.Set(trayIconKey, mode.key)
+						a.updateTrayIcon()
+						break
+					}
+				}
+			}
+			ui.Text(c, "自动会跟随桌面明暗，若出现问题，可尝试自行设置。").
+				FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+		})
+
 		ui.Text(c, "高亮配色").FontSize(fz(14)).FontWeight(700)
 		a.accentSetting(c, t)
 
@@ -580,6 +605,9 @@ func (a *App) settingsAbout(c *ui.Context, t *ui.Theme) {
 func (a *App) setTheme(c *ui.Context, key string) {
 	a.Conf.Set("Style.Theme", key)
 	a.ApplyThemeSource()
+	// 托盘图标不跟应用主题走，但部分平台的兜底路径会读 MyGo 的明暗；
+	// 切换后重新评估一次，避免图标停在旧外观。
+	a.updateTrayIcon()
 	// 明暗切换后封面取色结果要按新明暗重新映射。
 	if res, ok := a.tint.result(); ok {
 		a.tint.set(res, a.appearance(c))

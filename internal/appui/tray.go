@@ -29,7 +29,33 @@ const (
 	trayArtistSeparator   = " / "
 	trayWindowShowLabel   = "显示 " + trayProductName
 	trayDoubleClickWindow = 500 * time.Millisecond
+	trayIconKey           = "Style.TrayIcon"
 )
+
+type trayIconStyle int
+
+const (
+	trayIconBlack trayIconStyle = iota // 浅色面板用的深色墨迹
+	trayIconWhite                      // 深色面板用的浅色墨迹
+	trayIconColor                      // 固定品牌色（仅 Linux 可选）
+)
+
+type trayIconMode struct{ key, label string }
+
+// trayIconModes 是托盘图标档位：自动跟随面板，或手动指定墨迹/彩色。
+// 彩色档只在 Linux 提供：macOS 菜单栏与 Windows 任务栏能可靠报告明暗，
+// 模板/双色图标已经够用；Linux 的面板颜色没有统一查询方式。
+var trayIconModes = func() []trayIconMode {
+	modes := []trayIconMode{
+		{"auto", "自动"},
+		{"light", "浅色（深色面板）"},
+		{"dark", "深色（浅色面板）"},
+	}
+	if traySupportsColorIcon() {
+		modes = append(modes, trayIconMode{"color", "彩色"})
+	}
+	return modes
+}()
 
 type trayMenu struct {
 	track  *mygo.MenuItem
@@ -73,9 +99,10 @@ func (a *App) buildTrayMenu() (*mygo.Menu, *trayMenu) {
 func (a *App) setupTray() {
 	silenceAppIndicatorDeprecationWarning()
 	root, menu := a.buildTrayMenu()
-	icon, err := trayIcon(mygo.Theme.IsDark())
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "appui: 托盘图标生成失败（%v）\n", err)
+	style := a.trayIconStyle()
+	icon, iconErr := trayIcon(style)
+	if iconErr != nil {
+		fmt.Fprintf(os.Stderr, "appui: 托盘图标生成失败（%v）\n", iconErr)
 	}
 	opts := mygo.TrayOptions{
 		Icon:           icon,
@@ -97,13 +124,119 @@ func (a *App) setupTray() {
 	a.tray = tray
 	a.trayRoot = root
 	a.trayItems = menu
+	if iconErr == nil && !trayReportsShellAppearance() {
+		// 图标已经按面板明暗建好；Linux 不会在托盘创建后得到新信息，
+		// 不必再写一次临时文件触发面板重载。
+		a.trayIconFor = style
+		a.trayIconDone = true
+	}
 	// 左键只认双击：第一次点击只记时间，第二次落在系统级双击窗口内才
 	// 把主窗口拉回前台。单击不隐藏、不切换，避免误触让窗口消失。
 	tray.OnClick(a.trayLeftClicked)
+	a.trayThemeOff = mygo.Theme.OnUpdated(a.updateTrayIcon)
 	if !trayNeedsAttachedMenu() {
 		tray.OnRightClick(a.trayRightClicked)
+		// macOS 菜单栏与 Windows 任务栏会直接报告自己的明暗；系统外观
+		// 变化不一定同时触发 Theme.OnUpdated。
+		tray.OnAppearanceChange(a.updateTrayIcon)
 	}
+	a.updateTrayIcon()
 	a.syncTray()
+}
+
+// trayIconStyle 返回当前托盘图标样式。
+//
+// 托盘属于桌面面板，不属于应用窗口：不能直接拿应用自己的 Style.Theme
+// 当答案。macOS/Windows 的托盘后端能报告菜单栏/任务栏的明暗；Linux 的
+// AppIndicator 不能，于是按桌面环境与系统色板判断（见 tray_linux.go）。
+// 自动判断仍有歧义时，用户可以在设置里手动指定。
+func (a *App) trayIconStyle() trayIconStyle {
+	mode := "auto"
+	if a.Conf != nil {
+		mode = a.Conf.String(trayIconKey, "auto")
+	}
+	if style, forced := trayIconModeStyle(mode); forced {
+		return style
+	}
+	if a.trayShellDark() {
+		return trayIconWhite
+	}
+	return trayIconBlack
+}
+
+// trayIconModeStyle 解析手动指定的图标档位。unknown/auto 不强制。
+func trayIconModeStyle(mode string) (trayIconStyle, bool) {
+	switch mode {
+	case "light":
+		// 浅色图标给深色面板用。
+		return trayIconWhite, true
+	case "dark":
+		// 深色图标给浅色面板用。
+		return trayIconBlack, true
+	case "color":
+		if traySupportsColorIcon() {
+			return trayIconColor, true
+		}
+	}
+	return trayIconBlack, false
+}
+
+// trayShellDark 判断托盘所在面板是否为深色。
+func (a *App) trayShellDark() bool {
+	if tray := a.tray; tray != nil && trayReportsShellAppearance() {
+		return tray.Dark()
+	}
+	if trayShellAlwaysDark() {
+		return true
+	}
+	if dark, ok := trayDesktopDark(); ok {
+		return dark
+	}
+	// 没有桌面信息时退回 MyGo 的明暗。它在 Linux 上可能被应用自己的
+	// Theme.SetSource 覆盖，因此只作为最后的兜底。
+	return mygo.Theme.IsDark()
+}
+
+// updateTrayIcon 在面板/系统外观变化后重新生成托盘图标。重复调用是幂等的：
+// 只有目标样式真的变了才碰原生托盘。
+func (a *App) updateTrayIcon() {
+	tray := a.tray
+	if tray == nil {
+		return
+	}
+	style := a.trayIconStyle()
+	a.trayIconMu.Lock()
+	if a.trayIconDone && a.trayIconFor == style {
+		a.trayIconMu.Unlock()
+		return
+	}
+	a.trayIconMu.Unlock()
+	icon, err := trayIcon(style)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "appui: 托盘图标生成失败（%v）\n", err)
+		return
+	}
+	if err := tray.SetIcon(icon, false); err != nil {
+		fmt.Fprintf(os.Stderr, "appui: 托盘图标更新失败（%v）\n", err)
+		return
+	}
+	a.trayIconMu.Lock()
+	a.trayIconFor = style
+	a.trayIconDone = true
+	a.trayIconMu.Unlock()
+}
+
+// desktopShellAlwaysDark 报告桌面面板是否默认就是深色。GNOME Shell 的顶栏
+// 一直是深色，菜单栏图标也画在它上面；这时系统色板即使为浅色也不能用深色
+// 图标（Ubuntu 的默认组合正是如此）。
+func desktopShellAlwaysDark(names ...string) bool {
+	for _, name := range names {
+		name = strings.ToLower(name)
+		if strings.Contains(name, "gnome") || strings.Contains(name, "unity") {
+			return true
+		}
+	}
+	return false
 }
 
 // trayView 是托盘菜单一次刷新所需的最小快照。
@@ -344,27 +477,55 @@ func clampDisplayCols(s string, max int) string {
 	return trimmed + trayTitleEllipsis
 }
 
-//go:embed assets/tray-icon-dark-shell.png
-var trayIconDarkShell []byte
-
+// trayIconLightShell 是托盘图标的 alpha 母版（黑色墨迹）。深色面板会把它
+// 重新着色成纯白，浅色面板保持黑色；两份资产形状完全一致，没必要存两份。
+//
 //go:embed assets/tray-icon-light-shell.png
 var trayIconLightShell []byte
 
-// trayIcon 把随包 256px 母图缩到 32px（16pt @2x）。深色外壳用浅色图，
-// 浅色外壳用深色图；macOS 后端还会按菜单栏高度再归一。
-func trayIcon(darkShell bool) ([]byte, error) {
-	srcData := trayIconLightShell
-	if darkShell {
-		srcData = trayIconDarkShell
+// trayIcon 把随包母图缩到 32px（16pt @2x）。深色外壳用白色墨迹，浅色外壳
+// 用黑色墨迹；彩色档直接使用产品图标；macOS 后端还会按菜单栏高度再归一。
+func trayIcon(style trayIconStyle) ([]byte, error) {
+	if style == trayIconColor {
+		src, err := png.Decode(bytes.NewReader(AppIconPNG()))
+		if err != nil {
+			return nil, err
+		}
+		dst := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+		draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Over, nil)
+		return encodeTrayIcon(dst)
 	}
-	src, err := png.Decode(bytes.NewReader(srcData))
+	src, err := png.Decode(bytes.NewReader(trayIconLightShell))
 	if err != nil {
 		return nil, err
 	}
+	srcNRGBA, ok := src.(*image.NRGBA)
+	if !ok {
+		srcNRGBA = image.NewNRGBA(src.Bounds())
+		draw.Draw(srcNRGBA, srcNRGBA.Bounds(), src, src.Bounds().Min, draw.Src)
+	}
+	ink := uint8(0)
+	if style == trayIconWhite {
+		// 原来的 #cccccc 在 16px 面板上仍显灰，用户看到的反馈是「几乎
+		// 不可见」；深色面板上的托盘图标应当是纯白。
+		ink = 255
+	}
+	for i := 3; i < len(srcNRGBA.Pix); i += 4 {
+		if srcNRGBA.Pix[i] == 0 {
+			continue
+		}
+		srcNRGBA.Pix[i-3] = ink
+		srcNRGBA.Pix[i-2] = ink
+		srcNRGBA.Pix[i-1] = ink
+	}
 	dst := image.NewNRGBA(image.Rect(0, 0, 32, 32))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Over, nil)
+	draw.CatmullRom.Scale(dst, dst.Bounds(), srcNRGBA, srcNRGBA.Bounds(), draw.Over, nil)
+	return encodeTrayIcon(dst)
+}
+
+func encodeTrayIcon(img image.Image) ([]byte, error) {
 	var out bytes.Buffer
-	if err := png.Encode(&out, dst); err != nil {
+	if err := png.Encode(&out, img); err != nil {
 		return nil, err
 	}
 	return out.Bytes(), nil
