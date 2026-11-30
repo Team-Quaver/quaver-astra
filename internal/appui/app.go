@@ -144,14 +144,22 @@ type App struct {
 	// 零值可用：测试直构 App 不碰注册面。
 	hotkeys hotkeyState
 	// 托盘与应用级资源。Close 幂等：OnQuit 与 main 的 defer 都会走一次。
-	tray        *mygo.Tray
-	trayRoot    *mygo.Menu
-	trayItems   *trayMenu
-	traySig     string
-	trayClicks  trayClickTracker
-	sleep       *sleepBlocker
-	quitStarted atomic.Bool
-	closeOnce   sync.Once
+	tray                *mygo.Tray
+	trayRoot            *mygo.Menu
+	trayItems           *trayMenu
+	traySig             string
+	trayClicks          trayClickTracker
+	trayThemeOff        func()
+	trayDesktopWatchOff func()
+	trayDesktopMu       sync.Mutex
+	trayDesktopIsDark   bool
+	trayDesktopKnown    bool
+	trayIconMu          sync.Mutex
+	trayIconFor         trayIconStyle
+	trayIconDone        bool
+	sleep               *sleepBlocker
+	quitStarted         atomic.Bool
+	closeOnce           sync.Once
 
 	// 各页面的数据态（历史上往返保留数据本身）
 	home        homeState
@@ -249,9 +257,20 @@ func (a *App) Close() {
 		if a.Covers != nil {
 			a.Covers.Close()
 		}
-		if a.tray != nil {
-			a.tray.Destroy()
-			a.tray = nil
+		if a.trayThemeOff != nil {
+			a.trayThemeOff()
+			a.trayThemeOff = nil
+		}
+		if a.trayDesktopWatchOff != nil {
+			a.trayDesktopWatchOff()
+			a.trayDesktopWatchOff = nil
+		}
+		a.trayIconMu.Lock()
+		tray := a.tray
+		a.tray = nil
+		a.trayIconMu.Unlock()
+		if tray != nil {
+			tray.Destroy()
 		}
 	})
 }

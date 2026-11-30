@@ -1,11 +1,13 @@
 package appui
 
 import (
+	"image/color"
 	"image/png"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Team-Quaver/quaver-astra/internal/conf"
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 
 	"github.com/egoist/mygo"
@@ -58,8 +60,8 @@ func TestTrayTitleClampsByDisplayWidth(t *testing.T) {
 }
 
 func TestTrayIconIsSmallPNG(t *testing.T) {
-	for _, dark := range []bool{false, true} {
-		data, err := trayIcon(dark)
+	for _, style := range []trayIconStyle{trayIconBlack, trayIconWhite, trayIconColor} {
+		data, err := trayIcon(style)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -70,6 +72,136 @@ func TestTrayIconIsSmallPNG(t *testing.T) {
 		if cfg.Width != 32 || cfg.Height != 32 {
 			t.Fatalf("托盘图标 = %dx%d, want 32x32", cfg.Width, cfg.Height)
 		}
+	}
+}
+
+func TestTrayIconContrastsWithShell(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		style   trayIconStyle
+		wantInk uint8
+	}{
+		{"深色面板用白图标", trayIconWhite, 255},
+		{"浅色面板用黑图标", trayIconBlack, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := trayIcon(tc.style)
+			if err != nil {
+				t.Fatal(err)
+			}
+			img, err := png.Decode(strings.NewReader(string(data)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			opaque := 0
+			b := img.Bounds()
+			for y := b.Min.Y; y < b.Max.Y; y++ {
+				for x := b.Min.X; x < b.Max.X; x++ {
+					c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+					if c.A < 250 {
+						continue
+					}
+					opaque++
+					if c.R != tc.wantInk || c.G != tc.wantInk || c.B != tc.wantInk {
+						t.Fatalf("不透明像素 = #%02x%02x%02x, want #%02x%02x%02x",
+							c.R, c.G, c.B, tc.wantInk, tc.wantInk, tc.wantInk)
+					}
+				}
+			}
+			if opaque == 0 {
+				t.Fatal("图标没有不透明像素")
+			}
+		})
+	}
+}
+
+func TestTrayColorIconUsesBrandColour(t *testing.T) {
+	if !traySupportsColorIcon() {
+		t.Skip("当前平台不提供彩色托盘图标")
+	}
+	data, err := trayIcon(trayIconColor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(strings.NewReader(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	colored := 0
+	b := img.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+			if c.A < 250 {
+				continue
+			}
+			if c.R != c.G || c.G != c.B {
+				colored++
+			}
+		}
+	}
+	if colored == 0 {
+		t.Fatal("彩色托盘图标没有彩色像素")
+	}
+}
+
+func TestTrayIconMode(t *testing.T) {
+	cases := []struct {
+		mode   string
+		style  trayIconStyle
+		forced bool
+	}{
+		{"auto", trayIconBlack, false},
+		{"", trayIconBlack, false},
+		{"light", trayIconWhite, true},
+		{"dark", trayIconBlack, true},
+	}
+	for _, tc := range cases {
+		style, forced := trayIconModeStyle(tc.mode)
+		if style != tc.style || forced != tc.forced {
+			t.Fatalf("trayIconModeStyle(%q) = %v/%t, want %v/%t", tc.mode, style, forced, tc.style, tc.forced)
+		}
+	}
+	if traySupportsColorIcon() {
+		style, forced := trayIconModeStyle("color")
+		if style != trayIconColor || !forced {
+			t.Fatalf("trayIconModeStyle(\"color\") = %v/%t, want color/true", style, forced)
+		}
+	} else if _, forced := trayIconModeStyle("color"); forced {
+		t.Fatal("不支持的平台不应接受彩色托盘图标")
+	}
+}
+
+func TestTrayIconModesRespectPlatform(t *testing.T) {
+	hasColor := false
+	for _, mode := range trayIconModes {
+		if mode.key == "color" {
+			hasColor = true
+		}
+	}
+	if hasColor != traySupportsColorIcon() {
+		t.Fatalf("彩色档可见性 = %t, 平台支持 = %t", hasColor, traySupportsColorIcon())
+	}
+}
+
+func TestTrayAutoStyleUsesDesktopAppearance(t *testing.T) {
+	t.Setenv("XDG_CURRENT_DESKTOP", "GNOME")
+	a := &App{Conf: conf.Open(t.TempDir())}
+	a.setTrayDesktopAppearance(true, true)
+	if got := a.trayIconStyle(); got != trayIconWhite {
+		t.Fatalf("深色桌面自动档 = %v, want white", got)
+	}
+	a.setTrayDesktopAppearance(false, true)
+	if got := a.trayIconStyle(); got != trayIconBlack {
+		t.Fatalf("GNOME 浅色桌面自动档 = %v, want black", got)
+	}
+	a.Conf.Set(trayIconKey, "light")
+	if got := a.trayIconStyle(); got != trayIconWhite {
+		t.Fatalf("手动浅色图标 = %v, want white", got)
+	}
+	a.Conf.Set(trayIconKey, "dark")
+	if got := a.trayIconStyle(); got != trayIconBlack {
+		t.Fatalf("手动深色图标 = %v, want black", got)
 	}
 }
 
