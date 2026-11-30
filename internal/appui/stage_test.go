@@ -80,3 +80,62 @@ func TestQRCKanaRubyBandHugsLyric(t *testing.T) {
 		t.Errorf("ruby 行高 = %.1f ≥ 正文两倍 %.1f：注音又占了一整行高", r.H, baseH*2)
 	}
 }
+
+// TestKTVSweepSurvivesFollowingRows 守住 KTV 扫色的取值时机：绘制回调在帧末
+// 才执行，而 a.karaBuf 是跨行复用的。当前句建完之后列表还会建后面的行，把
+// 同一块 fills 覆盖成全 0；扫色边界若留到绘制时再算，当前句就只剩基底在词尾
+// 翻亮（日语单字词看起来就是「直接亮起来」），注音却仍按自己的时间轴推进。
+func TestKTVSweepSurvivesFollowingRows(t *testing.T) {
+	app, _ := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
+
+	// 位置取 0：首词是 -1..1，进度正好一半；其余词在很远的将来，进度为 0。
+	ql := player.QrcLine{
+		Time: -1, Dur: 3, Text: "口あいうえおかき",
+		Words: []player.QrcWord{
+			{Time: -1, Dur: 2, Text: "口", Ruby: []player.RubySpan{{Time: -1, Dur: 2, Text: "くち"}}},
+		},
+	}
+	for _, s := range []string{"あ", "い", "う", "え", "お", "か", "き"} {
+		ql.Words = append(ql.Words, player.QrcWord{Time: 10, Dur: 1, Text: s})
+	}
+	// 同样 8 个词，正好复用同一块 a.karaBuf 并覆盖成 0。
+	tail := player.QrcLine{Time: 10, Dur: 2, Text: "ああああああああ"}
+	for i := 0; i < 8; i++ {
+		tail.Words = append(tail.Words, player.QrcWord{Time: 10, Dur: 1, Text: "あ"})
+	}
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).FillWidth().FillHeight().Padding(8).Background(ui.Hex("#10141a")).Children(func() {
+			app.karaokeRubyLine(c, ql, true, 40, 400, ui.Start, karaokeColor, false)
+			app.karaokeRubyLine(c, tail, false, 40, 400, ui.Start, karaokeColor, false)
+		})
+	}, 500, 260)
+	tester.Frame()
+
+	r, ok := tester.Find("口あいうえおかき くち")
+	if !ok {
+		t.Fatalf("找不到扫色行；当前文本：%v", tester.Texts())
+	}
+	img := tester.Image()
+	maxLum := func(x0, x1 int) int {
+		best := 0
+		for x := x0; x < x1; x++ {
+			for y := int(r.Y+r.H) - 36; y < int(r.Y+r.H)-3; y++ {
+				if px := at(img, x, y); int(px.R) > best {
+					best = int(px.R)
+				}
+			}
+		}
+		return best
+	}
+	left := maxLum(int(r.X)+2, int(r.X)+20)
+	// 边界后有两条羽化亮带（0.16em ≈ 6.4px），右侧取样从词尾前 10px 开始，
+	// 避开羽化带，只看真正的未唱区。
+	right := maxLum(int(r.X)+30, int(r.X)+38)
+	if left < 200 {
+		t.Errorf("当前词左半最亮像素 = %d，扫色层没有画出来（预期 >200）", left)
+	}
+	if left-right < 60 {
+		t.Errorf("当前词左/右最亮 %d/%d：边界没有落在词内，像是整词直接翻亮", left, right)
+	}
+}

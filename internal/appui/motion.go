@@ -336,6 +336,27 @@ func (a *App) karaokeRubyLine(c *ui.Context, ql player.QrcLine, current bool, si
 	// Center/End lines.
 	layout := ui.ShapeRichTextWith(spans, font, ui.TextShape{Width: width, Align: ui.Start})
 	_, h := layout.Size()
+	// 扫色的几何与进度在建视图时就固化：绘制回调到帧末才执行，而 a.karaBuf
+	// 会被后面的行复用覆盖；把 fills 留到绘制时再读，读到的已经是下一行的
+	// 进度（通常全 0），当前句就只剩基底在词尾翻亮。
+	var sweep []karaokeSweepWord
+	if ktv && current {
+		sweep = make([]karaokeSweepWord, 0, len(fills))
+		for i, fill := range fills {
+			if fill <= 0 || fill >= 1 || i+1 >= len(wordStarts) {
+				continue
+			}
+			sc := layout.CaretAt(ui.TextCaretPosition{Index: wordStarts[i]})
+			ec := layout.CaretAt(ui.TextCaretPosition{Index: wordStarts[i+1]})
+			if ec.X <= sc.X {
+				// 词被折行拆开（长西文词）时行内扫不动，唱完整词由基底翻亮。
+				continue
+			}
+			sweep = append(sweep, karaokeSweepWord{
+				x0: sc.X, x1: ec.X, sx: sc.X + (ec.X-sc.X)*fill, y: sc.Y, h: sc.H,
+			})
+		}
+	}
 	rubySize := fz(size * 0.45)
 	rubyH := float32(0)
 	if ql.HasRuby() {
@@ -378,7 +399,7 @@ func (a *App) karaokeRubyLine(c *ui.Context, ql player.QrcLine, current bool, si
 		}
 		p.RichText(boxX, baseY, width, spans...)
 		if ktv && current {
-			karaokeSweep(p, boxX, baseY, width, layout, wordStarts, fills, size, lit)
+			karaokeSweep(p, boxX, baseY, width, sweep, size, lit)
 		}
 
 		rubyIndex := 0
@@ -452,24 +473,24 @@ var karaFeatherAlpha = [2]float32{0.66, 0.33}
 // karaFeatherW 是单条羽化带的宽度，按字号比例。
 const karaFeatherW = 0.16
 
-// karaokeSweep 在整句排版上推进卡拉OK扫色：对每个正在唱的词（0<fill<1），
-// 把亮色整句裁剪到「从词首唱到的位置」再画一遍，词内于是同时存在亮暗两段，
-// 边界随时间从左到右走。wordStarts 是每个词在整句文本里的 rune 累计偏移。
-func karaokeSweep(p *ui.Painter, boxX, baseY, width float32, layout *ui.TextLayout, wordStarts []int, fills []float32, size float32, litSpans []ui.Span) {
+// karaokeSweepWord 是当前句里一个正在唱的词：词首/词尾与已唱边界都在建视图
+// 时算好（相对整句排版），绘制时只加行首偏移。不能把 layout/fills 留到
+// 绘制回调里再算——它们所依赖的复用缓冲已经被后面的行覆盖。
+type karaokeSweepWord struct {
+	x0, x1 float32 // 词首/词尾的 x
+	sx     float32 // 已唱到的边界 x
+	y, h   float32
+}
+
+// karaokeSweep 在整句排版上推进卡拉OK扫色：对每个正在唱的词，把亮色整句
+// 裁剪到「从词首唱到的位置」再画一遍，词内于是同时存在亮暗两段，边界随时
+// 间从左到右走。
+func karaokeSweep(p *ui.Painter, boxX, baseY, width float32, sweep []karaokeSweepWord, size float32, litSpans []ui.Span) {
 	var band []ui.Span
-	for i, fill := range fills {
-		if fill <= 0 || fill >= 1 || i+1 >= len(wordStarts) {
-			continue
-		}
-		sc := layout.CaretAt(ui.TextCaretPosition{Index: wordStarts[i]})
-		ec := layout.CaretAt(ui.TextCaretPosition{Index: wordStarts[i+1]})
-		x0, x1 := boxX+sc.X, boxX+ec.X
-		if x1 <= x0 {
-			// 词被折行拆开（长西文词）时行内扫不动，唱完整词由基底翻亮。
-			continue
-		}
-		y, h := baseY+sc.Y, sc.H
-		sx := x0 + (x1-x0)*fill
+	for _, w := range sweep {
+		x0, x1 := boxX+w.x0, boxX+w.x1
+		y, h := baseY+w.y, w.h
+		sx := boxX + w.sx
 		p.Clip(ui.Rect{X: x0, Y: y, W: sx - x0, H: h}, 0, func() {
 			p.RichText(boxX, baseY, width, litSpans...)
 		})
