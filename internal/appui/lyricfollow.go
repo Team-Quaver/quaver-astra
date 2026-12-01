@@ -7,7 +7,7 @@ import (
 )
 
 // lyricFollow 是歌词列表的换行跟随：当前句变了，列表从原位置缓动到把新句
-// 放在可视区中心，而不是 ListState.ScrollTo 那样一步跳过去。
+// 放在封面正中（红线），而不是 ListState.ScrollTo 那样一步跳过去。
 //
 // 主项目的行级歌词用的是 `lyrics.scrollTo({ top, behavior: "smooth" })`，
 // 这里做同一件事，只是偏移由 App 自己按帧推进（npScroll.Y），这样目标可
@@ -17,11 +17,15 @@ type lyricFollow struct {
 	// 行建出来时调 followLyricRow 才真正起步；一直没建出来（跳转很远）
 	// 就在列表构建完后退回瞬间居中。
 	pending bool
-	active  bool
-	line    int
-	from    float32
-	to      float32
-	start   time.Time
+	// seen 表示这一帧当前句的行已经建出来了，只是可能还没量到几何。
+	// 首帧的列表和行都还没有上一帧的 LayoutBounds，不能因此当成「跳转
+	// 很远」而瞬间居中——那样首句会停在旧位置，再也不跟到封面中心。
+	seen   bool
+	active bool
+	line   int
+	from   float32
+	to     float32
+	start  time.Time
 }
 
 // lyricFollowDur 比行高亮的 260ms 略长：位移走完时下一句的强调也刚好落定。
@@ -63,6 +67,7 @@ func (a *App) pauseLyricFollow(now time.Time) {
 func (a *App) advanceLyricFollow(c *ui.Context) {
 	now := c.Now()
 	f := &a.npFollow
+	f.seen = false
 	own := a.npWrote || f.pending || f.active
 	a.npWrote = false
 	switch {
@@ -153,9 +158,13 @@ func (a *App) followLyricRow(c *ui.Context, row ui.Element, line int) {
 	if f.line != line || !(f.pending || f.active) {
 		return
 	}
+	if f.pending {
+		f.seen = true
+	}
 	a.npResume = false // 当前句建出来了：走正常缓动，不需要淡入兜底
 	rr, lr := row.LayoutBounds(), a.npListRect
 	if rr.H <= 0 || lr.H <= 0 {
+		c.AnimationFrame()
 		return // 这一行上一帧还不在视图里，交给瞬间跳转兜底
 	}
 	// 行几何换了，说明中间又布局过：这一份几何对应的偏移就是本趟开始时
@@ -164,11 +173,15 @@ func (a *App) followLyricRow(c *ui.Context, row ui.Element, line int) {
 		a.npRowLine, a.npRowRect = line, rr
 		a.npShown = a.npPassOff
 	}
-	to := a.npShown + (rr.Y + rr.H/2) - (lr.Y + lr.H/2)
+	// 对齐封面正中（用户画的红线），而不是列表视口中心：封面列有
+	// 歌名/音质等元信息，封面中心通常比列表中心更靠上。
+	focus := a.npLyricFocusY(lr)
+	to := a.npShown + (rr.Y + rr.H/2) - focus
 	// 首句/末句居中所需的偏移会落在列表可滚动范围之外，布局会把它夹回
 	// 0 / MaxY。目标若仍保留越界值，动画结束后这个「布局夹回来的差值」
 	// 会被误认成用户滚动，触发 3s 静默期——表现就是歌词模糊突然消失。
-	// 这里先按上一帧的滚动范围夹好，动画与布局写的才是同一个值。
+	// 首尾留白已按封面中心分配，正常不会越界；这里仍按上一帧的滚动范围
+	// 夹好，动画与布局写的才是同一个值。
 	if a.npListRect.H > 0 {
 		if to < 0 {
 			to = 0
@@ -183,6 +196,7 @@ func (a *App) followLyricRow(c *ui.Context, row ui.Element, line int) {
 		f.from = a.npScroll.Y
 		f.to = to
 		f.start = c.Now()
+		c.AnimationFrame()
 		return
 	}
 	// 行与列表的 LayoutBounds 每趟都随滚动轻微变化，float32 相加的舍入让

@@ -108,13 +108,14 @@ type App struct {
 	// 歌词跟随：npScroll 接管列表偏移，换行时按 lyricfollow.go 的曲线缓动
 	// 滚到下一句，而不是瞬间跳位。npListRect/npShown 是上一帧的列表视口与
 	// 实际偏移，和 LayoutBounds 同口径，用来算居中目标。
-	npScroll   ui.ScrollState
-	npListRect ui.Rect
-	npShown    float32 // npRowRect 这份几何对应的列表偏移
-	npPassOff  float32 // 本趟 build 开始时 npScroll.Y（即上一次布局的偏移）
-	npRowLine  int     // npRowRect 是哪一句的行号
-	npRowRect  ui.Rect // 上一次算目标时当前句的 LayoutBounds
-	npFollow   lyricFollow
+	npScroll    ui.ScrollState
+	npListRect  ui.Rect
+	npCoverRect ui.Rect // 上一帧封面的 LayoutBounds：歌词对齐到它的正中
+	npShown     float32 // npRowRect 这份几何对应的列表偏移
+	npPassOff   float32 // 本趟 build 开始时 npScroll.Y（即上一次布局的偏移）
+	npRowLine   int     // npRowRect 是哪一句的行号
+	npRowRect   ui.Rect // 上一次算目标时当前句的 LayoutBounds
+	npFollow    lyricFollow
 	// npFollowPause 是用户滚过歌词列表后的静默截止时间：在它之前换行不
 	// 自动把列表拽回当前句，好让用户找歌词、点歌词。见 lyricfollow.go。
 	npFollowPause time.Time

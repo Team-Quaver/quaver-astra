@@ -336,6 +336,52 @@ func TestLyricFollowDoesNotPauseAtListEnds(t *testing.T) {
 	})
 }
 
+// TestLyricFollowAlignsCurrentLineToCoverCenter 守住用户画的红线：当前句
+// 必须落在封面正中，首句和末句也不例外。首尾留白按封面中心分配，不能
+// 再用「列表中心」或固定 160px 留白把首末句夹在两端。
+func TestLyricFollowAlignsCurrentLineToCoverCenter(t *testing.T) {
+	cases := []struct {
+		name string
+		pos  float64
+		idx  int
+	}{
+		{"first-line", 0.9, 0},
+		{"middle-line", 20.9, 20},
+		{"last-line", 39.9, 39},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := &seekEngine{pos: tc.pos}
+			app, tester := npTestAppEngine(t, color.RGBA{R: 96, G: 148, B: 210, A: 255}, lyricFollowQRC(40), "", eng)
+			app.PL.StartTicker()
+			waitLyricIndex(t, app, tc.idx)
+
+			// 第一帧只建行、量不到几何；之后由 followLyricRow 请求的帧
+			// 把跟随动画走完。
+			tester.Frame()
+			for i := 0; i < 200 && (app.npFollow.pending || app.npFollow.active); i++ {
+				tester.Advance(16 * time.Millisecond)
+			}
+			if app.npFollow.pending || app.npFollow.active {
+				t.Fatal("跟随没有停下")
+			}
+			if app.npRowLine != tc.idx {
+				t.Fatalf("跟随目标行是 %d，期望 %d", app.npRowLine, tc.idx)
+			}
+
+			lineCenter := app.npRowRect.Y + app.npRowRect.H/2
+			coverCenter := app.npCoverRect.Y + app.npCoverRect.H/2
+			if app.npCoverRect.H <= 0 {
+				t.Fatal("封面几何未量到")
+			}
+			if d := lineCenter - coverCenter; d < -0.6 || d > 0.6 {
+				t.Fatalf("当前句中心 Y=%.2f，封面中心 Y=%.2f，偏差 %.2f",
+					lineCenter, coverCenter, d)
+			}
+		})
+	}
+}
+
 func TestDebugBlurFlicker(t *testing.T) {
 	eng := &seekEngine{pos: 4.5}
 	app, tester := npTestAppEngine(t, color.RGBA{R: 96, G: 148, B: 210, A: 255}, lyricFollowQRC(40), "", eng)

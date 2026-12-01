@@ -17,11 +17,13 @@ const (
 	npSideW = 340.0 // 左侧封面/信息列宽
 
 	// 歌词列首尾留白：主项目 .np-lyrics 用 38% 的伪元素留白，MyGo 没有
-	// mask-image，改用等价的上下 padding。留白随窗口高度缩放，但夹在
-	// 72~160px：小窗口不把列表挤没，大窗口也不会让首行飘到画面外。
-	npPadMin    = 72.0
-	npPadMax    = 160.0
-	npPadFactor = 0.22
+	// mask-image，改用等价的上下 padding。留白按「当前句对齐封面中心」
+	// 分配：首句要能升到红线，末句也要能升到红线。
+	//
+	// 首次布局还量不到封面几何时，用这个偏移估算封面中心比列表中心高
+	// 多少：左侧封面块用 Justify(Center) 居中，封面下方还有歌名、歌手
+	// 与音质行，约 120px 高，封面中心因此比整块中心高约 60px。
+	npCoverCenterGuess = 60.0
 
 	// 非当前句的模糊（对齐主项目 .np-ly-line 的 blur(1.6px)）。模糊值按帧
 	// 插值，换句与进出静默期时才是淡入淡出，而不是硬切。
@@ -46,19 +48,45 @@ func npLyricWidth(c *ui.Context) float32 {
 	return v
 }
 
-// npListPadding 返回歌词列表首尾留白（上下对称）。用窗口高度而不是列表
-// 的实时高度：列表此时还没布局，MyGo 的 Context.Size 只给窗口尺寸；
-// 对称 padding 也保证 ScrollTo(Center) 的居中语义不受它影响。
-func npListPadding(c *ui.Context) float32 {
+// npLyricViewport 返回歌词列表上一帧的绝对位置与高度；首次布局还没量过
+// 列表时，按窗口减去播放条与正在播放页的内边距估算。
+func (a *App) npLyricViewport(c *ui.Context) (top, height float32) {
+	if a.npListRect.H > 0 {
+		return a.npListRect.Y, a.npListRect.H
+	}
 	_, h := c.Size()
-	pad := float32(npPadFactor) * h
-	if pad < npPadMin {
-		pad = npPadMin
+	return npPadY, max(h-barH-npPadY-24, 0)
+}
+
+// npLyricFocusY 返回当前句应对齐的绝对 Y 坐标：封面正中。封面几何来自
+// 上一帧；首帧还没有时退回「列表中心再上移一点」的估算，等量到封面后
+// 下一帧会修正到实际中心。
+func (a *App) npLyricFocusY(list ui.Rect) float32 {
+	if a.npCoverRect.H > 0 {
+		return a.npCoverRect.Y + a.npCoverRect.H/2
 	}
-	if pad > npPadMax {
-		pad = npPadMax
+	if list.H > 0 {
+		return list.Y + list.H/2 - npCoverCenterGuess
 	}
-	return pad
+	return 0
+}
+
+// npListPadding 返回歌词列表的首尾留白。上方留出到红线的高度，下方留出
+// 红线到列表底部的空间，首句和末句因此都能滚到封面中心，而不是被列首/
+// 列尾夹住。
+func (a *App) npListPadding(c *ui.Context) (top, bottom float32) {
+	listTop, h := a.npLyricViewport(c)
+	if h <= 0 {
+		return 0, 0
+	}
+	focus := a.npLyricFocusY(ui.Rect{Y: listTop, H: h}) - listTop
+	if focus < 0 {
+		focus = 0
+	}
+	if focus > h {
+		focus = h
+	}
+	return focus, h - focus
 }
 
 // npCoverSize is the record sleeve's edge, in DIPs. It fills the side
@@ -397,12 +425,13 @@ func (a *App) npCover(c *ui.Context, cur player.Song, hasCur bool, size float32)
 	}
 	old, dir, k := a.npCoverTransition(c, cur, art, len(urls) > 0)
 	if art == nil && old == nil {
-		ui.Box(c).Size(size, size).Radius(18).
+		box := ui.Box(c).Size(size, size).Radius(18).
 			Background(ui.RGBA(255, 255, 255, 0.07)).
 			Border(1, ui.RGBA(255, 255, 255, 0.10)).Center().Children(func() {
 			ui.Icon(c, Icons["note"]).FontSize(fz(size * 0.22)).
 				TextColor(ui.RGBA(255, 255, 255, 0.35)).AlignSelf(ui.Center)
 		})
+		a.npCoverRect = box.LayoutBounds()
 		return
 	}
 
@@ -410,6 +439,7 @@ func (a *App) npCover(c *ui.Context, cur player.Song, hasCur bool, size float32)
 	// 旧图才不会被一起擦掉。
 	frame := ui.Box(c).Size(size, size).Radius(18).Clip().
 		Shadow(0, 24, 70, 0, ui.RGBA(0, 0, 0, 0.52))
+	a.npCoverRect = frame.LayoutBounds()
 	frame.Children(func() {
 		if old != nil {
 			ui.Image(c, old).Absolute().Fill().Fit(ui.Cover)
@@ -618,11 +648,12 @@ func (a *App) lyricColumn(c *ui.Context, t *ui.Theme) {
 
 // lyricList 是正在播放页三种歌词布局共用的列表：接管滚动状态（跟随换行由
 // lyricfollow.go 按帧推进偏移），并记下上一帧的视口，供居中目标计算。
-// cur 是本帧的当前句；若它没被建出来（跳转太远或首次布局），退回瞬间居中。
+// cur 是本帧的当前句；若它没被建出来（跳转太远），先瞬间居中，下一帧再
+// 缓动到封面中心。
 func (a *App) lyricList(c *ui.Context, n, cur int, row func(int)) ui.Element {
 	a.npList.Key = nil
-	pad := npListPadding(c)
-	el := ui.List(c, &a.npList, n, row).Grow(1).Padding(pad, 0, pad, 0).
+	topPad, bottomPad := a.npListPadding(c)
+	el := ui.List(c, &a.npList, n, row).Grow(1).Padding(topPad, 0, bottomPad, 0).
 		TrackScroll(&a.npScroll)
 	// 滚轮（含触控板）在这里先记一笔：事件返回 false，列表照常滚。拖动
 	// 滚动条不经过元素事件，靠 advanceLyricFollow 的偏移差兜住。
@@ -633,11 +664,15 @@ func (a *App) lyricList(c *ui.Context, n, cur int, row func(int)) ui.Element {
 		return false
 	})
 	a.npListRect = el.LayoutBounds()
-	if f := &a.npFollow; f.pending && f.line == cur {
-		f.pending = false
+	// 当前句的行没建出来（跳转太远）才瞬移；首帧只是还没量到几何，
+	// 行本身已经建出来了，不能在这里取消跟随，否则首句会永远停在
+	// 旧的列表中心而不回到封面中心。
+	if f := &a.npFollow; f.pending && f.line == cur && !f.seen {
 		a.npList.ScrollTo(cur, ui.Center)
 		// 这次居中是我们自己滚的，下一帧的偏移差不是用户滚动。
 		a.npScrollAbsorb, a.npScrollAbsorbAt = true, c.Now()
+		// 下一帧行才量得到位置，跟随要从那里接着走到封面中心。
+		c.AnimationFrame()
 		// 用户滚远后静默期结束：当前句可能根本不在已建的行里，只能瞬移
 		// 过去。瞬移用一次淡入兜住，别让歌词硬切一下。
 		if a.npResume {
