@@ -21,9 +21,10 @@ import (
 // each element with what its state kept of it in the frame before finds
 // it instead (sameLayout), before laying out. An element is the same when
 // what lays it out is (its layoutStyle, the flags and the text styles the
-// layout reads, its grid's tracks, its spans, its image's size), its
-// children are the same elements in the same order, each the same in
-// turn, and its ancestors' text styles, which it inherits, are the same.
+// layout reads, whether it gives its row its baseline, its grid's
+// tracks, its spans, its image's size), its children are the same
+// elements in the same order, each the same in turn, and its ancestors'
+// text styles, which it inherits, are the same.
 // That is Blink's NeedsLayout and ChildNeedsLayout, found by comparison.
 //
 // layoutBox then reuses what an element that is the same laid out in the
@@ -74,6 +75,7 @@ type layoutRecord struct {
 	style      layoutStyle
 	flags      uint32
 	hidden     bool
+	baseline   bool
 	ts         textLayout
 	cols, rows []Track
 	spans      string
@@ -102,6 +104,7 @@ type layoutRecord struct {
 // one (sameLayout).
 func (rt *engine) beginLayout(root *node) {
 	rt.layouts++
+	rt.flex.dropHolds() // the last layout's elements are being built anew
 	// The text system let go of the layouts and fonts it had, or the
 	// cache is off: lay everything out anew.
 	changed := rt.noLayoutCache || !rt.layGenOK || rt.layGen != rt.gen
@@ -134,31 +137,31 @@ func sameLayout(e *node, parent uint64, index int, changed bool) bool {
 	var media [2]float32
 	switch e.kind {
 	case kindImage:
-		if e.image != nil {
+		switch {
+		case e.image != nil:
 			media[0], media[1] = e.image.imageSize()
-		} else {
+		case e.texture != nil:
+			media[0], media[1] = e.texture.Size()
+		default:
 			media[0], media[1] = e.svg.imageSize()
 		}
 	case kindIcon:
 		media[0], media[1] = e.svg.imageSize()
 	}
-	var placeOn uint64
-	if e.placeOn != nil {
-		placeOn = e.placeOn.id
-	}
+	placeOn := e.placeOn.id
 	// What lays it out, against what the last layout saw.
 	fresh := r.ok && r.layout == n-1
 	sameText := fresh && r.ts.same(&e.ts)
 	if !sameText {
 		r.ts = layoutOfText(&e.ts)
 	}
-	equal := fresh && r.style == e.layoutStyle && r.flags == e.flags&layoutFlags && r.hidden == e.hidden &&
+	equal := fresh && r.style == e.layoutStyle && r.flags == e.flags&layoutFlags && r.hidden == e.hidden && r.baseline == e.baseline &&
 		r.spans == spans && r.media == media && r.placeOn == placeOn &&
 		r.parent == parent && r.index == int32(index) && r.nchild == int32(e.nchild) &&
 		slices.Equal(r.cols, e.cols) && slices.Equal(r.rows, e.rows)
 	if !equal {
 		r.ok = true
-		r.style, r.flags, r.hidden = e.layoutStyle, e.flags&layoutFlags, e.hidden
+		r.style, r.flags, r.hidden, r.baseline = e.layoutStyle, e.flags&layoutFlags, e.hidden, e.baseline
 		if !slices.Equal(r.cols, e.cols) || !slices.Equal(r.rows, e.rows) {
 			r.cols, r.rows = append(r.cols[:0], e.cols...), append(r.rows[:0], e.rows...)
 		}
@@ -178,8 +181,8 @@ func sameLayout(e *node, parent uint64, index int, changed bool) bool {
 	// keep nothing: the next layout finds their states not seen by this
 	// one.
 	self := e.kind == kindInput || e.attach != 0 || e.ghosts
-	tree := e.list != nil || e.form != nil || e.colFit != nil || e.overflow != nil ||
-		e.gridFit != nil || e.leaving != 0 || e.kind == kindText && e.first != nil
+	tree := e.special ||
+		e.leaving != 0 || e.kind == kindText && e.first != nil
 	if tree {
 		keepNoLayout(e)
 	} else {
@@ -389,7 +392,7 @@ func (e *node) textWidths() [2]float32 {
 	if t != nil && t.leafOK && t.leafSingle == e.single && sameParams(&t.leafKey, &p) {
 		return t.leaf
 	}
-	sys := textSystem()
+	sys := e.c.rt.text
 	l := sys.Layout(p)
 	w := [2]float32{l.Width, 0}
 	switch {
@@ -412,7 +415,7 @@ func (e *node) textLayout(width float32) *text.Layout {
 	p := e.textParams(width)
 	t := e.heldText()
 	if t == nil {
-		return textSystem().Layout(p)
+		return e.c.rt.text.Layout(p)
 	}
 	for _, l := range t.at {
 		if l != nil && sameParams(&l.Params, &p) {
@@ -420,7 +423,7 @@ func (e *node) textLayout(width float32) *text.Layout {
 		}
 	}
 	// From the last, of the same text at another width as its box resizes.
-	l := textSystem().LayoutFrom(t.at[t.next^1], p)
+	l := e.c.rt.text.LayoutFrom(t.at[t.next^1], p)
 	t.at[t.next] = l
 	t.next ^= 1
 	return l

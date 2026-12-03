@@ -89,7 +89,8 @@ if b, ok := canvas.PressedButton(); ok && b == 2 {
 Every press comes from the primary pointer: the mouse, or the first finger
 on a touchscreen; a second finger presses nothing, in browsers too
 (`isPrimary`). [`HandleInput`](#every-key-as-it-comes) hears every
-button go down and up, with `InputEvent.Button`.
+button go down and up, with `InputEvent.Button`, and
+[`Touches`](#fingers-on-a-touchscreen) every finger.
 
 `PressedPointer` tells what presses the element, and how hard, as
 Pointer Events' `pointerType` and `pressure`: `PointerMouse` (a mouse or
@@ -211,6 +212,26 @@ button, and Space toggles a focused check box, switch, toggle or radio
 button. A focused link, or an element with `Role(ui.RoleLink)`, takes Enter
 alone, as in a web page: Space scrolls the container around it.
 
+When the focus moves to an element by the keyboard or by the app (`Focus`,
+`AutoFocus`, a [handle](#persistent-focus)'s `Focus`, or a field bound with
+[`FocusBind`](#focus-bound-to-data)), the scroll containers around it scroll
+as little as shows it, as the web's `element.focus()` does, so keyboard
+navigation of your own keeps the focus in sight. They leave room for its
+focus ring too, which reaches past its edge: one that Tab brings to a
+container's edge stands that far inside it, its ring whole. It scrolls once, as the
+focus moves: calling `Focus` in every frame leaves the user's scrolling
+alone. A click focuses an element where it is, and so does `Focus` while
+a pointer button is held, as for a line that takes the focus from a press
+on its grip. To line it up otherwise, call `ScrollIntoView` with its
+options in the frame it takes the focus. To keep the scroll where it is,
+as the web's `focus({ preventScroll: true })`, pass `ui.FocusOptions` to
+`Focus`, `AutoFocus`, or a handle's `FocusWith`:
+`cell.Focus(ui.FocusOptions{PreventScroll: true})` gives the focus back to
+a cell of a grid when a dialog closes, without scrolling the grid, and
+`field.AutoFocus(ui.FocusOptions{PreventScroll: true})` focuses a newly
+mounted control in place. It holds through a field that gives the focus to
+its input. The zero options are those of `Focus()` without them.
+
 `TabStop(false)` makes an element focusable but out of Tab's order, as
 HTML's `tabindex="-1"`: it takes the focus from a click, from `Focus` and
 `AutoFocus`, and from assistive technology, while Tab and Shift+Tab pass
@@ -279,15 +300,18 @@ ui.TextInput(c.Key("search"), &app.query).Bind(&app.search)
 ```
 
 Declare `search ui.Handle` in your app state. `app.search.Focus()` requests
-focus and waits while the control is hidden. `CancelFocus()` cancels the
-request. `Focused(c)` and `FocusWithin(c)` read the control's identity before
+focus and waits while the control is hidden; `app.search.FocusWith(ui.FocusOptions{PreventScroll: true})`
+does the same without scrolling the containers around the control. `app.search.SelectAll()` does
+the same and selects all of the input's text, as Tab into it does, even when it
+has the focus already: a search box opened again selects its query, and typing
+replaces it. `CancelFocus()` cancels the request. `Focused(c)` and `FocusWithin(c)` read the control's identity before
 or after it is built. `c.Resolve(app.search)` returns only this pass's element.
 `app.search.Bounds(c)` reads its box from the committed frame, including
 between builds in an input callback. Closing a window cancels its focus
 request.
 
 A handle can bind in several windows. Queries take that window's Context;
-use `Focus(c)` or `CancelFocus(c)` to select a window explicitly. The
+use `Focus(c)`, `FocusWith(options, c)`, `SelectAll(c)` or `CancelFocus(c)` to select a window explicitly. The
 no-argument focus form requires at most one open binding.
 
 ## Focus bound to data
@@ -340,7 +364,8 @@ modifiers anywhere in the window, and `Element.Shortcut` only while the
 element or one inside it has the focus, which comes first. A focused button
 keeps Enter and Space, a link Enter, and a toggle Space, so
 `c.Shortcut(0, ui.KeyEnter)` presses a dialog's default button wherever
-else the focus is.
+else the focus is. A text input keeps Enter as well: a single-line one
+reports it with [`Submitted`](text-input.md), a text area breaks the line.
 
 ```go
 if c.Shortcut(ui.Cmd, ui.KeyS) {
@@ -373,7 +398,7 @@ GTK flags no repeat, so on Linux a press of a key held already, with no
 release between, is one, as X11 (with detectable auto-repeat, which GDK
 turns on) and Wayland send them.
 
-`ui.Cmd` is Command on macOS and Ctrl elsewhere. `ui.KeyBack` and
+`ui.Cmd` is Command on macOS and iOS, and Ctrl elsewhere. `ui.KeyBack` and
 `ui.KeyForward` are the back and forward buttons of a mouse and the keys of
 keyboards that have them, which a [router](navigation.md) takes. Shortcuts
 of [menus](../menus.md) still work, and the Edit menu's roles (cut, copy,
@@ -390,7 +415,7 @@ layout, stands for the key at its place on a US keyboard, so Cmd+ы is
 `ui.KeyS`. Typed without those modifiers, it stays text.
 
 A focused text input takes the editing keys of the platform first: on
-macOS, Option and Command with the arrows and Backspace, and Control with
+macOS and iOS, Option and Command with the arrows and Backspace, and Control with
 A, E, B, F, N, P, D, H and K, as in other Mac apps; elsewhere, it leaves Alt
 and the arrows, which go back and forward, and the function keys.
 
@@ -416,11 +441,19 @@ or nowhere. Built inside a dialog, it runs while the dialog shows; built
 behind one, it waits.
 
 ```go
-func shortcutHint(c *ui.Context, key ui.Key, label string, run func()) {
+func shortcutHint(c *ui.Context, key ui.Key, run func()) {
 	c.OnWindowShortcut(ui.Cmd, key, run)
-	ui.Text(c, label) // "⌘K"
+	ui.Text(c, ui.ShortcutText(ui.Cmd, key)) // "⌘K", or "Ctrl+K"
 }
 ```
+
+`ui.ShortcutText(mods, key)` writes a key with its modifiers as a menu draws
+it: `⌘K` and `⇧⌘Z` on a Mac, in the order of macOS's menus, and `Ctrl+K`
+and `Ctrl+Shift+Z` elsewhere, with a browser on a Mac writing the keys
+pressed. It is empty for the zero key (`ui.KeyUnknown`), so a row can show
+its shortcut, as the [command palette](command-palette.md)'s do, without
+asking whether there is one. It only writes the text: bind the key with `c.Shortcut` or
+`OnShortcut`, and tell assistive technology with `KeyShortcuts`.
 
 ## Keys held
 
@@ -479,6 +512,10 @@ if zone.FileDragOver() {
 }
 ```
 
+A `Tester` drops files with `DropFiles`, and holds them over a point with
+`DragFiles`, which reports whether an element there takes them, until
+`DragFilesOut` drags them out of the window.
+
 Values dragged within or between windows, and serialized data exchanged
 with other applications, are [drag and drop](drag-and-drop.md).
 
@@ -495,12 +532,15 @@ tells a touchpad, which scrolls by pixels, from a mouse wheel's notches.
 browsers report pinches; Windows sends them as scrolling with Ctrl held,
 so there a touchpad's scrolling with Ctrl comes as `ui.InputZoom` too,
 while a mouse wheel's notches stay `ui.InputScroll` with `ui.Ctrl` in
-`Mods`. On Linux a touchscreen scrolls and pinches as a touchpad does: a
-finger dragging scrolls the content under it along with it (`Precise`),
-two fingers pinch, between them, and scroll as they move together, a tap
-clicks and a finger held still for half a second right-clicks. What the
-element takes no scroll container around it scrolls with; what it
-leaves, by returning false, they do.
+`Mods`. On Linux and Windows a touchscreen scrolls and pinches as a
+touchpad does: a finger dragging scrolls the content under it along with
+it (`Precise`), two fingers pinch, between them, and scroll as they move
+together, a tap clicks and a finger held still for half a second
+right-clicks. What the element takes no scroll container around it
+scrolls with; what it leaves, by returning false, they do. On Windows a
+finger landing on a [`DragWindow`](windows.md) element moves the window,
+as the mouse does, unless the element, or a scroll container around it,
+can scroll.
 
 ```go
 ui.Box(c).Fill().HandleInput(func(ev ui.InputEvent) bool {
@@ -526,6 +566,115 @@ ui.Box(c).Fill().HandleInput(func(ev ui.InputEvent) bool {
 
 A `Tester` scrolls with `Scroll` (a touchpad), `Wheel` (a notch) and
 `Pinch`.
+
+## Fingers on a touchscreen
+
+`Touches` returns the fingers on a touchscreen that landed on the element
+or on an element inside it: every finger down, and those that lifted or
+that the system took since the last build, in the order they landed. Each
+`ui.Touch` keeps its `ID` from the moment the finger lands until it
+lifts, whatever the other fingers do, with where it is (`X`, `Y`) and
+where it landed (`StartX`, `StartY`) relative to the element's box, how
+hard it presses (`Pressure`, 0.5 where the system tells none), the size
+of its contact with the screen (`Width`, `Height`, in the element's units,
+0 where the system tells none) and its `Phase` since the last build: `ui.TouchBegan`, `ui.TouchMoved`,
+`ui.TouchStationary`, `ui.TouchEnded` (where it lifted) or
+`ui.TouchCanceled` (the system took it, as for its own gesture at the
+screen's edge: no completed gesture). A finger that ended or was canceled
+shows in one build, then is gone. An element asking for them gets a frame
+whenever a finger lands, moves or lifts.
+
+The fingers still do what they do without it: a tap clicks, a finger
+scrolls the content under it, two pinch, a finger held still on Linux
+right-clicks. Apps that ask for no touches see no difference, and the
+window follows its fingers only once a view asks: those down before go
+untold. With every finger, a view recognizes gestures of its own, as a
+whiteboard on a large screen draws a stroke for each finger, turns the
+page as four fingers swipe, and clears itself as five tap:
+
+```go
+canvas := ui.Box(c).Grow(1).Draw(app.paint)
+fingers := canvas.Touches()
+down, dx := 0, float32(0)
+for _, t := range fingers {
+	if t.Phase < ui.TouchEnded {
+		down++
+	}
+	dx += (t.X - t.StartX) / float32(len(fingers))
+	if app.most <= 1 && t.Phase != ui.TouchCanceled {
+		app.ink.LineTo(t.ID, t.X, t.Y) // a stroke for each finger, by its ID
+	}
+}
+if down > app.most {
+	app.most = down // the most fingers down at once in this gesture
+	if down == 1 {
+		app.began = c.Now()
+	}
+}
+if len(fingers) > 0 && down == 0 { // the last finger lifted
+	quick := c.Now().Sub(app.began) < 300*time.Millisecond
+	switch {
+	case app.most == 4 && dx < -120:
+		app.nextPage()
+	case app.most == 4 && dx > 120:
+		app.previousPage()
+	case app.most == 5 && quick && math.Abs(float64(dx)) < 10:
+		app.ink.Clear()
+	}
+	app.most = 0
+}
+```
+
+Windows (`WM_POINTER`), Linux (GDK's touch sequences) and browsers
+(Pointer Events of `pointerType` `touch`, each finger by its `pointerId`)
+report touches. macOS has no touchscreens, and a trackpad's fingers are
+not points on the screen: it reports none, and its pinches and swipes
+come as `ui.InputZoom`, `ui.InputScroll` and the history keys. A `Tester`
+puts fingers down with `TouchDown(id, x, y)`, and moves, lifts and
+cancels them with `TouchMove`, `TouchUp` and `TouchCancel`; it sends the
+touches alone, not the taps and scrolls a backend makes of them.
+
+Windows keeps three- and four-finger swipes and taps for its own gestures
+(switching apps and desktops) unless the user turns them off under
+Settings, Bluetooth & devices, Touch: until then an app sees at most two
+fingers there. A finger that lands and lifts
+before a build, as a quick tap does, comes as `TouchBegan` in one build
+and `TouchEnded` in the next, so a view counting the fingers that land
+counts each.
+
+### Palms and fingers
+
+A palm presses a larger area of the screen than a fingertip, which a
+whiteboard on a large screen tells apart by the contact's size, to erase
+with the palm and draw with a finger:
+
+```go
+for _, t := range canvas.Touches() {
+	if t.Phase == ui.TouchEnded || t.Phase == ui.TouchCanceled {
+		continue
+	}
+	if t.Width*t.Height > 40*40 { // a palm
+		app.ink.Erase(t.X, t.Y, t.Width, t.Height)
+	} else {
+		app.ink.LineTo(t.ID, t.X, t.Y)
+	}
+}
+```
+
+The size comes in the element's units: halved on an element scaled by 2,
+as `X` and `Y` are. A finger growing to a palm where it stands comes as
+`TouchMoved`. Where the system tells it:
+
+| Platform | Contact size |
+| --- | --- |
+| Windows | `rcContact` of the finger's `POINTER_TOUCH_INFO`, where the touchscreen reports it (`TOUCH_MASK_CONTACTAREA`), in DIPs |
+| Browsers | the Pointer Event's `width` and `height`; 0 where the browser reports 1 by 1, as it does when it cannot tell |
+| Linux | none: GDK tells no contact size, so `Width` and `Height` are 0 |
+| macOS | no touchscreens, so no touches |
+
+Large touchscreens made for whiteboards commonly report the contact on
+Windows. An app that needs it should tell a palm from a finger some other
+way where `Width` and `Height` are 0.
 
 ## Every key, as it comes
 

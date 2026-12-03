@@ -134,11 +134,13 @@ func (s *ListState) inBlock(k int) bool {
 // choosing cells (CellSelect), its column is in the block, or it is a
 // RowHeader cell of a row chosen with every column. In a table that does
 // not choose cells, every cell of a chosen row is. It is false before the
-// list is first built. A cell builder can style what it holds with it:
+// list is first built. A cell builder can style what it holds with it,
+// and Emphasized, as the block shows in the accent only while the table
+// has the focus, or a menu or popover opened from it does (KeepAccent):
 //
 //	ui.Table(c, &app.grid, cols, len(app.rows), func(row, col int) {
 //		text := ui.Text(c, app.rows[row][col])
-//		if app.grid.CellSelected(row, col) {
+//		if app.grid.CellSelected(row, col) && app.grid.Emphasized(c) {
 //			text.TextColor(c.Theme().AccentText)
 //		}
 //	})
@@ -296,12 +298,23 @@ func (f *listFrame) revealColumn(k int) {
 	if h == nil || st == nil {
 		return
 	}
+	if k < f.s.frozenN {
+		return // pinned: always in view
+	}
+	// The columns scrolling are seen in what the pinned ones leave: the
+	// view without them, which are at its start, on the right right to left.
+	from, to := st.x, st.x+st.w
+	if st.rtl {
+		to -= f.s.frozenW
+	} else {
+		from += f.s.frozenW
+	}
 	var dx float32
 	switch {
-	case h.x < st.x:
-		dx = h.x - st.x
-	case h.x+h.w > st.x+st.w:
-		dx = min(h.x+h.w-(st.x+st.w), h.x-st.x)
+	case h.x < from:
+		dx = h.x - from
+	case h.x+h.w > to:
+		dx = min(h.x+h.w-to, h.x-from)
 	}
 	if dx != 0 && scrollBy(st, dx, 0) {
 		f.c.rt.consumed = true

@@ -1,8 +1,10 @@
 package ui
 
 import (
-	"runtime"
+	"slices"
 	"time"
+
+	"github.com/egoist/mygo/internal/platform"
 )
 
 // OutlineState is the state of an Outline or an OutlineTable: its rows, as
@@ -34,7 +36,24 @@ type OutlineState[K comparable] struct {
 	// Outline's rows then have neither padding nor a gap, and center
 	// what they hold; an OutlineTable's first cells keep their padding.
 	Prefix func(r OutlineRow)
-	rows   []outlineRow[K]
+	// Generation, when not zero, lets the outline keep its rows from one
+	// frame to the next, walking the open items again only when Open, the
+	// roots or Generation change: change it, as with Generation++,
+	// whenever children would return other items, or nil where it did not,
+	// or the other way round. Open is seen changing through its own
+	// methods, not through a copy of it sharing its items. When zero, the
+	// outline walks all the open items in every frame, which costs as
+	// much as they are many, and shows what children returns at once.
+	Generation uint64
+	rows       []outlineRow[K]
+	// children is the function giving the items' children in the last
+	// build, for the rows' arrows.
+	children func(K) []K
+	// The Generation, the stamp of Open and the roots the rows were made
+	// from, while Generation is not zero.
+	madeGen  uint64
+	madeOpen uint64
+	madeFrom []K
 }
 
 // OutlineRow is a row of an outline as its Prefix builds it, while it
@@ -45,7 +64,17 @@ type OutlineRow struct {
 	Depth        int
 	Branch, Open bool
 	c            *context
-	arrow        func() *node
+	// The outline, row and tree item Arrow makes the arrow of, without a
+	// closure built for each row in every frame.
+	outline outlineArrows
+	row     int
+	item    *node
+}
+
+// outlineArrows makes the arrows of an outline's rows: an OutlineState of
+// any type of item.
+type outlineArrows interface {
+	arrow(c *context, i int, item *node) *node
 }
 
 // Arrow creates the row's arrow without a look: a box that opens or
@@ -60,7 +89,7 @@ func (r OutlineRow) Arrow() Element {
 	// A constructor, as the generated ones: its click applies as it
 	// returns.
 	r.c.rt.beginBuild()
-	a := r.arrow()
+	a := r.outline.arrow(r.c, r.row, r.item)
 	r.c.rt.endBuild()
 	return wrapElement(a)
 }
@@ -85,10 +114,20 @@ func (s *OutlineState[K]) Item(row int) K { return s.rows[row].item }
 func (s *OutlineState[K]) Depth(row int) int { return s.rows[row].depth }
 
 // flatten lists the rows the outline shows: roots, and the children of
-// the items open.
+// the items open, or keeps those of the last build while Generation is
+// not zero and neither it, Open nor roots changed.
 func (s *OutlineState[K]) flatten(roots []K, children func(K) []K) {
 	if !(s.Indent >= 0) {
 		panic("ui: an OutlineState's Indent must not be negative")
+	}
+	s.children = children
+	if s.Generation != 0 && s.madeGen == s.Generation && s.madeOpen == s.Open.stamp && slices.Equal(s.madeFrom, roots) {
+		return
+	}
+	s.madeGen, s.madeOpen = s.Generation, s.Open.stamp
+	s.madeFrom = s.madeFrom[:0]
+	if s.Generation != 0 {
+		s.madeFrom = append(s.madeFrom, roots...)
 	}
 	s.rows = s.rows[:0]
 	var walk func(items []K, depth, parent int)
@@ -127,12 +166,13 @@ func (s *OutlineState[K]) setOpen(item K, open, all bool, children func(K) []K) 
 // children's children with Option (Alt). row builds the content of an
 // item's row, after its arrow; Gap, Padding and the rest are a List's.
 //
-// The outline builds only the rows in view, as a List does, so trees of
-// any size are as fast as small ones. With s.List.Selected or Selection,
-// rows are chosen as a List's, and while the outline has the focus, Right
-// opens the item chosen or goes to its first child, and Left closes it or
-// goes to its parent, with Option on macOS and Shift elsewhere, as in GTK,
-// opening and closing all inside.
+// The outline builds only the rows in view, as a List does. It walks the
+// open items in every frame, unless s.Generation tells it when children
+// changes, which keeps trees of any size as fast as small ones. With
+// s.List.Selected or Selection, rows are chosen as a List's, and while
+// the outline has the focus, Right opens the item chosen or goes to its
+// first child, and Left closes it or goes to its parent, with Option on
+// macOS and Shift elsewhere, as in GTK, opening and closing all inside.
 //
 //	app.files.List.Selected = &app.file
 //	ui.Outline(c, &app.files, []string{"/"}, func(dir string) []string {
@@ -191,50 +231,22 @@ func (s *OutlineState[K]) prefix(c *context, i int, children func(K) []K, conten
 	t := c.theme
 	r := s.rows[i]
 	open := r.branch && s.Open.Has(r.item)
-	// The list's element holding the row is the tree's item.
-	var item *node
-	for p := c.parent; p != nil; p = p.parent {
-		if p.listRow {
-			item = p
-			p.level, p.expandable, p.expanded = r.depth+1, r.branch, open
-			break
-		}
-	}
-	toggle := func(all bool) {
-		s.setOpen(r.item, !open, all, children)
-		s.closed(i, open)
-		open = !open
-		if item != nil {
-			item.expanded = open
-		}
-	}
+	item := treeItemOf(c, r.depth, r.branch, open)
 	if item != nil && r.branch && item.st.expand != 0 {
 		// Assistive technology opening or closing it, once the outline is
 		// built, as a click on the arrow does.
 		item.afterInput(func() {
 			if st := item.st; st.expand != 0 {
-				if (st.expand > 0) != open {
-					toggle(false)
+				if (st.expand > 0) != s.Open.Has(r.item) {
+					s.toggle(i, item, false, children)
 				}
 				st.expand = 0
 				c.rt.consumed = true
 			}
 		})
 	}
-	arrow := func() *node {
-		a := coreBox(c).Shrink(0).Role(RoleNone)
-		if r.branch {
-			a.flags |= flagClickable | flagKeepFocus
-			a.afterInput(func() {
-				if a.Clicked() {
-					toggle(a.ClickModifiers()&Alt != 0)
-				}
-			})
-		}
-		return a
-	}
 	if s.Prefix != nil {
-		s.Prefix(OutlineRow{Depth: r.depth, Branch: r.branch, Open: open, c: c, arrow: arrow})
+		s.Prefix(OutlineRow{Depth: r.depth, Branch: r.branch, Open: open, c: c, outline: s, row: i, item: item})
 		content()
 		return
 	}
@@ -245,15 +257,58 @@ func (s *OutlineState[K]) prefix(c *context, i int, children func(K) []K, conten
 		}
 		coreBox(c).Width(float32(r.depth) * indent).Shrink(0)
 	}
-	a := arrow().Size(t.Space(4), t.Space(4))
+	a := s.arrow(c, i, item).Size(t.Space(4), t.Space(4))
 	if r.branch {
+		emphasized := c.row != nil && c.row.f.emphasized()
 		turn := a.Animate("open", 90*b2f(open), 150*time.Millisecond)
 		rtl := a.rtl()
 		a.Draw(func(p *Painter, rect Rect) {
-			p.StrokePath(disclosurePath(rect, turn, rtl), 1.5, arrowColor(t, item))
+			p.StrokePath(disclosurePath(rect, turn, rtl), 1.5, arrowColor(t, item, emphasized))
 		})
 	}
 	content()
+}
+
+// treeItemOf returns the list's element holding the row being built,
+// which is the tree's item, telling it how deep the row is, whether it has
+// children and whether they show; nil outside a list's row.
+func treeItemOf(c *context, depth int, branch, open bool) *node {
+	for p := c.parent; p != nil; p = p.parent {
+		if p.listRow {
+			p.level, p.expandable, p.expanded = depth+1, branch, open
+			return p
+		}
+	}
+	return nil
+}
+
+// arrow creates the box of row i's arrow, which opens or closes its item
+// when clicked, with all inside it with Option (Alt); item is the tree's
+// item holding the row.
+func (s *OutlineState[K]) arrow(c *context, i int, item *node) *node {
+	a := coreBox(c).Shrink(0).Role(RoleNone)
+	if r := s.rows[i]; r.branch {
+		a.flags |= flagClickable | flagKeepFocus
+		children := s.children
+		a.afterInput(func() {
+			if a.Clicked() {
+				s.toggle(i, item, a.ClickModifiers()&Alt != 0, children)
+			}
+		})
+	}
+	return a
+}
+
+// toggle opens row i's item if it is closed, or closes it, with all
+// inside it with all, and tells the tree's item holding the row.
+func (s *OutlineState[K]) toggle(i int, item *node, all bool, children func(K) []K) {
+	key := s.rows[i].item
+	open := s.Open.Has(key)
+	s.setOpen(key, !open, all, children)
+	s.closed(i, open)
+	if item != nil {
+		item.expanded = !open
+	}
 }
 
 // closed moves the choice to row i as it closes, from a row inside it,
@@ -306,17 +361,25 @@ func (s *OutlineState[K]) keys(owner *node, children func(K) []K) {
 // macOS, Shift elsewhere, as in GTK, where Alt and the arrows go back and
 // forward.
 var allMod = func() Modifiers {
-	if runtime.GOOS == "darwin" {
+	if platform.MacKeys {
 		return Alt
 	}
 	return Shift
 }()
 
 // arrowColor is the color of the arrow of an item of a tree: muted, or
-// the accent's text on the item chosen.
-func arrowColor(t *Theme, item *node) Color {
+// the text's on the item chosen, the accent's (AccentText) unless the
+// list chose another (ListState.SelectionTextColor); a list without the
+// focus shows its chosen rows in gray (emphasized false), on which the
+// muted arrow shows.
+func arrowColor(t *Theme, item *node, emphasized bool) Color {
 	if item != nil && item.checked == 2 {
-		return t.AccentText
+		if item.ts.set&setColor != 0 {
+			return item.ts.color
+		}
+		if emphasized {
+			return t.AccentText
+		}
 	}
 	return t.TextMuted
 }

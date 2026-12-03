@@ -35,6 +35,20 @@ type matcher interface {
 	// scale shows e, as laid out, in a box w×h where it is, scaled
 	// (ScaleContent).
 	scale(e *node, w, h float32)
+	// holds reports whether the matcher keeps the node n, as the element
+	// it noted showed.
+	holds(n *node) bool
+	// readsAsShown reports whether the matcher reads what the node n
+	// holds, as the element it noted showed in the frame before (a
+	// record it kept, matchRec.kept): the element built again for its
+	// identity takes another node, so that n stays as it showed.
+	readsAsShown(n *node) bool
+	// keeps reports whether the matcher keeps the node n, as the element
+	// it noted showed: the state that held it gives it up, and the
+	// matcher frees it when it forgets the element.
+	keeps(n *node) bool
+	// drop lets go of every node the matcher keeps, as its window closes.
+	drop()
 }
 
 // matches is the engine's matcher: where each Match showed last, and the
@@ -108,8 +122,8 @@ type flight struct {
 }
 
 // matchRec is where the element of the Match key showed in a frame, in
-// the window: node, in the frame's arena, which the next frame keeps when
-// kept (engine.exitsBuilt), for its look and the transform of the
+// the window: node, which the next frame keeps when kept
+// (engine.exitsBuilt), for its look and the transform of the
 // elements around it, unless it flew (lookSet), showing look under world.
 // gone is a copy of it once it went, which the element flying in its place
 // takes (claim), and goneColors the colors it showed.
@@ -118,6 +132,7 @@ type matchRec struct {
 	frame, id  uint64
 	box        Rect
 	node       *node
+	owned      bool
 	kept       bool
 	lookSet    bool
 	look       matchLook
@@ -128,6 +143,57 @@ type matchRec struct {
 	// taker is the element of the Match on its way in frame takenAt.
 	taker   *node
 	takenAt uint64
+}
+
+// holds reports whether the matcher keeps the node n, as the element it
+// noted showed.
+func (m *matches) holds(n *node) bool {
+	for _, rec := range m.matched {
+		if rec.node == n {
+			return true
+		}
+	}
+	return false
+}
+
+// readsAsShown reports whether a record the matcher kept (matchRec.kept)
+// is of the node n, whose look it reads as the element showed.
+func (m *matches) readsAsShown(n *node) bool {
+	for _, rec := range m.matched {
+		if rec.node == n && rec.kept {
+			return true
+		}
+	}
+	return false
+}
+
+// keeps reports whether the matcher keeps the node n, as the element it
+// noted showed: the state that held it gives it up, and the matcher frees
+// it when it forgets the element.
+func (m *matches) keeps(n *node) bool {
+	for _, rec := range m.matched {
+		if rec.node == n {
+			rec.owned = true
+			return true
+		}
+	}
+	return false
+}
+
+// forget lets go of the node a record keeps, if the matcher owns it.
+func (m *matches) forget(rec *matchRec) {
+	if rec.owned && rec.node != nil {
+		m.rt.c.freeNode(rec.node)
+	}
+	rec.node, rec.owned = nil, false
+}
+
+// drop lets go of every node the matcher keeps, as its window closes: the
+// pool goes with them, so they need no freeing, only forgetting.
+func (m *matches) drop() {
+	for _, rec := range m.matched {
+		rec.node, rec.owned = nil, false
+	}
 }
 
 // matchLook is how an element of a Match looks besides its box and its
@@ -443,6 +509,7 @@ func under(e *node, world, around scene.Affine) {
 	if world == around {
 		return
 	}
+	journalKeepNode(e)
 	inv, ok := around.Inverse()
 	if !ok {
 		return
@@ -480,6 +547,7 @@ func (*matches) scale(e *node, w, h float32) {
 	if e.originSet {
 		ox, oy = e.originX, e.originY
 	}
+	journalKeepNode(e)
 	e.transform = e.transform.Then(Transform{m: scene.Translation((kx-1)*ox*e.w, (ky-1)*oy*e.h).Mul(scene.Scaling(kx, ky))})
 }
 
@@ -566,7 +634,7 @@ func (m *matches) starts(r *transition, e *node, rec *matchRec) bool {
 // morphs reports whether e moves the characters of its text from those
 // of the element of its Match, from (ContentTransition's Morph).
 func morphs(e, from *node) bool {
-	return e.kind == kindText && e.first == nil && e.contentSet && e.content.Morph && morphText != nil &&
+	return e.kind == kindText && e.first == nil && e.contentSet && e.content.Morph && morphFuncs.Load() != nil &&
 		from.kind == kindText && from.first == nil && from.tl != nil
 }
 
@@ -595,8 +663,7 @@ func (m *matches) claim() {
 			continue // it goes as its Exit says, or, still built, flies itself
 		}
 		// Rather than go as its Exit says, it flies with the element,
-		// copied from the frame before, whose arena the engine kept, as for
-		// an Exit.
+		// copied from the frame before, as for an Exit.
 		delete(rt.trans, rec.id)
 		e := from.elem
 		if morphs(u.e, e) {
@@ -606,7 +673,8 @@ func (m *matches) claim() {
 		if g.opacitySet {
 			alpha = g.opacity
 		}
-		g.leaving, g.flags = 2, g.flags|flagAbsolute
+		g.leaving = 2
+		g.markAbsolute()
 		// Painted out of the elements around it, it keeps the text style
 		// and the theme they gave it.
 		g.ts = e.resolvedText()
@@ -625,6 +693,7 @@ func (m *matches) move() {
 		for k, rec := range m.matched {
 			if rec.frame+1 < rt.frame {
 				delete(m.matched, k)
+				m.forget(rec)
 				*rec = matchRec{}
 				m.spare = append(m.spare, rec)
 			}
@@ -660,6 +729,7 @@ func (m *matches) move() {
 		switch {
 		case holder != nil && holder != e:
 			if u.t.Fly && !e.lift && inert(e) {
+				journalKeep(rt, &e.flags)
 				e.flags |= flagInvisible
 			}
 		case rec.takenAt != rt.frame:
@@ -748,6 +818,12 @@ func (m *matches) note(rec *matchRec, e *node, box Rect) {
 	if rec.frame != rt.frame {
 		m.noted++
 	}
+	if rec.node != nil && rec.node != e && rec.owned {
+		// The node of the element that showed before, which the matcher
+		// kept, goes back to the pool.
+		rt.c.freeNode(rec.node)
+		rec.owned = false
+	}
 	rec.frame, rec.id, rec.box, rec.node, rec.kept, rec.lookSet = rt.frame, e.id, box, e, rt.exitsBuilt, false
 }
 
@@ -827,7 +903,9 @@ func (m *matches) morphFrom(r *transition, e *node, rec *matchRec, color Color, 
 			cr.k.value, cr.oldColor = 1-was.k.value, color
 		} else {
 			// From its characters as they showed, morphing.
-			snapMorph(was, rec.box.X, rec.box.Y, rec.box.X+tx, rec.box.Y+ty, color, cr)
+			if morph := morphFuncs.Load(); morph != nil {
+				morph.snap(was, rec.box.X, rec.box.Y, rec.box.X+tx, rec.box.Y+ty, color, cr)
+			}
 		}
 	}
 	headFor(&cr.k, 1, r.animation(), now)
@@ -929,6 +1007,9 @@ func (m *matches) fly(f *flight, e *node, shown, box Rect, uses []transitionUse,
 	if src == nil && f.srcID != 0 {
 		src = m.builtWith(uses, f.srcID)
 	}
+	if src != nil {
+		journalKeepNode(src)
+	}
 	if src != nil && f.morph {
 		// Its characters move into this one's.
 		src.flags |= flagInvisible
@@ -969,6 +1050,7 @@ func (m *matches) fly(f *flight, e *node, shown, box Rect, uses []transitionUse,
 	// look lays out nothing.
 	lab := f.r.animation().Oklab
 	look := mixLook(f.lookFrom, f.lookTo, k, lab)
+	journalKeepNode(e)
 	e.transform = look.turn
 	if f.morph {
 		// Its text as laid out, which its characters move to, as they
@@ -1036,6 +1118,7 @@ func (m *matches) flyOn(f *flight, id uint64, uses []transitionUse, now time.Tim
 	if x := rt.trans[f.copyIn]; e == nil || x == nil || x.ghost == nil || x.built == rt.frame || e.flags&flagInvisible != 0 {
 		return false // gone, or flying with another element of its Match
 	}
+	journalKeepNode(e)
 	r := f.r
 	box := Rect{e.x, e.y, e.w, e.h}
 	shown, moving := m.advance(f, box, now)
@@ -1105,6 +1188,7 @@ func (m *matches) show(e *node, r Rect, scaled bool) {
 // rather than each glyph a pixel at a time, and is the text at rest once
 // there.
 func (m *matches) pin(e *node, rest Rect) Point {
+	journalKeepNode(e)
 	_, _, s := m.rt.size()
 	around := m.around(e)
 	x, rx := snapTo(e.x-around.X, rest.X, s)
@@ -1125,15 +1209,6 @@ func (m *matches) around(e *node) Point {
 		}
 	}
 	return Point{}
-}
-
-// snapTo returns where to place a box at pos, s pixels a DIP, so that it
-// sits on the pixels as one at rest does, and what is left of the way to
-// pos.
-func snapTo(pos, rest, s float32) (placed, left float32) {
-	d := (pos - rest) * s
-	left = (d - float32(math.Round(float64(d)))) / s
-	return pos - left, left
 }
 
 // paint paints the elements flying in layer over it, as move listed them,

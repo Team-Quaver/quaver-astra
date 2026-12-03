@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"html"
 	"slices"
 	"strings"
 	"unicode"
@@ -82,13 +83,49 @@ func (st *viewState) writeText(b *strings.Builder, inf elemInfo, p ui.SelectedTe
 // text, as HTML and as Markdown.
 func (st *viewState) copyData(parts []ui.SelectedText) transfer.Data {
 	md := st.copyMarkdown(parts)
-	d := parser.New(st.doc.Extensions())
-	d.Set(md)
+	text := st.copyText(parts)
+	var body string
+	if owner, fm := st.inFrontmatter(parts); owner != nil {
+		// Metadata is not Markdown, which would read a comment as a
+		// heading and a dash as a list item: its lines are code.
+		body = `<pre><code class="language-` + html.EscapeString(owner.doc.Block(fm).Info()) + `">` + html.EscapeString(text) + "\n</code></pre>\n"
+	} else {
+		// A selection is not a document: lines of it that look like the
+		// fences of front matter, as code of YAML selected in part, are
+		// not any.
+		d := parser.New(st.doc.Extensions() &^ parser.ExtFrontmatter)
+		d.Set(md)
+		body = d.HTML()
+	}
 	return transfer.New(transfer.NewItem(
-		transfer.Bytes(transfer.Text, []byte(st.copyText(parts))),
-		transfer.Bytes(transfer.HTML, []byte(`<meta charset="utf-8">`+d.HTML())),
+		transfer.Bytes(transfer.Text, []byte(text)),
+		transfer.Bytes(transfer.HTML, []byte(`<meta charset="utf-8">`+body)),
 		transfer.Bytes(transfer.Markdown, []byte(md)),
 	))
+}
+
+// inFrontmatter returns the view and block of front matter that all the
+// selected parts are in, including views sharing this one's selection.
+func (st *viewState) inFrontmatter(parts []ui.SelectedText) (*viewState, int) {
+	var view *viewState
+	fm := 0
+	for _, p := range parts {
+		owner := st
+		inf, ok := owner.elem(p.ID)
+		for !ok {
+			next, _, found := owner.owner(p.ID)
+			if !found {
+				return nil, 0
+			}
+			owner = next
+			inf, ok = owner.elem(p.ID)
+		}
+		if owner.doc.Block(inf.block).Kind != parser.Frontmatter || view != nil && (view != owner || fm != inf.block) {
+			return nil, 0
+		}
+		view, fm = owner, inf.block
+	}
+	return view, fm
 }
 
 // markdownData returns Markdown as Copy as Markdown puts it on the
@@ -166,7 +203,7 @@ func (st *viewState) srcAt(inf elemInfo, r int, end bool) int {
 	d := st.doc
 	b := d.Block(inf.block)
 	switch b.Kind {
-	case parser.CodeBlock, parser.HTMLBlock, parser.MathBlock:
+	case parser.CodeBlock, parser.HTMLBlock, parser.MathBlock, parser.Frontmatter:
 		// Lines from inf.line on, each followed by a newline.
 		n := d.LineCount(inf.block)
 		for k := max(inf.line, 0); k < n; k++ {
@@ -194,12 +231,87 @@ func (st *viewState) srcAt(inf elemInfo, r int, end bool) int {
 }
 
 // copyMarkdown returns the Markdown of the selected parts, or of the
-// whole document when none is selected.
+// whole document when none is selected. The parts of views sharing the
+// selection (Options.ShareSelection) built within this one's blocks copy
+// as those views copy them, each as the Markdown of its own source,
+// between this one's.
 func (st *viewState) copyMarkdown(parts []ui.SelectedText) string {
-	d := st.doc
 	if len(parts) == 0 {
-		return d.Source()
+		return st.doc.Source()
 	}
+	runs := st.runs(parts)
+	if len(runs) == 1 && runs[0].st == st {
+		// This view's alone, with what it does not know at its ends.
+		return st.ownMarkdown(parts)
+	}
+	if len(runs) == 0 {
+		return st.copyText(parts)
+	}
+	var b strings.Builder
+	for k, r := range runs {
+		if k > 0 {
+			b.WriteString(st.separator(runs[k-1].last, r.first))
+		}
+		b.WriteString(r.st.copyMarkdown(parts[r.from:r.to]))
+	}
+	return b.String()
+}
+
+// mdRun is a run of selected parts that one view copies as Markdown:
+// this one, or a view sharing its selection within it. first and last
+// are where the run starts and ends among this view's blocks.
+type mdRun struct {
+	st          *viewState
+	from, to    int
+	first, last elemInfo
+}
+
+// runs splits the selected parts into runs of the views that know them.
+// Parts no view knows within a run (the text of blocks built by
+// Options.Block, Math or HTML) stay in it, and those between runs or at
+// the ends go.
+func (st *viewState) runs(parts []ui.SelectedText) []mdRun {
+	var runs []mdRun
+	for k, p := range parts {
+		owner, at, ok := st.owner(p.ID)
+		if !ok {
+			continue
+		}
+		if n := len(runs); n > 0 && runs[n-1].st == owner {
+			runs[n-1].to, runs[n-1].last = k+1, at
+			continue
+		}
+		runs = append(runs, mdRun{st: owner, from: k, to: k + 1, first: at, last: at})
+	}
+	return runs
+}
+
+// owner returns the view that copies element id, this one or a view
+// sharing its selection within it, and where the element is among this
+// view's blocks.
+func (st *viewState) owner(id uint64) (*viewState, elemInfo, bool) {
+	if inf, ok := st.elem(id); ok {
+		return st, inf, true
+	}
+	for _, n := range st.nested {
+		if n.st.knows(id) {
+			return n.st, elemInfo{id: id, block: n.block, line: -1}, true
+		}
+	}
+	return nil, elemInfo{}, false
+}
+
+// knows reports whether the view, or a view sharing its selection within
+// it, built element id.
+func (st *viewState) knows(id uint64) bool {
+	_, _, ok := st.owner(id)
+	return ok
+}
+
+// ownMarkdown returns the Markdown of the selected parts of this view's
+// own text.
+func (st *viewState) ownMarkdown(parts []ui.SelectedText) string {
+	d := st.doc
 	first, last := parts[0], parts[len(parts)-1]
 	fi, ok1 := st.elem(first.ID)
 	li, ok2 := st.elem(last.ID)
@@ -211,7 +323,7 @@ func (st *viewState) copyMarkdown(parts []ui.SelectedText) string {
 	b := st.srcAt(li, last.End, true)
 	atStart := first.Start == 0 && fi.line <= 0
 	atEnd := last.End >= utf8.RuneCountInString(last.Text)
-	if lb.Kind == parser.CodeBlock && atEnd {
+	if (lb.Kind == parser.CodeBlock || lb.Kind == parser.Frontmatter) && atEnd {
 		// Only the last chunk of lines ends the block.
 		atEnd = li.line+chunkLines >= d.LineCount(li.block)
 	}
@@ -225,7 +337,8 @@ func (st *viewState) copyMarkdown(parts []ui.SelectedText) string {
 		if fi.block == fb.Parent+1 && li.block != fi.block {
 			a = lineStartOf(d.Source(), fb.Start)
 		}
-	case fb.Kind == parser.CodeBlock:
+	case fb.Kind == parser.CodeBlock, fb.Kind == parser.Frontmatter:
+		// Front matter is never Fenced: its lines go without its fences.
 		if fb.Fenced && atEnd && fi.block == li.block {
 			a = lineStartOf(d.Source(), fb.Start)
 		}
@@ -238,7 +351,7 @@ func (st *viewState) copyMarkdown(parts []ui.SelectedText) string {
 		if lb.Next == d.Block(lb.Parent).Next && li.block != fi.block {
 			b = lineEndOf(d.Source(), lb.End)
 		}
-	case lb.Kind == parser.CodeBlock:
+	case lb.Kind == parser.CodeBlock, lb.Kind == parser.Frontmatter:
 		if lb.Fenced && !lb.Open && atStart && fi.block == li.block {
 			b = lb.End
 		}
@@ -248,9 +361,45 @@ func (st *viewState) copyMarkdown(parts []ui.SelectedText) string {
 	if b < a {
 		a, b = b, a
 	}
+	body := d.Source()[a:b]
 	prefix := st.openAt(fi.block, a)
 	suffix := st.closeAt(li.block, b)
-	return prefix + d.Source()[a:b] + suffix
+	// Emphasis's delimiters open and close nothing next to whitespace,
+	// as **bold **: what the selection has at its ends goes outside them.
+	var lead, trail string
+	if st.inEmphasis(fi.block, a) {
+		rest := strings.TrimLeftFunc(body, unicode.IsSpace)
+		lead, body = body[:len(body)-len(rest)], rest
+	}
+	if st.inEmphasis(li.block, b) {
+		rest := strings.TrimRightFunc(body, unicode.IsSpace)
+		trail, body = body[len(rest):], rest
+	}
+	if body == "" {
+		return lead + trail
+	}
+	return lead + prefix + body + suffix + trail
+}
+
+// inEmphasis reports whether the innermost span of block i whose syntax
+// copying completes, that offset at falls inside, is emphasis, strong or
+// strikethrough.
+func (st *viewState) inEmphasis(i, at int) bool {
+	in := st.doc.Inlines(i)
+	inner := -1
+	for k := range in {
+		if n := &in[k]; n.Start < at && at < n.End && st.openSyntax(in, k) != "" {
+			inner = k
+		}
+	}
+	if inner == -1 {
+		return false
+	}
+	switch in[inner].Kind {
+	case parser.Emphasis, parser.Strong, parser.Strikethrough:
+		return true
+	}
+	return false
 }
 
 func lineEndOf(src string, off int) int {

@@ -187,6 +187,41 @@ func TestZIndexOrder(t *testing.T) {
 	}
 }
 
+// zIndexSet says what the zIndex at the node's end does, as add reads it of
+// every element added rather than the zIndex itself: the two agree on an
+// element given a z-index, on one that has it taken back as its node is
+// built into again, and on one never given it, so a parent is zOrder only
+// under a child with one.
+func TestZIndexSet(t *testing.T) {
+	agree := func(when string, es ...*node) {
+		t.Helper()
+		for _, e := range es {
+			if e.zIndexSet != (e.zIndex != 0) {
+				t.Errorf("%s: zIndexSet is %t with a zIndex of %d", when, e.zIndexSet, e.zIndex)
+			}
+		}
+	}
+	var box, raised, plain *node
+	z := 2
+	tt := coreNewTester(func(c *context) {
+		box = coreBox(c).Size(60, 60)
+		box.Children(func() {
+			raised = coreBox(c).Size(20, 20).ZIndex(z)
+			plain = coreBox(c).Size(20, 20)
+		})
+	}, 60, 60)
+	agree("given a z-index", raised, plain)
+	if raised.zIndex != 2 || !box.zOrder {
+		t.Errorf("a child with a z-index of %d leaves its parent zOrder %t", raised.zIndex, box.zOrder)
+	}
+	z = 0
+	tt.Frame()
+	agree("the z-index taken back", raised, plain)
+	if box.zOrder {
+		t.Error("the parent is zOrder without a child that has a z-index")
+	}
+}
+
 // A z-index orders the element among its siblings alone: what is inside a
 // raised element moves with it, and does not reach past its parent's
 // siblings.
@@ -323,7 +358,7 @@ func TestZIndexAllocs(t *testing.T) {
 		plain.Frame()
 		raised.Frame()
 	}
-	a, b := testing.AllocsPerRun(50, plain.Frame), testing.AllocsPerRun(50, raised.Frame)
+	a, b := allocsPerRun(t, 50, plain.Frame), allocsPerRun(t, 50, raised.Frame)
 	if b > a {
 		t.Errorf("a frame allocates %.0f times with z-indexes, %.0f without", b, a)
 	}

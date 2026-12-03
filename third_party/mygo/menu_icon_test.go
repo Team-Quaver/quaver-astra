@@ -184,15 +184,18 @@ func TestContentMenuIcon(t *testing.T) {
 			m.Item("Nil").Icon((*MenuIcon)(nil))
 		})
 	}
-	_, _, s := contentWindow(t, view)
+	_, fw, s := contentWindow(t, view)
 	onMain(func() {
 		s.Send(platform.SurfaceEvent{Kind: platform.PointerDown, X: 50, Y: 50, Button: 1})
 		s.Send(platform.SurfaceEvent{Kind: platform.PointerUp, X: 50, Y: 50, Button: 1})
 		s.Frame()
 	})
 	onMain(func() {}) // the menu, posted
-	popups := fb.Popups()
-	items := popups[len(popups)-1].Menu.Items
+	popups := fb.WindowPopups(fw)
+	if len(popups) != 1 {
+		t.Fatalf("%d menus shown, want 1", len(popups))
+	}
+	items := popups[0].Menu.Items
 	if items[0].Icon != ic.p || items[1].Icon != nil || items[2].Icon != nil {
 		t.Errorf("the icons shown are %p, %p and %p, want %p, nil and nil", items[0].Icon, items[1].Icon, items[2].Icon, ic.p)
 	}

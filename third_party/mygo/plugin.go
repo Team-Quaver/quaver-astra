@@ -101,5 +101,8 @@ func notBound(name string) error {
 			return fmt.Errorf("the %s plugin is not used: call mygo.Use with it before App.Run", plugin)
 		}
 	}
+	if strings.HasPrefix(name, "mygo:window.") {
+		return fmt.Errorf("%s is not bound: call mygo.BindWindowControls in Go to let pages place their windows", name)
+	}
 	return fmt.Errorf("method %s is not bound", name)
 }

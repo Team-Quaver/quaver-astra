@@ -12,16 +12,57 @@ export interface LocaleChange {
   dir: Direction;
 }
 
-/** Controls for the window hosting the page, handy for custom title bars. */
+/**
+ * Controls for the window hosting the page, handy for custom title bars, and
+ * for a page that places its window itself. A title bar's (`minimize`,
+ * `maximize`, `unmaximize`, `toggleMaximize`, `isMaximized`,
+ * `toggleFullScreen`, `close` and `setTitle`) always work; the others reject
+ * unless the app calls `mygo.BindWindowControls()` in Go.
+ */
 export interface WindowControls {
   minimize(): Promise<void>;
   maximize(): Promise<void>;
   unmaximize(): Promise<void>;
   toggleMaximize(): Promise<void>;
   isMaximized(): Promise<boolean>;
+  isMinimized(): Promise<boolean>;
   toggleFullScreen(): Promise<void>;
+  setFullScreen(on: boolean): Promise<void>;
+  isFullScreen(): Promise<boolean>;
   close(): Promise<void>;
   setTitle(title: string): Promise<void>;
+  focus(): Promise<void>;
+  isFocused(): Promise<boolean>;
+  /**
+   * Sets the window's size, title bar included, in DIPs, as every length of
+   * the window is: a title bar of 32 is 32 of them, whatever the scale of the
+   * screen. A number that is not whole is rounded, as the window's own are.
+   */
+  setSize(width: number, height: number): Promise<void>;
+  /**
+   * Moves the window so that its top left corner is at x, y, in DIPs, on the
+   * screen they name. A compositor that places windows itself, as Wayland's
+   * does, may ignore it.
+   */
+  setPosition(x: number, y: number): Promise<void>;
+  /** Centers the window on the screen it is on. */
+  center(): Promise<void>;
+  /** Keeps the window above the others, or not. */
+  setAlwaysOnTop(on: boolean): Promise<void>;
+  isAlwaysOnTop(): Promise<boolean>;
+  /**
+   * The window's frame, in DIPs: the x and y of its top left corner on the
+   * screen it is on, and its width and height, title bar included.
+   */
+  getBounds(): Promise<WindowBounds>;
+}
+
+/** A window's frame in DIPs, as `WindowControls.getBounds` reads it. */
+export interface WindowBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 /**
@@ -47,6 +88,29 @@ export interface Channel<T = unknown> extends AsyncIterable<T> {
 }
 
 /**
+ * A stream of values to a Go method that takes a `*mygo.Source[T]`,
+ * passed to the call in its place: an upload's chunks, a recording's
+ * samples. The method receives the values in order, and its result
+ * arrives after the source is closed. A source serves one call.
+ */
+export interface Source<T = unknown> {
+  /**
+   * Sends a value to the Go method. The promise resolves once there is
+   * room for it: a method slower than the page holds `send` until it
+   * takes what it has, so a fast page does not pile values up in memory.
+   * It rejects once the source is closed, as when the method returned.
+   */
+  send(value: T): Promise<void>;
+  /**
+   * Ends the sending: the method's `Recv` returns `io.EOF` once it took
+   * the values sent before. The call still returns its result.
+   */
+  close(): void;
+  /** Whether the source is closed. */
+  readonly closed: boolean;
+}
+
+/**
  * The accent color and the accessibility settings of the desktop, as
  * `mygo.ThemePreferences` encodes them.
  */
@@ -67,15 +131,38 @@ export interface ThemePreferences {
   textScale: number;
 }
 
+/**
+ * The options of a call.
+ */
+export interface CallOptions {
+  /**
+   * Cancels the call when it is aborted: the Go method's context is
+   * canceled, and the promise rejects with the signal's reason, as
+   * `fetch` does. A method that takes no context runs to its end, and
+   * its reply is of no use.
+   */
+  signal?: AbortSignal;
+}
+
 /** The runtime MyGo injects into every page as `window.mygo`. */
 export interface Runtime {
   /** Calls a bound Go method, e.g. `call("Greeter.Greet", "Ada")`. */
   call<T = unknown>(method: string, ...args: unknown[]): Promise<T>;
   /**
+   * Calls a bound Go method, with the options of the call: a signal that
+   * cancels it.
+   */
+  callWith<T = unknown>(method: string, args: unknown[], options?: CallOptions): Promise<T>;
+  /**
    * Creates a channel to pass to a call of a Go method that streams values
    * through a `*mygo.Channel[T]` parameter. A channel serves one call.
    */
   channel<T = unknown>(onmessage?: (value: T) => void): Channel<T>;
+  /**
+   * Creates a source to pass to a call of a Go method that receives values
+   * through a `*mygo.Source[T]` parameter. A source serves one call.
+   */
+  source<T = unknown>(): Source<T>;
   /** Subscribes to a Go event. Returns a function that unsubscribes. */
   on<T = unknown>(event: string, listener: (payload: T) => void): () => void;
   /** Like `on`, but unsubscribes after the first event. */

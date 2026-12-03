@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,16 @@ import (
 var jsonOptions = json.JoinOptions(
 	jsonv1.FormatDurationAsNano(true),
 	jsontext.EscapeForJS(true),
+)
+
+// decodeOptions are jsonOptions for what pages send. A JavaScript string
+// may hold half of a surrogate pair, which text cut in the middle of an
+// emoji does, and JSON.stringify writes it as an escape that is no
+// character. It decodes as U+FFFD, as nothing else can stand for it in a
+// Go string; refusing it would leave the page's call without a reply.
+var decodeOptions = json.JoinOptions(
+	jsonOptions,
+	jsontext.AllowInvalidUTF8(true),
 )
 
 type service struct {
@@ -45,9 +56,13 @@ type method struct {
 	// is (streams).
 	chans   []bool
 	streams bool
-	result  reflect.Type
-	hasErr  bool
-	pc      uintptr
+	// sources marks the parameters that are sources (*Source[T]), which
+	// the page fills, and hasSources tells that any is.
+	sources    []bool
+	hasSources bool
+	result     reflect.Type
+	hasErr     bool
+	pc         uintptr
 }
 
 type eventInfo struct {
@@ -185,17 +200,30 @@ type namedFunc struct {
 func register(s *service) error {
 	ipc.Lock()
 	defer ipc.Unlock()
-	for _, x := range ipc.services {
-		if x.name == s.name {
-			return fmt.Errorf("mygo: a service named %s is already bound", s.name)
-		}
-	}
 	if ipc.methods == nil {
 		ipc.methods = map[string]*method{}
 	}
-	ipc.services = append(ipc.services, s)
+	if x := serviceNamed(s.name); x == nil {
+		ipc.services = append(ipc.services, s)
+	} else if x.internal && s.internal {
+		// MyGo's own services may be bound in parts, as mygo:window is.
+		x.methods = append(x.methods, s.methods...)
+	} else {
+		return fmt.Errorf("mygo: a service named %s is already bound", s.name)
+	}
 	for _, m := range s.methods {
 		ipc.methods[s.name+"."+m.name] = m
+	}
+	return nil
+}
+
+// serviceNamed returns the bound service of that name, or nil. ipc must be
+// locked.
+func serviceNamed(name string) *service {
+	for _, x := range ipc.services {
+		if x.name == name {
+			return x
+		}
 	}
 	return nil
 }
@@ -213,15 +241,21 @@ func newMethod(service, name string, fn reflect.Value) (*method, error) {
 	for i := start; i < ft.NumIn(); i++ {
 		p := ft.In(i)
 		isChan := p.Implements(channelParamType)
+		isSource := p.Implements(sourceParamType)
 		t := p
 		if isChan {
 			t = reflect.Zero(p).Interface().(channelParam).valueType()
+		}
+		if isSource {
+			t = reflect.Zero(p).Interface().(sourceParam).valueType()
 		}
 		if err := validateType(t); err != nil {
 			return nil, fmt.Errorf("mygo: %s: parameter %d: %w", where, i-start+1, err)
 		}
 		mi.params = append(mi.params, p)
 		mi.chans = append(mi.chans, isChan)
+		mi.sources = append(mi.sources, isSource)
+		mi.hasSources = mi.hasSources || isSource
 		mi.streams = mi.streams || isChan
 	}
 	switch ft.NumOut() {
@@ -254,6 +288,9 @@ func validateType(t reflect.Type) error {
 	if hasChannel(t, map[reflect.Type]bool{}) {
 		return fmt.Errorf("type %s holds a Channel, which can only be a parameter", t)
 	}
+	if hasSource(t, map[reflect.Type]bool{}) {
+		return fmt.Errorf("type %s holds a Source, which can only be a parameter", t)
+	}
 	return tsgen.Validate(t)
 }
 
@@ -278,19 +315,30 @@ func lookupMethod(name string) *method {
 }
 
 // call calls the method for the page of w whose context is page and whose
-// token is token.
-func (m *method) call(w *Window, page context.Context, token string, args []rawValue) (result any, err error) {
-	ctx, cancel := page, context.CancelFunc(nil)
+// token is token. parent is the context for this call.
+func (m *method) call(w *Window, page, parent context.Context, token string, args []rawValue) (result any, err error) {
+	ctx, cancel := parent, context.CancelFunc(nil)
 	var chans []*channel
 	if m.streams {
 		// The page closing a channel cancels the call. The channels close
 		// when it returns, before its result is sent.
-		ctx, cancel = context.WithCancel(page)
+		ctx, cancel = context.WithCancel(parent)
 		defer func() {
 			for _, c := range chans {
 				c.close(closedByGo)
 			}
 			cancel()
+		}()
+	}
+	var srcs []*source
+	if m.hasSources {
+		// The sources close when the method returns, before its result is
+		// sent; the page's send rejects from then on. The hooks have been
+		// set since Bind named the type.
+		defer func() {
+			if hooks := sourceHooksPtr.Load(); hooks != nil {
+				hooks.close(srcs)
+			}
 		}()
 	}
 	defer func() {
@@ -321,6 +369,26 @@ func (m *method) call(w *Window, page context.Context, token string, args []rawV
 			in = append(in, v)
 			continue
 		}
+		if m.sources[i] {
+			// The page passes the id of its source.
+			var id int64
+			if i < len(args) {
+				_ = json.Unmarshal(args[i], &id)
+			}
+			if id <= 0 {
+				return nil, fmt.Errorf("invalid argument %d: not a Source", i+1)
+			}
+			hooks := sourceHooksPtr.Load()
+			if hooks == nil {
+				return nil, fmt.Errorf("invalid argument %d: not a Source", i+1)
+			}
+			s := hooks.newSource(w, page, ctx, id, token)
+			srcs = append(srcs, s)
+			v := reflect.New(t.Elem())
+			v.Interface().(sourceParam).init(s)
+			in = append(in, v)
+			continue
+		}
 		if m.variadic && i == last {
 			for j := i; j < len(args); j++ {
 				v, err := decodeArg(args[j], t.Elem(), j)
@@ -341,6 +409,19 @@ func (m *method) call(w *Window, page context.Context, token string, args []rawV
 		}
 		in = append(in, v)
 	}
+	// Middleware wraps only the invocation: the arguments decode once,
+	// here, whatever their kind, and channels and sources close in the
+	// defers above.
+	// It gets a copy of in, which keeps in from escaping to the heap on
+	// the path of apps without middleware.
+	if r := runners.Load(); r != nil {
+		return r.run(ctx, m, slices.Clone(in))
+	}
+	return m.invoke(in)
+}
+
+// invoke calls the method with its decoded arguments.
+func (m *method) invoke(in []reflect.Value) (any, error) {
 	out := m.fn.Call(in)
 	if m.hasErr {
 		if e := out[len(out)-1]; !e.IsNil() {
@@ -355,7 +436,7 @@ func (m *method) call(w *Window, page context.Context, token string, args []rawV
 
 func decodeArg(raw rawValue, t reflect.Type, i int) (reflect.Value, error) {
 	v := reflect.New(t)
-	if err := json.Unmarshal(raw, v.Interface(), jsonOptions); err != nil {
+	if err := json.Unmarshal(raw, v.Interface(), decodeOptions); err != nil {
 		return reflect.Value{}, fmt.Errorf("invalid argument %d: %w", i+1, err)
 	}
 	return v.Elem(), nil
@@ -386,14 +467,35 @@ func handleCall(w *Window, ctx context.Context, raw string, trusted bool) {
 		ID int64      `json:"id"`
 		K  string     `json:"k"`
 		M  string     `json:"m"`
-		A  []rawValue `json:"a"` // shares raw
+		A  []rawValue `json:"a"`      // shares raw
+		C  bool       `json:"cancel"` // the page may cancel the call
 	}
-	if err := json.Unmarshal(stringBytes(raw), &m); err != nil {
+	if err := json.Unmarshal(stringBytes(raw), &m, decodeOptions); err != nil {
 		log.Printf("mygo: malformed call from window %d: %v", w.id, err)
 		return
 	}
 	var result any
 	var err error
+	page := ctx // Keep the page identity separate from the call's context.
+	if m.C {
+		// The page may cancel the call with a signal: the method gets a
+		// context of its own, which the page cancels. The call is
+		// remembered before it is made, so that it is remembered as run
+		// when it ends, unless the page goes away while it runs: a cancel
+		// that comes after the reply left for the page finds the id of a
+		// call that ran, and is dropped.
+		var cancel context.CancelFunc
+		if ctx != nil {
+			ctx, cancel = context.WithCancel(ctx)
+			w.addCancel(m.ID, m.K, cancel)
+		}
+		defer func() {
+			w.removeCancel(m.ID, m.K)
+			if cancel != nil {
+				cancel()
+			}
+		}()
+	}
 	if w.untrusted {
 		err = errors.New("this page is untrusted (PageOptions.Untrusted) and may not call Go methods")
 	} else if !trusted {
@@ -401,7 +503,7 @@ func handleCall(w *Window, ctx context.Context, raw string, trusted bool) {
 	} else if mi := lookupMethod(m.M); mi == nil {
 		err = notBound(m.M)
 	} else {
-		result, err = mi.call(w, ctx, m.K, m.A)
+		result, err = mi.call(w, page, ctx, m.K, m.A)
 	}
 	w.enqueue(encodeReply(m.ID, m.K, result, err), false)
 }
@@ -557,19 +659,99 @@ func encodeEvent(name string, payload any) (message, error) {
 	return message{b, p, closeBrace}, nil
 }
 
-// The service mygo:window backs window.mygo.window in the page.
-func init() {
-	err := bindFuncs("mygo:window",
-		namedFunc{"Minimize", func(ctx context.Context) { CallerWindow(ctx).Minimize() }},
-		namedFunc{"Maximize", func(ctx context.Context) { CallerWindow(ctx).Maximize() }},
-		namedFunc{"Unmaximize", func(ctx context.Context) { CallerWindow(ctx).Unmaximize() }},
-		namedFunc{"ToggleMaximize", func(ctx context.Context) { CallerWindow(ctx).ToggleMaximize() }},
-		namedFunc{"IsMaximized", func(ctx context.Context) bool { return CallerWindow(ctx).IsMaximized() }},
-		namedFunc{"ToggleFullScreen", func(ctx context.Context) { CallerWindow(ctx).ToggleFullScreen() }},
-		namedFunc{"Close", func(ctx context.Context) { CallerWindow(ctx).Close() }},
-		namedFunc{"SetTitle", func(ctx context.Context, title string) { CallerWindow(ctx).SetTitle(title) }},
-	)
-	if err != nil {
-		panic(err)
-	}
+// The service mygo:window backs window.mygo.window in the page: the
+// controls of the page's own window. They are the methods of Window itself,
+// so a page can do no more than its frame could do from Go, and an
+// untrusted page reaches none of them (handleCall refuses it first).
+//
+// Those of a title bar a page draws itself are bound in every app, the
+// first time a window has a page, so an app of native UI alone never builds
+// their method table at run time; the linker keeps them all the same, as
+// pageScripts, which binds them, is reachable from NewWindow. Those that
+// place the window, which reach more of Window and of the backends, are
+// bound by BindWindowControls. Each signature shares one closure (winDo,
+// winIs, winSet, winXY), which bindFuncs calls through reflect.
+var titleBarControls sync.Once
+
+func bindTitleBarControls() {
+	titleBarControls.Do(func() {
+		err := bindFuncs("mygo:window",
+			namedFunc{"Minimize", winDo((*Window).Minimize)},
+			namedFunc{"Maximize", winDo((*Window).Maximize)},
+			namedFunc{"Unmaximize", winDo((*Window).Unmaximize)},
+			namedFunc{"ToggleMaximize", winDo((*Window).ToggleMaximize)},
+			namedFunc{"IsMaximized", winIs((*Window).IsMaximized)},
+			namedFunc{"ToggleFullScreen", winDo((*Window).ToggleFullScreen)},
+			namedFunc{"Close", winDo((*Window).Close)},
+			namedFunc{"SetTitle", func(ctx context.Context, title string) { CallerWindow(ctx).SetTitle(title) }},
+		)
+		if err != nil {
+			panic(err)
+		}
+	})
+}
+
+var windowControls sync.Once
+
+// BindWindowControls lets pages place their own windows: it binds the
+// controls of currentWindow (mygo-runtime) beyond a title bar's, which
+// are setSize, setPosition, getBounds, center, focus, isFocused,
+// isMinimized, setFullScreen, isFullScreen, setAlwaysOnTop and
+// isAlwaysOnTop. Each does what the Window method of its name does to the
+// calling page's window, in DIPs; without BindWindowControls they reject.
+// A title bar's controls (minimize, maximize, unmaximize, toggleMaximize,
+// isMaximized, toggleFullScreen, close and setTitle) need no call.
+//
+// Only apps that call it link these controls, as Bind links what it binds.
+// It is safe from any goroutine, and calls after the first do nothing.
+func BindWindowControls() {
+	windowControls.Do(func() {
+		err := bindFuncs("mygo:window",
+			namedFunc{"IsMinimized", winIs((*Window).IsMinimized)},
+			namedFunc{"SetFullScreen", winSet((*Window).SetFullScreen)},
+			namedFunc{"IsFullScreen", winIs((*Window).IsFullScreen)},
+			namedFunc{"Focus", winDo((*Window).Focus)},
+			namedFunc{"IsFocused", winIs((*Window).IsFocused)},
+			namedFunc{"SetSize", winXY((*Window).SetSize)},
+			namedFunc{"SetPosition", winXY((*Window).SetPosition)},
+			namedFunc{"Center", winDo((*Window).Center)},
+			namedFunc{"SetAlwaysOnTop", winSet((*Window).SetAlwaysOnTop)},
+			namedFunc{"IsAlwaysOnTop", winIs((*Window).IsAlwaysOnTop)},
+			namedFunc{"GetBounds", func(ctx context.Context) pageBounds {
+				r := CallerWindow(ctx).Bounds()
+				return pageBounds{X: r.X, Y: r.Y, Width: r.Width, Height: r.Height}
+			}},
+		)
+		if err != nil {
+			panic(err)
+		}
+	})
+}
+
+// winDo, winIs, winSet and winXY make a method of the calling window one of
+// mygo:window.
+func winDo(f func(*Window)) func(context.Context) {
+	return func(ctx context.Context) { f(CallerWindow(ctx)) }
+}
+
+func winIs(f func(*Window) bool) func(context.Context) bool {
+	return func(ctx context.Context) bool { return f(CallerWindow(ctx)) }
+}
+
+func winSet(f func(*Window, bool)) func(context.Context, bool) {
+	return func(ctx context.Context, on bool) { f(CallerWindow(ctx), on) }
+}
+
+func winXY(f func(*Window, int, int)) func(context.Context, int, int) {
+	return func(ctx context.Context, a, b int) { f(CallerWindow(ctx), a, b) }
+}
+
+// pageBounds is a window's frame as a page reads it, in DIPs: the rectangle
+// of Window.Bounds with the names a page reads, which Rectangle's own fields
+// keep as Go has them, for the values that outlive the call.
+type pageBounds struct {
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
 }

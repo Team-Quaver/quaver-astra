@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/internal/wait"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -78,6 +79,43 @@ func TestFlyout(t *testing.T) {
 	// It closes with its parent.
 	parent.Destroy()
 	eventually(t, "the flyout closed with its parent", fl.IsDestroyed)
+}
+
+// TestNativeFlyoutClickKeepsKeyboard clicks the native UI of a flyout
+// that is not focusable, once it is drawn and in place: the click reaches its
+// content, and the keyboard stays in the parent (#2462).
+func TestNativeFlyoutClickKeepsKeyboard(t *testing.T) {
+	var parentClicks, clicks, frames atomic.Int32
+	parent := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, Content: ui.View(func(c *ui.Context) {
+		if ui.Box(c).Fill().Clicked() {
+			parentClicks.Add(1)
+		}
+	})})
+	parent.Focus()
+	eventually(t, "the parent focused", parent.IsFocused)
+	anchor := mygo.Rectangle{X: 10, Y: 10, Width: 20, Height: 20}
+	fl := mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Anchor: anchor, Width: 200, Height: 120, Content: ui.View(func(c *ui.Context) {
+		if ui.Box(c).Fill().Background(ui.RGB(255, 204, 0)).Clicked() {
+			clicks.Add(1)
+		}
+		frames.Add(1)
+	})})
+	defer fl.Destroy()
+	eventually(t, "a frame of the flyout", func() bool { return frames.Load() > 0 })
+	eventuallyAt(t, "the flyout below its anchor", fl, func() mygo.Rectangle {
+		c := parent.ContentBounds()
+		return mygo.Rectangle{X: c.X + anchor.X, Y: c.Y + anchor.Y + anchor.Height, Width: 200, Height: 120}
+	})
+	if !click(fl, 50, 50) {
+		t.Skip("click automation not available")
+	}
+	eventually(t, "the click in the flyout", func() bool { return clicks.Load() == 1 })
+	if n := parentClicks.Load(); n != 0 {
+		t.Errorf("the click in the flyout reached the parent too (%d)", n)
+	}
+	if fl.IsFocused() || !parent.IsFocused() {
+		t.Errorf("after a click in the flyout: flyout focused %v, parent focused %v", fl.IsFocused(), parent.IsFocused())
+	}
 }
 
 // eventuallyAt waits for a flyout to be at the bounds want returns.
@@ -293,6 +331,20 @@ func TestFlyoutEscape(t *testing.T) {
 	parent := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200})
 	parent.Focus()
 	eventually(t, "the parent focused", parent.IsFocused)
+	// escapeCloses presses Escape in fl and waits for it to close. Where
+	// it doesn't, it says where keys went before and after, where the
+	// platform tells.
+	escapeCloses := func(fl *mygo.Window, what string) {
+		t.Helper()
+		before := keyboardTarget(fl)
+		pressEscape(fl)
+		if !wait.Poll(fl.IsDestroyed) {
+			if before == "" {
+				t.Fatalf("%s never happened (waited %v)", what, wait.Guard)
+			}
+			t.Fatalf("%s never happened (waited %v): before the Escape, %s; now %s", what, wait.Guard, before, keyboardTarget(fl))
+		}
+	}
 	var handled, received atomic.Bool
 	native := mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Width: 150, Height: 100, Focusable: true, Content: ui.View(func(c *ui.Context) {
 		if handled.Load() && c.Shortcut(0, ui.KeyEscape) {
@@ -314,8 +366,7 @@ func TestFlyoutEscape(t *testing.T) {
 	}
 	// It no longer does, from the frame that handles the key on.
 	handled.Store(false)
-	pressEscape(native)
-	eventually(t, "the flyout of native UI closed", native.IsDestroyed)
+	escapeCloses(native, "the flyout of native UI closed")
 
 	parent.Focus()
 	eventually(t, "the parent focused", parent.IsFocused)
@@ -324,8 +375,7 @@ func TestFlyoutEscape(t *testing.T) {
 	page.Page().LoadHTML(`<input id=i autofocus>`, "")
 	waitFor(t, page, "document.activeElement && document.activeElement.id === 'i'")
 	eventually(t, "the page's flyout focused", page.IsFocused)
-	pressEscape(page)
-	eventually(t, "the page's flyout closed", page.IsDestroyed)
+	escapeCloses(page, "the page's flyout closed")
 
 	// A flyout of native UI showing a web view whose page has the
 	// keyboard closes on an Escape the page leaves.
@@ -354,8 +404,15 @@ func TestFlyoutEscape(t *testing.T) {
 	eventually(t, "the reader focused", reader.IsFocused)
 	v.Focus()
 	waitForPage(t, v.Page(), "document.hasFocus()")
-	pressEscape(reader)
-	eventually(t, "the reader closed", reader.IsDestroyed)
+	// Its web view, going with it, does not take the keyboard back to it:
+	// that would activate it again, after its parent was.
+	var again atomic.Int32
+	reader.OnFocus(func() { again.Add(1) })
+	escapeCloses(reader, "the reader closed")
+	mygo.RunOnMain(func() {}) // the events of its closing were reported
+	if n := again.Load(); n != 0 {
+		t.Errorf("the reader got the focus %d times as it closed", n)
+	}
 
 	// A popover of the system's (macOS) closes so too.
 	parent.Focus()
@@ -363,8 +420,7 @@ func TestFlyoutEscape(t *testing.T) {
 	popover := mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Width: 150, Height: 100, Focusable: true, Popover: true, Content: ui.View(func(c *ui.Context) {})})
 	defer popover.Destroy()
 	eventually(t, "the popover focused", popover.IsFocused)
-	pressEscape(popover)
-	eventually(t, "the popover closed", popover.IsDestroyed)
+	escapeCloses(popover, "the popover closed")
 }
 
 // TestTrayFlyout places a flyout next to a tray icon, below the macOS menu

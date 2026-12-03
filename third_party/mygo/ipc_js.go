@@ -20,6 +20,10 @@ func Bind(services ...any) {}
 // BindAs is Bind with an explicit service name: it binds nothing.
 func BindAs(name string, service any) {}
 
+// BindWindowControls lets pages place their own windows, which browsers do
+// not have: it binds nothing.
+func BindWindowControls() {}
+
 func bind(name string, svc any, internal bool) error { return nil }
 
 type callerKey struct{}

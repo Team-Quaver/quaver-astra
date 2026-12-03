@@ -155,6 +155,31 @@ func TestDragSelectScrollsAtEdge(t *testing.T) {
 	tt.Release(x, 299)
 }
 
+// A list running under a bar floating over its end, which its scroll
+// bars keep clear of (ScrollbarInsets), scrolls as a drag choosing rows
+// nears the bar, not only once it reaches the list's own edge.
+func TestDragSelectScrollsAboveBar(t *testing.T) {
+	s := &ListState{DragSelect: true}
+	s.Selection = &Selection[int]{}
+	tt := NewTester(func(c *Context) {
+		Box(c).Fill().Children(func() {
+			List(c, s, 200, func(i int) { Textf(c, "Row %d", i) }).Fill().Padding(0, 0, 84).ScrollbarInsets(0, 0, 84, 0)
+			Box(c).Absolute().Left(0).Bottom(0).Size(300, 84).Background(Color{A: 1})
+		})
+	}, 300, 300)
+	tt.Frame()
+	st := s.frame.e.st
+	x, y := rowCenter(t, tt, "Row 1")
+	tt.Press(x, y)
+	tt.Move(x, y+3)
+	tt.Move(x, 300-84-8)
+	tt.Frame()
+	if st.scrollY <= 0 {
+		t.Errorf("held just above the bar: scrolled to %v", st.scrollY)
+	}
+	tt.Release(x, 300-84-8)
+}
+
 // In a list shorter than its two edges, a drag held below its middle
 // scrolls it down and one held above scrolls it up.
 func TestDragSelectShortListScrollsTowardThePointer(t *testing.T) {

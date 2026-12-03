@@ -146,7 +146,7 @@ func TestTransitionMatchesElements(t *testing.T) {
 	if p := tt.Image().RGBAAt(30, 35); p.R < 200 || p.B > 50 {
 		t.Errorf("appearing, the hero is %v, not the thumbnail's red", p)
 	}
-	if c := keyed(tt, "hero").bg; c != RGB(255, 0, 0) {
+	if c := shownBackground(keyed(tt, "hero")); c != RGB(255, 0, 0) {
 		t.Errorf("appearing, the hero's background is %v, not the thumbnail's red", c)
 	}
 	*now = now.Add(50 * time.Millisecond)
@@ -154,7 +154,7 @@ func TestTransitionMatchesElements(t *testing.T) {
 	if b := keyed(tt, "hero").Bounds(); !nearRect(b, Rect{60, 65, 120, 60}) {
 		t.Errorf("halfway, the hero shows at %v", b)
 	}
-	if c := keyed(tt, "hero").bg; c.R < 100 || c.B < 100 {
+	if c := shownBackground(keyed(tt, "hero")); c.R < 100 || c.B < 100 {
 		t.Errorf("halfway, the hero's background is %v, not between red and blue", c)
 	}
 	if keyed(tt, "hero").st.world.Set {
@@ -391,6 +391,41 @@ func leavingUnder(p *node) []*node {
 		}
 	}
 	return gs
+}
+
+// Two elements under one parent leave one frame apart: their copies go
+// out in the order the elements were built in, though one of them left
+// before the other, and its copy was already under the parent.
+func TestTransitionExitsOneFrameApartKeepOrder(t *testing.T) {
+	first, second := true, true
+	tr := ElementTransition{Duration: 100 * time.Millisecond, Ease: Linear, Exit: &Motion{X: 15}}
+	tt, now := clockTester(func(c *context) {
+		coreRow(c).Size(200, 40).Children(func() {
+			if first {
+				coreBox(c).Key(0).Size(20, 20).Background(RGB(255, 0, 0)).Transition(tr)
+			}
+			if second {
+				coreBox(c).Key(1).Size(20, 20).Background(RGB(0, 255, 0)).Transition(tr)
+			}
+		})
+	}, 200, 40)
+	// The first leaves.
+	first = false
+	tt.Frame()
+	*now = now.Add(50 * time.Millisecond)
+	tt.Frame()
+	// The second leaves, one frame after the first.
+	second = false
+	tt.Frame()
+	var order []Color
+	for g := tt.rt.c.root.first.first; g != nil; g = g.next {
+		if g.leaving != 0 {
+			order = append(order, g.bg)
+		}
+	}
+	if !slices.Equal(order, []Color{RGB(255, 0, 0), RGB(0, 255, 0)}) {
+		t.Fatalf("the copies leaving go in the order %v, not the order they were built in", order)
+	}
 }
 
 func TestTransitionEntersAndExitsBlurred(t *testing.T) {
@@ -664,4 +699,117 @@ func TestTransitionMotionPercent(t *testing.T) {
 	if len(gs) != 1 || !within(gs[0].x, 105, 0.01) || !within(gs[0].y, 105, 0.01) {
 		t.Fatalf("halfway out, the copies are %v", gs)
 	}
+}
+
+// TestTransitionExitDelay checks that the Exit waits Animation's Delay
+// unless ExitDelay says otherwise: a positive one is how long it waits,
+// a negative one means it does not.
+func TestTransitionExitDelay(t *testing.T) {
+	ms := time.Millisecond
+	for _, tc := range []struct {
+		name  string
+		delay time.Duration // Animation's Delay
+		t     ElementTransition
+		// whether the copy has moved 50 ms after the element is removed,
+		// and, if it waits, 50 ms after the wait
+		movedAt50, movedAfterWait bool
+	}{
+		{"none", 200 * ms, ElementTransition{}, false, true},
+		{"negative", 200 * ms, ElementTransition{ExitDelay: -1}, true, false},
+		{"negative with ExitDuration", 200 * ms, ElementTransition{ExitDelay: -1, ExitDuration: 100 * ms}, true, false},
+		{"positive", 0, ElementTransition{ExitDelay: 200 * ms, ExitDuration: 100 * ms}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shown := true
+			tr := tc.t
+			tr.Animation = &Animation{Duration: 100 * ms, Ease: Linear, Delay: tc.delay}
+			tr.Exit = &Motion{X: 15}
+			tt, now := clockTester(func(c *context) {
+				coreRow(c).Size(200, 40).Background(RGB(255, 255, 255)).Children(func() {
+					if shown {
+						coreBox(c).Key("x").Size(20, 20).Background(RGB(255, 0, 0)).Transition(tr)
+					}
+				})
+			}, 200, 40)
+			*now = now.Add(500 * ms)
+			tt.Frame()
+			shown = false
+			tt.Frame()
+			// The copy has moved over x = 23 once it is no longer white.
+			moved := func() bool { return tt.Image().RGBAAt(23, 10).G < 250 }
+			*now = now.Add(50 * ms)
+			tt.Frame()
+			if got := moved(); got != tc.movedAt50 {
+				t.Errorf("50 ms after it goes, the copy moved is %v, not %v", got, tc.movedAt50)
+			}
+			if !tc.movedAfterWait {
+				return
+			}
+			*now = now.Add(150 * ms)
+			tt.Frame()
+			*now = now.Add(50 * ms)
+			tt.Frame()
+			if !moved() {
+				t.Error("50 ms after the wait, the copy has not moved")
+			}
+		})
+	}
+}
+
+// A child pinned to its parent's far corner follows the parent's Size
+// transition, whatever its own Transition does not animate: it goes
+// with the layout of each in-between size, and only what it animates
+// moves on its own, toward the final place.
+func TestTransitionChildFollowsParentSize(t *testing.T) {
+	const d = 100 * time.Millisecond
+	// grow runs a parent growing in the dimension (w, h) over d, and
+	// returns the child's place at 0, 25, 50 and 100 ms, and a second
+	// later.
+	grow := func(child *ElementTransition, width bool) (xs, ys [5]float32) {
+		pw, ph := float32(120), float32(44)
+		tt, now := clockTester(func(c *context) {
+			coreBox(c).Size(300, 300).Children(func() {
+				coreBox(c).Key("parent").Size(pw, ph).Transition(ElementTransition{Size: true, Duration: d, Ease: Linear}).Children(func() {
+					e := keep("child", coreBox(c).Key("child")).Size(20, 20).Absolute().Bottom(0).Right(0)
+					if child != nil {
+						e.Transition(*child)
+					}
+				})
+			})
+		}, 300, 300)
+		if width {
+			pw = 200
+		} else {
+			ph = 200
+		}
+		last := time.Duration(0)
+		for i, at := range []time.Duration{0, 25 * time.Millisecond, 50 * time.Millisecond, d, d + time.Second} {
+			*now = now.Add(at - last)
+			last = at
+			tt.Frame()
+			e := keyed(tt, "child")
+			xs[i], ys[i] = e.x, e.y
+		}
+		return xs, ys
+	}
+	follows := [5]float32{24, 63, 102, 180, 180}
+	same := func(name string, got, want [5]float32) {
+		t.Helper()
+		if got != want {
+			t.Errorf("%s: %v, not %v", name, got, want)
+		}
+	}
+	_, ys := grow(nil, false)
+	same("child without a Transition, top", ys, follows)
+	_, ys = grow(&ElementTransition{Colors: true, Duration: d}, false)
+	same("child animating colors only, top", ys, follows)
+	// A child animating its position heads for the place the layout gives
+	// it at each frame, which moves with the parent: it is not at its
+	// final place before the parent is.
+	_, ys = grow(&ElementTransition{Position: true, Duration: d, Ease: Linear}, false)
+	same("child animating position, top", ys, follows)
+	// Animating its height alone, a child pinned to the right edge still
+	// follows the parent's width.
+	xs, _ := grow(&ElementTransition{Height: true, Duration: d}, true)
+	same("child animating height only, left", xs, [5]float32{100, 120, 140, 180, 180})
 }

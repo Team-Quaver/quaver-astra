@@ -7,6 +7,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// defaultScrollMargin is how many lines the editor keeps above
+// and below the caret as it reveals it, as Zed's vertical_scroll_margin.
+const defaultScrollMargin = 3
+
 // State is a code editor's state, kept by the app across
 // frames: the buffer it edits, its options, and what the editor keeps of
 // its own, as its selections, folds and scroll position. Set the options
@@ -21,10 +25,12 @@ type State struct {
 	// 1.5 when 0.
 	LineHeight float32
 	// TabSize is how many columns a tab and a level of indentation take:
-	// the language's, else 4, when 0.
+	// the language's, else 4, when 0 — with IndentDetect, the step the
+	// text's own lines take, when they take it with spaces.
 	TabSize int
 	// Indent says whether indenting inserts tabs or spaces: as the
-	// language's files usually do (Go's tabs) by default.
+	// language's files usually do (Go's tabs) by default, or as the text
+	// itself is indented, with IndentDetect.
 	Indent IndentStyle
 	// SoftWrap wraps lines at the editor's width, or at WrapColumn
 	// columns when narrower.
@@ -33,6 +39,11 @@ type State struct {
 	// LineNumbers shows the numbers of lines in the gutter, absolute by
 	// default.
 	LineNumbers LineNumbers
+	// GutterDigits is the minimum number of digits reserved for line
+	// numbers, as Monaco's lineNumbersMinChars: 0 is the default of three,
+	// and 1 or 2 make a narrower gutter. The gutter still grows when line
+	// numbers need more digits.
+	GutterDigits int
 	// ReadOnly makes the text selectable and copyable, not editable.
 	ReadOnly bool
 	// Whitespace says where spaces and tabs show as dots and arrows:
@@ -45,6 +56,12 @@ type State struct {
 	// NoScrollPastEnd stops scrolling at the last line rather than
 	// letting it scroll up to the top.
 	NoScrollPastEnd bool
+	// ScrollMargin is how many lines to keep above and below the
+	// caret when scrolling it into view. Zero uses the default of three
+	// lines, a positive value sets that many lines, and a negative value
+	// removes the margin. The margin shrinks to fit the viewport and
+	// stops at the scroll limits.
+	ScrollMargin int
 	// NoAutoClose stops closing brackets and quotes as they are typed.
 	NoAutoClose bool
 	// NoFolding hides the fold markers of the gutter and turns folding
@@ -52,12 +69,15 @@ type State struct {
 	NoFolding bool
 	// NoActiveLine stops highlighting the lines with a caret.
 	NoActiveLine bool
-	// CursorShape is the shape of the carets: bars by default, or blocks
-	// over the character after them, as Vim's normal mode has, or
-	// underlines, as its pending operators do.
+	// CursorShape is the shape of the carets: bars by default, blocks
+	// over the character after them, as Vim's normal mode has,
+	// underlines, as its pending operators do, or none to hide them.
 	CursorShape CursorShape
 	// FitContent makes the editor as high as its lines, to show in a
-	// scroll view or a list, rather than scrolling them itself.
+	// scroll view or a list, rather than scrolling them itself. The
+	// containers around it scroll it: its find bar and go to line bring
+	// their text into view through them, and the bars stick to the top of
+	// the part of the text those containers show.
 	FitContent bool
 	// KeepScrollbars keeps the thumbs of the scroll bars, and the marks
 	// of the carets on the vertical one, showing while the text has
@@ -69,6 +89,12 @@ type State struct {
 	// text; the wheel, the keys and SetScrollY still scroll it.
 	KeepScrollbars bool
 	NoScrollbars   bool
+	// Scrollbar styles the editor's scroll bars, as a theme's
+	// ScrollbarStyle does: their track and thumb colors, the widths of
+	// their bars and thumbs, their corners and shortest thumb. Its zero
+	// fields follow the theme's; its TrackWidth, 0, is 10 DIPs unless the
+	// theme's style sets one, as the editor's bar has always been.
+	Scrollbar ui.ScrollbarStyle
 	// Placeholder shows while the buffer is empty.
 	Placeholder string
 	// Label names the editor for assistive technology.
@@ -101,6 +127,13 @@ type State struct {
 	// OnDefinition is called for Cmd+click (Ctrl+click elsewhere) and F12
 	// on a word, as to go to its definition.
 	OnDefinition func(offset int)
+	// NoDefinitionClick leaves Cmd+click to the editor's other clicks,
+	// with no link under it: F12 and the context menu still go to the
+	// definition.
+	NoDefinitionClick bool
+	// NoDefinitionLink shows no link under the pointer with Cmd held,
+	// though Cmd+click still goes to the definition.
+	NoDefinitionLink bool
 	// OnGutterClick is called for a click on a line's number, as to set a
 	// breakpoint.
 	OnGutterClick func(line int)
@@ -160,6 +193,12 @@ const (
 	IndentAuto IndentStyle = iota
 	IndentSpaces
 	IndentTabs
+	// IndentDetect indents as the text's own lines do, as DetectIndent
+	// reads them, and as the language's files do when none of them is
+	// indented, or when the language writes its files with tabs and the
+	// text only leans to spaces. The text is read when the buffer is set,
+	// not on every edit.
+	IndentDetect
 )
 
 // LineNumbers is how the gutter numbers lines.
@@ -198,6 +237,9 @@ const (
 	CursorBlock
 	// CursorUnderline underlines the character after the caret.
 	CursorUnderline
+	// CursorNone hides the carets without arming the blink timer, as
+	// when the app draws its own carets over the editor.
+	CursorNone
 )
 
 // GutterMark marks a line in the gutter.
@@ -224,16 +266,24 @@ type TextBackground struct {
 }
 
 func (st *State) options() options {
+	scrollMargin := defaultScrollMargin
+	if st.ScrollMargin > 0 {
+		scrollMargin = st.ScrollMargin
+	} else if st.ScrollMargin < 0 {
+		scrollMargin = 0
+	}
 	return options{
 		readOnly: st.ReadOnly, font: st.Font, lineHeight: st.LineHeight, tabSize: st.TabSize, indent: st.Indent,
 		wrap: st.SoftWrap, wrapColumn: st.WrapColumn, lineNumbers: st.LineNumbers, whitespace: st.Whitespace,
-		wrapGuides: st.WrapGuides, indentGuides: !st.NoIndentGuides, scrollPastEnd: !st.NoScrollPastEnd && !st.FitContent,
-		keepScrollbars: st.KeepScrollbars, hideScrollbars: st.NoScrollbars,
+		wrapGuides: st.WrapGuides, indentGuides: !st.NoIndentGuides,
+		scrollPastEnd: !st.NoScrollPastEnd && !st.FitContent, scrollMargin: scrollMargin,
+		keepScrollbars: st.KeepScrollbars, hideScrollbars: st.NoScrollbars, scrollbar: st.Scrollbar,
 		autoClose: !st.NoAutoClose, folding: !st.NoFolding, activeLine: !st.NoActiveLine, cursorShape: st.CursorShape, fitContent: st.FitContent,
 		placeholder: st.Placeholder, label: st.Label, theme: st.Theme, bindings: st.Bindings, gutterMarks: st.GutterMarks,
 		backgrounds: st.LineBackgrounds, textBgs: st.TextBackgrounds, diffBase: st.DiffBase, onCompletion: st.OnCompletion, onHover: st.OnHover, onDefinition: st.OnDefinition,
 		hoverDelay: st.HoverDelay, noPointerHover: st.NoPointerHover,
-		onGutterClick: st.OnGutterClick, contextMenu: st.ContextMenu, onInput: st.OnInput, noInputMethod: st.NoInputMethod, minDigits: 3,
+		noDefinitionClick: st.NoDefinitionClick, noDefinitionLink: st.NoDefinitionLink,
+		onGutterClick: st.OnGutterClick, contextMenu: st.ContextMenu, onInput: st.OnInput, noInputMethod: st.NoInputMethod, minDigits: gutterDigits(st.GutterDigits),
 		renderFindBar: st.RenderFindBar, renderGoToLine: st.RenderGoToLine,
 		renderCompletions: st.RenderCompletions, renderHover: st.RenderHover,
 	}
@@ -294,7 +344,7 @@ func (st *State) SelectedText() string {
 // Insert replaces each selection with text, as typing or pasting it.
 func (st *State) Insert(text string) {
 	st.ensure()
-	st.ed.retry(func() bool { st.ed.paste(text); return true })
+	st.ed.retry(func() bool { st.ed.paste(text, false); return true })
 }
 
 // Run runs a command as its key would, and reports whether it did
@@ -305,16 +355,21 @@ func (st *State) Run(cmd Command) bool {
 }
 
 // GoTo puts the caret at a line and column, from 0, and scrolls it to
-// the middle of the editor.
+// the middle of the editor: an editor as high as its lines has no scroll
+// of its own, so the containers around it take the line into view.
 func (st *State) GoTo(p Pos) {
 	st.ensure()
 	off := offsetOf(st.ed.view.text, p)
 	st.ed.setSels([]sel{st.ed.newSel(off, off)}, revealCenter)
+	st.ed.askRevealNow(off)
 }
 
-// ScrollTo scrolls a line to the top of the editor.
+// ScrollTo scrolls a line to the top of the editor. The position asked
+// for stands, as SetScrollY's does, though the editor is there already:
+// it drops a pending reveal of the selections.
 func (st *State) ScrollTo(line int) {
 	st.ensure()
+	st.ed.reveal = revealNone
 	st.ed.setScroll(st.ed.view.heights.top(line))
 }
 
@@ -325,6 +380,7 @@ func (st *State) ScrollY() float64 { return st.ed.scrollY }
 
 func (st *State) SetScrollY(y float64) {
 	st.ensure()
+	st.ed.reveal = revealNone
 	st.ed.setScroll(y)
 }
 
@@ -344,6 +400,32 @@ func (st *State) ViewportHeight() float64 { return float64(st.ed.viewH) }
 func (st *State) LineTop(line int) float64 {
 	st.ensure()
 	return st.ed.view.heights.top(line)
+}
+
+// TextX returns where the text starts in the editor's box, right of the
+// gutter, in DIPs, as the last frame laid it out. Unlike a Rect, it stays
+// as the text scrolls sideways: what belongs to a line rather than to a
+// place in it, as a mark beside its number, is drawn left of TextX at the
+// Y of the line's Rect.
+func (st *State) TextX() float32 { return st.ed.textX }
+
+// Rect returns where the caret at byte offset off shows, in DIPs from the
+// top left of the editor's box, as the last frame laid it out, and whether
+// its line shows: a line a fold hides doesn't. It is as high as a row; the
+// row of off, with SoftWrap. A hosted frame around text draws its edges
+// from the Rect of its first and last offsets, in an element's DrawOver.
+// For a line far from the view with SoftWrap, Y may be an estimate for a
+// few frames, as LineTop's is.
+func (st *State) Rect(off int) (ui.Rect, bool) {
+	st.ensure()
+	off = max(0, min(off, st.ed.view.text.Len()))
+	r, ok := st.ed.caretRect(off)
+	if !ok {
+		return ui.Rect{}, false
+	}
+	r.X += st.ed.textX - st.ed.scrollX
+	r.Y -= float32(st.ed.scrollY)
+	return r, true
 }
 
 // Find opens the find bar with query, and selects its first match after
@@ -476,6 +558,81 @@ func (st *State) SetInlays(inlays []Inlay) {
 	st.ed.setInlays(inlays)
 }
 
+// SetReplacements shows ranges of the text as something else, as text,
+// as an element, or as nothing, as a Markdown editor hides the marks of
+// emphasis and draws a check box in place of "[ ]": they move with the
+// edits until set again, as inlays do. Set them again as the text or the
+// selections change, as such an editor shows the marks of the lines with
+// a caret. Empty ranges, and ranges overlapping one before them, are left
+// out.
+//
+// A range may cover lines: the lines it covers from their start through
+// their newline show no rows, as folded ones, but the one it starts on
+// when it shows something there; the line it ends in shows what follows
+// it.
+func (st *State) SetReplacements(rs []Replacement) {
+	st.ensure()
+	st.ed.setReplacements(rs)
+}
+
+// Replacements returns the replacements shown, where the edits since
+// moved them.
+func (st *State) Replacements() []Replacement { return slices.Clone(st.ed.view.repls) }
+
+// SetBlocks shows elements between the lines of the text, as an image
+// under the line naming it: each as high as its element is laid out, and
+// only those in view built. They move with the edits until set again, a
+// block going with its line's text. Deleting that line attaches the block
+// to the surviving line at that position, with Above unchanged.
+// Set them again as the text changes: those at the place of one shown
+// keep their elements and heights, so this is cheap in every frame.
+// Blocks of lines that don't exist are left out.
+//
+// A block on a line a replacement hides shows in place of the lines the
+// replacement covers, as a table drawn in place of its source; a fold
+// hides the blocks of its lines.
+func (st *State) SetBlocks(blocks []Block) {
+	st.ensure()
+	st.ed.setBlocks(blocks)
+}
+
+// Blocks returns the blocks shown, where the edits since moved them.
+func (st *State) Blocks() []Block {
+	st.ensure()
+	out := make([]Block, len(st.ed.view.blocks))
+	for i := range out {
+		out[i] = st.ed.view.blocks[i].Block
+	}
+	return out
+}
+
+// SetLineStyles draws lines in other fonts, as a Markdown editor's
+// headings in larger type: each line's rows are as high as its style
+// makes them, and only the lines in view are laid out still. They move
+// with the edits until set again, a style going with its line's text.
+// Set them again as the text changes: setting the same styles costs
+// nothing, and a change lays out again only the lines whose style
+// changed. Styles of lines that don't exist are left out, and the last
+// given for a line wins. A diff's sides take none.
+//
+// The gutter numbers styled lines in the editor's font, on the baseline
+// of their first row, and a replacement's element without a Width is as
+// wide as the line's rows are high.
+func (st *State) SetLineStyles(styles []LineStyle) {
+	st.ensure()
+	st.ed.setLineStyles(styles)
+}
+
+// LineStyles returns the styles shown, where the edits since moved them.
+func (st *State) LineStyles() []LineStyle {
+	st.ensure()
+	out := make([]LineStyle, len(st.ed.view.lineStyles))
+	for i, s := range st.ed.view.lineStyles {
+		out[i] = s.LineStyle
+	}
+	return out
+}
+
 // SetSuggestion shows text at offset, muted, as an edit prediction:
 // Tab inserts it, and an edit or a move of the caret drops it. An empty
 // text takes it away.
@@ -503,4 +660,13 @@ func (st *State) ensure() {
 		ed.init(st.Buffer, st.options(), ui.LightTheme())
 	}
 	ed.sync()
+}
+
+// gutterDigits is the gutter's digits for State.GutterDigits: three when it
+// is not set.
+func gutterDigits(n int) int {
+	if n < 1 {
+		return 3
+	}
+	return n
 }

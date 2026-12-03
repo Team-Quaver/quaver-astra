@@ -188,3 +188,15 @@ func TestSwapFilesKeepsTheRunningExecutable(t *testing.T) {
 		t.Errorf("after the update the list names %q, want %q", list, want)
 	}
 }
+
+// An update with no entries is refused, and leaves the app as it was.
+func TestSwapFilesEmpty(t *testing.T) {
+	target := swapTree(t, map[string]string{"app.exe": "v1"}, []string{"app.exe"})
+	if err := swapFiles(t.TempDir(), target); err == nil {
+		t.Fatal("swapFiles took an empty update")
+	}
+	got, list := swapState(t, target)
+	if want := map[string]string{"app.exe": "v1"}; !maps.Equal(got, want) || !slices.Equal(list, []string{"app.exe"}) {
+		t.Errorf("after the empty update the app holds %v, listing %q", got, list)
+	}
+}

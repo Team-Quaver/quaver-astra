@@ -157,7 +157,7 @@ func (e *node) spanStyle() (Span, float32) {
 		s.UnderlineOffset, s.offsetSet = t.decoOffset, true
 	}
 	if t.set&setStroke != 0 {
-		s.strokeWidth, s.strokeColor, s.strokeSet = t.strokeWidth, t.strokeColor, true
+		s.Stroke, s.strokeSet = TextStroke{t.strokeWidth, t.strokeColor}, true
 	}
 	if t.set&setShadow != 0 {
 		s.Shadow, s.shadowSet = t.shadow, true
@@ -169,13 +169,22 @@ func (e *node) spanStyle() (Span, float32) {
 		// The background of an inline element is that of its text.
 		s.Background = e.bg
 	}
+	// Its corners and its padding round and pad that background, which
+	// then hugs its glyphs, as those of an inline box on the web. A span
+	// has one radius, its largest corner's, and pads its sides alike past
+	// the start's: the end gets the smaller of the two.
+	s.Radius = max(e.radius[0], e.radius[1], e.radius[2], e.radius[3])
+	start, end := e.pad[e.startSide()], e.pad[e.endSide()]
+	s.PaddingX = min(start, end)
+	s.PaddingStart = start - s.PaddingX
+	s.PaddingY = max(e.pad[0], e.pad[2])
 	// What dims the element dims its text, and what hides it keeps its
 	// room in the line but paints none of it, as CSS's visibility: hidden.
 	alpha := float32(1)
 	switch {
 	case e.flags&flagInvisible != 0:
 		alpha = 0
-	case e.flags&flagDisabled != 0 && !e.undimmed:
+	case e.flags&flagDisabled != 0 && !e.undimmed && !e.theme().DisableAutoDimming:
 		alpha = 0.5
 	}
 	if e.opacitySet {
@@ -189,7 +198,7 @@ func (e *node) spanStyle() (Span, float32) {
 			s.DecorationColor, s.decoColorSet = r.decoColor, r.decoColor.A == 0
 		}
 		if r.set&setStroke != 0 {
-			s.strokeWidth, s.strokeColor, s.strokeSet = r.strokeWidth, r.strokeColor, true
+			s.Stroke, s.strokeSet = TextStroke{r.strokeWidth, r.strokeColor}, true
 		}
 		if r.set&setShadow != 0 {
 			s.Shadow, s.shadowSet = r.shadow, true
@@ -211,8 +220,9 @@ func (s Span) faded(alpha float32) Span {
 		s.DecorationColor = c.Alpha(alpha)
 		s.decoColorSet = s.DecorationColor.A == 0
 	}
-	if s.strokeSet {
-		s.strokeColor = s.strokeColor.Alpha(alpha)
+	if _, ok := s.stroke(); ok {
+		s.Stroke.color = s.Stroke.color.Alpha(alpha)
+		s.strokeSet = true
 	}
 	if _, ok := s.shadow(); ok {
 		s.Shadow.color = s.Shadow.color.Alpha(alpha)
@@ -250,8 +260,13 @@ func over(s, base Span) Span {
 	if s.Background.A == 0 {
 		s.Background = base.Background
 	}
-	if !s.strokeSet {
-		s.strokeWidth, s.strokeColor, s.strokeSet = base.strokeWidth, base.strokeColor, base.strokeSet
+	if s.Radius == 0 && s.PaddingX == 0 && s.PaddingY == 0 && s.PaddingStart == 0 {
+		// Each span of an inline element, one when it is plain text,
+		// takes its corners and padding.
+		s.Radius, s.PaddingX, s.PaddingY, s.PaddingStart = base.Radius, base.PaddingX, base.PaddingY, base.PaddingStart
+	}
+	if _, ok := s.stroke(); !ok {
+		s.Stroke, s.strokeSet = base.Stroke, base.strokeSet
 	}
 	if _, ok := s.shadow(); !ok {
 		s.Shadow, s.shadowSet = base.Shadow, base.shadowSet

@@ -1,0 +1,54 @@
+name: Contributors
+
+# The history the website's /contributors page draws: scripts/contributors.ts
+# writes it from main's whole history, and this publishes it on the
+# contributors branch, which the page fetches. Every day, and by hand. The
+# branch holds one commit, replaced each time, so that a file rewritten
+# daily doesn't pile up in the repository.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contributors
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # push the contributors branch
+    steps:
+      # The whole history, with the files' contents: the script counts the
+      # lines of every commit's changes. It fetches the contributors branch
+      # too, to compare with.
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Write the history
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun scripts/contributors.ts --out "$RUNNER_TEMP/contributors.json"
+      - name: Publish it on the contributors branch
+        run: |
+          if [ "$(git show origin/contributors:contributors.json 2>/dev/null | sha256sum)" = "$(sha256sum < "$RUNNER_TEMP/contributors.json")" ]; then
+            echo "the history is published already"
+            exit 0
+          fi
+          data="$RUNNER_TEMP/data"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git worktree add --detach "$data"
+          git -C "$data" switch --orphan contributors
+          cp "$RUNNER_TEMP/contributors.json" "$data/contributors.json"
+          git -C "$data" add contributors.json
+          git -C "$data" commit -q -m "Contributors as of ${GITHUB_SHA:0:7}"
+          git -C "$data" push --force origin HEAD:refs/heads/contributors

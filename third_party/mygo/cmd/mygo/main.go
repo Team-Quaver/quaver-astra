@@ -30,14 +30,18 @@ Commands:
 	i18n check [dir]     check the app's catalogs of messages
 	dev                  run a development build with live reload
 	build                build production apps (a .app and a .dmg on macOS)
+	native <command>     make, check, call and build native modules in Swift,
+	                     Kotlin, Rust or Zig, experimental (mygo native help)
 	keygen               create the key pair that signs updates
+	devices              list the simulators, emulators and devices mygo dev -device takes
+	publish              upload a build to the App Store or Google Play
 	doctor               check that the development environment is ready
 	version              print the MyGo version
 
 Run "mygo <command> -h" for the flags of a command.
 `
 
-const version = "0.8.3"
+const version = "0.11.1"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -51,7 +55,7 @@ func main() {
 	}
 	// Ctrl+C leaves the line of a step in progress, not its spinner. mygo dev
 	// stops its app first.
-	if cmd == "build" || cmd == "generate" || cmd == "gen" || cmd == "init" {
+	if cmd == "build" || cmd == "native" || cmd == "generate" || cmd == "gen" || cmd == "init" || cmd == "publish" {
 		go func() {
 			sig := make(chan os.Signal, 1)
 			signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
@@ -78,8 +82,14 @@ func main() {
 		err = runI18n(args)
 	case "build":
 		err = runBuild(args)
+	case "native":
+		err = runNative(args)
 	case "doctor":
 		err = runDoctor(args)
+	case "devices":
+		err = runDevices(args)
+	case "publish":
+		err = runPublish(args)
 	case "keygen":
 		err = runKeygen(args)
 	case "sign-uninstaller": // run by makensis, see uninstallerSigning

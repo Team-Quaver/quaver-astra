@@ -17,7 +17,7 @@ import (
 func TestPreloadAllFrames(t *testing.T) {
 	for _, all := range []bool{false, true} {
 		w := NewWindow(WindowOptions{Hidden: true, URL: "https://example.com/", Page: PageOptions{PreloadScript: "window.sniff = 1", PreloadAllFrames: all}})
-		fw := fb.Windows()[len(fb.Windows())-1]
+		fw := fakeWindow(w)
 		i := slices.IndexFunc(fw.Opts.UserScripts, func(s platform.UserScript) bool { return s.Source == "window.sniff = 1" })
 		if i < 0 || fw.Opts.UserScripts[i].AllFrames != all {
 			t.Errorf("PreloadAllFrames %v: scripts %+v", all, fw.Opts.UserScripts)
@@ -36,7 +36,7 @@ func TestPage(t *testing.T) {
 		PreloadScript: "window.preloaded = true", UserAgent: "agent", UserAgentSuffix: " MyApp/1.2 ", ZoomFactor: 1.5, DevTools: DevToolsEnabled,
 	}})
 	t.Cleanup(w.Destroy)
-	fw := fb.Windows()[len(fb.Windows())-1]
+	fw := fakeWindow(w)
 	p := w.Page()
 	if p == nil || p.Window() != w {
 		t.Fatalf("Page %v", p)
@@ -73,8 +73,8 @@ func TestPage(t *testing.T) {
 
 func TestPageProcessIDAfterClose(t *testing.T) {
 	w := NewWindow(WindowOptions{Hidden: true, URL: "https://example.com/"})
-	fb.Windows()[len(fb.Windows())-1].SetProcessID(7)
-	fb.Windows()[len(fb.Windows())-1].SetGPUProcessID(8)
+	fakeWindow(w).SetProcessID(7)
+	fakeWindow(w).SetGPUProcessID(8)
 	p := w.Page()
 	if got := p.ProcessID(); got != 7 {
 		t.Fatalf("ProcessID %d, want 7", got)
@@ -227,7 +227,7 @@ func TestPageBackgroundThrottling(t *testing.T) {
 		off        bool
 	}{{ThrottlingOn, false}, {ThrottlingOff, true}} {
 		w := NewWindow(WindowOptions{Hidden: true, Page: PageOptions{BackgroundThrottling: tt.throttling}})
-		fw := fb.Windows()[len(fb.Windows())-1]
+		fw := fakeWindow(w)
 		if got := fw.Opts.NoBackgroundThrottling; got != tt.off {
 			t.Errorf("window with throttling %d: NoBackgroundThrottling %v, want %v", tt.throttling, got, tt.off)
 		}
@@ -253,7 +253,7 @@ func TestPageAutoplay(t *testing.T) {
 		allow    bool
 	}{{AutoplayUserGesture, false}, {AutoplayAllow, true}} {
 		w := NewWindow(WindowOptions{Hidden: true, Page: PageOptions{Autoplay: tt.autoplay}})
-		fw := fb.Windows()[len(fb.Windows())-1]
+		fw := fakeWindow(w)
 		if got := fw.Opts.Autoplay; got != tt.allow {
 			t.Errorf("window with autoplay %d: Autoplay %v, want %v", tt.autoplay, got, tt.allow)
 		}

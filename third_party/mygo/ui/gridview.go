@@ -139,8 +139,9 @@ func coreGridView(c *context, s *GridState, n int, minWidth, height float32, ite
 	// assistive technology about its items.
 	e.rowsOf = nil
 	e.gridFit = &gridFit{cols: cols, minW: minWidth, gap: gap}
+	e.special = true // it fits its columns as it lays out
 	e.afterInput(func() { s.keys(e, n) })
-	e.activeDescendant = cursor
+	e.activeDescendant = refTo(cursor)
 	s.reorder(e, n, gap)
 	s.cells, s.built = s.built, s.cells
 	clear(s.built)
@@ -175,8 +176,7 @@ func (s *GridState) reorder(e *node, n int, gap float32) {
 	if s.Reorder == nil {
 		return
 	}
-	e.flags |= flagValueDrop
-	e.st.accepts = func(v any) bool { d, ok := v.(*itemDrag); return ok && d.s == s }
+	e.takes(func(v any) bool { d, ok := v.(*itemDrag); return ok && d.s == s })
 	rt := e.c.rt
 	var d *itemDrag
 	dropped, x, y := false, rt.pointerX, rt.pointerY
@@ -184,12 +184,16 @@ func (s *GridState) reorder(e *node, n int, gap float32) {
 	case e.st.hasDropped:
 		// Where the items dropped, which the pointer may have left since.
 		d, _ = e.st.droppedValue.(*itemDrag)
-		e.st.hasDropped, dropped, x, y = false, true, e.st.dropX, e.st.dropY
+		dropped, x, y = true, e.st.dropX, e.st.dropY
 	case rt.drag != nil && !rt.drag.canceled && rt.drag.over == e.id:
 		d, _ = rt.drag.value.(*itemDrag)
 	}
 	if d == nil || d.s != s {
+		// Another value, for the app's Drop after the grid builds.
 		return
+	}
+	if dropped {
+		e.st.hasDropped = false
 	}
 	x, y = e.st.local(x, y)
 	x += e.st.x
@@ -268,7 +272,7 @@ func (s *GridState) cell(c *context, grid *node, i, n int, height float32, item 
 	if s.Reorder != nil {
 		cell.dragFrom(func() any {
 			items := s.dragged(i, n)
-			return countedDrag{&itemDrag{s: s, items: items}, len(items)}
+			return countedDrag{value: &itemDrag{s: s, items: items}, n: len(items)}
 		})
 		if cell.Dragging() {
 			cell.Opacity(0.4)
@@ -278,8 +282,8 @@ func (s *GridState) cell(c *context, grid *node, i, n int, height float32, item 
 		cell.flags |= flagClickable | flagHover | flagChoosable
 		cell.afterInput(func() {
 			if cell.Clicked() {
-				s.click(grid, i, cell.ClickModifiers())
-				grid.Focus()
+				s.click(grid, i, n, cell.ClickModifiers())
+				grid.focus(false)
 			}
 			if cell.DoubleClicked() {
 				grid.st.markSubmitted()
@@ -321,13 +325,13 @@ func (s *GridState) chosen(i int) bool {
 	return s.Selected != nil && *s.Selected == i
 }
 
-// click chooses item i as a click with mods does.
-func (s *GridState) click(grid *node, i int, mods Modifiers) {
+// click chooses item i of n as a click with mods does.
+func (s *GridState) click(grid *node, i, n int, mods Modifiers) {
 	switch {
 	case s.Selection == nil:
 		s.choose(grid, i)
 	case mods&Shift != 0:
-		s.extend(grid, i)
+		s.extend(grid, i, n)
 	case mods&Cmd != 0:
 		s.Selection.set(s.key(i), !s.Selection.has(s.key(i)))
 		*s.Selected, s.pivot = i, i
@@ -353,10 +357,11 @@ func (s *GridState) choose(grid *node, i int) {
 	}
 }
 
-// extend chooses the items from the pivot to i.
-func (s *GridState) extend(grid *node, i int) {
+// extend chooses the items from the pivot to i, of n: i alone when the
+// pivot is past them, as after the app took items out.
+func (s *GridState) extend(grid *node, i, n int) {
 	p := s.pivot
-	if p < 0 || s.Selection == nil {
+	if p < 0 || p >= n || s.Selection == nil {
 		s.choose(grid, i)
 		return
 	}
@@ -411,13 +416,26 @@ func (s *GridState) keys(grid *node, n int) {
 		}
 		grid.st.markChanged()
 	}
-	if grid.Shortcut(0, KeyEnter) && in {
+	if grid.yieldingShortcut(0, KeyEnter) && in { // a button in an item clicks on it
 		grid.st.markSubmitted()
 	}
 	if st := grid.st; st.typing && st.typed != "" && s.Label != nil {
-		for k := 1; k <= n; k++ {
-			j := (max(at, 0) + k - b2i(len([]rune(st.typed)) > 1) + n) % n
-			if strings.HasPrefix(strings.ToLower(s.Label(j)), strings.ToLower(st.typed)) {
+		// From the item chosen, as a list's rows, or the first when none
+		// is: the same letter again goes on to the next item starting
+		// with it.
+		typed, from := strings.ToLower(st.typed), 0
+		if in {
+			from = at
+		}
+		if r := []rune(typed); strings.Count(typed, string(r[0])) == len(r) {
+			typed = string(r[0])
+			if in {
+				from = at + 1
+			}
+		}
+		for k := range n {
+			j := (from + k) % n
+			if strings.HasPrefix(strings.ToLower(s.Label(j)), typed) {
 				to = j
 				break
 			}
@@ -430,7 +448,7 @@ func (s *GridState) keys(grid *node, n int) {
 		if s.pivot < 0 || !in {
 			s.pivot = max(at, 0)
 		}
-		s.extend(grid, to)
+		s.extend(grid, to, n)
 	} else {
 		s.choose(grid, to)
 	}

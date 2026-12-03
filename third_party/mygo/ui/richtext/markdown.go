@@ -1,7 +1,6 @@
 package richtext
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 	"unicode"
@@ -20,26 +19,59 @@ func (t Text) Markdown() string {
 	for _, p := range t.Paragraphs() {
 		paras = append(paras, p)
 	}
-	// numbers counts the items of the numbered lists open, by level.
-	var numbers []int
-	prevList := false
+	// numbers counts the items of the numbered lists open, by level, and
+	// cols has the columns where the text of their latest items starts,
+	// in the quotation listQuote.
+	var numbers, cols []int
+	listQuote := ""
+	prevList, prevEmpty := false, false
 	for i := 0; i < len(paras); i++ {
 		p := paras[i]
 		st := p.Style
-		if i > 0 && !(st.List != NoList && prevList) {
-			b.WriteString("\n\n")
-		} else if i > 0 {
-			b.WriteByte('\n')
-		}
-		prevList = st.List != NoList
-		if st.List == NoList {
-			numbers = numbers[:0]
-		}
 		quote := ""
 		if st.Quote {
-			quote = "> "
+			quote = strings.Repeat("> ", st.quoteDepth())
+		}
+		under := ""
+		if st.List == NoList {
+			// Indented under an item, at the column of its text, which
+			// keeps it in the item, a quotation in it too; not under one,
+			// not at all: four spaces would make it code.
+			k := 0
+			if strings.HasPrefix(quote, listQuote) {
+				k = min(st.Indent, len(cols))
+			}
+			numbers, cols = numbers[:min(k, len(numbers))], cols[:k]
+			if k > 0 {
+				under = strings.Repeat(" ", cols[k-1])
+			}
 		}
 		switch {
+		case i > 0 && under != "" && (st.CodeBlock || st.Row != NoRow || len(quote) > len(listQuote)) && prevList && prevEmpty:
+			// An item that starts with code, a table or a quotation: a blank
+			// line would end the empty item before it.
+			b.WriteByte('\n')
+		case i > 0 && under != "" && listQuote != "":
+			// The line between goes on with the item's quotation, which a
+			// blank line would end, and the item with it.
+			b.WriteString("\n" + strings.TrimRight(listQuote, " ") + "\n")
+		case i > 0 && !(st.List != NoList && prevList):
+			b.WriteString("\n\n")
+		case i > 0:
+			b.WriteByte('\n')
+		}
+		prevList, prevEmpty = st.List != NoList, len(p.Runs) == 0
+		if under != "" {
+			quote = listQuote + under + quote[len(listQuote):]
+		}
+		switch {
+		case st.Row != NoRow:
+			end := tableEnd(paras, i)
+			// quote holds the item's column when it is under one.
+			writeMarkdownTable(&b, paras[i:end], quote)
+			i = end - 1
+			prevList = false
+			continue
 		case st.CodeBlock:
 			fence := "```"
 			for k := i; k < len(paras) && paras[k].Style.CodeBlock; k++ {
@@ -61,12 +93,21 @@ func (t Text) Markdown() string {
 			for len(numbers) <= level {
 				numbers = append(numbers, 0)
 			}
+			if quote != listQuote {
+				cols, listQuote = cols[:0], quote
+			}
+			for cols = cols[:min(level, len(cols))]; len(cols) < level; {
+				cols = append(cols, 4*(len(cols)+1))
+			}
+			cols = append(cols, 4*level+2) // "- ", whose [ ] of a task is text
 			numbers = numbers[:level+1]
 			b.WriteString(quote + strings.Repeat("    ", level))
 			switch st.List {
 			case Numbers:
 				numbers[level]++
-				b.WriteString(strconv.Itoa(numbers[level]) + ". ")
+				n := strconv.Itoa(numbers[level])
+				b.WriteString(n + ". ")
+				cols[level] += len(n)
 			case Tasks:
 				if st.Checked {
 					b.WriteString("- [x] ")
@@ -82,11 +123,12 @@ func (t Text) Markdown() string {
 			b.WriteString(quote)
 		}
 		if st.Heading > 0 {
-			// A heading's closing #s are not its text: escape them.
+			// A heading's closing #s are not its text: escape them, unless
+			// a backslash already does, as before a heading of #s alone.
 			var h strings.Builder
 			writeMarkdownRuns(&h, p.Runs)
 			s := h.String()
-			if k := len(strings.TrimRight(s, "#")); k < len(s) {
+			if k := len(strings.TrimRight(s, "#")); k < len(s) && (k-len(strings.TrimRight(s[:k], "\\")))%2 == 0 {
 				s = s[:k] + "\\" + s[k:]
 			}
 			b.WriteString(s)
@@ -286,12 +328,19 @@ func renderRuns(runs []Run, html map[delimKey]bool) (string, []delim) {
 			continue
 		}
 		core := strings.TrimFunc(r.Text, unicode.IsSpace)
-		if core == "" {
+		lead, trail := "", ""
+		switch {
+		case r.Attributes.Code && r.Text != "":
+			// A code span keeps its spaces, at its ends too, and one of
+			// spaces alone.
+			core = r.Text
+		case core == "":
 			pending += r.Text
 			continue
+		default:
+			lead = r.Text[:strings.Index(r.Text, core)]
+			trail = r.Text[len(lead)+len(core):]
 		}
-		lead := r.Text[:strings.Index(r.Text, core)]
-		trail := r.Text[len(lead)+len(core):]
 		want := marksOf(r.Attributes)
 		k := 0
 		for k < len(open) && k < len(want) && open[k].mark == want[k] {
@@ -340,44 +389,98 @@ func readsAs(s string, runs []Run) bool {
 		}
 		got = append(p.Runs, Run{})[:len(p.Runs)]
 	}
-	return markKey(got) == markKey(runs)
+	return sameMarkRuns(got, runs)
 }
 
-// markKey returns the text of runs with the marks of each character
-// Markdown keeps, but none of whitespace outside code, nor of spaces
-// ending the paragraph, which it does not show.
-func markKey(runs []Run) string {
-	var b strings.Builder
-	type marks struct {
-		bold, italic, strike, under, code bool
-		link                              string
-		at                                Attachment
-	}
-	var all []rune
-	var ms []marks
+// runMarks are the marks of a character that Markdown keeps.
+type runMarks struct {
+	bold, italic, strike, under, code bool
+	link, atName, atURL               string
+}
+
+// markScanner walks the runes of runs and the marks Markdown keeps for
+// each, skipping trailing spaces and tabs outside code.
+type markScanner struct {
+	runs []Run
+	ri   int
+	bi   int
+	rem  int
+	cur  runMarks
+}
+
+// newMarkScanner counts the bytes of runs, less the trailing spaces and
+// tabs outside code that Markdown does not keep.
+func newMarkScanner(runs []Run) markScanner {
+	rem := 0
 	for _, r := range runs {
-		a := r.Attributes
-		m := marks{a.Bold(), a.Italic, a.Strikethrough, a.Underline, a.Code, a.Link, Attachment{}}
-		if a.Attachment != nil {
-			m.at = Attachment{Name: a.Attachment.Name, URL: a.Attachment.URL}
+		rem += len(r.Text)
+	}
+	for i := len(runs) - 1; i >= 0; i-- {
+		text := runs[i].Text
+		if text == "" {
+			continue
 		}
-		for _, c := range r.Text {
-			all = append(all, c)
-			ms = append(ms, m)
+		if runs[i].Attributes.Code {
+			break
+		}
+		j := len(text)
+		for j > 0 && (text[j-1] == ' ' || text[j-1] == '\t') {
+			j--
+			rem--
+		}
+		if j > 0 {
+			break
 		}
 	}
-	end := len(all)
-	for end > 0 && all[end-1] == ' ' && !ms[end-1].code {
-		end--
-	}
-	for i, c := range all[:end] {
-		m := ms[i]
+	return markScanner{runs: runs, rem: rem}
+}
+
+// next returns the next rune and its effective Markdown marks, or false at
+// the end of the scanned prefix.
+func (s *markScanner) next() (rune, runMarks, bool) {
+	for s.rem > 0 && s.ri < len(s.runs) {
+		r := &s.runs[s.ri]
+		if s.bi >= len(r.Text) {
+			s.ri++
+			s.bi = 0
+			continue
+		}
+		if s.bi == 0 {
+			a := r.Attributes
+			s.cur = runMarks{bold: a.Bold(), italic: a.Italic, strike: a.Strikethrough, under: a.Underline, code: a.Code, link: a.Link}
+			if a.Attachment != nil {
+				s.cur.atName, s.cur.atURL = a.Attachment.Name, a.Attachment.URL
+			}
+		}
+		c, size := utf8.DecodeRuneInString(r.Text[s.bi:])
+		s.bi += size
+		s.rem -= size
+		m := s.cur
 		if unicode.IsSpace(c) && !m.code {
-			m = marks{}
+			m = runMarks{}
 		}
-		fmt.Fprintf(&b, "%c%v\x00", c, m)
+		return c, m, true
 	}
-	return b.String()
+	return 0, runMarks{}, false
+}
+
+// sameMarkRuns reports whether a and b have the same runes and Markdown
+// marks, without allocating per-rune slices.
+func sameMarkRuns(a, b []Run) bool {
+	sa, sb := newMarkScanner(a), newMarkScanner(b)
+	for {
+		ca, ma, oka := sa.next()
+		cb, mb, okb := sb.next()
+		if oka != okb {
+			return false
+		}
+		if !oka {
+			return true
+		}
+		if ca != cb || ma != mb {
+			return false
+		}
+	}
 }
 
 // codeSpan returns s as a code span, fenced by more backticks than any
@@ -393,7 +496,11 @@ func codeSpan(s string) string {
 		}
 	}
 	fence := strings.Repeat("`", longest+1)
-	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") {
+	// A space on each side, which Markdown takes off: beside a backtick,
+	// and around a span that has its own on both sides, but for one of
+	// spaces alone, which it keeps.
+	spaced := strings.HasPrefix(s, " ") && strings.HasSuffix(s, " ") && strings.Trim(s, " ") != ""
+	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") || spaced {
 		s = " " + s + " "
 	}
 	return fence + s + fence

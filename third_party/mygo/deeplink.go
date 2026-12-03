@@ -92,14 +92,46 @@ func urlArgs(args []string) []string {
 	return urls
 }
 
+// SetOpenFileExtensions sets the additional extensions of file arguments
+// that reach OnOpenFile. It matches a filename's last extension, ignoring
+// case.
+// A leading dot and surrounding whitespace are ignored. Each call replaces
+// the runtime list; call it with none to clear it. Packaged
+// fileAssociations still apply, and they alone register the app with the
+// system's file manager.
+// Call before Run to include the initial command line. The running app's
+// list also applies to arguments forwarded by RequestSingleInstanceLock.
+func (a *Application) SetOpenFileExtensions(extensions ...string) {
+	var normalized map[string]struct{}
+	for _, ext := range extensions {
+		ext = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ext), "."))
+		if ext == "" {
+			continue
+		}
+		if normalized == nil {
+			normalized = make(map[string]struct{}, len(extensions))
+		}
+		normalized[ext] = struct{}{}
+	}
+	a.mu.Lock()
+	a.fileExtensions = normalized
+	a.mu.Unlock()
+}
+
 // fileArgs returns the command line arguments that are files the app
-// opens, of the extensions of its file associations, as absolute paths;
-// relative ones are relative to wd. Linux launchers may pass file URLs.
+// opens, as absolute paths. Relative paths use wd. Linux launchers may
+// pass file URLs.
 func fileArgs(args []string, wd string) []string {
-	if packageFileExtensions == "" {
+	App.mu.Lock()
+	registered := App.fileExtensions
+	App.mu.Unlock()
+	if packageFileExtensions == "" && len(registered) == 0 {
 		return nil
 	}
-	exts := strings.Split(packageFileExtensions, ",")
+	var packaged []string
+	if packageFileExtensions != "" {
+		packaged = strings.Split(packageFileExtensions, ",")
+	}
 	var files []string
 	for _, a := range args {
 		p := a
@@ -109,7 +141,8 @@ func fileArgs(args []string, wd string) []string {
 				p = strings.TrimPrefix(p, `\`) // file:///C:/x
 			}
 		}
-		if !slices.Contains(exts, strings.TrimPrefix(strings.ToLower(filepath.Ext(p)), ".")) {
+		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(p)), ".")
+		if _, ok := registered[ext]; !ok && !slices.Contains(packaged, ext) {
 			continue
 		}
 		if !filepath.IsAbs(p) {

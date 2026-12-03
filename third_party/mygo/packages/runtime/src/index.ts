@@ -14,15 +14,17 @@
  * @module
  */
 import type {
+  CallOptions,
   Channel as ChannelType,
   Direction,
   LocaleChange,
   Runtime,
+  Source as SourceType,
   ThemePreferences,
   WindowControls,
 } from "./types";
 
-export type { Direction, LocaleChange, Platform, Runtime, ThemePreferences, WindowControls } from "./types";
+export type { CallOptions, Direction, LocaleChange, Platform, Runtime, ThemePreferences, WindowBounds, WindowControls } from "./types";
 
 declare global {
   interface Window {
@@ -60,6 +62,53 @@ export function call<T = unknown>(method: string, ...args: unknown[]): Promise<T
 }
 
 /**
+ * Calls a bound Go method by name, with the options of the call: a signal
+ * that cancels it, as `fetch` does.
+ *
+ * ```ts
+ * await callWith("Capture.Region", [rect], { signal: AbortSignal.timeout(5000) });
+ * ```
+ *
+ * Aborting cancels the Go method's context, and rejects the promise with
+ * the signal's reason. A method that takes no context runs to its end, and
+ * its reply is of no use.
+ */
+export function callWith<T = unknown>(method: string, args: unknown[], options?: CallOptions): Promise<T> {
+  try {
+    return runtime().callWith<T>(method, args, options);
+  } catch (err) {
+    return Promise.reject(err);
+  }
+}
+
+/**
+ * A bound Go method, which a call may cancel.
+ */
+export interface Cancellable<A extends unknown[], R> {
+  (...args: A): Promise<R>;
+  /**
+   * Returns the method with the options of its calls, e.g. a signal that
+   * cancels them:
+   *
+   * ```ts
+   * await Todos.list.with({ signal: AbortSignal.timeout(1000) })("todo");
+   * ```
+   */
+  with(options: CallOptions): (...args: A) => Promise<R>;
+}
+
+/**
+ * Binds a bound Go method by name, for the client that `mygo generate`
+ * writes. The arguments are built at the call, so that the options of the
+ * call can be given with them.
+ */
+export function bind<A extends unknown[], R>(method: string, args: (...a: A) => unknown[]): Cancellable<A, R> {
+  const bound = ((...a: A) => callWith<R>(method, args(...a))) as Cancellable<A, R>;
+  bound.with = (options: CallOptions) => (...a: A) => callWith<R>(method, args(...a), options);
+  return bound;
+}
+
+/**
  * A stream of values from a Go method that takes a `*mygo.Channel[T]`.
  * Create one, pass it to the call in place of that parameter, and iterate
  * it or handle its values with `onmessage`:
@@ -80,6 +129,33 @@ export type Channel<T = unknown> = ChannelType<T>;
 export const Channel = function <T>(onmessage?: (value: T) => void): Channel<T> {
   return runtime().channel<T>(onmessage);
 } as unknown as new <T = unknown>(onmessage?: (value: T) => void) => Channel<T>;
+
+/**
+ * A stream of values to a Go method that takes a `*mygo.Source[T]`.
+ * Create one, pass it to the call in place of that parameter, then send
+ * values and close when done:
+ *
+ * ```ts
+ * const data = new Source<string>(); // a Go []byte crosses as base64
+ * const done = Files.save("report.bin", data);
+ * for (const chunk of chunks) await data.send(btoa(chunk));
+ * data.close();
+ * await done;
+ * ```
+ *
+ * Values cross as JSON, so a `[]byte` method parameter takes base64
+ * strings, as everywhere in the JSON API.
+ *
+ * The method receives the values in order; its result arrives after the
+ * source is closed. `send` waits while the method is behind, and rejects
+ * once the method returned. A source serves one call.
+ */
+export type Source<T = unknown> = SourceType<T>;
+
+/** Creates a {@link Source}. */
+export const Source = function <T>(): Source<T> {
+  return runtime().source<T>();
+} as unknown as new <T = unknown>() => Source<T>;
 
 /** Subscribes to a Go event by name. Returns a function that unsubscribes. */
 export function on<T = unknown>(name: string, listener: (payload: T) => void): () => void {
@@ -288,7 +364,18 @@ export const currentWindow: WindowControls = {
   unmaximize: async () => runtime().window.unmaximize(),
   toggleMaximize: async () => runtime().window.toggleMaximize(),
   isMaximized: async () => runtime().window.isMaximized(),
+  isMinimized: async () => runtime().window.isMinimized(),
   toggleFullScreen: async () => runtime().window.toggleFullScreen(),
+  setFullScreen: async (on) => runtime().window.setFullScreen(on),
+  isFullScreen: async () => runtime().window.isFullScreen(),
   close: async () => runtime().window.close(),
   setTitle: async (title) => runtime().window.setTitle(title),
+  focus: async () => runtime().window.focus(),
+  isFocused: async () => runtime().window.isFocused(),
+  setSize: async (width, height) => runtime().window.setSize(width, height),
+  setPosition: async (x, y) => runtime().window.setPosition(x, y),
+  center: async () => runtime().window.center(),
+  setAlwaysOnTop: async (on) => runtime().window.setAlwaysOnTop(on),
+  isAlwaysOnTop: async () => runtime().window.isAlwaysOnTop(),
+  getBounds: async () => runtime().window.getBounds(),
 };

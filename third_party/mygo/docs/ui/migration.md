@@ -164,9 +164,9 @@ ui.List(c.Key("files"), &a.list, len(a.files)).Bind(&a.filesView).Grow(1).
     ItemKey(func(i int) any { return a.files[i].ID }).
     Selection(&a.selection).
     Rows(func(row ui.ListRow) {
-        text := ui.Text(row.Context, a.files[row.Index].Name)
-        if row.Selected() && row.ListFocused() {
-            text.TextColor(c.Theme().Accent)
+        dir := ui.Text(row.Context, a.files[row.Index].Dir).TextColor(c.Theme().TextMuted)
+        if row.Emphasized() {
+            dir.TextColor(c.Theme().AccentText)
         }
     })
 ```
@@ -174,8 +174,10 @@ ui.List(c.Key("files"), &a.list, len(a.files)).Bind(&a.filesView).Grow(1).
 A Handle's shortcut may be declared before Bind. It runs after construction
 only if that window built an enabled control for the handle, so a hidden
 control takes no command. `ListRow` supplies the shared Context, index,
-selection and list focus. `List(c, state, n, func(i int))` also accepts a row
-callback directly. Configure fluent lists before calling Rows.
+selection, list focus, and the row's hover and press (`Hovered`, `Pressed`,
+`PointerPosition`), which row content draws without taking the click.
+`List(c, state, n, func(i int))` also accepts a row callback directly.
+Configure fluent lists before calling Rows.
 
 ## Persistent services and verification
 
@@ -195,3 +197,111 @@ Exercise controls disappearing and returning, pending focus, list reordering,
 text editing/IME, disabled and read-only settings, and command routing. Run
 normal tests and inspect the app. See [Performance](performance.md) for
 measured costs and reproduction commands.
+
+## v0.11
+
+These changes from v0.10 need a look in apps that build native UI.
+
+### Chosen rows without the focus
+
+A List, Table or Outline without the keyboard focus shows its chosen rows
+in the theme's `SurfacePressed`, a gray, with the text's own color, as
+AppKit's tables do: of two lists on screen, the one the keys move is the one
+in the accent. Text colored `AccentText` because its row is chosen now shows
+white on light gray whenever the list lacks the focus. In v0.10:
+
+```go
+Rows(func(row ui.ListRow) {
+    dir := ui.Text(row.Context, a.files[row.Index].Dir).TextColor(c.Theme().TextMuted)
+    if row.Selected() {
+        dir.TextColor(c.Theme().AccentText)
+    }
+})
+```
+
+In v0.11, test whether the row shows in the accent, which a chosen row does
+only while the list has the focus:
+
+```go
+Rows(func(row ui.ListRow) {
+    dir := ui.Text(row.Context, a.files[row.Index].Dir).TextColor(c.Theme().TextMuted)
+    if row.Emphasized() {
+        dir.TextColor(c.Theme().AccentText)
+    }
+})
+```
+
+A Table's cells, an Outline's items and rows given to `List` as a function
+have no `ListRow`: they read `ListState.Emphasized(c)` with what tells them
+they are chosen, as `a.grid.CellSelected(row, col) && a.grid.Emphasized(c)`.
+Set `ListState.KeepAccent` for a list whose keys another control takes, as
+the results under a launcher's search field, to keep the accent without the
+focus. A list with a `SelectionColor` keeps it too. See
+[the focus](list.md#the-focus).
+
+### Element.Key after its state is read
+
+`Element.Key` chained after a call that reads the element's state (`Local`,
+`Clicked`, `Hovered`, `FocusBind`, `OnUnmount`, `ContextMenu` and the like)
+or builds its children is reported: an app logs it once, and a `ui.Tester`
+**panics**, so a test suite with that order fails. In v0.10 such an element
+read the positional state and dropped it as the key came. Key the element
+first, or key the next control with `c.Key`:
+
+```go
+// v0.10: Clicked read the row's state before Key
+row := ui.Row(c)
+if row.Clicked() {
+    a.open(item)
+}
+row.Key(item.ID)
+
+// v0.11
+row := ui.Row(c).Key(item.ID)
+if row.Clicked() {
+    a.open(item)
+}
+// or key the control before it is built
+ui.Button(c.Key(item.ID), item.Title).OnClick(func() { a.open(item) })
+```
+
+### AutoFocus takes FocusOptions
+
+`Element.AutoFocus` takes optional `ui.FocusOptions`, as `Element.Focus`
+does: `AutoFocus(ui.FocusOptions{PreventScroll: true})`. Calls compile
+unchanged; only a method value typed `func() ui.Element`, as
+`var f func() ui.Element = el.AutoFocus`, does not. Wrap it in a function
+literal. `Handle.FocusWith(options, window...)` is the handle's.
+
+### Behavior that changed
+
+- **Disabled elements show their tooltips** under the pointer, as AppKit's
+  and GTK's controls do, and so do disabled items of drawn menus; on
+  Windows the keyboard and the pointer's highlight reach disabled menu
+  items. A disabled element still takes no click and no focus. An app that
+  wrapped a disabled button in an element to show why it is disabled can
+  drop the wrapper; one that wants no tip while disabled leaves `Tooltip`
+  out then. `AccessDisabled` keeps the element in the Tab order for
+  keyboard users.
+- **Space presses a focused button down and clicks it as it goes up**, as
+  the platforms' buttons do, rather than clicking on every key down and
+  repeat. `Pressed` reports the button down meanwhile. Enter still clicks
+  as it goes down.
+- **Setting a `ScrollState`'s offset stops a `ScrollTo` in progress**, as
+  setting `scrollTop` stops a smooth scroll on the web. Before, the glide
+  overwrote the offset and went on.
+- **An element with several `Drop` or `DragOver` calls takes every type**,
+  one for each call, not only the last.
+
+### Renames
+
+Names added on main after v0.10 and renamed before v0.11, for apps built
+against main. None shipped in a release, so no aliases remain:
+
+| main | v0.11 |
+|---|---|
+| `ListState.ChosenColor` | `ListState.SelectionColor` |
+| `ListState.ChosenText` | `ListState.SelectionTextColor` |
+| `ui.AlertDialogButtons` | `ui.AlertDialogWith` |
+| `command.View` | `command.Palette` |
+| `richtext.EditorOptions.NoMarker` | `richtext.EditorOptions.HideMarker` |

@@ -53,12 +53,23 @@ apart; `Padding` and `Margin` take one, two or four values, as in CSS, and
 centers an element in a column, and `Margin(0, 0, 0, ui.Auto)` sends a
 row's child, and those after it, to the right.
 
+`PaddingTop`, `PaddingRight`, `PaddingBottom` and `PaddingLeft` set one
+physical edge, as do `MarginTop`, `MarginRight`, `MarginBottom` and
+`MarginLeft`. For example, `Padding(12).PaddingTop(4)` gives the top
+4 DIPs of padding and each other side 12. `MarginLeft(ui.Auto)` takes
+free space on the left in either direction.
+
 `PaddingStart` and `PaddingEnd`, `MarginStart` and `MarginEnd`, and
 `BorderStartWidth` and `BorderEndWidth` set the side lines start on and
 the other one: the left and the right, or the right and the left of an
 element laid out [right to left](right-to-left.md), as CSS's logical
 properties do. `MarginStart(ui.Auto)` sends a row's child to its end in
 either direction.
+
+When physical and logical padding or margin setters resolve to the same
+edge, the last call wins. Set an explicit `Direction` before mixing them.
+For example, `Direction(ui.RightToLeft).PaddingStart(12).PaddingRight(4)`
+sets the right padding to 4 DIPs.
 
 ## Alignment
 

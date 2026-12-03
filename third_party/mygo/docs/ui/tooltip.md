@@ -23,9 +23,31 @@ menu a menu button opens. Over elements inside one another, the innermost
 one's tip shows, and one tip shows at a time. Give one to buttons showing
 only an icon, and to what a label alone does not explain.
 
+A disabled element shows its tip under the pointer too, as AppKit's and
+GTK's do, so that its tip can say why it is disabled. Give that reason to
+the disabled element itself: over elements inside one another, the
+innermost one's tip shows, so a tip on an element around it does not show
+over its own. The disabled element still takes no click and no focus, so
+the keyboard never brings its tip, though assistive technology reads the tip as its
+description all the same. For what keyboard users must reach while it is
+unavailable, use
+[`AccessDisabled`](accessibility.md#unavailable-still-reachable) instead:
+it keeps the element in the Tab order, and its tip shows as the focus
+comes to it:
+
+```go
+ui.Button(c, "Commit").Disabled(len(app.staged) == 0).Tooltip("Stage changes to commit them")
+```
+
 The focus counts for the element an element gives it to, its
 `ActiveDescendant`, as a menu drawn in the window gives it to the item the
-keys highlight: that one's tip shows.
+keys highlight: that one's tip shows. A `Disabled` element shows none, as
+it takes neither the pointer nor the focus; one that must still say why it
+is unavailable is `AccessDisabled`, which keeps both, and keeps its tip as
+it is pressed or clicked.
+
+Text that `MaxLines` or `SingleLine` cuts can show its full text as its
+tip only while it is cut, which `Truncated` reports ([Text](text.md)).
 
 The tip takes the theme's `Inverse` and `InverseText` colors, its text and
 background turned over unless the theme sets them (see

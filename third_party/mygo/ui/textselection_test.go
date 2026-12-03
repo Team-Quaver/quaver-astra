@@ -51,6 +51,48 @@ func TestSelectableContainerMultiClick(t *testing.T) {
 	}
 }
 
+// TestSelectableTripleClickSelectsParagraph checks that a triple click
+// selects the paragraph to its newline, not the line it wrapped onto, and
+// that its drag extends by paragraphs, in a container and on a Text alone.
+func TestSelectableTripleClickSelectsParagraph(t *testing.T) {
+	const first = "The first paragraph is long enough to wrap onto lines of its own.\n"
+	const s = first + "Second.\nThird one."
+	for _, shared := range []bool{true, false} {
+		tt := coreNewTester(func(c *context) {
+			col := coreColumn(c).Width(160)
+			if shared {
+				col.Selectable().Children(func() { coreText(c, s) })
+			} else {
+				col.Children(func() { coreText(c, s).Selectable() })
+			}
+		}, 300, 400)
+		at := strings.Index(first, "lines") // ASCII: bytes are runes
+		if ed := tt.rt.texts[0].editor; ed.layout.LineAt(at) == 0 {
+			t.Fatalf("shared %v: %q did not wrap before %d", shared, first, at)
+		}
+		x, y := selectableAt(t, tt, s, at)
+		tt.clicks = platform.ClickCounter{}
+		for range 3 {
+			tt.ClickAt(x, y)
+		}
+		tt.Key(Cmd, KeyC)
+		if tt.Clipboard() != first {
+			t.Fatalf("shared %v: a triple click copied %q, want %q", shared, tt.Clipboard(), first)
+		}
+		tt.clicks = platform.ClickCounter{}
+		tt.ClickAt(x, y)
+		tt.ClickAt(x, y)
+		tt.Press(x, y)
+		x, y = selectableAt(t, tt, s, len(s)-2)
+		tt.Move(x, y)
+		tt.Release(x, y)
+		tt.Key(Cmd, KeyC)
+		if tt.Clipboard() != s {
+			t.Fatalf("shared %v: a triple click's drag copied %q, want %q", shared, tt.Clipboard(), s)
+		}
+	}
+}
+
 func TestSelectableContainerOrderAndOverlap(t *testing.T) {
 	tt := coreNewTester(func(c *context) {
 		coreBox(c).Selectable().Size(300, 150).Children(func() {
@@ -767,5 +809,50 @@ func TestContentTransitionSelectionPaintOrder(t *testing.T) {
 			t.Errorf("numeric %v: transition lost the selection", numeric)
 		}
 		tt.rt.close()
+	}
+}
+
+// TestSelectableSelecting checks that Selecting holds while the pointer
+// selects text, in a container and on a paragraph alone, turns false as
+// it lets go with the selection made, and keeps the text selectable.
+func TestSelectableSelecting(t *testing.T) {
+	const first, second = "Alpha beta", "Gamma delta"
+	for _, shared := range []bool{true, false} {
+		var selecting bool
+		tt := coreNewTester(func(c *context) {
+			if shared {
+				selecting = coreColumn(c).Selectable().Padding(12).Gap(8).Children(func() {
+					coreText(c, first)
+					coreText(c, second)
+				}).Selecting()
+			} else {
+				selecting = coreText(c, first+"\n"+second).Selectable().Selecting()
+			}
+		}, 300, 150)
+		from, to, at := first, second, 3
+		if !shared {
+			from, to, at = first+"\n"+second, first+"\n"+second, len(first)+4
+		}
+		x0, y0 := selectableAt(t, tt, from, 2)
+		x1, y1 := selectableAt(t, tt, to, at)
+		if selecting {
+			t.Fatalf("shared=%v: selecting before a press", shared)
+		}
+		tt.Press(x0, y0)
+		if !selecting {
+			t.Errorf("shared=%v: not selecting while pressed", shared)
+		}
+		tt.Move(x1, y1)
+		if !selecting {
+			t.Errorf("shared=%v: not selecting while dragging", shared)
+		}
+		tt.Release(x1, y1)
+		if selecting {
+			t.Errorf("shared=%v: still selecting after the release", shared)
+		}
+		tt.Key(Cmd, KeyC)
+		if want := "pha beta\nGam"; tt.Clipboard() != want {
+			t.Errorf("shared=%v: copied %q, want %q", shared, tt.Clipboard(), want)
+		}
 	}
 }

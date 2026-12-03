@@ -10,15 +10,19 @@ type Handle struct{ state *handleState }
 type Ref = Handle
 
 type handleState struct {
-	bindings []*refState
-	pending  bool
+	bindings               []*refState
+	pending, pendingSelect bool
+	options                FocusOptions
 }
 
 type refState struct {
 	window            *Context
 	element           Element
 	id                uint64
+	focusID           uint64
+	options           FocusOptions
 	requested, closed bool
+	selectAll         bool // select all of the text with the requested focus
 }
 
 func (r *Handle) init() *handleState {
@@ -47,8 +51,8 @@ func (r *Handle) binding(rt *engine, create bool) *refState {
 	if !create {
 		return nil
 	}
-	b := &refState{window: rt.public, requested: s.pending}
-	s.pending = false
+	b := &refState{window: rt.public, requested: s.pending, selectAll: s.pendingSelect, options: s.options}
+	s.pending, s.pendingSelect, s.options = false, false, FocusOptions{}
 	s.bindings = append(s.bindings, b)
 	rt.refs = append(rt.refs, b)
 	return b
@@ -57,12 +61,29 @@ func (r *Handle) binding(rt *engine, create bool) *refState {
 // Focus requests focus, waiting while the control is hidden. Supply a Context
 // to select a window. Without one, a handle must have at most one open window.
 // A request made before its first binding waits for that binding.
-func (r *Handle) Focus(window ...*Context) {
+func (r *Handle) Focus(window ...*Context) { r.focus("Focus", false, false, FocusOptions{}, window) }
+
+// FocusWith requests focus with options, as Focus does: PreventScroll keeps
+// the scroll containers around the control where they are when it takes the
+// focus, as Element.Focus(options) does.
+func (r *Handle) FocusWith(options FocusOptions, window ...*Context) {
+	r.focus("FocusWith", false, false, options, window)
+}
+
+// SelectAll requests focus as Focus does, and selects all of the text of the
+// text input or area, as Tab into it does: a find box opened again selects
+// its query, and typing replaces it. It selects even when the control has
+// the focus already, and keeps the options of a pending FocusWith request.
+func (r *Handle) SelectAll(window ...*Context) {
+	r.focus("SelectAll", true, true, FocusOptions{}, window)
+}
+
+func (r *Handle) focus(name string, selectAll, keepOptions bool, options FocusOptions, window []*Context) {
 	if r == nil {
 		return
 	}
 	if len(window) > 1 {
-		panic("ui: Handle.Focus accepts one Context")
+		panic("ui: Handle." + name + " accepts one Context")
 	}
 	var b *refState
 	if len(window) == 1 {
@@ -74,17 +95,25 @@ func (r *Handle) Focus(window ...*Context) {
 				continue
 			}
 			if b != nil {
-				panic("ui: Handle.Focus needs a Context when bound in several windows")
+				panic("ui: Handle." + name + " needs a Context when bound in several windows")
 			}
 			b = candidate
 		}
 		if b == nil {
+			if !keepOptions || !s.pending {
+				s.options = options
+			}
 			s.pending = true
+			s.pendingSelect = s.pendingSelect || selectAll
 			return
 		}
 	}
 	if b != nil && !b.closed {
+		if !keepOptions || !b.requested {
+			b.options = options
+		}
 		b.requested = true
+		b.selectAll = b.selectAll || selectAll
 		if rt := b.window.runtime(); rt != nil {
 			rt.requestFrame()
 		}
@@ -104,13 +133,13 @@ func (r *Handle) CancelFocus(window ...*Context) {
 	}
 	if len(window) == 1 {
 		if b := r.binding(window[0].runtime(), false); b != nil {
-			b.requested = false
+			b.requested, b.selectAll, b.options = false, false, FocusOptions{}
 		}
 		return
 	}
-	r.state.pending = false
+	r.state.pending, r.state.pendingSelect, r.state.options = false, false, FocusOptions{}
 	for _, b := range r.state.bindings {
-		b.requested = false
+		b.requested, b.selectAll, b.options = false, false, FocusOptions{}
 	}
 }
 
@@ -144,7 +173,7 @@ func (c *Context) Resolve(ref Handle) Element {
 func (r Handle) Focused(c *Context) bool {
 	rt := c.runtime()
 	b := (&r).binding(rt, false)
-	return b != nil && !b.closed && b.id != 0 && rt.focused == b.id && rt.windowFocus()
+	return b != nil && !b.closed && b.id != 0 && rt.focused == b.focusID && rt.windowFocus()
 }
 
 func (r Handle) FocusWithin(c *Context) bool {
@@ -185,6 +214,7 @@ func (rt *engine) applyFocusRequests() {
 		}
 		if n := b.element.lookup(); n != nil {
 			b.id = n.id
+			b.focusID = n.focusTarget().id
 		}
 		if !b.requested {
 			continue
@@ -194,10 +224,19 @@ func (rt *engine) applyFocusRequests() {
 			continue
 		}
 		b.id = n.id
-		b.requested = false
-		if rt.focused != b.id {
-			n.Focus()
+		b.focusID = n.focusTarget().id
+		opts := b.options
+		b.requested, b.options = false, FocusOptions{}
+		if rt.focused != b.focusID {
+			n.Focus(opts)
 			rt.consumed = true
+		}
+		if b.selectAll {
+			b.selectAll = false
+			if s := rt.states[b.focusID]; s != nil && s.editor != nil {
+				s.editor.selectAll()
+				rt.blinkStart = rt.now()
+			}
 		}
 	}
 	rt.applyFocusBindings()

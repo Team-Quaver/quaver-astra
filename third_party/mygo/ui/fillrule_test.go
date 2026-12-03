@@ -99,7 +99,7 @@ func TestPathContains(t *testing.T) {
 		t.Error("an empty path contains a point")
 	}
 	ring.Contains(50, 50)
-	if n := testing.AllocsPerRun(100, func() { ring.Contains(50, 20) }); n != 0 {
+	if n := allocsPerRun(t, 100, func() { ring.Contains(50, 20) }); n != 0 {
 		t.Errorf("Contains allocates %v times", n)
 	}
 }

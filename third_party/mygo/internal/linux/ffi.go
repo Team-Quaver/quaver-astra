@@ -1,4 +1,4 @@
-//go:build linux && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64)
 
 // Package linux implements the Linux backend (GTK 3 + WebKitGTK) in pure Go:
 // the libraries are loaded at run time with purego, no cgo.
@@ -118,6 +118,7 @@ var (
 	gErrorNewLiteral               func(domain uint32, code int32, msg *byte) ptr
 	gQuarkFromString               func(s *byte) uint32
 	gSetPrgname                    func(name *byte)
+	gGetPrgname                    func() ptr
 	gIdleAddFull                   func(priority int32, fn ptr, data ptr, notify ptr) uint32
 	gTimeoutAdd                    func(ms uint32, fn ptr, data ptr) uint32
 	gMainContextIteration          func(ctx ptr, mayBlock bool) bool
@@ -141,6 +142,7 @@ var (
 	gAppInfoLaunchDefaultForURI    func(uri *byte, ctx ptr, err *ptr) bool
 	gAppInfoGetDefaultForURIScheme func(scheme *byte) ptr
 	gAppInfoGetID                  func(info ptr) ptr
+	gAppInfoGetDefaultForType      func(contentType *byte, mustSupportURIs bool) ptr
 	gFileNewForPath                func(path *byte) ptr
 	gFileGetURI                    func(file ptr) ptr
 	gFileTrash                     func(file ptr, cancellable ptr, err *ptr) bool
@@ -153,6 +155,7 @@ var (
 	gVariantNewTuple               func(children unsafe.Pointer, n uintptr) ptr
 	gVariantNewArray               func(typ ptr, children unsafe.Pointer, n uintptr) ptr
 	gVariantTypeNew                func(s *byte) ptr
+	gVariantTypeFree               func(typ ptr)
 	gVariantGetChildValue          func(v ptr, i uintptr) ptr
 	gVariantGetUint32              func(v ptr) uint32
 	gVariantGetUint64              func(v ptr) uint64
@@ -375,6 +378,7 @@ var (
 	gtkHeaderBarSetShowCloseButton      func(b ptr, v bool)
 	gtkHeaderBarSetHasSubtitle          func(b ptr, v bool)
 	gtkHeaderBarSetDecorationLayout     func(b ptr, layout *byte)
+	gtkHeaderBarSetCustomTitle          func(b ptr, w ptr)
 	gtkWidgetSetHalign                  func(w ptr, align int32)
 	gtkWidgetSetValign                  func(w ptr, align int32)
 	gtkWidgetSetSizeRequest             func(w ptr, width, height int32)
@@ -575,6 +579,7 @@ func load() error {
 	mustBind(g, &gErrorNewLiteral, "g_error_new_literal")
 	mustBind(g, &gQuarkFromString, "g_quark_from_string")
 	mustBind(g, &gSetPrgname, "g_set_prgname")
+	mustBind(g, &gGetPrgname, "g_get_prgname")
 	mustBind(g, &gIdleAddFull, "g_idle_add_full")
 	mustBind(g, &gTimeoutAdd, "g_timeout_add")
 	mustBind(g, &gMainContextIteration, "g_main_context_iteration")
@@ -592,6 +597,7 @@ func load() error {
 	mustBind(g, &gVariantNewTuple, "g_variant_new_tuple")
 	mustBind(g, &gVariantNewArray, "g_variant_new_array")
 	mustBind(g, &gVariantTypeNew, "g_variant_type_new")
+	mustBind(g, &gVariantTypeFree, "g_variant_type_free")
 	mustBind(g, &gVariantGetChildValue, "g_variant_get_child_value")
 	mustBind(g, &gVariantGetUint32, "g_variant_get_uint32")
 	mustBind(g, &gVariantGetUint64, "g_variant_get_uint64")
@@ -626,6 +632,7 @@ func load() error {
 	mustBind(i, &gAppInfoLaunchDefaultForURI, "g_app_info_launch_default_for_uri")
 	mustBind(i, &gAppInfoGetDefaultForURIScheme, "g_app_info_get_default_for_uri_scheme")
 	mustBind(i, &gAppInfoGetID, "g_app_info_get_id")
+	mustBind(i, &gAppInfoGetDefaultForType, "g_app_info_get_default_for_type")
 	mustBind(i, &gFileNewForPath, "g_file_new_for_path")
 	mustBind(i, &gFileGetURI, "g_file_get_uri")
 	mustBind(i, &gFileTrash, "g_file_trash")
@@ -820,6 +827,7 @@ func load() error {
 	mustBind(t, &gtkHeaderBarSetShowCloseButton, "gtk_header_bar_set_show_close_button")
 	mustBind(t, &gtkHeaderBarSetHasSubtitle, "gtk_header_bar_set_has_subtitle")
 	mustBind(t, &gtkHeaderBarSetDecorationLayout, "gtk_header_bar_set_decoration_layout")
+	mustBind(t, &gtkHeaderBarSetCustomTitle, "gtk_header_bar_set_custom_title")
 	mustBind(t, &gtkWidgetSetHalign, "gtk_widget_set_halign")
 	mustBind(t, &gtkWidgetSetValign, "gtk_widget_set_valign")
 	mustBind(t, &gtkWidgetSetSizeRequest, "gtk_widget_set_size_request")
@@ -889,13 +897,15 @@ var (
 // may do (WebViewAvailable). WebKitGTK takes the first thread that calls
 // into it for its UI thread, and aborts when another calls later: the
 // first call, persistCookies, waits for the main thread, whose users of
-// WebKit all call webKit first.
+// WebKit all call webKit first. fixScreenResolution comes before it, so
+// that the first web context reads a sane resolution.
 func webKit() error {
 	webKitOnce.Do(func() {
 		errWebKit = loadWebKit()
 		webKitLoaded.Store(errWebKit == nil)
 	})
 	if errWebKit == nil && theBackend != nil && theBackend.IsMainThread() {
+		resolutionOnce.Do(fixScreenResolution)
 		cookiesOnce.Do(persistCookies)
 	}
 	return errWebKit

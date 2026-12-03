@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/internal/bridge"
 	"github.com/egoist/mygo/internal/platform"
@@ -71,7 +72,12 @@ const preferencesScriptIndex = 1
 
 // pageScripts are the scripts a page of the window gets at document start:
 // the bridge, the preferences of the page and the preload script.
+// It binds the controls of a title bar the first time a window has a page
+// (bindTitleBarControls).
 func (w *Window) pageScripts() []platform.UserScript {
+	if !w.content {
+		bindTitleBarControls()
+	}
 	scripts := []platform.UserScript{{Source: w.bridgeScript()}, {Source: preferencesScript()}}
 	if w.preload != "" {
 		scripts = append(scripts, platform.UserScript{Source: w.preload, AllFrames: w.preloadAllFrames})
@@ -154,15 +160,27 @@ func (w *Window) sendPreferences(prefs ThemePreferences, script string) {
 func decodeResult(raw []byte, v any) error { return json.Unmarshal(raw, v) }
 
 const (
+	// evalStart and evalEnd run code as an async arrow function, out of
+	// reach of the wrapper's own names, and answer with its result as JSON.
+	// A document that goes away never settles what it was waiting for, and
+	// WebKit answers for its promise only once the garbage collector takes
+	// it, which never happens while the page keeps it, as the back-forward
+	// cache keeps pages whole. So until the code answers, the page's
+	// pagehide answers that it was left. Listening is best effort: a page
+	// that replaced addEventListener or removeEventListener still gets its
+	// answers, as before.
+	evalStart = "return(async p=>{let h;try{return JSON.stringify({ok:true,v:await new Promise((ok,no)=>{try{addEventListener('pagehide',h=()=>no(h),true)}catch{}p.then(ok,no)})})}catch(e){return JSON.stringify(e===h?{left:true}:{ok:false,e:String(e&&e.message||e)})}finally{try{removeEventListener('pagehide',h,true)}catch{}}})((async()=>"
+	evalEnd   = ")())"
 	// The expression form: compile errors mean code is not an expression.
-	evalExpr = "try{return JSON.stringify({ok:true,v:await(\n%s\n)})}catch(e){return JSON.stringify({ok:false,e:String(e&&e.message||e)})}"
+	evalExpr = evalStart + "(\n%s\n)" + evalEnd
 	// The statement form runs code as a function body.
-	evalBody = "try{return JSON.stringify({ok:true,v:await(async()=>{\n%s\n})()})}catch(e){return JSON.stringify({ok:false,e:String(e&&e.message||e)})}"
+	evalBody = evalStart + "{\n%s\n}" + evalEnd
 )
 
 // evalCanceled, a hook of tests, runs after eval delivered the
-// cancellation of its context.
-var evalCanceled func()
+// cancellation of its context. Cancellations run on goroutines of their
+// own, which may outlive the test that set it, so it is atomic.
+var evalCanceled atomic.Pointer[func()]
 
 // eval returns the JSON result of code, which shares the memory of the
 // page's answer.
@@ -179,8 +197,8 @@ func (w *Window) eval(ctx context.Context, code string) (jsontext.Value, error) 
 	ch := make(chan result, 3)
 	stop := context.AfterFunc(ctx, func() {
 		deliver(ch, result{err: ctx.Err()})
-		if evalCanceled != nil {
-			evalCanceled()
+		if f := evalCanceled.Load(); f != nil {
+			(*f)()
 		}
 	})
 	defer stop()
@@ -233,12 +251,16 @@ func (w *Window) eval(ctx context.Context, code string) (jsontext.Value, error) 
 		return nil, r.err
 	}
 	var out struct {
-		OK bool     `json:"ok"`
-		V  rawValue `json:"v"`
-		E  string   `json:"e"`
+		OK   bool     `json:"ok"`
+		V    rawValue `json:"v"`
+		E    string   `json:"e"`
+		Left bool     `json:"left"`
 	}
 	if err := json.Unmarshal(stringBytes(r.raw), &out); err != nil {
 		return nil, fmt.Errorf("mygo: unexpected eval result %q: %w", r.raw, err)
+	}
+	if out.Left {
+		return nil, platform.ErrNavigated
 	}
 	if !out.OK {
 		return nil, &EvalError{Message: out.E}
@@ -297,12 +319,31 @@ func (w *Window) handleMessage(msg string) {
 		go handleCall(w, w.pageContext(), msg, w.trusted)
 		return
 	}
+	// A source's value is the largest message a page sends: decode only
+	// what routes it, and let the call's goroutine decode the value. The
+	// bridge writes "t" first, so the prefix catches every value it sends;
+	// one written otherwise falls through and is dropped, which only the
+	// page's own bridge could do, and it never does.
+	if len(msg) > 16 && msg[:16] == `{"t":"src-push",` {
+		if hooks := sourceHooksPtr.Load(); hooks != nil {
+			var m struct {
+				C int64    `json:"c"`
+				K string   `json:"k"`
+				P rawValue `json:"p"`
+			}
+			if err := json.Unmarshal(stringBytes(msg), &m, decodeOptions); err == nil {
+				hooks.message(w, m.C, m.K, m.P, false)
+			}
+		}
+		return
+	}
 	var m struct {
 		T  string  `json:"t"`
 		X  float64 `json:"x"` // drop
 		Y  float64 `json:"y"`
-		C  int64   `json:"c"` // channels
+		C  int64   `json:"c"` // channels and sources
 		K  string  `json:"k"`
+		ID int64   `json:"id"` // the call of a cancel
 		N  int64   `json:"n"`
 		V  string  `json:"v"` // theme-color
 		W  float64 `json:"w"` // content-size
@@ -318,10 +359,14 @@ func (w *Window) handleMessage(msg string) {
 		S  string `json:"s"`
 		E  bool   `json:"e"`
 	}
-	if err := json.Unmarshal(stringBytes(msg), &m); err != nil {
+	if err := json.Unmarshal(stringBytes(msg), &m, decodeOptions); err != nil {
 		return
 	}
 	switch m.T {
+	case "cancel":
+		// The page gave up a call: the method's context is canceled, and
+		// the reply is of no use to it.
+		w.cancelCall(m.ID, m.K)
 	case "dom-ready":
 		w.outMu.Lock()
 		w.domReady = true
@@ -373,6 +418,10 @@ func (w *Window) handleMessage(msg string) {
 		}
 	case "chan-close":
 		w.pageClosedChannel(m.C, m.K)
+	case "src-end":
+		if hooks := sourceHooksPtr.Load(); hooks != nil {
+			hooks.message(w, m.C, m.K, nil, true)
+		}
 	}
 }
 

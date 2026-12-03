@@ -39,9 +39,11 @@ func (ed *editor) offer(ev ui.InputEvent) bool {
 
 // retry runs fn, which edits the text as the editor shows it, again on
 // the text as it is when another goroutine edited the buffer meanwhile,
-// rather than leaving the edit out (apply).
+// rather than leaving the edit out (apply), as many times as it takes:
+// each run that comes too late found another goroutine's edit in, so the
+// buffer moves on, and a letter typed is never lost.
 func (ed *editor) retry(fn func() bool) bool {
-	for range 4 {
+	for {
 		ed.sync()
 		ed.stale = false
 		ok := fn()
@@ -49,7 +51,6 @@ func (ed *editor) retry(fn func() bool) bool {
 			return ok
 		}
 	}
-	return false
 }
 
 func (ed *editor) dispatch(ev ui.InputEvent) bool {
@@ -153,10 +154,10 @@ const (
 
 func (ed *editor) regionAt(x, y float32) region {
 	vertical, horizontal := ed.scrollbars()
-	if vertical && x >= ed.r.W-scrollbarWidth {
+	if vertical && x >= ed.r.W-ed.barWidth() {
 		return regionVScroll
 	}
-	if horizontal && y >= ed.hbarY && y < ed.hbarY+scrollbarWidth {
+	if horizontal && y >= ed.hbarY && y < ed.hbarY+ed.barWidth() {
 		return regionHScroll
 	}
 	if x < ed.gutterW {
@@ -214,7 +215,7 @@ func (ed *editor) pointerDown(ev ui.InputEvent) bool {
 		ed.gesture.colStart = ui.Point{X: cx, Y: float32(cy)}
 		ed.columnSelect(cx, cy)
 		return true
-	case mods == ui.Cmd && ed.o.onDefinition != nil && ev.Clicks == 1:
+	case ed.clickGoesToDefinition(mods) && ev.Clicks == 1:
 		ed.gesture.active = false
 		ed.setSels([]sel{ed.newSel(off, off)}, revealNone)
 		ed.o.onDefinition(off)
@@ -257,6 +258,49 @@ func (ed *editor) pointerDown(ev ui.InputEvent) bool {
 	}
 	ed.extendGesture(off)
 	return true
+}
+
+// textAt returns the offset of the text at a point of the element, or -1
+// past the end of a line, below the last, or off the text.
+func (ed *editor) textAt(x, y float32) int {
+	if ed.regionAt(x, y) != regionText {
+		return -1
+	}
+	cx, cy := ed.toContent(x, y)
+	// An app's block is over no text.
+	if b, _, ok := ed.blockAt(cy); ok && b.kind == blockApp {
+		return -1
+	}
+	off := ed.offsetAt(cx, cy)
+	if cr, ok := ed.caretRect(off); !ok || float64(cy) > float64(cr.Y+cr.H) ||
+		off == ed.view.text.LineEnd(ed.view.text.LineOf(off)) && cx > cr.X+ed.view.charWidth/2 {
+		return -1
+	}
+	return off
+}
+
+// clickGoesToDefinition reports whether a click with mods goes to the
+// definition of the word under it, which the press and the link both ask.
+func (ed *editor) clickGoesToDefinition(mods ui.Modifiers) bool {
+	return mods == ui.Cmd && ed.o.onDefinition != nil && !ed.o.noDefinitionClick
+}
+
+// linkAt returns the word under the pointer that a click with mods would
+// go to the definition of, as the editor's link holds it.
+func (ed *editor) linkAt(mods ui.Modifiers) [2]int {
+	if !ed.clickGoesToDefinition(mods) || ed.o.noDefinitionLink || !ed.pointerIn || ed.gesture.active || ed.scrollbar.active {
+		return [2]int{}
+	}
+	off := ed.textAt(ed.pointer.X, ed.pointer.Y)
+	if off < 0 {
+		return [2]int{}
+	}
+	extra := ed.wordChars()
+	a, z := wordAt(ed.view.text, off, extra)
+	if z <= a || classOf(firstRune(ed.view.text.Slice(a, z)), extra) != classWord {
+		return [2]int{}
+	}
+	return [2]int{a, z}
 }
 
 // extendGesture extends the selection being dragged to off.
@@ -336,12 +380,7 @@ func (ed *editor) pointerMove(ev ui.InputEvent) bool {
 		return true
 	}
 	if ed.gesture.active && ev.Button == 0 {
-		cx, cy := ed.toContent(ev.X, ev.Y)
-		if ed.gesture.mode == 3 {
-			ed.columnSelect(cx, cy)
-			return true
-		}
-		ed.extendGesture(ed.offsetAt(cx, cy))
+		ed.dragTo(ed.toContent(ev.X, ev.Y))
 		return true
 	}
 	// Hovering: the region, which the cursor shows, a line's gutter, and
@@ -360,15 +399,18 @@ func (ed *editor) pointerMove(ev ui.InputEvent) bool {
 		ed.hoverLine = line
 		changed = true
 	}
+	if l := ed.linkAt(ev.Mods); l != ed.link {
+		ed.link = l
+		changed = true
+	}
 	h := &ed.hover
-	off := -1
-	if ed.regionAt(ev.X, ev.Y) == regionText {
-		cx, cy := ed.toContent(ev.X, ev.Y)
-		off = ed.offsetAt(cx, cy)
-		// Past the end of a line, or below the last, is over no text.
-		if cr, ok := ed.caretRect(off); !ok || float64(cy) > float64(cr.Y+cr.H) ||
-			off == ed.view.text.LineEnd(ed.view.text.LineOf(off)) && cx > cr.X+ed.view.charWidth/2 {
-			off = -1
+	off := ed.textAt(ev.X, ev.Y)
+	// Trailing inlays are the exception: their caret deliberately stays
+	// before them, but their rendered text is still a hover target. Not a
+	// link's, which would underline the line's last word.
+	if off < 0 && ed.regionAt(ev.X, ev.Y) == regionText {
+		if cx, cy := ed.toContent(ev.X, ev.Y); ed.overTrailingInlay(cx, float64(cy)) {
+			off = ed.offsetAt(cx, cy)
 		}
 	}
 	if off < 0 {
@@ -394,6 +436,11 @@ func (ed *editor) pointerMove(ev ui.InputEvent) bool {
 
 func (ed *editor) wheel(ev ui.InputEvent) bool {
 	ed.hover.close()
+	// Shift turns the wheel sideways, as it does scroll containers, which
+	// do so only for the input their handlers leave.
+	if ev.Mods&ui.Shift != 0 && ev.DX == 0 {
+		ev.DX, ev.DY = ev.DY, 0
+	}
 	moved := false
 	if ev.DY != 0 && !ed.o.fitContent {
 		before := ed.scrollY
@@ -409,8 +456,7 @@ func (ed *editor) wheel(ev ui.InputEvent) bool {
 		moved = moved || ed.scrollX != before
 	}
 	if moved && ed.gesture.active {
-		cx, cy := ed.toContent(ed.pointer.X, ed.pointer.Y)
-		ed.extendGesture(ed.offsetAt(cx, cy))
+		ed.dragTo(ed.toContent(ed.pointer.X, ed.pointer.Y))
 	}
 	return moved
 }
@@ -424,8 +470,12 @@ func (ed *editor) trackWidth() float32 {
 	if ed.o.fitContent || ed.o.hideScrollbars {
 		return 0
 	}
-	return scrollbarWidth
+	return ed.barWidth()
 }
+
+// barWidth is how wide the editor's scroll bars are, as State.Scrollbar
+// says and its theme fills in: 10 DIPs unless it says otherwise.
+func (ed *editor) barWidth() float32 { return ed.barStyle.TrackWidth }
 
 // scrollbars reports which scroll bars the editor shows, and takes
 // presses on: the vertical one while it scrolls, as it does past the end
@@ -437,7 +487,7 @@ func (ed *editor) scrollbars() (vertical, horizontal bool) {
 		return false, false
 	}
 	vertical = !ed.o.noScrollbar && !ed.o.fitContent && ed.scrollMax() > 0
-	return vertical, !ed.view.wrap && ed.view.maxLine > ed.hTrack()
+	return vertical, !ed.view.wrap && ed.contentWidth() > ed.hTrack()
 }
 
 // hTrack is the length of the horizontal scroll bar's track: the text's
@@ -446,8 +496,17 @@ func (ed *editor) hTrack() float32 {
 	return ed.r.W - ed.textX - ed.trackWidth()
 }
 
+// contentWidth is how wide the lines are that scroll sideways: the
+// widest the view knows, or as the last frame painted them, while an edit
+// since may have left the widest unmeasured until the next frame lays
+// out the lines in view, and brings the offset into their range.
+func (ed *editor) contentWidth() float32 {
+	return max(ed.paintedW, ed.view.measured.widest())
+}
+
+// maxScrollX is how far the content scrolls right.
 func (ed *editor) maxScrollX() float32 {
-	return max(0, ed.view.maxLine+ed.view.charWidth*4-(ed.r.W-ed.textX))
+	return max(0, ed.contentWidth()+ed.view.charWidth*4-(ed.r.W-ed.textX))
 }
 
 // scrollbarPress grabs a thumb, or jumps to where the track was pressed.
@@ -483,7 +542,7 @@ func (ed *editor) dragScrollbar(ev ui.InputEvent) {
 // among editors.
 func (ed *editor) setScrollShared(y float64) {
 	if s := ed.o.sharedScroll; s != nil {
-		s.set(y)
+		s.scroll(y)
 		return
 	}
 	ed.setScroll(y)
@@ -493,16 +552,19 @@ func (ed *editor) setScrollShared(y float64) {
 // one along its right edge, the horizontal one under the text, at the
 // bottom of what shows (hbarY), short of the vertical one's track.
 func (ed *editor) bar(horizontal bool) ui.Scrollbar {
+	style := ed.barStyle
 	if horizontal {
 		return ui.Scrollbar{
-			Box:        ui.Rect{X: ed.textX, W: ed.hTrack(), H: ed.hbarY + scrollbarWidth},
+			Box:        ui.Rect{X: ed.textX, W: ed.hTrack(), H: ed.hbarY + style.TrackWidth},
 			Horizontal: true,
-			View:       ed.r.W - ed.textX, Content: ed.view.maxLine + ed.view.charWidth*4, Offset: ed.scrollX,
+			View:       ed.r.W - ed.textX, Content: ed.contentWidth() + ed.view.charWidth*4, Offset: ed.scrollX,
+			Style: style,
 		}
 	}
 	return ui.Scrollbar{
 		Box:  ui.Rect{W: ed.r.W, H: ed.viewH},
 		View: ed.viewH, Content: float32(ed.scrollMax()) + ed.viewH, Offset: float32(ed.scrollY),
+		Style: style,
 	}
 }
 
@@ -590,7 +652,7 @@ func (ed *editor) foldPlaceholderAt(x float32, y float64) (int, bool) {
 	last := &l.rows[len(l.rows)-1]
 	end := last.indent + last.width
 	g := v.heights.geometry(line)
-	rowTop := g.rows + float64(len(l.rows)-1)*float64(v.lineHeight)
+	rowTop := g.rows + float64(len(l.rows)-1)*float64(l.rowHeight)
 	if y >= rowTop && x >= end+4 && x <= end+4+v.charWidth*3+8 {
 		return line, true
 	}
@@ -678,6 +740,7 @@ func (ed *editor) replaceText(r *ui.TextInputRange, s string) {
 	}
 	ts := ed.targets(r)
 	ed.markedActive, ed.marked = false, nil
+	s = lf(s)
 	ed.replaceRanges(ts, s, editCompose, -1, -1)
 	if b := ed.buf(); b != nil {
 		b.endGroup()
@@ -698,6 +761,9 @@ func (ed *editor) setMarkedText(r *ui.TextInputRange, s string, selected ui.Text
 	// Selected counts UTF-16 units of s.
 	sa, sz := utf16ByteOffset(s, selected.Start), utf16ByteOffset(s, selected.End)
 	ed.replaceRanges(ts, s, editCompose, sa, sz)
+	if b := ed.buf(); b != nil && s == "" {
+		b.dropCompose(ed)
+	}
 	ed.markedActive = s != ""
 	ed.marked = ed.marked[:0]
 	switch {
@@ -775,6 +841,16 @@ func (ed *editor) UnmarkText() {
 	}
 }
 
+// SetTextSelection moves the selection, as an on-screen keyboard's cursor
+// does (ui.TextInputSelectionSetter): to one selection, leaving what was
+// composed in as it is.
+func (ed *editor) SetTextSelection(r ui.TextInputRange) {
+	ed.sync()
+	ed.UnmarkText()
+	t := &ed.view.text
+	ed.setSels([]sel{ed.newSel(t.FromUTF16(r.Start), t.FromUTF16(r.End))}, revealFit)
+}
+
 func (ed *editor) BoundsForRange(r ui.TextInputRange) (ui.Rect, ui.TextInputRange, bool) {
 	ed.sync()
 	t := &ed.view.text
@@ -814,7 +890,8 @@ func (ed *editor) autoscroll() bool {
 	}
 	dy := past(ed.pointer.Y, 0, ed.viewH)
 	before := ed.scrollX
-	if !ed.view.wrap {
+	// A drag of the editor's owner (startDrag) scrolls only up and down.
+	if !ed.view.wrap && ed.gesture.drag == nil {
 		// The vertical scroll bar's column counts as past the right edge, so
 		// that an editor at the screen's edge still scrolls right.
 		if dx := past(ed.pointer.X, ed.textX, ed.r.W-ed.trackWidth()); dx != 0 {
@@ -832,13 +909,30 @@ func (ed *editor) autoscroll() bool {
 	if dy != 0 {
 		ed.setScrollShared(ed.scrollY + float64(edgeSpeed(dy)))
 	}
-	cx, cy := ed.toContent(ed.pointer.X, ed.pointer.Y)
-	if ed.gesture.mode == 3 {
+	ed.dragTo(ed.toContent(ed.pointer.X, ed.pointer.Y))
+	return true
+}
+
+// startDrag has the drag a press begins, until its release, report the
+// points of the content it goes over to drag, in place of selecting
+// text: as the pointer moves, as the view scrolls under it with the wheel,
+// and as it scrolls the view, only up and down, held past its top or
+// bottom. A decor's blockInput calls it for a drag of its own.
+func (ed *editor) startDrag(drag func(cx float32, cy float64)) {
+	ed.gesture = gesture{active: true, drag: drag}
+}
+
+// dragTo extends the gesture to the point (cx, cy) of the content: the
+// owner's drag (startDrag), or the columns or text it selects.
+func (ed *editor) dragTo(cx float32, cy float64) {
+	switch {
+	case ed.gesture.drag != nil:
+		ed.gesture.drag(cx, cy)
+	case ed.gesture.mode == 3:
 		ed.columnSelect(cx, cy)
-	} else {
+	default:
 		ed.extendGesture(ed.offsetAt(cx, cy))
 	}
-	return true
 }
 
 // past returns how far v lies outside [lo, hi]: negative below lo,

@@ -40,6 +40,30 @@ and other long audio, and `NewPlayer` does the same with any `Decoder`.
 Close a stream's player when you are done with it: it closes the file. A
 sound's players need no closing.
 
+## Waveforms
+
+`ReadPeaks` reads a decoder to EOF and keeps the minimum and maximum of
+each group of frames. It holds a read buffer and the peaks, which you can
+draw as vertical bars in an editor or playback timeline. The extrema span
+the channels a player plays (the first two), preserving sharp transients even when opposite signals in
+two channels would cancel in a downmix.
+
+Use a file opened separately from playback. For a long recording,
+compute the peaks off the UI thread and reuse them when drawing.
+
+```go
+d, _, err := audio.NewDecoder(f)
+if err != nil {
+	return err
+}
+framesPerPeak := max(1, d.SampleRate()/100) // about 10 ms per bar
+peaks, frameCount, err := audio.ReadPeaks(d, framesPerPeak)
+```
+
+Peak `i` starts at frame `i * framesPerPeak` from the decoder's starting
+position. Use `frameCount` to place the end of the waveform, since the
+last peak can cover fewer frames and the decoder's length may be unknown.
+
 ## Players
 
 A `Player` plays, pauses (`Pause`), and goes back to the start (`Stop`);
@@ -113,6 +137,12 @@ box. Import a format's package for its side effect, as with package
 | `audio` | WAV | built in |
 | `audio/vorbis` | Ogg Vorbis | [jfreymuth/oggvorbis](https://github.com/jfreymuth/oggvorbis) |
 | `audio/mp3` | MP3 | [hajimehoshi/go-mp3](https://github.com/hajimehoshi/go-mp3) |
+| `audio/flac` | FLAC, in MP4 too | [mewkiz/flac](https://github.com/mewkiz/flac) |
+| `audio/aac` | AAC-LC: in MP4 (.m4a), and ADTS (.aac) | [tphakala/go-aac](https://github.com/tphakala/go-aac), under the LGPL |
+| `audio/mp4` | MP4 (.m4a, .mp4, .m4s), with Apple Lossless (ALAC) | built in |
+
+A file that starts with an ID3 tag, as MP3s do and some FLAC and AAC
+files, is of the format that follows it.
 
 Prefer Ogg Vorbis for music that loops: MP3 files begin and end with the
 encoder's padding, a few milliseconds of silence that a loop plays too,
@@ -144,14 +174,78 @@ func (t *tone) Read(buf []float32) (int, error) {
 audio.NewPlayer(&tone{}).Play()
 ```
 
-`NewSound` takes samples an app computed once.
+`NewSound` takes samples an app computed once, and `WriteWAV` writes a sound
+back out as WAV: 16-bit PCM, which every system plays. A tool that generates
+effects saves them that way, and any sound, decoded from any format, encodes
+to WAV:
+
+```go
+s := audio.NewSound(48000, 1, samples)
+f, err := os.Create("tone.wav")
+if err != nil {
+	return err
+}
+defer f.Close()
+if err := s.WriteWAV(f); err != nil {
+	return err
+}
+```
+
+Writing clips samples beyond -1 and 1, which a sound mixed past full scale
+has, rather than wrapping them, which would click, and a sample that is not a
+number is silence.
+
+### MP4
+
+Package `audio/mp4` reads the container: a whole .m4a, or one cut into
+fragments, as a stream for DASH is (.m4s), whose packets are in a header
+of their own each, after the movie header. Codecs decode the packets:
+Apple Lossless is built in, and `audio/aac` and `audio/flac` add AAC and
+FLAC in MP4, importing `audio/mp4` themselves:
+
+```go
+import _ "github.com/egoist/mygo/audio/aac" // .m4a of AAC, and .aac
+
+f, _ := os.Open("song.m4a")
+music, err := audio.OpenStream(f)
+```
+
+It reads the packets as they play, so a file still coming in, as a
+stream from the network, plays as it comes when its reader waits for the
+bytes asked of it: a fragmented one plays from its first fragment, its
+length from its segment index (`sidx`), and one with no index is read
+through for its length as it opens. The encoder's priming, which an edit
+list says to skip, is skipped, and the padding of the last packet, so a
+track lasts what it was encoded from. A seek lands on the frame asked
+for; AAC's decodes the packet before too, whose sound overlaps it.
+
+`mp4.ReadTrack` describes a file's sound track from its movie header,
+without decoding it, for a music library scanning files: its codec, its
+configuration, how long it plays, and whether a codec registered decodes
+it (`Decodable`). `mp4.RegisterCodec` adds a codec of your own, by the
+type of its sample entry:
+
+```go
+mp4.RegisterCodec("Opus", func(config []byte) (mp4.Codec, error) {
+	return newOpusCodec(config) // config is the boxes within the sample entry: dOps
+})
+```
+
+HE-AAC (AAC+, with SBR) does not decode: its files fail to open, and
+`Decodable` says so. go-aac is under the LGPL 2.1 or later, unlike MyGo:
+an app that imports `audio/aac` links it, and takes on the LGPL's terms
+for it; apps that don't, don't.
 
 ## The output
 
 The output opens when something first plays and closes five seconds after
 everything stopped, so an app that plays nothing keeps no audio device
 busy. It plays at 48 kHz in stereo, about 40 ms ahead; players of other
-rates are resampled as they play.
+rates are resampled as they play. Those that play faster than 48 kHz, a
+sound of 88.2, 96 or 192 kHz or one sped up, go through a low-pass first,
+flat to 20 kHz and 80 dB down from 24 kHz, so that what they have above
+24 kHz does not fold back as a tone you hear; it costs about 1% of a core
+for each such player at 96 kHz.
 
 `audio.SetLatency` sets how far ahead it mixes, as Web Audio's
 `latencyHint`:

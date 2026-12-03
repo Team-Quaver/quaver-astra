@@ -1,10 +1,14 @@
-//go:build darwin
+//go:build darwin && !ios
 
 package darwin
 
 import (
 	"runtime"
 	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ebitengine/purego/objc"
 
@@ -22,9 +26,11 @@ type nativeItem struct {
 const ownerAppMenu = 0
 
 var (
-	menuOwners    = 1
-	itemsByID     = map[int][]nativeItem{}
-	nativeRoleSel = map[string]string{
+	menuOwners = 1
+	itemsByID  = map[int][]nativeItem{}
+	// menuHighlightDelegate is kept here: NSMenu holds its delegate weakly.
+	menuHighlightDelegate id
+	nativeRoleSel         = map[string]string{
 		"undo":               "undo:",
 		"redo":               "redo:",
 		"cut":                "cut:",
@@ -68,6 +74,10 @@ func dropOwner(owner int) {
 		kept := list[:0]
 		for _, n := range list {
 			if n.owner == owner {
+				if view := send(n.item, "view"); view != 0 {
+					delete(keepOpenBadges, view)
+				}
+				delete(menuBadges, n.item)
 				release(n.item)
 			} else {
 				kept = append(kept, n)
@@ -82,6 +92,9 @@ func dropOwner(owner int) {
 }
 
 func registerMenuTarget() {
+	if hasClass("MyGoMenuTarget") {
+		return
+	}
 	classDef("MyGoMenuTarget", "NSObject", nil, []objc.MethodDef{
 		method("mygoMenuItemClicked:", func(self id, _ objc.SEL, item id) {
 			theBackend.h.MenuItemClicked(sendInt(item, "tag"))
@@ -91,6 +104,172 @@ func registerMenuTarget() {
 		// validates its items.
 		method("validateMenuItem:", func(self id, _ objc.SEL, item id) bool { return sendBool(item, "isEnabled") }),
 	})
+	// Items that keep their menu open show a view MyGo draws: the view
+	// handles the click itself, so NSMenu does not end its tracking and
+	// the item's menu and the one above it stay up. It answers the keyboard
+	// and VoiceOver as the items NSMenu draws do.
+	classDef("MyGoMenuKeepOpenView", "NSView", nil, []objc.MethodDef{
+		method("mouseUp:", func(self id, _ objc.SEL, _ id) {
+			keepOpenClick(self)
+		}),
+		method("mouseEntered:", func(self id, _ objc.SEL, _ id) {
+			setMenuViewHighlighted(self, true)
+		}),
+		method("mouseExited:", func(self id, _ objc.SEL, _ id) {
+			setMenuViewHighlighted(self, false)
+		}),
+		method("acceptsFirstResponder", func(self id, _ objc.SEL) bool { return true }),
+		method("canBecomeKeyView", func(self id, _ objc.SEL) bool { return true }),
+		method("keyDown:", func(self id, _ objc.SEL, event id) {
+			keepOpenKeyDown(self, event)
+		}),
+		method("isAccessibilityElement", func(self id, _ objc.SEL) bool { return true }),
+		method("accessibilityRole", func(self id, _ objc.SEL) id {
+			return nsString("AXMenuItem")
+		}),
+		method("accessibilityLabel", func(self id, _ objc.SEL) id {
+			label, _, _ := keepOpenTitle(self)
+			return nsString(label)
+		}),
+		method("accessibilityValue", func(self id, _ objc.SEL) id {
+			_, badge, _ := keepOpenTitle(self)
+			if badge == "" {
+				return 0
+			}
+			return nsString(badge)
+		}),
+		method("accessibilityEnabled", func(self id, _ objc.SEL) bool {
+			item := send(self, "enclosingMenuItem")
+			return item != 0 && sendBool(item, "isEnabled")
+		}),
+		// The mark a menu item shows when it is chosen, which VoiceOver
+		// reads as its state.
+		method("accessibilityMenuItemMarkChar", func(self id, _ objc.SEL) id {
+			item := send(self, "enclosingMenuItem")
+			if item != 0 && sendInt(item, "state") != 0 {
+				return nsString("✓")
+			}
+			return 0
+		}),
+		method("accessibilityActionNames", func(self id, _ objc.SEL) id {
+			return nsArray(nsString("AXPress"))
+		}),
+		method("accessibilityPerformPress", func(self id, _ objc.SEL) bool {
+			return keepOpenClick(self)
+		}),
+	})
+	// A pill draws behind its text in the view, and the view handles the
+	// mouse: the badge must not take the click.
+	classDef("MyGoMenuBadge", "NSTextField", nil, []objc.MethodDef{
+		method("hitTest:", func(self id, _ objc.SEL, _ NSPoint) id { return 0 }),
+	})
+	// NSMenu keeps key events in its tracking loop: it highlights the item
+	// itself, so the view follows the highlight from the menu's delegate
+	// whether the mouse or the keyboard moved it.
+	classDef("MyGoMenuHighlight", "NSObject", nil, []objc.MethodDef{
+		method("menu:willHighlightItem:", func(self id, _ objc.SEL, menu, item id) {
+			highlightKeepOpenViews(menu, item)
+		}),
+		method("menuDidClose:", func(self id, _ objc.SEL, menu id) {
+			highlightKeepOpenViews(menu, 0)
+		}),
+	})
+	menuHighlightDelegate = send(send(class("MyGoMenuHighlight"), "alloc"), "init")
+}
+
+// highlightKeepOpenViews shows the selection of a menu in the views of its
+// KeepOpen items.
+func highlightKeepOpenViews(menu, item id) {
+	for _, x := range arrayItems(send(menu, "itemArray")) {
+		if view := send(x, "view"); view != 0 {
+			setMenuViewHighlighted(view, x == item)
+		}
+	}
+}
+
+// keepOpenClick chooses the item of a KeepOpen view.
+func keepOpenClick(view id) bool {
+	item := send(view, "enclosingMenuItem")
+	if item == 0 || !sendBool(item, "isEnabled") {
+		return false
+	}
+	theBackend.h.MenuItemClicked(sendInt(send(view, "identifier"), "integerValue"))
+	return true
+}
+
+// keepOpenKeyDown moves the highlight of the menu or chooses its item from
+// the keyboard, as NSMenu does for the items it draws.
+func keepOpenKeyDown(view id, event id) {
+	item := send(view, "enclosingMenuItem")
+	if item == 0 {
+		return
+	}
+	menu := send(item, "menu")
+	if menu == 0 {
+		return
+	}
+	switch sendInt(event, "keyCode") {
+	case 36, 76, 49: // Return, keypad Enter, Space
+		keepOpenPress(menu)
+	case 125: // Down
+		highlightMenuItem(menu, 1)
+	case 126: // Up
+		highlightMenuItem(menu, -1)
+	case 53: // Escape
+		send(menu, "cancelTracking")
+	}
+}
+
+// keepOpenPress chooses the item a menu highlights, keeping the menu up for
+// a KeepOpen item.
+func keepOpenPress(menu id) {
+	item := send(menu, "highlightedItem")
+	if item == 0 || !sendBool(item, "isEnabled") {
+		return
+	}
+	if view := send(item, "view"); view != 0 {
+		keepOpenClick(view)
+		return
+	}
+	if i := sendInt(menu, "indexOfItem:", uintptr(item)); i >= 0 {
+		send(menu, "performActionForItemAtIndex:", uintptr(i))
+	}
+}
+
+// menuItemEnabled reports whether a menu may choose item.
+func menuItemEnabled(item id) bool {
+	return !sendBool(item, "isHidden") && !sendBool(item, "isSeparatorItem") && sendBool(item, "isEnabled")
+}
+
+// highlightMenuItem moves the highlight of a menu by delta, skipping the
+// items it cannot choose, and follows it in the views of its KeepOpen
+// items.
+func highlightMenuItem(menu id, delta int) {
+	items := arrayItems(send(menu, "itemArray"))
+	if len(items) == 0 {
+		return
+	}
+	start := 0
+	if item := send(menu, "highlightedItem"); item != 0 {
+		for i, x := range items {
+			if x == item {
+				start = i
+				break
+			}
+		}
+	}
+	for step := 1; step <= len(items); step++ {
+		i := ((start+delta*step)%len(items) + len(items)) % len(items)
+		if menuItemEnabled(items[i]) {
+			send(menu, "highlightItem:", uintptr(items[i]))
+			break
+		}
+	}
+	for _, x := range items {
+		if view := send(x, "view"); view != 0 {
+			setMenuViewHighlighted(view, sendBool(x, "isHighlighted"))
+		}
+	}
 }
 
 func (b *Backend) SetApplicationMenu(m *platform.Menu) {
@@ -104,10 +283,36 @@ func (b *Backend) SetApplicationMenu(m *platform.Menu) {
 	})
 }
 
+// menuMetrics are the columns a menu's items share: the x badges end at
+// and the width of the views of its KeepOpen items.
+type menuMetrics struct {
+	badgeStart     float64
+	badgeWidth     float64
+	keepOpenStart  float64
+	keepOpenWidth  float64
+	keepOpenView   float64
+	keepOpenLabelX float64
+}
+
 // buildMenu creates an autoreleased NSMenu.
 func (b *Backend) buildMenu(m *platform.Menu, title string, owner int) id {
 	menu := autorelease(send(send(class("NSMenu"), "alloc"), "initWithTitle:", uintptr(nsString(title))))
 	send(menu, "setAutoenablesItems:", boolArg(slices.ContainsFunc(m.Items, validatesItem)))
+	badgeStart, badgeWidth := badgeColumn(m)
+	keepOpenStart, keepOpenWidth, keepOpenView, keepOpenLabelX := keepOpenMetrics(m)
+	metrics := menuMetrics{
+		badgeStart: badgeStart, badgeWidth: badgeWidth,
+		keepOpenStart: keepOpenStart, keepOpenWidth: keepOpenWidth,
+		keepOpenView: keepOpenView, keepOpenLabelX: keepOpenLabelX,
+	}
+	if keepOpenView > 0 {
+		// NSMenu sizes itself from its titles, which a view replaces: without
+		// this, it cuts the right of the views off.
+		msgSetFloat(menu, sel("setMinimumWidth:"), keepOpenView)
+		if menuHighlightDelegate != 0 {
+			send(menu, "setDelegate:", uintptr(menuHighlightDelegate))
+		}
+	}
 	for _, it := range m.Items {
 		if it.Type == platform.MenuItemSeparator {
 			item := send(class("NSMenuItem"), "separatorItem")
@@ -116,11 +321,12 @@ func (b *Backend) buildMenu(m *platform.Menu, title string, owner int) id {
 			track(owner, it.ID, item)
 			continue
 		}
-		item := b.buildItem(it, owner)
+		item := b.buildItem(it, owner, metrics)
 		send(menu, "addItem:", uintptr(item))
 		if it.Role == "zoomIn" {
-			// Also accept Cmd+= (no shift) like other macOS apps.
-			alt := b.buildItem(&platform.MenuItem{ID: it.ID, Label: it.Label, Role: it.Role, Accelerator: "CmdOrCtrl+=", Enabled: it.Enabled}, owner)
+			// Also accept Cmd+= (no shift) like other macOS apps, while the
+			// item keeps the shortcut of its role (zoomInTwinAccelerator).
+			alt := b.buildItem(&platform.MenuItem{ID: it.ID, Label: it.Label, Role: it.Role, Accelerator: zoomInTwinAccelerator(it.Accelerator), Enabled: it.Enabled}, owner, menuMetrics{})
 			send(alt, "setHidden:", 1)
 			if respondsTo(alt, "setAllowsKeyEquivalentWhenHidden:") {
 				send(alt, "setAllowsKeyEquivalentWhenHidden:", 1)
@@ -131,7 +337,18 @@ func (b *Backend) buildMenu(m *platform.Menu, title string, owner int) id {
 	return menu
 }
 
-func (b *Backend) buildItem(it *platform.MenuItem, owner int) id {
+// zoomInTwinAccelerator returns the shortcut of the hidden twin of a "Zoom
+// In" item of shortcut acc: Cmd+= while the item has Cmd+Plus, its role's
+// shortcut, and none once the app gives it another or none, which leaves
+// Cmd+= to the command the app gives it (#2620).
+func zoomInTwinAccelerator(acc string) string {
+	if key, mods := keyEquivalent(acc); key == "+" && mods == 1<<20 {
+		return "CmdOrCtrl+="
+	}
+	return ""
+}
+
+func (b *Backend) buildItem(it *platform.MenuItem, owner int, metrics menuMetrics) id {
 	action := sel("mygoMenuItemClicked:")
 	target := b.menuTarget
 	if s, ok := nativeRoleSel[it.Role]; ok {
@@ -149,6 +366,22 @@ func (b *Backend) buildItem(it *platform.MenuItem, owner int) id {
 	send(item, "setTarget:", uintptr(target))
 	send(item, "setTag:", uintptr(it.ID))
 	applyItemState(item, it)
+	if it.KeepOpen && it.Submenu == nil {
+		tab := badgeTabFor(it.BadgeAlign, metrics.keepOpenStart, metrics.keepOpenWidth)
+		view := buildKeepOpenView(it, metrics)
+		send(item, "setView:", uintptr(view))
+		// The view replaces the title. NSMenu takes the menu's width from
+		// the views' minimum width rather than from this title: with the
+		// badge column made narrower, the menu followed although this tab
+		// stop still points at the old column. The title stays so anything
+		// that reads the menu's items still finds the label and badge.
+		setItemTitle(item, keepOpenItemTitle(it), itemBadge(it), tab, it.BadgeAlign)
+		updateKeepOpenView(view, it, tab)
+	} else {
+		tab := badgeTabFor(it.BadgeAlign, metrics.badgeStart, metrics.badgeWidth)
+		st := setMenuBadgeStyle(item, it)
+		setItemTitleStyled(item, itemTitle(it), itemBadge(it), tab, it.BadgeAlign, st)
+	}
 	if it.Submenu != nil {
 		sub := b.buildMenu(it.Submenu, it.Label, owner)
 		send(item, "setSubmenu:", uintptr(sub))
@@ -216,6 +449,892 @@ func applyItemSubtitle(item id, it *platform.MenuItem) {
 	}
 }
 
+// subtitleOnLine reports whether NSMenuItem shows a subtitle on a line of
+// its own, as macOS 14 does, rather than after the title.
+func subtitleOnLine() bool {
+	return sendBool(class("NSMenuItem"), "instancesRespondToSelector:", uintptr(sel("setSubtitle:")))
+}
+
+// itemTitle is the text of the title of it, which carries the subtitle
+// where the item cannot show one on a line of its own.
+func itemTitle(it *platform.MenuItem) string {
+	label := it.Label
+	if !subtitleOnLine() && it.Subtitle != "" {
+		label = it.LabelWithSubtitle()
+	}
+	return strings.ReplaceAll(label, "\t", " ")
+}
+
+// itemBadge is the text of the badge of it.
+func itemBadge(it *platform.MenuItem) string {
+	return strings.ReplaceAll(it.Badge, "\t", " ")
+}
+
+// keepOpenItem reports whether MyGo draws the item in a view of its own,
+// which shows its badge.
+func keepOpenItem(it *platform.MenuItem) bool {
+	return it.KeepOpen && it.Submenu == nil
+}
+
+// menuBadgeGap is the least space between a row's title and its badge.
+const menuBadgeGap = 24
+
+// keepOpenBadgeGap is the space between a title and a badge that has a
+// background: the box carries its own padding, so the text keeps the air.
+const keepOpenBadgeGap = 12
+
+// badgeColumn returns where the badges of m start and how wide their column
+// is: past the menu's longest title, and as wide as its widest badge. Zero
+// when no item has one.
+func badgeColumn(m *platform.Menu) (start, width float64) {
+	found := false
+	for _, it := range m.Items {
+		if it.Visible && it.Badge != "" && it.Type != platform.MenuItemSeparator && !keepOpenItem(it) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return 0, 0
+	}
+	labelFont := menuFont()
+	var maxLabel, maxBadge float64
+	for _, it := range m.Items {
+		if !it.Visible || it.Type == platform.MenuItemSeparator || keepOpenItem(it) {
+			continue
+		}
+		maxLabel = max(maxLabel, textWidth(itemTitle(it), labelFont))
+		maxBadge = max(maxBadge, menuBadgeBoxWidth(itemBadge(it), it.BadgeShape))
+	}
+	return maxLabel + menuBadgeGap, maxBadge
+}
+
+// badgeTabFor returns the tab stop location of a badge of align in a column
+// that starts at start and is width wide.
+func badgeTabFor(align platform.BadgeAlignment, start, width float64) float64 {
+	switch align {
+	case platform.BadgeAlignLeft:
+		return start
+	case platform.BadgeAlignCenter:
+		return start + width/2
+	default:
+		return start + width
+	}
+}
+
+// NSTextAlignment values. Center and right differ by architecture: arm64
+// uses UIKit's (center 1, right 2), x86_64 AppKit's original ones (right 1,
+// center 2).
+const nsTextAlignmentLeft = 0
+
+var nsTextAlignmentCenter, nsTextAlignmentRight = textAlignments(runtime.GOARCH)
+
+func textAlignments(arch string) (center, right int) {
+	if arch == "amd64" {
+		return 2, 1
+	}
+	return 1, 2
+}
+
+// tabAlignment is the NSTextTab alignment of a badge.
+func tabAlignment(align platform.BadgeAlignment) uint {
+	switch align {
+	case platform.BadgeAlignLeft:
+		return nsTextAlignmentLeft
+	case platform.BadgeAlignCenter:
+		return uint(nsTextAlignmentCenter)
+	default:
+		return uint(nsTextAlignmentRight)
+	}
+}
+
+// menuFont is the font AppKit draws menu item titles in, autoreleased.
+func menuFont() id {
+	return msgFloatID(class("NSFont"), sel("menuFontOfSize:"), 0)
+}
+
+// menuBadgeFont is the monospaced-digit font of a badge, so that latencies
+// and counts keep their width as their digits change, autoreleased.
+func menuBadgeFont() id {
+	return msgFloat2ID(class("NSFont"), sel("monospacedDigitSystemFontOfSize:weight:"), 12, 0)
+}
+
+// textWidth measures s in font, in points.
+func textWidth(s string, font id) float64 {
+	if s == "" || font == 0 {
+		return 0
+	}
+	attrs := send(class("NSMutableDictionary"), "dictionary")
+	send(attrs, "setObject:forKey:", uintptr(font), uintptr(nsString("NSFont")))
+	str := autorelease(send(send(class("NSAttributedString"), "alloc"), "initWithString:attributes:",
+		uintptr(nsString(s)), uintptr(attrs)))
+	return msgSize(str, sel("size")).Width
+}
+
+// menuTitle returns the title of a label and, at the tab stop tab aligned
+// as align says, its badge in a monospaced-digit font, autoreleased.
+func menuTitle(label, badge string, tab float64, align platform.BadgeAlignment) id {
+	return menuTitleStyled(label, badge, tab, align, menuBadgeStyle{})
+}
+
+// menuTitleStyled is menuTitle with the badge's colors and, for a shape,
+// a square background behind it. System items cannot round it.
+func menuTitleStyled(label, badge string, tab float64, align platform.BadgeAlignment, st menuBadgeStyle) id {
+	attrs := send(class("NSMutableDictionary"), "dictionary")
+	if font := menuFont(); font != 0 {
+		send(attrs, "setObject:forKey:", uintptr(font), uintptr(nsString("NSFont")))
+	}
+	if badge == "" || tab <= 0 {
+		return autorelease(send(send(class("NSAttributedString"), "alloc"), "initWithString:attributes:",
+			uintptr(nsString(label)), uintptr(attrs)))
+	}
+	style := autorelease(send(send(class("NSMutableParagraphStyle"), "alloc"), "init"))
+	stop := autorelease(msgInitTextTab(send(class("NSTextTab"), "alloc"),
+		sel("initWithTextAlignment:location:options:"), tabAlignment(align), tab, 0))
+	send(style, "setTabStops:", uintptr(nsArray(stop)))
+	send(attrs, "setObject:forKey:", uintptr(style), uintptr(nsString("NSParagraphStyle")))
+	shown := badge
+	if st.shape != "" {
+		shown = menuBadgePad + badge + menuBadgePad
+	}
+	title := autorelease(send(send(class("NSMutableAttributedString"), "alloc"), "initWithString:attributes:",
+		uintptr(nsString(label+"\t"+shown)), uintptr(attrs)))
+	start := units([]rune(label + "\t"))
+	length := units([]rune(shown))
+	if font := menuBadgeFont(); font != 0 {
+		send(title, "addAttribute:value:range:",
+			uintptr(nsString("NSFont")), uintptr(font), uintptr(start), uintptr(length))
+	}
+	if st.shape != "" {
+		background := send(class("NSColor"), "quaternaryLabelColor")
+		if st.hasBG {
+			background = nsColor(st.bg)
+		}
+		send(title, "addAttribute:value:range:",
+			uintptr(nsString("NSBackgroundColor")), uintptr(background), uintptr(start), uintptr(length))
+	}
+	if color := menuBadgeTextColor(st); color != 0 {
+		send(title, "addAttribute:value:range:",
+			uintptr(nsString("NSColor")), uintptr(color), uintptr(start), uintptr(length))
+	}
+	return title
+}
+
+// menuBadgeTextColor is the foreground of a styled system badge, or 0 for
+// the menu's own color.
+func menuBadgeTextColor(st menuBadgeStyle) id {
+	if st.hasFG {
+		return nsColor(st.fg)
+	}
+	if st.shape != "" && st.hasBG && st.bg.A >= 128 {
+		if keepOpenColorDark(st.bg) {
+			return send(class("NSColor"), "whiteColor")
+		}
+		return send(class("NSColor"), "blackColor")
+	}
+	return 0
+}
+
+// setItemTitle shows label and, at the tab stop tab aligned as align says,
+// badge in a monospaced-digit font.
+func setItemTitle(item id, label, badge string, tab float64, align platform.BadgeAlignment) {
+	setItemTitleStyled(item, label, badge, tab, align, menuBadgeStyle{})
+}
+
+func setItemTitleStyled(item id, label, badge string, tab float64, align platform.BadgeAlignment, st menuBadgeStyle) {
+	if badge == "" || tab <= 0 {
+		send(item, "setAttributedTitle:", 0)
+		send(item, "setTitle:", uintptr(nsString(label)))
+		return
+	}
+	send(item, "setAttributedTitle:", uintptr(menuTitleStyled(label, badge, tab, align, st)))
+}
+
+// titleAlignment returns the alignment of the badge tab stop of a title.
+func titleAlignment(title id) platform.BadgeAlignment {
+	if title == 0 {
+		return platform.BadgeAlignRight
+	}
+	style := send(title, "attribute:atIndex:effectiveRange:", uintptr(nsString("NSParagraphStyle")), 0, 0)
+	if style == 0 {
+		return platform.BadgeAlignRight
+	}
+	tabs := arrayItems(send(style, "tabStops"))
+	if len(tabs) == 0 {
+		return platform.BadgeAlignRight
+	}
+	switch sendInt(tabs[0], "alignment") {
+	case nsTextAlignmentLeft:
+		return platform.BadgeAlignLeft
+	case nsTextAlignmentCenter:
+		return platform.BadgeAlignCenter
+	default:
+		return platform.BadgeAlignRight
+	}
+}
+
+// itemTitleParts returns the title and badge of a native item, as its title
+// holds them, and the alignment of its badge.
+func itemTitleParts(item id) (label, badge string, align platform.BadgeAlignment) {
+	align = platform.BadgeAlignRight
+	var title id
+	if title = send(item, "attributedTitle"); title != 0 {
+		label = goString(send(title, "string"))
+		align = titleAlignment(title)
+	} else {
+		label = goString(send(item, "title"))
+	}
+	if i := strings.IndexByte(label, '\t'); i >= 0 {
+		return label[:i], strings.Trim(label[i+1:], menuBadgePad), align
+	}
+	return label, "", align
+}
+
+// retabMenu aligns the badges of the menu that item is in with each other
+// and with its titles: the titles of the items since a label, a badge or
+// the visibility of an item changed. label and badge are those of item,
+// which the menu's items show, in place of its title's.
+func retabMenu(item id, label, badge string, align platform.BadgeAlignment) {
+	menu := send(item, "menu")
+	if menu == 0 {
+		return
+	}
+	type row struct {
+		item  id
+		label string
+		badge string
+		align platform.BadgeAlignment
+		style menuBadgeStyle
+	}
+	var rows []row
+	labelFont := menuFont()
+	var maxLabel, maxBadge float64
+	for _, x := range arrayItems(send(menu, "itemArray")) {
+		if x == 0 || sendBool(x, "isHidden") || sendBool(x, "isSeparatorItem") || send(x, "view") != 0 {
+			continue
+		}
+		l, b, a := label, badge, align
+		style := menuBadges[x]
+		if x != item {
+			l, b, a = itemTitleParts(x)
+		}
+		if l == "" && b == "" {
+			continue
+		}
+		rows = append(rows, row{x, l, b, a, style})
+		maxLabel = max(maxLabel, textWidth(l, labelFont))
+		maxBadge = max(maxBadge, menuBadgeBoxWidth(b, style.shape))
+	}
+	start := maxLabel + menuBadgeGap
+	for _, r := range rows {
+		tab := badgeTabFor(r.align, start, maxBadge)
+		setItemTitleStyled(r.item, r.label, r.badge, tab, r.align, r.style)
+	}
+}
+
+// The layout of the view of an item that keeps its menu open: a check
+// mark column, an icon column, the label and its badge, and room after
+// them.
+const (
+	menuKeepOpenHeight     = 22
+	menuKeepOpenCheckX     = 6
+	menuKeepOpenIconX      = 24
+	menuKeepOpenIconSize   = 16
+	menuKeepOpenLabelX     = 26
+	menuKeepOpenIconLabelX = menuKeepOpenLabelX + 20
+	menuKeepOpenRight      = 8
+	menuKeepOpenMinRoom    = 120
+	menuViewBackdrop       = 1
+	menuViewCheck          = 2
+	menuViewLabel          = 3
+	menuViewIcon           = 4
+	menuViewBadge          = 5
+	menuBadgePadX          = 6
+	menuBadgeHeight        = 16
+)
+
+// menuBadgePad is the space a system badge's background adds on each side.
+const menuBadgePad = "\u2002"
+
+// menuBadgeStyle is the badge of a system-drawn item: its shape and colors.
+type menuBadgeStyle struct {
+	shape platform.BadgeShape
+	bg    platform.Color
+	fg    platform.Color
+	hasBG bool
+	hasFG bool
+}
+
+// menuBadges holds the badge style of each system-drawn item.
+var menuBadges = map[id]menuBadgeStyle{}
+
+// setMenuBadgeStyle records the badge style of it for item.
+func setMenuBadgeStyle(item id, it *platform.MenuItem) menuBadgeStyle {
+	st := menuBadgeStyle{shape: it.BadgeShape}
+	if it.BadgeColor != nil {
+		st.bg, st.hasBG = *it.BadgeColor, true
+	}
+	if it.BadgeTextColor != nil {
+		st.fg, st.hasFG = *it.BadgeTextColor, true
+	}
+	menuBadges[item] = st
+	return st
+}
+
+// menuBadgeBoxWidth is the width a system badge takes: a background keeps
+// room for its padding.
+func menuBadgeBoxWidth(badge string, shape platform.BadgeShape) float64 {
+	w := textWidth(badge, menuBadgeFont())
+	if shape != "" && badge != "" {
+		w += 2 * textWidth(menuBadgePad, menuBadgeFont())
+	}
+	return w
+}
+
+// keepOpenBadgeStyle is the badge of a KeepOpen view: its alignment and,
+// for a pill, its colors.
+type keepOpenBadgeStyle struct {
+	shape platform.BadgeShape
+	align platform.BadgeAlignment
+	bg    platform.Color
+	fg    platform.Color
+	hasBG bool
+	hasFG bool
+}
+
+// keepOpenBadges holds the badge style of each KeepOpen view. The menu's
+// views last as long as the menu, which clears their entries when it closes.
+var keepOpenBadges = map[id]keepOpenBadgeStyle{}
+
+// setKeepOpenBadge records the badge style of it for view.
+func setKeepOpenBadge(view id, it *platform.MenuItem) keepOpenBadgeStyle {
+	s := keepOpenBadgeStyle{shape: it.BadgeShape, align: it.BadgeAlign}
+	if it.BadgeColor != nil {
+		s.bg, s.hasBG = *it.BadgeColor, true
+	}
+	if it.BadgeTextColor != nil {
+		s.fg, s.hasFG = *it.BadgeTextColor, true
+	}
+	keepOpenBadges[view] = s
+	return s
+}
+
+// keepOpenBadgeWidth is the width a badge takes in its column: a pill
+// keeps room for its text padding.
+func keepOpenBadgeWidth(badge string, shape platform.BadgeShape) float64 {
+	w := textWidth(badge, menuBadgeFont())
+	if shape != "" && badge != "" {
+		w += 2 * menuBadgePadX
+	}
+	return w
+}
+
+// keepOpenBadgeRadius is the corner radius of a badge background.
+func keepOpenBadgeRadius(shape platform.BadgeShape) float64 {
+	switch shape {
+	case platform.BadgeShapeSquare:
+		return 0
+	case platform.BadgeShapeRounded:
+		return 4
+	case platform.BadgeShapePill:
+		return menuBadgeHeight / 2
+	default:
+		return 0
+	}
+}
+
+// keepOpenItemTitle is the text of the view of it. The view has one line,
+// so the subtitle follows the label.
+func keepOpenItemTitle(it *platform.MenuItem) string {
+	return strings.ReplaceAll(it.LabelWithSubtitle(), "\t", " ")
+}
+
+// keepOpenMetrics returns the x badges start at in the views of m's KeepOpen
+// items, the width those views share, and the x their labels start at: past
+// the icon column when one of them has an icon. Zero when m has no such
+// item.
+func keepOpenMetrics(m *platform.Menu) (start, badgeWidth, viewWidth, labelX float64) {
+	found := false
+	icon := false
+	for _, it := range m.Items {
+		if it.Visible && it.KeepOpen && it.Submenu == nil && it.Type != platform.MenuItemSeparator {
+			found = true
+			icon = icon || it.Icon != nil
+		}
+	}
+	if !found {
+		return 0, 0, 0, 0
+	}
+	labelX = menuKeepOpenLabelX
+	if icon {
+		labelX = menuKeepOpenIconLabelX
+	}
+	labelFont := menuFont()
+	hasBadge := false
+	shared := false
+	var maxLabel, maxBadge, content float64
+	for _, it := range m.Items {
+		if !it.Visible || !it.KeepOpen || it.Submenu != nil || it.Type == platform.MenuItemSeparator {
+			continue
+		}
+		w := textWidth(keepOpenItemTitle(it), labelFont)
+		maxLabel = max(maxLabel, w)
+		if it.Badge != "" {
+			hasBadge = true
+			bw := keepOpenBadgeWidth(itemBadge(it), it.BadgeShape)
+			maxBadge = max(maxBadge, bw)
+			if it.BadgeShape == "" || (it.BadgeAlign != platform.BadgeAlignRight && it.BadgeAlign != "") {
+				shared = true
+			}
+			w += keepOpenRowGap(it.BadgeShape) + bw
+		}
+		content = max(content, w)
+	}
+	start = maxLabel
+	if hasBadge {
+		start = maxLabel + menuBadgeGap
+		// A badge without a background shares one tabbed column after the
+		// longest label, so its menu needs that sum; a background badge is
+		// anchored to its row's right edge and needs only its own label and
+		// badge side by side — the longest name and the widest badge rarely
+		// share a row, and summing them gives every menu the difference.
+		if shared {
+			content = max(content, maxLabel+menuBadgeGap+maxBadge)
+		}
+	}
+	viewWidth = keepOpenViewWidth(labelX, content)
+	return start, maxBadge, viewWidth, labelX
+}
+
+// keepOpenRowGap is the space before a row's badge: a box brings its own
+// padding, a plain text badge does not.
+func keepOpenRowGap(shape platform.BadgeShape) float64 {
+	if shape != "" {
+		return keepOpenBadgeGap
+	}
+	return menuBadgeGap
+}
+
+// keepOpenViewWidth is the width of the views of a menu's KeepOpen items:
+// content, the widest row measured from the label column's left, plus the
+// room after a badge. The menu sizes itself from it (setMinimumWidth) and
+// the badges are anchored to the view's right edge, so that room is all
+// that separates a badge from the row's end: 8pt is what a menu row keeps
+// at its trailing edge, and the badge box carries its own padding on top.
+func keepOpenViewWidth(labelX, content float64) float64 {
+	return max(labelX+menuKeepOpenMinRoom, labelX+content+menuKeepOpenRight)
+}
+
+// retabKeepOpenMenu lays the views of the KeepOpen items of the menu that
+// item is in out again, as the labels and badges of its items are now.
+func retabKeepOpenMenu(item id, label, badge string, align platform.BadgeAlignment) {
+	menu := send(item, "menu")
+	if menu == 0 {
+		return
+	}
+	type row struct {
+		view  id
+		label string
+		badge string
+		align platform.BadgeAlignment
+		style keepOpenBadgeStyle
+	}
+	var rows []row
+	labelFont := menuFont()
+	labelX := float64(menuKeepOpenLabelX)
+	var maxLabel, maxBadge, content float64
+	hasBadge := false
+	shared := false
+	for _, x := range arrayItems(send(menu, "itemArray")) {
+		view := send(x, "view")
+		if view == 0 || sendBool(x, "isHidden") {
+			continue
+		}
+		if icon := send(view, "viewWithTag:", menuViewIcon); icon != 0 && !sendBool(icon, "isHidden") {
+			labelX = menuKeepOpenIconLabelX
+		}
+		style := keepOpenBadges[view]
+		l, b, a := label, badge, align
+		if x != item {
+			l, b, _ = keepOpenTitle(view)
+			a = style.align
+		}
+		if a == "" {
+			a = style.align
+		}
+		if l == "" && b == "" {
+			continue
+		}
+		rows = append(rows, row{view, l, b, a, style})
+		w := textWidth(l, labelFont)
+		maxLabel = max(maxLabel, w)
+		if b != "" {
+			hasBadge = true
+			bw := keepOpenBadgeWidth(b, style.shape)
+			maxBadge = max(maxBadge, bw)
+			if style.shape == "" || (a != platform.BadgeAlignRight && a != "") {
+				shared = true
+			}
+			w += keepOpenRowGap(style.shape) + bw
+		}
+		content = max(content, w)
+	}
+	start := maxLabel
+	if hasBadge {
+		start = maxLabel + menuBadgeGap
+		if shared {
+			content = max(content, maxLabel+menuBadgeGap+maxBadge)
+		}
+	}
+	width := keepOpenViewWidth(labelX, content)
+	msgSetFloat(menu, sel("setMinimumWidth:"), width)
+	for _, r := range rows {
+		layoutKeepOpenView(r.view, r.label, r.badge, start, maxBadge, width, labelX, r.align, r.style)
+	}
+}
+
+// buildKeepOpenView returns the view of an item that keeps its menu open:
+// MyGo draws the check mark, label and badge, and handles the mouse itself
+// so NSMenu does not end its tracking when the item is clicked.
+func buildKeepOpenView(it *platform.MenuItem, metrics menuMetrics) id {
+	width := metrics.keepOpenView
+	view := autorelease(msgInitRect(send(class("MyGoMenuKeepOpenView"), "alloc"),
+		sel("initWithFrame:"), NSRect{Size: NSSize{width, menuKeepOpenHeight}}))
+	send(view, "setIdentifier:", uintptr(nsString(strconv.Itoa(it.ID))))
+	send(view, "setWantsLayer:", 1)
+	send(view, "setAutoresizingMask:", 2) // NSViewWidthSizable
+	layer := send(view, "layer")
+	if layer != 0 {
+		backdrop := autorelease(send(send(class("CALayer"), "alloc"), "init"))
+		msgSetRect(backdrop, sel("setFrame:"), NSRect{
+			Origin: NSPoint{X: 4, Y: 1},
+			Size:   NSSize{Width: width - 8, Height: menuKeepOpenHeight - 2},
+		})
+		msgSetFloat(backdrop, sel("setCornerRadius:"), 4)
+		send(backdrop, "setAutoresizingMask:", 2) // kCALayerWidthSizable
+		send(backdrop, "setHidden:", 1)
+		send(layer, "addSublayer:", uintptr(backdrop))
+	}
+
+	check := autorelease(msgInitRect(send(class("NSImageView"), "alloc"), sel("initWithFrame:"),
+		NSRect{Origin: NSPoint{X: menuKeepOpenCheckX, Y: (menuKeepOpenHeight - 14) / 2}, Size: NSSize{Width: 14, Height: 14}}))
+	send(check, "setImage:", uintptr(send(class("NSImage"), "imageNamed:", uintptr(nsString("NSMenuOnStateTemplate")))))
+	send(check, "setTag:", menuViewCheck)
+	send(view, "addSubview:", uintptr(check))
+
+	icon := autorelease(msgInitRect(send(class("NSImageView"), "alloc"), sel("initWithFrame:"),
+		NSRect{Origin: NSPoint{X: menuKeepOpenIconX, Y: (menuKeepOpenHeight - menuKeepOpenIconSize) / 2},
+			Size: NSSize{Width: menuKeepOpenIconSize, Height: menuKeepOpenIconSize}}))
+	send(icon, "setImageScaling:", 2) // NSImageScaleProportionallyDown
+	send(icon, "setTag:", menuViewIcon)
+	send(icon, "setHidden:", 1)
+	send(view, "addSubview:", uintptr(icon))
+
+	label := autorelease(msgInitRect(send(class("NSTextField"), "alloc"), sel("initWithFrame:"),
+		NSRect{Origin: NSPoint{X: metrics.keepOpenLabelX, Y: 2},
+			Size: NSSize{Width: width - metrics.keepOpenLabelX - 4, Height: menuKeepOpenHeight - 4}}))
+	send(label, "setBezeled:", 0)
+	send(label, "setEditable:", 0)
+	send(label, "setSelectable:", 0)
+	send(label, "setDrawsBackground:", 0)
+	send(label, "setAlignment:", 0)
+	send(label, "setFont:", uintptr(menuFont()))
+	send(label, "setTag:", menuViewLabel)
+	// Not width-sizable: the badge column sits to its right, and a wider
+	// menu must not run the label under it.
+	send(label, "setAutoresizingMask:", 0)
+	send(view, "addSubview:", uintptr(label))
+
+	badge := autorelease(msgInitRect(send(class("MyGoMenuBadge"), "alloc"), sel("initWithFrame:"), NSRect{}))
+	send(badge, "setBezeled:", 0)
+	send(badge, "setEditable:", 0)
+	send(badge, "setSelectable:", 0)
+	send(badge, "setDrawsBackground:", 0)
+	send(badge, "setAlignment:", uintptr(nsTextAlignmentCenter))
+	send(badge, "setFont:", uintptr(menuBadgeFont()))
+	send(badge, "setTag:", menuViewBadge)
+	send(badge, "setRefusesFirstResponder:", 1)
+	send(badge, "setAutoresizingMask:", 1) // NSViewMinXMargin: keep to the right edge
+	send(badge, "setAccessibilityElement:", 0)
+	send(badge, "setWantsLayer:", 1)
+	if layer := send(badge, "layer"); layer != 0 {
+		send(layer, "setMasksToBounds:", 1)
+	}
+	send(badge, "setHidden:", 1)
+	send(view, "addSubview:", uintptr(badge))
+
+	const options = 0x01 | 0x80 | 0x200 // entered/exited, active always, visible rect
+	tracking := msgInitMenuTrack(send(class("NSTrackingArea"), "alloc"),
+		sel("initWithRect:options:owner:userInfo:"), NSRect{}, options, view, 0)
+	send(view, "addTrackingArea:", uintptr(tracking))
+	release(tracking)
+	style := setKeepOpenBadge(view, it)
+	layoutKeepOpenView(view, keepOpenItemTitle(it), itemBadge(it),
+		metrics.keepOpenStart, metrics.keepOpenWidth, width, metrics.keepOpenLabelX, it.BadgeAlign, style)
+	return view
+}
+
+// keepOpenIconShown reports whether the row shows an icon: its presence
+// moves every label in the menu between two columns.
+func keepOpenIconShown(view id) bool {
+	icon := send(view, "viewWithTag:", menuViewIcon)
+	return icon != 0 && !sendBool(icon, "isHidden")
+}
+
+// updateKeepOpenView follows the state of it in the view of a KeepOpen item.
+// It reports whether anything the row's layout depends on — its label, badge,
+// alignment or badge style — changed: a check mark or an enabled state does
+// not need the menu laid out again, and that layout is what an update costs.
+func updateKeepOpenView(view id, it *platform.MenuItem, tab float64) (relayout bool) {
+	wantLabel, wantBadge := keepOpenItemTitle(it), itemBadge(it)
+	oldLabel, oldBadge, _ := keepOpenTitle(view)
+	oldStyle := keepOpenBadges[view]
+	send(view, "setIdentifier:", uintptr(nsString(strconv.Itoa(it.ID))))
+	style := setKeepOpenBadge(view, it)
+	// The style holds the alignment, so a changed alignment shows up here too.
+	relayout = oldLabel != wantLabel || oldBadge != wantBadge || oldStyle != style
+	if label := send(view, "viewWithTag:", menuViewLabel); label != 0 && relayout {
+		if style.shape != "" && itemBadge(it) != "" {
+			send(label, "setAttributedStringValue:", uintptr(menuTitle(keepOpenItemTitle(it), "", 0, it.BadgeAlign)))
+		} else {
+			text := menuTitleStyled(keepOpenItemTitle(it), itemBadge(it), tab, it.BadgeAlign,
+				menuBadgeStyle{fg: style.fg, hasFG: style.hasFG})
+			send(label, "setAttributedStringValue:", uintptr(text))
+		}
+	}
+	if icon := send(view, "viewWithTag:", menuViewIcon); icon != 0 {
+		var image id
+		if it.Icon != nil && menuImage != nil {
+			image = menuImage(it.Icon)
+		}
+		send(icon, "setImage:", uintptr(image))
+		send(icon, "setHidden:", boolArg(image == 0))
+	}
+	if check := send(view, "viewWithTag:", menuViewCheck); check != 0 {
+		checked := it.Checked && (it.Type == platform.MenuItemCheckbox || it.Type == platform.MenuItemRadio)
+		send(check, "setHidden:", boolArg(!checked))
+	}
+	alpha := 1.0
+	if !it.Enabled {
+		alpha = 0.45
+	}
+	msgSetFloat(view, sel("setAlphaValue:"), alpha)
+	setMenuViewColors(view)
+	return relayout
+}
+
+// layoutKeepOpenView places the label and badge of view in their columns
+// and makes room for width, the width the menu's views share.
+func layoutKeepOpenView(view id, label, badge string, start, badgeWidth, width, labelX float64, align platform.BadgeAlignment, style keepOpenBadgeStyle) {
+	if align == "" {
+		// The zero value is the documented default, right: the tab stops and
+		// the badge box already treat it so through their switch defaults.
+		align = platform.BadgeAlignRight
+	}
+	// A menu can be wider than its widest KeepOpen row, as a long item NSMenu
+	// draws itself sets the width; AppKit then widens the view to fill it.
+	// Lay out to the view's own width when that is wider, so the backdrop,
+	// the label and the badge follow instead of stopping halfway.
+	if f := msgRect(view, sel("frame")); f.Size.Width > width {
+		width = f.Size.Width
+	}
+	if align == platform.BadgeAlignRight && badgeWidth > 0 {
+		// Anchor the column to the view's right edge rather than to the
+		// longest label: the room after the badge is then exactly
+		// menuKeepOpenRight, and if the view turns out wider than measured
+		// the badge moves with the edge instead of leaving a gap.
+		start = max(start, width-menuKeepOpenRight-badgeWidth-labelX)
+	}
+	background := style.shape != "" && badge != ""
+	// The box of a background badge, in the view's coordinates. A right
+	// aligned one pins to the row's right edge whatever the measured column
+	// says: the menu is as wide as the widest row's label and badge
+	// together, and the two widest rarely share a row. Left and center keep
+	// the shared column.
+	boxX, boxWidth := 0.0, 0.0
+	if background {
+		boxWidth = keepOpenBadgeWidth(badge, style.shape)
+		boxX = labelX + start + keepOpenBadgeOffset(align, badgeWidth, boxWidth)
+		if align == platform.BadgeAlignRight {
+			boxX = width - menuKeepOpenRight - boxWidth
+		}
+	}
+	if field := send(view, "viewWithTag:", menuViewLabel); field != 0 {
+		fieldWidth := width - labelX - 4
+		if background {
+			send(field, "setAttributedStringValue:", uintptr(menuTitle(label, "", 0, align)))
+			// Up to this row's own box, never into another row's badge.
+			fieldWidth = max(boxX-labelX-4, 0)
+		} else {
+			tab := badgeTabFor(align, start, badgeWidth)
+			text := menuTitleStyled(label, badge, tab, align, menuBadgeStyle{fg: style.fg, hasFG: style.hasFG})
+			send(field, "setAttributedStringValue:", uintptr(text))
+		}
+		msgSetRect(field, sel("setFrame:"), NSRect{
+			Origin: NSPoint{X: labelX, Y: 2},
+			Size:   NSSize{Width: fieldWidth, Height: menuKeepOpenHeight - 4},
+		})
+	}
+	if field := send(view, "viewWithTag:", menuViewBadge); field != 0 {
+		if background {
+			msgSetRect(field, sel("setFrame:"), NSRect{
+				Origin: NSPoint{X: boxX,
+					Y: (menuKeepOpenHeight - menuBadgeHeight) / 2},
+				Size: NSSize{Width: boxWidth, Height: menuBadgeHeight},
+			})
+			send(field, "setStringValue:", uintptr(nsString(badge)))
+			send(field, "setTextColor:", uintptr(keepOpenBadgeTextColor(style)))
+			if layer := send(field, "layer"); layer != 0 {
+				send(layer, "setBackgroundColor:", uintptr(send(keepOpenBadgeColor(style), "CGColor")))
+				msgSetFloat(layer, sel("setCornerRadius:"), keepOpenBadgeRadius(style.shape))
+			}
+			send(field, "setHidden:", 0)
+		} else {
+			send(field, "setHidden:", 1)
+		}
+	}
+	// Only grow: AppKit sizes the view to the menu when it opens. Shrinking
+	// it while the menu stays open would cut the backdrop and pull the
+	// badges in as latencies change; the next open computes a fresh width.
+	frame := msgRect(view, sel("frame"))
+	if frame.Size.Width < width {
+		frame.Size.Width = width
+		msgSetRect(view, sel("setFrame:"), frame)
+	}
+	if backdrop := menuBackdrop(view); backdrop != 0 {
+		msgSetRect(backdrop, sel("setFrame:"), NSRect{
+			Origin: NSPoint{X: 4, Y: 1},
+			Size:   NSSize{Width: width - 8, Height: menuKeepOpenHeight - 2},
+		})
+	}
+}
+
+// keepOpenBadgeOffset is where a badge box of box sits in a column of
+// column, for its alignment.
+func keepOpenBadgeOffset(align platform.BadgeAlignment, column, box float64) float64 {
+	switch align {
+	case platform.BadgeAlignLeft:
+		return 0
+	case platform.BadgeAlignCenter:
+		return (column - box) / 2
+	default:
+		return column - box
+	}
+}
+
+// keepOpenBadgeColor is the background of a pill.
+func keepOpenBadgeColor(style keepOpenBadgeStyle) id {
+	if style.hasBG {
+		return nsColor(style.bg)
+	}
+	return send(class("NSColor"), "quaternaryLabelColor")
+}
+
+// keepOpenBadgeTextColor is the text color of a pill: the one asked for,
+// or white or black against its background.
+func keepOpenBadgeTextColor(style keepOpenBadgeStyle) id {
+	if style.hasFG {
+		return nsColor(style.fg)
+	}
+	if style.hasBG && style.bg.A >= 128 {
+		name := "blackColor"
+		if keepOpenColorDark(style.bg) {
+			name = "whiteColor"
+		}
+		return send(class("NSColor"), name)
+	}
+	return send(class("NSColor"), "labelColor")
+}
+
+func keepOpenColorDark(c platform.Color) bool {
+	l := (0.299*float64(c.R) + 0.587*float64(c.G) + 0.114*float64(c.B)) / 255
+	return l < 0.5
+}
+
+// keepOpenTitle returns the label, badge and badge alignment a KeepOpen
+// view shows.
+func keepOpenTitle(view id) (label, badge string, align platform.BadgeAlignment) {
+	field := send(view, "viewWithTag:", menuViewLabel)
+	if field == 0 {
+		return "", "", platform.BadgeAlignRight
+	}
+	align = platform.BadgeAlignRight
+	var text string
+	if value := send(field, "attributedStringValue"); value != 0 {
+		text = goString(send(value, "string"))
+		align = titleAlignment(value)
+	} else {
+		text = goString(send(field, "stringValue"))
+	}
+	if badgeField := send(view, "viewWithTag:", menuViewBadge); badgeField != 0 && !sendBool(badgeField, "isHidden") {
+		if style := keepOpenBadges[view]; style.align != "" {
+			align = style.align
+		}
+		return text, goString(send(badgeField, "stringValue")), align
+	}
+	if i := strings.IndexByte(text, '\t'); i >= 0 {
+		return text[:i], text[i+1:], align
+	}
+	return text, "", align
+}
+
+// menuBackdrop returns the selection layer of a KeepOpen view.
+func menuBackdrop(view id) id {
+	sublayers := send(send(view, "layer"), "sublayers")
+	if sublayers == 0 {
+		return 0
+	}
+	layers := arrayItems(sublayers)
+	if len(layers) == 0 {
+		return 0
+	}
+	return layers[0]
+}
+
+// setMenuViewHighlighted shows the selection of a KeepOpen view under the
+// mouse or the keyboard, as NSMenu does for the items it draws itself.
+func setMenuViewHighlighted(view id, on bool) {
+	if backdrop := menuBackdrop(view); backdrop != 0 {
+		if on {
+			color := send(class("NSColor"), "selectedContentBackgroundColor")
+			send(backdrop, "setBackgroundColor:", uintptr(send(color, "CGColor")))
+		}
+		send(backdrop, "setHidden:", boolArg(!on))
+	}
+	setMenuViewColors(view)
+}
+
+// setMenuViewColors colors the label of a KeepOpen view for its state.
+func setMenuViewColors(view id) {
+	label := send(view, "viewWithTag:", menuViewLabel)
+	if label == 0 {
+		return
+	}
+	name := "labelColor"
+	if backdrop := menuBackdrop(view); backdrop != 0 && !sendBool(backdrop, "isHidden") {
+		name = "alternateSelectedControlTextColor"
+	} else if item := send(view, "enclosingMenuItem"); item != 0 && !sendBool(item, "isEnabled") {
+		name = "disabledControlTextColor"
+	}
+	send(label, "setTextColor:", uintptr(send(class("NSColor"), name)))
+	setMenuBadgeColors(view)
+}
+
+// setMenuBadgeColors follows the appearance in the badge of a KeepOpen
+// view: its default background and text color are dynamic.
+func setMenuBadgeColors(view id) {
+	field := send(view, "viewWithTag:", menuViewBadge)
+	if field == 0 || sendBool(field, "isHidden") {
+		return
+	}
+	style := keepOpenBadges[view]
+	if layer := send(field, "layer"); layer != 0 && !style.hasBG {
+		color := send(send(class("NSColor"), "quaternaryLabelColor"), "CGColor")
+		send(layer, "setBackgroundColor:", uintptr(color))
+	}
+	send(field, "setTextColor:", uintptr(keepOpenBadgeTextColor(style)))
+}
+
 // menuImage is iconImage once LinkMenuIcons links it, when the app first
 // gives a menu item an icon.
 var menuImage func(ic *platform.MenuIcon) id
@@ -251,21 +1370,45 @@ func (b *Backend) UpdateMenuItem(it *platform.MenuItem) {
 	withPool(func() {
 		key, mods := keyEquivalent(it.Accelerator)
 		for _, n := range itemsByID[it.ID] {
-			// The hidden Cmd+= twin of "Zoom In" only follows the enabled state.
+			// The hidden Cmd+= twin of "Zoom In" follows the enabled state,
+			// and has Cmd+= only while the item has its role's shortcut.
 			if it.Role == "zoomIn" && sendBool(n.item, "isHidden") && respondsTo(n.item, "allowsKeyEquivalentWhenHidden") &&
 				sendBool(n.item, "allowsKeyEquivalentWhenHidden") {
+				twinKey, twinMods := keyEquivalent(zoomInTwinAccelerator(it.Accelerator))
+				send(n.item, "setKeyEquivalent:", uintptr(nsString(twinKey)))
+				send(n.item, "setKeyEquivalentModifierMask:", uintptr(twinMods))
 				send(n.item, "setEnabled:", boolArg(it.Enabled))
 				continue
 			}
+			var view id
 			if it.Type != platform.MenuItemSeparator {
-				send(n.item, "setTitle:", uintptr(nsString(it.Label)))
 				if sub := send(n.item, "submenu"); sub != 0 {
 					send(sub, "setTitle:", uintptr(nsString(it.Label)))
 				}
 				send(n.item, "setKeyEquivalent:", uintptr(nsString(key)))
 				send(n.item, "setKeyEquivalentModifierMask:", uintptr(mods))
+				view = send(n.item, "view")
 			}
+			hiddenBefore := sendBool(n.item, "isHidden")
 			applyItemState(n.item, it)
+			if it.Type != platform.MenuItemSeparator {
+				setMenuBadgeStyle(n.item, it)
+			}
+			switch {
+			case it.Type == platform.MenuItemSeparator:
+			case view != 0:
+				// Hiding a row changes the menu's widest label and badge, and
+				// the first icon or the last one moves every label between two
+				// columns, so both need the menu laid out again.
+				iconBefore := keepOpenIconShown(view)
+				changed := updateKeepOpenView(view, it, 0)
+				if changed || iconBefore != keepOpenIconShown(view) || hiddenBefore != sendBool(n.item, "isHidden") {
+					retabKeepOpenMenu(n.item, keepOpenItemTitle(it), itemBadge(it), it.BadgeAlign)
+				}
+			default:
+				// The menu's widest title and badge may be this item's now.
+				retabMenu(n.item, itemTitle(it), itemBadge(it), it.BadgeAlign)
+			}
 		}
 	})
 }
@@ -341,7 +1484,15 @@ func keyEquivalent(acc string) (string, uint) {
 	if a.Has(accelerator.Shift) {
 		mods |= 1 << 17
 	}
-	if len(a.Key) == 1 {
+	// A character key is one code point, of one byte or more ("é").
+	if utf8.RuneCountInString(a.Key) == 1 {
+		// AppKit matches a lower case letter with Shift in the mask to the
+		// press without Shift too: Command-W would choose an item of
+		// Shift-Command-W. The upper case letter, as Shift types it, matches
+		// the shifted press alone.
+		if r, _ := utf8.DecodeRuneInString(a.Key); a.Has(accelerator.Shift) && unicode.IsLower(r) {
+			return string(unicode.ToUpper(r)), mods
+		}
 		return a.Key, mods
 	}
 	named := map[string]rune{
@@ -370,8 +1521,13 @@ type tray struct {
 	item   id
 	button id
 	owner  int
+	// autosave is the item's autosave name (SetID), under which macOS
+	// keeps its place in the menu bar.
+	autosave string
 	// dark is the menu bar's appearance, as last told.
 	dark bool
+	// mono draws the title in the monospaced font (SetTitleMonospaced).
+	mono bool
 	// clicked is where on screen the copy of the item that the user last
 	// clicked is, and of the frame the item's window had then. macOS 26
 	// shows a menu bar item on each display from one window, which is on
@@ -426,7 +1582,7 @@ func registerTrayTarget() {
 
 var trayTarget id
 
-func (b *Backend) NewTray(h platform.TrayHandler) (platform.Tray, error) {
+func (b *Backend) NewTray(_ string, h platform.TrayHandler) (platform.Tray, error) {
 	if trayTarget == 0 {
 		trayTarget = alloc("MyGoTrayTarget")
 	}
@@ -438,15 +1594,7 @@ func (b *Backend) NewTray(h platform.TrayHandler) (platform.Tray, error) {
 		send(t.button, "setTarget:", uintptr(trayTarget))
 		send(t.button, "setAction:", uintptr(sel("mygoTrayClicked:")))
 		send(t.button, "sendActionOn:", 1<<2|1<<4) // left and right mouse up
-		// Draw the title's digits at one width, so a changing number
-		// (a rate, a timer) doesn't resize the item and shift the icon and
-		// the items beside it. The menu bar's font at its size and weight,
-		// set on the button rather than in an attributed title, keeps
-		// AppKit's colors for light and dark bars and the highlight.
-		size := msgFloat(msgFloatID(class("NSFont"), sel("menuBarFontOfSize:"), 0), sel("pointSize"))
-		if font := msgFloat2ID(class("NSFont"), sel("monospacedDigitSystemFontOfSize:weight:"), size, 0); font != 0 { // NSFontWeightRegular
-			send(t.button, "setFont:", uintptr(font))
-		}
+		t.setTitleFont()
 		send(t.button, "addObserver:forKeyPath:options:context:", uintptr(trayTarget), uintptr(nsString("effectiveAppearance")), 0, 0)
 	})
 	b.trays[t.button] = t
@@ -472,8 +1620,9 @@ func (t *tray) Dark() bool {
 
 // SetID gives the status item an autosave name: macOS keeps under it where
 // the user dragged the item with ⌘, and puts it there as it is made again.
-func (t *tray) SetID(id string) {
-	withPool(func() { send(t.item, "setAutosaveName:", uintptr(nsString(id))) })
+func (t *tray) SetID(name string) {
+	t.autosave = name
+	withPool(func() { send(t.item, "setAutosaveName:", uintptr(nsString(name))) })
 }
 
 func (t *tray) SetImage(png []byte, template bool) error {
@@ -496,7 +1645,37 @@ func (t *tray) SetImage(png []byte, template bool) error {
 }
 
 func (t *tray) SetTitle(title string) {
+	// The monospaced font has no figure space: AppKit would draw one of
+	// another font, narrower than the digits it stands for.
+	if t.mono {
+		title = strings.ReplaceAll(title, "\u2007", " ")
+	}
 	withPool(func() { send(t.button, "setTitle:", uintptr(nsString(title))) })
+}
+
+// SetTitleMonospaced draws the titles set from here on in the system's
+// monospaced font, or in its font again.
+func (t *tray) SetTitleMonospaced(on bool) {
+	t.mono = on
+	withPool(t.setTitleFont)
+}
+
+// setTitleFont gives the button the font of its title, at the menu bar
+// font's size and weight: the system's with its digits at one width, so a
+// changing number (a rate, a timer) doesn't resize the item and shift the
+// icon and the items beside it, or the system's monospaced one, where
+// letters and punctuation have that width too. Set on the button rather
+// than in an attributed title, it keeps AppKit's colors for light and dark
+// bars and the highlight.
+func (t *tray) setTitleFont() {
+	name := "monospacedDigitSystemFontOfSize:weight:"
+	if t.mono {
+		name = "monospacedSystemFontOfSize:weight:"
+	}
+	size := msgFloat(msgFloatID(class("NSFont"), sel("menuBarFontOfSize:"), 0), sel("pointSize"))
+	if font := msgFloat2ID(class("NSFont"), sel(name), size, 0); font != 0 { // NSFontWeightRegular
+		send(t.button, "setFont:", uintptr(font))
+	}
 }
 
 func (t *tray) SetToolTip(tip string) {
@@ -547,8 +1726,7 @@ func (t *tray) Bounds() platform.Rect {
 }
 
 // noteClick keeps where on screen the copy of the item that the click ev was
-// on is: the pointer's place, less the click's place in the item's window,
-// which the copies share. An event in another window, which an action that no
+// on is (clickedItem). An event in another window, which an action that no
 // click sent leaves current, changes nothing.
 func (t *tray) noteClick(ev id) {
 	win := send(t.button, "window")
@@ -556,8 +1734,21 @@ func (t *tray) noteClick(ev id) {
 		return
 	}
 	of := msgRect(win, sel("frame"))
-	t.clicked = clickedCopy(msgPoint(class("NSEvent"), sel("mouseLocation")), msgPoint(ev, sel("locationInWindow")), of.Size)
+	t.clicked = clickedItem(of, msgPoint(class("NSEvent"), sel("mouseLocation")), msgPoint(ev, sel("locationInWindow")))
 	t.of = of
+}
+
+// clickedItem is the frame on screen of the item a click hit, the pointer at
+// at and the click in at its window: the window's own, when the pointer is in
+// it, and else the copy's (clickedCopy). The click's place in the window
+// can't be trusted there: on macOS 26 and 27 it is the item's middle
+// wherever the click landed, which would move the item by as much as the
+// click was off it.
+func clickedItem(window NSRect, at, in NSPoint) NSRect {
+	if inRect(at, window) {
+		return window
+	}
+	return clickedCopy(at, in, window.Size)
 }
 
 // clickedCopy is the frame on screen of the copy of a menu bar item of size
@@ -593,9 +1784,30 @@ func (t *tray) Destroy() {
 		return
 	}
 	delete(t.b.trays, t.button)
-	send(t.button, "removeObserver:forKeyPath:", uintptr(trayTarget), uintptr(nsString("effectiveAppearance")))
-	dropOwner(t.owner)
-	send(send(class("NSStatusBar"), "systemStatusBar"), "removeStatusItem:", uintptr(t.item))
-	release(t.item)
+	// Removing a status item deletes the place the user dragged it to with
+	// ⌘ ("NSStatusItem Preferred Position <name>" in the app's defaults),
+	// and freeing it deletes it again: an app that removes its icon as it
+	// quits would find it back at the left. Keep the place and put it back
+	// once the item is gone.
+	var key, pos id
+	withPool(func() {
+		if t.autosave != "" {
+			key = retain(nsString("NSStatusItem Preferred Position " + t.autosave))
+			pos = retain(send(send(class("NSUserDefaults"), "standardUserDefaults"), "objectForKey:", uintptr(key)))
+		}
+		send(t.button, "removeObserver:forKeyPath:", uintptr(trayTarget), uintptr(nsString("effectiveAppearance")))
+		dropOwner(t.owner)
+		send(send(class("NSStatusBar"), "systemStatusBar"), "removeStatusItem:", uintptr(t.item))
+		release(t.item)
+	})
 	t.item = 0
+	if pos != 0 {
+		withPool(func() {
+			send(send(class("NSUserDefaults"), "standardUserDefaults"), "setObject:forKey:", uintptr(pos), uintptr(key))
+		})
+		release(pos)
+	}
+	if key != 0 {
+		release(key)
+	}
 }

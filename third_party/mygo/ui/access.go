@@ -47,6 +47,12 @@ const (
 	RoleTabList
 	RoleTab
 	RoleSplitter
+	// RoleStatus is a live region of advisory information, as "3 rows
+	// selected" or "Saved": when its text changes, screen readers read the
+	// whole of it out, politely, after what they are reading. Give it a
+	// Key when elements come before it, so that it is the same status from
+	// frame to frame. What a status shows as assistive technology comes,
+	// or as it first shows, is not read.
 	RoleStatus
 	RoleTable
 	RoleRow
@@ -156,6 +162,41 @@ const (
 	//	})
 	RoleDeletion
 	RoleInsertion
+	// RoleTabPanel holds the content of a tab, as ARIA's tabpanel does in
+	// its Tabs pattern: name it after its tab with Label (or LabelledBy,
+	// a text), and have the tab point to it with Controls, so that screen
+	// readers can move between a tab and its content.
+	//
+	//	panel := ui.Column(c).Role(ui.RoleTabPanel).Label("Settings").Children(content)
+	//	tab.Controls(panel)
+	RoleTabPanel
+	// RoleMain is the landmark holding the main content of a window, as
+	// HTML's main: what the window is for, apart from its bars and
+	// sidebars. A window has one, and a Label is not needed. Screen
+	// readers list it among the window's landmarks, and jump to it.
+	RoleMain
+	// RoleBanner is the landmark holding the top bar of a window, with
+	// the app's name or the window's title, as a page's header. A window
+	// has at most one. Screen readers list it among the window's
+	// landmarks, and jump to it.
+	RoleBanner
+	// RoleContentInfo is the landmark holding information about the
+	// content of a window, as its footer or status area (the document's
+	// word count, its author, a copyright), as a page's footer. A window
+	// has at most one. Screen readers list it among the window's
+	// landmarks, and jump to it.
+	RoleContentInfo
+	// RoleComplementary is the landmark holding content that completes
+	// the main content and makes sense on its own, as a sidebar of
+	// related items or an inspector, as HTML's aside. Name it with Label
+	// when a window has several. Screen readers list it among the
+	// window's landmarks, and jump to it.
+	RoleComplementary
+	// RoleForm is the landmark holding a form, a sign-in pane or a
+	// settings sheet, as HTML's form: a landmark with a Label, and a
+	// group without one, as ARIA's rule for a form. Screen readers list
+	// it among the window's landmarks, and jump to it.
+	RoleForm
 )
 
 // tabular reports whether elements of a role hold rows of cells: tables,
@@ -264,8 +305,8 @@ const (
 // so that the user knows to look there, AutoCompleteInline for the text
 // completed in place. It only tells it: the view shows the suggestions
 // itself, as in ComboboxBase's popup. Combobox, Autocomplete, and a
-// TokenField with suggestions, tell AutoCompleteList themselves;
-// AutoCompleteNone takes it back.
+// TokenField with suggestions or a Query, tell AutoCompleteList
+// themselves; AutoCompleteNone takes it back.
 func (e *node) AutoComplete(kind AutoComplete) *node {
 	e.autoComplete = kind
 	return e
@@ -444,7 +485,7 @@ func (e *node) Multiselectable(on bool) *node {
 // a menu that keeps the focus itself, as a combobox's input does. Call it
 // once d is built, inside the element or in its popup.
 func (e *node) ActiveDescendant(d *node) *node {
-	e.activeDescendant = d
+	e.activeDescendant = refTo(d)
 	return e
 }
 
@@ -464,8 +505,8 @@ func (e *node) RoleDescription(s string) *node {
 // narrows. Screen readers offer to move to it. Call it once target is
 // built, once for each element it controls.
 func (e *node) Controls(target *node) *node {
-	if target != nil && !slices.Contains(e.controls, target) {
-		e.controls = append(e.controls, target)
+	if target != nil && !slices.Contains(e.controls, refTo(target)) {
+		e.controls = append(e.controls, refTo(target))
 	}
 	return e
 }
@@ -492,10 +533,20 @@ const (
 // opens, as a button opening a list of options (PopupListBox) or a menu
 // (PopupMenu), which Expanded says shows: screen readers read it with the
 // element ("pop-up button", "menu button") and offer to open it.
-// PopupNone takes it back.
+// PopupNone takes it back. Menu buttons (Menu, PopoverMenuButton,
+// MenuButton, MenuBase) tell PopupMenu themselves; HasPopup, before or
+// after, wins over it.
 func (e *node) HasPopup(kind Popup) *node {
-	e.hasPopup = kind
+	e.hasPopup, e.popupSet = kind, true
 	return e
+}
+
+// opensMenu tells assistive technology that the element, a menu button,
+// opens a menu (PopupMenu), unless the app said otherwise (HasPopup).
+func (e *node) opensMenu() {
+	if !e.popupSet {
+		e.hasPopup = PopupMenu
+	}
 }
 
 // SortDirection is the order a table's rows are sorted in by a column
@@ -543,6 +594,18 @@ func (e *node) accessRole() (platform.AccessRole, bool) {
 		return platform.RoleDeletion, true
 	case RoleInsertion:
 		return platform.RoleInsertion, true
+	case RoleTabPanel:
+		return platform.RoleTabPanel, true
+	case RoleMain:
+		return platform.RoleMain, true
+	case RoleBanner:
+		return platform.RoleBanner, true
+	case RoleContentInfo:
+		return platform.RoleContentInfo, true
+	case RoleComplementary:
+		return platform.RoleComplementary, true
+	case RoleForm:
+		return platform.RoleForm, true
 	default:
 		return platform.AccessRole(e.role - RoleGroup), true
 	}
@@ -573,16 +636,19 @@ func cellRole(r platform.AccessRole) bool {
 
 // leafRole reports whether elements of a role take the text inside them
 // as their name, rather than showing it as elements of its own. Column
-// and row headers and headings show what is inside them too, as their
-// children are not presentational in ARIA: buttons in them, as a header's
-// sort button, can be reached.
+// and row headers, headings and links show what is inside them too, as
+// their children are not presentational in ARIA: buttons in them, as a
+// header's sort button, can be reached, and so can the heading of a card
+// that is a link.
 func leafRole(r platform.AccessRole) bool {
 	switch r {
 	case platform.RoleGroup, platform.RoleList, platform.RoleScroll, platform.RoleDialog, platform.RoleAlertDialog, platform.RolePopup, platform.RoleStatus,
 		platform.RoleTabList, platform.RoleTable, platform.RoleRow, platform.RoleCell, platform.RoleColumnHeader, platform.RoleRowHeader, platform.RoleTree,
-		platform.RoleListItem, platform.RoleToolbar, platform.RoleRadioGroup, platform.RoleMenu, platform.RoleMenuBar, platform.RoleHeading, platform.RoleNavigation,
+		platform.RoleListItem, platform.RoleToolbar, platform.RoleRadioGroup, platform.RoleMenu, platform.RoleMenuBar, platform.RoleHeading, platform.RoleLink, platform.RoleNavigation,
 		platform.RoleRegion, platform.RoleLog, platform.RoleTimer, platform.RoleAlert, platform.RoleSearch,
-		platform.RoleArticle, platform.RoleGrid, platform.RoleTreeGrid, platform.RoleDeletion, platform.RoleInsertion:
+		platform.RoleArticle, platform.RoleGrid, platform.RoleTreeGrid, platform.RoleDeletion, platform.RoleInsertion, platform.RoleTabPanel,
+		platform.RoleMain, platform.RoleBanner, platform.RoleContentInfo, platform.RoleComplementary,
+		platform.RoleForm:
 		return false
 	}
 	return true
@@ -593,10 +659,13 @@ func leafRole(r platform.AccessRole) bool {
 // of its texts, as a name from content takes a descendant's aria-label on
 // the web: a row reads "Branch main (checked out)" rather than the "✓
 // main" drawn for it; one hidden from assistive technology
-// (AccessHidden) gives nothing. Assistive technology names elements by it
-// every frame, so a single text is returned as it is, without a copy.
+// (AccessHidden) gives nothing, nor does one that is inert, as a copy of
+// an element leaving with an Exit transition or a page a Router is
+// leaving, which the accessibility tree leaves out too. Assistive
+// technology names elements by it every frame, so a single text is
+// returned as it is, without a copy.
 func (e *node) innerText() string {
-	if e.flags&flagInvisible != 0 || e.hidden {
+	if e.flags&(flagInvisible|flagInert) != 0 || e.hidden {
 		return ""
 	}
 	if e.kind == kindText {
@@ -620,7 +689,7 @@ type innerTexts struct {
 }
 
 func (t *innerTexts) walk(e *node) {
-	if e.flags&flagInvisible != 0 || e.hidden || e.accessHidden {
+	if e.flags&(flagInvisible|flagInert) != 0 || e.hidden || e.accessHidden {
 		return
 	}
 	if e.label != "" {
@@ -700,7 +769,7 @@ func (rt *engine) accessTree() *platform.AccessTree {
 		// A list choosing rows with the arrows has the focus for them:
 		// assistive technology follows the row chosen, as the arrows move
 		// the choice, while it shows.
-		if f := focused.rowsOfElement(); f != nil && f.s.cursor() != nil {
+		if f := focused.rowsOfElement(); f != nil && f.s != nil && f.s.cursor() != nil {
 			for _, r := range f.rows {
 				if r.i == *f.s.cursor() {
 					focus = r.e.id
@@ -708,7 +777,7 @@ func (rt *engine) accessTree() *platform.AccessTree {
 			}
 		}
 		// A combobox has the focus for the option its arrows are on.
-		if focused != nil && focused.activeDescendant != nil {
+		if focused != nil && focused.activeDescendant.id != 0 {
 			focus = focused.activeDescendant.id
 		}
 		for _, id := range []uint64{focus, rt.focused} {
@@ -765,11 +834,22 @@ func (rt *engine) accessElement(t *platform.AccessTree, e *node, parent int, scr
 			chooseRow(t, len(t.Nodes)-1)
 		}
 		parent = len(t.Nodes) - 1
+		if e.accChildren != nil {
+			// A copy, as adding moves the nodes.
+			p := t.Nodes[parent]
+			e.accChildren(&p, func(n platform.AccessNode) {
+				n.Parent = parent
+				t.Nodes = append(t.Nodes, n)
+			})
+		}
 		if e.kind == kindText {
 			rt.accessInline(t, e, parent)
 			return
 		}
-		if leafRole(role) {
+		// A text field describing its text itself holds elements of its
+		// own over it, as a code editor's find bar and what replaces its
+		// ranges, which are not the text: they show.
+		if leafRole(role) && (role != platform.RoleTextField || e.accFill == nil) {
 			return
 		}
 	}
@@ -853,7 +933,7 @@ func (rt *engine) accessDetails(e *node, n *platform.AccessNode) {
 	for _, c := range e.controls {
 		n.Controls = append(n.Controls, c.id)
 	}
-	if f := e.nameFrom; f != nil {
+	if f := e.resolve(e.nameFrom); f != nil {
 		switch {
 		case n.Label == "" || e.labelledBy && f.nameOf() != "":
 			n.Label = f.nameOf()
@@ -878,11 +958,12 @@ func (rt *engine) accessDetails(e *node, n *platform.AccessNode) {
 	if e.chooseMany {
 		n.States |= platform.AccessMultiselectable
 	}
-	// Rows and items of lists, column and row headers, headings and
+	// Rows and items of lists, column and row headers, headings, links and
 	// statuses are named by their content, as leaves are, but show what is
-	// inside them too, as a toast's button or a header's sort button.
+	// inside them too, as a toast's button, a header's sort button or the
+	// heading of a card that is a link.
 	if n.Label == "" && (leafRole(n.Role) || n.Role == platform.RoleListItem || n.Role == platform.RoleRow || n.Role == platform.RoleColumnHeader ||
-		n.Role == platform.RoleRowHeader || n.Role == platform.RoleHeading || n.Role == platform.RoleStatus) {
+		n.Role == platform.RoleRowHeader || n.Role == platform.RoleHeading || n.Role == platform.RoleLink || n.Role == platform.RoleStatus) {
 		n.Label = e.innerText()
 	}
 	if n.Label == "" && e.kind == kindText {
@@ -890,8 +971,8 @@ func (rt *engine) accessDetails(e *node, n *platform.AccessNode) {
 		// node of its own.
 		n.Label = e.text
 	}
-	if n.Role == platform.RoleRegion && n.Label == "" {
-		n.Role = platform.RoleGroup // only a region with a name is a landmark
+	if (n.Role == platform.RoleRegion || n.Role == platform.RoleForm) && n.Label == "" {
+		n.Role = platform.RoleGroup // only a region or form with a name is a landmark
 	}
 	switch e.checked {
 	case 2:
@@ -934,11 +1015,13 @@ func (rt *engine) accessDetails(e *node, n *platform.AccessNode) {
 	}
 	if f := e.rowsOf; f != nil {
 		n.SetSize = f.n
-		if f.s.cursor() != nil {
-			n.States |= platform.AccessSelectable // as do its rows
-		}
-		if f.s.Selection != nil {
-			n.States |= platform.AccessMultiselectable
+		if f.s != nil {
+			if f.s.cursor() != nil {
+				n.States |= platform.AccessSelectable // as do its rows
+			}
+			if f.s.Selection != nil {
+				n.States |= platform.AccessMultiselectable
+			}
 		}
 	}
 	if e.flags&flagChoosable != 0 || e.role == RoleOption {
@@ -946,8 +1029,14 @@ func (rt *engine) accessDetails(e *node, n *platform.AccessNode) {
 	}
 	// What a scroll container built out of view, as the rows of a list
 	// beyond its edges.
-	if st := e.st; (st.vw <= 0 || st.vh <= 0) && e.w > 0 && e.h > 0 {
+	if be := accessBoundsNode(e); (be.st.vw <= 0 || be.st.vh <= 0) && be.w > 0 && be.h > 0 {
 		n.States |= platform.AccessOffscreen
+	}
+	// An element of your own that shows a value it does not let the user
+	// change says so (ReadOnly), also while it is disabled.
+	readOnly := e.readOnly && e.reportsReadOnly(n.Role)
+	if readOnly {
+		n.States |= platform.AccessReadOnly
 	}
 	if disabled {
 		return
@@ -987,10 +1076,20 @@ func (rt *engine) accessDetails(e *node, n *platform.AccessNode) {
 			n.SelStart, n.SelEnd = ed.selection()
 		}
 	}
+	// A text box of your own, with no editor of MyGo's, says it takes
+	// several lines (Multiline).
+	if n.Role == platform.RoleTextField && e.multiline && (e.st.editor == nil || e.flags&flagEditable == 0) {
+		n.States |= platform.AccessMultiline
+	}
 	// Custom text clients without an editor take set-value here; inputs and
 	// text areas with an editor follow the editor branch above.
-	if e.textClient != nil && (e.st == nil || e.st.editor == nil || e.flags&flagEditable == 0) {
+	if e.textClient != nil && (e.st == nil || e.st.editor == nil || e.flags&flagEditable == 0) && n.States&platform.AccessReadOnly == 0 {
 		n.Actions |= platform.ActionSetValue
+	}
+	if readOnly {
+		// Its value is not settable (Core-AAM's aria-readonly): not by
+		// assistive technology's set-value, increment and decrement.
+		n.Actions &^= platform.ActionSetValue | platform.ActionIncrement | platform.ActionDecrement
 	}
 	if e.accFill != nil {
 		e.accFill(n)
@@ -1002,6 +1101,36 @@ func (rt *engine) accessDetails(e *node, n *platform.AccessNode) {
 	}
 }
 
+// reportsReadOnly reports whether an element that shows a role of
+// platform r tells assistive technology that it is read-only (ReadOnly),
+// the roles ARIA's aria-readonly is supported on, with the cells, row
+// headers and column headers of a grid or a tree grid, which a table's do
+// not have. A control of MyGo's own, with its behavior, decides for itself,
+// as a text box with an editor of MyGo's does.
+func (e *node) reportsReadOnly(r platform.AccessRole) bool {
+	if r == platform.RoleTextField {
+		return e.st.editor == nil || e.flags&flagEditable == 0
+	}
+	if e.widget != "" {
+		return false
+	}
+	switch r {
+	case platform.RoleComboBox, platform.RoleCheckBox, platform.RoleSwitch, platform.RoleSlider, platform.RoleStepper,
+		platform.RoleRadioGroup, platform.RoleGrid, platform.RoleTreeGrid:
+		return true
+	case platform.RoleList:
+		return e.role == RoleListBox
+	case platform.RoleCell, platform.RoleColumnHeader, platform.RoleRowHeader:
+		// A cell of a table is only a cell; of a grid, a grid cell.
+		for p := e.parent; p != nil; p = p.parent {
+			if tabular(p.role) {
+				return p.role != RoleTable
+			}
+		}
+	}
+	return false
+}
+
 // accessRelations fills in what describes a node: the elements whose
 // text describes it (DescribedBy), after its own description, and while
 // it is invalid, those holding its error (ErrorMessage), first, as Error
@@ -1010,7 +1139,9 @@ func accessRelations(e *node, n *platform.AccessNode) {
 	var desc innerTexts
 	for _, d := range e.describedBy {
 		n.DescribedBy = append(n.DescribedBy, d.id)
-		desc.add(d.describes())
+		if t := e.resolve(d); t != nil {
+			desc.add(t.describes())
+		}
 	}
 	n.Description = joinDescription(n.Description, desc.String())
 	if !e.invalid {
@@ -1019,7 +1150,9 @@ func accessRelations(e *node, n *platform.AccessNode) {
 	var msg innerTexts
 	for _, m := range e.errorMessage {
 		n.ErrorMessage = append(n.ErrorMessage, m.id)
-		msg.add(m.describes())
+		if t := e.resolve(m); t != nil {
+			msg.add(t.describes())
+		}
 	}
 	n.Description = joinDescription(msg.String(), n.Description)
 }
@@ -1099,8 +1232,9 @@ func (rt *engine) accessAction(ev platform.SurfaceEvent) {
 		}
 		if s.flags&flagChoosable != 0 {
 			// A row of a list choosing rows: its list takes the focus for
-			// it, choosing it.
-			s.click(0)
+			// it, choosing it, as the keys would, which no RowClicked
+			// reports.
+			s.quietClick(0)
 			break
 		}
 		rt.focusOn(s)
@@ -1110,7 +1244,7 @@ func (rt *engine) accessAction(ev platform.SurfaceEvent) {
 		for row := s; row != nil; row = rt.states[row.parent] {
 			if l := rt.states[row.parent]; l != nil && l.list != nil {
 				if r, ok := l.list.rows[row.id]; ok {
-					l.list.ScrollIntoView(r.row)
+					l.list.reveal(r.row)
 				}
 			}
 			if row.parent == 0 {

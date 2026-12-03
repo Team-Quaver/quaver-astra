@@ -50,7 +50,8 @@ func (e Element) FocusBind(field any, value any) Element {
 		}
 	}
 	n.Focusable()
-	f.members = append(f.members, focusMember{value: value, element: e, id: n.id})
+	n.markStateRead()
+	f.members = append(f.members, focusMember{value: value, element: e, id: n.focusTarget().id})
 	return e
 }
 
@@ -107,7 +108,7 @@ func (rt *engine) applyFocusBindings() {
 				if n == nil || n.disabled() {
 					break
 				}
-				if rt.focused != n.id {
+				if rt.focused != n.focusTarget().id {
 					n.Focus()
 					rt.consumed = true
 				}

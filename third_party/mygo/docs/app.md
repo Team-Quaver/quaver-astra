@@ -58,8 +58,9 @@ where:
 | `OnDidBecomeActive`, `OnDidResignActive` | the app became, or stopped being, the active app |
 | `OnWindowCreated(func(w *mygo.Window))` | a window was created |
 | `OnWindowAllClosed` | the last window closed, unless the app is quitting |
-| `OnBeforeQuit(func(e *mygo.QuitEvent))` | a quit started, before the windows close; `e.PreventDefault()` cancels it |
-| `OnWillQuit(func(e *mygo.QuitEvent))` | every window has closed and the app is about to quit; it can still be canceled |
+| `OnBeforeQuit(func(e *mygo.QuitEvent))` | a quit started, before the windows close; `e.PreventDefault()` cancels it, unless the OS ends the session (`e.SessionEnding`) |
+| `OnWillQuit(func(e *mygo.QuitEvent))` | every window has closed and the app is about to quit; it can still be canceled, unless the OS ends the session |
+| `OnQuitCanceled` | a quit that started was canceled by a listener or a window; the app keeps running |
 | `OnQuit` | the event loop stopped, right before `Run` returns |
 
 Each returns a function that removes the listener.
@@ -87,9 +88,33 @@ mygo.App.OnActivate(func(hasVisibleWindows bool) {
   then quits; `OnBeforeQuit` and `OnWillQuit` listeners can cancel it too.
   Cmd+Q, the Quit menu item and Ctrl+C in the terminal (SIGINT and SIGTERM)
   quit the same way; a second signal exits at once.
+- When one of them cancels the quit, `OnQuitCanceled` runs: an app that set
+  its own quitting state in `OnBeforeQuit` clears it there, or it would go on
+  running with that state set. The windows a canceled `OnWillQuit` had
+  already closed stay closed.
+- When the OS ends the session (logout, restart, shutdown) on Windows and
+  macOS, the quit listeners and the windows' `OnClose` run all the same,
+  in that order and before `OnQuit`, but can't cancel it: the
+  `QuitEvent`'s `SessionEnding` is set, and the process may end as soon as
+  they and `OnQuit` return. Save what must survive synchronously there,
+  without dialogs or goroutines to wait for. A quit that already ran them
+  only finishes. Linux tells MyGo of no session end: shutdown, and a
+  logout that stops the user's processes, send SIGTERM, which quits like
+  `App.Quit()`.
 - `App.Exit(code)` exits right away, without events.
 - `App.Relaunch()` quits, then starts the app again with the same
   arguments, for example after a setting that needs a restart.
+  `App.Relaunch(args...)` passes other arguments instead, which replace
+  those the app started with, so that the new instance knows why it
+  starts, without a file the two would share:
+
+  ```go
+  mygo.App.Relaunch("--safe-mode")
+  ```
+
+  They reach the new instance on macOS (through Launch Services, also after
+  an update), Linux and Windows, and under `mygo dev`. In browsers
+  `Relaunch` only quits.
 
 ## A single instance
 
@@ -111,6 +136,14 @@ func main() {
 	// ...
 }
 ```
+
+The lock is held until the process exits, so the work an app does after
+`Run` returns (stopping the processes it started, writing its files) never
+overlaps with a new instance. From quit on, the instance takes no more
+command lines: a launch meanwhile, such as `Relaunch`'s or an update's,
+waits for it to exit, however long that takes, and then runs. The system
+releases the lock when the process ends, also when it crashes or is killed,
+and the processes the app started don't keep it.
 
 ## Deep links
 
@@ -176,6 +209,14 @@ It also gets files dropped on the app's Dock icon (macOS) and files passed
 on the command line. As with deep links, the single instance lock makes the
 first instance get the files of later ones on Windows and Linux.
 
+For command-line launches, including `go run`, call
+`mygo.App.SetOpenFileExtensions("md", ".markdown")` before `Run` to add file
+types to the ones from `fileAssociations`. The match uses the last
+extension and ignores case. Calling it again replaces the runtime list,
+and calling it with none clears that list. The running instance uses its
+current list for forwarded launches. Declare system file associations in
+`mygo.config.ts` for the file manager to offer the app.
+
 Apps whose windows each show a file get this and the rest of what
 document-based apps do from [documents](documents.md).
 
@@ -238,6 +279,12 @@ itself, so the app asks for them once, as the user turns the setting on.
 `WasOpenedAtLogin` does not tell such a launch apart: give the task's
 command an argument of the app's own for that.
 
+The uninstaller that `mygo build` makes on Windows deletes the Run entry,
+and Task Manager's state of it, for the user who uninstalls, so that
+Windows lists no startup app that is gone. A task the app registered
+itself is the app's to remove, e.g. in the `customUnInstall` macro of
+[installer hooks](distribution.md#installer-hooks).
+
 ## Directories
 
 `App.Path` returns well-known directories:
@@ -259,6 +306,22 @@ db := filepath.Join(dir, "notes.db")
 
 `App.SetPath` overrides a directory, for example to keep test data apart.
 
+## Crashes
+
+A panic that nothing recovers, or another fatal error, ends the app, and
+the Go runtime writes what happened, with the goroutines' stacks, to its
+standard error. A packaged app's goes nowhere: macOS gives an app opened
+from the Finder `/dev/null`, and Windows gives a GUI app none. So
+`App.Run` has the runtime write it to `crash.log` in `PathLogs` as well,
+each crash after the ones before; a log past 1 MB starts over as the app
+starts. Builds that `mygo dev`, `go run` and `go test` run show the
+standard error and write no crash log. To keep crashes elsewhere, call
+`debug.SetCrashOutput` once the app is ready (`App.WhenReady`).
+
+On phones, the console of `mygo dev` shows the crash: on iOS as Xcode
+shows it too, on Android from the system's log, where the runtime writes
+it with the tag `Go`.
+
 ## Name and version
 
 A packaged app knows its name and version from its configuration, which
@@ -275,15 +338,17 @@ again.
 `MYGO_ENV=production` makes any build behave like one. `App.IsPackaged()`
 reports whether it runs from an app bundle. `App.Locale()` returns the
 language the app shows, such as `"zh-Hans"`, of those it is written in,
-and `App.PreferredLanguages()` the languages the user reads, as the system
-lists them; see [the language the app shows](i18n.md#the-language-the-app-shows).
+`App.PreferredLanguages()` the languages the user reads, as the system
+lists them, and `App.ChosenLocale()` the language `App.SetLocale` chose,
+`""` while the app follows the user's; see [the language the app shows](i18n.md#the-language-the-app-shows).
 Before 0.5, `App.Locale()` returned the user's first preferred language
 whatever the app is written in.
 
 ## The Dock and the taskbar
 
-- `App.SetBadgeCount(n)` shows a count on the app's icon: the Dock (macOS)
-  or the launcher entry (Linux docks that support it); zero clears it.
+- `App.SetBadgeCount(n)` shows a count on the app's icon: the Dock (macOS),
+  the taskbar buttons of its windows (Windows, past 99 as 99+), or the
+  launcher entry (Linux docks that support it); zero clears it.
 - `App.Dock` controls the Dock icon on macOS: `SetBadge` shows any text,
   `Bounce` asks for attention, `SetIcon` replaces the icon, `SetMenu` adds
   items to its menu (see [the Dock menu](menus.md#the-dock-menu)), and

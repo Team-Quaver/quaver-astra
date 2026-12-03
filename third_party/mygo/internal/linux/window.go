@@ -1,4 +1,4 @@
-//go:build linux && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64)
 
 package linux
 
@@ -84,13 +84,23 @@ type window struct {
 	// layerAt, or centered by the compositor without it.
 	layer   bool
 	layerAt *platform.Point
+	// overlay tells that the layer surface is an always-on-top window
+	// (initOverlay), which never takes the keyboard by itself. layerWaits
+	// tells that it showed inactive, taking the keyboard at the first press.
+	overlay    bool
+	layerWaits bool
 
 	closed       bool
 	programmatic bool
 	keepAbove    bool
 	// ignoreMouse passes pointer events through the window to whatever is
-	// beneath it (SetIgnoreMouseEvents).
-	ignoreMouse bool
+	// beneath it (SetIgnoreMouseEvents), and inputRegion through all of
+	// it but its rectangles, in DIPs from the top-left corner of the
+	// content (SetInputRegion), nil for none; ignoreMouse wins. allocWatched
+	// tells that the window's size-allocate shapes it again.
+	ignoreMouse  bool
+	inputRegion  []platform.Rect
+	allocWatched bool
 	// hiding tells that the window hides once the frame that asked for
 	// that returns (Hide), unless it shows again first.
 	hiding bool
@@ -118,6 +128,7 @@ type window struct {
 	x, y, w, hgt      int32
 	minW, minH        int32
 	maxW, maxH        int32
+	aspect            float64
 
 	// activationResize holds the latest bounds asked for while a window
 	// drawing with GL on Wayland is not focused, and activationPrevious the
@@ -152,6 +163,9 @@ type window struct {
 	// dragPending holds whether a window drag was requested with the last
 	// press and waits for the pointer to move; see StartDrag.
 	dragPending bool
+	// layerMove is the move or resize of a layer surface by the pointer,
+	// while its button stays down (moveLayer).
+	layerMove *layerMove
 
 	// cursor is the resize cursor shown over an edge of a frameless
 	// window, and the page's cursor it replaced.
@@ -192,6 +206,8 @@ func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler)
 	gtkWindowSetTitle(w.win, cs(o.Title))
 	if o.Panel {
 		w.initLayer() // before anything realizes the window
+	} else if overlayWindow(o) {
+		w.initOverlay()
 	}
 	if o.Center {
 		gtkWindowSetPosition(w.win, 1) // GTK_WIN_POS_CENTER
@@ -289,12 +305,13 @@ func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler)
 	if w.web != 0 {
 		b.byWebView[w.web] = w
 	}
-	if o.Frameless && !w.csd && o.Flyout == nil && !w.layer && b.announceCSD != nil {
+	if (o.Frameless || w.hiddenTitleBar() && !b.compositorDecorates) && !w.csd && o.Flyout == nil && !w.layer && b.announceCSD != nil {
 		// GTK asks a Wayland compositor that speaks
 		// org_kde_kwin_server_decoration (KWin, COSMIC, Sway…) to decorate
 		// every window it does not decorate itself, an undecorated one
 		// too: say the window decorates itself, before it is mapped, so
-		// that the compositor draws no title bar.
+		// that the compositor draws no title bar. A hidden title bar keeps
+		// a tiling compositor's decorations (titlebar.go).
 		gtkWidgetRealize(w.win)
 		b.announceCSD(gtkWidgetGetWindow(w.win))
 	}
@@ -415,6 +432,10 @@ func (w *window) applyGeometry() {
 		}
 		mask |= 1 << 2 // GDK_HINT_MAX_SIZE
 	}
+	if w.aspect > 0 {
+		g.MinAspect, g.MaxAspect = w.aspect, w.aspect
+		mask |= 1 << 4 // GDK_HINT_ASPECT
+	}
 	gtkWindowSetGeometryHints(w.win, 0, &g, mask)
 }
 
@@ -429,6 +450,14 @@ func (w *window) cleanup() {
 	w.b.flyouts = slices.DeleteFunc(w.b.flyouts, func(x *window) bool { return x == w })
 	delete(w.b.byWebView, w.web)
 	dropOwner(w.owner)
+	if w.accel != 0 {
+		// The window gives up its own reference as GTK destroys it; this
+		// is the one gtk_accel_group_new returned, as installMenu frees
+		// the group it replaces.
+		delete(roleKeys, w.accel)
+		gObjectUnref(w.accel)
+		w.accel = 0
+	}
 	if w.surface != nil {
 		w.surface.destroy()
 	}
@@ -538,7 +567,12 @@ func (w *window) SetBounds(r platform.Rect) {
 }
 
 func (w *window) SetContentBounds(r platform.Rect) {
-	w.setBounds(w.frameExtents().grow(w.contentInsets().grow(r)), true)
+	r = w.contentInsets().grow(r)
+	if w.layer {
+		w.setLayerBounds(r) // no frame around it
+		return
+	}
+	w.setBounds(w.frameExtents().grow(r), true)
 }
 
 // setBounds asks for the bounds of the frame, for the size inside it when
@@ -648,6 +682,11 @@ func (w *window) SetMaximumSize(s platform.Size) {
 	w.applyGeometry()
 }
 
+func (w *window) SetAspectRatio(ratio float64) {
+	w.aspect = ratio
+	w.applyGeometry()
+}
+
 func (w *window) SetResizable(v bool) {
 	if !v {
 		// Keep the size it has or was given (see SetBounds).
@@ -676,13 +715,19 @@ func (w *window) SetClosable(v bool) {
 
 func (w *window) IsClosable() bool { return gtkWindowGetDeletable(w.win) }
 func (w *window) SetAlwaysOnTop(v bool) {
+	if w.overlay {
+		// gtk-layer-shell turns no layer surface back into a window: it
+		// stays above.
+		return
+	}
 	w.keepAbove = v
 	gtkWindowSetKeepAbove(w.win, v)
 }
 
 // IsAlwaysOnTop reports the requested state: only some window managers
-// reflect it in the window state.
-func (w *window) IsAlwaysOnTop() bool { return w.keepAbove || w.state&stateAbove != 0 }
+// reflect it in the window state. An overlay on a layer surface is above
+// for good.
+func (w *window) IsAlwaysOnTop() bool { return w.overlay || w.keepAbove || w.state&stateAbove != 0 }
 
 func (w *window) Show() {
 	if w.opts.Flyout != nil {
@@ -785,8 +830,13 @@ func (w *window) Focus() {
 	gtkWindowPresent(w.win)
 }
 
-func (w *window) Blur()             {}
-func (w *window) IsFocused() bool   { return gtkWindowIsActive(w.win) }
+func (w *window) Blur()           {}
+func (w *window) IsFocused() bool { return gtkWindowIsActive(w.win) }
+
+// CornerRadius is 0: the window manager draws the corners, and GTK does
+// not tell their radius.
+func (w *window) CornerRadius() float64 { return 0 }
+
 func (w *window) Minimize()         { gtkWindowIconify(w.win) }
 func (w *window) IsMinimized() bool { return w.state&stateIconified != 0 }
 func (w *window) Maximize()         { gtkWindowMaximize(w.win) }
@@ -878,33 +928,53 @@ func (w *window) SetVibrancy(string)              {}
 func (w *window) SetVibrancyTint(*platform.Color) {}
 func (w *window) SetActiveAppearance(bool)        {}
 
+func (w *window) IgnoresMouseEvents() bool { return w.ignoreMouse }
+
 func (w *window) SetIgnoreMouseEvents(v bool) {
 	w.ignoreMouse = v
-	w.applyIgnoreMouseEvents()
+	w.applyInputShape(true)
 }
 
-// applyIgnoreMouseEvents gives the window an empty input shape, which
-// passes the pointer through to what is beneath, or removes its shape. A
+// shapesInput tells that the window has an input shape of MyGo's.
+func (w *window) shapesInput() bool { return w.ignoreMouse || w.inputRegion != nil }
+
+// applyInputShape gives the window an input shape, which passes the
+// pointer through to what is beneath outside it: an empty one to ignore
+// the mouse, the input region's rectangles, or none, which removes it. A
 // window not realized yet gets it as it realizes, and again as it maps.
-// Under Wayland the shape takes effect with the surface's next commit:
-// a frame is drawn for it.
-func (w *window) applyIgnoreMouseEvents() {
+// GTK gives a window it decorates itself an input shape of its own, to
+// let the pointer through its shadow, as it allocates its size: the
+// window's size-allocate, after GTK's, shapes it again, as it does the
+// region where the content moved in the window, as under a menu bar
+// that shows. Under Wayland the shape takes effect with the surface's
+// next commit: a frame is drawn for it, when draw is set.
+func (w *window) applyInputShape(draw bool) {
 	if w.closed {
 		return
+	}
+	if w.shapesInput() && !w.allocWatched {
+		w.allocWatched = true
+		connectAfter(w.win, "size-allocate", cbWindowAllocated, ptr(w.id))
 	}
 	win := gtkWidgetGetWindow(w.win)
 	if win == 0 {
 		return
 	}
 	loadWebViews() // binds the GDK and cairo region functions
-	if w.ignoreMouse {
+	loadSurface()  // and gtk_widget_queue_draw, for a window without native UI
+	switch {
+	case w.ignoreMouse:
 		region := cairoRegionCreateRectangle(&gdkRectangle{})
 		gdkWindowInputShapeCombineRegion(win, region, 0, 0)
 		cairoRegionDestroy(region)
-	} else {
+	case w.inputRegion != nil:
+		shapeInputRegion(w, win)
+	default:
 		gdkWindowInputShapeCombineRegion(win, 0, 0, 0)
 	}
-	gtkWidgetQueueDraw(w.win)
+	if draw {
+		gtkWidgetQueueDraw(w.win)
+	}
 }
 
 // SetWindowButtonsTheme does nothing: GTK's title buttons follow the
@@ -928,24 +998,32 @@ func (w *window) StartDrag() {
 }
 
 // checkDragStart starts a pending window drag once the pointer moves past
-// the drag threshold with the button still down.
-func (w *window) checkDragStart(event ptr) {
+// the drag threshold with the button still down, and reports whether the
+// pointer moves a layer surface, whose motion is not the page's.
+func (w *window) checkDragStart(event ptr) bool {
 	if !w.dragPending {
-		return
+		return false
 	}
 	// GdkEventMotion: state 48, x_root 64, y_root 72.
 	if field[uint32](event, 48)&(1<<8) == 0 {
 		// The button went up without the pointer moving.
 		w.dragPending = false
-		return
+		return false
 	}
 	const dragThreshold = 8 // pixels, as GTK's
 	dx, dy := field[float64](event, 64)-w.press.rootX, field[float64](event, 72)-w.press.rootY
 	if dx*dx+dy*dy < dragThreshold*dragThreshold {
-		return
+		return false
 	}
 	w.dragPending = false
+	if w.layer {
+		// The compositor moves toplevels only: a layer surface follows the
+		// pointer itself.
+		w.layerMove = &layerMove{edge: -1, start: w.layerBounds()}
+		return w.moveLayer(event)
+	}
 	gtkWindowBeginMoveDrag(w.win, w.press.button, int32(w.press.rootX), int32(w.press.rootY), w.press.time)
+	return false
 }
 
 // edgeTakesPointer reports whether a pointer move at a frameless window's
@@ -1120,15 +1198,18 @@ func (w *window) undecorated() bool { return w.opts.Frameless || w.hiddenTitleBa
 //   - Flyouts and panels: popups take no decorations, a panel on Wayland
 //     is a layer surface, which the compositor sizes and puts without
 //     them, and both have a look of their own (Flyout.Shadow).
-//   - A hidden title bar where the compositor decorates windows itself
-//     (KWin): it keeps the compositor's title bar, with the buttons.
+//   - Overlays on a layer surface (initOverlay), which the compositor puts
+//     without them too, and resizes through no edges of GTK's: the page's
+//     edges resize them (moveLayer).
+//   - A hidden title bar where a tiling compositor decorates windows
+//     itself (Hyprland, Sway): it keeps what the compositor draws.
 //   - X11, where Mutter puts its shadow around opaque undecorated windows
 //     as it composites, and where a window that decorates itself has its
 //     shadow inside its X window, which Bounds, SetBounds and the frame
 //     extents of the window manager (frameExtents) do not count.
 func (w *window) useCSD() bool {
 	o := w.opts
-	return !w.b.onX11 && o.HasShadow && !o.Transparent && o.Flyout == nil && !o.Panel &&
+	return !w.b.onX11 && o.HasShadow && !o.Transparent && o.Flyout == nil && !o.Panel && !w.layer &&
 		!(w.hiddenTitleBar() && w.b.compositorDecorates)
 }
 
@@ -1643,7 +1724,7 @@ var (
 	cbDragData, cbDragDrop, cbPrintFinished, cbPrintFailed, cbPermission        ptr
 	cbMotion, cbControlsAllocated, cbDecorationLayout, cbActivationResize       ptr
 	cbCloseLater, cbHideLater, cbPlayingAudio, cbCaptureState                   ptr
-	cbWindowRealize, cbWindowMap                                                ptr
+	cbWindowRealize, cbWindowMap, cbWindowAllocated                             ptr
 )
 
 func field[T any](p ptr, offset uintptr) T {
@@ -1665,11 +1746,16 @@ func initWindowCallbacks() {
 		}
 	})
 	cbWindowRealize = purego.NewCallback(func(widget, data ptr) {
-		if w := b().window(data); w != nil && w.ignoreMouse {
-			w.applyIgnoreMouseEvents()
+		if w := b().window(data); w != nil && w.shapesInput() {
+			w.applyInputShape(true)
 		}
 	})
 	cbWindowMap = cbWindowRealize
+	cbWindowAllocated = purego.NewCallback(func(widget, allocation, data ptr) {
+		if w := b().window(data); w != nil && w.shapesInput() {
+			w.applyInputShape(false)
+		}
+	})
 	cbCloseLater = purego.NewCallback(func(data ptr) int32 {
 		if w := b().window(data); w != nil {
 			w.Close()
@@ -1886,6 +1972,7 @@ func initWindowCallbacks() {
 			// A web view's page drags the window it is in (StartDrag).
 			w = w.top()
 		}
+		w.layerPressed()
 		w.altAlone = false
 		// GdkEventButton: time 20, button 52, x_root 64, y_root 72.
 		w.press.time = field[uint32](event, 20)
@@ -1893,13 +1980,19 @@ func initWindowCallbacks() {
 		w.press.rootX = field[float64](event, 64)
 		w.press.rootY = field[float64](event, 72)
 		w.press.hasPressed = true
+		w.layerMove = nil
 		if w.press.event != 0 {
 			gdkEventFree(w.press.event)
 		}
 		w.press.event = gdkEventCopy(event)
 		if edge := w.resizeEdge(event); edge >= 0 {
 			// GdkEventButton: type 0; GDK_BUTTON_PRESS, not a double click.
-			if field[int32](event, 0) == 4 && w.press.button == 1 {
+			switch {
+			case field[int32](event, 0) != 4 || w.press.button != 1:
+			case w.layer:
+				// As a move: the compositor resizes toplevels only.
+				w.layerMove = &layerMove{edge: edge, start: w.layerBounds()}
+			default:
 				gtkWindowBeginResizeDrag(w.win, edge, w.press.button, int32(w.press.rootX), int32(w.press.rootY), w.press.time)
 			}
 			return true // the edges are not the page's
@@ -1911,7 +2004,12 @@ func initWindowCallbacks() {
 		if w == nil {
 			return false
 		}
-		w.checkDragStart(event)
+		if w.layerMove != nil && w.moveLayer(event) {
+			return true
+		}
+		if w.checkDragStart(event) {
+			return true
+		}
 		// GdkEventMotion: state 48.
 		edge := w.resizeEdge(event)
 		if edgeTakesPointer(edge, field[uint32](event, 48)) {

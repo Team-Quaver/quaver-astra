@@ -41,6 +41,18 @@ func (s *undoStep) before(text string) string {
 	return text
 }
 
+// unchanged reports whether the step neither removed nor inserted text.
+// One that typed over a selection what it held is kept: undoing it
+// selects that again.
+func (s *undoStep) unchanged() bool {
+	for _, c := range s.changes {
+		if c.removed != "" || c.inserted != "" {
+			return false
+		}
+	}
+	return true
+}
+
 // setText gives the editor a text the app set. Undoing the last step takes
 // it back with the step, as when the app reformats what the user typed:
 // the step becomes one change, from the text before it, so that it keeps
@@ -84,16 +96,38 @@ func (ed *editor) record(typing bool) {
 	ed.lastEdit = now
 }
 
+// lineBreaks turns the line breaks of s that are not a newline, \r\n and a
+// lone \r as old Mac text has (a paste of it), into newlines, as the text
+// holds them (#1915).
+var lineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+
+// lineBreaksAsSpaces returns s as a single-line input takes it.
+func lineBreaksAsSpaces(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// edited returns s as an edit puts it in the text, for what compares it
+// with the text there first: a line break of two characters is one, as
+// insert takes it, and a lone \r one too, and a single-line input has
+// spaces for line breaks, as replace gives it.
+func (ed *editor) edited(s string) string {
+	s = lineBreaks.Replace(s)
+	if !ed.multiline {
+		s = lineBreaksAsSpaces(s)
+	}
+	return s
+}
+
 // replace replaces the runes from start to end with s, as the last step
 // of undo notes, and puts the caret after it.
 func (ed *editor) replace(start, end int, s string) {
 	if !ed.multiline {
-		s = strings.Map(func(r rune) rune {
-			if r == '\n' || r == '\r' {
-				return ' '
-			}
-			return r
-		}, s)
+		s = lineBreaksAsSpaces(s)
 	}
 	s = ed.fit(start, end, s)
 	if n := len(ed.undo); n > 0 {
@@ -139,12 +173,33 @@ func (ed *editor) fit(start, end int, s string) string {
 	return s[:UTF16ByteOffset(s, room)]
 }
 
+// canTakeBack reports whether undo, or redo with redo, has a step that
+// changes the text, as takeBack takes back.
+func (ed *editor) canTakeBack(redo bool) bool {
+	steps := ed.undo
+	if redo {
+		steps = ed.redo
+	}
+	for i := len(steps) - 1; i >= 0; i-- {
+		if !steps[i].unchanged() {
+			return true
+		}
+	}
+	return false
+}
+
 // takeBack undoes the last step of undo, or redoes the last undone with
 // redo.
 func (ed *editor) takeBack(redo bool) {
 	from, to := &ed.undo, &ed.redo
 	if redo {
 		from, to = to, from
+	}
+	// A step that changes nothing, as a cancelled composition leaves, is
+	// dropped: undo goes on to the edit before it.
+	for n := len(*from); n > 0 && (*from)[n-1].unchanged(); n-- {
+		(*from)[n-1] = undoStep{}
+		*from = (*from)[:n-1]
 	}
 	n := len(*from)
 	if n == 0 {

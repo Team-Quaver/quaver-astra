@@ -32,13 +32,19 @@ type ElementTransition struct {
 	Animation *Animation
 	// ExitDuration and ExitEase, if set, are how long the Exit takes and
 	// how it goes, in place of Duration and Ease, or of Animation's spring
-	// (whose Delay still holds it): a popup that comes in over 150 ms and
-	// goes over 100. When zero, ExitDuration is Duration's, or about as
-	// long as Animation's spring; when negative, the element goes at once,
-	// without a copy. ExitEase is Ease's, or that of Animation's curve,
-	// when nil.
+	// (whose Delay holds it unless ExitDelay says otherwise): a popup that
+	// comes in over 150 ms and goes over 100. When zero, ExitDuration is
+	// Duration's, or about as long as Animation's spring; when negative,
+	// the element goes at once, without a copy. ExitEase is Ease's, or
+	// that of Animation's curve, when nil.
 	ExitDuration time.Duration
 	ExitEase     Easing
+	// ExitDelay, if set, is how long the Exit waits before it goes, in
+	// place of Animation's Delay, as CSS sets transition-delay for each
+	// state. When zero, the Exit waits as the other changes do; when
+	// negative, it does not wait: the rows of a list that come in one
+	// after another, each with a longer Delay, go all at once.
+	ExitDelay time.Duration
 	// Position, Size, Colors and Shadows choose what animates: where the
 	// element is in its parent, its width and height (its content laid out
 	// at each size on the way), its background and border colors, and its
@@ -319,9 +325,16 @@ type transition struct {
 	gone          tbox
 	opacity, blur float32
 	turn          Transform
+	// shown's subpixel remainder that apply moved onto e.transform, removed
+	// from turn if e exits mid-transition so r.gone is not offset twice.
+	pin Point
 	// index is where the element was among its siblings in the frame it
 	// went from, which orders the copies going under one parent.
 	index int
+	// left is the frame the element started leaving in, which orders the
+	// copies going under one parent too: the copy of the element that
+	// left first goes first.
+	left uint64
 	// matching moves an element appearing from where the one it Matches
 	// showed, and match is the record of its Match it had last
 	// (*matchRec, match.go), which apps without one do not link.
@@ -349,8 +362,18 @@ func (r *transition) animation() Animation {
 }
 
 // exitAnimation returns how the transition's Exit goes: as its changes do
-// but for its ExitDuration and ExitEase.
+// but for its ExitDuration, ExitEase and ExitDelay.
 func (r *transition) exitAnimation() Animation {
+	a := r.exitTiming()
+	// An Exit at once has no copy, so no delay to set.
+	if d := r.t.ExitDelay; d != 0 && a.Duration >= 0 {
+		a.Delay = max(d, 0)
+	}
+	return a
+}
+
+// exitTiming returns exitAnimation's before its ExitDelay.
+func (r *transition) exitTiming() Animation {
 	t := &r.t
 	if t.ExitDuration == 0 && t.ExitEase == nil {
 		return r.animation()
@@ -597,8 +620,8 @@ func (rt *engine) animateLayout(root *node, w, h float32) {
 	}
 	now := c.now
 	still := rt.preferences().ReduceMotion
-	// Parents first: one resizing lays out its children anew, which then
-	// move themselves.
+	// Parents first: one resizing lays out its children anew, and what a
+	// child's Transition does not animate follows that layout.
 	uses = c.byDepth(uses)
 	n := 0
 	for _, u := range uses {
@@ -609,7 +632,7 @@ func (rt *engine) animateLayout(root *node, w, h float32) {
 		if e.inHidden() {
 			// Hidden, it has no box to go from or to, and shows again
 			// where it is then, as it hides, at once.
-			delete(rt.trans, e.id)
+			rt.endTransition(e.id)
 			e.st.trec = nil
 			continue
 		}
@@ -648,7 +671,20 @@ func (rt *engine) animateLayout(root *node, w, h float32) {
 	holding := rt.holding[:0]
 	for _, u := range uses[:n] {
 		e, r := u.e, u.r
-		next := r.next
+		// What the Transition does not animate is where the layout has it
+		// now, which a parent shown before has just changed.
+		next, props := r.next, r.properties()
+		cur := tbox{e.x, e.y, e.w, e.h, 1, 1, 0, 0}
+		if props&propPosition == 0 {
+			next.x, next.y = cur.x, cur.y
+		}
+		if props&propWidth == 0 {
+			next.w = cur.w
+		}
+		if props&propHeight == 0 {
+			next.h = cur.h
+		}
+		r.next = next
 		// An element appearing in a parent that was there comes in;
 		// whole new parts of the interface, as a page, appear at once.
 		// The overlay layer is the window's, though built only while it
@@ -657,7 +693,12 @@ func (rt *engine) animateLayout(root *node, w, h float32) {
 		if parent == c.overlay {
 			parent = root
 		}
-		appears := r.fresh && !resized && e.st.born == rt.frame && parent.st.born != rt.frame
+		// A row that just came into a list that was there comes in too:
+		// the list's row wrapper is born with the row and is scaffolding,
+		// not interface. A list newly shown comes in with its page, at
+		// once.
+		inNewRow := parent.listRow && parent.st.born == rt.frame && parent.parent.st.born != rt.frame
+		appears := r.fresh && !resized && e.st.born == rt.frame && (parent.st.born != rt.frame || inNewRow)
 		if r.held || appears && r.t.AfterExits {
 			// Unseen until the copies of its siblings are gone, which
 			// animateExits makes: then it comes in.
@@ -676,7 +717,6 @@ func (rt *engine) animateLayout(root *node, w, h float32) {
 		case resized || still && r.moving&^moveAlpha != 0:
 			r.rest(next, now)
 		default:
-			props := r.properties()
 			// The groups of channels the Transition animates: an axis of
 			// the size it does not choose follows the layout at once.
 			var own, changed uint8
@@ -718,6 +758,7 @@ func (rt *engine) animateLayout(root *node, w, h float32) {
 	for _, u := range holding {
 		e, r := u.e, u.r
 		if e.parent.ghosts {
+			journalKeep(rt, &e.flags)
 			e.flags |= flagInvisible
 			if rt.focused == e.id {
 				// Unseen, it takes no focus yet, but keeps it for later.
@@ -731,7 +772,7 @@ func (rt *engine) animateLayout(root *node, w, h float32) {
 			if rt.focused == 0 {
 				// Unless the focus went elsewhere meanwhile; the next
 				// frame builds it focused.
-				e.Focus()
+				e.focus(false)
 				rt.animating = true
 			}
 		}
@@ -823,6 +864,7 @@ func (c *context) byDepth(uses []transitionUse) []transitionUse {
 
 // apply shows e at s.
 func (r *transition) apply(e *node, s tbox) {
+	journalKeepNode(e)
 	if s.w != e.w || s.h != e.h {
 		switch {
 		case r.collapse != 0:
@@ -836,7 +878,15 @@ func (r *transition) apply(e *node, s tbox) {
 			layoutBox(e, max(s.w, 0), max(s.h, 0))
 		}
 	}
-	e.x, e.y = s.x, s.y
+	x, y := s.x, s.y
+	var rx, ry float32
+	if r.moving != 0 && (s.x != r.target.x || s.y != r.target.y) {
+		_, _, scale := e.c.rt.size()
+		x, rx = snapTo(s.x, r.target.x, scale)
+		y, ry = snapTo(s.y, r.target.y, scale)
+	}
+	e.x, e.y = x, y
+	r.pin = Point{rx, ry}
 	if s.alpha < 1 {
 		o := float32(1)
 		if e.opacitySet {
@@ -847,9 +897,25 @@ func (r *transition) apply(e *node, s tbox) {
 	if t, ok := s.turn(); ok {
 		e.transform = e.transform.Then(t)
 	}
+	if rx != 0 || ry != 0 {
+		e.pinned = !e.transform.set()
+		e.transform = e.transform.Then(Transform{m: scene.Translation(rx, ry)})
+	}
 	if s.blur > 0 {
 		e.blur = addBlur(e.blur, s.blur)
 	}
+}
+
+// snapTo returns where to place a box at pos, s pixels a DIP, so that it
+// sits on the pixels as one at rest does, and what is left of the way to
+// pos.
+func snapTo(pos, rest, s float32) (placed, left float32) {
+	if s <= 0 {
+		return pos, 0
+	}
+	d := (pos - rest) * s
+	left = (d - float32(math.Round(float64(d)))) / s
+	return pos - left, left
 }
 
 // addBlur returns the sigma of a blur by a after one by b, as Gaussians
@@ -866,26 +932,22 @@ func (s tbox) turn() (Transform, bool) {
 }
 
 // animateExits moves the copies of the elements gone with an Exit, under
-// their parents, and copies those that just went, from the frame before,
-// which the engine kept for them.
+// their parents, and those that just went, which keep their node.
 func (rt *engine) animateExits(root *node, now time.Time, still, instant bool) {
-	var byID map[uint64]*node
 	going := rt.going[:0]
 	for id, r := range rt.trans {
 		if r.built == rt.frame {
 			continue
 		}
 		if r.ghost == nil && (r.t.Exit == nil || r.held || instant && rt.instant() || r.laid+1 != rt.frame) {
-			delete(rt.trans, id)
+			rt.endTransition(id)
 			continue
 		}
-		if byID == nil {
-			byID = rt.elementsByID(root)
-		}
-		p := byID[r.parent]
+		// Its parent, through its state: the element still there.
+		p := rt.parentOf(r.parent)
 		if p == nil || p.leaving != 0 {
 			// Its parent went too.
-			delete(rt.trans, id)
+			rt.endTransition(id)
 			continue
 		}
 		if r.ghost == nil {
@@ -894,23 +956,39 @@ func (rt *engine) animateExits(root *node, now time.Time, still, instant bool) {
 				r.t.Exit = &m
 			}
 			if still && !r.t.Exit.fades() || r.exitsAtOnce() {
-				delete(rt.trans, id)
+				rt.endTransition(id)
 				continue
 			}
 			e := r.elem
 			r.t.Exit = r.t.Exit.flippedFor(e)
+			index := e.st.index
+			// The frame it started leaving in, which orders the copies
+			// going under one parent: the copy of an element that left
+			// before goes first, though the element itself was built
+			// after the other one.
+			r.left = rt.frame
+			// The transition takes a copy of the element as it showed: the
+			// node itself is another element's, or the window's, and the
+			// copy is what goes.
 			r.ghost = ghostOf(e)
 			r.elem = nil
 			r.ghost.leaving = 1
 			if e.flags&flagAbsolute != 0 {
 				r.ghost.leaving = 2
 			}
-			r.ghost.flags |= flagAbsolute
+			r.ghost.markAbsolute()
 			r.opacity = 1
 			if e.opacitySet {
 				r.opacity = e.opacity / max(r.shown.alpha, 0.001)
 			}
 			r.turn = r.ghost.transform
+			switch {
+			case r.ghost.pinned:
+				// Only its pin, which the ghost's own takes over.
+				r.turn = Transform{}
+			case r.pin != (Point{}):
+				r.turn = r.turn.Then(Transform{m: scene.Translation(-r.pin.X, -r.pin.Y)})
+			}
 			// Its own blur, without its transition's.
 			r.blur = float32(math.Sqrt(max(0, float64(e.blur)*float64(e.blur)-float64(r.shown.blur)*float64(r.shown.blur))))
 			r.gone, r.collapse = r.shown, 0
@@ -921,10 +999,7 @@ func (rt *engine) animateExits(root *node, now time.Time, still, instant bool) {
 			// ExitDuration says.
 			r.headWith(r.gone.moved(r.t.Exit, r.collapse, still), moveAll, r.exitAnimation(), now)
 			// The frame it went from is still whole.
-			r.index = 0
-			for c := e.parent.first; c != nil && c != e; c = c.next {
-				r.index++
-			}
+			r.index = index
 		}
 		going = append(going, exit{id, r, p})
 	}
@@ -940,12 +1015,13 @@ func (rt *engine) animateExits(root *node, now time.Time, still, instant bool) {
 		id, r, p := x.id, x.r, x.p
 		s := r.sample(r.gone.moved(r.t.Exit, r.collapse, still), now)
 		if r.moving == 0 {
-			delete(rt.trans, id)
+			rt.endTransition(id)
 			continue
 		}
 		g := r.ghost
 		g.next = nil
 		p.add(g)
+		journalKeep(rt, &p.ghosts)
 		p.ghosts = true
 		if p == rt.c.overlay {
 			rt.overlayExits = true
@@ -955,11 +1031,23 @@ func (rt *engine) animateExits(root *node, now time.Time, still, instant bool) {
 			g.w, g.h = max(s.w, 0), max(s.h, 0)
 			g.flags |= flagClip
 		}
-		g.x, g.y = s.x, s.y
+		gx, gy := s.x, s.y
+		var rx, ry float32
+		if s.x != r.gone.x || s.y != r.gone.y || r.pin != (Point{}) {
+			_, _, scale := rt.size()
+			gx, rx = snapTo(s.x, r.gone.x-r.pin.X, scale)
+			gy, ry = snapTo(s.y, r.gone.y-r.pin.Y, scale)
+		}
+		g.x, g.y = gx, gy
 		g.opacity, g.opacitySet = r.opacity*max(s.alpha, 0), true
 		g.transform = r.turn
 		if t, ok := s.turn(); ok {
 			g.transform = g.transform.Then(t)
+		}
+		g.pinned = false
+		if rx != 0 || ry != 0 {
+			g.pinned = !g.transform.set()
+			g.transform = g.transform.Then(Transform{m: scene.Translation(rx, ry)})
 		}
 		g.blur = r.blur
 		if s.blur > 0 {
@@ -972,6 +1060,35 @@ func (rt *engine) animateExits(root *node, now time.Time, still, instant bool) {
 	rt.going = going[:0]
 }
 
+// endTransition ends the transition of the element id: the copy going
+// with it goes, and what the element showed is not kept any more.
+func (rt *engine) endTransition(id uint64) {
+	r := rt.trans[id]
+	if r == nil {
+		return
+	}
+	if r.ghost != nil {
+		dropGhostLayers(r.ghost)
+	}
+	r.ghost = nil
+	delete(rt.trans, id)
+}
+
+// parentOf returns the node of the element id, if the frame built it.
+func (rt *engine) parentOf(id uint64) *node {
+	s := rt.states[id]
+	if s == nil || s.seen != rt.frame || s.pass != rt.pass || s.node == nil {
+		return nil
+	}
+	return s.node
+}
+
+// matchesHolds reports whether the matcher keeps the node n, as the
+// element it noted showed.
+func (rt *engine) matchesHolds(n *node) bool {
+	return rt.matches != nil && rt.matches.holds(n)
+}
+
 // exit is a transition whose element's copy goes under p.
 type exit struct {
 	id uint64
@@ -979,30 +1096,18 @@ type exit struct {
 	p  *node
 }
 
-// before tells whether x's copy goes before y's under a parent.
+// before tells whether x's copy goes before y's under a parent: the
+// copy of the element that left first goes first, and the copies of the
+// elements that left together go in the order the elements were built
+// in.
 func (x exit) before(y exit) bool {
+	if x.r.left != y.r.left {
+		return x.r.left < y.r.left
+	}
 	if x.r.index != y.r.index {
 		return x.r.index < y.r.index
 	}
 	return x.id < y.id
-}
-
-// elementsByID returns the elements of the frame by ID, in a map the
-// engine reuses.
-func (rt *engine) elementsByID(root *node) map[uint64]*node {
-	if rt.byID == nil {
-		rt.byID = map[uint64]*node{}
-	}
-	clear(rt.byID)
-	var walk func(e *node)
-	walk = func(e *node) {
-		rt.byID[e.id] = e
-		for c := e.first; c != nil; c = c.next {
-			walk(c)
-		}
-	}
-	walk(root)
-	return rt.byID
 }
 
 // ghostOf copies e, an element of the frame before, and the elements inside
@@ -1011,6 +1116,27 @@ func (rt *engine) elementsByID(root *node) map[uint64]*node {
 func ghostOf(e *node) *node {
 	g := new(node)
 	*g = *e
+	g.slot = -1 // the copy is no chunk's: the pool has nothing to do with it
+	st := leaving(g)
+	g.spans = slices.Clone(e.spans)
+	if g.spans != nil {
+		st.spans = &spanCache{}
+		st.spans.update(g.spans)
+	}
+	g.parent, g.first, g.last, g.next, g.nchild = nil, nil, nil, nil, 0
+	g.shadows, g.cols, g.rows, g.frags = slices.Clone(e.shadows), slices.Clone(e.cols), slices.Clone(e.rows), slices.Clone(e.frags)
+	for c := e.first; c != nil; c = c.next {
+		if c.leaving == 0 {
+			g.add(ghostOf(c))
+		}
+	}
+	return g
+}
+
+// leaving treats the element e as one going: it refers to no other element
+// nor to the app's state, has a state of its own, and is inert. It returns
+// that state.
+func leaving(e *node) *state {
 	st := *e.st
 	st.trec = nil
 	// Its layer too (effectLayer), as an element taking the state in its
@@ -1020,34 +1146,35 @@ func ghostOf(e *node) *node {
 	// element taking its state in its place, in this frame, made the
 	// state's its own already. A paragraph's spans are in a buffer of the
 	// state (inlineSpans).
-	g.spans, st.spans = slices.Clone(e.spans), nil
-	if g.spans != nil {
-		st.spans = &spanCache{}
-		st.spans.update(g.spans)
-	}
-	g.st = &st
-	g.parent, g.first, g.last, g.next, g.nchild = nil, nil, nil, nil, 0
-	g.shadows, g.cols, g.rows, g.frags = slices.Clone(e.shadows), slices.Clone(e.cols), slices.Clone(e.rows), slices.Clone(e.frags)
-	g.track, g.popover, g.list, g.rowsOf, g.overflow = nil, nil, nil, nil, nil
-	g.activeDescendant, g.nameFrom, g.focusTo, g.field, g.form = nil, nil, nil, nil, nil
-	g.describedBy, g.errorMessage = nil, nil
-	g.followX, g.colFit, g.gridFit = nil, nil, nil
+	st.spans = nil
+	e.st = &st
+	st.node = nil // it is in no state: no reference resolves to it
+	e.track, e.list, e.rowsOf, e.overflow = nil, nil, nil, nil
+	e.popover, e.barsFrom, e.placeOn = elementRef{}, elementRef{}, elementRef{}
+	e.activeDescendant, e.nameFrom, e.focusTo, e.field, e.form = elementRef{}, elementRef{}, elementRef{}, nil, nil
+	e.describedBy, e.errorMessage, e.controls = nil, nil, nil
+	e.followX, e.colFit, e.gridFit = elementRef{}, nil, nil
+	e.special = false // it lays out by none of those now
 	// It no longer flies (Fly), if it did: it goes as its parent's copy.
-	g.inputFn, g.observeFn, g.ghosts, g.lift = nil, nil, false, false
-	if g.themed != nil {
+	e.inputFn, e.observeFn, e.ghosts, e.lift = nil, nil, false, false
+	if e.themed != nil {
 		// The app may change its theme while the copy leaves.
-		t := *g.themed
-		g.themed = &t
+		t := *e.themed
+		e.themed = &t
 	}
-	g.poseSet = false // it keeps the pose it had
-	g.tl, g.nmeasure, g.leafOK, g.intrOK, g.lay = nil, 0, false, 0, 0
-	g.flags = g.flags&^(flagModal|flagPage|flagFocusTarget) | flagInert
+	e.poseSet = false // it keeps the pose it had
+	e.tl, e.nmeasure, e.leafOK, e.intrOK, e.lay = nil, 0, false, 0, 0
+	e.flags = e.flags&^(flagModal|flagPage|flagFocusTarget) | flagInert
+	return &st
+}
+
+// dropGhostLayers lets go of the layers the finished ghost and its children
+// painted into, as their state is no longer built into the frame.
+func dropGhostLayers(e *node) {
+	e.st.effectLayer = nil
 	for c := e.first; c != nil; c = c.next {
-		if c.leaving == 0 {
-			g.add(ghostOf(c))
-		}
+		dropGhostLayers(c)
 	}
-	return g
 }
 
 // animateColors moves e's background and border colors, once its styleFn
@@ -1133,7 +1260,9 @@ func (rt *engine) animateShadows(e *node, r *transition) {
 		}
 	}
 	if r.shadowMoving {
-		e.shadows = append(e.shadows[:0], r.shadowShown...)
+		// Its own array, not the one the view built, as painting the
+		// element puts its shadows back (Painter.element).
+		e.shadows = r.shadowShown
 	}
 }
 

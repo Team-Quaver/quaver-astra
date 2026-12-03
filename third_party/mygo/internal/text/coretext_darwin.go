@@ -107,6 +107,13 @@ var ct struct {
 	weightTrait           uintptr
 	symbolicTrait         uintptr
 	srgbName              uintptr
+	fontCopyVariationAxes func(font uintptr) uintptr
+	fontCopyVariation     func(font uintptr) uintptr
+	descriptorVariation   func(desc, identifier uintptr, value float64) uintptr
+	variationAxisID       uintptr
+	variationAxisMin      uintptr
+	variationAxisMax      uintptr
+	variationAxisDefault  uintptr
 	fontWithDescriptor    func(desc uintptr, size float64, matrix uintptr) uintptr
 	uiFontForLanguage     func(typ uint32, size float64, language uintptr) uintptr
 	fontWithTraits        func(font uintptr, size float64, matrix uintptr, value, mask uint32) uintptr
@@ -134,18 +141,23 @@ var ct struct {
 	fontDrawGlyphs        func(font uintptr, glyphs *uint16, positions *cgPoint, n int, context uintptr)
 	paragraphStyleCreate  func(settings *ctParagraphStyleSetting, n int) uintptr
 	typesetterCreate      func(str uintptr) uintptr
-	suggestLineBreak      func(typesetter uintptr, start int, width float64) int
-	typesetterCreateLine  func(typesetter uintptr, r cfRange) uintptr
-	lineGetGlyphRuns      func(line uintptr) uintptr
-	lineGetStringRange    func(line uintptr) cfRange
-	runGetGlyphCount      func(run uintptr) int
-	runGetStringRange     func(run uintptr) cfRange
-	runGetStatus          func(run uintptr) uint32
-	runGetAttributes      func(run uintptr) uintptr
-	runGetGlyphs          func(run uintptr, r cfRange, out *uint16)
-	runGetPositions       func(run uintptr, r cfRange, out *cgPoint)
-	runGetAdvances        func(run uintptr, r cfRange, out *cgSize)
-	runGetStringIndices   func(run uintptr, r cfRange, out *int)
+	// typesetterCreateWith creates a typesetter with options, and
+	// unbounded are the options that lay out a text past typesetterLimit
+	// as a short one (newTypesetter); 0 where Core Text has none.
+	typesetterCreateWith uintptr
+	unbounded            uintptr
+	suggestLineBreak     func(typesetter uintptr, start int, width float64) int
+	typesetterCreateLine func(typesetter uintptr, r cfRange) uintptr
+	lineGetGlyphRuns     func(line uintptr) uintptr
+	lineGetStringRange   func(line uintptr) cfRange
+	runGetGlyphCount     func(run uintptr) int
+	runGetStringRange    func(run uintptr) cfRange
+	runGetStatus         func(run uintptr) uint32
+	runGetAttributes     func(run uintptr) uintptr
+	runGetGlyphs         func(run uintptr, r cfRange, out *uint16)
+	runGetPositions      func(run uintptr, r cfRange, out *cgPoint)
+	runGetAdvances       func(run uintptr, r cfRange, out *cgSize)
+	runGetStringIndices  func(run uintptr, r cfRange, out *int)
 
 	// Optional: tracking (macOS 10.12) and OpenType features by tag
 	// (macOS 10.13).
@@ -214,7 +226,9 @@ func loadCoreText() error {
 	text := lib("/System/Library/Frameworks/CoreText.framework/CoreText")
 	cg := lib("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
 	objcLib := lib("/usr/lib/libobjc.A.dylib")
-	lib("/System/Library/Frameworks/AppKit.framework/AppKit") // NSFont
+	if runtime.GOOS != "ios" {
+		lib("/System/Library/Frameworks/AppKit.framework/AppKit") // NSFont
+	}
 	if len(missing) > 0 {
 		return fmt.Errorf("cannot load %s", strings.Join(missing, ", "))
 	}
@@ -246,6 +260,13 @@ func loadCoreText() error {
 	ct.traitsAttribute = value(text, "kCTFontTraitsAttribute")
 	ct.weightTrait = value(text, "kCTFontWeightTrait")
 	ct.symbolicTrait = value(text, "kCTFontSymbolicTrait")
+	bind(text, &ct.fontCopyVariationAxes, "CTFontCopyVariationAxes")
+	bind(text, &ct.fontCopyVariation, "CTFontCopyVariation")
+	bind(text, &ct.descriptorVariation, "CTFontDescriptorCreateCopyWithVariation")
+	ct.variationAxisID = value(text, "kCTFontVariationAxisIdentifierKey")
+	ct.variationAxisMin = value(text, "kCTFontVariationAxisMinimumValueKey")
+	ct.variationAxisMax = value(text, "kCTFontVariationAxisMaximumValueKey")
+	ct.variationAxisDefault = value(text, "kCTFontVariationAxisDefaultValueKey")
 	bind(text, &ct.fontWithDescriptor, "CTFontCreateWithFontDescriptor")
 	bind(text, &ct.availableFamilyNames, "CTFontManagerCopyAvailableFontFamilyNames")
 	bind(text, &ct.uiFontForLanguage, "CTFontCreateUIFontForLanguage")
@@ -294,6 +315,13 @@ func loadCoreText() error {
 	ct.featureTag = optional(text, "kCTFontOpenTypeFeatureTag")
 	ct.featureValue = optional(text, "kCTFontOpenTypeFeatureValue")
 	initDelegates(text, optional)
+	if sym, err := purego.Dlsym(text, "CTTypesetterCreateWithAttributedStringAndOptions"); err == nil && sym != 0 {
+		key, yes := optional(text, "kCTTypesetterOptionAllowUnboundedLayout"), optional(cf, "kCFBooleanTrue")
+		if key != 0 && yes != 0 {
+			ct.typesetterCreateWith = sym
+			ct.unbounded = cfDictionary([]uintptr{key}, []uintptr{yes})
+		}
+	}
 	// Optional: adding fonts from memory (macOS 10.13), sRGB by name.
 	if sym, err := purego.Dlsym(text, "CTFontManagerCreateFontDescriptorsFromData"); err == nil && sym != 0 {
 		purego.RegisterFunc(&ct.descriptorsFromData, sym)
@@ -413,6 +441,8 @@ type coreText struct {
 	// oblique maps an upright Font to its synthetic italic variant. Both
 	// are retained by fonts, and have distinct glyph/outline cache keys.
 	oblique map[*Font]*Font
+	// delegates size the inline objects of the text being laid out.
+	delegates delegates
 	// italic names an attribute that marks the runes of italic spans in a
 	// text that is not italic, owned, so that Core Text ends a run where
 	// italics start or stop even when both sides are in one font, as a
@@ -435,6 +465,12 @@ type coreText struct {
 	// seg and breaks find where lines may break (lineBreaks).
 	seg    segmenter.Segmenter
 	breaks []bool
+	// windowSeg finds safe ends for the windows of a long paragraph, and
+	// windowAt and windowIndex hold the code unit of each of its runes and
+	// the rune of each code unit of a window (typesetWindowed).
+	windowSeg   segmenter.Segmenter
+	windowAt    []int
+	windowIndex []int
 
 	// Buffers shape reuses: the text in UTF-16 with the rune of each code
 	// unit, the attributes of the string, the code unit of each rune, and
@@ -471,8 +507,13 @@ type registeredFace struct {
 	mono   bool
 }
 
+// coreTextLoaded binds the functions of Core Text and its frameworks
+// once, as engines are made apart, on the goroutine of each, and what
+// one bound the others reuse.
+var coreTextLoaded = sync.OnceValue(loadCoreText)
+
 func newCoreText() (*coreText, error) {
-	if err := loadCoreText(); err != nil {
+	if err := coreTextLoaded(); err != nil {
 		return nil, err
 	}
 	e := &coreText{
@@ -504,7 +545,8 @@ func newCoreText() (*coreText, error) {
 	if e.srgb == 0 {
 		e.srgb = ct.colorSpaceDeviceRGB()
 	}
-	e.smooth = fontSmoothing()
+	// iOS smooths no text: it draws glyphs as Core Graphics does.
+	e.smooth = runtime.GOOS != "ios" && fontSmoothing()
 	return e, nil
 }
 
@@ -598,6 +640,14 @@ func (e *coreText) systemFont(size float32, weight int, italic, mono bool) uintp
 			font = e.named("Menlo", size, weight, false)
 		} else {
 			font = ct.uiFontForLanguage(ctFontUIFontSystem, float64(size), 0)
+			// iOS has no NSFont: the weight goes in the system font's
+			// descriptor, as UIFont's systemFontOfSize:weight: does.
+			if runtime.GOOS == "ios" && font != 0 && weight != 400 {
+				if f := e.weighted(font, size, weight); f != 0 {
+					ct.release(font)
+					font = f
+				}
+			}
 		}
 	}
 	if font != 0 && italic {
@@ -607,6 +657,24 @@ func (e *coreText) systemFont(size float32, weight int, italic, mono bool) uintp
 		}
 	}
 	return font
+}
+
+// weighted returns font at a weight, owned, or 0: a copy of it with the
+// weight trait in its descriptor, which picks the system font's face of
+// that weight.
+func (e *coreText) weighted(font uintptr, size float32, weight int) uintptr {
+	w := cfFloat(nsWeight(weight))
+	defer ct.release(w)
+	traits := cfDictionary([]uintptr{ct.weightTrait}, []uintptr{w})
+	defer ct.release(traits)
+	attrs := cfDictionary([]uintptr{ct.traitsAttribute}, []uintptr{traits})
+	defer ct.release(attrs)
+	desc := ct.descriptorWithAttrs(attrs)
+	if desc == 0 {
+		return 0
+	}
+	defer ct.release(desc)
+	return ct.fontWithAttrs(font, float64(size), 0, desc)
 }
 
 // named returns a font of a family the system has, owned, or 0.
@@ -795,7 +863,7 @@ func (e *coreText) styleSpans(attributed uintptr, style Style, spans []Span, tex
 			objects += max(min(sp.End, len(text))-start, 0)
 		}
 	}
-	runDelegates.reset(objects)
+	e.delegates.reset(objects)
 	objects = 0
 	from := 0
 	for _, sp := range spans {
@@ -810,8 +878,8 @@ func (e *coreText) styleSpans(attributed uintptr, style Style, spans []Span, tex
 			// Each rune is an object of its own: a run Core Text sizes by
 			// its delegate.
 			for k := start; k < to; k++ {
-				if d := runDelegates.delegate(objects, sp.ObjectWidth, sp.ObjectHeight, sp.ObjectDescent); d != 0 {
-					ct.attributedSet(styled, cfRange{at[k], at[k+1] - at[k]}, runDelegates.attribute, d)
+				if d := e.delegates.delegate(objects, sp.ObjectWidth, sp.ObjectHeight, sp.ObjectDescent); d != 0 {
+					ct.attributedSet(styled, cfRange{at[k], at[k+1] - at[k]}, runDelegate.attribute, d)
 					ct.release(d)
 				}
 				objects++
@@ -884,7 +952,53 @@ func withFeatures(font uintptr, fs []feature) uintptr {
 // registeredFont returns the font of the face of a registered family that
 // best matches a style, owned.
 func registeredFont(faces []registeredFace, style Style) uintptr {
-	return ct.fontWithDescriptor(registeredDesc(faces, style), float64(style.FontSize()), 0)
+	desc := registeredDesc(faces, style)
+	font := ct.fontWithDescriptor(desc, float64(style.FontSize()), 0)
+	if font == 0 {
+		return 0
+	}
+	axes := ct.fontCopyVariationAxes(font)
+	if axes == 0 {
+		return font
+	}
+	defer ct.release(axes)
+	identifier, weight := registeredWeightVariation(axes, style.weight())
+	if identifier == 0 {
+		return font
+	}
+	// Named instances approximate CSS weights. Set only wght, preserving
+	// the selected face's italic and other variation coordinates.
+	variable := ct.descriptorVariation(desc, identifier, weight)
+	if variable != 0 {
+		defer ct.release(variable)
+		if exact := ct.fontWithDescriptor(variable, float64(style.FontSize()), 0); exact != 0 {
+			ct.release(font)
+			return exact
+		}
+	}
+	return font
+}
+
+// registeredWeightVariation returns a borrowed wght identifier and a CSS
+// weight clamped to its supported range, or 0 for fonts without that axis.
+func registeredWeightVariation(axes uintptr, weight int) (uintptr, float64) {
+	for i := 0; i < ct.arrayGetCount(axes); i++ {
+		axis := ct.arrayGetValueAtIndex(axes, i)
+		identifier := ct.dictionaryGetValue(axis, ct.variationAxisID)
+		var tag int64
+		if identifier == 0 || !ct.numberGetValue(identifier, cfNumberSInt64Type, unsafe.Pointer(&tag)) || tag != 0x77676874 { // wght
+			continue
+		}
+		var lo, hi float64
+		minimum := ct.dictionaryGetValue(axis, ct.variationAxisMin)
+		maximum := ct.dictionaryGetValue(axis, ct.variationAxisMax)
+		if minimum != 0 && maximum != 0 &&
+			ct.numberGetValue(minimum, cfNumberFloat64Type, unsafe.Pointer(&lo)) &&
+			ct.numberGetValue(maximum, cfNumberFloat64Type, unsafe.Pointer(&hi)) {
+			return identifier, max(lo, min(float64(weight), hi))
+		}
+	}
+	return 0, 0
 }
 
 // registeredDesc returns the descriptor of the face of a registered family
@@ -962,11 +1076,25 @@ func (e *coreText) shapeText(text []rune, style Style, spans []Span, width float
 	if ct.languageName == 0 || !languageShapes(text, lang) {
 		lang = ""
 	}
-	// A typesetter holds the shaping of its text, whatever the width, so a
-	// text wrapped again at another width needs only new line breaks.
-	// Keeping it is for text wrapping: a line that does not wrap has one
-	// layout, and the text of a list or a dashboard comes and goes.
-	keep := width > 0 && len(spans) == 0 && style.tabStop <= 0
+	e.u16, e.index = appendUTF16(e.u16[:0], e.index[:0], text)
+	u16, index := e.u16, e.index
+	n := len(u16)
+	keep := keeps(text, n, style, spans, width, rtl, wholeWords, lang)
+	// A long text that is not kept is wrapped anew at each width: over
+	// windows, rather than one typesetter whose line breaks cost more the
+	// further they are.
+	if width > 0 && !keep && n > windowThreshold {
+		if from := windowsFrom(text, rtl); from > 0 && n > from {
+			if lines, ok := e.typesetWindowed(font, u16, index, text, style, spans, width, wholeWords, lang); ok {
+				return lines
+			}
+		}
+	}
+	if len(spans) > 0 {
+		// After the typesetter and its lines are released, deferred
+		// below.
+		defer e.delegates.done()
+	}
 	var key typesetterKey
 	var kept *keptTypesetter
 	var typesetter uintptr
@@ -983,7 +1111,6 @@ func (e *coreText) shapeText(text []rune, style Style, spans []Span, width float
 		}
 	}
 	if kept == nil {
-		e.u16, e.index = appendUTF16(e.u16[:0], e.index[:0], text)
 		typesetter = e.newTypesetter(font, e.u16, text, style, spans, rtl, lang)
 		if typesetter == 0 {
 			return nil
@@ -996,35 +1123,280 @@ func (e *coreText) shapeText(text []rune, style Style, spans []Span, width float
 			defer ct.release(typesetter)
 		}
 	}
-	if kept != nil && kept.latin && !wholeWords && !rtl && lang == "" && style.LetterSpacing == 0 && style.Features == "" {
+	if kept != nil && kept.latin && wrapsWhole(style, rtl, wholeWords, lang) {
 		if lines := e.wrapKept(kept, text, style, width); lines != nil {
 			return lines
 		}
 	}
-	e.u16, e.index = appendUTF16(e.u16[:0], e.index[:0], text)
-	u16, index := e.u16, e.index
-	n := len(u16)
 	var breaks []bool
 	keepWords := false
-	if width > 0 && (wholeWords || keepsAnyWords(style.Lang, spans)) {
-		e.breaks = lineBreaks(&e.seg, e.breaks, text)
-		keepWords = keepWordsWhole(e.breaks, text, style.Lang, spans)
-		if wholeWords || keepWords {
-			breaks = e.breaks
-		}
+	if width > 0 {
+		breaks, keepWords = e.wordBreaks(text, style, spans, wholeWords)
 	}
-	return e.typesetLines(typesetter, n, width, breaks, wholeWords, keepWords, index, style.Italic)
+	return e.typesetLines(typesetter, 0, n, width, breaks, wholeWords, keepWords, index, style.Italic)
 }
 
-// typesetLines has Core Text break a typesetter's text of n UTF-16 units into
-// lines, and shape them. Where Core Text breaks a line elsewhere than at one
-// of breaks, when given, the line goes back to the last of them in it when
-// keepWords (keepWordsWhole), or carries on to the next of them when
-// wholeWords and there is none to go back to.
-func (e *coreText) typesetLines(typesetter uintptr, n int, width float32, breaks []bool, wholeWords, keepWords bool, index []int, italic bool) []shapedLine {
+// keeps reports whether the typesetter of a text of n UTF-16 units is kept.
+// A typesetter holds the shaping of its text, whatever the width, so a text
+// wrapped again at another width needs only new line breaks. Keeping it is
+// for text wrapping: a line that does not wrap has one layout, and the text
+// of a list or a dashboard comes and goes.
+//
+// New line breaks are not always cheap, though. Without East Asian text,
+// Core Text breaks a line in time growing with how far into its typesetter
+// the line starts, so a long text re-wrapped on its kept typesetter costs
+// more at each width than over windows, whose typesetters are short: such
+// a text is kept up to typesetterLimit (macOS 27, at each new width:
+// English with curly quotes, Cyrillic, Thai, Myanmar, Khmer, 30000 units:
+// 60–315 ms kept, 20–115 ms over windows). Plain Latin text, which
+// wrapKept wraps from its one line, is kept at any length, as is text
+// windows do not take (windowScripts). Text with East Asian text, broken
+// in time linear in its length, or with the scripts of India, whose
+// shaping costs more than its breaks, is kept up to keptLimit (Devanagari,
+// Bengali, Tamil, Telugu, 14000 units: 27 ms kept, 38–56 ms over windows;
+// even at 30000).
+func keeps(text []rune, n int, style Style, spans []Span, width float32, rtl, wholeWords bool, lang string) bool {
+	if width <= 0 || len(spans) > 0 || style.tabStop > 0 {
+		return false
+	}
+	if n <= min(keptLimit, typesetterLimit) || plainLatin(text) && wrapsWhole(style, rtl, wholeWords, lang) {
+		return true
+	}
+	windows, eastAsian, indic := windowScripts(text, rtl)
+	return !windows || (eastAsian || indic) && n <= keptLimit
+}
+
+// wrapsWhole reports whether a kept text of plain Latin, in style, may be
+// wrapped from its one line (wrapKept).
+func wrapsWhole(style Style, rtl, wholeWords bool, lang string) bool {
+	return !wholeWords && !rtl && lang == "" && style.LetterSpacing == 0 && style.Features == ""
+}
+
+// wordBreaks returns where the lines of text may break, when Core Text's
+// own breaks are not all taken: when words are kept whole, by wholeWords
+// or by the language of the text or of a span (keepWords).
+func (e *coreText) wordBreaks(text []rune, style Style, spans []Span, wholeWords bool) (breaks []bool, keepWords bool) {
+	if !wholeWords && !keepsAnyWords(style.Lang, spans) {
+		return nil, false
+	}
+	e.breaks = lineBreaks(&e.seg, e.breaks, text)
+	keepWords = keepWordsWhole(e.breaks, text, style.Lang, spans)
+	if wholeWords || keepWords {
+		breaks = e.breaks
+	}
+	return breaks, keepWords
+}
+
+// windowScripts reports whether a long paragraph may be broken over
+// bounded typesetters, and whether it holds East Asian text (isEastAsian)
+// or text of the scripts of India, from Devanagari to Sinhala (indic).
+// Core Text shapes a line from the text around it, which a window holds,
+// but resolves the direction of runes over the whole paragraph:
+// right-to-left letters and directional controls keep it whole.
+func windowScripts(text []rune, rtl bool) (windows, eastAsian, indic bool) {
+	if rtl {
+		return false, false, false
+	}
+	for _, r := range text {
+		switch {
+		case r < 0x0590:
+		case r >= 0x0900 && r <= 0x0DFF:
+			indic = true
+		case isEastAsian(r):
+			eastAsian = true
+		case unicode.In(r, unicode.Hebrew, unicode.Arabic, unicode.Syriac, unicode.Thaana, unicode.Nko, unicode.Samaritan, unicode.Mandaic, unicode.Adlam, unicode.Bidi_Control):
+			return false, false, false
+		}
+	}
+	return true, eastAsian, indic
+}
+
+// isEastAsian reports whether r is of the scripts of China, Japan and
+// Korea or their punctuation and fullwidth forms: Han, kana, Hangul,
+// Bopomofo, Yi. One of them in a paragraph has Core Text break its lines in
+// time linear in its length (macOS 27), where Latin, Cyrillic, Thai or
+// Devanagari text, emoji or symbols alone take time growing with how far
+// each line starts.
+func isEastAsian(r rune) bool {
+	switch {
+	case r < 0x1100:
+		return false
+	case r <= 0x11FF, // Hangul Jamo
+		r >= 0x2E80 && r <= 0xA4CF,   // CJK radicals and punctuation to Yi
+		r >= 0xA960 && r <= 0xA97F,   // Hangul Jamo Extended-A
+		r >= 0xAC00 && r <= 0xD7FF,   // Hangul syllables
+		r >= 0xF900 && r <= 0xFAFF,   // CJK compatibility ideographs
+		r >= 0xFE30 && r <= 0xFE4F,   // CJK compatibility forms
+		r >= 0xFF00 && r <= 0xFFEF,   // halfwidth and fullwidth forms
+		r >= 0x1B000 && r <= 0x1B2FF, // kana supplements, Nüshu
+		r >= 0x20000 && r <= 0x3FFFF: // CJK ideographs, extensions B on
+		return true
+	}
+	return false
+}
+
+// windowsFrom returns the length in UTF-16 units past which a paragraph
+// that is not kept takes windows, or 0 when windows do not take it.
+func windowsFrom(text []rune, rtl bool) int {
+	windows, eastAsian, _ := windowScripts(text, rtl)
+	switch {
+	case !windows:
+		return 0
+	case eastAsian:
+		return max(windowThreshold, typesetterLimit)
+	}
+	return windowThreshold
+}
+
+// windowThreshold is the length in UTF-16 units past which a paragraph
+// that is not kept, and holds no East Asian text, takes windows: one
+// typesetter breaks its lines in time quadratic in its length. Windows
+// wrap such text with spans faster from about 4600 units: Latin, Cyrillic
+// and Thai text is 9–25% slower over windows at 4200 units, as fast to 7%
+// faster at 5000, 11–13% faster at 6000, 2.8× at 28000 (macOS 27). A
+// paragraph with East Asian text takes windows only past typesetterLimit:
+// it is broken in linear time, mostly 10–20% faster on one typesetter at
+// any length on macOS 27, but past typesetterLimit that typesetter must
+// lay text out unbounded, which takes time quadratic in Han and kana on
+// macOS 26.
+var windowThreshold = 5000
+
+// windowSize is the room a window sees past the line it starts at.
+var windowSize = 4096
+
+// typesetterLimit is the longest text, in UTF-16 units, that a typesetter
+// lays out as it lays out a short one. Over a longer text Core Text, but
+// for kCTTypesetterOptionAllowUnboundedLayout, positions glyphs and
+// breaks lines otherwise: from 10241 units, in every font tried on macOS
+// 26, as AppKit does not. A window stays within it.
+const typesetterLimit = 10240
+
+// keptLimit is the longest text with East Asian or Indic text, in UTF-16
+// units, whose typesetter is kept (keeps); other texts are kept up to
+// typesetterLimit, or keptLimit when lower. On macOS 26, 32000 units of
+// Chinese take about 70 ms to wrap first on a kept typesetter and 18 ms at
+// each width after, 34 ms each over windows; 50000 take 157 ms first.
+var keptLimit = 1 << 15
+
+// typesetWindowed breaks a long left-to-right paragraph over bounded
+// typesetters, or reports that a line is too long for them. A window
+// starts at the last line kept from the one before, so its first line is
+// shaped after the text before it, as the space between Han characters
+// and a Latin word that starts a line is. Its last line is left out: it
+// may be short only because its text ends there, and the next window
+// breaks it again, so every line kept has the text after it too.
+func (e *coreText) typesetWindowed(font uintptr, u16 []uint16, index []int, text []rune, style Style, spans []Span, width float32, wholeWords bool, lang string) ([]shapedLine, bool) {
+	at := slices.Grow(e.windowAt[:0], len(text)+1)[:len(text)+1]
+	e.windowAt = at
+	at[0] = 0
+	for i, r := range text {
+		at[i+1] = at[i] + 1
+		if r >= 0x10000 {
+			at[i+1]++
+		}
+	}
+	breaks, keepWords := e.wordBreaks(text, style, spans, wholeWords)
+	var lines []shapedLine
+	// The window's typesetter holds the text from before, at the start
+	// of the line kept last, and shapes lines from start on.
+	before := 0
+	for start, size := 0, windowSize; start < len(u16); {
+		end := min(start+size, len(u16))
+		if end-before > typesetterLimit {
+			return nil, false
+		}
+		boundary := end
+		if end < len(u16) {
+			boundary = e.windowEnd(text, index, at, start, end)
+		}
+		from, to := index[before], index[end]
+		winIndex := append(e.windowIndex[:0], index[before:end+1]...)
+		e.windowIndex = winIndex
+		for i := range winIndex {
+			winIndex[i] -= from
+		}
+		winSpans := spansIn(spans, from, to)
+		typesetter := e.newTypesetter(font, u16[before:end], text[from:to], style, winSpans, false, lang)
+		if typesetter == 0 {
+			return nil, false
+		}
+		var winBreaks []bool
+		if breaks != nil {
+			winBreaks = breaks[from:]
+		}
+		winLines := e.typesetLines(typesetter, start-before, boundary-before, width, winBreaks, wholeWords, keepWords, winIndex[:boundary-before+1], style.Italic)
+		ct.release(typesetter)
+		if len(winSpans) > 0 {
+			e.delegates.done()
+		}
+		if boundary < len(u16) {
+			if len(winLines) < 2 {
+				// One line took the window: give it room to end where
+				// Core Text ends it, rather than at the window's edge.
+				size *= 2
+				continue
+			}
+			winLines = winLines[:len(winLines)-1]
+			size = windowSize
+		}
+		for _, l := range winLines {
+			lines = append(lines, cloneShapedLine(l))
+		}
+		offsetLines(lines[len(lines)-len(winLines):], from)
+		last := lines[len(lines)-1]
+		before, start = at[last.start], at[last.end]
+	}
+	return lines, len(lines) > 0
+}
+
+// cloneShapedLine copies a line out of the engine's scratch, so the
+// scratch of the next window cannot overwrite its runs and glyphs.
+func cloneShapedLine(l shapedLine) shapedLine {
+	l.runs = slices.Clone(l.runs)
+	for i := range l.runs {
+		l.runs[i].glyphs = slices.Clone(l.runs[i].glyphs)
+	}
+	return l
+}
+
+// windowEnd moves the end of a window to a grapheme cluster and line
+// break boundary, so no word, cluster or span is split by a window.
+func (e *coreText) windowEnd(text []rune, index, at []int, start, end int) int {
+	from, to := index[start], index[end]
+	e.windowSeg.Init(text[from:to])
+	line := 0
+	for it := e.windowSeg.LineIterator(); it.Next(); {
+		l := it.Line()
+		if unit := at[from+l.Offset+len(l.Text)]; unit > start && unit < end {
+			line = unit
+		}
+	}
+	cluster := 0
+	for it := e.windowSeg.GraphemeIterator(); it.Next(); {
+		g := it.Grapheme()
+		if unit := at[from+g.Offset]; unit > start && unit < end {
+			cluster = unit
+		}
+	}
+	boundary := end
+	if line > start {
+		boundary = line
+	}
+	if cluster > start {
+		boundary = min(boundary, cluster)
+	}
+	return max(boundary, start+1)
+}
+
+// typesetLines has Core Text break a typesetter's text, from UTF-16 unit
+// start to n, into lines, and shape them. Where Core Text breaks a line
+// elsewhere than at one of breaks, when given, the line goes back to the
+// last of them in it when keepWords (keepWordsWhole), or carries on to the
+// next of them when wholeWords and there is none to go back to.
+func (e *coreText) typesetLines(typesetter uintptr, start, n int, width float32, breaks []bool, wholeWords, keepWords bool, index []int, italic bool) []shapedLine {
 	var lines []shapedLine
 	mark := len(e.shapeScratch.lines)
-	for start := 0; start < n; {
+	for start < n {
 		count := n - start
 		if width > 0 {
 			// A width measured by Layout sums advances in float32, which
@@ -1115,6 +1487,11 @@ func (e *coreText) newTypesetter(font uintptr, u16 []uint16, text []rune, style 
 		defer ct.release(styled)
 		attributed = styled
 	}
+	if len(u16) > typesetterLimit && ct.unbounded != 0 {
+		// A long text laid out as a short one, as AppKit lays it out.
+		r, _, _ := purego.SyscallN(ct.typesetterCreateWith, attributed, ct.unbounded)
+		return r
+	}
 	return ct.typesetterCreate(attributed)
 }
 
@@ -1127,12 +1504,6 @@ type typesetterKey struct {
 	spacing float32
 	noKern  bool
 	text    uint64
-}
-
-// textHash is what a text comes to in a typesetterKey, its own rather than
-// a string of it, which would take making one for each text at each width.
-func textHash(seed maphash.Seed, text []rune) uint64 {
-	return maphash.Bytes(seed, unsafe.Slice((*byte)(unsafe.Pointer(&text[0])), len(text)*4))
 }
 
 // keptTypesetter is a typesetter kept across frames, with the font it holds
@@ -1263,22 +1634,40 @@ func (e *coreText) line(line uintptr, index []int, n int, italic bool) shapedLin
 // Japanese text, to the advance of the letter before it, so that the
 // widths of lines and the carets follow the pen. Only room ahead of the
 // pen counts: a mark placed back over its letter leaves the advances as
-// they are. Right-to-left runs keep theirs.
+// they are.
+//
+// Right to left, Core Text places glyphs off the pen where a font
+// attaches its letters cursively or places a mark ahead of its letter or
+// behind it: in Amiri, مَّرَضٌ starts with its tanween at 57, whose
+// advance takes the pen back to 0, and بِسْمِ ٱللَّهِ with a kasra at
+// -7.5. Its line is as wide as its last glyph's pen, which the advances
+// alone miss (128 of مَّرَضٌ's 203). So the room between a right-to-left
+// glyph and the pen, ahead or behind and from the line's start on, goes
+// to the advance of the glyph before it, or of the first glyph, and the
+// line is as wide as Core Text's (CTLineGetTypographicBounds).
 func penAdvances(runs []shapedRun) {
 	var prev *Glyph
 	var pen float32
 	for i := range runs {
 		for j := range runs[i].glyphs {
 			g := &runs[i].glyphs[j]
+			adv := g.Advance
 			if prev != nil && !prev.RTL && !g.RTL {
 				if gap := g.X - pen; gap > 1e-3 {
 					prev.Advance += gap
 					pen += gap
 				}
 			} else {
+				if gap := g.X - pen; g.RTL && (gap > 1e-3 || gap < -1e-3) {
+					if prev != nil {
+						prev.Advance += gap
+					} else {
+						g.Advance += gap
+					}
+				}
 				pen = g.X
 			}
-			pen += g.Advance
+			pen += adv
 			prev = g
 		}
 	}
@@ -1536,8 +1925,10 @@ func (e *coreText) inkInBand(f *Font, id uint32, lo, hi float32) (a, b float32, 
 }
 
 // The outline of a glyph, flattened into segments, as CGPathApply hands
-// its elements to the one callback made for it.
+// its elements to the one callback made for it. outlineMu serializes the
+// engines that read outlines, each System's on a goroutine of its own.
 var (
+	outlineMu   sync.Mutex
 	outlineOnce sync.Once
 	outlineFn   uintptr
 	outlineSegs [][4]float64
@@ -1551,8 +1942,10 @@ type cgPathElement struct {
 }
 
 // glyphOutline returns the outline of a glyph in points, y up, as line
-// segments. The text system's lock serializes its callers.
+// segments.
 func glyphOutline(font uintptr, glyph uint16) [][4]float64 {
+	outlineMu.Lock()
+	defer outlineMu.Unlock()
 	outlineOnce.Do(func() {
 		outlineFn = purego.NewCallback(func(_ uintptr, el *cgPathElement) uintptr {
 			pt := func(i int) [2]float64 {
@@ -1770,3 +2163,40 @@ func (e *coreText) forgetFonts() {
 
 // releaseFonts releases the CTFonts of the Fonts nothing refers to.
 func (e *coreText) releaseFonts() { e.releaseDead(ct.release) }
+
+// close releases what the engine holds of Core Text and Core Graphics
+// once its System is unreachable (engineCloser): the fonts of its styles,
+// with their attributes and typesetters, its CTFonts, its paragraph
+// styles, its color space, its italic attribute's name and the
+// descriptors of the app's fonts it registered.
+func (e *coreText) close() {
+	e.forgetPrimary()
+	e.forgetFonts()
+	e.closeFonts(ct.release)
+	release := func(obj uintptr) {
+		if obj != 0 {
+			ct.release(obj)
+		}
+	}
+	for _, p := range e.tabStyles {
+		release(p)
+	}
+	clear(e.tabStyles)
+	for i, p := range e.styles {
+		release(p)
+		e.styles[i] = 0
+	}
+	release(e.srgb)
+	release(e.italic)
+	e.srgb, e.italic = 0, 0
+	// Each face is in gaveFaces once, retained once; ownFaces and
+	// registered hold the same faces.
+	for _, faces := range e.gaveFaces {
+		for _, f := range faces {
+			release(f.desc)
+		}
+	}
+	clear(e.gaveFaces)
+	clear(e.ownFaces)
+	clear(e.registered)
+}

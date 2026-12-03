@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin && !ios
 
 package text
 
@@ -523,7 +523,7 @@ func TestCoreTextWrapFuzz(t *testing.T) {
 			}
 			wrapped++
 			e.u16, e.index = appendUTF16(e.u16[:0], e.index[:0], text)
-			want := e.typesetLines(typesetter, len(e.u16), width, nil, false, false, e.index, style.Italic)
+			want := e.typesetLines(typesetter, 0, len(e.u16), width, nil, false, false, e.index, style.Italic)
 			if !sameLines(got, want) {
 				report(t, text, style, width, got, want)
 				return
@@ -555,4 +555,259 @@ func report(t *testing.T, text []rune, style Style, width float32, got, want []s
 		}
 	}
 	t.Fatalf("in %+v at %v, %d lines, Core Text's %d", style, width, len(got), len(want))
+}
+
+// TestCoreTextWindowedTypeset holds lines broken over bounded
+// typesetters to those of one typesetter over the whole paragraph, which
+// past typesetterLimit allows unbounded layout and lays a long text out as
+// a short one: Core Text's default lays it out otherwise. A span changing
+// nothing (plain) takes a text off the kept typesetter onto windows, and
+// with keptLimit at 0 every text but plain Latin is.
+func TestCoreTextWindowedTypeset(t *testing.T) {
+	oldThreshold, oldSize, oldKept := windowThreshold, windowSize, keptLimit
+	defer func() { windowThreshold, windowSize, keptLimit = oldThreshold, oldSize, oldKept }()
+	repeat := func(s string, n int) []rune {
+		r := []rune(s)
+		return []rune(strings.Repeat(s, (n+len(r)-1)/len(r)))[:n]
+	}
+	english := "The quick brown fox jumps over the lazy dog, while 42 typists in 1987 wrote flowing prose about kerning, ligatures (fi, fl, ffi) and office affairs. "
+	chinese := "长途综合对比卡片需要在一个超长段落里排版，中文没有空格，标点“如此”，数字123和English混排。"
+	mixed := english + chinese + "emoji 😀👍🏽 e\u0301 — “quotes” 1,234.56 "
+	plain := []Span{{End: 1 << 30}}
+	// rich styles runs of the text in turn bold, italic, monospaced and
+	// plain, as a Markdown paragraph's.
+	rich := func(n int) []Span {
+		looks := []Span{{Weight: 700}, {Italic: true}, {Family: "Menlo"}, {}}
+		var spans []Span
+		for end, i := 23, 0; end < n+23; end, i = end+23, i+1 {
+			sp := looks[i%len(looks)]
+			sp.End = min(end, n)
+			spans = append(spans, sp)
+		}
+		return spans
+	}
+	cases := []struct {
+		name       string
+		text       []rune
+		style      Style
+		spans      []Span
+		window     int
+		width      float32
+		windowed   bool
+		wholeWords bool
+	}{
+		{"english", repeat(english, 14000), Style{Size: 14}, plain, 4096, 400, true, false},
+		{"english_small_window", repeat(english, 14000), Style{Size: 14}, plain, 128, 250, true, false},
+		{"english_kept", repeat(english, 14000), Style{Size: 14}, nil, 4096, 400, false, false},
+		{"chinese", repeat(chinese, 14000), Style{Size: 14}, nil, 4096, 400, true, false},
+		{"chinese_small_window", repeat(chinese, 14000), Style{Size: 14}, nil, 128, 300, true, false},
+		{"narrow", repeat(mixed, 14000), Style{Size: 14}, nil, 4096, 120, true, false},
+		{"bold", repeat(mixed, 14000), Style{Size: 14, Weight: 700}, nil, 4096, 400, true, false},
+		{"italic", repeat(mixed, 14000), Style{Size: 14, Italic: true}, nil, 4096, 400, true, false},
+		{"family", repeat(mixed, 14000), Style{Size: 15, Family: "Georgia"}, nil, 4096, 400, true, false},
+		{"lang", repeat(mixed, 14000), Style{Size: 13, Lang: "zh-Hans"}, nil, 4096, 400, true, false},
+		{"spacing", repeat(mixed, 14000), Style{Size: 14, LetterSpacing: 0.5}, nil, 4096, 400, true, false},
+		{"rich", repeat(mixed, 14000), Style{Size: 14}, rich(14000), 4096, 400, true, false},
+		{"rich_small_window", repeat(mixed, 14000), Style{Size: 14}, rich(14000), 128, 300, true, false},
+		{"long_token", append([]rune(strings.Repeat("x", 5000)), repeat(english, 9000)...), Style{Size: 14}, plain, 128, 250, true, false},
+		{"attachments", repeat("a\ufffc b ", 12000), Style{Size: 14}, []Span{{End: 1 << 30, ObjectWidth: 28, ObjectHeight: 20}}, 128, 350, true, false},
+		{"tabs", repeat("a\tb c ", 12000), Style{Size: 14, TabSize: 8, tabStop: 30}, nil, 128, 350, true, false},
+		{"emoji", repeat("a😀e\u0301 b ", 12000), Style{Size: 14}, nil, 128, 350, true, false},
+		{"whole_words", repeat("verylongwordthatwillnotfitanywhere and words ", 12000), Style{Size: 14}, nil, 128, 250, true, true},
+		{"keep_words", repeat("한국어 단어가 줄을 넘지 않도록 ", 12000), Style{Size: 14, Lang: "ko"}, nil, 128, 250, true, false},
+		{"breaks", repeat("hy\u00adphenated words and lines ", 12000), Style{Size: 14}, plain, 128, 250, true, false},
+		{"rtl", append(repeat("plain prefix ", 1000), repeat("مرحبا بالعالم ", 4000)...), Style{Size: 14}, plain, 128, 300, false, false},
+		{"bidi_control", append(repeat(english, 6000), []rune("\u202E")...), Style{Size: 14}, plain, 128, 300, false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			windowThreshold, keptLimit = 1<<30, 1<<30
+			want := shapedWithWindows(t, c.text, c.style, c.spans, c.width, c.wholeWords)
+			windowThreshold, windowSize, keptLimit = c.window, c.window, 0
+			got := shapedWithWindows(t, c.text, c.style, c.spans, c.width, c.wholeWords)
+			if !sameShape(want, got) {
+				t.Fatalf("%d lines shaped over windows differ from %d lines shaped whole", len(got), len(want))
+			}
+			u16, _ := appendUTF16(nil, nil, c.text)
+			from := windowsFrom(c.text, false)
+			windowed := !keeps(c.text, len(u16), c.style, c.spans, c.width, false, c.wholeWords, c.style.Lang) && from > 0 && len(u16) > from
+			if windowed != c.windowed {
+				t.Fatalf("windowed %v, want %v", windowed, c.windowed)
+			}
+		})
+	}
+}
+
+// TestCoreTextRewrap wraps long texts again at new widths, as a window
+// being resized does, and holds each width's lines to those of one
+// typesetter over the whole text, which past typesetterLimit lays it out
+// unbounded, as short texts are. A text keeps its typesetter across widths
+// when kept: plain Latin, which wrapKept wraps from its one line, and text
+// with East Asian or Indic text up to keptLimit. Other texts, whose line
+// breaks on one typesetter cost more the further they are, are kept up to
+// typesetterLimit and take windows past it.
+func TestCoreTextRewrap(t *testing.T) {
+	english := "The quick brown fox jumps over the lazy dog, while 42 typists in 1987 wrote flowing prose about kerning and type. "
+	curly := "The “quick” brown fox — jumps over the lazy dog’s 42 typists… in 1987, café naïve. "
+	cyrillic := "Съешь же ещё этих мягких французских булок, да выпей чаю, сказал наборщик в 1987 году. "
+	chinese := "长途综合对比卡片需要在一个超长段落里排版，中文没有空格，标点“如此”，数字123和English混排。"
+	devanagari := "ऋषियों को सताने वाले दुष्ट राक्षसों के राजा रावण का सर्वनाश करने वाले "
+	thai := "เป็นมนุษย์สุดประเสริฐเลิศคุณค่า กว่าบรรดาฝูงสัตว์เดรัจฉาน "
+	for _, c := range []struct {
+		name string
+		text string
+		n    int
+		kept bool
+	}{
+		{"english", english, 14000, true},
+		{"english_long", english, 40000, true},
+		{"chinese", chinese, 14000, true},
+		{"chinese_long", chinese, 40000, false},
+		{"mixed", english + chinese, 14000, true},
+		{"curly_short", curly, 8000, true},
+		{"curly", curly, 14000, false},
+		{"cyrillic", cyrillic, 14000, false},
+		{"thai", thai, 14000, false},
+		{"devanagari", devanagari, 14000, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := []rune(strings.Repeat(c.text, c.n/len([]rune(c.text))+1))[:c.n]
+			s := newSystem()
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			e := s.engine().(*coreText)
+			for _, width := range []float32{400, 300, 517, 400} {
+				e.resetScratch()
+				got := cloneLines(e.shape(r, Style{Size: 14}, nil, width, false, false))
+				if kept := len(e.typesetters) == 1; kept != c.kept || len(e.typesetters) > 1 {
+					t.Fatalf("%d typesetters kept, want kept %v", len(e.typesetters), c.kept)
+				}
+				want := shapedOnOne(t, r, width)
+				if len(got) != len(want) {
+					t.Fatalf("at %v, %d lines, %d on one typesetter", width, len(got), len(want))
+				}
+				for i := range got {
+					if !sameLine(got[i], want[i]) {
+						t.Fatalf("at %v, line %d [%d,%d) differs from [%d,%d) on one typesetter", width, i, got[i].start, got[i].end, want[i].start, want[i].end)
+					}
+				}
+			}
+		})
+	}
+}
+
+// shapedOnOne shapes text at width on one typesetter, not kept: a span
+// changing nothing keeps it from being kept, and windows are off.
+func shapedOnOne(t *testing.T, text []rune, width float32) []shapedLine {
+	t.Helper()
+	old := windowThreshold
+	windowThreshold = 1 << 30
+	defer func() { windowThreshold = old }()
+	return shapedWithWindows(t, text, Style{Size: 14}, []Span{{End: 1 << 30}}, width, false)
+}
+
+// TestCoreTextWindowsFrom checks where paragraphs that are not kept take
+// windows: past windowThreshold, or past typesetterLimit with East Asian
+// text in them, punctuation included; never right-to-left ones.
+func TestCoreTextWindowsFrom(t *testing.T) {
+	for _, c := range []struct {
+		text string
+		rtl  bool
+		want int
+	}{
+		{"plain text", false, windowThreshold},
+		{"“curly” — Съешь ① → ♪ 😀 ก", false, windowThreshold},
+		{"हिन्दी and ગુજરાતી", false, windowThreshold},
+		{"text with 中文", false, typesetterLimit},
+		{"text with a fullwidth comma，", false, typesetterLimit},
+		{"かな and 한글", false, typesetterLimit},
+		{"text with 𠀀", false, typesetterLimit},
+		{"text with مرحبا", false, 0},
+		{"中文 with \u202e", false, 0},
+		{"plain text", true, 0},
+	} {
+		if got := windowsFrom([]rune(c.text), c.rtl); got != c.want {
+			t.Errorf("windowsFrom(%q, %v) = %d, want %d", c.text, c.rtl, got, c.want)
+		}
+	}
+}
+
+// TestCoreTextKeptRTL checks that a right-to-left text past keptLimit,
+// which windows do not take, keeps its typesetter across widths, and that
+// each width lays it out as a typesetter made for it alone.
+func TestCoreTextKeptRTL(t *testing.T) {
+	old := keptLimit
+	keptLimit = 4096
+	defer func() { keptLimit = old }()
+	arabic := "النص العربي الطويل يكتب من اليمين إلى اليسار، ويحتوي على أرقام 123 وكلمات English أحيانا. "
+	r := []rune(strings.Repeat(arabic, 14000/len([]rune(arabic))+1))[:14000]
+	s := newSystem()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.engine().(*coreText)
+	for _, width := range []float32{400, 300, 517, 400} {
+		e.resetScratch()
+		got := cloneLines(e.shape(r, Style{Size: 14}, nil, width, true, false))
+		if len(e.typesetters) != 1 {
+			t.Fatalf("%d typesetters kept, want 1", len(e.typesetters))
+		}
+		fresh := newSystem()
+		fresh.mu.Lock()
+		want := cloneLines(fresh.engine().(*coreText).shape(r, Style{Size: 14}, nil, width, true, false))
+		fresh.mu.Unlock()
+		if len(got) != len(want) {
+			t.Fatalf("at %v, %d lines kept, %d fresh", width, len(got), len(want))
+		}
+		for i := range got {
+			if !sameLine(got[i], want[i]) {
+				t.Fatalf("at %v, line %d [%d,%d) kept differs from [%d,%d) fresh", width, i, got[i].start, got[i].end, want[i].start, want[i].end)
+			}
+		}
+	}
+}
+
+// sameLine reports whether two lines, of engines of their own, have the
+// same runes and glyphs, placed within wrapTolerance as wrapKept places
+// them.
+func sameLine(a, b shapedLine) bool {
+	if a.start != b.start || a.end != b.end {
+		return false
+	}
+	var x, y []Glyph
+	for _, r := range a.runs {
+		x = append(x, r.glyphs...)
+	}
+	for _, r := range b.runs {
+		y = append(y, r.glyphs...)
+	}
+	if len(x) != len(y) {
+		return false
+	}
+	for k := range x {
+		if x[k].ID != y[k].ID || x[k].Cluster != y[k].Cluster || math.Abs(float64(x[k].X-y[k].X)) > wrapTolerance ||
+			k < len(x)-1 && math.Abs(float64(x[k].Advance-y[k].Advance)) > wrapTolerance {
+			return false
+		}
+	}
+	return true
+}
+
+func cloneLines(lines []shapedLine) []shapedLine {
+	out := make([]shapedLine, len(lines))
+	for i := range lines {
+		out[i] = cloneLine(lines[i])
+	}
+	return out
+}
+
+// shapedWithWindows shapes text with a fresh engine, whose window
+// threshold the test sets, and copies its lines out of its scratch.
+func shapedWithWindows(t *testing.T, text []rune, style Style, spans []Span, width float32, wholeWords bool) []shapedLine {
+	t.Helper()
+	s := newSystem()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.engine().(*coreText)
+	e.resetScratch()
+	return cloneLines(e.shape(text, style, spans, width, false, wholeWords))
 }

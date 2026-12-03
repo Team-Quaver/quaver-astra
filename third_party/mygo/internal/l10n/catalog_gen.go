@@ -298,6 +298,22 @@ func (msgs Messages) More() string {
 	return Catalog.Format(msgs.locale, "more", nil)
 }
 
+// MoreOptions says "More options"
+// in the language the app shows.
+//
+// Labels the arrow of a split button, which opens a menu of actions related
+// to the button's.
+func MoreOptions() string { return In(i18n.Locale()).MoreOptions() }
+
+// MoreOptions says "More options"
+// in the language of msgs.
+//
+// Labels the arrow of a split button, which opens a menu of actions related
+// to the button's.
+func (msgs Messages) MoreOptions() string {
+	return Catalog.Format(msgs.locale, "moreOptions", nil)
+}
+
 // CodeEditor says "Code editor"
 // in the language the app shows.
 //
@@ -746,6 +762,62 @@ func (msgs Messages) UnmodifiedLines(n int) string {
 	return Catalog.Format(msgs.locale, "unmodifiedLines", map[string]any{"n": n})
 }
 
+// UnmodifiedLineNumbers says "Lines {from, number, ::group-off} to {to, number, ::group-off}"
+// in the language the app shows.
+//
+// Which lines a separator of a diff viewer collapses, as assistive
+// technology reads it after "12 unmodified lines", when they have the same
+// numbers in the old and the new text.
+func UnmodifiedLineNumbers(from int, to int) string {
+	return In(i18n.Locale()).UnmodifiedLineNumbers(from, to)
+}
+
+// UnmodifiedLineNumbers says "Lines {from, number, ::group-off} to {to, number, ::group-off}"
+// in the language of msgs.
+//
+// Which lines a separator of a diff viewer collapses, as assistive
+// technology reads it after "12 unmodified lines", when they have the same
+// numbers in the old and the new text.
+func (msgs Messages) UnmodifiedLineNumbers(from int, to int) string {
+	return Catalog.Format(msgs.locale, "unmodifiedLineNumbers", map[string]any{"from": from, "to": to})
+}
+
+// UnmodifiedLineNumbersOldNew says "Old lines {oldFrom, number, ::group-off} to {oldTo, number, ::group-off}, new lines {newFrom, number, ::group-off} to…"
+// in the language the app shows.
+//
+// Which lines a separator of a diff viewer collapses, as assistive
+// technology reads it after "12 unmodified lines", when their numbers
+// differ in the old and the new text.
+func UnmodifiedLineNumbersOldNew(oldFrom int, oldTo int, newFrom int, newTo int) string {
+	return In(i18n.Locale()).UnmodifiedLineNumbersOldNew(oldFrom, oldTo, newFrom, newTo)
+}
+
+// UnmodifiedLineNumbersOldNew says "Old lines {oldFrom, number, ::group-off} to {oldTo, number, ::group-off}, new lines {newFrom, number, ::group-off} to…"
+// in the language of msgs.
+//
+// Which lines a separator of a diff viewer collapses, as assistive
+// technology reads it after "12 unmodified lines", when their numbers
+// differ in the old and the new text.
+func (msgs Messages) UnmodifiedLineNumbersOldNew(oldFrom int, oldTo int, newFrom int, newTo int) string {
+	return Catalog.Format(msgs.locale, "unmodifiedLineNumbersOldNew", map[string]any{"oldFrom": oldFrom, "oldTo": oldTo, "newFrom": newFrom, "newTo": newTo})
+}
+
+// NoNewlineAtEnd says "No newline at end of file"
+// in the language the app shows.
+//
+// Marks the last line of a text in a diff viewer when the text does not end
+// with a newline, as git diff's "\ No newline at end of file" line.
+func NoNewlineAtEnd() string { return In(i18n.Locale()).NoNewlineAtEnd() }
+
+// NoNewlineAtEnd says "No newline at end of file"
+// in the language of msgs.
+//
+// Marks the last line of a text in a diff viewer when the text does not end
+// with a newline, as git diff's "\ No newline at end of file" line.
+func (msgs Messages) NoNewlineAtEnd() string {
+	return Catalog.Format(msgs.locale, "noNewlineAtEnd", nil)
+}
+
 // Revert says "Revert"
 // in the language the app shows.
 //
@@ -793,17 +865,33 @@ func (msgs Messages) HunkAction(action string) string {
 // Line says "Line {n, number, ::group-off}"
 // in the language the app shows.
 //
-// The line a gutter button of a diff viewer adds a line at, as assistive
-// technology reads it.
+// A line of a diff viewer, as assistive technology reads it: the line a
+// gutter button adds a line at, and the number of each line it shows.
 func Line(n int) string { return In(i18n.Locale()).Line(n) }
 
 // Line says "Line {n, number, ::group-off}"
 // in the language of msgs.
 //
-// The line a gutter button of a diff viewer adds a line at, as assistive
-// technology reads it.
+// A line of a diff viewer, as assistive technology reads it: the line a
+// gutter button adds a line at, and the number of each line it shows.
 func (msgs Messages) Line(n int) string {
 	return Catalog.Format(msgs.locale, "line", map[string]any{"n": n})
+}
+
+// OldLine says "Old line {n, number, ::group-off}"
+// in the language the app shows.
+//
+// A deleted line a unified diff viewer shows among the new text's, as
+// assistive technology reads its number, which is the old text's.
+func OldLine(n int) string { return In(i18n.Locale()).OldLine(n) }
+
+// OldLine says "Old line {n, number, ::group-off}"
+// in the language of msgs.
+//
+// A deleted line a unified diff viewer shows among the new text's, as
+// assistive technology reads its number, which is the old text's.
+func (msgs Messages) OldLine(n int) string {
+	return Catalog.Format(msgs.locale, "oldLine", map[string]any{"n": n})
 }
 
 // NewText says "New text"
@@ -1992,6 +2080,22 @@ func (msgs Messages) Copied() string {
 	return Catalog.Format(msgs.locale, "copied", nil)
 }
 
+// FrontMatter says "Front matter"
+// in the language the app shows.
+//
+// Names the collapsible block of a view of Markdown that holds a document's
+// front matter, the metadata at its start.
+func FrontMatter() string { return In(i18n.Locale()).FrontMatter() }
+
+// FrontMatter says "Front matter"
+// in the language of msgs.
+//
+// Names the collapsible block of a view of Markdown that holds a document's
+// front matter, the metadata at its start.
+func (msgs Messages) FrontMatter() string {
+	return Catalog.Format(msgs.locale, "frontMatter", nil)
+}
+
 // CopyAsMarkdown says "Copy as Markdown"
 // in the language the app shows.
 //
@@ -2602,6 +2706,24 @@ func (msgs Messages) SelectFolder() string {
 	return Catalog.Format(msgs.locale, "selectFolder", nil)
 }
 
+// NotAFolder says "This location can’t be chosen. Choose a folder instead."
+// in the language the app shows.
+//
+// What the dialog that chooses a folder says on Windows, staying open, when
+// the user chooses a place that is not a folder of a disk or a network
+// share, as This PC.
+func NotAFolder() string { return In(i18n.Locale()).NotAFolder() }
+
+// NotAFolder says "This location can’t be chosen. Choose a folder instead."
+// in the language of msgs.
+//
+// What the dialog that chooses a folder says on Windows, staying open, when
+// the user chooses a place that is not a folder of a disk or a network
+// share, as This PC.
+func (msgs Messages) NotAFolder() string {
+	return Catalog.Format(msgs.locale, "notAFolder", nil)
+}
+
 // ClearTerminal says "Clear"
 // in the language the app shows.
 //
@@ -2788,4 +2910,224 @@ func Selected() string { return In(i18n.Locale()).Selected() }
 // itself.
 func (msgs Messages) Selected() string {
 	return Catalog.Format(msgs.locale, "selected", nil)
+}
+
+// PermissionAccessibility says "Accessibility"
+// in the language the app shows.
+//
+// The name of the Accessibility permission in System Settings.
+func PermissionAccessibility() string { return In(i18n.Locale()).PermissionAccessibility() }
+
+// PermissionAccessibility says "Accessibility"
+// in the language of msgs.
+//
+// The name of the Accessibility permission in System Settings.
+func (msgs Messages) PermissionAccessibility() string {
+	return Catalog.Format(msgs.locale, "permissionAccessibility", nil)
+}
+
+// PermissionDeviceControlAndDataAccess says "Device Control and Data Access"
+// in the language the app shows.
+//
+// The macOS 27 name of the Accessibility permission in System Settings.
+func PermissionDeviceControlAndDataAccess() string {
+	return In(i18n.Locale()).PermissionDeviceControlAndDataAccess()
+}
+
+// PermissionDeviceControlAndDataAccess says "Device Control and Data Access"
+// in the language of msgs.
+//
+// The macOS 27 name of the Accessibility permission in System Settings.
+func (msgs Messages) PermissionDeviceControlAndDataAccess() string {
+	return Catalog.Format(msgs.locale, "permissionDeviceControlAndDataAccess", nil)
+}
+
+// PermissionScreenRecording says "Screen Recording"
+// in the language the app shows.
+//
+// The name of the Screen Recording permission in System Settings.
+func PermissionScreenRecording() string { return In(i18n.Locale()).PermissionScreenRecording() }
+
+// PermissionScreenRecording says "Screen Recording"
+// in the language of msgs.
+//
+// The name of the Screen Recording permission in System Settings.
+func (msgs Messages) PermissionScreenRecording() string {
+	return Catalog.Format(msgs.locale, "permissionScreenRecording", nil)
+}
+
+// PermissionInputMonitoring says "Input Monitoring"
+// in the language the app shows.
+//
+// The name of the Input Monitoring permission in System Settings.
+func PermissionInputMonitoring() string { return In(i18n.Locale()).PermissionInputMonitoring() }
+
+// PermissionInputMonitoring says "Input Monitoring"
+// in the language of msgs.
+//
+// The name of the Input Monitoring permission in System Settings.
+func (msgs Messages) PermissionInputMonitoring() string {
+	return Catalog.Format(msgs.locale, "permissionInputMonitoring", nil)
+}
+
+// PermissionFullDiskAccess says "Full Disk Access"
+// in the language the app shows.
+//
+// The name of the Full Disk Access permission in System Settings.
+func PermissionFullDiskAccess() string { return In(i18n.Locale()).PermissionFullDiskAccess() }
+
+// PermissionFullDiskAccess says "Full Disk Access"
+// in the language of msgs.
+//
+// The name of the Full Disk Access permission in System Settings.
+func (msgs Messages) PermissionFullDiskAccess() string {
+	return Catalog.Format(msgs.locale, "permissionFullDiskAccess", nil)
+}
+
+// PermissionAppManagement says "App Management"
+// in the language the app shows.
+//
+// The name of the App Management permission in System Settings.
+func PermissionAppManagement() string { return In(i18n.Locale()).PermissionAppManagement() }
+
+// PermissionAppManagement says "App Management"
+// in the language of msgs.
+//
+// The name of the App Management permission in System Settings.
+func (msgs Messages) PermissionAppManagement() string {
+	return Catalog.Format(msgs.locale, "permissionAppManagement", nil)
+}
+
+// PermissionDeveloperTools says "Developer Tools"
+// in the language the app shows.
+//
+// The name of the Developer Tools permission in System Settings.
+func PermissionDeveloperTools() string { return In(i18n.Locale()).PermissionDeveloperTools() }
+
+// PermissionDeveloperTools says "Developer Tools"
+// in the language of msgs.
+//
+// The name of the Developer Tools permission in System Settings.
+func (msgs Messages) PermissionDeveloperTools() string {
+	return Catalog.Format(msgs.locale, "permissionDeveloperTools", nil)
+}
+
+// PermissionMicrophone says "Microphone"
+// in the language the app shows.
+//
+// The name of the Microphone permission in System Settings.
+func PermissionMicrophone() string { return In(i18n.Locale()).PermissionMicrophone() }
+
+// PermissionMicrophone says "Microphone"
+// in the language of msgs.
+//
+// The name of the Microphone permission in System Settings.
+func (msgs Messages) PermissionMicrophone() string {
+	return Catalog.Format(msgs.locale, "permissionMicrophone", nil)
+}
+
+// PermissionCamera says "Camera"
+// in the language the app shows.
+//
+// The name of the Camera permission in System Settings.
+func PermissionCamera() string { return In(i18n.Locale()).PermissionCamera() }
+
+// PermissionCamera says "Camera"
+// in the language of msgs.
+//
+// The name of the Camera permission in System Settings.
+func (msgs Messages) PermissionCamera() string {
+	return Catalog.Format(msgs.locale, "permissionCamera", nil)
+}
+
+// PermissionCalendars says "Calendars"
+// in the language the app shows.
+//
+// The name of the Calendars permission in System Settings.
+func PermissionCalendars() string { return In(i18n.Locale()).PermissionCalendars() }
+
+// PermissionCalendars says "Calendars"
+// in the language of msgs.
+//
+// The name of the Calendars permission in System Settings.
+func (msgs Messages) PermissionCalendars() string {
+	return Catalog.Format(msgs.locale, "permissionCalendars", nil)
+}
+
+// PermissionReminders says "Reminders"
+// in the language the app shows.
+//
+// The name of the Reminders permission in System Settings.
+func PermissionReminders() string { return In(i18n.Locale()).PermissionReminders() }
+
+// PermissionReminders says "Reminders"
+// in the language of msgs.
+//
+// The name of the Reminders permission in System Settings.
+func (msgs Messages) PermissionReminders() string {
+	return Catalog.Format(msgs.locale, "permissionReminders", nil)
+}
+
+// PermissionBluetooth says "Bluetooth"
+// in the language the app shows.
+//
+// The name of the Bluetooth permission in System Settings.
+func PermissionBluetooth() string { return In(i18n.Locale()).PermissionBluetooth() }
+
+// PermissionBluetooth says "Bluetooth"
+// in the language of msgs.
+//
+// The name of the Bluetooth permission in System Settings.
+func (msgs Messages) PermissionBluetooth() string {
+	return Catalog.Format(msgs.locale, "permissionBluetooth", nil)
+}
+
+// PermissionMediaAppleMusic says "Media & Apple Music"
+// in the language the app shows.
+//
+// The name of the Media & Apple Music permission in System Settings.
+func PermissionMediaAppleMusic() string { return In(i18n.Locale()).PermissionMediaAppleMusic() }
+
+// PermissionMediaAppleMusic says "Media & Apple Music"
+// in the language of msgs.
+//
+// The name of the Media & Apple Music permission in System Settings.
+func (msgs Messages) PermissionMediaAppleMusic() string {
+	return Catalog.Format(msgs.locale, "permissionMediaAppleMusic", nil)
+}
+
+// GuideDrag says "Drag {app} to the list above to allow {permission}."
+// in the language the app shows.
+//
+// The sentence the permissionflow Guide panel shows above the app card.
+// 'app' is the name of the app to drag, 'permission' is the name of the
+// permission, as 'Accessibility'.
+func GuideDrag(app string, permission string) string {
+	return In(i18n.Locale()).GuideDrag(app, permission)
+}
+
+// GuideDrag says "Drag {app} to the list above to allow {permission}."
+// in the language of msgs.
+//
+// The sentence the permissionflow Guide panel shows above the app card.
+// 'app' is the name of the app to drag, 'permission' is the name of the
+// permission, as 'Accessibility'.
+func (msgs Messages) GuideDrag(app string, permission string) string {
+	return Catalog.Format(msgs.locale, "guideDrag", map[string]any{"app": app, "permission": permission})
+}
+
+// GuideDragHint says "Drag"
+// in the language the app shows.
+//
+// The small hint label on the app card of the permissionflow Guide panel,
+// next to the hand icon, telling the user to drag the app.
+func GuideDragHint() string { return In(i18n.Locale()).GuideDragHint() }
+
+// GuideDragHint says "Drag"
+// in the language of msgs.
+//
+// The small hint label on the app card of the permissionflow Guide panel,
+// next to the hand icon, telling the user to drag the app.
+func (msgs Messages) GuideDragHint() string {
+	return Catalog.Format(msgs.locale, "guideDragHint", nil)
 }

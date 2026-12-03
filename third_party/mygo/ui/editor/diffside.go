@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 	"strconv"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -16,6 +17,9 @@ type diffSide struct {
 	unified bool
 	hide    []lineSpan
 	blks    []block
+	// hideV counts how often the side's hidden lines changed (setSide):
+	// what the diff's find keys its matches on, for the shown lines only.
+	hideV int
 }
 
 func (s *diffSide) hidden() []lineSpan { return s.hide }
@@ -37,6 +41,16 @@ func (s *diffSide) hunkOf(line int) int {
 		return i
 	}
 	return -1
+}
+
+// empty reports whether the side's text has no lines, as of a file added
+// or deleted: the hunks count none of it, as git does, though its editor
+// keeps one, which is not numbered, selected or commented on.
+func (s *diffSide) empty() bool {
+	if s.old {
+		return s.d.noLines(s.d.eds[0].view.text, true)
+	}
+	return s.d.noLines(s.d.eds[1].view.text, false)
 }
 
 func (s *diffSide) colors(ed *editor) diffColors { return ed.theme.diff(isDark(ed.theme.Background)) }
@@ -68,20 +82,29 @@ func (s *diffSide) lineStyle(line int) lineLook {
 	if s.old {
 		side = DiffOld
 	}
-	if d.hasSel && d.selected.Side == side && line >= d.selected.Start && line <= d.selected.End {
-		m := ed.theme.Modified
-		bg := st.bg
-		if bg.A == 0 {
-			bg = ed.theme.Background
-		}
-		st.bg = mixLab(bg, m, 0.18)
-		g := st.gutter
-		if g.A == 0 {
-			g = ed.theme.Background
-		}
-		st.gutter = mixLab(g, m, 0.3)
-		st.number = m
+	return s.selectedLook(ed, side, line, st)
+}
+
+// selectedLook returns st tinted as a line selected by its number
+// (LineSelection) when the line of side is, or else st: a line of a
+// side's text, or a deleted line of a unified view.
+func (s *diffSide) selectedLook(ed *editor, side DiffSide, line int, st lineLook) lineLook {
+	d := s.d
+	if !d.hasSel || d.selected.Side != side || line < d.selected.Start || line > d.selected.End {
+		return st
 	}
+	m := ed.theme.Modified
+	bg := st.bg
+	if bg.A == 0 {
+		bg = ed.theme.Background
+	}
+	st.bg = mixLab(bg, m, 0.18)
+	g := st.gutter
+	if g.A == 0 {
+		g = ed.theme.Background
+	}
+	st.gutter = mixLab(g, m, 0.3)
+	st.number = m
 	return st
 }
 
@@ -102,6 +125,9 @@ func (s *diffSide) words(line int) []diffRange {
 }
 
 func (s *diffSide) number(line int) int {
+	if s.empty() {
+		return -1
+	}
 	if pt := s.d.partial; pt != nil {
 		return pt.fileLine(s.old || false, line) + 1
 	}
@@ -167,7 +193,6 @@ func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect) 
 	d := s.d
 	ov := &d.oldView
 	ov.setTheme(ed.theme)
-	ov.advanceSyntax(b.to, 0)
 	dc := s.colors(ed)
 	lh := ed.view.lineHeight
 	ox := r.X + ed.textX - ed.scrollX
@@ -175,26 +200,44 @@ func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect) 
 	var cc runColors
 	var rects []ui.Rect
 	words := d.model.wordsOf(b.hunk, d.Inline)
-	// Each line's top, and the lines in the clip.
+	// The lines in the clip, from the first whose rows or annotations
+	// reach into it, by the tops prepare kept: a run as long as a file
+	// deleted is not laid out from its first line.
 	type placed struct {
 		line int
 		y, h float32
 		l    *lineLayout
 	}
 	var lines []placed
-	y := r.Y
-	for line := b.from; line < b.to && y <= p.Visible().Y+p.Visible().H; line++ {
+	tops := d.deletedTops[b.hunk]
+	vis := p.Visible()
+	y0, y1 := float64(vis.Y-r.Y), float64(vis.Y+vis.H-r.Y)
+	first := b.from + max(0, sort.Search(len(tops), func(i int) bool { return tops[i] > y0 })-1)
+	last := first
+	for last < b.to && tops[last-b.from] <= y1 {
+		last++
+	}
+	ready := ov.advanceSyntax(last, 4*time.Millisecond)
+	ov.approx = false
+	for line := first; line < last; line++ {
 		l := ov.line(line)
+		y := r.Y + float32(tops[line-b.from])
 		h := float32(len(l.rows)) * lh
-		if y+h >= p.Visible().Y {
+		if y+h >= vis.Y {
 			lines = append(lines, placed{line, y, h, l})
 		}
-		y += h + d.annotationHeight(DiffOld, line)
 	}
 	for _, pl := range lines {
+		look := lineLook{number: dc.deleted}
 		if !d.NoBackground {
-			p.Fill(ui.Rect{X: text.X, Y: pl.y, W: text.W, H: pl.h}, dc.deletedLine, 0)
-			p.Fill(ui.Rect{X: r.X, Y: pl.y, W: ed.gutterW, H: pl.h}, dc.deletedGutter, 0)
+			look.bg, look.gutter = dc.deletedLine, dc.deletedGutter
+		}
+		look = s.selectedLook(ed, DiffOld, pl.line, look)
+		if look.bg.A != 0 {
+			p.Fill(ui.Rect{X: text.X, Y: pl.y, W: text.W, H: pl.h}, look.bg, 0)
+		}
+		if look.gutter.A != 0 {
+			p.Fill(ui.Rect{X: r.X, Y: pl.y, W: ed.gutterW, H: pl.h}, look.gutter, 0)
 		}
 		if !d.NoLineNumbers {
 			n := pl.line + 1
@@ -205,7 +248,7 @@ func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect) 
 			lay := ed.view.shaped.get(num, ed.view.style)
 			nr := rowLayout{pieces: []rowPiece{{to: len(num), l: lay, ascii: true, width: lay.Width}}, to: len(num)}
 			var nc runColors
-			col := dc.deleted
+			col := look.number
 			ed.view.paintRow(p, &lineLayout{disp: num}, &nr, r.X+ed.gutterW-4-ed.view.charWidth*0.5-lay.Width, pl.y, &nc, func(int, ui.Color) ui.Color { return col })
 		}
 		if d.Indicators == DiffBars {
@@ -239,6 +282,11 @@ func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect) 
 			}
 		}
 	})
+	// Frames go on while the highlighter works, or the lines show its
+	// guesses, as the editor's own lines do.
+	if !ready || ov.approx {
+		p.AnimationFrame()
+	}
 }
 
 // paintSign paints a classic + or - before a line.
@@ -264,17 +312,7 @@ func (s *diffSide) blockInput(ed *editor, b *block, ev ui.InputEvent, r ui.Rect)
 		case blockDeleted:
 			// Lines of the old text: their numbers select them.
 			if ev.X < ed.gutterW && d.LineSelection && ev.Kind == ui.InputPointerDown {
-				// The line by the heights of its rows and annotations.
-				lh := ed.view.lineHeight
-				y, line := r.Y, b.to-1
-				for l := b.from; l < b.to; l++ {
-					y += float32(d.oldView.heights.wraps.rows(l))*lh + d.annotationHeight(DiffOld, l)
-					if ev.Y < y {
-						line = l
-						break
-					}
-				}
-				d.selectLine(DiffOld, line, ev.Mods&ui.Shift != 0)
+				s.pressLine(ed, DiffOld, d.deletedLineAt(b, float64(ev.Y-r.Y)), ev.Mods)
 				return true
 			}
 			return true
@@ -287,11 +325,43 @@ func (s *diffSide) blockInput(ed *editor, b *block, ev ui.InputEvent, r ui.Rect)
 	}
 	_, cy := ed.toContent(ev.X, ev.Y)
 	line := ed.view.heights.lineAt(cy)
-	if d.LineSelection {
-		d.selectLine(side, line, ev.Mods&ui.Shift != 0)
+	if d.LineSelection && !s.empty() {
+		s.pressLine(ed, side, line, ev.Mods)
 		return true
 	}
 	return false
+}
+
+// pressLine selects the line whose number is pressed, or extends the
+// selection to it with Shift, and has the drag that follows select the
+// lines it goes over (dragLine).
+func (s *diffSide) pressLine(ed *editor, side DiffSide, line int, mods ui.Modifiers) {
+	d := s.d
+	d.selectLine(side, line, mods&ui.Shift != 0)
+	if d.hasSel {
+		ed.startDrag(func(_ float32, cy float64) { s.dragLine(ed, cy) })
+	}
+}
+
+// dragLine extends the lines selected to the line at height y of the
+// content: a deleted line of a unified view, or a line of the side's
+// text. Blocks that hold no line, as annotations, leave them be.
+func (s *diffSide) dragLine(ed *editor, y float64) {
+	d := s.d
+	if b, r, ok := ed.blockAt(y); ok {
+		if b.kind == blockDeleted {
+			d.dragLine(DiffOld, d.deletedLineAt(b, y-ed.scrollY-float64(r.Y)))
+		}
+		return
+	}
+	if s.empty() {
+		return
+	}
+	side := DiffNew
+	if s.old {
+		side = DiffOld
+	}
+	d.dragLine(side, ed.view.heights.lineAt(y))
 }
 
 // buildBlocks builds what blocks hold of elements in view: annotations,
@@ -355,14 +425,9 @@ func (s *diffSide) buildBlocks(c *ui.Context, ed *editor) {
 						}
 						for _, b := range blks {
 							if b.kind == blockDeleted && a.Line >= b.from && a.Line < b.to {
-								off := bt
-								for l := b.from; l <= a.Line; l++ {
-									off += float64(float32(d.oldView.heights.wraps.rows(l)) * v.lineHeight)
-									if l < a.Line {
-										off += float64(d.annotationHeight(DiffOld, l))
-									}
-								}
-								top, found = off, true
+								// Under the line's rows.
+								rows := float64(float32(d.oldView.heights.wraps.rows(a.Line)) * v.lineHeight)
+								top, found = bt+d.deletedTops[b.hunk][a.Line-b.from]+rows, true
 								break
 							}
 							bt += float64(b.height)
@@ -431,7 +496,7 @@ func (s *diffSide) buildBlocks(c *ui.Context, ed *editor) {
 		}
 	}
 	// The gutter's button, on the line under the pointer.
-	if d.OnGutterButton != nil && ed.pointerIn && ed.hoverLine >= 0 && ed.hoverLine < v.text.LineCount() && ed.pointer.X < ed.gutterW+40 {
+	if d.OnGutterButton != nil && !s.empty() && ed.pointerIn && ed.hoverLine >= 0 && ed.hoverLine < v.text.LineCount() && ed.pointer.X < ed.gutterW+40 {
 		g := h.geometry(ed.hoverLine)
 		if !g.hidden {
 			line := DiffLineRange{Side: side, Start: ed.hoverLine, End: ed.hoverLine}

@@ -408,11 +408,54 @@ func (s *state) vector(x, y, dx, dy float32) (float32, float32) {
 // (HitTest) and every ancestor's clip, rather than the conservative
 // rectangles used for accessibility and culling.
 func (rt *engine) contains(s *state, r Rect, x, y float32) bool {
+	return rt.containsScrolled(s, r, x, y, false)
+}
+
+// scrolled returns how far in the window the content of s moved since the
+// last frame laid it out, as its offset moved since: the other way.
+func (s *state) scrolled() (dx, dy float32) {
+	ox, oy := float32(s.scrollX-s.laidX), float32(s.scrollY-s.laidY)
+	if ox == 0 && oy == 0 {
+		return 0, 0
+	}
+	if s.rtl {
+		// Right to left, the offset counts from the right.
+		ox = -ox
+	}
+	return s.world.VectorAt(s.x, s.y, -ox, -oy)
+}
+
+// containsScrolled is contains, where scrolled has what is inside scroll
+// containers that scrolled since the last frame laid them out tested
+// where their offsets moved it, as the next frame will lay it out.
+func (rt *engine) containsScrolled(s *state, r Rect, x, y float32, scrolled bool) bool {
+	// How far the containers around s moved it.
+	var sx, sy float32
+	if scrolled && !s.lifted {
+		for p := rt.states[s.parent]; p != nil; p = rt.states[p.parent] {
+			dx, dy := p.scrolled()
+			sx, sy = sx+dx, sy+dy
+			if p.lifted || p.parent == 0 {
+				break
+			}
+		}
+	}
+	if !scrolled && !s.reposed && !rt.noHitFilter && r == (Rect{s.x, s.y, s.w, s.h}) {
+		// Outside what of its box showed, clipped as commit found it, the
+		// point is in none of it: most of a large tree's elements are
+		// told so at once, without inverting their transforms. The
+		// margin keeps rounding from telling apart what the test below
+		// takes.
+		const m = 0.5
+		if x < s.vx-m || y < s.vy-m || x >= s.vx+s.vw+m || y >= s.vy+s.vh+m {
+			return false
+		}
+	}
 	m, ok := s.world.Inverse()
 	if !ok {
 		return false
 	}
-	lx, ly := m.Point(x, y)
+	lx, ly := m.Point(x-sx, y-sy)
 	if !r.Contains(lx, ly) || s.selfClips && !roundedContains(s.selfClip, uniformRadii(s.selfRadius), lx, ly) ||
 		s.hitFn != nil && !s.hitFn(lx, ly, Rect{s.x, s.y, s.w, s.h}) {
 		return false
@@ -420,12 +463,18 @@ func (rt *engine) contains(s *state, r Rect, x, y float32) bool {
 	// The clips around an element flying stop at it, as it paints out of
 	// them.
 	for p := rt.states[s.parent]; p != nil && !s.lifted; p = rt.states[p.parent] {
+		if scrolled {
+			// A container's own box, and its clip, stay where they were
+			// as its content scrolls.
+			dx, dy := p.scrolled()
+			sx, sy = sx-dx, sy-dy
+		}
 		if p.clips || p.selfClips {
 			m, ok := p.world.Inverse()
 			if !ok {
 				return false
 			}
-			px, py := m.Point(x, y)
+			px, py := m.Point(x-sx, y-sy)
 			if p.clips && !roundedContains(p.clipRect, p.clipRadii, px, py) ||
 				p.selfClips && !roundedContains(p.selfClip, uniformRadii(p.selfRadius), px, py) {
 				return false
@@ -448,7 +497,20 @@ func roundedContains(r Rect, radii [4]float32, x, y float32) bool {
 	return raster.Contains(scene.Rect{X: r.X, Y: r.Y, W: r.W, H: r.H}, radii, continuousCorners, x, y)
 }
 
+// accessBoundsNode returns the node whose box e reports to assistive technology: a split's divider reports its handle's box.
+func accessBoundsNode(e *node) *node {
+	if e.widget == "Divider" && e.parent != nil {
+		for ch := e.parent.first; ch != nil; ch = ch.next {
+			if ch.resolve(ch.placeOn) == e {
+				return ch
+			}
+		}
+	}
+	return e
+}
+
 func accessBounds(e *node) platform.RectF {
+	e = accessBoundsNode(e)
 	r := e.visualRect(Rect{e.x, e.y, e.w, e.h})
 	return platform.RectF{X: float64(r.X), Y: float64(r.Y), W: float64(r.W), H: float64(r.H)}
 }
@@ -475,7 +537,11 @@ func laidOutVisualBox(e *node) Rect {
 }
 
 func (p *Painter) add(op scene.Op) {
-	op.Transform = p.transform.Pixels(p.scale).Mul(op.Transform)
+	// Every op goes through here, and most are painted outside any
+	// Transform: an unset one leaves op.Transform as it is.
+	if p.transform.Set {
+		op.Transform = p.transform.Pixels(p.scale).Mul(op.Transform)
+	}
 	p.s.Ops = append(p.s.Ops, op)
 }
 

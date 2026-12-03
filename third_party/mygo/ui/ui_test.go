@@ -471,7 +471,7 @@ func TestKeyLeavesNoStateBehind(t *testing.T) {
 	if n > len(keys)+2 { // the rows, the root and the overlay at most
 		t.Errorf("%d states for %d keyed rows", n, len(keys))
 	}
-	if allocs := testing.AllocsPerRun(10, tt.Frame); allocs >= float64(len(keys)-maxFree) {
+	if allocs := allocsPerRun(t, 10, tt.Frame); allocs >= float64(len(keys)-maxFree) {
 		t.Errorf("a frame of %d keyed rows allocates %v times", len(keys), allocs)
 	}
 	if len(tt.rt.states) != n {
@@ -595,5 +595,87 @@ func TestHoverFollowsLayout(t *testing.T) {
 	}
 	if tt.Cursor() != CursorPointer {
 		t.Errorf("cursor %v over the button moved under the pointer", tt.Cursor())
+	}
+}
+
+// TestHoverFollowsScroll checks that the frame scrolling a list under a
+// pointer standing still shows the row now under the pointer hovering, in
+// what it paints and in what it builds, rather than the row that was
+// there, and that no frame follows only to show it (#1508).
+func TestHoverFollowsScroll(t *testing.T) {
+	const rowH = 24
+	selected := 0
+	s := ListState{Selected: &selected, Label: func(i int) string { return fmt.Sprint("Row ", i) }}
+	var list *state
+	built := map[int]bool{} // the rows built hovering, as content reading it does
+	tt := coreNewTester(func(c *context) {
+		clear(built)
+		list = coreList(c, &s, 300, func(i int) {
+			r := coreRow(c).Height(rowH).FillWidth().Padding(4)
+			if r.Hovered() {
+				built[i] = true
+			}
+			r.Children(func() { coreText(c, fmt.Sprint("Row ", i)) })
+		}).Fill().st
+	}, 300, 400)
+	const x, y = 250, 110
+	tt.Move(x, y)
+	img := tt.Image()
+	at := func(y float32) [4]uint8 {
+		c := img.RGBAAt(x, int(y))
+		return [4]uint8{c.R, c.G, c.B, c.A}
+	}
+	if r, ok := tt.Find("Row 4"); !ok || r.Y != 4*rowH {
+		t.Fatalf("Row 4 at %v (%v)", r, ok)
+	}
+	hover, plain := at(y), at(y+5*rowH)
+	if hover == plain {
+		t.Fatalf("the hovered row paints as the others, %v", hover)
+	}
+	for _, step := range []struct {
+		name string
+		dys  []float64
+		// far scrolls past the rows the last frame laid out: the frame
+		// paints the row under the pointer hovering, and builds it so in
+		// the next.
+		far bool
+	}{
+		{"a row", []float64{rowH}, false},
+		{"part of a row", []float64{10}, false},
+		{"moves in one frame", []float64{4, 14, 24}, false},
+		{"back", []float64{-30}, false},
+		{"a jump", []float64{600}, true},
+	} {
+		was := int((y + float32(list.scrollY)) / rowH)
+		for _, dy := range step.dys {
+			tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: x, Y: y, DY: dy, Precise: true, Momentum: true})
+		}
+		// The one frame that shows the scroll.
+		tt.h.requested.Store(false)
+		tt.rt.runFrame()
+		img = tt.Image()
+		sy := float32(list.scrollY)
+		now := int((y + sy) / rowH)
+		if now == was {
+			t.Fatalf("%s: row %d stays under the pointer", step.name, now)
+		}
+		mid := func(i int) float32 { return float32(i)*rowH - sy + rowH/2 }
+		if got := at(mid(now)); got != hover {
+			t.Errorf("%s: row %d under the pointer paints %v, not hovering (%v)", step.name, now, got, hover)
+		}
+		if m := mid(was); m >= 0 && m < 400 {
+			if got := at(m); got != plain {
+				t.Errorf("%s: row %d the pointer left paints %v, still hovering (%v)", step.name, was, got, plain)
+			}
+		}
+		if step.far {
+			tt.Frame()
+		} else if tt.FramePending() {
+			t.Errorf("%s: a frame follows the scroll's", step.name)
+		}
+		if !built[now] || len(built) != 1 {
+			t.Errorf("%s: rows %v built hovering, row %d under the pointer", step.name, built, now)
+		}
+		tt.Frame()
 	}
 }

@@ -5,9 +5,12 @@ import (
 	"log"
 	"os"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/internal/pacing"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/raster"
 	"github.com/egoist/mygo/internal/scene"
@@ -36,9 +39,11 @@ func coreView(view func(c *context)) *Content { return &Content{view: view} }
 // RegisterFont adds a TrueType or OpenType font, or collection, that text
 // can use with Font(family). An empty family keeps the font's own name.
 // The fonts registered under a family make it up, apart from other fonts
-// of their own family.
+// of their own family. A Tester's window draws them too. Registering the
+// same data under the same family again does nothing. RegisterFont keeps
+// data, which must not change afterwards.
 func RegisterFont(data []byte, family string) error {
-	return text.Shared().RegisterFont(data, family)
+	return text.RegisterAppFont(data, family)
 }
 
 // A FontFamily is a font family text can use, as FontFamilies lists it.
@@ -108,6 +113,10 @@ func (v *Content) AttachContent(conn *surface.Conn) {
 	h.uiFont()
 	h.textLanguage()
 	h.automate()
+	if devAttach != nil {
+		devAttach(h)
+	}
+	h.watchFonts()
 	// Load the fonts while the window shows up.
 	go text.Shared().Preload()
 	h.requestFrame()
@@ -119,6 +128,10 @@ type windowHost struct {
 	conn *surface.Conn
 	rt   *engine
 	gpu  gpuRenderer
+	// parked is the GPU renderer kept while the surface has no native
+	// objects to draw into, since SurfaceRenew (renewableRenderer): the
+	// next makeGPU attaches it to the new ones.
+	parked renewableRenderer
 	// gpuTried tells that the first frame tried the GPU, onGPU that its
 	// renderer drew on a GPU, degraded that one drawing in software took
 	// its place, and gpuSince when the renderer was made. After a failure,
@@ -136,8 +149,9 @@ type windowHost struct {
 	lastFrame time.Time
 	// framing tells that the surface asked for the frame being drawn, and
 	// frameAsked that the content asked the surface for a frame that has
-	// not come yet.
-	framing, frameAsked bool
+	// not come yet; unshown that it asked for it only to show a frame built
+	// outside the surface's, as a capture's, and nothing asked since.
+	framing, frameAsked, unshown bool
 	// told is what accelerated last told the frame being painted, asked
 	// that it did.
 	told, asked bool
@@ -157,9 +171,14 @@ type windowHost struct {
 	// afterT and repaintT are the timers of After and Painter.After.
 	afterT, repaintT *time.Timer
 	detached         bool
+	// stopFonts stops hearing of the faces that load in browsers
+	// (watchFonts).
+	stopFonts func()
 	// shown tells that a frame was presented, which makes the window
-	// ready to show.
-	shown bool
+	// ready to show; renewed that the surface's native objects were made
+	// anew since (SurfaceRenew), which the next frame presented tells it
+	// of (platform.FirstFrameSurface).
+	shown, renewed bool
 	// placed is where the surface shows the window's web views, views
 	// the web views.
 	placed []platform.WebViewPlacement
@@ -279,10 +298,10 @@ func (h *windowHost) waiter() displayWaiter {
 
 // refreshPresented has the paced frames following one drawn in memory
 // wait for the display's next refresh, where the surface shows it at once
-// (refreshWaiter).
+// (refreshWaiter); uncapped (MYGO_UNCAPPED), they follow it at once.
 func (h *windowHost) refreshPresented() {
 	s, ok := h.conn.Surface.(platform.RefreshSurface)
-	if !ok || h.conn.Post == nil {
+	if !ok || h.conn.Post == nil || pacing.Uncapped {
 		return
 	}
 	if h.refresh == nil {
@@ -319,13 +338,36 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 	}
 	if ev.Kind == platform.SurfaceRenew {
 		// The next frame makes the renderer again, for the surface's new
-		// native objects.
-		if h.gpu != nil {
+		// native objects, or attaches the one kept to them.
+		if r, ok := h.gpu.(renewableRenderer); ok {
+			r.Detach()
+			h.releaseParked()
+			h.parked = r
+		} else if h.gpu != nil {
 			h.gpu.Release()
-			h.gpu = nil
 		}
+		h.gpu = nil
 		h.gpuTried, h.retryAt = false, time.Time{}
+		h.renewed = true
 		h.requestFrame()
+		return false
+	}
+	if ev.Kind >= platform.SurfaceLowMemory && ev.Kind <= platform.SurfaceStackPopped {
+		if ev.Kind == platform.SurfaceLowMemory {
+			// What the next frame makes again: the renderer's textures, its
+			// atlases and pipelines among them, and a renderer kept while
+			// the surface has none to draw into.
+			if h.gpu != nil {
+				h.gpu.Release()
+				h.gpu = nil
+				h.gpuTried, h.retryAt = false, time.Time{}
+			}
+			h.releaseParked()
+			h.requestFrame()
+		}
+		if touch := touchFuncs.Load(); touch != nil {
+			touch.system(h.rt, ev)
+		}
 		return false
 	}
 	if ev.Kind == platform.WebViewTabOut || ev.Kind == platform.WebViewKey {
@@ -344,12 +386,15 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 			r.Invalidate()
 		}
 	}
+	if ev.Kind == platform.SurfaceHidden || ev.Kind == platform.SurfaceShown {
+		h.tellOccluded()
+	}
 	if ev.Kind == platform.SurfaceFrame {
 		if ev.Paced && h.waitDisplay(time.Now()) {
 			return true
 		}
 		h.waiting, h.waitingOn = false, nil
-		h.frameAsked = false
+		h.frameAsked, h.unshown = false, false
 		h.framing = true
 		defer func() { h.framing = false }()
 	}
@@ -401,6 +446,31 @@ type gpuRenderer interface {
 // size, as a GtkGLArea makes its buffers anew as GTK allocates it:
 // Invalidate has the next frame draw whole.
 type invalidator interface{ Invalidate() }
+
+// renewableRenderer is a GPU renderer that outlives the surface's native
+// objects (Android's, whose EGL context keeps its programs and textures
+// while the SurfaceView's surface goes and comes back): on SurfaceRenew,
+// Detach lets go of what draws into the old ones, and Attach draws into
+// the new ones, or reports why it cannot, and the renderer is then
+// released and made again. It draws whole after Attach (invalidator).
+type renewableRenderer interface {
+	gpuRenderer
+	Detach()
+	Attach(n platform.SurfaceNative) error
+}
+
+// releaseParked releases the renderer kept since SurfaceRenew.
+func (h *windowHost) releaseParked() {
+	if h.parked != nil {
+		h.parked.Release()
+		h.parked = nil
+	}
+}
+
+// occludedRenderer is a GPU renderer that gives back the memory of its
+// frames sooner while nothing of the window shows (Metal's, whose
+// drawables are each as large as the window): SetOccluded tells it.
+type occludedRenderer interface{ SetOccluded(bool) }
 
 // wideRenderer is a GPU renderer that can draw the colors of scenes outside
 // the sRGB gamut (Metal's).
@@ -466,6 +536,7 @@ func (h *windowHost) present(s *scene.Scene) {
 		// A frame built outside the surface's, for a capture, is shown by
 		// the surface's next.
 		h.requestFrame()
+		h.unshown = true
 		return
 	}
 	due := !h.retryAt.IsZero() && !time.Now().Before(h.retryAt)
@@ -503,16 +574,19 @@ func (h *windowHost) present(s *scene.Scene) {
 
 // ready tells the surface, after the first frame, that the frame reached
 // it, and the window that it is ready to show: once the frame returns, as
-// its listeners may show the window.
+// its listeners may show the window. The surface is told again of the
+// first frame on its new native objects (renewed), which Android's host
+// holds the window's first draw back for.
 func (h *windowHost) ready() {
-	if h.shown {
+	if h.shown && !h.renewed {
 		return
 	}
-	h.shown = true
+	first := !h.shown
+	h.shown, h.renewed = true, false
 	if f, ok := h.conn.Surface.(platform.FirstFrameSurface); ok {
 		f.FirstFrame()
 	}
-	if h.conn.Ready != nil && h.conn.Post != nil {
+	if first && h.conn.Ready != nil && h.conn.Post != nil {
 		h.conn.Post(h.conn.Ready)
 	}
 }
@@ -549,6 +623,9 @@ func (h *windowHost) idle() {
 	}
 	h.soft.Release()
 	h.rt.text.ReleaseShaping()
+	if r, ok := h.gpu.(interface{ TrimIdleImages() }); ok {
+		r.TrimIdleImages()
+	}
 	if s, ok := h.conn.Surface.(platform.IdleSurface); ok {
 		s.Idle()
 	}
@@ -579,16 +656,28 @@ func (h *windowHost) screenWide() bool {
 // render draws s with the GPU renderer and reports whether it did. One
 // that fails gives way to another made at once, in case the GPU is back
 // already, or another, or Windows' software rasterizer, can draw; when
-// that fails too, frames are drawn in memory until a later try.
+// that fails too, frames are drawn in memory until a later try. A frame
+// the GPU did not finish in time is the exception: the driver is wedged,
+// so it is drawn in memory and the GPU left alone until the wait is over.
 func (h *windowHost) render(s *scene.Scene) bool {
 	for try := 0; h.gpu != nil; try++ {
-		err := h.gpu.Render(s)
+		g := h.gpu
+		err := g.Render(s)
 		if err == nil {
 			return true
 		}
 		log.Printf("mygo: drawing without the GPU: %v", err)
-		h.gpu.Release()
+		g.Release()
 		h.gpu = nil
+		if t, ok := g.(interface{ TimedOut() bool }); ok && t.TimedOut() {
+			// A frame submitted now would wait the same timeout through,
+			// and the window would show nothing all the while.
+			if time.Since(h.gpuSince) > time.Minute {
+				h.backoff = 0
+			}
+			h.retryLater()
+			return false
+		}
 		if try > 0 {
 			h.retryLater()
 			return false
@@ -613,7 +702,11 @@ func (h *windowHost) makeGPU() {
 	if os.Getenv("MYGO_GPU") == "0" || n == (platform.SurfaceNative{}) {
 		return
 	}
-	r, err := newGPU(n)
+	var err error
+	r := h.attachParked(n)
+	if r == nil {
+		r, err = newGPU(n)
+	}
 	switch {
 	case err != nil:
 		log.Printf("mygo: drawing without the GPU: %v", err)
@@ -639,9 +732,39 @@ func (h *windowHost) makeGPU() {
 	}
 	h.gpu, h.gpuSince = r, time.Now()
 	h.wide = false // the renderer draws sRGB until told otherwise
+	h.tellOccluded()
 	if p, ok := r.(interface{ SetPost(func(func())) }); ok && h.conn.Post != nil {
 		// Frames waiting for the display draw through the main thread.
 		p.SetPost(h.conn.Post)
+	}
+}
+
+// attachParked returns the renderer kept since SurfaceRenew, drawing
+// into the surface's new native objects n, and nil when there is none or
+// it cannot: then it is released, and a new one made.
+func (h *windowHost) attachParked(n platform.SurfaceNative) gpuRenderer {
+	r := h.parked
+	if r == nil {
+		return nil
+	}
+	h.parked = nil
+	if err := r.Attach(n); err != nil {
+		log.Printf("mygo: making the GPU renderer again: %v", err)
+		r.Release()
+		return nil
+	}
+	if i, ok := r.(invalidator); ok {
+		// What it drew went with the old native objects.
+		i.Invalidate()
+	}
+	return r
+}
+
+// tellOccluded tells the GPU renderer whether nothing of the window shows,
+// as the surface sends SurfaceHidden and SurfaceShown, and as it is made.
+func (h *windowHost) tellOccluded() {
+	if r, ok := h.gpu.(occludedRenderer); ok {
+		r.SetOccluded(h.occluded())
 	}
 }
 
@@ -682,10 +805,13 @@ func (h *windowHost) retryLater() {
 }
 
 // capture renders the last frame in memory: built now where none was yet,
-// or where one waits for the window to show (holdFrame), so that a window
-// out of sight shows what it shows now.
+// or when a frame is pending, so capture includes the latest state; or where the
+// glyph atlases, which every window shares, moved or forgot the glyphs it
+// draws since it was painted, as another window making room in them does
+// (System.MakeRoom), as repaintParts tells: its text would show what took
+// their places (#1920). Within a frame, runFrame builds none.
 func (h *windowHost) capture() (int, int, []byte) {
-	if h.last == nil || h.rt.held {
+	if h.last == nil || h.rt.held || h.frameAsked && !h.unshown || atlasGenerations(h.last) != h.rt.atlases {
 		h.rt.runFrame()
 	}
 	s := h.last
@@ -696,6 +822,15 @@ func (h *windowHost) capture() (int, int, []byte) {
 	img.Resize(s.Width, s.Height)
 	raster.Render(&img, s)
 	return img.W, img.H, img.RGBA()
+}
+
+// waitsOutOfSight reports whether nothing of the window shows while a
+// frame waits to build: one held until some of it shows (holdFrame), or one
+// asked for, after input or a change, that has not come, which the surface
+// of a window out of sight may draw only once it shows: macOS draws none
+// for a hidden window, nor for any while the screen is locked.
+func (h *windowHost) waitsOutOfSight() bool {
+	return h.occluded() && (h.rt.held || h.frameAsked && !h.unshown)
 }
 
 // fit builds the frame that waits for the window to show, if one does,
@@ -714,6 +849,9 @@ func (h *windowHost) fit() bool {
 
 func (h *windowHost) detach() {
 	h.detached = true
+	if h.stopFonts != nil {
+		h.stopFonts()
+	}
 	if h.idleTimer != nil {
 		h.idleTimer.Stop()
 	}
@@ -723,19 +861,32 @@ func (h *windowHost) detach() {
 		h.gpu.Release()
 		h.gpu = nil
 	}
+	h.releaseParked()
 	// The last frame, and the bitmaps it drew, go with the window (#1281).
 	h.last = nil
 	h.placed, h.views, h.glassPlaced = nil, nil, nil
 }
 
 func (h *windowHost) requestFrame() {
-	h.frameAsked = true
+	h.frameAsked, h.unshown = true, false
 	h.conn.Surface.RequestFrame()
 }
 
+// frameAhead reports whether the content asks for its next frame as it
+// starts one while it animates (platform.FrameAheadSurface).
+func (h *windowHost) frameAhead() bool {
+	s, ok := h.conn.Surface.(platform.FrameAheadSurface)
+	return ok && s.FrameAhead()
+}
+
+// framesAtOnce reports whether the surface's frames come as soon as asked
+// for: Windows', and every desktop surface's uncapped (MYGO_UNCAPPED),
+// whose next frame comes once the last was presented rather than at the
+// display's next refresh. A drawing asking for fewer frames
+// (Painter.AnimationFrameRate) then has the repaint timer keep its pace.
 func (h *windowHost) framesAtOnce() bool {
 	_, ok := h.conn.Surface.(platform.ImmediateFrameSurface)
-	return ok
+	return ok || pacing.Uncapped
 }
 
 func (h *windowHost) setFrameRate(fps float32) {
@@ -791,13 +942,17 @@ func (h *windowHost) post(fn func()) {
 // know them.
 func (h *windowHost) uiFont() {
 	if h.conn.UIFont != nil {
-		text.Shared().SetUIFamily(h.conn.UIFont())
+		h.textSystem().SetUIFamily(h.conn.UIFont())
 	}
 	if h.conn.FontRendering != nil {
 		r := h.conn.FontRendering()
-		text.Shared().SetFontRendering(r.Antialias, r.Hinting, r.Subpixels)
+		h.textSystem().SetFontRendering(r.Antialias, r.Hinting, r.Subpixels)
 	}
 }
+
+// textSystem returns the window's text system: the process's shared one,
+// which the app's windows shape and paint in together.
+func (h *windowHost) textSystem() *text.System { return text.Shared() }
 
 func (h *windowHost) setCursor(c Cursor) { h.conn.Surface.SetCursor(platform.Cursor(c)) }
 
@@ -835,7 +990,7 @@ func (h *windowHost) writeClipboardThen(s string, done func(error)) {
 	}
 	err := errNoClipboard
 	if c != nil {
-		err = c.WriteData(transfer.TextData(s), nil)
+		err = c.WriteData(transfer.TextData(s), false, nil)
 	}
 	h.post(func() { done(err) })
 }
@@ -857,7 +1012,7 @@ func (h *windowHost) readClipboardData(formats []transfer.Format) transfer.Data 
 
 func (h *windowHost) writeClipboardData(d transfer.Data) {
 	if h.conn.Clipboard != nil {
-		h.conn.Clipboard.WriteData(d, nil)
+		h.conn.Clipboard.WriteData(d, false, nil)
 	}
 }
 
@@ -874,15 +1029,28 @@ func (h *windowHost) titleBarDoubleClicked() {
 }
 
 func (h *windowHost) setMaximizeButton(r Rect) {
-	if placeMaximizeButton != nil {
-		placeMaximizeButton(h, r)
+	if place := placeMaximizeButton.Load(); place != nil {
+		(*place)(h, r)
 	}
 }
 
-// placeMaximizeButton is sendMaximizeButton once a view marked a maximize
-// button (MaximizeButton): apps that mark none don't link the backends'
-// side of it.
-var placeMaximizeButton func(h *windowHost, r Rect)
+// maximizeButtonPlacer is sendMaximizeButton once a view marked a
+// maximize button (MaximizeButton): apps that mark none don't link the
+// backends' side of it.
+type maximizeButtonPlacer func(h *windowHost, r Rect)
+
+var (
+	placeMaximizeButton atomic.Pointer[maximizeButtonPlacer]
+	linkMaximizeOnce    sync.Once
+)
+
+// linkMaximizeButton links the backends' side of the maximize button.
+func linkMaximizeButton() {
+	linkMaximizeOnce.Do(func() {
+		place := maximizeButtonPlacer(sendMaximizeButton)
+		placeMaximizeButton.Store(&place)
+	})
+}
 
 func sendMaximizeButton(h *windowHost, r Rect) {
 	if s, ok := h.conn.Surface.(platform.MaximizeButtonSurface); ok {
@@ -922,7 +1090,15 @@ func (h *windowHost) region() i18n.Region {
 // textLanguage makes the language the app shows that of the text the
 // text engine lays out without one, as Painter.Shape does.
 func (h *windowHost) textLanguage() {
-	text.Shared().SetLanguage(h.locale())
+	h.textSystem().SetLanguage(h.locale())
+}
+
+// insets are those the surface tells, as a phone's.
+func (h *windowHost) insets() platform.Insets {
+	if s, ok := h.conn.Surface.(platform.InsetSurface); ok {
+		return s.Insets()
+	}
+	return platform.Insets{}
 }
 
 func (h *windowHost) titleBar() TitleBar {
@@ -930,7 +1106,7 @@ func (h *windowHost) titleBar() TitleBar {
 		return TitleBar{}
 	}
 	t := h.conn.TitleBar()
-	return TitleBar{Height: float32(t.Height), Left: float32(t.Left), Right: float32(t.Right)}
+	return TitleBar{Height: float32(t.Height), Left: float32(t.Left), Right: float32(t.Right), Bottom: float32(t.Bottom)}
 }
 
 func (h *windowHost) vibrancy() bool {
@@ -990,7 +1166,7 @@ func (h *windowHost) placeWebViews(views []placedWebView) {
 	}
 	if slices.EqualFunc(list, h.placed, func(a, b platform.WebViewPlacement) bool {
 		return a.WebView == b.WebView && a.Frame == b.Frame && a.Clip == b.Clip && a.Width == b.Width && a.Height == b.Height &&
-			a.Radii == b.Radii && slices.Equal(a.Covers, b.Covers)
+			a.Radii == b.Radii && a.Opacity == b.Opacity && slices.Equal(a.Covers, b.Covers)
 	}) {
 		return
 	}
@@ -1010,6 +1186,16 @@ func (h *windowHost) tabIntoWebView(v NativeWebView, back bool) {
 	if n := v.SurfaceWebView(h.conn); n != nil {
 		n.TabInto(back)
 	}
+}
+
+func (h *windowHost) touchSurface() platform.TouchSurface {
+	s, _ := h.conn.Surface.(platform.TouchSurface)
+	return s
+}
+
+func (h *windowHost) stackSurface() platform.StackSurface {
+	s, _ := h.conn.Surface.(platform.StackSurface)
+	return s
 }
 
 func (h *windowHost) popupMenu(m *platform.Menu, x, y float32, chosen func(int)) {

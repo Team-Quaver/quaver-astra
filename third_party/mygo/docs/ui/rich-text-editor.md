@@ -44,6 +44,11 @@ was, sharing with it all they did not change. Keeping a version, to undo,
 to save later or to compare, costs a pointer, and a version can be read
 from any goroutine while others are made.
 
+`ParagraphStyle.QuoteDepth` keeps nested quotations separate from `Indent`,
+the level of a list item. `Quote: true` with zero depth still means one
+quotation. The depth follows paragraph splits and joins and survives undo,
+JSON, HTML and Markdown, including lists inside nested quotations.
+
 ```go
 note := richtext.TextOf(
 	richtext.Paragraph{Style: richtext.ParagraphStyle{Heading: 1}, Runs: []richtext.Run{{Text: "Groceries"}}},
@@ -87,6 +92,19 @@ paragraph its first rune comes from, as AppKit fixes paragraph styles:
 Lists are flat, as in Quill and Automerge: a paragraph's `Indent` is its
 level, and items next to each other make a list, numbered at each level from
 1 (in letters and Roman numerals below the first).
+
+Tables are flat too: a row is a paragraph whose `Row` is `HeaderRow` or
+`BodyRow`, its cells apart by tabs and a cell's lines by line separators
+(U+2028). A row and the body rows right after it at the same depth of
+quotation and indentation are one table, as paragraphs of code next to
+each other are one block; a table starts with a header row, or with body
+rows when the app made none. Each row's `Columns` holds the table's
+alignments, a letter a column (`l`, `c`, `r`, or `-` for none), as a
+Markdown table's delimiter row; the first row's are the table's. A cell
+holds one paragraph of text, as GFM's tables do. A header row shows bold,
+at the theme's `TableHeaderWeight` (700), without its text being bold. A
+table copied as HTML is its rows as paragraphs, the header's bold, as
+before rows.
 
 A paragraph's `ID` is the app's name for it, as the key of what the app keeps
 about it, such as notes or a timeline. The editor does not show it, and it
@@ -189,6 +207,25 @@ made through the document. `EditorOptions` set:
 - `OnLink`, to open links itself instead of the system;
 - `OnLinkCommand`, to ask for a link's URL on ⌘K, as in a popover;
 - `TagStyle`, to style the runs that carry a `Tag`.
+- `Menu`, to build the context menu in place of the editor's own, as an app
+  with a menu of its own opens it;
+- `OnKey`, asked about a key before the editor acts on it, as an app's
+  popup over the text (a list of completions, placed at
+  `Document.CaretRect`) takes the arrows, Enter and Escape: true takes the
+  key;
+- `Spans`, given the spans a paragraph is drawn as and returning them
+  split, colored or spaced otherwise, their text the same, as an app colors
+  a block of code by its language or spaces the letters; change
+  `SpansVersion` when what it does changes, for the paragraphs to be laid
+  out again;
+- `Space`, given a paragraph and returning the room in DIPs to leave
+  above it, more than the theme's, as a list opens a place where an item
+  dragged would go; less than zero takes room away from the theme's, down
+  to none, as a rule's paragraph sits closer to the text around it;
+- `HideMarker`, given a paragraph of a list and its style and reporting
+  whether the editor leaves its marker (a bullet, a number, a task's box)
+  unpainted, as an app draws the markers of some lists itself; the room
+  stays, and a click on a task's box still checks it;
 - `Theme`, how the text looks (see [Theme](#theme)).
 
 The keys are those of word processors, with Control in place of Command off
@@ -236,10 +273,11 @@ focus. Paste and Match Style pastes plain text in the typing attributes.
 `EditorOptions.Theme` sets how the text looks: the colors of text, muted
 text, links, the caret and the selection; the font, size and colors of
 code, within text and in blocks, and the corners and room of blocks of
-code; each level of heading's size, weight, color and room above and
-below; the first-line indent of body paragraphs and the room between
-them; the indentation of lists, the colors of their markers and check
-boxes; the bar and text of quotations; and the padding of `Editor`,
+code; each level of heading's size, weight, color, line height and room
+above and below; the first-line indent of body paragraphs and the room
+between them; the indentation of lists, the colors of their markers and
+check boxes; the bar and text of quotations; a table's grid, header,
+cells' padding and room around it; and the padding of `Editor`,
 which replaces the window theme's. What it leaves zero takes the
 value of `DefaultTheme` for the window's theme, so that a theme sets only
 what it changes, and follows the window into dark mode:
@@ -268,6 +306,23 @@ default, as in notes. For prose, set them apart in either of two ways:
   indented.
 - `ParagraphSpacing` puts room between two body paragraphs, as prose on
   screens does. Headings keep their own room above and below.
+
+A heading's lines take the text's line height, `Font.LineHeight`, times
+its size, unless its `LineHeight` sets another, in ems of its size: a type
+scale gives large headings tighter leading than the text. A line is never
+shorter than its font's ascent and descent, which differ from one
+platform's font to another's: Segoe UI's on Windows are 1.33 ems, so lines
+of 30 under a heading of 24 come out 31.9 there.
+
+```go
+// Text of 15 on lines of 22, a first heading of 24 on lines of 30.
+richtext.Editor(c, doc, richtext.EditorOptions{
+	Font: ui.Font{Size: 15, LineHeight: 22.0 / 15},
+	Theme: &richtext.Theme{Headings: [6]richtext.HeadingStyle{
+		{Size: 24.0 / 15, LineHeight: 30.0 / 24},
+	}},
+})
+```
 
 ```go
 richtext.EditorBase(c, app.doc, richtext.EditorOptions{Theme: &richtext.Theme{
@@ -310,6 +365,89 @@ lines up with its first line. `VisibleParagraphs` lays out only what is in
 view, as painting does, so it costs as little in a long document as in a
 short one. It returns nil until an editor showed the document.
 
+## The caret on screen
+
+`Document.CaretRect` returns where the editor shows the caret, focused or
+not: a line as high as the caret's, in DIPs from the top left of the
+editor's element, scrolled, and whether it is in view. Read it as the view
+builds to place a popup at the caret, as completions after a `/` or an `@`,
+whose arrows, Enter and Escape `OnKey` takes. Put the popup in a box with
+the editor, placed at the bottom of the caret:
+
+```go
+caret, ok := app.doc.CaretRect()
+ui.Box(c).Fill().Children(func() {
+	richtext.EditorBase(c, app.doc, richtext.EditorOptions{OnKey: app.completionKey}).Fill()
+	if app.completing && ok {
+		ui.Column(c).Absolute().Left(caret.X).Top(caret.Y + caret.H + 4).Children(func() {
+			for _, s := range app.completions {
+				ui.Text(c, s)
+			}
+		})
+	}
+})
+```
+
+As with the paragraphs, the caret is where the editor paints it in that
+frame: one that moves it from where it was read, as the user types, the
+editor scrolls or its width changes, builds another, so the popup follows
+the caret. `ok` is false until an editor showed the document, and while the
+caret is scrolled out of view, where the popup hides.
+
+## Scrolling
+
+The editor scrolls itself: with the wheel, its scroll bar, a selection
+dragged to its edges, and to keep the caret in view. `Document.ScrollBy`
+and `Document.ScrollToParagraph` scroll the editor that showed the
+document last, as far as its text goes, and ask for a frame to paint it:
+
+| Method | Does |
+|---|---|
+| `ScrollBy(dy)` | scrolls by `dy` DIPs, down when positive, and reports whether it moved |
+| `ScrollToParagraph(i, align)` | lines paragraph `i` up with the editor's top, middle or bottom (`ui.ScrollStart`, `ui.ScrollCenter`, `ui.ScrollEnd`), or scrolls as little as shows it (`ui.ScrollNearest`), as an element's `ScrollIntoView` does |
+
+An app that drags something of its own over the text, as a block by a
+handle beside it, scrolls the editor while the pointer is near its top or
+bottom edge, as the editor does while the user drags a selection there:
+
+```go
+// y is the pointer's height in the editor's element, h the element's.
+if app.dragging {
+	switch y, h := app.dragY, app.editorH; {
+	case y < 24:
+		app.doc.ScrollBy(y - 24)
+		c.After(16 * time.Millisecond)
+	case y > h-24:
+		app.doc.ScrollBy(y - (h - 24))
+		c.After(16 * time.Millisecond)
+	}
+}
+```
+
+Both lay out what is in view as they scroll, so that `VisibleParagraphs`
+and `CaretRect` read after them give where the paragraphs and the caret
+went, and both do nothing until an editor showed the document.
+
+The editor keeps its place by the first paragraph in view: what grows
+above it, as a paragraph laid out for the first time, moves nothing on
+screen, and what grows below its top moves what is below. While the
+editor has the keyboard focus and is scrolled down its text, it keeps its
+place by the caret's paragraph instead, when that is in view, as browsers
+prefer the focused editable element (CSS Scroll Anchoring's priority
+candidates): what grows between the top of the view and the caret, as the
+room `EditorOptions.Space` leaves or an edit, moves the text above it up,
+and the line being typed stays. An editor scrolled to its top stays there.
+An edit of several replacements keeps the place the same way, following
+them one by one: a paragraph moved from above the view into it in one
+`Document.Edit` leaves the paragraphs in view that did not move where they
+were, and so do undoing and redoing the move. What such an edit puts right
+where the first paragraph in view starts goes above the view, as browsers'
+scroll anchoring keeps the first node in view below what is added before
+it, so undoing a move puts the view back; an edit of one replacement shows
+it at the top of the view, as ever. Undo and redo follow a step's
+replacements up to 16 of them; a longer step, as typing a while, is one
+region, and the view goes where it did before.
+
 ## Typing at the edges of formats
 
 Text typed takes the attributes of the character before the caret. At the
@@ -323,6 +461,45 @@ rules, measured on macOS 27, and those of ProseMirror, Lexical and Quill:
 - After the text before the caret is deleted, typing gets its attributes
   until the caret moves: delete a bold word and type, and the text is bold.
 - After Enter, typing keeps the attributes typed before it.
+
+## Tables
+
+A table's cells are laid out side by side, each at its column's width and
+wrapping there, and a row is as tall as its tallest cell. Columns take
+their widths from what they hold, as a browser lays out a table: each as
+wide as its widest cell on one line, so a table that fits is as wide as
+its cells and typing widens only the column typed in; when that is wider
+than the editor, the columns narrower than an equal share keep their width
+and the others share the rest. The cells measured are those of a table's
+first 100 rows, so a long table lays out as fast as a short one and its
+columns stay as it scrolls; the rows after them wrap at those widths. The
+widths are worked out again only when an edit changes the table. The
+theme sets the rest of
+its look: `TableBorder` draws the grid (the window theme's `Border` by
+default), `TableHeaderBackground` fills the header (as blocks of code are
+filled, by default) and `TableHeaderWeight` weighs its text (700),
+`TableCellPadding` is the room around a cell's text (0.6 em across, 0.4 em
+down), and `TableSpacing` the room above and below the table (0.6 em). The
+rows touch.
+
+- Tab and Shift-Tab go to the end of the next cell and of the one before,
+  across rows. Tab in the last cell adds a row.
+- Enter adds a row below. On an empty last row it leaves the table, as on
+  an empty item of a list; on a header alone, empty, the table goes.
+- Backspace at a cell's start and Delete at its end do nothing, so cells
+  never merge. A selection across cells clears their text and keeps the
+  cells. A selection that holds a whole table, from its first row's start
+  to its last row's end, takes the table away with it, as select all and
+  Delete, Cut or typing do. What is typed or pasted in a cell is its
+  text: its paragraphs the cell's lines, its tabs spaces, its formats
+  kept.
+- Backspace and Delete take away an empty paragraph next to a table and
+  leave the table as it was.
+- ↑ and ↓ go to the row above or below when they leave a cell's lines.
+
+A table copied is the editor's own format, which pastes it back as a table,
+and plain text with its cells apart by tabs, which spreadsheets paste as
+cells.
 
 ## Attachments
 
@@ -404,6 +581,11 @@ in `ui/richtext`).
 - underlines as `<u>`, and as `<strong>`, `<em>` and `<del>` the marks
   that Markdown's delimiters cannot open or close where they are, as bold
   "foo." right before "bar".
+- tables, as GFM's: the header, the delimiter row with the first row's
+  alignments, then the rows, each with as many cells as the widest, the
+  pipes in cells escaped and their line breaks as `<br>`, outside code
+  spans and marks. Rows with no header go under an empty one, as Markdown
+  has no table without.
 
 Alignment, fonts and colors have no Markdown and are left out.
 
@@ -411,5 +593,8 @@ Alignment, fonts and colors have no Markdown and are left out.
 CommonMark with GitHub's extensions and footnotes, with the parser of
 [Markdown views](markdown.md) (`ui/markdown/parser`). A list item's
 paragraphs after its first are indented under it, and a table's rows are
-paragraphs of their cells apart by tabs. Math stays as written, as the
-editor does not show it. What `Markdown` writes reads back the same.
+rows, with as many cells as its header, as GitHub shows them; a header's
+text reads as it's written, not bold, as it was when the rows were
+paragraphs, for it shows bold by the theme. Math stays as written, as the
+editor does not show it. What `Markdown` writes reads back the same, but
+for the empty header of rows that had none.

@@ -78,15 +78,15 @@ func TestBinaryPlist(t *testing.T) {
 }
 
 func TestPackagingArgs(t *testing.T) {
-	if got := codesignArgs("A.app", "-", "", true); !slices.Equal(got, []string{"--force", "--deep", "--sign", "-", "A.app"}) {
+	if got := codesignArgs("A.app", "-", "", true, true); !slices.Equal(got, []string{"--force", "--deep", "--sign", "-", "A.app"}) {
 		t.Errorf("ad hoc: %q", got)
 	}
-	got := codesignArgs("A.app", "Developer ID Application: X", "e.plist", true)
+	got := codesignArgs("A.app", "Developer ID Application: X", "e.plist", true, true)
 	want := []string{"--force", "--deep", "--sign", "Developer ID Application: X", "--options", "runtime", "--timestamp", "--entitlements", "e.plist", "A.app"}
 	if !slices.Equal(got, want) {
 		t.Errorf("production: %q", got)
 	}
-	if got := codesignArgs("A.app", "Apple Development: X", "", false); slices.Contains(got, "--timestamp") {
+	if got := codesignArgs("A.app", "Apple Development: X", "", false, true); slices.Contains(got, "--timestamp") {
 		t.Errorf("development builds need no timestamp: %q", got)
 	}
 	for _, fs := range []string{"HFS+", "APFS"} {
@@ -229,6 +229,46 @@ func TestBuildDMGOnAPFS(t *testing.T) {
 	mnt := checkDMG(t, dmg, icns)
 	if out, err := exec.Command("diskutil", "info", mnt).Output(); err != nil || !strings.Contains(string(out), "APFS") {
 		t.Errorf("the volume is not APFS: %v\n%s", err, out)
+	}
+}
+
+// TestBuildDMGNotarized notarizes the app before copying it into the
+// image, so that the copy users install has the ticket stapled to it, then
+// the image, with an xcrun that accepts what is submitted and staples a
+// ticket where stapling writes it.
+func TestBuildDMGNotarized(t *testing.T) {
+	c, app, _ := dmgTestApp(t)
+	c.MacOS.Notarize = &Notarize{KeychainProfile: "notary"}
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	script := `#!/bin/sh
+case "$1 $2" in
+"notarytool submit")
+	echo "submit $(basename "$3") $(unzip -Z1 "$3" 2>/dev/null | grep -c '^DMG Test.app/Contents/Info.plist$')" >> '` + log + `'
+	echo '{"id": "1", "status": "Accepted"}';;
+"stapler staple")
+	echo "staple $(basename "$3")" >> '` + log + `'
+	if [ -d "$3" ]; then echo ticket > "$3/Contents/CodeResources"; fi;;
+*) exit 1;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "xcrun"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	dmg, err := buildDMG(c, app, filepath.Dir(app), runtime.GOARCH, buildOptions{sign: "-"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(log)
+	want := "submit DMG Test.zip 1\nstaple DMG Test.app\nsubmit " + filepath.Base(dmg) + " 0\nstaple " + filepath.Base(dmg) + "\n"
+	if string(data) != want {
+		t.Errorf("xcrun ran\n%s\nwant\n%s", data, want)
+	}
+	mnt := attachDMG(t, dmg)
+	if got, err := os.ReadFile(filepath.Join(mnt, "DMG Test.app", "Contents", "CodeResources")); string(got) != "ticket\n" {
+		t.Errorf("the image's app has no ticket stapled: %q %v", got, err)
 	}
 }
 

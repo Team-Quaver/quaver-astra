@@ -1,8 +1,9 @@
-//go:build linux && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64)
 
 package linux
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -12,11 +13,12 @@ import (
 
 // gtk-layer-shell makes panels surfaces of the wlr-layer-shell protocol
 // on Wayland compositors that speak it (Sway, Hyprland, KDE Plasma,
-// COSMIC…), as launchers there do (Ulauncher, Walker, anyrun): above
+// COSMIC…), as launchers there do (Ulauncher, Walker, anyrun), and
+// overlays too (overlayWindow), as on-screen displays there are: above
 // other windows, full-screen ones too, on the output where they are put,
 // out of the taskbar. Wayland lets other windows do none of that. The
 // library is optional: without it, or where the compositor does not speak
-// the protocol (GNOME), a panel is a window as others.
+// the protocol (GNOME), a panel or an overlay is a window as others.
 var (
 	layerOnce      sync.Once
 	layerSupported bool
@@ -29,7 +31,8 @@ var (
 	gtkLayerSetMargin                func(w ptr, edge int32, margin int32)
 	gtkLayerSetMonitor               func(w ptr, monitor ptr)
 	gtkLayerSetKeyboardMode          func(w ptr, mode int32) // 0.6
-	gtkLayerSetKeyboardInteractivity func(w ptr, v bool)     // before 0.6
+	gtkLayerSetExclusiveZone         func(w ptr, zone int32)
+	gtkLayerSetKeyboardInteractivity func(w ptr, v bool) // before 0.6
 	gdkDisplayGetMonitorAtPoint      func(d ptr, x, y int32) ptr
 )
 
@@ -39,12 +42,13 @@ const (
 	edgeLeft = 0 // GtkLayerShellEdge
 	edgeTop  = 2
 
-	keyboardExclusive = 1 // GtkLayerShellKeyboardMode
+	keyboardNone      = 0 // GtkLayerShellKeyboardMode
+	keyboardExclusive = 1
 	keyboardOnDemand  = 2
 )
 
 // loadLayerShell loads gtk-layer-shell once, and reports whether panels
-// can be layer surfaces.
+// and overlays can be layer surfaces.
 func loadLayerShell() bool {
 	layerOnce.Do(func() {
 		lib, err := open("libgtk-layer-shell.so.0")
@@ -58,6 +62,7 @@ func loadLayerShell() bool {
 			bind(lib, &gtkLayerSetAnchor, "gtk_layer_set_anchor") &&
 			bind(lib, &gtkLayerSetMargin, "gtk_layer_set_margin") &&
 			bind(lib, &gtkLayerSetMonitor, "gtk_layer_set_monitor") &&
+			bind(lib, &gtkLayerSetExclusiveZone, "gtk_layer_set_exclusive_zone") &&
 			bind(libGDK, &gdkDisplayGetMonitorAtPoint, "gdk_display_get_monitor_at_point")
 		if !bind(lib, &gtkLayerSetKeyboardMode, "gtk_layer_set_keyboard_mode") {
 			ok = ok && bind(lib, &gtkLayerSetKeyboardInteractivity, "gtk_layer_set_keyboard_interactivity")
@@ -90,21 +95,82 @@ func (w *window) initLayer() bool {
 	return true
 }
 
+// overlayWindow tells whether a window is one that floats above what the
+// user watches, as subtitles, a desktop pet or a timer: always on top, out
+// of the taskbar, without a frame, and nobody's child. Under Wayland,
+// which ignores keep-above, initOverlay makes it a layer surface.
+func overlayWindow(o *platform.WindowOptions) bool {
+	return o.AlwaysOnTop && o.SkipTaskbar && o.Frameless && !o.Panel && o.Flyout == nil && o.Parent == nil
+}
+
+// initOverlay makes a new always-on-top window a layer surface where it can
+// be one, before GTK realizes it, and reports whether it did: on the
+// overlay layer, above full-screen windows too, where the window's bounds
+// put it on its output, whatever the desktop's panels reserve, and taking
+// the keyboard only when clicked.
+func (w *window) initOverlay() bool {
+	w.overlay = true
+	if !w.initLayer() {
+		w.overlay = false
+		return false
+	}
+	gtkLayerSetExclusiveZone(w.win, -1)
+	return true
+}
+
 // layerKeyboard asks for the keyboard of a layer surface as it shows,
-// or not, as ShowInactive shows it. Compositors give the keyboard to a
-// surface that asks for it alone (exclusive), not to one that would take
-// it on demand, which only a click on it gets, and Sway takes it back from
-// a surface that goes from one to the other: a panel keeps the keyboard
-// while it shows, as launchers do, which blurs it only as it hides.
-// Before gtk-layer-shell 0.6, a panel always asks for it.
+// or not, as ShowInactive shows it (layerMode).
 func (w *window) layerKeyboard(take bool) {
+	old := gtkLayerSetKeyboardMode == nil
+	var mode int32
+	mode, w.layerWaits = layerMode(take, w.overlay, old, w.b.onKWin)
+	if old {
+		gtkLayerSetKeyboardInteractivity(w.win, mode == keyboardExclusive)
+	} else {
+		gtkLayerSetKeyboardMode(w.win, mode)
+	}
+}
+
+// layerMode is the keyboard mode a layer surface asks for as it shows, and
+// whether it waits for the first press on it to take the keyboard
+// (layerPressed). Compositors give the keyboard to a surface that asks for
+// it alone (exclusive), and Sway takes it back from a surface that goes from
+// one to the other: a panel keeps the keyboard while it shows, as launchers
+// do, which blurs it only as it hides. An overlay never asks for it: it
+// takes it on demand, so that the app under it keeps the keyboard. Sway
+// gives the keyboard to a surface on demand at a press on it, and only if it
+// was on demand already, but KWin activates it as it maps, and as it goes on
+// demand: on KWin, one that shows inactive takes none until the first press
+// on it. Before gtk-layer-shell 0.6, which has no mode on demand, a panel
+// that shows inactive asks for the keyboard alone at the first press on it,
+// which every compositor gives it then, and an overlay never takes it.
+func layerMode(take, overlay, old, kwin bool) (mode int32, waits bool) {
 	switch {
-	case gtkLayerSetKeyboardMode == nil:
-		gtkLayerSetKeyboardInteractivity(w.win, true)
-	case take:
-		gtkLayerSetKeyboardMode(w.win, keyboardExclusive)
+	case old && overlay:
+		return keyboardNone, false
+	case old && take:
+		return keyboardExclusive, false
+	case old, !take && kwin:
+		return keyboardNone, true
+	case overlay, !take:
+		return keyboardOnDemand, false
 	default:
+		return keyboardExclusive, false
+	}
+}
+
+// layerPressed lets a layer surface shown inactive take the keyboard, as a
+// press on any other window gives it, once the user presses on it.
+func (w *window) layerPressed() {
+	if !w.layerWaits {
+		return
+	}
+	w.layerWaits = false
+	switch {
+	case gtkLayerSetKeyboardMode != nil:
 		gtkLayerSetKeyboardMode(w.win, keyboardOnDemand)
+	case !w.overlay:
+		gtkLayerSetKeyboardInteractivity(w.win, true)
 	}
 }
 
@@ -141,6 +207,68 @@ func (w *window) setLayerBounds(r platform.Rect) {
 func (w *window) sizeLayer(width, height int32) {
 	gtkWidgetSetSizeRequest(w.win, width, height)
 	gtkWindowResize(w.win, width, height)
+}
+
+// layerMove is a move of a layer surface by the pointer, or a resize from
+// one of its edges, which the compositor does for toplevels only.
+type layerMove struct {
+	edge  int32         // the GdkWindowEdge resized, or -1 to move
+	start platform.Rect // the bounds as the button pressed
+}
+
+// moveLayer moves or resizes a layer surface after the pointer while the
+// button stays down, and reports whether it still does. The pointer's
+// coordinates count from the surface, which moves under it: it has gone
+// as far as the surface moved, and as the pointer moved in it since the
+// press.
+func (w *window) moveLayer(event ptr) bool {
+	// GdkEventMotion: state 48, x_root 64, y_root 72.
+	if field[uint32](event, 48)&(1<<8) == 0 {
+		w.layerMove = nil
+		return false
+	}
+	m, now := w.layerMove, w.layerBounds()
+	dx := now.X - m.start.X + int(math.Round(field[float64](event, 64)-w.press.rootX))
+	dy := now.Y - m.start.Y + int(math.Round(field[float64](event, 72)-w.press.rootY))
+	r := m.start
+	if m.edge < 0 {
+		r.X, r.Y = r.X+dx, r.Y+dy
+	} else {
+		// GdkWindowEdge: NORTH_WEST 0, NORTH 1, NORTH_EAST 2, WEST 3,
+		// EAST 4, SOUTH_WEST 5, SOUTH 6, SOUTH_EAST 7.
+		e := m.edge
+		west, east := e == 0 || e == 3 || e == 5, e == 2 || e == 4 || e == 7
+		north, south := e <= 2, e >= 5
+		switch {
+		case west:
+			r.Width -= dx
+		case east:
+			r.Width += dx
+		}
+		switch {
+		case north:
+			r.Height -= dy
+		case south:
+			r.Height += dy
+		}
+		width, height := w.constrain(int32(r.Width), int32(r.Height))
+		r.Width, r.Height = int(width), int(height)
+		// The opposite edges stay where they were.
+		if west {
+			r.X = m.start.X + m.start.Width - r.Width
+		}
+		if north {
+			r.Y = m.start.Y + m.start.Height - r.Height
+		}
+	}
+	if r.X != now.X || r.Y != now.Y {
+		w.placeLayer(r.X, r.Y)
+		w.h.Moved() // Wayland tells no window where it is: the move does
+	}
+	if m.edge >= 0 && (r.Width != now.Width || r.Height != now.Height) {
+		w.sizeLayer(int32(r.Width), int32(r.Height))
+	}
+	return true
 }
 
 // layerBounds returns where a layer surface is: where it was put, or the

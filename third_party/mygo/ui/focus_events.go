@@ -61,6 +61,11 @@ func (rt *engine) passFocus() {
 	if !rt.windowFocused {
 		now = 0
 	}
+	if rt.spacePressed != 0 && rt.spacePressed != now {
+		// The button Space held lost the focus: it clicks no more as
+		// Space goes up, though the focus may come back before it does.
+		rt.spacePressed = 0
+	}
 	if rt.leftRead && rt.leftSaw != now {
 		rt.focusFrom = rt.leftSaw
 		rt.consumed, rt.animating = true, true
@@ -89,12 +94,12 @@ func (c *context) FocusTakesText() bool { return c.rt.focusTakesText() }
 // focusTakesText is FocusTakesText.
 func (rt *engine) focusTakesText() bool {
 	s := rt.states[rt.focused]
-	if s == nil || !rt.windowFocus() {
+	if s == nil || s.flags&flagDisabled != 0 || !rt.windowFocus() {
 		return false
 	}
 	// As updateTextInput has the window take text.
 	if s.textClient != nil {
-		return s.flags&flagDisabled == 0 && (s.editor == nil || !s.editor.readOnly)
+		return s.editor == nil || !s.editor.readOnly
 	}
 	return s.editor == nil && s.input != nil && s.takesText
 }

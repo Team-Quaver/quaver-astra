@@ -197,12 +197,18 @@ func (e *node) insideReposed() bool {
 // the elements inside it, as commitElement sets them.
 func (e *node) updateWorld() {
 	w := e.transformAt(e.x, e.y)
+	var base scene.Affine
 	if e.parent != nil && e != e.c.overlay {
-		w = e.parent.world.Mul(w)
+		base = e.parent.world
+		if touch := touchFuncs.Load(); touch != nil && e.parent.scrolls() {
+			base = touch.contentStretch(base, e.parent)
+		}
+		w = base.Mul(w)
 	}
 	e.world = w
+	e.pinWorld = pinsOnly(e, base)
 	if e.st != nil {
-		e.st.world = w
+		e.st.world, e.st.reposed = w, true
 	}
 	for c := e.first; c != nil; c = c.next {
 		c.updateWorld()

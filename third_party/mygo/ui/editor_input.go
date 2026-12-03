@@ -265,9 +265,29 @@ func (w *widgetTextInput) UnmarkText() {
 	w.publish()
 }
 
+// SetTextSelection moves the selection, as an on-screen keyboard does.
+func (w *widgetTextInput) SetTextSelection(r TextInputRange) {
+	w.prepare()
+	ed := w.ed
+	if ed.password {
+		return
+	}
+	ed.commitCompose()
+	a, z := ed.buf.runeAtUTF16(r.Start), ed.buf.runeAtUTF16(r.End)
+	// A whole new selection, as the app's SetTextSelection makes: one that
+	// Shift and the arrows or a drag made is kept as visual ranges, which
+	// would otherwise stay selected.
+	ed.editorSelection = editorSelection{anchor: a, caret: z}
+	ed.hasDesired = false
+	if ed.area != nil {
+		ed.area.reveal = true
+	}
+	w.publish()
+}
+
 func (w *widgetTextInput) layout() *text.Layout {
 	ed := w.ed
-	if ed.layout != nil && (ed.layoutVersion != ed.buf.version || ed.layoutCompose != ed.compose || ed.layoutPassword != ed.password || ed.layoutGeneration != textSystem().Generation()) {
+	if ed.layout != nil && (ed.layoutVersion != ed.buf.version || ed.layoutCompose != ed.compose || ed.layoutPassword != ed.password || ed.layoutGeneration != ed.sys.Generation()) {
 		params := ed.layout.Params
 		params.Text = ed.displayText()
 		params.Spans = ""
@@ -345,7 +365,7 @@ func (w *widgetTextInput) IndexForPoint(p Point) (int, bool) {
 	}
 	var position text.CaretPosition
 	if a := w.ed.area; a != nil {
-		position = a.documentPositionAt(w.ed, p.X-w.ed.originX, float64(p.Y-w.ed.originY)+a.scroll)
+		position = a.documentPositionAt(w.ed, p.X-w.ed.originX+w.ed.scrollX, float64(p.Y-w.ed.originY)+a.scroll)
 	} else {
 		l := w.layout()
 		position = l.PositionAt(p.X-w.ed.originX+w.ed.scrollX, p.Y-w.ed.originY)

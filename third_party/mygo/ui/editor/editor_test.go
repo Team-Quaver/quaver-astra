@@ -2,11 +2,13 @@ package editor
 
 import (
 	"bytes"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/internal/rope"
@@ -125,6 +127,56 @@ func TestCodeEditorTyping(t *testing.T) {
 	ct.want("([abc])")
 }
 
+func TestCodeEditorAutoPairCJK(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lang string
+		init string
+		typ  string
+		want string
+	}{
+		// Symmetric quotes and backticks auto-pair after CJK characters.
+		{name: "double-quote-after-han", lang: "go", init: "中|", typ: `"`, want: `中"|"`},
+		{name: "single-quote-after-han", lang: "python", init: "中文|", typ: `'`, want: `中文'|'`},
+		{name: "backtick-after-han", lang: "markdown", init: "中文|", typ: "`", want: "中文`|`"},
+		{name: "quote-after-hiragana", lang: "go", init: "あ|", typ: `"`, want: `あ"|"`},
+		{name: "quote-after-katakana", lang: "go", init: "ア|", typ: `"`, want: `ア"|"`},
+		{name: "quote-after-hangul", lang: "go", init: "한|", typ: `"`, want: `한"|"`},
+		{name: "backtick-after-hiragana", lang: "markdown", init: "あ|", typ: "`", want: "あ`|`"},
+		// Brackets and quotes auto-pair before closing CJK/smart brackets and trailing punctuation.
+		{name: "paren-before-cjk-period", lang: "markdown", init: "你好|。", typ: "(", want: "你好(|)。"},
+		{name: "bracket-before-cjk-comma", lang: "markdown", init: "你好|，", typ: "[", want: "你好[|]，"},
+		{name: "paren-before-cjk-comma", lang: "markdown", init: "|，", typ: "(", want: "(|)，"},
+		{name: "paren-before-cjk-closing-paren", lang: "markdown", init: "|）", typ: "(", want: "(|)）"},
+		{name: "paren-before-cjk-closing-corner", lang: "markdown", init: "「你好|」", typ: "(", want: "「你好(|)」"},
+		{name: "quote-after-han-before-cjk-period", lang: "go", init: "你好|。", typ: `"`, want: `你好"|"。`},
+		{name: "quote-before-cjk-closing-quote", lang: "go", init: "你好|”", typ: `"`, want: `你好"|"”`},
+		{name: "paren-before-cjk-closing-single-quote", lang: "markdown", init: "‘你好|’", typ: "(", want: "‘你好(|)’"},
+		{name: "paren-before-cjk-tilde", lang: "markdown", init: "你好|～", typ: "(", want: "你好(|)～"},
+		{name: "paren-before-cjk-middle-dot", lang: "markdown", init: "你好|·", typ: "(", want: "你好(|)·"},
+		// Do not auto-pair before opening CJK/smart brackets/quotes or general fullwidth symbols.
+		{name: "no-autopair-before-fullwidth-open-paren", lang: "markdown", init: "|（a）", typ: "(", want: "(|（a）"},
+		{name: "no-autopair-before-cjk-open-corner", lang: "go", init: "|「a」", typ: `"`, want: `"|「a」`},
+		{name: "no-autopair-before-smart-open-double-quote", lang: "markdown", init: "|“a”", typ: "(", want: "(|“a”"},
+		{name: "no-autopair-before-smart-open-single-quote", lang: "markdown", init: "|‘a’", typ: "(", want: "(|‘a’"},
+		{name: "no-autopair-before-fullwidth-hash", lang: "markdown", init: "|＃a", typ: "(", want: "(|＃a"},
+		{name: "no-autopair-before-fullwidth-quote", lang: "markdown", init: "|＂a", typ: "(", want: "(|＂a"},
+		// Latin contractions and trailing word characters still do not auto-pair.
+		{name: "latin-contraction", lang: "python", init: "don|", typ: `'`, want: "don'|"},
+		{name: "latin-contraction-before-ascii-apostrophe", lang: "python", init: "don|'t", typ: `'`, want: "don'|'t"},
+		{name: "latin-contraction-before-curly-apostrophe", lang: "python", init: "don|’t", typ: `'`, want: "don'|’t"},
+		{name: "latin-double-quote", lang: "go", init: "word|", typ: `"`, want: `word"|`},
+		// Do not auto-pair immediately before another Han character.
+		{name: "before-han-char", lang: "go", init: "中|文", typ: `"`, want: `中"|文`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ct := newEditorTest(t, tc.lang, tc.init)
+			ct.typ(tc.typ)
+			ct.want(tc.want)
+		})
+	}
+}
+
 func TestCodeEditorNewline(t *testing.T) {
 	ct := newEditorTest(t, "go", "func main() {|}")
 	ct.key(0, ui.KeyEnter)
@@ -208,6 +260,92 @@ func TestCodeEditorScrollbar(t *testing.T) {
 		t.Fatal("dragging the horizontal scroll bar did not scroll")
 	}
 	ct.want("|" + strings.Repeat("x", 200))
+}
+
+// A State's Scrollbar styles the editor's bar: its width and thumb, and
+// the thumb's rest, hover and drag colors, as a scroll container's.
+func TestCodeEditorScrollbarStyle(t *testing.T) {
+	ct := newEditorTest(t, "go", "|"+strings.Repeat("line\n", 200))
+	thumb, hover, active := ui.RGB(240, 20, 30), ui.RGB(20, 240, 30), ui.RGB(20, 30, 240)
+	ct.st.Scrollbar = ui.ScrollbarStyle{TrackWidth: 20, ThumbWidth: 8, Thumb: thumb, Hover: hover, Active: active}
+	ct.tt.Move(300, 200)
+	ct.tt.Frame()
+	if got := ct.st.ed.barWidth(); got != 20 {
+		t.Fatalf("the bar is %v DIPs wide, want 20", got)
+	}
+	if got := ct.st.ed.trackWidth(); got != 20 {
+		t.Fatalf("the bar takes %v DIPs of the text, want 20", got)
+	}
+	pixel := func(x, y float32) ui.Color {
+		img := ct.tt.Image()
+		s := float32(img.Bounds().Dx()) / 600
+		c := img.RGBAAt(int(x*s), int(y*s))
+		return ui.Color{R: c.R, G: c.G, B: c.B, A: c.A}
+	}
+	// The 20 DIP bar is at x 580 to 600; the 8 DIP thumb is centered in
+	// it, x 586 to 594, from y 2 to 26.
+	if got := pixel(590, 10); got != thumb {
+		t.Errorf("the thumb is %v, want %v", got, thumb)
+	}
+	ct.tt.Move(590, 200)
+	ct.tt.Frame()
+	if got := pixel(590, 10); got != hover {
+		t.Errorf("the hovered thumb is %v, want %v", got, hover)
+	}
+	ct.tt.Press(590, 10)
+	ct.tt.Frame()
+	if got := pixel(590, 10); got != active {
+		t.Errorf("the dragged thumb is %v, want %v", got, active)
+	}
+	ct.tt.Release(590, 10)
+}
+
+// A theme's ScrollbarStyle width reaches the editor's bar, though the
+// editor is 10 DIPs wide by default.
+func TestCodeEditorScrollbarThemeWidth(t *testing.T) {
+	st := &State{Buffer: NewBuffer(strings.Repeat("line\n", 200))}
+	tt := ui.NewTester(func(c *ui.Context) {
+		th := *c.Theme()
+		th.ScrollbarStyle.TrackWidth = 16
+		c.SetTheme(&th)
+		View(c, st).Fill()
+	}, 600, 400)
+	tt.Frame()
+	if got := st.ed.barWidth(); got != 16 {
+		t.Fatalf("the bar is %v DIPs wide, want the theme's 16", got)
+	}
+}
+
+// A track under the marks of changes leaves them showing: the editor
+// paints the track, then the marks, then the thumb.
+func TestCodeEditorScrollbarTrackUnderMarks(t *testing.T) {
+	var old, nw strings.Builder
+	for i := 0; i < 200; i++ {
+		line := fmt.Sprintf("line %d\n", i)
+		old.WriteString(line)
+		if i == 150 {
+			line = "changed\n"
+		}
+		nw.WriteString(line)
+	}
+	st := &State{Buffer: NewBuffer(nw.String()), DiffBase: NewBuffer(old.String())}
+	track := ui.RGB(0, 0, 255)
+	st.Scrollbar = ui.ScrollbarStyle{TrackWidth: 14, ThumbWidth: 10, Track: track}
+	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill() }, 800, 500)
+	tt.SetScale(1)
+	tt.Frame()
+	ed := st.ed
+	img := tt.Image()
+	span := float32(ed.scrollMax()) + ed.viewH
+	y := int(float32(ed.view.heights.top(150))/span*500) + 1
+	// The change's mark is the first 3 DIPs of the 14 DIP bar.
+	if got := img.RGBAAt(800-14+1, y); (ui.Color{R: got.R, G: got.G, B: got.B, A: got.A}) == track {
+		t.Fatalf("the track covers the change's mark at y %d", y)
+	}
+	// Below the change, the track shows.
+	if got := img.RGBAAt(800-14+1, 400); (ui.Color{R: got.R, G: got.G, B: got.B, A: got.A}) != track {
+		t.Errorf("the track at y 400 is %v, want %v", got, track)
+	}
 }
 
 // TestCodeEditorAutoscroll checks that a selection dragged past the
@@ -359,6 +497,30 @@ func TestCodeEditorMultiCursor(t *testing.T) {
 	ct.want("[a] b [a] c [a]")
 }
 
+// A columnar selection (Alt+Shift drag) goes on as the wheel scrolls the
+// view under the held pointer, to the lines that come under it.
+func TestCodeEditorColumnSelectWheel(t *testing.T) {
+	ct := newEditorTest(t, "", strings.Repeat("abcdefghij\n", 200))
+	ed := &ct.st.ed
+	lh := ed.view.lineHeight
+	x0, x1 := ed.textX+ed.view.charWidth*2, ed.textX+ed.view.charWidth*5
+	ed.input(ui.InputEvent{Kind: ui.InputPointerDown, X: x0, Y: lh / 2, Mods: ui.Alt | ui.Shift, Clicks: 1})
+	ed.input(ui.InputEvent{Kind: ui.InputPointerMove, X: x1, Y: lh*3 + lh/2})
+	if n := len(ed.sels); n != 4 {
+		t.Fatalf("dragged over 4 lines, selected %d", n)
+	}
+	ed.input(ui.InputEvent{Kind: ui.InputScroll, DY: lh * 2})
+	ed.input(ui.InputEvent{Kind: ui.InputPointerUp, X: x1, Y: lh*3 + lh/2})
+	if n := len(ed.sels); n != 6 {
+		t.Fatalf("after scrolling 2 lines, %d selected, want 6", n)
+	}
+	for _, s := range ed.sels {
+		if s.end()-s.start() != 3 {
+			t.Fatalf("selection %+v isn't the 3 columns dragged over", s)
+		}
+	}
+}
+
 func TestCodeEditorLines(t *testing.T) {
 	ct := newEditorTest(t, "go", "one\ntw|o\nthree")
 	ct.key(ui.Alt, ui.KeyUp)
@@ -466,6 +628,94 @@ func TestCodeEditorClipboard(t *testing.T) {
 	ct.want("ab|c")
 }
 
+func TestCodeEditorMultiCursorPaste(t *testing.T) {
+	oldClip := lastClip
+	t.Cleanup(func() { lastClip = oldClip })
+
+	for _, tc := range []struct {
+		name string
+		init string
+		clip string
+		want string
+	}{
+		{name: "carets", init: "a|\nb|", clip: "1\n2", want: "a1|\nb2|"},
+		{name: "selections", init: "[a]\n[b]", clip: "1\n2", want: "1|\n2|"},
+		{name: "adjacent-selections", init: "[ab][ab]", clip: "x\ny", want: "x|y|"},
+		{name: "trailing-newline", init: "a|\nb|", clip: "1\n2\n", want: "a1|\nb2|"},
+		{name: "single-line-trailing-newline", init: "a|\nb|", clip: "1\n", want: "a1\n|\nb1\n|"},
+		{name: "mismatched-line-count", init: "a|\nb|", clip: "1\n2\n3", want: "a1\n2\n3|\nb1\n2\n3|"},
+		{name: "trailing-blank-line", init: "[a]\n[b]", clip: "1\n\n", want: "1|\n|"},
+		{name: "trailing-blank-line-mismatch", init: "a|\nb|\nc|", clip: "1\n\n", want: "a1\n\n|\nb1\n\n|\nc1\n\n|"},
+		{name: "two-blank-lines", init: "[a]\n[b]", clip: "\n\n", want: "|\n|"},
+		{name: "single-newline", init: "a|\nb|", clip: "\n", want: "a\n|\nb\n|"},
+		{name: "crlf", init: "a|\nb|", clip: "1\r\n2\r\n", want: "a1|\nb2|"},
+		{name: "cr", init: "a|\nb|", clip: "1\r2\r", want: "a1|\nb2|"},
+		{name: "single-cursor-trailing-newline", init: "a|", clip: "1\n", want: "a1\n|"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lastClip = clipboard{}
+			ct := newEditorTest(t, "", tc.init)
+			ct.tt.SetClipboard(tc.clip)
+			ct.key(ui.Cmd, ui.KeyV)
+			ct.want(tc.want)
+		})
+	}
+
+	t.Run("insert-keeps-full-text", func(t *testing.T) {
+		lastClip = clipboard{}
+		ct := newEditorTest(t, "", "a|\nb|")
+		ct.st.Insert("1\n2")
+		ct.tt.Frame()
+		ct.want("a1\n2|\nb1\n2|")
+	})
+
+	t.Run("single-cursor-cr-preserved", func(t *testing.T) {
+		lastClip = clipboard{}
+		ct := newEditorTest(t, "", "|")
+		ct.tt.SetClipboard("one\rtwo")
+		ct.key(ui.Cmd, ui.KeyV)
+		if got := written(t, ct.st.Buffer); got != "one\rtwo" {
+			t.Fatalf("written %q, want %q", got, "one\rtwo")
+		}
+	})
+
+	t.Run("internal-multiline-selection", func(t *testing.T) {
+		src := newEditorTest(t, "", "[one\ntwo\n]")
+		src.key(ui.Cmd, ui.KeyC)
+		dst := newEditorTest(t, "", "a|\nb|")
+		dst.tt.SetClipboard(src.tt.Clipboard())
+		dst.key(ui.Cmd, ui.KeyV)
+		dst.want("aone|\nbtwo|")
+	})
+
+	t.Run("preserve-lastclip-whole-line-single-to-multi", func(t *testing.T) {
+		src := newEditorTest(t, "", "o|ne\ntwo")
+		src.key(ui.Cmd, ui.KeyC)
+		dst := newEditorTest(t, "", "a|\nb|")
+		dst.tt.SetClipboard(src.tt.Clipboard())
+		dst.key(ui.Cmd, ui.KeyV)
+		dst.want("one\na|\none\nb|")
+	})
+
+	t.Run("preserve-lastclip-whole-line-multi-to-multi", func(t *testing.T) {
+		src := newEditorTest(t, "", "o|ne\nt|wo")
+		src.key(ui.Cmd, ui.KeyC)
+		dst := newEditorTest(t, "", "a|\nb|")
+		dst.tt.SetClipboard(src.tt.Clipboard())
+		dst.key(ui.Cmd, ui.KeyV)
+		dst.want("one\na|\ntwo\nb|")
+	})
+
+	t.Run("preserve-lastclip-multiline-pieces", func(t *testing.T) {
+		src := newEditorTest(t, "", "[a\nb] [c\nd]")
+		src.key(ui.Cmd, ui.KeyC)
+		dst := newEditorTest(t, "", "x|\ny|")
+		dst.tt.SetClipboard(src.tt.Clipboard())
+		dst.key(ui.Cmd, ui.KeyV)
+		dst.want("xa\nb|\nyc\nd|")
+	})
+}
+
 func TestCodeEditorComposition(t *testing.T) {
 	ct := newEditorTest(t, "", "a|b\nc|d")
 	ct.tt.Compose("に", 1)
@@ -476,6 +726,54 @@ func TestCodeEditorComposition(t *testing.T) {
 	ct.want("a日本|b\nc日本|d")
 	ct.key(ui.Cmd, ui.KeyZ)
 	ct.want("a|b\nc|d")
+}
+
+// A composition the input method cancels leaves no step behind: the
+// first Cmd+Z takes back the edit before it.
+func TestCodeEditorCompositionCancelLeavesNoUndoStep(t *testing.T) {
+	ct := newEditorTest(t, "", "|")
+	ct.typ("a")
+	ct.tt.Compose("に", 1)
+	ct.tt.Compose("", 0)
+	ct.want("a|")
+	ct.key(ui.Cmd, ui.KeyZ)
+	ct.want("|")
+
+	// Over a selection, the composition took the text away, which Undo
+	// puts back.
+	ct = newEditorTest(t, "", "a[bc]|\nd|")
+	ct.tt.Compose("に", 1)
+	ct.tt.Compose("", 0)
+	ct.want("a|\nd|")
+	ct.key(ui.Cmd, ui.KeyZ)
+	ct.want("a[bc]\nd|")
+
+	// A committed composition's step lets go of the text it found.
+	ct = newEditorTest(t, "", "a|")
+	ct.tt.Compose("に", 1)
+	ct.tt.Type("日")
+	ct.want("a日|")
+	if u := ct.st.Buffer.undo; len(u) != 1 || !u[0].before.Same(rope.Text{}) || !u[0].beforeEnds.Same(rope.Text{}) {
+		t.Fatalf("a committed composition keeps the text it found: %d steps", len(u))
+	}
+	ct.key(ui.Cmd, ui.KeyZ)
+	ct.want("a|")
+}
+
+// Enter while an input method composes is its own, as choosing a
+// candidate: the editor breaks no line and leaves the composition to the
+// input method, which commits it (#1815).
+func TestCodeEditorComposingEnter(t *testing.T) {
+	ct := newEditorTest(t, "", "a|b")
+	ct.tt.Compose("に", 1)
+	ct.key(0, ui.KeyEnter)
+	ct.want("aに|b")
+	if _, marked := ct.st.ed.MarkedRange(); !marked {
+		t.Fatal("Enter ended the composition")
+	}
+	ct.tt.Type("に")
+	ct.key(0, ui.KeyEnter)
+	ct.want("aに\n|b")
 }
 
 func TestCodeEditorFind(t *testing.T) {
@@ -592,6 +890,58 @@ func TestCodeEditorFoldImports(t *testing.T) {
 	}
 }
 
+// TestSelectSmallerAfterEdit checks that the selections Select Larger grew
+// move with the text edited since, as the carets do: Select Smaller takes
+// them back to where their text went, not to where it was.
+func TestSelectSmallerAfterEdit(t *testing.T) {
+	// Typed over the word selected: the caret is after the letter, not
+	// between its bytes, where the next letter typed would break it.
+	ct := newEditorTest(t, "", "a|b cd")
+	ct.run(SelectLarger)
+	ct.want("[ab] cd")
+	ct.typ("é")
+	ct.run(SelectSmaller)
+	ct.want("é| cd")
+	ct.typ("z")
+	ct.want("éz| cd")
+	// The text is shorter than the caret was far.
+	ct = newEditorTest(t, "", "abc|def")
+	ct.run(SelectLarger)
+	ct.want("[abcdef]")
+	ct.typ("x")
+	ct.run(SelectSmaller)
+	ct.want("x|")
+	// An edit of the app's before the selection.
+	ct = newEditorTest(t, "", "one two thr|ee")
+	ct.run(SelectLarger)
+	ct.want("one two [three]")
+	ct.st.Buffer.Edit(Edit{Start: 0, End: 4})
+	ct.run(SelectSmaller)
+	ct.want("two thr|ee")
+}
+
+// TestDragFollowsEdits checks that a drag goes on from where its start
+// went with the text edited since the press, as under a reply that
+// streams in, and that the carets an Alt drag keeps go with it too.
+func TestDragFollowsEdits(t *testing.T) {
+	ct := newEditorTest(t, "", "aé\nxyz")
+	ct.tt.Press(300, 5) // past the end of the first line
+	ct.want("aé|\nxyz")
+	ct.st.Buffer.Edit(Edit{Start: 0, End: 1})
+	ct.tt.Move(0, 5)
+	ct.want("[é]\nxyz")
+	ct.tt.Release(0, 5)
+
+	ct = newEditorTest(t, "", "aé|\nxyz")
+	y := 5 + ct.st.ed.view.lineHeight
+	// The editor takes these itself: a Tester's press holds no modifier.
+	ct.st.ed.input(ui.InputEvent{Kind: ui.InputPointerDown, X: 300, Y: y, Clicks: 1, Mods: ui.Alt})
+	ct.want("aé|\nxyz|")
+	ct.st.Buffer.Edit(Edit{Start: 0, End: 1})
+	ct.st.ed.input(ui.InputEvent{Kind: ui.InputPointerMove, Y: y, Mods: ui.Alt})
+	ct.want("é|\n[xyz]")
+}
+
 func TestCodeEditorWords(t *testing.T) {
 	ct := newEditorTest(t, "", "|fooBar_baz qux")
 	ct.run(MoveSubwordRight)
@@ -680,6 +1030,51 @@ func TestCodeEditorSharedBuffer(t *testing.T) {
 	}
 }
 
+func TestCodeEditorGutterDigits(t *testing.T) {
+	st := &State{Buffer: NewBuffer("")}
+	tt := ui.NewTester(func(c *ui.Context) {
+		View(c, st).Fill()
+	}, 600, 400)
+	textOrigin := func(lines int) float32 {
+		st.Buffer.Set(strings.Repeat("x\n", lines-1) + "x")
+		tt.Frame()
+		return st.ed.textX
+	}
+
+	before := textOrigin(999)
+	if after := textOrigin(1_000); after <= before {
+		t.Errorf("with the default gutter, text origin at 1,000 lines = %v, want greater than %v", after, before)
+	}
+
+	st.GutterDigits = 5
+	before = textOrigin(999)
+	for _, lines := range []int{1_000, 99_999} {
+		if after := textOrigin(lines); after != before {
+			t.Errorf("with five gutter digits, text origin at %d lines = %v, want %v", lines, after, before)
+		}
+	}
+	if after := textOrigin(100_000); after <= before {
+		t.Errorf("with five gutter digits, text origin at 100,000 lines = %v, want greater than %v", after, before)
+	}
+
+	// One and two digits make the gutter narrower than the default's three,
+	// one digit's narrower still, and it grows as the lines need more.
+	origin := func(digits, lines int) float32 {
+		st.GutterDigits = digits
+		return textOrigin(lines)
+	}
+	three, two, one := origin(0, 9), origin(2, 9), origin(1, 9)
+	if !(one < two && two < three) {
+		t.Errorf("text origin with 1, 2 and the default 3 digits at 9 lines = %v, %v, %v, want increasing", one, two, three)
+	}
+	if got := origin(3, 9); got != three {
+		t.Errorf("text origin with three gutter digits = %v, want the default's %v", got, three)
+	}
+	if got := origin(1, 10); got != two {
+		t.Errorf("with one gutter digit, text origin at 10 lines = %v, want two digits' %v", got, two)
+	}
+}
+
 // A double click selects the word under it and a triple click its line,
 // on a backend that does not count clicks.
 func TestCodeEditorMultiClick(t *testing.T) {
@@ -710,6 +1105,188 @@ func TestCodeEditorWrapLongLines(t *testing.T) {
 	for calls := 2; !v.measureWraps(0, -1); calls++ {
 		if calls > v.text.LineCount() {
 			t.Fatalf("lines not all measured after %d calls", calls)
+		}
+	}
+}
+
+// contextSpaced shapes as Core Text does text in Chinese, the app's
+// language, in ways a character shaped alone does not show: it leaves a
+// quarter of an em between Han and Latin letters, given to the advance of
+// the one before as penAdvances does, and CJK punctuation that ends a
+// text takes half its width. on tells whether it does.
+func contextSpaced(on func(*text.System) bool) func(*text.System, text.Params) *text.Layout {
+	han := func(r rune) bool { return r >= 0x4e00 && r <= 0x9fff }
+	latin := func(r rune) bool { return r < 0x80 && (unicode.IsLetter(r) || unicode.IsDigit(r)) }
+	return func(sys *text.System, p text.Params) *text.Layout {
+		l := sys.Shape(p)
+		if !on(sys) {
+			return l
+		}
+		out := *l
+		out.Lines = slices.Clone(l.Lines)
+		out.Width = 0
+		room := p.Style.FontSize() / 4
+		for li := range out.Lines {
+			line := &out.Lines[li]
+			gs := slices.Clone(line.Glyphs)
+			shift := float32(0)
+			for k := range gs {
+				g := &gs[k]
+				g.X += shift
+				r := l.Runes[g.Cluster]
+				if k+1 < len(gs) {
+					if next := l.Runes[gs[k+1].Cluster]; han(r) && latin(next) || latin(r) && han(next) {
+						g.Advance += room
+						shift += room
+					}
+				} else if strings.ContainsRune("，。、；：！？", r) {
+					g.Advance /= 2
+					shift -= g.Advance
+				}
+			}
+			line.Glyphs = gs
+			line.Width += shift
+			out.Width = max(out.Width, line.X+line.Width)
+		}
+		return &out
+	}
+}
+
+// useShaper shapes the editors' text with shape until the test ends.
+func useShaper(t *testing.T, shape func(*text.System, text.Params) *text.Layout) {
+	old := shapeText
+	shapeText = shape
+	t.Cleanup(func() { shapeText = old })
+}
+
+// checkRowsFit fails when a row of a line of v, shaped as it is painted,
+// is wider than the editor.
+func checkRowsFit(t *testing.T, v *view) {
+	t.Helper()
+	for n := range v.text.LineCount() {
+		l := v.line(n)
+		for ri := range l.rows {
+			r := &l.rows[ri]
+			for pi := range r.pieces {
+				p := &r.pieces[pi]
+				if end := r.indent + p.x + v.piece(l, p).Width; end > v.wrapWidth+1e-3 {
+					t.Errorf("at %v: row %d of line %d, %q, ends at %v", v.wrapWidth, ri, n, l.disp[r.from:r.to], end)
+				}
+			}
+		}
+	}
+}
+
+// chineseText is Chinese text of #1576: Han characters alone, prose with
+// punctuation, Han and Latin letters mixed, and those indented.
+const chineseText = "城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城城\n" +
+	"这是一段用于测试软换行的中文文本，每一行都含有若干标点符号。逗号、顿号和句号在中文排版中占一个全角字宽；分号与冒号：同样如此。标点越多，行尾超出编辑器右边界的部分就越明显，最后几个字会被裁掉。\n" +
+	"城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a\n" +
+	"    城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a城a"
+
+// The room the text engine leaves between characters in context, as Core
+// Text does between Han and Latin letters and around CJK punctuation in
+// Chinese text, which no character shaped alone has, keeps wrapped rows
+// within the editor (#1576).
+func TestCodeEditorWrapContextSpacing(t *testing.T) {
+	useShaper(t, contextSpaced(func(*text.System) bool { return true }))
+	ct := newEditorTest(t, "", chineseText)
+	ct.st.SoftWrap = true
+	v := &ct.st.ed.view
+	for w := 300; w <= 600; w += 23 {
+		ct.tt.SetSize(w, 400)
+		ct.tt.Frame()
+		if len(v.line(2).rows) < 2 {
+			t.Fatalf("at %v: line 2 is not wrapped", v.wrapWidth)
+		}
+		checkRowsFit(t, v)
+	}
+}
+
+// Text without a language of its own, as the editor's, is shaped in the
+// app's language: when it changes, the rows are measured and shaped
+// again, in the spacing of the new one.
+func TestCodeEditorWrapLanguageChange(t *testing.T) {
+	useShaper(t, contextSpaced(func(sys *text.System) bool { return sys.Language() == "zh-Hans" }))
+	ct := newEditorTest(t, "", strings.Repeat("城a", 80))
+	t.Cleanup(func() { ct.tt.SetLocale("") })
+	ct.st.SoftWrap = true
+	ct.tt.Frame()
+	v := &ct.st.ed.view
+	before := len(v.line(0).rows)
+	ct.tt.SetLocale("zh-Hans")
+	ct.tt.Frame()
+	if after := len(v.line(0).rows); after <= before {
+		t.Errorf("in Chinese, the line takes %d rows, as many as before (%d)", after, before)
+	}
+	checkRowsFit(t, v)
+}
+
+// Closing punctuation does not start a row, nor opening punctuation end
+// one: the row ends a character earlier (kinsoku).
+func TestCodeEditorWrapKinsoku(t *testing.T) {
+	ct := newEditorTest(t, "", strings.Repeat("城", 200))
+	ct.st.SoftWrap = true
+	ct.tt.Frame()
+	v := &ct.st.ed.view
+	l := v.line(0)
+	if len(l.rows) < 2 {
+		t.Fatal("not wrapped")
+	}
+	n := utf8.RuneCountInString(l.disp[:l.rows[0].to]) // Han characters a row holds
+	// Punctuation is narrower than a Han character in some fonts (as
+	// Windows' fallback for 「), so it is put a few places around the
+	// first break: at one of them a row would otherwise end before the
+	// closing punctuation, or after the opening one.
+	for _, c := range []struct {
+		punct string
+		// moved tells that the break was moved for the punctuation, from
+		// what the second row starts with.
+		moved func(second string) bool
+	}{
+		{"，", func(s string) bool { return strings.HasPrefix(s, "城，") }},
+		{"。」", func(s string) bool { return strings.HasPrefix(s, "城。」") }},
+		{"「", func(s string) bool { return strings.HasPrefix(s, "「城") }},
+		{",", func(s string) bool { return strings.HasPrefix(s, "城,") }},
+	} {
+		seen := false
+		for k := n - 3; k <= n+1; k++ {
+			src := strings.Repeat("城", k) + c.punct + "城城城"
+			ct.st.Buffer = NewBuffer(src)
+			ct.tt.Frame()
+			l := v.line(0)
+			if len(l.rows) < 2 {
+				continue
+			}
+			for ri, r := range l.rows {
+				row := l.disp[r.from:r.to]
+				first, _ := utf8.DecodeRuneInString(row)
+				last, _ := utf8.DecodeLastRuneInString(row)
+				if ri > 0 && (closing(first) || first == ',') || ri < len(l.rows)-1 && opening(last) {
+					t.Errorf("%q: row %d is %q", src, ri, row)
+				}
+			}
+			if c.moved(l.disp[l.rows[1].from:]) {
+				seen = true
+			}
+		}
+		if !seen {
+			t.Errorf("%q: no break was moved for it", c.punct)
+		}
+	}
+	const prose = "这是一段用于测试软换行的中文文本，每一行都含有若干标点符号。逗号、顿号和句号在中文排版中占一个全角字宽；分号与冒号：同样如此。“引号”与（括号）、《书名号》和【方括号】也不例外！"
+	ct.st.Buffer = NewBuffer(prose)
+	for w := 200; w <= 600; w += 7 {
+		ct.tt.SetSize(w, 400)
+		ct.tt.Frame()
+		l := v.line(0)
+		for ri, r := range l.rows {
+			row := l.disp[r.from:r.to]
+			first, _ := utf8.DecodeRuneInString(row)
+			last, _ := utf8.DecodeLastRuneInString(row)
+			if ri > 0 && closing(first) || ri < len(l.rows)-1 && opening(last) {
+				t.Errorf("at %v: row %d is %q", v.wrapWidth, ri, row)
+			}
 		}
 	}
 }
@@ -787,6 +1364,47 @@ func TestCodeEditorTokenFaces(t *testing.T) {
 	check(v, l)
 }
 
+// Finding a match left of the view shows the whole of it, not its end at
+// the left edge: the caret alone, at a match's end, would hide the start.
+func TestFindRevealsTheWholeMatchSideways(t *testing.T) {
+	long := strings.Repeat("x", 300) + " closeDate " + strings.Repeat("y", 300)
+	text := long + "\n" + "needle closeDate tail\n"
+	for _, fit := range []bool{false, true} {
+		st := &State{Buffer: NewBuffer(text), FitContent: fit}
+		tt := ui.NewTester(func(c *ui.Context) {
+			if fit {
+				ui.Scroll(c).Fill().Children(func() { View(c, st).Shrink(0) })
+				return
+			}
+			View(c, st).Fill()
+		}, 600, 400)
+		tt.Frame()
+		ed := &st.ed
+		// The user scrolled right, into the long first line.
+		ed.scrollX = 4000
+		tt.Frame()
+		tt.Frame()
+		st.Find("closeDate")
+		tt.Frame()
+		tt.Frame()
+		i := strings.Index(text, "closeDate")
+		r, ok := ed.caretRect(i)
+		if !ok {
+			t.Fatalf("FitContent %v: the match has no rectangle", fit)
+		}
+		if r.X < ed.scrollX {
+			t.Fatalf("FitContent %v: the match starts at %v, left of the view from %v", fit, r.X, ed.scrollX)
+		}
+		end, ok := ed.caretRect(i + len("closeDate"))
+		if !ok {
+			t.Fatalf("FitContent %v: the match's end has no rectangle", fit)
+		}
+		if end.X > ed.scrollX+ed.r.W-ed.textX {
+			t.Fatalf("FitContent %v: the match ends at %v, right of the view from %v wide", fit, end.X, ed.r.W)
+		}
+	}
+}
+
 // An editor as high as its lines, in a scroll view, shows its caret as it
 // takes the focus, not its first line.
 func TestFitContentFocusRevealsCaret(t *testing.T) {
@@ -833,4 +1451,51 @@ func TestCodeEditorNoScrollbarsCancelsDrag(t *testing.T) {
 		t.Fatalf("hidden bars kept the drag: active %v, scrolled from %v to %v", ct.st.ed.scrollbar.active, before, ct.st.ScrollY())
 	}
 	ct.tt.Release(x, 300)
+}
+
+// The zero heights measures as empty before anything marks it changed.
+func TestHeightsZeroValue(t *testing.T) {
+	var h heights
+	if got := h.total(); got != 0 {
+		t.Fatalf("total of the zero heights = %v, want 0", got)
+	}
+	if got := h.lineAt(10); got != 0 {
+		t.Fatalf("lineAt of the zero heights = %d, want 0", got)
+	}
+}
+
+// A caret alone cuts its line even when it is the last, which has no newline
+// of its own: the line goes, and the caret lands at the end of the one above.
+func TestCodeEditorCutLastLine(t *testing.T) {
+	ct := newEditorTest(t, "", "one\ntw|o")
+	ct.key(ui.Cmd, ui.KeyX)
+	ct.want("one|")
+	if got := ct.tt.Clipboard(); got != "two\n" {
+		t.Errorf("cut %q", got)
+	}
+	// An empty last line goes too, rather than cutting nothing.
+	ct = newEditorTest(t, "", "one\n|")
+	ct.key(ui.Cmd, ui.KeyX)
+	ct.want("one|")
+	// The only line is emptied, with nothing above to take.
+	ct = newEditorTest(t, "", "o|ne")
+	ct.key(ui.Cmd, ui.KeyX)
+	ct.want("|")
+	// A line in the middle still takes its own newline.
+	ct = newEditorTest(t, "", "one\nt|wo\nthree")
+	ct.key(ui.Cmd, ui.KeyX)
+	ct.want("one\n|three")
+}
+
+// Comment toggling on blank lines has nothing to uncomment, so it comments.
+func TestCodeEditorToggleCommentBlankLine(t *testing.T) {
+	ct := newEditorTest(t, "sql", "select 1;\n|")
+	ct.key(ui.Cmd, ui.KeySlash)
+	if got := ct.st.Buffer.String(); got != "select 1;\n-- " {
+		t.Fatalf("a blank line gave %q", got)
+	}
+	ct.key(ui.Cmd, ui.KeySlash)
+	if got := ct.st.Buffer.String(); got != "select 1;\n" {
+		t.Errorf("toggled back to %q", got)
+	}
 }

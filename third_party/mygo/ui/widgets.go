@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/egoist/mygo/internal/imagesrc"
 )
 
 // Box creates a container that lays its children out in a column.
@@ -173,15 +175,20 @@ func styleButton(c *context, b *node, primary bool) {
 	if border.A > 0 {
 		b.Border(1, border)
 	}
-	b.styleFn = func(b *node) {
-		if b.bg != base || b.IsDisabled() {
-			return
-		}
-		if b.Pressed() {
-			b.bg = pressed
-		} else if b.Hovered() {
-			b.bg = hover
-		}
+	b.faces = [3]Color{base, hover, pressed}
+	b.styleFn = styleButtonFace
+}
+
+// styleButtonFace is a button's styleFn: its pressed or hovered background
+// over the one it was built with, unless the view gave it another.
+func styleButtonFace(b *node) {
+	if b.bg != b.faces[0] || b.IsDisabled() {
+		return
+	}
+	if b.Pressed() {
+		b.bg = b.faces[2]
+	} else if b.Hovered() {
+		b.bg = b.faces[1]
 	}
 }
 
@@ -239,14 +246,14 @@ func coreCheckboxState(c *context, state *CheckState, label string) *node {
 }
 
 // checkboxFace builds the box of check box row, off (1), on (2) or mixed
-// (3), and its label.
+// (3), and its label, whose baseline the row lines up by.
 func checkboxFace(c *context, row *node, state int8, label string) {
 	t := c.theme
 	row.Children(func() {
 		box := coreBox(c).Size(t.Space(4), t.Space(4)).Radius(t.Space(1)).Shrink(0)
 		paintCheckbox(c, row, box, state)
 		if label != "" {
-			coreText(c, label)
+			coreText(c, label).baseline = true
 		}
 	})
 }
@@ -279,7 +286,7 @@ func coreRadio[T comparable](c *context, selected *T, value T, label string) *no
 			}
 		}
 		if label != "" {
-			coreText(c, label)
+			coreText(c, label).baseline = true
 		}
 	})
 	return row
@@ -384,7 +391,7 @@ func snap(v, lo, hi, step float64) float64 {
 		return v
 	}
 	v = lo + math.Round((v-lo)/step)*step
-	if v > hi {
+	if v > hi+step*1e-9 { // as tickCount, for steps that add up past hi
 		v -= step
 	}
 	// Away from the rounding of floating point, as 0.1 steps add up: to
@@ -392,13 +399,13 @@ func snap(v, lo, hi, step float64) float64 {
 	// their number inputs.
 	d := max(decimals(step), decimals(lo))
 	if d >= 15 {
-		return v
+		return min(v, hi)
 	}
 	r, err := strconv.ParseFloat(strconv.FormatFloat(v, 'f', d, 64), 64)
 	if err != nil {
-		return v
+		return min(v, hi)
 	}
-	return r
+	return min(r, hi)
 }
 
 // decimals returns how many digits a number has after the decimal point,
@@ -474,14 +481,18 @@ func paintKnob(p *Painter, t *Theme, k Rect, held float32, focus bool) {
 // Progress creates a progress bar filled to value between 0 and 1; a
 // negative value shows activity of unknown length. It fills from its
 // start: the right right to left (Direction). Reverse fills it from the
-// other side.
+// other side. It fills in the accent color, or the color TextColor gives
+// it, as a quota bar in a product's own color, over a track in the
+// theme's Border color, or the one Background gives it.
+//
+//	ui.Progress(c, app.used/app.quota).TextColor(brand).Label("Storage")
 func coreProgress(c *context, value float64) *node {
 	t := c.theme
 	rad := t.Space(0.75)
-	e := coreBox(c).Height(t.Space(1.5)).Radius(rad).Background(t.Border).Clip()
+	e := coreBox(c).Height(t.Space(1.5)).Radius(rad).Background(t.Border).TextColor(c.accent(t)).Clip()
 	e.role, e.hasRange, e.accRange = RoleProgress, true, [3]float64{0, 1, value}
-	fill := c.accent(t)
 	e.Draw(func(p *Painter, r Rect) {
+		fill := e.ts.color
 		fromRight := e.reverse != e.rtl()
 		if value >= 0 {
 			w := r.W * float32(math.Min(value, 1))
@@ -530,19 +541,29 @@ func coreScrollBoth(c *context) *node {
 	return e
 }
 
-// ImageSource is what Image shows: a *Bitmap, or an *SVG in its own
-// colors.
+// ImageSource is what Image shows: a *Bitmap, an *SVG in its own
+// colors, or a *native.Texture, which a native module draws into on the
+// GPU.
 type ImageSource interface {
-	imageSize() (w, h float32)
+	imagesrc.Source
 }
 
+// imageMark makes the types embedding it ImageSources.
+type imageMark = imagesrc.Mark
+
 // ImageSize returns the size Image shows src at by default, in DIPs: a
-// bitmap's pixels, or the size an SVG says it has. It is 0×0 for nil.
+// bitmap's pixels, the size an SVG says it has, or a texture's pixels as
+// its last frame has them. It is 0×0 for nil.
 func ImageSize(src ImageSource) (w, h float32) {
-	if src == nil {
-		return 0, 0
+	switch s := src.(type) {
+	case *Bitmap:
+		return s.imageSize()
+	case *SVG:
+		return s.imageSize()
+	case imagesrc.Frames:
+		return s.Size()
 	}
-	return src.imageSize()
+	return 0, 0
 }
 
 // DecodeImage decodes a picture whose format is not known up front, as
@@ -569,11 +590,11 @@ func coreImage(c *context, src ImageSource) *node {
 		e.image = s
 	case *SVG:
 		e.svg = s
+	case imagesrc.Frames:
+		e.texture = s
 	}
-	if src != nil {
-		if w, h := src.imageSize(); h > 0 {
-			e.aspect = w / h
-		}
+	if w, h := ImageSize(src); h > 0 {
+		e.aspect = w / h
 	}
 	return e
 }
@@ -583,8 +604,11 @@ func coreImage(c *context, src ImageSource) *node {
 func (e *node) intrinsicSize() (w, h float32) {
 	switch e.kind {
 	case kindImage:
-		if e.image != nil {
+		switch {
+		case e.image != nil:
 			return e.image.imageSize()
+		case e.texture != nil:
+			return e.texture.Size()
 		}
 		return e.svg.imageSize()
 	case kindIcon:
@@ -631,6 +655,9 @@ func coreOverlay(c *context, fn func()) {
 	dir := o.dir
 	o.dir = saved.dir &^ dirSet
 	theme := c.theme
+	// The element that had the focus before fn, which may focus one of
+	// its own as it builds it (AutoFocus, an alert's default button).
+	opener := c.rt.focused
 	fn()
 	o.dir = dir
 	c.parent = saved
@@ -649,7 +676,7 @@ func coreOverlay(c *context, fn func()) {
 		return
 	}
 	for e := first; e != nil; e = e.next {
-		c.rt.openOverlay(e)
+		c.rt.openOverlay(e, opener)
 	}
 }
 
@@ -699,7 +726,7 @@ func coreSelect(c *context, selected *string, options []string) *node {
 	b.Justify(SpaceBetween).MinWidth(t.Space(35))
 	b.Children(func() {
 		coreText(c, *selected).SingleLine()
-		chevron(c)
+		chevron(c, t.TextMuted)
 	})
 	sel.Popup(func(panel *node) {
 		stylePanel(c, panel)
@@ -719,13 +746,14 @@ func coreSelect(c *context, selected *string, options []string) *node {
 	return b
 }
 
-// chevron draws the arrow of a button opening something below it.
-func chevron(c *context) {
+// chevron draws the arrow of a button opening something below it, in
+// color.
+func chevron(c *context, color Color) {
 	t := c.theme
 	coreBox(c).Size(t.Space(2.5), t.Space(2.5)).Shrink(0).Draw(func(p *Painter, r Rect) {
 		var path Path
 		path.MoveTo(r.X+r.W*0.1, r.Y+r.H*0.3).LineTo(r.X+r.W*0.5, r.Y+r.H*0.7).LineTo(r.X+r.W*0.9, r.Y+r.H*0.3)
-		p.StrokePath(&path, 1.5, t.TextMuted)
+		p.StrokePath(&path, 1.5, color)
 	})
 }
 
@@ -772,7 +800,7 @@ func menuButton(c *context, label string) *node {
 		if label != "" {
 			coreText(c, label).SingleLine()
 		}
-		chevron(c)
+		chevron(c, c.theme.TextMuted)
 	})
 	return b
 }

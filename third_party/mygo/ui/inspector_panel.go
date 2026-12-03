@@ -42,14 +42,14 @@ func inspPaletteFor(dark bool) inspPalette {
 // inspIcons are the inspector's icons, parsed once a window opens it.
 var inspIcons = sync.OnceValue(func() (icons struct{ pick, close, warn, arrow, plus, check *SVG }) {
 	stroked := func(shapes string) *SVG {
-		return MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">` + shapes + `</svg>`))
+		return parseIcon([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">` + shapes + `</svg>`))
 	}
 	icons.pick = stroked(`<path d="M21 11V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h6"/><path d="m12 12 4.2 10 1.6-4.4L22 16z"/>`)
 	icons.close = stroked(`<path d="M18 6 6 18M6 6l12 12"/>`)
 	icons.plus = stroked(`<path d="M12 5v14M5 12h14"/>`)
 	icons.check = stroked(`<path d="m5 12 5 5 9-10"/>`)
 	icons.warn = stroked(`<path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3z"/><path d="M12 9v4M12 17h.01"/>`)
-	icons.arrow = MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M3 1.5 7.5 5 3 8.5z" fill="currentColor"/></svg>`))
+	icons.arrow = parseIcon([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M3 1.5 7.5 5 3 8.5z" fill="currentColor"/></svg>`))
 	return icons
 })
 
@@ -78,11 +78,9 @@ func (rt *engine) buildInspector(c *context, appW, w, h float32) {
 	t.Text, t.TextMuted, t.FontSize = pal.text, pal.muted, 12
 	// Rows chosen span the tree, square, as Chrome's.
 	t.Radius = 0
-	// The tree's chosen row, in its colors, whether the tree has the focus.
-	t.Accent, t.AccentText = pal.unfocused, pal.text
-	if rt.focused == in.listID && in.listID != 0 {
-		t.Accent = pal.selected
-	}
+	// The tree's chosen row while it has the focus, in its colors, as the
+	// accent was across the panel while the tree had the focus.
+	t.Accent, t.AccentText = pal.selected, pal.text
 	saved, savedParent := c.theme, c.parent
 	c.theme, c.parent = t, c.root
 	defer func() { c.theme, c.parent = saved, savedParent }()
@@ -91,8 +89,13 @@ func (rt *engine) buildInspector(c *context, appW, w, h float32) {
 	// developer tools do.
 	panel := coreColumn(c).Key(inspectorKey).Direction(LeftToRight)
 	in.panel = panel.id
-	panel.Absolute().Left(appW).Top(0).Width(w-appW).Height(h).Background(pal.bg).
-		BorderWidth(0, 0, 0, 1).BorderColor(pal.border).FontSize(12).TextColor(pal.text).Label("Developer tools")
+	if inspectorBelow(w) {
+		// Along the bottom of a phone, its toolbar's height for a finger.
+		panel.Absolute().Left(0).Top(in.appH).Width(w).Height(h-in.appH).BorderWidth(1, 0, 0, 0)
+	} else {
+		panel.Absolute().Left(appW).Top(0).Width(w-appW).Height(h).BorderWidth(0, 0, 0, 1)
+	}
+	panel.Background(pal.bg).BorderColor(pal.border).FontSize(12).TextColor(pal.text).Label("Developer tools")
 	panel.Children(func() {
 		in.resizer(c)
 		in.toolbar(c, rt)
@@ -296,6 +299,12 @@ func (in *inspector) tree(c *context, rt *engine) {
 		return strings.TrimSpace(n.name + " " + clip(n.text, 40))
 	}
 	hovered := uint64(0)
+	// Without the focus, the tree's chosen row goes gray (SurfacePressed),
+	// which the panel's pressed buttons keep their own of.
+	tree := *c.theme
+	tree.SurfacePressed = in.pal.unfocused
+	saved := c.theme
+	c.theme = &tree
 	list := coreList(c, &in.list, len(in.rows), func(i int) {
 		r := in.rows[i]
 		n := &in.nodes[r.node]
@@ -306,14 +315,21 @@ func (in *inspector) tree(c *context, rt *engine) {
 		if n.leaving {
 			row.Opacity(0.5)
 		}
+		id := n.id
+		row.ContextMenu(func(m *Menu) { in.rowMenu(c, m, id) })
 		row.Children(func() { in.treeRow(c, r, n) })
 	}).Grow(1).MinHeight(0).PaddingY(2).FocusRing(false).Label("Elements")
+	c.theme = saved
 	in.listID = list.id
 	list.afterInput(func() {
 		if list.Changed() && in.row >= 0 && in.row < len(in.rows) {
 			in.choose(in.nodes[in.rows[in.row].node].id)
 		}
 	})
+	// Cmd+C (Ctrl+C) copies the element chosen, as Chrome does.
+	if list.Shortcut(Cmd, KeyC) && in.selected != 0 {
+		in.copyElement(c, in.selected)
+	}
 	// Left closes the node chosen, else goes to the node around it; Right
 	// opens it, else goes into it.
 	left, right := list.Shortcut(0, KeyLeft), list.Shortcut(0, KeyRight)

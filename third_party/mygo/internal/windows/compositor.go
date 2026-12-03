@@ -18,8 +18,9 @@ import (
 // premultiplied BGRA on a layered window without a redirection bitmap
 // either, which blends over the webview as a layered window does. Native
 // UI drawn in memory shows the same way on its surface's window; drawn on
-// the GPU, through the renderer's swap chain, on a device of its own
-// (d3d11.NewComposed).
+// the GPU, through the renderer's swap chain (d3d11.NewComposed).
+// The renderer borrows the same hardware D3D11 device and has its own
+// DirectComposition device.
 //
 // The windows share a Direct3D 11 device and a DirectComposition device.
 // When the GPU device is removed (a driver update, a GPU reset), which its
@@ -74,6 +75,7 @@ const (
 type composition struct {
 	d3d, ctx, dcomp uintptr
 	software        bool
+	lease           *device.Lease
 	// removed is the event that tells the GPU device was removed, which a
 	// goroutine waits for (watch), and cookie its registration; removed is
 	// 0 without ID3D11Device4 (Windows 10 before 1607).
@@ -107,11 +109,11 @@ func (b *Backend) composition() *composition {
 }
 
 func newComposition() (*composition, error) {
-	c := &composition{}
-	var err error
-	if c.d3d, c.ctx, c.software, err = device.New(); err != nil {
+	lease, err := device.Acquire()
+	if err != nil {
 		return nil, err
 	}
+	c := &composition{d3d: lease.Device, ctx: lease.Context, software: lease.Software, lease: lease}
 	if err := procDCompositionCreateDevice.Find(); err != nil {
 		c.free()
 		return nil, err
@@ -186,12 +188,15 @@ func (c *composition) free() {
 		procSetEvent.Call(c.removed) // ends the goroutine of watch
 		c.removed = 0
 	}
-	for _, p := range []*uintptr{&c.dcomp, &c.ctx, &c.d3d} {
-		if *p != 0 {
-			release(*p)
-			*p = 0
-		}
+	if c.dcomp != 0 {
+		release(c.dcomp)
+		c.dcomp = 0
 	}
+	if c.lease != nil {
+		c.lease.Release()
+		c.lease = nil
+	}
+	c.ctx, c.d3d = 0, 0
 }
 
 // loseComposition drops the device after it failed, as when the GPU was
@@ -210,6 +215,10 @@ func (b *Backend) loseComposition(err error) {
 		}
 	}
 	if b.comp != nil {
+		const getDeviceRemovedReason = 39 // ID3D11Device
+		if failed(comCall(b.comp.d3d, getDeviceRemovedReason)) {
+			b.comp.lease.Invalidate()
+		}
 		b.comp.free()
 		b.comp = nil
 	}

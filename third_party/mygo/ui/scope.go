@@ -31,7 +31,7 @@ func (rt *engine) enterScope(e *node) focusScope {
 			}
 		}
 	}
-	if a := e.popover; a != nil {
+	if a := e.resolve(e.popover); a != nil {
 		// A popover opened from a dialog is in the dialog.
 		rt.commitScope = focusScope{modal: a.st.scope, anchor: a.id}
 	}
@@ -54,7 +54,27 @@ func (rt *engine) arrangeFocus() {
 	if slices.ContainsFunc(scopes, func(sc focusScope) bool { return sc.anchor != 0 }) {
 		rt.placePopovers(order, scopes)
 	}
+	// The focus in an overlay that went goes back to the element that had
+	// it as the overlay opened, rather than to the first element of the
+	// dialog on top, which may be the one the overlay opened from. prune
+	// forgets the overlay after (restoreFocus). The focus may be nowhere,
+	// as a dialog with nothing to focus took it.
+	built := func(id uint64) bool {
+		s := rt.states[id]
+		return s != nil && s.seen == rt.frame && s.pass == rt.pass
+	}
+	if !built(rt.focused) {
+		for id, opener := range rt.openers {
+			if !built(id) && built(opener) {
+				rt.focused = opener
+				break
+			}
+		}
+	}
 	if m := rt.modal; m != 0 && rt.scopeOf(rt.focused) != m {
+		// Nothing behind the dialog keeps it, even when the dialog has
+		// nothing to take it: the opener has it back as the dialog closes.
+		rt.focused = 0
 		for i, sc := range rt.focusScopes {
 			if sc.modal == m {
 				rt.focused = rt.focusOrder[i]
@@ -128,9 +148,10 @@ func (rt *engine) overlayShortcut(e *node, mods Modifiers, key Key) bool {
 	return false
 }
 
-// openOverlay notes, as overlay id opens, the element that had the focus,
-// to give it back as the overlay closes (restoreFocus).
-func (rt *engine) openOverlay(back *node) {
+// openOverlay notes, as overlay id opens, opener, the element that had
+// the focus before it was built, to give it back as the overlay closes
+// (restoreFocus).
+func (rt *engine) openOverlay(back *node, opener uint64) {
 	if back.st.born != rt.frame {
 		return
 	}
@@ -138,7 +159,7 @@ func (rt *engine) openOverlay(back *node) {
 		rt.openers = map[uint64]uint64{}
 	}
 	if _, ok := rt.openers[back.id]; !ok {
-		rt.openers[back.id] = rt.focused
+		rt.openers[back.id] = opener
 	}
 }
 
@@ -168,8 +189,8 @@ func (c *context) insideModal() bool {
 		if p.id == m {
 			return true
 		}
-		if p.popover != nil {
-			p = p.popover // a popover is where its anchor is
+		if a := p.resolve(p.popover); a != nil {
+			p = a // a popover is where its anchor is
 			continue
 		}
 		p = p.parent
@@ -240,15 +261,24 @@ func (e *node) PressedInside() bool {
 // the element e is attached to, or in an overlay attached to one of them.
 func (rt *engine) pressedWithin(id uint64, e *node) bool {
 	var anchor uint64
-	if e.popover != nil {
+	if e.popover.id != 0 {
 		anchor = e.popover.id
 	}
+	return rt.leadsTo(id, e.id, anchor)
+}
+
+// leadsTo reports whether element id of the last frame is target, or
+// anchor when it is not 0, inside one of them, or in an overlay attached
+// to one of them or to an element inside: a popover is where its anchor
+// is, as a menu's panel by the element it opened from, and a submenu's by
+// its item.
+func (rt *engine) leadsTo(id, target, anchor uint64) bool {
 	s := rt.states[id]
 	for range 1000 { // against cycles of anchors
 		if s == nil {
 			return false
 		}
-		if s.id == e.id || anchor != 0 && s.id == anchor {
+		if s.id == target || anchor != 0 && s.id == anchor {
 			return true
 		}
 		next := s.parent

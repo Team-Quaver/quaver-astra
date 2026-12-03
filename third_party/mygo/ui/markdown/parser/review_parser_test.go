@@ -44,10 +44,14 @@ func checkInvariants(t *testing.T, d *Document, ctx string) {
 }
 
 var zzExt = func() Extensions {
+	ext := Default &^ ExtTables
 	if os.Getenv("ZZTABLES") != "" {
-		return Default
+		ext = Default
 	}
-	return Default &^ ExtTables
+	if os.Getenv("ZZFRONTMATTER") != "" {
+		ext |= ExtFrontmatter
+	}
+	return ext
 }()
 
 func zzSeed() uint64 {
@@ -65,7 +69,7 @@ func zzKnown(src string) bool {
 var zzSeen bool
 
 // zzFuzzOnly skips the random differential tests and probes unless
-// ZZFUZZ is set (ZZSEED, ZZTABLES and ZZSTRUCT vary them).
+// ZZFUZZ is set (ZZSEED, ZZTABLES, ZZFRONTMATTER and ZZSTRUCT vary them).
 func zzFuzzOnly(t *testing.T) {
 	if os.Getenv("ZZFUZZ") == "" {
 		t.Skip("set ZZFUZZ=1")
@@ -80,7 +84,7 @@ func zzDump(d *Document) string {
 	for i := 1; i < d.Len(); i++ {
 		b := d.Block(i)
 		fmt.Fprintf(&sb, "%d %v p%d n%d [%d,%d) open=%v L%d %v%d%c t%v task%d f%v h%v %v %q\n", i, b.Kind, b.Parent, b.Next, b.Start, b.End, b.Open, b.Level, b.Ordered, b.Number, b.Marker, b.Tight, b.Task, b.Fenced, b.Header, b.Align, b.info)
-		if b.Kind == CodeBlock || b.Kind == MathBlock || b.Kind == HTMLBlock {
+		if b.Kind == CodeBlock || b.Kind == MathBlock || b.Kind == HTMLBlock || b.Kind == Frontmatter {
 			for k := 0; k < d.LineCount(i); k++ {
 				l, o := d.Line(i, k)
 				fmt.Fprintf(&sb, "   line %q @%d\n", l, o)
@@ -552,6 +556,154 @@ func TestParserReviewBracketMathNeverCloses(t *testing.T) {
 	want := "<div class=\"math display\">a</div>\n<p>text</p>\n"
 	if got != want {
 		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+// A childless list item spans its own marker line through that line's
+// end, rather than truncating Block.End to Start+1 inside multi-byte
+// markers such as "1. " or "10. ".
+func TestParserReviewEmptyItemEndsAtLineEnd(t *testing.T) {
+	for _, tt := range []struct {
+		src        string
+		start, end int
+	}{
+		{"- \n\n", 0, 2},
+		{"-\t\n\n", 0, 2},
+		{"1. \n\n", 0, 3},
+		{"10. \n\n", 0, 4},
+		{"1. \n2. a\n", 0, 3},
+		{"1. a\n2. \n\n", 5, 8},
+		{"1. a\n2. \n3. b\n", 5, 8},
+		{"- - \n\n", 2, 4},
+		{"1. ", 0, 3},
+		{"- \r\n\n", 0, 2},
+		{"-   \n\n", 0, 4},
+		{"-\n", 0, 1},
+		{"1.\n", 0, 2},
+	} {
+		for _, ext := range []Extensions{0, Default} {
+			d := New(ext)
+			d.Set(tt.src)
+			found := false
+			for i := 1; i < d.Len(); i++ {
+				b := d.Block(i)
+				if b.Kind != Item || b.Start != tt.start {
+					continue
+				}
+				found = true
+				if b.End != tt.end {
+					t.Errorf("ext=%v %q: item span [%d,%d), want [%d,%d)", ext, tt.src, b.Start, b.End, tt.start, tt.end)
+				}
+				if p := d.Block(b.Parent); p.Kind == List && p.End < b.End {
+					t.Errorf("ext=%v %q: parent list End=%d < item End=%d", ext, tt.src, p.End, b.End)
+				}
+			}
+			if !found {
+				t.Errorf("ext=%v %q: no item starting at %d", ext, tt.src, tt.start)
+			}
+		}
+	}
+}
+
+// Partial and streaming parses (where d.src holds bytes past end) must
+// never scan past end when finalizing a childless list item.
+func TestParserReviewEmptyItemEndsAtPartialEnd(t *testing.T) {
+	for _, ext := range []Extensions{0, Default} {
+		// Streaming trims the incomplete trailing UTF-8 sequence at end=5
+		// ("100. "), while d.src still contains the trailing bytes.
+		d := New(ext)
+		d.SetStreaming(true)
+		d.Set("100. \xe2\x82")
+		if d.cut != 5 {
+			t.Fatalf("ext=%v streaming cut=%d, want 5", ext, d.cut)
+		}
+		found := false
+		for i := 1; i < d.Len(); i++ {
+			b := d.Block(i)
+			if b.Kind != Item {
+				continue
+			}
+			found = true
+			if b.Start != 0 || b.End != 5 {
+				t.Errorf("ext=%v streaming: item span [%d,%d), want [0,5)", ext, b.Start, b.End)
+			}
+			if p := d.Block(b.Parent); p.Kind != List || p.End > 5 || p.End < b.End {
+				t.Errorf("ext=%v streaming: parent list span [%d,%d) exceeds cut 5", ext, p.Start, p.End)
+			}
+		}
+		if !found {
+			t.Errorf("ext=%v streaming: no item found", ext)
+		}
+	}
+
+	for _, tt := range []struct {
+		src         string
+		end         int
+		start, want int
+	}{
+		{"100. \xe2\x82", 5, 0, 5},
+		{"100. \xe2\x82", 4, 0, 4},
+		{"10. \xe2\x82", 4, 0, 4},
+		{"- \xe2\x82", 2, 0, 2},
+		{"1. a\n2. \xe2\x82", 8, 5, 8},
+	} {
+		for _, ext := range []Extensions{0, Default} {
+			d := New(ext)
+			d.src = tt.src
+			d.parse(0, tt.end, nil)
+			found := false
+			for i := 1; i < d.Len(); i++ {
+				b := d.Block(i)
+				if b.Kind != Item || b.Start != tt.start {
+					continue
+				}
+				found = true
+				if b.End != tt.want || b.End > tt.end {
+					t.Errorf("ext=%v %q end=%d: item span [%d,%d), want [%d,%d)", ext, tt.src, tt.end, b.Start, b.End, tt.start, tt.want)
+				}
+				if p := d.Block(b.Parent); p.Kind != List || p.End > tt.end || p.End < b.End {
+					t.Errorf("ext=%v %q end=%d: parent list End=%d, item End=%d", ext, tt.src, tt.end, p.End, b.End)
+				}
+			}
+			if !found {
+				t.Errorf("ext=%v %q end=%d: no item starting at %d", ext, tt.src, tt.end, tt.start)
+			}
+		}
+	}
+}
+
+// A closed math block's End includes its closing delimiter line rather
+// than stopping at its last content segment.
+func TestParserReviewMathBlockEnd(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		src       string
+		wantStart int
+		wantEnd   int
+		wantOpen  bool
+	}{
+		{"dollar multiline", "$$\nx\n$$\n", 0, len("$$\nx\n$$"), false},
+		{"dollar multiline with trailing para", "$$\nx\ny\n$$\n\nafter\n", 0, len("$$\nx\ny\n$$"), false},
+		{"dollar closing line content", "$$\nx $$\n", 0, len("$$\nx $$"), false},
+		{"dollar single line", "$$ x $$\n", 0, len("$$ x $$"), false},
+		{"bracket multiline", "\\[\nx\n\\]\n", 0, len("\\[\nx\n\\]"), false},
+		{"bracket multiline with trailing para", "\\[\nx\ny \\]\n\nafter\n", 0, len("\\[\nx\ny \\]"), false},
+		{"bracket single line", "\\[ x \\]\n", 0, len("\\[ x \\]"), false},
+		{"dollar unclosed", "$$\nx\n", 0, len("$$\nx"), true},
+	} {
+		d := Parse(c.src)
+		if d.Len() < 2 {
+			t.Fatalf("%s: expected at least 2 blocks, got %d", c.name, d.Len())
+		}
+		b := d.Block(1)
+		if b.Kind != MathBlock {
+			t.Fatalf("%s: block 1 kind = %v, want MathBlock", c.name, b.Kind)
+		}
+		if b.Start != c.wantStart || b.End != c.wantEnd || b.Open != c.wantOpen {
+			t.Errorf("%s: got Start=%d End=%d Open=%v (%q), want Start=%d End=%d Open=%v (%q)",
+				c.name, b.Start, b.End, b.Open, c.src[b.Start:b.End],
+				c.wantStart, c.wantEnd, c.wantOpen, c.src[c.wantStart:c.wantEnd])
+		}
 	}
 }
 

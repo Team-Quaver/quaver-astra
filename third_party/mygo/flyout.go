@@ -151,6 +151,12 @@ type FlyoutOptions struct {
 	// content draws no background where the material shows
 	// (ui.Context.Vibrancy reports it). A Popover has its own.
 	Vibrancy Vibrancy
+	// BackgroundColor fills the flyout until its page paints, in the syntax
+	// of WindowOptions.BackgroundColor, and makes it opaque: without it a
+	// flyout is transparent, and its page or native UI draws all of it.
+	// On macOS a Popover's arrow takes the color too (macOS 14), so it does
+	// not show the system's material beside an opaque surface.
+	BackgroundColor string
 	// CornerRadius rounds the flyout's corners on macOS, in DIPs: its
 	// material and content are cut to them, and its Shadow follows them.
 	// Windows 11 rounds flyouts as it rounds its menus; Linux does not.
@@ -166,15 +172,20 @@ type FlyoutOptions struct {
 	Content Content
 }
 
-// NewFlyout creates a flyout: a window without a frame, a background, a
-// shadow or a taskbar button, owned by its parent and placed next to a
-// rectangle of it, which may extend beyond the parent but stays in the
-// work area of a display. Its page or native UI draws all of it: give the
-// page a background, or the native UI's root one. Like NewWindow, it must
-// be called after the application is ready.
+// NewFlyout creates a flyout: a window without a frame, a shadow or a
+// taskbar button, owned by its parent and placed next to a rectangle of
+// it, which may extend beyond the parent but stays in the work area of a
+// display. Its page or native UI draws all of it: give the page a
+// background, or the native UI's root one, or the flyout a
+// BackgroundColor. Like NewWindow, it must be called after the application
+// is ready.
 func NewFlyout(opts FlyoutOptions) *Window {
 	if (opts.Parent == nil) == (opts.Tray == nil) {
 		panic("mygo: NewFlyout needs a Parent or a Tray")
+	}
+	bg, err := backgroundOption(opts.BackgroundColor)
+	if err != nil {
+		panic(err)
 	}
 	fo, err := opts.platform()
 	if err != nil {
@@ -196,7 +207,7 @@ func NewFlyout(opts FlyoutOptions) *Window {
 		Height:            or(opts.Height, 200),
 		UseContentSize:    true,
 		Frameless:         true,
-		Transparent:       true,
+		Transparent:       opts.BackgroundColor == "",
 		DisableResize:     true,
 		DisableMinimize:   true,
 		DisableMaximize:   true,
@@ -208,7 +219,8 @@ func NewFlyout(opts FlyoutOptions) *Window {
 		Content:           opts.Content,
 		Hidden:            opts.Hidden,
 		Vibrancy:          opts.Vibrancy,
-	}, nil, nil, &flyoutOptions{fo, opts.Tray, fit})
+		BackgroundColor:   opts.BackgroundColor,
+	}, bg, nil, &flyoutOptions{fo, opts.Tray, fit})
 }
 
 // flyoutOptions carries what newWindow needs of a flyout: its tray's

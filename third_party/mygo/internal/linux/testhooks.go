@@ -1,4 +1,4 @@
-//go:build linux && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64)
 
 package linux
 
@@ -15,6 +15,33 @@ import (
 
 // The functions in this file drive native UI the way a user would, for the
 // GUI tests in internal/e2e. They must run on the main thread.
+
+// TestProgramName returns the name GLib has for the program, after which
+// GTK names the class of its windows and WebKitGTK the directories of its
+// pages' data.
+func TestProgramName() string {
+	var prgname func() ptr
+	if !bind(libGLib, &prgname, "g_get_prgname") {
+		return ""
+	}
+	return goStr(prgname())
+}
+
+// TestSetProgramName names the program (g_set_prgname) before Run, as an
+// app does that gives its windows the ID of its desktop entry. It loads
+// GLib itself, since Run has not loaded it yet.
+func TestSetProgramName(name string) error {
+	g, err := open("libglib-2.0.so.0")
+	if err != nil {
+		return err
+	}
+	var set func(name *byte)
+	if !bind(g, &set, "g_set_prgname") {
+		return fmt.Errorf("no g_set_prgname")
+	}
+	set(cs(name))
+	return nil
+}
 
 // TestActivateMenuItem activates an item of a window's menu bar, found by
 // the labels along its path. plugins/automation's menu request chooses
@@ -813,6 +840,22 @@ func TestTrayIcon() string {
 	}
 	var get func(ind ptr) ptr
 	if last == nil || !bind(libIndicator, &get, "app_indicator_get_icon") {
+		return ""
+	}
+	return goStr(get(last.ind))
+}
+
+// TestTrayID returns the ID of the tray icon made last, as libayatana
+// gives it to the panel (app_indicator_get_id).
+func TestTrayID() string {
+	var last *tray
+	for _, t := range theBackend.trays {
+		if last == nil || t.id > last.id {
+			last = t
+		}
+	}
+	var get func(ind ptr) ptr
+	if last == nil || !bind(libIndicator, &get, "app_indicator_get_id") {
 		return ""
 	}
 	return goStr(get(last.ind))

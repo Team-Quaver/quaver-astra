@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -106,16 +105,21 @@ type editor struct {
 	undo, redo       []undoStep
 	lastEdit         time.Time
 	// now is the time, the engine's (engine.now), for what depends on it.
+	// sys is the text system of the window the editor draws in, the
+	// engine's: a Tester's window shapes apart from the others' (#1722).
 	now       func() time.Time
+	sys       *text.System
 	coalesce  bool
 	dragging  bool
-	dragUnit  int // 1 rune, 2 word, 3 line
+	dragUnit  int // 1 rune, 2 word, 3 paragraph
 	dragStart [2]int
 	pressMods Modifiers
 	contentW  float32
 }
 
-func newEditor(now func() time.Time) *editor { return &editor{now: now} }
+func newEditor(now func() time.Time, sys *text.System) *editor {
+	return &editor{now: now, sys: sys}
+}
 
 func (ed *editor) String() string { return ed.buf.string() }
 
@@ -161,17 +165,25 @@ func (ed *editor) withShown(fn func()) {
 	ed.readOnly, ed.password, ed.maxLength, ed.onPaste, ed.onTextKey = now.readOnly, now.password, now.maxLength, now.onPaste, now.onTextKey
 }
 
-func (ed *editor) insert(s string) {
+func (ed *editor) insert(s string) { ed.insertText(s, true) }
+
+// paste inserts s as a step of undo of its own, even one character, as
+// NSTextView's paste.
+func (ed *editor) paste(s string) { ed.insertText(s, false) }
+
+// insertText replaces the selection with s; one character typed joins the
+// typing before it in a step of undo.
+func (ed *editor) insertText(s string, typing bool) {
 	if ed.readOnly {
 		return
 	}
-	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = lineBreaks.Replace(s)
 	a, b := ed.selection()
 	ranges := ed.selectedRanges()
 	if a == b && len(ranges) == 0 && ed.fit(a, a, s) == "" {
 		return // nothing fits (MaxLength): no step of undo either
 	}
-	ed.record(a == b && utf8.RuneCountInString(s) == 1)
+	ed.record(typing && a == b && utf8.RuneCountInString(s) == 1)
 	if len(ranges) == 0 {
 		ed.replace(ed.caret, ed.caret, s)
 	} else {
@@ -255,5 +267,11 @@ func (ed *editor) process(c *context, e *node) {
 		rt := c.rt
 		x, y := st.local(rt.pointerX, rt.pointerY)
 		ed.drag(x, y)
+		if a := ed.area; a != nil && a.noWrap && (x < ed.originX || x > ed.originX+ed.contentW) {
+			// Past a side of a text area scrolling sideways, the
+			// selection goes on there frame after frame, as far as the
+			// pointer is out, with the pointer still.
+			rt.animating = true
+		}
 	}
 }

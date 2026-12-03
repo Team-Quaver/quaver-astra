@@ -121,6 +121,21 @@ func (f *listFrame) rowAt(x, y float32) int {
 // dragging in it scrolls it, faster nearer and past.
 const dragScrollEdge = 32
 
+// dragScrollSpeed returns how far a frame scrolls an element whose size
+// the pointer is at, on its axis, dragging: back near its start, on near
+// its end, faster nearer and past them.
+func dragScrollSpeed(at, size float32) float32 {
+	// In an element shorter than both edges, each takes its half.
+	edge := min(dragScrollEdge, max(size, 0)/2)
+	switch {
+	case at < edge:
+		return -min(edge-at, 2*dragScrollEdge) / 2
+	case at > size-edge:
+		return min(at-(size-edge), 2*dragScrollEdge) / 2
+	}
+	return 0
+}
+
 // scrollDragSelect scrolls the list a drag choosing its rows presses in as
 // the pointer nears or passes its top or bottom, and in a Table choosing
 // cells its sides, at the start of a frame as text selection scrolls.
@@ -130,26 +145,16 @@ func (rt *engine) scrollDragSelect() {
 		return
 	}
 	b, ok := p.valueBinding.(*listRowInput)
-	if !ok || b.f == nil || !b.f.s.dragSel.on || b.f.s.dragSel.id != p.id {
+	if !ok || b.f == nil || b.f.s == nil || !b.f.s.dragSel.on || b.f.s.dragSel.id != p.id {
 		return
 	}
 	f := b.f
 	st := f.e.st
 	x, y := st.local(rt.pointerX, rt.pointerY)
-	speed := func(at, size float32) float32 {
-		// In a list shorter than both edges, each takes its half.
-		edge := min(dragScrollEdge, size/2)
-		switch {
-		case at < edge:
-			return -min(edge-at, 2*dragScrollEdge) / 2
-		case at > size-edge:
-			return min(at-(size-edge), 2*dragScrollEdge) / 2
-		}
-		return 0
-	}
-	dx, dy := float32(0), speed(y, st.h)
+	in := st.barInset
+	dx, dy := float32(0), dragScrollSpeed(y-in[0], st.h-in[0]-in[2])
 	if f.choosesCells() {
-		dx = speed(x, st.w)
+		dx = dragScrollSpeed(x-in[3], st.w-in[1]-in[3])
 	}
 	if (dx != 0 || dy != 0) && scrollBy(st, dx, dy) {
 		rt.animating = true

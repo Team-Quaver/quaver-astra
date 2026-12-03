@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -18,12 +19,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/internal/update"
+	"github.com/egoist/mygo/internal/wait"
 )
 
 // updateServer serves a signed update whose app holds main with content,
@@ -467,5 +472,415 @@ func TestUpdaterSource(t *testing.T) {
 	Updater.SetSource(nil)
 	if updateSource.Load() != nil {
 		t.Error("SetSource(nil) did not restore the feed")
+	}
+}
+
+// cancelBeforeCommit observes the fully extracted native payload, so cancellation
+// happens after verification/extraction and before the replacement boundary.
+type cancelBeforeCommit struct {
+	context.Context
+	parent   string
+	observed bool
+}
+
+func (c *cancelBeforeCommit) Err() error {
+	matches, _ := filepath.Glob(filepath.Join(c.parent, ".*.update-*", "app", "*"))
+	for _, path := range matches {
+		if filepath.Base(path) == "main" || strings.HasSuffix(path, ".app") {
+			c.observed = true
+			return context.Canceled
+		}
+	}
+	return nil
+}
+
+func TestUpdaterCanceledBeforeCommit(t *testing.T) {
+	for _, delta := range []bool{false, true} {
+		t.Run(fmt.Sprint("delta=", delta), func(t *testing.T) {
+			from := ""
+			if delta {
+				from = "1.1.9"
+			}
+			_, key, manifest, _ := updateServer(t, "1.2.0", "new version", from)
+			target, main := installedApp(t)
+			ctx := &cancelBeforeCommit{Context: context.Background(), parent: filepath.Dir(target)}
+			err := installUpdate(ctx, httpGet, manifest, key, "1.1.9", target, nil)
+			if !ctx.observed || !errors.Is(err, context.Canceled) {
+				t.Fatalf("commit cancellation: observed=%v, err=%v", ctx.observed, err)
+			}
+			content, err := os.ReadFile(main)
+			if err != nil || string(content) != "v1" {
+				t.Fatalf("canceled update replaced installation: %q, %v", content, err)
+			}
+		})
+	}
+}
+
+// A gateway failing for a moment is asked again, and an error that stays
+// is returned.
+func TestHTTPGetRetries(t *testing.T) {
+	defer func(r []time.Duration) { httpRetries = r }(httpRetries)
+	httpRetries = []time.Duration{time.Millisecond, time.Millisecond}
+	var tries atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/missing":
+			tries.Add(1)
+			http.NotFound(w, r)
+		case r.URL.Path == "/down":
+			tries.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case tries.Add(1) < 3:
+			w.WriteHeader(http.StatusGatewayTimeout)
+		default:
+			io.WriteString(w, "ok")
+		}
+	}))
+	defer srv.Close()
+	body, err := httpGet(t.Context(), srv.URL+"/file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(body)
+	body.Close()
+	if string(b) != "ok" || tries.Load() != 3 {
+		t.Errorf("read %q in %d tries", b, tries.Load())
+	}
+	tries.Store(0)
+	if _, err := httpGet(t.Context(), srv.URL+"/down"); err == nil || !strings.Contains(err.Error(), "503") || tries.Load() != 3 {
+		t.Errorf("down: %v in %d tries", err, tries.Load())
+	}
+	tries.Store(0)
+	if _, err := httpGet(t.Context(), srv.URL+"/missing"); err == nil || tries.Load() != 1 {
+		t.Errorf("missing: %v in %d tries", err, tries.Load())
+	}
+	if got := retryAfter(" 5 "); got != 5*time.Second {
+		t.Errorf("Retry-After 5: %v", got)
+	}
+}
+
+// A server that accepts the connection and never answers is given up on,
+// rather than holding a check open until the socket times out.
+func TestHTTPGetHeaderTimeout(t *testing.T) {
+	defer func(r []time.Duration, d time.Duration) {
+		httpRetries, httpHeaderTimeout = r, d
+	}(httpRetries, httpHeaderTimeout)
+	httpRetries = []time.Duration{time.Millisecond}
+	httpHeaderTimeout = 50 * time.Millisecond
+
+	block := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		<-block
+	}))
+	defer srv.Close()
+	defer close(block)
+
+	if _, err := httpGet(t.Context(), srv.URL+"/file"); err == nil || !strings.Contains(err.Error(), "no response within") {
+		t.Fatalf("a server that never answers: %v", err)
+	}
+	// The deadline holds for the app's transport too, which has none.
+	Updater.SetHTTPClient(&http.Client{Transport: &http.Transport{}})
+	defer Updater.SetHTTPClient(nil)
+	if _, err := httpGet(t.Context(), srv.URL+"/file"); err == nil || !strings.Contains(err.Error(), "no response within") {
+		t.Fatalf("a server that never answers, through the app's client: %v", err)
+	}
+}
+
+// A body that stops arriving is given up on, rather than blocking the read
+// of a download until the socket times out.
+func TestHTTPGetStallGivesUp(t *testing.T) {
+	defer func(d time.Duration) { httpStallTimeout = d }(httpStallTimeout)
+	httpStallTimeout = 100 * time.Millisecond
+
+	block := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		io.WriteString(w, "start")
+		w.(http.Flusher).Flush()
+		<-block
+	}))
+	defer srv.Close()
+	defer close(block)
+
+	body, err := httpGet(t.Context(), srv.URL+"/file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer body.Close()
+	if _, err := io.ReadAll(body); err == nil || !strings.Contains(err.Error(), "stalled") {
+		t.Fatalf("reading a body that stopped ended with %v", err)
+	}
+}
+
+// Even an immediately firing callback sees a fully initialized body.
+func TestStalledBodyShortTimeout(t *testing.T) {
+	defer func(d time.Duration) { httpStallTimeout = d }(httpStallTimeout)
+	httpStallTimeout = time.Nanosecond
+	for range 100 {
+		ctx, cancel := context.WithCancel(t.Context())
+		body := newStalledBody(io.NopCloser(strings.NewReader("")), cancel)
+		wait.For(t, "the stalled body to cancel its request", ctx.Done())
+		body.Close()
+		if !body.stalled.Load() {
+			t.Fatal("the body did not report a stall")
+		}
+	}
+}
+
+// A body that keeps arriving is not given up, however slowly it sends.
+func TestHTTPGetKeepsASlowBody(t *testing.T) {
+	defer func(d time.Duration) { httpStallTimeout = d }(httpStallTimeout)
+	// Each byte comes well within the stall timeout, even on a loaded
+	// runner whose sleeps overrun, and all of them take longer than it.
+	httpStallTimeout = 400 * time.Millisecond
+
+	block := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for i := 0; i < 10; i++ {
+			io.WriteString(w, "x")
+			w.(http.Flusher).Flush()
+			time.Sleep(50 * time.Millisecond)
+		}
+		<-block
+	}))
+	defer srv.Close()
+	defer close(block)
+
+	body, err := httpGet(t.Context(), srv.URL+"/file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer body.Close()
+	b, err := io.ReadAll(io.LimitReader(body, 10))
+	if err != nil || len(b) != 10 {
+		t.Fatalf("read %d bytes of a slow body: %v", len(b), err)
+	}
+}
+
+// TestWorkPattern checks that an app at the root of a drive or share, as
+// D:\, unpacks its update next to it (#1529).
+func TestWorkPattern(t *testing.T) {
+	roots := []string{string(filepath.Separator), "."}
+	if runtime.GOOS == "windows" {
+		roots = append(roots, `D:\`, `\\server\share\`)
+	}
+	for _, target := range roots {
+		pattern := workPattern(target)
+		if strings.ContainsFunc(pattern, func(r rune) bool { return r < 0x80 && os.IsPathSeparator(uint8(r)) }) {
+			t.Errorf("workPattern(%q) = %q, which holds a separator", target, pattern)
+		}
+	}
+	if got, want := workPattern(filepath.Join(t.TempDir(), "MyApp")), ".MyApp.update-"; got != want {
+		t.Errorf("workPattern of an app in a folder = %q, want %q", got, want)
+	}
+	// The pattern makes a directory next to a root.
+	dir, err := os.MkdirTemp(t.TempDir(), workPattern(string(filepath.Separator)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(dir)
+}
+
+// TestRelaunchArguments: Relaunch's arguments replace those the app
+// started with, and reach the new instance however it is started: by
+// itself, through Launch Services, after a staged update on macOS, and
+// under mygo dev.
+func TestRelaunchArguments(t *testing.T) {
+	args := []string{"--reason", "it's an update", "a b", `$HOME "quoted" \ back`, "line\nbreak", ""}
+	onMain(func() {
+		if got := relaunchArguments(); !slices.Equal(got, os.Args[1:]) {
+			t.Errorf("without arguments: %q, want the app's %q", got, os.Args[1:])
+		}
+		App.relaunchArgs = args
+		defer func() { App.relaunchArgs = nil }()
+		if got := relaunchArguments(); !slices.Equal(got, args) {
+			t.Errorf("with arguments: %q", got)
+		}
+	})
+
+	if got := openArgs("/A.app", nil); !slices.Equal(got, []string{"/A.app"}) {
+		t.Errorf("open without arguments: %q", got)
+	}
+	if got := openArgs("/A.app", args); !slices.Equal(got, append([]string{"/A.app", "--args"}, args...)) {
+		t.Errorf("open with arguments: %q", got)
+	}
+
+	dev := strings.Split(string(devRelaunchData(args)), "\x00")
+	if !slices.Equal(dev[:len(dev)-1], args) {
+		t.Errorf("for mygo dev: %q", dev)
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+	// The script that installs a staged update opens the app with the
+	// arguments of open that the relaunch file sets, as Relaunch wrote
+	// them once the update was staged. It prints them here.
+	dir := t.TempDir()
+	target, bundle, work := filepath.Join(dir, "A.app"), filepath.Join(dir, "new", "A.app"), filepath.Join(dir, "work")
+	for _, d := range []string{target, bundle, work} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(work, "relaunch"), []byte(setArgs(openArgs(target, args))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exited := exec.Command("/bin/sh", "-c", "exit 0")
+	if err := exited.Run(); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.Replace(installAfterExit, "exec /usr/bin/open", `printf '%s\0'`, 1)
+	out, err := exec.Command("/bin/sh", "-c", script, "mygo-update", strconv.Itoa(exited.Process.Pid), target, bundle, work).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(string(out), "\x00")
+	if want := openArgs(target, args); !slices.Equal(got[:len(got)-1], want) {
+		t.Errorf("the update opened the app with %q, want %q", got, want)
+	}
+	if _, err := os.Stat(work); !os.IsNotExist(err) {
+		t.Error("the update left its work")
+	}
+}
+
+// An update's request follows redirects only to HTTPS, or over the loopback,
+// and not past ten.
+func TestUpdateCheckRedirect(t *testing.T) {
+	req := func(u string) *http.Request {
+		r, err := http.NewRequest("GET", u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	via := []*http.Request{req("https://example.com/feed.json")}
+	if err := checkRedirect(req("https://cdn.example.com/feed.json"), via); err != nil {
+		t.Errorf("to HTTPS: %v", err)
+	}
+	if err := checkRedirect(req("http://cdn.example.com/feed.json"), via); err == nil {
+		t.Error("to plain HTTP: followed")
+	}
+	if err := checkRedirect(req("http://127.0.0.1:8080/feed.json"), via); err != nil {
+		t.Errorf("over the loopback: %v", err)
+	}
+	many := make([]*http.Request, 10)
+	for i := range many {
+		many[i] = via[0]
+	}
+	if err := checkRedirect(req("https://cdn.example.com/feed.json"), many); err == nil {
+		t.Error("an eleventh redirect: followed")
+	}
+
+	// httpGet gives up on a refused redirect at once: asked again, the
+	// server would only redirect again.
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		http.Redirect(w, r, "http://updates.example.invalid/feed.json", http.StatusFound)
+	}))
+	defer srv.Close()
+	if _, err := httpGet(context.Background(), srv.URL+"/feed.json"); !errors.Is(err, errRedirect) {
+		t.Errorf("httpGet = %v", err)
+	}
+	if n := asked.Load(); n != 1 {
+		t.Errorf("asked %d times", n)
+	}
+}
+
+func saveUpdateBuild() (feed, key, exe string) {
+	return packageUpdateFeed, packageUpdateKey, startExe
+}
+
+func restoreUpdateBuild(feed, key, exe string) {
+	packageUpdateFeed, packageUpdateKey, startExe = feed, key, exe
+}
+
+func TestCleanUpdateLeftoversKeepsLookAlikesOfABuildWithoutUpdates(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("darwin's updater leaves no entries of this shape to clean")
+	}
+	dir := t.TempDir()
+	foreign := filepath.Join(dir, ".notes.old-backup")
+	if err := os.WriteFile(foreign, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(dir, ".folder.old-1234", "nested")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "sentinel.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	feed, key, exe := saveUpdateBuild()
+	defer restoreUpdateBuild(feed, key, exe)
+	packageUpdateFeed, packageUpdateKey, startExe = "", "", filepath.Join(dir, "app")
+	cleanUpdateLeftovers()
+	if _, err := os.Stat(foreign); err != nil {
+		t.Fatalf("the unrelated file beside the executable was removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".folder.old-1234", "nested", "sentinel.txt")); err != nil {
+		t.Fatalf("the unrelated folder beside the executable was removed: %v", err)
+	}
+}
+
+func TestCleanUpdateLeftoversRemovesTheLeftoversOfABuildWithUpdates(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("darwin's updater leaves no entries of this shape to clean")
+	}
+	dir := t.TempDir()
+	write := func(name string) string {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	gone := []string{
+		write(".notes.old-1234"),
+		filepath.Dir(write(filepath.Join(".lib.old-99", "nested", "sentinel.txt"))),
+	}
+	kept := []string{
+		write(".notes.old-backup"),
+		write(".notes.old-" + strconv.Itoa(os.Getpid())), // this process's own, mid-update
+		write("notes.old-1234"),
+		write(".notes.old-"),
+	}
+	feed, key, exe := saveUpdateBuild()
+	defer restoreUpdateBuild(feed, key, exe)
+	packageUpdateFeed, packageUpdateKey, startExe = "https://updates.example/feed", "key", filepath.Join(dir, "app")
+	cleanUpdateLeftovers()
+	for _, p := range gone {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("the update leftover %s stayed: %v", filepath.Base(p), err)
+		}
+	}
+	for _, p := range kept {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s was removed: %v", filepath.Base(p), err)
+		}
+	}
+}
+
+func TestIsUpdateLeftover(t *testing.T) {
+	for name, want := range map[string]bool{
+		".app.exe.old-1234":  true,
+		".lib.so.old-7":      true,
+		".app.exe.old-42":    false, // the running process's
+		".notes.old-backup":  false,
+		".notes.old-12a":     false,
+		".notes.old-":        false,
+		".notes.old":         false,
+		"notes.old-1234":     false,
+		"..old-1234":         false,
+		".old-1234":          false,
+		".x.old-12345678901": false,
+	} {
+		if got := isUpdateLeftover(name, 42); got != want {
+			t.Errorf("isUpdateLeftover(%q) = %v, want %v", name, got, want)
+		}
 	}
 }

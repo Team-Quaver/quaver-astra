@@ -77,6 +77,10 @@
   "@more": {
     "description": "Labels the button of a toolbar that opens what the toolbar hides."
   },
+  "moreOptions": "More options",
+  "@moreOptions": {
+    "description": "Labels the arrow of a split button, which opens a menu of actions related to the button's."
+  },
   "codeEditor": "Code editor",
   "@codeEditor": {
     "description": "Names the code editor to assistive technology when the app gives it no label."
@@ -211,6 +215,40 @@
       }
     }
   },
+  "unmodifiedLineNumbers": "Lines {from, number, ::group-off} to {to, number, ::group-off}",
+  "@unmodifiedLineNumbers": {
+    "description": "Which lines a separator of a diff viewer collapses, as assistive technology reads it after \"12 unmodified lines\", when they have the same numbers in the old and the new text.",
+    "placeholders": {
+      "from": {
+        "type": "int"
+      },
+      "to": {
+        "type": "int"
+      }
+    }
+  },
+  "unmodifiedLineNumbersOldNew": "Old lines {oldFrom, number, ::group-off} to {oldTo, number, ::group-off}, new lines {newFrom, number, ::group-off} to {newTo, number, ::group-off}",
+  "@unmodifiedLineNumbersOldNew": {
+    "description": "Which lines a separator of a diff viewer collapses, as assistive technology reads it after \"12 unmodified lines\", when their numbers differ in the old and the new text.",
+    "placeholders": {
+      "oldFrom": {
+        "type": "int"
+      },
+      "oldTo": {
+        "type": "int"
+      },
+      "newFrom": {
+        "type": "int"
+      },
+      "newTo": {
+        "type": "int"
+      }
+    }
+  },
+  "noNewlineAtEnd": "No newline at end of file",
+  "@noNewlineAtEnd": {
+    "description": "Marks the last line of a text in a diff viewer when the text does not end with a newline, as git diff's \"\\ No newline at end of file\" line."
+  },
   "revert": "Revert",
   "@revert": {
     "description": "An action of a diff viewer on a change."
@@ -230,7 +268,16 @@
   },
   "line": "Line {n, number, ::group-off}",
   "@line": {
-    "description": "The line a gutter button of a diff viewer adds a line at, as assistive technology reads it.",
+    "description": "A line of a diff viewer, as assistive technology reads it: the line a gutter button adds a line at, and the number of each line it shows.",
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "oldLine": "Old line {n, number, ::group-off}",
+  "@oldLine": {
+    "description": "A deleted line a unified diff viewer shows among the new text's, as assistive technology reads its number, which is the old text's.",
     "placeholders": {
       "n": {
         "type": "int"
@@ -624,6 +671,10 @@
   "@copied": {
     "description": "What the copy button of a code block of Markdown says once it copied the code."
   },
+  "frontMatter": "Front matter",
+  "@frontMatter": {
+    "description": "Names the collapsible block of a view of Markdown that holds a document's front matter, the metadata at its start."
+  },
   "copyAsMarkdown": "Copy as Markdown",
   "@copyAsMarkdown": {
     "description": "An item of the menu of a view of Markdown."
@@ -853,6 +904,10 @@
   "@selectFolder": {
     "description": "The title of the dialog that chooses a folder."
   },
+  "notAFolder": "This location can’t be chosen. Choose a folder instead.",
+  "@notAFolder": {
+    "description": "What the dialog that chooses a folder says on Windows, staying open, when the user chooses a place that is not a folder of a disk or a network share, as This PC."
+  },
   "clearTerminal": "Clear",
   "@clearTerminal": {
     "description": "An item of a terminal's menu, which clears the lines scrolled out of view and the screen above the prompt, as Command-K does."
@@ -915,5 +970,73 @@
   "selected": "selected",
   "@selected": {
     "description": "What VoiceOver reads after the name of a cell of a grid that is chosen, as a calendar's day picked, where it reads no chosen state of cells itself."
+  },
+  "permissionAccessibility": "Accessibility",
+  "@permissionAccessibility": {
+    "description": "The name of the Accessibility permission in System Settings."
+  },
+  "permissionDeviceControlAndDataAccess": "Device Control and Data Access",
+  "@permissionDeviceControlAndDataAccess": {
+    "description": "The macOS 27 name of the Accessibility permission in System Settings."
+  },
+  "permissionScreenRecording": "Screen Recording",
+  "@permissionScreenRecording": {
+    "description": "The name of the Screen Recording permission in System Settings."
+  },
+  "permissionInputMonitoring": "Input Monitoring",
+  "@permissionInputMonitoring": {
+    "description": "The name of the Input Monitoring permission in System Settings."
+  },
+  "permissionFullDiskAccess": "Full Disk Access",
+  "@permissionFullDiskAccess": {
+    "description": "The name of the Full Disk Access permission in System Settings."
+  },
+  "permissionAppManagement": "App Management",
+  "@permissionAppManagement": {
+    "description": "The name of the App Management permission in System Settings."
+  },
+  "permissionDeveloperTools": "Developer Tools",
+  "@permissionDeveloperTools": {
+    "description": "The name of the Developer Tools permission in System Settings."
+  },
+  "permissionMicrophone": "Microphone",
+  "@permissionMicrophone": {
+    "description": "The name of the Microphone permission in System Settings."
+  },
+  "permissionCamera": "Camera",
+  "@permissionCamera": {
+    "description": "The name of the Camera permission in System Settings."
+  },
+  "permissionCalendars": "Calendars",
+  "@permissionCalendars": {
+    "description": "The name of the Calendars permission in System Settings."
+  },
+  "permissionReminders": "Reminders",
+  "@permissionReminders": {
+    "description": "The name of the Reminders permission in System Settings."
+  },
+  "permissionBluetooth": "Bluetooth",
+  "@permissionBluetooth": {
+    "description": "The name of the Bluetooth permission in System Settings."
+  },
+  "permissionMediaAppleMusic": "Media & Apple Music",
+  "@permissionMediaAppleMusic": {
+    "description": "The name of the Media & Apple Music permission in System Settings."
+  },
+  "guideDrag": "Drag {app} to the list above to allow {permission}.",
+  "@guideDrag": {
+    "description": "The sentence the permissionflow Guide panel shows above the app card. 'app' is the name of the app to drag, 'permission' is the name of the permission, as 'Accessibility'.",
+    "placeholders": {
+      "app": {
+        "type": "String"
+      },
+      "permission": {
+        "type": "String"
+      }
+    }
+  },
+  "guideDragHint": "Drag",
+  "@guideDragHint": {
+    "description": "The small hint label on the app card of the permissionflow Guide panel, next to the hand icon, telling the user to drag the app."
   }
 }

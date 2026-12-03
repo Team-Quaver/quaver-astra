@@ -35,6 +35,62 @@ func (rt *engine) duplicateKey(id uint64, k any) {
 	rt.warn(msg)
 }
 
+// lateKey reports an element given a key after its state or ID was
+// already read while building: the read saw the element's positional
+// state rather than the key's. A Tester panics (engine.strict), so that
+// tests fail where the key was given; apps log it once, and the
+// inspector lists it.
+func (rt *engine) lateKey(id uint64, k any) {
+	if !rt.strict {
+		if rt.lateKeys == nil {
+			rt.lateKeys = map[uint64]bool{}
+		}
+		if rt.lateKeys[id] {
+			return
+		}
+		rt.lateKeys[id] = true
+	}
+	msg := fmt.Sprintf("ui: Key(%#v) after the element's state was read: call Key before reading state, or use Context.Key before construction", k)
+	if at := callSite(); at != "" {
+		msg += " (" + at + ")"
+	}
+	if rt.strict {
+		panic(msg)
+	}
+	log.Print(msg)
+	rt.warn(msg)
+}
+
+// outsideRow reports RowClicked or RowDoubleClicked (query) asked of an
+// element outside the rows of a List or a Table, where no row takes a
+// click for it to report: they report nothing there, where Clicked and
+// DoubleClicked would. A Tester panics (engine.strict), so that tests fail
+// where it was asked; apps log it once for each element, and the
+// inspector lists it.
+func (rt *engine) outsideRow(id uint64, query string) {
+	if rt.painting || rt.journal.on {
+		return
+	}
+	if !rt.strict {
+		if rt.outsideRows == nil {
+			rt.outsideRows = map[uint64]bool{}
+		}
+		if rt.outsideRows[id] {
+			return
+		}
+		rt.outsideRows[id] = true
+	}
+	msg := "ui: " + query + " outside the rows of a List or a Table, where it reports nothing: use Clicked or DoubleClicked there"
+	if at := callSite(); at != "" {
+		msg += " (" + at + ")"
+	}
+	if rt.strict {
+		panic(msg)
+	}
+	log.Print(msg)
+	rt.warn(msg)
+}
+
 // warn notes a warning for the inspector.
 func (rt *engine) warn(msg string) {
 	if len(rt.warnings) == maxWarnings {
