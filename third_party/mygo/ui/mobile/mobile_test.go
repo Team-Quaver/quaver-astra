@@ -295,7 +295,7 @@ func TestSafeAreaPadding(t *testing.T) {
 // down and away; down a list scrolled from its top, it scrolls the list,
 // and the sheet stays.
 func TestSheetListHandsOver(t *testing.T) {
-	sheet := func() (*ui.Tester, *ui.Signal[bool], *ui.Element) {
+	sheet := func() (*ui.Tester, *ui.Signal[bool], ui.Element) {
 		open := ui.NewSignal(true)
 		content := new(ui.Element)
 		tt := ui.NewTester(func() {
