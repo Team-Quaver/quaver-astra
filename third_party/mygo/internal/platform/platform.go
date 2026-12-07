@@ -498,6 +498,7 @@ type WindowOptions struct {
 	// HideWindowButtons hides the window controls of a hidden title bar,
 	// which the page draws itself: TitleBar is then zero.
 	HideWindowButtons    bool
+	HideTabsWhenPushed   bool
 	TrafficLightPosition *Point
 	Vibrancy             string
 	// VibrancyTint tints the material, where the platform's material takes
@@ -1478,9 +1479,6 @@ type Preferences struct {
 	// TextScale is how many times larger than usual text should be, as
 	// Windows's and GNOME's text size settings say; 0 or 1 for usual.
 	TextScale float64
-	// UIFontSize is the size of the desktop's interface font in points,
-	// as gtk-font-name's on Linux; 0 where the desktop doesn't say one.
-	UIFontSize float64
 	// Pointer is how accurate the primary pointing device is, and
 	// AnyPointer the most accurate of all, as Media Queries 4's pointer
 	// and any-pointer: PointerFine, a mouse's, where it is not known.

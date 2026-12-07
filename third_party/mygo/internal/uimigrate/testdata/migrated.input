@@ -1,0 +1,26 @@
+// Package migrated is 1.0 code: the migration leaves it as it is.
+package migrated
+
+import (
+	"fmt"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+var page = s.Of(s.Width(s.Fill), s.Padding(16), s.Gap(8))
+
+func view() {
+	n := ui.NewSignal(0)
+	ui.Column().Style(page).Children(func() {
+		ui.Textf("%d", n)
+		ui.Button("+").OnClick(func() { n.Update(func(v int) int { return v + 1 }) })
+		for i := range 3 {
+			ui.Text(fmt.Sprint(i)).Key(i)
+		}
+		if n.Peek() > 0 {
+			ui.Text("started")
+		}
+		ui.Split(ui.NewSignal[float32](0.5), func() {}, func() {}).Gap(4)
+	})
+}

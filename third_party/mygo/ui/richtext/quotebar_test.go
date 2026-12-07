@@ -3,6 +3,7 @@ package richtext
 import (
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,14 +17,16 @@ func TestQuoteBarsJoin(t *testing.T) {
 		Paragraph{Style: ParagraphStyle{Quote: true}, Runs: []Run{{Text: "Two"}}},
 		para("After"),
 	))
-	red := ui.RGB(255, 0, 0)
-	boxes := new([]ParagraphBox)
-	tt := openTester(t, func(c *ui.Context) {
-		*boxes = doc.VisibleParagraphs()
-		EditorBase(c, doc, EditorOptions{Font: ui.Font{Size: 10},
-			Theme: &Theme{QuoteBar: red, QuoteBarWidth: 6, ParagraphSpacing: 0.8}}).Fill()
+	red := style.RGB(255, 0, 0)
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			EditorBase(doc, EditorOptions{FontSize: 10,
+				Theme: &Theme{QuoteBar: red, QuoteBarWidth: 6, ParagraphSpacing: 0.8}})
+		})
 	}, 300, 200)
-	tt.Frame()
+	tt.SetScale(2)
+	boxes := new([]ParagraphBox)
+	*boxes = doc.VisibleParagraphs()
 	if len(*boxes) != 4 {
 		t.Fatalf("%d paragraphs in view, want 4", len(*boxes))
 	}

@@ -14,7 +14,7 @@ import (
 // sequence GDK frees and gives the next finger gets another (#1879).
 func TestTouchPoints(t *testing.T) {
 	type touch struct {
-		typ int32 // 37 begin, 38 update, 39 end, 40 cancel, 0 reset
+		typ int32 // gdkTouchBegin, Update, End, Cancel, or 0 to reset
 		seq uintptr
 	}
 	type finger struct {
@@ -32,28 +32,28 @@ func TestTouchPoints(t *testing.T) {
 		touches []touch
 		want    []finger
 	}{
-		{"one finger", []touch{{37, 0xa0}, {38, 0xa0}, {39, 0xa0}}, []finger{{down, 1}, {move, 1}, {up, 1}}},
+		{"one finger", []touch{{gdkTouchBegin, 0xa0}, {gdkTouchUpdate, 0xa0}, {gdkTouchEnd, 0xa0}}, []finger{{down, 1}, {move, 1}, {up, 1}}},
 		{"four fingers swiping", []touch{
-			{37, 0xa0}, {37, 0xb0}, {37, 0xc0}, {37, 0xd0},
-			{38, 0xc0}, {38, 0xa0}, {38, 0xd0}, {38, 0xb0},
-			{39, 0xb0}, {39, 0xa0}, {39, 0xd0}, {39, 0xc0},
+			{gdkTouchBegin, 0xa0}, {gdkTouchBegin, 0xb0}, {gdkTouchBegin, 0xc0}, {gdkTouchBegin, 0xd0},
+			{gdkTouchUpdate, 0xc0}, {gdkTouchUpdate, 0xa0}, {gdkTouchUpdate, 0xd0}, {gdkTouchUpdate, 0xb0},
+			{gdkTouchEnd, 0xb0}, {gdkTouchEnd, 0xa0}, {gdkTouchEnd, 0xd0}, {gdkTouchEnd, 0xc0},
 		}, []finger{
 			{down, 1}, {down, 2}, {down, 3}, {down, 4},
 			{move, 3}, {move, 1}, {move, 4}, {move, 2},
 			{up, 2}, {up, 1}, {up, 4}, {up, 3},
 		}},
-		{"canceled", []touch{{37, 0xa0}, {37, 0xb0}, {40, 0xa0}, {38, 0xb0}, {38, 0xa0}},
+		{"canceled", []touch{{gdkTouchBegin, 0xa0}, {gdkTouchBegin, 0xb0}, {gdkTouchCancel, 0xa0}, {gdkTouchUpdate, 0xb0}, {gdkTouchUpdate, 0xa0}},
 			[]finger{{down, 1}, {down, 2}, {cancel, 1}, {move, 2}}},
 		// GDK frees a sequence as its finger lifts, and may give the next
 		// finger the same.
-		{"sequence used again", []touch{{37, 0xa0}, {39, 0xa0}, {37, 0xa0}, {39, 0xa0}},
+		{"sequence used again", []touch{{gdkTouchBegin, 0xa0}, {gdkTouchEnd, 0xa0}, {gdkTouchBegin, 0xa0}, {gdkTouchEnd, 0xa0}},
 			[]finger{{down, 1}, {up, 1}, {down, 2}, {up, 2}}},
 		// Fingers whose ends went unseen, as under a grab, are canceled
 		// as new touches begin.
-		{"reset", []touch{{37, 0xa0}, {37, 0xb0}, {0, 0}, {37, 0xa0}, {38, 0xb0}},
+		{"reset", []touch{{gdkTouchBegin, 0xa0}, {gdkTouchBegin, 0xb0}, {0, 0}, {gdkTouchBegin, 0xa0}, {gdkTouchUpdate, 0xb0}},
 			[]finger{{down, 1}, {down, 2}, {cancel, 1}, {cancel, 2}, {down, 3}}},
-		{"unknown sequences", []touch{{38, 0xe0}, {39, 0xe0}, {40, 0xe0}}, nil},
-		{"begun twice", []touch{{37, 0xa0}, {37, 0xa0}}, []finger{{down, 1}}},
+		{"unknown sequences", []touch{{gdkTouchUpdate, 0xe0}, {gdkTouchEnd, 0xe0}, {gdkTouchCancel, 0xe0}}, nil},
+		{"begun twice", []touch{{gdkTouchBegin, 0xa0}, {gdkTouchBegin, 0xa0}}, []finger{{down, 1}}},
 	} {
 		var p touchPoints
 		var got []finger

@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 )
 
 // App extensions of macOS (macos.extensions) are bundles the app builds
@@ -65,30 +64,22 @@ func readPlist(raw []byte) (map[string]any, error) {
 
 // appCodesigning returns the arguments of each codesign that signs the
 // bundle app, in order, the app with the property list entitlements, if
-// any.
+// any. signNestedCode has already signed the code in Contents/Resources and
+// Contents/Frameworks from the inside out, so the app is signed without
+// --deep: --deep would apply the app's entitlements to that code again.
 //
-// An app without app extensions is signed at once with --deep, which signs
-// the code in Contents/Frameworks with the same options. --deep would sign
-// the extensions in Contents/PlugIns with the app's entitlements, or none,
-// in place of their own, and macOS does not load an extension without the
-// App Sandbox. So an app with extensions is signed from the inside out:
-// each item of Contents/Frameworks and Contents/PlugIns, with what it holds
-// (--deep), keeping the entitlements it was signed with, then the app
-// alone, whose signature seals them.
+// App extensions are the exception. --deep would sign the extensions in
+// Contents/PlugIns with the app's entitlements, or none, in place of their
+// own, and macOS does not load an extension without the App Sandbox. So each
+// extension is signed with what it holds (--deep), keeping the entitlements
+// it was signed with, before the app alone, whose signature seals them.
 func appCodesigning(app, identity, entitlements string, production bool) ([][]string, error) {
 	plugins, err := bundleItems(app, "PlugIns")
 	if err != nil {
 		return nil, err
 	}
-	if len(plugins) == 0 {
-		return [][]string{codesignArgs(app, identity, entitlements, production, true)}, nil
-	}
-	frameworks, err := bundleItems(app, "Frameworks")
-	if err != nil {
-		return nil, err
-	}
 	var calls [][]string
-	for _, path := range slices.Concat(frameworks, plugins) {
+	for _, path := range plugins {
 		calls = append(calls, append(nestedCodesignArgs(identity, "", production), "--deep", path))
 	}
 	return append(calls, codesignArgs(app, identity, entitlements, production, false)), nil

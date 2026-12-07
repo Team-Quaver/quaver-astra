@@ -16,6 +16,7 @@ func init() { browserHistory = &tabHistory{} }
 // buttons go among the router's entries.
 type tabHistory struct {
 	r *Router
+	e *engine
 	// popping tells that the router changes for the browser, which has
 	// done what the change would ask of it.
 	popping  bool
@@ -25,32 +26,32 @@ type tabHistory struct {
 // stateKey is the property of history.state holding an entry's number.
 const stateKey = "mygoEntry"
 
-// claim has r follow the history when no open window's router does: it
-// shows the page of the URL's fragment, if any, and takes over the
-// browser's entry.
-func (h *tabHistory) claim(r *Router) {
+// claim has r, shown in e, follow the history when no open window's
+// router does: it shows the page of the URL's fragment, if any, and takes
+// over the browser's entry.
+func (h *tabHistory) claim(r *Router, e *engine) {
 	if h.r == r {
 		return
 	}
 	// A Tester's routers leave the page's history alone, as do those of
 	// an app in a frame of another page, whose history the tab's is too.
-	if _, ok := r.rt.host.(*windowHost); !ok || !js.Global().Get("top").Equal(js.Global().Get("self")) {
+	if _, ok := e.host.(*windowHost); !ok || !js.Global().Get("top").Equal(js.Global().Get("self")) {
 		return
 	}
-	if h.r != nil && h.r.rt != nil && !h.r.rt.closed {
+	if h.r != nil && h.e != nil && !h.e.closed {
 		return
 	}
-	h.r = r
+	h.r, h.e = r, e
 	if h.popstate.IsUndefined() {
 		h.popstate = js.FuncOf(func(js.Value, []js.Value) any {
-			r := h.r
-			if r == nil || r.rt == nil || r.rt.closed {
+			r, e := h.r, h.e
+			if r == nil || e == nil || e.closed {
 				return nil
 			}
 			state, loc := historyState(), fragment()
-			r.rt.host.post(func() {
+			e.host.post(func() {
 				if h.r == r {
-					h.popped(state, loc)
+					e.handle(func() { h.popped(state, loc) })
 				}
 			})
 			return nil
@@ -120,7 +121,7 @@ func (h *tabHistory) popped(state js.Value, loc string) {
 		r.Go(k - r.at)
 	case k == -1:
 		e := &routeEntry{loc: loc}
-		e.pages, e.layouts = shared(r.entries[0], escapedPathOf(loc))
+		e.pages = r.shared(r.entries[0], escapedPathOf(loc))
 		r.entries = append([]*routeEntry{e}, r.entries...)
 		r.base--
 		r.at = 0

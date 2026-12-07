@@ -2,280 +2,192 @@
 
 <!-- preview list 290 -->
 
-`ui.List` 显示任意长度集合的行：它只构建视口中的行，以及视口外的几行，所以数百万行的列表和十行的列表一样快。行的高度由内容决定，各行可以不同：列表会在行显示时测量它，并据此估算其他行。
+`ui.List` 显示任意长度集合的行：它只构建视图中的行，以及两端之外的少数几行，因此数百万行的列表与一百行的列表开销相当。
 
 ```go
-ui.List(c, nil, len(app.files), func(i int) {
-	ui.Text(c, app.files[i].Name).Padding(6, 12)
-}).Grow(1)
+chosen := ui.NewSignal(0)
+
+ui.List(files, func(f File) int { return f.ID }, func(f File, r ui.ListRow) {
+	ui.Text(f.Name).Style(s.NoWrap(true), s.Grow(1))
+	ui.Text(f.Size).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+}).Select(chosen).RowLabel(func(f File) string { return f.Name }).
+	OnActivate(openFile).Label("Files")
 ```
 
-为列表指定尺寸，或让它在父元素中扩展。未指定尺寸，或只指定 `MaxHeight` 时，列表高度由内容决定。
+`items` 是一个切片，或者是列表跟随的 `*ui.Signal[[]T]`、`*ui.Memo[[]T]` 或 `func() []T`。`key` 为每个条目返回唯一的可比较键，`row` 在一行显示期间只构建一次它的内容。条目变化时，键仍然存在的行会被保留；键对应的条目发生了变化的行会重新构建（与 [`ui.For`](views.md#会变化的结构) 一样）。条目中独立变化的字段，要放在各自的信号中。
 
-## 布局
+每一行都会接收一个 `ui.ListRow`，其中有：
 
-`Gap` 设置行与行之间的间距，`Padding` 给内容加内边距并随内容滚动，`Justify(ui.End)` 把没有填满列表的行放在底部，就像聊天刚开始时的那几条消息。在列表里构建的其他东西会在它没有行时显示，例如一条表示它为空的消息：
+- `r.Index()`：条目当前的索引（读取它的绑定会在上方条目增减时跟随它）；
+- `r.Selected()`：该行是否被选中（读取它的绑定只跟随这一行）；
+- `r.Element()`：该行的元素，用于附加 `ContextMenu` 等处理器或 `Label`。
 
-```go
-ui.List(c, nil, len(results), func(i int) {
-	ui.Text(c, results[i].Title).Padding(6, 12)
-}).Grow(1).Children(func() {
-	if len(results) == 0 {
-		ui.Text(c, "No results").TextColor(c.Theme().TextMuted).Padding(12)
-	}
-})
-```
+## 尺寸和布局
 
-## 比列表宽的行
+列表会增长以填满父元素留下的空间（默认 `s.Grow(1)`），并垂直滚动。给它一个限制高度的父元素（或给它 `s.Height`），不要放在 `ScrollView` 中，那里它会展开到所有行，最多 4,096 行。
 
-`RowWidth(w)` 让行至少 `w` DIP 宽，如表格的列所要求：行比列表宽时，列表也会横向滚动；行不比列表宽时，则增长到列表的宽度。行上方的表头通过 `ScrollWith` 跟它们一起水平滚动；为表头设置裁剪，避免内容滚出其边界后仍然显示。`ui.Table` 对它的列就是这样做的。
+- `RowHeight(h)` 让每行的高度固定为 `h` DIP，跳过测量，是数百万行列表最省的选择。
+- `EstimatedRowHeight(h)` 在测量到一些行之前，提示未测量的可变高度行的高度。
+- `Overscan(n)` 设置视图两端之外保留构建的行数（默认为 `2`）。
+- `MadeWhileShown(fn)` 让 `fn` 返回 true 的项的行只在列表外的滚动容器和裁剪区域显示它们、或离显示部分不到一屏时才构建：用于在整页滚动的页面中、和行一样高的列表里构建代价高的行，如与文本一样高的富文本编辑器中的块。不在视图中时，这样的行保持上次构建时的高度（或已构建的同类行的高度）。
+- `RowStyle(attrs...)` 把属性合并到列表的默认行样式之上。在列表显示之前设置它；选中的行会在其上再合并选择样式。
 
-```go
-head := ui.Row(c).Clip().Children(app.titles)
-list := ui.List(c, &app.files, len(app.files)).Grow(1).RowWidth(app.columnsWidth())
-list.Rows(app.row)
-head.ScrollWith(list)
-```
-
-## 列表状态
-
-列表按行而不是按偏移保存位置，所以视口中的行在周围的行被测量、增长、出现和消失时留在原处，它的偏移能精确到一个 DIP 的几分之一，即使跨越数百万行。在你的状态里给它一个 `ui.ListState` 代替 `nil`，用来指定它的行为并移动它：
-
-- `Key` 返回行对应条目的身份，例如它的 ID：行的状态（焦点、正在编辑的文本等）跟随它的条目，当行在上方被添加或移除时，列表保留它的位置和它的选择，例如加载更早的消息时。
-- `KeepOffset` 让带 `Key` 的列表在行移动时保持偏移，而不是保持顶部的条目，适用于随变化重新排序的行，比如进程监视器中的行：行的状态和选择仍然跟随它们的条目。
-- `FollowEnd` 让列表从末尾开始，并在行出现或增长时保持末尾在视图中，直到用户滚离它，就像聊天或日志那样；滚回末尾时会再次跟随。`FollowAnimation` 让它滑过去，用弹簧（`&ui.Smooth`）或曲线，而不是立刻显示末尾：新增的内容从下方升上来，就像聊天应用滚动时那样，用户滚动则会停止它。每次布局都会读取当时的 `FollowEnd`，`HoldPlace` 只让列表在接下来的一次布局中留在原处：在一次点击展开最后一条消息中的折叠内容的那一帧调用它，被点击的那行就会留在指针下，而不是在行增长时跟随末尾。
-- `Header` 指定哪些行是分区标题：当前顶部分区的标题会固定在顶部，分区内的行在其下方滚动，直到下一个标题将其顶出。应为标题设置背景。
-- `Label` 返回行的文本：列表有焦点时输入它的前几个字母会选择它，如 Finder 或 Explorer 中那样，辅助技术则把它读作行的名称。
-
-给每个列表一个自己的 `ListState`，并在构建列表之前设置它的字段。
-
-## 选择行
-
-- `Selected` 启用行选择：单击，或在列表具有键盘焦点时按 Up、Down、Home 和 End（Linux 和 Windows 上还有 Page Up 和 Page Down），即可选中一行，列表有焦点时以强调色显示，否则显示为灰色（[见下文](#焦点)）；列表的 `Changed` 报告选择变化，`Submitted` 报告双击或 Enter。`-1` 表示未选中任何行。有 `Key` 时，添加、移除或排序行后，选择仍跟随原条目；条目离开列表时则变为 `-1`。列表会在本次构建中立即写入该值，因此在列表之后构建的内容（例如读取所选行的详情面板）必须处理 `-1`，将其视为未选择。没有 `Key` 时，选择仍停留在原索引。
-- `Selection` 让用户选择多行，保存在一个 `ui.Selection[K]` 中，有 `Key` 时按条目的键，没有时按索引：点击选择一行，Cmd 点击（Linux 和 Windows 上 Ctrl 点击）添加一行或把它移出选择，Shift 点击，或按住 Shift 配合方向键，会选择从最后选中的那一行到当前行的范围；Cmd+A 全选。在 Linux 和 Windows 上，Ctrl 加方向键只移动而不选择，Ctrl+Space 添加或移除当前行。同时设置的 `Selected` 是最后选择的那一行。
-
-一个表格和它下方所选行的编辑器：
+没有条目时要显示空状态，用 `ui.Show` 切换：
 
 ```go
-app.list.Key = func(i int) any { return app.cols[i].Name }
-app.list.Selected = &app.colRow
-ui.List(c, &app.list, len(app.cols), func(i int) {
-	ui.Text(c, app.cols[i].Name).Padding(6, 12)
-}).Grow(1)
-if app.colRow >= 0 { // -1 once another table's columns replaced the chosen one
-	columnEditor(c, &app.cols[app.colRow])
-}
-```
-
-当同一个列表显示另一组行时，例如换成另一个表格的数据，应重新初始化状态（`app.list = ui.ListState{}`），清除原来的选择和滚动位置。
-
-选中的行以强调色显示，文字为 `AccentText`。`SelectionColor` 用你自己的颜色填充选中行，`SelectionTextColor` 设置行内内容的颜色，例如编辑器旁的文件树用低调的灰色，避免强调色过于醒目；[大纲](outline.md)的箭头也使用 `SelectionTextColor`。只设置 `SelectionColor` 时，行内保持主题的 `Text` 颜色。窗口未以活动状态绘制时强调色会变淡，列表没有焦点时强调色会变灰（见[下文](#焦点)），`SelectionColor` 则都保持不变。
-
-```go
-app.list.SelectionColor = ui.Hex("#3a3a3c")
-```
-
-按路径选择多个文件：
-
-```go
-type fileList struct {
-	files  []File
-	chosen ui.Selection[string]
-	list   ui.ListState
-}
-
-func (app *fileList) view(c *ui.Context) {
-	app.list.Key = func(i int) any { return app.files[i].Path }
-	app.list.Label = func(i int) string { return app.files[i].Name }
-	app.list.Selection = &app.chosen
-	ui.List(c, &app.list, len(app.files), func(i int) {
-		ui.Text(c, app.files[i].Name).Padding(6, 12)
-	}).Grow(1)
-	if ui.Button(c, fmt.Sprintf("Delete %d", app.chosen.Len())).Clicked() {
-		for path := range app.chosen.All() {
-			app.delete(path)
-		}
-		app.chosen.Clear()
-	}
-}
-```
-
-已离开列表的条目的键会留在选择中，直到你把它们移除。`Element.ClickModifiers` 会给出任意点击的修饰键，供你自己做同样事情的控件使用。
-
-在带 `Selection` 的列表中，右键点击选择之外的行，会在它的上下文菜单打开之前先选中它，如 Finder 和 Qt 那样，所以菜单作用于打开它的那一行；在已选择的行上，选择则保持不变。`MenuKeepsSelection` 关闭这一点：菜单在点击的行上打开，其构建器知道自己的行，选择保持不变。只用 `Selected` 的列表从不在右键点击时选择。
-
-列表有焦点时，菜单键和 Shift+F10 会在所选行的下方打开它的上下文菜单：行中带 `ContextMenu` 的最外层元素；没有选中行，或该行没有这样的元素时，则用列表自己的。
-
-```go
-app.files.Selection = &app.chosen
-app.files.MenuKeepsSelection = true // the menu acts on the row clicked alone
-```
-
-`DragSelect` 与 `Selection` 一起使用时，指针从按下的那一行开始拖过哪些行，就选择哪些行，效果相当于对指针下的行做 Shift 点击（如果按下的那一刻按住 Cmd，或 Linux 和 Windows 上的 Ctrl，还会在已选行之外一并选上）；指针接近或越过列表顶部或底部时，列表会滚动。在未选择的行上按下，会在指针按下时就选中它，如电子表格那样，而不是等到松开；在已选择的行上按下则会等到松开再处理，这样拖动所选内容时能保留这一选择。`DragSelecting` 报告指针按住期间正在进行的选行拖动，供跟随选择的工作使用，比如计算所选行之和，好等拖动结束再做。列表不能同时用 `DragSelect` 和 `Reorder`（或 `DragRows`）。
-
-`ExtendTo(row)` 选择从 Shift 扩展的起点到 `row` 之间的行，如同对 `row` Shift 点击那样，供你自己的快捷键使用，例如把选择扩展到最后一行的：
-
-```go
-if app.extendToEnd {
-	app.list.ExtendTo(len(app.files) - 1) // after the list is built
-}
-```
-
-行内元素可判断双击落在哪一部分，而不拦截行的点击，保留行选择行为：`RowDoubleClicked` 报告指针位于该元素上时对行的双击。在元素上使用 `DoubleClicked` 则会拦截点击，导致行无法被选中。
-
-```go
-ui.List(c, &app.list, len(app.files), func(i int) {
-	name := ui.Text(c, app.files[i].Name).Padding(6, 12)
-	if name.RowDoubleClicked() {
-		app.rename(i)
-	}
-})
-```
-
-`RowClicked` 以同样方式报告单击，适用于单击即执行操作的行，例如文件列表打开文件，或侧边栏打开页面，无需在行内放置按钮拦截点击：点击由行接收，因此按首字母定位、屏幕阅读器和 `Tester.Click` 都使用行的 `Label`。每次不带修饰键的鼠标主键单击都会报告，包括单击已选中的行，此时 `Changed` 不会报告变化。用方向键移动选择，或用 Shift、Cmd 单击扩展选择则不会报告。双击时，第一次点击由 `RowClicked` 报告，第二次由 `RowDoubleClicked` 报告，与系统列表一致。辅助技术激活行时，行内第一个查询 `RowClicked` 的元素会收到报告；在不启用行选择的列表中，查询该方法也会让行接收点击。在列表或表格的行之外，没有行接收点击，这两个方法什么也不会报告：`Tester` 会在调用处 panic，应用则记录一次日志。在那里请用元素自己的 `Clicked` 和 `DoubleClicked`。
-
-```go
-ui.List(c, &app.sidebar, len(app.pages), func(i int) {
-	if ui.Text(c, app.pages[i].Title).Padding(6, 12).FillWidth().RowClicked() {
-		app.show(i)
-	}
-})
-```
-
-自绘悬停和按下效果的行（如聊天列表中的行）应查询 `Rows` 构建的行，而非行内的自定义元素：`ListRow` 的 `Hovered`、`Pressed` 和 `PointerPosition` 提供行本身的状态。在行内元素上使用 `Pressed` 或 `Hovered` 会使该元素拦截按下事件，导致行无法被选中，针对行的 `Label` 调用 `Tester.Click` 也无法触发该元素。按下时可从指针位置开始绘制波纹：
-
-```go
-ui.List(c, &app.chats, len(app.items)).Grow(1).Rows(func(row ui.ListRow) {
-	bg := ui.Transparent
-	switch {
-	case row.Pressed():
-		bg = row.Context.Theme().SurfacePressed
-		if app.ripple.Row != row.Index {
-			x, y, _ := row.PointerPosition()
-			app.ripple = Ripple{Row: row.Index, X: x, Y: y, At: time.Now()}
-		}
-	case row.Hovered():
-		bg = row.Context.Theme().SurfaceHover
-	}
-	ui.Box(row.Context).Background(bg).Padding(8, 12).Children(func() {
-		ui.Text(row.Context, app.items[row.Index].Title)
+ui.Show(func() bool { return len(results.Get()) == 0 }, func() {
+	ui.Text("No results").Style(s.TextColor(s.Palette.TextMuted), s.Padding(12))
+}, func() {
+	ui.List(results, func(r Result) int { return r.ID }, func(r Result, _ ui.ListRow) {
+		ui.Text(r.Title)
 	})
 })
 ```
 
-在不启用行选择的列表中，`Pressed` 会让行接收按下事件。
+## 选择和键盘
+
+列表是 Tab 的一站。
+
+- `Select(sel)` 允许通过单击，或在具有焦点时按 Up、Down、Home 和 End（macOS 以外还有 Page Up 和 Page Down，在 macOS 上它们只滚动）选择一行。`sel` 是保存所选键的 `*ui.Signal[K]`；设置一个没有条目对应的键，则不选择任何行。
+- `SelectMany(set)` 允许用户选择多行，按键存入 `*ui.Set[K]`（由 `ui.NewSet` 创建）。单击选择一行，Cmd 单击（Linux 和 Windows 上为 Ctrl 单击）切换一行，Shift 单击或 Shift 加方向键扩展选择，Cmd+A 选择全部。在 Linux 和 Windows 上，Ctrl 加方向键移动而不选择，Ctrl+Space 切换所在的行。同时设置了 `Select` 时，`sel` 保存锚点/前导键。`list.ExtendTo(i)` 像 Shift 单击第 `i` 行那样，选择从 Shift 扩展起点到该行的所有行，供应用自己的按键使用。
+- `OnActivate(fn)` 在双击或对选中行按 Enter 时运行 `fn(item)`。
+- `RowLabel(fn)` 为辅助技术命名条目，并在列表具有焦点时启用键入选择。
+- `DragSelect()` 配合 `SelectMany`，让在行上拖动来选择它们：从按下的行到指针下的行，再加上开始时按住 Cmd（Linux 和 Windows 上为 Ctrl）的情况下已选中的行。拖动停在列表顶部或底部附近，或越过它们时，列表会滚动。`list.DragSelecting()` 报告是否正在拖动选择，以便把跟随选择的工作推迟到拖动结束。
+- 可以选择多行、而被右键单击的行不在已选中的行中时，右键单击打开该行的上下文菜单（`r.Element().ContextMenu`）会单独选中这一行，让菜单作用于选中的行；`MenuKeepsSelection()` 让选择保持原样。只能选择一行时（只有 `Select`），右键单击不选择任何行。
+
+按 ID 选择并删除文件：
+
+```go
+files := ui.NewSignalFunc(initialFiles, nil)
+chosen := ui.NewSet[int]()
+
+ui.List(files, func(f File) int { return f.ID }, func(f File, _ ui.ListRow) {
+	ui.Text(f.Name).Style(s.NoWrap(true))
+}).SelectMany(chosen).RowLabel(func(f File) string { return f.Name }).Label("Files")
+
+ui.Button(func() string { return fmt.Sprintf("Delete %d", chosen.Len()) }).
+	Disabled(func() bool { return chosen.Len() == 0 }).
+	OnClick(func() {
+		files.Set(slices.DeleteFunc(slices.Clone(files.Peek()), func(f File) bool {
+			return chosen.PeekHas(f.ID)
+		}))
+		chosen.Clear()
+	})
+```
+
+列表具有键盘焦点时，选中的行以 `s.Palette.Accent` 和 `s.Palette.AccentText` 显示，否则以 `s.Palette.SurfacePressed` 显示。
 
 ## 滚动
 
-`ScrollTo(row, align)` 把一行显示在列表的 `ui.Start`、`ui.Center` 或 `ui.End` 处，`ScrollIntoView(row)` 以最少的滚动显示它，`ScrollToEnd` 则滚到末尾，包括尚未构建的行：列表会在布局这一帧时滚动到行测量后所在的位置。`Visible` 返回上一帧视口中的第一行和最后一行，`AtEnd` 说明上一帧末尾是否显示，用于视图要显示的内容，比如一个跳到最新消息的按钮。
+`ui.List` 返回 `*ui.ListElement[T, K]`。把它保存在变量中，以便滚动或查看视图中有什么：
 
-一个聊天：
+- `list.ScrollTo(i, align)` 滚动到第 `i` 行，将其置于 `s.Start`（顶部）、`s.Center`（中间）、`s.End`（底部），或 `0`（滚动最少、刚好完整显示它）。
+- `list.Reveal(i, y, h)` 以最少的滚动显示第 `i` 行内的 `[y, y+h]` 区间（例如很高的行中的光标）。
+- `list.ScrollBy(dy)` 滚动 `dy` DIP（正值向下），并报告列表是否移动了。
+- `list.Visible()` 返回 `(first, last)`，即上一帧显示的行的半开区间 `[first, last)`。
+- `list.ContentHeight()` 返回所有行连同其间距的高度，以上一次布局的结果为准（尚未显示的行为估计值），用于让列表与其行等高。
+- `list.Keep(rows)` 创建并保留 `rows` 返回的索引所对应的行，无论它们是否在视口中，例如正在播放视频的行在列表滚走时保留其状态。每次布局都会询问它，因此要保存这些索引，而不是每次都搜索所有项。
+
+## 跟随末尾
+
+`FollowEnd()` 让列表从末尾开始显示；列表显示着末尾时，有行到来或变高，末尾都保持在视图中，就像聊天或日志那样。滚离末尾会停止跟随，滚回末尾则再次跟随。`FollowAnimation(a)` 让列表在行到来时按 `a`（`ui.Smooth`、弹簧或曲线）滑向末尾，而不是直接跳过去：正在进行的滑动在更多内容到来时从当前位置继续，用户滚动会停止它，上方加载的行（较早的消息）既不会移动视图中的行，也不会引发滑动。桌面要求减少动效时，直接显示末尾。
+
+- `list.AtEnd()` 报告列表在上一帧是否显示了末尾；读取它的绑定会跟随它。
+- `list.ScrollToEnd()` 滚动到末尾，设置了 `FollowEnd` 的列表随之再次跟随。
+- `list.HoldPlace()` 让列表在下一次布局中停在原处而不跟随末尾，比如最后一条消息中展开折叠内容时，让点击的那一行留在指针下；列表再次显示末尾后恢复跟随。
 
 ```go
-app.chat.Key = func(i int) any { return app.messages[i].ID }
-app.chat.FollowEnd = true
-app.chat.FollowAnimation = &ui.Smooth
-if first, _ := app.chat.Visible(); first < 5 && app.more {
-	app.loadOlder() // above the messages in view, which stay put
-}
-if !app.chat.AtEnd() && ui.Button(c, "Jump to latest").Clicked() {
-	app.chat.ScrollToEnd()
-}
-ui.List(c, &app.chat, len(app.messages), func(i int) {
-	message(c, app.messages[i])
-}).Grow(1).Justify(ui.End)
+var list *ui.ListElement[Message, int]
+list = ui.List(messages, func(m Message) int { return m.ID }, messageRow).
+	FollowEnd().FollowAnimation(ui.Smooth)
+
+ui.Button("Jump to latest").Disabled(list.AtEnd).OnClick(list.ScrollToEnd)
+```
+
+## 分区标题
+
+`Header(fn)` 指明哪些条目是分区的标题：位于列表顶部的分区标题会停留在那里，同时该分区的行从它下方滚过，直到下一个标题把它推走，就像聊天中的日期或联系人中的字母。给标题行设置背景，因为它们会绘制在下方的行之上。标题不能被选中：单击会穿过它们，按键会越过它们。
+
+```go
+ui.List(items, Item.Key, itemRow).
+	Header(func(it Item) bool { return it.IsDay })
+```
+
+## 移动行
+
+`MoveAnimation(a)` 让视图中的行在条目变化时滑到新位置，而不是直接跳过去：一行因上方的行出现、消失或移动而改变了位置时，会从原来显示的地方开始移动。滚动没有动画。
+
+`Reorder(move)` 让用户把行拖到别处：被拖动的行属于已选中的行时，拖动所有选中的行，否则只拖动这一行。一条线显示它们将放到哪里，拖动多行时有一个徽标显示行数；指针靠近列表顶部或底部时，列表会滚动。`move` 得到这些行的索引（按顺序）以及它们将插到其前面的那一行的索引（放到末尾时为条目数）；`ui.MoveItems` 按此移动条目。设置了 `SelectMany` 时，在多个已选中行中的一行上按下，松开时才会单独选中它，这样拖动时它们仍保持选中：
+
+```go
+ui.List(tasks, Task.Key, taskRow).
+	SelectMany(chosen).
+	MoveAnimation(ui.Snappy).
+	Reorder(func(rows []int, to int) {
+		tasks.Set(ui.MoveItems(tasks.Peek(), rows, to))
+	})
+```
+
+## 比列表更宽的行
+
+`RowWidth(w)` 让行至少有 `w` DIP 宽（一个数，或返回数的信号或函数），正如表格的列所需要的：行比列表宽时，列表也会横向滚动（横向滚动滚轮，或按住 Shift）；不比列表宽时，行会扩展到列表的宽度。行上方的表头通过 `ScrollWith(el)` 跟随行一起滚动：给它设置 `s.Overflow(s.Clip)`，滚出去的部分就不会显示。`ScrollX()` 返回行横向滚动了多远。`ui.Table` 就是这样处理它的列的。
+
+```go
+head := ui.Row().Style(s.Overflow(s.Clip)).Children(titles)
+ui.List(files, File.Key, fileRow).RowWidth(columnsWidth).ScrollWith(head)
 ```
 
 ## 加载更多
 
-从数据库或网络分页加载长集合的列表，在用户接近已加载内容的末尾时，应在 `EndReached` 中加载下一页，而不是在构建时读取 `Visible`：当某一帧布局完成、且用户的滚动（滚轮、触控板、滚动条、按键、拖动）让视口中的行进入距末尾 `NearEnd` 行以内（0 表示只有最后一行）时，列表会调用它，并传入视口中的最后一行。在回调中开始加载，并在 UI 线程之外进行：这一帧会继续使用已有的行，加载到的行会在之后的帧中显示。
+从数据库或网络分页加载长集合的列表，在 `EndReached(fn)` 中加载下一页：当用户的滚动（滚轮、触控板、滚动条、按键、拖动）让视图中的行距末尾不超过 `NearEnd(n)` 行时（默认值 0 表示只有最后一行），列表会调用它。在 UI 线程之外开始加载：加载到的行到达后就会显示。
 
 ```go
-app.list.Key = func(i int) any { return app.chats[i].ID }
-app.list.NearEnd = 20
-app.list.EndReached = func(last int) {
-	if app.more && !app.loading {
-		app.loading = true
-		go app.loadPage(len(app.chats)) // appends the page on the UI thread
+ui.List(chats, Chat.Key, chatRow).NearEnd(20).EndReached(func(last int) {
+	if more.Peek() && !loading.Peek() {
+		loading.Set(true)
+		go loadPage(len(chats.Peek())) // sets chats with the page added
 	}
-}
-ui.List(c, &app.list, len(app.chats), func(i int) {
-	chatRow(c, app.chats[i])
-}).Grow(1)
+})
 ```
 
-它在视口中的行接近末尾时调用一次，而不是在行停留在那里时每帧都调用。行离开末尾附近之后，或行数发生变化（例如加入了一页）之后，要等用户再次滚动到末尾附近才会再次调用：新加入一页本身不会触发它，所以列表不会自己一页接一页地加载。只有用户的滚动会触发它：`ScrollTo`、`ScrollIntoView` 和 `ScrollToEnd`（比如通知打开了很靠下的一条消息）、列表首次显示、改变大小或以另一个高度重新构建，以及行重新排序都不会触发。第一页没有填满列表时，列表无法滚动，因此第一页应比列表更高。
+视图中的行接近末尾时调用它一次，之后停留在那里时不再调用。行离开末尾，或者行数变化（例如加入了一页）之后，用户下一次滚动到末尾附近时会再次调用它：新的一页到达本身不会调用它，所以列表永远不会自己一页接一页地加载。`ScrollTo`、`ScrollBy`、`ScrollToEnd`、列表首次显示、改变尺寸以及行重新排序都不会调用它。第一页填不满的列表无法滚动，所以第一页要加载得比列表高。
 
-## 重新排序
+## 选择颜色
 
-`Reorder` 允许用户拖动行来调整列表中的位置：若拖动的是已选中的行，则移动所有选中行，否则只移动该行；回调会按顺序收到这些行，以及它们要插到哪一行之前的索引（插到末尾时为总行数）。在回调中完成移动：拖动时列表会显示目标位置，并在指针接近边缘时滚动。
+`SelectionColor(c)` 用 `c` 而不是强调色填充选中的行，例如编辑器旁文件树中安静的灰色：无论有没有焦点，窗口是否显示为活动状态，都是如此。行中文本保持主题的 `Text` 颜色，除非 `SelectionTextColor(c)` 另行指定；单独使用时，`SelectionTextColor` 设置强调色上选中行的文本颜色。
 
 ```go
-app.list.Reorder = func(rows []int, to int) {
-	app.items = move(app.items, rows, to)
-}
+ui.List(files, File.Key, fileRow).Select(chosen).
+	SelectionColor(s.Palette.SurfacePressed)
 ```
 
-本身就是按钮的行（点击时会打开它所显示的内容）也能重新排序：在行的按钮上按下，指针一移动就拖动行，不移动则点击按钮。
+没有焦点时，选中的行显示为灰色，这样两个列表中按键移动的那个会更醒目。`KeepAccent()` 让它们保持强调色，适用于按键由另一个控件接收的列表，例如启动器搜索框下的结果。
 
-## 把行拖出去
-
-`DragRows` 允许用户将行拖出列表，放到其他位置：若拖动的是已选中的行，则拖动所有选中行，否则只拖动该行；拖动的数据是 `DragRows` 返回的值，`ui.Drop` 和 `ui.DragOver` 可像接受其他拖动值一样接受它。列表本身不接受放下，也不在行间显示指示线，因此其内部的目标（如文件列表中的文件夹）或外部目标都能在指针经过时接收该值：
+`KeepFocus()` 更进一步：列表选择它的行，但从不获得焦点，例如组合框或命令面板输入框下的选项。按下一行会选中它，输入框仍可继续输入，按在行之间也一样；Tab 会跳过列表；列表和它的行对辅助技术都不可获得焦点。输入框用自己的按键通过列表的 `Select` 信号移动选择，并让辅助技术指向选中的行（`ActiveDescendant`）：
 
 ```go
-app.files.DragRows = func(rows []int) any {
-	return app.pathsOf(rows) // []string
-}
-// In the row of a folder:
-if paths, ok := ui.Drop[[]string](row); ok {
-	app.move(paths, folder)
-}
+ui.List(matches, Cmd.Key, cmdRow).Select(chosen).KeepFocus()
 ```
 
-对不能拖动的行返回 nil。列表不能同时用 `Reorder` 和 `DragRows`。
+## 把行拖出
 
-跟随指针的是该行的副本，它会盖住指针下方的行。设置 `DragLabel` 后，跟随在指针右下方的是一个说明拖动内容的标签，而不是副本，这样将要放入的那一行仍然清晰可读，例如在文件夹树中。拖动多行时，行数显示在标签的角上。对仍要显示副本的行返回 ""：
+`DragRows(fn)` 让用户把行拖出列表，放到别处：被拖动的行属于已选中的行时，拖动所有选中的行，否则只拖动这一行；拖动的是 `fn` 返回的值，`OnDrop` 和 `OnDragOver` 像接收任何拖动的值一样接收它。列表本身不接收任何值，也不在行之间显示线，因此列表内部的目标（如文件列表中的文件夹）或它周围的目标，无论指针在哪里都会得到这个值。对不能拖动的行返回 nil。列表不能同时使用 `Reorder` 和 `DragRows`。
 
 ```go
-app.files.DragLabel = func(rows []int) string {
-	return app.names[rows[0]] // the first of them, with the number on its corner
-}
+ui.List(files, File.Key, func(f File, r ui.ListRow) {
+	ui.Text(f.Name)
+	if f.Dir {
+		r.Element().OnDrop(func(paths []string, _ ui.Point) { move(paths, f) })
+	}
+}).SelectMany(chosen).DragRows(func(rows []int) any {
+	return pathsOf(rows) // []string
+})
 ```
 
-标签只在行于窗口内拖动时显示；用 `DragData` 拖出窗口时显示系统的拖动图像。
-
-见[拖放](drag-and-drop.md)。
-
-## 焦点
-
-列表把它的控件身份保存在 `ListState.Handle` 中。焦点查询在构建列表之前或之后都有效，焦点请求在列表隐藏时等待：
-
-```go
-app.list.Handle.OnShortcut(c, ui.Cmd, ui.KeyK, app.openCurrentFile)
-ui.List(c.Key("files"), &app.list, len(app.files)).Grow(1).
-    Rows(func(row ui.ListRow) {
-        ui.Column(row.Context).Padding(6, 12).Children(func() {
-            ui.Text(row.Context, app.files[row.Index].Name)
-            dir := ui.Text(row.Context, app.files[row.Index].Dir).TextColor(c.Theme().TextMuted)
-            if row.Emphasized() {
-                dir.TextColor(c.Theme().AccentText)
-            }
-        })
-    })
-```
-
-只有当列表或其中的内容具有焦点，或者从列表打开的菜单或弹出面板具有焦点时（对话框会接管按键，列表随之变灰），选中的行才以强调色及其文字颜色显示；列表没有焦点时，选中的行使用主题的 `SurfacePressed`（一种灰色）并保留文字本身的颜色，这与 AppKit 的表格和[侧边栏](sidebar.md)一致。屏幕上有两个列表时，例如提交历史和所选提交的文件列表，键盘操作的那个列表会以强调色显示。设置了自定义颜色的文字跟随 `row.Emphasized()`，如上例所示，以便在强调色上清晰可见；表格的单元格、大纲的条目，以及以函数形式交给 `List` 的行，则结合各自是否选中，读取 `ListState.Emphasized(c)`。`KeepAccent` 让列表没有焦点时也保持强调色，适用于由其他控件接收按键的列表，例如启动器搜索框下方的结果列表；设置了 `SelectionColor` 的列表也保持它。
-
-在 UI 线程上调用 `app.list.Handle.Focus()` 请求焦点，或用 `Focus(c)` 显式选择一个窗口。`Focused(c)` 报告焦点在列表上，`FocusWithin(c)` 则把它的后代也算在内。只有该句柄对应的控件存在且启用时，句柄的快捷键动作才会在构建之后运行。
-
-`ListRow` 提供当前的 Context、行索引、选择和列表焦点，以及行的悬停和按下（见[选择行](#选择行)）。`ListState.Selected` 或 `Selection` 会启用选择。`ItemKey` 给每个条目一个稳定的键。要在调用 `Rows` 之前配置它们。
-
-对于使用 `List(c, state, n, func(i int))` 的自定义行构建器，`ListState` 的轮询辅助函数会在构建之后或在其行回调内部解析本次构建的列表。持久的焦点和命令处理使用 `Handle`。`Table` 通过它的 `ListState` 共享这个身份，`Outline` 则通过它的 `List` 状态共享。
-
-具有键盘焦点的行滚出视口后仍会参与构建，以便继续编辑，Tab 也能将下一个获得焦点的行滚入视口。
+行的副本跟随指针，并盖住指针下方的行。使用 `DragLabel(fn)` 时，改为在指针右下方显示一个说明拖动内容的标签，让将要放下的那一行仍然可读，就像文件夹树中那样。拖动多行时，标签的角上显示行数。对保留副本的行返回 ""。在窗口内拖动时显示标签；带着数据拖出窗口时显示系统的拖动图像。见[拖放](drag-and-drop.md)。
 
 ## 辅助功能
 
-辅助技术会看到一个列表，由它的 `Label` 命名，其中的列表项由它们内部的文本或状态的 `Label` 命名，每一项都说明自己在所有行中是第几行，“10,000 行中的第 5 行”，尽管列表只构建视口中的那些。选择行的列表会把焦点交给所选行，供辅助技术使用：上下方向键移动选择时会被读出，聚焦一行则会选中它。屏幕阅读器移出视图时会请求列表滚到那里，这会构建它到达的行。由单元格组成的行所构成的列表，比如电子表格，是带 `Role(ui.RoleGrid)` 的[网格](accessibility.md#网格)：它的行就是表格的行。
+辅助技术看到一个由 `Label` 命名的列表（`RoleList`），其中的列表项（`RoleListItem`）由 `RowLabel` 或其文本命名，尽管只构建了可见的行，每一项仍会报告自己的位置和总数（`posInSet`、`setSize`）。设置了 `SelectMany` 时，列表报告可多选状态。
 
-列中的行见 [Table](table.md)；树见 [Outline](outline.md)。
+按列排列的行见[表格](table.md)；树见[树](tree.md)。

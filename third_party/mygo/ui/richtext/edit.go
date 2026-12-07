@@ -5,68 +5,43 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/internal/text"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
 
 // Every edit of the editor goes through its document, as one of its steps
 // of undo, so that undoing it brings its attributes back with its text.
+// Typing joins the step typing made last, a moment ago; anything else is
+// a step of its own.
 
-// lockedPublish gives the document the editor's selection; the caller
-// holds its lock. A selection moved forgets the typing attributes set at
-// the caret, as in NSTextView.
-func (v *view) lockedPublish() {
-	d := v.doc
-	if d.anchor != v.selAnchor || d.caret != v.caret {
-		d.anchor, d.caret = v.selAnchor, v.caret
-		d.typing = nil
-		d.coalesce = false
+// changed tells the app of an edit of the user's.
+func (ed *editor) changed() {
+	if ed.opts.OnChange != nil {
+		ed.opts.OnChange()
 	}
-}
-
-// publish gives the document the editor's selection.
-func (v *view) publish() {
-	v.doc.lock()
-	defer v.doc.mu.Unlock()
-	v.lockedPublish()
-}
-
-// record starts an action of the editor: typing joins the step typing
-// made last, anything else starts a step of its own.
-func (v *view) record(typing bool) {
-	if typing && v.coalesce {
-		v.mode = typingStep
-	} else {
-		v.mode = newStep
-	}
-	v.coalesce = typing
 }
 
 // replace replaces the runes from start to end with s in the typing
-// attributes, as part of the action's step of undo, and puts the caret
-// after it.
-func (v *view) replace(start, end int, s string) {
-	d := v.doc
+// attributes, as a step of undo (joining typing's when typing), and puts
+// the caret after it.
+func (ed *editor) replace(start, end int, s string, typing bool) {
+	d := ed.doc
 	d.lock()
-	defer d.mu.Unlock()
-	if c, ok := v.lockedSync(); ok {
-		start = mapPosition(start, c.start, c.oldEnd-c.start, c.newEnd-c.start, false)
-		end = mapPosition(end, c.start, c.oldEnd-c.start, c.newEnd-c.start, true)
-	}
-	v.lockedPublish()
 	attrs := typingAttributes(d.text, start, end)
 	if d.typing != nil {
 		attrs = *d.typing
 	}
-	// The caret moves inside the edit, so that its step's selection after
-	// is where redo puts it.
+	caret := start + utf8.RuneCountInString(s)
 	if spans, ins, plain, ok := keepCells(d.text, start, end, s); ok {
 		// A table keeps its cells: what's between its tabs goes, they stay.
 		if len(spans) == 0 && ins == "" {
+			d.unlock()
 			return // Backspace at a cell's start: nothing to take
 		}
 		s = ins
-		caret := start + utf8.RuneCountInString(s)
-		v.lockedEdit(func(e *Edit) {
+		caret = start + utf8.RuneCountInString(s)
+		d.edit(typing, func(e *Edit) {
 			for k := len(spans) - 1; k >= 0; k-- {
 				e.ReplaceString(spans[k][0], spans[k][1], "", attrs)
 			}
@@ -77,145 +52,87 @@ func (v *view) replace(start, end int, s string) {
 			d.anchor, d.caret = caret, caret
 		})
 	} else {
-		caret := start + utf8.RuneCountInString(s)
-		v.lockedEdit(func(e *Edit) {
+		d.edit(typing, func(e *Edit) {
 			e.ReplaceString(start, end, s, attrs)
 			d.anchor, d.caret = caret, caret
 		})
 	}
-	caret := start + utf8.RuneCountInString(s)
-	v.selAnchor, v.caret = caret, caret
 	if s == "" && start < end {
 		// Typing again where text was deleted gets its attributes, until
 		// the caret moves, as in NSTextView.
 		keep := attrs
 		d.typing = &keep
 	}
-	v.affinity = ui.TextDownstream
-	v.hasDesired = false
-	v.reveal = true
-}
-
-// lockedEdit runs fn as an edit of the document in the action's step, and
-// takes what it changed; the caller holds the lock.
-func (v *view) lockedEdit(fn func(e *Edit)) {
-	d := v.doc
-	before := d.version
-	switch v.mode {
-	case sameStep:
-		if len(d.undo) > 0 {
-			s := &d.undo[len(d.undo)-1]
-			fn(&Edit{d: d, step: s})
-			s.selAfter = [2]int{d.anchor, d.caret}
-			clear(d.redo)
-			d.redo = d.redo[:0]
-			break
-		}
-		d.edit(false, fn)
-	default:
-		d.edit(v.mode == typingStep, fn)
-		// Typing that starts a step lets the typing after it join it.
-		d.coalesce = v.coalesce
-	}
-	v.mode = sameStep
-	if d.version != before {
-		v.changed = true
-		v.lockedSync()
-	}
+	d.unlock()
+	ed.affinity = text.Downstream
+	ed.hasDesired = false
+	ed.reveal = true
+	ed.sync()
+	ed.changed()
 }
 
 // edit runs fn as a step of undo of its own, as a shortcut's conversion
-// does.
-func (v *view) edit(fn func(e *Edit)) {
-	d := v.doc
+// does, and takes the selection it leaves.
+func (ed *editor) edit(fn func(e *Edit)) {
+	d := ed.doc
 	d.lock()
-	defer d.mu.Unlock()
-	v.lockedSync()
-	v.lockedPublish()
-	v.mode = newStep
-	v.lockedEdit(fn)
-	v.mode = newStep
-	v.coalesce = false
-	v.selAnchor, v.caret = d.anchor, d.caret
-	v.selVersion = d.selVersion
-	v.reveal = true
+	d.edit(false, fn)
+	d.coalesce = false
+	d.unlock()
+	ed.reveal = true
+	ed.sync()
+	ed.changed()
 }
 
 // command runs a command of the document on the editor's selection.
-func (v *view) command(fn func(d *Document)) {
-	v.publish()
-	before := v.doc.Version()
-	fn(v.doc)
-	if v.doc.Version() != before {
-		v.changed = true
+func (ed *editor) command(fn func(d *Document)) {
+	before := ed.doc.version
+	fn(ed.doc)
+	ed.reveal = true
+	ed.sync()
+	if ed.doc.version != before {
+		ed.changed()
 	}
-	v.sync()
-	v.mode, v.coalesce = newStep, false
-}
-
-// takeBack undoes the document's last step, or redoes the last undone.
-func (v *view) takeBack(redo bool) {
-	v.command(func(d *Document) {
-		if redo {
-			d.Redo()
-		} else {
-			d.Undo()
-		}
-	})
-	v.reveal = true
 }
 
 // insert replaces the selection with s, as typing does.
-func (v *view) insert(s string) {
-	if v.opts.ReadOnly {
+func (ed *editor) insert(s string) {
+	if ed.opts.ReadOnly {
 		return
 	}
 	s = normalizeNewlines(s)
-	a, z := v.selection()
-	v.record(a == z && utf8.RuneCountInString(s) == 1 && s != "\n")
-	v.replace(a, z, s)
-}
-
-// pasteText replaces the selection with s as a step of undo of its own,
-// even one character, as NSTextView's paste.
-func (v *view) pasteText(s string) {
-	if v.opts.ReadOnly {
-		return
-	}
-	a, z := v.selection()
-	v.record(false)
-	v.replace(a, z, normalizeNewlines(s))
+	a, z := ed.selection()
+	ed.replace(a, z, s, a == z && utf8.RuneCountInString(s) == 1 && s != "\n")
 }
 
 // deleteRange deletes the runes from a to z.
-func (v *view) deleteRange(a, z int, typing bool) {
-	if a == z || v.opts.ReadOnly {
+func (ed *editor) deleteRange(a, z int, typing bool) {
+	if a == z || ed.opts.ReadOnly {
 		return
 	}
-	v.record(typing)
-	v.replace(min(a, z), max(a, z), "")
-}
-
-// joinStep makes the next edit join the step of the edit before it, unless
-// the action started a step no edit made yet: a composition at a caret
-// starts one that its commit makes.
-func (v *view) joinStep() {
-	if v.mode != newStep {
-		v.mode = sameStep
-	}
+	ed.replace(min(a, z), max(a, z), "", typing)
 }
 
 // commitCompose puts the composition into the text, in the typing
-// attributes, as part of the step its start made.
-func (v *view) commitCompose() {
-	if v.compose != "" {
-		s := normalizeNewlines(v.compose)
-		v.compose = ""
-		v.joinStep()
-		v.replace(v.caret, v.caret, s)
+// attributes, as part of the step of undo its start made, if it made one,
+// and ends the input method's edit.
+func (ed *editor) commitCompose() {
+	if ed.compose != "" {
+		s := ed.compose
+		ed.setCompose("", 0)
+		ed.imeReplace(ed.caret, ed.caret, s)
 	}
-	v.composeCaret, v.composeSelected = 0, ui.TextInputRange{}
-	v.composing = false
+	ed.composeSelected = ui.TextInputRange{}
+	ed.imeEdit, ed.imeStep = false, false
+}
+
+// endCompose drops the composition.
+func (ed *editor) endCompose() {
+	ed.imeEdit, ed.imeStep = false, false
+	if ed.compose != "" {
+		ed.dropCompose()
+		ed.refresh()
+	}
 }
 
 // special reports whether a paragraph of style st is more than a body
@@ -224,9 +141,9 @@ func special(st ParagraphStyle) bool {
 	return st.List != NoList || st.Heading > 0 || st.Quote || st.CodeBlock || st.Indent > 0
 }
 
-// unstyle takes away what Backspace at the start of a paragraph of style
-// st takes first: a level of indentation of a list's item, the list, a
-// heading, a quotation, a block of code.
+// unstyle takes away what Backspace at the start of a paragraph takes
+// first: a level of indentation of a list's item, the list, a heading, a
+// quotation, a block of code.
 func unstyle(s *ParagraphStyle) {
 	switch {
 	case s.List != NoList && s.Indent > 0:
@@ -247,16 +164,17 @@ func unstyle(s *ParagraphStyle) {
 // enter breaks the paragraph at the selection: a list's item continues the
 // list and an empty one leaves it, a heading ends at its end, and "```"
 // starts a block of code.
-func (v *view) enter() {
-	a, z := v.selection()
-	p := v.shown.paraAt(v.caret)
-	st := v.para(p).style
+func (ed *editor) enter() {
+	a, z := ed.selection()
+	p := ed.caretPara()
+	para := seqAt(ed.text.seq(), p)
+	st := para.style
 	if st.Row != NoRow && a == z {
-		v.tableEnter()
+		ed.tableEnter()
 		return
 	}
-	ps := v.shown.paraStart(p)
-	pe := ps + v.para(p).n
+	ps := ed.text.paraStart(p)
+	pe := ps + para.n
 	if a == z && ps == pe {
 		exit := func(s *ParagraphStyle) bool {
 			switch {
@@ -266,7 +184,7 @@ func (v *view) enter() {
 				s.List, s.Checked = NoList, false
 			case s.Quote:
 				s.Quote, s.QuoteDepth = false, 0
-			case s.CodeBlock && p > 0 && v.para(p-1).style.CodeBlock:
+			case s.CodeBlock && p > 0 && seqAt(ed.text.seq(), p-1).style.CodeBlock:
 				s.CodeBlock = false
 			default:
 				return false
@@ -275,13 +193,13 @@ func (v *view) enter() {
 		}
 		probe := st
 		if exit(&probe) {
-			v.command(func(d *Document) { d.FormatParagraphs(func(s *ParagraphStyle) { exit(s) }) })
+			ed.command(func(d *Document) { d.FormatParagraphs(func(s *ParagraphStyle) { exit(s) }) })
 			return
 		}
 	}
-	if !v.opts.NoMarkdown && a == z && v.caret == pe && !st.CodeBlock {
-		if line := v.lineOf(p); strings.HasPrefix(line, "```") && !strings.Contains(line[3:], "`") {
-			v.edit(func(e *Edit) {
+	if !ed.opts.NoMarkdown && a == z && ed.caret == pe && !st.CodeBlock {
+		if line := lineOf(ed.text, p); strings.HasPrefix(line, "```") && !strings.Contains(line[3:], "`") {
+			ed.edit(func(e *Edit) {
 				e.ReplaceString(ps, pe, "", Attributes{})
 				e.FormatParagraphs(ps, ps, func(s *ParagraphStyle) { *s = ParagraphStyle{CodeBlock: true, Indent: s.Indent, ID: s.ID} })
 				e.Select(ps, ps)
@@ -289,22 +207,19 @@ func (v *view) enter() {
 			return
 		}
 	}
-	atEnd := v.caret == pe && a == z
+	atEnd := ed.caret == pe && a == z
 	atStart := a == z && a == ps && ps < pe
-	v.doc.lock()
-	v.lockedPublish()
-	attrs := v.doc.typingAttributes()
-	v.doc.mu.Unlock()
-	v.record(false)
-	v.replace(a, z, "\n")
-	d := v.doc
+	d := ed.doc
+	attrs := d.TypingAttributes()
+	caret := a + 1
 	d.lock()
-	v.lockedEdit(func(e *Edit) {
+	d.edit(false, func(e *Edit) {
+		e.ReplaceString(a, z, "\n", attrs)
 		// The new paragraph: after the caret's, or before it at its start,
 		// as Notes keeps the item it moves down checked.
-		at := v.caret
+		at := caret
 		if atStart {
-			at = v.caret - 1
+			at = caret - 1
 		}
 		e.FormatParagraphs(at, at, func(s *ParagraphStyle) {
 			if atEnd && s.Heading > 0 {
@@ -312,41 +227,45 @@ func (v *view) enter() {
 			}
 			s.Checked = false
 		})
+		d.anchor, d.caret = caret, caret
 	})
-	d.anchor, d.caret = v.caret, v.caret
 	keep := attrs
 	d.typing = &keep
-	d.mu.Unlock()
-	v.coalesce = false
+	d.coalesce = false
+	d.unlock()
+	ed.reveal = true
+	ed.hasDesired = false
+	ed.sync()
+	ed.changed()
 }
 
 // typed runs the Markdown shortcuts after s was typed at the caret.
-func (v *view) typed(s string) {
-	if v.opts.NoMarkdown || v.opts.ReadOnly || utf8.RuneCountInString(s) != 1 {
+func (ed *editor) typed(s string) {
+	if ed.opts.NoMarkdown || ed.opts.ReadOnly || utf8.RuneCountInString(s) != 1 {
 		return
 	}
-	p := v.shown.paraAt(v.caret)
-	ps := v.shown.paraStart(p)
-	if v.para(p).style.CodeBlock {
+	p := ed.caretPara()
+	ps := ed.text.paraStart(p)
+	if st := seqAt(ed.text.seq(), p).style; st.CodeBlock || st.Row != NoRow {
 		return
 	}
-	before := []rune(v.shown.Slice(ps, v.caret).String())
+	before := []rune(ed.text.Slice(ps, ed.caret).String())
 	if len(before) == 0 {
 		return
 	}
 	if s == " " {
-		v.blockShortcut(ps, string(before[:len(before)-1]))
+		ed.blockShortcut(ps, string(before[:len(before)-1]))
 		return
 	}
 	switch s {
 	case "*", "_", "`", "~":
-		v.inlineShortcut(ps, before)
+		ed.inlineShortcut(ps, before)
 	}
 }
 
 // blockShortcut turns what was typed before a space at the start of a
 // paragraph into its style: "# " a heading, "- " a list, "> " a quotation.
-func (v *view) blockShortcut(ps int, prefix string) {
+func (ed *editor) blockShortcut(ps int, prefix string) {
 	var set func(s *ParagraphStyle)
 	switch {
 	case prefix != "" && strings.Trim(prefix, "#") == "" && len(prefix) <= 6:
@@ -367,7 +286,7 @@ func (v *view) blockShortcut(ps int, prefix string) {
 		return
 	}
 	n := utf8.RuneCountInString(prefix) + 1
-	v.edit(func(e *Edit) {
+	ed.edit(func(e *Edit) {
 		e.ReplaceString(ps, ps+n, "", Attributes{})
 		e.FormatParagraphs(ps, ps, set)
 		e.Select(ps, ps)
@@ -376,7 +295,7 @@ func (v *view) blockShortcut(ps int, prefix string) {
 
 // inlineShortcut formats what a pair of marks typed around words holds:
 // **bold**, *italic*, _italic_, `code` and ~~strikethrough~~.
-func (v *view) inlineShortcut(ps int, before []rune) {
+func (ed *editor) inlineShortcut(ps int, before []rune) {
 	n := len(before)
 	last := before[n-1]
 	mark := string(last)
@@ -422,7 +341,7 @@ func (v *view) inlineShortcut(ps int, before []rune) {
 		}
 	}
 	start, end := ps+open, ps+closeAt
-	v.edit(func(e *Edit) {
+	ed.edit(func(e *Edit) {
 		// Formatted while the closing mark follows, so that a format that
 		// would reach the end of the text leaves what typing gets there.
 		e.Format(start+m, end, set)
@@ -431,13 +350,14 @@ func (v *view) inlineShortcut(ps int, before []rune) {
 		e.Select(end-m, end-m)
 	})
 	// What is typed next is outside the format, as after a closing mark.
-	v.doc.lock()
+	d := ed.doc
+	d.lock()
 	plain := Attributes{}
 	if start > ps {
-		plain = v.doc.text.AttributesAt(start - 1).extending()
+		plain = d.text.AttributesAt(start - 1).extending()
 	}
-	v.doc.typing = &plain
-	v.doc.mu.Unlock()
+	d.typing = &plain
+	d.unlock()
 }
 
 // looksLikeURL reports whether s is a URL, as ⌘K links one to itself.
@@ -455,7 +375,7 @@ func looksLikeURL(s string) bool {
 
 // run runs a command of the Format menu or of a shortcut, and reports
 // whether there is one of that name.
-func (v *view) run(cmd string) bool {
+func (ed *editor) run(cmd string) bool {
 	var fn func(d *Document)
 	switch cmd {
 	case "bold":
@@ -479,26 +399,25 @@ func (v *view) run(cmd string) bool {
 	case "outdent":
 		fn = func(d *Document) { d.Indent(-1) }
 	case "alignLeft":
-		fn = func(d *Document) { d.SetAlign(ui.Start) }
+		fn = func(d *Document) { d.SetAlign(AlignStart) }
 	case "alignCenter":
-		fn = func(d *Document) { d.SetAlign(ui.Center) }
+		fn = func(d *Document) { d.SetAlign(AlignCenter) }
 	case "alignRight":
-		fn = func(d *Document) { d.SetAlign(ui.End) }
+		fn = func(d *Document) { d.SetAlign(AlignEnd) }
 	case "quote":
 		fn = (*Document).ToggleQuote
 	case "codeBlock":
 		fn = (*Document).ToggleCodeBlock
 	case "link":
-		if v.opts.ReadOnly {
+		if ed.opts.ReadOnly {
 			return false
 		}
-		if v.opts.OnLinkCommand != nil {
-			v.publish()
-			v.opts.OnLinkCommand()
+		if ed.opts.OnLinkCommand != nil {
+			ed.opts.OnLinkCommand()
 			return true
 		}
-		a, z := v.selection()
-		url := strings.TrimSpace(v.shown.Slice(a, z).String())
+		a, z := ed.selection()
+		url := strings.TrimSpace(ed.text.Slice(a, z).String())
 		if a == z || !looksLikeURL(url) {
 			return true
 		}
@@ -511,9 +430,278 @@ func (v *view) run(cmd string) bool {
 	if fn == nil {
 		return false
 	}
-	if v.opts.ReadOnly {
+	if ed.opts.ReadOnly {
 		return true
 	}
-	v.command(fn)
+	ed.commitCompose()
+	ed.command(fn)
 	return true
+}
+
+// editCommand performs an edit command of a menu or a shortcut.
+func (ed *editor) editCommand(name string) bool {
+	ed.commitCompose()
+	a, z := ed.selection()
+	switch name {
+	case "copy":
+		if a != z {
+			ed.c.Clipboard().SetData(clipboardData(ed.text.Slice(a, z)))
+		}
+		return true
+	case "cut":
+		if a != z && !ed.opts.ReadOnly {
+			ed.c.Clipboard().SetData(clipboardData(ed.text.Slice(a, z)))
+			ed.deleteRange(a, z, false)
+		}
+		return true
+	case "paste", "pasteAndMatchStyle":
+		if !ed.opts.ReadOnly {
+			ed.paste(name == "pasteAndMatchStyle")
+		}
+		return true
+	case "selectAll":
+		ed.setSel(0, ed.text.Len(), text.Downstream)
+		return true
+	case "delete":
+		if a != z && !ed.opts.ReadOnly {
+			ed.deleteRange(a, z, false)
+		}
+		return true
+	case "undo", "redo":
+		if !ed.opts.ReadOnly {
+			ed.command(func(d *Document) {
+				if name == "redo" {
+					d.Redo()
+				} else {
+					d.Undo()
+				}
+			})
+		}
+		return true
+	}
+	return ed.run(name)
+}
+
+// paste replaces the selection with what the clipboard holds: the richest
+// format the editor reads, or its plain text in the typing attributes when
+// matching the style.
+func (ed *editor) paste(matchStyle bool) {
+	cb := ed.c.Clipboard()
+	var t Text
+	ok := false
+	if !matchStyle {
+		d := cb.Data(Format, transfer.HTML, RTF, transfer.Markdown, transfer.Text)
+		// A format with no text in it, as the HTML some apps copy beside
+		// their plain text, gives way to the next one.
+		if b, err := d.Read(Format); err == nil {
+			t, ok = decodeClip(b)
+			ok = ok && t.Len() > 0
+		}
+		if !ok {
+			if b, err := d.Read(transfer.HTML); err == nil && len(b) > 0 {
+				t = ParseHTML(string(b))
+				ok = t.Len() > 0
+			}
+		}
+		if !ok {
+			if b, err := d.Read(RTF); err == nil && len(b) > 0 {
+				t = ParseRTF(b)
+				ok = t.Len() > 0
+			}
+		}
+		if !ok {
+			if b, err := d.Read(transfer.Markdown); err == nil && len(b) > 0 {
+				t = ParseMarkdown(string(b))
+				ok = t.Len() > 0
+			}
+		}
+	}
+	if !ok {
+		if s := cb.Text(); s != "" {
+			a, z := ed.selection()
+			ed.replace(a, z, normalizeNewlines(s), false)
+		}
+		return
+	}
+	d := ed.doc
+	a, z := ed.selection()
+	d.lock()
+	if spans, _, plain, ok := keepCells(d.text, a, z, ""); ok {
+		// Into a table: the cells' text goes and the cells stay, and what's
+		// pasted in a row is the text of its cell.
+		if st := d.text.ParagraphStyleAt(a); st.Row != NoRow && !plain {
+			t = cellOf(t, st)
+		}
+		caret := a + t.Len()
+		d.edit(false, func(e *Edit) {
+			for k := len(spans) - 1; k >= 0; k-- {
+				e.ReplaceString(spans[k][0], spans[k][1], "", Attributes{})
+			}
+			if plain {
+				unrow(e, a)
+			}
+			e.Replace(a, a, t)
+			d.anchor, d.caret = caret, caret
+		})
+	} else {
+		caret := a + t.Len()
+		d.edit(false, func(e *Edit) {
+			e.Replace(a, z, t)
+			d.anchor, d.caret = caret, caret
+		})
+	}
+	d.coalesce = false
+	d.unlock()
+	ed.affinity = text.Downstream
+	ed.hasDesired = false
+	ed.reveal = true
+	ed.sync()
+	ed.changed()
+}
+
+// tableTab moves the caret to the end of the next cell (the one before
+// with shift), across rows; Tab in a table's last cell adds a row.
+func (ed *editor) tableTab(shift bool) bool {
+	t := ed.text
+	p := t.paraAt(ed.caret)
+	ps := t.paraStart(p)
+	line := []rune(lineOf(t, p))
+	c := ed.caret - ps
+	cellEnd := func(from int) int {
+		for k := from; k < len(line); k++ {
+			if line[k] == CellSeparator {
+				return k
+			}
+		}
+		return len(line)
+	}
+	if !shift {
+		end := cellEnd(c)
+		if end < len(line) {
+			ed.moveTo(ps+cellEnd(end+1), text.Downstream, false)
+			return true
+		}
+		if p+1 < t.ParagraphCount() && sameTable(seqAt(t.seq(), p).style, seqAt(t.seq(), p+1).style) {
+			next := t.paraStart(p + 1)
+			ed.moveTo(next+firstCellEnd(lineOf(t, p+1)), text.Downstream, false)
+			return true
+		}
+		ed.addRow(p)
+		return true
+	}
+	start := c
+	for start > 0 && line[start-1] != CellSeparator {
+		start--
+	}
+	if start > 0 {
+		ed.moveTo(ps+start-1, text.Downstream, false)
+		return true
+	}
+	if p > 0 && sameTable(seqAt(t.seq(), p-1).style, seqAt(t.seq(), p).style) {
+		ed.moveTo(ps-1, text.Downstream, false)
+	}
+	return true
+}
+
+// firstCellEnd returns where a row's first cell ends, in runes.
+func firstCellEnd(line string) int {
+	if k := strings.IndexRune(line, CellSeparator); k >= 0 {
+		return utf8.RuneCountInString(line[:k])
+	}
+	return utf8.RuneCountInString(line)
+}
+
+// addRow adds an empty row after row p, of as many cells as its table
+// has columns, and puts the caret in its first cell.
+func (ed *editor) addRow(p int) {
+	st := seqAt(ed.text.seq(), p).style
+	n := rowColumns(st, strings.Count(lineOf(ed.text, p), string(CellSeparator))+1)
+	pe := ed.text.paraStart(p) + seqAt(ed.text.seq(), p).n
+	ed.edit(func(e *Edit) {
+		e.ReplaceString(pe, pe, "\n"+strings.Repeat(string(CellSeparator), n-1), Attributes{})
+		e.FormatParagraphs(pe+1, pe+1, func(s *ParagraphStyle) {
+			s.Row, s.Columns, s.Heading, s.List = BodyRow, st.Columns, 0, NoList
+		})
+		e.Select(pe+1, pe+1)
+	})
+}
+
+// tableEnter adds a row under the caret's; on an empty last row, it
+// leaves the table, as Enter on an empty item leaves its list.
+func (ed *editor) tableEnter() {
+	t := ed.text
+	p := t.paraAt(ed.caret)
+	st := seqAt(t.seq(), p).style
+	last := p+1 >= t.ParagraphCount() || !sameTable(st, seqAt(t.seq(), p+1).style)
+	if last && strings.Trim(lineOf(t, p), string(CellSeparator)) == "" {
+		ps := t.paraStart(p)
+		n := seqAt(t.seq(), p).n
+		ed.edit(func(e *Edit) {
+			e.ReplaceString(ps, ps+n, "", Attributes{})
+			e.FormatParagraphs(ps, ps, func(s *ParagraphStyle) { s.Row, s.Columns = NoRow, "" })
+			e.Select(ps, ps)
+		})
+		return
+	}
+	ed.addRow(p)
+}
+
+// Command takes a command of the Edit or Format menu, as ui.TextClient's
+// commander: it reports whether it acts now, and does it when run is set.
+func (ed *editor) Command(name string, run bool) bool {
+	// A read-only editor takes no command that edits, which its menu
+	// turns off: OnCommand is not asked about one either.
+	if ed.opts.ReadOnly && name != "copy" && name != "selectAll" {
+		return false
+	}
+	if ed.opts.OnCommand != nil && run && ed.opts.OnCommand(name) {
+		return true
+	}
+	a, z := ed.selection()
+	switch name {
+	case "copy":
+		if !run {
+			return a != z
+		}
+	case "cut", "delete":
+		if !run {
+			return a != z && !ed.opts.ReadOnly
+		}
+	case "paste", "pasteAndMatchStyle":
+		if !run {
+			return !ed.opts.ReadOnly
+		}
+	case "undo":
+		if !run {
+			return !ed.opts.ReadOnly && ed.doc.CanUndo()
+		}
+	case "redo":
+		if !run {
+			return !ed.opts.ReadOnly && ed.doc.CanRedo()
+		}
+	case "selectAll":
+		if !run {
+			return true
+		}
+	default:
+		if !run {
+			return !ed.opts.ReadOnly && knownCommand(name)
+		}
+	}
+	ed.sync()
+	took := ed.editCommand(name)
+	ed.sync()
+	return took
+}
+
+// knownCommand reports whether name is a command of the Format menu the
+// editor runs.
+func knownCommand(name string) bool {
+	switch name {
+	case "bold", "italic", "underline", "strikethrough", "code", "bullets", "numbers", "tasks", "indent", "outdent",
+		"alignLeft", "alignCenter", "alignRight", "quote", "codeBlock", "link":
+		return true
+	}
+	level, ok := strings.CutPrefix(name, "heading")
+	return ok && len(level) == 1 && level[0] >= '0' && level[0] <= '6'
 }

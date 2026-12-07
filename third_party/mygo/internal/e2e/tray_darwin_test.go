@@ -41,7 +41,7 @@ func TestTrayPopoverToggle(t *testing.T) {
 			return
 		}
 		win := mygo.NewFlyout(mygo.FlyoutOptions{Tray: tray, Placement: mygo.PlacementBottom, Gap: 4, Width: 200, Height: 120,
-			Focusable: true, Shadow: true, Popover: true, Content: ui.View(func(c *ui.Context) {})})
+			Focusable: true, Shadow: true, Popover: true, Content: ui.View(func() {})})
 		panel = win
 		shown.Store(win)
 		opened.Add(1)

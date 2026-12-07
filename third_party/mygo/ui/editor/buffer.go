@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"github.com/egoist/mygo/internal/reactive"
 	"io"
 	"slices"
 	"strings"
@@ -9,7 +10,6 @@ import (
 
 	"github.com/egoist/mygo/internal/diff"
 	"github.com/egoist/mygo/internal/rope"
-	"github.com/egoist/mygo/ui"
 )
 
 // Buffer is the text an editor edits, with its undo history and its
@@ -35,6 +35,10 @@ import (
 // Methods are safe from any goroutine; schedule changes with
 // Window.Update so the window shows them.
 type Buffer struct {
+	// tracked is the version the bindings reading it follow, on the main
+	// thread, made as one does (track): editors set it as they show the
+	// buffer's edits.
+	tracked *reactive.Signal[uint64]
 	mu      sync.Mutex
 	text    rope.Text
 	version uint64
@@ -60,9 +64,9 @@ type Buffer struct {
 	// share them; restartsText is the text they are of.
 	restarts     []int
 	restartsText rope.Text
-	// wake are the windows showing the buffer, which a highlighter
-	// working in the background has draw again.
-	wake []ui.Services
+	// wake are the editors showing the buffer, told of its edits and of
+	// a highlighter working in the background finding more.
+	wake []*watcher
 	// sets counts the times the whole text was set, which an editor reads
 	// to read the text's indentation again: an edit does not change how a
 	// text is written, and a text set does.
@@ -740,6 +744,9 @@ func (b *Buffer) setSelectionsAfter(owner, sel any) {
 // b.mu is held.
 func (b *Buffer) record(changes []change) {
 	b.version++
+	for _, w := range b.wake {
+		w.fn(true)
+	}
 	if len(b.restarts) > 0 {
 		b.restarts = moveRestarts(b.restarts, Snapshot{t: b.restartsText}, Snapshot{t: b.text}, publicChanges(changes))
 		b.restartsText = b.text
@@ -890,20 +897,26 @@ func (b *Buffer) entriesSinceLocked(since uint64) ([]logEntry, uint64, bool) {
 	return slices.Clone(b.log[i:]), b.version, true
 }
 
-// watch notes a window showing the buffer, for a highlighter working in
-// the background to draw it again.
-func (b *Buffer) watch(s ui.Services) {
+// watcher is an editor showing a buffer: fn is told of the buffer's
+// edits, from any goroutine and with the buffer locked, and of what a
+// highlighter found, edit false. It must not block.
+type watcher struct{ fn func(edit bool) }
+
+// watch notes an editor showing the buffer, until the function it
+// returns is called.
+func (b *Buffer) watch(fn func(edit bool)) (unwatch func()) {
+	w := &watcher{fn}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !slices.Contains(b.wake, s) {
-		b.wake = append(b.wake, s)
-		if len(b.wake) > 8 {
-			b.wake = b.wake[1:]
-		}
+	b.wake = append(b.wake, w)
+	return func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		b.wake = slices.DeleteFunc(b.wake, func(x *watcher) bool { return x == w })
 	}
 }
 
-// watched reports whether a window showed the buffer, which invalidate
+// watched reports whether an editor shows the buffer, which invalidate
 // draws again.
 func (b *Buffer) watched() bool {
 	b.mu.Lock()
@@ -911,14 +924,14 @@ func (b *Buffer) watched() bool {
 	return len(b.wake) > 0
 }
 
-// invalidate draws the windows showing the buffer again, from any
+// invalidate draws the editors showing the buffer again, from any
 // goroutine.
 func (b *Buffer) invalidate() {
 	b.mu.Lock()
 	wake := slices.Clone(b.wake)
 	b.mu.Unlock()
-	for _, s := range wake {
-		s.Invalidate()
+	for _, w := range wake {
+		w.fn(false)
 	}
 }
 
@@ -1235,4 +1248,21 @@ func publicChanges(cs []change) []Change {
 		out[i] = Change{c.oldStart, c.oldEnd, c.newStart, c.newEnd}
 	}
 	return out
+}
+
+// track has a binding follow the buffer's edits, as editors show them.
+// Main thread only.
+func (b *Buffer) track() {
+	if b.tracked == nil {
+		b.tracked = reactive.NewSignal(b.Version()).OwnedWrite()
+	}
+	b.tracked.Get()
+}
+
+// notifyEdits runs the bindings following the buffer if it changed since
+// they last ran. Main thread only.
+func (b *Buffer) notifyEdits() {
+	if b.tracked != nil {
+		b.tracked.Set(b.Version())
+	}
 }

@@ -1,216 +1,123 @@
 package ui
 
-import "github.com/egoist/mygo/internal/scene"
+import (
+	"math"
 
-// Pose is where an element shows, from its place in the layout, which
-// AnimatePose moves it to: moved by X and Y DIPs, and by XPercent and
-// YPercent percent of its own width and height, as TranslatePercent
-// moves it, scaled by Scale around its TransformOrigin (0 keeps its size,
-// as 1 does), turned by Rotate degrees clockwise, and faded by Fade, from
-// 0, opaque, to 1, gone.
-type Pose struct {
-	X, Y, Scale, Rotate, Fade float32
-	XPercent, YPercent        float32
-}
+	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/style"
+)
 
-// vals returns the components of p, in the order of a pose's channels.
-func (p Pose) vals() [7]float32 {
+// poseMatrix returns the pose p of an element whose box is r, moved by
+// (dx, dy) more, as a map of window DIPs, and whether it moves anything.
+func poseMatrix(p *style.Transform, r Rect, dx, dy float32) (scene.Affine, bool) {
+	tx := p.X + p.XPercent/100*r.W + dx
+	ty := p.Y + p.YPercent/100*r.H + dy
 	s := p.Scale
 	if s == 0 {
 		s = 1
 	}
-	return [7]float32{p.X, p.Y, s, p.Rotate, max(0, min(p.Fade, 1)), p.XPercent, p.YPercent}
+	sx, sy := s, s
+	if p.ScaleX != 0 {
+		sx *= p.ScaleX
+	}
+	if p.ScaleY != 0 {
+		sy *= p.ScaleY
+	}
+	plain := sx == 1 && sy == 1 && p.Rotate == 0 && p.SkewX == 0 && p.SkewY == 0 && !p.Is3D()
+	if plain {
+		if tx == 0 && ty == 0 {
+			return scene.Affine{}, false
+		}
+		return scene.Translation(tx, ty), true
+	}
+	ox, oy := r.X+r.W/2, r.Y+r.H/2
+	if x, ok := p.OriginX.Value(); ok {
+		ox = r.X + x*r.W
+	}
+	if y, ok := p.OriginY.Value(); ok {
+		oy = r.Y + y*r.H
+	}
+	m := scene.Rotation(p.Rotate)
+	if p.SkewX != 0 || p.SkewY != 0 {
+		kx, ky := math.Tan(float64(p.SkewX)*math.Pi/180), math.Tan(float64(p.SkewY)*math.Pi/180)
+		m = m.Mul(scene.Matrix(1, float32(ky), float32(kx), 1, 0, 0))
+	}
+	if sx != 1 || sy != 1 {
+		m = m.Mul(scene.Scaling(sx, sy))
+	}
+	if p.Is3D() {
+		m = pose3D(p, m)
+	}
+	m = scene.Translation(ox+tx, oy+ty).Mul(m).Mul(scene.Translation(-ox, -oy))
+	return m, true
 }
 
-// poseFadeCh is the channel of a pose's Fade, the one that moves nothing.
-const poseFadeCh = 4
-
-// AnimatePose moves the element to p as a says, after its own transform
-// (Transform), and fades it, and returns the element. The element keeps
-// going in frames that only paint, without building the view, as Core
-// Animation and the Web Animations API run transforms and opacity: the
-// cheapest motion there is, which a view large or slow to build keeps
-// smooth. The pointer, carets and overlays follow it as they follow
-// transforms. While the desktop asks for less motion, it moves at once,
-// and only fades smoothly.
-//
-//	card.AnimatePose(ui.Pose{Y: lift, Scale: 1.02}, ui.Snappy)
-//
-// It starts at the first pose: an element that the frame before did not
-// pose, as one built for the first time, shows at p at once, and moves
-// only when a later frame poses it elsewhere. To come in from a pose, as
-// a flyout's panel rising as it shows, pose the element there in one
-// build, ask for another frame (Context.Invalidate), and pose it at its
-// place in the next:
-//
-//	entered := ui.Local(panel, "entered", func() bool { return false })
-//	p := ui.Pose{}
-//	if !*entered {
-//		p, *entered = ui.Pose{Y: 8, Fade: 1}, true
-//		c.Invalidate()
-//	}
-//	panel.AnimatePose(p, ui.Snappy)
-//
-// An element appearing in a parent that the frame before showed comes in
-// with the Enter of its Transition too.
-func (e *node) AnimatePose(p Pose, a Animation) *node {
-	for _, v := range p.vals() {
-		finiteTransform(v)
+// pose3D returns m, a map of the plane around the element's origin, turned
+// and moved in 3D by p and seen in its perspective, as CSS's
+// perspective(), translateZ(), rotateY() and rotateX() in that order from
+// the viewer, flattened into the plane as a projective map: a plane all
+// behind the viewer shows nothing (a singular map). Of the 4×4 transform,
+// as the plane has z = 0 and its z is not shown, only the rows and columns
+// of x, y and w count.
+func pose3D(p *style.Transform, m scene.Affine) scene.Affine {
+	sy, cy := sincosDeg(p.RotateY)
+	sx, cx := sincosDeg(p.RotateX)
+	var k float64
+	if p.Perspective > 0 {
+		k = -1 / float64(p.Perspective)
+		if cy == 0 || cx == 0 {
+			// Edge-on, a line, which the map's translations would
+			// round into one of no width that has an inverse.
+			return scene.Affine{Set: true}
+		}
 	}
-	if a.Duration < 0 || a.Delay < 0 {
-		panic("ui: animation durations must not be negative")
+	// q, by rows of x, y and w, has 0 where the plane's z and w are 0.
+	q0, q1, q4, q6, q7, q8 := cy, sy*sx, cx, -k*sy, k*cy*sx, k*float64(p.Z)+1
+	a, b, c, d, x, y := 1.0, 0.0, 0.0, 1.0, 0.0, 0.0
+	if m.Set {
+		a, b, c, d, x, y = float64(m.A), float64(m.B), float64(m.C), float64(m.D), float64(m.X), float64(m.Y)
 	}
-	if a.Duration == 0 {
-		a.Spring.physics()
+	f := [9]float64{
+		q0*a + q1*b, q0*c + q1*d, q0*x + q1*y,
+		q4 * b, q4 * d, q4 * y,
+		q6*a + q7*b, q6*c + q7*d, q6*x + q7*y + q8,
 	}
-	e.pose, e.poseAnim, e.poseSet = p, a, true
-	linkGroups() // its Fade fades a group
-
-	scene.FoldTranslations() // renderers draw poses that only move as untransformed content
-	return e
+	w := f[8]
+	if w == 0 || math.IsNaN(w) || w < 0 && f[6] == 0 && f[7] == 0 {
+		return scene.Affine{Set: true}
+	}
+	behind := w < 0
+	w = math.Abs(w)
+	v := [8]float64{f[0], f[3], f[1], f[4], f[2], f[5], f[6], f[7]}
+	for i := range v {
+		v[i] /= w
+		if math.IsInf(v[i], 0) || math.IsNaN(v[i]) {
+			return scene.Affine{Set: true}
+		}
+	}
+	r := scene.Projective(float32(v[0]), float32(v[1]), float32(v[2]), float32(v[3]), float32(v[4]), float32(v[5]), float32(v[6]), float32(v[7]))
+	if behind {
+		if !r.Perspective() {
+			return scene.Affine{Set: true}
+		}
+		r.Behind = true
+	}
+	return r
 }
 
-// poseRec is what an element's AnimatePose keeps from frame to frame: the
-// channels of its pose, and the last frame that posed it.
-type poseRec struct {
-	ch    [7]channel
-	frame uint64
-}
-
-// moving reports whether the pose still moves.
-func (r *poseRec) moving() bool {
-	for i := range r.ch {
-		if r.ch[i].moving || r.ch[i].pending {
-			return true
-		}
+// sincosDeg returns the sine and the cosine of deg degrees, exact at
+// whole quarter turns, as scene.Rotation turns: a plane turned edge-on is
+// a line, which nothing is under, not one a rounding error wide.
+func sincosDeg(deg float32) (sin, cos float64) {
+	switch math.Remainder(float64(deg), 360) {
+	case 0:
+		return 0, 1
+	case 90:
+		return 1, 0
+	case -90:
+		return -1, 0
+	case 180, -180:
+		return 0, -1
 	}
-	return false
-}
-
-// samplePose heads e's pose for the one the view asked for, as the frame
-// commits, and sets where it shows.
-func (rt *engine) samplePose(e *node) {
-	st, now := e.st, rt.c.now
-	to := e.pose.vals()
-	r := st.pose
-	if r == nil || r.frame+1 < rt.frame {
-		// Not posed in the frame before: it shows there at once.
-		r = &poseRec{}
-		st.pose = r
-		for i, v := range to {
-			r.ch[i] = channel{value: float64(v), target: float64(v), at: now}
-		}
-	}
-	r.frame = rt.frame
-	still, instant := rt.preferences().ReduceMotion, rt.instant()
-	for i := range r.ch {
-		ch := &r.ch[i]
-		if instant || still && i != poseFadeCh {
-			*ch = channel{value: float64(to[i]), target: float64(to[i]), at: now}
-			continue
-		}
-		headFor(ch, float64(to[i]), e.poseAnim, now)
-	}
-	rt.posed = append(rt.posed, e)
-	rt.showPose(e, r)
-}
-
-// showPose sets where e shows as its pose's channels are now, and asks
-// for frames that paint while they move.
-func (rt *engine) showPose(e *node, r *poseRec) {
-	now := rt.c.now
-	var v [7]float32
-	for i := range r.ch {
-		// A channel at rest stays where it is until headFor moves it on,
-		// which advances it first.
-		if ch := &r.ch[i]; ch.moving || ch.pending {
-			ch.advance(now)
-		}
-		v[i] = float32(r.ch[i].value)
-	}
-	// Percent of its size, as it is now.
-	v[0] += v[5] / 100 * e.w
-	v[1] += v[6] / 100 * e.h
-	// Draggable moves it along with its pose.
-	d := e.st.dragRec
-	if d.current(rt) {
-		moving := d.moving()
-		d.advance(now)
-		if moving && !d.moving() {
-			// It came to rest in a frame that only paints: the view
-			// builds again, to see it there (Transitioning).
-			rt.animating = true
-		}
-		p := d.shown()
-		v[0] += p.X
-		v[1] += p.Y
-	}
-	e.poseM = scene.Affine{}
-	if v[0] != 0 || v[1] != 0 || v[2] != 1 || v[3] != 0 {
-		e.poseM = scene.Translation(v[0], v[1]).Mul(scene.Rotation(v[3])).Mul(scene.Scaling(v[2], v[2]))
-	}
-	e.poseFade = max(0, min(v[poseFadeCh], 1))
-	if r.moving() || d.current(rt) && d.moving() {
-		rt.repainting, rt.repaintFull = true, true
-		rt.untracked = true // moving what is inside it
-	}
-}
-
-// repose moves the posed elements of the last frame built on to the time
-// of a frame that only paints, with what is inside them. It moves every
-// pose first, and then sets the transforms to the window again from the
-// outermost elements that moved, once for what is inside them: poses
-// nested in moving poses would otherwise set those inside again and again.
-func (rt *engine) repose() {
-	for _, e := range rt.posed {
-		e.reposed = false
-		d := e.st.dragRec
-		if r := e.st.pose; r != nil && (r.moving() || d.current(rt) && d.moving()) {
-			rt.showPose(e, r)
-			e.reposed = true
-			rt.inkStale = true
-		}
-	}
-	for _, e := range rt.posed {
-		if e.reposed && !e.insideReposed() {
-			e.updateWorld()
-		}
-	}
-}
-
-// insideReposed reports whether an element around e moved its pose in
-// this frame.
-func (e *node) insideReposed() bool {
-	for p := e.parent; p != nil; p = p.parent {
-		if p.reposed {
-			return true
-		}
-		if p == e.c.overlay {
-			// The overlay's place does not follow those around it.
-			return false
-		}
-	}
-	return false
-}
-
-// updateWorld sets the transform from e to the window again, and those of
-// the elements inside it, as commitElement sets them.
-func (e *node) updateWorld() {
-	w := e.transformAt(e.x, e.y)
-	var base scene.Affine
-	if e.parent != nil && e != e.c.overlay {
-		base = e.parent.world
-		if touch := touchFuncs.Load(); touch != nil && e.parent.scrolls() {
-			base = touch.contentStretch(base, e.parent)
-		}
-		w = base.Mul(w)
-	}
-	e.world = w
-	e.pinWorld = pinsOnly(e, base)
-	if e.st != nil {
-		e.st.world, e.st.reposed = w, true
-	}
-	for c := e.first; c != nil; c = c.next {
-		c.updateWorld()
-	}
+	return math.Sincos(float64(deg) * math.Pi / 180)
 }

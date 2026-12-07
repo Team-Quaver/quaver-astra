@@ -31,12 +31,17 @@ func (b *Backend) runOnMain(fn func()) {
 }
 
 // post runs fn on the main thread after the current event, even when
-// called there.
+// called there. Like loop.post, only the empty-to-nonempty transition wakes
+// the run loop; drainMainQueue re-signals while items remain so nested modal
+// loops still see queued work.
 func (b *Backend) post(fn func()) {
 	mainQueueMu.Lock()
 	mainQueue = append(mainQueue, fn)
+	first := len(mainQueue) == 1
 	mainQueueMu.Unlock()
-	b.Signal()
+	if first {
+		b.Signal()
+	}
 }
 
 // drainMainQueue runs the functions posted, one at a time, as loop.drain

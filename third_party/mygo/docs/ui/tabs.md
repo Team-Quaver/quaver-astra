@@ -2,50 +2,51 @@
 
 <!-- preview tabs 160 -->
 
-`ui.Tabs` creates a row of tabs showing labels, of which an `*int` is the
-index of the one chosen. A click chooses a tab, as do the arrows, Home and
-End while one has the keyboard focus, which follows the choice; `Changed`
-reports a new choice. Build the page of the tab chosen below them:
+`ui.Tabs` makes a row of tabs showing labels, with a `*ui.Signal[int]`
+holding the index of the chosen tab. Pair it with `ui.TabPanels` to show
+the chosen tab's content: when the selection changes, the previous
+panel's elements go and the chosen panel's are made.
 
 ```go
-ui.Tabs(c, &app.tab, "General", "Appearance", "Advanced")
-switch app.tab {
-case 0:
-	app.general(c)
-case 1:
-	app.appearance(c)
-case 2:
-	app.advanced(c)
-}
+tab := ui.NewSignal(0)
+
+ui.Tabs(tab, "General", "Appearance", "Advanced")
+ui.TabPanels(tab, generalPane, appearancePane, advancedPane)
 ```
 
-The tabs are one stop of Tab, which goes to the tab chosen. For pages with a
-history, which Back returns to, use a [router](navigation.md); for a choice
-of view in a toolbar, a [segmented control](segmented.md).
+A click chooses a tab, as do the arrow keys, Home and End while a tab
+has the keyboard focus, wrapping around and skipping disabled tabs, with
+focus following the choice.
 
-## Without a look
+For pages with back/forward history, use a [router](navigation.md); for
+a compact view switcher in a toolbar, use a
+[segmented control](segmented.md).
 
-`ui.TabsBase` is a tab list without a look: the `List` holding the tabs,
-whose `Tab`s choose the index, with the arrows moving the choice and the
-focus. A tab with `Disabled(true)` cannot be clicked, and the arrows, Home
-and End pass over it:
+## Disabling and styling tabs
+
+`ui.Tabs` returns a `*ui.ChoiceElement` (embedding `ui.Element`). Its
+`Choice(i)` returns tab `i`'s element to disable or style it:
 
 ```go
-tabs := ui.TabsBase(c, &app.tab, len(names))
-tabs.List.Gap(4).Children(func() {
-	for i, name := range names {
-		tab := tabs.Tab(i).Padding(6, 12).Radius(6).Disabled(!app.enabled[i])
-		if i == app.tab {
-			tab.Background(t.Surface)
-		}
-		tab.Children(func() { ui.Text(c, name) })
+tabs := ui.Tabs(tab, "General", "Appearance", "Advanced")
+tabs.Choice(2).Disabled(locked)
+```
+
+For tabs of your own design, `ui.TabsBase(selected)` gives tabs without a
+look: `List` is their row, in which `Tab()` makes each tab, with the keys
+and the roles of `Tabs`; the chosen tab is `Checked` for its style:
+
+```go
+tabs := ui.TabsBase(tab)
+tabs.List.Style(s.Direction(s.Horizontal), s.Gap(2)).Children(func() {
+	for _, name := range []string{"Code", "Issues"} {
+		tabs.Tab().Label(name).Style(tabStyle).Children(func() { ui.Text(name) })
 	}
 })
 ```
 
-See [custom widgets](custom-widgets.md).
-
 ## Accessibility
 
-Assistive technology sees a tab list of tabs named by their labels, the one
-chosen selected, and those disabled disabled.
+Assistive technology sees a tab list (`RoleTabList`) of tabs (`RoleTab`)
+named by their labels, with the chosen tab checked and disabled ones
+disabled, and `TabPanels` as a tab panel (`RoleTabPanel`).

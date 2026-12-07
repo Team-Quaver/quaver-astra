@@ -27,8 +27,8 @@ var (
 	webkitContextMenuItemIsSeparator                 func(item ptr) bool
 	webkitContextMenuItemGetStockAction              func(item ptr) int32
 	webkitContextMenuItemGetSubmenu                  func(item ptr) ptr
-	webkitContextMenuItemGetAction                   func(item ptr) ptr // GtkAction, which holds the label
 	webkitContextMenuItemGetGAction                  func(item ptr) ptr
+	webkitContextMenuGetEvent                        func(menu ptr) ptr
 	webkitContextMenuItemNewFromStockActionWithLabel func(action int32, label *byte) ptr
 	webkitContextMenuItemNewFromGAction              func(action ptr, label *byte, target ptr) ptr
 	webkitContextMenuItemNewSeparator                func() ptr
@@ -39,13 +39,6 @@ var (
 	webkitHitTestResultGetImageURI                   func(hit ptr) ptr
 	webkitHitTestResultGetMediaURI                   func(hit ptr) ptr
 	webkitContextMenuActionGetType                   func() uintptr
-	gtkActionGetLabel                                func(action ptr) ptr
-	gActionGetEnabled                                func(action ptr) bool
-	gActionGetState                                  func(action ptr) ptr
-	gSimpleActionNew                                 func(name *byte, parameter ptr) ptr
-	gSimpleActionNewStateful                         func(name *byte, parameter, state ptr) ptr
-	gSimpleActionSetEnabled                          func(action ptr, enabled bool)
-	gSimpleActionSetState                            func(action, state ptr)
 	gSimpleActionGetType                             func() uintptr
 	gTypeClassRef                                    func(typ uintptr) ptr
 	gEnumGetValue                                    func(class ptr, value int32) ptr
@@ -58,6 +51,7 @@ var (
 // (webkit_context_menu_item_get_gaction is from 2.18).
 func bindContextMenus() bool {
 	bindContextMenusOnce.Do(func() {
+		loadMenus() // the actions' functions
 		w, o, i := libWebKit, libGObject, libGIO
 		contextMenusBound = bind(w, &webkitContextMenuNew, "webkit_context_menu_new") &&
 			bind(w, &webkitContextMenuGetItems, "webkit_context_menu_get_items") &&
@@ -66,7 +60,7 @@ func bindContextMenus() bool {
 			bind(w, &webkitContextMenuItemIsSeparator, "webkit_context_menu_item_is_separator") &&
 			bind(w, &webkitContextMenuItemGetStockAction, "webkit_context_menu_item_get_stock_action") &&
 			bind(w, &webkitContextMenuItemGetSubmenu, "webkit_context_menu_item_get_submenu") &&
-			bind(w, &webkitContextMenuItemGetAction, "webkit_context_menu_item_get_action") &&
+			bind(w, &webkitContextMenuGetEvent, "webkit_context_menu_get_event") &&
 			bind(w, &webkitContextMenuItemGetGAction, "webkit_context_menu_item_get_gaction") &&
 			bind(w, &webkitContextMenuItemNewFromStockActionWithLabel, "webkit_context_menu_item_new_from_stock_action_with_label") &&
 			bind(w, &webkitContextMenuItemNewFromGAction, "webkit_context_menu_item_new_from_gaction") &&
@@ -78,13 +72,6 @@ func bindContextMenus() bool {
 			bind(w, &webkitHitTestResultGetImageURI, "webkit_hit_test_result_get_image_uri") &&
 			bind(w, &webkitHitTestResultGetMediaURI, "webkit_hit_test_result_get_media_uri") &&
 			bind(w, &webkitContextMenuActionGetType, "webkit_context_menu_action_get_type") &&
-			bind(libGTK, &gtkActionGetLabel, "gtk_action_get_label") &&
-			bind(i, &gActionGetEnabled, "g_action_get_enabled") &&
-			bind(i, &gActionGetState, "g_action_get_state") &&
-			bind(i, &gSimpleActionNew, "g_simple_action_new") &&
-			bind(i, &gSimpleActionNewStateful, "g_simple_action_new_stateful") &&
-			bind(i, &gSimpleActionSetEnabled, "g_simple_action_set_enabled") &&
-			bind(i, &gSimpleActionSetState, "g_simple_action_set_state") &&
 			bind(i, &gSimpleActionGetType, "g_simple_action_get_type") &&
 			bind(o, &gTypeClassRef, "g_type_class_ref") &&
 			bind(o, &gEnumGetValue, "g_enum_get_value")
@@ -112,7 +99,7 @@ var contextItems = map[int]contextItem{}
 // which every web view connects: it calls the code of context menus,
 // which an app links as it first listens to them (LinkContextMenus).
 func initContextMenuCallbacks() {
-	cbContextMenu = purego.NewCallback(func(web, menu, event, hit, data ptr) bool {
+	cbContextMenu = purego.NewCallback(func(web, menu, hit, data ptr) bool {
 		// The listener the core heard of was added after the code was
 		// linked: HandlesContextMenu, which takes the listeners' lock,
 		// sees showContextMenu set.
@@ -120,13 +107,13 @@ func initContextMenuCallbacks() {
 		if w == nil || !w.h.HandlesContextMenu() || showContextMenu == nil {
 			return false
 		}
-		return showContextMenu(w, menu, event, hit)
+		return showContextMenu(w, menu, hit)
 	})
 }
 
 // showContextMenu is (*window).contextMenu once LinkContextMenus linked it.
 var (
-	showContextMenu  func(w *window, menu, event, hit ptr) bool
+	showContextMenu  func(w *window, menu, hit ptr) bool
 	linkContextMenus sync.Once
 )
 
@@ -153,7 +140,7 @@ func LinkContextMenus() {
 
 // contextMenu asks the core about the menu WebKit is about to show, and
 // changes it as it answers. It returns true to show none.
-func (w *window) contextMenu(menu, event, hit ptr) bool {
+func (w *window) contextMenu(menu, hit ptr) bool {
 	if !bindContextMenus() {
 		return false
 	}
@@ -164,11 +151,13 @@ func (w *window) contextMenu(menu, event, hit ptr) bool {
 		}
 	}()
 	m := &platform.ContextMenu{Items: describeContextMenu(menu, &natives)}
-	// A button's event (GdkEventButton: type 0, x 24, y 32), at a point of
-	// the web view's own window; the menu key's has none.
-	if event != 0 {
-		if t := field[int32](event, 0); t >= 4 && t <= 7 { // GDK_BUTTON_PRESS to GDK_BUTTON_RELEASE
-			m.Pointer, m.X, m.Y = true, field[float64](event, 24), field[float64](event, 32)
+	// A button's event, at a point of the window's surface; the menu
+	// key's has none.
+	if event := webkitContextMenuGetEvent(menu); event != 0 {
+		if t := gdkEventGetEventType(event); t == gdkButtonPress || t == gdkButtonRelease {
+			x, y := surfacePoint(event)
+			m.Pointer = true
+			m.X, m.Y = w.toWidget(w.web, x, y)
 		}
 	}
 	if hit != 0 {
@@ -208,9 +197,8 @@ func describeContextMenu(menu ptr, natives *[]ptr) []*platform.MenuItem {
 			continue
 		}
 		it.Name = contextActionName(webkitContextMenuItemGetStockAction(item))
-		if a := webkitContextMenuItemGetAction(item); a != 0 {
-			it.Label = withoutMnemonic(goStr(gtkActionGetLabel(a)))
-		}
+		// WebKitGTK 6 tells no label of its items: one the core gives is
+		// a new one.
 		if a := webkitContextMenuItemGetGAction(item); a != 0 {
 			it.Enabled = gActionGetEnabled(a)
 			if state := gActionGetState(a); state != 0 {
@@ -257,9 +245,6 @@ func (w *window) nativeContextItem(item ptr, it *platform.MenuItem, natives []pt
 		w.fillContextMenu(sub, it.Submenu.Items, natives)
 	}
 	label := ""
-	if a := webkitContextMenuItemGetAction(item); a != 0 {
-		label = withoutMnemonic(goStr(gtkActionGetLabel(a)))
-	}
 	// WebKitGTK renames no item: one of the same stock action, made with
 	// the label, takes its place. Its custom items and submenus keep
 	// theirs.

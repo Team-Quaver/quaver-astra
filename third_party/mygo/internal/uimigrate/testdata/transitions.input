@@ -1,0 +1,17 @@
+// Package transitions has elements' transitions as the old ui made them:
+// ui.ElementTransition literals, which become ui.Transition attributes
+// animating what they animated, and one with a Motion, left to do.
+package transitions
+
+import "github.com/egoist/mygo/ui"
+
+func rows(c *ui.Context, items []string) {
+	for _, it := range items {
+		// Naming nothing, it animated position, size, colors and shadows,
+		// over 200 ms easing out.
+		ui.Row(c.Key(it)).Transition(ui.ElementTransition{}).Padding(4)
+	}
+	ui.Box(c).Transition(ui.ElementTransition{Duration: 300, Ease: ui.Linear, Colors: true, Shadows: true})
+	ui.Box(c).Transition(ui.ElementTransition{Animation: &ui.Snappy, ExitDuration: 100, Height: true})
+	ui.Box(c).Transition(ui.ElementTransition{Enter: &ui.Motion{}})
+}

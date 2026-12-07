@@ -36,8 +36,10 @@ func (b *Builder) prepare(in *Instance, m scene.Affine, c *clip) bool {
 	if c.scissor.Empty() || in.Rect[2] <= 0 || in.Rect[3] <= 0 {
 		return false
 	}
-	if _, ok := m.Inverse(); !ok {
-		return false
+	if m.Set {
+		if _, ok := m.Inverse(); !ok {
+			return false
+		}
 	}
 	in.Transform0, in.Transform1, in.Transform2 = [4]float32{1, 0, 0, 0}, [4]float32{0, 1, 0, 0}, [4]float32{}
 	if m.Set {

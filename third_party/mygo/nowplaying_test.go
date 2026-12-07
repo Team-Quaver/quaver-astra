@@ -218,7 +218,7 @@ func TestNowPlayingRaise(t *testing.T) {
 	defer a.Destroy()
 	b := NewWindow(WindowOptions{Title: "B", Hidden: true})
 	defer b.Destroy()
-	fl, _ := testFlyout(t, FlyoutOptions{Parent: a, Focusable: true, Content: ui.View(func(c *ui.Context) {})})
+	fl, _ := testFlyout(t, FlyoutOptions{Parent: a, Focusable: true, Content: ui.View(func() {})})
 	shows := map[*Window]int{}
 	for _, w := range []*Window{a, b} {
 		w.OnShow(func() { shows[w]++ })

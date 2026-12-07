@@ -919,3 +919,22 @@ func TestUntitledNumber(t *testing.T) {
 		t.Errorf("untitledName(3) = %q", got)
 	}
 }
+
+// The files an app with documents is started with open as documents of
+// their kind, without fileAssociations or SetOpenFileExtensions: as from
+// a terminal, or mygo dev, before the app is packaged.
+func TestDocumentFilesOnTheCommandLine(t *testing.T) {
+	defer func(s string) { packageFileExtensions = s }(packageFileExtensions)
+	packageFileExtensions = ""
+	testDocs(t, DocumentsOptions[string]{Types: []DocumentType{{Name: "Sketch", Extensions: []string{"Sketchy"}}}})
+	dir := t.TempDir()
+	for _, f := range []string{"a.sketchy", "b.png"} {
+		if err := os.WriteFile(filepath.Join(dir, f), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := fileArgs([]string{"a.sketchy", "b.png"}, dir)
+	if want := []string{filepath.Join(dir, "a.sketchy")}; !slices.Equal(got, want) {
+		t.Errorf("fileArgs = %q, want %q", got, want)
+	}
+}

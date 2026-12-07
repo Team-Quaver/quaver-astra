@@ -1,0 +1,5112 @@
+{
+  "date": "2026-12-06T09:52:01Z",
+  "machine": {
+    "os": "macOS 27.0",
+    "model": "Mac17,3",
+    "cpu": "Apple M5",
+    "cpus": 10,
+    "memory": 34359738368,
+    "display": "2560 x 1664 Retina"
+  },
+  "refreshHz": 60,
+  "versions": {
+    "go": "1.27.3",
+    "gpui-component": "0.11.0",
+    "gpui-kit": "0.11.0",
+    "gpui-pre": "0.3.14",
+    "mygo": "5360eea7760cbd41c418c97a49396492b43c0c12",
+    "mygo-old": "6c848a1d2817a651f6c4ac67a5d9891ef7f07334",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "zgui": "b985e19296b625f6f9ee1b66d6a5ff09d9de7ff6"
+  },
+  "method": {
+    "budget": "a hover over 250 ms, or any response over 1 s or missing, skips the larger sizes",
+    "idle": "the app frontmost and settled, then 3 s: phys_footprint, CPU time and wakeups of the process (proc_pid_rusage)",
+    "pacing": "presentedTime of each drawable shown (MTLDrawable addPresentedHandler) while the input came; missed = refreshes without a new frame",
+    "rawMs": "the same without subtracting the wait for the display link",
+    "response": "input (posted by the probe into the app's own event queue, stamped with mach_absolute_time at the post) to GPUEndTime of the first frame whose region, read back from the app's drawable, differs from before; minus the time the app sat idle between handling the input and the display link tick that drew that frame",
+    "sizeBytes": "the app's binary as it ships, stripped",
+    "startup": "exec to the first frame showing the content the app settles on done on the GPU, or the window on screen, whichever is later; median of the launches"
+  },
+  "frameworks": {
+    "gpui": {
+      "size": 19672528,
+      "flags": [
+        "spinner"
+      ],
+      "app": {
+        "1000": {
+          "rows": 1000,
+          "elements": 11228,
+          "contentHeight": 794,
+          "startupMs": {
+            "median": 312.814625,
+            "p10": 298.266667,
+            "p90": 337.024083,
+            "min": 298.266667,
+            "max": 337.024083
+          },
+          "idle": {
+            "memory": 149439568,
+            "cpuMsPerSec": 0.079199,
+            "wakeupsPerSec": 1,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-compare": {
+              "ms": {
+                "median": 53.485626,
+                "p10": 25.977000000000004,
+                "p90": 55.395584,
+                "min": 22.235458,
+                "max": 56.081834
+              },
+              "rawMs": {
+                "median": 54.976084,
+                "p10": 33.376209,
+                "p90": 66.256375,
+                "min": 30.638333,
+                "max": 71.707334
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "click-filter": {
+              "ms": {
+                "median": 31.448209999999996,
+                "p10": 26.031709,
+                "p90": 45.809708,
+                "min": 19.852209,
+                "max": 46.173249999999996
+              },
+              "rawMs": {
+                "median": 40.915125,
+                "p10": 28.782667,
+                "p90": 59.981625,
+                "min": 24.269084,
+                "max": 61.604709
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "click-menu": {
+              "ms": {
+                "median": 48.387541999999996,
+                "p10": 31.2225,
+                "p90": 53.869333000000005,
+                "min": 31.195209,
+                "max": 55.18962500000001
+              },
+              "rawMs": {
+                "median": 58.430083,
+                "p10": 38.545792,
+                "p90": 63.39275,
+                "min": 36.912791,
+                "max": 66.827459
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "click-sort": {
+              "ms": {
+                "median": 51.469166,
+                "p10": 26.552291999999998,
+                "p90": 53.958458,
+                "min": 23.306625,
+                "max": 84.228042
+              },
+              "rawMs": {
+                "median": 53.908292,
+                "p10": 36.497042,
+                "p90": 69.399833,
+                "min": 35.757,
+                "max": 84.305042
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "hover-nav": {
+              "ms": {
+                "median": 44.74,
+                "p10": 31.287041999999996,
+                "p90": 52.557292000000004,
+                "min": 28.504084,
+                "max": 53.007792
+              },
+              "rawMs": {
+                "median": 56.320833,
+                "p10": 40.889209,
+                "p90": 62.695,
+                "min": 38.30325,
+                "max": 68.299
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "hover-row": {
+              "ms": {
+                "median": 45.2945,
+                "p10": 26.743916,
+                "p90": 52.039209,
+                "min": 23.599459,
+                "max": 54.272625000000005
+              },
+              "rawMs": {
+                "median": 54.130959,
+                "p10": 38.020042,
+                "p90": 61.171709,
+                "min": 28.510666,
+                "max": 70.27875
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "key-search": {
+              "ms": {
+                "median": 4.90325,
+                "p10": 3.124916999999998,
+                "p90": 6.691208000000001,
+                "min": 2.8805000000000005,
+                "max": 7.154416
+              },
+              "rawMs": {
+                "median": 10.549542,
+                "p10": 6.889541,
+                "p90": 16.079792,
+                "min": 6.702459,
+                "max": 17.512876
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "key-type": {
+              "ms": {
+                "median": 29.524791,
+                "p10": 7.416917,
+                "p90": 35.531916,
+                "min": 6.402166,
+                "max": 36.229459
+              },
+              "rawMs": {
+                "median": 29.524791,
+                "p10": 7.416917,
+                "p90": 35.531916,
+                "min": 6.402166,
+                "max": 36.229459
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0.16666666666666666
+            },
+            "page-messages": {
+              "ms": {
+                "median": 40.529958,
+                "p10": 31.855459000000003,
+                "p90": 49.244918,
+                "min": 28.060416000000004,
+                "max": 53.438834
+              },
+              "rawMs": {
+                "median": 46.841709,
+                "p10": 41.061542,
+                "p90": 55.834376,
+                "min": 33.221625,
+                "max": 57.100542
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "page-overview": {
+              "ms": {
+                "median": 103.157667,
+                "p10": 91.020041,
+                "p90": 109.338417,
+                "min": 78.860084,
+                "max": 114.514542
+              },
+              "rawMs": {
+                "median": 110.587459,
+                "p10": 96.647666,
+                "p90": 128.275417,
+                "min": 92.175834,
+                "max": 141.549667
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            }
+          },
+          "pacing": {
+            "live": {
+              "frames": 82,
+              "missed": 37,
+              "fps": 41.18662217833502,
+              "p50Ms": 16.666667,
+              "p99Ms": 33.33325,
+              "maxMs": 33.33325,
+              "firstMs": 0,
+              "seconds": 2.00111725
+            },
+            "scroll": {
+              "frames": 53,
+              "missed": 1,
+              "fps": 58.86818559204418,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666667,
+              "maxMs": 33.333209,
+              "firstMs": 106.274626,
+              "seconds": 0.995906292
+            },
+            "scroll-fling": {
+              "frames": 48,
+              "missed": 5,
+              "fps": 54.23100655399715,
+              "p50Ms": 16.666584,
+              "p99Ms": 33.333167,
+              "maxMs": 66.666375,
+              "firstMs": 130.147793,
+              "seconds": 1.010140875
+            },
+            "scroll-wheel": {
+              "frames": 11,
+              "missed": 35,
+              "fps": 13.333395555845929,
+              "p50Ms": 83.332916,
+              "p99Ms": 83.332959,
+              "maxMs": 99.999624,
+              "firstMs": 162.657208,
+              "seconds": 0.925123833
+            }
+          },
+          "layout": {
+            "checked": 9,
+            "diffVs": {
+              "mygo": 0.014957887279596977,
+              "mygo-old": 0.012942773929471033,
+              "zgui": 0.02964617443324937
+            }
+          }
+        },
+        "30": {
+          "rows": 30,
+          "elements": 558,
+          "contentHeight": 794,
+          "startupMs": {
+            "median": 220.817958,
+            "p10": 209.017792,
+            "p90": 241.044542,
+            "min": 209.017792,
+            "max": 241.044542
+          },
+          "idle": {
+            "memory": 76923960,
+            "cpuMsPerSec": 0.31875333333333333,
+            "wakeupsPerSec": 1.3333333333333333,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-compare": {
+              "ms": {
+                "median": 8.869,
+                "p10": 7.3745829999999994,
+                "p90": 10.181293,
+                "min": 4.9339580000000005,
+                "max": 10.360209000000001
+              },
+              "rawMs": {
+                "median": 13.662833,
+                "p10": 9.8915,
+                "p90": 20.427834,
+                "min": 7.570417,
+                "max": 20.946876
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "click-filter": {
+              "ms": {
+                "median": 8.034417,
+                "p10": 7.248583000000001,
+                "p90": 8.608833,
+                "min": 4.324917000000001,
+                "max": 9.208124
+              },
+              "rawMs": {
+                "median": 17.061042,
+                "p10": 12.18075,
+                "p90": 20.076667,
+                "min": 11.749334,
+                "max": 20.464917
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "click-menu": {
+              "ms": {
+                "median": 9.737374999999998,
+                "p10": 9.404209000000002,
+                "p90": 9.978001,
+                "min": 8.775667,
+                "max": 10.293458999999999
+              },
+              "rawMs": {
+                "median": 20.669875,
+                "p10": 11.705,
+                "p90": 24.849042,
+                "min": 11.532542,
+                "max": 25.8115
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "click-sort": {
+              "ms": {
+                "median": 9.403167000000002,
+                "p10": 6.511418000000001,
+                "p90": 9.924958,
+                "min": 6.365500000000001,
+                "max": 10.145459000000002
+              },
+              "rawMs": {
+                "median": 20.00325,
+                "p10": 13.313791,
+                "p90": 25.365625,
+                "min": 12.27775,
+                "max": 25.389334
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "hover-nav": {
+              "ms": {
+                "median": 8.387125,
+                "p10": 6.912376,
+                "p90": 8.982665999999998,
+                "min": 5.841376,
+                "max": 10.328167
+              },
+              "rawMs": {
+                "median": 16.775958,
+                "p10": 12.226541,
+                "p90": 22.760667,
+                "min": 9.202876,
+                "max": 26.380042
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "hover-row": {
+              "ms": {
+                "median": 8.108458,
+                "p10": 7.095624000000001,
+                "p90": 8.8975,
+                "min": 6.512043,
+                "max": 9.587125000000002
+              },
+              "rawMs": {
+                "median": 19.134167,
+                "p10": 13.192584,
+                "p90": 24.160709,
+                "min": 10.655041,
+                "max": 25.563792
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "key-search": {
+              "ms": {
+                "median": 9.184624000000001,
+                "p10": 4.708209000000001,
+                "p90": 12.577542000000001,
+                "min": 4.5555,
+                "max": 13.361793
+              },
+              "rawMs": {
+                "median": 17.268125,
+                "p10": 10.165501,
+                "p90": 20.720541,
+                "min": 9.959709,
+                "max": 23.533042
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "key-type": {
+              "ms": {
+                "median": 7.6902919999999995,
+                "p10": 4.19675,
+                "p90": 9.504376,
+                "min": 2.04375,
+                "max": 10.731793
+              },
+              "rawMs": {
+                "median": 9.164667,
+                "p10": 4.19675,
+                "p90": 14.54175,
+                "min": 2.04375,
+                "max": 15.75975
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0.8333333333333334
+            },
+            "page-messages": {
+              "ms": {
+                "median": 16.725126,
+                "p10": 13.545707999999998,
+                "p90": 18.019208,
+                "min": 9.278583000000001,
+                "max": 19.9805
+              },
+              "rawMs": {
+                "median": 25.70575,
+                "p10": 19.969291,
+                "p90": 28.447542,
+                "min": 14.17825,
+                "max": 31.082791
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "page-overview": {
+              "ms": {
+                "median": 20.822416999999998,
+                "p10": 16.887707,
+                "p90": 21.917459,
+                "min": 14.518125999999999,
+                "max": 22.656125999999997
+              },
+              "rawMs": {
+                "median": 30.320375,
+                "p10": 25.406666,
+                "p90": 35.71225,
+                "min": 21.890541,
+                "max": 38.203292
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            }
+          },
+          "pacing": {
+            "live": {
+              "frames": 120,
+              "missed": 0,
+              "fps": 60.000308855371365,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666667,
+              "maxMs": 16.666667,
+              "firstMs": 0,
+              "seconds": 2.000454291
+            },
+            "scroll": {
+              "frames": 54,
+              "missed": 0,
+              "fps": 60.00030568457625,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666667,
+              "maxMs": 16.666708,
+              "firstMs": 106.221084,
+              "seconds": 0.996023042
+            },
+            "scroll-wheel": {
+              "frames": 11,
+              "missed": 36,
+              "fps": 13.043544896370667,
+              "p50Ms": 83.332959,
+              "p99Ms": 83.333042,
+              "maxMs": 83.333083,
+              "firstMs": 145.79025,
+              "seconds": 0.924140125
+            }
+          },
+          "layout": {
+            "checked": 9,
+            "diffVs": {
+              "mygo": 0.01629900031486146,
+              "mygo-old": 0.012941789987405541,
+              "zgui": 0.030338869647355163
+            }
+          }
+        },
+        "300": {
+          "rows": 300,
+          "elements": 3528,
+          "contentHeight": 794,
+          "startupMs": {
+            "median": 237.690542,
+            "p10": 236.57625,
+            "p90": 259.374459,
+            "min": 236.57625,
+            "max": 259.374459
+          },
+          "idle": {
+            "memory": 97190992,
+            "cpuMsPerSec": 0.23794400000000002,
+            "wakeupsPerSec": 1.3333333333333333,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-compare": {
+              "ms": {
+                "median": 26.430125999999994,
+                "p10": 25.199375999999997,
+                "p90": 27.455625,
+                "min": 25.177125,
+                "max": 28.166959
+              },
+              "rawMs": {
+                "median": 35.944084,
+                "p10": 27.531042,
+                "p90": 41.238834,
+                "min": 27.394417,
+                "max": 42.546375
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "click-filter": {
+              "ms": {
+                "median": 22.932875000000003,
+                "p10": 20.065917,
+                "p90": 23.726416,
+                "min": 17.791167,
+                "max": 23.755750999999997
+              },
+              "rawMs": {
+                "median": 31.542834,
+                "p10": 23.6265,
+                "p90": 37.925209,
+                "min": 22.411334,
+                "max": 39.363166
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "click-menu": {
+              "ms": {
+                "median": 27.488709000000004,
+                "p10": 25.005167,
+                "p90": 29.054042000000003,
+                "min": 24.641126,
+                "max": 29.433751
+              },
+              "rawMs": {
+                "median": 36.251875,
+                "p10": 28.811917,
+                "p90": 44.261834,
+                "min": 26.159958,
+                "max": 44.684084
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "click-sort": {
+              "ms": {
+                "median": 27.226792,
+                "p10": 25.963999,
+                "p90": 28.804167,
+                "min": 24.310167,
+                "max": 47.984708999999995
+              },
+              "rawMs": {
+                "median": 38.730084,
+                "p10": 29.546042,
+                "p90": 43.387584,
+                "min": 27.345041,
+                "max": 55.699459
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "hover-nav": {
+              "ms": {
+                "median": 25.379083,
+                "p10": 22.643126,
+                "p90": 27.016625999999995,
+                "min": 21.106084,
+                "max": 27.62425
+              },
+              "rawMs": {
+                "median": 34.904709,
+                "p10": 26.780917,
+                "p90": 41.476208,
+                "min": 24.827959,
+                "max": 43.70075
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "hover-row": {
+              "ms": {
+                "median": 25.298666,
+                "p10": 20.691542,
+                "p90": 27.061,
+                "min": 12.505334,
+                "max": 27.307625
+              },
+              "rawMs": {
+                "median": 32.99225,
+                "p10": 26.876209,
+                "p90": 39.656333,
+                "min": 24.837709,
+                "max": 42.07275
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "key-search": {
+              "ms": {
+                "median": 7.139958999999999,
+                "p10": 5.856083,
+                "p90": 7.6424579999999995,
+                "min": 3.831292,
+                "max": 8.014542
+              },
+              "rawMs": {
+                "median": 7.847292,
+                "p10": 6.37825,
+                "p90": 14.283625,
+                "min": 3.967292,
+                "max": 17.9985
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "key-type": {
+              "ms": {
+                "median": 13.212875999999998,
+                "p10": 4.708417,
+                "p90": 29.189125,
+                "min": 3.939208,
+                "max": 31.972916999999995
+              },
+              "rawMs": {
+                "median": 17.778792,
+                "p10": 4.708417,
+                "p90": 29.406333,
+                "min": 3.939208,
+                "max": 32.153209
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0.4166666666666667
+            },
+            "page-messages": {
+              "ms": {
+                "median": 42.08095899999999,
+                "p10": 35.147290999999996,
+                "p90": 43.895709,
+                "min": 30.687667999999995,
+                "max": 44.020292
+              },
+              "rawMs": {
+                "median": 48.585209,
+                "p10": 41.5385,
+                "p90": 57.013834,
+                "min": 40.661125,
+                "max": 58.628625
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "page-overview": {
+              "ms": {
+                "median": 62.193459,
+                "p10": 48.896083999999995,
+                "p90": 63.425667,
+                "min": 45.529626,
+                "max": 63.842792
+              },
+              "rawMs": {
+                "median": 69.254666,
+                "p10": 53.566084,
+                "p90": 78.119,
+                "min": 48.191834,
+                "max": 78.671042
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            }
+          },
+          "pacing": {
+            "live": {
+              "frames": 119,
+              "missed": 1,
+              "fps": 59.49607827087451,
+              "p50Ms": 16.666584,
+              "p99Ms": 16.66675,
+              "maxMs": 33.333167,
+              "firstMs": 0,
+              "seconds": 2.000990459
+            },
+            "scroll": {
+              "frames": 54,
+              "missed": 0,
+              "fps": 60.00030568457625,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666667,
+              "maxMs": 16.66675,
+              "firstMs": 103.721792,
+              "seconds": 0.995934333
+            },
+            "scroll-fling": {
+              "frames": 54,
+              "missed": 0,
+              "fps": 60.000285850418436,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666709,
+              "maxMs": 16.666709,
+              "firstMs": 111.653126,
+              "seconds": 1.010271959
+            },
+            "scroll-wheel": {
+              "frames": 11,
+              "missed": 36,
+              "fps": 13.043545593920364,
+              "p50Ms": 83.332875,
+              "p99Ms": 83.333042,
+              "maxMs": 83.333083,
+              "firstMs": 145.780292,
+              "seconds": 0.925131292
+            }
+          },
+          "layout": {
+            "checked": 9,
+            "diffVs": {
+              "mygo": 0.015011020151133501,
+              "mygo-old": 0.012942773929471033,
+              "zgui": 0.029714066435768263
+            }
+          }
+        },
+        "3000": {
+          "rows": 3000,
+          "elements": 33228,
+          "contentHeight": 794,
+          "startupMs": {
+            "median": 631.448333,
+            "p10": 604.024083,
+            "p90": 647.874875,
+            "min": 604.024083,
+            "max": 647.874875
+          },
+          "idle": {
+            "memory": 251561184,
+            "cpuMsPerSec": 0.09696066666666665,
+            "wakeupsPerSec": 1,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-compare": {
+              "ms": {
+                "median": 88.022041,
+                "p10": 83.36824999999999,
+                "p90": 90.86345899999999,
+                "min": 75.306835,
+                "max": 91.065291
+              },
+              "rawMs": {
+                "median": 96.9695,
+                "p10": 92.566459,
+                "p90": 105.489541,
+                "min": 86.247376,
+                "max": 106.8995
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "click-filter": {
+              "ms": {
+                "median": 71.585417,
+                "p10": 69.701001,
+                "p90": 75.690875,
+                "min": 69.669459,
+                "max": 76.595834
+              },
+              "rawMs": {
+                "median": 80.896792,
+                "p10": 77.01325,
+                "p90": 87.855917,
+                "min": 73.660292,
+                "max": 91.222542
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "click-menu": {
+              "ms": {
+                "median": 96.70700000000001,
+                "p10": 94.65958400000001,
+                "p90": 104.131292,
+                "min": 93.45745799999999,
+                "max": 108.056917
+              },
+              "rawMs": {
+                "median": 108.51,
+                "p10": 101.212709,
+                "p90": 115.429334,
+                "min": 99.155291,
+                "max": 116.895625
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "click-sort": {
+              "ms": {
+                "median": 98.75533399999999,
+                "p10": 97.496667,
+                "p90": 192.872958,
+                "min": 95.070708,
+                "max": 204.358792
+              },
+              "rawMs": {
+                "median": 105.277084,
+                "p10": 102.677084,
+                "p90": 192.948375,
+                "min": 102.156917,
+                "max": 204.460417
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "hover-nav": {
+              "ms": {
+                "median": 75.392458,
+                "p10": 64.280249,
+                "p90": 82.788667,
+                "min": 63.149292,
+                "max": 88.497709
+              },
+              "rawMs": {
+                "median": 82.610583,
+                "p10": 70.19875,
+                "p90": 97.694125,
+                "min": 69.302875,
+                "max": 99.208625
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "hover-row": {
+              "ms": {
+                "median": 76.32779199999999,
+                "p10": 67.305501,
+                "p90": 83.00949999999999,
+                "min": 64.438084,
+                "max": 87.30658399999999
+              },
+              "rawMs": {
+                "median": 84.151709,
+                "p10": 77.076084,
+                "p90": 92.433917,
+                "min": 70.330751,
+                "max": 97.451375
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "key-search": {
+              "ms": {
+                "median": 7.46,
+                "p10": 4.585167,
+                "p90": 21.357708,
+                "min": 4.312875999999999,
+                "max": 27.602542
+              },
+              "rawMs": {
+                "median": 14.303626,
+                "p10": 7.564042,
+                "p90": 40.478792,
+                "min": 5.034166,
+                "max": 44.045125
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 1,
+              "tickShare": 1
+            },
+            "key-type": {
+              "ms": {
+                "median": 16.962375,
+                "p10": 2.110041,
+                "p90": 57.773876,
+                "min": 1.366709,
+                "max": 58.021415999999995
+              },
+              "rawMs": {
+                "median": 16.962375,
+                "p10": 2.110041,
+                "p90": 57.916209,
+                "min": 1.366709,
+                "max": 58.158125
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0.25
+            },
+            "page-messages": {
+              "ms": {
+                "median": 65.32037600000001,
+                "p10": 60.941376,
+                "p90": 71.666625,
+                "min": 58.237791,
+                "max": 77.759541
+              },
+              "rawMs": {
+                "median": 72.997042,
+                "p10": 66.529959,
+                "p90": 80.980416,
+                "min": 65.335916,
+                "max": 85.954125
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "page-overview": {
+              "ms": {
+                "median": 233.994042,
+                "p10": 214.925625,
+                "p90": 248.73408300000003,
+                "min": 214.002251,
+                "max": 250.170834
+              },
+              "rawMs": {
+                "median": 236.659709,
+                "p10": 225.938834,
+                "p90": 257.334667,
+                "min": 214.130959,
+                "max": 263.8475
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            }
+          },
+          "pacing": {
+            "live": {
+              "frames": 29,
+              "missed": 88,
+              "fps": 14.60878139682841,
+              "p50Ms": 66.666292,
+              "p99Ms": 83.333,
+              "maxMs": 99.999416,
+              "firstMs": 0,
+              "seconds": 2.000479375
+            },
+            "scroll": {
+              "frames": 14,
+              "missed": 34,
+              "fps": 18.139661456372636,
+              "p50Ms": 33.333084,
+              "p99Ms": 99.999458,
+              "maxMs": 99.999459,
+              "firstMs": 209.506626,
+              "seconds": 0.996491625
+            },
+            "scroll-fling": {
+              "frames": 18,
+              "missed": 29,
+              "fps": 22.17406730750043,
+              "p50Ms": 33.333167,
+              "p99Ms": 66.66625,
+              "maxMs": 99.999375,
+              "firstMs": 228.869834,
+              "seconds": 1.0094595
+            },
+            "scroll-wheel": {
+              "frames": 5,
+              "missed": 35,
+              "fps": 6.857194771984877,
+              "p50Ms": 133.332333,
+              "p99Ms": 133.332333,
+              "maxMs": 216.665,
+              "firstMs": 261.762833,
+              "seconds": 0.931358791
+            }
+          },
+          "layout": {
+            "checked": 9,
+            "diffVs": {
+              "mygo": 0.014957887279596977,
+              "mygo-old": 0.012942773929471033,
+              "zgui": 0.02964617443324937
+            }
+          }
+        }
+      },
+      "list": {
+        "10000": {
+          "rows": 10000,
+          "contentHeight": 794,
+          "startupMs": {
+            "median": 230.625375,
+            "p10": 215.852375,
+            "p90": 236.573791,
+            "min": 215.852375,
+            "max": 236.573791
+          },
+          "idle": {
+            "memory": 76022864,
+            "cpuMsPerSec": 0.11212533333333334,
+            "wakeupsPerSec": 1,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-sort": {
+              "ms": {
+                "median": 4.019624,
+                "p10": 3.6719579999999983,
+                "p90": 4.492915999999999,
+                "min": 3.421834,
+                "max": 4.869043000000001
+              },
+              "rawMs": {
+                "median": 11.674375,
+                "p10": 5.310291,
+                "p90": 17.58525,
+                "min": 5.027792,
+                "max": 20.712209
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "hover-row": {
+              "ms": {
+                "median": 3.087625,
+                "p10": 1.535501,
+                "p90": 3.8874999999999993,
+                "min": 1.469875,
+                "max": 5.5199169999999995
+              },
+              "rawMs": {
+                "median": 14.113667,
+                "p10": 9.936583,
+                "p90": 18.332916,
+                "min": 3.573417,
+                "max": 20.301584
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            }
+          },
+          "pacing": {
+            "scroll": {
+              "frames": 55,
+              "missed": 2,
+              "fps": 57.85750440455521,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666625,
+              "maxMs": 49.999667,
+              "firstMs": 59.630958,
+              "seconds": 0.996179458
+            },
+            "scroll-fling": {
+              "frames": 54,
+              "missed": 2,
+              "fps": 57.81853659272235,
+              "p50Ms": 16.666542,
+              "p99Ms": 16.666667,
+              "maxMs": 49.999667,
+              "firstMs": 80.315959,
+              "seconds": 1.009697917
+            },
+            "scroll-wheel": {
+              "frames": 11,
+              "missed": 36,
+              "fps": 13.04355056183744,
+              "p50Ms": 83.332792,
+              "p99Ms": 99.999583,
+              "maxMs": 99.999584,
+              "firstMs": 145.907208,
+              "seconds": 0.924734666
+            }
+          },
+          "layout": {
+            "checked": 4,
+            "diffVs": {
+              "mygo": 0.014093002204030227,
+              "mygo-old": 0.008630155856423174,
+              "zgui": 0.017986460957178842
+            }
+          }
+        },
+        "1000000": {
+          "rows": 1000000,
+          "contentHeight": 794,
+          "startupMs": {
+            "median": 211.486583,
+            "p10": 210.642167,
+            "p90": 227.017792,
+            "min": 210.642167,
+            "max": 227.017792
+          },
+          "idle": {
+            "memory": 80299040,
+            "cpuMsPerSec": 0.17193766666666666,
+            "wakeupsPerSec": 1.6666666666666667,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-sort": {
+              "ms": {
+                "median": 22.56975,
+                "p10": 17.28975,
+                "p90": 39.905751,
+                "min": 16.102376,
+                "max": 40.379168
+              },
+              "rawMs": {
+                "median": 29.300416,
+                "p10": 17.4675,
+                "p90": 40.074751,
+                "min": 17.379,
+                "max": 40.534334
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            },
+            "hover-row": {
+              "ms": {
+                "median": 1.5854999999999997,
+                "p10": 1.4625010000000014,
+                "p90": 2.2110839999999996,
+                "min": 1.3330840000000013,
+                "max": 2.9763330000000003
+              },
+              "rawMs": {
+                "median": 12.330417,
+                "p10": 8.594959,
+                "p90": 18.374167,
+                "min": 5.299626,
+                "max": 19.08125
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 1
+            }
+          },
+          "pacing": {
+            "scroll": {
+              "frames": 55,
+              "missed": 1,
+              "fps": 58.90939087570925,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666667,
+              "maxMs": 33.333083,
+              "firstMs": 76.215584,
+              "seconds": 0.996276708
+            },
+            "scroll-fling": {
+              "frames": 55,
+              "missed": 2,
+              "fps": 57.85742177124253,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666709,
+              "maxMs": 49.99975,
+              "firstMs": 63.012042,
+              "seconds": 1.0099485
+            },
+            "scroll-wheel": {
+              "frames": 11,
+              "missed": 36,
+              "fps": 13.043542072145824,
+              "p50Ms": 83.332917,
+              "p99Ms": 83.332999,
+              "maxMs": 99.9995,
+              "firstMs": 147.503834,
+              "seconds": 0.924372708
+            }
+          },
+          "layout": {
+            "checked": 4,
+            "diffVs": {
+              "mygo": 0.014093002204030227,
+              "mygo-old": 0.008630155856423174,
+              "zgui": 0.017986460957178842
+            }
+          }
+        }
+      }
+    },
+    "mygo": {
+      "size": 10610016,
+      "flags": [
+        "spinner"
+      ],
+      "app": {
+        "1000": {
+          "rows": 1000,
+          "elements": 11228,
+          "contentHeight": 800,
+          "startupMs": {
+            "median": 201.168,
+            "p10": 177.686875,
+            "p90": 251.491875,
+            "min": 177.686875,
+            "max": 251.491875
+          },
+          "idle": {
+            "memory": 68109632,
+            "cpuMsPerSec": 0.33645600000000003,
+            "wakeupsPerSec": 2.3333333333333335,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-compare": {
+              "ms": {
+                "median": 2.930125,
+                "p10": 1.616,
+                "p90": 4.295501,
+                "min": 1.234459,
+                "max": 4.966917
+              },
+              "rawMs": {
+                "median": 2.930125,
+                "p10": 1.616,
+                "p90": 4.295501,
+                "min": 1.234459,
+                "max": 4.966917
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-filter": {
+              "ms": {
+                "median": 4.172875,
+                "p10": 2.413125,
+                "p90": 5.628084,
+                "min": 2.375666,
+                "max": 5.821625
+              },
+              "rawMs": {
+                "median": 4.172875,
+                "p10": 2.413125,
+                "p90": 5.628084,
+                "min": 2.375666,
+                "max": 5.821625
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-menu": {
+              "ms": {
+                "median": 2.300125,
+                "p10": 1.970209,
+                "p90": 3.268084,
+                "min": 1.860709,
+                "max": 3.729667
+              },
+              "rawMs": {
+                "median": 2.300125,
+                "p10": 1.970209,
+                "p90": 3.268084,
+                "min": 1.860709,
+                "max": 3.729667
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-sort": {
+              "ms": {
+                "median": 5.301209,
+                "p10": 2.917292,
+                "p90": 6.035333,
+                "min": 2.287751,
+                "max": 6.556542
+              },
+              "rawMs": {
+                "median": 5.301209,
+                "p10": 2.917292,
+                "p90": 6.035333,
+                "min": 2.287751,
+                "max": 6.556542
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-nav": {
+              "ms": {
+                "median": 1.670459,
+                "p10": 0.878667,
+                "p90": 2.266459,
+                "min": 0.675459,
+                "max": 2.353625
+              },
+              "rawMs": {
+                "median": 1.670459,
+                "p10": 0.878667,
+                "p90": 2.266459,
+                "min": 0.675459,
+                "max": 2.353625
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-row": {
+              "ms": {
+                "median": 2.272084,
+                "p10": 1.512084,
+                "p90": 2.558667,
+                "min": 1.203334,
+                "max": 2.601084
+              },
+              "rawMs": {
+                "median": 2.272084,
+                "p10": 1.512084,
+                "p90": 2.558667,
+                "min": 1.203334,
+                "max": 2.601084
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-search": {
+              "ms": {
+                "median": 5.05025,
+                "p10": 3.071167,
+                "p90": 6.146042,
+                "min": 2.350917,
+                "max": 6.236875
+              },
+              "rawMs": {
+                "median": 5.05025,
+                "p10": 3.071167,
+                "p90": 6.146042,
+                "min": 2.350917,
+                "max": 6.236875
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-type": {
+              "ms": {
+                "median": 2.22075,
+                "p10": 1.940625,
+                "p90": 2.609792,
+                "min": 1.84575,
+                "max": 2.621625
+              },
+              "rawMs": {
+                "median": 2.22075,
+                "p10": 1.940625,
+                "p90": 2.609792,
+                "min": 1.84575,
+                "max": 2.621625
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-messages": {
+              "ms": {
+                "median": 15.277459,
+                "p10": 11.091375,
+                "p90": 16.50025,
+                "min": 9.083959,
+                "max": 16.909584
+              },
+              "rawMs": {
+                "median": 15.277459,
+                "p10": 11.091375,
+                "p90": 16.50025,
+                "min": 9.083959,
+                "max": 16.909584
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-overview": {
+              "ms": {
+                "median": 14.636916,
+                "p10": 11.365709,
+                "p90": 16.098584,
+                "min": 8.923959,
+                "max": 16.554542
+              },
+              "rawMs": {
+                "median": 14.636916,
+                "p10": 11.365709,
+                "p90": 16.098584,
+                "min": 8.923959,
+                "max": 16.554542
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            }
+          },
+          "pacing": {
+            "live": {
+              "frames": 120,
+              "missed": 0,
+              "fps": 60.00031892942635,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666667,
+              "maxMs": 16.666667,
+              "firstMs": 0,
+              "seconds": 2.000460375
+            },
+            "scroll": {
+              "frames": 57,
+              "missed": 2,
+              "fps": 57.931341598774395,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666875,
+              "maxMs": 49.999709,
+              "firstMs": 25.800459,
+              "seconds": 0.996049625
+            },
+            "scroll-fling": {
+              "frames": 57,
+              "missed": 2,
+              "fps": 57.93133416754316,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666708,
+              "maxMs": 49.99975,
+              "firstMs": 32.123126,
+              "seconds": 1.009433917
+            },
+            "scroll-wheel": {
+              "frames": 52,
+              "missed": 3,
+              "fps": 57.73615680121314,
+              "p50Ms": 16.666583,
+              "p99Ms": 33.333125,
+              "maxMs": 33.333209,
+              "firstMs": 31.962584,
+              "seconds": 0.923248458
+            }
+          },
+          "layout": {
+            "checked": 9
+          }
+        },
+        "30": {
+          "rows": 30,
+          "elements": 558,
+          "contentHeight": 800,
+          "startupMs": {
+            "median": 181.5085,
+            "p10": 163.861292,
+            "p90": 213.370916,
+            "min": 163.861292,
+            "max": 213.370916
+          },
+          "idle": {
+            "memory": 60425488,
+            "cpuMsPerSec": 0.35755266666666663,
+            "wakeupsPerSec": 2,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-compare": {
+              "ms": {
+                "median": 2.892584,
+                "p10": 1.80625,
+                "p90": 3.511625,
+                "min": 1.327959,
+                "max": 3.56825
+              },
+              "rawMs": {
+                "median": 2.892584,
+                "p10": 1.80625,
+                "p90": 3.511625,
+                "min": 1.327959,
+                "max": 3.56825
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-filter": {
+              "ms": {
+                "median": 3.576334,
+                "p10": 2.408125,
+                "p90": 4.190792,
+                "min": 2.24525,
+                "max": 4.844667
+              },
+              "rawMs": {
+                "median": 3.576334,
+                "p10": 2.408125,
+                "p90": 4.190792,
+                "min": 2.24525,
+                "max": 4.844667
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-menu": {
+              "ms": {
+                "median": 2.756501,
+                "p10": 2.244709,
+                "p90": 3.679584,
+                "min": 2.173209,
+                "max": 4.199125
+              },
+              "rawMs": {
+                "median": 2.756501,
+                "p10": 2.244709,
+                "p90": 3.679584,
+                "min": 2.173209,
+                "max": 4.199125
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-sort": {
+              "ms": {
+                "median": 3.458959,
+                "p10": 2.314084,
+                "p90": 3.731167,
+                "min": 1.992334,
+                "max": 6.044834
+              },
+              "rawMs": {
+                "median": 3.458959,
+                "p10": 2.314084,
+                "p90": 3.731167,
+                "min": 1.992334,
+                "max": 6.044834
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-nav": {
+              "ms": {
+                "median": 1.812042,
+                "p10": 0.811459,
+                "p90": 2.304875,
+                "min": 0.761542,
+                "max": 2.406375
+              },
+              "rawMs": {
+                "median": 1.812042,
+                "p10": 0.811459,
+                "p90": 2.304875,
+                "min": 0.761542,
+                "max": 2.406375
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-row": {
+              "ms": {
+                "median": 2.334584,
+                "p10": 1.936834,
+                "p90": 2.798125,
+                "min": 1.408292,
+                "max": 2.887041
+              },
+              "rawMs": {
+                "median": 2.334584,
+                "p10": 1.936834,
+                "p90": 2.798125,
+                "min": 1.408292,
+                "max": 2.887041
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-search": {
+              "ms": {
+                "median": 3.524834,
+                "p10": 2.796251,
+                "p90": 3.846959,
+                "min": 1.904334,
+                "max": 4.267084
+              },
+              "rawMs": {
+                "median": 3.524834,
+                "p10": 2.796251,
+                "p90": 3.846959,
+                "min": 1.904334,
+                "max": 4.267084
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-type": {
+              "ms": {
+                "median": 2.463251,
+                "p10": 1.831751,
+                "p90": 3.035459,
+                "min": 1.536459,
+                "max": 3.081875
+              },
+              "rawMs": {
+                "median": 2.463251,
+                "p10": 1.831751,
+                "p90": 3.035459,
+                "min": 1.536459,
+                "max": 3.081875
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-messages": {
+              "ms": {
+                "median": 8.335167,
+                "p10": 7.775084,
+                "p90": 9.211209,
+                "min": 7.677459,
+                "max": 9.895834
+              },
+              "rawMs": {
+                "median": 8.335167,
+                "p10": 7.775084,
+                "p90": 9.211209,
+                "min": 7.677459,
+                "max": 9.895834
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-overview": {
+              "ms": {
+                "median": 8.155208,
+                "p10": 6.272584,
+                "p90": 9.742667,
+                "min": 6.007375,
+                "max": 14.681542
+              },
+              "rawMs": {
+                "median": 8.155208,
+                "p10": 6.272584,
+                "p90": 9.742667,
+                "min": 6.007375,
+                "max": 30.837875
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0.08333333333333333
+            }
+          },
+          "pacing": {
+            "live": {
+              "frames": 120,
+              "missed": 0,
+              "fps": 60.00031892942635,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666667,
+              "maxMs": 16.666708,
+              "firstMs": 0,
+              "seconds": 2.000190292
+            },
+            "scroll": {
+              "frames": 57,
+              "missed": 1,
+              "fps": 58.9476838842367,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666667,
+              "maxMs": 33.333125,
+              "firstMs": 38.481501,
+              "seconds": 0.996191375
+            },
+            "scroll-wheel": {
+              "frames": 50,
+              "missed": 4,
+              "fps": 55.47199115185062,
+              "p50Ms": 16.666583,
+              "p99Ms": 33.333166,
+              "maxMs": 33.333251,
+              "firstMs": 33.775167,
+              "seconds": 0.923334916
+            }
+          },
+          "layout": {
+            "checked": 9
+          }
+        },
+        "300": {
+          "rows": 300,
+          "elements": 3528,
+          "contentHeight": 800,
+          "startupMs": {
+            "median": 179.681083,
+            "p10": 178.844209,
+            "p90": 203.830209,
+            "min": 178.844209,
+            "max": 203.830209
+          },
+          "idle": {
+            "memory": 62817552,
+            "cpuMsPerSec": 0.21184566666666668,
+            "wakeupsPerSec": 1.6666666666666667,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-compare": {
+              "ms": {
+                "median": 2.672001,
+                "p10": 2.112834,
+                "p90": 2.92625,
+                "min": 1.336084,
+                "max": 3.356
+              },
+              "rawMs": {
+                "median": 2.672001,
+                "p10": 2.112834,
+                "p90": 2.92625,
+                "min": 1.336084,
+                "max": 3.356
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-filter": {
+              "ms": {
+                "median": 3.876209,
+                "p10": 2.817667,
+                "p90": 4.508541,
+                "min": 2.775292,
+                "max": 5.24125
+              },
+              "rawMs": {
+                "median": 3.876209,
+                "p10": 2.817667,
+                "p90": 4.508541,
+                "min": 2.775292,
+                "max": 5.24125
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-menu": {
+              "ms": {
+                "median": 2.518791,
+                "p10": 2.183042,
+                "p90": 3.321584,
+                "min": 1.495167,
+                "max": 3.617792
+              },
+              "rawMs": {
+                "median": 2.518791,
+                "p10": 2.183042,
+                "p90": 3.321584,
+                "min": 1.495167,
+                "max": 3.617792
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-sort": {
+              "ms": {
+                "median": 3.962501,
+                "p10": 2.062334,
+                "p90": 4.493125,
+                "min": 1.936709,
+                "max": 7.481959
+              },
+              "rawMs": {
+                "median": 3.962501,
+                "p10": 2.062334,
+                "p90": 4.493125,
+                "min": 1.936709,
+                "max": 7.481959
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-nav": {
+              "ms": {
+                "median": 1.648417,
+                "p10": 0.918625,
+                "p90": 2.29325,
+                "min": 0.775583,
+                "max": 2.797042
+              },
+              "rawMs": {
+                "median": 1.648417,
+                "p10": 0.918625,
+                "p90": 2.29325,
+                "min": 0.775583,
+                "max": 2.797042
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-row": {
+              "ms": {
+                "median": 2.320334,
+                "p10": 1.882459,
+                "p90": 2.941251,
+                "min": 1.2075,
+                "max": 3.52675
+              },
+              "rawMs": {
+                "median": 2.320334,
+                "p10": 1.882459,
+                "p90": 2.941251,
+                "min": 1.2075,
+                "max": 3.52675
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-search": {
+              "ms": {
+                "median": 3.781834,
+                "p10": 2.774,
+                "p90": 4.846625,
+                "min": 2.403334,
+                "max": 4.940459
+              },
+              "rawMs": {
+                "median": 3.781834,
+                "p10": 2.774,
+                "p90": 4.846625,
+                "min": 2.403334,
+                "max": 4.940459
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-type": {
+              "ms": {
+                "median": 2.221584,
+                "p10": 1.225917,
+                "p90": 2.55725,
+                "min": 1.097667,
+                "max": 2.725084
+              },
+              "rawMs": {
+                "median": 2.221584,
+                "p10": 1.225917,
+                "p90": 2.55725,
+                "min": 1.097667,
+                "max": 2.725084
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-messages": {
+              "ms": {
+                "median": 9.633459,
+                "p10": 7.249917,
+                "p90": 10.991,
+                "min": 6.502792,
+                "max": 11.323084
+              },
+              "rawMs": {
+                "median": 9.633459,
+                "p10": 7.249917,
+                "p90": 10.991,
+                "min": 6.502792,
+                "max": 11.323084
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-overview": {
+              "ms": {
+                "median": 9.573791,
+                "p10": 8.374709,
+                "p90": 10.869751,
+                "min": 6.084959,
+                "max": 11.478251
+              },
+              "rawMs": {
+                "median": 9.573791,
+                "p10": 8.374709,
+                "p90": 10.869751,
+                "min": 6.084959,
+                "max": 11.478251
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            }
+          },
+          "pacing": {
+            "live": {
+              "frames": 120,
+              "missed": 0,
+              "fps": 60.00032144037752,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666667,
+              "maxMs": 16.666709,
+              "firstMs": 0,
+              "seconds": 2.000181917
+            },
+            "scroll": {
+              "frames": 57,
+              "missed": 2,
+              "fps": 57.93133908174425,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.66675,
+              "maxMs": 49.99975,
+              "firstMs": 26.745125,
+              "seconds": 0.996015125
+            },
+            "scroll-fling": {
+              "frames": 57,
+              "missed": 2,
+              "fps": 57.931341598774395,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666791,
+              "maxMs": 49.999708,
+              "firstMs": 28.142959,
+              "seconds": 1.008937834
+            },
+            "scroll-wheel": {
+              "frames": 47,
+              "missed": 7,
+              "fps": 52.07575174775025,
+              "p50Ms": 16.666584,
+              "p99Ms": 33.333167,
+              "maxMs": 33.333167,
+              "firstMs": 31.890542,
+              "seconds": 0.923502416
+            }
+          },
+          "layout": {
+            "checked": 9
+          }
+        },
+        "3000": {
+          "rows": 3000,
+          "elements": 33228,
+          "contentHeight": 800,
+          "startupMs": {
+            "median": 177.662875,
+            "p10": 172.293792,
+            "p90": 236.707334,
+            "min": 172.293792,
+            "max": 236.707334
+          },
+          "idle": {
+            "memory": 88802600,
+            "cpuMsPerSec": 0.25671099999999997,
+            "wakeupsPerSec": 2.3333333333333335,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-compare": {
+              "ms": {
+                "median": 2.412792,
+                "p10": 1.708083,
+                "p90": 2.994417,
+                "min": 1.629834,
+                "max": 3.284
+              },
+              "rawMs": {
+                "median": 2.412792,
+                "p10": 1.708083,
+                "p90": 2.994417,
+                "min": 1.629834,
+                "max": 3.284
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-filter": {
+              "ms": {
+                "median": 7.851,
+                "p10": 3.586375,
+                "p90": 8.877667,
+                "min": 3.434334,
+                "max": 9.165
+              },
+              "rawMs": {
+                "median": 7.851,
+                "p10": 3.586375,
+                "p90": 8.877667,
+                "min": 3.434334,
+                "max": 9.165
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-menu": {
+              "ms": {
+                "median": 2.965584,
+                "p10": 2.351375,
+                "p90": 3.705917,
+                "min": 2.0805,
+                "max": 4.5235
+              },
+              "rawMs": {
+                "median": 2.965584,
+                "p10": 2.351375,
+                "p90": 3.705917,
+                "min": 2.0805,
+                "max": 4.5235
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-sort": {
+              "ms": {
+                "median": 10.503,
+                "p10": 6.516251,
+                "p90": 13.533,
+                "min": 5.963125,
+                "max": 14.468084
+              },
+              "rawMs": {
+                "median": 10.503,
+                "p10": 6.516251,
+                "p90": 13.533,
+                "min": 5.963125,
+                "max": 14.468084
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-nav": {
+              "ms": {
+                "median": 1.774834,
+                "p10": 1.146459,
+                "p90": 2.403542,
+                "min": 0.842792,
+                "max": 4.519
+              },
+              "rawMs": {
+                "median": 1.774834,
+                "p10": 1.146459,
+                "p90": 2.403542,
+                "min": 0.842792,
+                "max": 4.519
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-row": {
+              "ms": {
+                "median": 2.522583,
+                "p10": 1.865584,
+                "p90": 2.794,
+                "min": 1.811584,
+                "max": 4.188917
+              },
+              "rawMs": {
+                "median": 2.522583,
+                "p10": 1.865584,
+                "p90": 2.794,
+                "min": 1.811584,
+                "max": 4.188917
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-search": {
+              "ms": {
+                "median": 9.862917,
+                "p10": 5.531459,
+                "p90": 11.014042,
+                "min": 4.119084,
+                "max": 11.395375
+              },
+              "rawMs": {
+                "median": 9.862917,
+                "p10": 5.531459,
+                "p90": 11.014042,
+                "min": 4.119084,
+                "max": 11.395375
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-type": {
+              "ms": {
+                "median": 2.342042,
+                "p10": 1.816417,
+                "p90": 2.837209,
+                "min": 0.960875,
+                "max": 3.881167
+              },
+              "rawMs": {
+                "median": 2.342042,
+                "p10": 1.816417,
+                "p90": 2.837209,
+                "min": 0.960875,
+                "max": 3.881167
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-messages": {
+              "ms": {
+                "median": 25.335209,
+                "p10": 14.094333,
+                "p90": 26.82975,
+                "min": 12.842125,
+                "max": 27.82175
+              },
+              "rawMs": {
+                "median": 25.335209,
+                "p10": 14.094333,
+                "p90": 26.82975,
+                "min": 12.842125,
+                "max": 27.82175
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-overview": {
+              "ms": {
+                "median": 28.030459,
+                "p10": 26.95575,
+                "p90": 29.576667,
+                "min": 26.619959,
+                "max": 31.260084
+              },
+              "rawMs": {
+                "median": 28.030459,
+                "p10": 26.95575,
+                "p90": 29.576667,
+                "min": 26.619959,
+                "max": 33.200334
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0.08333333333333333
+            }
+          },
+          "pacing": {
+            "live": {
+              "frames": 120,
+              "missed": 0,
+              "fps": 60.00031641847539,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666667,
+              "maxMs": 16.666708,
+              "firstMs": 0,
+              "seconds": 2.000595667
+            },
+            "scroll": {
+              "frames": 56,
+              "missed": 2,
+              "fps": 57.895044051491645,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666667,
+              "maxMs": 49.999708,
+              "firstMs": 33.269875,
+              "seconds": 0.996354458
+            },
+            "scroll-fling": {
+              "frames": 57,
+              "missed": 2,
+              "fps": 57.931341598774395,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666708,
+              "maxMs": 49.999709,
+              "firstMs": 33.3385,
+              "seconds": 1.008994166
+            },
+            "scroll-wheel": {
+              "frames": 51,
+              "missed": 3,
+              "fps": 56.604075295307,
+              "p50Ms": 16.666583,
+              "p99Ms": 33.333167,
+              "maxMs": 33.333208,
+              "firstMs": 26.509459,
+              "seconds": 0.923821542
+            }
+          },
+          "layout": {
+            "checked": 9
+          }
+        }
+      },
+      "list": {
+        "10000": {
+          "rows": 10000,
+          "contentHeight": 800,
+          "startupMs": {
+            "median": 177.883708,
+            "p10": 174.97075,
+            "p90": 206.077792,
+            "min": 174.97075,
+            "max": 206.077792
+          },
+          "idle": {
+            "memory": 60523744,
+            "cpuMsPerSec": 0.5261906666666667,
+            "wakeupsPerSec": 3,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-sort": {
+              "ms": {
+                "median": 7.348084,
+                "p10": 4.332709,
+                "p90": 8.375041,
+                "min": 3.839167,
+                "max": 8.582875
+              },
+              "rawMs": {
+                "median": 7.348084,
+                "p10": 4.332709,
+                "p90": 8.375041,
+                "min": 3.839167,
+                "max": 8.582875
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-row": {
+              "ms": {
+                "median": 1.8515,
+                "p10": 1.077541,
+                "p90": 2.449709,
+                "min": 0.9205,
+                "max": 4.158126
+              },
+              "rawMs": {
+                "median": 1.8515,
+                "p10": 1.077541,
+                "p90": 2.449709,
+                "min": 0.9205,
+                "max": 4.158126
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            }
+          },
+          "pacing": {
+            "scroll": {
+              "frames": 57,
+              "missed": 2,
+              "fps": 57.93133416754316,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666708,
+              "maxMs": 49.999791,
+              "firstMs": 23.490251,
+              "seconds": 0.996474292
+            },
+            "scroll-fling": {
+              "frames": 57,
+              "missed": 2,
+              "fps": 57.93133914167353,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666708,
+              "maxMs": 49.999749,
+              "firstMs": 28.495584,
+              "seconds": 1.009272083
+            },
+            "scroll-wheel": {
+              "frames": 12,
+              "missed": 42,
+              "fps": 12.941245622514844,
+              "p50Ms": 83.332875,
+              "p99Ms": 83.332917,
+              "maxMs": 83.332959,
+              "firstMs": 19.682376,
+              "seconds": 0.924237833
+            }
+          },
+          "layout": {
+            "checked": 4
+          }
+        },
+        "1000000": {
+          "rows": 1000000,
+          "contentHeight": 800,
+          "startupMs": {
+            "median": 179.182291,
+            "p10": 160.711125,
+            "p90": 179.477791,
+            "min": 160.711125,
+            "max": 179.477791
+          },
+          "idle": {
+            "memory": 64472336,
+            "cpuMsPerSec": 0.28259533333333337,
+            "wakeupsPerSec": 2,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-sort": {
+              "ms": {
+                "median": 147.39125,
+                "p10": 145.618667,
+                "p90": 152.744625,
+                "min": 143.013334,
+                "max": 152.815084
+              },
+              "rawMs": {
+                "median": 147.39125,
+                "p10": 145.618667,
+                "p90": 152.744625,
+                "min": 143.013334,
+                "max": 152.815084
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-row": {
+              "ms": {
+                "median": 2.009334,
+                "p10": 0.997833,
+                "p90": 3.067876,
+                "min": 0.936792,
+                "max": 3.884209
+              },
+              "rawMs": {
+                "median": 2.009334,
+                "p10": 0.997833,
+                "p90": 3.067876,
+                "min": 0.936792,
+                "max": 3.884209
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            }
+          },
+          "pacing": {
+            "scroll": {
+              "frames": 56,
+              "missed": 2,
+              "fps": 57.89503649462573,
+              "p50Ms": 16.666584,
+              "p99Ms": 16.666708,
+              "maxMs": 49.99975,
+              "firstMs": 33.033626,
+              "seconds": 0.996910792
+            },
+            "scroll-fling": {
+              "frames": 57,
+              "missed": 2,
+              "fps": 57.93133914167353,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666668,
+              "maxMs": 49.999709,
+              "firstMs": 34.686375,
+              "seconds": 1.009864916
+            },
+            "scroll-wheel": {
+              "frames": 12,
+              "missed": 42,
+              "fps": 12.941243719380598,
+              "p50Ms": 83.332833,
+              "p99Ms": 83.333,
+              "maxMs": 83.333083,
+              "firstMs": 19.750376,
+              "seconds": 0.924134459
+            }
+          },
+          "layout": {
+            "checked": 4
+          }
+        }
+      }
+    },
+    "mygo-old": {
+      "size": 10515648,
+      "flags": [
+        "spinner"
+      ],
+      "app": {
+        "1000": {
+          "rows": 1000,
+          "elements": 11228,
+          "contentHeight": 794,
+          "startupMs": {
+            "median": 226.498542,
+            "p10": 220.273167,
+            "p90": 229.602083,
+            "min": 220.273167,
+            "max": 229.602083
+          },
+          "idle": {
+            "memory": 150177184,
+            "cpuMsPerSec": 0.362887,
+            "wakeupsPerSec": 2,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-compare": {
+              "ms": {
+                "median": 35.4635,
+                "p10": 15.995083,
+                "p90": 40.047959,
+                "min": 14.998459,
+                "max": 40.859167
+              },
+              "rawMs": {
+                "median": 35.4635,
+                "p10": 15.995083,
+                "p90": 40.047959,
+                "min": 14.998459,
+                "max": 40.859167
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-filter": {
+              "ms": {
+                "median": 32.006542,
+                "p10": 14.621542,
+                "p90": 36.277084,
+                "min": 14.495167,
+                "max": 47.579958000000005
+              },
+              "rawMs": {
+                "median": 32.006542,
+                "p10": 14.621542,
+                "p90": 36.277084,
+                "min": 14.495167,
+                "max": 63.883833
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0.08333333333333333
+            },
+            "click-menu": {
+              "ms": {
+                "median": 28.948209,
+                "p10": 12.34025,
+                "p90": 31.461625,
+                "min": 12.259667,
+                "max": 32.763417
+              },
+              "rawMs": {
+                "median": 28.948209,
+                "p10": 12.34025,
+                "p90": 31.461625,
+                "min": 12.259667,
+                "max": 32.763417
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-sort": {
+              "ms": {
+                "median": 31.4015,
+                "p10": 17.684334,
+                "p90": 42.305084,
+                "min": 16.831125,
+                "max": 43.684042
+              },
+              "rawMs": {
+                "median": 31.4015,
+                "p10": 17.684334,
+                "p90": 42.634292,
+                "min": 16.831125,
+                "max": 43.684042
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0.08333333333333333
+            },
+            "hover-nav": {
+              "ms": {
+                "median": 28.872875,
+                "p10": 23.606125,
+                "p90": 34.229959,
+                "min": 18.834208,
+                "max": 36.209959
+              },
+              "rawMs": {
+                "median": 28.872875,
+                "p10": 23.606125,
+                "p90": 34.229959,
+                "min": 18.834208,
+                "max": 36.209959
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-row": {
+              "ms": {
+                "median": 29.11075,
+                "p10": 24.15525,
+                "p90": 30.541,
+                "min": 16.623584,
+                "max": 34.292584
+              },
+              "rawMs": {
+                "median": 29.11075,
+                "p10": 24.15525,
+                "p90": 30.541,
+                "min": 16.623584,
+                "max": 34.292584
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-search": {
+              "ms": {
+                "median": 6.668041,
+                "p10": 4.993917,
+                "p90": 7.101834,
+                "min": 4.330625,
+                "max": 7.323875
+              },
+              "rawMs": {
+                "median": 6.668041,
+                "p10": 4.993917,
+                "p90": 7.101834,
+                "min": 4.330625,
+                "max": 7.323875
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-type": {
+              "ms": {
+                "median": 8.95825,
+                "p10": 7.849959,
+                "p90": 15.361833,
+                "min": 7.570084,
+                "max": 20.268042
+              },
+              "rawMs": {
+                "median": 8.95825,
+                "p10": 7.849959,
+                "p90": 15.361833,
+                "min": 7.570084,
+                "max": 20.268042
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-messages": {
+              "ms": {
+                "median": 36.690209,
+                "p10": 23.256709,
+                "p90": 43.420042,
+                "min": 21.714167,
+                "max": 43.880042
+              },
+              "rawMs": {
+                "median": 36.690209,
+                "p10": 23.256709,
+                "p90": 43.420042,
+                "min": 21.714167,
+                "max": 43.880042
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-overview": {
+              "ms": {
+                "median": 41.968084,
+                "p10": 35.838875,
+                "p90": 59.026125,
+                "min": 35.830625,
+                "max": 59.210084
+              },
+              "rawMs": {
+                "median": 41.968084,
+                "p10": 35.838875,
+                "p90": 59.026125,
+                "min": 35.830625,
+                "max": 59.210084
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            }
+          },
+          "pacing": {
+            "live": {
+              "frames": 120,
+              "missed": 0,
+              "fps": 60.000226901698404,
+              "p50Ms": 16.666584,
+              "p99Ms": 16.666792,
+              "maxMs": 16.666833,
+              "firstMs": 0,
+              "seconds": 2.001769291
+            },
+            "scroll": {
+              "frames": 55,
+              "missed": 3,
+              "fps": 56.842314682211985,
+              "p50Ms": 16.666624,
+              "p99Ms": 33.333209,
+              "maxMs": 49.999834,
+              "firstMs": 40.237125,
+              "seconds": 0.996924583
+            },
+            "scroll-fling": {
+              "frames": 56,
+              "missed": 2,
+              "fps": 57.894947640656724,
+              "p50Ms": 16.666625,
+              "p99Ms": 16.666709,
+              "maxMs": 49.999833,
+              "firstMs": 51.293209,
+              "seconds": 1.009746
+            },
+            "scroll-wheel": {
+              "frames": 53,
+              "missed": 0,
+              "fps": 60.000216323856854,
+              "p50Ms": 16.666624,
+              "p99Ms": 16.666708,
+              "maxMs": 16.666709,
+              "firstMs": 43.905667,
+              "seconds": 0.923191792
+            }
+          },
+          "layout": {
+            "checked": 9,
+            "diffVs": {
+              "gpui": 0.012942773929471033,
+              "mygo": 0.005330014168765743,
+              "zgui": 0.030740318010075568
+            }
+          }
+        },
+        "30": {
+          "rows": 30,
+          "elements": 558,
+          "contentHeight": 794,
+          "startupMs": {
+            "median": 187.905833,
+            "p10": 175.916375,
+            "p90": 191.104625,
+            "min": 175.916375,
+            "max": 191.104625
+          },
+          "idle": {
+            "memory": 63685976,
+            "cpuMsPerSec": 0.3307383333333333,
+            "wakeupsPerSec": 1.6666666666666667,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-compare": {
+              "ms": {
+                "median": 5.659667,
+                "p10": 3.844625,
+                "p90": 6.9415,
+                "min": 2.935834,
+                "max": 11.078208
+              },
+              "rawMs": {
+                "median": 5.659667,
+                "p10": 3.844625,
+                "p90": 6.9415,
+                "min": 2.935834,
+                "max": 27.464916
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0.08333333333333333
+            },
+            "click-filter": {
+              "ms": {
+                "median": 6.598584,
+                "p10": 4.783042,
+                "p90": 7.543083,
+                "min": 3.843375,
+                "max": 7.844667
+              },
+              "rawMs": {
+                "median": 6.598584,
+                "p10": 4.783042,
+                "p90": 7.543083,
+                "min": 3.843375,
+                "max": 7.844667
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-menu": {
+              "ms": {
+                "median": 5.373125,
+                "p10": 3.821084,
+                "p90": 5.469875,
+                "min": 3.631084,
+                "max": 5.725417
+              },
+              "rawMs": {
+                "median": 5.373125,
+                "p10": 3.821084,
+                "p90": 5.469875,
+                "min": 3.631084,
+                "max": 5.725417
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-sort": {
+              "ms": {
+                "median": 5.706667,
+                "p10": 4.523584,
+                "p90": 7.275167,
+                "min": 4.170709,
+                "max": 13.5625
+              },
+              "rawMs": {
+                "median": 5.706667,
+                "p10": 4.523584,
+                "p90": 7.275167,
+                "min": 4.170709,
+                "max": 30.031625
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0.08333333333333333
+            },
+            "hover-nav": {
+              "ms": {
+                "median": 4.588959,
+                "p10": 3.738541,
+                "p90": 5.971958,
+                "min": 3.322,
+                "max": 6.643875
+              },
+              "rawMs": {
+                "median": 4.588959,
+                "p10": 3.738541,
+                "p90": 5.971958,
+                "min": 3.322,
+                "max": 6.643875
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-row": {
+              "ms": {
+                "median": 4.79875,
+                "p10": 3.226709,
+                "p90": 5.601625,
+                "min": 2.123209,
+                "max": 5.863375
+              },
+              "rawMs": {
+                "median": 4.79875,
+                "p10": 3.226709,
+                "p90": 5.601625,
+                "min": 2.123209,
+                "max": 5.863375
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-search": {
+              "ms": {
+                "median": 7.195625,
+                "p10": 6.238959,
+                "p90": 7.79775,
+                "min": 5.527209,
+                "max": 7.931292
+              },
+              "rawMs": {
+                "median": 7.195625,
+                "p10": 6.238959,
+                "p90": 7.79775,
+                "min": 5.527209,
+                "max": 7.931292
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-type": {
+              "ms": {
+                "median": 4.146375,
+                "p10": 3.4585,
+                "p90": 4.768084,
+                "min": 3.396875,
+                "max": 4.865792
+              },
+              "rawMs": {
+                "median": 4.146375,
+                "p10": 3.4585,
+                "p90": 4.768084,
+                "min": 3.396875,
+                "max": 4.865792
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-messages": {
+              "ms": {
+                "median": 9.95375,
+                "p10": 8.367333,
+                "p90": 10.431584,
+                "min": 6.496292,
+                "max": 12.074416
+              },
+              "rawMs": {
+                "median": 9.95375,
+                "p10": 8.367333,
+                "p90": 10.431584,
+                "min": 6.496292,
+                "max": 12.074416
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-overview": {
+              "ms": {
+                "median": 10.752834,
+                "p10": 8.524834,
+                "p90": 11.088792,
+                "min": 7.02975,
+                "max": 11.18325
+              },
+              "rawMs": {
+                "median": 10.752834,
+                "p10": 8.524834,
+                "p90": 11.088792,
+                "min": 7.02975,
+                "max": 11.18325
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            }
+          },
+          "pacing": {
+            "live": {
+              "frames": 120,
+              "missed": 0,
+              "fps": 60.00031514787378,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666666,
+              "maxMs": 16.666667,
+              "firstMs": 0,
+              "seconds": 2.002075583
+            },
+            "scroll": {
+              "frames": 58,
+              "missed": 1,
+              "fps": 58.965819654701974,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666709,
+              "maxMs": 33.333209,
+              "firstMs": 27.852542,
+              "seconds": 0.995960459
+            },
+            "scroll-wheel": {
+              "frames": 53,
+              "missed": 1,
+              "fps": 58.86822997666497,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666667,
+              "maxMs": 33.333167,
+              "firstMs": 29.861959,
+              "seconds": 0.923367959
+            }
+          },
+          "layout": {
+            "checked": 9,
+            "diffVs": {
+              "gpui": 0.012941789987405541,
+              "mygo": 0.006676046914357683,
+              "zgui": 0.03145465994962217
+            }
+          }
+        },
+        "300": {
+          "rows": 300,
+          "elements": 3528,
+          "contentHeight": 794,
+          "startupMs": {
+            "median": 206.069042,
+            "p10": 203.032541,
+            "p90": 209.484042,
+            "min": 203.032541,
+            "max": 209.484042
+          },
+          "idle": {
+            "memory": 88294768,
+            "cpuMsPerSec": 0.27575866666666665,
+            "wakeupsPerSec": 2,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-compare": {
+              "ms": {
+                "median": 18.092542,
+                "p10": 16.453584,
+                "p90": 19.585125,
+                "min": 11.1605,
+                "max": 23.444625
+              },
+              "rawMs": {
+                "median": 18.092542,
+                "p10": 16.453584,
+                "p90": 19.585125,
+                "min": 11.1605,
+                "max": 23.444625
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-filter": {
+              "ms": {
+                "median": 17.860334,
+                "p10": 16.178834,
+                "p90": 18.658917,
+                "min": 13.974042,
+                "max": 18.697208
+              },
+              "rawMs": {
+                "median": 17.860334,
+                "p10": 16.178834,
+                "p90": 18.658917,
+                "min": 13.974042,
+                "max": 18.697208
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-menu": {
+              "ms": {
+                "median": 17.280834,
+                "p10": 13.531875,
+                "p90": 18.087416,
+                "min": 8.656709,
+                "max": 19.486125
+              },
+              "rawMs": {
+                "median": 17.280834,
+                "p10": 13.531875,
+                "p90": 18.087416,
+                "min": 8.656709,
+                "max": 19.486125
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-sort": {
+              "ms": {
+                "median": 19.275792,
+                "p10": 14.226834,
+                "p90": 21.1975,
+                "min": 6.361084,
+                "max": 22.6425
+              },
+              "rawMs": {
+                "median": 19.275792,
+                "p10": 14.226834,
+                "p90": 21.1975,
+                "min": 6.361084,
+                "max": 22.6425
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-nav": {
+              "ms": {
+                "median": 14.002375,
+                "p10": 12.216625,
+                "p90": 15.668251,
+                "min": 9.297875,
+                "max": 17.296292
+              },
+              "rawMs": {
+                "median": 14.002375,
+                "p10": 12.216625,
+                "p90": 15.668251,
+                "min": 9.297875,
+                "max": 17.296292
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-row": {
+              "ms": {
+                "median": 14.907542,
+                "p10": 11.92825,
+                "p90": 16.846541,
+                "min": 9.636792,
+                "max": 17.134125
+              },
+              "rawMs": {
+                "median": 14.907542,
+                "p10": 11.92825,
+                "p90": 16.846541,
+                "min": 9.636792,
+                "max": 17.134125
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-search": {
+              "ms": {
+                "median": 6.956875,
+                "p10": 6.100458,
+                "p90": 7.845959,
+                "min": 5.891459,
+                "max": 8.098167
+              },
+              "rawMs": {
+                "median": 6.956875,
+                "p10": 6.100458,
+                "p90": 7.845959,
+                "min": 5.891459,
+                "max": 8.098167
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-type": {
+              "ms": {
+                "median": 12.416709,
+                "p10": 8.615167,
+                "p90": 13.7865,
+                "min": 7.164708,
+                "max": 13.921792
+              },
+              "rawMs": {
+                "median": 12.416709,
+                "p10": 8.615167,
+                "p90": 13.7865,
+                "min": 7.164708,
+                "max": 13.921792
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-messages": {
+              "ms": {
+                "median": 18.332917,
+                "p10": 15.412708,
+                "p90": 20.702041,
+                "min": 14.83625,
+                "max": 21.869875
+              },
+              "rawMs": {
+                "median": 18.332917,
+                "p10": 15.412708,
+                "p90": 20.702041,
+                "min": 14.83625,
+                "max": 21.869875
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-overview": {
+              "ms": {
+                "median": 25.076584,
+                "p10": 22.636667,
+                "p90": 26.89025,
+                "min": 17.759666,
+                "max": 27.175584
+              },
+              "rawMs": {
+                "median": 25.076584,
+                "p10": 22.636667,
+                "p90": 26.89025,
+                "min": 17.759666,
+                "max": 27.175584
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            }
+          },
+          "pacing": {
+            "live": {
+              "frames": 120,
+              "missed": 0,
+              "fps": 60.000311336069274,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666667,
+              "maxMs": 16.666708,
+              "firstMs": 0,
+              "seconds": 2.000544834
+            },
+            "scroll": {
+              "frames": 58,
+              "missed": 0,
+              "fps": 60.000307833158296,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666667,
+              "maxMs": 16.666667,
+              "firstMs": 38.298667,
+              "seconds": 0.996129459
+            },
+            "scroll-fling": {
+              "frames": 59,
+              "missed": 0,
+              "fps": 60.00031038781256,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666667,
+              "maxMs": 16.666667,
+              "firstMs": 38.989709,
+              "seconds": 1.009188333
+            },
+            "scroll-wheel": {
+              "frames": 54,
+              "missed": 0,
+              "fps": 60.00031417523,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666667,
+              "maxMs": 16.666667,
+              "firstMs": 38.423876,
+              "seconds": 0.923241334
+            }
+          },
+          "layout": {
+            "checked": 9,
+            "diffVs": {
+              "gpui": 0.012942773929471033,
+              "mygo": 0.005383147040302267,
+              "zgui": 0.03080821001259446
+            }
+          }
+        },
+        "3000": {
+          "rows": 3000,
+          "elements": 33228,
+          "contentHeight": 794,
+          "startupMs": {
+            "median": 328.219083,
+            "p10": 297.083416,
+            "p90": 395.220792,
+            "min": 297.083416,
+            "max": 395.220792
+          },
+          "idle": {
+            "memory": 322061800,
+            "cpuMsPerSec": 0.152107,
+            "wakeupsPerSec": 2,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-compare": {
+              "ms": {
+                "median": 74.583292,
+                "p10": 50.109666,
+                "p90": 85.140208,
+                "min": 49.028,
+                "max": 86.999917
+              },
+              "rawMs": {
+                "median": 74.583292,
+                "p10": 50.109666,
+                "p90": 85.140208,
+                "min": 49.028,
+                "max": 86.999917
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-filter": {
+              "ms": {
+                "median": 74.249792,
+                "p10": 47.696875,
+                "p90": 79.773,
+                "min": 40.811,
+                "max": 117.809291
+              },
+              "rawMs": {
+                "median": 74.249792,
+                "p10": 47.696875,
+                "p90": 79.773,
+                "min": 40.811,
+                "max": 117.809291
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-menu": {
+              "ms": {
+                "median": 63.041292,
+                "p10": 40.178667,
+                "p90": 73.35575,
+                "min": 37.439959,
+                "max": 81.023375
+              },
+              "rawMs": {
+                "median": 63.041292,
+                "p10": 40.178667,
+                "p90": 73.35575,
+                "min": 37.439959,
+                "max": 81.023375
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-sort": {
+              "ms": {
+                "median": 91.43875,
+                "p10": 56.912042,
+                "p90": 98.748375,
+                "min": 55.429625,
+                "max": 108.401792
+              },
+              "rawMs": {
+                "median": 91.43875,
+                "p10": 56.912042,
+                "p90": 98.748375,
+                "min": 55.429625,
+                "max": 108.401792
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-nav": {
+              "ms": {
+                "median": 53.287459,
+                "p10": 35.133416,
+                "p90": 63.676125,
+                "min": 33.356334,
+                "max": 67.086375
+              },
+              "rawMs": {
+                "median": 53.287459,
+                "p10": 35.133416,
+                "p90": 63.676125,
+                "min": 33.356334,
+                "max": 67.086375
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-row": {
+              "ms": {
+                "median": 60.723084,
+                "p10": 37.938042,
+                "p90": 63.452167,
+                "min": 32.88375,
+                "max": 67.673834
+              },
+              "rawMs": {
+                "median": 60.723084,
+                "p10": 37.938042,
+                "p90": 63.452167,
+                "min": 32.88375,
+                "max": 67.673834
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-search": {
+              "ms": {
+                "median": 7.001167,
+                "p10": 5.7675,
+                "p90": 7.596626,
+                "min": 5.186792,
+                "max": 7.944458
+              },
+              "rawMs": {
+                "median": 7.001167,
+                "p10": 5.7675,
+                "p90": 7.596626,
+                "min": 5.186792,
+                "max": 7.944458
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-type": {
+              "ms": {
+                "median": 45.727542,
+                "p10": 25.829,
+                "p90": 56.9295,
+                "min": 25.503208,
+                "max": 59.069417
+              },
+              "rawMs": {
+                "median": 45.727542,
+                "p10": 25.829,
+                "p90": 56.9295,
+                "min": 25.503208,
+                "max": 59.069417
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-messages": {
+              "ms": {
+                "median": 67.329042,
+                "p10": 57.861041,
+                "p90": 86.200792,
+                "min": 56.213709,
+                "max": 90.972792
+              },
+              "rawMs": {
+                "median": 67.329042,
+                "p10": 57.861041,
+                "p90": 86.200792,
+                "min": 56.213709,
+                "max": 90.972792
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-overview": {
+              "ms": {
+                "median": 128.763375,
+                "p10": 103.248334,
+                "p90": 145.600126,
+                "min": 103.109334,
+                "max": 157.268792
+              },
+              "rawMs": {
+                "median": 131.380792,
+                "p10": 103.248334,
+                "p90": 145.600126,
+                "min": 103.109334,
+                "max": 157.268792
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0.16666666666666666
+            }
+          },
+          "pacing": {
+            "live": {
+              "frames": 62,
+              "missed": 57,
+              "fps": 31.017078614674233,
+              "p50Ms": 33.333167,
+              "p99Ms": 33.333251,
+              "maxMs": 33.333291,
+              "firstMs": 0,
+              "seconds": 2.004343458
+            },
+            "scroll": {
+              "frames": 20,
+              "missed": 33,
+              "fps": 22.353037583806803,
+              "p50Ms": 49.99975,
+              "p99Ms": 49.999833,
+              "maxMs": 66.666334,
+              "firstMs": 101.11625,
+              "seconds": 0.996771541
+            },
+            "scroll-fling": {
+              "frames": 18,
+              "missed": 37,
+              "fps": 18.888969355898347,
+              "p50Ms": 49.999833,
+              "p99Ms": 66.666334,
+              "maxMs": 66.666417,
+              "firstMs": 86.112001,
+              "seconds": 1.008998625
+            },
+            "scroll-wheel": {
+              "frames": 21,
+              "missed": 31,
+              "fps": 23.52951097619687,
+              "p50Ms": 49.999709,
+              "p99Ms": 49.999833,
+              "maxMs": 49.999834,
+              "firstMs": 69.525917,
+              "seconds": 0.923907958
+            }
+          },
+          "layout": {
+            "checked": 9,
+            "diffVs": {
+              "gpui": 0.012942773929471033,
+              "mygo": 0.005330014168765743,
+              "zgui": 0.030740318010075568
+            }
+          }
+        }
+      },
+      "list": {
+        "10000": {
+          "rows": 10000,
+          "contentHeight": 794,
+          "startupMs": {
+            "median": 311.413583,
+            "p10": 193.195375,
+            "p90": 409.269959,
+            "min": 193.195375,
+            "max": 409.269959
+          },
+          "idle": {
+            "memory": 63604032,
+            "cpuMsPerSec": 0.187561,
+            "wakeupsPerSec": 2,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-sort": {
+              "ms": {
+                "median": 4.77775,
+                "p10": 4.311916,
+                "p90": 5.988792,
+                "min": 4.235084,
+                "max": 8.523292000000001
+              },
+              "rawMs": {
+                "median": 4.77775,
+                "p10": 4.311916,
+                "p90": 5.988792,
+                "min": 4.235084,
+                "max": 25.09775
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0.08333333333333333
+            },
+            "hover-row": {
+              "ms": {
+                "median": 1.637375,
+                "p10": 1.448501,
+                "p90": 2.417709,
+                "min": 1.414875,
+                "max": 3.258667
+              },
+              "rawMs": {
+                "median": 1.637375,
+                "p10": 1.448501,
+                "p90": 2.417709,
+                "min": 1.414875,
+                "max": 3.258667
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            }
+          },
+          "pacing": {
+            "scroll": {
+              "frames": 57,
+              "missed": 2,
+              "fps": 57.93142148463049,
+              "p50Ms": 16.666542,
+              "p99Ms": 16.666626,
+              "maxMs": 49.999583,
+              "firstMs": 21.198334,
+              "seconds": 0.996934459
+            },
+            "scroll-fling": {
+              "frames": 57,
+              "missed": 2,
+              "fps": 57.93136155523543,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666666,
+              "maxMs": 49.999709,
+              "firstMs": 34.359167,
+              "seconds": 1.009976209
+            },
+            "scroll-wheel": {
+              "frames": 54,
+              "missed": 1,
+              "fps": 60.00037360987356,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666667,
+              "maxMs": 33.332958,
+              "firstMs": 40.040584,
+              "seconds": 0.92375925
+            }
+          },
+          "layout": {
+            "checked": 4,
+            "diffVs": {
+              "gpui": 0.008630155856423174,
+              "mygo": 0.009436988350125944,
+              "zgui": 0.019554864609571787
+            }
+          }
+        },
+        "1000000": {
+          "rows": 1000000,
+          "contentHeight": 794,
+          "startupMs": {
+            "median": 192.780792,
+            "p10": 188.616292,
+            "p90": 195.895583,
+            "min": 188.616292,
+            "max": 195.895583
+          },
+          "idle": {
+            "memory": 67372328,
+            "cpuMsPerSec": 0.35822099999999996,
+            "wakeupsPerSec": 2.3333333333333335,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-sort": {
+              "ms": {
+                "median": 146.482209,
+                "p10": 127.597751,
+                "p90": 154.96125,
+                "min": 122.530875,
+                "max": 155.019
+              },
+              "rawMs": {
+                "median": 146.482209,
+                "p10": 127.597751,
+                "p90": 154.96125,
+                "min": 122.530875,
+                "max": 155.019
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-row": {
+              "ms": {
+                "median": 2.712375,
+                "p10": 1.381917,
+                "p90": 3.622292,
+                "min": 1.34575,
+                "max": 4.92575
+              },
+              "rawMs": {
+                "median": 2.712375,
+                "p10": 1.381917,
+                "p90": 3.622292,
+                "min": 1.34575,
+                "max": 4.92575
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            }
+          },
+          "pacing": {
+            "scroll": {
+              "frames": 57,
+              "missed": 1,
+              "fps": 58.9476657034383,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666708,
+              "maxMs": 33.333,
+              "firstMs": 45.772292,
+              "seconds": 0.996265084
+            },
+            "scroll-fling": {
+              "frames": 58,
+              "missed": 1,
+              "fps": 58.965817153725176,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666709,
+              "maxMs": 33.333208,
+              "firstMs": 27.696292,
+              "seconds": 1.009306458
+            },
+            "scroll-wheel": {
+              "frames": 54,
+              "missed": 1,
+              "fps": 60.000285850418436,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666709,
+              "maxMs": 33.333209,
+              "firstMs": 33.173875,
+              "seconds": 0.930145708
+            }
+          },
+          "layout": {
+            "checked": 4,
+            "diffVs": {
+              "gpui": 0.008630155856423174,
+              "mygo": 0.009436988350125944,
+              "zgui": 0.019554864609571787
+            }
+          }
+        }
+      }
+    },
+    "zgui": {
+      "size": 26440528,
+      "app": {
+        "1000": {
+          "rows": 1000,
+          "elements": 11228,
+          "contentHeight": 794,
+          "startupMs": {
+            "median": 272.761417,
+            "p10": 255.783416,
+            "p90": 335.356917,
+            "min": 255.783416,
+            "max": 335.356917
+          },
+          "idle": {
+            "memory": 168510640,
+            "cpuMsPerSec": 0.27724466666666664,
+            "wakeupsPerSec": 1.3333333333333333,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-compare": {
+              "ms": {
+                "median": 15.249334,
+                "p10": 5.778292,
+                "p90": 18.007459,
+                "min": 5.61725,
+                "max": 18.855416
+              },
+              "rawMs": {
+                "median": 15.249334,
+                "p10": 5.778292,
+                "p90": 18.007459,
+                "min": 5.61725,
+                "max": 18.855416
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-filter": {
+              "ms": {
+                "median": 15.909125,
+                "p10": 10.910709,
+                "p90": 26.77075,
+                "min": 9.532541,
+                "max": 31.4225
+              },
+              "rawMs": {
+                "median": 15.909125,
+                "p10": 10.910709,
+                "p90": 26.77075,
+                "min": 9.532541,
+                "max": 31.4225
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-menu": {
+              "ms": {
+                "median": 22.453916,
+                "p10": 21.002709,
+                "p90": 23.166084,
+                "min": 19.5285,
+                "max": 35.139459
+              },
+              "rawMs": {
+                "median": 22.453916,
+                "p10": 21.002709,
+                "p90": 23.166084,
+                "min": 19.5285,
+                "max": 35.139459
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 1,
+              "tickShare": 0
+            },
+            "click-sort": {
+              "ms": {
+                "median": 9.643417,
+                "p10": 6.963584,
+                "p90": 18.80225,
+                "min": 6.902084,
+                "max": 22.6445
+              },
+              "rawMs": {
+                "median": 9.643417,
+                "p10": 6.963584,
+                "p90": 18.80225,
+                "min": 6.902084,
+                "max": 22.6445
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-nav": {
+              "ms": {
+                "median": 1.9305,
+                "p10": 1.34225,
+                "p90": 2.688416,
+                "min": 1.302916,
+                "max": 3.871125
+              },
+              "rawMs": {
+                "median": 1.9305,
+                "p10": 1.34225,
+                "p90": 2.688416,
+                "min": 1.302916,
+                "max": 3.871125
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-row": {
+              "ms": {
+                "median": 4.325209,
+                "p10": 2.467375,
+                "p90": 5.898417,
+                "min": 2.072959,
+                "max": 6.904041
+              },
+              "rawMs": {
+                "median": 4.325209,
+                "p10": 2.467375,
+                "p90": 5.898417,
+                "min": 2.072959,
+                "max": 6.904041
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-search": {
+              "ms": {
+                "median": 25.560084,
+                "p10": 16.180834,
+                "p90": 36.057209,
+                "min": 15.994292,
+                "max": 37.610417
+              },
+              "rawMs": {
+                "median": 25.560084,
+                "p10": 16.180834,
+                "p90": 36.057209,
+                "min": 15.994292,
+                "max": 37.610417
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-type": {
+              "ms": {
+                "median": 4.135292,
+                "p10": 3.018666,
+                "p90": 4.302791,
+                "min": 2.882125,
+                "max": 5.318709
+              },
+              "rawMs": {
+                "median": 4.135292,
+                "p10": 3.018666,
+                "p90": 4.302791,
+                "min": 2.882125,
+                "max": 5.318709
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-messages": {
+              "ms": {
+                "median": 76.400875,
+                "p10": 68.643542,
+                "p90": 83.854541,
+                "min": 55.532459,
+                "max": 86.011708
+              },
+              "rawMs": {
+                "median": 76.400875,
+                "p10": 68.643542,
+                "p90": 83.854541,
+                "min": 55.532459,
+                "max": 86.011708
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-overview": {
+              "ms": {
+                "median": 94.976209,
+                "p10": 77.08725,
+                "p90": 99.263125,
+                "min": 76.23625,
+                "max": 100.956167
+              },
+              "rawMs": {
+                "median": 94.976209,
+                "p10": 77.08725,
+                "p90": 99.263125,
+                "min": 76.23625,
+                "max": 100.956167
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            }
+          },
+          "pacing": {
+            "live": {
+              "frames": 120,
+              "missed": 0,
+              "fps": 60.00028867701916,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.66675,
+              "maxMs": 16.666792,
+              "firstMs": 0,
+              "seconds": 2.000935
+            },
+            "scroll": {
+              "frames": 58,
+              "missed": 1,
+              "fps": 58.96579427894726,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666833,
+              "maxMs": 33.33325,
+              "firstMs": 23.516584,
+              "seconds": 0.996257792
+            },
+            "scroll-fling": {
+              "frames": 58,
+              "missed": 0,
+              "fps": 60.000286864529414,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666708,
+              "maxMs": 16.66675,
+              "firstMs": 47.641751,
+              "seconds": 1.009912792
+            },
+            "scroll-wheel": {
+              "frames": 24,
+              "missed": 29,
+              "fps": 27.058960161243544,
+              "p50Ms": 16.666667,
+              "p99Ms": 83.332958,
+              "maxMs": 83.333041,
+              "firstMs": 34.760125,
+              "seconds": 0.925128666
+            }
+          },
+          "layout": {
+            "checked": 9,
+            "diffVs": {
+              "gpui": 0.02964617443324937,
+              "mygo": 0.03071965522670025,
+              "mygo-old": 0.030740318010075568
+            }
+          }
+        },
+        "30": {
+          "rows": 30,
+          "elements": 558,
+          "contentHeight": 794,
+          "startupMs": {
+            "median": 206.62075,
+            "p10": 195.607209,
+            "p90": 219.578334,
+            "min": 195.607209,
+            "max": 219.578334
+          },
+          "idle": {
+            "memory": 87098448,
+            "cpuMsPerSec": 0.321545,
+            "wakeupsPerSec": 1,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-compare": {
+              "ms": {
+                "median": 7.755,
+                "p10": 5.646167,
+                "p90": 8.415291,
+                "min": 4.230291,
+                "max": 8.487541
+              },
+              "rawMs": {
+                "median": 7.755,
+                "p10": 5.646167,
+                "p90": 8.415291,
+                "min": 4.230291,
+                "max": 8.487541
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-filter": {
+              "ms": {
+                "median": 7.39225,
+                "p10": 5.836876,
+                "p90": 8.447417,
+                "min": 5.346209,
+                "max": 9.267001
+              },
+              "rawMs": {
+                "median": 7.39225,
+                "p10": 5.836876,
+                "p90": 8.447417,
+                "min": 5.346209,
+                "max": 9.267001
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-menu": {
+              "ms": {
+                "median": 22.641292,
+                "p10": 21.763084,
+                "p90": 23.510709,
+                "min": 21.753917,
+                "max": 24.953167
+              },
+              "rawMs": {
+                "median": 22.641292,
+                "p10": 21.763084,
+                "p90": 23.510709,
+                "min": 21.753917,
+                "max": 24.953167
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 1,
+              "tickShare": 0
+            },
+            "click-sort": {
+              "ms": {
+                "median": 6.36475,
+                "p10": 4.219083,
+                "p90": 7.839542,
+                "min": 3.994375,
+                "max": 8.726042
+              },
+              "rawMs": {
+                "median": 6.36475,
+                "p10": 4.219083,
+                "p90": 7.839542,
+                "min": 3.994375,
+                "max": 8.726042
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-nav": {
+              "ms": {
+                "median": 2.813709,
+                "p10": 2.344291,
+                "p90": 3.392334,
+                "min": 1.62025,
+                "max": 3.886875
+              },
+              "rawMs": {
+                "median": 2.813709,
+                "p10": 2.344291,
+                "p90": 3.392334,
+                "min": 1.62025,
+                "max": 3.886875
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-row": {
+              "ms": {
+                "median": 3.356917,
+                "p10": 2.370875,
+                "p90": 4.10575,
+                "min": 2.21125,
+                "max": 6.504959
+              },
+              "rawMs": {
+                "median": 3.356917,
+                "p10": 2.370875,
+                "p90": 4.10575,
+                "min": 2.21125,
+                "max": 6.504959
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-search": {
+              "ms": {
+                "median": 12.847584,
+                "p10": 10.596709,
+                "p90": 15.904209,
+                "min": 10.562251,
+                "max": 16.024167
+              },
+              "rawMs": {
+                "median": 12.847584,
+                "p10": 10.596709,
+                "p90": 15.904209,
+                "min": 10.562251,
+                "max": 16.024167
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-type": {
+              "ms": {
+                "median": 4.449751,
+                "p10": 3.588834,
+                "p90": 5.093209,
+                "min": 3.4195,
+                "max": 5.223125
+              },
+              "rawMs": {
+                "median": 4.449751,
+                "p10": 3.588834,
+                "p90": 5.093209,
+                "min": 3.4195,
+                "max": 5.223125
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-messages": {
+              "ms": {
+                "median": 20.779959,
+                "p10": 17.862917,
+                "p90": 22.264416,
+                "min": 15.405042,
+                "max": 27.255292
+              },
+              "rawMs": {
+                "median": 20.779959,
+                "p10": 17.862917,
+                "p90": 22.264416,
+                "min": 15.405042,
+                "max": 27.255292
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-overview": {
+              "ms": {
+                "median": 25.090126,
+                "p10": 23.022916,
+                "p90": 27.181542,
+                "min": 16.263375,
+                "max": 27.9255
+              },
+              "rawMs": {
+                "median": 25.090126,
+                "p10": 23.022916,
+                "p90": 27.181542,
+                "min": 16.263375,
+                "max": 27.9255
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            }
+          },
+          "pacing": {
+            "live": {
+              "frames": 120,
+              "missed": 0,
+              "fps": 60.00029999141587,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666709,
+              "maxMs": 16.666792,
+              "firstMs": 0,
+              "seconds": 2.000228542
+            },
+            "scroll": {
+              "frames": 57,
+              "missed": 0,
+              "fps": 60.00030531583934,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666792,
+              "maxMs": 16.666792,
+              "firstMs": 56.716167,
+              "seconds": 0.996285833
+            },
+            "scroll-wheel": {
+              "frames": 24,
+              "missed": 29,
+              "fps": 26.538598038719833,
+              "p50Ms": 16.66675,
+              "p99Ms": 83.333,
+              "maxMs": 83.333,
+              "firstMs": 33.791667,
+              "seconds": 0.92529475
+            }
+          },
+          "layout": {
+            "checked": 9,
+            "diffVs": {
+              "gpui": 0.030338869647355163,
+              "mygo": 0.031353313916876575,
+              "mygo-old": 0.03145465994962217
+            }
+          }
+        },
+        "300": {
+          "rows": 300,
+          "elements": 3528,
+          "contentHeight": 794,
+          "startupMs": {
+            "median": 219.742958,
+            "p10": 219.663792,
+            "p90": 251.199625,
+            "min": 219.663792,
+            "max": 251.199625
+          },
+          "idle": {
+            "memory": 109200512,
+            "cpuMsPerSec": 0.3773296666666666,
+            "wakeupsPerSec": 1,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-compare": {
+              "ms": {
+                "median": 10.646625,
+                "p10": 7.5455,
+                "p90": 11.182667,
+                "min": 6.972708,
+                "max": 11.246209
+              },
+              "rawMs": {
+                "median": 10.646625,
+                "p10": 7.5455,
+                "p90": 11.182667,
+                "min": 6.972708,
+                "max": 11.246209
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-filter": {
+              "ms": {
+                "median": 14.133666,
+                "p10": 11.169167,
+                "p90": 16.494375,
+                "min": 11.156291,
+                "max": 18.09
+              },
+              "rawMs": {
+                "median": 14.133666,
+                "p10": 11.169167,
+                "p90": 16.494375,
+                "min": 11.156291,
+                "max": 18.09
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-menu": {
+              "ms": {
+                "median": 23.52725,
+                "p10": 21.819876,
+                "p90": 25.076042,
+                "min": 21.407625,
+                "max": 25.169459
+              },
+              "rawMs": {
+                "median": 23.52725,
+                "p10": 21.819876,
+                "p90": 25.076042,
+                "min": 21.407625,
+                "max": 25.169459
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 1,
+              "tickShare": 0
+            },
+            "click-sort": {
+              "ms": {
+                "median": 10.280791,
+                "p10": 8.884042,
+                "p90": 11.5415,
+                "min": 8.449459,
+                "max": 11.697875
+              },
+              "rawMs": {
+                "median": 10.280791,
+                "p10": 8.884042,
+                "p90": 11.5415,
+                "min": 8.449459,
+                "max": 11.697875
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-nav": {
+              "ms": {
+                "median": 2.934083,
+                "p10": 2.472042,
+                "p90": 3.453667,
+                "min": 1.96225,
+                "max": 4.197042
+              },
+              "rawMs": {
+                "median": 2.934083,
+                "p10": 2.472042,
+                "p90": 3.453667,
+                "min": 1.96225,
+                "max": 4.197042
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-row": {
+              "ms": {
+                "median": 4.100667,
+                "p10": 3.473084,
+                "p90": 4.975791,
+                "min": 3.2465,
+                "max": 6.398125
+              },
+              "rawMs": {
+                "median": 4.100667,
+                "p10": 3.473084,
+                "p90": 4.975791,
+                "min": 3.2465,
+                "max": 6.398125
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-search": {
+              "ms": {
+                "median": 20.607417,
+                "p10": 15.872292,
+                "p90": 23.177167,
+                "min": 13.654334,
+                "max": 23.716083
+              },
+              "rawMs": {
+                "median": 20.607417,
+                "p10": 15.872292,
+                "p90": 23.177167,
+                "min": 13.654334,
+                "max": 23.716083
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-type": {
+              "ms": {
+                "median": 4.78775,
+                "p10": 3.712542,
+                "p90": 5.534416,
+                "min": 3.274375,
+                "max": 6.887167
+              },
+              "rawMs": {
+                "median": 4.78775,
+                "p10": 3.712542,
+                "p90": 5.534416,
+                "min": 3.274375,
+                "max": 6.887167
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-messages": {
+              "ms": {
+                "median": 46.102209,
+                "p10": 43.846459,
+                "p90": 48.227584,
+                "min": 41.488,
+                "max": 48.728251
+              },
+              "rawMs": {
+                "median": 46.102209,
+                "p10": 43.846459,
+                "p90": 48.227584,
+                "min": 41.488,
+                "max": 48.728251
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-overview": {
+              "ms": {
+                "median": 49.830166,
+                "p10": 47.50275,
+                "p90": 52.187834,
+                "min": 38.861376,
+                "max": 52.373084
+              },
+              "rawMs": {
+                "median": 49.830166,
+                "p10": 47.50275,
+                "p90": 52.187834,
+                "min": 38.861376,
+                "max": 52.373084
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            }
+          },
+          "pacing": {
+            "live": {
+              "frames": 120,
+              "missed": 0,
+              "fps": 60.00031387727223,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666667,
+              "maxMs": 16.66675,
+              "firstMs": 0,
+              "seconds": 2.001038375
+            },
+            "scroll": {
+              "frames": 58,
+              "missed": 0,
+              "fps": 60.00030795947538,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666709,
+              "maxMs": 16.66675,
+              "firstMs": 44.867584,
+              "seconds": 0.996128208
+            },
+            "scroll-fling": {
+              "frames": 57,
+              "missed": 1,
+              "fps": 58.947670915679694,
+              "p50Ms": 16.666584,
+              "p99Ms": 16.666708,
+              "maxMs": 33.333208,
+              "firstMs": 48.128334,
+              "seconds": 1.010175417
+            },
+            "scroll-wheel": {
+              "frames": 24,
+              "missed": 30,
+              "fps": 26.53859806934145,
+              "p50Ms": 16.666709,
+              "p99Ms": 83.333,
+              "maxMs": 83.333084,
+              "firstMs": 19.798417,
+              "seconds": 0.924969833
+            }
+          },
+          "layout": {
+            "checked": 9,
+            "diffVs": {
+              "gpui": 0.029714066435768263,
+              "mygo": 0.030706863979848866,
+              "mygo-old": 0.03080821001259446
+            }
+          }
+        },
+        "3000": {
+          "rows": 3000,
+          "elements": 33228,
+          "contentHeight": 794,
+          "startupMs": {
+            "median": 421.602625,
+            "p10": 408.437208,
+            "p90": 546.830125,
+            "min": 408.437208,
+            "max": 546.830125
+          },
+          "idle": {
+            "memory": 321504552,
+            "cpuMsPerSec": 0.17160433333333333,
+            "wakeupsPerSec": 1.3333333333333333,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-compare": {
+              "ms": {
+                "median": 11.547875,
+                "p10": 10.973125,
+                "p90": 14.141125,
+                "min": 10.820917,
+                "max": 15.671833
+              },
+              "rawMs": {
+                "median": 11.547875,
+                "p10": 10.973125,
+                "p90": 14.141125,
+                "min": 10.820917,
+                "max": 15.671833
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-filter": {
+              "ms": {
+                "median": 40.519958,
+                "p10": 21.799084,
+                "p90": 49.410375,
+                "min": 21.136959,
+                "max": 52.661041
+              },
+              "rawMs": {
+                "median": 40.519958,
+                "p10": 21.799084,
+                "p90": 49.410375,
+                "min": 21.136959,
+                "max": 52.661041
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "click-menu": {
+              "ms": {
+                "median": 21.866166,
+                "p10": 20.675042,
+                "p90": 27.76825,
+                "min": 20.497208,
+                "max": 29.126916
+              },
+              "rawMs": {
+                "median": 21.866166,
+                "p10": 20.675042,
+                "p90": 27.76825,
+                "min": 20.497208,
+                "max": 29.126916
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 1,
+              "tickShare": 0
+            },
+            "click-sort": {
+              "ms": {
+                "median": 20.376667,
+                "p10": 13.913875,
+                "p90": 35.2675,
+                "min": 13.542166,
+                "max": 35.363291
+              },
+              "rawMs": {
+                "median": 20.376667,
+                "p10": 13.913875,
+                "p90": 35.2675,
+                "min": 13.542166,
+                "max": 35.363291
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-nav": {
+              "ms": {
+                "median": 2.198667,
+                "p10": 1.28725,
+                "p90": 2.827417,
+                "min": 1.116334,
+                "max": 3.957833
+              },
+              "rawMs": {
+                "median": 2.198667,
+                "p10": 1.28725,
+                "p90": 2.827417,
+                "min": 1.116334,
+                "max": 3.957833
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-row": {
+              "ms": {
+                "median": 4.53675,
+                "p10": 2.841333,
+                "p90": 6.510292,
+                "min": 2.787542,
+                "max": 8.311583
+              },
+              "rawMs": {
+                "median": 4.53675,
+                "p10": 2.841333,
+                "p90": 6.510292,
+                "min": 2.787542,
+                "max": 8.311583
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-search": {
+              "ms": {
+                "median": 42.848916,
+                "p10": 33.618792,
+                "p90": 50.833292,
+                "min": 30.613584,
+                "max": 52.240916
+              },
+              "rawMs": {
+                "median": 42.848916,
+                "p10": 33.618792,
+                "p90": 50.833292,
+                "min": 30.613584,
+                "max": 52.240916
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "key-type": {
+              "ms": {
+                "median": 3.237334,
+                "p10": 2.266917,
+                "p90": 4.340875,
+                "min": 2.114125,
+                "max": 5.688333
+              },
+              "rawMs": {
+                "median": 3.237334,
+                "p10": 2.266917,
+                "p90": 4.340875,
+                "min": 2.114125,
+                "max": 5.688333
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-messages": {
+              "ms": {
+                "median": 144.600834,
+                "p10": 141.732458,
+                "p90": 148.708792,
+                "min": 139.838751,
+                "max": 149.993917
+              },
+              "rawMs": {
+                "median": 144.600834,
+                "p10": 141.732458,
+                "p90": 148.708792,
+                "min": 139.838751,
+                "max": 149.993917
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "page-overview": {
+              "ms": {
+                "median": 219.826542,
+                "p10": 195.191,
+                "p90": 225.740542,
+                "min": 184.253042,
+                "max": 232.482
+              },
+              "rawMs": {
+                "median": 219.826542,
+                "p10": 195.191,
+                "p90": 225.740542,
+                "min": 184.253042,
+                "max": 232.482
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            }
+          },
+          "pacing": {
+            "live": {
+              "frames": 121,
+              "missed": 0,
+              "fps": 60.00027249123752,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666708,
+              "maxMs": 16.666709,
+              "firstMs": 0,
+              "seconds": 2.000855666
+            },
+            "scroll": {
+              "frames": 59,
+              "missed": 0,
+              "fps": 60.000261228723545,
+              "p50Ms": 16.666584,
+              "p99Ms": 16.666667,
+              "maxMs": 16.666667,
+              "firstMs": 21.070876,
+              "seconds": 0.996529042
+            },
+            "scroll-fling": {
+              "frames": 57,
+              "missed": 0,
+              "fps": 60.0002651368859,
+              "p50Ms": 16.666584,
+              "p99Ms": 16.666709,
+              "maxMs": 16.666709,
+              "firstMs": 64.523042,
+              "seconds": 1.010259709
+            },
+            "scroll-wheel": {
+              "frames": 24,
+              "missed": 28,
+              "fps": 27.058946886375512,
+              "p50Ms": 16.666708,
+              "p99Ms": 66.666458,
+              "maxMs": 83.333083,
+              "firstMs": 49.98525,
+              "seconds": 0.923247042
+            }
+          },
+          "layout": {
+            "checked": 9,
+            "diffVs": {
+              "gpui": 0.02964617443324937,
+              "mygo": 0.03071965522670025,
+              "mygo-old": 0.030740318010075568
+            }
+          }
+        }
+      },
+      "list": {
+        "10000": {
+          "rows": 10000,
+          "contentHeight": 794,
+          "startupMs": {
+            "median": 279.855166,
+            "p10": 238.033417,
+            "p90": 387.656375,
+            "min": 238.033417,
+            "max": 387.656375
+          },
+          "idle": {
+            "memory": 86180944,
+            "cpuMsPerSec": 0.11844433333333333,
+            "wakeupsPerSec": 1,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-sort": {
+              "ms": {
+                "median": 9.314584,
+                "p10": 7.226792,
+                "p90": 14.523709,
+                "min": 6.700167,
+                "max": 15.098792
+              },
+              "rawMs": {
+                "median": 9.314584,
+                "p10": 7.226792,
+                "p90": 14.523709,
+                "min": 6.700167,
+                "max": 15.098792
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-row": {
+              "ms": {
+                "median": 2.711709,
+                "p10": 2.339584,
+                "p90": 3.504334,
+                "min": 2.176333,
+                "max": 3.751334
+              },
+              "rawMs": {
+                "median": 2.711709,
+                "p10": 2.339584,
+                "p90": 3.504334,
+                "min": 2.176333,
+                "max": 3.751334
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            }
+          },
+          "pacing": {
+            "scroll": {
+              "frames": 58,
+              "missed": 0,
+              "fps": 60.00034471776997,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666625,
+              "maxMs": 16.666626,
+              "firstMs": 32.073584,
+              "seconds": 0.996814959
+            },
+            "scroll-fling": {
+              "frames": 58,
+              "missed": 0,
+              "fps": 60.00032368595672,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666666,
+              "maxMs": 16.666667,
+              "firstMs": 50.020333,
+              "seconds": 1.009189416
+            },
+            "scroll-wheel": {
+              "frames": 24,
+              "missed": 30,
+              "fps": 26.53861209404938,
+              "p50Ms": 16.666626,
+              "p99Ms": 83.332917,
+              "maxMs": 83.332958,
+              "firstMs": 20.635251,
+              "seconds": 0.923298917
+            }
+          },
+          "layout": {
+            "checked": 4,
+            "diffVs": {
+              "gpui": 0.017986460957178842,
+              "mygo": 0.021757910894206547,
+              "mygo-old": 0.019554864609571787
+            }
+          }
+        },
+        "1000000": {
+          "rows": 1000000,
+          "contentHeight": 794,
+          "startupMs": {
+            "median": 188.87575,
+            "p10": 187.342959,
+            "p90": 214.320791,
+            "min": 187.342959,
+            "max": 214.320791
+          },
+          "idle": {
+            "memory": 90162280,
+            "cpuMsPerSec": 0.21572433333333332,
+            "wakeupsPerSec": 1.3333333333333333,
+            "framesPerSecond": 0
+          },
+          "responses": {
+            "click-sort": {
+              "ms": {
+                "median": 38.623542,
+                "p10": 24.040376,
+                "p90": 45.335667,
+                "min": 23.741167,
+                "max": 45.36625
+              },
+              "rawMs": {
+                "median": 38.623542,
+                "p10": 24.040376,
+                "p90": 45.335667,
+                "min": 23.741167,
+                "max": 45.36625
+              },
+              "samples": 12,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            },
+            "hover-row": {
+              "ms": {
+                "median": 3.744334,
+                "p10": 3.192709,
+                "p90": 4.782084,
+                "min": 2.524584,
+                "max": 5.321875
+              },
+              "rawMs": {
+                "median": 3.744334,
+                "p10": 3.192709,
+                "p90": 4.782084,
+                "min": 2.524584,
+                "max": 5.321875
+              },
+              "samples": 20,
+              "timeouts": 0,
+              "unchanged": 0,
+              "tickShare": 0
+            }
+          },
+          "pacing": {
+            "scroll": {
+              "frames": 57,
+              "missed": 0,
+              "fps": 60.000294644304056,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666666,
+              "maxMs": 16.666667,
+              "firstMs": 49.983084,
+              "seconds": 0.996372417
+            },
+            "scroll-fling": {
+              "frames": 59,
+              "missed": 0,
+              "fps": 60.00030778088916,
+              "p50Ms": 16.666583,
+              "p99Ms": 16.666626,
+              "maxMs": 16.666667,
+              "firstMs": 34.884167,
+              "seconds": 1.009963292
+            },
+            "scroll-wheel": {
+              "frames": 24,
+              "missed": 30,
+              "fps": 26.037864820005144,
+              "p50Ms": 16.666667,
+              "p99Ms": 83.333041,
+              "maxMs": 83.333083,
+              "firstMs": 35.591209,
+              "seconds": 0.923888667
+            }
+          },
+          "layout": {
+            "checked": 4,
+            "diffVs": {
+              "gpui": 0.017986460957178842,
+              "mygo": 0.021757910894206547,
+              "mygo-old": 0.019554864609571787
+            }
+          }
+        }
+      }
+    }
+  }
+}

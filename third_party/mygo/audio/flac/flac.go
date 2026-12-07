@@ -55,18 +55,27 @@ func NewDecoder(r io.ReadSeeker) (audio.Decoder, error) {
 	if err != nil {
 		return nil, err
 	}
-	start, err := dataStart(r, from)
+	start, err := dataStart(r, from, size)
 	if err != nil {
 		return nil, err
 	}
-	head := make([]byte, start-from)
+	var head [4 + 4 + 34]byte
 	if _, err := r.Seek(from, io.SeekStart); err != nil {
 		return nil, err
 	}
-	if _, err := io.ReadFull(r, head); err != nil {
+	if _, err := io.ReadFull(r, head[:]); err != nil {
 		return nil, err
 	}
-	st, err := flac.New(bytes.NewReader(head))
+	if string(head[:4]) != "fLaC" {
+		return nil, errors.New("flac: not a FLAC file")
+	}
+	if head[4]&0x7f != 0 || head[5] != 0 || head[6] != 0 || head[7] != 34 {
+		return nil, errors.New("flac: invalid stream info metadata block")
+	}
+	// flac.New only needs STREAMINFO to populate Info. Mark it as the last
+	// metadata block so it does not read the remaining blocks from r.
+	head[4] |= 0x80
+	st, err := flac.New(bytes.NewReader(head[:]))
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +104,7 @@ func skipID3(r io.ReadSeeker) (int64, error) {
 
 // dataStart returns where the first frame starts, after the "fLaC" at off
 // and the metadata blocks.
-func dataStart(r io.ReadSeeker, off int64) (int64, error) {
+func dataStart(r io.ReadSeeker, off, size int64) (int64, error) {
 	var h [4]byte
 	if _, err := r.Seek(off, io.SeekStart); err != nil {
 		return 0, err
@@ -112,6 +121,9 @@ func dataStart(r io.ReadSeeker, off int64) (int64, error) {
 			return 0, io.ErrUnexpectedEOF
 		}
 		off += 4 + (int64(h[1])<<16 | int64(h[2])<<8 | int64(h[3]))
+		if off > size {
+			return 0, io.ErrUnexpectedEOF
+		}
 		if h[0]&0x80 != 0 { // the last
 			return off, nil
 		}

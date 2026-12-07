@@ -529,6 +529,16 @@ func (c *Config) validate() error {
 			return fmt.Errorf("windows.installDirName %q is the name of the app's folder, which %w", n, err)
 		}
 	}
+	if id := c.Windows.PackageIdentity; id != nil {
+		if strings.TrimSpace(id.Name) == "" || strings.TrimSpace(id.Publisher) == "" || strings.TrimSpace(id.ApplicationID) == "" {
+			return errors.New("windows.packageIdentity needs name, publisher and applicationId")
+		}
+		for _, v := range []string{id.Name, id.Publisher, id.ApplicationID} {
+			if strings.ContainsFunc(v, unicode.IsControl) {
+				return fmt.Errorf("windows.packageIdentity %q cannot hold control characters", v)
+			}
+		}
+	}
 	if c.Slug != "" && !slugRe.MatchString(c.Slug) {
 		return fmt.Errorf("slug %q is not a slug (lower-case letters and digits, with single hyphens between them)", c.Slug)
 	}

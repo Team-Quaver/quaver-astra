@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/surface"
 	"github.com/egoist/mygo/internal/viewhost"
+	"github.com/egoist/mygo/style"
 )
 
 // NativeWebView is a web view a window made for its content to show,
@@ -15,35 +16,42 @@ type NativeWebView = surface.WebView
 
 // WebView shows a web view, made with mygo.Window.NewWebView, in the
 // element's content box. A web view has no size of its own: the element
-// stretches across its container (AlignSelf(Stretch)), and takes the room
+// stretches across its container (AlignSelf Stretch), and takes the room
 // along it with Grow or a size:
 //
-//	ui.Row(c).Fill().Children(func() {
-//		sidebar(c)
-//		ui.WebView(c, app.docs).Grow(1)
+//	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+//		sidebar()
+//		ui.WebView(app.docs).Style(s.Grow(1))
 //	})
 //
-// The web view shows while a frame builds its element and hides when one
-// does not, keeping its page: a view switching tabs builds the web view
-// of the tab shown. The element paints a hole through the window's
-// content (the web view is under it, the system's own view), as rounded
-// as its Radius and cut by the scroll containers and clips around it, so
+// The web view shows while its element is in the window and not hidden,
+// and hides, keeping its page, while it is not: a Show switching tabs
+// shows the web view of the tab shown. The element paints a hole through
+// the window's content (the web view is under it, the system's own view),
+// as rounded as its Radius and cut by the scroll containers around it, so
 // that what paints after it shows over the page: its children, popovers,
-// menus, dialogs, tooltips and toasts. The page takes the pointer where
-// it shows and nothing painted over it takes it, and the keyboard once
+// menus, dialogs, tooltips and toasts. The page takes the pointer where it
+// shows and nothing painted over it takes it, and the keyboard once
 // clicked, focused (mygo.WebView.Focus) or tabbed into: Tab stops at the
-// element. The keys the page leaves unhandled come to the native UI as if
-// the element had the focus, which the shortcuts around it and the
-// window's see. Its background and border paint around the page, which
+// element. The keys the page leaves unhandled come to native UI as if the
+// element had the focus, which the OnKey handlers around it and the
+// shortcuts see. Its background and border paint around the page, which
 // its opacity fades, and assistive technology finds the page inside it.
-func coreWebView(c *context, v NativeWebView) *node {
-	e := c.newElement(kindBox)
-	e.webView = v
-	e.self = Stretch
-	// Tab stops at it to give its page the keyboard, which shows its
-	// own focus.
-	e.flags |= flagFocusable | flagOwnRing
-	return e
+// The window learns where it shows only in the frames that moved boxes.
+//
+// The element paints the hole with Draw: an app's Draw on it replaces it.
+// To close a *mygo.WebView as its element goes, destroy it in OnCleanup:
+//
+//	v, _ := win.NewWebView(mygo.WebViewOptions{})
+//	ui.OnCleanup(func() { v.Destroy() })
+//	ui.WebView(v)
+func WebView(v NativeWebView) Element {
+	c := here()
+	el := c.add(kindBox).baseStyle(style.AlignSelf(style.Stretch))
+	if v != nil {
+		c.e.webs().show(el.id, v)
+	}
+	return el
 }
 
 // NativeView shows a view of the platform, a value of a native module's
@@ -53,34 +61,33 @@ func coreWebView(c *context, v NativeWebView) *node {
 // paints after it shows over it, its children first. Make the view once,
 // outside the view function, and show it from there:
 //
-//	ui.NativeView(c, app.player).Fill().Children(func() {
-//		ui.Text(c, caption).Absolute().Left(24).Bottom(24)
+//	ui.NativeView(app.player).Style(fill).Children(func() {
+//		ui.Text(caption).Style(caption)
 //	})
 //
 // The view takes the pointer where it shows, and the keyboard once
-// clicked or tabbed into, as any view of the platform. A view the frame
-// does not build hides and keeps its state; one closed leaves the window.
-// Where views of the platform cannot show, as in browsers, the element
-// shows nothing.
+// clicked or tabbed into, as any view of the platform. A view whose
+// element is not in the window hides and keeps its state; one closed
+// leaves the window. Where views of the platform cannot show, as in
+// browsers, the element shows nothing.
 //
 // v is nil where the module has no implementation, its constructor having
 // returned errors.ErrUnsupported: the element is then a plain box, which
 // paints its background and children, so a view can show something else
 // in the view's place.
-func coreNativeView(c *context, v PlatformView) *node {
+func NativeView(v PlatformView) Element {
+	c := cur()
 	var h uintptr
 	if v != nil {
 		h = v.NativeView()
 	}
+	el := c.add(kindBox).baseStyle(style.AlignSelf(style.Stretch))
 	if h == 0 {
-		// No implementation, or closed.
-		e := coreBox(c)
-		e.self = Stretch
-		return e
+		return el // no implementation, or closed
 	}
-	rt := c.rt
+	w := c.e.webs()
 	var pv *platformView
-	for _, p := range rt.platformViews {
+	for _, p := range w.views {
 		// One gone may have had the address of a view made since.
 		if p.h == h && !p.gone {
 			pv = p
@@ -88,10 +95,11 @@ func coreNativeView(c *context, v PlatformView) *node {
 		}
 	}
 	if pv == nil {
-		pv = &platformView{h: h}
-		rt.platformViews = append(rt.platformViews, pv)
+		pv = &platformView{h: h, w: w}
+		w.views = append(w.views, pv)
 	}
-	return coreWebView(c, pv)
+	w.show(el.id, pv)
+	return el
 }
 
 // PlatformView is a view of the platform, which NativeView shows: a value
@@ -102,378 +110,464 @@ type PlatformView interface {
 	NativeView() uintptr
 }
 
-// platformView stands for a view of the platform in the window of an
-// engine, which places it as it places web views: the surface hosts it
-// (viewhost.Embed, which package native sets) the first time a frame
-// shows it. It holds the view by its handle, not the Go value: a view the
-// app lets go of is released, which tells the window (gone).
-type platformView struct {
-	h     uintptr
-	embed platform.WebView
-	conn  *surface.Conn
-	gone  bool
+// webHost is the side of a window's host that shows web views and views
+// of the platform under its surface.
+type webHost interface {
+	// webViewOf returns the native side of v in the window, nil when it
+	// is of another window or destroyed.
+	webViewOf(v NativeWebView) platform.WebView
+	// embedView puts the view of the platform h under the surface,
+	// returning what stands for it there, or nil where it cannot; gone
+	// runs once the view is closed or released.
+	embedView(h uintptr, gone func()) platform.WebView
+	// placeWebViews shows the web views where the last frame shows them.
+	placeWebViews(list []platform.WebViewPlacement)
 }
 
-// SurfaceWebView puts the view under the surface of conn, the first time,
-// and returns what stands for it there. Main thread only.
-func (p *platformView) SurfaceWebView(conn *surface.Conn) platform.WebView {
-	if p.gone {
-		return nil
-	}
-	if p.embed != nil && p.conn == conn {
-		return p.embed
-	}
+func (h *windowHost) webViewOf(v NativeWebView) platform.WebView { return v.SurfaceWebView(h.conn) }
+
+func (h *windowHost) embedView(view uintptr, gone func()) platform.WebView {
 	if viewhost.Embed == nil {
 		return nil
 	}
-	e := viewhost.Embed(conn.Surface, p.h, p.leave)
-	if e == nil {
+	return viewhost.Embed(h.conn.Surface, view, gone)
+}
+
+func (h *windowHost) placeWebViews(list []platform.WebViewPlacement) {
+	if h.conn.PlaceWebViews != nil {
+		h.conn.PlaceWebViews(list)
+	} else {
+		h.conn.Surface.PlaceWebViews(list)
+	}
+}
+
+// webViews are the elements of a window showing web views and views of
+// the platform, and where the last frame showed them.
+type webViews struct {
+	e     *engine
+	elems []*webElem
+	// views are the views of the platform NativeView showed.
+	views []*platformView
+	// moved is the engine's count of moves the placements were made at,
+	// and dirty says they must be made again all the same.
+	moved uint32
+	dirty bool
+	// placed is what the window was last told.
+	placed []platform.WebViewPlacement
+	shown  []*webElem
+}
+
+// webElem is an element showing a web view.
+type webElem struct {
+	id  nodeID
+	gen uint32
+	v   NativeWebView
+	// native is the web view's native side, as the last placement found
+	// it; opacity how opaque the hole painted it.
+	native  platform.WebView
+	opacity float32
+	// faded says an element around it, or it, faded out whole in the
+	// frame that painted it last, which painted no hole.
+	faded bool
+}
+
+// fader hears of an element faded out whole, which paints nothing of
+// what is inside it: the window's web views (webViews), once it has
+// any.
+type fader interface{ fadedOut(id nodeID) }
+
+// fadedOut has the web views in id, faded out whole, placed where they
+// are at an opacity of none, for the host to fade their pages away by.
+func (w *webViews) fadedOut(id nodeID) {
+	e := w.e
+	for _, we := range w.elems {
+		if we.faded || !e.alive(we.id, we.gen) {
+			continue
+		}
+		for a := we.id; a != 0; a = e.n(a).parent {
+			if a == id {
+				we.faded, we.opacity, w.dirty = true, 0, true
+				break
+			}
+		}
+	}
+}
+
+// webs returns the window's web views, making their hooks the first time.
+func (e *engine) webs() *webViews {
+	if w, ok := e.web.(*webViews); ok {
+		return w
+	}
+	w := &webViews{e: e, dirty: true}
+	e.web = w
+	e.afterFrame(w.place)
+	e.on(platform.WebViewPress, w.press)
+	e.on(platform.WebViewKey, w.key)
+	e.on(platform.WebViewTabOut, w.tabOut)
+	return w
+}
+
+// show makes the element id show v.
+func (w *webViews) show(id nodeID, v NativeWebView) {
+	e := w.e
+	we := &webElem{id: id, gen: e.n(id).gen, v: v, opacity: 1}
+	w.elems = append(w.elems, we)
+	w.dirty = true
+	// Tab stops at it to give its page the keyboard, which shows its own
+	// focus.
+	e.n(id).flags |= flagFocusable
+	x := e.x(id)
+	x.widget = we
+	x.role = platform.RoleGroup
+	x.draw = func(p *Painter, r Rect) { w.hole(p, we, r) }
+	x.onTabIn = func(back bool) {
+		if n := w.native(we); n != nil {
+			n.TabInto(back)
+		}
+	}
+	x.accessIn = func(t *platform.AccessTree, parent int) { w.access(we, t, parent) }
+	x.gone = func() {
+		w.elems = slices.DeleteFunc(w.elems, func(o *webElem) bool { return o == we })
+		w.dirty = true
+		e.wake()
+	}
+	e.mark(id, dirtyPaint)
+}
+
+// native returns the native side of we's web view in the window.
+func (w *webViews) native(we *webElem) platform.WebView {
+	h, ok := w.e.host.(webHost)
+	if !ok {
 		return nil
 	}
-	if p.embed != nil {
-		p.embed.Close()
+	if pv, ok := we.v.(*platformView); ok {
+		return pv.embed(h)
 	}
-	p.embed, p.conn = e, conn
-	return e
+	return h.webViewOf(we.v)
 }
 
-// leave takes the view out of the window, as it is closed or released.
-// Main thread only.
-func (p *platformView) leave() {
-	p.gone = true
-	if p.embed != nil {
-		p.embed.Close()
-		p.embed = nil
-	}
-}
+// pageNodeID marks the IDs of the nodes standing for pages in the
+// accessibility tree, apart from their elements'.
+const pageNodeID = 1 << 62
 
-// pruneViews forgets the views of the platform that are gone.
-func (rt *engine) pruneViews() {
-	kept := rt.platformViews[:0]
-	for _, pv := range rt.platformViews {
-		if !pv.gone {
-			kept = append(kept, pv)
-		}
-	}
-	clear(rt.platformViews[len(kept):])
-	rt.platformViews = kept
-}
-
-// webPlace is where a frame shows a web view: size is the size its page
-// lays out at, which frame shows scaled, and radii its corners', in its
-// DIPs; hit is the index of its element's own hit, inert that it shows
-// but takes no pointer.
-type webPlace struct {
-	v NativeWebView
-	// e is the element showing v, whose place this is: a frame showing one
-	// web view twice, as by an exit transition, notes a place for each.
-	e     *node
-	frame Rect
-	clip  Rect
-	size  [2]float32
-	radii [4]float32
-	hit   int
-	inert bool
-	// opacity is how opaque the page shows, which the host fades the page
-	// itself by where the platform can: the element's own opacity where
-	// nothing is painted under it, whose hole has nothing to blend the
-	// page over then, and 1 where something is, which the hole's partial
-	// erase blends the page with already. The painter tells once it has
-	// painted the hole; one the frame never painted keeps what it was
-	// noted with, the page showing whole unless the content faded the
-	// element out.
-	opacity float32
-}
-
-// noteWebView notes where the frame shows the web view of e, laid out
-// within clip, unless none of it shows. Called while committing, before
-// the element's own hit.
-func (rt *engine) noteWebView(e *node, clip Rect, invisible bool) {
-	if e.flags&flagInvisible != 0 || rt.commitHidden {
+// access adds the node of we's page, which the platform's elements of the
+// page are inside, under the node at parent.
+func (w *webViews) access(we *webElem, t *platform.AccessTree, parent int) {
+	n := w.native(we)
+	if n == nil {
 		return
 	}
-	// The hole the painter makes: the content box on whole pixels,
-	// rounded as its border's inner edge.
-	s := rt.painted[2]
-	if s <= 0 {
-		s = 1
-	}
-	box := e.contentBox()
-	sx, sy, upright := scaling(e.world)
-	var b, page Rect
-	if upright && (sx != 1 || sy != 1) {
-		// Scaled, as a panel zooming in: the page keeps its layout and
-		// shows scaled, as the painter scales the hole, on whole pixels
-		// before the transform.
-		page = snapPixels(box, s)
-		page = Rect{page.X / s, page.Y / s, page.W / s, page.H / s}
-		b = Rect{sx*page.X + e.world.X, sy*page.Y + e.world.Y, sx * page.W, sy * page.H}
-	} else {
-		// Turned, skewed or in perspective, a native web view stays
-		// upright, covering the transformed box's bounds, at their size.
-		b = snapPixels(e.visualRect(box), s)
-		b = Rect{b.X / s, b.Y / s, b.W / s, b.H / s}
-		page = b
-	}
-	v := intersect(b, clip)
-	if b.W <= 0 || b.H <= 0 || v.W <= 0 || v.H <= 0 {
+	t.Nodes = append(t.Nodes, platform.AccessNode{
+		ID: uint64(we.id) | pageNodeID, Parent: parent, Role: platform.RoleGroup, WebView: n,
+		Bounds: rectF(w.e.contentBox(we.id)),
+	})
+}
+
+// hole paints the hole showing we's web view: the element's content box,
+// rounded as its border's inner edge less its padding.
+func (w *webViews) hole(p *Painter, we *webElem, r Rect) {
+	e := w.e
+	l, t, rr, bb := e.style(we.id).edges()
+	b := Rect{r.X + l, r.Y + t, r.W - l - rr, r.H - t - bb}
+	if b.W <= 0 || b.H <= 0 {
 		return
 	}
-	wp := webPlace{v: e.webView, e: e, frame: b, clip: v, size: [2]float32{page.W, page.H}, hit: len(rt.hits), inert: invisible, opacity: 1}
-	if rt.commitFade <= 0.001 {
-		// Nothing of the element paints, so nothing of its page shows.
-		wp.opacity = 0
+	// At the painter's opacity, which add gives it.
+	p.add(scene.Op{Kind: scene.OpHole, Rect: p.snap(b), Radii: e.holeRadii(we.id, r, p.scale), Continuous: continuousCorners})
+	// Nothing over the page is opaque (Painter.covered).
+	p.holes = append(p.holes, holeRect(p.s.Ops[len(p.s.Ops)-1], p.scale))
+	we.faded = false
+	if p.copying {
+		// A copy, as the one a drag paints under the pointer, tells
+		// nothing of the page, which stays where the element is.
+		return
 	}
-	if upright {
-		wp.radii = holeRadii(e, s)
-		for i := range wp.radii {
-			wp.radii[i] /= s
+	// Where a background was painted under it, opaque or through, the
+	// hole's partial erase blends the page with it; where none was, as in
+	// a transparent window, the page itself fades.
+	fade := p.opacity
+	if fade < 1 && w.paintedUnder(we.id) {
+		fade = 1
+	}
+	if fade != we.opacity {
+		we.opacity = fade
+		w.dirty = true
+	}
+}
+
+// paintedUnder reports whether the window, or an element around id,
+// painted a background, opaque or through, under all of id's content box.
+func (w *webViews) paintedUnder(id nodeID) bool {
+	e := w.e
+	if e.theme.Resolve(e.style(e.root).Background).A > 0 {
+		return true
+	}
+	r := e.contentBox(id)
+	for a := e.n(id).parent; a != 0; a = e.n(a).parent {
+		if e.n(a).kind == kindGroup || e.theme.Resolve(e.style(a).Background).A == 0 {
+			continue
+		}
+		if b := e.absRect(a); r.X >= b.X && r.Y >= b.Y && r.X+r.W <= b.X+b.W && r.Y+r.H <= b.Y+b.H {
+			return true
 		}
 	}
-	rt.webPlaces = append(rt.webPlaces, wp)
+	return false
 }
 
-// placedWebView is where a frame shows a web view, for the host.
-type placedWebView struct {
-	v           NativeWebView
-	frame, clip platform.RectF
-	// size is the size the page lays out at, and radii its corners', in
-	// its DIPs (platform.WebViewPlacement).
-	size   [2]float64
-	radii  [4]float64
-	covers []platform.RectF
-	// opacity is how opaque the page shows: the element's own where nothing
-	// is painted under it, for the host to fade the page itself by.
-	opacity float32
-}
-
-// placement returns v as the platform takes it.
-func (v *placedWebView) placement(n platform.WebView) platform.WebViewPlacement {
-	return platform.WebViewPlacement{WebView: n, Frame: v.frame, Clip: v.clip, Width: v.size[0], Height: v.size[1], Radii: v.radii, Covers: v.covers, Opacity: float64(v.opacity)}
-}
-
-// scaling returns the scale of m, which only moves and scales, by
-// positive factors; ok is false for any other transform.
-func scaling(m scene.Affine) (x, y float32, ok bool) {
-	if !m.Set {
-		return 1, 1, true
-	}
-	if m.B != 0 || m.C != 0 || m.G != 0 || m.H != 0 || m.A <= 0 || m.D <= 0 {
-		return 0, 0, false
-	}
-	return m.A, m.D, true
-}
-
-// snapPixels returns r at scale pixels per DIP, on whole pixels.
-func snapPixels(r Rect, scale float32) Rect {
-	x0, y0 := round(r.X*scale), round(r.Y*scale)
-	x1, y1 := round((r.X+r.W)*scale), round((r.Y+r.H)*scale)
-	return Rect{x0, y0, x1 - x0, y1 - y0}
-}
-
-// holeRadii returns the radii of the corners of the hole showing the web
-// view of e, in pixels at scale pixels per DIP: its border's inner edge
-// less its padding.
-func holeRadii(e *node, scale float32) [4]float32 {
-	in := [4]float32{e.border[0] + e.pad[0], e.border[1] + e.pad[1], e.border[2] + e.pad[2], e.border[3] + e.pad[3]}
-	box := snapPixels(Rect{e.x, e.y, e.w, e.h}, scale)
-	px := func(r [4]float32) [4]float32 {
-		return [4]float32{r[0] * scale, r[1] * scale, r[2] * scale, r[3] * scale}
-	}
-	sb := scene.Rect{X: box.X, Y: box.Y, W: box.W, H: box.H}
-	_, radii := scene.InnerRadii(sb, scene.Corners(sb, px(e.radius), continuousCorners), px(in))
+// holeRadii returns the radii of the corners of the hole in id's content
+// box, in pixels at scale pixels per DIP: its border's inner edge less its
+// padding.
+func (e *engine) holeRadii(id nodeID, r Rect, scale float32) [4]float32 {
+	st := e.style(id)
+	box := scene.Rect{X: round(r.X * scale), Y: round(r.Y * scale), W: round(r.W * scale), H: round(r.H * scale)}
+	l, t, rr, b := st.edges()
+	in := [4]float32{t * scale, rr * scale, b * scale, l * scale}
+	_, radii := scene.InnerRadii(box, scene.Corners(box, scene.Uniform(st.Radius*scale), continuousCorners), in)
 	for i := range radii {
 		radii[i] = abs32(radii[i])
 	}
 	return radii
 }
 
-// webViewPlacements returns where the frame shows its web views, in the
-// order it paints them, each with the boxes of what is painted over it
-// and takes the pointer: the hits after its own. A web view built twice,
-// as by an exit transition, shows where it takes the pointer.
-func (rt *engine) webViewPlacements() []placedWebView {
-	out := rt.webOut[:0]
-	for i := range rt.webPlaces {
-		wp := &rt.webPlaces[i]
-		dup := slices.IndexFunc(rt.webPlaces[:i], func(o webPlace) bool { return o.v == wp.v })
-		if dup >= 0 && (wp.inert || !rt.webPlaces[dup].inert) {
-			continue
-		}
-		if dup >= 0 {
-			// The inert one went first: this one takes its place.
-			out = slices.DeleteFunc(out, func(o placedWebView) bool { return o.v == wp.v })
-		}
-		pv := placedWebView{v: wp.v, frame: rectF(wp.frame), clip: rectF(wp.clip), covers: wp.covers(rt.hits), opacity: wp.opacity}
-		pv.size = [2]float64{float64(wp.size[0]), float64(wp.size[1])}
-		for i, r := range wp.radii {
-			pv.radii[i] = float64(r)
-		}
-		out = append(out, pv)
+// place tells the window where the frame shows its web views, in the
+// order they paint, unless it is where the last frame showed them. Only
+// frames that moved boxes make the placements again.
+func (w *webViews) place() {
+	e := w.e
+	if len(w.views) > 0 {
+		w.views = slices.DeleteFunc(w.views, func(p *platformView) bool { return p.gone })
 	}
-	rt.webOut = out
-	return out
-}
-
-// covers returns the boxes, within the web view's clip, of the hits after
-// its own, as they show: those inside a box already found add nothing.
-func (wp *webPlace) covers(hits []hit) []platform.RectF {
-	if wp.inert {
-		return []platform.RectF{rectF(wp.clip)}
-	}
-	var out []platform.RectF
-	start := wp.hit
-	if start < len(hits) && hits[start].st != nil && hits[start].st.webView == wp.v {
-		start++ // its own
-	}
-next:
-	for _, h := range hits[start:] {
-		r := h.r
-		if h.st != nil {
-			r = transformRect(h.st.world, r)
-		}
-		r = intersect(r, wp.clip)
-		if r.W <= 0 || r.H <= 0 {
-			continue
-		}
-		f := rectF(r)
-		for _, c := range out {
-			if f.X >= c.X && f.Y >= c.Y && f.X+f.W <= c.X+c.W && f.Y+f.H <= c.Y+c.H {
-				continue next
-			}
-		}
-		out = append(out, f)
-	}
-	return out
-}
-
-func rectF(r Rect) platform.RectF {
-	return platform.RectF{X: float64(r.X), Y: float64(r.Y), W: float64(r.W), H: float64(r.H)}
-}
-
-// placeWebViews tells the host where the frame shows its web views.
-func (rt *engine) placeWebViews() {
-	if len(rt.platformViews) > 0 {
-		rt.pruneViews()
-	}
-	if len(rt.webPlaces) == 0 && !rt.webShown {
-		return
-	}
-	rt.webShown = len(rt.webPlaces) > 0
-	rt.host.placeWebViews(rt.windowWebViews(rt.webViewPlacements()))
-}
-
-// webViewPress handles a press that went to the web view at x, y: the
-// elements under it hover, and the focus goes to the web view's element,
-// as its page has the keyboard, but nothing is pressed; popovers see a
-// press outside them (PressedOutside).
-func (rt *engine) webViewPress(x, y float32, button int) {
-	chain := rt.hitChain(x, y)
-	rt.pointerX, rt.pointerY, rt.pointerIn = x, y, true
-	rt.setHover(chain)
-	if len(chain) > 0 {
-		rt.downs = append(rt.downs, chain[0])
-	} else {
-		rt.downs = append(rt.downs, 0)
-	}
-	if button == 0 {
-		var id uint64
-		for _, i := range chain {
-			if s := rt.states[i]; s != nil && s.webView != nil {
-				id = i
+	if !w.dirty && w.moved == e.moved {
+		// Nothing moved; a web view destroyed or given to another window
+		// since leaves all the same.
+		for _, we := range w.shown {
+			if w.native(we) != we.native {
+				w.dirty = true
 				break
 			}
 		}
-		if rt.focused != id {
-			rt.focused = id
-			rt.focusVisible = false
+		if !w.dirty {
+			return
 		}
 	}
-	rt.requestFrame()
-}
-
-// webViewKey handles a key pressed in the page of v that the page left
-// unhandled, as the platform tells (platform.WebViewKey): the content
-// takes it as if the element showing v had the focus, which it moves
-// there, without showing it, as the page has the keyboard. The shortcuts
-// of the elements around it and the window's see it; the modifiers the
-// content knows stay as they were, as it hears none let go of.
-func (rt *engine) webViewKey(v NativeWebView, mods Modifiers, key, physical Key, repeat bool) {
-	if key == KeyTab || key == KeyUnknown && physical == KeyUnknown {
-		return // the page's own, or no key
-	}
-	var id uint64
-	for _, i := range rt.focusOrder {
-		if s := rt.states[i]; s != nil && s.webView == v {
-			id = i
-			break
-		}
-	}
-	if id == 0 {
-		return // no element shows it now
-	}
-	rt.buildNext()
-	rt.input = true
-	if rt.focused != id {
-		rt.focused = id
-		rt.focusVisible = false
-	}
-	rt.keyDownPhysical(mods, key, physical, CodeUnknown, repeat)
-	rt.updateTextInput()
-}
-
-// webViewTabOut moves the focus on from the element showing v, whose page
-// Tab left past its last element, or Shift+Tab past its first when back.
-func (rt *engine) webViewTabOut(v NativeWebView, back bool) {
-	for _, id := range rt.focusOrder {
-		if s := rt.states[id]; s != nil && s.webView == v {
-			rt.focused = id
-			break
-		}
-	}
-	rt.moveFocus(back)
-	rt.requestFrame()
-}
-
-// overWebView reports whether the element under the pointer is a web
-// view, whose page has the cursor.
-func (rt *engine) overWebView() bool {
-	if len(rt.hover) == 0 {
-		return false
-	}
-	s := rt.states[rt.hover[0]]
-	return s != nil && s.webView != nil
-}
-
-// hole paints the hole showing the web view of e: its content box,
-// rounded as its border's inner edge less its padding.
-func (p *Painter) hole(e *node) {
-	b := e.contentBox()
-	if b.W <= 0 || b.H <= 0 {
+	w.dirty, w.moved = false, e.moved
+	h, ok := e.host.(webHost)
+	if !ok {
 		return
 	}
-	radii := holeRadii(e, p.scale)
-	r := p.snap(b)
-	// Translucent, the page blends over what was painted under it.
-	p.add(scene.Op{Kind: scene.OpHole, Rect: r, Radii: radii, Continuous: continuousCorners, Opacity: p.opacity})
-	// Where anything was painted under it, that partial erase blends the
-	// page with what was painted already. Where none is — over a window
-	// nothing is painted in — the erase has nothing to blend over: the
-	// page itself must fade, over what is behind the window. A copy of the
-	// element, as the one a drag paints under the pointer, tells nothing
-	// of it: the page stays where the element is.
-	if !p.copying {
-		fade := p.opacity
-		if p.blends(intersect(b, p.clip)) {
-			fade = 1
+	elems := slices.Clone(w.elems)
+	slices.SortStableFunc(elems, func(a, b *webElem) int {
+		switch {
+		case a.id == b.id:
+			return 0
+		case e.paintsBefore(a.id, b.id):
+			return -1
 		}
-		for i := range p.rt.webPlaces {
-			if wp := &p.rt.webPlaces[i]; wp.e == e {
-				wp.opacity = fade
+		return 1
+	})
+	var list []platform.WebViewPlacement
+	var shown []*webElem
+	for _, we := range elems {
+		if !e.alive(we.id, we.gen) || !e.shown(we.id) || !e.n(we.id).painted && !we.faded {
+			continue
+		}
+		n := w.native(we)
+		we.native = n
+		if n == nil {
+			continue
+		}
+		b := e.contentBox(we.id)
+		clip := e.clipOf(we.id).Intersect(b)
+		if b.Empty() || clip.Empty() {
+			continue
+		}
+		// In a posed element, as a panel scaled by half, the page shows
+		// where the poses move and scale its box, laid out at its own
+		// size: a picture of it, as the platform shows it.
+		lw, lh := b.W, b.H
+		posed := func(r Rect) Rect { return r }
+		if lb, sb := e.absRect(we.id), e.shownBox(we.id); lb != sb && lb.W > 0 && lb.H > 0 {
+			sx, sy := sb.W/lb.W, sb.H/lb.H
+			posed = func(r Rect) Rect { return Rect{sb.X + (r.X-lb.X)*sx, sb.Y + (r.Y-lb.Y)*sy, r.W * sx, r.H * sy} }
+		}
+		covers := e.covers(we.id, clip)
+		for i, c := range covers {
+			covers[i] = rectF(posed(Rect{float32(c.X), float32(c.Y), float32(c.W), float32(c.H)}))
+		}
+		b, clip = posed(b), posed(clip)
+		// On whole pixels, as the hole is.
+		s := e.scale
+		px := func(r Rect) Rect {
+			return Rect{round(r.X*s) / s, round(r.Y*s) / s, round((r.X+r.W)*s)/s - round(r.X*s)/s, round((r.Y+r.H)*s)/s - round(r.Y*s)/s}
+		}
+		b, clip = px(b), px(clip)
+		p := platform.WebViewPlacement{WebView: n, Frame: rectF(b), Clip: rectF(clip),
+			Width: float64(lw), Height: float64(lh), Opacity: float64(we.opacity)}
+		for i, r := range e.holeRadii(we.id, e.absRect(we.id), s) {
+			p.Radii[i] = float64(r / s)
+		}
+		p.Covers = covers
+		list = append(list, p)
+		shown = append(shown, we)
+	}
+	w.shown = shown
+	e.windowWebViews(list)
+	if slices.EqualFunc(list, w.placed, samePlacement) {
+		return
+	}
+	w.placed = list
+	h.placeWebViews(list)
+}
+
+// samePlacement reports whether a and b place a web view alike.
+func samePlacement(a, b platform.WebViewPlacement) bool {
+	return a.WebView == b.WebView && a.Frame == b.Frame && a.Clip == b.Clip && a.Width == b.Width &&
+		a.Height == b.Height && a.Radii == b.Radii && a.Opacity == b.Opacity && slices.Equal(a.Covers, b.Covers)
+}
+
+// covers returns the boxes, within clip, of what paints over id and takes
+// the pointer: there the pointer is the surface's, not the page's. Those
+// inside a box already found add nothing.
+func (e *engine) covers(id nodeID, clip Rect) []platform.RectF {
+	var out []platform.RectF
+	e.over(id, clip, func(c nodeID, cc Rect) {
+		if !e.takesPointer(c) {
+			return
+		}
+		r := e.absRect(c).Intersect(cc).Intersect(clip)
+		if r.Empty() {
+			return
+		}
+		f := rectF(r)
+		for _, o := range out {
+			if f.X >= o.X && f.Y >= o.Y && f.X+f.W <= o.X+o.W && f.Y+f.H <= o.Y+o.H {
+				return
+			}
+		}
+		out = append(out, f)
+	})
+	// The layers above take the pointer in their panels, and a modal one
+	// everywhere.
+	for i := e.rootIndex(e.topOf(id)); i < len(e.layers); i++ {
+		l := e.layers[i]
+		var r Rect
+		switch {
+		case l.flags&layerNoInput != 0:
+			continue
+		case l.flags&layerModal != 0:
+			r = clip
+		case l.panel != 0 && e.shown(l.panel):
+			r = e.absRect(l.panel).Intersect(clip)
+		}
+		if !r.Empty() {
+			out = append(out, rectF(r))
+		}
+	}
+	return out
+}
+
+// elemOf returns the element showing the web view whose native side is n,
+// as the last placement found it.
+func (w *webViews) elemOf(n platform.WebView) *webElem {
+	for _, we := range w.shown {
+		if we.native == n && w.e.alive(we.id, we.gen) && w.native(we) == n {
+			return we
+		}
+	}
+	return nil
+}
+
+// press handles a press that went to a web view: the elements under it
+// hover, the layers it is outside of close, and the focus goes to the web
+// view's element, as its page has the keyboard, but nothing is pressed.
+func (w *webViews) press(ev platform.SurfaceEvent) bool {
+	e := w.e
+	p := evPoint(ev)
+	e.pointer, e.pointerIn = p, true
+	e.setHover(e.hit(p))
+	if e.pressOutside(p) {
+		return false
+	}
+	if ev.Button != 0 {
+		return false
+	}
+	for id := e.hit(p); id != 0; id = e.n(id).parent {
+		if x := e.ext[id]; x != nil {
+			if _, ok := x.widget.(*webElem); ok {
+				e.setFocus(id, false)
+				return false
 			}
 		}
 	}
-	if c := intersect(transformRect(p.transform, b), p.clip); c.W > 0 && c.H > 0 {
-		p.holes = append(p.holes, c)
+	return false
+}
+
+// key handles a key pressed in a page that the page left unhandled: the
+// content takes it as if the element showing the web view had the focus,
+// which it moves there, without showing it, as the page has the keyboard.
+// The OnKey handlers around it and the shortcuts see it.
+func (w *webViews) key(ev platform.SurfaceEvent) bool {
+	if ev.Key == platform.KeyTab || ev.Key == platform.KeyUnknown {
+		return false // the page's own, or no key
 	}
+	we := w.elemOf(ev.WebView)
+	if we == nil {
+		return false // no element shows it now
+	}
+	e := w.e
+	e.setFocus(we.id, false)
+	return e.key(KeyEvent{Key: Key(ev.Key), Code: KeyCode(ev.Code), Mods: Modifiers(ev.Mods), Repeat: ev.Repeat})
+}
+
+// tabOut moves the focus on from the element showing the web view whose
+// page Tab left past its last element, or Shift+Tab past its first.
+func (w *webViews) tabOut(ev platform.SurfaceEvent) bool {
+	we := w.elemOf(ev.WebView)
+	if we == nil {
+		return false
+	}
+	e := w.e
+	e.setFocus(we.id, false)
+	e.moveFocus(ev.Mods&platform.ModShift != 0)
+	return false
+}
+
+// platformView stands for a view of the platform in a window, which
+// places it as it places web views: the surface hosts it (viewhost.Embed,
+// which package native sets) the first time a frame shows it. It holds the
+// view by its handle, not the Go value: a view the app lets go of is
+// released, which tells the window (gone).
+type platformView struct {
+	h    uintptr
+	w    *webViews
+	n    platform.WebView
+	gone bool
+}
+
+// SurfaceWebView is that of surface.WebView, which a platformView is only
+// to be shown by an element: the window reaches it through its webHost.
+func (p *platformView) SurfaceWebView(*surface.Conn) platform.WebView { return p.n }
+
+// embed puts the view under the surface of h, the first time, and returns
+// what stands for it there.
+func (p *platformView) embed(h webHost) platform.WebView {
+	if p.gone {
+		return nil
+	}
+	if p.n == nil {
+		p.n = h.embedView(p.h, p.leave)
+	}
+	return p.n
+}
+
+// leave takes the view out of the window, as it is closed or released.
+func (p *platformView) leave() {
+	p.gone = true
+	if p.n != nil {
+		p.n.Close()
+		p.n = nil
+	}
+	p.w.dirty = true
+	// The next frame, placing the views after it paints, lets it go.
+	p.w.e.mark(p.w.e.root, dirtyPaint)
 }

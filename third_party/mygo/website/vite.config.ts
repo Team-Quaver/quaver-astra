@@ -87,6 +87,9 @@ export default defineConfig({
         ...docs.map((path) => ({ path })),
         { path: "/docs/search.json" },
         { path: "/zh/docs/search.json" },
+        // The blog's feeds, which pages link to only from their <head>.
+        { path: "/blog/rss.xml" },
+        { path: "/zh/blog/rss.xml" },
         // Served by Cloudflare for any path that has no page.
         { path: "/404", prerender: { enabled: true, outputPath: "/404.html" } },
       ],

@@ -90,6 +90,8 @@ type tray struct {
 	// macOS tints a template image.
 	image    []byte
 	template bool
+	iconDark bool
+	tipSet   bool
 }
 
 func (b *Backend) NewTray(_ string, h platform.TrayHandler) (platform.Tray, error) {
@@ -158,6 +160,9 @@ func (t *tray) update() {
 }
 
 func (t *tray) SetImage(data []byte, template bool) error {
+	if t.icon != 0 && t.template == template && (!template || t.iconDark == t.dark) && bytes.Equal(t.image, data) {
+		return nil
+	}
 	img := data
 	if template && t.dark && whitenTemplate != nil {
 		var err error
@@ -172,7 +177,7 @@ func (t *tray) SetImage(data []byte, template bool) error {
 	if t.icon != 0 {
 		procDestroyIcon.Call(t.icon)
 	}
-	t.icon, t.image, t.template = icon, data, template
+	t.icon, t.image, t.template, t.iconDark = icon, bytes.Clone(data), template, t.dark
 	t.update()
 	return nil
 }
@@ -248,7 +253,11 @@ func trayNumber(id string) uint32 {
 }
 
 func (t *tray) SetToolTip(tip string) {
+	if t.tipSet && tip == t.tip {
+		return
+	}
 	t.tip = tip
+	t.tipSet = true
 	t.update()
 }
 

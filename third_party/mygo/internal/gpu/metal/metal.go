@@ -141,6 +141,7 @@ var (
 	cfAbsoluteTimeGetCurrent      func() float64
 	cfRunLoopTimerCreate          func(alloc uintptr, fireDate, interval float64, flags uint64, order int, callout uintptr, ctx *cfTimerContext) uintptr
 	cfRunLoopTimerSetNextFireDate func(timer uintptr, date float64)
+	cfRunLoopTimerSetTolerance    func(timer uintptr, tolerance float64)
 	cfRunLoopAddTimer             uintptr
 	cfRunLoopGetMain              uintptr
 	cfRunLoopTimerInvalidate      uintptr
@@ -198,6 +199,7 @@ func load() error {
 		timeNow := sym(cf, "CFAbsoluteTimeGetCurrent")
 		timerCreate := sym(cf, "CFRunLoopTimerCreate")
 		timerSetNext := sym(cf, "CFRunLoopTimerSetNextFireDate")
+		timerSetTol := sym(cf, "CFRunLoopTimerSetTolerance")
 		cfRunLoopAddTimer = sym(cf, "CFRunLoopAddTimer")
 		cfRunLoopGetMain = sym(cf, "CFRunLoopGetMain")
 		cfRunLoopTimerInvalidate = sym(cf, "CFRunLoopTimerInvalidate")
@@ -216,6 +218,7 @@ func load() error {
 		purego.RegisterFunc(&cfAbsoluteTimeGetCurrent, timeNow)
 		purego.RegisterFunc(&cfRunLoopTimerCreate, timerCreate)
 		purego.RegisterFunc(&cfRunLoopTimerSetNextFireDate, timerSetNext)
+		purego.RegisterFunc(&cfRunLoopTimerSetTolerance, timerSetTol)
 		commonModes = *(*uintptr)(ptr(modes))
 		trimCallback = purego.NewCallback(func(timer, info uintptr) {
 			if r := trimTimers[info]; r != nil {
@@ -445,6 +448,7 @@ type Renderer struct {
 	// gamut, and layerWide that the layer's drawables hold them; wideErr
 	// is why they cannot.
 	wide, layerWide bool
+	layerReadable   bool
 	wideErr         error
 	// layer is the CAMetalLayer in superlayer, the view's.
 	layer, superlayer id
@@ -544,9 +548,9 @@ func New(layer uintptr) (r *Renderer, err error) {
 		}
 		send(ml, "setDevice:", r.device)
 		send(ml, "setPixelFormat:", pixelFormatBGRA8Unorm)
-		// Effects read their backdrops from the drawable, which their
-		// passes sample then.
-		send(ml, "setFramebufferOnly:", 0)
+		// Framebuffer-only lets Apple Silicon compress drawables until a
+		// scene draws backdrop effects that sample from the drawable.
+		send(ml, "setFramebufferOnly:", 1)
 		// Two drawables are too few: on a ProMotion display, frames
 		// waited for one most of each refresh. Three, as Core
 		// Animation makes while a window animates, also let both instance
@@ -755,6 +759,21 @@ func (r *Renderer) setLayerWide(on bool) (changed bool) {
 	send(r.layer, "setColorspace:", space)
 	send(tx, "commit")
 	r.layerWide = on
+	return true
+}
+
+// setLayerReadable clears framebufferOnly once a scene draws backdrop effects
+// that sample from the drawable.
+func (r *Renderer) setLayerReadable(on bool) bool {
+	if !on || r.layerReadable || r.layer == 0 {
+		return false
+	}
+	tx := class("CATransaction")
+	send(tx, "begin")
+	send(tx, "setDisableActions:", 1)
+	send(r.layer, "setFramebufferOnly:", 0)
+	send(tx, "commit")
+	r.layerReadable = true
 	return true
 }
 
@@ -1227,6 +1246,9 @@ func (r *Renderer) prepare(s *scene.Scene) (cb id, built *scene.Scene, err error
 		return 0, nil, err
 	}
 	r.b.Wide = r.cur.format == pixelFormatRGBA16Float
+	// The frames' builder replays what did not change since the last
+	// frame, as the Differ finds it (gpu.Builder.Differ).
+	r.b.Differ = &r.diff
 	if built, err = r.build(cb, s, &r.drawState); err != nil {
 		return 0, nil, err
 	}
@@ -1415,6 +1437,10 @@ func (r *Renderer) drawBuilt(cb id, s *scene.Scene, target id, d *drawState, par
 	for i, b := range d.b.Batches {
 		sc := frameScissor(b.Scissor, s)
 		want := d.pipes[i]
+		if part != nil {
+			// Where its instances draw (gpu.Builder.BoundBatches).
+			sc = d.b.Within(i, sc)
+		}
 		if b.Count == 0 || sc.Empty() || want == 0 || !meets(sc, areas) {
 			continue
 		}
@@ -1809,6 +1835,7 @@ func (r *Renderer) render(s *scene.Scene) error {
 		r.cur = &r.formats[1]
 	}
 	changed := r.setLayerWide(r.wide)
+	changed = r.setLayerReadable(len(s.Effects) > 0) || changed
 	changed = r.fit(s.Width, s.Height, scale) || changed
 	// A frame changing the layer, or showing web views, which move with
 	// the window's other changes, presents with the Core Animation
@@ -1917,6 +1944,7 @@ func (r *Renderer) drawFrame(s *scene.Scene, damage []image.Rectangle, known boo
 		r.forgetFrames()
 		return 0, err
 	}
+	r.b.BoundBatches(r.diff.Bounds())
 	damage = r.pipelineDamage(damage, known)
 	r.ages.Add(damage, !known)
 	target := acquire()
@@ -2103,10 +2131,15 @@ func (r *Renderer) armTrim() {
 	}
 }
 
-// setTrimTimer has the trim timer fire at at.
+// setTrimTimer has the trim timer fire at at, with 10% tolerance so macOS
+// can coalesce the idle cleanup wakeup with other system wakeups.
 func (r *Renderer) setTrimTimer(at time.Time) {
 	r.trimAt, r.trimArmed = at, true
-	cfRunLoopTimerSetNextFireDate(r.trimTimer, cfAbsoluteTimeGetCurrent()+time.Until(at).Seconds())
+	wait := time.Until(at).Seconds()
+	cfRunLoopTimerSetNextFireDate(r.trimTimer, cfAbsoluteTimeGetCurrent()+wait)
+	if cfRunLoopTimerSetTolerance != nil && wait > 0 {
+		cfRunLoopTimerSetTolerance(r.trimTimer, wait*0.1)
+	}
 }
 
 // trimIfIdle trims the drawables if the window drew nothing for the time

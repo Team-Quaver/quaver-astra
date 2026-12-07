@@ -37,8 +37,10 @@ jobs:
     env:
       # GStreamer's plugins play the videos of ui/video's tests: -bad has
       # the demuxers of MPEG-TS, MPEG-PS and HLS, and an AV1 decoder, which
-      # TestFormatMatrix plays.
-      LINUX_PACKAGES: libwebkit2gtk-4.1-0 libayatana-appindicator3-1 xvfb xauth dbus-x11 libgl1-mesa-dri libglx-mesa0 libegl-mesa0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+      # TestFormatMatrix plays. Mesa's Vulkan drivers bring lavapipe, which
+      # draws native UI with Vulkan on runners without a GPU; spirv-tools
+      # validates the SPIR-V that package shaderir/spirv writes.
+      LINUX_PACKAGES: libgtk-4-1 libwebkitgtk-6.0-4 at-spi2-core libgtk4-layer-shell0 xvfb xauth dbus-x11 libvulkan1 mesa-vulkan-drivers spirv-tools weston gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
     strategy:
       fail-fast: false
       matrix:
@@ -209,10 +211,10 @@ jobs:
         if: steps.sqlitecore-cache.outputs.cache-hit == 'true'
         shell: bash
         run: touch "${{ steps.sqlitecore.outputs.path }}"
-      # cmd/mygo builds and packages apps, which takes the macOS runners
-      # about six minutes and, on a slow one beside the other packages,
-      # past go test's ten: the same tests, more time.
-      - run: go test -timeout ${{ runner.os == 'macOS' && '20m' || '10m' }} ./...
+      # cmd/mygo builds and packages apps, which takes the macOS and
+      # Windows runners about six minutes and, on a slow one beside the
+      # other packages, past go test's ten: the same tests, more time.
+      - run: go test -timeout ${{ runner.os != 'Linux' && '20m' || '10m' }} ./...
       # A Rust crate that the CLI builds and package ffi binds, with the
       # cargo of the runners' images, which go test ./... skips unbuilt.
       - name: Test a native library built from its sources
@@ -247,8 +249,44 @@ jobs:
       - name: Test without the inspector, as production builds
         if: runner.os == 'Linux'
         run: go test -tags mygo_noinspector ./ui .
+      # Runners have no GPU, so go test ./... skipped the Vulkan renderer's
+      # tests: MYGO_GPU=1 runs them on Mesa's lavapipe.
+      - name: Test the Vulkan renderer on the CPU
+        if: runner.os == 'Linux'
+        env:
+          MYGO_GPU: 1
+        run: go test -timeout 15m ./internal/gpu/vulkan ./ui/shader ./plugins/glass ./plugins/render
       - run: bun run test
       - run: bun run typecheck
+      # The runner's agent shows its console on the desktop, where it can
+      # cover the tests' windows and take the clicks of the system's input
+      # meant for them: minimize it.
+      - name: Minimize the runner's console
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-Type -TypeDefinition @'
+          using System; using System.Text; using System.Runtime.InteropServices;
+          public static class Desk {
+            delegate bool Enum(IntPtr h, IntPtr p);
+            [DllImport("user32.dll")] static extern bool EnumWindows(Enum f, IntPtr p);
+            [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int c);
+            public static void Minimize(string part) {
+              EnumWindows((h, p) => {
+                var s = new StringBuilder(512);
+                GetWindowText(h, s, s.Capacity);
+                if (IsWindowVisible(h) && s.ToString().Contains(part)) {
+                  Console.WriteLine("minimized " + s);
+                  ShowWindow(h, 6);
+                }
+                return true;
+              }, IntPtr.Zero);
+            }
+          }
+          '@
+          [Desk]::Minimize('hosted-compute-agent')
       - name: GUI tests
         if: runner.os != 'Linux'
         env:
@@ -262,8 +300,8 @@ jobs:
           XDG_CONFIG_HOME: ${{ runner.temp }}/xdg-config
         run: xvfb-run -a dbus-run-session -- go test ./internal/e2e
       # Runners have no GPU, so native UI draws on the CPU above; MYGO_GPU=1
-      # draws it with OpenGL all the same, on Mesa's llvmpipe.
-      - name: GUI tests of native UI drawn with OpenGL
+      # draws it with Vulkan all the same, on Mesa's lavapipe.
+      - name: GUI tests of native UI drawn with Vulkan
         if: runner.os == 'Linux'
         env:
           MYGO_E2E: 1

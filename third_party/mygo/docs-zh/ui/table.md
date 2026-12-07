@@ -2,163 +2,167 @@
 
 <!-- preview table 310 -->
 
-`ui.Table` 把[列表](list.md)的行排成列，放在由 `ui.TableColumn` 组成的表头下，每列都有标题、宽度（设为 0 则分摊其他列剩余的空间）和对齐方式；`cell` 构建某行某列的内容，通常是 `Text`。它和列表一样只构建视口中的行，行的高度等于最高单元格的高度，因此换行的文本会把所在行撑高。
+`ui.Table` 把[列表](list.md)的虚拟化行放进列中，列上方是由 `ui.TableColumn` 组成的表头。只创建视口中的行；用户通过表头调整列宽、移动列，单击表头按该列排序。
 
 ```go
-cols := []ui.TableColumn{{Title: "Name"}, {Title: "Size", Width: 90, Align: ui.End}}
-app.files.Selected = &app.file
-if ui.Table(c, &app.files, cols, len(files), func(row, col int) {
+cols := []ui.TableColumn{
+	{Title: "Name", Sortable: true, MinWidth: 140},
+	{Title: "Kind", Width: 140, Sortable: true},
+	{Title: "Size", Width: 90, Align: s.End, Sortable: true},
+}
+
+order := ui.NewSignal(ui.SortOrder{Column: "Name"})
+chosen := ui.NewSignal(0)
+sorted := ui.NewMemoFunc(func() []File {
+	return sortFiles(files.Get(), order.Get())
+}, nil)
+
+ui.Table(sorted, func(f File) int { return f.ID }, cols, func(f File, col int) {
 	switch col {
 	case 0:
-		ui.Text(c, files[row].Name).SingleLine()
+		ui.Text(f.Name).Style(s.NoWrap(true))
 	case 1:
-		ui.Text(c, files[row].Size())
+		ui.Text(f.Kind).Style(s.NoWrap(true))
+	case 2:
+		ui.Text(f.Size)
 	}
-}).Grow(1).Submitted() {
-	app.open(files[app.file])
-}
+}).Sort(order).Select(chosen).RowLabel(func(f File) string { return f.Name }).
+	OnActivate(openFile).Label("Files")
 ```
 
-## 选择行
+`items` 是一个切片，或返回切片的信号、memo 或函数。`key` 为每个条目返回一个唯一的可比较键，`cell(item, col)` 构建该行第 `col` 列的内容。
 
-表格接受与列表相同的 `ListState`（也可以传 `nil`），并可获得键盘焦点：设置 `Selected` 后，单击或按键可选择一行；设置 `Selection` 后可选择多行，`Submitted` 报告双击或 Enter；`Key`、`Label`、`Reorder`、`DragRows` 等的用法与列表相同。由 `Header` 指定的标题行横跨所有列，交给 `cell` 按第 0 列构建；所属分区的各行滚动时，标题行固定在顶部。
+## 列
 
-被选中和悬停的行从一边到另一边都是方角，就像 Finder 的列表视图；`RoundRows` 会按主题的 `Radius` 给它们加圆角，和列表的行一样，适合其他列表已经使用圆角的应用。
+每个 `ui.TableColumn` 设置：
 
-行高至少为主题的 `Space(8)`，并随最高的单元格增高。`RowHeight` 则让每一行都恰好为该高度，就像 AppKit 的 `rowHeight`，单元格内容垂直居中：表格更紧凑，可以显示更多行，适合日志或分支列表。表头保持原有高度。
-
-## 选择单元格
-
-配合 `Selection`，`CellSelect` 让表格像电子表格一样选择一块单元格：范围是选中的行，以及从 `Cells.Anchor` 到 `Cells.Cursor` 按显示顺序排列的列（`Cells.All` 表示所有列）。只能是一整块：像 Excel 中按住 Cmd 拖动那样添加的不连续单元格范围不会被选中。
-
-- **单击。** 单击某个单元格会选中它所在的行和列；Shift+单击会把行和列扩展到该单元格；Cmd+单击（Linux 和 Windows 上为 Ctrl+单击）会添加或移除它所在的行，同时保持列不变。在块外的单元格上按下时，指针一落下就会选择；在块内按下则要等到松开。
-- **拖动** 掠过单元格时会选中经过的单元格，靠近表格边缘时还会向下和向两侧滚动表格。
-- **按键。** Left 和 Right 移动 `Cells.Cursor`，配合 Shift 会扩展列；移动行的按键在不按 Shift 时只保留当前列；Cmd+A 会选择所有行和所有列。在从右向左的界面中，Left 会移到屏幕左侧的列。在 `OutlineTable` 中，Left 和 Right 仍用于展开和收起行，列则用指针选择。
-- **右键单击。** 在块外的单元格上右键，会先选中该单元格再打开上下文菜单；在块内右键，块保持不变。`MenuKeepsSelection` 会让块保持原样。
-- **行标题。** `RowHeader` 列就像电子表格的行号，用于选择整行：单击或拖动它的单元格会选中整行及所有列，单击它的表头则选择所有行。它不参与排序。
-
-选区内的单元格与选中行一样，表格有焦点时使用强调色背景及配套的文字颜色，没有焦点时显示为灰色；选中整行时，行标题也如此显示。表格有焦点时，键盘导航当前所在行中 `Cells.Cursor` 对应的单元格会显示边框。单元格内部有焦点时（例如正在编辑），则保持原有外观。选中的行不会整行着色。`SelectedColumns` 按显示顺序返回选区的列 ID；应用可用 `SelectColumns` 实现选择所有行和一段列的命令。`CellSelected(row, col)` 告诉单元格构建器当前单元格是否选中，配合 `Emphasized(c)` 还能知道它是否以强调色显示，以便自定义文字颜色适应强调色背景；使用 `CellsStyle` 颜色的选区，以及内部有焦点的单元格，无论它返回什么都按各自的方式显示。`KeepAccent` 让表格没有焦点时也保持强调色。用 `RowClicked` 读取所在行的单击，或用 `RowDoubleClicked` 读取双击，不会消费点击事件，行仍会处理该事件并更新选区。
-
-`CellsStyle` 用自定义颜色而非强调色绘制块，就像电子表格的两级配色和条纹：`Cell` 填充块内的单元格，`CellText` 为其中文本着色，`Row` 填充选中行的其余部分，`Stripe` 填充隔行。颜色为零时不绘制。游标的边框在块内使用 `CellText`，在块外使用 `Cell`；这些颜色为零时，则使用强调色及其文字颜色。
-
-```go
-t := c.Theme()
-app.grid.CellSelect = true
-app.grid.CellsStyle = ui.CellsStyle{
-	Cell:     t.Accent,
-	CellText: t.AccentText,
-	Row:      t.Accent.Alpha(0.12),
-	Stripe:   t.Text.Alpha(0.04),
-}
-```
-
-```go
-cols := []ui.TableColumn{{Title: "#", RowHeader: true, Width: 48, Fixed: true}, {Title: "Name"}, {Title: "Size", Width: 90}}
-app.grid.Selection, app.grid.CellSelect = &app.chosen, true
-ui.Table(c, &app.grid, cols, len(rows), func(row, col int) {
-	text, color := rows[row][col], c.Theme().Text
-	if text == "" {
-		text, color = "empty", c.Theme().TextMuted
-	}
-	if app.grid.CellSelected(row, col) && app.grid.Emphasized(c) {
-		color = c.Theme().AccentText // muted does not show on the accent
-	}
-	ui.Text(c, text).TextColor(color).SingleLine()
-}).Grow(1)
-```
+- `Title`：表头文字；
+- `ID`：写入 `ui.SortOrder.Column` 的标识（为空时取 `Title`）；
+- `Width`：以 DIP 为单位的固定宽度，或为 `0`，与其他宽度为零的列分享剩余宽度（每列至少 `60` DIP，或其 `MinWidth`）；
+- `MinWidth`、`MaxWidth`：用户调整列宽时的最小和最大宽度（`MaxWidth` 为 0 表示不限；调整过的列至少保持 `16` DIP 宽）；
+- `Align`：单元格和表头的对齐方式：`s.Start`（默认值）、`s.Center` 或 `s.End`；
+- `Sortable`：允许单击表头按该列排序；
+- `Fixed`：让列保持在原位、保持原有宽度；
+- `Frozen`：其他列横向滚动时，把它固定在开头（见下文）；
+- `RowHeader`：行标题列，如电子表格的行号（见下文）。
 
 ## 排列列
 
-用户可以像在 Finder 中一样排列列：
+用户像在 Finder 中一样排列列：
 
-- **调整大小。** 拖动列标题的右边缘可以调整该列宽度，范围在 `MinWidth` 和 `MaxWidth` 之间；双击该处会让列宽适应单元格。它前面那些分摊剩余空间的列会保持宽度，使边缘跟随指针。
-- **移动。** 拖动标题可以把该列移到其他列之间。
-- **横向滚动。** 当列的总宽超过表格时，可以横向滚动，标题也一起滚动。
-- **固定列。** `Fixed` 列固定在原处，宽度不变。
-- **冻结列。** `Frozen` 列固定在表格的起始端（从右到左时在右侧），其他列在它下面横向滚动。它不同于 `Fixed`：用户仍然可以移动它并调整它的大小。只有从第一列起连续排列的列才会被冻结，每列都要有 `Width`（或用户调整出的宽度），被冻结的列跟随列的顺序。请给它们留足空间：滚动的列只能在被冻结的列留下的空间里看到，所以被冻结的列和表格一样宽或更宽时，其他列就看不到了，表格不会自动取消冻结。
+- **调整列宽。** 拖动列表头的末端边缘（右边缘，从右到左时为左边缘）在 `MinWidth` 和 `MaxWidth` 之间调整列宽，在那里双击则让列宽适应其单元格。它之前分享剩余宽度的列保持各自的宽度，使边缘跟随指针。
+- **移动。** 拖动表头可以在其他列之间移动该列；越过相邻列的中线后，就取代它的位置。被拖动的表头绘制在它经过的表头之上。
+- **横向滚动。** 列比表格宽时可以横向滚动（横向滚动滚轮，或按住 Shift），表头随之滚动。
+- **固定列。** `Fixed` 列保持在原位，保持原有宽度。
+- **冻结列。** 其他列横向滚动时，`Frozen` 列停留在表格开头（从右到左时在右侧）。它不是 `Fixed`：用户仍可以移动它、调整它的宽度。只有从第一列开始连续的冻结列才会被固定，每列都需要 `Width`（或用户给它的宽度），被固定的列遵循列的顺序。给它们留出空间：滚动的列只能在它们留下的空间中显示。
 
-`ListState.VirtualColumns` 让表格在每一行中只构建视野内的列，以及两侧各半个表格宽度的列，就像它只构建视口中的行一样；其余的列用同宽的占位块代替，所以表格的滚动和构建了全部列时一样。它要求每一列都有 `Width`，否则表格会构建全部列。标题始终完整构建，视野外的列不会调用单元格构建函数。
-
-`ListState.Columns` 按列的 `ID`（默认是标题）保留顺序和宽度：可以从保存的设置中设置它来恢复，表格的 `Changed` 报告变化时再保存它。`Columns` 会随指针移动而变化，但 `Changed` 只在用户松开标题或边缘、且顺序或宽度确实变化时报告一次，双击让列宽适应单元格后也会报告一次，这样每次手势只写入一次设置：
+`Columns(layout)` 把列的顺序和宽度按列的 `ID`（默认为标题）保存在一个 `*ui.Signal[ui.TableLayout]` 中：从保存的设置中设置它以恢复布局，它变化时保存它。每次手势只变化一次：用户松开表头或边缘且顺序或某个宽度有变化时，或双击让某列适应内容时。它没有提到的列保持原有位置和宽度。
 
 ```go
-if ui.Table(c, &app.files, cols, len(files), cell).Grow(1).Changed() {
-	app.settings.Columns = app.files.Columns
-	app.saveSettings()
-}
+saved := ui.NewSignalFunc(prefs.Columns, ui.TableLayout.Equal)
+ui.Effect(func() { prefs.SaveColumns(saved.Get()) })
+ui.Table(files, File.Key, cols, fileCell).Columns(saved)
 ```
 
-如果同时设置了 `Sort` 或 `SortBy`，`Changed` 也会报告新的排序：它报告其中任一变化时，两者都要保存。
+`VirtualColumns()` 让每行只构建视图中的列以及两侧各半个表格宽度的列，就像表格只构建视图中的行一样；其他列是与其等宽的空块，因此滚动时如同所有列都在。它需要每一列都有 `Width`，否则表格会构建所有列。表头总是完整构建，视图外的列不会调用单元格构建函数。
 
 ## 排序
 
-使用 `ListState.Sort` 时，单击 `Sortable` 列的标题会按该列升序排列行，再次单击则反向：标题会显示箭头，辅助技术能读出排序顺序，表格的 `Changed` 也会报告。表格显示行的顺序，就是 `cell` 收到行的顺序，所以要按这个顺序排序，并用 `Key` 让选择跟随对应的行：
+把一个 `*ui.Signal[ui.SortOrder]` 传给 `Sort(order)`。单击 `Sortable` 列的表头，会把 `order` 设为该列的 `ID` 并升序排列（`Descending: false`）；再次单击则翻转 `Descending`。表头显示一个向上或向下的箭头，并把排序状态报告给辅助技术。可排序的表头也能用 Tab 到达，按 Enter 或 Space 按它排序。
+
+表格按给定的顺序渲染条目：如上所示，在读取 `order` 的 `ui.NewMemoFunc` 中派生排序后的切片。由于行带有键，顺序变化时选择会跟随条目。
+
+要按多列排序，把一个 `*ui.Signal[[]ui.SortOrder]` 传给 `SortBy(by)`，第一列在前。单击会只按该列排序，或把它反转；按住 Cmd 单击（Finder 的方式）或按住 Shift 单击（网页表格的方式）会把该列以升序添加到其他列之后，再次操作则反转它，第三次则移除它。多列排序时，表头为箭头编号。同时设置了 `Sort` 时，它保存其中的第一列。
 
 ```go
-cols := []ui.TableColumn{{Title: "Name", Sortable: true}, {Title: "Size", Width: 90, Align: ui.End, Sortable: true}}
-app.files.Sort = &app.sort
-sorted := sortFiles(app.files, app.sort) // by app.sort.Column, Descending or not
-app.files.Key = func(i int) any { return sorted[i].ID }
+by := ui.NewSignalFunc([]ui.SortOrder{{Column: "Kind"}, {Column: "Name"}}, nil)
+sorted := ui.NewMemoFunc(func() []File {
+	out := slices.Clone(files.Get())
+	slices.SortStableFunc(out, func(a, b File) int {
+		for _, o := range by.Get() {
+			if d := compareBy(a, b, o.Column); d != 0 {
+				if o.Descending {
+					return -d
+				}
+				return d
+			}
+		}
+		return 0
+	})
+	return out
+}, nil)
+
+ui.Table(sorted, File.Key, cols, fileCell).SortBy(by)
 ```
 
-要按多列排序，设置 `ListState.SortBy`。普通单击仍只按一列排序；如果该列原本就是首要排序列，则反转方向。Cmd+单击（Linux 和 Windows 上为 Ctrl+单击）或 Shift+单击会像 Web 数据网格一样，将该列按升序追加为次要排序依据；再次操作改为降序，第三次移除该列。标题显示排序方向；按多列排序时，还会显示优先次序。`SortBy` 每次变化都会创建新切片，不会改变应用保留的旧切片。同时设置 `Sort` 时，它始终对应 `SortBy` 的第一项；没有排序列时则为零值 `SortOrder`，因此原先读取首要排序列的代码仍可使用 `Sort`：
-
-```go
-app.files.SortBy = &app.sortBy // []ui.SortOrder, the first first
-sorted := sortFiles(app.files, app.sortBy...)
-```
-
-## 表头菜单
-
-`ListState.HeaderMenu` 给表头一个上下文菜单，构建方式与 [ContextMenu](context-menu.md) 的相同。`col` 是被单击的列在传给 `Table` 的列中的索引，不管用户把它们移成了什么顺序；如果是表头超出列范围的部分，则为 -1，和 AppKit 的 `clickedColumn` 一样。没有构建任何菜单项时，菜单不会打开：
-
-```go
-app.files.HeaderMenu = func(m *ui.Menu, col int) {
-	if col >= 0 && m.Item("Hide Column").Chosen() {
-		app.hide(cols[col].ID)
-	}
-	if m.Item("Show All Columns").Chosen() {
-		app.showAll()
-	}
-}
-```
+对于你自己构建的表格，`Element.Sort(dir)` 告诉辅助技术某个列表头所在的列如何为行排序：`ui.SortAscending`、`ui.SortDescending`、`ui.SortOther` 或 `ui.SortNone`。
 
 ## 表头单元格
 
-表格构建每列的表头单元格时，会调用 `ListState.HeaderCell`，传入该单元格和列索引，索引的含义与 `HeaderMenu` 相同。回调构建的内容放在该单元格的标题和排序箭头之后，也可为单元格设置自定义工具提示或卡片：
+`HeaderCell(fn)` 用 `fn(cell, col)` 在每列表头的标题和排序箭头之后添加内容：一个筛选按钮或一个徽标。它也可以给单元格设置自己的工具提示。
 
 ```go
-app.files.HeaderCell = func(cell ui.Element, col int) {
-	cell.Tooltip(app.columnTypes[col])
-}
-```
-
-## 单元格菜单
-
-`ListState.CellMenu` 为单元格提供一个覆盖整个单元格（包括内边距）的上下文菜单，构建方式与 [ContextMenu](context-menu.md) 的相同。`row` 和 `col` 与单元格构建器收到的值相同。没有构建任何菜单项时，菜单不会打开；如果单元格里的内容自带上下文菜单，则会改为由它接管右键单击：
-
-```go
-app.grid.CellMenu = func(m *ui.Menu, row, col int) {
-	if m.Item("Copy").Chosen() {
-		app.copy(row, col)
-	}
-}
-```
-
-## 就地重命名
-
-单元格中的[可编辑文本](editable-text.md)可以就地重命名，就像 Finder 中的文件名：在 macOS 上按 Return，其他平台按 F2，即可编辑选中行的文本；行被选中后再单击它，也一样。
-
-```go
-ui.Table(c, &app.files, cols, len(files), func(row, col int) {
-	if col == 0 && ui.EditableText(c, &files[row].Name).Changed() {
-		app.rename(files[row])
-	}
+ui.Table(files, File.Key, cols, fileCell).HeaderCell(func(cell ui.Element, col int) {
+	cell.Tooltip(columnTypes[col])
 })
+```
+
+## 菜单
+
+`HeaderMenu(fill)` 为表头提供上下文菜单，打开时由 `fill(m, col)` 填充；`CellMenu(fill)` 为单元格提供上下文菜单，由 `fill(m, item, col)` 填充。在可选择多行的表格中（`SelectMany`），右键单击未选中的行会单独选中它，让菜单作用于选中的行，与 Finder 一样；`MenuKeepsSelection()` 让选中的行保持不变。只选择一行时（`Select`），右键单击不选择任何行。
+
+```go
+ui.Table(files, File.Key, cols, fileCell).SelectMany(chosen).
+	HeaderMenu(func(m *ui.Menu, col int) {
+		m.Item("Hide " + cols[col].Title).OnClick(func() { hide(col) })
+	}).
+	CellMenu(func(m *ui.Menu, f File, col int) {
+		m.Item("Move to Trash").OnClick(func() { trash(chosen.PeekKeys()) })
+	})
+```
+
+## 行、选择和滚动
+
+行默认高 `32` DIP。`RowHeight(h)` 设置另一个固定高度，每个单元格的内容居中，适合日志这样更紧凑的表格；设为 `0` 时按每行最高的单元格测量，至少 `32`。
+
+选中和悬停的行从一边到另一边都是直角，与 Finder 的列表视图相同；`RoundRows()` 让它们的角变圆，适合侧边栏或卡片中的表格。`Header(fn)` 像列表一样指定哪些条目是分区标题：它们的行横跨所有列，按第 0 列构建，顶部分区的标题停留在那里，而该分区的行从它下方滚过。
+
+- `Select(sel)` 按键选择一行（`*ui.Signal[K]`）。
+- `SelectMany(set)` 按键选择多行（`*ui.Set[K]`）。
+- `OnActivate(fn)` 在双击或按 Enter 时运行 `fn(item)`。
+- `RowLabel(fn)` 为行命名，用于键入查找和辅助技术。
+- `DragSelect()`、`Reorder(move)`、`DragRows(fn)` 和 `DragLabel(fn)` 像[列表](list.md)一样拖动选择、移动和拖出行。
+- `table.Rows` 是底层的 `*ui.ListElement[T, K]`，用于 `ScrollTo`、`ScrollBy` 和 `Visible`。
+
+## 选择单元格
+
+设置了 `SelectMany` 时，`CellSelect(cells)` 让表格像电子表格一样选择一块单元格：选中的行，乘以 `*ui.Signal[ui.ColumnRange]` 中按显示顺序从 `Anchor` 到 `Cursor` 的列（`All` 表示所有列）。只有一块：不会选择分开的几个单元格区域。
+
+- **单击。** 单击单元格选中它的行和列；Shift 单击把行和列扩展到它；Cmd 单击（Linux 和 Windows 上为 Ctrl 单击）添加或移除它的行，保持列不变。
+- **拖动** 经过单元格时选中所经过的单元格，靠近表格顶部和底部时滚动表格，靠近可滚动的列的两侧时横向滚动表格。
+- **按键。** Left 和 Right 移动 `Cursor`，配合 Shift 则扩展列；移动行的按键不配合 Shift 时只保留一列；Cmd+A 选中所有行和所有列。从右到左时，Left 移到屏幕左侧的列。
+- **右键单击。** 在块外的单元格上，打开上下文菜单前先选中该单元格；在块内则保持不变。
+- **行标题。** `RowHeader` 列选择整行：单击或拖动它的单元格会选中整行的所有列，单击它的表头会选中所有行。它不排序。
+
+块中的单元格像选中的行一样显示：表格有焦点时为强调色和强调色上的文本颜色，否则为灰色；表格有焦点时，`Cursor` 所在的单元格有边框。持有焦点的单元格（如其中的编辑器）保持原样显示。`CellSelected(key, col)` 判断某个单元格是否被选中，供绑定为其内容设置样式；`SelectedColumns()` 按显示顺序返回块中各列的 ID，`SelectColumns(from, to)` 选中所有行和一个范围的列，供应用自己的命令使用。
+
+`CellsStyle(st)` 用自己的颜色而不是强调色绘制块：`Cell` 填充块中的单元格，`CellText` 设置它们的文本颜色，`Row` 填充选中行的其余部分，`Stripe` 填充每隔一行。零值颜色不绘制。
+
+```go
+cols := []ui.TableColumn{
+	{Title: "#", RowHeader: true, Width: 48, Fixed: true, Frozen: true},
+	{Title: "Name", Width: 200}, {Title: "Size", Width: 90},
+}
+rows, cells := ui.NewSet[int](), ui.NewSignal(ui.ColumnRange{})
+ui.Table(sheet, Line.Key, cols, lineCell).SelectMany(rows).CellSelect(cells).
+	CellsStyle(ui.CellsStyle{
+		Cell:     s.Palette.Accent,
+		CellText: s.Palette.AccentText,
+		Row:      s.Palette.Accent.Alpha(0.12),
+		Stripe:   s.Palette.Text.Alpha(0.04),
+	})
 ```
 
 ## 辅助功能
 
-辅助技术看到一个表格，名称来自 `Label`；每行的名称来自其中的文本，并会说明自己在所有行中的位置；列标题会说明行的排序顺序，`RowHeader` 列的单元格会作为行标题为其所在行命名。启用 `CellSelect` 时，块中的单元格会说明自己已被选中。
-
-列中的行树见[大纲](outline.md#在列中)。
+辅助技术看到一个由 `Label` 命名的表格（`RoleTable`），其中有报告升序或降序排序状态的列表头（`RoleColumnHeader`），由 `RowLabel` 或其文本命名、带位置和数量的行（`RoleRow`），以及单元格（`RoleCell`，在 `RowHeader` 列中为 `RoleRowHeader`），每个单元格都报告它在所有列中的位置，无论是否已构建。设置了 `CellSelect` 时，块中的单元格报告自己被选中。在列中显示的大纲是 [`OutlineTable`](outline.md)。

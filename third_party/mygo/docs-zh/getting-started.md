@@ -6,15 +6,15 @@ MyGo 应用用 Go 编写，窗口可以显示系统 webview 中的 Web 前端，
 
 安装 [Go](https://go.dev/dl/) 1.27 或更高版本。带 Web 前端的项目还需要 [Bun](https://bun.sh)，由它运行项目的工具；有网页的应用需要系统的 webview：
 
-- 在 Linux 上，GTK 3 和 WebKitGTK 4.1，例如在 Debian 和 Ubuntu 上 `sudo apt install libwebkit2gtk-4.1-0`；
+- 在 Linux 上，GTK 4.14 或更高版本和 WebKitGTK 6.0，例如在 Debian 和 Ubuntu 上 `sudo apt install libwebkitgtk-6.0-4`；
 - 在 Windows 10 上，[WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)，Windows 11 已包含它。
 
-原生 UI 不需要更多东西：Go 负责构建应用，运行时只依赖系统已有的组件（Linux 上是 GTK 3）。
+原生 UI 不需要更多东西：Go 负责构建应用，运行时只依赖系统已有的组件（Linux 上是 GTK 4，有驱动时还有 Vulkan）。
 
 `mygo` 命令行工具创建、运行和打包应用。它本身是一个 Go 程序，用 Go 就能运行，无需先安装：
 
 ```sh
-go run github.com/egoist/mygo/cmd/mygo@latest init my-app
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.4 init my-app
 ```
 
 带 Web 前端的项目还通过 npm 依赖它，即 `mygo-cli` 包，所以用 Bun 或 npm 也能创建项目：
@@ -26,7 +26,7 @@ bunx mygo-cli init my-app      # or: npx mygo-cli init my-app
 你也可以用 Go 安装 CLI，它会把 `mygo` 放进你的 `PATH`：
 
 ```sh
-go install github.com/egoist/mygo/cmd/mygo@latest
+go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.4
 mygo init my-app
 ```
 
@@ -71,7 +71,7 @@ my-app/
     └── icon.png     the app icon, a 1024×1024 PNG
 ```
 
-模块把 CLI 作为[工具](https://go.dev/doc/modules/managing-dependencies#tools)：`go tool mygo` 会按 `go.mod` 固定的版本运行它，`go get -tool github.com/egoist/mygo/cmd/mygo@latest` 在更新 MyGo 时会一并更新它。
+模块把 CLI 作为[工具](https://go.dev/doc/modules/managing-dependencies#tools)：`go tool mygo` 会按 `go.mod` 固定的版本运行它，`go get -tool github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.4` 在更新 MyGo 时会一并更新它。
 
 ## 开发
 
@@ -128,16 +128,23 @@ events.tick.on((time) => console.log(time)); // time: string
 
 ### 从原生 UI 调用
 
-原生 UI 本身就是 Go 代码，可以直接调用你的代码，无需绑定。视图是一个根据应用状态生成界面的函数，MyGo 每帧调用它来构建界面；视图通过查询元素来处理自上一帧以来的交互：
+原生 UI 本身就是 Go 代码，可以直接调用你的代码，无需绑定。视图是一个函数，在窗口打开时生成一次窗口的元素。应用的状态存放在信号（signal）中：处理器修改它们，显示它们的元素随之变化：
 
 ```go
-func (a *app) view(c *ui.Context) {
-	ui.Column(c).Fill().Center().Gap(16).Children(func() {
-		ui.TextInput(c, &a.name).Placeholder("Your name").Width(240)
-		if ui.PrimaryButton(c, "Greet").Clicked() {
-			a.greeting = greet(a.name) // your Go code
-		}
-		ui.Text(c, a.greeting)
+type app struct {
+	name     *ui.Signal[string]
+	greeting *ui.Signal[string]
+}
+
+var page = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(16))
+
+func (a *app) view() {
+	ui.Column().Style(page).Children(func() {
+		ui.TextInput(a.name).Placeholder("Your name").Style(s.Width(240))
+		ui.PrimaryButton("Greet").OnClick(func() {
+			a.greeting.Set(greet(a.name.Peek())) // your Go code
+		})
+		ui.Text(a.greeting)
 	})
 }
 ```
@@ -175,4 +182,4 @@ go tool mygo build -platform darwin/universal,windows/amd64,linux/amd64
 - [菜单与托盘](menus.md)和[桌面 API](native.md)。
 - 仓库中的示例：
   - 有网页的：`examples/hello`（最小的应用）、`examples/todo`（带类型的服务和事件、持久化、对话框、菜单、多个窗口）、`examples/frameless`（自定义标题栏）和 `examples/native`（菜单、托盘图标、对话框、通知、全局快捷键、剪贴板和深色模式）；
-  - 原生 UI 的：`examples/clipboard`（复制和拖动文本、HTML、按需生成的 JSON 和文件列表）、`examples/counter-native`（计数器，附带视图测试）、`examples/vibrancy`（内嵌标题栏下方的半透明侧边栏，可在其中选择材质）、`examples/effort-slider`（重绘 Web 演示中的动画滑块：字母模糊淡入、像素迸发、卡片晃动）、`examples/confetti`（canvas-confetti 的演示，彩纸飞舞时只更新绘制姿态，不触发布局）、`examples/wind`（Claude 应用 Code 标签页背后的字形纹理：风吹过时字符亮起，点击时泛起涟漪，由两个 Go 着色器绘制）、`examples/blackhole`（着色器追踪光线经过黑洞引力场的路径，呈现引力透镜下的吸积盘、多普勒增亮和星光形成的爱因斯坦环，分三遍绘制并加入泛光）、`examples/chat-glow`（Apple Intelligence 风格的发光助手：思考时窗口边缘发光，使用模糊的锥形渐变边框，以及着色器绘制的发光输入框、闪烁文字和光球）、`examples/timeline`（用同一播放头编排片头：卡片滑入，标题和各行依次跟入，支持播放、暂停、倒放和重新开始）和 `examples/gallery`（工具包导览：布局、控件、文本编辑、一万行的列表、绘制和浮层）。
+  - 原生 UI 的：`examples/clipboard`（复制和拖动文本、HTML、按需生成的 JSON 和文件列表）、`examples/counter-native`（计数器，附带视图测试）、`examples/vibrancy`（内嵌标题栏下方的半透明侧边栏，可在其中选择材质）、`examples/effort-slider`（重绘 Web 演示中的动画滑块：字母模糊淡入、像素迸发、卡片晃动）、`examples/confetti`（canvas-confetti 的演示，每片彩纸都在同一幅绘制中飞舞，由帧循环重绘）、`examples/wind`（Claude 应用 Code 标签页背后的字形纹理：风吹过时字符亮起，点击时泛起涟漪，由两个 Go 着色器绘制）、`examples/blackhole`（着色器追踪光线经过黑洞引力场的路径，呈现引力透镜下的吸积盘、多普勒增亮和星光形成的爱因斯坦环，分三遍绘制并加入泛光）、`examples/chat-glow`（Apple Intelligence 风格的发光助手：思考时窗口边缘发光，锥形渐变经着色器模糊，以及着色器绘制的发光输入框、闪烁文字和光球）、`examples/timeline`（用同一播放头编排片头：卡片滑入，标题和各行依次跟入，支持播放、暂停、倒放和重新开始）和 `examples/gallery`（工具包导览：布局、控件、文本编辑、一万行的列表、绘制和浮层）。

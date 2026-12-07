@@ -2,16 +2,18 @@
 
 <!-- preview stepper 100 -->
 
-`ui.Stepper` creates a pair of arrows changing a `*float64` by a step
-between two bounds, as AppKit's stepper beside a field: a click on an arrow
-steps up or down, as do Up and Down while the stepper has the keyboard
-focus, and holding an arrow keeps stepping, faster the longer it is held.
-`Changed` reports a new value.
+`ui.Stepper` makes a pair of arrows changing a `*ui.Signal[float64]` by a
+step between `lo` and `hi`, as AppKit's stepper beside a field. Clicking
+an arrow steps up or down, as do Up/Right and Down/Left while the stepper
+has the keyboard focus; Home and End jump to `lo` and `hi`. Values are
+clamped to `[lo, hi]` and snapped to `step`, and each arrow dims at its
+bound.
 
 ```go
-ui.Row(c).Gap(6).Children(func() {
-	ui.Textf(c, "%.0f copies", app.copies)
-	ui.Stepper(c, &app.copies, 1, 99, 1).Label("Copies")
+copies := ui.NewSignal(2.0)
+ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+	ui.Textf("%.0f copies", copies)
+	ui.Stepper(copies, 1, 99, 1).Label("Copies")
 })
 ```
 
@@ -20,5 +22,5 @@ which has steppers of its own.
 
 ## Accessibility
 
-Assistive technology sees a spin button of the value, named by its
-`Label`, which it increments and decrements.
+Assistive technology sees a spin button reporting its range and value,
+named by its `Label`, with Increment and Decrement arrows.

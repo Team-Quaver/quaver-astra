@@ -2,17 +2,31 @@
 
 <!-- preview number-input 160 -->
 
-`ui.NumberInput` creates a text input editing a `*float64` as a number
-between two bounds, which Up and Down, and the buttons beside it, change by
-a step. What is typed applies as soon as it is a number in range, and shows
-rounded to the decimals of the step once the input loses the focus.
-`Changed` reports a new value. A `Width` sizes the whole input, its
-buttons included: the field narrows to keep them within it.
+`ui.NumberInput` makes a text input editing a `*ui.Signal[float64]` as a
+number between two bounds, which Up and Down while focused, and the `−`
+and `+` buttons beside it, change by a step. The buttons disable at the
+bounds.
 
 ```go
-ui.NumberInput(c, &app.copies, 1, 99, 1).Label("Copies")
-ui.NumberInput(c, &app.opacity, 0, 1, 0.05).Label("Opacity")
+copies := ui.NewSignal(2.0)
+opacity := ui.NewSignal(0.5)
+
+ui.NumberInput(copies, 1, 99, 1).Label("Copies")
+ui.NumberInput(opacity, 0, 1, 0.05).Label("Opacity")
 ```
+
+What is typed applies as soon as it parses as a number in range, rounded
+to the decimals of the step, and formats with those decimals once the
+input loses the focus. Bounds with more decimals than the step round
+inward so the value stays within range. A value the app sets on the signal
+replaces what was typed.
+
+To react to a change, read the signal in a binding, `ui.Watch` or
+`ui.Effect`.
+
+A label beside the input can change the value too as the pointer drags
+across it, as in design tools: give it `Scrub` with the same value, bounds
+and step (see [scrub area](scrub-area.md)).
 
 For a value the user only steps, use a [stepper](stepper.md); for one
 chosen roughly, a [slider](slider.md); for an amount of money, which a
@@ -20,5 +34,6 @@ chosen roughly, a [slider](slider.md); for an amount of money, which a
 
 ## Accessibility
 
-Assistive technology sees a spin button of the value, named by its `Label`
-or its [field](form.md), which it increments and decrements by the step.
+Assistive technology sees a group (`ui.RoleGroup`) named by its `Label`,
+holding a text field with its bounds and current value and `Decrease` and
+`Increase` buttons.

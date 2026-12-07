@@ -1,6 +1,5 @@
 // Package frontend is what the updater shares with the windows that show
-// its sessions: package updater shows them in a web page, package native
-// in native UI.
+// its sessions, which package updater draws in native UI.
 package frontend
 
 import (
@@ -153,9 +152,6 @@ type View struct {
 	Detail string `json:"detail,omitzero"`
 	// Notes are the release notes.
 	Notes []markdown.Block `json:"-"`
-	// NotesText is the release notes as Markdown, for windows that render
-	// Markdown themselves.
-	NotesText string `json:"-"`
 	// Bar shows a progress bar with Progress, between 0 and 1, or -1 when
 	// the progress is unknown.
 	Bar      bool    `json:"bar,omitzero"`

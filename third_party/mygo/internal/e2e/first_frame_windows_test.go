@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo"
 	win "github.com/egoist/mygo/internal/windows"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -31,8 +32,8 @@ func TestContentWindowCloakedUntilFirstFrame(t *testing.T) {
 	var atBuild atomic.Int32
 	var ready atomic.Bool
 	mygo.RunOnMain(func() {
-		nw := newWindow(t, mygo.WindowOptions{Width: 320, Height: 240, Content: ui.View(func(c *ui.Context) {
-			c.Root().Background(ui.RGB(30, 30, 30))
+		nw := newWindow(t, mygo.WindowOptions{Width: 320, Height: 240, Content: ui.View(func() {
+			setBackground(style.RGB(30, 30, 30))
 			if atBuild.Load() != 0 {
 				return
 			}
@@ -84,10 +85,10 @@ func TestShownFlyoutCloakedUntilComposed(t *testing.T) {
 	var composed bool
 	mygo.RunOnMain(func() {
 		release = win.TestHoldReveal()
-		fl = mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Hidden: true, Shadow: true, Width: 220, Height: 240, Content: ui.View(func(c *ui.Context) {
-			c.Root().Background(ui.RGB(30, 30, 30))
+		fl = mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Hidden: true, Shadow: true, Width: 220, Height: 240, Content: ui.View(func() {
+			setBackground(style.RGB(30, 30, 30))
 			for i := range 10 {
-				ui.Text(c, "Row "+strconv.Itoa(i))
+				ui.Text("Row " + strconv.Itoa(i))
 			}
 		})})
 		fl.Show()
@@ -118,4 +119,16 @@ func TestShownFlyoutCloakedUntilComposed(t *testing.T) {
 	}
 	unhold()
 	eventually(t, "the flyout uncloaked once its first frame was composed", func() bool { return firstFrameRevealed(fl) })
+}
+
+// shownOnScreen waits until the first frame of w's native UI reached its
+// surface and DWM shows the window: a frame its view built for an event
+// before the first WM_PAINT paints, but shows only with that WM_PAINT,
+// and a click on a window still cloaked goes to what is under it.
+func shownOnScreen(t *testing.T, w *mygo.Window) {
+	t.Helper()
+	eventually(t, "the window shown with its first frame", func() bool {
+		c, drawn := cloaked(w)
+		return drawn && !c
+	})
 }

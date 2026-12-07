@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/internal/gpu/d3d11/device"
 	"github.com/egoist/mygo/internal/gpu/gputest"
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/internal/wait"
 )
 
 // newRendererFor makes a renderer drawing s into a window of its own.
@@ -237,4 +238,49 @@ func TestRendererLeavesDeviceRetiredByCompositor(t *testing.T) {
 		t.Fatal("releasing the old device displaced the replacement")
 	}
 	drawAndCompare(t, "d3d11 after compositor recovery", r, s)
+}
+
+// TestPrepareMakesTheDevice checks that Prepare makes the device off the
+// main thread where none is (#2688), tells once it is, and that the next
+// renderer draws on it, holding it in Prepare's place, so that it goes with
+// the last renderer as before; and that Prepare reports a device made.
+func TestPrepareMakesTheDevice(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	devices.Lock()
+	none := devices.current == nil
+	devices.Unlock()
+	if !none {
+		t.Skip("a renderer holds the device")
+	}
+	done := make(chan struct{})
+	if Prepare(func() { close(done) }) {
+		t.Fatal("Prepare reported a device made where none is")
+	}
+	wait.For(t, "the device Prepare makes", done)
+	devices.Lock()
+	d := devices.current
+	devices.Unlock()
+	if d == nil {
+		t.Skip("no Direct3D 11 device")
+	}
+	if !Prepare(nil) {
+		t.Fatal("Prepare did not report the device it made")
+	}
+	s := gputest.Scene()
+	r := newRendererFor(t, s)
+	if r.dev != d || d.refs != 1 {
+		r.Release()
+		t.Fatalf("the renderer made next draws on another device, or it counts %d holders", d.refs)
+	}
+	drawAndCompare(t, "d3d11 on the device Prepare made", r, s)
+	if !Prepare(nil) {
+		t.Error("Prepare did not report the device a renderer holds")
+	}
+	r.Release()
+	devices.Lock()
+	defer devices.Unlock()
+	if devices.current != nil || d.device != 0 {
+		t.Error("the device Prepare made outlived the last renderer")
+	}
 }

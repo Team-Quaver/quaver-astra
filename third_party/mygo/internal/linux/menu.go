@@ -3,14 +3,6 @@
 package linux
 
 import (
-	"bytes"
-	"fmt"
-	"image"
-	"image/color"
-	"image/png"
-	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -22,41 +14,139 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 )
 
-// Native menu items are tracked per owner (a window's menu bar, a popup, a
-// tray) so they can be updated in place and forgotten when rebuilt.
+// Menus are GMenu models GTK 4 shows: a window's menu bar as a
+// GtkPopoverMenuBar, a context menu as a GtkPopoverMenu. Each owner of
+// items (a menu bar, a popup) has a GSimpleActionGroup of its own, one
+// action for each item, which the model's items name: "m<owner>.i<n>",
+// the group inserted into the window or the popover. An item is enabled
+// as its action is, shows its check as its action's state, and hides
+// with it (hidden-when action-missing); separators start sections.
+//
+// A window's accelerators are GtkShortcuts of a GtkShortcutController,
+// whose callback activates the item as a click does. The shortcuts of
+// items with a role (Edit › Copy's Ctrl+C) are the content's keys first
+// in a window of native UI, as in a terminal: their controller is in the
+// bubble phase, which the keys the content leaves reach, while the app's
+// own items' take keys in the capture phase, before the content, as on
+// macOS.
+
+// nativeItem is an item of a menu GTK shows: its action, and where its
+// GMenuItem is in its section.
 type nativeItem struct {
 	owner    int
-	item     ptr
+	id       int
+	windowID int // menu bar or popup's window; 0 for none
+	action   ptr // GSimpleAction (owned, till dropOwner), 0 for a separator or a submenu
+	group    ptr // the owner's GSimpleActionGroup
+	name     string
+	section  ptr // the GMenu holding the item
+	pos      int
+	sub      ptr // the item's submenu, a GMenu (owned, till dropOwner)
 	check    bool
-	windowID int // menu bar or popup's window; 0 for a tray
-	// disabled keeps the app's choice when enableEditItems changes the native
-	// item's state.
+	radio    bool
+	visible  bool
+	// disabled keeps the app's choice when enableEditItems changes the
+	// action's state.
 	disabled bool
-	// icon is the item's icon; image and label are the widgets of an item
-	// that shows one, or did (menuicon.go).
-	icon         *platform.MenuIcon
-	image, label ptr
-	bar          bool // an item of a menu bar, which shows no icon
+	icon     *platform.MenuIcon
+	bar      bool // an item of a menu bar, which shows no icon
+	accel    string
+	// label is what the item shows; parent the item whose submenu holds
+	// it; sep a separator, which only ownerItems lists.
+	label  string
+	parent *nativeItem
+	sep    bool
+	key    ptr // the menuActions key of its action
 }
 
+// menuAction is what an action's activation needs: the item's ID and its
+// window.
+type menuAction struct{ id, windowID, owner int }
+
 var (
+	menuOnce   sync.Once
 	menuOwners int
-	itemsByID  = map[int][]nativeItem{}
+	itemsByID  = map[int][]*nativeItem{}
 	itemRoles  = map[int]string{}
-	// roleKeys are the shortcuts of items with a role, by accel group: the
-	// keyval, lower case, and the modifiers.
-	roleKeys = map[ptr]map[[2]uint32]bool{}
+	// menuActions are the actions' items, by the key their signal has.
+	menuActions = map[ptr]menuAction{}
+	nextAction  ptr
+	// ownerGroups are the owners' action groups.
+	ownerGroups = map[int]ptr{}
+	// ownerItems are the owners' items in the order they show, with
+	// their separators, for the tests that walk menus as they show.
+	ownerItems = map[int][]*nativeItem{}
 
-	cbMenuActivate   ptr
-	cbMenuDeactivate ptr
-	cbPopupRelease   ptr
-	cbMenuMap        ptr
-	cbTrayActivate   ptr
+	gMenuNew                     func() ptr
+	gMenuAppendItem              func(m, item ptr)
+	gMenuAppendSection           func(m ptr, label *byte, section ptr)
+	gMenuInsertItem              func(m ptr, pos int32, item ptr)
+	gMenuRemove                  func(m ptr, pos int32)
+	gMenuItemNew                 func(label, action *byte) ptr
+	gMenuItemSetSubmenu          func(item, sub ptr)
+	gMenuItemSetAttributeValue   func(item ptr, attr *byte, v ptr)
+	gMenuItemSetActionAndTarget  func(item ptr, action *byte, target ptr)
+	gMenuItemSetIcon             func(item, icon ptr)
+	gSimpleActionGroupNew        func() ptr
+	gActionMapAddAction          func(m, action ptr)
+	gActionMapRemoveAction       func(m ptr, name *byte)
+	gSimpleActionNew             func(name *byte, paramType ptr) ptr
+	gSimpleActionNewStateful     func(name *byte, paramType, state ptr) ptr
+	gSimpleActionSetEnabled      func(a ptr, v bool)
+	gSimpleActionSetState        func(a, state ptr)
+	gtkPopoverMenuBarNewFromMdl  func(model ptr) ptr
+	gtkPopoverMenuNewFromMdlFull func(model ptr, flags int32) ptr
+	gtkShortcutControllerNew     func() ptr
+	gtkShortcutControllerSetScp  func(c ptr, scope int32)
+	gtkShortcutControllerAdd     func(c, shortcut ptr)
+	gtkShortcutNew               func(trigger, action ptr) ptr
+	gtkKeyvalTriggerNew          func(keyval, mods uint32) ptr
+	gtkCallbackActionNew         func(cb, data, destroy ptr) ptr
+	gtkAcceleratorName           func(keyval, mods uint32) ptr
+	gActionGetEnabled            func(a ptr) bool
+	gActionGetState              func(a ptr) ptr
 
-	// Menu bars that hide (window.menuHides), and the keys of items with a
-	// role.
-	cbMenuKey, cbCanActivateAccel, cbMenuBarDeactivate ptr
+	cbMenuActivate, cbShortcut, cbMenuKey, cbMenuBarIdle ptr
+
+	gtkWidgetActivate func(w ptr) bool
+	gtkPopoverGetType func() uintptr
 )
+
+func loadMenus() {
+	menuOnce.Do(func() {
+		g, t := libGIO, libGTK
+		mustBind(g, &gMenuNew, "g_menu_new")
+		mustBind(g, &gMenuAppendItem, "g_menu_append_item")
+		mustBind(g, &gMenuAppendSection, "g_menu_append_section")
+		mustBind(g, &gMenuInsertItem, "g_menu_insert_item")
+		mustBind(g, &gMenuRemove, "g_menu_remove")
+		mustBind(g, &gMenuItemNew, "g_menu_item_new")
+		mustBind(g, &gMenuItemSetSubmenu, "g_menu_item_set_submenu")
+		mustBind(g, &gMenuItemSetAttributeValue, "g_menu_item_set_attribute_value")
+		mustBind(g, &gMenuItemSetActionAndTarget, "g_menu_item_set_action_and_target_value")
+		mustBind(g, &gMenuItemSetIcon, "g_menu_item_set_icon")
+		mustBind(g, &gSimpleActionGroupNew, "g_simple_action_group_new")
+		mustBind(g, &gActionMapAddAction, "g_action_map_add_action")
+		mustBind(g, &gActionMapRemoveAction, "g_action_map_remove_action")
+		mustBind(g, &gSimpleActionNew, "g_simple_action_new")
+		mustBind(g, &gSimpleActionNewStateful, "g_simple_action_new_stateful")
+		mustBind(g, &gSimpleActionSetEnabled, "g_simple_action_set_enabled")
+		mustBind(g, &gSimpleActionSetState, "g_simple_action_set_state")
+		mustBind(t, &gtkPopoverMenuBarNewFromMdl, "gtk_popover_menu_bar_new_from_model")
+		mustBind(t, &gtkPopoverMenuNewFromMdlFull, "gtk_popover_menu_new_from_model_full")
+		mustBind(t, &gtkShortcutControllerNew, "gtk_shortcut_controller_new")
+		mustBind(t, &gtkShortcutControllerSetScp, "gtk_shortcut_controller_set_scope")
+		mustBind(t, &gtkShortcutControllerAdd, "gtk_shortcut_controller_add_shortcut")
+		mustBind(t, &gtkShortcutNew, "gtk_shortcut_new")
+		mustBind(t, &gtkKeyvalTriggerNew, "gtk_keyval_trigger_new")
+		mustBind(t, &gtkCallbackActionNew, "gtk_callback_action_new")
+		mustBind(t, &gtkAcceleratorName, "gtk_accelerator_name")
+		mustBind(g, &gActionGetEnabled, "g_action_get_enabled")
+		mustBind(g, &gActionGetState, "g_action_get_state")
+		mustBind(t, &gtkWidgetActivate, "gtk_widget_activate")
+		mustBind(t, &gtkPopoverGetType, "gtk_popover_get_type")
+	})
+}
 
 // modifierMask holds the GDK modifiers that make a key a shortcut: Shift,
 // Control, Alt, Super, Hyper and Meta.
@@ -72,142 +162,200 @@ var editCommands = map[string]string{
 }
 
 func initMenuCallbacks() {
-	cbMenuActivate = purego.NewCallback(func(item, data ptr) {
-		if settingState {
-			return
-		}
-		b := theBackend
-		id := int(data)
-		// A submenu may have focus. Resolve this native item's window, as
-		// the same Go item may appear in several windows' menu bars.
-		var w *window
-		for _, n := range itemsByID[id] {
-			if n.item == item && n.windowID != 0 {
-				w = b.window(ptr(n.windowID))
-				if w == nil {
-					return
-				}
-				break
-			}
-		}
-		if cmd, ok := editCommands[itemRoles[id]]; ok {
-			if w == nil {
-				for _, x := range b.windows {
-					if !x.closed && gtkWindowIsActive(x.win) {
-						w = x
-						break
-					}
+	cbMenuActivate = purego.NewCallback(func(action, param, data ptr) {
+		if a, ok := menuActions[data]; ok {
+			for _, n := range itemsByID[a.id] {
+				if n.owner == a.owner && n.action == action {
+					n.toggle()
 				}
 			}
-			var v *window
-			if w != nil {
-				v = w.focusedWebView()
-			}
-			if v != nil {
-				// The page of a web view in the content has the keyboard.
-				webkitWebViewExecuteEditingCommand(v.web, cs(cmd))
-			} else if w != nil {
-				if w.surface != nil {
-					role := itemRoles[id]
-					w.h.SurfaceEvent(platform.SurfaceEvent{Kind: platform.SurfaceCommand, Text: role})
-				} else {
-					webkitWebViewExecuteEditingCommand(w.web, cs(cmd))
-				}
-			}
-			return
-		}
-		if w != nil {
-			w.h.MenuItemClicked(id)
-		} else {
-			b.h.MenuItemClicked(id)
+			activateItem(a.id, a.windowID)
 		}
 	})
-	cbMenuDeactivate = purego.NewCallback(func(menu, loop ptr) {
-		gMainLoopQuit(loop)
-	})
-	// The first release a menu hears, within GTK's MENU_SHELL_TIMEOUT
-	// (500 ms) of the press that opened it, leaves the menu open
-	// (PopupMenu); a later one, as a quick click on an item, goes to GTK.
-	// The time is a GdkEventButton's, at 20.
-	cbPopupRelease = purego.NewCallback(func(menu, event, _ ptr) bool {
-		if menu != opening.menu {
-			return false
-		}
-		opening.menu = 0
-		return field[uint32](event, 20)-opening.at <= 500
-	})
-	cbMenuMap = purego.NewCallback(func(menu, data ptr) {
-		if w := theBackend.window(data); w != nil {
-			w.enableEditItems()
-		}
-	})
-	// Alt pressed and released alone, or F10, show a menu bar that hides.
-	cbMenuKey = purego.NewCallback(func(widget, event, data ptr) bool {
-		w := theBackend.window(data)
+	cbShortcut = purego.NewCallback(func(widget, args, data ptr) bool { return shortcutActivated(data) })
+	// Alt pressed and released alone, or F10, show a menu bar that hides:
+	// GTK's own F10 opens only a bar that shows. data is the window's ID,
+	// shifted, with 1 for a release.
+	cbMenuKey = purego.NewCallback(func(controller ptr, keyval, keycode, state uint32, data ptr) bool {
+		w := theBackend.window(data >> 1)
 		if w == nil {
 			return false
 		}
-		// The shortcuts of items with a role are the content's keys too, as
-		// Ctrl+C, Edit › Copy's, which interrupts in a terminal: GTK would
-		// run its accelerators first, so the content gets them first, and
-		// GTK runs those it leaves. The app's own items go first, as on macOS.
-		if field[int32](event, 0) == 8 && w.surface != nil { // GDK_KEY_PRESS
-			k := [2]uint32{gdkKeyvalToLower(field[uint32](event, 28)), field[uint32](event, 24) & modifierMask}
-			if roleKeys[w.accel][k] {
-				if gtkWindowPropagateKeyEvent(w.win, event) {
-					return true
-				}
-				// GTK drops the shortcut of an item made insensitive as the
-				// content was when its menu last opened, not as it is now.
-				w.enableEditItems()
-			}
-		}
-		if !w.menuHides() || w.menubar == 0 || gtkWidgetGetVisible(w.menubar) {
-			w.altAlone = false
-			return false
-		}
-		// GdkEventKey: type 0, state 24, keyval 28.
-		press := field[int32](event, 0) == 8 // GDK_KEY_PRESS
-		state, key := field[uint32](event, 24), field[uint32](event, 28)
-		alt := key == 0xffe9 || key == 0xffea // Alt_L, Alt_R
-		switch {
-		case press && key == 0xffc7 && state&modifierMask == 0: // F10
-			w.revealMenu()
-			return true
-		case press:
-			w.altAlone = alt && state&modifierMask == 0
-		case alt && w.altAlone:
-			w.altAlone = false
-			w.revealMenu()
-		default:
-			w.altAlone = false
+		return w.menuKey(data&1 == 0, keyval, state)
+	})
+	cbMenuBarIdle = purego.NewCallback(func(data ptr) bool {
+		if w := theBackend.window(data); w != nil {
+			w.menuBarClosed()
 		}
 		return false
 	})
-	// GTK activates the shortcuts of widgets on screen only: a menu bar that
-	// hides keeps its own.
-	cbCanActivateAccel = purego.NewCallback(func(widget ptr, signal uint32, data ptr) bool {
-		w := theBackend.window(data)
-		return w != nil && w.menuHides()
-	})
-	cbMenuBarDeactivate = purego.NewCallback(func(shell, data ptr) {
-		if w := theBackend.window(data); w != nil && w.menuHides() {
-			gtkWidgetHide(shell)
-		}
-	})
-	// A panel activates an icon it can tell a double click from: GNOME's
-	// AppIndicator extension sends AppIndicator::activate when its icon is
-	// double-clicked.
-	cbTrayActivate = purego.NewCallback(func(ind, x, y, data ptr) {
-		if t := theBackend.trays[int(data)]; t != nil && t.h != nil {
-			t.h.Clicked()
-		}
-	})
 }
+
+// menuKey reveals a menu bar that hides at Alt alone or F10, and reports
+// whether it took the key.
+func (w *window) menuKey(press bool, keyval, state uint32) bool {
+	if w.capturing() || !w.menuHides() || w.menubar == 0 || gtkWidgetGetVisible(w.menubar) {
+		w.altAlone = false
+		return false
+	}
+	alt := keyval == 0xffe9 || keyval == 0xffea // Alt_L, Alt_R
+	switch {
+	case press && keyval == 0xffc7 && state&modifierMask == 0: // F10
+		w.revealMenu()
+		return true
+	case press:
+		w.altAlone = alt && state&modifierMask == 0
+	case alt && w.altAlone:
+		w.altAlone = false
+		w.revealMenu()
+	default:
+		w.altAlone = false
+	}
+	return false
+}
+
+// revealMenu shows a menu bar that hides and opens its first menu, as F10
+// does to one that shows. The bar hides again once its menus closed.
+func (w *window) revealMenu() {
+	item := gtkWidgetGetFirstChild(w.menubar) // a GtkPopoverMenuBarItem
+	if item == 0 {
+		return
+	}
+	gtkWidgetSetVisible(w.menubar, true)
+	for i := item; i != 0; i = gtkWidgetGetNextSibling(i) {
+		if p := menuBarPopover(i); p != 0 && !w.revealed[p] {
+			if w.revealed == nil {
+				w.revealed = map[ptr]bool{}
+			}
+			w.revealed[p] = true
+			connectFunc(p, "closed", func(ptr) { gIdleAddFull(0, cbMenuBarIdle, ptr(w.id), 0) })
+		}
+	}
+	gtkWidgetActivate(item) // opens its menu, as a click does
+}
+
+// menuBarPopover returns the popover of an item of a menu bar, or 0.
+func menuBarPopover(item ptr) ptr {
+	for c := gtkWidgetGetFirstChild(item); c != 0; c = gtkWidgetGetNextSibling(c) {
+		if gTypeCheckInstanceIsA(c, gtkPopoverGetType()) {
+			return c
+		}
+	}
+	return 0
+}
+
+// menuBarOpen reports whether a menu of a menu bar shows.
+func menuBarOpen(bar ptr) bool {
+	for i := gtkWidgetGetFirstChild(bar); i != 0; i = gtkWidgetGetNextSibling(i) {
+		if p := menuBarPopover(i); p != 0 && gtkWidgetGetVisible(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// menuBarClosed hides a revealed menu bar once no menu of it shows: going
+// from one menu to the next closes the first before it opens the next.
+func (w *window) menuBarClosed() {
+	if w.menubar != 0 && w.menuHides() && !menuBarOpen(w.menubar) {
+		gtkWidgetSetVisible(w.menubar, false)
+	}
+}
+
+// shortcutActivated runs the item whose shortcut was pressed, of the
+// menuActions key, unless it is disabled or hidden, and reports whether
+// it ran.
+func shortcutActivated(key ptr) bool {
+	a, ok := menuActions[key]
+	if !ok {
+		return false
+	}
+	if w := theBackend.window(ptr(a.windowID)); w != nil {
+		if w.capturing() {
+			// The content records the keys pressed: the key goes on to it.
+			return false
+		}
+		// GTK runs the shortcut of an item enabled as the content is now.
+		w.enableEditItems()
+	}
+	for _, n := range itemsByID[a.id] {
+		if n.owner == a.owner && (!n.visible || n.action != 0 && !gActionGetEnabled(n.action)) {
+			return false
+		}
+	}
+	activateItem(a.id, a.windowID)
+	return true
+}
+
+// capturing reports whether the window's content takes every key first
+// (surface.CaptureKeys).
+func (w *window) capturing() bool { return w.surface != nil && w.surface.capture }
+
+// toggle changes the check of a check or radio item the user chose, as
+// GTK 3's check items did: the app sets it as it likes after.
+func (n *nativeItem) toggle() {
+	switch {
+	case n.radio:
+		gSimpleActionSetState(n.action, gVariantNewString(cs("on")))
+	case n.check:
+		state := gActionGetState(n.action)
+		on := gVariantGetBoolean(state)
+		gVariantUnref(state)
+		gSimpleActionSetState(n.action, gVariantNewBoolean(!on))
+	}
+}
+
+// activateItem runs what an item of id does, in the window of windowID.
+func activateItem(id, windowID int) {
+	b := theBackend
+	w := b.window(ptr(windowID))
+	if cmd, ok := editCommands[itemRoles[id]]; ok {
+		if w == nil {
+			for _, x := range b.windows {
+				if !x.closed && !x.popover && gtkWindowIsActive(x.win) {
+					w = x
+					break
+				}
+			}
+		}
+		var v *window
+		if w != nil {
+			v = w.focusedWebView()
+		}
+		switch {
+		case v != nil:
+			// The page of a web view in the content has the keyboard.
+			webkitWebViewExecuteEditingCommand(v.web, cs(cmd))
+		case w != nil && w.surface != nil:
+			w.h.SurfaceEvent(platform.SurfaceEvent{Kind: platform.SurfaceCommand, Text: itemRoles[id]})
+		case w != nil:
+			webkitWebViewExecuteEditingCommand(w.web, cs(cmd))
+		}
+		return
+	}
+	if w != nil {
+		w.h.MenuItemClicked(id)
+	} else {
+		b.h.MenuItemClicked(id)
+	}
+}
+
+// radioParam is the parameter type of radio items' actions, made once.
+var radioParam ptr
 
 func newOwner() int {
 	menuOwners++
 	return menuOwners
+}
+
+// ownerGroup returns the action group of an owner.
+func ownerGroup(owner int) ptr {
+	g := ownerGroups[owner]
+	if g == 0 {
+		g = gSimpleActionGroupNew()
+		ownerGroups[owner] = g
+	}
+	return g
 }
 
 func dropOwner(owner int) {
@@ -232,79 +380,211 @@ func dropOwner(owner int) {
 			itemsByID[id] = kept
 		}
 	}
-}
-
-// buildMenu fills a GtkMenuShell with items; bar is a menu bar's, whose
-// own items show no icons.
-func buildMenu(shell ptr, m *platform.Menu, accel ptr, owner, windowID int, bar bool) {
-	for _, it := range m.Items {
-		gtkMenuShellAppend(shell, buildItem(it, accel, owner, windowID, bar))
-	}
-}
-
-func buildItem(it *platform.MenuItem, accel ptr, owner, windowID int, bar bool) ptr {
-	var item ptr
-	check := false
-	switch it.Type {
-	case platform.MenuItemSeparator:
-		item = gtkSeparatorMenuItemNew()
-	case platform.MenuItemCheckbox, platform.MenuItemRadio:
-		item = gtkCheckMenuItemNewWithLabel(cs(it.LabelWithSubtitleAndBadge()))
-		gtkCheckMenuItemSetDrawAsRadio(item, it.Type == platform.MenuItemRadio)
-		check = true
-	default:
-		item = gtkMenuItemNewWithLabel(cs(it.LabelWithSubtitleAndBadge()))
-	}
-	if it.Submenu != nil {
-		sub := gtkMenuNew()
-		if windowID != 0 {
-			connect(sub, "map", cbMenuMap, ptr(windowID))
+	for k, a := range menuActions {
+		if a.owner == owner {
+			delete(menuActions, k)
 		}
-		buildMenu(sub, it.Submenu, accel, owner, windowID, false)
-		gtkMenuItemSetSubmenu(item, sub)
-	} else if it.Type != platform.MenuItemSeparator {
-		connect(item, "activate", cbMenuActivate, ptr(it.ID))
+	}
+	// The items' actions and submenus are theirs until now, to show and
+	// hide them: the group and the models hold references of their own
+	// while GTK shows them.
+	for _, n := range ownerItems[owner] {
+		if n.action != 0 {
+			gObjectUnref(n.action)
+			n.action = 0
+		}
+		if n.sub != 0 {
+			gObjectUnref(n.sub)
+			n.sub = 0
+		}
+	}
+	delete(ownerItems, owner)
+	if g := ownerGroups[owner]; g != 0 {
+		delete(ownerGroups, owner)
+		gObjectUnref(g)
+	}
+}
+
+// menuBuild builds the menus of an owner.
+type menuBuild struct {
+	owner, windowID int
+	bar             bool // building a menu bar's own items
+	parent          *nativeItem
+	next            int
+	// shortcuts are the items' accelerators, for a window's controller.
+	shortcuts []shortcut
+}
+
+type shortcut struct {
+	key, mods uint32
+	action    ptr // the menuActions key
+	role      bool
+}
+
+// buildMenu returns the GMenu of m's items, in sections between its
+// separators.
+func (mb *menuBuild) buildMenu(m *platform.Menu) ptr {
+	loadMenus()
+	menu := gMenuNew()
+	section := gMenuNew()
+	n := 0
+	for _, it := range m.Items {
+		if it.Type == platform.MenuItemSeparator {
+			ownerItems[mb.owner] = append(ownerItems[mb.owner], &nativeItem{owner: mb.owner, id: it.ID, sep: true, parent: mb.parent, visible: it.Visible})
+			if n > 0 {
+				gMenuAppendSection(menu, nil, section)
+				gObjectUnref(section)
+				section, n = gMenuNew(), 0
+			}
+			continue
+		}
+		if !it.Visible && it.Submenu != nil {
+			continue
+		}
+		item := mb.buildItem(it, section, n)
+		gMenuAppendItem(section, item)
+		gObjectUnref(item)
+		n++
+	}
+	gMenuAppendSection(menu, nil, section)
+	gObjectUnref(section)
+	return menu
+}
+
+// buildItem returns the GMenuItem of it, the n-th of section.
+func (mb *menuBuild) buildItem(it *platform.MenuItem, section ptr, pos int) ptr {
+	n := &nativeItem{owner: mb.owner, id: it.ID, windowID: mb.windowID, section: section, pos: pos,
+		disabled: !it.Enabled, visible: it.Visible, bar: mb.bar, icon: it.Icon,
+		check: it.Type == platform.MenuItemCheckbox, radio: it.Type == platform.MenuItemRadio,
+		label: it.LabelWithSubtitleAndBadge(), parent: mb.parent}
+	n.group = ownerGroup(mb.owner)
+	ownerItems[mb.owner] = append(ownerItems[mb.owner], n)
+	if it.Submenu != nil {
+		// The submenu's items are not the bar's own: they show icons.
+		bar, parent := mb.bar, mb.parent
+		mb.bar, mb.parent = false, n
+		n.sub = mb.buildMenu(it.Submenu)
+		mb.bar, mb.parent = bar, parent
+	} else {
+		mb.next++
+		n.name = "i" + itoa(mb.next)
+		nextAction++
+		key := nextAction
+		n.key = key
+		menuActions[key] = menuAction{id: it.ID, windowID: mb.windowID, owner: mb.owner}
+		switch {
+		case n.radio:
+			state := "off"
+			if it.Checked {
+				state = "on"
+			}
+			// Its parameter is the item's target, "on": GTK hides an item
+			// whose target its action takes no parameter for.
+			if radioParam == 0 {
+				radioParam = gVariantTypeNew(cs("s"))
+			}
+			n.action = gSimpleActionNewStateful(cs(n.name), radioParam, gVariantNewString(cs(state)))
+		case n.check:
+			n.action = gSimpleActionNewStateful(cs(n.name), 0, gVariantNewBoolean(it.Checked))
+		default:
+			n.action = gSimpleActionNew(cs(n.name), 0)
+		}
+		connect(n.action, "activate", cbMenuActivate, key)
+		gSimpleActionSetEnabled(n.action, it.Enabled)
+		if it.Visible {
+			gActionMapAddAction(n.group, n.action)
+		}
 		itemRoles[it.ID] = it.Role
-		if accel != 0 && it.Accelerator != "" {
-			if key, mods, ok := gtkAccelerator(it.Accelerator); ok {
-				gtkWidgetAddAccelerator(item, cs("activate"), accel, key, mods, 1) // GTK_ACCEL_VISIBLE
-				if it.Role != "" {
-					if roleKeys[accel] == nil {
-						roleKeys[accel] = map[[2]uint32]bool{}
-					}
-					roleKeys[accel][[2]uint32{gdkKeyvalToLower(key), mods}] = true
-				}
+		if it.Accelerator != "" {
+			if k, mods, ok := gtkAccelerator(it.Accelerator); ok {
+				n.accel = takeStr(gtkAcceleratorName(k, mods))
+				mb.shortcuts = append(mb.shortcuts, shortcut{key: k, mods: mods, action: key, role: it.Role != ""})
 			}
 		}
 	}
-	applyState(item, it, check)
-	n := nativeItem{owner: owner, item: item, check: check, windowID: windowID, disabled: !it.Enabled, bar: bar}
-	if it.Icon != nil && it.Type != platform.MenuItemSeparator && !bar && setMenuItemIcon != nil {
-		n.icon = it.Icon
-		if windowID != 0 {
-			setMenuItemIcon(&n, it.Icon) // a tray's once its menu is exported
+	itemsByID[it.ID] = append(itemsByID[it.ID], n)
+	return n.menuItem(it)
+}
+
+// menuItem returns a GMenuItem showing it as n.
+func (n *nativeItem) menuItem(it *platform.MenuItem) ptr {
+	label := strings.ReplaceAll(it.LabelWithSubtitleAndBadge(), "_", "__")
+	item := gMenuItemNew(cs(label), nil)
+	if n.sub != 0 {
+		gMenuItemSetSubmenu(item, n.sub)
+	} else {
+		var target ptr
+		if n.radio {
+			target = gVariantNewString(cs("on"))
+		}
+		gMenuItemSetActionAndTarget(item, cs("m"+itoa(n.owner)+"."+n.name), target)
+		gMenuItemSetAttributeValue(item, cs("hidden-when"), gVariantNewString(cs("action-missing")))
+		if n.accel != "" {
+			gMenuItemSetAttributeValue(item, cs("accel"), gVariantNewString(cs(n.accel)))
 		}
 	}
-	itemsByID[it.ID] = append(itemsByID[it.ID], n)
+	if it.Icon != nil && !n.bar && setMenuItemIcon != nil {
+		setMenuItemIcon(item, it.Icon)
+	}
 	return item
 }
 
-// settingState is true while a check item is changed programmatically:
-// gtk_check_menu_item_set_active emits "activate" as if the user clicked.
-var settingState bool
+// itoa is strconv.Itoa for small numbers.
+func itoa(i int) string {
+	if i == 0 {
+		return "0"
+	}
+	var b [20]byte
+	n := len(b)
+	for ; i > 0; i /= 10 {
+		n--
+		b[n] = byte('0' + i%10)
+	}
+	return string(b[n:])
+}
 
-func applyState(item ptr, it *platform.MenuItem, check bool) {
-	gtkWidgetSetSensitive(item, it.Enabled)
-	gtkWidgetSetNoShowAll(item, !it.Visible)
-	gtkWidgetSetVisible(item, it.Visible)
-	if check {
-		settingState = true
-		gtkCheckMenuItemSetActive(item, it.Checked)
-		settingState = false
+// installShortcuts gives a window the shortcuts of its menu bar's items,
+// replacing those it had.
+func (w *window) installShortcuts(list []shortcut) {
+	for _, c := range []*ptr{&w.shortcuts, &w.roleShortcuts} {
+		if *c != 0 {
+			gtkWidgetRemoveController(w.win, *c)
+			*c = 0
+		}
 	}
-	if it.ToolTip != "" {
-		gtkWidgetSetTooltipText(item, cs(it.ToolTip))
+	w.roleKeys = map[[2]uint32]ptr{}
+	if len(list) == 0 {
+		return
 	}
+	controller := func(phase int32) ptr {
+		c := gtkShortcutControllerNew()
+		gtkShortcutControllerSetScp(c, 1) // GTK_SHORTCUT_SCOPE_MANAGED: the window's
+		gtkEventControllerSetPropagationPhase(c, phase)
+		gtkWidgetAddController(w.win, c)
+		return c
+	}
+	for _, s := range list {
+		c := &w.shortcuts
+		phase := int32(1) // GTK_PHASE_CAPTURE
+		if s.role && w.surface != nil {
+			c, phase = &w.roleShortcuts, 2 // GTK_PHASE_BUBBLE
+			w.roleKeys[[2]uint32{gdkKeyvalToLower(s.key), s.mods}] = s.action
+		}
+		if *c == 0 {
+			*c = controller(phase)
+		}
+		gtkShortcutControllerAdd(*c, gtkShortcutNew(gtkKeyvalTriggerNew(s.key, s.mods), gtkCallbackActionNew(cbShortcut, s.action, 0)))
+	}
+}
+
+// roleKey runs the item with a role whose shortcut a key is, which a web
+// view under native UI left unhandled, and reports whether there was one.
+func (w *window) roleKey(keyval, state uint32) bool {
+	key, ok := w.roleKeys[[2]uint32{gdkKeyvalToLower(keyval), state & modifierMask}]
+	if !ok {
+		return false
+	}
+	return shortcutActivated(key)
 }
 
 var gdkKeyNames = map[string]string{
@@ -376,40 +656,56 @@ func (w *window) SetMenu(m *platform.Menu) {
 	w.installMenu(m)
 }
 
-// installMenu replaces the menu bar at the top of the window.
+// installMenu replaces the menu bar at the top of the window, and the
+// shortcuts of its items.
 func (w *window) installMenu(m *platform.Menu) {
 	if w.menubar != 0 {
-		gtkWidgetDestroy(w.menubar)
+		gtkBoxRemove(w.box, w.menubar)
 		w.menubar = 0
+		gtkWidgetInsertActionGroup(w.win, cs("m"+itoa(w.owner)), 0)
 		dropOwner(w.owner)
-		// Accelerators live in the group; start with a fresh one.
-		gtkWindowRemoveAccelGroup(w.win, w.accel)
-		gObjectUnref(w.accel)
-		delete(roleKeys, w.accel)
-		w.accel = gtkAccelGroupNew()
-		gtkWindowAddAccelGroup(w.win, w.accel)
+		w.owner = 0
 	}
-	if m == nil || len(m.Items) == 0 {
+	w.menuSpec = m
+	defer w.insetsChanged()
+	if m == nil || len(m.Items) == 0 || w.popover {
+		w.installShortcuts(nil)
 		return
 	}
 	w.owner = newOwner()
-	w.menubar = gtkMenuBarNew()
-	buildMenu(w.menubar, m, w.accel, w.owner, w.id, true)
-	gtkBoxPackStart(w.box, w.menubar, false, false, 0)
-	gtkBoxReorderChild(w.box, w.menubar, 0)
-	gtkWidgetShowAll(w.menubar)
+	mb := &menuBuild{owner: w.owner, windowID: w.id, bar: true}
+	model := mb.buildMenu(m)
+	gtkWidgetInsertActionGroup(w.win, cs("m"+itoa(w.owner)), ownerGroup(w.owner))
+	w.menubar = gtkPopoverMenuBarNewFromMdl(model)
+	gObjectUnref(model)
+	gtkBoxPrepend(w.box, w.menubar)
+	w.revealed = nil
+	if w.menuKeys == 0 {
+		w.menuKeys = gtkEventControllerKeyNew()
+		gtkEventControllerSetPropagationPhase(w.menuKeys, 1) // GTK_PHASE_CAPTURE
+		connect(w.menuKeys, "key-pressed", cbMenuKey, ptr(w.id)<<1)
+		connect(w.menuKeys, "key-released", cbMenuKey, ptr(w.id)<<1|1)
+		gtkWidgetAddController(w.win, w.menuKeys)
+	}
 	// The bar shows as menuHides says, whatever shows the window.
-	gtkWidgetSetNoShowAll(w.menubar, true)
 	gtkWidgetSetVisible(w.menubar, !w.menuHides())
-	data := ptr(w.id)
-	connect(w.menubar, "can-activate-accel", cbCanActivateAccel, data)
-	connect(w.menubar, "deactivate", cbMenuBarDeactivate, data)
+	// The edit items are as the content can act on them as the bar opens.
+	press := gtkGestureClickNew()
+	gtkEventControllerSetPropagationPhase(press, 1) // GTK_PHASE_CAPTURE
+	// pressed takes the number of presses and the point, in doubles.
+	connectInt(press, "pressed", func(int32) { w.enableEditItems() })
+	gtkWidgetAddController(w.menubar, press)
+	w.installShortcuts(mb.shortcuts)
+	if showMenuIcons != nil {
+		showMenuIcons(w.menubar)
+	}
 }
 
 func (w *window) SetAutoHideMenu(v bool) {
 	w.autoHideMenu = v
 	if w.menubar != 0 {
 		gtkWidgetSetVisible(w.menubar, !w.menuHides())
+		w.insetsChanged()
 	}
 }
 
@@ -418,61 +714,79 @@ func (w *window) SetAutoHideMenu(v bool) {
 // whole screen, and any in a window with a hidden title bar, whose page
 // draws the title bar at the top of the window, with the window buttons
 // over it: a bar above would push both down, under the menus. Windows
-// leaves such a window no menu bar either.
+// leaves such a window no menu bar either. GTK 4 shows such a bar, and
+// opens its first menu, at F10 (gtk_window_set_handle_menubar_accel).
 func (w *window) menuHides() bool {
 	return w.autoHideMenu || w.state&stateFullscreen != 0 || w.hiddenTitleBar()
-}
-
-// revealMenu shows a menu bar that hides and opens its first menu, as F10
-// does in GTK, while the key event is current: the menu grabs its device.
-// The bar hides again when its menus close.
-func (w *window) revealMenu() {
-	gtkWidgetShow(w.menubar)
-	// The menu opens under its item: lay the bar out now.
-	gtkContainerCheckResize(w.win)
-	if item := firstMenu(w.menubar); item != 0 {
-		gtkWidgetMnemonicActivate(item, false) // as the item's mnemonic
-	} else {
-		gtkWidgetHide(w.menubar) // nothing to open, so no deactivate to come
-	}
-}
-
-// firstMenu returns the first menu of a menu bar that the user can open,
-// or 0.
-func firstMenu(bar ptr) ptr {
-	list := gtkContainerGetChildren(bar)
-	defer gListFree(list)
-	for node := list; node != 0; node = field[ptr](node, 8) {
-		if item := field[ptr](node, 0); gtkWidgetGetVisible(item) && gtkWidgetIsSensitive(item) {
-			return item
-		}
-	}
-	return 0
 }
 
 func (b *Backend) UpdateMenuItem(it *platform.MenuItem) {
 	// New windows build the application menu as it is now.
 	b.appMenu.Apply(it)
-	for i := range itemsByID[it.ID] {
-		n := &itemsByID[it.ID][i]
-		if it.Type != platform.MenuItemSeparator {
-			if n.label != 0 {
-				gtkLabelSetLabel(n.label, cs(it.LabelWithSubtitleAndBadge()))
-			} else {
-				gtkMenuItemSetLabel(n.item, cs(it.LabelWithSubtitleAndBadge()))
+	var rebuild []*window
+	for _, n := range itemsByID[it.ID] {
+		if n.sub != 0 && n.visible != it.Visible {
+			// A submenu shows or hides with its menu built again.
+			if w := b.window(ptr(n.windowID)); w != nil && w.owner == n.owner {
+				rebuild = append(rebuild, w)
 			}
-			if it.Icon != n.icon && !n.bar && setMenuItemIcon != nil {
-				n.icon = it.Icon
-				setMenuItemIcon(n, it.Icon)
+			continue
+		}
+		n.update(it)
+	}
+	for _, w := range rebuild {
+		w.installMenu(w.menuSpec)
+	}
+	if trayMenuItemUpdated != nil {
+		trayMenuItemUpdated(it)
+	}
+	if showMenuIcons != nil && it.Icon != nil {
+		// The item's buttons are new.
+		for _, w := range b.windows {
+			if w.menubar != 0 {
+				showMenuIcons(w.menubar)
 			}
 		}
-		applyState(n.item, it, n.check)
-		n.disabled = !it.Enabled
+		for _, p := range b.popups {
+			showMenuIcons(p)
+		}
 	}
 }
 
+// update shows a native item as it is now.
+func (n *nativeItem) update(it *platform.MenuItem) {
+	n.disabled, n.icon, n.label = !it.Enabled, it.Icon, it.LabelWithSubtitleAndBadge()
+	if n.action != 0 {
+		gSimpleActionSetEnabled(n.action, it.Enabled)
+		switch {
+		case n.radio:
+			state := "off"
+			if it.Checked {
+				state = "on"
+			}
+			gSimpleActionSetState(n.action, gVariantNewString(cs(state)))
+		case n.check:
+			gSimpleActionSetState(n.action, gVariantNewBoolean(it.Checked))
+		}
+		if it.Visible != n.visible {
+			if it.Visible {
+				gActionMapAddAction(n.group, n.action)
+			} else {
+				gActionMapRemoveAction(n.group, cs(n.name))
+			}
+		}
+	}
+	n.visible = it.Visible
+	// The label, icon and accelerator are the GMenuItem's: a new one in
+	// its place.
+	item := n.menuItem(it)
+	gMenuRemove(n.section, int32(n.pos))
+	gMenuInsertItem(n.section, int32(n.pos), item)
+	gObjectUnref(item)
+}
+
 // enableEditItems makes the items of the edit roles in the window's menu
-// bar and popups sensitive as the native UI it shows can act on them.
+// bar and popups enabled as the native UI it shows can act on them.
 // Those of a page keep the app's state: what a page would do is not known
 // before.
 func (w *window) enableEditItems() {
@@ -482,26 +796,21 @@ func (w *window) enableEditItems() {
 			continue
 		}
 		for _, n := range itemsByID[id] {
-			if n.windowID != w.id {
+			if n.windowID != w.id || n.action == 0 {
 				continue
 			}
 			on := !n.disabled
 			if on && native {
 				on = w.h.SurfaceEvent(platform.SurfaceEvent{Kind: platform.SurfaceCommandEnabled, Text: role})
 			}
-			gtkWidgetSetSensitive(n.item, on)
+			gSimpleActionSetEnabled(n.action, on)
 		}
 	}
 }
 
-// opening is the menu shown last by a press, and when the press went
-// down, until the menu hears its first release (PopupMenu).
-var opening struct {
-	menu ptr
-	at   uint32
-}
-
-// PopupMenu shows a context menu and blocks until it is dismissed.
+// PopupMenu shows a context menu and blocks until it is dismissed: a
+// GtkPopoverMenu over the window's content, at pos or where the button
+// was last pressed there, its submenus opening beside it.
 func (b *Backend) PopupMenu(m *platform.Menu, pw platform.Window, pos *platform.Point) {
 	// GTK positions menus relative to a window: the given one, else the
 	// active one.
@@ -509,7 +818,7 @@ func (b *Backend) PopupMenu(m *platform.Menu, pw platform.Window, pos *platform.
 	if w == nil || w.closed {
 		w = nil
 		for _, x := range b.windows {
-			if !x.closed && gtkWindowIsActive(x.win) {
+			if !x.closed && !x.popover && gtkWindowIsActive(x.win) {
 				w = x
 				break
 			}
@@ -518,337 +827,48 @@ func (b *Backend) PopupMenu(m *platform.Menu, pw platform.Window, pos *platform.
 	if w == nil {
 		return // nowhere to show it
 	}
+	w = w.top()
 	owner := newOwner()
 	defer dropOwner(owner)
-	menu := gtkMenuNew()
-	buildMenu(menu, m, 0, owner, w.id, false)
-	w.enableEditItems()
-	gtkWidgetShowAll(menu)
-	event, anchor := w.popupTrigger(), w.contentWindow()
-	const northWest = 1 // GDK_GRAVITY_NORTH_WEST
-	corner := int32(northWest)
+	mb := &menuBuild{owner: owner, windowID: w.id}
+	model := mb.buildMenu(m)
+	defer gObjectUnref(model)
+	const nested = 1 // GTK_POPOVER_MENU_NESTED
+	popover := gtkPopoverMenuNewFromMdlFull(model, nested)
+	gtkWidgetInsertActionGroup(popover, cs("m"+itoa(owner)), ownerGroup(owner))
+	anchor := w.contentWidget()
+	gtkWidgetSetParent(popover, anchor)
+	defer gtkWidgetUnparent(popover)
+	gtkPopoverSetHasArrow(popover, false)
+	gtkPopoverSetPosition(popover, 3) // GTK_POS_BOTTOM
+	gtkWidgetSetHalign(popover, 1)    // GTK_ALIGN_START
 	if m.RightToLeft {
-		// GTK_TEXT_DIR_RTL lays the menu out from the right (its items
-		// take the default direction, which GTK takes from the locale),
-		// and GDK_GRAVITY_NORTH_EAST opens it to the left of the point.
-		gtkWidgetSetDirection(menu, 2)
-		corner = 3
+		gtkWidgetSetDirection(popover, 2) // GTK_TEXT_DIR_RTL
+		gtkWidgetSetHalign(popover, 2)    // GTK_ALIGN_END
 	}
+	var x, y float64
 	switch {
-	case pos != nil && anchor != 0:
-		gtkMenuPopupAtRect(menu, anchor, &gdkRectangle{X: int32(pos.X), Y: int32(pos.Y), Width: 1, Height: 1}, northWest, corner, event)
-	case event != 0:
-		gtkMenuPopupAtPointer(menu, event)
-	case anchor != 0:
-		// No mouse press to anchor to: at the pointer.
-		var x, y int32
-		pointer := gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault()))
-		gdkWindowGetDevicePosition(anchor, pointer, &x, &y, nil)
-		gtkMenuPopupAtRect(menu, anchor, &gdkRectangle{X: x, Y: y, Width: 1, Height: 1}, northWest, northWest, 0)
+	case pos != nil:
+		x, y = float64(pos.X), float64(pos.Y)
+	case w.press.hasPressed:
+		x, y = w.toWidget(anchor, w.press.x, w.press.y)
+	default:
+		x, y = float64(gtkWidgetGetWidth(anchor))/2, float64(gtkWidgetGetHeight(anchor))/2
 	}
-	if !gtkWidgetGetVisible(menu) {
-		// GTK could not show it: there is no dismissal to wait for.
-		gtkWidgetDestroy(menu)
-		return
+	gtkPopoverSetPointingTo(popover, &gdkRectangle{X: int32(x), Y: int32(y), Width: 1, Height: 1})
+	w.enableEditItems()
+	closed := false
+	key := connectFunc(popover, "closed", func(ptr) { closed = true })
+	defer handlers.drop(key)
+	if showMenuIcons != nil {
+		showMenuIcons(popover)
 	}
-	if b.onX11 && os.Getenv("WAYLAND_DISPLAY") != "" && event != 0 && field[int32](event, 0) == 4 { // GDK_BUTTON_PRESS
-		// GTK keeps a menu open on the release of the press that opened it,
-		// within MENU_SHELL_TIMEOUT, unless the pointer entered an item
-		// since. Under XWayland it enters one at the release, as the
-		// compositor gives the pointer to the menu's window, and the menu
-		// closed as soon as it opened.
-		outer := opening
-		opening.menu, opening.at = menu, field[uint32](event, 20)
-		defer func() { opening = outer }()
-		connect(menu, "button-release-event", cbPopupRelease, 0)
-	}
-	loop := gMainLoopNew(0, false)
-	connect(menu, "deactivate", cbMenuDeactivate, loop)
-	b.popups = append(b.popups, menu)
-	b.quitLoops = append(b.quitLoops, loop)
-	gMainLoopRun(loop)
-	b.quitLoops = b.quitLoops[:len(b.quitLoops)-1]
+	b.popups = append(b.popups, popover)
+	b.popupOwners = append(b.popupOwners, owner)
+	gtkPopoverPopup(popover)
+	b.runModal(func() bool { return closed }, func() { gtkPopoverPopdown(popover) })
 	b.popups = b.popups[:len(b.popups)-1]
-	gMainLoopUnref(loop)
-	gtkWidgetDestroy(menu)
-}
-
-// Tray icons use AppIndicator (StatusNotifierItem), which shows a menu on
-// a click. A panel can activate the icon, a double click on GNOME's
-// indicators, and the library reports that as the "activate" signal while
-// a handler is connected.
-type tray struct {
-	b       *Backend
-	h       platform.TrayHandler
-	id      int
-	name    string // the indicator's ID (trayName)
-	ind     ptr
-	menu    ptr
-	owner   int
-	iconDir string
-	icons   int
-	// activate is the handler of the "activate" signal, 0 while the icon
-	// does not answer activation.
-	activate uint64
-	// dark is the desktop's color scheme, as last told. image is the PNG
-	// the icon shows, and template whether it is black and transparent,
-	// which the icon shows white while the desktop prefers dark, as macOS
-	// tints a template image.
-	dark     bool
-	image    []byte
-	template bool
-	// title, tip and spec are the title, tooltip and menu the app set
-	// last, and pending tells that some waited for the watcher
-	// (trayhost.go).
-	title, tip string
-	spec       *platform.Menu
-	pending    bool
-}
-
-func (b *Backend) NewTray(id string, h platform.TrayHandler) (platform.Tray, error) {
-	if appIndicatorNew == nil {
-		return nil, fmt.Errorf("mygo: tray icons need libayatana-appindicator3: %w", platform.ErrUnsupported)
-	}
-	traysAppearanceChanged = b.traysAppearance
-	watchTrayWatcher()
-	b.nextTray++
-	t := &tray{b: b, h: h, id: b.nextTray, dark: desktopDark()}
-	t.name = b.trayName(id, goStr(gGetPrgname()), t.id)
-	t.ind = appIndicatorNew(cs(t.name), cs("application-x-executable"), 0) // APPLICATION_STATUS
-	if t.ind == 0 {
-		return nil, fmt.Errorf("mygo: libayatana-appindicator3 made no tray icon: %w", platform.ErrUnsupported)
-	}
-	appIndicatorSetStatus(t.ind, 1) // ACTIVE
-	// AppIndicator only shows up once it has a menu.
-	t.SetMenu(&platform.Menu{})
-	b.trays[t.id] = t
-	return t, nil
-}
-
-// trayName is the indicator's ID, its StatusNotifierItem Id, which the
-// icon is given as it is made. A panel keeps its settings for an icon by
-// it, as KDE Plasma keeps whether it shows the icon, and with no watcher
-// libayatana's fallback window is of that class. An icon of an ID is
-// named after the program and the ID, which then stays across launches,
-// and is apart from other apps' icons of that ID; an ID another of the
-// app's icons has takes a number after it. An icon of no ID is named
-// after the program and its number among the app's icons, which stays
-// too as the app makes its icons in the same order.
-func (b *Backend) trayName(id, program string, n int) string {
-	if id == "" {
-		id = strconv.Itoa(n)
-	}
-	if program == "" {
-		program = "mygo"
-	}
-	base := program + "-" + id
-	taken := func(name string) bool {
-		for _, t := range b.trays {
-			if t.name == name {
-				return true
-			}
-		}
-		return false
-	}
-	name := base
-	for i := 2; taken(name); i++ {
-		name = fmt.Sprintf("%s-%d", base, i)
-	}
-	return name
-}
-
-func (t *tray) SetImage(data []byte, template bool) error {
-	if t.held() {
-		t.image, t.template = data, template
-		return nil
-	}
-	img := data
-	if template && t.dark {
-		var err error
-		if img, err = whiten(data); err != nil {
-			return err
-		}
-	}
-	if t.iconDir == "" {
-		dir, err := os.MkdirTemp("", "mygo-tray-")
-		if err != nil {
-			return err
-		}
-		t.iconDir = dir
-	}
-	// A new file name makes the indicator host reload the icon. The icon
-	// goes by its absolute path, not by a name in IconThemePath: KDE looks
-	// a name up in the icon theme first, falling back from "icon-1" to
-	// "icon", and showed a theme's icon in place of the app's.
-	t.icons++
-	file := filepath.Join(t.iconDir, fmt.Sprintf("icon-%d.png", t.icons))
-	if err := os.WriteFile(file, img, 0o644); err != nil {
-		return err
-	}
-	appIndicatorSetIconFull(t.ind, cs(file), cs(""))
-	t.image, t.template = data, template
-	return nil
-}
-
-// Dark reports whether the desktop prefers dark. AppIndicator tells
-// nothing of the panel itself, whose theme can differ from the desktop's.
-func (t *tray) Dark() bool { return desktopDark() }
-
-// desktopDark reads the desktop's color scheme from the settings portal:
-// the system's, not the app's own (Theme.SetSource), which the panel does
-// not follow. Without a portal it is false.
-func desktopDark() bool {
-	scheme, ok := portalColorScheme()
-	return ok && scheme == 1
-}
-
-// traysAppearance tells the icons that the desktop turned dark or light.
-func (b *Backend) traysAppearance() {
-	if len(b.trays) == 0 {
-		return
-	}
-	dark := desktopDark()
-	for _, t := range b.trays {
-		t.appearanceChanged(dark)
-	}
-}
-
-func (t *tray) appearanceChanged(dark bool) {
-	if dark == t.dark {
-		return
-	}
-	t.dark = dark
-	if t.template && t.image != nil {
-		_ = t.SetImage(t.image, true)
-	}
-	if t.h != nil {
-		t.h.AppearanceChanged()
-	}
-}
-
-// traysAppearanceChanged is linked by NewTray: portal settings changes
-// reach every app, but only those with a tray need its image code.
-var traysAppearanceChanged func()
-
-// whiten draws a template image white, keeping its alpha, as the Windows
-// backend does on a dark taskbar.
-func whiten(data []byte) ([]byte, error) {
-	src, err := png.Decode(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	r := src.Bounds()
-	dst := image.NewNRGBA(r)
-	for y := r.Min.Y; y < r.Max.Y; y++ {
-		for x := r.Min.X; x < r.Max.X; x++ {
-			_, _, _, a := src.At(x, y).RGBA()
-			dst.SetNRGBA(x, y, color.NRGBA{255, 255, 255, uint8(a >> 8)})
-		}
-	}
-	var b bytes.Buffer
-	if err := png.Encode(&b, dst); err != nil {
-		return nil, err
-	}
-	return b.Bytes(), nil
-}
-
-// SetID does nothing: the indicator's ID is given as it is made
-// (NewTray), and panels place indicators themselves.
-func (t *tray) SetID(string) {}
-
-func (t *tray) SetTitle(title string) {
-	t.title = title
-	if !t.held() {
-		appIndicatorSetLabel(t.ind, cs(title), cs(title))
-	}
-}
-
-// SetTitleMonospaced does nothing: a panel draws the label in the font
-// it chooses.
-func (t *tray) SetTitleMonospaced(bool) {}
-
-// SetToolTip sets the hover text. The title is what panels show when they
-// fall back to it, and setting it announces NewTitle alone: a host that
-// caches the ToolTip property, such as quickshell, would go on showing the
-// text it read when the icon appeared. Setting the tooltip as well announces
-// NewToolTip, so both stay in step.
-func (t *tray) SetToolTip(tip string) {
-	if t.tip = tip; t.held() {
-		return
-	}
-	if appIndicatorSetTitle != nil {
-		appIndicatorSetTitle(t.ind, cs(tip))
-	}
-	if appIndicatorSetTooltipFull != nil {
-		appIndicatorSetTooltipFull(t.ind, nil, cs(tip), nil)
-	}
-}
-
-func (t *tray) SetMenu(m *platform.Menu) {
-	if t.spec = m; t.held() {
-		return
-	}
-	dropOwner(t.owner)
-	t.owner = newOwner()
-	menu := gtkMenuNew()
-	if m != nil {
-		buildMenu(menu, m, 0, t.owner, 0, false)
-	}
-	gtkWidgetShowAll(menu)
-	appIndicatorSetMenu(t.ind, menu)
-	t.menu = menu
-	// The items are exported now: give them their icons.
-	for _, list := range itemsByID {
-		for _, n := range list {
-			if n.owner == t.owner && n.icon != nil {
-				setMenuItemIcon(&n, n.icon)
-			}
-		}
-	}
-}
-
-func (t *tray) PopUpMenu(*platform.Menu) {}
-func (t *tray) Bounds() platform.Rect    { return platform.Rect{} }
-
-// SetActivatable connects or drops the indicator's activate handler, which
-// is also the answer a panel gets when it asks the icon whether it can be
-// activated at all: the Activate method of the StatusNotifierItem
-// interface fails with UNKNOWN_METHOD while no handler is connected. GNOME's
-// AppIndicator extension then opens the menu on every click; with a
-// handler it opens the menu on a single click after waiting for a second
-// one, and the second click arrives here as TrayHandler.Clicked, as on
-// Telegram's icon.
-func (t *tray) SetActivatable(on bool) {
-	if t.ind == 0 || on == (t.activate != 0) || !trayActivates() {
-		return
-	}
-	if !on {
-		gSignalHandlerDisconnect(t.ind, t.activate)
-		t.activate = 0
-		return
-	}
-	t.activate = connect(t.ind, "activate", cbTrayActivate, ptr(t.id))
-}
-
-// trayActivates tells whether the AppIndicator library has the
-// "activate" signal, which older libayatana-appindicator3 releases lack:
-// their icons answer no activation, whatever the app listens to. It is
-// asked once an indicator exists, which registers the type.
-var trayActivates = sync.OnceValue(func() bool { return indicatorSignal("activate") != 0 })
-
-func (t *tray) Destroy() {
-	if t.ind == 0 {
-		return
-	}
-	t.SetActivatable(false)
-	appIndicatorSetStatus(t.ind, 0) // PASSIVE
-	gObjectUnref(t.ind)
-	t.ind, t.pending = 0, false
-	dropOwner(t.owner)
-	delete(t.b.trays, t.id)
-	if t.iconDir != "" {
-		_ = os.RemoveAll(t.iconDir)
-	}
+	b.popupOwners = b.popupOwners[:len(b.popupOwners)-1]
 }
 
 // shifted returns the keyval that the key typing keyval types with Shift,
@@ -856,10 +876,10 @@ func (t *tray) Destroy() {
 // shortcut with Shift by what the key types, Shift consumed, so Alt+Shift+=
 // is Alt+Shift+plus to it. It returns keyval when no key types it.
 func shifted(keyval uint32) uint32 {
-	km := gdkKeymapGetForDisplay(gdkDisplayGetDefault())
+	display := gdkDisplayGetDefault()
 	var keys ptr
 	var n int32
-	if km == 0 || !gdkKeymapGetEntriesForKeyval(km, keyval, &keys, &n) || n == 0 {
+	if display == 0 || !gdkDisplayMapKeyval(display, keyval, &keys, &n) || n == 0 {
 		return keyval
 	}
 	defer gFree(keys)
@@ -871,7 +891,7 @@ func shifted(keyval uint32) uint32 {
 		}
 		var sym, consumed uint32
 		var effGroup, outLevel int32
-		if gdkKeymapTranslateKeyboardState(km, code, 1, group, &sym, &effGroup, &outLevel, &consumed) && sym != 0 {
+		if gdkDisplayTranslateKey(display, code, 1, group, &sym, &effGroup, &outLevel, &consumed) && sym != 0 {
 			return sym
 		}
 	}

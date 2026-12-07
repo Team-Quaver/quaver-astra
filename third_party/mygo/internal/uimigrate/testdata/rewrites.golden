@@ -1,0 +1,54 @@
+// Package rewrites has what migrate-ui rewrites of 1.0's changes with
+// nothing left to do: once migrated, it builds (TestCounterBuilds).
+package rewrites
+
+import (
+	"time"
+
+	"github.com/egoist/mygo/plugins/glass"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/mobile"
+	"github.com/egoist/mygo/ui/richtext"
+)
+
+type app struct {
+	fx   ui.ElementEffect
+	kind ui.AccessCurrent
+	role ui.AccessRole
+	kb   ui.KeyboardKind
+	rk   ui.ReturnKeyKind
+	caps ui.CapitalizeKind
+	page ui.PageTransition
+	doc  *richtext.Document
+}
+
+func (a *app) view(query *ui.Signal[string], tab *ui.Signal[int], gain *ui.Signal[float64]) {
+	ui.SliderBase(gain, -12, 12, ui.SliderOptions{Step: 0.5, Orientation: ui.Vertical}).Label("Gain")
+	ui.ScrollView().Style(s.Overflow(s.ScrollBoth), s.Padding(8)).Children(func() {})
+	ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX)).Children(func() {})
+	ui.TextInput(query).Placeholder("Search").Password(true).Style(s.FontWeight(s.Bold))
+	ui.Image((*ui.Bitmap)(nil)).Fit(ui.Cover).Style(s.Width(40))
+	tabs := ui.TabsBase(tab)
+	tabs.List.Children(func() {})
+	ui.Box().Draw(func(p *ui.Painter, r ui.Rect) {
+		p.Border(r, s.Hex("#000"), 1, 6)
+		p.Transform(ui.Rotation(45).Around(r.X, r.Y), func() {})
+		p.Fill(r, s.RGBA(0, 0, 0, 0.1).Over(s.Hex("#fff")), 4)
+		p.RepaintAfter(time.Second)
+	})
+	ui.Box().ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center})
+	r := ui.NewRouter("/")
+	r.Transition = ui.PageFade
+	a.page = ui.PageNone
+	// TODO(mygo 1.0): ui.Transform is ui.Matrix in 1.0, whose zero value collapses the plane (ui.Transform{} was no transform): start from ui.Identity; p.Transform takes the origin as m.Around(x, y); 3D is an element's s.Pose(s.Transform{…}) or s.RotateX/s.RotateY/s.TranslateZ/s.Perspective
+	var m ui.Matrix = ui.Identity
+	_ = m
+	a.doc.SetAlign(richtext.AlignCenter)
+	_ = richtext.DefaultTheme()
+	_ = richtext.ParagraphStyle{Align: richtext.AlignEnd}
+	// TODO(mygo 1.0): glass.NewGroup takes the group's settings in 1.0: set its Radius, Merge, Tint… in the glass.Group literal, not on the group after; Merge 0 is now 24, a negative Merge keeps panes apart; Pane is a method of the *glass.GroupElement it returns
+	_ = glass.NewGroup(glass.Group{})
+
+	_ = mobile.SheetOptions{Background: s.Palette.Surface}
+}

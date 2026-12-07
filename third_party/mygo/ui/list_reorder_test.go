@@ -1,0 +1,221 @@
+package ui
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/style"
+)
+
+// reorderTester shows a list of the letters a to f, reordered by
+// dragging, with the moves it made.
+func reorderTester(t *testing.T, many bool, anim bool) (*Tester, *Signal[[]string], *[][]int, *Set[string]) {
+	t.Helper()
+	items := NewSignalFunc([]string{"a", "b", "c", "d", "e", "f"}, nil)
+	var moves [][]int
+	set := NewSet[string]()
+	tt := NewTester(func() {
+		l := List(items, func(s string) string { return s }, func(s string, r ListRow) {
+			Text(s)
+		}).RowHeight(30)
+		if many {
+			l.SelectMany(set)
+		}
+		if anim {
+			l.MoveAnimation(Animation{Duration: 200 * time.Millisecond})
+		}
+		l.Reorder(func(rows []int, to int) {
+			moves = append(moves, append(slices.Clone(rows), to))
+			items.Set(MoveItems(items.Peek(), rows, to))
+		})
+	}, 300, 400)
+	return tt, items, &moves, set
+}
+
+func TestListReorder(t *testing.T) {
+	tt, items, moves, _ := reorderTester(t, false, false)
+	b, d := textBox(tt, "b"), textBox(tt, "d")
+	rb, rd := tt.e.absRect(rowNodeOf(tt, "b")), tt.e.absRect(rowNodeOf(tt, "d"))
+	// b below d's middle: before e.
+	tt.Drag(b.Center(), Point{d.X, rd.Y + rd.H - 2})
+	if len(*moves) != 1 || !slices.Equal((*moves)[0], []int{1, 4}) || !slices.Equal(items.Peek(), []string{"a", "c", "d", "b", "e", "f"}) {
+		t.Fatalf("moves %v, items %q", *moves, items.Peek())
+	}
+	// Dropped where it is, nothing moves.
+	f := textBox(tt, "f")
+	tt.Drag(f.Center(), Point{f.X, f.Y + f.H/2 + 6})
+	// Above the first row's middle: first.
+	e := textBox(tt, "e")
+	tt.Drag(e.Center(), Point{e.X, rb.Y - 30 + 4})
+	if len(*moves) != 2 || !slices.Equal((*moves)[1], []int{4, 0}) || !slices.Equal(items.Peek(), []string{"e", "a", "c", "d", "b", "f"}) {
+		t.Fatalf("moves %v, items %q", *moves, items.Peek())
+	}
+	// Escape gives it up.
+	a := textBox(tt, "a")
+	tt.Press(a.Center(), 0)
+	tt.MoveTo(Point{a.X, a.Y + 80})
+	if tt.e.gesture.(*dragger).active == nil {
+		t.Fatal("no drag")
+	}
+	// Where the rows would go shows as a line.
+	if !paints(tt, func(op sceneOp) bool { return op.H == 2 && op.W > 200 }) {
+		t.Error("no line shows where the row goes")
+	}
+	tt.Key(0, KeyEscape)
+	tt.Release(Point{a.X, a.Y + 80})
+	if len(*moves) != 2 {
+		t.Errorf("moves %v after Escape", *moves)
+	}
+}
+
+func TestListReorderChosenRows(t *testing.T) {
+	tt, items, moves, set := reorderTester(t, true, false)
+	tt.Click("c")
+	clickWith(tt, "e", Cmd)
+	// The rows chosen move together, and the press on one keeps them.
+	e, a := textBox(tt, "e"), textBox(tt, "a")
+	tt.Press(e.Center(), 0)
+	tt.MoveTo(Point{a.X, a.Y + 2})
+	// A badge counts them.
+	// 18 high, a pixel more where its edges fall between pixels.
+	if !paints(tt, func(op sceneOp) bool { return op.H >= 18 && op.H <= 19 && op.W >= 18 && op.W < 30 }) {
+		t.Error("no badge counts the rows dragged")
+	}
+	tt.Release(Point{a.X, a.Y + 2})
+	if len(*moves) != 1 || !slices.Equal((*moves)[0], []int{2, 4, 0}) || !slices.Equal(items.Peek(), []string{"c", "e", "a", "b", "d", "f"}) {
+		t.Fatalf("moves %v, items %q", *moves, items.Peek())
+	}
+	if set.PeekLen() != 2 {
+		t.Errorf("chosen %v after the drag", set.PeekKeys())
+	}
+	// A click on one of them chooses it alone, as it is released.
+	tt.Click("e")
+	if got := set.PeekKeys(); !slices.Equal(got, []string{"e"}) {
+		t.Errorf("chosen %v after a click", got)
+	}
+}
+
+func TestListReorderGlides(t *testing.T) {
+	tt, items, _, _ := reorderTester(t, false, true)
+	b := textBox(tt, "b")
+	d := tt.e.absRect(rowNodeOf(tt, "d"))
+	before := tt.Stats()
+	tt.Drag(b.Center(), Point{b.X, d.Y + d.H - 2})
+	if !slices.Equal(items.Peek(), []string{"a", "c", "d", "b", "e", "f"}) {
+		t.Fatalf("items %q", items.Peek())
+	}
+	// c and d glide up from where they showed; b down.
+	c := rowNodeOf(tt, "c")
+	if y := tt.e.shownBox(c).Y; y <= tt.e.absRect(c).Y {
+		t.Errorf("c shows at %v, laid out at %v", y, tt.e.absRect(c).Y)
+	}
+	s := tt.Stats()
+	s.Made -= before.Made
+	s.Shaped -= before.Shaped
+	tt.Advance(time.Second)
+	if y := tt.e.shownBox(c).Y; y != tt.e.absRect(c).Y {
+		t.Errorf("c rests at %v, laid out at %v", y, tt.e.absRect(c).Y)
+	}
+	// The drop made no row anew, and laid out only the list's rows.
+	if s.Made > 0 || s.Shaped > 0 {
+		t.Errorf("the drop made %d nodes, shaped %d", s.Made, s.Shaped)
+	}
+	// Scrolling glides nothing.
+	tt.Resize(300, 60)
+	tt.Scroll(Point{100, 30}, 0, 30)
+	if len(tt.e.moving) > 0 {
+		t.Errorf("%d nodes glide as the list scrolls", len(tt.e.moving))
+	}
+}
+
+func TestListReorderScrolls(t *testing.T) {
+	items := NewSignalFunc(make([]string, 40), nil)
+	for i := range items.Peek() {
+		items.Peek()[i] = fmt.Sprint("Row ", i)
+	}
+	var moves [][]int
+	tt := NewTester(func() {
+		List(items, func(s string) string { return s }, func(s string, r ListRow) { Text(s) }).
+			RowHeight(30).Style(style.Height(200)).
+			Reorder(func(rows []int, to int) { moves = append(moves, append(slices.Clone(rows), to)) })
+	}, 300, 400)
+	r := textBox(tt, "Row 1")
+	list := tt.e.absRect(tt.e.n(rowNodeOf(tt, "Row 1")).parent)
+	tt.Press(r.Center(), 0)
+	// Near the bottom, the list scrolls as long as the pointer stays.
+	tt.MoveTo(Point{r.X, list.Y + list.H - 2})
+	for range 30 {
+		tt.Frame()
+	}
+	first, _ := visible(tt)
+	if first < 10 {
+		t.Fatalf("the list scrolled to row %d", first)
+	}
+	tt.Release(Point{r.X, list.Y + list.H - 2})
+	if len(moves) != 1 || moves[0][0] != 1 || moves[0][1] < 15 {
+		t.Errorf("moves %v", moves)
+	}
+	// Once dropped, it stops.
+	was, _ := visible(tt)
+	for range 10 {
+		tt.Frame()
+	}
+	if now, _ := visible(tt); now != was {
+		t.Errorf("the list scrolled from %d to %d after the drop", was, now)
+	}
+}
+
+func TestMoveItems(t *testing.T) {
+	in := []int{0, 1, 2, 3, 4, 5}
+	for _, c := range []struct {
+		rows []int
+		to   int
+		want []int
+	}{
+		{[]int{1}, 4, []int{0, 2, 3, 1, 4, 5}},
+		{[]int{4}, 0, []int{4, 0, 1, 2, 3, 5}},
+		{[]int{1, 3}, 6, []int{0, 2, 4, 5, 1, 3}},
+		{[]int{2, 4}, 3, []int{0, 1, 2, 4, 3, 5}},
+	} {
+		if got := MoveItems(in, c.rows, c.to); !slices.Equal(got, c.want) {
+			t.Errorf("MoveItems(%v, %d) = %v, want %v", c.rows, c.to, got, c.want)
+		}
+	}
+}
+
+// rowNodeOf returns the row node of a virtual container holding the text
+// s.
+func rowNodeOf(tt *Tester, s string) nodeID {
+	id := tt.find(s)
+	for id != 0 && tt.e.n(tt.e.n(id).parent).flags&flagVirtual == 0 {
+		id = tt.e.n(id).parent
+	}
+	return id
+}
+
+// visible returns the rows the virtual container of the window shows.
+func visible(tt *Tester) (int, int) {
+	for id := range tt.e.nodes {
+		if x := tt.e.ext[nodeID(id)]; x != nil && x.virt != nil {
+			if v, ok := x.virt.(*virtual[string, string]); ok {
+				return v.first, v.last
+			}
+		}
+	}
+	return -1, -1
+}
+
+type sceneOp = struct{ W, H float32 }
+
+// paints reports whether the last frame painted a rectangle that ok
+// takes, in DIPs.
+func paints(tt *Tester, ok func(sceneOp) bool) bool {
+	for _, op := range tt.scene().Ops {
+		if ok(sceneOp{op.Rect.W / tt.e.scale, op.Rect.H / tt.e.scale}) {
+			return true
+		}
+	}
+	return false
+}

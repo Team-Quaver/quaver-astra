@@ -41,28 +41,34 @@ func TestOverlayWindow(t *testing.T) {
 // surface already on demand gives it the keyboard.
 func TestLayerMode(t *testing.T) {
 	for _, c := range []struct {
-		take, overlay, old, kwin bool
-		mode                     int32
-		waits                    bool
+		focusable, take, overlay, old, kwin bool
+		mode                                int32
+		waits                               bool
 	}{
-		{take: true, mode: keyboardExclusive},
-		{take: true, kwin: true, mode: keyboardExclusive},
-		{take: true, overlay: true, mode: keyboardOnDemand},
-		{take: true, overlay: true, kwin: true, mode: keyboardOnDemand},
-		{mode: keyboardOnDemand},
-		{overlay: true, mode: keyboardOnDemand},
-		{kwin: true, mode: keyboardNone, waits: true},
-		{overlay: true, kwin: true, mode: keyboardNone, waits: true},
+		{focusable: true, take: true, mode: keyboardExclusive},
+		{focusable: true, take: true, kwin: true, mode: keyboardExclusive},
+		{focusable: true, take: true, overlay: true, mode: keyboardOnDemand},
+		{focusable: true, take: true, overlay: true, kwin: true, mode: keyboardOnDemand},
+		{focusable: true, mode: keyboardOnDemand},
+		{focusable: true, overlay: true, mode: keyboardOnDemand},
+		{focusable: true, kwin: true, mode: keyboardNone, waits: true},
+		{focusable: true, overlay: true, kwin: true, mode: keyboardNone, waits: true},
 		// Before gtk-layer-shell 0.6: interactive or not.
-		{take: true, old: true, mode: keyboardExclusive},
-		{old: true, mode: keyboardNone, waits: true},
-		{old: true, kwin: true, mode: keyboardNone, waits: true},
-		{take: true, overlay: true, old: true, mode: keyboardNone},
-		{overlay: true, old: true, mode: keyboardNone},
+		{focusable: true, take: true, old: true, mode: keyboardExclusive},
+		{focusable: true, old: true, mode: keyboardNone, waits: true},
+		{focusable: true, old: true, kwin: true, mode: keyboardNone, waits: true},
+		{focusable: true, take: true, overlay: true, old: true, mode: keyboardNone},
+		{focusable: true, overlay: true, old: true, mode: keyboardNone},
+		// Non-focusable layer surfaces never request the keyboard.
+		{focusable: false, take: true, mode: keyboardNone},
+		{focusable: false, take: true, overlay: true, mode: keyboardNone},
+		{focusable: false, take: true, kwin: true, mode: keyboardNone},
+		{focusable: false, take: true, old: true, mode: keyboardNone},
+		{focusable: false, overlay: true, kwin: true, mode: keyboardNone},
 	} {
-		mode, waits := layerMode(c.take, c.overlay, c.old, c.kwin)
+		mode, waits := layerMode(c.focusable, c.take, c.overlay, c.old, c.kwin)
 		if mode != c.mode || waits != c.waits {
-			t.Errorf("layerMode(take %v, overlay %v, old %v, kwin %v) = %d, %v, want %d, %v", c.take, c.overlay, c.old, c.kwin, mode, waits, c.mode, c.waits)
+			t.Errorf("layerMode(focusable %v, take %v, overlay %v, old %v, kwin %v) = %d, %v, want %d, %v", c.focusable, c.take, c.overlay, c.old, c.kwin, mode, waits, c.mode, c.waits)
 		}
 	}
 }

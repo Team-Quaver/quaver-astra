@@ -42,7 +42,7 @@ d, _, err := audio.NewDecoder(f)
 if err != nil {
 	return err
 }
-framesPerPeak := max(1, d.SampleRate()/100) // 每条竖线约 10 毫秒
+framesPerPeak := max(1, d.SampleRate()/100) // about 10 ms per bar
 peaks, frameCount, err := audio.ReadPeaks(d, framesPerPeak)
 ```
 

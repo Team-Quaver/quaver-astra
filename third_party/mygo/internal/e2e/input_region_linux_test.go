@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -18,20 +19,18 @@ func TestInputRegion(t *testing.T) {
 	var behind, pet, character atomic.Int32
 	var drawn atomic.Int32
 	counted := func(n *atomic.Int32, e ui.Element) {
-		if e.Clicked() {
-			n.Add(1)
-		}
+		e.OnClick(func() { n.Add(1) })
 		e.Draw(func(*ui.Painter, ui.Rect) { drawn.Add(1) })
 	}
-	back := newWindow(t, mygo.WindowOptions{Title: "Behind", X: 120, Y: 120, Width: 320, Height: 240, Content: ui.View(func(c *ui.Context) {
-		counted(&behind, ui.Box(c).Fill().Background(ui.RGB(240, 240, 240)))
+	back := newWindow(t, mygo.WindowOptions{Title: "Behind", X: 120, Y: 120, Width: 320, Height: 240, Content: ui.View(func() {
+		counted(&behind, ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(240, 240, 240))))
 	})})
-	front := newWindow(t, mygo.WindowOptions{Title: "Pet", X: 120, Y: 120, Width: 320, Height: 240, Frameless: true, Transparent: true, AlwaysOnTop: true, Content: ui.View(func(c *ui.Context) {
-		c.Root().Background(ui.Transparent)
-		root := ui.Box(c).Fill()
+	front := newWindow(t, mygo.WindowOptions{Title: "Pet", X: 120, Y: 120, Width: 320, Height: 240, Frameless: true, Transparent: true, AlwaysOnTop: true, Content: ui.View(func() {
+		clearBackground()
+		root := ui.Box().Style(fill)
 		counted(&pet, root)
 		root.Children(func() {
-			counted(&character, ui.Box(c).Absolute().Left(20).Top(30).Size(60, 50).Background(ui.RGB(220, 30, 40)))
+			counted(&character, ui.Box().Style(style.Position(style.Absolute), style.Left(20), style.Top(30), style.Width(60), style.Height(50), style.Background(style.RGB(220, 30, 40))))
 		})
 	})})
 	eventually(t, "both windows drawn", func() bool { return back.IsVisible() && front.IsVisible() && drawn.Load() >= 3 })

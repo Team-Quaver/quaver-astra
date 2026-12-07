@@ -1,4 +1,8 @@
 // Package command builds a searchable command palette on ui's public API.
+//
+//	pal := command.NewState()
+//	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyP, func() { pal.Open.Set(true) })
+//	command.Palette(pal, app.commands, func(id string) { app.run(id) })
 package command
 
 import (
@@ -9,6 +13,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/internal/l10n"
+	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -25,63 +31,70 @@ type Item struct {
 
 // Shortcut is a key with modifiers, drawn as a menu draws one: Cmd and K
 // read "⌘K" on a Mac and "Ctrl+K" elsewhere. The zero value draws nothing.
-type Shortcut struct {
-	Mods ui.Modifiers
-	Key  ui.Key
-}
+// It is ui's KeyShortcut, which a ui.ShortcutRecorder records.
+type Shortcut = ui.KeyShortcut
 
-// State is a palette's state, kept by the app for one view in one window.
-// Set Open to show it, and call Palette every frame, including while closed.
-// Closing clears Query, so an app can fill one in before opening the
-// palette. Items can change while it is open; the keyboard choice follows
-// its ID unless the query changes or the item disappears. As with other UI
-// state, use it on the UI thread.
+// State is a palette's state, kept by the app: whether it shows, and what
+// is typed in it. Set Open to show it; closing clears Query, so an app
+// can fill one in before opening the palette.
 type State struct {
-	Open  bool
-	Query string
+	Open  *ui.Signal[bool]
+	Query *ui.Signal[string]
 	// Label names the dialog and input; Placeholder and EmptyText override
 	// their text. Empty strings use MyGo's localized Search and No results.
 	Label, Placeholder, EmptyText string
 	// Width and Height are DIPs: 560 and 320 by default, capped by the
 	// window. Height is the results list's height, not the whole dialog.
 	Width, Height float32
-
-	shown     bool
-	query     string
-	items     []Item
-	matches   []match
-	selected  int
-	focus     bool
-	pending   string
-	scroll    ui.ScrollState
-	rowHeight float32
 }
 
-type match struct{ index, score int }
+// NewState returns the state of a closed palette.
+func NewState() *State {
+	return &State{Open: ui.NewSignal(false), Query: ui.NewSignal("")}
+}
 
-// Palette shows a modal palette while s.Open is true. Typing searches titles
-// and keywords by case-insensitive subsequences, with exact/prefix and
-// word-boundary matches ranked first; whitespace separates search terms.
-// Up/Down and Page Up/Down move past disabled results, Enter chooses, and
-// Escape or a click outside closes. Only visible result rows are built.
-// The input keeps focus, with the chosen option its active descendant.
+// Palette shows a modal palette while s.Open is true, of items, which may
+// be a slice or a function, signal or memo of one: they can change while
+// it shows, and the keyboard's choice follows its ID unless the query
+// changes or the item goes. Typing searches titles and keywords by
+// case-insensitive subsequences, with exact/prefix and word-boundary
+// matches ranked first; whitespace separates search terms. Up/Down and
+// Page Up/Down move past disabled results, Enter or a click chooses, and
+// Escape or a click outside closes. Only the result rows in view are
+// made. The input keeps the focus.
 //
-// The ID returned by a choice is reported once, and the palette closes
-// before it is returned. Dispatch it after Palette; actions belong to the app.
+// A choice closes the palette, then calls choose with the item's ID.
 // Invalid (empty or duplicate) IDs panic when items change.
-func Palette(c *ui.Context, s *State, items []Item) (string, bool) {
-	if !s.Open {
-		if s.shown {
-			s.Query = ""
+func Palette[V ui.ListValue[Item]](s *State, items V, choose func(id string)) {
+	c := ui.Current()
+	read := reader[Item](items)
+	ui.Watch(s.Open.Get, func(open, _ bool) {
+		if !open {
+			s.Query.Set("")
 		}
-		s.shown = false
-		return s.take()
+	})
+	ui.Dialog(s.Open, func(panel ui.Element) { palette(c, s, read, panel, choose) })
+}
+
+// reader returns a function reading a ListValue.
+func reader[T any, V ui.ListValue[T]](v V) func() []T {
+	switch x := any(v).(type) {
+	case []T:
+		return func() []T { return x }
+	case func() []T:
+		return x
+	case *ui.Signal[[]T]:
+		return x.Get
+	case *ui.Memo[[]T]:
+		return x.Get
+	case *ui.Async[[]T]:
+		return x.Get
 	}
-	opening := !s.shown
-	if opening {
-		s.scroll.X, s.scroll.Y = 0, 0
-	}
-	s.shown = true
+	return func() []T { return nil }
+}
+
+// palette makes the content of an open palette.
+func palette(c *ui.Context, s *State, items func() []Item, panel ui.Element, choose func(id string)) {
 	texts := l10n.In(c.Locale())
 	label, placeholder, empty := s.Label, s.Placeholder, s.EmptyText
 	if label == "" {
@@ -100,117 +113,164 @@ func Palette(c *ui.Context, s *State, items []Item) (string, bool) {
 	if height <= 0 {
 		height = 320
 	}
-	t := c.Theme()
-	rowHeight := max(float32(48), t.FontSize*1.5+28)
-	if s.rowHeight != rowHeight {
-		s.rowHeight = rowHeight
-		s.scroll.Y = float32(max(0, s.selected)) * rowHeight
+	rowHeight := max(float32(48), c.Theme().FontSize*1.5+28)
+	panel.Label(label).Style(style.Width(width), style.MaxWidth(style.Percent(100)), style.MaxHeight(style.Percent(100)),
+		style.Padding(8), style.Gap(8), style.Radius(12))
+	// r searches the items; shown are the items matching the query, in
+	// order, and chosen the ID of the one the keys choose.
+	r := &results{}
+	// The palette writes these as the matches change.
+	shown := ui.NewSignalFunc[[]Item](nil, nil).OwnedWrite()
+	chosen := ui.NewSignal("").OwnedWrite()
+	var list *ui.ListElement[Item, string]
+	first := true
+	sync := func() {
+		out := make([]Item, len(r.matches))
+		for i, m := range r.matches {
+			out[i] = r.items[m.index]
+		}
+		shown.Set(out)
+		chosen.Set(r.chosenID())
+		if r.focus && r.selected >= 0 && list != nil {
+			list.ScrollTo(r.selected, 0)
+		}
+		r.focus = false
 	}
-	ui.DialogBase(c, &s.Open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, .35)).Padding(16)
-		panel.Width(width).MaxWidthPercent(100).MaxHeightPercent(100).Padding(8).Gap(8).
-			Background(t.Background).Border(1, t.Border).Radius(12).Label(label)
-		// DialogBase moves focus to its first field and restores the opener
-		// on close. Let the dialog establish that focus scope first.
-		field := ui.TextInput(c, &s.Query).Label(label).Placeholder(placeholder).
-			Role(ui.RoleComboBox).AutoComplete(ui.AutoCompleteList).HasPopup(ui.PopupListBox).Expanded(true)
-		s.refresh(items, opening)
-		moved := false
-		switch {
-		case field.Shortcut(0, ui.KeyDown):
-			s.step(1)
-			moved = true
-		case field.Shortcut(0, ui.KeyUp):
-			s.step(-1)
-			moved = true
-		case field.Shortcut(0, ui.KeyPageDown):
-			for range 8 {
-				s.step(1)
-			}
-			moved = true
-		case field.Shortcut(0, ui.KeyPageUp):
-			for range 8 {
-				s.step(-1)
-			}
-			moved = true
+	pick := func(id string) {
+		i := slices.IndexFunc(r.items, func(it Item) bool { return it.ID == id })
+		if i < 0 || r.items[i].Disabled {
+			return
 		}
-		if (moved || s.focus) && s.selected >= 0 {
-			view := height
-			if h := s.scroll.Bounds(c).H; h > 0 {
-				view = min(view, h)
-			}
-			top := float32(s.selected) * rowHeight
-			s.scroll.Y = max(min(s.scroll.Y, top), top+rowHeight-view)
-			s.focus = false
+		s.Open.Set(false)
+		choose(id)
+	}
+	step := func(n int) {
+		for range max(n, -n) {
+			r.step(sign(n))
 		}
-		if field.Submitted() && s.selected >= 0 {
-			s.choose(s.items[s.matches[s.selected].index].ID)
-		}
-		// Rows have a fixed height, so the public ScrollState suffices to
-		// virtualize them without List's additional list-item wrappers.
-		// This leaves exactly one accessible option per command.
-		n := len(s.matches)
-		first := min(n, max(0, int(s.scroll.Y/rowHeight)-2))
-		last := min(n, first+int(height/rowHeight)+5)
-		list := ui.Scroll(c).TrackScroll(&s.scroll).Height(height).MinHeight(0).Shrink(1).
-			Role(ui.RoleListBox).Label(label)
-		field.Controls(list)
-		list.Children(func() {
-			ui.Box(c).Height(float32(first) * rowHeight).Shrink(0)
-			for i := first; i < last; i++ {
-				item := s.items[s.matches[i].index]
-				chosen := i == s.selected
-				row := ui.Row(c.Key(item.ID)).Height(rowHeight).MinHeight(rowHeight).Shrink(0).Gap(12).Padding(5, 10).AlignItems(ui.Center).
-					Role(ui.RoleOption).Label(item.Title).Description(item.Detail).Checked(chosen).AccessSelected(chosen).
-					PositionInSet(i+1, len(s.matches)).KeepFocus().Disabled(item.Disabled).Radius(6)
-				if item.Shortcut.Key != ui.KeyUnknown {
-					row.KeyShortcuts(item.Shortcut.Mods, item.Shortcut.Key)
-				}
-				if chosen {
-					row.Background(t.Accent).TextColor(t.AccentText)
-				} else if row.Hovered() {
-					row.Background(t.SurfaceHover)
-				}
-				row.Children(func() {
-					ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-						ui.Text(c, item.Title).FontWeight(500).SingleLine()
-						if item.Detail != "" {
-							text := ui.Text(c, item.Detail).FontSize(12).SingleLine()
-							if !chosen {
-								text.TextColor(t.TextMuted)
-							}
-						}
-					})
-					if item.Shortcut.Key != ui.KeyUnknown {
-						ui.Text(c, ui.ShortcutText(item.Shortcut.Mods, item.Shortcut.Key)).FontSize(12)
-					}
-				})
-				if chosen {
-					field.ActiveDescendant(row)
-				}
-				if row.Clicked() {
-					s.choose(item.ID)
-				}
-			}
-			ui.Box(c).Height(float32(n-last) * rowHeight).Shrink(0)
-			if n == 0 {
-				ui.Text(c, empty).Padding(12).TextColor(t.TextMuted).Role(ui.RoleStatus)
+		r.focus = true
+		sync()
+	}
+	var in *ui.TextInputElement
+	field := ui.Box()
+	field.Children(func() {
+		in = ui.TextInput(s.Query).Placeholder(placeholder).OnSubmit(func() {
+			if id := r.chosenID(); id != "" {
+				pick(id)
 			}
 		})
+		in.Label(label).Role(ui.RoleComboBox).Focus()
+		// Its options always show, the matches of what is typed, in a
+		// list box.
+		in.AutoComplete(ui.AutoCompleteList).HasPopup(ui.PopupListBox)
+		in.Access(func(n *platform.AccessNode) { n.States |= platform.AccessExpanded })
 	})
-	if !s.Open {
-		s.shown = false
-		s.Query = ""
-	}
-	return s.take()
+	// The keys the field leaves move the choice.
+	field.OnKey(func(k ui.KeyEvent) bool {
+		if k.Mods != 0 {
+			return false
+		}
+		switch k.Key {
+		case ui.KeyDown:
+			step(1)
+		case ui.KeyUp:
+			step(-1)
+		case ui.KeyPageDown:
+			step(8)
+		case ui.KeyPageUp:
+			step(-8)
+		default:
+			return false
+		}
+		return true
+	})
+	list = ui.List(shown, func(it Item) string { return it.ID }, func(it Item, row ui.ListRow) {
+		row.Element().OnClick(func() { pick(it.ID) }).Disabled(it.Disabled)
+		if it.Detail != "" {
+			// Read after the title, which names the option.
+			row.Element().Description(it.Detail)
+		}
+		// Assistive technology reads the item chosen, as the field keeps
+		// the focus: the field's active descendant.
+		ui.Effect(func() {
+			if row.Selected() {
+				in.ActiveDescendant(row.Element())
+			}
+		})
+		ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+			ui.Text(it.Title).Style(style.FontWeight(style.Medium), style.SingleLine(true))
+			if it.Detail != "" {
+				ui.Text(it.Detail).Style(style.Dynamic(func() style.Attr {
+					st := style.Of(style.FontSize(12), style.SingleLine(true))
+					if !row.Selected() {
+						st = style.Of(st, style.TextColor(style.Palette.TextMuted))
+					}
+					return st
+				}))
+			}
+		})
+		if it.Shortcut.Key != ui.KeyUnknown {
+			ui.Text(ui.ShortcutText(it.Shortcut.Mods, it.Shortcut.Key)).Style(style.FontSize(12))
+		}
+	}).Select(chosen).RowHeight(rowHeight).RowLabel(func(it Item) string { return it.Title }).
+		RowStyle(style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(12), style.Padding(5, 10), style.Radius(6),
+			style.Hover(style.Background(style.Palette.SurfaceHover)),
+			style.Checked(style.Background(style.Palette.Accent), style.TextColor(style.Palette.AccentText))))
+	in.Controls(list.Element)
+	// The field keeps the focus, as a combo box's: the list chooses its
+	// rows without taking it, from a press or by the field's keys, and Tab
+	// passes it.
+	list.KeepFocus()
+	ui.Effect(func() {
+		if chosen.Get() == "" {
+			in.ActiveDescendant(ui.Element{})
+		}
+	})
+	list.Label(label).Style(style.Height(height), style.MinHeight(0), style.Padding(0))
+	ui.Show(func() bool { return len(shown.Get()) == 0 }, func() {
+		ui.Text(empty).Role(ui.RoleStatus).Style(style.Padding(12), style.TextColor(style.Palette.TextMuted))
+	})
+	ui.Effect(func() {
+		items, q := items(), s.Query.Get()
+		ui.Untrack(func() struct{} {
+			r.refresh(items, q, first)
+			first = false
+			sync()
+			return struct{}{}
+		})
+	})
 }
 
-func (s *State) choose(id string)     { s.pending, s.Open = id, false }
-func (s *State) take() (string, bool) { id := s.pending; s.pending = ""; return id, id != "" }
+func sign(n int) int {
+	if n < 0 {
+		return -1
+	}
+	return 1
+}
 
-func (s *State) refresh(items []Item, force bool) {
+// results searches a palette's items.
+type results struct {
+	query    string
+	items    []Item
+	matches  []match
+	selected int
+	// focus says the choice moved, to scroll to it.
+	focus bool
+}
+
+type match struct{ index, score int }
+
+// chosenID returns the ID of the item chosen, "" for none.
+func (s *results) chosenID() string {
+	if s.selected < 0 || s.selected >= len(s.matches) {
+		return ""
+	}
+	return s.items[s.matches[s.selected].index].ID
+}
+
+func (s *results) refresh(items []Item, query string, force bool) {
 	changed := !slices.Equal(s.items, items)
-	queryChanged := s.Query != s.query
+	queryChanged := query != s.query
 	if !force && !changed && !queryChanged {
 		return
 	}
@@ -232,9 +292,9 @@ func (s *State) refresh(items []Item, force bool) {
 			clear(old[len(items):])
 		}
 	}
-	s.query = s.Query
+	s.query = query
 	s.matches = s.matches[:0]
-	terms := strings.Fields(s.Query)
+	terms := strings.Fields(query)
 	queries := make([][]rune, len(terms))
 	for i, term := range terms {
 		queries[i] = []rune(term)
@@ -267,7 +327,7 @@ func (s *State) refresh(items []Item, force bool) {
 	}
 }
 
-func (s *State) step(delta int) {
+func (s *results) step(delta int) {
 	// Stop at the ends; a held arrow must not wrap unexpectedly.
 	for i := s.selected + delta; i >= 0 && i < len(s.matches); i += delta {
 		if !s.items[s.matches[i].index].Disabled {

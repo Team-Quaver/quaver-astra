@@ -25,9 +25,9 @@ const (
 // values take no room.
 //
 //	stacked := chart.Stack([][]float64{apples, pears}, chart.StackStandard)
-//	for s, series := range stacked {
+//	for k, series := range stacked {
 //		for i, seg := range series {
-//			chart.Rect(c, x.Band(i), y.Span(seg.Lo, seg.Hi)).Background(colors[s])
+//			chart.Rect(x.Band(i), y.Span(seg.Lo, seg.Hi)).Style(s.Background(colors[k]))
 //		}
 //	}
 func Stack(series [][]float64, how Stacking) [][]Segment {

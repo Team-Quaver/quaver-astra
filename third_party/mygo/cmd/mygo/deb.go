@@ -122,11 +122,22 @@ func (d *linuxDepends) UnmarshalJSON(b []byte) error {
 // WebKitGTK.
 func (l *Linux) webView() bool { return l.WebView == nil || *l.WebView }
 
-// debDepends returns the Debian packages the app depends on.
+// GTK 4.14 is the earliest GTK MyGo runs on (internal/linux): its package
+// as each packaging names it, with that version. Arch Linux's gtk4 has an
+// epoch, and an RPM depends on Fedora's gtk4 or openSUSE's libgtk-4-1, as
+// a rich dependency, beside the library's SONAME, which has no version.
+const (
+	debGTK  = "libgtk-4-1 (>= 4.14)"
+	archGTK = "gtk4>=1:4.14"
+	rpmGTK  = "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)"
+)
+
+// debDepends returns the Debian packages the app depends on: GTK 4.14 or
+// later, WebKitGTK 6.0 when it shows web pages, and linux.depends.
 func (l *Linux) debDepends() []string {
-	depends := []string{"libgtk-3-0 | libgtk-3-0t64"}
+	depends := []string{debGTK}
 	if l.webView() {
-		depends = append(depends, "libwebkit2gtk-4.1-0")
+		depends = append(depends, "libwebkitgtk-6.0-4")
 	}
 	return append(depends, l.Depends.Deb...)
 }

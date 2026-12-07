@@ -3,6 +3,9 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
+	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -124,4 +127,26 @@ func calibrate() {
 	}
 	t1, c1 := own()
 	cpuScale = float64(c1-c0) / float64(t1-t0)
+}
+
+func machine() Machine {
+	mem, _ := strconv.ParseUint(output("", "sysctl", "-n", "hw.memsize"), 10, 64)
+	return Machine{
+		OS:      output("", "sw_vers", "-productName") + " " + output("", "sw_vers", "-productVersion"),
+		Model:   output("", "sysctl", "-n", "hw.model"),
+		CPU:     output("", "sysctl", "-n", "machdep.cpu.brand_string"),
+		CPUs:    runtime.NumCPU(),
+		Memory:  mem,
+		Display: display(),
+	}
+}
+
+// display returns the resolution of the display, as System Profiler says it.
+func display() string {
+	for _, line := range strings.Split(output("", "system_profiler", "SPDisplaysDataType"), "\n") {
+		if s := strings.TrimSpace(line); strings.HasPrefix(s, "Resolution:") {
+			return strings.TrimSpace(strings.TrimPrefix(s, "Resolution:"))
+		}
+	}
+	return ""
 }

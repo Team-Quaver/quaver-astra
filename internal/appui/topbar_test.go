@@ -41,6 +41,7 @@ func testApp(t *testing.T) (*App, *ui.Tester) {
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	app.initSignals()
 	return app, ui.NewTester(app.View, testWinW, testWinH)
 }
 
@@ -124,7 +125,7 @@ func loggedApp(t *testing.T) *App {
 	if !p.LoggedIn() {
 		t.Fatal("假后端登录态未就绪")
 	}
-	return &App{
+	a := &App{
 		PL:            p,
 		Conf:          conf.Open(t.TempDir()),
 		Router:        ui.NewRouter("/settings"),
@@ -132,6 +133,8 @@ func loggedApp(t *testing.T) *App {
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	a.initSignals()
+	return a
 }
 
 // TestHomeHeroNotCrushed 窄窗口（1000 逻辑宽）下，一行放不下「hero 最小
@@ -345,7 +348,7 @@ func coverApp(t *testing.T) *App {
 	covers := NewCoverCache()
 	covers.PutRaw("cover://blog", solidCoverPNG(t, coverBlog))
 	covers.PutRaw("cover://classic", solidCoverPNG(t, coverClassic))
-	return &App{
+	a := &App{
 		PL:            p,
 		Conf:          conf.Open(t.TempDir()),
 		Router:        ui.NewRouter("/settings"),
@@ -353,6 +356,8 @@ func coverApp(t *testing.T) *App {
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	a.initSignals()
+	return a
 }
 
 // colorBox 返回扫描区内与 col 足够接近的像素范围（含抗锯齿边缘）。

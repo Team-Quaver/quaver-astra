@@ -5,14 +5,12 @@ Sparkle, on every platform: it checks for updates in the background, shows
 the release notes of a new version and offers to install it, skip it or
 remind the user later, then downloads it with a progress bar and relaunches
 the app into it. It is all Go, with no npm package, and works in apps of
-web pages and of [native UI](../ui/README.md) alike. Its window is a web page, or
-native UI with [`native.Plugin`](#native-ui), for apps that show no web
-page at all.
+web pages and of [native UI](../ui/README.md) alike. Its window is drawn in
+native UI, so it needs no webview: neither WebKitGTK on Linux nor the
+WebView2 Runtime on Windows.
 
 It is built on `mygo.Updater`, so the app must be built with updates: see
-[auto-updates](../updates.md) to sign and publish them. Apps with an
-update service of their own can provide `Options.Check` and
-`Options.Enabled` instead.
+[auto-updates](../updates.md) to sign and publish them.
 
 ## Set up
 
@@ -90,13 +88,6 @@ mygo.Use(updater.New(updater.Options{
   app's resources, the icon that `mygo build` uses, when there is one.
 - `Language` and `Strings` choose and change the window's texts (see
   [languages](#languages)).
-- `Enabled` and `Check` replace `mygo.Updater.Enabled` and
-  `mygo.Updater.Check`, for an app whose signed updates come from another
-  service. `Check` returns a `updater.Release` with the version, the
-  Markdown release notes, and an `Install` function that reports download
-  progress.
-- `ImageBase` is the URL that relative image paths in release notes are
-  relative to, such as images committed next to a `CHANGELOG.md`.
 
 ## Preferences
 
@@ -168,34 +159,6 @@ the texts and the arguments of the formats.
 Languages written from right to left, such as Arabic and Hebrew, get a
 mirrored window, and release notes take the direction of the language
 they are written in.
-
-## Native UI
-
-The window of `updater.Plugin` is a web page, so it needs WebKitGTK on
-Linux and the WebView2 Runtime on Windows 10 even in an app whose own
-windows all show [native UI](../ui/README.md). Package `native` draws the same
-window in native UI instead, and needs no webview:
-
-```go
-import (
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/updater"
-	"github.com/egoist/mygo/plugins/updater/native"
-)
-
-func main() {
-	mygo.Use(native.Plugin) // or native.New(updater.Options{...})
-	// ...
-}
-```
-
-It takes the same options and speaks the same languages, and everything
-else is package `updater`'s: `updater.MenuItem()`,
-`updater.CheckForUpdates()` and the preferences work as with
-`updater.Plugin`. Use one of the two plugins only. The window looks the
-same; its release notes are the same Markdown, with headings, lists,
-quotes, code, tables, text to select, links that open in the browser, and
-images loaded over HTTP or HTTPS.
 
 ## Your own update UI
 

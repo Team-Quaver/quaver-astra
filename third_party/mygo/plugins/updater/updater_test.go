@@ -60,31 +60,6 @@ func newHarness(t *testing.T, opts Options) *harness {
 	return h
 }
 
-func TestCustomBackend(t *testing.T) {
-	enabledCalls, checkCalls := 0, 0
-	h := newHarness(t, Options{
-		Enabled: func() bool { enabledCalls++; return true },
-		Check: func(context.Context) (*Release, error) {
-			checkCalls++
-			return &Release{
-				Version: "2.0.0",
-				Notes:   "![logo](https://example.com/logo.png)",
-				Install: func(context.Context, func(int64, int64)) error { return nil },
-			}, nil
-		},
-	})
-	if !h.u.enabled() || enabledCalls != 1 {
-		t.Fatalf("enabled = %v, calls = %d", h.u.enabled(), enabledCalls)
-	}
-	r, err := h.u.check(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if checkCalls != 1 || r.version != "2.0.0" || r.notes != "![logo](https://example.com/logo.png)" {
-		t.Fatalf("check = %+v, calls = %d", r, checkCalls)
-	}
-}
-
 // begin starts a check and returns a channel closed when it ends.
 func (h *harness) begin(user bool) chan struct{} {
 	done := make(chan struct{})
@@ -186,9 +161,6 @@ func TestUpToDate(t *testing.T) {
 
 func TestInstallAndRelaunch(t *testing.T) {
 	h := newHarness(t, Options{})
-	installed := 0
-	off := h.u.onInstalled(func() { installed++ })
-	t.Cleanup(off)
 	proceed := make(chan struct{})
 	h.result = func(context.Context) (*release, error) {
 		return newRelease("2.0.0", func(ctx context.Context, progress func(int64, int64)) error {
@@ -224,9 +196,6 @@ func TestInstallAndRelaunch(t *testing.T) {
 	v = waitView(t, s, "Ready to Relaunch")
 	if !strings.Contains(v.Message, "2.0.0 is installed") {
 		t.Errorf("message %q", v.Message)
-	}
-	if installed != 1 {
-		t.Errorf("OnInstalled called %d times, want 1", installed)
 	}
 	s.Respond(v.Prompt, actionRelaunch, false)
 	waitDone(t, done)
@@ -773,34 +742,6 @@ func TestNextCheck(t *testing.T) {
 	} {
 		if got := nextCheck(tc.last, tc.failed, tc.interval, now); !got.Equal(tc.want) {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}
-
-func TestPage(t *testing.T) {
-	fr := newText("fr-FR", map[string]Strings{"fr": {ReleaseNotes: "<b>Notes</b>"}})
-	v := view{Title: "</script><script>alert(1)</script>", Notes: markdown.Parse("A **bug**"), Buttons: fr.ok()}
-	p := page(fr.texts(), "data:image/png;base64,AAAA", v)
-	if strings.Contains(p, "{{") {
-		t.Error("a placeholder was left")
-	}
-	if strings.Contains(p, "</script><script>alert") {
-		t.Error("the view is not escaped")
-	}
-	i := strings.Index(p, "'nonce-")
-	nonce := p[i+7 : i+7+strings.IndexByte(p[i+7:], '\'')]
-	if len(nonce) < 20 || !strings.Contains(p, `<script nonce="`+nonce+`">`) {
-		t.Errorf("nonce %q", nonce)
-	}
-	if !strings.Contains(p, `src="data:image/png;base64,AAAA"`) {
-		t.Error("no icon")
-	}
-	for _, want := range []string{
-		`<html lang="fr" dir="ltr">`, "<title>Mise à jour de logiciels</title>", "&lt;b&gt;Notes&lt;/b&gt;",
-		`"notes":"\u003cp\u003eA \u003cstrong\u003ebug\u003c/strong\u003e\u003c/p\u003e"`, // the notes in HTML, escaped
-	} {
-		if !strings.Contains(p, want) {
-			t.Errorf("the page lacks %s", want)
 		}
 	}
 }

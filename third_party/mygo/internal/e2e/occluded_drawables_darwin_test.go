@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/darwin"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,15 +17,33 @@ import (
 // out of sight (#2040), and changes what it shows meanwhile: restored, it
 // draws a frame at its size again, with the change.
 func TestOccludedWindowGivesBackDrawables(t *testing.T) {
-	var blue, builtBlue atomic.Bool
-	w := newWindow(t, mygo.WindowOptions{Title: "Drawables out of sight", Width: 320, Height: 240, Content: ui.View(func(c *ui.Context) {
-		color := ui.RGB(255, 0, 0)
-		if blue.Load() {
-			color = ui.RGB(0, 0, 255)
-			builtBlue.Store(!c.WindowHidden())
-		}
-		ui.Box(c).Fill().Background(color)
+	var paintedBlue atomic.Bool
+	var self atomic.Pointer[mygo.Window]
+	var root ui.Element // main thread only
+	blue := ui.NewSignal(false)
+	w := newWindow(t, mygo.WindowOptions{Title: "Drawables out of sight", Width: 320, Height: 240, Content: ui.View(func() {
+		root = ui.Box().Style(style.Dynamic(func() style.Attr {
+			color := style.RGB(255, 0, 0)
+			if blue.Get() {
+				color = style.RGB(0, 0, 255)
+			}
+			return style.Of(style.Width(style.Fill), style.Height(style.Fill), style.Background(color))
+		})).Draw(func(*ui.Painter, ui.Rect) {
+			if w := self.Load(); w != nil && blue.Peek() {
+				paintedBlue.Store(!w.IsMinimized())
+			}
+		})
+		// A frame painting it blue while minimized noted it out of sight:
+		// it paints again as the window shows, as the view ran again then
+		// before 1.0.
+		hidden := ui.Current().WindowHidden()
+		ui.Effect(func() {
+			if !hidden.Get() {
+				root.Repaint()
+			}
+		})
 	})})
+	self.Store(w)
 	waitOnScreen(w)
 	size := func() (width, height float64, ok bool) {
 		mygo.RunOnMain(func() { width, height, ok = darwin.TestMetalDrawableSize(w.NativeHandle()) })
@@ -39,7 +58,7 @@ func TestOccludedWindowGivesBackDrawables(t *testing.T) {
 		return width > 1 && height > 1
 	}
 	eventually(t, "drawables at the window's size", func() bool {
-		w.Update(func() {}) // a frame, in case the idle window gave them back already
+		w.Update(func() { root.Repaint() }) // a frame, in case the idle window gave them back already
 		return full()
 	})
 
@@ -49,9 +68,8 @@ func TestOccludedWindowGivesBackDrawables(t *testing.T) {
 		width, height, _ := size()
 		return width == 1 && height == 1
 	})
-	blue.Store(true)
-	w.Update(func() {})
+	mygo.RunOnMain(func() { blue.Set(true) })
 
 	w.Restore()
-	eventually(t, "a frame at the window's size, with the change, as it shows", func() bool { return builtBlue.Load() && full() })
+	eventually(t, "a frame at the window's size, with the change, as it shows", func() bool { return paintedBlue.Load() && full() })
 }

@@ -10,6 +10,7 @@
 import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,8 +22,8 @@ func main() {
 		}
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title: "Terminal",
-			Content: ui.View(func(c *ui.Context) {
-				terminal.View(c, term).Fill().AutoFocus()
+			Content: ui.View(func() {
+				terminal.View(term).Style(s.Width(s.Fill), s.Height(s.Fill)).Focus()
 			}),
 		})
 		win.OnClosed(func() { term.Close() })
@@ -35,7 +36,7 @@ func main() {
 
 [终端示例](../../examples/terminal)展示了这个应用。其窗口使用 shell 的标题，并在 shell 退出时关闭。
 
-`terminal.View` 与其他元素一样：用 `Fill` 或 `Grow` 设置它的大小，也可以把它放在其他元素旁边，如同编辑器的窗格。它的大小以字体的单元格为单位决定终端的大小；点击会让它获得键盘焦点。一个终端一次只在一个视图中显示。程序会在视图第一次显示它时启动，以便按视图的大小绘制第一屏；如果没有视图显示它，则在 `New` 之后半秒以 80×24 启动。
+`terminal.View` 与其他元素一样：用 `Style`（`s.Width(s.Fill)`、`s.Height(s.Fill)` 或 `Grow`）设置它的大小，也可以把它放在其他元素旁边，如同编辑器的窗格。它的大小以字体的单元格为单位决定终端的大小；点击会让它获得键盘焦点。一个终端一次只在一个视图中显示。程序会在视图第一次显示它时启动，以便按视图的大小绘制第一屏；如果没有视图显示它，则在 `New` 之后半秒以 80×24 启动。
 
 终端支持常见终端功能：
 
@@ -53,11 +54,11 @@ func main() {
 - **指针**是 Ghostty 的：shell 上是 I 形光标，程序接收鼠标时是箭头（按住 Shift 时又变回 I 形，因为那时 Shift 用于选择），以及程序用 OSC 22 请求的形状（`pointer`、`crosshair`、`col-resize`……），直到程序再次接收或离开鼠标。
 - **复制和粘贴**在 macOS 上是 Command+C 和 Command+V，编辑菜单的角色也会发送它们，其他地方是 Control+Shift+C 和 Control+Shift+V，以及 Control+Insert 和 Shift+Insert；在 Windows 上是 Control+C 和 Control+V，如同 Windows Terminal（见[按键](#按键)）。程序要求时粘贴是括号粘贴，使粘贴的行不会作为命令运行。上下文菜单有复制、粘贴、全选和清除回滚缓冲区。选项可以添加选择时复制以及其他次要点击行为（见[选项](#选项)）。
 - **粘贴图像**：自己读取剪贴板的程序（例如通过模式 5522 请求读取，接受图像的编码代理就是这样）会被告知一次粘贴包含什么：剪贴板的每种格式都表示为 MIME 类型（文本、作为 PNG 的图像、作为 `text/uri-list` 的文件……），然后它读取自己想要的内容，即使在 SSH 上也可以。只有执行粘贴的终端会回答它的读取，内容是粘贴时剪贴板中的内容；显示同一程序的其他终端（如一个会话上的其他窗口）保持沉默。其他程序只会得到文本。如果只有图像，向请求括号粘贴的程序会粘贴一个空的括号粘贴，如同 VS Code 的终端，Claude Code 等代理会以此为契机自己从剪贴板读取图像；对任何其他程序则什么也不粘贴。
-- **读取剪贴板**：程序用 OSC 52（`?`）或 OSC 5522 请求，默认被拒绝：OSC 52 得到空剪贴板，OSC 5522 得到 EPERM 状态；`ClipboardRead` 允许它，或先询问应用（见[选项](#选项)）。剪贴板在视图构建一帧时于主线程上读取，答案也在那里写入，所以程序读到的是当时剪贴板中的内容，而不是它请求时的。
+- **读取剪贴板**：程序用 OSC 52（`?`）或 OSC 5522 请求，默认被拒绝：OSC 52 得到空剪贴板，OSC 5522 得到 EPERM 状态；`ClipboardRead` 允许它，或先询问应用（见[选项](#选项)）。剪贴板在视图刷新时于主线程上读取，答案也在那里写入，所以程序读到的是当时剪贴板中的内容，而不是它请求时的。
 - **滚动**：滚轮和触控板滚动回滚缓冲区，Shift+Page Up 和 Shift+Page Down 也是如此。全屏程序会把滚轮作为方向键接收，或在接收鼠标时作为鼠标报告接收。输入内容时视图会滚回底部。
 - **缩放**：滚轮加 Control（macOS 上为 Command），以及 Control（Command）配 =、- 和 0，可以让文本变大、变小、恢复原来的大小，每步一个 DIP，与 Ghostty 相同；`OnZoom` 则可以接管缩放。
 - **链接**：Command+click（其他地方为 Control+click）会打开程序打印的超链接（OSC 8），或作为文本打印的 URL，即使程序正在接收鼠标也可以；按住 Command 时，指针在它们上面是手形。
-- 应用的快捷键优先：macOS 上的 Command 快捷键从不会发送给程序；窗口或终端周围元素用 `Shortcut` 处理的按键，或应用菜单在 macOS 上作为键等价物的按键，都会交给应用处理。
+- 终端先于应用的快捷键：按键依次交给 `OnKey`、按键绑定和程序，只有它们留下的按键才会继续交给窗口的快捷键（`ui.Shortcut`）。macOS 上按键绑定以外的 Command 按键从不会发送给程序，而是交给应用的快捷键和菜单。
 
 ## 选项
 
@@ -97,7 +98,7 @@ term, err := terminal.New(terminal.Options{
 - `Keybinds` 在默认值之上把按键绑定到动作（见[按键](#按键)）。
 - `RightClick` 是次要点击所做的事，如同 Ghostty 的 `right-click-action`：默认是上下文菜单，`RightClickPaste`、`RightClickCopy`、`RightClickCopyOrPaste`（复制选择，没有选择时粘贴，如同 Windows Terminal）或 `RightClickIgnore`。复制后会取消选择。接收鼠标的程序仍会收到点击，除非按住 Shift。
 - `NoClipboardWrite` 阻止程序写入剪贴板（OSC 52 和 OSC 5522），如同 Ghostty 的 `clipboard-write = deny`；读取由 `ClipboardRead` 管理，而粘贴时向程序提供的内容仍会得到回应。
-- `ClipboardRead` 决定如何处理程序的剪贴板读取请求（OSC 52 的“?”，以及 Kitty 剪贴板协议的 OSC 5522）：默认为 `ClipboardDeny`，对应 Ghostty 的 `clipboard-read = deny`（Ghostty 默认询问，但询问需要有视图显示终端）；`ClipboardAllow` 用剪贴板内容响应，`ClipboardAsk` 则先询问应用。视图构建下一帧时，会在主线程上读取剪贴板并写入响应，终端自带的提示框也在这一帧显示：没有视图显示的终端会等待，已关闭的终端则不会再响应读取请求。
+- `ClipboardRead` 决定如何处理程序的剪贴板读取请求（OSC 52 的“?”，以及 Kitty 剪贴板协议的 OSC 5522）：默认为 `ClipboardDeny`，对应 Ghostty 的 `clipboard-read = deny`（Ghostty 默认询问，但询问需要有视图显示终端）；`ClipboardAllow` 用剪贴板内容响应，`ClipboardAsk` 则先询问应用。视图刷新时，会在主线程上读取剪贴板并写入响应，终端自带的提示框也在这时显示：没有视图显示的终端会等待，已关闭的终端则不会再响应读取请求。
 - `OnClipboardRequest` 在程序读取剪贴板之前询问应用，当 `ClipboardRead` 为 `ClipboardAsk` 时。它在主线程上运行，参数是一个 `ClipboardRequest`：程序请求的 MIME 类型（`Mimes`）、它请求的是否为可用的类型（`List`，即 Kitty 协议的目标列表，这种请求无需询问就会得到回答）、它想要的选择（`Primary`）以及剪贴板中的文本内容（`Text`），用于向用户提问。`Allow` 和 `Deny` 用来回答请求，可以在钩子中调用，也可以稍后从任何 goroutine 调用，先调用的那个生效；钩子没有回答的请求会继续等待。没有钩子时，终端会在视图中绘制自己的提示框，一次处理一个读取，带一行程序将读取内容的预览，以及 Allow 和 Deny 按钮（Enter 允许，Escape 拒绝）：
 
   ```go
@@ -176,7 +177,7 @@ term, err := terminal.New(terminal.Options{Keybinds: []terminal.Keybind{
 
 `Performable` 绑定对应 Ghostty 的 `performable:` 前缀，仅在操作有效时拦截按键：有选区才复制，剪贴板有内容才粘贴，不在全屏程序的屏幕上才清除屏幕和滚动；否则按键会像未绑定一样传给程序，例如没有选区时 Control+C 会中断程序。这种复制绑定还会取消选择，使下次按键可以中断程序。`ActionClearScreen` 清除回滚缓冲区及光标所在行上方的屏幕，将光标所在行连同 shell 提示符移到顶部，对应 Kitty 的 `clear_terminal to_cursor`；上下文菜单的清除操作及代码中的 `Terminal.ClearScreen` 效果相同，`Terminal.ClearScrollback` 则只清除回滚缓冲区。`ActionIgnore` 拦截按键，不执行任何操作。
 
-按键依次由应用快捷键、`OnKey`、按键绑定和程序处理。上下文菜单会显示各菜单项绑定的按键。
+按键依次由 `OnKey`、按键绑定和程序处理；它们留下的按键会继续交给窗口的快捷键。上下文菜单会显示各菜单项绑定的按键。
 
 ## 字体
 
@@ -194,7 +195,7 @@ term, err := terminal.New(terminal.Options{Font: terminal.Font{
 }})
 ```
 
-- `Family` 是字体族列表，格式与 `ui.Element.Font` 接受的一样：为空时是系统等宽字体。字体缺少的字符来自系统的回退字体。应用自带而非用户安装的字体用 `ui.RegisterFont` 添加；各样式放在同一个字体族下，让粗体和斜体文本能使用它们：
+- `Family` 是字体族列表，格式与 `s.Font` 接受的一样：为空时是系统等宽字体。字体缺少的字符来自系统的回退字体。应用自带而非用户安装的字体用 `ui.RegisterFont` 添加；各样式放在同一个字体族下，让粗体和斜体文本能使用它们：
 
   ```go
   //go:embed fonts
@@ -227,7 +228,7 @@ term, err := terminal.New(terminal.Options{
 })
 ```
 
-与 Ghostty 一样，用户在 Ghostty 主题目录（`$XDG_CONFIG_HOME/ghostty/themes`，默认 `~/.config/ghostty/themes`）中的主题文件优先，绝对路径则指定一个主题文件。`terminal.GhosttyThemes()` 列出名称（用户的主题与 Ghostty 的），供选择器使用，`terminal.ParseGhosttyTheme` 从字节中读取 Ghostty 格式的主题：
+与 Ghostty 一样，用户在 Ghostty 主题目录（`$XDG_CONFIG_HOME/ghostty/themes`，默认 `~/.config/ghostty/themes`，Windows 上会先读取 `%LOCALAPPDATA%\ghostty\themes`）中的主题文件优先，绝对路径则指定一个主题文件。`terminal.GhosttyThemes()` 列出名称（用户的主题与 Ghostty 的），供选择器使用，`terminal.ParseGhosttyTheme` 从字节中读取 Ghostty 格式的主题：
 
 ```
 palette = 0=#45475a
@@ -265,7 +266,7 @@ term, err := terminal.New(terminal.Options{
 - `Send` 把字节发送给程序，如同输入的一样，`Paste` 粘贴文本。`PasteData` 粘贴 `transfer.Data`，如同粘贴键粘贴剪贴板：自行读取剪贴板的程序会按 MIME 类型收到每种格式，并在请求时读取它想要的（`transfer.Lazy` 表示只在此时才在终端的 goroutine 上生成）；任何其他程序得到文本。`Paste` 是带文本的 `PasteData`，这样的程序会把它读作 `text/plain`。
 - `Feed` 显示字节，如同程序写入了它们，包括文本和转义序列。
 - `Title`、`Dir`（shell 报告的目录）、`Size`（以单元格计）和 `Text`（屏幕及其回滚缓冲区）读取终端。
-- `HoveredLink` 返回视图中按住 Command（其他地方为 Control）悬停的链接，如同 `OpenLink` 接收的那样，它是否为文件路径，以及其单元格相对于视图的矩形：在 `View` 之后读取它，以在视图上方显示链接的预览。
+- `HoveredLink` 返回视图中按住 Command（其他地方为 Control）悬停的链接，如同 `OpenLink` 接收的那样，它是否为文件路径，以及其单元格相对于视图的矩形；`Options.OnHoverLink` 会在它变化时告知，以便在视图上方显示链接的预览。
 - `SetFont` 和 `SetTheme` 更改字体和颜色；`SetFont` 还会设置重置缩放时恢复的大小，并清除当前缩放。
 - `Resize` 设置没有视图显示的终端的大小，`Snapshot` 以转义序列返回终端的显示内容：回滚缓冲区、屏幕及其样式、光标，以及程序设置的模式。将这些序列输入相同大小的新终端，即可恢复相同画面，例如服务器为连接到会话的窗口保留屏幕状态。
 - `Close` 挂断程序，它会收到 SIGHUP，并释放终端。
@@ -357,7 +358,10 @@ func TestShell(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill().AutoFocus() }, 640, 400)
+	tt := ui.NewTester(func() {
+		terminal.View(term).Style(s.Width(s.Fill), s.Height(s.Fill)).Focus()
+	}, 640, 400)
+	tt.Frame() // the view refreshes from what it laid out
 	tt.Type("echo hello")
 	tt.Key(0, ui.KeyEnter)
 	for !strings.Contains(term.Text(), "\nhello") {

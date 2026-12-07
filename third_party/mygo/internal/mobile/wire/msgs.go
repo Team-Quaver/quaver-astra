@@ -566,6 +566,7 @@ type PushWindow struct {
 	Child    int
 	Title    string
 	Animated bool
+	HideTabs bool
 }
 
 func (m *PushWindow) Encode(w *Writer) {
@@ -574,6 +575,7 @@ func (m *PushWindow) Encode(w *Writer) {
 	w.Int(m.Child)
 	w.String(m.Title)
 	w.Bool(m.Animated)
+	w.Bool(m.HideTabs)
 }
 
 // Wait reports whether the caller waits for the host to run it.
@@ -593,11 +595,12 @@ func (m *PopWindow) Encode(w *Writer) {
 // Wait reports whether the caller waits for the host to run it.
 func (*PopWindow) Wait() bool { return false }
 
-// SetStack is a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming.
+// SetStack is a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. HideTabs tells, per screen, that the bar of tabs hides while it shows. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming.
 type SetStack struct {
-	ID     int
-	Titles []string
-	Keys   []string
+	ID       int
+	Titles   []string
+	Keys     []string
+	HideTabs []bool
 }
 
 func (m *SetStack) Encode(w *Writer) {
@@ -605,6 +608,7 @@ func (m *SetStack) Encode(w *Writer) {
 	w.Int(m.ID)
 	w.Strings(m.Titles)
 	w.Strings(m.Keys)
+	w.Bools(m.HideTabs)
 }
 
 // Wait reports whether the caller waits for the host to run it.

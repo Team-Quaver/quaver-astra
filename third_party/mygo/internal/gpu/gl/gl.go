@@ -1,20 +1,20 @@
 //go:build (linux && !android && (amd64 || arm64)) || js || android
 
 // Package gl draws scenes with OpenGL 3.3, OpenGL ES 3.0 or WebGL 2 into
-// the framebuffer bound when Render is called: the one GTK's GtkGLArea
-// binds while it emits its render signal, or a canvas's (package web). Every op of a scene is an instanced
+// the framebuffer bound when Render is called: a canvas's (package web),
+// an Android window's surface, or, in tests on Linux, an offscreen
+// framebuffer (Offscreen). Every op of a scene is an instanced
 // quad drawn by one shader (shader.glsl, compiled when the renderer
 // starts), from the instances package gpu builds; clips are scissor
 // rectangles, with the innermost rounded clip computed in the shader, as
 // in packages d3d11 and metal. GL functions come from libepoxy on Linux,
-// which GTK resolves its own through, called with purego (no cgo), and
+// called with purego (no cgo), from EGL and GLES on Android, and
 // from the current WebGL 2 context in browsers (load_js.go), through
 // syscall/js.
 package gl
 
 import (
 	_ "embed"
-	"errors"
 	"fmt"
 	"image"
 	"os"
@@ -175,8 +175,8 @@ type Renderer struct {
 	b gpu.Builder
 
 	// Partial has frames draw only what changed since the last one, into
-	// a framebuffer that keeps what was drawn (a GtkGLArea's, between
-	// reallocations, which Invalidate tells): diff finds what changed, and
+	// a framebuffer that keeps what was drawn (between reallocations,
+	// which Invalidate tells): diff finds what changed, and
 	// pipelines what the ops draw with; held tells that the framebuffer
 	// holds the last frame drawn. redrew is how much of it was drawn, for
 	// FrameInfo.
@@ -207,8 +207,8 @@ const (
 var noPartial = os.Getenv("MYGO_PARTIAL") == "0"
 
 // Invalidate tells that the framebuffer no longer holds the last frame
-// drawn, as a GtkGLArea makes its buffers anew as it is allocated, at the
-// same size too: the next frame draws whole.
+// drawn, as when its buffers were made anew, at the same size too: the
+// next frame draws whole.
 func (r *Renderer) Invalidate() { r.held = false }
 
 // effectProgram is the program of an effect and the location of its
@@ -233,12 +233,6 @@ type passProgram struct {
 func New() (*Renderer, error) {
 	if err := load(); err != nil {
 		return nil, err
-	}
-	// GDK knows which context is current, and GTK's render callbacks may
-	// arrive after another context, or none, was left current: drawing then
-	// would call into whatever libepoxy finds, or abort. Refuse instead.
-	if currentGDKContext != nil && currentContext() == 0 {
-		return nil, errors.New("gl: no current OpenGL context")
 	}
 	r := &Renderer{images: map[uint64]*texture{}, context: currentContext()}
 	// Quads reach a pixel out of their shapes, glyphs half a pixel more, as
@@ -680,13 +674,9 @@ func (r *Renderer) Render(s *scene.Scene) error {
 	if s.Width <= 0 || s.Height <= 0 {
 		return nil
 	}
-	c := currentContext()
-	if currentGDKContext != nil && c == 0 {
-		return errors.New("gl: no current OpenGL context")
-	}
-	if c != r.context {
-		// GTK realized the area again, with a new context: the old one
-		// took the objects with it.
+	if c := currentContext(); c != r.context {
+		// A new context, as a canvas's lost and restored one: the old
+		// one took the objects with it.
 		r.forget()
 		r.context = c
 		if err := r.init(); err != nil {
@@ -752,6 +742,7 @@ func (r *Renderer) drawFrame(s *scene.Scene) error {
 	r.redrew = redrewWhole
 	if known && r.part.Set(damage, s.Width, s.Height, func(d []image.Rectangle) []image.Rectangle { return r.diff.AddBackdrops(s, d) }) {
 		part, r.redrew = &r.part, redrewPart
+		r.b.BoundBatches(r.diff.Bounds())
 	}
 	r.held = false
 	if err := r.drawBuilt(built, &r.b, part); err != nil {
@@ -904,6 +895,11 @@ func (r *Renderer) drawScene(s *scene.Scene, b *gpu.Builder) error {
 // buildScene builds the instances of s with b, with the textures they
 // read, and returns the scene built.
 func (r *Renderer) buildScene(s *scene.Scene, b *gpu.Builder) (*scene.Scene, error) {
+	if b == &r.b {
+		// The frames' builder replays what did not change since the last
+		// frame, as the Differ finds it (gpu.Builder.Differ).
+		b.Differ = &r.diff
+	}
 	b.BlurredImage, b.Chroma = r.blurImage, r.chromaTexture
 	s = b.Build(s, r.imageTexture)
 	b.BlurredImage, b.Chroma = nil, nil
@@ -964,10 +960,14 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, part *gpu.Part) err
 	glBufferData(glArrayBuffer, len(b.Instances)*gpu.InstanceSize, unsafe.Pointer(&b.Instances[0]), glStreamDraw)
 	r.bindState(s)
 	bound, program, hole := uintptr(r.empty), r.program, false
-	for _, bt := range b.Batches {
+	for i, bt := range b.Batches {
 		sc := bt.Scissor
 		sc.Left, sc.Top = max(sc.Left, 0), max(sc.Top, 0)
 		sc.Right, sc.Bottom = min(sc.Right, int32(s.Width)), min(sc.Bottom, int32(s.Height))
+		if part != nil {
+			// Where its instances draw (gpu.Builder.BoundBatches).
+			sc = b.Within(i, sc)
+		}
 		if bt.Count == 0 || !meets(sc, areas) {
 			continue
 		}

@@ -208,7 +208,7 @@ func TestGlyphRaster(t *testing.T) {
 	l := s.Layout(Params{Text: "Ag", Style: Style{Size: 32}})
 	n := 0
 	for _, g := range l.Lines[0].Glyphs {
-		img := s.Glyph(g.Font, g.ID, 1, 0, 0, false)
+		img := s.Glyph(g.Font, g.ID, 1, 0, 0, false, true)
 		if !img.OK || img.W == 0 || img.H == 0 || img.Top >= 0 {
 			t.Fatalf("glyph %v: %+v", g.ID, img)
 		}
@@ -259,7 +259,7 @@ func TestGlyphShades(t *testing.T) {
 	}
 	var ink [Shades]int
 	for shade := range Shade(Shades) {
-		img := s.Glyph(g.Font, g.ID, 2, 0, shade, false)
+		img := s.Glyph(g.Font, g.ID, 2, 0, shade, false, true)
 		for y := range int(img.H) {
 			for x := range int(img.W) {
 				ink[shade] += int(s.MaskAtlas.Pix[(int(img.Y)+y)*s.MaskAtlas.W+int(img.X)+x])
@@ -289,7 +289,7 @@ func TestThick(t *testing.T) {
 	l := s.Layout(Params{Text: "O", Style: Style{Size: 13}})
 	g := l.Lines[0].Glyphs[0]
 	ink := func(f *Font, shade Shade) (n int) {
-		img := s.Glyph(f, g.ID, 2, 0, shade, false)
+		img := s.Glyph(f, g.ID, 2, 0, shade, false, true)
 		for y := range int(img.H) {
 			for x := range int(img.W) {
 				n += int(s.MaskAtlas.Pix[(int(img.Y)+y)*s.MaskAtlas.W+int(img.X)+x])
@@ -322,7 +322,7 @@ func TestFlat(t *testing.T) {
 	l := s.Layout(Params{Text: "O", Style: Style{Size: 13}})
 	g := l.Lines[0].Glyphs[0]
 	ink := func(f *Font, shade Shade) (n int) {
-		img := s.Glyph(f, g.ID, 2, 0, shade, false)
+		img := s.Glyph(f, g.ID, 2, 0, shade, false, true)
 		for y := range int(img.H) {
 			for x := range int(img.W) {
 				n += int(s.MaskAtlas.Pix[(int(img.Y)+y)*s.MaskAtlas.W+int(img.X)+x])
@@ -533,18 +533,18 @@ func TestLeftOutCountsOnce(t *testing.T) {
 	s.BeginFrame()
 	s.MaskAtlas = scene.NewAtlas(1, 4, 4)
 	s.MaskAtlas.Put(0, 0, 1, 1, []byte{1}, 1)
-	if s.Glyph(g.Font, g.ID, 1, 0, 0, false).OK || !s.Full() {
+	if s.Glyph(g.Font, g.ID, 1, 0, 0, false, true).OK || !s.Full() {
 		t.Skip("the glyph takes no room in the mask atlas")
 	}
 	want := s.want[0]
 	for range 50 {
-		s.Glyph(g.Font, g.ID, 1, 0, 0, false)
+		s.Glyph(g.Font, g.ID, 1, 0, 0, false, true)
 	}
 	if s.want[0] != want {
 		t.Fatalf("a glyph left out grew the room wanted from %d to %d", want, s.want[0])
 	}
 	s.MakeRoom()
-	if !s.Glyph(g.Font, g.ID, 1, 0, 0, false).OK {
+	if !s.Glyph(g.Font, g.ID, 1, 0, 0, false, true).OK {
 		t.Fatal("the glyph does not fit after making room")
 	}
 	s.EndFrame()
@@ -1096,13 +1096,24 @@ func TestTruncateMiddle(t *testing.T) {
 	}
 }
 
+// graphemesRoom is a width at which text, repeats of one grapheme, is
+// cut with at least two of them showing besides the ellipsis, 90 or more:
+// without a color emoji font, a family of four shows as four glyphs.
+func graphemesRoom(s *System, text string) float32 {
+	var b Boundaries
+	b.Reset([]rune(text))
+	one := s.Layout(Params{Text: string([]rune(text)[:b.graphemes[1]]), Style: Style{Size: 14}}).Width
+	ellipsis := s.Layout(Params{Text: "…", Style: Style{Size: 14}}).Width
+	return max(90, 2*one+ellipsis+1)
+}
+
 func TestTruncateMiddleGraphemes(t *testing.T) {
 	s := newSystem()
 	s.UseTruncateMiddle()
 	// Each grapheme is two runes: an e and its accent, and a family of
 	// four joined into one emoji is seven.
 	for _, text := range []string{strings.Repeat("é", 40), strings.Repeat("👩‍👩‍👧‍👦", 12)} {
-		l := s.Layout(Params{Text: text, Style: Style{Size: 14}, Width: 90, MaxLines: 1, TruncateMiddle: true})
+		l := s.Layout(Params{Text: text, Style: Style{Size: 14}, Width: graphemesRoom(s, text), MaxLines: 1, TruncateMiddle: true})
 		cut, resume := checkMiddleCut(t, l)
 		var b Boundaries
 		b.Reset(l.Runes)
@@ -1269,7 +1280,7 @@ func TestTruncateStartGraphemes(t *testing.T) {
 	s := newSystem()
 	s.UseTruncateStart()
 	for _, text := range []string{strings.Repeat("é", 40), strings.Repeat("👩‍👩‍👧‍👦", 12)} {
-		l := s.Layout(Params{Text: text, Style: Style{Size: 14}, Width: 90, MaxLines: 1, TruncateStart: true})
+		l := s.Layout(Params{Text: text, Style: Style{Size: 14}, Width: graphemesRoom(s, text), MaxLines: 1, TruncateStart: true})
 		resume := checkStartCut(t, l)
 		var b Boundaries
 		b.Reset(l.Runes)
@@ -1388,7 +1399,7 @@ func TestColorEmoji(t *testing.T) {
 	s := Shared()
 	l := s.Layout(Params{Text: "🎉", Style: Style{Size: 32}})
 	g := l.Lines[0].Glyphs[0]
-	if img := s.Glyph(g.Font, g.ID, 1, 0, 0, false); !img.OK || !img.Colored || img.W < 16 {
+	if img := s.Glyph(g.Font, g.ID, 1, 0, 0, false, true); !img.OK || !img.Colored || img.W < 16 {
 		t.Errorf("%+v", img)
 	}
 }
@@ -1412,7 +1423,7 @@ func TestTextPresentation(t *testing.T) {
 		if g.Font.color != tc.color {
 			t.Errorf("%+q: color %v, want %v", tc.text, g.Font.color, tc.color)
 		}
-		if img := s.Glyph(g.Font, g.ID, 1, 0, 0, false); !img.OK || img.Colored != tc.color || img.W < 8 {
+		if img := s.Glyph(g.Font, g.ID, 1, 0, 0, false, true); !img.OK || img.Colored != tc.color || img.W < 8 {
 			t.Errorf("%+q: %+v", tc.text, img)
 		}
 	}
@@ -1769,8 +1780,70 @@ func TestSpans(t *testing.T) {
 	}
 }
 
+// TestUprightSpans sets runs of an italic text upright (Span.Upright),
+// as a title in an italic quotation, and runs of an upright text italic:
+// each run is shaped in the face its own italics pick, its glyphs and
+// advances those of the run laid out alone in that face, whatever the
+// text's.
+func TestUprightSpans(t *testing.T) {
+	s := newSystem()
+	for _, data := range [][]byte{goregular.TTF, goitalic.TTF} {
+		if err := s.RegisterFont(data, "MyGo Test Upright"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const word = "jumpy fox "
+	n := len([]rune(word))
+	text := word + word + word
+	// The glyphs of a word alone, upright or italic.
+	alone := func(italic bool) []Glyph {
+		return s.Layout(Params{Text: word, Style: Style{Family: "MyGo Test Upright", Size: 40, Italic: italic}, KeepSpaces: true}).Lines[0].Glyphs
+	}
+	upright, italic := alone(false), alone(true)
+	differ := false
+	for i := range upright {
+		differ = differ || upright[i].Advance != italic[i].Advance || upright[i].ID != italic[i].ID
+	}
+	if len(upright) != len(italic) || !differ {
+		t.Fatalf("Go's upright and italic glyphs are alike: %d, %d glyphs", len(upright), len(italic))
+	}
+	check := func(name string, l *Layout, k int, wantItalic bool) {
+		t.Helper()
+		want := upright
+		if wantItalic {
+			want = italic
+		}
+		var got []Glyph
+		for _, g := range l.Lines[0].Glyphs {
+			if g.Cluster >= k*n && g.Cluster < (k+1)*n {
+				got = append(got, g)
+			}
+		}
+		if len(got) != len(want) {
+			t.Fatalf("%s, run %d: %d glyphs, want %d", name, k, len(got), len(want))
+		}
+		for i, g := range got {
+			if g.ID != want[i].ID || math.Abs(float64(g.Advance-want[i].Advance)) > 1e-3 || g.Font != want[i].Font {
+				t.Errorf("%s, run %d, glyph %d: id %d advance %v, want id %d advance %v (italic %v)", name, k, i, g.ID, g.Advance, want[i].ID, want[i].Advance, wantItalic)
+			}
+		}
+	}
+	// In italics, the middle run upright; Italic wins over Upright.
+	l := s.Layout(Params{Text: text, Style: Style{Family: "MyGo Test Upright", Size: 40, Italic: true}, KeepSpaces: true,
+		Spans: EncodeSpans([]Span{{End: n}, {End: 2 * n, Upright: true}, {End: 3 * n, Italic: true, Upright: true}})})
+	check("italic text", l, 0, true)
+	check("italic text", l, 1, false)
+	check("italic text", l, 2, true)
+	// Upright, the middle run italic, and Upright in it changes nothing.
+	l = s.Layout(Params{Text: text, Style: Style{Family: "MyGo Test Upright", Size: 40}, KeepSpaces: true,
+		Spans: EncodeSpans([]Span{{End: n, Upright: true}, {End: 2 * n, Italic: true}})})
+	check("upright text", l, 0, false)
+	check("upright text", l, 1, true)
+	check("upright text", l, 2, false)
+}
+
 func TestEncodeSpans(t *testing.T) {
-	spans := []Span{{End: 3, Family: "A, B", Size: 1.5, Weight: 600, Italic: true, LetterSpacing: -0.5, Features: "tnum", Lang: "ja"}, {End: 5, BaselineShift: -2.5}, {End: 7, SpacingSet: true, PaddingX: 3}, {End: 8, PaddingStart: 16}, {End: 9}}
+	spans := []Span{{End: 3, Family: "A, B", Size: 1.5, Weight: 600, Italic: true, LetterSpacing: -0.5, Features: "tnum", Lang: "ja"}, {End: 5, BaselineShift: -2.5}, {End: 7, SpacingSet: true, PaddingX: 3}, {End: 8, PaddingStart: 16}, {End: 9, PaddingX: 2, Slice: true, OpenEnd: true}, {End: 10, PaddingX: 2, Slice: true, OpenStart: true}, {End: 11, Weight: 700, Upright: true}, {End: 12, Upright: true}}
 	if got := DecodeSpans(EncodeSpans(spans)); !slices.Equal(got, spans) {
 		t.Errorf("decoded %+v, want %+v", got, spans)
 	}
@@ -1925,6 +1998,141 @@ func TestSpanPadding(t *testing.T) {
 	}
 }
 
+// TestSpanPaddingSlice checks spans padded as one inline box
+// (Span.Slice), as CSS's box-decoration-break: slice: a box split into
+// spans, or broken across lines, takes its padding at its ends only,
+// while boxes side by side keep their own.
+func TestSpanPaddingSlice(t *testing.T) {
+	s := newSystem()
+	const text = "See Ctrl K now"
+	const pad = 6
+	lay := func(width float32, spans ...Span) *Layout {
+		l := s.Shape(Params{Text: text, Style: Style{Size: 14}, Width: width, Spans: EncodeSpans(spans)})
+		l.EnablePaddedCarets()
+		return l
+	}
+	x := func(l *Layout, r int) float32 {
+		for _, line := range l.Lines {
+			for _, g := range line.Glyphs {
+				if g.Cluster == r {
+					return g.X
+				}
+			}
+		}
+		t.Fatalf("no glyph of rune %d", r)
+		return 0
+	}
+	near := func(a, b float32) bool { return math.Abs(float64(a-b)) < 0.01 }
+	plain := lay(0)
+	for _, c := range []struct {
+		name  string
+		spans []Span
+		boxes int
+		moves []struct{ r, by int }
+	}{
+		// One box whose runs differ, as a range with a color inside.
+		{"split", []Span{{End: 4}, {End: 6, PaddingX: pad, Slice: true, OpenEnd: true}, {End: 8, Weight: 400, PaddingX: pad, Slice: true, OpenStart: true, OpenEnd: true}, {End: 10, PaddingX: pad, Slice: true, OpenStart: true}, {End: 14}},
+			1, []struct{ r, by int }{{3, 0}, {4, pad}, {6, pad}, {8, pad}, {9, pad}, {10, 2 * pad}}},
+		// Two boxes side by side.
+		{"apart", []Span{{End: 4}, {End: 7, PaddingX: pad, Slice: true}, {End: 10, PaddingX: pad, Slice: true}, {End: 14}},
+			2, []struct{ r, by int }{{4, pad}, {6, pad}, {7, 3 * pad}, {10, 4 * pad}}},
+		// A box going on from before the text pads only its end.
+		{"open", []Span{{End: 4, PaddingX: pad, Slice: true, OpenStart: true}, {End: 14}},
+			0, []struct{ r, by int }{{0, 0}, {3, 0}, {4, pad}}},
+	} {
+		l := lay(0, c.spans...)
+		want := plain.Width + 2*pad*float32(c.boxes)
+		if c.name == "open" {
+			want = plain.Width + pad
+		}
+		if !near(l.Width, want) {
+			t.Errorf("%s: %v wide, want %v", c.name, l.Width, want)
+		}
+		for _, m := range c.moves {
+			if d := x(l, m.r) - x(plain, m.r); !near(d, float32(m.by)) {
+				t.Errorf("%s: rune %d moves %v, not %d", c.name, m.r, d, m.by)
+			}
+		}
+	}
+	// The carets of a split box: outside its padding at its ends, at the
+	// glyphs inside it, where its runs meet too.
+	split := lay(0, Span{End: 4}, Span{End: 7, PaddingX: pad, Slice: true, OpenEnd: true}, Span{End: 10, PaddingX: pad, Slice: true, OpenStart: true}, Span{End: 14})
+	for _, c := range []struct{ i, by int }{{4, 0}, {5, pad}, {7, pad}, {9, pad}, {10, 2 * pad}, {11, 2 * pad}} {
+		got, _, _ := split.Caret(c.i)
+		want, _, _ := plain.Caret(c.i)
+		if !near(got-want, float32(c.by)) {
+			t.Errorf("caret %d moves %v, not %d", c.i, got-want, c.by)
+		}
+	}
+	if r := split.Selection(4, 10); len(r) != 1 || !near(r[0].W, x(plain, 10)-x(plain, 4)+2*pad) {
+		t.Errorf("the box selected is %v", r)
+	}
+	// Broken across lines, a box pads its start on the first and its end
+	// on the last, and its runs' meeting nowhere.
+	for _, spans := range [][]Span{
+		{{End: 4}, {End: 14, PaddingX: pad, Slice: true}},
+		{{End: 4}, {End: 6, PaddingX: pad, Slice: true, OpenEnd: true}, {End: 14, PaddingX: pad, Slice: true, OpenStart: true}},
+	} {
+		at := x(plain, 9) + 1
+		unpadded, broken := lay(at), lay(at+pad, spans...)
+		if len(unpadded.Lines) != 2 || len(broken.Lines) != 2 || broken.Lines[0].End != unpadded.Lines[0].End {
+			t.Fatalf("lines %d and %d, the first to %d and %d", len(unpadded.Lines), len(broken.Lines), unpadded.Lines[0].End, broken.Lines[0].End)
+		}
+		for i := range broken.Lines {
+			if d := broken.Lines[i].Width - unpadded.Lines[i].Width; !near(d, pad) {
+				t.Errorf("%d spans: line %d is %v wider padded, not %v", len(spans), i, d, pad)
+			}
+		}
+		second := broken.Lines[1].Start
+		if d := x(broken, second) - x(unpadded, second); !near(d, 0) {
+			t.Errorf("%d spans: the second line's first glyph moves %v", len(spans), d)
+		}
+		for i, c := range []struct {
+			line, glyph int
+			left        bool
+			pad         float32
+			closed      bool
+		}{
+			{0, 4, true, pad, true}, {0, len(broken.Lines[0].Glyphs) - 1, false, 0, false},
+			{1, 0, true, 0, false}, {1, len(broken.Lines[1].Glyphs) - 1, false, pad, true},
+		} {
+			p, closed := broken.Lines[c.line].BoxEdge(spans, c.glyph, c.left)
+			if p != c.pad || closed != c.closed {
+				t.Errorf("%d spans, edge %d: padding %v, closed %v, want %v, %v", len(spans), i, p, closed, c.pad, c.closed)
+			}
+		}
+	}
+	// Right to left, the box's start is on its right; and a box ending in
+	// a right-to-left word in a left-to-right line pads its end on the
+	// line's right, after the word, not where the word starts.
+	for _, c := range []struct {
+		text       string
+		start, end int
+	}{{"שלום abc עולם", 5, 8}, {"to @سلام now", 3, 8}} {
+		spans := []Span{{End: c.start}, {End: c.end, PaddingX: pad, Slice: true}, {End: len([]rune(c.text))}}
+		bare := s.Shape(Params{Text: c.text, Style: Style{Size: 14}})
+		l := s.Shape(Params{Text: c.text, Style: Style{Size: 14}, Spans: EncodeSpans(spans)})
+		if !near(l.Width, bare.Width+2*pad) {
+			t.Errorf("%q: %v wide, want %v", c.text, l.Width, bare.Width+2*pad)
+		}
+		line := l.Lines[0]
+		first, last := -1, -1
+		for i, g := range line.Glyphs {
+			if g.Cluster >= c.start && g.Cluster < c.end {
+				if first < 0 {
+					first = i
+				}
+				last = i
+			}
+		}
+		lp, lc := line.BoxEdge(spans, first, true)
+		rp, rc := line.BoxEdge(spans, last, false)
+		if lp != pad || rp != pad || !lc || !rc {
+			t.Errorf("%q: the box's left %v %v, right %v %v", c.text, lp, lc, rp, rc)
+		}
+	}
+}
+
 func TestSpansAcrossParagraphs(t *testing.T) {
 	s := newSystem()
 	l := s.Layout(Params{Text: "ab\ncd", Style: Style{Size: 14}, Spans: EncodeSpans([]Span{{End: 1}, {End: 4, Size: 30}})})
@@ -2004,10 +2212,10 @@ func TestFontsOfManySizes(t *testing.T) {
 	for i := range 2 * maxFonts {
 		l := s.Layout(Params{Text: "Hi", Style: Style{Size: 10 + float32(i)/10}})
 		g := l.Lines[0].Glyphs[0]
-		img := s.Glyph(g.Font, g.ID, 1, 0, 0, false)
+		img := s.Glyph(g.Font, g.ID, 1, 0, 0, false, true)
 		if !img.OK && s.Full() {
 			s.MakeRoom() // as frames do once the atlas fills
-			img = s.Glyph(g.Font, g.ID, 1, 0, 0, false)
+			img = s.Glyph(g.Font, g.ID, 1, 0, 0, false, true)
 		}
 		if !img.OK {
 			t.Fatalf("no glyph at size %v", g.Size)
@@ -2050,10 +2258,10 @@ func layoutInk(t *testing.T, s *System, l *Layout) int {
 	t.Helper()
 	ink := 0
 	for _, g := range l.Lines[0].Glyphs {
-		img := s.Glyph(g.Font, g.ID, 2, 0, 0, false)
+		img := s.Glyph(g.Font, g.ID, 2, 0, 0, false, true)
 		if !img.OK && s.Full() {
 			s.MakeRoom()
-			img = s.Glyph(g.Font, g.ID, 2, 0, 0, false)
+			img = s.Glyph(g.Font, g.ID, 2, 0, 0, false, true)
 		}
 		if !img.OK || img.inColor() {
 			t.Fatalf("glyph %v: %+v", g.ID, img)
@@ -2193,6 +2401,96 @@ func TestSystemCloseClosesEngineAtOnce(t *testing.T) {
 	}
 }
 
+// TestFontCleanupsAllocateNothing finds Fonts unreachable as the
+// runtime's cleanup goroutines do (deadFonts.add), with the engine open
+// and once it closed through CloseEngine: noting their native fonts
+// allocates nothing, in the room own made for them, as these goroutines
+// may run while a Tester counts a frame's allocations, which
+// testing.AllocsPerRun counts for the whole process.
+func TestFontCleanupsAllocateNothing(t *testing.T) {
+	var n nativeFonts
+	fonts := make([]*Font, 200)
+	for i := range fonts {
+		fonts[i] = &Font{native: uintptr(i + 1)}
+		n.own(fonts[i])
+	}
+	d := n.dead
+	// 50 Fonts at a time, which AllocsPerRun finds twice: any allocation
+	// counts.
+	var found uintptr
+	add := func() {
+		for range 50 {
+			found++
+			d.add(found)
+		}
+	}
+	if a := testing.AllocsPerRun(1, add); a != 0 {
+		t.Errorf("%v allocations for 50 Fonts found unreachable", a)
+	}
+	n.releaseLater()
+	n.closeFonts(func(uintptr) {})
+	if a := testing.AllocsPerRun(1, add); a != 0 {
+		t.Errorf("%v allocations for 50 Fonts found unreachable once the engine closed", a)
+	}
+	// What add noted was none of the Fonts': they go now, for real.
+	d.mu.Lock()
+	d.live += int(found)
+	d.native = d.native[:0]
+	d.mu.Unlock()
+	fonts = nil
+	wait.Until(t, "the Fonts found unreachable", func() bool {
+		runtime.GC()
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.live == 0
+	})
+	releaseClosedFonts()
+}
+
+// TestClosedEngineFontsWaitForTheNextSystem closes the engine of a
+// System New made through CloseEngine, as package ui does with the text
+// systems of ended Testers it doesn't keep, while a layout keeps one of
+// its Fonts: the native font isn't released on the cleanup goroutine that
+// finds the Font unreachable (a call into the system allocates), but as
+// the next System is made.
+func TestClosedEngineFontsWaitForTheNextSystem(t *testing.T) {
+	rec := &closeRecord{released: map[uintptr]bool{}}
+	var d *deadFonts
+	var native uintptr
+	var kept *Layout
+	func() {
+		s, e := New(), &closingEngine{rec: rec}
+		s.start(e)
+		kept = s.Layout(Params{Text: "Kept", Style: Style{Size: 13}})
+		native = kept.Lines[0].Glyphs[0].Font.native
+		d = e.dead
+		s.CloseEngine()
+	}()
+	if closed, released := rec.read(); !closed || released[native] {
+		t.Fatalf("closed %v, the kept layout's font released %v", closed, released[native])
+	}
+	runtime.KeepAlive(kept)
+	kept = nil
+	wait.Until(t, "the kept layout's Font found unreachable", func() bool {
+		runtime.GC()
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.live == 0
+	})
+	if _, released := rec.read(); released[native] {
+		t.Fatal("the font was released on the cleanup goroutine that found it unreachable")
+	}
+	New()
+	if _, released := rec.read(); !released[native] {
+		t.Fatal("the next System made didn't release the font")
+	}
+	closedFonts.mu.Lock()
+	defer closedFonts.mu.Unlock()
+	if slices.Contains(closedFonts.engines, d) {
+		t.Fatal("the closed engine's fonts are still waited for, all released")
+	}
+}
+
 // TestNewSystemClosesEngine drops a System New made, as a Tester's
 // window does (#1902): its engine closes once the System is unreachable,
 // and the native fonts of its Fonts go with it, or once nothing refers to
@@ -2247,7 +2545,7 @@ func TestNewSystemsUnreachable(t *testing.T) {
 		s := New()
 		l := s.Layout(Params{Text: "Hello, world", Style: Style{Size: 13}})
 		g := l.Lines[0].Glyphs[0]
-		s.Glyph(g.Font, g.ID, 2, 0, 0, false)
+		s.Glyph(g.Font, g.ID, 2, 0, 0, false, true)
 		systems = append(systems, weak.Make(s))
 		kept = append(kept, l)
 	}
@@ -2270,7 +2568,7 @@ func TestPlacement(t *testing.T) {
 	s := newSystem()
 	l := s.Layout(Params{Text: "l", Style: Style{Size: 13}})
 	g := l.Lines[0].Glyphs[0]
-	at := func(x float32) GlyphImage { return s.Glyph(g.Font, g.ID, 2, x, 0, false) }
+	at := func(x float32) GlyphImage { return s.Glyph(g.Font, g.ID, 2, x, 0, false, true) }
 	same := func(a, b GlyphImage) bool { return a.X == b.X && a.Y == b.Y && a.Left == b.Left }
 	switch runtime.GOOS {
 	case "darwin":
@@ -2680,3 +2978,58 @@ func sameLayout(a, b *Layout) bool {
 	}
 	return true
 }
+
+// A layout from before SetLanguage is not realigned for another width: its
+// glyphs were picked for the language before, as 直 is drawn apart in
+// Japanese and in Chinese.
+func TestLayoutFromShapesAnewInAnotherLanguage(t *testing.T) {
+	s := newSystem()
+	p := Params{Text: "直骨", Style: Style{Family: "sans-serif", Size: 16}, Width: 300}
+	s.SetLanguage("ja")
+	last := s.Layout(p)
+	p.Width = 200
+	made := s.LayoutsMade()
+	if s.LayoutFrom(last, p); s.LayoutsMade() != made {
+		t.Fatalf("the same language shaped anew: %d layouts made, want none", s.LayoutsMade()-made)
+	}
+	s.SetLanguage("zh-Hans")
+	p.Width = 250
+	made = s.LayoutsMade()
+	if s.LayoutFrom(last, p); s.LayoutsMade() != made+1 {
+		t.Fatalf("another language: %d layouts made, want one shaped anew", s.LayoutsMade()-made)
+	}
+}
+
+// LayoutFrom must never alias an owned layout mutated in place by LayoutInto
+// into the shared layout cache.
+func TestLayoutFromIgnoresOwnedLayout(t *testing.T) {
+	s := newSystem()
+	owned := &Layout{}
+	base := Params{Text: "BetaGamma", Style: Style{Size: 14}, Width: 300}
+	s.LayoutInto(owned, base)
+
+	// Both the alike path (realign) and the different-width path (reuseRunes)
+	// must copy/shape independently rather than aliasing owned.Runes/Lines.
+	alikeP := base
+	alikeP.Width = 250
+	cachedAlike := s.LayoutFrom(owned, alikeP)
+
+	widestP := base
+	widestP.Width = 0.01
+	widestP.NoBreakWords = true
+	cachedWidest := s.LayoutFrom(owned, widestP)
+
+	// Mutate owned in place with a different string.
+	s.LayoutInto(owned, Params{Text: "12345", Style: Style{Size: 14}, Width: 300})
+
+	if got := string(cachedAlike.Runes); got != "BetaGamma" {
+		t.Fatalf("cachedAlike.Runes corrupted to %q, want %q", got, "BetaGamma")
+	}
+	if got := string(cachedWidest.Runes); got != "BetaGamma" {
+		t.Fatalf("cachedWidest.Runes corrupted to %q, want %q", got, "BetaGamma")
+	}
+	if len(cachedAlike.Lines) != 1 || len(cachedAlike.Lines[0].Glyphs) != len("BetaGamma") {
+		t.Fatalf("cachedAlike.Lines corrupted: %d lines", len(cachedAlike.Lines))
+	}
+}
+

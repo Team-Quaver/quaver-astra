@@ -2,31 +2,44 @@
 
 <!-- preview toolbar 190 -->
 
-`ui.Toolbar` 将控件横向排成工具栏，通常放在窗口顶部，可包含按钮、[切换按钮](toggle.md)、切换按钮组、[分段控件](segmented.md)、[拆分按钮](split-button.md)和[菜单按钮](menu-button.md)；这些控件在指针悬停前不显示独立的按钮外观。`ui.Spacer` 可将后面的控件推到工具栏末端。
+`ui.Toolbar` 创建一行横向排列的控件，如窗口顶部那样：按钮、[后退和前进按钮](history-buttons.md)、[切换按钮和切换按钮组](toggle.md)、[分段控件](segmented.md)、[菜单按钮](menu-button.md)和[拆分按钮](split-button.md)。普通按钮（`ui.Button`、`ui.BackButton`、`ui.ForwardButton`、菜单按钮）和拆分按钮在悬停前不显示静止时的背景和边框，除非你自己设置了样式。`ui.Spacer` 把它之后的控件推到末端。
 
 ```go
-ui.Toolbar(c, func() {
-	ui.BackButton(c, app.router)
-	ui.ForwardButton(c, app.router)
-	ui.ToggleGroup(c, func() {
-		ui.Toggle(c, &app.bold, "Bold")
-		ui.Toggle(c, &app.italic, "Italic")
-	})
-	ui.Spacer(c)
-	if ui.Button(c, "Share").Clicked() {
-		app.share()
-	}
+bold := ui.NewSignal(false)
+italic := ui.NewSignal(false)
+toggled := s.Checked(s.Background(s.Palette.Accent.Alpha(0.18)))
+
+ui.Toolbar(func() {
+	ui.BackButton(router)
+	ui.ForwardButton(router)
+	ui.Button("Bold").Style(toggled).Checked(bold).OnClick(func() { bold.Set(!bold.Peek()) })
+	ui.Button("Italic").Style(toggled).Checked(italic).OnClick(func() { italic.Set(!italic.Peek()) })
+	ui.Spacer()
+	ui.Button("Share").OnClick(share)
 }).Label("Format")
 ```
 
 ## 键盘
 
-整个工具栏只占一个 Tab 停留点：Left 和 Right 在控件之间移动焦点，Home 和 End 跳到第一个和最后一个控件，Tab 则移出工具栏。
+工具栏是 Tab 的一个停留点：Left 和 Right 在启用的控件之间移动焦点，Home 和 End 跳到第一个和最后一个，Tab 则越过工具栏。
 
 ## 溢出
 
-放不下的控件会从末尾开始收进工具栏末端的菜单；选择菜单项可触发对应按钮、切换按钮状态，或打开菜单按钮的菜单。
+放不下的控件从最后一个起移入工具栏末端的菜单，菜单位于一个 » 按钮之后，该按钮以应用的语言命名为“More”，只在此时显示。选择菜单项会单击对应的控件：切换按钮的菜单项在打开时处于勾选状态，菜单按钮的菜单项把它的菜单作为子菜单打开，拆分按钮则有两项，分别是它的操作和它的菜单。一组控件（如 `ToggleGroup`）用分隔线隔开。应用用 `Hidden` 隐藏的控件既不在工具栏中，也不在菜单中。工具栏变宽时，控件会回到原处；工具栏单独重新布局，不会重新运行视图。
+
+```go
+ui.Toolbar(func() {
+	ui.ToggleGroup(func() {
+		ui.Toggle(bold, "Bold")
+		ui.Toggle(italic, "Italic")
+	}).Label("Style")
+	save := ui.SplitButton("Save")
+	save.Button.OnClick(app.save)
+	save.Arrow.Menu(func(m *ui.Menu) { m.Item("Save As…").OnClick(app.saveAs) })
+	ui.Button("Share").OnClick(app.share)
+}).Label("Format").Style(s.Width(s.Fill))
+```
 
 ## 辅助功能
 
-辅助技术将其识别为由 `Label` 命名的工具栏，其中包含各个控件。
+辅助技术看到一个由 `Label` 命名的工具栏（`RoleToolbar`），其中包含它的控件。

@@ -1,1206 +1,775 @@
 package ui
 
 import (
-	"bytes"
-	"fmt"
-	"image/color"
-	"log"
 	"math"
-	"os"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/style"
 )
 
-// clockTester returns a tester whose frames happen at the time it sets.
-func clockTester(view func(c *context), w, h int) (*Tester, *time.Time) {
-	now := time.Unix(1_000_000, 0)
-	tt := coreNewTester(view, w, h)
-	tt.rt.clock = func() time.Time { return now }
-	tt.Frame()
-	return tt, &now
-}
+// linear animates over 160 ms at one speed, which makes the values of
+// the frames between easy to tell.
+var linear = &Transition{Animation: Animation{Duration: 160 * time.Millisecond, Ease: Linear}}
 
-// at returns where the text s shows, failing when it does not.
-func at(t *testing.T, tt *Tester, s string) Rect {
-	t.Helper()
-	r, ok := tt.Find(s)
-	if !ok {
-		t.Fatalf("%q does not show", s)
+func TestSpringFollowsOnePathWhateverTheFrames(t *testing.T) {
+	for _, damping := range []float64{5, 2 * math.Sqrt(170), 60} {
+		m, k, c, _ := SpringOptions{Damping: damping}.physics()
+		ax, av := solveSpring(-100, 0, m, k, c, 1)
+		bx, bv := -100.0, 0.0
+		for range 120 {
+			bx, bv = solveSpring(bx, bv, m, k, c, 1.0/120)
+		}
+		if math.Abs(ax-bx) > 1e-6 || math.Abs(av-bv) > 1e-6 {
+			t.Errorf("damping %v: one step %v at %v, 120 steps %v at %v", damping, ax, av, bx, bv)
+		}
 	}
-	return r
 }
 
-func TestTransitionMovesElements(t *testing.T) {
-	order := []string{"A", "B"}
-	tt, now := clockTester(func(c *context) {
-		coreColumn(c).Children(func() {
-			for _, s := range order {
-				coreRow(c).Key(s).Height(20).Transition(ElementTransition{Duration: 200 * time.Millisecond, Ease: Linear}).Children(func() {
-					coreText(c, s)
-				})
-			}
-		})
+func TestTrackRetargetKeepsVelocity(t *testing.T) {
+	at := time.Unix(1000, 0)
+	var tr track
+	tr.jump([]float64{0}, at)
+	tr.to([]float64{100}, Smooth, at)
+	at = at.Add(120 * time.Millisecond)
+	tr.advance(at)
+	v0 := tr.velocity[0]
+	if tr.value[0] <= 0 || v0 <= 0 {
+		t.Fatalf("the spring did not go: %v at %v/s", tr.value[0], v0)
+	}
+	tr.to([]float64{-50}, Smooth, at)
+	if tr.velocity[0] != v0 {
+		t.Fatalf("a new target took the velocity: %v, was %v", tr.velocity[0], v0)
+	}
+	x := tr.value[0]
+	tr.advance(at.Add(5 * time.Millisecond))
+	if tr.value[0] < x {
+		t.Fatal("a new target stopped the value dead")
+	}
+	tr.advance(at.Add(5 * time.Second))
+	if tr.moving || tr.value[0] != -50 {
+		t.Fatalf("the spring is not at rest at its target: %v, moving %v", tr.value[0], tr.moving)
+	}
+}
+
+func TestTrackCurveAndDelay(t *testing.T) {
+	at := time.Unix(1000, 0)
+	var tr track
+	tr.jump([]float64{0}, at)
+	tr.to([]float64{100}, Animation{Duration: 100 * time.Millisecond, Ease: Linear, Delay: 50 * time.Millisecond}, at)
+	tr.advance(at.Add(40 * time.Millisecond))
+	if tr.value[0] != 0 {
+		t.Fatalf("moved during its delay: %v", tr.value[0])
+	}
+	tr.advance(at.Add(100 * time.Millisecond))
+	if math.Abs(tr.value[0]-50) > 1e-6 {
+		t.Fatalf("halfway along the curve: %v, want 50", tr.value[0])
+	}
+	tr.advance(at.Add(200 * time.Millisecond))
+	if tr.value[0] != 100 || tr.moving || tr.pending {
+		t.Fatalf("at the end: %v, moving %v", tr.value[0], tr.moving)
+	}
+}
+
+func TestEasings(t *testing.T) {
+	for name, ease := range map[string]Easing{"linear": Linear, "in": EaseIn, "out": EaseOut, "inout": EaseInOut,
+		"bezier": CubicBezier(0.25, 0.1, 0.25, 1)} {
+		if ease(0) != 0 || math.Abs(float64(ease(1)-1)) > 1e-5 {
+			t.Errorf("%s: %v to %v", name, ease(0), ease(1))
+		}
+	}
+	if v := CubicBezier(0, 0, 1, 1)(0.3); math.Abs(float64(v-0.3)) > 1e-4 {
+		t.Errorf("a straight Bézier is linear: %v", v)
+	}
+	if d := Smooth.Spring.SettleTime(); d < 300*time.Millisecond || d > 2*time.Second {
+		t.Errorf("Smooth settles in %v", d)
+	}
+}
+
+// hoverTester shows a 100×40 box labeled "box" that goes from red to blue
+// when hovered, with tr.
+func hoverTester(tr *Transition) (*Tester, nodeID) {
+	tt := NewTester(func() {
+		Box().Label("box").OnClick(func() {}).Style(
+			style.Width(100), style.Height(40), style.Background(style.RGB(255, 0, 0)),
+			style.Hover(style.Background(style.RGB(0, 0, 255))),
+			Animate(tr),
+		)
 	}, 200, 100)
-	// Where the texts are in their rows.
-	off := at(t, tt, "A").Y
-	if y := at(t, tt, "B").Y - off; y != 20 {
-		t.Fatalf("B starts at %v", y)
+	return tt, tt.find("box")
+}
+
+func TestHoverColorTransitionPaintsOnly(t *testing.T) {
+	tt, id := hoverTester(linear)
+	e := tt.e
+	before := tt.Stats()
+	tt.MoveTo(Point{50, 20})
+	if !tt.Animating() || !tt.FrameRequested() {
+		t.Fatal("the hover did not start a transition")
 	}
-	order = []string{"B", "A"}
-	tt.Frame()
-	if y := at(t, tt, "B").Y - off; y != 20 {
-		t.Errorf("B jumped to %v as the change came", y)
+	tt.Advance(64 * time.Millisecond) // 80 ms in
+	c := e.paintStyle(id).Background
+	if c.B < 100 || c.B > 155 || c.R < 100 || c.R > 155 {
+		t.Fatalf("halfway, the background is %+v", c)
 	}
-	*now = now.Add(100 * time.Millisecond)
-	tt.Frame()
-	b, a := at(t, tt, "B").Y-off, at(t, tt, "A").Y-off
-	if b != 10 || a != 10 {
-		t.Errorf("halfway, B is at %v and A at %v, not both at 10", b, a)
+	if px := tt.Image().RGBAAt(50, 20); px.B < 100 || px.B > 155 {
+		t.Fatalf("halfway, the frame shows %+v", px)
 	}
-	*now = now.Add(150 * time.Millisecond)
-	tt.Frame()
-	if b, a := at(t, tt, "B").Y-off, at(t, tt, "A").Y-off; b != 0 || a != 20 {
-		t.Errorf("once over, B is at %v and A at %v", b, a)
+	for range 10 {
+		tt.Frame()
 	}
-	if n := len(tt.rt.trans); n != 2 {
-		t.Errorf("%d transitions kept for 2 elements", n)
+	if tt.Animating() || tt.FrameRequested() {
+		t.Fatal("at rest, the window still asks for frames")
+	}
+	if c := e.paintStyle(id).Background; c != style.RGB(0, 0, 255) {
+		t.Fatalf("at rest, the background is %+v", c)
+	}
+	d := diff(tt.Stats(), before)
+	if d.Bindings != 0 || d.Measured != 0 || d.Arranged != 0 {
+		t.Fatalf("the transition ran %d bindings, measured %d and arranged %d nodes", d.Bindings, d.Measured, d.Arranged)
+	}
+	// Back, from where it is.
+	tt.MoveTo(Point{150, 80})
+	tt.Advance(64 * time.Millisecond)
+	if c := e.paintStyle(id).Background; c.R < 100 || c.R > 155 {
+		t.Fatalf("halfway back, the background is %+v", c)
 	}
 }
 
-func TestTransitionMovesElementsInPopovers(t *testing.T) {
-	order := []string{"A", "B", "C"}
-	open := true
-	tt, now := clockTester(func(c *context) {
-		anchor := coreButtonBase(c).Size(40, 20).Label("anchor")
-		corePopoverBase(c, anchor, &open, func(*node) {
-			coreRow(c).Children(func() {
-				for _, s := range order {
-					coreBox(c).Key(s).Size(20, 20).Transition(ElementTransition{Position: true, Duration: time.Second, Ease: Linear}).Children(func() {
-						coreText(c, s)
-					})
+func TestOpacityBindingAnimatesWithoutBindings(t *testing.T) {
+	on := NewSignal(true)
+	var id nodeID
+	tt := NewTester(func() {
+		Column().Children(func() {
+			for range 20 {
+				Text("row")
+			}
+			Box().Label("fading").Style(style.Dynamic(func() style.Attr {
+				s := style.Of(style.Width(50), style.Height(50), style.Background(style.RGB(0, 0, 0)), Animate(&Transition{Opacity: true}))
+				if !on.Get() {
+					s = style.Of(s, style.Opacity(0))
 				}
-			})
+				return s
+			})).Children(func() { Text("inside") })
+		})
+	}, 200, 600)
+	id = tt.find("fading")
+	on.Set(false)
+	tt.Frame()
+	before := tt.Stats()
+	frames := 0
+	for tt.Animating() {
+		tt.Frame()
+		frames++
+		if frames > 200 {
+			t.Fatal("the fade never came to rest")
+		}
+	}
+	d := diff(tt.Stats(), before)
+	if frames < 5 {
+		t.Fatalf("the fade took %d frames", frames)
+	}
+	if d.Bindings != 0 || d.Measured != 0 || d.Shaped != 0 || d.Arranged != 0 {
+		t.Fatalf("over %d frames the fade ran %d bindings, measured %d, shaped %d and arranged %d", frames, d.Bindings, d.Measured, d.Shaped, d.Arranged)
+	}
+	// Each frame paints the fading box and its text, and copies the rest.
+	if d.Painted > frames*6 {
+		t.Fatalf("over %d frames the fade painted %d nodes", frames, d.Painted)
+	}
+	if o := tt.e.paintStyle(id).Opacity; !fracSet(o) || fracV(o) != 0 {
+		t.Fatalf("at rest the opacity is %+v", o)
+	}
+	if tt.FrameRequested() {
+		t.Fatal("at rest the window asks for frames")
+	}
+	s := tt.Stats()
+	tt.Frame()
+	if tt.Stats().Painted != s.Painted {
+		t.Fatal("an idle frame painted")
+	}
+}
+
+func TestPoseMovesPaintAndPointerNotLayout(t *testing.T) {
+	clicks := 0
+	tt := NewTester(func() {
+		Column().Children(func() {
+			Box().Label("moved").OnClick(func() { clicks++ }).Style(
+				style.Width(40), style.Height(40), style.Background(style.RGB(255, 0, 0)), style.Translate(100, 10),
+			)
+			Box().Label("after").Style(style.Width(40), style.Height(40))
 		})
 	}, 300, 200)
-	a := at(t, tt, "A").X
-	order = []string{"C", "B", "A"}
-	tt.Frame()
-	*now = now.Add(500 * time.Millisecond)
-	tt.Frame()
-	if x := at(t, tt, "A").X - a; x != 20 {
-		t.Errorf("halfway, A moved %v, not 20", x)
+	if r, _ := tt.Find("after"); r.Y != 40 {
+		t.Fatalf("the pose moved the layout: the next box is at %v", r.Y)
 	}
-	*now = now.Add(time.Second)
-	tt.Frame()
-	if x := at(t, tt, "A").X - a; x != 40 {
-		t.Errorf("once over, A moved %v, not 40", x)
+	img := tt.Image()
+	if px := img.RGBAAt(120, 30); px.R != 255 || px.G != 0 {
+		t.Fatalf("where the pose moved it, the frame shows %+v", px)
+	}
+	if px := img.RGBAAt(20, 20); px.R == 255 && px.G == 0 {
+		t.Fatal("the box still paints where the layout put it")
+	}
+	tt.ClickAt(Point{20, 20})
+	if clicks != 0 {
+		t.Fatal("the box took a click where it does not show")
+	}
+	tt.ClickAt(Point{120, 30})
+	if clicks != 1 {
+		t.Fatal("the box took no click where it shows")
 	}
 }
 
-func TestPopoversFollowMovingAnchors(t *testing.T) {
-	top := float32(0)
-	open := true
-	var anchor *node
-	tt, now := clockTester(func(c *context) {
-		coreColumn(c).Children(func() {
-			coreBox(c).Size(10, top)
-			anchor = coreButtonBase(c).Size(40, 20).Label("anchor").Transition(ElementTransition{Position: true, Duration: time.Second, Ease: Linear})
-			corePopoverBase(c, anchor, &open, func(*node) { coreText(c, "P") })
+func TestPoseScalesAroundItsCenter(t *testing.T) {
+	clicks := 0
+	tt := NewTester(func() {
+		Box().Style(style.Padding(50)).Children(func() {
+			Box().OnClick(func() { clicks++ }).Style(
+				style.Width(40), style.Height(40), style.Background(style.RGB(0, 128, 0)), style.Scale(2),
+			)
+		})
+	}, 200, 200)
+	// The box is at 50..90; scaled by 2 around its center, 30..110.
+	img := tt.Image()
+	if px := img.RGBAAt(35, 35); px.G != 128 {
+		t.Fatalf("scaled, the box does not reach (35, 35): %+v", px)
+	}
+	tt.ClickAt(Point{105, 105})
+	if clicks != 1 {
+		t.Fatal("scaled, the box took no click at its new corner")
+	}
+}
+
+func TestPoseTransitionAndReduceMotion(t *testing.T) {
+	for _, reduce := range []bool{false, true} {
+		lifted := NewSignal(false)
+		tt := NewTester(func() {
+			Box().Label("card").Style(style.Dynamic(func() style.Attr {
+				s := style.Of(style.Width(40), style.Height(40), style.Background(style.RGB(0, 0, 0)), Animate(linear))
+				if lifted.Get() {
+					s = style.Of(s, style.Y(100))
+					s = style.Of(s, style.Background(style.RGB(255, 255, 255)))
+				}
+				return s
+			}))
+		}, 200, 200)
+		tt.SetReduceMotion(reduce)
+		id := tt.find("card")
+		lifted.Set(true)
+		tt.Advance(64 * time.Millisecond)
+		st := tt.e.paintStyle(id)
+		y := st.Pose.Y
+		if reduce && y != 100 {
+			t.Errorf("with less motion, the pose went to %v, not at once to 100", y)
+		}
+		if !reduce && (y < 30 || y > 70) {
+			t.Errorf("halfway, the pose is at %v", y)
+		}
+		// The color fades either way.
+		if g := st.Background.G; g < 80 || g > 175 {
+			t.Errorf("reduce %v: halfway, the background is %+v", reduce, st.Background)
+		}
+	}
+}
+
+func TestShowEntersAndExits(t *testing.T) {
+	open := NewSignal(false)
+	clicks := 0
+	fade := style.Of(
+		style.Width(60), style.Height(60), style.Background(style.RGB(255, 0, 0)),
+		Animate(linear),
+		style.Enter(style.Opacity(0), style.Y(20)),
+		style.Exit(style.Opacity(0)),
+	)
+	tt := NewTester(func() {
+		Column().Children(func() {
+			Show(open, func() {
+				Box().Label("panel").Style(fade).Children(func() { Text("hello") })
+			})
+			Box().Label("below").OnClick(func() { clicks++ }).Style(style.Width(60), style.Height(60))
+		})
+	}, 200, 200)
+	open.Set(true)
+	tt.Frame()
+	id := tt.find("panel")
+	tt.Advance(64 * time.Millisecond)
+	st := tt.e.paintStyle(id)
+	if o := fracV(st.Opacity); !fracSet(st.Opacity) || o < 0.3 || o > 0.7 {
+		t.Fatalf("coming in, the opacity is %+v", st.Opacity)
+	}
+	if y := st.Pose.Y; y < 6 || y > 14 {
+		t.Fatalf("coming in, the pose is at %v", y)
+	}
+	for tt.Animating() {
+		tt.Frame()
+	}
+	if r, _ := tt.Find("below"); r.Y != 60 {
+		t.Fatalf("below the panel is at %v", r.Y)
+	}
+	open.Set(false)
+	tt.Frame()
+	if tt.HasText("hello") {
+		t.Fatal("what leaves still reads as shown")
+	}
+	if r, _ := tt.Find("below"); r.Y != 0 {
+		t.Fatalf("what leaves takes room: below is at %v", r.Y)
+	}
+	if !tt.Animating() || tt.e.n(id).flags&flagRemoved != 0 {
+		t.Fatal("the panel went at once")
+	}
+	tt.Advance(48 * time.Millisecond)
+	if o := fracV(tt.e.paintStyle(id).Opacity); o < 0.3 || o > 0.7 {
+		t.Fatalf("going out, the opacity is %v", o)
+	}
+	if px := tt.Image().RGBAAt(30, 30); px.R < 200 || px.G < 60 || px.G > 200 {
+		t.Fatalf("going out, the panel shows %+v over white", px)
+	}
+	// The panel lets the pointer through to what moved under it.
+	tt.ClickAt(Point{30, 30})
+	if clicks != 1 {
+		t.Fatal("the panel leaving took the click")
+	}
+	for range 20 {
+		tt.Frame()
+	}
+	if tt.Animating() || tt.e.n(id).flags&flagRemoved == 0 && tt.e.n(id).gen == tt.e.nodes[id].gen && tt.e.n(id).parent != 0 {
+		t.Fatal("the panel stays once it left")
+	}
+	if px := tt.Image().RGBAAt(30, 90); px.G != 255 {
+		t.Fatalf("once out, the frame shows %+v", px)
+	}
+	// It comes in again, made anew.
+	open.Set(true)
+	tt.Frame()
+	if !tt.HasText("hello") {
+		t.Fatal("the panel did not come back")
+	}
+}
+
+func TestFirstFrameDoesNotEnter(t *testing.T) {
+	tt := NewTester(func() {
+		Box().Label("box").Style(style.Width(10), style.Height(10), Animate(linear), style.Enter(style.Opacity(0)))
+	}, 100, 100)
+	if tt.Animating() {
+		t.Fatal("the window's first frame came in")
+	}
+}
+
+type item struct {
+	ID    int
+	Title string
+}
+
+func TestForRowsGlideAndLeave(t *testing.T) {
+	items := NewSignalFunc([]item{{1, "one"}, {2, "two"}, {3, "three"}}, nil)
+	row := style.Of(
+		style.Height(20), Animate(&Transition{Position: true, Opacity: true, Animation: linear.Animation}),
+		style.Exit(style.Opacity(0)),
+	)
+	tt := NewTester(func() {
+		Column().Children(func() {
+			For(items, func(it item) int { return it.ID }, func(it item) {
+				Box().Label(it.Title).Style(row).Children(func() { Text(it.Title) })
+			})
+		})
+	}, 200, 200)
+	three := tt.find("three")
+	one := tt.find("one")
+	// The first goes: three glides up from 40 to 20 as one fades.
+	items.Set([]item{{2, "two"}, {3, "three"}})
+	tt.Frame()
+	if tt.HasText("one") {
+		t.Fatal("the row leaving still reads as shown")
+	}
+	tt.Advance(64 * time.Millisecond)
+	m, _ := tt.e.matrixOf(three, tt.e.absRect(three))
+	_, y := m.Point(0, 0)
+	if at := tt.e.absRect(three).Y + y; at < 25 || at > 35 {
+		t.Fatalf("halfway, three shows at %v, want about 30", at)
+	}
+	if o := fracV(tt.e.paintStyle(one).Opacity); o < 0.3 || o > 0.7 {
+		t.Fatalf("halfway, one's opacity is %v", o)
+	}
+	for tt.Animating() {
+		tt.Frame()
+	}
+	if tt.e.n(one).flags&flagRemoved == 0 && tt.e.n(one).parent != 0 {
+		t.Fatal("one stays once it left")
+	}
+	if texts := tt.Texts(); len(texts) != 2 || texts[0] != "two" || texts[1] != "three" {
+		t.Fatalf("the rows are %q", texts)
+	}
+	// Swapped, they cross.
+	items.Set([]item{{3, "three"}, {2, "two"}})
+	tt.Frame()
+	tt.Advance(64 * time.Millisecond)
+	if !tt.Animating() {
+		t.Fatal("the rows moving do not glide")
+	}
+	for tt.Animating() {
+		tt.Frame()
+	}
+	if r, _ := tt.Find("three"); r.Y != 0 {
+		t.Fatalf("three is at %v", r.Y)
+	}
+}
+
+func TestPopoverExitsBeforeItsLayerGoes(t *testing.T) {
+	open := NewSignal(false)
+	tt := NewTester(func() {
+		a := Button("anchor")
+		Popover(a, open, func(panel Element) {
+			panel.Style(Animate(linear), style.Enter(style.Opacity(0)), style.Exit(style.Opacity(0)))
+			Text("inside")
 		})
 	}, 300, 300)
-	top = 100
+	open.Set(true)
 	tt.Frame()
-	for _, d := range []time.Duration{500 * time.Millisecond, time.Second} {
-		*now = now.Add(d)
-		tt.Frame()
-		b := anchor.Bounds()
-		if y := at(t, tt, "P").Y; y != b.Y+b.H {
-			t.Errorf("the panel is at %v, below an anchor at %v", y, b)
-		}
+	if !tt.Animating() {
+		t.Fatal("the popover did not come in")
 	}
-	if y := anchor.Bounds().Y; y != 100 {
-		t.Errorf("the anchor ends at %v", y)
+	for tt.Animating() {
+		tt.Frame()
+	}
+	open.Set(false)
+	tt.Frame()
+	if len(tt.e.layers) != 1 || !tt.e.layers[0].ghost {
+		t.Fatalf("closing, the popover's layer went at once (%d layers)", len(tt.e.layers))
+	}
+	if tt.HasText("inside") {
+		t.Fatal("the popover leaving still reads as shown")
+	}
+	// Open again on the way out: a new panel, the old one going on.
+	open.Set(true)
+	tt.Frame()
+	if len(tt.e.layers) != 2 || !tt.HasText("inside") {
+		t.Fatalf("opened again, %d layers, texts %q", len(tt.e.layers), tt.Texts())
+	}
+	for tt.Animating() {
+		tt.Frame()
+	}
+	if len(tt.e.layers) != 1 || tt.e.layers[0].ghost {
+		t.Fatal("the layer left stays once its panel went")
+	}
+	open.Set(false)
+	tt.Frame()
+	for tt.Animating() {
+		tt.Frame()
+	}
+	if len(tt.e.layers) != 0 {
+		t.Fatalf("%d layers stay", len(tt.e.layers))
 	}
 }
 
-func TestTransitionResizesAndLaysOutContent(t *testing.T) {
-	wide := false
-	tt, now := clockTester(func(c *context) {
-		w := float32(100)
-		if wide {
-			w = 300
-		}
-		coreBox(c).Width(w).Height(40).Transition(ElementTransition{Size: true, Ease: Linear}).Children(func() {
-			coreText(c, "Right").AlignSelf(End)
+// colors is a transition of colors.
+var colors = &Transition{Animation: linear.Animation, Colors: true}
+
+func TestThemeChangeAnimatesColors(t *testing.T) {
+	tt := NewTester(func() {
+		Box().Label("box").Style(style.Width(20), style.Height(20), style.Background(style.Palette.Background), Animate(colors))
+		// A transition of opacity alone takes the new colors at once.
+		Box().Label("faded").Style(style.Width(20), style.Height(20), style.Background(style.Palette.Background),
+			Animate(&Transition{Animation: linear.Animation, Opacity: true}))
+	}, 100, 100)
+	id := tt.find("box")
+	light := tt.e.theme.Resolve(tt.e.paintStyle(id).Background)
+	tt.e.setTheme(DarkTheme())
+	tt.Advance(64 * time.Millisecond)
+	if !tt.Animating() {
+		t.Fatal("the theme changed at once")
+	}
+	if f := tt.find("faded"); tt.e.theme.Resolve(tt.e.paintStyle(f).Background) != tt.e.theme.Resolve(style.Palette.Background) {
+		t.Error("a transition without colors animated the theme's")
+	}
+	mid := tt.e.paintStyle(id).Background
+	dark := tt.e.theme.Resolve(style.Palette.Background)
+	if mid.R == light.R || mid.R == dark.R {
+		t.Fatalf("halfway, the background is %+v, from %+v to %+v", mid, light, dark)
+	}
+	for tt.Animating() {
+		tt.Frame()
+	}
+	if c := tt.e.paintStyle(id).Background; c != style.Palette.Background {
+		t.Fatalf("at rest the background is %+v", c)
+	}
+}
+
+func TestSizeTransitionLaysOutOnTheWay(t *testing.T) {
+	open := NewSignal(false)
+	tt := NewTester(func() {
+		Box().Label("panel").Style(style.Dynamic(func() style.Attr {
+			s := style.Of(style.Width(100), style.Height(20), style.Overflow(style.Clip), Animate(&Transition{Size: true, Animation: linear.Animation}))
+			if open.Get() {
+				s = style.Of(s, style.Height(120))
+			}
+			return s
+		})).Children(func() {
+			Box().Label("fill").Style(style.Grow(1))
 		})
-	}, 400, 100)
-	if x := at(t, tt, "Right"); x.X+x.W > 101 {
-		t.Fatalf("Right ends at %v", x.X+x.W)
+	}, 200, 200)
+	open.Set(true)
+	tt.Frame()
+	tt.Advance(64 * time.Millisecond)
+	r, _ := tt.Find("panel")
+	if r.H < 50 || r.H > 90 {
+		t.Fatalf("halfway, the panel is %v high", r.H)
 	}
-	wide = true
-	tt.Frame()
-	*now = now.Add(100 * time.Millisecond)
-	tt.Frame()
-	// The content lays out at the size shown: halfway, 200 wide.
-	if r := at(t, tt, "Right"); r.X+r.W < 195 || r.X+r.W > 205 {
-		t.Errorf("halfway, Right ends at %v", r.X+r.W)
+	if f, _ := tt.Find("fill"); f.H != r.H {
+		t.Fatalf("its content laid out at %v, not at its height on the way, %v", f.H, r.H)
 	}
-	*now = now.Add(time.Second)
-	tt.Frame()
-	if r := at(t, tt, "Right"); r.X+r.W < 299 {
-		t.Errorf("once over, Right ends at %v", r.X+r.W)
+	for tt.Animating() {
+		tt.Frame()
+	}
+	if r, _ := tt.Find("panel"); r.H != 120 {
+		t.Fatalf("at rest, the panel is %v high", r.H)
+	}
+	if tt.FrameRequested() {
+		t.Fatal("at rest, the window asks for frames")
 	}
 }
 
-func TestTransitionAnimatesOneAxis(t *testing.T) {
-	var tr ElementTransition
-	var paneW, panelH float32 = 100, 40
-	var panel *node
-	tt, now := clockTester(func(c *context) {
-		coreColumn(c).Children(func() {
-			coreColumn(c).Width(paneW).Children(func() {
-				panel = coreColumn(c).Key("details").Width(paneW).Height(panelH).Transition(tr)
-			})
-		})
-	}, 400, 400)
-	size := func() (float32, float32) { return panel.w, panel.h }
-	// start shows the panel at rest at 100×40, with tr.
-	start := func(with ElementTransition) {
-		tr, paneW, panelH = with, 100, 40
-		tt.Frame()
-		*now = now.Add(10 * time.Second)
-		tt.Frame()
-		if w, h := size(); w != 100 || h != 40 {
-			t.Fatalf("%+v: the panel rests at %v×%v", with, w, h)
-		}
-	}
-	// Both axes change: the chosen ones animate, the others jump.
-	for _, tc := range []struct {
-		name         string
-		tr           ElementTransition
-		halfW, halfH float32
-	}{
-		{"Height", ElementTransition{Height: true, Ease: Linear}, 300, 80},
-		{"Width", ElementTransition{Width: true, Ease: Linear}, 200, 120},
-		{"Size", ElementTransition{Size: true, Ease: Linear}, 200, 80},
-		{"Width and Height", ElementTransition{Width: true, Height: true, Ease: Linear}, 200, 80},
-		{"Size with Height", ElementTransition{Size: true, Height: true, Ease: Linear}, 200, 80},
-		{"none chosen", ElementTransition{Ease: Linear}, 200, 80},
-		{"Colors alone", ElementTransition{Colors: true, Ease: Linear}, 300, 120},
-	} {
-		start(tc.tr)
-		paneW, panelH = 300, 120
-		tt.Frame()
-		*now = now.Add(100 * time.Millisecond)
-		tt.Frame()
-		if w, h := size(); w != tc.halfW || h != tc.halfH {
-			t.Errorf("%s: halfway, the panel is %v×%v, want %v×%v", tc.name, w, h, tc.halfW, tc.halfH)
-		}
-		*now = now.Add(time.Second)
-		tt.Frame()
-		if w, h := size(); w != 300 || h != 120 {
-			t.Errorf("%s: once over, the panel is %v×%v", tc.name, w, h)
-		}
-		if panel.st.trec.moving != 0 {
-			t.Errorf("%s: the transition still moves once over", tc.name)
-		}
-	}
-	// The width follows a drag 1:1 while the height opens: every frame of
-	// the drag shows the pane's width, and the height goes on as it went.
-	start(ElementTransition{Height: true, Ease: Linear})
-	panelH = 120
-	tt.Frame()
-	for i := 1; i <= 4; i++ {
-		paneW = 100 + float32(i)*30
-		*now = now.Add(25 * time.Millisecond)
-		tt.Frame()
-		want := 40 + float32(i)*10
-		if w, h := size(); w != paneW || h < want-0.01 || h > want+0.01 {
-			t.Errorf("dragged for %d frames, the panel is %v×%v, want %v×%v", i, w, h, paneW, want)
-		}
-	}
-	// A drag alone, the height at rest, animates nothing.
-	*now = now.Add(time.Second)
-	tt.Frame()
-	paneW = 150
-	tt.Frame()
-	if w, h := size(); w != 150 || h != 120 || panel.st.trec.moving != 0 || panel.Transitioning() {
-		t.Errorf("dragged at rest, the panel is %v×%v, moving %b", w, h, panel.st.trec.moving)
-	}
-}
-
-// The issue's panel: a column whose height follows its content, in a pane
-// the user drags wider.
-func TestTransitionHeightFollowsContentWhileWidthFollowsPane(t *testing.T) {
-	paneW, open := float32(200), false
-	var panel *node
-	tt, now := clockTester(func(c *context) {
-		coreRow(c).Width(paneW).Children(func() {
-			panel = coreColumn(c).Key("details").Grow(1).Transition(ElementTransition{Height: true, Ease: Linear}).Children(func() {
-				coreText(c, "Details").Height(20)
-				if open {
-					coreText(c, "Body").Height(60)
+// A panel resizing takes the room it shows on the way: what is beside it
+// moves and grows with it, from the first frame on.
+func TestSizeTransitionMovesSiblings(t *testing.T) {
+	open := NewSignal(true)
+	var panel, content Element
+	tt := NewTester(func() {
+		Row().Style(style.Height(120)).Children(func() {
+			panel = Column().Style(style.Dynamic(func() style.Attr {
+				w := style.Px(0)
+				if open.Get() {
+					w = 170
 				}
+				return style.Of(style.Width(w), style.NoShrink(true), style.Overflow(style.Clip), Animate(&Transition{Size: true, Animation: linear.Animation}))
+			})).Children(func() {
+				Text("Overview").Style(style.NoWrap(true), style.MaxLines(1))
 			})
+			content = Column().Style(style.Grow(1)).Children(func() { Text("Beside") })
 		})
-	}, 600, 400)
-	if panel.w != 200 || panel.h != 20 {
-		t.Fatalf("the closed panel is %v×%v", panel.w, panel.h)
-	}
-	open, paneW = true, 300
-	tt.Frame()
-	*now = now.Add(100 * time.Millisecond)
-	tt.Frame()
-	if panel.w != 300 || panel.h != 50 {
-		t.Errorf("halfway open while dragged, the panel is %v×%v, want 300×50", panel.w, panel.h)
-	}
-	*now = now.Add(time.Second)
-	tt.Frame()
-	if panel.w != 300 || panel.h != 80 {
-		t.Errorf("open, the panel is %v×%v", panel.w, panel.h)
-	}
-}
-
-func TestTransitionEntersAndExits(t *testing.T) {
-	items := []string{"One", "Two"}
-	motion := ElementTransition{Ease: Linear, Enter: &Motion{Collapse: true}, Exit: &Motion{Collapse: true}}
-	tt, now := clockTester(func(c *context) {
-		coreColumn(c).Children(func() {
-			for _, s := range items {
-				coreRow(c).Key(s).Height(30).Transition(motion).Children(func() { coreText(c, s) })
+	}, 400, 200)
+	for _, o := range []bool{false, true} {
+		open.Set(o)
+		tt.Frame()
+		for i := range 4 {
+			p, c := panel.Bounds(), content.Bounds()
+			if c.X != p.W || c.W != 400-p.W {
+				t.Fatalf("open %v: the panel %v wide, what is beside it at %v, %v wide", o, p.W, c.X, c.W)
 			}
-		})
-	}, 200, 200)
-	if _, ok := tt.Find("One"); !ok {
-		t.Fatal("the first frame shows nothing")
-	}
-	// The first frame's elements appear at once: their parent is new too.
-	if n := len(tt.rt.trans); n != 2 {
-		t.Fatalf("%d transitions", n)
-	}
-	for _, r := range tt.rt.trans {
-		if r.moving != 0 {
-			t.Error("an element of the first frame came in")
-		}
-	}
-
-	items = []string{"New", "One", "Two"}
-	tt.Frame()
-	row := func(s string) *node {
-		for e := tt.rt.c.root.first.first; e != nil; e = e.next {
-			if e.first != nil && e.first.text == s {
-				return e
+			if w := p.W; i == 2 && (w == 0 || w == 170) {
+				t.Fatalf("open %v: the panel is %v wide on the way", o, w)
 			}
+			tt.Advance(32 * time.Millisecond)
 		}
-		return nil
-	}
-	if e := row("New"); e == nil || e.h != 0 || e.flags&flagClip == 0 {
-		t.Fatalf("the new row starts at %+v", e)
-	}
-	*now = now.Add(100 * time.Millisecond)
-	tt.Frame()
-	if h := row("New").h; h < 14 || h > 16 {
-		t.Errorf("halfway, the new row is %v high", h)
-	}
-	*now = now.Add(150 * time.Millisecond)
-	tt.Frame()
-	if e := row("New"); e.h != 30 {
-		t.Errorf("once in, the new row is %v high", e.h)
-	}
-
-	// Gone, a row leaves as an inert copy, which collapses under its
-	// siblings and takes no input.
-	items = []string{"New", "Two"}
-	tt.Frame()
-	var ghost *node
-	for e := tt.rt.c.root.first.first; e != nil; e = e.next {
-		if e.leaving != 0 {
-			ghost = e
+		for tt.Animating() {
+			tt.Frame()
 		}
 	}
-	if ghost == nil || ghost.first == nil || ghost.first.text != "One" {
-		t.Fatalf("no copy of the row gone: %+v", ghost)
-	}
-	if ghost.flags&flagInert == 0 || ghost.h != 30 {
-		t.Errorf("the copy is not inert, or %v high", ghost.h)
-	}
-	if _, ok := tt.Find("One"); ok {
-		t.Error("the row gone is still found")
-	}
-	*now = now.Add(100 * time.Millisecond)
-	tt.Frame()
-	for e := tt.rt.c.root.first.first; e != nil; e = e.next {
-		if e.leaving != 0 && (e.h < 14 || e.h > 16) {
-			t.Errorf("halfway, the copy is %v high", e.h)
-		}
-	}
-	*now = now.Add(150 * time.Millisecond)
-	tt.Frame()
-	for e := tt.rt.c.root.first.first; e != nil; e = e.next {
-		if e.leaving != 0 {
-			t.Error("the copy is still there once its exit ended")
-		}
-	}
-	if n := len(tt.rt.trans); n != 2 {
-		t.Errorf("%d transitions kept for 2 elements", n)
-	}
-
-	// Back while its copy was leaving, a row comes back from there.
-	items = []string{"New", "Two", "Three"}
-	tt.Frame()
-	*now = now.Add(time.Second)
-	tt.Frame()
-	items = []string{"New", "Two"}
-	tt.Frame()
-	*now = now.Add(100 * time.Millisecond)
-	tt.Frame()
-	items = []string{"New", "Two", "Three"}
-	tt.Frame()
-	leaving := 0
-	for e := tt.rt.c.root.first.first; e != nil; e = e.next {
-		if e.leaving != 0 {
-			leaving++
-		}
-	}
-	if leaving != 0 {
-		t.Errorf("%d copies left as the row came back", leaving)
-	}
-	if e := row("Three"); e == nil || e.h < 14 || e.h > 16 {
-		t.Errorf("the row back does not start from where its copy was: %+v", e)
+	if c := content.Bounds(); c.X != 170 || c.W != 230 {
+		t.Fatalf("at rest, what is beside the panel is at %v, %v wide", c.X, c.W)
 	}
 }
 
-func TestTransitionFadesColors(t *testing.T) {
-	bg := RGB(0, 0, 255)
-	tt, now := clockTester(func(c *context) {
-		coreBox(c).Size(50, 50).Background(bg).Transition(ElementTransition{Colors: true, Ease: Linear})
-	}, 100, 100)
-	pixel := func() color.RGBA { return tt.Image().RGBAAt(25, 25) }
-	if p := pixel(); p.B != 255 {
-		t.Fatalf("the box is %v", p)
-	}
-	bg = RGB(255, 0, 0)
-	tt.Frame()
-	*now = now.Add(100 * time.Millisecond)
-	tt.Frame()
-	if p := pixel(); p.R < 110 || p.R > 145 || p.B < 110 || p.B > 145 {
-		t.Errorf("halfway, the box is %v", p)
-	}
-	*now = now.Add(time.Second)
-	tt.Frame()
-	if p := pixel(); p.R != 255 || p.B != 0 {
-		t.Errorf("once over, the box is %v", p)
-	}
-}
-
-func TestTransitionFadesColorsInOklab(t *testing.T) {
-	bg := RGB(255, 255, 0)
-	tt, now := clockTester(func(c *context) {
-		coreBox(c).Size(50, 50).Background(bg).Transition(ElementTransition{Colors: true,
-			Animation: &Animation{Duration: 200 * time.Millisecond, Ease: Linear, Oklab: true}})
-	}, 100, 100)
-	bg = RGB(0, 0, 255)
-	tt.Frame()
-	*now = now.Add(100 * time.Millisecond)
-	tt.Frame()
-	// Blue, as Oklab mixes them, not sRGB's gray.
-	want := RGB(255, 255, 0).MixOklab(bg, 0.5)
-	d := func(a, b uint8) int { return max(int(a)-int(b), int(b)-int(a)) }
-	if p := tt.Image().RGBAAt(25, 25); d(p.R, want.R) > 1 || d(p.G, want.G) > 1 || d(p.B, want.B) > 1 {
-		t.Errorf("halfway, the box is %v, want %+v", p, want)
-	}
-}
-
-func TestTransitionWithoutMotion(t *testing.T) {
-	x := float32(0)
-	tt, now := clockTester(func(c *context) {
-		coreBox(c).Size(100, 100).Children(func() {
-			coreText(c, "Moving").Absolute().Left(x).Transition(ElementTransition{})
-		})
-	}, 300, 200)
-	tt.SetPreferences(Preferences{ReduceMotion: true})
-	x = 50
-	tt.Frame()
-	if r := at(t, tt, "Moving"); r.X != 50 {
-		t.Errorf("without motion, it shows at %v", r.X)
-	}
-	tt.SetPreferences(Preferences{})
-	x = 0
-	tt.Frame()
-	if r := at(t, tt, "Moving"); r.X == 0 {
-		t.Error("with motion, it jumped")
-	}
-	// Resizing the window moves nothing smoothly.
-	*now = now.Add(time.Second)
-	tt.Frame()
-	x = 20
-	tt.SetSize(400, 200)
-	if r := at(t, tt, "Moving"); r.X != 20 {
-		t.Errorf("as the window resized, it shows at %v", r.X)
-	}
-}
-
-func TestDuplicateKeys(t *testing.T) {
-	clicks := 0
-	view := func(c *context) {
-		coreColumn(c).Children(func() {
-			for _, s := range []string{"First", "Second"} {
-				coreRow(c).Key("same").Children(func() {
-					if coreButton(c, s).Clicked() {
-						clicks++
-					}
-				})
-			}
-		})
-	}
-	func() {
-		defer func() {
-			msg, _ := recover().(string)
-			if !strings.Contains(msg, `key "same"`) {
-				t.Errorf("tests do not panic on a duplicate key: %q", msg)
-			}
-		}()
-		coreNewTester(view, 200, 100)
-	}()
-
-	// Apps log it once, and the inspector lists it.
-	var out bytes.Buffer
-	log.SetOutput(&out)
-	defer log.SetOutput(os.Stderr)
-	tt := lenientTester(view, 200, 100)
-	tt.Frame()
-	tt.Frame()
-	if n := strings.Count(out.String(), `key "same"`); n != 1 {
-		t.Errorf("logged %d times: %s", n, out.String())
-	}
-	if len(tt.rt.warnings) != 1 {
-		t.Errorf("warnings: %q", tt.rt.warnings)
-	}
-}
-
-func TestDividers(t *testing.T) {
-	red := RGB(255, 0, 0)
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Width(100).Gap(10).Dividers(2, red).Children(func() {
-			for range 3 {
-				coreBox(c).Height(20)
-			}
-		})
-		coreRow(c).Height(20).Gap(10).Dividers(1, red).Children(func() {
-			coreBox(c).Width(30)
-			coreBox(c).Width(30)
-		})
-	}, 200, 200)
-	img := tt.Image()
-	isRed := func(x, y int) bool { p := img.RGBAAt(x, y); return p.R == 255 && p.G == 0 }
-	// Between the boxes of the column, at 25 and 55, across it; not after
-	// the last.
-	for _, y := range []int{24, 25, 54, 55} {
-		if !isRed(0, y) || !isRed(99, y) {
-			t.Errorf("no divider at y %d", y)
-		}
-	}
-	for _, y := range []int{10, 23, 26, 40, 85} {
-		if isRed(50, y) {
-			t.Errorf("a divider at y %d", y)
-		}
-	}
-	// The row's, at x 35, below the column.
-	if !isRed(35, 90) || isRed(35, 70) || isRed(65, 90) {
-		t.Error("the row's divider is not between its children")
-	}
-}
-
-func TestListDividers(t *testing.T) {
-	red := RGB(255, 0, 0)
-	tt := coreNewTester(func(c *context) {
-		coreList(c, nil, 3, func(i int) { coreBox(c).Height(20) }).Height(100).Dividers(1, red)
+func TestResizeDoesNotAnimate(t *testing.T) {
+	tt := NewTester(func() {
+		Box().Label("half").Style(style.Width(style.Percent(50)), style.Height(10), Animate(&Transition{Size: true, Position: true}))
 	}, 200, 100)
-	img := tt.Image()
-	for _, y := range []int{20, 40} {
-		if p := img.RGBAAt(50, y); p != (color.RGBA{255, 0, 0, 255}) {
-			t.Errorf("no divider at y %d: %v", y, p)
-		}
+	tt.Resize(400, 100)
+	if tt.Animating() {
+		t.Fatal("resizing the window animated")
 	}
-	if p := img.RGBAAt(50, 60); p.R == 255 && p.G == 0 {
-		t.Error("a divider after the last row")
+	if r, _ := tt.Find("half"); r.W != 200 {
+		t.Fatalf("the box is %v wide", r.W)
 	}
 }
 
-func TestAttach(t *testing.T) {
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Size(100, 60).Margin(20).Padding(5).Children(func() {
-			coreText(c, "Badge").Size(20, 10).Attach(AnchorTopRight, AnchorCenter)
-			coreText(c, "Corner").Size(30, 10).Attach(AnchorBottomRight, AnchorBottomRight).Right(4).Bottom(4)
-			coreText(c, "Middle").Size(40, 10).Attach(AnchorCenter, AnchorCenter)
-		})
-	}, 300, 200)
-	for _, c := range []struct {
-		s    string
-		x, y float32
-	}{
-		{"Badge", 20 + 100 - 10, 20 - 5},
-		{"Corner", 20 + 100 - 30 - 4, 20 + 60 - 10 - 4},
-		{"Middle", 20 + 30, 20 + 25},
-	} {
-		if r := at(t, tt, c.s); r.X != c.x || r.Y != c.y {
-			t.Errorf("%s at %v, %v; want %v, %v", c.s, r.X, r.Y, c.x, c.y)
-		}
-	}
-}
-
-func TestTransitionResizesAList(t *testing.T) {
-	open := true
-	tt, now := clockTester(func(c *context) {
-		coreRow(c).Fill().Children(func() {
-			w := float32(0)
-			if open {
-				w = 200
-			}
-			coreColumn(c).Width(w).FillHeight().ClipX().Transition(ElementTransition{Size: true, Ease: Linear}).Children(func() {
-				coreList(c, nil, 1000, func(i int) {
-					coreText(c, fmt.Sprintf("Row %d", i)).Padding(4)
-				}).Grow(1)
-			})
-			coreText(c, "Main").Grow(1)
-		})
-	}, 600, 300)
-	if !tt.HasText("Row 0") {
-		t.Fatal("the list shows no rows")
-	}
-	open = false
-	tt.Frame()
-	for i := 1; i <= 4; i++ {
-		*now = now.Add(50 * time.Millisecond)
+func TestContentTransitionRollsWithoutReshaping(t *testing.T) {
+	for _, numeric := range []bool{false, true} {
+		n := NewSignal(9)
+		tt := NewTester(func() {
+			Textf("%d", n).Style(style.FontSize(32)).
+				ContentTransition(ContentTransition{Numeric: numeric, Animation: linear.Animation})
+		}, 200, 100)
+		n.Set(10)
 		tt.Frame()
-		if r, ok := tt.Find("Row 0"); i < 4 && (!ok || r.W <= 0) {
-			t.Errorf("after %d ms, the list shows no rows", i*50)
+		if !tt.Animating() {
+			t.Fatal("the text changed at once")
+		}
+		id := tt.find("10")
+		cm := tt.e.ext[id].content.(*contentMotion)
+		if numeric && (cm.down || len(cm.changedNew) != 2 || !cm.changedNew[0] || !cm.changedNew[1] || !cm.changedOld[0]) {
+			t.Fatalf("9 to 10 rolls %v and %v, down %v", cm.changedOld, cm.changedNew, cm.down)
+		}
+		before := tt.Stats()
+		tt.Advance(48 * time.Millisecond)
+		mid := tt.scene()
+		glyphs := 0
+		for _, op := range mid.Ops {
+			if op.Kind == 2 { // scene.OpGlyphs
+				glyphs++
+			}
+		}
+		if glyphs < 2 {
+			t.Fatalf("numeric %v: halfway, %d runs of glyphs paint, not the old text and the new", numeric, glyphs)
+		}
+		for tt.Animating() {
+			tt.Frame()
+		}
+		d := diff(tt.Stats(), before)
+		if d.Bindings != 0 || d.Shaped != 0 || d.Measured != 0 {
+			t.Fatalf("numeric %v: the transition ran %d bindings, shaped %d and measured %d", numeric, d.Bindings, d.Shaped, d.Measured)
+		}
+		if cm.old != nil || tt.FrameRequested() {
+			t.Fatal("at rest, the old text is kept, or frames asked for")
+		}
+		n.Set(3)
+		tt.Frame()
+		if numeric && !cm.down {
+			t.Fatal("10 to 3 does not roll down")
 		}
 	}
-	if r, ok := tt.Find("Row 0"); ok && r.W > 0 {
-		t.Errorf("the closed list still shows rows: %v", r)
-	}
-	open = true
-	tt.Frame()
-	*now = now.Add(100 * time.Millisecond)
-	tt.Frame()
-	if r, ok := tt.Find("Row 0"); !ok || r.W <= 0 {
-		t.Error("the list opening shows no rows")
-	}
 }
 
-// lenientTester is NewTester as an app's window is: duplicate keys only
-// log.
-func lenientTester(view func(c *context), width, height int) *Tester {
-	h := &headless{w: float32(width), h: float32(height), scale: 1}
-	t := &Tester{rt: newRuntime(view, h), h: h}
-	t.rt.collect = true
-	t.settle()
-	return t
-}
-
-// A copy of a rich text going with its exit transition keeps the styles
-// of its own spans, where another rich text takes its place, and its
-// state, in the same frame: the copy painting with the other's styles,
-// one span more than its own, went out of their range.
-func TestTransitionExitKeepsItsSpans(t *testing.T) {
-	red := RGB(200, 0, 0)
-	first := true
-	tt, now := clockTester(func(c *context) {
-		coreColumn(c).Children(func() {
-			if first {
-				coreRichText(c, Span{Text: "one "}, Span{Text: "two", Color: red, Background: red}).
-					Transition(ElementTransition{Exit: &Motion{Opacity: 0}})
-			} else {
-				coreRichText(c, Span{Text: "a "}, Span{Text: "b "}, Span{Text: "c", Color: red, Background: red})
-			}
+func TestDialogBackdropFadesWithItsPanel(t *testing.T) {
+	open := NewSignal(false)
+	tt := NewTester(func() {
+		Button("behind")
+		Dialog(open, func(panel Element) {
+			panel.Style(Animate(linear), style.Enter(style.Scale(0.9), style.Opacity(0)), style.Exit(style.Opacity(0)))
+			Text("Sure?")
 		})
-	}, 200, 100)
-	first = false
-	*now = now.Add(10 * time.Millisecond)
+	}, 300, 300)
+	open.Set(true)
 	tt.Frame()
-	var ghost *node
-	for e := tt.rt.c.root.first.first; e != nil; e = e.next {
-		if e.leaving != 0 {
-			ghost = e
-		}
+	root := tt.e.layers[0].root
+	tt.Advance(48 * time.Millisecond)
+	if o := tt.e.paintStyle(root).Opacity; !fracSet(o) || fracV(o) <= 0.1 || fracV(o) >= 0.9 {
+		t.Fatalf("coming in, the backdrop's opacity is %+v", o)
 	}
-	if ghost == nil {
-		t.Fatal("the rich text gone has no copy going")
+	for tt.Animating() {
+		tt.Frame()
 	}
-	if sc := ghost.st.spans; sc == nil || len(sc.styles) != len(ghost.spans) {
-		t.Errorf("the copy paints %d spans with the styles of another's", len(ghost.spans))
+	open.Set(false)
+	tt.Frame()
+	tt.Advance(48 * time.Millisecond)
+	if o := tt.e.paintStyle(root).Opacity; !fracSet(o) || fracV(o) <= 0.1 || fracV(o) >= 0.9 {
+		t.Fatalf("going, the backdrop's opacity is %+v", o)
+	}
+	// What is behind takes the pointer again at once.
+	if err := tt.Click("behind"); err != nil {
+		t.Fatal(err)
+	}
+	for tt.Animating() {
+		tt.Frame()
+	}
+	if len(tt.e.layers) != 0 {
+		t.Fatal("the dialog's layer stays")
 	}
 }
 
-func TestTransitionExitTiming(t *testing.T) {
-	shown := true
-	var tr ElementTransition
-	var box *node
-	tt, now := clockTester(func(c *context) {
-		coreColumn(c).Children(func() {
-			coreBox(c).Size(10, 10)
-			if shown {
-				box = coreBox(c).Key("box").Size(50, 50).Transition(tr)
-			}
+func TestFocusLeavesWhatExits(t *testing.T) {
+	open := NewSignal(true)
+	tt := NewTester(func() {
+		Show(open, func() {
+			Box().Style(Animate(linear), style.Exit(style.Opacity(0))).Children(func() {
+				Button("inside")
+			})
+		})
+		Button("outside")
+	}, 200, 200)
+	if err := tt.Focus("inside"); err != nil {
+		t.Fatal(err)
+	}
+	open.Set(false)
+	tt.Frame()
+	if !tt.Animating() || tt.e.focused != 0 {
+		t.Fatalf("leaving, animating %v, the focus at %d", tt.Animating(), tt.e.focused)
+	}
+	tt.Key(0, KeyTab)
+	if !tt.Focused("outside") {
+		t.Fatal("Tab went into what leaves")
+	}
+	for _, n := range tt.Access().Nodes {
+		if n.Label == "inside" {
+			t.Fatal("assistive technology reads what leaves")
+		}
+	}
+}
+
+func TestReduceMotionEnterFadesInPlace(t *testing.T) {
+	open := NewSignal(false)
+	tt := NewTester(func() {
+		Show(open, func() {
+			Box().Label("panel").Style(style.Width(10), style.Height(10), Animate(linear),
+				style.Enter(style.Opacity(0), style.Y(40)))
 		})
 	}, 100, 100)
-	ghost := func() *node {
-		for e := tt.rt.c.root.first.first; e != nil; e = e.next {
-			if e.leaving != 0 {
-				return e
-			}
-		}
-		return nil
-	}
-	near := func(what string, got, want float32) {
-		t.Helper()
-		if d := got - want; d < -0.02 || d > 0.02 {
-			t.Errorf("%s: %v, want %v", what, got, want)
-		}
-	}
-	// enter shows the box again, and returns its opacity after d.
-	enter := func(d time.Duration) float32 {
-		t.Helper()
-		shown = false
-		tt.Frame()
-		*now = now.Add(10 * time.Second)
-		tt.Frame()
-		shown = true
-		tt.Frame()
-		*now = now.Add(d)
-		tt.Frame()
-		if !box.opacitySet {
-			return 1
-		}
-		return box.opacity
-	}
-	// exit removes the box, and returns its copy's opacity after d, -1
-	// without a copy.
-	exit := func(d time.Duration) float32 {
-		t.Helper()
-		*now = now.Add(10 * time.Second)
-		tt.Frame()
-		shown = false
-		tt.Frame()
-		*now = now.Add(d)
-		tt.Frame()
-		g := ghost()
-		o := float32(-1)
-		if g != nil {
-			o = g.opacity
-		}
-		shown = true
-		tt.Frame()
-		*now = now.Add(10 * time.Second)
-		tt.Frame()
-		return o
-	}
-
-	// The Exit goes over its ExitDuration, along its ExitEase, the Enter
-	// over Duration.
-	tr = ElementTransition{Duration: time.Second, Ease: Linear, ExitDuration: 100 * time.Millisecond,
-		Enter: &Motion{}, Exit: &Motion{}}
-	near("entering over a second, after half of it", enter(500*time.Millisecond), 0.5)
-	near("going over 100 ms, after 50", exit(50*time.Millisecond), 0.5)
-	if o := exit(100 * time.Millisecond); o != -1 {
-		t.Errorf("going over 100 ms, after 100 its copy shows at %v", o)
-	}
-	tr.ExitEase = EaseIn
-	near("going along EaseIn, after half of it", exit(50*time.Millisecond), 1-EaseIn(0.5))
-
-	// Without either, it goes as it comes, as before them.
-	tr.ExitDuration, tr.ExitEase = 0, nil
-	near("going over Duration, after half of it", exit(500*time.Millisecond), 0.5)
-
-	// With a spring, ExitDuration makes the exit a curve, along the
-	// spring's Ease, and the Animation's Delay holds it.
-	tr = ElementTransition{Animation: &Animation{Spring: SpringOptions{Duration: time.Second}, Delay: 50 * time.Millisecond},
-		ExitDuration: 100 * time.Millisecond, ExitEase: Linear, Enter: &Motion{}, Exit: &Motion{}}
-	near("going after its delay", exit(100*time.Millisecond), 0.5)
-
-	// A negative ExitDuration goes at once, without a copy, while the
-	// Enter still comes in.
-	tr = ElementTransition{Animation: &Snappy, ExitDuration: -1, Enter: &Motion{}, Exit: &Motion{}}
-	if o := exit(0); o != -1 {
-		t.Errorf("going at once, its copy shows at %v", o)
-	}
-	if o := enter(0); o != 0 {
-		t.Errorf("coming in with a spring, it starts at %v", o)
-	}
-
-	// A negative Duration shows every change at once: the Enter, the Exit
-	// and a move.
-	tr = ElementTransition{Duration: -1, Enter: &Motion{Y: 20}, Exit: &Motion{}}
-	if o := enter(0); o != 1 || box.y != 10 {
-		t.Errorf("coming in at once, it shows at %v, %v opaque", box.y, o)
-	}
-	if o := exit(0); o != -1 {
-		t.Errorf("going at once, its copy shows at %v", o)
-	}
-	if len(tt.rt.trans) > 1 || tt.rt.animating {
-		t.Error("going at once, it keeps animating")
+	tt.SetReduceMotion(true)
+	open.Set(true)
+	tt.Frame()
+	tt.Advance(48 * time.Millisecond)
+	st := tt.e.paintStyle(tt.find("panel"))
+	if st.Pose.Y != 0 || fracV(st.Opacity) <= 0 || fracV(st.Opacity) >= 1 {
+		t.Fatalf("with less motion it comes in at %v, opacity %v", st.Pose.Y, fracV(st.Opacity))
 	}
 }
 
-func TestTransitionFadesShadows(t *testing.T) {
-	var shadows []shadow
-	tr := ElementTransition{Ease: Linear}
-	var box *node
-	tt, now := clockTester(func(c *context) {
-		box = coreBox(c).Size(50, 50).Transition(tr)
-		for _, sh := range shadows {
-			if sh.inset {
-				box.InsetShadow(sh.x, sh.y, sh.blur, sh.spread, sh.color)
-			} else {
-				box.Shadow(sh.x, sh.y, sh.blur, sh.spread, sh.color)
-			}
-		}
-	}, 100, 100)
-	black := RGB(0, 0, 0)
-	shown := func() []shadow {
-		t.Helper()
-		*now = now.Add(100 * time.Millisecond)
-		tt.Frame()
-		return shownShadows(box)
-	}
-	settle := func() {
-		*now = now.Add(time.Second)
-		tt.Frame()
-	}
+func fracV(f style.Fraction) float32 { v, _ := f.Value(); return v }
 
-	// One appearing comes from a transparent one at no offset.
-	shadows = []shadow{{0, 4, 8, 0, black, false}}
-	tt.Frame()
-	if s := shown(); len(s) != 1 || s[0].y != 2 || s[0].blur != 4 || s[0].color.A < 126 || s[0].color.A > 129 || s[0].color.R != 0 {
-		t.Errorf("halfway in, the shadow is %+v", s)
-	}
-	settle()
-	if s := box.shadows; len(s) != 1 || s[0] != shadows[0] {
-		t.Errorf("once in, the shadow is %+v", s)
-	}
-	// One going goes to a transparent one, and the list keeps it while it
-	// goes.
-	shadows = nil
-	tt.Frame()
-	if s := shown(); len(s) != 1 || s[0].y != 2 || s[0].color.A < 126 || s[0].color.A > 129 {
-		t.Errorf("halfway out, the shadow is %+v", s)
-	}
-	settle()
-	if len(box.shadows) != 0 {
-		t.Errorf("once gone, the shadows are %+v", box.shadows)
-	}
-	// It paints as it shows: halfway, 5 DIPs out, at half its alpha.
-	shadows = []shadow{{0, 0, 0, 10, RGB(255, 0, 0), false}}
-	tt.Frame()
-	shown()
-	if p := tt.Image().RGBAAt(52, 25); p.G < 110 || p.G > 145 {
-		t.Errorf("halfway in, the shadow paints %v", p)
-	}
-	settle()
-	if p := tt.Image().RGBAAt(52, 25); p.G != 0 || tt.Image().RGBAAt(57, 25).G != 0 {
-		t.Errorf("once in, the shadow paints %v", p)
-	}
+func fracSet(f style.Fraction) bool { _, ok := f.Value(); return ok }
 
-	// An inner shadow where an outer one was changes at once.
-	shadows = []shadow{{0, 0, 0, 10, RGB(255, 0, 0), true}}
-	tt.Frame()
-	if s := shown(); len(s) != 1 || s[0] != shadows[0] {
-		t.Errorf("turned inward, the shadow is %+v", s)
-	}
-	settle()
-
-	// Colors alone leave the shadows changing at once; Shadows alone
-	// animates them.
-	tr = ElementTransition{Colors: true, Ease: Linear}
-	shadows = []shadow{{0, 0, 0, 2, black, true}}
-	tt.Frame()
-	if s := shown(); s[0] != shadows[0] {
-		t.Errorf("with Colors, the shadow is %+v", s)
-	}
-	tr = ElementTransition{Shadows: true, Ease: Linear}
-	tt.Frame()
-	shadows = []shadow{{0, 0, 0, 6, black, true}}
-	tt.Frame()
-	if s := shown(); s[0].spread != 4 {
-		t.Errorf("with Shadows, halfway, the shadow is %+v", s)
-	}
-}
-
-// An Enter and an Exit that Flip mirror their offsets where AttachTo put
-// the element on the other side of its target, from the frame it shows:
-// a menu coming down below its button comes up above it.
-func TestTransitionFlipsWithItsAttachment(t *testing.T) {
-	top := float32(20)
-	open := false
-	tr := ElementTransition{Duration: time.Second, Ease: Linear,
-		Enter: &Motion{Y: -8, Opacity: 1, Flip: true}, Exit: &Motion{Y: -8, Opacity: 1, Flip: true}}
-	var panel *node
-	tt, now := clockTester(func(c *context) {
-		b := coreButtonBase(c).Size(40, 20).Label("anchor").Absolute().Left(20).Top(top)
-		if open {
-			coreOverlay(c, func() {
-				panel = coreBox(c).Size(60, 60).AttachTo(b, AnchorBottom, AnchorTop).Transition(tr)
-			})
-		}
-	}, 200, 200)
-	offset := func() float32 {
-		t.Helper()
-		r := tt.rt.trans[panel.id]
-		if r == nil {
-			t.Fatal("no transition")
-		}
-		return r.shown.y - r.target.y
-	}
-	ghost := func() *node {
-		for e := tt.rt.c.overlay.first; e != nil; e = e.next {
-			if e.leaving != 0 {
-				return e
-			}
-		}
-		return nil
-	}
-	for _, c := range []struct {
-		name string
-		top  float32
-		from float32
-	}{{"below", 20, -8}, {"above", 150, 8}} {
-		top = c.top
-		tt.Frame()
-		open = true
-		tt.Frame()
-		if d := offset(); d != c.from {
-			t.Errorf("%s, it comes from %v", c.name, d)
-		}
-		*now = now.Add(2 * time.Second)
-		tt.Frame()
-		rest := panel.y
-		open = false
-		tt.Frame()
-		*now = now.Add(500 * time.Millisecond)
-		tt.Frame()
-		g := ghost()
-		if g == nil {
-			t.Fatalf("%s, no copy going", c.name)
-		}
-		if d := g.y - rest; d != c.from/2 {
-			t.Errorf("%s, halfway out, it is %v from its place", c.name, d)
-		}
-		*now = now.Add(2 * time.Second)
-		tt.Frame()
-	}
-	// Without Flip, it comes from where its Enter says.
-	tr.Enter.Flip = false
-	open = true
-	tt.Frame()
-	if d := offset(); d != -8 {
-		t.Errorf("above without Flip, it comes from %v", d)
-	}
-}
-
-// transitionedRowOf finds the node that transitions the row showing s:
-// its text, and the nearest ancestor carrying a transition record.
-func transitionedRowOf(t *testing.T, tt *Tester, s string) *node {
-	t.Helper()
-	var walk func(e *node) *node
-	walk = func(e *node) *node {
-		if e.text == s {
-			for p := e.parent; p != nil; p = p.parent {
-				if p.st != nil && p.st.trec != nil {
-					return p
-				}
-			}
-			t.Fatalf("the row %q shows without a transition", s)
-		}
-		for c := e.first; c != nil; c = c.next {
-			if r := walk(c); r != nil {
-				return r
-			}
-		}
-		return nil
-	}
-	if e := walk(tt.rt.c.root); e != nil {
-		return e
-	}
-	t.Fatalf("no row shows %q", s)
-	return nil
-}
-
-// A row that comes into a list that was already there comes in, though
-// the list's row wrapper is born with the row: the wrapper is
-// scaffolding, not interface. A list newly shown appears at once, with
-// its page, and rows already there do not come in again.
-func TestTransitionEntersInListRows(t *testing.T) {
-	n := 2
-	motion := ElementTransition{Ease: Linear, Enter: &Motion{Collapse: true}}
-	var s ListState
-	s.Key = func(i int) any { return i }
-	tt, now := clockTester(func(c *context) {
-		coreColumn(c).Children(func() {
-			coreList(c, &s, n, func(i int) {
-				coreRow(c).Height(30).Transition(motion).Children(func() { coreText(c, fmt.Sprintf("Row %d", i)) })
-			}).Grow(1)
+// A DialogBase's backdrop centers its panel unless its style places it,
+// and fades with a panel that comes and goes, as Dialog's does; without
+// a Transition of the panel's, it shows at once.
+func TestDialogBaseCentersAndFades(t *testing.T) {
+	open, sheet := NewSignal(false), NewSignal(false)
+	tt := NewTester(func() {
+		DialogBase(open, func(backdrop, panel Element) {
+			panel.Style(style.Width(100), style.Height(50), Animate(linear), style.Enter(style.Y(20)), style.Exit(style.Opacity(0)))
+			Text("Sure?")
 		})
-	}, 200, 200)
-	// The list is new with its page: its rows appear at once.
-	for id, r := range tt.rt.trans {
-		if r.moving != 0 {
-			t.Errorf("a row of the list's first frame came in (id %d)", id)
-		}
-	}
-	old0, old1 := transitionedRowOf(t, tt, "Row 0"), transitionedRowOf(t, tt, "Row 1")
-
-	n = 3
-	tt.Frame()
-	in := transitionedRowOf(t, tt, "Row 2")
-	if in.h != 0 || in.flags&flagClip == 0 {
-		t.Fatalf("the row coming in starts at %v high", in.h)
-	}
-	*now = now.Add(100 * time.Millisecond)
-	tt.Frame()
-	if h := in.h; h < 14 || h > 16 {
-		t.Errorf("halfway, the row coming in is %v high", h)
-	}
-	// The rows already there stand still while the new one comes in.
-	if old0.h != 30 || old1.h != 30 {
-		t.Errorf("old rows moved: %v, %v", old0.h, old1.h)
-	}
-	*now = now.Add(150 * time.Millisecond)
-	tt.Frame()
-	if in.h != 30 {
-		t.Errorf("once in, the row is %v high", in.h)
-	}
-}
-
-// A moving Transition pins its subtree to the target's resting pixel phase and
-// carries only the fractional remainder on its transform, so text and sibling
-// boxes move together without glyph shimmer or extra settle repaints.
-func TestTransitionPinsSubtreeToRestingPixels(t *testing.T) {
-	tr := ElementTransition{Duration: 150 * time.Millisecond, Ease: Linear, Position: true}
-	whole := func(v float32) bool { return within(v, float32(math.Round(float64(v))), 1e-3) }
-	markerFill := func(s *scene.Scene) (scene.Op, bool) {
-		for _, op := range s.Ops {
-			if op.Kind == scene.OpFill && op.Color.R > 200 && op.Color.G < 40 {
-				return op, true
-			}
-		}
-		return scene.Op{}, false
-	}
-
-	for _, scale := range []float32{2, 1.5} {
-		t.Run(fmt.Sprintf("scale-%v", scale), func(t *testing.T) {
-			x, y := float32(20), float32(20)
-			tt, now := clockTester(func(c *context) {
-				coreBox(c).Size(320, 160).Children(func() {
-					coreRow(c).Key("card").Absolute().Left(x).Top(y).Gap(4).Transition(tr).Children(func() {
-						coreBox(c).Size(6, 12).Background(RGB(220, 30, 30))
-						coreText(c, "W iii").FontSize(14).TextColor(RGB(0, 0, 0))
-					})
-				})
-			}, 320, 160)
-			tt.SetScale(scale)
-
-			// Capture the resting glyphs and sibling marker offset at target (33.3, 14.3).
-			x, y = 33.3, 14.3
-			tt.Frame()
-			*now = now.Add(200 * time.Millisecond)
-			tt.Frame()
-			restGlyphs := slices.Clone(tt.rt.scene.Glyphs)
-			restMark, ok := markerFill(&tt.rt.scene)
-			if !ok || len(restGlyphs) != 4 {
-				t.Fatalf("rest mark=%v glyphs=%d", ok, len(restGlyphs))
-			}
-			restGapX := restMark.Rect.X - restGlyphs[0].X
-
-			// Move back to (20, 20), wait for rest, then animate into (33.3, 14.3).
-			x, y = 20, 20
-			tt.Frame()
-			*now = now.Add(200 * time.Millisecond)
-			tt.Frame()
-
-			x, y = 33.3, 14.3
-			tt.Frame()
-
-			type frameSnap struct {
-				ops    []scene.Op
-				glyphs []scene.Glyph
-				mark   scene.Op
-			}
-			var moving []frameSnap
-			for range 12 {
-				*now = now.Add(16 * time.Millisecond)
-				tt.Frame()
-				ops := glyphOps(&tt.rt.scene)
-				mark, ok := markerFill(&tt.rt.scene)
-				if !ok || len(ops) != 1 {
-					t.Fatalf("expected 1 glyph op and marker fill, got %d ops, mark=%v", len(ops), ok)
-				}
-				moving = append(moving, frameSnap{
-					ops:    ops,
-					glyphs: slices.Clone(tt.rt.scene.Glyphs),
-					mark:   mark,
-				})
-				if !tt.rt.animating {
-					break
-				}
-			}
-			if tt.rt.animating || tt.rt.repainting || tt.FramePending() {
-				t.Fatalf("final transition frame did not settle: animating=%v repainting=%v pending=%v",
-					tt.rt.animating, tt.rt.repainting, tt.FramePending())
-			}
-
-			sawFractional := false
-			for f, snap := range moving[:len(moving)-1] {
-				op := snap.ops[0]
-				gs := snap.glyphs[op.Start:op.End]
-				for i, g := range gs {
-					r := restGlyphs[i]
-					if g.U != r.U || g.V != r.V || g.W != r.W || g.H != r.H || !whole(g.X-r.X) || !whole(g.Y-r.Y) {
-						t.Errorf("frame %d glyph %d: (%v,%v) uv=(%v,%v,%v,%v), want integer px from rest (%v,%v) uv=(%v,%v,%v,%v)",
-							f, i, g.X, g.Y, g.U, g.V, g.W, g.H, r.X, r.Y, r.U, r.V, r.W, r.H)
-					}
-					if !within((g.X-gs[0].X)-(r.X-restGlyphs[0].X), 0, 1e-4) {
-						t.Errorf("frame %d glyph %d: spacing %v != rest %v", f, i, g.X-gs[0].X, r.X-restGlyphs[0].X)
-					}
-				}
-				tr := op.Transform
-				if tr.Set {
-					sawFractional = true
-					if math.Abs(float64(tr.X)) > 0.501 || math.Abs(float64(tr.Y)) > 0.501 {
-						t.Errorf("frame %d: remainder transform (%v, %v) exceeds half pixel", f, tr.X, tr.Y)
-					}
-				}
-				// OpFill folds translations into Rect.X; OpGlyphs stays at g.X+tr.X when fractional.
-				gapX := snap.mark.Rect.X + snap.mark.Transform.X - (gs[0].X + tr.X)
-				if !within(gapX, restGapX, 1e-3) {
-					t.Errorf("frame %d: marker-to-glyph gap = %v px, want %v px", f, gapX, restGapX)
-				}
-			}
-			if !sawFractional {
-				t.Error("expected at least one moving frame with a fractional subpixel remainder")
-			}
-
-			last := moving[len(moving)-1]
-			if last.ops[0].Transform.Set {
-				t.Errorf("resting frame kept glyph transform: %+v", last.ops[0].Transform)
-			}
+		DialogBase(sheet, func(backdrop, panel Element) {
+			backdrop.Style(style.Justify(style.End))
+			panel.Style(style.Width(100), style.Height(50)).Label("sheet")
 		})
-	}
-}
-
-// What a transition moves paints on its opaque background as at rest,
-// with the subpixel glyphs text rests with (ClearType on Windows), under
-// the remainder that pins it to its resting pixels; what translates
-// itself inside it still paints gray.
-func TestTransitionPinKeepsTextOpaque(t *testing.T) {
-	tr := ElementTransition{Duration: 150 * time.Millisecond, Ease: Linear, Position: true}
-	x := float32(20)
-	opaque := map[string]bool{}
-	probe := func(c *context, name string) *node {
-		return coreBox(c).Size(10, 10).Draw(func(p *Painter, r Rect) { opaque[name] = p.opaque })
-	}
-	tt, now := clockTester(func(c *context) {
-		coreBox(c).Size(320, 160).Children(func() {
-			coreRow(c).Key("card").Absolute().Left(x).Top(20).Transition(tr).Children(func() {
-				probe(c, "pinned")
-				coreText(c, "W iii").FontSize(14).TextColor(RGB(0, 0, 0))
-				coreColumn(c).Translate(0.25, 0).Children(func() { probe(c, "translated") })
-			})
-		})
-	}, 320, 160)
-	tt.SetScale(2)
+	}, 400, 300)
+	open.Set(true)
 	tt.Frame()
-
-	x = 33.3
-	tt.Frame()
-	pins := 0
-	for range 12 {
-		*now = now.Add(16 * time.Millisecond)
-		clear(opaque)
+	root := tt.e.layers[0].root
+	tt.Advance(48 * time.Millisecond)
+	if o := tt.e.paintStyle(root).Opacity; !fracSet(o) || fracV(o) <= 0.1 || fracV(o) >= 0.9 {
+		t.Fatalf("coming in, the backdrop's opacity is %+v", o)
+	}
+	for tt.Animating() {
 		tt.Frame()
-		if ops := glyphOps(&tt.rt.scene); len(ops) == 1 && ops[0].Transform.Set {
-			pins++
-			if !opaque["pinned"] {
-				t.Errorf("frame %d: text under its transition's pin paints without its opaque background", pins)
-			}
-		}
-		if got, ok := opaque["translated"]; !ok || got {
-			t.Errorf("frame %d: text translated inside the moving element: opaque %v (painted %v), want false", pins, got, ok)
-		}
-		if !tt.rt.animating {
-			break
-		}
 	}
-	if pins == 0 {
-		t.Fatal("no moving frame carried a pin")
+	if r := tt.e.absRect(tt.e.layers[0].panel); r != (Rect{150, 125, 100, 50}) {
+		t.Errorf("the panel is at %v, not centered", r)
 	}
-	if !opaque["pinned"] {
-		t.Error("text at rest paints without its opaque background")
+	open.Set(false)
+	for tt.Animating() {
+		tt.Frame()
 	}
-}
+	sheet.Set(true)
+	tt.Frame()
+	if o := tt.e.paintStyle(tt.e.layers[0].root).Opacity; fracSet(o) && fracV(o) != 1 {
+		t.Errorf("a backdrop whose panel has no motion shows at %+v", o)
+	}
+	if r, ok := tt.Find("sheet"); !ok || r != (Rect{150, 250, 100, 50}) {
+		t.Errorf("the sheet is at %v, not at the bottom's middle", r)
+	}
 
-// Interrupting a moving element to Exit pins the exiting ghost to its starting
-// position without jumping from the prior frame's pin translation.
-func TestTransitionExitPinsMovingGhost(t *testing.T) {
-	show := true
-	x := float32(20)
-	tr := ElementTransition{
-		Duration:     100 * time.Millisecond,
-		Ease:         Linear,
-		Position:     true,
-		Exit:         &Motion{X: -33.3, Opacity: 1},
-		ExitDuration: 100 * time.Millisecond,
-		ExitEase:     Linear,
-	}
-	tt, now := clockTester(func(c *context) {
-		coreBox(c).Size(300, 100).Children(func() {
-			if show {
-				coreBox(c).Key("item").Absolute().Left(x).Top(20).Transition(tr).Children(func() {
-					coreText(c, "W iii").FontSize(14).TextColor(RGB(0, 0, 0))
-				})
-			}
+	// An empty Enter of the backdrop's keeps it from fading.
+	still := NewSignal(false)
+	tt = NewTester(func() {
+		DialogBase(still, func(backdrop, panel Element) {
+			backdrop.Style(style.Enter(), style.Exit())
+			panel.Style(Animate(linear), style.Enter(style.Opacity(0)))
+			Text("Still")
 		})
-	}, 300, 100)
-	tt.SetScale(1.5)
+	}, 400, 300)
+	still.Set(true)
 	tt.Frame()
-
-	// Start moving to 60.4, advance mid-flight, then trigger Exit.
-	x = 60.4
-	tt.Frame()
-	*now = now.Add(40 * time.Millisecond)
-	tt.Frame()
-	preOps := glyphOps(&tt.rt.scene)
-	preGS := tt.rt.scene.Glyphs[preOps[0].Start:preOps[0].End]
-	preVisX := preGS[0].X + preOps[0].Transform.X
-
-	show = false
-	tt.Frame()
-	*now = now.Add(16 * time.Millisecond)
-	tt.Frame()
-	exitOps := glyphOps(&tt.rt.scene)
-	if len(exitOps) != 1 {
-		t.Fatalf("expected 1 exit glyph op, got %d", len(exitOps))
-	}
-	exitGS := tt.rt.scene.Glyphs[exitOps[0].Start:exitOps[0].End]
-	exitVisX := exitGS[0].X + exitOps[0].Transform.X
-	// Over 16ms at -33.3 DIP / 100ms * 1.5 scale = -7.99 px (cannot jump back by old pin).
-	if !within(exitVisX-(preVisX-33.3*0.16*1.5), 0, 0.2) {
-		t.Fatalf("exiting ghost jumped: preVisX=%v exitVisX=%v", preVisX, exitVisX)
-	}
-	for i, g := range exitGS {
-		if !within((g.X-exitGS[0].X)-(preGS[i].X-preGS[0].X), 0, 1e-4) {
-			t.Errorf("exiting glyph %d spacing drifted: %v vs %v", i, g.X-exitGS[0].X, preGS[i].X-preGS[0].X)
-		}
-	}
-
-	*now = now.Add(200 * time.Millisecond)
-	tt.Frame()
-	if tt.rt.animating || tt.rt.repainting || tt.FramePending() {
-		t.Fatalf("exited transition did not settle: animating=%v repainting=%v pending=%v",
-			tt.rt.animating, tt.rt.repainting, tt.FramePending())
+	tt.Advance(48 * time.Millisecond)
+	if o := tt.e.paintStyle(tt.e.layers[0].root).Opacity; fracSet(o) && fracV(o) != 1 {
+		t.Errorf("a backdrop with an empty Enter fades: %+v", o)
 	}
 }

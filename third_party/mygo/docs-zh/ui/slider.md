@@ -2,47 +2,40 @@
 
 <!-- preview slider 180 -->
 
-`ui.Slider` 创建一个滑块，用于在低值和高值之间设置 `*float64`：拖动滑块柄，或在轨道上按下，即可设置数值；具有键盘焦点时，方向键、Page Up 和 Page Down（范围的十分之一）、Home 和 End 也可以。`Changed` 报告新值。
+`ui.Slider` 创建一个滑块，在低值和高值之间设置 `*ui.Signal[float64]`：拖动旋钮或在轨道上按下即可设置；滑块获得键盘焦点时，方向键每次移动范围的二十分之一，Home 和 End 跳到两端。
 
 ```go
-ui.Slider(c, &app.volume, 0, 100).Label("Volume")
+volume := ui.NewSignal(35.0)
+
+ui.Slider(volume, 0, 100).Label("Volume").Style(s.Width(280))
+ui.Textf("Volume: %.0f", volume)
 ```
+
+用户拖动或步进时，滑块直接更新信号。要响应变化，在绑定、`ui.Watch` 或 `ui.Effect` 中读取信号。
 
 ## 步进
 
-`ui.StepSlider` 把值吸附到低值以及从低值起算的步长整数倍，并在每个位置画一个刻度线，如同 AppKit 带刻度线的滑块：拖动时会吸附到刻度，方向键则按步长移动。
+`ui.StepSlider` 把值设为低值或从低值起算的步长整数倍，刻度少到能分辨时在每个位置画一条刻度线，如同 AppKit 带刻度线的滑块：拖动时吸附到刻度，方向键按步长移动，Home 和 End 跳到两端。
 
 ```go
-ui.StepSlider(c, &app.quality, 0, 100, 25).Label("Quality")
+quality := ui.NewSignal(75.0)
+ui.StepSlider(quality, 0, 100, 25).Label("Quality").Style(s.Width(280))
 ```
 
-若要同时设置低值和高值，例如价格范围，用[范围滑块](range-slider.md)；若要精确的数值，用[数字输入](number-input.md)或[步进器](stepper.md)。
+要设置低值和高值两个值，用[范围滑块](range-slider.md)。要输入精确的数值，用[数字输入](number-input.md)或[步进器](stepper.md)。
 
-## 无外观
+## 样式
 
-`ui.SliderBase` 是不预设外观的滑块：在扣除内边距后的内容区域内拖动即可设置数值。按 `(value-lo)/(hi-lo)` 计算位置，绘制轨道和滑块柄；内边距设为滑块柄宽度的一半，以免滑块柄越界。在[从右到左](right-to-left.md)的布局中，低值位于右侧，与 `Slider` 一致，方向键按箭头所指方向移动滑块柄：`c.Direction()` 为 `ui.RightToLeft` 时，应镜像绘制：
+滑块默认高 20 DIP（有刻度线时为 28），宽至少 80 DIP；`Style` 合并到这一外观之上（`Width`、`Grow`），`Disabled` 接受布尔值，或给出它的信号、memo 或函数。要按自己的设计绘制滑块，`ui.SliderBase(value, lo, hi)` 具有指针操作、按键和滑块的角色，但什么都不绘制：根据 `value` 自行绘制（见[自定义控件](custom-widgets.md#无外观的基础)）。它的 `lo` 和 `hi` 接受数字，或给出数字的信号、memo 或函数，并跟随其变化，例如进度条的总时长。`ui.SliderOptions` 与 Base UI 滑块的属性对应，可以让它竖直向上（`Orientation: ui.Vertical`，`lo` 在底部，Up 和 Right 增大它），也可以让它按步长取值（`Step`，按下或拖动时吸附到步长，方向键每次移动一步；`LargeStep` 用于 Page Up 和 Page Down）：
 
 ```go
-s := ui.SliderBase(c, &app.volume, 0, 100).Height(24).PaddingX(12)
-at := float32(app.volume / 100)
-if c.Direction() == ui.RightToLeft {
-	at = 1 - at
-}
-s.Draw(func(p *ui.Painter, r ui.Rect) {
-	x := r.X + 12 + (r.W-24)*at
-	p.Fill(ui.Rect{X: r.X + 12, Y: r.Y + 10, W: r.W - 24, H: 4}, gray, 2)
-	p.Fill(ui.Rect{X: x - 12, Y: r.Y, W: 24, H: 24}, blue, 12)
-})
+ui.SliderBase(app.gain, -12, 12, ui.SliderOptions{Orientation: ui.Vertical, Step: 0.5}).
+	Label("Gain").Style(s.Width(24), s.Height(160)).
+	Draw(func(p *ui.Painter, r ui.Rect) { app.drawFader(p, r, app.gain.Peek()) })
 ```
 
-`Step` 将值吸附到从低值开始、以指定步长递增的各个位置，方向键在这些位置之间移动，而不再每次移动范围的百分之一；`Vertical` 将滑块改为垂直方向，数值从内容区域底部的低值向上递增；此时内边距应设为滑块柄高度的一半：
-
-```go
-ui.SliderBase(c, &app.level, 0, 10).Step(1).Vertical().Size(24, 120).PaddingY(12).Draw(drawLevel)
-```
-
-见[自定义控件](custom-widgets.md)。
+只有主按钮能移动滑块。传给它的 `OnPointer` 或 `OnKey` 在它自己的处理器之前运行；它自己的处理器仍然会拖动滑块，并接收应用的处理器没有处理的按键（见[输入](input.md#指针)）。
 
 ## 辅助功能
 
-辅助技术看到一个表示其范围和值的滑块，由 `Label` 命名，水平或垂直，可按方向键的方式递增和递减。
+辅助技术看到一个表示其范围和值的滑块（`ui.RoleSlider`），由 `Label` 命名，可像方向键那样递增和递减。

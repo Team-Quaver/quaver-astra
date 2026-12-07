@@ -25,12 +25,13 @@ func main() {
 		},
 		Equal: func(a, b string) bool { return a == b },
 		Window: func(doc *mygo.Document[string]) *mygo.Window {
-			text := doc.Content()
+			text := ui.NewSignal(doc.Content())
 			var win *mygo.Window
-			win = mygo.NewWindow(mygo.WindowOptions{Content: ui.View(func(c *ui.Context) {
-				ui.TextArea(c, &text).Fill().OnChange(func() { doc.Set(text) })
+			win = mygo.NewWindow(mygo.WindowOptions{Content: ui.View(func() {
+				ui.Effect(func() { doc.Set(text.Get()) })
+				ui.TextArea(text).Style(s.Width(s.Fill), s.Height(s.Fill))
 			})})
-			doc.OnReload(func() { text = doc.Content(); win.Update(func() {}) })
+			doc.OnReload(func() { win.Update(func() { text.Set(doc.Content()) }) })
 			return win
 		},
 	})

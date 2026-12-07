@@ -1,17 +1,18 @@
 package text
 
-// Core Text's numbers, put together from their characters (numbers.go).
+// Core Text's short printable ASCII strings (including numbers), put together
+// from their characters (ascii.go).
 
-// numberKey is a font of numbers: italic takes another Font of one CTFont.
+// numberKey is a font of ASCII glyphs: italic takes another Font of one CTFont.
 type numberKey struct {
 	font   uintptr
 	italic bool
 }
 
-// shapeNumber puts text together if it is a number, or returns nil for Core
-// Text to shape it.
-func (e *coreText) shapeNumber(text []rune, style Style, spans []Span, width float32, rtl bool) []shapedLine {
-	if !mayBeNumber(text, style, spans, rtl) {
+// shapeASCII puts a short printable ASCII string together from cached
+// character and pair metrics, or returns nil for Core Text to shape it.
+func (e *coreText) shapeASCII(text []rune, style Style, spans []Span, width float32, rtl bool) []shapedLine {
+	if !mayBeASCII(text, style, spans, rtl) {
 		return nil
 	}
 	font := e.ctFont(style)
@@ -19,12 +20,11 @@ func (e *coreText) shapeNumber(text []rune, style Style, spans []Span, width flo
 		return nil
 	}
 	key := numberKey{font, style.Italic}
-	f := e.numbers[key]
+	f := e.ascii[key]
 	if f == nil {
-		f = &numberFont{}
-		e.numbers[key] = f
+		f = &asciiFont{}
+		e.ascii[key] = f
 	}
-	// All that is needed, before taking room for the result.
 	one, ok := f.measure(text, style, width, e.shapeOne)
 	if !ok {
 		return nil
@@ -34,7 +34,7 @@ func (e *coreText) shapeNumber(text []rune, style Style, spans []Span, width flo
 	f.put(text, glyphs)
 	line := shapedLine{end: n, runs: e.addRun(len(e.shapeScratch.runs), shapedRun{font: one, end: n, glyphs: glyphs})}
 	lines := e.addLine(len(e.shapeScratch.lines), line)
-	if shaped := f.check(lines, text, style, width, func() []shapedLine {
+	if shaped := f.check(lines, func() []shapedLine {
 		return e.shapeText(text, style, nil, width, false, false)
 	}); shaped != nil {
 		return shaped

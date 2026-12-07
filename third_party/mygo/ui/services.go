@@ -2,78 +2,48 @@ package ui
 
 import (
 	"strings"
-	"weak"
+	"time"
 
-	"github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/internal/reactive"
 )
 
-// Services provides persistent window services for custom controls and
-// asynchronous work. It owns no frame data and does not retain the window.
-// Clipboard and URL methods run on the UI thread; Invalidate may run on
-// any goroutine. Models are still updated through Window.Update.
-type Services struct{ owner weak.Pointer[engine] }
-
-// Services returns the persistent services of this frame's window.
-func (c *Context) Services() Services {
-	if c == nil {
-		return Services{}
-	}
-	return c.services
+// After runs fn on the main thread once d has passed, as an event handler
+// runs, batched and untracked, and returns a function cancelling it: a
+// copy button that says "Copied" for two seconds, text revealed a word at
+// a time. A Tester runs it as its clock passes the time (Tester.Advance).
+func (c *Context) After(d time.Duration, fn func()) (cancel func()) {
+	return c.e.schedule(d, fn)
 }
 
-func (s Services) Invalidate() {
-	if rt := s.owner.Value(); rt != nil {
-		rt.host.invalidate()
+// WriteClipboard puts text on the system clipboard.
+func (c *Context) WriteClipboard(text string) {
+	if cb := c.e.host.clipboard(); cb != nil {
+		cb.WriteText(text)
 	}
 }
-func (s Services) ReadClipboard() string {
-	if rt := s.owner.Value(); rt != nil && !rt.closed {
-		return rt.host.readClipboard()
+
+// Locale returns the language of the window's interface, as a BCP 47 tag
+// such as "en-US" or "zh-Hans": "" when the system does not tell. A
+// binding, memo or effect reading it runs again when it changes.
+func (c *Context) Locale() string {
+	readChanges(&c.e.localeSig)
+	if reactive.InBody() {
+		// Read once: a change of the language makes the view anew.
+		c.e.langInBody = true
+	}
+	if h, ok := c.e.host.(localeHost); ok {
+		return h.locale()
 	}
 	return ""
 }
 
-func (s Services) WriteClipboard(text string) {
-	if rt := s.owner.Value(); rt != nil && !rt.closed {
-		rt.host.writeClipboard(text)
-	}
-}
+// localeHost is a host that knows the interface's language: a window's,
+// or a Tester's (Tester.SetLocale).
+type localeHost interface{ locale() string }
 
-// ReadClipboardData reads the clipboard's representations of formats, as
-// a rich text editor reads its own format, HTML and plain text to paste
-// the richest it understands; nil formats read all. A clipboard without
-// them gives an empty Data.
-func (s Services) ReadClipboardData(formats ...transfer.Format) transfer.Data {
-	if rt := s.owner.Value(); rt != nil && !rt.closed {
-		return rt.host.readClipboardData(formats)
-	}
-	return transfer.Data{}
-}
-
-// ClipboardFormats lists the formats on the clipboard without reading
-// them, as a paste decides what to read: an image comes as transfer.PNG
-// whatever the system's format, which ReadClipboardData converts.
-func (s Services) ClipboardFormats() []transfer.Format {
-	if rt := s.owner.Value(); rt != nil && !rt.closed {
-		return rt.host.clipboardFormats()
-	}
-	return nil
-}
-
-// WriteClipboardData puts data on the clipboard, each representation of
-// its items in the system's formats, as a rich text editor copies its own
-// format, HTML and plain text.
-func (s Services) WriteClipboardData(data transfer.Data) {
-	if rt := s.owner.Value(); rt != nil && !rt.closed {
-		rt.host.writeClipboardData(data)
-	}
-}
-
-func (s Services) OpenURL(url string) {
-	if rt := s.owner.Value(); rt != nil && !rt.closed {
-		rt.host.openURL(url, nil)
-	}
-}
+// ShortcutText writes a key with modifiers as menus show it: "⇧⌘K" on a
+// Mac, "Ctrl+Shift+K" elsewhere.
+func ShortcutText(mods Modifiers, key Key) string { return shortcutText(mods, key) }
 
 // SafeToOpen reports whether a link to url can open in the system when
 // others wrote it, as a message, a language model's reply or a pasted

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -77,15 +78,20 @@ const (
 // app is the state the window shows.
 type app struct {
 	win        *mygo.Window
-	chosen     string // the Vibrancy chosen in the sidebar
-	collapsed  bool   // the sidebar is hidden
-	seeThrough bool   // the material shows behind the pane too
+	chosen     *ui.Signal[string] // the Vibrancy chosen in the sidebar
+	collapsed  *ui.Signal[bool]   // the sidebar is hidden
+	seeThrough *ui.Signal[bool]   // the material shows behind the pane too
+}
+
+func newApp(chosen string) *app {
+	return &app{chosen: ui.NewSignal(chosen), collapsed: ui.NewSignal(false), seeThrough: ui.NewSignal(false)}
 }
 
 func (a *app) find() material {
+	chosen := a.chosen.Get()
 	for _, s := range sections {
 		for _, m := range s.items {
-			if string(m.value) == a.chosen {
+			if string(m.value) == chosen {
 				return m
 			}
 		}
@@ -93,113 +99,144 @@ func (a *app) find() material {
 	return sections[0].items[0]
 }
 
-func (a *app) view(c *ui.Context) {
-	t := c.Theme()
+var (
+	window = s.Of(s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch))
+	// The sidebar slides out to the left as it hides: its clip narrows to
+	// nothing as it moves left by its width.
+	slide = &ui.Transition{Animation: ui.Animation{Duration: 250 * time.Millisecond}, Size: true, Pose: true}
+	clip  = s.Of(s.Direction(s.Horizontal), s.Width(sidebarWidth), s.NoShrink(true), s.Align(s.Stretch),
+		s.Overflow(s.Clip), ui.Animate(slide))
+	clipHidden = s.Of(clip, s.Width(0))
+	side       = s.Of(s.Width(sidebarWidth), s.NoShrink(true), ui.Animate(slide))
+	sideHidden = s.X(-sidebarWidth)
+	line       = s.Of(s.Width(1), s.Background(s.Palette.Border))
+	toggle     = s.Of(s.Position(s.Absolute), s.Top((titleBarHeight-28)/2), s.Width(32), s.Height(28), s.Radius(6),
+		s.Align(s.Center), s.Justify(s.Center), s.TextColor(s.Palette.TextMuted),
+		s.Hover(s.Background(s.Palette.SurfaceHover)))
+	toggleIcon = s.Of(s.Width(16), s.Height(16))
+	titleRow   = s.Of(s.Direction(s.Horizontal), s.Height(titleBarHeight), s.NoShrink(true), s.Align(s.Center))
+	titleText  = s.Of(s.FontSize(15), s.FontWeight(s.Bold), s.NoWrap(true))
+	content    = s.Of(s.Padding(24, 28), s.Gap(16), s.MaxWidth(560))
+	body       = s.FontSize(15)
+	code       = s.Of(s.Font("monospace"), s.FontSize(12), s.Padding(12, 14), s.Radius(8), s.Background(s.Palette.Surface))
+	note       = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Padding(8, 0, 0, 0))
+	opaque     = s.Background(s.Palette.Background)
+	clear      = s.Background(s.Transparent)
+)
+
+func (a *app) view() {
+	c := ui.Current()
 	// The material shows wherever the view draws no background, where the
 	// window shows one: the root draws none then, nor does the sidebar.
 	vibrant := c.Vibrancy()
-	if vibrant {
-		c.Root().Background(ui.Transparent)
-	}
-	bar := c.TitleBar()
-	row := ui.Row(c).Fill().AlignItems(ui.Stretch)
-	shown := row.Animate("sidebar", b2f(!a.collapsed), 250*time.Millisecond)
-	row.Children(func() {
-		// The sidebar slides out to the left as it hides.
-		w := sidebarWidth * shown
-		ui.Row(c).Width(w).Shrink(0).AlignItems(ui.Stretch).Clip().Children(func() {
-			side := ui.Column(c).Width(sidebarWidth).Shrink(0).Margin(0, 0, 0, w-sidebarWidth)
-			if !vibrant {
-				side.Background(t.Surface)
-			}
-			side.Children(func() { a.sidebar(c, vibrant) })
-		})
-		if w > 0 {
-			ui.Box(c).Width(1).Background(t.Border)
+	c.Root().Style(s.Dynamic(func() s.Attr {
+		if vibrant.Get() {
+			return clear
 		}
-		a.pane(c, vibrant, 20+(1-shown)*(bar.Left+36))
+		return s.Attr{}
+	}))
+	bar := c.TitleBar()
+	ui.Row().Style(window).Children(func() {
+		ui.Row().Style(s.Dynamic(func() s.Attr {
+			if a.collapsed.Get() {
+				return clipHidden
+			}
+			return clip
+		})).Children(func() {
+			ui.Column().Style(s.Dynamic(func() s.Attr {
+				st := side
+				if !vibrant.Get() {
+					st = s.Of(st, s.Background(s.Palette.Surface))
+				}
+				if a.collapsed.Get() {
+					st = s.Of(st, sideHidden)
+				}
+				return st
+			})).Children(func() { a.sidebar(vibrant) })
+		})
+		ui.Show(func() bool { return !a.collapsed.Get() }, func() { ui.Box().Style(line) })
+		a.pane(vibrant, bar)
 	})
 
 	// Next to the window controls on the left, whether the sidebar shows or
 	// not.
-	label := "Hide Sidebar"
-	if a.collapsed {
-		label = "Show Sidebar"
+	label := func() string {
+		if a.collapsed.Get() {
+			return "Show Sidebar"
+		}
+		return "Hide Sidebar"
 	}
-	toggle := ui.ButtonBase(c.Key("toggle")).Absolute().Left(bar.Left+8).Top((titleBarHeight-28)/2).Size(32, 28).
-		Radius(6).Center().TextColor(t.TextMuted).Label(label).Tooltip(label)
-	if toggle.Hovered() {
-		toggle.Background(t.SurfaceHover)
-	}
-	toggle.Children(func() { ui.Icon(c, sidebarIcon).Size(16, 16) })
-	if toggle.Clicked() {
-		a.collapsed = !a.collapsed
-	}
+	ui.Box().Style(s.Dynamic(func() s.Attr { return s.Of(toggle, s.Left(bar.Get().Left+8)) })).
+		Role(ui.RoleButton).Focusable().Label(label).Tooltip(label).
+		OnClick(func() { a.collapsed.Set(!a.collapsed.Peek()) }).
+		Children(func() { ui.Icon(sidebarIcon).Style(toggleIcon) })
 }
 
 // sidebar is the materials to choose from, under the room the window
 // controls take.
-func (a *app) sidebar(c *ui.Context, vibrant bool) {
-	ui.Box(c).Height(titleBarHeight).Shrink(0).DragWindow()
-	list := ui.Sidebar(c, &a.chosen, func() {
+func (a *app) sidebar(vibrant ui.Reader[bool]) {
+	ui.Box().Style(s.Height(titleBarHeight), s.NoShrink(true)).DragWindow()
+	ui.Sidebar(a.chosen, func() {
 		for _, s := range sections {
-			ui.SidebarSection(c, s.title, nil, func() {
+			ui.SidebarSection(s.title, nil, func() {
 				for _, m := range s.items {
-					ui.SidebarItem(c, string(m.value), s.icon, m.label).Tooltip(m.about)
+					ui.SidebarItem(string(m.value), s.icon, m.label).Tooltip(m.about)
 				}
 			})
 		}
-	}).Grow(1).Label("Materials")
-	if vibrant {
-		list.Background(ui.Transparent)
-	}
-	if list.Changed() && a.win != nil {
-		a.win.SetVibrancy(mygo.Vibrancy(a.chosen))
-	}
+	}).Label("Materials").Style(s.Dynamic(func() s.Attr {
+		if vibrant.Get() {
+			return s.Of(s.Grow(1), s.Background(s.Transparent))
+		}
+		return s.Grow(1)
+	}))
+	ui.Effect(func() {
+		if chosen := a.chosen.Get(); a.win != nil {
+			a.win.SetVibrancy(mygo.Vibrancy(chosen))
+		}
+	})
 }
 
 // pane is the material chosen, and how to choose it in code; its title
 // starts left of the window controls when the sidebar hides.
-func (a *app) pane(c *ui.Context, vibrant bool, titleLeft float32) {
-	t := c.Theme()
-	m := a.find()
-	bar := c.TitleBar()
-	pane := ui.Column(c).Grow(1).MinWidth(0)
-	if !a.seeThrough || !vibrant {
-		pane.Background(t.Background)
-	}
-	pane.Children(func() {
-		ui.Row(c).Height(titleBarHeight).Shrink(0).AlignItems(ui.Center).Padding(0, bar.Right+20, 0, titleLeft).DragWindow().Children(func() {
-			ui.Text(c, m.label).FontSize(15).Bold().SingleLine()
+func (a *app) pane(vibrant ui.Reader[bool], bar ui.Reader[ui.TitleBar]) {
+	ui.Column().Style(s.Dynamic(func() s.Attr {
+		st := s.Of(s.Grow(1), s.MinWidth(0))
+		if !a.seeThrough.Get() || !vibrant.Get() {
+			st = s.Of(st, opaque)
+		}
+		return st
+	})).Children(func() {
+		ui.Row().Style(s.Dynamic(func() s.Attr {
+			left := float32(20)
+			if a.collapsed.Get() {
+				left += bar.Get().Left + 36
+			}
+			return s.Of(titleRow, s.Padding(0, bar.Get().Right+20, 0, left))
+		})).DragWindow().Children(func() {
+			ui.Text(func() string { return a.find().label }).Style(titleText)
 		})
-		ui.Divider(c)
-		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c).Padding(24, 28).Gap(16).MaxWidth(560).Children(func() {
-				ui.Text(c, m.about).FontSize(15)
-				ui.Text(c, "win.SetVibrancy(mygo."+m.constant+")").Font("monospace").FontSize(12).
-					Padding(12, 14).Radius(8).Background(t.Surface).Selectable()
-				ui.Text(c, "A material shows wherever the view draws no background: the sidebar has none, this pane has one.")
-				ui.Checkbox(c, &a.seeThrough, "Show the material behind this pane too").Disabled(!vibrant)
-				note := "Windows 11 shows the closest of its backdrops: Acrylic for transient UI, Mica otherwise. Linux has no materials."
-				if !vibrant {
-					note = "This window shows no material here, so the sidebar draws a background of its own: " +
-						"materials show on macOS, and on Windows 11 22H2 and later."
-				}
-				ui.Text(c, note).FontSize(12).TextColor(t.TextMuted).Margin(8, 0, 0, 0)
+		ui.Divider()
+		ui.ScrollView().Style(s.Grow(1)).Children(func() {
+			ui.Column().Style(content).Children(func() {
+				ui.Text(func() string { return a.find().about }).Style(body)
+				ui.Text(func() string { return "win.SetVibrancy(mygo." + a.find().constant + ")" }).Style(code).Selectable()
+				ui.Text("A material shows wherever the view draws no background: the sidebar has none, this pane has one.")
+				ui.Checkbox(a.seeThrough, "Show the material behind this pane too").Disabled(func() bool { return !vibrant.Get() })
+				ui.Text(func() string {
+					if !vibrant.Get() {
+						return "This window shows no material here, so the sidebar draws a background of its own: " +
+							"materials show on macOS, and on Windows 11 22H2 and later."
+					}
+					return "Windows 11 shows the closest of its backdrops: Acrylic for transient UI, Mica otherwise. Linux has no materials."
+				}).Style(note)
 			})
 		})
 	})
 }
 
-func b2f(b bool) float32 {
-	if b {
-		return 1
-	}
-	return 0
-}
-
 func main() {
-	a := &app{chosen: string(mygo.VibrancySidebar)}
+	a := newApp(string(mygo.VibrancySidebar))
 	mygo.App.WhenReady(func() {
 		a.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:     "Vibrancy",

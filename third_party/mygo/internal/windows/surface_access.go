@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/platform"
@@ -42,6 +43,7 @@ var (
 	procUiaClientsAreListening                 = uiaCore.NewProc("UiaClientsAreListening")
 	procUiaDisconnectProvider                  = uiaCore.NewProc("UiaDisconnectProvider")
 	procSysAllocString                         = oleaut32.NewProc("SysAllocString")
+	procSysAllocStringLen                      = oleaut32.NewProc("SysAllocStringLen")
 	procSysFreeString                          = oleaut32.NewProc("SysFreeString")
 	procSafeArrayCreateVector                  = oleaut32.NewProc("SafeArrayCreateVector")
 	procSafeArrayPutElement                    = oleaut32.NewProc("SafeArrayPutElement")
@@ -280,6 +282,29 @@ type uiaTree struct {
 	withAnnouncer  []platform.AccessNode
 	announcerTree  platform.AccessTree
 	added, removed []*uiaElement
+	// values are those of the property changed that notifyChanges tells,
+	// and units the UTF-16 of a string it makes a BSTR of (bstr).
+	values [2]variant
+	units  []uint16
+}
+
+// bstr returns s as a BSTR, which the caller frees, made from the tree's
+// memory for its UTF-16 rather than a copy of its own.
+func (t *uiaTree) bstr(s string) uintptr {
+	b := t.units[:0]
+	for _, r := range s {
+		switch {
+		case r == 0: // as utf16z drops them
+		case r >= 0x10000:
+			r1, r2 := utf16.EncodeRune(r)
+			b = append(b, uint16(r1), uint16(r2))
+		default:
+			b = append(b, uint16(r))
+		}
+	}
+	b = append(b, 0)
+	t.units = b
+	return callN(procSysAllocStringLen.Addr(), uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)-1))
 }
 
 func (e *uiaElement) ptr(i int) uintptr { return uintptr(unsafe.Pointer(&e.ifaces[i])) }
@@ -533,6 +558,21 @@ func (t *uiaTree) update(tree *platform.AccessTree) {
 		tree = &t.announcerTree
 	}
 	notify := !t.quiet && listening()
+	if t.sameShape(tree) {
+		// The same elements under the same parents, as when only a
+		// field's value changed: each takes its node, and the tree, its
+		// map and its children, stay.
+		for i, node := range tree.Nodes {
+			e := t.order[i]
+			prev := e.n
+			e.n = node
+			if notify {
+				e.notifyChanges(prev)
+			}
+		}
+		t.told(tree, notify)
+		return
+	}
 	n := len(tree.Nodes)
 	old := t.nodes
 	t.nodes, t.spareNodes = t.spareNodes, nil
@@ -621,6 +661,26 @@ func (t *uiaTree) update(tree *platform.AccessTree) {
 	}
 	clear(old)
 	t.spareNodes = old
+	t.told(tree, notify)
+}
+
+// sameShape reports whether tree has the elements of the last, in the
+// same order under the same parents.
+func (t *uiaTree) sameShape(tree *platform.AccessTree) bool {
+	if len(tree.Nodes) != len(t.order) {
+		return false
+	}
+	for i := range tree.Nodes {
+		if e := t.order[i]; e.n.ID != tree.Nodes[i].ID || e.n.Parent != tree.Nodes[i].Parent {
+			return false
+		}
+	}
+	return true
+}
+
+// told raises the events of the focus moving and of what the tree
+// announces, once the elements took its nodes.
+func (t *uiaTree) told(tree *platform.AccessTree, notify bool) {
 	if tree.Focus != t.focus {
 		t.focus = tree.Focus
 		if e := t.nodes[t.focus]; e != nil && notify {
@@ -645,16 +705,21 @@ func (t *uiaTree) update(tree *platform.AccessTree) {
 // notifyChanges tells UI Automation's clients how an element changed since
 // the last tree.
 func (e *uiaElement) notifyChanges(prev platform.AccessNode) {
-	n := e.n
+	n, t := e.n, e.tree
+	// The values go in the tree's memory, which the provider's methods
+	// UI Automation calls meanwhile cannot move, as they could a local's
+	// (callN): a frame changing many elements allocates nothing.
+	raise := procUiaRaiseAutomationPropertyChangedEvent.Addr()
 	changed := func(property int, before, after variant) {
-		procUiaRaiseAutomationPropertyChangedEvent.Call(e.ptr(ifaceSimple), uintptr(property),
-			uintptr(unsafe.Pointer(&before)), uintptr(unsafe.Pointer(&after)))
+		t.values = [2]variant{before, after}
+		callN(raise, e.ptr(ifaceSimple), uintptr(property),
+			uintptr(unsafe.Pointer(&t.values[0])), uintptr(unsafe.Pointer(&t.values[1])))
 	}
 	str := func(property int, before, after string) {
-		b, a := variant{VT: vtBSTR, Val: uint64(bstr(before))}, variant{VT: vtBSTR, Val: uint64(bstr(after))}
-		changed(property, b, a)
-		procVariantClear.Call(uintptr(unsafe.Pointer(&b)))
-		procVariantClear.Call(uintptr(unsafe.Pointer(&a)))
+		changed(property, variant{VT: vtBSTR, Val: uint64(t.bstr(before))}, variant{VT: vtBSTR, Val: uint64(t.bstr(after))})
+		clearVariant := procVariantClear.Addr()
+		callN(clearVariant, uintptr(unsafe.Pointer(&t.values[0])))
+		callN(clearVariant, uintptr(unsafe.Pointer(&t.values[1])))
 	}
 	if prev.Label != n.Label {
 		str(uiaNameProperty, prev.Label, n.Label)
@@ -832,8 +897,10 @@ func initUIA() {
 	// identifier of its own.
 	uiaVtbls[ifaceSimple] = vtbl(
 		cb(func(this, p uintptr) uintptr { // get_ProviderOptions
-			if hr, ok := uiaOf(this).pageCall(uiaGetProviderOptions, p); ok {
-				return hr
+			if e := uiaOf(this); e.onPage() {
+				if hr, ok := e.pageCall(uiaGetProviderOptions, p); ok {
+					return hr
+				}
 			}
 			*(*int32)(native(p)) = 0x2 | 0x20 // ServerSideProvider, UseComThreading
 			return sOK
@@ -843,8 +910,10 @@ func initUIA() {
 			if e == nil {
 				return hr
 			}
-			if hr, ok := e.pageCall(uiaGetPatternProvider, pattern, p); ok && hr != eNotImpl {
-				return hr
+			if e.onPage() {
+				if hr, ok := e.pageCall(uiaGetPatternProvider, pattern, p); ok && hr != eNotImpl {
+					return hr
+				}
 			}
 			if i, ok := uiaPatterns[pattern]; ok && e.supports(i) {
 				return out(p, e, i)
@@ -858,8 +927,10 @@ func initUIA() {
 			if e == nil {
 				return hr
 			}
-			if hr, ok := e.pageCall(uiaGetPropertyValue, property, p); ok && hr != eNotImpl {
-				return hr
+			if e.onPage() {
+				if hr, ok := e.pageCall(uiaGetPropertyValue, property, p); ok && hr != eNotImpl {
+					return hr
+				}
 			}
 			e.property(int(property), v)
 			return sOK
@@ -870,8 +941,10 @@ func initUIA() {
 				r, _, _ := procUiaHostProviderFromHwnd.Call(e.tree.s.hwnd, p)
 				return r
 			}
-			if hr, ok := e.pageCall(uiaGetHostRawElementProvider, p); ok {
-				return hr
+			if e.onPage() {
+				if hr, ok := e.pageCall(uiaGetHostRawElementProvider, p); ok {
+					return hr
+				}
 			}
 			return out(p, nil, 0)
 		}),
@@ -1455,6 +1528,11 @@ func (e *uiaElement) page() *window {
 	}
 	return v
 }
+
+// onPage reports whether the element may stand for a web view's page,
+// before its pageCall: making the arguments of one allocates, which the
+// calls UI Automation makes of every other element need not.
+func (e *uiaElement) onPage() bool { return e.n.WebView != nil }
 
 // pageCall calls a method of WebView2's provider of the page the element
 // stands for, and reports whether it is one's.

@@ -22,10 +22,13 @@ const softHyphen = '\u00AD'
 // What follows the indented line, or a line that broke elsewhere then, is
 // broken anew: a paragraph without either is shaped once. hy is nil for a
 // text without soft hyphens.
-func (s *System) breakLines(text []rune, style Style, spans []Span, width, indent float32, rtl, wholeWords bool, hy *hyphens) []shapedLine {
+func (s *System) breakLines(text []rune, style Style, spans []Span, width, indent float32, rtl, wholeWords, breakAll bool, hy *hyphens) []shapedLine {
 	e := s.engine()
 	if width <= 0 {
 		return e.shape(text, style, spans, 0, rtl, wholeWords)
+	}
+	if breakAll && s.breakAll != nil {
+		return s.breakAll(s, text, style, spans, width, indent, rtl, hy)
 	}
 	pads := padded(spans)
 	if indent <= 0 && hy == nil && !pads {
@@ -121,6 +124,85 @@ func padSide(spans []Span, k int, left, rtl bool) float32 {
 	return padEnd(spans, k)
 }
 
+// lineBox tells where a line pads its spans' pieces: spans of the
+// text, runes start up to end of it on the line, and whether the
+// paragraph runs right to left.
+type lineBox struct {
+	spans      []Span
+	start, end int
+	rtl        bool
+}
+
+// edge returns the padding of span k at the visual left (left true) or
+// right of the line's piece of it, whose glyph at that edge runs right to
+// left when rtl, and whether its box closes there. A span padded as one
+// box (Span.Slice) has it only at the box's start and end, on the lines
+// holding them, on the sides the paragraph's direction starts and ends
+// at, as CSS's box-decoration-break: slice pads an inline box; spans
+// carrying their box on (Span.OpenStart, Span.OpenEnd) are one box. Any
+// other span pads both ends of each piece.
+func (b lineBox) edge(k int, left, rtl bool) (float32, bool) {
+	spans := b.spans
+	if k < 0 || k >= len(spans) || !spans[k].Slice {
+		return padSide(spans, k, left, rtl), true
+	}
+	first, end := boxRunes(spans, k)
+	if left != b.rtl { // the box's start
+		if spans[first].OpenStart || spanStart(spans, first) < b.start || spanStart(spans, first) >= b.end {
+			return 0, false
+		}
+		return padBegin(spans, first), true
+	}
+	if spans[end].OpenEnd || spans[end].End-1 < b.start || spans[end].End-1 >= b.end {
+		return 0, false
+	}
+	return padEnd(spans, end), true
+}
+
+// boxRunes returns the first and last of the spans span k is one box
+// with (Span.Slice).
+func boxRunes(spans []Span, k int) (first, last int) {
+	first, last = k, k
+	for first > 0 && joined(spans, first-1, first) {
+		first--
+	}
+	for last+1 < len(spans) && joined(spans, last, last+1) {
+		last++
+	}
+	return first, last
+}
+
+// spanStart returns the first rune of span k.
+func spanStart(spans []Span, k int) int {
+	if k > 0 {
+		return spans[k-1].End
+	}
+	return 0
+}
+
+// pad is the padding edge returns.
+func (b lineBox) pad(k int, left, rtl bool) float32 {
+	pad, _ := b.edge(k, left, rtl)
+	return pad
+}
+
+// joined reports whether spans k and j, side by side, are one box
+// (Span.OpenEnd, Span.OpenStart), with no padding between them.
+func joined(spans []Span, k, j int) bool {
+	k, j = min(k, j), max(k, j)
+	return k >= 0 && j == k+1 && j < len(spans) && spans[k].Slice && spans[j].Slice && spans[k].OpenEnd && spans[j].OpenStart
+}
+
+// BoxEdge returns the padding the layout left beside glyph i of line, at
+// the visual left (left true) or right of the line's piece of one of
+// spans, the spans of the line's text, and whether the span's box closes
+// there: a span padded as one box (Span.Slice) goes on, open, where a
+// line breaks inside it and into the spans it carries it into.
+func (line *Line) BoxEdge(spans []Span, i int, left bool) (pad float32, closed bool) {
+	g := line.Glyphs[i]
+	return lineBox{spans, line.Start, line.End, line.RTL}.edge(spanIndex(spans, g.Cluster), left, g.RTL)
+}
+
 // paddedWidth returns the width of the glyphs of a shaped line of a
 // paragraph text, the whitespace ending it left out, and the padding of
 // its spans' pieces.
@@ -137,7 +219,8 @@ func linePaddedWidth(l shapedLine, text []rune, spans []Span, keepSpaces bool) (
 			trim--
 		}
 	}
-	k := -1
+	// Where only the width counts, the paragraph's direction does not.
+	b, k, rtl := lineBox{spans, l.start, l.end, false}, -1, false
 	for _, r := range l.runs {
 		for _, g := range r.glyphs {
 			if g.Cluster >= trim && g.Cluster < l.end {
@@ -148,34 +231,40 @@ func linePaddedWidth(l shapedLine, text []rune, spans []Span, keepSpaces bool) (
 				continue // the ellipsis, with the glyphs before it
 			}
 			if j := spanIndex(spans, g.Cluster); j != k {
-				pad += padEnd(spans, k) + padBegin(spans, j)
-				k = j
+				if !joined(spans, k, j) {
+					pad += b.pad(k, false, rtl) + b.pad(j, true, g.RTL)
+				}
+				k, rtl = j, g.RTL
 			}
 		}
 	}
-	return w, pad + padEnd(spans, k)
+	return w, pad + b.pad(k, false, rtl)
 }
 
 // padLine moves the glyphs of a line, in visual order, apart by the
 // padding of its spans' pieces, at both ends of each, as CSS pads each
 // line's fragment of an inline box with box-decoration-break: clone, and
-// widens the line by it. A piece's PaddingStart goes on the side its
-// direction starts at. The line's runes start at rune offset of the
-// spans' text.
+// widens the line by it; a span padded as one box (Span.Slice) only at
+// its box's ends, as box-decoration-break: slice. A piece's PaddingStart
+// goes on the side its direction starts at. The line's runes start at
+// rune offset of the spans' text.
 func padLine(line *Line, spans []Span, offset int) {
+	b := lineBox{spans, line.Start - offset, line.End - offset, line.RTL}
 	dx, k, rtl := float32(0), -1, false
 	for i := range line.Glyphs {
 		g := &line.Glyphs[i]
 		// The ellipsis goes with the glyphs before it.
 		if g.Runes > 0 {
 			if j := spanIndex(spans, g.Cluster-offset); j != k {
-				dx += padSide(spans, k, false, rtl) + padSide(spans, j, true, g.RTL)
+				if !joined(spans, k, j) {
+					dx += b.pad(k, false, rtl) + b.pad(j, true, g.RTL)
+				}
 				k, rtl = j, g.RTL
 			}
 		}
 		g.X += dx
 	}
-	dx += padSide(spans, k, false, rtl)
+	dx += b.pad(k, false, rtl)
 	line.Width += dx
 	line.padding = dx
 }

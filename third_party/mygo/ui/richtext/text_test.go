@@ -1,10 +1,11 @@
 package richtext
 
 import (
-	"github.com/egoist/mygo/ui"
 	"math/rand/v2"
 	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/style"
 )
 
 // cell is a rune of a naive attributed text: its attributes and the style
@@ -109,8 +110,8 @@ func compareNaive(t *testing.T, at Text, want naive) {
 	}
 }
 
-var testAttrs = []Attributes{{}, {Weight: 700}, {Italic: true}, {Link: "https://a"}, {Weight: 700, Italic: true}, {Color: ui.RGB(200, 0, 0)}}
-var testStyles = []ParagraphStyle{{}, {Heading: 1}, {List: Bullets}, {List: Numbers, Indent: 1}, {Align: ui.Center}}
+var testAttrs = []Attributes{{}, {Weight: 700}, {Italic: true}, {Link: "https://a"}, {Weight: 700, Italic: true}, {Color: style.RGB(200, 0, 0)}}
+var testStyles = []ParagraphStyle{{}, {Heading: 1}, {List: Bullets}, {List: Numbers, Indent: 1}, {Align: AlignCenter}}
 
 func randomText(rnd *rand.Rand) Text {
 	var paras []Paragraph

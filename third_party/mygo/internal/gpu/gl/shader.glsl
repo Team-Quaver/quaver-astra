@@ -31,9 +31,6 @@ layout(location = 13) in vec4 aTransform2; // the projective row's g and h, and 
 
 uniform vec2 uSize;
 
-// The frame point times its projective divisor, and the divisor: they
-// interpolate in perspective to what divides into the frame point.
-out vec3 vWorld;
 flat out vec4 vTransform0;
 flat out vec4 vTransform1;
 flat out vec4 vTransform2;
@@ -79,7 +76,6 @@ void main() {
 	h = frameH(p);
 	gl_Position = vec4(h.xy / uSize * vec2(2.0, -2.0) + h.z * vec2(-1.0, 1.0), 0.0, h.z);
 	vPoint = vec4(p, aUV.xy + (p - aRect.xy) / aRect.zw * (aUV.zw - aUV.xy));
-	vWorld = h;
 	vTransform0 = aTransform0;
 	vTransform1 = aTransform1;
 	vTransform2 = aTransform2;
@@ -100,7 +96,6 @@ void main() {
 
 #if defined(FRAGMENT) || defined(EFFECT)
 
-in vec3 vWorld;
 flat in vec4 vTransform0;
 flat in vec4 vTransform1;
 flat in vec4 vTransform2;
@@ -168,10 +163,13 @@ struct Frame {
 Frame frameOf() {
 	Frame f;
 	f.persp = any(notEqual(vTransform2.xy, vec2(0.0)));
-	// In perspective, the pixel's center, as interpolating drifts: the
-	// frame's y goes down, the window's up.
-	f.s = f.persp ? vec2(gl_FragCoord.x, uSize.y - gl_FragCoord.y) : vWorld.xy / vWorld.z;
 	vec3 r0 = vTransform0.xyz, r1 = vTransform1.xyz, r2 = vec3(vTransform2.xy, 1.0 - 2.0 * vTransform2.z);
+	// In perspective, the pixel's center, as interpolating drifts: the
+	// frame's y goes down, the window's up. Otherwise the map of the local
+	// point, which takes no varying of its own: OpenGL ES 3.0 promises 60
+	// components, which the others take (#2687).
+	vec3 p = vec3(vPoint.xy, 1.0);
+	f.s = f.persp ? vec2(gl_FragCoord.x, uSize.y - gl_FragCoord.y) : vec2(dot(r0, p), dot(r1, p)) / dot(r2, p);
 	f.c0 = cross(r1, r2);
 	f.c1 = cross(r2, r0);
 	f.c2 = cross(r0, r1);

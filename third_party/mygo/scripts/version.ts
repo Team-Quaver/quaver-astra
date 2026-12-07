@@ -16,6 +16,21 @@ const goFiles = [
   { path: "cmd/mygo/main.go", pattern: /^const version = "([^"]*)"$/m, decl: "const version" },
 ];
 
+/**
+ * Pages telling people to run or install the CLI with go, pinned to the
+ * release: go's @latest skips betas while a plain release exists.
+ */
+const cliDocs = [
+  "README.md",
+  "packages/cli/README.md",
+  "docs/cli.md",
+  "docs/getting-started.md",
+  "docs-zh/cli.md",
+  "docs-zh/getting-started.md",
+  "website/src/routes/{-$lang}/index.tsx",
+];
+const cliDocVersion = /(github\.com\/egoist\/mygo\/cmd\/mygo@)(latest|v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]*[0-9A-Za-z])?)/g;
+
 /** The official plugins' JavaScript packages, whose peer mygo-runtime is. */
 export const pluginPackages = ["plugins/fetch", "plugins/websocket", "plugins/sqlite", "plugins/watch"];
 
@@ -72,6 +87,12 @@ async function versions(): Promise<Map<string, string>> {
       if (runtime) found.set(`${dir}/package.json: ${deps} mygo-runtime`, runtime.replace(/^\^/, ""));
     }
   }
+  for (const path of cliDocs) {
+    const text = await readFile(join(root, path), "utf8");
+    for (const [, , v] of text.matchAll(cliDocVersion)) {
+      found.set(`${path}: cmd/mygo@${v}`, v!.replace(/^v/, ""));
+    }
+  }
   const lock = await readFile(join(root, "bun.lock"), "utf8");
   for (const p of platforms) {
     found.set(`bun.lock: ${platformName(p)}`, lock.match(lockedPlatform(p))?.[2] ?? "(none)");
@@ -101,6 +122,10 @@ if (import.meta.main) {
         if (deps?.["mygo-runtime"]) deps["mygo-runtime"] = `^${v}`;
       }
       await writeFile(file, JSON.stringify(pkg, null, 2) + "\n");
+    }
+    for (const path of cliDocs) {
+      const file = join(root, path);
+      await writeFile(file, (await readFile(file, "utf8")).replace(cliDocVersion, `$1v${v}`));
     }
     await writeManifests(v);
     await updateLockfile(v);

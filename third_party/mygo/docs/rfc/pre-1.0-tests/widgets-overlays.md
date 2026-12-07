@@ -1,0 +1,214 @@
+# Pre-1.0 tests: widgets and overlays
+
+The tests of menus (drawn, system and popover menus, menu bases),
+comboboxes and selects, tooltips, toasts, overlays and their
+transitions and keys, the headless bases, toggles, split buttons,
+indicators, collapsibles, date and time inputs and token fields that the
+1.0 rewrite deleted, and what became of each. Old files are at
+53e31139c.
+
+Recorded decisions applied: views run once (retained-ui.md), so tests of
+a frame's allocations are gone; `Local`, `io.Closer` and `OnUnmount` went
+for `ui.OnCleanup`, and `PressedButton`,
+`Dragged` and the like are `OnPointer`, `Draggable` and `ContextMenu`
+(docs/ui/migration.md); rows are 32 DIPs high by default (c0dff2f26).
+Only the built-in widgets dim while disabled: plain elements and bases
+show their own Disabled style alone.
+
+- TestActionQueriesFollowTheShownInput (ui/action_queries_test.go): ported → TestActionQueriesFollowTheShownInput (ui/action_queries_more_test.go)
+- TestActionQueriesReadPendingBoundEdit (ui/action_queries_test.go): ported → TestActionQueriesReadPendingBoundEdit (ui/action_queries_more_test.go): Clicked, DoubleClicked, RightClicked and Shortcut are OnClick, OnPointer, OnKey and ui.Shortcut (docs/ui/migration.md)
+- TestScopedShortcutQueriesReadPendingBoundEdit (ui/action_queries_test.go): ported → TestScopedShortcutQueriesReadPendingBoundEdit (ui/action_queries_more_test.go): a list's Shortcut is its row's OnKey (docs/ui/migration.md)
+- TestBasesHaveNoLook (ui/base_test.go): ported → TestBasesHaveNoLook (ui/bases_more_test.go)
+- TestDialogAndPopoverBases (ui/base_test.go): ported → TestDialogAndPopoverBases (ui/bases_more_test.go)
+- TestDismissed (ui/base_test.go): ported → TestDismissed (ui/bases_more_test.go): `Dismissed()` is the open signal cleared, as 1.0's overlays take a signal
+- TestEnterWithWindowShortcut (ui/base_test.go): regression fixed → TestEnterWithWindowShortcut (ui/bases_more_test.go): a window Shortcut of Enter ran before the focused button's Enter
+- TestFocusRing (ui/base_test.go): ported → TestFocusRing (ui/bases_more_test.go)
+- TestPopupsOpenWhereTheyFit (ui/base_test.go): ported → TestPopupsOpenWhereTheyFit (ui/bases_more_test.go)
+- TestSelectBaseDisabledItemPublic (ui/base_test.go): ported → TestSelectBaseDisabledItemPublic (ui/bases_more_test.go)
+- TestSelectBaseDisabledItems (ui/base_test.go): regression fixed → TestSelectBaseDisabledItems (ui/bases_more_test.go): a select whose choice is disabled opened with no option highlighted
+- TestSliderBaseMapsItsContentBox (ui/base_test.go): regression fixed → TestSliderBaseMapsItsContentBox (ui/bases_more_test.go): presses mapped the whole box, not the content box, and the keys stepped by a twentieth, not a hundredth
+- TestTabsBase (ui/base_test.go): ported → TestTabsBase (ui/bases_more_test.go)
+- TestTabsBaseDisabledTabPublic (ui/base_test.go): ported → TestTabsBaseDisabledTabPublic (ui/bases_more_test.go)
+- TestTabsBaseDisabledTabs (ui/base_test.go): ported → TestTabsBaseDisabledTabs (ui/bases_more_test.go)
+- TestTextInputBase (ui/base_test.go): ported → TestTextInputBase (ui/bases_more_test.go)
+- TestSpaceHoldsAButtonDown (ui/base_test.go): regression fixed → TestSpaceHoldsAButtonDown (ui/spacekey_test.go, in #2834): Space clicked a button as it went down, and again on every repeat, rather than holding it pressed and clicking once as it went up, nor letting go without a click when the focus left it
+- TestAccordionDisabledHeaders (ui/collapsible_test.go): ported → TestAccordionDisabledHeaders (ui/collapsible_more_test.go); its second half, an item disabled, is TestAccordionDisabledAndScroll (ui/collapsible_test.go)
+- TestAccordionKeysScroll (ui/collapsible_test.go): renamed → TestAccordionDisabledAndScroll (ui/collapsible_test.go)
+- TestCollapsibleAnimates (ui/collapsible_test.go): renamed → TestCollapsibleMoves (ui/collapsible_test.go): CollapsibleBase's Progress is gone and its panel animates with a Transition (docs/ui/migration.md, "CollapsibleParts.Panel"); the styled Collapsible's opening, closing and less motion are TestCollapsibleMoves
+- TestComboboxAndTokenFieldFocus (ui/combobox_test.go): regression fixed → TestComboboxAndTokenFieldFocus (ui/combobox_more_test.go): a TokenField's AutoFocus focused nothing, typing going nowhere
+- TestComboboxAppChoosesWhileFocused (ui/combobox_test.go): regression fixed → TestComboboxAppChoosesWhileFocused (ui/combobox_more_test.go): a choice the app set replaced what the user was typing
+- TestComboboxBaseNoMatches (ui/combobox_test.go): regression fixed → TestComboboxBaseNoMatches (ui/combobox_more_test.go): a ComboboxBase popup with nothing to show showed empty, the input expanded
+- TestComboboxChosenRebuildsDependentUI (ui/combobox_test.go): ported → TestComboboxChosenRebuildsDependentUI (ui/combobox_more_test.go)
+- TestComboboxClickSelectsChoice (ui/combobox_test.go): ported → TestComboboxClickSelectsChoice (ui/combobox_more_test.go)
+- TestComboboxScrollsPastHighlight (ui/combobox_test.go): ported → TestComboboxScrollsPastHighlight (ui/combobox_more_test.go): the wheel moves the highlight with the option under the pointer, so the keys move it back up out of view
+- TestFieldPlaceholder (ui/combobox_test.go): ported → TestFieldPlaceholder (ui/combobox_more_test.go)
+- TestSearchFieldFocusAndShortcuts (ui/combobox_test.go): ported → TestSearchFieldFocusAndShortcuts (ui/combobox_more_test.go)
+- TestSelectBaseScrollsToHighlight (ui/combobox_test.go): ported → TestSelectBaseScrollsToHighlight (ui/combobox_more_test.go)
+- TestTimeInputTouch (ui/datetime_test.go): regression fixed → TestTimeInputTouch (ui/widgets_more_test.go): with the on-screen keyboard up, a hardware digit typed twice, and the digits of other scripts not at all; its taps are TestTimeInputTouchKeyboard (ui/date_test.go)
+- TestDisableAutoDimmingThemed (ui/disabled_dimming_test.go): ported as TestDisableAutoDimming (ui/disabled_cascade_test.go): Theme.DisableAutoDimming is back, with disabled elements dimming at half their opacity with what is inside them, as before 1.0.
+- TestDisabledColorsKeepInputAndAccessibilitySemantics (ui/disabled_dimming_test.go): ported → TestDisabledColorsKeepInputAndAccessibilitySemantics (ui/disabled_more_test.go): on a built-in button, as an element of the app's shows its own Disabled style in 1.0 (Element.Disabled's doc)
+- TestAlertDialogDestructive (ui/feedback_test.go): regression fixed → TestAlertDialogDestructive (ui/alert_more_test.go): with only destructive buttons the focus went to the first, which Enter clicked
+- TestAlertDialogEscape (ui/feedback_test.go): ported → TestAlertDialogEscape (ui/alert_more_test.go)
+- TestAlertDialogFitsButtons (ui/feedback_test.go): regression fixed → TestAlertDialogFitsButtons (ui/alert_more_test.go): in a narrow window the alert stuck out of it, its buttons on one line and a long label out of the alert
+- TestAlertDialogKeepOpen (ui/feedback_test.go): ported → TestAlertDialogKeepOpen (ui/alert_more_test.go): the app opens it again from a Watch, AlertDialog returning nothing in 1.0
+- TestAlertDialogTakesEscape (ui/feedback_test.go): ported → TestAlertDialogTakesEscape (ui/alert_more_test.go)
+- TestToastAction (ui/feedback_test.go): ported → TestToastAction (ui/alert_more_test.go)
+- TestAvatarImageFillsOverriddenSize (ui/indicators_test.go): ported → TestAvatarImageFillsOverriddenSize (ui/indicators_more_test.go)
+- TestInitials (ui/indicators_test.go): ported → TestInitials (ui/indicators_more_test.go)
+- TestMeter (ui/indicators_test.go): ported → TestMeter (ui/indicators_more_test.go)
+- TestMeterColors (ui/indicators_test.go): ported → TestMeterColors (ui/indicators_more_test.go)
+- TestProgressColor (ui/indicators_test.go): regression fixed → TestProgressColor (ui/indicators_more_test.go): ProgressBar filled in the accent whatever its TextColor
+- TestRating (ui/indicators_test.go): ported → TestRating (ui/indicators_more_test.go)
+- TestSliderReleaseBeforeFrame (ui/indicators_test.go): ported → TestSliderReleaseBeforeFrame (ui/indicators_more_test.go)
+- TestSpinnerColor (ui/indicators_test.go): renamed → TestSpinner (ui/slider_test.go)
+- TestLocalClosePanics (ui/local_close_test.go): ported → TestCleanupPanics (ui/cleanup_more_test.go)
+- TestLocalCloseRebuilds (ui/local_close_test.go): ported → TestCleanupUpdatesTheView (ui/cleanup_more_test.go)
+- TestLocalCloserFrameAllocs (ui/local_close_test.go): dropped: Local, io.Closer and OnUnmount went for ui.OnCleanup (docs/ui/migration.md), and views run once: no frame makes them again to allocate
+- TestLocalCloserKinds (ui/local_close_test.go): dropped: Local, io.Closer and OnUnmount went for ui.OnCleanup (docs/ui/migration.md); there are no Local values whose kinds close
+- TestLocalClosesAfterExit (ui/local_close_test.go): dropped: Local, io.Closer and OnUnmount went for ui.OnCleanup (docs/ui/migration.md), which runs as its component or branch goes, not once an element's exit is over
+- TestLocalClosesBeforeKey (ui/local_close_test.go): dropped: Local, io.Closer and OnUnmount went for ui.OnCleanup (docs/ui/migration.md), and Context keys went (docs/rfc/porting.md)
+- TestLocalClosesListRowsScrolledOut (ui/local_close_test.go): ported → TestCleanupListRowsScrolledOut (ui/cleanup_more_test.go)
+- TestLocalClosesWhenElementGoes (ui/local_close_test.go): ported → TestCleanupRunsWhenElementGoes (ui/cleanup_more_test.go)
+- TestLocalClosesWhenExitInterrupted (ui/local_close_test.go): ported → TestCleanupWhenExitInterrupted (ui/cleanup_more_test.go)
+- TestLocalClosesWithWindowClosedInFrame (ui/local_close_test.go): ported → TestCleanupWithWindowClosedInFrame (ui/cleanup_more_test.go)
+- TestOnUnmountAfterExit (ui/local_close_test.go): dropped: Local, io.Closer and OnUnmount went for ui.OnCleanup (docs/ui/migration.md), which runs as its component or branch goes, not once an element's exit is over
+- TestOnUnmountFrameAllocs (ui/local_close_test.go): dropped: Local, io.Closer and OnUnmount went for ui.OnCleanup (docs/ui/migration.md), and views run once: no frame makes them again to allocate
+- TestOnUnmountNil (ui/local_close_test.go): dropped: Local, io.Closer and OnUnmount went for ui.OnCleanup (docs/ui/migration.md); OnCleanup has no nil to clear an element's
+- TestOnUnmountRunsWhenElementGoes (ui/local_close_test.go): ported → TestCleanupRunsWhenElementGoes (ui/cleanup_more_test.go)
+- TestSelectShownValueNotClosed (ui/local_close_test.go): dropped: Local, io.Closer and OnUnmount went for ui.OnCleanup (docs/ui/migration.md); nothing closes a select's values, which are a Signal's
+- TestMenuButtonHasPopupDrawnMenus (ui/menu_haspopup_test.go): renamed → TestMenuButtonHasPopup (ui/access_grid_test.go)
+- TestContextMenuIconColor (ui/menu_iconcolor_test.go): not ported: it checked platform.MenuItem.IconColor, which the backends ignore ("backends ignore it", internal/platform/platform.go); 1.0 draws its menus from ui.MenuItem, whose IconColor TestMenuItemIcon and TestMenuItemIconColor check
+- TestPopoverMenuIconColor (ui/menu_iconcolor_test.go): ported → TestMenuItemIconColor (ui/menuitems_more_test.go)
+- TestAccelerator (ui/menu_test.go): ported → TestAccelerator (ui/menuitems_more_test.go)
+- TestContextMenuFromTheKeyboard (ui/menu_test.go): ported → TestContextMenuFromTheKeyboard (ui/menuitems_more_test.go)
+- TestContextMenuIcon (ui/menu_test.go): renamed → TestMenuItemIcon (ui/menuitems_test.go)
+- TestEditMenuEnabled (ui/menu_test.go): regression fixed → TestEditMenuEnabled (ui/menuitems_more_test.go): on a Mac the Edit menu's items were disabled where a shortcut (a window's Cmd+V, a list's Cmd+C) takes their keys, and choosing them did nothing
+- TestEditMenuEnabledSelectable (ui/menu_test.go): regression fixed → TestEditMenuEnabledSelectable (ui/menuitems_more_test.go): Select All was enabled in a selectable container of a lone empty paragraph (the disabled case disables the container, which has the focus in 1.0, not a paragraph)
+- TestMenuAllocs (ui/menu_test.go): dropped: it measured a frame's allocations of menus built in each frame; 1.0 runs views once (retained-ui.md) and builds a menu only as it opens
+- TestMenuAndContextMenuOfOneElement (ui/menu_test.go): ported → TestMenuAndContextMenuOfOneElement (ui/menuitems_more_test.go)
+- TestMenuButtonAccessibility (ui/menu_test.go): ported → TestMenuButtonAccessibility (ui/menuitems_more_test.go)
+- TestMenuButtonInAToolbarsOverflow (ui/menu_test.go): renamed → TestToolbarOverflow (ui/toolbar_test.go): the overflow menu has the menu button's menu as a submenu (porting.md: "menu buttons' menus as submenus"), not shown below More once chosen
+- TestMenuIconBitmapTemplate (ui/menu_test.go): ported → TestMenuIconBitmapTemplate (ui/menuitems_more_test.go): decoded white with its alpha, tinted as it is drawn
+- TestPopoverMenuIcon (ui/menu_test.go): renamed → TestMenuItemIcon (ui/menuitems_test.go), its one decoding per icon in TestMenuIconBitmapTemplate (ui/menuitems_more_test.go)
+- TestAccordionBase (ui/menubase_test.go): ported → TestAccordionBase (ui/bases_more_test.go)
+- TestCheckboxStateBase (ui/menubase_test.go): ported → TestCheckboxStateBase (ui/bases_more_test.go)
+- TestCheckboxStateShowsMixed (ui/menubase_test.go): renamed → TestCheckboxState (ui/toggle_test.go)
+- TestMenuBaseAccessibility (ui/menubase_test.go): regression fixed → TestMenuBaseAccessibility (ui/menubase_more_test.go): a submenu's item read expandable only while open, and the submenu had no name
+- TestMenuBaseKeyboard (ui/menubase_test.go): regression fixed → TestMenuBaseKeyboard (ui/menubase_more_test.go): Up and Down stopped at the ends instead of going round
+- TestMenuBasePointer (ui/menubase_test.go): ported → TestMenuBasePointer (ui/menubase_more_test.go)
+- TestMenuBaseUpOpensOnLast (ui/menubase_test.go): regression fixed → TestMenuBaseUpOpensOnLast (ui/menubase_more_test.go): Down on the last item did not go round to the first
+- TestMenuBaseGroupKeys (ui/menubase_test.go): ported → TestMenuBaseGroupKeys (ui/menugroup_test.go)
+- TestMenuBaseGroupAccessibility (ui/menubase_test.go): ported → TestMenuBaseGroupAccessibility (ui/menugroup_test.go)
+- TestMenuBaseKeepOpenPointer (ui/menubase_test.go): ported → TestMenuBaseKeepOpenPointer (ui/menugroup_test.go)
+- TestMenuPresentationInspectorFields (ui/menupresentation_inspector_test.go): regression fixed → TestMenuPresentationInspectorFields (ui/menupresentation_inspector_test.go): in a window drawing its menus, the inspector's fields showed no editing menu
+- TestMenuPresentationContextMenu (ui/menupresentation_test.go): ported → TestMenuPresentationContextMenu (ui/menupresentation_test.go)
+- TestMenuPresentationEditMenuOfALeavingPage (ui/menupresentation_test.go): regression fixed → TestMenuPresentationEditMenuOfALeavingPage (ui/menupresentation_test.go): a drawn context menu stayed after the element or page it opened on went
+- TestMenuPresentationEditMenuTakesTheThemed (ui/menupresentation_test.go): ported → TestMenuPresentationEditMenuTakesTheThemed (ui/menupresentation_test.go)
+- TestMenuPresentationMenuButton (ui/menupresentation_test.go): ported → TestMenuPresentationMenuButton (ui/menupresentation_test.go)
+- TestMenuPresentationSelectableText (ui/menupresentation_test.go): regression fixed → TestMenuPresentationSelectableText (ui/menupresentation_test.go): selectable text dropped its selection as its drawn menu took the focus, so Copy copied nothing
+- TestMenuPresentationSwitchingBackClosesTheEditMenu (ui/menupresentation_test.go): regression fixed → TestMenuPresentationSwitchingBackClosesTheEditMenu (ui/menupresentation_test.go): going back to SystemMenus left the drawn menu open
+- TestMenuPresentationTableHeaderMenu (ui/menupresentation_test.go): ported → TestMenuPresentationTableHeaderMenu (ui/menupresentation_test.go)
+- TestMenuPresentationTextInput (ui/menupresentation_test.go): ported → TestMenuPresentationTextInput (ui/menupresentation_test.go)
+- TestMenuPresentationTextInputInAnOverlay (ui/menupresentation_test.go): ported → TestMenuPresentationTextInputInAnOverlay (ui/menupresentation_test.go)
+- TestMenuPresentationToolbarOverflow (ui/menupresentation_test.go): ported → TestMenuPresentationToolbarOverflow (ui/menupresentation_test.go): the menu button's menu is a submenu of the overflow menu, as docs/rfc/porting.md records
+- TestMenuItemTooltip (ui/menutooltip_test.go): regression fixed → TestMenuItemTooltip (ui/menutooltip_more_test.go): a drawn menu's item showed no tooltip
+- TestMenuItemTooltipByKeys (ui/menutooltip_test.go): regression fixed → TestMenuItemTooltipByKeys (ui/menutooltip_more_test.go): no tip as the keys rested on a drawn menu's item
+- TestMenuKeysThenPointer (ui/menutooltip_test.go): ported → TestMenuKeysThenPointer (ui/menutooltip_more_test.go)
+- TestAccessDisabledMenuButtonTip (ui/menuunavailable_test.go): ported → TestAccessDisabledMenuButtonTip (ui/menutooltip_more_test.go)
+- TestMenuUnavailableItem (ui/menuunavailable_test.go): regression fixed → TestMenuUnavailableItem (ui/menutooltip_more_test.go): a disabled item showed no tip under the pointer, nor kept it on a press
+- TestMenuUnavailableItemKeys (ui/menuunavailable_test.go): regression fixed → TestMenuUnavailableItemKeys (ui/menutooltip_more_test.go): the keys did not reach disabled items on Windows
+- TestMenuUnavailablePointerSkip (ui/menuunavailable_test.go): regression fixed → TestMenuUnavailablePointerSkip (ui/menutooltip_more_test.go): the pointer on a disabled item left the submenu open and the highlight where it was
+- TestMenuUnavailableSubmenu (ui/menuunavailable_test.go): ported → TestMenuUnavailableSubmenu (ui/menutooltip_more_test.go)
+- TestAttachedPanelEntersEachAxis (ui/overlay_transition_test.go): ported → TestAttachedPanelEntersEachAxis (ui/overlay_transition_more_test.go)
+- TestAttachedPanelEntersWithTravel (ui/overlay_transition_test.go): ported → TestAttachedPanelEntersWithTravel (ui/overlay_transition_more_test.go)
+- TestAttachedPanelStaysOnMovingAnchor (ui/overlay_transition_test.go): ported → TestAttachedPanelStaysOnMovingAnchor (ui/overlay_transition_more_test.go)
+- TestOverlayEntersAndExits (ui/overlay_transition_test.go): ported → TestOverlayEntersAndExits (ui/overlay_transition_more_test.go)
+- TestOverlayExitLetsInputThrough (ui/overlay_transition_test.go): ported → TestOverlayExitLetsInputThrough (ui/overlay_transition_more_test.go)
+- TestTooltipEntersAndExits (ui/overlay_transition_test.go): ported → TestTooltipEntersAndExits (ui/overlay_transition_more_test.go)
+- TestOptionsAreKeyedByTheirInput (ui/overlaykey_test.go): ported → TestOptionsAreKeyedByTheirInput (ui/overlaykey_more_test.go)
+- TestPopoverIsKeyedByItsOpener (ui/overlaykey_test.go): ported → TestPopoverIsKeyedByItsOpener (ui/overlaykey_more_test.go)
+- TestTipIsKeyedByItsOpener (ui/overlaykey_test.go): ported → TestTipIsKeyedByItsOpener (ui/overlaykey_more_test.go)
+- TestPopoverMenuAimsAtSubmenu (ui/popovermenu_aim_test.go): regression fixed → TestMenuAimsAtSubmenu (ui/menuitems_test.go) and TestMenuAimsAtSubmenuOnTheLeft (ui/menuitems_more_test.go): Down or Up left the submenu the pointer opened showing beside the item the keys moved to
+- TestPopoverMenuAimsAtSubmenuOnTheLeft (ui/popovermenu_aim_test.go): ported → TestMenuAimsAtSubmenuOnTheLeft (ui/menuitems_more_test.go)
+- TestMenuItemIDKeepsTheChoice (ui/popovermenu_items_test.go): renamed → TestMenuItemID (ui/menuitems_test.go), the system's menu's part ported → TestMenuItemIDOfTheSystemsMenu (ui/menuitems_more_test.go): items run OnClick as they are chosen (porting.md), so an item without an ID whose label changed is chosen too
+- TestMenuItemSubtitleInTheSystemsMenu (ui/popovermenu_items_test.go): ported → TestMenuItemSubtitleInTheSystemsMenu (ui/menuitems_more_test.go)
+- TestPopoverMenuDangerItem (ui/popovermenu_items_test.go): regression fixed → TestMenuItemDanger (ui/menuitems_more_test.go): a Danger item lost its red on a highlight it is legible on, and a disabled one was red
+- TestPopoverMenuDisabledItemInk (ui/popovermenu_items_test.go): regression fixed → TestMenuItemDisabledInk (ui/menuitems_more_test.go): a disabled item and its shortcut were faded to 45% of the text color, near 2:1, not TextMuted
+- TestPopoverMenuHighlightedInBuild (ui/popovermenu_items_test.go): ported → TestMenuItemOnHighlightInSubmenus (ui/menuitems_more_test.go): the menu is built once as it opens, OnHighlight in place of Highlighted (porting.md: "the highlighted item is the one with the focus … the old Highlighted state"), so the highlight is told, the item leading to a submenu staying highlighted
+- TestPopoverMenuItemContent (ui/popovermenu_items_test.go): renamed → TestMenuItemContent (ui/menuitems_test.go), its keys ported → TestMenuItemContentKeys (ui/menuitems_more_test.go)
+- TestPopoverMenuItemContentWithAnInput (ui/popovermenu_items_test.go): regression fixed → TestMenuItemContentWithAnInput (ui/menuitems_more_test.go): Enter in a field of an item's content chose the item and closed the menu
+- TestPopoverMenuMaxWidth (ui/popovermenu_items_test.go): regression fixed → TestMenuMaxWidth (ui/menuitems_more_test.go): a submenu did not take its menu's MaxWidth, and a long subtitle wrapped
+- TestPopoverMenuSubtitleAndTrailing (ui/popovermenu_items_test.go): regression fixed → TestMenuItemSubtitleAndTrailing (ui/menuitems_more_test.go): the subtitle was faded label color, not TextMuted, and assistive technology did not read the trailing text
+- TestShortcutTextInABrowserOnAMac (ui/popovermenu_items_test.go): regression fixed → TestShortcutTextInABrowserOnAMac (ui/menuitems_more_test.go): in a browser on a Mac shortcuts read as another system's, Enter and the arrows by name on a Mac, Super as Win on Linux
+- TestPopoverMenuPanel (ui/popovermenu_options_test.go): renamed → TestOverlayStyles (ui/overlay_motion_test.go): a drawn context menu's panel takes Menu.Style in place of PopoverMenuOptions (porting.md: "Menu.Style … styling the panels the app does not make"), its rows' Item style is PopoverMenuButtonOptions.Item's (TestPopoverMenuButtonItem)
+- TestPopoverMenuTwoOptions (ui/popovermenu_options_test.go): renamed → TestPopoverMenuButtonOptionsCount (ui/popovermenu_options_test.go): PopoverMenu takes no options, PopoverMenuButton's panic when two
+- TestOverlayOpenedByAPress (ui/popovermenu_test.go): ported → TestOverlayOpenedByAPress (ui/popovermenu_more_test.go)
+- TestPopoverMenuAccessibility (ui/popovermenu_test.go): regression fixed → TestPopoverMenuAccessibility (ui/popovermenu_more_test.go): a drawn menu's items read no shortcut, a submenu's item was not expandable or expanded, the submenu had no name
+- TestPopoverMenuButtonAccessibility (ui/popovermenu_test.go): regression fixed → TestPopoverMenuButtonAccessibility (ui/popovermenu_more_test.go): assistive technology's press opened the menu on no item
+- TestPopoverMenuButtonFlipsAtTheWindowsEdges (ui/popovermenu_test.go): ported → TestPopoverMenuButtonFlipsAtTheWindowsEdges (ui/popovermenu_more_test.go)
+- TestPopoverMenuButtonInAToolbar (ui/popovermenu_test.go): ported → TestPopoverMenuButtonInAToolbar (ui/popovermenu_more_test.go): the overflow menu has the button's menu as a submenu, as porting.md records ("menu buttons' menus as submenus")
+- TestPopoverMenuButtonKeyboard (ui/popovermenu_test.go): ported → TestPopoverMenuButtonKeyboard (ui/popovermenu_more_test.go)
+- TestPopoverMenuButtonKeysInOneFrame (ui/popovermenu_test.go): ported → TestPopoverMenuButtonKeysInOneFrame (ui/popovermenu_more_test.go): the Down after Enter goes to the button the focus went back to, which opens its menu, as the keys go in order
+- TestPopoverMenuButtonOpensBelow (ui/popovermenu_test.go): ported → TestPopoverMenuButtonOpensBelow (ui/popovermenu_more_test.go)
+- TestPopoverMenuButtonPointer (ui/popovermenu_test.go): regression fixed → TestPopoverMenuButtonPointer (ui/popovermenu_more_test.go): a press outside a menu closed it and went no further
+- TestPopoverMenuCloses (ui/popovermenu_test.go): ported → TestPopoverMenuCloses (ui/popovermenu_more_test.go)
+- TestPopoverMenuEditItems (ui/popovermenu_test.go): ported → TestPopoverMenuEditItems (ui/popovermenu_more_test.go)
+- TestPopoverMenuFlipsAtTheWindowsEdges (ui/popovermenu_test.go): regression fixed → TestPopoverMenuFlipsAtTheWindowsEdges (ui/popovermenu_more_test.go): a context menu at the window's edge was pushed over the pointer instead of opening before it
+- TestPopoverMenuInAList (ui/popovermenu_test.go): ported → TestPopoverMenuInAList (ui/popovermenu_more_test.go)
+- TestPopoverMenuInAScrolledElement (ui/popovermenu_test.go): ported → TestPopoverMenuInAScrolledElement (ui/popovermenu_more_test.go)
+- TestPopoverMenuOpensAtThePointer (ui/popovermenu_test.go): regression fixed → TestPopoverMenuOpensAtThePointer (ui/popovermenu_more_test.go): a right-click elsewhere while the menu showed did not open it there
+- TestPopoverMenuRightToLeftKeys (ui/popovermenu_test.go): regression fixed → TestPopoverMenuRightToLeftKeys (ui/popovermenu_more_test.go): the menu key opened the menu at the element's left right to left, leaving submenus no room
+- TestRadioMenuItems (ui/popovermenu_test.go): ported → TestRadioMenuItems (ui/popovermenu_more_test.go)
+- TestControlsTakeThePrimaryButton (ui/press_button_test.go): ported → TestControlsTakeThePrimaryButton (ui/press_button_more_test.go)
+- TestPressedButton (ui/press_button_test.go): ported → TestPressedButton (ui/press_button_more_test.go): PressedButton, Dragged and RightClicked are OnPointer's ev.Button, Draggable and ContextMenu (docs/ui/migration.md)
+- TestPressedButtonDisabled (ui/press_button_test.go): ported → TestPressedButtonDisabled (ui/press_button_more_test.go)
+- TestSelectBaseOpenCallerFlag (ui/select_open_test.go): ported → TestSelectBaseOpenCallerFlag (ui/combobox_more_test.go)
+- TestSelectBaseOpenShrinks (ui/select_open_test.go): ported → TestSelectBaseOpenShrinks (ui/combobox_more_test.go): an Exit shrinks the options, where the app kept them open to animate them
+- TestSelectBaseSetOpen (ui/select_open_test.go): regression fixed → TestSelectBaseSetOpen (ui/combobox_more_test.go): Tab in a select's options left the focus on the trigger; SelectParts.Highlight and SetOpen went (docs/ui/migration.md), the app opening them with SelectBaseOpen
+- TestPrimarySplitButtonLook (ui/splitbutton_test.go): ported → TestPrimarySplitButtonLook (ui/toggle_more_test.go)
+- TestSplitButtonDrawnMenuKeys (ui/splitbutton_test.go): renamed → TestSplitButtonAccess (ui/splitbutton_test.go)
+- TestSplitButtonMetrics (ui/splitbutton_test.go): ported → TestSplitButtonMetrics (ui/toggle_more_test.go)
+- TestSplitButtonToolbarOverflow (ui/splitbutton_test.go): renamed → TestSplitButtonInToolbar (ui/toolbar_test.go): the arrow's menu is a submenu of the overflow menu, as docs/rfc/porting.md records
+- TestToastActionAgain (ui/toast_test.go): ported → TestToastActionAgain (ui/toast_more_test.go)
+- TestToastAfterDialog (ui/toast_test.go): ported → TestToastAfterDialog (ui/toast_more_test.go)
+- TestToastDescription (ui/toast_test.go): ported → TestToastDescription (ui/toast_more_test.go): the title and description are read out as one announcement, as TestToastAnnounced has them
+- TestToastExits (ui/toast_test.go): ported → TestToastExits (ui/toast_more_test.go)
+- TestToastInBackground (ui/toast_test.go): ported → TestToastInBackground (ui/toast_more_test.go): a window in the background still lays out in tests, so the toast closes as its time is over rather than in the frame that shows it again
+- TestToastManager (ui/toast_test.go): regression fixed → TestToastManager (ui/toast_more_test.go): a toast added with the ID of one showing moved to the newest place instead of changing where it was
+- TestSegmentedBaseFillEqually (ui/toggle_test.go): ported → TestSegmentedBaseFillEqually (ui/toggle_more_test.go)
+- TestSegmentedFillEqually (ui/toggle_test.go): ported → TestSegmentedFillEqually (ui/toggle_more_test.go)
+- TestTabsAreOneTabStop (ui/toggle_test.go): ported → TestTabsAreOneTabStop (ui/toggle_more_test.go)
+- TestToolbarAccessibility (ui/toggle_test.go): renamed → TestToggleGroupInToolbar (ui/toggle_test.go)
+- TestToolbarEntersAtItsFirst (ui/toggle_test.go): ported → TestToolbarEntersAtItsFirst (ui/toggle_more_test.go)
+- TestToolbarEntersWhereItWasLeft (ui/toggle_test.go): regression fixed → TestToolbarEntersWhereItWasLeft (ui/toggle_more_test.go): Shift+Tab back into a toolbar went to its last control, or a segmented control's choice, not where the focus left it
+- TestToolbarOverflows (ui/toggle_test.go): renamed → TestToolbarOverflow (ui/toolbar_test.go)
+- TestTokenFieldQueryDebounced (ui/tokenfield_query_test.go): ported → TestTokenFieldQueryDebounced (ui/tokenfield_more_test.go): the app waits with Context.After, as it would in 1.0, for c.After(wait) asking for a frame
+- TestTooltipAnchored (ui/tooltip_test.go): ported → TestTooltipAnchored (ui/tooltip_more_test.go)
+- TestTooltipBase (ui/tooltip_test.go): ported → TestTooltipBase (ui/tooltip_more_test.go)
+- TestTooltipDelay (ui/tooltip_test.go): regression fixed → TestTooltipDelay (ui/tooltip_more_test.go): tips waited the window theme's TooltipDelay, not the Themed's around them
+- TestTooltipDisabled (ui/tooltip_test.go): ported → TestTooltipDisabled (ui/tooltip_more_test.go): disabling the focused element takes the focus from it (561f6cfed), so Tab starts over
+- TestTooltipDisabledMenuItemAndHistory (ui/tooltip_test.go): regression fixed → TestTooltipHistoryButtons (ui/tooltip_more_test.go) and TestMenuUnavailableItem (ui/menutooltip_more_test.go): BackButton and ForwardButton had lost their tips
+- TestTooltipFocus (ui/tooltip_test.go): ported → TestTooltipFocus (ui/tooltip_more_test.go)
+- TestTooltipHidesWithMenu (ui/tooltip_test.go): regression fixed → TestTooltipHidesWithMenu (ui/tooltip_more_test.go): a button's tip showed over its open popover, drawn menu or MenuBase popup
+- TestTooltipHidesWithMenuByKeys (ui/tooltip_test.go): regression fixed → TestTooltipHidesWithMenuByKeys (ui/tooltip_more_test.go): a menu the keys opened left its button's tip, which showed again as it closed
+- TestTooltipInnermost (ui/tooltip_test.go): ported → TestTooltipInnermost (ui/tooltip_more_test.go)
+- TestTooltipTakesNoWheel (ui/tooltip_test.go): ported → TestTooltipTakesNoWheel (ui/tooltip_more_test.go)
+- TestSplitPercent (ui/widgets_more_test.go): regression fixed → TestSplitPercent (ui/split_more_test.go): a split by percentage at 0% or 100% gave a pane none of the room, not 40 DIPs
+- TestSplitPercentResetOnDoubleClick (ui/widgets_more_test.go): ported → TestSplitPercentResetOnDoubleClick (ui/split_more_test.go)
+- TestSplitPercentSideways (ui/widgets_more_test.go): ported → TestSplitPercentSideways (ui/split_more_test.go)
+- TestSplitShrinks (ui/widgets_more_test.go): ported → TestSplitShrinks (ui/split_more_test.go)
+- TestSplitShrinksSideways (ui/widgets_more_test.go): ported → TestSplitShrinksSideways (ui/split_more_test.go)
+- TestSplitVertical (ui/widgets_more_test.go): ported → TestSplitVertical (ui/split_more_test.go)
+- TestSplitDragKeepsOvershoot (ui/widgets_more_test.go): ported → TestSplitDragKeepsOvershoot (ui/split_more_test.go)
+- TestSplitResetOnDoubleClick (ui/widgets_more_test.go): ported → TestSplitResetOnDoubleClick (ui/split_more_test.go)
+- TestSplitResetKeepsSizeForLater (ui/widgets_more_test.go): ported → TestSplitResetKeepsSizeForLater (ui/split_more_test.go)
+- TestSplitResetThroughTheFacade (ui/widgets_more_test.go): renamed → TestSplitResetOnDoubleClick (ui/split_more_test.go): 1.0 has one API, no core under a facade, so the test of the facade is the test of Reset
+- TestSplitWithoutResetKeepsSizeOnDoubleClick (ui/widgets_more_test.go): ported → TestSplitWithoutResetKeepsSizeOnDoubleClick (ui/split_more_test.go)
+- TestTable (ui/widgets_more_test.go): ported → TestTable (ui/widgets_more_test.go)
+- TestTableRows (ui/widgets_more_test.go): regression fixed → TestTableRows (ui/widgets_more_test.go): the cells of measured rows (RowHeight(0)) kept their text on one line, so no row grew past 32; 1.0's default of rows 32 high (c0dff2f26) stays, the test measures them
+- TestNumberInputsKeepToTheirWidth (ui/widgets_more_test.go): ported → TestNumberInputsKeepToTheirWidth (ui/widgets_more_test.go)
+- TestDateInputWide (ui/widgets_more_test.go): ported → TestDateInputWide (ui/widgets_more_test.go)
+- TestProgressReverse (ui/widgets_more_test.go): regression fixed → TestProgressReverse (ui/widgets_more_test.go): a ProgressBar ignored its style's Reverse
+- TestTooltipHidesOnPress (ui/widgets_more_test.go): regression fixed → TestTooltipHidesOnPress (ui/widgets_more_test.go): a click by the keys left the tip the focus showed
+- TestNumberInputKeepsWhatIsTypedThroughARefresh (ui/widgets_more_test.go): renamed → TestNumberInputShowsWhatTheAppSets (ui/number_test.go)
+- TestNumberInputShowsAValueTheAppSets (ui/widgets_more_test.go): renamed → TestNumberInputShowsWhatTheAppSets (ui/number_test.go)

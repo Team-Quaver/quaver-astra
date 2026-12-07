@@ -189,7 +189,7 @@ func TestPlaylistGridWidthExcludesQueueDock(t *testing.T) {
 		lists[i] = backend.SonglistSummary{ID: int64(i + 1), Title: title}
 	}
 	app.favLists = favListsState{loaded: true, lists: lists, total: int64(len(lists))}
-	app.queueOpen = true
+	app.queueOpen.Set(true)
 	tester := ui.NewTester(app.favListsView, testWinW, testWinH)
 
 	// 1000 宽减去 300 停靠栏、减去页面右侧 24 内边距。
@@ -210,7 +210,7 @@ func TestHomePlaylistGridWidthExcludesQueueDock(t *testing.T) {
 		recs[i] = backend.SonglistSummary{ID: int64(i + 1), Title: title, Listennum: int64(100 + i)}
 	}
 	app.home = homeState{loaded: true, recs: recs}
-	app.queueOpen = true
+	app.queueOpen.Set(true)
 	// 取高一点的视口，让推荐区落在可见范围内（列表外的行不会产出文本盒）。
 	tester := ui.NewTester(app.View, testWinW, 1200)
 

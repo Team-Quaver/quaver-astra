@@ -147,8 +147,9 @@ func (t *Tabs) OnSelect(fn func(i int)) (off func()) { return t.onSelect.add(fn,
 // Push shows child over w, as phones go deeper into an app: the system's
 // stack of screens, with a bar at the top holding child's title and a
 // back button (and on iOS a swipe from the left edge) that takes it away
-// again, which closes it. child is made Hidden. On desktops, which have
-// no such stack, child shows as a window.
+// again, which closes it. child is made Hidden. Set child's
+// WindowOptions.HideTabsWhenPushed to hide the bar of tabs meanwhile.
+// On desktops, which have no such stack, child shows as a window.
 func (w *Window) Push(child *Window) {
 	onMain(func() {
 		if w.native == nil || child.native == nil {

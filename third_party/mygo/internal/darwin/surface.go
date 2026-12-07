@@ -160,6 +160,8 @@ type surface struct {
 	cursor    platform.Cursor
 	inside    bool
 	swipe     swipeTrack
+	// capture gives the content every key pressed first (CaptureKeys).
+	capture bool
 	// secondaryClick is set while the primary button is down for a secondary
 	// click: a Control-click, or a press of the secondary button that an event
 	// tap posted again as a primary one.
@@ -223,8 +225,8 @@ func (w *window) createSurface(content NSRect) {
 	send(layer, "setContentsGravity:", uintptr(nsString("resize")))
 	// Tracking for hover, inside the visible part of the view.
 	options := uint(0x01 | 0x02 | 0x04 | 0x40 | 0x200) // entered/exited, moved, cursor update, active app, visible rect
-	if w.opts.Panel || w.opts.Flyout != nil {
-		options = options&^0x40 | 0x80 // active always: panels and flyouts never make the app active
+	if w.opts.Panel || w.opts.Flyout != nil || !w.opts.Focusable {
+		options = options&^0x40 | 0x80 // active always: panels, flyouts and non-focusable windows never make the app active
 	}
 	s.tracking = msgInitTracking(send(class("NSTrackingArea"), "alloc"), sel("initWithRect:options:owner:userInfo:"), NSRect{}, options, s.view, 0)
 	send(s.view, "addTrackingArea:", uintptr(s.tracking))
@@ -265,6 +267,33 @@ func (b *Backend) watchCommandKeyUps() {
 		return 0
 	})
 	commandKeyUps = retain(send(class("NSEvent"), "addLocalMonitorForEventsMatchingMask:handler:", mask, uintptr(blk)))
+}
+
+// capturedKeys is the monitor of the app's events that gives a surface
+// capturing keys (CaptureKeys) the keys pressed in its window before
+// NSApplication's sendEvent: does, which would run the key equivalents of
+// the menus first, as Cmd+Q quitting while a shortcut recorder records
+// it. It is made once, as a surface first captures.
+var capturedKeys id
+
+// CaptureKeys gives the content every key pressed while the surface has
+// the keyboard, menus' key equivalents included.
+func (s *surface) CaptureKeys(on bool) {
+	s.capture = on
+	if !on || capturedKeys != 0 {
+		return
+	}
+	b := s.w.b
+	const mask = 1 << 10 // NSEventMaskKeyDown
+	blk := newBlock(func(_ objc.Block, ev id) id {
+		s := b.bySurface[send(send(ev, "window"), "firstResponder")]
+		if s == nil || !s.capture {
+			return ev
+		}
+		s.send(platform.SurfaceEvent{Kind: platform.KeyPressed, Key: eventKey(ev), PhysicalKey: physicalKey(ev), Code: eventKeyCode(ev), Mods: eventMods(ev), Repeat: sendBool(ev, "isARepeat")})
+		return 0
+	})
+	capturedKeys = retain(send(class("NSEvent"), "addLocalMonitorForEventsMatchingMask:handler:", mask, uintptr(blk)))
 }
 
 func (s *surface) destroy() {
@@ -1287,7 +1316,7 @@ func registerSurfaceClass() {
 			}
 		}),
 	}
-	classDef("MyGoSurfaceView", "NSView", []string{"NSTextInputClient"}, append(append(methods, accessViewMethods()...), []objc.MethodDef{
+	classDef("MyGoSurfaceView", "NSView", []string{"NSTextInputClient", "NSTextContent"}, append(append(methods, accessViewMethods()...), []objc.MethodDef{
 		method("isFlipped", func(self id, _ objc.SEL) bool { return true }),
 		// The pointer goes through to the web views under the surface
 		// where the content shows them (webview.go).
@@ -1582,6 +1611,15 @@ func registerSurfaceClass() {
 			}
 		}),
 		method("validAttributesForMarkedText", func(self id, _ objc.SEL) id { return nsArray() }),
+		// NSTextContent: what the system's AutoFill offers the input with
+		// the focus, as a code from a message.
+		method("contentType", func(self id, _ objc.SEL) id {
+			if s := b().surfaceOf(self); s != nil {
+				return s.contentType()
+			}
+			return 0
+		}),
+		method("setContentType:", func(self id, _ objc.SEL, _ id) {}),
 		method("attributedSubstringForProposedRange:actualRange:", func(self id, _ objc.SEL, r nsRange, actual *nsRange) id {
 			if s := b().surfaceOf(self); s != nil {
 				return s.substring(r, actual)

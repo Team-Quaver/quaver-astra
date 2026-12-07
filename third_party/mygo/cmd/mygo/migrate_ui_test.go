@@ -1,57 +1,102 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestMigrateUIPreviewWriteAndIgnoredDirectories(t *testing.T) {
+// TestMigrateUI lists without -write, writes with it, and finds nothing
+// more to migrate the second time.
+func TestMigrateUI(t *testing.T) {
 	dir := t.TempDir()
+	const old = `package main
+
+import "github.com/egoist/mygo/ui"
+
+func view(c *ui.Context) {
+	ui.Column(c).Padding(16).Gap(8).Children(func() {
+		if ui.Button(c, "Quit").Clicked() {
+			quit()
+		}
+	})
+}
+
+func quit() {}
+`
 	path := filepath.Join(dir, "main.go")
-	source := []byte("package main\nimport \"github.com/egoist/mygo/ui\"\nfunc view(c *ui.Context) *ui.Element { return ui.Text(c,\"Hello\") }\n")
-	if err := os.WriteFile(path, source, 0600); err != nil {
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Compare the filesystem's actual mode: some platforms cannot represent
-	// all of the requested Unix permission bits.
+	// The filesystem's own mode: some can't keep every Unix bit asked for.
 	before, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ignored := filepath.Join(dir, "node_modules")
-	if err := os.Mkdir(ignored, 0700); err != nil {
+	// Not the app's: dependencies, a hidden directory (a worktree an agent
+	// keeps in .claude) and another module. Invalid Go in them is not read.
+	for _, sub := range []string{"node_modules/x", ".claude/worktrees/x", "tools/gen"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, sub, "x.go"), []byte(old), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, sub, "invalid.go"), []byte("invalid Go"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tools", "gen", "go.mod"), []byte("module gen\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(ignored, "invalid.go"), []byte("invalid Go"), 0600); err != nil {
+
+	var out bytes.Buffer
+	if err := migrateUI([]string{dir}, &out); err != nil {
 		t.Fatal(err)
 	}
-	if err := runMigrateUI([]string{dir}); err != nil {
+	if !strings.Contains(out.String(), "would migrate "+path) || !strings.Contains(out.String(), "run again with -write") {
+		t.Fatalf("dry run said:\n%s", out.String())
+	}
+	for _, sub := range []string{"node_modules", ".claude", "gen"} {
+		if strings.Contains(out.String(), sub) {
+			t.Fatalf("migrated %s:\n%s", sub, out.String())
+		}
+	}
+	if got, _ := os.ReadFile(path); string(got) != old {
+		t.Fatalf("the dry run wrote:\n%s", got)
+	}
+
+	out.Reset()
+	if err := migrateUI([]string{"-write", dir}, &out); err != nil {
 		t.Fatal(err)
 	}
-	preview, err := os.ReadFile(path)
-	if err != nil {
+	if !strings.Contains(out.String(), "migrated "+path) {
+		t.Fatalf("-write said:\n%s", out.String())
+	}
+	got, _ := os.ReadFile(path)
+	if info, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	} else if info.Mode().Perm() != before.Mode().Perm() {
+		t.Errorf("-write changed the file's mode: %03o to %03o", before.Mode().Perm(), info.Mode().Perm())
+	}
+	for _, want := range []string{
+		"func view() {",
+		"ui.Column().Style(s.Padding(16), s.Gap(8)).Children(func() {",
+		`ui.Button("Quit").OnClick(func() {`,
+		`"github.com/egoist/mygo/style"`,
+	} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("missing %s in:\n%s", want, got)
+		}
+	}
+
+	out.Reset()
+	if err := migrateUI([]string{"-write", dir}, &out); err != nil {
 		t.Fatal(err)
 	}
-	if string(preview) != string(source) {
-		t.Fatal("preview wrote the app")
-	}
-	if err := runMigrateUI([]string{"-write", dir}); err != nil {
-		t.Fatal(err)
-	}
-	written, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(written), "view(c *ui.Context) ui.Element") {
-		t.Fatal("write did not migrate the element type")
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := info.Mode().Perm(), before.Mode().Perm(); got != want {
-		t.Fatalf("migration changed file permissions: %03o -> %03o", want, got)
+	if strings.TrimSpace(out.String()) != "nothing to migrate" {
+		t.Fatalf("the second run said:\n%s", out.String())
 	}
 }

@@ -1,0 +1,14 @@
+// Package updates imports both packages of the updater: what it took of
+// native comes from updater.
+package updates
+
+import (
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater"
+	"github.com/egoist/mygo/plugins/updater/native"
+)
+
+func use() {
+	mygo.Use(native.New(updater.Options{}))
+	mygo.Use(native.Plugin)
+}

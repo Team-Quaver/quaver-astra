@@ -18,6 +18,7 @@ public struct WireWriter {
     mutating func bytes(_ v: [UInt8]) { uvarint(UInt64(v.count)); buf.append(contentsOf: v) }
     mutating func strings(_ v: [String]) { uvarint(UInt64(v.count)); for s in v { string(s) } }
     mutating func floats(_ v: [Double]) { uvarint(UInt64(v.count)); for f in v { float(f) } }
+    mutating func bools(_ v: [Bool]) { uvarint(UInt64(v.count)); for b in v { bool(b) } }
 }
 
 /// Reads the values of a message; past its end they read as zero.
@@ -62,6 +63,12 @@ public struct WireReader {
         var f: [Double] = []
         for _ in 0..<min(n, (buf.count - at) / 8) { f.append(float()) }
         return f
+    }
+    mutating func bools() -> [Bool] {
+        let n = Int(uvarint())
+        var b: [Bool] = []
+        for _ in 0..<min(n, buf.count - at) { b.append(bool()) }
+        return b
     }
 }
 
@@ -350,12 +357,14 @@ public struct PushWindowCall {
     public var child: Int = 0
     public var title: String = ""
     public var animated: Bool = false
+    public var hideTabs: Bool = false
     public init() {}
     init(_ r: inout WireReader) {
         parent = r.int()
         child = r.int()
         title = r.string()
         animated = r.bool()
+        hideTabs = r.bool()
     }
 }
 
@@ -373,11 +382,13 @@ public struct SetStackCall {
     public var id: Int = 0
     public var titles: [String] = []
     public var keys: [String] = []
+    public var hideTabs: [Bool] = []
     public init() {}
     init(_ r: inout WireReader) {
         id = r.int()
         titles = r.strings()
         keys = r.strings()
+        hideTabs = r.bools()
     }
 }
 
@@ -1304,7 +1315,7 @@ public protocol HostCalls: AnyObject {
     /// shows Child over Parent in Parent's stack, under a bar with its Title and a back button
     func pushWindow(_ c: PushWindowCall)
     func popWindow(_ c: PopWindowCall)
-    /// a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming
+    /// a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. HideTabs tells, per screen, that the bar of tabs hides while it shows. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming
     func setStack(_ c: SetStackCall) -> SetStackReply
     /// the surface shows the page of the stack's last screen, after SetStack or StackPopped
     func stackShown(_ c: StackShownCall)

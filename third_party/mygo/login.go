@@ -58,14 +58,6 @@ func (a *Application) WasOpenedAtLogin() bool {
 	return openedAtLogin || onMainValue(func() bool { return backend().App().OpenedAtLogin() })
 }
 
-// appID identifies the app to the system: its identifier, else its name.
-func appID() string {
-	if info, ok := packageInfo(); ok && info.Identifier != "" {
-		return info.Identifier
-	}
-	return App.Name()
-}
-
 // identifier is the app's reverse-DNS id, empty when it has none. Linux
 // names the desktop entry after it so the portals, which key apps by the
 // desktop entry id, register the right one.
@@ -74,6 +66,14 @@ func identifier() string {
 		return info.Identifier
 	}
 	return ""
+}
+
+// appID identifies the app to the system: its identifier, else its name.
+func appID() string {
+	if info, ok := packageInfo(); ok && info.Identifier != "" {
+		return info.Identifier
+	}
+	return App.Name()
 }
 
 // devRelaunchCode is the exit code with which a development build asks

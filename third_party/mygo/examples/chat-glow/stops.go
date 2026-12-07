@@ -4,16 +4,16 @@ import (
 	"math"
 	"slices"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 // The edge glow's colors, and how its stops move: every shuffleEvery
 // seconds they head for places of their own, picked at random, over
 // shuffleTime, easing in and out, as the SwiftUI recreations of Apple
 // Intelligence's glow move theirs.
-var glowColors = []ui.Color{
-	ui.Hex("#BC82F3"), ui.Hex("#F5B9EA"), ui.Hex("#8D9FFF"),
-	ui.Hex("#FF6778"), ui.Hex("#FFBA71"), ui.Hex("#C686FF"),
+var glowColors = [...]style.Color{
+	style.Hex("#BC82F3"), style.Hex("#F5B9EA"), style.Hex("#8D9FFF"),
+	style.Hex("#FF6778"), style.Hex("#FFBA71"), style.Hex("#C686FF"),
 }
 
 const shuffleEvery, shuffleTime = 0.5, 1.0
@@ -82,25 +82,29 @@ func (s *stops) show(now float64) []stop {
 	return out
 }
 
-// gradient returns the stops at now as a gradient's: their colors at
-// their places, and at 0 and at 1 the color between the last and the
-// first, blended in Oklab, so that the colors go round without a seam
-// where the gradient starts.
-func (s *stops) gradient(now float64) []ui.GradientStop {
+// gradient returns the stops at now as the edge's shader takes them, in
+// Oklab and in order around the window: their colors at their places,
+// and at 0 and at 1 the color between the last and the first, so that the
+// colors go round without a seam where the gradient starts.
+func (s *stops) gradient(now float64) [len(glowColors) + 2][4]float32 {
 	st := s.show(now)
 	first, last := st[0], st[len(st)-1]
 	k := (1 - last.at) / max(first.at+1-last.at, 1e-6)
-	seam := srgb(last.l+(first.l-last.l)*k, last.a+(first.a-last.a)*k, last.b+(first.b-last.b)*k)
-	out := make([]ui.GradientStop, 0, len(st)+2)
-	out = append(out, ui.GradientStop{Color: seam, At: 0})
-	for _, x := range st {
-		out = append(out, ui.GradientStop{Color: srgb(x.l, x.a, x.b), At: float32(x.at)})
+	seam := stop{last.l + (first.l-last.l)*k, last.a + (first.a-last.a)*k, last.b + (first.b-last.b)*k, 0}
+	var out [len(glowColors) + 2][4]float32
+	put := func(i int, x stop, at float64) {
+		out[i] = [4]float32{float32(x.l), float32(x.a), float32(x.b), float32(at)}
 	}
-	return append(out, ui.GradientStop{Color: seam, At: 1})
+	put(0, seam, 0)
+	for i, x := range st {
+		put(i+1, x, x.at)
+	}
+	put(len(out)-1, seam, 1)
+	return out
 }
 
 // srgb returns the color of Oklab's (l, a, b) in sRGB.
-func srgb(l, a, b float64) ui.Color {
+func srgb(l, a, b float64) style.Color {
 	lc := l + 0.3963377774*a + 0.2158037573*b
 	mc := l - 0.1055613458*a - 0.0638541728*b
 	sc := l - 0.0894841775*a - 1.2914855480*b
@@ -114,13 +118,13 @@ func srgb(l, a, b float64) ui.Color {
 		}
 		return uint8(math.Round(v * 255))
 	}
-	return ui.RGB(enc(4.0767416621*lc-3.3077115913*mc+0.2309699292*sc),
+	return style.RGB(enc(4.0767416621*lc-3.3077115913*mc+0.2309699292*sc),
 		enc(-1.2684380046*lc+2.6097574011*mc-0.3413193965*sc),
 		enc(-0.0041960863*lc-0.7034186147*mc+1.7076147010*sc))
 }
 
 // oklab returns c, in sRGB, in Oklab.
-func oklab(c ui.Color) (l, a, b float64) {
+func oklab(c style.Color) (l, a, b float64) {
 	lin := func(v uint8) float64 {
 		x := float64(v) / 255
 		if x <= 0.04045 {

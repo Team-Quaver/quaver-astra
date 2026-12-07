@@ -143,6 +143,7 @@ func TestResources(t *testing.T) {
 }
 
 func TestResourceErrors(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		json, reserved, want string
 	}{
@@ -471,11 +472,76 @@ func TestMachO(t *testing.T) {
 	}
 }
 
+// TestSignNestedFrameworks checks ordering and entitlement isolation with a
+// codesign stand-in; TestSignNestedCode exercises real signatures on macOS.
+func TestSignNestedFrameworks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the codesign stand-in uses a shell")
+	}
+	dir := t.TempDir()
+	app := filepath.Join(dir, "A.app")
+	res := filepath.Join(app, "Contents", "Resources")
+	frameworks := filepath.Join(app, "Contents", "Frameworks")
+	log := filepath.Join(dir, "calls")
+	writeFiles(t, dir, map[string]string{
+		"codesign": "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SIGN_LOG\"\n",
+		"A.app/Contents/Frameworks/Foo.framework/Resources/Info.plist": "plist",
+		"jit.plist": "entitlements",
+	})
+	if err := os.Chmod(filepath.Join(dir, "codesign"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("SIGN_LOG", log)
+	for _, path := range []string{filepath.Join(res, "bin", "jit"), filepath.Join(frameworks, "bin", "jit"), filepath.Join(frameworks, "Foo.framework", "Foo")} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, thinMachO(binary.LittleEndian, 0x19), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := &Config{root: dir, MacOS: MacOS{HelperEntitlements: map[string]string{"bin/jit": "jit.plist"}}}
+	if err := signNestedCode(c, app, "-", false); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := strings.Split(strings.TrimSpace(string(data)), "\n")
+	find := func(path string) int {
+		for i, call := range calls {
+			if strings.HasSuffix(call, " "+path) {
+				return i
+			}
+		}
+		t.Errorf("no signing call for %s: %q", path, calls)
+		return -1
+	}
+	r, f := find(filepath.Join(res, "bin", "jit")), find(filepath.Join(frameworks, "bin", "jit"))
+	lib, bundle := find(filepath.Join(frameworks, "Foo.framework", "Foo")), find(filepath.Join(frameworks, "Foo.framework"))
+	if r >= 0 && !strings.Contains(calls[r], "--entitlements "+filepath.Join(dir, "jit.plist")) {
+		t.Errorf("resource lacks configured entitlements: %s", calls[r])
+	}
+	if f >= 0 && strings.Contains(calls[f], "--entitlements ") {
+		t.Errorf("framework code received helper entitlements: %s", calls[f])
+	}
+	if lib >= 0 && bundle >= 0 && lib >= bundle {
+		t.Errorf("framework signed before its library: %q", calls)
+	}
+	c.MacOS.HelperEntitlements = map[string]string{"Foo.framework/Foo": "jit.plist"}
+	if err := signNestedCode(c, app, "-", false); err == nil || !strings.Contains(err.Error(), "no executable, library or bundle") {
+		t.Errorf("framework-only helper entitlement: %v", err)
+	}
+}
+
 // TestSignNestedCode signs the code among the resources of an app ad hoc,
 // from the inside out: code without a signature, code that
 // macos.helperEntitlements lists, the bundles holding them, and bundles
 // that are not sealed.
 func TestSignNestedCode(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("codesign"); err != nil || runtime.GOOS != "darwin" {
 		t.Skip("needs codesign")
 	}
@@ -492,7 +558,7 @@ func TestSignNestedCode(t *testing.T) {
 			t.Fatalf("codesign %q: %v\n%s", args, err, out)
 		}
 	}
-	for _, name := range []string{"MacOS/A", "Resources/bin/signed", "Resources/bin/unsigned", "Resources/bin/jit",
+	for _, name := range []string{"MacOS/A", "Resources/bin/signed", "Resources/bin/unsigned", "Resources/bin/jit", "Frameworks/bin/jit",
 		"Resources/Helper.app/Contents/MacOS/Helper", "Resources/Helper.app/Contents/Resources/tool"} {
 		path := filepath.Join(app, "Contents", filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -536,6 +602,8 @@ func TestSignNestedCode(t *testing.T) {
 		}
 	}
 	helper := filepath.Join(res, "Helper.app")
+	frameworkCode := filepath.Join(app, "Contents", "Frameworks", "bin", "jit")
+	sign("--remove-signature", frameworkCode)
 	sign("--remove-signature", filepath.Join(res, "bin", "unsigned"))
 	sign("--remove-signature", filepath.Join(helper, "Contents", "Resources", "tool"))
 	sign("--force", "--sign", "-", "--identifier", "com.example.kept", filepath.Join(res, "bin", "signed"))
@@ -552,7 +620,7 @@ func TestSignNestedCode(t *testing.T) {
 		}
 		return string(out)
 	}
-	for _, path := range []string{app, helper, framework, filepath.Join(res, "bin", "unsigned"), filepath.Join(helper, "Contents", "Resources", "tool")} {
+	for _, path := range []string{app, helper, framework, frameworkCode, filepath.Join(res, "bin", "unsigned"), filepath.Join(helper, "Contents", "Resources", "tool")} {
 		if out, err := exec.Command("codesign", "--verify", "--deep", "--strict", path).CombinedOutput(); err != nil {
 			rel, _ := filepath.Rel(dir, path)
 			t.Errorf("%s does not verify: %v\n%s", rel, err, out)
@@ -563,6 +631,9 @@ func TestSignNestedCode(t *testing.T) {
 	}
 	if out := details(filepath.Join(res, "bin", "jit"), "--entitlements", "-", "--xml"); !strings.Contains(out, "allow-jit") {
 		t.Errorf("bin/jit lacks the entitlements of macos.helperEntitlements:\n%s", out)
+	}
+	if out := details(frameworkCode, "--entitlements", "-", "--xml"); strings.Contains(out, "allow-jit") {
+		t.Errorf("framework code received helper entitlements:\n%s", out)
 	}
 	if out := details(helper, "--entitlements", "-", "--xml"); !strings.Contains(out, "disable-library-validation") {
 		t.Errorf("the helper app lost its entitlements:\n%s", out)
@@ -615,6 +686,7 @@ func TestKeepsSignatures(t *testing.T) {
 // resources, and only those of its platform, where the app looks for them,
 // then builds again without one.
 func TestBuildResources(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("compiles programs")
 	}

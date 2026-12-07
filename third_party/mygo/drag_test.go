@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
@@ -19,14 +20,11 @@ func TestDataDragAcrossContentWindows(t *testing.T) {
 	value := &struct{ Name string }{"original"}
 	var received any
 	var results []transfer.Result
-	w, _, src := contentWindow(t, func(c *ui.Context) {
-		ui.Box(c).Size(100, 50).Drag(value).DragData(transfer.TextData(value.Name), transfer.DragOptions{Done: func(r transfer.Result) { results = append(results, r) }})
+	w, _, src := contentWindow(t, func() {
+		ui.Box().Style(style.Width(100), style.Height(50)).Drag(value).DragData(transfer.TextData(value.Name), transfer.DragOptions{Done: func(r transfer.Result) { results = append(results, r) }})
 	})
-	_, _, dst := contentWindow(t, func(c *ui.Context) {
-		e := ui.Box(c).Size(100, 100)
-		if v, ok := ui.Drop[*struct{ Name string }](e); ok {
-			received = v
-		}
+	_, _, dst := contentWindow(t, func() {
+		ui.Box().Style(style.Width(100), style.Height(100)).OnDrop(func(v *struct{ Name string }, at ui.Point) { received = v })
 	})
 	onMain(func() {
 		src.Send(platform.SurfaceEvent{Kind: platform.PointerDown, X: 10, Y: 10})
@@ -68,7 +66,7 @@ func TestDataDragAcrossContentWindows(t *testing.T) {
 func TestDataDragCancellationLifecycle(t *testing.T) {
 	for _, destroy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "cancel", true: "destroy"}[destroy], func(t *testing.T) {
-			w, _, s := contentWindow(t, func(c *ui.Context) { ui.Text(c, "source") })
+			w, _, s := contentWindow(t, func() { ui.Text("source") })
 			var results []transfer.Result
 			if err := w.StartDataDrag(transfer.TextData("data"), DragOptions{Done: func(r transfer.Result) { results = append(results, r) }}); err != nil {
 				t.Fatal(err)
@@ -113,7 +111,7 @@ func TestDataDragEndReasonAndPoint(t *testing.T) {
 		{"drop", transfer.Result{Operation: transfer.Copy, Escaped: true, Point: image.Pt(7, 8)}, transfer.Result{Operation: transfer.Copy, Point: image.Pt(7, 8)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, _, s := contentWindow(t, func(c *ui.Context) { ui.Text(c, "source") })
+			w, _, s := contentWindow(t, func() { ui.Text("source") })
 			var results []transfer.Result
 			if err := w.StartDataDrag(transfer.TextData("data"), DragOptions{Done: func(r transfer.Result) { results = append(results, r) }}); err != nil {
 				t.Fatal(err)
@@ -129,11 +127,8 @@ func TestDataDragEndReasonAndPoint(t *testing.T) {
 func TestDataDragPreservesFileDropFallback(t *testing.T) {
 	var received []string
 	var listener *FileDropEvent
-	w, _, s := contentWindow(t, func(c *ui.Context) {
-		e := ui.Box(c).Size(100, 100)
-		if files := e.DroppedFiles(); files != nil {
-			received = append(received, files...)
-		}
+	w, _, s := contentWindow(t, func() {
+		ui.Box().Style(style.Width(100), style.Height(100)).OnFileDrop(func(files []string) { received = append(received, files...) })
 	})
 	paths := []string{filepath.Join(t.TempDir(), "a.txt")}
 	data, _ := transfer.FileData(paths...)
@@ -163,7 +158,7 @@ func TestDataDragPreservesFileDropFallback(t *testing.T) {
 }
 
 func TestDataDragValidationAndPreviewOwnership(t *testing.T) {
-	w, _, s := contentWindow(t, func(c *ui.Context) { ui.Text(c, "source") })
+	w, _, s := contentWindow(t, func() { ui.Text("source") })
 	if err := w.StartDataDrag(transfer.Data{}, DragOptions{}); err == nil {
 		t.Fatal("empty source accepted")
 	}
@@ -194,7 +189,7 @@ func TestDataDragValidationAndPreviewOwnership(t *testing.T) {
 }
 
 func TestDataDragCompletionCannotExceedSourceOperations(t *testing.T) {
-	w, _, s := contentWindow(t, func(c *ui.Context) { ui.Text(c, "source") })
+	w, _, s := contentWindow(t, func() { ui.Text("source") })
 	var result transfer.Result
 	if err := w.StartDataDrag(transfer.TextData("copy only"), DragOptions{Done: func(r transfer.Result) { result = r }}); err != nil {
 		t.Fatal(err)
@@ -207,10 +202,8 @@ func TestDataDragCompletionCannotExceedSourceOperations(t *testing.T) {
 
 func TestDataDragPreservesRawNativeFilePaths(t *testing.T) {
 	var received []string
-	w, _, s := contentWindow(t, func(c *ui.Context) {
-		if files := ui.Box(c).Size(100, 100).DroppedFiles(); files != nil {
-			received = files
-		}
+	w, _, s := contentWindow(t, func() {
+		ui.Box().Style(style.Width(100), style.Height(100)).OnFileDrop(func(files []string) { received = files })
 	})
 	// Legacy native deliveries preserve paths verbatim, including paths
 	// that cannot be advertised by transfer.FileData as absolute file URLs.

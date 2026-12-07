@@ -6,9 +6,8 @@ renderer as on Linux, with the same shaders. Nothing changes in the app:
 
 ```go
 func main() {
-	s := &counter{}
 	mygo.App.WhenReady(func() {
-		mygo.NewWindow(mygo.WindowOptions{Title: "Counter", Content: ui.View(s.view)})
+		mygo.NewWindow(mygo.WindowOptions{Title: "Counter", Content: ui.View(counter)})
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
@@ -71,26 +70,23 @@ the title of the window opened last is the page's.
   what one lacks and shapes, as for its pages: `system-ui` is the system's
   font, as a page's. Lines break and runs order (bidi) as in package text
   everywhere. Text is not drawn with subpixel antialiasing.
-- **Input**: the pointer, with the clicks counted; the wheel and touchpads;
-  keys; input methods, which compose in a text area out of sight at the
-  caret; and the clipboard's text, through the browser's copy, cut and
-  paste. On a Mac, ⌘ is Control for the view's shortcuts, which take a
-  browser for a system other than macOS. A Mac's browsers tell of no key
-  let go of while ⌘ is held: it goes up with ⌘
-  ([`c.KeyDown`](input.md#keys-held)).
-- **Routers.** The first [router](navigation.md) a window shows follows
-  the tab's history, in the URL's fragment, as `#/notes/42`: the browser's
-  back and forward buttons go through its pages, and a link to a page, or
-  a reload, opens the app there.
-- **Files dropped** on a window: `DroppedFiles`, `FileDragOver` and
-  `OnFileDrop` work as on desktops. Browsers give no paths, so the
-  backend reads the files as they drop and keeps them at paths of its own,
-  as `/mygo-drop/3/photo.png`, which `os.Open`, `os.ReadFile`, `os.Stat`
-  and `os.ReadDir` read; the files of the last 16 drops stay.
-- **Context menus** show as menus of HTML on the page.
-- **Dark mode**, reduced motion and more contrast follow the browser's
-  settings, and change with them. A page can choose the appearance itself
-  with `data-mygo-theme="dark"` or `"light"` on its root element, as one
+- **Input:** the pointer, with the clicks counted; the wheel, touchpads
+  and touchscreens (`OnTouch`, `OnPinch`, touch scrolling); keys; input
+  methods, which compose in a text area out of sight at the caret; and the
+  clipboard's text, through the browser's copy, cut and paste. On a Mac,
+  `ui.Cmd` is Control in a browser, which reports shortcuts as a non-macOS
+  platform.
+- **Files dropped** on a window: `Element.OnFileDrop` and
+  `Element.OnFileDragOver` work as on desktops. Browsers give no paths, so
+  the backend reads the files as they drop and keeps them at paths of its
+  own, as `/mygo-drop/3/photo.png`, which `os.Open`, `os.ReadFile`,
+  `os.Stat` and `os.ReadDir` read; the files of the last 16 drops stay.
+- **Context menus** show as menus of HTML on the page (or drawn in the
+  window with `c.SetMenuPresentation(ui.PopoverMenus)`).
+- **Dark mode** and desktop preferences (`ReduceMotion`,
+  `ReduceTransparency`, `HighContrast`) follow the browser's settings and
+  change with them. A page can choose the appearance itself with
+  `data-mygo-theme="dark"` or `"light"` on its root element, as one
   framing the app does to give it its own theme (a frame's
   `prefers-color-scheme` follows the browser, not the page around it).
 - `Dialog.Message` asks with the browser's `alert` and `confirm`, and
@@ -100,29 +96,29 @@ the title of the window opened last is the page's.
 
 Windows of web pages, application and Dock menus, trays, notifications,
 global shortcuts, file dialogs and the drag and drop of data other than
-files have nothing
-in a browser to stand for them, and report so. Assistive technology does
-not see the content yet. Of a style's OpenType features, canvases apply
-`kern` only. A font added with `ui.RegisterFont` needs its family, and
-draws once the browser loaded it. The clipboard's text comes from the
-system when a paste brings it: the view's own Paste command pastes what
-the app copied last.
+files have nothing in a browser to stand for them, and report so.
+Assistive technology does not see the content yet. Of OpenType features,
+canvases apply `kern` only. A font added with `ui.RegisterFont` needs its
+family name, and draws once the browser loads it. The clipboard's text
+comes from the system when a paste brings it: the view's own Paste
+command pastes what the app copied last.
+
+The first [`ui.Router`](navigation.md) a window mounts follows the
+browser tab's history in the URL's fragment (`#/...`).
 
 ## Size
 
-The counter example is 8.2 MB of WebAssembly, 2.2 MB compressed with
-gzip, and the previews of these docs, with every component, 9.8 MB
-(2.6 MB). Builds for browsers leave out what package `mygo` has for web
-pages, which they do not show: its IPC, custom schemes and their HTTP, the
-TypeScript generator, the updater, with the JSON and the cryptography
-they take. Their API stays, doing nothing: `Bind` binds nothing, events
-reach no page, `Updater.Check` reports `ErrUpdatesDisabled`. Only
-`Protocol.Handle`, `HandleFunc` and `FileServer`, which take net/http's
-types, are missing, so that code using them is for desktops
+Builds for browsers leave out what package `mygo` has for web pages, which
+they do not show: its IPC, custom schemes and their HTTP, the TypeScript
+generator, and the updater, along with the JSON and cryptography they
+take. Their API stays, doing nothing: `Bind` binds nothing, events reach
+no page, `Updater.Check` reports `ErrUpdatesDisabled`. Only
+`Protocol.Handle`, `HandleFunc` and `FileServer`, which take `net/http`'s
+types, are missing, so code using them stays desktop-only
 (`//go:build !js`). The tag `mygo_noinspector`, which `mygo build` sets
-for production, leaves out the inspector of native UI too, some 350 KB.
-Building for browsers adds nothing to apps for desktops: the browser's
-code is only in `js/wasm` builds.
+for production, leaves out the inspector of native UI too. Building for
+browsers adds nothing to desktop binaries: the browser backend is only
+compiled in `js/wasm` builds.
 
 ## Under the hood
 

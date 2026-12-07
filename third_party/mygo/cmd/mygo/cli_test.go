@@ -94,6 +94,7 @@ func TestInfoPlist(t *testing.T) {
 }
 
 func TestIcons(t *testing.T) {
+	t.Parallel()
 	src := defaultIcon()
 	if err := validateIcon(src); err != nil {
 		t.Fatal(err)
@@ -165,6 +166,7 @@ func TestWriteUniversal(t *testing.T) {
 }
 
 func TestTemplate(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	data := templateData{Name: `The "Demo" App`, Slug: "demo-app", Module: "demo-app", Identifier: "com.example.demoapp",
 		Runtime: "^0.1.0", CLI: "^0.1.0", Mygo: "mygo", ConfigImport: "mygo-cli"}
@@ -276,6 +278,7 @@ func TestTemplateSkills(t *testing.T) {
 // TestNativeTemplate writes the template of native UI, which has no
 // frontend, and builds its app and runs its test against this checkout.
 func TestNativeTemplate(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	data := templateData{Name: `The "Demo" App`, Slug: "demo-app", Module: "demo-app", Identifier: "com.example.demoapp"}
 	if err := writeTemplate(dir, nativeTemplate, data); err != nil {
@@ -681,6 +684,7 @@ func TestInfoPlistExtraKeys(t *testing.T) {
 // TestAssetCatalog puts macos.icon's Assets.car into the bundle, named in
 // Info.plist beside the .icns, and compiles a .icon with actool on a Mac.
 func TestAssetCatalog(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "Assets.car"), []byte("car"), 0o644); err != nil {
 		t.Fatal(err)
@@ -744,6 +748,7 @@ func TestAssetCatalog(t *testing.T) {
 // TestICNSIcon bundles macos.icon's .icns as it is, in place of the one
 // rendered from icon, and adds no asset catalog.
 func TestICNSIcon(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"icon.png": string(defaultIcon()), "App.icns": "icns drawn per size", "Bad.icns": "png"})
 	c := &Config{Name: "Icns", Identifier: "com.example.icns", Version: "1.0.0", Icon: "icon.png", root: dir, MacOS: MacOS{Icon: "App.icns"}}

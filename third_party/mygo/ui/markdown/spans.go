@@ -4,24 +4,54 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
-// A paragraph is the spans of its text, cut into pieces at its links,
-// which are elements of their own inside it (ui.Link), with where each
-// span's text is in the source, for copying.
-
-// piece is a run of spans: a link's, when link >= 0 (an index into the
-// block's inlines), else plain text.
-type piece struct {
-	link  int
+// para is what a paragraph, a heading or a cell shows: the spans of its
+// text, with where each span's text is in the source, for copying, cut
+// in pieces, which a RichText shows: runs of text, links, and objects.
+type para struct {
 	spans []ui.Span
-	// dest is where a mention, a reference (Options.Resolve) or code
-	// (Options.CodeLink) goes, and color the color Options.LinkColor
-	// gave the link, none for Theme.Link.
-	dest  string
-	color Color
+	marks []runMark
+	// pieces cut the spans in the runs of text, the links and the objects
+	// the RichText is made of, and links are what its links do.
+	pieces []piece
+	links  []paraLink
+	// objects are its math and links' icons drawn by the app, in order
+	// (Options.InlineMath and LinkIcon).
+	objects []mathObject
+	runes   int
+	// fading says its spans fade in: they are made anew as they do.
+	fading bool
+	// refs are the inlines of its mentions, references and code, and
+	// resolved where each went, "" for those left text, as Options.Resolve
+	// and CodeLink, which resolvers says were set, answered: it is made
+	// anew when they answer otherwise.
+	refs      []int
+	resolved  []string
+	resolvers uint8
+	// colored are the destinations of its links and the colors
+	// Options.LinkColor, which linkColor says was set, gave them.
+	colored   []coloredLink
+	linkColor bool
+}
+
+// piece is spans of a paragraph up to end, or the object of one: words
+// of a link, or not, or an object, standing in the text as an element.
+// link is 1 + the index of its link in the paragraph's, 0 for none, and
+// obj 1 + that of its object, 0 for words.
+type piece struct {
+	end, link, obj int
+}
+
+// paraLink is what a link of a paragraph does: it goes to dest, or to
+// the footnote of the label note; tip is what its tooltip says, and live
+// whether its destination is all there, for Options.Preview.
+type paraLink struct {
+	dest, tip, note string
+	live            bool
 }
 
 // runMark notes that the text of a paragraph from rune comes from the
@@ -37,38 +67,14 @@ type runMark struct {
 // how it draws. A link's icon (Options.LinkIcon) is one with no source.
 type mathObject struct {
 	rune, src, end int
+	w, h, depth    float32
 	draw           func(p *ui.Painter, r ui.Rect)
 }
 
-// para is what a paragraph, heading or cell shows.
-type para struct {
-	pieces []piece
-	marks  []runMark
-	// objects are its math drawn by the app, in order: a slice of each
-	// build's own, which the view's drawing keeps.
-	objects []mathObject
-	runes   int
-	fading  bool // its spans fade in: build them anew next frame
-	// refs are the inlines of its mentions, references and code, and
-	// resolved where each went, "" for those left text, as Options.Resolve
-	// and CodeLink, which resolvers says were set, answered: it builds anew
-	// when they answer otherwise.
-	refs      []int
-	resolved  []string
-	resolvers uint8
-	// colored are the destinations of its links and the colors
-	// Options.LinkColor, which linkColor says was set, gave them: it
-	// builds anew when it answers otherwise.
-	colored   []coloredLink
-	linkColor bool
-	// width is the width of its text on one line, once measured.
-	width    float32
-	measured bool
-}
-
-// spanStyle is the style inlines set as the builder descends.
+// spanStyle is the style inlines set as the builder descends: what
+// differs from the paragraph's own style.
 type spanStyle struct {
-	weight              int
+	weight              style.Weight
 	italic, strike      bool
 	underline           bool
 	code                bool
@@ -86,25 +92,33 @@ type spanBuilder struct {
 	block int
 	in    []parser.Inline
 	p     *para
-	cur   *piece
 	fade  func(src int) float32 // the opacity of text at a source offset, while revealing
 	style spanStyle
 	// html is the stack of inline HTML tags open, as <b>.
 	html []string
 	// notes numbers footnotes by their definitions' order.
 	notes func(label string) int
-	// linkIndex is the inline of the link being built.
-	linkIndex int
-	// math makes math within text objects (Options.InlineMath).
-	math func(tex string, size float32) (InlineObject, bool)
-	// linkIcon makes the objects at the start of links (Options.LinkIcon).
-	linkIcon func(dest string, size float32) (InlineObject, bool)
 	// linkColor colors links (Options.LinkColor).
 	linkColor func(dest string) Color
 	// resolve makes mentions, references and code links (Options.Resolve
 	// and CodeLink), and resolvers says which of those are set.
 	resolve   func(in parser.Inline) (string, bool)
 	resolvers uint8
+	// base is the size of the paragraph's text, which sub text shrinks.
+	base float32
+	// math makes math within text objects (Options.InlineMath), and
+	// linkIcon the objects at the start of links (Options.LinkIcon).
+	math     func(tex string, size float32) (InlineObject, bool)
+	linkIcon func(dest string, size float32) (InlineObject, bool)
+	// note is the label of the reference to a footnote being added, and
+	// noteLink 1 + the index of its paraLink once made.
+	note     string
+	noteLink int
+	// cur is the link being built: its inline and destination, and 1 +
+	// the index of its paraLink once its first span made it.
+	cur     *parser.Inline
+	curDest string
+	curLink int
 }
 
 // coloredLink is the color Options.LinkColor gave a link to dest.
@@ -127,30 +141,18 @@ func (sb *spanBuilder) colorLink(dest string) Color {
 
 // build makes the paragraph of block i, of base style s.
 func (sb *spanBuilder) build(p *para, base spanStyle) {
-	*p = para{pieces: p.pieces[:0], marks: p.marks[:0], refs: p.refs[:0], resolved: p.resolved[:0], resolvers: sb.resolvers, colored: p.colored[:0], linkColor: sb.linkColor != nil}
+	*p = para{resolvers: sb.resolvers, linkColor: sb.linkColor != nil}
 	sb.p = p
 	sb.in = sb.d.Inlines(sb.block)
 	sb.html = sb.html[:0]
 	sb.style = base
-	sb.cur = nil
+	sb.cur, sb.curLink = nil, 0
 	sb.inlines(0, len(sb.in), base)
-	// A paragraph's pieces keep their own slices: they outlive the build.
-	for i := range p.pieces {
-		p.pieces[i].spans = append([]ui.Span(nil), p.pieces[i].spans...)
-	}
-}
-
-func (sb *spanBuilder) piece(link int) *piece {
-	if sb.cur == nil || sb.cur.link != link {
-		sb.p.pieces = append(sb.p.pieces, piece{link: link})
-		sb.cur = &sb.p.pieces[len(sb.p.pieces)-1]
-	}
-	return sb.cur
 }
 
 // add adds text, which comes from the source's [src, end) (exact when it
 // is those bytes), in style s.
-func (sb *spanBuilder) add(text string, src, end int, exact bool, s spanStyle, link int) {
+func (sb *spanBuilder) add(text string, src, end int, exact bool, s spanStyle) {
 	if text == "" {
 		return
 	}
@@ -169,7 +171,7 @@ func (sb *spanBuilder) add(text string, src, end int, exact bool, s spanStyle, l
 			for n < len(text) && !utf8.RuneStart(text[n]) {
 				n++
 			}
-			sb.addSpan(text[:n], src, src+n, exact, s, link, a)
+			sb.addSpan(text[:n], src, src+n, exact, s, a)
 			text, src = text[n:], src+n
 		}
 		return
@@ -178,32 +180,32 @@ func (sb *spanBuilder) add(text string, src, end int, exact bool, s spanStyle, l
 	if sb.fade != nil {
 		a = sb.fade(src)
 	}
-	sb.addSpan(text, src, end, exact, s, link, a)
+	sb.addSpan(text, src, end, exact, s, a)
 }
 
 // addAligned adds text that comes from the source's [src, end) written
 // with escapes or entities: as many runs as are its bytes, and the rest,
 // each escape or entity, of its own, so that copying maps its runes to
 // the source's.
-func (sb *spanBuilder) addAligned(text string, src, end int, s spanStyle, link int) {
+func (sb *spanBuilder) addAligned(text string, src, end int, s spanStyle) {
 	source := sb.d.Source()[src:end]
 	i, j := 0, 0 // in source and in text
 	run := 0     // where the run of the same bytes started, in text
 	flush := func() {
 		if j > run {
-			sb.add(text[run:j], src+i-(j-run), src+i, true, s, link)
+			sb.add(text[run:j], src+i-(j-run), src+i, true, s)
 		}
 	}
 	for i < len(source) && j < len(text) {
 		switch {
 		case source[i] == '\\' && i+1 < len(source) && isEscapable(source[i+1]) && source[i+1] == text[j]:
 			flush()
-			sb.add(text[j:j+1], src+i, src+i+2, false, s, link)
+			sb.add(text[j:j+1], src+i, src+i+2, false, s)
 			i, j = i+2, j+1
 		case source[i] == '&' && entityAt(source, i, text[j:]) > 0:
 			n, lit := parser.Entity(source[i:])
 			flush()
-			sb.add(lit, src+i, src+i+n, false, s, link)
+			sb.add(lit, src+i, src+i+n, false, s)
 			i, j = i+n, j+len(lit)
 		case source[i] == text[j]:
 			i++
@@ -221,8 +223,14 @@ rest:
 		if j > run {
 			flush()
 		}
-		sb.add(text[j:], src+i, end, false, s, link)
+		sb.add(text[j:], src+i, end, false, s)
 	}
+}
+
+// isEscapable reports whether a backslash escapes c, as CommonMark's
+// ASCII punctuation.
+func isEscapable(c byte) bool {
+	return strings.IndexByte("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", c) >= 0
 }
 
 // entityAt returns the length of the entity at i of source that text
@@ -235,86 +243,139 @@ func entityAt(source string, i int, text string) int {
 	return n
 }
 
-func (sb *spanBuilder) addSpan(text string, src, end int, exact bool, s spanStyle, link int, alpha float32) {
+// addSpan adds a span of text, which comes from the source's [src, end)
+// (exact when it is those bytes), in style s, alpha opaque.
+func (sb *spanBuilder) addSpan(text string, src, end int, exact bool, s spanStyle, alpha float32) {
 	th := sb.th
-	sp := ui.Span{Text: text, Font: th.Font, Size: th.FontSize, Weight: s.weight, Italic: s.italic, Strikethrough: s.strike, Underline: s.underline}
-	if s.size != 0 {
-		sp.Size = s.size
-	}
-	if s.font != "" {
-		sp.Font = s.font
-	}
+	weight, size, font := s.weight, s.size, s.font
+	var bg, color style.Color
+	var radius float32
 	if s.code {
-		sp.Font = th.CodeFont
-		sp.Size = th.em(th.InlineCodeSize)
-		if s.size != 0 {
-			sp.Size = s.size * th.InlineCodeSize
-		}
-		sp.Background = th.CodeBackground
-		sp.Radius = max(3, sp.Size/4)
+		font = th.CodeFont
+		size = sb.size(s) * th.InlineCodeSize
+		bg = th.CodeBackground
+		// A rounded ground that hugs the code's glyphs.
+		radius = max(3, size/4)
 		if !s.inLink {
-			sp.Color = th.Code
+			color = th.Code
 		}
 	}
-	if s.inLink && th.LinkWeight > s.weight {
-		sp.Weight = th.LinkWeight
+	if s.inLink && th.LinkWeight > weight {
+		weight = th.LinkWeight
 	}
 	if s.sub {
-		sp.Size *= 0.75
+		size = sb.size(s) * 0.75
+		if s.code {
+			size *= th.InlineCodeSize
+		}
 	}
 	if s.mark {
-		sp.Background = th.Mark
+		bg = th.Mark
 	}
-	if s.color.A > 0 {
-		sp.Color = s.color
+	if s.color.IsSet() {
+		color = s.color
+	}
+	if s.inLink && !color.IsSet() {
+		color = th.Link
 	}
 	if alpha < 1 {
-		// Not quite transparent: a color of alpha 0 is none, the text's.
-		alpha = max(alpha, 0.02)
-		if sp.Color.A == 0 {
-			sp.Color = th.Text
-			if s.inLink {
-				sp.Color = th.Link
-			}
+		if !color.IsSet() {
+			color = th.Text
 		}
-		sp.Color = sp.Color.Alpha(alpha)
-		sp.Background = sp.Background.Alpha(alpha)
+		color = color.Alpha(alpha)
+		if bg.IsSet() {
+			bg = bg.Alpha(alpha)
+		}
+		sb.p.fading = true
 	}
-	if sb.fade != nil {
-		sb.p.fading = sb.p.fading || alpha < 1
+	// What the span leaves unset it takes from the paragraph.
+	st := style.Of(opt(weight != 0, style.FontWeight(weight)), opt(s.italic, style.Italic(true)),
+		opt(s.strike, style.Strikethrough(true)), opt(s.underline, style.Underline(true)),
+		opt(size != 0, style.FontSize(size)), opt(font != "", style.Font(font)),
+		opt(bg.IsSet(), style.Background(bg)), opt(bg.IsSet() && radius > 0, style.Radius(radius)),
+		opt(color.IsSet(), style.TextColor(color)))
+	p := sb.p
+	link := 0
+	if sb.note != "" {
+		// A click scrolls to the footnote.
+		if sb.noteLink == 0 {
+			p.links = append(p.links, paraLink{note: sb.note})
+			sb.noteLink = len(p.links)
+		}
+		link = sb.noteLink
+	} else if s.inLink && !s.pendingLink {
+		link = sb.linkOf()
 	}
-	pc := sb.piece(link)
-	pc.spans = append(pc.spans, sp)
-	sb.p.marks = append(sb.p.marks, runMark{rune: sb.p.runes, src: src, end: end, exact: exact})
-	sb.p.runes += utf8.RuneCountInString(text)
+	p.spans = append(p.spans, ui.Span{Text: text, Style: st})
+	p.marks = append(p.marks, runMark{rune: p.runes, src: src, end: end, exact: exact})
+	p.runes += utf8.RuneCountInString(text)
+	if k := len(p.pieces) - 1; k >= 0 && p.pieces[k].obj == 0 && p.pieces[k].link == link {
+		p.pieces[k].end = len(p.spans)
+	} else {
+		p.pieces = append(p.pieces, piece{end: len(p.spans), link: link})
+	}
+}
+
+// linkOf returns 1 + the index of the paraLink of the link being built,
+// made as its first span is, 0 for none.
+func (sb *spanBuilder) linkOf() int {
+	if sb.cur == nil {
+		return 0
+	}
+	if sb.curLink == 0 {
+		in, dest := sb.cur, sb.curDest
+		// What the tip says, which describes the link to assistive
+		// technology: its title, or where it goes when its text does not
+		// say it already.
+		tip := in.Title
+		if tip == "" && !in.Auto && !in.Pending && dest != "" && !strings.HasPrefix(dest, "#") {
+			tip = dest
+		}
+		sb.p.links = append(sb.p.links, paraLink{dest: dest, tip: tip, live: !in.Pending && dest != ""})
+		sb.curLink = len(sb.p.links)
+	}
+	return sb.curLink
+}
+
+// size returns the size of text in style s.
+func (sb *spanBuilder) size(s spanStyle) float32 {
+	if s.size != 0 {
+		return s.size
+	}
+	return sb.base
 }
 
 // addText adds the text of inline n, exact when it is its source's
 // bytes, else aligned with them, as an escape or an entity is.
-func (sb *spanBuilder) addText(n *parser.Inline, exact bool, s spanStyle, link int) {
+func (sb *spanBuilder) addText(n *parser.Inline, exact bool, s spanStyle) {
 	if exact {
-		sb.add(n.Text, n.Start, n.End, true, s, link)
+		sb.add(n.Text, n.Start, n.End, true, s)
 	} else {
-		sb.addAligned(n.Text, n.Start, n.End, s, link)
+		sb.addAligned(n.Text, n.Start, n.End, s)
 	}
+}
+
+// inLink builds what fn adds as the text of a link to dest, in.
+func (sb *spanBuilder) inLink(in *parser.Inline, dest string, fn func()) {
+	save, saveDest, saveLink := sb.cur, sb.curDest, sb.curLink
+	link := *in
+	sb.cur, sb.curDest, sb.curLink = &link, dest, 0
+	fn()
+	sb.cur, sb.curDest, sb.curLink = save, saveDest, saveLink
 }
 
 func (sb *spanBuilder) inlines(from, to int, s spanStyle) {
 	in := sb.in
-	link := -1
-	if s.inLink {
-		link = sb.linkIndex
-	}
 	for k := from; k < to; k = in[k].Next {
 		n := &in[k]
 		switch n.Kind {
 		case parser.Text:
 			exact := n.End-n.Start == len(n.Text) && sb.d.Source()[n.Start:n.End] == n.Text
-			sb.addText(n, exact, sb.htmlStyle(s), link)
+			sb.addText(n, exact, sb.htmlStyle(s))
 		case parser.SoftBreak:
-			sb.add(" ", n.Start, n.End, false, s, link)
+			sb.add(" ", n.Start, n.End, false, s)
 		case parser.LineBreak:
-			sb.add("\n", n.Start, n.End, false, s, link)
+			sb.add("\n", n.Start, n.End, false, s)
 		case parser.Mention, parser.Reference:
 			exact := n.End-n.Start == len(n.Text) && sb.d.Source()[n.Start:n.End] == n.Text
 			dest, ok := "", false
@@ -327,18 +388,16 @@ func (sb *spanBuilder) inlines(from, to int, s spanStyle) {
 			sb.p.refs = append(sb.p.refs, k)
 			sb.p.resolved = append(sb.p.resolved, dest)
 			if dest == "" || s.inLink {
-				sb.addText(n, exact, sb.htmlStyle(s), link)
+				sb.addText(n, exact, sb.htmlStyle(s))
 				continue
 			}
-			c := sb.colorLink(dest)
 			cs := sb.htmlStyle(s)
-			cs.inLink, cs.color = true, c
+			cs.inLink, cs.color = true, sb.colorLink(dest)
 			if n.Kind == parser.Mention {
 				// As GitHub shows them.
 				cs.weight = sb.th.StrongWeight
 			}
-			sb.addText(n, exact, cs, k)
-			sb.cur.dest, sb.cur.color = dest, c
+			sb.inLink(n, dest, func() { sb.addText(n, exact, cs) })
 		case parser.Code:
 			cs := sb.htmlStyle(s)
 			cs.code = true
@@ -357,17 +416,15 @@ func (sb *spanBuilder) inlines(from, to int, s spanStyle) {
 				sb.p.resolved = append(sb.p.resolved, dest)
 			}
 			if dest == "" || s.inLink {
-				sb.add(n.Text, a, min(a+len(n.Text), z), z-a == len(n.Text), cs, link)
+				sb.add(n.Text, a, min(a+len(n.Text), z), z-a == len(n.Text), cs)
 				continue
 			}
 			// A link of its own that keeps the code's look.
 			cs.inLink = true
-			c := sb.colorLink(dest)
-			if c.A > 0 {
+			if c := sb.colorLink(dest); c.IsSet() {
 				cs.color = c
 			}
-			sb.add(n.Text, a, min(a+len(n.Text), z), z-a == len(n.Text), cs, k)
-			sb.cur.dest, sb.cur.color = dest, c
+			sb.inLink(n, dest, func() { sb.add(n.Text, a, min(a+len(n.Text), z), z-a == len(n.Text), cs) })
 		case parser.Emphasis:
 			cs := s
 			cs.italic = true
@@ -375,7 +432,7 @@ func (sb *spanBuilder) inlines(from, to int, s spanStyle) {
 		case parser.Strong:
 			cs := s
 			cs.weight = sb.th.StrongWeight
-			if cs.color.A == 0 && !cs.inLink && sb.th.Strong != sb.th.Text {
+			if !cs.color.IsSet() && !cs.inLink && sb.th.Strong != sb.th.Text {
 				cs.color = sb.th.Strong
 			}
 			sb.inlines(k+1, n.Next, cs)
@@ -392,22 +449,13 @@ func (sb *spanBuilder) inlines(from, to int, s spanStyle) {
 			cs.inLink, cs.pendingLink = true, n.Pending
 			cs.color = Color{} // the link's
 			if !n.Pending {
-				// A link still being written has none yet, as its icon.
+				// A link still being written has none yet.
 				cs.color = sb.colorLink(n.Dest)
 			}
-			save := sb.linkIndex
-			sb.linkIndex = k
-			first := len(sb.p.pieces)
-			sb.addLinkIcon(n, cs, k)
-			sb.inlines(k+1, n.Next, cs)
-			sb.linkIndex = save
-			if cs.color.A > 0 {
-				for i := first; i < len(sb.p.pieces); i++ {
-					if sb.p.pieces[i].link == k {
-						sb.p.pieces[i].color = cs.color
-					}
-				}
-			}
+			sb.inLink(n, n.Dest, func() {
+				sb.addLinkIcon(n, cs)
+				sb.inlines(k+1, n.Next, cs)
+			})
 		case parser.Image:
 			// Images within text show their description; a paragraph of
 			// images alone shows the images (see imagesOnly).
@@ -417,22 +465,23 @@ func (sb *spanBuilder) inlines(from, to int, s spanStyle) {
 			if alt == "" {
 				alt = "image"
 			}
-			sb.add("["+alt+"]", n.Start, n.End, false, cs, link)
+			sb.add("["+alt+"]", n.Start, n.End, false, cs)
 		case parser.HTML:
-			if !sb.inlineHTML(n.Text) {
-				sb.add(n.Text, n.Start, n.End, true, s, link)
+			if !sb.inlineHTML(n) {
+				sb.add(n.Text, n.Start, n.End, true, s)
 			}
 		case parser.Math:
-			if sb.mathObject(n, sb.htmlStyle(s), link) {
+			if sb.mathObject(n, sb.htmlStyle(s)) {
 				continue
 			}
+			// Math within text shows as its TeX, as code.
 			cs := s
 			cs.font = sb.th.CodeFont
 			cs.color = sb.th.Muted
 			if !cs.italic {
 				cs.size = sb.th.em(sb.th.CodeSize)
 			}
-			sb.add(n.Text, mathStart(sb.d.Source(), n), n.End, false, cs, link)
+			sb.add(n.Text, mathStart(sb.d.Source(), n), n.End, false, cs)
 		case parser.FootnoteRef:
 			cs := s
 			cs.sub = true
@@ -445,7 +494,10 @@ func (sb *spanBuilder) inlines(from, to int, s spanStyle) {
 			if num > 0 {
 				label = itoa(num)
 			}
-			sb.add("["+label+"]", n.Start, n.End, false, cs, -2-k)
+			// A click scrolls to the footnote.
+			sb.note, sb.noteLink = n.Text, 0
+			sb.add("["+label+"]", n.Start, n.End, false, cs)
+			sb.note = ""
 		}
 	}
 }
@@ -455,64 +507,64 @@ func (sb *spanBuilder) inlines(from, to int, s spanStyle) {
 // icon does.
 const linkIconJoiner = '\u2060'
 
-// addLinkIcon adds the object Options.LinkIcon makes for link n, the
-// inline k of its block, in style s. It comes from no source, so that it
-// copies as nothing.
-func (sb *spanBuilder) addLinkIcon(n *parser.Inline, s spanStyle, k int) {
-	if sb.linkIcon == nil || n.Pending {
-		return
-	}
-	size := sb.th.FontSize
-	if s.size != 0 {
-		size = s.size
-	}
+// objectSize returns the size of the text around an object in style s.
+func (sb *spanBuilder) objectSize(s spanStyle) float32 {
+	size := sb.size(s)
 	if s.sub {
 		size *= 0.75
 	}
+	return size
+}
+
+// addObject adds o as an object of the text, from the source's [src,
+// end), in style s: a link's when s is in one.
+func (sb *spanBuilder) addObject(o InlineObject, src, end int, s spanStyle, size float32) {
+	p := sb.p
+	p.objects = append(p.objects, mathObject{rune: p.runes, src: src, end: end,
+		w: o.Width, h: max(o.Height, 0), depth: max(o.Depth, 0), draw: o.Draw})
+	link := 0
+	if s.inLink && !s.pendingLink {
+		link = sb.linkOf()
+	}
+	if sb.fade != nil && sb.fade(src) < 1 {
+		// Its paragraph is made anew as it fades in, which it does not.
+		p.fading = true
+	}
+	// The object's character, which the element it is takes in the
+	// text.
+	p.spans = append(p.spans, ui.Span{Text: "\uFFFC", Style: style.FontSize(size)})
+	p.marks = append(p.marks, runMark{rune: p.runes, src: src, end: end})
+	p.runes++
+	p.pieces = append(p.pieces, piece{end: len(p.spans), link: link, obj: len(p.objects)})
+}
+
+// addLinkIcon adds the object Options.LinkIcon makes for link n, in style
+// s, at its start. It comes from no source, so that it copies as nothing.
+func (sb *spanBuilder) addLinkIcon(n *parser.Inline, s spanStyle) {
+	if sb.linkIcon == nil || n.Pending {
+		return
+	}
+	size := sb.objectSize(s)
 	o, ok := sb.linkIcon(n.Dest, size)
 	if !ok || !(o.Width > 0) {
 		return
 	}
-	p := sb.p
-	p.objects = append(p.objects, mathObject{rune: p.runes, src: n.Start, end: n.Start, draw: o.Draw})
-	sp := ui.Span{Text: "\uFFFC", Size: size, ObjectWidth: o.Width, ObjectHeight: max(o.Height, 0), ObjectDescent: max(o.Depth, 0)}
-	if sb.fade != nil {
-		p.fading = p.fading || sb.fade(n.Start) < 1
-	}
-	pc := sb.piece(k)
-	pc.spans = append(pc.spans, sp)
-	p.marks = append(p.marks, runMark{rune: p.runes, src: n.Start, end: n.Start})
-	p.runes++
-	sb.addSpan(string(linkIconJoiner), n.Start, n.Start, false, s, k, 1)
+	sb.addObject(o, n.Start, n.Start, s, size)
+	sb.addSpan(string(linkIconJoiner), n.Start, n.Start, false, s, 1)
 }
 
 // mathObject adds math n, within text of style s, as the object
 // Options.InlineMath makes of it, and reports whether it made one.
-func (sb *spanBuilder) mathObject(n *parser.Inline, s spanStyle, link int) bool {
+func (sb *spanBuilder) mathObject(n *parser.Inline, s spanStyle) bool {
 	if sb.math == nil {
 		return false
 	}
-	size := sb.th.FontSize
-	if s.size != 0 {
-		size = s.size
-	}
-	if s.sub {
-		size *= 0.75
-	}
+	size := sb.objectSize(s)
 	o, ok := sb.math(n.Text, size)
 	if !ok || !(o.Width > 0) {
 		return false
 	}
-	p := sb.p
-	p.objects = append(p.objects, mathObject{rune: p.runes, src: n.Start, end: n.End, draw: o.Draw})
-	sp := ui.Span{Text: "\uFFFC", Size: size, ObjectWidth: o.Width, ObjectHeight: max(o.Height, 0), ObjectDescent: max(o.Depth, 0)}
-	if sb.fade != nil {
-		sb.p.fading = sb.p.fading || sb.fade(n.Start) < 1
-	}
-	pc := sb.piece(link)
-	pc.spans = append(pc.spans, sp)
-	p.marks = append(p.marks, runMark{rune: p.runes, src: n.Start, end: n.End})
-	p.runes++
+	sb.addObject(o, n.Start, n.End, s, size)
 	return true
 }
 
@@ -534,23 +586,32 @@ func mathStart(src string, n *parser.Inline) int {
 }
 
 func itoa(n int) string {
-	if n < 10 {
+	if n < 10 && n >= 0 {
 		return string(rune('0' + n))
 	}
 	var b [20]byte
 	i := len(b)
+	neg := n < 0
+	if neg {
+		n = -n
+	}
 	for n > 0 {
 		i--
 		b[i] = byte('0' + n%10)
 		n /= 10
 	}
+	if neg {
+		i--
+		b[i] = '-'
+	}
 	return string(b[i:])
 }
 
 // inlineHTML applies the inline HTML tags of formatting language models
-// write, <b>, <i>, <code>, <br> and the like, and reports whether tag was
-// one: others show as text.
-func (sb *spanBuilder) inlineHTML(tag string) bool {
+// write, <b>, <i>, <code>, <br> and the like, and reports whether n's tag
+// was one: others show as text.
+func (sb *spanBuilder) inlineHTML(n *parser.Inline) bool {
+	tag := n.Text
 	t := strings.ToLower(strings.Trim(tag, "<>/ \t\n"))
 	if i := strings.IndexAny(t, " \t\n"); i >= 0 {
 		t = t[:i]
@@ -558,7 +619,7 @@ func (sb *spanBuilder) inlineHTML(tag string) bool {
 	closing := strings.HasPrefix(tag, "</")
 	switch t {
 	case "br":
-		sb.add("\n", 0, 0, false, sb.style, -1)
+		sb.addSpan("\n", n.Start, n.End, false, sb.style, 1)
 		return true
 	case "b", "strong", "i", "em", "u", "ins", "s", "del", "strike", "code", "kbd", "samp", "mark", "sub", "sup", "small":
 	default:
@@ -653,4 +714,12 @@ func (p *para) sourceAt(src string, r int, end bool) int {
 		off += w
 	}
 	return off
+}
+
+// opt returns a if ok, else no attribute.
+func opt(ok bool, a style.Attr) style.Attr {
+	if ok {
+		return a
+	}
+	return style.Attr{}
 }

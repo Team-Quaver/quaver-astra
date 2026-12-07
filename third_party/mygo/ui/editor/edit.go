@@ -78,6 +78,7 @@ func (ed *editor) applyEnds(edits []Edit, ends func(lineEnds) []string, kind edi
 	}
 	b.setSelectionsAfter(ed, slices.Clone(ed.sels))
 	ed.reveal = max(ed.reveal, revealFit)
+	ed.keepScrollX = false
 	ed.blinkAgain = true
 	ed.needsBuild = true
 	return true
@@ -258,6 +259,7 @@ func (ed *editor) autoPair(t string) bool {
 		ed.autoclosed = slices.DeleteFunc(ed.autoclosed, func(a autoclose) bool { return a.close == t && closers[a.at] })
 		ed.sels = sels
 		ed.reveal = max(ed.reveal, revealFit)
+		ed.keepScrollX = false
 		return true
 	}
 	var pair *BracketPair
@@ -355,6 +357,39 @@ func (ed *editor) tokenAt(off int) TokenKind {
 	return kindAt(l.toks, max(off-l.start-1, 0))
 }
 
+// inLineComment reports whether off is inside a line comment, rather than
+// a block comment or a string that happens to hold the line comment's
+// marker, and where in its line the comment's marker is.
+func (ed *editor) inLineComment(off int) (int, bool) {
+	l := ed.language()
+	if l == nil || l.LineComment == "" || l.Tokenizer == nil {
+		return 0, false
+	}
+	v := &ed.view
+	v.followHighlighter()
+	line := v.text.LineOf(off)
+	start := v.text.LineStart(line)
+	text := v.text.Line(line)
+	if kindAt(v.lineTokens(line, text), max(off-start-1, 0)) != TokenComment {
+		return 0, false
+	}
+	before := text[:max(0, min(off-start, len(text)))]
+	marker := strings.LastIndex(before, l.LineComment)
+	if marker < 0 || l.BlockComment[0] != "" && strings.HasPrefix(text[marker:], l.BlockComment[0]) {
+		return 0, false
+	}
+	// The prefix before a real line comment ends in code. Tokenizing it
+	// from the state the line starts in tells a marker inside a multiline
+	// string or block comment from one that starts a line comment.
+	var state uint64
+	if h, ok := v.hl.(*tokenHighlighter); ok {
+		state, _ = h.stateOf(line)
+	}
+	var end uint64
+	v.tokScratch, end = l.Tokenizer.Tokenize(text[:marker], state, v.tokScratch[:0])
+	return marker, end == 0
+}
+
 // afterTyping asks for completions as a word is typed.
 func (ed *editor) afterTyping(t string) {
 	if ed.o.onCompletion == nil {
@@ -404,7 +439,7 @@ func (ed *editor) undo(redo bool) bool {
 	if s, ok := saved.([]sel); ok && tx.owner == ed && s != nil {
 		ed.sels = mergeSels(ed.clampSels(s))
 	}
-	ed.reveal = revealFit
+	ed.reveal, ed.keepScrollX = revealFit, false
 	ed.needsBuild = true
 	ed.complete.close()
 	return true
@@ -448,7 +483,7 @@ func (ed *editor) copy(cut bool) {
 		text.WriteString(p)
 	}
 	lastClip = clipboard{text: text.String(), pieces: pieces, lines: whole}
-	ed.services.WriteClipboard(lastClip.text)
+	ed.writeClipboard(lastClip.text)
 	if cut && !ed.o.readOnly {
 		ed.apply(edits, editOther, nil)
 	}
@@ -595,23 +630,40 @@ func (ed *editor) newline() bool {
 		if len(indent) > len(before) {
 			indent = before
 		}
+		// Return in a line comment goes on with it, as Zed's
+		// extend_comment_on_newline. Splitting one after code, as
+		// "if x { // a|b", keeps its rest commented at the indent the code
+		// goes on at; at the line's end, Return stays a plain newline.
+		l := ed.language()
+		lineComment := l != nil && l.LineComment != "" && strings.HasPrefix(strings.TrimLeft(before, " \t"), l.LineComment)
+		trailing, marker := false, 0
+		if !lineComment && strings.TrimSpace(after) != "" {
+			marker, trailing = ed.inLineComment(s.start())
+		}
 		next := indent
-		levels := ed.indentAfter(s.start(), before)
+		var levels int
+		if trailing {
+			code := strings.TrimRight(before[:marker], " \t")
+			levels = ed.indentAfter(a+len(code), code)
+		} else {
+			levels = ed.indentAfter(s.start(), before)
+		}
 		for ; levels > 0; levels-- {
 			next += ed.indentUnit()
 		}
 		for ; levels < 0 && next != ""; levels++ {
 			next = outdentOnce(next, ed.tabSize())
 		}
-		// Return in a line comment goes on with it, as Zed's
-		// extend_comment_on_newline.
-		if l := ed.language(); l != nil && l.LineComment != "" && strings.HasPrefix(strings.TrimLeft(before, " \t"), l.LineComment) {
+		if lineComment {
 			next = indent + l.LineComment + " "
+		} else if trailing {
+			lineComment = true
+			next += l.LineComment + " "
 		}
 		t := "\n" + next
 		caret := len(t)
-		// Between brackets, the closer goes on a line of its own.
-		if ed.closesBefore(before, after) {
+		// Between brackets in code, the closer goes on a line of its own.
+		if !lineComment && ed.closesBefore(before, after) {
 			t += "\n" + indent
 		}
 		texts[i], carets[i] = t, caret

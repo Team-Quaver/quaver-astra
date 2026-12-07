@@ -553,7 +553,7 @@ starts active and is told otherwise as its DOM is ready; `windowActive()`
 of `mygo-runtime` reads the state and `onWindowActive` tells its changes.
 The material behind a transparent page follows on its own (macOS's in
 windows other than panels and flyouts, Windows's Mica). See
-[native UI](ui/windows.md#active-and-inactive-windows) for windows that
+[native UI](ui/windows.md#active-hidden-and-region) for windows that
 show it.
 
 ## Pages that size their window

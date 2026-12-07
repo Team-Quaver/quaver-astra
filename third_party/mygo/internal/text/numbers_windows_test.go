@@ -19,7 +19,7 @@ func TestDWriteNumbers(t *testing.T) {
 		for _, number := range numbers {
 			text := []rune(number)
 			e.resetScratch()
-			lines := e.shapeNumber(text, style, nil, 0, false)
+			lines := e.shapeASCII(text, style, nil, 0, false)
 			if lines == nil {
 				t.Fatalf("%q in %+v was not put together", number, style)
 			}
@@ -28,15 +28,15 @@ func TestDWriteNumbers(t *testing.T) {
 			}
 		}
 	}
-	for _, f := range e.numbers {
+	for _, f := range e.ascii {
 		if f.disagreed {
 			t.Error("a font disagreed with DirectWrite")
 		}
 	}
 }
 
-// What is not a number, wraps, or takes more than its characters' glyphs is
-// left to DirectWrite, and a font it disagrees with stays with it.
+// What is not printable ASCII, wraps, or takes more than its characters' glyphs
+// is left to DirectWrite, and a font it disagrees with stays with it.
 func TestDWriteNumbersLeftOut(t *testing.T) {
 	s := newSystem()
 	s.mu.Lock()
@@ -50,8 +50,8 @@ func TestDWriteNumbersLeftOut(t *testing.T) {
 		width float32
 		rtl   bool
 	}{
-		{text: "12a", style: style},
-		{text: "12:30", style: style},
+		{text: "café", style: style},
+		{text: "12\t30", style: style},
 		{text: "١٢٣", style: style},
 		{text: "123", style: style, rtl: true},
 		{text: "123", style: style, spans: []Span{{End: 1, Weight: 700}}},
@@ -59,10 +59,10 @@ func TestDWriteNumbersLeftOut(t *testing.T) {
 		{text: "123", style: Style{Size: 13, Features: "tnum"}},
 		{text: "123", style: Style{Size: 13, Lang: "tr"}},
 		{text: "123456", style: style, width: 5},
-		{text: strings.Repeat("1", maxNumber+1), style: style},
+		{text: strings.Repeat("1", maxASCII+1), style: style},
 	} {
 		e.resetScratch()
-		if e.shapeNumber([]rune(c.text), c.style, c.spans, c.width, c.rtl) != nil {
+		if e.shapeASCII([]rune(c.text), c.style, c.spans, c.width, c.rtl) != nil {
 			t.Errorf("%q in %+v (width %v, RTL %v) was put together", c.text, c.style, c.width, c.rtl)
 		}
 	}
@@ -71,14 +71,14 @@ func TestDWriteNumbersLeftOut(t *testing.T) {
 	e.resetScratch()
 	want := e.shapeText(text, style, nil, 0, false, false)
 	wantX := want[0].runs[0].glyphs[1].X
-	if e.shapeNumber(text, style, nil, 0, false) == nil {
+	if e.shapeASCII(text, style, nil, 0, false) == nil {
 		t.Fatal("42 was not put together")
 	}
 	family, custom := e.family(style.Family)
-	f := e.numbers[formatKey{style.Family, family, custom, style.weight(), style.Italic, style.FontSize(), style.Lang}]
-	f.pairs[numberSlots['4']-1][numberSlots['2']-1].advance += 5
+	f := e.ascii[formatKey{style.Family, family, custom, style.weight(), style.Italic, style.FontSize(), style.Lang}]
+	f.pairs['4'-asciiFirst]['2'-asciiFirst].advance += 5
 	e.resetScratch()
-	got := e.shapeNumber(text, style, nil, 0, false)
+	got := e.shapeASCII(text, style, nil, 0, false)
 	if !f.disagreed {
 		t.Error("a number wrong by 5 did not count as a disagreement")
 	}
@@ -86,7 +86,7 @@ func TestDWriteNumbersLeftOut(t *testing.T) {
 		t.Errorf("the second digit of a number that disagrees is at %v, DirectWrite puts it at %v", x, wantX)
 	}
 	e.resetScratch()
-	if e.shapeNumber(text, style, nil, 0, false) != nil {
+	if e.shapeASCII(text, style, nil, 0, false) != nil {
 		t.Error("a font that disagreed still has numbers put together")
 	}
 }

@@ -1,14 +1,12 @@
 # 页面与导航
 
-`ui.Router` 为窗口或窗口中的某个区域保存页面历史，类似浏览器标签页的历史记录。每个页面由路径表示，例如 `/notes/42`；`View` 用 `switch` 匹配路径模式，构建当前页面。模式中的 `{name}` 匹配一个路径段，`{name...}` 匹配其余路径。
+`ui.Router` 保存一个窗口（或窗口一部分）的页面历史记录，就像浏览器为标签页所做的那样。页面是 `/notes/42` 这样的路径，`Router.View` 用模式匹配它：模式中的 `{name}` 捕获一个路径段，`{name...}` 捕获其余部分。
 
-路由器是应用状态的一部分：只创建一次，指定最先显示的页面，并保存在字段中。每帧都会运行的视图构建它所显示的页面：
+在应用的状态中创建一次路由器，并在视图中挂载它。传给 `Router.View` 的函数在每个页面首次显示时**只运行一次**，创建该页面保留的元素：
 
 ```go
-// notesApp is the app's state.
 type notesApp struct {
 	router *ui.Router
-	// … the notes and the files
 }
 
 func main() {
@@ -21,97 +19,141 @@ func main() {
 	}
 }
 
-func (app *notesApp) view(c *ui.Context) {
-	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-		app.sidebar(c) // stays as the pages change, see below
-		app.router.View(c, func(r *ui.Route) {
+func (app *notesApp) view() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+		app.sidebar()
+		app.router.View(func(r *ui.Route) {
 			switch {
 			case r.Match("/notes"):
 				r.Title("Notes")
-				app.notes(c)
+				app.notes()
 			case r.Match("/notes/{id}"):
 				r.Title("Note")
-				app.note(c, r.Param("id"))
+				app.note(r.Param("id"))
 			case r.Match("/files/{path...}"):
-				app.files(c, r.Param("path"))
+				app.files(r.Param("path"))
 			default:
-				ui.Text(c, "Not found")
+				ui.Text("Not found")
 			}
 		})
 	})
 }
 ```
 
-`app.notes`、`app.note` 和 `app.files` 是 `notesApp` 的方法，它们构建那些页面，如同 `view` 构建窗口。
+`r.Title` 接收字符串，或给出字符串的信号、记忆值或函数。想为页面设置样式时，`r.Page()` 返回页面的列元素。
 
 ## 前往页面
 
-`Push` 前往一个页面，把它排在当前页面之后；`Replace` 在它的位置显示一个页面；`Back`、`Forward` 和 `Go` 在历史中移动；相对于当前显示页面的路径会像网页中的链接那样解析，因此 `Push("?tab=info")` 改变查询，`Push("edit")` 前往一个同级页面。页面中指向某个路径的[链接](link.md)会在其路由器中前往那里，选中[侧边栏](sidebar.md)的一项会推送对应的页面，如同上面应用的侧边栏那样：
+- `Push(target)` 在当前条目之后导航到新页面（丢弃前进的历史记录）。相对路径的解析方式与网页链接相同（`Push("?tab=info")`、`Push("edit")`、`Push("../")`）。
+- `Replace(target)` 替换当前历史条目，不添加新条目。
+- `Back()`、`Forward()` 和 `Go(n)` 在历史记录中移动。
+- 目标为路径的 [`ui.Link`](link.md) 在其外围的路由器中导航：`ui.Link("Open note", "/notes/42")`。
+
+路由器的读取方法 `Path()`、`Location()`、`Query(name)`、`Title()`、`CanGoBack()` 和 `CanGoForward()` 在绑定或副作用中读取时会像信号一样被跟踪。用一个信号和两个副作用让 [`ui.Sidebar`](sidebar.md) 与路由器同步：
 
 ```go
-func (app *notesApp) sidebar(c *ui.Context) {
-	page := app.router.Path()
-	ui.Sidebar(c, &page, func() {
-		ui.SidebarItem(c, "/notes", nil, "Notes")
-		ui.SidebarItem(c, "/files", nil, "Files")
-	}).Width(220).OnChange(func() {
-		app.router.Push(page)
+func (app *notesApp) sidebar() {
+	page := ui.NewSignal(ui.Untrack(app.router.Path))
+	ui.Effect(func() { page.Set(app.router.Path()) })
+	ui.Effect(func() {
+		if p := page.Get(); p != "" && p != ui.Untrack(app.router.Path) {
+			app.router.Push(p)
+		}
 	})
+	ui.Sidebar(page, func() {
+		ui.SidebarItem("/notes", nil, "Notes")
+		ui.SidebarItem("/files", nil, "Files")
+	}).Style(s.Width(220))
 }
-
-// In a page:
-ui.Link(c, "Open note", "/notes/42")
 ```
 
-`Path`、`Query` 和 `Location` 读取所显示的页面；`Location` 则包含查询，`NewRouter` 接受它，以便应用启动时再次显示这个页面。深度链接（`mygo.App.OnOpenURL`）会推送对应的页面。
+在主线程上修改路由器；在其他 goroutine 中（例如处理深度链接时），调用 `c.Post` 或 `win.Update`。
 
 ## 后退与前进
 
-用户像在浏览器和 Finder 中那样后退和前进：macOS 上的 Cmd+[ 和 Cmd+]，Linux 和 Windows 上的 Alt+Left 和 Alt+Right，鼠标的侧键以及带有这些键的键盘上的按键，macOS 上在触控板上于页面之间滑动，以及[后退和前进按钮](history-buttons.md)，工具栏可以容纳这些按钮，右键单击它们会按标题列出可后退或前进到的页面。按键会交给具有键盘焦点的路由器，没有这样的路由器时则交给窗口的第一个路由器。
+用户可以这样后退和前进：
 
-在[浏览器](browsers.md)中，窗口显示的第一个路由器跟随标签页的历史，记录在 URL 的片段中（`#/notes/42`）：前往一个页面会向浏览器历史添加一个条目，浏览器的后退和前进按钮会在路由器的页面之间切换，带片段的 URL 在打开或重新加载时会显示对应的页面。重新加载后，随着浏览器前往这些页面，路由器也会得知当前页面之前和之后的页面。嵌入另一个页面框架中的应用不会改动标签页的历史。
+- macOS 上的 `Cmd+[` 和 `Cmd+]`，Linux 和 Windows 上的 `Alt+Left` 和 `Alt+Right`。
+- 鼠标的后退和前进键，以及键盘的导航键（`ui.KeyBack`、`ui.KeyForward`）。
+- `ui.BackButton(app.router)` 和 `ui.ForwardButton(app.router)`，它们在 `CanGoBack` 或 `CanGoForward` 为 false 时自动禁用，右键菜单列出可以后退或前进到的页面（见[后退和前进按钮](history-buttons.md)）。
 
-在手机上，`router.SystemStack = true` 把历史显示为系统自己的屏幕栈，顶部是系统的导航栏，显示每页的标题和返回按钮：iOS 上由 UIKit 移动页面，并支持从左边缘轻扫返回；Android 上页面之上是 Material 的工具栏。此时 `InSystemStack` 告诉视图不要再显示自己的栏（见[手机上的界面](../mobile/interface.md#标签页和栈)）。
+在[从右到左](right-to-left.md)的界面中，`Alt+Right` 后退，`Alt+Left` 前进。
+
+## 页面过渡
+
+`Router.Transition` 选择页面如何相互替换：
+
+- `ui.PageAuto`（默认值）在深入时让页面从右侧滑入，例如从 `/notes` 到 `/notes/42`，后退时向右侧滑出，下方的页面朝相反方向稍稍移动；平级的页面，例如从 `/notes` 到 `/settings`，则淡入。在从右到左的界面中，滑动方向镜像。
+- `ui.PageFade` 让页面淡入。
+- `ui.PageNone` 立即显示页面。
+- `ui.PageMatch` 让离开的页面淡出，同时进入的页面淡入，进入页面中带 `Transition.Match` 的元素从离开页面中带相同键的元素所在处移过来（见[过渡](transitions.md#共享元素match)）。
+
+设置了 `Router.Animation` 时，它决定页面如何移动：默认情况下，滑动时在 250 ms 内缓出，淡入时为 150 ms，相互淡化时为 300 ms。桌面要求减少动效时，页面只淡入淡出；`c.DisableAnimations()` 让下一个页面立即显示。页面离开期间，它不接收单击和焦点。在测试中，在新页面中单击之前，先把时钟推进到过渡之后（`tt.Advance(time.Second)`），或者使用 `PageNone`。
+
+## 浏览器历史记录
+
+在浏览器中（`mygo dev -web`、`mygo build -platform web`），窗口挂载的第一个路由器会在 URL 的片段（`#/notes/42`）中跟随标签页的历史记录：它的页面是标签页历史记录的条目，因此浏览器的后退和前进按钮以及重新加载都会前往这些页面，指向某个片段的链接会打开对应的页面。
 
 ## 布局
 
-在 `View` 周围构建的内容，例如侧边栏和工具栏，不随页面切换而改变。页面也可以为其路径下的子页面提供布局，例如设置页面在左侧列出各个设置分类，右侧显示选中的分类：在该路由上调用 `r.View`，即可匹配 `{name...}` 捕获的剩余路径并构建子页面。切换子页面时，外层布局及其状态保留，子页面在其中滑入或淡入；`Param` 也能读取外层布局的通配符参数。设置页面是上面视图中 `switch` 的另一个分支：
+在 `Router.View` 之外构建的任何东西（例如侧边栏或工具栏）在页面变化时保持挂载。对于一组路由共享的布局，例如设置页面中当前分区旁边的分区列表，用末尾的 `{name...}` 通配符匹配，并调用 `r.View`：
 
 ```go
 case r.Match("/settings/{section...}"):
-	ui.Row(c).Grow(1).Children(func() {
-		app.sectionList(c) // pushes "/settings/general", "/settings/fonts"
-		r.View(c, func(r *ui.Route) {
+	ui.Row().Style(s.Grow(1), s.Align(s.Stretch)).Children(func() {
+		app.sectionList() // pushes "/settings/general", "/settings/fonts"
+		r.View(func(r *ui.Route) {
 			switch {
 			case r.Match("/general"):
 				r.Title("General")
-				app.general(c)
+				app.general()
 			case r.Match("/fonts"):
 				r.Title("Fonts")
-				app.fonts(c)
+				app.fonts()
 			}
 		})
 	})
 ```
 
-页面内的第二个 `Router`，放在单独的字段中，就有自己的历史，如同分栏视图的详情深入下一页时，旁边的列表保持不变。
+内部页面切换时，布局保持挂载，内部页面可以用 `r.Param` 读取外层的通配符。页面中的第二个 `ui.Router` 保存它自己独立的历史记录。
 
 ## 页面保留其状态
 
-页面在历史中时，其元素会保留状态，前后各十个页面：回到某个页面时，会发现它仍停在原来的滚动位置，文本和键盘焦点也都在原处。带另一个查询的路径是同一个页面，位于历史的另一个条目中，保留其状态，如同标签页或搜索位于查询中的页面。
+路由器会让当前条目两侧各最多 10 个页面保持挂载（隐藏），因此后退时无需重建页面，就能恢复滚动位置、局部信号、键入的文本和焦点。
 
-## 焦点与屏幕阅读器
+导航到同一路径、但查询字符串不同时，会在新的历史条目中保留同一个已挂载的页面。在绑定或副作用中用 `r.Query("tab")` 以响应式方式读取查询参数，让页面就地更新。
 
-切换页面会将键盘焦点移到该页面上次获得焦点的元素；如果没有，则移到页面本身，再按 Tab 可进入其中，屏幕阅读器会朗读页面的 `Title`。如果焦点在切换的页面之外，例如在侧边栏或外层布局的页面列表中，则保留原焦点，屏幕阅读器仍会朗读新页面的标题。
+## 焦点
 
-## 过渡
+导航到某个页面会把键盘焦点移入其中：恢复之前在那里拥有焦点的元素，或者聚焦页面本身。焦点在路由器之外时（例如在选择页面的侧边栏中），焦点保持原位，屏幕阅读器会播报新页面的标题（`r.Title`）。
 
-更深的路径中的页面，例如 `/notes` 之后的 `/notes/42`，会从右侧滑入，盖在它离开的页面上，返回时从左侧滑回；其他页面淡入。系统设置了减少动效时，所有页面都淡入，`router.Transition = ui.TransitionNone` 会立即显示它们。离开的页面在滑动时不接收指针或键盘输入。
+## 手机
 
-`router.Transition = ui.TransitionMatch` 让离开的页面淡出，同时新页面淡入，两页中共有的 [`Match`](transitions.md#共享元素) 元素会从一处移动到另一处，如同 Keynote 的 Magic Move：例如照片的缩略图展开成它的页面。飞行的元素（`Fly`）会越过两个页面，离开页面中的元素会随新页面中的元素一起移动并淡出，到达后不再显示。
+在手机上，手指可以让页面返回。在 iOS 上，从屏幕左边缘（从右到左的界面中是右边缘）滑动，当前页面会从前一页上移开，前一页显示在它下面：滑过一半或滑得快时松手就返回，否则页面滑回原处。Android 的预测性返回会随着手势把页面移动一部分，返回时页面从那里继续滑走。会滑动的页面（`ui.PageAuto`，且系统没有要求减少动态效果）跟随手指；其他页面在手指抬起时返回。移动的是返回键所返回的那个路由器的页面：页面里的路由器先于它外面的路由器；当打开的东西（例如面板或菜单）接收系统的返回时，页面不动。
 
-`router.Animation` 设置页面动画，可使用弹簧或曲线（见[动效](motion.md)），替代默认的缓出动画：滑动 250 毫秒、淡入 150 毫秒、交叉淡入淡出 300 毫秒：
+设置 `SystemStack` 后，手机会把路由器的页面显示为系统自己的屏幕栈，位于系统导航栏之下，导航栏显示每页的标题和返回按钮：在 iOS 上由 UIKit 移动页面，并带有它自己的边缘滑动；在 Android 上，Material 的工具栏显示在页面之上，由路由器滑动页面。请在路由器的 `View` 之前设置它，并只用于窗口的第一个路由器，其视图占满窗口；当 `InSystemStack` 报告为真时不要显示自己的栏。在桌面和浏览器中它不改变任何东西：
 
 ```go
-router.Animation = &ui.Snappy
+app.router.SystemStack = true
+ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+	if !app.router.InSystemStack() {
+		ui.Row().Children(func() {
+			ui.BackButton(app.router)
+			ui.Text(app.router.Title)
+		})
+	}
+	app.router.View(func(r *ui.Route) {
+		switch {
+		case r.Match("/"):
+			r.Title("Notes")
+			app.list()
+		case r.Match("/notes/{id}"):
+			r.Title("Note")
+			r.HideTabs(app.fullScreen)
+			app.note(r.Param("id"))
+		}
+	})
+})
 ```
+
+`r.HideTabs` 在页面显示时隐藏标签栏，就像 UIKit 的 `hidesBottomBarWhenPushed`，用于想要整个屏幕高度的页面：它接受一个 bool，或给出 bool 的信号、memo 或函数，在页面进入栈时读取。路由器的第一页显示在窗口本身中，标签栏属于窗口，因此第一页从不隐藏它（参见[手机上的界面](../mobile/interface.md#标签页和栈)）。

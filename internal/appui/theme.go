@@ -9,6 +9,7 @@ import (
 
 	"github.com/Team-Quaver/quaver-astra/internal/colorprobe"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,31 +17,31 @@ import (
 // 这是 Astra 自己的视觉口径：像一张放在工作台上的唱片封套，而不是一块
 // 悬浮的 macOS 面板。
 type palette struct {
-	bg, card, side     ui.Color
-	ink, ink2          ui.Color
-	hover, line, heart ui.Color
+	bg, card, side     style.Color
+	ink, ink2          style.Color
+	hover, line, heart style.Color
 }
 
 var (
 	palLight = palette{
-		bg:    ui.Hex("#f3efe6"),
-		card:  ui.Hex("#fbf8f1"),
-		side:  ui.Hex("#e9e3d7"),
-		ink:   ui.Hex("#1d201c"),
-		ink2:  ui.Hex("#686a61"),
-		hover: ui.Hex("#e7e1d5"),
-		line:  ui.Hex("#d4cdbf"),
-		heart: ui.Hex("#d94b54"),
+		bg:    style.Hex("#f3efe6"),
+		card:  style.Hex("#fbf8f1"),
+		side:  style.Hex("#e9e3d7"),
+		ink:   style.Hex("#1d201c"),
+		ink2:  style.Hex("#686a61"),
+		hover: style.Hex("#e7e1d5"),
+		line:  style.Hex("#d4cdbf"),
+		heart: style.Hex("#d94b54"),
 	}
 	palDark = palette{
-		bg:    ui.Hex("#101412"),
-		card:  ui.Hex("#1a201c"),
-		side:  ui.Hex("#151a16"),
-		ink:   ui.Hex("#ece8dc"),
-		ink2:  ui.Hex("#9d9f94"),
-		hover: ui.Hex("#252c27"),
-		line:  ui.Hex("#374039"),
-		heart: ui.Hex("#ef666f"),
+		bg:    style.Hex("#101412"),
+		card:  style.Hex("#1a201c"),
+		side:  style.Hex("#151a16"),
+		ink:   style.Hex("#ece8dc"),
+		ink2:  style.Hex("#9d9f94"),
+		hover: style.Hex("#252c27"),
+		line:  style.Hex("#374039"),
+		heart: style.Hex("#ef666f"),
 	}
 )
 
@@ -50,7 +51,7 @@ const (
 )
 
 // defaultAccent 是不依赖封面、桌面主题或用户配置的 Quaver 默认青色。
-var defaultAccent = ui.Hex("#19c2d8")
+var defaultAccent = style.Hex("#19c2d8")
 
 // npBase 是正在播放页的兜底底色，npScrim* 是它的压暗遮罩（上→下）。
 //
@@ -58,22 +59,22 @@ var defaultAccent = ui.Hex("#19c2d8")
 // .np-scrim 的口径）：封面底色任意，深色遮罩 + 白字永远压得住。
 // 遮罩只做轻度压暗——底图已经铺满模糊封面，压太狠会把封面氛围色也吃掉。
 var (
-	npBase                = ui.Hex("#0b0e19")
-	npScrimTop            = ui.RGBA(0, 0, 0, 0.2)
-	npScrimBottom         = ui.RGBA(0, 0, 0, 0.52)
+	npBase                = style.Hex("#0b0e19")
+	npScrimTop            = style.RGBA(0, 0, 0, 0.2)
+	npScrimBottom         = style.RGBA(0, 0, 0, 0.52)
 	npBlurOpacity float32 = 0.55
 )
 
 // npPop* 是正在播放页浮层（⋮ 菜单、音频流信息）的深玻璃口径，对齐主项目
 // .np-menu / .np-qinfo：这一页恒为深色，浮层跟着走白字，不随明暗主题翻面。
 var (
-	npPopBg     = ui.RGBA(0x10, 0x13, 0x1c, 0.85) // #10131cd9
-	npPopBorder = ui.RGBA(255, 255, 255, 0.1)     // #ffffff1a
-	npPopText   = ui.Hex("#ffffff")               // 悬停/强调字
-	npPopDim    = ui.RGBA(255, 255, 255, 0.73)    // #fffb 常规项字
-	npPopText2  = ui.RGBA(255, 255, 255, 0.53)    // #fff8 次级字
-	npPopHover  = ui.RGBA(255, 255, 255, 0.08)    // #ffffff14 项悬停底
-	npPopLine   = ui.RGBA(255, 255, 255, 0.1)     // 头行下的分隔线
+	npPopBg     = style.RGBA(0x10, 0x13, 0x1c, 0.85) // #10131cd9
+	npPopBorder = style.RGBA(255, 255, 255, 0.1)     // #ffffff1a
+	npPopText   = style.Hex("#ffffff")               // 悬停/强调字
+	npPopDim    = style.RGBA(255, 255, 255, 0.73)    // #fffb 常规项字
+	npPopText2  = style.RGBA(255, 255, 255, 0.53)    // #fff8 次级字
+	npPopHover  = style.RGBA(255, 255, 255, 0.08)    // #ffffff14 项悬停底
+	npPopLine   = style.RGBA(255, 255, 255, 0.1)     // 头行下的分隔线
 )
 
 // tintState 是封面取色的动态主题色。
@@ -81,8 +82,8 @@ type tintState struct {
 	mu     sync.Mutex
 	ok     bool
 	res    colorprobe.Result
-	accent ui.Color
-	glow   ui.Color
+	accent style.Color
+	glow   style.Color
 }
 
 func (t *tintState) set(r colorprobe.Result, dark bool) {
@@ -91,8 +92,8 @@ func (t *tintState) set(r colorprobe.Result, dark bool) {
 	t.mu.Lock()
 	t.ok = true
 	t.res = r
-	t.accent = ui.RGB(rr, gg, bb)
-	t.glow = ui.RGB(g1, g2, g3)
+	t.accent = style.RGB(rr, gg, bb)
+	t.glow = style.RGB(g1, g2, g3)
 	t.mu.Unlock()
 }
 
@@ -102,7 +103,7 @@ func (t *tintState) result() (colorprobe.Result, bool) {
 	return t.res, t.ok
 }
 
-func (t *tintState) get() (accent, glow ui.Color, ok bool) {
+func (t *tintState) get() (accent, glow style.Color, ok bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.accent, t.glow, t.ok
@@ -122,7 +123,8 @@ func (t *tintState) reset() {
 // XDG portal 的 color-scheme —— 深色桌面上 portal 说是深色，于是「强制浅色」
 // 被 portal 覆盖，浅色模式完全无法生效（详见 setTheme 的注释）。
 // 这里自己拿主意，跨平台行为一致。
-func (a *App) appearance(c *ui.Context) bool {
+func (a *App) appearance() bool {
+	c := ui.Current()
 	switch a.Conf.String("Style.Theme", "system") {
 	case "light":
 		return false
@@ -142,14 +144,14 @@ var fontScale float32 = 1
 func fz(v float32) float32 { return v * fontScale }
 
 // styleAccent 把强调色派生成悬停/按下态：深色提亮、浅色压暗。
-func styleAccent(t *ui.Theme, accent ui.Color, dark bool) {
+func styleAccent(t *ui.Theme, accent style.Color, dark bool) {
 	accent.A = 255
 	t.Accent = accent
 	t.Selection = accent.Alpha(0.25)
 	t.Focus = accent.Alpha(0.55)
 	// 自定义色和系统色可能很亮（例如黄色、青色），固定白字会失去可读性。
 	// 在黑白中选择 WCAG 对比度更高的一边。
-	black, white := ui.Hex("#18181b"), ui.Hex("#ffffff")
+	black, white := style.Hex("#18181b"), style.Hex("#ffffff")
 	if colorLuminance(accent) > 0.179 { // 黑/白对比度相等的亮度分界
 		t.AccentText = black
 	} else {
@@ -165,7 +167,7 @@ func styleAccent(t *ui.Theme, accent ui.Color, dark bool) {
 }
 
 // colorLuminance 返回 WCAG 相对亮度。
-func colorLuminance(c ui.Color) float64 {
+func colorLuminance(c style.Color) float64 {
 	linear := func(v uint8) float64 {
 		s := float64(v) / 255
 		if s <= 0.04045 {
@@ -178,7 +180,7 @@ func colorLuminance(c ui.Color) float64 {
 
 // parseAccentColor 解析配置中的 #rgb/#rgba/#rrggbb/#rrggbbaa。强调色始终
 // 按不透明色使用；损坏或手工写错的配置不会让 ui.Hex panic。
-func parseAccentColor(s string) (ui.Color, bool) {
+func parseAccentColor(s string) (style.Color, bool) {
 	h := strings.TrimPrefix(strings.TrimSpace(s), "#")
 	switch len(h) {
 	case 3, 4:
@@ -186,28 +188,28 @@ func parseAccentColor(s string) (ui.Color, bool) {
 		for i := range len(h) {
 			v, err := strconv.ParseUint(h[i:i+1], 16, 8)
 			if err != nil {
-				return ui.Color{}, false
+				return style.Color{}, false
 			}
 			if i < len(rgb) {
 				rgb[i] = uint8(v) * 17
 			}
 		}
-		return ui.RGB(rgb[0], rgb[1], rgb[2]), true
+		return style.RGB(rgb[0], rgb[1], rgb[2]), true
 	case 6, 8:
 		v, err := strconv.ParseUint(h, 16, 32)
 		if err != nil {
-			return ui.Color{}, false
+			return style.Color{}, false
 		}
 		if len(h) == 8 {
 			v >>= 8 // 配置可兼容 #rrggbbaa，但强调色固定不透明。
 		}
-		return ui.RGB(uint8(v>>16), uint8(v>>8), uint8(v)), true
+		return style.RGB(uint8(v>>16), uint8(v>>8), uint8(v)), true
 	default:
-		return ui.Color{}, false
+		return style.Color{}, false
 	}
 }
 
-func accentHex(c ui.Color) string {
+func accentHex(c style.Color) string {
 	return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
 }
 
@@ -224,7 +226,8 @@ func (a *App) accentMode() string {
 
 // configuredAccent 返回本帧的强调色和播放进度辅色。封面模式保留取色器
 // 调出的 glow；其余模式让进度条与控件使用同一个用户选择的颜色。
-func (a *App) configuredAccent(c *ui.Context) (accent, glow ui.Color) {
+func (a *App) configuredAccent() (accent, glow style.Color) {
+	c := ui.Current()
 	accent = defaultAccent
 	glow = defaultAccent
 	switch a.accentMode() {
@@ -253,7 +256,7 @@ func (a *App) configuredAccent(c *ui.Context) (accent, glow ui.Color) {
 // 正文色在浅/深两套主题下都是 10:1 以上的对比度（有回归测试守着）。
 //
 // 悬停时预演红心色（告诉用户点下去会变成什么），已收藏则是实心红心。
-func heartStyle(loved, hover bool, t *ui.Theme) (icon string, col ui.Color) {
+func heartStyle(loved, hover bool, t *ui.Theme) (icon string, col style.Color) {
 	switch {
 	case loved:
 		return "heartFill", t.Danger
@@ -297,9 +300,10 @@ func (a *App) lyricFontFamily() string {
 }
 
 // buildTheme 组装 Quaver 风格主题（明暗、系统字号和可选强调色）。
-func (a *App) buildTheme(c *ui.Context) *ui.Theme {
+func (a *App) buildTheme() *ui.Theme {
+	c := ui.Current()
 	base := c.Theme()
-	dark := a.appearance(c)
+	dark := a.appearance()
 	a.dark.Store(dark)
 	p := palLight
 	if dark {
@@ -317,7 +321,7 @@ func (a *App) buildTheme(c *ui.Context) *ui.Theme {
 	t.Radius = 10
 	// 强调色（含悬停/按下/选择/焦点环）统一从用户选择解析，避免某些
 	// 状态退回 MyGo 默认蓝。
-	accent, glow := a.configuredAccent(c)
+	accent, glow := a.configuredAccent()
 	styleAccent(&t, accent, dark)
 	a.glowNow = glow
 

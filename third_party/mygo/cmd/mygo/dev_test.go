@@ -503,6 +503,7 @@ func TestDevConfig(t *testing.T) {
 // The development app wears the icon's -dev sibling, when it exists, which
 // does not ship among the resources.
 func TestDevIcon(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
 		"mygo.json":          `{"name": "Todo"}`,

@@ -273,7 +273,7 @@ mygo.NewWindow(mygo.WindowOptions{
 })
 ```
 
-完整的自定义标题栏见 `examples/frameless`。原生 UI 以同样的方式显示材质（[Vibrancy](ui/windows.md#材质)），正如 `examples/vibrancy` 用内嵌标题栏下方的半透明侧边栏所展示的那样。
+完整的自定义标题栏见 `examples/frameless`。原生 UI 以同样的方式显示材质（[Vibrancy](ui/windows.md#活力效果)），正如 `examples/vibrancy` 用内嵌标题栏下方的半透明侧边栏所展示的那样。
 
 ## 拖放的文件
 
@@ -358,7 +358,7 @@ const off = onPreferences(apply);
 }
 ```
 
-窗口本身或其某个浮出窗口具有键盘焦点时，该窗口就是活动的：窗口的浮出窗口不会让窗口失去活动状态，而在同样的情况下，DOM 焦点会离开页面。面板、没有父窗口的浮出窗口，以及 `SetActiveAppearance` 始终保持活动的窗口，都是活动的。页面一开始是活动的，DOM 就绪后才会被告知相反的状态；`mygo-runtime` 的 `windowActive()` 读取状态，`onWindowActive` 会告知它的变化。透明页面后面的材质会自行跟随（macOS 上在面板和浮出窗口之外的窗口中，Windows 上是 Mica）。显示它的窗口见[原生 UI](ui/windows.md#活动与非活动窗口)。
+窗口本身或其某个浮出窗口具有键盘焦点时，该窗口就是活动的：窗口的浮出窗口不会让窗口失去活动状态，而在同样的情况下，DOM 焦点会离开页面。面板、没有父窗口的浮出窗口，以及 `SetActiveAppearance` 始终保持活动的窗口，都是活动的。页面一开始是活动的，DOM 就绪后才会被告知相反的状态；`mygo-runtime` 的 `windowActive()` 读取状态，`onWindowActive` 会告知它的变化。透明页面后面的材质会自行跟随（macOS 上在面板和浮出窗口之外的窗口中，Windows 上是 Mica）。显示它的窗口见[原生 UI](ui/windows.md#活动隐藏和区域)。
 
 ## 调整自身窗口大小的页面
 

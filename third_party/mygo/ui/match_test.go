@@ -6,223 +6,247 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/scene"
-	"github.com/egoist/mygo/internal/text"
+	"github.com/egoist/mygo/style"
 )
 
 // matchTile is the identity of the tiles of these tests.
 type matchTile struct{ id int }
 
-// linear flies over 100 ms, along a line, to read how far things went.
-var linear = ElementTransition{Duration: 100 * time.Millisecond, Ease: Linear, Match: matchTile{1}, Fly: true}
+// flying flies over 100 ms, along a line, to read how far things went.
+var flying = &Transition{Animation: lin100, Match: matchTile{1}, Fly: true}
 
-// lifted returns the elements flying, which paint over the rest of their
-// layer, in their order.
-func lifted(tt *Tester) []*node {
-	m, _ := tt.rt.matches.(*matches)
-	if m == nil {
-		return nil
-	}
-	var ls []*node
-	for _, l := range m.lifted {
-		ls = append(ls, l.e)
-	}
-	return ls
+// boxAt is a style placing an element at x, y in its parent, w×h.
+func boxAt(x, y, w, h float32) style.Attr {
+	return style.Of(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h))
 }
 
-func within(a, b, eps float32) bool { return a-b <= eps && b-a <= eps }
+// with returns s with more's attributes after its own.
+func with(s, more style.Attr) style.Attr { return style.Of(s, more) }
+
+// leaving reports whether ref, made before, still shows as it leaves.
+func leaving(tt *Tester, ref movingRef) bool {
+	return tt.e.alive(ref.id, ref.gen) && tt.e.leaves(ref.id)
+}
+
+// refOf returns a reference to the node labeled s.
+func refOf(tt *Tester, s string) movingRef {
+	id := tt.find(s)
+	return movingRef{id, tt.e.n(id).gen}
+}
+
+// clickNow clicks at p, in the window's DIPs, without a frame after.
+func clickNow(tt *Tester, p Point) {
+	for _, k := range []platform.SurfaceEventKind{platform.PointerMove, platform.PointerDown, platform.PointerUp} {
+		tt.pev(platform.SurfaceEvent{Kind: k, X: float64(p.X), Y: float64(p.Y), Clicks: 1})
+	}
+}
+
+// flown reports whether id flies over its layer.
+func flown(tt *Tester, id nodeID) bool { return tt.e.n(id).lifted }
+
+// flights returns the elements flying over root, in the order they paint.
+func flights(tt *Tester, root nodeID) []nodeID {
+	t, _ := tt.e.matches.(*matchTable)
+	if t == nil {
+		return nil
+	}
+	return slices.Clone(t.lifted(tt.e, root))
+}
+
+// opacityOf returns the opacity id shows at.
+func opacityOf(tt *Tester, id nodeID) float32 {
+	if o, ok := tt.e.paintStyle(id).Opacity.Value(); ok {
+		return o
+	}
+	return 1
+}
 
 func TestMatchMovesTheLook(t *testing.T) {
-	detail := false
-	tt, now := clockTester(func(c *context) {
-		coreBox(c).Size(400, 300).Children(func() {
-			if !detail {
-				keep("thumb", coreBox(c).Key("thumb")).Absolute().Left(20).Top(20).Size(40, 40).Radius(4).Opacity(0.5).
-					TextColor(RGB(255, 0, 0)).Rotate(90).Transition(linear)
-				return
-			}
-			keep("hero", coreBox(c).Key("hero")).Absolute().Left(100).Top(100).Size(200, 100).Radius(20).
-				TextColor(RGB(0, 0, 255)).Transition(linear)
+	detail := NewSignal(false)
+	tt := NewTester(func() {
+		Box().Style(style.Width(400), style.Height(300)).Children(func() {
+			Show(detail, func() {
+				Box().Label("hero").Style(with(boxAt(100, 100, 200, 100), style.Of(style.Radius(20), style.TextColor(style.RGB(0, 0, 255)), Animate(flying))))
+			}, func() {
+				Box().Label("thumb").Style(with(boxAt(20, 20, 40, 40), style.Of(style.Radius(4), style.Opacity(0.5), style.TextColor(style.RGB(255, 0, 0)), style.Rotate(90), Animate(flying))))
+			})
 		})
 	}, 400, 300)
-	detail = true
+	detail.Set(true)
 	tt.Frame()
-	*now = now.Add(50 * time.Millisecond)
-	tt.Frame()
-	hero := keyed(tt, "hero")
-	if hero.radius[0] != 12 {
-		t.Errorf("halfway, the hero's corners are %v", hero.radius)
+	tt.Advance(34 * time.Millisecond) // 50 ms in
+	hero := tt.find("hero")
+	st := tt.e.paintStyle(hero)
+	if r := tt.e.shownRect(hero); !nearRect(r, Rect{60, 60, 120, 70}) {
+		t.Errorf("halfway, the hero is at %v", r)
 	}
-	// Opaque by half the way, crossfading.
-	if !hero.opacitySet || !within(hero.opacity, 0.75, 0.01) {
-		t.Errorf("halfway, the hero's opacity is %v", hero.opacity)
+	if !within(st.Radius, 12, 0.01) {
+		t.Errorf("halfway, the hero's corners are %v", st.Radius)
 	}
-	if c := hero.resolvedText().color; c.R < 100 || c.B < 100 || c.R > 160 || c.B > 160 {
+	// Opaque by half the way, crossfading, from the thumbnail's half.
+	if o := opacityOf(tt, hero); !within(o, 0.75, 0.01) {
+		t.Errorf("halfway, the hero's opacity is %v", o)
+	}
+	if c := st.TextColor; c.R < 100 || c.B < 100 || c.R > 160 || c.B > 160 {
 		t.Errorf("halfway, the hero's text is %v", c)
 	}
-	if d := decompose(hero.transform.m); !within(float32(d[2]*180/math.Pi), 45, 0.5) {
-		t.Errorf("halfway, the hero is turned by %v degrees", d[2]*180/math.Pi)
+	if !within(st.Pose.Rotate, 45, 0.5) {
+		t.Errorf("halfway, the hero is turned by %v degrees", st.Pose.Rotate)
 	}
-	*now = now.Add(time.Second)
-	tt.Frame()
-	hero = keyed(tt, "hero")
-	if hero.radius[0] != 20 || hero.opacitySet && hero.opacity != 1 || hero.transform.set() || hero.resolvedText().color != RGB(0, 0, 255) {
-		t.Errorf("once over, the hero looks as %v, %v, %+v, %v", hero.radius, hero.opacity, hero.transform, hero.resolvedText().color)
+	settle(tt)
+	st = tt.e.paintStyle(hero)
+	if st.Radius != 20 || opacityOf(tt, hero) != 1 || st.Pose != (style.Transform{}) || st.TextColor != style.RGB(0, 0, 255) {
+		t.Errorf("once over, the hero looks as %v, %v, %+v, %v", st.Radius, st.Opacity, st.Pose, st.TextColor)
 	}
 }
 
 func TestMatchCrossfades(t *testing.T) {
-	detail := false
-	tr := linear
-	tr.Exit = &Motion{Y: 50}
-	tt, now := clockTester(func(c *context) {
-		coreBox(c).Size(400, 300).Children(func() {
-			keep("grid", coreBox(c).Key("grid")).Absolute().Size(200, 200).Children(func() {
-				if !detail {
-					keep("thumb", coreBox(c).Key("thumb")).Size(40, 40).Background(RGB(255, 0, 0)).Transition(tr).Children(func() {
-						coreBox(c).Size(20, 20).Background(RGB(0, 255, 0))
+	detail := NewSignal(false)
+	exit := style.Y(50)
+	tt := NewTester(func() {
+		Box().Style(style.Width(400), style.Height(300)).Children(func() {
+			Box().Label("grid").Style(boxAt(0, 0, 200, 200)).Children(func() {
+				Show(func() bool { return !detail.Get() }, func() {
+					Box().Label("thumb").Style(style.Width(40), style.Height(40), style.Background(style.RGB(255, 0, 0)), Animate(flying), style.Exit(exit)).Children(func() {
+						Box().Style(style.Width(20), style.Height(20), style.Background(style.RGB(0, 255, 0)))
 					})
-				}
+				})
 			})
-			if detail {
-				keep("hero", coreBox(c).Key("hero")).Absolute().Left(200).Top(100).Size(200, 100).Background(RGB(0, 0, 255)).Transition(tr)
-			}
+			Show(detail, func() {
+				Box().Label("hero").Style(with(boxAt(200, 100, 200, 100), style.Of(style.Background(style.RGB(0, 0, 255)), Animate(flying), style.Exit(exit))))
+			})
 		})
 	}, 400, 300)
-	thumbID := keyed(tt, "thumb").id
-	detail = true
+	thumb := refOf(tt, "thumb")
+	detail.Set(true)
 	tt.Frame()
 	// The thumbnail goes with the hero, not as its Exit says.
-	for g := keyed(tt, "grid").first; g != nil; g = g.next {
-		t.Errorf("the thumbnail goes as its Exit says, as %+v", g)
+	if !leaving(tt, thumb) {
+		t.Fatal("the thumbnail does not go with the hero")
 	}
-	ls := lifted(tt)
-	if len(ls) != 2 || ls[0].id != thumbID || ls[0].leaving == 0 || ls[1] != keyed(tt, "hero") {
-		t.Fatalf("on the way, %d elements paint over the window", len(ls))
+	if p := tt.e.paintStyle(thumb.id).Pose; p.Y != 0 {
+		t.Errorf("the thumbnail goes as its Exit says: %+v", p)
 	}
 	// Under the hero, transparent at first, the thumbnail as it was.
 	if p := tt.Image().RGBAAt(10, 10); p.G < 250 || p.R > 10 {
 		t.Errorf("at first, the thumbnail's content is %v", p)
 	}
-	*now = now.Add(75 * time.Millisecond)
-	tt.Frame()
-	ls = lifted(tt)
-	if len(ls) != 2 || !within(ls[0].opacity, 1-0.25/0.45, 0.01) || keyed(tt, "hero").opacity != 1 {
-		t.Fatalf("three quarters of the way, the thumbnail's opacity is %v, the hero's %v", ls[0].opacity, keyed(tt, "hero").opacity)
+	tt.Advance(59 * time.Millisecond) // 75 ms in
+	hero := tt.find("hero")
+	if o := opacityOf(tt, thumb.id); !within(o, 1-0.25/0.45, 0.01) || opacityOf(tt, hero) != 1 {
+		t.Fatalf("three quarters of the way, the thumbnail's opacity is %v, the hero's %v", o, opacityOf(tt, hero))
 	}
-	if b := ls[0].Bounds(); !nearRect(b, keyed(tt, "hero").Bounds()) {
-		t.Errorf("the thumbnail is at %v, not with the hero at %v", b, keyed(tt, "hero").Bounds())
+	if a, b := tt.e.shownBox(thumb.id), tt.e.shownBox(hero); !nearRect(a, b) {
+		t.Errorf("the thumbnail is at %v, not with the hero at %v", a, b)
 	}
-	*now = now.Add(time.Second)
-	tt.Frame()
-	if len(lifted(tt)) != 0 {
-		t.Errorf("once over, %d elements still paint over the window", len(lifted(tt)))
+	settle(tt)
+	if leaving(tt, thumb) {
+		t.Error("once over, the thumbnail stays")
 	}
-	for g := tt.rt.c.root.first; g != nil; g = g.next {
-		if g.leaving != 0 {
-			t.Errorf("once over, a copy of %d stays", g.id)
-		}
+	if tt.Animating() {
+		t.Error("once over, the window still animates")
 	}
 }
 
 func TestMatchPaintsOverTheWindow(t *testing.T) {
-	detail := false
-	tr := linear
-	tt, now := clockTester(func(c *context) {
-		coreBox(c).Size(300, 100).Children(func() {
-			coreBox(c).Key("a").Absolute().Size(100, 100).Clip().Children(func() {
-				if !detail {
-					coreBox(c).Key("thumb").Absolute().Left(10).Top(10).Size(20, 20).Background(RGB(0, 0, 255)).Transition(tr)
-				}
+	detail := NewSignal(false)
+	clicked := ""
+	tt := NewTester(func() {
+		Box().Style(style.Width(300), style.Height(100)).Children(func() {
+			Box().Style(with(boxAt(0, 0, 100, 100), style.Overflow(style.Clip))).Children(func() {
+				Show(func() bool { return !detail.Get() }, func() {
+					Box().Style(with(boxAt(10, 10, 20, 20), style.Of(style.Background(style.RGB(0, 0, 255)), Animate(flying))))
+				})
 			})
-			coreBox(c).Key("b").Absolute().Left(150).Size(150, 100).Clip().Children(func() {
-				if detail {
-					coreBox(c).Key("hero").Absolute().Left(25).Top(10).Size(100, 80).Background(RGB(0, 0, 255)).Transition(tr)
-				}
+			Box().Style(with(boxAt(150, 0, 150, 100), style.Overflow(style.Clip))).Children(func() {
+				Show(detail, func() {
+					Box().Label("hero").OnClick(func() { clicked = "hero" }).
+						Style(with(boxAt(25, 10, 100, 80), style.Of(style.Background(style.RGB(0, 0, 255)), Animate(flying))))
+				})
 			})
 			// Over both, as later.
-			coreBox(c).Key("cover").Absolute().Left(100).Size(50, 100).Background(RGB(0, 255, 0))
+			Box().Label("cover").OnClick(func() { clicked = "cover" }).
+				Style(with(boxAt(100, 0, 50, 100), style.Background(style.RGB(0, 255, 0))))
 		})
 	}, 300, 100)
-	detail = true
+	detail.Set(true)
 	tt.Frame()
-	*now = now.Add(50 * time.Millisecond)
-	tt.Frame()
+	tt.Advance(34 * time.Millisecond) // 50 ms in
 	// Halfway, at (92.5, 10) 60×50: over the cover, out of b's clip.
 	if p := tt.Image().RGBAAt(120, 30); p.B < 250 || p.G > 5 {
 		t.Errorf("halfway, the hero shows under the cover or clipped: %v", p)
 	}
-	*now = now.Add(time.Second)
-	tt.Frame()
+	// It takes the pointer where it shows.
+	for _, c := range []struct {
+		at   Point
+		want string
+	}{{Point{120, 30}, "hero"}, {Point{97, 30}, "hero"}, {Point{120, 80}, "cover"}} {
+		clicked = ""
+		clickNow(tt, c.at)
+		if clicked != c.want {
+			t.Errorf("halfway, a click at %v clicks %q, not %q", c.at, clicked, c.want)
+		}
+	}
+	settle(tt)
 	if p := tt.Image().RGBAAt(120, 30); p.G < 250 {
 		t.Errorf("once over, the cover shows %v", p)
 	}
+	clicked = ""
+	tt.ClickAt(Point{120, 30})
+	if clicked != "cover" {
+		t.Errorf("once over, a click on the cover clicks %q", clicked)
+	}
 }
 
-func TestMatchTakesThePointerWhereItShows(t *testing.T) {
-	detail := false
-	clicked := ""
-	tt, now := clockTester(func(c *context) {
-		coreBox(c).Size(300, 100).Children(func() {
-			coreBox(c).Key("a").Absolute().Size(100, 100).Clip().Children(func() {
-				if !detail {
-					coreBox(c).Key("thumb").Absolute().Left(10).Top(10).Size(20, 20).Background(RGB(0, 0, 255)).Transition(linear)
-				}
-			})
-			coreBox(c).Key("b").Absolute().Left(150).Size(150, 100).Clip().Children(func() {
-				if detail && coreBox(c).Key("hero").Absolute().Left(25).Top(10).Size(100, 80).Background(RGB(0, 0, 255)).Transition(linear).Clicked() {
-					clicked = "hero"
-				}
-			})
-			if coreBox(c).Key("cover").Absolute().Left(100).Size(50, 100).Background(RGB(0, 255, 0)).Clicked() {
-				clicked = "cover"
+// shownGlyphs returns the glyphs of the last frame where they show, in
+// device pixels.
+func shownGlyphs(tt *Tester) []scene.Glyph {
+	s := tt.scene()
+	var out []scene.Glyph
+	for _, op := range s.Ops {
+		if op.Kind != scene.OpGlyphs {
+			continue
+		}
+		for _, g := range s.Glyphs[op.Start:op.End] {
+			if m := g.Transform; m.Set {
+				g.X, g.Y = m.Point(g.X, g.Y)
 			}
-		})
-	}, 300, 100)
-	detail = true
-	tt.Frame()
-	*now = now.Add(50 * time.Millisecond)
-	tt.Frame()
-	// Halfway, at (92.5, 10) 60×50: over the cover, out of b's clip.
-	for _, c := range []struct {
-		x, y float32
-		want string
-	}{{120, 30, "hero"}, {97, 30, "hero"}, {120, 80, "cover"}} {
-		clicked = ""
-		tt.ClickAt(c.x, c.y)
-		if clicked != c.want {
-			t.Errorf("halfway, a click at %v, %v clicks %q, not %q", c.x, c.y, clicked, c.want)
+			if m := op.Transform; m.Set {
+				g.X, g.Y = m.Point(g.X, g.Y)
+			}
+			g.Transform = scene.Affine{}
+			out = append(out, g)
 		}
 	}
+	return out
 }
 
 func TestMatchMovesItsTextAsOne(t *testing.T) {
-	detail := false
-	tr := ElementTransition{Animation: &Snappy, Match: matchTile{1}, Fly: true}
-	tt, now := clockTester(func(c *context) {
-		coreBox(c).Size(400, 300).Children(func() {
-			x, y := float32(10.3), float32(10.6)
-			if detail {
-				x, y = 100.2, 100.7
-			}
-			coreBox(c).Key(detail).Absolute().Left(x).Top(y).Size(120, 40).Padding(8).Transition(tr).Children(func() {
-				coreText(c, "Hello").FontSize(14)
-			})
+	detail := NewSignal(false)
+	tr := &Transition{Animation: Snappy, Match: matchTile{1}, Fly: true}
+	card := func(x, y float32) {
+		Box().Style(with(boxAt(x, y, 120, 40), style.Of(style.Padding(8), Animate(tr)))).Children(func() {
+			Text("Hello").Style(style.FontSize(14))
+		})
+	}
+	tt := NewTester(func() {
+		Box().Style(style.Width(400), style.Height(300)).Children(func() {
+			Show(detail, func() { card(100.2, 100.7) }, func() { card(10.3, 10.6) })
 		})
 	}, 400, 300)
 	tt.SetScale(2)
-	tt.Frame()
-	detail = true
+	detail.Set(true)
 	var frames [][]scene.Glyph
 	for range 120 {
-		*now = now.Add(time.Second / 60)
 		tt.Frame()
-		if len(lifted(tt)) == 0 {
+		if !tt.Animating() {
 			break
 		}
-		frames = append(frames, slices.Clone(tt.rt.scene.Glyphs))
+		frames = append(frames, slices.Clone(tt.scene().Glyphs))
 	}
-	rest := tt.rt.scene.Glyphs
+	rest := tt.scene().Glyphs
 	if len(frames) < 10 || len(rest) != 5 {
 		t.Fatalf("on its way for %d frames, %d glyphs at rest", len(frames), len(rest))
 	}
@@ -241,36 +265,32 @@ func TestMatchMovesItsTextAsOne(t *testing.T) {
 }
 
 func TestMatchHidesItsCopyGoingAway(t *testing.T) {
-	detail := false
-	page := ElementTransition{Duration: 100 * time.Millisecond, Ease: Linear, Enter: &Motion{}, Exit: &Motion{}}
-	tt, now := clockTester(func(c *context) {
-		keep("stage", coreBox(c).Key("stage")).Size(400, 300).Children(func() {
-			if !detail {
-				coreColumn(c).Key("grid").Absolute().Fill().Transition(page).Children(func() {
-					keep("thumb", coreBox(c).Key("thumb")).Size(40, 40).Background(RGB(255, 0, 0)).Transition(linear)
+	detail := NewSignal(false)
+	page := style.Of(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill),
+		Animate(&Transition{Animation: lin100}), style.Enter(style.Opacity(0)), style.Exit(style.Opacity(0)))
+	tt := NewTester(func() {
+		Box().Label("stage").Style(style.Width(400), style.Height(300)).Children(func() {
+			Show(detail, func() {
+				Column().Style(page).Children(func() {
+					Box().Label("hero").Style(style.Width(200), style.Height(100), style.Background(style.RGB(0, 0, 255)), Animate(flying))
 				})
-				return
-			}
-			coreColumn(c).Key("detail").Absolute().Fill().Transition(page).Children(func() {
-				keep("hero", coreBox(c).Key("hero")).Size(200, 100).Background(RGB(0, 0, 255)).Transition(linear)
+			}, func() {
+				Column().Label("grid").Style(page).Children(func() {
+					Box().Label("thumb").Style(style.Width(40), style.Height(40), style.Background(style.RGB(255, 0, 0)), Animate(flying))
+				})
 			})
 		})
 	}, 400, 300)
-	thumbID := keyed(tt, "thumb").id
-	detail = true
+	grid, thumb := refOf(tt, "grid"), refOf(tt, "thumb")
+	detail.Set(true)
 	tt.Frame()
-	*now = now.Add(25 * time.Millisecond)
-	tt.Frame()
-	var grid *node
-	for g := keyed(tt, "stage").first; g != nil; g = g.next {
-		if g.leaving != 0 {
-			grid = g
-		}
+	tt.Advance(9 * time.Millisecond) // 25 ms in
+	if !leaving(tt, grid) {
+		t.Fatal("the grid does not go as its Exit says")
 	}
-	if grid == nil || grid.first == nil || grid.first.id != thumbID {
-		t.Fatalf("the grid's copy going away is %+v", grid)
-	}
-	if grid.first.flags&flagInvisible == 0 {
+	// The grid going away shows the thumbnail only as the copy flying,
+	// which goes with the hero.
+	if n := tt.e.n(thumb.id); n.gen == thumb.gen && n.flags&flagRemoved == 0 && !flown(tt, thumb.id) {
 		t.Error("the grid going away shows the thumbnail, which goes with the hero")
 	}
 	// The hero shows as its own opacity says, not as its page, coming in,
@@ -282,196 +302,160 @@ func TestMatchHidesItsCopyGoingAway(t *testing.T) {
 }
 
 func TestMatchScalesContent(t *testing.T) {
-	detail := false
-	tr := linear
-	tr.ScaleContent = true
-	tt, now := clockTester(func(c *context) {
-		coreBox(c).Size(400, 300).Children(func() {
-			if !detail {
-				coreBox(c).Key("thumb").Absolute().Size(40, 20).Transition(tr)
-				return
-			}
-			keep("hero", coreBox(c).Key("hero")).Absolute().Left(100).Top(100).Size(200, 100).Radius(20).Transition(tr).Children(func() {
-				keep("inside", coreBox(c).Key("inside")).Size(200, 50)
+	detail := NewSignal(false)
+	tr := &Transition{Animation: lin100, Match: matchTile{1}, Fly: true, ScaleContent: true}
+	tt := NewTester(func() {
+		Box().Style(style.Width(400), style.Height(300)).Children(func() {
+			Show(detail, func() {
+				Box().Label("hero").Style(with(boxAt(100, 100, 200, 100), style.Of(style.Radius(20), Animate(tr)))).Children(func() {
+					Box().Label("inside").Style(style.Width(200), style.Height(50))
+				})
+			}, func() {
+				Box().Style(with(boxAt(0, 0, 40, 20), Animate(tr)))
 			})
 		})
 	}, 400, 300)
-	detail = true
+	detail.Set(true)
 	tt.Frame()
-	*now = now.Add(50 * time.Millisecond)
-	tt.Frame()
-	hero := keyed(tt, "hero")
-	if b := hero.Bounds(); !nearRect(b, Rect{50, 50, 120, 60}) {
+	tt.Advance(34 * time.Millisecond) // 50 ms in
+	hero := tt.find("hero")
+	if b := tt.e.shownBox(hero); !nearRect(b, Rect{50, 50, 120, 60}) {
 		t.Errorf("halfway, the hero shows at %v", b)
 	}
-	if hero.w != 200 || keyed(tt, "inside").w != 200 {
-		t.Errorf("halfway, the hero is laid out %v wide, its content %v", hero.w, keyed(tt, "inside").w)
+	if w, iw := tt.e.n(hero).w, tt.e.n(tt.find("inside")).w; w != 200 || iw != 200 {
+		t.Errorf("halfway, the hero is laid out %v wide, its content %v", w, iw)
 	}
 	// Its corners halfway from none to 20 as they show, scaled by 0.6.
-	if !within(hero.radius[0]*0.6, 10, 0.01) {
-		t.Errorf("halfway, the hero's corners are %v", hero.radius)
+	if r := tt.e.paintStyle(hero).Radius; !within(r*0.6, 10, 0.01) {
+		t.Errorf("halfway, the hero's corners are %v", r)
 	}
-	*now = now.Add(time.Second)
-	tt.Frame()
-	if keyed(tt, "hero").st.world.Set {
-		t.Error("once over, the hero is still scaled")
+	settle(tt)
+	if b := tt.e.shownBox(hero); b != (Rect{100, 100, 200, 100}) {
+		t.Errorf("once over, the hero shows at %v", b)
 	}
 
 	// Resizing, as Size animates.
-	w := float32(100)
-	tt, now = clockTester(func(c *context) {
-		keep("box", coreBox(c).Key("box")).Size(w, 50).Transition(ElementTransition{Duration: 100 * time.Millisecond, Ease: Linear, ScaleContent: true})
+	w := NewSignal[float32](100)
+	tt = NewTester(func() {
+		Box().Label("box").Style(style.Dynamic(func() style.Attr {
+			return style.Of(style.Width(w.Get()), style.Height(50), Animate(&Transition{Animation: lin100, Size: true, ScaleContent: true}))
+		}))
 	}, 400, 300)
-	w = 200
+	w.Set(200)
 	tt.Frame()
-	*now = now.Add(50 * time.Millisecond)
-	tt.Frame()
-	if box := keyed(tt, "box"); box.w != 200 || !nearRect(box.Bounds(), Rect{0, 0, 150, 50}) {
-		t.Errorf("halfway, the box is laid out %v wide, shows at %v", box.w, box.Bounds())
+	tt.Advance(34 * time.Millisecond)
+	box := tt.find("box")
+	if bw, b := tt.e.n(box).w, tt.e.shownBox(box); bw != 200 || !nearRect(b, Rect{0, 0, 150, 50}) {
+		t.Errorf("halfway, the box is laid out %v wide, shows at %v", bw, b)
 	}
 }
 
 func TestRouterTransitionMatch(t *testing.T) {
 	r := NewRouter("/")
-	r.Transition = TransitionMatch
-	tt, now := clockTester(func(c *context) {
-		r.coreView(c, func(route *Route) {
+	r.Transition = PageMatch
+	tt := NewTester(func() {
+		r.View(func(rt *Route) {
 			switch {
-			case route.Match("/"):
-				keep("thumb", coreBox(c).Key("thumb")).Size(40, 40).Background(RGB(255, 0, 0)).Transition(linear)
-				keep("other", coreBox(c).Key("other")).Size(40, 40).Background(RGB(0, 255, 0))
-			case route.Match("/photo"):
-				keep("hero", coreBox(c).Key("hero")).Size(200, 100).Background(RGB(0, 0, 255)).Transition(linear)
+			case rt.Match("/"):
+				Box().Label("thumb").Style(style.Width(40), style.Height(40), style.Background(style.RGB(255, 0, 0)), Animate(flying))
+				Box().Label("other").Style(style.Width(40), style.Height(40), style.Background(style.RGB(0, 255, 0)))
+			case rt.Match("/photo"):
+				Box().Label("hero").Style(style.Width(200), style.Height(100), style.Background(style.RGB(0, 0, 255)), Animate(flying))
 			}
 		})
 	}, 400, 300)
 	r.Push("/photo")
 	tt.Frame()
-	ls := lifted(tt)
-	if len(ls) != 2 || ls[0] != keyed(tt, "thumb") || ls[1] != keyed(tt, "hero") {
-		t.Fatalf("on the way, %d elements paint over the window", len(ls))
-	}
-	// From the thumbnail's color, the thumbnail still built.
-	if c := shownBackground(keyed(tt, "hero")); c != RGB(255, 0, 0) {
+	// From the thumbnail's color.
+	if c := tt.e.paintStyle(tt.find("hero")).Background; c.R < 200 || c.B > 55 {
 		t.Errorf("appearing, the hero is %v, not the thumbnail's red", c)
 	}
 	// The match over before the pages faded into each other, the
-	// thumbnail of the page going away shows no more.
-	*now = now.Add(150 * time.Millisecond)
-	tt.Frame()
-	if len(lifted(tt)) != 0 {
-		t.Fatalf("once over, %d elements paint over the window", len(lifted(tt)))
+	// thumbnail of the page going away shows no more over the hero.
+	tt.Advance(134 * time.Millisecond)
+	if flown(tt, tt.find("hero")) {
+		t.Fatal("once over, the hero still flies")
 	}
-	if keyed(tt, "thumb").flags&flagInvisible == 0 {
-		t.Error("once over, the thumbnail shows in the page going away")
-	}
-	if keyed(tt, "other").flags&flagInvisible != 0 {
-		t.Error("the page going away hides more than the thumbnail")
-	}
-	if p := tt.Image().RGBAAt(20, 20); p.B < 250 {
-		t.Errorf("once over, the hero shows %v", p)
+	if p := tt.Image().RGBAAt(20, 20); p.B < 200 || p.R > 55 {
+		t.Errorf("once over, the hero shows %v, the thumbnail of the page going away over it", p)
 	}
 	// And back.
-	*now = now.Add(time.Second)
-	tt.Frame()
+	settle(tt)
 	r.Back()
 	tt.Frame()
-	if ls := lifted(tt); len(ls) != 2 || ls[0] != keyed(tt, "hero") || ls[1] != keyed(tt, "thumb") {
-		t.Fatalf("back, %d elements paint over the window", len(ls))
+	if c := tt.e.paintStyle(tt.find("thumb")).Background; c.B < 200 || c.R > 55 {
+		t.Errorf("back, the thumbnail is %v, not the hero's blue", c)
 	}
-}
-
-func TestMixTransform(t *testing.T) {
-	for _, c := range []struct {
-		a, b  Transform
-		k     float32
-		want  Transform
-		label string
-	}{
-		{Rotation(0), Rotation(90), 0.5, Rotation(45), "a turn"},
-		{Rotation(170), Rotation(-170), 0.5, Rotation(180), "the short way round"},
-		{Scaling(1, 1), Scaling(3, 2), 0.5, Scaling(2, 1.5), "a scale"},
-		{Translation(0, 0), Translation(10, 20), 0.25, Translation(2.5, 5), "a move"},
-		{Scaling(-1, 1), Scaling(-1, 1), 0.5, Scaling(-1, 1), "a mirror"},
-	} {
-		got := mixTransform(c.a, c.b, c.k).m
-		want := c.want.m
-		for i, v := range [6][2]float32{{got.A, want.A}, {got.B, want.B}, {got.C, want.C}, {got.D, want.D}, {got.X, want.X}, {got.Y, want.Y}} {
-			if !within(v[0], v[1], 0.001) {
-				t.Errorf("%s: component %d is %v, not %v (%+v)", c.label, i, v[0], v[1], got)
-			}
-		}
+	if !flown(tt, tt.find("thumb")) {
+		t.Error("back, the thumbnail of the page kept does not fly from the hero")
 	}
 }
 
 func TestMatchInsideMatch(t *testing.T) {
-	detail := false
-	type title struct{}
-	tile := linear
-	name := ElementTransition{Duration: 100 * time.Millisecond, Ease: Linear, Match: title{}, Fly: true}
-	tt, _ := clockTester(func(c *context) {
-		coreBox(c).Size(400, 300).Children(func() {
-			if !detail {
-				keep("thumb", coreColumn(c).Key("thumb")).Size(80, 80).Background(RGB(255, 0, 0)).Transition(tile).Children(func() {
-					keep("small", coreText(c, "Ocean")).Key("small").Transition(name)
+	detail := NewSignal(false)
+	name := &Transition{Animation: lin100, Match: title{}, Fly: true}
+	tt := NewTester(func() {
+		Box().Style(style.Width(400), style.Height(300)).Children(func() {
+			Show(detail, func() {
+				Column().Style(style.Position(style.Absolute), style.Left(100), style.Top(50)).Children(func() {
+					Box().Label("hero").Style(style.Width(200), style.Height(100), style.Background(style.RGB(0, 0, 255)), Animate(flying))
+					Text("Ocean").Label("big").Style(style.FontSize(24), Animate(name))
 				})
-				return
-			}
-			coreColumn(c).Key("detail").Absolute().Left(100).Top(50).Children(func() {
-				keep("hero", coreBox(c).Key("hero")).Size(200, 100).Background(RGB(0, 0, 255)).Transition(tile)
-				keep("big", coreText(c, "Ocean")).Key("big").FontSize(24).Transition(name)
+			}, func() {
+				Column().Label("thumb").Style(style.Width(80), style.Height(80), style.Background(style.RGB(255, 0, 0)), Animate(flying)).Children(func() {
+					Text("Ocean").Label("small").Style(Animate(name))
+				})
 			})
 		})
 	}, 400, 300)
-	small := keyed(tt, "small").id
-	detail = true
+	thumb, small := refOf(tt, "thumb"), refOf(tt, "small")
+	detail.Set(true)
 	tt.Frame()
 	// The tile's copy, the hero over it, the title's copy, which the
 	// tile's copy shows no more, and the title over it.
-	ls := lifted(tt)
-	if len(ls) != 4 || ls[0].leaving == 0 || ls[1] != keyed(tt, "hero") || ls[2].id != small || ls[2].leaving == 0 || ls[3] != keyed(tt, "big") {
-		t.Fatalf("on the way, %d elements paint over the window", len(ls))
-	}
-	if in := ls[0].first; in == nil || in.id != small || in.flags&flagInvisible == 0 {
-		t.Errorf("the tile's copy shows its title, %+v", in)
+	order := flights(tt, tt.e.root)
+	want := []nodeID{thumb.id, tt.find("hero"), small.id, tt.find("big")}
+	if !slices.Equal(order, want) {
+		t.Errorf("on the way, %v paint over the window, not %v", order, want)
 	}
 }
 
 // A Match without Fly moves the element appearing as it did before Fly:
 // its box and colors, in its parent, the other going as its Exit says.
 func TestMatchWithoutFly(t *testing.T) {
-	detail := false
-	tr := ElementTransition{Duration: 100 * time.Millisecond, Ease: Linear, Match: matchTile{1}, Exit: &Motion{Y: 50}}
-	tt, now := clockTester(func(c *context) {
-		coreBox(c).Size(400, 300).Children(func() {
-			keep("grid", coreBox(c).Key("grid")).Absolute().Size(200, 200).Children(func() {
-				if !detail {
-					coreBox(c).Key("thumb").Size(40, 40).Radius(4).Opacity(0.5).Background(RGB(255, 0, 0)).Transition(tr)
-				}
+	detail := NewSignal(false)
+	tr := &Transition{Animation: lin100, Match: matchTile{1}}
+	exit := style.Y(50)
+	tt := NewTester(func() {
+		Box().Style(style.Width(400), style.Height(300)).Children(func() {
+			Box().Style(boxAt(0, 0, 200, 200)).Children(func() {
+				Show(func() bool { return !detail.Get() }, func() {
+					Box().Label("thumb").Style(style.Width(40), style.Height(40), style.Radius(4), style.Opacity(0.5), style.Background(style.RGB(255, 0, 0)), Animate(tr), style.Exit(exit))
+				})
 			})
-			coreBox(c).Key("pane").Absolute().Left(200).Top(100).Size(200, 100).Clip().Children(func() {
-				if detail {
-					keep("hero", coreBox(c).Key("hero")).Size(200, 100).Radius(20).Background(RGB(0, 0, 255)).Transition(tr)
-				}
+			Box().Style(with(boxAt(200, 100, 200, 100), style.Overflow(style.Clip))).Children(func() {
+				Show(detail, func() {
+					Box().Label("hero").Style(style.Width(200), style.Height(100), style.Radius(20), style.Background(style.RGB(0, 0, 255)), Animate(tr))
+				})
 			})
 		})
 	}, 400, 300)
-	detail = true
+	thumb := refOf(tt, "thumb")
+	detail.Set(true)
 	tt.Frame()
-	if g := keyed(tt, "grid").first; g == nil || g.leaving == 0 {
+	if !leaving(tt, thumb) {
 		t.Error("the thumbnail does not go as its Exit says")
 	}
-	if c := shownBackground(keyed(tt, "hero")); c != RGB(255, 0, 0) {
+	hero := tt.find("hero")
+	if c := tt.e.paintStyle(hero).Background; c != style.RGB(255, 0, 0) {
 		t.Errorf("appearing, the hero's background is %v, not the thumbnail's red", c)
 	}
-	*now = now.Add(50 * time.Millisecond)
-	tt.Frame()
-	hero := keyed(tt, "hero")
-	if b := hero.Bounds(); !nearRect(b, Rect{100, 50, 120, 70}) {
+	tt.Advance(34 * time.Millisecond) // 50 ms in
+	if b := tt.e.shownBox(hero); !nearRect(b, Rect{100, 50, 120, 70}) {
 		t.Errorf("halfway, the hero shows at %v", b)
 	}
-	if len(lifted(tt)) != 0 || hero.radius[0] != 20 || hero.opacitySet || hero.st.world.Set {
-		t.Errorf("halfway, the hero flies: %d elements lifted, corners %v, opacity %v", len(lifted(tt)), hero.radius, hero.opacity)
+	if st := tt.e.paintStyle(hero); flown(tt, hero) || st.Radius != 20 || opacityOf(tt, hero) != 1 {
+		t.Errorf("halfway, the hero flies: flying %v, corners %v, opacity %v", flown(tt, hero), st.Radius, st.Opacity)
 	}
 	// In its parent's clip.
 	if p := tt.Image().RGBAAt(150, 80); p.B > 200 && p.R < 100 {
@@ -480,74 +464,63 @@ func TestMatchWithoutFly(t *testing.T) {
 	if p := tt.Image().RGBAAt(210, 110); p.R < 50 || p.B < 50 {
 		t.Errorf("halfway, the hero shows %v, not between red and blue", p)
 	}
-	// Without an Exit, the frame keeps nothing for the next.
-	tt = coreNewTester(func(c *context) {
-		coreBox(c).Size(10, 10).Transition(ElementTransition{Match: matchTile{2}})
-	}, 100, 100)
-	if tt.rt.exitsBuilt {
-		t.Error("a Match without Fly keeps the frame's elements for the next")
-	}
 }
 
 // An element flying in an overlay goes over it, and takes the pointer
 // there; one in the window's content goes under the overlays.
 func TestFlyInItsLayer(t *testing.T) {
-	open := false
+	open := NewSignal(false)
 	clicked := ""
-	tt, now := clockTester(func(c *context) {
-		coreBox(c).Size(300, 200).Children(func() {
-			if !open {
-				coreBox(c).Key("thumb").Absolute().Left(10).Top(10).Size(20, 20).Background(RGB(0, 0, 255)).Transition(linear)
-			}
+	tt := NewTester(func() {
+		Box().Style(style.Width(300), style.Height(200)).Children(func() {
+			Show(func() bool { return !open.Get() }, func() {
+				Box().Style(with(boxAt(10, 10, 20, 20), style.Of(style.Background(style.RGB(0, 0, 255)), Animate(flying))))
+			})
 		})
-		if !open {
-			return
-		}
-		coreOverlay(c, func() {
-			// A backdrop over the window, and the hero on it.
-			coreBox(c).Key("back").Absolute().Left(0).Top(0).Size(300, 200).Background(RGB(0, 255, 0)).Children(func() {
-				if coreBox(c).Key("hero").Absolute().Left(150).Top(100).Size(100, 80).Background(RGB(0, 0, 255)).Transition(linear).Clicked() {
-					clicked = "hero"
-				}
+		Show(open, func() {
+			Overlay(func() {
+				// A backdrop over the window, and the hero on it.
+				Box().Style(with(boxAt(0, 0, 300, 200), style.Background(style.RGB(0, 255, 0)))).Children(func() {
+					Box().OnClick(func() { clicked = "hero" }).
+						Style(with(boxAt(150, 100, 100, 80), style.Of(style.Background(style.RGB(0, 0, 255)), Animate(flying))))
+				})
 			})
 		})
 	}, 300, 200)
-	open = true
+	open.Set(true)
 	tt.Frame()
-	*now = now.Add(50 * time.Millisecond)
-	tt.Frame()
+	tt.Advance(34 * time.Millisecond)
 	// Halfway, at (80, 55) 60×50, over the backdrop.
 	if p := tt.Image().RGBAAt(110, 80); p.B < 250 || p.G > 5 {
 		t.Errorf("halfway, the hero shows under its overlay: %v", p)
 	}
-	tt.ClickAt(110, 80)
+	clickNow(tt, Point{110, 80})
 	if clicked != "hero" {
 		t.Errorf("halfway, a click on the hero clicks %q", clicked)
 	}
 
-	clicked, open = "", false
-	tt, now = clockTester(func(c *context) {
-		coreBox(c).Size(300, 200).Children(func() {
-			if !open {
-				coreBox(c).Key("thumb").Absolute().Left(10).Top(10).Size(20, 20).Background(RGB(0, 0, 255)).Transition(linear)
-			} else if coreBox(c).Key("hero").Absolute().Left(150).Top(100).Size(100, 80).Background(RGB(0, 0, 255)).Transition(linear).Clicked() {
-				clicked = "hero"
-			}
+	clicked = ""
+	open = NewSignal(false)
+	tt = NewTester(func() {
+		Box().Style(style.Width(300), style.Height(200)).Children(func() {
+			Show(open, func() {
+				Box().OnClick(func() { clicked = "hero" }).
+					Style(with(boxAt(150, 100, 100, 80), style.Of(style.Background(style.RGB(0, 0, 255)), Animate(flying))))
+			}, func() {
+				Box().Style(with(boxAt(10, 10, 20, 20), style.Of(style.Background(style.RGB(0, 0, 255)), Animate(flying))))
+			})
 		})
-		coreOverlay(c, func() {
-			if coreBox(c).Key("cover").Absolute().Left(100).Top(0).Size(20, 200).Background(RGB(0, 255, 0)).Clicked() {
-				clicked = "cover"
-			}
+		Overlay(func() {
+			Box().OnClick(func() { clicked = "cover" }).Style(with(boxAt(100, 0, 20, 200), style.Background(style.RGB(0, 255, 0))))
 		})
 	}, 300, 200)
-	open = true
+	open.Set(true)
 	tt.Frame()
-	*now = now.Add(50 * time.Millisecond)
-	tt.Frame()
+	tt.Advance(34 * time.Millisecond)
 	if p := tt.Image().RGBAAt(110, 80); p.G < 250 || p.B > 5 {
 		t.Errorf("halfway, the hero shows over an overlay: %v", p)
 	}
-	tt.ClickAt(110, 80)
+	clickNow(tt, Point{110, 80})
 	if clicked != "cover" {
 		t.Errorf("halfway, a click on the overlay over the hero clicks %q", clicked)
 	}
@@ -557,108 +530,84 @@ func TestFlyInItsLayer(t *testing.T) {
 // as its Exit says, flies on in that one's copy: from where it showed to
 // where that copy has it, fading as it fades.
 func TestFlyRemovedOnItsWay(t *testing.T) {
-	stage := 0
-	page := ElementTransition{Duration: 200 * time.Millisecond, Ease: Linear, Exit: &Motion{}}
-	tt, now := clockTester(func(c *context) {
-		keep("stage", coreBox(c).Key("stage")).Size(400, 300).Children(func() {
-			switch stage {
-			case 0:
-				coreBox(c).Key("thumb").Absolute().Left(10).Top(10).Size(20, 20).Background(RGB(255, 0, 0)).Transition(linear)
-			case 1:
-				coreBox(c).Key("detail").Absolute().Left(100).Top(100).Size(200, 100).Transition(page).Children(func() {
-					keep("hero", coreBox(c).Key("hero")).Size(200, 100).Background(RGB(0, 0, 255)).Transition(linear)
+	stage := NewSignal(0)
+	page := with(boxAt(100, 100, 200, 100), style.Of(Animate(&Transition{Animation: Animation{Duration: 200 * time.Millisecond, Ease: Linear}}), style.Exit(style.Opacity(0))))
+	tt := NewTester(func() {
+		Box().Style(style.Width(400), style.Height(300)).Children(func() {
+			Show(func() bool { return stage.Get() == 0 }, func() {
+				Box().Style(with(boxAt(10, 10, 20, 20), style.Of(style.Background(style.RGB(255, 0, 0)), Animate(flying))))
+			})
+			Show(func() bool { return stage.Get() == 1 }, func() {
+				Box().Style(page).Children(func() {
+					Box().Label("hero").Style(style.Width(200), style.Height(100), style.Background(style.RGB(0, 0, 255)), Animate(flying))
 				})
-			}
+			})
 		})
 	}, 400, 300)
-	stage = 1
+	stage.Set(1)
 	tt.Frame()
-	*now = now.Add(50 * time.Millisecond)
-	tt.Frame()
-	halfway := keyed(tt, "hero").Bounds()
+	tt.Advance(34 * time.Millisecond) // 50 ms in
+	hero := refOf(tt, "hero")
+	halfway := tt.e.shownBox(hero.id)
 	if !nearRect(halfway, Rect{55, 55, 110, 60}) {
 		t.Fatalf("halfway, the hero shows at %v", halfway)
 	}
-	stage = 2
-	tt.Frame()
-	var detail *node
-	for g := keyed(tt, "stage").first; g != nil; g = g.next {
-		if g.leaving != 0 {
-			detail = g
-		}
+	stage.Set(2)
+	if b := tt.e.shownBox(hero.id); !leaving(tt, hero) || !flown(tt, hero.id) || !nearRect(b, halfway) {
+		t.Fatalf("gone, the hero does not fly on from where it was, %v: at %v, leaving %v", halfway, b, leaving(tt, hero))
 	}
-	if detail == nil || detail.first == nil {
-		t.Fatalf("the detail view's copy going away is %+v", detail)
-	}
-	hero := detail.first
-	ls := lifted(tt)
-	if len(ls) != 2 || ls[1] != hero {
-		t.Fatalf("gone, the hero's copy does not fly on: %d elements fly", len(ls))
-	}
-	if b := hero.Bounds(); !nearRect(b, halfway) {
-		t.Errorf("gone, the hero's copy shows at %v, not where the hero was, %v", b, halfway)
-	}
-	*now = now.Add(25 * time.Millisecond)
-	tt.Frame()
-	// Three quarters of the way, as the detail view's copy has faded by
-	// an eighth.
-	if b := hero.Bounds(); !nearRect(b, Rect{77.5, 77.5, 155, 80}) {
-		t.Errorf("three quarters of the way, the hero's copy shows at %v", b)
-	}
-	if !within(hero.opacity, 0.875, 0.01) {
-		t.Errorf("the hero's copy shows at opacity %v, not as the detail view's copy fades", hero.opacity)
+	tt.Advance(9 * time.Millisecond) // 75 ms in, 25 ms of the page's exit
+	// Three quarters of the way, as the page has faded by an eighth.
+	if b := tt.e.shownBox(hero.id); !nearRect(b, Rect{77.5, 77.5, 155, 80}) {
+		t.Errorf("three quarters of the way, the hero shows at %v", b)
 	}
 	if p := tt.Image().RGBAAt(155, 117); p.B < 150 || p.G > 60 {
-		t.Errorf("three quarters of the way, the hero's copy shows %v", p)
+		t.Errorf("three quarters of the way, the hero shows %v", p)
 	}
-	*now = now.Add(50 * time.Millisecond)
-	tt.Frame()
-	// There, it goes on as the detail view's copy goes.
-	if hero.lift || len(lifted(tt)) != 0 {
-		t.Error("there, the hero's copy still flies")
+	tt.Advance(34 * time.Millisecond)
+	// There, it goes on as the page goes.
+	if flown(tt, hero.id) {
+		t.Error("there, the hero still flies")
 	}
-	if b := hero.Bounds(); !nearRect(b, Rect{100, 100, 200, 100}) || hero.opacity != 1 || hero.bg != RGB(0, 0, 255) {
-		t.Errorf("there, the hero's copy shows at %v, at opacity %v, in %v", b, hero.opacity, hero.bg)
+	if b := tt.e.shownBox(hero.id); !nearRect(b, Rect{100, 100, 200, 100}) || opacityOf(tt, hero.id) != 1 {
+		t.Errorf("there, the hero shows at %v, at opacity %v", b, opacityOf(tt, hero.id))
 	}
 	if p := tt.Image().RGBAAt(200, 150); p.B < 150 || p.R > 120 || p.G > 120 {
-		t.Errorf("there, the detail view's copy shows %v, not the hero fading with it", p)
+		t.Errorf("there, the page shows %v, not the hero fading with it", p)
 	}
 }
 
-// Elements flying go from the transform of the elements around the one
-// they came from to their own's.
+// Elements flying go from where the elements around the one they came
+// from show it to their own place.
 func TestFlyFromTransformedElements(t *testing.T) {
-	detail := false
-	tt, now := clockTester(func(c *context) {
-		coreBox(c).Size(400, 300).Children(func() {
-			if !detail {
+	detail := NewSignal(false)
+	tt := NewTester(func() {
+		Box().Style(style.Width(400), style.Height(300)).Children(func() {
+			Show(detail, func() {
+				Box().Label("hero").Style(with(boxAt(200, 100, 100, 100), style.Of(style.Background(style.RGB(0, 0, 255)), Animate(flying))))
+			}, func() {
 				// Shown at half its size, from the top left corner.
-				coreBox(c).Key("zoom").Absolute().Size(300, 300).TransformOrigin(0, 0).Scale(0.5, 0.5).Children(func() {
-					keep("thumb", coreBox(c).Key("thumb")).Absolute().Left(100).Top(100).Size(40, 40).Background(RGB(255, 0, 0)).Transition(linear)
+				Box().Style(with(boxAt(0, 0, 300, 300), style.Pose(style.Transform{Scale: 0.5, OriginX: style.Frac(0), OriginY: style.Frac(0)}))).Children(func() {
+					Box().Label("thumb").Style(with(boxAt(100, 100, 40, 40), style.Of(style.Background(style.RGB(255, 0, 0)), Animate(flying))))
 				})
-				return
-			}
-			keep("hero", coreBox(c).Key("hero")).Absolute().Left(200).Top(100).Size(100, 100).Background(RGB(0, 0, 255)).Transition(linear)
+			})
 		})
 	}, 400, 300)
-	if b := keyed(tt, "thumb").Bounds(); !nearRect(b, Rect{50, 50, 20, 20}) {
+	thumb := refOf(tt, "thumb")
+	if b := tt.e.shownBox(thumb.id); !nearRect(b, Rect{50, 50, 20, 20}) {
 		t.Fatalf("the thumbnail shows at %v", b)
 	}
-	detail = true
+	detail.Set(true)
 	tt.Frame()
-	ls := lifted(tt)
-	if len(ls) != 2 || ls[1] != keyed(tt, "hero") {
-		t.Fatalf("on the way, %d elements paint over the window", len(ls))
-	}
-	for i, e := range ls {
-		if b := e.Bounds(); !nearRect(b, Rect{50, 50, 20, 20}) {
-			t.Errorf("appearing, element %d shows at %v, not where the thumbnail was", i, b)
+	hero := tt.find("hero")
+	for _, id := range []nodeID{thumb.id, hero} {
+		if b := tt.e.shownBox(id); !nearRect(b, Rect{50, 50, 20, 20}) {
+			t.Errorf("appearing, %d shows at %v, not where the thumbnail was", id, b)
 		}
 	}
-	*now = now.Add(time.Second)
-	tt.Frame()
-	if hero := keyed(tt, "hero"); !nearRect(hero.Bounds(), Rect{200, 100, 100, 100}) || hero.st.world.Set {
-		t.Errorf("once over, the hero shows at %v", hero.Bounds())
+	settle(tt)
+	if b := tt.e.shownBox(hero); b != (Rect{200, 100, 100, 100}) {
+		t.Errorf("once over, the hero shows at %v", b)
 	}
 }
 
@@ -666,171 +615,86 @@ func TestFlyFromTransformedElements(t *testing.T) {
 // copy of the one they came from in that one's.
 func TestFlyKeepsItsTheme(t *testing.T) {
 	theme := *LightTheme()
-	theme.Accent, theme.Text = RGB(255, 0, 255), RGB(0, 128, 0)
+	theme.Accent, theme.Text = style.RGB(255, 0, 255), style.RGB(0, 128, 0)
 	accent := func(p *Painter, r Rect) { p.Fill(r, p.Theme().Accent, 0) }
-	detail := false
-	tt, now := clockTester(func(c *context) {
-		c.SetTheme(DarkTheme())
-		coreThemed(c, &theme).Size(400, 300).Background(Transparent).Children(func() {
-			if !detail {
-				coreBox(c).Key("thumb").Absolute().Left(10).Top(10).Size(40, 40).Transition(linear).Children(func() {
-					coreBox(c).Size(40, 40).Draw(accent)
+	detail := NewSignal(false)
+	tt := NewTester(func() {
+		Current().SetTheme(DarkTheme())
+		Themed(&theme).Style(style.Width(400), style.Height(300), style.Background(style.Transparent)).Children(func() {
+			Show(detail, func() {
+				Box().Label("hero").Style(with(boxAt(200, 100, 100, 100), Animate(flying))).Children(func() {
+					Box().Style(style.Width(100), style.Height(100)).Draw(accent)
 				})
-				return
-			}
-			keep("hero", coreBox(c).Key("hero")).Absolute().Left(200).Top(100).Size(100, 100).Transition(linear).Children(func() {
-				coreBox(c).Size(100, 100).Draw(accent)
+			}, func() {
+				Box().Label("thumb").Style(with(boxAt(10, 10, 40, 40), Animate(flying))).Children(func() {
+					Box().Style(style.Width(40), style.Height(40)).Draw(accent)
+				})
 			})
 		})
 	}, 400, 300)
-	detail = true
+	thumb := refOf(tt, "thumb")
+	detail.Set(true)
 	tt.Frame()
 	// The thumbnail's copy, under the hero, transparent at first.
-	ls := lifted(tt)
-	if len(ls) != 2 || ls[0].leaving == 0 {
-		t.Fatalf("on the way, %d elements paint over the window", len(ls))
-	}
-	if c := ls[0].resolvedText().color; c != theme.Text {
-		t.Errorf("the thumbnail's copy has the text color %v, not its Themed's", c)
+	if !leaving(tt, thumb) || !flown(tt, thumb.id) {
+		t.Fatal("the thumbnail's copy does not fly")
 	}
 	if p := tt.Image().RGBAAt(20, 20); p.R < 250 || p.G > 5 || p.B < 250 {
 		t.Errorf("appearing, the thumbnail's copy paints %v, not in its Themed's theme", p)
 	}
-	*now = now.Add(50 * time.Millisecond)
-	tt.Frame()
+	tt.Advance(34 * time.Millisecond)
 	if p := tt.Image().RGBAAt(120, 70); p.R < 250 || p.G > 5 || p.B < 250 {
 		t.Errorf("halfway, the hero paints %v, not in its Themed's theme", p)
 	}
 }
 
-// layoutOf lays s out in the tester's text system.
-func layoutOf(tt *Tester, s string, size float32) *text.Layout {
-	return tt.rt.text.Layout(text.Params{Text: s, Style: text.Style{Size: size}})
-}
-
-func TestMorphPairsCharacters(t *testing.T) {
-	tt, _ := clockTester(func(c *context) {}, 100, 100)
-	for _, c := range []struct {
-		from, to string
-		paired   int
-	}{
-		{"listen", "silent", 6},
-		{"abc", "abd", 2},
-		{"Daily", "Daily deals", 5},
-		{"", "new", 0},
-		{"same", "same", 4},
-		// Right to left, the glyphs from the left: clusters descend.
-		{"שלום", "שלום", 4},
-		{"abc שלום", "שלום", 4},
-	} {
-		var pr morphPairs
-		pr.from = glyphsOf(layoutOf(tt, c.from, 13), 0, 0, Color{}, nil, nil)
-		pr.pair(layoutOf(tt, c.to, 13))
-		n := 0
-		for j, i := range pr.pairs {
-			if i < 0 {
-				continue
-			}
-			n++
-			a, b := pr.from[i].runes, pr.curC[j]
-			if string(a) != string(pr.cur.Runes[b.at:b.at+b.n]) {
-				t.Errorf("%q to %q pairs %q with %q", c.from, c.to, string(a), string(pr.cur.Runes[b.at:b.at+b.n]))
-			}
-		}
-		if n != c.paired {
-			t.Errorf("%q to %q pairs %d characters, not %d", c.from, c.to, n, c.paired)
-		}
-	}
-}
-
-// glyphsPainted returns how many glyphs the last frame painted.
-func glyphsPainted(tt *Tester) int { return len(tt.rt.scene.Glyphs) }
-
-func TestMorphMovesCharacters(t *testing.T) {
-	s := "ab"
-	a := Animation{Duration: 100 * time.Millisecond, Ease: Linear}
-	tt, now := clockTester(func(c *context) {
-		keep("text", coreText(c, s)).ContentTransition(ContentTransition{Morph: true, Animation: &a})
-	}, 200, 100)
-	s = "ba"
-	tt.Frame()
-	*now = now.Add(50 * time.Millisecond)
-	tt.Frame()
-	// The two move, neither fading: two glyphs, not four.
-	if n := glyphsPainted(tt); n != 2 {
-		t.Errorf("halfway from ab to ba, %d glyphs paint", n)
-	}
-	s = "abc"
-	*now = now.Add(time.Second)
-	tt.Frame()
-	tt.Frame()
-	s = "abd"
-	tt.Frame()
-	*now = now.Add(50 * time.Millisecond)
-	tt.Frame()
-	// a and b move, c fades out as d fades in.
-	if n := glyphsPainted(tt); n != 4 {
-		t.Errorf("halfway from abc to abd, %d glyphs paint", n)
-	}
-}
-
 func TestMorphMovesAsOne(t *testing.T) {
-	detail := false
-	type title struct{}
-	tr := ElementTransition{Animation: &Snappy, Match: title{}, Fly: true}
+	detail := NewSignal(false)
+	tr := &Transition{Animation: Snappy, Match: title{}, Fly: true}
 	morph := ContentTransition{Morph: true}
-	tt, now := clockTester(func(c *context) {
-		coreBox(c).Size(400, 300).Children(func() {
-			if !detail {
-				coreText(c, "Daily deals").Key("small").Absolute().Left(10.3).Top(10.6).FontSize(12).Transition(tr).ContentTransition(morph)
-				return
-			}
-			keep("big", coreText(c, "Daily")).Key("big").Absolute().Left(100.2).Top(100.7).FontSize(24).Transition(tr).ContentTransition(morph)
+	tt := NewTester(func() {
+		Box().Style(style.Width(400), style.Height(300)).Children(func() {
+			Show(detail, func() {
+				Text("Daily").Label("big").Style(style.Position(style.Absolute), style.Left(100.2), style.Top(100.7), style.FontSize(24), Animate(tr)).ContentTransition(morph)
+			}, func() {
+				Text("Daily deals").Style(style.Position(style.Absolute), style.Left(10.3), style.Top(10.6), style.FontSize(12), Animate(tr)).ContentTransition(morph)
+			})
 		})
 	}, 400, 300)
 	tt.SetScale(2)
+	detail.Set(true)
 	tt.Frame()
-	detail = true
-	tt.Frame()
-	ms := tt.rt.matches.(*matches)
+	big := tt.find("big")
+	cm := tt.e.ext[big].content.(*contentMotion)
 	var frames [][]scene.Glyph
 	fading := 0
 	for range 120 {
-		*now = now.Add(time.Second / 60)
 		tt.Frame()
-		big := keyed(tt, "big")
-		if ms.flights[big.id] == nil {
+		if !flown(tt, big) {
 			break
 		}
-		if big.st.crec.oldTL == nil {
+		if !cm.morphing {
 			t.Fatal("on its way, the title no longer morphs")
 		}
-		gs := tt.rt.scene.Glyphs
+		gs := tt.scene().Glyphs
 		frames = append(frames, slices.Clone(gs))
-		if len(gs) != 10 {
-			continue // " deals" faded out
-		}
-		// The glyphs of " deals" go with the box, from where they were.
-		fading++
-		for _, g := range gs[:5] {
-			m := g.Transform
-			if !m.Set || m.A != 1 || m.D != 1 || m.B != 0 || m.C != 0 || !within(m.X, (big.x-10.3)*2, 0.01) || !within(m.Y, (big.y-10.6)*2, 0.01) {
-				t.Fatalf("with the box %v from where it was, a glyph fading moves by %+v", Point{big.x - 10.3, big.y - 10.6}, m)
-			}
+		if len(gs) == 10 {
+			fading++
 		}
 	}
 	if fading == 0 || len(frames) < 10 {
 		t.Fatalf("on its way for %d frames, %d fading", len(frames), fading)
 	}
-	if keyed(tt, "big").st.crec.oldTL != nil {
+	settle(tt)
+	if cm.morphing {
 		t.Fatal("once there, the title still morphs")
 	}
 	// Each glyph drawn on the way as at rest is placed where it rests,
 	// frame after frame, and moved from there: as the text at rest draws
 	// it, where the system draws glyphs one by one, as the way's last frame
 	// where it joins those whose edges touch (Pango's cairo).
-	rest, same := tt.rt.scene.Glyphs, 0
-	if tt.rt.text.JoinsGlyphs() {
+	rest, same := tt.scene().Glyphs, 0
+	if tt.e.text.JoinsGlyphs() {
 		rest = frames[len(frames)-1]
 		rest = rest[len(rest)-5:]
 	}
@@ -848,352 +712,220 @@ func TestMorphMovesAsOne(t *testing.T) {
 	if same < 5 {
 		t.Errorf("%d glyphs drew as at rest on the way", same)
 	}
-	for i, g := range tt.rt.scene.Glyphs {
+	for i, g := range tt.scene().Glyphs {
 		if g.Transform.Set {
 			t.Errorf("at rest, glyph %d is transformed", i)
 		}
 	}
 }
 
-func TestMorphReversesWhereItIs(t *testing.T) {
-	detail := false
-	type title struct{}
-	tr := ElementTransition{Duration: 100 * time.Millisecond, Ease: Linear, Match: title{}, Fly: true}
-	morph := ContentTransition{Morph: true}
-	tt, now := clockTester(func(c *context) {
-		coreBox(c).Size(400, 300).Children(func() {
-			if !detail {
-				keep("small", coreText(c, "Daily")).Key("small").Absolute().Left(10).Top(10).FontSize(12).
-					TextColor(RGB(255, 0, 0)).Transition(tr).ContentTransition(morph)
-				return
-			}
-			coreText(c, "Daily deals").Key("big").Absolute().Left(100).Top(100).FontSize(24).
-				TextColor(RGB(0, 0, 255)).Transition(tr).ContentTransition(morph)
-		})
-	}, 400, 300)
-	detail = true
-	tt.Frame()
-	*now = now.Add(40 * time.Millisecond)
-	tt.Frame()
-	before := slices.Clone(tt.rt.scene.Glyphs)
-	// Back before it got there.
-	detail = false
-	tt.Frame()
-	if r := keyed(tt, "small").st.crec; !within(float32(r.k.value), 0.6, 0.01) || r.oldColor != RGB(0, 0, 255) {
-		t.Errorf("back 0.4 of the way, the title morphs from %v of the way, from %v", r.k.value, r.oldColor)
-	}
-	// It shows as it did: its characters where they were, as large, as
-	// opaque, in their colors.
-	showsAlike(t, "back", before, tt.rt.scene.Glyphs)
-	*now = now.Add(time.Second)
-	tt.Frame()
-	tt.Frame()
-	if r := keyed(tt, "small").st.crec; r.oldTL != nil {
-		t.Error("once back, the title still morphs")
-	}
-}
-
-// showsAlike checks that the glyphs of after show as those of before:
-// where they were, as large, as opaque, in their colors.
-func showsAlike(t *testing.T, when string, before, after []scene.Glyph) {
-	t.Helper()
-	type shown struct {
-		x, y, w float32
-		c       scene.Color
-	}
-	shows := func(gs []scene.Glyph) []shown {
-		var out []shown
-		for _, g := range gs {
-			x, y, w := g.X+g.W/2, g.Y+g.H/2, g.W
-			if m := g.Transform; m.Set {
-				x, y, w = m.A*x+m.X, m.D*y+m.Y, m.A*w
-			}
-			out = append(out, shown{x, y, w, g.Color})
-		}
-		slices.SortFunc(out, func(a, b shown) int { return int(a.x - b.x) })
-		return out
-	}
-	was, is := shows(before), shows(after)
-	if len(is) != len(was) {
-		t.Fatalf("%s, %d glyphs paint, not %d", when, len(is), len(was))
-	}
-	for i := range is {
-		a, b := was[i], is[i]
-		if !within(a.x, b.x, 1.5) || !within(a.y, b.y, 1.5) || !within(a.w, b.w, 2.5) ||
-			absDiff(a.c.A, b.c.A) > 12 || absDiff(a.c.R, b.c.R) > 12 || absDiff(a.c.B, b.c.B) > 12 {
-			t.Errorf("%s, glyph %d shows as %+v, not as %+v", when, i, b, a)
-		}
-	}
-}
-
-func TestMorphTakesOverWhereItIs(t *testing.T) {
-	view := 0
-	type title struct{}
-	tr := ElementTransition{Duration: 100 * time.Millisecond, Ease: Linear, Match: title{}, Fly: true}
-	morph := ContentTransition{Morph: true}
-	tt, now := clockTester(func(c *context) {
-		coreBox(c).Size(400, 300).Children(func() {
-			switch view {
-			case 0:
-				coreText(c, "Daily").Key("small").Absolute().Left(10).Top(10).FontSize(12).
-					TextColor(RGB(255, 0, 0)).Transition(tr).ContentTransition(morph)
-			case 1:
-				coreText(c, "Daily deals").Key("big").Absolute().Left(100).Top(100).FontSize(24).
-					TextColor(RGB(0, 0, 255)).Transition(tr).ContentTransition(morph)
-			default:
-				keep("news", coreText(c, "Daily news")).Key("news").Absolute().Left(200).Top(40).FontSize(16).
-					TextColor(RGB(0, 160, 0)).Transition(tr).ContentTransition(morph)
-			}
-		})
-	}, 400, 300)
-	view = 1
-	tt.Frame()
-	*now = now.Add(40 * time.Millisecond)
-	tt.Frame()
-	before := slices.Clone(tt.rt.scene.Glyphs)
-	// Another before it got there.
-	view = 2
-	tt.Frame()
-	showsAlike(t, "taken over", before, tt.rt.scene.Glyphs)
-	*now = now.Add(time.Second)
-	tt.Frame()
-	tt.Frame()
-	if r := keyed(tt, "news").st.crec; r.oldTL != nil {
-		t.Error("once there, the title still morphs")
-	}
-	if n := glyphsPainted(tt); n != 9 {
-		t.Errorf("once there, %d glyphs paint", n)
-	}
-}
-
-// absDiff returns how far apart a and b are.
-func absDiff(a, b uint8) uint8 { return max(a, b) - min(a, b) }
-
-func TestMorphRichText(t *testing.T) {
-	spans := []Span{{Text: "Daily", Color: RGB(255, 0, 0)}, {Text: " deals", Color: RGB(0, 0, 255), Underline: true}}
-	a := Animation{Duration: 100 * time.Millisecond, Ease: Linear}
-	tt, now := clockTester(func(c *context) {
-		coreRichText(c, spans...).ContentTransition(ContentTransition{Morph: true, Animation: &a})
-	}, 300, 100)
-	spans = []Span{{Text: "Daily", Color: RGB(255, 0, 0)}, {Text: " news", Color: RGB(0, 160, 0)}}
-	tt.Frame()
-	*now = now.Add(50 * time.Millisecond)
-	tt.Frame()
-	// "d", "a" and "l" of "deals" fade out, blue; "Daily" moves, red; "n"
-	// and "w" fade in, green; "e" and "s" go from blue to green.
-	gs := tt.rt.scene.Glyphs
-	if len(gs) != 12 {
-		t.Fatalf("halfway, %d glyphs paint", len(gs))
-	}
-	for i, want := range []struct {
-		r, g, b, a uint8
-	}{{0, 0, 255, 128}, {0, 0, 255, 128}, {0, 0, 255, 128}, {255, 0, 0, 255}, {255, 0, 0, 255}, {255, 0, 0, 255}, {255, 0, 0, 255}, {255, 0, 0, 255},
-		{0, 160, 0, 128}, {0, 80, 128, 255}, {0, 160, 0, 128}, {0, 80, 128, 255}} {
-		c := gs[i].Color
-		if absDiff(c.R, want.r) > 16 || absDiff(c.G, want.g) > 16 || absDiff(c.B, want.b) > 16 || absDiff(c.A, want.a) > 16 {
-			t.Errorf("halfway, glyph %d is %+v, not %+v", i, c, want)
-		}
-	}
-	*now = now.Add(time.Second)
-	tt.Frame()
-	tt.Frame()
-	if n := glyphsPainted(tt); n != 9 {
-		t.Errorf("once over, %d glyphs paint", n)
-	}
-}
-
-func TestMorphFromMatch(t *testing.T) {
-	detail := false
-	type title struct{}
-	tr := ElementTransition{Duration: 100 * time.Millisecond, Ease: Linear, Match: title{}, Fly: true}
-	morph := ContentTransition{Morph: true}
-	tt, now := clockTester(func(c *context) {
-		coreBox(c).Size(400, 300).Children(func() {
-			if !detail {
-				keep("small", coreText(c, "Daily")).Key("small").Absolute().Left(10).Top(10).FontSize(12).Transition(tr).ContentTransition(morph)
-				return
-			}
-			keep("big", coreText(c, "Daily deals")).Key("big").Absolute().Left(100).Top(100).FontSize(24).Transition(tr).ContentTransition(morph)
-		})
-	}, 400, 300)
-	detail = true
-	tt.Frame()
-	big := keyed(tt, "big")
-	if r := big.st.crec; r == nil || r.oldText != "Daily" || r.oldTL == nil || !within(r.oldX, 10, 0.01) {
-		t.Fatalf("the title morphs from %+v", r)
-	}
-	// No copy of the small title: its characters move instead.
-	if ls := lifted(tt); len(ls) != 1 || ls[0] != big {
-		t.Errorf("the title moves with %d elements", len(ls))
-	}
-	// "Daily" moves and grows; " deals" fades in, from nothing at first,
-	// its space drawing nothing.
-	if n := glyphsPainted(tt); n != 5 {
-		t.Errorf("at first, %d glyphs paint", n)
-	}
-	*now = now.Add(50 * time.Millisecond)
-	tt.Frame()
-	if n := glyphsPainted(tt); n != 10 {
-		t.Errorf("halfway, %d glyphs paint", n)
-	}
-	*now = now.Add(time.Second)
-	tt.Frame()
-	tt.Frame()
-	if r := keyed(tt, "big").st.crec; r.oldTL != nil {
-		t.Error("once over, the title still morphs")
-	}
-}
-
-func TestMixTransform3D(t *testing.T) {
-	near := func(a, b mat4) bool {
-		for i := range a {
-			if !within(a[i], b[i], 1e-4*max(1, abs32(b[i]))) {
-				return false
-			}
-		}
-		return true
-	}
-	normal := func(m mat4) mat4 {
-		for i := range m {
-			m[i] /= m[15]
-		}
-		return m
-	}
-	for _, tr := range []Transform{
-		RotationX(30).Then(RotationY(40)).Then(Perspective(800)),
-		Translation(10, 20).Then(RotationY(70)),
-		Scaling(2, 3).Then(Skewing(10, 0)).Then(RotationX(20)),
-		Scaling(-1, 1).Then(RotationY(30)),
-		RotationY(150).Then(Translation(5, -5)).Then(Perspective(400)),
-		TranslationZ(-120).Then(RotationY(30)).Then(Perspective(800)),
-		Translation3D(10, -20, 60).Then(RotationX(15)),
-	} {
-		d, ok := decompose3(tr.mat4())
-		if got, want := recompose3(d), normal(tr.mat4()); !ok || !near(got, want) {
-			t.Errorf("taken apart and put together, %v is %v", want, got)
-		}
-	}
-	for _, c := range []struct {
-		a, b  Transform
-		k     float32
-		want  Transform
-		label string
-	}{
-		{RotationY(0), RotationY(90), 0.5, RotationY(45), "a turn in 3D"},
-		{Rotation(0), RotationY(90), 0.5, RotationY(45), "from 2D"},
-		{RotationX(0).Then(Perspective(800)), RotationX(60).Then(Perspective(800)), 0.5, RotationX(30).Then(Perspective(800)), "in perspective"},
-		{RotationY(170), RotationY(-170), 0.5, RotationY(180), "the short way round"},
-		{TranslationZ(0), TranslationZ(-200), 0.5, TranslationZ(-100), "along Z"},
-		{Translation3D(10, 20, -40), Translation3D(30, 0, 40), 0.25, Translation3D(15, 15, -20), "in 3D"},
-		{RotationY(30), in3D(mat4{}), 0.4, RotationY(30), "flattened, before halfway"},
-		{RotationY(30), in3D(mat4{}), 0.6, in3D(mat4{}), "flattened, after halfway"},
-	} {
-		got, want := mixTransform(c.a, c.b, c.k).mat4(), c.want.mat4()
-		if want[15] != 0 {
-			got, want = normal(got), normal(want)
-		}
-		if !near(got, want) {
-			t.Errorf("%s: %v, not %v", c.label, got, want)
-		}
-	}
-	// Seen in perspective, a move along Z goes from one size to the other.
-	from, to := TranslationZ(0).Then(Perspective(800)), TranslationZ(-200).Then(Perspective(800))
-	last := float32(1)
-	for _, k := range []float32{0.25, 0.5, 0.75, 1} {
-		f := mixTransform(from, to, k).flat()
-		if f.Perspective() || f.A >= last || f.A < 0.8-1e-5 || math.Abs(float64(f.A-f.D)) > 1e-5 {
-			t.Errorf("%v of the way back along Z: %+v, after a scale of %v", k, f, last)
-		}
-		last = f.A
-	}
-}
-
 func TestMorphInsideMatch(t *testing.T) {
-	detail := false
-	type title struct{}
-	tile := linear
-	name := ElementTransition{Duration: 100 * time.Millisecond, Ease: Linear, Match: title{}, Fly: true}
+	detail := NewSignal(false)
+	name := &Transition{Animation: lin100, Match: title{}, Fly: true}
 	morph := ContentTransition{Morph: true}
-	tt, _ := clockTester(func(c *context) {
-		coreBox(c).Size(400, 300).Children(func() {
-			if !detail {
-				keep("thumb", coreColumn(c).Key("thumb")).Size(80, 80).Background(RGB(255, 0, 0)).Transition(tile).Children(func() {
-					keep("small", coreText(c, "Ocean")).Key("small").Transition(name).ContentTransition(morph)
+	tt := NewTester(func() {
+		Box().Style(style.Width(400), style.Height(300)).Children(func() {
+			Show(detail, func() {
+				Column().Style(style.Position(style.Absolute), style.Left(100), style.Top(50)).Children(func() {
+					Box().Label("hero").Style(style.Width(200), style.Height(100), style.Background(style.RGB(0, 0, 255)), Animate(flying))
+					Text("Ocean at dusk").Label("big").Style(style.FontSize(24), Animate(name)).ContentTransition(morph)
 				})
-				return
-			}
-			coreColumn(c).Key("detail").Absolute().Left(100).Top(50).Children(func() {
-				keep("hero", coreBox(c).Key("hero")).Size(200, 100).Background(RGB(0, 0, 255)).Transition(tile)
-				keep("big", coreText(c, "Ocean at dusk")).Key("big").FontSize(24).Transition(name).ContentTransition(morph)
+			}, func() {
+				Column().Label("thumb").Style(style.Width(80), style.Height(80), style.Background(style.RGB(255, 0, 0)), Animate(flying)).Children(func() {
+					Text("Ocean").Label("small").Style(Animate(name)).ContentTransition(morph)
+				})
 			})
 		})
 	}, 400, 300)
-	small := keyed(tt, "small").id
-	detail = true
+	thumb := refOf(tt, "thumb")
+	detail.Set(true)
 	tt.Frame()
 	// The tile's copy, the hero over it, and the title, whose characters
 	// move out of the copy, which shows them no more.
-	ls := lifted(tt)
-	if len(ls) != 3 || ls[0].leaving == 0 || ls[1] != keyed(tt, "hero") || ls[2] != keyed(tt, "big") {
-		t.Fatalf("on the way, %d elements paint over the window", len(ls))
+	order := flights(tt, tt.e.root)
+	want := []nodeID{thumb.id, tt.find("hero"), tt.find("big")}
+	if !slices.Equal(order, want) {
+		t.Errorf("on the way, %v paint over the window, not %v", order, want)
 	}
-	if in := ls[0].first; in == nil || in.id != small || in.flags&flagInvisible == 0 {
-		t.Errorf("the tile's copy shows its title, %+v", in)
+	if n, _ := paintedGlyphs(tt); n > len("Ocean at dusk") {
+		t.Errorf("%d glyphs paint, the small title's among them", n)
 	}
 }
 
 // A text morphing on its way, removed with the view around it, which goes
 // as its Exit says, morphs on in that view's copy.
 func TestMorphRemovedOnItsWay(t *testing.T) {
-	stage := 0
-	type title struct{}
-	tr := ElementTransition{Duration: 100 * time.Millisecond, Ease: Linear, Match: title{}, Fly: true}
-	page := ElementTransition{Duration: 200 * time.Millisecond, Ease: Linear, Exit: &Motion{}}
-	morph := ContentTransition{Morph: true, Animation: &Animation{Duration: 100 * time.Millisecond, Ease: Linear}}
-	tt, now := clockTester(func(c *context) {
-		keep("stage", coreBox(c).Key("stage")).Size(400, 300).Children(func() {
-			switch stage {
-			case 0:
-				coreText(c, "Ocean").Key("small").Absolute().Left(10).Top(10).FontSize(12).Transition(tr).ContentTransition(morph)
-			case 1:
-				coreColumn(c).Key("detail").Absolute().Left(100).Top(100).Transition(page).Children(func() {
-					keep("big", coreText(c, "Ocean at dusk")).Key("big").FontSize(24).Transition(tr).ContentTransition(morph)
+	stage := NewSignal(0)
+	tr := &Transition{Animation: lin100, Match: title{}, Fly: true}
+	page := style.Of(style.Position(style.Absolute), style.Left(100), style.Top(100),
+		Animate(&Transition{Animation: Animation{Duration: 200 * time.Millisecond, Ease: Linear}}), style.Exit(style.Opacity(0)))
+	morph := ContentTransition{Morph: true, Animation: lin100}
+	tt := NewTester(func() {
+		Box().Style(style.Width(400), style.Height(300)).Children(func() {
+			Show(func() bool { return stage.Get() == 0 }, func() {
+				Text("Ocean").Style(style.Position(style.Absolute), style.Left(10), style.Top(10), style.FontSize(12), Animate(tr)).ContentTransition(morph)
+			})
+			Show(func() bool { return stage.Get() == 1 }, func() {
+				Column().Style(page).Children(func() {
+					Text("Ocean at dusk").Label("big").Style(style.FontSize(24), Animate(tr)).ContentTransition(morph)
 				})
-			}
+			})
 		})
 	}, 400, 300)
-	stage = 1
+	stage.Set(1)
 	tt.Frame()
-	*now = now.Add(50 * time.Millisecond)
+	tt.Advance(34 * time.Millisecond)
+	big := refOf(tt, "big")
+	was := shown(tt)
+	stage.Set(2)
 	tt.Frame()
-	was := slices.Clone(tt.rt.scene.Glyphs)
-	stage = 2
-	tt.Frame()
-	var detail *node
-	for g := keyed(tt, "stage").first; g != nil; g = g.next {
-		if g.leaving != 0 {
-			detail = g
+	if !leaving(tt, big) || !flown(tt, big.id) {
+		t.Fatal("gone, the title does not fly on")
+	}
+	// Its characters go on to where they rest.
+	tt.Advance(9 * time.Millisecond)
+	is := shown(tt)
+	if len(is) == 0 || len(was) == 0 || is[0].x <= was[0].x+1 || is[0].y <= was[0].y+1 {
+		t.Errorf("the title's characters do not go on: the first was at %v, is at %v", was, is)
+	}
+	tt.Advance(100 * time.Millisecond)
+	if flown(tt, big.id) {
+		t.Error("there, the title still flies")
+	}
+}
+
+// magicMoveScene is a grid of n tiles with titles, in a scroll view, that
+// opens one into a detail view, the tile and its title moving into the
+// view's hero and heading while the rest fades, as the gallery's Magic
+// Move card does: matched, flying, the titles morphing, or, unmatched,
+// only fading. open is the tile open, -1 for none.
+func magicMoveScene(n int, open *Signal[int], match, fly, morph bool) func() {
+	type tile struct{ i int }
+	type heading struct{ i int }
+	fade := style.Of(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill),
+		Animate(&Transition{Animation: Animation{Duration: 300 * time.Millisecond}}),
+		style.Enter(style.Opacity(0)), style.Exit(style.Opacity(0)))
+	transitions := func(i int) (*Transition, *Transition) {
+		a := Animation{Duration: 300 * time.Millisecond}
+		tileTr, titleTr := &Transition{Animation: a}, &Transition{Animation: a}
+		if match {
+			tileTr.Match, titleTr.Match = tile{i}, heading{i}
+			tileTr.Fly, titleTr.Fly, titleTr.ScaleContent = fly, fly, fly && !morph
 		}
+		return tileTr, titleTr
 	}
-	if detail == nil || detail.first == nil {
-		t.Fatalf("the detail view's copy going away is %+v", detail)
+	var content ContentTransition
+	if morph {
+		content = ContentTransition{Morph: true}
 	}
-	if ls := lifted(tt); len(ls) != 1 || ls[0] != detail.first {
-		t.Fatalf("gone, the title's copy does not fly on: %d elements fly", len(ls))
+	color := func(i int) style.Color {
+		return style.RGB(uint8(40+i*37%180), uint8(80+i*13%150), uint8(120+i*29%120))
 	}
-	// It shows as it did, its characters where they were.
-	showsAlike(t, "gone", was, tt.rt.scene.Glyphs)
-	*now = now.Add(25 * time.Millisecond)
+	return func() {
+		Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(246, 247, 249))).Children(func() {
+			Show(func() bool { return open.Get() < 0 }, func() {
+				Column().Style(fade).Children(func() {
+					ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+						Box().Style(style.Columns(style.Repeat(6, style.Fr(1))), style.Gap(12), style.Padding(12)).Children(func() {
+							for i := range n {
+								tileTr, titleTr := transitions(i)
+								Column().Style(style.Height(90), style.Padding(8), style.Justify(style.End), style.Radius(12), style.Background(color(i)), Animate(tileTr)).Children(func() {
+									Textf("Tile %d", i).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(style.RGB(255, 255, 255)), Animate(titleTr)).ContentTransition(content)
+								})
+							}
+						})
+					})
+				})
+			}, func() {
+				Dynamic(func() {
+					i := open.Get()
+					tileTr, titleTr := transitions(i)
+					Column().Style(with(fade, style.Of(style.Padding(24), style.Gap(16)))).Children(func() {
+						Box().Style(style.Height(320), style.Radius(16), style.Background(color(i)), Animate(tileTr))
+						Textf("Tile %d at dusk", i).Style(style.FontSize(28), style.FontWeight(style.Bold), Animate(titleTr)).ContentTransition(content)
+						Text("The light goes from the sea to the sky as the sun sets behind the hills, and the boats come in.")
+					})
+				})
+			})
+		})
+	}
+}
+
+// TestMagicMoveScene checks the benchmark's scene flies its elements, in
+// and back.
+func TestMagicMoveScene(t *testing.T) {
+	open := NewSignal(-1)
+	tt := NewTester(magicMoveScene(60, open, true, true, false), 800, 600)
+	for _, to := range []int{7, -1} {
+		open.Set(to)
+		flew := 0
+		for range 18 {
+			tt.Frame()
+			if len(flights(tt, tt.e.root)) > 0 {
+				flew++
+			}
+		}
+		if flew < 15 {
+			t.Errorf("to %d, elements flew in %d frames of 18", to, flew)
+		}
+		settle(tt)
+	}
+}
+
+// BenchmarkMagicMove lays out and paints the frames of a grid of 60 tiles
+// opening one into a detail view and closing it every 18 frames, the 300
+// ms the transitions take, with the views' shared elements moving
+// (match), flying (fly), flying with the titles morphing (morph), or the
+// views only fading.
+func BenchmarkMagicMove(b *testing.B) {
+	for _, sc := range []struct {
+		name              string
+		match, fly, morph bool
+	}{{"toggle", false, false, false}, {"toggle_match", true, false, false}, {"toggle_fly", true, true, false}, {"toggle_morph", true, true, true}} {
+		b.Run(sc.name, func(b *testing.B) {
+			open := NewSignal(-1)
+			tt := NewTester(magicMoveScene(60, open, sc.match, sc.fly, sc.morph), 800, 600)
+			frame := 0
+			b.ReportAllocs()
+			for b.Loop() {
+				frame++
+				if frame%18 == 0 {
+					if open.Peek() < 0 {
+						open.Set(frame / 18 * 7 % 60)
+					} else {
+						open.Set(-1)
+					}
+				}
+				tt.Frame()
+			}
+		})
+	}
+}
+
+// An element flying from another turns the short way round, in 2D and in
+// 3D: from 170 degrees to -170 through 180, not through 0.
+func TestMatchTurnsTheShortWay(t *testing.T) {
+	detail := NewSignal(false)
+	tt := NewTester(func() {
+		Box().Style(style.Width(400), style.Height(300)).Children(func() {
+			Show(detail, func() {
+				Box().Label("hero").Style(with(boxAt(100, 100, 100, 100), style.Of(style.Pose(style.Transform{Rotate: -170, RotateY: -170}), Animate(flying))))
+			}, func() {
+				Box().Label("thumb").Style(with(boxAt(100, 100, 100, 100), style.Of(style.Pose(style.Transform{Rotate: 170, RotateY: 170}), Animate(flying))))
+			})
+		})
+	}, 400, 300)
+	detail.Set(true)
 	tt.Frame()
-	// Its characters go on to where they rest, which their transforms
-	// move them to.
-	gs := tt.rt.scene.Glyphs
-	if len(gs) == 0 || len(was) == 0 || gs[0].Transform.X <= was[0].Transform.X+1 || gs[0].Transform.Y <= was[0].Transform.Y+1 {
-		t.Errorf("the title's characters do not go on: the first was moved by %v, is by %v", was[0].Transform, gs[0].Transform)
+	tt.Advance(34 * time.Millisecond) // 50 ms in
+	hero := tt.find("hero")
+	turned := func(deg float32) float32 { return float32(math.Mod(math.Mod(float64(deg), 360)+360, 360)) }
+	p := tt.e.paintStyle(hero).Pose
+	if !within(turned(p.Rotate), 180, 0.5) || !within(turned(p.RotateY), 180, 0.5) {
+		t.Errorf("halfway, the hero is turned by %v and %v degrees in 3D, not 180: the long way round", p.Rotate, p.RotateY)
 	}
-	*now = now.Add(100 * time.Millisecond)
-	tt.Frame()
-	if len(lifted(tt)) != 0 || detail.first.lift {
-		t.Error("there, the title's copy still flies")
+	settle(tt)
+	if p := tt.e.paintStyle(hero).Pose; p != (style.Transform{Rotate: -170, RotateY: -170}) {
+		t.Errorf("once over, the hero is posed %+v", p)
 	}
 }

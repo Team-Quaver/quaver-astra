@@ -3,11 +3,10 @@
 package linux
 
 import (
-	"bytes"
 	"errors"
 	"image"
-	"image/png"
 	"slices"
+	"sync"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -15,232 +14,219 @@ import (
 	"github.com/egoist/mygo/transfer"
 )
 
-// Selection data arrives asynchronously. Only accepted formats are read
-// after drop, before acknowledging the negotiated effect.
+// Drops on a surface come through a GtkDropTargetAsync, which hands over
+// the GdkDrop: the data of the formats the content accepts is read once
+// it drops, before the drop finishes with the negotiated action. A drag
+// the content starts (StartDataDrag) is a GdkDrag begun from the last
+// press of the first button, offering its data by MIME type, read as the
+// drop asks for it.
+
 var (
-	gtkDragDestSet                                                                func(ptr, int32, unsafe.Pointer, int32, int32)
-	gtkDragGetData                                                                func(ptr, ptr, ptr, uint32)
-	gtkDragFinish                                                                 func(ptr, bool, bool, uint32)
-	gdkDragStatus                                                                 func(ptr, int32, uint32)
-	gtkTargetListNew                                                              func(unsafe.Pointer, uint32) ptr
-	gtkTargetListUnref                                                            func(ptr)
-	gtkDragBeginCoordinates                                                       func(ptr, ptr, int32, int32, ptr, int32, int32) ptr
-	gtkDragCancel                                                                 func(ptr)
-	gtkDragSetIconPixbuf                                                          func(ptr, ptr, int32, int32)
-	gtkDragGetSourceWidget                                                        func(ptr) ptr
-	gdkDragContextTargets                                                         func(ptr) ptr
-	gdkDragContextActions                                                         func(ptr) int32
-	gdkDragContextSuggested                                                       func(ptr) int32
-	gdkDragContextSelected                                                        func(ptr) int32
-	gtkSelectionDataSet                                                           func(ptr, ptr, int32, *byte, int32)
-	gtkSelectionDataTarget                                                        func(ptr) ptr
-	cbSurfaceDragMotion, cbSurfaceDragLeave, cbSurfaceDragDrop, cbSurfaceDragData ptr
-	cbSurfaceDragGet, cbSurfaceDragEnd, cbSurfaceDragFailed, cbSurfaceDragDelete  ptr
-	gtkDataSources                                                                = map[ptr]*surface{}
+	dropsOnce                   sync.Once
+	gtkDropTargetAsyncNew       func(formats ptr, actions int32) ptr
+	gtkDropTargetAsyncSetFmts   func(t, formats ptr)
+	gdkDropGetActions           func(drop ptr) int32
+	gdkDropGetDrag              func(drop ptr) ptr
+	gdkDropFinish               func(drop ptr, action int32)
+	gdkDragBegin                func(surface, device, content ptr, actions int32, dx, dy float64) ptr
+	gdkDragGetSelectedAction    func(drag ptr) int32
+	gdkDragDropDone             func(drag ptr, success bool)
+	gtkDragIconSetFromPaintable func(drag, paintable ptr, x, y int32)
+
+	cbDropAccept, cbDropEnter, cbDropMotion, cbDropLeave, cbDropDrop ptr
+	cbDragCancel, cbDragFinished                                     ptr
+	// dragSources finds the surfaces by the drags they began.
+	dragSources = map[ptr]*surface{}
 )
 
 const (
-	gdkActionCopy = 1 << 1
-	gdkActionMove = 1 << 2
+	gdkActionCopy = 1 << 0
+	gdkActionMove = 1 << 1
 )
 
-type gtkTargetEntry struct {
-	target      *byte
-	flags, info uint32
-}
 type gtkDataDrop struct {
-	context ptr
+	drop    ptr
 	event   *platform.DataDragEvent
 	x, y    float64
-	time    uint32
-	pending map[ptr][]transfer.Format
+	pending int
 	reps    []transfer.Representation
 	failed  bool
 }
 
 func loadDrops() {
-	mustBind(libGTK, &gtkDragDestSet, "gtk_drag_dest_set")
-	mustBind(libGTK, &gtkDragGetData, "gtk_drag_get_data")
-	mustBind(libGTK, &gtkDragFinish, "gtk_drag_finish")
-	mustBind(libGDK, &gdkDragStatus, "gdk_drag_status")
-	mustBind(libGTK, &gtkTargetListNew, "gtk_target_list_new")
-	mustBind(libGTK, &gtkTargetListUnref, "gtk_target_list_unref")
-	mustBind(libGTK, &gtkDragBeginCoordinates, "gtk_drag_begin_with_coordinates")
-	mustBind(libGTK, &gtkDragCancel, "gtk_drag_cancel")
-	mustBind(libGTK, &gtkDragSetIconPixbuf, "gtk_drag_set_icon_pixbuf")
-	mustBind(libGTK, &gtkDragGetSourceWidget, "gtk_drag_get_source_widget")
-	mustBind(libGDK, &gdkDragContextTargets, "gdk_drag_context_list_targets")
-	mustBind(libGDK, &gdkDragContextActions, "gdk_drag_context_get_actions")
-	mustBind(libGDK, &gdkDragContextSuggested, "gdk_drag_context_get_suggested_action")
-	mustBind(libGDK, &gdkDragContextSelected, "gdk_drag_context_get_selected_action")
-	mustBind(libGTK, &gtkSelectionDataSet, "gtk_selection_data_set")
-	mustBind(libGTK, &gtkSelectionDataTarget, "gtk_selection_data_get_target")
+	dropsOnce.Do(func() {
+		loadContent()
+		t := libGTK
+		mustBind(t, &gtkDropTargetAsyncNew, "gtk_drop_target_async_new")
+		mustBind(t, &gtkDropTargetAsyncSetFmts, "gtk_drop_target_async_set_formats")
+		mustBind(t, &gdkDropGetActions, "gdk_drop_get_actions")
+		mustBind(t, &gdkDropGetDrag, "gdk_drop_get_drag")
+		mustBind(t, &gdkDropFinish, "gdk_drop_finish")
+		mustBind(t, &gdkDragBegin, "gdk_drag_begin")
+		mustBind(t, &gdkDragGetSelectedAction, "gdk_drag_get_selected_action")
+		mustBind(t, &gdkDragDropDone, "gdk_drag_drop_done")
+		mustBind(t, &gtkDragIconSetFromPaintable, "gtk_drag_icon_set_from_paintable")
+		initDropCallbacks()
+	})
+}
+
+func initDropCallbacks() {
 	b := func() *Backend { return theBackend }
-	cbSurfaceDragMotion = purego.NewCallback(func(widget, context ptr, x, y int32, time uint32, data ptr) bool {
+	cbDropAccept = purego.NewCallback(func(target, drop, data ptr) bool {
+		s := b().surfaceOf(data)
+		return s != nil && !s.w.closed
+	})
+	over := func(drop ptr, x, y float64, data ptr) int32 {
 		s := b().surfaceOf(data)
 		if s == nil {
-			return false
+			return 0
 		}
-		d, _ := gtkOffer(context)
-		taken := s.send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: float64(x), Y: float64(y), Drag: d})
-		gdkDragStatus(context, gtkOperations(d.Operation), time)
-		return taken
-	})
-	cbSurfaceDragLeave = purego.NewCallback(func(widget, context ptr, time uint32, data ptr) {
+		d, _ := gtkOffer(drop)
+		if !s.send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: x, Y: y, Drag: d}) {
+			return 0
+		}
+		return gtkOperations(d.Operation)
+	}
+	cbDropEnter = purego.NewCallback(func(target, drop ptr, x, y float64, data ptr) int32 { return over(drop, x, y, data) })
+	cbDropMotion = purego.NewCallback(func(target, drop ptr, x, y float64, data ptr) int32 { return over(drop, x, y, data) })
+	cbDropLeave = purego.NewCallback(func(target, drop, data ptr) {
 		if s := b().surfaceOf(data); s != nil {
 			s.send(platform.SurfaceEvent{Kind: platform.DataDragLeave, Drag: &platform.DataDragEvent{}})
 		}
 	})
-	cbSurfaceDragDrop = purego.NewCallback(func(widget, context ptr, x, y int32, time uint32, data ptr) bool {
+	cbDropDrop = purego.NewCallback(func(target, drop ptr, x, y float64, data ptr) bool {
 		s := b().surfaceOf(data)
 		if s == nil {
 			return false
 		}
-		d, targets := gtkOffer(context)
-		if !s.send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: float64(x), Y: float64(y), Drag: d}) {
+		d, from := gtkOffer(drop)
+		if !s.send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: x, Y: y, Drag: d}) {
 			return false
 		}
 		if len(d.Data.Formats()) > 0 {
 			// A recognized local source preserves item boundaries and typed values.
-			taken := s.send(platform.SurfaceEvent{Kind: platform.DataDrop, X: float64(x), Y: float64(y), Drag: d})
-			gtkDragFinish(context, taken, taken && d.Operation == transfer.Move, time)
+			taken := s.send(platform.SurfaceEvent{Kind: platform.DataDrop, X: x, Y: y, Drag: d})
+			gdkDropFinish(drop, dropAction(taken, d.Operation))
 			return true
 		}
 		s.cancelPendingDrop()
-		drop := &gtkDataDrop{context: gObjectRef(context), event: d, x: float64(x), y: float64(y), time: time, pending: map[ptr][]transfer.Format{}}
+		drop2 := &gtkDataDrop{drop: gObjectRef(drop), event: d, x: x, y: y}
+		reads := map[string][]transfer.Format{}
+		var order []string
 		for _, f := range d.Formats {
-			if atom := targets[f]; atom != 0 {
-				drop.pending[atom] = append(drop.pending[atom], f)
+			if mime := from[f]; mime != "" {
+				if reads[mime] == nil {
+					order = append(order, mime)
+				}
+				reads[mime] = append(reads[mime], f)
 			}
 		}
-		if len(drop.pending) == 0 {
-			gtkDragFinish(context, false, false, time)
-			gObjectUnref(drop.context)
+		if len(order) == 0 {
+			gdkDropFinish(drop, 0)
+			gObjectUnref(drop2.drop)
 			return true
 		}
-		s.dataDrop = drop
-		for atom := range drop.pending {
-			gtkDragGetData(widget, context, atom, time)
+		s.dataDrop = drop2
+		drop2.pending = len(order)
+		for _, mime := range order {
+			formats := reads[mime]
+			readDrop(drop, mime, func(buf []byte) { s.dropRead(drop2, mime, formats, buf) })
 		}
 		return true
 	})
-	cbSurfaceDragData = purego.NewCallback(func(widget, context ptr, x, y int32, sel ptr, info, time uint32, data ptr) {
-		s := b().surfaceOf(data)
-		if s == nil || s.dataDrop == nil || s.dataDrop.context != context {
-			return
-		}
-		drop := s.dataDrop
-		atom := gtkSelectionDataTarget(sel)
-		formats, exists := drop.pending[atom]
-		if !exists {
-			return
-		}
-		delete(drop.pending, atom)
-		n, p := gtkSelectionDataGetLength(sel), gtkSelectionDataGetData(sel)
-		if n < 0 || n > 64<<20 || (n > 0 && p == 0) {
-			drop.failed = true
-		} else {
-			var buf []byte
-			if n > 0 {
-				buf = bytes.Clone(unsafe.Slice(*(**byte)(unsafe.Pointer(&p)), n))
-			}
-			for _, f := range formats {
-				if f == transfer.FileList {
-					files, _ := transfer.New(transfer.NewItem(transfer.Bytes(transfer.URIList, buf))).Files()
-					if len(files) == 0 {
-						continue
-					}
-				}
-				drop.reps = append(drop.reps, transfer.Bytes(f, buf))
-			}
-		}
-		if len(drop.pending) != 0 {
-			return
-		}
-		s.dataDrop = nil
-		taken := false
-		if !drop.failed {
-			drop.event.Data = transfer.New(transfer.NewItem(drop.reps...))
-			taken = s.send(platform.SurfaceEvent{Kind: platform.DataDrop, X: drop.x, Y: drop.y, Drag: drop.event})
-		}
-		gtkDragFinish(context, taken, taken && drop.event.Operation == transfer.Move, drop.time)
-		gObjectUnref(drop.context)
-	})
-	cbSurfaceDragGet = purego.NewCallback(func(widget, context, sel ptr, info, time uint32, data ptr) {
-		s := b().surfaceOf(data)
-		if s == nil || s.dragRequest == nil {
-			return
-		}
-		r, atom := s.dragRequest, gtkSelectionDataTarget(sel)
-		f := gtkFormat(takeStr(gdkAtomName(atom)))
-		var buf []byte
-		var err error
-		if f == platform.DragSessionFormat {
-			buf = []byte(r.Session)
-		} else {
-			buf, err = r.Data.Read(f)
-		}
-		if err != nil {
-			s.dragError = err
-			return
-		}
-		if len(buf) == 0 {
-			buf = []byte{0}
-			gtkSelectionDataSet(sel, atom, 8, &buf[0], 0)
-		} else {
-			gtkSelectionDataSet(sel, atom, 8, &buf[0], int32(len(buf)))
-		}
-	})
-	cbSurfaceDragFailed = purego.NewCallback(func(widget, context ptr, result int32, data ptr) bool {
-		s := b().surfaceOf(data)
-		if s == nil {
-			s = gtkDataSources[widget]
-		}
-		if s != nil && s.dragRequest != nil {
-			// GTK_NO_TARGET=1 and USER_CANCELLED=2 are normal no-drop
-			// results. gtk_drag_cancel can also abort with a generic error;
-			// our explicit cancellation must remain a cancellation. Only
-			// USER_CANCELLED (Escape) and ours are Escaped.
-			explicit := s.dragCanceled
-			canceled := explicit || result == 1 || result == 2
+	cbDragCancel = purego.NewCallback(func(drag ptr, reason int32, data ptr) {
+		if s := dragSources[drag]; s != nil && s.dragRequest != nil {
+			// GDK_DRAG_CANCEL_NO_TARGET 0 and USER_CANCELLED 1 are normal
+			// no-drop results; only USER_CANCELLED (Escape) and ours are
+			// Escaped.
 			s.dragCanceled = true
-			s.dragEscaped = s.dragEscaped || result == 2
-			if !canceled && result > 2 {
+			s.dragEscaped = s.dragEscaped || reason == 1
+			if reason > 1 {
 				s.dragError = errors.New("mygo: GTK drag failed")
 			}
-			// An explicit cancel (including destruction) must release the
-			// tracker immediately, without a snap-back animation holding
-			// the input grab after the app reports cancellation.
-			return explicit
+			s.dragEnded(drag)
 		}
-		return false
 	})
-	cbSurfaceDragEnd = purego.NewCallback(func(widget, context, data ptr) {
-		s := b().surfaceOf(data)
-		if s == nil {
-			s = gtkDataSources[widget]
+	cbDragFinished = purego.NewCallback(func(drag, data ptr) {
+		if s := dragSources[drag]; s != nil && s.dragRequest != nil {
+			s.dragEnded(drag)
 		}
-		if s == nil || s.dragRequest == nil {
-			return
-		}
-		r := s.dragRequest
-		op := goGTKOperations(gdkDragContextSelected(context))
-		if s.dragCanceled || s.dragError != nil {
-			op = transfer.None
-		}
-		delete(gtkDataSources, widget)
-		s.dragRequest, s.dragContext = nil, 0
-		if s.lastPointer != 0 {
-			gdkEventFree(s.lastPointer)
-			s.lastPointer = 0
-		}
-		p := screen{}.CursorPoint()
-		canceled := op == transfer.None && s.dragError == nil
-		r.Done(transfer.Result{Operation: op, Canceled: canceled, Escaped: canceled && s.dragEscaped, Point: image.Point{X: p.X, Y: p.Y}, Err: s.dragError})
 	})
-	// The app's Done callback owns removal after a successful move.
-	cbSurfaceDragDelete = purego.NewCallback(func(widget, context, data ptr) {})
 }
+
+// dropRead takes the data of a drop read in a MIME type, the formats it
+// stands for, and sends the drop once all its reads came.
+func (s *surface) dropRead(drop *gtkDataDrop, mime string, formats []transfer.Format, buf []byte) {
+	if s.dataDrop != drop {
+		return
+	}
+	drop.pending--
+	if buf == nil || len(buf) > 64<<20 {
+		drop.failed = true
+	} else {
+		for _, f := range formats {
+			data := buf
+			if f == transfer.FileList && mime == string(transfer.URIList) {
+				data = gtkURIFileList(buf)
+				if len(data) == 0 {
+					continue
+				}
+			}
+			if f == transfer.PNG && mime != string(transfer.PNG) {
+				data = nil
+				if t := textureFromPNG(buf); t != 0 {
+					data = pngFromTexture(t)
+					gObjectUnref(t)
+				}
+				if len(data) == 0 {
+					drop.failed = true
+					continue
+				}
+			}
+			drop.reps = append(drop.reps, transfer.Bytes(f, data))
+		}
+	}
+	if drop.pending > 0 {
+		return
+	}
+	s.dataDrop = nil
+	taken := false
+	if !drop.failed && !s.w.closed {
+		drop.event.Data = transfer.New(transfer.NewItem(drop.reps...))
+		taken = s.send(platform.SurfaceEvent{Kind: platform.DataDrop, X: drop.x, Y: drop.y, Drag: drop.event})
+	}
+	gdkDropFinish(drop.drop, dropAction(taken, drop.event.Operation))
+	gObjectUnref(drop.drop)
+}
+
+// dropAction returns the action a drop finishes with: none unless taken.
+func dropAction(taken bool, op transfer.Operation) int32 {
+	switch {
+	case !taken:
+		return 0
+	case op == transfer.Move:
+		return gdkActionMove
+	}
+	return gdkActionCopy
+}
+
+// dragEnded ends the data drag the surface began.
+func (s *surface) dragEnded(drag ptr) {
+	r := s.dragRequest
+	op := goGTKOperations(gdkDragGetSelectedAction(drag))
+	if s.dragCanceled || s.dragError != nil {
+		op = transfer.None
+	}
+	gdkDragDropDone(drag, op != transfer.None)
+	delete(dragSources, drag)
+	gObjectUnref(drag)
+	s.dragRequest, s.dragSource = nil, 0
+	s.setLastPointer(0)
+	p := screen{}.CursorPoint()
+	canceled := op == transfer.None && s.dragError == nil
+	r.Done(transfer.Result{Operation: op, Canceled: canceled, Escaped: canceled && s.dragEscaped, Point: image.Point{X: p.X, Y: p.Y}, Err: s.dragError})
+}
+
 func gtkOperations(o transfer.Operation) int32 {
 	var n int32
 	if o&transfer.Copy != 0 {
@@ -251,6 +237,7 @@ func gtkOperations(o transfer.Operation) int32 {
 	}
 	return n
 }
+
 func goGTKOperations(n int32) transfer.Operation {
 	var o transfer.Operation
 	if n&gdkActionCopy != 0 {
@@ -261,139 +248,102 @@ func goGTKOperations(n int32) transfer.Operation {
 	}
 	return o
 }
-func gtkFormat(t string) transfer.Format {
-	if t == "UTF8_STRING" || t == "text/plain;charset=utf-8" {
-		return transfer.Text
+
+// gtkOffer returns what a drop offers, and the MIME type to read each
+// format from.
+func gtkOffer(drop ptr) (*platform.DataDragEvent, map[transfer.Format]string) {
+	actions := goGTKOperations(gdkDropGetActions(drop))
+	suggested := transfer.Copy
+	if actions&transfer.Copy == 0 {
+		suggested = actions
 	}
-	return transfer.Format(t)
-}
-func gtkOffer(context ptr) (*platform.DataDragEvent, map[transfer.Format]ptr) {
-	d := &platform.DataDragEvent{Offer: transfer.Offer{Operations: goGTKOperations(gdkDragContextActions(context)), Suggested: goGTKOperations(gdkDragContextSuggested(context))}}
-	targets := map[transfer.Format]ptr{}
-	for l := gdkDragContextTargets(context); l != 0; l = field[ptr](l, 8) {
-		atom := field[ptr](l, 0)
-		f := gtkFormat(takeStr(gdkAtomName(atom)))
-		if f == platform.DragSessionFormat {
-			continue
-		}
-		if !slices.Contains(d.Offer.Formats, f) {
-			d.Offer.Formats = append(d.Offer.Formats, f)
-		}
-		targets[f] = atom
-		if f == transfer.URIList {
-			d.HasFiles = true // Existing GTK file drops also advertise URI lists.
-			if !slices.Contains(d.Offer.Formats, transfer.FileList) {
-				d.Offer.Formats = append(d.Offer.Formats, transfer.FileList)
-			}
-			targets[transfer.FileList] = atom
-		}
-	}
-	if src := gtkDataSources[gtkDragGetSourceWidget(context)]; src != nil && src.dragRequest != nil {
+	d := &platform.DataDragEvent{Offer: transfer.Offer{Operations: actions, Suggested: suggested}}
+	formats, from := offered(contentFormats(gdkDropGetFormats(drop)))
+	d.Offer.Formats = formats
+	d.HasFiles = slices.Contains(formats, transfer.URIList)
+	if src := dragSources[gdkDropGetDrag(drop)]; src != nil && src.dragRequest != nil {
 		d.Session = src.dragRequest.Session
 	}
-	return d, targets
+	return d, from
 }
-func gtkTargets(formats []transfer.Format) []gtkTargetEntry {
-	var names []string
-	for _, f := range formats {
-		name := string(f)
-		if f == transfer.FileList {
-			name = string(transfer.URIList)
-		}
-		if !slices.Contains(names, name) {
-			names = append(names, name)
-		}
-		if f == transfer.Text {
-			names = append(names, "UTF8_STRING", "text/plain;charset=utf-8")
-		}
-	}
-	targets := make([]gtkTargetEntry, len(names))
-	for n, name := range names {
-		targets[n] = gtkTargetEntry{target: cs(name), info: uint32(n)}
-	}
-	return targets
-}
+
 func (s *surface) SetDropFormats(formats []transfer.Format) {
-	targets := gtkTargets(formats)
-	if len(targets) != 0 {
-		gtkDragDestSet(s.area, 0, unsafe.Pointer(&targets[0]), int32(len(targets)), gdkActionCopy|gdkActionMove)
-	}
+	loadDrops()
+	f := newContentFormats(mimeTypes(formats))
+	gtkDropTargetAsyncSetFmts(s.dropTarget, f)
+	gdkContentFormatsUnref(f)
 }
+
 func (s *surface) acceptFileDrops(data ptr) {
+	loadDrops()
+	s.dropTarget = gtkDropTargetAsyncNew(0, gdkActionCopy|gdkActionMove)
+	connect(s.dropTarget, "accept", cbDropAccept, data)
+	connect(s.dropTarget, "drag-enter", cbDropEnter, data)
+	connect(s.dropTarget, "drag-motion", cbDropMotion, data)
+	connect(s.dropTarget, "drag-leave", cbDropLeave, data)
+	connect(s.dropTarget, "drop", cbDropDrop, data)
+	gtkWidgetAddController(s.area, s.dropTarget)
 	s.SetDropFormats([]transfer.Format{transfer.URIList})
-	connect(s.area, "drag-motion", cbSurfaceDragMotion, data)
-	connect(s.area, "drag-leave", cbSurfaceDragLeave, data)
-	connect(s.area, "drag-drop", cbSurfaceDragDrop, data)
-	connect(s.area, "drag-data-received", cbSurfaceDragData, data)
-	connect(s.area, "drag-data-get", cbSurfaceDragGet, data)
-	connect(s.area, "drag-end", cbSurfaceDragEnd, data)
-	connect(s.area, "drag-failed", cbSurfaceDragFailed, data)
-	connect(s.area, "drag-data-delete", cbSurfaceDragDelete, data)
 }
+
 func (s *surface) StartDataDrag(r platform.DragRequest) {
-	if s.dragRequest != nil || s.lastPointer == 0 {
+	surf := widgetSurface(s.area)
+	if s.dragRequest != nil || s.lastPointer == 0 || surf == 0 {
 		r.Done(transfer.Result{Err: errors.New("mygo: GTK drag needs a pointer gesture")})
 		return
 	}
-	targets := gtkTargets(append(r.Data.Formats(), platform.DragSessionFormat))
-	list := gtkTargetListNew(unsafe.Pointer(&targets[0]), uint32(len(targets)))
-	defer gtkTargetListUnref(list)
+	loadDrops()
+	_, provider := newLazyContent(r.Data, map[string][]byte{string(platform.DragSessionFormat): []byte(r.Session)}, nil)
+	defer gObjectUnref(provider)
+	// From where the press was, in the surface's coordinates.
+	px, py := surfacePoint(s.lastPointer)
+	var ax, ay float64
+	if n := gtkWidgetGetNative(s.area); n != 0 {
+		var tx, ty float64
+		gtkNativeGetSurfaceTransform(n, &tx, &ty)
+		var o graphenePoint
+		gtkWidgetComputePoint(s.area, n, &graphenePoint{X: float32(r.X), Y: float32(r.Y)}, &o)
+		ax, ay = float64(o.X)+tx, float64(o.Y)+ty
+	}
 	s.dragRequest, s.dragError, s.dragCanceled, s.dragEscaped = &r, nil, false, false
-	gtkDataSources[s.area] = s
-	s.dragContext = gtkDragBeginCoordinates(s.area, list, gtkOperations(r.Operations), 1, s.lastPointer, int32(r.X), int32(r.Y))
-	if s.dragContext == 0 {
-		delete(gtkDataSources, s.area)
+	drag := gdkDragBegin(surf, gdkEventGetDevice(s.lastPointer), provider, gtkOperations(r.Operations), ax-px, ay-py)
+	if drag == 0 {
 		s.dragRequest = nil
 		r.Done(transfer.Result{Err: errors.New("mygo: GTK failed to start drag")})
 		return
 	}
-	if len(r.Preview) > 0 {
-		pix := bytes.Clone(r.Preview)
-		for i := 0; i < len(pix); i += 4 {
-			pix[i], pix[i+2] = pix[i+2], pix[i]
-		}
-		var buf bytes.Buffer
-		png.Encode(&buf, &image.RGBA{Pix: pix, Stride: r.Width * 4, Rect: image.Rect(0, 0, r.Width, r.Height)})
-		if pb, err := pixbufFromPNG(buf.Bytes()); err == nil {
-			gtkDragSetIconPixbuf(s.dragContext, pb, int32(r.HotX), int32(r.HotY))
-			gObjectUnref(pb)
-		}
+	s.dragSource = drag
+	dragSources[drag] = s
+	connect(drag, "cancel", cbDragCancel, 0)
+	connect(drag, "dnd-finished", cbDragFinished, 0)
+	if len(r.Preview) > 0 && len(r.Preview) >= r.Width*r.Height*4 {
+		bytes := gBytesNew(unsafe.Pointer(&r.Preview[0]), uintptr(r.Width*r.Height*4))
+		t := gdkMemoryTextureNew(int32(r.Width), int32(r.Height), 0, bytes, uintptr(r.Width*4)) // premultiplied BGRA
+		gBytesUnref(bytes)
+		gtkDragIconSetFromPaintable(drag, t, int32(r.HotX), int32(r.HotY))
+		gObjectUnref(t)
 	}
 }
+
 func (s *surface) CancelDataDrag() {
-	if s.dragContext != 0 {
+	if drag := s.dragSource; drag != 0 && s.dragRequest != nil {
 		s.dragCanceled, s.dragEscaped = true, true
-		gtkDragCancel(s.dragContext)
+		s.dragEnded(drag)
 	}
 }
+
 func (s *surface) cancelPendingDrop() {
 	if d := s.dataDrop; d != nil {
 		s.dataDrop = nil
-		gtkDragFinish(d.context, false, false, d.time)
-		gObjectUnref(d.context)
+		gdkDropFinish(d.drop, 0)
+		gObjectUnref(d.drop)
 	}
 }
+
 func (s *surface) fileDragOver(x, y float64) bool {
 	return s.send(platform.SurfaceEvent{Kind: platform.FileDragOver, X: x, Y: y})
 }
+
 func (s *surface) dropFiles(x, y float64, paths []string) bool {
 	return s.send(platform.SurfaceEvent{Kind: platform.FileDrop, X: x, Y: y, Files: paths})
-}
-func selectionPaths(sel ptr) []string {
-	uris := gtkSelectionDataGetUris(sel)
-	if uris == 0 {
-		return nil
-	}
-	defer gStrfreev(uris)
-	var paths []string
-	for i := uintptr(0); ; i++ {
-		uri := field[ptr](uris, i*8)
-		if uri == 0 {
-			break
-		}
-		if p := takeStr(gFilenameFromURI(goStr(uri), 0, 0)); p != "" {
-			paths = append(paths, p)
-		}
-	}
-	return paths
 }

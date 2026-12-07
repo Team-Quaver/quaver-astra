@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 // GhosttyTheme returns a theme of Ghostty's by its name, as Ghostty's
@@ -147,7 +147,7 @@ func ParseGhosttyTheme(data []byte) (*Theme, error) {
 		if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
 			value = value[1 : len(value)-1]
 		}
-		var dst *ui.Color
+		var dst *style.Color
 		switch key {
 		case "background":
 			dst = &th.Background
@@ -183,7 +183,7 @@ func ParseGhosttyTheme(data []byte) (*Theme, error) {
 			continue
 		}
 		if value == "" || value == "cell-foreground" || value == "cell-background" {
-			*dst, set[key] = ui.Color{}, false
+			*dst, set[key] = style.Color{}, false
 			continue
 		}
 		c, ok := parseHexColor(value)
@@ -215,24 +215,24 @@ func ParseGhosttyTheme(data []byte) (*Theme, error) {
 
 // parseHexColor parses a color as Ghostty does in hex: #rgb, #rrggbb,
 // #rrrgggbbb or #rrrrggggbbbb, or the first two without #.
-func parseHexColor(s string) (ui.Color, bool) {
+func parseHexColor(s string) (style.Color, bool) {
 	hex, ok := strings.CutPrefix(s, "#")
 	if !ok && len(hex) != 3 && len(hex) != 6 {
-		return ui.Color{}, false
+		return style.Color{}, false
 	}
 	if len(hex) == 0 || len(hex)%3 != 0 || len(hex) > 12 {
-		return ui.Color{}, false
+		return style.Color{}, false
 	}
 	w := len(hex) / 3
 	var rgb [3]uint8
 	for i := range rgb {
 		v, err := strconv.ParseUint(hex[i*w:(i+1)*w], 16, 16)
 		if err != nil {
-			return ui.Color{}, false
+			return style.Color{}, false
 		}
 		rgb[i] = uint8(v * 255 / (1<<(4*w) - 1))
 	}
-	return ui.RGB(rgb[0], rgb[1], rgb[2]), true
+	return style.RGB(rgb[0], rgb[1], rgb[2]), true
 }
 
 // ghosttyTheme is a theme Ghostty ships: the palette's 16 colors, then the
@@ -244,9 +244,9 @@ type ghosttyTheme struct {
 }
 
 func (t *ghosttyTheme) theme() *Theme {
-	c := func(i int) ui.Color {
+	c := func(i int) style.Color {
 		v := t.colors[i]
-		return ui.RGB(uint8(v>>16), uint8(v>>8), uint8(v))
+		return style.RGB(uint8(v>>16), uint8(v>>8), uint8(v))
 	}
 	th := &Theme{
 		Background: c(16), Foreground: c(17),

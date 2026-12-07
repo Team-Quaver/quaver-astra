@@ -1,0 +1,141 @@
+package ui
+
+import (
+	"github.com/egoist/mygo/internal/reactive"
+	"github.com/egoist/mygo/style"
+)
+
+// ThemeValue is what Themed takes: a *Theme, a function returning one, or
+// a signal, memo or Async of one.
+type ThemeValue interface {
+	*Theme | func() *Theme | *Signal[*Theme] | *Memo[*Theme] | *Async[*Theme]
+}
+
+// Themed returns a column whose elements show in the theme t rather than
+// the window's: their colors of the Palette resolve in t, their text
+// takes t's Font, FontSize and Text color, Context.Theme returns t while
+// they are made and Painter.Theme while they paint, and the popovers,
+// menus, tooltips, dialogs and popups they open take t too. The column
+// paints t's Background, unless styled otherwise (a Transparent
+// Background keeps what is behind it). The window, and what is made
+// outside the column, keep the window's theme. Light beside dark, as a
+// theme picker previews them:
+//
+//	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+//		for _, t := range []*ui.Theme{ui.LightTheme(), ui.DarkTheme()} {
+//			ui.Themed(t).Style(s.Grow(1), s.Padding(16), s.Gap(8)).Children(func() {
+//				ui.Text("Preview")
+//				ui.Button("OK")
+//			})
+//		}
+//	})
+//
+// It takes a *Theme, or a function, signal or memo giving one, which it
+// then follows: a change paints its elements anew in the theme, and lays
+// them out again when the theme's font changes. A nil theme takes the
+// theme around it.
+func Themed[V ThemeValue](t V) Element {
+	el := here().add(kindBox).baseStyle(style.Background(style.Palette.Background))
+	id := el.node()
+	if id == 0 {
+		return el
+	}
+	e := el.c.e
+	set := func(t *Theme) {
+		if el.node() == 0 {
+			return
+		}
+		x := e.x(id)
+		if x.theme == t {
+			return
+		}
+		old := e.themeOf(id)
+		x.theme = t
+		e.themed = true
+		now := e.themeOf(id)
+		if old == now {
+			return
+		}
+		bits := dirtyPaint
+		if old.Font != now.Font || old.FontSize != now.FontSize {
+			bits |= dirtyText | dirtyLayout
+		}
+		// What it holds, and the layers opened from inside it.
+		e.markAll(bits)
+	}
+	switch x := any(t).(type) {
+	case *Theme:
+		set(x)
+	case func() *Theme:
+		reactive.Bind(x, set)
+	case *Signal[*Theme]:
+		reactive.Bind(x.Get, set)
+	case *Memo[*Theme]:
+		reactive.Bind(x.Get, set)
+	default:
+		bindAsync(x, set)
+	}
+	return el
+}
+
+// themeOf returns the theme id shows in: that of the innermost Themed
+// around it, or around the element its layer was opened from, else the
+// window's; in a window not drawn active, its copy with the accent faded
+// to its InactiveAccent, as the window's own theme is.
+func (e *engine) themeOf(id nodeID) *Theme {
+	if e.themed {
+		if t := e.scopedTheme(id); t != nil {
+			return e.drawnScoped(t)
+		}
+	}
+	return e.theme
+}
+
+// scopedTheme returns the theme of the innermost Themed around id, or
+// around the element its layer was opened from, nil for none.
+func (e *engine) scopedTheme(id nodeID) *Theme {
+	for range 64 { // against layers opened from one another in a cycle
+		top := id
+		for ; id != 0; id = e.n(id).parent {
+			if x := e.ext[id]; x != nil && x.theme != nil {
+				return x.theme
+			}
+			top = id
+		}
+		if id = e.openedFrom(top); id == 0 {
+			break
+		}
+	}
+	return nil
+}
+
+// openedFrom returns the element the layer whose root is root was opened
+// from, or is placed by, 0 for none.
+func (e *engine) openedFrom(root nodeID) nodeID {
+	for _, l := range e.layers {
+		if l.root != root {
+			continue
+		}
+		if e.alive(l.anchor, l.anchorGen) {
+			return l.anchor
+		}
+		if e.alive(l.from, l.fromGen) {
+			return l.from
+		}
+		return 0
+	}
+	return 0
+}
+
+// withTheme runs fn with the window's theme being id's, as painting a
+// Themed's elements does.
+func (e *engine) withTheme(id nodeID, fn func()) {
+	if !e.themed {
+		fn()
+		return
+	}
+	saved := e.theme
+	e.theme = e.themeOf(id)
+	defer func() { e.theme = saved }()
+	fn()
+}

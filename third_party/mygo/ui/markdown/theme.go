@@ -1,8 +1,9 @@
 package markdown
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/syntax"
 )
 
 // Theme is how Markdown looks: fonts, colors and spacing for each kind
@@ -10,9 +11,11 @@ import (
 // DefaultTheme for the window's theme, so that a theme sets only what it
 // changes:
 //
-//	app.md.Theme = &markdown.Theme{Link: ui.Hex("#7c3aed"), CodeFont: "JetBrains Mono"}
+//	app.md.Theme = &markdown.Theme{Link: s.Hex("#7c3aed"), CodeFont: "JetBrains Mono"}
 //
-// Lengths in ems are times the FontSize.
+// Its colors are the window theme's (style.Palette) by default, and colors of
+// both appearances (style.LightDark), which follow the window's light or dark
+// appearance as it paints. Lengths in ems are times the FontSize.
 type Theme struct {
 	// FontSize is the size of body text in DIPs: the window theme's
 	// FontSize when zero.
@@ -29,10 +32,10 @@ type Theme struct {
 	// text, the Text color when zero by default.
 	Text, Muted, Link, Strong Color
 	// StrongWeight is the weight of strong text: 600.
-	StrongWeight int
+	StrongWeight style.Weight
 	// LinkWeight is the smallest weight of link text, so links stand out
 	// among prose without lifting strong text down to it: 0 for no floor.
-	LinkWeight int
+	LinkWeight style.Weight
 
 	// Code colors code spans, with CodeBackground behind them; CodeSize is
 	// the size of code blocks in ems: 0.875. InlineCodeSize is that of code
@@ -65,10 +68,10 @@ type Theme struct {
 	// CodeBlockBackground and CodeBlockBorder color code blocks, with
 	// corners of CodeBlockRadius DIPs (the window theme's Radius plus 2)
 	// and CodeBlockPadding ems of room inside (0.85). CodeColors colors
-	// their code's tokens: editor.DefaultTheme's colors when nil.
+	// their code's tokens: DefaultCodeColors when nil.
 	CodeBlockBackground, CodeBlockBorder Color
 	CodeBlockRadius, CodeBlockPadding    float32
-	CodeColors                           *editor.Theme
+	CodeColors                           *CodeColors
 
 	// TableBorder colors a table's lines, TableHeader the background of
 	// its header row, and TableStripe that of every other row (none by
@@ -86,13 +89,13 @@ type Theme struct {
 }
 
 // Color is a color of ui.
-type Color = ui.Color
+type Color = style.Color
 
 // HeadingStyle is how headings of one level look.
 type HeadingStyle struct {
 	// Size is their size in ems, and Weight their weight.
 	Size   float32
-	Weight int
+	Weight style.Weight
 	// Color colors them: Theme.Text when zero.
 	Color Color
 	// Top and Bottom are the room above and below them in ems, which
@@ -103,53 +106,107 @@ type HeadingStyle struct {
 	Rule bool
 }
 
+// CodeColors colors the tokens of code blocks, by kind (syntax.TokenKind):
+// a zero color is Text's.
+type CodeColors struct {
+	Text   Color
+	Tokens [syntax.TokenKinds]TokenStyle
+}
+
+// TokenStyle is how a kind of token shows.
+type TokenStyle struct {
+	Color        Color
+	Italic, Bold bool
+}
+
+// color returns the color of a kind of token.
+func (cc *CodeColors) color(k syntax.TokenKind) Color {
+	if c := cc.Tokens[k].Color; c.IsSet() {
+		return c
+	}
+	return cc.Text
+}
+
+// DefaultCodeColors returns GitHub's colors of code, light and dark.
+func DefaultCodeColors() *CodeColors {
+	cc := &CodeColors{Text: style.Palette.Text}
+	tok := func(k syntax.TokenKind, light, dark string) {
+		cc.Tokens[k].Color = style.LightDark(style.Hex(light), style.Hex(dark))
+	}
+	tok(syntax.TokenKeyword, "#cf222e", "#ff7b72")
+	tok(syntax.TokenOperator, "#cf222e", "#ff7b72")
+	tok(syntax.TokenType, "#953800", "#ffa657")
+	tok(syntax.TokenFunction, "#8250df", "#d2a8ff")
+	tok(syntax.TokenMeta, "#8250df", "#d2a8ff")
+	tok(syntax.TokenProperty, "#0550ae", "#79c0ff")
+	tok(syntax.TokenConstant, "#0550ae", "#79c0ff")
+	tok(syntax.TokenNumber, "#0550ae", "#79c0ff")
+	tok(syntax.TokenAttribute, "#0550ae", "#79c0ff")
+	tok(syntax.TokenString, "#0a3069", "#a5d6ff")
+	tok(syntax.TokenEscape, "#0550ae", "#79c0ff")
+	tok(syntax.TokenRegexp, "#116329", "#7ee787")
+	tok(syntax.TokenTag, "#116329", "#7ee787")
+	tok(syntax.TokenComment, "#6e7781", "#8b949e")
+	tok(syntax.TokenHeading, "#0550ae", "#79c0ff")
+	tok(syntax.TokenLink, "#0a3069", "#a5d6ff")
+	tok(syntax.TokenCode, "#0a3069", "#a5d6ff")
+	tok(syntax.TokenInserted, "#116329", "#7ee787")
+	tok(syntax.TokenDeleted, "#82071e", "#ffa198")
+	tok(syntax.TokenInvalid, "#d1242f", "#f85149")
+	cc.Tokens[syntax.TokenHeading].Bold = true
+	cc.Tokens[syntax.TokenStrong].Bold = true
+	cc.Tokens[syntax.TokenEmphasis].Italic = true
+	return cc
+}
+
 // DefaultTheme returns the Markdown theme of a window's theme: its font
-// and colors, a code span tinted with its text color, code colored as the
-// code editor colors it, and the spacing of the chat apps.
+// and size, its colors, a code span tinted with its text color, code
+// colored as GitHub colors it, and the spacing of the chat apps.
 func DefaultTheme(t *ui.Theme) *Theme {
+	p := style.Palette
 	th := &Theme{
 		FontSize:            t.FontSize,
 		Font:                t.Font,
 		CodeFont:            "monospace",
 		LineHeight:          1.5,
 		CodeLineHeight:      1.4,
-		Text:                t.Text,
-		Muted:               t.TextMuted,
-		Link:                t.Accent,
-		Strong:              t.Text,
-		StrongWeight:        600,
-		Code:                t.Text,
-		CodeBackground:      t.Text.Alpha(0.07),
+		Text:                p.Text,
+		Muted:               p.TextMuted,
+		Link:                p.Accent,
+		Strong:              p.Text,
+		StrongWeight:        style.Semibold,
+		Code:                p.Text,
+		CodeBackground:      p.Text.Alpha(0.07),
 		CodeSize:            0.875,
 		BlockSpacing:        0.75,
 		ItemSpacing:         0.25,
 		ListIndent:          1.6,
-		QuoteBar:            t.Border,
-		QuoteText:           t.TextMuted,
+		QuoteBar:            p.Border,
+		QuoteText:           p.TextMuted,
 		QuoteBarWidth:       3,
-		Alerts:              alertColors(t.Dark),
-		Rule:                t.Border,
-		CodeBlockBackground: t.Text.Alpha(0.04),
-		CodeBlockBorder:     t.Border,
+		Alerts:              alertColors(),
+		Rule:                p.Border,
+		CodeBlockBackground: p.Text.Alpha(0.04),
+		CodeBlockBorder:     p.Border,
 		CodeBlockRadius:     t.Radius + 2,
 		CodeBlockPadding:    0.85,
-		CodeColors:          editor.DefaultTheme(t),
-		TableBorder:         t.Border,
-		TableHeader:         t.Text.Alpha(0.04),
+		CodeColors:          DefaultCodeColors(),
+		TableBorder:         p.Border,
+		TableHeader:         p.Text.Alpha(0.04),
 		TableCellPadding:    [2]float32{0.6, 0.4},
 		TableMaxColumn:      24,
-		Mark:                ui.RGBA(250, 204, 21, 0.35),
-		Checkbox:            t.Accent,
+		Mark:                style.RGBA(250, 204, 21, 0.35),
+		Checkbox:            p.Accent,
 	}
 	if t.FontSize == 0 {
 		th.FontSize = 14
 	}
 	sizes := [6]float32{1.6, 1.35, 1.15, 1, 0.95, 0.9}
-	weights := [6]int{700, 650, 600, 600, 600, 600}
+	weights := [6]style.Weight{700, 650, 600, 600, 600, 600}
 	for i := range th.Headings {
-		th.Headings[i] = HeadingStyle{Size: sizes[i], Weight: weights[i], Color: t.Text, Top: 1.4, Bottom: 0.55}
+		th.Headings[i] = HeadingStyle{Size: sizes[i], Weight: weights[i], Color: p.Text, Top: 1.4, Bottom: 0.55}
 	}
-	th.Headings[5].Color = t.TextMuted
+	th.Headings[5].Color = p.TextMuted
 	return th
 }
 
@@ -169,7 +226,7 @@ func resolve(th *Theme, def *Theme) Theme {
 		}
 	}
 	c := func(v *Color, d Color) {
-		if *v == (Color{}) {
+		if !v.IsSet() {
 			*v = d
 		}
 	}
@@ -239,10 +296,11 @@ func resolve(th *Theme, def *Theme) Theme {
 func (th *Theme) em(v float32) float32 { return v * th.FontSize }
 
 // alertColors are GitHub's colors of alerts (Primer's fg.accent, success,
-// done, attention and danger), in light or dark.
-func alertColors(dark bool) [5]Color {
-	if dark {
-		return [5]Color{ui.Hex("#4493f8"), ui.Hex("#3fb950"), ui.Hex("#ab7df8"), ui.Hex("#d29922"), ui.Hex("#f85149")}
+// done, attention and danger), light and dark.
+func alertColors() [5]Color {
+	pair := func(light, dark string) Color { return style.LightDark(style.Hex(light), style.Hex(dark)) }
+	return [5]Color{
+		pair("#0969da", "#4493f8"), pair("#1a7f37", "#3fb950"), pair("#8250df", "#ab7df8"),
+		pair("#9a6700", "#d29922"), pair("#d1242f", "#f85149"),
 	}
-	return [5]Color{ui.Hex("#0969da"), ui.Hex("#1a7f37"), ui.Hex("#8250df"), ui.Hex("#9a6700"), ui.Hex("#d1242f")}
 }

@@ -146,7 +146,7 @@ Commands that act on an element take one of:
 | Selector | Names |
 | --- | --- |
 | `@e7` (or `e7`) | the element a snapshot or diff gave that ref, in its window |
-| `key=<key>` | the one element of the window whose key the app set (`Element.Key`, `Context.Key`) |
+| `key=<key>` | the one element of the window whose key the app set (`Element.Key`), or the first element of the row of a `For` or a list with that key |
 | `id=<digits>` | the element with that ID, as `--full` and `--json` show |
 
 Write keys as lines show them: `key=add`, `key=7` (a number), `key=true`

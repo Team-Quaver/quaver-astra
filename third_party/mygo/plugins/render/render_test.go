@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -50,39 +51,42 @@ func TestInterpolate(t *testing.T) {
 			Interpolate(0, bad[0], bad[1])
 		}()
 	}
-	red, blue := ui.RGB(255, 0, 0), ui.RGB(0, 0, 255)
-	if c := InterpolateColor(5, []float64{0, 10}, []ui.Color{red, blue}); c != red.Mix(blue, 0.5) {
+	red, blue := style.RGB(255, 0, 0), style.RGB(0, 0, 255)
+	if c := InterpolateColor(5, []float64{0, 10}, []style.Color{red, blue}); c != red.Mix(blue, 0.5) {
 		t.Errorf("InterpolateColor = %v", c)
 	}
-	if c := InterpolateColor(20, []float64{0, 10}, []ui.Color{red, blue}); c != blue {
+	if c := InterpolateColor(20, []float64{0, 10}, []style.Color{red, blue}); c != blue {
 		t.Errorf("InterpolateColor beyond the range = %v", c)
 	}
 }
 
 func TestFrame(t *testing.T) {
-	f := Frame{Index: 45, Count: 90, FPS: 30}
+	f := FrameAt(45, 90, 30)
 	if f.Time() != 1500*time.Millisecond || f.Seconds() != 1.5 {
 		t.Errorf("Time = %v, Seconds = %v", f.Time(), f.Seconds())
 	}
 	if f.Frames(2*time.Second) != 60 {
 		t.Errorf("Frames(2s) = %d", f.Frames(2*time.Second))
 	}
-	if g, ok := f.Shift(30, 30); !ok || g.Index != 15 || g.Count != 30 {
-		t.Errorf("Shift(30, 30) = %+v, %v", g, ok)
+	if g := f.Shift(30, 30); !g.Shows() || g.Index() != 15 || g.Count != 30 {
+		t.Errorf("Shift(30, 30) = %d of %d, shows %v", g.Index(), g.Count, g.Shows())
 	}
-	if _, ok := f.Shift(60, 10); ok {
+	if f.Shift(60, 10).Shows() {
 		t.Error("a sequence that starts later shows")
 	}
-	if _, ok := f.Shift(0, 45); ok {
+	if f.Shift(0, 45).Shows() {
 		t.Error("a sequence that ended shows")
 	}
-	if g, ok := f.Shift(40, 0); !ok || g.Index != 5 || g.Count != 50 {
-		t.Errorf("Shift(40, 0) = %+v, %v: lasts to the end", g, ok)
+	if g := f.Shift(40, 0); !g.Shows() || g.Index() != 5 || g.Count != 50 {
+		t.Errorf("Shift(40, 0) = %d of %d: lasts to the end", g.Index(), g.Count)
 	}
-	if g := f.Loop(20); g.Index != 5 || g.Count != 20 {
-		t.Errorf("Loop(20) = %+v", g)
+	if g := f.Loop(20); g.Index() != 5 || g.Count != 20 {
+		t.Errorf("Loop(20) = %d of %d", g.Index(), g.Count)
 	}
-	if p := (Frame{Index: 89, Count: 90}).Progress(); p != 1 {
+	if g := f.Loop(20).Shift(3, 10); g.Index() != 2 || !g.Shows() {
+		t.Errorf("Loop(20).Shift(3, 10) = %d", g.Index())
+	}
+	if p := FrameAt(89, 90, 0).Progress(); p != 1 {
 		t.Errorf("Progress of the last frame = %v", p)
 	}
 	if n, d := (&Composition{FPS: 29.97}).rate(); n != 30000 || d != 1001 {
@@ -95,10 +99,10 @@ func TestFrame(t *testing.T) {
 
 func TestSpring(t *testing.T) {
 	o := ui.Snappy.Spring
-	f := Frame{FPS: 60}
+	f := FrameAt(0, 0, 60)
 	last := -1.0
 	for i := range 20 {
-		f.Index = i
+		f = FrameAt(i, 0, 60)
 		v := f.Spring(o)
 		if v < last {
 			t.Fatalf("the spring went back at frame %d: %v after %v", i, v, last)
@@ -106,15 +110,15 @@ func TestSpring(t *testing.T) {
 		last = v
 	}
 	settle := f.Frames(o.SettleTime())
-	f.Index = settle
+	f = FrameAt(settle, 0, 60)
 	if v := f.Spring(o); math.Abs(v-1) > 0.002 {
 		t.Errorf("at rest the spring is at %v", v)
 	}
-	f.Index = 30
+	f = FrameAt(30, 0, 60)
 	if v := f.SpringIn(o, 30); math.Abs(v-1) > 0.002 {
 		t.Errorf("SpringIn(30) at frame 30 = %v", v)
 	}
-	f.Index = 0
+	f = FrameAt(0, 0, 60)
 	if v := f.Spring(o); v != 0 {
 		t.Errorf("the spring starts at %v", v)
 	}
@@ -124,9 +128,11 @@ func TestSpring(t *testing.T) {
 // frame, of w×h pixels.
 func boxes(w, h, frames int) Composition {
 	return Composition{
-		Width: w, Height: h, FPS: 30, Frames: frames, Background: ui.RGB(255, 0, 0),
-		View: func(c *ui.Context, f Frame) {
-			ui.Box(c).Size(20, 20).Background(ui.RGB(0, 0, 255)).Translate(float32(f.Index), 0)
+		Width: w, Height: h, FPS: 30, Frames: frames, Background: style.RGB(255, 0, 0),
+		View: func(f Frame) {
+			ui.Box().Style(style.Dynamic(func() style.Attr {
+				return style.Of(style.Width(20), style.Height(20), style.Background(style.RGB(0, 0, 255)), style.X(float32(f.Index())))
+			}))
 		},
 	}
 }
@@ -189,11 +195,13 @@ func TestTransparent(t *testing.T) {
 // TestGPU draws the same frames on the GPU as on the CPU.
 func TestGPU(t *testing.T) {
 	comp := Composition{
-		Width: 160, Height: 90, Frames: 20, Background: ui.RGB(250, 250, 250),
-		View: func(c *ui.Context, f Frame) {
-			ui.Column(c).Fill().Padding(10).Gap(6).Children(func() {
-				ui.Box(c).Size(40, 20).Background(ui.Hex("#2563eb")).Radius(6).Opacity(float32(f.Progress()))
-				ui.Text(c, "MyGo").FontSize(20)
+		Width: 160, Height: 90, Frames: 20, Background: style.RGB(250, 250, 250),
+		View: func(f Frame) {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(10), style.Gap(6)).Children(func() {
+				ui.Box().Style(style.Dynamic(func() style.Attr {
+					return style.Of(style.Width(40), style.Height(20), style.Background(style.Hex("#2563eb")), style.Radius(6), style.Opacity(float32(f.Progress())))
+				}))
+				ui.Text("MyGo").Style(style.FontSize(20))
 			})
 		},
 	}
@@ -234,25 +242,14 @@ func maxDiff(a, b *image.RGBA) int {
 // same frames a whole render does, ui's animations included, which move
 // with the composition's clock.
 func TestDeterministic(t *testing.T) {
-	var values []float32
 	comp := Composition{
-		Width: 80, Height: 40, FPS: 60, Frames: 60,
-		View: func(c *ui.Context, f Frame) {
-			show := f.Index >= 10
-			b := ui.Box(c).Size(40, 40).Background(ui.RGB(0, 128, 0))
-			target := float32(0)
-			if show {
-				target = 1
-			}
-			o := b.AnimateWith("o", target, 500*time.Millisecond, ui.Linear)
-			b.Opacity(o)
-			values = append(values, o)
+		Width: 80, Height: 40, FPS: 60, Frames: 60, Background: style.RGB(255, 255, 255),
+		View: func(f Frame) {
+			ui.Box().Style(style.Dynamic(func() style.Attr { return fading(f.Index() >= 10, 500*time.Millisecond) }))
 		},
 	}
 	render := func(o Options) []*image.RGBA {
-		// The view keeps its values: one worker builds the frames.
 		o.Workers = 1
-		values = values[:0]
 		var out []*image.RGBA
 		if err := Frames(context.Background(), comp, o, func(_ int, img *image.RGBA) error {
 			out = append(out, img)
@@ -263,9 +260,16 @@ func TestDeterministic(t *testing.T) {
 		return out
 	}
 	a := render(Options{Renderer: CPU})
-	// The value moves from frame 10 for half a second, 30 frames.
-	if v := values[len(values)-60+25]; math.Abs(float64(v)-0.5) > 0.02 {
-		t.Errorf("15 frames into a half second animation at 60 fps: %v", v)
+	// The box fades in from frame 10 for half a second, 30 frames: half
+	// way at frame 25, its green 128 over white's 255.
+	if g := at(a[9], 20, 20)[0]; g != 255 {
+		t.Errorf("before it fades in, the box is %d", g)
+	}
+	if g := at(a[25], 20, 20)[0]; math.Abs(float64(g)-127.5) > 4 {
+		t.Errorf("15 frames into a half second fade at 60 fps: red %d, not half of 255", g)
+	}
+	if g := at(a[45], 20, 20)[0]; g != 0 {
+		t.Errorf("faded in, the box is %d", g)
 	}
 	b := render(Options{Renderer: CPU})
 	for i := range a {
@@ -305,14 +309,9 @@ func TestVideoWorkers(t *testing.T) {
 func TestWorkers(t *testing.T) {
 	comp := Composition{
 		Width: 96, Height: 40, FPS: 60, Frames: 23,
-		View: func(c *ui.Context, f Frame) {
-			b := ui.Box(c).Size(40, 40).Background(ui.RGB(0, 128, 0))
-			target := float32(0)
-			if f.Index >= 4 {
-				target = 1
-			}
-			b.Opacity(b.AnimateWith("o", target, 200*time.Millisecond, ui.Linear))
-			ui.Text(c, "MyGo").FontSize(12).Translate(float32(2*f.Exact()), 0)
+		View: func(f Frame) {
+			ui.Box().Style(style.Dynamic(func() style.Attr { return fading(f.Index() >= 4, 200*time.Millisecond) }))
+			ui.Text("MyGo").Style(style.Dynamic(func() style.Attr { return style.Of(style.FontSize(12), style.X(float32(2*f.Exact()))) }))
 		},
 	}
 	render := func(o Options) ([]*image.RGBA, []int) {
@@ -442,9 +441,9 @@ func tone(hz float64, rate int) *Sound {
 func beeping(w, h, frames int, beep *Sound) Composition {
 	comp := boxes(w, h, frames)
 	view := comp.View
-	comp.View = func(c *ui.Context, f Frame) {
-		view(c, f)
-		f.Sequence(c, 10, 20, func(f Frame) { f.Audio(beep) })
+	comp.View = func(f Frame) {
+		view(f)
+		f.Sequence(10, 20, func(f Frame) { f.Audio(beep) })
 	}
 	return comp
 }
@@ -488,8 +487,8 @@ func TestSoundtrack(t *testing.T) {
 
 func TestVolume(t *testing.T) {
 	beep := tone(440, sampleRate)
-	comp := Composition{Width: 16, Height: 16, Frames: 30, View: func(c *ui.Context, f Frame) {
-		f.Audio(beep, AudioOptions{Volume: f.Interpolate([]float64{0, 29}, []float64{0.001, 1})})
+	comp := Composition{Width: 16, Height: 16, Frames: 30, View: func(f Frame) {
+		f.Audio(beep, AudioOptions{VolumeFunc: func() float64 { return f.Interpolate([]float64{0, 29}, []float64{0.001, 1}) }})
 	}}
 	track, err := soundtrack(context.Background(), comp, 0, 30)
 	if err != nil {
@@ -714,11 +713,13 @@ func TestVideoCanceled(t *testing.T) {
 		o := Options{Renderer: CPU}
 		if mixing {
 			view := comp.View
-			comp.View = func(c *ui.Context, f Frame) {
-				view(c, f)
-				if f.Index == 20 {
-					cancel()
-				}
+			comp.View = func(f Frame) {
+				view(f)
+				ui.Effect(func() {
+					if f.Index() == 20 {
+						cancel()
+					}
+				})
 			}
 		} else {
 			o.Progress = func(p Progress) {
@@ -796,36 +797,6 @@ func TestFFmpeg(t *testing.T) {
 	}
 }
 
-// TestPlayer shows a composition's frames in a window, as the video has
-// them, and seeks without drawing the frames before.
-func TestPlayer(t *testing.T) {
-	comp := Composition{Width: 40, Height: 40, FPS: 10, Frames: 30, View: func(c *ui.Context, f Frame) {
-		ui.Box(c).Fill().Background(InterpolateColor(float64(f.Index), []float64{0, 29}, []ui.Color{ui.RGB(255, 0, 0), ui.RGB(0, 0, 255)}))
-	}}
-	p, err := NewPlayer(comp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer p.Close()
-	if p.Duration() != 3*time.Second {
-		t.Errorf("a duration of %v", p.Duration())
-	}
-	tt := ui.NewTester(func(c *ui.Context) { ui.Video(c, p).Size(40, 40) }, 40, 40)
-	p.Pause()
-	for _, c := range []struct {
-		at    time.Duration
-		frame int
-	}{{2050 * time.Millisecond, 20}, {500 * time.Millisecond, 5}, {time.Hour, 29}} {
-		p.Seek(c.at)
-		tt.Frame()
-		want := InterpolateColor(float64(c.frame), []float64{0, 29}, []ui.Color{ui.RGB(255, 0, 0), ui.RGB(0, 0, 255)})
-		got := tt.Image().RGBAAt(20, 20)
-		if d := max(absDiff(got.R, want.R), absDiff(got.B, want.B)); d > 2 {
-			t.Errorf("sought to %v: %v, want frame %d's %v", c.at, got, c.frame, want)
-		}
-	}
-}
-
 func absDiff(a, b uint8) int { return max(int(a)-int(b), int(b)-int(a)) }
 
 // TestNV12 converts colors as BT.709 in the limited range has them.
@@ -853,34 +824,12 @@ func TestNV12(t *testing.T) {
 	}
 }
 
-// TestPlayerSeeksToFrameStarts seeks to the time a frame starts at, as
-// stepping frame by frame does, without ending the video.
-func TestPlayerSeeksToFrameStarts(t *testing.T) {
-	comp := boxes(32, 32, 90)
-	p, err := NewPlayer(comp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer p.Close()
-	tt := ui.NewTester(func(c *ui.Context) { ui.Video(c, p).Size(32, 32) }, 32, 32)
-	p.Pause()
-	s := newSession(comp)
-	defer s.rec.Close()
-	for _, i := range []int{1, 2, 45, 88} {
-		p.Seek(s.at(i))
-		tt.Frame()
-		if p.Ended() || p.Position() != s.at(i) {
-			t.Errorf("sought to frame %d's start: ended %v at %v", i, p.Ended(), p.Position())
-		}
-	}
-}
-
 // TestSoundAcrossFrames plays a sound without a jump where frames meet,
 // at a rate whose frames do not hold whole samples.
 func TestSoundAcrossFrames(t *testing.T) {
 	beep := tone(1000, sampleRate)
-	comp := Composition{Width: 16, Height: 16, FPS: 29.97, Frames: 20, View: func(c *ui.Context, f Frame) {
-		f.Sequence(c, 3, 0, func(f Frame) { f.Audio(beep) })
+	comp := Composition{Width: 16, Height: 16, FPS: 29.97, Frames: 20, View: func(f Frame) {
+		f.Sequence(3, 0, func(f Frame) { f.Audio(beep) })
 	}}
 	track, err := soundtrack(context.Background(), comp, 0, 20)
 	if err != nil {
@@ -910,11 +859,14 @@ func TestSoundAcrossFrames(t *testing.T) {
 // over the whole frame, the pixels from 17 to 28, the more the later.
 func TestMotionBlur(t *testing.T) {
 	comp := Composition{
-		Width: 48, Height: 8, Frames: 10, Background: ui.RGB(255, 255, 255),
+		Width: 48, Height: 8, Frames: 10, Background: style.RGB(255, 255, 255),
 		MotionBlur: MotionBlur{Samples: 4, Shutter: 360},
-		View: func(c *ui.Context, f Frame) {
-			ui.Box(c).Size(8, 8).Background(ui.RGB(0, 0, 0)).Translate(float32(4*f.Exact()), 0)
-			ui.Box(c).Absolute().Left(40).Top(0).Size(8, 8).Background(ui.RGB(255, 0, 0)) // still
+		View: func(f Frame) {
+			ui.Box().Style(style.Dynamic(func() style.Attr {
+				return style.Of(style.Width(8), style.Height(8), style.Background(style.RGB(0, 0, 0)), style.X(float32(4*f.Exact())))
+			}))
+			ui.Box().Style(style.Position(style.Absolute), style.Left(40), style.Top(0), style.Width(8), style.Height(8),
+				style.Background(style.RGB(255, 0, 0))) // still
 		},
 	}
 	for _, r := range []Renderer{CPU, GPU} {
@@ -948,10 +900,12 @@ func TestMotionBlur(t *testing.T) {
 func TestMotionBlurOfUI(t *testing.T) {
 	comp := Composition{
 		Width: 64, Height: 16, Frames: 12, MotionBlur: MotionBlur{Samples: 5},
-		View: func(c *ui.Context, f Frame) {
-			b := ui.Box(c).Size(16, 16).Background(ui.RGB(0, 0, 255))
-			x := b.AnimateWith("x", float32(min(f.Index, 1)*48), 300*time.Millisecond, ui.Linear)
-			b.Translate(x, 0)
+		View: func(f Frame) {
+			ui.Box().Style(style.Dynamic(func() style.Attr {
+				return style.Of(style.Width(16), style.Height(16), style.Background(style.RGB(0, 0, 255)),
+					style.X(float32(min(f.Index(), 1)*48)),
+					ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 300 * time.Millisecond, Ease: ui.Linear}}))
+			}))
 		},
 	}
 	img, err := Still(comp, 4, Options{Renderer: CPU})
@@ -1107,14 +1061,18 @@ func mp4Frames(t *testing.T, path string, fps float64) (frames []int, length int
 // with its last frame again. Frames and ConstantFrameRate have every frame.
 func TestHeldFrames(t *testing.T) {
 	comp := Composition{
-		Width: 160, Height: 96, FPS: 30, Frames: 30, Background: ui.RGB(255, 255, 255),
-		View: func(c *ui.Context, f Frame) {
+		Width: 160, Height: 96, FPS: 30, Frames: 30, Background: style.RGB(255, 255, 255),
+		View: func(f Frame) {
 			// Moving, still from 9 to 19, moving, still from 24.
-			x := min(f.Exact(), 9)
-			if f.Exact() > 19 {
-				x = 9 + min(f.Exact(), 24) - 19
+			x := func() float64 {
+				if f.Exact() > 19 {
+					return 9 + min(f.Exact(), 24) - 19
+				}
+				return min(f.Exact(), 9)
 			}
-			ui.Box(c).Size(16, 16).Background(ui.RGB(0, 0, 255)).Translate(float32(4*x), 0)
+			ui.Box().Style(style.Dynamic(func() style.Attr {
+				return style.Of(style.Width(16), style.Height(16), style.Background(style.RGB(0, 0, 255)), style.X(float32(4*x())))
+			}))
 		},
 	}
 	moving := func(blur bool) []int {
@@ -1178,6 +1136,119 @@ func TestHeldFrames(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+}
+
+// fading is a green box, fading in over d once shown.
+func fading(shown bool, d time.Duration) style.Attr {
+	s := style.Of(style.Width(40), style.Height(40), style.Background(style.RGB(0, 128, 0)), style.Opacity(0),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: d, Ease: ui.Linear}}))
+	if shown {
+		s = style.Of(s, style.Opacity(1))
+	}
+	return s
+}
+
+// TestFrameCost: a frame lays out and paints what the frame changed, not
+// the whole view: a box moving over 200 still texts runs one binding and
+// paints a few nodes, and a frame showing what the one before showed
+// paints none.
+func TestFrameCost(t *testing.T) {
+	comp := Composition{
+		Width: 320, Height: 240, FPS: 30, Frames: 60,
+		View: func(f Frame) {
+			ui.Column().Children(func() {
+				for i := range 200 {
+					ui.Text(fmt.Sprintf("line %d", i))
+				}
+			})
+			ui.Box().Style(style.Dynamic(func() style.Attr {
+				return style.Of(style.Position(style.Absolute), style.Width(20), style.Height(20), style.Background(style.RGB(0, 0, 255)),
+					style.X(float32(min(f.Index(), 30))))
+			}))
+		},
+	}
+	s := newSession(comp)
+	defer s.rec.Close()
+	s.build(0)
+	s.build(1)
+	before := s.rec.Stats()
+	s.build(2)
+	st := s.rec.Stats()
+	if d := st.Bindings - before.Bindings; d != 1 {
+		t.Errorf("a frame ran %d bindings", d)
+	}
+	if d := st.Measured - before.Measured; d != 0 {
+		t.Errorf("a frame moving a posed box measured %d nodes", d)
+	}
+	if d := st.Painted - before.Painted; d > 4 {
+		t.Errorf("a frame moving a box painted %d nodes", d)
+	}
+	for i := 3; i <= 31; i++ {
+		s.build(i)
+	}
+	before = s.rec.Stats()
+	s.build(32)
+	if st := s.rec.Stats(); st.Painted != before.Painted || st.Bindings-before.Bindings != 1 {
+		t.Errorf("a still frame painted %d nodes and ran %d bindings", st.Painted-before.Painted, st.Bindings-before.Bindings)
+	}
+}
+
+// TestPlayer shows a composition's frames in a window, as the video has
+// them, and seeks without drawing the frames before.
+func TestPlayer(t *testing.T) {
+	red, blue := style.RGB(255, 0, 0), style.RGB(0, 0, 255)
+	comp := Composition{Width: 40, Height: 40, FPS: 10, Frames: 30, View: func(f Frame) {
+		ui.Box().Style(style.Dynamic(func() style.Attr {
+			return style.Of(style.Width(style.Fill), style.Height(style.Fill),
+				style.Background(InterpolateColor(float64(f.Index()), []float64{0, 29}, []style.Color{red, blue})))
+		}))
+	}}
+	p, err := NewPlayer(comp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if p.Duration() != 3*time.Second {
+		t.Errorf("a duration of %v", p.Duration())
+	}
+	// Paused before it shows, it decodes nothing ahead: what it shows
+	// comes from the seeks, on the test's goroutine.
+	p.Pause()
+	tt := ui.NewTester(func() { ui.Video(p).Style(style.Width(40), style.Height(40)) }, 40, 40)
+	for _, c := range []struct {
+		at    time.Duration
+		frame int
+	}{{2050 * time.Millisecond, 20}, {500 * time.Millisecond, 5}, {time.Hour, 29}} {
+		p.Seek(c.at)
+		tt.Frame()
+		want := InterpolateColor(float64(c.frame), []float64{0, 29}, []style.Color{red, blue})
+		got := tt.Image().RGBAAt(20, 20)
+		if d := max(absDiff(got.R, want.R), absDiff(got.B, want.B)); d > 2 {
+			t.Errorf("sought to %v: %v, want frame %d's %v", c.at, got, c.frame, want)
+		}
+	}
+}
+
+// TestPlayerSeeksToFrameStarts seeks to the time a frame starts at, as
+// stepping frame by frame does, without ending the video.
+func TestPlayerSeeksToFrameStarts(t *testing.T) {
+	comp := boxes(32, 32, 90)
+	p, err := NewPlayer(comp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.Pause()
+	tt := ui.NewTester(func() { ui.Video(p).Style(style.Width(32), style.Height(32)) }, 32, 32)
+	s := newSession(comp)
+	defer s.rec.Close()
+	for _, i := range []int{1, 2, 45, 88} {
+		p.Seek(s.at(i))
+		tt.Frame()
+		if p.Ended() || p.Position() != s.at(i) {
+			t.Errorf("sought to frame %d's start: ended %v at %v", i, p.Ended(), p.Position())
 		}
 	}
 }

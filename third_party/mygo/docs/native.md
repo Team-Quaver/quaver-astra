@@ -193,6 +193,11 @@ profile must authorize the app's identifier, certificate and entitlements.
 Do not add the restricted entitlement to an ad-hoc build: macOS can refuse
 to launch it.
 
+`mygo.NotificationSendersSupported()` reports without side effects whether the
+running bundle is entitled and configured (`NSUserActivityTypes` contains
+`INSendMessageIntent`) for sender avatars; on other platforms it returns
+`false`.
+
 MyGo checks the signed entitlement before donating the incoming message to
 SiriKit and updating its notification content. Without the capability, with
 an incomplete sender or invalid avatar, or when donation/content conversion
@@ -366,8 +371,8 @@ p.HighContrast       // the desktop asks for more contrast
 p.TextScale          // how many times larger text should be; 1 is the usual size
 ```
 
-The accent is 8-bit sRGB with straight alpha; `ui.RGB(p.Accent.R, p.Accent.G, p.Accent.B)`
-makes it a `ui.Color` for drawing of your own.
+The accent is 8-bit sRGB with straight alpha; `style.RGB(p.Accent.R, p.Accent.G, p.Accent.B)`
+makes it a `style.Color` for drawing of your own.
 
 `ReduceMotion` is macOS's Reduce Motion, Windows's animation effects and
 GNOME's animations turned off, and KDE's Instant animation speed (the

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/Team-Quaver/quaver-astra/internal/player"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // TestPlayerBarProgressSpansWholeBar 是「整个控制条即进度条」的回归保护：
@@ -93,7 +95,7 @@ func TestPlayerBarTrackMenuJumps(t *testing.T) {
 	if got := app.Router.Query("name"); got != "方文山" {
 		t.Errorf("跳转歌手 name = %q，期望 方文山", got)
 	}
-	if app.npOpen {
+	if app.npOpen.Get() {
 		t.Error("跳转前应收起正在播放页")
 	}
 
@@ -170,9 +172,9 @@ func TestPlayerBarDragPastWindowEdges(t *testing.T) {
 	}
 	y := r.Y + r.H/2
 
-	tester.Press(r.X+r.W*0.30, y)
-	tester.Move(r.X-60, y)
-	tester.Release(r.X-60, y)
+	tester.PressButton(ui.Point{X: r.X + r.W*0.30, Y: y}, 0, 1)
+	tester.MoveTo(ui.Point{X: r.X - 60, Y: y})
+	tester.ReleaseButton(ui.Point{X: r.X - 60, Y: y}, 0)
 	tester.Frame()
 	if app.seekDragging {
 		t.Fatal("拖出左边界后 seek 没有结束")
@@ -181,9 +183,9 @@ func TestPlayerBarDragPastWindowEdges(t *testing.T) {
 		t.Fatalf("拖出左边界 seek fraction = %v，期望 0", app.seekFrac)
 	}
 
-	tester.Press(r.X+r.W*0.70, y)
-	tester.Move(r.X+r.W+60, y)
-	tester.Release(r.X+r.W+60, y)
+	tester.PressButton(ui.Point{X: r.X + r.W*0.70, Y: y}, 0, 1)
+	tester.MoveTo(ui.Point{X: r.X + r.W + 60, Y: y})
+	tester.ReleaseButton(ui.Point{X: r.X + r.W + 60, Y: y}, 0)
 	tester.Frame()
 	if app.seekFrac != 1 {
 		t.Fatalf("拖出右边界 seek fraction = %v，期望 1", app.seekFrac)
@@ -206,11 +208,11 @@ func TestPlayerBarCanDragToZero(t *testing.T) {
 	y := r.Y + r.H/2
 	// Start in the empty part of the centre column, then drag left across
 	// the cover, the favourite button and the transport controls.
-	tester.Press(r.X+r.W*0.30, y)
+	tester.PressButton(ui.Point{X: r.X + r.W*0.30, Y: y}, 0, 1)
 	tester.Frame()
-	tester.Move(r.X+2, y)
+	tester.MoveTo(ui.Point{X: r.X + 2, Y: y})
 	tester.Frame()
-	tester.Release(r.X+2, y)
+	tester.ReleaseButton(ui.Point{X: r.X + 2, Y: y}, 0)
 	tester.Frame()
 
 	if app.seekDragging {
@@ -220,11 +222,11 @@ func TestPlayerBarCanDragToZero(t *testing.T) {
 		t.Fatalf("seek fraction = %v, want exact 0", app.seekFrac)
 	}
 
-	tester.Press(r.X+r.W*0.70, y)
+	tester.PressButton(ui.Point{X: r.X + r.W*0.70, Y: y}, 0, 1)
 	tester.Frame()
-	tester.Move(r.X+r.W-2, y)
+	tester.MoveTo(ui.Point{X: r.X + r.W - 2, Y: y})
 	tester.Frame()
-	tester.Release(r.X+r.W-2, y)
+	tester.ReleaseButton(ui.Point{X: r.X + r.W - 2, Y: y}, 0)
 	tester.Frame()
 	if app.seekFrac != 1 {
 		t.Fatalf("seek fraction at right edge = %v, want exact 1", app.seekFrac)

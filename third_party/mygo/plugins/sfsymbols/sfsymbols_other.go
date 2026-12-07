@@ -2,12 +2,15 @@
 
 package sfsymbols
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 // Image returns the SF Symbol named name, drawn px pixels square in col,
 // or false where the system has no such symbol: on another OS, or a macOS
 // without it. Here it never has one.
-func Image(name string, px int, col ui.Color, o Options) (ui.ImageSource, bool) {
+func Image(name string, px int, col style.Color, o Options) (ui.ImageSource, bool) {
 	return nil, false
 }
 

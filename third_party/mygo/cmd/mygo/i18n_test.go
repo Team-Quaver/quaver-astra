@@ -143,6 +143,83 @@ func TestWriteI18n(t *testing.T) {
 	}
 }
 
+func TestI18nCheckGenerated(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "app with spaces")
+	goFile, tsFile := "app/strings/"+i18ngen.GoFile, "web/strings.ts"
+	writeFiles(t, dir, map[string]string{
+		jsonConfig:            `{"i18n": {"dir": "app/strings"}, "bindings": "web/api.ts"}`,
+		"app/strings/en.json": `{"hello": "Hello!"}`,
+		"app/strings/de.json": `{"hello": "Hallo!"}`,
+	})
+	check := func(want ...string) {
+		t.Helper()
+		err := runI18n([]string{"check", "-generated", dir})
+		if len(want) == 0 {
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		want = append(want, "run mygo generate to update the catalog files")
+		if err == nil || err.Error() != strings.Join(want, "\n") {
+			t.Fatalf("i18n check -generated gave %v, want %q", err, strings.Join(want, "\n"))
+		}
+	}
+	read := func(file string) []byte {
+		t.Helper()
+		got, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if err := runI18n([]string{"check", dir}); err != nil {
+		t.Fatal(err)
+	}
+	check(goFile+" is missing", tsFile+" is missing")
+	for _, path := range []string{goFile, "web"} {
+		if _, err := os.Stat(filepath.Join(dir, path)); !os.IsNotExist(err) {
+			t.Fatalf("the check should leave %s missing, stat returned %v", path, err)
+		}
+	}
+
+	c, err := loadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeI18n(c); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	crlf := bytes.ReplaceAll(read(tsFile), []byte("\n"), []byte("\r\n"))
+	writeFiles(t, dir, map[string]string{tsFile: string(crlf)})
+	check()
+	if got := read(tsFile); !bytes.Equal(got, crlf) {
+		t.Errorf("checking rewrote %s", tsFile)
+	}
+
+	// Go embeds the JSON at build time. A translation edit only changes
+	// the generated TypeScript module, which includes the messages.
+	writeFiles(t, dir, map[string]string{"app/strings/de.json": `{"hello": "Guten Tag!"}`})
+	check(tsFile + " is out of date")
+	if err := os.Remove(filepath.Join(dir, tsFile)); err != nil {
+		t.Fatal(err)
+	}
+	staleGo := read(goFile)
+	writeFiles(t, dir, map[string]string{"app/strings/en.json": `{"hello": "Hello!", "save": "Save"}`})
+	check(goFile+" is out of date", tsFile+" is missing")
+	if got := read(goFile); !bytes.Equal(got, staleGo) {
+		t.Errorf("checking rewrote %s", goFile)
+	}
+	if err := runI18n([]string{"check", dir}); err != nil {
+		t.Fatalf("the catalog-only check should pass: %v", err)
+	}
+	if _, err := writeI18n(c); err != nil {
+		t.Fatal(err)
+	}
+	check()
+}
+
 // TestI18nApp generates the accessors of an app's catalogs and builds the
 // app, which the package of the catalogs registers with.
 func TestI18nApp(t *testing.T) {
@@ -178,6 +255,9 @@ func main() {
 	}
 	if _, err := writeI18n(c); err != nil {
 		t.Fatal(err)
+	}
+	if err := runI18n([]string{"check", "-generated", dir}); err != nil {
+		t.Fatalf("checking the generated Go file of an app with no frontend: %v", err)
 	}
 	env := []string{"GOFLAGS=-mod=mod", "GOPROXY=off", "GOWORK=off"}
 	t.Setenv("GOFLAGS", "-mod=mod")

@@ -10,25 +10,12 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 )
 
-// gdkEventKey is GTK 3's struct, as physical_key_test.go checks it.
-type gdkEventKey struct {
-	kind            int32
-	window          uintptr
-	sendEvent       int8
-	time            uint32
-	state           uint32
-	keyval          uint32
-	length          int32
-	text            uintptr
-	hardwareKeycode uint16
-	group           uint8
-	isModifier      uint32
+// testKey is what the accessors of GdkKeyEvent read in these tests.
+type testKey struct {
+	keyval, keycode, state uint32
 }
 
 const (
-	gdkKeyPress   = 8
-	gdkKeyRelease = 9
-
 	gdkShiftMask = 1
 	gdkSuperMask = 1 << 26
 )
@@ -49,10 +36,14 @@ func (k *keySink) SurfaceEvent(ev platform.SurfaceEvent) bool {
 // key stands in for the library.
 func keySurface(t *testing.T) (*surface, *keySink) {
 	t.Helper()
-	free, copyEvent, toUnicode := gdkEventFree, gdkEventCopy, gdkKeyvalToUnicode
-	t.Cleanup(func() { gdkEventFree, gdkEventCopy, gdkKeyvalToUnicode = free, copyEvent, toUnicode })
-	gdkEventFree = func(ptr) {}
-	gdkEventCopy = func(ptr) ptr { return 0 }
+	keyval, keycode, state, toUnicode := gdkKeyEventGetKeyval, gdkKeyEventGetKeycode, gdkEventGetModifierState, gdkKeyvalToUnicode
+	t.Cleanup(func() {
+		gdkKeyEventGetKeyval, gdkKeyEventGetKeycode, gdkEventGetModifierState, gdkKeyvalToUnicode = keyval, keycode, state, toUnicode
+	})
+	key := func(ev ptr) *testKey { return at[testKey](ev, 0) }
+	gdkKeyEventGetKeyval = func(ev ptr) uint32 { return key(ev).keyval }
+	gdkKeyEventGetKeycode = func(ev ptr) uint32 { return key(ev).keycode }
+	gdkEventGetModifierState = func(ev ptr) uint32 { return key(ev).state }
 	gdkKeyvalToUnicode = func(keyval uint32) uint32 {
 		switch {
 		case keyval == 0xffb5: // KP_5
@@ -67,9 +58,9 @@ func keySurface(t *testing.T) (*surface, *keySink) {
 }
 
 func sendKey(s *surface, kind int32, keyval uint32, evdev uint16, state uint32) bool {
-	ev := gdkEventKey{kind: kind, keyval: keyval, hardwareKeycode: evdev + 8, state: state}
+	ev := testKey{keyval: keyval, keycode: uint32(evdev) + 8, state: state}
 	defer runtime.KeepAlive(&ev)
-	return s.keyEvent(ptr(unsafe.Pointer(&ev)))
+	return s.keyEvent(kind, ptr(unsafe.Pointer(&ev)))
 }
 
 // A modifier on its own tells the state as ever, then the key by position,

@@ -101,12 +101,15 @@ final class WindowController: ScreenController {
 final class RouteController: ScreenController {
     let key: String
 
-    init(_ w: HostWindow, key: String, title: String) {
+    init(_ w: HostWindow, key: String, title: String, hideTabs: Bool = false) {
         self.key = key
         super.init(w)
         self.title = title
         // As pushed windows: the bar's small title.
         navigationItem.largeTitleDisplayMode = .never
+        // The bar of tabs hides while this screen shows, as UIKit's
+        // hidesBottomBarWhenPushed.
+        hidesBottomBarWhenPushed = hideTabs
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -206,7 +209,7 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
         }
     }
 
-    func push(_ w: HostWindow, over parent: HostWindow, title: String, animated: Bool) {
+    func push(_ w: HostWindow, over parent: HostWindow, title: String, animated: Bool, hideTabs: Bool) {
         let p = controller(parent)
         let nav = p.navigationController ?? {
             let n = stack(p)
@@ -215,6 +218,7 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
         }()
         let c = controller(w)
         c.title = title
+        c.hidesBottomBarWhenPushed = hideTabs
         // Pushed windows take the bar's small title, as Settings' pages.
         c.navigationItem.largeTitleDisplayMode = .never
         // Above the window it is pushed over, as it was pushed from it: above
@@ -260,7 +264,8 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
     /// window's own first, then a RouteController each. The screens of the
     /// keys it shows stay; a page deeper is pushed, one less deep popped
     /// back to, and others replace theirs at once. No titles take them away.
-    func setStack(_ w: HostWindow, titles: [String], keys: [String]) {
+    /// hideTabs tells, per screen, that the bar of tabs hides while it shows.
+    func setStack(_ w: HostWindow, titles: [String], keys: [String], hideTabs: [Bool]) {
         let wc = controller(w)
         guard let nav = wc.navigationController, let at = nav.viewControllers.firstIndex(of: wc) else { return }
         let old = routes[w.id] ?? []
@@ -283,7 +288,20 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
             if nav.topViewController === wc { nav.setNavigationBarHidden(false, animated: false) }
         }
         wc.navigationItem.title = titles[0]
-        let want = Array(zip(titles.dropFirst(), keys.dropFirst()))
+        // want are the screens past the window's own: their titles, their
+        // keys, and whether the bar of tabs hides while they show. It hides
+        // while a screen shows that asked for it, and while a screen below
+        // it in the stack did, which keeps the bar hidden until that page
+        // goes off the stack.
+        var want: [(String, String, Bool)] = []
+        var hide = false
+        for i in 1..<titles.count {
+            let h = i < hideTabs.count ? hideTabs[i] : false
+            hide = hide || h
+            want.append((titles[i], i < keys.count ? keys[i] : "", hide))
+        }
+        // A screen's flag stays as it was pushed: UIKit reads it as the
+        // stack moves, as Go does (Route.HideTabs).
         var common = 0
         while common < old.count, common < want.count, old[common].key == want[common].1 {
             old[common].title = want[common].0
@@ -291,7 +309,7 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
         }
         if common == old.count, common == want.count { return } // titles alone
         let top: ScreenController = old.last ?? wc
-        let fresh = want[common...].map { RouteController(w, key: $0.1, title: $0.0) }
+        let fresh = want[common...].map { RouteController(w, key: $0.1, title: $0.0, hideTabs: $0.2) }
         let now = Array(old[..<common]) + fresh
         routes[w.id] = now
         let target: ScreenController = now.last ?? wc

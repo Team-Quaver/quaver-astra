@@ -81,7 +81,6 @@ func setWindowAppearance(*mygo.Window, bool)              {}
 func movePointer(int, int) bool                { return false }
 func pressButton(bool) bool                    { return false }
 func resizeCursor(*mygo.Window) (string, bool) { return "", false }
-func pageCursor(*mygo.Window) (string, bool)   { return "", false }
 
 func menuBarShown(*mygo.Window) (bool, bool)                { return false, false }
 func activateAccelerator(*mygo.Window, string) (bool, bool) { return false, false }
@@ -128,8 +127,8 @@ const roleListItem = "list item"
 func clickAndType(*mygo.Window, float64, float64, string) bool { return false }
 func compose(*mygo.Window, string, int, bool) bool             { return false }
 
-// Only Linux draws native UI in a GtkGLArea, nor waits to load the GPU's
-// driver.
+// No platform reads native UI from a framebuffer of OpenGL's any more,
+// and only Linux reads what the compositor shows of it.
 func glSurface(*mygo.Window) (string, []byte, int, int, bool) { return "", nil, 0, 0, false }
 func memoryUI(*testing.T) bool                                { return false }
 func surfaceOnScreen(*mygo.Window) ([]byte, bool)             { return nil, false }
@@ -216,3 +215,10 @@ func hitView(*mygo.Window, float64, float64) string { return "" }
 // Only X servers keep a keyboard's state for the tests after a test: see
 // left_behind_linux_test.go.
 func keyboardState() (state string, restore func()) { return "", func() {} }
+
+// pointerOnContent moves nothing here: tests that open something under
+// the pointer leave it where it is.
+func pointerOnContent(*mygo.Window, float64, float64) {}
+
+// accessCan reports whether assistive technology can do an action.
+func accessCan(string) bool { return false }

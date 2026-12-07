@@ -11,55 +11,119 @@ import (
 // Rect is a rectangle in DIPs relative to the layout.
 type Rect struct{ X, Y, W, H float32 }
 
+// editCluster holds the glyph bounds of one cluster and any span padding
+// at its visual edges. Internal caret stops use the glyph bounds.
+type editCluster struct {
+	left, right       float32
+	padLeft, padRight float32
+	start, runes      int
+	rtl               bool
+}
+
+func (l *Layout) clusterAt(line *Line, i int) (editCluster, int) {
+	g := line.Glyphs[i]
+	c := editCluster{left: g.X, right: g.X + g.Advance, start: g.Cluster, runes: g.Runes, rtl: g.RTL}
+	next := i + 1
+	for ; next < len(line.Glyphs); next++ {
+		g := line.Glyphs[next]
+		if g.Cluster != c.start || g.Runes != c.runes {
+			break
+		}
+		c.left = min(c.left, g.X)
+		c.right = max(c.right, g.X+g.Advance)
+	}
+	if l.extra != nil && l.extra.caretPadding != nil && line.padding > 0 && c.runes > 0 {
+		c.padLeft, c.padRight = l.extra.caretPadding(line, i, next)
+	}
+	return c, next
+}
+
+// EnablePaddedCarets includes span padding in a new, privately owned
+// [System.Shape] result's editing geometry. Call it before using the
+// layout's carets or selections.
+func (l *Layout) EnablePaddedCarets() {
+	spans := DecodeSpans(l.Params.Spans)
+	if !padded(spans) {
+		return
+	}
+	l.getExtra().caretPadding = func(line *Line, at, next int) (left, right float32) {
+		b := lineBox{spans, line.Start, line.End, line.RTL}
+		g := line.Glyphs[at]
+		k := spanIndex(spans, g.Cluster)
+		if at == 0 {
+			left = b.pad(k, true, g.RTL)
+		} else if j := spanIndex(spans, line.Glyphs[at-1].Cluster); j != k && !joined(spans, j, k) {
+			left = b.pad(k, true, g.RTL)
+		}
+		if next == len(line.Glyphs) {
+			right = b.pad(k, false, g.RTL)
+		} else if j := spanIndex(spans, line.Glyphs[next].Cluster); j != k && !joined(spans, k, j) {
+			right = b.pad(k, false, g.RTL)
+		}
+		if k < len(spans) && spans[k].Slice {
+			// A box's padding is its start's and end's: the caret at the
+			// cluster's edge has it only when it is that caret, which a
+			// right-to-left cluster at the box's end in left-to-right text
+			// is not.
+			first, last := boxRunes(spans, k)
+			start, end := spanStart(spans, first), spans[last].End
+			atLeft, atRight := g.Cluster, g.Cluster+g.Runes
+			if g.RTL {
+				atLeft, atRight = atRight, atLeft
+			}
+			if line.RTL {
+				start, end = end, start
+			}
+			if atLeft != start {
+				left = 0
+			}
+			if atRight != end {
+				right = 0
+			}
+		}
+		return
+	}
+}
+
+func (c editCluster) edge(at int) float32 {
+	if c.rtl {
+		at = c.runes - at
+	}
+	switch at {
+	case 0:
+		return c.left - c.padLeft
+	case c.runes:
+		return c.right + c.padRight
+	}
+	return c.left + (c.right-c.left)*(float32(at)/float32(c.runes))
+}
+
 // lineCarets returns the x of every caret position of a line, from Start
 // to End: inside a cluster of several runes (a ligature) the positions
 // split the cluster evenly. It caches them in the line, so a layout's
 // caret methods must be used from one goroutine at a time.
-func (line *Line) lineCarets() []float32 {
-	if line.carets != nil {
-		return line.carets
-	}
-	type cluster struct {
-		x0, x1       float32
-		start, runes int
-		rtl          bool
-	}
-	var clusters []cluster
-	for g := 0; g < len(line.Glyphs); {
-		first := line.Glyphs[g]
-		c := cluster{first.X, first.X + first.Advance, first.Cluster, first.Runes, first.RTL}
-		g++
-		for g < len(line.Glyphs) && line.Glyphs[g].Cluster == first.Cluster && line.Glyphs[g].Runes == first.Runes {
-			c.x0 = min(c.x0, line.Glyphs[g].X)
-			c.x1 = max(c.x1, line.Glyphs[g].X+line.Glyphs[g].Advance)
-			g++
-		}
-		if c.runes > 0 {
-			clusters = append(clusters, c)
-		}
-	}
-	pos := func(c cluster, k int) float32 {
-		f := float32(k) / float32(c.runes)
-		if c.rtl {
-			return c.x1 - (c.x1-c.x0)*f
-		}
-		return c.x0 + (c.x1-c.x0)*f
+func (l *Layout) lineCarets(line *Line) []float32 {
+	if line.caret != nil && line.caret.carets != nil {
+		return line.caret.carets
 	}
 	n := line.End - line.Start + 1
 	carets := make([]float32, n)
 	set := make([]bool, n)
 	// A cluster's start takes precedence over the end of the cluster
 	// before it, which differ in bidirectional text.
-	for _, c := range clusters {
+	for g := 0; g < len(line.Glyphs); {
+		c, next := l.clusterAt(line, g)
+		g = next
+		if c.runes <= 0 {
+			continue
+		}
 		for k := 0; k < c.runes; k++ {
 			if i := c.start + k - line.Start; i >= 0 && i < n {
-				carets[i], set[i] = pos(c, k), true
+				carets[i], set[i] = c.edge(k), true
 			}
 		}
-	}
-	for _, c := range clusters {
 		if i := c.start + c.runes - line.Start; i >= 0 && i < n && !set[i] {
-			carets[i], set[i] = pos(c, c.runes), true
+			carets[i], set[i] = c.edge(c.runes), true
 		}
 	}
 	end := line.X + line.Width
@@ -76,7 +140,10 @@ func (line *Line) lineCarets() []float32 {
 			set[i] = true
 		}
 	}
-	line.carets = carets
+	if line.caret == nil {
+		line.caret = &lineCaret{}
+	}
+	line.caret.carets = carets
 	return carets
 }
 
@@ -100,7 +167,7 @@ func (l *Layout) Caret(index int) (x, y, h float32) {
 	}
 	index = max(0, min(index, len(l.Runes)))
 	line := &l.Lines[l.LineAt(index)]
-	carets := line.lineCarets()
+	carets := l.lineCarets(line)
 	i := max(0, min(index-line.Start, len(carets)-1))
 	return carets[i], line.Y, line.Height
 }
@@ -147,23 +214,14 @@ func (l *Layout) AppendSelection(dst []Rect, start, end int, on bool) []Rect {
 		}
 		pieces := buf[:0]
 		for i := 0; i < len(line.Glyphs); {
-			first := line.Glyphs[i]
-			x0, x1 := first.X, first.X+first.Advance
-			i++
-			for i < len(line.Glyphs) && line.Glyphs[i].Cluster == first.Cluster && line.Glyphs[i].Runes == first.Runes {
-				x0, x1 = min(x0, line.Glyphs[i].X), max(x1, line.Glyphs[i].X+line.Glyphs[i].Advance)
-				i++
-			}
-			a, z := max(start, first.Cluster), min(end, first.Cluster+first.Runes)
-			if a >= z || first.Runes <= 0 {
+			c, next := l.clusterAt(line, i)
+			i = next
+			a, z := max(start, c.start), min(end, c.start+c.runes)
+			if a >= z {
 				continue
 			}
-			width := x1 - x0
-			left, right := float32(a-first.Cluster)/float32(first.Runes), float32(z-first.Cluster)/float32(first.Runes)
-			if first.RTL {
-				left, right = 1-right, 1-left
-			}
-			r := Rect{x0 + left*width, line.Y, (right - left) * width, line.Height}
+			x0, x1 := c.edge(a-c.start), c.edge(z-c.start)
+			r := Rect{min(x0, x1), line.Y, abs(x1 - x0), line.Height}
 			// Clusters following each other join as they come, as most do.
 			if n := len(pieces); n > 0 && pieces[n-1].X+pieces[n-1].W >= r.X-0.01 && pieces[n-1].X <= r.X+0.01 {
 				pieces[n-1].W = max(pieces[n-1].X+pieces[n-1].W, r.X+r.W) - pieces[n-1].X
@@ -224,10 +282,28 @@ func (b *Boundaries) Reset(runes []rune) {
 	b.graphemes = b.graphemes[:0]
 	b.seg.Init(runes)
 	it := b.seg.GraphemeIterator()
+	prev := 0
 	for it.Next() {
-		b.graphemes = append(b.graphemes, it.Grapheme().Offset)
+		off := it.Grapheme().Offset
+		// The segmenter forgets an emoji before a ZWJ when an emoji
+		// sequence comes right before it ("👩‍👩‍👧👨‍💻" breaks inside
+		// "👨‍💻"): a break after a ZWJ is checked again from the
+		// grapheme before (UAX #29 GB11).
+		if off > 0 && runes[off-1] == '\u200D' && oneGrapheme(runes[prev:off+1]) {
+			continue
+		}
+		b.graphemes = append(b.graphemes, off)
+		prev = off
 	}
 	b.graphemes = append(b.graphemes, len(runes))
+}
+
+// oneGrapheme reports whether runes are a single grapheme.
+func oneGrapheme(runes []rune) bool {
+	var seg segmenter.Segmenter
+	seg.Init(runes)
+	it := seg.GraphemeIterator()
+	return it.Next() && !it.Next()
 }
 
 // GraphemeOffsets returns a copy of the grapheme starts and text's end for

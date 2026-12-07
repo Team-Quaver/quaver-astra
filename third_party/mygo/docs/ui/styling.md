@@ -1,439 +1,526 @@
 # Styling and themes
 
-`Background`, `Border`, `Radius`, `Shadow` and `Opacity` style an
-element's box, and `Cursor` sets the pointer over it:
+An element's look and layout are **style attributes**, given to
+`Element.Style`. Package `style` (imported as `s`) has an attribute for
+each property, `s.Width`, `s.Padding`, `s.Background`, …, and `s.Of`
+makes a bundle of them, a value to name and share:
 
 ```go
-ui.Column(c).Padding(18).Gap(12).Radius(10).
-	Background(t.Background).Border(1, t.Border).
-	Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.06))
-```
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
-- **Borders.** `Border(1, c)` draws one inside every edge; `BorderWidth`
-  sets the sides apart, CSS style, with `BorderColor`, as a line under a
-  header with `BorderWidth(0, 0, 1, 0)`, and `BorderStyle(ui.BorderDashed)`
-  dashes it. As with CSS's `box-sizing: border-box`, the border takes room
-  within the element's size, and the padding and the children are inside
-  it.
-- **Shadows.** `Shadow(x, y, blur, spread, c)` casts a box shadow, as CSS's
-  `box-shadow` does: several stack, and each shows only outside the box,
-  so a translucent background never shows its own shadow through.
-  `InsetShadow(x, y, blur, spread, c)` draws an inner one, as
-  `box-shadow: inset`: inside the box's padding edge, within its border
-  and rounded corners, above the background and below the children; the
-  offset moves it, and a positive spread grows it inward. Inner shadows
-  stack too, and go with outer ones, as a hairline that edges a field in
-  the dark:
+var card = s.Of(
+	s.Padding(18),
+	s.Gap(12),
+	s.Radius(10),
+	s.Background(s.Palette.Background),
+	s.BorderWidth(1),
+	s.BorderColor(s.Palette.Border),
+	s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: s.RGBA(0, 0, 0, 0.06)}),
+)
 
-  ```go
-  field.Radius(12).Background(t.Surface).
-  	Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.3)).
-  	InsetShadow(0, 0, 1, 0, ui.RGBA(255, 255, 255, 0.2))
-  ```
-
-  `NoShadow()` takes off the shadows added so far, as `box-shadow: none`,
-  to flatten a card a helper returned with one; shadows added after it
-  start afresh. A [transition](transitions.md#what-moves) fades shadows
-  as they change.
-- **Gradients and stripes.** `Gradient(from, to, angle)` fills the box with
-  a linear gradient; `LinearGradient` also places its colors along the line
-  (`Start`, `End`) and mixes them in Oklab, which keeps their lightness,
-  instead of sRGB, or takes as many colors as its `Stops`, each a
-  `GradientStop{Color, At}` at its place from 0 to 1. `ConicGradient` turns
-  its stops around a point instead, as CSS's `conic-gradient()` (SwiftUI's
-  `AngularGradient`): from `Angle`, in degrees clockwise from upwards,
-  around `Center`, the middle unless set. `RadialGradient` spreads them
-  out from `Center` in circles, as CSS's `radial-gradient()` (SwiftUI's
-  and Flutter's `RadialGradient`): from 0 there to 1 at `Radius` DIPs
-  away, or at the farthest corner of the box without one, as CSS's
-  `farthest-corner`, its first color before the center and its last past
-  the radius, for glows, spotlights and vignettes:
-
-  ```go
-  ui.Box(c).Size(240, 140).Radius(16).RadialGradient(ui.RadialGradient{
-  	Center: ui.Point{X: 0.3, Y: 0.2}, Oklab: true,
-  	Stops:  []ui.GradientStop{{ui.Hex("#a5b4fc"), 0}, {ui.Hex("#312e81"), 1}},
-  })
-  ```
-
-  `BorderLinearGradient` and `BorderConicGradient` paint the border with
-  one in place of its color, as SwiftUI's `strokeBorder` with a gradient:
-
-  ```go
-  rainbow := []ui.GradientStop{{red, 0}, {yellow, 0.33}, {blue, 0.66}, {red, 1}}
-  ui.Box(c).Size(120, 80).Radius(16).Border(4, ui.Color{}).
-  	BorderConicGradient(ui.ConicGradient{Stops: rainbow, Oklab: true})
-  ```
-
-  `Stripes(c, width, gap, angle)` draws stripes over the background, as on
-  what is unavailable. A painter fills rectangles and paths with the same
-  gradients (`FillGradient`, `FillConicGradient`, `FillRadialGradient`,
-  `FillPathGradient`, `FillPathConicGradient`, `StrokePathConicGradient`).
-- **Opacity.** `Opacity(o)` fades the element and its children as one
-  group, as CSS's `opacity`: what they paint is put together first, then
-  faded, so a badge over a card's edge, or two bars of a chart that
-  overlap, show as one, not each through the other.
-
-  ```go
-  ui.Row(c).Gap(8).Children(func() { /* … */ }).Opacity(0.5) // a toolbar, faded
-  ```
-
-  Children that overlap nothing paint faded each on their own, which
-  looks the same at no cost; where they overlap, they render into a
-  bitmap of the GPU first, as a blur's, its text smoothed in grayscale.
-  Web views, and materials that show what is behind them, fade on their
-  own, as no bitmap shows them; so does what `Disabled` dims.
-- **Blur.** `Blur(sigma)` blurs the element and its children, as CSS's
-  `filter: blur()`: what they draw spreads about 3 sigma DIPs around,
-  transparent beyond, on the GPU. They render into a bitmap first, as an
-  [effect](shaders.md#effects-on-elements) does, every frame they paint;
-  clicks, focus and assistive technology take the element where it is.
-  Glows are borders blurred, a sharp one and blurred ones stacked:
-
-  ```go
-  for _, l := range []struct{ width, blur float32 }{{6, 0}, {9, 4}, {15, 15}} {
-  	ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().
-  		Radius(16).Border(l.width, ui.Color{}).BorderConicGradient(glow).Blur(l.blur)
-  }
-  ```
-- **Clipping to an inset.** `ClipInset(top, right, bottom, left, radius)`
-  clips the element and everything inside it (background, shadows,
-  border, children) to its box inset by those DIPs, as CSS's
-  `clip-path: inset()`. `ClipInsetPercent` takes percent of the box
-  instead. A negative inset reaches beyond the box on that side, so
-  `ClipInset(0, -40, 0, -40, 0)` clips top and bottom while a shadow
-  still shows left and right. The insets are drawn as a clip of the
-  scene, not a layer, so they can change every frame. Animating one
-  wipes the element in:
-
-  ```go
-  hidden := float32(100)
-  if app.open {
-  	hidden = 0
-  }
-  card.ClipInsetPercent(0, card.AnimateTo("wipe", hidden, ui.Smooth), 0, 0, 12)
-  ```
-
-  What the inset hides takes no clicks.
-- **Gradient masks.** `MaskLinearGradient`, `MaskRadialGradient` and
-  `MaskConicGradient` mask the element and what is inside it by a
-  gradient across its box, as CSS's `mask-image`. Each point shows as
-  much as the gradient's alpha there; the colors don't matter. Nothing
-  shows outside the box (or outside the inset, with `ClipInset`). A
-  scrolling list whose rows fade out at its edges:
-
-  ```go
-  black := ui.RGB(0, 0, 0)
-  fade := []ui.GradientStop{{ui.Transparent, 0}, {black, 0.08}, {black, 0.92}, {ui.Transparent, 1}}
-  list.MaskLinearGradient(ui.LinearGradient{Angle: 180, Stops: fade})
-  ```
-
-  The end of clamped text fades the same way, along its width:
-  `MaskLinearGradient(ui.LinearGradient{Angle: 90, Stops: …})`.
-  Unlike `Opacity`, the mask applies to each thing drawn on its own; the
-  element isn't drawn into a layer first. So where a row's background
-  is faded, what is under the row shows through it too. Clicks are not
-  masked.
-- **Layers of masks.** `Masks` masks the element by several layers, as
-  CSS's `mask-image` with `mask-composite`: each a gradient (a
-  `ui.Mask`'s `Image`, a `LinearGradient`, `RadialGradient` or
-  `ConicGradient`) across the border box, or across the padding box or the
-  content box (its `Box`, as `mask-origin` and `mask-clip`), the first
-  on top. Each layer goes with those under it, after it in the list, as
-  its `Composite` says: `MaskAdd`, by default, shows what either shows,
-  `MaskSubtract` the layer where those under it don't show, `MaskIntersect`
-  where both do, and `MaskExclude` where one does but not both. A
-  gradient ring 1.5 DIPs wide, the content box cut out of the border box,
-  as the gradient-border trick of CSS:
-
-  ```go
-  black := ui.RGB(0, 0, 0)
-  solid := ui.LinearGradient{From: black, To: black}
-  ui.Box(c).Size(120, 40).Radius(20).Padding(1.5).Gradient(pink, violet, 90).Masks(
-  	ui.Mask{Image: solid, Box: ui.MaskContentBox, Composite: ui.MaskExclude},
-  	ui.Mask{Image: solid},
-  )
-  ```
-
-  and a crescent, a disc less another beside it:
-
-  ```go
-  disc := func(x, y float32) ui.RadialGradient {
-  	return ui.RadialGradient{Center: ui.Point{X: x, Y: y}, Radius: 40,
-  		Stops: []ui.GradientStop{{black, 0.98}, {ui.Transparent, 1}}}
-  }
-  moon := ui.Box(c).Size(80, 80).Background(t.Text)
-  moon.Masks(ui.Mask{Image: disc(0.5, 0.5), Composite: ui.MaskSubtract}, ui.Mask{Image: disc(0.7, 0.35)})
-  ```
-
-  `Masks` replaces the gradient masks above, and they replace it. One
-  layer across the border box masks as they do; more make a mask of their
-  alpha, on the CPU, once for each size the element shows at, which each
-  renderer draws as a path's clip. Like a gradient mask, it applies to
-  each thing drawn on its own.
-- **Caching.** `Cache()` keeps what the element and its children paint in
-  a bitmap of the GPU, as Flutter's `RepaintBoundary` and SwiftUI's
-  `drawingGroup()` do, drawn again only when what they paint changes:
-  other content, another size, the window's scale or theme. A still card
-  of gradients, blurred images and large shadows around a drawing that
-  moves then costs one image wherever a frame redraws over it, and
-  moving or turning the element with a transform moves the bitmap
-  without drawing it again. Scaled by a transform, the bitmap is drawn
-  for the pixels it shows on, so that its text stays sharp: at the scale
-  itself at rest, and at steps of about 9% while an animation scales it.
-  The bitmap holds the box, its shadows and
-  children beyond it that it does not clip; text over no opaque
-  background of the subtree's own is smoothed in grayscale, as in a blur.
-  With `Blur` or an effect, their bitmap is the one kept.
-
-  ```go
-  ui.Box(c).Size(900, 212).Radius(16).Gradient(from, to, 30).
-  	Shadow(0, 10, 40, 0, shade).Cache().Children(func() { /* … */ })
-  ```
-- **Materials.** `Material(m)` fills the box with a material a package
-  paints, in place of a background, as the [glass
-  plugin](../plugins/glass.md)'s Liquid Glass, which what is under it shows
-  through, frosted and bent along its edges, its scroll edges and its
-  backdrop blur, which may fade along a gradient.
-- **Pointer.** `Cursor` takes the shapes of the platforms: `CursorPointer`,
-  `CursorText`, `CursorMove`, `CursorGrab` and `CursorGrabbing`, the
-  resize cursors (both ways, toward one side as `CursorResizeE`, and of
-  columns and rows), `CursorCopy` and `CursorAlias` for drops,
-  `CursorContextMenu`, `CursorVerticalText`, `CursorNotAllowed`,
-  `CursorCrosshair`, `CursorNone`, which hides it, CSS's `progress` and
-  `wait` (`CursorProgress` over a control that is busy but still takes
-  input, as one with `aria-busy`, and `CursorWait` while nothing can be
-  done), `CursorHelp`, `CursorCell`, `CursorZoomIn` and `CursorZoomOut`,
-  `CursorAllScroll` and `CursorNoDrop`. Windows has no cursors for
-  zooming and cells, which MyGo draws, as browsers bring their own;
-  macOS has `CursorWait`, `CursorHelp`, the zoom cursors and
-  `CursorAllScroll` among AppKit's private cursors, as WebKit uses them,
-  and shows the nearest public one where a version lacks them (the
-  crosshair for `CursorCell`). An element's
-  cursor shows over its children too, except over those that take clicks
-  (a button, or anything with `Clicked` or `OnClick`): those show their
-  own, the default arrow unless they set one, so the buttons of a field
-  with `CursorText` show no I-beam.
-
-`ui.Oklch(l, c, h)` is CSS's `oklch()`; `.Alpha(a)` is its `/ a`. It
-returns a `ui.Color` like any other, so fills, borders, gradients,
-stripes, shadows, dividers, text, decorations, text backgrounds, the
-glass's tint and the theme (`t.Accent = ui.Oklch(0.6, 0.2, 240)`) all take
-it. It can name colors outside sRGB, more vivid than most screens show.
-Such a color keeps both: its real value, drawn when the window is on a
-screen that shows a wider range (Display P3 on recent Macs), and the
-nearest sRGB color, chosen as CSS does (less saturated, same lightness and
-hue). That fallback is its `R`, `G` and `B`, and is what sRGB screens,
-Linux, Windows and SVG pictures draw; `SRGB()` returns it without the real
-value. `Mix` and transitions mix the real values: a mix back inside sRGB
-is an ordinary color. Don't assign `R`, `G` or `B` of such a color, as the
-real value would no longer match: make a new one.
-
-Colors come from `ui.RGB`, `ui.RGBA` and `ui.Hex("#2563eb")`; `Mix` blends
-two, `MixOklab` blends them in Oklab, as a gradient's `Oklab` does (yellow
-and blue meet in a blue rather than in sRGB's gray), and `Alpha` makes one
-translucent.
-
-## State, not selectors
-
-There are no style sheets and no state selectors: the view is code, so an
-element's look follows the state in the view itself, as
-`if row.Hovered() { row.Background(t.SurfaceHover) }`, and one element's
-state can style another, as a group's hover does in CSS.
-
-A widget returns its element, so a call after it styles it differently
-from the rest: `ui.Button(c, "Save").Padding(10, 20).Radius(999)`. For a
-look of your own, build on the widgets' bases, which have none: see
-[custom widgets](custom-widgets.md).
-
-## Themes
-
-Widgets take their colors and metrics from the theme, `c.Theme()`: the
-light or the dark theme, following the system's appearance as it changes,
-and the settings of the desktop that the system's own controls follow. Use
-its colors in your own elements so they follow too. To change it, set a
-copy:
-
-```go
-// The default, which follows the system, in an accent of the app's,
-// with its hover, pressed, selection and focus shades.
-t := *c.Theme().WithAccent(ui.Hex("#7c3aed"))
-t.Radius = 8
-t.Spacing = 3 // compact
-// A square bar, as VS Code's editor.
-t.ScrollbarStyle = ui.ScrollbarStyle{
-	TrackWidth: 14, ThumbWidth: 14, Square: true, Flush: true, MinLength: 20,
-}
-c.SetTheme(&t)
-```
-
-`Spacing` is the unit of the room widgets leave: their paddings and gaps,
-and the sizes of check boxes, switches, sliders and the rows of tables and
-trees, are multiples of it. It is 4 by default; 3 makes every widget
-compact, 5 roomy. `FontSize` sizes their text, `Radius` rounds their
-corners, and `Scrollbar` and `ScrollbarWidth` color and size scroll bar
-thumbs, which `ScrollbarStyle` styles further: tracks, hover and drag
-colors, widths, corners and the shortest thumb. On macOS,
-rounded corners, the widgets' and your elements', curve continuously as
-AppKit's and SwiftUI's do, and elsewhere as quarter circles, as Windows
-and GTK draw them. Size your own
-elements with the theme too, and they follow it: `t.Space(3)` is three
-units of its spacing, and `t.Rem(2)` twice its font size, as CSS's rem.
-
-Tooltips and toasts are the theme turned over, so that they stand out from
-what they are over: filled with `Inverse`, with `InverseText` on it, which
-left zero are the theme's `Text` and `Background`. A dark app that would
-rather keep them dark sets both:
-
-```go
-t.Inverse, t.InverseText = ui.Hex("#3f3f46"), ui.Hex("#fafafa")
-```
-
-`TooltipDelay` is how long the pointer rests on an element before its
-tooltip shows, 0.6 seconds when left zero (see
-[Tooltip](tooltip.md#the-delay)).
-
-In a window that is not the one the user's input goes to, the widgets
-fade their accent to gray, as AppKit fades an inactive window's (see
-[Active and inactive windows](windows.md#active-and-inactive-windows)):
-selected rows, checked controls, sliders and progress bars are filled
-with `InactiveAccent`, which left zero is a gray `AccentText` stands out
-on, and primary buttons look as the others. A theme that keeps its accent
-in every window sets it to the accent:
-
-```go
-t.InactiveAccent = t.Accent
-```
-
-## The focus ring
-
-The element with the keyboard focus from the keyboard shows a ring, which
-the theme draws: `FocusRingWidth` DIPs wide (2 by default), its inner edge
-`FocusRingOffset` DIPs outside the element's edge (1 in the light and dark
-themes; 0 puts it on the edge, and a negative offset inside it), in
-`Focus`. Its corners follow the element's, as CSS's outline does. A theme
-of a thicker ring, further out:
-
-```go
-t.FocusRingWidth, t.FocusRingOffset = 3, 2
-```
-
-An element sets its own offset with `FocusRingOffset`, and its color with
-`FocusRingColor`, as a control whose ring must sit inside it because an
-element around it clips what goes past its edges, as a header in an
-accordion's box does:
-
-```go
-header.FocusRingOffset(-4) // inside, its outer edge 2 DIPs in
-```
-
-Widgets that ring a part of themselves, as a check box its box, take the
-same settings. `FocusRing(false)` turns the ring off for a widget that
-draws its own with `Painter.FocusRing`, the theme's ring around any
-rectangle, while `FocusVisible`.
-
-## A theme for part of the window
-
-`SetTheme` themes the whole window: the root, its background and its text,
-and the widgets built after the call. `ui.Themed(c, t)` themes a part of
-it instead: a column whose children build with `t`, as a theme picker
-previewing light beside dark, or a light preview pane inside dark chrome:
-
-```go
-ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-	for _, t := range []*ui.Theme{ui.LightTheme(), ui.DarkTheme()} {
-		ui.Themed(c, t).Grow(1).Padding(16).Gap(8).Children(func() {
-			ui.Text(c, "Preview")
-			ui.Button(c, "OK")
-		})
-	}
+ui.Column().Style(card).Children(func() {
+	// ...
 })
 ```
 
-Inside, everything is as in a window of `t`: `c.Theme()` returns it while
-the children build, and `Painter.Theme()` while they paint, so widgets of
-your own follow too; the widgets take its colors and its metrics
-(`Spacing`, `Radius`, `FontSize`, `ScrollbarWidth`, `ScrollbarStyle`, so
-`t.Space` and `t.Rem`); and the popovers, menus, tooltips and dialogs
-opened from inside take it, though they show above the window. The column
-paints `t`'s
-`Background`, and its text takes `t`'s `Text` color, `FontSize` and
-`Font`, as the root does the window's theme's; `.Background(ui.Transparent)`
-leaves what is behind it showing instead, as for the root. The root, and
-what is built after the column, keep the window's theme; toasts are the
-window's, and keep it too. Themes nest, and a nil theme makes it a plain
-column. `SetTheme` called inside still themes the window, from the root to
-what follows the column, while the column's children keep `t`.
+- **Later attributes win.** `s.Of(card, s.Radius(4))` is a card with
+  square-ish corners, and a bundle inside a list is its attributes in
+  its place: `.Style(s.Width(10), card, s.Width(20))` is 20 wide.
+- **An attribute sets exactly its value**, `0` and `false` included:
+  `s.Padding(0)` takes away a button's padding, `s.Italic(false)` keeps
+  a text upright inside italics, and `s.Width(0)` is zero wide. A
+  property no attribute sets keeps the widget's default, or the
+  layout's.
+- **Untyped constants convert.** `s.Width(240)`, `s.Width(s.Fill)`,
+  `s.Width(s.Percent(50))` and `s.Width(s.Auto)` are all lengths; a
+  number variable of type `float32`, `float64` or `int` converts too.
+- **Constants cost nothing.** An attribute of a constant allocates
+  nothing, and `s.Of` decodes its attributes once: mounting an element
+  given a bundle costs about 60 ns on an M5, the same for each of a
+  thousand rows sharing it (`BenchmarkStyleMountShared`).
 
-## The desktop's preferences
-
-`c.Preferences()` returns the settings of the desktop, which the default
-theme follows and a frame follows the changes of:
-
-- **`Accent`.** The accent color the user chose (macOS, Windows, and
-  desktops whose portal gives one, as GNOME 47 and KDE do), which colors
-  primary buttons, the choice and the focus ring, with text on it that
-  stands out.
-- **`HighContrast`.** macOS's Increase Contrast, Windows's contrast themes,
-  the portal's higher contrast: borders and secondary text are darker
-  (lighter in the dark), and the focus ring opaque.
-- **`TextScale`.** Windows's and GNOME's text size: `FontSize` is that many
-  times larger.
-- **`ReduceMotion`.** macOS's Reduce Motion, Windows's animation effects,
-  GNOME's animations turned off and KDE's Instant animation speed:
-  `Animate` goes to its target at once.
-- **`Pointer`, `AnyPointer`, `Hover()` and `AnyHover()`.** What the
-  pointing devices can do, as Media Queries 4's `pointer`, `any-pointer`,
-  `hover` and `any-hover`: `Pointer` is how accurately the primary one
-  points, `ui.PointerFine` for a mouse, a touchpad or a pen,
-  `ui.PointerCoarse` for a touch screen, `ui.PointerNone` for none, and
-  `AnyPointer` the most accurate of all; `NoHover` and `NoAnyHover`
-  (`Hover()` and `AnyHover()` the other way round) tell that the primary
-  one, or every one, cannot hover. A touch-first layout gives larger
-  targets to a coarse pointer, and shows on hover alone only what a
-  pointer that hovers can reach:
-
-  ```go
-  p := c.Preferences()
-  size := float32(28)
-  if p.Pointer == ui.PointerCoarse {
-  	size = 44
-  }
-  del := ui.Button(c, "×").Size(size, size).Label("Delete")
-  if p.Hover() {
-  	del.Tooltip("Delete")
-  }
-  ```
-
-  Linux reads the seat's devices (GDK's), and follows them as they come
-  and go; Windows reads whether a mouse, a pen or a touch screen is
-  there, the touch screen being the primary one in tablet mode; browsers
-  answer the media queries. macOS's, and those not known, are a mouse's:
-  fine, and hovering.
-
-A theme of your own (`SetTheme`) does not follow them: it is yours. To
-have it follow them as the default theme does, as an app that lets the
-user pick light or dark over the system's appearance would, take them
-with `WithPreferences`, which returns a copy of the theme in the desktop's
-accent, with its contrast and text size:
+A bundle merges over another as a list does:
 
 ```go
-t := ui.DarkTheme()
-t.Background = ui.Hex("#18181b")
-c.SetTheme(t.WithPreferences(c.Preferences()))
+var activeCard = s.Of(card, s.BorderColor(s.Palette.Accent))
 ```
 
-A theme that already follows them, as `c.Theme()` and what
-`WithPreferences` returns do, follows the settings given in their place:
-what following changed goes back first, so text is not made larger twice
-and a setting the user turned off goes, while colors you set since stay.
-`WithAccent` takes an accent alone, the desktop's or one of
-your own, with the shades the default theme gives it: `AccentHover`,
-`AccentPressed`, `Selection` and `Focus` become shades of the accent,
-lighter in the dark, and `AccentText` white, or near black on an accent as
-light as yellow. An accent with an `A` of 0, as where the desktop has
-none, keeps the theme's own:
+`Element.Style` merges the same way: each call merges over the ones
+before it, so a component can return a styled element and its caller
+can add to it:
 
 ```go
-t := ui.LightTheme().WithAccent(ui.Hex("#7c3aed")) // a brand color
+card("Sales", body).Style(s.Width(340)) // still a card, 340 wide
+```
+
+An attribute that changes (below) is a layer of its own: as it changes,
+it stays over the attributes before it and under the ones after it.
+
+Each window interns distinct styles, so thousands of elements using the
+same style share one copy.
+
+## Attributes that change
+
+Every attribute takes a value, or a function, `*ui.Signal` or `*ui.Memo`
+giving one. The element follows it with **one binding**, which writes
+that property alone as what it reads changes:
+
+```go
+ui.Box().Style(s.Width(func() s.Length { return s.Px(w.Get()) }), s.Background(tint))
+```
+
+`s.When(cond, attrs...)` switches a bundle on while `cond` is true (a
+bool, or a function, signal or memo of one), with one binding of the
+condition; the bundle is decoded once:
+
+```go
+ui.Text(t.Title).Style(title, s.When(t.Done, struck))
+```
+
+`s.Dynamic` gives attributes from Go that runs again, for a style
+easier said as code; it decodes what it returns each time, so prefer
+attributes given functions, and `s.When` over bundles made once:
+
+```go
+ui.Box().Style(s.Dynamic(func() s.Attr {
+	if online.Get() {
+		return s.Of(dot, s.Background(s.Palette.Success))
+	}
+	return dot
+}))
+```
+
+When a style changes, the engine compares it with the old one property
+by property and does only what changed needs: a color repaints, a width
+lays out, a font size reshapes the text (see [What a style change
+costs](performance.md#what-a-style-change-costs)).
+
+An animated value (`ui.NewAnimated`) moves a pose or an opacity at paint
+time, with no binding at all: `ui.LivePose(ui.AnimatedPose{X: x})` and
+`ui.LiveOpacity(fade)` (see [Motion](motion.md)).
+
+The attributes of states, `s.Enter`, `s.Exit` and `s.When` are constants:
+a state inside a state, or an attribute that changes inside one,
+panics, and `mygo vet` reports it.
+
+## Box and text properties
+
+- **Background and border:** `s.Background`, `s.BorderWidth`,
+  `s.BorderColor`, `s.Radius` (drawn with continuous curves on macOS,
+  circular arcs elsewhere), or `s.Radius(tl, tr, br, bl)` for corners of
+  their own. Borders sit inside the element's size (`border-box`).
+- **Borders of their own width on each side:** `s.BorderWidth(0, 0, 1, 0)`
+  (a line below a header), as CSS's `border-width` with four values; a
+  side of width 0 draws nothing. `s.BorderStyle(s.Dashed)` draws dashes
+  about three times as long as the side is wide, with a dash at both
+  ends; `s.Solid` is the default.
+- **Gradients:** `ui.GradientFill` paints a `*ui.LinearGradient`,
+  `*ui.RadialGradient`, `*ui.ConicGradient` or `*ui.Stripes` in place of
+  the background (stripes over it), and `ui.BorderGradient` the border
+  (see [Gradients, shadows and corners](#gradients-shadows-and-corners)).
+- **Shadow:** `s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color, Inset}, more...)`,
+  each painted over those before it; a `[]s.BoxShadow`, or a function,
+  signal or memo of one, gives as many as it holds, which may change.
+- **Clip:** `s.ClipInset(s.Inset{Top, Right, Bottom, Left, Percent, Radius})`
+  clips the element and its children to its box inset, as CSS's
+  `clip-path: inset()`; what it hides takes no clicks.
+- **Opacity:** `s.Opacity(0.5)` (`0` to `1`; unset is opaque) fades the
+  element and what is inside it as one, as CSS's opacity: children
+  overlapping one another or the element's background show as one image
+  at that opacity, not each through the others.
+- **Pose:** `s.Pose(s.Transform{X, Y, XPercent, YPercent, Scale, Rotate, OriginX, OriginY})`,
+  or a part of it (`s.X`, `s.Y`, `s.Translate`, `s.Scale`, `s.Rotate`,
+  `s.Origin`, …), moves, scales and turns the element at paint time
+  without affecting layout (see [Motion](motion.md#poses)).
+- **Cursor:** `s.Cursor` takes any `s.Cursor...` value (`s.CursorPointer`,
+  `s.CursorText`, `s.CursorGrab`, `s.CursorGrabbing`, `s.CursorMove`,
+  `s.CursorResizeEW`, `s.CursorResizeNS`, `s.CursorResizeColumn`,
+  `s.CursorResizeRow`, `s.CursorNotAllowed`, `s.CursorCrosshair`,
+  `s.CursorNone`, `s.CursorProgress`, `s.CursorWait`, `s.CursorHelp`,
+  `s.CursorCell`, `s.CursorZoomIn`, `s.CursorZoomOut`, `s.CursorAllScroll`,
+  `s.CursorNoDrop`, …).
+- **Text (inherited by descendants):** `s.Font`, `s.FontSize`,
+  `s.FontWeight` (`s.Thin` 100, `s.Light` 300, `s.Regular` 400,
+  `s.Medium` 500, `s.Semibold` 600, `s.Bold` 700, `s.Black` 900),
+  `s.Italic`, `s.TextColor`, `s.LineHeight` (multiple of `FontSize`),
+  `s.LetterSpacing`, `s.TextAlign` (`s.Start`, `s.Center`, `s.End`),
+  `s.NoWrap`, `s.Underline`, `s.Strikethrough`. The nearest element that
+  sets one gives it, `false` and `0` too. `s.MaxLines` clamps a single
+  text element with `"…"`, and `s.SingleLine` keeps it on one line cut
+  with `"…"`, which a row shrinks to nothing; neither is inherited.
+
+Layout attributes (`s.Width`, `s.Height`, `s.Padding`, `s.Gap`,
+`s.Align`, `s.Justify`, `s.Overflow`, `s.Position`, …) are documented in
+[Layout](layout.md).
+
+## Gradients, shadows and corners
+
+A gradient is a value of its own: make it once, as a package variable,
+so that a style that does not change compares as the same and costs
+nothing.
+
+```go
+var sunset = ui.LinearGradient{Angle: 135, Oklab: true, Stops: []ui.GradientStop{
+	{Color: s.Hex("#f97316"), At: 0},
+	{Color: s.Hex("#db2777"), At: 1},
+}}
+
+var card = s.Of(
+	ui.GradientFill(sunset),
+	s.Radius(16, 16, 4, 4),
+	s.Shadow(
+		s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.12)},
+		s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.08)},
+		s.BoxShadow{Y: 1, Color: s.RGBA(255, 255, 255, 0.5), Inset: true},
+	),
+)
+```
+
+- `ui.LinearGradient` runs along `Angle` (CSS's: 0 up, 90 to the right)
+  from `From` to `To`, or through `Stops`; `ui.RadialGradient` spreads
+  from `Center` (a fraction of the box) to `Radius` DIPs, or to the
+  farthest corner; `ui.ConicGradient` turns around `Center` from `Angle`.
+  `Oklab: true` mixes their colors in Oklab, as CSS's `in oklab`.
+- `ui.Stripes{Color, Width, Gap, Angle}` paints stripes over the
+  background, as a progress bar's.
+- `ui.BorderGradient` paints the border with a gradient, over the
+  background, which keeps its own.
+- Outer shadows paint under the background, inner ones (`Inset: true`)
+  over it, inside the border, each over those before it.
+
+## Masks, layers and blur
+
+- `Element.Mask(layers...)` shows the element as much as the alpha of its
+  masks, as CSS's `mask`: each `ui.Mask` a gradient (`Image`) across its
+  box (`ui.MaskBorderBox`, `ui.MaskPaddingBox` or `ui.MaskContentBox`),
+  composited with those under it (`ui.MaskAdd`, `ui.MaskSubtract`,
+  `ui.MaskIntersect`, `ui.MaskExclude`), the first over the others. One
+  gradient across the border box masks as it paints; layers make a mask
+  once for each size.
+
+```go
+var fadeOut = ui.LinearGradient{Angle: 180, From: s.RGB(0, 0, 0), To: s.Transparent}
+
+ui.ScrollView().Mask(ui.Mask{Image: fadeOut})
+```
+
+- `Element.Cache()` keeps what the element paints, with its children, in
+  a bitmap of the GPU that frames draw as one image, as Flutter's
+  `RepaintBoundary`: for a still subtree that costs much to paint, near
+  something that changes. Its pose and opacity move the bitmap; it renders
+  again only as what is inside it changes, or as its pose scales it, at
+  the size it shows at (in steps while an animation scales it), so that
+  it stays sharp.
+- `Element.Blur(sigma)` blurs the element and its children by `sigma`
+  DIPs, as CSS's `filter: blur()`, from a bitmap of them as `Cache` keeps:
+  a blur a signal or a transition moves blurs that bitmap again, without
+  painting what is inside.
+
+## Interactive states
+
+Interactive states are attributes holding attributes, merged over the
+element's style while they apply: `s.FocusWithin`, `s.Hover`,
+`s.Pressed`, `s.Focused`, `s.FocusVisible`, `s.Disabled`, `s.Checked`,
+`s.Invalid`, each over those before it. They require no bindings or
+event handlers:
+
+```go
+var pill = s.Of(
+	s.Padding(6, 14),
+	s.Radius(999),
+	s.Background(s.Palette.Surface),
+	s.Hover(s.Background(s.Palette.SurfaceHover)),
+	s.Pressed(s.Background(s.Palette.SurfacePressed)),
+	s.Disabled(s.Opacity(0.45)),
+)
+```
+
+`Focused` applies however the element got the focus; `FocusVisible`
+applies only while the keyboard (or assistive technology) gave it, as
+CSS's `:focus-visible`, merged over `Focused`. Use it for a ring or a
+highlight that shows as Tab reaches the element but not as a click does:
+
+```go
+var swatch = s.Of(
+	s.Radius(6),
+	s.FocusVisible(s.BorderWidth(2), s.BorderColor(s.Palette.Focus)),
+)
+```
+
+`FocusWithin` applies while the element or anything inside it has the
+focus, as CSS's `:focus-within`, whether a click or Tab gave it: a
+field's frame lit while its input is typed in.
+
+`Checked` applies while the element is checked (`.Checked(v)`), with no
+look of its own. `.Selected(v)` checks the element and gives it the
+theme's look of a choice: the accent, faded in a window not drawn as
+active, with the accent's text color. A `Checked` style of yours draws
+over it:
+
+```go
+ui.Row().Selected(func() bool { return current.Get() == id }).Children(func() {
+	ui.Text(name)
+})
+```
+
+### Group states
+
+To style an element by the state of an element around it, make the
+outer element a group with `Element.Group()`, and give the inner one
+`s.GroupHover`, `s.GroupPressed` or `s.GroupFocusWithin`, as Tailwind's
+`group` and `group-hover:`. A row's actions that show while the row is
+hovered, or while the keyboard is inside it:
+
+```go
+var (
+	row     = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Padding(4, 8))
+	actions = s.Of(
+		s.Opacity(0),
+		s.GroupHover(s.Opacity(1)),
+		s.GroupFocusWithin(s.Opacity(1)),
+		ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 120 * time.Millisecond}}),
+	)
+)
+
+ui.For(files, fileKey, func(f *File) {
+	ui.Row().Group().Style(row).Children(func() {
+		ui.Text(f.Name).Style(s.Grow(1))
+		ui.Row().Style(actions).Children(func() {
+			ui.Button("Rename").OnClick(func() { rename(f) })
+			ui.Button("Delete").OnClick(func() { remove(f) })
+		})
+	})
+})
+```
+
+- `GroupHover` applies while the pointer is over the group: over its own
+  room or over anything inside it. A group follows the pointer over its
+  whole box, as an element with a `Hover` style does.
+- `GroupPressed` applies while the group, or something inside it, is
+  pressed, by the pointer or by Space on a focused button, as CSS's
+  `:active`.
+- `GroupFocusWithin` applies while the group, or something inside it, has
+  the focus.
+- An element follows the **nearest** group around it, so groups nest: a
+  card's footer follows the card, and a row inside the card follows the
+  row. (Tailwind's unnamed `group-hover:` matches any hovered ancestor
+  group, which is why it also has named groups; following the nearest
+  makes names unnecessary.) An element's own group styles do not follow
+  itself, even if it is a group: they follow the group around it.
+
+The group's states merge first and the element's own over them, so the
+whole order is `GroupFocusWithin`, `GroupHover`, `GroupPressed`,
+`FocusWithin`, `Hover`, `Pressed`, `Focused`, `FocusVisible`, `Disabled`,
+`Checked`, `Invalid`: a button that darkens on its own `Hover` still
+darkens inside a hovered row.
+
+Group states cost what the element's own states cost: no binding runs,
+and a change of the group's state restyles only the elements inside it
+that have group styles, which each group keeps a list of as they mount,
+move and unmount. See [What a style change costs](performance.md#what-a-style-change-costs).
+Prefer them to `OnHover` with a signal and a style function, which run a
+binding per change and build a whole style each time.
+
+Built-in widgets set their own base style underneath yours, so
+`ui.Button("Save").Style(pill)` merges over the button's defaults. When
+writing a reusable component of your own, set its defaults with
+`Element.BaseStyle` so callers can override them with `Element.Style`.
+
+The styles of states merge property by property too, yours over the
+widget's, as the rest does. A `ui.Link` is underlined on hover; giving it a
+hover color keeps the underline:
+
+```go
+ui.Link("Docs", url).Style(s.Hover(s.TextColor(s.Palette.Text)))
+```
+
+An empty state takes the widget's away: `s.Hover()` gives a link no
+hover look, and `s.Enter(), s.Exit()` keeps a menu from moving as it
+opens and closes. `s.Enter` and `s.Exit` merge as the states do.
+
+### Conditions
+
+`s.When(cond, attrs...)` is a state of the app's own: its attributes
+apply while `cond` is true, and may hold states.
+
+```go
+var (
+	selected = s.Of(s.Background(s.Palette.Selection), s.Hover(s.Background(s.Palette.Selection)))
+	row      = s.Of(s.Padding(4, 8), s.Hover(s.Background(s.Palette.SurfaceHover)))
+)
+
+ui.Row().Style(row, s.When(func() bool { return picked.Get() == id }, selected))
+```
+
+## Colors
+
+Create colors with package `style`:
+
+- `s.RGB(r, g, b)` and `s.RGBA(r, g, b, alpha)`.
+- `s.Hex("#2563eb")` (accepts `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`;
+  panics on invalid input) and `s.ParseHex(str)` (returns an error).
+- `s.Transparent`, the color of nothing. The zero `s.Color{}` is no
+  color: an attribute given it sets nothing.
+- `c.Alpha(a)` scales alpha while preserving theme tokens.
+- `c.Mix(other, t)` mixes two colors in sRGB, and `c.MixOklab(other, t)`
+  in Oklab, as CSS's `color-mix(in oklab)`: brighter between saturated
+  colors.
+- `c.Over(base)` paints `c` over `base` as the renderers blend them
+  (source-over): `s.RGBA(0, 0, 0, 0.06).Over(card)` is the opaque color
+  a translucent hover shows as over the card. Over a translucent base,
+  the result is as opaque as the two together.
+- `s.Oklch(l, c, h)` and `s.P3(r, g, b)` make colors that reach beyond
+  sRGB, as CSS's `oklch()` and `color(display-p3)`. A window whose screen
+  shows a wide gamut (a Mac's Display P3) draws them as they are, on the
+  GPU, in fills, borders, shadows, gradients, text and shaders' uniforms;
+  elsewhere, and on the CPU, they draw as their nearest sRGB colors.
+
+### Theme tokens and adaptive pairs
+
+- **`s.Palette`** names the 20 colors of the active theme: `Background`,
+  `Surface`, `SurfaceHover`, `SurfacePressed`, `Border`, `Text`,
+  `TextMuted`, `Accent`, `AccentHover`, `AccentPressed`, `AccentText`,
+  `Danger`, `Warning`, `Success`, `Selection`, `Focus`, `Scrollbar`,
+  `BorderStrong`, and `Inverse` with `InverseText`: the theme turned over,
+  dark in a light theme and light in a dark one, as tooltips and toasts
+  stand out from what they are over.
+- **`s.LightDark(light, dark)`** creates an adaptive color that resolves
+  to `light` in light themes and `dark` in dark themes at paint time,
+  without bindings (define pairs once as package variables; up to 224
+  distinct pairs are tracked):
+
+```go
+var calloutBg = s.LightDark(s.Hex("#fef3c7"), s.Hex("#422006"))
+```
+
+A pair mixes on each side: `calloutBg.Mix(s.Hex("#ffffff"), 0.2)` is
+another pair, of the light color mixed and of the dark one (mix it once,
+too), and `Over` paints a pair over a color, or a color over a pair, on
+each side the same way. A `s.Palette` token has no color of its own to
+mix: resolve it first.
+
+Both `s.Palette` tokens and `s.LightDark` pairs resolve automatically in
+attributes and in `ui.Painter`. When custom code needs concrete RGBA values,
+call `theme.Resolve(c)`:
+
+```go
+rgba := c.Theme().Resolve(s.Palette.Accent)
+```
+
+## Materials and effects
+
+- `Element.Material(m)` (or `Element.MaterialFunc(fn)` for reactive
+  materials) paints a `ui.Material` in place of `Background`, under the
+  border — for example, [Liquid Glass](../plugins/glass.md).
+- `Element.NativeGlass(spec)` requests system glass where supported
+  (`c.NativeGlassSupported()`).
+- `Element.Effect(fx)` renders the element and its children through a GPU
+  shader effect (see [Shaders](shaders.md)).
+- `Element.Mask`, `Element.Cache` and `Element.Blur` (see
+  [Masks, layers and blur](#masks-layers-and-blur)).
+
+## Themes and preferences
+
+By default, every window follows the system's light or dark appearance
+using `ui.LightTheme()` and `ui.DarkTheme()`. Customize the theme on
+`c := ui.Current()`:
+
+```go
+c := ui.Current()
+t := *ui.LightTheme()
+t.Accent = s.Hex("#7c3aed")
+t.AccentHover = s.Hex("#6d28d9")
+t.AccentPressed = s.Hex("#5b21b6")
+t.Radius = 8
+c.SetTheme(&t)
+```
+
+- `c.Theme()` returns the window's active `*ui.Theme`.
+- `c.SetTheme(t)` locks the window to `t`; `c.SetTheme(nil)` resumes
+  following the system appearance.
+- `c.SetThemes(light, dark)` follows the system's light/dark setting with
+  your own pair of themes (`c.SetThemes(nil, nil)` resets to defaults).
+- `ui.Theme` holds `Dark`, the 20 palette colors, `Radius`, `FontSize`,
+  `Font`, `Spacing`, `FocusRingWidth`, `FocusRingOffset`,
+  `ScrollbarWidth`, `ScrollbarStyle` and `TooltipDelay` (default `0.6s`;
+  negative shows immediately).
+- `Theme.Space(n)` returns `n` units of the theme's `Spacing` (4 DIPs by
+  default), and `Theme.Rem(n)` `n` times its `FontSize`, as CSS's `rem`,
+  to size an app's own elements in step: a theme with a larger
+  `Spacing` spaces them out. The built-in widgets follow the window's
+  theme's `Spacing` too: their paddings, gaps and sizes, made for 4,
+  scale with it (3 compact, 5 roomy), as do the base styles of your own
+  components (`Element.BaseStyle`). What `Element.Style` sets stays as it
+is.
+
+```go
+t := ui.Current().Theme()
+ui.Column().Style(s.Gap(t.Space(2)), s.Padding(t.Space(4)))
+ui.Icon(star).Style(s.Width(t.Rem(1.25)))
+```
+
+- `ScrollbarStyle` styles the window's scroll bars (see
+  [Scroll view](scroll.md#scroll-bars)).
+- Keyboard-focused controls automatically draw a focus ring in
+  `Theme.Focus`, `Theme.FocusRingWidth` DIPs wide (2 by default) and
+  `Theme.FocusRingOffset` DIPs outside their edge (1); see [Custom
+  widgets](custom-widgets.md#focus-rings-and-disabled-looks) for an
+  element's own.
+
+`c.Preferences()` (and `p.Preferences()` inside `Draw`) returns the
+desktop's accessibility preferences, which the window tracks live:
+
+- `ReduceMotion`: the user prefers less motion (see [Motion](motion.md)).
+- `ReduceTransparency`: the user prefers opaque surfaces over translucent
+  materials.
+- `HighContrast`: the user prefers higher contrast.
+- `Accent`: the system's accent color, unset where it has none.
+- `TextScale`: how much larger the user wants text, 1 by default (the
+  text size settings of Windows and GNOME).
+- `Pointer` and `AnyPointer`: how accurate the primary pointer and the
+  most accurate one are (`PointerFine`, `PointerCoarse`, `PointerNone`),
+  as CSS's `pointer` and `any-pointer`; `Hover()` and `AnyHover()` tell
+  whether they hover, as a mouse does and a finger does not.
+
+While the app sets no theme of its own, the window's theme follows them:
+the accent, stronger borders under `HighContrast`, and text `TextScale`
+times larger. A theme of your own follows them with
+`Theme.WithPreferences`, and takes an accent of your choice, with its
+hover and pressed shades and the text on it, with `Theme.WithAccent`:
+
+```go
+ui.Effect(func() {
+	c.SetTheme(brand.WithPreferences(c.Preferences()))
+})
+```
+
+A window not taking the keyboard draws the accent in
+`Theme.InactiveAccent` (see [Windows](windows.md#active-hidden-and-region)).
+
+### Themes for part of a view
+
+`ui.Themed(t)` shows what it holds in the theme `t` rather than the
+window's: a column whose `s.Palette` colors resolve in `t`, whose texts
+take `t`'s `Font`, `FontSize` and `Text`, and which paints `t`'s
+`Background` unless styled otherwise (`s.Transparent` keeps what is
+behind it). `c.Theme()` returns `t` while its elements are made and
+`p.Theme()` while they paint, and the popovers, menus, tooltips, dialogs
+and popups opened from inside it take `t` too. It takes a `*ui.Theme`,
+or a function, signal or memo giving one, which it follows; `nil` keeps
+the theme around it. In a window not taking the keyboard, its accent
+fades to `t`'s `InactiveAccent`, as the window's does (`p.Theme()` is
+then that faded copy). A theme picker previews both looks side by side:
+
+```go
+ui.Row().Style(s.Gap(12)).Children(func() {
+	for _, t := range []*ui.Theme{ui.LightTheme(), ui.DarkTheme()} {
+		ui.Themed(t).Style(s.Grow(1), s.Padding(16), s.Gap(8), s.Radius(8)).Children(func() {
+			ui.Text("Preview")
+			ui.Button("OK")
+		})
+	}
+})
 ```

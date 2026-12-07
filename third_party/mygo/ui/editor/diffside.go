@@ -1,12 +1,12 @@
 package editor
 
 import (
-	"fmt"
 	"math"
 	"sort"
 	"strconv"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -72,10 +72,10 @@ func (s *diffSide) lineStyle(line int) lineLook {
 			st.bar, st.sign = dc.added, "+"
 		}
 		if d.NoBackground {
-			st.bg, st.gutter = ui.Color{}, ui.Color{}
+			st.bg, st.gutter = style.Color{}, style.Color{}
 		}
 		if d.Indicators != DiffBars {
-			st.bar = ui.Color{}
+			st.bar = style.Color{}
 		}
 	}
 	side := DiffNew
@@ -158,7 +158,7 @@ func (s *diffSide) paintBlock(p *ui.Painter, ed *editor, b *block, r ui.Rect, to
 			})
 		})
 	case blockDeleted:
-		s.paintDeleted(p, ed, b, r)
+		s.paintDeleted(p, ed, b, r, top)
 	}
 }
 
@@ -189,7 +189,7 @@ func fillerStripes(v ui.Rect, corner [2]float64, fn func(a, b [2]float32)) {
 
 // paintDeleted paints the lines a unified view shows deleted: the old
 // text's, tinted, with their numbers in the gutter.
-func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect) {
+func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect, top float64) {
 	d := s.d
 	ov := &d.oldView
 	ov.setTheme(ed.theme)
@@ -249,10 +249,10 @@ func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect) 
 			nr := rowLayout{pieces: []rowPiece{{to: len(num), l: lay, ascii: true, width: lay.Width}}, to: len(num)}
 			var nc runColors
 			col := look.number
-			ed.view.paintRow(p, &lineLayout{disp: num}, &nr, r.X+ed.gutterW-4-ed.view.charWidth*0.5-lay.Width, pl.y, &nc, func(int, ui.Color) ui.Color { return col })
+			ed.view.paintRow(p, &lineLayout{disp: num}, &nr, r.X+ed.gutterW-4-ed.view.charWidth*0.5-lay.Width, pl.y, -1e9, 2e9, &nc, func(int, style.Color) style.Color { return col })
 		}
 		if d.Indicators == DiffBars {
-			ed.paintBar(p, ui.Rect{X: r.X, Y: pl.y, W: 4, H: pl.h}, lineLook{bar: dc.deleted, stripes: true})
+			ed.paintBar(p, ui.Rect{X: r.X, Y: pl.y, W: 4, H: pl.h}, float64(pl.y-r.Y)+top, lineLook{bar: dc.deleted, stripes: true})
 		}
 	}
 	p.Clip(text, 0, func() {
@@ -278,30 +278,33 @@ func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect) 
 						}
 					}
 				}
-				ov.paintRow(p, l, row, ox, ry, &cc, nil)
+				ov.paintRow(p, l, row, ox, ry, -1e9, 2e9, &cc, nil)
 			}
 		}
 	})
 	// Frames go on while the highlighter works, or the lines show its
 	// guesses, as the editor's own lines do.
 	if !ready || ov.approx {
-		p.AnimationFrame()
+		// The highlighter has more to do: the row paints again in the
+		// next frame, with what it finds.
+		ed.repaintLines = append(ed.repaintLines, ed.paintingLine)
+		ed.nextFrame()
 	}
 }
 
 // paintSign paints a classic + or - before a line.
-func (s *diffSide) paintSign(p *ui.Painter, ed *editor, sign string, x, y float32, c ui.Color) {
+func (s *diffSide) paintSign(p *ui.Painter, ed *editor, sign string, x, y float32, c style.Color) {
 	v := &ed.view
 	lay := v.shaped.get(sign, v.style)
 	row := rowLayout{pieces: []rowPiece{{to: 1, l: lay, ascii: true, width: lay.Width}}, to: 1}
 	var cc runColors
-	v.paintRow(p, &lineLayout{disp: sign}, &row, x, y, &cc, func(int, ui.Color) ui.Color { return c })
+	v.paintRow(p, &lineLayout{disp: sign}, &row, x, y, -1e9, 2e9, &cc, func(int, style.Color) style.Color { return c })
 }
 
 // blockInput takes presses on the numbers of lines, which select them,
 // and on the deleted lines of a unified view. Separators and buttons are
 // elements of their own (buildSeparators, buildBlocks).
-func (s *diffSide) blockInput(ed *editor, b *block, ev ui.InputEvent, r ui.Rect) bool {
+func (s *diffSide) blockInput(ed *editor, b *block, ev InputEvent, r ui.Rect) bool {
 	d := s.d
 	side := DiffNew
 	if s.old {
@@ -311,7 +314,7 @@ func (s *diffSide) blockInput(ed *editor, b *block, ev ui.InputEvent, r ui.Rect)
 		switch b.kind {
 		case blockDeleted:
 			// Lines of the old text: their numbers select them.
-			if ev.X < ed.gutterW && d.LineSelection && ev.Kind == ui.InputPointerDown {
+			if ev.X < ed.gutterW && d.LineSelection && ev.Kind == InputPointerDown {
 				s.pressLine(ed, DiffOld, d.deletedLineAt(b, float64(ev.Y-r.Y)), ev.Mods)
 				return true
 			}
@@ -320,7 +323,7 @@ func (s *diffSide) blockInput(ed *editor, b *block, ev ui.InputEvent, r ui.Rect)
 		return false
 	}
 	// A press on the gutter of a line, in r.
-	if ev.Kind != ui.InputPointerDown {
+	if ev.Kind != InputPointerDown {
 		return false
 	}
 	_, cy := ed.toContent(ev.X, ev.Y)
@@ -362,155 +365,4 @@ func (s *diffSide) dragLine(ed *editor, y float64) {
 		side = DiffOld
 	}
 	d.dragLine(side, ed.view.heights.lineAt(y))
-}
-
-// buildBlocks builds what blocks hold of elements in view: annotations,
-// the actions of hunks and the gutter's button.
-func (s *diffSide) buildBlocks(c *ui.Context, ed *editor) {
-	d := s.d
-	v := &ed.view
-	h := &v.heights
-	if ed.r.W <= 0 {
-		return
-	}
-	y0, y1 := ed.buildRange()
-	first, last := h.lineAt(y0), h.lineAt(y1)
-	side := DiffNew
-	if s.old {
-		side = DiffOld
-	}
-	// Annotations under their lines, after one another on a line.
-	if d.RenderAnnotation != nil && len(d.Annotations) > 0 {
-		stacked := map[[2]int]float64{} // by where they go: 0 a line, 1 a deleted line
-		for _, a := range d.Annotations {
-			var top float64
-			var at [2]int
-			line := a.Line
-			if s.unified && a.Side == DiffOld {
-				if nl, ok := d.model.newLineOf(a.Line); ok {
-					line = nl
-				} else {
-					line = -1
-				}
-			}
-			switch {
-			case a.Side == side || s.unified && a.Side == DiffOld && line >= 0:
-				if line < first || line > last {
-					continue
-				}
-				g := h.geometry(line)
-				if g.hidden {
-					continue
-				}
-				top = g.below
-				// After the blocks below it that come first.
-				_, below := h.blocksOf(line)
-				for _, b := range below {
-					if b.kind == blockAnnotation {
-						break
-					}
-					top += float64(b.height)
-				}
-				at = [2]int{0, line}
-			case s.unified && a.Side == DiffOld:
-				// In the block of deleted lines it is in.
-				found := false
-				for line := first; line <= last && !found; line++ {
-					above, below := h.blocksOf(line)
-					g := h.geometry(line)
-					for _, blks := range [][]block{above, below} {
-						bt := g.top
-						if len(blks) > 0 && blks[0].below {
-							bt = g.below
-						}
-						for _, b := range blks {
-							if b.kind == blockDeleted && a.Line >= b.from && a.Line < b.to {
-								// Under the line's rows.
-								rows := float64(float32(d.oldView.heights.wraps.rows(a.Line)) * v.lineHeight)
-								top, found = bt+d.deletedTops[b.hunk][a.Line-b.from]+rows, true
-								break
-							}
-							bt += float64(b.height)
-						}
-						if found {
-							break
-						}
-					}
-				}
-				if !found {
-					continue
-				}
-				at = [2]int{1, a.Line}
-			default:
-				continue
-			}
-			top += stacked[at]
-			n := stacked[at]
-			stacked[at] += float64(a.Height)
-			a := a
-			box := ui.Box(c).Key(fmt.Sprint("annotation ", a.Side, " ", a.Line, " ", a.Key, " ", n)).Absolute().
-				Left(ed.gutterW).Top(float32(top - ed.scrollY)).Width(ed.r.W - ed.gutterW).Height(a.Height).HandleInput(shield)
-			box.Children(func() { d.RenderAnnotation(c, a) })
-		}
-	}
-	// Revert and Keep on the hunk under the pointer, or the caret's.
-	if d.HunkActions && !s.old {
-		active := d.activeHunk()
-		for i, hk := range d.model.hunks {
-			if i != active {
-				continue
-			}
-			line := hk.B0
-			if line > last+1 || hk.B1 < first && hk.B0 < first {
-				continue
-			}
-			var top float64
-			if s.unified && hk.A1 > hk.A0 {
-				if line >= v.text.LineCount() {
-					line = v.text.LineCount() - 1
-					top = h.geometry(line).below
-				} else {
-					top = h.geometry(line).top
-					above, _ := h.blocksOf(line)
-					for _, b := range above {
-						if b.kind == blockDeleted {
-							break
-						}
-						top += float64(b.height)
-					}
-				}
-			} else {
-				line = min(line, v.text.LineCount()-1)
-				top = h.geometry(line).rows
-			}
-			if top < y0-float64(v.lineHeight) || top > y1 {
-				continue
-			}
-			bar := ui.Row(c).Key(fmt.Sprint("hunk actions ", i)).Absolute().Right(ed.trackWidth() + 6).Top(float32(top-ed.scrollY) + 2).
-				Cursor(ui.CursorDefault).KeepFocus().HandleInput(shield)
-			render := d.RenderHunkActions
-			if render == nil {
-				render = DefaultHunkActions
-			}
-			render(c, bar, &DiffHunkActions{Index: i, Hunk: DiffHunk{hk.A0, hk.A1, hk.B0, hk.B1}, d: d})
-		}
-	}
-	// The gutter's button, on the line under the pointer.
-	if d.OnGutterButton != nil && !s.empty() && ed.pointerIn && ed.hoverLine >= 0 && ed.hoverLine < v.text.LineCount() && ed.pointer.X < ed.gutterW+40 {
-		g := h.geometry(ed.hoverLine)
-		if !g.hidden {
-			line := DiffLineRange{Side: side, Start: ed.hoverLine, End: ed.hoverLine}
-			ui.Box(c).Key("gutter button").Absolute().Left(2).Top(float32(g.rows-ed.scrollY) + 2).HandleInput(shield).Children(func() {
-				btn := ui.ButtonBase(c).Size(16, v.lineHeight-4).Cursor(ui.CursorPointer).KeepFocus()
-				render := d.RenderGutterButton
-				if render == nil {
-					render = DefaultGutterButton
-				}
-				render(c, btn, line)
-				if btn.Clicked() {
-					d.OnGutterButton(line)
-				}
-			})
-		}
-	}
 }

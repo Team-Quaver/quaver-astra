@@ -16,9 +16,9 @@ import (
 //	docs, err := win.NewWebView(mygo.WebViewOptions{URL: "/docs"})
 //
 //	// In the view:
-//	ui.Row(c).Fill().Children(func() {
-//		sidebar(c)
-//		ui.WebView(c, docs).Grow(1)
+//	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+//		sidebar()
+//		ui.WebView(docs).Style(s.Grow(1))
 //	})
 //
 // Its page works as a window's does: it loads the app's frontend, calls
@@ -58,7 +58,9 @@ var errNoContent = errors.New("mygo: web views go in windows showing native UI (
 
 // NewWebView creates a web view for the window's native UI, which shows it
 // where its view places it with ui.WebView. The window must show Content;
-// the web view closes with it.
+// the web view closes with it. To tie it to an element instead, make
+// the web view in the component that shows it and destroy it in
+// ui.OnCleanup, which runs as the component goes.
 func (w *Window) NewWebView(opts WebViewOptions) (*WebView, error) {
 	bg, err := backgroundOption(opts.BackgroundColor)
 	if err != nil {
@@ -151,6 +153,14 @@ func (v *WebView) CapturePage() ([]byte, error) { return v.w.CapturePage() }
 // Destroy closes the web view and its page. Its window no longer shows it
 // where the view still places it.
 func (v *WebView) Destroy() { onMain(v.w.destroyWebView) }
+
+// Close destroys the web view and its page as Destroy does and returns
+// nil. Closing a destroyed web view has no effect. Close makes a WebView
+// an io.Closer.
+func (v *WebView) Close() error {
+	v.Destroy()
+	return nil
+}
 
 // IsDestroyed reports whether the web view was destroyed, or its window
 // closed.

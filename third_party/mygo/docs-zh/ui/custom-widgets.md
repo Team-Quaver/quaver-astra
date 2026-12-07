@@ -1,142 +1,168 @@
 # 自定义控件
 
-每个控件都基于一个无预设外观的基础版本，由它处理指针、键盘和焦点，并向辅助技术提供控件信息。颜色、大小和形状由返回的元素决定，你可以像普通元素一样为它们设置样式，实现自己的设计，类似 Web 上的无预设外观组件库。
-
-| 基础 | 它做什么 |
-|---|---|
-| `ButtonBase` | 一个可获得焦点的行，为指针、Enter 和 Space 报告 `Clicked` |
-| `CheckboxBase`、`SwitchBase`、`ToggleBase` | 一个切换 `*bool` 的行 |
-| `CheckboxStateBase` | 支持混合状态的复选框，设置 `*ui.CheckState`（`CheckOff`、`CheckOn`、`CheckMixed`），按下可勾选，已勾选时按下则取消勾选（[复选框](checkbox.md#无外观)） |
-| `RadioBase` | 一个把选中的值写入 `*T` 的行 |
-| `SliderBase` | 根据指针在内容框（内边距之内）中横向的位置，或纵向的位置（`Vertical`）设置 `*float64`；也可用方向键、Page Up 和 Page Down、Home 和 End 按 `Step` 调整 |
-| `TabsBase` | 标签页的 `List`，其中各个 `Tab` 将选中项写入 `*int`；方向键移动选中项和焦点，跳过禁用项 |
-| `SegmentedBase` | 一个由 `Segment` 组成的 `Track`，即一个选择 `*int` 的单选组 |
-| `CollapsibleBase` | 一个 `Trigger`，显示和隐藏 `Panel` 构建的内容，用 `Progress` 让它展开和收起，后者从 0（关闭）到 1（打开） |
-| `AccordionBase` | 一个由各节组成的 `Root`，每个 `Item` 是一个 `CollapsibleBase`，方向键、Home 和 End 在它们的触发器之间移动焦点（[手风琴](accordion.md#无外观)） |
-| `TreeBase` | 一个由 `Item` 组成的 `Root`，每个 `Item` 是一个 `Row`，其 `*bool` 为 true 时还是包含其中各项的 `Group`，方向键、Home、End 和键入移动焦点，并打开和关闭它们（[树](tree.md#无外观)） |
-| `SelectBase` | 一个 `Trigger`，打开由 `Item` 组成的 `Popup`，从中选择一个 `*T`，方向键高亮（`Highlighted`），Enter 选择；`SetOpen` 打开和关闭它，`SelectBaseOpen` 由你提供打开标志 |
-| `ComboboxBase` | 一个 `Input`，其文本过滤它下方 `Popup` 的 `Item`，方向键高亮，Enter 或单击选择（`Chosen`），没有匹配项时显示你自己的一行（[组合框](combobox.md#无外观)） |
-| `PopoverBase`、`DialogBase` | 锚点旁的面板，或覆盖窗口的背景之上的面板，按下外部或按 Escape 会关闭 |
-| `MenuBase`、`ContextMenuBase` | 菜单按钮的 `Trigger`，或元素的上下文菜单，打开由 `Item`、`CheckItem`、`RadioItem` 和 `SubmenuItem`（及其 `Submenu`）组成的 `Popup`，指针和按键高亮（`Highlighted`）并选择（`Clicked`），除非 `KeepOpen` 否则关闭菜单，按键把 `Group` 中的项当作一个焦点停留点（[菜单按钮](menu-button.md#无外观)） |
-| `TooltipBase` | 指针停留在锚点上或键盘焦点在锚点上时显示的提示，按下或按 Escape 会隐藏（[工具提示](tooltip.md#无外观)） |
-| `ToastViewportBase`、`ToastBase` | 窗口的 toast 位于你自己的视口中，每个是一个带有 `ActionButton` 和 `CloseButton` 的状态，指针或焦点在它们上面时暂停计时（[toast](toast.md#无外观)） |
-| `TextInputBase`、`TextAreaBase` | 没有内边距、背景、边框或圆角的文本输入框，可设置 `ReadOnly` |
-
-图表也有基础版本：[`ui/chart`](chart.md) 包提供比例尺、坐标轴、标记，以及无预设外观的选区。
-
-基础版本的构造函数返回值类型的部件，其构建生命周期与其他元素相同。有状态的基础版本需要在构造前用 `Context.Key` 指定键。
-
-基于 `SegmentedBase` 的分段控件，以及基于 `SelectBase` 的选择器：
+在 MyGo 中，自定义控件就是一个普通的 Go 函数：它创建保留的元素，用信号保存自己的状态，用 `style` 包（导入为 `s`）的属性设置样式，并通过回调处理输入。它在挂载时运行一次，因此不需要 `Local` 存储，也不用费心安排元素的键。
 
 ```go
-t := c.Theme()
-view := ui.SegmentedBase(c.Key("period"), &app.view, 3)
-view.Track.Padding(3).Radius(999).Background(t.Surface).Children(func() {
-	for i, name := range []string{"Day", "Week", "Month"} {
-		seg := view.Segment(i).Padding(5, 14).Radius(999)
-		if i == app.view {
-			seg.Background(t.Background).Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, 0.15))
-		}
-		seg.Children(func() { ui.Text(c, name) })
-	}
-})
+var spoilerBase = s.Of(
+	s.Padding(2, 6),
+	s.Radius(4),
+	s.Cursor(s.CursorPointer),
+)
 
-sel := ui.SelectBase(c.Key("size"), &app.size)
-sel.Trigger.Gap(6).Padding(6, 10).Radius(8).Border(1, t.Border).Children(func() {
-	ui.Text(c, app.size)
-	ui.Icon(c, chevron)
-})
-sel.Popup(func(panel ui.Element) {
-	panel.Margin(4, 0, 0, 0).Padding(4).Radius(10).Background(t.Background).Border(1, t.Border)
-	for _, size := range sizes {
-		item := sel.Item(size).Padding(6, 10).Radius(6)
-		if item.Highlighted() {
-			item.Background(t.Accent).TextColor(t.AccentText)
-		}
-		item.Children(func() { ui.Text(c, size) })
-	}
-})
-```
-
-与其他获得焦点的元素一样，基础会用主题的焦点环为获得键盘焦点的元素画环：宽度为 `FocusRingWidth`，位于元素边缘外 `FocusRingOffset` 处，颜色为 `Focus`（见[焦点环](styling.md#焦点环)）。`FocusRingOffset(d)` 移动元素的焦点环，`d` 为负时向内移，例如盒子中会裁剪超出部分的标题；`FocusRingColor` 设置它的颜色。`FocusRing(false)` 为自行绘制焦点环的控件关闭焦点环，这类控件在 `FocusVisible` 时用 `Painter.FocusRing` 绘制。
-
-禁用元素及其内部内容（包括基础版本）都以一半的不透明度显示。`DimDisabled(false)` 关闭这种自动变淡效果，让控件自行表现禁用状态：例如卡片保持清晰可读，并说明不可用原因，或按你设定的样式将选项变灰。在 `IsDisabled` 为 true 时设置样式：
-
-```go
-card := ui.RadioBase(c, &app.plan, p.ID).Disabled(!p.Available).DimDisabled(false)
-card.Column().Gap(4).Padding(12).Radius(8).Border(1, t.Border).Children(func() {
-	name := ui.Text(c, p.Name)
-	if card.IsDisabled() {
-		name.TextColor(t.TextMuted)
-		ui.Text(c, p.DisabledReason).FontSize(12)
-	}
-})
-```
-
-若控件在不可用时仍必须可获得焦点，以便屏幕阅读器到达，就用 [`AccessDisabled`](accessibility.md#不可用但仍可到达) 而不是 `Disabled` 告诉屏幕阅读器，并在此时为它设置样式。
-
-## 你自己的控件
-
-若文本控件有自己的缓冲区或选择模型，使用 [`HandleTextInput` 和保留的文本几何信息](text-input-client.md)。
-
-用元素构建你自己的控件。元素用 `ui.Local` 在帧之间保留自己的状态：
-
-```go
-// Spoiler hides text until clicked.
-func Spoiler(c *ui.Context, text string) {
-	t := c.Theme()
-	box := ui.Box(c).Padding(2, 6).Radius(4).Focusable()
-	shown := ui.Local(box, "shown", func() bool { return false })
-	if box.Clicked() {
-		*shown = !*shown
-	}
-	if *shown {
-		box.Background(t.Surface)
-	} else {
-		box.Background(t.Text) // the color of the text, hiding it
-	}
-	box.Children(func() { ui.Text(c, text) })
-}
-```
-
-### 停止控件启动的工作
-
-`Local` 的 `init` 创建的东西属于元素。当某一帧不再构建该元素时，它的状态随之消失；若某个值是 `io.Closer`（`T` 或 `*T` 有 `Close() error`），它会被关闭，就像 Web 在元素被移除时中止 `AbortController`。在后台启动工作的控件，例如流式请求、计时器或订阅，要在 `Close` 中停止这些工作：
-
-```go
-type stream struct{ cancel context.CancelFunc }
-
-func (s *stream) Close() error { s.cancel(); return nil }
-
-// Feed shows the lines read from url while it is in the view.
-func Feed(c *ui.Context, win *mygo.Window, app *App, url string) {
-	e := ui.Column(c)
-	ui.Local(e, "stream", func() *stream {
-		ctx, cancel := context.WithCancel(context.Background())
-		go read(ctx, url, func(line string) {
-			win.Update(func() { app.lines = append(app.lines, line) })
+// Spoiler hides text until clicked, or pressed with Enter or Space.
+func Spoiler(text string) ui.Element {
+	shown := ui.NewSignal(false)
+	return ui.Box().
+		BaseStyle(spoilerBase).
+		Style(s.Dynamic(func() s.Attr {
+			if shown.Get() {
+				return s.Background(s.Palette.Surface)
+			}
+			return s.Background(s.Palette.Text)
+		})).
+		Focusable().
+		Role(ui.RoleButton).
+		Label("Reveal spoiler").
+		OnClick(func() { shown.Set(!shown.Peek()) }).
+		Children(func() {
+			ui.Text(text)
 		})
-		return &stream{cancel}
+}
+```
+
+如果调用者应当能用 `.Style(...)` 覆盖控件默认外观中的属性，用 `Element.BaseStyle` 设置默认外观。`BaseStyle` 位于 `Style` 之下，与内置控件的样式一样；在 `Style` 之前调用它。
+
+## 副作用和清理
+
+控件启动后台工作（goroutine、定时器、网络流或订阅）时，在启动 goroutine 之前获取 `c := ui.Current()`，用 `c.Post` 在主线程上发布更新，并用 `ui.OnCleanup` 注册清理：
+
+```go
+// Feed shows lines read from url while it is mounted.
+func Feed(url string) ui.Element {
+	c := ui.Current()
+	lines := ui.NewSignalFunc([]string(nil), nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	ui.OnCleanup(cancel)
+	go readLines(ctx, url, func(line string) {
+		c.Post(func() {
+			lines.Update(func(ls []string) []string { return append(ls, line) })
+		})
 	})
-	e.Children(func() {
-		for _, line := range app.lines {
-			ui.Text(c, line)
-		}
+	return ui.Column().Children(func() {
+		ui.For(lines, func(line string) string { return line }, func(line string) {
+			ui.Text(line)
+		})
 	})
 }
 ```
 
-- `Close` 只运行一次，在主线程上，位于不再构建该元素的那一帧之后；元素最后创建的 `Local` 最先关闭，与延迟调用的执行顺序相同。窗口会等待它：应取消工作后立即返回，而不是等待工作自行停止。
-- `Close` 可以在主线程上改变应用的状态；用 `Window.Invalidate`，或控件保存的 `c.Services()` 的 `Invalidate`，请求新的一帧来显示变化。
-- 元素以退出[过渡](transitions.md#出现与离开)离开时，其副本会继续绘制原有内容；退出结束、副本消失后，才会关闭元素及子元素的值。若在退出结束前重新构建该元素，会重新运行 `init`，并关闭副本的值。
-- [列表](list.md)只构建视口中的行：行滚出视口时会关闭其值，再次进入视口时用 `init` 重新创建。需要在行销毁后继续保留的数据，应按列表项保存在应用状态中。
-- [路由器](navigation.md#页面保留其状态)会保留历史页面中各元素的值，直到页面从历史中移除时才关闭这些值。
-- 窗口关闭时，其中每个元素的值都会关闭；应用退出时也是如此。
-- `Close` 中发生的 panic 会像视图中一样从帧中抛出；其余的值会在下一帧之后关闭。
-- nil 值不会被关闭，例如 `init` 留待以后启动的 nil `*stream`；`Close` 的错误会被忽略。
-- 元素不应关闭的值（例如应用共享的值）应放在应用状态中，而不是 `Local` 中。
-- 若控件只需要在元素消失时运行一个函数（例如 `cancel`），把它交给元素的 `OnUnmount` 即可；它会像 `Close` 一样运行该函数，无需自己的类型（[元素的状态](views.md#元素的状态)）。
+- 挂载控件的所有者被销毁时，`ui.OnCleanup` 在主线程上运行：`Show` 分支隐藏、`For` 的行离开、`Dynamic` 重建、浮层关闭、路由器丢弃旧页面，或窗口关闭。
+- 在 `ui.Effect` 内注册的清理，也会在该副作用再次运行之前运行。
+- 取消后台工作并尽快返回，不要阻塞主线程等待 goroutine 退出。
+- 虚拟集合（`List`、`Table`、`Tree`、`GridView`）只挂载视图中的行，行滚出时销毁，回来时重新挂载。比行存活更久的状态要保存在应用的模型中。
 
-若用户输入改变了控件所编辑的内容，就在构建时调用元素的 `SetChanged`：此后该元素的 `Changed` 会返回 true，与内置控件的行为一致。[富文本编辑器](rich-text-editor.md)就是这样做的。
+## 自定义绘制
 
-为控件提供[角色](accessibility.md#角色)、名称和它的[状态](accessibility.md#状态)，供辅助技术使用；用它元素上的 `Shortcut` 接收它需要的按键，或用 [`HandleInput`](input.md#每个键随到随处理) 接收每一个到来的按键；用 [`Draw`](drawing.md) 绘制元素不绘制的内容。你自己的浮层，例如抽屉、悬停卡片和菜单，用 `AttachTo` 放置，用 `PressedOutside` 和 `OverlayShortcut` 关闭；`Modal` 把焦点保持在一个浮层中：见[浮层](overlays.md#你自己的浮层)。
+用 `Element.Draw(func(p *ui.Painter,
+r ui.Rect))` 直接在元素的盒子中绘制。`Draw` 在绘制阶段运行，而不是在响应式跟踪的作用域中运行，因此它不会订阅信号：在 `Draw` 中用 `Peek` 读取信号，并在绘制内容变化时从 `ui.Effect` 或处理器中调用 `el.Repaint()`：
+
+```go
+func ProgressRing(progress *ui.Signal[float64]) ui.Element {
+	el := ui.Box().BaseStyle(s.Width(32), s.Height(32)).Role(ui.RoleProgress)
+	el.Draw(func(p *ui.Painter, r ui.Rect) {
+		var ring ui.Path
+		ring.Circle(r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H)/2-2)
+		p.StrokePath(&ring, 3, s.Palette.Border)
+		p.StrokePath(ring.Trim(0, float32(progress.Peek())), 3, s.Palette.Accent)
+	})
+	ui.Effect(func() {
+		progress.Get()
+		el.Repaint()
+	})
+	return el
+}
+```
+
+路径、渐变、文本塑形、图像和变换见[绘制](drawing.md)。
+
+## 自定义尺寸和虚拟布局
+
+对于自行计算固有尺寸的叶子控件（例如富文本编辑器中的段落行或图表的绘图区），用 `Element.Measure`：
+
+```go
+el := ui.Box().Measure(func(maxW, maxH float32) (w, h float32) {
+	return measureContent(maxW, maxH)
+})
+```
+
+`Measure` 返回 `maxW` × `maxH` 范围内的内容尺寸（内边距和边框加在它的外围）。影响其尺寸的数据变化时，调用 `el.Relayout()`。
+
+对于在用户滚动时自行创建、定位和移除子元素的容器，例如管理大文件可见行的 `ui/editor`，实现 `ui.Placer`（`ContentSize() (w, h float32)` 和 `Place(w, h float32)`），并用 `Element.Placer(p)` 附加它：
+
+- 在 `Place` 中，用 `child.MeasureWithin(maxW, maxH)` 确定子元素的尺寸，用 `child.Place(x, y, w, h)` 放置它们，并用 `child.Remove()` 丢弃离开视口的子元素。
+- 放置器需要重新放置子元素而不重新布局祖先时，调用 `el.Relayout()`。
+- 如果元素在外层滚动容器中按内容确定尺寸，在 `Place` 中调用 `el.Shown()`；可见部分变化时，引擎会再次调用 `Place`。`el.Reveal(rect)` 滚动外围的滚动容器，使某个子矩形进入视图。
+
+## 自定义文本编辑器
+
+对于自己管理缓冲区、光标、选区和输入法（IME）的自定义文本控件：
+
+- `Element.TextClient(tc)` 连接一个较简单的段落级 `ui.TextClient`（`InsertText`、`Compose`、`EndComposition`、`TextInputState`）。可选方法 `PointerCursor(x, y float32) s.Cursor`、`Command(name string,
+  run bool) bool`（用于“编辑”和“格式”菜单的命令）以及 `KeyReleased(ui.KeyEvent) bool` 会被自动检测。
+- `Element.TextInputClient(client)` 连接一个完整的、基于 UTF-16 范围的 `ui.TextInputClient`（`TextForRange`、`Selection`、`MarkedRange`、`ReplaceText`、`SetMarkedText`、`UnmarkText`、`BoundsForRange`、`IndexForPoint`），可选 `ui.TextInputSelectionSetter`、`ui.TextInputOptions`、`PointerCursor` 和 `Command`。与 `OnKey`、`OnPointer` 和 `Draw` 配合使用。
+
+## 辅助功能和输入
+
+为自定义控件设置 [`Role`](accessibility.md#角色)、`Label` 以及 `Checked`/`Disabled` 状态，或者附加 `Element.Access` 和 `Element.AccessChildren` 提供更丰富的描述。用 `Focusable`、`OnClick`、`OnPointer`、`OnPointerMove`、`OnKey`、`OnKeyUp`、`OnScroll`、`OnHover` 和 `OnFocus` 处理输入（见[输入](input.md)）。
+
+## 焦点环和禁用外观
+
+可获得焦点的元素在焦点来自键盘时，围绕其方框绘制主题的焦点环。`FocusRing(false)` 关闭它，`FocusRingOffset(d)` 设置它在边缘之外多远，以 DIP 为单位（为负时画在内部），`FocusRingColor(c)` 用 `Theme.Focus` 以外的颜色绘制它。焦点环围绕自身一部分的控件关闭自己的焦点环，并在 `FocusVisible()` 报告焦点来自键盘时用 `p.FocusRing(r, radius)` 绘制一个：
+
+```go
+var pos float32 // 0 to 1
+knob := ui.Box().Style(track).Focusable().FocusRing(false)
+knob.Draw(func(p *ui.Painter, r ui.Rect) {
+	thumb := ui.Rect{X: r.X + pos*(r.W-r.H), Y: r.Y, W: r.H, H: r.H}
+	p.Fill(thumb, s.Palette.Accent, r.H/2)
+	if knob.FocusVisible() {
+		p.FocusRing(thumb, r.H/2)
+	}
+})
+```
+
+以自己的外观（如边框）代替焦点环来表示键盘焦点的控件，关闭焦点环，并在样式中给出 `FocusVisible` 样式：`.FocusRing(false).Style(s.FocusVisible(s.BorderColor(s.Palette.Focus)))`。
+
+禁用的元素连同其内部的元素以一半的不透明度显示，除非它的 `Disabled` 样式自己设置了不透明度（主题的 `DisableAutoDimming` 对所有元素关闭这一点）；它内部的元素也被禁用，并应用它们的 `Disabled` 样式。`DimDisabled(false)` 让它保持不透明，供以自己的外观表示禁用的控件使用。
+
+## 无外观的基础
+
+内置控件是加上了主题外观的基础：基础具有控件的行为、按键和辅助技术读取的内容，但没有自己的外观，如同 Base UI 的组件，因此你自己设计的控件与内置控件的行为一致。`ui.Button` 就是带背景、边框和文本的 `ui.ButtonBase`：
+
+```go
+ui.ButtonBase().Label("Close").OnClick(close).
+	Style(s.Padding(6), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).
+	Children(func() { ui.Icon(xmark) })
+```
+
+由一个元素构成的基础返回该元素；由多个元素构成的基础返回它的各个部分（`…Parts`），由应用设置样式和填充：
+
+| 基础 | 部分 |
+|---|---|
+| `ButtonBase()` | 按钮 |
+| `CheckboxBase(checked)`、`CheckboxStateBase(state)`、`SwitchBase(on)` | 方框，打开时为 `Checked`；`CheckboxStateBase` 可以是混合状态（`CheckOff`、`CheckOn`、`CheckMixed`） |
+| `SliderBase(value, lo, hi, options)` | 滑块，由指针和按键设置，横向或竖直向上（`SliderOptions{Orientation, Step, LargeStep}`）；根据 `value` 绘制它 |
+| `TextInputBase(value)`、`TextAreaBase(value)` | 文本框，编辑方式与 `TextInput` 和 `TextArea` 相同 |
+| `TabsBase(selected)` | `List`，以及每个标签页的 `Tab()` |
+| `SegmentedBase(selected)` | `Group`，以及每个分段的 `Segment()` |
+| `CollapsibleBase(open)` | `Trigger`，以及 `Panel(fn)` |
+| `AccordionBase()` | `Root`，以及每个分区的 `Item(open)`，含其 `Trigger` 和 `Panel` |
+| `TreeBase(roots, key, children, row)` | 树，其 `row` 构建整行 |
+| `MenuBase(open)`、`ContextMenuBase(target, open)` | `Trigger`，以及带 `Item()`、`CheckItem(checked)`、`RadioItem(selected, value)`、`Separator()` 的 `Popup(fn)` |
+| `SelectBase(selected)` | `Trigger`，以及带 `Item(value)` 的 `Popup(fn)` |
+| `ComboboxBase(text)` | `Input`，以及带 `Item(value)` 和 `Empty(fn)` 的 `Popup(fn)`（见[组合框](combobox.md#无外观)） |
+| `PopoverBase(anchor, open, fn)`、`DialogBase(open, fn)`、`TooltipBase(anchor, text, fn)`、`PreviewCardBase(trigger, fn)`、`ToastViewportBase(viewport, toast)` | 见[浮层](overlays.md#无外观的浮层) |
+
+状态通过样式显示：选中的标签页、勾选的方框或选中的选项为 `Checked`，菜单或选择器中高亮的项为 `Focused`，组合框中高亮的选项为 `Checked`（焦点留在其文本框中），无法使用的为 `Disabled`。
+
+`ui.ToggleBase` 和 `ui.RadioBase` 是无外观的切换按钮和单选按钮（[切换按钮](toggle.md#无外观)、[单选按钮](radio.md#无外观)）。

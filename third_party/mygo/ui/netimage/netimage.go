@@ -1,6 +1,6 @@
 // Package netimage shows pictures from the network, in any window of native UI:
 //
-//	netimage.Image(c, "https://example.com/cat.jpg").Size(80, 80).Radius(8)
+//	netimage.Image("https://example.com/cat.jpg").Style(s.Width(80), s.Height(80), s.Radius(8))
 //
 // It is what a feed, a chat or a shop needs of every picture: while it comes a
 // placeholder holds its place; once it came it fades in. Pictures stay in memory
@@ -18,6 +18,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
+	_ "image/gif"  // pictures
+	_ "image/jpeg" // pictures
+	_ "image/png"  // pictures
 	"io"
 	"net/http"
 	"os"
@@ -29,15 +32,16 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // Options say how a picture shows.
 type Options struct {
-	// Placeholder fills its place until it shows; by default a muted color of
-	// the theme.
-	Placeholder ui.Color
-	// Fit says how it fills what it's given; Cover by default.
+	// Placeholder fills its place until it shows; by default the theme's
+	// Border color.
+	Placeholder style.Color
+	// Fit says how it fills its element; Cover by default.
 	Fit ui.Fit
 	// MaxSide bounds the longest side of the bitmap kept, in pixels; by
 	// default 2048. Give about what it shows at, on a screen of 3 pixels per
@@ -48,45 +52,131 @@ type Options struct {
 	NoFade bool
 }
 
-// Image returns an element showing the picture at url: a placeholder, then the
-// picture. Give it a size, or it takes the picture's as it comes.
-func Image(c *ui.Context, url string, o ...Options) ui.Element {
+// Image returns an element showing the picture at url: a placeholder, then
+// the picture, fading in. Give it a size with Style; the picture fills it
+// as Options.Fit says.
+//
+//	netimage.Image("https://example.com/cat.jpg").Style(s.Width(80), s.Height(80), s.Radius(8))
+func Image(url string, o ...Options) ui.Element {
+	c := ui.Current()
 	var opt Options
 	if len(o) > 0 {
 		opt = o[0]
 	}
-	src, age, _ := load(c, url, opt.MaxSide)
 	fit := opt.Fit
 	if fit == 0 {
 		fit = ui.Cover
 	}
-	if src == nil {
-		fill := opt.Placeholder
-		if fill == (ui.Color{}) {
-			fill = c.Theme().Border
+	fill := opt.Placeholder
+	if !fill.IsSet() {
+		fill = style.Palette.Border
+	}
+	src := Load(url, opt)
+	// came is when the picture came, for its fade; opacity how far in it
+	// is.
+	var came time.Time
+	opacity := ui.NewSignal(float32(1)).OwnedWrite() // written as the image shows
+	root := ui.Box().BaseStyle(style.Overflow(style.Clip)).Role(ui.RoleImage)
+	// stop cancels the fade's next step, as the image goes.
+	stop := func() {}
+	var fade func()
+	fade = func() {
+		k := float32(c.Now().Sub(came)) / float32(fadeTime)
+		if k >= 1 {
+			opacity.Set(1)
+			return
 		}
-		return ui.Box(c).Background(fill).Role(ui.RoleImage)
+		// In sixteenths, which keep a few styles.
+		opacity.Set(float32(int(k*16)) / 16)
+		stop = c.After(16*time.Millisecond, fade)
 	}
-	e := ui.Image(c, src).Fit(fit).Role(ui.RoleImage)
-	if !opt.NoFade && age >= 0 && age < fadeTime {
-		e.Opacity(float32(age) / float32(fadeTime))
-		c.AnimationFrame()
-	}
-	return e
+	ui.OnCleanup(func() { stop() })
+	root.Children(func() {
+		ui.Show(func() bool { return src.Get() == nil }, func() {
+			ui.Box().Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Background(fill))
+		}, func() {
+			s := ui.Untrack(src.Get)
+			if age := shared.age(url, side(opt.MaxSide)); !opt.NoFade && age >= 0 && age < fadeTime {
+				came = c.Now().Add(-age)
+				opacity.Set(0)
+				stop = c.After(16*time.Millisecond, fade)
+			}
+			ui.Image(func() ui.ImageSource { return s }).Fit(fit).Style(style.Dynamic(func() style.Attr {
+				return style.Of(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Opacity(opacity.Get()))
+			}))
+		})
+	})
+	return root
 }
 
-// Load returns the picture at url, nil while it comes, to draw it in some other
-// way, as an ui.Avatar. The view is built again once it comes. err is what went
-// wrong the last time it was asked for: it's asked for again a while later, as
-// the view goes on asking.
-func Load(c *ui.Context, url string, o ...Options) (src ui.ImageSource, err error) {
+// Load returns a signal of the picture at url, nil until it comes, to draw
+// it in some other way, as a ui.Avatar. A picture that fails to come is
+// asked for again a while after, as long as the view lasts.
+func Load(url string, o ...Options) ui.Reader[ui.ImageSource] {
+	c := ui.Current()
 	maxSide := 0
 	if len(o) > 0 {
 		maxSide = o[0].MaxSide
 	}
-	src, _, err = load(c, url, maxSide)
-	return src, err
+	k := side(maxSide)
+	var out *ui.Signal[ui.ImageSource]
+	w := &waiter{}
+	alive := true
+	retry := func() {} // cancels the next ask
+	// failed asks again once it may be asked again.
+	var ask func()
+	failed := func(err error) {
+		if err != nil {
+			retry()
+			retry = c.After(retryAfter, ask)
+		}
+	}
+	// ask runs as a handler does, after the view is made: it writes.
+	ask = func() {
+		if !alive {
+			return
+		}
+		src, _, err := shared.request(url, k, w)
+		if src == nil && err == nil {
+			return // coming: w hears of it
+		}
+		// One retry at a time: told of a failure while one waits, as
+		// another view asked again, the new one replaces it.
+		retry()
+		retry = func() {}
+		if src != nil {
+			out.Set(src)
+		} else {
+			failed(err)
+		}
+	}
+	w.fn = func() { c.Post(ask) }
+	// The first ask, as the view is made, gives the signal its value: a
+	// picture in the cache shows at once.
+	src, _, err := shared.request(url, k, w)
+	out = ui.NewSignal(src)
+	if src == nil {
+		failed(err)
+	}
+	ui.OnCleanup(func() {
+		alive = false
+		retry()
+		shared.leave(url, k, w)
+	})
+	return out
 }
+
+// side returns the longest side of bitmaps of MaxSide.
+func side(maxSide int) int {
+	if maxSide <= 0 {
+		return defaultSide
+	}
+	return maxSide
+}
+
+// waiter is a view waiting for a picture, which fn tells it came, from any
+// goroutine.
+type waiter struct{ fn func() }
 
 // Preload downloads pictures to disk before they show, as the next page of a
 // list that's about to come.
@@ -139,13 +229,6 @@ const (
 	defaultFresh = 7 * 24 * time.Hour
 )
 
-func load(c *ui.Context, url string, maxSide int) (ui.ImageSource, time.Duration, error) {
-	if maxSide <= 0 {
-		maxSide = defaultSide
-	}
-	return shared.request(url, maxSide, c)
-}
-
 // key names a picture at a size, in memory.
 type key struct {
 	url  string
@@ -167,8 +250,8 @@ type entry struct {
 	// preload goes to disk alone, and isn't given up; forgotten was let go of as
 	// it downloads, and keeps nothing.
 	preload, forgotten bool
-	// waiters are the views to build again.
-	waiters []*ui.Context
+	// waiters are the views waiting for it.
+	waiters []*waiter
 }
 
 type cache struct {
@@ -195,10 +278,10 @@ func newCache() *cache {
 	return &cache{entries: map[key]*entry{}, now: time.Now, limit: memoryLimit}
 }
 
-// request returns the picture, and starts bringing it if it's not there. c may
-// be nil for no view to tell. age is how long ago it came, or -1 for long enough
-// not to fade.
-func (m *cache) request(url string, side int, c *ui.Context) (ui.ImageSource, time.Duration, error) {
+// request returns the picture, and starts bringing it if it's not there: w,
+// unless nil, is told when it comes or fails. age is how long ago it came, or
+// -1 for long enough not to fade.
+func (m *cache) request(url string, side int, w *waiter) (ui.ImageSource, time.Duration, error) {
 	m.once.Do(func() {
 		// Short of memory, the system would rather end the app.
 		mygo.App.OnMemoryWarning(m.dropMemory)
@@ -220,8 +303,8 @@ func (m *cache) request(url string, side int, c *ui.Context) (ui.ImageSource, ti
 		}
 		return e.src, age, nil
 	}
-	if c != nil && !slices.Contains(e.waiters, c) {
-		e.waiters = append(e.waiters, c)
+	if w != nil && !slices.Contains(e.waiters, w) {
+		e.waiters = append(e.waiters, w)
 	}
 	if !e.loading && (e.err == nil || now.Sub(e.failed) >= retryAfter) {
 		e.loading = true
@@ -229,6 +312,30 @@ func (m *cache) request(url string, side int, c *ui.Context) (ui.ImageSource, ti
 		m.startLocked()
 	}
 	return nil, -1, e.err
+}
+
+// age returns how long ago the picture came, -1 for long enough not to
+// fade or not there.
+func (m *cache) age(url string, side int) time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.entries[key{url, side}]
+	if e == nil || e.src == nil || e.fresh {
+		return -1
+	}
+	return m.now().Sub(e.came)
+}
+
+// leave takes w off the views waiting for a picture, as its view goes: one
+// no view waits for is given up, as a fling leaves it behind.
+func (m *cache) leave(url string, side int, w *waiter) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e := m.entries[key{url, side}]; e != nil {
+		if i := slices.Index(e.waiters, w); i >= 0 {
+			e.waiters = slices.Delete(e.waiters, i, i+1)
+		}
+	}
 }
 
 // preload downloads a picture to disk, unless it's there or on its way.
@@ -246,10 +353,10 @@ func (m *cache) preload(url string) {
 }
 
 // startLocked gives workers what waits, the last asked for first: what's on
-// screen now. What's gone by its turn leaves, and the views that asked build
-// again, to ask again if they still show it.
+// screen now. What no view waits for any more, and wasn't asked for a while,
+// is gone by its turn, and leaves.
 func (m *cache) startLocked() {
-	var told []*ui.Context
+	var told []*waiter
 	for m.running < workers && len(m.queue) > 0 {
 		e := m.queue[len(m.queue)-1]
 		m.queue = m.queue[:len(m.queue)-1]
@@ -258,7 +365,7 @@ func (m *cache) startLocked() {
 			e.waiters = nil
 			continue
 		}
-		if !e.preload && m.now().Sub(e.used) > abandoned {
+		if !e.preload && len(e.waiters) == 0 && m.now().Sub(e.used) > abandoned {
 			e.loading = false
 			told = append(told, e.waiters...)
 			e.waiters = nil
@@ -279,8 +386,8 @@ func (m *cache) startLocked() {
 	}
 	if len(told) > 0 {
 		go func() {
-			for _, c := range told {
-				c.Invalidate()
+			for _, w := range told {
+				w.fn()
 			}
 		}()
 	}
@@ -335,8 +442,8 @@ func (m *cache) bring(e *entry) {
 	m.running--
 	m.startLocked()
 	m.mu.Unlock()
-	for _, c := range waiters {
-		c.Invalidate()
+	for _, w := range waiters {
+		w.fn()
 	}
 }
 
@@ -363,12 +470,14 @@ func safeDecode(data []byte, side int) (src ui.ImageSource, size int64, err erro
 	return decode(data, side)
 }
 
-// decode makes the bitmap: on this goroutine, off the main thread.
+// decode makes the bitmap, no larger than side pixels a side and upright
+// as a photo's EXIF orientation says (ui.DecodeBitmapScaled): on this
+// goroutine, off the main thread.
 func decode(data []byte, side int) (ui.ImageSource, int64, error) {
 	b, err := ui.DecodeBitmapScaled(data, side)
 	if err != nil {
 		// An SVG, which has no pixels to scale.
-		s, serr := ui.DecodeImage(data)
+		s, serr := ui.ParseSVG(data)
 		if serr != nil {
 			return nil, 0, err
 		}

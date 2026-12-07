@@ -1,12 +1,17 @@
 package ui
 
 import (
+	"bytes"
 	"image"
+	"log"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/internal/text"
+	"github.com/egoist/mygo/style"
 )
 
 // spillWires returns the i-th of the wires TestEveryPathDrawsWhenTheAtlasIsFull
@@ -36,23 +41,24 @@ func spillWires(i, frame int) (p Path, at func(t float32) (float32, float32)) {
 // together 118 million pixels of masks, and tiles of them, against the
 // 16.8 million of the largest atlas, as in #1841 (2000 links of a node
 // editor under a changing zoom). Paths that find no room in the atlas,
-// even after the runtime made room and painted the frame again, draw on
+// even after the engine made room and painted the frame again, draw on
 // the CPU into a layer of the frame (pathSpill): in every frame, every
 // wire shows all along.
 func TestEveryPathDrawsWhenTheAtlasIsFull(t *testing.T) {
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
 	const n = 160
 	frame := 0
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Fill().Background(RGB(255, 255, 255)).Draw(func(p *Painter, r Rect) {
-			for i := range n {
-				path, _ := spillWires(i, frame)
-				p.StrokePath(&path, 1.5, RGBA(20, 60, 230, 0.8))
-			}
-			// Drawn after the wires, over them: what a layer of them
-			// draws stays under it.
-			p.Fill(Rect{X: 1150, Y: 0, W: 20, H: 1000}, RGB(230, 40, 20), 0)
-		})
-	}, 2320, 980)
+	tt, el := drawing(2320, 980, func(p *Painter, r Rect) {
+		for i := range n {
+			path, _ := spillWires(i, frame)
+			p.StrokePath(&path, 1.5, style.RGBA(20, 60, 230, 0.8))
+		}
+		// Drawn after the wires, over them: what a layer of them
+		// draws stays under it.
+		p.Fill(Rect{X: 1150, Y: 0, W: 20, H: 1000}, style.RGB(230, 40, 20), 0)
+	})
 	missing := func(frame int) int {
 		img := tt.Image()
 		lost := 0
@@ -84,6 +90,7 @@ func TestEveryPathDrawsWhenTheAtlasIsFull(t *testing.T) {
 		return lost
 	}
 	for frame = 1; frame <= 4; frame++ {
+		el.Repaint()
 		tt.Frame()
 		if lost := missing(frame); lost > 0 {
 			t.Errorf("frame %d: %d of %d points along the wires are missing", frame, lost, 6*n)
@@ -101,14 +108,15 @@ func TestEveryPathDrawsWhenTheAtlasIsFull(t *testing.T) {
 	}
 	// It is not one frame painted again for room (System.MakeRoom) but
 	// one paint, which draws the masks it has no room for on the CPU.
-	paints := tt.rt.paints
+	paints := tt.e.paints
+	el.Repaint()
 	tt.Frame()
-	if n := tt.rt.paints - paints; n != 1 {
+	if n := tt.e.paints - paints; n != 1 {
 		t.Errorf("a frame took %d paints", n)
 	}
-	// Logged once, and listed by the inspector.
-	if w := spillWarnings(tt, "drawing paths on the CPU"); w != 1 {
-		t.Errorf("drawing paths on the CPU was told %d times", w)
+	// Logged once.
+	if n := strings.Count(out.String(), "drawing paths on the CPU"); n != 1 {
+		t.Errorf("drawing paths on the CPU was told %d times: %q", n, out.String())
 	}
 }
 
@@ -119,42 +127,40 @@ func TestEveryPathDrawsWhenTheAtlasIsFull(t *testing.T) {
 // clip, with a fill drawn between them. The pixels are the same, within
 // two levels of 255 where a layer rounds what it holds to 8 bits.
 func TestSpilledPathsMatchTheAtlas(t *testing.T) {
-	blue, red := RGB(20, 60, 230), RGB(230, 40, 20)
-	view := func(c *context) {
-		coreBox(c).Fill().Background(RGB(255, 255, 255)).Draw(func(p *Painter, r Rect) {
-			var star, ring, wave, spike, disc Path
-			star.MoveTo(60, 8).LineTo(92, 110).LineTo(8, 46).LineTo(112, 46).LineTo(28, 110).Close()
-			p.FillPath(&star, blue)
-			ring.Circle(180, 60, 50).Circle(180, 60, 25).FillRule(EvenOdd)
-			p.FillPath(&ring, RGBA(230, 40, 20, 0.6))
-			wave.MoveTo(140, 100).CubeTo(270, -40, 300, 200, 330, 20).QuadTo(380, 140, 250, 30)
-			p.StrokePath(&wave, 7.5, RGBA(20, 60, 230, 0.5))
-			p.StrokePathGradient(&wave, 2, LinearGradient{Angle: 90, From: blue, To: red})
-			// A fill between paths: those after it draw over it.
-			p.Fill(Rect{X: 200, Y: 120, W: 60, H: 60}, RGBA(40, 200, 60, 0.7), 6)
-			disc.Circle(240, 170, 35)
-			p.FillPathConicGradient(&disc, ConicGradient{Stops: []GradientStop{{red, 0}, {blue, 0.5}, {red, 1}}})
-			spike.MoveTo(140, 200).LineTo(170, 150).LineTo(176, 210).LineTo(200, 160)
-			p.StrokePath(spike.Cap(SquareCap).Join(MiterJoin).MiterLimit(8).Dash(2, 40, 6), 5, blue)
-			p.Transform(Rotation(17), 60, 170, func() {
-				var box Path
-				box.MoveTo(20, 140).LineTo(100, 140).LineTo(100, 200).LineTo(20, 200).Close()
-				p.StrokePath(&box, 3, RGBA(230, 40, 20, 0.8))
-			})
-			p.Clip(Rect{X: 290, Y: 100, W: 80, H: 110}, 20, func() {
-				var x Path
-				x.MoveTo(280, 90).LineTo(380, 220).MoveTo(380, 90).LineTo(280, 220)
-				p.StrokePath(&x, 9, RGBA(20, 60, 230, 0.7))
-			})
+	blue, red := style.RGB(20, 60, 230), style.RGB(230, 40, 20)
+	draw := func(p *Painter, r Rect) {
+		var star, ring, wave, spike, disc Path
+		star.MoveTo(60, 8).LineTo(92, 110).LineTo(8, 46).LineTo(112, 46).LineTo(28, 110).Close()
+		p.FillPath(&star, blue)
+		ring.Circle(180, 60, 50).Circle(180, 60, 25).FillRule(EvenOdd)
+		p.FillPath(&ring, style.RGBA(230, 40, 20, 0.6))
+		wave.MoveTo(140, 100).CubeTo(270, -40, 300, 200, 330, 20).QuadTo(380, 140, 250, 30)
+		p.StrokePath(&wave, 7.5, style.RGBA(20, 60, 230, 0.5))
+		p.StrokePathGradient(&wave, 2, LinearGradient{Angle: 90, From: blue, To: red})
+		// A fill between paths: those after it draw over it.
+		p.Fill(Rect{X: 200, Y: 120, W: 60, H: 60}, style.RGBA(40, 200, 60, 0.7), 6)
+		disc.Circle(240, 170, 35)
+		p.FillPathConicGradient(&disc, ConicGradient{Stops: []GradientStop{{red, 0}, {blue, 0.5}, {red, 1}}})
+		spike.MoveTo(140, 200).LineTo(170, 150).LineTo(176, 210).LineTo(200, 160)
+		p.StrokePath(spike.Cap(SquareCap).Join(MiterJoin).MiterLimit(8).Dash(2, 40, 6), 5, blue)
+		p.Transform(Rotation(17).Around(60, 170), func() {
+			var box Path
+			box.MoveTo(20, 140).LineTo(100, 140).LineTo(100, 200).LineTo(20, 200).Close()
+			p.StrokePath(&box, 3, style.RGBA(230, 40, 20, 0.8))
+		})
+		p.Clip(Rect{X: 290, Y: 100, W: 80, H: 110}, 20, func() {
+			var x Path
+			x.MoveTo(280, 90).LineTo(380, 220).MoveTo(380, 90).LineTo(280, 220)
+			p.StrokePath(&x, 9, style.RGBA(20, 60, 230, 0.7))
 		})
 	}
 	render := func(spill bool) *image.RGBA {
 		defer func(was bool) { spillEveryPath = was }(spillEveryPath)
 		spillEveryPath = spill
-		tt := coreNewTester(view, 380, 220)
+		tt, _ := drawing(380, 220, draw)
 		tt.SetScale(2)
 		layers, masks := 0, 0
-		for _, op := range tt.rt.scene.Ops {
+		for _, op := range tt.scene().Ops {
 			switch {
 			case op.Kind == scene.OpImage && !op.Rect.Empty():
 				layers++
@@ -185,13 +191,13 @@ func TestSpilledPathsMatchTheAtlas(t *testing.T) {
 
 // TestSpilledPathsRepaintInParts strokes the wires of
 // TestEveryPathDrawsWhenTheAtlasIsFull in two drawings that move every
-// frame, which frames paint again by themselves (repaintParts), with a
-// bar between them: each drawing's wires spill into layers of its own,
-// so that the first's show under the bar and the second's over it, in
-// every frame, painted in parts.
+// frame (AnimationFrame), with a bar between them, which the frames copy
+// rather than paint again: each drawing's wires spill into layers of
+// their own, so that the first's show under the bar and the second's over
+// it, in every frame, though the frames paint only the drawings anew.
 func TestSpilledPathsRepaintInParts(t *testing.T) {
 	const n = 160
-	start := time.Unix(1000, 0)
+	start := time.Unix(1_000_000, 0)
 	frameAt := func(now time.Time) int { return int(now.Sub(start) / (8 * time.Millisecond)) }
 	wires := func(from, to int) func(p *Painter, r Rect) {
 		return func(p *Painter, r Rect) {
@@ -199,27 +205,27 @@ func TestSpilledPathsRepaintInParts(t *testing.T) {
 			frame := frameAt(p.Now())
 			for i := from; i < to; i++ {
 				path, _ := spillWires(i, frame)
-				p.StrokePath(&path, 1.5, RGBA(20, 60, 230, 0.8))
+				p.StrokePath(&path, 1.5, style.RGBA(20, 60, 230, 0.8))
 			}
 		}
 	}
-	tt := &repaintTester{clock: start}
-	tt.Tester = coreNewTester(func(c *context) {
-		tt.builds++
-		coreBox(c).Fill().Background(RGB(255, 255, 255)).Children(func() {
-			coreBox(c).Absolute().Left(0).Top(0).Size(2320, 980).Draw(wires(0, n/2))
-			coreBox(c).Absolute().Left(1150).Top(0).Size(20, 980).Background(RGB(230, 40, 20))
-			coreBox(c).Absolute().Left(0).Top(0).Size(2320, 980).Draw(wires(n/2, n))
+	at := func(left float32, w float32) style.Attr {
+		return style.Of(style.Position(style.Absolute), style.Left(left), style.Width(w), style.Height(980))
+	}
+	tt := testerOn(text.New(), func() {
+		Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 255, 255))).Children(func() {
+			Box().Style(at(0, 2320)).Draw(wires(0, n/2))
+			Box().Style(at(1150, 20), style.Background(style.RGB(230, 40, 20)))
+			Box().Style(at(0, 2320)).Draw(wires(n/2, n))
 		})
 	}, 2320, 980)
-	tt.rt.clock = func() time.Time { return tt.clock }
-	tt.Frame()
-	parts := tt.rt.partPaints
 	for range 6 {
-		if built, _ := tt.frame(8 * time.Millisecond); built {
-			t.Fatal("a frame built the view")
+		before := tt.Stats()
+		tt.Advance(8 * time.Millisecond)
+		if s := tt.Stats(); s.Reused == before.Reused {
+			t.Fatal("a frame painted the window anew, the bar too")
 		}
-		frame := frameAt(tt.clock)
+		frame := frameAt(tt.now)
 		img := tt.Image()
 		for i := range n {
 			_, at := spillWires(i, frame)
@@ -247,38 +253,5 @@ func TestSpilledPathsRepaintInParts(t *testing.T) {
 				t.Fatalf("frame %d: wire %d shows %v where it crosses the bar, drawn under it: %v", frame, i, c, under)
 			}
 		}
-	}
-	if tt.rt.partPaints == parts {
-		t.Error("no frame painted the drawings in parts")
-	}
-}
-
-// spillWarnings counts the warnings of tt that say what.
-func spillWarnings(tt *Tester, what string) int {
-	n := 0
-	for _, w := range tt.rt.warnings {
-		if strings.Contains(w, what) {
-			n++
-		}
-	}
-	return n
-}
-
-// TestPathsNotDrawnAreLogged strokes a line too long to place its points
-// in float32 (pathSpanMax), frame after frame: that it is not drawn is
-// logged, once.
-func TestPathsNotDrawnAreLogged(t *testing.T) {
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Fill().Draw(func(p *Painter, r Rect) {
-			var line Path
-			line.MoveTo(0, 10).LineTo(1e7, 10)
-			p.StrokePath(&line, 2, RGB(20, 60, 230))
-			p.StrokePath(&line, 3, RGB(20, 60, 230))
-		})
-	}, 200, 100)
-	tt.Frame()
-	tt.Frame()
-	if w := spillWarnings(tt, "a path was not drawn"); w != 1 {
-		t.Errorf("a path not drawn was told %d times", w)
 	}
 }

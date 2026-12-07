@@ -69,6 +69,7 @@ var (
 
 // New makes a texture, which shows nothing until a frame is presented.
 func New() *Texture {
+	imagesrc.Enable()
 	t := &Texture{id: lastID.Add(1), s: &state{watch: map[any]*watcher{}}}
 	textures.Store(t.id, weak.Make(t))
 	runtime.AddCleanup(t, func(s *state) { s.release() }, t.s)

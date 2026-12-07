@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/reactive"
 )
 
 // The zooms SetZoom takes; others are clamped to them.
@@ -12,80 +13,149 @@ const (
 	maxZoom = 5
 )
 
+// zoomState is a zoomed window's: the content's zoom, and the window's own
+// size, scale and insets, in its DIPs.
+type zoomState struct {
+	z           float32
+	w, h, scale float32
+	insets      platform.Insets
+}
+
+// Size is the size of a window's content, in DIPs (Context.Size).
+type Size struct{ Width, Height float32 }
+
+// Size returns the size of the window's content, in its DIPs. It is read
+// as a signal is, and changes as the window resizes or the content zooms:
+//
+//	size := c.Size()
+//	ui.Text(func() string {
+//		if size.Get().Width < 600 {
+//			return "narrow"
+//		}
+//		return "wide"
+//	})
+func (c *Context) Size() Reader[Size] {
+	e := c.e
+	if e.sizeSig == nil {
+		e.sizeSig = reactive.NewSignal(Size{e.width, e.height})
+	}
+	return e.sizeSig
+}
+
 // SetZoom zooms the window's content by z, as a browser zooms a page: the
 // view is laid out in a window 1/z its size and shown z times larger,
 // drawn at the screen's resolution times z, so that text, icons, vectors
-// and images stay as sharp as at that size natively, not a picture of
-// the window scaled up. 1 shows the content at its size; the zoom
-// stays until set again, and is clamped to between 0.25 and 5. A frame
-// that sets another builds again at the new size before it shows.
+// and images stay as sharp as at that size natively, not a picture of the
+// window scaled up. 1 shows the content at its size; the zoom stays until
+// set again, and is clamped to between 0.25 and 5.
 //
-// What the view sees is zoomed: Size, TitleBar, Bounds and every length
-// are in the content's DIPs, z of them to the window's. The pointer, text
-// input, input methods, accessibility, context menus, drags and web views
-// follow it. The window's own sizes are not zoomed: Window.SetContentSize
-// and Window.ContentSize are in the window's DIPs, z times the content's.
+// What the view sees is zoomed: Size, TitleBar, SafeArea, Bounds and every
+// length are in the content's DIPs, z of them to the window's. The pointer,
+// text input, input methods, accessibility, context menus, drags, web views
+// and the window's drag regions follow it. The window's own sizes are not
+// zoomed: mygo's Window.SetContentSize and ContentSize are in the window's
+// DIPs, z times the content's.
 //
-//	c.SetZoom(app.zoom) // 1.25 for 125%
-func (c *context) SetZoom(z float32) { c.rt.setZoom(z) }
+//	c := ui.Current()
+//	ui.Shortcut(ui.Cmd, ui.KeyEqual, func() { c.SetZoom(c.Zoom() * 1.25) })
+//	ui.Shortcut(ui.Cmd, ui.KeyMinus, func() { c.SetZoom(c.Zoom() / 1.25) })
+//	ui.Shortcut(ui.Cmd, ui.Key0, func() { c.SetZoom(1) })
+func (c *Context) SetZoom(z float32) { c.e.setZoom(z) }
 
-// Zoom returns the zoom SetZoom set, 1 for none.
-func (c *context) Zoom() float32 { return c.rt.zoomFactor() }
+// Zoom returns the zoom SetZoom set, 1 for none. A binding, memo or effect
+// reading it runs again when it changes.
+func (c *Context) Zoom() float32 {
+	readChanges(&c.e.zoomSig)
+	return c.e.zoomFactor()
+}
 
 // zoomFactor is the content's zoom, 1 for none.
-func (rt *engine) zoomFactor() float32 {
-	if rt.contentZoom == 0 {
+func (e *engine) zoomFactor() float32 {
+	if e.zoom == nil {
 		return 1
 	}
-	return rt.contentZoom
+	return e.zoom.z
 }
 
 // zoomed reports whether the content is zoomed.
-func (rt *engine) zoomed() bool { return rt.contentZoom != 0 && rt.contentZoom != 1 }
+func (e *engine) zoomed() bool { return e.zoom != nil && e.zoom.z != 1 }
 
-func (rt *engine) setZoom(z float32) {
+func (e *engine) setZoom(z float32) {
 	if math.IsNaN(float64(z)) || z <= 0 {
 		z = 1
 	}
 	z = min(max(z, minZoom), maxZoom)
-	if z == rt.zoomFactor() {
+	if z == e.zoomFactor() {
 		return
 	}
-	rt.contentZoom = z
-	// The frame being built is of the old zoom: it builds again.
-	rt.zoomChanged = true
-	rt.changed()
+	if e.zoom == nil {
+		// Until now the engine's size was the window's.
+		e.zoom = &zoomState{z: 1, w: e.width, h: e.height, scale: e.scale, insets: e.insets}
+	}
+	zs := e.zoom
+	zs.z = z
+	e.changed(e.zoomSig)
+	e.setSize(zs.w, zs.h, zs.scale)
+	e.setInsets(zs.insets)
+	if bar, ok := e.bar.(*reactive.Signal[TitleBar]); ok {
+		if h, ok := e.host.(titleBarHost); ok {
+			e.handle(func() { bar.Set(e.titleBar(h)) })
+		}
+	}
+	// What the window places by the content's boxes, as web views, is
+	// placed anew though nothing moved in the content.
+	e.moved++
+	e.markAll(dirtyPaint)
+	e.wake()
 }
 
-// size returns the size of the content, in its DIPs, and how many device
-// pixels one is: the window's, zoomed.
-func (rt *engine) size() (w, h, scale float32) {
-	w, h, scale = rt.host.size()
-	if rt.zoomed() {
-		z := rt.contentZoom
-		w, h, scale = w/z, h/z, scale*z
+// setSize sets the size of the window, in its DIPs, and how many device
+// pixels one is: the content's, zoomed.
+func (e *engine) setSize(w, h, scale float32) {
+	if zs := e.zoom; zs != nil {
+		zs.w, zs.h, zs.scale = w, h, scale
+		if z := zs.z; z != 1 {
+			w, h, scale = w/z, h/z, scale*z
+		}
 	}
-	return w, h, scale
+	if scale != e.scale {
+		e.scale = scale
+		e.markAll(dirtyPaint)
+	}
+	if w == e.width && h == e.height {
+		return
+	}
+	e.width, e.height = w, h
+	if e.sizeSig != nil {
+		e.handle(func() { e.sizeSig.Set(Size{w, h}) })
+	}
 }
 
-// pixels returns the size of the frame in device pixels, the window's,
-// for content w×h DIPs at scale: zoomed, its rounding is the window's.
-func (rt *engine) pixels(w, h, scale float32) (int, int) {
-	if rt.zoomed() {
-		w, h, scale = rt.host.size()
+// windowSize returns the size of the window, in its DIPs, and how many
+// device pixels one is.
+func (e *engine) windowSize() (w, h, scale float32) {
+	if zs := e.zoom; zs != nil {
+		return zs.w, zs.h, zs.scale
 	}
-	return int(math.Ceil(float64(w * scale))), int(math.Ceil(float64(h * scale)))
+	return e.width, e.height, e.scale
+}
+
+// pixels returns the size of the frame in device pixels: the window's,
+// whose rounding a zoom keeps.
+func (e *engine) pixels() (int, int) {
+	w, h, s := e.width, e.height, e.scale
+	if e.zoomed() {
+		w, h, s = e.zoom.w, e.zoom.h, e.zoom.scale
+	}
+	return platform.FramePixels(w, h, s)
 }
 
 // fromWindow maps a surface event from the window's DIPs to the
 // content's: its position, a finger's contact, and the distance a
 // touchpad scrolls, which the content follows; a wheel's lines scroll as
 // far as unzoomed.
-func (rt *engine) fromWindow(ev *platform.SurfaceEvent) {
-	if !rt.zoomed() {
-		return
-	}
-	z := float64(rt.contentZoom)
+func (e *engine) fromWindow(ev *platform.SurfaceEvent) {
+	z := float64(e.zoom.z)
 	ev.X, ev.Y = ev.X/z, ev.Y/z
 	ev.Width, ev.Height = ev.Width/z, ev.Height/z
 	if ev.Precise {
@@ -94,67 +164,110 @@ func (rt *engine) fromWindow(ev *platform.SurfaceEvent) {
 }
 
 // toWindow maps a rectangle of the content to the window's DIPs.
-func (rt *engine) toWindow(r platform.RectF) platform.RectF {
-	if !rt.zoomed() {
+func (e *engine) toWindow(r platform.RectF) platform.RectF {
+	if !e.zoomed() {
 		return r
 	}
-	z := float64(rt.contentZoom)
+	z := float64(e.zoom.z)
 	return platform.RectF{X: r.X * z, Y: r.Y * z, W: r.W * z, H: r.H * z}
+}
+
+// windowRect maps a rectangle of the content to the window's DIPs.
+func (e *engine) windowRect(r Rect) Rect {
+	if !e.zoomed() {
+		return r
+	}
+	z := e.zoom.z
+	return Rect{r.X * z, r.Y * z, r.W * z, r.H * z}
+}
+
+// windowPoint maps a point of the content to the window's DIPs.
+func (e *engine) windowPoint(p Point) Point {
+	if !e.zoomed() {
+		return p
+	}
+	return Point{p.X * e.zoom.z, p.Y * e.zoom.z}
 }
 
 // titleBar returns the room the window controls take, in the content's
 // DIPs.
-func (rt *engine) titleBar() TitleBar {
-	b := rt.host.titleBar()
-	if rt.zoomed() {
-		z := rt.contentZoom
+func (e *engine) titleBar(h titleBarHost) TitleBar {
+	b := h.titleBar()
+	if e.zoomed() {
+		z := e.zoom.z
 		b = TitleBar{Height: b.Height / z, Left: b.Left / z, Right: b.Right / z, Bottom: b.Bottom / z}
 	}
 	return b
 }
 
+// contentInsets maps the window's insets to the content's DIPs.
+func (e *engine) contentInsets(in platform.Insets) platform.Insets {
+	if zs := e.zoom; zs != nil {
+		zs.insets = in
+		if zs.z != 1 {
+			z := float64(zs.z)
+			in = platform.Insets{Top: in.Top / z, Right: in.Right / z, Bottom: in.Bottom / z, Left: in.Left / z}
+		}
+	}
+	return in
+}
+
 // windowAccess maps the boxes of an accessibility tree to the window's
-// DIPs.
-func (rt *engine) windowAccess(t *platform.AccessTree) *platform.AccessTree {
-	if rt.zoomed() {
+// DIPs, in place.
+func (e *engine) windowAccess(t *platform.AccessTree) *platform.AccessTree {
+	if e.zoomed() && t != nil {
 		for i := range t.Nodes {
-			t.Nodes[i].Bounds = rt.toWindow(t.Nodes[i].Bounds)
+			t.Nodes[i].Bounds = e.toWindow(t.Nodes[i].Bounds)
 			for j := range t.Nodes[i].LineBoxes {
 				b := &t.Nodes[i].LineBoxes[j].Bounds
-				*b = rt.toWindow(*b)
+				*b = e.toWindow(*b)
 			}
 		}
 	}
 	return t
 }
 
-// windowWebViews maps where the frame shows its web views to the window's
-// DIPs, in place: views is the frame's own (webViewPlacements).
-func (rt *engine) windowWebViews(views []placedWebView) []placedWebView {
-	if !rt.zoomed() {
-		return views
-	}
-	for i := range views {
-		v := &views[i]
-		v.frame, v.clip = rt.toWindow(v.frame), rt.toWindow(v.clip)
-		// The page lays out at the window's DIPs, unscaled by the zoom.
-		z := float64(rt.contentZoom)
-		v.size = [2]float64{v.size[0] * z, v.size[1] * z}
-		for j := range v.radii {
-			v.radii[j] *= z
-		}
-		for j := range v.covers {
-			v.covers[j] = rt.toWindow(v.covers[j])
-		}
-	}
-	return views
+// windowInput maps where an input method shows its candidates to the
+// window's DIPs.
+func (e *engine) windowInput(s platform.TextInputState) platform.TextInputState {
+	s.Caret = e.toWindow(s.Caret)
+	return s
 }
 
-// windowRect maps a rectangle of the content to the window's DIPs.
-func (rt *engine) windowRect(r Rect) Rect {
-	if !rt.zoomed() {
-		return r
+// windowWebViews maps where the frame shows its web views to the window's
+// DIPs, in place.
+func (e *engine) windowWebViews(list []platform.WebViewPlacement) {
+	if !e.zoomed() {
+		return
 	}
-	z := rt.contentZoom
-	return Rect{r.X * z, r.Y * z, r.W * z, r.H * z}
+	z := float64(e.zoom.z)
+	for i := range list {
+		p := &list[i]
+		p.Frame, p.Clip = e.toWindow(p.Frame), e.toWindow(p.Clip)
+		// The page lays out at the window's DIPs, unscaled by the zoom.
+		p.Width, p.Height = p.Width*z, p.Height*z
+		for j := range p.Radii {
+			p.Radii[j] *= z
+		}
+		for j := range p.Covers {
+			p.Covers[j] = e.toWindow(p.Covers[j])
+		}
+	}
+}
+
+// windowGlass maps where the frame shows the system's glass to the
+// window's DIPs, in place.
+func (e *engine) windowGlass(list []platform.GlassPlacement) {
+	if !e.zoomed() {
+		return
+	}
+	z := float64(e.zoom.z)
+	for i := range list {
+		p := &list[i]
+		p.Frame, p.Clip = e.toWindow(p.Frame), e.toWindow(p.Clip)
+		for j := range p.Radii {
+			p.Radii[j] *= z
+		}
+		p.CornerRadius *= z
+	}
 }

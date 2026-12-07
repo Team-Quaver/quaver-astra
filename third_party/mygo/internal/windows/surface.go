@@ -123,6 +123,11 @@ type surface struct {
 	hwnd              uintptr
 
 	paintDC uintptr
+	// paint is what BeginPaint fills for the frame a WM_PAINT draws, on
+	// the heap, as the window procedure it calls may grow the stack;
+	// painting tells that it is in use.
+	paint    paintStruct
+	painting bool
 	// now tells that a frame draws at once: one a resize draws, or one
 	// FrameNow draws for a frame left to draw (platform.PacedSurface).
 	now      bool
@@ -150,6 +155,8 @@ type surface struct {
 	// WM_MOUSEACTIVATE ate (MA_ACTIVATEANDEAT), which goes nowhere.
 	ateUp uint32
 
+	// capture gives the content every key pressed first (CaptureKeys).
+	capture bool
 	// keyTaken tells that the content took the key down, whose
 	// WM_SYSCHAR then opens no menu.
 	keyTaken bool
@@ -273,13 +280,14 @@ func (s *surface) freeComp() {
 }
 
 func (s *surface) Size() (float64, float64, float64) {
+	fn := procGetClientRect.Addr()
 	var r rect
-	procGetClientRect.Call(s.hwnd, uintptr(unsafe.Pointer(&r)))
+	callN(fn, s.hwnd, uintptr(unsafe.Pointer(&r)))
 	return s.toDIP(r.Right - r.Left), s.toDIP(r.Bottom - r.Top), float64(s.dpi()) / 96
 }
 
 func (s *surface) RequestFrame() {
-	procInvalidateRectW.Call(s.hwnd, 0, 0)
+	callN(procInvalidateRectW.Addr(), s.hwnd, 0, 0)
 	if !s.hiddenFrame && s.unpainted() {
 		s.hiddenFrame = true
 		s.w.b.post(s.drawHidden)
@@ -326,6 +334,7 @@ func (s *surface) uncloak() {
 	hr, _, _ := procDwmSetWindowAttribute.Call(s.w.hwnd, dwmwaCloak, uintptr(unsafe.Pointer(&off)), unsafe.Sizeof(off))
 	if !failed(hr) {
 		s.cloaked = false
+		s.w.b.uncloaked = true
 		procKillTimer.Call(s.hwnd, timerUncloak)
 	}
 }
@@ -595,6 +604,11 @@ func (s *surface) PresentPixels(pix []byte, stride, width, height int) {
 	}
 }
 
+// CaptureKeys gives the content every key pressed first: the shortcuts of
+// the menus run for none, and DefWindowProc gets no system key (Alt
+// opening the menu bar, F10, Alt+Space, Alt+F4).
+func (s *surface) CaptureKeys(on bool) { s.capture = on }
+
 func (s *surface) SetCursor(c platform.Cursor) {
 	s.cursor = c
 	var pt point
@@ -767,11 +781,10 @@ func (s *surface) pointer(kind platform.SurfaceEventKind, lp uintptr, button int
 }
 
 // takeKeyboard gives the surface the keyboard as a press lands on it,
-// unless it shows a flyout that is not focusable: SetFocus would
-// activate the flyout, WS_EX_NOACTIVATE or not, and take the keyboard
-// from the parent, which keeps it while such a flyout shows (#2462).
+// unless its window is not focusable: SetFocus would activate the window,
+// WS_EX_NOACTIVATE or not, and take the keyboard from the active window (#2462).
 func (s *surface) takeKeyboard() {
-	if f := s.w.opts.Flyout; f != nil && !f.Focusable {
+	if !s.w.focusable() {
 		return
 	}
 	procSetFocus.Call(s.hwnd)
@@ -821,15 +834,29 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 	}
 	switch m {
 	case wmPaint:
-		var ps paintStruct
-		dc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		ps, nested := &s.paint, s.painting
+		var dc uintptr
+		if nested {
+			// A WM_PAINT within one, as of a modal loop, on memory of its
+			// own, which Call moves to the heap.
+			ps = new(paintStruct)
+			dc, _, _ = procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(ps)))
+		} else {
+			s.painting = true
+			dc = callN(procBeginPaint.Addr(), hwnd, uintptr(unsafe.Pointer(ps)))
+		}
 		s.paintDC = dc
 		// Frames that follow each other as the content asks for them may
 		// wait until the swap chain has room for one, or, drawn in memory,
 		// until the display's next refresh (AwaitRefresh).
 		s.send(platform.SurfaceEvent{Kind: platform.SurfaceFrame, Paced: !s.now})
 		s.paintDC = 0
-		procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		if nested {
+			procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(ps)))
+		} else {
+			callN(procEndPaint.Addr(), hwnd, uintptr(unsafe.Pointer(ps)))
+		}
+		s.painting = nested
 		if s.cloaked && s.drawn {
 			s.reveal()
 		}
@@ -1023,7 +1050,9 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		if modifierKey(wp) {
 			s.send(platform.SurfaceEvent{Kind: platform.ModifiersChanged, Mods: modifiers})
 		}
-		if s.menuShortcut(wp, false) {
+		// The shortcuts of the app's own items run before the content,
+		// unless it records the keys pressed (CaptureKeys).
+		if !s.capture && s.menuShortcut(wp, false) {
 			return 0, true
 		}
 		rawTaken := false
@@ -1034,12 +1063,12 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			rawTaken = s.rawKey(platform.RawKeyPressed, wp, lp, physical, modifiers)
 			s.keyTaken = rawTaken
 		}
-		if !s.keyTaken && s.menuShortcut(wp, true) {
+		if !s.keyTaken && !s.capture && s.menuShortcut(wp, true) {
 			return 0, true
 		}
 		// Alt+F4, Alt+Space and F10 keep working, and Alt the menu bar, unless
-		// the content took it as a key of its own.
-		return 0, m == wmKeyDown || rawTaken
+		// the content took it as a key of its own, or records the keys.
+		return 0, m == wmKeyDown || rawTaken || s.capture
 	case wmKeyUp, wmSysKeyUp:
 		modifiers := mods()
 		if modifierKey(wp) {
@@ -1057,13 +1086,16 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		} else {
 			rawTaken = s.rawKey(platform.RawKeyReleased, wp, lp, physical, modifiers)
 		}
-		return 0, m == wmKeyUp || rawTaken
+		// Alt let go of alone opens the menu bar, unless the content
+		// records the keys.
+		return 0, m == wmKeyUp || rawTaken || s.capture
 	case wmSysChar:
 		if s.menuRan {
 			return 0, true
 		}
-		if s.keyTaken {
-			// The content took Alt and the key, as a terminal does.
+		if s.keyTaken || s.capture {
+			// The content took Alt and the key, as a terminal does, or
+			// records the keys.
 			return 0, true
 		}
 		// Alt and a letter go to the window, which opens the menu of the

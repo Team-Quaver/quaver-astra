@@ -44,16 +44,23 @@ func runDoctor(args []string) error {
 			out, _ := exec.Command("sh", "-c", "ldconfig -p 2>/dev/null | grep -o '"+pattern+"' | sort -u").Output()
 			return strings.TrimSpace(string(out))
 		}
-		gtk := libs(`libgtk-3\.so\.0`)
-		check("gtk", gtk != "", or(gtk, "GTK 3 not found: install libgtk-3-0 (Debian/Ubuntu) or gtk3 (Fedora)"))
+		gtk := libs(`libgtk-4\.so\.1`)
+		check("gtk", gtk != "", or(gtk, "GTK 4 not found: install libgtk-4-1 (Debian/Ubuntu) or gtk4 (Fedora, Arch Linux); MyGo needs GTK 4.14 or later"))
+		// Native UI draws with Vulkan where a driver has it, else on the
+		// CPU.
+		if vk := libs(`libvulkan\.so\.1`); vk != "" {
+			check("vulkan", true, vk)
+		} else {
+			fmt.Printf("- %-10s not found (optional: native UI draws on the CPU without it; install libvulkan1 and mesa-vulkan-drivers)\n", "vulkan")
+		}
 		// Only web pages need WebKitGTK: not the project in the current
 		// directory when it says it shows none.
 		if c, err := loadConfig("."); err == nil && !c.Linux.webView() {
 			fmt.Printf("- %-10s not needed (linux.webview is false)\n", "webkit")
 			break
 		}
-		webkit := libs(`libwebkit2gtk-4\.[01]\.so[.0-9]*`)
-		check("webkit", webkit != "", or(webkit, "WebKitGTK not found: install libwebkit2gtk-4.1-0 (Debian/Ubuntu) or webkit2gtk4.1 (Fedora)"))
+		webkit := libs(`libwebkitgtk-6\.0\.so\.4`)
+		check("webkit", webkit != "", or(webkit, "WebKitGTK 6.0 not found: install libwebkitgtk-6.0-4 (Debian/Ubuntu), webkitgtk6.0 (Fedora) or webkitgtk-6.0 (Arch Linux)"))
 	case "windows":
 		// The runtime a window showing a web page gets, not the install
 		// EdgeUpdate registers, which outlives its files.

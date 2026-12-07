@@ -20,6 +20,9 @@ var (
 	notifyImageOnce sync.Once
 
 	gVariantNewFixedArray     func(typ *byte, elements ptr, n, size uintptr) ptr
+	gdkPixbufScaleSimple      func(src ptr, w, h int32, interp int32) ptr
+	gdkPixbufGetWidth         func(p ptr) int32
+	gdkPixbufGetHeight        func(p ptr) int32
 	gdkPixbufGetRowstride     func(p ptr) int32
 	gdkPixbufGetHasAlpha      func(p ptr) bool
 	gdkPixbufGetBitsPerSample func(p ptr) int32
@@ -30,7 +33,6 @@ var (
 func loadNotifyImages() {
 	notifyImageOnce.Do(func() {
 		mustBind(libGLib, &gVariantNewFixedArray, "g_variant_new_fixed_array")
-		// Bound with the icons of menu items too, to the same functions.
 		mustBind(libPixbuf, &gdkPixbufScaleSimple, "gdk_pixbuf_scale_simple")
 		mustBind(libPixbuf, &gdkPixbufGetWidth, "gdk_pixbuf_get_width")
 		mustBind(libPixbuf, &gdkPixbufGetHeight, "gdk_pixbuf_get_height")

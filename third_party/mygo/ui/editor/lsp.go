@@ -9,7 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 // What a language server gives an editor, as Zed shows it: completions,
@@ -339,7 +339,7 @@ type hover struct {
 	shown   bool
 	start   int
 	end     int
-	build   func(c *ui.Context)
+	build   func()
 	text    string
 	asked   int // the offset a request was made for
 	restAt  time.Time
@@ -412,7 +412,7 @@ func (ed *editor) diagnosticsAt(off int) []Diagnostic {
 }
 
 // SeverityColor returns the color of diagnostics of a severity.
-func (ct *Theme) SeverityColor(s Severity) ui.Color {
+func (ct *Theme) SeverityColor(s Severity) style.Color {
 	switch s {
 	case SeverityWarning:
 		return ct.Warning

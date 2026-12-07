@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 	"unsafe"
 
@@ -128,6 +129,14 @@ type Params struct {
 	// NoBreakWords only breaks lines between words, letting a long word
 	// overflow the width instead of breaking it.
 	NoBreakWords bool
+	// BreakAll breaks lines between any two graphemes, within words too,
+	// as CSS's word-break: break-all does: each line takes as much of the
+	// text as fits Width, but for the whitespace ending it, which hangs.
+	// A grapheme, as a letter with its marks or an emoji, stays whole, and
+	// split ligatures are reshaped. It wins over NoBreakWords and over the
+	// language's own breaks (Korean's). It takes effect once
+	// System.UseBreakAll was called.
+	BreakAll bool
 	// Indent moves the first line of the text this many DIPs from the
 	// start of its paragraph's direction, the left or the right, and
 	// wraps it that much narrower, as CSS's text-indent; 0 or less is
@@ -156,17 +165,30 @@ type Params struct {
 	// Spans styles runs of the text apart from Style, as EncodeSpans
 	// writes them.
 	Spans string
+	// After is the text that follows Text, as the rest of a paragraph a
+	// piece of it is laid out of: Text's lines wrap as before it, and
+	// its last line ends as wrapped there, as where Pango ends a line
+	// broken within a word with a hyphen, but After shows nothing and
+	// is not in the layout. Spans may style it, their ends counting on
+	// from Text's. Where its last line would take runes of After, or
+	// with Balance, Pretty or MaxLines, Text is laid out without it.
+	After string
 }
 
 // Span styles the runes of a text before End, after those of the spans
-// before it. What it sets replaces the Style of the layout; Italic only
-// turns italics on.
+// before it. What it sets replaces the Style of the layout: Italic turns
+// italics on, Upright off.
 type Span struct {
-	End           int
-	Family        string
-	Size          float32
-	Weight        int
-	Italic        bool
+	End    int
+	Family string
+	Size   float32
+	Weight int
+	Italic bool
+	// Upright sets the span's runes upright in an italic text, as CSS's
+	// font-style: normal on an inline box inside italics: a title or a
+	// term in an italic quotation, emphasis inside emphasis. Italic wins
+	// when both are set.
+	Upright       bool
 	LetterSpacing float32
 	// SpacingSet makes LetterSpacing the span's when zero too, rather
 	// than the text's, as CSS's letter-spacing: 0 on an inline box.
@@ -197,6 +219,16 @@ type Span struct {
 	// of a right-to-left one. Room for an icon drawn before the span, a
 	// link's site's.
 	PaddingStart float32
+	// Slice pads the span as one inline box with CSS's
+	// box-decoration-break: slice rather than clone: PaddingX and
+	// PaddingStart go only beside its first and last runes, not where a
+	// line breaks inside it.
+	Slice bool
+	// OpenStart and OpenEnd, with Slice, carry the span's box on past its
+	// start or end, into the span before or after it or past the text,
+	// with no padding there: runs of one box that differ in other ways
+	// (a color, a weight) make one box, padded only at its ends.
+	OpenStart, OpenEnd bool
 }
 
 // style returns the style of the span's runes in a text of style base.
@@ -213,6 +245,8 @@ func (sp Span) style(base Style) Style {
 	}
 	if sp.Italic {
 		s.Italic = true
+	} else if sp.Upright {
+		s.Italic = false
 	}
 	if sp.LetterSpacing != 0 || sp.SpacingSet {
 		s.LetterSpacing = sp.LetterSpacing
@@ -238,7 +272,13 @@ func EncodeSpans(spans []Span) string {
 		b = binary.AppendUvarint(b, uint64(max(sp.End, 0)))
 		str(sp.Family)
 		b = binary.LittleEndian.AppendUint32(b, math.Float32bits(sp.Size))
-		b = binary.AppendUvarint(b, uint64(max(sp.Weight, 0)))
+		// The weight, and whether the span is upright, in its lowest bit:
+		// the flags that follow are full.
+		up := uint64(0)
+		if sp.Upright {
+			up = 1
+		}
+		b = binary.AppendUvarint(b, uint64(max(sp.Weight, 0))<<1|up)
 		// Italics, a letter spacing set, and whether a baseline shift and
 		// a padding follow: other spans' keys stay short.
 		var flags byte
@@ -256,6 +296,15 @@ func EncodeSpans(spans []Span) string {
 		}
 		if sp.PaddingStart != 0 {
 			flags |= 16
+		}
+		if sp.Slice {
+			flags |= 32
+		}
+		if sp.OpenStart {
+			flags |= 64
+		}
+		if sp.OpenEnd {
+			flags |= 128
 		}
 		b = append(b, flags)
 		if sp.BaselineShift != 0 {
@@ -317,7 +366,8 @@ func DecodeSpans(s string) []Span {
 		sp.End = uvarint()
 		sp.Family = str()
 		sp.Size = f32()
-		sp.Weight = uvarint()
+		w := uvarint()
+		sp.Weight, sp.Upright = w>>1, w&1 != 0
 		var flags byte
 		if len(b) > 0 {
 			flags = b[0]
@@ -325,6 +375,7 @@ func DecodeSpans(s string) []Span {
 		}
 		sp.Italic = flags&1 != 0
 		sp.SpacingSet = flags&4 != 0
+		sp.Slice, sp.OpenStart, sp.OpenEnd = flags&32 != 0, flags&64 != 0, flags&128 != 0
 		if flags&2 != 0 {
 			sp.BaselineShift = f32()
 		}
@@ -379,9 +430,30 @@ type Layout struct {
 	// Width is the width of the longest line, the first line's indent
 	// included, Height the sum of the line heights.
 	Width, Height float32
-	boundaries    []int // retained whole-grapheme offsets for visual navigation
+	// gen is the system's Generation the layout was made in: LayoutFrom
+	// shapes anew from one made before, as in another language.
+	gen uint32
 	// Truncated reports that MaxLines cut the text.
 	Truncated bool
+	// owned marks layouts mutated in place by LayoutInto; LayoutFrom must
+	// never alias their backing storage into the shared layout cache.
+	owned bool
+	// extra holds lazily initialized editing geometry (grapheme boundaries,
+	// padded caret callback) and LayoutInto's reusable glyph buffer.
+	extra *layoutExtra
+}
+
+type layoutExtra struct {
+	boundaries   []int // retained whole-grapheme offsets for visual navigation
+	caretPadding func(line *Line, at, next int) (left, right float32)
+	glyphBuf     []Glyph // owned backing buffer reused in place by LayoutInto
+}
+
+func (l *Layout) getExtra() *layoutExtra {
+	if l.extra == nil {
+		l.extra = &layoutExtra{}
+	}
+	return l.extra
 }
 
 // Line is a line of a Layout.
@@ -391,6 +463,9 @@ type Line struct {
 	// Baseline is the y of the baseline; Ascent and Descent the extent of
 	// the fonts above and below it.
 	Baseline, Ascent, Descent float32
+	// padding is the room the padding of spans' pieces takes in the line
+	// (Span.PaddingX).
+	padding float32
 	// Start and End are the line's runes; a newline ending it is not
 	// included.
 	Start, End int
@@ -402,27 +477,30 @@ type Line struct {
 	// each other.
 	Glyphs []Glyph
 
+	// caret holds lazily computed caret/hit-test slices (caret.go, edit.go).
+	caret *lineCaret
+}
+
+// lineCaret holds the lazily computed caret geometry for a Line.
+type lineCaret struct {
 	carets   []float32
 	stops    []caretStop
 	upstream []float32
-	// padding is the room the padding of spans' pieces takes in the line
-	// (Span.PaddingX).
-	padding float32
 }
 
 // Glyph is a positioned glyph.
 type Glyph struct {
 	Font *Font
-	ID   uint32
+	// Cluster is the first rune of the glyph's cluster, Runes how many
+	// runes the cluster holds; glyphs of the ellipsis have Runes 0.
+	Cluster, Runes int
+	ID             uint32
 	// Size is the font size in DIPs.
 	Size float32
 	// X is the glyph's drawing origin, including shaping offsets, Y its
 	// baseline. Advance moves the pen independently of those offsets.
 	X, Y    float32
 	Advance float32
-	// Cluster is the first rune of the glyph's cluster, Runes how many
-	// runes the cluster holds; glyphs of the ellipsis have Runes 0.
-	Cluster, Runes int
 	// RTL marks a glyph of a right-to-left run, whose cluster's first
 	// rune is on its right.
 	RTL bool
@@ -465,8 +543,11 @@ type System struct {
 	watchers map[*func()]func()
 
 	// Layouts are kept by recency within a memory budget, not by how
-	// many frames a scrolling window has drawn.
-	layouts        map[Params]*cached
+	// many frames a scrolling window has drawn. Keyed by 64-bit hash with
+	// per-bucket chaining (cached.same) so the ~184-byte Params key is not
+	// duplicated inside map buckets.
+	layouts        map[uint64]*cached
+	layoutCount    int
 	oldest, newest *cached
 	layoutBytes    int
 	frame          uint64
@@ -476,6 +557,11 @@ type System struct {
 
 	glyphs map[glyphKey]*atlasEntry
 	places map[placeKey]placement
+	// glyphFast is a lazily allocated direct-mapped L1 cache in front of
+	// glyphs, and lastPlace caches the most recent placement lookup.
+	glyphFast    *[256]glyphFastEntry
+	lastPlaceKey placeKey
+	lastPlace    placement
 	// runs holds joined glyphs (GlyphRun).
 	runs  map[runKey]*atlasEntry
 	masks map[uint64]*atlasEntry
@@ -484,7 +570,7 @@ type System struct {
 	// transientUses counts the times Mask returned one of them (TransientUses).
 	transient     map[uint64]GlyphImage
 	recent        map[uint64]uint64
-	transientUses uint64
+	transientUses atomic.Uint64
 	// MaskAtlas holds coverage masks, ColorAtlas color glyphs.
 	MaskAtlas, ColorAtlas *scene.Atlas
 	// full tells which atlases (mask, color) left out something the frame
@@ -527,6 +613,9 @@ type System struct {
 	// UseTruncateStart was called, so that apps that only cut text at its
 	// end do not link it.
 	inside func(s *System, text []rune, spans []Span, start int, p Params, width float32, rtl bool) (shapedLine, bool)
+	// breakAll is breakAllLines once UseBreakAll was called, so that apps
+	// that never break lines between any graphemes do not link it.
+	breakAll func(s *System, text []rune, style Style, spans []Span, width, indent float32, rtl bool, hy *hyphens) []shapedLine
 }
 
 type markKey struct {
@@ -542,9 +631,65 @@ type markKey struct {
 type cached struct {
 	layout     Layout
 	line       [1]Line
-	used       uint64
-	bytes      int
+	hash       uint64
+	used       uint32
+	bytes      int32
 	prev, next *cached
+	same       *cached
+}
+
+//go:noinline
+func hashStr(h uint64, s string) uint64 {
+	h ^= uint64(len(s)) * 0x9e3779b97f4a7c15
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= 0x100000001b3
+	}
+	return h
+}
+
+func hashParams(p *Params) uint64 {
+	const prime = 0x100000001b3
+	var h uint64 = 0xcbf29ce484222325
+	h = hashStr(h, p.Text)
+	h = (h ^ (uint64(math.Float32bits(p.Style.Size+0)) | uint64(math.Float32bits(p.Width+0))<<32)) * prime
+	h = (h ^ (uint64(p.Style.Weight) ^ uint64(p.MaxLines)<<16 ^ uint64(p.Align)<<32)) * prime
+	var flags uint64
+	for i, b := range [11]bool{
+		p.Style.Italic, p.NoWrap, p.RTL, p.KeepSpaces, p.NoBreakWords,
+		p.Justify, p.Balance, p.Pretty, p.TruncateMiddle, p.TruncateStart, p.BreakAll,
+	} {
+		if b {
+			flags |= 1 << i
+		}
+	}
+	h = (h ^ flags) * prime
+	if p.Style.LineHeight != 0 || p.Style.LetterSpacing != 0 || p.Style.TabSize != 0 || p.Indent != 0 {
+		h = (h ^ (uint64(math.Float32bits(p.Style.LineHeight+0)) | uint64(math.Float32bits(p.Style.LetterSpacing+0))<<32)) * prime
+		h = (h ^ (uint64(math.Float32bits(p.Style.TabSize+0)) | uint64(math.Float32bits(p.Indent+0))<<32)) * prime
+	}
+	for _, s := range [6]string{p.Style.Family, p.Ellipsis, p.Style.Features, p.Style.Lang, p.Spans, p.After} {
+		if s != "" {
+			h = hashStr(h, s)
+		}
+	}
+	return h
+}
+
+func (s *System) findLayout(p *Params, h uint64) *cached {
+	for c := s.layouts[h]; c != nil; c = c.same {
+		if c.layout.Params == *p {
+			return c
+		}
+	}
+	return nil
+}
+
+func (s *System) putLayout(c *cached, h uint64) {
+	c.hash = h
+	c.same = s.layouts[h]
+	s.layouts[h] = c
+	s.layoutCount++
 }
 
 var shared = sync.OnceValue(newSystem)
@@ -552,7 +697,7 @@ var shared = sync.OnceValue(newSystem)
 func newSystem() *System {
 	s := &System{
 		fonts:     map[Style]*Font{},
-		layouts:   map[Params]*cached{},
+		layouts:   map[uint64]*cached{},
 		marks:     map[markKey]float32{},
 		glyphs:    map[glyphKey]*atlasEntry{},
 		places:    map[placeKey]placement{},
@@ -567,20 +712,27 @@ func newSystem() *System {
 
 // newAtlases returns the glyph atlases a System starts with.
 func newAtlases() (mask, color *scene.Atlas) {
-	// Most interfaces have no color or subpixel glyphs. Keep just a
-	// transparent texel until one asks for room.
-	return scene.NewAtlas(1, 256, 256), scene.NewAtlas(4, 1, 1)
+	// Most interfaces have no color glyphs, nor subpixel ones but where
+	// the system asks for them. Keep just a transparent texel until one
+	// asks for room (System.alloc).
+	return scene.NewAtlas(1, firstAtlasSize, firstAtlasSize), scene.NewAtlas(4, 1, 1)
 }
+
+// firstAtlasSize is the side of the mask atlas a System starts with, and
+// of the color atlas once the system asks for subpixel glyphs: room for
+// the glyphs of a window's text, which a frame then paints once.
+const firstAtlasSize = 256
 
 // Shared returns the process-wide text system.
 func Shared() *System { return shared() }
 
-// New returns a text system apart from the shared one, as a Tester's
-// window uses: its shaping and its glyph atlases are its own, so windows
-// that draw at the same time, as Testers do in parallel tests, neither
-// race over nor invalidate each other's atlases. An app's windows share
-// Shared.
+// New returns a text system apart from the shared one, as a Tester's or
+// a Recorder's window uses: its shaping and its glyph atlases are its
+// own, so windows that draw at the same time, as Recorders do, neither
+// race over nor invalidate each other's atlases, and a Tester starts with
+// none of what an earlier test drew. An app's windows share Shared.
 func New() *System {
+	releaseClosedFonts()
 	s := newSystem()
 	s.apart = true
 	s.closer = closeWhenUnreachable
@@ -599,6 +751,7 @@ func New() *System {
 // nothing else; the Use functions it called stay, which only let layouts
 // do what their Params ask for.
 func (s *System) Reuse() {
+	releaseClosedFonts()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.lang != "" {
@@ -617,6 +770,7 @@ func (s *System) Reuse() {
 	s.frame += liveLayoutFrames
 	s.MaskAtlas, s.ColorAtlas = newAtlases()
 	clear(s.glyphs)
+	s.clearFastGlyphs()
 	clear(s.runs)
 	clear(s.masks)
 	clear(s.transient)
@@ -751,16 +905,27 @@ func closeWhenUnreachable(s *System) {
 		left := runtime.AddCleanup(s, closeEngine, c)
 		s.closeNow = func() {
 			left.Stop()
+			if l, ok := c.(laterReleaser); ok {
+				l.releaseLater()
+			}
 			closeEngine(c)
 		}
 	}
 }
 
+// laterReleaser is an engine whose native fonts, once it closed through
+// CloseEngine, the goroutines making and closing Systems release
+// (nativeFonts.releaseLater).
+type laterReleaser interface{ releaseLater() }
+
 // CloseEngine closes the engine of a System New made at once, on the
 // caller's goroutine, rather than once the System is unreachable on a
 // cleanup goroutine of the runtime, as package ui does with the text
 // systems of ended Testers it doesn't keep. Nothing may use the System
-// after.
+// after. The native fonts of its Fonts found unreachable after go as the
+// next System is made (New), readied (Reuse) or closed, on that
+// goroutine: none goes on the cleanup goroutines that find them, which
+// may run while a Tester counts a frame's allocations.
 func (s *System) CloseEngine() {
 	s.mu.Lock()
 	f := s.closeNow
@@ -769,6 +934,7 @@ func (s *System) CloseEngine() {
 	if f != nil {
 		f()
 	}
+	releaseClosedFonts()
 }
 
 // closeEngine closes an engine whose System is unreachable, one engine at
@@ -819,6 +985,7 @@ func (s *System) SetFontRendering(antialias, hinting, subpixels string) {
 		clear(s.marks)
 		clear(s.glyphs)
 		clear(s.places)
+		s.clearFastGlyphs()
 		clear(s.runs)
 	}
 }
@@ -883,6 +1050,15 @@ func (s *System) UsePretty() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pretty = (*System).prettyLines
+}
+
+// UseBreakAll lets layouts break lines between any two graphemes
+// (Params.BreakAll), which package ui calls as an element or a
+// TextShape asks for it.
+func (s *System) UseBreakAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.breakAll = (*System).breakAllLines
 }
 
 // UseTabSize lets layouts set their tab stops (Style.TabSize), which
@@ -1014,6 +1190,7 @@ func (s *System) forgetAll(f fontForgetter) {
 	clear(s.fonts)
 	clear(s.glyphs)
 	clear(s.places)
+	s.clearFastGlyphs()
 	clear(s.runs)
 	f.forgetFonts()
 }
@@ -1060,7 +1237,7 @@ func (s *System) EndFrame() {
 	for s.oldest != nil && s.overLayoutBudget(0) {
 		s.removeLayout(s.oldest)
 	}
-	for s.oldest != nil && s.frame-s.oldest.used > 240 {
+	for s.oldest != nil && uint32(s.frame)-s.oldest.used > 240 {
 		s.removeLayout(s.oldest)
 	}
 }
@@ -1079,6 +1256,83 @@ func (s *System) ReleaseShaping() {
 // modified.
 func (s *System) Layout(p Params) *Layout { return s.LayoutFrom(nil, p) }
 
+// heightMeasurer is an optional fast path for text engines that keep whole-line
+// shaping across widths (wrap_darwin.go), returning the line count and run font
+// of text wrapped to width without allocating lines or glyphs.
+type heightMeasurer interface {
+	measureWrappedLines(text []rune, style Style, width float32, rtl, wholeWords bool) (lines int, runFont *Font, ok bool)
+}
+
+// MeasureHeight returns the height of p when it can be computed from l's cached
+// whole-line shaping without allocating lines or glyph slices. Returns (0, false)
+// when full LayoutFrom is needed.
+func (s *System) MeasureHeight(l *Layout, p Params) (float32, bool) {
+	if l == nil || p.Width <= 0 || p.NoWrap || p.MaxLines > 0 || p.Balance || p.Pretty || p.BreakAll || p.Indent > 0 || p.Spans != "" || p.After != "" {
+		return 0, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.takeAppFonts()
+	if c := s.findLayout(&p, hashParams(&p)); c != nil {
+		s.useLayout(c)
+		return c.layout.Height, true
+	}
+	if l.gen != uint32(s.gen) || l.Params.Text != p.Text || len(l.Runes) == 0 {
+		return 0, false
+	}
+	hm, ok := s.engine().(heightMeasurer)
+	if !ok {
+		return 0, false
+	}
+	st := p.Style
+	if st.Lang == "" {
+		st.Lang = s.lang
+	}
+	lines, runFont, ok := hm.measureWrappedLines(l.Runes, st, p.Width, p.RTL, p.NoBreakWords)
+	if !ok || lines <= 0 {
+		return 0, false
+	}
+	m := metricsOf(s.font(p.Style), p.Style)
+	ascent, descent := m.ascent, m.descent
+	if runFont != nil {
+		ascent = max(ascent, runFont.Ascent)
+		descent = max(descent, runFont.Descent)
+	}
+	lh := max(m.lineHeight, ascent+descent)
+	var y float32
+	for range lines {
+		y += lh
+	}
+	return y, true
+}
+
+// LayoutInto lays out p into dst, reusing dst's Runes, Lines and glyphBuf
+// backing storage without inserting into the shared layout cache. dst must be
+// owned exclusively by the caller (not returned by Layout or LayoutFrom).
+func (s *System) LayoutInto(dst *Layout, p Params) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.takeAppFonts()
+	reuseRunes := dst.gen == uint32(s.gen) && dst.Params.Text == p.Text && len(dst.Runes) > 0
+	if !reuseRunes {
+		dst.Runes = dst.Runes[:0]
+		for _, r := range p.Text {
+			dst.Runes = append(dst.Runes, r)
+		}
+	}
+	dst.Params = p
+	dst.Width, dst.Height = 0, 0
+	ex := dst.getExtra()
+	ex.boundaries = nil
+	ex.caretPadding = nil
+	dst.Truncated = false
+	dst.owned = true
+	dst.gen = uint32(s.gen)
+	dst.Lines = dst.Lines[:0]
+	ex.glyphBuf = ex.glyphBuf[:0]
+	s.populateLayout(dst, p, dst.Runes, &ex.glyphBuf)
+}
+
 // LayoutFrom lays out p as Layout does, from l, if not nil, a layout of the
 // same text at another width, as a box growing or shrinking lays its text
 // out at each width: where l wraps none of its lines and fits p's width, p
@@ -1089,45 +1343,58 @@ func (s *System) LayoutFrom(l *Layout, p Params) *Layout {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.takeAppFonts()
-	if c, ok := s.layouts[p]; ok {
+	h := hashParams(&p)
+	if c := s.findLayout(&p, h); c != nil {
 		s.useLayout(c)
 		return &c.layout
 	}
-	if l == nil || !alike(l, p) {
+	if l != nil && l.owned {
 		l = nil
-		if u, ok := s.layouts[unwrappedParams(p)]; ok && p.Width > 0 && alike(&u.layout, p) {
-			s.useLayout(u)
-			l = &u.layout
+	}
+	prev := l
+	if l == nil || l.gen != uint32(s.gen) || !alike(l, p) {
+		l = nil
+		if p.Width > 0 {
+			up := unwrappedParams(p)
+			if u := s.findLayout(&up, hashParams(&up)); u != nil && alike(&u.layout, p) {
+				s.useLayout(u)
+				l = &u.layout
+			}
 		}
 	}
 	var c *cached
 	if l != nil {
-		c = &cached{layout: *l, bytes: int(unsafe.Sizeof(cached{}))}
-		c.layout.Params.Width, c.layout.Params.Justify, c.layout.Params.Balance, c.layout.Params.Pretty = p.Width, p.Justify, p.Balance, p.Pretty
-		c.bytes += realign(&c.layout, l)
+		c = &cached{layout: *l, bytes: int32(unsafe.Sizeof(cached{}))}
+		c.layout.Params.Width, c.layout.Params.Justify, c.layout.Params.Balance, c.layout.Params.Pretty, c.layout.Params.BreakAll = p.Width, p.Justify, p.Balance, p.Pretty, p.BreakAll
+		c.bytes += int32(realign(&c.layout, l))
 	} else {
 		// A short label may be a slice of a large document. Cache owned
 		// strings so the memory estimate reflects what those parameters
-		// keep alive.
-		p.Text = strings.Clone(p.Text)
-		p.Spans = strings.Clone(p.Spans)
-		p.Ellipsis = strings.Clone(p.Ellipsis)
-		p.Style.Family = strings.Clone(p.Style.Family)
-		p.Style.Features = strings.Clone(p.Style.Features)
-		p.Style.Lang = strings.Clone(p.Style.Lang)
-		c = s.layout(p)
-		c.bytes = layoutBytes(c)
+		// keep alive; reuse already-owned strings and runes from prev when
+		// only wrapping parameters changed.
+		var reuseRunes []rune
+		if prev != nil && prev.gen == uint32(s.gen) && prev.Params.Text == p.Text {
+			p.Text = prev.Params.Text
+			reuseRunes = prev.Runes
+		} else {
+			p.Text = strings.Clone(p.Text)
+		}
+		cloneParams(prev, &p)
+		c = s.layoutWithRunes(p, reuseRunes)
+		c.bytes = int32(layoutBytes(c))
 	}
+	c.layout.gen = uint32(s.gen)
 	// A large paragraph is kept only where it fits next to the layouts
 	// recent frames used: evicting those for it would have the ordinary
 	// labels and lines of other windows laid out again. Otherwise it still
 	// lays out correctly, every time.
-	if c.bytes <= maxLayoutBytes || c.bytes <= maxLargeLayoutBytes && s.roomBesideLive(c.bytes) {
-		for s.oldest != nil && (s.overLayoutBudget(c.bytes) || len(s.layouts) >= maxLayouts) {
+	cb := int(c.bytes)
+	if cb <= maxLayoutBytes || cb <= maxLargeLayoutBytes && s.roomBesideLive(cb) {
+		for s.oldest != nil && (s.overLayoutBudget(cb) || s.layoutCount >= maxLayouts) {
 			s.removeLayout(s.oldest)
 		}
-		s.layouts[c.layout.Params] = c
-		s.layoutBytes += c.bytes
+		s.putLayout(c, h)
+		s.layoutBytes += cb
 		s.useLayout(c)
 	}
 	return &c.layout
@@ -1180,7 +1447,7 @@ func realign(n, l *Layout) int {
 			line.Glyphs[j].X += d
 		}
 		// Its carets and stops, laid out where it was, are found anew.
-		line.carets, line.stops, line.upstream = nil, nil, nil
+		line.caret = nil
 		bytes += len(line.Glyphs) * int(unsafe.Sizeof(Glyph{}))
 	}
 	return bytes
@@ -1216,9 +1483,28 @@ func alignedAt(l *Layout, i int, p Params, box float32) float32 {
 	return lo
 }
 
+func cloneParams(prev *Layout, p *Params) {
+	dst := [6]*string{&p.Spans, &p.After, &p.Ellipsis, &p.Style.Family, &p.Style.Features, &p.Style.Lang}
+	var src [6]string
+	if prev != nil {
+		q := &prev.Params
+		src = [6]string{q.Spans, q.After, q.Ellipsis, q.Style.Family, q.Style.Features, q.Style.Lang}
+	}
+	for i, sp := range dst {
+		if *sp == "" {
+			continue
+		}
+		if prev != nil && *sp == src[i] {
+			*sp = src[i]
+		} else {
+			*sp = strings.Clone(*sp)
+		}
+	}
+}
+
 // unwrappedParams returns p without a width.
 func unwrappedParams(p Params) Params {
-	p.Width, p.Justify, p.Balance, p.Pretty = 0, false, false, false
+	p.Width, p.Justify, p.Balance, p.Pretty, p.BreakAll = 0, false, false, false, false
 	return p
 }
 
@@ -1227,23 +1513,23 @@ func unwrappedParams(p Params) Params {
 // A layout above maxLayoutBytes is kept, up to maxLargeLayoutBytes, only
 // within the live budget beside the layouts recent frames used.
 const (
-	liveLayoutFrames    = 8
+	liveLayoutFrames    = 2
 	maxLiveLayoutBytes  = 64 << 20
 	maxLayoutBytes      = 8 << 20
 	maxLargeLayoutBytes = maxLiveLayoutBytes / 2
-	maxLayouts          = 4096
+	maxLayouts          = 2048
 )
 
 // roomBesideLive tells whether n more bytes fit within the live budget by
 // evicting only layouts no frame used within liveLayoutFrames. The list
 // is in order of use, so those are the oldest.
 func (s *System) roomBesideLive(n int) bool {
-	free, count := maxLiveLayoutBytes-s.layoutBytes, len(s.layouts)
+	free, count := maxLiveLayoutBytes-s.layoutBytes, s.layoutCount
 	for c := s.oldest; free < n || count >= maxLayouts; c = c.next {
-		if c == nil || s.frame-c.used < liveLayoutFrames {
+		if c == nil || uint32(s.frame)-c.used < liveLayoutFrames {
 			return false
 		}
-		free, count = free+c.bytes, count-1
+		free, count = free+int(c.bytes), count-1
 	}
 	return true
 }
@@ -1255,12 +1541,12 @@ func (s *System) roomBesideLive(n int) bool {
 // while all windows are idle.
 func (s *System) overLayoutBudget(n int) bool {
 	return s.layoutBytes+n > maxLiveLayoutBytes ||
-		s.layoutBytes+n > maxLayoutBytes && s.oldest != nil && s.frame-s.oldest.used >= liveLayoutFrames
+		s.layoutBytes+n > maxLayoutBytes && s.oldest != nil && uint32(s.frame)-s.oldest.used >= liveLayoutFrames
 }
 
 func layoutBytes(c *cached) int {
 	l, p := &c.layout, c.layout.Params
-	n := int(unsafe.Sizeof(*c)+unsafe.Sizeof(p)) + len(p.Text) + len(p.Spans) + len(p.Ellipsis) + len(p.Style.Family) + len(p.Style.Features) + len(p.Style.Lang)
+	n := int(unsafe.Sizeof(*c)) + len(p.Text) + len(p.Spans) + len(p.After) + len(p.Ellipsis) + len(p.Style.Family) + len(p.Style.Features) + len(p.Style.Lang)
 	n += cap(l.Runes) * int(unsafe.Sizeof(rune(0)))
 	if cap(l.Lines) > 1 {
 		n += cap(l.Lines) * int(unsafe.Sizeof(Line{}))
@@ -1291,7 +1577,7 @@ func (s *System) unlinkLayout(c *cached) {
 }
 
 func (s *System) useLayout(c *cached) {
-	c.used = s.frame
+	c.used = uint32(s.frame)
 	if s.newest == c {
 		return
 	}
@@ -1309,15 +1595,34 @@ func (s *System) useLayout(c *cached) {
 
 func (s *System) removeLayout(c *cached) {
 	s.unlinkLayout(c)
-	delete(s.layouts, c.layout.Params)
-	s.layoutBytes -= c.bytes
+	head := s.layouts[c.hash]
+	if head == c {
+		if c.same == nil {
+			delete(s.layouts, c.hash)
+		} else {
+			s.layouts[c.hash] = c.same
+		}
+	} else {
+		for prev := head; prev != nil; prev = prev.same {
+			if prev.same == c {
+				prev.same = c.same
+				break
+			}
+		}
+	}
+	c.same = nil
+	s.layoutCount--
+	s.layoutBytes -= int(c.bytes)
 }
 
 func (s *System) clearLayouts() {
 	for s.oldest != nil {
-		s.unlinkLayout(s.oldest)
+		c := s.oldest
+		s.unlinkLayout(c)
+		c.same = nil
 	}
 	clear(s.layouts)
+	s.layoutCount = 0
 	s.layoutBytes = 0
 }
 
@@ -1352,7 +1657,9 @@ func (s *System) Shape(p Params) *Layout {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.takeAppFonts()
-	return &s.layout(p).layout
+	c := s.layout(p)
+	c.layout.gen = uint32(s.gen)
+	return &c.layout
 }
 
 // Metrics returns the ascent, descent and default line height of a style.
@@ -1398,13 +1705,25 @@ func metricsOf(f *Font, style Style) lineMetrics {
 }
 
 func (s *System) layout(p Params) *cached {
+	return s.layoutWithRunes(p, nil)
+}
+
+func (s *System) layoutWithRunes(p Params, runes []rune) *cached {
+	if runes == nil {
+		runes = []rune(p.Text)
+	}
+	c := &cached{layout: Layout{Params: p, Runes: runes}}
+	l := &c.layout
+	l.Lines = c.line[:0]
+	s.populateLayout(l, p, runes, nil)
+	return c
+}
+
+func (s *System) populateLayout(l *Layout, p Params, runes []rune, glyphBuf *[]Glyph) {
 	s.made++
 	s.engine().resetScratch()
 	m := metricsOf(s.font(p.Style), p.Style)
-	runes := []rune(p.Text)
 	spans := DecodeSpans(p.Spans)
-	c := &cached{layout: Layout{Params: p, Runes: runes}}
-	l := &c.layout
 	// The layout keeps its parameters as they came; the engine shapes in
 	// the system's language where they name none.
 	if p.Style.Lang == "" {
@@ -1413,8 +1732,10 @@ func (s *System) layout(p Params) *cached {
 	if p.Style.TabSize > 0 && s.tabs != nil && strings.ContainsRune(p.Text, '\t') {
 		p.Style.tabStop = s.tabs(s, p.Style)
 	}
-	l.Lines = c.line[:0]
 	y := float32(0)
+	// goesOn is set when the text's last line ends as wrapped before
+	// p.After.
+	goesOn := false
 	for start := 0; start <= len(runes); {
 		end := start
 		for end < len(runes) && runes[end] != '\n' {
@@ -1425,7 +1746,11 @@ func (s *System) layout(p Params) *cached {
 			maxLines = p.MaxLines - len(l.Lines)
 		}
 		var truncated bool
-		l.Lines, truncated = s.paragraph(l.Lines, p, spans, runes, start, end, maxLines, end < len(runes), m, &y)
+		var after []rune
+		if end == len(runes) && p.After != "" && p.MaxLines <= 0 && !p.Balance && !p.Pretty {
+			after = []rune(p.After)
+		}
+		l.Lines, truncated, goesOn = s.paragraph(l.Lines, p, spans, runes, start, end, maxLines, end < len(runes), after, m, &y, glyphBuf)
 		if truncated {
 			l.Truncated = true
 			break
@@ -1469,7 +1794,7 @@ func (s *System) layout(p Params) *cached {
 		var dx float32
 		// The last line of a paragraph, and a line an ellipsis ends, keep
 		// the alignment.
-		last := line.End == len(runes) || runes[line.End] == '\n' || l.Truncated && i == len(l.Lines)-1
+		last := line.End == len(runes) && !goesOn || line.End < len(runes) && runes[line.End] == '\n' || l.Truncated && i == len(l.Lines)-1
 		if justify && !last {
 			if left, ok := s.justify(line, runes, hi-lo); ok {
 				// Its words fill the room, whatever its whitespace's end.
@@ -1501,7 +1826,6 @@ func (s *System) layout(p Params) *cached {
 			l.Width = max(l.Width, line.Width)
 		}
 	}
-	return c
 }
 
 // tabStop returns the distance between the tab stops of a style, TabSize
@@ -1529,14 +1853,17 @@ func (s *System) tabStop(style Style) float32 {
 // paragraph lays out runes[start:end], a paragraph without newlines, in at
 // most maxLines lines (0 is unlimited) from *y down, appends them to out,
 // and moves *y past it. It reports whether it cut the text, which
-// continues after the paragraph when continues is set.
-func (s *System) paragraph(out []Line, p Params, spans []Span, runes []rune, start, end, maxLines int, continues bool, m lineMetrics, y *float32) ([]Line, bool) {
+// continues after the paragraph when continues is set. after, when not
+// empty, follows the paragraph's text (Params.After); it reports whether
+// the lines ended as wrapped before it.
+func (s *System) paragraph(out []Line, p Params, spans []Span, runes []rune, start, end, maxLines int, continues bool, after []rune, m lineMetrics, y *float32, glyphBuf *[]Glyph) (_ []Line, truncated, wrapped bool) {
 	text := runes[start:end]
 	// A carriage return before the newline is part of it.
 	if n := len(text); n > 0 && text[n-1] == '\r' {
 		text = text[:n-1]
 	}
 	rtl := isRTL(text, p.RTL)
+	all := spans
 	spans = spansIn(spans, start, start+len(text))
 	var hy *hyphens
 	if slices.Contains(text, softHyphen) {
@@ -1547,12 +1874,33 @@ func (s *System) paragraph(out []Line, p Params, spans []Span, runes []rune, sta
 	if start == 0 {
 		indent = max(p.Indent, 0)
 	}
-	if len(text) > 0 {
-		width := max(p.Width, 0)
-		if p.NoWrap {
-			width = 0
+	// hyText is the text hy places the hyphens of soft hyphens in: with
+	// after, whose lines break before it.
+	hyText := text
+	width := max(p.Width, 0)
+	if p.NoWrap {
+		width = 0
+	}
+	if len(text) > 0 && len(after) > 0 && width > 0 {
+		// The lines of the text with after, up to after, if the last
+		// ends where after starts.
+		full := slices.Concat(text, after)
+		fullSpans := spansIn(all, start, start+len(full))
+		var fhy *hyphens
+		if slices.Contains(full, softHyphen) {
+			fhy = &hyphens{e: s.engine(), style: p.Style, spans: fullSpans}
 		}
-		shaped = s.breakLines(text, p.Style, spans, width, indent, rtl, p.NoBreakWords, hy)
+		lines := s.breakLines(full, p.Style, fullSpans, width, indent, rtl, p.NoBreakWords, p.BreakAll, fhy)
+		k := 0
+		for k < len(lines) && lines[k].start < len(text) {
+			k++
+		}
+		if k > 0 && lines[k-1].end == len(text) {
+			shaped, hy, hyText, wrapped = lines[:k], fhy, full, true
+		}
+	}
+	if len(text) > 0 && !wrapped {
+		shaped = s.breakLines(text, p.Style, spans, width, indent, rtl, p.NoBreakWords, p.BreakAll, hy)
 		if p.Balance && width > 0 && len(shaped) > 1 && !(maxLines > 0 && len(shaped) > maxLines) {
 			shaped = s.balance(text, p, spans, width, indent, rtl, hy, shaped)
 		} else if p.Pretty && s.pretty != nil && width > 0 && len(shaped) > 1 && !(maxLines > 0 && len(shaped) > maxLines) {
@@ -1566,10 +1914,9 @@ func (s *System) paragraph(out []Line, p Params, spans []Span, runes []rune, sta
 	// the break moves the pen to a line of its own, which an editor shows
 	// with the caret on it. Engines that already end the paragraph with an
 	// empty line report one that starts at the text's end.
-	if len(text) > 0 && text[len(text)-1] == '\u2028' && shaped[len(shaped)-1].start < len(text) {
+	if len(text) > 0 && text[len(text)-1] == '\u2028' && shaped[len(shaped)-1].start < len(text) && !wrapped {
 		shaped = append(shaped, shapedLine{start: len(text), end: len(text)})
 	}
-	truncated := false
 	if maxLines > 0 {
 		overflows := len(shaped) > maxLines || len(shaped) == maxLines && continues
 		if !overflows && len(shaped) == maxLines && p.Width > 0 && !p.NoWrap {
@@ -1599,7 +1946,7 @@ func (s *System) paragraph(out []Line, p Params, spans []Span, runes []rune, sta
 	if hy != nil {
 		for k := range shaped {
 			broken := !truncated || k < len(shaped)-1
-			shaped[k] = hy.place(shaped[k], text, broken && softBreak(shaped[k], text) >= 0, rtl)
+			shaped[k] = hy.place(shaped[k], hyText, broken && softBreak(shaped[k], hyText) >= 0, rtl)
 		}
 	}
 	// The glyphs of the lines share one allocation.
@@ -1609,7 +1956,22 @@ func (s *System) paragraph(out []Line, p Params, spans []Span, runes []rune, sta
 	}
 	var room []Glyph
 	if n > 0 {
-		room = make([]Glyph, n)
+		if glyphBuf != nil {
+			base := len(*glyphBuf)
+			if cap(*glyphBuf) < base+n {
+				if base == 0 {
+					*glyphBuf = make([]Glyph, n)
+					room = *glyphBuf
+				} else {
+					room = make([]Glyph, n)
+				}
+			} else {
+				*glyphBuf = (*glyphBuf)[:base+n]
+				room = (*glyphBuf)[base : base+n]
+			}
+		} else {
+			room = make([]Glyph, n)
+		}
 	}
 	first := len(out)
 	pads := padded(spans)
@@ -1630,7 +1992,7 @@ func (s *System) paragraph(out []Line, p Params, spans []Span, runes []rune, sta
 	if !truncated {
 		lines[len(lines)-1].End = end
 	}
-	return out, truncated
+	return out, truncated, wrapped
 }
 
 // balanceStep is how close to the narrowest width keeping a paragraph's
@@ -1656,7 +2018,7 @@ func (s *System) balance(text []rune, p Params, spans []Span, width, indent floa
 	lo, hi := min(total/float32(n)/2, width), width
 	for hi-lo > balanceStep {
 		mid := (lo + hi) / 2
-		lines := s.breakLines(text, p.Style, spans, mid, indent, rtl, p.NoBreakWords, hy)
+		lines := s.breakLines(text, p.Style, spans, mid, indent, rtl, p.NoBreakWords, p.BreakAll, hy)
 		if len(lines) <= n {
 			hi, shaped = mid, lines
 		} else {
@@ -1691,7 +2053,7 @@ func (s *System) prettyLines(text []rune, p Params, spans []Span, width, indent 
 	lo, hi := float32(1), width
 	for hi-lo > balanceStep {
 		mid := (lo + hi) / 2
-		lines := s.breakLines(rest, p.Style, restSpans, mid, indent, rtl, p.NoBreakWords, restHy)
+		lines := s.breakLines(rest, p.Style, restSpans, mid, indent, rtl, p.NoBreakWords, p.BreakAll, restHy)
 		if len(lines) == 0 {
 			break
 		}
@@ -2189,6 +2551,18 @@ func advance(l shapedLine) float32 {
 // strongly directional rune is, else neutral.
 func isRTL(para []rune, neutral bool) bool {
 	for _, r := range para {
+		if r < 0x80 {
+			if 'A' <= r && r <= 'Z' || 'a' <= r && r <= 'z' {
+				return false
+			}
+			continue
+		}
+		if r < 0x0590 {
+			if unicode.IsLetter(r) {
+				return false
+			}
+			continue
+		}
 		switch {
 		case unicode.In(r, unicode.Hebrew, unicode.Arabic, unicode.Syriac, unicode.Thaana, unicode.Nko, unicode.Samaritan, unicode.Mandaic, unicode.Adlam):
 			return true

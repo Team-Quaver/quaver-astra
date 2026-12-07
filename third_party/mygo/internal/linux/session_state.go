@@ -18,7 +18,6 @@ var (
 	webkitWebViewGetBackForwardList      func(wv ptr) ptr
 	webkitBackForwardListGetCurrentItem  func(list ptr) ptr
 	webkitWebViewGoToBackForwardListItem func(wv, item ptr)
-	gBytesGetData                        func(bytes ptr, size *uintptr) unsafe.Pointer
 	sessionStateOnce                     sync.Once
 	sessionStateBound                    bool
 )
@@ -33,9 +32,7 @@ func bindSessionState() bool {
 			bind(w, &webkitWebViewSessionStateUnref, "webkit_web_view_session_state_unref") &&
 			bind(w, &webkitWebViewGetBackForwardList, "webkit_web_view_get_back_forward_list") &&
 			bind(w, &webkitBackForwardListGetCurrentItem, "webkit_back_forward_list_get_current_item") &&
-			bind(w, &webkitWebViewGoToBackForwardListItem, "webkit_web_view_go_to_back_forward_list_item") &&
-			bind(libGLib, &gBytesNew, "g_bytes_new") && bind(libGLib, &gBytesUnref, "g_bytes_unref") &&
-			bind(libGLib, &gBytesGetData, "g_bytes_get_data")
+			bind(w, &webkitWebViewGoToBackForwardListItem, "webkit_web_view_go_to_back_forward_list_item")
 	})
 	return sessionStateBound
 }
@@ -64,7 +61,7 @@ func (w *window) RestoreSessionState(b []byte) bool {
 	if len(b) == 0 || !bindSessionState() {
 		return false
 	}
-	data := gBytesNew(&b[0], uintptr(len(b)))
+	data := gBytesNew(unsafe.Pointer(&b[0]), uintptr(len(b)))
 	state := webkitWebViewSessionStateNew(data)
 	gBytesUnref(data)
 	if state == 0 {

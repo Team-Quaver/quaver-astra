@@ -1,18 +1,23 @@
 # Render
 
-render 插件把原生 UI 做成视频：合成（composition）是 `ui` 包的一个视图，它根据帧号构建视频的每一帧；插件像绘制窗口的帧一样在 GPU 上绘制这些帧，没有 GPU 时在 CPU 上绘制，再用系统的编码器编码，有硬件编码器时用硬件。发布视频、更新日志短片、让数据动起来的图表、录屏的字幕：Remotion 用 Chrome 把网页做成的东西，这里用应用已有的视图来做。不运行任何浏览器：一帧的开销就是窗口一帧的开销，一两毫秒的 CPU 时间，由 GPU 绘制。全部用 Go 实现：没有 JavaScript 包，不需要调用 `mygo.Use`，也不需要窗口或 `mygo.App`。
+render 插件把原生 UI 做成视频：合成（composition）是 `ui` 包的一个视图，它的绑定跟随视频的帧号，就像窗口的绑定跟随其信号；插件像绘制窗口的帧一样在 GPU 上绘制这些帧，没有 GPU 时在 CPU 上绘制，再用系统的编码器编码，有硬件编码器时用硬件。发布视频、更新日志短片、让数据动起来的图表、录屏的字幕：Remotion 用 Chrome 把网页做成的东西，这里用应用已有的视图来做。不运行任何浏览器：一帧的开销就是窗口一帧的开销，一两毫秒的 CPU 时间，由 GPU 绘制。全部用 Go 实现：没有 JavaScript 包，不需要调用 `mygo.Use`，也不需要窗口或 `mygo.App`。
 
-[examples/render](../../examples/render) 制作一段带声音的六秒宣传视频，加上 `-preview` 时在窗口中播放它。
+[examples/render](../../examples/render) 制作一段带声音的六秒宣传视频。
 
 ```go
-import "github.com/egoist/mygo/plugins/render"
+import (
+	"github.com/egoist/mygo/plugins/render"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 comp := render.Composition{
 	Width: 1920, Height: 1080, FPS: 30, Frames: 90, Scale: 2,
-	View: func(c *ui.Context, f render.Frame) {
-		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			ui.Text(c, "Hello").FontSize(64).
-				Opacity(float32(f.Interpolate([]float64{0, 20}, []float64{0, 1})))
+	View: func(f render.Frame) {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Text("Hello").Style(s.FontSize(64), s.Opacity(func() float32 {
+				return float32(f.Interpolate([]float64{0, 20}, []float64{0, 1}))
+			}))
 		})
 	},
 }
@@ -21,37 +26,39 @@ err := render.Video(ctx, comp, "hello.mp4", render.Options{})
 
 ## 合成
 
-`Composition` 就是视频：`Width` 和 `Height` 以像素为单位，`FPS`（默认 30；29.97 对编码器而言是 30000/1001），以 `Frames` 计的长度，以及构建一帧的 `View`。`Scale` 是一个 DIP 对应多少像素，就像窗口的缩放比例：缩放比例为 2 的 1920×1080 视频，其视图按 960×540 DIP 布局，如同 Retina 显示屏上的窗口，文字和控件都是平常的大小。`Dark`、`Preferences` 和 `Locale` 让视图按桌面的外观、设置和语言构建。
+`Composition` 就是视频：`Width` 和 `Height` 以像素为单位，`FPS`（默认 30；29.97 对编码器而言是 30000/1001），以 `Frames` 计的长度，以及渲染它的 `View`。`View` 在每个工作者上运行一次，就像窗口的视图只运行一次，它的绑定把 `f` 当作信号读取，因此每一帧只更新变化的部分。`Scale` 是一个 DIP 对应多少像素，就像窗口的缩放比例：缩放比例为 2 的 1920×1080 视频，其视图按 960×540 DIP 布局，如同 Retina 显示屏上的窗口，文字和控件都是平常的大小。`Dark`、`Preferences` 和 `Locale` 让视图按桌面的外观、设置和语言构建。
 
 `Background` 填充视图后面的帧，默认是主题的背景。`Transparent` 的合成则让视图没有绘制的部分保持透明，用于保留 alpha 的 ProRes 4444 和 VP9，以及 PNG；其他编解码器显示为黑色。
 
 ## 帧与时间
 
-视图会拿到一个 `Frame`：从 0 开始的 `Index`、帧数 `Count` 和 `FPS`，以及 `Time`、`Seconds` 和 `Progress`（第一帧为 0，最后一帧为 1）。视图显示的内容由帧决定：
+视图会拿到一个 `Frame`，它的 `Count` 和 `FPS` 固定不变，表示位置的方法则是被追踪的读取：从 0 开始的 `f.Index()`、`f.Exact()`、`f.Time()`、`f.Seconds()` 和 `f.Progress()`（第一帧为 0，最后一帧为 1）。在绑定（例如 `s.Opacity(func() float32 { … })` 或 `ui.Effect`）中读取它们，元素就会随每一帧变化：
 
-- `f.Interpolate(in, out)` 把帧的序号从 `in` 中的帧映射到 `out` 中的值，沿着 `Interpolation` 的 `Easing`（`ui` 的缓动之一，默认线性），超出范围时取端点值，除非 `Left` 或 `Right` 指定 `Extend` 或 `Identity`。`render.Interpolate` 映射任意数，`render.InterpolateColor` 映射到颜色。
+- `f.Interpolate(in, out)` 把 `f.Exact()` 从 `in` 中的帧映射到 `out` 中的值，沿着 `Interpolation` 的 `Easing`（`ui` 的缓动之一，默认线性），超出范围时取端点值，除非 `Left` 或 `Right` 指定 `Extend` 或 `Identity`。`render.Interpolate` 映射任意数，`render.InterpolateColor` 映射到颜色。
 - `f.Spring(ui.Bouncy.Spring)` 是一个从 0 到 1 的弹簧在这一帧所处的位置，过冲时超过 1：`ui` 的弹簧（`ui.Smooth`、`ui.Snappy`、`ui.Bouncy`，或任意 `ui.SpringOptions`，感知参数或物理参数皆可），轨迹与 `ui` 的动画相同。`f.SpringIn(o, 30)` 把它拉伸为在 30 帧内静止。
-- `f.Sequence(c, from, count, view)` 在从 `from` 开始的 `count` 帧内显示 `view`，放在一个铺满合成的图层里，叠在之前的图层之上，就像视频编辑器叠放片段；它的帧从 `from` 处的 0 开始计数。`f.Shift(from, count)` 给出同样的帧而不加图层，`f.Loop(n)` 给出每 `n` 帧循环一次的帧，`render.Layer(c)` 是一个单独的图层。
+- `f.Sequence(from, count, view)` 在从 `from` 开始的 `count` 帧内显示 `view`（使用 `ui.Show`），放在一个铺满合成的图层里，叠在之前的图层之上，就像视频编辑器叠放片段；它的帧从 `from` 处的 0 开始计数。`f.Shift(from, count)` 给出同样的帧而不加图层（`g.Shows()` 报告它是否处于活动状态），`f.Loop(n)` 给出每 `n` 帧循环一次的帧，`render.FrameAt(index, count, fps)` 为测试创建一个静态的帧，`render.Layer()` 创建一个单独的全尺寸图层。
 
 ```go
-View: func(c *ui.Context, f render.Frame) {
-	f.Sequence(c, 0, 60, func(f render.Frame) { title(c, f) })
-	f.Sequence(c, 45, 0, func(f render.Frame) { // to the end
-		s := f.Spring(ui.Snappy.Spring)
-		card(c).Translate(0, float32(80*(1-s)))
+View: func(f render.Frame) {
+	f.Sequence(0, 60, func(f render.Frame) { title(f) })
+	f.Sequence(45, 0, func(f render.Frame) { // to the end
+		card().Style(s.Y(func() float32 {
+			in := f.Spring(ui.Snappy.Spring)
+			return float32(80 * (1 - in))
+		}))
 	})
 },
 ```
 
-每一帧都在它自己的时间重新构建，视图的时钟读到的就是这个时间，所以 `ui` 自己的动画也随视频移动：`Transition`、开关的打开、元素上的 `AnimateTo` 和 `Spring`、`Context.After`。无论一帧需要多长时间制作，它们都处在屏幕上那一时刻应在的位置。由于它们从之前的帧显示的状态继续移动，只渲染部分帧（`Options.From`）时，会先构建之前的帧，但不绘制。
+每一帧都把视图的时钟拨到它自己的时间，所以 `ui` 自己的动画也随视频移动：`ui.Transition`、开关的打开、`Context.After`，以及跟随 `Painter.Now` 的绘制。无论一帧需要多长时间制作，它们都处在屏幕上那一时刻应在的位置。由于它们从之前的帧显示的状态继续移动，只渲染部分帧（`Options.From`）时，会先逐帧走过之前的帧，但不绘制。
 
-视图每次构建同一帧时必须得到相同的结果：`Video` 在绘制之前会先把所有帧构建一遍来混音，预览在跳转时也会再次构建。渲染之前先加载视图显示的内容，图片、字体、数据；从帧读取时间，而不是用 `time.Now`。
+视图每次显示同一帧时必须得到相同的结果：`Video` 在绘制之前会先把所有帧走一遍来混音，每个工作者在自己的 `ui.Recorder` 上运行一次 `View`。渲染之前先加载视图显示的内容，图片、字体、数据；从帧读取时间，而不是用 `time.Now`。
 
 ## 多核
 
 渲染时同时绘制多帧，每帧在自己的工作者上绘制：共 `Options.Workers` 个，默认是核心数的一半，最多 4 个；没有运动模糊的视频例外，它一次只绘制一帧。*n* 个工作者中的第 *k* 个绘制第 *k*、*k*+*n*、*k*+2*n*……帧，这些帧按顺序交给编码器，写入同一个文件。每个工作者用自己的 `ui.Recorder` 构建最后一帧之前的每一帧，只绘制属于自己的那些，所以 `ui` 的动画处在单线程渲染时所在的位置，无论工作者有多少，帧都相同。构建一帧的开销只是绘制、读回和编码它的一小部分，而这些由工作者同时完成：在 Apple M5 上，带运动模糊或交给 `Frames` 时，每秒的帧数是原来的两倍。没有运动模糊的视频用一个工作者就能达到系统编码器接收帧的速度，内存只占四个工作者的四分之一，而且在 macOS 上 Metal 直接绘制进编码器的缓冲区。
 
-这样视图会同时在多个 goroutine 上运行。它读取的内容，`Sound`、图片、渲染前加载的数据，都不能修改。如果视图在帧与帧之间保存自己的状态，比如计数器、缓存、第一次绘制时才加载的图片，请设置 `Workers: 1`，在一个线程上构建并绘制每一帧。要发现视图意外共享的状态，可以在测试中用多个工作者渲染合成（通过 `render.Frames` 或 `render.Still`），并用 `go test -race` 运行。工作者多于一个时，Metal 不再直接绘制进编码器的缓冲区：帧会被读回，就像 Direct3D 和 OpenGL 那样。
+这样视图会同时在多个 goroutine 上运行。它读取的内容，`Sound`、图片、渲染前加载的数据，都不能修改。如果视图在帧与帧之间保存自己的状态，比如计数器、缓存、第一次绘制时才加载的图片，请设置 `Workers: 1`，在一个线程上构建并绘制每一帧。要发现视图意外共享的状态，可以在测试中用多个工作者渲染合成（通过 `render.Frames` 或 `render.Still`），并用 `go test -race` 运行。工作者多于一个时，Metal 不再直接绘制进编码器的缓冲区：帧会被读回，就像 Direct3D 和 Vulkan 那样。
 
 ## 静止的帧
 
@@ -67,19 +74,21 @@ View: func(c *ui.Context, f render.Frame) {
 comp.MotionBlur = render.MotionBlur{Samples: 6}
 ```
 
-采样的时间落在帧与帧之间，`f.Exact()` 给出带小数的帧位置：随 `Interpolate`、`Spring`、`Seconds` 或 `Exact` 运动的内容会被模糊，跟随时钟的 `ui` 自带动画也会；随整数 `f.Index` 运动的内容则不会。每个采样都要构建并绘制，所以一帧的开销是 `Samples` 倍；采样在内存中用所有核心求平均。
+采样的时间落在帧与帧之间，`f.Exact()` 给出带小数的帧位置：随 `Interpolate`、`Spring`、`Seconds` 或 `Exact` 运动的内容会被模糊，跟随时钟的 `ui` 自带动画也会；随整数 `f.Index()` 运动的内容则不会。每个采样都要走一遍并绘制，所以一帧的开销是 `Samples` 倍；采样在内存中用所有核心求平均。
 
 ## 声音
 
-`f.Audio(sound)` 在这一帧播放一段声音，从它在合成（或播放它的序列）的这一帧所处的位置开始：在 `Sequence` 中播放的声音随序列一起开始。视图在每个听得到声音的帧里播放它，就像在每个看得到元素的帧里显示它：
+`f.Audio(sound)` 从 `f`（合成，或播放它的序列）的第 0 帧开始播放一段声音，持续到调用它的视图或 `Sequence` 结束为止：在 `Sequence` 中播放的声音随序列进入而开始，随序列结束而停止。在视图或序列挂载时调用一次 `f.Audio`，就像创建元素一样：
 
 ```go
 music, err := render.OpenSound("music.mp3") // with _ "github.com/egoist/mygo/audio/mp3"
 ...
-f.Audio(music, render.AudioOptions{Volume: f.Interpolate([]float64{0, 30}, []float64{0, 1})})
+f.Audio(music, render.AudioOptions{
+	VolumeFunc: func() float64 { return f.Interpolate([]float64{0, 30}, []float64{0, 1}) },
+})
 ```
 
-`AudioOptions` 设置它的 `Volume`（可以逐帧变化，并在每一帧内平滑过渡）、开始播放的位置 `Start`，以及 `Loop`。`OpenSound` 和 `DecodeSound` 把 `audio` 包注册的格式（WAV；导入相应的包后还有 MP3、Ogg Vorbis、FLAC 和 AAC）解码到内存；`SoundOf` 接受应用自己生成的采样；`NewSound` 解码一个 `audio.Decoder`。任意采样率的声音都会重采样为 48 kHz 立体声，混音后以 AAC 编码进视频，WebM 中则用 Opus。帧中没有播放声音的视频没有音轨。
+`AudioOptions` 设置恒定的 `Volume`（为 0 时取 1）或逐帧的 `VolumeFunc`（在每一帧内平滑过渡，用于淡入淡出）、开始播放的位置 `Start`，以及 `Loop`。`OpenSound` 和 `DecodeSound` 把 `audio` 包注册的格式（WAV；导入相应的包后还有 MP3、Ogg Vorbis、FLAC 和 AAC）解码到内存；`SoundOf` 接受应用自己生成的采样；`NewSound` 解码一个 `audio.Decoder`。任意采样率的声音都会重采样为 48 kHz 立体声，混音后以 AAC 编码进视频，WebM 中则用 Opus。帧中没有播放声音的视频没有音轨。
 
 ## 渲染
 
@@ -91,7 +100,7 @@ f.Audio(music, render.AudioOptions{Volume: f.Interpolate([]float64{0, 30}, []flo
 
 ## 编解码器与平台
 
-帧在 macOS 上由 Metal 绘制，在 Windows 上由 Direct3D 11 绘制，在 Linux 上由 OpenGL 通过不需要显示器的 EGL（Mesa 的 surfaceless 平台）绘制。在 macOS 上，Metal 把每一帧直接画进编码器接收的像素缓冲区，也就是一个 IOSurface：没有任何帧经过内存复制。没有 GPU、只有软件光栅化器的系统（Linux 上的 llvmpipe、Windows 上的 WARP），在 `Auto` 下用 MyGo 自己的 CPU 渲染器绘制，它只重绘帧与帧之间变化的部分，在这种情况下更快。
+帧在 macOS 上由 Metal 绘制，在 Windows 上由 Direct3D 11 绘制，在 Linux 上由 Vulkan 在没有窗口的情况下绘制。在 macOS 上，Metal 把每一帧直接画进编码器接收的像素缓冲区，也就是一个 IOSurface：没有任何帧经过内存复制。没有 GPU、只有软件光栅化器的系统（Linux 上的 lavapipe、Windows 上的 WARP），在 `Auto` 下用 MyGo 自己的 CPU 渲染器绘制，它只重绘帧与帧之间变化的部分，在这种情况下更快；`GPU` 则使用该光栅化器。
 
 | 编解码器 | macOS（AVFoundation） | Windows（Media Foundation） | Linux（GStreamer） |
 | --- | --- | --- | --- |
@@ -106,15 +115,17 @@ f.Audio(music, render.AudioOptions{Volume: f.Interpolate([]float64{0, 30}, []flo
 
 ## 预览
 
-`render.NewPlayer(comp)` 返回合成的 `ui.VideoPlayer`，用 `ui.Video` 在窗口中显示，便于在制作视频时预览：它的帧就是视频的帧，到期时在 CPU 上绘制；跳转时，会构建目标帧之前的帧而不绘制它们。它不播放声音。
+`render.NewPlayer(comp)` 返回合成的 `ui.VideoPlayer`，供 `ui.Video` 在制作视频的同时在窗口中显示：它的帧就是视频的帧，到期时在 CPU 上绘制；跳转时会构建目标帧之前的各帧，但不绘制它们。它不播放声音。合成的视图与窗口共享信号图，所以它的帧在主线程上构建，与窗口的帧轮流进行，并在播放器的 goroutine 上绘制。
 
 ```go
 player, err := render.NewPlayer(comp)
-...
-ui.Video(c, player).FillWidth()
+if err != nil {
+	log.Fatal(err)
+}
+ui.Video(player).Style(s.Width(s.Fill))
 ```
 
-`go run ./examples/render -preview` 显示它，并提供暂停和跳转的控件。
+`go run ./examples/render -preview` 显示它，并带有暂停和跳转的控件。
 
 ## 速度
 

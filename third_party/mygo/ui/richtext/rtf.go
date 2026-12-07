@@ -4,8 +4,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // ParseRTF returns the attributed text of a document in Rich Text Format,
@@ -248,11 +246,11 @@ func (r *rtfReader) control(word string, num int, hasNum bool) {
 	case "pard":
 		st.para = ParagraphStyle{}
 	case "ql", "qj":
-		st.para.Align = ui.Start
+		st.para.Align = AlignStart
 	case "qc":
-		st.para.Align = ui.Center
+		st.para.Align = AlignCenter
 	case "qr":
-		st.para.Align = ui.End
+		st.para.Align = AlignEnd
 	case "plain":
 		st.a, st.hide = Attributes{}, false
 	case "b":

@@ -2,8 +2,6 @@ package mygo
 
 import (
 	"os"
-
-	"github.com/egoist/mygo/internal/surface"
 )
 
 // production is set to "1" by `mygo build` through
@@ -39,7 +37,7 @@ func takeDevMarker() {
 	}
 	os.Unsetenv("MYGO_DEV")
 	if v == "1" && production != "1" {
-		devLaunched, surface.DevLaunched = true, true
+		devLaunched = true
 	}
 }
 

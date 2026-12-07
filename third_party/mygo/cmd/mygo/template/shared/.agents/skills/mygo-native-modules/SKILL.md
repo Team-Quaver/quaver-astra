@@ -34,7 +34,7 @@ does not run there.
 1. Change the Go interface in `<name>.go`: the contract. `//mygo:native`
    marks an entry point (the package gets `New<T>()`), `//mygo:mainthread`
    runs methods on the main thread, embedding `native.View` makes the
-   implementation a view that `ui.NativeView(c, v)` shows (an `NSView` or
+   implementation a view that `ui.NativeView(v)` shows (an `NSView` or
    `UIView` in Swift, an `android.view.View` in Kotlin), and
    `native.NewError("code")` declares errors the implementation returns
    as `<Module>Error`.

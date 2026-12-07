@@ -3,154 +3,76 @@
 package shader
 
 import (
-	"runtime"
 	"testing"
 
-	"github.com/egoist/mygo/internal/gpu/gl"
 	"github.com/egoist/mygo/internal/gpu/gputest"
+	"github.com/egoist/mygo/internal/gpu/vulkan"
+	"github.com/egoist/mygo/internal/scene"
 )
 
-// TestOpenGL checks that OpenGL 3.3 and OpenGL ES 3.0 draw a shader, its
-// uniforms and its images, a bitmap and a canvas, as the CPU does.
-func TestOpenGL(t *testing.T) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	s := MustCompile(testSource)
-	for _, es := range []bool{false, true} {
-		sc := testScene(s)
-		o, err := gl.NewOffscreen(es, sc.Width, sc.Height)
-		if err != nil {
-			t.Skip(err)
-		}
-		t.Log(o.Info())
-		pix, err := o.Render(sc)
-		o.Release()
-		if err != nil {
-			t.Fatal(err)
-		}
-		name := "ui-shader-gl"
-		if es {
-			name += "-es"
-		}
-		gputest.Compare(t, name, pix, sc.Width*4, sc)
-	}
-}
-
-// TestOpenGLBools checks that OpenGL reads bool uniforms as the CPU does.
-func TestOpenGLBools(t *testing.T) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	sc := boolScene()
-	o, err := gl.NewOffscreen(false, sc.Width, sc.Height)
+// vulkanRender draws sc with Vulkan, skipping the test where there is no
+// device.
+func vulkanRender(t *testing.T, sc *scene.Scene) []byte {
+	t.Helper()
+	o, err := vulkan.NewOffscreen()
 	if err != nil {
 		t.Skip(err)
 	}
 	defer o.Release()
+	t.Log(o.Info())
 	pix, err := o.Render(sc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gputest.Compare(t, "ui-shader-gl-bools", pix, sc.Width*4, sc)
+	return pix
 }
 
-// TestOpenGLDfdy checks that dfdy grows downward on OpenGL, in a canvas
-// and in the frame, whose rows go up.
-func TestOpenGLDfdy(t *testing.T) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	for _, es := range []bool{false, true} {
-		sc := dfdyScene()
-		o, err := gl.NewOffscreen(es, sc.Width, sc.Height)
-		if err != nil {
-			t.Skip(err)
-		}
-		pix, err := o.Render(sc)
-		o.Release()
-		if err != nil {
-			t.Fatal(err)
-		}
-		checkDfdy(t, pix, sc.Width*4)
-	}
+// TestVulkan checks that Vulkan draws a shader, its uniforms and its
+// images, a bitmap and a canvas, as the CPU does.
+func TestVulkan(t *testing.T) {
+	sc := testScene(MustCompile(testSource))
+	gputest.Compare(t, "ui-shader-vulkan", vulkanRender(t, sc), sc.Width*4, sc)
 }
 
-// TestOpenGLMasked checks that OpenGL fills mask glyphs with a shader, as
+// TestVulkanBools checks that Vulkan reads bool uniforms as the CPU does.
+func TestVulkanBools(t *testing.T) {
+	sc := boolScene()
+	gputest.Compare(t, "ui-shader-vulkan-bools", vulkanRender(t, sc), sc.Width*4, sc)
+}
+
+// TestVulkanDfdy checks that dfdy grows downward on Vulkan, in a canvas
+// and in the frame.
+func TestVulkanDfdy(t *testing.T) {
+	sc := dfdyScene()
+	checkDfdy(t, vulkanRender(t, sc), sc.Width*4)
+}
+
+// TestVulkanMasked checks that Vulkan fills mask glyphs with a shader, as
 // text and paths, as the CPU does.
-func TestOpenGLMasked(t *testing.T) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	for _, es := range []bool{false, true} {
-		sc := maskedScene(MustCompile(maskedSource))
-		o, err := gl.NewOffscreen(es, sc.Width, sc.Height)
-		if err != nil {
-			t.Skip(err)
-		}
-		pix, err := o.Render(sc)
-		o.Release()
-		if err != nil {
-			t.Fatal(err)
-		}
-		gputest.Compare(t, "ui-shader-gl-masked", pix, sc.Width*4, sc)
-	}
+func TestVulkanMasked(t *testing.T) {
+	sc := maskedScene(MustCompile(maskedSource))
+	gputest.Compare(t, "ui-shader-vulkan-masked", vulkanRender(t, sc), sc.Width*4, sc)
 }
 
-// TestOpenGLEffect checks that OpenGL draws an effect's shader from its
+// TestVulkanEffect checks that Vulkan draws an effect's shader from its
 // content, as the CPU does.
-func TestOpenGLEffect(t *testing.T) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	for _, es := range []bool{false, true} {
-		for name, sc := range effectScenes(MustCompile(effectSource)) {
-			o, err := gl.NewOffscreen(es, sc.Width, sc.Height)
-			if err != nil {
-				t.Skip(err)
-			}
-			pix, err := o.Render(sc)
-			o.Release()
-			if err != nil {
-				t.Fatal(err)
-			}
-			gputest.Compare(t, "ui-shader-gl-effect-"+name, pix, sc.Width*4, sc)
-		}
+func TestVulkanEffect(t *testing.T) {
+	for name, sc := range effectScenes(MustCompile(effectSource)) {
+		gputest.Compare(t, "ui-shader-vulkan-effect-"+name, vulkanRender(t, sc), sc.Width*4, sc)
 	}
 }
 
-// TestOpenGLBackdrop checks that OpenGL gives a shader its backdrop, as
+// TestVulkanBackdrop checks that Vulkan gives a shader its backdrop, as
 // the CPU does.
-func TestOpenGLBackdrop(t *testing.T) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	for _, es := range []bool{false, true} {
-		for name, sc := range backdropCases() {
-			o, err := gl.NewOffscreen(es, sc.Width, sc.Height)
-			if err != nil {
-				t.Skip(err)
-			}
-			pix, err := o.Render(sc)
-			o.Release()
-			if err != nil {
-				t.Fatal(err)
-			}
-			gputest.Compare(t, "ui-shader-gl-backdrop-"+name, pix, sc.Width*4, sc)
-		}
+func TestVulkanBackdrop(t *testing.T) {
+	for name, sc := range backdropCases() {
+		gputest.Compare(t, "ui-shader-vulkan-backdrop-"+name, vulkanRender(t, sc), sc.Width*4, sc)
 	}
 }
 
-// TestOpenGLInstances checks that OpenGL draws the quads of one draw
+// TestVulkanInstances checks that Vulkan draws the quads of one draw
 // (DrawInstances), each with its data and index, as the CPU does.
-func TestOpenGLInstances(t *testing.T) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	for _, es := range []bool{false, true} {
-		sc := instancesScene(MustCompile(instancesSource))
-		o, err := gl.NewOffscreen(es, sc.Width, sc.Height)
-		if err != nil {
-			t.Skip(err)
-		}
-		pix, err := o.Render(sc)
-		o.Release()
-		if err != nil {
-			t.Fatal(err)
-		}
-		gputest.Compare(t, "ui-shader-gl-instances", pix, sc.Width*4, sc)
-	}
+func TestVulkanInstances(t *testing.T) {
+	sc := instancesScene(MustCompile(instancesSource))
+	gputest.Compare(t, "ui-shader-vulkan-instances", vulkanRender(t, sc), sc.Width*4, sc)
 }

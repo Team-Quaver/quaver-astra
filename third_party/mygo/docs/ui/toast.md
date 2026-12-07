@@ -2,116 +2,87 @@
 
 <!-- preview toast 300 -->
 
-`c.Toast` shows a message near the bottom of the window for a few seconds,
-as the outcome of what the user just did:
+`c.Toast` shows a brief message near the bottom of the window, as the
+outcome of what the user just did. Get the window's `*ui.Context` with
+`ui.Current()`:
 
 ```go
-if ui.Button(c, "Save").Clicked() {
-	app.save()
+c := ui.Current()
+
+ui.Button("Save").OnClick(func() {
+	save()
 	c.Toast("Saved")
-}
+})
 ```
 
-`c.ToastAction` shows one with a button, as Undo after deleting, for longer:
-the button runs the action, on the main thread as the view does, and closes
-the toast; Tab reaches it.
+`c.ToastAction` shows a message with an action button for twice as long
+(8 seconds), such as Undo after deleting. Clicking the button closes the
+toast and runs the action on the main thread:
 
 ```go
-app.trash(note)
-c.ToastAction("Note deleted", "Undo", func() { app.restore(note) })
+ui.Button("Delete").OnClick(func() {
+	trash(note)
+	c.ToastAction("Note deleted", "Undo", func() { restore(note) })
+})
 ```
 
-A message already showing shows anew; others stack above it, the newest
-three showing, while older ones wait hidden, their time running. The time
-of the toasts stops while the pointer rests on them or the keyboard focus is
-in them, and runs on while the window is in the background (see
-[below](#in-the-background)). Escape closes the toast the focus is in.
-Toasts have a slightly translucent fill, which the window shows through, and
-fade in and out.
+Adding a toast with an ID already showing replaces it and restarts its
+timer. Up to three toasts show at once (the newest three), while older
+ones wait hidden with their timers still running. Resting the pointer on
+the toasts or focusing a toast's action button pauses all toast timers;
+pressing Escape while focused on a toast's button closes that toast. The
+pointer passes through the area around the toasts to the view behind.
 
-A toast takes the theme's `Inverse` and `InverseText` colors, its text and
-background turned over unless the theme sets them (see
-[themes](styling.md#themes)).
+Toasts use the window's clock, so in tests `tt.Advance` advances their
+timers.
 
 ## Adding and closing toasts
 
-`c.AddToast` shows a `ui.Toast`, as Base UI's toast manager adds one, and
-returns its ID; `c.Toast` and `c.ToastAction` are `AddToast` with the
-message as the ID and the title:
+`c.AddToast` shows a `ui.Toast` and returns its ID (`c.Toast` and
+`c.ToastAction` are shorthands for it):
 
 ```go
 id := c.AddToast(ui.Toast{
 	Title:       "Uploading",
 	Description: "report.pdf",
-	Timeout:     -1, // until closed
+	Timeout:     -1, // stay until closed
 })
-// ...
+// Later, when done:
 c.CloseToast(id)
 ```
 
 | Field | What it does |
 |---|---|
-| `ID` | names the toast: adding one with the ID of a toast showing changes that toast, which shows anew; one is made up when empty |
-| `Title`, `Description` | what it says, which screen readers read out as it shows |
-| `Type` | what kind of toast it is, as `"error"`, for the look to tell |
-| `Timeout` | how long it shows: 2.5 seconds when zero, until closed when negative |
-| `Action`, `OnAction` | a button that runs `OnAction` and closes the toast |
-| `OnClose` | runs as it closes: its time over, or the user, its action or `CloseToast` closed it |
-| `Data` | what else the look needs |
+| `ID` | Names the toast; adding one with the ID of an open toast replaces it and restarts its timer. Generated when empty. |
+| `Title`, `Description` | The main line and optional secondary text. |
+| `Type` | Kind of toast; `"error"` shows in `s.Palette.Danger` with `s.Palette.AccentText`. |
+| `Timeout` | How long it shows: 4 seconds when zero, until closed when negative. |
+| `Action`, `OnAction` | An optional button that closes the toast and runs `OnAction`. |
+| `OnClose` | Runs when the toast closes (timeout, action, Escape or `CloseToast`). |
 
 `c.CloseToast("")` closes every toast.
 
-## In the background
+## Custom toasts
 
-A toast's time runs on while the window is in the background or hidden,
-since a toast tells news that goes stale, as a tray app's whose main window
-stays hidden while a download or a restart finishes. A toast whose time is
-over by the time the window shows again closes on that frame, running its
-`OnClose`, without showing. The pointer resting on the toasts still stops
-their time, and so does the keyboard focus in them while the window has it.
-A message the user must see shows until it is closed (a negative
-`Timeout`).
-
-## Without a look
-
-`ToastViewportBase` builds the window's toasts with a look of your own, in
-place of the theme's, as Base UI's Toast parts do: its `fn` styles the
-viewport, a column covering the window that the pointer goes through, which
-holds the toasts at its bottom (`Justify` and `AlignItems` move them), and
-builds each toast showing with `ToastBase`, whose `Root` assistive
-technology sees as a status, and whose `ActionButton` and `CloseButton` run
-the action and close it. Call it once in the view, wherever. Toasts in the
-bottom right corner:
+`ui.ToastViewportBase` shows the toasts of `c.AddToast` with a look of
+your own: `viewport` styles and places the column holding them, and
+`toast` fills each one, from its fields and with its `ActionButton`,
+`CloseButton` and `Dismiss`. Call it in the view, before toasts show:
 
 ```go
-ui.ToastViewportBase(c, func(viewport ui.Element, toasts []ui.Toast) {
-	viewport.Padding(16).AlignItems(ui.End).Gap(8)
-	for _, t := range toasts {
-		toast := ui.ToastBase(c, t)
-		toast.Root.Row().Gap(12).Padding(10, 14).Radius(8).Background(surface).Border(1, border)
-		toast.Root.Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 8}, Exit: &ui.Motion{}})
-		toast.Root.Children(func() {
-			if t.Type == "error" {
-				ui.Icon(c, alert).TextColor(danger)
-			}
-			ui.Text(c, t.Title).Grow(1)
-			if t.Action != "" {
-				toast.ActionButton().Children(func() { ui.Text(c, t.Action) })
-			}
-			toast.CloseButton().Label("Close").Children(func() { ui.Icon(c, x) })
-		})
+ui.ToastViewportBase(func(v ui.Element) {
+	v.Style(s.Position(s.Absolute), s.Top(12), s.Right(12), s.Gap(8))
+}, func(t ui.ToastParts) {
+	t.Root.Style(s.Padding(10), s.Radius(10), s.Background(s.Palette.Surface))
+	ui.Text(t.Title)
+	if t.Action != "" {
+		t.ActionButton().Children(func() { ui.Text(t.Action) })
 	}
 })
 ```
 
-`toasts` are those showing, the newest three, oldest first. `toast.Left()`
-is how long one shows still, to count down, 0 for one showing until closed.
-The time and the pausing are the same as with the theme's look. The
-viewport stays while no toast shows, for the last one to go with its exit
-transition.
-
 ## Accessibility
 
-Screen readers read a toast's title and description as it shows (see
-[announcements](accessibility.md#announcements)); assistive technology sees
-it as a status, which holds its buttons.
+Assistive technology sees each toast as a status (`RoleStatus`) named by
+its title, holding its action button if present, and screen readers read
+its title and description out as it shows.

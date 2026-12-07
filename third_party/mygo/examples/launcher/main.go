@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -38,112 +39,147 @@ const (
 
 var searchIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`))
 
-// launcher holds what the panel shows. It is read and changed on the main
-// thread, by the view and the callbacks of the app, the tray and the
-// shortcut; the apps come from a goroutine through Window.Update.
+// launcher holds what the panel shows, in signals. It is read and changed
+// on the main thread, by the view and the callbacks of the app, the tray
+// and the shortcut; the apps come from a goroutine through Window.Update.
 type launcher struct {
 	panel    *mygo.Window
 	tray     *mygo.Tray
 	shortcut string
 
-	apps    []mygo.InstalledApp
-	results []mygo.InstalledApp
-	query   string
-	chosen  int
-	list    ui.ListState
-	input   ui.Handle
+	apps    *ui.Signal[[]mygo.InstalledApp]
+	query   *ui.Signal[string]
+	loading *ui.Signal[bool]
+	// results are the apps matching the query, best first, and chosen
+	// the path of the one Enter opens.
+	results *ui.Memo[[]mygo.InstalledApp]
+	chosen  *ui.Signal[string]
+	list    *ui.ListElement[mygo.InstalledApp, string]
+	input   ui.Element
 	icons   map[string]*ui.Bitmap // by app path; nil where the app has none
-	loading bool
 	// quitting is set while the app quits, when the panel closes rather
 	// than hides.
 	quitting bool
+	// launch opens an app, and hide hides the panel: the system's and the
+	// window's, but in tests.
+	launch func(mygo.InstalledApp) error
+	hide   func()
+	// icon draws an app's icon, nil for none.
+	iconOf func(app mygo.InstalledApp) *ui.Bitmap
 }
 
-func (l *launcher) view(c *ui.Context) {
-	t := c.Theme()
-	root := c.Root()
-	if c.Vibrancy() {
-		root.Background(ui.Transparent) // the material shows through
-	} else {
-		root.Background(t.Background)
+func newLauncher() *launcher {
+	l := &launcher{
+		apps:    ui.NewSignalFunc[[]mygo.InstalledApp](nil, nil),
+		query:   ui.NewSignal(""),
+		loading: ui.NewSignal(false),
+		chosen:  ui.NewSignal(""),
+		icons:   map[string]*ui.Bitmap{},
+		launch:  mygo.Shell.LaunchApp,
 	}
-	// An Escape left to the panel closes it, which hides it (ready): with
-	// a query, Escape clears it first.
-	if l.query != "" && c.Shortcut(0, ui.KeyEscape) {
-		l.query = ""
-		l.filter()
-	}
-	if c.Shortcut(0, ui.KeyDown) {
-		l.choose(l.chosen + 1)
-	}
-	if c.Shortcut(0, ui.KeyUp) {
-		l.choose(l.chosen - 1)
-	}
-	if c.Shortcut(0, ui.KeyEnter) {
-		l.open()
-	}
-	c.OnShortcut(ui.Cmd, ui.KeyQ, mygo.App.Quit)
+	l.hide = func() { l.panel.Hide() }
+	l.iconOf = l.icon
+	return l
+}
 
-	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).Padding(16, 18).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, searchIcon).FontSize(20).TextColor(t.TextMuted)
-			input := ui.TextInputBase(c, &l.query).Bind(&l.input).Grow(1).FontSize(22).
-				Placeholder("Search apps").Label("Search apps")
-			if input.Changed() {
-				l.filter()
-			}
+var (
+	page    = s.Of(s.Width(s.Fill), s.Height(s.Fill))
+	search  = s.Of(s.Direction(s.Horizontal), s.Padding(16, 18), s.Gap(12), s.Align(s.Center))
+	glass   = s.Of(s.FontSize(20), s.TextColor(s.Palette.TextMuted))
+	input   = s.Of(s.Grow(1), s.FontSize(22), s.Background(s.Transparent), s.BorderColor(s.Transparent), s.Focused(s.BorderColor(s.Transparent)))
+	results = s.Of(s.Grow(1), s.Height(0))
+	list    = s.Of(s.Grow(1), s.Padding(6), s.Background(s.Transparent))
+	empty   = s.Of(s.Position(s.Absolute), s.Top(6), s.Left(6), s.Padding(16), s.TextColor(s.Palette.TextMuted))
+	footer  = s.Of(s.Direction(s.Horizontal), s.Padding(8, 16), s.Gap(16))
+	hint    = s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+	row     = s.Of(s.Direction(s.Horizontal), s.Padding(6, 10), s.Gap(12), s.Align(s.Center), s.Radius(8), s.Width(s.Fill))
+	// The chosen row shows the accent whether the list or the search field
+	// has the focus: the field takes the keys.
+	rowChosen = s.Of(row, s.Background(s.Palette.Accent.Alpha(0.85)), s.TextColor(s.Palette.AccentText))
+	icon      = s.Of(s.Width(iconSize), s.Height(iconSize), s.NoShrink(true))
+	names     = s.Of(s.Grow(1), s.Gap(1))
+	name      = s.SingleLine(true)
+	place     = s.Of(s.FontSize(11), s.SingleLine(true), s.Opacity(0.75))
+	rowStyle  = s.Of(s.Padding(0), s.Background(s.Transparent))
+)
+
+func (l *launcher) view() {
+	c := ui.Current()
+	l.results = ui.NewMemoFunc(func() []mygo.InstalledApp { return filter(l.apps.Get(), l.query.Get()) }, slices.Equal)
+	// The first result is chosen as the results change.
+	ui.WatchFunc(l.results.Get, func(r, _ []mygo.InstalledApp) {
+		if len(r) > 0 {
+			l.chosen.Set(r[0].Path)
+		} else {
+			l.chosen.Set("")
+		}
+	}, slices.Equal)
+	vibrant := c.Vibrancy()
+	c.Root().Style(s.Dynamic(func() s.Attr {
+		if vibrant.Get() {
+			return s.Background(s.Transparent) // the material shows through
+		}
+		return s.Attr{}
+	}))
+	// An Escape left to the panel clears the query, or hides the panel.
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		if l.query.Peek() != "" {
+			l.query.Set("")
+		} else {
+			l.hide()
+		}
+	})
+	ui.Shortcut(0, ui.KeyDown, func() { l.move(1) })
+	ui.Shortcut(0, ui.KeyUp, func() { l.move(-1) })
+	ui.Shortcut(0, ui.KeyEnter, l.open)
+	ui.Shortcut(ui.Cmd, ui.KeyQ, mygo.App.Quit)
+
+	ui.Column().Style(page).Children(func() {
+		ui.Row().Style(search).Children(func() {
+			ui.Icon(searchIcon).Style(glass)
 			// The input takes Enter while it has the focus, before the
 			// shortcut above.
-			if input.Submitted() {
-				l.open()
-			}
+			l.input = ui.TextInput(l.query).Placeholder("Search apps").OnSubmit(l.open).
+				Label("Search apps").Style(input)
 		})
-		ui.Divider(c)
-		l.list.Selected = &l.chosen
-		l.list.KeepAccent = true // the search field takes the keys
-		l.list.Key = func(i int) any { return l.results[i].Path }
-		l.list.Label = func(i int) string { return l.results[i].Name }
-		list := ui.List(c, &l.list, len(l.results), func(i int) { l.row(c, i) }).Grow(1).Padding(6).Children(func() {
-			if len(l.results) == 0 {
-				msg := "No apps found"
-				if l.loading {
-					msg = "Finding apps…"
-				}
-				ui.Text(c, msg).TextColor(t.TextMuted).Padding(16)
-			}
+		ui.Divider()
+		ui.Box().Style(results).Children(func() {
+			l.list = ui.List(l.results, func(a mygo.InstalledApp) string { return a.Path }, l.row).
+				Select(l.chosen).RowLabel(func(a mygo.InstalledApp) string { return a.Name }).
+				RowStyle(rowStyle).OnActivate(func(mygo.InstalledApp) { l.open() }).Style(list)
+			ui.Show(func() bool { return len(l.results.Get()) == 0 }, func() {
+				ui.Text(func() string {
+					if l.loading.Get() {
+						return "Finding apps…"
+					}
+					return "No apps found"
+				}).Style(empty)
+			})
 		})
-		if list.Submitted() {
-			l.open()
-		}
-		ui.Divider(c)
-		ui.Row(c).Padding(8, 16).Gap(16).Children(func() {
-			ui.Text(c, keys(l.shortcut)+" to show or hide").FontSize(11).TextColor(t.TextMuted).Grow(1)
-			ui.Text(c, "↑↓ Choose   ↵ Open   esc Close").FontSize(11).TextColor(t.TextMuted)
+		ui.Divider()
+		ui.Row().Style(footer).Children(func() {
+			ui.Text(keys(l.shortcut)+" to show or hide").Style(hint, s.Grow(1))
+			ui.Text("↑↓ Choose   ↵ Open   esc Close").Style(hint)
 		})
 	})
 }
 
 // row shows an app with its icon, its name, and where it is.
-func (l *launcher) row(c *ui.Context, i int) {
-	app := l.results[i]
-	t := c.Theme()
-	bg := ui.Transparent
-	if i == l.chosen {
-		bg = t.Accent.Alpha(0.85)
-	}
-	text, muted := t.Text, t.TextMuted
-	if i == l.chosen {
-		text, muted = t.AccentText, t.AccentText.Alpha(0.75)
-	}
-	ui.Row(c).Padding(6, 10).Gap(12).AlignItems(ui.Center).Radius(8).Background(bg).Children(func() {
-		if icon := l.icon(app); icon != nil {
-			ui.Image(c, icon).Size(iconSize, iconSize)
-		} else {
-			ui.Avatar(c, app.Name, nil).Size(iconSize, iconSize) // its initial
+func (l *launcher) row(app mygo.InstalledApp, r ui.ListRow) {
+	ui.Row().Style(s.Dynamic(func() s.Attr {
+		if r.Selected() {
+			return rowChosen
 		}
-		ui.Column(c).Grow(1).Gap(1).Children(func() {
-			ui.Text(c, app.Name).TextColor(text).SingleLine()
-			ui.Text(c, where(app)).FontSize(11).TextColor(muted).SingleLine()
+		return row
+	})).Children(func() {
+		if bitmap := l.iconOf(app); bitmap != nil {
+			ui.Image(bitmap).Style(icon)
+		} else {
+			ui.Avatar(app.Name, nil).Style(icon) // its initial
+		}
+		ui.Column().Style(names).Children(func() {
+			ui.Text(app.Name).Style(name)
+			ui.Text(where(app)).Style(place)
 		})
 	})
 }
@@ -201,24 +237,24 @@ func (l *launcher) icon(app mygo.InstalledApp) *ui.Bitmap {
 // filter ranks the apps matching the query: names starting with it first,
 // then those with a word starting with it, those containing it, and those
 // with its letters in order, as "vsc" finds Visual Studio Code.
-func (l *launcher) filter() {
-	q := strings.ToLower(strings.TrimSpace(l.query))
+func filter(apps []mygo.InstalledApp, query string) []mygo.InstalledApp {
+	q := strings.ToLower(strings.TrimSpace(query))
 	type ranked struct {
 		app  mygo.InstalledApp
 		rank int
 	}
 	var found []ranked
-	for _, app := range l.apps {
+	for _, app := range apps {
 		if r := rank(strings.ToLower(app.Name), q); r >= 0 {
 			found = append(found, ranked{app, r})
 		}
 	}
 	slices.SortStableFunc(found, func(a, b ranked) int { return cmp.Compare(a.rank, b.rank) })
-	l.results = l.results[:0]
+	var results []mygo.InstalledApp
 	for _, f := range found {
-		l.results = append(l.results, f.app)
+		results = append(results, f.app)
 	}
-	l.choose(0)
+	return results
 }
 
 func rank(name, q string) int {
@@ -241,23 +277,30 @@ func rank(name, q string) int {
 	return 3
 }
 
-func (l *launcher) choose(i int) {
-	l.chosen = max(0, min(i, len(l.results)-1))
-	if len(l.results) > 0 {
-		l.list.ScrollIntoView(l.chosen)
+// move chooses the result by from the chosen one.
+func (l *launcher) move(by int) {
+	results := l.results.Peek()
+	if len(results) == 0 {
+		return
 	}
+	i := slices.IndexFunc(results, func(a mygo.InstalledApp) bool { return a.Path == l.chosen.Peek() })
+	i = max(0, min(i+by, len(results)-1))
+	l.chosen.Set(results[i].Path)
+	l.list.ScrollTo(i, 0)
 }
 
 // open launches the chosen app and hides the panel, which gives the
 // keyboard back to the app the user was in, before the launched app takes
 // it.
 func (l *launcher) open() {
-	if l.chosen >= len(l.results) {
+	results := l.results.Peek()
+	i := slices.IndexFunc(results, func(a mygo.InstalledApp) bool { return a.Path == l.chosen.Peek() })
+	if i < 0 {
 		return
 	}
-	app := l.results[l.chosen]
-	l.panel.Hide()
-	if err := mygo.Shell.LaunchApp(app); err != nil {
+	app := results[i]
+	l.hide()
+	if err := l.launch(app); err != nil {
 		log.Printf("launching %s: %v", app.Name, err)
 	}
 }
@@ -265,15 +308,15 @@ func (l *launcher) open() {
 // load lists the installed apps on a goroutine, as at each show, where
 // apps may have come or gone since.
 func (l *launcher) load() {
-	l.loading = true
+	l.loading.Set(true)
 	go func() {
 		apps, err := mygo.Shell.InstalledApps()
 		if err != nil {
 			log.Print(err)
 		}
 		l.panel.Update(func() {
-			l.apps, l.loading = apps, false
-			l.filter()
+			l.apps.Set(apps)
+			l.loading.Set(false)
 		})
 	}()
 }
@@ -284,8 +327,7 @@ func (l *launcher) show() {
 	d := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
 	w, h := l.panel.Size()
 	l.panel.SetPosition(d.WorkArea.X+(d.WorkArea.Width-w)/2, d.WorkArea.Y+(d.WorkArea.Height-h)/3)
-	l.query = ""
-	l.filter()
+	l.query.Set("")
 	l.load()
 	l.input.Focus()
 	l.panel.Show()
@@ -300,7 +342,6 @@ func (l *launcher) toggle() {
 }
 
 func (l *launcher) ready() {
-	l.icons = map[string]*ui.Bitmap{}
 	l.panel = mygo.NewWindow(mygo.WindowOptions{
 		Title:         "Launcher",
 		Panel:         true,
@@ -392,7 +433,7 @@ func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return // the running launcher shows itself (OnSecondInstance)
 	}
-	l := &launcher{}
+	l := newLauncher()
 	mygo.App.SetName("Launcher")
 	// No Dock icon or app switcher entry (macOS): a bundle says so with
 	// LSUIElement in mygo.config.ts' macos.infoPlist, from the start.

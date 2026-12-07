@@ -3,7 +3,10 @@
   "name": "mygo",
   "main": "./worker.js",
   "compatibility_date": "2026-09-01",
-  // Production serves this domain; previews keep their own Cloudflare URLs.
+  // Production serves these domains; keep workers.dev preview URLs enabled
+  // explicitly, since defining `routes` turns `workers_dev` (and by default
+  // `preview_urls`) off.
+  "preview_urls": true,
   "routes": [
     { "pattern": "mygo.run", "custom_domain": true },
     { "pattern": "mygo.egoist.dev", "custom_domain": true },

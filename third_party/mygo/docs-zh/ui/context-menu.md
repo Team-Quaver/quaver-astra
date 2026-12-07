@@ -2,248 +2,133 @@
 
 <!-- preview context-menu 180 -->
 
-`ContextMenu` 为元素提供系统上下文菜单，右键单击元素（macOS 上也可按住 Control 单击）时在指针位置打开；元素或其后代具有焦点时，按菜单键或 Shift+F10 则在元素下方打开；列表具有焦点且选中某行时，也可用这两个按键打开该行的菜单。函数在菜单打开时构建菜单项，并在选中某项后的下一帧再次运行，由 `Chosen` 报告所选项：
+`Element.ContextMenu` 为元素提供一个菜单：右键单击元素（macOS 上按住 Control 单击）时在单击处打开，在触摸屏上长按时也会打开；元素或其后代具有焦点时，按菜单键或 Shift+F10 则在元素下方打开。构建函数在每次菜单打开时运行，读取应用的当前状态但不跟随它（信号用 `Peek`）；每个菜单项的 `OnClick` 在菜单关闭后运行：
 
 ```go
 row.ContextMenu(func(m *ui.Menu) {
-	if m.Item("Rename").Shortcut(0, ui.KeyF2).Chosen() {
-		app.renaming = i
-	}
-	if m.Item("Pinned").Checked(note.pinned).Chosen() {
-		note.pinned = !note.pinned
-	}
+	m.Item("Rename").Shortcut(0, ui.KeyF2).OnClick(func() { rename(note) })
+	m.Item("Pinned").Checked(note.Pinned.Peek()).OnClick(func() {
+		note.Pinned.Set(!note.Pinned.Peek())
+	})
 	m.Submenu("Move to", func(m *ui.Menu) {
-		for _, f := range app.folders {
-			if m.Item(f.name).Chosen() {
-				moveTo, moved = f, i
-			}
+		for _, f := range folders {
+			m.Item(f).OnClick(func() { move(note, f) })
 		}
 	})
 	m.Separator()
-	if m.Item("Delete").Disabled(note.locked).Chosen() {
-		deleted = i
-	}
+	m.Item("Delete").Disabled(note.Locked.Peek()).OnClick(func() { deleteNote(note) })
 })
 ```
 
-函数在元素构建时运行，位于构建各行的循环中：如果某个选择会把这一行从集合中移走（例如移动或删除它），就先记下它，等循环结束后再做修改（见
-[视图](views.md#事件与动作)）。
+单击由最内层带上下文菜单的元素处理。菜单由系统显示，除非窗口自己绘制菜单（[见下文](#窗口的每个菜单)），或平台没有原生弹出菜单，例如浏览器，这时 MyGo 在窗口中绘制它。
 
 ## 菜单项
 
-- `Item(label)` 添加一个菜单项；`Chosen` 报告它是否被选中。
-- `Checked(on)` 在它旁边显示对勾，用于选中该项即可切换的设置；`Radio(on)` 把它
-  显示为在一组中选定一个设置的项之一，on 为 true 时标记为选中的那个。
-- `Disabled(d)` 把它变灰：无法选中它。
-- `Tooltip(s)` 在指针停留其上时显示 `s`，说明用途。macOS 和 Linux 的系统菜单
-  支持此提示，`PopoverMenu` 则在所有平台上支持，键盘高亮停留在该项时也会显示。
-- `Icon(icon)` 在标签旁显示图像，用
-  [`mygo.NewMenuIcon`](../menus.md#图标) 从 PNG 图像创建一次，或用
-  `mygo.NewMenuIconSVG` 从 SVG 创建。系统的菜单像显示 `mygo.MenuItem` 的
-  图标那样显示它，浏览器不显示，`PopoverMenu` 在所有平台上绘制它。
-- `IconColor(color)` 用 `color` 而不是文本颜色绘制它的模板图标，例如 Delete
-  旁的红色垃圾桶；高亮时它采用高亮状态的文本颜色，与标签相同。只有自绘菜单
-  （`PopoverMenu`、`PopoverMenuButton`，以及
-  [绘制它们](#窗口的每个菜单)的窗口的每个菜单）显示它：系统的菜单按文本颜色为
-  模板图标着色。
-- `Shortcut(mods, key)` 在它旁边显示按键，作为执行同一操作的快捷键。它只显示
-  按键：要在上下文或元素上用 `Shortcut` 处理它。
-- `Subtitle(s)` 在标签下方显示第二行更小的文字，与
-  [`mygo.MenuItem` 的](../menus.md)相同：在 macOS 14 和浏览器中位于标签下方，
-  其他平台位于标签之后（`Label — Subtitle`），在 `PopoverMenu` 中所有平台都位于
-  下方。辅助技术把它读作菜单项的描述。
-- `ID(id)` 指定独立标识，`Chosen` 据此匹配菜单项，而不再根据位置和标签匹配：即使
-  菜单显示期间标签变化（如 `Sync 3 Files`），或前面的菜单项被添加、移除，也能
-  正确识别所选项。
-- `Separator()` 在菜单项组之间添加一条分隔线，`Submenu(label, build)` 添加一个
-  打开子菜单的菜单项，子菜单由 `build` 填充。
+`*ui.MenuItem` 上的每个方法都返回该菜单项，以便链式调用：
 
-## 哪个元素
+- `Item(label)` 添加一个普通菜单项；`OnClick(fn)` 在它被选中时运行 `fn`。
+- `Checked(on)` 在 `on` 为 true 时显示对勾，用于切换的设置；`Radio(on)` 标记一组中的某一项。
+- `Disabled(d)` 让菜单项变灰，无法选中。
+- `Shortcut(mods, key)` 在标签旁显示快捷键；它只绘制按键，需要你自己用 `ui.Shortcut` 处理。
+- `Subtitle(s)` 在标签下方显示次要文本。
+- `Tooltip(s)` 在显示工具提示的系统菜单中说明该菜单项，也提供给辅助技术。
+- `Separator()` 添加一条分隔线，`Submenu(label, build)` 添加一个打开子菜单的菜单项。
 
-单击由最内层带菜单的元素处理，例如行和行内按钮各有菜单时，会打开按钮的菜单。[文本输入](text-input.md)提供所属平台文本框的编辑命令，可选择的
-[文本](text.md)有 Copy 和 Select All。输入框、文本或 `Selectable` 容器上的
-`ContextMenu` 替换那个菜单，`EditItems` 把这些命令加入自己的菜单，作用于
-被单击的文本，例如聊天消息的文本在 Copy 上方提供 Reply：
+另有三个选项适用于在窗口中绘制的菜单（系统菜单会忽略它们）：
+
+- `Danger()` 用 `s.Palette.Danger` 显示菜单项，用于具有破坏性的操作。辅助技术听不到颜色，所以要让标签说明菜单项做什么。
+- `Trailing(s)` 在菜单项末尾、快捷键之前显示次要文本，例如文件大小。
+- `m.MaxWidth(w)` 把绘制的菜单宽度限制为 `w` DIP，过长的标签以省略号截断。
+
+菜单项还有更多功能，系统菜单和绘制的菜单都适用：
+
+- `Icon(icon)` 在标签前显示图像：一个 `*mygo.MenuIcon`（用 `mygo.NewMenuIcon` 从 PNG 或 SVG 创建），是模板图像时按文本颜色绘制。`IconColor(c)` 在菜单项未高亮时为它着色，例如彩色标签。
+- `ID(id)` 为菜单项命名，菜单显示期间重新构建时，高亮会保持在同一项上。
+- `OnHighlight(f)` 在菜单项获得和失去高亮时运行，用于预览它将要做的事。
+- `Content(f)` 在绘制的菜单中用你自己的元素绘制菜单项，`f` 把 `MenuItemContent.Highlighted` 作为信号读取。
+
+`m.EditItems()` 添加菜单所在文本的编辑命令，按能否执行启用：文本输入或文本区域使用所属平台的命令（剪切、复制、粘贴、全选……），它们本身就以这些命令作为上下文菜单；可选择的文本则有复制和全选。应用在文本输入上提供自己的菜单时，可以把这些命令放回自己的菜单项之后：
 
 ```go
-message.Selectable().ContextMenu(func(m *ui.Menu) {
-	if m.Item("Reply").Chosen() {
-		app.reply(msg)
-	}
+ui.TextInput(query).ContextMenu(func(m *ui.Menu) {
+	m.Item("Search the Web").OnClick(searchWeb)
 	m.Separator()
 	m.EditItems()
 })
 ```
 
-文本中的元素（如段落里的链接）会在那段文本上打开菜单：链接的 `ContextMenu`
-中的 `EditItems` 会加入段落的 Copy 和 Select All，它们作用于选区。
+在绘制的菜单中，按下指针、移到某个菜单项再松开即可选择它，与系统菜单一样；指针朝已打开的子菜单移动、途中经过其他菜单项时，子菜单保持打开。
 
-用 `Element.Menu` 可以在按钮下方打开同样的菜单：见[菜单按钮](menu-button.md)。在
-测试中，`tt.RightClick` 打开上下文菜单，`tt.Menu` 列出它，`tt.ChooseMenuItem`
-从中选择。
+用 `Element.Menu` 可以在按钮下方打开同样的菜单：见[菜单按钮](menu-button.md)。
+
+### 无外观
+
+`ui.ContextMenuBase(target, open)` 是无外观的上下文菜单，在用辅助键单击 `target` 处打开，按菜单键或 Shift+F10 时也会打开；像 [`MenuBase`](menu-button.md#无外观) 一样用 `Popup` 构建它。
 
 ## 在窗口中绘制
 
-`PopoverMenu` 接受同样的函数，MyGo 会在系统显示自身菜单的位置，以主题外观把菜单
-作为[浮层](popover.md)绘制在窗口中：在应用自己设计的浮层和按钮
-旁边，系统菜单可能显得不协调。
+`Element.PopoverMenu` 接收同样的构建函数，并始终按主题外观在窗口中绘制菜单：
 
 ```go
 card.PopoverMenu(func(m *ui.Menu) {
-	if m.Item("Play Next").Chosen() {
-		app.playNext(album)
-	}
-	if m.Item("Pinned").Checked(album.pinned).Chosen() {
-		album.pinned = !album.pinned
-	}
+	m.MaxWidth(260)
+	m.Item("Play Next").OnClick(func() { playNext(album) })
+	m.Item("Pinned").Checked(album.Pinned.Peek()).OnClick(func() {
+		album.Pinned.Set(!album.Pinned.Peek())
+	})
 	m.Submenu("Sort by", func(m *ui.Menu) {
 		for _, by := range []string{"Title", "Artist", "Year"} {
-			if m.Item(by).Radio(app.sort == by).Chosen() {
-				app.sort = by
-			}
+			m.Item(by).Radio(sortBy.Peek() == by).OnClick(func() { sortBy.Set(by) })
 		}
 	})
 	m.Separator()
-	if m.Item("Remove").Shortcut(0, ui.KeyDelete).Disabled(album.locked).Chosen() {
-		app.remove(album)
-	}
-})
-```
-
-打开位置与系统菜单一致：右键单击时以指针位置为起点，按菜单键或 Shift+F10 时以
-元素下方为起点，通常向后展开，空间不足时则向前展开；窗口滚动时菜单随元素移动。
-打开时获得焦点，关闭时将焦点还给原来的元素，并支持系统菜单的按键操作：
-
-- Up 和 Down 在菜单项之间移动，越过分隔符和禁用的项，并循环；Home 和 End 跳到
-  第一项和最后一项，输入菜单项的前几个字母会跳到该项。
-- Right 打开菜单项的子菜单，Left 关闭它，在
-  [从右到左](right-to-left.md)中方向相反；指针移到菜单项上时也会打开它。
-- Enter 和 Space 选中菜单项，与单击相同；Escape 关闭最上层的子菜单，然后
-  关闭菜单，Tab 关闭菜单。
-- 在菜单外按下鼠标会关闭菜单，按下事件继续传给指针下的内容。
-
-它的菜单项在标签后显示 `Shortcut`，带 `Checked` 或 `Radio` 标记的项旁显示
-对勾或圆点。辅助技术看到的是一个由菜单项、复选框项和单选按钮项组成的菜单，
-并知道它们是否勾选，与它看到系统菜单时一样。
-
-自绘菜单的菜单项是元素：在测试中，`tt.RightClick` 打开它，`tt.HasText` 找到
-它的菜单项，`tt.Click` 选中一个。`tt.Menu`、`tt.ChooseMenuItem` 和
-`tt.CloseMenu` 在它上面的工作方式与系统菜单相同，因此测试在两种菜单下都能
-通过。
-
-`PopoverMenuButton` 以同样方式在按钮下方绘制
-[菜单按钮](menu-button.md#在窗口中绘制)的菜单，并接受同样的函数：一行的
-右键单击和它的 ⋯ 按钮可以共享一个菜单，绘制方式相同。
-
-`PopoverMenuOptions` 像 `PopoverMenuButtonOptions` 设置菜单按钮那样设置菜单的
-样式：`Panel` 在主题外观之后设置菜单及每个子菜单的面板，`Item` 设置每个菜单项
-所在的行。这样右键菜单就能像应用的 ⋯ 菜单一样展开：
-
-```go
-text.PopoverMenu(app.messageMenu, ui.PopoverMenuOptions{
-	Panel: func(panel ui.Element) {
-		panel.Background(app.menuColor).Radius(12)
-	},
-})
-```
-
-### 更丰富的菜单项
-
-自绘菜单的菜单项比系统菜单项支持更多内容，无需自己实现菜单
-（[无外观](#无外观)）；系统的菜单只显示这些菜单项的标签：
-
-```go
-more.PopoverMenuButton(func(m *ui.Menu) {
-	m.MaxWidth(320)
-	for _, f := range app.files {
-		if m.Item(f.Name).ID(f.Path).Trailing(f.Size).Chosen() {
-			app.open(f)
-		}
-	}
-	m.Separator()
-	item := m.Item("Download").ID("download")
-	item.Content(func(x ui.MenuItemContent) {
-		ui.Text(x.Context, "Downloading "+app.download.Name)
-		ui.Progress(x.Context, app.download.Progress)
+	m.Item("Remove").Danger().Shortcut(0, ui.KeyDelete).Disabled(album.Locked.Peek()).OnClick(func() {
+		remove(album)
 	})
-	m.Separator()
-	if m.Item("Delete…").Danger().Chosen() {
-		app.confirmDelete()
-	}
 })
 ```
 
-- `Danger()` 用主题的 `Danger` 颜色显示菜单项，用于删除或丢弃之类的项。高亮时它
-  保留主题的高亮色，若高亮上的 `Danger` 清晰可读，标签就用它，否则用
-  `AccentText`。辅助技术听不到颜色：让标签说明菜单项做什么。
-- `Trailing(s)` 在菜单项末尾、快捷键之前显示一个值，例如文件大小；辅助技术会在
-  菜单项的描述中读出它。
-- `Content(fn)` 构建取代菜单项标签和副标题显示的内容，位于它的标记和图标
-  与尾部文本和快捷键之间。`fn` 会得到上下文、菜单项是否高亮或禁用，以及其
-  文本的颜色（`MenuItemContent`）；其中的文本采用菜单项的颜色。菜单项保留
-  标签，辅助技术把它读作名称，输入的文字也按它定位。内容仍是菜单项的一部分：单击
-  它会选中菜单项。其中的控件（例如过滤其后菜单项的文本输入）会自行接收
-  按下事件，并在指针移过所在菜单项时保持焦点，处理相应按键（输入的文本、
-  Space、Enter、Home 和 End）；Up 和 Down 移动高亮并把焦点交还菜单，Escape 关闭
-  菜单。
-- `Highlighted()` 在函数构建时报告：菜单项是否是指针或按键所在的那一项，或通过
-  子菜单通向它，以菜单最后一轮构建它时为准：函数会在高亮移动时重新构建，
-  因此可以显示与该菜单项相配的内容，例如高亮主题的预览。先调用 `ID`，并在
-  构建出的菜单项随高亮变化时给菜单项设置 ID：自绘菜单项的 ID 也用作其所在行的
-  键，该行的高亮便会留在它上面。
-- `Menu.MaxWidth(w)` 让菜单最多 `w` 宽，子菜单也是如此，除非它们自行设置：过长
-  的标签、副标题和尾部文本以省略号结尾，而快捷键、图标和标记仍保留各自的空间。
-  辅助技术、`tt.Menu` 和键盘输入看到的是每个标签的完整内容，`Tooltip` 也可以
-  显示完整标签。
+绘制的菜单在单击处打开（按菜单键或 Shift+F10 时在具有焦点的元素下方），超出窗口时翻转方向；它在关闭前一直占有焦点，关闭后把焦点还给原来的元素。
+
+- Up 和 Down 在可用的菜单项之间循环，跳过分隔线和禁用的项；Home 和 Page Up 跳到第一项，End 和 Page Down 跳到最后一项；键入字母或数字会跳到匹配的标签。
+- Right 打开子菜单，Left 关闭它；指针悬停在菜单项上会高亮它并打开其子菜单。
+- Enter 和 Space 选择高亮的项；Escape 先关闭最上层的子菜单，再关闭菜单；Tab 和在外部按下会关闭菜单，外部的按下事件被吞掉。
+
+绘制的菜单立即出现和消失。`m.Style` 在主题外观之上设置菜单面板及其子菜单面板的样式：圆角、颜色或自己的动效：
+
+```go
+m.Style(s.Radius(12), ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+	s.Enter(s.Opacity(0), s.Scale(0.96)), s.Exit(s.Opacity(0)))
+```
+
+`m.ItemStyle` 在主题外观之上、高亮样式之下设置每个菜单项行（及其子菜单的行）的样式：更紧凑的行，或不同的圆角。`m.SeparatorStyle` 设置每条分隔线的样式，分隔线默认高 1 DIP，使用主题的 `Border` 颜色，上下各有 4 的外边距：可以改它的颜色，或用外边距让它与面板边缘留出距离。与 `m.Style` 一样，两者都作用于在它们之后创建的子菜单：
+
+```go
+m.ItemStyle(s.Padding(2, 8), s.Radius(6))
+m.SeparatorStyle(s.Margin(4, 8))
+```
 
 ### 窗口的每个菜单
 
-`Context.SetMenuPresentation(ui.PopoverMenus)` 以这种方式绘制窗口中的每个弹出菜单，
-而不只是用 `PopoverMenu` 给出的菜单：`ContextMenu` 和 `Menu` 的菜单、MyGo 的
-控件借助它们构建的菜单（[表格](table.md)的表头和单元格菜单、工具栏的溢出菜单、
-代码编辑器的菜单），以及文本输入和可选文本的编辑菜单。这样，拥有自己外观的应用
-在自己菜单旁边不再显示桌面的菜单，它的菜单函数也无需改动。该设置会一直保持，直到
-再次设置，所以视图可以跟随应用的一项设置：
+`Context.SetMenuPresentation(ui.PopoverMenus)` 按主题外观在窗口中绘制每个 `ContextMenu` 和 `Element.Menu`（包括[代码编辑器](code-editor.md)和[富文本编辑器](rich-text-editor.md)等控件的菜单），无需改动任何菜单函数。传入 `ui.SystemMenus` 恢复默认值：
 
 ```go
-func (app *App) View(c *ui.Context) {
-	if app.settings.systemMenus {
-		c.SetMenuPresentation(ui.SystemMenus) // the default
-	} else {
+c := ui.Current()
+ui.Effect(func() {
+	if drawnMenus.Get() {
 		c.SetMenuPresentation(ui.PopoverMenus)
-	}
-	// ...
-}
-```
-
-无论该设置是什么，`PopoverMenu` 和 `PopoverMenuButton` 都会在窗口中绘制它们的菜单。
-只有 MyGo 构建的菜单遵循该设置：菜单栏、托盘菜单和 Dock 菜单仍由系统显示，
-[webview](web-view.md) 的菜单仍由 webview 自己显示。
-
-## 无外观
-
-`ui.ContextMenuBase` 为元素提供一个无外观的上下文菜单，在 `*bool` 为 true 时
-显示：它像 `PopoverMenu` 的菜单一样打开，位置在元素被右键单击处，按菜单键时则在
-元素下方，并具备相同的按键，它的 `Popup` 像
-[`MenuBase`](menu-button.md#无外观) 的那样构建菜单，菜单项由你自己的
-布局构成：
-
-```go
-m := ui.ContextMenuBase(c, row, &app.rowMenu)
-m.Popup(func(panel ui.Element) {
-	panel.Padding(4).Radius(10).Background(t.Background).Border(1, t.Border)
-	for _, label := range app.labels {
-		item := m.CheckItem(note.has(label)).Gap(8).Padding(6, 10).Radius(6)
-		if item.Highlighted() {
-			item.Background(t.SurfaceHover)
-		}
-		item.Children(func() {
-			ui.Box(c).Size(10, 10).Radius(5).Background(label.Color)
-			ui.Text(c, label.Name)
-		})
-		if item.Clicked() {
-			note.toggle(label)
-		}
+	} else {
+		c.SetMenuPresentation(ui.SystemMenus)
 	}
 })
 ```
+
+无论该设置是什么，`PopoverMenu` 和 `PopoverMenuButton` 始终在窗口中绘制。窗口的菜单栏、托盘菜单和 Dock 菜单仍由系统显示。
+
+## 测试
+
+在测试中，`tt.RightClick` 打开上下文菜单。对于系统菜单，`tt.Menu` 返回菜单项的标签，`tt.SystemMenu` 检查菜单项，`tt.ChooseMenuItem` 按路径选择，`tt.CloseMenu` 关闭菜单。对于绘制的菜单（`PopoverMenu`、`PopoverMenus` 或 `tt.SetSystemMenus(false)`），菜单项是普通元素，用 `tt.HasText` 找到，用 `tt.Click` 选择。
+
+## 辅助功能
+
+辅助技术看到一个由菜单项、复选菜单项和单选菜单项组成的菜单，并知道它们的勾选、禁用状态和描述。

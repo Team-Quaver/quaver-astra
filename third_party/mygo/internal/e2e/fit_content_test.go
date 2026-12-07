@@ -6,11 +6,11 @@ import (
 	"bytes"
 	"image/png"
 	"math"
-	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -105,9 +105,7 @@ func TestFlyoutFitContent(t *testing.T) {
 func TestFlyoutFitNativeContent(t *testing.T) {
 	work := mygo.Screen.PrimaryDisplay().WorkArea
 	parent := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, X: work.X + 100, Y: work.Y + 100})
-	var w, h atomic.Int32
-	w.Store(120)
-	h.Store(80)
+	w, h := ui.NewSignal[int32](120), ui.NewSignal[int32](80)
 	fl := mygo.NewFlyout(mygo.FlyoutOptions{
 		Parent:     parent,
 		Anchor:     mygo.Rectangle{X: 10, Y: 10},
@@ -118,14 +116,16 @@ func TestFlyoutFitNativeContent(t *testing.T) {
 		MinHeight:  40,
 		MaxWidth:   300,
 		MaxHeight:  200,
-		Content: ui.View(func(c *ui.Context) {
-			ui.Box(c).Size(float32(w.Load()), float32(h.Load())).Background(ui.RGB(255, 204, 0))
+		Content: ui.View(func() {
+			ui.Box().Style(style.Dynamic(func() style.Attr {
+				return style.Of(style.Width(style.Length(w.Get())), style.Height(style.Length(h.Get())), style.Background(style.RGB(255, 204, 0)))
+			}))
 		}),
 	})
 	defer fl.Destroy()
 	size := func() (int, int) { b := fl.Bounds(); return b.Width, b.Height }
 	resize := func(width, height int32) {
-		fl.Update(func() { w.Store(width); h.Store(height) })
+		fl.Update(func() { w.Set(width); h.Set(height) })
 	}
 	waitSize(t, "the content's size", fl, size, 120, 80)
 	resize(180, 150)
@@ -163,9 +163,7 @@ func TestFlyoutFitNativeContent(t *testing.T) {
 func TestFlyoutFitNativeContentHidden(t *testing.T) {
 	work := mygo.Screen.PrimaryDisplay().WorkArea
 	parent := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, X: work.X + 100, Y: work.Y + 100})
-	var w, h atomic.Int32
-	w.Store(120)
-	h.Store(80)
+	w, h := ui.NewSignal[int32](120), ui.NewSignal[int32](80)
 	fl := mygo.NewFlyout(mygo.FlyoutOptions{
 		Parent:     parent,
 		Anchor:     mygo.Rectangle{X: 10, Y: 10},
@@ -177,8 +175,10 @@ func TestFlyoutFitNativeContentHidden(t *testing.T) {
 		MaxWidth:   300,
 		MaxHeight:  200,
 		Hidden:     true,
-		Content: ui.View(func(c *ui.Context) {
-			ui.Box(c).Size(float32(w.Load()), float32(h.Load())).Background(ui.RGB(255, 204, 0))
+		Content: ui.View(func() {
+			ui.Box().Style(style.Dynamic(func() style.Attr {
+				return style.Of(style.Width(style.Length(w.Get())), style.Height(style.Length(h.Get())), style.Background(style.RGB(255, 204, 0)))
+			}))
 		}),
 	})
 	defer fl.Destroy()
@@ -196,7 +196,7 @@ func TestFlyoutFitNativeContentHidden(t *testing.T) {
 		waitSize(t, what, fl, size, width, height)
 	}
 	resize := func(width, height int32) {
-		fl.Update(func() { w.Store(width); h.Store(height) })
+		fl.Update(func() { w.Set(width); h.Set(height) })
 	}
 	// Its first frame draws while it is hidden.
 	waitSize(t, "the content's size, hidden", fl, size, 120, 80)

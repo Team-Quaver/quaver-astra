@@ -45,6 +45,29 @@ type finder struct {
 	builtW    float32 // the editor's width the bar was built for
 }
 
+// FindQuery is what find searches for, and how: the find bar's query
+// and its options.
+type FindQuery struct {
+	Text                             string
+	CaseSensitive, WholeWord, Regexp bool
+}
+
+func (f *finder) queryState() FindQuery {
+	return FindQuery{
+		Text:          f.query,
+		CaseSensitive: f.caseSens,
+		WholeWord:     f.wholeWord,
+		Regexp:        f.regex,
+	}
+}
+
+func (f *finder) setQuery(q FindQuery) {
+	f.query, f.caseSens, f.wholeWord, f.regex = q.Text, q.CaseSensitive, q.WholeWord, q.Regexp
+	f.typed = q.Text
+	f.scrollTo = false
+	f.stale = true
+}
+
 // maxMatches bounds the matches a search finds.
 const maxMatches = 100000
 

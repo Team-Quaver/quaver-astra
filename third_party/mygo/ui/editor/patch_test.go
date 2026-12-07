@@ -103,8 +103,8 @@ func TestDiffViewerPatch(t *testing.T) {
 `)
 	d := &DiffState{}
 	d.SetPatch(files[0])
-	tt := ui.NewTester(func(c *ui.Context) {
-		DiffView(c, d).Fill()
+	tt := newTester(func() {
+		DiffView(d).Style(fillStyle)
 	}, 800, 400)
 	tt.Frame()
 	if hs := d.Hunks(); len(hs) != 2 {
@@ -194,8 +194,8 @@ func TestPatchHunksHighlightApart(t *testing.T) {
 		t.Fatalf("doc comment is %v", k)
 	}
 	// So the views draw it.
-	tt := ui.NewTester(func(c *ui.Context) {
-		DiffView(c, d).Fill()
+	tt := newTester(func() {
+		DiffView(d).Style(fillStyle)
 	}, 800, 400)
 	tt.Frame()
 	tt.Frame()
@@ -303,10 +303,10 @@ func TestPatchHunksHighlightApartStrings(t *testing.T) {
 	// A Language.Highlighter of the app's sees the patch's text whole,
 	// with its hunks' starts, which NewTokenHighlighter restarts at.
 	var seen Snapshot
-	d.New.SetLanguage(&Language{Name: "Own", Highlighter: func(text Snapshot, _ func()) Highlighter {
+	d.New.SetLanguage(&Language{Name: "Own", Tokenizer: HighlighterFunc(func(text Snapshot, _ func()) Highlighter {
 		seen = text
 		return NewTokenHighlighter(LanguageFor("app.py").Tokenizer, text)
-	}})
+	})})
 	if k := firstKind(t, d.New, "def g"); k != TokenKeyword || seen.String() != d.New.String() {
 		t.Fatalf("def is %v with the app's highlighter of %q", k, seen.String())
 	}
@@ -382,10 +382,10 @@ func TestPatchRestartsOnSnapshot(t *testing.T) {
 		t.Fatalf("snapshot's restarts %v, want [0 3]", got)
 	}
 	h := &recordingHighlighter{}
-	d.New.SetLanguage(&Language{Name: "Own", Highlighter: func(text Snapshot, _ func()) Highlighter {
+	d.New.SetLanguage(&Language{Name: "Own", Tokenizer: HighlighterFunc(func(text Snapshot, _ func()) Highlighter {
 		h.texts = append(h.texts, text)
 		return h
-	}})
+	})})
 	d.New.highlighter()
 	d.New.Edit(Edit{Start: 0, Text: "# top\n"})
 	d.New.highlighter()
@@ -462,11 +462,11 @@ func TestSetPatchFilesCollapses(t *testing.T) {
 		t.Fatal(err)
 	}
 	seps := map[int]*DiffSeparator{} // by the old line the gap starts at
-	d.RenderSeparator = func(c *ui.Context, sep ui.Element, s *DiffSeparator) {
+	d.RenderSeparator = func(sep ui.Element, s *DiffSeparator) {
 		seps[s.a] = s
-		DefaultSeparator(c, sep, s)
+		DefaultSeparator(sep, s)
 	}
-	tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 800, 2000)
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 800, 2000)
 	tt.Frame()
 	tt.Frame()
 	for _, start := range []int{0, 21, 61} {
@@ -501,11 +501,11 @@ func TestSetPatchFilesEndsAtTheFinalNewline(t *testing.T) {
 			t.Fatal(err)
 		}
 		seps := map[int]*DiffSeparator{}
-		d.RenderSeparator = func(c *ui.Context, sep ui.Element, s *DiffSeparator) {
+		d.RenderSeparator = func(sep ui.Element, s *DiffSeparator) {
 			seps[s.a] = s
-			DefaultSeparator(c, sep, s)
+			DefaultSeparator(sep, s)
 		}
-		tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 800, 2000)
+		tt := newTester(func() { DiffView(d).Style(fillStyle) }, 800, 2000)
 		tt.Frame()
 		tt.Frame()
 		// Lines 64 to 99 collapse after the change at 60.
@@ -594,7 +594,7 @@ func TestSetPatchFilesEmptySides(t *testing.T) {
 		if err := d.SetPatchFiles(files[0], c.old, c.new); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 800, 400).Frame()
+		newTester(func() { DiffView(d).Style(fillStyle) }, 800, 400).Frame()
 		if hs := d.Hunks(); !slices.Equal(hs, c.want) {
 			t.Errorf("%s: hunks %+v, want %+v", c.name, hs, c.want)
 		}
@@ -615,7 +615,7 @@ func hides(spans []lineSpan, line int) bool {
 // typing adds a line, from the frame Editable is set on.
 func TestEditableDiffShowsTheLineAfterTheFinalNewline(t *testing.T) {
 	d := &DiffState{Old: NewBuffer("a\nb\n"), New: NewBuffer("a\nc\n")}
-	tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 800, 400)
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 800, 400)
 	tt.Frame()
 	if !hides(d.sides[1].hidden(), 2) {
 		t.Fatal("a read-only diff shows the line after the final newline")
@@ -632,7 +632,7 @@ func TestEditableDiffShowsTheLineAfterTheFinalNewline(t *testing.T) {
 func TestDiffShowsLinesDeletedAtTheEnd(t *testing.T) {
 	for _, layout := range []DiffLayout{DiffSplit, DiffUnified} {
 		d := &DiffState{Old: NewBuffer("a\nlast\n"), New: NewBuffer("a\n"), Layout: layout}
-		tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 800, 400)
+		tt := newTester(func() { DiffView(d).Style(fillStyle) }, 800, 400)
 		tt.Frame()
 		tt.Frame()
 		if !hides(d.sides[1].hidden(), 1) {
@@ -676,7 +676,7 @@ func TestReadOnlyDiffComparesTheFinalNewline(t *testing.T) {
 	for _, c := range cases {
 		for _, layout := range []DiffLayout{DiffSplit, DiffUnified} {
 			d := &DiffState{Old: NewBuffer(c.old), New: NewBuffer(c.new), Layout: layout}
-			tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 800, 400)
+			tt := newTester(func() { DiffView(d).Style(fillStyle) }, 800, 400)
 			tt.Frame()
 			if hs := d.Hunks(); !slices.Equal(hs, c.want) {
 				t.Errorf("%q to %q: hunks %+v, want %+v", c.old, c.new, hs, c.want)
@@ -723,7 +723,7 @@ func TestReadOnlyDiffMarksNoNewlineAtEnd(t *testing.T) {
 	for _, c := range cases {
 		for _, layout := range []DiffLayout{DiffSplit, DiffUnified} {
 			d := &DiffState{Old: NewBuffer(c.old), New: NewBuffer(c.new), Layout: layout, Editable: c.editable}
-			tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 800, 400)
+			tt := newTester(func() { DiffView(d).Style(fillStyle) }, 800, 400)
 			tt.Frame()
 			tt.Frame()
 			old := &d.eds[0].view
@@ -759,7 +759,7 @@ func TestSetPatchMarksNoNewlineAtEnd(t *testing.T) {
 		}
 		d := &DiffState{}
 		d.SetPatch(files[0])
-		tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 800, 400)
+		tt := newTester(func() { DiffView(d).Style(fillStyle) }, 800, 400)
 		tt.Frame()
 		tt.Frame()
 		if at, _ := endMark(&d.eds[0].view); (at == d.Old.Len()) != c.oldMark || at >= 0 && at != d.Old.Len() {

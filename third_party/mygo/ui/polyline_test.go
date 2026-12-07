@@ -2,170 +2,196 @@ package ui
 
 import (
 	"bytes"
+	"fmt"
+	"image/color"
 	"math"
+	"slices"
 	"testing"
+
+	"github.com/egoist/mygo/internal/raster"
+	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/style"
 )
 
-func polylineTester(points [][2]float32, fast bool, color Color, scale float32) *Tester {
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Fill().Draw(func(p *Painter, r Rect) {
-			p.Clip(Rect{X: 5, Y: 5, W: 190, H: 90}, 0, func() {
-				if fast {
-					host := p.rt.host
-					p.rt.host = &windowHost{onGPU: true}
-					defer func() { p.rt.host = host }()
-				}
-				p.StrokePolyline(points, 3, color)
-			})
-		})
+// onGPULines has StrokePolyline draw as on a GPU, its segments as rounded
+// rectangles, for the rest of the test, when on: the scene a GPU would
+// receive, which the Tester draws on the CPU. It does not exercise a GPU
+// driver.
+func onGPULines(t *testing.T, on bool) {
+	saved := gpuLines
+	gpuLines = func(*engine) bool { return on }
+	t.Cleanup(func() { gpuLines = saved })
+}
+
+// partialImage draws the frames of tt as a window drawing in memory does,
+// only what changed of each (raster.Renderer), and returns the pixels of
+// the last.
+type partialImage struct{ r raster.Renderer }
+
+func (pi *partialImage) frame(tt *Tester) []byte {
+	pi.r.Render(tt.scene())
+	return pi.r.Image.RGBA()
+}
+
+// polylineDrawing is a white window whose drawing draw paints, at scale.
+func polylineDrawing(draw func(*Painter), scale float32) (*Tester, *Element) {
+	var e Element
+	tt := NewTester(func() {
+		e = Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 255, 255))).Draw(func(p *Painter, _ Rect) { draw(p) })
 	}, 200, 100)
 	tt.SetScale(scale)
-	return tt
+	return tt, &e
 }
 
-func TestStrokePolylineFallback(t *testing.T) {
-	nan := float32(math.NaN())
-	points := [][2]float32{{10, 20}, {30, 70}, {60, 20}, {60, 20}, {80, 60}, {nan, nan}, {110, 25}, {170, 60}}
-	for _, color := range []Color{RGB(20, 60, 230), RGBA(20, 60, 230, .4)} {
-		got := polylineTester(points, false, color, 2)
-		want := coreNewTester(func(c *context) {
-			coreBox(c).Fill().Draw(func(p *Painter, r Rect) {
-				var path Path
-				move := true
-				for _, pt := range points {
-					if math.IsNaN(float64(pt[0])) {
-						move = true
-						continue
+// A caller may reuse its points as soon as StrokePolyline returns. Both
+// another call in the same frame and the next frame must keep earlier
+// drawings intact, including masks used by the CPU and translucent lines.
+func TestStrokePolylineScratchOwnership(t *testing.T) {
+	for _, accelerated := range []bool{false, true} {
+		for _, alpha := range []float32{1, .4} {
+			for _, scale := range []float32{1, 2} {
+				t.Run(fmt.Sprintf("gpu=%v/alpha=%g/scale=%g", accelerated, alpha, scale), func(t *testing.T) {
+					onGPULines(t, accelerated)
+					frame := 0
+					scratch := make([][2]float32, 4)
+					draw := func(reuse bool) func(*Painter) {
+						return func(p *Painter) {
+							lines := [][][2]float32{
+								{{10, 20}, {30, 55 + float32(frame)*2}, {55, 15}, {80, 45}},
+								{{120, 65}, {145, 25}, {180, 80}},
+							}
+							for i, points := range lines {
+								input := points
+								if reuse {
+									input = scratch[:len(points)]
+									copy(input, points)
+								}
+								p.StrokePolyline(input, 4, style.RGBA(uint8(20+i*180), 60, 230, alpha))
+								if !slices.Equal(input, points) {
+									t.Fatal("StrokePolyline changed the caller's points")
+								}
+								if reuse {
+									clear(scratch)
+								}
+							}
+						}
 					}
-					if move {
-						path.MoveTo(pt[0], pt[1])
-						move = false
-					} else {
-						path.LineTo(pt[0], pt[1])
+					got, ge := polylineDrawing(draw(true), scale)
+					want, we := polylineDrawing(draw(false), scale)
+					var shown partialImage
+					shown.frame(got)
+					for frame = 1; frame < 4; frame++ {
+						ge.Repaint()
+						got.Frame()
+						we.Repaint()
+						want.Frame()
+						if !bytes.Equal(shown.frame(got), want.Image().Pix) {
+							t.Fatalf("frame %d: reusing caller storage changes the pixels", frame)
+						}
 					}
-				}
-				p.Clip(Rect{X: 5, Y: 5, W: 190, H: 90}, 0, func() { p.StrokePath(&path, 3, color) })
-			})
-		}, 200, 100)
-		want.SetScale(2)
-		if !bytes.Equal(got.Image().Pix, want.Image().Pix) {
-			t.Fatal("CPU fallback differs", color)
-		}
-		if color.A < 255 {
-			fast := polylineTester(points, true, color, 2)
-			if !bytes.Equal(fast.Image().Pix, want.Image().Pix) {
-				t.Fatal("translucent GPU line accumulates alpha")
+				})
 			}
 		}
 	}
 }
 
-func TestStrokePolylineCapsules(t *testing.T) {
-	points := [][2]float32{{-10, 20}, {30, 70}, {60, 20}, {80, 60}, {float32(math.Inf(1)), 0}, {110, 25}, {170, 60}, {210, 20}}
-	for _, scale := range []float32{1, 2} {
-		tt := polylineTester(points, true, RGB(20, 60, 230), scale)
-		if n := countBlue(tt.Image()); n < 500*int(scale*scale) {
-			t.Fatal("missing line", n)
-		}
-		img := tt.Image()
-		for y := 0; y < img.Rect.Dy(); y++ {
-			for x := 0; x < img.Rect.Dx(); x++ {
-				c := img.RGBAAt(x, y)
-				if (x < int(5*scale) || x >= int(195*scale) || y < int(5*scale) || y >= int(95*scale)) && c.B > 180 && c.R < 120 {
-					t.Fatal("line escapes clip", x, y)
-				}
-			}
-		}
-	}
-}
-
-// A translucent line of one segment has nothing to overlap, so on a GPU it
-// takes no mask, and looks as the mask would. With more, it keeps to the
-// mask.
-func TestStrokePolylineOneSegment(t *testing.T) {
-	nan := float32(math.NaN())
-	translucent := RGBA(20, 60, 230, .4)
-	for _, tc := range []struct {
-		name   string
-		points [][2]float32
-		color  Color
-		mask   bool
-	}{
-		{"opaque", [][2]float32{{10, 90}, {90, 10}}, RGB(20, 60, 230), false},
-		{"translucent", [][2]float32{{10, 90}, {90, 10}}, translucent, false},
-		{"beside points alone", [][2]float32{{50, 50}, {nan, nan}, {10, 90}, {90, 10}, {nan, nan}, {20, 20}}, translucent, false},
-		{"two segments", [][2]float32{{10, 90}, {50, 10}, {90, 90}}, translucent, true},
-		{"two lines", [][2]float32{{10, 90}, {90, 10}, {nan, nan}, {10, 10}, {90, 90}}, translucent, true},
-	} {
+// A narrow spike and a gap occupy little of the image. Check them locally
+// so missing either cannot hide in an average pixel error, then compare
+// partial redraws after a point edit with a full render, byte for byte.
+func TestStrokePolylineSpikeGapAndEdit(t *testing.T) {
+	for _, accelerated := range []bool{false, true} {
 		for _, scale := range []float32{1, 2} {
-			tt := polylineTester(tc.points, true, tc.color, scale)
-			img := tt.Image()
-			if mask := len(tt.rt.scene.Glyphs) > 0; mask != tc.mask {
-				t.Errorf("%s at scale %v: drew a mask: %v, want %v", tc.name, scale, mask, tc.mask)
-			}
-			want := polylineTester(tc.points, false, tc.color, scale).Image()
-			blank := polylineTester(nil, false, tc.color, scale).Image()
-			// Against what the line itself draws, as most of the picture
-			// is the same without it.
-			diff, ink := 0, 0
-			for i, v := range want.Pix {
-				diff += int(math.Abs(float64(int(v) - int(img.Pix[i]))))
-				ink += int(math.Abs(float64(int(v) - int(blank.Pix[i]))))
-			}
-			if ink == 0 || diff*10 > ink {
-				t.Errorf("%s at scale %v: differs from the mask by %d, of the %d it draws", tc.name, scale, diff, ink)
+			for _, transformed := range []bool{false, true} {
+				t.Run(fmt.Sprintf("gpu=%v/scale=%g/transform=%v", accelerated, scale, transformed), func(t *testing.T) {
+					onGPULines(t, accelerated)
+					points := make([][2]float32, 181)
+					for i := range points {
+						points[i] = [2]float32{10 + float32(i), 70}
+					}
+					for i := 75; i <= 105; i++ {
+						points[i] = [2]float32{float32(math.NaN()), 0}
+					}
+					points[90] = [2]float32{100, 25} // isolated, between two breaks
+					points[91] = [2]float32{0, float32(math.Inf(1))}
+					points[40][1] = 15
+					tt, e := polylineDrawing(func(p *Painter) {
+						draw := func() { p.StrokePolyline(points, 5, style.RGB(20, 60, 230)) }
+						if transformed {
+							p.Transform(Scaling(.8, .75).Then(Translation(10, 8)), draw)
+						} else {
+							draw()
+						}
+					}, scale)
+					var shown partialImage
+					shown.frame(tt)
+					probe := func(x, y float32, want color.RGBA) {
+						t.Helper()
+						if transformed {
+							x, y = .8*x+10, .75*y+8
+						}
+						px, py := int(x*scale), int(y*scale)
+						if got := tt.Image().RGBAAt(px, py); got != want {
+							t.Errorf("at (%d,%d): %v, want %v", px, py, got, want)
+						}
+					}
+					white, blue := color.RGBA{255, 255, 255, 255}, color.RGBA{20, 60, 230, 255}
+					for _, tip := range []float32{15, 35, 15} {
+						points[40][1] = tip
+						e.Repaint()
+						tt.Frame()
+						probe(50, tip+2, blue)
+						probe(100, 70, white) // disconnected runs must not join
+						probe(100, 25, white) // an isolated point draws nothing
+						if tip == 35 {
+							probe(50, 17, white) // the old spike must be erased
+						}
+						if !bytes.Equal(shown.frame(tt), tt.Image().Pix) {
+							t.Fatalf("tip at %g: partial redraw differs from a full render", tip)
+						}
+					}
+				})
 			}
 		}
 	}
 }
 
-func TestStrokePolylineInvalid(t *testing.T) {
-	for _, points := range [][][2]float32{nil, {{20, 20}}, {{float32(math.NaN()), 0}}, {{10, 10}, {float32(math.Inf(1)), 20}, {30, 30}}} {
-		if n := countBlue(polylineTester(points, true, RGB(20, 60, 230), 1).Image()); n != 0 {
-			t.Fatal("isolated point draws", n)
-		}
-	}
-}
-
-func TestStrokePolylineOutline(t *testing.T) {
-	points := make([][2]float32, 100)
-	for i := range points {
-		points[i] = [2]float32{10 + float32(i)*1.8, 50 + 25*float32(math.Sin(float64(i)/3))}
-	}
-	for _, scale := range []float32{1, 2} {
-		outline := polylineTester(points, false, RGB(20, 60, 230), scale).Image()
-		capsules := polylineTester(points, true, RGB(20, 60, 230), scale).Image()
-		diff := 0
-		for i, v := range outline.Pix {
-			diff += int(math.Abs(float64(int(v) - int(capsules.Pix[i]))))
-		}
-		// Capsule edges blend independently; interiors and geometry agree.
-		if float64(diff)/float64(len(outline.Pix)) > 3 {
-			t.Fatal("capsules change the outline", diff)
-		}
-	}
-}
-
-// TestStrokePolylineAfterAStyledPath strokes a polyline right after a path
-// with butt caps, miter joins and dashes, which shares its flattened form:
-// the polyline draws round and whole, as it does alone.
-func TestStrokePolylineAfterAStyledPath(t *testing.T) {
-	points := [][2]float32{{10, 20}, {30, 70}, {60, 20}, {float32(math.NaN()), 0}, {110, 25}, {170, 60}}
-	draw := func(styled bool) []byte {
-		tt := coreNewTester(func(c *context) {
-			coreBox(c).Fill().Draw(func(p *Painter, r Rect) {
-				if styled {
-					var path Path
-					path.MoveTo(20, 90).LineTo(180, 90).Cap(ButtCap).Join(MiterJoin).Dash(0, 4, 4)
-					p.StrokePath(&path, 0.5, RGBA(0, 0, 0, 0.01))
+// The polyline's segments on a GPU take the painter's transform and wide
+// colors as fills painted one by one (Painter.add) do, including a
+// zero-length segment between two differently oriented segments.
+func TestStrokePolylineTransformComposition(t *testing.T) {
+	onGPULines(t, true)
+	e := NewTester(func() {}, 10, 10).e
+	points := [][2]float32{{10, 10}, {13, 14}, {13, 14}, {17, 17}}
+	for _, scale := range []float32{1, 1.25, 2} {
+		for _, m := range []scene.Affine{
+			{}, scene.Translation(.25, 3), scene.Scaling(1.7, .6), scene.Rotation(23),
+			scene.Projective(1, .1, .2, 1, 2, 3, .001, -.002),
+		} {
+			t.Run(fmt.Sprintf("scale=%g/transform=%v", scale, m), func(t *testing.T) {
+				var got, want scene.Scene
+				p := &Painter{e: e, s: &got, scale: scale, opacity: 1, xf: m, clip: unbounded}
+				q := &Painter{e: e, s: &want, scale: scale, opacity: 1, xf: m, clip: unbounded}
+				for i, c := range []style.Color{style.RGB(20, 60, 230), style.RGB(230, 40, 20), wideGreen} {
+					width := float32(i+1) * 1.5
+					p.StrokePolyline(points, width, c)
+					w := width * scale
+					wide := q.wide(c, style.Color{}, style.Color{})
+					for _, segment := range []struct {
+						length float32
+						m      scene.Affine
+					}{
+						{5 * scale, scene.Matrix(.6, .8, -.8, .6, 10*scale, 10*scale)},
+						{0, scene.Translation(13*scale, 14*scale)},
+						{5 * scale, scene.Matrix(.8, .6, -.6, .8, 13*scale, 14*scale)},
+					} {
+						q.add(scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: -w / 2, Y: -w / 2, W: segment.length + w, H: w},
+							Radii: scene.Uniform(w / 2), Color: sceneColor(c), Wide: wide, Opacity: 1, Transform: segment.m})
+					}
 				}
-				p.StrokePolyline(points, 3, RGB(20, 60, 230))
+				if !slices.Equal(got.Ops, want.Ops) || !slices.Equal(got.Wide, want.Wide) {
+					t.Fatalf("polyline capsules differ from individually transformed fills:\n%+v\n%+v", got.Ops, want.Ops)
+				}
 			})
-		}, 200, 100)
-		img := tt.Image()
-		return img.Pix[:img.Stride*80]
-	}
-	if !bytes.Equal(draw(true), draw(false)) {
-		t.Fatal("the polyline takes the style of the path stroked before it")
+		}
 	}
 }

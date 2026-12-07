@@ -8,6 +8,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -568,10 +569,10 @@ func TestCodeEditorEditRemote(t *testing.T) {
 	buf := NewBuffer(src)
 	buf.SetLanguage(LanguageNamed("go"))
 	a, b := &State{Buffer: buf}, &State{Buffer: buf}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() {
-			View(c, a).Grow(1).AutoFocus()
-			View(c, b).Grow(1)
+	tt := newTester(func() {
+		ui.Row().Style(fillStyle).Children(func() {
+			focus(View(a).Style(style.Grow(1)))
+			View(b).Style(style.Grow(1))
 		})
 	}, 800, 300)
 	ret, fn := strings.Index(src, "return"), strings.Index(src, "f()")

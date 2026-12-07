@@ -27,13 +27,13 @@ which `go tool mygo` runs at the version it pins.
 The CLI is a Go program, which Go runs too, without installing it:
 
 ```sh
-go run github.com/egoist/mygo/cmd/mygo@latest init my-app
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.4 init my-app
 ```
 
 `go install` puts `mygo` on your `PATH`:
 
 ```sh
-go install github.com/egoist/mygo/cmd/mygo@latest
+go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.4
 ```
 
 Either way, building apps needs Go, which compiles them.
@@ -87,6 +87,53 @@ including local edits to those files. Other skills and extra custom files
 are preserved. Upgrade the CLI, then run the command again to refresh its
 guidance.
 
+## mygo vet
+
+`mygo vet [dir]` runs Go vet and then checks the native UI of the
+packages for the mistakes of the 1.0 model: a signal read in a view's
+body outside any binding, elements made outside a view (in a handler, a
+goroutine, `init` or a package variable), `Draw` reading signals,
+`ui.Current()` in a goroutine, signals written while a binding runs, in
+a view's body, in an `Effect` or from a goroutine, `ui.Refresh` outside
+a handler, a `ui.Watch` or `ui.Effect` returning on a plain variable
+before it reads any signal (which then never runs again), unstable `For`
+keys, and style attributes written where they panic (a state in a state,
+an attribute that changes in a state or in `s.When`, or a function, signal
+or memo given with more values, as `s.Padding(fn, 8)`). The directory defaults to the current directory. The [UI
+migration guide](ui/migration.md#checking-with-mygo-vet) explains each
+check and what to do instead.
+
+Use `mygo vet -json [dir]` in editors and CI to collect findings from both
+checks in one JSON object on stdout. Its `schemaVersion` is `1`.
+`go` is an array of non-empty reports from `go vet -json`, grouped by Go
+package ID and analyzer name. Analyzer diagnostics, errors and suggested
+fixes retain the Go toolchain's format. `nativeUI` contains objects with
+`package`, `file`, `line`, `column`, and `message`. Line and column are
+1-based, with columns counted in bytes, as in Go source positions.
+
+Both arrays are empty on a clean run. A complete report with findings exits
+with status 1. If a check cannot complete, the command exits with status 1
+and prints the error to stderr without writing a report.
+
+## mygo migrate-ui
+
+```
+mygo migrate-ui [-write] [dir]
+```
+
+Rewrites native UI written for the `ui` of before 1.0 toward 1.0's: the
+`*ui.Context` parameters and arguments go, style methods become
+style attributes of package `style`, moved and renamed names follow,
+and a simple `if el.Clicked() { … }` becomes `.OnClick(func() { … })`.
+What is not mechanical gets a `// TODO(mygo 1.0): …` comment above it.
+The directory defaults to the current directory.
+
+Without `-write` it lists the files it would change and the TODOs, at
+their lines after the migration; with `-write` it writes the files and
+lists the TODOs left. A second run changes nothing. See the [UI
+migration guide](ui/migration.md#migrating-with-mygo-migrate-ui) for
+what it rewrites, then run `mygo vet`.
+
 ## mygo dev
 
 ```
@@ -139,8 +186,6 @@ says so: ad hoc signatures change with every build, and macOS takes each
 one for another app. `-sign` uses another identity, which a provisioning
 profile needs, and `-sign -` signs ad hoc.
 
-| Flag | |
-|---|---|
 With `-web`, mygo dev develops an app of [native UI in browsers](ui/browsers.md)
 instead: it compiles the app to WebAssembly, serves it at
 `http://localhost:5174` (or the next free port), opens it, and rebuilds it as
@@ -208,13 +253,18 @@ after the directory (`src/locales.ts`). Errors in the catalogs stop it.
 ## mygo i18n check
 
 ```
-mygo i18n check [dir]
+mygo i18n check [-generated] [dir]
 ```
 
 Checks the app's [catalogs](i18n.md#checking-the-catalogs): it lists their
 errors, such as messages that do not parse or arguments a translation adds,
 and their warnings, such as missing translations, and exits with status 1
 when there are errors.
+
+Use `-generated` in CI to also check `catalog_gen.go` and, for an app
+with a frontend, the TypeScript catalog module next to the configured
+bindings. The check compares them with the output rendered in memory
+and exits with status 1 if a file is missing or out of date.
 
 ## mygo native
 
@@ -323,7 +373,7 @@ to the configuration.
 ## mygo doctor
 
 Checks the development machine: Go, Bun and the webview of the platform,
-which projects with a web frontend need (on Linux GTK 3 too, and not
+which projects with a web frontend need (on Linux GTK 4 too, and not
 WebKitGTK in a project whose `linux.webview` is `false`), and the tools of optional
 features: NSIS for Windows installers (which `mygo build` downloads on
 Windows), `signtool` or `osslsigncode` for signing Windows apps, `gh` for

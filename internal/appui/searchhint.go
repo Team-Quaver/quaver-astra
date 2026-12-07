@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -25,9 +26,10 @@ type searchHintState struct {
 	active  int // 当前高亮项，-1 表示没有
 }
 
-func (a *App) syncSearchHints(c *ui.Context) {
+func (a *App) syncSearchHints() {
+	c := ui.Current()
 	h := &a.searchHint
-	kw := strings.TrimSpace(a.searchDraft)
+	kw := strings.TrimSpace(a.searchDraft.Get())
 	if kw != h.kw {
 		h.kw = kw
 		h.items = nil
@@ -42,7 +44,8 @@ func (a *App) syncSearchHints(c *ui.Context) {
 	}
 	if h.due.IsZero() {
 		h.due = c.Now().Add(searchHintDelay)
-		c.After(searchHintDelay)
+		// TODO(mygo 1.0): c.After(d, a.invalidate) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
+		c.After(searchHintDelay, a.invalidate)
 		return
 	}
 	if c.Now().Before(h.due) {
@@ -91,7 +94,7 @@ func (a *App) clampSearchHint() {
 // 可见范围。输入框里的文字先于响应变化，旧建议不能挂在新关键词下面。
 func (a *App) visibleSearchHints() []string {
 	h := &a.searchHint
-	if h.kw != strings.TrimSpace(a.searchDraft) {
+	if h.kw != strings.TrimSpace(a.searchDraft.Get()) {
 		return nil
 	}
 	n := min(len(h.items), searchHintLimit)
@@ -101,30 +104,36 @@ func (a *App) visibleSearchHints() []string {
 
 // searchHintInput 处理输入框里的上下键与回车：上下移动建议高亮，回车搜索
 // 高亮项，没有高亮时搜索输入框原文。
-func (a *App) searchHintInput(sf ui.Element, items []string) {
+func (a *App) searchHintInput(sf *ui.TextInputElement, items []string) {
 	n := len(items)
-	if sf.Shortcut(0, ui.KeyDown) && n > 0 {
-		if a.searchHint.active < 0 {
-			a.searchHint.active = 0
-		} else {
-			a.searchHint.active = min(a.searchHint.active+1, n-1)
+	sf.OnKey(func(ev ui.KeyEvent) bool {
+		switch {
+		case ev.Key == ui.KeyDown && n > 0:
+			if a.searchHint.active < 0 {
+				a.searchHint.active = 0
+			} else {
+				a.searchHint.active = min(a.searchHint.active+1, n-1)
+			}
+			a.invalidate()
+			return true
+		case ev.Key == ui.KeyUp && n > 0:
+			if a.searchHint.active < 0 {
+				a.searchHint.active = n - 1
+			} else {
+				a.searchHint.active = max(a.searchHint.active-1, 0)
+			}
+			a.invalidate()
+			return true
 		}
-	}
-	if sf.Shortcut(0, ui.KeyUp) && n > 0 {
-		if a.searchHint.active < 0 {
-			a.searchHint.active = n - 1
-		} else {
-			a.searchHint.active = max(a.searchHint.active-1, 0)
+		return false
+	})
+	sf.OnSubmit(func() {
+		kw := strings.TrimSpace(a.searchDraft.Get())
+		if a.searchHint.active >= 0 && a.searchHint.active < n {
+			kw = items[a.searchHint.active]
 		}
-	}
-	if !sf.Submitted() {
-		return
-	}
-	kw := strings.TrimSpace(a.searchDraft)
-	if a.searchHint.active >= 0 && a.searchHint.active < n {
-		kw = items[a.searchHint.active]
-	}
-	a.openSearch(kw)
+		a.openSearch(kw)
+	})
 }
 
 func (a *App) openSearch(raw string) {
@@ -132,37 +141,39 @@ func (a *App) openSearch(raw string) {
 	if kw == "" {
 		return
 	}
-	a.searchDraft = kw
-	a.searchOpen = false
+	a.searchDraft.Set(kw)
+	a.searchOpen.Set(false)
+	a.npOpen.Set(false)
 	a.searchHint.active = -1
 	a.Router.Push("/search?kw=" + url.QueryEscape(kw))
 }
 
 // searchHintList 在当前输入框下方列出一组建议。
-func (a *App) searchHintList(c *ui.Context, items []string) {
-	t := c.Theme()
-	ui.Column(c).FillWidth().Gap(1).Padding(6, 0, 0, 0).Children(func() {
+func (a *App) searchHintList(items []string) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(1), s.Padding(6, 0, 0, 0)).Children(func() {
 		for i, hint := range items {
 			active := i == a.searchHint.active
-			row := ui.ButtonBase(c).FillWidth().Height(32).Padding(2, 8).Radius(7).
-				AlignItems(ui.Center).Justify(ui.Start).Gap(8)
+			row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(32), s.Padding(2, 8), s.Radius(7), s.Align(s.Center), s.Justify(s.Start), s.Gap(8))
 			row.Children(func() {
-				col := t.TextMuted
+				col := s.Palette.TextMuted
 				if active {
-					col = t.Accent
+					col = s.Palette.Accent
 				}
-				ui.Icon(c, Icons["search"]).FontSize(fz(12.5)).TextColor(col)
-				ui.Text(c, hint).FontSize(fz(13)).TextColor(col).SingleLine().Ellipsis("…")
+				ui.Icon(Icons["search"]).Style(s.FontSize(fz(12.5)), s.TextColor(col))
+				ui.Text(hint).Style(s.FontSize(fz(13)), s.TextColor(col), s.SingleLine(true), s.Ellipsis("…"))
 			})
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			switch {
 			case active:
-				row.Background(t.Accent.Alpha(0.13))
-			case row.Hovered():
-				row.Background(t.SurfaceHover)
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+				row.Style(s.Background(s.Palette.Accent.Alpha(0.13)))
+			case false:
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+				row.Style(s.Background(s.Palette.SurfaceHover))
 			}
-			if row.Clicked() {
+			row.OnClick(func() {
 				a.openSearch(hint)
-			}
+			})
 		}
 	})
 }

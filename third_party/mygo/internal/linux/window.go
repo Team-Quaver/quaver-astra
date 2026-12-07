@@ -4,14 +4,11 @@ package linux
 
 import (
 	"bytes"
-	"cmp"
-	"errors"
-	"fmt"
-	"net/url"
-	"os"
+	"image"
+	_ "image/jpeg" // icons
+	_ "image/png"
+	"math"
 	"slices"
-	"strings"
-	"sync"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -19,19 +16,19 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 )
 
-// GDK window state flags.
+// GdkToplevelState's edges the window manager lets resize, and the other
+// states windows track, by their old names.
 const (
-	stateIconified  = 1 << 1
-	stateMaximized  = 1 << 2
-	stateFullscreen = 1 << 4
-	stateAbove      = 1 << 5
-	stateFocused    = 1 << 7
-	stateTiled      = 1 << 8
-	// The edges the window manager lets resize (GDK 3.22.23 and later).
-	stateTopResizable    = 1 << 10
-	stateRightResizable  = 1 << 12
-	stateBottomResizable = 1 << 14
-	stateLeftResizable   = 1 << 16
+	stateIconified       = gdkStateMinimized
+	stateMaximized       = gdkStateMaximized
+	stateFullscreen      = gdkStateFullscreen
+	stateAbove           = gdkStateAbove
+	stateFocused         = gdkStateFocused
+	stateTiled           = gdkStateTiled
+	stateTopResizable    = 1 << 9
+	stateRightResizable  = 1 << 11
+	stateBottomResizable = 1 << 13
+	stateLeftResizable   = 1 << 15
 )
 
 type window struct {
@@ -40,14 +37,28 @@ type window struct {
 	h    platform.WindowHandler
 	opts *platform.WindowOptions
 
-	win     ptr // GtkWindow
-	box     ptr // GtkBox holding the menu bar and the webview
+	// win is the GtkWindow, or the GtkPopover of a flyout (popover).
+	win     ptr
+	popover bool
+	box     ptr // GtkBox holding the menu bar and the content
 	web     ptr // WebKitWebView
 	ucm     ptr // WebKitUserContentManager
 	menubar ptr
-	accel   ptr
-	owner   int
-	ownMenu bool
+	// shortcuts is the GtkShortcutController of the menus' accelerators
+	// (menu.go).
+	shortcuts ptr
+	// roleShortcuts are the shortcuts of items with a role in a window of
+	// native UI, which the content's keys go before, and roleKeys their
+	// keys and modifiers (menu.go). menuSpec is the menu the bar shows.
+	roleShortcuts ptr
+	roleKeys      map[[2]uint32]ptr
+	menuSpec      *platform.Menu
+	// menuKeys reveals a menu bar that hides; revealed are the popovers
+	// of its menus whose closing hides it again.
+	menuKeys ptr
+	revealed map[ptr]bool
+	owner    int
+	ownMenu  bool
 	// autoHideMenu shows the menu bar only while its menus are open;
 	// altAlone is an Alt press no other key or click has joined.
 	autoHideMenu, altAlone bool
@@ -59,6 +70,9 @@ type window struct {
 	webViews     []*window
 	host         *window
 	accessParent ptr
+	// clip is the box a web view under a surface is in, which cuts it to
+	// its corners (webview.go).
+	clip ptr
 	// pageScale is how much the content scales a web view's page, which
 	// WebKit zooms by over the page's own zoom, and corners the radii,
 	// in its allocation's DIPs, its drawing is cut to (webview.go).
@@ -71,15 +85,23 @@ type window struct {
 	// title bar itself, with an empty title bar: it draws the shadow and
 	// the border, and resizes the window at its edges (see useCSD).
 	csd bool
+	// asked are the sizes asked for since requested was, the last the
+	// one it asks for (setBounds, laidOut).
+	asked [][2]int32
+	// untitled tells that the window's size is its content's, asked for
+	// before GTK made the title bar it may decorate it with as it realizes
+	// it (titleBox), whose height the window then gets too.
+	untitled bool
 
 	// flyout is how a flyout (WindowOptions.Flyout) was placed last, at
-	// flyoutSize, once placed is set. grabbed tells that a focusable one
-	// grabs the input, dismissing that it asks whether to close; unmaps
-	// counts the unmap events its hiding has yet to bring.
-	flyout                      platform.Flyout
-	flyoutSize                  platform.Size
-	placed, grabbed, dismissing bool
-	unmaps                      int
+	// flyoutSize, once placed is set. dismissing tells that it asks
+	// whether to close; hidingUs that the backend hides its popover.
+	flyout                       platform.Flyout
+	flyoutSize                   platform.Size
+	placed, dismissing, hidingUs bool
+	// keyboard tells that a flyout's popover was said to have the
+	// keyboard (keyboardMoved).
+	keyboard bool
 	// layer tells that a panel is a layer surface (layer.go), put at
 	// layerAt, or centered by the compositor without it.
 	layer   bool
@@ -93,51 +115,50 @@ type window struct {
 	closed       bool
 	programmatic bool
 	keepAbove    bool
+	skipTaskbar  bool
+	sticky       bool
+	// noUserTime tells that the X window maps without the keyboard
+	// (mapsInactive), until it shows with it.
+	noUserTime bool
 	// ignoreMouse passes pointer events through the window to whatever is
 	// beneath it (SetIgnoreMouseEvents), and inputRegion through all of
 	// it but its rectangles, in DIPs from the top-left corner of the
-	// content (SetInputRegion), nil for none; ignoreMouse wins. allocWatched
-	// tells that the window's size-allocate shapes it again.
-	ignoreMouse  bool
-	inputRegion  []platform.Rect
-	allocWatched bool
-	// hiding tells that the window hides once the frame that asked for
-	// that returns (Hide), unless it shows again first.
-	hiding bool
+	// content (SetInputRegion), nil for none; ignoreMouse wins.
+	ignoreMouse bool
+	inputRegion []platform.Rect
 	// tlsRetry is the page to load again once WebKit finished its load
 	// that failed with a certificate the app allowed (auth.go).
 	tlsRetry string
-	// requested holds bounds set with SetBounds until the window manager
-	// answers: GTK resizes and moves asynchronously. requestFrame is the
-	// window manager's frame they were asked for with, and requestInside
-	// tells that the size asked for is the one inside it (as with
-	// SetContentBounds). previous is the size GTK gave the window then,
-	// which reports sent before still carry. placing is set while the
-	// window manager places a window that shows.
+	// icon is the window's own icon, set on X11 (SetIcon).
+	icon []byte
+
+	// x, y are where the window's frame is, as X11 last told or the app
+	// last asked; Wayland tells no positions. width and height are the
+	// size GTK gave the window, as its surface's layout last told.
+	x, y          int32
+	width, height int32
+	// requested holds bounds set with SetBounds until the window has them:
+	// GTK and the window manager resize and move asynchronously.
+	// requestFrame is the window manager's frame they were asked for with,
+	// and requestInside tells that the size asked for is the one inside
+	// it (as with SetContentBounds). previous is the size the window had
+	// then, which reports sent before still carry.
 	requested     *platform.Rect
 	requestFrame  extents
 	requestInside bool
-	previous      [2]int32
-	placing       bool
+	// relayout tells that the window asks for its default size again once
+	// GTK has laid it out.
+	relayout bool
+	previous [2]int32
 	// framed tells that the window manager framed the window that shows,
 	// and frame is its frame as last seen, once seenFrame is set (see
-	// frameExtents).
+	// frameExtents). X11 only.
 	framed, seenFrame bool
 	frame             extents
 	state             uint32
-	x, y, w, hgt      int32
 	minW, minH        int32
 	maxW, maxH        int32
 	aspect            float64
-
-	// activationResize holds the latest bounds asked for while a window
-	// drawing with GL on Wayland is not focused, and activationPrevious the
-	// size it had before: the configure event of its activation can bring
-	// that size back. resizeIdle is the idle source that then asks for the
-	// bounds again (cbActivationResize).
-	activationResize   *platform.Rect
-	activationPrevious [2]int32
-	resizeIdle         uint32
 
 	// captureMuted tells, by platform.CaptureKind, the capture that
 	// SetCaptureState muted, until it stops, which SetAudioMuted mutes
@@ -146,17 +167,19 @@ type window struct {
 	captureMuted [3]bool
 
 	// dragged holds the paths of the files dragged over the page, dropped
-	// those of the files dropped on it, for DroppedFiles.
+	// those of the files dropped on it, for DroppedFiles; draggedDrop is
+	// the GdkDrop dragged was read from.
 	dragged, dropped []string
+	draggedDrop      ptr
 
-	// The last button press on the page, used for window dragging and
-	// context menu positioning.
+	// The last button press on the window's content, in its surface's
+	// coordinates, used for moving the window and placing context menus.
 	press struct {
-		button     int32
-		rootX      float64
-		rootY      float64
+		button     uint32
+		x, y       float64
 		time       uint32
-		event      ptr
+		device     ptr
+		event      ptr // a reference
 		hasPressed bool
 	}
 
@@ -188,72 +211,34 @@ func (b *Backend) window(data ptr) *window {
 	return w
 }
 
+// windowCSS clears the background of transparent windows, and the
+// popovers of flyouts of their own: their content draws all of them.
+const windowCSS = `window.mygo-transparent, window.mygo-transparent > contents { background: none; box-shadow: none; }
+popover.mygo-flyout, popover.mygo-flyout > contents { background: none; padding: 0; margin: 0; border: none; box-shadow: none; border-radius: 0; }
+popover.mygo-flyout > arrow { background: none; border: none; }`
+
 func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler) (platform.Window, error) {
 	if !o.Surface {
 		if err := webKit(); err != nil {
 			return nil, err
 		}
 	}
+	styleOnce(windowCSS)
 	b.nextID++
 	w := &window{b: b, id: b.nextID, h: h, opts: o, autoHideMenu: o.AutoHideMenu}
+	w.x, w.y = int32(o.X), int32(o.Y)
 	data := ptr(w.id)
-
-	typ := int32(0) // GTK_WINDOW_TOPLEVEL
-	if o.Flyout != nil && o.Flyout.Tray == nil {
-		typ = 1 // GTK_WINDOW_POPUP
-	}
-	w.win = gtkWindowNew(typ)
-	gtkWindowSetTitle(w.win, cs(o.Title))
-	if o.Panel {
-		w.initLayer() // before anything realizes the window
-	} else if overlayWindow(o) {
-		w.initOverlay()
-	}
-	if o.Center {
-		gtkWindowSetPosition(w.win, 1) // GTK_WIN_POS_CENTER
-	} else {
-		gtkWindowMove(w.win, int32(o.X), int32(o.Y))
-	}
-	gtkWindowSetResizable(w.win, o.Resizable)
-	gtkWindowSetDeletable(w.win, o.Closable)
-	if w.undecorated() {
-		if w.useCSD() {
-			w.decorate()
-		} else {
-			gtkWindowSetDecorated(w.win, false)
-		}
-	}
-	if o.AlwaysOnTop {
-		w.SetAlwaysOnTop(true)
-	}
-	if o.SkipTaskbar {
-		gtkWindowSetSkipTaskbarHint(w.win, true)
-	}
-	if o.Opacity > 0 && o.Opacity < 1 {
-		gtkWidgetSetOpacity(w.win, o.Opacity)
-	}
-	w.minW, w.minH = int32(o.MinSize.Width), int32(o.MinSize.Height)
-	w.maxW, w.maxH = int32(o.MaxSize.Width), int32(o.MaxSize.Height)
-	w.applyGeometry()
-	if o.Transparent {
-		if visual := gdkScreenGetRGBAVisual(gtkWidgetGetScreen(w.win)); visual != 0 {
-			gtkWidgetSetVisual(w.win, visual)
-		}
-		gtkWidgetSetAppPaintable(w.win, true)
-	}
-	if p, ok := o.Parent.(*window); ok && p != nil {
-		gtkWindowSetTransientFor(w.win, p.win)
-		if o.Modal {
-			gtkWindowSetModal(w.win, true)
-		}
-	}
 
 	w.box = gtkBoxNew(1, 0) // vertical
 	// GTK makes a window whose child has no natural size, as the web view,
 	// 200x200 by nature, and one the user cannot resize never smaller than
 	// its natural size.
 	gtkWidgetSetSizeRequest(w.box, 1, 1)
-	gtkContainerAdd(w.win, w.box)
+	if o.Flyout != nil && o.Flyout.Tray == nil {
+		w.newPopover()
+	} else {
+		w.newToplevel()
+	}
 	if w.hiddenTitleBar() && !o.HideWindowButtons {
 		w.newControls()
 	}
@@ -262,60 +247,46 @@ func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler)
 	} else {
 		w.createWebView()
 	}
+	content := w.contentWidget()
+	gtkWidgetSetVexpand(content, true)
+	gtkWidgetSetHexpand(content, true)
 	if w.controls != nil {
-		gtkContainerAdd(w.controls.overlay, w.contentWidget())
+		gtkOverlaySetChild(w.controls.overlay, content)
 	} else {
-		gtkBoxPackStart(w.box, w.contentWidget(), true, true, 0)
+		gtkBoxAppend(w.box, content)
 	}
-	if w.surface != nil {
-		w.surface.areaPacked = w.controls == nil
-	}
-	w.accel = gtkAccelGroupNew()
-	gtkWindowAddAccelGroup(w.win, w.accel)
 	if b.appMenu != nil && w.hasAppMenu() {
 		w.installMenu(b.appMenu)
 	}
-	// GTK sizes the window inside the window manager's frame, with the menu
-	// bar.
-	width, height := int32(o.Width), int32(o.Height)
-	if o.UseContentSize {
-		in := w.contentInsets()
-		width, height = width+in.left+in.right, height+in.top+in.bottom
-	} else {
-		f := w.frameExtents()
-		width, height = width-f.left-f.right, height-f.top-f.bottom
+	if !w.popover {
+		// GTK sizes the window inside the window manager's frame, with the
+		// menu bar.
+		width, height := int32(o.Width), int32(o.Height)
+		if o.UseContentSize {
+			in := w.contentInsets()
+			width, height = width+in.left+in.right, height+in.top+in.bottom
+			w.untitled = true
+		} else {
+			f := w.frameExtents()
+			width, height = width-f.left-f.right, height-f.top-f.bottom
+		}
+		width, height = max(width, 1), max(height, 1)
+		gtkWindowSetDefaultSize(w.win, width, height)
+		w.width, w.height = width, height
+		if w.layer {
+			w.sizeLayer(width, height)
+		}
+		connect(w.win, "close-request", cbCloseRequest, data)
+		connect(w.win, "notify::is-active", cbActive, data)
 	}
-	gtkWindowSetDefaultSize(w.win, max(width, 1), max(height, 1))
-	if w.layer {
-		w.sizeLayer(max(width, 1), max(height, 1))
-	}
-
-	connect(w.win, "delete-event", cbDeleteEvent, data)
 	connect(w.win, "destroy", cbDestroy, data)
-	connect(w.win, "focus-in-event", cbFocusIn, data)
-	connect(w.win, "focus-out-event", cbFocusOut, data)
-	connect(w.win, "configure-event", cbConfigure, data)
-	connect(w.win, "window-state-event", cbWindowState, data)
-	connect(w.win, "key-press-event", cbMenuKey, data)
-	connect(w.win, "key-release-event", cbMenuKey, data)
-	connect(w.win, "realize", cbWindowRealize, data)
+	connectAfter(w.win, "realize", cbWindowRealize, data)
 	connectAfter(w.win, "map", cbWindowMap, data)
 
 	b.windows[w.id] = w
 	if w.web != 0 {
 		b.byWebView[w.web] = w
 	}
-	if (o.Frameless || w.hiddenTitleBar() && !b.compositorDecorates) && !w.csd && o.Flyout == nil && !w.layer && b.announceCSD != nil {
-		// GTK asks a Wayland compositor that speaks
-		// org_kde_kwin_server_decoration (KWin, COSMIC, Sway…) to decorate
-		// every window it does not decorate itself, an undecorated one
-		// too: say the window decorates itself, before it is mapped, so
-		// that the compositor draws no title bar. A hidden title bar keeps
-		// a tiling compositor's decorations (titlebar.go).
-		gtkWidgetRealize(w.win)
-		b.announceCSD(gtkWidgetGetWindow(w.win))
-	}
-	gtkWidgetShowAll(w.box)
 	if o.Flyout != nil {
 		w.initFlyout()
 	}
@@ -330,114 +301,130 @@ func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler)
 	return w, nil
 }
 
-func (w *window) createWebView() {
+// newToplevel makes the window a GtkWindow.
+func (w *window) newToplevel() {
 	o := w.opts
-	data := ptr(w.id)
-	w.ucm = webkitUserContentManagerNew()
-	if !w.b.webLanguages {
-		// The first web view: WebKit just loaded.
-		w.b.webLanguages = true
-		w.b.applyWebLanguages()
+	w.win = gtkWindowNew()
+	gtkWindowSetChild(w.win, w.box)
+	gtkWindowSetTitle(w.win, cs(o.Title))
+	if o.Panel {
+		w.initLayer() // before anything realizes the window
+	} else if overlayWindow(o) {
+		w.initOverlay()
 	}
-	w.web = w.newWebView()
-	webkitUserContentManagerRegisterHandler(w.ucm, cs("mygo"))
-	connect(w.ucm, "script-message-received::mygo", cbScriptMessage, data)
-	w.addUserScripts()
-
-	settings := webkitWebViewGetSettings(w.web)
-	webkitSettingsSetEnableDeveloperExtras(settings, o.DevTools)
-	webkitSettingsSetAllowFileAccessFromFileURLs(settings, true)
-	webkitSettingsSetJavascriptCanAccessClipboard(settings, true)
-	if o.UserAgent != "" {
-		webkitSettingsSetUserAgent(settings, cs(userAgentWithSuffix(o.UserAgent, o.UserAgentSuffix)))
-	} else if o.UserAgentSuffix != "" {
-		webkitSettingsSetUserAgentSuffix(settings, o.UserAgentSuffix)
-	}
-	if o.NoBackgroundThrottling {
-		disableBackgroundThrottling(settings)
-	}
-	if o.Zoom > 0 && o.Zoom != 1 {
-		webkitWebViewSetZoomLevel(w.web, o.Zoom)
-	}
-	if o.SwipeNavigation { // off by default
-		gObjectSetBool(settings, cs("enable-back-forward-navigation-gestures"), true, 0)
-	}
-	if !o.PinchZoom {
-		stopPinchZoom(w.web)
-	}
-	switch {
-	case o.Transparent:
-		webkitWebViewSetBackgroundColor(w.web, &gdkRGBA{})
-	case o.BackgroundColor != nil:
-		w.SetBackgroundColor(*o.BackgroundColor)
-	}
-
-	connect(w.web, "load-changed", cbLoadChanged, data)
-	connect(w.web, "load-failed", cbLoadFailed, data)
-	connect(w.web, "notify::title", cbTitle, data)
-	if webkitWebViewIsPlayingAudio != nil {
-		connect(w.web, "notify::is-playing-audio", cbPlayingAudio, data)
-	}
-	for kind, property := range captureProperties {
-		if webkitWebViewGetCaptureState[kind] != nil {
-			connect(w.web, "notify::"+property, cbCaptureState, data)
+	gtkWindowSetResizable(w.win, o.Resizable)
+	gtkWindowSetDeletable(w.win, o.Closable)
+	if w.undecorated() {
+		if w.useCSD() {
+			w.decorate()
+		} else {
+			gtkWindowSetDecorated(w.win, false)
 		}
 	}
-	connect(w.web, "decide-policy", cbDecidePolicy, data)
-	connect(w.web, "create", cbCreate, data)
-	connect(w.web, "close", cbClose, data)
-	connect(w.web, "web-process-terminated", cbCrashed, data)
-	connect(w.web, "button-press-event", cbButtonPress, data)
-	if w.undecorated() {
-		connect(w.web, "motion-notify-event", cbMotion, data)
+	w.keepAbove = o.AlwaysOnTop
+	w.skipTaskbar = o.SkipTaskbar
+	if o.Opacity > 0 && o.Opacity < 1 {
+		gtkWidgetSetOpacity(w.win, o.Opacity)
 	}
-	connect(w.web, "drag-data-received", cbDragData, data)
-	connect(w.web, "drag-drop", cbDragDrop, data)
-	connect(w.web, "permission-request", cbPermission, data)
-	connect(w.web, "context-menu", cbContextMenu, data)
-	w.connectAuth(data)
-	hookDownloads()
+	w.minW, w.minH = int32(o.MinSize.Width), int32(o.MinSize.Height)
+	w.maxW, w.maxH = int32(o.MaxSize.Width), int32(o.MaxSize.Height)
+	w.applyGeometry()
+	if o.Transparent {
+		gtkWidgetAddCSSClass(w.win, cs("mygo-transparent"))
+	}
+	if p, ok := o.Parent.(*window); ok && p != nil {
+		gtkWindowSetTransientFor(w.win, p.toplevel().win)
+		if o.Modal {
+			gtkWindowSetModal(w.win, true)
+		}
+	}
 }
 
-// zoomGesture is the GtkGestureZoom through which WebKitGTK magnifies the
-// page as a touchscreen's or a touchpad's pinch does, with no setting to
-// turn it off; WebKitGTK keeps it in its web view's data under this key
-// from 2.38 on.
-const zoomGesture = "wk-view-zoom-gesture"
+// gtkWindow returns the GtkWindow of the window, or of the window a
+// flyout's popover is in, which GTK's calls of windows take: a popover is
+// none. It is 0 for a popover without a parent window.
+func (w *window) gtkWindow() ptr {
+	if t := w.toplevel(); !t.popover {
+		return t.win
+	}
+	return 0
+}
 
-// stopPinchZoom keeps pinches from magnifying a web view's page: its zoom
-// gesture takes no more events. It does nothing on WebKitGTK older than
-// 2.38, whose zoom gesture can't be reached.
-func stopPinchZoom(web ptr) {
-	if gObjectGetData == nil || gtkEventControllerSetPropagationPhase == nil {
+// isActive reports whether the window has the keyboard: a GtkWindow
+// active, or a flyout's popover said to have it.
+func (w *window) isActive() bool {
+	if w.popover {
+		return w.keyboard && gtkWidgetGetVisible(w.win)
+	}
+	return gtkWindowIsActive(w.win)
+}
+
+// toplevel returns the window, or the window a flyout's popover is in.
+func (w *window) toplevel() *window {
+	for w.popover {
+		p, ok := w.opts.Parent.(*window)
+		if !ok || p == nil {
+			break
+		}
+		w = p
+	}
+	return w
+}
+
+// applyGeometry gives the window its minimum size, as the size request of
+// GtkWindow, and its maximum size and aspect ratio, which GTK 4 has no
+// API for: they bound the size GTK computes for the window
+// (computeSize), and X11's window managers have them in the size hints
+// (xSetSizeHints).
+func (w *window) applyGeometry() {
+	if w.popover {
 		return
 	}
-	if g := gObjectGetData(web, cs(zoomGesture)); g != 0 {
-		gtkEventControllerSetPropagationPhase(g, 0) // GTK_PHASE_NONE
+	minW, minH, _, _ := w.limits()
+	if minW <= 0 {
+		minW = -1
+	}
+	if minH <= 0 {
+		minH = -1
+	}
+	if !w.layer {
+		gtkWidgetSetSizeRequest(w.win, minW, minH)
+	}
+	w.applyX11Hints(true)
+	if w.realized() && (w.maxW > 0 || w.maxH > 0 || w.aspect > 0) {
+		gtkWidgetQueueResize(w.win)
 	}
 }
 
-func (w *window) applyGeometry() {
-	g := gdkGeometry{MinWidth: w.minW, MinHeight: w.minH, MaxWidth: w.maxW, MaxHeight: w.maxH}
-	mask := int32(0)
-	if w.minW > 0 || w.minH > 0 {
-		mask |= 1 << 1 // GDK_HINT_MIN_SIZE
-	}
-	if w.maxW > 0 || w.maxH > 0 {
-		if g.MaxWidth == 0 {
-			g.MaxWidth = 1 << 20
+// limits returns the window's minimum and maximum sizes, 0 where it has
+// none, which a window sized by its content (UseContentSize) has for its
+// content, below its bars, as GTK 3 had for every window.
+func (w *window) limits() (minW, minH, maxW, maxH int32) {
+	minW, minH, maxW, maxH = w.minW, w.minH, w.maxW, w.maxH
+	if w.opts.UseContentSize {
+		in := w.contentInsets()
+		grow := func(v, by int32) int32 {
+			if v > 0 {
+				return v + by
+			}
+			return v
 		}
-		if g.MaxHeight == 0 {
-			g.MaxHeight = 1 << 20
-		}
-		mask |= 1 << 2 // GDK_HINT_MAX_SIZE
+		minW, maxW = grow(minW, in.left+in.right), grow(maxW, in.left+in.right)
+		minH, maxH = grow(minH, in.top+in.bottom), grow(maxH, in.top+in.bottom)
 	}
-	if w.aspect > 0 {
-		g.MinAspect, g.MaxAspect = w.aspect, w.aspect
-		mask |= 1 << 4 // GDK_HINT_ASPECT
-	}
-	gtkWindowSetGeometryHints(w.win, 0, &g, mask)
+	return minW, minH, maxW, maxH
 }
+
+// insetsChanged keeps the limits of a window sized by its content as its
+// bars come and go.
+func (w *window) insetsChanged() {
+	if w.opts.UseContentSize && (w.minW > 0 || w.minH > 0 || w.maxW > 0 || w.maxH > 0) {
+		w.applyGeometry()
+	}
+}
+
+// realized reports whether GTK made the window's surface.
+func (w *window) realized() bool { return gtkWidgetGetRealized(w.win) }
 
 func (w *window) cleanup() {
 	if w.closed {
@@ -450,34 +437,48 @@ func (w *window) cleanup() {
 	w.b.flyouts = slices.DeleteFunc(w.b.flyouts, func(x *window) bool { return x == w })
 	delete(w.b.byWebView, w.web)
 	dropOwner(w.owner)
-	if w.accel != 0 {
-		// The window gives up its own reference as GTK destroys it; this
-		// is the one gtk_accel_group_new returned, as installMenu frees
-		// the group it replaces.
-		delete(roleKeys, w.accel)
-		gObjectUnref(w.accel)
-		w.accel = 0
-	}
+	w.shortcuts, w.roleShortcuts = 0, 0
 	if w.surface != nil {
 		w.surface.destroy()
 	}
 	if w.ucm != 0 {
-		webkitUserContentManagerUnregisterHandler(w.ucm, cs("mygo"))
+		webkitUserContentManagerUnregisterHandler(w.ucm, cs("mygo"), nil)
 		webkitUserContentManagerRemoveAllScripts(w.ucm)
 		gObjectUnref(w.ucm)
 	}
-	if w.press.event != 0 {
-		gdkEventFree(w.press.event)
-		w.press.event = 0
+	w.forgetPress()
+	if w.draggedDrop != 0 {
+		gObjectUnref(w.draggedDrop)
+		w.draggedDrop = 0
 	}
 	w.releaseCursor()
+}
+
+// forgetPress drops the last press's event.
+func (w *window) forgetPress() {
+	if w.press.event != 0 {
+		gdkEventUnref(w.press.event)
+		w.press.event = 0
+	}
 }
 
 func (w *window) Handle() uintptr        { return w.win }
 func (w *window) WebViewHandle() uintptr { return w.web }
 
-func (w *window) SetTitle(title string) { gtkWindowSetTitle(w.win, cs(title)) }
-func (w *window) Title() string         { return goStr(gtkWindowGetTitle(w.win)) }
+func (w *window) SetTitle(title string) {
+	if w.popover {
+		w.opts.Title = title
+		return
+	}
+	gtkWindowSetTitle(w.win, cs(title))
+}
+
+func (w *window) Title() string {
+	if w.popover {
+		return w.opts.Title
+	}
+	return goStr(gtkWindowGetTitle(w.win))
+}
 
 // The core marks the title of an edited document; GTK shows no file.
 func (w *window) SetRepresentedFile(string) {}
@@ -503,44 +504,39 @@ func (e extents) shrink(r platform.Rect) platform.Rect {
 }
 
 // frameExtents returns the extents of the frame a reparenting window
-// manager puts around the window on X11, title bar and borders: GTK sizes
-// the window inside it and positions the frame (NORTH_WEST gravity). They
-// are known once the window manager framed the window that shows, which
-// its first own (synthetic) configure report tells. Until then the window
-// expects the frame it had last, or the one seen last around a decorated
-// window in its normal state that the user can resize or not as this one,
-// or none. Wayland tells no positions, and its compositors' decorations
-// have no say in GTK's sizes.
+// manager puts around the window on X11, title bar and borders
+// (_NET_FRAME_EXTENTS): GTK sizes the window inside it, and the window
+// manager puts the frame where the window is moved (NorthWest gravity).
+// They are known once the window manager framed the window that shows.
+// Until then the window expects the frame it had last, or the one seen
+// last around a decorated window in its normal state that the user can
+// resize or not as this one, or none. Wayland tells no positions, and its
+// compositors' decorations have no say in GTK's sizes.
 func (w *window) frameExtents() extents {
-	if !w.b.onX11 {
+	if !w.b.onX11 || w.popover {
 		return extents{}
 	}
 	resizable := 0
 	if gtkWindowGetResizable(w.win) {
 		resizable = 1
 	}
-	if !w.framed || !gtkWidgetGetMapped(w.win) {
-		switch {
-		case w.seenFrame:
-			return w.frame
-		case w.undecorated():
-			return extents{}
+	if id := w.xid(); id != 0 && w.framed && gtkWidgetGetMapped(w.win) {
+		if f, ok := xFrameExtents(id); ok {
+			w.frame, w.seenFrame = f, true
+			const special = stateMaximized | stateFullscreen | stateTiled | stateIconified
+			if !w.undecorated() && w.state&special == 0 {
+				w.b.frames[resizable] = f
+			}
+			return f
 		}
-		return w.b.frames[resizable]
 	}
-	gdkWin := gtkWidgetGetWindow(w.win)
-	var frame gdkRectangle
-	gdkWindowGetFrameExtents(gdkWin, &frame)
-	var x, y, width, height int32
-	gdkWindowGetOrigin(gdkWin, &x, &y)
-	gdkWindowGetGeometry(gdkWin, nil, nil, &width, &height) // from the server, as the frame
-	f := extents{x - frame.X, y - frame.Y, frame.X + frame.Width - x - width, frame.Y + frame.Height - y - height}
-	w.frame, w.seenFrame = f, true
-	const special = stateMaximized | stateFullscreen | stateTiled | stateIconified
-	if !w.undecorated() && w.state&special == 0 {
-		w.b.frames[resizable] = f
+	switch {
+	case w.seenFrame:
+		return w.frame
+	case w.undecorated():
+		return extents{}
 	}
-	return f
+	return w.b.frames[resizable]
 }
 
 // contentInsets returns where the content is inside the window GTK sizes:
@@ -548,18 +544,40 @@ func (w *window) frameExtents() extents {
 // before GTK lays out a menu bar that just showed or went, unlike where
 // it has the content.
 func (w *window) contentInsets() extents {
-	if w.menubar == 0 || !gtkWidgetGetVisible(w.menubar) {
-		return extents{}
+	var in extents
+	for _, bar := range [2]ptr{w.titleBox(), w.menubar} {
+		if bar != 0 && gtkWidgetGetVisible(bar) {
+			var minimum, natural int32
+			gtkWidgetMeasure(bar, 1, -1, &minimum, &natural, nil, nil) // GTK_ORIENTATION_VERTICAL
+			in.top += natural
+		}
 	}
-	var minimum, natural int32
-	gtkWidgetGetPreferredHeight(w.menubar, &minimum, &natural)
-	return extents{top: natural}
+	return in
 }
 
-// SetBounds asks for the bounds of the window manager's frame: GTK moves
-// the frame and sizes the window inside it.
+// titleBox returns the title bar GTK decorates the window with, client
+// side, while it shows one: on Wayland, where the compositor leaves it to
+// GTK, which makes it as it realizes the window. GTK 4 counts it in the
+// window's size, which GTK 3 did not.
+func (w *window) titleBox() ptr {
+	if w.popover {
+		return 0
+	}
+	for c := gtkWidgetGetFirstChild(w.win); c != 0; c = gtkWidgetGetNextSibling(c) {
+		if c != w.box && gtkWidgetHasCSSClass(c, cs("titlebar")) && gtkWidgetGetChildVisible(c) {
+			return c
+		}
+	}
+	return 0
+}
+
+// SetBounds asks for the bounds of the window manager's frame: GTK sizes
+// the window inside it, and on X11 the window manager moves the frame.
 func (w *window) SetBounds(r platform.Rect) {
-	if w.layer {
+	switch {
+	case w.popover:
+		return // its anchor places it
+	case w.layer:
 		w.setLayerBounds(r)
 		return
 	}
@@ -568,7 +586,10 @@ func (w *window) SetBounds(r platform.Rect) {
 
 func (w *window) SetContentBounds(r platform.Rect) {
 	r = w.contentInsets().grow(r)
-	if w.layer {
+	switch {
+	case w.popover:
+		return
+	case w.layer:
 		w.setLayerBounds(r) // no frame around it
 		return
 	}
@@ -577,30 +598,41 @@ func (w *window) SetContentBounds(r platform.Rect) {
 
 // setBounds asks for the bounds of the frame, for the size inside it when
 // inside is set: a frame other than expected keeps that size (see
-// cbConfigure).
+// xConfigured).
 func (w *window) setBounds(r platform.Rect, inside bool) {
 	f := w.frameExtents()
 	width, height := w.constrain(int32(r.Width)-f.left-f.right, int32(r.Height)-f.top-f.bottom)
 	r.Width, r.Height = int(width+f.left+f.right), int(height+f.top+f.bottom)
-	if w.requested == nil {
-		gtkWindowGetSize(w.win, &w.previous[0], &w.previous[1])
-	}
-	w.requested, w.requestFrame, w.requestInside = &r, f, inside
-	if w.resizeIdle != 0 {
-		w.activationResize = &r // the idle callback asks for it
+	w.x, w.y = int32(r.X), int32(r.Y)
+	if !gtkWidgetGetMapped(w.win) {
+		// GTK takes the size as the window shows, and X11 the position as
+		// it realizes (applyX11Hints).
+		gtkWindowSetDefaultSize(w.win, width, height)
+		w.width, w.height = width, height
+		w.untitled = inside && !w.realized()
+		if id := w.xid(); id != 0 {
+			xMove(id, int32(r.X), int32(r.Y))
+		}
 		return
 	}
-	if !w.b.onX11 && w.surface != nil && w.surface.rendered && w.surface.drawsGL() && w.state&stateFocused == 0 {
-		if w.activationResize == nil {
-			gtkWindowGetSize(w.win, &w.activationPrevious[0], &w.activationPrevious[1])
-		}
-		w.activationResize = &r
+	if w.requested == nil {
+		w.previous = [2]int32{w.width, w.height}
+		w.asked = w.asked[:0]
 	}
-	// GTK keeps a window the user cannot resize at least as large as its
-	// default size.
+	w.asked = append(w.asked, [2]int32{width, height})
+	w.requested, w.requestFrame, w.requestInside = &r, f, inside
+	// A window that shows takes a new default size, which GTK asks the
+	// window manager for. GTK 4 lays a window out first after it shows,
+	// at the size it showed at, and loses a size asked for before: the
+	// window asks again then (laidOut).
 	gtkWindowSetDefaultSize(w.win, width, height)
-	gtkWindowMove(w.win, int32(r.X), int32(r.Y))
-	gtkWindowResize(w.win, width, height)
+	w.relayout = gtkWidgetGetWidth(w.win) == 0
+	if id := w.xid(); id != 0 {
+		xMove(id, int32(r.X), int32(r.Y))
+	}
+	if width == w.width && height == w.height && (!w.b.onX11 || w.atRequested()) {
+		w.requested = nil // there already
+	}
 }
 
 // constrain returns the size GTK gives the window when asked for one:
@@ -608,68 +640,71 @@ func (w *window) setBounds(r platform.Rect, inside bool) {
 // than the content's natural size when the user cannot resize the window.
 func (w *window) constrain(width, height int32) (int32, int32) {
 	var minW, natW, minH, natH int32
-	gtkWidgetGetPreferredWidth(w.box, &minW, &natW)
-	gtkWidgetGetPreferredHeight(w.box, &minH, &natH)
-	if !gtkWindowGetResizable(w.win) {
+	gtkWidgetMeasure(w.box, 0, -1, &minW, &natW, nil, nil)
+	gtkWidgetMeasure(w.box, 1, -1, &minH, &natH, nil, nil)
+	if !w.popover && !gtkWindowGetResizable(w.win) {
 		minW, minH = natW, natH
 	}
-	if w.maxW > 0 {
-		width = min(width, w.maxW)
+	leastW, leastH, maxW, maxH := w.limits()
+	if maxW > 0 {
+		width = min(width, maxW)
 	}
-	if w.maxH > 0 {
-		height = min(height, w.maxH)
+	if maxH > 0 {
+		height = min(height, maxH)
 	}
-	return max(width, w.minW, minW), max(height, w.minH, minH)
+	return max(width, leastW, minW), max(height, leastH, minH)
 }
 
 // Bounds returns the bounds of the window manager's frame, which are the
-// window's own without one.
+// window's own without one. Wayland tells no position: a window is where
+// it was asked to be.
 func (w *window) Bounds() platform.Rect {
 	if w.layer {
 		return w.layerBounds()
 	}
+	if w.popover {
+		return w.popoverBounds()
+	}
 	if w.requested != nil {
 		return *w.requested
 	}
-	if w.framed && gtkWidgetGetMapped(w.win) {
-		var r gdkRectangle
-		gdkWindowGetFrameExtents(gtkWidgetGetWindow(w.win), &r)
-		return platform.Rect{X: int(r.X), Y: int(r.Y), Width: int(r.Width), Height: int(r.Height)}
-	}
-	var x, y, width, height int32
-	gtkWindowGetPosition(w.win, &x, &y) // the frame's
-	gtkWindowGetSize(w.win, &width, &height)
+	width, height := w.size()
 	f := w.frameExtents()
+	x, y := w.x, w.y
+	if id := w.xid(); id != 0 && gtkWidgetGetMapped(w.win) {
+		if ox, oy, ok := xOrigin(id); ok {
+			x, y = ox-f.left, oy-f.top
+		}
+	}
 	return platform.Rect{X: int(x), Y: int(y), Width: int(width + f.left + f.right), Height: int(height + f.top + f.bottom)}
 }
 
-// size returns the size GTK gives the window, or was asked to give it.
+// size returns the size GTK gives the window, or was asked to give it,
+// without the shadow it draws around a window it decorates.
 func (w *window) size() (width, height int32) {
 	if r := w.requested; r != nil {
 		f := w.requestFrame
 		return int32(r.Width) - f.left - f.right, int32(r.Height) - f.top - f.bottom
 	}
-	gtkWindowGetSize(w.win, &width, &height)
-	return width, height
+	if w.popover {
+		return int32(w.flyoutSize.Width), int32(w.flyoutSize.Height)
+	}
+	if gtkWidgetGetMapped(w.win) {
+		if width, height = gtkWidgetGetWidth(w.win), gtkWidgetGetHeight(w.win); width > 0 {
+			return width, height
+		}
+	}
+	return w.width, w.height
 }
 
-// ContentBounds returns where the content is: on X11, where X has the
-// window inside the window manager's frame, below the menu bar.
+// ContentBounds returns where the content is: below the menu bar, inside
+// the window manager's frame.
 func (w *window) ContentBounds() platform.Rect {
-	var r platform.Rect
-	if w.requested == nil && w.b.onX11 && gtkWidgetGetMapped(w.win) {
-		var x, y int32
-		gdkWindowGetOrigin(gtkWidgetGetWindow(w.win), &x, &y)
-		width, height := w.size()
-		r = platform.Rect{X: int(x), Y: int(y), Width: int(width), Height: int(height)}
-	} else {
-		f := w.requestFrame
-		if w.requested == nil {
-			f = w.frameExtents()
-		}
-		r = f.shrink(w.Bounds())
+	f := w.requestFrame
+	if w.requested == nil {
+		f = w.frameExtents()
 	}
-	return w.contentInsets().shrink(r)
+	return w.contentInsets().shrink(f.shrink(w.Bounds()))
 }
 
 func (w *window) SetMinimumSize(s platform.Size) {
@@ -687,7 +722,93 @@ func (w *window) SetAspectRatio(ratio float64) {
 	w.applyGeometry()
 }
 
+// unboundSizes has GTK size windows as they were asked to be, larger than
+// the work area too: GTK 4 gives a window no more than the bounds GDK
+// hands its compute-size signal (gtk_window_compute_default_size), the
+// work area on X11 and what the compositor suggests on Wayland, which
+// GTK 3 and the other platforms leave to the window manager. An emission
+// hook runs before GTK's handler, which the window connects as it
+// realizes, before any of the backend's: it lifts the bounds of the
+// backend's windows. Other windows (GTK's dialogs) keep them, and every
+// window its natural size within them, as the backend's have a default
+// size.
+func unboundSizes() {
+	var lookup func(name *byte, itype ptr) uint32
+	var addHook func(signal, detail uint32, hook, data, destroy ptr) uint64
+	var toplevelType func() ptr
+	var interfaceRef func(itype ptr) ptr
+	if !bind(libGObject, &lookup, "g_signal_lookup") || !bind(libGObject, &addHook, "g_signal_add_emission_hook") ||
+		!bind(libGObject, &interfaceRef, "g_type_default_interface_ref") || !bind(libGDK, &toplevelType, "gdk_toplevel_get_type") {
+		return
+	}
+	// The interface makes its signals as it initializes, which no surface
+	// may have had it do yet. The reference is kept.
+	interfaceRef(toplevelType())
+	signal := lookup(cs("compute-size"), toplevelType())
+	if signal == 0 {
+		return
+	}
+	hook := purego.NewCallback(func(hint ptr, n uint32, params, data ptr) bool {
+		// GValues of 24 bytes: the toplevel, then the GdkToplevelSize,
+		// each after its GType.
+		surface, size := field[ptr](params, 8), field[ptr](params, 24+8)
+		if surface == 0 || size == 0 || theBackend == nil {
+			return true
+		}
+		for _, w := range theBackend.windows {
+			if !w.closed && !w.popover && w.gdkSurface() == surface {
+				*at[int32](size, 0), *at[int32](size, 4) = math.MaxInt32, math.MaxInt32
+				break
+			}
+		}
+		return true
+	})
+	addHook(signal, 0, hook, 0, 0)
+}
+
+// computeSize bounds the size GTK computed for the window by its maximum
+// size and aspect ratio, which GTK 4 does not know. GdkToplevelSize, which
+// GDK hands its compute-size signal, has no getter of the size: its
+// fields are bounds_width, bounds_height, width, height, min_width,
+// min_height, then the shadow (is_valid, left, right, top, bottom).
+func (w *window) computeSize(size ptr) {
+	minW, minH, maxW, maxH := w.limits()
+	if maxW <= 0 && maxH <= 0 && w.aspect <= 0 {
+		return
+	}
+	if w.state&(stateMaximized|stateFullscreen|stateTiled) != 0 {
+		return
+	}
+	sw, sh := field[int32](size, 8), field[int32](size, 12)
+	var shadowW, shadowH int32
+	if field[int32](size, 24) != 0 {
+		shadowW = field[int32](size, 28) + field[int32](size, 32)
+		shadowH = field[int32](size, 36) + field[int32](size, 40)
+	}
+	width, height := sw-shadowW, sh-shadowH
+	if maxW > 0 {
+		width = min(width, maxW)
+	}
+	if maxH > 0 {
+		height = min(height, maxH)
+	}
+	if w.aspect > 0 {
+		if float64(width)/float64(max(height, 1)) > w.aspect {
+			width = int32(float64(height)*w.aspect + 0.5)
+		} else {
+			height = int32(float64(width)/w.aspect + 0.5)
+		}
+	}
+	width, height = max(width, minW, 1), max(height, minH, 1)
+	if width+shadowW != sw || height+shadowH != sh {
+		gdkToplevelSizeSetSize(size, width+shadowW, height+shadowH)
+	}
+}
+
 func (w *window) SetResizable(v bool) {
+	if w.popover {
+		return
+	}
 	if !v {
 		// Keep the size it has or was given (see SetBounds).
 		width, height := w.size()
@@ -699,29 +820,38 @@ func (w *window) SetResizable(v bool) {
 	}
 }
 
-func (w *window) IsResizable() bool   { return gtkWindowGetResizable(w.win) }
+func (w *window) IsResizable() bool   { return !w.popover && gtkWindowGetResizable(w.win) }
 func (w *window) SetMovable(bool)     {}
 func (w *window) IsMovable() bool     { return true }
 func (w *window) SetMinimizable(bool) {}
-func (w *window) IsMinimizable() bool { return !w.opts.Panel }
+func (w *window) IsMinimizable() bool { return !w.opts.Panel && !w.popover }
 func (w *window) SetMaximizable(bool) {}
-func (w *window) IsMaximizable() bool { return gtkWindowGetResizable(w.win) && !w.opts.Panel }
+func (w *window) IsMaximizable() bool { return w.IsResizable() && !w.opts.Panel }
 func (w *window) SetClosable(v bool) {
+	if w.popover {
+		return
+	}
 	gtkWindowSetDeletable(w.win, v)
 	if w.controls != nil {
 		w.layoutControls() // with a close button or without
 	}
 }
 
-func (w *window) IsClosable() bool { return gtkWindowGetDeletable(w.win) }
+func (w *window) IsClosable() bool { return w.popover || gtkWindowGetDeletable(w.win) }
+
+// SetAlwaysOnTop keeps the window above others on X11
+// (_NET_WM_STATE_ABOVE): GTK 4 has no API for it, and Wayland no protocol
+// but the layer shell's, which overlays are on (initOverlay).
 func (w *window) SetAlwaysOnTop(v bool) {
-	if w.overlay {
+	if w.overlay || w.popover {
 		// gtk-layer-shell turns no layer surface back into a window: it
 		// stays above.
 		return
 	}
 	w.keepAbove = v
-	gtkWindowSetKeepAbove(w.win, v)
+	if id := w.xid(); id != 0 {
+		xSetState(id, gtkWidgetGetMapped(w.win), "_NET_WM_STATE_ABOVE", v)
+	}
 }
 
 // IsAlwaysOnTop reports the requested state: only some window managers
@@ -734,15 +864,22 @@ func (w *window) Show() {
 		w.showFlyout(w.flyout.Focusable)
 		return
 	}
+	if !w.opts.Focusable {
+		w.ShowInactive()
+		return
+	}
 	if w.layer {
 		w.layerKeyboard(true)
 	}
 	w.enterFlyout()
 	w.willShow()
-	gtkWidgetShow(w.win)
+	w.mapsActive()
 	gtkWindowPresent(w.win)
 }
 
+// ShowInactive shows the window without giving it the keyboard: on X11
+// its input hint says so as it maps, and Wayland compositors give a
+// window the keyboard as they please.
 func (w *window) ShowInactive() {
 	if w.opts.Flyout != nil {
 		w.showFlyout(false)
@@ -753,33 +890,53 @@ func (w *window) ShowInactive() {
 	}
 	w.enterFlyout()
 	w.willShow()
-	gtkWidgetShow(w.win)
+	w.mapsInactive()
+	gtkWidgetSetVisible(w.win, true)
+}
+
+// mapsInactive has the window manager leave the keyboard where it is as
+// the X window maps: a _NET_WM_USER_TIME of 0 tells it that no input of
+// the user's showed the window (EWMH), which GDK keeps as it maps the
+// window. GDK sets the input hint of WM_HINTS to true then, which a
+// window manager reads with the map, so the hint can't say it.
+func (w *window) mapsInactive() {
+	if !w.b.onX11 || w.popover || gtkWidgetGetVisible(w.win) {
+		return
+	}
+	gtkWidgetRealize(w.win)
+	if s := w.gdkSurface(); s != 0 {
+		xlib.setUserTime(s, 0)
+		w.noUserTime = true
+	}
+}
+
+// mapsActive undoes mapsInactive before the window shows with the
+// keyboard: the window manager gives a window none whose user time is 0.
+func (w *window) mapsActive() {
+	if !w.noUserTime {
+		return
+	}
+	w.noUserTime = false
+	if s := w.gdkSurface(); s != 0 && w.b.onX11 {
+		xlib.setUserTime(s, xlib.serverTime(s))
+	}
 }
 
 // willShow makes Bounds report where GTK asks for a window about to show
-// until the window manager put it there. Until then, X has the window where
-// GTK created it or where it was, and a reparenting window manager has its
-// frame where it created that. A window that shows again before a Hide
-// its frame asked for stays shown.
+// until the window manager put it there.
 func (w *window) willShow() {
-	// Hide takes the GL content out of the tree; put it back with the window.
-	if w.surface != nil {
-		w.surface.startDrawing()
-	}
-	w.hiding = false
 	if gtkWidgetGetVisible(w.win) {
 		return
 	}
 	w.framed = false // until the window manager frames it again
-	if w.requested == nil {
+	if w.requested == nil && w.b.windowManager(w.win) {
 		b := w.Bounds() // what GTK asks for, while the window does not show
 		// The size it was made with, or had, unless it was made with
 		// that of its frame.
 		inside := w.opts.UseContentSize || w.seenFrame
 		w.requested, w.requestFrame, w.requestInside = &b, w.frameExtents(), inside
-		w.previous[0], w.previous[1] = w.size()
+		w.previous = [2]int32{w.width, w.height}
 	}
-	w.placing = w.b.windowManager(w.win)
 }
 
 func (w *window) Hide() {
@@ -787,27 +944,11 @@ func (w *window) Hide() {
 		w.hideFlyout()
 		return
 	}
-	if s := w.surface; s != nil && s.drawing() {
-		// Hiding releases the GL context of the area, which GTK still
-		// paints once the frame returns (#680): hide the window after,
-		// before the next events (G_PRIORITY_HIGH), as Close destroys it.
-		if !w.hiding {
-			w.hiding = true
-			gIdleAddFull(-100, cbHideLater, ptr(w.id), 0)
-		}
-		return
-	}
-	w.hiding = false
-	// Out of the widget tree, a pending frame clock cannot have GtkGLArea
-	// draw into a window whose Wayland surface is gone (stopDrawing).
-	if w.surface != nil {
-		w.surface.stopDrawing()
-	}
-	gtkWidgetHide(w.win)
+	gtkWidgetSetVisible(w.win, false)
 	w.leaveFlyout()
 }
 
-func (w *window) IsVisible() bool { return gtkWidgetGetVisible(w.win) && !w.hiding }
+func (w *window) IsVisible() bool { return gtkWidgetGetVisible(w.win) }
 
 func (w *window) Focus() {
 	if w.host != nil {
@@ -817,8 +958,11 @@ func (w *window) Focus() {
 		return
 	}
 	if w.opts.Flyout != nil {
-		// A popup takes the keyboard only by its grab, as it shows.
+		// A popover takes the keyboard only by its grab, as it shows.
 		w.showFlyout(w.flyout.Focusable)
+		return
+	}
+	if !w.opts.Focusable {
 		return
 	}
 	w.enterFlyout()
@@ -827,27 +971,71 @@ func (w *window) Focus() {
 		w.layerKeyboard(true)
 	}
 	w.willShow() // presenting shows a hidden window
+	w.presentFocused()
+}
+
+// presentFocused shows the window and gives it the keyboard. On X11 GTK
+// asks for the focus at the time of the latest input it saw, which the X
+// server ignores once a focus change came after it, as a popover's grab
+// ending is: the server's time now has it taken.
+func (w *window) presentFocused() {
+	w.mapsActive()
+	if s := w.gdkSurface(); s != 0 && w.b.onX11 && xlib.ok && gtkWidgetGetVisible(w.win) {
+		gtkWindowPresentWithTime(w.win, xlib.serverTime(s))
+		return
+	}
 	gtkWindowPresent(w.win)
 }
 
-func (w *window) Blur()           {}
-func (w *window) IsFocused() bool { return gtkWindowIsActive(w.win) }
+func (w *window) Blur() {}
+func (w *window) IsFocused() bool {
+	if !w.opts.Focusable {
+		return false
+	}
+	if w.popover {
+		return gtkWidgetGetVisible(w.win) && gtkPopoverGetAutohide(w.win)
+	}
+	return gtkWindowIsActive(w.win)
+}
 
 // CornerRadius is 0: the window manager draws the corners, and GTK does
 // not tell their radius.
 func (w *window) CornerRadius() float64 { return 0 }
 
-func (w *window) Minimize()         { gtkWindowIconify(w.win) }
+func (w *window) Minimize() {
+	if !w.popover {
+		gtkWindowMinimize(w.win)
+	}
+}
+
 func (w *window) IsMinimized() bool { return w.state&stateIconified != 0 }
-func (w *window) Maximize()         { gtkWindowMaximize(w.win) }
-func (w *window) Unmaximize()       { gtkWindowUnmaximize(w.win) }
-func (w *window) IsMaximized() bool { return gtkWindowIsMaximized(w.win) }
-func (w *window) Restore()          { gtkWindowDeiconify(w.win) }
+
+func (w *window) Maximize() {
+	if !w.popover {
+		gtkWindowMaximize(w.win)
+	}
+}
+
+func (w *window) Unmaximize() {
+	if !w.popover {
+		gtkWindowUnmaximize(w.win)
+	}
+}
+
+func (w *window) IsMaximized() bool { return !w.popover && gtkWindowIsMaximized(w.win) }
+
+func (w *window) Restore() {
+	if !w.popover {
+		gtkWindowUnminimize(w.win)
+	}
+}
 
 func (w *window) SetFullScreen(v bool) {
-	if v {
+	switch {
+	case w.popover:
+	case v:
 		gtkWindowFullscreen(w.win)
-	} else {
+	default:
 		gtkWindowUnfullscreen(w.win)
 	}
 }
@@ -864,29 +1052,195 @@ func (w *window) SetProgressBar(state string, value float64) {
 	w.b.updateLauncherEntry()
 }
 
-func (w *window) FlashFrame(flash bool) { gtkWindowSetUrgencyHint(w.win, flash) }
-func (w *window) SetSkipTaskbar(v bool) { gtkWindowSetSkipTaskbarHint(w.win, v) }
+// FlashFrame asks for the user's attention on X11 (the urgency hint).
+// Wayland has none of it for windows.
+func (w *window) FlashFrame(flash bool) { w.setUrgent(flash) }
 
-func (w *window) SetVisibleOnAllWorkspaces(v bool) {
-	if v {
-		gtkWindowStick(w.win)
-	} else {
-		gtkWindowUnstick(w.win)
+func (w *window) setUrgent(v bool) {
+	if s := w.gdkSurface(); s != 0 && w.b.onX11 && !w.popover {
+		xlib.setUrgency(s, v)
 	}
 }
 
+// SetSkipTaskbar keeps the window out of the taskbar on X11: Wayland has
+// no protocol for it but the layer shell's.
+func (w *window) SetSkipTaskbar(v bool) {
+	w.skipTaskbar = v
+	if s := w.gdkSurface(); s != 0 && w.b.onX11 && !w.popover {
+		xlib.setSkipTaskbar(s, v)
+	}
+}
+
+// SetVisibleOnAllWorkspaces puts the window on every workspace on X11
+// (_NET_WM_DESKTOP 0xFFFFFFFF, sticky), or back on the current one.
+func (w *window) SetVisibleOnAllWorkspaces(v bool) {
+	w.sticky = v
+	s := w.gdkSurface()
+	if s == 0 || !w.b.onX11 || w.popover {
+		return
+	}
+	if v {
+		xlib.moveToDesktop(s, 0xFFFFFFFF)
+	} else {
+		xlib.moveToCurrent(s)
+	}
+	xSetState(w.xid(), gtkWidgetGetMapped(w.win), "_NET_WM_STATE_STICKY", v)
+}
+
+// SetIcon sets the window's icon on X11 (_NET_WM_ICON). GTK 4 names icons
+// from the icon theme alone, and Wayland compositors take the app's from
+// its desktop entry.
 func (w *window) SetIcon(png []byte) error {
+	if png != nil {
+		if _, _, err := image.Decode(bytes.NewReader(png)); err != nil {
+			return err
+		}
+	}
+	w.icon = png
 	if png == nil {
-		gtkWindowSetIcon(w.win, 0) // back to the default icon
-		return nil
+		png = w.b.dockIcon
 	}
-	pix, err := pixbufFromPNG(png)
-	if err != nil {
-		return err
-	}
-	defer gObjectUnref(pix)
-	gtkWindowSetIcon(w.win, pix)
+	w.applyIcon(png)
 	return nil
+}
+
+// applyIcon gives the X window an icon, or none.
+func (w *window) applyIcon(png []byte) {
+	id := w.xid()
+	if id == 0 || w.popover {
+		return
+	}
+	var img image.Image
+	if png != nil {
+		img, _, _ = image.Decode(bytes.NewReader(png))
+	}
+	xSetIcon(id, img)
+}
+
+// applyX11Hints gives the X window what GTK 4 does not: its type, its
+// icon, the position it asks for and the size hints GDK has no field for,
+// as GDK realizes the window; hintsOnly sets only the size hints again.
+// GDK sets its own states, input hint and size hints anew as the window
+// maps, which x11Mapped follows.
+func (w *window) applyX11Hints(hintsOnly bool) {
+	id := w.xid()
+	if id == 0 || w.popover {
+		return
+	}
+	o := w.opts
+	position := !o.Center && !w.layer
+	_, _, maxW, maxH := w.limits()
+	xSetSizeHints(id, maxW, maxH, w.aspect, position, !gtkWindowGetResizable(w.win))
+	if hintsOnly {
+		return
+	}
+	s := w.gdkSurface()
+	if o.Panel || w.trayFlyout() {
+		xSetWindowType(id, "_NET_WM_WINDOW_TYPE_UTILITY")
+		xlib.setSkipPager(s, true)
+	}
+	if w.skipTaskbar {
+		xlib.setSkipTaskbar(s, true)
+	}
+	if o.Panel {
+		xSetMotifFunctions(id, mwmFuncResize|mwmFuncMove|mwmFuncClose)
+	}
+	if png := cmpBytes(w.icon, w.b.dockIcon); png != nil {
+		w.applyIcon(png)
+	}
+	if o.Center {
+		w.Center()
+	} else if position {
+		xMove(id, w.x, w.y)
+	}
+}
+
+// takesKeyboard tells that the window manager may give the window the
+// keyboard: WM_HINTS' input hint.
+func (w *window) takesKeyboard() bool {
+	return w.opts.Focusable && !(w.trayFlyout() && !w.opts.Flyout.Focusable)
+}
+
+// onAllWorkspaces tells that the window shows on every workspace.
+func (w *window) onAllWorkspaces() bool { return w.sticky || w.opts.Panel }
+
+// x11Mapped gives the X window what GDK took as it mapped it. GDK sets
+// _NET_WM_STATE from the state it knows, which has none of keeping above
+// or of every workspace until the window manager tells it, deletes
+// _NET_WM_DESKTOP likewise, sets the input hint to true and the size
+// hints to its own. A window manager reads them as it takes the
+// MapRequest that GDK's map sent: the states go to the server before any
+// call that waits on it, so that they reach it right behind the map, and
+// as the messages a window manager takes once it manages the window, from
+// the root window it reads after the MapRequest.
+func (w *window) x11Mapped(id uint64) {
+	known := gdkToplevelGetState(w.gdkSurface())
+	above, sticky := w.keepAbove, w.onAllWorkspaces()
+	var add []uint64
+	if above && known&gdkStateAbove == 0 {
+		add = append(add, xatom("_NET_WM_STATE_ABOVE"))
+	}
+	if sticky && known&gdkStateSticky == 0 {
+		add = append(add, xatom("_NET_WM_STATE_STICKY"))
+	}
+	xAppendAtoms(id, "_NET_WM_STATE", "ATOM", add...)
+	if sticky {
+		xlib.errorTrapPush(xlib.display)
+		all := uint64(0xFFFFFFFF)
+		xlib.changeProperty(xlib.dpy, id, xatom("_NET_WM_DESKTOP"), xatom("CARDINAL"), 32, 0, unsafe.Pointer(&all), 1) // PropModeReplace
+		xlib.errorTrapPopIgn(xlib.display)
+	}
+	xlib.flush(xlib.dpy)
+	if above != (known&gdkStateAbove != 0) {
+		xSetState(id, true, "_NET_WM_STATE_ABOVE", above)
+		if !above {
+			xSetState(id, false, "_NET_WM_STATE_ABOVE", false) // which GDK wrote
+		}
+	}
+	if sticky != (known&gdkStateSticky != 0) {
+		xSetState(id, true, "_NET_WM_STATE_STICKY", sticky)
+		if sticky {
+			xlib.moveToDesktop(w.gdkSurface(), 0xFFFFFFFF)
+		} else {
+			// What GDK wrote from the state it knew.
+			xSetState(id, false, "_NET_WM_STATE_STICKY", false)
+			xSetAtoms(id, "_NET_WM_DESKTOP", "CARDINAL", nil)
+			xlib.moveToCurrent(w.gdkSurface())
+		}
+	}
+	if !w.takesKeyboard() {
+		xSetInput(id, false)
+	}
+	w.applyX11Hints(true)
+}
+
+// keepX11Input sets again the input hint of a window that never takes the
+// keyboard, which GDK sets to true each time it sets WM_HINTS, as the
+// window's urgency changes.
+func (w *window) keepX11Input() {
+	if id := w.xid(); id != 0 && !w.popover && !w.closed && !w.takesKeyboard() {
+		xSetInput(id, false)
+	}
+}
+
+// keepX11SizeHints adds the maximum size and aspect ratio again to the
+// WM_NORMAL_HINTS GDK sets anew each time it lays the window out and as
+// its scale changes, without them: the window manager bounds an
+// interactive resize by them. Hints that have them are left as they are.
+func (w *window) keepX11SizeHints() {
+	if w.popover || w.closed || w.xid() == 0 {
+		return
+	}
+	if _, _, maxW, maxH := w.limits(); maxW > 0 || maxH > 0 || w.aspect > 0 {
+		w.applyX11Hints(true)
+	}
+}
+
+func cmpBytes(a, b []byte) []byte {
+	if a != nil {
+		return a
+	}
+	return b
 }
 
 func (w *window) DroppedFiles() []string {
@@ -895,29 +1249,32 @@ func (w *window) DroppedFiles() []string {
 	return paths
 }
 
+// Center centers the window in the primary display's work area on X11.
+// Wayland compositors place windows themselves.
 func (w *window) Center() {
-	if w.layer {
+	switch {
+	case w.layer:
 		w.centerLayer()
+		return
+	case w.popover:
 		return
 	}
 	b := w.Bounds()
-	for _, d := range (screen{}).Displays() {
-		if d.Primary {
-			area := d.WorkArea
-			x, y := area.X+(area.Width-b.Width)/2, area.Y+(area.Height-b.Height)/2
-			if w.requested != nil {
-				// Bounds that GTK has not confirmed yet move with it.
-				w.requested.X, w.requested.Y = x, y
-			}
-			gtkWindowMove(w.win, int32(x), int32(y))
-			return
-		}
+	area := platform.PrimaryWorkArea(screen{}.Displays())
+	x, y := area.X+(area.Width-b.Width)/2, area.Y+(area.Height-b.Height)/2
+	if w.requested != nil {
+		// Bounds that GTK has not confirmed yet move with it.
+		w.requested.X, w.requested.Y = x, y
+	}
+	w.x, w.y = int32(x), int32(y)
+	if id := w.xid(); id != 0 {
+		xMove(id, int32(x), int32(y))
 	}
 }
 
 func (w *window) SetBackgroundColor(c platform.Color) {
 	if w.web != 0 {
-		webkitWebViewSetBackgroundColor(w.web, &gdkRGBA{float64(c.R) / 255, float64(c.G) / 255, float64(c.B) / 255, float64(c.A) / 255})
+		webkitWebViewSetBackgroundColor(w.web, &gdkRGBA{float32(c.R) / 255, float32(c.G) / 255, float32(c.B) / 255, float32(c.A) / 255})
 	}
 }
 
@@ -932,48 +1289,53 @@ func (w *window) IgnoresMouseEvents() bool { return w.ignoreMouse }
 
 func (w *window) SetIgnoreMouseEvents(v bool) {
 	w.ignoreMouse = v
-	w.applyInputShape(true)
+	w.applyInputShape()
 }
 
 // shapesInput tells that the window has an input shape of MyGo's.
 func (w *window) shapesInput() bool { return w.ignoreMouse || w.inputRegion != nil }
 
-// applyInputShape gives the window an input shape, which passes the
-// pointer through to what is beneath outside it: an empty one to ignore
-// the mouse, the input region's rectangles, or none, which removes it. A
-// window not realized yet gets it as it realizes, and again as it maps.
-// GTK gives a window it decorates itself an input shape of its own, to
-// let the pointer through its shadow, as it allocates its size: the
-// window's size-allocate, after GTK's, shapes it again, as it does the
-// region where the content moved in the window, as under a menu bar
-// that shows. Under Wayland the shape takes effect with the surface's
-// next commit: a frame is drawn for it, when draw is set.
-func (w *window) applyInputShape(draw bool) {
+// applyInputShape gives the window's surface an input region, which passes
+// the pointer through to what is beneath outside it: an empty one to
+// ignore the mouse, the input region's rectangles, or the window's own,
+// without the shadow GTK draws around a window it decorates. A window not
+// realized yet gets it as it realizes, and again as it maps. GTK gives a
+// window it decorates itself an input region of its own as its size
+// changes: the surface's layout, after GTK's, shapes it again (laidOut),
+// as it does the region where the content moved in the window, as under a
+// menu bar that shows.
+func (w *window) applyInputShape() {
 	if w.closed {
 		return
 	}
-	if w.shapesInput() && !w.allocWatched {
-		w.allocWatched = true
-		connectAfter(w.win, "size-allocate", cbWindowAllocated, ptr(w.id))
-	}
-	win := gtkWidgetGetWindow(w.win)
-	if win == 0 {
+	s := w.gdkSurface()
+	if s == 0 {
 		return
 	}
-	loadWebViews() // binds the GDK and cairo region functions
-	loadSurface()  // and gtk_widget_queue_draw, for a window without native UI
+	loadRegions()
 	switch {
 	case w.ignoreMouse:
 		region := cairoRegionCreateRectangle(&gdkRectangle{})
-		gdkWindowInputShapeCombineRegion(win, region, 0, 0)
+		gdkSurfaceSetInputRegion(s, region)
 		cairoRegionDestroy(region)
 	case w.inputRegion != nil:
-		shapeInputRegion(w, win)
+		shapeInputRegion(w, s)
+	case w.csd && !w.popover:
+		// GTK's own: the window, and its shadow as far as it resizes.
+		var x, y float64
+		gtkNativeGetSurfaceTransform(w.win, &x, &y)
+		const handle = 12 // GTK's RESIZE_HANDLE_SIZE
+		ex, ey := min(int32(x), handle), min(int32(y), handle)
+		if w.state&(stateMaximized|stateFullscreen|stateTiled) != 0 {
+			ex, ey = 0, 0
+		}
+		r := gdkRectangle{X: int32(x) - ex, Y: int32(y) - ey,
+			Width: gtkWidgetGetWidth(w.win) + 2*ex, Height: gtkWidgetGetHeight(w.win) + 2*ey}
+		region := cairoRegionCreateRectangle(&r)
+		gdkSurfaceSetInputRegion(s, region)
+		cairoRegionDestroy(region)
 	default:
-		gdkWindowInputShapeCombineRegion(win, 0, 0, 0)
-	}
-	if draw {
-		gtkWidgetQueueDraw(w.win)
+		gdkSurfaceSetInputRegion(s, 0)
 	}
 }
 
@@ -987,31 +1349,41 @@ func (w *window) SetWindowButtonsTheme(string) {}
 // press free to reach the page as a double click. Decorated windows
 // observe no motion on the page, so they move at once.
 func (w *window) StartDrag() {
-	if !w.press.hasPressed {
+	if !w.press.hasPressed || w.popover {
 		return
 	}
 	if !w.undecorated() {
-		gtkWindowBeginMoveDrag(w.win, w.press.button, int32(w.press.rootX), int32(w.press.rootY), w.press.time)
+		w.beginMove()
 		return
 	}
 	w.dragPending = true
 }
 
+// beginMove has the window manager move the window with the pointer from
+// the last press.
+func (w *window) beginMove() {
+	s := w.gdkSurface()
+	if s == 0 {
+		return
+	}
+	gdkToplevelBeginMove(s, w.press.device, int32(w.press.button), w.press.x, w.press.y, w.press.time)
+}
+
 // checkDragStart starts a pending window drag once the pointer moves past
 // the drag threshold with the button still down, and reports whether the
-// pointer moves a layer surface, whose motion is not the page's.
-func (w *window) checkDragStart(event ptr) bool {
+// pointer moves a layer surface, whose motion is not the page's. x and y
+// are the pointer's in the surface, state the event's modifiers.
+func (w *window) checkDragStart(x, y float64, state uint32) bool {
 	if !w.dragPending {
 		return false
 	}
-	// GdkEventMotion: state 48, x_root 64, y_root 72.
-	if field[uint32](event, 48)&(1<<8) == 0 {
+	if state&(1<<8) == 0 { // GDK_BUTTON1_MASK
 		// The button went up without the pointer moving.
 		w.dragPending = false
 		return false
 	}
 	const dragThreshold = 8 // pixels, as GTK's
-	dx, dy := field[float64](event, 64)-w.press.rootX, field[float64](event, 72)-w.press.rootY
+	dx, dy := x-w.press.x, y-w.press.y
 	if dx*dx+dy*dy < dragThreshold*dragThreshold {
 		return false
 	}
@@ -1020,27 +1392,10 @@ func (w *window) checkDragStart(event ptr) bool {
 		// The compositor moves toplevels only: a layer surface follows the
 		// pointer itself.
 		w.layerMove = &layerMove{edge: -1, start: w.layerBounds()}
-		return w.moveLayer(event)
+		return w.moveLayer(x, y, state)
 	}
-	gtkWindowBeginMoveDrag(w.win, w.press.button, int32(w.press.rootX), int32(w.press.rootY), w.press.time)
+	w.beginMove()
 	return false
-}
-
-// edgeTakesPointer reports whether a pointer move at a frameless window's
-// edge belongs to the window manager's resize rather than the page.
-//
-// It does while no button is held, so that the edge cursor shows and a
-// press there resizes the window. While a button is held, the press began
-// on the page and owns the pointer: its moves must reach the page even at
-// the very edge, or a slider dragged to a border freezes before its end.
-// GDK's state mask holds the buttons in bits 8 to 12 (GDK_BUTTON1_MASK
-// on).
-func edgeTakesPointer(edge int32, state uint32) bool {
-	if edge < 0 {
-		return false
-	}
-	const buttons = 1<<8 | 1<<9 | 1<<10 | 1<<11 | 1<<12
-	return state&buttons == 0
 }
 
 // GTK gives windows without decorations no resize edges, so the outer
@@ -1051,7 +1406,7 @@ const (
 	resizeCorner = 16 // pixels along the edges from a corner that resize it
 )
 
-// resizeEdges are the GdkWindowEdge values, with their cursors and the
+// resizeEdges are the GdkSurfaceEdge values, with their cursors and the
 // states in which the window manager lets them resize the window.
 var resizeEdges = [8]struct {
 	cursor string
@@ -1067,19 +1422,18 @@ var resizeEdges = [8]struct {
 	{"se-resize", stateBottomResizable | stateRightResizable},
 }
 
-// resizeEdge returns the GdkWindowEdge a pointer event on the page (a
-// GdkEventMotion or GdkEventButton) would resize, or -1.
-func (w *window) resizeEdge(event ptr) int32 {
-	// GdkEventMotion and GdkEventButton: window 8, x 24, y 32.
-	if !w.undecorated() || w.csd || w.state&(stateMaximized|stateFullscreen) != 0 ||
-		field[ptr](event, 8) != w.contentWindow() || !gtkWindowGetResizable(w.win) {
+// resizeEdge returns the GdkSurfaceEdge a pointer at x, y on the page, in
+// the page's coordinates, would resize, or -1.
+func (w *window) resizeEdge(x, y float64) int32 {
+	if !w.undecorated() || w.csd || w.popover || w.state&(stateMaximized|stateFullscreen) != 0 ||
+		!gtkWindowGetResizable(w.win) {
 		return -1
 	}
-	x, y := field[float64](event, 24), field[float64](event, 32)
-	var page gdkRectangle
-	gtkWidgetGetAllocation(w.contentWidget(), &page)
-	width, height := float64(page.Width), float64(page.Height)
-	atTop := page.Y == 0 // no menu bar above the page
+	page := w.contentWidget()
+	width, height := float64(gtkWidgetGetWidth(page)), float64(gtkWidgetGetHeight(page))
+	var origin graphenePoint
+	gtkWidgetComputePoint(page, w.win, &graphenePoint{}, &origin)
+	atTop := origin.Y == 0 // no menu bar above the page
 	top, bottom := atTop && y < resizeInset, y >= height-resizeInset
 	left, right := x < resizeInset, x >= width-resizeInset
 	if !top && !bottom && !left && !right {
@@ -1119,6 +1473,23 @@ func (w *window) resizeEdge(event ptr) int32 {
 	return edge
 }
 
+// edgeTakesPointer reports whether a pointer move at a frameless window's
+// edge belongs to the window manager's resize rather than the page.
+//
+// It does while no button is held, so that the edge cursor shows and a
+// press there resizes the window. While a button is held, the press began
+// on the page and owns the pointer: its moves must reach the page even at
+// the very edge, or a slider dragged to a border freezes before its end.
+// GDK's state mask holds the buttons in bits 8 to 12 (GDK_BUTTON1_MASK
+// on).
+func edgeTakesPointer(edge int32, state uint32) bool {
+	if edge < 0 {
+		return false
+	}
+	const buttons = 1<<8 | 1<<9 | 1<<10 | 1<<11 | 1<<12
+	return state&buttons == 0
+}
+
 // showResizeCursor shows the cursor of a resize edge over the page, or
 // the page's own cursor again for -1.
 func (w *window) showResizeCursor(edge int32) {
@@ -1126,22 +1497,11 @@ func (w *window) showResizeCursor(edge int32) {
 	if edge < 0 && !c.on {
 		return
 	}
-	page := w.contentWindow()
-	current := gdkWindowGetCursor(page)
+	page := w.contentWidget()
+	current := gtkWidgetGetCursor(page)
 	if edge < 0 {
 		if c.on && current == c.shown {
-			if s := w.surface; s != nil {
-				// The surface puts its page's cursor requests off while
-				// an edge's cursor shows (SetCursor), and in that time the
-				// page may have asked for another, as when the pointer
-				// left the window and the view set the default again:
-				// what the edge's cursor replaced is stale. Show what the
-				// page asked for last.
-				w.releaseCursor()
-				s.SetCursor(s.cursor)
-				return
-			}
-			gdkWindowSetCursor(page, c.saved)
+			gtkWidgetSetCursor(page, c.saved)
 		}
 		w.releaseCursor()
 		return
@@ -1155,10 +1515,10 @@ func (w *window) showResizeCursor(edge int32) {
 		c.on, c.edge, c.saved = true, -1, current
 	}
 	if c.edge != edge {
-		cursor := gdkCursorNewFromName(gdkWindowGetDisplay(page), cs(resizeEdges[edge].cursor))
-		gdkWindowSetCursor(page, cursor)
+		cursor := gdkCursorNewFromName(cs(resizeEdges[edge].cursor), 0)
+		gtkWidgetSetCursor(page, cursor)
 		if cursor != 0 {
-			gObjectUnref(cursor) // the GdkWindow holds it
+			gObjectUnref(cursor) // the widget holds it
 		}
 		c.edge, c.shown = edge, cursor
 	}
@@ -1195,7 +1555,7 @@ func (w *window) undecorated() bool { return w.opts.Frameless || w.hiddenTitleBa
 //   - Windows without a shadow (DisableShadow), as before.
 //   - Transparent windows: the decorations would outline the window's
 //     rectangle around a page that shows its own shape.
-//   - Flyouts and panels: popups take no decorations, a panel on Wayland
+//   - Flyouts and panels: popovers take no decorations, a panel on Wayland
 //     is a layer surface, which the compositor sizes and puts without
 //     them, and both have a look of their own (Flyout.Shadow).
 //   - Overlays on a layer surface (initOverlay), which the compositor puts
@@ -1215,9 +1575,13 @@ func (w *window) useCSD() bool {
 
 // decorate has GTK decorate the window itself, before it is realized, with
 // a title bar that never shows: GtkWindow lays out and draws no title bar
-// that is not visible, and keeps its decorations.
+// that is not visible, and keeps its decorations. GTK 4 then tells a
+// Wayland compositor that speaks org_kde_kwin_server_decoration that the
+// window decorates itself.
 func (w *window) decorate() {
-	gtkWindowSetTitlebar(w.win, gtkBoxNew(0, 0))
+	bar := gtkBoxNew(0, 0)
+	gtkWidgetSetVisible(bar, false)
+	gtkWindowSetTitlebar(w.win, bar)
 	w.csd = true
 }
 
@@ -1244,496 +1608,210 @@ func (w *window) Close() {
 		w.closeWebView()
 		return
 	}
-	if !w.closed {
-		if s := w.surface; s != nil && s.drawing() {
-			// GTK uses the window once the frame returns: destroy it after,
-			// before the next events (G_PRIORITY_HIGH).
-			gIdleAddFull(-100, cbCloseLater, ptr(w.id), 0)
-			return
-		}
-		if w.opts.Flyout != nil {
-			w.ungrab()
-		}
-		gtkWidgetDestroy(w.win)
-	}
-}
-
-func (w *window) LoadURL(url string) {
-	w.programmatic = true
-	webkitWebViewLoadURI(w.web, cs(url))
-}
-
-func (w *window) LoadHTML(html, baseURL string) {
-	w.programmatic = true
-	webkitWebViewLoadHTML(w.web, cs(html), optCS(baseURL))
-}
-
-func (w *window) LoadFile(path, _ string) {
-	f := gFileNewForPath(cs(path))
-	uri := takeStr(gFileGetURI(f))
-	gObjectUnref(f)
-	w.LoadURL(uri)
-}
-
-func (w *window) Reload(ignoreCache bool) {
-	if ignoreCache {
-		webkitWebViewReloadBypassCache(w.web)
-	} else {
-		webkitWebViewReload(w.web)
-	}
-}
-
-func (w *window) StopLoading()       { webkitWebViewStopLoading(w.web) }
-func (w *window) GoBack()            { webkitWebViewGoBack(w.web) }
-func (w *window) GoForward()         { webkitWebViewGoForward(w.web) }
-func (w *window) CanGoBack() bool    { return webkitWebViewCanGoBack(w.web) }
-func (w *window) CanGoForward() bool { return webkitWebViewCanGoForward(w.web) }
-func (w *window) URL() string        { return goStr(webkitWebViewGetURI(w.web)) }
-func (w *window) IsLoading() bool    { return webkitWebViewIsLoading(w.web) }
-
-// addUserScripts adds the user scripts of the options to the content
-// manager, and the title bar's after them.
-func (w *window) addUserScripts() {
-	add := func(src string, frames, when int32) {
-		script := webkitUserScriptNew(cs(src), frames, when, 0, 0)
-		webkitUserContentManagerAddScript(w.ucm, script)
-		webkitUserScriptUnref(script)
-	}
-	for _, s := range w.opts.UserScripts {
-		frames, when := int32(1), int32(0) // top frame, document start
-		if s.AllFrames {
-			frames = 0
-		}
-		if s.AtDocumentEnd {
-			when = 1
-		}
-		add(s.Source, frames, when)
-	}
-	if w.controls != nil {
-		// After the bridge, which it tells; top frame, document start.
-		add(w.titleBarScript(), 1, 0)
-	}
-}
-
-// SetUserScripts replaces the user scripts, all of them, as the content
-// manager removes scripts one at a time only from WebKitGTK 2.32 on.
-func (w *window) SetUserScripts(scripts []platform.UserScript) {
-	if w.ucm == 0 || w.closed {
+	if w.closed {
 		return
 	}
-	w.opts.UserScripts = scripts
-	webkitUserContentManagerRemoveAllScripts(w.ucm)
-	w.addUserScripts()
-}
-
-func (w *window) Eval(js string) {
-	if webkitWebViewEvaluateJavascript != nil {
-		// With its length, the script needs no NUL terminated copy.
-		webkitWebViewEvaluateJavascript(w.web, unsafe.StringData(js), len(js), nil, nil, 0, 0, 0)
-	} else if webkitWebViewRunJavascript != nil {
-		webkitWebViewRunJavascript(w.web, cs(js), 0, 0, 0)
-	}
-}
-
-func (w *window) CallAsyncFunction(body string, cb func(string, error)) {
-	if webkitWebViewCallAsyncJavascriptFunction == nil {
-		cb("", errors.New("mygo: Eval requires WebKitGTK 2.40 or later"))
+	if s := w.surface; s != nil && s.drawing() {
+		// The surface is drawing a frame of the window: destroy it after,
+		// before the next events (G_PRIORITY_HIGH).
+		gIdleAddFull(-100, cbCloseLater, ptr(w.id), 0)
 		return
 	}
-	id := pending.add(func(source, res ptr) {
-		var gerr ptr
-		v := webkitWebViewCallAsyncJavascriptFunctionFinish(source, res, &gerr)
-		if gerr != 0 {
-			cb("", gErr(gerr))
-			return
-		}
-		s := takeStr(jscValueToString(v))
-		gObjectUnref(v)
-		cb(s, nil)
-	})
-	webkitWebViewCallAsyncJavascriptFunction(w.web, unsafe.StringData(body), len(body), 0, nil, nil, 0, cbAsyncReady, id)
-}
-
-// SetZoom zooms the page, a web view's as the content scales it too.
-func (w *window) SetZoom(f float64) { webkitWebViewSetZoomLevel(w.web, f*cmp.Or(w.pageScale, 1)) }
-func (w *window) Zoom() float64     { return webkitWebViewGetZoomLevel(w.web) / cmp.Or(w.pageScale, 1) }
-
-func (w *window) SetUserAgent(ua string) {
-	settings := webkitWebViewGetSettings(w.web)
-	suffix := w.opts.UserAgentSuffix
-	if ua == "" {
-		// An empty one restores the default user agent, and the suffix
-		// appends to that.
-		if suffix != "" {
-			webkitSettingsSetUserAgentSuffix(settings, suffix)
-			return
-		}
-		webkitSettingsSetUserAgent(settings, nil)
+	if w.popover {
+		w.closePopover()
 		return
 	}
-	webkitSettingsSetUserAgent(settings, cs(userAgentWithSuffix(ua, suffix)))
+	gtkWindowDestroy(w.win)
 }
 
-// backgroundFeatures are the WebKit features that slow down a page whose
-// web view is hidden: its timers fire at most once a second, and its CSS
-// animations stop.
-var backgroundFeatures = [...]string{"HiddenPageDOMTimerThrottling", "HiddenPageCSSAnimationSuspension"}
+// pressed takes note of a button press on the window's content, at x, y in
+// its surface, for StartDrag and context menus.
+func (w *window) pressed(event ptr, x, y float64) {
+	w.layerPressed()
+	w.altAlone = false
+	w.press.time = gdkEventGetTime(event)
+	w.press.button = gdkButtonEventGetButton(event)
+	w.press.device = gdkEventGetDevice(event)
+	w.press.x, w.press.y = x, y
+	w.press.hasPressed = true
+	w.layerMove = nil
+	w.forgetPress()
+	w.press.event = gdkEventRef(event)
+}
 
-// WebKitGTK's features API (2.42+), bound the first time a page asks for
-// it (webkitFeaturesOnce); webkitFeatures tells it is there.
-var (
-	webkitFeaturesOnce              sync.Once
-	webkitFeatures                  bool
-	webkitSettingsGetAllFeatures    func() ptr
-	webkitFeatureListGetLength      func(list ptr) uintptr
-	webkitFeatureListGet            func(list ptr, i uintptr) ptr
-	webkitFeatureListUnref          func(list ptr)
-	webkitFeatureGetIdentifier      func(f ptr) ptr
-	webkitSettingsSetFeatureEnabled func(settings, f ptr, enabled bool)
+// surfacePoint returns where an event is in its surface.
+func surfacePoint(event ptr) (x, y float64) {
+	if gdkEventGetPosition(event, &x, &y) && !math.IsNaN(x) && !math.IsNaN(y) {
+		return x, y
+	}
+	// GDK makes the wheel's clicks on X11 without a place: where the
+	// pointer is (the seat's, the event's device being the mouse).
+	x, y = 0, 0
+	if surf := gdkEventGetSurface(event); surf != 0 {
+		if p := gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkSurfaceGetDisplay(surf))); p != 0 {
+			gdkSurfaceGetDevicePosition(surf, p, &x, &y, nil)
+		}
+	}
+	return x, y
+}
+
+// toWidget converts a point of the surface a widget is in to the widget's
+// coordinates.
+func (w *window) toWidget(widget ptr, x, y float64) (float64, float64) {
+	n := gtkWidgetGetNative(widget)
+	if n == 0 {
+		return x, y
+	}
+	var tx, ty float64
+	gtkNativeGetSurfaceTransform(n, &tx, &ty)
+	var out graphenePoint
+	if !gtkWidgetComputePoint(n, widget, &graphenePoint{float32(x - tx), float32(y - ty)}, &out) {
+		return x, y
+	}
+	return float64(out.X), float64(out.Y)
+}
+
+// GDK 4's event types.
+const (
+	gdkMotionNotify  = 1
+	gdkButtonPress   = 2
+	gdkButtonRelease = 3
+	gdkKeyPress      = 4
+	gdkKeyRelease    = 5
+	gdkEnterNotify   = 6
+	gdkLeaveNotify   = 7
+	gdkDragEnter     = 11
+	gdkDragLeave     = 12
+	gdkDragMotion    = 13
+	gdkDropStart     = 14
+	gdkScroll        = 15
+	gdkGrabBroken    = 16
+	gdkTouchBegin    = 17
+	gdkTouchUpdate   = 18
+	gdkTouchEnd      = 19
+	gdkTouchCancel   = 20
+	gdkTouchpadPinch = 22
 )
 
-// eachBackgroundFeature calls fn with each of backgroundFeatures that
-// WebKitGTK has.
-func eachBackgroundFeature(fn func(f ptr)) {
-	webkitFeaturesOnce.Do(func() {
-		webkitFeatures = bind(libWebKit, &webkitSettingsGetAllFeatures, "webkit_settings_get_all_features") &&
-			bind(libWebKit, &webkitFeatureListGetLength, "webkit_feature_list_get_length") &&
-			bind(libWebKit, &webkitFeatureListGet, "webkit_feature_list_get") &&
-			bind(libWebKit, &webkitFeatureListUnref, "webkit_feature_list_unref") &&
-			bind(libWebKit, &webkitFeatureGetIdentifier, "webkit_feature_get_identifier") &&
-			bind(libWebKit, &webkitSettingsSetFeatureEnabled, "webkit_settings_set_feature_enabled")
+// webEvent sees the events of a window's web view before WebKit, in the
+// capture phase: presses, which StartDrag and context menus take, and
+// which the edges of a frameless window take to resize it, the pointer's
+// motion over those edges, and the files dragged over the page, which
+// DroppedFiles returns once they drop. It reports whether it took the
+// event from WebKit.
+func (w *window) webEvent(event ptr) bool {
+	typ := gdkEventGetEventType(event)
+	switch typ {
+	case gdkDragEnter, gdkDragMotion:
+		w.readDraggedFiles(gdkDNDEventGetDrop(event))
+		return false
+	case gdkDropStart:
+		w.dropped, w.dragged = w.dragged, nil
+		return false
+	case gdkButtonPress, gdkMotionNotify:
+		return w.edgeEvent(event, typ)
+	}
+	return false
+}
+
+// edgeEvent sees a press or the pointer's motion over the window's content
+// (typ gdkButtonPress or gdkMotionNotify), before the page or the surface:
+// it takes note of presses, which StartDrag and context menus take, and
+// the edges of a frameless window take them to resize it, showing their
+// cursor as the pointer moves over them. It reports whether it took the
+// event.
+func (w *window) edgeEvent(event ptr, typ int32) bool {
+	sx, sy := surfacePoint(event)
+	if w.host != nil {
+		if typ == gdkButtonPress {
+			hx, hy := w.host.toWidget(w.host.contentWidget(), sx, sy)
+			w.webViewPressed(hx, hy, gdkButtonEventGetButton(event), gdkMods(gdkEventGetModifierState(event)))
+			// A web view's page drags the window it is in (StartDrag).
+			w.top().pressed(event, sx, sy)
+		}
+		return false
+	}
+	px, py := w.toWidget(w.contentWidget(), sx, sy)
+	if typ == gdkMotionNotify {
+		state := gdkEventGetModifierState(event)
+		if w.layerMove != nil && w.moveLayer(sx, sy, state) {
+			return true
+		}
+		if w.checkDragStart(sx, sy, state) {
+			return true
+		}
+		// The edges resize the window while no button is held; while one
+		// is, the press began on the page and owns the pointer, whose
+		// moves must reach the page even at the very edge (edgeTakesPointer).
+		edge := int32(-1)
+		if w.undecorated() {
+			if e := w.resizeEdge(px, py); edgeTakesPointer(e, state) {
+				edge = e
+				w.showResizeCursor(e)
+			} else {
+				w.showResizeCursor(-1)
+			}
+		}
+		return edge >= 0
+	}
+	w.pressed(event, sx, sy)
+	if edge := w.resizeEdge(px, py); edge >= 0 {
+		switch {
+		case w.press.button != 1:
+		case w.layer:
+			// As a move: the compositor resizes toplevels only.
+			w.layerMove = &layerMove{edge: edge, start: w.layerBounds()}
+		default:
+			if s := w.gdkSurface(); s != 0 {
+				gdkToplevelBeginResize(s, edge, w.press.device, int32(w.press.button), sx, sy, w.press.time)
+			}
+		}
+		return true // the edges are not the content's
+	}
+	return false
+}
+
+// readDraggedFiles reads the paths of the files dragged over the page from
+// the drop, once for each drag: WebKit takes the drop itself.
+func (w *window) readDraggedFiles(drop ptr) {
+	if drop == 0 || drop == w.draggedDrop {
+		return
+	}
+	if w.draggedDrop != 0 {
+		gObjectUnref(w.draggedDrop)
+	}
+	w.draggedDrop = gObjectRef(drop)
+	w.dragged = nil
+	if !gdkContentFormatsContainMimeType(gdkDropGetFormats(drop), cs("text/uri-list")) {
+		return
+	}
+	readDrop(drop, "text/uri-list", func(data []byte) {
+		if !w.closed && w.draggedDrop == drop {
+			w.dragged = uriListPaths(data)
+		}
 	})
-	if !webkitFeatures {
-		return
-	}
-	list := webkitSettingsGetAllFeatures()
-	defer webkitFeatureListUnref(list)
-	for i := range webkitFeatureListGetLength(list) {
-		f := webkitFeatureListGet(list, i)
-		if slices.Contains(backgroundFeatures[:], goStr(webkitFeatureGetIdentifier(f))) {
-			fn(f)
-		}
-	}
 }
 
-// disableBackgroundThrottling turns backgroundFeatures off in a web
-// view's settings (PageOptions.BackgroundThrottling). The page still
-// goes hidden with its window: it draws no frames, so that
-// requestAnimationFrame waits, but its timers keep their rate.
-func disableBackgroundThrottling(settings ptr) {
-	eachBackgroundFeature(func(f ptr) { webkitSettingsSetFeatureEnabled(settings, f, false) })
-}
-
-// userAgentWithSuffix appends the suffix the options set, after a space.
-func userAgentWithSuffix(ua, suffix string) string {
-	if suffix == "" {
-		return ua
-	}
-	return ua + " " + suffix
-}
-
-// webkitSettingsSetUserAgentSuffix appends suffix to the default user agent
-// of settings, after a space, as the other backends do. WebKitGTK's
-// application details would join a name and a version with "/", and give
-// a suffix without one WebKit's version.
-func webkitSettingsSetUserAgentSuffix(settings ptr, suffix string) {
-	webkitSettingsSetUserAgent(settings, nil)
-	ua := goStr(webkitSettingsGetUserAgent(settings))
-	webkitSettingsSetUserAgent(settings, cs(userAgentWithSuffix(ua, suffix)))
-}
-
-func (w *window) UserAgent() string {
-	return goStr(webkitSettingsGetUserAgent(webkitWebViewGetSettings(w.web)))
-}
-
-// ProcessID is 0: WebKitGTK has no public API for the web process of a
-// view (webkit_web_view_get_page_id is WebKit's own page identifier).
-func (w *window) ProcessID() int { return 0 }
-
-// GPUProcessID is 0: WebKitGTK has no API for its GPU process.
-func (w *window) GPUProcessID() int { return 0 }
-
-// IsAudible reports webkit_web_view_is_playing_audio, which
-// notify::is-playing-audio tells the changes of.
-func (w *window) IsAudible() bool {
-	return webkitWebViewIsPlayingAudio != nil && webkitWebViewIsPlayingAudio(w.web)
-}
-
-// SetAudioMuted mutes the web view (webkit_web_view_set_is_muted,
-// WebKitGTK 2.30+); older versions can't. webkit_web_view_set_is_muted
-// sets the page's muted state to the sound's alone, which unmutes its
-// capture too, so the capture that was muted (captureMuted) is muted
-// again.
-func (w *window) SetAudioMuted(v bool) {
-	if webkitWebViewSetIsMuted == nil {
-		return
-	}
-	webkitWebViewSetIsMuted(w.web, v)
-	for kind, muted := range w.captureMuted {
-		if muted {
-			w.SetCaptureState(platform.CaptureKind(kind), platform.CaptureMuted)
-		}
-	}
-}
-
-func (w *window) IsAudioMuted() bool {
-	return webkitWebViewGetIsMuted != nil && webkitWebViewGetIsMuted(w.web)
-}
-
-// captureProperties are the web view's properties of its capture, by
-// platform.CaptureKind (WebKitGTK 2.34+). Their values are
-// WebKitMediaCaptureState's, none, active and muted, as
-// platform.CaptureState's.
-var captureProperties = [...]string{"camera-capture-state", "microphone-capture-state", "display-capture-state"}
-
-// CaptureState reports webkit_web_view_get_camera_capture_state, or its
-// microphone or display sibling (WebKitGTK 2.34+), whose notify signals
-// tell the changes of; CaptureNone on older versions.
-func (w *window) CaptureState(kind platform.CaptureKind) platform.CaptureState {
-	if get := webkitWebViewGetCaptureState[kind]; get != nil {
-		return platform.CaptureState(get(w.web))
-	}
-	return platform.CaptureNone
-}
-
-// SetCaptureState calls webkit_web_view_set_camera_capture_state, or its
-// microphone or display sibling (WebKitGTK 2.34+), which do nothing while
-// the page captures no such device.
-func (w *window) SetCaptureState(kind platform.CaptureKind, state platform.CaptureState) {
-	set := webkitWebViewSetCaptureState[kind]
-	if set == nil || w.CaptureState(kind) == platform.CaptureNone {
-		return
-	}
-	w.captureMuted[kind] = state == platform.CaptureMuted
-	set(w.web, int32(state))
-}
-
-// TogglePictureInPicture does nothing: WebKitGTK has no picture in
-// picture.
-func (w *window) TogglePictureInPicture() {}
-
-// PictureInPictureActive is always false: WebKitGTK has no picture in
-// picture.
-func (w *window) PictureInPictureActive(cb func(bool)) { cb(false) }
-
-func (w *window) OpenDevTools() {
-	if w.opts.DevTools {
-		webkitWebInspectorShow(webkitWebViewGetInspector(w.web))
-	}
-}
-
-func (w *window) CloseDevTools() { webkitWebInspectorClose(webkitWebViewGetInspector(w.web)) }
-
-func (w *window) IsDevToolsOpened() bool {
-	return webkitWebInspectorGetWebView(webkitWebViewGetInspector(w.web)) != 0
-}
-
-func (w *window) CapturePage(cb func([]byte, error)) {
-	id := pending.add(func(source, res ptr) {
-		var gerr ptr
-		surface := webkitWebViewGetSnapshotFinish(source, res, &gerr)
-		if gerr != 0 {
-			cb(nil, gErr(gerr))
-			return
-		}
-		png, err := surfaceToPNG(surface)
-		cairoSurfaceDestroy(surface)
-		cb(png, err)
-	})
-	webkitWebViewGetSnapshot(w.web, 0, 0, 0, cbAsyncReady, id)
-}
-
-// webkitAutoplayAllow is WEBKIT_AUTOPLAY_ALLOW of WebKitAutoplayPolicy.
-const webkitAutoplayAllow = 0
-
-// useWithAutoplay takes a main-frame navigation with website policies
-// that let its page play audible media without a user gesture
-// (PageOptions.Autoplay), and reports whether it could: WebKitGTK decides
-// autoplay from the policies of the navigation, by default
-// WEBKIT_AUTOPLAY_ALLOW_WITHOUT_SOUND, and its
-// media-playback-requires-user-gesture setting, off by default, does not
-// lift them. WebKitGTK before 2.30 has no website policies.
-//
-// webkit_website_policies_new_with_policies is variadic, NULL-terminated
-// name/value pairs, and is bound for the one pair as g_object_set is:
-// x86-64 and arm64 Linux pass a variadic function's integer and pointer
-// arguments as a fixed one's, and purego zeroes AL, the count of vector
-// registers an x86-64 variadic callee reads.
-func (w *window) useWithAutoplay(decision ptr) bool {
-	if webkitPolicyDecisionUseWithPolicies == nil || webkitWebsitePoliciesNewWithPolicies == nil {
-		return false
-	}
-	policies := webkitWebsitePoliciesNewWithPolicies(cs("autoplay"), webkitAutoplayAllow, 0)
-	if policies == 0 {
-		return false
-	}
-	webkitPolicyDecisionUseWithPolicies(decision, policies)
-	gObjectUnref(policies)
-	return true
-}
-
-// decideResponse makes attachments, and what WebKit cannot show,
-// downloads. WebKit cannot download what a custom scheme serves, so the app
-// serves it again into a download.
-func (w *window) decideResponse(decision ptr) bool {
-	resp := webkitResponsePolicyDecisionGetResponse(decision)
-	uri := goStr(webkitURIResponseGetURI(resp))
-	disposition := ""
-	if h := webkitURIResponseGetHTTPHeaders(resp); h != 0 {
-		disposition = goStr(soupMessageHeadersGetOne(h, cs("Content-Disposition")))
-	}
-	attachment := strings.HasPrefix(strings.ToLower(strings.TrimSpace(disposition)), "attachment")
-	if !attachment && webkitResponsePolicyDecisionIsMIMETypeSupported(decision) {
-		return false
-	}
-	scheme, _, _ := strings.Cut(uri, ":")
-	if w.b.schemes[strings.ToLower(scheme)] {
-		webkitPolicyDecisionIgnore(decision)
-		w.h.SchemeDownload(uri)
-		return true
-	}
-	webkitPolicyDecisionDownload(decision)
-	return true
-}
-
-// printJobs holds the PrintToPDF operations running.
-var printJobs = map[ptr]*printJob{}
-
-type printJob struct {
-	err  error // from "failed", which "finished" follows
-	done func(err error)
-}
-
-// PrintToPDF prints to the "Print to File" printer of GTK, which writes
-// the PDF to a temporary file.
-func (w *window) PrintToPDF(o platform.PDFOptions, cb func([]byte, error)) {
-	// WebKitGTK crashes printing a web view that never loaded anything,
-	// whose URI is still NULL.
-	if webkitWebViewGetURI(w.web) == 0 {
-		cb(nil, errors.New("mygo: printing to PDF: the page has loaded nothing"))
-		return
-	}
-	f, err := os.CreateTemp("", "mygo-*.pdf")
-	if err != nil {
-		cb(nil, err)
-		return
-	}
-	path := f.Name()
-	f.Close()
-	settings := gtkPrintSettingsNew()
-	for k, v := range map[string]string{
-		"printer":            "Print to File",
-		"output-file-format": "pdf",
-		"output-uri":         (&url.URL{Scheme: "file", Path: path}).String(),
-	} {
-		gtkPrintSettingsSet(settings, cs(k), cs(v))
-	}
-	setup := gtkPageSetupNew()
-	const unitInch = 2 // GTK_UNIT_INCH
-	paper := gtkPaperSizeNewCustom(cs("mygo"), cs("MyGo"), o.PageWidth, o.PageHeight, unitInch)
-	gtkPageSetupSetPaperSize(setup, paper)
-	gtkPaperSizeFree(paper)
-	if o.Landscape {
-		gtkPageSetupSetOrientation(setup, 1) // GTK_PAGE_ORIENTATION_LANDSCAPE
-	}
-	gtkPageSetupSetTopMargin(setup, o.MarginTop, unitInch)
-	gtkPageSetupSetRightMargin(setup, o.MarginRight, unitInch)
-	gtkPageSetupSetBottomMargin(setup, o.MarginBottom, unitInch)
-	gtkPageSetupSetLeftMargin(setup, o.MarginLeft, unitInch)
-
-	web := webkitWebViewGetSettings(w.web)
-	backgrounds := webkitSettingsGetPrintBackgrounds(web)
-	webkitSettingsSetPrintBackgrounds(web, o.Background)
-	op := webkitPrintOperationNew(w.web)
-	webkitPrintOperationSetPrintSettings(op, settings)
-	webkitPrintOperationSetPageSetup(op, setup)
-	gObjectUnref(settings)
-	gObjectUnref(setup)
-	printJobs[op] = &printJob{done: func(err error) {
-		delete(printJobs, op)
-		webkitSettingsSetPrintBackgrounds(web, backgrounds)
-		gObjectUnref(op)
-		data, rerr := os.ReadFile(path)
-		os.Remove(path)
-		if err == nil && (rerr != nil || len(data) == 0) {
-			err = errors.New("mygo: printing to PDF produced no file")
-		}
-		if err != nil {
-			data = nil
-		}
-		cb(data, err)
-	}}
-	connect(op, "finished", cbPrintFinished, 0)
-	connect(op, "failed", cbPrintFailed, 0)
-	webkitPrintOperationPrint(op)
-}
-
-func (w *window) Print() {
-	op := webkitPrintOperationNew(w.web)
-	webkitPrintOperationRunDialog(op, w.win)
-	gObjectUnref(op)
-}
-
-// pending holds callbacks of asynchronous GIO operations by id.
-var pending = &asyncCalls{m: map[ptr]func(source, res ptr){}}
-
-type asyncCalls struct {
-	mu   sync.Mutex
-	next ptr
-	m    map[ptr]func(source, res ptr)
-}
-
-func (a *asyncCalls) add(fn func(source, res ptr)) ptr {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.next++
-	a.m[a.next] = fn
-	return a.next
-}
-
-func (a *asyncCalls) take(id ptr) func(source, res ptr) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	fn := a.m[id]
-	delete(a.m, id)
-	return fn
-}
-
-// surfaceToPNG encodes a cairo surface as PNG through a write callback.
-var pngBuffers = map[ptr]*bytes.Buffer{}
-
-func surfaceToPNG(surface ptr) ([]byte, error) {
-	key := ptr(len(pngBuffers) + 1)
-	for pngBuffers[key] != nil {
-		key++
-	}
-	buf := &bytes.Buffer{}
-	pngBuffers[key] = buf
-	defer delete(pngBuffers, key)
-	if status := cairoSurfaceWriteToPNGStream(surface, cbPNGWrite, key); status != 0 {
-		return nil, errors.New("mygo: cannot encode snapshot")
-	}
-	return buf.Bytes(), nil
-}
-
-// Signal handlers. data carries the window id.
+// Signal handlers of windows. data carries the window id.
 var (
-	cbDeleteEvent, cbDestroy, cbFocusIn, cbFocusOut, cbConfigure, cbWindowState ptr
-	cbScriptMessage, cbLoadChanged, cbLoadFailed, cbTitle, cbDecidePolicy       ptr
-	cbCreate, cbClose, cbCrashed, cbButtonPress, cbAsyncReady, cbPNGWrite       ptr
-	cbDragData, cbDragDrop, cbPrintFinished, cbPrintFailed, cbPermission        ptr
-	cbMotion, cbControlsAllocated, cbDecorationLayout, cbActivationResize       ptr
-	cbCloseLater, cbHideLater, cbPlayingAudio, cbCaptureState                   ptr
-	cbWindowRealize, cbWindowMap, cbWindowAllocated                             ptr
+	cbCloseRequest, cbDestroy, cbActive, cbSurfaceLayout, cbToplevelState ptr
+	cbComputeSize, cbDecorationLayout, cbCloseLater, cbWebEvent           ptr
+	cbWindowRealize, cbWindowMap, cbSurfaceScale                          ptr
 )
 
-func field[T any](p ptr, offset uintptr) T {
-	return *(*T)(unsafe.Add(*(*unsafe.Pointer)(unsafe.Pointer(&p)), offset))
+func field[T any](p ptr, offset uintptr) T { return *at[T](p, offset) }
+
+// at returns a pointer to the T at offset of the memory of p.
+func at[T any](p ptr, offset uintptr) *T {
+	return (*T)(unsafe.Add(*(*unsafe.Pointer)(unsafe.Pointer(&p)), offset))
 }
 
 func initWindowCallbacks() {
+	initGTK4Callbacks()
+	initWebCallbacks()
+	unboundSizes()
 	b := func() *Backend { return theBackend }
-	cbDeleteEvent = purego.NewCallback(func(widget, event, data ptr) bool {
+	cbCloseRequest = purego.NewCallback(func(win, data ptr) bool {
 		if w := b().window(data); w != nil {
 			return !w.h.ShouldClose()
 		}
@@ -1746,14 +1824,82 @@ func initWindowCallbacks() {
 		}
 	})
 	cbWindowRealize = purego.NewCallback(func(widget, data ptr) {
-		if w := b().window(data); w != nil && w.shapesInput() {
-			w.applyInputShape(true)
+		w := b().window(data)
+		if w == nil {
+			return
+		}
+		if s := w.gdkSurface(); s != 0 && !w.popover {
+			connectAfter(s, "layout", cbSurfaceLayout, data)
+			connect(s, "notify::state", cbToplevelState, data)
+			connectAfter(s, "compute-size", cbComputeSize, data)
+		}
+		if s := w.gdkSurface(); s != 0 && w.surface != nil {
+			connect(s, "notify::scale", cbSurfaceScale, data)
+		}
+		if w.untitled {
+			w.untitled = false
+			if t := w.titleBox(); t != 0 && gtkWidgetGetVisible(t) {
+				var minimum, natural int32
+				gtkWidgetMeasure(t, 1, -1, &minimum, &natural, nil, nil) // GTK_ORIENTATION_VERTICAL
+				w.height += natural
+				gtkWindowSetDefaultSize(w.win, w.width, w.height)
+			}
+		}
+		w.insetsChanged() // the title bar GTK just made
+		w.applyX11Hints(false)
+		if w.shapesInput() {
+			w.applyInputShape()
 		}
 	})
-	cbWindowMap = cbWindowRealize
-	cbWindowAllocated = purego.NewCallback(func(widget, allocation, data ptr) {
-		if w := b().window(data); w != nil && w.shapesInput() {
-			w.applyInputShape(false)
+	cbSurfaceScale = purego.NewCallback(func(surface, pspec, data ptr) {
+		if w := b().window(data); w != nil && w.surface != nil {
+			w.surface.scaleChanged()
+		}
+	})
+	cbWindowMap = purego.NewCallback(func(widget, data ptr) {
+		w := b().window(data)
+		if w == nil {
+			return
+		}
+		if id := w.xid(); id != 0 && !w.popover {
+			w.x11Mapped(id)
+		}
+		if w.shapesInput() {
+			w.applyInputShape()
+		}
+	})
+	cbSurfaceLayout = purego.NewCallback(func(surface ptr, width, height int32, data ptr) {
+		if w := b().window(data); w != nil {
+			// GDK set its size hints anew as it computed the size: the
+			// maximum size goes back before the window manager resizes
+			// the window again.
+			w.keepX11SizeHints()
+			w.laidOut()
+		}
+	})
+	cbComputeSize = purego.NewCallback(func(toplevel, size, data ptr) {
+		if w := b().window(data); w != nil {
+			w.computeSize(size)
+		}
+	})
+	cbToplevelState = purego.NewCallback(func(toplevel, pspec, data ptr) {
+		if w := b().window(data); w != nil {
+			w.stateChanged(gdkToplevelGetState(toplevel))
+		}
+	})
+	cbActive = purego.NewCallback(func(win, pspec, data ptr) {
+		w := b().window(data)
+		if w == nil {
+			return
+		}
+		if gtkWindowIsActive(w.win) {
+			w.h.Focused()
+			return
+		}
+		w.altAlone = false
+		w.h.Blurred()
+		if w.trayFlyout() && w.flyout.Focusable && w.modalChild() == nil {
+			w.dismissFlyout(false)
 		}
 	})
 	cbCloseLater = purego.NewCallback(func(data ptr) int32 {
@@ -1761,192 +1907,6 @@ func initWindowCallbacks() {
 			w.Close()
 		}
 		return 0 // G_SOURCE_REMOVE
-	})
-	cbHideLater = purego.NewCallback(func(data ptr) int32 {
-		if w := b().window(data); w != nil && w.hiding {
-			w.hiding = false
-			w.Hide()
-		}
-		return 0 // G_SOURCE_REMOVE
-	})
-	cbFocusIn = purego.NewCallback(func(widget, event, data ptr) bool {
-		if w := b().window(data); w != nil {
-			w.h.Focused()
-		}
-		return false
-	})
-	cbFocusOut = purego.NewCallback(func(widget, event, data ptr) bool {
-		if w := b().window(data); w != nil {
-			w.altAlone = false
-			w.h.Blurred()
-			if w.trayFlyout() && w.flyout.Focusable && !w.grabbingChild() && w.modalChild() == nil {
-				w.dismissFlyout(false)
-			}
-		}
-		return false
-	})
-	// A window drawing with GL on Wayland got focus: the configure event of
-	// the activation can carry the size of the last buffer it drew, from
-	// before a resize GTK already took, and GTK went back to it. Ask for the
-	// latest bounds again then, unless the window manager sized the window.
-	cbActivationResize = purego.NewCallback(func(data ptr) int32 {
-		w := b().window(data)
-		if w == nil {
-			return 0
-		}
-		r := w.activationResize
-		w.activationResize, w.resizeIdle = nil, 0
-		var width, height int32
-		gtkWindowGetSize(w.win, &width, &height)
-		if w.state&(stateMaximized|stateFullscreen|stateTiled) == 0 &&
-			(w.requested != nil || [2]int32{width, height} == w.activationPrevious) {
-			// GTK skips a request for the size it asked for last: the first
-			// check takes the configure, the second asks for the size the
-			// window has, so that the bounds are asked for again. Handlers
-			// of the new size may close the window.
-			gtkWindowResize(w.win, width, height)
-			gtkContainerCheckResize(w.win)
-			if !w.closed {
-				gtkContainerCheckResize(w.win)
-			}
-			if !w.closed {
-				w.SetBounds(*r)
-			}
-		} else {
-			w.requested = nil
-		}
-		return 0
-	})
-	cbConfigure = purego.NewCallback(func(widget, event, data ptr) bool {
-		w := b().window(data)
-		if w == nil {
-			return false
-		}
-		// GdkEventConfigure: x, y, width, height at offsets 20..32.
-		x, y := field[int32](event, 20), field[int32](event, 24)
-		width, height := field[int32](event, 28), field[int32](event, 32)
-		moved := x != w.x || y != w.y
-		resized := width != w.w || height != w.hgt
-		w.x, w.y, w.w, w.hgt = x, y, width, height
-		// The window manager's own report (GdkEventConfigure's send_event,
-		// at 16) comes once it framed and moved the window.
-		synthetic := field[int8](event, 16) != 0
-		if synthetic && w.b.onX11 {
-			w.framed = true
-		}
-		if r := w.requested; r != nil && w.resizeIdle == 0 {
-			// Without the decorations GTK draws, as requested.
-			var cw, ch int32
-			gtkWindowGetSize(w.win, &cw, &ch)
-			f := w.frameExtents()
-			if old := w.requestFrame; f != old {
-				// The window manager framed the window otherwise than
-				// expected as it placed it. GTK positions the frame, so
-				// the bounds grow with the frame around the size asked
-				// for inside it, or GTK is asked for the size inside the
-				// frame again, which is done once GTK has it there.
-				if w.requestInside {
-					r.Width += int(f.left + f.right - old.left - old.right)
-					r.Height += int(f.top + f.bottom - old.top - old.bottom)
-					w.requestFrame = f
-				} else {
-					rw, rh := w.constrain(int32(r.Width)-f.left-f.right, int32(r.Height)-f.top-f.bottom)
-					r.Width, r.Height = int(rw+f.left+f.right), int(rh+f.top+f.bottom)
-					w.requestFrame, w.previous, w.placing = f, [2]int32{cw, ch}, false
-					gtkWindowSetDefaultSize(w.win, rw, rh)
-					gtkWindowResize(w.win, rw, rh)
-				}
-			}
-			rw, rh := w.size()
-			done := false
-			switch {
-			case cw != rw || ch != rh:
-				if cw == w.previous[0] && ch == w.previous[1] {
-					// A report from before the window manager took the
-					// request, as openbox sends when the size hints change.
-					// GTK would ask for this size again from it (and keeps a
-					// window the user cannot resize as large), unless asked
-					// for the new one again.
-					gtkWindowResize(w.win, rw, rh)
-				} else {
-					done = true // the window manager, or the user, chose it
-				}
-			case synthetic || !w.b.onX11:
-				done = true
-			case !w.placing:
-				// X11 reports where the window is, in the frame of the
-				// window manager: it is done once that is where it was
-				// asked to be.
-				var cx, cy int32
-				gtkWindowGetPosition(w.win, &cx, &cy)
-				done = cx == int32(r.X) && cy == int32(r.Y)
-			}
-			if done {
-				w.requested, w.placing = nil, false
-			}
-		}
-		if resized {
-			w.h.Resized()
-		}
-		if moved {
-			w.h.Moved()
-		}
-		return false
-	})
-	cbWindowState = purego.NewCallback(func(widget, event, data ptr) bool {
-		w := b().window(data)
-		if w == nil {
-			return false
-		}
-		// GdkEventWindowState: changed_mask at 20, new_window_state at 24.
-		changed, state := field[uint32](event, 20), field[uint32](event, 24)
-		w.state = state
-		if changed&stateFocused != 0 && state&stateFocused != 0 && w.activationResize != nil && w.resizeIdle == 0 {
-			// G_PRIORITY_DEFAULT_IDLE: after GTK took the configure event
-			// of the activation.
-			w.resizeIdle = gIdleAddFull(200, cbActivationResize, ptr(w.id), 0)
-		}
-		if changed&stateIconified != 0 {
-			if state&stateIconified != 0 {
-				w.h.Minimized()
-			} else {
-				w.h.Restored()
-			}
-			// Nothing of a minimized window shows (Surface.Occluded).
-			if s := w.surface; s != nil {
-				kind := platform.SurfaceShown
-				if state&stateIconified != 0 {
-					kind = platform.SurfaceHidden
-				}
-				s.send(platform.SurfaceEvent{Kind: kind})
-			}
-		}
-		if changed&stateMaximized != 0 {
-			if state&stateMaximized != 0 {
-				w.h.Maximized()
-			} else {
-				w.h.Unmaximized()
-			}
-		}
-		if changed&stateFullscreen != 0 {
-			if state&stateFullscreen != 0 {
-				w.h.EnteredFullScreen()
-			} else {
-				w.h.LeftFullScreen()
-			}
-			if w.menubar != 0 {
-				gtkWidgetSetVisible(w.menubar, !w.menuHides())
-			}
-			if w.controls != nil {
-				w.fullScreenChanged()
-			}
-		}
-		return false
-	})
-	cbControlsAllocated = purego.NewCallback(func(widget, allocation, data ptr) {
-		if w := b().window(data); w != nil && w.controls != nil {
-			w.measureControls()
-		}
 	})
 	// The desktop's button layout changed: every window's title buttons
 	// follow it.
@@ -1959,272 +1919,152 @@ func initWindowCallbacks() {
 		// Theme.WindowButtons too.
 		theBackend.h.ThemeChanged()
 	})
-	cbButtonPress = purego.NewCallback(func(widget, event, data ptr) bool {
-		w := b().window(data)
-		if w == nil {
-			return false
-		}
-		if w.host != nil {
-			// GdkEventButton: type 0, x 24, y 32, state 48, button 52.
-			if field[int32](event, 0) == 4 {
-				w.webViewPressed(field[float64](event, 24), field[float64](event, 32), field[uint32](event, 52), gdkMods(field[uint32](event, 48)))
-			}
-			// A web view's page drags the window it is in (StartDrag).
-			w = w.top()
-		}
-		w.layerPressed()
-		w.altAlone = false
-		// GdkEventButton: time 20, button 52, x_root 64, y_root 72.
-		w.press.time = field[uint32](event, 20)
-		w.press.button = int32(field[uint32](event, 52))
-		w.press.rootX = field[float64](event, 64)
-		w.press.rootY = field[float64](event, 72)
-		w.press.hasPressed = true
-		w.layerMove = nil
-		if w.press.event != 0 {
-			gdkEventFree(w.press.event)
-		}
-		w.press.event = gdkEventCopy(event)
-		if edge := w.resizeEdge(event); edge >= 0 {
-			// GdkEventButton: type 0; GDK_BUTTON_PRESS, not a double click.
-			switch {
-			case field[int32](event, 0) != 4 || w.press.button != 1:
-			case w.layer:
-				// As a move: the compositor resizes toplevels only.
-				w.layerMove = &layerMove{edge: edge, start: w.layerBounds()}
-			default:
-				gtkWindowBeginResizeDrag(w.win, edge, w.press.button, int32(w.press.rootX), int32(w.press.rootY), w.press.time)
-			}
-			return true // the edges are not the page's
+	cbWebEvent = purego.NewCallback(func(controller, event, data ptr) bool {
+		if w := b().window(data); w != nil {
+			return w.webEvent(event)
 		}
 		return false
-	})
-	cbMotion = purego.NewCallback(func(widget, event, data ptr) bool {
-		w := b().window(data)
-		if w == nil {
-			return false
-		}
-		if w.layerMove != nil && w.moveLayer(event) {
-			return true
-		}
-		if w.checkDragStart(event) {
-			return true
-		}
-		// GdkEventMotion: state 48.
-		edge := w.resizeEdge(event)
-		if edgeTakesPointer(edge, field[uint32](event, 48)) {
-			w.showResizeCursor(edge)
-			return true
-		}
-		w.showResizeCursor(-1)
-		return false
-	})
-	// WebKit asks for the data of a drag while it moves over the page,
-	// before the drop; the uri-list of files gives their paths.
-	cbDragData = purego.NewCallback(func(widget, context ptr, x, y int32, sel ptr, info, time uint32, data ptr) {
-		if w := b().window(data); w != nil {
-			w.dragged = selectionPaths(sel)
-		}
-	})
-	// Runs before WebKit's own handler, which gets the drop to the page.
-	cbDragDrop = purego.NewCallback(func(widget, context ptr, x, y int32, time uint32, data ptr) bool {
-		if w := b().window(data); w != nil {
-			w.dropped, w.dragged = w.dragged, nil
-		}
-		return false
-	})
-	cbScriptMessage = purego.NewCallback(func(ucm, result, data ptr) {
-		if w := b().window(data); w != nil {
-			w.h.Message(takeStr(jscValueToString(webkitJavascriptResultGetJSValue(result))))
-		}
-	})
-	cbLoadChanged = purego.NewCallback(func(web ptr, event int32, data ptr) {
-		w := b().window(data)
-		if w == nil {
-			return
-		}
-		switch event {
-		case 0: // WEBKIT_LOAD_STARTED
-			w.h.NavigationStarted(w.URL())
-		case 2: // WEBKIT_LOAD_COMMITTED
-			w.h.NavigationCommitted(w.URL())
-		case 3: // WEBKIT_LOAD_FINISHED
-			w.h.LoadFinished()
-		}
-	})
-	cbLoadFailed = purego.NewCallback(func(web ptr, event int32, uri, gerr, data ptr) bool {
-		w := b().window(data)
-		if w == nil || gerr == 0 {
-			return false
-		}
-		code := field[int32](gerr, 4)
-		// Cancelled loads (302) and navigations stopped by policy (102)
-		// are not failures.
-		if code == 302 || code == 102 {
-			return false
-		}
-		w.h.LoadFailed(goStr(uri), int(code), goStr(field[ptr](gerr, 8)))
-		return false
-	})
-	cbTitle = purego.NewCallback(func(web, pspec, data ptr) {
-		if w := b().window(data); w != nil {
-			w.h.TitleChanged(goStr(webkitWebViewGetTitle(w.web)))
-		}
-	})
-	cbPlayingAudio = purego.NewCallback(func(web, pspec, data ptr) {
-		if w := b().window(data); w != nil {
-			w.h.AudibleChanged(webkitWebViewIsPlayingAudio(w.web))
-		}
-	})
-	// The notify signal of each of captureProperties, whose name is the
-	// second field of the GParamSpec.
-	cbCaptureState = purego.NewCallback(func(web, pspec, data ptr) {
-		w := b().window(data)
-		if w == nil {
-			return
-		}
-		kind := platform.CaptureKind(slices.Index(captureProperties[:], goStr(field[ptr](pspec, 8))))
-		if kind < 0 {
-			return
-		}
-		state := w.CaptureState(kind)
-		if state == platform.CaptureNone {
-			w.captureMuted[kind] = false
-		}
-		w.h.CaptureStateChanged(kind, state)
-	})
-	cbDecidePolicy = purego.NewCallback(func(web, decision ptr, kind int32, data ptr) bool {
-		w := b().window(data)
-		if w == nil {
-			return false
-		}
-		if kind == 2 { // WEBKIT_POLICY_DECISION_TYPE_RESPONSE
-			return w.decideResponse(decision)
-		}
-		if kind != 0 { // WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION
-			return false
-		}
-		action := webkitNavigationPolicyDecisionGetNavigationAction(decision)
-		navType := webkitNavigationActionGetNavigationType(action)
-		uri := goStr(webkitURIRequestGetURI(webkitNavigationActionGetRequest(action)))
-		// WebKitNavigationType: link, form, back/forward, reload, …
-		nav := platform.Navigation{
-			URL:           uri,
-			IsMainFrame:   mainFrameNavigation(action, uri),
-			UserInitiated: webkitNavigationActionIsUserGesture(action) || navType == 0 || navType == 1,
-			Unasked:       navType == 2 || navType == 3,
-			Reload:        navType == 3,
-		}
-		if nav.IsMainFrame && w.programmatic {
-			w.programmatic = false
-			nav.Unasked = true
-		}
-		if w.h.WillNavigate(nav) {
-			if nav.IsMainFrame && w.opts.Autoplay && w.useWithAutoplay(decision) {
-				return true
-			}
-			webkitPolicyDecisionUse(decision)
-		} else {
-			webkitPolicyDecisionIgnore(decision)
-		}
-		return true
-	})
-	cbCreate = purego.NewCallback(func(web, action, data ptr) ptr {
-		w := b().window(data)
-		if w == nil {
-			return 0
-		}
-		// WebKitGTK makes a related view share the opener's user content
-		// manager, which would route the new window's IPC to the opener.
-		// Open an independent window instead; its page has no opener.
-		url := goStr(webkitURIRequestGetURI(webkitNavigationActionGetRequest(action)))
-		req := platform.NewWindowRequest{URL: url, UserInitiated: webkitNavigationActionIsUserGesture(action)}
-		if child, ok := w.h.NewWindow(req).(*window); ok && child != nil {
-			child.LoadURL(url)
-		}
-		return 0
-	})
-	cbClose = purego.NewCallback(func(web, data ptr) {
-		if w := b().window(data); w != nil {
-			w.h.ClosedByPage()
-		}
-	})
-	cbCrashed = purego.NewCallback(func(web ptr, reason int32, data ptr) {
-		if w := b().window(data); w != nil {
-			w.h.RenderProcessGone(map[int32]string{0: "crashed", 1: "exceeded memory limit", 2: "terminated by API"}[reason])
-		}
-	})
-	cbAsyncReady = purego.NewCallback(func(source, res, data ptr) {
-		if fn := pending.take(data); fn != nil {
-			fn(source, res)
-		}
-	})
-	// Camera, microphone, location and notifications; other requests get
-	// WebKit's default answer.
-	cbPermission = purego.NewCallback(func(web, req, data ptr) bool {
-		w := b().window(data)
-		if w == nil {
-			return false
-		}
-		var kinds []string
-		switch {
-		case gTypeCheckInstanceIsA(req, webkitUserMediaPermissionRequestGetType()):
-			if webkitUserMediaPermissionIsForVideoDevice(req) {
-				kinds = append(kinds, "camera")
-			}
-			if webkitUserMediaPermissionIsForAudioDevice(req) {
-				kinds = append(kinds, "microphone")
-			}
-		case gTypeCheckInstanceIsA(req, webkitGeolocationPermissionRequestGetType()):
-			kinds = []string{"geolocation"}
-		case gTypeCheckInstanceIsA(req, webkitNotificationPermissionRequestGetType()):
-			kinds = []string{"notifications"}
-		default:
-			return false
-		}
-		origin := goStr(webkitWebViewGetURI(web))
-		if u, err := url.Parse(origin); err == nil {
-			origin = (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
-		}
-		if w.h.PermissionRequested(kinds, origin) {
-			webkitPermissionRequestAllow(req)
-		} else {
-			webkitPermissionRequestDeny(req)
-		}
-		return true
-	})
-	cbPrintFinished = purego.NewCallback(func(op, data ptr) {
-		if job := printJobs[op]; job != nil {
-			job.done(job.err)
-		}
-	})
-	cbPrintFailed = purego.NewCallback(func(op, gerr, data ptr) {
-		if job := printJobs[op]; job != nil {
-			// GError: domain, code, then the message.
-			job.err = fmt.Errorf("mygo: printing to PDF: %s", goStr(*(*ptr)(unsafe.Add(*(*unsafe.Pointer)(unsafe.Pointer(&gerr)), 8))))
-		}
-	})
-	cbPNGWrite = purego.NewCallback(func(closure, data ptr, length uint32) int32 {
-		if buf := pngBuffers[closure]; buf != nil && length > 0 {
-			buf.Write(unsafe.Slice(*(**byte)(unsafe.Pointer(&data)), length))
-		}
-		return 0 // CAIRO_STATUS_SUCCESS
 	})
 }
 
-// mainFrameNavigation reports whether action navigates the main frame.
-// WebKitGTK 2.56+ says so through the action's target frame. Before it,
-// a navigation tells nothing of its frame (its frame name is the target
-// of a link to a new window, NULL for the rest, iframes included), and a
-// srcdoc document only ever shows in an iframe: the HTML Standard gives
-// about:srcdoc to no main frame, and WebKit loads one into the main
-// frame as an empty page. Other iframe navigations still reach
-// OnWillNavigate there.
-func mainFrameNavigation(action ptr, uri string) bool {
-	if webkitNavigationActionGetTargetFrameInfo != nil && webkitFrameInfoIsMainFrame != nil {
-		if f := webkitNavigationActionGetTargetFrameInfo(action); f != 0 {
-			return webkitFrameInfoIsMainFrame(f)
+// laidOut takes the size GTK gave the window as its surface's layout
+// changed: the size it was asked for once it has it.
+func (w *window) laidOut() {
+	if w.relayout {
+		// The first layout took the size the window showed at, which GTK
+		// keeps as its default size: the bounds asked for since, again.
+		w.relayout = false
+		if r := w.requested; r != nil && gtkWidgetGetWidth(w.win) > 0 {
+			again, inside := *r, w.requestInside
+			w.requested = nil
+			w.setBounds(again, inside)
 		}
 	}
-	return uri != "about:srcdoc"
+	width, height := gtkWidgetGetWidth(w.win), gtkWidgetGetHeight(w.win)
+	resized := width != w.width || height != w.height
+	w.width, w.height = width, height
+	if r := w.requested; r != nil {
+		f := w.requestFrame
+		rw, rh := int32(r.Width)-f.left-f.right, int32(r.Height)-f.top-f.bottom
+		switch {
+		case width == rw && height == rh:
+			if !w.b.onX11 || w.atRequested() {
+				w.requested = nil
+			}
+		case width == w.previous[0] && height == w.previous[1]:
+			// A layout from before the window manager took the request.
+		case slices.Contains(w.asked[:len(w.asked)-1], [2]int32{width, height}):
+			// A size asked for before the last, which GTK keeps as its
+			// default size as it lays the window out: the last again.
+			gtkWindowSetDefaultSize(w.win, rw, rh)
+		default:
+			w.requested = nil // the window manager, or the user, chose it
+		}
+	}
+	if w.shapesInput() || w.csd {
+		w.applyInputShape()
+	}
+	if resized {
+		w.h.Resized()
+	}
+}
+
+// atRequested reports whether the window is where it was asked to be on
+// X11, its frame around it.
+func (w *window) atRequested() bool {
+	r := w.requested
+	if r == nil {
+		return true
+	}
+	id := w.xid()
+	if id == 0 {
+		return false
+	}
+	x, y, ok := xOrigin(id)
+	f := w.frameExtents()
+	return ok && x-f.left == int32(r.X) && y-f.top == int32(r.Y)
+}
+
+// xConfigured takes an X11 configure notify of the window, the window
+// manager's own (synthetic) once it framed and moved the window, or a
+// change of its frame.
+func (w *window) xConfigured(synthetic bool) {
+	if synthetic {
+		w.framed = true
+	}
+	if r := w.requested; r != nil {
+		f := w.frameExtents()
+		if old := w.requestFrame; f != old {
+			// The window manager framed the window otherwise than
+			// expected as it placed it. It positions the frame, so the
+			// bounds grow with the frame around the size asked for
+			// inside it, or the window is asked for the size inside the
+			// frame again.
+			if w.requestInside {
+				r.Width += int(f.left + f.right - old.left - old.right)
+				r.Height += int(f.top + f.bottom - old.top - old.bottom)
+				w.requestFrame = f
+			} else {
+				rw, rh := w.constrain(int32(r.Width)-f.left-f.right, int32(r.Height)-f.top-f.bottom)
+				r.Width, r.Height = int(rw+f.left+f.right), int(rh+f.top+f.bottom)
+				w.requestFrame, w.previous = f, [2]int32{w.width, w.height}
+				gtkWindowSetDefaultSize(w.win, rw, rh)
+			}
+		}
+		if rw, rh := w.size(); w.width == rw && w.height == rh && w.atRequested() {
+			w.requested = nil
+		}
+	}
+	if w.requested != nil {
+		return
+	}
+	b := w.Bounds()
+	if int32(b.X) != w.x || int32(b.Y) != w.y {
+		w.x, w.y = int32(b.X), int32(b.Y)
+		w.h.Moved()
+	}
+}
+
+// stateChanged takes the window's new GdkToplevelState.
+func (w *window) stateChanged(state uint32) {
+	changed := state ^ w.state
+	w.state = state
+	if changed&stateIconified != 0 {
+		if state&stateIconified != 0 {
+			w.h.Minimized()
+		} else {
+			w.h.Restored()
+		}
+	}
+	if changed&(stateIconified|gdkStateSuspended) != 0 {
+		// Nothing of a minimized or suspended window shows
+		// (Surface.Occluded).
+		if s := w.surface; s != nil {
+			kind := platform.SurfaceShown
+			if state&(stateIconified|gdkStateSuspended) != 0 {
+				kind = platform.SurfaceHidden
+			}
+			s.send(platform.SurfaceEvent{Kind: kind})
+		}
+	}
+	if changed&stateMaximized != 0 {
+		if state&stateMaximized != 0 {
+			w.h.Maximized()
+		} else {
+			w.h.Unmaximized()
+		}
+	}
+	if changed&stateFullscreen != 0 {
+		if state&stateFullscreen != 0 {
+			w.h.EnteredFullScreen()
+		} else {
+			w.h.LeftFullScreen()
+		}
+		if w.menubar != 0 {
+			gtkWidgetSetVisible(w.menubar, !w.menuHides())
+		}
+		if w.controls != nil {
+			w.fullScreenChanged()
+		}
+	}
 }

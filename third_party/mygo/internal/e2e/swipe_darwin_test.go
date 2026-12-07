@@ -16,17 +16,14 @@ import (
 // makers' software (Logi Options+): they come as KeyBack and KeyForward.
 func TestRouterSwipe(t *testing.T) {
 	var frames atomic.Int32
-	var path atomic.Value
-	r := ui.NewRouter("/a")
-	r.Push("/b")
-	r.Transition = ui.TransitionNone
-	view := func(c *ui.Context) {
-		frames.Add(1)
-		r.View(c, func(rt *ui.Route) {
-			path.Store(rt.Path())
-			ui.Text(c, rt.Path())
-		})
+	r := onMain(func() *ui.Router { return ui.NewRouter("/a") })
+	mygo.RunOnMain(func() { r.Push("/b") })
+	view := func() {
+		r.View(func(rt *ui.Route) {
+			ui.Text(rt.Path())
+		}).Draw(countFrames(&frames))
 	}
+	path := func() string { return onMain(r.Path) }
 	w := newWindow(t, mygo.WindowOptions{Title: "Swipe", Width: 300, Height: 200, Content: ui.View(view)})
 	eventually(t, "a frame", func() bool { return frames.Load() > 0 })
 	swipe := func(back bool) {
@@ -38,7 +35,7 @@ func TestRouterSwipe(t *testing.T) {
 		}
 	}
 	swipe(true)
-	eventually(t, "back to /a", func() bool { return path.Load() == "/a" })
+	eventually(t, "back to /a", func() bool { return path() == "/a" })
 	swipe(false)
-	eventually(t, "forward to /b", func() bool { return path.Load() == "/b" })
+	eventually(t, "forward to /b", func() bool { return path() == "/b" })
 }

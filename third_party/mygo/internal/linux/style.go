@@ -5,52 +5,75 @@ package linux
 import (
 	"errors"
 	"sync"
+
+	"github.com/ebitengine/purego"
 )
 
 // The app's style sheet (Theme.SetGTKCSS) is a provider of its own, for
-// the default screen, at GTK_STYLE_PROVIDER_PRIORITY_USER: above the
-// theme's and MyGo's own (titlebar.go), and above the user's gtk.css, which
+// the default display, at GTK_STYLE_PROVIDER_PRIORITY_USER: above the
+// theme's and MyGo's own (styleOnce), and above the user's gtk.css, which
 // has that priority too but was added first. Only apps that set a sheet
-// reach this file: the core calls it through platform.StyleBackend.
+// reach SetStyleSheet: the core calls it through platform.StyleBackend.
 
-const priorityUser = 800 // GTK_STYLE_PROVIDER_PRIORITY_USER
+const (
+	priorityUser        = 800 // GTK_STYLE_PROVIDER_PRIORITY_USER
+	priorityApplication = 600 // GTK_STYLE_PROVIDER_PRIORITY_APPLICATION
+)
 
 var (
-	styleOnce                              sync.Once
-	gdkScreenGetDefault                    func() ptr
-	gtkStyleContextRemoveProviderForScreen func(screen, provider ptr)
-
 	// styleProvider holds the sheet loaded last, 0 for none. Main thread
 	// only.
 	styleProvider ptr
+	// cssError is the first error of the sheet being parsed, which GTK 4
+	// reports through the provider's parsing-error signal alone.
+	cssError     error
+	cbCSSError   ptr
+	cssErrorOnce sync.Once
+	// styled are MyGo's own sheets, loaded once each.
+	styled = map[string]bool{}
 )
 
+// styleOnce gives the display one of MyGo's own sheets, once, at the
+// application's priority, under the app's (SetStyleSheet).
+func styleOnce(css string) {
+	if styled[css] {
+		return
+	}
+	styled[css] = true
+	provider := gtkCSSProviderNew()
+	gtkCSSProviderLoadFromString(provider, cs(css))
+	gtkStyleContextAddProviderForDisplay(gdkDisplayGetDefault(), provider, priorityApplication)
+	gObjectUnref(provider)
+}
+
 // SetStyleSheet loads css into a new provider and puts it in place of the
-// one before, which stays when css does not parse: GTK resets a provider
-// before it parses, and keeps the rules before an error.
+// one before, which stays when css does not parse: GTK keeps the rules
+// around an error, and tells the error only through a signal.
 func (b *Backend) SetStyleSheet(css string) error {
-	styleOnce.Do(func() {
-		mustBind(libGDK, &gdkScreenGetDefault, "gdk_screen_get_default")
-		mustBind(libGTK, &gtkStyleContextRemoveProviderForScreen, "gtk_style_context_remove_provider_for_screen")
+	cssErrorOnce.Do(func() {
+		// GError: domain, code, then the message.
+		cbCSSError = purego.NewCallback(func(provider, section, gerr, data ptr) {
+			if cssError == nil && gerr != 0 {
+				cssError = errors.New(goStr(field[ptr](gerr, 8)))
+			}
+		})
 	})
-	screen := gdkScreenGetDefault()
+	display := gdkDisplayGetDefault()
 	var provider ptr
 	if css != "" {
-		provider = gtkCssProviderNew()
-		// With an error to fill, GTK reports the first parse error there
-		// rather than as a warning, and returns false.
-		var gerr ptr
-		if !gtkCssProviderLoadFromData(provider, cs(css), len(css), &gerr) || gerr != 0 {
+		provider = gtkCSSProviderNew()
+		connect(provider, "parsing-error", cbCSSError, 0)
+		cssError = nil
+		gtkCSSProviderLoadFromString(provider, cs(css))
+		if err := cssError; err != nil {
+			cssError = nil
 			gObjectUnref(provider)
-			if gerr == 0 {
-				return errors.New("GTK did not load the style sheet")
-			}
-			return gErr(gerr)
+			return err
 		}
-		gtkStyleContextAddProviderForScreen(screen, provider, priorityUser)
+		gtkStyleContextAddProviderForDisplay(display, provider, priorityUser)
 	}
 	if styleProvider != 0 {
-		gtkStyleContextRemoveProviderForScreen(screen, styleProvider)
+		gtkStyleContextRemoveProviderForDisplay(display, styleProvider)
 		gObjectUnref(styleProvider)
 	}
 	styleProvider = provider

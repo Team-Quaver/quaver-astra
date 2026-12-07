@@ -1,6 +1,6 @@
 # 更新器
 
-更新器插件在每个平台上为应用提供 Mac 用户从 Sparkle 中熟悉的更新窗口：它在后台检查更新，显示新版本的发布说明，并提供安装、跳过或稍后提醒的选项，然后带进度条下载更新，重启应用并进入新版本。全部用 Go 写成，没有 npm 包，在网页应用和[原生 UI](../ui/README.md)应用中同样可用。它的窗口是一个网页；对于完全不显示网页的应用，也可以使用带 [`native.Plugin`](#原生-ui) 的原生 UI。
+更新器插件在每个平台上为应用提供 Mac 用户从 Sparkle 中熟悉的更新窗口：它在后台检查更新，显示新版本的发布说明，并提供安装、跳过或稍后提醒的选项，然后带进度条下载更新，重启应用并进入新版本。全部用 Go 写成，没有 npm 包，在网页应用和[原生 UI](../ui/README.md)应用中同样可用。它的窗口用原生 UI 绘制，因此不需要 webview：Linux 上不需要 WebKitGTK，Windows 上也不需要 WebView2 Runtime。
 
 它构建在 `mygo.Updater` 之上，因此应用构建时必须启用更新功能：见[自动更新](../updates.md)，了解如何签名和发布更新。
 
@@ -102,25 +102,6 @@ mygo.Use(updater.New(updater.Options{
 有些文本是格式字符串，例如 `AvailableMessage`，其参数为应用名称、新版本和当前运行的版本；带索引的格式占位符（`%[2]s`）可按不同语言的语序调整参数顺序。格式与参数不匹配时，`mygo.Use` 会失败。`go doc github.com/egoist/mygo/plugins/updater.Strings` 列出了这些文本及格式字符串的参数。
 
 从右到左书写的语言，例如阿拉伯语和希伯来语，会得到镜像的窗口，发布说明采用其书写语言的方向。
-
-## 原生 UI
-
-`updater.Plugin` 的窗口是一个网页，因此即使在自身窗口全部显示[原生 UI](../ui/README.md)的应用中，它在 Linux 上也需要 WebKitGTK，在 Windows 10 上也需要 WebView2 Runtime。包 `native` 改用原生 UI 绘制同一个窗口，不需要 webview：
-
-```go
-import (
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/updater"
-	"github.com/egoist/mygo/plugins/updater/native"
-)
-
-func main() {
-	mygo.Use(native.Plugin) // or native.New(updater.Options{...})
-	// ...
-}
-```
-
-它接受相同的选项，使用相同的语言，其余一切都在包 `updater` 中：`updater.MenuItem()`、`updater.CheckForUpdates()` 和偏好设置的工作方式与 `updater.Plugin` 相同。只使用两个插件中的一个。窗口外观相同；其发布说明是相同的 Markdown，文本可选择，链接在浏览器中打开。
 
 ## 你自己的更新 UI
 

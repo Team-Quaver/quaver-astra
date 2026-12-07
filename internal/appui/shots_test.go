@@ -64,7 +64,7 @@ func TestUIShots(t *testing.T) {
 
 	// 设置 - 关于（产品图标在介绍文案左侧）
 	about, aboutTester := testApp(t)
-	about.settings.tab = aboutTab
+	about.settings.tabSig().Set(aboutTab)
 	shot(aboutTester, "settings-about.png")
 
 	// 个人中心浮窗（头像下拉：身份、权益、退出登录）。
@@ -87,7 +87,7 @@ func TestUIShots(t *testing.T) {
 
 	// 外观设置。
 	appearance, appearanceTester := testApp(t)
-	appearance.settings.tab = appearanceTab
+	appearance.settings.tabSig().Set(appearanceTab)
 	shot(appearanceTester, "settings-appearance.png")
 
 	// 振假名 + 翻译辅助行。
@@ -157,7 +157,7 @@ func TestUIShots(t *testing.T) {
 	}
 	shot(ui.NewTester(homeApp.View, 1280, 1400), "home.png")
 	navTester := ui.NewTester(homeApp.View, 1280, 1400)
-	navTester.Move(1263, 681)
+	navTester.MoveTo(ui.Point{X: 1263, Y: 681})
 	navTester.Advance(260 * time.Millisecond)
 	shot(navTester, "home-quick-nav.png")
 
@@ -180,6 +180,7 @@ func TestUIShots(t *testing.T) {
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	radioApp.initSignals()
 	shot(ui.NewTester(radioApp.View, testWinW, testWinH), "guess-radio.png")
 
 	// 歌单页：我创建的歌单 + 我收藏的歌单。
@@ -190,7 +191,7 @@ func TestUIShots(t *testing.T) {
 
 	// 设置 - 快捷键：一格处于录制态，绑定态与录制态同框
 	hk, _, _ := hotkeyApp(t)
-	hk.settings.tab = hotkeysTab
+	hk.settings.tabSig().Set(hotkeysTab)
 	hk.syncHotkeys()
 	hkTester := ui.NewTester(hk.View, 1280, 900)
 	hkTester.Frame()
@@ -200,7 +201,7 @@ func TestUIShots(t *testing.T) {
 
 	// 设置 - 快捷键（问题态）：同键冲突 + 注册被拒，看提示会不会把表格挤歪
 	hk2, reg2, _ := hotkeyApp(t)
-	hk2.settings.tab = hotkeysTab
+	hk2.settings.tabSig().Set(hotkeysTab)
 	hk2.Conf.Set(hotkeyConfKey(scopeGlobal, "PlayPause"), "Ctrl+Alt+P")
 	hk2.Conf.Set(hotkeyConfKey(scopeLocal, "PlayPause"), "Ctrl+Alt+P")
 	reg2.fail["Ctrl+Alt+P"] = errors.New("mygo: Ctrl+Alt+P is already a global shortcut of another app")
@@ -218,12 +219,12 @@ func TestUIShots(t *testing.T) {
 	}
 	t.Cleanup(cacheSrv.Shutdown)
 	cacheShots := localCacheAppAt(t, cacheSrv.BaseURL())
-	cacheShots.settings.tab = playbackTab
+	cacheShots.settings.tabSig().Set(playbackTab)
 	cacheShots.Conf.Set(localCacheKey, true)
 	cacheTester := ui.NewTester(cacheShots.View, 1280, 1400)
 	cacheTester.Frame()
 	for i := 0; i < 60 && !cacheTester.HasText("缓存位置"); i++ {
-		cacheTester.Scroll(640, 700, 0, 240)
+		cacheTester.Scroll(ui.Point{X: 640, Y: 700}, 0, 240)
 		cacheTester.Frame()
 	}
 	shot(cacheTester, "settings-cache-dir.png")

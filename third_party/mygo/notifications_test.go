@@ -200,6 +200,18 @@ func TestNotificationSenderSnapshot(t *testing.T) {
 	}
 }
 
+func TestNotificationSendersSupported(t *testing.T) {
+	t.Cleanup(func() { fb.NotificationSenders = false })
+	fb.NotificationSenders = false
+	if NotificationSendersSupported() {
+		t.Fatal("NotificationSendersSupported = true when backend reports false")
+	}
+	fb.NotificationSenders = true
+	if !NotificationSendersSupported() {
+		t.Fatal("NotificationSendersSupported = false when backend reports true")
+	}
+}
+
 // TestNotificationImage: the image reaches the backend as it was when the
 // notification was made, as the app may reuse its buffer, and a
 // notification without one gives the backend none.

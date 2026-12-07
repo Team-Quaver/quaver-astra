@@ -24,8 +24,7 @@ var (
 	webkitAuthenticationRequestCancel       func(req ptr)
 	webkitCredentialNew                     func(user, password *byte, persistence int32) ptr
 	webkitCredentialFree                    func(credential ptr)
-	webkitWebViewGetContext                 func(wv ptr) ptr
-	webkitWebContextAllowTLSCertificate     func(ctx, cert ptr, host *byte)
+	webkitWebViewGetNetworkSession          func(wv ptr) ptr
 	gByteArrayUnref                         func(a ptr)
 
 	cbAuthenticate, cbTLSErrors, cbTLSRetry ptr
@@ -42,8 +41,7 @@ func bindAuth() {
 	mustBind(w, &webkitAuthenticationRequestCancel, "webkit_authentication_request_cancel")
 	mustBind(w, &webkitCredentialNew, "webkit_credential_new")
 	mustBind(w, &webkitCredentialFree, "webkit_credential_free")
-	mustBind(w, &webkitWebViewGetContext, "webkit_web_view_get_context")
-	mustBind(w, &webkitWebContextAllowTLSCertificate, "webkit_web_context_allow_tls_certificate_for_host")
+	mustBind(w, &webkitWebViewGetNetworkSession, "webkit_web_view_get_network_session")
 	mustBind(libGLib, &gByteArrayUnref, "g_byte_array_unref")
 }
 
@@ -141,7 +139,7 @@ func initAuthCallbacks() {
 		if !w.h.CertificateError(e) {
 			return false
 		}
-		webkitWebContextAllowTLSCertificate(webkitWebViewGetContext(web), cert, cs(e.Host))
+		webkitNetworkSessionAllowTLSCertificateForHost(webkitWebViewGetNetworkSession(web), cert, cs(e.Host))
 		// WebKit finishes the failed load after the signal: load the page
 		// again after that.
 		w.tlsRetry = failing

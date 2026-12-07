@@ -10,8 +10,8 @@ import (
 // going round to the first when the caret is past the last.
 func TestGotoHunk(t *testing.T) {
 	st := &State{Buffer: NewBuffer("a\nX\nc\nd\nY\nf\n"), DiffBase: NewBuffer("a\nb\nc\nd\ne\nf\n")}
-	tt := ui.NewTester(func(c *ui.Context) {
-		View(c, st).Fill()
+	tt := newTester(func() {
+		View(st).Style(fillStyle)
 	}, 600, 400)
 	ed := &st.ed
 	tt.Frame()

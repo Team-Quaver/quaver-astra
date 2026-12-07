@@ -6,16 +6,23 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
 // A square in black, and a check mark in currentColor, as icon sets draw
 // them.
 const (
-	squareSVG = `<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>`
-	checkSVG  = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`
+	squareSrc = `<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>`
+	checkSrc  = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`
 	// A logo of two colors, and a third that follows the text.
-	logoSVG = `<svg viewBox="0 0 30 10"><rect width="10" height="10" fill="#f00"/><rect x="10" width="10" height="10" fill="#0f0"/><rect x="20" width="10" height="10" fill="currentColor"/></svg>`
+	logoSrc = `<svg viewBox="0 0 30 10"><rect width="10" height="10" fill="#f00"/><rect x="10" width="10" height="10" fill="#0f0"/><rect x="20" width="10" height="10" fill="currentColor"/></svg>`
+	// A diagram of two colors that a prefers-color-scheme media query sets.
+	schemeSrc = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+<style>:root { --bg: #ffffff } @media (prefers-color-scheme: dark) { :root { --bg: #0d1117 } } rect { fill: var(--bg) }</style>
+<rect width="10" height="10"/></svg>`
+	// A label centered on x = 100, in the system's fonts.
+	textSrc = `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60">
+<text x="100" y="40" font-family="sans-serif" font-size="32" text-anchor="middle" fill="#00f">HIH</text></svg>`
 )
 
 // colorIn returns the color at the center of r in img, at scale.
@@ -24,39 +31,41 @@ func colorIn(img *image.RGBA, r Rect, scale float32) color.RGBA {
 }
 
 func TestIconTakesTheTextColorAndSize(t *testing.T) {
-	square := MustParseSVG([]byte(squareSVG))
-	blue := RGB(0, 0, 255)
-	view := func(c *context) {
-		coreColumn(c).Fill().Padding(10).Gap(10).Background(RGB(255, 255, 255)).Children(func() {
-			coreIcon(c, square).Label("plain")
-			coreRow(c).TextColor(blue).FontSize(24).Children(func() {
-				coreIcon(c, square).Label("inherited")
+	square := MustParseSVG([]byte(squareSrc))
+	blue := style.RGB(0, 0, 255)
+	tt := NewTester(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(10), style.Gap(10), style.Background(style.RGB(255, 255, 255))).Children(func() {
+			Icon(square).Label("plain")
+			Row().Style(style.TextColor(blue), style.FontSize(24)).Children(func() {
+				Icon(square).Label("inherited")
 			})
-			coreIcon(c, square).Size(40, 20).TextColor(blue).Label("sized")
+			Icon(square).Style(style.Width(40), style.Height(20), style.TextColor(blue)).Label("sized")
 		})
-	}
-	tt := coreNewTester(view, 200, 200)
-	theme := tt.rt.c.theme
-	plain, _ := tt.Find("plain")
+	}, 200, 200)
+	theme := tt.e.theme
+	plain := box(t, tt, "plain")
 	if plain.W != theme.FontSize || plain.H != theme.FontSize {
 		t.Errorf("an icon is %vx%v, not the font size, %v", plain.W, plain.H, theme.FontSize)
 	}
-	if plain.X != 10 {
-		t.Errorf("an icon stretches across its column: at %v", plain.X)
+	// It centers itself across its column, and does not stretch
+	// (docs/ui/icon.md).
+	if plain.X != 10+(180-plain.W)/2 {
+		t.Errorf("an icon does not center itself across its column: at %v", plain.X)
 	}
-	inherited, _ := tt.Find("inherited")
+	inherited := box(t, tt, "inherited")
 	if inherited.W != 24 || inherited.H != 24 {
 		t.Errorf("an icon is %vx%v, not its row's font size", inherited.W, inherited.H)
 	}
 	img := tt.Image()
-	if c := colorIn(img, plain, 1); c != (color.RGBA{theme.Text.R, theme.Text.G, theme.Text.B, 255}) {
-		t.Errorf("an icon is %v, not the theme's text color, %v", c, theme.Text)
+	text := theme.Resolve(theme.Text)
+	if c := colorIn(img, plain, 1); c != (color.RGBA{text.R, text.G, text.B, 255}) {
+		t.Errorf("an icon is %v, not the theme's text color, %v", c, text)
 	}
 	if c := colorIn(img, inherited, 1); c != (color.RGBA{0, 0, 255, 255}) {
 		t.Errorf("an icon is %v, not its row's text color", c)
 	}
 	// A size of another aspect ratio fits the icon in, centered.
-	sized, _ := tt.Find("sized")
+	sized := box(t, tt, "sized")
 	if sized.W != 40 || sized.H != 20 {
 		t.Fatalf("a sized icon is %vx%v", sized.W, sized.H)
 	}
@@ -68,63 +77,66 @@ func TestIconTakesTheTextColorAndSize(t *testing.T) {
 	}
 }
 
+// An icon whose color changes frame after frame draws from the one mask
+// of its shape: the changes of color leave it be.
 func TestIconDrawsItsShapeOnce(t *testing.T) {
-	check := MustParseSVG([]byte(checkSVG))
-	hot := false
-	view := func(c *context) {
-		col := RGB(0, 0, 0)
-		if hot {
-			col = RGB(255, 0, 0)
-		}
-		coreIcon(c, check).FontSize(32).TextColor(col).Label("check")
-	}
-	tt := coreNewTester(view, 100, 100)
+	check := MustParseSVG([]byte(checkSrc))
+	hot := NewSignal(false)
+	tt := NewTester(func() {
+		Icon(check).Style(style.Dynamic(func() style.Attr {
+			col := style.RGB(0, 0, 0)
+			if hot.Get() {
+				col = style.RGB(255, 0, 0)
+			}
+			return style.Of(style.FontSize(32), style.TextColor(col))
+		})).Label("check")
+	}, 100, 100)
 	tt.SetScale(2)
-	draws := 0
-	j := &tt.rt.svgs.job
-	j.draw = func() (int, int, []byte) { draws++; return tt.rt.rasterizeIcon() }
+	var mask [2]uint16
 	for i := range 6 {
-		hot = i%2 == 1
+		hot.Set(i%2 == 1)
 		tt.Frame()
-		r, _ := tt.Find("check")
+		r := box(t, tt, "check")
 		// The corner of the check mark, at (9, 17) of 24.
 		c := tt.Image().RGBAAt(int((r.X+r.W*9/24)*2), int((r.Y+r.H*17/24)*2))
-		if want := uint8(0); hot {
-			want = 255
-			if c.R != want || c.G != 0 {
+		if hot.Get() {
+			if c.R != 255 || c.G != 0 {
 				t.Errorf("frame %d: the check mark is %v, not red", i, c)
 			}
 		} else if c.R != 0 || c.A != 255 {
 			t.Errorf("frame %d: the check mark is %v, not black", i, c)
 		}
+		gs := tt.scene().Glyphs
+		if len(gs) != 1 {
+			t.Fatalf("frame %d: %d glyphs", i, len(gs))
+		}
+		// The mask is drawn for the first frame, and once more as the frame
+		// after it finds it drawn recently and keeps it.
+		if at := [2]uint16{uint16(gs[0].U), uint16(gs[0].V)}; i > 1 && at != mask {
+			t.Errorf("frame %d: the icon draws from another mask, at %v, not %v", i, at, mask)
+		} else {
+			mask = at
+		}
 	}
-	// The mask is drawn for the first frame, and once more as the frame
-	// after it finds it drawn recently and keeps it: changes of color
-	// leave it be.
-	if draws > 2 {
-		t.Errorf("the icon's shape was drawn %d times for changes of color", draws)
-	}
-	r, _ := tt.Find("check")
-	if r.W != 32 || r.H != 32 {
+	if r := box(t, tt, "check"); r.W != 32 || r.H != 32 {
 		t.Errorf("the icon is %vx%v DIPs", r.W, r.H)
 	}
 }
 
 func TestImageOfAnSVG(t *testing.T) {
-	logo := MustParseSVG([]byte(logoSVG))
+	logo := MustParseSVG([]byte(logoSrc))
 	if w, h := logo.Size(); w != 30 || h != 10 {
 		t.Fatalf("Size %vx%v", w, h)
 	}
-	view := func(c *context) {
-		coreColumn(c).Fill().Background(RGB(255, 255, 255)).TextColor(RGB(0, 0, 255)).AlignItems(Start).Children(func() {
-			coreImage(c, logo).Label("logo")
-			coreImage(c, logo).Size(60, 60).Fit(Cover).Label("cover")
-			coreImage(c, logo).Size(60, 10).Fit(FillBox).Label("stretched")
+	tt := NewTester(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 255, 255)), style.TextColor(style.RGB(0, 0, 255)), style.Align(style.Start)).Children(func() {
+			Image(logo).Label("logo")
+			Image(logo).Fit(Cover).Style(style.Width(60), style.Height(60)).Label("cover")
+			Image(logo).Fit(FillBox).Style(style.Width(60), style.Height(10)).Label("stretched")
 		})
-	}
-	tt := coreNewTester(view, 200, 200)
+	}, 200, 200)
 	img := tt.Image()
-	r, _ := tt.Find("logo")
+	r := box(t, tt, "logo")
 	if r.W != 30 || r.H != 10 {
 		t.Errorf("the logo is %vx%v, not its size", r.W, r.H)
 	}
@@ -134,130 +146,67 @@ func TestImageOfAnSVG(t *testing.T) {
 		}
 	}
 	// Cover fills the box with the middle of the logo.
-	r, _ = tt.Find("cover")
+	r = box(t, tt, "cover")
 	if c := img.RGBAAt(int(r.X)+2, int(r.Y)+30); c != (color.RGBA{0, 255, 0, 255}) {
 		t.Errorf("the covering logo shows %v at its left", c)
 	}
-	r, _ = tt.Find("stretched")
+	r = box(t, tt, "stretched")
 	if c := img.RGBAAt(int(r.X)+55, int(r.Y)+5); c != (color.RGBA{0, 0, 255, 255}) {
 		t.Errorf("the stretched logo shows %v at its right", c)
 	}
 }
 
-// ObjectPosition places a picture where Fit crops it or leaves room
-// around it, an SVG's and a bitmap's alike, as CSS's object-position.
-func TestObjectPosition(t *testing.T) {
-	logo := MustParseSVG([]byte(logoSVG)) // red, green and currentColor, 30×10
-	strip := image.NewRGBA(image.Rect(0, 0, 3, 1))
-	for i, c := range []color.RGBA{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}} {
-		strip.SetRGBA(i, 0, c)
-	}
-	bitmap := NewBitmap(strip)
-	red, green, blue, white := color.RGBA{255, 0, 0, 255}, color.RGBA{0, 255, 0, 255}, color.RGBA{0, 0, 255, 255}, color.RGBA{255, 255, 255, 255}
-	for _, src := range []ImageSource{logo, bitmap} {
-		var x, y float32
-		set := false
-		fit := Cover
-		tt := coreNewTester(func(c *context) {
-			coreColumn(c).Fill().Background(RGB(255, 255, 255)).TextColor(RGB(0, 0, 255)).AlignItems(Start).Children(func() {
-				e := coreImage(c, src).Size(60, 60).Fit(fit).Label("picture")
-				if set {
-					e.ObjectPosition(x, y)
-				}
-			})
-		}, 100, 100)
-		at := func(px, py float32) color.RGBA {
-			r, _ := tt.Find("picture")
-			return tt.Image().RGBAAt(int(r.X+px), int(r.Y+py))
-		}
-		check := func(what string, px, py float32, want color.RGBA) {
-			t.Helper()
-			if c := at(px, py); c != want {
-				t.Errorf("%T, %s: %v at %v, %v, want %v", src, what, c, px, py, want)
-			}
-		}
-		check("covering, in the middle by default", 2, 30, green)
-		set, x, y = true, 0, 0.5
-		tt.Frame()
-		// 180×60, of which the left third shows.
-		check("covering, by the left edge", 2, 30, red)
-		check("covering, by the left edge", 58, 30, red)
-		x = 1
-		tt.Frame()
-		check("covering, by the right edge", 2, 30, blue)
-		check("covering, by the right edge", 58, 30, blue)
-		x = 0.5
-		tt.Frame()
-		check("covering, at 50% 50%", 2, 30, green)
-		// Contained, 60×20, at the top and at the bottom.
-		fit, x, y = Contain, 0.5, 0
-		tt.Frame()
-		check("contained, at the top", 2, 5, red)
-		check("contained, at the top", 2, 50, white)
-		y = 1
-		tt.Frame()
-		check("contained, at the bottom", 2, 55, red)
-		check("contained, at the bottom", 2, 5, white)
-		// Past the edge, clipped to the box.
-		y = 2
-		tt.Frame()
-		check("contained, past the bottom", 2, 55, white)
-	}
-}
-
+// A picture's currentColor follows the text color, from the one picture
+// it drew, and pictures no frame draws go.
 func TestPictureFollowsTheTextColor(t *testing.T) {
-	logo := MustParseSVG([]byte(logoSVG))
-	col := RGB(0, 0, 255)
-	view := func(c *context) {
-		coreImage(c, logo).TextColor(col).Label("logo")
-	}
-	tt := coreNewTester(view, 100, 100)
-	first := tt.rt.svgs.pictures
-	if len(first) != 1 {
-		t.Fatalf("%d pictures", len(first))
+	logo := MustParseSVG([]byte(logoSrc))
+	col := NewSignal(style.RGB(0, 0, 255))
+	tt := NewTester(func() {
+		Image(logo).Style(style.Dynamic(func() style.Attr { return style.TextColor(col.Get()) })).Label("logo")
+	}, 100, 100)
+	if n := len(tt.e.pictures); n != 1 {
+		t.Fatalf("%d pictures", n)
 	}
 	var img any
-	for _, p := range first {
-		img = p.img
+	for _, p := range tt.e.pictures {
+		img = p
 	}
-	col = RGB(255, 0, 255)
+	col.Set(style.RGB(255, 0, 255))
 	tt.Frame()
-	r, _ := tt.Find("logo")
+	r := box(t, tt, "logo")
 	if c := tt.Image().RGBAAt(int(r.X+r.W*25/30), int(r.Y+r.H/2)); c != (color.RGBA{255, 0, 255, 255}) {
 		t.Errorf("currentColor is %v after the text color changed", c)
 	}
-	pics := tt.rt.svgs.pictures
-	if len(pics) != 1 {
-		t.Fatalf("%d pictures after a change of color", len(pics))
+	if n := len(tt.e.pictures); n != 1 {
+		t.Fatalf("%d pictures after a change of color", n)
 	}
-	for _, p := range pics {
-		if any(p.img) != img {
+	for _, p := range tt.e.pictures {
+		if any(p) != img {
 			t.Error("a change of color made another picture, and another texture")
 		}
 	}
 	// Pictures no frame draws go.
-	col = RGB(1, 2, 3)
+	col.Set(style.RGB(1, 2, 3))
 	for range 40 {
 		tt.Frame()
 	}
-	if n := len(tt.rt.svgs.pictures); n != 1 {
+	if n := len(tt.e.pictures); n != 1 {
 		t.Errorf("%d pictures kept", n)
 	}
 }
 
 func TestIconsInAccessibility(t *testing.T) {
-	check := MustParseSVG([]byte(checkSVG))
-	tt := coreNewTester(func(c *context) {
-		coreRow(c).Children(func() {
-			coreIcon(c, check)
-			coreIcon(c, check).Label("Done")
+	check := MustParseSVG([]byte(checkSrc))
+	tt := NewTester(func() {
+		Row().Children(func() {
+			Icon(check)
+			Icon(check).Label("Done")
 		})
 	}, 100, 50)
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
 	var images []string
-	for _, n := range tt.h.access.Nodes {
-		if n.Role == platform.RoleImage {
-			images = append(images, n.Label)
+	for _, a := range tt.AccessAll() {
+		if a.Role == RoleImage {
+			images = append(images, a.Name)
 		}
 	}
 	if len(images) != 1 || images[0] != "Done" {
@@ -266,10 +215,10 @@ func TestIconsInAccessibility(t *testing.T) {
 }
 
 func TestPainterDrawsSVGs(t *testing.T) {
-	check, logo := MustParseSVG([]byte(checkSVG)), MustParseSVG([]byte(logoSVG))
-	img := coreRender(func(c *context) {
-		coreBox(c).Fill().Background(RGB(255, 255, 255)).Draw(func(p *Painter, r Rect) {
-			p.Icon(check, Rect{0, 0, 48, 48}, RGB(0, 128, 0))
+	check, logo := MustParseSVG([]byte(checkSrc)), MustParseSVG([]byte(logoSrc))
+	img := Render(func() {
+		Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 255, 255))).Draw(func(p *Painter, r Rect) {
+			p.Icon(check, Rect{0, 0, 48, 48}, style.RGB(0, 128, 0))
 			p.Image(logo, Rect{0, 60, 30, 10}, Contain)
 		})
 	}, 100, 100, 1)
@@ -293,11 +242,6 @@ func TestParseSVGErrors(t *testing.T) {
 	MustParseSVG([]byte("nope"))
 }
 
-// A diagram of two colors that a prefers-color-scheme media query sets.
-const schemeSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
-<style>:root { --bg: #ffffff } @media (prefers-color-scheme: dark) { :root { --bg: #0d1117 } } rect { fill: var(--bg) }</style>
-<rect width="10" height="10"/></svg>`
-
 // TestSVGCustomProperties is #1691's repro: a fill of var() draws its
 // color, not the black of a fill MyGo did not understand.
 func TestSVGCustomProperties(t *testing.T) {
@@ -305,46 +249,10 @@ func TestSVGCustomProperties(t *testing.T) {
 	const custom = `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><style>svg { --bg: #ffffff; } .bg { fill: var(--bg); }</style><rect class="bg" width="100" height="100"/></svg>`
 	for _, src := range []string{plain, custom} {
 		s := MustParseSVG([]byte(src))
-		tt := coreNewTester(func(c *context) { coreImage(c, s).Size(100, 100) }, 100, 100)
+		tt := NewTester(func() { Image(s).Style(style.Width(100), style.Height(100)) }, 100, 100)
 		if c := tt.Image().RGBAAt(50, 50); c != (color.RGBA{255, 255, 255, 255}) {
 			t.Errorf("%s: the center is %v, want white", src, c)
 		}
-	}
-}
-
-// TestSVGFollowsTheTheme draws an SVG's dark colors in a dark theme,
-// unless WithDark says otherwise.
-func TestSVGFollowsTheTheme(t *testing.T) {
-	s := MustParseSVG([]byte(schemeSVG))
-	light, dark := color.RGBA{255, 255, 255, 255}, color.RGBA{0x0d, 0x11, 0x17, 255}
-	view := func(c *context) {
-		coreRow(c).Children(func() {
-			coreImage(c, s).Label("theme")
-			coreImage(c, s.WithDark(false)).Label("light")
-			coreImage(c, s.WithDark(true)).Label("dark")
-		})
-	}
-	tt := coreNewTester(view, 100, 100)
-	check := func(label string, want color.RGBA) {
-		t.Helper()
-		r, _ := tt.Find(label)
-		if c := colorIn(tt.Image(), r, 1); c != want {
-			t.Errorf("%s: %v, want %v", label, c, want)
-		}
-	}
-	check("theme", light)
-	check("light", light)
-	check("dark", dark)
-	tt.SetDark(true)
-	check("theme", dark)
-	check("light", light)
-	check("dark", dark)
-	// Image, the method, draws light unless told.
-	if c := s.Image(4, 4, nil).RGBAAt(2, 2); c != light {
-		t.Errorf("Image: %v, want light", c)
-	}
-	if c := s.WithDark(true).Image(4, 4, nil).RGBAAt(2, 2); c != dark {
-		t.Errorf("Image of WithDark(true): %v, want dark", c)
 	}
 }
 
@@ -353,7 +261,7 @@ func TestSVGUnsupported(t *testing.T) {
 	if got := s.Unsupported(); !slices.Equal(got, []string{"<image>", "filter"}) {
 		t.Errorf("Unsupported() = %q", got)
 	}
-	for _, src := range []string{squareSVG, checkSVG, logoSVG, schemeSVG, textSVG} {
+	for _, src := range []string{squareSrc, checkSrc, logoSrc, schemeSrc, textSrc} {
 		if got := MustParseSVG([]byte(src)).Unsupported(); len(got) != 0 {
 			t.Errorf("Unsupported() = %q for an SVG drawn whole", got)
 		}
@@ -364,16 +272,12 @@ func TestSVGUnsupported(t *testing.T) {
 	}
 }
 
-// A label centered on x = 100, in the system's fonts.
-const textSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60">
-<text x="100" y="40" font-family="sans-serif" font-size="32" text-anchor="middle" fill="#00f">HIH</text></svg>`
-
 // TestSVGText draws text with the system's fonts, centered where
 // text-anchor says.
 func TestSVGText(t *testing.T) {
-	s := MustParseSVG([]byte(textSVG))
-	tt := coreNewTester(func(c *context) {
-		coreImage(c, s).Background(RGB(255, 255, 255))
+	s := MustParseSVG([]byte(textSrc))
+	tt := NewTester(func() {
+		Image(s).Style(style.Background(style.RGB(255, 255, 255)))
 	}, 200, 60)
 	img := tt.Image()
 	x0, x1, y0, y1 := 200, 0, 60, 0
@@ -397,5 +301,34 @@ func TestSVGText(t *testing.T) {
 	}
 	if y1 < 38 || y1 > 41 || y0 > 22 || y0 < 10 {
 		t.Errorf("the text is from y %d to %d, not on the baseline at 40", y0, y1)
+	}
+}
+
+// TestSVGImage draws an SVG to pixels, fitted, with currentColor.
+func TestSVGImage(t *testing.T) {
+	s := MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="currentColor"/></svg>`))
+	img := s.Image(20, 10, color.NRGBA{G: 255, A: 255})
+	if b := img.Bounds(); b.Dx() != 20 || b.Dy() != 10 {
+		t.Fatalf("bounds %v, want 20 by 10", b)
+	}
+	// Fitted in the middle, as preserveAspectRatio's default says.
+	if c := img.RGBAAt(10, 5); c != (color.RGBA{G: 255, A: 255}) {
+		t.Errorf("the middle is %v, want green", c)
+	}
+	if c := img.RGBAAt(1, 5); c.A != 0 {
+		t.Errorf("beside the square is %v, want nothing", c)
+	}
+	if c := s.Image(4, 4, nil).RGBAAt(2, 2); c != (color.RGBA{A: 255}) {
+		t.Errorf("with no current color, %v, want black", c)
+	}
+	var none *SVG
+	if w, h := none.Size(); w != 0 || h != 0 {
+		t.Errorf("a nil SVG's size is %v by %v", w, h)
+	}
+	if b := none.Image(4, 4, nil).Bounds(); b.Dx() != 4 {
+		t.Errorf("a nil SVG's image is %v", b)
+	}
+	if b := s.Image(-1, 3, nil).Bounds(); !b.Empty() {
+		t.Errorf("an image of no pixels is %v", b)
 	}
 }

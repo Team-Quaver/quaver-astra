@@ -176,7 +176,7 @@ func (b *Backend) portalParent() string {
 	}
 	var parent *window
 	for _, w := range b.windows {
-		if w.closed || !gtkWidgetGetVisible(w.win) {
+		if w.closed || w.popover || !gtkWidgetGetVisible(w.win) {
 			continue
 		}
 		if gtkWindowIsActive(w.win) {
@@ -190,11 +190,11 @@ func (b *Backend) portalParent() string {
 	if parent == nil {
 		return ""
 	}
-	gw := gtkWidgetGetWindow(parent.win)
-	if gw == 0 {
+	gs := parent.gdkSurface()
+	if gs == 0 {
 		return ""
 	}
-	return fmt.Sprintf("x11:%x", b.x11ID(gw))
+	return fmt.Sprintf("x11:%x", b.x11ID(gs))
 }
 
 // ids returns the shortcuts' ids in the order they were registered.

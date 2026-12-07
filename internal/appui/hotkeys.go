@@ -375,7 +375,7 @@ func (b hotkeyBinding) toUI() (ui.Modifiers, ui.Key, error) {
 
 // hotkeyFromEvent 把录制控件收到的一次按键换成规范的 accelerator 字符串。
 // 只按下修饰键时收到 KeyUnknown，返回 error 让调用方继续等下一个键。
-func hotkeyFromEvent(ev ui.InputEvent) (string, error) {
+func hotkeyFromEvent(ev ui.KeyEvent) (string, error) {
 	name, ok := hkUIToKey[ev.Key]
 	if !ok {
 		return "", fmt.Errorf("这个键不能用作快捷键")
@@ -759,16 +759,17 @@ func (a *App) quitApp() {
 // 录制中整段让路：ui.Context.Shortcut 的注册会让按键在 keyDown 阶段被
 // 「窗口快捷键」判定截走，录制控件（HandleInput）就拿不到用户按下的键了。
 // 见 third_party/mygo/ui/input.go 的 keyDown / routeKeys。
-func (a *App) localHotkeys(c *ui.Context) {
+func (a *App) localHotkeys() {
 	if a.hotkeys.record != nil || len(a.hotkeys.local) == 0 {
 		return
 	}
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for _, b := range a.hotkeys.local {
-		if c.Shortcut(b.mods, b.key) {
+		ui.Shortcut(b.mods, b.key, func() {
 			a.runHotkeyAction(b.action)
 			// 不 break：一次按键只可能命中一条绑定（解析阶段已去重），
 			// 继续轮询只是把剩下的注册项照常登记进这一帧。
-		}
+		})
 	}
 }
 
@@ -778,22 +779,28 @@ const hotkeyRecordTimeout = 10 * time.Second
 // startRecording 进入录制态并起超时表。
 func (a *App) startRecording(scope hotkeyScope, spec hotkeySpec) {
 	a.hotkeys.record = &hotkeyTarget{scope: scope, action: spec.action}
-	a.hotkeys.recordAt = time.Now()
+	if onViewThread() {
+		a.hotkeys.recordAt = ui.Current().Now()
+	} else {
+		a.hotkeys.recordAt = time.Now()
+	}
 }
 
 // expireRecording 收尾录制态：离开这一页、或超时。返回是否仍在录制，
 // 并把下一次重绘排到超时那一刻（不然没有事件就永远停在「按下新快捷键…」）。
-func (a *App) expireRecording(c *ui.Context) bool {
+func (a *App) expireRecording() bool {
+	c := ui.Current()
 	if a.hotkeys.record == nil {
 		return false
 	}
-	offPage := a.Router == nil || a.Router.Path() != "/settings" || a.settings.tab != hotkeysTab
+	offPage := a.Router == nil || a.Router.Path() != "/settings" || a.settings.tabSig().Get() != hotkeysTab
 	deadline := a.hotkeys.recordAt.Add(hotkeyRecordTimeout)
 	if offPage || !c.Now().Before(deadline) {
 		a.hotkeys.record = nil
 		return false
 	}
-	c.After(time.Until(deadline))
+	// TODO(mygo 1.0): c.After(d, a.invalidate) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
+	c.After(deadline.Sub(c.Now()), a.invalidate)
 	return true
 }
 

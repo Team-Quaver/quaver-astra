@@ -13,9 +13,9 @@ import (
 // Mask, the blur fades along a gradient, a progressive blur, as under a
 // bar that content scrolls under (ScrollEdge is macOS's own effect there):
 //
-//	ui.Row(c).Absolute().Top(0).Left(0).Right(0).Height(56).Material(glass.Blur{
+//	ui.Row().Style(bar).Material(glass.Blur{
 //		Radius: 12,
-//		Mask:   &ui.LinearGradient{From: ui.RGB(0, 0, 0), To: ui.Transparent, Angle: 180},
+//		Mask:   &ui.LinearGradient{From: s.RGB(0, 0, 0), To: s.Transparent, Angle: 180},
 //	})
 type Blur struct {
 	// Radius is how much what shows through blurs, in DIPs: the standard

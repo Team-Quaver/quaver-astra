@@ -74,8 +74,8 @@ func TestStrokeGlyph(t *testing.T) {
 	s := newSystem()
 	l := s.Layout(Params{Text: "O", Style: Style{Size: 40}})
 	g := l.Lines[0].Glyphs[0]
-	fill := s.Glyph(g.Font, g.ID, 1, 0, 0, false)
-	stroke := s.StrokeGlyph(g.Font, g.ID, 1, 0, 0, false, 4)
+	fill := s.Glyph(g.Font, g.ID, 1, 0, 0, false, true)
+	stroke := s.StrokeGlyph(g.Font, g.ID, 1, 0, 0, false, true, 4)
 	if !fill.OK || !stroke.OK {
 		t.Fatalf("glyph %+v, its stroke %+v", fill, stroke)
 	}
@@ -83,10 +83,10 @@ func TestStrokeGlyph(t *testing.T) {
 	if stroke.W != fill.W+6 || stroke.H != fill.H+6 || stroke.Left != fill.Left-3 || stroke.Top != fill.Top-3 {
 		t.Errorf("glyph %+v, its stroke %+v", fill, stroke)
 	}
-	if again := s.StrokeGlyph(g.Font, g.ID, 1, 0, 0, false, 4); again != stroke {
+	if again := s.StrokeGlyph(g.Font, g.ID, 1, 0, 0, false, true, 4); again != stroke {
 		t.Errorf("stroked again: %+v, then %+v", stroke, again)
 	}
-	if wider := s.StrokeGlyph(g.Font, g.ID, 1, 0, 0, false, 8); wider.W != fill.W+10 {
+	if wider := s.StrokeGlyph(g.Font, g.ID, 1, 0, 0, false, true, 8); wider.W != fill.W+10 {
 		t.Errorf("a stroke 8 pixels wide is %d wide, the glyph %d", wider.W, fill.W)
 	}
 	// Ink where the glyph has none, around it and in its hole.

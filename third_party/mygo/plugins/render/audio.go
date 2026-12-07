@@ -6,10 +6,12 @@ import (
 	"io"
 	"math"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo/audio"
+	"github.com/egoist/mygo/ui"
 )
 
 // sampleRate is the rate of the sound videos carry: 48 kHz, stereo.
@@ -101,9 +103,13 @@ func (s *Sound) Duration() time.Duration {
 
 // AudioOptions are how Frame.Audio plays a sound.
 type AudioOptions struct {
-	// Volume scales the sound, 1 when zero; it may change from frame to
-	// frame, as a fade, and moves smoothly across each.
+	// Volume scales the sound, 1 when zero.
 	Volume float64
+	// VolumeFunc, unless nil, gives the volume at each frame in place of
+	// Volume, as a fade, which moves smoothly across each frame:
+	//
+	//	VolumeFunc: func() float64 { return f.Interpolate([]float64{0, 30}, []float64{0, 1}) }
+	VolumeFunc func() float64
 	// Start is where in the sound it starts playing, cutting what comes
 	// before.
 	Start time.Duration
@@ -112,45 +118,79 @@ type AudioOptions struct {
 	Loop bool
 }
 
-// Audio plays s during the frame, from where it is at this frame of the
-// composition or the sequence playing it: the sound starts at its frame
-// 0, so that a sound played inside a Sequence starts with the sequence.
-// A view plays a sound in each frame it is heard, as it shows an element
-// in each frame it is seen:
+// Audio plays s from where it is at this frame of the composition, or of
+// the sequence playing it: the sound starts at its frame 0, so that a
+// sound played inside a Sequence starts with the sequence. A view plays a
+// sound once, as it shows an element: it plays in the frames from 0 on
+// while what made it lasts, and stops as a Sequence playing it ends.
 //
-//	f.Audio(music, render.AudioOptions{Volume: f.Interpolate([]float64{0, 30}, []float64{0, 1})})
+//	f.Audio(music, render.AudioOptions{Loop: true})
 //
 // Sounds played in the frames of Images, Frames and Still are not
 // written anywhere.
 func (f Frame) Audio(s *Sound, o ...AudioOptions) {
-	if f.s == nil || s == nil || f.Index < 0 {
+	if f.s == nil || s == nil {
 		return
 	}
 	var opt AudioOptions
 	if len(o) > 0 {
 		opt = o[0]
 	}
-	vol := opt.Volume
-	if vol == 0 {
-		vol = 1
-	}
-	if vol < 0 || math.IsNaN(vol) || math.IsInf(vol, 0) {
+	checkVolume(opt.Volume)
+	v := &sounding{f: f, sound: s, opt: opt}
+	ss := f.s
+	ss.voices = append(ss.voices, v)
+	ui.OnCleanup(func() {
+		ss.voices = slices.DeleteFunc(ss.voices, func(o *sounding) bool { return o == v })
+	})
+}
+
+func checkVolume(v float64) {
+	if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
 		panic("render: Volume must be a finite number, 0 or more")
 	}
-	// The frame of the composition its frame 0 is: the sound played from
-	// one start is one voice, whose volume moves smoothly.
-	origin := f.at - f.Index
-	f.s.plays = append(f.s.plays, play{
-		sound: s,
-		// When, in the composition, the sound is at 0: each sample's place
-		// in the sound follows from its own time, so that frames of rates
-		// whose samples do not divide evenly join without a jump.
-		zero:   float64(int64(origin)*f.s.den)/float64(f.s.num) - opt.Start.Seconds(),
-		origin: origin,
-		start:  opt.Start,
-		volume: vol,
-		loop:   opt.Loop,
-	})
+}
+
+// sounding is a sound a view plays (Frame.Audio), from frame 0 of f.
+type sounding struct {
+	f     Frame
+	sound *Sound
+	opt   AudioOptions
+}
+
+// heard returns the sounds the frame made last plays: those of the
+// view's from where their frames are now.
+func (s *session) heard() {
+	s.plays = s.plays[:0]
+	at := s.pos.Peek().index
+	for _, v := range s.voices {
+		i := v.f.Index()
+		if i < 0 {
+			continue
+		}
+		vol := v.opt.Volume
+		if v.opt.VolumeFunc != nil {
+			vol = v.opt.VolumeFunc()
+			checkVolume(vol)
+		} else if vol == 0 {
+			vol = 1
+		}
+		// The frame of the composition its frame 0 is: the sound played
+		// from one start is one voice, whose volume moves smoothly.
+		origin := at - i
+		s.plays = append(s.plays, play{
+			sound: v.sound,
+			// When, in the composition, the sound is at 0: each sample's
+			// place in the sound follows from its own time, so that frames
+			// of rates whose samples do not divide evenly join without a
+			// jump.
+			zero:   float64(int64(origin)*s.den)/float64(s.num) - v.opt.Start.Seconds(),
+			origin: origin,
+			start:  v.opt.Start,
+			volume: vol,
+			loop:   v.opt.Loop,
+		})
+	}
 }
 
 // play is a sound a frame plays, at 0 zero seconds into the composition.

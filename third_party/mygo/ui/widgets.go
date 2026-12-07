@@ -1,129 +1,220 @@
 package ui
 
 import (
-	"fmt"
 	"math"
-	"strconv"
-	"strings"
 	"time"
 
-	"github.com/egoist/mygo/internal/imagesrc"
+	"github.com/egoist/mygo/style"
 )
 
-// Box creates a container that lays its children out in a column.
-func coreBox(c *context) *node { return c.newElement(kindBox) }
+// The padding of a button, above and below and on its sides.
+const buttonPadY, buttonPadX = 6, 14
 
-// Column creates a container that lays its children out from top to
-// bottom, stretched to its width.
-func coreColumn(c *context) *node { return c.newElement(kindBox) }
+// The widgets' own styles, under the app's.
+var (
+	// A button keeps its content whole, as native ones do: it does not
+	// shrink below it, unless the app gives it a MinWidth, and a label
+	// stays on one line, ending in "…" in a button the app made narrower.
+	buttonStyle = &lazyStyle{make: func() style.Attr {
+		return style.Of(
+			style.Direction(style.Horizontal), style.Align(style.Center), style.Justify(style.Center), style.Gap(6), style.NoShrink(true),
+			style.Padding(buttonPadY, buttonPadX), style.Radius(6),
+			style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+			style.Hover(style.Background(style.Palette.SurfaceHover)),
+			style.Pressed(style.Background(style.Palette.SurfacePressed)),
+		)
+	}}
+	// A primary button is filled in the accent, without a border: as high
+	// as its label and its padding.
+	primaryStyle = &lazyStyle{make: func() style.Attr {
+		return style.Of(buttonStyle.get(),
+			style.Background(style.Palette.Accent), style.BorderWidth(0), style.TextColor(style.Palette.AccentText),
+			style.Hover(style.Background(style.Palette.AccentHover)),
+			style.Pressed(style.Background(style.Palette.AccentPressed)))
+	}}
+	// In a window whose accent fades (accentFaded), a primary button is
+	// drawn as a plain one, its border inside the padding so that it is as
+	// large as in an active window and nothing around it moves.
+	primaryFadedStyle = &lazyStyle{make: func() style.Attr {
+		return style.Of(buttonStyle.get(), style.Padding(buttonPadY-1, buttonPadX-1))
+	}}
+)
 
-// Row creates a container that lays its children out from left to right,
-// centered vertically.
-func coreRow(c *context) *node { return c.newElement(kindBox).Row() }
-
-// Text creates a text, which wraps at the width it gets.
-func coreText(c *context, s string) *node {
-	e := c.newElement(kindText)
-	e.text = s
-	return e
+// Button returns a button showing label. Set what it does with OnClick.
+func Button[V StringValue](label V) Element {
+	return button(here(), label, buttonStyle.get())
 }
 
-// Textf creates a text formatted with fmt.Sprintf.
-func coreTextf(c *context, format string, args ...any) *node {
-	return coreText(c, fmt.Sprintf(format, args...))
-}
-
-// Spacer creates an empty element that takes the free space of its row or
-// column, pushing its siblings apart.
-func coreSpacer(c *context) *node { return coreBox(c).Grow(1) }
-
-// Divider creates a thin line across its row or column.
-func coreDivider(c *context) *node {
-	row := c.parent.row
-	e := coreBox(c).Background(c.theme.Border).Shrink(0).AlignSelf(Stretch)
-	if row {
-		return e.Width(1)
-	}
-	return e.Height(1)
-}
-
-// Animate returns a value that moves to target over d, easing out, and
-// keeps frames coming while it moves; key tells apart the animations of
-// the element. The value starts at the first target. When the desktop asks
-// for less motion (Preferences.ReduceMotion), it goes to target at once.
-// AnimateTo takes springs and delays too.
-func (e *node) Animate(key any, target float32, d time.Duration) float32 {
-	return e.AnimateWith(key, target, d, EaseOut)
-}
-
-// AnimateWith returns a value that moves to target over d as Animate does,
-// along ease.
-func (e *node) AnimateWith(key any, target float32, d time.Duration, ease Easing) float32 {
-	return e.AnimateTo(key, target, Animation{Duration: max(d, time.Millisecond), Ease: ease})
-}
-
-// Loop returns the progress of an animation that starts over every
-// period, from 0 to 1 along ease, and keeps frames coming while the
-// element is built; key tells apart the animations of the element. A
-// spinner turns with Loop("spin", time.Second, ui.Linear) * 360, and a
-// placeholder pulses with an opacity of 0.5 + 0.5*Loop("pulse", d,
-// ui.Bounce(ui.EaseInOut)).
-func (e *node) Loop(key any, period time.Duration, ease Easing) float32 {
-	st := e.st
-	if st.anims == nil {
-		st.anims = map[any]*anim{}
-	}
-	a := st.anims[key]
-	now := e.c.now
-	if a == nil {
-		a = &anim{start: now}
-		st.anims[key] = a
-	}
-	e.c.AnimationFrame()
-	p := max(period, time.Millisecond)
-	t := float32(now.Sub(a.start)%p) / float32(p)
-	return ease(t)
-}
-
-// Easing maps the time an animation has run, from 0 to 1 of its duration,
-// to how far its value has gone, as CSS's timing functions do. Linear,
-// EaseIn, EaseOut and EaseInOut are easings, and Bounce makes more.
-type Easing func(t float32) float32
-
-// Linear moves at one speed.
-func Linear(t float32) float32 { return t }
-
-// EaseIn starts slowly (a cubic).
-func EaseIn(t float32) float32 { return t * t * t }
-
-// EaseOut ends slowly (a cubic), as Animate moves.
-func EaseOut(t float32) float32 {
-	u := 1 - t
-	return 1 - u*u*u
-}
-
-// EaseInOut starts and ends slowly (a cubic).
-func EaseInOut(t float32) float32 {
-	if t < 0.5 {
-		return 4 * t * t * t
-	}
-	u := 2 - 2*t
-	return 1 - u*u*u/2
-}
-
-// Bounce returns an easing that goes along ease and comes back, in the
-// same time, as a pulse does.
-func Bounce(ease Easing) Easing {
-	return func(t float32) float32 {
-		if t < 0.5 {
-			return ease(2 * t)
+// PrimaryButton returns a button for the main action of a view, in the
+// theme's accent.
+func PrimaryButton[V StringValue](label V) Element {
+	c := here()
+	el := button(c, label, primaryStyle.get())
+	accentFaded(c, el.id, func(off bool) {
+		if off {
+			el.baseStyle(primaryFadedStyle.get())
+		} else {
+			el.baseStyle(primaryStyle.get())
 		}
-		return ease(2 - 2*t)
-	}
+	})
+	return el
 }
 
-// anim is a Loop's: when it started.
-type anim struct{ start time.Time }
+func button[V StringValue](c *Context, label V, st style.Attr) Element {
+	el := buttonBase(c).baseStyle(st)
+	// Button("") holds what its children make instead.
+	if s, ok := any(label).(string); !ok || s != "" {
+		el.Children(func() { Text(label).baseStyle(style.NoWrap(true), style.MaxLines(1)) })
+	}
+	return el.Label(label)
+}
+
+// Checkbox returns a check box showing label, which turns checked on and
+// off.
+func Checkbox(checked *Signal[bool], label string) Element {
+	c := here()
+	el := CheckboxBase(checked).baseStyle(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(8), style.Cursor(style.CursorDefault), style.NoShrink(true)).
+		Label(label)
+	// What a CheckboxGroup around it checks.
+	c.e.x(el.id).widget = checked
+	checkboxLook(c, el, func() CheckState {
+		if checked.Get() {
+			return CheckOn
+		}
+		return CheckOff
+	}, label)
+	return el
+}
+
+// CheckboxState returns a check box that can be mixed, with a label, as
+// Checkbox looks: checked, empty, or with a dash while state is
+// CheckMixed, as a box selecting all the rows of a table while some are.
+// A click sets it to CheckOn, or to CheckOff when it is CheckOn
+// (CheckboxStateBase).
+func CheckboxState(state *Signal[CheckState], label string) Element {
+	c := here()
+	el := CheckboxStateBase(state).baseStyle(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(8), style.Cursor(style.CursorDefault), style.NoShrink(true)).
+		Label(label)
+	checkboxLook(c, el, state.Get, label)
+	return el
+}
+
+// checkboxLook gives a check box its box, drawn as state says, and its
+// label.
+func checkboxLook(c *Context, el Element, state func() CheckState, label string) {
+	// The box lights up as the pointer comes over the check box, its label
+	// too: the box follows the check box's hover, a group. It rings the
+	// check box's focus.
+	el.Group().FocusRing(false)
+	id := el.id
+	el.Children(func() {
+		box := c.add(kindBox).baseStyle(checkBoxStyle.get())
+		box.Style(style.Dynamic(func() style.Attr {
+			if state() != CheckOff {
+				return checkedBoxStyle.get()
+			}
+			return style.Attr{}
+		}))
+		box.Draw(func(p *Painter, r Rect) {
+			if s := Untrack(state); s != CheckOff {
+				paintCheck(p, r, s == CheckMixed)
+			}
+			p.partRing(id, r, 4)
+		})
+		Effect(func() { state(); el.FocusVisible(); box.Repaint() })
+		if label != "" {
+			// The check box's baseline is its label's.
+			c.e.x(Text(label).id).baseline = true
+		}
+	})
+}
+
+// The box of a check box, whose border takes the accent as the pointer
+// comes over the check box (a group), and its look while it is checked or
+// mixed: a fill in the accent, without a border, even as the pointer
+// comes over it. The border is clear, not gone, so that checking a box
+// lays nothing out.
+var (
+	checkBoxStyle = &lazyStyle{make: func() style.Attr {
+		return style.Of(
+			style.Width(16), style.Height(16), style.Radius(4), style.BorderWidth(1), style.BorderColor(style.Palette.BorderStrong),
+			style.Background(style.Palette.Background), style.NoShrink(true),
+			style.GroupHover(style.BorderColor(style.Palette.Accent)),
+		)
+	}}
+	checkedBoxStyle = &lazyStyle{make: func() style.Attr {
+		return style.Of(style.Background(style.Palette.Accent), style.BorderColor(style.Transparent), style.GroupHover(style.BorderColor(style.Transparent)))
+	}}
+)
+
+// paintCheck paints the check of a check box's box r, or its dash when
+// it is mixed.
+func paintCheck(p *Painter, r Rect, mixed bool) {
+	ink := p.Theme().AccentText
+	if mixed {
+		p.Fill(Rect{r.X + r.W*0.25, r.Y + r.H/2 - 1, r.W * 0.5, 2}, ink, 1)
+		return
+	}
+	var path Path
+	path.MoveTo(r.X+r.W*0.22, r.Y+r.H*0.52).LineTo(r.X+r.W*0.42, r.Y+r.H*0.71).LineTo(r.X+r.W*0.78, r.Y+r.H*0.31)
+	p.StrokePath(&path, 2, ink)
+}
+
+// The look of a switch's row; without a label, it is as large as its
+// track, as a Switch was before it took one.
+var (
+	switchStyle = &lazyStyle{make: func() style.Attr {
+		return style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(8), style.NoShrink(true))
+	}}
+	switchAloneStyle = &lazyStyle{make: func() style.Attr {
+		return style.Of(switchStyle.get(), style.Width(36), style.Height(20))
+	}}
+)
+
+// Switch returns a switch, which turns on on and off.
+func Switch(on *Signal[bool], label string) Element {
+	c := here()
+	// Its track rings its focus. Without a label, it is as large as its
+	// track.
+	st := switchStyle.get()
+	if label == "" {
+		st = switchAloneStyle.get()
+	}
+	el := SwitchBase(on).baseStyle(st).Label(label).FocusRing(false)
+	el.Children(func() {
+		// A track of 36 by 20 and a knob that slides across it in 140
+		// ms, painted as one: on at the end, the left right to left, as
+		// UISwitch mirrors.
+		track := c.add(kindBox).baseStyle(style.Width(36), style.Height(20), style.NoShrink(true))
+		e, tid := c.e, track.id
+		k := newTween(b2f(on.Peek()))
+		track.Draw(func(p *Painter, r Rect) {
+			t := p.Theme()
+			pos := k.at(p, 140*time.Millisecond)
+			off := t.Resolve(t.Border).Mix(t.Resolve(t.Text), 0.15)
+			p.Fill(r, off.Mix(t.Resolve(t.Accent), pos), r.H/2)
+			if e.rtlAt(tid) {
+				// The direction where it is, as it changes.
+				pos = 1 - pos
+			}
+			const in = 2
+			d := r.H - 2*in
+			knob := Rect{r.X + in + pos*(r.W-r.H), r.Y + in, d, d}
+			p.Shadow(knob, d/2, 0, 1, 3, 0, style.RGBA(0, 0, 0, 0.25))
+			p.Fill(knob, style.RGB(255, 255, 255), d/2)
+			p.partRing(el.id, r, r.H/2)
+		})
+		Effect(func() {
+			k.set(b2f(on.Get()))
+			el.FocusVisible()
+			track.Repaint()
+		})
+		if label != "" {
+			Text(label)
+		}
+	})
+	return el
+}
 
 func b2f(b bool) float32 {
 	if b {
@@ -132,675 +223,127 @@ func b2f(b bool) float32 {
 	return 0
 }
 
-// Button creates a button showing label. Ask Clicked whether it was
-// clicked; give it other content with Children and an empty label.
-func coreButton(c *context, label string) *node { return button(c, label, false) }
-
-// PrimaryButton creates a button in the accent color, for the main action.
-func corePrimaryButton(c *context, label string) *node { return button(c, label, true) }
-
-func button(c *context, label string, primary bool) *node {
-	b := coreButtonBase(c)
-	styleButton(c, b, primary)
-	if label != "" {
-		b.Children(func() { coreText(c, label).SingleLine() })
-	}
-	return b
+// tween is a value easing from where it shows to where it goes, as a
+// switch's knob sliding in 140 ms, painted by a Draw function that asks
+// for the frames it moves in.
+type tween struct {
+	from, to, shown float32
+	start           time.Time
+	turned          bool
 }
 
-// styleButton gives a button the theme's look, in the accent color when
-// primary: without a face of its own until hovered in a toolbar, and as a
-// segment in a ToggleGroup or Segmented.
-func styleButton(c *context, b *node, primary bool) {
-	t := c.theme
-	b.Padding(t.Space(1.5), t.Space(3.5)).Gap(t.Space(1.5)).Radius(t.Radius)
-	base, hover, pressed, fg, border := t.Surface, t.SurfaceHover, t.SurfacePressed, t.Text, t.Border
-	switch {
-	case primary && c.emphasized(t):
-		base, hover, pressed, fg, border = t.Accent, t.AccentHover, t.AccentPressed, t.AccentText, Color{}
-	case primary:
-		// As other buttons in a window not drawn as active, as AppKit's
-		// default button: its border inside the padding, so that it is as
-		// large as active and nothing around it moves.
-		b.Padding(t.Space(1.5)-1, t.Space(3.5)-1)
-	case c.buttons == toolbarButtons:
-		b.Padding(t.Space(1.5), t.Space(2.5))
-		base, border = Color{}, Color{}
-	case c.buttons == segmentButtons:
-		b.Padding(t.Space(1), t.Space(3)).Radius(max(t.Radius-t.Space(0.5), 0))
-		base, border = Color{}, Color{}
-		b.segment = true
-	}
-	b.Background(base).TextColor(fg)
-	if border.A > 0 {
-		b.Border(1, border)
-	}
-	b.faces = [3]Color{base, hover, pressed}
-	b.styleFn = styleButtonFace
-}
+// newTween returns a tween resting at v.
+func newTween(v float32) *tween { return &tween{from: v, to: v, shown: v} }
 
-// styleButtonFace is a button's styleFn: its pressed or hovered background
-// over the one it was built with, unless the view gave it another.
-func styleButtonFace(b *node) {
-	if b.bg != b.faces[0] || b.IsDisabled() {
+// set sets where the tween goes, from where it shows; the element
+// painting it must repaint.
+func (k *tween) set(to float32) {
+	if to == k.to {
 		return
 	}
-	if b.Pressed() {
-		b.bg = b.faces[2]
-	} else if b.Hovered() {
-		b.bg = b.faces[1]
-	}
+	k.from, k.to, k.turned = k.shown, to, true
 }
 
-// Link creates a text that opens url in the browser when clicked, or
-// Enter while it has the focus. In a page of a Router, a path without a
-// scheme, as "/notes/42" or "edit", goes there in the router (Push).
-// Inside a RichText it is a link within the paragraph; give it an empty
-// label and Children to style parts of its text.
-func coreLink(c *context, label, url string) *node {
-	t := c.theme
-	e := coreText(c, label).TextColor(t.Accent).Cursor(CursorPointer).Focusable()
-	e.widget, e.role = "Link", RoleLink
-	router := c.router
-	e.afterInput(func() {
-		if e.Clicked() && url != "" {
-			if r := router; r != nil && isPath(url) {
-				r.Push(url)
-			} else {
-				c.rt.host.openURL(url, nil)
+// at returns the value in the frame p paints, over d, asking for the
+// next frame while it moves.
+func (k *tween) at(p *Painter, d time.Duration) float32 {
+	if k.turned {
+		// It starts moving in the first frame painted after it was set.
+		k.turned, k.start = false, p.Now()
+	}
+	el := p.Now().Sub(k.start)
+	if k.from == k.to || el >= d || p.ReduceMotion() {
+		k.from, k.shown = k.to, k.to
+		return k.to
+	}
+	f := float32(el) / float32(d)
+	f = 1 - (1-f)*(1-f)*(1-f) // ease out
+	p.AnimationFrame()
+	k.shown = k.from + (k.to-k.from)*f
+	return k.shown
+}
+
+// Slider returns a slider setting value between lo and hi: a press or a
+// drag on it sets the value under the pointer, and the arrows step it by
+// a twentieth of the range while it has the focus, Page Up and Page Down
+// by a fifth, Home and End to lo and hi. Assistive technology sees a
+// slider of that range; name it with
+// Label. StepSlider snaps to steps.
+func Slider(value *Signal[float64], lo, hi float64) Element {
+	return slider(cur(), value, lo, hi, 0)
+}
+
+// fromEnd reports whether the bar id fills from its right: right to
+// left, or left to right with s.Reverse, as a bar counting down.
+func fromEnd(e *engine, id nodeID) bool {
+	return e.rtlAt(id) != e.style(id).Reverse
+}
+
+// ProgressBar returns a bar showing value, from 0 to 1; a negative value
+// shows activity of unknown length, a segment sliding across, which moves
+// only while the bar shows and costs only its painting: the window paints
+// it again at the display's rate without running a binding or laying
+// anything out. It fills from its start, the right right to left, or
+// from its end with Reverse in its style. It fills in its TextColor, the
+// accent's unless the app gives it one, as a quota bar in a product's own
+// color, over a track in its Background, the theme's Border.
+func ProgressBar[V FloatValue](value V) Element {
+	c := here()
+	el := c.add(kindBox).baseStyle(style.Height(6), style.Radius(3), style.Background(style.Palette.Border), style.MinWidth(40), style.TextColor(style.Palette.Accent)).
+		Role(RoleProgress)
+	e := c.e
+	id := el.id
+	var v float64
+	el.Draw(func(p *Painter, r Rect) {
+		if v < 0 {
+			p.AnimationFrame()
+			phase := float32(p.Now().UnixMilli()%1400) / 1400
+			w := r.W * 0.3
+			x := r.X - w + (r.W+w)*phase
+			if fromEnd(e, id) {
+				x = r.X + r.W - (r.W+w)*phase
 			}
-		}
-		if e.Hovered() {
-			// Whole, through descenders: a link's URL is mostly slashes
-			// and letters below the baseline, which skipping ink cuts up.
-			e.Underline()
-			e.ts.solid = true
-		}
-	})
-	return e
-}
-
-func checkPath(r Rect) *Path {
-	var p Path
-	return p.MoveTo(r.X+r.W*0.22, r.Y+r.H*0.52).LineTo(r.X+r.W*0.42, r.Y+r.H*0.71).LineTo(r.X+r.W*0.78, r.Y+r.H*0.31)
-}
-
-// Checkbox creates a check box toggling *checked, with a label.
-func coreCheckbox(c *context, checked *bool, label string) *node {
-	t := c.theme
-	row := coreCheckboxBase(c, checked).Gap(t.Space(2)).FocusRing(false)
-	checkboxFace(c, row, 1+int8(b2f(*checked)), label)
-	return row
-}
-
-// CheckboxState creates a check box that can be mixed, with a label: a
-// click, or Space while it has the focus, checks it, or unchecks it when
-// it is checked, setting *state, and Changed reports a click. It shows a
-// dash while mixed, and assistive technology sees it mixed. CheckboxGroup
-// is one over the check boxes it holds.
-func coreCheckboxState(c *context, state *CheckState, label string) *node {
-	t := c.theme
-	row := coreCheckboxStateBase(c, state).Gap(t.Space(2)).FocusRing(false)
-	checkboxFace(c, row, checkedOf(*state), label)
-	return row
-}
-
-// checkboxFace builds the box of check box row, off (1), on (2) or mixed
-// (3), and its label, whose baseline the row lines up by.
-func checkboxFace(c *context, row *node, state int8, label string) {
-	t := c.theme
-	row.Children(func() {
-		box := coreBox(c).Size(t.Space(4), t.Space(4)).Radius(t.Space(1)).Shrink(0)
-		paintCheckbox(c, row, box, state)
-		if label != "" {
-			coreText(c, label).baseline = true
-		}
-	})
-}
-
-// Radio creates a radio button that selects value into *selected, with a
-// label.
-func coreRadio[T comparable](c *context, selected *T, value T, label string) *node {
-	t := c.theme
-	row := coreRadioBase(c, selected, value).Gap(t.Space(2)).FocusRing(false)
-	on := *selected == value
-	row.Children(func() {
-		dot := coreBox(c).Size(t.Space(4), t.Space(4)).Radius(t.Space(2)).Shrink(0)
-		if on {
-			dot.Background(c.accent(t))
-		} else {
-			dot.Background(t.Background).Border(1, t.Border.Mix(t.Text, 0.25))
-		}
-		dot.DrawOver(func(p *Painter, r Rect) {
-			if on {
-				d := t.Space(1.5)
-				p.Fill(Rect{r.X + (r.W-d)/2, r.Y + (r.H-d)/2, d, d}, t.AccentText, d/2)
-			}
-			if row.FocusVisible() {
-				p.focusRingOf(row, r, dot.radius)
-			}
-		})
-		dot.styleFn = func(dot *node) {
-			if !on && row.Hovered() {
-				dot.borderC = t.Accent
-			}
-		}
-		if label != "" {
-			coreText(c, label).baseline = true
-		}
-	})
-	return row
-}
-
-// Switch creates a switch toggling *on.
-func coreSwitch(c *context, on *bool) *node {
-	t := c.theme
-	sw := coreSwitchBase(c, on).Size(t.Space(9), t.Space(5)).Radius(t.Space(2.5))
-	pos := sw.Animate("knob", b2f(*on), 140*time.Millisecond)
-	off := t.Border.Mix(t.Text, 0.15)
-	if pos > 0 {
-		sw.Background(off.Mix(c.accent(t), pos))
-	} else {
-		sw.Background(off)
-	}
-	rtl := sw.rtl()
-	sw.Draw(func(p *Painter, r Rect) {
-		in := t.Space(0.5)
-		d := r.H - 2*in
-		// On at the end: the left right to left, as UISwitch mirrors.
-		at := pos
-		if rtl {
-			at = 1 - pos
-		}
-		knob := Rect{r.X + in + at*(r.W-r.H), r.Y + in, d, d}
-		p.Shadow(knob, d/2, 0, 1, 3, 0, RGBA(0, 0, 0, 0.25))
-		p.Fill(knob, RGB(255, 255, 255), d/2)
-	})
-	return sw
-}
-
-// Slider creates a slider setting *value between lo and hi.
-func coreSlider(c *context, value *float64, lo, hi float64) *node {
-	return slider(c, value, lo, hi, 0)
-}
-
-// StepSlider creates a slider setting *value to lo or a multiple of step
-// from it, up to hi, with a tick mark at each, as AppKit's sliders with
-// tick marks: dragging snaps to them, and the arrows step by step.
-func coreStepSlider(c *context, value *float64, lo, hi, step float64) *node {
-	return slider(c, value, lo, hi, step)
-}
-
-// slider creates a Slider, or with step a StepSlider.
-func slider(c *context, value *float64, lo, hi, step float64) *node {
-	t := c.theme
-	// The knob, a capsule like AppKit's, moves across the content box,
-	// half of it inside the padding on each side, so it stays on the
-	// track, which spans the slider. Held, it grows into a lens of glass
-	// that the track shows through, as AppKit's does.
-	kw, kh := t.Space(5), t.Space(4)
-	s := sliderBase(c, value, lo, hi, step).Height(t.Space(5)).MinWidth(t.Space(20)).PaddingX(kw / 2).FocusRing(false)
-	ticks := tickCount(lo, hi, step)
-	if ticks > 0 {
-		s.Height(t.Space(7))
-	}
-	frac := fraction(*value, lo, hi)
-	// Right to left, lo is at the right (sliderInput), and the track
-	// fills from there.
-	rtl := s.rtl()
-	if rtl {
-		frac = 1 - frac
-	}
-	held := s.Animate("held", b2f(s.st.pressedPrimary()), 150*time.Millisecond)
-	fill := c.accent(t)
-	s.Draw(func(p *Painter, r Rect) {
-		// As thick as Progress; above the ticks.
-		h := t.Space(1.5)
-		cy := r.Y + t.Space(2.5)
-		track := Rect{r.X, cy - h/2, r.W, h}
-		paintTicks(p, t, r, kw, ticks, cy+kh/2+t.Space(1))
-		x := r.X + kw/2 + (r.W-kw)*frac
-		k := knobRect(t, x, cy, held)
-		if held > 0 {
-			// The lens lightens what is behind it, under the track.
-			p.Fill(k, RGBA(255, 255, 255, 0.1*held), k.H/2)
-		}
-		p.Fill(track, t.Border, h/2)
-		if rtl {
-			p.Fill(Rect{x, track.Y, track.X + track.W - x, h}, fill, h/2)
-		} else {
-			p.Fill(Rect{track.X, track.Y, x - track.X, h}, fill, h/2)
-		}
-		paintKnob(p, t, k, held, s.FocusVisible())
-	})
-	return s
-}
-
-// fraction returns where v is from lo to hi, from 0 to 1.
-func fraction(v, lo, hi float64) float32 {
-	if hi <= lo {
-		return 0
-	}
-	return float32(max(0, min(1, (v-lo)/(hi-lo))))
-}
-
-// snap returns v rounded to lo or a multiple of step from it, within hi;
-// v itself for no step.
-func snap(v, lo, hi, step float64) float64 {
-	if step <= 0 {
-		return v
-	}
-	v = lo + math.Round((v-lo)/step)*step
-	if v > hi+step*1e-9 { // as tickCount, for steps that add up past hi
-		v -= step
-	}
-	// Away from the rounding of floating point, as 0.1 steps add up: to
-	// the decimals of the step and of lo, as browsers round the values of
-	// their number inputs.
-	d := max(decimals(step), decimals(lo))
-	if d >= 15 {
-		return min(v, hi)
-	}
-	r, err := strconv.ParseFloat(strconv.FormatFloat(v, 'f', d, 64), 64)
-	if err != nil {
-		return min(v, hi)
-	}
-	return min(r, hi)
-}
-
-// decimals returns how many digits a number has after the decimal point,
-// written as briefly as it reads back the same.
-func decimals(v float64) int {
-	s := strconv.FormatFloat(math.Abs(v), 'e', -1, 64)
-	mant, exp, _ := strings.Cut(s, "e")
-	e, _ := strconv.Atoi(exp)
-	digits := 0
-	if _, frac, ok := strings.Cut(mant, "."); ok {
-		digits = len(frac)
-	}
-	return max(digits-e, 0)
-}
-
-// tickCount returns how many tick marks a slider of step shows, 0 for none
-// or too many to tell apart.
-func tickCount(lo, hi, step float64) int {
-	if step <= 0 || hi <= lo {
-		return 0
-	}
-	n := int(math.Floor((hi-lo)/step+1e-9)) + 1
-	if n > 61 {
-		return 0
-	}
-	return n
-}
-
-// paintTicks paints n tick marks across a slider's track, at y.
-func paintTicks(p *Painter, t *Theme, r Rect, kw float32, n int, y float32) {
-	for i := range n {
-		x := r.X + kw/2 + (r.W-kw)*float32(i)/float32(max(n-1, 1))
-		p.Fill(Rect{x - 0.5, y, 1, t.Space(1.5)}, t.TextMuted.Alpha(0.6), 0)
-	}
-}
-
-// knobRect returns the box of a slider's knob centered at (x, y), held
-// from 0 to 1, when it grows into a lens.
-func knobRect(t *Theme, x, y, held float32) Rect {
-	kw, kh := t.Space(5), t.Space(4)
-	g := 1 + 0.35*held
-	return Rect{x - kw*g/2, y - kh*g/2, kw * g, kh * g}
-}
-
-// paintKnob paints a slider's knob k, held from 0 to 1, over its track:
-// a capsule of white, which grows into a lens of glass as it is held, as
-// AppKit's does.
-func paintKnob(p *Painter, t *Theme, k Rect, held float32, focus bool) {
-	face, rim, drop := RGB(255, 255, 255), RGBA(0, 0, 0, 0.22), RGBA(0, 0, 0, 0.14)
-	if t.Dark {
-		face, rim, drop = RGB(224, 225, 225), RGBA(0, 0, 0, 0.7), RGBA(0, 0, 0, 0.3)
-	}
-	rad := k.H / 2
-	if held > 0 {
-		p.Shadow(k, rad, 0, 8, 14, -3, drop.Alpha(held))
-	}
-	if held < 1 {
-		// A tight shadow edges the knob, a soft one lifts it.
-		p.Shadow(k, rad, 0, 0.5, 1, 0, RGBA(0, 0, 0, 0.08*(1-held)))
-		p.Shadow(k, rad, 0, 1.5, 7, 0, RGBA(0, 0, 0, 0.1*(1-held)))
-		p.Fill(k, face.Alpha(1-held), rad)
-	}
-	if held > 0 {
-		// The lens's rim, lit on the inside.
-		p.Stroke(k, rim.Alpha(held), rad, 1)
-		p.Stroke(Rect{k.X + 1, k.Y + 1, k.W - 2, k.H - 2}, RGBA(255, 255, 255, 0.25*held), rad-1, 1)
-	}
-	if focus {
-		p.FocusRing(k, [4]float32{rad, rad, rad, rad})
-	}
-}
-
-// Progress creates a progress bar filled to value between 0 and 1; a
-// negative value shows activity of unknown length. It fills from its
-// start: the right right to left (Direction). Reverse fills it from the
-// other side. It fills in the accent color, or the color TextColor gives
-// it, as a quota bar in a product's own color, over a track in the
-// theme's Border color, or the one Background gives it.
-//
-//	ui.Progress(c, app.used/app.quota).TextColor(brand).Label("Storage")
-func coreProgress(c *context, value float64) *node {
-	t := c.theme
-	rad := t.Space(0.75)
-	e := coreBox(c).Height(t.Space(1.5)).Radius(rad).Background(t.Border).TextColor(c.accent(t)).Clip()
-	e.role, e.hasRange, e.accRange = RoleProgress, true, [3]float64{0, 1, value}
-	e.Draw(func(p *Painter, r Rect) {
-		fill := e.ts.color
-		fromRight := e.reverse != e.rtl()
-		if value >= 0 {
-			w := r.W * float32(math.Min(value, 1))
-			x := r.X
-			if fromRight {
-				x = r.X + r.W - w
-			}
-			p.Fill(Rect{x, r.Y, w, r.H}, fill, rad)
+			fill := e.textStyleOf(id).color
+			p.Clip(r, r.H/2, func() { p.Fill(Rect{x, r.Y, w, r.H}, fill, r.H/2) })
 			return
 		}
-		// It moves while it shows, painted again without building the
-		// view.
-		p.AnimationFrame()
-		phase := float32(p.Now().UnixMilli()%1400) / 1400
-		w := r.W * 0.3
-		x := r.X - w + (r.W+w)*phase
-		if fromRight {
-			x = r.X + r.W - (r.W+w)*phase
-		}
-		p.Clip(r, rad, func() { p.Fill(Rect{x, r.Y, w, r.H}, fill, rad) })
-	})
-	return e
-}
-
-// Scroll creates a container that scrolls its children vertically. Give
-// it a size, or Grow it within its parent.
-func coreScroll(c *context) *node {
-	e := coreBox(c)
-	e.flags |= flagScrollY | flagHover
-	return e
-}
-
-// ScrollHorizontal creates a row that scrolls its children horizontally.
-func coreScrollHorizontal(c *context) *node {
-	e := coreRow(c)
-	e.flags |= flagScrollX | flagHover
-	return e
-}
-
-// ScrollBoth creates a container that scrolls its children both ways, as
-// a canvas, a wide table or code does. Give it a size, or Grow it within
-// its parent.
-func coreScrollBoth(c *context) *node {
-	e := coreBox(c)
-	e.flags |= flagScrollX | flagScrollY | flagHover
-	return e
-}
-
-// ImageSource is what Image shows: a *Bitmap, an *SVG in its own
-// colors, or a *native.Texture, which a native module draws into on the
-// GPU.
-type ImageSource interface {
-	imagesrc.Source
-}
-
-// imageMark makes the types embedding it ImageSources.
-type imageMark = imagesrc.Mark
-
-// ImageSize returns the size Image shows src at by default, in DIPs: a
-// bitmap's pixels, the size an SVG says it has, or a texture's pixels as
-// its last frame has them. It is 0×0 for nil.
-func ImageSize(src ImageSource) (w, h float32) {
-	switch s := src.(type) {
-	case *Bitmap:
-		return s.imageSize()
-	case *SVG:
-		return s.imageSize()
-	case imagesrc.Frames:
-		return s.Size()
-	}
-	return 0, 0
-}
-
-// DecodeImage decodes a picture whose format is not known up front, as
-// one downloaded: a bitmap of what DecodeBitmap decodes, else an SVG of a
-// size, else DecodeBitmap's error.
-func DecodeImage(data []byte) (ImageSource, error) {
-	b, err := DecodeBitmap(data)
-	if err == nil {
-		return b, nil
-	}
-	if s, serr := ParseSVG(data); serr == nil && s.w > 0 && s.h > 0 {
-		return s, nil
-	}
-	return nil, err
-}
-
-// Image creates an element showing a bitmap, or an SVG in its own colors
-// (with the text color for its currentColor), by default at its size as
-// DIPs, scaled to fit when given another size.
-func coreImage(c *context, src ImageSource) *node {
-	e := c.newElement(kindImage)
-	switch s := src.(type) {
-	case *Bitmap:
-		e.image = s
-	case *SVG:
-		e.svg = s
-	case imagesrc.Frames:
-		e.texture = s
-	}
-	if w, h := ImageSize(src); h > 0 {
-		e.aspect = w / h
-	}
-	return e
-}
-
-// intrinsicSize returns the size of an image's picture, or of an icon: as
-// high as the font size.
-func (e *node) intrinsicSize() (w, h float32) {
-	switch e.kind {
-	case kindImage:
-		switch {
-		case e.image != nil:
-			return e.image.imageSize()
-		case e.texture != nil:
-			return e.texture.Size()
-		}
-		return e.svg.imageSize()
-	case kindIcon:
-		em := e.resolvedText().size
-		if s := e.svg; s != nil && s.h > 0 {
-			return em * s.w / s.h, em
-		}
-		return em, em
-	}
-	return 0, 0
-}
-
-// Fit sets how an Image fills its box.
-func (e *node) Fit(f Fit) *node { e.fit = f; return e }
-
-// ObjectPosition places an Image's picture in its box where Fit leaves
-// room around it, or crops it, as CSS's object-position: x and y are
-// fractions of that room across and down, 0 by the left or top edge, 1 by
-// the right or bottom one, and 0.5, as by default, in the middle. An
-// avatar's face, near the top of its photo, stays in view with
-//
-//	ui.Image(c, photo).Size(40, 40).Fit(ui.Cover).ObjectPosition(0.5, 0.15)
-//
-// as object-position: 50% 15%; the edge keywords are 0 and 1, as
-// ObjectPosition(1, 0) for right top. Values beyond 0 and 1 move the
-// picture further, past the box's edges.
-func (e *node) ObjectPosition(x, y float32) *node {
-	finiteTransform(x, y)
-	e.objectPos = [2]float32{x - 0.5, y - 0.5}
-	return e
-}
-
-// Overlay builds fn's elements above the rest of the window. Place them
-// with Absolute, Left and Top, in DIPs relative to the window, or beside
-// another element with AttachTo. Each, as it goes with the focus in it,
-// gives the focus back to the element that had it as it came. Built inside
-// the children of a Themed, they take its theme.
-func coreOverlay(c *context, fn func()) {
-	saved := c.parent
-	o := c.overlayRoot()
-	c.parent = o
-	last := o.last
-	// What fn builds reads in the direction of where it was asked for.
-	dir := o.dir
-	o.dir = saved.dir &^ dirSet
-	theme := c.theme
-	// The element that had the focus before fn, which may focus one of
-	// its own as it builds it (AutoFocus, an alert's default button).
-	opener := c.rt.focused
-	fn()
-	o.dir = dir
-	c.parent = saved
-	first := o.first
-	if last != nil {
-		first = last.next
-	}
-	if theme != c.window {
-		// Asked for in a Themed: the layer is the root's, whose text is
-		// the window's theme's, so each takes the Themed's as its own.
-		for e := first; e != nil; e = e.next {
-			e.themeWith(theme)
-		}
-	}
-	if c.inert {
-		return
-	}
-	for e := first; e != nil; e = e.next {
-		c.rt.openOverlay(e, opener)
-	}
-}
-
-// Modal shows a dialog built by fn over a dimmed window while *open is
-// true; clicking outside it or pressing Escape sets *open to false, which
-// Dismissed reports.
-func coreModal(c *context, open *bool, fn func()) *node {
-	if !*open {
-		return nil
-	}
-	t := c.theme
-	return coreDialogBase(c, open, func(back, panel *node) {
-		back.Background(RGBA(0, 0, 0, 0.4))
-		panel.Padding(t.Space(5)).Gap(t.Space(3)).Radius(t.Space(2.5)).Background(t.Background).MaxWidth(c.w - t.Space(10)).MaxHeight(c.h - t.Space(10))
-		panel.Shadow(0, 10, 30, 0, RGBA(0, 0, 0, 0.3))
-		fn()
-	})
-}
-
-// Popover shows fn's elements in a panel below anchor while *open is
-// true; clicking outside it or pressing Escape sets *open to false, which
-// Dismissed reports.
-func corePopover(c *context, anchor *node, open *bool, fn func()) *node {
-	if !*open {
-		return nil
-	}
-	return corePopoverBase(c, anchor, open, func(panel *node) {
-		panel.MinWidth(anchor.Bounds().W)
-		stylePanel(c, panel)
-		fn()
-	})
-}
-
-// stylePanel gives the panel of a popup the theme's look.
-func stylePanel(c *context, panel *node) {
-	t := c.theme
-	panel.Margin(t.Space(1), 0, 0, 0).Padding(t.Space(1)).Radius(t.Radius+2).Background(t.Background).Border(1, t.Border)
-	panel.Shadow(0, 6, 20, 0, RGBA(0, 0, 0, 0.18))
-}
-
-// Select creates a drop-down choosing one of options into *selected.
-func coreSelect(c *context, selected *string, options []string) *node {
-	t := c.theme
-	sel := coreSelectBase(c, selected)
-	b := sel.Trigger
-	styleButton(c, b, false)
-	b.Justify(SpaceBetween).MinWidth(t.Space(35))
-	b.Children(func() {
-		coreText(c, *selected).SingleLine()
-		chevron(c, t.TextMuted)
-	})
-	sel.Popup(func(panel *node) {
-		stylePanel(c, panel)
-		// Options past the room the window has scroll.
-		panel.flags |= flagScrollY | flagHover
-		for _, opt := range options {
-			item := sel.Item(opt).Padding(t.Space(1.5), t.Space(2.5)).Radius(t.Radius)
-			switch {
-			case item.Highlighted():
-				item.Background(t.Accent).TextColor(t.AccentText)
-			case opt == *selected:
-				item.Background(t.Surface)
+		f := float32(max(0, min(v, 1)))
+		if f > 0 {
+			w := max(r.W*f, r.H)
+			x := r.X
+			if fromEnd(e, id) {
+				// Right to left, or reversed, it fills from the right.
+				x = r.X + r.W - w
 			}
-			item.Children(func() { coreText(c, opt).SingleLine() })
+			p.Fill(Rect{x, r.Y, w, r.H}, e.textStyleOf(id).color, r.H/2)
 		}
 	})
-	return b
-}
-
-// chevron draws the arrow of a button opening something below it, in
-// color.
-func chevron(c *context, color Color) {
-	t := c.theme
-	coreBox(c).Size(t.Space(2.5), t.Space(2.5)).Shrink(0).Draw(func(p *Painter, r Rect) {
-		var path Path
-		path.MoveTo(r.X+r.W*0.1, r.Y+r.H*0.3).LineTo(r.X+r.W*0.5, r.Y+r.H*0.7).LineTo(r.X+r.W*0.9, r.Y+r.H*0.3)
-		p.StrokePath(&path, 1.5, color)
-	})
-}
-
-// MenuButton creates a button showing label and an arrow, which opens a
-// menu below it that build fills with items, as the pointer goes down on
-// it or for Enter, Space or Down while it has the focus (Element.Menu):
-//
-//	ui.MenuButton(c, "Sort by", func(m *ui.Menu) {
-//		for _, by := range []string{"Name", "Date", "Size"} {
-//			if m.Item(by).Checked(app.sort == by).Chosen() {
-//				app.sort = by
-//			}
-//		}
-//	})
-//
-// PopoverMenuButton draws its menu in the window, with the theme's look.
-func coreMenuButton(c *context, label string, build func(m *Menu)) *node {
-	return menuButton(c, label).Menu(build)
-}
-
-// PopoverMenuButton creates a button showing label and an arrow, as
-// MenuButton does, whose menu MyGo draws in the window with the theme's
-// look, as PopoverMenu draws a context menu (Element.PopoverMenuButton):
-//
-//	ui.PopoverMenuButton(c, "Sort by", func(m *ui.Menu) {
-//		for _, by := range []string{"Name", "Date", "Size"} {
-//			if m.Item(by).Radio(app.sort == by).Chosen() {
-//				app.sort = by
-//			}
-//		}
-//	})
-//
-// Its options place the menu and open it from the app, as
-// Element.PopoverMenuButton's do.
-func corePopoverMenuButton(c *context, label string, build func(m *Menu), options ...PopoverMenuButtonOptions) *node {
-	return menuButton(c, label).PopoverMenuButton(build, options...)
-}
-
-// menuButton creates the button of a MenuButton, showing label and an
-// arrow.
-func menuButton(c *context, label string) *node {
-	b := button(c, "", false)
-	b.Children(func() {
-		if label != "" {
-			coreText(c, label).SingleLine()
+	bindFloat(value, func(f float64) {
+		if math.IsNaN(f) {
+			f = 0
 		}
-		chevron(c, c.theme.TextMuted)
+		v = f
+		x := e.x(id)
+		x.min, x.max, x.now = 0, 1, f
+		if f < 0 {
+			x.now = -1 // of unknown length
+		}
+		el.Repaint()
+		e.mark(id, dirtyAccess)
 	})
-	return b
+	return el
+}
+
+// Divider returns a thin line between parts of a view, across its
+// parent's direction, which assistive technology reads as a separator.
+func Divider() Element {
+	return here().add(kindBox).baseStyle(style.MinHeight(1), style.MinWidth(1), style.Background(style.Palette.Border), style.AlignSelf(style.Stretch)).
+		Role(RoleSeparator)
+}
+
+// ScrollView returns an element that scrolls its children vertically: as
+// high as they are, where its parent has the room, and scrolling them
+// where it has less. Grow it to fill the room its parent leaves.
+func ScrollView() Element {
+	return here().add(kindBox).baseStyle(style.Overflow(style.Scroll)).Role(RoleScroll)
 }

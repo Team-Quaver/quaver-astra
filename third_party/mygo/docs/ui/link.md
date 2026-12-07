@@ -2,52 +2,57 @@
 
 <!-- preview link 160 -->
 
-`ui.Link` creates a text that opens a URL in the browser, or the app
-registered for its scheme, when clicked, or with Enter while it has the
-keyboard focus; Space scrolls the container around it, as in a web page.
-It shows in the accent color, underlined while the pointer is over it, by a
-line kept whole through descenders and slashes, where other underlines skip
-their ink on macOS:
+`ui.Link` makes a text that opens a URL in the browser, or the app
+registered for its scheme, when clicked, or on Enter or Space while it has
+the keyboard focus. It shows in the theme's accent color, underlined while
+the pointer is over it:
 
 ```go
-ui.Link(c, "Privacy policy", "https://example.com/privacy")
+ui.Link("Privacy policy", "https://example.com/privacy")
 ```
+
+The label is a string, or a signal, a memo or a function giving one, which
+the link follows.
 
 ## Paths in a router
 
 In a page of a [router](navigation.md), a path without a scheme, as
-`/notes/42`, `edit` or `?tab=info`, goes there in the router, as `Push`
-does, relative to the page shown as links in a web page are:
+`/notes/42` or `edit`, navigates that router relative to the current page:
 
 ```go
-ui.Link(c, "Next note", fmt.Sprint(id+1))
+ui.Link("Next note", strconv.Itoa(id+1))
 ```
 
 ## Within a sentence
 
-Inside a [rich text](text.md#elements-within-a-sentence), a link is part of
-the paragraph, wrapping with it; Tab reaches it all the same:
+For a link inside a wrapping paragraph, make it inside a
+[`ui.RichText`](text.md#rich-text), whose words it continues:
 
 ```go
-ui.RichText(c).Children(func() {
-	ui.Text(c, "Read ")
-	ui.Link(c, "the guide", "https://example.com/guide")
-	ui.Text(c, " to get started.")
+ui.RichText(func() {
+	ui.Text("Read ")
+	ui.Link("the guide", "https://example.com/guide")
+	ui.Text(" to get started.")
 })
 ```
 
-Give it an empty label and `Children` to style parts of its text.
+Any `ui.Text` inside it with `OnClick` is a link too, which runs a
+function in the app. Tab reaches each link of the paragraph in turn, and
+a link's own `Tooltip` and `ContextMenu` show by its words.
 
 ## Other actions
 
-A link that does something in the app rather than opening a URL is a text
-that is clicked: give `Link` an empty URL and ask `Clicked`, or use a
-[button](button.md).
+A link that runs an action in the app rather than opening a URL takes an
+empty URL and `OnClick` (or use a [button](button.md)):
 
 ```go
-if ui.Link(c, "Show details", "").Clicked() {
-	app.details = true
-}
+details := ui.NewSignal(false)
+ui.Link(func() string {
+	if details.Get() {
+		return "Hide details"
+	}
+	return "Show details"
+}, "").OnClick(func() { details.Set(!details.Peek()) })
 ```
 
 ## Accessibility

@@ -5,7 +5,7 @@ import (
 	"math"
 
 	"github.com/egoist/mygo/internal/shaderir"
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 // Uniform is a uniform variable of a shader, found by its name once
@@ -43,7 +43,7 @@ type Values struct {
 // gamut draws in extended sRGB.
 type colorValue struct {
 	u uniform
-	c ui.Color
+	c style.Color
 }
 
 // NewValues returns values for the shader's uniform variables, all zero.
@@ -168,7 +168,7 @@ func (v *Values) Bool(u Uniform, b bool) *Values {
 // Color sets a vec3 or vec4 to c's components, from 0 to 1, not
 // premultiplied: its sRGB ones, or, where the window draws a wide gamut,
 // those of a color outside sRGB in extended sRGB (below 0 or above 1).
-func (v *Values) Color(u Uniform, c ui.Color) *Values {
+func (v *Values) Color(u Uniform, c style.Color) *Values {
 	v.check(u, "a vec3 or vec4", func(t shaderir.Type) bool { return t.Main == shaderir.Vec3 || t.Main == shaderir.Vec4 })
 	writeColor(v.words[u.u.word:u.u.word+u.u.n], straightSRGB(c))
 	for i := range v.colors {
@@ -189,7 +189,7 @@ func (v *Values) fits(u Uniform, n int) {
 }
 
 // straightSRGB returns c's sRGB components, from 0 to 1.
-func straightSRGB(c ui.Color) [4]float32 {
+func straightSRGB(c style.Color) [4]float32 {
 	return [4]float32{float32(c.R) / 255, float32(c.G) / 255, float32(c.B) / 255, float32(c.A) / 255}
 }
 

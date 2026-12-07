@@ -13,8 +13,8 @@ func TestPermissions(t *testing.T) {
 	var asked, guided []permissionflow.Permission
 	m := &model{
 		rows: []*row{
-			{p: permissionflow.Accessibility, status: permissionflow.Granted},
-			{p: permissionflow.Microphone, status: permissionflow.NotDetermined},
+			newRow(permissionflow.Accessibility, permissionflow.Granted),
+			newRow(permissionflow.Microphone, permissionflow.NotDetermined),
 		},
 		request: func(p permissionflow.Permission) { asked = append(asked, p) },
 		guide:   func(p permissionflow.Permission) { guided = append(guided, p) },
@@ -34,13 +34,26 @@ func TestPermissions(t *testing.T) {
 	if err := tt.Click("Request Microphone"); err != nil {
 		t.Fatal(err)
 	}
-	m.rows[1].busy = false
+	// Busy, the microphone's buttons are disabled until the request ends.
+	if err := tt.Click("Guide to Microphone"); err != nil {
+		t.Fatal(err)
+	}
+	m.rows[1].state.Update(func(s rowState) rowState { s.busy = false; return s })
 	tt.Frame()
 	if err := tt.Click("Guide to Microphone"); err != nil {
 		t.Fatal(err)
 	}
 	if len(asked) != 1 || asked[0] != permissionflow.Microphone || len(guided) != 1 || guided[0] != permissionflow.Microphone {
 		t.Errorf("asked %v, guided %v: want the microphone once each, and Accessibility never", asked, guided)
+	}
+	// A granted permission shows so, in the colors of success.
+	m.rows[1].state.Update(func(s rowState) rowState { s.status = permissionflow.Granted; return s })
+	tt.Frame()
+	if _, ok := tt.Find("not determined"); ok {
+		t.Error("granted, the microphone still shows not determined")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("signals read once: %v", u)
 	}
 
 	empty := ui.NewTester((&model{}).view, 520, 640)

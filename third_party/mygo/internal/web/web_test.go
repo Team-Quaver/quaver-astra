@@ -389,3 +389,47 @@ func TestErrorsAreUnsupported(t *testing.T) {
 		t.Errorf("Error() = %q, want %q", got.Error(), want)
 	}
 }
+
+// TestInputMode checks the textarea's inputmode, which chooses a phone's
+// The textarea asks the browser to fill in what the focused input holds,
+// as a one-time code from a message, and nothing while none takes text.
+func TestAutocomplete(t *testing.T) {
+	for _, tc := range []struct {
+		state platform.TextInputState
+		want  string
+	}{
+		{platform.TextInputState{}, "off"},
+		{platform.TextInputState{Traits: platform.TextTraits{Autofill: platform.AutofillOneTimeCode}}, "off"},
+		{platform.TextInputState{Active: true}, "off"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Autofill: platform.AutofillOneTimeCode}}, "one-time-code"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Autofill: platform.AutofillPassword}}, "current-password"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Autofill: platform.AutofillCreditCard}}, "cc-number"},
+	} {
+		if got := autocomplete(tc.state); got != tc.want {
+			t.Errorf("autocomplete(%+v) = %q, want %q", tc.state, got, tc.want)
+		}
+	}
+}
+
+// on-screen keyboard: none while nothing takes text, and the layout the
+// input asks for, as digits for a time field's hours.
+func TestInputMode(t *testing.T) {
+	for _, tc := range []struct {
+		state platform.TextInputState
+		want  string
+	}{
+		{platform.TextInputState{}, "none"},
+		{platform.TextInputState{Traits: platform.TextTraits{Keyboard: platform.KeyboardNumber}}, "none"},
+		{platform.TextInputState{Active: true}, "text"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardNumber}}, "numeric"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardDecimal}}, "decimal"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardPhone}}, "tel"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardEmail}}, "email"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardURL}}, "url"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardSearch}}, "search"},
+	} {
+		if got := inputMode(tc.state); got != tc.want {
+			t.Errorf("inputMode(%+v) = %q, want %q", tc.state, got, tc.want)
+		}
+	}
+}

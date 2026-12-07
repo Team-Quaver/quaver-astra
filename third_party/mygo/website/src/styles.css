@@ -66,8 +66,8 @@
   /* The frameworks /benchmarks compares. */
   --bench-mygo: #00abd7;
   --bench-gpui: #e78b30;
-  --bench-gpui-fast: #6d5bd0;
-  --bench-egui: #b84a8c;
+  --bench-nsh: #6d5bd0;
+  --bench-zgui: #b84a8c;
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
@@ -92,8 +92,8 @@
 .dark {
   --bench-mygo: #1391b8;
   --bench-gpui: #c8751d;
-  --bench-gpui-fast: #7d62c9;
-  --bench-egui: #c8588f;
+  --bench-nsh: #7d62c9;
+  --bench-zgui: #c8588f;
   --gopher: oklch(0.76 0.12 222);
   --gopher-ink: oklch(0.8 0.11 222);
   --bang-1: oklch(0.76 0.084 231);
@@ -154,7 +154,9 @@ html:lang(zh) * {
 
 /* The column of every page, between two hairlines. */
 @utility frame {
-  @apply mx-auto w-full max-w-6xl border-x;
+  /* As wide as laravel.com's: 1280px at most, and 4rem clear of the
+     window's edges on wide screens. */
+  @apply mx-auto w-full max-w-7xl border-x lg:w-[calc(100%-8rem)];
 }
 
 /* The small caps of the page: section numbers, captions, keys. */
@@ -204,7 +206,7 @@ html:lang(zh) * {
 .prose-docs {
   @apply text-[15.5px] leading-7 text-foreground/85;
 
-  & > :first-child {
+  &:not(.prose-cont) > :first-child {
     margin-top: 0;
   }
   & h2,
@@ -289,13 +291,9 @@ html:lang(zh) * {
   }
 }
 
-/* A code block of the docs, with its copy button. */
+/* A code block of the docs: a code window (below), between paragraphs. */
 .code-block {
-  @apply relative my-6 overflow-hidden rounded-lg border bg-code;
-
-  & pre {
-    @apply overflow-x-auto px-5 py-4;
-  }
+  @apply my-6;
 }
 
 /* A frame of website/docs-demo, a component of native UI in WebAssembly,
@@ -329,21 +327,37 @@ html:lang(zh) * {
   border-bottom: 1px solid var(--preview-bar-border);
 }
 
+/* macOS 26's lights: lighter toward their bottom, in a rim darker at the sides, with a
+   faint glow of their color below. */
 .ui-preview-lights {
-  @apply absolute top-1/2 left-3 flex -translate-y-1/2 gap-2;
+  @apply absolute top-1/2 left-2.5 flex -translate-y-1/2 gap-[9px];
 
   & i {
-    @apply block size-3 rounded-full;
-    box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 0.12);
+    @apply block size-[13px] rounded-full;
+    /* The rim darkens toward the sides, and all but fades at the top and bottom. */
+    border: 0.5px solid transparent;
+    background:
+      linear-gradient(to bottom, var(--light-top), var(--light-bottom)) padding-box,
+      linear-gradient(to right, var(--light-rim), color-mix(in srgb, var(--light-rim) 20%, transparent) 50%, var(--light-rim)) border-box;
+    box-shadow: 0 0.5px 1.5px var(--light-glow);
   }
   & .close {
-    background: #ff5f57;
+    --light-top: #f87669;
+    --light-bottom: #ee8e87;
+    --light-rim: #c1342b;
+    --light-glow: rgb(238 142 135 / 0.45);
   }
   & .minimize {
-    background: #febc2e;
+    --light-top: #f5bc40;
+    --light-bottom: #f8d455;
+    --light-rim: #c48a1c;
+    --light-glow: rgb(248 212 85 / 0.45);
   }
   & .zoom {
-    background: #28c840;
+    --light-top: #5fcc36;
+    --light-bottom: #97d77e;
+    --light-rim: #1f6a20;
+    --light-glow: rgb(151 215 126 / 0.45);
   }
 }
 
@@ -374,23 +388,10 @@ html:lang(zh) * {
   }
 }
 
-/* The language of a code block, at its top right, where the copy button
-   takes its place on hover. */
-.code-lang {
-  @apply pointer-events-none absolute top-2.5 right-3 text-xs font-medium text-muted-foreground transition-opacity select-none;
-
-  .code-block:hover &,
-  .code-block:has(.copy-button:focus-visible) & {
-    @apply opacity-0;
-  }
-}
-
+/* The copy button of a code block, at the right of its header. */
 .copy-button {
-  @apply absolute top-2 right-2 flex size-7 items-center justify-center rounded-md border bg-card text-muted-foreground opacity-0 transition-all hover:text-foreground focus-visible:opacity-100;
+  @apply -my-1 -mr-1 ml-auto flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground;
 
-  .code-block:hover & {
-    @apply opacity-100;
-  }
   & svg {
     @apply size-3.5;
   }
@@ -420,7 +421,91 @@ html:lang(zh) * {
   @apply text-sm leading-6 font-normal text-muted-foreground;
 }
 
-/* The hero's gopher: the scene fades out at its edges. */
-.gopher-rocket {
-  mask-image: radial-gradient(closest-side, black 70%, transparent);
+/* A code window, of the home page and the docs' code blocks, as an editor
+   shows a file: its name, or its language, over its lines, on a sheet a
+   step lighter than the frame around it. */
+.code-window {
+  @apply flex min-w-0 flex-col self-start rounded-[3px] bg-code px-1 pb-1;
+  box-shadow:
+    0 0 0 1px var(--border),
+    8px 8px 0 color-mix(in oklch, var(--foreground) 4%, transparent);
+
+  & .code-window-header {
+    @apply flex min-h-9 items-center gap-2 px-2 py-2 font-mono text-[12.5px] leading-5 text-muted-foreground;
+  }
+}
+
+.code-window-body {
+  @apply max-h-[26rem] overflow-auto rounded-[2px] bg-background lg:max-h-none;
+  box-shadow: 0 0 0 1px var(--border);
+
+  & pre {
+    @apply w-max min-w-full px-4 py-3;
+    line-height: 1.6;
+  }
+  /* Numbered lines, in a gutter of the frame's color. */
+  &.numbered pre {
+    @apply pl-0;
+    counter-reset: line;
+    background: linear-gradient(to right, var(--code) 2.75rem, transparent 2.75rem);
+  }
+  &.numbered .line::before {
+    counter-increment: line;
+    content: counter(line);
+    @apply mr-4 inline-block w-[2.75rem] pr-3 text-right text-muted-foreground/60 tabular-nums select-none;
+  }
+}
+
+/* The cover of a blog post: its mark on a grid of hairlines, as a page of
+   graph paper, in ink or in the gopher's blue. */
+.blog-cover {
+  background-size: 2.5rem 2.5rem;
+  background-position: -1px -1px;
+}
+.blog-cover-ink {
+  @apply text-white;
+  background-color: oklch(0.2 0 0);
+  background-image:
+    linear-gradient(to right, rgb(255 255 255 / 0.07) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.07) 1px, transparent 1px);
+}
+.blog-cover-accent {
+  @apply text-white;
+  background-color: oklch(0.6 0.13 228);
+  background-image:
+    linear-gradient(to right, rgb(255 255 255 / 0.14) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.14) 1px, transparent 1px);
+}
+
+/* A blog post: the docs' prose, set larger for reading straight through. */
+.prose-blog {
+  @apply text-[16.5px] leading-[1.75] text-foreground/80;
+
+  & h2 {
+    @apply mt-16 mb-5 border-t-0 pt-0 text-[1.5rem] font-medium tracking-[-0.02em];
+  }
+  & h3 {
+    @apply mt-10 text-[1.125rem] font-medium;
+  }
+  & p,
+  & ul,
+  & ol,
+  & blockquote {
+    @apply my-6;
+  }
+}
+
+/* Interactive data visualizations in blog posts: quiet editorial containers
+   aligned with the page's hairlines and typography. */
+.viz-frame {
+  @apply overflow-hidden rounded-lg border bg-card;
+}
+
+@keyframes viz-pulse {
+  0% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+  }
 }

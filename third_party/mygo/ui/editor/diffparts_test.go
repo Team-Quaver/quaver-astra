@@ -2,8 +2,6 @@ package editor
 
 import (
 	"testing"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // ExpandUp shows Step lines at the bottom of a separator's gap, the
@@ -17,8 +15,8 @@ func TestSeparatorExpands(t *testing.T) {
 	// 3 shown around it.
 	old := string(lines[:6*5]) + "changed\n" + string(lines[7*5:])
 	d := &DiffState{Old: NewBuffer(old), New: NewBuffer(string(lines)), ExpansionLines: 3}
-	tt := ui.NewTester(func(c *ui.Context) {
-		DiffView(c, d).Fill()
+	tt := newTester(func() {
+		DiffView(d).Style(fillStyle)
 	}, 900, 500)
 	tt.Frame()
 	if len(d.gapList) != 2 || d.gapList[0].hidden != 3 || d.gapList[1].hidden != 10 {
@@ -48,8 +46,8 @@ func TestSeparatorExpands(t *testing.T) {
 // longer a change.
 func TestHunkActionsKeep(t *testing.T) {
 	d := &DiffState{Old: NewBuffer("a\nb\nc"), New: NewBuffer("a\nx\nc")}
-	tt := ui.NewTester(func(c *ui.Context) {
-		DiffView(c, d).Fill()
+	tt := newTester(func() {
+		DiffView(d).Style(fillStyle)
 	}, 900, 500)
 	tt.Frame()
 	if len(d.Hunks()) != 1 {

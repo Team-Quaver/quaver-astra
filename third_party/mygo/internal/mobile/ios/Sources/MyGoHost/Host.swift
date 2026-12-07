@@ -177,10 +177,10 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
     func closeTabs(_ c: CloseTabsCall) { Navigation.shared.closeTabs(c.id) }
     func pushWindow(_ c: PushWindowCall) {
         guard let p = windows[c.parent], let w = windows[c.child] else { return }
-        Navigation.shared.push(w, over: p, title: c.title, animated: c.animated)
+        Navigation.shared.push(w, over: p, title: c.title, animated: c.animated, hideTabs: c.hideTabs)
     }
     func setStack(_ c: SetStackCall) -> SetStackReply {
-        if let w = windows[c.id] { Navigation.shared.setStack(w, titles: c.titles, keys: c.keys) }
+        if let w = windows[c.id] { Navigation.shared.setStack(w, titles: c.titles, keys: c.keys, hideTabs: c.hideTabs) }
         return SetStackReply()
     }
     func stackShown(_ c: StackShownCall) { windows[c.id].map { Navigation.shared.stackShown($0) } }

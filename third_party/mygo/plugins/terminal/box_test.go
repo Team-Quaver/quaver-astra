@@ -3,8 +3,6 @@ package terminal
 import (
 	"math"
 	"testing"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // Powerline's rounded caps span the cell as its triangles do: at a line
@@ -17,7 +15,7 @@ func TestPowerlineRoundedCaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 400, 200)
+	tt := newTester(func() { View(term).Style(fill) }, 400, 200)
 	tt.Frame()
 	term.Feed([]byte("\x1b[38;2;255;0;0m"))
 	tt.Frame()
@@ -67,7 +65,7 @@ func TestSextants(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 400, 200)
+	tt := newTester(func() { View(term).Style(fill) }, 400, 200)
 	tt.Frame()
 	term.Feed([]byte("\x1b[38;2;255;0;0m\U0001FB00\U0001FB3B"))
 	tt.Frame()

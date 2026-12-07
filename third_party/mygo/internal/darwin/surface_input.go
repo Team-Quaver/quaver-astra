@@ -64,6 +64,29 @@ func (s *surface) markedRange() nsRange {
 	return nsRange{Location: uint(units(doc[:start])), Length: uint(units(doc[start:end]))}
 }
 
+// contentTypes are AppKit's NSTextContentType of each AutofillKind.
+var contentTypes = [...]string{
+	platform.AutofillUsername:    "username",
+	platform.AutofillPassword:    "password",
+	platform.AutofillNewPassword: "new-password",
+	platform.AutofillOneTimeCode: "one-time-code",
+	platform.AutofillEmail:       "email",
+	platform.AutofillName:        "name",
+	platform.AutofillPhone:       "tel",
+	platform.AutofillAddress:     "street-address",
+	platform.AutofillPostalCode:  "postal-code",
+	platform.AutofillCreditCard:  "cc-number",
+}
+
+// contentType returns the NSTextContentType of the input with the focus,
+// autoreleased, nil for none.
+func (s *surface) contentType() id {
+	if k := int(s.input.Traits.Autofill); s.input.Active && k < len(contentTypes) && contentTypes[k] != "" {
+		return nsString(contentTypes[k])
+	}
+	return 0
+}
+
 // textInput returns the active text input state, falling back to the last
 // active state kept across windowDidResignKey: while this view remains first
 // responder (e.g. while the macOS Character Viewer panel is open).

@@ -137,7 +137,7 @@ func (ed *editor) run(cmd Command) bool {
 			ed.selRedo = append(ed.selRedo, slices.Clone(ed.sels))
 			ed.sels = mergeSels(ed.clampSels(ed.selUndo[n-1]))
 			ed.selUndo = ed.selUndo[:n-1]
-			ed.reveal = revealFit
+			ed.reveal, ed.keepScrollX = revealFit, false
 			return true
 		}
 		return false
@@ -146,7 +146,7 @@ func (ed *editor) run(cmd Command) bool {
 			ed.selUndo = append(ed.selUndo, slices.Clone(ed.sels))
 			ed.sels = mergeSels(ed.clampSels(ed.selRedo[n-1]))
 			ed.selRedo = ed.selRedo[:n-1]
-			ed.reveal = revealFit
+			ed.reveal, ed.keepScrollX = revealFit, false
 			return true
 		}
 		return false
@@ -196,7 +196,7 @@ func (ed *editor) run(cmd Command) bool {
 		ed.copy(cmd == Cut)
 		return true
 	case Paste:
-		ed.paste(ed.services.ReadClipboard(), true)
+		ed.paste(ed.readClipboard(), true)
 		return true
 	case Backspace:
 		return ed.backspace()
@@ -234,7 +234,7 @@ func (ed *editor) run(cmd Command) bool {
 			}
 			cut = append(cut, r.Slice(s.head, end))
 		}
-		ed.services.WriteClipboard(strings.Join(cut, "\n"))
+		ed.writeClipboard(strings.Join(cut, "\n"))
 		return ed.deleteMove(func(s sel) int {
 			end := r.LineEnd(r.LineOf(s.head))
 			if end == s.head {

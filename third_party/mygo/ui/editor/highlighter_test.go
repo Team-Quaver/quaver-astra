@@ -87,14 +87,14 @@ func (h *parserHighlighter) IndentAfter(offset int) (int, bool) { return 2, true
 
 func TestHighlighterAPI(t *testing.T) {
 	var made *parserHighlighter
-	lang := &Language{Name: "Parsed", Highlighter: func(text Snapshot, invalidate func()) Highlighter {
+	lang := &Language{Name: "Parsed", Tokenizer: HighlighterFunc(func(text Snapshot, invalidate func()) Highlighter {
 		made = &parserHighlighter{text: text, invalidate: invalidate}
 		return made
-	}}
+	})}
 	st := &State{Buffer: NewBuffer("fn a() do\n  body\nend"), Indent: IndentSpaces, TabSize: 2}
 	st.Buffer.SetLanguage(lang)
-	tt := ui.NewTester(func(c *ui.Context) {
-		View(c, st).Fill().AutoFocus()
+	tt := newTester(func() {
+		focus(View(st).Style(fillStyle))
 	}, 500, 300)
 	tt.Frame()
 	if made == nil {
@@ -106,6 +106,7 @@ func TestHighlighterAPI(t *testing.T) {
 	// Edits reach it, and the frames go on while it works.
 	st.Select(0, 0)
 	tt.Type("x")
+	tt.Frame() // the next frame, which the highlighter's work asked for
 	if made.edits != 1 || made.pending != 0 {
 		t.Fatalf("edits %d, pending %d", made.edits, made.pending)
 	}
@@ -201,14 +202,14 @@ func (h *snapshotHighlighter) Tokens(i int, text string, dst []Token) ([]Token, 
 // as when the selection is set before the next frame.
 func TestHighlighterHearsEditsBeforeLayout(t *testing.T) {
 	h := &snapshotHighlighter{}
-	lang := &Language{Name: "Snapshot", Highlighter: func(text Snapshot, _ func()) Highlighter {
+	lang := &Language{Name: "Snapshot", Tokenizer: HighlighterFunc(func(text Snapshot, _ func()) Highlighter {
 		h.text = text
 		return h
-	}}
+	})}
 	st := &State{Buffer: NewBuffer("")}
 	st.Buffer.SetLanguage(lang)
-	tt := ui.NewTester(func(c *ui.Context) {
-		View(c, st).Fill().AutoFocus()
+	tt := newTester(func() {
+		focus(View(st).Style(fillStyle))
 	}, 500, 300)
 	tt.Frame()
 	st.Buffer.Set("SELECT 1")

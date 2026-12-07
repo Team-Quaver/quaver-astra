@@ -126,6 +126,8 @@ mygo.NewNotification(mygo.NotificationOptions{
 
 为应用的 Apple App ID 启用 **Communication Notifications**，并把 `INSendMessageIntent` 添加到 `macos.infoPlist.NSUserActivityTypes`。使用 `com.apple.developer.usernotifications.communication` 签名，并嵌入匹配的描述文件，即使通过 Developer ID 分发也要如此：设置 `macos.provisioningProfile`，`mygo build` 会在签名前把它复制到 `Contents/embedded.provisionprofile`（见[描述文件](distribution.md#描述文件)）。描述文件必须授权应用的标识符、证书和各项权限。不要给 ad-hoc 构建添加这项受限权限：macOS 可能拒绝启动它。
 
+`mygo.NotificationSendersSupported()` 以只读方式报告当前运行的应用包是否具备发送者头像所需的授权与 `NSUserActivityTypes`（含 `INSendMessageIntent`）配置，不会触发权限弹窗；在其他平台返回 `false`。
+
 MyGo 会先检查签名中的授权，再向 SiriKit 提交收到的消息信息，并更新通知内容。如果缺少所需授权、发送者信息不完整、头像无效，或提交信息、转换内容失败，则回退为普通通知。Windows、Linux 和其他不支持的平台仍按原有方式显示通知。无论采用哪种方式，ID、声音、分组、点击处理器、`Close` 和 `ClearNotifications` 都遵循同一套通知生命周期。
 
 ## 剪贴板
@@ -157,7 +159,7 @@ mygo.Shell.PreviewItem(path)                   // Quick Look, as the space bar d
 mygo.Shell.Beep()
 ```
 
-`TrashItem` 从不永久删除：某项无法移入废纸篓时，它就会失败，并把该项留在原处。在 Windows 上，这指的是大到回收站放不下的项，或位于没有回收站的驱动器上的项（网络共享和许多可移动驱动器就是如此），否则 Windows 会不经询问就删除它。
+某项无法移入废纸篓时，`TrashItem` 会失败，并把该项留在原处。在 Windows 上，这指的是大到回收站放不下的项，或位于没有回收站的驱动器上的项（网络共享和许多可移动驱动器就是如此），否则 Windows 会不经询问就删除它。少数情况下 Windows 仍会把它永久删除，这时 `TrashItem` 会失败，并说明该项已被删除。
 
 `PreviewItem` 在 Quick Look 面板中显示文件，即 Finder 用空格键打开的预览：面板会一直打开，直到用户关闭它；再次请求会替换它当前显示的项。它只在 macOS 上可用；其他平台返回 `ErrUnsupported`。面板不是模态的：应用继续运行，调用在项设置好后返回。
 
@@ -247,7 +249,7 @@ p.HighContrast       // the desktop asks for more contrast
 p.TextScale          // how many times larger text should be; 1 is the usual size
 ```
 
-强调色是带非预乘 alpha 的 8 位 sRGB；`ui.RGB(p.Accent.R, p.Accent.G, p.Accent.B)` 把它变成 `ui.Color`，供你自己的绘制使用。
+强调色是带非预乘 alpha 的 8 位 sRGB；`style.RGB(p.Accent.R, p.Accent.G, p.Accent.B)` 把它变成 `style.Color`，供你自己的绘制使用。
 
 `ReduceMotion` 对应 macOS 的“减弱动态效果”、Windows 关闭动画效果、GNOME 关闭动画，以及 KDE 的动画速度设为“即时”（设置门户的减少动效）；`ReduceTransparency` 对应 macOS 的“降低透明度”和 Windows 关闭透明效果——Linux 桌面没有这些，因此在那里为 false；`HighContrast` 对应 macOS 的“增强对比度”、Windows 的对比度主题，以及 Linux 上设置门户提供的更高对比度（或 HighContrast GTK 主题）。macOS 没有文本缩放，因此那里的 `TextScale` 为 1。在设置门户不提供强调色的 Linux 桌面上，以及浏览器中，没有强调色。
 
@@ -316,6 +318,16 @@ defer release()
 
 `Control` 会监听播放器的播放结束；应用自己播放、暂停或跳转播放位置之后，用 `NowPlaying.Sync` 把状态显示出来。在浏览器中，`NowPlaying` 就是页面的 Media Session。
 
+有多位艺术家的曲目在 `Artists` 中列出他们，只要其中有名字，它就优先于 `Artist`：MPRIS 客户端会逐一列出，macOS、Windows 和浏览器只显示一位艺术家，因此会用 ", " 把他们连起来显示。
+
+```go
+mygo.NowPlaying.Set(mygo.NowPlayingInfo{
+	Title: "Get Lucky", Artists: []string{"Daft Punk", "Pharrell Williams", "Nile Rodgers"},
+})
+```
+
+在 Linux 上，MPRIS 客户端可以唤起播放器（`Raise`），GNOME 和 KDE 的媒体控制在被点击时就会这样做：应用中最后拥有键盘焦点的窗口会显示出来（如果它被隐藏），并获得键盘焦点。
+
 ## 网络
 
 `mygo.Network` 说明计算机是否在线以及连接是否按流量计费——比如手机热点，或会计算流量的套餐，这时应用应暂缓大文件下载：
@@ -365,7 +377,7 @@ client := &http.Client{Transport: netproxy.Transport(), Timeout: time.Minute}
 2. 如果设置了 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 或 `NO_PROXY`（或其小写名称），则由环境变量决定，与 `http.ProxyFromEnvironment` 相同，因此只为应用某次运行设置的代理会优先。
 3. 否则由系统针对该 URL 的设置决定：在 Windows 上是由 WinHTTP 读取的用户设置，带自动检测（WPAD）和设置脚本；在 macOS 上是由 CFNetwork 读取的“系统设置 > 网络 > 代理”中的设置，带设置脚本；在 Linux 上是 GIO 的默认代理解析器，如同 WebKitGTK。系统没有答案时，请求直接连接。
 
-系统针对特定 URL 协议 和主机返回的代理设置会缓存 5 秒，因此应用运行期间开启、关闭或修改代理后，后续请求会采用新设置。正在进行的下载或流等请求仍使用原连接。Go 的传输层 支持 HTTP、HTTPS 代理和 SOCKS5，不支持 SOCKS4；只有系统返回的设置中包含代理密码时，才会发送密码，GNOME 的设置就可能包含密码。在浏览器中，Go 的请求由浏览器通过自己的代理发出。
+系统针对某个 URL 协议和主机返回的代理设置会缓存 5 秒，因此应用运行期间开启、关闭或修改代理后，后续请求会采用新设置。正在进行的下载或流等请求仍使用原连接。Go 的传输层支持 HTTP、HTTPS 代理和 SOCKS5，不支持 SOCKS4；只有系统返回的设置中包含代理密码时，才会发送密码，GNOME 的设置就可能包含密码。在浏览器中，Go 的请求由浏览器通过自己的代理发出。
 
 ## 机密
 
@@ -480,3 +492,17 @@ err := mygo.GlobalShortcut.Register("CmdOrCtrl+Shift+Space", func() {
 函数在主线程上运行。快捷键使用[加速键](menus.md#快捷键)的语法；`Unregister`、`UnregisterAll` 和 `IsRegistered` 管理它们。快捷键已被占用时 `Register` 会失败：占用者可能是应用自己，也可能是另一个应用（如果系统会告知的话）。
 
 在 X11 下的 Linux 上，应用自己抓取按键。在 Wayland 下应用无法这样做，桌面会通过 XDG 桌面门户为应用绑定快捷键，KDE Plasma 6 和 GNOME 48 及更高版本提供该门户；在 Wayland 会话中通过 XWayland 运行的应用（`GDK_BACKEND=x11`）也是如此，因为它自己抓取的按键只有在它拥有焦点时才能收到：桌面可能要求用户确认新快捷键，并允许他们改选其他按键；它需要应用已安装，因为它按桌面条目识别应用。快捷键在 `Register` 返回后不久生效。函数显示或聚焦的窗口，在桌面提供激活令牌时（GNOME 就是如此）会借助按键的激活令牌获得焦点；在 XWayland 下，GNOME 会显示这些窗口但不给它们焦点，焦点留在用户正在使用的窗口上。
+
+这样的桌面会向用户显示应用的快捷键，在请求确认时和它的设置中都会显示；用户可以拒绝某个快捷键，此后它什么也不做，也可以给它换其他按键。`RegisterWith` 告诉桌面这个快捷键做什么，并告诉应用快捷键最终得到的按键：
+
+```go
+err := mygo.GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+.", mygo.GlobalShortcutOptions{
+	Description: "Stop all",
+	OnKeys: func(keys string) {
+		// "Ctrl+Alt+.", other keys the user picked, or "" for none.
+		stopKeys = keys
+	},
+}, stopAll)
+```
+
+没有描述时，桌面在描述的位置显示加速键。`OnKeys` 在桌面作出回答后在主线程上运行一次，用户更改按键时会再次运行；它拿到的是桌面写出的按键形式，所以按原样显示即可。在应用自己抓取按键的地方（macOS、Windows、X11），它不会被调用，快捷键使用其加速键的按键。

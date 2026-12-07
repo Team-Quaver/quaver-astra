@@ -3,131 +3,101 @@
 <!-- preview markdown 440 -->
 
 Package `ui/markdown` shows Markdown in native UI: CommonMark, GitHub's
-tables, task lists, strikethrough and autolinks, footnotes and math. It
-is built for the replies of language models, which stream in token by
-token: text appended is parsed alone, half-written syntax shows as what
-it will become, and text comes in smoothly, fading in.
+tables, task lists, strikethrough, autolinks, alerts, footnotes, and math. It
+is built for the replies of language models streaming in token by token: each
+block is keyed by where it starts in the source, so appending text updates
+only the last block, half-written syntax shows as what it will become, and
+new text reveals smoothly, fading in.
 
 ```go
 import "github.com/egoist/mygo/ui/markdown"
 
-// Kept in the app's state, shared by every view.
-app.md = markdown.Options{}
+// Kept in the app's state, shared by views of a kind.
+var opts markdown.Options
 
 // In the view:
-markdown.View(c, app.readme, &app.md)
+markdown.View(readme, &opts)
 ```
 
-`View` shows a finished document. Give it the source each frame, as a
-`Text` its string: it parses again only what changed since the last
-frame, and keeps what it made of the rest, the text layouts of its
-paragraphs included.
+`View` shows a finished document. `src` is a `string`, or a signal, memo, or
+function returning one, which the view follows, parsing and updating only the
+blocks that changed. `opts` may be `nil`.
 
 ## Streaming replies
 
-`Stream` shows Markdown still being written. Append the tokens of a
-reply to its string as they come, and show it with `View` once it is
-complete, in the same place, so that the view carries on:
+`Stream` shows Markdown that is still being written until `done` becomes true.
+Both `src` and `done` can be values, signals, memos, or functions:
 
 ```go
-func (app *chat) message(c *ui.Context, m *Message) {
-	if m.Done {
-		markdown.View(c, m.Text, &app.md)
-	} else {
-		markdown.Stream(c, m.Text, &app.md)
-	}
+type Message struct {
+	ID   int
+	Text *ui.Signal[string]
+	Done *ui.Signal[bool]
 }
+
+markdown.Stream(msg.Text, msg.Done, &opts)
 ```
 
-Appending text parses only the outermost block still open before it,
-or nothing but the new lines when no block is: a token costs the same at
-the end of a long reply as at its start, and blocks already shown are
-neither parsed nor laid out again.
+Appending text parses only the outermost block still open before it, or only
+the new lines when no block is open: a token costs the same at the end of a
+long reply as at its start, and earlier blocks are neither recreated, shaped,
+nor painted again.
 
-The end of a reply shows what its syntax will most likely become, as
-the chat apps show it, without changing its text: `**bol` is bold, an
-unclosed code span is code, `$$x_i` (and `$x_i` with `ExtDollarMath`)
-is math, whose `_` and `*` are TeX rather than emphasis,
-`[the docs](https://ex` is a link whose destination is still coming (not
-clickable yet), and an open code fence shows as code. Lines that could still turn into something else wait for
-what follows them: a line of a few markers, as `-` or `==`, which would
-make the paragraph above a heading, and a table's header, which waits
-for its delimiter row so that it does not flash as a paragraph of pipes.
-Blocks already finished are never changed, and a reply shown with
-`View` once done is exactly as CommonMark reads it.
+While `done` is false, the end of the reply shows what its half-written syntax
+will most likely become, without changing the text: `**bol` is bold, an
+unclosed code span is code, `$$x_i` (and `$x_i` with `parser.ExtDollarMath`)
+is math whose `_` and `*` stay TeX rather than emphasis,
+`[the docs](https://ex` is a pending link (not clickable yet), and an open
+code fence shows as code. Lines that could still turn into something else
+(such as `-` or `==` under a paragraph, or a table header before its delimiter
+row) wait for what follows. Once `done` is true, the view shows the document
+exactly as `View` does, while finishing any text still revealing.
 
 ### Pace and fade
 
-Tokens arrive in bursts. `Stream` shows text at an even pace instead,
-a word at a time, catching up with what came within a quarter of a
-second, and each word fades in. `Options.Reveal` changes how:
+Tokens arrive in bursts. `Stream` reveals text at an even pace instead, a word
+at a time, catching up within 250 ms, with each unit fading in over 300 ms.
+`Options.Reveal` configures this:
 
 ```go
-app.md.Reveal = &markdown.Reveal{
+opts.Reveal = &markdown.Reveal{
 	Unit:    markdown.ByLine,         // a line at a time, once complete
 	CatchUp: 400 * time.Millisecond,  // text waits at most this long
 	Fade:    500 * time.Millisecond,  // and fades in over this
 }
 ```
 
-`ByWord` (the default), `ByCharacter`, `BySentence`, `ByLine` and
-`ByParagraph` show a unit at a time, the last three only once it is
-complete: a sentence ends at a period, a question or exclamation mark
-followed by a space, an ideographic full stop or the end of a line.
-`AtOnce` shows text as it comes. A negative `Fade` turns fading off, as does the
-desktop's Reduce Motion. Text fades by its color and the rest of blocks
-(list markers, code blocks, a table's rows) by their opacity, which
-paint only: nothing is laid out again for it. What is still to reveal
-when the message switches to `View` keeps coming in.
+`ByWord` (the default), `ByCharacter`, `BySentence`, `ByLine`, and
+`ByParagraph` show one unit at a time, the last three only once complete: a
+sentence ends at `.`, `!`, `?`, or `…` followed by a space or newline, an
+ideographic full stop (`。`, `！`, `？`), or the end of a line. `AtOnce` shows
+text immediately without pacing. A negative `Fade` turns fading off, as does
+the desktop's Reduce Motion.
 
 ### Once a reply has shown
 
-The last bytes of a reply arrive before its last words show: the pace
-is still catching up, and they still fade in. `Revealed`, given the
-element `View` or `Stream` returned, reports whether it shows all of its
-text, done fading in, so that a chat shows a reply's time and actions
-then, not ahead of words still coming in:
+The last bytes of a reply arrive before its last words finish revealing and
+fading in. `ViewElement.Revealed()` returns a `ui.Reader[bool]` that is true
+once all received text is shown and done fading, so a chat can show a reply's
+timestamp or actions after the fade finishes:
 
 ```go
-var md ui.Element
-if m.Done {
-	md = markdown.View(c, m.Text, &app.md)
-} else {
-	md = markdown.Stream(c, m.Text, &app.md)
-}
-if m.Done && markdown.Revealed(md) {
-	ui.Text(c, m.Time).TextColor(c.Theme().TextMuted)
-}
+md := markdown.Stream(msg.Text, msg.Done, &opts)
+ui.Show(func() bool { return msg.Done.Get() && md.Revealed().Get() }, func() {
+	ui.Text(msg.Time).Style(s.TextColor(s.Palette.TextMuted))
+})
 ```
 
-It tells what the frame shows: read it after the view, and build what it
-decides below it. The view asks for frames while it reveals and fades,
-so the time shows on its own once the fade ends. Text that shows at once
-(`AtOnce`, a `View` of text no `Stream` left to reveal) is revealed in
-its first frame, and without a fade (a negative `Fade`, Reduce Motion)
-once its last word shows. More text makes it false again. Of a `Stream`
-it tells only that what came so far shows, so check that the reply is
-complete too, as `m.Done` above.
+Text shown at once (`AtOnce`, `View`, or an edit) is revealed immediately;
+without a fade, once its last unit shows. More text makes it false again. For
+a `Stream`, also check `msg.Done.Get()` so actions wait until the stream ends.
 
 ## A chat
 
-Show each message as a row of a [list](list.md) that follows its end:
-the list keeps the end in view as the reply grows, gliding up to it with
-`FollowAnimation`, until the user scrolls up, and follows again once
-they scroll back to the end. `AtEnd` and `ScrollToEnd` make a button
-back to the latest.
-
-```go
-app.list.Key = func(i int) any { return app.messages[i].ID }
-app.list.FollowEnd = true
-app.list.FollowAnimation = &ui.Smooth
-ui.List(c, &app.list, len(app.messages), func(i int) {
-	app.message(c, app.messages[i])
-}).Grow(1).Gap(16).Justify(ui.End)
-```
-
-The [chat example](../../examples/markdown-chat) streams canned replies
-in this way.
+Show each message as a row of a [list](list.md) and scroll to the end as
+tokens arrive when the user is already at the bottom. See
+[`examples/markdown-chat`](../../examples/markdown-chat) for a complete
+streaming chat example.
 
 ## Selecting and copying
 
@@ -136,76 +106,113 @@ puts the selected text on the clipboard, with blank lines between
 paragraphs, a list's items on lines of their own and a table's cells
 separated by tabs; as HTML, so that it pastes with its formatting into a
 [rich text editor](rich-text-editor.md), mail or a word processor; and as
-Markdown (`transfer.Markdown`). The context menu's Copy as Markdown, and Shift+Cmd+C
-(Shift+Ctrl+C on Linux and Windows), copy the source of the selection,
-completing the emphasis, code and links it cuts through, or the whole
-document when nothing is selected. Text keeps its selection as a reply
-streams in.
+Markdown (`transfer.Markdown`). The context menu's Copy as Markdown, and
+Shift+Cmd+C (Shift+Ctrl+C on Linux and Windows), copy the source of the
+selection, completing the emphasis, code and links it cuts through, or the
+whole document when nothing is selected. Text keeps its selection as a
+reply streams in.
 
 `ShareSelection` leaves the selection to a `Selectable` container around
-the view, as one across a chat's messages.
+the view, as one across a chat's messages. A view sharing the selection
+within another, as one a `Code` hook makes of a block of Markdown, shares
+that view's, whose Copy as Markdown copies its text as the Markdown of its
+own source.
 
-## Links and images
+## Links, mentions, and images
 
-Links to `http`, `https` and `mailto` addresses (`ui.SafeToOpen`, as the
-rich text editor opens them) open as a [link](link.md)'s do, and show their address in a tooltip; a path
-without a scheme goes there in the router around the view; `#a-heading`
-scrolls to the heading of that anchor (`Slug`); and links of other
-schemes, as `javascript:`, do nothing. `OnLink` handles every click
-instead:
+By default, links to `http`, `https`, and `mailto` addresses open in the
+system browser, and links of other schemes (such as `javascript:`) do nothing.
+`OnLink` handles every link click instead:
 
 ```go
-app.md.OnLink = func(url string) { app.open(url) }
+opts.OnLink = func(url string) { openLink(url) }
 ```
 
+- `LinkColor` colors a link's text by its destination (including mentions,
+  references, and code links) in place of `Theme.Link` when it returns true:
+
+  ```go
+  opts.LinkColor = func(dest string) (markdown.Color, bool) {
+  	return s.Hex("#6b7280"), isCitation(dest)
+  }
+  ```
+
+- `Resolve` turns mentions (`@octocat`) and references (`#123`) into links by
+  returning `(dest, true)`.
+- `CodeLink` turns inline code spans (such as `` `src/app.go:12` ``) into
+  links by returning `(dest, true)`.
+- `markdown.Slug(text)` returns GitHub's heading anchor slug for a heading's
+  text.
+
+The view follows what `LinkColor`, `Resolve`, and `CodeLink` answer: when a
+signal they read changes, as the set of pages a reader has visited, the
+paragraphs whose links they color or make otherwise are made anew.
+
+A link shows a tooltip while the pointer rests on it, or as the keyboard's
+focus comes to it: its title, or its address where its text is not the
+address itself (an autolink shows none). `Preview` replaces the tip of every
+link, mentions and references included, with one of the app's, given the
+link's destination: a function filling the tip, as `ui.TooltipBase`'s does,
+or nil for the plain tip. It runs as the tip shows, so it shows what the app
+has at hand, such as a page's title it fetched before, and fetches the rest
+in the background. The tip's text also describes the link to assistive
+technology.
+
 `LinkMenu` gives each link a [context menu](context-menu.md) of its own,
-given its destination, as a chat whose replies link files offers Copy
-Path and Reveal in Finder for the file right-clicked. The link's menu
-replaces the one around the view, as its `Selectable` container's, and
-`EditItems` puts the text's Copy and Select All back in it; links to
-`#a-heading`, footnote references and a link whose destination is still
-coming keep the menu around them:
+given its destination, such as Copy Path and Reveal in Finder for a file
+a chat's reply links. It replaces the menu of the `Selectable` container
+around the view, and `EditItems` puts the text's Copy and Select All back
+in it. Links to `#a-heading`, footnote references, and a link whose
+destination is still streaming in keep the menu around them:
 
 ```go
-app.md.LinkMenu = func(m *ui.Menu, url string) {
-	if m.Item("Copy Path").Chosen() {
-		app.copyPath(url)
-	}
-	if m.Item("Reveal in Finder").Chosen() {
-		app.reveal(url)
-	}
+opts.LinkMenu = func(m *ui.Menu, url string) {
+	m.Item("Copy Path").OnClick(func() { copyPath(url) })
+	m.Item("Reveal in Finder").OnClick(func() { reveal(url) })
 	m.Separator()
 	m.EditItems()
 }
 ```
 
-`Anchor` opens a document at a heading, given its slug with or without
-the `#`: a docs reader that opens `guide.md#install` from a search hit,
-or that comes back where its user was. The view scrolls to it as the
-document shows, as another document replaces it and as `Anchor`
-changes; `AnchorVersion` asks for the same heading again. An `OnLink`
-that handles `#a-heading` links sets it:
+### Anchors
+
+Links to `#a-heading` scroll the view to the heading of that slug, and
+footnote references to their footnote, unless `OnLink` is set. `Anchor`
+opens a document at a heading, as a docs reader opens `guide.md#install`:
+a function, such as a signal's `Get`, returning its slug with or without
+the `#`. As on GitHub, a heading whose slug an earlier one has takes
+`-1`, `-2` and on: the second `## Install` is `#install-1`. The view
+scrolls the heading to the top of the scroll containers
+around it as the document first shows, as another document replaces it,
+and as `Anchor` changes; a heading still streaming in is scrolled to as it
+shows. `ViewElement.ScrollToAnchor` scrolls to one at any time, and
+reports whether the document has it:
 
 ```go
-app.md.OnLink = func(url string) {
+anchor := ui.NewSignal("#install")
+opts.Anchor = anchor.Get
+opts.OnLink = func(url string) {
 	if strings.HasPrefix(url, "#") {
-		app.md.Anchor = url
-		app.md.AnchorVersion++
+		anchor.Set(url)
 		return
 	}
-	app.open(url)
+	openLink(url)
 }
+
+md := markdown.View(guide, &opts)
+// Later, from a table of contents:
+md.ScrollToAnchor("configuration")
 ```
 
-`AnchorBlock` finds the block an anchor names, for `Anchor` and for the
-links to `#an-anchor` the view follows itself: given the view's document
-(see [the parser](#the-parser)) and the anchor without its `#`, it
-returns the block's index, or -1 to look for the heading of that slug,
-as without it. A notes app goes to a block by its ID, as Obsidian's
-`[[note#^block-id]]` goes to the paragraph ending in `^block-id`:
+`AnchorBlock` finds the block an anchor names, for `Anchor`,
+`ScrollToAnchor`, and the links the view follows itself. Given the view's
+document (see [the parser](#the-parser)) and the anchor without its `#`,
+it returns the block's index, or -1 for the heading of that slug. A notes
+app goes to the paragraph ending in `^block-id`, as Obsidian's
+`[[note#^block-id]]` does:
 
 ```go
-app.md.AnchorBlock = func(d *parser.Document, name string) int {
+opts.AnchorBlock = func(d *parser.Document, name string) int {
 	if !strings.HasPrefix(name, "^") {
 		return -1 // a heading's slug
 	}
@@ -218,160 +225,135 @@ app.md.AnchorBlock = func(d *parser.Document, name string) int {
 }
 ```
 
-A list's item scrolls into view as its row, and a table's row or cell as
-the table. The document is the view's: read it, never change it.
+A table's row or cell scrolls the table into view. The document is the
+view's: read it, never change it.
+
+### Link icons
 
 `LinkIcon` puts an icon at the start of a link's text, from its
-destination and the size of the text around it: a box as `InlineMath`
-makes, which clicks as the link and stays on the line of its first
-word. It copies as nothing, as text, HTML and Markdown. When it returns
-false, the link has none; a link still streaming in has none yet. Links
-take their color from `Theme.Link`:
+destination and the size of the text around it: an `InlineObject`, a box
+`Width` wide, `Height` above the baseline and `Depth` below it, which
+`Draw` paints. The icon clicks as the link, stays on the line of the
+link's first word, and copies as nothing. When it returns false the link
+has none, and a link still streaming in has none yet:
 
 ```go
-app.md.LinkIcon = func(dest string, size float32) (markdown.InlineObject, bool) {
+opts.LinkIcon = func(dest string, size float32) (markdown.InlineObject, bool) {
 	if !strings.HasPrefix(dest, "http") {
 		return markdown.InlineObject{}, false
 	}
 	return markdown.InlineObject{
 		Width: size * 1.2, Height: size * 0.86, Depth: size * 0.14,
 		Draw: func(p *ui.Painter, r ui.Rect) {
-			p.Icon(globe, ui.Rect{X: r.X, Y: r.Y, W: size, H: size}, app.md.Theme.Link)
+			p.Icon(globe, ui.Rect{X: r.X, Y: r.Y, W: size, H: size}, linkColor)
 		},
 	}, true
 }
 ```
 
-`LinkColor` colors a link's text by its destination, in place of
-`Theme.Link`, when it returns true: a chat that shows its citations as
-asides in a muted color, or a docs reader that tells links leaving the
-site from its own. It colors mentions, references and code links too,
-and the link keeps its underline on hover; a link still streaming in
-keeps `Theme.Link` until its destination is whole. It is asked for each
-link shown whenever the view builds, as `Resolve` is, so it looks up
-what the app has at hand, and paragraphs follow when its answers
-change:
+Images show their description until `LoadImage` loads them on a background
+goroutine; without `LoadImage`, views load nothing from the network or disk.
+`markdown.FileImages(dir)` loads PNG, JPEG, GIF, and SVG files relative to
+`dir`. A paragraph containing only images displays them at their natural size,
+up to the width of the view, keeping their shape as they shrink:
 
 ```go
-app.md.LinkColor = func(dest string) (ui.Color, bool) {
-	return ui.Hex("#6b7280"), app.isCitation(dest)
-}
-```
-
-An icon from `LinkIcon` draws in the color its `Draw` picks, as the one
-above in `Theme.Link`: to match a link `LinkColor` colors, draw it in
-the color `LinkColor` gives the same destination. A paragraph whose
-colors change builds anew, asking for its icons again.
-
-Images show their description until `LoadImage` loads them, on a
-goroutine of their own; without it, they stay descriptions, as a view
-loads nothing from the network by itself. `FileImages(dir)` loads the
-files of a directory. A paragraph of images alone shows them as large
-as they are, at most as wide as the view.
-
-```go
-app.md.LoadImage = markdown.FileImages(filepath.Dir(app.path))
+opts.LoadImage = markdown.FileImages(filepath.Dir(docPath))
 ```
 
 ## Task lists
 
-The items of task lists, `- [ ]` and `- [x]`, show check boxes, which
-only show whether their tasks are done. `OnTask` makes them controls of
-the app's, as in a notes app that ticks a task off in the note's file: a
-click on a box, or Space or Enter while it has the focus, calls it with
-the line of the task in the view's source, from 1, and the state asked
-for. The box keeps showing what the source says, so the app writes the
-change and gives the view its new text:
+Task list items (`- [ ]` and `- [x]`) show check boxes. Without `OnTask`, they
+are display-only. With `OnTask`, clicking a box (or pressing Space or Enter
+while it has focus) calls `OnTask(line, checked)` with the 1-based line number
+in the source and the requested state. The box reflects the source, so update
+the Markdown signal in `OnTask`:
 
 ```go
-app.md.OnTask = func(line int, checked bool) {
-	lines := strings.SplitAfter(app.note, "\n")
+opts.OnTask = func(line int, checked bool) {
+	lines := strings.SplitAfter(note.Peek(), "\n")
 	mark := "[ ]"
 	if checked {
 		mark = "[x]"
 	}
 	l := lines[line-1]
-	i := strings.Index(l, "[") // the item's check box, after its marker
+	i := strings.Index(l, "[")
 	lines[line-1] = l[:i] + mark + l[i+3:]
-	app.note = strings.Join(lines, "")
-	app.save()
+	note.Set(strings.Join(lines, ""))
 }
 ```
 
-The lines are those of the Markdown the view was given: a view built in
-a block of another, as of the Markdown in a code block, adds the block's
-line to them ([`SourceLine`](#code)).
-
 ## Code
 
-Fenced code is highlighted in its language with the tokenizers and the
-colors of the [code editor](code-editor.md), a line at a time from the
-state of the line before, so that a block streaming in highlights only
-its new lines; its lines are laid out in chunks, so that it lays out
-only its last chunk again as it grows. A block has its language and a
-Copy button above its code, which scrolls sideways (`WrapCode` wraps it
-instead). The button waits for a block being written to close.
+Fenced code is highlighted with the tokenizers of package `ui/syntax`, one
+line at a time from the previous line's state, laid out in 32-line chunks so
+streaming code updates only its last chunk. Each block shows its language and
+a Copy button (disabled while the fence is still open), and scrolls sideways
+unless `Options.WrapCode` is true. Tabs in code stop every 4 columns.
 
-`CodeBlock` builds code blocks in place of `DefaultCodeBlock`, and
-`Code` the blocks of the languages it lists, as diagrams. Each gets the
-block's language, its code and whether its fence is still open, and can
-use the parts of the default:
+`CodeBlock` replaces `markdown.DefaultCodeBlock` for every code block, and
+`Code` replaces blocks of specific languages (such as `"mermaid"`). Both run
+once when the block appears; read `b.Code()` and `b.Open()` inside bindings or
+`ui.Dynamic` to follow a streaming block:
 
 ```go
-app.md.Code = map[string]func(*ui.Context, *markdown.CodeBlockView){
-	"mermaid": func(c *ui.Context, b *markdown.CodeBlockView) {
-		if b.Open { // still streaming: show the code until it closes
-			markdown.DefaultCodeBlock(c, b)
-			return
-		}
-		ui.Image(c, app.diagram(b.Code()))
+opts.Code = map[string]func(*markdown.CodeBlockView){
+	"mermaid": func(b *markdown.CodeBlockView) {
+		ui.Show(b.Open, func() {
+			markdown.DefaultCodeBlock(b) // still streaming
+		}, func() {
+			ui.Image(renderDiagram(b.Code()))
+		})
 	},
 }
-app.md.CodeBlock = func(c *ui.Context, b *markdown.CodeBlockView) {
-	ui.Column(c).Gap(4).Children(func() {
-		ui.Text(c, b.Language).Bold()
-		b.Body(c)       // the highlighted, selectable code
-		b.CopyButton(c) // the copy button
+opts.CodeBlock = func(b *markdown.CodeBlockView) {
+	ui.Column().Style(s.Gap(4)).Children(func() {
+		ui.Text(b.Language).Style(s.FontWeight(s.Bold))
+		b.Body()       // highlighted, selectable code
+		b.CopyButton() // copy button
 	})
 }
 ```
 
 `SourceLine` is the line of the view's source a block starts on, from 1:
 its opening fence, or indented code's first line. Line k of a fenced
-block's code is line `SourceLine()+k` of the source, so a block built as
-a view of the Markdown in it gives that view's tasks to the outer view's
-`OnTask` at their lines in the source:
+block's code is line `SourceLine()+k` of the source, so a block shown as
+a view of the Markdown in it passes that view's tasks to the outer
+view's `OnTask` at their lines in the source:
 
 ```go
-app.md.Code = map[string]func(*ui.Context, *markdown.CodeBlockView){
-	"tasks": func(c *ui.Context, b *markdown.CodeBlockView) {
+opts.Code = map[string]func(*markdown.CodeBlockView){
+	"tasks": func(b *markdown.CodeBlockView) {
 		start := b.SourceLine()
-		app.inner.OnTask = func(line int, checked bool) { app.md.OnTask(start+line, checked) }
-		markdown.View(c, b.Code(), &app.inner)
+		markdown.View(b.Code, &markdown.Options{OnTask: func(line int, checked bool) {
+			opts.OnTask(start+line, checked)
+		}})
 	},
 }
 ```
 
 ## Math and HTML
 
-Math between `$$` and `$$`, `\[` and `\]`, or `\(` and `\)` shows as its
-TeX in the code font, as language models write it; `$…$` too with the
-`ExtDollarMath` extension, except where the dollars read as money.
-`Math` builds blocks of display math instead, as with a renderer of
-your own; a block still streaming is `Open` to `Block`, which can show
-its TeX until it closes.
+Math between `$$…$$`, `\[…\]`, or `\(…\)` shows as its TeX in the code font
+(`$…$` too with `parser.ExtDollarMath`, excluding currency). `Options.Math`
+renders display math blocks instead, re-running in a `ui.Dynamic` as the TeX
+changes.
 
-`InlineMath` makes math within text an object of the paragraph, from
-its TeX and the size of the text around it: a box `Width` wide,
-`Height` above the baseline and `Depth` below it, which wraps with the
-words and which `Draw` paints. Copied, as text or Markdown, it is its
-source, as `$x_i$`. When it returns false, the math shows as TeX. It is
-asked whenever its paragraph changes, as each frame of one streaming in,
-so keep what it makes:
+Raw HTML blocks show as text by default so replies cannot hide content.
+`Options.HTML` renders HTML blocks instead (such as `<details>` or `<think>`).
+Within inline text, formatting tags (`<b>`, `<i>`, `<u>`, `<s>`, `<code>`,
+`<kbd>`, `<mark>`, `<sub>`, `<sup>`, and `<br>`) apply automatically.
+
+`InlineMath` makes math within text an `InlineObject` of the paragraph,
+from its TeX and the size of the text around it, which wraps with the
+words. Copied as text or Markdown, it is its source, such as `$x_i$`.
+When it returns false, the math shows as TeX. It is asked whenever its
+paragraph changes, as each frame of one streaming in, so keep what it
+makes:
 
 ```go
-app.md.InlineMath = func(tex string, size float32) (markdown.InlineObject, bool) {
-	f, err := app.formula(tex, size) // laid out once, kept by TeX and size
+opts.InlineMath = func(tex string, size float32) (markdown.InlineObject, bool) {
+	f, err := formula(tex, size) // laid out once, kept by TeX and size
 	if err != nil {
 		return markdown.InlineObject{}, false
 	}
@@ -379,128 +361,92 @@ app.md.InlineMath = func(tex string, size float32) (markdown.InlineObject, bool)
 }
 ```
 
-Raw HTML shows as text, so that a reply cannot hide anything. Within
-text, the tags of formatting that models write (`<b>`, `<i>`, `<u>`,
-`<s>`, `<code>`, `<kbd>`, `<mark>`, `<sub>`, `<sup>` and `<br>`) apply;
-`HTML` builds HTML blocks, as for `<details>` or `<think>`.
+## Custom blocks
+
+`Block` is asked first for each block, given the view's document and the
+block's index, and makes the block in its place when it returns true; a
+block it leaves shows as without it. It is asked again as the block
+changes, as one streaming in does, and what it made before goes:
+
+```go
+opts.Block = func(d *parser.Document, i int) bool {
+	b := d.Block(i)
+	if b.Kind != parser.Quote || !strings.HasPrefix(d.Lines(i), "Note:") {
+		return false
+	}
+	callout(d.Lines(i))
+	return true
+}
+```
 
 ## Front matter
 
 The metadata at the start of a document, YAML between `---` lines or TOML
-between `+++` lines, is read with the `ExtFrontmatter` extension, which
-`Default` leaves out: a reply that opens with a thematic break and has
-another further down is not front matter.
+between `+++` lines, is read with the `parser.ExtFrontmatter` extension,
+which `Default` leaves out: a reply that opens with a thematic break is
+not front matter. `EnableFrontmatter` turns the extension on, keeping the
+others (or `Default` when none are set), and shows the metadata as a
+collapsible block of code, closed at first:
 
 ```go
-app.md.EnableFrontmatter()
+opts.EnableFrontmatter()
 ```
 
-The fences stand alone on the document's first line and on a later one,
-the closing fence the opening one's. Without a closing fence there is no
-front matter, and the lines read as CommonMark does.
-
-A view shows it as a collapsible block of code, closed at first, its
-metadata highlighted as YAML or TOML: nothing reads it as either, so
-lists, nested maps and values on several lines show as written.
-`EnableFrontmatter` enables the extension and its collapsible view when
-setting up the options, preserving other extensions (or using `Default`
-when none are set). Setting `Options.Extensions` to include
-`parser.ExtFrontmatter` alone reads the metadata and hides the block;
-apps that only parse or hide metadata do not link the collapsible UI.
-`Block` builds it as you like instead, either way, from the block's
-`Info`, `yaml` or `toml`, and `Lines`, the metadata between the fences.
-To read it, parse the source once, as it is loaded, not in `Block`, which
-runs every frame:
-
-```go
-d := parser.New(parser.Default | parser.ExtFrontmatter)
-d.Set(src)
-if d.Len() > 1 && d.Block(1).Kind == parser.Frontmatter {
-	meta := parseYAML(d.Lines(1)) // with the YAML library of your choice
-}
-```
-
-`Stream` shows the lines as CommonMark does until the closing fence's line
-is complete, so front matter streaming in shows for a moment as a thematic
-break and a heading.
+With `parser.ExtFrontmatter` alone, the view reads the metadata and hides
+it, and the app does not link the collapsible block. `Block` shows it as
+the app likes instead, from the block's `Info` (`yaml` or `toml`) and
+`Lines`, the metadata between the fences. Metadata selected alone copies
+as its lines, as code does.
 
 ## Styling
 
-A view looks as the window does, in its fonts and colors. `Theme` sets
-what changes, the rest taking `DefaultTheme`'s values for the window's
-theme, so that a theme of one field changes one thing:
+A view inherits the window's theme and appearance (light and dark). `Theme`
+overrides only the non-zero fields over `markdown.DefaultTheme(c.Theme())`:
 
 ```go
-app.md.Theme = &markdown.Theme{
+opts.Theme = &markdown.Theme{
 	FontSize:     15,
-	Link:         ui.Hex("#7c3aed"),
+	Link:         s.Hex("#7c3aed"),
 	CodeFont:     "JetBrains Mono",
 	BlockSpacing: 1,
 	Headings: [6]markdown.HeadingStyle{
-		{Size: 1.8, Weight: 800, Rule: true},
+		{Size: 1.8, Weight: s.Bold, Rule: true},
 		{Size: 1.4, Rule: true},
 	},
 }
 ```
 
-A theme sets the font, the code font and their line heights; the colors
-of text, secondary text, links, strong text and code; the size of code;
-the spacing between blocks and list items; each heading level's size,
-weight, color, spacing and rule; list indentation; block quotes' bar and
-text; code blocks' background, border, corners, padding and token colors
-(an `editor.Theme`); tables' lines, header, stripes, padding and widest
-column; marked text; and check boxes. Lengths are in ems, times the font
-size, so that a theme scales with it. `LinkWeight` is the least weight of
-links' text, for links that read as links where color alone doesn't, in a
-gray print theme or to a colorblind reader. `CodeSize` is the size of
-code blocks, 0.875 em, and `InlineCodeSize` that of code spans, relative
-to the text around them, `CodeSize`'s when zero, so that a theme can size
-the code in a paragraph apart from its code blocks.
-
-`Block` replaces how any block shows: it is asked first for each block,
-and builds it when it returns true, from the document's blocks and
-inlines (see [the parser](#the-parser)):
-
-```go
-app.md.Block = func(c *ui.Context, d *parser.Document, i int) bool {
-	b := d.Block(i)
-	if b.Kind != parser.ThematicBreak {
-		return false
-	}
-	ui.Text(c, "⁂").TextAlign(ui.Center).AlignSelf(ui.Stretch)
-	return true
-}
-```
+A `Theme` configures fonts and line heights (`Font`, `FontSize`, `LineHeight`,
+`CodeFont`, `CodeLineHeight`), colors (`Text`, `Muted`, `Link`, `Strong`,
+`Code`, `CodeBackground`, `Rule`, `Mark`, `Checkbox`), weights
+(`StrongWeight`, `LinkWeight`), code sizes (`CodeSize`, `InlineCodeSize`),
+spacing (`BlockSpacing`, `ItemSpacing`, `ListIndent`), headings (`Headings`),
+block quotes and GitHub alerts (`QuoteBar`, `QuoteText`, `QuoteBarWidth`,
+`Alerts`), code blocks (`CodeBlockBackground`, `CodeBlockBorder`,
+`CodeBlockRadius`, `CodeBlockPadding`, `CodeColors` /
+`markdown.DefaultCodeColors()`), and tables (`TableBorder`, `TableHeader`,
+`TableStripe`, `TableCellPadding`, `TableMaxColumn`). Lengths in ems scale
+with `FontSize`.
 
 ## Accessibility
 
-Headings are headings of their level, lists and their items lists and
-list items, links links, tables tables of rows, column headers and
-cells, task items check boxes, checked or not, images images named by
-their descriptions, and code blocks groups named by their language,
-with a Copy code button. A task's check box is read-only, or, with
-`OnTask`, named by the task's text, takes the focus, and asks for the
-other state when assistive technology presses it, as a click does.
-Front matter is a group named Front matter, whose header is a disclosure,
-expanded or collapsed.
+Lists and items have `RoleList` and `RoleListItem`, tables have `RoleTable`,
+`RoleRow`, `RoleColumnHeader`, and `RoleCell`, task boxes have `RoleCheckBox`
+with checked state (focusable and interactive when `OnTask` is set), images
+are named by their alt text (`RoleImage`), and code blocks are groups named by
+their language with a Copy code button. Front matter is a group named
+Front matter, whose header is a disclosure, expanded while open.
 
 ## The parser
 
-The parser is a package of its own, `ui/markdown/parser`, which
-imports nothing of ui, so that what only reads Markdown (a rich text
-editor importing it, a server rendering HTML) leaves the view out.
-`Parse` reads a string, `Append` adds text and
-`Edit` changes a range, each parsing again only what the change touches.
-An edit parses from the top-level block before it until a block starts,
-with nothing open, where one started before, from which it keeps the
-blocks it had: typing in a long document's preview parses a few blocks.
-A link defined later than where it is used makes the blocks using it
-parse their inlines again, and only those.
+The parser is a standalone package, `ui/markdown/parser`, with no `ui` or
+third-party dependencies. `Parse` parses a string, `Append` appends text, and
+`Edit` edits a range, re-parsing only what changed:
 
 ```go
 d := parser.Parse(src)
 d.Append(token)
-for i := range d.Children(0) { // the top-level blocks
+for i := range d.Children(0) { // top-level blocks
 	b := d.Block(i)
 	if b.Kind == parser.CodeBlock {
 		fmt.Println(b.Language(), d.Lines(i))
@@ -509,57 +455,24 @@ for i := range d.Children(0) { // the top-level blocks
 html := d.HTML()
 ```
 
-Blocks and inlines are flat slices in document order, each with its
-byte range in the source (`Start` and `End`) and the index after its
-children (`Next`). `Inlines` parses a block's inlines the first time it
-is asked. `New(ext)` reads other extensions than `Default`, and
-`SetStreaming` completes the end as `Stream` does. With `ExtFrontmatter`,
-the document's first block may be a `Frontmatter`, whose lines (`Lines`)
-are the metadata, unparsed.
+Blocks and inlines are flat slices in document order, each with byte bounds
+(`Start`, `End`) and `Next`. `Inlines` parses a block's inlines lazily on
+first read. `parser.New(ext)` selects extensions (including
+`parser.ExtFrontmatter`, `parser.ExtDollarMath`, and `parser.ExtTagFilter`,
+which escapes raw `<script>`, `<style>`, `<iframe>`, etc. in `HTML()`), and
+`SetStreaming` enables streaming completion.
 
-As GitHub's spec has it, `HTML` escapes the raw tags whose content a
-browser reads to their end — `title`, `textarea`, `style`, `xmp`,
-`iframe`, `noembed`, `noframes`, `script` and `plaintext` — so that a
-document copied as HTML carries its `<script>` as text into what pastes
-it. That is `ExtTagFilter`, cmark-gfm's tagfilter, which `GFM` and so
-`Default` read; `New(ext &^ parser.ExtTagFilter)` writes raw HTML as it
-is. Other raw HTML, as a tag's event handler, is still HTML.
-
-It passes all 652 examples of the CommonMark 0.31.2 spec and those of
-GitHub's extensions, takes linear time on the inputs that are slow in
-other parsers, as cmark does, and depends on nothing outside the
-standard library.
-
-One rule is relaxed for Chinese, Japanese and Korean, which put no space
-around emphasis: next to a CJK character, full-width punctuation or a
-curly quote, `*` and `~~` open and close even where punctuation would
-stop them in CommonMark, so `**结论。**后文` is bold. `_` and a single `~`
-keep CommonMark's rule. No example of the spec has CJK text there, so
-all of them still pass.
-
-## Performance
-
-Measured on an Apple M5 with `CGO_ENABLED=0 GOMAXPROCS=1`, on a 50 KB
-reply of headings, nested lists, code, a table and links:
-
-| | Time | Allocated |
-|---|---:|---:|
-| Parsing it whole, inlines included | 0.3 ms | 0.8 MB, 1,300 allocations |
-| Appending a token of 4 bytes, the tail's inlines parsed | 2 µs | 600 B, 2 allocations |
-| A frame showing it whole, nothing changing | 1.3 ms | 16 KB, 350 allocations |
-| A frame with a token of 16 bytes appended | 0.8 ms | 36 KB, 350 allocations |
-
-Frames build every block's elements, as views do, while the parse, the
-spans of paragraphs and their text layouts are kept: a document much
-longer than a chat's reply is best shown a section at a time.
+It passes all 652 examples of the CommonMark 0.31.2 specification and GitHub's
+extensions in linear time, and relaxes `*` and `~~` emphasis rules next to CJK
+characters and full-width punctuation so `**结论。**后文` renders bold.
 
 <!-- repository-only:start -->
 
 ## Run the benchmarks and tests
 
 ```sh
-CGO_ENABLED=0 GOMAXPROCS=1 go test ./ui/markdown -run '^$' -bench . -benchmem
-go test ./ui/markdown -run 'TestCommonMark|TestGFM|TestAppend|TestEdits|TestPathological' -v
+CGO_ENABLED=0 GOMAXPROCS=1 go test ./ui/markdown/... -run '^$' -bench . -benchmem
+go test ./ui/markdown/... -v
 ```
 
 <!-- repository-only:end -->

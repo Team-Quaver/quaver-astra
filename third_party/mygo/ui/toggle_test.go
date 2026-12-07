@@ -1,11 +1,12 @@
 package ui
 
 import (
-	"math"
+	"image/color"
 	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
 // focusedOf returns which of labels has the focus, "" for none.
@@ -29,229 +30,88 @@ func tabs(tt *Tester, mods Modifiers, n int, labels ...string) []string {
 	return got
 }
 
-func TestFocusGroupIsOneTabStop(t *testing.T) {
-	bold := false
-	labels := []string{"Before", "Cut", "Bold", "Paste", "After"}
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Padding(10).Gap(8).Children(func() {
-			coreButton(c, "Before")
-			coreToolbar(c, func() {
-				coreButton(c, "Cut")
-				coreToggle(c, &bold, "Bold")
-				coreButton(c, "Paste")
-			}).Label("Edit")
-			coreButton(c, "After")
-		})
-	}, 500, 300)
-	if got := tabs(tt, 0, 4, labels...); !slices.Equal(got, []string{"Before", "Cut", "After", "Before"}) {
-		t.Fatalf("Tab went %q", got)
-	}
-	tt.Key(0, KeyTab) // into the toolbar
-	var arrows []string
-	for _, k := range []Key{KeyRight, KeyRight, KeyRight, KeyLeft, KeyEnd, KeyHome, KeyEnd} {
-		tt.Key(0, k)
-		arrows = append(arrows, focusedOf(tt, labels...))
-	}
-	if want := []string{"Bold", "Paste", "Cut", "Paste", "Paste", "Cut", "Paste"}; !slices.Equal(arrows, want) {
-		t.Fatalf("the arrows went %q, not %q", arrows, want)
-	}
-	// Tab leaves the toolbar, and comes back where it left it.
-	if got := tabs(tt, 0, 1, labels...); got[0] != "After" {
-		t.Fatalf("Tab from the toolbar went to %q", got[0])
-	}
-	if got := tabs(tt, Shift, 1, labels...); got[0] != "Paste" {
-		t.Errorf("Shift+Tab back into the toolbar went to %q", got[0])
-	}
-	if got := tabs(tt, Shift, 1, labels...); got[0] != "Before" {
-		t.Errorf("Shift+Tab out of the toolbar went to %q", got[0])
-	}
-}
-
-// TestTabStopFalse checks that an element of TabStop(false) takes the
-// focus from a click and from Focus while Tab passes over it, as HTML's
-// tabindex="-1" (#1308).
-func TestTabStopFalse(t *testing.T) {
-	var card *node
-	focus := false
-	labels := []string{"Before", "Inside", "After"}
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Padding(10).Gap(8).Children(func() {
-			coreButton(c, "Before")
-			card = coreColumn(c).Padding(20).TabStop(false).Label("Card")
-			card.Children(func() { coreButton(c, "Inside") })
-			if focus {
-				card.Focus()
-			}
-			coreButton(c, "After")
-		})
-	}, 400, 300)
-	if got := tabs(tt, 0, 4, labels...); !slices.Equal(got, []string{"Before", "Inside", "After", "Before"}) {
-		t.Fatalf("Tab went %q", got)
-	}
-	if got := tabs(tt, Shift, 3, labels...); !slices.Equal(got, []string{"After", "Inside", "Before"}) {
-		t.Fatalf("Shift+Tab went %q", got)
-	}
-	// A press on it gives it the focus, and Tab goes on into it.
-	r, ok := tt.Find("Card")
-	if !ok {
-		t.Fatal("no card")
-	}
-	tt.ClickAt(r.X+5, r.Y+5)
-	if tt.rt.focused != card.id {
-		t.Fatal("a click did not focus the card")
-	}
-	if got := tabs(tt, 0, 1, labels...); got[0] != "Inside" {
-		t.Errorf("Tab from the card went to %q", got[0])
-	}
-	focus = true
-	tt.Frame()
-	focus = false
-	if tt.rt.focused != card.id {
-		t.Fatal("Focus did not focus the card")
-	}
-	if got := tabs(tt, Shift, 1, labels...); got[0] != "Before" {
-		t.Errorf("Shift+Tab from the card went to %q", got[0])
-	}
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	if n := accessNode(t, tt.h.access, platform.RoleGroup, "Card"); n.States&platform.AccessFocusable == 0 {
-		t.Errorf("the card is not focusable to assistive technology: %+v", n)
-	}
-	// TabStop(true) is a tab stop again.
-	tt = coreNewTester(func(c *context) {
-		coreColumn(c).Children(func() {
-			coreButton(c, "Before")
-			card = coreColumn(c).Padding(20).TabStop(false).TabStop(true).Label("Card")
-			card.Children(func() { coreButton(c, "Inside") })
-		})
-	}, 400, 300)
-	tabs(tt, 0, 2)
-	if tt.rt.focused != card.id {
-		t.Error("Tab did not stop at TabStop(true)")
-	}
-}
-
-// TestFocusGroupEntersPastTabStopFalse checks that Tab enters a focus
-// group at a member it stops at, not at one of TabStop(false).
-func TestFocusGroupEntersPastTabStopFalse(t *testing.T) {
-	labels := []string{"Before", "Cut", "Copy", "Paste", "After"}
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Padding(10).Gap(8).Children(func() {
-			coreButton(c, "Before")
-			coreToolbar(c, func() {
-				coreButton(c, "Cut").TabStop(false)
-				coreButton(c, "Copy")
-				coreButton(c, "Paste")
-			}).Label("Edit")
-			coreButton(c, "After")
-		})
-	}, 500, 300)
-	if got := tabs(tt, 0, 3, labels...); !slices.Equal(got, []string{"Before", "Copy", "After"}) {
-		t.Fatalf("Tab went %q", got)
-	}
-	// The arrows still reach it, and Tab comes back into the group where
-	// it stops.
-	if got := tabs(tt, Shift, 1, labels...); got[0] != "Copy" {
-		t.Fatalf("Shift+Tab went to %q", got[0])
-	}
-	tt.Key(0, KeyLeft)
-	if !tt.Focused("Cut") {
-		t.Fatal("Left did not go to Cut")
-	}
-	tabs(tt, 0, 1)
-	if got := tabs(tt, Shift, 1, labels...); got[0] != "Copy" {
-		t.Errorf("Shift+Tab back into the toolbar went to %q", got[0])
-	}
-}
-
-func TestFocusGroupLeavesKeysToWhatTakesThem(t *testing.T) {
-	name, volume := "abc", 0.5
-	tt := coreNewTester(func(c *context) {
-		coreToolbar(c, func() {
-			coreButton(c, "Cut")
-			coreTextInput(c, &name).Label("Name").Width(100)
-			coreSlider(c, &volume, 0, 1).Label("Volume").Width(100)
-			coreButton(c, "Paste")
-		})
-	}, 600, 200)
-	tt.Key(0, KeyTab)
-	tt.Key(0, KeyRight)
-	if !tt.Focused("Name") {
-		t.Fatal("Right from Cut did not go to the input")
-	}
-	tt.Key(0, KeyLeft) // the caret moves
-	if !tt.Focused("Name") {
-		t.Error("Left in the input left it")
-	}
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	tt.rt.focused = accessNode(t, tt.h.access, platform.RoleSlider, "Volume").ID
-	tt.Frame()
-	tt.Key(0, KeyRight)
-	if !tt.Focused("Volume") || volume <= 0.5 {
-		t.Errorf("Right on the slider moved the focus, or not the slider (%v)", volume)
-	}
-}
-
 func TestRadioGroupArrowsChoose(t *testing.T) {
-	size := "Medium"
+	size := NewSignal("Medium")
 	labels := []string{"Before", "Small", "Medium", "Large", "After"}
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Padding(10).Gap(8).Children(func() {
-			coreButton(c, "Before")
-			coreRadioGroup(c, func() {
+	tt := NewTester(func() {
+		Column().Style(style.Padding(10), style.Gap(8)).Children(func() {
+			Button("Before")
+			RadioGroup(func() {
 				for _, s := range []string{"Small", "Medium", "Large"} {
-					coreRadio(c, &size, s, s)
+					Radio(size, s, s)
 				}
 			}).Label("Size")
-			coreButton(c, "After")
+			Button("After")
 		})
 	}, 400, 300)
 	// Tab goes to the one chosen.
 	if got := tabs(tt, 0, 2, labels...); !slices.Equal(got, []string{"Before", "Medium"}) {
 		t.Fatalf("Tab went %q", got)
 	}
+	before := tt.Stats()
 	tt.Key(0, KeyDown)
-	if size != "Large" || !tt.Focused("Large") {
-		t.Fatalf("Down chose %q", size)
+	if size.Peek() != "Large" || !tt.Focused("Large") || !tt.Checked("Large") || tt.Checked("Medium") {
+		t.Fatalf("Down chose %q", size.Peek())
+	}
+	// A choice changes the two radio buttons alone: their dots repaint,
+	// nothing lays out.
+	if d := diff(tt.Stats(), before); d.Measured != 0 || d.Made != 0 || d.Painted > 12 {
+		t.Errorf("a choice: %+v", d)
 	}
 	tt.Key(0, KeyDown) // round to the first
 	tt.Key(0, KeyRight)
-	if size != "Medium" {
-		t.Errorf("Down, Right chose %q", size)
+	if size.Peek() != "Medium" {
+		t.Errorf("Down, Right chose %q", size.Peek())
+	}
+	tt.Key(0, KeyEnd)
+	tt.Key(0, KeyHome)
+	if size.Peek() != "Small" {
+		t.Errorf("End, Home chose %q", size.Peek())
 	}
 	if got := tabs(tt, 0, 1, labels...); got[0] != "After" {
 		t.Errorf("Tab went to %q", got[0])
 	}
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	g := accessNode(t, tt.h.access, platform.RoleRadioGroup, "Size")
+	acc := tt.Access()
+	g := accessNode(t, acc, platform.RoleRadioGroup, "Size")
 	n := 0
-	for _, x := range tt.h.access.Nodes {
-		if x.Role == platform.RoleRadio && tt.h.access.Nodes[x.Parent].ID == g.ID {
+	for _, x := range acc.Nodes {
+		if x.Role == platform.RoleRadio && acc.Nodes[x.Parent].ID == g.ID {
 			n++
 		}
 	}
 	if n != 3 {
 		t.Errorf("the radio group holds %d radio buttons", n)
 	}
+	if r := accessNode(t, acc, platform.RoleRadio, "Small"); r.States&platform.AccessChecked == 0 {
+		t.Errorf("the one chosen reads %+v", r)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
 }
 
 func TestRadioGroupEntersAtTheOneChosen(t *testing.T) {
-	value := ""
+	value := NewSignal("")
 	labels := []string{"a", "b", "c", "After"}
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Padding(10).Gap(8).Children(func() {
-			coreRadioGroup(c, func() {
+	tt := NewTester(func() {
+		Column().Style(style.Padding(10), style.Gap(8)).Children(func() {
+			RadioGroup(func() {
 				for _, v := range []string{"a", "b", "c"} {
-					coreRadioBase(c, &value, v).Children(func() { coreText(c, v) })
+					RadioBase(value, v).Label(v).Children(func() { Text(v) })
 				}
 			}).Label("Letters")
-			coreButton(c, "After")
+			Button("After")
 		})
 	}, 400, 300)
-	tt.Click("a")
-	if got := tabs(tt, 0, 1, labels...); value != "a" || got[0] != "After" {
-		t.Fatalf("chose %q, then Tab went to %q", value, got[0])
+	// None chosen: Tab enters at the first.
+	if got := tabs(tt, 0, 1, labels...); got[0] != "a" {
+		t.Fatalf("Tab went to %q", got[0])
 	}
-	value = "c" // as another control would
+	tt.Click("b")
+	if got := tabs(tt, 0, 1, labels...); value.Peek() != "b" || got[0] != "After" {
+		t.Fatalf("chose %q, then Tab went to %q", value.Peek(), got[0])
+	}
+	value.Set("c") // as another control would
 	tt.Frame()
 	if got := tabs(tt, Shift, 1, labels...); got[0] != "c" {
 		t.Errorf("Shift+Tab back into the group went to %q, not to the one chosen", got[0])
@@ -259,302 +119,219 @@ func TestRadioGroupEntersAtTheOneChosen(t *testing.T) {
 }
 
 func TestToggle(t *testing.T) {
-	bold, changes := false, 0
-	tt := coreNewTester(func(c *context) {
-		if coreToggle(c, &bold, "Bold").Changed() {
-			changes++
-		}
-	}, 300, 200)
+	bold := NewSignal(false)
+	tt := NewTester(func() { Toggle(bold, "Bold") }, 300, 200)
 	tt.Click("Bold")
-	if !bold || changes != 1 {
-		t.Fatalf("a click: bold %v, %d changes", bold, changes)
+	if !bold.Peek() || !tt.Checked("Bold") {
+		t.Fatalf("a click: bold %v", bold.Peek())
 	}
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	n := accessNode(t, tt.h.access, platform.RoleToggleButton, "Bold")
+	n := accessNode(t, tt.Access(), platform.RoleToggleButton, "Bold")
 	if n.States&platform.AccessChecked == 0 {
 		t.Errorf("pressed, it reads %+v", n)
 	}
+	before := tt.Stats()
 	tt.Key(0, KeySpace)
-	if bold {
+	if bold.Peek() {
 		t.Error("Space did not let it go")
 	}
-}
-
-func TestSegmented(t *testing.T) {
-	view, changes := 0, 0
-	tt := coreNewTester(func(c *context) {
-		if coreSegmented(c, &view, "List", "Grid", "Columns").Label("View").Changed() {
-			changes++
-		}
-	}, 400, 200)
-	tt.Click("Grid")
-	if view != 1 || changes != 1 {
-		t.Fatalf("a click on Grid: view %d, %d changes", view, changes)
+	if d := diff(tt.Stats(), before); d.Measured != 0 || d.Bindings > 1 || d.Painted > 3 {
+		t.Errorf("letting it go: %+v", d)
 	}
-	tt.Key(0, KeyRight)
-	if view != 2 || !tt.Focused("Columns") {
-		t.Errorf("Right chose %d", view)
-	}
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	accessNode(t, tt.h.access, platform.RoleRadioGroup, "View")
-	if n := accessNode(t, tt.h.access, platform.RoleRadio, "Columns"); n.States&platform.AccessChecked == 0 {
-		t.Errorf("Columns reads %+v", n)
+	tt.Key(0, KeyEnter)
+	if !bold.Peek() {
+		t.Error("Enter did not press it")
 	}
 }
 
-// FillEqually stretches a segmented control across its parent and shares
-// the width equally among its segments, which choose, take the keys and
-// read as they do otherwise.
-func TestSegmentedFillEqually(t *testing.T) {
-	view, changes, even := 0, 0, true
-	off := false
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Fill().Padding(20).Children(func() {
-			seg := coreSegmented(c, &view, "Light", "Dark", "System settings")
-			if even {
-				seg.FillEqually()
-			}
-			if seg.Label("Appearance").Changed() {
-				changes++
-			}
-			g := coreToggleGroup(c, func() {
-				coreToggle(c, &off, "Off")
-				coreToggle(c, &off, "On, always")
-			}).Label("Mode")
-			if even {
-				g.FillEqually()
-			}
-		})
-	}, 520, 200)
-	bounds := func(role platform.AccessRole, labels ...string) []platform.RectF {
-		t.Helper()
-		tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-		var rs []platform.RectF
-		for _, l := range labels {
-			rs = append(rs, accessNode(t, tt.h.access, role, l).Bounds)
-		}
-		return rs
-	}
-	segs := bounds(platform.RoleRadio, "Light", "Dark", "System settings")
-	track := bounds(platform.RoleRadioGroup, "Appearance")[0]
-	if track.X != 20 || track.W != 480 {
-		t.Fatalf("the track is %+v, not across the column", track)
-	}
-	for i, r := range segs {
-		if math.Abs(r.W-segs[0].W) > 0.5 {
-			t.Errorf("segment %d is %v wide, the first %v", i, r.W, segs[0].W)
-		}
-	}
-	if end := segs[2].X + segs[2].W; track.X+track.W-end > 4 {
-		t.Errorf("the last segment ends at %v, the track at %v", end, track.X+track.W)
-	}
-	// The label sits in the middle of its share.
-	dark, _ := tt.Find("Dark")
-	if mid := float64(dark.X + dark.W/2); math.Abs(mid-(segs[1].X+segs[1].W/2)) > 1 {
-		t.Errorf("Dark's label is centered at %v in %+v", mid, segs[1])
-	}
-	toggles := bounds(platform.RoleToggleButton, "Off", "On, always")
-	if math.Abs(toggles[0].W-toggles[1].W) > 0.5 || toggles[0].W < 200 {
-		t.Errorf("the toggles are %v and %v wide", toggles[0].W, toggles[1].W)
-	}
-	// Clicks, keys and assistive technology as without it.
-	tt.ClickAt(float32(segs[1].X+segs[1].W-6), float32(segs[1].Y+segs[1].H/2))
-	if view != 1 || changes != 1 {
-		t.Fatalf("a click near the end of Dark's share: view %d, %d changes", view, changes)
-	}
-	tt.Key(0, KeyRight)
-	if view != 2 || !tt.Focused("System settings") {
-		t.Errorf("Right chose %d", view)
-	}
-	if n := accessNode(t, tt.h.access, platform.RoleRadio, "System settings"); n.States&platform.AccessChecked == 0 {
-		t.Errorf("System settings reads %+v", n)
-	}
-	// Without it, the segments are as wide as their labels.
-	even = false
-	tt.Frame()
-	segs = bounds(platform.RoleRadio, "Light", "Dark", "System settings")
-	if segs[2].W <= segs[1].W+20 {
-		t.Errorf("without FillEqually, the segments are %v and %v wide", segs[1].W, segs[2].W)
-	}
-	// In a narrow parent the shares stay equal, and a label longer than
-	// its share ends with an ellipsis, within its segment.
-	even = true
-	tt.SetSize(180, 200)
-	segs = bounds(platform.RoleRadio, "Light", "Dark", "System settings")
-	label, _ := tt.Find("System settings")
-	if math.Abs(segs[0].W-segs[2].W) > 0.5 || float64(label.X+label.W) > segs[2].X+segs[2].W {
-		t.Errorf("in a narrow track the segments are %v, %v and %v wide, the long label %+v", segs[0].W, segs[1].W, segs[2].W, label)
-	}
-}
-
-// FillEqually on SegmentedBase's Track, after its segments, shares the
-// width among them, a disabled one too, which still takes no click.
-func TestSegmentedBaseFillEqually(t *testing.T) {
-	view := 0
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Fill().Padding(20).Children(func() {
-			seg := coreSegmentedBase(c, &view, 3)
-			seg.Track.Padding(3).Children(func() {
-				for i, label := range []string{"Grid", "List", "Columns view"} {
-					s := seg.Segment(i).Padding(4, 10).Disabled(i == 2)
-					s.Children(func() { coreText(c, label).SingleLine() })
-				}
-			}).FillEqually().Label("View")
-		})
-	}, 420, 200)
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	var segs []platform.RectF
-	for _, l := range []string{"Grid", "List", "Columns view"} {
-		segs = append(segs, accessNode(t, tt.h.access, platform.RoleRadio, l).Bounds)
-	}
-	if math.Abs(segs[0].W-segs[2].W) > 0.5 || math.Abs(segs[0].W-125) > 1 {
-		t.Fatalf("the segments are %v, %v and %v wide", segs[0].W, segs[1].W, segs[2].W)
-	}
-	tt.ClickAt(float32(segs[2].X+segs[2].W/2), float32(segs[2].Y+segs[2].H/2))
-	if view != 0 {
-		t.Errorf("a click on the disabled segment chose %d", view)
-	}
-	tt.ClickAt(float32(segs[1].X+segs[1].W-4), float32(segs[1].Y+segs[1].H/2))
-	if view != 1 {
-		t.Errorf("a click near the end of List's share chose %d", view)
-	}
-}
-
-func TestTabsAreOneTabStop(t *testing.T) {
-	tab := 1
-	labels := []string{"Before", "One", "Two", "Three", "After"}
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Gap(8).Children(func() {
-			coreButton(c, "Before")
-			coreTabs(c, &tab, "One", "Two", "Three")
-			coreButton(c, "After")
-		})
-	}, 400, 200)
-	if got := tabs(tt, 0, 3, labels...); !slices.Equal(got, []string{"Before", "Two", "After"}) {
-		t.Errorf("Tab went %q", got)
-	}
-	tab = 2 // as another control would
-	tt.Frame()
-	if got := tabs(tt, Shift, 1, labels...); got[0] != "Three" {
-		t.Errorf("Shift+Tab back into the tabs went to %q, not to the one chosen", got[0])
-	}
-}
-
-func TestToolbarOverflows(t *testing.T) {
-	clicked := ""
-	italic := false
-	names := []string{"Alpha", "Bravo", "Charlie", "Delta", "Echo"}
-	tt := coreNewTester(func(c *context) {
-		coreToolbar(c, func() {
-			for _, n := range names {
-				if coreButton(c, n).Clicked() {
-					clicked = n
-				}
-			}
-			coreToggle(c, &italic, "Italic")
-		}).Fill()
-	}, 260, 100)
-	// What does not fit goes into the menu, from the last.
-	shown := []string{}
-	for _, n := range append(names, "Italic") {
-		if tt.HasText(n) {
-			shown = append(shown, n)
-		}
-	}
-	if len(shown) == 0 || len(shown) == 6 || shown[0] != "Alpha" {
-		t.Fatalf("shows %q", shown)
-	}
-	if _, ok := tt.Find("More"); !ok {
-		t.Fatal("no overflow button")
-	}
-	tt.Click("More")
-	menu := tt.Menu()
-	if len(menu) == 0 || menu[len(menu)-1] != "Italic" || slices.Contains(menu, shown[0]) {
-		t.Fatalf("the menu has %q", menu)
-	}
-	if err := tt.ChooseMenuItem("Echo"); err != nil {
-		t.Fatal(err)
-	}
-	if clicked != "Echo" {
-		t.Errorf("choosing Echo clicked %q", clicked)
-	}
-	tt.Click("More")
-	tt.ChooseMenuItem("Italic")
-	if !italic {
-		t.Error("choosing Italic did not press it")
-	}
-	tt.Click("More")
-	if !tt.h.menu.Items[len(tt.h.menu.Items)-1].Checked {
-		t.Error("Italic is not checked in the menu once pressed")
-	}
-	tt.CloseMenu()
-	// With room, all show and the button goes.
-	tt.SetSize(900, 100)
-	for _, n := range names {
-		if !tt.HasText(n) {
-			t.Errorf("%s does not show with room", n)
-		}
-	}
-	if r, ok := tt.Find("More"); ok && r.W > 0 {
-		t.Error("the overflow button shows with room")
-	}
-}
-
-func TestToolbarAccessibility(t *testing.T) {
-	bold := true
-	tt := coreNewTester(func(c *context) {
-		coreToolbar(c, func() {
-			coreToggleGroup(c, func() {
-				coreToggle(c, &bold, "Bold")
+func TestToggleGroupIsOneTabStop(t *testing.T) {
+	bold, italic, under := NewSignal(false), NewSignal(true), NewSignal(false)
+	labels := []string{"Before", "B", "I", "U", "After"}
+	tt := NewTester(func() {
+		Column().Style(style.Padding(10), style.Gap(8), style.Align(style.Start)).Children(func() {
+			Button("Before")
+			ToggleGroup(func() {
+				Toggle(bold, "B")
+				Toggle(italic, "I")
+				Toggle(under, "U")
 			}).Label("Style")
-		}).Label("Format")
-	}, 400, 100)
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	tb := accessNode(t, tt.h.access, platform.RoleToolbar, "Format")
-	b := accessNode(t, tt.h.access, platform.RoleToggleButton, "Bold")
+			Button("After")
+		})
+	}, 400, 300)
+	if got := tabs(tt, 0, 3, labels...); !slices.Equal(got, []string{"Before", "B", "After"}) {
+		t.Fatalf("Tab went %q", got)
+	}
+	tt.Key(Shift, KeyTab)
+	var went []string
+	for _, k := range []Key{KeyRight, KeyRight, KeyRight, KeyLeft, KeyEnd, KeyHome, KeyDown} {
+		tt.Key(0, k)
+		went = append(went, focusedOf(tt, labels...))
+	}
+	if want := []string{"I", "U", "B", "U", "U", "B", "I"}; !slices.Equal(went, want) {
+		t.Fatalf("the arrows went %q, not %q", went, want)
+	}
+	if bold.Peek() || !italic.Peek() {
+		t.Fatal("the arrows pressed toggles")
+	}
+	tt.Key(0, KeySpace)
+	if italic.Peek() {
+		t.Fatal("Space did not let I go")
+	}
+	// Tab leaves the group, and comes back where it left it.
+	if got := tabs(tt, 0, 1, labels...); got[0] != "After" {
+		t.Fatalf("Tab from the group went to %q", got[0])
+	}
+	if got := tabs(tt, Shift, 1, labels...); got[0] != "I" {
+		t.Errorf("Shift+Tab back into the group went to %q", got[0])
+	}
+	// The toggles look as segments, the one pressed raised from the
+	// track.
+	e := tt.e
+	id := tt.find("B")
+	if st := e.styles.get(e.n(id).base); st.Checked == nil || st.Checked.Background != resolved(choiceLooksOf().segment).Checked.Background {
+		t.Errorf("a toggle in a group looks %+v", st)
+	}
+	g := accessNode(t, tt.Access(), platform.RoleGroup, "Style")
+	if b := accessNode(t, tt.Access(), platform.RoleToggleButton, "B"); tt.Access().Nodes[b.Parent].ID != g.ID {
+		t.Error("the toggle is not in its group")
+	}
+}
+
+func TestToggleGroupInToolbar(t *testing.T) {
+	bold := NewSignal(true)
+	labels := []string{"Cut", "Bold", "Italic", "Paste", "After"}
+	tt := NewTester(func() {
+		Column().Children(func() {
+			Toolbar(func() {
+				Button("Cut")
+				ToggleGroup(func() {
+					Toggle(bold, "Bold")
+					Toggle(NewSignal(false), "Italic")
+				}).Label("Style")
+				Button("Paste")
+			}).Label("Format")
+			Button("After")
+		})
+	}, 500, 200)
+	acc := tt.Access()
+	tb := accessNode(t, acc, platform.RoleToolbar, "Format")
+	b := accessNode(t, acc, platform.RoleToggleButton, "Bold")
 	if b.States&platform.AccessChecked == 0 {
 		t.Errorf("Bold reads %+v", b)
 	}
-	// The toolbar holds the group, which holds the toggle.
-	group := tt.h.access.Nodes[b.Parent]
-	if group.Label != "Style" || tt.h.access.Nodes[group.Parent].ID != tb.ID {
+	group := acc.Nodes[b.Parent]
+	if group.Label != "Style" || acc.Nodes[group.Parent].ID != tb.ID {
 		t.Errorf("the toggle is in %+v", group)
 	}
-}
-
-func TestToolbarEntersAtItsFirst(t *testing.T) {
-	bold := true
-	tt := coreNewTester(func(c *context) {
-		coreToolbar(c, func() {
-			coreButton(c, "Cut")
-			coreToggle(c, &bold, "Bold")
-		})
-	}, 400, 100)
-	tt.Key(0, KeyTab)
-	if !tt.Focused("Cut") {
-		t.Error("Tab went to the toggle that is on, not to the first control")
+	// The arrows go through the group and on along the toolbar.
+	tt.Click("Cut")
+	var went []string
+	for _, k := range []Key{KeyRight, KeyRight, KeyRight} {
+		tt.Key(0, k)
+		went = append(went, focusedOf(tt, labels...))
+	}
+	if want := []string{"Bold", "Italic", "Paste"}; !slices.Equal(went, want) {
+		t.Errorf("the arrows went %q, not %q", went, want)
 	}
 }
 
-func TestToolbarEntersWhereItWasLeft(t *testing.T) {
-	view := 0
-	labels := []string{"Cut", "List", "Grid", "After"}
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Gap(8).Children(func() {
-			coreToolbar(c, func() {
-				coreButton(c, "Cut")
-				coreSegmented(c, &view, "List", "Grid").Label("View")
-			})
-			coreButton(c, "After")
+func TestCheckboxGroup(t *testing.T) {
+	mail, calendar := NewSignal(false), NewSignal(false)
+	tt := NewTester(func() {
+		CheckboxGroup("Notifications", func() {
+			Checkbox(mail, "Mail")
+			Checkbox(calendar, "Calendar")
 		})
-	}, 400, 200)
-	tt.Click("Cut")
-	tabs(tt, 0, 1, labels...)
-	view = 1
-	tt.Frame()
-	// A radio group inside a toolbar is part of it: the toolbar keeps
-	// where it was left.
-	if got := tabs(tt, Shift, 1, labels...); got[0] != "Cut" {
-		t.Errorf("Shift+Tab back into the toolbar went to %q", got[0])
+	}, 300, 200)
+	tt.Click("Notifications")
+	if !mail.Peek() || !calendar.Peek() || !tt.Checked("Notifications") {
+		t.Fatalf("a click on the group: %v %v", mail.Peek(), calendar.Peek())
+	}
+	tt.Click("Mail")
+	if n := accessNode(t, tt.Access(), platform.RoleCheckBox, "Notifications"); n.States&platform.AccessMixed == 0 || n.States&platform.AccessChecked != 0 {
+		t.Fatalf("with one of two: %+v", n)
+	}
+	// Mixed, a click checks them all; all, it checks none.
+	tt.Click("Notifications")
+	if !mail.Peek() || !calendar.Peek() {
+		t.Fatalf("from mixed: %v %v", mail.Peek(), calendar.Peek())
+	}
+	tt.Key(0, KeySpace)
+	if mail.Peek() || calendar.Peek() {
+		t.Errorf("Space with all checked: %v %v", mail.Peek(), calendar.Peek())
+	}
+	accessNode(t, tt.Access(), platform.RoleGroup, "Notifications")
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+}
+
+func TestToggleBases(t *testing.T) {
+	on := NewSignal(false)
+	radio := NewSignal("a")
+	tt := NewTester(func() {
+		th := *Current().Theme()
+		th.Background = style.RGB(255, 255, 255)
+		Current().SetTheme(&th)
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Start), style.Gap(4), style.Background(style.Palette.Background)).Children(func() {
+			ToggleBase(on).Label("toggle").Style(style.Width(20), style.Height(20))
+			RadioBase(radio, "a").Label("a").Style(style.Width(20), style.Height(20))
+			RadioBase(radio, "b").Label("b").Style(style.Width(20), style.Height(20))
+		})
+	}, 200, 200)
+	// Without a look: nothing drawn but the background.
+	img := tt.Image()
+	white := color.RGBA{255, 255, 255, 255}
+	for y := range img.Rect.Dy() {
+		for x := range img.Rect.Dx() {
+			if c := img.RGBAAt(x, y); c != white {
+				t.Fatalf("a base drew %v at (%d, %d)", c, x, y)
+			}
+		}
+	}
+	tt.Click("toggle")
+	tt.Click("b")
+	if !on.Peek() || radio.Peek() != "b" {
+		t.Fatalf("clicks: toggle %v, radio %q", on.Peek(), radio.Peek())
+	}
+	acc := tt.Access()
+	for label, role := range map[string]platform.AccessRole{"toggle": platform.RoleToggleButton, "b": platform.RoleRadio, "a": platform.RoleRadio} {
+		n := accessNode(t, acc, role, label)
+		if got, want := n.States&platform.AccessChecked != 0, label != "a"; got != want {
+			t.Errorf("%s is checked %v to assistive technology, want %v", label, got, want)
+		}
+	}
+}
+
+// TestCheckboxState: a box that can be mixed shows a dash while mixed and
+// a check while on, tells assistive technology so, and a click checks it,
+// then clears it.
+func TestCheckboxState(t *testing.T) {
+	all := NewSignal(CheckMixed)
+	tt := NewTester(func() { CheckboxState(all, "Select all") }, 300, 100)
+	center := func() color.RGBA {
+		r := box(t, tt, "Select all")
+		return pixel(tt, Point{r.X + 8, r.Y + r.H/2})
+	}
+	ink := tt.e.theme.Resolve(tt.e.theme.AccentText)
+	inkRGBA := color.RGBA{ink.R, ink.G, ink.B, 255}
+	if c := center(); c != inkRGBA {
+		t.Errorf("mixed: the middle of the box %v, want the dash %v", c, inkRGBA)
+	}
+	if n := accessNode(t, tt.Access(), platform.RoleCheckBox, "Select all"); n.States&platform.AccessMixed == 0 {
+		t.Errorf("mixed: %+v", n)
+	}
+	tt.Click("Select all")
+	if all.Peek() != CheckOn || !tt.Checked("Select all") {
+		t.Fatalf("a click from mixed: %v", all.Peek())
+	}
+	if c := center(); c == inkRGBA {
+		t.Error("checked: a dash in the middle of the box")
+	}
+	tt.Click("Select all")
+	if all.Peek() != CheckOff || tt.Checked("Select all") {
+		t.Errorf("a click when on: %v", all.Peek())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
 	}
 }

@@ -455,12 +455,33 @@ func SetLocaleFunc(f func() string) {
 
 // Locale returns the language the app shows, as the function SetLocaleFunc
 // set returns it, or "" before it is set, which catalogs read as their
-// source language.
+// source language. In a binding of native UI (package ui), what reads it,
+// as the functions `mygo generate` writes do, is said again as the
+// language changes. While a ui.Tester shows a language of its own
+// (Tester.SetLocale), it returns that one.
 func Locale() string {
+	i18nlink.LocaleReads.Add(1)
+	if l := i18nlink.TesterLocale.Load(); l != nil {
+		return *l
+	}
 	if f := localeFunc.Load(); f != nil {
 		return (*f)()
 	}
 	return ""
+}
+
+// Say returns what say says in the language the app shows (Locale): the
+// functions `mygo generate` writes say their messages with it. In native
+// UI (package ui), a message a view's body says this way and shows as it
+// is, as ui.Text(locales.Title()), is said again in place as the language
+// changes, as a binding saying it is. say must be safe to call from any
+// goroutine, and say the same message again given another language.
+func Say(say func(locale string) string) string {
+	s := say(Locale())
+	if h := i18nlink.Said.Load(); h != nil {
+		(*h)(s, i18nlink.LocaleReads.Load(), say)
+	}
+	return s
 }
 
 func init() {

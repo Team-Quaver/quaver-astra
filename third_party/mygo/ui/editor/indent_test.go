@@ -175,8 +175,8 @@ func newDetectTest(t *testing.T, lang, text string) *editorTest {
 		st.Buffer.SetLanguage(LanguageNamed(lang))
 	}
 	ct := &editorTest{t: t, st: st}
-	ct.tt = ui.NewTester(func(c *ui.Context) {
-		View(c, st).Fill().AutoFocus()
+	ct.tt = newTester(func() {
+		focus(View(st).Style(fillStyle))
 	}, 600, 400)
 	if len(sels) > 0 {
 		st.SetSelections(sels...)

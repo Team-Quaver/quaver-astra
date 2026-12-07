@@ -1,206 +1,290 @@
 # Layout
 
-Elements lay out their children with flexbox, as in CSS, or in a
-[grid](grid.md), in device-independent pixels (DIPs):
+Elements lay out their children with flexbox in device-independent pixels
+(DIPs). Layout properties are style attributes of package `style` (imported as
+`s`):
 
 ```go
-ui.Row(c).Gap(8).Padding(12).Children(func() {
-	ui.Icon(c, folder)
-	ui.Text(c, "Documents").Grow(1)
-	ui.Text(c, "12 items").TextColor(c.Theme().TextMuted)
+ui.Row().Style(s.Gap(8), s.Padding(12)).Children(func() {
+	ui.Icon(folder)
+	ui.Text("Documents").Style(s.Grow(1))
+	ui.Text("12 items").Style(s.TextColor(s.Palette.TextMuted))
 })
 ```
 
 ## Containers
 
-- `ui.Column` stacks its children from top to bottom and stretches them to
-  its width; `ui.Box` is a column too. `ui.Row` places them from left to
-  right and centers them vertically. `Reverse` lays them out the other
-  way, from the right or the bottom, as CSS's `row-reverse` and
-  `column-reverse`.
-- `ui.Spacer` takes the free space of its row or column, pushing its
-  siblings apart, and `ui.Divider` draws a thin line across its row or
-  column. `Dividers(width, color)` draws a line between each two children
-  of a row, a column or a [list](list.md), in the middle of the gap
-  between them, which it does not widen: give the element a `Gap` at
-  least as wide.
-- `ui.Grid` lays its children out in columns and rows: see
-  [Grid](grid.md). Containers that scroll are [scroll views](scroll.md),
-  and [lists](list.md) build only the rows in view.
+- `ui.Column()` stacks its children from top to bottom and stretches them
+  across its width (`s.Direction(s.Vertical)`, `s.Align(s.Stretch)`).
+  `ui.Box()` is a column too.
+- `ui.Row()` lays its children out side by side and centers them
+  vertically (`s.Direction(s.Horizontal)`, `s.Align(s.Center)`).
+- `ui.Spacer()` takes the free space along its parent's direction
+  (`s.Grow(1)`), pushing siblings apart.
+- `ui.Divider()` draws a 1 DIP line across its parent's direction.
+- `ui.ScrollView()` scrolls its children vertically (`s.Overflow(s.Scroll)`):
+  as high as they are, scrolling where its parent has less room; give it
+  `s.Grow(1)` to fill the room its parent leaves. For long collections, [`List`](list.md), [`Table`](table.md),
+  [`Tree`](tree.md) and [`GridView`](grid-view.md) mount only the rows in
+  view.
+
+Any element can set `s.Direction(s.Horizontal)` or
+`s.Direction(s.Vertical)` in its style. `s.Reverse(true)` lays the children out the other way, a
+row from its end and a column from its bottom, as CSS's `row-reverse` and
+`column-reverse`: `Justify`'s `s.Start` is then the end or the bottom.
 
 ## Sizes
 
-- `Width`, `Height` and `Size` set sizes; `WidthPercent` and `HeightPercent`
-  take a share of the parent; `MinWidth`, `MaxWidth`, `MinHeight` and
-  `MaxHeight` bound them, and their `Percent` forms by a share of the
-  parent. An element with both takes the larger minimum and the smaller
-  maximum, as CSS's `max-width: min(78%, 34rem)` does a chat bubble's:
-  `MaxWidthPercent(78).MaxWidth(544)`. `Fill`, `FillWidth` and
-  `FillHeight` take the parent's whole content box. In a [grid](grid.md#sizing-children), a child's percentages
-  are of its cell.
-- `Grow(1)` gives an element the free space along its parent's direction,
-  like `flex: 1`: a list that fills the rest of a window, or a `Spacer` that
-  pushes the elements after it to the end. `Shrink`, `Basis` and
-  `BasisPercent` work as in CSS.
-- `AspectRatio` keeps an element's proportions.
+The size attributes (`s.Width`, `s.Height`, `s.MinWidth`, `s.MaxWidth`,
+`s.MinHeight`, `s.MaxHeight`) take a `s.Length`:
+
+- A positive number is DIPs: `s.Width(240)`.
+- `s.Width(0)` sets 0 DIPs, as `s.Px(0)` does.
+- `s.Percent(p)` takes a percentage of the parent's content box (when
+  bounded).
+- `s.Fill` takes 100% of the parent's content box.
+- `s.Auto` sizes to the element's content (the default).
+
+```go
+var card = s.Of(
+	s.Width(s.Fill),
+	s.MaxWidth(540),
+	s.MinWidth(0),
+)
+```
+
+- `Grow` (`float32`) gives the element a share of remaining space along
+  its parent's direction, starting from none of its own, like CSS's
+  `flex: 1`.
+- `Basis` is the size the element starts from along its parent's
+  direction before it grows or shrinks, like CSS's `flex-basis`:
+  `s.Basis(120)`, or `s.Basis(s.Percent(50))` of the parent.
+- `Shrink` (`float32`, 1 unless set) is the element's share of what the
+  children give up where space is tight, in proportion to its size, like
+  CSS's `flex-shrink`. `s.NoShrink(true)`, as `s.Shrink(0)`, keeps the
+  element from shrinking below its size.
+- In a row too narrow for its children, the children shrink, but none
+  below the `Width` it sets or its widest word, as CSS's `min-width:
+  auto`: a button's label stays whole, a text wraps between its words, and
+  a word wider than the room overflows rather than break. `MinWidth` sets
+  that floor instead, and `s.MinWidth(0)` lets the element shrink to
+  nothing. A text that does not wrap (`NoWrap`) keeps its whole width; a
+  text `SingleLine` keeps on one line shrinks to nothing, cut with an
+  ellipsis, and one `MaxLines` cuts keeps its widest word, as one that
+  wraps.
+- In a column too short for its children, they shrink, but none below the
+  height of its content, unless it grows, scrolls, clips or sets
+  `MinHeight`.
+
+Borders and padding are included within an element's `Width` and `Height`
+(`box-sizing: border-box`).
+
+`AspectRatio` makes the height the width divided by it, as CSS's
+`aspect-ratio`, and, where the parent sizes the element's width to its
+content, as a column does, the width a `Height` it sets times it:
+
+```go
+ui.Image(poster).Style(s.Width(s.Fill), s.AspectRatio(16.0/9))
+```
 
 ## Spacing
 
-`Gap` spaces the children, `GapX` and `GapY` horizontally and vertically
-apart; `Padding` and `Margin` take one, two or four values, as in CSS, and
-`PaddingX`, `PaddingY`, `MarginX` and `MarginY` two sides. A margin of
-`ui.Auto` takes the free space on its side, as in CSS: `Margin(0, ui.Auto)`
-centers an element in a column, and `Margin(0, 0, 0, ui.Auto)` sends a
-row's child, and those after it, to the right.
+- `Padding` (`s.Edges`) sets the room inside the element's border around
+  its children, built with `s.Pad`: one value for all four sides
+  (`s.Pad(12)`), two for vertical and horizontal (`s.Pad(8, 16)`), or four
+  for top, right, bottom and left (`s.Pad(8, 12, 8, 16)`). `s.Pad(0)`
+  clears padding explicitly.
+- `Gap` (`float32`) sets the space between children along the container's
+  direction, between the lines of a wrapping container, and between the
+  columns and rows of a [grid](grid.md). `GapX` and `GapY` set the room
+  horizontally and vertically over it: a row's `GapX` is between its
+  children, its `GapY` between its lines.
+- `Margin` (`s.Edges`, built with `s.Pad` too) is the room outside the
+  element's border, which its parent keeps around it, adding to the gap.
+  A side of `s.AutoMargin` takes the room left on it, as CSS's
+  `margin: auto`: a left margin of `s.AutoMargin` pushes the element and
+  those after it to the end of a row.
 
-`PaddingTop`, `PaddingRight`, `PaddingBottom` and `PaddingLeft` set one
-physical edge, as do `MarginTop`, `MarginRight`, `MarginBottom` and
-`MarginLeft`. For example, `Padding(12).PaddingTop(4)` gives the top
-4 DIPs of padding and each other side 12. `MarginLeft(ui.Auto)` takes
-free space on the left in either direction.
+```go
+ui.Row().Style(s.Gap(8)).Children(func() {
+	ui.Text("Inbox")
+	ui.Button("Compose").Style(s.Margin(0, 0, 0, s.AutoMargin))
+})
+```
 
-`PaddingStart` and `PaddingEnd`, `MarginStart` and `MarginEnd`, and
-`BorderStartWidth` and `BorderEndWidth` set the side lines start on and
-the other one: the left and the right, or the right and the left of an
-element laid out [right to left](right-to-left.md), as CSS's logical
-properties do. `MarginStart(ui.Auto)` sends a row's child to its end in
-either direction.
+`Element.Dividers` draws a line between each two children of a row or a
+column, in the middle of the gap between them (give it a `Gap` at least
+as wide), as CSS's `column-rule`; a row that wraps draws them between the
+children of each line, and a [List](list.md) below each row but the last:
 
-When physical and logical padding or margin setters resolve to the same
-edge, the last call wins. Set an explicit `Direction` before mixing them.
-For example, `Direction(ui.RightToLeft).PaddingStart(12).PaddingRight(4)`
-sets the right padding to 4 DIPs.
+```go
+ui.Row().Style(s.Gap(13)).Dividers(s.Rule{Width: 1, Color: s.Palette.Border})
+```
+
+## Wrapping
+
+`s.Wrap(true)` breaks the children onto more lines where they do not fit
+along the direction, as tags and chips do. Each line is as high as its
+highest child, children grow (`Grow`) into the room left on their own
+line, and `AlignContent` places the lines across the direction: `s.Start`
+(the default), `s.Center`, `s.End`, `s.Stretch` (the lines share the room
+left) or the spaces. A [token field](token-field.md)'s chips wrap so.
+`s.WrapReverse(true)` stacks the lines the other way: up in a row, toward
+the start in a column.
+
+```go
+var tags = s.Of(s.Direction(s.Horizontal), s.Wrap(true), s.GapX(6), s.GapY(4))
+
+ui.Row().Style(tags).Children(func() {
+	ui.For(app.tags, func(t string) string { return t }, func(t string) {
+		ui.Badge(t)
+	})
+})
+```
 
 ## Alignment
 
-`Justify` places the children along the direction (`Start`, `Center`,
-`End`, `SpaceBetween`, `SpaceAround`, `SpaceEvenly`), `AlignItems` across
-it (`Start`, `Center`, `End`, `Stretch`, `Baseline`), `AlignSelf` one child; `Center`
-centers them both ways. `Start` is the left of a row and the top of a
-column, and the right of an element laid out
-[right to left](right-to-left.md), which lays a row out from there. `Wrap` wraps a row onto more lines, which
-`WrapReverse` stacks upward, and `AlignContent` places those lines (as
-`Justify` places children, or `Stretch`).
+One alignment type, `s.Align`, serves `Align`, `Justify` and `AlignSelf`:
 
-`Baseline` lines up the first lines of text of a row's children, as a
-large price beside its small unit, and the row is as high as that takes.
-The baseline of a box is that of its first child (in a row, of its first
-child aligned by its baseline), and a child without text lines up its
-bottom, as in CSS:
+- **`Justify`** places children along the container's direction:
+  `s.Start` (default), `s.Center`, `s.End`, `s.SpaceBetween`,
+  `s.SpaceAround` and `s.SpaceEvenly`.
+- **`Align`** places children across the container's direction:
+  `s.Stretch` (default for columns), `s.Start`, `s.Center` (default for
+  rows) and `s.End`.
+- **`AlignSelf`** overrides the parent's `Align` for a single child.
+- **`s.Baseline`**, as a row's or a grid's `Align` or a child's `AlignSelf`, lines up
+  the first lines of text of the children, as CSS's `baseline`: a label
+  beside a larger number, or text beside a field. A child without text
+  lines up its first child's baseline, or its bottom.
 
 ```go
-ui.Row(c).AlignItems(ui.Baseline).Gap(4).Children(func() {
-	ui.Text(c, "$42").FontSize(40)
-	ui.Text(c, "/month").TextColor(t.TextMuted)
+ui.Column().Style(
+	s.Width(s.Fill),
+	s.Height(s.Fill),
+	s.Align(s.Center),
+	s.Justify(s.Center),
+	s.Gap(12),
+).Children(func() {
+	ui.Text("Welcome")
+	ui.PrimaryButton("Continue").OnClick(next)
 })
 ```
 
 ## Positioning
 
-`Absolute` takes an element out of the flow, placed with `Top`, `Right`,
-`Bottom` and `Left` in its parent, in DIPs or with `TopPercent` and the
-like; automatic margins center it between the sides it is placed from. As
-in CSS, they are measured from just inside the parent's border, whatever
-its padding: in a box with a border 1 DIP wide, `Top(0)` is 1 DIP below
-the box's top edge. `Start` and `End` (and `StartPercent`, `EndPercent`)
-place it from the side lines start on and from the other, which are the
-right and the left [right to left](right-to-left.md). On an element in the
-flow, `Top` and the others move
-it from where the layout put it, without moving its siblings, as CSS's
-relative positioning does: a badge raised a little above its text.
-`Sticky` makes them hold an element in the flow inside the scroll
-container around it instead, as CSS's `position: sticky` (see [Scroll
-view](scroll.md#sticky-elements)).
+`s.Position(s.Absolute)` takes an element out of its parent's flow and
+places it by `Top`, `Right`, `Bottom` and `Left` (`s.Length`, measured
+from the parent's edges):
 
 ```go
-ui.Box(c).Size(40, 40).Children(func() {
-	ui.Icon(c, bell).FontSize(24)
-	ui.Badge(c, "3").Absolute().Top(-4).Right(-6)
+ui.Box().Style(s.Width(44), s.Height(44), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+	ui.Icon(bell).Style(s.FontSize(24))
+	ui.Badge("3").Style(s.Position(s.Absolute), s.Top(0), s.Right(0))
 })
 ```
 
-`Attach(at, self)` takes an element out of the flow too, and puts a point
-of it (`self`) on a point of its parent's box (`at`): a corner, the middle
-of a side or the center, as `ui.AnchorTopRight` or `ui.AnchorCenter`, or
-one on the side lines start or end on, as `ui.AnchorTopEnd`, which is on
-the left right to left. The
-element keeps its own size, and `Top`, `Right`, `Bottom` and `Left` move
-it from there:
+An inset below 0 places it past the parent's edge, as a badge hanging
+over a corner: `s.Top(-6), s.Right(-6)`; `s.Offset(-6)` is such an
+`s.Length`.
+
+`Start` and `End` place it from the left and the right, swapped right to
+left, over `Left` and `Right`. Placed from both sides, automatic margins
+(`s.AutoMargin`) take the room left between them: on both sides they
+center it, as CSS's.
+
+On an element in the flow, `Top` and the others move it from where the
+layout put it, without moving its siblings, as CSS's relative positioning
+does: a badge raised a little above its text.
+
+`Attach` takes the element out of the flow too and puts a point of it on
+a point of its parent's padding box, which `Top`, `Right`, `Bottom` and
+`Left` then move it from: `s.Attach(at, self)` with anchors such as
+`s.AnchorTopRight` and `s.AnchorCenter`, or `s.AnchorTopEnd` and
+`s.AnchorStart`, which follow the direction.
 
 ```go
-ui.Box(c).Children(func() {
-	ui.Avatar(c, "Ada Lovelace", nil)
-	// Centered on the avatar's top right corner, whatever its size.
-	ui.Badge(c, "3").Attach(ui.AnchorTopRight, ui.AnchorCenter)
-})
-ui.Box(c).Fill().Children(func() {
-	ui.PrimaryButton(c, "New").Attach(ui.AnchorBottomRight, ui.AnchorBottomRight).Right(16).Bottom(16)
-})
+// A badge centered on the top right corner of its parent.
+ui.Badge("3").Style(s.Attach(s.AnchorTopRight, s.AnchorCenter))
 ```
 
-## Paint order
-
-Siblings paint in the order they are built, those in the flow first and
-the absolute and sticky ones over them, and a later one takes the pointer
-where they overlap. `ZIndex` changes that order without moving the element
-in the tree, as CSS's `z-index`: siblings with a higher value paint over
-those with a lower one and take the pointer first, those with the same
-value keep the order above, and the default is 0. A negative value puts an
-element under its siblings, over its parent's background. The layout, the
-order `Tab` moves the focus in and what assistive technology reads still
-follow the tree, which is why reordering the children is no substitute.
+`s.Position(s.Sticky)` leaves the element in the flow and holds it inside
+the scroll containers around it while its parent shows, as CSS's
+`position: sticky`: `Top`, `Right`, `Bottom` and `Left` (or `Start` and
+`End`) say how far in from their edges it stays. A section's header stays
+at the top of a list while its rows scroll under it, and the next header
+pushes it away. A sticky element paints above the content that scrolls.
 
 ```go
-// Overlapping avatars, the first on top.
-ui.Row(c).Children(func() {
-	for i, u := range users {
-		a := ui.Avatar(c, u.Name, u.Photo).ZIndex(len(users) - i)
-		if i > 0 {
-			a.Margin(0, 0, 0, -8)
-		}
+ui.ScrollView().Style(s.Grow(1)).Children(func() {
+	for _, day := range days {
+		ui.Column().Children(func() {
+			ui.Text(day.Title).Style(s.Position(s.Sticky), s.Top(0), s.Background(s.Palette.Background))
+			for _, ev := range day.Events {
+				eventRow(ev)
+			}
+		})
 	}
 })
+```
 
-// A cell growing over its neighbours while the pointer is over it.
-cell := ui.Box(c).Size(80, 80)
-if cell.Hovered() {
-	cell.Scale(1.2, 1.2).ZIndex(1)
+Siblings paint in the order they were made, and later ones take the
+pointer first where they overlap. `ZIndex` orders an element among its
+siblings, as CSS's `z-index`: a higher value paints above them and takes
+the pointer first, a negative one paints under them, still above the
+parent's background. The layout, Tab and assistive technology follow the
+tree.
+
+```go
+// Stacked avatars, the first on top.
+for i, u := range users {
+	ui.Image(u.Avatar).Style(s.ZIndex(int16(len(users)-i)), s.Margin(0, 0, 0, -8))
 }
 ```
 
-The order is among siblings alone: the element moves with all that is
-inside it, still clipped by its parent, and is never mixed with the
-elements of other parents, as if each z-index other than 0 made a CSS
-stacking context. Raising a card inside a column does not lift it over the
-next column; raise the column. The window's content stays under its
-[overlays](overlays.md), and overlays keep the order they open in. The copy
-of an element leaving with its [`Exit`](transitions.md) keeps the z-index
-the element had, under its siblings of the same one: a toast raised over the
-page fades out over it.
+## Overflow and visibility
 
-## Clipping and visibility
+- **`Overflow`** controls children that extend past the box: `s.Visible`
+  (default), `s.Clip` (clips to the box's rounded corners), `s.ClipX` and
+  `s.ClipY` (clip at the left and right edges only, or the top and bottom
+  only), `s.Scroll` (vertical scrolling), `s.ScrollX` (horizontal
+  scrolling) and `s.ScrollBoth`. In a row, what clips sideways or scrolls
+  shrinks below the width of its content.
+- **`s.Invisible(true)`** hides the element and its children, which keep
+  their room but paint nothing and take neither the pointer, the focus nor
+  assistive technology, as CSS's `visibility: hidden`.
+- **`Element.Hidden(v)`** hides an element and its children while `v`
+  (a `bool`, signal, memo or function) is true: it takes no room, paints
+  nothing, takes no input, and is hidden from assistive technology, while
+  preserving its state, scroll position and signals for when it shows
+  again. By contrast, `ui.Show` mounts and disposes its branch's elements
+  each time the condition flips.
 
-- `Clip` cuts its children to its rounded box, inside its border, which it
-  draws over them; `ClipX` and `ClipY` clip only on the sides or above and
-  below.
-- `Invisible` hides an element and its children, which keep their room
-  but draw nothing and take neither the pointer nor the focus, as CSS's
-  `visibility: hidden`.
-- `Hidden(true)` hides them and takes their room away too, as CSS's
-  `display: none`: the siblings close up, with no gap left for it, and
-  assistive technology does not read it. Unlike not building the element,
-  it keeps the state of what is inside it, a scroll offset, text being
-  edited, an animation, for when `Hidden(false)` shows it again. The focus
-  leaves it as it hides, and what is attached to it (`AttachTo`) hides with
-  it.
+```go
+ui.Column().Hidden(func() bool { return !showDetails.Get() }).Children(func() {
+	ui.TextArea(notes)
+})
+```
 
-  ```go
-  ui.Column(c).Hidden(!app.showDetails).Children(func() {
-  	ui.TextArea(c, &app.notes)
-  })
-  ```
-- `Debug` outlines an element and everything inside it, with their padding
-  and margins, to see why the layout is what it is. The
-  [inspector](inspector.md) shows the boxes of every element, and why.
-- Elements move, resize and recolor smoothly with a
-  [transition](transitions.md).
+To inspect layout boxes, padding and gaps live, open the
+[inspector](inspector.md#showing-layouts) and toggle a container's layout
+overlay, or call `Debug()` on an element to outline it and every
+element inside it, with their padding and margins. To animate size or
+position changes, see [Motion](motion.md).
+
+## Grids
+
+`Columns` and `Rows` lay the children out in a grid, as CSS grid does,
+with tracks of DIPs, shares of the room and content: see [Grid](grid.md).
+
+```go
+var cards = s.Of(s.Columns(s.Repeat(3, s.Fr(1))), s.Gap(12))
+```
+
+## Right to left
+
+`Padding`, `Margin` and `Borders` made with `.Logical()`, as
+`s.Pad(0, 16, 0, 0).Logical()`, have their right as the end and their left
+as the start: right to left, they swap. `Start` and `End` do the same for
+positions, and the anchors ending in `Start` and `End` for `Attach`. See
+[Right to left](right-to-left.md).

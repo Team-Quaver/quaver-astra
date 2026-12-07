@@ -97,7 +97,10 @@ async function bookNav(readmeFile: string, overview: { title: string; item: NavI
   let heading = ""
   for (const node of parsed.children) {
     if (node.type === "heading" && node.depth === 2) heading = toString(node)
-    if (node.type === "list" && heading) sections.push({ title: heading, items: navItems(node, base) })
+    if (node.type !== "list" || !heading) continue
+    // A list of prose, as the bullets of "The model", links no page.
+    const items = navItems(node, base)
+    if (items.length) sections.push({ title: heading, items })
   }
 
   const book = bookOf(overview.item.slug!)

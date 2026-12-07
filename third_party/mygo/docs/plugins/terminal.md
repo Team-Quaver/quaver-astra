@@ -15,6 +15,7 @@ Make a terminal, which starts its program, and show it in a window:
 import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -26,8 +27,8 @@ func main() {
 		}
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title: "Terminal",
-			Content: ui.View(func(c *ui.Context) {
-				terminal.View(c, term).Fill().AutoFocus()
+			Content: ui.View(func() {
+				terminal.View(term).Style(s.Width(s.Fill), s.Height(s.Fill)).Focus()
 			}),
 		})
 		win.OnClosed(func() { term.Close() })
@@ -41,8 +42,9 @@ func main() {
 The [terminal example](../../examples/terminal) shows this app. Its window
 uses the shell's title and closes when the shell exits.
 
-`terminal.View` is an element like any other: size it with `Fill` or
-`Grow`, and put it next to other elements, as in a pane of an editor. Its
+`terminal.View` is an element like any other: size it with `Style`
+(`s.Width(s.Fill)`, `s.Height(s.Fill)`, or `Grow`), and put it next to other
+elements, as in a pane of an editor. Its
 size sets the terminal's, in cells of its font, and a click gives it the
 keyboard focus. A terminal shows in one view at a time. Its program starts
 once a view first shows it, so that it draws its first screen at the
@@ -122,7 +124,7 @@ The terminal does what terminal apps do:
   and is refused by default, with an empty clipboard for OSC 52 and an
   EPERM status for OSC 5522; `ClipboardRead` allows it or asks the app
   first (see [Options](#options)). The clipboard is read, and the answer
-  written, on the main thread as the view builds a frame, so what the
+  written, on the main thread when the view refreshes, so what the
   program reads is what the clipboard held then, not when it asked.
 - **Scrolling**: the wheel and the touchpad scroll the scrollback, as do
   Shift+Page Up and Shift+Page Down. Full-screen programs get the wheel as
@@ -134,10 +136,11 @@ The terminal does what terminal apps do:
 - **Links**: Command+click (Control+click elsewhere) opens a hyperlink a
   program printed (OSC 8), or a URL printed as text, even while a program
   takes the mouse; the pointer is a hand over them while Command is held.
-- Shortcuts of the app come first: Command shortcuts on macOS are never
-  sent to the program, and keys that the window or an element around the
-  terminal handles with `Shortcut`, or that a menu of the app has as its
-  key equivalent on macOS, go there.
+- The terminal comes before the app's shortcuts: a key goes to `OnKey`,
+  the keybinds and the program, and only the keys they leave go on to the
+  window's shortcuts (`ui.Shortcut`). Command keys on macOS other than
+  the keybinds' are never sent to the program, and go to the app's
+  shortcuts and menus.
 
 ## Options
 
@@ -243,8 +246,8 @@ term, err := terminal.New(terminal.Options{
   (Ghostty asks by default, but a terminal that asks needs a view), or
   `ClipboardAllow` to answer with what the clipboard holds, or
   `ClipboardAsk` to ask the app first. The clipboard is read and the
-  answer written on the main thread, as the view builds its next frame,
-  which is also the frame the terminal's own prompt shows in: a read of a
+  answer written on the main thread when the view refreshes,
+  which is also when the terminal's own prompt shows: a read of a
   terminal no view shows waits, and one of a closed terminal is never
   answered.
 - `OnClipboardRequest` asks the app before a program reads the clipboard,
@@ -422,9 +425,9 @@ menu's Clear does it too; `Terminal.ClearScreen` does the same from code,
 and `Terminal.ClearScrollback` clears the scrollback alone.
 `ActionIgnore` takes the key and does nothing.
 
-A key goes first to the app's shortcuts, then to `OnKey`, then to the
-keybinds, then to the program. The context menu shows the keys bound to
-its items.
+A key goes first to `OnKey`, then to the keybinds, then to the program;
+the keys they leave go on to the window's shortcuts. The context menu
+shows the keys bound to its items.
 
 ## Fonts
 
@@ -442,7 +445,7 @@ term, err := terminal.New(terminal.Options{Font: terminal.Font{
 }})
 ```
 
-- `Family` is a list of families, as `ui.Element.Font` takes it: the
+- `Family` is a list of families, as `s.Font` takes it: the
   system's monospaced font when empty. Characters the fonts lack come
   from the system's fallback fonts. A font the app carries, rather than
   one the user installed, is added with `ui.RegisterFont`, its styles
@@ -569,8 +572,8 @@ The terminal's methods are safe from any goroutine:
   `Text` (the screen and its scrollback) read the terminal.
 - `HoveredLink` returns the link Command (Control elsewhere) is held over
   in the view, as `OpenLink` takes it, whether it is a file path, and the
-  rectangle of its cells relative to the view: read it after `View` to
-  show a preview of the link over the view.
+  rectangle of its cells relative to the view; `Options.OnHoverLink`
+  tells it as it changes, to show a preview of the link over the view.
 - `SetFont` and `SetTheme` change the font and the colors; `SetFont` also
   sets the size a zoom resets to, and drops the zoom.
 - `Resize` sets the size of a terminal no view shows, and `Snapshot`
@@ -732,7 +735,10 @@ func TestShell(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill().AutoFocus() }, 640, 400)
+	tt := ui.NewTester(func() {
+		terminal.View(term).Style(s.Width(s.Fill), s.Height(s.Fill)).Focus()
+	}, 640, 400)
+	tt.Frame() // the view refreshes from what it laid out
 	tt.Type("echo hello")
 	tt.Key(0, ui.KeyEnter)
 	for !strings.Contains(term.Text(), "\nhello") {

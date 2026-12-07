@@ -35,6 +35,7 @@ class WireWriter {
     fun string(v: String) = bytes(v.toByteArray(Charsets.UTF_8))
     fun strings(v: List<String>) { uvarint(v.size.toLong()); for (s in v) string(s) }
     fun floats(v: DoubleArray) { uvarint(v.size.toLong()); for (f in v) float(f) }
+    fun bools(v: BooleanArray) { uvarint(v.size.toLong()); for (b in v) bool(b) }
     fun toByteArray(): ByteArray = buf.copyOf(size)
 }
 
@@ -83,6 +84,10 @@ class WireReader(private val buf: ByteArray) {
     fun floats(): DoubleArray {
         val n = minOf(uvarint().toInt(), (buf.size - at) / 8).coerceAtLeast(0)
         return DoubleArray(n) { float() }
+    }
+    fun bools(): BooleanArray {
+        val n = minOf(uvarint().toInt(), buf.size - at).coerceAtLeast(0)
+        return BooleanArray(n) { bool() }
     }
 }
 
@@ -371,12 +376,14 @@ class PushWindowCall(
     @JvmField var child: Long = 0L,
     @JvmField var title: String = "",
     @JvmField var animated: Boolean = false,
+    @JvmField var hideTabs: Boolean = false,
 ) {
     constructor(r: WireReader) : this() {
         parent = r.int()
         child = r.int()
         title = r.string()
         animated = r.bool()
+        hideTabs = r.bool()
     }
 }
 
@@ -394,11 +401,13 @@ class SetStackCall(
     @JvmField var id: Long = 0L,
     @JvmField var titles: List<String> = emptyList(),
     @JvmField var keys: List<String> = emptyList(),
+    @JvmField var hideTabs: BooleanArray = BooleanArray(0),
 ) {
     constructor(r: WireReader) : this() {
         id = r.int()
         titles = r.strings()
         keys = r.strings()
+        hideTabs = r.bools()
     }
 }
 
@@ -1323,7 +1332,7 @@ interface HostCalls {
     /** shows Child over Parent in Parent's stack, under a bar with its Title and a back button */
     fun pushWindow(c: PushWindowCall)
     fun popWindow(c: PopWindowCall)
-    /** a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming */
+    /** a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. HideTabs tells, per screen, that the bar of tabs hides while it shows. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming */
     fun setStack(c: SetStackCall): SetStackReply
     /** the surface shows the page of the stack's last screen, after SetStack or StackPopped */
     fun stackShown(c: StackShownCall)

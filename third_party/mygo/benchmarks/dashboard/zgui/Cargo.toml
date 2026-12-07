@@ -1,0 +1,17 @@
+[package]
+name = "zgui-bench"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Its own workspace, so the zgui stack resolves apart from every other app.
+[workspace]
+
+[dependencies]
+zgui = { git = "https://github.com/zortax/zgui", branch = "main" }
+zgui-ui = { git = "https://github.com/zortax/zgui", branch = "main" }
+zgui-ui-tokens = { git = "https://github.com/zortax/zgui", branch = "main" }
+
+[profile.release]
+debug = 1

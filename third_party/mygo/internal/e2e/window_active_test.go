@@ -21,9 +21,10 @@ func TestWindowActive(t *testing.T) {
 	w.Page().LoadHTML(`<body>page</body>`, "")
 	waitFor(t, w, "document.body")
 	var active atomic.Bool
-	native := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, X: 400, Y: 40, Content: ui.View(func(c *ui.Context) {
-		active.Store(c.WindowActive())
-		ui.Text(c, "native")
+	native := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, X: 400, Y: 40, Content: ui.View(func() {
+		on := ui.Current().WindowActive()
+		ui.Effect(func() { active.Store(on.Get()) })
+		ui.Text("native")
 	})})
 
 	native.Focus()

@@ -2,6 +2,7 @@ package editor
 
 import (
 	"sort"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/internal/platform"
 )
@@ -16,7 +17,7 @@ import (
 // accessView returns the part of the content the last frame showed, and
 // false when it did not paint the editor as built, as one out of view.
 func (ed *editor) accessView() (y0, y1 float64, ok bool) {
-	if ed.r.W <= 0 || ed.r.H <= 0 || ed.paintedBuild != ed.builds {
+	if ed.r.W <= 0 || ed.r.H <= 0 {
 		return 0, 0, false
 	}
 	if ed.o.fitContent {
@@ -222,4 +223,30 @@ func lineNodeID(parent uint64, deleted bool, line int) uint64 {
 	x *= 0x94d049bb133111eb
 	x ^= x >> 31
 	return max(x, 1)
+}
+
+// accessibility describes the editor to assistive technology, while it
+// reads the window: a text area with its text, the newest selection in
+// runes, and where its lines in view are.
+func (ed *editor) accessibility(n *platform.AccessNode) {
+	n.States |= platform.AccessMultiline
+	if ed.o.readOnly {
+		n.States |= platform.AccessReadOnly
+	}
+	r := &ed.view.text
+	if r.Len() > 4<<20 {
+		// Assistive technology gets the lines in view of a very large text.
+		last := min(r.LineCount()-1, ed.anchorLine+200)
+		n.Value = ed.slice(r.LineStart(ed.anchorLine), r.LineEnd(last))
+		n.LineBoxes = ed.lineBoxes(ed.anchorLine, last)
+		return
+	}
+	n.Value = r.String()
+	n.LineBoxes = ed.lineBoxes(0, r.LineCount()-1)
+	p := ed.primary()
+	n.SelStart = utf8.RuneCountInString(n.Value[:min(p.start(), len(n.Value))])
+	n.SelEnd = n.SelStart + utf8.RuneCountInString(n.Value[min(p.start(), len(n.Value)):min(p.end(), len(n.Value))])
+	if n.Placeholder == "" {
+		n.Placeholder = ed.o.placeholder
+	}
 }

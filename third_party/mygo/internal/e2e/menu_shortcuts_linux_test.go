@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -24,10 +25,10 @@ func TestNativeMenuShortcutsLinux(t *testing.T) {
 		}},
 		{Role: mygo.RoleEditMenu},
 	}))
-	w := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, Content: ui.View(func(c *ui.Context) {
-		c.OnShortcut(ui.Ctrl, ui.KeyC, func() { copied++ })
-		c.OnShortcut(ui.Ctrl, ui.KeyComma, func() { typed++ })
-		ui.Text(c, "shortcuts")
+	w := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, Content: ui.View(func() {
+		ui.Shortcut(ui.Ctrl, ui.KeyC, func() { copied++ })
+		ui.Shortcut(ui.Ctrl, ui.KeyComma, func() { typed++ })
+		ui.Text("shortcuts")
 	})})
 	// A click gives the window the keyboard, which needs no window manager.
 	if !click(w, 50, 50) {
@@ -59,15 +60,12 @@ func TestWebViewEditShortcutLinux(t *testing.T) {
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{{Label: "Edit", Submenu: []*mygo.MenuItem{
 		{Role: mygo.RoleSelectAll, Accelerator: "Ctrl+Shift+Y"},
 	}}}))
-	var view *mygo.WebView
+	view := ui.NewSignal[*mygo.WebView](nil)
 	var frames atomic.Int32
-	w := newWindow(t, mygo.WindowOptions{Width: 400, Height: 300, Content: ui.View(func(c *ui.Context) {
-		frames.Add(1)
-		ui.Column(c).Fill().AlignItems(ui.Stretch).Children(func() {
-			ui.Text(c, "native")
-			if view != nil {
-				ui.WebView(c, view).Grow(1)
-			}
+	w := newWindow(t, mygo.WindowOptions{Width: 400, Height: 300, Content: ui.View(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Draw(countFrames(&frames)).Children(func() {
+			ui.Text("native")
+			webViewSlot(view, style.Grow(1))
 		})
 	})})
 	eventually(t, "a frame", func() bool { return frames.Load() > 0 })
@@ -75,7 +73,7 @@ func TestWebViewEditShortcutLinux(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Update(func() { view = v })
+	mygo.RunOnMain(func() { view.Set(v) })
 	v.Page().LoadHTML(`<textarea id=t>MyGo</textarea><script>window.ready = true</script>`, "")
 	waitForPage(t, v.Page(), "window.ready")
 	if !click(w, 20, 8) {

@@ -189,3 +189,59 @@ func (e *dwrite) endFrame() {
 
 // releaseShaping lets go of all texts kept, as windows go idle.
 func (e *dwrite) releaseShaping() { clear(e.wholes) }
+
+// measureWrappedLines counts the lines text wraps into at width from its
+// one line, kept by wrapWhole, allocating nothing (heightMeasurer). It
+// reports false where shape would not wrap the text from that line, as
+// before the font's first wrappings were checked against DirectWrite's.
+func (e *dwrite) measureWrappedLines(text []rune, style Style, width float32, rtl, wholeWords bool) (int, *Font, bool) {
+	// As shape tries them: short ASCII (including numbers) is put together
+	// otherwise.
+	if !wrapsFromWhole(text, style, nil, width, rtl, wholeWords) || mayBeASCII(text, style, nil, rtl) {
+		return 0, nil, false
+	}
+	family, custom := e.family(style.Family)
+	format := formatKey{style.Family, family, custom, style.weight(), style.Italic, style.FontSize(), style.Lang}
+	f := e.wrapFonts[format]
+	if f == nil || f.disagreed || f.checked < wrapCheckedFirst {
+		return 0, nil, false
+	}
+	kept := e.wholes[wholeKey{format, textHash(e.textSeed, text)}]
+	if kept == nil || kept.whole == nil || !slices.Equal(kept.text, text) {
+		return 0, nil, false
+	}
+	kept.used = e.frame
+	w := kept.whole
+	n := len(text)
+	// As wrapWhole breaks the lines.
+	limit := float64(width) + 1e-3
+	lines := 0
+	for start := 0; start < n; {
+		end, pen, plain := start, w.pens[start], true
+		last := rune(0)
+		for i := start; i < n; {
+			word := i
+			for i < n && text[i] != ' ' {
+				i++
+			}
+			fits := w.pens[i]-pen <= limit
+			plain = plainWord(text[word:i])
+			if !fits {
+				break
+			}
+			if i > word {
+				last = text[i-1]
+			}
+			for i < n && text[i] == ' ' {
+				i++
+			}
+			end = i
+		}
+		if end == start || end < n && (!plain || !breaksAcross(last, text[end])) {
+			return 0, nil, false
+		}
+		lines++
+		start = end
+	}
+	return lines, w.font, true
+}

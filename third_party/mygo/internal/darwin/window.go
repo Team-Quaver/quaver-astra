@@ -227,7 +227,7 @@ func (w *window) create() {
 		content.Origin = NSPoint{}
 	}
 	cls := "MyGoWindow"
-	if o.Panel {
+	if o.Panel || !o.Focusable {
 		// The nonactivating style must be there from the start: the window
 		// server only learns that the window never activates its app from
 		// the style it is created with.
@@ -285,10 +285,19 @@ func (w *window) create() {
 		// NSPanel becomes key only when a view needs it (the default). A
 		// hidden page has no first responder yet: Show would order the
 		// panel front without the keyboard while another app is active.
-		send(w.win, "setBecomesKeyOnlyIfNeeded:", 0)
-	} else if w.modalToFlyout() {
-		// Where its flyout is, over another app in full screen too.
-		behavior = collectionFullScreenAuxiliary | collectionTransient
+		if o.Focusable {
+			send(w.win, "setBecomesKeyOnlyIfNeeded:", 0)
+		}
+	} else {
+		if !o.Focusable {
+			// NSPanel hides when the app deactivates by default; keep a
+			// non-focusable window visible alongside other apps.
+			send(w.win, "setHidesOnDeactivate:", 0)
+		}
+		if w.modalToFlyout() {
+			// Where its flyout is, over another app in full screen too.
+			behavior = collectionFullScreenAuxiliary | collectionTransient
+		}
 	}
 	send(w.win, "setCollectionBehavior:", uintptr(behavior))
 	// A child window takes its parent's level when that is higher.
@@ -1085,12 +1094,19 @@ func (w *window) IsAlwaysOnTop() bool {
 }
 
 func (w *window) Show() {
+	if inputRegionShown != nil {
+		defer inputRegionShown(w)
+	}
 	if w.popover != 0 {
 		w.showPopover()
 		return
 	}
 	if w.opts.Flyout != nil {
 		w.showFlyout(w.flyout.Focusable)
+		return
+	}
+	if !w.opts.Focusable {
+		w.ShowInactive()
 		return
 	}
 	if w.modalToFlyout() {
@@ -1375,6 +1391,9 @@ func (w *window) dismissFlyout() {
 }
 
 func (w *window) ShowInactive() {
+	if inputRegionShown != nil {
+		defer inputRegionShown(w)
+	}
 	if w.popover != 0 {
 		w.showPopover()
 		return
@@ -1391,6 +1410,9 @@ func (w *window) ShowInactive() {
 }
 
 func (w *window) Hide() {
+	if inputRegionShown != nil {
+		defer inputRegionShown(w)
+	}
 	if w.popover != 0 {
 		w.hidePopover()
 		return
@@ -1455,6 +1477,9 @@ func (w *window) Focus() {
 		w.Show() // the key window only when it takes the keyboard
 		return
 	}
+	if !w.opts.Focusable {
+		return
+	}
 	w.hiddenWithParent, w.hidMiniaturized = false, false
 	send(w.win, "makeKeyAndOrderFront:", 0)
 	if w.opts.Panel {
@@ -1466,6 +1491,9 @@ func (w *window) Focus() {
 
 func (w *window) Blur() { send(w.win, "orderBack:", 0) }
 func (w *window) IsFocused() bool {
+	if !w.opts.Focusable {
+		return false
+	}
 	return sendBool(w.win, "isKeyWindow")
 }
 
@@ -1685,11 +1713,11 @@ func (w *window) SetActiveAppearance(v bool) {
 // effectState returns the NSVisualEffectState of the window's material: a
 // window's follows its active state, as AppKit's sidebars do, and fades to
 // an opaque gray while the window is not the one the user's input goes to.
-// Panels and flyouts float over whatever app is in front, never active as
-// AppKit tells it, and keep theirs active, as SetActiveAppearance keeps a
-// window's.
+// Panels, flyouts and non-focusable windows float over whatever app is in
+// front, never active as AppKit tells it, and keep theirs active, as
+// SetActiveAppearance keeps a window's.
 func (w *window) effectState() uintptr {
-	if w.keepActive || w.opts.Panel || w.opts.Flyout != nil {
+	if w.keepActive || w.opts.Panel || w.opts.Flyout != nil || !w.opts.Focusable {
 		return 1 // NSVisualEffectStateActive
 	}
 	return 0 // NSVisualEffectStateFollowsWindowActiveState
@@ -2572,7 +2600,10 @@ func registerWindowClasses() {
 	// activating the app, and is never the main window.
 	classDef("MyGoPanel", "NSPanel", nil, []objc.MethodDef{
 		method("orderWindow:relativeTo:", orderWindowRelativeTo("MyGoPanel")),
-		method("canBecomeKeyWindow", func(self id, _ objc.SEL) bool { return true }),
+		method("canBecomeKeyWindow", func(self id, _ objc.SEL) bool {
+			w := theBackend.byNSWindow[self]
+			return w == nil || w.opts.Focusable
+		}),
 		method("canBecomeMainWindow", func(self id, _ objc.SEL) bool { return false }),
 		// NSPanel closes on an Escape its content leaves (cancelOperation:),
 		// past windowShouldClose: MyGo closes it then, as the user closing
@@ -2700,7 +2731,13 @@ func registerWindowClasses() {
 				}
 			}),
 			method("windowDidChangeOcclusionState:", func(self id, _ objc.SEL, n id) {
-				if w := b().windowFor(self); w != nil && w.surface != nil {
+				w := b().windowFor(self)
+				if w != nil && inputRegionShown != nil {
+					// The window was ordered in or out, by Show and Hide,
+					// with its parent, (de)miniaturized or with the app.
+					inputRegionShown(w)
+				}
+				if w != nil && w.surface != nil {
 					if w.popover != 0 {
 						// Its popover's window, from the notification
 						// center (adoptPopoverWindow).

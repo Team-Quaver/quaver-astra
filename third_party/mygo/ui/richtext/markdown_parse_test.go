@@ -9,7 +9,6 @@ import (
 
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/markdown"
 )
 
 // dump writes the paragraphs of t, their styles and runs, to compare.
@@ -36,7 +35,7 @@ func TestParseMarkdown(t *testing.T) {
 	// Markdown has no alignment.
 	var paras []Paragraph
 	for _, p := range want.Paragraphs() {
-		p.Style.Align = ui.Start
+		p.Style.Align = AlignStart
 		paras = append(paras, p)
 	}
 	want = TextOf(paras...)
@@ -172,34 +171,24 @@ func normalize(t Text) []Paragraph {
 	return out
 }
 
-// TestPasteFromMarkdownView copies a Markdown view's selection and pastes
-// it into the editor with its formatting, through HTML, and pastes the
-// Markdown that Markdown apps copy.
-func TestPasteFromMarkdownView(t *testing.T) {
-	src := "## Plan\n\nSome **bold** and `code`.\n\n- [x] done\n"
-	view := ui.NewTester(func(c *ui.Context) { markdown.View(c, src, nil) }, 500, 300)
-	view.Click("Plan")
-	view.Key(ui.Cmd, ui.KeyA)
-	view.Key(ui.Cmd, ui.KeyC)
-	data := view.ClipboardData()
-	for _, f := range []transfer.Format{transfer.Text, transfer.HTML, transfer.Markdown} {
-		if _, err := data.Read(f); err != nil {
-			t.Fatalf("no %s copied", f)
-		}
-	}
+// TestPasteHTMLAndMarkdown pastes a text's HTML and the Markdown that
+// Markdown apps copy, with its formatting.
+func TestPasteHTMLAndMarkdown(t *testing.T) {
 	want := TextOf(
 		Paragraph{Style: ParagraphStyle{Heading: 2}, Runs: []Run{{Text: "Plan"}}},
 		Paragraph{Runs: []Run{{Text: "Some "}, {Text: "bold", Attributes: Attributes{Weight: 700}}, {Text: " and "}, {Text: "code", Attributes: Attributes{Code: true}}, {Text: "."}}},
 		Paragraph{Style: ParagraphStyle{List: Tasks, Checked: true}, Runs: []Run{{Text: "done"}}},
 	)
-	for _, only := range []transfer.Format{transfer.HTML, transfer.Markdown} {
-		b, _ := data.Read(only)
+	for _, c := range []struct {
+		f transfer.Format
+		b string
+	}{{transfer.HTML, want.HTML()}, {transfer.Markdown, "## Plan\n\nSome **bold** and `code`.\n\n- [x] done\n"}} {
 		doc := NewDocument(Text{})
 		tt, _ := richTester(t, doc)
-		tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(only, b), transfer.Bytes(transfer.Text, []byte("plain")))))
+		tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(c.f, []byte(c.b)), transfer.Bytes(transfer.Text, []byte("plain")))))
 		tt.Key(ui.Cmd, ui.KeyV)
 		if dump(doc.Text()) != dump(want) {
-			t.Errorf("pasted from %s %q:\n%s\nwant\n%s", only, b, dump(doc.Text()), dump(want))
+			t.Errorf("pasted from %s %q:\n%s\nwant\n%s", c.f, c.b, dump(doc.Text()), dump(want))
 		}
 	}
 }

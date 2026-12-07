@@ -659,17 +659,19 @@ Var RemoveDataBox
 		"Function un.mygoConfirmShow\n  !ifmacrodef customUnConfirmShow\n    !insertmacro customUnConfirmShow\n  !endif\nFunctionEnd\n" +
 		"Function un.mygoConfirmLeave\n  !ifmacrodef customUnConfirmLeave\n    !insertmacro customUnConfirmLeave\n  !endif\nFunctionEnd\n"
 	install := "  !ifmacrodef customInstall\n    !insertmacro customInstall\n  !endif\n"
+	uninstallBefore := "  !ifmacrodef customUnInstallBefore\n    !insertmacro customUnInstallBefore\n  !endif\n"
 	uninstall := "  !ifmacrodef customUnInstall\n    !insertmacro customUnInstall\n  !endif\n"
 	// Each in its place: the uninstaller's page and the confirm page's
 	// functions after the installer's pages and right before the confirm
 	// page, which MUI_PAGE_CUSTOMFUNCTION_* apply to; the include, with the
 	// functions they name, after MUI2.nsh and the languages; customInstall
-	// last in the install's section, and customUnInstall in the
-	// uninstall's, before it removes $INSTDIR.
+	// last in the install's section, customUnInstallBefore right after
+	// un.CloseApp, and customUnInstall in the uninstall's, before it
+	// removes $INSTDIR.
 	for _, order := range [][]string{
 		{`!include "MUI2.nsh"`, "!insertmacro MUI_PAGE_FINISH\n", pages + "!insertmacro MUI_UNPAGE_CONFIRM\n", "!insertmacro MUI_UNPAGE_INSTFILES\n", `!insertmacro MUI_LANGUAGE "English"`, include, "\nSection\n"},
 		{"\nSection\n", "  WriteUninstaller ", install + "SectionEnd\n"},
-		{"Section \"Uninstall\"\n", "  DeleteRegKey HKCU ", uninstall + "  ; Last,", "  RMDir /r \"$INSTDIR\"\n"},
+		{"Section \"Uninstall\"\n", "  Call un.CloseApp\n", uninstallBefore, "  DeleteRegKey HKCU ", uninstall + "  ; Last,", "  RMDir /r \"$INSTDIR\"\n"},
 	} {
 		at := 0
 		for _, s := range order {
@@ -682,7 +684,7 @@ Var RemoveDataBox
 	}
 	// It adds them, and changes nothing else.
 	rest := script
-	for _, s := range []string{pages, include, install, uninstall} {
+	for _, s := range []string{pages, include, install, uninstallBefore, uninstall} {
 		if strings.Count(rest, s) != 1 {
 			t.Fatalf("%q is not in the script once:\n%s", s, script)
 		}

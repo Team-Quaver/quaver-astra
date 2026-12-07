@@ -3,6 +3,7 @@ package loading
 import (
 	"math"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -13,7 +14,7 @@ type drawing struct {
 	sh      *shape
 	x, y, s float32
 	cycles  float64
-	color   ui.Color
+	color   style.Color
 	o       Options
 	// still draws the indicator at rest, where the desktop asks for less
 	// motion.
@@ -48,7 +49,7 @@ func (d *drawing) turn(p float64, reverse bool) float64 {
 }
 
 // alpha returns the indicator's color at opacity a.
-func (d *drawing) alpha(a float64) ui.Color { return d.color.Alpha(float32(a)) }
+func (d *drawing) alpha(a float64) style.Color { return d.color.Alpha(float32(a)) }
 
 // view returns the transform from a viewBox of side n, as loading.dev's
 // SVGs draw in, to the indicator's square.
@@ -181,23 +182,12 @@ func (m affine) unit() float32 {
 	return float32(math.Sqrt(math.Abs(float64(m.a*m.d - m.b*m.c))))
 }
 
-// transform returns m as a ui.Transform, false if it collapses what it
-// maps: a scaling, a skew along x, a rotation, then a translation.
-func (m affine) transform() (ui.Transform, bool) {
-	sx := float32(math.Hypot(float64(m.a), float64(m.b)))
-	det := m.a*m.d - m.b*m.c
-	if sx == 0 || det == 0 {
-		return ui.Transform{}, false
+// matrix returns m as a ui.Matrix, false if it collapses what it maps.
+func (m affine) matrix() (ui.Matrix, bool) {
+	if m.a*m.d-m.b*m.c == 0 {
+		return ui.Matrix{}, false
 	}
-	sy := det / sx
-	t := ui.Scaling(sx, sy)
-	if k := (m.a*m.c + m.b*m.d) / sx; k != 0 {
-		t = t.Then(ui.Skewing(float32(deg(math.Atan(float64(k/sy)))), 0))
-	}
-	if m.b != 0 || m.a < 0 {
-		t = t.Then(ui.Rotation(float32(deg(math.Atan2(float64(m.b), float64(m.a))))))
-	}
-	return t.Then(ui.Translation(m.e, m.f)), true
+	return ui.Matrix{A: m.a, B: m.b, C: m.c, D: m.d, X: m.e, Y: m.f}, true
 }
 
 // shape is a path drawn through a transform, in the coordinates of a
@@ -295,7 +285,8 @@ func (d *drawing) stroke(m affine, cx, cy, r, w float32, a0, a1 float64, a float
 // twice as fine, for the renderer to sample it turned as sharp.
 func (d *drawing) turned(m affine, cx, cy float32, angle float64, fn func(m affine)) {
 	px, py := m.apply(cx, cy)
-	d.p.Transform(ui.Scaling(0.5, 0.5).Then(ui.Rotation(float32(deg(angle)))), px, py, func() {
+	t, _ := identity.rotate(deg(angle), px, py).scale(0.5, 0.5, px, py).matrix()
+	d.p.Transform(t, func() {
 		fn(identity.scale(2, 2, px, py).then(m))
 	})
 }
@@ -307,14 +298,14 @@ func (d *drawing) turned(m affine, cx, cy float32, angle float64, fn func(m affi
 // paths need every frame. Its corners are the platform's: circles and
 // pills are round, smaller corners continuous on macOS.
 func (d *drawing) rounded(m affine, x, y, w, h, r, bw float32, a float64) {
-	if t, ok := m.move(x, y).transform(); ok {
+	if t, ok := m.move(x, y).matrix(); ok {
 		d.roundedIn(t, w, h, r, bw, a)
 	}
 }
 
 // roundedIn is rounded through t, which maps the rectangle w×h at the
 // origin to the indicator.
-func (d *drawing) roundedIn(t ui.Transform, w, h, r, bw float32, a float64) {
+func (d *drawing) roundedIn(t ui.Matrix, w, h, r, bw float32, a float64) {
 	if w <= 0 || h <= 0 || a <= 0 {
 		return
 	}
@@ -324,9 +315,9 @@ func (d *drawing) roundedIn(t ui.Transform, w, h, r, bw float32, a float64) {
 	const zoom = 8
 	box := ui.Rect{W: w * zoom, H: h * zoom}
 	c := d.alpha(a)
-	d.p.Transform(ui.Scaling(1.0/zoom, 1.0/zoom).Then(t), 0, 0, func() {
+	d.p.Transform(ui.Matrix{A: 1.0 / zoom, D: 1.0 / zoom}.Then(t), func() {
 		if bw > 0 {
-			d.p.Stroke(box, c, r*zoom, bw*zoom)
+			d.p.Border(box, c, bw*zoom, r*zoom)
 		} else {
 			d.p.Fill(box, c, r*zoom)
 		}
@@ -380,3 +371,38 @@ func polar(cx, cy, r float32, a float64) (float32, float32) {
 
 // rad converts degrees to radians.
 func rad(deg float64) float64 { return deg * math.Pi / 180 }
+
+// perspective returns the square of side 2·half turned in 3D around its
+// horizontal axis by ax degrees and then its vertical one by ay (CSS's
+// rotateX(ax) rotateY(ay)), seen in perspective from dist, its center at
+// (cx, cy): the matrix that maps the square at the origin there.
+func perspective(half, ax, ay, dist, cx, cy float32) ui.Matrix {
+	// The 4×4 matrices of CSS, by rows, of (x, y, z, 1).
+	type mat4 [16]float32
+	id := func() mat4 { return mat4{0: 1, 5: 1, 10: 1, 15: 1} }
+	mul := func(a, b mat4) mat4 { // a after b
+		var p mat4
+		for i := range 4 {
+			for j := range 4 {
+				p[4*i+j] = a[4*i]*b[j] + a[4*i+1]*b[4+j] + a[4*i+2]*b[8+j] + a[4*i+3]*b[12+j]
+			}
+		}
+		return p
+	}
+	move := func(x, y float32) mat4 { m := id(); m[3], m[7] = x, y; return m }
+	sx, cxr := math.Sincos(float64(ax) * math.Pi / 180)
+	rx := id()
+	rx[5], rx[6], rx[9], rx[10] = float32(cxr), -float32(sx), float32(sx), float32(cxr)
+	sy, cyr := math.Sincos(float64(ay) * math.Pi / 180)
+	ry := id()
+	ry[0], ry[2], ry[8], ry[10] = float32(cyr), float32(sy), -float32(sy), float32(cyr)
+	per := id()
+	per[14] = -1 / dist
+	m := mul(move(cx, cy), mul(per, mul(rx, mul(ry, move(-half, -half)))))
+	// What it makes of the plane z = 0, seen from the front.
+	k := m[15]
+	if k <= 0 {
+		return ui.Matrix{}
+	}
+	return ui.Matrix{A: m[0] / k, B: m[4] / k, C: m[1] / k, D: m[5] / k, X: m[3] / k, Y: m[7] / k, G: m[12] / k, H: m[13] / k}
+}

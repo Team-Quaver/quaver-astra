@@ -25,11 +25,11 @@ func TestCodeEditorCaretShowsAfterTheAppMovesIt(t *testing.T) {
 				change.do(ct.st)
 				tt.Frame()
 				shown := bytes.Clone(tt.Image().Pix)
-				tt.Advance(blinkInterval - time.Millisecond)
+				tt.Advance(blinkInterval - 20*time.Millisecond) // a frame is 16ms of the Tester
 				if !bytes.Equal(tt.Image().Pix, shown) {
 					t.Fatalf("%v after the first frame: the caret blinks off before a whole blink", wait)
 				}
-				tt.Advance(time.Millisecond)
+				tt.Advance(20 * time.Millisecond)
 				if bytes.Equal(tt.Image().Pix, shown) {
 					t.Fatalf("%v after the first frame: the caret does not blink off after a whole blink", wait)
 				}

@@ -5,347 +5,113 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
-func TestToastViewportBase(t *testing.T) {
-	var shown []Toast
-	var lefts []time.Duration
-	var closed, undone []string
-	tt, now := clockTester(func(c *context) {
-		shown, lefts = shown[:0], lefts[:0]
-		if coreButton(c, "Delete").Clicked() {
-			c.AddToast(Toast{ID: "deleted", Title: "Note deleted", Action: "Undo", Type: "info",
-				OnAction: func() { undone = append(undone, "deleted") },
-				OnClose:  func() { closed = append(closed, "deleted") }})
-		}
-		coreToastViewportBase(c, func(viewport *node, toasts []Toast) {
-			shown = append(shown, toasts...)
-			viewport.Padding(16).AlignItems(End).Gap(8)
-			for _, t := range toasts {
-				toast := coreToastBase(c, t)
-				lefts = append(lefts, toast.Left())
-				toast.Root.Row().Gap(8).Children(func() {
-					coreText(c, t.Title)
-					if t.Action != "" {
-						toast.ActionButton().Children(func() { coreText(c, t.Action) })
-					}
-					toast.CloseButton().Label("Close").Children(func() { coreText(c, "×") })
-				})
-			}
-		})
+func TestToast(t *testing.T) {
+	var ctx *Context
+	undone := 0
+	closed := 0
+	tt := NewTester(func() {
+		c := cur()
+		ctx = c
+		Button("Save").OnClick(func() { c.Toast("Saved") })
 	}, 400, 300)
-	tick := ticker(tt, now)
-	tt.Click("Delete")
-	if len(shown) != 1 || shown[0].Type != "info" || !tt.HasText("Note deleted") {
-		t.Fatalf("toasts %v, texts %q", shown, tt.Texts())
-	}
-	if lefts[0] != toastTime {
-		t.Errorf("a toast without a Timeout shows for %v", lefts[0])
-	}
-	// The theme's look does not show them too.
-	if n := len(slices.DeleteFunc(tt.Texts(), func(s string) bool { return s != "Note deleted" })); n != 1 {
-		t.Errorf("the toast shows %d times", n)
-	}
-	r, _ := tt.Find("Note deleted")
-	if r.X+r.W < 300 || r.Y < 250 {
-		t.Errorf("the viewport did not go to the bottom right: %v", r)
-	}
-	tick(time.Second)
-	if lefts[0] != toastTime-time.Second {
-		t.Errorf("a second later, %v left", lefts[0])
-	}
-	// Its action runs, and closes it.
-	tt.Click("Undo")
-	if !slices.Equal(undone, []string{"deleted"}) || !slices.Equal(closed, []string{"deleted"}) || tt.HasText("Note deleted") {
-		t.Errorf("after Undo: undone %v, closed %v, texts %q", undone, closed, tt.Texts())
-	}
-	// Its time over, it closes.
-	tt.Click("Delete")
-	tick(toastTime)
-	if len(closed) != 2 || tt.HasText("Note deleted") {
-		t.Errorf("after its time: closed %v, texts %q", closed, tt.Texts())
-	}
-	// Close, and Escape with the focus in it, close it.
-	tt.Click("Delete")
-	tt.Click("Close")
-	if len(closed) != 3 || tt.HasText("Note deleted") {
-		t.Errorf("after Close: closed %v, texts %q", closed, tt.Texts())
-	}
-	tt.Click("Delete")
-	for range 4 {
-		if tt.Focused("Undo") {
-			break
-		}
-		tt.Key(0, KeyTab)
-	}
-	if !tt.Focused("Undo") {
-		t.Fatal("Tab does not reach the toast")
-	}
-	tt.Key(0, KeyEscape)
-	if len(closed) != 4 || tt.HasText("Note deleted") {
-		t.Errorf("after Escape: closed %v, texts %q", closed, tt.Texts())
-	}
-}
-
-func TestToastManager(t *testing.T) {
-	var shown []string
-	var lefts []time.Duration
-	var c *context
-	tt, now := clockTester(func(ctx *context) {
-		c = ctx
-		shown, lefts = shown[:0], lefts[:0]
-		coreToastViewportBase(c, func(viewport *node, toasts []Toast) {
-			for _, t := range toasts {
-				toast := coreToastBase(c, t)
-				shown, lefts = append(shown, t.Title), append(lefts, toast.Left())
-				toast.Root.Children(func() { coreText(c, t.Title) })
-			}
-		})
-	}, 400, 300)
-	tick := ticker(tt, now)
-	ids := map[string]string{}
-	for _, s := range []string{"A", "B", "C", "D"} {
-		ids[s] = c.AddToast(Toast{Title: s})
-	}
-	tt.Frame()
-	// The newest three show, oldest first.
-	if !slices.Equal(shown, []string{"B", "C", "D"}) {
-		t.Errorf("four toasts show %q", shown)
-	}
-	if ids["A"] == ids["B"] || ids["A"] == "" {
-		t.Errorf("ids %v", ids)
-	}
-	// Adding one with the ID of a toast showing changes it, where it is.
-	tick(time.Second)
-	c.AddToast(Toast{ID: ids["C"], Title: "C2"})
-	tt.Frame()
-	if !slices.Equal(shown, []string{"B", "C2", "D"}) || lefts[1] != toastTime {
-		t.Errorf("after changing C: %q, %v left", shown, lefts)
-	}
-	c.CloseToast(ids["D"])
-	tt.Frame()
-	if !slices.Equal(shown, []string{"A", "B", "C2"}) {
-		t.Errorf("after closing D: %q", shown)
-	}
-	c.CloseToast("")
-	tt.Frame()
-	if len(shown) != 0 || len(tt.rt.toasts) != 0 {
-		t.Errorf("after closing them all: %q", shown)
-	}
-	// One with a negative Timeout stays.
-	c.AddToast(Toast{Title: "Uploading", Timeout: -1})
-	tick(time.Hour)
-	if !slices.Equal(shown, []string{"Uploading"}) || lefts[0] != 0 {
-		t.Errorf("a toast without end: %q, %v left", shown, lefts)
-	}
-	c.CloseToast("")
-	// Their time stops while the pointer rests on them.
-	c.AddToast(Toast{Title: "Saved"})
-	tt.Frame()
-	r, _ := tt.Find("Saved")
-	tt.Move(r.X+1, r.Y+1)
-	tick(time.Minute)
-	if !slices.Equal(shown, []string{"Saved"}) {
-		t.Fatalf("the pointer on the toast did not stop its time: %q", shown)
-	}
-	tt.Move(399, 1)
-	tick(toastTime)
-	if len(shown) != 0 {
-		t.Errorf("the toast stays after its time: %q", shown)
-	}
-}
-
-// TestToastActionAgain checks that a toast that the action of the one with
-// its ID shows, as of a retry that failed again, stays, and that the action
-// of one that shows no other closes it.
-func TestToastActionAgain(t *testing.T) {
-	var c *context
-	tries := 0
-	var save func()
-	save = func() {
-		if tries++; tries < 3 {
-			c.ToastAction("Could not save", "Retry", save)
-		}
-	}
-	tt, _ := clockTester(func(ctx *context) { c = ctx }, 400, 300)
-	save()
-	tt.Frame()
-	tt.Click("Retry")
-	tt.Frame()
-	if tries != 2 || !tt.HasText("Could not save") {
-		t.Fatalf("after a retry that failed: %d tries, texts %q", tries, tt.Texts())
-	}
-	tt.Click("Retry")
-	tt.Frame()
-	if tries != 3 || tt.HasText("Could not save") {
-		t.Errorf("after one that did not: %d tries, texts %q", tries, tt.Texts())
-	}
-}
-
-// TestToastInBackground checks that the time of a toast runs while the
-// window is in the background, as a tray app's hidden window, and that it
-// closes on the first frame after its time without showing, while the
-// pointer resting on it and the keyboard focus in it still stop it.
-func TestToastInBackground(t *testing.T) {
-	var c *context
-	var closed []string
-	tt, now := clockTester(func(ctx *context) { c = ctx }, 400, 300)
-	tick := ticker(tt, now)
-	age := func(title string) time.Duration {
-		for i := range tt.rt.toasts {
-			if ts := &tt.rt.toasts[i]; ts.Title == title {
-				return tt.rt.toastAge(ts, *now)
-			}
-		}
-		t.Fatalf("no toast %q", title)
-		return 0
-	}
-	tt.SetFocused(false)
-	c.AddToast(Toast{Title: "Downloaded", OnClose: func() { closed = append(closed, "Downloaded") }})
-	c.AddToast(Toast{Title: "Saved", Timeout: -1})
-	tt.Frame()
-	tick(time.Second)
-	if a := age("Downloaded"); a != time.Second {
-		t.Fatalf("a second in the background: Downloaded shown for %v", a)
-	}
-	// Hidden, the window builds no frame until it shows again, past the
-	// toast's time: that frame closes it, never showing it.
-	*now = now.Add(time.Minute)
-	tt.SetFocused(true)
-	if tt.HasText("Downloaded") || !slices.Equal(closed, []string{"Downloaded"}) {
-		t.Fatalf("shown again after its time: texts %q, closed %v", tt.Texts(), closed)
-	}
+	tt.Click("Save")
 	if !tt.HasText("Saved") {
-		t.Fatalf("a toast shown until closed: texts %q", tt.Texts())
+		t.Fatalf("no toast: %q", tt.Texts())
 	}
-	c.CloseToast("")
+	if r := box(t, tt, "Saved"); r.Y < 200 {
+		t.Errorf("the toast at %v is not near the bottom", r)
+	}
+	tt.Advance(3 * time.Second)
+	// Shown anew, its time starts again.
+	tt.Click("Save")
+	tt.Advance(3 * time.Second)
+	if !tt.HasText("Saved") {
+		t.Error("a toast shown anew went with its first time")
+	}
+	tt.Advance(2 * time.Second)
+	if tt.HasText("Saved") {
+		t.Error("the toast stays after its time")
+	}
+	// The newest three show.
+	for _, s := range []string{"one", "two", "three", "four"} {
+		ctx.AddToast(Toast{Title: s, OnClose: func() { closed++ }})
+	}
 	tt.Frame()
-	// The pointer resting on it stops it in the background.
-	tt.SetFocused(false)
-	c.AddToast(Toast{Title: "Restarted"})
+	if tt.HasText("one") || !tt.HasText("two") || !tt.HasText("four") {
+		t.Errorf("texts %q, want the newest three", tt.Texts())
+	}
+	// The pointer on them stops their time.
+	tt.Hover("four")
+	tt.Advance(10 * time.Second)
+	if !tt.HasText("four") {
+		t.Error("the toasts went while the pointer rested on them")
+	}
+	tt.MoveTo(Point{5, 5})
+	tt.Advance(5 * time.Second)
+	if tt.HasText("four") || closed != 4 {
+		t.Errorf("texts %q, %d closed", tt.Texts(), closed)
+	}
+	// An action runs and closes it.
+	ctx.ToastAction("Deleted", "Undo", func() { undone++ })
 	tt.Frame()
-	r, _ := tt.Find("Restarted")
-	tt.Move(r.X+r.W/2, r.Y+r.H/2)
-	tick(time.Minute)
-	if !tt.HasText("Restarted") {
-		t.Fatal("the pointer on the toast did not stop its time in the background")
+	tt.Click("Undo")
+	if undone != 1 || tt.HasText("Deleted") {
+		t.Errorf("undone %d, texts %q", undone, tt.Texts())
 	}
-	tt.Move(399, 1)
-	tick(toastTime)
-	if tt.HasText("Restarted") {
-		t.Fatalf("the toast stays after its time: %q", tt.Texts())
+	// A press beside the toasts goes to the view.
+	saved := 0
+	_ = saved
+	id := ctx.AddToast(Toast{Title: "Uploading", Timeout: -1})
+	tt.Advance(time.Minute)
+	if !tt.HasText("Uploading") {
+		t.Error("a toast showing until closed went")
 	}
-	// The keyboard focus in it stops it while the window has the focus,
-	// and not once the window is in the background.
-	tt.SetFocused(true)
-	c.AddToast(Toast{Title: "Updated", Action: "Restart"})
+	ctx.CloseToast(id)
 	tt.Frame()
-	for range 4 {
-		if tt.Focused("Restart") {
-			break
-		}
-		tt.Key(0, KeyTab)
-	}
-	if !tt.Focused("Restart") {
-		t.Fatal("Tab does not reach the toast")
-	}
-	tick(time.Minute)
-	if !tt.HasText("Updated") {
-		t.Fatal("the keyboard focus in the toast did not stop its time")
-	}
-	tt.SetFocused(false)
-	tick(toastTime)
-	if tt.HasText("Updated") {
-		t.Fatalf("the keyboard focus held the toast in the background: %q", tt.Texts())
+	if slices.Contains(tt.Texts(), "Uploading") {
+		t.Error("CloseToast left it")
 	}
 }
 
-// TestToastAfterDialog shows a toast as an alert dialog the pointer
-// clicked closes, at once and frames later: its time runs out, though the
-// pointer rests where the dialog was, on none of the toast.
-func TestToastAfterDialog(t *testing.T) {
-	for _, later := range []bool{false, true} {
-		open, toast := true, false
-		tt, now := clockTester(func(c *context) {
-			if coreAlertDialog(c, &open, "Remove “python”?", "", "Cancel", "Remove") == 1 {
-				toast = !later
-			}
-			if toast {
-				c.Toast("Removed python")
-				toast = false
-			}
-		}, 400, 300)
-		tick := ticker(tt, now)
-		if err := tt.Click("Remove"); err != nil {
-			t.Fatal(err)
-		}
-		tick(100 * time.Millisecond)
-		if later {
-			tick(time.Second)
-			toast = true
-			tick(100 * time.Millisecond)
-		}
-		if !tt.HasText("Removed python") {
-			t.Fatalf("later %v: no toast: %q", later, tt.Texts())
-		}
-		r, _ := tt.Find("Removed python")
-		if r.Contains(tt.rt.pointerX, tt.rt.pointerY) {
-			t.Fatalf("later %v: the pointer is on the toast", later)
-		}
-		tick(toastTime)
-		tick(time.Second)
-		if tt.HasText("Removed python") {
-			t.Errorf("later %v: the toast stays after its time, its time stopped as if the pointer rested on it", later)
-		}
-	}
-}
-
-func TestToastDescription(t *testing.T) {
-	var c *context
-	tt := coreNewTester(func(ctx *context) { c = ctx }, 400, 300)
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	c.AddToast(Toast{Title: "Upload failed", Description: "The server is not reachable."})
-	tt.Frame()
-	if !tt.HasText("Upload failed") || !tt.HasText("The server is not reachable.") {
-		t.Errorf("texts %q", tt.Texts())
-	}
-	if a := tt.Announcements(); !slices.Equal(a, []string{"Upload failed", "The server is not reachable."}) {
-		t.Errorf("announcements %q", a)
-	}
-}
-
-func TestToastExits(t *testing.T) {
-	var c *context
-	red := RGB(255, 0, 0)
-	tt, now := clockTester(func(ctx *context) {
-		c = ctx
-		coreToastViewportBase(c, func(viewport *node, toasts []Toast) {
-			for _, t := range toasts {
-				toast := coreToastBase(c, t)
-				toast.Root.Size(100, 40).Background(red).
-					Transition(ElementTransition{Duration: 200 * time.Millisecond, Ease: Linear, Exit: &Motion{Y: 40}})
-			}
+func TestToastLetsThePointerThrough(t *testing.T) {
+	clicks := 0
+	var ctx *Context
+	tt := NewTester(func() {
+		c := cur()
+		ctx = c
+		Column().Style(style.Height(style.Fill), style.Justify(style.End)).Children(func() {
+			Button("Corner").Style(style.AlignSelf(style.Start)).OnClick(func() { clicks++ })
 		})
-	}, 200, 100)
-	tick := ticker(tt, now)
-	reddish := func() bool {
-		px := tt.Image().RGBAAt(50, 80)
-		return px.R > 200 && px.G < 100
+	}, 400, 300)
+	ctx.Toast("Hello")
+	tt.Frame()
+	tt.Click("Corner")
+	if clicks != 1 {
+		t.Error("the toasts' layer took a press beside them")
 	}
-	id := c.AddToast(Toast{Title: "Saved"})
-	tick(16 * time.Millisecond)
-	if !reddish() {
-		t.Fatal("the toast does not show")
+}
+
+// TestToastAnnounced: a toast is read out by screen readers, once, and
+// Context.Announce reads out what the app says.
+func TestToastAnnounced(t *testing.T) {
+	var c *Context
+	tt := NewTester(func() {
+		c = Current()
+		Button("Save")
+	}, 400, 300)
+	tt.UseScreenReader()
+	handle(func() { c.AddToast(Toast{Title: "Saved", Description: "3 files"}) })
+	tt.Frame()
+	tt.Frame()
+	if got := tt.Announcements(); !slices.Equal(got, []string{"Saved. 3 files"}) {
+		t.Errorf("announced %q", got)
 	}
-	// The last toast goes with its exit transition.
-	c.CloseToast(id)
-	tick(16 * time.Millisecond)
-	if !reddish() {
-		t.Error("the last toast went without its exit transition")
-	}
-	tick(300 * time.Millisecond)
-	if reddish() {
-		t.Error("the toast stays after its exit transition")
+	handle(func() { c.Announce("Exported") })
+	tt.Frame()
+	if got := tt.Announcements(); !slices.Equal(got, []string{"Exported"}) {
+		t.Errorf("announced %q", got)
 	}
 }

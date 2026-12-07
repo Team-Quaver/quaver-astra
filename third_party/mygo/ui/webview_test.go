@@ -1,60 +1,95 @@
 package ui
 
 import (
-	"math"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/surface"
+	"github.com/egoist/mygo/style"
 )
 
-// testWebView stands for a *mygo.WebView in the tests of ui.
-type testWebView struct{ name string }
+// testWebView stands for a *mygo.WebView in the tests of ui, whose native
+// side is a testNative.
+type testWebView struct{ n *testNative }
 
-func (*testWebView) SurfaceWebView(*surface.Conn) platform.WebView { return nil }
+func newTestWebView() *testWebView { return &testWebView{&testNative{}} }
 
-// placed returns where the last frame showed v, if it did.
-func placed(tt *Tester, v NativeWebView) (placedWebView, bool) {
-	for _, p := range tt.h.webViews {
-		if p.v == v {
+func (v *testWebView) SurfaceWebView(*surface.Conn) platform.WebView { return v.n }
+
+// testNative is a web view's native side: what the tests of ui call of
+// it, the rest of platform.WebView left out.
+type testNative struct {
+	platform.WebView
+	tabbed, back, closed bool
+}
+
+func (n *testNative) TabInto(back bool) { n.tabbed, n.back = true, back }
+func (n *testNative) Close()            { n.closed = true }
+
+// webPlaced returns where the last frame showed v, if it did.
+func webPlaced(tt *Tester, v *testWebView) (platform.WebViewPlacement, bool) {
+	for _, p := range tt.h.plat.placed {
+		if p.WebView == v.n {
 			return p, true
 		}
 	}
-	return placedWebView{}, false
+	return platform.WebViewPlacement{}, false
 }
+
+// webViewAt returns the web view taking the pointer at p, as the
+// platform finds it.
+func webViewAt(tt *Tester, p Point) platform.WebView {
+	for i := len(tt.h.plat.placed) - 1; i >= 0; i-- {
+		if pl := tt.h.plat.placed[i]; pl.At(float64(p.X), float64(p.Y)) {
+			return pl.WebView
+		}
+	}
+	return nil
+}
+
+// pressWebView presses on the web view at p as the platform does, which
+// the content only hears of.
+func pressWebView(tt *Tester, p Point) bool {
+	if webViewAt(tt, p) == nil {
+		return false
+	}
+	tt.send(platform.SurfaceEvent{Kind: platform.WebViewPress, X: float64(p.X), Y: float64(p.Y)})
+	return true
+}
+
+var fill = style.Of(style.Width(style.Fill), style.Height(style.Fill))
 
 // A web view shows in its element's content box, under what paints after
 // it, which takes the pointer there: a popover over it, its own children.
 func TestWebViewPlacement(t *testing.T) {
-	page := &testWebView{"page"}
-	open := false
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Fill().AlignItems(Stretch).Children(func() {
-			menu := coreButton(c, "Menu")
-			if menu.Clicked() {
-				open = !open
-			}
-			corePopover(c, menu, &open, func() { coreText(c, "Item").Padding(4, 8) })
-			coreWebView(c, page).Grow(1).Padding(10).Border(1, RGB(0, 0, 0)).Children(func() {
-				coreText(c, "Badge").Absolute().Top(20).Right(20)
+	page := newTestWebView()
+	open := NewSignal(false)
+	tt := NewTester(func() {
+		Column().Style(fill).Children(func() {
+			menu := Button("Menu").OnClick(func() { open.Update(func(b bool) bool { return !b }) })
+			Popover(menu, open, func(Element) { Text("Item").Style(style.Padding(4, 8)) })
+			WebView(page).Style(style.Grow(1), style.Padding(10), style.BorderWidth(1), style.BorderColor(style.RGB(0, 0, 0))).Children(func() {
+				Button("Badge").Style(style.Position(style.Absolute), style.Top(20), style.Right(20))
 			})
 		})
 	}, 400, 300)
-	p, ok := placed(tt, page)
+	p, ok := webPlaced(tt, page)
 	if !ok {
 		t.Fatal("the web view does not show")
 	}
-	if p.frame != p.clip || p.frame.X != 11 || p.frame.W != 378 || p.frame.Y+p.frame.H != 289 {
-		t.Errorf("the web view shows at %+v, clipped to %+v: want its content box", p.frame, p.clip)
+	if p.Frame != p.Clip || p.Frame.X != 11 || p.Frame.W != 378 || p.Frame.Y+p.Frame.H != 289 {
+		t.Errorf("the web view shows at %+v, clipped to %+v: want its content box", p.Frame, p.Clip)
 	}
 	badge, _ := tt.Find("Badge")
-	if len(p.covers) != 1 || !p.covers[0].Contains(float64(badge.X+1), float64(badge.Y+1)) {
-		t.Errorf("covers %+v: want the badge's box", p.covers)
+	if len(p.Covers) != 1 || !p.Covers[0].Contains(float64(badge.X+1), float64(badge.Y+1)) {
+		t.Errorf("covers %+v: want the badge's box", p.Covers)
 	}
-	if tt.WebViewAt(200, 200) != page || tt.WebViewAt(badge.X+1, badge.Y+1) != nil || tt.WebViewAt(5, 200) != nil {
+	if webViewAt(tt, Point{200, 200}) != page.n || webViewAt(tt, Point{badge.X + 1, badge.Y + 1}) != nil || webViewAt(tt, Point{5, 200}) != nil {
 		t.Error("the pointer goes to the web view where it is not, or not where it is")
+	}
+	if tt.WebViewAt(Point{200, 200}) != page || tt.WebViewAt(Point{badge.X + 1, badge.Y + 1}) != nil {
+		t.Error("WebViewAt does not tell the web view under the pointer")
 	}
 
 	// The popover's panel takes the pointer over the page.
@@ -65,30 +100,66 @@ func TestWebViewPlacement(t *testing.T) {
 	if !ok {
 		t.Fatal("the popover did not open")
 	}
-	if tt.WebViewAt(item.X+1, item.Y+1) != nil {
+	if webViewAt(tt, Point{item.X + 1, item.Y + 1}) != nil {
 		t.Error("the page takes the pointer under the popover")
 	}
-	// A press on the page closes it, as presses outside a popover do.
-	tt.ClickAt(200, 250)
-	if open || tt.HasText("Item") {
+	// A press on the page closes it, as presses outside a popover do, and
+	// gives the web view's element the focus, which the page has.
+	if !pressWebView(tt, Point{200, 250}) {
+		t.Fatal("no web view at the press")
+	}
+	tt.Frame()
+	if open.Peek() || tt.HasText("Item") {
 		t.Error("a press on the page left the popover open")
+	}
+	if tt.e.focused == 0 || tt.e.n(tt.e.focused).flags&flagFocusable == 0 {
+		t.Error("a press on the page left the focus where it was")
+	}
+}
+
+// The window hears of a web view's place only when it changes, and the
+// placements are made again only in frames that moved boxes: a hover that
+// repaints makes none.
+func TestWebViewPlacedOnlyWhenMoved(t *testing.T) {
+	page := newTestWebView()
+	width := NewSignal(float32(200))
+	tt := NewTester(func() {
+		Row().Style(fill).Children(func() {
+			Button("Hover me")
+			WebView(page).Style(style.Dynamic(func() style.Attr { return style.Width(width.Get()) }))
+		})
+	}, 400, 300)
+	host := &tt.h.plat
+	first, _ := webPlaced(tt, page)
+	moved := tt.e.webs().moved
+	host.placed = nil
+	if err := tt.Hover("Hover me"); err != nil {
+		t.Fatal(err)
+	}
+	if host.placed != nil || tt.e.webs().moved != moved {
+		t.Error("a hover made the placements again")
+	}
+	width.Set(250)
+	tt.Frame()
+	p, ok := webPlaced(tt, page)
+	if !ok || p.Frame.W != 250 || p.Frame.X != first.Frame.X {
+		t.Errorf("after a resize the web view shows at %+v, before at %+v", p.Frame, first.Frame)
 	}
 }
 
 // The element paints a hole through what is under it, rounded as its
 // corners inside its border, which what paints after it covers.
 func TestWebViewHole(t *testing.T) {
-	page := &testWebView{"page"}
-	tt := coreNewTester(func(c *context) {
-		c.Root().Background(RGB(255, 255, 255))
-		coreBox(c).Fill().Padding(20).Children(func() {
-			coreWebView(c, page).Grow(1).Radius(12).Border(2, RGB(0, 0, 0)).Children(func() {
-				coreBox(c).Absolute().Top(10).Left(10).Size(20, 20).Background(RGB(255, 0, 0))
+	page := newTestWebView()
+	tt := NewTester(func() {
+		Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Background(style.RGB(255, 255, 255))).Children(func() {
+			WebView(page).Style(style.Grow(1), style.Radius(12), style.BorderWidth(2), style.BorderColor(style.RGB(0, 0, 0))).Children(func() {
+				Box().Style(style.Position(style.Absolute), style.Top(10), style.Left(10), style.Width(20), style.Height(20), style.Background(style.RGB(255, 0, 0)))
 			})
 		})
 	}, 200, 140)
 	var holes []scene.Op
-	for _, op := range tt.rt.scene.Ops {
+	for _, op := range tt.scene().Ops {
 		if op.Kind == scene.OpHole {
 			holes = append(holes, op)
 		}
@@ -113,378 +184,183 @@ func TestWebViewHole(t *testing.T) {
 	if c := at(10, 10); c != [4]uint8{255, 255, 255, 255} {
 		t.Errorf("the window around the web view is %v: want white", c)
 	}
-}
-
-// A translucent web view blends over what is painted under it: its hole
-// takes the opacity away from the pixels under it. Over nothing painted —
-// a window whose background shows through — the placement instead tells
-// the host to fade the page itself, over what is behind the window.
-func TestWebViewOpacity(t *testing.T) {
-	page := &testWebView{"page"}
-	opaque := coreNewTester(func(c *context) {
-		c.Root().Background(RGB(255, 255, 255))
-		coreBox(c).Fill().Padding(20).Opacity(0.5).Children(func() {
-			coreWebView(c, page).Grow(1)
-		})
-	}, 200, 140)
-	o := opaque.Image().PixOffset(100, 70)
-	if c := opaque.Image().Pix[o : o+4]; c[3] < 126 || c[3] > 129 {
-		t.Errorf("the hole of a web view at half opacity is %v: want half the white under it", c)
-	}
-	// The white under it blends with the page by that half erase alone:
-	// the page itself stays opaque, or it would fade twice.
-	if places := opaque.rt.webPlaces; len(places) != 1 {
-		t.Errorf("placed %d web views: want the translucent one", len(places))
-	} else if places[0].opacity != 1 {
-		t.Errorf("the page over an opaque background placed at opacity %v: want 1, the hole fading for it", places[0].opacity)
-	}
-	clear := coreNewTester(func(c *context) {
-		c.Root().Background(Transparent)
-		coreBox(c).Fill().Padding(20).Opacity(0.5).Children(func() {
-			coreWebView(c, page).Grow(1)
-		})
-	}, 200, 140)
-	if places := clear.rt.webPlaces; len(places) != 1 || places[0].opacity != 0.5 {
-		t.Errorf("placed %d web views at %v: want one at 0.5 over nothing painted", len(places), places)
-	}
-	// Over a panel painted through, as a flyout's fading over a live parent
-	// window, the hole blends the page with the panel as it is with an
-	// opaque one: fading the page too would fade it twice, and leave the
-	// white of the panel hazing through.
-	through := coreNewTester(func(c *context) {
-		c.Root().Background(Transparent)
-		coreBox(c).Fill().Background(RGBA(255, 255, 255, 128)).Padding(20).Opacity(0.5).Children(func() {
-			coreWebView(c, page).Grow(1)
-		})
-	}, 200, 140)
-	if places := through.rt.webPlaces; len(places) != 1 || places[0].opacity != 1 {
-		t.Errorf("placed %d web views at %v: want one at 1 over the panel painted under it", len(places), places)
-	}
-	// One the content faded out nothing of shows: its place carries an
-	// opacity of none, for the host to fade the page away by.
-	none := coreNewTester(func(c *context) {
-		c.Root().Background(RGB(255, 255, 255))
-		coreBox(c).Fill().Padding(20).Opacity(0).Children(func() {
-			coreWebView(c, page).Grow(1)
-		})
-	}, 200, 140)
-	if places := none.rt.webPlaces; len(places) != 1 || places[0].opacity != 0 {
-		t.Errorf("placed %d web views at %v: want one faded out", len(places), places)
-	}
-	// The copy a drag paints under the pointer tells nothing of how the
-	// page shows: the page stays where the element is, at the fade of the
-	// place painted for it, not the copy's.
-	drag := coreNewTester(func(c *context) {
-		c.Root().Background(Transparent)
-		coreBox(c).Size(200, 140).Padding(20).Opacity(0.5).Drag("v").Children(func() {
-			coreWebView(c, page).Grow(1)
-		})
-	}, 200, 140)
-	drag.Press(10, 10)
-	drag.Move(80, 90)
-	drag.Frame()
-	if places := drag.rt.webPlaces; len(places) != 1 || places[0].opacity != 0.5 {
-		t.Errorf("placed %d web views at %v while dragging: want one at 0.5, the copy's fade apart", len(places), places)
+	if p, _ := webPlaced(tt, page); p.Radii != [4]float64{10, 10, 10, 10} {
+		t.Errorf("the page's corners are %v, want 10", p.Radii)
 	}
 }
 
 // Tab stops at a web view to give its page the keyboard, from its end
 // going back, and moves on from it as Tab leaves the page.
 func TestWebViewTab(t *testing.T) {
-	page := &testWebView{"page"}
-	var before, after string
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Fill().Children(func() {
-			coreTextInput(c, &before).Label("Before")
-			coreWebView(c, page).Height(100)
-			coreTextInput(c, &after).Label("After")
+	page := newTestWebView()
+	tt := NewTester(func() {
+		Column().Style(fill).Children(func() {
+			Button("Before")
+			WebView(page).Style(style.Grow(1))
+			Button("After")
 		})
-	}, 200, 200)
-	label := func() string {
-		if s := tt.rt.states[tt.rt.focused]; s != nil && s.webView != nil {
-			return "web view"
-		}
-		for _, l := range []string{"Before", "After"} {
-			if tt.Focused(l) {
-				return l
-			}
-		}
-		return "nothing"
+	}, 300, 300)
+	if err := tt.Focus("Before"); err != nil {
+		t.Fatal(err)
 	}
 	tt.Key(0, KeyTab)
-	if got := label(); got != "Before" {
-		t.Fatalf("Tab focused %q: want Before", got)
+	if !page.n.tabbed || page.n.back {
+		t.Errorf("Tab into the web view: tabbed %v, back %v", page.n.tabbed, page.n.back)
 	}
-	tt.Key(0, KeyTab)
-	if label() != "web view" || tt.h.tabbedInto != page || tt.h.tabbedBack {
-		t.Fatalf("Tab after Before focused %q and gave %v the keyboard (back %v): want the page", label(), tt.h.tabbedInto, tt.h.tabbedBack)
+	// Tab leaves the page past its last element: the focus moves on.
+	tt.send(platform.SurfaceEvent{Kind: platform.WebViewTabOut, WebView: page.n})
+	if !tt.Focused("After") {
+		t.Error("Tab out of the page did not move the focus on")
 	}
-	tt.rt.webViewTabOut(page, false)
-	tt.Frame()
-	if got := label(); got != "After" {
-		t.Errorf("Tab out of the page focused %q: want After", got)
-	}
-	tt.h.tabbedInto = nil
+	*page.n = testNative{}
 	tt.Key(Shift, KeyTab)
-	if label() != "web view" || tt.h.tabbedInto != page || !tt.h.tabbedBack {
-		t.Fatalf("Shift+Tab from After focused %q and gave %v the keyboard (back %v): want the page, from its end", label(), tt.h.tabbedInto, tt.h.tabbedBack)
+	if !page.n.tabbed || !page.n.back {
+		t.Errorf("Shift+Tab into the web view: tabbed %v, back %v", page.n.tabbed, page.n.back)
 	}
-	tt.rt.webViewTabOut(page, true)
-	tt.Frame()
-	if got := label(); got != "Before" {
-		t.Errorf("Shift+Tab out of the page focused %q: want Before", got)
-	}
-	// Clicked into, the page tabs out to what follows its element.
-	tt.rt.focused = 0
-	tt.rt.webViewTabOut(page, false)
-	tt.Frame()
-	if got := label(); got != "After" {
-		t.Errorf("Tab out of a page clicked into focused %q: want After", got)
+	tt.send(platform.SurfaceEvent{Kind: platform.WebViewTabOut, WebView: page.n, Mods: platform.ModShift})
+	if !tt.Focused("Before") {
+		t.Error("Shift+Tab out of the page did not move the focus back")
 	}
 }
 
 // A web view in a scroll container shows the part of it in view, and none
-// once out of view or not built; a press on it takes the focus from the
-// content, and the page sets the cursor over it.
+// once out of view or hidden, keeping its page.
 func TestWebViewClipped(t *testing.T) {
-	page := &testWebView{"page"}
-	shown := true
-	var text string
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Fill().AlignItems(Stretch).Children(func() {
-			coreTextInput(c, &text).Label("Name")
-			coreScroll(c).Grow(1).Children(func() {
-				coreBox(c).Height(100)
-				if shown {
-					coreWebView(c, page).Height(300)
-				}
-				coreBox(c).Height(400)
-			})
+	page := newTestWebView()
+	hidden := NewSignal(false)
+	tt := NewTester(func() {
+		ScrollView().Style(style.Width(300), style.Height(200)).Children(func() {
+			Box().Style(style.Height(150), style.NoShrink(true))
+			WebView(page).Style(style.Height(300), style.NoShrink(true)).Hidden(hidden)
+			Box().Style(style.Height(400), style.NoShrink(true))
 		})
-	}, 300, 300)
-	p, ok := placed(tt, page)
-	if !ok {
-		t.Fatal("the web view does not show")
+	}, 300, 200)
+	p, ok := webPlaced(tt, page)
+	if !ok || p.Frame.Y != 150 || p.Clip.Y != 150 || p.Clip.H != 50 || p.Frame.H != 300 {
+		t.Fatalf("placed %+v, %v: want the page from 150, 50 of it in view", p, ok)
 	}
-	if p.frame.H != 300 || p.clip.Y+p.clip.H != 300 || p.clip.Y != p.frame.Y {
-		t.Errorf("frame %+v clip %+v: want it clipped by the scroll container at the window's bottom", p.frame, p.clip)
+	tt.Scroll(Point{100, 100}, 0, 100)
+	p, ok = webPlaced(tt, page)
+	if !ok || p.Frame.Y != 50 || p.Clip.Y != 50 || p.Clip.H != 150 {
+		t.Errorf("scrolled, placed %+v", p)
 	}
-	// A press on the page takes the focus from the input.
-	if err := tt.Click("Name"); err != nil {
-		t.Fatal(err)
+	tt.Scroll(Point{100, 100}, 0, 500)
+	if _, ok := webPlaced(tt, page); ok {
+		t.Error("a web view scrolled out of view shows")
 	}
-	if !tt.Focused("Name") {
-		t.Fatal("the input did not take the focus")
-	}
-	tt.ClickAt(150, 200)
-	if tt.Focused("Name") {
-		t.Error("the input kept the focus as the page was pressed")
-	}
-	tt.Move(150, 250)
-	if tt.rt.cursor != cursorUnknown {
-		t.Errorf("the content set the cursor %v over the page", tt.rt.cursor)
-	}
-	tt.Scroll(150, 250, 0, 1000)
-	if _, ok := placed(tt, page); ok {
-		t.Error("the web view shows once scrolled out of view")
-	}
-	tt.Scroll(150, 250, 0, -1000)
-	shown = false
+	tt.Scroll(Point{100, 100}, 0, -1000)
+	hidden.Set(true)
 	tt.Frame()
-	if _, ok := placed(tt, page); ok {
-		t.Error("the web view shows when not built")
+	if _, ok := webPlaced(tt, page); ok || page.n.closed {
+		t.Errorf("a hidden web view shows %v, or closed %v", ok, page.n.closed)
 	}
-}
-
-// Text over a web view is not on an opaque background, whatever opaque
-// background is around the web view: subpixel glyphs would color the page.
-func TestWebViewNotOpaque(t *testing.T) {
-	opaque := map[string]bool{}
-	probe := func(c *context, name string) *node {
-		return coreBox(c).Size(20, 20).Draw(func(p *Painter, r Rect) { opaque[name] = p.opaque })
-	}
-	tt := coreNewTester(func(c *context) {
-		c.Root().Background(RGB(255, 255, 255))
-		coreColumn(c).Fill().AlignItems(Stretch).Children(func() {
-			probe(c, "above")
-			coreWebView(c, &testWebView{}).Grow(1).Padding(30).Background(RGB(255, 255, 255)).Children(func() {
-				probe(c, "padding").Absolute().Top(5).Left(5)
-				probe(c, "over")
-				coreColumn(c).Background(RGB(255, 255, 255)).Children(func() { probe(c, "card") })
-			})
-		})
-	}, 200, 200)
+	hidden.Set(false)
 	tt.Frame()
-	want := map[string]bool{"above": true, "padding": true, "over": false, "card": true}
-	for name, w := range want {
-		if opaque[name] != w {
-			t.Errorf("%s: opaque %v, want %v", name, opaque[name], w)
-		}
-	}
-}
-
-// A press on a popover's anchor after a press elsewhere, as on a web
-// view's page, before the next frame opens the popover: the last press
-// decides.
-func TestPopoverLastPressDecides(t *testing.T) {
-	open, behind := false, 0
-	tt := coreNewTester(func(c *context) {
-		coreRow(c).Padding(10).Gap(100).AlignItems(Start).Children(func() {
-			more := coreButtonBase(c).Size(60, 20).Label("more")
-			if more.Clicked() {
-				open = true
-			}
-			if coreButtonBase(c).Size(60, 20).Label("behind").Clicked() {
-				behind++
-			}
-			corePopoverBase(c, more, &open, func(*node) { coreButtonBase(c).Size(80, 20).Label("item") })
-		})
-	}, 400, 300)
-	press := func(r Rect) {
-		x, y := float64(r.X+r.W/2), float64(r.Y+r.H/2)
-		tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerDown, X: x, Y: y})
-		tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: x, Y: y})
-	}
-	more, _ := tt.Find("more")
-	elsewhere, _ := tt.Find("behind")
-	press(elsewhere)
-	press(more)
-	tt.Frame()
-	if !open || behind != 1 {
-		t.Fatalf("a press elsewhere then on the anchor: open %v, behind clicked %d times", open, behind)
-	}
-	// Then a press elsewhere closes it.
-	press(more)
-	press(elsewhere)
-	tt.Frame()
-	if open {
-		t.Error("a press on the anchor then elsewhere left the popover open")
-	}
-}
-
-// A web view in a panel scaling as one surface, as a peek zooming in,
-// keeps its page's layout and shows it scaled: the placement carries the
-// page's size, unchanged throughout the animation, and the corners of its
-// hole, inside which alone the page takes the pointer; what the panel
-// paints over the page covers it where it shows, scaled.
-func TestWebViewScaledRounded(t *testing.T) {
-	page := &testWebView{"page"}
-	small := false
-	tt := coreNewTester(func(c *context) {
-		target := float32(1)
-		if small {
-			target = 0.5
-		}
-		scale := c.Root().AnimateTo("scale", target, Animation{Duration: 400 * time.Millisecond})
-		coreBox(c).Absolute().Left(40).Top(40).Size(320, 200).Scale(scale, scale).Children(func() {
-			coreWebView(c, page).Grow(1).Radius(24).Children(func() {
-				coreBox(c).Absolute().Top(10).Right(10).Size(20, 20) // a button over the page
-			})
-		})
-	}, 400, 280)
-	check := func(scale float64) placedWebView {
-		t.Helper()
-		p, ok := placed(tt, page)
-		if !ok {
-			t.Fatalf("scaled %v: the web view does not show", scale)
-		}
-		if p.size != [2]float64{320, 200} {
-			t.Errorf("scaled %v: the page lays out at %v: want 320 by 200, as unscaled", scale, p.size)
-		}
-		if p.radii != [4]float64{24, 24, 24, 24} {
-			t.Errorf("scaled %v: the page's corners %v: want the hole's, 24", scale, p.radii)
-		}
-		near := func(a, b float64) bool { return math.Abs(a-b) < 1e-3 }
-		want := platform.RectF{X: 200 - 160*scale, Y: 140 - 100*scale, W: 320 * scale, H: 200 * scale}
-		if f := p.frame; !near(f.X, want.X) || !near(f.Y, want.Y) || !near(f.W, want.W) || !near(f.H, want.H) {
-			t.Errorf("scaled %v: the page shows at %+v: want %+v", scale, f, want)
-		}
-		pl := p.placement(nil)
-		if sx, sy := pl.Scale(); !near(sx, scale) || !near(sy, scale) {
-			t.Errorf("scaled %v: the placement scales the page by %v, %v", scale, sx, sy)
-		}
-		return p
-	}
-	at := func(x, y float64) bool { return tt.WebViewAt(float32(x), float32(y)) == page }
-
-	p := check(1)
-	if !at(200, 140) || at(p.frame.X+3, p.frame.Y+3) || at(p.frame.X+p.frame.W-3, p.frame.Y+p.frame.H-3) || !at(p.frame.X+3, 140) {
-		t.Error("unscaled, the page takes the pointer outside its rounded corners, or not inside them")
-	}
-
-	small = true
-	tt.Frame()
-	for range 4 {
-		tt.Advance(100 * time.Millisecond)
-		p, _ := placed(tt, page)
-		check(p.frame.W / 320)
-	}
-	p = check(0.5)
-	if !at(200, 140) || at(p.frame.X+2, p.frame.Y+2) || at(p.frame.X+p.frame.W-2, p.frame.Y+2) || !at(p.frame.X+2, 140) {
-		t.Error("scaled, the page takes the pointer outside its rounded corners, or not inside them")
-	}
-	// The button: 20 by 20, 10 from the top-right corner, scaled by half
-	// around the panel's center.
-	if at(270, 100) || !at(250, 100) {
-		t.Error("the button over the scaled page does not cover it where it shows")
-	}
-	// A press in a corner the page does not show in is the content's.
-	tt.ClickAt(float32(p.frame.X+1), float32(p.frame.Y+1))
-	if tt.WebViewAt(float32(p.frame.X+1), float32(p.frame.Y+1)) != nil {
-		t.Error("a corner cut off takes the pointer to the page")
+	if _, ok := webPlaced(tt, page); !ok {
+		t.Error("the web view shown again does not show")
 	}
 }
 
 // A key the page of a web view leaves unhandled acts as if the web view's
-// element had the focus, which a press on the page gave it: Page Down
-// scrolls the container around it, as a reader showing its document in
-// native UI needs, and the shortcuts around it see the key.
+// element had the focus: the OnKey handlers around it and the window's
+// shortcuts see it, those beside it do not, and a text input that had the
+// focus types none of it.
 func TestWebViewKey(t *testing.T) {
-	page := &testWebView{"page"}
-	var scroll ScrollState
-	var text string
-	nexts := 0
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Fill().AlignItems(Stretch).Children(func() {
-			coreTextInput(c, &text).Label("Name")
-			reader := coreScroll(c).Grow(1).TrackScroll(&scroll).Children(func() {
-				coreWebView(c, page).Height(1000)
+	page := newTestWebView()
+	name := NewSignal("ab")
+	show := NewSignal(true)
+	var got []string
+	tt := NewTester(func() {
+		Shortcut(Cmd, KeyK, func() { got = append(got, "window Cmd+K") })
+		Shortcut(0, KeyEscape, func() { got = append(got, "window Escape") })
+		Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
+			Column().Style(style.Width(100)).Children(func() {
+				TextInput(name).Label("Name")
+			}).OnKey(func(k KeyEvent) bool {
+				if k.Key == KeyJ {
+					got = append(got, "list J")
+					return true
+				}
+				return false
 			})
-			if reader.Shortcut(0, KeyJ) {
-				nexts++
-			}
+			Column().Style(style.Grow(1)).Children(func() {
+				Show(show, func() { WebView(page).Style(style.Grow(1)) })
+			}).OnKey(func(k KeyEvent) bool {
+				if k.Key == KeyK && k.Mods == 0 {
+					got = append(got, "reader K")
+					return true
+				}
+				return false
+			})
 		})
-	}, 300, 300)
-	tt.ClickAt(150, 200)
-	if s := tt.rt.states[tt.rt.focused]; s == nil || s.webView != page || tt.rt.focusVisible {
-		t.Fatal("a press on the page did not give the web view's element the focus, unshown")
+	}, 400, 300)
+	keys := func(mods platform.Modifiers, key platform.Key) []string {
+		t.Helper()
+		got = nil
+		tt.send(platform.SurfaceEvent{Kind: platform.WebViewKey, Key: key, Mods: mods, WebView: page.n})
+		return got
 	}
-	tt.rt.webViewKey(page, 0, KeyPageDown, KeyUnknown, false)
-	tt.Frame()
-	if scroll.Y <= 0 {
-		t.Errorf("Page Down the page left scrolled the container to %v", scroll.Y)
+	if g := keys(0, platform.KeyK); len(g) != 1 || g[0] != "reader K" {
+		t.Errorf("K the page left: %q, want the handler around the web view", g)
 	}
-	tt.rt.webViewKey(page, 0, KeyJ, KeyUnknown, false)
-	tt.Frame()
-	if nexts != 1 {
-		t.Errorf("J the page left reached the container's shortcut %d times, want 1", nexts)
+	if g := keys(platform.Modifiers(Cmd), platform.KeyK); len(g) != 1 || g[0] != "window Cmd+K" {
+		t.Errorf("Cmd+K the page left: %q, want the window's shortcut", g)
 	}
-	// A key of a web view no element shows goes nowhere.
-	tt.rt.webViewKey(&testWebView{"other"}, 0, KeyJ, KeyUnknown, false)
+	if g := keys(0, platform.KeyJ); len(g) != 0 {
+		t.Errorf("J the page left: %q, want no handler beside the web view", g)
+	}
+	if g := keys(0, platform.KeyTab); len(g) != 0 {
+		t.Errorf("Tab the page left: %q, want it the page's", g)
+	}
+	// The page took the keyboard while the text input had the focus.
+	if err := tt.Focus("Name"); err != nil {
+		t.Fatal(err)
+	}
+	if g := keys(0, platform.KeyBackspace); len(g) != 0 || name.Peek() != "ab" {
+		t.Errorf("Backspace the page left: %q, the input holds %q", g, name.Peek())
+	}
+	if g := keys(0, platform.KeyEscape); len(g) != 1 || g[0] != "window Escape" {
+		t.Errorf("Escape the page left: %q, want the window's shortcut", g)
+	}
+	// A web view the view no longer shows gives the content no key.
+	show.Set(false)
 	tt.Frame()
-	if nexts != 1 {
-		t.Error("a key of another web view reached the shortcut")
+	if g := keys(platform.Modifiers(Cmd), platform.KeyK); len(g) != 0 {
+		t.Errorf("a key of a page no longer shown: %q", g)
+	}
+}
+
+// Assistive technology finds the page inside the web view's element.
+func TestWebViewAccess(t *testing.T) {
+	page := newTestWebView()
+	tt := NewTester(func() {
+		WebView(page).Style(style.Grow(1)).Label("Docs")
+	}, 300, 200)
+	tree := tt.Access()
+	found := false
+	for _, n := range tree.Nodes {
+		if n.WebView == page.n {
+			found = n.Parent >= 0 && tree.Nodes[n.Parent].Label == "Docs"
+		}
+	}
+	if !found {
+		t.Error("the page is not in the web view's element")
 	}
 }
 
 // A nil native view, a module's where it has no implementation, is a
 // plain box: it paints its background, and punches no hole.
 func TestNativeViewNil(t *testing.T) {
-	tt := coreNewTester(func(c *context) {
-		coreNativeView(c, PlatformView(nil)).Size(20, 20).Background(RGB(255, 0, 0))
-	}, 20, 20)
-	if got := tt.Image().RGBAAt(10, 10); got.R != 255 || got.A != 255 {
-		t.Fatalf("the nil view's box shows %v, not its background", got)
+	tt := NewTester(func() {
+		NativeView(nil).Style(style.Grow(1), style.Background(style.RGB(0, 128, 0))).Children(func() { Text("No map") })
+	}, 200, 100)
+	for _, op := range tt.scene().Ops {
+		if op.Kind == scene.OpHole {
+			t.Fatal("a nil native view punched a hole")
+		}
+	}
+	if !tt.HasText("No map") {
+		t.Error("the box does not show its children")
 	}
 }
 
@@ -493,34 +369,67 @@ type fakeView struct{ h uintptr }
 
 func (v *fakeView) NativeView() uintptr { return v.h }
 
-// A view gone, closed or released, leaves the window: the frames after
-// forget it. The window holds no Go value of it.
+// A view of the platform is hosted by the window the first time a frame
+// shows it, and placed as a web view; once gone, closed or released, it
+// leaves the window, which holds no Go value of it.
 func TestNativeViewGone(t *testing.T) {
-	v := &fakeView{h: 1}
-	show := true
-	tt := coreNewTester(func(c *context) {
-		if show {
-			coreNativeView(c, v).Size(20, 20)
+	v := &fakeView{h: 0x1234}
+	var gone func()
+	native := &testNative{}
+	embeds := 0
+	show := NewSignal(true)
+	tt := NewTester(func() {
+		Show(show, func() { NativeView(v).Style(style.Grow(1), style.Radius(8)) })
+	}, 200, 100)
+	tt.h.plat.embed = func(h uintptr, g func()) platform.WebView {
+		if h != 0x1234 {
+			t.Errorf("embedded view %#x", h)
 		}
-	}, 20, 20)
-	if len(tt.rt.platformViews) != 1 || tt.rt.platformViews[0].h != 1 {
-		t.Fatalf("%d views stand for the one shown", len(tt.rt.platformViews))
+		embeds++
+		gone = g
+		return native
 	}
-	// Hidden, it keeps its state: it stays.
-	show = false
+	tt.e.webs().dirty = true
+	tt.e.mark(tt.e.root, dirtyPaint)
 	tt.Frame()
-	if len(tt.rt.platformViews) != 1 {
-		t.Fatal("a view the frame does not build was dropped")
+	if embeds != 1 || len(tt.h.plat.placed) != 1 || tt.h.plat.placed[0].WebView != native {
+		t.Fatalf("embedded %d times, placed %+v", embeds, tt.h.plat.placed)
 	}
-	tt.rt.platformViews[0].leave() // as native tells of it
+	show.Set(false)
 	tt.Frame()
-	if len(tt.rt.platformViews) != 0 {
-		t.Fatal("a view gone is still in the window")
+	show.Set(true)
+	tt.Frame()
+	if embeds != 1 || len(tt.h.plat.placed) != 1 {
+		t.Errorf("shown again: embedded %d times, placed %d", embeds, len(tt.h.plat.placed))
 	}
-	// A closed view, whose handle is 0, is a plain box.
-	v.h, show = 0, true
+	gone()
 	tt.Frame()
-	if len(tt.rt.platformViews) != 0 {
-		t.Fatal("a closed view came back")
+	if !native.closed || len(tt.h.plat.placed) != 0 || len(tt.e.webs().views) != 0 {
+		t.Errorf("a view gone: closed %v, placed %d, kept %d", native.closed, len(tt.h.plat.placed), len(tt.e.webs().views))
+	}
+}
+
+// TestWebViewScaled shows a web view in a panel scaled by half where the
+// panel shows, laid out at its own size, a picture of it.
+func TestWebViewScaled(t *testing.T) {
+	page := newTestWebView()
+	scale := NewSignal(float32(1))
+	tt := NewTester(func() {
+		Box().Style(style.Dynamic(func() style.Attr {
+			return style.Of(style.Position(style.Absolute), style.Left(60), style.Top(50), style.Width(280), style.Height(200),
+				style.Pose(style.Transform{Scale: scale.Get(), OriginX: style.Frac(0), OriginY: style.Frac(0)}))
+		})).Children(func() {
+			WebView(page).Style(style.Grow(1))
+		})
+	}, 400, 300)
+	p, ok := webPlaced(tt, page)
+	if !ok || p.Frame != (platform.RectF{X: 60, Y: 50, W: 280, H: 200}) {
+		t.Fatalf("unscaled, placed %+v", p)
+	}
+	scale.Set(0.5)
+	tt.Frame()
+	p, ok = webPlaced(tt, page)
+	if !ok || p.Frame != (platform.RectF{X: 60, Y: 50, W: 140, H: 100}) || p.Width != 280 || p.Height != 200 || p.Clip.W != 140 {
+		t.Errorf("scaled by half, placed %+v", p)
 	}
 }

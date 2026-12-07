@@ -451,3 +451,61 @@ func TestBalance(t *testing.T) {
 		t.Errorf("without a width, %d lines", len(l.Lines))
 	}
 }
+
+// A text laid out before After, as a piece of a paragraph, ends its last
+// line as wrapped there: justified, with the hyphen of a soft hyphen it
+// breaks at, and, with the system's engine, as one layout of the whole
+// paragraph has it, as Pango's hyphen ending a word broken within it.
+func TestAfter(t *testing.T) {
+	s := breakSystem(5)
+	p := Params{Text: "aaa bbb ", After: "ccc ddd", Style: Style{Size: 10}, Width: 100, Justify: true}
+	l := s.Layout(p)
+	if len(l.Lines) != 1 || l.Lines[0].Width != 100 {
+		t.Errorf("before After, the last line is %d of %d lines, %v wide", l.Lines[0].End, len(l.Lines), l.Lines[0].Width)
+	}
+	if string(l.Runes) != "aaa bbb " || l.Lines[0].End != 8 {
+		t.Errorf("the layout holds %q, its line to %d", string(l.Runes), l.Lines[0].End)
+	}
+	p.After = ""
+	if l := s.Layout(p); l.Lines[0].Width != 70 {
+		t.Errorf("without After, the last line is %v wide", l.Lines[0].Width)
+	}
+	// A line taking runes of After lays the text out without it.
+	p.Text, p.After = "aaa bb", "b ccc"
+	if l := s.Layout(p); len(l.Lines) != 1 || l.Lines[0].Width != 60 {
+		t.Errorf("before a word it ends within, the line is %v wide", l.Lines[0].Width)
+	}
+	// A soft hyphen ending the text shows where its line breaks.
+	hyphen := func(p Params) float32 {
+		l := s.Layout(p)
+		var w float32
+		for _, g := range glyphsOf(l.Lines[len(l.Lines)-1], 9) {
+			w += g.Advance
+		}
+		return w
+	}
+	p = Params{Text: "aaa bbbbb\u00AD", After: "ccccc", Style: Style{Size: 10}, Width: 100}
+	if w := hyphen(p); w != 10 {
+		t.Errorf("the soft hyphen ending the text before After is %v wide", w)
+	}
+	if p.After = ""; hyphen(p) != 0 {
+		t.Errorf("the soft hyphen ending the text is %v wide", hyphen(p))
+	}
+
+	// The system's engine: the piece's lines are the whole's.
+	sys := Shared()
+	whole := []rune(strings.Repeat("unbreakable", 60) + " " + strings.Repeat("The quick brown fox jumps over the lazy dog. ", 8))
+	wl := sys.Layout(Params{Text: string(whole), Style: Style{Size: 13}, Width: 200})
+	for k := 1; k < len(wl.Lines); k++ {
+		b := wl.Lines[k].Start
+		pl := sys.Layout(Params{Text: string(whole[:b]), After: string(whole[b:min(b+64, len(whole))]), Style: Style{Size: 13}, Width: 200})
+		if len(pl.Lines) != k {
+			t.Fatalf("before rune %d, %d lines, %d in one layout", b, len(pl.Lines), k)
+		}
+		a, w := pl.Lines[k-1], wl.Lines[k-1]
+		if a.Start != w.Start || a.End != w.End || a.Width != w.Width || len(a.Glyphs) != len(w.Glyphs) {
+			t.Fatalf("before rune %d, the last line is %d-%d %v wide in %d glyphs, %d-%d %v wide in %d in one layout",
+				b, a.Start, a.End, a.Width, len(a.Glyphs), w.Start, w.End, w.Width, len(w.Glyphs))
+		}
+	}
+}

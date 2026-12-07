@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -35,6 +36,9 @@ var docRegistry struct {
 	// code.
 	role func(MenuRole, *Window)
 	open func(path string)
+	// extensions are those of the kinds' types, lower case, which
+	// command lines open (fileArgs).
+	extensions map[string]bool
 }
 
 // registerDocKind adds k, and with the first kind sets documents up.
@@ -42,6 +46,16 @@ func registerDocKind(k *docKind) {
 	docRegistry.Lock()
 	docRegistry.kinds = append(docRegistry.kinds, k)
 	docRegistry.role, docRegistry.open = documentRole, openDocumentPath
+	exts := maps.Clone(docRegistry.extensions)
+	if exts == nil {
+		exts = map[string]bool{}
+	}
+	for _, t := range k.types {
+		for _, e := range t.Extensions {
+			exts[strings.ToLower(e)] = true
+		}
+	}
+	docRegistry.extensions = exts
 	first := len(docRegistry.kinds) == 1
 	launched := docRegistry.launched
 	docRegistry.Unlock()
@@ -93,6 +107,15 @@ func startDocuments() {
 			k.newUntitled()
 		}
 	}()
+}
+
+// documentExtensions are the extensions of the documents of the app, lower
+// case, which command lines open (fileArgs): nil without documents. The
+// map is never changed, but replaced.
+func documentExtensions() map[string]bool {
+	docRegistry.Lock()
+	defer docRegistry.Unlock()
+	return docRegistry.extensions
 }
 
 // openDocumentFile opens a file the system asked the app to open, with

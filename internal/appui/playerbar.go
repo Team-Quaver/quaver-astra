@@ -2,10 +2,10 @@ package appui
 
 import (
 	"sync"
-	"time"
 
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -61,7 +61,7 @@ func (h *barHits) over(x, y float32) bool {
 // playerBar 是底部播放条：整条背景就是进度填充，左边是正在播放的唱片，
 // 中间是传输键与时间，右边是音质、音量与队列。布局借用桌面播放器的三段式
 // 信息层级，但不使用 macOS 的交通灯、玻璃材质或浮动胶囊。
-func (a *App) playerBar(c *ui.Context, t *ui.Theme) {
+func (a *App) playerBar(t *ui.Theme) {
 	cur, hasCur := a.PL.Current()
 
 	// 进度比例（拖拽中用拖拽值预览）
@@ -75,18 +75,26 @@ func (a *App) playerBar(c *ui.Context, t *ui.Theme) {
 
 	// 播放条贴满窗口底部：左右顶到窗口边缘，上边紧接内容区/菜单栏。
 	// 默认 Stretch 会把容器宽度完整交给条子，不额外留浮动卡片式外边距。
-	bar := ui.Row(c).Height(barH).Padding(9, 16).Gap(18).
-		AlignItems(ui.Center).Background(a.barBg(t)).Margin(0).Radius(0).
-		Focusable().FocusRing(false).Role(ui.RoleSlider).Label("播放进度").
-		Cursor(ui.CursorResizeEW)
+	// TODO(mygo 1.0): .Style(style.Background(a.barBg(t))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	bar := ui.Row().Style(style.Height(barH), style.Padding(9, 16), style.Gap(18), style.Align(style.Center), style.Background(a.barBg(t)), style.Margin(0), style.Radius(0), style.Cursor(style.CursorResizeEW)).Focusable().FocusRing(false).Role(ui.RoleSlider).Label("播放进度")
+	a.barRepaint = bar.Repaint
+
 	// 进度要缓动：位置采样只有 5Hz（player tick 200ms），直接用采样值画
 	// 会一格一格跳。拖拽时不做缓动，要跟手。
 	fill := frac
 	if !a.seekDragging {
-		fill = bar.Animate("seek-fill", frac, 260*time.Millisecond)
+		// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui
+		fill = frac
 	}
 	bar.Range(0, 1, float64(fill))
 	bar.Draw(func(p *ui.Painter, r ui.Rect) {
+		// Dragging writes seekFrac and repaints without rebuilding the view
+		// (a rebuild would take the pressed node away), so read the live
+		// preview here rather than the fill captured as the bar was made.
+		fill := frac
+		if a.seekDragging {
+			fill = a.seekFrac
+		}
 		// 整条控制条的底色就是已播放部分：填充铺满高度，边界处加一条
 		// 细信号线，既能一眼看出进度，也不需要在控件下面再藏一条轨道。
 		if fill > 0.001 {
@@ -99,51 +107,49 @@ func (a *App) playerBar(c *ui.Context, t *ui.Theme) {
 		} else if a.PL.Duration() > 0 {
 			// At 0:00 the fill is empty, so keep the playhead visible at
 			// the very start as the "this whole bar is the progress bar" cue.
-			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: 2, H: r.H},
-				a.glowNow.Alpha(0.58), 0)
+			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: 2, H: r.H}, a.glowNow.Alpha(0.58), 0)
 		}
-		p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}, t.Border, 0)
-		p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 1, W: r.W, H: 1}, t.Border.Alpha(0.55), 0)
+		p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}, a.glowNow.Alpha(0.35), 0)
+		if a.seekDragging {
+			p.Fill(ui.Rect{X: r.X + r.W*fill - 1, Y: r.Y, W: 2, H: r.H}, style.Hex("#ffffff"), 0)
+		}
 	})
 
 	var hits barHits
 	bar.Children(func() {
-		hits.add(a.barTrack(c, t, cur, hasCur)...)
+		hits.add(a.barTrack(t, cur, hasCur)...)
 
-		center := ui.Column(c).Width(440).Shrink(1).MinWidth(300).Gap(3).
-			AlignItems(ui.Stretch)
+		center := ui.Column().Style(style.Width(440), style.Shrink(1), style.MinWidth(300), style.Gap(3), style.Align(style.Stretch))
 		center.Children(func() {
-			hits.add(a.barTransport(c, t)...)
-			a.barTimes(c, t)
+			hits.add(a.barTransport(t)...)
+			a.barTimes(t)
 		})
 
-		hits.add(a.barUtilities(c, t)...)
+		hits.add(a.barUtilities(t)...)
 	})
-	barRect := bar.Bounds()
-	bar.HandleInput(func(ev ui.InputEvent) bool {
-		return a.barSeekInput(ev, barRect, hits)
-	})
-	a.barSeekKeyboard(c, bar)
+	a.barSeekInput(bar, hits)
+	a.barSeekKeyboard(bar)
 }
 
 // barTrack is the left third: one click target for the cover and metadata,
 // with the favourite control separated so liking a song never opens the
 // now-playing view by accident.
-func (a *App) barTrack(c *ui.Context, t *ui.Theme, cur player.Song, hasCur bool) []ui.Element {
+func (a *App) barTrack(t *ui.Theme, cur player.Song, hasCur bool) []ui.Element {
 	var hits []ui.Element
-	ui.Row(c).Grow(1).Basis(0).MinWidth(150).AlignItems(ui.Center).Gap(10).Children(func() {
-		info := ui.ButtonBase(c).Grow(1).Basis(0).MinWidth(0).Gap(11).
-			AlignItems(ui.Center).Transition(hoverFade).Label("正在播放")
+	ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(150), style.Align(style.Center), style.Gap(10)).Children(func() {
+		// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
+		info := ui.ButtonBase().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(11), style.Align(style.Center)).Style(hoverFade).Label("正在播放")
 		info.Children(func() {
-			cover := ui.Box(c).Size(52, 52).Shrink(0).Radius(8).Clip().
-				Background(t.SurfaceHover)
+			// TODO(mygo 1.0): .Style(style.Background(t.SurfaceHover)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			cover := ui.Box().Style(style.Width(52), style.Height(52)).Style(style.NoShrink(true), style.Radius(8), style.Overflow(style.Clip), style.Background(t.SurfaceHover))
 			cover.Children(func() {
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if art := a.Covers.Get(a.songCoverURL(cur, 300), a.invalidate); art != nil {
-					ui.Image(c, art).Fill().Fit(ui.Cover)
+					ui.Image(art).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
 				} else {
-					ui.Box(c).Fill().Center().Children(func() {
-						ui.Icon(c, Icons["note"]).FontSize(fz(20)).
-							TextColor(t.TextMuted).AlignSelf(ui.Center)
+					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						// TODO(mygo 1.0): .Style(style.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Icon(Icons["note"]).Style(style.FontSize(fz(20)), style.TextColor(t.TextMuted), style.AlignSelf(style.Center))
 					})
 				}
 			})
@@ -160,31 +166,36 @@ func (a *App) barTrack(c *ui.Context, t *ui.Theme, cur player.Song, hasCur bool)
 				title = cur.DisplayName()
 				sub = cur.Artists
 			}
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, title).FontSize(fz(13.5)).FontWeight(700).
-					SingleLine().Ellipsis("…")
-				ui.Text(c, sub).FontSize(fz(11.5)).TextColor(t.TextMuted).
-					SingleLine().Ellipsis("…")
+			ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text(title).Style(style.FontSize(fz(13.5)), style.FontWeight(700), style.SingleLine(true), style.Ellipsis("…"))
+				// TODO(mygo 1.0): .Style(style.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(sub).Style(style.FontSize(fz(11.5)), style.TextColor(t.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
 			})
 		})
-		if info.Hovered() {
-			info.Background(t.SurfaceHover.Alpha(0.5))
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+		if false {
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+			info.Style(style.Background(t.SurfaceHover.Alpha(0.5)))
 		}
-		if info.Clicked() && hasCur {
-			a.npOpen = !a.npOpen
-			// 重新打开时右栏回到默认的歌词；浮层也一并收起，不然旧菜单还挂着。
-			a.npQueue = false
-			a.npMoreOpen = false
-			a.npQInfoOpen = false
-		}
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		info.OnClick(func() {
+			if hasCur {
+				a.npOpen.Set(!a.npOpen.Get())
+				// 重新打开时右栏回到默认的歌词；浮层也一并收起，不然旧菜单还挂着。
+				a.npQueue = false
+				a.npMoreOpen.Set(false)
+				a.npQInfoOpen.Set(false)
+			}
+		})
+		a.keepPress(info)
 		if hasCur {
 			info.ContextMenu(func(m *ui.Menu) { a.barTrackMenu(m, cur) })
 		}
 		hits = append(hits, info)
 		if hasCur && cur.CloudFileID == "" {
-			hits = append(hits, a.loveBtn(c, cur, hasCur, t))
+			hits = append(hits, a.loveBtn(cur, hasCur, t))
 		} else {
-			ui.Box(c).Size(32, 32)
+			ui.Box().Style(style.Width(32), style.Height(32))
 		}
 	})
 	return hits
@@ -200,66 +211,67 @@ func (a *App) barTrackMenu(m *ui.Menu, cur player.Song) {
 		m.Item("跳转歌手").Disabled(true)
 	case 1:
 		g := singers[0]
-		if m.Item("跳转歌手").Chosen() {
+		m.Item("跳转歌手").OnClick(func() {
 			a.npJump(singerJumpRoute(g))
-		}
+		})
 	default:
 		m.Submenu("跳转歌手", func(m *ui.Menu) {
 			for _, g := range singers {
 				g := g
-				if m.Item(g.Name).Chosen() {
+				m.Item(g.Name).OnClick(func() {
 					a.npJump(singerJumpRoute(g))
-				}
+				})
 			}
 		})
 	}
 
 	album, hasAlbum := albumJumpRoute(cur)
-	if m.Item("跳转专辑").Disabled(!hasAlbum).Chosen() {
+	m.Item("跳转专辑").Disabled(!hasAlbum).OnClick(func() {
 		a.npJump(album)
-	}
+	})
 
 	search, hasSearch := sameNameSearchRoute(cur)
-	if m.Item("同名搜索").Disabled(!hasSearch).Chosen() {
+	m.Item("同名搜索").Disabled(!hasSearch).OnClick(func() {
 		a.npJump(search)
-	}
+	})
 }
 
 // barTransport keeps the five transport controls together above the time.
 // Radio keeps played history in the queue, so prev stays available there
 // (disabled only at the session head); shuffle and repeat still disappear.
-func (a *App) barTransport(c *ui.Context, t *ui.Theme) []ui.Element {
+func (a *App) barTransport(t *ui.Theme) []ui.Element {
 	var hits []ui.Element
-	ui.Row(c).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Gap(7).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Align(style.Center), style.Gap(7)).Children(func() {
 		radio := a.PL.RadioActive()
 		if !radio {
-			hits = append(hits, a.shuffleBtn(c, t))
+			hits = append(hits, a.shuffleBtn(t))
 		}
 		if radio && !a.PL.CanPrev() {
-			hits = append(hits, a.iconBtnDisabled(c, "prev", "电台开头，没有更早的歌曲", 20))
+			hits = append(hits, a.iconBtnDisabled("prev", "电台开头，没有更早的歌曲", 20))
 		} else {
-			hits = append(hits, a.iconBtn(c, "prev", "上一首"+a.hotkeyTip(hkPrev), 20, func() { a.PL.Prev() }))
+			hits = append(hits, a.iconBtn("prev", "上一首"+a.hotkeyTip(hkPrev), 20, func() { a.PL.Prev() }))
 		}
-		hits = append(hits, a.playBtn(c, t))
-		hits = append(hits, a.iconBtn(c, "next", "下一首"+a.hotkeyTip(hkNext), 20, func() { a.PL.Next(false) }))
+		hits = append(hits, a.playBtn(t))
+		hits = append(hits, a.iconBtn("next", "下一首"+a.hotkeyTip(hkNext), 20, func() { a.PL.Next(false) }))
 		if !radio {
-			hits = append(hits, a.modeBtn(c, t))
+			hits = append(hits, a.modeBtn(t))
 		}
 	})
 	return hits
 }
 
-func (a *App) barTimes(c *ui.Context, t *ui.Theme) {
+func (a *App) barTimes(t *ui.Theme) {
 	pos := a.PL.Position()
 	if a.seekDragging {
 		pos = float64(a.seekFrac) * a.PL.Duration()
 	}
-	ui.Row(c).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Gap(4).Children(func() {
-		ui.Text(c, fmtTime(pos)).Font("monospace").FontSize(fz(10)).
-			TextColor(t.TextMuted)
-		ui.Text(c, "/").Font("monospace").FontSize(fz(10)).TextColor(t.TextMuted.Alpha(0.55))
-		ui.Text(c, fmtTime(a.PL.Duration())).Font("monospace").FontSize(fz(10)).
-			TextColor(t.TextMuted)
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Align(style.Center), style.Gap(4)).Children(func() {
+		// TODO(mygo 1.0): .Style(style.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(fmtTime(pos)).Style(style.Font("monospace"), style.FontSize(fz(10)), style.TextColor(t.TextMuted))
+		// TODO(mygo 1.0): .Style(style.TextColor(t.TextMuted.Alpha(0.55))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text("/").Style(style.Font("monospace"), style.FontSize(fz(10)), style.TextColor(t.TextMuted.Alpha(0.55)))
+		// TODO(mygo 1.0): .Style(style.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(fmtTime(a.PL.Duration())).Style(style.Font("monospace"), style.FontSize(fz(10)), style.TextColor(t.TextMuted))
 	})
 }
 
@@ -267,82 +279,84 @@ func (a *App) barTimes(c *ui.Context, t *ui.Theme) {
 // is left for that control; a press on the bar itself takes the pointer,
 // so the following moves keep arriving here even when they cross the
 // cover, transport or utility buttons. That capture is the Issue 1 guard.
-func (a *App) barSeekInput(ev ui.InputEvent, bar ui.Rect, hits barHits) bool {
-	if ev.Button != 0 {
-		return false
-	}
-	width := bar.W
-	if width <= 0 {
-		return false
-	}
-	switch ev.Kind {
-	case ui.InputPointerDown:
-		if a.PL.Duration() <= 0 {
-			return false
+func (a *App) barSeekInput(bar ui.Element, hits barHits) {
+	bar.OnPointer(func(ev ui.PointerEvent) {
+		width := bar.Bounds().W
+		if width <= 0 {
+			return
 		}
-		if hits.over(bar.X+ev.X, bar.Y+ev.Y) {
-			return false
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button != 0 || a.PL.Duration() <= 0 {
+				return
+			}
+			a.hold.Store(true)
+			a.seekDragging = true
+			a.seekFrac = seekFracAt(ev.X, width)
+			bar.Repaint()
+		case ui.PointerMove:
+			if !a.seekDragging {
+				return
+			}
+			a.seekFrac = seekFracAt(ev.X, width)
+			bar.Repaint()
+		case ui.PointerRelease:
+			a.hold.Store(false)
+			if !a.seekDragging {
+				return
+			}
+			a.seekDragging = false
+			a.seekFrac = seekFracAt(ev.X, width)
+			if a.PL.Duration() > 0 {
+				a.PL.SeekTo(float64(a.seekFrac))
+			}
+			// 不在事件回调里立刻重建：那会把正在处理本次释放的树换掉。
+			// 下一帧再刷新即可。
+			a.animationFrame()
+		case ui.PointerCancel:
+			a.hold.Store(false)
+			a.seekDragging = false
+			a.animationFrame()
 		}
-		a.seekDragging = true
-		a.seekFrac = seekFracAt(ev.X, width)
-		return true
-	case ui.InputPointerMove:
-		if !a.seekDragging {
-			return false
-		}
-		a.seekFrac = seekFracAt(ev.X, width)
-		return true
-	case ui.InputPointerUp:
-		if !a.seekDragging {
-			return false
-		}
-		a.seekDragging = false
-		if ev.Canceled {
-			// 系统收走了这次按压（窗口失焦、抓取被打断），这不是一次
-			// 完成的拖动：不提交预览值，进度回到播放器自己的位置。
-			return true
-		}
-		a.seekFrac = seekFracAt(ev.X, width)
-		if a.PL.Duration() > 0 {
-			a.PL.SeekTo(float64(a.seekFrac))
-		}
-		return true
-	}
-	return false
+	})
 }
 
-func (a *App) barSeekKeyboard(c *ui.Context, bar ui.Element) {
-	if !bar.Focused() {
-		return
-	}
-	pos := a.PL.Position()
-	dur := a.PL.Duration()
-	switch {
-	case c.Shortcut(0, ui.KeyHome):
-		a.PL.SeekTo(0)
-	case c.Shortcut(0, ui.KeyEnd):
-		a.PL.SeekTo(1)
-	case dur > 0 && c.Shortcut(0, ui.KeyLeft):
-		a.PL.SeekTo(clampF64(pos/dur-0.01, 0, 1))
-	case dur > 0 && c.Shortcut(0, ui.KeyRight):
-		a.PL.SeekTo(clampF64(pos/dur+0.01, 0, 1))
-	}
+func (a *App) barSeekKeyboard(bar ui.Element) {
+	bar.OnKey(func(ev ui.KeyEvent) bool {
+		pos := a.PL.Position()
+		dur := a.PL.Duration()
+		switch {
+		case ev.Key == ui.KeyHome:
+			a.PL.SeekTo(0)
+		case ev.Key == ui.KeyEnd:
+			a.PL.SeekTo(1)
+		case dur > 0 && ev.Key == ui.KeyLeft:
+			a.PL.SeekTo(clampF64(pos/dur-0.01, 0, 1))
+		case dur > 0 && ev.Key == ui.KeyRight:
+			a.PL.SeekTo(clampF64(pos/dur+0.01, 0, 1))
+		default:
+			return false
+		}
+		a.invalidate()
+		return true
+	})
 }
 
-func (a *App) barUtilities(c *ui.Context, t *ui.Theme) []ui.Element {
+func (a *App) barUtilities(t *ui.Theme) []ui.Element {
 	var hits []ui.Element
-	ui.Row(c).Grow(1).Basis(0).MinWidth(140).Justify(ui.End).
-		AlignItems(ui.Center).Gap(2).Children(func() {
+	ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(140), style.Justify(style.End), style.Align(style.Center), style.Gap(2)).Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if a.PL.RadioActive() {
-			ui.Row(c).Padding(3, 8).Radius(6).Border(1, t.Accent.Alpha(0.38)).
-				Margin(0, 6, 0, 0).Children(func() {
-				ui.Text(c, "∞ 无限电台").FontSize(fz(10.5)).FontWeight(700).TextColor(t.Accent)
+			// TODO(mygo 1.0): .Style(style.BorderWidth(t.Accent.Alpha(0.38))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Style(style.Padding(3, 8), style.Radius(6), style.BorderWidth(1), style.BorderColor(t.Accent.Alpha(0.38)), style.Margin(0, 6, 0, 0)).Children(func() {
+				// TODO(mygo 1.0): .Style(style.TextColor(t.Accent)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("∞ 无限电台").Style(style.FontSize(fz(10.5)), style.FontWeight(700), style.TextColor(t.Accent))
 			})
 		}
-		hits = append(hits, a.qualityPill(c, t))
-		hits = append(hits, a.volumeCtl(c, t))
+		hits = append(hits, a.qualityPill(t))
+		hits = append(hits, a.volumeCtl(t))
 		if !a.PL.RadioActive() {
-			hits = append(hits, a.queueBtn(c, t))
+			hits = append(hits, a.queueBtn(t))
 		}
 	})
 	return hits
@@ -383,62 +397,72 @@ func seekFracAt(x, width float32) float32 {
 	return clampF32(x / width)
 }
 
-func (a *App) playBtn(c *ui.Context, t *ui.Theme) ui.Element {
-	btn := ui.ButtonBase(c).Size(40, 40).Radius(20).Center().Background(t.Text)
+func (a *App) playBtn(t *ui.Theme) ui.Element {
+	// TODO(mygo 1.0): .Style(style.Background(t.Text)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	btn := ui.ButtonBase().Style(style.Width(40), style.Height(40)).Style(style.Radius(20), style.Align(style.Center), style.Justify(style.Center), style.Background(t.Text))
 	// tooltip 里带上快捷键：播放条是纯图标按钮，用户得知道能不能用键盘控制。
 	btn.Tooltip("播放/暂停" + a.hotkeyTip(hkPlayPause))
 	btn.Label("播放/暂停")
 	// 悬停压暗（主项目 .pb-play 是 transform: scale，MyGo 的元素没有缩放，
 	// 用透明度做同一件事），走 Animate 让它是缓动的而不是硬切。
 	o := float32(1)
-	if btn.Hovered() {
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+	if false {
 		o = 0.85
 	}
-	btn.Opacity(btn.Animate("hover", o, 120*time.Millisecond))
+	// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui
+	btn.Style(ui.LiveOpacity(o))
 	btn.Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if a.PL.Loading() {
-			sp := ui.Spinner(c)
-			sp.TextColor(t.Background).AlignSelf(ui.Center)
+			sp := ui.Spinner()
+			// TODO(mygo 1.0): .AlignSelf is an attribute now: put s.AlignSelf(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
+			sp.Style(style.TextColor(t.Background), style.AlignSelf(style.Center))
 			return
 		}
 		name := "play"
 		if a.PL.Playing() {
 			name = "pause"
 		}
-		ui.Icon(c, Icons[name]).FontSize(fz(20)).TextColor(t.Background).AlignSelf(ui.Center)
+		// TODO(mygo 1.0): .Style(style.TextColor(t.Background)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Icon(Icons[name]).Style(style.FontSize(fz(20)), style.TextColor(t.Background), style.AlignSelf(style.Center))
 	})
-	if btn.Clicked() {
+	btn.OnClick(func() {
 		a.PL.PlayOrPause()
-	}
-	return btn
+	})
+	return a.keepPress(btn)
 }
 
 // iconBtn 是播放条上的圆形图标按钮。label 用于无障碍 tooltip——
 // 纯图标按钮没有文字说明，键盘/读屏用户无从得知其作用。
-func (a *App) iconBtn(c *ui.Context, icon, label string, size float32, fn func()) ui.Element {
-	t := c.Theme()
-	b := ui.ButtonBase(c).Size(32, 32).Radius(16).Center().Transition(hoverFade)
+func (a *App) iconBtn(icon, label string, size float32, fn func()) ui.Element {
+	// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
+	b := ui.ButtonBase().Style(style.Width(32), style.Height(32)).Style(style.Radius(16), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade)
 	b.Children(func() {
-		ui.Icon(c, Icons[icon]).FontSize(fz(size)).AlignSelf(ui.Center)
+		ui.Icon(Icons[icon]).Style(style.FontSize(fz(size)), style.AlignSelf(style.Center))
 	})
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+	if false {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		b.Style(style.Background(style.Palette.SurfaceHover))
 	}
 	if label != "" {
 		b.Tooltip(label)
 	}
-	if b.Clicked() {
+	b.OnClick(func() {
 		fn()
-	}
-	return b
+	})
+	return a.keepPress(b)
 }
 
 // iconBtnDisabled 是保持占位但不接受点击的图标按钮。电台的上一首用它，
 // 避免布局在中段塌掉；禁用态压暗，tooltip 说明原因。
-func (a *App) iconBtnDisabled(c *ui.Context, icon, label string, size float32) ui.Element {
-	b := ui.ButtonBase(c).Size(32, 32).Radius(16).Center().Opacity(0.34)
+func (a *App) iconBtnDisabled(icon, label string, size float32) ui.Element {
+	b := ui.ButtonBase().Style(style.Width(32), style.Height(32)).Style(style.Radius(16), style.Align(style.Center), style.Justify(style.Center), style.Opacity(0.34))
 	b.Children(func() {
-		ui.Icon(c, Icons[icon]).FontSize(fz(size)).AlignSelf(ui.Center)
+		ui.Icon(Icons[icon]).Style(style.FontSize(fz(size)), style.AlignSelf(style.Center))
 	})
 	b.Disabled(true)
 	if label != "" {
@@ -449,49 +473,58 @@ func (a *App) iconBtnDisabled(c *ui.Context, icon, label string, size float32) u
 
 // queueBtn 是播放条上的队列开关。正在播放页开着时它切换右栏（歌词 ↔ 队列）；
 // 页面没开时它开关内容区右侧的停靠栏。
-func (a *App) queueBtn(c *ui.Context, t *ui.Theme) ui.Element {
-	onNP := a.npOpen && !a.PL.RadioActive()
-	open := a.queueOpen
+func (a *App) queueBtn(t *ui.Theme) ui.Element {
+	onNP := a.npOpen.Get() && !a.PL.RadioActive()
+	open := a.queueOpen.Get()
 	if onNP {
 		open = a.npQueue
 	}
-	b := ui.ButtonBase(c).Size(32, 32).Radius(16).Center().Transition(hoverFade)
+	// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
+	b := ui.ButtonBase().Style(style.Width(32), style.Height(32)).Style(style.Radius(16), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade)
 	b.Children(func() {
-		ic := ui.Icon(c, Icons["queue"]).FontSize(fz(18)).AlignSelf(ui.Center)
+		ic := ui.Icon(Icons["queue"]).Style(style.FontSize(fz(18)), style.AlignSelf(style.Center))
 		if open {
-			ic.TextColor(t.Accent)
+			// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
+			ic.Style(style.TextColor(t.Accent))
 		}
 	})
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	switch {
 	case open:
-		b.Background(t.Accent.Alpha(0.13))
-	case b.Hovered():
-		b.Background(t.SurfaceHover)
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		b.Style(style.Background(t.Accent.Alpha(0.13)))
+	case false:
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		b.Style(style.Background(t.SurfaceHover))
 	}
 	b.Tooltip("播放队列")
 	b.Label("播放队列")
-	if b.Clicked() {
+	// TODO(mygo 1.0): this handler changes a.npQueue, a.npMoreOpen.Get(), a.npQInfoOpen.Get(), a.queueJumpPending, a.queueOpen.Get(), which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	b.OnClick(func() {
 		if onNP {
 			a.npQueue = !a.npQueue
 			if a.npQueue {
 				// 正在播放页的 ⋮ 菜单/音质浮窗和右栏抢同一块区域：
 				// 开队列时先收掉，不然它们会被压在队列底下点不到。
-				a.npMoreOpen = false
-				a.npQInfoOpen = false
+				a.npMoreOpen.Set(false)
+				a.npQInfoOpen.Set(false)
 				a.queueJumpPending = true
 			}
 		} else {
-			a.queueOpen = !a.queueOpen
-			if a.queueOpen {
+			a.queueOpen.Set(!a.queueOpen.Get())
+			if a.queueOpen.Get() {
 				a.queueJumpPending = true
 			}
-			a.Conf.Set("Window.QueueOpen", a.queueOpen)
+			a.Conf.Set("Window.QueueOpen", a.queueOpen.Get())
 		}
-	}
-	return b
+		// npQueue is a plain field read as the view is made: ask for a frame
+		// so switching lyrics ↔ queue actually shows.
+		a.invalidate()
+	})
+	return a.keepPress(b)
 }
 
-func (a *App) volumeCtl(c *ui.Context, t *ui.Theme) ui.Element {
+func (a *App) volumeCtl(t *ui.Theme) ui.Element {
 	icon := "volHigh"
 	v := a.PL.Volume()
 	switch {
@@ -502,72 +535,86 @@ func (a *App) volumeCtl(c *ui.Context, t *ui.Theme) ui.Element {
 	case v < 0.66:
 		icon = "volMid"
 	}
-	b := ui.ButtonBase(c).Size(32, 32).Radius(16).Center().Transition(hoverFade)
-	b.Children(func() { ui.Icon(c, Icons[icon]).FontSize(fz(17)).AlignSelf(ui.Center) })
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
+	// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
+	b := ui.ButtonBase().Style(style.Width(32), style.Height(32)).Style(style.Radius(16), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade)
+	b.Children(func() { ui.Icon(Icons[icon]).Style(style.FontSize(fz(17)), style.AlignSelf(style.Center)) })
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+	if false {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		b.Style(style.Background(t.SurfaceHover))
 	}
 	b.Tooltip("音量")
 	b.Label("音量")
-	if b.Clicked() {
-		a.volOpen = !a.volOpen
-	}
+	// TODO(mygo 1.0): this handler changes a.volOpen.Get(), which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	b.OnClick(func() {
+		a.volOpen.Set(!a.volOpen.Get())
+	})
 	// 用 PopoverBase 自己画面板：ui.Popover 已经带一层主题边框/内边距，
 	// 再套一个带边框的 Column 就会看到内外两条圆角描边。
-	ui.PopoverBase(c, b, &a.volOpen, func(panel ui.Element) {
-		panel.Width(220).Padding(12).Gap(10).Margin(6, 0, 0, 0).
-			Background(t.Surface).Radius(12).Border(1, t.Border).
-			Shadow(0, 10, 32, 0, ui.RGBA(0, 0, 0, 0.18))
+	// TODO(mygo 1.0): ui.PopoverBase takes a signal in 1.0, not a pointer: keep a.volOpen.Get() in a *ui.Signal and pass it
+	ui.PopoverBase(b, a.volOpen, func(panel ui.Element) {
+		panel.Style(style.Width(220), style.Padding(12), style.Gap(10), style.Background(style.Palette.Surface), style.Radius(12),
+			style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 32, Spread: 0, Color: style.RGBA(0, 0, 0, 0.18)}))
 		panel.Children(func() {
-			vol := a.PL.Volume()
-			sl := ui.Slider(c, &vol, 0, 1).FillWidth()
-			if sl.Changed() {
-				a.PL.SetVolume(vol)
+			if a.volSig == nil {
+				a.volSig = ui.NewSignal(a.PL.Volume())
 			}
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				linkButton(c, "静音", func() { a.PL.ToggleMute() })
-				ui.Spacer(c)
-				ui.Textf(c, "%d%%", int(vol*100)).FontSize(fz(12)).TextColor(t.TextMuted)
+			vol := a.volSig.Get()
+			sl := ui.Slider(a.volSig, 0, 1).Style(style.Width(style.Fill))
+			sl.OnChange(func() { a.PL.SetVolume(a.volSig.Get()) })
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+				linkButton("静音", func() { a.PL.ToggleMute() })
+				ui.Spacer()
+				// TODO(mygo 1.0): .Style(style.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Textf("%d%%", int(vol*100)).Style(style.FontSize(fz(12)), style.TextColor(t.TextMuted))
 			})
 		})
 	})
-	return b
+	return a.keepPress(b)
 }
 
-func (a *App) modeBtn(c *ui.Context, t *ui.Theme) ui.Element {
+func (a *App) modeBtn(t *ui.Theme) ui.Element {
 	icon := "loopAll"
 	if a.PL.Mode() == "one" {
 		icon = "loopOne"
 	}
-	return a.iconBtn(c, icon, "循环模式", 17, func() { a.PL.CycleMode() })
+	return a.iconBtn(icon, "循环模式", 17, func() { a.PL.CycleMode() })
 }
 
-func (a *App) shuffleBtn(c *ui.Context, t *ui.Theme) ui.Element {
-	shuf := ui.ButtonBase(c).Size(32, 32).Radius(16).Center().Transition(hoverFade)
+func (a *App) shuffleBtn(t *ui.Theme) ui.Element {
+	// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
+	shuf := ui.ButtonBase().Style(style.Width(32), style.Height(32)).Style(style.Radius(16), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade)
 	shuf.Children(func() {
-		ic := ui.Icon(c, Icons["shuffle"]).FontSize(fz(16)).AlignSelf(ui.Center)
+		ic := ui.Icon(Icons["shuffle"]).Style(style.FontSize(fz(16)), style.AlignSelf(style.Center))
 		if a.PL.Shuffle() {
-			ic.TextColor(t.Accent)
+			// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
+			ic.Style(style.TextColor(t.Accent))
 		}
 	})
-	if shuf.Hovered() {
-		shuf.Background(t.SurfaceHover)
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+	if false {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		shuf.Style(style.Background(t.SurfaceHover))
 	}
 	shuf.Tooltip("随机播放")
-	if shuf.Clicked() {
+	shuf.OnClick(func() {
 		a.PL.SetShuffle(!a.PL.Shuffle())
-	}
-	return shuf
+	})
+	return a.keepPress(shuf)
 }
 
 // qualityPill 是播放条上的音质胶囊（浅色底，跟随主题）。
-func (a *App) qualityPill(c *ui.Context, t *ui.Theme) ui.Element {
-	pill := ui.ButtonBase(c).Padding(3, 10).Radius(999).Border(1, t.Border).Transition(hoverFade)
+func (a *App) qualityPill(t *ui.Theme) ui.Element {
+	// TODO(mygo 1.0): .Style(style.BorderWidth(t.Border)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
+	pill := ui.ButtonBase().Style(style.Padding(3, 10), style.Radius(999), style.BorderWidth(1), style.BorderColor(t.Border)).Style(hoverFade)
 	pill.Children(func() {
-		ui.Text(c, a.qualityText()).FontSize(fz(11)).FontWeight(600)
+		ui.Text(a.qualityText()).Style(style.FontSize(fz(11)), style.FontWeight(600))
 	})
-	if pill.Hovered() {
-		pill.Background(t.SurfaceHover)
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+	if false {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		pill.Style(style.Background(t.SurfaceHover))
 	}
 	pill.Tooltip("音质")
 	pill.Label("音质")
@@ -580,11 +627,12 @@ func (a *App) qualityPill(c *ui.Context, t *ui.Theme) ui.Element {
 	if cur, ok := a.PL.Current(); ok {
 		a.qualTiers.lookup(cur.Mid, a.loadSongTiers, a.invalidate)
 	}
-	if pill.Clicked() {
-		a.qualityOpen = !a.qualityOpen
-	}
-	a.qualityMenu(c, pill, t.Text, t.Accent.Alpha(0.12), t.SurfaceHover)
-	return pill
+	// TODO(mygo 1.0): this handler changes a.qualityOpen.Get(), which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	pill.OnClick(func() {
+		a.qualityOpen.Set(!a.qualityOpen.Get())
+	})
+	a.qualityMenu(pill, t.Text, t.Accent.Alpha(0.12), t.SurfaceHover)
+	return a.keepPress(pill)
 }
 
 // qualityText 当前生效音质的展示文本（会话覆盖优先于配置）。
@@ -600,13 +648,12 @@ func (a *App) qualityText() string {
 
 // qualityMenu 是音档选择菜单。播放条与正在播放页共用——两处只有配色不同，
 // 逻辑（选中项高亮、切换后关闭、写回配置）完全一致。
-func (a *App) qualityMenu(c *ui.Context, anchor ui.Element, fg ui.Color, activeBg, hoverBg ui.Color) {
+func (a *App) qualityMenu(anchor ui.Element, fg style.Color, activeBg, hoverBg style.Color) {
 	// 同上：PopoverBase 只画一层，避免内外双边框。
-	ui.PopoverBase(c, anchor, &a.qualityOpen, func(panel ui.Element) {
-		t := c.Theme()
-		panel.Width(210).Padding(6).Margin(6, 0, 0, 0).
-			Background(t.Surface).Radius(12).Border(1, t.Border).
-			Shadow(0, 10, 32, 0, ui.RGBA(0, 0, 0, 0.18))
+	// TODO(mygo 1.0): ui.PopoverBase takes a signal in 1.0, not a pointer: keep a.qualityOpen.Get() in a *ui.Signal and pass it
+	ui.PopoverBase(anchor, a.qualityOpen, func(panel ui.Element) {
+		panel.Style(style.Width(210), style.Padding(6), style.Background(style.Palette.Surface), style.Radius(12),
+			style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 32, Spread: 0, Color: style.RGBA(0, 0, 0, 0.18)}))
 		panel.Children(func() {
 			var available []string
 			if cur, ok := a.PL.Current(); ok {
@@ -618,24 +665,30 @@ func (a *App) qualityMenu(c *ui.Context, anchor ui.Element, fg ui.Color, activeB
 				available = append(append([]string{}, available...), cur)
 			}
 			ids, labels := tierLabels(a.PL.TierTable(), available)
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for i, id := range ids {
-				item := ui.ButtonBase(c).FillWidth().Padding(7, 10).Radius(8).Transition(hoverFade)
+				// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
+				item := ui.ButtonBase().Style(style.Width(style.Fill), style.Padding(7, 10), style.Radius(8)).Style(hoverFade)
 				sel := cur == id
 				item.Children(func() {
-					ui.Text(c, labels[i]).FontSize(fz(13)).Grow(1)
+					ui.Text(labels[i]).Style(style.FontSize(fz(13)), style.Grow(1))
 					if sel {
-						ui.Icon(c, Icons["play"]).FontSize(fz(13)).TextColor(fg).AlignSelf(ui.Center)
+						ui.Icon(Icons["play"]).Style(style.FontSize(fz(13)), style.TextColor(fg), style.AlignSelf(style.Center))
 					}
 				})
+				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 				if sel {
-					item.Background(activeBg)
-				} else if item.Hovered() {
-					item.Background(hoverBg)
+					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+					item.Style(style.Background(activeBg))
+				} else if false {
+					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+					item.Style(style.Background(hoverBg))
 				}
-				if item.Clicked() {
-					a.qualityOpen = false
+				// TODO(mygo 1.0): this handler changes a.qualityOpen.Get(), which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				item.OnClick(func() {
+					a.qualityOpen.Set(false)
 					a.PL.SwitchQuality(id)
-				}
+				})
 			}
 		})
 	})
@@ -717,31 +770,35 @@ func (a *App) loadSongTiers(mid string) []string {
 // 深色底上再降一档亮度就没什么可读性了（用户报的「无红心状态的红心在深色
 // 模式无可读性」）。正文色在浅/深两套主题下都有 10:1 以上的对比度；悬停时
 // 预演红心色（告诉用户点下去会变成什么），收藏后是实心红心。
-func (a *App) loveBtn(c *ui.Context, s player.Song, hasCur bool, t *ui.Theme) ui.Element {
+func (a *App) loveBtn(s player.Song, hasCur bool, t *ui.Theme) ui.Element {
 	if !hasCur {
 		return ui.Element{}
 	}
 	loved := a.PL.IsLoved(s.Mid)
-	b := ui.ButtonBase(c).Size(32, 32).Radius(16).Center().Transition(hoverFade)
-	hover := b.Hovered()
+	// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
+	b := ui.ButtonBase().Style(style.Width(32), style.Height(32)).Style(style.Radius(16), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade)
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+	hover := false
 	b.Children(func() {
 		name, col := heartStyle(loved, hover, t)
-		ui.Icon(c, Icons[name]).FontSize(fz(17)).TextColor(col).AlignSelf(ui.Center).
+		// TODO(mygo 1.0): .Style(style.TextColor(col)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Icon(Icons[name]).Style(style.FontSize(fz(17)), style.TextColor(col), style.AlignSelf(style.Center)).
 			Label(loveLabel(loved))
 	})
 	if !loved && hover {
-		b.Background(t.SurfaceHover)
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		b.Style(style.Background(t.SurfaceHover))
 	}
 	b.Tooltip(loveLabel(loved))
-	if b.Clicked() {
+	b.OnClick(func() {
 		a.PL.ToggleLove(s)
-	}
-	return b
+	})
+	return a.keepPress(b)
 }
 
-func (a *App) barBg(t *ui.Theme) ui.Color {
+func (a *App) barBg(t *ui.Theme) style.Color {
 	if t.Dark {
-		return ui.Hex("#171c18")
+		return style.Hex("#171c18")
 	}
-	return ui.Hex("#fbf8f1")
+	return style.Hex("#fbf8f1")
 }

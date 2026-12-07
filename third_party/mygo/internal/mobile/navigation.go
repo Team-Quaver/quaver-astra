@@ -83,7 +83,7 @@ func (b *Backend) PushWindow(parent, child platform.Window, animated bool) {
 	c.visible = true
 	b.unshow(c)
 	b.shown = append(b.shown, c)
-	b.call(&wire.PushWindow{Parent: p.id, Child: c.id, Title: c.title, Animated: animated}, nil)
+	b.call(&wire.PushWindow{Parent: p.id, Child: c.id, Title: c.title, Animated: animated, HideTabs: c.opts.HideTabsWhenPushed}, nil)
 	b.refocus(old)
 }
 

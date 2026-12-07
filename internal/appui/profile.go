@@ -7,6 +7,7 @@ import (
 
 	"github.com/Team-Quaver/quaver-astra/internal/backend"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -50,36 +51,38 @@ type profileState struct {
 //
 // 浮窗只保留「看一眼」需要的内容：身份、会员权益与退出登录。数据态由
 // profileState 独立缓存，退出登录后整块作废。
-func (a *App) profilePopover(c *ui.Context, t *ui.Theme, anchor ui.Element) {
+func (a *App) profilePopover(t *ui.Theme, anchor ui.Element) {
 	st := &a.profile
 	loggedIn := a.PL.LoggedIn()
-	if a.profileOpen {
+	if a.profileOpen.Get() {
 		a.profileEnsure(st, loggedIn)
 	}
-	ui.PopoverBase(c, anchor, &a.profileOpen, func(panel ui.Element) {
+	// TODO(mygo 1.0): ui.PopoverBase takes a signal in 1.0, not a pointer: keep a.profileOpen.Get() in a *ui.Signal and pass it
+	ui.PopoverBase(anchor, a.profileOpen, func(panel ui.Element) {
 		// 右缘对齐头像，340 宽的浮窗在窗口右缘也不会被裁掉。
-		panel.AttachTo(anchor, ui.AnchorBottomRight, ui.AnchorTopRight).Margin(6, 0, 0, 0)
-		panel.Width(340).Padding(14).Gap(12).Background(t.Surface).Radius(14).
-			Border(1, t.Border).Shadow(0, 12, 36, 0, ui.RGBA(0, 0, 0, 0.20))
+		panel.Style(s.Width(340), s.Padding(14), s.Gap(12), s.Background(s.Palette.Surface), s.Radius(14),
+			s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 36, Spread: 0, Color: s.RGBA(0, 0, 0, 0.20)}))
 		panel.Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, "账号信息").FontSize(fz(13)).FontWeight(700)
-				ui.Spacer(c)
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text("账号信息").Style(s.FontSize(fz(13)), s.FontWeight(700))
+				ui.Spacer()
 				if loggedIn && !st.logoutPending {
-					linkButton(c, "刷新", func() { a.loadProfile(st) })
+					linkButton("刷新", func() { a.loadProfile(st) })
 				}
 			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if st.err != "" {
-				ui.Text(c, st.err).FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(st.err).Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 			}
 			name, avatar, uid, tier := a.profileWho(st, loggedIn)
-			a.profileIdentity(c, t, name, avatar, uid, tier, loggedIn, 40, 15)
-			ui.Divider(c)
-			a.profileVip(c, t, st, loggedIn)
-			ui.Divider(c)
-			a.profilePopoverActions(c, st, loggedIn)
+			a.profileIdentity(t, name, avatar, uid, tier, loggedIn, 40, 15)
+			ui.Divider()
+			a.profileVip(t, st, loggedIn)
+			ui.Divider()
+			a.profilePopoverActions(st, loggedIn)
 		})
-	})
+	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 6})
 }
 
 // profileEnsure 是取数闸门：未登录不发请求（/user/vip
@@ -110,20 +113,21 @@ func (a *App) profileWho(st *profileState, loggedIn bool) (name, avatar, uid, ti
 }
 
 // profileIdentity 是身份卡：头像、昵称、档位徽标与 UID。
-func (a *App) profileIdentity(c *ui.Context, t *ui.Theme, name, avatar, uid, tier string, loggedIn bool, avatarSize, nameSize float32) {
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(14).Children(func() {
-		ui.Avatar(c, name, a.Covers.Get(avatar, a.invalidate)).Size(avatarSize, avatarSize)
-		ui.Column(c).Grow(1).Gap(5).Children(func() {
-			ui.Text(c, displayName(name, loggedIn)).FontSize(fz(nameSize)).FontWeight(800).
-				SingleLine().Ellipsis("…")
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				badge := ui.Badge(c, tierBadgeText(loggedIn, tier))
+func (a *App) profileIdentity(t *ui.Theme, name, avatar, uid, tier string, loggedIn bool, avatarSize, nameSize float32) {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(14)).Children(func() {
+		ui.Avatar(name, a.Covers.Get(avatar, a.invalidate)).Style(s.Width(avatarSize), s.Height(avatarSize))
+		ui.Column().Style(s.Grow(1), s.Gap(5)).Children(func() {
+			ui.Text(displayName(name, loggedIn)).Style(s.FontSize(fz(nameSize)), s.FontWeight(800), s.SingleLine(true), s.Ellipsis("…"))
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				badge := ui.Badge(tierBadgeText(loggedIn, tier))
 				if loggedIn && tier != "" {
-					badge.Background(t.Accent.Alpha(0.14)).TextColor(t.Accent)
+					// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
+					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+					badge.Style(s.Background(t.Accent.Alpha(0.14))).Style(s.TextColor(t.Accent))
 				}
 				if uid != "" {
-					ui.Text(c, "UID "+uid).FontSize(fz(11.5)).TextColor(t.TextMuted).
-						SingleLine().Ellipsis("…")
+					// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text("UID "+uid).Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
 				}
 			})
 		})
@@ -131,28 +135,30 @@ func (a *App) profileIdentity(c *ui.Context, t *ui.Theme, name, avatar, uid, tie
 }
 
 // profilePopoverActions 是浮窗页脚：退出登录与清除本机保存的凭证。
-func (a *App) profilePopoverActions(c *ui.Context, st *profileState, loggedIn bool) {
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+func (a *App) profilePopoverActions(st *profileState, loggedIn bool) {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 		if loggedIn {
-			out := ui.Button(c, "退出登录")
+			out := ui.Button("退出登录")
 			out.Disabled(st.logging)
-			if out.Clicked() {
+			// TODO(mygo 1.0): this handler changes a.profileOpen.Get(), which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			out.OnClick(func() {
 				// 登录态一跳变，头像就换回「登录」图标；浮窗没有必要继续挂着。
-				a.profileOpen = false
+				a.profileOpen.Set(false)
 				a.profileLogout(st)
-			}
+			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if st.logging {
-				ui.Spinner(c)
+				ui.Spinner()
 			}
 		} else {
-			primaryBtn(c, "去登录", func() {
-				a.profileOpen = false
+			primaryBtn("去登录", func() {
+				a.profileOpen.Set(false)
 				a.Router.Push("/login")
 			})
 		}
-		ui.Spacer(c)
+		ui.Spacer()
 		if a.Vault != nil && a.Vault.HasSaved() {
-			linkButton(c, "清除已保存的凭证", func() {
+			linkButton("清除已保存的凭证", func() {
 				if err := a.Vault.Clear(); err != nil {
 					a.pendingToast = "清除凭证失败：" + err.Error()
 					return
@@ -167,34 +173,44 @@ func (a *App) profilePopoverActions(c *ui.Context, st *profileState, loggedIn bo
 //
 // 三个档位分开写，不合并成一行「最高档到 X 到期」：超级会员、豪华绿钻、绿钻
 // 是彼此独立的权益，到期日不同，合并显示会谎报其中两档的有效期。
-func (a *App) profileVip(c *ui.Context, t *ui.Theme, st *profileState, loggedIn bool) {
-	ui.Text(c, "会员权益").FontSize(fz(14)).FontWeight(700)
+func (a *App) profileVip(t *ui.Theme, st *profileState, loggedIn bool) {
+	c := ui.Current()
+	ui.Text("会员权益").Style(s.FontSize(fz(14)), s.FontWeight(700))
 	if !loggedIn {
-		ui.Text(c, "登录后查看账号的会员档位与到期时间").FontSize(fz(12.5)).TextColor(t.TextMuted)
+		// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text("登录后查看账号的会员档位与到期时间").Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
 		return
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if st.loading && !st.loaded {
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Spinner(c)
-			ui.Text(c, "正在获取会员权益…").FontSize(fz(12.5)).TextColor(t.TextMuted)
+		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Spinner()
+			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("正在获取会员权益…").Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
 		})
 		return
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if st.vipErr != "" {
-		ui.Text(c, st.vipErr).FontSize(fz(12.5)).TextColor(t.TextMuted)
+		// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(st.vipErr).Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
 		return
 	}
 	benefits := st.vip.Benefits()
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(benefits) == 0 {
-		ui.Text(c, "当前账号没有生效中的会员权益，部分高音质档位可能无法播放").
-			FontSize(fz(12.5)).TextColor(t.TextMuted).MaxLines(2)
+		// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text("当前账号没有生效中的会员权益，部分高音质档位可能无法播放").
+			Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 		return
 	}
 	now := c.Now()
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for _, b := range benefits {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-			ui.Text(c, b.Label).FontSize(fz(13)).FontWeight(600).Width(90).Shrink(0)
-			ui.Text(c, vipExpiryText(b, now)).FontSize(fz(12.5)).TextColor(t.TextMuted).Grow(1)
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+			ui.Text(b.Label).Style(s.FontSize(fz(13)), s.FontWeight(600), s.Width(90), s.NoShrink(true))
+			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(vipExpiryText(b, now)).Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted), s.Grow(1))
 		})
 	}
 }

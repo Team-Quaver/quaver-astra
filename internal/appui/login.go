@@ -7,6 +7,7 @@ import (
 
 	"github.com/Team-Quaver/quaver-astra/internal/backend"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -26,59 +27,63 @@ type loginState struct {
 
 var loginChannels = []string{"mobile", "qq", "wx"}
 
-func (a *App) loginView(c *ui.Context) {
+func (a *App) loginView() {
 	st := &a.login
-	t := c.Theme()
+
 	if !st.auto {
 		st.auto = true
 		a.detectQQQuick(st)
 		a.genQR(st)
 	}
 	// 入场走路由页口径（motion.go）：整页淡入上浮，块间 40ms 错峰。
-	a.pageEnter(c, ui.Column(c).Fill().Center().Gap(14)).Children(func() {
-		head := ui.Column(c).FillWidth().Center().Gap(3)
+	a.pageEnter(ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(14))).Children(func() {
+		head := ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(3))
 		head.Children(func() {
-			ui.Text(c, "登录 QQ 音乐").FontSize(fz(22)).FontWeight(800)
-			ui.Text(c, "扫码后凭证只驻留在本机后端内存中").FontSize(fz(12.5)).TextColor(t.TextMuted)
+			ui.Text("登录 QQ 音乐").Style(s.FontSize(fz(22)), s.FontWeight(800))
+			ui.Text("扫码后凭证只驻留在本机后端内存中").Style(s.FontSize(fz(12.5)), s.TextColor(s.Palette.TextMuted))
 		})
-		a.enterBlock(c, 0, head)
+		a.enterBlock(0, head)
 
-		mid := ui.Column(c).FillWidth().Center().Gap(14)
+		mid := ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(14))
 		mid.Children(func() {
-			seg := ui.Row(c).Gap(6).Padding(4).Radius(10).Background(t.SurfaceHover)
+			seg := ui.Row().Style(s.Gap(6), s.Padding(4), s.Radius(10), s.Background(s.Palette.SurfaceHover))
 			seg.Children(func() {
 				for i, ch := range []string{"手机", "QQ", "微信"} {
 					idx := i
-					btn := ui.ButtonBase(c).Padding(6, 16).Radius(8)
+					btn := ui.ButtonBase().Style(s.Padding(6, 16), s.Radius(8))
 					btn.Children(func() {
-						ui.Text(c, ch).FontSize(fz(13))
+						ui.Text(ch).Style(s.FontSize(fz(13)))
 					})
 					if idx == st.channel {
-						btn.Background(t.Surface).Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.1))
+						// TODO(mygo 1.0): .Shadow is an attribute now: put s.Style(s.Shadow(…)) in the element's Style, given a signal or a function of the state
+						// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+						btn.Style(s.Background(s.Palette.Surface)).Style(s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: s.RGBA(0, 0, 0, 0.1)}))
 					}
-					if btn.Clicked() {
+					// TODO(mygo 1.0): this handler changes st.channel, st.qr, st.expired, st.gen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					btn.OnClick(func() {
 						if st.channel != idx {
 							st.channel = idx
 							st.qr = nil
 							st.expired = false
 							st.gen++
 						}
-					}
+					})
 				}
 			})
 
-			a.quickLoginCard(c, st)
+			a.quickLoginCard(st)
 		})
-		a.enterBlock(c, 1, mid)
+		a.enterBlock(1, mid)
 
-		tail := ui.Column(c).FillWidth().Center().Gap(10)
+		tail := ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10))
 		tail.Children(func() {
-			a.loginQRBox(c, st)
+			a.loginQRBox(st)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if st.status != "" {
-				ui.Text(c, st.status).FontSize(fz(12.5)).TextColor(t.TextMuted)
+				ui.Text(st.status).Style(s.FontSize(fz(12.5)), s.TextColor(s.Palette.TextMuted))
 			}
 		})
-		a.enterBlock(c, 2, tail)
+		a.enterBlock(2, tail)
 	})
 }
 
@@ -102,8 +107,7 @@ func (a *App) detectQQQuick(st *loginState) {
 
 // quickLoginCard 登录页顶部的「一键登录」入口：展示本机 QQ 账号，
 // 点击即用 clientkey 兑换 QQ 音乐凭证，全程不打开登录页。
-func (a *App) quickLoginCard(c *ui.Context, st *loginState) {
-	t := c.Theme()
+func (a *App) quickLoginCard(st *loginState) {
 	if !st.quickChecked {
 		return
 	}
@@ -117,28 +121,31 @@ func (a *App) quickLoginCard(c *ui.Context, st *loginState) {
 		name = "QQ 用户"
 	}
 	// 身份卡对齐主项目 .quick-card：整卡可点，居中栅格，64px 圆头像。
-	card := ui.ButtonBase(c).FillWidth().MaxWidth(460).AlignItems(ui.Center).Gap(14).
-		Padding(14, 16).Radius(12).Transition(hoverFade)
+	// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
+	card := ui.ButtonBase().Style(s.Width(s.Fill), s.MaxWidth(460), s.Align(s.Center), s.Gap(14), s.Padding(14, 16), s.Radius(12)).Style(hoverFade)
 	card.Children(func() {
-		ui.Avatar(c, name, a.Covers.Get(st.quick.Avatar, a.invalidate)).Size(64, 64)
-		ui.Column(c).Grow(1).Gap(2).Children(func() {
-			ui.Text(c, name).FontSize(fz(14)).FontWeight(700).SingleLine().Ellipsis("…")
+		ui.Avatar(name, a.Covers.Get(st.quick.Avatar, a.invalidate)).Style(s.Width(64), s.Height(64))
+		ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+			ui.Text(name).Style(s.FontSize(fz(14)), s.FontWeight(700), s.SingleLine(true), s.Ellipsis("…"))
 			uin := "本机已登录 QQ"
 			if st.quick.UIN != 0 {
 				uin = fmt.Sprintf("QQ 号 %d", st.quick.UIN)
 			}
-			ui.Text(c, uin).FontSize(fz(12.5)).TextColor(t.TextMuted).SingleLine()
+			ui.Text(uin).Style(s.FontSize(fz(12.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		})
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.quickTrying {
-			ui.Spinner(c)
+			ui.Spinner()
 		}
 	})
-	if card.Hovered() {
-		card.Background(t.SurfaceHover)
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+	if false {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		card.Style(s.Background(s.Palette.SurfaceHover))
 	}
-	if card.Clicked() {
+	card.OnClick(func() {
 		a.startQuickLogin(st)
-	}
+	})
 }
 
 // startQuickLogin 用本机 clientkey 换 QQ 音乐凭证；clientkey 是一次性短寿命
@@ -174,33 +181,34 @@ func (a *App) startQuickLogin(st *loginState) {
 	}()
 }
 
-func (a *App) loginQRBox(c *ui.Context, st *loginState) {
-	t := c.Theme()
+func (a *App) loginQRBox(st *loginState) {
+	// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	switch {
 	case st.qr == nil && !st.expired:
-		ui.Box(c).Size(220, 220).Radius(12).Background(t.SurfaceHover).Border(1, t.Border).Center().Children(func() {
-			if ui.Button(c, "生成二维码").Clicked() {
+		ui.Box().Style(s.Width(220), s.Height(220)).Style(s.Radius(12), s.Background(s.Palette.SurfaceHover), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Button("生成二维码").OnClick(func() {
 				a.genQR(st)
-			}
+			})
 		})
 	case st.expired:
-		ui.Box(c).Size(220, 220).Radius(12).Background(t.SurfaceHover).Border(1, t.Border).Center().Children(func() {
-			ui.Column(c).Center().Gap(8).Children(func() {
-				ui.Text(c, "二维码已过期").FontSize(fz(13)).TextColor(t.TextMuted).AlignSelf(ui.Center)
-				if ui.Button(c, "重新生成").Clicked() {
+		ui.Box().Style(s.Width(220), s.Height(220)).Style(s.Radius(12), s.Background(s.Palette.SurfaceHover), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Column().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+				ui.Text("二维码已过期").Style(s.FontSize(fz(13)), s.TextColor(s.Palette.TextMuted), s.AlignSelf(s.Center))
+				// TODO(mygo 1.0): this handler changes st.expired, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.Button("重新生成").OnClick(func() {
 					st.expired = false
 					a.genQR(st)
-				}
+				})
 			})
 		})
 	default:
-		box := ui.Box(c).Size(220, 220).Radius(12).Border(1, t.Border).Clip().Background(t.Surface)
+		box := ui.Box().Style(s.Width(220), s.Height(220)).Style(s.Radius(12), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Overflow(s.Clip), s.Background(s.Palette.Surface))
 		bmp := a.loginBmp(st)
 		box.Children(func() {
 			if bmp != nil {
-				ui.Image(c, bmp).Fill().Fit(ui.Contain).Padding(8)
+				ui.Image(bmp).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8))
 			} else {
-				ui.Box(c).Fill().Center().Children(func() { ui.Spinner(c) })
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() { ui.Spinner() })
 			}
 		})
 	}

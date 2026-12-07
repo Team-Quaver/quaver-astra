@@ -37,8 +37,6 @@ import (
 
 var fb *fake.Backend
 
-// TestMain runs the application on the main goroutine with the fake
-// backend, like a real program, and the tests on another goroutine.
 func TestMain(m *testing.M) {
 	if os.Getenv("MYGO_TEST_SECOND_INSTANCE") == "1" {
 		// Helper process for TestSingleInstance. Only an instance that
@@ -107,7 +105,6 @@ func TestMain(m *testing.M) {
 	}
 }
 
-// testWindow creates a window and returns it with its fake native window.
 func testWindow(t *testing.T, opts WindowOptions) (*Window, *fake.Window) {
 	t.Helper()
 	w := NewWindow(opts)
@@ -118,14 +115,10 @@ func testWindow(t *testing.T, opts WindowOptions) (*Window, *fake.Window) {
 	return w, fw
 }
 
-// fakeWindow returns the fake native window of w. Not the backend's last
-// window: what a test before left running, as a document it had opened,
-// can create one at any time.
 func fakeWindow(w *Window) *fake.Window {
 	return onMainValue(func() *fake.Window { return w.native.(*fake.Window) })
 }
 
-// readyWindow is testWindow for a window whose page is loaded.
 func readyWindow(t *testing.T, opts WindowOptions) (*Window, *fake.Window) {
 	t.Helper()
 	w, fw := testWindow(t, opts)
@@ -133,13 +126,11 @@ func readyWindow(t *testing.T, opts WindowOptions) (*Window, *fake.Window) {
 	return w, fw
 }
 
-// page simulates the page bridge posting a message.
 func page(fw *fake.Window, msg string) {
 	s := secret(fw)
 	onMain(func() { fw.H.Message(s + msg) })
 }
 
-// secret returns the secret the bridge of fw prefixes its messages with.
 func secret(fw *fake.Window) string {
 	m := regexp.MustCompile(`"secret":"([^"]+)"`).FindStringSubmatch(fw.Opts.UserScripts[0].Source)
 	if m == nil {
@@ -148,7 +139,6 @@ func secret(fw *fake.Window) string {
 	return m[1]
 }
 
-// received waits until the page received a message matching pred.
 func received(t *testing.T, fw *fake.Window, pred func(m map[string]any) bool) map[string]any {
 	t.Helper()
 	var found map[string]any
@@ -189,8 +179,6 @@ func call(t *testing.T, fw *fake.Window, id int, method string, args ...any) map
 	})
 }
 
-// A window made with IgnoreMouseEvents lets the mouse through from the
-// start, as one given SetIgnoreMouseEvents(true) does later.
 func TestWindowIgnoreMouseEvents(t *testing.T) {
 	w, _ := testWindow(t, WindowOptions{})
 	if w.IgnoresMouseEvents() {
@@ -247,9 +235,6 @@ func TestWindowDefaults(t *testing.T) {
 	}
 }
 
-// TestMinimizedWindowIsVisible holds IsVisible to what Show and Hide set,
-// as every backend reports it (#1542): a minimized window is still shown,
-// Show does not show it again, and Hide hides it.
 func TestMinimizedWindowIsVisible(t *testing.T) {
 	w, _ := testWindow(t, WindowOptions{})
 	var shows, hides atomic.Int32
@@ -269,9 +254,6 @@ func TestMinimizedWindowIsVisible(t *testing.T) {
 	}
 }
 
-// TestGlassWindowOptions passes a floating panel's look to the backend: the
-// glass and the corners of a frameless window, a negative radius none; and
-// its active look, which SetActiveAppearance sets.
 func TestGlassWindowOptions(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{Frameless: true, Transparent: true, Vibrancy: VibrancyGlassClear, CornerRadius: 16})
 	if o := fw.Opts; o.Vibrancy != "glass-clear" || o.CornerRadius != 16 {
@@ -290,9 +272,6 @@ func TestGlassWindowOptions(t *testing.T) {
 	}
 }
 
-// TestInputRegion passes a desktop pet's region to the backend, a copy
-// without the rectangles that hold nothing, keeping nil (all of the
-// window) apart from an empty region (none of it).
 func TestInputRegion(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{Frameless: true, Transparent: true, AlwaysOnTop: true})
 	region := func() []platform.Rect {
@@ -534,9 +513,6 @@ func TestWillNavigate(t *testing.T) {
 	check(platform.Navigation{URL: "https://blocked.example", IsMainFrame: true, Unasked: true}, true)
 }
 
-// TestUserInitiated checks that whether a user's gesture opened a window
-// or navigated reaches the window open handler and OnWillNavigate, which
-// can refuse what a page's script did on its own.
 func TestUserInitiated(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{})
 	off := App.OnWindowCreated(func(c *Window) { t.Cleanup(c.Destroy) })
@@ -578,8 +554,6 @@ func TestUserInitiated(t *testing.T) {
 	}
 }
 
-// TestReloadLoadsHTMLAgain checks that a reload of a document LoadHTML
-// loaded loads it again, where web views would reload its URL.
 func TestReloadLoadsHTMLAgain(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{})
 	commit := func(url string) { onMain(func() { fw.H.NavigationCommitted(url) }) }
@@ -650,9 +624,6 @@ func TestReadyToShowFiresOnce(t *testing.T) {
 	}
 }
 
-// A window created hidden and shown from OnReadyToShow shows when its
-// first page fails to load, unless a listener of the failure loads
-// another page, which the window then waits for.
 func TestReadyToShowAfterFailedLoad(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{Hidden: true})
 	var n atomic.Int32
@@ -677,8 +648,6 @@ func TestReadyToShowAfterFailedLoad(t *testing.T) {
 		t.Errorf("ready-to-show fired %d times after that page failed too, want 1", n.Load())
 	}
 }
-
-// Bound services.
 
 type testUser struct {
 	Name string   `json:"name"`
@@ -753,9 +722,6 @@ func TestCalls(t *testing.T) {
 	}
 }
 
-// Text cut in the middle of an emoji holds half of a surrogate pair, which
-// JSON.stringify writes as an escape that is no character. The call is
-// made with U+FFFD in its place, and answered.
 func TestCallLoneSurrogate(t *testing.T) {
 	bindForTest(t, "Half", &testService{})
 	_, fw := testWindow(t, WindowOptions{})
@@ -803,9 +769,6 @@ func TestUntrustedOriginsCannotCall(t *testing.T) {
 	}
 }
 
-// TestMessagesNeedTheSecret: the message handler is reachable from every
-// frame, so messages without the bridge's secret (an iframe of another
-// origin posting directly) must not run anything.
 func TestMessagesNeedTheSecret(t *testing.T) {
 	svc := &testService{}
 	bindForTest(t, "Secret", svc)
@@ -969,14 +932,11 @@ func TestEvents(t *testing.T) {
 	NewEvent[int]("test:progress")
 }
 
-// Channels.
-
 type streamer struct {
 	sent    chan error // what Send returned
 	stopped chan error // why Wait returned
 }
 
-// Count sends 0 to n-1.
 func (s *streamer) Count(n int, ch *Channel[int]) error {
 	for i := range n {
 		if err := ch.Send(i); err != nil {
@@ -986,7 +946,6 @@ func (s *streamer) Count(n int, ch *Channel[int]) error {
 	return nil
 }
 
-// Blobs sends n strings of size bytes, reporting each Send.
 func (s *streamer) Blobs(n, size int, ch *Channel[string]) {
 	blob := strings.Repeat("x", size)
 	for range n {
@@ -994,7 +953,6 @@ func (s *streamer) Blobs(n, size int, ch *Channel[string]) {
 	}
 }
 
-// Wait sends a value, then waits for the call to be canceled.
 func (s *streamer) Wait(ctx context.Context, ch *Channel[string]) error {
 	_ = ch.Send("ready")
 	<-ctx.Done()
@@ -1003,7 +961,6 @@ func (s *streamer) Wait(ctx context.Context, ch *Channel[string]) error {
 	return ctx.Err()
 }
 
-// pageMessages returns the messages the page received, in order.
 func pageMessages(t *testing.T, fw *fake.Window) []map[string]any {
 	t.Helper()
 	var out []map[string]any
@@ -1166,8 +1123,6 @@ func TestChannelsClosedAtOnce(t *testing.T) {
 	}
 }
 
-// A call the page may cancel with a signal streams through its channels,
-// and canceling it cancels the method's context.
 func TestChannelsOfACancelableCall(t *testing.T) {
 	s := &streamer{sent: make(chan error, 16), stopped: make(chan error, 1)}
 	bindForTest(t, "Stream", s)
@@ -1385,9 +1340,6 @@ func TestEval(t *testing.T) {
 	}
 }
 
-// TestEvalLateReply: on the main thread, a reply arriving after the
-// cancellation of the context was delivered, before EvalContext took it,
-// must not block.
 func TestEvalLateReply(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1424,8 +1376,6 @@ func TestEvalLateReply(t *testing.T) {
 	}
 }
 
-// TestEvalWindowCloses: a page whose window closes never answers, and Eval,
-// which may have no context to end it, must not wait for it.
 func TestEvalWindowCloses(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{})
 	asked := make(chan struct{})
@@ -1450,11 +1400,6 @@ func TestEvalWindowCloses(t *testing.T) {
 	}
 }
 
-// TestEvalAnsweredByNextPage: an eval sent just before a navigation
-// commits may run in the page that comes next, as one sent right after
-// opening a window may run in the page it loads rather than the empty one
-// it starts with: the navigation leaves it be, and Eval returns the
-// answer of that page.
 func TestEvalAnsweredByNextPage(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{})
 	replies := make(chan func(string, error), 1)
@@ -1481,34 +1426,6 @@ func TestEvalAnsweredByNextPage(t *testing.T) {
 	}
 }
 
-// TestEvalWebViewDestroyed is TestEvalWindowCloses for a web view's page.
-func TestEvalWebViewDestroyed(t *testing.T) {
-	show := true
-	_, v, _, fv := webViewWindow(t, &show)
-	asked := make(chan struct{})
-	fv.Window.AsyncFunction = func(string) (string, error) {
-		close(asked)
-		return "", fake.ErrNoReply
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := v.Page().Eval("1")
-		done <- err
-	}()
-	<-asked
-	v.Destroy()
-	select {
-	case err := <-done:
-		if !errors.Is(err, errDestroyed) {
-			t.Errorf("Eval = %v", err)
-		}
-	case <-time.After(wait.Guard):
-		t.Fatal("Eval still waits for the page of a destroyed web view")
-	}
-}
-
-// TestEvalAfterQuit: a window created once the app has quit has a page, as
-// the documentation of Page says, on which Eval fails.
 func TestEvalAfterQuit(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -1532,9 +1449,6 @@ func TestEvalAfterQuit(t *testing.T) {
 	}
 }
 
-// evalAfterQuit is a helper process for TestEvalAfterQuit: Eval with the quit
-// under way, in a window no one will close and on a loop that will soon stop,
-// and then with the loop stopped.
 func evalAfterQuit() {
 	App.OnWindowAllClosed(func() {})
 	eval := func(when string) {
@@ -1567,8 +1481,6 @@ func evalAfterQuit() {
 	<-done
 	os.Exit(0)
 }
-
-// Custom protocols.
 
 type recorder struct {
 	mu       sync.Mutex
@@ -1661,8 +1573,6 @@ func TestProtocol(t *testing.T) {
 	}
 }
 
-// Pages of the app are other origins than the custom schemes they fetch:
-// responses carry CORS headers for them, and for them only.
 func TestProtocolCORS(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/data", func(w http.ResponseWriter, r *http.Request) {
@@ -1758,8 +1668,6 @@ func TestProtocolCORS(t *testing.T) {
 	}
 }
 
-// bodyRecorder takes the body from the goroutine serving the request, as
-// the Linux backend does.
 type bodyRecorder struct {
 	recorder
 	writes int
@@ -1936,8 +1844,6 @@ func TestFileServer(t *testing.T) {
 		t.Errorf("js content type = %q", ct)
 	}
 }
-
-// Menus.
 
 func TestMenuRolesAndState(t *testing.T) {
 	var clicks []string
@@ -2134,8 +2040,6 @@ func TestNextZoom(t *testing.T) {
 	}
 }
 
-// Application.
-
 func TestQuitCanBeCanceled(t *testing.T) {
 	w, _ := testWindow(t, WindowOptions{})
 	off := App.OnBeforeQuit(func(e *QuitEvent) { e.PreventDefault() })
@@ -2293,10 +2197,6 @@ func TestThemePreferences(t *testing.T) {
 	}
 }
 
-// TestThemePreferencesJSON checks the JSON of the preferences, which is
-// mygo-runtime's ThemePreferences: the accent a CSS color or null.
-// Theme.SetGTKCSS gives the backend the sheet, from any goroutine, each
-// in place of the one before, and returns why one did not load (#1121).
 func TestThemeGTKCSS(t *testing.T) {
 	defer onMain(func() { fb.StyleSheet, fb.StyleSheetError = "", nil })
 	sheet := func() (s string) {
@@ -2323,8 +2223,6 @@ func TestThemeGTKCSS(t *testing.T) {
 	}
 }
 
-// Theme.WindowButtons reports the desktop's layout, which is empty under a
-// tiling window manager.
 func TestThemeWindowButtons(t *testing.T) {
 	defer onMain(func() { fb.StartButtons, fb.EndButtons = nil, nil })
 	onMain(func() { fb.StartButtons, fb.EndButtons = []string{"close"}, []string{"minimize", "maximize"} })
@@ -2369,8 +2267,6 @@ func TestThemePreferencesJSON(t *testing.T) {
 	}
 }
 
-// TestThemePreferencesTypeScript checks that the generated client takes
-// the type of mygo-runtime for the preferences, whose JSON it is.
 func TestThemePreferencesTypeScript(t *testing.T) {
 	m := tsgen.Model{Events: []tsgen.Event{{Name: "prefs", Type: reflect.TypeFor[ThemePreferences]()}}}
 	out, err := tsgen.Generate(m)
@@ -2387,9 +2283,6 @@ func TestThemePreferencesTypeScript(t *testing.T) {
 	}
 }
 
-// TestThemePreferencesAreReadOnce checks that the desktop is asked for its
-// preferences once per change, as reading them can call out to it (the
-// settings portal on Linux).
 func TestThemePreferencesAreReadOnce(t *testing.T) {
 	onMain(func() { fb.SetPreferences(platform.Preferences{Accent: platform.Color{R: 1, G: 2, B: 3, A: 255}}) })
 	defer onMain(func() { fb.SetPreferences(platform.Preferences{}) })
@@ -2425,9 +2318,6 @@ func TestThemePreferencesAreReadOnce(t *testing.T) {
 	}
 }
 
-// TestThemePreferencesReachThePage checks that the accent and the settings
-// of accessibility reach a page, at document start and on a change, and
-// that later documents start with the new ones.
 func TestThemePreferencesReachThePage(t *testing.T) {
 	onMain(func() {
 		fb.SetPreferences(platform.Preferences{
@@ -2477,9 +2367,6 @@ func TestThemePreferencesReachThePage(t *testing.T) {
 	}
 }
 
-// TestPreferencesScriptAtDocumentStart checks the script that tells the
-// first page: after the bridge, which it tells, and before the preload
-// script of the app.
 func TestPreferencesScriptAtDocumentStart(t *testing.T) {
 	onMain(func() {
 		fb.SetPreferences(platform.Preferences{Accent: platform.Color{R: 0x11, G: 0x22, B: 0x33, A: 255}, TextScale: 1.5})
@@ -2505,24 +2392,6 @@ func TestPreferencesScriptAtDocumentStart(t *testing.T) {
 	}
 }
 
-// TestThemePreferencesDoNotReachNativeContent checks that a window that
-// draws itself queues no event for a page it does not have.
-func TestThemePreferencesDoNotReachNativeContent(t *testing.T) {
-	view := func(c *ui.Context) { ui.Text(c, "hello") }
-	w, fw, _ := contentWindow(t, view)
-	onMain(func() { fb.SetPreferences(platform.Preferences{TextScale: 2}) })
-	defer onMain(func() { fb.SetPreferences(platform.Preferences{}) })
-	time.Sleep(20 * time.Millisecond)
-	w.outMu.Lock()
-	queued := len(w.held) + len(w.outbox)
-	w.outMu.Unlock()
-	if queued != 0 || len(fw.Scripts()) != 0 {
-		t.Errorf("preferences reached native content: %d queued events, scripts %q", queued, fw.Scripts())
-	}
-}
-
-// needsAppCalls are the calls that need the running app, which main may
-// not make before Run.
 var needsAppCalls = []struct {
 	name string
 	call func()
@@ -2574,6 +2443,7 @@ var needsAppCalls = []struct {
 	{"GlobalShortcut.Register", func() { GlobalShortcut.Register("CmdOrCtrl+Shift+K", func() {}) }},
 	{"NewTray", func() { NewTray(TrayOptions{}) }},
 	{"NotificationsSupported", func() { NotificationsSupported() }},
+	{"NotificationSendersSupported", func() { NotificationSendersSupported() }},
 	{"Notification.Show", func() { NewNotification(NotificationOptions{}).Show() }},
 	{"Power.KeepAwake", func() { Power.KeepAwake("test", false) }},
 	{"Power.IdleTime", func() { Power.IdleTime() }},
@@ -2586,9 +2456,6 @@ var needsAppCalls = []struct {
 	{"Menu.PopupAt", func() { NewMenu(nil).PopupAt(nil, 0, 0) }},
 }
 
-// TestQuitWhileLoopRuns: once the quit sequence has run, a loop that goes
-// on running does not keep the app: a later quit asks it to stop again,
-// and the app finishes and exits after stopGrace.
 func TestQuitWhileLoopRuns(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -2605,10 +2472,6 @@ func TestQuitWhileLoopRuns(t *testing.T) {
 	}
 }
 
-// TestEndSession: when the OS ends the session, the quit listeners and the
-// windows' OnClose run before OnQuit, synchronously and in a quit's
-// order, and what they prevent is ignored; after a quit that ran them,
-// they do not run again.
 func TestEndSession(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -2631,10 +2494,6 @@ func TestEndSession(t *testing.T) {
 	}
 }
 
-// endSession is a helper process for TestEndSession: the OS ends the
-// session while the app runs ("fresh"), when every listener tries to
-// cancel, or after a quit ran its sequence and the loop has yet to stop
-// ("quit").
 func endSession(mode string) {
 	fb.IgnoresQuit = true
 	stopGrace = 0
@@ -2677,8 +2536,6 @@ func endSession(mode string) {
 	os.Exit(1)
 }
 
-// stuckQuit is a helper process for TestQuitWhileLoopRuns: its event
-// loop does not stop when asked.
 func stuckQuit() {
 	fb.IgnoresQuit = true
 	stopGrace = 100 * time.Millisecond
@@ -2694,10 +2551,18 @@ func stuckQuit() {
 	os.Exit(1)
 }
 
-// beforeRun is a helper process for TestBeforeRun: it does what main may
-// do before Run, when the backend is not initialized, and what it may
-// not, then exits.
 func beforeRun() {
+	// The language, asked off the main thread before Run, as an app's
+	// tests do: no loop runs to work it out on, which it must not wait for.
+	fb.ClaimMainThread()
+	asked := make(chan string, 1)
+	go func() { asked <- App.Locale() }()
+	select {
+	case l := <-asked:
+		fmt.Println("locale off the main thread:", l)
+	case <-time.After(5 * time.Second):
+		fmt.Println("locale off the main thread: hangs")
+	}
 	// An event for a frontend, as an app of one declares, so that generate
 	// mode has a client to write.
 	NewEvent[int]("test:before-run")
@@ -2732,11 +2597,6 @@ func beforeRun() {
 	os.Exit(0)
 }
 
-// TestBeforeRun: main may make settings before Run, which apply once Run
-// has initialized the backend, while calls that need the running app fail
-// with a message naming them, the same on every platform rather than
-// crashing, hanging or doing nothing depending on it. Generate mode,
-// which never initializes the backend, still writes the client.
 func TestBeforeRun(t *testing.T) {
 	run := func(env ...string) string {
 		t.Helper()
@@ -2751,7 +2611,7 @@ func TestBeforeRun(t *testing.T) {
 		return string(out)
 	}
 	out := run()
-	wants := []string{"dark: true\n", "gtk css: true\n", "dock menu: true\n"}
+	wants := []string{"locale off the main thread: en\n", "dark: true\n", "gtk css: true\n", "dock menu: true\n"}
 	for _, c := range needsAppCalls {
 		wants = append(wants, c.name+": mygo: "+c.name+" called before ")
 	}
@@ -2791,9 +2651,6 @@ func TestGlobalShortcut(t *testing.T) {
 	}
 }
 
-// TestGlobalShortcutKeys: a desktop that binds shortcuts for apps hears
-// what a shortcut does, and the shortcut hears the keys it got, once for
-// each change, until it is unregistered.
 func TestGlobalShortcutKeys(t *testing.T) {
 	defer GlobalShortcut.UnregisterAll()
 	const acc = "CmdOrCtrl+Alt+."
@@ -2834,9 +2691,6 @@ func TestGlobalShortcutKeys(t *testing.T) {
 	}
 }
 
-// TestGlobalShortcutRegisterRace: calls that register the same
-// accelerator at once bind it once, and Unregister leaves nothing of the
-// shortcut behind.
 func TestGlobalShortcutRegisterRace(t *testing.T) {
 	defer GlobalShortcut.UnregisterAll()
 	const acc = "CmdOrCtrl+Alt+Shift+J"
@@ -2868,8 +2722,6 @@ func TestGlobalShortcutRegisterRace(t *testing.T) {
 	}
 }
 
-// TestNotificationShowFails: Show returns what the backend answers, and
-// forgets a notification it could not show, which nothing will click.
 func TestNotificationShowFails(t *testing.T) {
 	onMain(func() { fb.NotificationError = ErrNotificationsDenied })
 	t.Cleanup(func() { onMain(func() { fb.NotificationError = nil }) })
@@ -2945,9 +2797,6 @@ func TestEncodeReply(t *testing.T) {
 	}
 }
 
-// TestSingleInstanceIdentifier checks that an app with another identifier
-// but the same name, as the development app of mygo dev that calls SetName,
-// does not hand over to the running one.
 func TestSingleInstanceIdentifier(t *testing.T) {
 	if !App.RequestSingleInstanceLock() {
 		t.Fatal("first instance did not get the lock")
@@ -3011,5 +2860,47 @@ func TestSingleInstance(t *testing.T) {
 		}
 	case <-time.After(wait.Guard):
 		t.Fatal("OnOpenURL not called for the forwarded URL")
+	}
+}
+
+// TestEvalWebViewDestroyed is TestEvalWindowCloses for a web view's page.
+func TestEvalWebViewDestroyed(t *testing.T) {
+	show := ui.NewSignal(true)
+	_, v, _, fv := webViewWindow(t, show)
+	asked := make(chan struct{})
+	fv.Window.AsyncFunction = func(string) (string, error) {
+		close(asked)
+		return "", fake.ErrNoReply
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := v.Page().Eval("1")
+		done <- err
+	}()
+	<-asked
+	v.Destroy()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errDestroyed) {
+			t.Errorf("Eval = %v", err)
+		}
+	case <-time.After(wait.Guard):
+		t.Fatal("Eval still waits for the page of a destroyed web view")
+	}
+}
+
+// TestThemePreferencesDoNotReachNativeContent checks that a window that
+// draws itself queues no event for a page it does not have.
+func TestThemePreferencesDoNotReachNativeContent(t *testing.T) {
+	view := func() { ui.Text("hello") }
+	w, fw, _ := contentWindow(t, view)
+	onMain(func() { fb.SetPreferences(platform.Preferences{TextScale: 2}) })
+	defer onMain(func() { fb.SetPreferences(platform.Preferences{}) })
+	time.Sleep(20 * time.Millisecond)
+	w.outMu.Lock()
+	queued := len(w.held) + len(w.outbox)
+	w.outMu.Unlock()
+	if queued != 0 || len(fw.Scripts()) != 0 {
+		t.Errorf("preferences reached native content: %d queued events, scripts %q", queued, fw.Scripts())
 	}
 }

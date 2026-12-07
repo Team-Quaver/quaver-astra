@@ -1,0 +1,30 @@
+package ui
+
+// s.Blur, painted by the motion engine: the element renders with its
+// children into a layer (as Element.Blur's does), drawn blurred.
+
+// paintBlur paints id at (x, y) blurred, and reports whether it did: one
+// too large for a layer paints as it is.
+func (p *Painter) paintBlur(id nodeID, x, y float32) bool {
+	e := p.e
+	m := e.motionOf(id)
+	st, _ := m.blur.(*effectState)
+	if st == nil {
+		st = &effectState{}
+		m.blur = st
+	}
+	st.blur = e.paintStyle(id).Blur
+	if !p.paintLayer(id, st, x, y) {
+		if st.blur <= 0 {
+			// Blurred no more: paintLayer had what painted into it paint
+			// anew, and the layer goes.
+			m.blur = nil
+		}
+		return false
+	}
+	if e.n(id).flags&flagMoving != 0 {
+		// It renders again in each frame its tracks move.
+		st.drawn = false
+	}
+	return true
+}

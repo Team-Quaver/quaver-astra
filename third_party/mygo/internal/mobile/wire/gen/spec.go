@@ -1,7 +1,7 @@
 package main
 
 // field is a field of a message: its name, in Go's form, and its type:
-// int, float, bool, string, bytes or strings.
+// int, float, bool, string, bytes, strings, floats or bools.
 type field struct{ name, typ string }
 
 // msg is a message. A call goes from Go to the host, which runs it on the
@@ -64,10 +64,10 @@ var calls = []msg{
 	{name: "SetTabBadge", args: []field{f("ID", "int"), f("Index", "int"), f("Badge", "string")}},
 	{name: "CloseTabs", args: []field{f("ID", "int")}},
 	{name: "PushWindow", doc: "shows Child over Parent in Parent's stack, under a bar with its Title and a back button",
-		args: []field{f("Parent", "int"), f("Child", "int"), f("Title", "string"), f("Animated", "bool")}},
+		args: []field{f("Parent", "int"), f("Child", "int"), f("Title", "string"), f("Animated", "bool"), f("HideTabs", "bool")}},
 	{name: "PopWindow", args: []field{f("ID", "int"), f("Animated", "bool")}},
-	{name: "SetStack", doc: "a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming",
-		wait: true, args: []field{f("ID", "int"), f("Titles", "strings"), f("Keys", "strings")}},
+	{name: "SetStack", doc: "a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. HideTabs tells, per screen, that the bar of tabs hides while it shows. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming",
+		wait: true, args: []field{f("ID", "int"), f("Titles", "strings"), f("Keys", "strings"), f("HideTabs", "bools")}},
 	{name: "StackShown", doc: "the surface shows the page of the stack's last screen, after SetStack or StackPopped", args: []field{f("ID", "int")}},
 
 	{name: "LoadURL", args: []field{f("ID", "int"), f("URL", "string")}},

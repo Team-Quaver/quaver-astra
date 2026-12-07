@@ -2,20 +2,23 @@ package main
 
 import (
 	"fmt"
-	"math"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // Icons of the containers' demos.
 var (
-	containersChevron = icon(`<path d="m9 18 6-6-6-6"/>`)
 	containersTerm    = icon(`<path d="m4 17 6-6-6-6M12 19h8"/>`)
+	containersChevron = icon(`<path d="m9 18 6-6-6-6"/>`)
 )
 
-// containersTiles are the colors of the grid demo's tiles.
-var containersTiles = []string{"#f97316", "#eab308", "#22c55e", "#14b8a6", "#3b82f6", "#8b5cf6", "#ec4899", "#ef4444"}
+var (
+	logBox  = s.Of(s.AlignSelf(s.Stretch), s.Height(150), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(8))
+	logBody = s.Of(s.Padding(10, 12), s.Gap(4))
+	mono    = s.Of(s.Font("monospace"), s.FontSize(12))
+)
 
 func init() {
 	containersScroll()
@@ -26,80 +29,97 @@ func init() {
 	containersForm()
 }
 
-// containersScroll is a log that follows its end, unless the user scrolled
-// up from it.
+// containersScroll is a log whose new lines scroll into view.
 func containersScroll() {
-	lines := []string{}
-	for i := range 12 {
-		lines = append(lines, fmt.Sprintf("Built package %d of 12", i+1))
-	}
-	var log ui.ScrollState
-	demo("scroll", func(c *ui.Context) {
-		t := c.Theme()
-		ui.Row(c).Gap(8).Children(func() {
-			if ui.Button(c, "Add a line").Clicked() {
-				lines = append(lines, fmt.Sprintf("Line %d", len(lines)+1))
-			}
-			if ui.Button(c, "Top").Clicked() {
-				log.Y = 0
-			}
-			if ui.Button(c, "End").Clicked() {
-				log.Y = math.MaxFloat32
-			}
-		})
-		following := log.Y >= log.MaxY
-		if following {
-			log.Y = math.MaxFloat32
+	demo("scroll", func() {
+		c := ui.Current()
+		var start []string
+		for i := range 12 {
+			start = append(start, fmt.Sprintf("Built package %d of 12", i+1))
 		}
-		ui.Scroll(c).TrackScroll(&log).AlignSelf(ui.Stretch).Height(150).Padding(10, 12).Gap(4).
-			Background(t.Surface).Border(1, t.Border).Radius(8).Children(func() {
-			for i, line := range lines {
-				ui.Text(c.Key(i), line).Font("monospace").FontSize(12)
-			}
+		lines := ui.NewSignalFunc(start, nil)
+		var body ui.Element
+		end := func() { body.Reveal(ui.Rect{Y: body.Bounds().H - 1, H: 1}) }
+		ui.Row().Style(row).Children(func() {
+			ui.Button("Add a line").OnClick(func() {
+				ls := lines.Peek()
+				lines.Set(append(ls[:len(ls):len(ls)], fmt.Sprintf("Line %d", len(ls)+1)))
+				// Once laid out, the new line comes into view.
+				c.After(0, end)
+			})
+			ui.Button("Top").OnClick(func() { body.Reveal(ui.Rect{H: 1}) })
+			ui.Button("End").OnClick(end)
 		})
-		if following {
-			status(c, "At the end: new lines scroll into view")
-		} else {
-			status(c, fmt.Sprintf("Scrolled to %.0f of %.0f DIPs: new lines wait below", log.Y, log.MaxY))
-		}
+		ui.ScrollView().Style(logBox).Label("Log").Children(func() {
+			body = ui.Column().Style(logBody).Children(func() {
+				ui.For(lines, func(s string) string { return s }, func(line string) {
+					ui.Text(line).Style(mono)
+				})
+			})
+		})
+		status(func() string { return fmt.Sprintf("%d lines: new ones scroll into view", len(lines.Get())) })
 	})
 }
 
-// containersGrid lays out tiles in equal columns, and labels beside
-// controls in a column as wide as its content.
+var (
+	splitBox  = s.Of(framed, s.Height(200))
+	sideList  = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8), s.Gap(2), s.Background(s.Palette.Surface))
+	sideFile  = s.Of(s.Direction(s.Horizontal), s.Gap(6), s.Padding(5, 8), s.Radius(6), s.Align(s.Center), s.Cursor(s.CursorPointer))
+	sideOpen  = s.Of(sideFile, s.Background(s.Palette.Selection))
+	editorBox = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Gap(6))
+	console   = s.Of(s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Start), s.Padding(10, 12), s.Gap(6), s.Background(s.Palette.Surface))
+	fillBoth  = s.Of(s.Width(s.Fill), s.Height(s.Fill))
+)
+
+// containersTiles are the colors of the grid demo's tiles.
+var containersTiles = []string{"#f97316", "#eab308", "#22c55e", "#14b8a6", "#3b82f6", "#8b5cf6", "#ec4899", "#ef4444"}
+
+var (
+	gridDemo  = s.Of(s.Direction(s.Horizontal), s.Gap(32), s.Align(s.Start))
+	gridLeft  = s.Of(s.Width(260), s.Gap(10))
+	gridTile  = s.Of(s.Height(36), s.Radius(8), s.Align(s.Center), s.Justify(s.Center))
+	tileText  = s.Of(s.FontWeight(s.Bold), s.TextColor(s.RGB(255, 255, 255)))
+	formGrid  = s.Of(s.Width(300), s.Columns(s.Tracks(s.FitContent(), s.Fr(1))), s.GapX(16), s.GapY(8), s.Align(s.Center))
+	formTitle = s.Of(s.FontWeight(s.Bold), s.ColumnSpan(-1))
+)
+
+// containersGrid is a grid of tiles whose columns change, beside a form
+// laid out in a grid of labels and fields.
 func containersGrid() {
-	tiles, columns := 6, 3
-	email, bio := "ada@example.com", ""
-	demo("grid", func(c *ui.Context) {
-		t := c.Theme()
-		ui.Row(c).Gap(32).AlignItems(ui.Start).Children(func() {
-			ui.Column(c).Width(260).Gap(10).Children(func() {
-				ui.Grid(c).Columns(columns).Gap(8).Children(func() {
-					for i := range tiles {
-						ui.Column(c.Key(i)).Height(36).Radius(8).Center().
-							Background(ui.Hex(containersTiles[i%len(containersTiles)])).Children(func() {
-							ui.Text(c, fmt.Sprint(i+1)).Bold().TextColor(ui.RGB(255, 255, 255))
+	demo("grid", func() {
+		tiles, columns := ui.NewSignal(6), ui.NewSignal(3)
+		email, bio := ui.NewSignal("ada@example.com"), ui.NewSignal("")
+		ui.Row().Style(gridDemo).Children(func() {
+			ui.Column().Style(gridLeft).Children(func() {
+				ui.Box().Style(s.Dynamic(func() s.Attr {
+					return s.Of(s.Columns(s.Repeat(columns.Get(), s.Fr(1))), s.Gap(8))
+				})).Children(func() {
+					ui.For(func() []int {
+						out := make([]int, tiles.Get())
+						for i := range out {
+							out[i] = i
+						}
+						return out
+					}, func(i int) int { return i }, func(i int) {
+						bg := s.Background(s.Hex(containersTiles[i%len(containersTiles)]))
+						ui.Column().Style(gridTile, bg).Children(func() {
+							ui.Text(fmt.Sprint(i + 1)).Style(tileText)
 						})
-					}
+					})
 				})
-				ui.Row(c).Gap(8).Children(func() {
-					if ui.Button(c, "Add").Disabled(tiles >= 8).Clicked() {
-						tiles++
-					}
-					if ui.Button(c, "Remove").Disabled(tiles <= 1).Clicked() {
-						tiles--
-					}
-					if ui.Button(c, fmt.Sprintf("Columns: %d", columns)).Clicked() {
-						columns = 2 + (columns-1)%3
-					}
+				ui.Row().Style(row).Children(func() {
+					ui.Button("Add").Disabled(func() bool { return tiles.Get() >= 8 }).OnClick(func() { tiles.Update(func(n int) int { return n + 1 }) })
+					ui.Button("Remove").Disabled(func() bool { return tiles.Get() <= 1 }).OnClick(func() { tiles.Update(func(n int) int { return n - 1 }) })
+					ui.Button(func() string { return fmt.Sprintf("Columns: %d", columns.Get()) }).
+						OnClick(func() { columns.Update(func(n int) int { return 2 + (n-1)%3 }) })
 				})
 			})
-			ui.Grid(c).Width(300).ColumnTracks(ui.FitContent(), ui.Fr(1)).GapX(16).GapY(8).Children(func() {
-				ui.Text(c, "Profile").Bold().ColumnSpan(-1)
-				ui.Text(c, "Email").TextColor(t.TextMuted).Padding(7, 0, 0)
-				ui.TextInput(c, &email)
-				ui.Text(c, "Bio").TextColor(t.TextMuted).Padding(7, 0, 0)
-				ui.TextArea(c, &bio).Placeholder("A line or two").Lines(2, 4)
+			ui.Box().Style(formGrid).Children(func() {
+				ui.Text("Profile").Style(formTitle)
+				ui.Text("Email").Style(muted)
+				ui.TextInput(email).Label("Email")
+				ui.Text("Bio").Style(muted)
+				ui.TextArea(bio).Placeholder("A line or two").Label("Bio")
 			})
 		})
 	})
@@ -107,63 +127,66 @@ func containersGrid() {
 
 // containersSplit is a sidebar beside an editor above a console.
 func containersSplit() {
-	sidebar, editor := float32(180), float32(120)
 	files := []string{"main.go", "app.go", "view.go", "go.mod"}
-	open := 0
-	demo("split", func(c *ui.Context) {
-		t := c.Theme()
-		ui.Split(c, &sidebar, func() {
-			ui.Column(c).Fill().Padding(8).Gap(2).Background(t.Surface).Children(func() {
+	demo("split", func() {
+		sidebar, editor := ui.NewSignal[float32](180), ui.NewSignal[float32](120)
+		open := ui.NewSignal(0)
+		ui.Split(sidebar, func() {
+			ui.Column().Style(sideList).Children(func() {
 				for i, name := range files {
-					row := ui.Row(c.Key(name)).Gap(6).Padding(5, 8).Radius(6).Children(func() {
-						ui.Icon(c, iconFile)
-						ui.Text(c, name).SingleLine()
+					ui.Row().Style(s.Dynamic(func() s.Attr {
+						if open.Get() == i {
+							return sideOpen
+						}
+						return sideFile
+					})).Label(name).OnClick(func() { open.Set(i) }).Children(func() {
+						ui.Icon(iconFile)
+						ui.Text(name).Style(noWrap)
 					})
-					if i == open {
-						row.Background(t.Selection)
-					}
-					if row.Clicked() {
-						open = i
-					}
 				}
 			})
 		}, func() {
-			ui.SplitVertical(c, &editor, func() {
-				ui.Column(c).Fill().Padding(12).Gap(6).Children(func() {
-					ui.Text(c, files[open]).Bold()
-					ui.Text(c, "package main\n\nfunc main() {}").Font("monospace").FontSize(12).TextColor(t.TextMuted)
+			ui.SplitVertical(editor, func() {
+				ui.Column().Style(editorBox).Children(func() {
+					ui.Text(func() string { return files[open.Get()] }).Style(bold)
+					ui.Text("package main\n\nfunc main() {}").Style(mono, muted)
 				})
 			}, func() {
-				ui.Row(c).Fill().AlignItems(ui.Start).Padding(10, 12).Gap(6).Background(t.Surface).Children(func() {
-					ui.Icon(c, containersTerm).TextColor(t.TextMuted)
-					ui.Text(c, "go run .").Font("monospace").FontSize(12)
+				ui.Row().Style(console).Children(func() {
+					ui.Icon(containersTerm).Style(muted)
+					ui.Text("go run .").Style(mono)
 				})
-			}).SplitReset(120).Fill()
-		}).SplitReset(180).AlignSelf(ui.Stretch).Height(200).Border(1, t.Border).Radius(8).Clip()
-		status(c, fmt.Sprintf("Sidebar %.0f DIPs wide, editor %.0f DIPs high · double-click to reset", sidebar, editor))
+			}).Reset(120).Style(fillBoth)
+		}).Reset(180).Style(splitBox)
+		status(func() string {
+			return fmt.Sprintf("Sidebar %.0f DIPs wide, editor %.0f DIPs high · double-click to reset", sidebar.Get(), editor.Get())
+		})
 	})
 }
 
-// containersCollapsible shows a disclosure, and one of its own look
-// without a look of its own.
+// containersCollapsible shows a disclosure.
 func containersCollapsible() {
-	advanced, verbose, experimental := true, false, true
-	details := false
-	demo("collapsible", func(c *ui.Context) {
-		t := c.Theme()
-		ui.Column(c).Width(320).Gap(10).Children(func() {
-			ui.Collapsible(c, "Advanced", &advanced, func() {
-				ui.Checkbox(c, &verbose, "Verbose logging")
-				ui.Checkbox(c, &experimental, "Experimental features")
+	demo("collapsible", func() {
+		advanced, verbose, experimental := ui.NewSignal(true), ui.NewSignal(false), ui.NewSignal(true)
+		details := ui.NewSignal(false)
+		ui.Column().Style(s.Width(320), s.Gap(10)).Children(func() {
+			ui.Collapsible("Advanced", advanced, func() {
+				ui.Checkbox(verbose, "Verbose logging")
+				ui.Checkbox(experimental, "Experimental features")
 			})
-			p := ui.CollapsibleBase(c, &details)
-			p.Trigger.Gap(6).Children(func() {
-				ui.Icon(c, containersChevron).Rotate(90 * p.Progress())
-				ui.Text(c, "Details")
+			p := ui.CollapsibleBase(details)
+			p.Trigger.Label("Details").Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.AlignSelf(s.Start)).Children(func() {
+				ui.Icon(containersChevron).Style(s.Dynamic(func() s.Attr {
+					if details.Get() {
+						return s.Of(s.Scale(1), s.Rotate(90))
+					}
+					return s.Attr{}
+				}))
+				ui.Text("Details")
 			})
-			p.Panel(func() {
-				ui.Text(c, "CollapsibleBase grows its panel with Progress, for a look of your own.").
-					TextColor(t.TextMuted).Padding(4, 0, 0, 22)
+			p.Panel(func(panel ui.Element) {
+				ui.Text("CollapsibleBase shows its panel while open, for a look of your own.").
+					Style(s.TextColor(s.Palette.TextMuted), s.Padding(4, 0, 0, 22))
 			})
 		})
 	})
@@ -171,64 +194,74 @@ func containersCollapsible() {
 
 // containersAccordion keeps one section open at a time.
 func containersAccordion() {
-	section := 0
-	name, sync, analytics, crashes, beta := "Ada's Mac", true, false, true, false
-	sections := []struct {
-		title string
-		build func(c *ui.Context)
-	}{
-		{"General", func(c *ui.Context) {
-			ui.Field(c, "Device name", func() { ui.TextInput(c, &name) })
-			ui.Checkbox(c, &sync, "Sync settings")
-		}},
-		{"Privacy", func(c *ui.Context) {
-			ui.Checkbox(c, &analytics, "Share analytics")
-			ui.Checkbox(c, &crashes, "Send crash reports")
-		}},
-		{"Advanced", func(c *ui.Context) {
-			ui.Checkbox(c, &beta, "Join the beta channel")
-		}},
-	}
-	demo("accordion", func(c *ui.Context) {
-		ui.Accordion(c, func() {
-			for i, s := range sections {
-				open := section == i
-				if ui.AccordionItem(c.Key(s.title), s.title, &open, func() { s.build(c) }).Changed() {
-					section = -1
-					if open {
-						section = i
+	demo("accordion", func() {
+		name := ui.NewSignal("Ada's Mac")
+		sync, analytics, crashes, beta := ui.NewSignal(true), ui.NewSignal(false), ui.NewSignal(true), ui.NewSignal(false)
+		sections := []struct {
+			title string
+			open  *ui.Signal[bool]
+			build func()
+		}{
+			{"General", ui.NewSignal(true), func() {
+				ui.Field("Device name", func() { ui.TextInput(name) })
+				ui.Checkbox(sync, "Sync settings")
+			}},
+			{"Privacy", ui.NewSignal(false), func() {
+				ui.Checkbox(analytics, "Share analytics")
+				ui.Checkbox(crashes, "Send crash reports")
+			}},
+			{"Advanced", ui.NewSignal(false), func() {
+				ui.Checkbox(beta, "Join the beta channel")
+			}},
+		}
+		// Opening a section closes the others.
+		for i, s := range sections {
+			ui.Watch(s.open.Get, func(open, _ bool) {
+				if open {
+					for j, o := range sections {
+						if j != i {
+							o.open.Set(false)
+						}
 					}
 				}
-			}
-		}).Width(380)
-		if section < 0 {
-			status(c, "Every section closed")
-		} else {
-			status(c, sections[section].title+" open: opening another closes it")
+			})
 		}
+		ui.Accordion(func() {
+			for _, s := range sections {
+				ui.AccordionItem(s.title, s.open, s.build)
+			}
+		}).Style(s.Width(380))
+		status(func() string {
+			for _, s := range sections {
+				if s.open.Get() {
+					return s.title + " open: opening another closes it"
+				}
+			}
+			return "Every section closed"
+		})
 	})
 }
 
-// containersForm lines labels up beside their controls, with a fieldset.
+// containersForm is a form whose labels line up, with a description, an
+// error as the email is typed, and a fieldset.
 func containersForm() {
-	name, email, plan := "Ada Lovelace", "ada", "Pro"
-	plans := []string{"Free", "Pro", "Team"}
-	mail, sound := true, false
-	demo("form", func(c *ui.Context) {
-		var invalid string
-		if email != "" && !strings.Contains(email, "@") {
-			invalid = "Enter an email address."
-		}
-		ui.Column(c).Width(400).Children(func() {
-			ui.Form(c, func() {
-				ui.Field(c, "Name", func() { ui.TextInput(c, &name) })
-				ui.Field(c, "Email", func() { ui.TextInput(c, &email) }).Description("For receipts.").Error(invalid)
-				ui.Field(c, "Plan", func() { ui.Select(c, &plan, plans) })
-				ui.Fieldset(c, "Notifications", func() {
-					ui.Field(c, "Email", func() { ui.Checkbox(c, &mail, "Weekly summary") })
-					ui.Field(c, "Sound", func() { ui.Switch(c, &sound) })
-				})
-			})
+	demo("form", func() {
+		name, email, plan := ui.NewSignal("Ada Lovelace"), ui.NewSignal("ada"), ui.NewSignal("Pro")
+		mail, sound := ui.NewSignal(true), ui.NewSignal(false)
+		invalid := ui.NewMemo(func() string {
+			if v := email.Get(); v != "" && !strings.Contains(v, "@") {
+				return "Enter an email address."
+			}
+			return ""
 		})
+		ui.Form(func() {
+			ui.Field("Name", func() { ui.TextInput(name) })
+			ui.Field("Email", func() { ui.TextInput(email) }).Description("For receipts.").Error(invalid)
+			ui.Field("Plan", func() { ui.Select(plan, []string{"Free", "Pro", "Team"}) })
+			ui.Fieldset("Notifications", func() {
+				ui.Field("Email", func() { ui.Checkbox(mail, "Weekly summary") })
+				ui.Field("Sound", func() { ui.Switch(sound, "") })
+			})
+		}).Style(s.Width(400))
 	})
 }

@@ -4,9 +4,9 @@
 
 `ui.Video` shows a video that plays: a trailer with sound and controls, a
 clip looping behind the content, as a launcher's library or a music
-player's hero shows one, or a preview in a grid. It shows a
-`ui.VideoPlayer`, and is laid out, fitted and rounded as an
-[Image](image.md) is.
+player's hero shows one, or a preview in a grid. It takes a
+`*ui.VideoPlayer` and returns an `*ui.ImageElement`, laid out, fitted and
+rounded as an [Image](image.md) is.
 
 A player comes from one of two places:
 
@@ -22,18 +22,22 @@ A player comes from one of two places:
   format.
 
 ```go
-import "github.com/egoist/mygo/ui/video"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/video"
+)
 
 //go:embed trailer.mp4
 var trailerMP4 []byte
 
-app.trailer, err = video.OpenData(trailerMP4) // or video.Open(path), video.OpenURL(url)
+trailer, err := video.OpenData(trailerMP4) // or video.Open(path), video.OpenURL(url)
 if err != nil {
 	log.Fatal(err)
 }
 
 // In the view:
-ui.Video(c, app.trailer).Fill().Fit(ui.Contain)
+ui.Video(trailer).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
 ```
 
 ```go
@@ -44,14 +48,14 @@ d, err := ui.NewGIFDecoder(wavesGIF)
 if err != nil {
 	log.Fatal(err)
 }
-app.waves, err = ui.NewVideoPlayer(d)
+waves, err := ui.NewVideoPlayer(d)
 if err != nil {
 	log.Fatal(err)
 }
-app.waves.SetLoop(true).SetMuted(true)
+waves.SetLoop(true).SetMuted(true)
 
 // In the view:
-ui.Video(c, app.waves).Fill().Fit(ui.Cover)
+ui.Video(waves).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
 ```
 
 The [video example](../../examples/video) plays a GIF behind a window's
@@ -59,87 +63,104 @@ content and a trailer with controls over it.
 
 ## Players
 
-Make players once, not in the view, as bitmaps. A new player plays as soon
-as a `Video` shows it. `Pause` holds it at the frame it shows, and `Play`
-goes on from there, or plays it again from its start once it ended;
-`Playing` tells which, and `Ended` whether it played to its end, where it
-shows its last frame. `SetLoop` plays it again each time it ends, without
-a gap. `Seek` shows the frame at a time and plays on from there, unless
-paused; `Position` and `Duration` tell where it plays and how long it is
-(0 for a live stream). `SetRate` plays it faster or slower, its sound at
-the same pitch; `SetVolume` and `SetMuted` set its sound. `Err` tells what
-stopped it before its end, as a file that does not decode or a stream that
-broke off. `Close` stops it, and its sound. Call a player's methods on the
-main thread, in the view or an input handler, and show it in one `Video`
-at a time.
+Make players once, outside the view, as bitmaps. A new player starts
+playing as soon as a `ui.Video` shows it, and holds still while none
+does; a system's video with sound plays on, unseen, once the view no
+longer shows it, as its sound goes on, and a muted one holds still. Call a player's methods on the main thread.
+
+A video also holds still while no window showing it is in sight
+(`Context.WindowHidden`: minimized, on another desktop, covered), and goes
+on from where it stood as one shows again; a system's video with sound
+plays on unseen, as a browser's does, and a muted one, a picture only,
+holds still. While the desktop asks for less motion (`ReduceMotion`), a
+decoder's video shows its first frame and a system's muted one holds
+still; they play again as it no longer asks. One player can show in
+several windows: one in sight moves it on, and another takes over as
+that one closes or goes out of sight.
+
+What a player reports is backed by signals, so bindings and effects
+follow changes automatically without polling:
+
+- `IsPlaying() bool` — reactive reader for bindings (use `Playing()` in
+  handlers to read without tracking).
+- `Ended() bool` — whether the video reached its end (shows its last
+  frame; `Play` restarts from the beginning).
+- `Ready() bool` and `Size() (w, h int)` — `true` once the first picture
+  arrives (`NewVideoPlayer` decodes the first frame immediately; system
+  videos load in the background).
+- `Buffering() bool` — true while a stream waits for data.
+- `Err() error` — what stopped playback before the end.
+- `Duration() time.Duration` — video length (0 for live streams or
+  decoders without a `Duration()` method).
+- `Position() time.Duration` — current playback position, updating
+  bindings by quarter seconds.
+
+Control playback with `Play()`, `Pause()`, `Seek(d)`, `SetLoop(bool)` /
+`Loop()`, `SetRate(r)` / `Rate()`, `SetVolume(v)` / `Volume()`,
+`SetMuted(bool)` / `Muted()`, and `Close()` (stops playback and sound):
 
 ```go
-label := "Pause"
-if !p.Playing() {
-	label = "Play"
-}
-if ui.Button(c.Key("play"), label).Clicked() {
-	if p.Playing() {
-		p.Pause()
-	} else {
-		p.Play()
-	}
-}
-pos := p.Position().Seconds()
-if ui.Slider(c.Key("seek"), &pos, 0, p.Duration().Seconds()).Label("Position").Changed() {
-	p.Seek(time.Duration(pos * float64(time.Second)))
-}
-```
+seek := ui.NewSignal(0.0)
 
-`ui.NewVideoPlayer` decodes the first frame at once, which `Video` shows
-from its first frame and which reports a video that does not decode. A
-system's video opens at once and loads in the background: `Ready` is false
-and `Size` 0×0 until its first picture came, and `Buffering` is true while
-a stream waits for data, for the view to show a spinner. Each change of
-these builds a frame of the window, so the view never polls.
+ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+	ui.Button(func() string {
+		if p.IsPlaying() {
+			return "Pause"
+		}
+		return "Play"
+	}).OnClick(func() {
+		if p.Playing() {
+			p.Pause()
+		} else {
+			p.Play()
+		}
+	})
+
+	// Keep the slider synced with playback and seek when dragged.
+	ui.Effect(func() { seek.Set(p.Position().Seconds()) })
+	ui.Effect(func() {
+		if v := seek.Get(); ui.Untrack(func() bool { return math.Abs(v-p.Position().Seconds()) > 0.3 }) {
+			p.Seek(time.Duration(v * float64(time.Second)))
+		}
+	})
+	ui.Dynamic(func() {
+		ui.Slider(seek, 0, max(p.Duration().Seconds(), 0.001)).
+			Label("Position").
+			Style(s.Grow(1))
+	})
+})
+```
 
 ## Playing
 
-A player decodes its frames on a goroutine of its own, a couple ahead of
-the one showing, into frames it uses again, and each frame reaches the
-screen through a [bitmap's `Update`](image.md#bitmaps) as it comes due:
-the window draws one frame for each of the video's, which `After` asks
-for, and none between. When the decoder falls behind, the window waits
-for it without drawing, and of the frames that came due meanwhile shows
-only the last, so the video keeps to the clock rather than lag behind it.
+Each frame that comes due repaints only the elements showing the video:
+no binding runs and nothing lays out.
 
-A system's video keeps the clock its sound plays by. As each frame of the
-window builds, the player takes the picture due as the frame shows, where
-the decoder left it, and the window draws again as the next comes due: a
-24 fps video on a 120 Hz display draws 24 frames a second.
+A decoder player decodes a few frames ahead on a goroutine of its own,
+reusing RGBA buffers, and publishes each frame as it comes due through
+`Bitmap.Update`. If decoding falls behind, it skips to the latest due
+frame to stay on clock. When `Preferences.ReduceMotion` is active, a
+decoder's video stands still at its first frame.
 
-A muted video is a picture, as a background is. It moves on only while
-the view builds it and some of the window shows: one that went out of the
-view, as on another tab, or in a window that is minimized, hidden or
-covered by other windows (on macOS, and in browsers), goes on from where it
-stood once it shows again, and decodes nothing meanwhile. While the desktop
-asks for less motion (`Preferences.ReduceMotion`), it stands still: a
-decoder's at its first frame. A video with sound plays on out of sight, as
-a browser tab's does, and plays under less motion too, as the user asked
-for it; a decoder's video has no sound, and is always the former kind.
+A system video keeps the clock its sound plays by, handing each due
+picture directly to the renderer so a 24 fps clip on a 120 Hz display
+only draws 24 frames per second.
 
 ## Decoders
 
-`ui.NewGIFDecoder` decodes animated GIFs, in Go, as browsers show them:
-each frame drawn over what the ones before it left, as its disposal says,
-and a frame of 10 ms or less shown for 100 ms. The GIF decodes into memory
-at once, a byte a pixel for each frame, and each frame is drawn as it
-plays. It plays once or loops as `SetLoop` says, whatever loop count the
-GIF gives.
+`ui.NewGIFDecoder` decodes animated GIFs in Go as browsers show them
+(honoring disposal methods and clamping frame delays of 10 ms or less to
+100 ms), looping according to `SetLoop`.
 
-A `ui.VideoDecoder` of your own plays another format: `Next` returns the
-next frame, a picture of any image type and how long it shows, or `io.EOF`
-after the last, and `Rewind` goes back to before the first. The player
-copies each picture, so a decoder may draw every frame into the same one,
-and calls the decoder from one goroutine at a time. A live stream that an
-app decodes itself, as with FFmpeg, reaches the screen through a bitmap's
-[`UpdateYUV`](image.md#bitmaps) instead, its frames in Y′CbCr as the
-decoder gives them, which the GPU converts.
+`ui.NewAPNGDecoder` decodes animated PNGs the same way, keeping frames
+compressed until played. A non-animated PNG plays as a single-frame
+video.
+
+Implement `ui.VideoDecoder` for any other format: `Next` returns the next
+`ui.VideoFrame` (or `io.EOF` after the last), and `Rewind` resets to
+before the first frame. The player copies each `Image`, so a decoder may
+reuse the same buffer, and calls the decoder from one goroutine at a
+time:
 
 ```go
 type frames struct {
@@ -158,16 +179,10 @@ func (f *frames) Next() (ui.VideoFrame, error) {
 func (f *frames) Rewind() error { f.next = 0; return nil }
 ```
 
-`ui.NewAPNGDecoder` decodes animated PNGs the same way, each frame drawn
-as its disposal and blending say, and keeps each frame compressed until it
-plays. A PNG that is not animated is a video of one frame.
-
-A decoder that also has a method `Duration() time.Duration` reports the
-video's length through `Duration`; GIFs' and APNGs' do. `Seek` on a
-decoder's video decodes from its start up to the frame, unless the decoder
-is a `ui.VideoSeeker`, whose `Seek` goes to the frame at once: the player
-then decodes that frame alone, as [the render plugin's
-player](../plugins/render.md#previewing) does.
+A decoder that also implements `Duration() time.Duration` reports its
+length through `VideoPlayer.Duration`. Implementing `ui.VideoSeeker`
+(`Seek(d time.Duration) (time.Duration, error)`) lets `VideoPlayer.Seek`
+jump directly instead of decoding from the start.
 
 ## System video
 
@@ -182,30 +197,18 @@ not import it link none of it.
 | Browsers | the video element                                             | the element, which WebGL uploads GPU to GPU                                                                            |
 
 `video.Open` opens a file, `video.OpenURL` a `file:`, `http:` or `https:`
-URL or an HLS playlist, and `video.OpenData` bytes in memory, as an
-embedded file, without writing them to a file. `video.ErrUnsupported`
-reports a system without a framework that plays video, as a Linux without
-GStreamer and its base plugins or a Windows Server without its Media
-Foundation feature, for the app to show a GIF instead. What formats play
-is the system's: H.264 and AAC in MP4 play on all of them. Linux needs
-`gstreamer1.0-plugins-base`, and `gstreamer1.0-libav` (or another H.264
-decoder) for H.264; a missing decoder shows as `Err`. So does a video
-whose picture the system cannot decode or read, as VP9, or HEVC in
-MPEG-TS, on macOS, rather than play its sound alone; one that plays to
-its end without a picture, as one of sound alone on Linux, fails then. On Linux a video over HTTP,
-but HLS, is buffered in a file in the user's cache directory, at most
-32 MB of it, which GStreamer removes as it stops: it seeks in it where it
-asks, as in a file on disk.
+URL or an HLS playlist, and `video.OpenData` bytes in memory without
+writing a temporary file. `video.ErrUnsupported` reports a system without
+a video framework (such as Linux without GStreamer and its base plugins),
+allowing an app to fall back to a GIF.
 
-What plays where, as `TestFormatMatrix` checks it on CI's systems
-(macOS 26, Windows Server 2025, Windows 11 on Arm, Ubuntu 24.04 with
-GStreamer's base, good, bad and libav plugins) and in iOS's simulator,
-opening each sample from a file, from bytes and over HTTP: "plays" is its
-pictures, after seeks too, and its end; "no" fails with `Err`. "Seeks
-miss" are bugs to fix: a seek shows another picture than the one asked
-for. Windows Server has no HEVC, VP9, AV1 or MPEG-2 decoder; Windows 11
-plays them with the Store's video extensions installed. Linux needs
-`gstreamer1.0-plugins-bad` for MPEG-TS, MPEG-PS, HLS and AV1.
+What formats play depends on the system: H.264 and AAC in MP4 play
+everywhere. Linux requires `gstreamer1.0-plugins-base`, plus
+`gstreamer1.0-libav` (or another H.264 decoder) for H.264, and
+`gstreamer1.0-plugins-bad` for MPEG-TS, MPEG-PS, HLS and AV1; missing
+decoders report an error through `Err()`. On Linux, non-HLS HTTP videos
+buffer up to 32 MB in the user's cache directory for seeking, cleaned up
+on close.
 
 | Container: video                    | macOS                    | iOS (simulator) | Windows                                 | Linux                                      |
 | ----------------------------------- | ------------------------ | --------------- | --------------------------------------- | ------------------------------------------ |
@@ -224,25 +227,72 @@ plays them with the Store's video extensions installed. Linux needs
 | AVI: MJPEG                          | macOS 27                 | plays           | plays                                   | plays                                      |
 | HLS: fragmented MP4 or MPEG-TS      | plays                    | plays           | plays                                   | plays                                      |
 
-Windows on Arm's MPEG-4 reader ignores a track's edit list. An H.264
-video with B-frames (x264's default) has one that takes back its
-reordering delay, so there each picture shows that much late, up to a few
-frames behind its sound. Encode a clip without B-frames
-(`-x264-params bframes=0`) where that matters, as the example's trailer
-is.
+Windows on Arm's MPEG-4 reader ignores edit lists, so H.264 with B-frames
+can lag behind audio by a few frames; encode without B-frames
+(`-x264-params bframes=0`) when exact sync matters. On macOS, AV1 MP4
+files with an `sdtp` box can blank until the next keyframe after `Seek`;
+use fragmented MP4 (`-movflags +frag_keyframe+empty_moov+default_base_moof`)
+when seeking matters. In browsers, videos with sound may start muted
+until the user interacts with the page.
 
-On macOS, an AV1 video in MP4 whose `sdtp` box marks frames as ones no
-other frame refers to, as ffmpeg marks SVT-AV1's, shows no picture after
-a `Seek` until its next keyframe: AVFoundation, which can pass over such
-frames as it decodes up to the time sought, gives none until then. Where
-seeking matters, make such a file fragmented MP4
-(`-movflags +frag_keyframe+empty_moov+default_base_moof`), which has no
-`sdtp` box.
+## Reading frames
 
-In browsers a video with sound may not play before the user interacted
-with the page: it then plays muted, as the browser allows.
+`video.NewReader` decodes a file's pictures at the times asked for,
+rather than playing them: an editor exporting an edit frame by frame, a
+filmstrip of thumbnails, a still of one frame. It decodes with the
+system's framework, in hardware where it can, and hands each picture over
+in memory as a `ui.YUVImage`, upright as players show it, for
+`Bitmap.UpdateYUV` to show or an encoder to take:
+
+```go
+r, err := video.NewReader("clip.mov", video.ReaderOptions{MaxWidth: 320}) // thumbnails
+if err != nil {
+	return err
+}
+defer r.Close()
+for t := time.Duration(0); t < r.Duration(); t += time.Second {
+	img, start, err := r.Frame(t) // the picture showing at t, and when it starts
+	if err != nil {
+		return err
+	}
+	thumbs = append(thumbs, img)
+	_ = start
+}
+```
+
+Frames asked for in order decode one after another; a time before the
+last, or more than a second after it, decodes again from the keyframe
+before it. `MaxWidth` and `MaxHeight` scale pictures down to fit,
+keeping their aspect; `Size`, `Duration` and `FrameRate` describe what
+the reader gives. Asking again for a time within the picture returned
+last returns that picture; any other is new, its planes the caller's.
+Use a reader from one goroutine at a time, off the main thread.
+
+Pictures across a whole file, as a filmstrip wants, come many times
+faster from `Keyframes`, which decodes the keyframes alone, in order,
+rather than each picture from the keyframe before it:
+
+```go
+err := r.Keyframes(func(img *ui.YUVImage, at time.Duration) bool {
+	thumbs = append(thumbs, img) // the keyframe showing from at
+	return true                  // false stops
+})
+```
+
+A 1080p AV1 video of 4½ minutes gives its 51 keyframes in about 0.3 s on
+an M-series Mac, where `Frame` every 3 s takes 6 s. On macOS and iOS the
+samples are read as stored and VideoToolbox decodes the keyframes; on
+Windows and Linux, `Keyframes` gives `Frame`'s pictures every
+`KeyframeSpacing` (2 s) instead.
+
+Readers decode with the system's framework, as players do, and read the
+formats its players play: AVFoundation's `AVAssetReader` on macOS and
+iOS, Media Foundation's Source Reader on Windows, and GStreamer on Linux
+(`gstreamer1.0-plugins-base`, and a decoder such as
+`gstreamer1.0-libav`'s for H.264). Elsewhere `NewReader` returns an error
+wrapping `ErrUnsupported`.
 
 ## Accessibility
 
-Videos are decorations that assistive technology does not see, unless
-`Label` names them, as images are.
+Videos are decorations ignored by assistive technology unless `Label`
+names them, as images are.

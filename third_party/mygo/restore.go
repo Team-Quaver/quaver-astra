@@ -125,6 +125,10 @@ func restoredState() []byte {
 //	a := &app{tab: 0}
 //	mygo.KeepState(a)
 //
+// A view's state of signals (ui.Signal) is kept as the values they hold, read back
+// into the signals v has as it is ready, before the views read them; a nil signal
+// stays nil.
+//
 // It keeps data. Functions, channels, interfaces, the standard library's structs
 // but time.Time, and pointers to other packages' types stay as the program makes
 // them, and so does a slice or a map of elements that hold any of those. What the

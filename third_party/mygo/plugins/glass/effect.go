@@ -9,7 +9,8 @@ import (
 
 // The shaders of the glass and of the blur, one for each renderer, which
 // go generate compiles ahead of time where it can (shaders_darwin.go,
-// shaders_windows.go).
+// shaders_windows.go, shaders_linux.go). Vulkan's GLSL is OpenGL's: the
+// renderers' Effect and helpers are the same.
 var (
 	//go:embed glass.metal
 	metalSource string
@@ -35,6 +36,7 @@ var Effect = &scene.Effect{
 	Metal:    scene.EffectCode{Source: metalSource, Compiled: metalLibrary, Sum: metalSum},
 	HLSL:     scene.EffectCode{Source: hlslSource, Compiled: hlslBytecode, Sum: hlslSum},
 	GLSL:     glslSource,
+	SPIRV:    scene.EffectCode{Source: glslSource, Compiled: spirvModule, Sum: spirvSum},
 	Pixels:   func() scene.EffectPixels { return &pixels{} },
 }
 
@@ -47,6 +49,7 @@ var blurEffect = &scene.Effect{
 	Metal:    scene.EffectCode{Source: blurMetalSource, Compiled: blurMetalLibrary, Sum: blurMetalSum},
 	HLSL:     scene.EffectCode{Source: blurHLSLSource, Compiled: blurBytecode, Sum: blurHLSLSum},
 	GLSL:     blurGLSLSource,
+	SPIRV:    scene.EffectCode{Source: blurGLSLSource, Compiled: blurSPIRVModule, Sum: blurSPIRVSum},
 	Pixels:   func() scene.EffectPixels { return &blurPixels{} },
 }
 

@@ -27,6 +27,26 @@ MYGO_AUTOMATION=/tmp/app.sock ./app
 
 应用退出时没有关闭套接字，留在该路径上的套接字会被替换；但另一个应用正在监听的套接字不会被替换，不是套接字的文件也不会。应用退出时会删除自己的套接字。
 
+
+## 在手机上
+
+同一套协议也能驱动模拟器或设备上的应用，因此一个测试写一次就能在所有这些环境中运行。发布版本构建会排除这个插件，所以导入时不需要构建标签。
+
+iOS 模拟器与 Mac 共享文件，通过 `simctl` 接收环境变量：
+
+```sh
+SIMCTL_CHILD_MYGO_AUTOMATION=/tmp/app.sock xcrun simctl launch booted com.example.app
+```
+
+Android 上应用的文件 adb 访问不到：用 `@` 指定抽象命名空间中的套接字，再把一个端口转发过去。调试构建在启动时接收环境变量：
+
+```sh
+adb shell "am start -n com.example.app/dev.mygo.MyGoActivity --es mygo.env 'MYGO_AUTOMATION=@app'"
+adb forward tcp:9000 localabstract:app
+```
+
+通过数据线连接的设备使用端口：通过 `devicectl device process launch --environment-variables` 传入 `MYGO_AUTOMATION=tcp::9000`，地址是设备隧道的地址（见 `devicectl device info details`），`mygo-automation open --socket 'tcp:[<address>]:9000'` 可以连上它，就像通过 `adb forward` 连上 `tcp:localhost:9000` 一样。手机所在网络上的任何人都能访问这个端口，所以只在你信任他们的地方使用。输入事件加上 `"touch": true` 即可像手指一样操作。
+
 ## 协议
 
 客户端连接到套接字并写入请求，每行一个 JSON 对象。应用按顺序逐行回答每个请求，前一个得到回答后才回答下一个；希望请求并行运行的客户端（例如对一个窗口执行 `idle`，同时对另一个窗口执行操作）可以打开更多连接。
@@ -91,12 +111,11 @@ MYGO_AUTOMATION=/tmp/app.sock ./app
 每个节点都有 `id`（除非位于顶层，否则还有 `parent` 的 ID）、`role`，以及它拥有的以下字段：`key`、`label`、`value`、`placeholder`、`description`、`bounds`、`states`、`actions`、`min`、`max`、`now` 和 `step`（用于滑块、进度条、仪表和步进器）、`selection`（文本框的选区，以 rune 计）、`level`、`posInSet`、`setSize`、`rowCount`、`colCount`、`rowIndex` 和 `colIndex`（表格或网格的尺寸，以及其中行或单元格从 1 开始的位置，与应用给出的相同：ARIA 的 `aria-rowcount` 等）、`rowSpan` 和 `colSpan`（单元格跨多少行和列，当多于一行或一列时：`aria-rowspan` 和 `aria-colspan`）、`current`（它是什么的当前项，如 ARIA 的 `aria-current`：`true`、`page`、`step`、`location`、`date` 或 `time`）、`autoComplete`（文本框或组合框的补全建议所补全的内容，如 ARIA 的 `aria-autocomplete`：`inline`、`list` 或 `both`）、`roleDescription`（对应 `aria-roledescription`）、`hasPopup`（它打开的弹出层类型，对应 `aria-haspopup`：`menu`、`listbox`、`tree`、`grid` 或 `dialog`）、`controls`（它控制的元素的 ID，对应 `aria-controls`）、`describedBy`（描述它的元素的 ID，对应 `aria-describedby`）和 `errorMessage`（在它 `invalid` 时保存其错误的元素，对应 `aria-errormessage`）。
 ID 是数字字符串：它们是 64 位整数，JavaScript 的数字类型会将其舍入。`keyShortcuts` 是按下或聚焦该元素所用的按键，对应 ARIA 的 `aria-keyshortcuts`，写法与平台菜单相同（macOS 上为 `⌘K`，其他地方为 `Ctrl+K`），以空格分隔。
 
-`key` 是元素的 `Key`，通过 `Element.Key` 给出，或者对于在创建之前就需要 `key` 的控件，通过 `Context.Key` 给出：字符串、布尔值或整数保持原样，其他值则按 Go 打印出来的形式。ID 可能随视图变化而在帧之间改变，`key` 则不同：它是应用给元素起的名字，旨在长期有效；给测试需要查找的元素设置专属的 `key`：
+`key` 是元素的键，通过 `Element.Key` 给出；如果元素是 `For`、`List`、`Table`、`Tree` 或 `GridView` 某一行的第一个元素，则是该行的键：字符串、布尔值或整数保持原样，其他值则按 Go 打印出来的形式。ID 可能随视图变化而在帧之间改变，`key` 则不同：它是应用给元素起的名字，旨在长期有效；给测试需要查找的元素设置专属的 `key`：
 
 ```go
-c.Key("name")
-ui.TextInput(c, &name).Label("Name")
-ui.Button(c, "Add").Key("add")
+ui.TextInput(name).Label("Name").Key("name")
+ui.Button("Add").Key("add")
 ```
 
 树中只包含辅助技术会读取的元素：用于布局其他元素的行或列没有节点，无论是否设置了 `key`。角色有 `group`、`text`、`button`、`link`、`checkBox`、`radio`、`switch`、`slider`、`progress`、`textField`、`image`、`list`、`scroll`、`dialog`、`popup`、`tooltip`、`popUpButton`、`tabList`、`tab`、`splitter`、`status`、`table`、`row`、`cell`、`columnHeader`、`tree`、`treeItem`、`listItem`、`menuButton`、`toolbar`、`radioGroup`、`toggleButton`、`comboBox`、`disclosure`、`meter`、`stepper`、`colorWell`、`alertDialog`、`menu`、`menuBar`、`menuItem`、`menuItemCheckBox`、`menuItemRadio`、`heading`、`region`、`log`、`timer`、`alert`、`separator`、`rowHeader`、`search`、`article`、`navigation`、`grid`、`treeGrid`、`deletion`、`insertion`、`tabPanel`、`main`、`banner`、`contentInfo`、`complementary` 和 `form`。状态有 `focusable`、`disabled`、`checked`、`mixed`、`selected`、`expanded`、`multiline`、`password`、`readOnly`、`selectable`、`offscreen`、`multiselectable`、`segment`、`search`、`invalid`、`sortAscending`、`sortDescending`、`expandable`、`vertical`、`busy`、`sortOther` 和 `horizontal`。
@@ -173,7 +192,7 @@ ui.Button(c, "Add").Key("add")
 
 ### idle
 
-在窗口稳定后回答，让客户端等待 UI 而不是休眠：对原生 UI，等内容不再请求它尚未绘制的帧（由 `Tester.FramePending` 告知）；对网页，等它加载完成并响应过一次脚本。它不会等待 `Context.After` 或 `Painter.After` 安排在稍后的事项，测试器的帧也不会。永远不会稳定的内容（例如持续移动的指示器）永远不会回答：给出以毫秒计的 `timeout`，让它改为以 `timeout` 错误失败。
+在窗口稳定后回答，让客户端等待 UI 而不是休眠：对原生 UI，等内容不再请求它尚未绘制的帧（由 `Tester.FrameRequested` 告知）；对网页，等它加载完成并响应过一次脚本。它不会等待 `Context.After` 安排在稍后的事项，测试器的帧也不会。永远不会稳定的内容（例如持续移动的指示器）永远不会回答：给出以毫秒计的 `timeout`，让它改为以 `timeout` 错误失败。
 
 ```json
 {"id": 8, "method": "idle", "params": {"window": 1, "timeout": 5000}}

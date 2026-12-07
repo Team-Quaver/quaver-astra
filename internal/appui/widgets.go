@@ -8,6 +8,7 @@ import (
 	"github.com/Team-Quaver/quaver-astra/internal/backend"
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -65,6 +66,67 @@ func sameNameSearchRoute(s player.Song) (string, bool) {
 	return "/search?kw=" + url.QueryEscape(kw), true
 }
 
+// listState is the scroll position and geometry of a column of rows, kept
+// by the app in 1.0: a ScrollView with all rows, scrolled in pixels.
+type listState struct {
+	scroll   *ui.ScrollState
+	viewport float32
+	rowH     float32
+	reorder  func(rows []int, to int)
+	key      func(int) any
+}
+
+func (l *listState) state() *ui.ScrollState {
+	if l.scroll == nil {
+		l.scroll = ui.NewScrollState()
+	}
+	return l.scroll
+}
+
+func (l *listState) height() float64 {
+	if l.rowH <= 0 {
+		return songRowHeight
+	}
+	return float64(l.rowH)
+}
+
+func (l *listState) ScrollTo(row int, align style.Alignment) {
+	h := l.height()
+	y := float64(row) * h
+	switch align {
+	case style.Center:
+		y -= (float64(l.viewport) - h) / 2
+	case style.End:
+		y -= float64(l.viewport) - h
+	}
+	if y < 0 {
+		y = 0
+	}
+	l.state().ScrollTo(0, float32(y))
+}
+
+func (l *listState) ScrollToOffset(y float64) {
+	if y < 0 {
+		y = 0
+	}
+	l.state().ScrollTo(0, float32(y))
+}
+
+// Offset 读滚动位置。这是每帧自己算的普通值，不在任何绑定里：页面由
+// ui.Dynamic 每帧重建，不靠这次读触发重算，所以用 Untrack 说明是故意的
+// （否则 mygo 会警告 “reads a signal outside any binding”）。
+func (l *listState) Offset() float64 {
+	return ui.Untrack(func() float64 { return float64(l.state().Y()) })
+}
+
+func (l *listState) Visible() (first, last int) {
+	h := l.height()
+	y := l.Offset()
+	first = int(y / h)
+	last = int((y + float64(l.viewport)) / h)
+	return
+}
+
 // songListState 是“一列歌”的通用状态：数据 + 分页 + 虚拟列表。
 type songListState struct {
 	songs    []player.Song
@@ -74,7 +136,7 @@ type songListState struct {
 	loaded   bool
 	err      string
 	fetching bool // 防并发重复拉
-	list     ui.ListState
+	list     listState
 	viewport float32
 	// scrollAnim 是本页自己驱动的平滑滚动：ListState.ScrollTo 按行瞬跳，
 	// 定位/回顶要按像素缓动，见 listactions.go。
@@ -83,30 +145,58 @@ type songListState struct {
 
 // songList 渲染歌曲列表（虚拟化 + 滚到尾部自动翻页）。
 // loadMore(page) 由调用方实现（在 goroutine 里拉数据后回填）。
-func (a *App) songList(c *ui.Context, st *songListState, loadMore func(page int), doubleClick func(i int)) {
-	t := c.Theme()
-	a.advanceSongListScroll(c, st)
-	lst := ui.List(c, &st.list, len(st.songs), func(i int) {
-		a.songRow(c, st, i, doubleClick)
-	}).Grow(1)
-	st.viewport = lst.Bounds().H
-
+func (a *App) songList(st *songListState, loadMore func(page int), doubleClick func(i int)) {
+	a.advanceSongListScroll(st)
 	if len(st.songs) == 0 {
-		lst.Children(func() {
-			msg := "什么都没有"
+		msg := "什么都没有"
+		if st.loading {
+			msg = "加载中…"
+		} else if st.err != "" {
+			msg = st.err
+		}
+		ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(24)).Children(func() {
 			if st.loading {
-				msg = "加载中…"
-			} else if st.err != "" {
-				msg = st.err
+				ui.Spinner()
 			}
-			ui.Column(c).Fill().Center().Gap(8).Padding(24).Children(func() {
-				if st.loading {
-					ui.Spinner(c)
+			ui.Text(msg).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+		})
+		return
+	}
+	key := func(s player.Song) string {
+		if s.Mid != "" {
+			return s.Mid
+		}
+		return fmt.Sprint(s.SongID, "/", s.SongType)
+	}
+	lst := ui.List(st.songs, key, func(_ player.Song, r ui.ListRow) {
+		// 行里的状态（当前曲、是否在播、是否收藏）是建行时读一次的普通
+		// 值：外层 ui.Dynamic 每帧会整页重建，这里不需要绑定，Untrack
+		// 说明这一读是故意的，不是漏了 s.Dynamic。
+		ui.Untrack(func() ui.Element { return a.songRow(st, r.Index(), doubleClick) })
+	})
+	lst.Style(style.Grow(1)).RowHeight(songRowHeight).TrackScroll(st.list.state())
+	if doubleClick != nil {
+		lst.OnActivate(func(s player.Song) {
+			for i := range st.songs {
+				if st.songs[i].Mid == s.Mid && st.songs[i].SongID == s.SongID {
+					doubleClick(i)
+					return
 				}
-				ui.Text(c, msg).FontSize(fz(13)).TextColor(t.TextMuted)
-			})
+			}
 		})
 	}
+	if st.list.reorder != nil {
+		lst.Reorder(st.list.reorder)
+	}
+	// List 的虚拟行让 Size reader 一直是 0，量视口只能读布局后的 Bounds；
+	// 每趟 build 都是新节点，布局前的 Bounds 为 0，不能覆盖上一帧的值。
+	ui.Effect(func() {
+		lst.Size().Get()
+		ui.Current().Size().Get()
+		if b := lst.Bounds(); b.H > 0 {
+			st.viewport = b.H
+		}
+	})
 
 	// 接近尾部时翻页
 	if st.hasMore && loadMore != nil && !st.loading && !st.fetching && len(st.songs) > 0 {
@@ -120,7 +210,8 @@ func (a *App) songList(c *ui.Context, st *songListState, loadMore func(page int)
 
 // songRow 单行歌（54px）：序号/♪、封面、标题、歌手·专辑、红心、时长。
 // extraMenu 让调用方追加菜单项（如歌单详情页的「从歌单删除」）。
-func (a *App) songRow(c *ui.Context, st *songListState, i int, doubleClick func(i int), extraMenu ...func(m *ui.Menu, s player.Song, i int)) ui.Element {
+func (a *App) songRow(st *songListState, i int, doubleClick func(i int), extraMenu ...func(m *ui.Menu, s player.Song, i int)) ui.Element {
+	c := ui.Current()
 	t := c.Theme()
 	s := st.songs[i]
 	cur, _ := a.PL.Current()
@@ -128,35 +219,37 @@ func (a *App) songRow(c *ui.Context, st *songListState, i int, doubleClick func(
 	playing := a.PL.Playing() && isCur
 	loved := a.PL.IsLoved(s.Mid)
 
-	row := ui.Row(c).FillWidth().Height(songRowHeight).PaddingX(10).Gap(12).AlignItems(ui.Center).Radius(8).
-		Label(s.DisplayName()).
-		Transition(hoverFade)
+	// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
+	row := ui.Row().Style(style.Width(style.Fill), style.Height(songRowHeight), style.Padding(0, 10, 0, 10), style.Gap(12), style.Align(style.Center), style.Radius(8), hoverFade).
+		Label(s.DisplayName())
 	row.Children(func() {
 		// 序号列
-		ui.Box(c).Width(26).Center().Children(func() {
+		ui.Box().Style(style.Width(26), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if playing {
-				ui.Icon(c, Icons["note"]).FontSize(fz(15)).TextColor(t.Accent).AlignSelf(ui.Center)
+				ui.Icon(Icons["note"]).Style(style.FontSize(fz(15)), style.TextColor(style.Palette.Accent), style.AlignSelf(style.Center))
 			} else {
-				ui.Textf(c, "%02d", i+1).FontSize(fz(12)).TextColor(t.TextMuted).AlignSelf(ui.Center)
+				ui.Textf("%02d", i+1).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
 			}
 		})
 		// 封面
 		art := a.Covers.Get(a.songCoverURL(s, 300), a.invalidate)
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if art != nil {
-			ui.Image(c, art).Size(44, 44).Fit(ui.Cover).Radius(6)
+			ui.Image(art).Fit(ui.Cover).Style(style.Width(44), style.Height(44)).Style(style.Radius(6))
 		} else {
-			ui.Box(c).Size(44, 44).Radius(6).Background(t.SurfaceHover).Center().Children(func() {
-				ui.Icon(c, Icons["note"]).FontSize(fz(18)).TextColor(t.TextMuted).AlignSelf(ui.Center)
+			ui.Box().Style(style.Width(44), style.Height(44)).Style(style.Radius(6), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Icon(Icons["note"]).Style(style.FontSize(fz(18)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
 			})
 		}
 		// 标题 + 歌手
-		ui.Column(c).Grow(1).Gap(1).Children(func() {
-			ui.Text(c, s.DisplayName()).FontSize(fz(14)).SingleLine().Ellipsis("…")
+		ui.Column().Style(style.Grow(1), style.Gap(1)).Children(func() {
+			ui.Text(s.DisplayName()).Style(style.FontSize(fz(14)), style.SingleLine(true), style.Ellipsis("…"))
 			sub := s.Artists
 			if s.Album != "" {
 				sub += " · " + s.Album
 			}
-			ui.Text(c, sub).FontSize(fz(12)).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+			ui.Text(sub).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
 		})
 		// 红心：每行常驻。未收藏是空心（正文色），已收藏是实心红。
 		//
@@ -167,35 +260,39 @@ func (a *App) songRow(c *ui.Context, st *songListState, i int, doubleClick func(
 		//
 		// 配色统一走 heartStyle（未收藏用正文色，不用 TextMuted：线框图标在
 		// 深色底上再降一档亮度就没可读性了；已收藏是实心红）。
-		hb := ui.ButtonBase(c).Size(28, 28).Radius(14).Center().Transition(hoverFade)
-		loveHover := hb.Hovered()
+		hb := ui.ButtonBase().Style(style.Width(28), style.Height(28)).Style(style.Radius(14), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade)
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+		loveHover := false
 		hb.Children(func() {
 			name, col := heartStyle(loved, loveHover, t)
-			ui.Icon(c, Icons[name]).FontSize(fz(16)).TextColor(col).AlignSelf(ui.Center).
+			// TODO(mygo 1.0): .Style(style.TextColor(col)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(Icons[name]).Style(style.FontSize(fz(16)), style.TextColor(col), style.AlignSelf(style.Center)).
 				Label(loveLabel(loved))
 		})
 		if loveHover {
-			hb.Background(t.SurfaceHover)
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+			hb.Style(style.Background(style.Palette.SurfaceHover))
 		}
-		if hb.Clicked() {
+		hb.OnClick(func() {
 			a.PL.ToggleLove(s)
-		}
+		})
 		// 时长
-		ui.Text(c, fmtTime(s.Interval)).FontSize(fz(12)).TextColor(t.TextMuted).Width(44).TextAlign(ui.End)
+		ui.Text(fmtTime(s.Interval)).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted), style.Width(44), style.TextAlign(style.End))
 	})
 
-	if row.Hovered() && !isCur {
-		row.Background(t.SurfaceHover)
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+	if false && !isCur {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		row.Style(style.Background(style.Palette.SurfaceHover))
 	}
 	if isCur {
-		row.Background(a.rowTint(t))
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		row.Style(style.Background(a.rowTint(t)))
 	}
+	a.keepPress(row)
 
-	if row.DoubleClicked() && doubleClick != nil {
-		doubleClick(i)
-	}
 	row.ContextMenu(func(m *ui.Menu) {
-		a.songContextMenu(c, m, s, loved, i, extraMenu...)
+		a.songContextMenu(m, s, loved, i, extraMenu...)
 	})
 	return row
 }
@@ -206,11 +303,12 @@ func (a *App) songRow(c *ui.Context, st *songListState, i int, doubleClick func(
 // extraMenu 是页面专属的追加项。只有调用方确实有追加项时才传回调；
 // 传 nil 时这里不会再补前置分隔线，避免「添加到歌单」后面出现两条
 // 紧挨着的分隔线（从首页进入非自建歌单时曾触发）。
-func (a *App) songContextMenu(c *ui.Context, m *ui.Menu, s player.Song, loved bool, row int, extraMenu ...func(m *ui.Menu, s player.Song, row int)) {
+func (a *App) songContextMenu(m *ui.Menu, s player.Song, loved bool, row int, extraMenu ...func(m *ui.Menu, s player.Song, row int)) {
 	// 下一首播放：排到当前曲之后等着，不打断当前播放（主项目
 	// enqueueNext 的语义）。队列还空着时 EnqueueNext 会直接起播，
 	// toast 文案跟着分叉，否则「什么都没发生」。
-	if m.Item("下一首播放").Chosen() {
+	c := ui.Current()
+	m.Item("下一首播放").OnClick(func() {
 		name := s.DisplayName()
 		if name == "" {
 			name = "这首歌"
@@ -222,19 +320,19 @@ func (a *App) songContextMenu(c *ui.Context, m *ui.Menu, s player.Song, loved bo
 		} else {
 			c.Toast("开始播放：" + name)
 		}
-	}
-	if m.Item("添加到队列").Chosen() {
+	})
+	m.Item("添加到队列").OnClick(func() {
 		a.PL.EnqueueMany([]player.Song{s})
 		c.Toast("已加入队列")
-	}
+	})
 	m.Separator()
 	label := "收藏"
 	if loved {
 		label = "取消收藏"
 	}
-	if m.Item(label).Chosen() {
+	m.Item(label).OnClick(func() {
 		a.PL.ToggleLove(s)
-	}
+	})
 	// 添加到歌单：列出用户自建歌单。
 	m.Submenu("添加到歌单", func(m *ui.Menu) {
 		pls := a.PL.Playlists()
@@ -243,7 +341,7 @@ func (a *App) songContextMenu(c *ui.Context, m *ui.Menu, s player.Song, loved bo
 		}
 		for _, pl := range pls {
 			pl := pl
-			if m.Item(pl.Title).Chosen() {
+			m.Item(pl.Title).OnClick(func() {
 				go func() {
 					var err error
 					a.withAPILimit(func() {
@@ -257,7 +355,7 @@ func (a *App) songContextMenu(c *ui.Context, m *ui.Menu, s player.Song, loved bo
 						}
 					})
 				}()
-			}
+			})
 		}
 	})
 	// 调用方追加的菜单项（歌单详情页的「从歌单删除」等）。
@@ -272,9 +370,9 @@ func (a *App) songContextMenu(c *ui.Context, m *ui.Menu, s player.Song, loved bo
 			for _, g := range singersWithMid(s) {
 				shown = true
 				g := g
-				if m.Item(g.Name).Chosen() {
+				m.Item(g.Name).OnClick(func() {
 					a.Router.Push(singerJumpRoute(g))
-				}
+				})
 			}
 			if !shown {
 				m.Item("没有歌手信息").Disabled(true)
@@ -286,31 +384,31 @@ func (a *App) songContextMenu(c *ui.Context, m *ui.Menu, s player.Song, loved bo
 			if name == "" {
 				name = "专辑"
 			}
-			if m.Item(name).Disabled(!ok).Chosen() {
+			m.Item(name).Disabled(!ok).OnClick(func() {
 				a.Router.Push(target)
-			}
+			})
 		})
 		if target, ok := sameNameSearchRoute(s); ok {
-			if m.Item("同名搜索").Chosen() {
+			m.Item("同名搜索").OnClick(func() {
 				a.Router.Push(target)
-			}
+			})
 		} else {
 			m.Item("同名搜索").Disabled(true)
 		}
 	})
 	m.Submenu("更多操作", func(m *ui.Menu) {
-		if m.Item("复制歌曲链接").Disabled(s.Mid == "").Chosen() {
+		m.Item("复制歌曲链接").Disabled(s.Mid == "").OnClick(func() {
 			c.WriteClipboard("https://y.qq.com/n/ryqq/songDetail/" + s.Mid)
 			c.Toast("已复制歌曲链接")
-		}
-		if m.Item("复制歌曲名称").Chosen() {
+		})
+		m.Item("复制歌曲名称").OnClick(func() {
 			text := s.DisplayName()
 			if s.Subtitle != "" {
 				text += " " + s.Subtitle
 			}
 			c.WriteClipboard(text)
 			c.Toast("已复制：" + s.DisplayName())
-		}
+		})
 	})
 }
 
@@ -323,7 +421,7 @@ func loveLabel(loved bool) string {
 }
 
 // rowTint 当前播放行的底色。
-func (a *App) rowTint(t *ui.Theme) ui.Color {
+func (a *App) rowTint(t *ui.Theme) style.Color {
 	return t.Accent.Alpha(0.1)
 }
 
@@ -336,12 +434,12 @@ func (a *App) playListNow(songs []player.Song, i int) {
 }
 
 // sectionHeader 是区块标题（右侧可选动作）。
-func sectionHeader(c *ui.Context, title string, action func()) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-		ui.Text(c, title).FontSize(fz(16)).FontWeight(800)
-		ui.Box(c).Width(22).Height(2).Background(t.Accent.Alpha(0.72)).Margin(0, 0, 0, 1)
-		ui.Spacer(c)
+func sectionHeader(title string, action func()) {
+	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+		ui.Text(title).Style(style.FontSize(fz(16)), style.FontWeight(800))
+		// TODO(mygo 1.0): .Style(style.Background(style.Palette.Accent.Alpha(0.72))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Width(22), style.Height(2), style.Background(style.Palette.Accent.Alpha(0.72)), style.Margin(0, 0, 0, 1))
+		ui.Spacer()
 		if action != nil {
 			action()
 		}
@@ -349,31 +447,56 @@ func sectionHeader(c *ui.Context, title string, action func()) {
 }
 
 // linkButton 是文字按钮。
-func linkButton(c *ui.Context, label string, onClick func()) ui.Element {
-	t := c.Theme()
-	b := ui.ButtonBase(c).Padding(4, 8).Radius(6).Children(func() {
-		ui.Text(c, label).FontSize(fz(12.5)).TextColor(t.TextMuted)
+func linkButton(label string, onClick func()) ui.Element {
+	b := ui.ButtonBase().Style(style.Padding(4, 8), style.Radius(6)).Children(func() {
+		ui.Text(label).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
 	})
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
-		b.TextColor(t.Text)
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+	if false {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		b.Style(style.Background(style.Palette.SurfaceHover))
+		// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
+		b.Style(style.TextColor(style.Palette.Text))
 	}
-	if b.Clicked() {
+	b.OnClick(func() {
 		onClick()
-	}
+	})
 	return b
 }
 
 // primaryBtn 主按钮。
-func primaryBtn(c *ui.Context, label string, onClick func()) {
-	if ui.PrimaryButton(c, label).Clicked() {
+func primaryBtn(label string, onClick func()) {
+	ui.PrimaryButton(label).OnClick(func() {
 		onClick()
-	}
+	})
 }
 
 // plainBtn 次按钮。
-func plainBtn(c *ui.Context, label string, onClick func()) {
-	if ui.Button(c, label).Clicked() {
+func plainBtn(label string, onClick func()) {
+	ui.Button(label).OnClick(func() {
 		onClick()
+	})
+}
+
+// scrollState returns the scroll state p points to, made when it is nil:
+// a state struct's zero value works before its view is bound.
+func scrollState(p **ui.ScrollState) *ui.ScrollState {
+	if *p == nil {
+		*p = ui.NewScrollState()
 	}
+	return *p
+}
+
+// keepPress marks an element as owning the pointer from press to release.
+// While it does, invalidate holds the view back: rebuilding would replace
+// the pressed element and the release that clicks it or ends its drag
+// would go to a node that is no longer there. The frame is asked for again
+// once the press ends.
+func (a *App) keepPress(el ui.Element) ui.Element {
+	return el.OnPress(func(down bool) {
+		a.hold.Store(down)
+		if !down {
+			a.animationFrame()
+		}
+	})
 }

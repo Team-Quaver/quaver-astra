@@ -125,7 +125,8 @@ func fileArgs(args []string, wd string) []string {
 	App.mu.Lock()
 	registered := App.fileExtensions
 	App.mu.Unlock()
-	if packageFileExtensions == "" && len(registered) == 0 {
+	docs := documentExtensions()
+	if packageFileExtensions == "" && len(registered) == 0 && len(docs) == 0 {
 		return nil
 	}
 	var packaged []string
@@ -142,7 +143,7 @@ func fileArgs(args []string, wd string) []string {
 			}
 		}
 		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(p)), ".")
-		if _, ok := registered[ext]; !ok && !slices.Contains(packaged, ext) {
+		if _, ok := registered[ext]; !ok && !slices.Contains(packaged, ext) && !docs[ext] {
 			continue
 		}
 		if !filepath.IsAbs(p) {

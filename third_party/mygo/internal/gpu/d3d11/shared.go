@@ -84,6 +84,11 @@ var newDevice = device.Acquire
 // is none, it was removed, or it draws with WARP and the GPU can make one
 // now.
 func acquireDevice() (*sharedDevice, error) {
+	if held := takePrepared(); held != nil {
+		// The renderer holds the device in Prepare's place (or the one
+		// that replaced it, freeing it), once devices' lock is let go.
+		defer releaseDevice(held)
+	}
 	devices.Lock()
 	defer devices.Unlock()
 	d := devices.current
@@ -105,6 +110,86 @@ func acquireDevice() (*sharedDevice, error) {
 	}
 	d.refs++
 	return d, nil
+}
+
+// prepared holds the device Prepare makes off the main thread: busy while
+// it is made, with the functions to run then, and made, held for the next
+// renderer, which takes its count of it (acquireDevice).
+var prepared struct {
+	sync.Mutex
+	busy  bool
+	ready []func()
+	held  *sharedDevice
+}
+
+// Prepare reports whether the device renderers share is made, so that a
+// renderer made now draws at once. Where it is not, it makes it on another
+// goroutine, and ready, unless nil, runs there once it is, or failed to be
+// (a renderer made then makes it again, or reports why it cannot).
+//
+// The first D3D11CreateDevice of a process takes 30 to 80 ms on most
+// machines, and up to a second on some drivers (#2688), all of which a
+// window's first frame would otherwise wait out on the main thread before
+// the window shows. Only the device is made there, which Direct3D lets any
+// thread make (the device is not single-threaded): the swap chains, of the
+// windows, are made on the main thread with the renderers' first frames.
+func Prepare(ready func()) bool {
+	devices.Lock()
+	made := devices.current != nil
+	devices.Unlock()
+	if made {
+		return true
+	}
+	prepared.Lock()
+	defer prepared.Unlock()
+	if prepared.held != nil {
+		return true
+	}
+	if ready != nil {
+		prepared.ready = append(prepared.ready, ready)
+	}
+	if !prepared.busy {
+		prepared.busy = true
+		go prepareDevice()
+	}
+	return false
+}
+
+// prepareDevice makes the device for Prepare, without holding devices'
+// lock meanwhile: the renderers drawing on a device found removed check
+// it as they draw.
+func prepareDevice() {
+	d, err := newWindowDevice(newDevice())
+	if err == nil {
+		devices.Lock()
+		if devices.current == nil {
+			devices.current = d
+			d.refs++
+		} else {
+			// A renderer made one meanwhile, on the main thread.
+			d.free()
+			d = nil
+		}
+		devices.Unlock()
+	}
+	prepared.Lock()
+	prepared.held = d
+	ready := prepared.ready
+	prepared.ready, prepared.busy = nil, false
+	prepared.Unlock()
+	for _, f := range ready {
+		f()
+	}
+}
+
+// takePrepared returns the device Prepare made, with the count it holds of
+// it, for the renderer the caller makes; nil when there is none.
+func takePrepared() *sharedDevice {
+	prepared.Lock()
+	defer prepared.Unlock()
+	d := prepared.held
+	prepared.held = nil
+	return d
 }
 
 func newWindowDevice(lease *device.Lease, err error) (*sharedDevice, error) {

@@ -32,26 +32,26 @@ import { Greeter } from "./mygo"; // generated
 document.body.textContent = await Greeter.greet("Ada");
 ```
 
-下面是一个原生 UI 窗口，用 Go 函数根据应用状态生成界面：
+下面是一个原生 UI 窗口，它的视图只运行一次，把元素绑定到信号（signal）上：
 
 ```go
-type counter struct{ n int }
-
-func (s *counter) view(c *ui.Context) {
-	ui.Column(c).Fill().Center().Gap(12).Children(func() {
-		ui.Text(c, fmt.Sprint(s.n)).FontSize(40).Bold()
-		if ui.PrimaryButton(c, "Increment").Clicked() {
-			s.n++
-		}
+func counter() {
+	n := ui.NewSignal(0)
+	ui.Column().Style(
+		s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12),
+	).Children(func() {
+		ui.Textf("%d", n).Style(s.FontSize(40), s.FontWeight(s.Bold))
+		ui.PrimaryButton("Increment").OnClick(func() {
+			n.Update(func(v int) int { return v + 1 })
+		})
 	})
 }
 
 func main() {
-	s := &counter{}
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
 			Title:   "Counter",
-			Content: ui.View(s.view),
+			Content: ui.View(counter),
 		})
 	})
 	if err := mygo.App.Run(); err != nil {
@@ -136,10 +136,10 @@ func main() {
 | 平台 | 带网页的窗口需要 | 原生 UI 的窗口需要 |
 |---|---|---|
 | macOS 12 或更高版本 | 什么都不需要：WKWebView 是 macOS 的一部分 | 什么都不需要：它们用 Metal 绘制 |
-| Linux（x64、arm64） | GTK 3 和 WebKitGTK 4.1（或 4.0）：Debian 和 Ubuntu 上 `libwebkit2gtk-4.1-0`，Fedora 上 `webkit2gtk4.1`，Arch Linux 上 `webkit2gtk-4.1` | 仅 GTK 3 |
+| Linux（x64、arm64） | GTK 4.14 或更高版本和 WebKitGTK 6.0：Debian 和 Ubuntu 上 `libwebkitgtk-6.0-4`，Fedora 上 `webkitgtk6.0`，Arch Linux 上 `webkitgtk-6.0` | 仅 GTK 4.14 或更高版本：用 Vulkan 绘制，没有 Vulkan 驱动时在 CPU 上绘制 |
 | Windows 10 和 11（x64、arm64） | [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)，Windows 11 已包含 | 什么都不需要：它们用 Direct3D 11 绘制 |
 
-所有窗口都显示原生 UI 的应用既不需要 WebKitGTK，也不需要 WebView2 Runtime。Linux 上的托盘图标还需要 `libayatana-appindicator3`。在 Linux 上，除非应用主动启用，MyGo 会关闭 WebKitGTK 的 DMA-BUF 渲染器，见[在 Linux 上绘制网页](app.md#在-linux-上绘制网页)。
+所有窗口都显示原生 UI 的应用既不需要 WebKitGTK，也不需要 WebView2 Runtime。Linux 上的托盘图标需要一个显示 StatusNotifierItem 的面板，MyGo 自己通过 D-Bus 提供它们。在 Linux 上，除非应用主动启用，MyGo 会关闭 WebKitGTK 的 DMA-BUF 渲染器，见[在 Linux 上绘制网页](app.md#在-linux-上绘制网页)。
 
 显示网页的应用可以通过 `mygo.WebViewAvailable()` 检查系统是否有可用的 webview，在 `App.Run` 之前也能调用；如果没有，可改为打开原生 UI 窗口，其运行要求见表格最后一列。
 

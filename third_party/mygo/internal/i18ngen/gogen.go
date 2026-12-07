@@ -121,7 +121,7 @@ func Go(c *Catalog, pkg string) ([]byte, error) {
 			args = "map[string]any{" + strings.Join(values, ", ") + "}"
 		}
 		w("\n%s", goDoc(k, "the language the app shows"))
-		w("func %s(%s) string { return In(i18n.Locale()).%s(%s) }\n", k.GoName, strings.Join(params, ", "), k.GoName, strings.Join(names, ", "))
+		w("func %s(%s) string {\n\treturn i18n.Say(func(l string) string { return In(l).%s(%s) })\n}\n", k.GoName, strings.Join(params, ", "), k.GoName, strings.Join(names, ", "))
 		w("\n%s", goDoc(k, "the language of msgs"))
 		w("func (msgs Messages) %s(%s) string {\n\treturn Catalog.Format(msgs.locale, %q, %s)\n}\n", k.GoName, strings.Join(params, ", "), k.Name, args)
 	}

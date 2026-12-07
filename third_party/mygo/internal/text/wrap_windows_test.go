@@ -170,3 +170,40 @@ func TestDWriteWrapProse(t *testing.T) {
 		t.Errorf("%d of %d wrappings left to DirectWrite", leftOut, wrapped+leftOut)
 	}
 }
+
+// A text wrapped from its one line across widths measures its height at a
+// new width from that line, without laying it out, as LayoutFrom lays it out.
+func TestDWriteMeasureHeight(t *testing.T) {
+	words := []string{"window", "layout", "AVATAR", "Type", "don't", "end.", "yes,", "what?", "(paren)", "\"quoted\"", "café", "WAVE", "1984", "a", "to"}
+	styles := []Style{{Size: 13}, {Size: 14, Weight: 700}, {Size: 13, Italic: true}, {Size: 15, Family: "Georgia"}, {Size: 12, Family: "Arial"}, {Size: 13, Lang: "en-US"}}
+	rng := rand.New(rand.NewPCG(5, 6))
+	s := newSystem()
+	measured := 0
+	for it := range 60 {
+		var b strings.Builder
+		for k := range 10 + rng.IntN(70) {
+			if k > 0 {
+				b.WriteString(" ")
+			}
+			b.WriteString(words[rng.IntN(len(words))])
+		}
+		p := Params{Text: b.String(), Style: styles[it%len(styles)]}
+		var l *Layout
+		for w := 100; w <= 700; w += 23 {
+			p.Width = float32(w) + rng.Float32()
+			h, ok := s.MeasureHeight(l, p)
+			l = s.LayoutFrom(l, p)
+			if !ok {
+				continue
+			}
+			measured++
+			if h != l.Height {
+				t.Fatalf("%q in %+v at %v: measured %v high, laid out %v", p.Text, p.Style, p.Width, h, l.Height)
+			}
+		}
+	}
+	if measured == 0 {
+		t.Error("no height was measured from one line")
+	}
+	t.Logf("%d heights measured", measured)
+}

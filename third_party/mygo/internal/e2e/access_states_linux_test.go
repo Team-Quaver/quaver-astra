@@ -8,64 +8,62 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/linux"
+	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// TestAccessBusyAndCurrent reads, as Orca does through ATK, a region
-// loading, busy until a press loads it, and a breadcrumb trail: a landmark
-// whose xml-roles is navigation, its last crumb the current page, active.
+// TestAccessBusyAndCurrent reads, as Orca does over AT-SPI, a region
+// loading, busy until it loads, and a breadcrumb trail, whose last crumb,
+// the current page, is active (GTK 4 has no attribute of which current it
+// is, and presents navigation as a filler).
 func TestAccessBusyAndCurrent(t *testing.T) {
 	var frames atomic.Int32
-	loading := true
-	view := func(c *ui.Context) {
-		frames.Add(1)
-		ui.Column(c).Fill().Padding(20).Gap(10).Children(func() {
-			chosen := 0
-			ui.Breadcrumbs(c, []string{"Home", "Settings"}, &chosen).Label("Path")
-			if ui.Button(c, "Load").Clicked() {
-				loading = false
-			}
-			ui.Column(c).Label("Messages").Busy(loading).Children(func() {
-				ui.Text(c, "Inbox")
+	var loading atomic.Bool
+	loading.Store(true)
+	var finish func() // what loading does, set on the main thread
+	view := func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(10)).Draw(countFrames(&frames)).Children(func() {
+			ui.Breadcrumbs([]string{"Home", "Settings"}, func(int) {}).Label("Path")
+			load := ui.Button("Load")
+			messages := ui.Column().Label("Messages").Access(func(n *platform.AccessNode) {
+				if loading.Load() {
+					n.States |= platform.AccessBusy
+				}
+			}).Children(func() {
+				ui.Text("Inbox")
 			})
+			finish = func() {
+				loading.Store(false)
+				messages.Repaint() // what it tells changed
+			}
+			load.OnClick(finish)
 		})
 	}
 	w := newWindow(t, mygo.WindowOptions{Title: "Busy and current", Width: 400, Height: 300, Content: ui.View(view)})
 	eventually(t, "a frame", func() bool { return frames.Load() > 0 })
-	find := func(label string) (n linux.TestAccessNode, ok bool) {
-		mygo.RunOnMain(func() {
-			nodes, _ := linux.TestAccessibility(w.NativeHandle())
-			for _, node := range nodes {
-				if node.Label == label {
-					n, ok = node, true
-				}
-			}
-		})
-		return n, ok
-	}
+	find := func(label string) (linux.TestAccessNode, bool) { return accessFind(w, label) }
 	if _, ok := accessibility(w); !ok {
 		t.Skip("accessibility automation not available on this platform")
 	}
 	eventually(t, "the navigation landmark", func() bool {
 		n, ok := find("Path")
-		return ok && n.Role == "landmark" && n.Attributes["xml-roles"] == "navigation"
+		return ok && n.Role == "filler"
 	})
 	eventually(t, "the current page", func() bool {
 		n, ok := find("Settings")
-		return ok && n.Active && n.Attributes["current"] == "page"
+		return ok && n.Is("active")
 	})
-	if n, _ := find("Home"); n.Active || n.Attributes["current"] != "" {
+	if n, _ := find("Home"); n.Is("active") {
 		t.Errorf("the link home is current: %+v", n)
 	}
 	eventually(t, "the busy region", func() bool {
 		n, ok := find("Messages")
-		return ok && n.Busy
+		return ok && n.Is("busy")
 	})
-	if !accessPerform(w, "Load", "press", "") {
-		t.Fatal("cannot press the button")
-	}
+	mygo.RunOnMain(func() { finish() }) // GTK presses through the keyboard alone
 	eventually(t, "the region loaded", func() bool {
 		n, ok := find("Messages")
-		return ok && !n.Busy
+		return ok && !n.Is("busy")
 	})
 }

@@ -67,9 +67,9 @@ func TestArchDepends(t *testing.T) {
 			deb               []string
 			want, wantUnknown []string
 		}{
-			{nil, nil, []string{"gtk3", "webkit2gtk-4.1"}, nil},
-			{new(false), nil, []string{"gtk3"}, nil},
-			{new(false), []string{"libnotify4", "libasound2t64 (>= 1.2)", "libfoo1 | libsecret-1-0:any", "libgtk-3-0", "libfoo2"}, []string{"gtk3", "libnotify", "alsa-lib", "libsecret"}, []string{"libfoo2"}},
+			{nil, nil, []string{"gtk4>=1:4.14", "webkitgtk-6.0"}, nil},
+			{new(false), nil, []string{"gtk4>=1:4.14"}, nil},
+			{new(false), []string{"libnotify4", "libasound2t64 (>= 1.2)", "libfoo1 | libsecret-1-0:any", "libgtk-4-1", "libfoo2"}, []string{"gtk4>=1:4.14", "libnotify", "alsa-lib", "libsecret"}, []string{"libfoo2"}},
 		} {
 			l := Linux{WebView: tc.webview, Depends: linuxDepends{Deb: tc.deb, legacy: true}}
 			got, unknown := l.archDepends()
@@ -85,10 +85,10 @@ func TestArchDepends(t *testing.T) {
 			arch    []string
 			want    []string
 		}{
-			{nil, nil, []string{"gtk3", "webkit2gtk-4.1"}},
-			{new(false), nil, []string{"gtk3"}},
-			{nil, []string{"libnotify", "curl"}, []string{"gtk3", "webkit2gtk-4.1", "libnotify", "curl"}},
-			{new(false), []string{"custom-pkg"}, []string{"gtk3", "custom-pkg"}},
+			{nil, nil, []string{"gtk4>=1:4.14", "webkitgtk-6.0"}},
+			{new(false), nil, []string{"gtk4>=1:4.14"}},
+			{nil, []string{"libnotify", "curl"}, []string{"gtk4>=1:4.14", "webkitgtk-6.0", "libnotify", "curl"}},
+			{new(false), []string{"custom-pkg"}, []string{"gtk4>=1:4.14", "custom-pkg"}},
 		} {
 			l := Linux{WebView: tc.webview, Depends: linuxDepends{Arch: tc.arch, legacy: false}}
 			got, unknown := l.archDepends()
@@ -228,7 +228,7 @@ func TestPKGBUILD(t *testing.T) {
 	fields := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
 	want := []string{
 		"note-pad", "1.2.0beta.1", "1", "Take $notes `now` & 'then'", "https://example.com/note-pad",
-		"x86_64", "MIT", "gtk3 webkit2gtk-4.1 libnotify", "!strip !debug",
+		"x86_64", "MIT", "gtk4>=1:4.14 webkitgtk-6.0 libnotify", "!strip !debug",
 		"note-pad-1.2.0-beta.1-linux-amd64.tar.gz note-pad-256x256.png note-pad-512x512.png",
 	}
 	if len(fields) != len(want)+1 || !slices.Equal(fields[:len(want)], want) {

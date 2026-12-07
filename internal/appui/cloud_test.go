@@ -53,6 +53,7 @@ func TestCloudSongFallsBackToFileName(t *testing.T) {
 // 库列表刷新前 HasCover 仍是旧值，当前播放曲目也应改用网盘封面接口。
 func TestImportedCoverOverridesStaleHasCover(t *testing.T) {
 	app := &App{API: backend.NewClient("http://example.test")}
+	app.initSignals()
 	song := player.Song{CloudFileID: "f", CloudKey: "k"}
 	if got := app.songCoverURL(song, 300); got != "" {
 		t.Fatalf("导入前封面地址 = %q，期望空（没有专辑封面）", got)
@@ -79,6 +80,7 @@ func TestCloudViewRendersSignedOut(t *testing.T) {
 		lastLyricLine: -2,
 		cloud:         cloudState{loaded: true},
 	}
+	app.initSignals()
 	tester := ui.NewTester(app.View, testWinW, testWinH)
 	mustFind(t, tester, "音乐网盘")
 	mustFind(t, tester, "登录 QQ 音乐后才能读取网盘列表。")

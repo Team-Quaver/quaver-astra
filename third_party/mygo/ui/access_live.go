@@ -6,34 +6,37 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 )
 
-// liveState is what the live regions of the last tree held, which the
-// next tree's are told from: the nodes in logs (the logs among them), and
+// liveState is what the live regions of the last tree sent held, which
+// the next tree's are told from: the nodes in logs (the logs among them),
 // the texts alerts showed, and the text of each status. spare holds the
-// maps of the tree before, reused.
+// maps of the tree before, reused. spoke says a tree was sent since
+// assistive technology came: what the first tree holds was there before
+// it, and is not read out.
 type liveState struct {
 	seen, spareSeen         map[uint64]bool
 	alerts, spareAlerts     map[string]bool
 	statuses, spareStatuses map[uint64]string
+	spoke                   bool
 }
 
-// liveRegions adds to a frame's tree what its live regions read out, as
-// ARIA's do on the web: the content added to a log (RoleLog), politely,
-// after what is being read, and an alert's (RoleAlert) as it appears or
-// changes, at once. Screen readers read neither from the platforms' own
-// live regions outside web content, but all read announcements. Alerts
-// are told by their text, which an element's ID shifting as others
-// appear before it keeps. A status (RoleStatus) is read as ARIA's is,
-// politely and whole (aria-atomic), when its text changes: all the text
-// inside it, after what is being read, as a log's additions are.
-// A status is told from the last tree's by its element's ID, which
-// keyed elements (Key) and elements whose siblings before them stay keep
-// from frame to frame, as a log's rows are; one whose ID shifted is read
-// as one appearing, which reads nothing, rather than as another's change.
-// A status inside a log, an alert or another status is read as part of
-// it, not on its own. Busy is not honoured, as for logs. speak is false for the first tree assistive
-// technology gets, whose content was there before it came.
-func (rt *engine) liveRegions(t *platform.AccessTree, speak bool) {
-	l := &rt.live
+// liveRegions adds to a tree sent to assistive technology what its live
+// regions read out, as ARIA's do on the web: what is added to a log
+// (RoleLog), politely, after what is being read; an alert's text
+// (RoleAlert) as it appears or changes, at once; and a status's
+// (RoleStatus) whole, politely, as its text changes, as ARIA's
+// aria-atomic. Screen readers read none of the platforms' own live
+// regions outside web content, but all read announcements. Alerts are
+// told by their text; logs' rows and statuses by their nodes, which stay
+// as long as their elements do. A status inside a log, an alert or
+// another status is read as part of it, not on its own.
+func (e *engine) liveRegions(t *platform.AccessTree) {
+	l := e.live
+	if l == nil {
+		l = &liveState{}
+		e.live = l
+	}
+	speak := l.spoke
+	l.spoke = true
 	has := false
 	for i := range t.Nodes {
 		if r := t.Nodes[i].Role; r == platform.RoleLog || r == platform.RoleAlert || r == platform.RoleStatus {
@@ -42,7 +45,7 @@ func (rt *engine) liveRegions(t *platform.AccessTree, speak bool) {
 		}
 	}
 	if !has {
-		// As on most frames: nothing to tell, nor to keep.
+		// As in most trees: nothing to tell, nor to keep.
 		clear(l.seen)
 		clear(l.alerts)
 		clear(l.statuses)
@@ -75,8 +78,8 @@ func (rt *engine) liveRegions(t *platform.AccessTree, speak bool) {
 			continue
 		}
 		seen[n.ID] = true
-		// What a log that showed in the last frame gained, at the top of
-		// what is new: what is inside it is read with it.
+		// What a log that was there before gained, at the top of what is
+		// new: what is inside it is read with it.
 		if r == i || !speak || !l.seen[t.Nodes[r].ID] || l.seen[n.ID] || n.Parent != r && !l.seen[t.Nodes[n.Parent].ID] {
 			continue
 		}

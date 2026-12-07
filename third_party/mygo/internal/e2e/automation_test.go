@@ -19,6 +19,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/wait"
 	_ "github.com/egoist/mygo/plugins/automation"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -28,30 +29,23 @@ import (
 // counter and quits. MYGO_AUTOMATION names its socket; with
 // MYGO_E2E_AUTOMATION_HIDDEN set, the window never shows.
 func automationApp() {
-	count, name := 0, ""
-	var w *mygo.Window
+	count, name := ui.NewSignal(0), ui.NewSignal("")
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{{Label: "Test", Submenu: []*mygo.MenuItem{
-		{Label: "Reset", Click: func(*mygo.MenuItem, *mygo.Window) {
-			count = 0
-			w.Invalidate()
-		}},
+		{Label: "Reset", Click: func(*mygo.MenuItem, *mygo.Window) { count.Set(0) }},
 		{Label: "Quit", Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
 	}}}))
-	view := func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(20).Gap(10).Children(func() {
-			ui.Text(c, fmt.Sprintf("Count: %d", count))
-			if ui.Button(c, "Add").Key("add").Clicked() {
-				count++
-			}
-			c.Key("name")
-			ui.TextInput(c, &name).Label("Name")
-			if name != "" {
-				ui.Text(c, "Hello, "+name)
-			}
+	view := func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(10)).Children(func() {
+			ui.Textf("Count: %d", count)
+			ui.Button("Add").Key("add").OnClick(func() { count.Update(func(n int) int { return n + 1 }) })
+			ui.TextInput(name).Label("Name").Key("name")
+			ui.Show(func() bool { return name.Get() != "" }, func() {
+				ui.Text(func() string { return "Hello, " + name.Get() })
+			})
 		})
 	}
 	mygo.App.WhenReady(func() {
-		w = mygo.NewWindow(mygo.WindowOptions{Title: "Automation", Width: 400, Height: 300, Content: ui.View(view),
+		mygo.NewWindow(mygo.WindowOptions{Title: "Automation", Width: 400, Height: 300, Content: ui.View(view),
 			Hidden: os.Getenv("MYGO_E2E_AUTOMATION_HIDDEN") != ""})
 	})
 	if err := mygo.App.Run(); err != nil {
@@ -232,7 +226,7 @@ func TestAutomation(t *testing.T) {
 	}
 	field := find("textField", "Name")
 	if field.Key != "name" {
-		t.Errorf("the text field %+v", field)
+		t.Errorf("the field %+v", field)
 	}
 
 	// Pressing as assistive technology does, by the key and by the ID.
@@ -377,7 +371,7 @@ func TestAutomationOutOfSight(t *testing.T) {
 	c.must("idle", idle, nil)
 	find("text", "Count: 2")
 
-	// A change of the app's own, which asks for a frame (Window.Invalidate).
+	// A change of the app's own, a signal set by the menu's item.
 	before = capture()
 	if _, e := c.call("menu", map[string]any{"window": win.ID, "path": []string{"Test", "Reset"}}); e != nil {
 		t.Fatalf("menu: %s: %s", e.Code, e.Message)

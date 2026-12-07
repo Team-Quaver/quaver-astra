@@ -1,6 +1,6 @@
 {
   "name": "@mygo-plugins/sqlite",
-  "version": "0.11.1",
+  "version": "1.0.0-beta.4",
   "description": "Parameterized SQLite queries and transactions for MyGo desktop apps",
   "keywords": [
     "mygo",
@@ -34,9 +34,9 @@
     "test": "bun test"
   },
   "peerDependencies": {
-    "mygo-runtime": "^0.11.1"
+    "mygo-runtime": "^1.0.0-beta.4"
   },
   "devDependencies": {
-    "mygo-runtime": "^0.11.1"
+    "mygo-runtime": "^1.0.0-beta.4"
   }
 }

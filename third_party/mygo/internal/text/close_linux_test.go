@@ -21,7 +21,7 @@ func TestNewSystemsReleaseFontMaps(t *testing.T) {
 		s := New()
 		l := s.Layout(Params{Text: "Hello, world", Style: Style{Size: 13}})
 		g := l.Lines[0].Glyphs[0]
-		s.Glyph(g.Font, g.ID, 2, 0, 0, false)
+		s.Glyph(g.Font, g.ID, 2, 0, 0, false, true)
 		if _, ok := s.eng.(*pangoEngine); !ok {
 			t.Skipf("the engine is a %T, not Pango", s.eng)
 		}

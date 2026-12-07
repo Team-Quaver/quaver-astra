@@ -63,6 +63,7 @@ func menuTestApp(t *testing.T) (*App, *player.Player, *ui.Tester) {
 		probedMid:     "q1", // 跳过封面取色：否则会异步拉图
 		lastLyricLine: -2,
 	}
+	app.initSignals()
 	return app, p, ui.NewTester(app.View, testWinW, testWinH)
 }
 
@@ -207,12 +208,12 @@ func TestContextMenuJumpsToSingerThenAlbum(t *testing.T) {
 	mustFind(t, tester, "晴天")
 
 	// 切新歌标签：只换显示，不重新加载（状态是预置的，加载会打到假 API）。
-	app.singers["s1"].tab = 1
+	app.singers["s1"].tabSig().Set(1)
 	tester.Frame()
 	mustFind(t, tester, "新歌蓝")
 
 	// 专辑标签：计数 + 专辑卡。
-	app.singers["s1"].tab = 2
+	app.singers["s1"].tabSig().Set(2)
 	tester.Frame()
 	mustFind(t, tester, "共 12 张")
 	mustFind(t, tester, "叶惠美")
@@ -403,6 +404,7 @@ func TestCreatedPlaylistMenuKeepsDelete(t *testing.T) {
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	app.initSignals()
 	app.playlist[77] = &playlistState{
 		loaded: true,
 		info:   backend.SonglistSummary{ID: 77, Title: "自建", Songnum: 1},

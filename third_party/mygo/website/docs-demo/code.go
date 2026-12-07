@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -34,34 +35,47 @@ func Greet(name string) string {
 }
 `
 
+var (
+	codeBox = s.Of(framed, s.Height(230))
+	diffBox = s.Of(framed, s.Height(250))
+	fill    = s.Of(s.Width(s.Fill), s.Height(s.Fill))
+)
+
 func init() {
 	golang := editor.LanguageFor("greeter.go")
-	code := editor.NewBuffer(demoGreeter)
-	code.SetLanguage(golang)
-	st := &editor.State{Buffer: code, Label: "greeter.go", WrapGuides: []int{80}}
-	demo("code-editor", func(c *ui.Context) {
-		ui.Box(c).AlignSelf(ui.Stretch).Height(230).Border(1, c.Theme().Border).Radius(8).Clip().Children(func() {
-			editor.View(c, st).Fill()
+	demo("code-editor", func() {
+		code := editor.NewBuffer(demoGreeter)
+		code.SetLanguage(golang)
+		st := &editor.State{Buffer: code, Label: "greeter.go", WrapGuides: []int{80}}
+		ui.Box().Style(codeBox).Children(func() {
+			editor.View(st).Style(fill)
 		})
 		// The TODO comments are warnings, as a linter's would be.
-		todos := todosOf(code)
-		st.SetDiagnostics(code.Version(), todos)
-		pos := st.CursorPos()
-		carets := ""
-		if n := len(st.Selections()); n > 1 {
-			carets = fmt.Sprintf(" · %d carets", n)
-		}
-		status(c, fmt.Sprintf("Ln %d, Col %d%s · %d lines · %d TODO", pos.Line+1, pos.Col+1, carets, code.LineCount(), len(todos)))
+		todos := ui.NewMemoFunc(func() []editor.Diagnostic {
+			st.Version()
+			return todosOf(code)
+		}, nil)
+		ui.Effect(func() { st.SetDiagnostics(code.Version(), todos.Get()) })
+		status(func() string {
+			pos := st.CursorPos()
+			carets := ""
+			if n := len(st.Selections()); n > 1 {
+				carets = fmt.Sprintf(" · %d carets", n)
+			}
+			return fmt.Sprintf("Ln %d, Col %d%s · %d lines · %d TODO", pos.Line+1, pos.Col+1, carets, code.LineCount(), len(todos.Get()))
+		})
 	})
 
-	before, after := editor.NewBuffer(demoGreeter), editor.NewBuffer(demoGreeterEdited)
-	before.SetLanguage(golang)
-	after.SetLanguage(golang)
-	diff := &editor.DiffState{Old: before, New: after, Editable: true, HunkActions: true}
-	demo("diff-viewer", func(c *ui.Context) {
-		editor.DiffView(c, diff).AlignSelf(ui.Stretch).Height(250).Border(1, c.Theme().Border).Radius(8).Clip()
-		added, deleted := diff.Stats()
-		status(c, fmt.Sprintf("+%d −%d · edit the right side, or revert and keep its changes", added, deleted))
+	demo("diff-viewer", func() {
+		before, after := editor.NewBuffer(demoGreeter), editor.NewBuffer(demoGreeterEdited)
+		before.SetLanguage(golang)
+		after.SetLanguage(golang)
+		diff := &editor.DiffState{Old: before, New: after, Editable: true, HunkActions: true}
+		editor.DiffView(diff).Style(diffBox)
+		status(func() string {
+			added, deleted := diff.Stats()
+			return fmt.Sprintf("+%d −%d · edit the right side, or revert and keep its changes", added, deleted)
+		})
 	})
 }
 

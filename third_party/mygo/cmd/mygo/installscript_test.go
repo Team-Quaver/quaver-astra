@@ -236,9 +236,9 @@ func TestInstallScript(t *testing.T) {
 	}{
 		{libs: "", warns: false}, // no cache
 		{libs: "0 libs found in cache `/etc/ld.so.cache'\n", warns: false},
-		{libs: libc + "\tlibwebkit2gtk-4.1.so.0 (libc6,x86-64) => /lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0\n", warns: false},
-		{libs: libc + "\tlibwebkit2gtk-4.0.so.37 (libc6,x86-64) => /lib/x86_64-linux-gnu/libwebkit2gtk-4.0.so.37\n", warns: false},
-		{libs: libc + "\tlibgtk-3.so.0 (libc6,x86-64) => /lib/x86_64-linux-gnu/libgtk-3.so.0\n", warns: true},
+		{libs: libc + "\tlibwebkitgtk-6.0.so.4 (libc6,x86-64) => /lib/x86_64-linux-gnu/libwebkitgtk-6.0.so.4\n", warns: false},
+		{libs: libc + "\tlibwebkit2gtk-4.1.so.0 (libc6,x86-64) => /lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0\n", warns: true},
+		{libs: libc + "\tlibgtk-4.so.1 (libc6,x86-64) => /lib/x86_64-linux-gnu/libgtk-4.so.1\n", warns: true},
 	} {
 		t.Setenv("LD_CACHE", cache.libs)
 		out := run(alone, filepath.Join(local, "my-app-1.0.0-linux-amd64.tar.gz"))
@@ -253,7 +253,7 @@ func TestInstallScript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(ffi), `open("libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.0.so.37")`) {
+	if !strings.Contains(string(ffi), `open("libwebkitgtk-6.0.so.4")`) {
 		t.Error("install.sh looks for other WebKitGTK libraries than the app loads")
 	}
 
@@ -558,6 +558,7 @@ func TestInstallScriptMacOS(t *testing.T) {
 // TestInstallScriptVerify checks install.sh's Ed25519 verification on macOS
 // against Go's signatures.
 func TestInstallScriptVerify(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("verifies on macOS")
 	}
@@ -594,6 +595,7 @@ func TestInstallScriptVerify(t *testing.T) {
 // vectors of RFC 8032 and Go's signatures, and that it rejects what
 // crypto/ed25519 rejects.
 func TestInstallScriptVerifier(t *testing.T) {
+	t.Parallel()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("needs Node.js")

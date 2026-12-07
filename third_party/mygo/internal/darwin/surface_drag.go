@@ -44,6 +44,10 @@ type macDataProvider struct {
 }
 
 func registerDataDragClasses() {
+	if objc.GetClass("MyGoDragSource") != 0 {
+		// Made already, as tests make them apart from the surface's.
+		return
+	}
 	purego.RegisterFunc(&msgDraggingFrame, msgSendAddr)
 	purego.RegisterFunc(&msgDragKeyEvent, msgSendAddr)
 	classDef("MyGoDragSource", "NSObject", []string{"NSDraggingSource"}, []objc.MethodDef{
@@ -180,6 +184,9 @@ func (s *surface) SetDropFormats(formats []transfer.Format) {
 	for _, f := range formats {
 		types = append(types, nsString(macType(f)))
 	}
+	if slices.Contains(formats, transfer.PNG) {
+		types = append(types, nsString(utTIFF))
+	}
 	if slices.Contains(formats, transfer.URIList) {
 		types = append(types, nsString("public.url"))
 	}
@@ -296,7 +303,11 @@ func (s *surface) nativeDataEvent(info id, kind platform.SurfaceEventKind) bool 
 	items := arrayItems(send(pb, "pasteboardItems"))
 	for _, item := range items {
 		for _, t := range arrayItems(send(item, "types")) {
-			f := macFormat(goString(t))
+			name := goString(t)
+			f := macClipboardFormat(name)
+			if name == utTIFF {
+				f = transfer.PNG
+			}
 			if f == platform.DragSessionFormat {
 				continue
 			}
@@ -331,24 +342,9 @@ func (s *surface) nativeDataEvent(info id, kind platform.SurfaceEventKind) bool 
 	// The native pasteboard is only read after the content accepted formats.
 	var dataItems []transfer.Item
 	for _, item := range items {
-		var reps []transfer.Representation
-		for _, f := range d.Formats {
-			t := macType(f)
-			available := send(item, "dataForType:", uintptr(nsString(t)))
-			if available == 0 && f == transfer.URIList {
-				available = send(item, "dataForType:", uintptr(nsString("public.url")))
-				if available == 0 {
-					t = "public.file-url"
-					available = send(item, "dataForType:", uintptr(nsString(t)))
-				}
-			}
-			if available != 0 {
-				b := goBytes(available)
-				if t == "public.file-url" {
-					b = filePathURLBytes(b)
-				}
-				reps = append(reps, transfer.Bytes(f, b))
-			}
+		reps, err := macClipboardReadItem(item, d.Formats)
+		if err != nil {
+			return false
 		}
 		if len(reps) > 0 {
 			dataItems = append(dataItems, transfer.NewItem(reps...))

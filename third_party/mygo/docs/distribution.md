@@ -596,8 +596,12 @@ that has both.
 an NSIS script, relative to the project's directory, that the installer
 includes after MUI2.nsh and its languages, as electron-builder's `include`
 does. Of the macros it defines, `customInstall` runs at the end of the
-install, once the app's files are in `$INSTDIR`; `customUnInstall` runs in
-the uninstall, before the uninstaller removes `$INSTDIR`; and `customInit`
+install, once the app's files are in `$INSTDIR`; `customUnInstallBefore`
+runs first in the uninstall, once the app is closed and before the
+uninstaller deletes its shortcuts, registry keys and file associations, e.g.
+to unregister a [package identity](configuration.md#windows) while the
+install is still whole; `customUnInstall` runs in the uninstall, before the
+uninstaller removes `$INSTDIR`; and `customInit`
 runs in `.onInit`, when the installer starts, e.g. to check what the app
 needs before anything is installed. A macro the script does not define is left out, and
 `mygo build` stops when the script does not exist.
@@ -723,18 +727,22 @@ export default defineConfig({
     comment: "Take notes",
     categories: ["Office"],
     depends: {
-      deb: ["libayatana-appindicator3-1"],
-      rpm: ["libayatana-appindicator-gtk3"],
-      arch: ["libayatana-appindicator"],
+      deb: ["libnotify4"],
+      rpm: ["libnotify"],
+      arch: ["libnotify"],
     },
     command: "my-app",
   },
 });
 ```
 
-The packages depend on GTK 3 and WebKitGTK; `depends` adds more packages
+The packages depend on GTK 4.14 or later, the earliest MyGo runs on
+(`libgtk-4-1 (>= 4.14)` in the Debian package, `gtk4>=1:4.14` in the
+PKGBUILD, and in the RPM package GTK's library and
+`(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)`, Fedora's package or openSUSE's),
+and WebKitGTK 6.0; `depends` adds more packages
 for each format (`deb`, `rpm` and `arch`), or takes a list of Debian
-packages, as `["libayatana-appindicator3-1"]`, mapped to the Arch Linux and
+packages, as `["libnotify4"]`, mapped to the Arch Linux and
 RPM packages MyGo knows.
 An app that shows no web page, in a window or a `ui.WebView`, as an app of
 [native UI](native.md), needs GTK alone: `webview: false` leaves WebKitGTK
@@ -806,7 +814,7 @@ the archive holds the original. Its fields come from the configuration:
 | `arch` | `x86_64` of amd64, `aarch64` of arm64 |
 | `url` | `homepage` in package.json, else the repository of `updates.github` |
 | `license` | `license` in mygo.json, else in package.json, else `LicenseRef-custom` |
-| `depends` | `gtk3` and, unless `linux.webview` is `false`, `webkit2gtk-4.1`, then `linux.depends.arch`, or when `linux.depends` is a list of Debian packages, the Arch Linux packages of those MyGo knows, as `libnotify` of `libnotify4`; the build warns about a Debian package it knows no Arch Linux package for, and leaves it out |
+| `depends` | `gtk4>=1:4.14` and, unless `linux.webview` is `false`, `webkitgtk-6.0`, then `linux.depends.arch`, or when `linux.depends` is a list of Debian packages, the Arch Linux packages of those MyGo knows, as `libnotify` of `libnotify4`; the build warns about a Debian package it knows no Arch Linux package for, and leaves it out |
 
 `-upload` leaves the PKGBUILD out: it packages the archive next to it, and
 every architecture has its own. Copy it, with the icons, next to the

@@ -8,6 +8,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -15,6 +16,7 @@ import (
 	"runtime"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,38 +25,56 @@ import (
 type app struct {
 	tray    *mygo.Tray
 	panel   *mygo.Window // the open panel, or nil
-	focus   bool
-	sound   bool
-	minutes float64
+	focus   *ui.Signal[bool]
+	sound   *ui.Signal[bool]
+	minutes *ui.Signal[float64]
 }
 
-func (a *app) view(c *ui.Context) {
-	t := c.Theme()
-	c.Root().Background(ui.Transparent)
-	box := ui.Column(c).Fill()
+func newApp() *app {
+	return &app{focus: ui.NewSignal(false), sound: ui.NewSignal(true), minutes: ui.NewSignal(25.0)}
+}
+
+var (
+	box     = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(12))
+	title   = s.Of(s.FontSize(17), s.FontWeight(s.Bold))
+	setting = s.Of(s.Direction(s.Horizontal), s.Gap(12), s.Align(s.Center))
+	grow    = s.Grow(1)
+	muted   = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+	end     = s.Of(s.Direction(s.Horizontal), s.Justify(s.End))
+)
+
+// panelStyle is the flyout's box: over the popover's material on macOS, on
+// a surface on Windows, which rounds and outlines the flyout, and in a
+// rounded, outlined box elsewhere.
+func panelStyle(vibrant bool) s.Attr {
 	switch {
-	case c.Vibrancy(): // over the popover's material on macOS
-	case runtime.GOOS == "windows": // which rounds and outlines the flyout
-		box.Background(t.Surface)
-	default:
-		box.Background(t.Surface).Radius(10).Border(1, t.Border)
+	case vibrant:
+		return box
+	case runtime.GOOS == "windows":
+		return s.Of(box, s.Background(s.Palette.Surface))
 	}
-	box.Padding(16).Gap(12).Children(func() {
-		ui.Text(c, "Focus").FontSize(17).Bold()
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "Focus mode").Grow(1)
-			ui.Switch(c.Key("focus"), &a.focus).Label("Focus mode")
+	return s.Of(box, s.Background(s.Palette.Surface), s.Radius(10), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
+}
+
+func (a *app) view() {
+	c := ui.Current()
+	c.Root().Style(s.Background(s.Transparent))
+	vibrant := c.Vibrancy()
+	ui.Column().Style(s.Dynamic(func() s.Attr { return panelStyle(vibrant.Get()) })).Children(func() {
+		ui.Text("Focus").Style(title)
+		ui.Row().Style(setting).Children(func() {
+			ui.Text("Focus mode").Style(grow)
+			ui.Switch(a.focus, "").Label("Focus mode")
 		})
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "Sound").Grow(1)
-			ui.Switch(c.Key("sound"), &a.sound).Label("Sound")
+		ui.Row().Style(setting).Children(func() {
+			ui.Text("Sound").Style(grow)
+			ui.Switch(a.sound, "").Label("Sound")
 		})
-		ui.Textf(c, "Sessions of %d minutes", int(a.minutes)).FontSize(12).TextColor(t.TextMuted)
-		ui.Slider(c.Key("minutes"), &a.minutes, 5, 60).Label("Session length")
-		ui.Spacer(c)
-		ui.Row(c).Children(func() {
-			ui.Spacer(c)
-			ui.Button(c.Key("quit"), "Quit").OnClick(mygo.App.Quit)
+		ui.Text(func() string { return fmt.Sprintf("Sessions of %d minutes", int(a.minutes.Get())) }).Style(muted)
+		ui.Slider(a.minutes, 5, 60).Label("Session length")
+		ui.Spacer()
+		ui.Row().Style(end).Children(func() {
+			ui.Button("Quit").OnClick(mygo.App.Quit)
 		})
 	})
 }
@@ -136,7 +156,7 @@ func trayIcon() []byte {
 }
 
 func main() {
-	a := &app{sound: true, minutes: 25}
+	a := newApp()
 	mygo.App.SetName("Focus")
 	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
 	// The panel is the app's only window: keep running as it closes.

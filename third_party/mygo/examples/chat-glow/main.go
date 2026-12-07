@@ -6,14 +6,15 @@
 //
 //	go run ./examples/chat-glow
 //
-// Each is a pattern of its own for an app. The edges' glow is views: the
-// window's outline as borders painted with a conic gradient
-// (BorderConicGradient), a sharp one and blurred ones over it (Blur), in
-// boxes over the whole window that the pointer goes through (Absolute,
-// PassThrough), as SwiftUI's recreations of the glow stack theirs. The
-// rest is shaders written in Go (package ui/shader): a glowing focus ring
-// drawn around a field, text filled with a shader (shader.Text), and an
-// avatar drawn by one. The replies are canned; Escape stops one.
+// Each is a pattern of its own for an app, drawn by shaders written in Go
+// (package ui/shader): the edges' glow over the whole window, the
+// window's outline stroked inside its edge with a conic gradient of the
+// glow's colors, a crisp line and blurred ones over it, as SwiftUI's
+// recreations of the glow stack theirs, in a box the pointer goes
+// through; a glowing focus ring drawn around a field; text filled with a
+// shader (shader.Text); and an avatar drawn by one. A frame loop
+// (ui.OnFrame) moves them on while the assistant works and the glow fades.
+// The replies are canned; Escape stops one.
 package main
 
 import (

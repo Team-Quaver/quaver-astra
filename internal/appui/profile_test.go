@@ -125,6 +125,7 @@ func profileAppWith(t *testing.T, stub *profileStub) (*App, *ui.Tester, *profile
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	app.initSignals()
 	tester := ui.NewTester(app.View, testWinW, testWinH)
 	if err := tester.Click("个人中心"); err != nil {
 		t.Fatalf("应能从顶栏头像展开个人中心浮窗：%v", err)
@@ -155,7 +156,7 @@ func TestTopBarAvatarOpensProfilePopover(t *testing.T) {
 		t.Fatalf("顶栏用户区应当可点（锚点 = 个人中心）：%v", err)
 	}
 	tester.Frame()
-	if !app.profileOpen {
+	if !app.profileOpen.Get() {
 		t.Fatal("点头像应展开个人中心浮窗")
 	}
 	if got := app.Router.Path(); got != "/settings" {
@@ -173,7 +174,7 @@ func TestTopBarAvatarOpensProfilePopover(t *testing.T) {
 	// Escape 收起浮窗，不离开当前页面。
 	tester.Key(0, ui.KeyEscape)
 	tester.Frame()
-	if app.profileOpen {
+	if app.profileOpen.Get() {
 		t.Error("Escape 应收起个人中心浮窗")
 	}
 	if got := app.Router.Path(); got != "/settings" {
@@ -184,7 +185,7 @@ func TestTopBarAvatarOpensProfilePopover(t *testing.T) {
 		t.Fatalf("再次点击头像应能重开浮窗：%v", err)
 	}
 	tester.Frame()
-	if !app.profileOpen {
+	if !app.profileOpen.Get() {
 		t.Fatal("再次点击头像应展开浮窗")
 	}
 	if got := app.Router.Path(); got != "/settings" {

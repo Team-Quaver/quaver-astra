@@ -16,9 +16,10 @@ var (
 	gFileInfoGetIcon           func(info ptr) ptr
 	gDesktopAppInfoNewFromFile func(path *byte) ptr
 	gAppInfoGetIcon            func(info ptr) ptr
-	gtkIconThemeGetDefault     func() ptr
-	gtkIconThemeLookupByGicon  func(theme, icon ptr, size int32, flags uint32) ptr
-	gtkIconInfoLoadIcon        func(info ptr, gerr *ptr) ptr
+	gtkIconThemeGetForDisplay  func(display ptr) ptr
+	gtkIconThemeLookupByGicon  func(theme, icon ptr, size, scale int32, direction, flags uint32) ptr
+	gtkIconPaintableGetFile    func(paintable ptr) ptr
+	gdkPixbufNewFromFileAtSize func(path *byte, width, height int32, gerr *ptr) ptr
 	gContentTypeGuess          func(filename *byte, data ptr, size uintptr, uncertain *int32) ptr
 	gContentTypeGetIcon        func(contentType ptr) ptr
 )
@@ -29,9 +30,11 @@ func loadIcons() {
 		mustBind(libGIO, &gFileInfoGetIcon, "g_file_info_get_icon")
 		mustBind(libGIO, &gDesktopAppInfoNewFromFile, "g_desktop_app_info_new_from_filename")
 		mustBind(libGIO, &gAppInfoGetIcon, "g_app_info_get_icon")
-		mustBind(libGTK, &gtkIconThemeGetDefault, "gtk_icon_theme_get_default")
+		mustBind(libGTK, &gtkIconThemeGetForDisplay, "gtk_icon_theme_get_for_display")
 		mustBind(libGTK, &gtkIconThemeLookupByGicon, "gtk_icon_theme_lookup_by_gicon")
-		mustBind(libGTK, &gtkIconInfoLoadIcon, "gtk_icon_info_load_icon")
+		mustBind(libGTK, &gtkIconPaintableGetFile, "gtk_icon_paintable_get_file")
+		mustBind(libPixbuf, &gdkPixbufNewFromFileAtSize, "gdk_pixbuf_new_from_file_at_size")
+		mustBind(libGIO, &gFileGetPath, "g_file_get_path")
 		mustBind(libGIO, &gContentTypeGuess, "g_content_type_guess")
 		mustBind(libGIO, &gContentTypeGetIcon, "g_content_type_get_icon")
 	})
@@ -92,15 +95,31 @@ func themeIcon(icon ptr, size int) []byte {
 	if icon == 0 {
 		return nil
 	}
-	// GIO's themed icons list their generic names themselves, and GTK takes
-	// GTK_ICON_LOOKUP_GENERIC_FALLBACK only with names of its own.
-	const flags = 1 << 4 // GTK_ICON_LOOKUP_FORCE_SIZE
-	info := gtkIconThemeLookupByGicon(gtkIconThemeGetDefault(), icon, int32(size), flags)
-	if info == 0 {
+	// GIO's themed icons list their generic names themselves. GTK 4 always
+	// finds an icon, its "image-missing" where the theme has none of the
+	// names: that one is no icon of the file.
+	display := gdkDisplayGetDefault()
+	if display == 0 {
 		return nil
 	}
-	defer gObjectUnref(info)
-	pix := gtkIconInfoLoadIcon(info, nil)
+	const ltr = 1 // GTK_TEXT_DIR_LTR
+	paintable := gtkIconThemeLookupByGicon(gtkIconThemeGetForDisplay(display), icon, int32(size), 1, ltr, 0)
+	if paintable == 0 {
+		return nil
+	}
+	defer gObjectUnref(paintable)
+	file := gtkIconPaintableGetFile(paintable)
+	if file == 0 {
+		return nil
+	}
+	path := takeStr(gFileGetPath(file))
+	gObjectUnref(file)
+	if path == "" || strings.Contains(path, "image-missing") {
+		return nil
+	}
+	// The icon at size by size pixels, as GTK 3's GTK_ICON_LOOKUP_FORCE_SIZE
+	// drew it: scaled to fit, its aspect kept.
+	pix := gdkPixbufNewFromFileAtSize(cs(path), int32(size), int32(size), nil)
 	if pix == 0 {
 		return nil
 	}

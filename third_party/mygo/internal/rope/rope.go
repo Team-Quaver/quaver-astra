@@ -13,8 +13,10 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync/atomic"
 	"unicode/utf16"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // ChunkBytes is the most bytes a leaf holds.
@@ -27,6 +29,57 @@ type Node struct {
 	text        string // only leaves own bytes
 	sum         Summary
 	height      int
+	// newlines, of a leaf, is where its line feeds are (*lineIndex), made
+	// the first time a line is looked for in it (lines): a leaf never
+	// changes, and versions of a text share it.
+	newlines unsafe.Pointer
+}
+
+// lineIndex is where the line feeds of a leaf are: at bytes and at runes.
+type lineIndex struct{ bytes, runes []uint16 }
+
+// lines returns where the line feeds of leaf n are, in bytes and runes.
+func (n *Node) lines() *lineIndex {
+	if p := atomic.LoadPointer(&n.newlines); p != nil {
+		return (*lineIndex)(p)
+	}
+	x := &lineIndex{bytes: make([]uint16, 0, n.sum.Lines), runes: make([]uint16, 0, n.sum.Lines)}
+	runes := 0
+	for i := 0; i < len(n.text); {
+		k := strings.IndexByte(n.text[i:], '\n')
+		if k < 0 {
+			break
+		}
+		runes += utf8.RuneCountInString(n.text[i : i+k])
+		x.bytes = append(x.bytes, uint16(i+k))
+		x.runes = append(x.runes, uint16(runes))
+		runes++
+		i += k + 1
+	}
+	atomic.StorePointer(&n.newlines, unsafe.Pointer(x))
+	return x
+}
+
+// LineStartRunes returns the rune line starts at, as Prefix of LineStart
+// counts it, without counting the runes before it in its chunk.
+func LineStartRunes(n *Node, line int) int {
+	if line <= 0 {
+		return 0
+	}
+	if line > Sum(n).Lines {
+		return Sum(n).Runes
+	}
+	runes := 0
+	for n.left != nil {
+		if line <= n.left.sum.Lines {
+			n = n.left
+		} else {
+			line -= n.left.sum.Lines
+			runes += n.left.sum.Runes
+			n = n.right
+		}
+	}
+	return runes + int(n.lines().runes[line-1]) + 1
 }
 
 // Summary counts a text: its bytes, runes, UTF-16 units and newlines.
@@ -356,8 +409,8 @@ func LineStart(n *Node, line int) int {
 		}
 	}
 	from := 0
-	for range line {
-		from += strings.IndexByte(n.text[from:], '\n') + 1
+	if line > 0 {
+		from = int(n.lines().bytes[line-1]) + 1
 	}
 	return offset + from
 }

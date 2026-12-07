@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/internal/platform"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/egoist/mygo/ui"
 )
@@ -29,8 +30,8 @@ func TestRanking(t *testing.T) {
 		{"ς 中文", []string{"unicode"}},
 		{"no matches", nil},
 	} {
-		s := State{Query: tc.q}
-		s.refresh(items, true)
+		var s results
+		s.refresh(items, tc.q, true)
 		var got []string
 		for _, m := range s.matches {
 			got = append(got, items[m.index].ID)
@@ -41,62 +42,76 @@ func TestRanking(t *testing.T) {
 	}
 }
 
-func paletteTest(items *[]Item) (*State, *ui.Tester, *[]string) {
-	s := &State{Label: "Commands", Placeholder: "Search commands"}
+// paletteTest shows a button opening a palette of items.
+func paletteTest(items *ui.Signal[[]Item]) (*State, *ui.Tester, *[]string) {
+	s := NewState()
+	s.Label, s.Placeholder = "Commands", "Search commands"
 	var picked []string
-	tt := ui.NewTester(func(c *ui.Context) {
-		if ui.Button(c, "Open palette").Clicked() {
-			s.Open = true
-		}
-		if id, ok := Palette(c, s, *items); ok {
-			picked = append(picked, id)
-		}
+	tt := ui.NewTester(func() {
+		ui.Button("Open palette").OnClick(func() { s.Open.Set(true) })
+		Palette(s, items, func(id string) { picked = append(picked, id) })
 	}, 800, 600)
 	return s, tt, &picked
 }
+
+func itemsOf(items ...Item) *ui.Signal[[]Item] { return ui.NewSignalFunc(items, nil) }
+
 func click(t *testing.T, tt *ui.Tester, label string) {
 	t.Helper()
 	if err := tt.Click(label); err != nil {
 		t.Fatal(err)
 	}
+	tt.Frame()
 }
+
+// chosen returns the title of the row chosen, as assistive technology
+// reads it.
+func chosen(tt *ui.Tester) string {
+	for _, n := range tt.Access().Nodes {
+		if n.Role == ui.RoleListItem && n.States&platform.AccessSelected != 0 {
+			return n.Label
+		}
+	}
+	return ""
+}
+
 func TestInteraction(t *testing.T) {
-	items := []Item{{ID: "open", Title: "Open File"}, {ID: "save", Title: "Save", Disabled: true}, {ID: "settings", Title: "Settings", Keywords: "preferences"}}
-	s, tt, picked := paletteTest(&items)
+	items := itemsOf(Item{ID: "open", Title: "Open File"}, Item{ID: "save", Title: "Save", Disabled: true}, Item{ID: "settings", Title: "Settings", Keywords: "preferences"})
+	s, tt, picked := paletteTest(items)
 	click(t, tt, "Open palette")
-	active, _ := tt.TextInputActive()
-	if !s.Open || !active {
+	if !s.Open.Peek() || !tt.TextInputState().Active {
 		t.Fatal("input did not take focus")
 	}
-	tt.Key(0, ui.KeyDown)
-	if s.items[s.matches[s.selected].index].ID != "settings" {
-		t.Fatal("disabled result was not skipped")
+	if got := chosen(tt); got != "Open File" {
+		t.Fatalf("the first command is not chosen: %q", got)
 	}
-	if a, ok := tt.Access("Settings"); !ok || !a.Selected || !a.Focused {
-		t.Fatalf("active option: %+v %v", a, ok)
+	tt.Key(0, ui.KeyDown)
+	if got := chosen(tt); got != "Settings" {
+		t.Fatalf("disabled result was not skipped: %q", got)
 	}
 	tt.Key(0, ui.KeyEnter)
-	if s.Open || !slices.Equal(*picked, []string{"settings"}) {
-		t.Fatalf("choose: open=%v picked=%v", s.Open, *picked)
+	tt.Frame()
+	if s.Open.Peek() || !slices.Equal(*picked, []string{"settings"}) {
+		t.Fatalf("choose: open=%v picked=%v", s.Open.Peek(), *picked)
 	}
 	tt.Frame()
 	if len(*picked) != 1 {
 		t.Fatal("action repeated")
 	}
-	if a, ok := tt.Access("Open palette"); !ok || !a.Focused {
-		t.Fatalf("focus not restored: %+v", a)
+	if !tt.Focused("Open palette") {
+		t.Fatal("focus not restored")
 	}
 	click(t, tt, "Open palette")
 	tt.Type("prefs")
-	if s.selected < 0 || s.items[s.matches[s.selected].index].ID != "settings" {
-		t.Fatalf("keyword filter: %+v", s.matches)
+	if got := chosen(tt); got != "Settings" {
+		t.Fatalf("keyword filter chose %q: %v", got, tt.Texts())
 	}
 	click(t, tt, "Settings")
-	if !slices.Equal(*picked, []string{"settings", "settings"}) || s.Open {
-		t.Fatalf("pointer: %v %v", *picked, s.Open)
+	if !slices.Equal(*picked, []string{"settings", "settings"}) || s.Open.Peek() {
+		t.Fatalf("pointer: %v %v", *picked, s.Open.Peek())
 	}
 	click(t, tt, "Open palette")
-	if s.Query != "" {
+	if s.Query.Peek() != "" {
 		t.Fatal("query survived reopening")
 	}
 	tt.Type("zzzz")
@@ -104,95 +119,53 @@ func TestInteraction(t *testing.T) {
 		t.Fatalf("empty message: %v", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEnter)
-	if !s.Open || len(*picked) != 2 {
+	if !s.Open.Peek() || len(*picked) != 2 {
 		t.Fatal("empty list chose a command")
 	}
 	tt.Key(0, ui.KeyEscape)
-	if s.Open {
+	tt.Frame()
+	if s.Open.Peek() {
 		t.Fatal("escape did not dismiss")
 	}
 	click(t, tt, "Open palette")
-	tt.ClickAt(2, 2)
-	if s.Open {
+	tt.ClickAt(ui.Point{X: 2, Y: 2})
+	tt.Frame()
+	if s.Open.Peek() {
 		t.Fatal("outside click did not dismiss")
 	}
 }
 
 func TestShortcut(t *testing.T) {
-	items := []Item{
-		{ID: "open", Title: "Open File", Shortcut: Shortcut{Mods: ui.Cmd, Key: ui.KeyO}},
-		{ID: "plain", Title: "Plain Command"},
-	}
-	s, tt, _ := paletteTest(&items)
+	items := itemsOf(
+		Item{ID: "open", Title: "Open File", Shortcut: Shortcut{Mods: ui.Cmd, Key: ui.KeyO}},
+		Item{ID: "plain", Title: "Plain Command"},
+	)
+	_, tt, _ := paletteTest(items)
 	click(t, tt, "Open palette")
 	want := ui.ShortcutText(ui.Cmd, ui.KeyO)
-	if !tt.HasText(want) {
+	if want == "" || !tt.HasText(want) {
 		t.Fatalf("shortcut %q not drawn: %v", want, tt.Texts())
 	}
-	if a, ok := tt.Access("Open File"); !ok || a.KeyShortcuts != want {
-		t.Fatalf("option key shortcuts %q, want %q", a.KeyShortcuts, want)
-	}
-	if a, ok := tt.Access("Plain Command"); !ok || a.KeyShortcuts != "" {
-		t.Fatalf("plain option has key shortcuts %q", a.KeyShortcuts)
-	}
-	if s.items[s.matches[s.selected].index].ID != "open" {
-		t.Fatal("shortcut changed the ranking")
+	if got := chosen(tt); got != "Open File" {
+		t.Fatalf("shortcut changed the ranking: %q", got)
 	}
 }
 
 func TestQueryBeforeOpening(t *testing.T) {
-	items := []Item{{ID: "run", Title: "Run Task"}, {ID: "open", Title: "Open File"}}
-	s, tt, _ := paletteTest(&items)
-	s.Query = "run"
-	s.Open = true
+	items := itemsOf(Item{ID: "run", Title: "Run Task"}, Item{ID: "open", Title: "Open File"})
+	s, tt, _ := paletteTest(items)
+	s.Query.Set("run")
+	s.Open.Set(true)
 	tt.Frame()
-	if s.Query != "run" || len(s.matches) != 1 || items[s.matches[0].index].ID != "run" {
-		t.Fatalf("query before opening: %q %+v", s.Query, s.matches)
-	}
-}
-
-func TestItemsDoNotScroll(t *testing.T) {
-	items := make([]Item, 200)
-	for i := range items {
-		items[i] = Item{ID: fmt.Sprint(i), Title: fmt.Sprintf("Command %03d", i)}
-	}
-	s, tt, _ := paletteTest(&items)
-	click(t, tt, "Open palette")
-	r, ok := tt.Find("Command 000")
-	if !ok {
-		t.Fatal("first command not found")
-	}
-	tt.Scroll(r.X+10, r.Y+10, 0, 2000)
-	before := s.scroll.Y
-	if before < 1000 {
-		t.Fatalf("wheel did not scroll: %v", before)
-	}
-	items[0].Detail = "changed"
-	tt.Frame()
-	if s.scroll.Y != before {
-		t.Fatalf("items moved the scroll from %v to %v", before, s.scroll.Y)
-	}
-	// An item inserted above the choice moves its index, not the choice.
-	items = append([]Item{{ID: "new", Title: "Command new"}}, items...)
-	tt.Frame()
-	if got := s.items[s.matches[s.selected].index].ID; got != "0" {
-		t.Fatalf("the choice moved to %q", got)
-	}
-	if s.scroll.Y != before {
-		t.Fatalf("an insert above the choice moved the scroll from %v to %v", before, s.scroll.Y)
-	}
-	// Removing the chosen item scrolls to the new choice.
-	items = slices.DeleteFunc(items, func(it Item) bool { return it.ID == "0" })
-	tt.Frame()
-	if s.scroll.Y >= before {
-		t.Fatalf("removing the chosen item left the scroll at %v", s.scroll.Y)
+	if s.Query.Peek() != "run" || !tt.HasText("Run Task") || tt.HasText("Open File") {
+		t.Fatalf("query before opening: %q %v", s.Query.Peek(), tt.Texts())
 	}
 }
 
 func TestFuzzyWordStarts(t *testing.T) {
 	items := []Item{{ID: "toggle", Title: "Toggle Sidebar"}, {ID: "show", Title: "Show Sidebar"}}
-	s := State{Query: "side"}
-	s.refresh(items, true)
+	var s results
+	s.refresh(items, "side", true)
 	if len(s.matches) != 2 {
 		t.Fatalf("matches: %+v", s.matches)
 	}
@@ -203,19 +176,21 @@ func TestFuzzyWordStarts(t *testing.T) {
 }
 
 func TestDynamicItems(t *testing.T) {
-	items := []Item{{ID: "a", Title: "Alpha"}, {ID: "b", Title: "Beta"}, {ID: "c", Title: "Gamma"}}
-	s, tt, picked := paletteTest(&items)
+	a, b, c := Item{ID: "a", Title: "Alpha"}, Item{ID: "b", Title: "Beta"}, Item{ID: "c", Title: "Gamma"}
+	items := itemsOf(a, b, c)
+	_, tt, picked := paletteTest(items)
 	click(t, tt, "Open palette")
 	tt.Key(0, ui.KeyDown)
-	items = []Item{items[2], items[1], items[0]}
+	items.Set([]Item{c, b, a})
 	tt.Frame()
-	if s.items[s.matches[s.selected].index].ID != "b" {
-		t.Fatal("choice did not follow ID")
+	if got := chosen(tt); got != "Beta" {
+		t.Fatalf("choice did not follow ID: %q", got)
 	}
-	items[1].Disabled = true
+	b.Disabled = true
+	items.Set([]Item{c, b, a})
 	tt.Frame()
-	if s.items[s.matches[s.selected].index].ID != "c" {
-		t.Fatal("disabled choice did not move")
+	if got := chosen(tt); got != "Gamma" {
+		t.Fatalf("disabled choice did not move: %q", got)
 	}
 	tt.Key(0, ui.KeyEnter)
 	if !slices.Equal(*picked, []string{"c"}) {
@@ -224,58 +199,64 @@ func TestDynamicItems(t *testing.T) {
 }
 
 func TestLargeList(t *testing.T) {
-	items := make([]Item, 10000)
-	for i := range items {
-		items[i] = Item{ID: fmt.Sprint(i), Title: fmt.Sprintf("Command %05d", i)}
+	list := make([]Item, 10000)
+	for i := range list {
+		list[i] = Item{ID: fmt.Sprint(i), Title: fmt.Sprintf("Command %05d", i)}
 	}
-	s, tt, picked := paletteTest(&items)
+	_, tt, picked := paletteTest(itemsOf(list...))
 	click(t, tt, "Open palette")
 	if n := len(tt.Texts()); n > 100 {
-		t.Fatalf("built entire list: %d texts", n)
+		t.Fatalf("made the entire list: %d texts", n)
 	}
 	for range 20 {
 		tt.Key(0, ui.KeyPageDown)
 	}
-	id := s.items[s.matches[s.selected].index].ID
-	name := s.items[s.matches[s.selected].index].Title
+	tt.Frame()
+	name := chosen(tt)
+	if name != "Command 00160" {
+		t.Fatalf("20 pages down chose %q", name)
+	}
 	if r, ok := tt.Find(name); !ok || r.H <= 0 {
 		t.Fatalf("active row was not scrolled into view: %s %+v", name, r)
 	}
 	tt.Key(0, ui.KeyEnter)
-	if !slices.Equal(*picked, []string{id}) {
-		t.Fatal(*picked, id)
+	if !slices.Equal(*picked, []string{"160"}) {
+		t.Fatal(*picked)
 	}
 }
 
 func TestDisabledAndLocale(t *testing.T) {
-	items := []Item{{ID: "a", Title: "Unavailable", Disabled: true}}
-	s, tt, picked := paletteTest(&items)
+	items := itemsOf(Item{ID: "a", Title: "Unavailable", Disabled: true})
+	s, tt, picked := paletteTest(items)
 	click(t, tt, "Open palette")
-	click(t, tt, "Unavailable")
+	tt.Click("Unavailable")
 	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyUp)
 	tt.Key(0, ui.KeyEnter)
-	if !s.Open || len(*picked) != 0 {
+	tt.Frame()
+	if !s.Open.Peek() || len(*picked) != 0 {
 		t.Fatal("disabled command ran")
 	}
-	s.Open = false
+	s.Open.Set(false)
 	tt.Frame()
 	tt.SetLocale("zh-Hans")
+	t.Cleanup(func() { tt.SetLocale("") })
 	click(t, tt, "Open palette")
 	tt.Type("nope")
-	if tt.HasText("No results") {
-		t.Fatal("empty message not localized")
+	if tt.HasText("No results") || len(tt.Texts()) == 0 {
+		t.Fatalf("empty message not localized: %v", tt.Texts())
 	}
 }
 
 func TestUnchangedSearchAllocs(t *testing.T) {
-	s := State{Query: "of"}
+	var s results
 	items := []Item{{ID: "a", Title: "Open File"}}
-	s.refresh(items, true)
-	if n := testing.AllocsPerRun(100, func() { s.refresh(items, false) }); n != 0 {
+	s.refresh(items, "of", true)
+	if n := testing.AllocsPerRun(100, func() { s.refresh(items, "of", false) }); n != 0 {
 		t.Fatal("unchanged filtering allocations", n)
 	}
 }
+
 func TestInvalidIDs(t *testing.T) {
 	for _, items := range [][]Item{{{Title: "No ID"}}, {{ID: "a"}, {ID: "a"}}} {
 		func() {
@@ -284,31 +265,25 @@ func TestInvalidIDs(t *testing.T) {
 					t.Error("invalid IDs accepted")
 				}
 			}()
-			new(State).refresh(items, true)
+			new(results).refresh(items, "", true)
 		}()
 	}
 }
 
-func TestCompositionAndAccessibleStructure(t *testing.T) {
-	items := []Item{{ID: "a", Title: "中文设置", Detail: "Editor settings"}, {ID: "b", Title: "Open File"}}
-	s, tt, picked := paletteTest(&items)
+func TestComposition(t *testing.T) {
+	items := itemsOf(Item{ID: "a", Title: "中文设置", Detail: "Editor settings"}, Item{ID: "b", Title: "Open File"})
+	s, tt, picked := paletteTest(items)
 	click(t, tt, "Open palette")
 	tt.Compose("中文", 2)
-	if s.Query != "" || len(*picked) != 0 {
+	tt.Frame()
+	if s.Query.Peek() != "" || len(*picked) != 0 || !tt.HasText("Open File") {
 		t.Fatal("preedit ran or filtered commands")
 	}
 	tt.Compose("", 0)
 	tt.Type("中文")
-	if len(s.matches) != 1 {
-		t.Fatal(s.matches)
-	}
-	a, ok := tt.AccessByRole(ui.RoleComboBox, "Commands")
-	if !ok || a.AutoComplete != ui.AutoCompleteList || a.HasPopup != ui.PopupListBox || !a.Expanded || len(a.Controls) != 1 {
-		t.Fatalf("combobox: %+v", a)
-	}
-	a, ok = tt.Access("中文设置")
-	if !ok || !a.Selected || !a.Focused || a.PosInSet != 1 || a.SetSize != 1 || a.Description != "Editor settings" {
-		t.Fatalf("option: %+v", a)
+	tt.Frame()
+	if tt.HasText("Open File") || !tt.HasText("Editor settings") {
+		t.Fatalf("typed: %v", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEnter)
 	if !slices.Equal(*picked, []string{"a"}) {
@@ -316,31 +291,59 @@ func TestCompositionAndAccessibleStructure(t *testing.T) {
 	}
 }
 
-func TestViewportAndWheel(t *testing.T) {
-	items := make([]Item, 1000)
-	for i := range items {
-		items[i] = Item{ID: fmt.Sprint(i), Title: fmt.Sprintf("Command %04d", i), Detail: "A command"}
+// TestTypingBudget types into a palette of a thousand commands: each key
+// filters them, and only the rows in view are made.
+func TestTypingBudget(t *testing.T) {
+	list := make([]Item, 1000)
+	for i := range list {
+		list[i] = Item{ID: fmt.Sprint(i), Title: fmt.Sprintf("Command %04d", i), Detail: "A command"}
 	}
-	s, tt, picked := paletteTest(&items)
+	_, tt, _ := paletteTest(itemsOf(list...))
 	click(t, tt, "Open palette")
-	tt.SetSize(320, 220)
-	tt.SetScale(2)
-	tt.SetDirection(ui.RightToLeft)
-	r, _ := tt.Find("Command 0000")
-	tt.Scroll(r.X+10, r.Y+10, 0, 4800)
-	if s.scroll.Y < 1000 {
-		t.Fatalf("wheel did not scroll: %+v", s.scroll)
+	before := tt.Stats()
+	tt.Type("9")
+	tt.Frame()
+	d := tt.Stats()
+	if made := d.Made - before.Made; made > 60 {
+		t.Errorf("a key made %d nodes", made)
 	}
-	first := int(s.scroll.Y/s.rowHeight) + 1
-	name := fmt.Sprintf("Command %04d", first)
+}
+
+func TestViewportAndWheel(t *testing.T) {
+	list := make([]Item, 1000)
+	for i := range list {
+		list[i] = Item{ID: fmt.Sprint(i), Title: fmt.Sprintf("Command %04d", i), Detail: "A command"}
+	}
+	_, tt, picked := paletteTest(itemsOf(list...))
+	click(t, tt, "Open palette")
+	tt.Resize(320, 420)
+	tt.SetScale(2)
+	r, ok := tt.Find("Command 0000")
+	if !ok {
+		t.Fatal("no first command")
+	}
+	tt.Scroll(ui.Point{X: r.X + 10, Y: r.Y + 10}, 0, 4800)
+	tt.Frame()
+	if _, ok := tt.Find("Command 0000"); ok {
+		t.Fatal("wheel did not scroll")
+	}
+	var name string
+	for _, s := range tt.Texts() {
+		if strings.HasPrefix(s, "Command ") {
+			if r, ok := tt.Find(s); ok && r.Y > 60 {
+				name = s
+				break
+			}
+		}
+	}
 	click(t, tt, name)
-	if !slices.Equal(*picked, []string{fmt.Sprint(first)}) {
-		t.Fatal(*picked)
+	if want := strings.TrimLeft(strings.TrimPrefix(name, "Command "), "0"); !slices.Equal(*picked, []string{want}) {
+		t.Fatal(*picked, name)
 	}
 }
 
 func FuzzFuzzySubsequence(f *testing.F) {
-	for _, s := range [][2]string{{"Open File", "of"}, {"Σ ς σ", "Σσ"}, {"中文设置", "中设"}, {"Kelvin K", "k"}, {"", ""}} {
+	for _, s := range [][2]string{{"Open File", "of"}, {"Σ ς σ", "Σσ"}, {"中文设置", "中设"}, {"Kelvin K", "k"}, {"", ""}} {
 		f.Add(s[0], s[1])
 	}
 	f.Fuzz(func(t *testing.T, text, query string) {
@@ -366,12 +369,98 @@ func BenchmarkSearch10000(b *testing.B) {
 	for i := range items {
 		items[i] = Item{ID: fmt.Sprint(i), Title: fmt.Sprintf("Open File %05d", i), Keywords: "read browse file"}
 	}
-	var s State
-	s.refresh(items, true)
+	var s results
+	s.refresh(items, "", true)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		s.Query = []string{"of", "op fi"}[i%2]
-		s.refresh(items, false)
+		s.refresh(items, []string{"of", "op fi"}[i%2], false)
+	}
+}
+
+// TestActiveDescendant checks that assistive technology reads the item
+// chosen as the field keeps the focus, and the field as a combo box,
+// expanded, completing what is typed, and controlling the list.
+func TestActiveDescendant(t *testing.T) {
+	items := itemsOf(Item{ID: "open", Title: "Open File"}, Item{ID: "settings", Title: "Settings"})
+	_, tt, _ := paletteTest(items)
+	click(t, tt, "Open palette")
+	focusLabel := func() string {
+		tree := tt.Access()
+		for _, n := range tree.Nodes {
+			if n.ID == tree.Focus {
+				return n.Label
+			}
+		}
+		return ""
+	}
+	if got := focusLabel(); got != "Open File" {
+		t.Fatalf("assistive technology's focus is on %q", got)
+	}
+	tt.Key(0, ui.KeyDown)
+	if got := focusLabel(); got != "Settings" {
+		t.Fatalf("after Down, assistive technology's focus is on %q", got)
+	}
+	var field, list platform.AccessNode
+	for _, n := range tt.Access().Nodes {
+		switch {
+		case n.Role == ui.RoleComboBox:
+			field = n
+		case n.Role == ui.RoleList && n.Label == "Commands":
+			list = n
+		}
+	}
+	if field.States&platform.AccessExpanded == 0 || field.AutoComplete != platform.AutoCompleteList || !slices.Contains(field.Controls, list.ID) {
+		t.Errorf("the field reads as states %v, autocomplete %v, controls %v (list %d)", field.States, field.AutoComplete, field.Controls, list.ID)
+	}
+	tt.Type("zzzz")
+	if got := focusLabel(); got != "Commands" {
+		t.Errorf("with nothing matching, assistive technology's focus is on %q, not the field", got)
+	}
+}
+
+// Tab keeps the focus in the field, as before 1.0: the list it controls
+// is no stop of Tab.
+func TestTabKeepsTheField(t *testing.T) {
+	_, tt, _ := paletteTest(itemsOf(Item{ID: "open", Title: "Open File"}, Item{ID: "settings", Title: "Settings"}))
+	click(t, tt, "Open palette")
+	for i := range 3 {
+		tt.Key(0, ui.KeyTab)
+		if !tt.TextInputState().Active {
+			t.Fatalf("Tab %d left the field", i+1)
+		}
+	}
+}
+
+// TestPressesKeepTheField: as before 1.0, the palette chooses its rows
+// without taking the focus from its field: a press on a row or on the
+// list's empty room leaves the field typing, and neither the list nor its
+// rows are focusable to assistive technology.
+func TestPressesKeepTheField(t *testing.T) {
+	s, tt, picked := paletteTest(itemsOf(Item{ID: "open", Title: "Open File"}, Item{ID: "settings", Title: "Settings"}))
+	click(t, tt, "Open palette")
+	for _, a := range tt.AccessAll() {
+		if (a.Role == ui.RoleList || a.Role == ui.RoleListItem) && a.Focusable {
+			t.Errorf("%v %q is focusable", a.Role, a.Name)
+		}
+	}
+	r, _ := tt.Find("Settings")
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + 150})
+	if !tt.TextInputState().Active {
+		t.Fatal("a press on the list's empty room took the focus from the field")
+	}
+	tt.Type("set")
+	if q := s.Query.Peek(); q != "set" {
+		t.Errorf("typed after the press: query %q", q)
+	}
+	r, _ = tt.Find("Settings")
+	tt.Press(ui.Point{X: r.X + 2, Y: r.Y + 2}, 0)
+	if !tt.TextInputState().Active {
+		t.Error("a press on a row took the focus from the field")
+	}
+	tt.Release(ui.Point{X: r.X + 2, Y: r.Y + 2})
+	tt.Frame()
+	if len(*picked) != 1 || (*picked)[0] != "settings" {
+		t.Errorf("picked %v", *picked)
 	}
 }

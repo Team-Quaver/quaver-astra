@@ -49,6 +49,9 @@ type surface struct {
 	// whose key ups an input method or Command may keep (key).
 	held platform.HeldKeys
 
+	// capture gives the content every key pressed first (CaptureKeys).
+	capture bool
+
 	// downX and downY place the last press, where a context menu opens.
 	downX, downY float64
 	clicks       platform.ClickCounter
@@ -639,7 +642,7 @@ func (s *surface) key(e js.Value, down bool) {
 	}
 	k, physical, keyCode := keyOf(name, code), codeKey(code), platform.KeyCodeForDOM(code)
 	primary := mods&platform.ModCtrl != 0
-	if down && primary && mods&(platform.ModAlt|platform.ModShift) == 0 {
+	if down && primary && mods&(platform.ModAlt|platform.ModShift) == 0 && !s.capture {
 		switch k {
 		case platform.KeyV:
 			// The paste event brings the clipboard's text.
@@ -661,6 +664,10 @@ func (s *surface) key(e js.Value, down bool) {
 		return
 	}
 	switch {
+	case s.capture:
+		// What the browser keeps for itself (Cmd+W, Cmd+T, Ctrl+Tab)
+		// it does anyway.
+		e.Call("preventDefault")
 	case name == "F5" || name == "F11" || name == "F12":
 	case utf8.RuneCountInString(name) > 1 || primary:
 		e.Call("preventDefault")
@@ -749,7 +756,7 @@ func (s *surface) measure() bool {
 
 // pixels returns the size of frames, as package ui computes it.
 func (s *surface) pixels() (int, int) {
-	return int(math.Ceil(float64(float32(s.width) * float32(s.scale)))), int(math.Ceil(float64(float32(s.height) * float32(s.scale))))
+	return platform.FramePixels(float32(s.width), float32(s.height), float32(s.scale))
 }
 
 // drawFrame handles a frame of the browser's, when the content asked for
@@ -843,6 +850,12 @@ var cursors = [...]string{
 	platform.CursorNoDrop: "no-drop",
 }
 
+// CaptureKeys gives the content every key pressed first: copying and
+// pasting keys come as keys rather than the browser's clipboard events,
+// and the browser does nothing with the keys it lets a page keep (F5,
+// Ctrl+S, Ctrl+P).
+func (s *surface) CaptureKeys(on bool) { s.capture = on }
+
 func (s *surface) SetCursor(c platform.Cursor) {
 	name := "default"
 	if int(c) < len(cursors) && cursors[c] != "" {
@@ -854,15 +867,14 @@ func (s *surface) SetCursor(c platform.Cursor) {
 // SetTextInput moves the textarea to the caret, where input methods show
 // their candidates, and lets touch devices show their keyboard while an
 // element takes text: browsers show it, or hide it, as the inputmode of
-// the focused textarea changes. Keys of a hardware keyboard come either
-// way.
+// the focused textarea changes, in the layout of the input's keyboard.
+// Keys of a hardware keyboard come either way.
 func (s *surface) SetTextInput(t platform.TextInputState) {
-	if t.Active != s.text.Active {
-		mode := "none"
-		if t.Active {
-			mode = "text"
-		}
+	if mode := inputMode(t); mode != inputMode(s.text) {
 		s.input.Call("setAttribute", "inputmode", mode)
+	}
+	if ac := autocomplete(t); ac != autocomplete(s.text) {
+		s.input.Call("setAttribute", "autocomplete", ac)
 	}
 	s.text = t
 	st := s.input.Get("style")
@@ -874,6 +886,54 @@ func (s *surface) SetTextInput(t platform.TextInputState) {
 	st.Set("left", ftoa(t.Caret.X)+"px")
 	st.Set("top", ftoa(t.Caret.Y)+"px")
 	st.Set("height", ftoa(max(t.Caret.H, 1))+"px")
+}
+
+// inputMode returns the textarea's inputmode for t: none while nothing
+// takes text, which hides the on-screen keyboard.
+func inputMode(t platform.TextInputState) string {
+	if !t.Active {
+		return "none"
+	}
+	switch t.Traits.Keyboard {
+	case platform.KeyboardNumber:
+		return "numeric"
+	case platform.KeyboardDecimal:
+		return "decimal"
+	case platform.KeyboardPhone:
+		return "tel"
+	case platform.KeyboardEmail:
+		return "email"
+	case platform.KeyboardURL:
+		return "url"
+	case platform.KeyboardSearch:
+		return "search"
+	}
+	return "text"
+}
+
+// autocompletes are the textarea's autocomplete of each AutofillKind,
+// what the browser offers to fill in, as a code from a message.
+var autocompletes = [...]string{
+	platform.AutofillNone:        "off",
+	platform.AutofillUsername:    "username",
+	platform.AutofillPassword:    "current-password",
+	platform.AutofillNewPassword: "new-password",
+	platform.AutofillOneTimeCode: "one-time-code",
+	platform.AutofillEmail:       "email",
+	platform.AutofillName:        "name",
+	platform.AutofillPhone:       "tel",
+	platform.AutofillAddress:     "street-address",
+	platform.AutofillPostalCode:  "postal-code",
+	platform.AutofillCreditCard:  "cc-number",
+}
+
+// autocomplete returns the textarea's autocomplete for t: off while
+// nothing takes text.
+func autocomplete(t platform.TextInputState) string {
+	if k := int(t.Traits.Autofill); t.Active && k < len(autocompletes) {
+		return autocompletes[k]
+	}
+	return "off"
 }
 
 func (s *surface) UpdateAccessibility(*platform.AccessTree)  {}

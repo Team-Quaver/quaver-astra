@@ -9,6 +9,7 @@ package text
 
 import (
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -193,19 +194,40 @@ type Font struct {
 // it, own the native font of each Font they make, and release the native
 // fonts of the Fonts found unreachable as the System asks
 // (fontForgetter.releaseFonts), with its lock held.
+//
+// The cleanups that find Fonts unreachable run on the runtime's cleanup
+// goroutines, at any time: while a window draws a frame, or a Tester
+// counts a frame's allocations (testing.AllocsPerRun counts the whole
+// process's). They only note the native font, in room made as the Font
+// was, and so allocate nothing and call no native code (a call through
+// purego allocates), but where the engine closed as its System was found
+// unreachable: nothing else runs then.
 type nativeFonts struct {
 	// dead is apart from the engine, so that the cleanups, which refer
 	// to it, keep neither the engine nor the Fonts its maps hold.
 	dead *deadFonts
+	// out holds the native fonts releaseDead takes from dead, to release
+	// them out of its lock.
+	out []uintptr
 }
 
 // deadFonts are the native fonts of Fonts found unreachable, to release.
 type deadFonts struct {
-	mu     sync.Mutex
+	mu sync.Mutex
+	// native has room for the native fonts of the live Fonts too, which
+	// own makes, so that add allocates nothing.
 	native []uintptr
+	// live counts the Fonts owned that were not found unreachable yet.
+	live int
 	// release, once the engine closed (closeFonts), releases the native
-	// font of each Font found unreachable since, as it is found.
+	// font of each Font found unreachable since, as it is found, or, if
+	// later, as releaseClosedFonts runs.
 	release func(native uintptr)
+	// later tells that the engine closed through System.CloseEngine, on
+	// the goroutine of the code making Systems, which also releases the
+	// native fonts of its Fonts found unreachable after
+	// (releaseClosedFonts).
+	later bool
 }
 
 // own has the native font of f released once f is unreachable.
@@ -213,17 +235,26 @@ func (n *nativeFonts) own(f *Font) {
 	if n.dead == nil {
 		n.dead = &deadFonts{}
 	}
-	runtime.AddCleanup(f, n.dead.add, f.native)
+	d := n.dead
+	d.mu.Lock()
+	d.live++
+	d.native = slices.Grow(d.native, d.live)
+	d.mu.Unlock()
+	runtime.AddCleanup(f, d.add, f.native)
 }
 
 // add runs on a cleanup goroutine of the runtime: the native font waits
-// for releaseDead, as engines run with the System's lock held, until the
-// engine closed (closeFonts), when nothing runs it anymore.
+// for releaseDead, as engines run with the System's lock held, or, once
+// the engine closed through CloseEngine, for releaseClosedFonts. Once the
+// engine closed as its System was found unreachable, when nothing else
+// runs, it releases it.
 func (d *deadFonts) add(native uintptr) {
 	d.mu.Lock()
+	d.live--
 	release := d.release
-	if release == nil {
-		d.native = append(d.native, native)
+	if release == nil || d.later {
+		d.native = append(d.native, native) // in the room own made
+		release = nil
 	}
 	d.mu.Unlock()
 	if release != nil {
@@ -233,38 +264,100 @@ func (d *deadFonts) add(native uintptr) {
 	}
 }
 
+// take appends the native fonts waiting to out, keeping their room.
+func (d *deadFonts) take(out []uintptr) []uintptr {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out = append(out, d.native...)
+	d.native = d.native[:0]
+	return out
+}
+
 // releaseDead releases the native fonts of the Fonts found unreachable
 // since it last ran.
 func (n *nativeFonts) releaseDead(release func(native uintptr)) {
 	if n.dead == nil {
 		return
 	}
-	n.dead.mu.Lock()
-	dead := n.dead.native
-	n.dead.native = nil
-	n.dead.mu.Unlock()
-	for _, native := range dead {
+	n.out = n.dead.take(n.out[:0])
+	for _, native := range n.out {
 		release(native)
 	}
 }
 
-// closeFonts releases the native fonts of the Fonts found unreachable as
-// the engine closes (engineCloser), and has those of the Fonts found
-// unreachable later released as they are found: layouts kept elsewhere
-// may still hold Fonts of the engine, but no engine draws with them
-// anymore. closing is held.
-func (n *nativeFonts) closeFonts(release func(native uintptr)) {
+// releaseLater has the native fonts of the Fonts found unreachable once
+// the engine closed released by releaseClosedFonts, rather than on the
+// cleanup goroutines that find them (System.CloseEngine).
+func (n *nativeFonts) releaseLater() {
 	if n.dead == nil {
 		return // no Font was made
 	}
 	n.dead.mu.Lock()
-	dead := n.dead.native
-	n.dead.native = nil
-	n.dead.release = release
+	n.dead.later = true
 	n.dead.mu.Unlock()
+}
+
+// closeFonts releases the native fonts of the Fonts found unreachable as
+// the engine closes (engineCloser), and has those of the Fonts found
+// unreachable later released as they are found, or by releaseClosedFonts
+// (releaseLater): layouts kept elsewhere may still hold Fonts of the
+// engine, but no engine draws with them anymore. closing is held.
+func (n *nativeFonts) closeFonts(release func(native uintptr)) {
+	if n.dead == nil {
+		return // no Font was made
+	}
+	d := n.dead
+	d.mu.Lock()
+	dead := slices.Clone(d.native)
+	d.native = d.native[:0]
+	d.release = release
+	wait := d.later && d.live > 0
+	d.mu.Unlock()
 	for _, native := range dead {
 		release(native)
 	}
+	if wait {
+		closedFonts.mu.Lock()
+		closedFonts.engines = append(closedFonts.engines, d)
+		closedFonts.mu.Unlock()
+	}
+}
+
+// closedFonts are the dead fonts of the engines closed through
+// System.CloseEngine whose Fonts were not all found unreachable yet.
+var closedFonts struct {
+	mu      sync.Mutex
+	engines []*deadFonts
+	out     []uintptr
+}
+
+// releaseClosedFonts releases the native fonts of the Fonts found
+// unreachable since the engines closed through System.CloseEngine closed,
+// on the caller's goroutine, as a System is made, readied for another
+// window or closed: package ui closes the text systems of ended Testers
+// it doesn't keep, whose Fonts are found unreachable as a later Tester
+// counts a frame's allocations.
+func releaseClosedFonts() {
+	closing.Lock()
+	defer closing.Unlock()
+	p := &closedFonts
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	left := p.engines[:0]
+	for _, d := range p.engines {
+		d.mu.Lock()
+		p.out = append(p.out[:0], d.native...)
+		d.native = d.native[:0]
+		if d.live > 0 {
+			left = append(left, d)
+		}
+		d.mu.Unlock()
+		for _, native := range p.out {
+			d.release(native)
+		}
+	}
+	clear(p.engines[len(left):])
+	p.engines = left
 }
 
 // closing is held while closed engines release what they held, one at a

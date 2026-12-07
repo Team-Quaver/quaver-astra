@@ -2,43 +2,52 @@ package ui
 
 import (
 	"testing"
-	"time"
+
+	sty "github.com/egoist/mygo/style"
 )
 
+// luma is how light c is, 0 to 255.
+func luma(c sty.Color) int { return (299*int(c.R) + 587*int(c.G) + 114*int(c.B)) / 1000 }
+
+// themeOf returns a Tester's theme, as its view reads it now.
+func themeOf(tt *Tester) *Theme { return tt.e.ctx.Theme() }
+
+// The default theme takes the desktop's accent and its shades, text on
+// it white or, on a light accent, dark; in the dark too.
 func TestThemeFollowsTheAccent(t *testing.T) {
-	var theme *Theme
-	tt := coreNewTester(func(c *context) { theme = c.Theme() }, 200, 100)
-	if theme.Accent != LightTheme().Accent {
-		t.Fatalf("without an accent of the desktop: %v", theme.Accent)
+	tt := NewTester(func() {}, 200, 100)
+	if themeOf(tt).Accent != LightTheme().Accent {
+		t.Fatalf("without an accent of the desktop: %v", themeOf(tt).Accent)
 	}
-	pink := Color{R: 219, G: 39, B: 119, A: 255}
+	pink := sty.RGB(219, 39, 119)
 	tt.SetPreferences(Preferences{Accent: pink})
-	if theme.Accent != pink || theme.AccentText != (Color{R: 255, G: 255, B: 255, A: 255}) || theme.AccentHover == pink {
-		t.Errorf("pink: accent %v, text %v, hover %v", theme.Accent, theme.AccentText, theme.AccentHover)
+	th := themeOf(tt)
+	if th.Accent != pink || th.AccentText != sty.RGB(255, 255, 255) || th.AccentHover == pink {
+		t.Errorf("pink: accent %v, text %v, hover %v", th.Accent, th.AccentText, th.AccentHover)
 	}
-	if theme.Focus.A == 0 || theme.Selection.A == 0 || theme.Focus.R != pink.R {
-		t.Errorf("pink: focus %v, selection %v", theme.Focus, theme.Selection)
+	if th.Focus.A == 0 || th.Selection.A == 0 || th.Focus.R != pink.R {
+		t.Errorf("pink: focus %v, selection %v", th.Focus, th.Selection)
 	}
-	// Text on a light accent is dark.
-	tt.SetPreferences(Preferences{Accent: Color{R: 250, G: 204, B: 21, A: 255}})
-	if l := theme.AccentText.gray().R; l > 100 {
-		t.Errorf("text on yellow: %v", theme.AccentText)
+	yellow := sty.RGB(250, 204, 21)
+	tt.SetPreferences(Preferences{Accent: yellow})
+	if l := luma(themeOf(tt).AccentText); l > 100 {
+		t.Errorf("text on yellow: %v", themeOf(tt).AccentText)
 	}
 	tt.SetDark(true)
-	if !theme.Dark || theme.Accent != (Color{R: 250, G: 204, B: 21, A: 255}) {
-		t.Errorf("dark: %+v", theme)
+	if th := themeOf(tt); !th.Dark || th.Accent != yellow {
+		t.Errorf("dark: dark %v, accent %v", th.Dark, th.Accent)
 	}
 }
 
 // WithAccent gives a theme of the app's the shades the default theme
 // takes from the desktop's accent, in its own appearance.
 func TestThemeWithAccent(t *testing.T) {
-	pink := Color{R: 219, G: 39, B: 119, A: 255}
+	pink := sty.RGB(219, 39, 119)
 	for _, dark := range []bool{false, true} {
-		var followed *Theme
-		tt := coreNewTester(func(c *context) { followed = c.Theme() }, 200, 100)
+		tt := NewTester(func() {}, 200, 100)
 		tt.SetDark(dark)
 		tt.SetPreferences(Preferences{Accent: pink})
+		followed := themeOf(tt)
 		base := LightTheme()
 		if dark {
 			base = DarkTheme()
@@ -54,50 +63,26 @@ func TestThemeWithAccent(t *testing.T) {
 		}
 	}
 	// A translucent accent is made opaque; none keeps the theme's.
-	if a := LightTheme().WithAccent(Color{R: 219, G: 39, B: 119, A: 128}).Accent; a != pink {
+	if a := LightTheme().WithAccent(sty.RGBA(219, 39, 119, 0.5)).Accent; a != pink {
 		t.Errorf("translucent: %v", a)
 	}
-	if a := DarkTheme().WithAccent(Color{}); *a != *DarkTheme() {
+	if a := DarkTheme().WithAccent(sty.Color{}); !sameTheme(a, DarkTheme()) {
 		t.Errorf("no accent: %+v", a)
 	}
 }
 
-// WithPreferences makes a theme of the app's follow the desktop as the
-// default theme does.
-func TestThemeWithPreferences(t *testing.T) {
-	p := Preferences{Accent: Color{R: 219, G: 39, B: 119, A: 255}, HighContrast: true, TextScale: 1.5}
-	for _, dark := range []bool{false, true} {
-		var followed *Theme
-		tt := coreNewTester(func(c *context) { followed = c.Theme() }, 200, 100)
-		tt.SetDark(dark)
-		tt.SetPreferences(p)
-		base := LightTheme()
-		if dark {
-			base = DarkTheme()
-		}
-		before := *base
-		got := base.WithPreferences(p)
-		if got.Accent != followed.Accent || got.AccentHover != followed.AccentHover ||
-			got.Focus != followed.Focus || got.Border != followed.Border ||
-			got.TextMuted != followed.TextMuted || got.FontSize != followed.FontSize ||
-			got.ScrollbarStyle != followed.ScrollbarStyle {
-			t.Errorf("dark %v: WithPreferences %+v, the followed theme %+v", dark, got, followed)
-		}
-		if *base != before {
-			t.Errorf("dark %v: WithPreferences changed the theme it was called on", dark)
-		}
-	}
-	// The usual settings leave the theme as it is.
-	if got := DarkTheme().WithPreferences(Preferences{TextScale: 1}); !sameTheme(got, DarkTheme()) {
-		t.Errorf("usual settings: %+v", got)
-	}
+// sameTheme reports whether a and b look the same, whatever they followed.
+func sameTheme(a, b *Theme) bool {
+	x, y := *a, *b
+	x.followed, y.followed = nil, nil
+	return x == y
 }
 
 // A theme that follows the desktop follows it again from what it was:
 // the same settings twice change nothing, settings turned off go back,
 // and what the app set in between stays.
 func TestThemeWithPreferencesAgain(t *testing.T) {
-	p := Preferences{Accent: Color{R: 219, G: 39, B: 119, A: 255}, HighContrast: true, TextScale: 1.5}
+	p := Preferences{Accent: sty.RGB(219, 39, 119), HighContrast: true, TextScale: 1.5}
 	usual := Preferences{TextScale: 1}
 	for _, base := range []*Theme{LightTheme(), DarkTheme()} {
 		once := base.WithPreferences(p)
@@ -109,72 +94,51 @@ func TestThemeWithPreferencesAgain(t *testing.T) {
 			t.Errorf("dark %v: turned off %+v, not %+v", base.Dark, off, base)
 		}
 		edited := *once
-		edited.Background, edited.Border = Hex("#18181b"), Hex("#3f3f46")
+		edited.Background, edited.Border = sty.Hex("#18181b"), sty.Hex("#3f3f46")
 		again := edited.WithPreferences(p)
-		if again.Background != edited.Background || again.Border != Hex("#3f3f46").Mix(again.Text, 0.45) || again.FontSize != once.FontSize {
+		if again.Background != edited.Background || again.Border != sty.Hex("#3f3f46").Mix(again.Resolve(again.Text), 0.45) || again.FontSize != once.FontSize {
 			t.Errorf("dark %v: edited then followed %+v", base.Dark, again)
 		}
 	}
 	// The default theme, which follows the desktop, follows it again.
-	var followed *Theme
-	tt := coreNewTester(func(c *context) { followed = c.Theme() }, 200, 100)
+	tt := NewTester(func() {}, 200, 100)
 	tt.SetPreferences(p)
+	followed := themeOf(tt)
 	if got := followed.WithPreferences(p); !sameTheme(got, followed) {
 		t.Errorf("the default theme followed again: %+v, not %+v", got, followed)
 	}
 }
 
-// sameTheme reports whether a and b look the same, whatever they followed.
-func sameTheme(a, b *Theme) bool {
-	x, y := *a, *b
-	x.followed, y.followed = nil, nil
-	return x == y
-}
-
+// The default theme follows the desktop's high contrast, with stronger
+// borders, secondary text and focus ring, and its scale of text.
 func TestThemeFollowsContrastAndTextSize(t *testing.T) {
-	var theme *Theme
 	var prefs Preferences
-	tt := coreNewTester(func(c *context) { theme, prefs = c.Theme(), c.Preferences() }, 200, 100)
+	tt := NewTester(func() {
+		c := Current()
+		Effect(func() { prefs = c.Preferences() })
+	}, 200, 100)
 	if prefs.TextScale != 1 || prefs.HighContrast || prefs.ReduceMotion {
 		t.Fatalf("by default: %+v", prefs)
 	}
 	base := LightTheme()
 	tt.SetPreferences(Preferences{HighContrast: true, TextScale: 1.5})
-	if theme.FontSize != base.FontSize*1.5 {
-		t.Errorf("font size %v, not %v", theme.FontSize, base.FontSize*1.5)
+	th := themeOf(tt)
+	if !prefs.HighContrast || prefs.TextScale != 1.5 {
+		t.Errorf("the view read %+v", prefs)
 	}
-	if theme.Border.gray().R >= base.Border.gray().R || theme.TextMuted.gray().R >= base.TextMuted.gray().R || theme.Focus.A != 255 {
-		t.Errorf("high contrast: border %v, muted %v, focus %v", theme.Border, theme.TextMuted, theme.Focus)
+	if th.FontSize != base.FontSize*1.5 {
+		t.Errorf("font size %v, not %v", th.FontSize, base.FontSize*1.5)
 	}
-}
-
-func TestAnimateWithoutMotion(t *testing.T) {
-	target := float32(0)
-	var got float32
-	tt := coreNewTester(func(c *context) {
-		got = coreBox(c).Size(10, 10).Animate("x", target, time.Second)
-	}, 200, 100)
-	target = 1
-	tt.Frame()
-	if got == 1 {
-		t.Fatal("Animate jumped with motion")
-	}
-	tt.SetPreferences(Preferences{ReduceMotion: true})
-	target = 2
-	tt.Frame()
-	if got != 2 {
-		t.Errorf("without motion, Animate is at %v", got)
+	if luma(th.Resolve(th.Border)) >= luma(base.Resolve(base.Border)) || luma(th.Resolve(th.TextMuted)) >= luma(base.Resolve(base.TextMuted)) || th.Focus.A != 255 {
+		t.Errorf("high contrast: border %v, muted %v, focus %v", th.Border, th.TextMuted, th.Focus)
 	}
 }
 
+// A theme of the app's does not take the desktop's accent.
 func TestOwnThemeIgnoresPreferences(t *testing.T) {
-	var accent Color
-	tt := coreNewTester(func(c *context) {
-		c.SetTheme(LightTheme())
-		accent = c.Theme().Accent
-	}, 200, 100)
-	tt.SetPreferences(Preferences{Accent: Color{R: 219, G: 39, B: 119, A: 255}})
-	if accent != LightTheme().Accent {
-		t.Errorf("a theme of the app's took the desktop's accent: %v", accent)
+	tt := NewTester(func() { Current().SetTheme(LightTheme()) }, 200, 100)
+	tt.SetPreferences(Preferences{Accent: sty.RGB(219, 39, 119)})
+	if a := themeOf(tt).Accent; a != LightTheme().Accent {
+		t.Errorf("a theme of the app's took the desktop's accent: %v", a)
 	}
 }

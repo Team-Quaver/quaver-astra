@@ -624,24 +624,26 @@ type app struct {
 	win     *mygo.Window
 	player  media.Player
 	timeSub io.Closer
-	now     time.Duration
+	now     *ui.Signal[time.Duration]
 }
 
-func (a *app) view(c *ui.Context) {
+var caption = s.Of(s.Position(s.Absolute), s.Left(24), s.Bottom(24))
+
+func (a *app) view() {
 	// What the view paints after the native view, its children first,
 	// shows over it.
-	ui.NativeView(c, a.player).Fill().Children(func() {
-		ui.Text(c, captionAt(a.now)).Absolute().Left(24).Bottom(24)
+	ui.NativeView(a.player).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Text(func() string { return captionAt(a.now.Get()) }).Style(caption)
 	})
 }
 
-// After making the player:
-a.timeSub = a.player.OnTime(func(t time.Duration) { a.now = t; a.win.Invalidate() })
+// After making the player (OnTime calls back on the main thread):
+a.timeSub = a.player.OnTime(func(t time.Duration) { a.now.Set(t) })
 ```
 
-原生视图像 webview 一样，是原生 UI 中的一个盒子：它没有自己的尺寸，从布局取得尺寸，并被裁剪到元素的 `Radius`。视图之后绘制的内容会显示在它之上，因此字幕、控件、浮层和对话框都绘制在视频上方。MyGo 把 `NSView` 放在原生 UI 的帧之下，设置其尺寸并裁剪：不要自己移动、调整大小或移除它。它接收鼠标，在获得焦点时作为第一响应者接收键盘，并像任何 `NSView` 一样加入窗口的辅助功能树。如果窗口的视图没有构建某个原生视图，它就会隐藏，但保留自己的状态。
+原生视图像 webview 一样，是原生 UI 中的一个盒子：它没有自己的尺寸，从布局取得尺寸，并被裁剪到元素的 `Radius`。视图之后绘制的内容会显示在它之上，因此字幕、控件、浮层和对话框都绘制在视频上方。MyGo 把 `NSView` 放在原生 UI 的帧之下，设置其尺寸并裁剪：不要自己移动、调整大小或移除它。它接收鼠标，在获得焦点时作为第一响应者接收键盘，并像任何 `NSView` 一样加入窗口的辅助功能树。如果某个原生视图的元素不在窗口中，它就会隐藏，但保留自己的状态。
 
-原生视图按 AppKit 的要求在主线程上运行，无需 `//mygo:mainthread`。应在应用启动后，即 `App.WhenReady` 中或之后创建；关闭和释放也在主线程上进行。它的回调同样在主线程上运行；在回调中调用窗口的 `Invalidate` 来显示变化。
+原生视图按 AppKit 的要求在主线程上运行，无需 `//mygo:mainthread`。应在应用启动后，即 `App.WhenReady` 中或之后创建；关闭和释放也在主线程上进行。它的回调同样在主线程上运行；在回调中设置窗口视图显示的信号来显示变化。
 
 ### 窗口和锚点
 
@@ -668,10 +670,10 @@ Swift 收到 `NSWindow`，矩形则是其内容视图坐标系中的 `CGRect`，
 ```
 
 ```go
-btn := ui.Button(c, "Share")
-if btn.Clicked() {
+btn := ui.Button("Share")
+btn.OnClick(func() {
 	a.sharing.Share(a.win, btn.Bounds(), []string{path})
-}
+})
 ```
 
 `native.View` 参数（例如另一个模块的视图）在 Swift 中对应原来的 `NSView`，也可以用它作为锚点。
@@ -757,12 +759,12 @@ func attach(tex: NativeTexture) -> any Closer {
 tex := native.NewTexture()
 sub := a.frames.Attach(tex)
 
-func (a *app) view(c *ui.Context) {
-	ui.Image(c, tex).Fill().Radius(12)
+func (a *app) view() {
+	ui.Image(tex).Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(12))
 }
 ```
 
-Swift 提交的内容会在窗口的下一帧显示，应用无需调用 `Invalidate`。原生 UI 会保留当前显示的绘制表面，并将 GPU 尚可能读取的表面标记为使用中（`IOSurfaceIncrementUseCount`）。直到没有任何帧使用某个表面，像素缓冲区池才会再次将它交给实现；因此每一帧都应从池中取缓冲区绘制，不要反复写入同一个缓冲区。`displayLink` 的回调会收到该帧显示时的主机时间，单位为秒，与 `CACurrentMediaTime` 使用同一时间基准；`invalidate()` 会停止回调。与[视图](#视图)不同，纹理由原生 UI 自己绘制：它可以像其他图像一样被覆盖、裁剪、缩放、旋转和淡出，也可以由[着色器](ui/shaders.md)绘制。
+Swift 提交的内容会在窗口的下一帧显示，只重绘显示该纹理的 Image，不重绘其他内容。原生 UI 会保留当前显示的绘制表面，并将 GPU 尚可能读取的表面标记为使用中（`IOSurfaceIncrementUseCount`）。直到没有任何帧使用某个表面，像素缓冲区池才会再次将它交给实现；因此每一帧都应从池中取缓冲区绘制，不要反复写入同一个缓冲区。`displayLink` 的回调会收到该帧显示时的主机时间，单位为秒，与 `CACurrentMediaTime` 使用同一时间基准；`invalidate()` 会停止回调。与[视图](#视图)不同，纹理由原生 UI 自己绘制：它可以像其他图像一样被覆盖、裁剪、缩放、旋转和淡出，也可以由[着色器](ui/shaders.md)绘制。
 
 ## 依赖
 

@@ -44,7 +44,7 @@ func (p *Page) WebView() *WebView { return p.w.webView }
 //
 // has the one of the app's appearance (Theme). The color is 8-bit sRGB
 // with straight alpha, as the page's engine computes it, whatever the CSS
-// syntax: ui.RGB(c.R, c.G, c.B) makes it a ui.Color.
+// syntax: style.RGB(c.R, c.G, c.B) makes it a style.Color.
 //
 // MyGo's runtime in the page tells it, on every platform alike, in pages of
 // any origin, trusted or not; a page it doesn't run in, such as an image
@@ -68,7 +68,7 @@ func (p *Page) ThemeColor() (c color.NRGBA, ok bool) {
 //
 //	page.OnThemeColorChanged(func(c color.NRGBA, ok bool) {
 //		if ok {
-//			toolbar.SetBackground(ui.RGB(c.R, c.G, c.B))
+//			toolbar.SetBackground(s.RGB(c.R, c.G, c.B))
 //		}
 //	})
 func (p *Page) OnThemeColorChanged(fn func(c color.NRGBA, ok bool)) (off func()) {

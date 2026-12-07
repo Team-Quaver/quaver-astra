@@ -4,7 +4,6 @@ package linux
 
 import (
 	"fmt"
-	"net/url"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -36,7 +35,7 @@ var (
 )
 
 func initDownloadCallbacks() {
-	cbDownloadStarted = purego.NewCallback(func(ctx, d, data ptr) {
+	cbDownloadStarted = purego.NewCallback(func(session, d, data ptr) {
 		w := theBackend.byWebView[webkitDownloadGetWebView(d)]
 		if w == nil {
 			return
@@ -58,7 +57,7 @@ func initDownloadCallbacks() {
 			return true
 		}
 		webkitDownloadSetAllowOverwrite(d, true)
-		webkitDownloadSetDestination(d, cs((&url.URL{Scheme: "file", Path: dl.path}).String()))
+		webkitDownloadSetDestination(d, cs(dl.path)) // a path in WebKitGTK 6.0, a URI before
 		return true
 	})
 	cbDownloadFailed = purego.NewCallback(func(d, gerr, data ptr) {
@@ -75,11 +74,12 @@ func initDownloadCallbacks() {
 	})
 }
 
-// hookDownloads listens to the downloads of the web context once.
+// hookDownloads listens to the downloads of the default network session
+// once.
 func hookDownloads() {
 	if !downloadsHooked {
 		downloadsHooked = true
-		connect(webkitWebContextGetDefault(), "download-started", cbDownloadStarted, 0)
+		connect(webkitNetworkSessionGetDefault(), "download-started", cbDownloadStarted, 0)
 	}
 }
 

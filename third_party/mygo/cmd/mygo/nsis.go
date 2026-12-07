@@ -189,7 +189,7 @@ func installerScript(c *Config, out, exe, files, icon, signing string) (string, 
 	if err != nil {
 		return "", err
 	}
-	pages, include, install, uninstall, err := nsisHooks(c)
+	pages, include, install, uninstallBefore, uninstall, err := nsisHooks(c)
 	if err != nil {
 		return "", err
 	}
@@ -257,7 +257,7 @@ FunctionEnd
 Section "Uninstall"
   Push "$INSTDIR"
   Call un.CloseApp
-  Push "$SMPROGRAMS\` + shortcut + `"
+` + uninstallBefore + `  Push "$SMPROGRAMS\` + shortcut + `"
   Call un.DeleteShortcut
   Push "$DESKTOP\` + shortcut + `"
   Call un.DeleteShortcut
@@ -274,24 +274,26 @@ SectionEnd
 // include does: include includes it, after MUI2.nsh and the languages, so
 // that its macros can use them, and runs its customInit macro in
 // .onInit; install runs its customInstall macro at the end of the install,
-// once the files are in $INSTDIR, and uninstall its customUnInstall macro
-// before the uninstaller removes $INSTDIR. pages, before the uninstaller's
-// confirm page, adds an uninstaller page that the customUnPage macro
-// creates and customUnPageLeave leaves, and has the confirm page call
-// customUnConfirmShow and customUnConfirmLeave: the page commands must
-// come before the include, which follows the languages that follow the
-// pages, so they name functions that include defines after it. Each macro
-// runs only when the script defines it, and the page is skipped without
-// customUnPage. Silent installs and uninstalls (/S) show no pages, and run
-// the other macros too. They are all "" without windows.installerInclude,
-// which leaves the script as it was.
-func nsisHooks(c *Config) (pages, include, install, uninstall string, err error) {
+// once the files are in $INSTDIR; uninstallBefore runs its
+// customUnInstallBefore macro right after un.CloseApp, before shortcuts
+// and registry keys are removed; and uninstall runs its customUnInstall
+// macro before the uninstaller removes $INSTDIR. pages, before the
+// uninstaller's confirm page, adds an uninstaller page that the
+// customUnPage macro creates and customUnPageLeave leaves, and has the
+// confirm page call customUnConfirmShow and customUnConfirmLeave: the page
+// commands must come before the include, which follows the languages that
+// follow the pages, so they name functions that include defines after it.
+// Each macro runs only when the script defines it, and the page is skipped
+// without customUnPage. Silent installs and uninstalls (/S) show no pages,
+// and run the other macros too. They are all "" without
+// windows.installerInclude, which leaves the script as it was.
+func nsisHooks(c *Config) (pages, include, install, uninstallBefore, uninstall string, err error) {
 	if c.Windows.InstallerInclude == "" {
-		return "", "", "", "", nil
+		return "", "", "", "", "", nil
 	}
 	path := c.path(c.Windows.InstallerInclude)
 	if info, err := os.Stat(path); err != nil || info.IsDir() {
-		return "", "", "", "", fmt.Errorf("windows.installerInclude: %s is not a file (the path is relative to the project's directory)", path)
+		return "", "", "", "", "", fmt.Errorf("windows.installerInclude: %s is not a file (the path is relative to the project's directory)", path)
 	}
 	pages = `UninstPage custom un.mygoPage un.mygoPageLeave
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.mygoConfirmShow
@@ -323,11 +325,15 @@ FunctionEnd
     !insertmacro customInstall
   !endif
 `
+	uninstallBefore = `  !ifmacrodef customUnInstallBefore
+    !insertmacro customUnInstallBefore
+  !endif
+`
 	uninstall = `  !ifmacrodef customUnInstall
     !insertmacro customUnInstall
   !endif
 `
-	return pages, include, install, uninstall, nil
+	return pages, include, install, uninstallBefore, uninstall, nil
 }
 
 // nsisLoginEntry returns the uninstaller commands that delete the Run

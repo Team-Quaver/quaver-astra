@@ -1,55 +1,105 @@
 package uivet
 
 import (
-	"go/ast"
 	"go/parser"
 	"go/token"
-	"go/types"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
 
-type testImporter struct{ ui *types.Package }
-
-func (i testImporter) Import(path string) (*types.Package, error) { return i.ui, nil }
-func TestStoredValuesAndGoroutineCaptures(t *testing.T) {
-	ui := types.NewPackage(uiPath, "ui")
-	for _, name := range []string{"Element", "Context", "Handle", "Services"} {
-		obj := types.NewTypeName(token.NoPos, ui, name, nil)
-		types.NewNamed(obj, types.NewStruct(nil, nil), nil)
-		ui.Scope().Insert(obj)
+// TestAnalyze checks the packages in testdata, which build against the
+// real ui: every diagnostic is on a line whose comment says
+// // want `regexp` (one per diagnostic), and every want is met.
+func TestAnalyze(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles package ui")
 	}
-	ui.Scope().Insert(types.NewFunc(token.NoPos, ui, "Box", types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(token.NoPos, ui, "c", types.NewPointer(ui.Scope().Lookup("Context").Type()))), types.NewTuple(types.NewVar(token.NoPos, ui, "", ui.Scope().Lookup("Element").Type())), false)))
-	ui.MarkComplete()
-	fs := token.NewFileSet()
-	f, err := parser.ParseFile(fs, "app.go", `package app
-import native "github.com/egoist/mygo/ui"
-type E = native.Element
-type app struct { bad E; context *native.Context; safe native.Handle; services native.Services; view func(*native.Context) }
-var saved native.Element
-func view(c *native.Context){
- e:=native.Box(c)
- go func(){ _=e; _=c }()
- go func(e native.Element){}(e)
- var h native.Handle
- go func(){_=h}()
+	dirs, err := os.ReadDir("testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		t.Run(d.Name(), func(t *testing.T) {
+			dir := filepath.Join("testdata", d.Name())
+			wants := readWants(t, dir)
+			got := map[string][]string{}
+			if err := Check(dir, []string{"."}, os.Stderr, func(_ string, diag Diagnostic) {
+				key := filepath.Base(diag.Position.Filename) + ":" + itoa(diag.Position.Line)
+				got[key] = append(got[key], diag.Message)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for key, msgs := range got {
+				res := wants[key]
+				for _, msg := range msgs {
+					matched := -1
+					for i, re := range res {
+						if re != nil && re.MatchString(msg) {
+							matched = i
+							break
+						}
+					}
+					if matched < 0 {
+						t.Errorf("%s: unexpected diagnostic: %s", key, msg)
+						continue
+					}
+					res[matched] = nil
+				}
+			}
+			for key, res := range wants {
+				for _, re := range res {
+					if re != nil {
+						t.Errorf("%s: no diagnostic matching %q", key, re)
+					}
+				}
+			}
+		})
+	}
 }
-`, 0)
+
+var wantRE = regexp.MustCompile("`([^`]*)`")
+
+func readWants(t *testing.T, dir string) map[string][]*regexp.Regexp {
+	t.Helper()
+	wants := map[string][]*regexp.Regexp{}
+	fs := token.NewFileSet()
+	pkgs, err := parser.ParseDir(fs, dir, nil, parser.ParseComments)
 	if err != nil {
 		t.Fatal(err)
 	}
-	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Types: map[ast.Expr]types.TypeAndValue{}}
-	pkg, err := (&types.Config{Importer: testImporter{ui}}).Check("example/app", fs, []*ast.File{f}, info)
-	if err != nil {
-		t.Fatal(err)
-	}
-	diagnostics := Analyze(fs, []*ast.File{f}, pkg, info)
-	if len(diagnostics) != 6 {
-		t.Fatalf("got %d: %#v", len(diagnostics), diagnostics)
-	}
-	for _, d := range diagnostics {
-		if strings.Contains(d.Message, "safe") || strings.Contains(d.Message, "services") {
-			t.Fatal(d)
+	for _, pkg := range pkgs {
+		for name, f := range pkg.Files {
+			for _, group := range f.Comments {
+				for _, c := range group.List {
+					text := strings.TrimPrefix(c.Text, "//")
+					_, rest, ok := strings.Cut(text, "want ")
+					if !ok || !strings.HasPrefix(strings.TrimSpace(text), "want ") {
+						continue
+					}
+					key := filepath.Base(name) + ":" + itoa(fs.Position(c.Pos()).Line)
+					for _, m := range wantRE.FindAllStringSubmatch(rest, -1) {
+						wants[key] = append(wants[key], regexp.MustCompile(m[1]))
+					}
+				}
+			}
 		}
 	}
+	return wants
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b []byte
+	for ; n > 0; n /= 10 {
+		b = append([]byte{byte('0' + n%10)}, b...)
+	}
+	return string(b)
 }

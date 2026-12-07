@@ -11,10 +11,10 @@ import (
 )
 
 // TestPartialFramesMatchWhole draws random scenes changing a little at a
-// time into a framebuffer that keeps what was drawn, as a GtkGLArea's,
+// time into a framebuffer that keeps what was drawn, as a canvas's,
 // each frame only where it changed, and requires the bytes of each frame
 // drawn whole, over an opaque color and a translucent one. Now and then
-// the framebuffer loses what it held, as GTK makes the area's buffers
+// the framebuffer loses what it held, as when its buffers are made
 // anew, which Invalidate tells.
 func TestPartialFramesMatchWhole(t *testing.T) {
 	seeds := uint64(12)
@@ -59,7 +59,7 @@ func TestPartialFramesMatchWhole(t *testing.T) {
 						what = m.Change(s)
 					}
 					if step%11 == 10 {
-						// GTK made the buffers anew: what they hold is undefined.
+						// The buffers were made anew: what they hold is undefined.
 						glBindFramebuffer(glFramebuffer, uint32(outer))
 						glClearColor(1, 0, 1, 1)
 						glClear(glColorBufferBit)

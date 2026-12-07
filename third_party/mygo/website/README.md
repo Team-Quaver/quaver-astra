@@ -83,6 +83,16 @@ translation falls back to the English page, with its links under `/zh`.
 `../docs-zh/TRANSLATION.txt` is the translators' guide. The Markdown
 downloads include the Chinese pages, `/zh/docs/plugins/fetch.md`.
 
+The blog, at `/blog`, renders the posts of [`blog`](blog): one Markdown
+file per post, `<slug>.md`, whose front matter gives its `title`, the
+`description` under it, its `date`, `category`, `author` (`name`, and a
+GitHub login for the avatar) and, optionally, `cover`, the few characters
+its cover sets large. Posts render as the docs do, so relative links to
+`../../docs/*.md` become pages of the docs, and `<!-- preview … -->` runs a
+demo. `<slug>.zh.md` is a post's Chinese; under `/zh` a post without one is
+shown in English, with a note. `/blog/rss.xml` and `/zh/blog/rss.xml` are
+their feeds.
+
 The 404 page, prerendered as `404.html`, is English at any path that has no
 page: one HTML serves both languages, and a page in Chinese would differ
 from it as it hydrates.

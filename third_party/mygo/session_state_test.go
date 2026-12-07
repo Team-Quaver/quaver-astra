@@ -11,15 +11,11 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// restored returns what the fake engine put back of a page's session
-// state, and the URL the page is at.
 func restored(fw *fake.Window) (state, url string) {
 	onMain(func() { state, url = string(fw.Restored), fw.URL() })
 	return state, url
 }
 
-// A page's session state brings back its back/forward list in a new
-// window, in place of the window's URL.
 func TestSessionState(t *testing.T) {
 	w, _ := testWindow(t, WindowOptions{Hidden: true, URL: "app://localhost/docs?page=2"})
 	state, err := w.Page().SessionState()
@@ -37,9 +33,6 @@ func TestSessionState(t *testing.T) {
 	}
 }
 
-// Where the platform keeps no session state, as on Windows, or can't
-// read the one saved, the page loads the URL the state saved; a state
-// that isn't one loads the window's URL.
 func TestSessionStateFallback(t *testing.T) {
 	const saved = "app://localhost/saved"
 	check := func(name string, state []byte, want string) {
@@ -71,7 +64,6 @@ func TestSessionStateFallback(t *testing.T) {
 	check("the engine's, on a platform without session state", encodeSessionState(runtime.GOOS, saved, []byte("fake session of app://localhost/other")), saved)
 }
 
-// Cut states are not states, and don't panic.
 func TestDecodeSessionStateCut(t *testing.T) {
 	state := encodeSessionState("linux", "app://localhost/", []byte{1, 2, 3})
 	for n := range len(state) {
@@ -82,14 +74,27 @@ func TestDecodeSessionStateCut(t *testing.T) {
 	}
 }
 
+func TestSessionStateErrors(t *testing.T) {
+	c := NewWindow(WindowOptions{Hidden: true, Content: ui.View(func() {})})
+	t.Cleanup(c.Destroy)
+	if state, err := c.pg.SessionState(); !errors.Is(err, errNoPage) || state != nil {
+		t.Errorf("SessionState of a window of native UI = %q, %v; want %v", state, err, errNoPage)
+	}
+	w, _ := testWindow(t, WindowOptions{Hidden: true})
+	w.Destroy()
+	if state, err := w.Page().SessionState(); !errors.Is(err, errDestroyed) || state != nil {
+		t.Errorf("SessionState after Destroy = %q, %v; want %v", state, err, errDestroyed)
+	}
+}
+
 func TestSessionStateWebView(t *testing.T) {
 	w, _ := testWindow(t, WindowOptions{Hidden: true, URL: "app://localhost/tab"})
 	state, err := w.Page().SessionState()
 	if err != nil {
 		t.Fatal(err)
 	}
-	show := true
-	_, v, _, fv := webViewWindowOpts(t, &show, WebViewOptions{URL: "app://localhost/", Page: PageOptions{SessionState: state}})
+	show := ui.NewSignal(true)
+	_, v, _, fv := webViewWindowOpts(t, show, WebViewOptions{URL: "app://localhost/", Page: PageOptions{SessionState: state}})
 	if got, url := restored(fv.Window); got != "fake session of app://localhost/tab" || url != "app://localhost/tab" {
 		t.Errorf("web view restored %q, at %q; want the saved state, at its page", got, url)
 	}
@@ -99,18 +104,5 @@ func TestSessionStateWebView(t *testing.T) {
 	}
 	if _, url, native, _ := decodeSessionState(again); url != "app://localhost/tab" || string(native) != "fake session of app://localhost/tab" {
 		t.Errorf("the web view's SessionState = %q, %q; want its own page's", url, native)
-	}
-}
-
-func TestSessionStateErrors(t *testing.T) {
-	c := NewWindow(WindowOptions{Hidden: true, Content: ui.View(func(*ui.Context) {})})
-	t.Cleanup(c.Destroy)
-	if state, err := c.pg.SessionState(); !errors.Is(err, errNoPage) || state != nil {
-		t.Errorf("SessionState of a window of native UI = %q, %v; want %v", state, err, errNoPage)
-	}
-	w, _ := testWindow(t, WindowOptions{Hidden: true})
-	w.Destroy()
-	if state, err := w.Page().SessionState(); !errors.Is(err, errDestroyed) || state != nil {
-		t.Errorf("SessionState after Destroy = %q, %v; want %v", state, err, errDestroyed)
 	}
 }

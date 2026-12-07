@@ -67,7 +67,7 @@ export function DocPage({ doc }: { doc: Doc }) {
         <span className="truncate text-sm">{doc.title}</span>
       </div>
 
-      <article className="max-w-[52rem] px-4 pt-10 pb-20 sm:px-10 lg:pt-14">
+      <article className="min-w-0 px-4 pt-10 pb-20 sm:px-10 lg:pt-14">
         <header>
           {doc.section && <p className="label">{t(doc.section)}</p>}
           <h1 className="mt-3 text-3xl font-semibold tracking-[-0.03em] sm:text-4xl">{doc.title}</h1>

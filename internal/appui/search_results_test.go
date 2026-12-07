@@ -16,7 +16,7 @@ func TestSearchSingerTabRendersAndJumps(t *testing.T) {
 	app.singers = map[string]*singerState{"s1": {loaded: true, name: "周杰伦"}}
 	app.search = searchState{
 		kw:        "周杰伦",
-		tab:       searchTabSingers,
+		tab:       ui.NewSignal(searchTabSingers),
 		loadedTab: searchTabSingers,
 		tabs: [searchTabCount]searchTabData{
 			searchTabSingers: {
@@ -49,7 +49,7 @@ func TestSearchAlbumTabRendersAndJumps(t *testing.T) {
 	app.albums = map[string]*albumState{"a1": {loaded: true, name: "叶惠美"}}
 	app.search = searchState{
 		kw:        "周杰伦",
-		tab:       searchTabAlbums,
+		tab:       ui.NewSignal(searchTabAlbums),
 		loadedTab: searchTabAlbums,
 		tabs: [searchTabCount]searchTabData{
 			searchTabAlbums: {

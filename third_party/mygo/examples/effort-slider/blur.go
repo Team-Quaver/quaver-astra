@@ -4,6 +4,7 @@ import (
 	"image"
 	"math"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -52,11 +53,12 @@ func newLetterSheet(f ui.Font, words ...string) *letterSheet {
 			add(string(r))
 		}
 	}
-	view := func(c *ui.Context) {
-		c.Root().Background(ui.Transparent)
-		ui.Box(c).Fill().Draw(func(p *ui.Painter, _ ui.Rect) {
+	view := func() {
+		c := ui.Current()
+		c.Root().Style(s.Background(s.Transparent))
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, _ ui.Rect) {
 			for _, t := range texts {
-				p.Glyphs(ui.Shape(t, f), float32(ls.cells[t][0]+sheetPad), sheetBaseline, ui.Hex("#ffffff"))
+				p.Glyphs(ui.Shape(t, f), float32(ls.cells[t][0]+sheetPad), sheetBaseline, s.Hex("#ffffff"))
 			}
 		})
 	}
@@ -67,7 +69,7 @@ func newLetterSheet(f ui.Font, words ...string) *letterSheet {
 // blurred returns text t of the sheet blurred by sigma DIPs at scale
 // pixels per DIP, in color c, and where its top left corner is from the
 // text's pen on its baseline, in DIPs.
-func (ls *letterSheet) blurred(t string, scale, sigma float32, c ui.Color) (*ui.Bitmap, float32, float32) {
+func (ls *letterSheet) blurred(t string, scale, sigma float32, c s.Color) (*ui.Bitmap, float32, float32) {
 	cell, ok := ls.cells[t]
 	if !ok {
 		return nil, 0, 0

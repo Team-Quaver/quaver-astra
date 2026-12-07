@@ -1,0 +1,41 @@
+// Package layout has the old ui's layout and fill methods that are
+// fields of 1.0's ui.Style.
+package layout
+
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+var blue = s.Hex("#00f")
+
+func gallery(n int, photos []string) ui.Element {
+	return ui.Box().Style(s.Columns(s.Repeat(3, s.Fr(1))), s.Rows(s.Repeat(2, s.Fr(1))), s.GapX(12), s.GapY(8)).Children(func() {
+		for _, p := range photos {
+			ui.Text(p).Style(s.ColumnSpan(2), s.RowStart(int16(n)))
+		}
+	})
+}
+
+func sidebar() ui.Element {
+	return ui.Box().Style(s.Columns(s.Tracks(s.Fixed(220), s.Fr(1))), s.Rows(s.Tracks(s.FitContent())))
+}
+
+func tags() ui.Element {
+	return ui.Box().Style(s.Direction(s.Horizontal), s.Wrap(true), s.InsetStart(0), s.InsetEnd(0), s.Radius(8, 8, 0, 0))
+}
+
+func fills() ui.Element {
+	return ui.Box().Style(ui.GradientFill(ui.LinearGradient{From: blue, To: s.Hex("#f0f"), Angle: 90})).Children(func() {
+		ui.Box().Style(ui.GradientFill(ui.LinearGradient{From: blue, To: blue, Angle: 180}))
+	})
+}
+
+func shrinking() ui.Element {
+	ui.Text("title").Style(s.Shrink(1), s.FontWeight(s.Bold))
+	ui.Text("count").Style(s.NoShrink(true))
+	ui.Text("path").Style(s.Shrink(2))
+	ui.Box().Style(s.Basis(120), s.Grow(1))
+	ui.Box().Style(s.Basis(s.Percent(50)))
+	return ui.Row().Style(s.Shrink(1))
+}

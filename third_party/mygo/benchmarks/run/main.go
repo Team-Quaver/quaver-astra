@@ -25,7 +25,7 @@ import (
 
 // frameworks are measured in this order within each round, so that a machine
 // slowing down over a run weighs on them alike.
-var frameworks = []string{"mygo", "gpui", "gpui-fast", "egui"}
+var frameworks = []string{"mygo", "gpui", "nsh", "zgui"}
 
 // scenes that draw every frame, as opposed to the counter.
 var animated = []string{"list", "grid", "document"}
@@ -79,10 +79,24 @@ func main() {
 	frames := flag.Int("frames", 600, "frames measured in a run of an animated scene")
 	warmup := flag.Int("warmup", 120, "frames not measured at the start of a run")
 	idle := flag.Duration("idle", 5*time.Second, "how long the counter settles before it is measured, and how long its idle CPU is measured")
+	only := flag.String("only", "", "comma-separated frameworks to run (default: platform-supported frameworks)")
 	out := flag.String("out", "", "the file to write, or standard output")
 	flag.Parse()
 	log.SetFlags(0)
 	log.SetPrefix("run: ")
+
+	selected := frameworks
+	if *only != "" {
+		selected = nil
+		for _, s := range strings.Split(*only, ",") {
+			if s = strings.TrimSpace(s); s != "" {
+				selected = append(selected, s)
+			}
+		}
+	} else if runtime.GOOS == "windows" {
+		// nsh currently only depends on nsh-platform-macos.
+		selected = []string{"mygo", "gpui", "zgui"}
+	}
 
 	root, err := moduleRoot()
 	if err != nil {
@@ -98,13 +112,13 @@ func main() {
 		Date:       time.Now().UTC().Format(time.RFC3339),
 		Commit:     output(root, "git", "rev-parse", "HEAD"),
 		Machine:    machine(),
-		Versions:   versions(root),
+		Versions:   versions(root, selected),
 		Runs:       *runs,
 		Frames:     *frames,
 		Frameworks: map[string]*App{},
 	}
 	paths := map[string]string{}
-	for _, f := range frameworks {
+	for _, f := range selected {
 		log.Printf("building %s", f)
 		path, err := build(root, bin, f)
 		if err != nil {
@@ -120,7 +134,7 @@ func main() {
 
 	// The system checks a program the first time it starts, and its pages are
 	// not in memory yet: one launch of each, not measured.
-	for _, f := range frameworks {
+	for _, f := range selected {
 		p, err := start(paths[f], "counter")
 		if err != nil {
 			log.Fatal(err)
@@ -144,7 +158,7 @@ func main() {
 		}
 	}
 	for round := range *runs {
-		for _, f := range frameworks {
+		for _, f := range selected {
 			m, err := runCounter(paths[f], *idle)
 			if err != nil {
 				log.Fatalf("%s counter: %v", f, err)
@@ -153,7 +167,7 @@ func main() {
 			add(f, "counter", m)
 		}
 		for _, scene := range animated {
-			for _, f := range frameworks {
+			for _, f := range selected {
 				m, err := runAnimated(paths[f], scene, *warmup, *frames)
 				if err != nil {
 					log.Fatalf("%s %s: %v", f, scene, err)
@@ -194,7 +208,11 @@ func moduleRoot() (string, error) {
 // build compiles a framework's app as it ships: MyGo's as mygo build and
 // scripts/bench.ts do, the others with the profile in their Cargo.toml.
 func build(root, bin, f string) (string, error) {
-	path := filepath.Join(bin, f)
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	path := filepath.Join(bin, f+ext)
 	var cmd *exec.Cmd
 	if f == "mygo" {
 		cmd = exec.Command("go", "build", "-trimpath", "-tags", "mygo_noinspector",
@@ -209,7 +227,7 @@ func build(root, bin, f string) (string, error) {
 		return "", err
 	}
 	if f != "mygo" {
-		dir := filepath.Join(root, "benchmarks", f, "target", "release", "bench-"+f)
+		dir := filepath.Join(root, "benchmarks", f, "target", "release", "bench-"+f+ext)
 		b, err := os.ReadFile(dir)
 		if err != nil {
 			return "", err
@@ -228,10 +246,14 @@ type process struct {
 }
 
 func start(path, scene string, env ...string) (*process, error) {
-	// A Mac with AppKit's debug menu turned on (the default _NS_4445425547,
-	// "DEBUG") spends some 70 ms building it in each app that sets a main menu,
-	// which the apps' users would not.
-	cmd := exec.Command(path, scene, "-_NS_4445425547", "NO")
+	args := []string{scene}
+	if runtime.GOOS == "darwin" {
+		// A Mac with AppKit's debug menu turned on (the default _NS_4445425547,
+		// "DEBUG") spends some 70 ms building it in each app that sets a main menu,
+		// which the apps' users would not.
+		args = append(args, "-_NS_4445425547", "NO")
+	}
+	cmd := exec.Command(path, args...)
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stderr = os.Stderr
 	stdout, err := cmd.StdoutPipe()
@@ -382,17 +404,24 @@ func output(dir string, name string, args ...string) string {
 
 // versions are those of the frameworks as the apps pin them, and of the
 // compilers.
-func versions(root string) map[string]string {
+func versions(root string, selected []string) map[string]string {
 	v := map[string]string{
-		"go":    strings.TrimPrefix(strings.Fields(output(root, "go", "version"))[2], "go"),
-		"rustc": strings.Fields(output(root, "rustc", "--version"))[1],
+		"go": strings.TrimPrefix(strings.Fields(output(root, "go", "version"))[2], "go"),
+	}
+	if rv := strings.Fields(output(root, "rustc", "--version")); len(rv) >= 2 {
+		v["rustc"] = rv[1]
 	}
 	if b, err := os.ReadFile(filepath.Join(root, "mygo.go")); err == nil {
 		if m := regexp.MustCompile(`const Version = "([^"]+)"`).FindSubmatch(b); m != nil {
 			v["mygo"] = string(m[1])
 		}
 	}
-	for f, crate := range map[string]string{"gpui": "gpui", "gpui-fast": "gpui-fast", "egui": "eframe"} {
+	crates := map[string]string{"gpui": "gpui", "nsh": "nsh-core", "zgui": "zgui"}
+	for _, f := range selected {
+		crate, ok := crates[f]
+		if !ok {
+			continue
+		}
 		b, err := os.ReadFile(filepath.Join(root, "benchmarks", f, "Cargo.lock"))
 		if err != nil {
 			log.Fatal(err)
@@ -404,26 +433,4 @@ func versions(root string) map[string]string {
 		v[f] = string(m[1])
 	}
 	return v
-}
-
-func machine() Machine {
-	mem, _ := strconv.ParseUint(output("", "sysctl", "-n", "hw.memsize"), 10, 64)
-	return Machine{
-		OS:      output("", "sw_vers", "-productName") + " " + output("", "sw_vers", "-productVersion"),
-		Model:   output("", "sysctl", "-n", "hw.model"),
-		CPU:     output("", "sysctl", "-n", "machdep.cpu.brand_string"),
-		CPUs:    runtime.NumCPU(),
-		Memory:  mem,
-		Display: display(),
-	}
-}
-
-// display returns the resolution of the display, as System Profiler says it.
-func display() string {
-	for _, line := range strings.Split(output("", "system_profiler", "SPDisplaysDataType"), "\n") {
-		if s := strings.TrimSpace(line); strings.HasPrefix(s, "Resolution:") {
-			return strings.TrimSpace(strings.TrimPrefix(s, "Resolution:"))
-		}
-	}
-	return ""
 }

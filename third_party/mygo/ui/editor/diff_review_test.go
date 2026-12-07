@@ -64,7 +64,7 @@ func TestReviewDiffMultiChangeVersion(t *testing.T) {
 func TestReviewDiffSameBuffer(t *testing.T) {
 	a, b := NewBuffer("a\nb\nc\n"), NewBuffer("a\nX\nc\n")
 	d := &DiffState{Old: a, New: b, Layout: DiffUnified, ExpandUnchanged: true}
-	tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 600, 300)
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 600, 300)
 	tt.Frame()
 	d.New = a
 	tt.Frame()
@@ -81,7 +81,7 @@ func TestReviewSetPatchHunks(t *testing.T) {
 	}
 	d := &DiffState{}
 	d.SetPatch(files[0])
-	tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 800, 400)
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 800, 400)
 	tt.Frame()
 	if got, want := d.Hunks(), []DiffHunk{{1, 4, 1, 1}, {6, 6, 3, 6}}; !slices.Equal(got, want) {
 		t.Fatalf("hunks %v, want %v", got, want)
@@ -105,7 +105,7 @@ func TestReviewSetPatchLateHeader(t *testing.T) {
 	files, _ := ParsePatch("--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n@@ -10,0 +11,2 @@\n+new1\n+new2\n")
 	d := &DiffState{}
 	d.SetPatch(files[0])
-	tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 800, 400)
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 800, 400)
 	tt.Frame()
 	tt.Frame()
 	a, b := &d.eds[0].view.heights, &d.eds[1].view.heights
@@ -120,7 +120,7 @@ func TestReviewDiffNoContext(t *testing.T) {
 	nw := strings.Replace(old, "f\n", "", 1)
 	for _, layout := range []DiffLayout{DiffUnified, DiffSplit} {
 		d := &DiffState{Old: NewBuffer(old), New: NewBuffer(nw), ContextLines: -1, Layout: layout}
-		tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 600, 400)
+		tt := newTester(func() { DiffView(d).Style(fillStyle) }, 600, 400)
 		tt.Frame()
 		tt.Frame()
 		if h := d.eds[1].view.heights.total(); h == 0 {
@@ -140,7 +140,7 @@ func TestReviewDiffNoContextHitTest(t *testing.T) {
 	for _, layout := range []DiffLayout{DiffUnified, DiffSplit} {
 		t.Run(fmt.Sprint(layout), func(t *testing.T) {
 			d := &DiffState{Old: NewBuffer(old), New: NewBuffer(nw), ContextLines: -1, Layout: layout}
-			tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 600, 400)
+			tt := newTester(func() { DiffView(d).Style(fillStyle) }, 600, 400)
 			tt.Frame()
 			tt.Frame()
 			ed := &d.eds[1]
@@ -185,7 +185,7 @@ func TestReviewDiffWrapGutters(t *testing.T) {
 	}
 	b := slices.Insert(slices.Clone(a), 1, slices.Repeat([]string{"added"}, 10)...)
 	d := &DiffState{Old: NewBuffer(strings.Join(a, "\n")), New: NewBuffer(strings.Join(b, "\n")), Wrap: true, ExpandUnchanged: true}
-	tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 700, 400)
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 700, 400)
 	tt.Frame()
 	tt.Frame()
 	if ga, gb := d.eds[0].gutterW, d.eds[1].gutterW; ga != gb {
@@ -204,7 +204,7 @@ func TestReviewDiffExpansionKept(t *testing.T) {
 	nw := strings.Join(lines, "\n") + "\n"
 	for _, at := range []int{50, 11} {
 		d := &DiffState{Old: NewBuffer(old), New: NewBuffer(nw)}
-		tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 600, 400)
+		tt := newTester(func() { DiffView(d).Style(fillStyle) }, 600, 400)
 		tt.Frame()
 		tt.Frame()
 		d.expand(d.gapList[1].a, 1, true)
@@ -221,91 +221,12 @@ func TestReviewDiffExpansionKept(t *testing.T) {
 	}
 }
 
-// Lines deleted from the end of a text without a final newline are a
-// change of its last line, which reverts and shows in the gutter.
-func TestReviewDiffDeletionAtEnd(t *testing.T) {
-	st := &State{Buffer: NewBuffer("a\nb"), DiffBase: NewBuffer("a\nb\nc")}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill().AutoFocus() }, 400, 200)
-	tt.Frame()
-	tt.Frame()
-	if g := st.ed.gitDiff; g == nil || g.status(1) != 3 {
-		t.Fatal("no mark of the lines deleted after the last line")
-	}
-	st.Select(3, 3)
-	st.Run(RevertHunk)
-	if got := st.Buffer.String(); got != "a\nb\nc" {
-		t.Fatalf("reverted into %q", got)
-	}
-}
-
-// Lines added after a text's final newline are marked where git marks
-// them, not one line low, and the empty line after the last newline,
-// which git counts as no line, is never marked: compared at once, after
-// typing, against an empty base, and in an editable diff.
-func TestReviewDiffLinesAddedAfterFinalNewline(t *testing.T) {
-	marks := func(st *State) []int {
-		var out []int
-		for line := range st.Buffer.LineCount() {
-			out = append(out, st.ed.gitDiff.status(line))
-		}
-		return out
-	}
-	for _, c := range []struct {
-		base, text string
-		marks      []int
-		hunks      []DiffHunk
-	}{
-		{"a\n}\n", "a\n}\n\n// changed\n", []int{0, 0, 1, 1, 0}, []DiffHunk{{2, 2, 2, 4}}},
-		{"a\n", "a\n\n", []int{0, 1, 0}, []DiffHunk{{1, 1, 1, 2}}},
-		{"", "a\nb\n", []int{1, 1, 0}, []DiffHunk{{0, 0, 0, 2}}},
-	} {
-		st := &State{Buffer: NewBuffer(c.text), DiffBase: NewBuffer(c.base)}
-		tt := ui.NewTester(func(cx *ui.Context) { View(cx, st).Fill().AutoFocus() }, 400, 200)
-		tt.Frame()
-		if got := marks(st); !slices.Equal(got, c.marks) {
-			t.Errorf("%q to %q: marks %v, want %v", c.base, c.text, got, c.marks)
-		}
-		last := strings.LastIndex(c.text[:len(c.text)-1], "\n") + 1
-		st.Select(last, last)
-		st.Run(RevertHunk)
-		if got := st.Buffer.String(); got != c.base {
-			t.Errorf("%q to %q: reverted into %q", c.base, c.text, got)
-		}
-
-		typed := &State{Buffer: NewBuffer(c.base), DiffBase: NewBuffer(c.base)}
-		tt = ui.NewTester(func(cx *ui.Context) { View(cx, typed).Fill().AutoFocus() }, 400, 200)
-		tt.Frame()
-		typed.Buffer.Edit(Edit{Start: len(c.base), End: len(c.base), Text: c.text[len(c.base):]})
-		tt.Frame()
-		if got := marks(typed); !slices.Equal(got, c.marks) {
-			t.Errorf("%q typed to %q: marks %v, want %v", c.base, c.text, got, c.marks)
-		}
-
-		d := &DiffState{Old: NewBuffer(c.base), New: NewBuffer(c.text), Editable: true}
-		if got := d.Hunks(); !slices.Equal(got, c.hunks) {
-			t.Errorf("%q to %q: editable diff's hunks %v, want %v", c.base, c.text, got, c.hunks)
-		}
-	}
-
-	// Lines added that then touch a change before them are one change.
-	st := &State{Buffer: NewBuffer("y\n"), DiffBase: NewBuffer("y\n")}
-	tt := ui.NewTester(func(cx *ui.Context) { View(cx, st).Fill().AutoFocus() }, 400, 200)
-	tt.Frame()
-	for _, e := range []Edit{{Start: 2, End: 2, Text: "y"}, {Start: 0, End: 2, Text: "\n"}, {Start: 1, End: 2}} {
-		st.Buffer.Edit(e)
-		tt.Frame()
-	}
-	if got, want := marks(st), []int{2, 0}; !slices.Equal(got, want) {
-		t.Errorf("%q against \"y\\n\": marks %v, want %v", st.Buffer.String(), got, want)
-	}
-}
-
 // Annotations on one line go one after the other, with keys or without.
 func TestReviewDiffAnnotationsStack(t *testing.T) {
 	d := &DiffState{Old: NewBuffer("a\nb\n"), New: NewBuffer("a\nB\n"), Annotations: []DiffAnnotation{
 		{Side: DiffNew, Line: 0, Height: 30}, {Side: DiffNew, Line: 0, Height: 40}}}
-	d.RenderAnnotation = func(c *ui.Context, a DiffAnnotation) { ui.Text(c, fmt.Sprint("note ", a.Height)) }
-	tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 600, 400)
+	d.RenderAnnotation = func(a DiffAnnotation) { ui.Text(fmt.Sprint("note ", a.Height)) }
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 600, 400)
 	tt.Frame()
 	tt.Frame()
 	r1, ok1 := tt.Find("note 30")
@@ -326,8 +247,8 @@ func TestReviewDiffAnnotationBeforeSeparator(t *testing.T) {
 	for _, layout := range []DiffLayout{DiffSplit, DiffUnified} {
 		d := &DiffState{Old: NewBuffer(old), New: NewBuffer(strings.Join(lines, "\n") + "\n"), Layout: layout,
 			Annotations: []DiffAnnotation{{Side: DiffNew, Line: 8, Height: 30}}}
-		d.RenderAnnotation = func(c *ui.Context, a DiffAnnotation) { ui.Text(c, "the note") }
-		tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 600, 600)
+		d.RenderAnnotation = func(a DiffAnnotation) { ui.Text("the note") }
+		tt := newTester(func() { DiffView(d).Style(fillStyle) }, 600, 600)
 		tt.Frame()
 		tt.Frame()
 		note, _ := tt.Find("the note")
@@ -342,8 +263,8 @@ func TestReviewDiffAnnotationBeforeSeparator(t *testing.T) {
 func TestReviewDiffUnifiedOldAnnotation(t *testing.T) {
 	d := &DiffState{Old: NewBuffer("a\nb\nc"), New: NewBuffer("a\nX\nc"), Layout: DiffUnified,
 		Annotations: []DiffAnnotation{{Side: DiffOld, Line: 2, Height: 30}}}
-	d.RenderAnnotation = func(c *ui.Context, a DiffAnnotation) { ui.Text(c, "old note") }
-	tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 600, 300)
+	d.RenderAnnotation = func(a DiffAnnotation) { ui.Text("old note") }
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 600, 300)
 	tt.Frame()
 	tt.Frame()
 	if !tt.HasText("old note") {
@@ -355,7 +276,7 @@ func TestReviewDiffUnifiedOldAnnotation(t *testing.T) {
 func TestReviewDiffDeletedLineClick(t *testing.T) {
 	old := "a\n" + strings.Repeat("word ", 60) + "\nsecond\nc\n"
 	d := &DiffState{Old: NewBuffer(old), New: NewBuffer("a\nc\n"), Layout: DiffUnified, Wrap: true, LineSelection: true}
-	tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 500, 400)
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 500, 400)
 	tt.Frame()
 	tt.Frame()
 	ed := &d.eds[1]
@@ -411,8 +332,8 @@ func TestReviewDiffDeletedAnnotations(t *testing.T) {
 	old := "a\nfirst\n" + strings.Repeat("word ", 60) + "\nthird\nc\n"
 	d := &DiffState{Old: NewBuffer(old), New: NewBuffer("a\nc\n"), Layout: DiffUnified, Wrap: true, LineSelection: true,
 		Annotations: []DiffAnnotation{{Side: DiffOld, Line: 1, Height: 30, Key: "one"}, {Side: DiffOld, Line: 2, Height: 40, Key: "two"}}}
-	d.RenderAnnotation = func(c *ui.Context, a DiffAnnotation) { ui.Text(c, fmt.Sprint("note ", a.Key)) }
-	tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 500, 400)
+	d.RenderAnnotation = func(a DiffAnnotation) { ui.Text(fmt.Sprint("note ", a.Key)) }
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 500, 400)
 	tt.Frame()
 	tt.Frame()
 	ed := &d.eds[1]

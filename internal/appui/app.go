@@ -21,6 +21,7 @@ import (
 	"github.com/Team-Quaver/quaver-astra/internal/vault"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -41,33 +42,36 @@ type App struct {
 	Upd     *update.Client
 	upd     updateState
 	// glowNow 是本帧使用的辅色（进度条/氛围），由 buildTheme 刷新。
-	glowNow ui.Color
+	glowNow s.Color
 
-	npOpen    bool
+	npOpen    *ui.Signal[bool]
 	npQueue   bool // 正在播放页右栏显示队列（默认显示歌词）
-	queueOpen bool
+	queueOpen *ui.Signal[bool]
 	// queueJumpPending 表示下一次队列列表建出来时要定位到正在播放的歌曲。
 	// 打开停靠栏或正在播放页右栏时置位，列表找到当前曲后清掉。
 	queueJumpPending bool
-	searchOpen       bool
+	searchOpen       *ui.Signal[bool]
 	// profileOpen 是顶栏头像的下拉浮窗：个人中心只以浮窗形态存在，
 	// 负责身份、权益与退出登录，不再占用一条独立路由。
-	profileOpen  bool
-	searchDraft  string
+	profileOpen  *ui.Signal[bool]
+	searchDraft  *ui.Signal[string]
 	pendingToast string
-	volOpen      bool
-	qualityOpen  bool
+	volOpen      *ui.Signal[bool]
+	qualityOpen  *ui.Signal[bool]
 	// npMoreOpen / npQInfoOpen 是正在播放页「⋮ 菜单」与「音质胶囊浮窗」的开合。
 	// 与播放条的 qualityOpen 各管各的：音质胶囊在正在播放页只展示音频流参数
 	//（只读），切档仍只发生在播放条胶囊上，两个浮层互不联动。
-	npMoreOpen  bool
-	npQInfoOpen bool
+	npMoreOpen  *ui.Signal[bool]
+	npQInfoOpen *ui.Signal[bool]
 	// npQInfo 是音质胶囊浮窗的流参数探测缓存（后台探测、回填重绘）。
 	npQInfo qinfoProbe
 	// qualTiers 是按曲目缓存的可播档位：切档菜单只列这首歌实际拥有的音质。
-	qualTiers     songTierProbe
-	seekDragging  bool
-	seekFrac      float32
+	qualTiers    songTierProbe
+	seekDragging bool
+	seekFrac     float32
+	// barRepaint repaints the player bar without rebuilding the view, for
+	// the seek preview a drag shows while the pressed node must stay.
+	barRepaint    func()
 	probedMid     string
 	lastLyricLine int
 
@@ -101,15 +105,26 @@ type App struct {
 	splashAt   time.Time
 	splashDone bool
 
-	npList       ui.ListState // 正在播放页歌词列表
-	queueList    ui.ListState // 播放队列列表
-	reproCloseAt time.Time
+	npList    listState // 正在播放页歌词列表
+	queueList listState // 播放队列列表
+	// frame bumps on every invalidation and every frame: the whole view is
+	// one Dynamic reading it, so that the app's plain Go state drives
+	// elements as the immediate-mode view did.
+	frame         *ui.Signal[int]
+	frameStop     chan struct{}
+	dirty         atomic.Bool
+	frameAsked    atomic.Bool
+	hold          atomic.Bool
+	volSig        *ui.Signal[float64]
+	lyricScaleSig *ui.Signal[float64]
+	reproCloseAt  time.Time
 
 	// 歌词跟随：npScroll 接管列表偏移，换行时按 lyricfollow.go 的曲线缓动
 	// 滚到下一句，而不是瞬间跳位。npListRect/npShown 是上一帧的列表视口与
 	// 实际偏移，和 LayoutBounds 同口径，用来算居中目标。
-	npScroll    ui.ScrollState
+	npScroll    *ui.ScrollState
 	npListRect  ui.Rect
+	npWinH      float32 // 上次量几何时的窗口高度
 	npCoverRect ui.Rect // 上一帧封面的 LayoutBounds：歌词对齐到它的正中
 	npShown     float32 // npRowRect 这份几何对应的列表偏移
 	npPassOff   float32 // 本趟 build 开始时 npScroll.Y（即上一次布局的偏移）
@@ -119,6 +134,10 @@ type App struct {
 	// npFollowPause 是用户滚过歌词列表后的静默截止时间：在它之前换行不
 	// 自动把列表拽回当前句，好让用户找歌词、点歌词。见 lyricfollow.go。
 	npFollowPause time.Time
+	// npFollowPauseWall 是同一个静默期的墙钟副本。测试用 time.Now 检查
+	// 「刚滚过就暂停」，而 Tester 的 c.Now 是一个假时钟；两个都记，
+	// 静默期在任一截止时间到达后一起解除。
+	npFollowPauseWall time.Time
 	// npPauseWake 是已经为哪个静默截止时间排过到期唤醒，避免每帧重复排。
 	npPauseWake time.Time
 	// npScrollSeen 是上一帧结束时列表的偏移，用来认出帧与帧之间由用户
@@ -211,10 +230,21 @@ func New(base string, store *conf.Store, v *vault.Vault, version string) *App {
 		sleep:            newSystemSleepBlocker(),
 		Router:           newAppRouter("/"),
 		Covers:           NewCoverCache(),
-		queueOpen:        store.Bool("Window.QueueOpen", false),
+		queueOpen:        ui.NewSignal(store.Bool("Window.QueueOpen", false)),
+		npOpen:           ui.NewSignal(false),
+		searchOpen:       ui.NewSignal(false),
+		profileOpen:      ui.NewSignal(false),
+		searchDraft:      ui.NewSignal(""),
+		volOpen:          ui.NewSignal(false),
+		qualityOpen:      ui.NewSignal(false),
+		npMoreOpen:       ui.NewSignal(false),
+		npQInfoOpen:      ui.NewSignal(false),
 		queueJumpPending: store.Bool("Window.QueueOpen", false),
 		playlist:         map[int64]*playlistState{},
 		lastLyricLine:    -2,
+		frame:            ui.NewSignal(0),
+		npScroll:         ui.NewScrollState(),
+		frameStop:        make(chan struct{}),
 	}
 	pl := player.New(newAPIAdapter(api, a.localCacheSeed), a.newPlaybackEngine(), store)
 	a.PL = pl
@@ -237,6 +267,9 @@ func New(base string, store *conf.Store, v *vault.Vault, version string) *App {
 			// 网盘条目按 QQ 账号隔离，换账号/登出都要重拉。
 			a.cloud = cloudState{}
 		}
+		if diagEnabled {
+			diagNoteNotify()
+		}
 		a.syncSleep()
 		a.syncTray()
 		a.syncMedia()
@@ -249,6 +282,9 @@ func New(base string, store *conf.Store, v *vault.Vault, version string) *App {
 func (a *App) Close() {
 	a.closeOnce.Do(func() {
 		a.quitStarted.Store(true)
+		if a.frameStop != nil {
+			close(a.frameStop)
+		}
 		if a.media != nil {
 			a.media.Close()
 		}
@@ -297,6 +333,7 @@ func (a *App) syncSleep() {
 // Attach 绑定窗口：接上重绘通知、启动播放器与登录态刷新、跑自检钩子。
 func (a *App) Attach(win *mygo.Window) {
 	a.Win = win
+	a.startFreezeWatchdog()
 	// 首帧前窗口已经存在；先按配置铺底色，避免深色模式下等首帧时闪
 	// 一下白底。MyGo 的首帧随后覆盖，设置页切主题时会再次同步。
 	a.ApplyWindowBackground()
@@ -311,6 +348,9 @@ func (a *App) Attach(win *mygo.Window) {
 	})
 	// 启动画面从窗口就绪起算（与帧时钟同为 wall clock，首帧即 0.00s）。
 	a.splashAt = time.Now()
+	// The window's view may have run before Attach, when splashAt was zero:
+	// rebuild now so the splash layer exists and its clock starts.
+	a.invalidate()
 	a.PL.Boot()
 	a.PL.RefreshUser()
 	a.setupTray()
@@ -348,34 +388,147 @@ func WindowBackground(store *conf.Store) string {
 	}
 }
 
-// View 是窗口根视图。
-func (a *App) View(c *ui.Context) {
-	t := a.buildTheme(c)
-	c.SetTheme(t)
+func (a *App) initSignals() {
+	if a.frame == nil {
+		a.frame = ui.NewSignal(0)
+	}
+	if a.npOpen == nil {
+		a.npOpen = ui.NewSignal(false)
+	}
+	if a.queueOpen == nil {
+		v := false
+		if a.Conf != nil {
+			v = a.Conf.Bool("Window.QueueOpen", false)
+		}
+		a.queueOpen = ui.NewSignal(v)
+	}
+	if a.searchOpen == nil {
+		a.searchOpen = ui.NewSignal(false)
+	}
+	if a.profileOpen == nil {
+		a.profileOpen = ui.NewSignal(false)
+	}
+	if a.searchDraft == nil {
+		a.searchDraft = ui.NewSignal("")
+	}
+	if a.volOpen == nil {
+		a.volOpen = ui.NewSignal(false)
+	}
+	if a.qualityOpen == nil {
+		a.qualityOpen = ui.NewSignal(false)
+	}
+	if a.npMoreOpen == nil {
+		a.npMoreOpen = ui.NewSignal(false)
+	}
+	if a.npQInfoOpen == nil {
+		a.npQInfoOpen = ui.NewSignal(false)
+	}
+	if a.npScroll == nil {
+		a.npScroll = ui.NewScrollState()
+	}
+}
+
+// View 是窗口根视图。1.0 的视图只建一次；这里把整个界面放进一个
+// Dynamic，读 frame 信号，于是应用层的普通字段变化（invalidate）仍会
+// 重建界面，与 0.11 的每帧视图同义。
+func (a *App) View() {
+	a.initSignals()
+	// A frame clock keeps the immediate-mode behavior the app is written
+	// for: every frame rebuilds the Dynamic below. In a Tester, Frame and
+	// Advance drive it, so no goroutine writes signals in tests.
+	ui.OnFrame(func(ui.Frame) bool {
+		// A press owns the tree until it is released: the pointer is captured
+		// on the node it went down on, and building the view anew would take
+		// that node away, so its moves and its release would never reach the
+		// handler (a seek that never ends, a click that never clicks).
+		if a.hold.Load() || a.seekDragging {
+			// The pressed node must stay: repaint the seek preview in place
+			// instead of rebuilding the bar from beneath the pointer.
+			if a.seekDragging && a.barRepaint != nil {
+				a.barRepaint()
+			}
+			return true
+		}
+		// In a window, rebuild every frame the app asked for, so animations
+		// and playback progress move. A Tester has no main loop: its frames
+		// are the clock, and the app is written against an immediate-mode
+		// view, so every frame it drives lays the view out anew.
+		if a.Win == nil {
+			// A Tester drives the app's immediate-mode view: each frame it
+			// runs lays the view out anew, so plain Go state changes show.
+			a.dirty.Store(false)
+			a.frame.Update(func(n int) int { return n + 1 })
+			return true
+		}
+		if a.dirty.Swap(false) {
+			a.frame.Update(func(n int) int { return n + 1 })
+		}
+		return true
+	})
+	ui.Dynamic(func() {
+		// Read the state that means the whole view must be made again at
+		// the top: reads inside Children belong to the child scope, not
+		// this Dynamic.
+		a.frame.Get()
+		a.npOpen.Get()
+		a.searchOpen.Get()
+		a.profileOpen.Get()
+		a.queueOpen.Get()
+		a.volOpen.Get()
+		a.qualityOpen.Get()
+		a.npMoreOpen.Get()
+		a.npQInfoOpen.Get()
+		if a.settings.tab != nil {
+			a.settings.tab.Get()
+		}
+		if a.search.tab != nil {
+			a.search.tab.Get()
+		}
+		if a.npScroll != nil {
+			// 滚动由 ScrollView 自己跟进，跟随动画由 lyricfollow 驱动；
+			// 不要让整个视图订阅滚动位置——那会在布局后再次重建视图，
+			// 留下没有量过几何的一帧（点击/拖动全落空）。
+			ui.Untrack(func() struct{} { a.npScroll.Y(); return struct{}{} })
+		}
+		a.viewBody()
+	})
+}
+
+// initSignals makes the signals a View needs on an App built by hand
+// (tests) rather than by New; it is idempotent.
+func (a *App) viewBody() {
+	c := ui.Current()
+	t := a.buildTheme()
+	if cur := c.Theme(); cur == nil || *cur != *t {
+		c.SetTheme(t)
+	}
 	// 每帧推进路由入场时钟（页面里没有入场区块时也要走，否则路径变化会被漏掉）。
-	a.routeEnter(c)
+	a.routeEnter()
 
 	// 录制态要有尽头：离开「设置 → 快捷键」这一页、或者按下新键之前超时，
 	// 都要收回去——录制中会整段压住窗口内快捷键，放着不管等于把它们全关掉。
-	recording := a.expireRecording(c)
+	recording := a.expireRecording()
 	// 窗口内快捷键（全局那条由系统直接回调，不经过这里）。
 	if !recording {
-		a.localHotkeys(c)
+		a.localHotkeys()
 	}
 
-	if a.npOpen && c.Shortcut(0, ui.KeyEscape) {
-		// 从后往前收：先收起队列、回到歌词，再按一次才关整页。电台没有队列，
-		// 右栏恒为歌词，直接关页。
-		if a.npQueue && !a.PL.RadioActive() {
-			a.npQueue = false
-		} else {
-			a.npOpen = false
-		}
+	if a.npOpen.Get() {
+		ui.Shortcut(0, ui.KeyEscape, func() {
+			// 从后往前收：先收起队列、回到歌词，再按一次才关整页。电台没有队列，
+			// 右栏恒为歌词，直接关页。
+			if a.npQueue && !a.PL.RadioActive() {
+				a.npQueue = false
+			} else {
+				a.npOpen.Set(false)
+			}
+			a.invalidate()
+		})
 	}
 
 	// 电台没有可编辑队列：状态一旦生效就收起队列停靠。
-	if a.PL.RadioActive() && a.queueOpen {
-		a.queueOpen = false
+	if a.PL.RadioActive() && a.queueOpen.Get() {
+		a.queueOpen.Set(false)
 		a.Conf.Set("Window.QueueOpen", false)
 	}
 
@@ -384,18 +537,26 @@ func (a *App) View(c *ui.Context) {
 		a.probedMid = cur.Mid
 		a.probeCover(a.songCoverURL(cur, 300))
 	}
-	root := ui.Column(c).Fill()
+	root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))
+	root.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			a.hold.Store(true)
+		case ui.PointerRelease, ui.PointerCancel:
+			a.hold.Store(false)
+		}
+	})
 	root.Children(func() {
-		body := ui.Box(c).Grow(1).Clip()
+		body := ui.Box().Style(s.Grow(1), s.Overflow(s.Clip))
 		body.Children(func() {
-			a.mainRow(c)
-			if a.npOpen {
-				a.nowPlaying(c, t)
+			a.mainRow()
+			if a.npOpen.Get() {
+				a.nowPlaying(t)
 			} else {
 				a.npCoverIdle()
 			}
 		})
-		a.playerBar(c, t)
+		a.playerBar(t)
 	})
 
 	if a.pendingToast != "" {
@@ -404,78 +565,81 @@ func (a *App) View(c *ui.Context) {
 	}
 
 	// 启动画面盖在最上，播完自动撤层；Escape 跳过剩余动画（见 splash.go）。
-	if a.splashShow(c) {
-		if c.Shortcut(0, ui.KeyEscape) {
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+	if a.splashShow() {
+		// TODO(mygo 1.0): this handler changes a.splashAt, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		ui.Shortcut(0, ui.KeyEscape, func() {
 			a.splashAt = c.Now().Add(-splashFadeDelay)
-		}
-		a.splash(c)
+		})
+		a.splash()
 	}
 }
 
-func (a *App) mainRow(c *ui.Context) {
-	ui.Column(c).Fill().AlignItems(ui.Stretch).Children(func() {
-		a.topBar(c)
-		ui.Row(c).Grow(1).FillWidth().AlignItems(ui.Stretch).Children(func() {
-			a.routeArea(c)
+func (a *App) mainRow() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+		a.topBar()
+		ui.Row().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Stretch)).Children(func() {
+			a.routeArea()
 			// 正在播放页会把内容区整页盖住，队列这时走页面右栏；
 			// 停靠栏建了也看不见，只会白占一次列表状态。
-			if a.queueOpen && !a.npOpen {
-				a.queuePanel(c)
+			if a.queueOpen.Get() && !a.npOpen.Get() {
+				a.queuePanel()
 			}
 		})
 	})
 }
 
 // routeArea 把路由页铺进内容区。
-func (a *App) routeArea(c *ui.Context) {
-	a.Router.View(c, func(r *ui.Route) {
+func (a *App) routeArea() {
+	a.Router.View(func(r *ui.Route) {
+		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		switch {
 		case r.Match("/"):
 			r.Title("首页")
-			a.homeView(c)
+			a.homeView()
 		case r.Match("/guess"):
 			r.Title("猜你喜欢")
-			a.guessView(c)
+			a.guessView()
 		case r.Match("/daily"):
 			r.Title("每日 30 首")
-			a.dailyView(c)
+			a.dailyView()
 		case r.Match("/liked"):
 			r.Title("我喜欢")
-			a.likedView(c)
+			a.likedView()
 		case r.Match("/playlists"):
 			r.Title("歌单")
-			a.playlistsView(c)
+			a.playlistsView()
 		case r.Match("/cloud"):
 			r.Title("音乐网盘")
-			a.cloudView(c)
+			a.cloudView()
 		case r.Match("/favlists"):
 			r.Title("收藏的歌单")
-			a.favListsView(c)
+			a.favListsView()
 		case r.Match("/toplist/{id}"):
 			r.Title("排行榜")
 			id, _ := strconv.ParseInt(r.Param("id"), 10, 64)
-			a.toplistView(c, id)
+			a.toplistView(id)
 		case r.Match("/playlist/{id}"):
 			r.Title("歌单")
 			id, _ := strconv.ParseInt(r.Param("id"), 10, 64)
-			a.playlistView(c, id)
+			a.playlistView(id)
 		case r.Match("/singer/{mid}"):
 			r.Title("歌手")
-			a.singerView(c, r.Param("mid"), r.Query("name"))
+			a.singerView(r.Param("mid"), r.Query("name"))
 		case r.Match("/album/{mid}"):
 			r.Title("专辑")
-			a.albumView(c, r.Param("mid"), r.Query("name"))
+			a.albumView(r.Param("mid"), r.Query("name"))
 		case r.Match("/search"):
 			r.Title("搜索")
-			a.searchView(c, r.Query("kw"))
+			a.searchView(r.Query("kw"))
 		case r.Match("/login"):
 			r.Title("登录")
-			a.loginView(c)
+			a.loginView()
 		case r.Match("/settings"):
 			r.Title("设置")
-			a.settingsView(c)
+			a.settingsView()
 		default:
-			ui.Text(c, "页面不存在").TextColor(c.Theme().TextMuted).Padding(24)
+			ui.Text("页面不存在").Style(s.TextColor(s.Palette.TextMuted), s.Padding(24))
 		}
 	})
 }
@@ -514,18 +678,25 @@ const (
 func macTrafficOnLeft(goos string) bool { return goos == "darwin" }
 
 // backOrBrand 画返回按钮；没有历史时退回品牌音符。顶栏只此一处品牌标记。
-func (a *App) backOrBrand(c *ui.Context, t *ui.Theme) {
+func (a *App) backOrBrand(t *ui.Theme) {
 	if a.Router.CanGoBack() {
-		a.topIconBtn(c, "back", "返回", func() { a.Router.Back() })
+		a.topIconBtn("back", "返回", func() {
+			// 正在播放页是盖在内容区上的整页浮层：不收起它，路由换了
+			// 也看不见，用户只得把 NP 打开再关一次才能看到目标页。
+			a.npOpen.Set(false)
+			a.Router.Back()
+		})
 		return
 	}
-	ui.Icon(c, Icons["note"]).FontSize(fz(topIconSize)).AlignSelf(ui.Center).TextColor(t.Accent)
+	// TODO(mygo 1.0): .Style(s.TextColor(t.Accent)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Icon(Icons["note"]).Style(s.FontSize(fz(topIconSize)), s.AlignSelf(s.Center), s.TextColor(t.Accent))
 }
 
 // topNavItem 是顶部菜单的一项：只有图标，功能名放在 tooltip 与无障碍名里。
-func (a *App) topNavItem(c *ui.Context, t *ui.Theme, it navItem) {
+func (a *App) topNavItem(t *ui.Theme, it navItem) {
 	active := a.Router.Path() == it.path
-	b := ui.ButtonBase(c).Size(topNavSize, topNavSize).Radius(9).Center().Transition(hoverFade)
+	// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
+	b := ui.ButtonBase().Style(s.Width(topNavSize), s.Height(topNavSize)).Style(s.Radius(9), s.Align(s.Center), s.Justify(s.Center)).Style(hoverFade)
 	b.Children(func() {
 		size := fz(topIconSize)
 		// ∞ 在 24 网格里只有 10 单位高，按常规 17px 画会比邻居矮一截；
@@ -533,192 +704,217 @@ func (a *App) topNavItem(c *ui.Context, t *ui.Theme, it navItem) {
 		if it.icon == "guess" {
 			size = fz(21)
 		}
-		ui.Icon(c, Icons[it.icon]).FontSize(size).AlignSelf(ui.Center)
+		ui.Icon(Icons[it.icon]).Style(s.FontSize(size), s.AlignSelf(s.Center))
 	})
 	b.Tooltip(it.label)
 	b.Label(it.label)
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if active {
-		b.Background(t.Accent.Alpha(0.13))
-		b.TextColor(t.Accent)
-	} else if b.Hovered() {
-		b.Background(t.SurfaceHover)
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		b.Style(s.Background(t.Accent.Alpha(0.13)))
+		// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
+		b.Style(s.TextColor(t.Accent))
+	} else if false {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		b.Style(s.Background(t.SurfaceHover))
 	}
-	if b.Clicked() {
-		a.searchOpen = false
+	// TODO(mygo 1.0): this handler changes a.searchOpen.Get(), which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	b.OnClick(func() {
+		// 顶部导航在 NP 打开时也必须落到目标页：先收起整页浮层，
+		// 否则路由变了却仍被 NP 盖住（看起来像「点了没反应」）。
+		a.npOpen.Set(false)
+		a.searchOpen.Set(false)
 		a.Router.Push(it.path)
-	}
+	})
 }
 
 // topIconBtn 是顶栏的纯图标按钮（悬停底色 + tooltip + 无障碍名）。
-func (a *App) topIconBtn(c *ui.Context, icon, tip string, onClick func()) ui.Element {
-	t := c.Theme()
-	b := ui.ButtonBase(c).Size(topBtnSize, topBtnSize).Radius(8).Center().Transition(hoverFade)
+func (a *App) topIconBtn(icon, tip string, onClick func()) ui.Element {
+	// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
+	b := ui.ButtonBase().Style(s.Width(topBtnSize), s.Height(topBtnSize)).Style(s.Radius(8), s.Align(s.Center), s.Justify(s.Center)).Style(hoverFade)
 	b.Children(func() {
-		ui.Icon(c, Icons[icon]).FontSize(fz(topIconSize)).AlignSelf(ui.Center)
+		ui.Icon(Icons[icon]).Style(s.FontSize(fz(topIconSize)), s.AlignSelf(s.Center))
 	})
 	b.Tooltip(tip)
 	b.Label(tip)
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+	if false {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		b.Style(s.Background(s.Palette.SurfaceHover))
 	}
-	if b.Clicked() {
+	b.OnClick(func() {
 		onClick()
-	}
+	})
 	return b
 }
 
 // searchButton 是搜索入口：按钮 + 下拉浮窗，浮窗里才放输入框。
-func (a *App) searchButton(c *ui.Context, t *ui.Theme) {
-	b := a.topIconBtn(c, "search", "搜索", func() { a.searchOpen = !a.searchOpen })
-	if a.searchOpen {
-		b.Background(t.Accent.Alpha(0.13))
-		b.TextColor(t.Accent)
-		a.syncSearchHints(c)
+func (a *App) searchButton(t *ui.Theme) {
+	b := a.topIconBtn("search", "搜索", func() { a.searchOpen.Set(!a.searchOpen.Get()) })
+	if a.searchOpen.Get() {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		b.Style(s.Background(t.Accent.Alpha(0.13)))
+		// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
+		b.Style(s.TextColor(t.Accent))
+		a.syncSearchHints()
 	}
-	ui.PopoverBase(c, b, &a.searchOpen, func(panel ui.Element) {
+	ui.PopoverBase(b, a.searchOpen, func(panel ui.Element) {
 		// 右缘对齐搜索按钮，320 宽的浮窗才不会被窗口右缘裁掉。
-		panel.AttachTo(b, ui.AnchorBottomRight, ui.AnchorTopRight).Margin(8, 0, 0, 0)
-		panel.Width(320).Padding(10).Background(t.Surface).Radius(12).
-			Border(1, t.Border).Shadow(0, 10, 32, 0, ui.RGBA(0, 0, 0, 0.18))
+		panel.Style(s.Width(320), s.Padding(10), s.Background(s.Palette.Surface), s.Radius(12),
+			s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Shadow(s.BoxShadow{Y: 10, Blur: 32, Color: s.RGBA(0, 0, 0, 0.18)}))
 		panel.Children(func() {
-			sf := ui.SearchField(c, &a.searchDraft).FillWidth().AutoFocus()
+			sf := ui.SearchField(a.searchDraft)
 			sf.Label("搜索音乐")
 			sf.Placeholder("搜索音乐")
+			sf.Style(s.Width(s.Fill))
+			sf.AutoFocus()
 			items := a.visibleSearchHints()
 			a.searchHintInput(sf, items)
 			if len(items) > 0 {
-				a.searchHintList(c, items)
+				a.searchHintList(items)
 			}
 		})
-	})
+	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 8})
 }
 
 // avatarButton 是右上角的用户入口：登录后展开个人中心浮窗，未登录进登录页。
-func (a *App) avatarButton(c *ui.Context, t *ui.Theme) {
+func (a *App) avatarButton(t *ui.Theme) {
 	me := a.PL.Me()
-	b := ui.ButtonBase(c).Size(topNavSize, topNavSize).Radius(999).Center().Transition(hoverFade)
+	// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
+	b := ui.ButtonBase().Style(s.Width(topNavSize), s.Height(topNavSize)).Style(s.Radius(999), s.Align(s.Center), s.Justify(s.Center)).Style(hoverFade)
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !a.PL.LoggedIn() {
 		b.Children(func() {
-			ui.Icon(c, Icons["user"]).FontSize(fz(topIconSize)).AlignSelf(ui.Center)
+			ui.Icon(Icons["user"]).Style(s.FontSize(fz(topIconSize)), s.AlignSelf(s.Center))
 		})
 		b.Tooltip("登录")
 		b.Label("登录")
-		if b.Hovered() {
-			b.Background(t.SurfaceHover)
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+		if false {
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+			b.Style(s.Background(t.SurfaceHover))
 		}
-		if b.Clicked() {
-			a.searchOpen = false
+		b.OnClick(func() {
+			a.npOpen.Set(false)
+			a.searchOpen.Set(false)
 			a.Router.Push("/login")
-		}
+		})
 		return
 	}
 	ava := a.Covers.Get(me.Avatar, a.invalidate)
 	b.Children(func() {
-		ui.Avatar(c, me.Name, ava).Size(topAvatarSize, topAvatarSize)
+		ui.Avatar(me.Name, ava).Style(s.Width(topAvatarSize), s.Height(topAvatarSize))
 	})
 	b.Tooltip("个人中心")
 	b.Label("个人中心")
-	if a.profileOpen {
-		b.Background(t.Accent.Alpha(0.13))
-	} else if b.Hovered() {
-		b.Background(t.SurfaceHover)
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+	if a.profileOpen.Get() {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		b.Style(s.Background(t.Accent.Alpha(0.13)))
+	} else if false {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		b.Style(s.Background(t.SurfaceHover))
 	}
-	if b.Clicked() {
-		a.searchOpen = false
-		a.profileOpen = !a.profileOpen
-	}
-	a.profilePopover(c, t, b)
+	// TODO(mygo 1.0): this handler changes a.searchOpen.Get(), a.profileOpen.Get(), which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	b.OnClick(func() {
+		a.searchOpen.Set(false)
+		a.profileOpen.Set(!a.profileOpen.Get())
+	})
+	a.profilePopover(t, b)
 }
 
 // macWindowButtons 按 macOS HIG 把交通灯放在左上：关、最小化、缩放。
 // 自绘 CSD 时它们只是三枚圆点，不依赖系统标题栏。
-func (a *App) macWindowButtons(c *ui.Context) {
+func (a *App) macWindowButtons() {
 	if a.Win == nil {
 		return
 	}
-	row := ui.Row(c).AlignItems(ui.Center).Gap(8)
+	row := ui.Row().Style(s.Align(s.Center), s.Gap(8))
 	row.Children(func() {
-		a.macTrafficLight(c, "关闭", "#ff5f57", "#e0443e", "×", a.closeWindow)
-		a.macTrafficLight(c, "最小化", "#febc2e", "#d89e24", "−", func() { a.Win.Minimize() })
-		a.macTrafficLight(c, "缩放", "#28c840", "#1aab29", "+", func() { a.Win.ToggleMaximize() })
+		a.macTrafficLight("关闭", "#ff5f57", "#e0443e", "×", a.closeWindow)
+		a.macTrafficLight("最小化", "#febc2e", "#d89e24", "−", func() { a.Win.Minimize() })
+		a.macTrafficLight("缩放", "#28c840", "#1aab29", "+", func() { a.Win.ToggleMaximize() })
 	})
 }
 
 // macTrafficLight 画一枚交通灯圆点；悬停时显示 HIG 的符号。
-func (a *App) macTrafficLight(c *ui.Context, tip, fill, ring, glyph string, fn func()) {
-	b := ui.ButtonBase(c).Size(macDotHit, macDotHit).Radius(999).Center()
+func (a *App) macTrafficLight(tip, fill, ring, glyph string, fn func()) {
+	b := ui.ButtonBase().Style(s.Width(macDotHit), s.Height(macDotHit)).Style(s.Radius(999), s.Align(s.Center), s.Justify(s.Center))
 	b.Children(func() {
-		hovered := b.Hovered()
-		ui.Box(c).Size(macDotSize, macDotSize).Radius(999).
-			Background(ui.Hex(fill)).Border(1, ui.Hex(ring)).Center().Children(func() {
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+		hovered := false
+		ui.Box().Style(s.Width(macDotSize), s.Height(macDotSize)).Style(s.Radius(999), s.Background(s.Hex(fill)), s.BorderWidth(1), s.BorderColor(s.Hex(ring)), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if hovered {
-				ui.Text(c, glyph).FontSize(fz(9)).FontWeight(800).
-					TextColor(ui.RGBA(0, 0, 0, 0.62)).AlignSelf(ui.Center)
+				ui.Text(glyph).Style(s.FontSize(fz(9)), s.FontWeight(800), s.TextColor(s.RGBA(0, 0, 0, 0.62)), s.AlignSelf(s.Center))
 			}
 		})
 	})
 	b.Tooltip(tip)
 	b.Label(tip)
-	if b.Clicked() {
+	b.OnClick(func() {
 		fn()
-	}
+	})
 }
 
 // panelBg 是侧边面板/队列停靠栏的底色（与窗口底色区分开）。
-func panelBg(t *ui.Theme) ui.Color {
+func panelBg(t *ui.Theme) s.Color {
 	if t.Dark {
-		return ui.Hex("#151a16")
+		return s.Hex("#151a16")
 	}
-	return ui.Hex("#e9e3d7")
+	return s.Hex("#e9e3d7")
 }
 
 // ===== 顶栏 =====
 
-func (a *App) topBar(c *ui.Context) {
+func (a *App) topBar() {
+	c := ui.Current()
 	t := c.Theme()
-	bar := ui.Row(c).FillWidth().Height(topBarH).Padding(0, 14).Gap(6).
-		AlignItems(ui.Center).DragWindow()
+	bar := ui.Row().Style(s.Width(s.Fill), s.Height(topBarH), s.Padding(0, 14), s.Gap(6), s.Align(s.Center)).DragWindow()
 	bar.Draw(func(p *ui.Painter, r ui.Rect) {
 		p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 1, W: r.W, H: 1}, t.Border.Alpha(0.65), 0)
 	})
 	bar.Children(func() {
 		// 左组：macOS 的交通灯在最左（HIG），随后是返回/品牌图标。
 		// 左右两组等权 Grow，导航组因此落在窗口真正的中线上。
-		left := ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(8)
+		left := ui.Row().Style(s.Grow(1), s.Align(s.Center), s.Gap(8))
 		left.Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if macTrafficOnLeft(runtime.GOOS) {
-				a.macWindowButtons(c)
-				ui.Box(c).Width(2)
+				a.macWindowButtons()
+				ui.Box().Style(s.Width(2))
 			}
-			a.backOrBrand(c, t)
+			a.backOrBrand(t)
 		})
 
-		nav := ui.Row(c).AlignItems(ui.Center).Gap(2)
+		nav := ui.Row().Style(s.Align(s.Center), s.Gap(2))
 		nav.Children(func() {
 			for _, it := range navItems {
-				a.topNavItem(c, t, it)
+				a.topNavItem(t, it)
 			}
 		})
 
 		// 右组：搜索、设置、头像。非 macOS 再跟上自绘 CSD 按钮；
 		// macOS 的窗口按钮已经在左边，设置与头像留在最右。
-		right := ui.Row(c).Grow(1).Justify(ui.End).AlignItems(ui.Center).Gap(2)
+		right := ui.Row().Style(s.Grow(1), s.Justify(s.End), s.Align(s.Center), s.Gap(2))
 		right.Children(func() {
-			a.searchButton(c, t)
-			a.topIconBtn(c, "settings", "设置", func() {
-				a.searchOpen = false
+			a.searchButton(t)
+			a.topIconBtn("settings", "设置", func() {
+				a.npOpen.Set(false)
+				a.searchOpen.Set(false)
 				a.Router.Push("/settings")
 			})
-			a.avatarButton(c, t)
+			a.avatarButton(t)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if !macTrafficOnLeft(runtime.GOOS) {
-				ui.Box(c).Width(6)
-				a.windowButtons(c)
+				ui.Box().Style(s.Width(6))
+				a.windowButtons()
 			}
 		})
 	})
 }
 
-func (a *App) windowButtons(c *ui.Context) {
+func (a *App) windowButtons() {
 	// Win 为 nil 时（无头测试/启动早期）不能碰窗口 API：那些调用会被转发到
 	// 主线程执行，没有主线程就会永远等下去。
 	if a.Win == nil {
@@ -728,21 +924,27 @@ func (a *App) windowButtons(c *ui.Context) {
 		a.reproCloseAt = time.Time{}
 		a.closeWindow()
 	}
-	t := c.Theme()
+
 	mk := func(icon, tip string, danger bool, fn func()) {
-		b := ui.ButtonBase(c).Size(24, 24).Radius(12).Center()
-		b.Children(func() { ui.Icon(c, Icons[icon]).FontSize(fz(14)).AlignSelf(ui.Center) })
-		if b.Hovered() {
+		b := ui.ButtonBase().Style(s.Width(24), s.Height(24)).Style(s.Radius(12), s.Align(s.Center), s.Justify(s.Center))
+		b.Children(func() { ui.Icon(Icons[icon]).Style(s.FontSize(fz(14)), s.AlignSelf(s.Center)) })
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+		if false {
 			if danger {
-				b.Background(ui.Hex("#e81123"))
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+				b.Style(s.Background(s.Hex("#e81123")))
 			} else {
-				b.Background(t.SurfaceHover)
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+				b.Style(s.Background(s.Palette.SurfaceHover))
 			}
 		}
 		b.Tooltip(tip)
-		if b.Clicked() && a.Win != nil {
-			fn()
-		}
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		b.OnClick(func() {
+			if a.Win != nil {
+				fn()
+			}
+		})
 	}
 	mk("winMin", "最小化", false, func() { a.Win.Minimize() })
 	if a.Win.IsMaximized() {
@@ -754,10 +956,61 @@ func (a *App) windowButtons(c *ui.Context) {
 }
 
 // invalidate 是给异步回调用的重绘入口。
-func (a *App) invalidate() {
-	if a.Win != nil {
-		a.Win.Update(func() {})
+// animationFrame 请求下一帧（16ms 后重建一次），同一时刻只有一个请求在飞。
+// 视图是即时模式的：每处动画都在构建时排一个 16ms 定时器，而一次重建会把
+// 它们全部再排一遍；排进来的定时器到期又各自触发一次重建——重建数与定时器数
+// 互相放大，界面很快就被每秒几百次重建压住（看着像卡死）。合并成一个在飞的
+// 请求后，动画仍是每帧一次，速率却封顶在每秒 60 帧。
+func (a *App) animationFrame() {
+	if a.frameAsked.Swap(true) {
+		return
 	}
+	ui.Current().After(16*time.Millisecond, func() {
+		a.frameAsked.Store(false)
+		a.invalidate()
+	})
+}
+
+func (a *App) invalidate() {
+	if diagEnabled {
+		diagNoteInvalidate()
+	}
+	if a.frame == nil {
+		return
+	}
+	a.dirty.Store(true)
+	// A pointer press owns the element it went down on. Rebuilding the tree
+	// while it is held replaces that element, and the release that should
+	// click it or finish a drag never reaches the handler. The dirty flag
+	// stays set, and the release calls invalidate again.
+	if a.hold.Load() || a.seekDragging {
+		return
+	}
+	bump := func() { a.frame.Update(func(n int) int { return n + 1 }) }
+	if a.Win != nil {
+		a.Win.Update(func() { a.dirty.Store(false); bump() })
+		return
+	}
+	// A Tester has no main loop of its own: only mark the view for the next
+	// frame it drives. Rebuilding here, as timers may call this outside a
+	// frame, leaves the new tree unlaid until the next one, and events that
+	// arrive before it (a press after a drag) hit nothing.
+	if onViewThread() {
+		a.dirty.Store(true)
+		return
+	}
+}
+
+// onViewThread reports whether the caller can write signals: inside a
+// view, a handler, an effect or a frame, where ui.Current is available.
+func onViewThread() (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	_ = ui.Current()
+	return true
 }
 
 // isCreatedPlaylist 报告 id 是否是当前登录用户自建的歌单。
@@ -816,7 +1069,7 @@ func (a *App) maybeSelfCheck() {
 				songs := toPlayerSongs(res.Songs)
 				if len(songs) > 0 {
 					a.playListNow(songs, 0)
-					a.npOpen = true
+					a.npOpen.Set(true)
 					a.npQueue = false
 				}
 			})
@@ -826,9 +1079,17 @@ func (a *App) maybeSelfCheck() {
 		go func() {
 			time.Sleep(4 * time.Second)
 			a.update(func() {
-				a.npOpen = false
+				a.npOpen.Set(false)
 				a.reproCloseAt = time.Now().Add(100 * time.Millisecond)
 			})
+		}()
+	}
+	if os.Getenv("QUAVER_REPRO_OPEN_NP") == "1" {
+		// 复现钩子：不起新歌，只把「正在播放」页打开，用来在真实窗口上
+		// 观察歌词页的卡死/崩溃。
+		go func() {
+			time.Sleep(4 * time.Second)
+			a.update(func() { a.npOpen.Set(true) })
 		}()
 	}
 	if shot := os.Getenv("QUAVER_SCREENSHOT"); shot != "" && a.Win != nil {

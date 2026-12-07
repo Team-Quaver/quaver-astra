@@ -8,29 +8,38 @@ a bar fades or frosts under ([Scroll edges](#scroll-edges)), and blurs
 what is under an element without the glass, evenly or fading along a
 gradient ([Blur](#blur)). MyGo draws them with the plugin's shaders, on
 the GPU or the CPU, so they look the same on macOS, Windows and Linux. It
-is all Go: no JavaScript package, and nothing to `mygo.Use`. The
-`examples/liquid-glass` app shows it: merged panes and an interactive
-button beside a web page under the system's glass.
+is all Go: no JavaScript package, and nothing to `mygo.Use`. The `examples/liquid-glass` app shows it: interactive buttons, scroll
+edges, clarity, blur, and the system's glass over a web page.
 
 ```go
-import "github.com/egoist/mygo/plugins/glass"
+import (
+	"github.com/egoist/mygo/plugins/glass"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
-ui.Row(c).Padding(8, 16).Gap(8).Radius(22).Material(glass.Glass{}).Children(func() {
-	ui.Text(c, "On glass")
-})
+ui.Row().Style(s.Padding(8, 16), s.Gap(8), s.Radius(22)).
+	Material(glass.Glass{}).
+	Children(func() {
+		ui.Text("On glass")
+	})
 ```
 
 `glass.Glass` is a material (`ui.Material`): `Material` fills the element
 with it in place of a background, and its `Radius` is its shape; its
-children draw on it. What shows through is what was painted under it in
+children draw on it. Use `Element.MaterialFunc` when the material changes
+with a signal. What shows through is what was painted under it in
 the same window: the elements before it, as content that scrolls under a
-toolbar placed over it with `Absolute`, and other glass.
+toolbar placed over it with `s.Position(s.Absolute)`, and other glass.
 
 ```go
-ui.Box(c).Fill().Children(func() {
-	ui.Scroll(c).Fill().Padding(64, 16, 16).ScrollbarInsets(64, 0, 0).Children(func() { /* ... */ })
+ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(64, 16, 16, 16)).Children(func() { /* ... */ })
 	// The toolbar floats over the content, which scrolls under it.
-	ui.Row(c).Absolute().Top(12).Left(12).Right(12).Padding(6).Radius(26).Material(glass.Glass{}).Children(func() {
+	ui.Row().Style(
+		s.Position(s.Absolute), s.Top(12), s.Left(12), s.Right(12),
+		s.Padding(6), s.Radius(26),
+	).Material(glass.Glass{}).Children(func() {
 		// ...
 	})
 })
@@ -46,20 +55,25 @@ ui.Box(c).Fill().Children(func() {
   photos and video, where what is on it brings its own contrast.
 
 `Tint` colors the glass toward a color, by its alpha, as a prominent
-button: `glass.Glass{Tint: t.Accent}`, with text in `t.AccentText`.
-`Interactive` makes the glass grow a little while it is pressed, as
-AppKit's interactive glass does on macOS 27: about 1.1 DIPs left and
+button: `glass.Glass{Tint: s.Palette.Accent}`, with text in
+`s.Palette.AccentText`. `Interactive` makes the glass grow a little while
+the element (or what is inside it) is pressed and lights its rim on hover,
+as AppKit's interactive glass does on macOS 27: about 1.1 DIPs left and
 right and 0.45 above and below, whatever its size, within 150 ms. AppKit
 stretches the content too, by a pixel or so, which the children here are
-not.
+not. A press reaches an element that takes presses, such as one with
+`OnClick`:
 
 ```go
-done := ui.Row(c).Padding(8, 16).Radius(20).Material(glass.Glass{Tint: t.Accent, Interactive: true}).Children(func() {
-	ui.Text(c, "Done").Bold().TextColor(t.AccentText)
-})
-if done.Clicked() {
-	// ...
-}
+ui.Row().Style(s.Padding(8, 16), s.Radius(20)).
+	Role(ui.RoleButton).Focusable().
+	Material(glass.Glass{Tint: s.Palette.Accent, Interactive: true}).
+	OnClick(func() {
+		// ...
+	}).
+	Children(func() {
+		ui.Text("Done").Style(s.FontWeight(s.Bold), s.TextColor(s.Palette.AccentText))
+	})
 ```
 
 `Clarity`, from 0 to 1, makes panes as large as sidebars and inspectors
@@ -77,27 +91,28 @@ rim and curves the bezel.
 In a drawing, `glass.Paint(p, r, radius, g)` paints a pane of glass over
 what the painter painted before it.
 
-
 ## Merged panes
 
-`glass.Group` puts a row of elements on one glass surface, as AppKit's
+`glass.NewGroup` makes a row of elements on one glass surface, as AppKit's
 `NSGlassEffectContainerView` does: panes that nearly touch blend into one,
-with one bezel around the whole surface, and separate when they move
-apart.
+with one bezel around the whole surface, and separate as they move apart.
 
 ```go
-g := glass.NewGroup(c)
-g.Radius = 22
-g.Gap(6).Children(func() {
-	g.Pane(ui.Box(c).Size(76, 44).Center().Children(func() { ui.Text(c, "Cut") }))
-	g.Pane(ui.Box(c).Size(76, 44).Center().Children(func() { ui.Text(c, "Copy") }))
+cut := s.Of(s.Width(76), s.Height(44), s.Align(s.Center), s.Justify(s.Center))
+
+g := glass.NewGroup(glass.Group{Radius: 22})
+g.Style(s.Gap(6)).Children(func() {
+	g.Pane(ui.Box().Style(cut).Children(func() { ui.Text("Cut") }))
+	g.Pane(ui.Box().Style(cut).Children(func() { ui.Text("Copy") }))
 })
 ```
 
-`Merge`, 24 DIPs by default, is how smoothly the panes blend: it bridges
-panes up to about 12 DIPs apart, and 0 keeps them apart. A group holds up
-to 8 panes. The elements are an ordinary row's and keep their own
-backgrounds, borders and hit areas; the glass paints behind them.
+`Merge`, 24 DIPs when 0, is how smoothly the panes blend: it bridges panes
+up to about 12 DIPs apart, and a negative `Merge` keeps them apart. A
+group holds up to 8 panes. The elements are an ordinary row's and keep
+their own backgrounds, borders and hit areas; the glass paints behind
+them, and follows them as they lay out anew, as a gap a signal animates
+moves them.
 
 ## Native glass over a web view
 
@@ -105,8 +120,10 @@ On macOS 26 and later, `Glass{Native: true}` asks for the system's
 `NSGlassEffectView` instead of the shader:
 
 ```go
-ui.Row(c).Absolute().Top(0).Left(0).Right(0).Height(60).Radius(18).
-	Material(glass.Glass{Native: true})
+ui.Row().Style(
+	s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
+	s.Height(60), s.Radius(18),
+).Material(glass.Glass{Native: true})
 ```
 
 The system's glass is placed under the window's content and above a
@@ -134,12 +151,16 @@ of controls, so that they stand out from it, as SwiftUI's `safeAreaBar`
 with `scrollEdgeEffectStyle` draws it:
 
 ```go
-ui.Box(c).Fill().Children(func() {
-	ui.Scroll(c).Fill().Padding(64, 16, 16).ScrollbarInsets(64, 0, 0).Children(func() { /* ... */ })
+ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(64, 16, 16, 16)).Children(func() { /* ... */ })
 	// The content fades into the background under the bar.
-	ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(74).PassThrough().Material(glass.ScrollEdge{})
+	ui.Box().Style(
+		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Height(74),
+	).Material(glass.ScrollEdge{})
 	// Buttons of glass float over it.
-	ui.Row(c).Absolute().Top(12).Left(12).Right(12).Gap(6).PassThrough().Children(func() {
+	ui.Row().Style(
+		s.Position(s.Absolute), s.Top(12), s.Left(12), s.Right(12), s.Gap(6),
+	).Children(func() {
 		// ...
 	})
 })
@@ -156,8 +177,8 @@ ui.Box(c).Fill().Children(func() {
 
 `Bottom` puts the bar at the element's bottom, and `Background` sets what
 the content scrolls over, the theme's `Background` unless set. Paint the
-edge before what floats on it, and let `PassThrough` take the pointer to
-the content.
+edge before what floats on it; an element without pointer handlers lets
+clicks and scrolls pass through to the content under it.
 
 They are macOS 27's, measured from SwiftUI's over test patterns: in its
 layers, a soft edge replays the window's background under a gradient mask
@@ -184,24 +205,26 @@ not show. Under a bar, content then blurs the most at its edge, and less
 and less further from it.
 
 ```go
-ui.Box(c).Fill().Children(func() {
-	ui.Scroll(c).Fill().Padding(64, 16, 16).ScrollbarInsets(88, 0, 0).Children(func() { /* ... */ })
+ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(64, 16, 16, 16)).Children(func() { /* ... */ })
 	// What scrolls under the toolbar blurs, the more the nearer the top.
-	ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(88).PassThrough().
-		Material(glass.Blur{Radius: 6, Mask: &ui.LinearGradient{
-			From: ui.RGB(0, 0, 0), To: ui.Transparent, Angle: 180, Start: 0.3, End: 1,
-		}})
+	ui.Box().Style(
+		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Height(88),
+	).Material(glass.Blur{Radius: 6, Mask: &ui.LinearGradient{
+		From: s.RGB(0, 0, 0), To: s.Transparent, Angle: 180, Start: 0.3, End: 1,
+	}})
 	// Buttons of glass float over it.
-	ui.Row(c).Absolute().Top(12).Left(12).Right(12).Gap(6).PassThrough().Children(func() {
+	ui.Row().Style(
+		s.Position(s.Absolute), s.Top(12), s.Left(12), s.Right(12), s.Gap(6),
+	).Children(func() {
 		// ...
 	})
 })
 ```
 
 Here the blur is whole over the top 30% of the strip and fades out below,
-`PassThrough` lets the pointer reach the content under the strip and
-around the buttons, and `ScrollbarInsets` starts the scroll bar below the
-strip, as AppKit starts a scroller below its toolbar's edge effect. Paint the blur before what floats on it: glass over
+and the strip (which has no pointer handlers) lets the pointer reach the
+content under it. Paint the blur before what floats on it: glass over
 it shows the blurred content through. `Start` and `End` place the
 gradient's colors along it, as everywhere; leaving `End` 0 puts both at
 `Start`, a hard edge.
@@ -249,6 +272,3 @@ reaches around it. A
 progressive blur does this for each of its steps, where each shows: on
 the CPU, a strip of 1360×176 pixels blurred by 24 takes 9 ms on an M5
 fading, 1.7 evenly, and on the GPU a few small passes for each step.
-
-A single material is a rounded rectangle. `glass.Group` merges up to 8
-panes of it, as AppKit's `NSGlassEffectContainerView` does.

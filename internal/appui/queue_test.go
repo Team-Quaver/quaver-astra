@@ -119,11 +119,11 @@ func TestQueueDockSlidesInFromRight(t *testing.T) {
 	app.PL.EnqueueMany([]player.Song{
 		{Mid: "m2", Title: "七里香", Artists: "周杰伦", Interval: 269},
 	})
-	app.npOpen = false
+	app.npOpen.Set(false)
 	tester.Advance(450 * time.Millisecond)
 	tester.Frame()
 
-	app.queueOpen = true
+	app.queueOpen.Set(true)
 	tester.Frame()
 	start, ok := tester.Find("播放列表 · 2 首")
 	if !ok {
@@ -151,7 +151,8 @@ func TestQueueReopensAtCurrentSong(t *testing.T) {
 	}
 	const current = 25
 	app.PL.PlayList(songs, current)
-	app.npOpen = false
+	app.invalidate()
+	app.npOpen.Set(false)
 	tester.Frame()
 	tester.Advance(450 * time.Millisecond)
 	tester.Frame()
@@ -188,9 +189,9 @@ func TestQueueReopensAtCurrentSong(t *testing.T) {
 // 而且回到顶栏下方的停靠栏——右栏只是队列在播放页上的形态。
 func TestQueueFallsBackToDockWhenNowPlayingCloses(t *testing.T) {
 	app, tester := queueNPApp(t)
-	app.queueOpen = true
+	app.queueOpen.Set(true)
 
-	app.npOpen = false
+	app.npOpen.Set(false)
 	tester.Frame()
 	// 停靠栏从右缘外侧滑入，等它落定再找位置/点击。
 	tester.Advance(400 * time.Millisecond)

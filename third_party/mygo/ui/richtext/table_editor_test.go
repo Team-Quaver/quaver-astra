@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
@@ -56,8 +57,8 @@ func sized(t Text) Text {
 	return TextOf(paras...)
 }
 
-// rowCells returns the cells of each row, as the text says them.
-func rowCells(t Text) [][]string {
+// tableCells returns the cells of each row, as the text says them.
+func tableCells(t Text) [][]string {
 	var out [][]string
 	for _, p := range t.Paragraphs() {
 		if p.Style.Row != NoRow {
@@ -69,7 +70,7 @@ func rowCells(t Text) [][]string {
 
 func TestATableIsEditedAsCells(t *testing.T) {
 	doc := NewDocument(sized(ParseMarkdown(scheduleMD)))
-	tt := ui.NewTester(func(c *ui.Context) { Editor(c, doc).Fill() }, 900, 560)
+	tt := tableTester(t, doc, 900, 560)
 	tt.Frame()
 	shoot(t, tt, "table-light")
 
@@ -91,23 +92,23 @@ func TestATableIsEditedAsCells(t *testing.T) {
 	r, _ := doc.CaretRect()
 	doc.SetSelection(0, 0)
 	tt.Frame()
-	tt.ClickAt(r.X+4, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + 4, Y: r.Y + r.H/2})
 	tt.Type("!")
-	if got := rowCells(doc.Text())[1][1]; got != "Welcome & coffee!" {
+	if got := tableCells(doc.Text())[1][1]; got != "Welcome & coffee!" {
 		t.Fatalf("typed in the cell clicked: %q", got)
 	}
 
 	// Tab: the end of the next cell.
 	tt.Key(0, ui.KeyTab)
 	tt.Type(" (ask)")
-	if got := rowCells(doc.Text())[1][2]; !strings.HasSuffix(got, "Wi-Fi on the back (ask)") {
+	if got := tableCells(doc.Text())[1][2]; !strings.HasSuffix(got, "Wi-Fi on the back (ask)") {
 		t.Fatalf("Tab to the next cell: %q", got)
 	}
 	// Shift-Tab twice: the first cell.
 	tt.Key(ui.Shift, ui.KeyTab)
 	tt.Key(ui.Shift, ui.KeyTab)
 	tt.Type("~")
-	if got := rowCells(doc.Text())[1][0]; got != "9:00~" {
+	if got := tableCells(doc.Text())[1][0]; got != "9:00~" {
 		t.Fatalf("Shift-Tab back: %q", got)
 	}
 
@@ -138,7 +139,7 @@ func TestATableIsEditedAsCells(t *testing.T) {
 	tt.Frame()
 	tt.Key(0, ui.KeyDown)
 	tt.Type("^")
-	if got := rowCells(doc.Text())[1][0]; !strings.Contains(got, "^") {
+	if got := tableCells(doc.Text())[1][0]; !strings.Contains(got, "^") {
 		t.Fatalf("Down from the header: %q", got)
 	}
 	// Down from a cell of one line in a row two lines tall (its Notes
@@ -149,14 +150,14 @@ func TestATableIsEditedAsCells(t *testing.T) {
 	tt.Frame()
 	tt.Key(0, ui.KeyDown)
 	tt.Type("~")
-	if got := rowCells(doc.Text())[2][1]; !strings.Contains(got, "~") {
-		t.Fatalf("Down from a short cell in a tall row: %q", rowCells(doc.Text()))
+	if got := tableCells(doc.Text())[2][1]; !strings.Contains(got, "~") {
+		t.Fatalf("Down from a short cell in a tall row: %q", tableCells(doc.Text()))
 	}
 	tt.Key(0, ui.KeyBackspace)
 	tt.Key(0, ui.KeyUp)
 	tt.Type("@")
-	if got := rowCells(doc.Text())[1][1]; !strings.Contains(got, "@") {
-		t.Fatalf("Up back to the tall row: %q", rowCells(doc.Text()))
+	if got := tableCells(doc.Text())[1][1]; !strings.Contains(got, "@") {
+		t.Fatalf("Up back to the tall row: %q", tableCells(doc.Text()))
 	}
 	tt.Key(0, ui.KeyBackspace)
 
@@ -165,7 +166,7 @@ func TestATableIsEditedAsCells(t *testing.T) {
 	doc.SetSelection(rs+2, rs+len([]rune("9:30\tKey")))
 	tt.Frame()
 	tt.Key(0, ui.KeyBackspace)
-	cells := rowCells(doc.Text())
+	cells := tableCells(doc.Text())
 	if len(cells[2]) != 3 || cells[2][0] != "9:" || cells[2][1] != "note" {
 		t.Fatalf("deleted across cells: %q", cells[2])
 	}
@@ -180,7 +181,7 @@ func TestATableIsEditedAsCells(t *testing.T) {
 	tt.Key(0, ui.KeyEnter)
 	tt.Key(0, ui.KeyEnter)
 	tt.Type("Notes under the table")
-	cells = rowCells(doc.Text())
+	cells = tableCells(doc.Text())
 	if len(cells) != 4 || cells[3][0] != "10:30" || len(cells[3]) != 3 {
 		t.Fatalf("rows after Tab and Enter: %q", cells)
 	}
@@ -193,7 +194,7 @@ func TestATableIsEditedAsCells(t *testing.T) {
 	shoot(t, tt, "table-composing")
 	tt.Compose("", 0)
 	tt.Type("会议")
-	if got := rowCells(doc.Text())[2][0]; got != "9:会议" {
+	if got := tableCells(doc.Text())[2][0]; got != "9:会议" {
 		t.Fatalf("composed in a cell: %q", got)
 	}
 	tt.Frame()
@@ -211,9 +212,7 @@ func TestATableIsEditedAsCells(t *testing.T) {
 	if got := doc.Text().Markdown(); got != sized(ParseMarkdown(scheduleMD)).Markdown() {
 		t.Fatalf("undone:\n%s", got)
 	}
-	tt.SetDark(true)
-	tt.Frame()
-	shoot(t, tt, "table-dark")
+	shoot(t, tt, "table-undone")
 }
 
 // TestATableKeepsItsShape pastes into a table and deletes the empty
@@ -224,10 +223,8 @@ func TestATableKeepsItsShape(t *testing.T) {
 	}
 	empty := Paragraph{}
 	doc := NewDocument(TextOf(empty, row(HeaderRow, "a\tb"), row(BodyRow, "1\t2"), empty))
-	tt := ui.NewTester(func(c *ui.Context) { Editor(c, doc).Fill() }, 600, 300)
+	tt := tableTester(t, doc, 600, 300)
 	tt.Frame()
-	tt.Press(300, 150)
-	tt.Release(300, 150)
 	styles := func() (out []TableRow) {
 		for _, p := range doc.Text().Paragraphs() {
 			out = append(out, p.Style.Row)
@@ -242,7 +239,7 @@ func TestATableKeepsItsShape(t *testing.T) {
 	tt.Frame()
 	tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.HTML, []byte("<p><b>x</b></p><p>y\tz</p>")), transfer.Bytes(transfer.Text, []byte("x\ny\tz")))))
 	tt.Key(ui.Cmd, ui.KeyV)
-	if got := rowCells(doc.Text())[1]; len(got) != 2 || got[0] != "1x\u2028y z" || got[1] != "2" {
+	if got := tableCells(doc.Text())[1]; len(got) != 2 || got[0] != "1x\u2028y z" || got[1] != "2" {
 		t.Fatalf("pasted in a cell: %q", got)
 	}
 	if a := doc.Text().AttributesAt(end); a.Weight != 700 {
@@ -272,7 +269,7 @@ func TestATableKeepsItsShape(t *testing.T) {
 	if got := styles(); len(got) != 2 || got[0] != HeaderRow || got[1] != BodyRow {
 		t.Fatalf("Backspace at the header's start: %v", got)
 	}
-	if got := rowCells(doc.Text()); len(got[0]) != 2 || len(got[1]) != 2 {
+	if got := tableCells(doc.Text()); len(got[0]) != 2 || len(got[1]) != 2 {
 		t.Fatalf("cells: %q", got)
 	}
 }
@@ -287,13 +284,12 @@ func TestATableLooksAsTheThemeSays(t *testing.T) {
 	}
 	draw := func(th *Theme) drawn {
 		doc := NewDocument(text)
-		var boxes []ParagraphBox
-		tt := ui.NewTester(func(c *ui.Context) {
-			boxes = doc.VisibleParagraphs()
-			EditorBase(c, doc, EditorOptions{Font: ui.Font{Size: 10}, Theme: th}).Fill()
+		tt := ui.NewTester(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				EditorBase(doc, EditorOptions{FontSize: 10, Theme: th})
+			})
 		}, 300, 300)
-		tt.Frame()
-		tt.Frame()
+		boxes := doc.VisibleParagraphs()
 		if len(boxes) != 4 {
 			t.Fatalf("%d paragraphs in view: %+v", len(boxes), boxes)
 		}
@@ -307,7 +303,7 @@ func TestATableLooksAsTheThemeSays(t *testing.T) {
 		return drawn{gap(0), gap(1), gap(2), h.Height, at(4, h.Top+h.Height/2), at(0.5, h.Top+h.Height/2)}
 	}
 	def := draw(nil)
-	red, blue := ui.RGB(220, 0, 0), ui.RGB(0, 0, 220)
+	red, blue := style.RGB(220, 0, 0), style.RGB(0, 0, 220)
 	got := draw(&Theme{TableSpacing: 2, TableCellPadding: [2]float32{0.6, 1.4}, TableHeaderBackground: red, TableBorder: blue})
 	if !near(got.above-def.above, 14) || !near(got.below-def.below, 14) {
 		t.Errorf("a TableSpacing of 2 ems against 0.6 at 10 DIPs: the room above went from %v to %v, below from %v to %v, want 14 more", def.above, got.above, def.below, got.below)
@@ -332,12 +328,12 @@ func TestATableLooksAsTheThemeSays(t *testing.T) {
 func tableDoc(t *testing.T) (*Document, *ui.Tester) {
 	t.Helper()
 	doc := NewDocument(ParseMarkdown("Before.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n\nAfter."))
-	tt := ui.NewTester(func(c *ui.Context) { Editor(c, doc).Fill() }, 600, 400)
+	tt := tableTester(t, doc, 600, 400)
 	tt.Frame()
-	if got := len(rowCells(doc.Text())); got != 3 {
+	if got := len(tableCells(doc.Text())); got != 3 {
 		t.Fatalf("%d rows", got)
 	}
-	tt.ClickAt(300, 380) // the keyboard's, below the text
+	tt.ClickAt(ui.Point{X: 300, Y: 380}) // the keyboard's, below the text
 	return doc, tt
 }
 
@@ -376,9 +372,9 @@ func TestATableGoesFromTheKeyboard(t *testing.T) {
 	}
 	t.Run("a table alone, select all, Delete", func(t *testing.T) {
 		doc := NewDocument(ParseMarkdown("| a | b |\n| --- | --- |\n| 1 | 2 |"))
-		tt := ui.NewTester(func(c *ui.Context) { Editor(c, doc).Fill() }, 600, 400)
+		tt := tableTester(t, doc, 600, 400)
 		tt.Frame()
-		tt.ClickAt(300, 380)
+		tt.ClickAt(ui.Point{X: 300, Y: 380})
 		tt.Key(ui.Cmd, ui.KeyA)
 		tt.Key(0, ui.KeyBackspace)
 		if got := doc.Text().String(); got != "" {
@@ -397,7 +393,7 @@ func TestATableGoesFromTheKeyboard(t *testing.T) {
 		}
 		noRows(t, "deleted", doc.Text())
 		doc.Undo()
-		if got := len(rowCells(doc.Text())); got != 3 {
+		if got := len(tableCells(doc.Text())); got != 3 {
 			t.Fatalf("undone: %d rows", got)
 		}
 	})
@@ -418,15 +414,15 @@ func TestATableGoesFromTheKeyboard(t *testing.T) {
 		doc.SetSelection(text.paraStart(2), text.paraStart(3)+1) // "1\t2\n3"
 		tt.Frame()
 		tt.Key(0, ui.KeyBackspace)
-		if got := rowCells(doc.Text()); len(got) != 3 || strings.Join(got[1], "|") != "|" || strings.Join(got[2], "|") != "|4" {
+		if got := tableCells(doc.Text()); len(got) != 3 || strings.Join(got[1], "|") != "|" || strings.Join(got[2], "|") != "|4" {
 			t.Fatalf("rows %q", got)
 		}
 	})
 	t.Run("an empty header alone, Enter", func(t *testing.T) {
 		doc := NewDocument(TextOf(para("Before."), rowPara(ParagraphStyle{Row: HeaderRow, Columns: "--"}, Run{Text: "\t"}), para("After.")))
-		tt := ui.NewTester(func(c *ui.Context) { Editor(c, doc).Fill() }, 600, 400)
+		tt := tableTester(t, doc, 600, 400)
 		tt.Frame()
-		tt.ClickAt(300, 380)
+		tt.ClickAt(ui.Point{X: 300, Y: 380})
 		at := doc.Text().paraStart(1)
 		doc.SetSelection(at, at)
 		tt.Frame()
@@ -444,7 +440,7 @@ func TestATableGoesFromTheKeyboard(t *testing.T) {
 // a long table's from its first rows only.
 func TestATablesColumns(t *testing.T) {
 	doc, tt := tableDoc(t)
-	v := doc.shownIn.Value()
+	v := doc.shown
 	if len(v.tables) != 1 {
 		t.Fatalf("tables laid out: %+v", v.tables)
 	}
@@ -484,10 +480,18 @@ func TestATablesColumns(t *testing.T) {
 	// Rows at another depth of quotation are another table.
 	quoted := ParseMarkdown("| a | b |\n| --- | --- |\n| 1 | 2 |\n\n> | c |\n> | --- |\n> | 3 |")
 	doc = NewDocument(quoted)
-	tt = ui.NewTester(func(c *ui.Context) { Editor(c, doc).Fill() }, 600, 400)
+	tt = tableTester(t, doc, 600, 400)
 	tt.Frame()
-	if v := doc.shownIn.Value(); len(v.tables) != 2 || v.tables[0].z != 1 || v.tables[1].a != 2 {
+	if v := doc.shown; len(v.tables) != 2 || v.tables[0].z != 1 || v.tables[1].a != 2 {
 		t.Errorf("tables %+v, want rows 0-1 and 2-3", v.tables)
+	}
+	// Each row finds its table's columns, asked for in any order.
+	v = doc.shown
+	for _, p := range []int{3, 0, 2, 1, 3} {
+		ts := v.tableWidths(doc.Text(), p, v.width)
+		if ts == nil || ts.a > p || p > ts.z {
+			t.Errorf("row %d found the columns of %+v", p, ts)
+		}
 	}
 
 	// A long table measures its first measuredRows rows.
@@ -497,9 +501,17 @@ func TestATablesColumns(t *testing.T) {
 		md.WriteString("| " + strings.Repeat("9", i%7+1) + " | row |\n")
 	}
 	doc = NewDocument(ParseMarkdown(md.String()))
-	tt = ui.NewTester(func(c *ui.Context) { Editor(c, doc).Fill() }, 600, 400)
+	tt = tableTester(t, doc, 600, 400)
 	tt.Frame()
-	if v := doc.shownIn.Value(); len(v.natural) != measuredRows {
+	if v := doc.shown; len(v.natural) != measuredRows {
 		t.Errorf("a table of 301 rows measured %d of them, want %d", len(v.natural), measuredRows)
 	}
+}
+
+// tableTester shows an editor of doc in a window of w×h, with the focus.
+func tableTester(t *testing.T, doc *Document, w, h float32) *ui.Tester {
+	t.Helper()
+	tt, _ := editorTester(t, doc, w, h)
+	focusEditor(t, tt)
+	return tt
 }

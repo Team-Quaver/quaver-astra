@@ -97,9 +97,10 @@ go run ./cmd/mygo native build ./pkg       # its libraries for every platform, i
 go generate ./plugins/terminal             # build libghostty-vt for every platform (with Zig), write Ghostty's themes
 go generate ./internal/gpu/d3d11           # recompile the Direct3D shader (on Windows)
 go generate ./internal/gpu/metal           # recompile the Metal shader (on macOS, with Xcode)
+go generate ./internal/gpu/vulkan          # recompile the Vulkan shaders to SPIR-V (with glslangValidator)
 go generate ./cmd/mygo                     # the Mandarin readings of slugs (cmd/mygo/pinyin.bin), from Unicode's Unihan
 go generate ./internal/l10n                # MyGo's own strings: their functions, and the packages of translations in locales/
-go generate ./plugins/glass                # recompile the glass plugin's shaders (on macOS, and on Windows)
+go generate ./plugins/glass                # recompile the glass plugin's shaders (on macOS, on Windows, and on Linux to SPIR-V with glslangValidator)
 bun run --cwd website dev                  # the website, with docs/ at /docs (see website/README.md)
 bun scripts/bench.ts run [--e2e]           # benchmarks and app sizes, medians of 6 runs (CI: bench.yml, /measures)
 go run ./benchmarks/run -out benchmarks/results.json  # MyGo, GPUI, GPUI Fast and egui on the same apps, for /benchmarks (opens windows, on a real Mac)
@@ -140,8 +141,8 @@ Windows GUI tests need Windows with the WebView2 Runtime (a GitHub Actions
   `TestKotlinUpToDate` checks the committed Kotlin.
 - Official plugins live in `plugins/<name>`: the Go package and its npm
   package (`@mygo-plugins/<name>`) side by side, released with
-  mygo-runtime's version. The updater plugin is Go only; its `native`
-  package draws the update window in native UI. The terminal plugin is Go
+  mygo-runtime's version. The updater plugin is Go only, its update
+  window drawn in native UI (no webview). The terminal plugin is Go
   only too, for native UI, with libghostty-vt loaded through purego. Its
   `native/` (a Zig package pinning Ghostty's commit) is a native library
   like any: `mygo-plugin.json` names its published builds (release assets
@@ -156,7 +157,8 @@ Windows GUI tests need Windows with the WebView2 Runtime (a GitHub Actions
   the same SQLite version and options. The glass
   plugin is Go only too, an effect of the renderers (`scene.Effect`): its
   shader in Metal, HLSL and GLSL with a CPU twin that must draw the same
-  pixels, compiled ahead of time by `go generate` on macOS and Windows.
+  pixels, compiled ahead of time by `go generate` on macOS and Windows,
+  and to SPIR-V with glslangValidator for Vulkan on Linux.
   The game plugin is Go only too, what games need beyond what apps do,
   opt-in, kept out of core `ui`: a game loop and a camera for native UI,
   and `plugins/game/gamepad`, which reads controllers. The loading plugin
@@ -185,7 +187,7 @@ Windows GUI tests need Windows with the WebView2 Runtime (a GitHub Actions
   The render plugin is Go only too: videos of native UI, built frame by
   frame by `ui.Recorder` at the video's times, drawn by the GPU
   renderers' frame targets (`metal.Frames`, `d3d11.Frames`,
-  `gl.Offscreen`) or `internal/raster`, and encoded with AVFoundation,
+  `vulkan.Frames`) or `internal/raster`, and encoded with AVFoundation,
   Media Foundation or GStreamer through purego and syscall, or ffmpeg
   when asked. Its tests check frames against the CPU renderer's and the
   files' tracks; Media Foundation and GStreamer run on temp-runner and in

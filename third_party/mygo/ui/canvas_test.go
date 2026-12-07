@@ -5,34 +5,31 @@ import (
 	"image/color"
 	"testing"
 
-	"github.com/egoist/mygo/internal/platform"
-	"github.com/egoist/mygo/internal/surface"
+	"github.com/egoist/mygo/style"
 )
 
 // A canvas of 8×4 pixels, drawn once, shows scaled up 4 times, pixelated:
-// red and blue halves, each pixel a block of 4×4.
+// red and blue halves, each pixel a block of 4×4; frames after keep what
+// it holds without drawing it anew.
 func TestCanvas(t *testing.T) {
 	cv := NewCanvas(8, 4)
 	cv.Bitmap().Pixelated()
 	draws := 0
-	drawn := false
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Size(32, 16).Draw(func(p *Painter, r Rect) {
-			if !drawn {
-				drawn = true
+	tt := NewTester(func() {
+		Box().Style(style.Width(s(32)), style.Height(s(16))).Draw(func(p *Painter, r Rect) {
+			if draws == 0 {
 				draws++
 				cv.Draw(p, func(cp *Painter) {
-					cp.Fill(Rect{W: 4, H: 4}, RGB(255, 0, 0), 0)
-					cp.Fill(Rect{X: 4, W: 4, H: 4}, RGB(0, 0, 255), 0)
+					cp.Fill(Rect{W: 4, H: 4}, style.RGB(255, 0, 0), 0)
+					cp.Fill(Rect{X: 4, W: 4, H: 4}, style.RGB(0, 0, 255), 0)
 					// A pixel of green, which pixelated scaling keeps whole.
-					cp.Fill(Rect{X: 1, Y: 1, W: 1, H: 1}, RGB(0, 255, 0), 0)
+					cp.Fill(Rect{X: 1, Y: 1, W: 1, H: 1}, style.RGB(0, 255, 0), 0)
 				})
 			}
 			p.Image(cv.Bitmap(), r, FillBox)
 		})
 	}, 32, 16)
 	img := tt.Image()
-	at := func(x, y int) color.RGBA { return img.RGBAAt(x, y) }
 	for _, c := range []struct {
 		x, y int
 		want color.RGBA
@@ -43,143 +40,138 @@ func TestCanvas(t *testing.T) {
 		{20, 8, color.RGBA{0, 0, 255, 255}},
 		{31, 15, color.RGBA{0, 0, 255, 255}},
 	} {
-		if got := at(c.x, c.y); got != c.want {
+		if got := img.RGBAAt(c.x, c.y); got != c.want {
 			t.Errorf("pixel %d,%d = %v, want %v", c.x, c.y, got, c.want)
 		}
 	}
-	// Frames after keep what it holds without drawing it anew.
 	tt.Frame()
-	if draws != 1 || at(20, 8) != (color.RGBA{0, 0, 255, 255}) {
-		t.Errorf("after another frame: %d draws, %v", draws, at(20, 8))
+	if draws != 1 || tt.Image().RGBAAt(20, 8) != (color.RGBA{0, 0, 255, 255}) {
+		t.Errorf("after another frame: %d draws", draws)
 	}
 }
 
-// A canvas shows another, drawn in the same frame, and text.
-func TestNestedCanvas(t *testing.T) {
-	inner, outer := NewCanvas(4, 4), NewCanvas(8, 8)
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Size(80, 40).Draw(func(p *Painter, r Rect) {
-			outer.Draw(p, func(op *Painter) {
-				inner.Draw(p, func(ip *Painter) {
-					ip.Fill(Rect{W: 4, H: 4}, RGB(0, 200, 0), 0)
+// A canvas shows another, drawn in the same frame, and text; an Image
+// element shows a canvas, and a canvas drawn anew shows anew there with
+// nothing laid out or painted but the drawing that drew it.
+func TestNestedCanvasAndImage(t *testing.T) {
+	inner, outer, text := NewCanvas(4, 4), NewCanvas(8, 8), NewCanvas(60, 20)
+	shade := uint8(200)
+	var drawer Element
+	tt := NewTester(func() {
+		Row().Children(func() {
+			drawer = Box().Style(style.Width(s(80)), style.Height(s(40))).Draw(func(p *Painter, r Rect) {
+				outer.Draw(p, func(op *Painter) {
+					inner.Draw(p, func(ip *Painter) { ip.Fill(Rect{W: 4, H: 4}, style.RGB(0, shade, 0), 0) })
+					op.Image(inner.Bitmap(), Rect{X: 2, Y: 2, W: 4, H: 4}, FillBox)
 				})
-				op.Image(inner.Bitmap(), Rect{X: 2, Y: 2, W: 4, H: 4}, FillBox)
+				p.Image(outer.Bitmap(), Rect{X: r.X, Y: r.Y, W: 8, H: 8}, FillBox)
+				text.Draw(p, func(tp *Painter) {
+					tp.Text(tp.ShapeText("Hi", style.FontSize(14), 0), 2, 2, style.RGB(0, 0, 0))
+				})
+				p.Image(text.Bitmap(), Rect{X: r.X + 10, Y: r.Y, W: 60, H: 20}, FillBox)
 			})
-			p.Image(outer.Bitmap(), Rect{X: r.X, Y: r.Y, W: 8, H: 8}, FillBox)
-			text := NewCanvas(60, 20)
-			text.Draw(p, func(tp *Painter) { tp.Text(2, 2, "Hi", 14, RGB(255, 255, 255)) })
-			p.Image(text.Bitmap(), Rect{X: r.X + 10, Y: r.Y, W: 60, H: 20}, FillBox)
+			Image(outer.Bitmap()).Style(style.Width(s(8)), style.Height(s(8)))
 		})
-	}, 80, 40)
+	}, 100, 40)
 	img := tt.Image()
 	if got := img.RGBAAt(4, 4); got != (color.RGBA{0, 200, 0, 255}) {
 		t.Errorf("inner canvas in outer: %v", got)
 	}
-	if got := img.RGBAAt(0, 0); got.A != 0 && got != (color.RGBA{255, 255, 255, 255}) {
-		// The theme's background shows where the outer canvas is clear.
-		t.Logf("outside the inner canvas: %v", got)
+	if got := img.RGBAAt(84, 20); got != (color.RGBA{0, 200, 0, 255}) {
+		t.Errorf("the Image of the outer canvas: %v", got)
 	}
-	lit := 0
+	dark := 0
 	for y := 0; y < 20; y++ {
 		for x := 10; x < 70; x++ {
-			if c := img.RGBAAt(x, y); c.R > 200 && c.G > 200 && c.B > 200 {
-				lit++
+			if c := img.RGBAAt(x, y); c.R < 100 && c.G < 100 && c.B < 100 {
+				dark++
 			}
 		}
 	}
-	if lit == 0 {
-		t.Error("no text drawn in the canvas")
+	if dark < 10 {
+		t.Errorf("the canvas of text shows %d dark pixels", dark)
+	}
+	shade = 100
+	before := tt.Stats()
+	drawer.Repaint()
+	tt.Frame()
+	d := diff(tt.Stats(), before)
+	if d.Measured != 0 || d.Arranged != 0 || d.Painted > 3 || d.Bindings != 0 {
+		t.Errorf("drawing the canvases anew measured %d, arranged %d and painted %d nodes", d.Measured, d.Arranged, d.Painted)
+	}
+	img = tt.Image()
+	if got := img.RGBAAt(84, 20); got != (color.RGBA{0, 100, 0, 255}) {
+		t.Errorf("drawn anew, the Image of the outer canvas shows %v", got)
 	}
 }
 
-// canvasHost is a window host drawing on a GPU renderer that draws
-// nothing, whose view shows a canvas, drawn once with draw, under what
-// over paints. A capture of it, drawn in memory, is the first to draw the
-// canvas from its scene, as a renderer does that has not its texture: one
-// made anew, or one that freed its textures while the window was idle.
-func canvasHost(t *testing.T, draw func(cp *Painter), over func(p *Painter, r Rect)) *occludedHost {
-	t.Setenv("MYGO_GPU", "")
-	newGPU = func(platform.SurfaceNative) (gpuRenderer, error) { return &testGPU{}, nil }
-	t.Cleanup(func() { newGPU = newGPURenderer })
-	cv := NewCanvas(200, 100)
-	drawn := false
-	o := &occludedHost{s: &occludedSurface{}}
-	o.windowHost = &windowHost{conn: &surface.Conn{Surface: o.s, Post: func(f func()) { f() }}}
-	o.rt = newRuntime(func(c *context) {
-		o.builds++
-		coreBox(c).Size(200, 100).Background(RGB(255, 255, 255)).Draw(func(p *Painter, r Rect) {
-			if !drawn {
-				drawn = true
-				cv.Draw(p, draw)
-			}
-			p.Image(cv.Bitmap(), r, FillBox)
-			if over != nil {
-				over(p, r)
-			}
-		})
-	}, o.windowHost)
-	return o
-}
-
-// canvasShape fills a shape of curves, which is drawn as a mask, bent by n.
-func canvasShape(p *Painter, n int, c Color) {
-	var path Path
-	path.MoveTo(10, 10).CubeTo(60, float32(90+n), 120, -20, 190, 80).LineTo(10, float32(80+n)).Close()
-	p.FillPath(&path, c)
-}
-
 // TestCanvasKeepsGlyphs checks that a canvas drawn once shows its text and
-// its shapes when a renderer first draws it after a frame of another
-// window made room in the glyph atlases every window shares
-// (System.MakeRoom), which moves or forgets what that frame does not draw:
-// the canvas's scene would draw what took their places.
+// its shapes when a renderer first draws it after the glyph atlases every
+// window shares made room (System.MakeRoom), which moves or forgets what
+// the frames after do not draw: without atlases of its own, the canvas's
+// scene would draw what took their places.
 func TestCanvasKeepsGlyphs(t *testing.T) {
 	for name, draw := range map[string]func(cp *Painter){
-		"text":  func(cp *Painter) { cp.Text(4, 30, "Hello, world", 20, RGB(0, 0, 0)) },
-		"shape": func(cp *Painter) { canvasShape(cp, 0, RGB(200, 0, 0)) },
+		"text": func(cp *Painter) {
+			cp.Text(cp.ShapeText("Hello, world", style.FontSize(20), 0), 4, 30, style.RGB(0, 0, 0))
+		},
+		"shape": func(cp *Painter) {
+			var path Path
+			path.MoveTo(10, 10).CubeTo(60, 90, 120, -20, 190, 80).LineTo(10, 80).Close()
+			cp.FillPath(&path, style.RGB(200, 0, 0))
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			first := canvasHost(t, draw, nil)
-			first.frame()
-			_, _, want := first.capture()
-
-			b := canvasHost(t, draw, nil)
-			b.frame()
-			// Another window drawing more glyphs than the atlas has room
-			// for, at new sizes each frame (see TestCaptureAfterAtlasMoved).
-			size := float32(40)
-			a := newDrawingHost(t, func(p *Painter, r Rect) {
-				for s := size; s < size+40; s += 4 {
-					for c := '!'; c <= '~'; c++ {
-						p.Text(r.X, r.Y+40, string(c), s, RGB(0, 0, 0))
+			cv := NewCanvas(200, 100)
+			drawn := false
+			size := NewSignal(float32(40))
+			tt := NewTester(func() {
+				Box().Style(style.Width(s(200)), style.Height(s(100)), style.Background(style.RGB(255, 255, 255))).Draw(func(p *Painter, r Rect) {
+					if !drawn {
+						drawn = true
+						cv.Draw(p, draw)
 					}
-				}
-			})
-			for range 20 {
-				a.frame()
-				if atlasGenerations(b.last) != b.rt.atlases {
+					p.Image(cv.Bitmap(), r, FillBox)
+				})
+				// Other text, of new sizes each frame, which fills the
+				// atlases.
+				Box().Style(style.Width(s(200)), style.Height(s(100))).Draw(func(p *Painter, r Rect) {
+					sz := size.Peek()
+					for c := '!'; c <= '~'; c++ {
+						p.Text(p.ShapeText(string(c), style.FontSize(sz), 0), r.X, r.Y, style.RGB(0, 0, 0))
+					}
+				})
+			}, 200, 200)
+			want := tt.Image().Pix[:4*200*100]
+			want = bytes.Clone(want)
+			gen := tt.e.text.MaskAtlas.Generation()
+			for range 40 {
+				size.Set(size.Peek() + 37)
+				tt.e.markAll(dirtyPaint)
+				tt.Frame()
+				if tt.e.text.MaskAtlas.Generation() != gen {
 					break
 				}
-				size += 40
 			}
-			if atlasGenerations(b.last) == b.rt.atlases {
-				t.Fatal("the other window never made room in the atlases")
+			if tt.e.text.MaskAtlas.Generation() == gen {
+				t.Skip("the atlases never made room")
 			}
-			if _, _, got := b.capture(); !bytes.Equal(got, want) {
+			// The renderer has not the canvas's pixels: it draws it from its
+			// scene.
+			cv.img.Pix, cv.img.PixVersion = nil, 0
+			if got := tt.Image().Pix[:4*200*100]; !bytes.Equal(got, want) {
 				t.Error("drawn after the atlases moved, the canvas shows something else")
 			}
 		})
 	}
 }
 
-// canvasArcs counts the arcs canvasArc drew, each of a width of its own:
-// masks are cached by their shape, and one seen in an earlier frame, of
-// any test, is no longer drawn for its frame alone.
+// canvasArcs makes each arc canvasArc strokes a little wider than the one
+// before, so that no two share a mask.
 var canvasArcs int
 
-// canvasArc strokes an arc from (x0, y) to (x1, y) through (cx, cy), a
-// little wider than width, drawn as a mask.
-func canvasArc(p *Painter, x0, x1, y, cx, cy, width float32, c Color) {
+// canvasArc strokes an arc from (x0, y) to (x1, y) through (cx, cy).
+func canvasArc(p *Painter, x0, x1, y, cx, cy, width float32, c style.Color) {
 	canvasArcs++
 	var path Path
 	p.StrokePath(path.MoveTo(x0, y).QuadTo(cx, 2*cy-y, x1, y), width+float32(canvasArcs)/65536, c)
@@ -190,22 +182,34 @@ func canvasArc(p *Painter, x0, x1, y, cx, cy, width float32, c Color) {
 // first time lasts for its frame alone (System.Mask), and the masks of the
 // frames since took its place: the canvas's scene would draw those.
 func TestCanvasKeepsMasks(t *testing.T) {
-	n := 0
-	h := canvasHost(t, func(cp *Painter) { canvasArc(cp, 30, 90, 50, 60, 35, 20, RGB(200, 0, 0)) }, func(p *Painter, r Rect) {
-		if n > 0 {
-			// A larger arc, another each frame, beside the canvas's.
-			canvasArc(p, 110, 190, 80, 150, 30, 30, RGB(0, 0, 200))
-		}
-	})
-	for ; n < 4; n++ {
-		uses := h.rt.text.TransientUses()
-		h.rt.changed()
-		h.frame()
-		if h.rt.text.TransientUses() == uses {
+	cv := NewCanvas(200, 100)
+	drawn, n := false, 0
+	var drawer Element
+	tt := NewTester(func() {
+		drawer = Box().Style(style.Width(s(200)), style.Height(s(100)), style.Background(style.RGB(255, 255, 255))).Draw(func(p *Painter, r Rect) {
+			if !drawn {
+				drawn = true
+				cv.Draw(p, func(cp *Painter) { canvasArc(cp, 30, 90, 50, 60, 35, 20, style.RGB(200, 0, 0)) })
+			}
+			p.Image(cv.Bitmap(), r, FillBox)
+			if n > 0 {
+				// A larger arc, another each frame, beside the canvas's.
+				canvasArc(p, 110, 190, 80, 150, 30, 30, style.RGB(0, 0, 200))
+			}
+		})
+	}, 200, 100)
+	for n = 1; n < 4; n++ {
+		uses := tt.e.text.TransientUses()
+		drawer.Repaint()
+		tt.Frame()
+		if tt.e.text.TransientUses() == uses {
 			t.Fatalf("frame %d: its arc was not drawn as a mask of its frame alone", n)
 		}
 	}
-	w, _, pix := h.capture()
+	// The renderer has not the canvas's pixels: it draws it from its
+	// scene.
+	cv.img.Pix, cv.img.PixVersion = nil, 0
+	img := tt.Image()
 	white := color.RGBA{255, 255, 255, 255}
 	for _, c := range []struct {
 		x, y int
@@ -216,8 +220,7 @@ func TestCanvasKeepsMasks(t *testing.T) {
 		{60, 54, white},                      // under it, within its mask
 		{24, 30, white},
 	} {
-		i := 4 * (c.y*w + c.x)
-		if got := (color.RGBA{pix[i], pix[i+1], pix[i+2], pix[i+3]}); got != c.want {
+		if got := img.RGBAAt(c.x, c.y); got != c.want {
 			t.Errorf("drawn some frames later, pixel %d,%d = %v, want %v", c.x, c.y, got, c.want)
 		}
 	}

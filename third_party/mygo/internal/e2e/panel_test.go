@@ -95,8 +95,8 @@ func TestPanel(t *testing.T) {
 // TestPanelNativeUI closes a panel of native UI on an Escape its content
 // leaves.
 func TestPanelNativeUI(t *testing.T) {
-	panel := newWindow(t, mygo.WindowOptions{Width: 300, Height: 100, Panel: true, Content: ui.View(func(c *ui.Context) {
-		ui.Text(c, "Panel")
+	panel := newWindow(t, mygo.WindowOptions{Width: 300, Height: 100, Panel: true, Content: ui.View(func() {
+		ui.Text("Panel")
 	})})
 	eventually(t, "the panel focused", panel.IsFocused)
 	time.Sleep(200 * time.Millisecond)

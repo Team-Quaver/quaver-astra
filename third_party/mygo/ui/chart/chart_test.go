@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -416,15 +418,15 @@ func pixel(tt *ui.Tester, x, y int) [4]uint8 {
 }
 
 func TestPaths(t *testing.T) {
-	red := ui.RGB(255, 0, 0)
+	red := style.RGB(255, 0, 0)
 	xs := []float32{0, 0.5, 1}
-	view := func(c *ui.Context) {
-		ui.Box(c).Size(100, 100).Draw(func(p *ui.Painter, r ui.Rect) {
+	view := func() {
+		ui.Box().Style(style.Width(100), style.Height(100)).Draw(func(p *ui.Painter, r ui.Rect) {
 			// An area under a line from (0, 0.5) up to (1, 1), broken
 			// nowhere, and a line with a gap.
 			p.FillPath(Area(r, xs, nil, []float32{0.5, 0.75, 1}, CurveLinear), red)
 		})
-		ui.Box(c).Size(100, 100).Draw(func(p *ui.Painter, r ui.Rect) {
+		ui.Box().Style(style.Width(100), style.Height(100)).Draw(func(p *ui.Painter, r ui.Rect) {
 			p.FillPath(Sector(r.X+50, r.Y+50, 20, 40, Slice{Start: 0, End: math.Pi}), red)
 		})
 	}
@@ -439,12 +441,7 @@ func TestPaths(t *testing.T) {
 		}
 	}
 	// A NaN breaks a line into two.
-	var path *ui.Path
-	ui.Render(func(c *ui.Context) {
-		ui.Box(c).Size(10, 10).Draw(func(p *ui.Painter, r ui.Rect) {
-			path = Line(r, []float32{0, 0.25, 0.5, 0.75}, []float32{0, 1, float32(math.NaN()), 1}, CurveLinear)
-		})
-	}, 10, 10, 1)
+	path := Line(ui.Rect{W: 10, H: 10}, []float32{0, 0.25, 0.5, 0.75}, []float32{0, 1, float32(math.NaN()), 1}, CurveLinear)
 	if path == nil {
 		t.Fatal("not drawn")
 	}
@@ -453,14 +450,16 @@ func TestPaths(t *testing.T) {
 func TestPlotLayout(t *testing.T) {
 	x := NewBand("Mon", "Tue", "Wed", "Thu").Padding(0.2, 0)
 	y := NewLinear(0, 100)
-	view := func(c *ui.Context) {
-		Plot(c, Axes{Left: y.Ticks(2), Bottom: x.Ticks()}, func(area ui.Element) {
-			area.Label("area")
-			Rect(c, x.Band(1), y.Span(0, 50)).Label("bar")
-			Point(c, 0.5, 0.5, 10, 10).Label("dot")
-			RuleY(c, 1, 2).Label("top rule")
-			Anchor(c, 1, 0, ui.End, ui.End, func() { ui.Text(c, "corner").NoWrap() })
-		}).Size(400, 200).Margin(20)
+	view := func() {
+		ui.Box().Style(style.Padding(20), style.Align(style.Start)).Children(func() {
+			Plot(Axes{Left: y.Ticks(2), Bottom: x.Ticks()}, func(area ui.Element) {
+				area.Label("area")
+				Rect(x.Band(1), y.Span(0, 50)).Label("bar")
+				Point(0.5, 0.5, 10, 10).Label("dot")
+				RuleY(1, 2).Label("top rule")
+				Anchor(1, 0, style.End, style.End, func() { ui.Text("corner").Style(style.NoWrap(true)) })
+			}).Style(style.Width(400), style.Height(200))
+		})
 	}
 	tt := ui.NewTester(view, 440, 240)
 	area, _ := tt.Find("area")
@@ -501,31 +500,33 @@ func TestPlotLayout(t *testing.T) {
 
 func TestSelect(t *testing.T) {
 	xs := []float32{0.1, 0.5, 0.9}
-	selected := -1
-	changes := 0
-	view := func(c *ui.Context) {
-		Plot(c, Axes{}, func(area ui.Element) {
-			area.Label("plot")
-			if Select(c, area, &selected, xs, func(i int) string { return []string{"one", "two", "three"}[i] }) {
-				changes++
-			}
-		}).Size(200, 100)
+	selected := ui.NewSignal(-1)
+	var changes []int
+	view := func() {
+		Plot(Axes{}, func(area ui.Element) {
+			Select(area, Selection{Index: selected, Xs: func() []float32 { return xs }, Label: "plot",
+				Describe: func(i int) string { return []string{"one", "two", "three"}[i] }})
+			ui.Effect(func() { changes = append(changes, selected.Get()) })
+		}).Style(style.Width(200), style.Height(100))
 	}
 	tt := ui.NewTester(view, 200, 100)
-	tt.Move(95, 50)
-	if selected != 1 {
-		t.Fatalf("pointer at the middle chose %d", selected)
+	tt.MoveTo(ui.Point{X: 95, Y: 50})
+	if selected.Peek() != 1 {
+		t.Fatalf("pointer at the middle chose %d", selected.Peek())
 	}
-	tt.Move(190, 50)
-	if selected != 2 {
-		t.Fatalf("pointer at the right chose %d", selected)
+	if !tt.HasText("two") && !slices.ContainsFunc(tt.Access().Nodes, func(n platform.AccessNode) bool { return n.Label == "two" }) {
+		t.Error("the area is not named by the point chosen")
 	}
-	tt.Move(300, 50) // out of the window, and of the plot
-	if selected != -1 {
-		t.Fatalf("pointer gone, still %d", selected)
+	tt.MoveTo(ui.Point{X: 190, Y: 50})
+	if selected.Peek() != 2 {
+		t.Fatalf("pointer at the right chose %d", selected.Peek())
 	}
-	if changes != 3 {
-		t.Errorf("%d changes, want 3", changes)
+	tt.MoveTo(ui.Point{X: 300, Y: 50}) // out of the window, and of the plot
+	if selected.Peek() != -1 {
+		t.Fatalf("pointer gone, still %d", selected.Peek())
+	}
+	if !slices.Equal(changes, []int{-1, 1, 2, -1}) {
+		t.Errorf("changes %v", changes)
 	}
 	// The keyboard, once the plot has the focus.
 	tt.Key(0, ui.KeyTab)
@@ -534,24 +535,35 @@ func TestSelect(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyRight)
 	tt.Key(0, ui.KeyRight)
-	if selected != 1 {
-		t.Errorf("two rights chose %d", selected)
+	if selected.Peek() != 1 {
+		t.Errorf("two rights chose %d", selected.Peek())
 	}
 	tt.Key(0, ui.KeyEnd)
 	tt.Key(0, ui.KeyRight) // stays at the last
-	if selected != 2 {
-		t.Errorf("End chose %d", selected)
+	if selected.Peek() != 2 {
+		t.Errorf("End chose %d", selected.Peek())
 	}
 	tt.Key(0, ui.KeyHome)
-	if a := tt.Announcements(); !slices.Equal(a, []string{"one", "two", "three", "one"}) {
-		t.Errorf("announced %q", a)
+	if selected.Peek() != 0 {
+		t.Errorf("Home chose %d", selected.Peek())
 	}
 	tt.Key(0, ui.KeyEscape)
-	if selected != -1 {
-		t.Errorf("Escape left %d", selected)
+	if selected.Peek() != -1 {
+		t.Errorf("Escape left %d", selected.Peek())
 	}
 	tt.Key(0, ui.KeyLeft) // from none, to the last
-	if selected != 2 {
-		t.Errorf("left from none chose %d", selected)
+	if selected.Peek() != 2 {
+		t.Errorf("left from none chose %d", selected.Peek())
+	}
+	// Screen readers read out the points the keys come to, not the
+	// pointer's.
+	tt.UseScreenReader()
+	tt.Announcements()
+	tt.Key(0, ui.KeyLeft)
+	tt.Key(0, ui.KeyEnd)
+	tt.Key(0, ui.KeyEnd) // already there: nothing new to read
+	tt.MoveTo(ui.Point{X: 20, Y: 50})
+	if got := tt.Announcements(); !slices.Equal(got, []string{"two", "three"}) {
+		t.Errorf("announced %q", got)
 	}
 }

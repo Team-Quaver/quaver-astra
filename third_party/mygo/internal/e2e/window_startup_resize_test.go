@@ -32,8 +32,8 @@ func TestContentWindowResizeFromFirstFrame(t *testing.T) {
 				w = newWindow(t, mygo.WindowOptions{
 					Title: "First-frame resize", Width: 600, Height: tc.initial,
 					UseContentSize: true, Hidden: true,
-					Content: ui.View(func(c *ui.Context) {
-						ui.Column(c).Fill().DrawOver(func(_ *ui.Painter, r ui.Rect) {
+					Content: ui.View(func() {
+						ui.Column().Style(fill).Draw(func(_ *ui.Painter, r ui.Rect) {
 							rendered.Store(int32(r.H))
 							if requested || w == nil {
 								return
@@ -44,7 +44,7 @@ func TestContentWindowResizeFromFirstFrame(t *testing.T) {
 									w.SetContentSize(600, height)
 								}
 							})
-						}).Children(func() { ui.Text(c, "Resize from the first frame") })
+						}).Children(func() { ui.Text("Resize from the first frame") })
 					}),
 				})
 				w.Show()

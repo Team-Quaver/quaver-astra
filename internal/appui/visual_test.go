@@ -13,6 +13,7 @@ import (
 	"github.com/Team-Quaver/quaver-astra/internal/conf"
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -98,12 +99,12 @@ func TestHeartUnlovedHasTextLevelContrast(t *testing.T) {
 		name string
 		dark bool
 		mode string
-		bg   func(t *ui.Theme) ui.Color
+		bg   func(t *ui.Theme) style.Color
 	}{
-		{"浅色·播放条", false, "light", func(*ui.Theme) ui.Color { return palLight.bg }},
-		{"浅色·列表悬停底", false, "light", func(t *ui.Theme) ui.Color { return t.SurfaceHover }},
-		{"深色·播放条", true, "dark", func(t *ui.Theme) ui.Color { return palDark.card }},
-		{"深色·列表悬停底", true, "dark", func(t *ui.Theme) ui.Color { return t.SurfaceHover }},
+		{"浅色·播放条", false, "light", func(*ui.Theme) style.Color { return palLight.bg }},
+		{"浅色·列表悬停底", false, "light", func(t *ui.Theme) style.Color { return t.SurfaceHover }},
+		{"深色·播放条", true, "dark", func(t *ui.Theme) style.Color { return palDark.card }},
+		{"深色·列表悬停底", true, "dark", func(t *ui.Theme) style.Color { return t.SurfaceHover }},
 	}
 	for _, tc := range cases {
 		th := themeFor(t, tc.dark, tc.mode)
@@ -124,10 +125,12 @@ func TestHeartUnlovedHasTextLevelContrast(t *testing.T) {
 func themeFor(t *testing.T, dark bool, mode string) *ui.Theme {
 	t.Helper()
 	app := &App{Conf: conf.Open(t.TempDir())}
+	app.initSignals()
 	app.Conf.Set("Style.Theme", mode)
 	var got *ui.Theme
-	tester := ui.NewTester(func(c *ui.Context) {
-		th := app.buildTheme(c)
+	tester := ui.NewTester(func() {
+		c := ui.Current()
+		th := app.buildTheme()
 		c.SetTheme(th)
 		got = th
 	}, 320, 200)
@@ -141,7 +144,7 @@ func themeFor(t *testing.T, dark bool, mode string) *ui.Theme {
 }
 
 // contrastRatio 是 WCAG 相对亮度对比度。
-func contrastRatio(a, b ui.Color) float64 {
+func contrastRatio(a, b style.Color) float64 {
 	la, lb := relativeLuminance(a), relativeLuminance(b)
 	if la < lb {
 		la, lb = lb, la
@@ -149,7 +152,7 @@ func contrastRatio(a, b ui.Color) float64 {
 	return (la + 0.05) / (lb + 0.05)
 }
 
-func relativeLuminance(c ui.Color) float64 {
+func relativeLuminance(c style.Color) float64 {
 	ch := func(v uint8) float64 {
 		s := float64(v) / 255
 		if s <= 0.03928 {
@@ -190,7 +193,7 @@ func TestForcedLightThemeOverridesDarkDesktop(t *testing.T) {
 
 // assertWindowBg 断言某点的像素是给定的窗口底色（容许 ±2 的取整误差）。
 // 顶栏没有背景，露出来的就是窗口底色（MyGo 用 theme.Background 填窗口）。
-func assertWindowBg(t *testing.T, tester *ui.Tester, x, y int, want ui.Color) {
+func assertWindowBg(t *testing.T, tester *ui.Tester, x, y int, want style.Color) {
 	t.Helper()
 	img := tester.Image()
 	if img == nil {
@@ -308,11 +311,12 @@ func npTestAppEngine(t *testing.T, cover color.RGBA, qrc, trans string, eng play
 		Conf:          conf.Open(t.TempDir()),
 		Router:        ui.NewRouter("/settings"),
 		Covers:        covers,
-		npOpen:        true,
+		npOpen:        ui.NewSignal(true),
 		probedMid:     "m1", // 跳过封面取色：否则会异步拉图并改强调色
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	app.initSignals()
 	return app, ui.NewTester(app.View, testWinW, testWinH)
 }
 
@@ -378,9 +382,9 @@ func TestNowPlayingLyricsHaveBreathingRoom(t *testing.T) {
 		t.Errorf("首行歌词 Y=%v，应在 100~400（上下留白失效）", r.Y)
 	}
 
-	tester.Move(r.X+4, r.Y+4)
+	tester.MoveTo(ui.Point{X: r.X + 4, Y: r.Y + 4})
 	tester.Frame()
-	if got := tester.Cursor(); got != ui.CursorPointer {
+	if got := tester.Cursor(); got != style.CursorPointer {
 		t.Errorf("歌词行上的指针是 %v，期望 pointer（点击跳转提示）", got)
 	}
 }

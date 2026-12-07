@@ -14,11 +14,14 @@ options:
 <!-- app loading 480 -->
 
 ```go
-import "github.com/egoist/mygo/plugins/loading"
+import (
+	"github.com/egoist/mygo/plugins/loading"
+	"github.com/egoist/mygo/ui"
+)
 
-ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-	loading.Arc(c).Label("Saving")
-	ui.Text(c, "Saving…")
+ui.Row().Style(s.Gap(8)).Children(func() {
+	loading.Arc().Label("Saving")
+	ui.Text("Saving…")
 })
 ```
 
@@ -60,10 +63,10 @@ ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 that lets the user choose one:
 
 ```go
-for _, s := range loading.All() {
-	ui.Column(c).Gap(8).Center().Children(func() {
-		s.New(c).Label(s.Name)
-		ui.Text(c, s.Name)
+for _, sp := range loading.All() {
+	ui.Column().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		sp.New().Label(sp.Name)
+		ui.Text(sp.Name)
 	})
 }
 ```
@@ -74,9 +77,9 @@ Each function takes `loading.Options`, whose zero values are
 loading.dev's defaults:
 
 ```go
-loading.Ring(c, loading.Options{
-	Size:     32,                 // DIPs high: 20 by default
-	Color:    t.Accent,           // the theme's text color by default
+loading.Ring(loading.Options{
+	Size:     32,                     // DIPs high: 20 by default
+	Color:    s.Palette.Accent,       // the theme's text color by default
 	Duration: 600 * time.Millisecond, // one cycle: the indicator's own by default
 	Easing:   loading.EaseInOut,
 	Cap:      loading.FlatCap,
@@ -85,14 +88,15 @@ loading.Ring(c, loading.Options{
 
 - **`Size`** is the indicator's height, and its width, except for
   `BouncingDots` and `LinearDots`, rows of dots 1.15 and 0.9375 times as
-  wide as high. The element's own size, as `Size`, `Fill` or a parent's
+  wide as high. The element's own size, as its `Style` or a parent's
   layout give it, scales the drawing to fit, centered.
 - **`Color`** is what it draws in, with the faint parts (a ring's track,
   a fading dot) in it at their opacity. Zero is the theme's `Text`.
 - **`Duration`** is one cycle of its motion, which differs from one to
   another: 800 ms for `Arc`, 2.4 s for `Slide`.
-- **`Paused`** stops it where it is; set back to false, it goes on from
-  there.
+- **`Paused`** stops it where it is while it returns true; returning
+  false again, it goes on from there. It runs in an effect, so it may read
+  signals: `Paused: app.idle.Get`.
 - **`Easing`** is how the indicators that turn (`Arc`, `Atom`, `Clock`,
   `Comet`, `Dual`, `Orbit`, `Radar`, `Ring`, `Snake`, `Trace`) go
   around: `Linear` at one speed, `EaseInOut` slowing at the end of each
@@ -108,17 +112,18 @@ loading.Ring(c, loading.Options{
 
 ## Motion and accessibility
 
-An indicator asks for a frame each time it is painted, as a spinner
-does (`Painter.AnimationFrame`), and only while it shows: one out of view
-is not painted and asks for none, and it does not build the view again.
+An indicator paints itself again in each frame while it moves
+(`Painter.AnimationFrame`), and only while it shows: one out of view is
+not painted and asks for none. A frame runs no binding and lays nothing
+out: it paints the indicator and the elements around it.
 Each starts its cycle as it first shows, as a CSS animation does.
 
-Where the desktop asks for less motion (`ui.Preferences.ReduceMotion`:
+Where the desktop asks for less motion (`Painter.ReduceMotion`:
 macOS's Reduce Motion, Windows's animation effects, GNOME's animations
 turned off or KDE's Instant animation speed), an indicator stands still
 in loading.dev's pose for reduced motion, as dimmed dots or a ring of
 rings, and asks for no frames.
 
 Assistive technology sees a progress indicator of unknown length. Name it
-with `Label`, as what is loading: `loading.Ring(c).Label("Loading
+with `Label`, as what is loading: `loading.Ring().Label("Loading
 messages")`.

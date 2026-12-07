@@ -1,6 +1,9 @@
 package main
 
-import "math"
+import (
+	"fmt"
+	"math"
+)
 
 // wind is a visit's wind, which its seed picks: its look, the set of
 // characters it shows; the heading it blows toward, in radians with y
@@ -24,6 +27,9 @@ func newWind(seed uint32, look string) wind {
 	w.bendScale = between(300, 440)
 	return w
 }
+
+// name returns the wind's look and seed, as the corner shows them.
+func (w *wind) name() string { return fmt.Sprintf("%s/%08x", w.look, w.seed) }
 
 // headingOf returns the heading of a fraction e: across the pane and down
 // it, from 18° to 42° below the horizontal, rightward for e below 0.5 and

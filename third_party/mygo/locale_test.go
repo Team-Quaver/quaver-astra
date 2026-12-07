@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/internal/bridge"
 	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	// MyGo's own strings in the languages the tests show.
@@ -404,28 +405,50 @@ func TestPagesLocale(t *testing.T) {
 	}
 }
 
+// TestContentLocale checks that native UI follows the language the app
+// shows, painting again as it changes, and the user's region.
 func TestContentLocale(t *testing.T) {
 	localeTest(t, []string{"en", "ja"}, "en-US")
 	var locale string
+	var c *ui.Context
 	var region i18n.Region
 	frames := 0
-	_, _, s := contentWindow(t, func(c *ui.Context) {
-		locale, region, frames = c.Locale(), c.Region(), frames+1
-		ui.Text(c, "直")
+	day := ui.NewSignal(time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC))
+	_, _, s := contentWindow(t, func() {
+		c = ui.Current()
+		ui.Text("直").Draw(func(*ui.Painter, ui.Rect) { locale, frames = c.Locale(), frames+1 })
+		ui.DateInput(day).Label("Day")
+		r := c.Region()
+		ui.Effect(func() { region = r.Get() })
 	})
 	if locale != "en" || region.Locale != "en-US" {
 		t.Errorf("the view sees %q %+v", locale, region)
 	}
 	before := frames
 	App.SetLocale("ja")
-	onMain(func() { s.Frame() })
+	frame(s)
 	if locale != "ja" || frames == before {
 		t.Errorf("after SetLocale(ja) the view sees %q in %d frames", locale, frames-before)
 	}
 	fb.SetSystemRegion(platform.Region{Locale: "ja_JP", FirstWeekday: 0, HourCycle: 24})
-	onMain(func() { s.Frame() })
+	frame(s)
 	if region.Locale != "ja-JP" || region.HourCycle != 24 {
 		t.Errorf("after the region changed the view sees %+v", region)
+	}
+	// The controls write dates in the formats as they change.
+	onMain(func() { s.Send(platform.SurfaceEvent{Kind: platform.AccessibilityOn}) })
+	frame(s)
+	var value string
+	onMain(func() {
+		tree, _ := s.Accessibility()
+		for _, n := range tree.Nodes {
+			if n.Label == "Day" {
+				value = n.Value
+			}
+		}
+	})
+	if value != "2026/10/5" {
+		t.Errorf("the date input shows %q in Japan's formats", value)
 	}
 }
 
@@ -528,14 +551,22 @@ func TestCatalogsReadLocale(t *testing.T) {
 func TestContentDirection(t *testing.T) {
 	localeTest(t, []string{"en", "ar"}, "en-US")
 	var dir ui.Direction
-	_, _, s := contentWindow(t, func(c *ui.Context) { dir = c.Direction() })
-	if dir != ui.LeftToRight {
-		t.Errorf("English is laid out %v", dir)
+	var box ui.Element
+	_, _, s := contentWindow(t, func() {
+		dir = ui.Current().Direction()
+		ui.Row().Style(style.Width(style.Fill)).Children(func() {
+			box = ui.Box().Style(style.Width(50), style.Height(20))
+		})
+	})
+	var b ui.Rect
+	onMain(func() { b = box.Bounds() })
+	if dir != ui.LeftToRight || b.X != 0 {
+		t.Errorf("English is laid out %v, the box at %v", dir, b)
 	}
 	App.SetLocale("ar")
-	onMain(func() { s.Frame() })
-	if dir != ui.RightToLeft {
-		t.Errorf("Arabic is laid out %v", dir)
+	onMain(func() { s.Frame(); b = box.Bounds() })
+	if b.X != 250 {
+		t.Errorf("in Arabic, the box is at %v: want the row from the right", b)
 	}
 }
 

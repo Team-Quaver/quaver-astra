@@ -5,12 +5,13 @@
 //	go run ./examples/confetti
 //
 // Pick one of canvas-confetti's demos, or click the stage to throw a burst
-// of your own from the pointer. Each piece is three boxes posed one inside
-// the other (AnimatePose), as canvas-confetti adds up its motions: a burst
-// whose speed decays, along an easing of its own, a steady fall that fades
-// it, and a spin in a plane turned away in 3D (RotationX), which makes it
-// tumble. Poses move in frames that only paint, so hundreds of pieces fly
-// without building the view again.
+// of your own from the pointer. One drawing paints every piece in the
+// air, each through a transform of its own (Painter.Transform), which adds
+// up canvas-confetti's motions: a burst whose speed decays, along an
+// easing of its own, a steady fall that fades it, and a spin in a plane
+// turned away from the viewer, which makes it tumble. A frame loop
+// (ui.OnFrame) paints the drawing anew while confetti flies, so hundreds
+// of pieces fly without building or laying out anything.
 package main
 
 import (
@@ -23,13 +24,13 @@ import (
 const windowW, windowH = 980, 700
 
 func main() {
-	s := newApp()
+	a := newApp()
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
 			Title:   "Confetti",
 			Width:   windowW,
 			Height:  windowH,
-			Content: ui.View(s.view),
+			Content: ui.View(a.view),
 		})
 	})
 	if err := mygo.App.Run(); err != nil {

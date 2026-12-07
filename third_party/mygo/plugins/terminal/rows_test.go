@@ -34,7 +34,7 @@ func TestScrolledRowsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 400, 200)
+	tt := newTester(func() { View(term).Style(fill) }, 400, 200)
 	for i := range 30 {
 		term.Feed(fmt.Appendf(nil, "\x1b[3%dmline %d\x1b[0m \x1b[1mbold\x1b[0m\r\n", i%7+1, i))
 	}
@@ -73,7 +73,7 @@ func TestTakenRowsDrawAsMade(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 500, 300)
+	tt := newTester(func() { View(term).Style(fill) }, 500, 300)
 	check := func(step string) {
 		t.Helper()
 		tt.Frame()

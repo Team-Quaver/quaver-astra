@@ -3,23 +3,23 @@ package ui
 import (
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/style"
 )
 
 // The stress scenes: windows of 900×640 DIPs at twice the density whose
 // every frame changes what they show, as an animation, a live dashboard
 // or a list scrolling do. BenchmarkStressFrame times their frames built,
-// laid out and painted, and BenchmarkStressFrameGPU (on macOS and Windows) the GPU
-// drawing them.
+// laid out and painted (a Tester's host keeps the scene, drawing none).
 var stressScenes = []struct {
 	name string
 	// view returns the scene's view, and step, which changes its state
 	// before each frame.
-	view func() (view func(c *Context), step func())
+	view func() (view func(), step func())
 }{
 	{"boxes", stressBoxes},
+	{"boxes_props", stressBoxesProps},
 	{"labels", stressLabels},
 	{"translated_column", stressTranslatedColumn},
 	{"list", stressList},
@@ -30,133 +30,148 @@ const stressW, stressH, stressScale = 900, 640, 2
 
 // stressBoxes moves 600 rounded boxes of 24 DIPs casting shadows, and
 // changes their colors, every frame.
-func stressBoxes() (func(c *Context), func()) {
-	frame := 0
-	view := func(c *Context) {
-		Box(c).Fill().Background(RGB(246, 247, 249)).Children(func() {
+func stressBoxes() (func(), func()) {
+	frame := NewSignal(0)
+	view := func() {
+		Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(246, 247, 249))).Children(func() {
 			for i := range 600 {
-				t := float32(frame + i)
-				x := 8 + float32(i%30)*29 + float32(frame%40)*0.25
-				y := 8 + float32(i/30)*31 + float32((frame+i)%20)*0.5
-				Box(c).Absolute().Left(x).Top(y).Size(24, 24).Radius(6).
-					Shadow(0, 2, 8, 0, RGBA(0, 0, 0, 0.27)).
-					Background(RGB(uint8(40+int(t)*7%180), uint8(80+i*13%150), uint8(120+frame*3%120)))
+				Box().Style(style.Dynamic(func() style.Attr {
+					f := frame.Get()
+					t := f + i
+					return style.Of(
+						style.Position(style.Absolute),
+						style.Left(8+float32(i%30)*29+float32(f%40)*0.25),
+						style.Top(8+float32(i/30)*31+float32((f+i)%20)*0.5),
+						style.Width(24), style.Height(24), style.Radius(6),
+						style.Shadow(style.BoxShadow{Y: 2, Blur: 8, Color: style.RGBA(0, 0, 0, 0.27)}),
+						style.Background(style.RGB(uint8(40+t*7%180), uint8(80+i*13%150), uint8(120+f*3%120))),
+					)
+				}))
 			}
 		})
 	}
-	return view, func() { frame++ }
+	return view, func() { frame.Set(frame.Peek() + 1) }
+}
+
+// stressBoxesProps is stressBoxes with a function for each property that
+// changes, rather than a Dynamic of them all.
+func stressBoxesProps() (func(), func()) {
+	frame := NewSignal(0)
+	view := func() {
+		Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(246, 247, 249))).Children(func() {
+			for i := range 600 {
+				Box().Style(style.Position(style.Absolute), style.Width(24), style.Height(24), style.Radius(6),
+					style.Shadow(style.BoxShadow{Y: 2, Blur: 8, Color: style.RGBA(0, 0, 0, 0.27)}),
+					style.Left(func() float32 { return 8 + float32(i%30)*29 + float32(frame.Get()%40)*0.25 }),
+					style.Top(func() float32 { return 8 + float32(i/30)*31 + float32((frame.Get()+i)%20)*0.5 }),
+					style.Background(func() style.Color {
+						f := frame.Get()
+						t := f + i
+						return style.RGB(uint8(40+t*7%180), uint8(80+i*13%150), uint8(120+f*3%120))
+					}))
+			}
+		})
+	}
+	return view, func() { frame.Set(frame.Peek() + 1) }
 }
 
 // stressLabels shows a grid of 15×20 labels whose numbers change every
 // frame.
-func stressLabels() (func(c *Context), func()) {
-	frame := 0
-	view := func(c *Context) {
-		Column(c).Fill().Padding(8).Gap(4).Children(func() {
+func stressLabels() (func(), func()) {
+	frame := NewSignal(0)
+	view := func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(8), style.Gap(4)).Children(func() {
 			for r := range 20 {
-				Row(c).Gap(4).Children(func() {
+				Row().Style(style.Gap(4)).Children(func() {
 					for col := range 15 {
-						Textf(c, "%d", (frame*31+r*15+col)*7919%100000).Width(54).FontSize(13)
+						Text(func() string { return fmt.Sprint((frame.Get()*31 + r*15 + col) * 7919 % 100000) }).
+							Style(style.Width(54), style.FontSize(13))
 					}
 				})
 			}
 		})
 	}
-	return view, func() { frame++ }
+	return view, func() { frame.Set(frame.Peek() + 1) }
 }
 
 // stressTranslatedColumn moves a column of 1000 rows, none virtualized,
 // inside a box that clips it, by a translation changing every frame, as
 // a scroll view of its own would.
-func stressTranslatedColumn() (func(c *Context), func()) {
-	frame := 0
-	view := func(c *Context) {
-		Box(c).Fill().Clip().Children(func() {
-			Column(c).FillWidth().Translate(0, -float32(frame%2000)*3).Children(func() {
+func stressTranslatedColumn() (func(), func()) {
+	frame := NewSignal(0)
+	view := func() {
+		Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Overflow(style.Clip)).Children(func() {
+			Column().Style(style.Dynamic(func() style.Attr {
+				return style.Of(style.Width(style.Fill), style.Y(-float32(frame.Get()%2000)*3))
+			})).Children(func() {
 				for i := range 1000 {
-					Row(c).Height(28).PaddingX(12).Gap(8).Children(func() {
-						Textf(c, "Row %d", i).Grow(1)
-						Text(c, "detail").TextColor(RGB(110, 110, 120))
+					Row().Style(style.Height(28), style.Padding(0, 12), style.Gap(8)).Children(func() {
+						Textf("Row %d", i).Style(style.Grow(1))
+						Text("detail").Style(style.TextColor(style.RGB(110, 110, 120)))
 					})
 				}
 			})
 		})
 	}
-	return view, func() { frame++ }
+	return view, func() { frame.Set(frame.Peek() + 1) }
 }
 
 // stressList scrolls a virtual List of 100,000 rows by 3 rows a frame.
-func stressList() (func(c *Context), func()) {
-	var s ListState
+func stressList() (func(), func()) {
+	items := ints(100_000)
+	var l *ListElement[int, int]
 	frame := 0
-	view := func(c *Context) {
-		List(c, &s, 100_000).Fill().Rows(func(row ListRow) {
-			Row(row.Context).Height(28).PaddingX(12).Gap(8).Children(func() {
-				Textf(row.Context, "Row %d", row.Index).Grow(1)
-				Text(row.Context, "detail").TextColor(RGB(110, 110, 120))
+	view := func() {
+		l = List(items, self, func(i int, r ListRow) {
+			Row().Style(style.Height(28), style.Padding(0, 12), style.Gap(8), style.Width(style.Fill)).Children(func() {
+				Textf("Row %d", i).Style(style.Grow(1))
+				Text("detail").Style(style.TextColor(style.RGB(110, 110, 120)))
 			})
-		})
+		}).RowHeight(28).Style(style.Width(style.Fill), style.Height(style.Fill))
 	}
 	return view, func() {
 		frame++
-		s.ScrollTo(frame*3%99_000, Start)
+		l.ScrollTo(frame*3%99_000, style.Start)
 	}
 }
 
 // stressDashboard shows 12 cards casting shadows, each with a title, a
 // number and a progress bar that change every frame.
-func stressDashboard() (func(c *Context), func()) {
-	frame := 0
-	view := func(c *Context) {
-		Column(c).Fill().Padding(16).Gap(16).Background(RGB(242, 243, 246)).Children(func() {
+func stressDashboard() (func(), func()) {
+	frame := NewSignal(0)
+	view := func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16), style.Gap(16), style.Background(style.RGB(242, 243, 246))).Children(func() {
 			for r := range 3 {
-				Row(c).Gap(16).Grow(1).Children(func() {
+				Row().Style(style.Gap(16), style.Grow(1)).Children(func() {
 					for col := range 4 {
 						i := r*4 + col
-						v := (frame*(i+3) + i*17) % 1000
-						Column(c).Grow(1).Basis(0).Padding(14).Gap(8).Radius(10).Background(RGB(255, 255, 255)).
-							Shadow(0, 4, 16, 0, RGBA(0, 0, 0, 0.12)).Children(func() {
-							Textf(c, "Metric %d", i+1).FontSize(12).TextColor(RGB(110, 110, 120))
-							Textf(c, "%d.%d%%", v/10, v%10).FontSize(28).Bold()
-							Progress(c, float64(v)/1000).FillWidth()
-							Textf(c, "%d requests, %d errors", v*13, v%7).FontSize(12)
+						v := func() int { return (frame.Get()*(i+3) + i*17) % 1000 }
+						Column().Style(style.Grow(1), style.Width(0), style.Padding(14), style.Gap(8), style.Radius(10), style.Background(style.RGB(255, 255, 255)),
+							style.Shadow(style.BoxShadow{Y: 4, Blur: 16, Color: style.RGBA(0, 0, 0, 0.12)})).Children(func() {
+							Textf("Metric %d", i+1).Style(style.FontSize(12), style.TextColor(style.RGB(110, 110, 120)))
+							Text(func() string { n := v(); return fmt.Sprintf("%d.%d%%", n/10, n%10) }).Style(style.FontSize(28), style.FontWeight(style.Bold))
+							ProgressBar(func() float64 { return float64(v()) / 1000 }).Style(style.Width(style.Fill))
+							Text(func() string { n := v(); return fmt.Sprintf("%d requests, %d errors", n*13, n%7) }).Style(style.FontSize(12))
 						})
 					}
 				})
 			}
 		})
 	}
-	return view, func() { frame++ }
-}
-
-// stressHost is a window's host without a screen: present hands each
-// frame's scene to render, if set, rather than drawing it with the
-// software renderer as a Tester's host does.
-type stressHost struct {
-	*headless
-	render func(*scene.Scene)
-}
-
-func (h *stressHost) present(s *scene.Scene) {
-	if h.render != nil {
-		h.render(s)
-	}
+	return view, func() { frame.Set(frame.Peek() + 1) }
 }
 
 // stressFrames runs the frames of a stress scene, a 60th of a second
-// apart, presenting them to render.
+// apart.
 type stressFrames struct {
-	rt   *engine
+	t    *Tester
 	step func()
-	now  time.Time
 }
 
-func newStressFrames(build func() (func(c *Context), func()), render func(*scene.Scene)) *stressFrames {
+func newStressFrames(build func() (func(), func())) *stressFrames {
 	view, step := build()
-	h := &stressHost{headless: &headless{w: stressW, h: stressH, scale: stressScale, hz: 60}, render: render}
-	f := &stressFrames{step: step, now: time.Unix(1000, 0)}
-	f.rt = newRuntime(func(c *context) { view(makeContext(c)) }, h)
-	f.rt.clock = func() time.Time { return f.now }
+	f := &stressFrames{t: NewTester(view, stressW, stressH), step: step}
+	f.t.SetScale(stressScale)
 	// The first frames lay out, shape and cache what the next ones reuse.
 	for range 3 {
 		f.next()
@@ -165,10 +180,10 @@ func newStressFrames(build func() (func(c *Context), func()), render func(*scene
 }
 
 // next changes the scene's state and runs a frame of it.
-func (f *stressFrames) next() {
+func (f *stressFrames) next() *scene.Scene {
 	f.step()
-	f.now = f.now.Add(time.Second / 60)
-	f.rt.runFrame()
+	f.t.Frame()
+	return f.t.scene()
 }
 
 // BenchmarkStressFrame builds, lays out and paints the frames of the
@@ -176,7 +191,7 @@ func (f *stressFrames) next() {
 func BenchmarkStressFrame(b *testing.B) {
 	for _, sc := range stressScenes {
 		b.Run(sc.name, func(b *testing.B) {
-			f := newStressFrames(sc.view, nil)
+			f := newStressFrames(sc.view)
 			b.ReportAllocs()
 			for b.Loop() {
 				f.next()
@@ -192,9 +207,9 @@ func TestStressScenes(t *testing.T) {
 		t.Run(sc.name, func(t *testing.T) {
 			var last *scene.Scene
 			var sums []string
-			f := newStressFrames(sc.view, func(s *scene.Scene) { last = s })
+			f := newStressFrames(sc.view)
 			for range 2 {
-				f.next()
+				last = f.next()
 				if last.Width != stressW*stressScale || last.Height != stressH*stressScale {
 					t.Fatalf("a scene of %d×%d", last.Width, last.Height)
 				}
@@ -216,7 +231,7 @@ func TestStressScenes(t *testing.T) {
 			}
 			t.Logf("%d ops: %d fills, %d shadows, %d glyphs", len(last.Ops), fills, shadows, glyphs)
 			switch sc.name {
-			case "boxes":
+			case "boxes", "boxes_props":
 				if fills < 600 || shadows < 600 {
 					t.Errorf("%d fills, %d shadows, want 600 boxes", fills, shadows)
 				}

@@ -5,6 +5,7 @@ import (
 	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
@@ -35,7 +36,7 @@ const (
 var (
 	// inkColor is the plain glyphs' color, glowLight and glowDark the
 	// ripples' on a light and a dark theme.
-	inkColor  = ui.Hex("#898781")
+	inkColor  = s.Hex("#898781")
 	glowLight = [3]float32{0, 0.25, 1}
 	glowDark  = [3]float32{0.1, 0.68, 1}
 	// fadeEase is CSS's ease-out.
@@ -90,8 +91,10 @@ type texture struct {
 	w      wind
 	recent []string // the looks of the last visits, latest first
 	// later runs a function outside the window's frames, where the
-	// atlases are drawn (ui.Render draws a frame of its own).
+	// atlases are drawn (ui.Render draws a frame of its own); after paints
+	// the texture again after a while, its next frame.
 	later   func(fn func())
+	after   func(d time.Duration)
 	atlases map[atlasKey]*atlas
 	asked   map[atlasKey]bool
 	hand    hand
@@ -267,7 +270,7 @@ func (t *texture) draw(p *ui.Painter, r ui.Rect, dark bool) {
 		}
 		// Until the window can run it, ask again.
 		if t.later == nil {
-			p.After(frameTime)
+			t.again(frameTime)
 		}
 		return
 	}
@@ -310,9 +313,16 @@ func (t *texture) draw(p *ui.Painter, r ui.Rect, dark bool) {
 
 	switch {
 	case !t.still && !t.calm:
-		p.After(t.interval(now))
+		t.again(t.interval(now))
 	case now.Sub(t.shown) < fadeTime:
-		p.After(frameTime)
+		t.again(frameTime)
+	}
+}
+
+// again paints the texture again in d.
+func (t *texture) again(d time.Duration) {
+	if t.after != nil {
+		t.after(d)
 	}
 }
 

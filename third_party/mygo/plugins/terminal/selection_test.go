@@ -17,7 +17,7 @@ func TestShiftClickExtendsSelection(t *testing.T) {
 	}
 	defer term.Close()
 	term.Feed([]byte("hello world\r\nsecond line\r\nthird line"))
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 400, 200)
+	tt := newTester(func() { show(term) }, 400, 200)
 	x, y := cellCenter(term, 0, 0)
 	tt.Press(x-2, y)
 	x, y = cellCenter(term, 4, 0)
@@ -57,7 +57,7 @@ func TestShiftClickKeepsSelectionAnchor(t *testing.T) {
 			}
 			defer term.Close()
 			term.Feed([]byte("hello world\r\nsecond line\r\nthird line"))
-			tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 400, 200)
+			tt := newTester(func() { show(term) }, 400, 200)
 			x, y := cellCenter(term, 0, 0)
 			want := "hello world\nsecond"
 			switch mode {
@@ -128,7 +128,7 @@ func TestShiftClickDragAutoscroll(t *testing.T) {
 	for row := range 40 {
 		term.Feed(fmt.Appendf(nil, "row%02d\r\n", row))
 	}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 400, 200)
+	tt := newTester(func() { show(term) }, 400, 200)
 	term.mu.Lock()
 	term.term.ScrollToTop()
 	term.mu.Unlock()
@@ -145,11 +145,11 @@ func TestShiftClickDragAutoscroll(t *testing.T) {
 	x, y = cellCenter(term, 4, 1)
 	// A held Shift-click, followed by dragging beyond the bottom edge.
 	// Use the view's real input handler so the button remains pressed.
-	v.input(ui.InputEvent{Kind: ui.InputPointerDown, Mods: ui.Shift, X: x, Y: y})
-	v.input(ui.InputEvent{Kind: ui.InputPointerMove, X: x, Y: 240})
+	v.input(ptrEvent{kind: ui.PointerPress, mods: ui.Shift, x: x, y: y})
+	v.input(ptrEvent{kind: ui.PointerMove, x: x, y: 240, button: -1})
 	tt.Frame()
 	tt.Advance(120 * time.Millisecond)
-	v.input(ui.InputEvent{Kind: ui.InputPointerUp, X: x, Y: 240})
+	v.input(ptrEvent{kind: ui.PointerRelease, x: x, y: 240})
 	got := tt.Clipboard()
 	if !strings.HasPrefix(got, "row00\nrow01\n") || !strings.Contains(got, fmt.Sprintf("row%02d", v.rows)) {
 		t.Errorf("drag did not keep the anchor and scroll to another row: %q", got)

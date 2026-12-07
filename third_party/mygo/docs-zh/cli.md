@@ -19,13 +19,13 @@ bunx mygo doctor       # any command, in the project
 CLI 是一个 Go 程序，Go 也能直接运行它，无需安装：
 
 ```sh
-go run github.com/egoist/mygo/cmd/mygo@latest init my-app
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.4 init my-app
 ```
 
 `go install` 会把 `mygo` 放进你的 `PATH`：
 
 ```sh
-go install github.com/egoist/mygo/cmd/mygo@latest
+go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.4
 ```
 
 无论用哪种方式，构建应用都需要 Go，因为应用由 Go 编译。
@@ -61,6 +61,29 @@ mygo install-skills [dir]
 
 该命令会覆盖捆绑的文件，例如 `mygo-maintenance/SKILL.md` 和 `mygo-maintenance/agents/openai.yaml`，这些文件的本地修改也会被覆盖。其他技能和额外的自定义文件会被保留。升级 CLI 后再次运行该命令，即可刷新这些指导内容。
 
+## mygo vet
+
+`mygo vet [dir]` 先运行 Go vet，再检查各包的原生 UI 有没有 1.0 模型下的错误：在视图主体中、任何绑定之外读取信号，在视图之外（处理器、goroutine、`init` 或包变量中）创建元素，`Draw` 读取信号，在 goroutine 中调用 `ui.Current()`，在绑定运行期间、视图主体中、`Effect` 中或从 goroutine 写入信号，在处理器之外调用 `ui.Refresh`，`ui.Watch` 或 `ui.Effect` 在读取任何信号之前因普通变量而返回（之后再也不会运行），`For` 的键不稳定，以及写在会 panic 之处的样式属性（状态中的状态，状态或 `s.When` 中会变化的属性，或与更多值一起传入的函数、信号或 memo，如 `s.Padding(fn, 8)`）。目录默认为当前目录。[UI 迁移指南](ui/migration.md#用-mygo-vet-检查)解释了每项检查以及应该怎么改。
+
+编辑器和 CI 可用 `mygo vet -json [dir]` 将两项检查的结果汇总为 stdout 上的
+一个 JSON 对象。`schemaVersion` 为 `1`。`go` 是 `go vet -json` 的非空报告数组，
+按 Go 包 ID 和分析器名称分组。诊断、分析器错误和建议修复保留 Go 工具链的格式。
+`nativeUI` 数组的每一项包含 `package`、`file`、`line`、`column` 和 `message`。
+行号和列号从 1 开始计数，列号以字节为单位，与 Go 源码位置一致。
+
+检查通过时，两个数组均为空。检查完成但发现问题时，仍会输出完整报告，退出码为 1。
+检查无法完成时，命令以状态码 1 退出，错误写入 stderr，此时 stdout 无报告。
+
+## mygo migrate-ui
+
+```
+mygo migrate-ui [-write] [dir]
+```
+
+把为 1.0 之前的 `ui` 编写的原生 UI 改写为 1.0 的写法：去掉 `*ui.Context` 参数和实参，样式方法变成 `style` 包的样式属性，移动和改名的名称随之更新，简单的 `if el.Clicked() { … }` 变成 `.OnClick(func() { … })`。无法机械改写的地方，上方会加一行 `// TODO(mygo 1.0): …` 注释。目录默认为当前目录。
+
+不加 `-write` 时，它列出将要修改的文件和 TODO，行号为迁移后的行号；加 `-write` 时，它写入文件，并列出剩下的 TODO。再运行一次不会有任何改动。它改写了哪些内容见 [UI 迁移指南](ui/migration.md#用-mygo-migrate-ui-迁移)，之后再运行 `mygo vet`。
+
 ## mygo dev
 
 ```
@@ -77,8 +100,6 @@ mygo dev [flags] [dir]
 
 在 macOS 上，mygo dev 用用户钥匙串中的 Apple Development 身份为开发版应用签名，就像 Xcode 为 Debug 构建签名一样：有多个身份时，使用 `macos.signingIdentity` 所属团队的那个。Xcode 可以在“设置”>“帐户”>“管理证书”中为任何 Apple ID 免费创建一个身份。这个签名在每次构建之间保持不变，所以 macOS 会保留用户给开发版应用的授权，例如辅助功能、屏幕录制或摄像头，以及通过 [`mygo.Secrets`](native.md#机密) 读取的钥匙串项目的“始终允许”。没有这样的身份时，mygo dev 会改用临时签名，并说明这一点：临时签名每次构建都会改变，macOS 会把每一个都当成不同的应用。`-sign` 可以指定另一个身份，使用描述文件时需要它；`-sign -` 则使用临时签名。
 
-| 标志 | |
-|---|---|
 使用 `-web` 时，mygo dev 改为开发[浏览器中的原生 UI](ui/browsers.md)应用：它把应用编译成 WebAssembly，在 `http://localhost:5174`（或下一个空闲端口）上提供并打开它，并在 Go 代码变化时重新构建，每次重新构建都会重新加载页面。编译失败时，页面会继续运行上一次的构建，并在页面上显示失败原因，直到修复后编译成功。`o` 再次打开页面。
 
 | 标志 | |
@@ -128,10 +149,12 @@ mygo generate [-o file] [dir]
 ## mygo i18n check
 
 ```
-mygo i18n check [dir]
+mygo i18n check [-generated] [dir]
 ```
 
 检查应用的[消息目录](i18n.md#检查消息目录)：它列出消息目录的错误，例如无法解析的消息或翻译中添加的参数，以及警告，例如缺少翻译，并在有错误时以状态 1 退出。
+
+在 CI 中使用 `-generated`，还会检查 `catalog_gen.go`，以及有前端的应用中配置的绑定文件旁的 TypeScript 消息模块。命令在内存中生成预期内容并进行比较，有文件缺失或过期时以状态 1 退出。
 
 ## mygo native
 
@@ -203,7 +226,7 @@ mygo keygen [flags]
 
 ## mygo doctor
 
-检查开发机器：Go、Bun 和平台的 webview，有 Web 前端的项目需要它们（Linux 上的这类项目还需要 GTK 3；`linux.webview` 为 `false` 的项目则不需要 WebKitGTK）；还有可选功能的工具：用于 Windows 安装程序的 NSIS（`mygo build` 在 Windows 上下载它）、用于为 Windows 应用签名的 `signtool` 或 `osslsigncode`、用于 `-upload` 的 `gh`，以及用于为 macOS 应用签名的 Developer ID 身份。
+检查开发机器：Go、Bun 和平台的 webview，有 Web 前端的项目需要它们（Linux 上的这类项目还需要 GTK 4；`linux.webview` 为 `false` 的项目则不需要 WebKitGTK）；还有可选功能的工具：用于 Windows 安装程序的 NSIS（`mygo build` 在 Windows 上下载它）、用于为 Windows 应用签名的 `signtool` 或 `osslsigncode`、用于 `-upload` 的 `gh`，以及用于为 macOS 应用签名的 Developer ID 身份。
 
 ## mygo version
 
@@ -215,7 +238,7 @@ mygo keygen [flags]
 |---|---|
 | `CGO_ENABLED` | 未设置或为空时默认为 `0`；对于需要 cgo 的应用依赖，设为 `1`，包括在 `mygo dev`、`mygo build` 和 `mygo generate` 中 |
 | `MYGO_LDFLAGS` | `mygo build` 的构建所用的额外 `-ldflags`，加在它自己使用的 `-ldflags` 之后，例如 `-X example.com/app/internal/crash.DSN=…` 或 `-buildid=`；按引号外的空格拆分，和 `go build -ldflags` 的拆分方式一样 |
-| `GOFLAGS` | Go 的参数；`mygo build` 会把其中 `-tags=…` 的标签加到它自己的标签里，例如用 `-tags=mygo_nowebview` 构建[不含 WebView2](ui/windows.md#没有-webview) 的 Windows 应用 |
+| `GOFLAGS` | Go 的参数；`mygo build` 会把其中 `-tags=…` 的标签加到它自己的标签里，例如用 `-tags=mygo_nowebview` 构建[不含 WebView2](ui/windows.md#不使用-webview) 的 Windows 应用 |
 | `MYGO_INSPECTOR` | `1` 让 `mygo build` 的生产构建保留[原生 UI 的检查器](ui/inspector.md)，默认的生产构建不含它 |
 | `MYGO_UPDATER_PRIVATE_KEY` | 用于为更新签名的私钥，供 `mygo build` 使用 |
 | `MYGO_WINDOWS_CERTIFICATE_PASSWORD` | `windows.certificate` 的密码，供 `mygo build` 使用 |

@@ -1,384 +1,346 @@
 package ui
 
 import (
-	"image"
-	"slices"
+	"math"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
-// center returns the center of a box.
-func center(r Rect) (x, y float32) { return r.X + r.W/2, r.Y + r.H/2 }
+// inlineBadge is the look of the badges in the tests: red, its words
+// white.
+var inlineBadge = style.Of(style.Background(style.RGB(255, 0, 0)), style.TextColor(style.RGB(255, 255, 255)), style.Padding(2, 6), style.Radius(4))
 
-func TestInlineLink(t *testing.T) {
-	const url = "https://example.com/guide"
-	var para, link *node
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Padding(10).Children(func() {
-			para = coreRichText(c).Children(func() {
-				coreText(c, "Read ")
-				link = coreLink(c, "the documentation of the toolkit", url)
-				coreText(c, " to get started.")
-			})
+// badge makes an inline badge of s labeled label: a box in the lines.
+func badge(s, label string) Element {
+	return Box().Label(label).Style(inlineBadge).Children(func() { Text(s) })
+}
+
+// firstBaseline returns how far below the window's top the first
+// baseline of the element labeled s is.
+func firstBaseline(t *testing.T, tt *Tester, s string) float32 {
+	t.Helper()
+	id := tt.find(s)
+	if id == 0 {
+		t.Fatalf("no element %q", s)
+	}
+	b, ok := tt.e.baselineOf(id)
+	if !ok {
+		t.Fatalf("%q has no baseline", s)
+	}
+	return tt.e.absRect(id).Y + b
+}
+
+// Elements inside a RichText stand in its lines, in their place among
+// its words, on its baseline, and wrap with them; they take clicks and
+// the focus, and assistive technology reads them in it.
+func TestInlineElements(t *testing.T) {
+	const para = "para"
+	clicks := 0
+	tt := NewTester(func() {
+		Column().Style(style.Padding(10), style.Align(style.Start)).Children(func() {
+			RichText(func() {
+				Text("Press ")
+				Button("Save").Label("save").OnClick(func() { clicks++ })
+				Text(" to save, or come back when you are done")
+				badge("Later", "later")
+			}).Label(para).Style(style.Width(200))
 		})
-	}, 200, 200)
-	if !tt.HasText("Read the documentation of the toolkit to get started.") {
-		t.Fatalf("the paragraph shows %q", tt.Texts())
+	}, 400, 200)
+	p, save, later := box(t, tt, para), box(t, tt, "save"), box(t, tt, "later")
+	// The button follows "Press " on the first line, the badge the text's
+	// last word on a line below.
+	if save.X < p.X+20 || save.X+save.W > p.X+p.W || save.Y < p.Y || save.Y > p.Y+2 {
+		t.Errorf("the button at %v in the paragraph at %v", save, p)
 	}
-	// The link continues the line of "Read " and wraps with the paragraph.
-	if len(link.frags) < 2 {
-		t.Fatalf("the link takes %d boxes in a narrow paragraph", len(link.frags))
+	if later.Y < save.Y+save.H-1 || later.Y+later.H > p.Y+p.H+0.5 || later.X < p.X {
+		t.Errorf("the badge at %v, the button at %v, the paragraph at %v", later, save, p)
 	}
-	first, last := link.frags[0], link.frags[len(link.frags)-1]
-	if first.X <= para.x+para.contentX() || first.Y != para.y+para.contentY() || last.Y <= first.Y {
-		t.Errorf("the link's boxes %v in the paragraph at %v,%v", link.frags, para.x, para.y)
+	// Both stand on the line's baseline, as CSS's inline-blocks.
+	id := tt.find(para)
+	lay := tt.e.shape(id, p.W)
+	if got, want := firstBaseline(t, tt, "save"), p.Y+lay.Lines[0].Baseline; math.Abs(float64(got-want)) > 0.5 {
+		t.Errorf("the button's baseline is at %v, the line's at %v", got, want)
 	}
-
-	tt.Move(center(last))
-	if tt.Cursor() != CursorPointer {
-		t.Errorf("the pointer is %v over the link", tt.Cursor())
+	last := lay.Lines[len(lay.Lines)-1]
+	if got, want := firstBaseline(t, tt, "later"), p.Y+last.Baseline; math.Abs(float64(got-want)) > 0.5 {
+		t.Errorf("the badge's baseline is at %v, its line's at %v", got, want)
 	}
-	tt.Move(para.x+para.contentX()+5, first.Y+first.H/2) // over "Read"
-	if tt.Cursor() != CursorDefault {
-		t.Errorf("the pointer is %v over text", tt.Cursor())
+	// The text draws none of its own glyphs where they stand: the badge
+	// is red, its word white.
+	img := tt.Image()
+	if n, _ := countPixels(img, later, 1, isRed); float32(n) < later.W*later.H/3 {
+		t.Errorf("%d red pixels in the badge %v", n, later)
 	}
-	// A click on any line of the link opens it, and on the text around it
-	// does not.
-	tt.ClickAt(para.x+para.contentX()+5, first.Y+first.H/2)
-	tt.ClickAt(center(last))
-	if got := tt.OpenedURLs(); !slices.Equal(got, []string{url}) {
-		t.Fatalf("opened %v", got)
-	}
-	if err := tt.Click("the documentation of the toolkit"); err != nil {
-		t.Fatal(err)
-	}
-	if got := tt.OpenedURLs(); len(got) != 2 {
-		t.Fatalf("a click on the link found by its text opened %v", got)
+	if n, _ := countPixels(img, Rect{later.X + 6, later.Y + 2, later.W - 12, later.H - 4}, 1, isWhite); n < 10 {
+		t.Errorf("%d white pixels of the badge's word", n)
 	}
 
-	// The keyboard reaches it.
+	if err := tt.Click("save"); err != nil || clicks != 1 {
+		t.Fatalf("clicked the button: %v, %d clicks", err, clicks)
+	}
 	tt.Key(0, KeyTab)
-	if !tt.Focused("the documentation of the toolkit") {
-		t.Fatal("Tab does not focus the link")
+	if !tt.Focused("save") {
+		t.Error("Tab does not reach the button in the text")
 	}
-	// The ring goes around its words, on each line.
-	for _, f := range link.frags {
-		if c := tt.Image().RGBAAt(int(f.X+f.W/2), int(f.Y-2)); int(c.B) < int(c.R)+40 {
-			t.Errorf("no focus ring above the link's box %v: %v", f, c)
-		}
-	}
-	tt.Key(0, KeyEnter)
-	if got := tt.OpenedURLs(); len(got) != 3 {
-		t.Fatalf("Enter on the link opened %v", got)
+	tt.Key(0, KeySpace)
+	if clicks != 2 {
+		t.Errorf("Space on the focused button: %d clicks", clicks)
 	}
 
-	// Assistive technology sees the paragraph, and the link inside it.
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	tree := tt.h.access
-	text := accessNode(t, tree, platform.RoleText, "Read the documentation")
-	ln := accessNode(t, tree, platform.RoleLink, "the documentation of the toolkit")
-	if tree.Nodes[ln.Parent].ID != text.ID || ln.Actions&platform.ActionPress == 0 || ln.Bounds.W <= 0 {
-		t.Errorf("the link's node %+v under %+v", ln, tree.Nodes[ln.Parent])
+	tt.UseScreenReader()
+	tree := tt.Access()
+	// Each child reads in its place, by its name.
+	text := accessNode(t, tree, RoleText, para)
+	btn := accessNode(t, tree, RoleButton, "save")
+	if btn.Parent < 0 || tree.Nodes[btn.Parent].ID != text.ID || btn.Bounds.W <= 0 {
+		t.Errorf("the button's node %+v is not inside the text's %+v", btn, text)
 	}
-	if text.Label != "Read the documentation of the toolkit to get started." {
-		t.Errorf("the paragraph reads %q", text.Label)
-	}
-	for _, n := range tree.Nodes {
-		if n.Label == "Read " || n.Label == " to get started." {
-			t.Errorf("plain text inside the paragraph has a node of its own: %+v", n)
-		}
-	}
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: ln.ID, Action: platform.AccessPress})
-	if got := tt.OpenedURLs(); len(got) != 4 {
-		t.Fatalf("pressing the link's node opened %v", got)
+	if got := tt.e.inline.label(tt.find(para)); got != "Press save to save, or come back when you are donelater" {
+		t.Errorf("the paragraph reads %q", got)
 	}
 }
 
-func TestInlineStyles(t *testing.T) {
-	red, gray := RGB(255, 0, 0), RGB(200, 200, 200)
-	var para, plain, code *node
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Padding(10).AlignItems(Start).Children(func() {
-			para = coreRichText(c, Span{Text: "Own "}).FontSize(20).Children(func() {
-				coreText(c, "bold ").Bold()
-				plain = coreText(c, "red ").TextColor(red)
-				coreRichText(c).Italic().Children(func() {
-					coreText(c, "nested ")
-					code = coreText(c, "code").Font("monospace").Background(gray)
-				})
-			})
+// The text lays out again as what is inside it changes, shows or hides,
+// and as its width changes; a run or a child hidden by the app takes no
+// room.
+func TestInlineFollows(t *testing.T) {
+	word, shown, hidden := NewSignal("A"), NewSignal(true), NewSignal(true)
+	width := NewSignal(float32(400))
+	tt := NewTester(func() {
+		Column().Style(style.Align(style.Start)).Children(func() {
+			RichText(func() {
+				Text("x ")
+				Text(word).Label("word").Style(inlineBadge)
+				Text(" ")
+				Show(shown, func() { Button("Go").Label("go") })
+				Text(" y")
+				Text("never").Label("never").Hidden(hidden)
+			}).Label("para").Style(style.Dynamic(func() style.Attr { return style.MaxWidth(width.Get()) }))
+		})
+	}, 600, 300)
+	w0 := box(t, tt, "para").W
+	word.Set("A much longer word")
+	tt.Frame()
+	w1 := box(t, tt, "para").W
+	if w1 < w0+50 {
+		t.Errorf("a longer word in it leaves the text %v wide, from %v", w1, w0)
+	}
+	if _, ok := tt.Find("never"); ok {
+		t.Error("a hidden child shows")
+	}
+	g := box(t, tt, "go")
+	shown.Set(false)
+	tt.Frame()
+	if w := box(t, tt, "para").W; w > w1-g.W+1 {
+		t.Errorf("without the button the text is %v wide, from %v", w, w1)
+	}
+	shown.Set(true)
+	hidden.Set(false)
+	tt.Frame()
+	if n := box(t, tt, "never"); n.X < box(t, tt, "go").X {
+		t.Errorf("the run shown again at %v, before the button", n)
+	}
+	// Narrow, the button goes to the next line.
+	width.Set(box(t, tt, "go").X - box(t, tt, "para").X + 5)
+	tt.Frame()
+	if g2, w := box(t, tt, "go"), box(t, tt, "word"); g2.Y < w.Y+w.H-1 {
+		t.Errorf("the button at %v did not wrap below the word at %v", g2, w)
+	}
+}
+
+// What a text's lines cut, as MaxLines, hides, and shows again once it
+// fits; a child the app hid stays hidden.
+func TestInlineCut(t *testing.T) {
+	const s = "A sentence long enough to wrap "
+	width := NewSignal(float32(100))
+	clicks := 0
+	var cut Reader[bool]
+	tt := NewTester(func() {
+		Column().Style(style.Align(style.Start)).Children(func() {
+			cut = RichText(func() {
+				Text(s)
+				Button("Go").Label("go").OnClick(func() { clicks++ })
+				badge("hid", "hid").Hidden(true)
+			}).Style(style.Dynamic(func() style.Attr { return style.Of(style.MaxLines(1), style.Width(width.Get())) })).Truncated()
 		})
 	}, 600, 200)
-	if para.text != "Own bold red nested code" {
-		t.Fatalf("text %q", para.text)
+	if _, ok := tt.Find("go"); ok || !cut.Peek() {
+		t.Fatalf("the cut button shows (truncated %v)", cut.Peek())
 	}
-	want := []Span{
-		{Text: "Own "},
-		{Text: "bold ", Weight: 700},
-		{Text: "red ", Color: red},
-		{Text: "nested ", Italic: true},
-		{Text: "code", Italic: true, Font: "monospace", Background: gray},
+	if err := tt.Click("go"); err == nil {
+		t.Error("the cut button was clicked")
 	}
-	if !slices.Equal(para.spans, want) {
-		t.Errorf("spans\n got %+v\nwant %+v", para.spans, want)
+	tt.Key(0, KeyTab)
+	if tt.Focused("go") {
+		t.Error("the cut button took the focus")
 	}
-	// The paragraph's size applies to all of it, and the nested text has
-	// boxes where its own text shows.
-	if code.frags[0].H < 20 || code.frags[0].X <= plain.frags[0].X {
-		t.Errorf("code at %v, red at %v", code.frags, plain.frags)
+	tt.UseScreenReader()
+	if _, ok := tt.AccessByRole(RoleButton, "Go"); ok {
+		t.Error("assistive technology sees the cut button")
 	}
-	img := tt.Image()
-	reds := 0
-	r := plain.frags[0]
-	for y := int(r.Y); y < int(r.Y+r.H); y++ {
-		for x := int(r.X); x < int(r.X+r.W); x++ {
-			if c := img.RGBAAt(x, y); c.R > 200 && c.G < 80 && c.B < 80 {
-				reds++
-			}
-		}
-	}
-	if reds < 20 {
-		t.Errorf("%d red pixels in the red text", reds)
-	}
-	if c := img.RGBAAt(int(code.frags[0].X+1), int(code.frags[0].Y+1)); c.R != 200 || c.G != 200 {
-		t.Errorf("the code's background is %v", c)
-	}
-}
-
-func TestInlineInteraction(t *testing.T) {
-	clicks, disabled := 0, false
-	var more *node
-	tt := coreNewTester(func(c *context) {
-		coreRichText(c).Selectable().Children(func() {
-			coreText(c, "Twelve files changed. ")
-			more = coreText(c, "Show all").TextColor(c.Theme().Accent).Tooltip("Lists every file").Disabled(disabled)
-			if more.Clicked() {
-				clicks++
-			}
-		})
-	}, 400, 100)
-	tt.ClickAt(center(more.frags[0]))
-	if clicks != 1 {
-		t.Fatalf("%d clicks on inline text", clicks)
-	}
-	// Its tooltip shows when the pointer rests on its words, once it came
-	// back after the click.
-	tt.Move(0, 90)
-	tt.Move(center(more.frags[0]))
-	tt.rt.tips.hoverSince = tt.now.Add(-time.Second)
+	width.Set(500)
 	tt.Frame()
-	if !tt.HasText("Lists every file") {
-		t.Error("no tooltip over inline text")
+	if _, ok := tt.Find("go"); !ok || cut.Peek() {
+		t.Fatalf("the button does not show once it fits (truncated %v)", cut.Peek())
 	}
-	// Selectable before Children selects in the whole paragraph.
-	if !tt.HasText("Twelve files changed. Show all") || tt.rt.states[more.parent.id].editor.source != "Twelve files changed. Show all" {
-		t.Error("the paragraph does not select its whole text")
+	if err := tt.Click("go"); err != nil || clicks != 1 {
+		t.Errorf("the button shown again: %v, %d clicks", err, clicks)
 	}
-	disabled = true
-	tt.Frame()
-	tt.ClickAt(center(more.frags[0]))
-	if clicks != 1 {
-		t.Error("disabled inline text was clicked")
+	if _, ok := tt.Find("hid"); ok {
+		t.Error("the child the app hid shows")
 	}
 }
 
-func TestInlineOnlyText(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Error("a box inside a text did not panic")
-		}
-	}()
-	coreRender(func(c *context) {
-		coreText(c, "Save").Children(func() { coreButton(c, "Now") })
-	}, 100, 100, 1)
-}
-
-// A link's hover underline is solid for the text inside it, as the spans
-// of a RichText in a Link, which Markdown's links are; an underline of
-// one's own is not.
-func TestLinkHoverSolidUnderline(t *testing.T) {
-	var para, link *node
-	tt := coreNewTester(func(c *context) {
-		para = coreRichText(c).Children(func() {
-			coreText(c, "See ")
-			link = coreLink(c, "", "https://example.com/gypsy")
-			link.Children(func() { coreRichText(c, Span{Text: "example.com/gypsy", Weight: 700}) })
-			coreText(c, " or ").Underline()
-		})
-	}, 400, 100)
-	spans := func() map[string]Span {
-		out := map[string]Span{}
-		for _, s := range para.inlineSpans() {
-			out[s.Text] = s
-		}
-		return out
-	}
-	if s := spans()["example.com/gypsy"]; s.Underline || s.solid {
-		t.Errorf("the link's text at rest: %+v", s)
-	}
-	tt.Move(center(link.frags[0]))
-	got := spans()
-	if s := got["example.com/gypsy"]; !s.Underline || !s.solid {
-		t.Errorf("the hovered link's text: %+v", s)
-	}
-	if s := got[" or "]; !s.Underline || s.solid {
-		t.Errorf("an underlined text by the link: %+v", s)
-	}
-}
-
-// An inline element's Opacity, a transparent TextColor and Invisible fade
-// or hide its words in the paragraph, as CSS's opacity, color: transparent
-// and visibility: hidden do, and leave the line's layout as it is.
-func TestInlineFade(t *testing.T) {
-	black := RGB(0, 0, 0)
-	var style func(e *node)
-	var para, word *node
-	view := func(c *context) {
-		coreColumn(c).Background(RGB(255, 255, 255)).Padding(10).AlignItems(Start).Children(func() {
-			para = coreText(c, "").FontSize(40).TextColor(black).Children(func() {
-				word = coreText(c, "█████")
-				style(word)
-				coreText(c, " █")
+// Selecting a text selects past the elements in it, and copies them as
+// their words: alone, and in a Selectable container.
+func TestInlineSelectable(t *testing.T) {
+	const s = "Press \uFFFC to save now" // the badge's object in the paragraph's text
+	tt := NewTester(func() {
+		Column().Style(style.Gap(10), style.Align(style.Start)).Children(func() {
+			RichText(func() {
+				Text("Press ")
+				badge("⌘S", "key")
+				Text(" to save")
+				Text(" now").Label("after")
+			}).Label(s).Selectable()
+			Column().Selectable().Children(func() {
+				RichText(func() {
+					Text("Status: ")
+					badge("Done", "done")
+				}).Label("status")
 			})
 		})
+	}, 400, 200)
+	tt.ClickAt(textAt(t, tt, s, 1))
+	tt.Key(Cmd, KeyA)
+	if got := copied(tt); got != "Press ⌘S to save now" {
+		t.Errorf("Select All copied %q", got)
 	}
-	// darkest returns the lowest red in the boxes of the word.
-	darkest := func(img *image.RGBA) uint8 {
-		low := uint8(255)
-		for _, r := range word.frags {
-			for y := int(r.Y); y < int(r.Y+r.H); y++ {
-				for x := int(r.X); x < int(r.X+r.W); x++ {
-					low = min(low, img.RGBAAt(x, y).R)
-				}
-			}
-		}
-		return low
+	// A drag past the last run's end selects to it.
+	a := box(t, tt, "after")
+	tt.Drag(textAt(t, tt, s, 6), Point{a.X + a.W + 2, textAt(t, tt, s, 6).Y})
+	if got := copied(tt); got != "⌘S to save now" {
+		t.Errorf("a drag over the children copied %q", got)
 	}
-	style = func(*node) {}
-	tt := coreNewTester(view, 400, 100)
-	img := tt.Image()
-	if got := darkest(img); got != 0 {
-		t.Fatalf("the opaque word's darkest red is %d", got)
-	}
-	frags, width := slices.Clone(word.frags), para.w
-
-	for _, tc := range []struct {
-		name     string
-		style    func(e *node)
-		min, max uint8
-	}{
-		{"Opacity(0)", func(e *node) { e.Opacity(0) }, 255, 255},
-		{"Opacity(0.01)", func(e *node) { e.Opacity(0.01) }, 245, 254},
-		{"Opacity(0.5)", func(e *node) { e.Opacity(0.5) }, 100, 140},
-		{"TextColor transparent", func(e *node) { e.TextColor(Transparent) }, 255, 255},
-		{"TextColor half", func(e *node) { e.TextColor(RGBA(0, 0, 0, 0.5)) }, 100, 140},
-		{"Invisible", func(e *node) { e.Invisible() }, 255, 255},
-		{"Invisible with a background", func(e *node) { e.Background(RGB(0, 0, 255)).Invisible() }, 255, 255},
-		{"Opacity(0) over a color", func(e *node) { e.TextColor(RGB(0, 0, 0)).Opacity(0) }, 255, 255},
-	} {
-		style = tc.style
-		tt.Frame()
-		if got := darkest(tt.Image()); got < tc.min || got > tc.max {
-			t.Errorf("%s: the word's darkest red is %d, want %d to %d", tc.name, got, tc.min, tc.max)
-		}
-		if !slices.Equal(word.frags, frags) || para.w != width {
-			t.Errorf("%s: the word moved to %v from %v", tc.name, word.frags, frags)
-		}
+	st := box(t, tt, "status")
+	tt.Drag(Point{st.X + 1, st.Y + st.H/2}, Point{st.X + st.W - 2, st.Y + st.H/2})
+	if got := copied(tt); got != "Status: Done" {
+		t.Errorf("a container's selection copied %q", got)
 	}
 }
 
-// The fade of an inline element reaches the elements and spans inside it,
-// whatever their own colors.
-func TestInlineFadeNested(t *testing.T) {
-	red := RGB(255, 0, 0)
-	var para *node
-	coreRender(func(c *context) {
-		para = coreText(c, "x ").Children(func() {
-			coreText(c, "").Opacity(0.5).Children(func() {
-				coreText(c, "a").TextColor(red)
-				coreRichText(c, Span{Text: "b", Color: red, Background: red}).Opacity(0)
+// Assistive technology reads the elements inside a text by their names,
+// a child hidden from it giving nothing, and finds those that are more
+// than text inside the text's node.
+func TestInlineAccess(t *testing.T) {
+	tt := NewTester(func() {
+		Column().Children(func() {
+			RichText(func() {
+				Text("Total ")
+				Box().AccessHidden(true).Style(style.Width(10), style.Height(10)).Children(func() { Text("(icon)") })
+				Text(" 42")
 			})
-			coreText(c, "c").Invisible().DecorationColor(red)
+			RichText(func() {
+				Text("Open ")
+				Button("⌘O").Label("Open file")
+				Text(" now")
+			})
 		})
-	}, 200, 100, 1)
-	a, b, cs := para.spans[1], para.spans[2], para.spans[3]
-	if a.Color != red.Alpha(0.5) {
-		t.Errorf("the red word inside a half faded one is %v", a.Color)
+	}, 300, 200)
+	tt.UseScreenReader()
+	tree := tt.Access()
+	accessNode(t, tree, RoleText, "Total  42")
+	text := accessNode(t, tree, RoleText, "Open Open file now")
+	btn := accessNode(t, tree, RoleButton, "Open file")
+	if tree.Nodes[btn.Parent].ID != text.ID {
+		t.Errorf("the button %+v is not inside its text %+v", btn, text)
 	}
-	if c, ok := b.color(); !ok || c.A != 0 || b.Background.A != 0 {
-		t.Errorf("the span of a hidden word: color %v (set %v), background %v", c, ok, b.Background)
+	for _, n := range tree.Nodes {
+		if strings.Contains(n.Label, "(icon)") {
+			t.Errorf("the hidden child reads: %+v", n)
+		}
 	}
-	if c, ok := cs.decorationColor(); !ok || c.A != 0 {
-		t.Errorf("the decoration color of an invisible word is %v (set %v)", c, ok)
+	_ = platform.RoleText
+}
+
+// Right to left, the elements stand where the text's lines put their
+// objects.
+func TestInlineRTL(t *testing.T) {
+	tt := NewTester(func() {
+		Column().Direction(RightToLeft).Style(style.Align(style.Start)).Children(func() {
+			RichText(func() {
+				Text("שלום ")
+				badge("ok", "kid")
+				Text(" עולם")
+			}).Label("para")
+		})
+	}, 400, 100)
+	p, kid := box(t, tt, "para"), box(t, tt, "kid")
+	id := tt.find("para")
+	lay := tt.e.shape(id, p.W)
+	var obj Rect
+	for _, g := range lay.Lines[0].Glyphs {
+		if g.Object {
+			obj = Rect{p.X + g.X, 0, g.Advance, 0}
+		}
 	}
-	// Spans that leave their color to the text around them take it.
-	if c, ok := para.spans[0].color(); ok {
-		t.Errorf("the paragraph's own span has color %v", c)
+	if obj.W == 0 || math.Abs(float64(kid.X-obj.X)) > 0.5 || math.Abs(float64(kid.W-obj.W)) > 0.5 {
+		t.Errorf("the child at %v, its object at %v", kid, obj)
+	}
+	// Between the two words, the first at the right.
+	if kid.X < p.X+10 || kid.X+kid.W > p.X+p.W-10 {
+		t.Errorf("the child at %v at an end of the text at %v", kid, p)
+	}
+	// The words paint in the text's box, laid out at its width: not where
+	// a wider measure aligned them.
+	isDark := func(r, g, b uint8) bool { return r < 120 && g < 120 && b < 120 }
+	if n, _ := countPixels(tt.Image(), p, 1, isDark); n < 20 {
+		t.Errorf("%d dark pixels of the words in the text's box", n)
 	}
 }
 
-// The corners and padding of an inline element round and pad its
-// background, as RichText's spans do (#2206).
-func TestInlineRadiusPadding(t *testing.T) {
-	yellow := RGB(250, 220, 40)
-	var para, match, after *node
-	build := func(pad bool) *Tester {
-		return coreNewTester(func(c *context) {
-			coreColumn(c).Padding(10).AlignItems(Start).Children(func() {
-				para = coreText(c, "Result: ").FontSize(20).Children(func() {
-					match = coreText(c, "match").Background(yellow).Radius(6)
-					if pad {
-						match.Padding(3, 8).PaddingStart(12)
-					}
-					after = coreText(c, " after")
+// A RichText does no more work than other texts: hovering it measures
+// and shapes nothing, and a change of one run's words lays out that text
+// and shapes it alone.
+func TestInlineWork(t *testing.T) {
+	word := NewSignal("one")
+	tt := NewTester(func() {
+		Column().Style(style.Padding(10), style.Gap(8), style.Align(style.Start)).Children(func() {
+			for range 20 {
+				RichText(func() {
+					Text("A line of text")
+					Button("Go")
 				})
-			})
-		}, 400, 100)
+			}
+			RichText(func() {
+				Text("Status: ")
+				Text(word).Style(inlineBadge)
+			}).Label("status")
+		})
+	}, 400, 800)
+	r := box(t, tt, "status")
+	before := tt.Stats()
+	tt.MoveTo(Point{r.X + 5, r.Y + r.H/2})
+	tt.MoveTo(Point{r.X + r.W - 5, r.Y + r.H/2})
+	tt.Frame()
+	if s := tt.Stats(); s.Measured != before.Measured || s.Shaped != before.Shaped {
+		t.Errorf("hovering measured %d and shaped %d", s.Measured-before.Measured, s.Shaped-before.Shaped)
 	}
-	build(false)
-	plainAfter := after.frags[0].X
-	if s := para.spans[1]; s.Radius != 6 || s.Background != yellow || s.PaddingX != 0 || s.PaddingY != 0 {
-		t.Errorf("the span of a rounded word: %+v", s)
+	before = tt.Stats()
+	word.Set("two words")
+	tt.Frame()
+	s := tt.Stats()
+	if d := s.Shaped - before.Shaped; d != 1 {
+		t.Errorf("a run's new words shaped %d texts", d)
 	}
-
-	tt := build(true)
-	want := Span{Text: "match", Background: yellow, Radius: 6, PaddingX: 8, PaddingY: 3, PaddingStart: 4}
-	if s := para.spans[1]; s != want {
-		t.Errorf("the span of a padded word\n got %+v\nwant %+v", s, want)
+	// The text, and the column and the root around it.
+	if d := s.Measured - before.Measured; d > 4 {
+		t.Errorf("a run's new words measured %d nodes", d)
 	}
-	if s := para.spans[2]; s.Radius != 0 || s.PaddingX != 0 || s.Background.A != 0 {
-		t.Errorf("the text after it takes its box: %+v", s)
-	}
-	// The padding takes room in the line: 8 on the end, 12 on the start.
-	if d := after.frags[0].X - plainAfter; d < 19 || d > 21 {
-		t.Errorf("the padding moves the text after it on by %v, want 20", d)
-	}
-	// The background is rounded: its middle is filled, its corners not.
-	img := tt.Image()
-	f := match.frags[0]
-	if c := img.RGBAAt(int(f.X+f.W/2), int(f.Y+f.H/2)); c.R != 250 || c.G != 220 {
-		t.Errorf("the middle of the background is %v", c)
-	}
-	var x0 int
-	for x := int(f.X) - 20; x < int(f.X+f.W); x++ {
-		if c := img.RGBAAt(x, int(f.Y+f.H/2)); c.R == 250 && c.G == 220 && c.B == 40 {
-			x0 = x
-			break
-		}
-	}
-	top := -1
-	for y := int(f.Y) - 10; y < int(f.Y+f.H); y++ {
-		if c := img.RGBAAt(int(f.X+f.W/2), y); c.R == 250 && c.G == 220 && c.B == 40 {
-			top = y
-			break
-		}
-	}
-	if x0 == 0 || top < 0 {
-		t.Fatalf("no background around %v", f)
-	}
-	if c := img.RGBAAt(x0, top); c.R == 250 && c.G == 220 && c.B == 40 {
-		t.Errorf("the background's top-left corner at %d,%d is filled: not rounded", x0, top)
+	if w := box(t, tt, "status").W; w <= r.W {
+		t.Errorf("the text is %v wide with longer words in it, from %v", w, r.W)
 	}
 }

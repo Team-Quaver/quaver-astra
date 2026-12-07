@@ -1,0 +1,33 @@
+The dashboard comparison is a port of gui-bench
+(https://github.com/zortax/gui-bench, commit
+09e4a1f269d30d9da650fa128af787999839e935), whose apps are licensed under the
+Apache License, Version 2.0 (LICENSE-APACHE in this directory).
+
+Files copied from gui-bench, under the Apache License 2.0:
+
+  shared/dashboard.rs      apps/shared/dashboard.rs, unchanged
+  shared/cli.rs            apps/shared/cli.rs; changed: an argument "-Name"
+                           with one dash and its value are skipped (AppKit's
+                           arguments, such as -_NS_4445425547 NO, which the
+                           runner passes), and its tests say so
+  zgui/                    apps/zgui (Cargo.toml, Cargo.lock, src/), unchanged
+  gpui-kit/                apps/gpui-kit (Cargo.toml, Cargo.lock, src/);
+                           changed: the `tuned` feature and its cached views
+                           (src/dashboard/style.rs, mod.rs, Cargo.toml) and
+                           the line printing the GPUI edition (src/main.rs)
+                           are removed: this comparison builds the plain app
+                           only
+
+Files derived from gui-bench, written for MyGo:
+
+  mygo/spec.go             a Go port of apps/shared/dashboard.rs and
+                           apps/shared/cli.rs (the spec's constants, colors,
+                           data and argument parsing); mygo-old/spec.go is a
+                           link to it
+  mygo/, mygo-old/         MyGo's apps of the spec, after the zgui app's
+                           structure
+  run/probes_darwin.go     the probes' geometry, layout checks, scroll speeds
+                           and budget from runner/src/dashboard.rs,
+                           runner/src/steps.rs and
+                           runner/src/scenarios/measure.rs; the measuring
+                           (run/, frames/) is MyGo's own

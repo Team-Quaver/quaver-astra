@@ -2,8 +2,6 @@
 // heading anchors that match GitHub's, links rewritten for the site, and code
 // highlighted by Shiki for both color schemes.
 
-import { codeToKeyedTokens } from "@shikijs/magic-move/core"
-import type { KeyedTokensInfo } from "@shikijs/magic-move/types"
 import GithubSlugger from "github-slugger"
 import type { Element, ElementContent, Root, RootContent } from "hast"
 import type { Root as MdRoot } from "mdast"
@@ -13,7 +11,7 @@ import rehypeStringify from "rehype-stringify"
 import remarkGfm from "remark-gfm"
 import remarkParse from "remark-parse"
 import remarkRehype from "remark-rehype"
-import { createHighlighter, type BundledLanguage, type Highlighter } from "shiki"
+import { createHighlighter, type Highlighter } from "shiki"
 import { unified } from "unified"
 import { visit } from "unist-util-visit"
 
@@ -119,20 +117,32 @@ function transform(tree: Root, out: RenderedMarkdown, shiki: Highlighter, file: 
 }
 
 const preview = /^<!--\s*(preview|app)\s+([\w-]+)\s+(\d+)\s*-->$/
+const viz = /^<!--\s*viz\s+([\w-]+)\s*-->$/
 
 /**
  * A comment `<!-- preview button 140 -->`, which GitHub does not show,
  * becomes a frame of the demo of that name (website/docs-demo), as high
  * as it says, in a window of macOS titled as the page. `<!-- app mayoi
  * 480 -->` runs the example app of that name (examples/mayoi, one of
- * docs-demo.ts's apps), in a window titled as the app.
+ * docs-demo.ts's apps), in a window titled as the app. `<!-- viz name -->`
+ * becomes a placeholder replaced by a React component in DocContent.
  */
 function previews(tree: MdRoot) {
   const heading = tree.children.find((node) => node.type === "heading" && node.depth === 1)
   const pageTitle = heading ? mdToString(heading) : ""
   visit(tree, "html", (node, index, parent) => {
-    const m = preview.exec(node.value.trim())
-    if (!m || !parent || index === undefined) return
+    if (!parent || index === undefined) return
+    const trimmed = node.value.trim()
+    const v = viz.exec(trimmed)
+    if (v) {
+      parent.children[index] = {
+        type: "uiViz",
+        data: { hName: "div", hProperties: { dataViz: v[1] }, hChildren: [] },
+      } as unknown as (typeof parent.children)[number]
+      return
+    }
+    const m = preview.exec(trimmed)
+    if (!m) return
     const [, kind, name, height] = m
     const isApp = kind === "app"
     const title = isApp ? name[0].toUpperCase() + name.slice(1) : pageTitle
@@ -215,35 +225,52 @@ const languageNames: Record<string, string> = {
   zig: "Zig",
 }
 
-/** A highlighted code block with its language and a copy button, from remark-rehype's `<pre><code>`. */
+/** Languages whose blocks are commands or plain text, whose lines are not numbered. */
+const unnumbered = new Set(["sh", "powershell", "text"])
+
+/**
+ * A highlighted code block, as the home page's code windows: its language
+ * and a copy button over its lines, numbered but for commands and text.
+ * From remark-rehype's `<pre><code>`.
+ */
 function codeBlock(pre: Element, shiki: Highlighter): Element {
   const code = pre.children.find((c): c is Element => c.type === "element" && c.tagName === "code")
   const classes = (code?.properties.className as string[] | undefined) ?? []
   const lang = classes.find((c) => c.startsWith("language-"))?.slice("language-".length) ?? "text"
+  const source = toString(code ?? pre).replace(/\n$/, "")
+  const numbered = !unnumbered.has(lang) && source.includes("\n")
   return {
     type: "element",
     tagName: "div",
-    properties: { className: ["code-block"] },
+    properties: { className: ["code-block", "code-window"] },
     children: [
-      highlight(shiki, toString(code ?? pre).replace(/\n$/, ""), lang),
-      ...(lang === "text"
-        ? []
-        : [
-            {
-              type: "element",
-              tagName: "span",
-              properties: { className: ["code-lang"], ariaHidden: "true" },
-              children: [{ type: "text", value: languageNames[lang] ?? lang }],
-            } satisfies Element,
-          ]),
       {
         type: "element",
-        tagName: "button",
-        properties: { type: "button", className: ["copy-button"], ariaLabel: "Copy code" },
+        tagName: "div",
+        properties: { className: ["code-window-header"] },
         children: [
-          icon("icon-copy", ["M8 8h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2z", "M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"]),
-          icon("icon-check", ["M20 6 9 17l-5-5"]),
+          {
+            type: "element",
+            tagName: "span",
+            properties: { className: ["code-lang"], ariaHidden: "true" },
+            children: lang === "text" ? [] : [{ type: "text", value: languageNames[lang] ?? lang }],
+          },
+          {
+            type: "element",
+            tagName: "button",
+            properties: { type: "button", className: ["copy-button"], ariaLabel: "Copy code" },
+            children: [
+              icon("icon-copy", ["M8 8h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2z", "M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"]),
+              icon("icon-check", ["M20 6 9 17l-5-5"]),
+            ],
+          },
         ],
+      },
+      {
+        type: "element",
+        tagName: "div",
+        properties: { className: numbered ? ["code-window-body", "numbered"] : ["code-window-body"] },
+        children: [highlight(shiki, source, lang)],
       },
     ],
   }
@@ -281,11 +308,6 @@ function highlight(shiki: Highlighter, code: string, lang: string): Element {
 export async function highlightCode(code: string, lang: string) {
   const pre = highlight(await getHighlighter(), code, lang)
   return unified().use(rehypeStringify).stringify({ type: "root", children: [pre] })
-}
-
-/** Code highlighted for both color schemes, as the tokens of a magic move. */
-export async function highlightTokens(code: string, lang: BundledLanguage): Promise<KeyedTokensInfo> {
-  return codeToKeyedTokens(await getHighlighter(), code, { lang, themes, defaultColor: false })
 }
 
 /** Lists of pages become cards: `- [Title](page.md): what it covers`. */

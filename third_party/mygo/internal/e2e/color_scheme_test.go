@@ -45,10 +45,10 @@ func TestPageColorSchemeDarkTheme(t *testing.T) {
 		t.Skip("in the helper process")
 	}
 	config := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(config, "gtk-3.0"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(config, "gtk-4.0"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(config, "gtk-3.0", "settings.ini"), []byte("[Settings]\ngtk-theme-name=Adwaita-dark\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(config, "gtk-4.0", "settings.ini"), []byte("[Settings]\ngtk-theme-name=Adwaita-dark\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// The helper's waits have their guard, after which it fails and says

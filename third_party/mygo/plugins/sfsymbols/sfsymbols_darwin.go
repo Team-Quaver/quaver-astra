@@ -13,6 +13,7 @@ import (
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -150,7 +151,7 @@ var (
 // square in col, or false where the system has no such symbol: on another
 // OS, or a macOS without it. px is limited to 8 through 512. The result is
 // cached, and Image is safe to call from any goroutine.
-func Image(name string, px int, col ui.Color, o Options) (ui.ImageSource, bool) {
+func Image(name string, px int, col style.Color, o Options) (ui.ImageSource, bool) {
 	if !loadCG() {
 		return nil, false
 	}
@@ -312,7 +313,7 @@ func draw(name string, px int, natural bool, weight Weight) (out *image.RGBA, ok
 }
 
 // tint colors coverage, whose alpha holds the shape, in col.
-func tint(coverage *image.RGBA, col ui.Color) *image.RGBA {
+func tint(coverage *image.RGBA, col style.Color) *image.RGBA {
 	out := image.NewRGBA(coverage.Rect)
 	for i := range len(coverage.Pix) / 4 {
 		a := uint16(coverage.Pix[i*4+3]) * uint16(col.A) / 255

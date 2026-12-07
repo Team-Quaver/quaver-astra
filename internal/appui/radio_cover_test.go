@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -37,6 +38,7 @@ func TestRadioClosedCoverIsThemedGradient(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			app, _ := homeNavApp(t)
 			app.Conf.Set("Style.Theme", tc.mode)
+			app.invalidate()
 			// 电台页进场会自动开台；钉住关闭态就把它按住，让封面分支稳定。
 			app.guess = guessState{autoStarted: true}
 			tester := ui.NewTester(app.View, 1280, 900)
@@ -70,4 +72,4 @@ func TestRadioClosedCoverIsThemedGradient(t *testing.T) {
 	}
 }
 
-func toUIColor(c color.RGBA) ui.Color { return ui.RGB(c.R, c.G, c.B) }
+func toUIColor(c color.RGBA) s.Color { return s.RGB(c.R, c.G, c.B) }

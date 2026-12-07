@@ -14,7 +14,7 @@ import (
 // and the outer pixels of its page resize it. GTK's own title buttons go
 // over the page, in an overlay: a header bar for each side of the desktop's
 // button layout (gtk-decoration-layout) that has buttons, with its
-// background cleared. They look and act as the buttons of the desktop's
+// background cleared, holding GtkWindowControls as its title. They look and act as the buttons of the desktop's
 // header bars do, and only those the layout names show: GNOME, KDE and Xfce
 // keep it in step with their window managers, and users of tiling window
 // managers empty it to have none.
@@ -35,30 +35,28 @@ import (
 const controlsCSS = `headerbar.mygo-window-controls { background: none; border: none; box-shadow: none; }
 headerbar.mygo-window-controls.mygo-sized { min-height: 0; }`
 
+// GtkOrientation, for gtk_widget_measure.
+const gtkOrientationHorizontal, gtkOrientationVertical = 0, 1
+
 // windowControls are the title buttons of a window with a hidden title bar.
 type windowControls struct {
 	overlay ptr    // GtkOverlay of the web view and the bars
 	bars    [2]ptr // the header bars at the start and the end, or 0
+	buttons [2]ptr // their GtkWindowControls
 	room    platform.TitleBar
 }
 
-var controlsStyled bool
-
 // newControls puts an overlay, whose bars hold the title buttons, where the
-// web view goes. It comes before the web view, whose first page is told the
+// content goes. It comes before the web view, whose first page is told the
 // room the buttons take.
 func (w *window) newControls() {
-	if !controlsStyled {
-		provider := gtkCssProviderNew()
-		gtkCssProviderLoadFromData(provider, cs(controlsCSS), len(controlsCSS), nil)
-		gtkStyleContextAddProviderForScreen(gtkWidgetGetScreen(w.win), provider, 600) // GTK_STYLE_PROVIDER_PRIORITY_APPLICATION
-		gObjectUnref(provider)
-		controlsStyled = true
-	}
+	styleOnce(controlsCSS)
 	w.controls = &windowControls{overlay: gtkOverlayNew()}
+	gtkWidgetSetVexpand(w.controls.overlay, true)
+	gtkWidgetSetHexpand(w.controls.overlay, true)
 	// In the window before the bars: a header bar shows window buttons
 	// only inside one.
-	gtkBoxPackStart(w.box, w.controls.overlay, true, true, 0)
+	gtkBoxAppend(w.box, w.controls.overlay)
 	w.layoutControls()
 }
 
@@ -75,13 +73,13 @@ func (w *window) layoutControls() {
 		bar := c.bars[side]
 		if buttons == "" {
 			if bar != 0 {
-				gtkWidgetDestroy(bar)
-				c.bars[side] = 0
+				gtkOverlayRemoveOverlay(c.overlay, bar)
+				c.bars[side], c.buttons[side] = 0, 0
 			}
 			continue
 		}
 		if bar == 0 {
-			bar = w.newControlsBar(side)
+			bar, c.buttons[side] = w.newControlsBar(side)
 			c.bars[side] = bar
 		}
 		layout := buttons + ":"
@@ -89,27 +87,30 @@ func (w *window) layoutControls() {
 			layout = ":" + buttons
 		}
 		// Also rebuilds the buttons for the window's state.
-		gtkHeaderBarSetDecorationLayout(bar, cs(layout))
-		gtkWidgetShowAll(bar)
+		gtkWindowControlsSetDecorationLayout(c.buttons[side], cs(layout))
 		gtkWidgetSetVisible(bar, w.state&stateFullscreen == 0)
 	}
 	w.measureControls()
 }
 
-func (w *window) newControlsBar(side int) ptr {
-	bar := gtkHeaderBarNew()
-	gtkHeaderBarSetShowCloseButton(bar, true) // the window buttons
-	gtkHeaderBarSetHasSubtitle(bar, false)
-	// An empty custom title takes the bar's title out: GTK's own title box
-	// always asks room for five characters, title or no title (GTK's
-	// MIN_TITLE_CHARS), and nothing draws in it here — the bar would hold
-	// that phantom, and the page, told the bar's room, would keep clear of
-	// it, a gap before the buttons it cannot see.
-	gtkHeaderBarSetCustomTitle(bar, gtkBoxNew(0, 0))
-	style := gtkWidgetGetStyleContext(bar)
-	gtkStyleContextAddClass(style, cs("mygo-window-controls"))
+// newControlsBar returns a header bar holding the window buttons of a side,
+// and its GtkWindowControls.
+func (w *window) newControlsBar(side int) (bar, controls ptr) {
+	bar = gtkHeaderBarNew()
+	// The buttons are the bar's title, not its own title buttons: its
+	// center box, which keeps a title centered, asks as much room on the
+	// side of the title it has nothing on as on the side of its buttons,
+	// and the window's title would take room nothing shows it in here —
+	// the page, told the bar's room, would keep clear of them, a gap
+	// before the buttons it cannot see, over a strip that took the title
+	// bar's clicks for its own. The window's controls look as the bar's
+	// own do: the theme styles them under the bar wherever they are.
+	gtkHeaderBarSetShowTitleButtons(bar, false)
+	controls = gtkWindowControlsNew(int32(side)) // GTK_PACK_START, GTK_PACK_END
+	gtkHeaderBarSetTitleWidget(bar, controls)
+	gtkWidgetAddCSSClass(bar, cs("mygo-window-controls"))
 	if h := w.opts.TitleBarHeight; h > 0 {
-		gtkStyleContextAddClass(style, cs("mygo-sized"))
+		gtkWidgetAddCSSClass(bar, cs("mygo-sized"))
 		gtkWidgetSetSizeRequest(bar, -1, int32(h))
 	}
 	const alignStart, alignEnd = 1, 2
@@ -120,13 +121,12 @@ func (w *window) newControlsBar(side int) ptr {
 	gtkWidgetSetHalign(bar, align)
 	gtkWidgetSetValign(bar, alignStart)
 	gtkOverlayAddOverlay(w.controls.overlay, bar)
-	connect(bar, "size-allocate", cbControlsAllocated, ptr(w.id))
-	return bar
+	return bar, controls
 }
 
-// measureControls takes note of the room the bars take, from their
-// allocations once GTK laid them out and from their natural sizes before,
-// and tells the core when it changed.
+// measureControls takes note of the room the bars take, their natural
+// sizes, which the overlay gives them as they align to its corners, and
+// tells the core when it changed.
 func (w *window) measureControls() {
 	c := w.controls
 	room := platform.TitleBar{Height: w.opts.TitleBarHeight}
@@ -134,14 +134,9 @@ func (w *window) measureControls() {
 		if bar == 0 {
 			continue
 		}
-		var a gdkRectangle
-		gtkWidgetGetAllocation(bar, &a)
-		width, height := a.Width, a.Height
-		if width <= 1 { // not allocated yet
-			var minimum int32
-			gtkWidgetGetPreferredWidth(bar, &minimum, &width)
-			gtkWidgetGetPreferredHeight(bar, &minimum, &height)
-		}
+		var minimum, width, height int32
+		gtkWidgetMeasure(bar, gtkOrientationHorizontal, -1, &minimum, &width, nil, nil)
+		gtkWidgetMeasure(bar, gtkOrientationVertical, width, &minimum, &height, nil, nil)
 		if side == 0 {
 			room.Left = int(width)
 		} else {

@@ -22,6 +22,7 @@ import (
 // 种子只解析一次，若 getter 不看开关，关闭后仍会把内存里的种子送给后端。
 func TestLocalCacheSeedRespectsToggle(t *testing.T) {
 	app := &App{Conf: conf.Open(t.TempDir())}
+	app.initSignals()
 
 	// 缺省关闭：不生成种子，后端也拿不到缓存凭证。
 	if seed := app.localCacheSeed(); seed != "" {
@@ -146,7 +147,7 @@ func localCacheApp(t *testing.T, stub *localCacheDirStub) *App {
 // nil api 会 panic，而缓存面板不该依赖真的登录态。
 func localCacheAppAt(t *testing.T, base string) *App {
 	t.Helper()
-	return &App{
+	a := &App{
 		API:           backend.NewClient(base),
 		Conf:          conf.Open(t.TempDir()),
 		PL:            player.New(loggedBackend{}, nilEngine{}, &nullPrefs{}),
@@ -155,6 +156,8 @@ func localCacheAppAt(t *testing.T, base string) *App {
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	a.initSignals()
+	return a
 }
 
 // waitCacheNotice 等异步搬家回填（applyLocalCacheDir 在后台 goroutine 里发请求）。

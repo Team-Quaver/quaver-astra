@@ -1001,10 +1001,10 @@ func within(path, dir string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// signNestedCode signs the code among the resources of a bundle, which
-// codesign --deep leaves alone: it only signs the bundle's code
-// directories, and notarization rejects unsigned code anywhere. Code is
-// signed from the inside out: Mach-O files, then the bundles holding them
+// signNestedCode signs code in a bundle's Resources and Frameworks before
+// the app itself. Notarization rejects unsigned code anywhere, including
+// resources that codesign --deep leaves alone. Code is signed from the inside
+// out: Mach-O files, then the bundles holding them
 // (apps, frameworks, plug-ins), whose signatures seal what they contain. A
 // real identity signs all of it in a production build. Ad hoc signing, and
 // a development build whatever its identity, only sign what has no valid
@@ -1014,37 +1014,47 @@ func within(path, dir string) bool {
 // entitlements it is signed with, unless macos.helperEntitlements gives it
 // others.
 func signNestedCode(c *Config, app, identity string, production bool) error {
-	dir := filepath.Join(app, "Contents", "Resources")
 	type nested struct {
-		path, name string // name: the path in dir, with slashes
+		path, name string // name: the path in the root, with slashes
+		frameworks bool   // under Contents/Frameworks, not Resources
 		bundle     bool
 		signed     bool // a Mach-O file with a signature
 	}
 	var files, bundles []nested
-	err := walkResource(dir, func(path string, info fs.FileInfo) error {
-		rel, _ := filepath.Rel(dir, path)
-		n := nested{path: path, name: filepath.ToSlash(rel), bundle: info.IsDir()}
-		switch {
-		case info.Mode().IsRegular():
-			var ok bool
-			if ok, n.signed = machO(path); ok {
-				files = append(files, n)
+	for _, root := range []string{"Resources", "Frameworks"} {
+		dir := filepath.Join(app, "Contents", root)
+		if root == "Frameworks" {
+			if _, err := os.Stat(dir); os.IsNotExist(err) {
+				continue
 			}
-		case info.IsDir() && isBundle(path):
-			bundles = append(bundles, n)
 		}
-		return nil
-	})
-	if err != nil {
-		return err
+		err := walkResource(dir, func(path string, info fs.FileInfo) error {
+			rel, _ := filepath.Rel(dir, path)
+			n := nested{path: path, name: filepath.ToSlash(rel), frameworks: root == "Frameworks", bundle: info.IsDir()}
+			switch {
+			case info.Mode().IsRegular():
+				var ok bool
+				if ok, n.signed = machO(path); ok {
+					files = append(files, n)
+				}
+			case info.IsDir() && isBundle(path):
+				bundles = append(bundles, n)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
 	}
-	inside := func(bundle string, list []nested) bool {
-		return slices.ContainsFunc(list, func(n nested) bool { return strings.HasPrefix(n.name, bundle+"/") })
+	inside := func(bundle nested, list []nested) bool {
+		return slices.ContainsFunc(list, func(n nested) bool {
+			return n.frameworks == bundle.frameworks && strings.HasPrefix(n.name, bundle.name+"/")
+		})
 	}
 	list := slices.Clone(files)
 	for _, b := range bundles {
 		// Bundles without code, such as localizations, are resources.
-		if inside(b.name, files) {
+		if inside(b, files) {
 			list = append(list, b)
 		}
 	}
@@ -1058,7 +1068,7 @@ func signNestedCode(c *Config, app, identity string, production bool) error {
 	for name, file := range c.MacOS.HelperEntitlements {
 		name = filepath.ToSlash(filepath.Clean(name))
 		entitlements[name] = c.path(file)
-		if !slices.ContainsFunc(list, func(n nested) bool { return n.name == name }) {
+		if !slices.ContainsFunc(list, func(n nested) bool { return !n.frameworks && n.name == name }) {
 			unknown = append(unknown, name)
 		}
 	}
@@ -1069,12 +1079,15 @@ func signNestedCode(c *Config, app, identity string, production bool) error {
 
 	var signed []nested
 	for _, n := range list {
-		ent := entitlements[n.name]
+		var ent string
+		if !n.frameworks {
+			ent = entitlements[n.name]
+		}
 		if keepsSignatures(identity, production) && ent == "" {
 			switch {
 			case !n.bundle && n.signed:
 				continue
-			case n.bundle && !inside(n.name, signed):
+			case n.bundle && !inside(n, signed):
 				if exec.Command("codesign", "--verify", n.path).Run() == nil {
 					continue
 				}

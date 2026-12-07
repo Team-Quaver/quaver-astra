@@ -400,6 +400,7 @@ func attachDMG(t *testing.T, dmg string) string {
 // TestFrontendOverlay compiles an app with the overlay that embeds its
 // frontendDist, which lives outside the app's package.
 func TestFrontendOverlay(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("compiles a program")
 	}
@@ -497,6 +498,7 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 // TestWindowsResources links the generated resources into Windows
 // executables and finds them in the .rsrc section.
 func TestWindowsResources(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("compiles programs")
 	}

@@ -222,8 +222,8 @@ mygo.Use(updater.Plugin)
 ```
 
 Its page describes the "Check for Updates…" menu item, its options, the
-preferences it keeps, its languages, and `native.Plugin`, the same window
-in native UI for apps that show no web page.
+preferences it keeps and its languages. The window is drawn in native UI,
+so it shows the same in apps of web pages and of native UI.
 
 ## Your own update UI
 

@@ -2,181 +2,195 @@
 
 <!-- preview scroll 280 -->
 
-`ui.Scroll` 和 `ui.ScrollHorizontal` 通过滚轮、触摸板、滚动条和键盘来滚动子元素：方向键、Page Up、Page Down、空格、Home 和 End 会滚动焦点所在的容器，或指针下方的容器，除非获得焦点的元素自己接收这些键，例如文本输入框。`ui.ScrollBoth` 则可向两个方向滚动，像画布或宽表格那样。鼠标滚轮滚动一格时会经过短暂的缓出滑动，和浏览器一样；连续几格会累加，直到应用自己滚动容器（`ScrollState`、`ListState` 的 `ScrollTo`、`ScrollIntoView` 和 `ScrollToEnd`，或容器中某个元素的 `ScrollIntoView`），这时就由应用接管。触摸板会跟随手指，触摸屏上拖动手指在 Linux 上也是如此；桌面要求减少动效时，滚动一格则立即到位。
+`ui.ScrollView` 创建一个纵向滚动其子元素的容器（它的基础样式为 `s.Of(s.Overflow(s.Scroll), s.Grow(1))`，角色为 `ui.RoleScroll`）：
 
 ```go
-ui.Scroll(c).Grow(1).Padding(16).Gap(12).Children(func() {
-	for _, p := range app.posts {
-		post(c, p)
-	}
-})
-```
-
-需要设置容器大小，或让容器在父元素中扩展。要显示多行数据，使用[列表](list.md)，只构建视口内的行。
-
-在[从右向左](right-to-left.md)布局时，横向滚动的容器会先显示内容的开头，位置在右侧，`ScrollState.X` 也从那里开始计数：0 是开头，`MaxX` 是末尾，如同 Flutter 的偏移那样。
-
-## 保持偏移
-
-滚动容器和其他状态一样，依靠自己在视图中的位置或 `Key` 来保持偏移。要读取偏移、设置偏移，或把它存进应用状态，可以用 `TrackScroll` 给容器一个 `ui.ScrollState`：容器从状态的 `X` 和 `Y` 显示内容，在用户滚动时写入它们，并把 `MaxX` 和 `MaxY` 设为它们能达到的最大值。`Y = 0` 滚动到顶部，`math.MaxFloat32` 滚动到末尾，容器显示的每个页面各用一个 `ScrollState`，就能分别保持每个页面的位置。一个跟随末尾的日志——除非用户向上滚离：
-
-```go
-if app.log.Y >= app.log.MaxY {
-	app.log.Y = math.MaxFloat32
-}
-ui.Scroll(c).TrackScroll(&app.log).Grow(1).Children(app.lines)
-```
-
-`ScrollTo(x, y, animation)` 按弹簧或曲线动画平滑滚动到指定位置（见[动效](motion.md)）；途中再次调用会改为滚向新目标。用户滚动会停止动画，`Scrolling()` 报告动画是否仍在进行。系统启用减少动效时，会立即滚动到目标位置：
-
-```go
-if ui.Button(c, "Back to top").Clicked() {
-	app.feed.ScrollTo(0, 0, ui.Smooth)
-}
-```
-
-## 粘性元素
-
-`Sticky` 让元素保留在布局流中并占用原有空间，同时在父元素可见时，将其固定在周围的滚动容器内，类似 CSS 的 `position: sticky`。`Top`、`Right`、`Bottom` 和 `Left`（或 `Start` 和 `End`，也可用容器尺寸的百分比）指定元素距容器边框内侧的距离。元素不会超出父元素的内容盒，因此父元素滚出视口时，元素也会随之离开，随后由下一组的对应元素接替。例如，时间线上的日期标题会固定在顶部，直到下一天的标题将其顶出：
-
-```go
-ui.Scroll(c).Fill().Children(func() {
-	for _, day := range app.days {
-		ui.Column(c).Children(func() {
-			ui.Text(c, day.Title).Bold().Padding(8, 16).Background(t.Surface).Sticky().Top(0)
-			for _, ev := range day.Events {
-				eventRow(c, ev)
-			}
-		})
-	}
-})
-```
-
-每个轴跟随最近一个按该方向滚动的容器（或通过 `ScrollWith` 横向跟随其他元素滚动的表头），没有这样的容器时跟随窗口。因此，用于全选横向滚动表格各行的复选框会留在起始端，而它所在的表头行会粘在纵向滚动页面的顶部；CSS 做不到这一点，因为在 CSS 里单向滚动的容器会同时滚动两个方向：
-
-```go
-ui.Scroll(c).Fill().Children(func() {
-	ui.ScrollHorizontal(c).Shrink(0).Children(func() {
-		ui.Column(c).Width(app.tableWidth()).Children(func() {
-			ui.Row(c).Background(t.Surface).Sticky().Top(0).Children(func() {
-				ui.Checkbox(c, &app.all, "").Background(t.Surface).Sticky().Start(0)
-				headerCells(c)
-			})
-			rows(c)
-		})
+ui.ScrollView().Style(s.Padding(16), s.Gap(12)).Children(func() {
+	ui.For(posts, func(p Post) int { return p.ID }, func(p Post) {
+		post(p)
 	})
 })
 ```
 
-如果某个轴两端的内缩都设置了，而容器小到无法同时满足，以 `Top` 为准；水平方向以 `Left` 为准，[从右向左](right-to-left.md)时以 `Right` 为准。粘性元素和绝对定位元素一样绘制在兄弟之上，所以从它下面滚过的内容不需要裁剪，但要给它一个背景；指针、辅助技术、附加到它的内容（`AttachTo`）以及 `ScrollIntoView` 都会在它显示的位置找到它。焦点和辅助技术仍按它在兄弟中的位置访问它。它对 `Absolute` 元素或文本中的元素不起作用。[列表](list.md)只构建视口中的行，所以分区标题应通过 `ListState.Header` 提供，它会固定这些标题，而不是让某一行变成粘性元素。
-
-## 滚动到视图中
-
-布局完成后，`ScrollIntoView` 会以最小的幅度滚动元素周围的容器，让元素显示出来，因此它在添加元素的那一帧就能生效：一条新消息，或按键选择的项。只在那一帧调用它，否则用户就无法把元素滚走。`List` 中尚未构建的行用它的 `ListState` 滚动到视图内。
+要横向滚动或双向滚动，在 `ui.Row`、`ui.Column` 或 `ui.Box` 上设置 `s.Overflow(s.ScrollX)` 或 `s.Overflow(s.ScrollBoth)`：
 
 ```go
-if app.added {
-	ui.Text(c, msg.Text).ScrollIntoView()
-}
+ui.Row().Style(s.Overflow(s.ScrollX), s.Gap(12), s.Padding(16)).Children(func() {
+	ui.For(cards, func(c Card) int { return c.ID }, func(c Card) {
+		cardView(c)
+	})
+})
+
+ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.ScrollBoth)).Children(canvasContent)
 ```
 
-`ScrollIntoViewOptions` 和 Web 的 `scrollIntoView` 选项一样，可以把元素对齐到别处，或滑行过去。`Block` 控制纵向对齐，`Inline` 控制横向对齐：默认的 `ui.ScrollNearest` 以最小幅度滚动让它显示，`ui.ScrollStart`、`ui.ScrollCenter` 和 `ui.ScrollEnd` 把它的开头、中心或末尾与每个容器的对应位置对齐（在边框以内）；[从右向左](right-to-left.md)时，内联方向的开头在右侧。设置 `Animation` 时，周围的每个容器都会按动画的设定滑行过去，如同 Web 的 `behavior: "smooth"`，而不是立即滚动：用户滚动或应用操作都会停止它，桌面要求减少动效时则会立即滚动。搜索的当前匹配项，居中：
+滚动容器响应鼠标滚轮（每格 40 DIP；按住 Shift 横向滚动）、触控板（精确的 DIP 增量）和触摸屏（锁定轴向的平移、甩动减速，以及 iOS 上的越界回弹和 Android 上的越界退让）。滚动期间按整设备像素移动的未变化子元素会平移并重放已绘制的操作，而不重新绘制。
+
+键盘像浏览器滚动页面那样滚动它们：方向键每次一行（40 DIP），Page Up、Page Down、空格和 Shift+空格每次一页减去一行，Home 和 End（macOS 上还有 Cmd+上和 Cmd+下）滚到顶部和底部。焦点和快捷键都没有处理的按键交给焦点外层能朝那个方向滚动的最内层容器；没有容器包含焦点时，交给指针下方的容器。文本输入框把这些按键留给自己的光标；链接只响应 Enter，空格用来滚动。
+
+给滚动容器一个有界的尺寸，或设置 `s.Grow(1)`（`ui.ScrollView` 的默认值）。对于很长的行或条目集合，使用虚拟化的[列表](list.md)、[表格](table.md)、[树](tree.md)或[网格视图](grid-view.md)，它们只为视口中的条目创建元素。
+
+## 滚动到可见
+
+移动键盘焦点时，外层的滚动容器会自动滚动以显示获得焦点的元素（获得焦点的 `TextInput` 或 `TextInputClient` 会显示其光标）。
+
+要在处理器或 effect 中把某个元素或它的一个子矩形滚动到可见，调用 `Element.Reveal(r)`：
 
 ```go
-if app.matchMoved {
-	hit.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter, Animation: &ui.Smooth})
-}
+var match ui.Element
+ui.Text(line).Ref(&match)
+
+// Scroll ancestor scroll containers just enough to show match's box:
+b := match.Bounds()
+match.Reveal(ui.Rect{W: b.W, H: b.H})
 ```
 
-零值选项与不带选项的 `ScrollIntoView()` 相同。
-
-键盘焦点移动时会滚动到视图内。带有应用自己的 `TextInputClient` 的元素（[文本输入客户端](text-input-client.md)）会把插入符（位置由 `BoundsForRange` 给出）滚动到视图内，而不是滚动整个盒子：和行数一样高的代码编辑器在获得焦点时会显示正在编辑的那一行，而不是第一行。
-
-## 吸附
-
-`ScrollSnap` 让容器停靠到其中元素用 `SnapAlign` 标记的位置，如同 CSS 的 `scroll-snap-type` 和 `scroll-snap-align`，作用于它滚动的轴：例如一条停下时总从开头显示一张卡片的卡片带、轮播的页面，或长页面的各个分区。
+`r` 相对于元素的盒子，因此很高的控件（如代码编辑器或文稿视图）可以让某一行或光标矩形可见。虚拟化列表还提供 `ListElement.ScrollTo`、`ListElement.ScrollBy` 和 `ListElement.Reveal`。给定 `Animation` 时，`ListElement.ScrollTo`（以及 `GridElement.ScrollTo`）平滑滚动到那一行：先滚到已知高度算出的位置，尚未测量的行按估计计算，滚动结束时这一行落到准确的位置：
 
 ```go
-ui.ScrollHorizontal(c).ScrollSnap(ui.SnapMandatory).Padding(16).Gap(12).Children(func() {
-	for _, card := range app.cards {
-		cardView(c, card).Width(240).Shrink(0).SnapAlign(ui.Start)
-	}
+list.ScrollTo(0, s.Start, ui.Smooth) // back to the top
+```
+
+`Element.ScrollIntoView` 滚动元素周围的容器，在其姿态显示它的位置上让它可见，按 `Align` 对齐（`s.Start` 位于容器顶部，`s.Center` 位于中间，`s.End` 位于底部，或滚动最少距离以完整显示它），给定 `Animation` 时平滑滚动：
+
+```go
+row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center, Animation: &ui.Smooth})
+```
+
+## 用代码滚动
+
+`Element.ScrollTo(x, y)` 把滚动容器滚动到其内容中的 `(x, y)`：立即滚动，或在给定动画时平滑滚动，期间的帧只做绘制。滚轮、手指或另一次 `ScrollTo` 会接管进行中的滚动；桌面要求减少动效时，立即滚动：
+
+```go
+var feed ui.Element
+ui.ScrollView().Ref(&feed).Children(posts)
+
+ui.Button("Back to top").OnClick(func() { feed.ScrollTo(0, 0, ui.Smooth) })
+```
+
+在 [List](list.md) 或 [GridView](grid-view.md) 上，`y` 是已知的行高算出的向下距离，同样可以平滑滚动。
+
+## 保持位置
+
+`ui.ScrollState` 记录滚动容器（`ScrollView`、`List`、`GridView`，或任何 `Overflow` 会滚动的元素）显示内容的位置，用 `Element.TrackScroll` 绑定。它的读取是响应式的：`X()`、`Y()`、`MaxX()` 和 `MaxY()` 在每一帧显示后跟随用户的滚动，`Scrolling()` 表示带动画的 `ScrollTo` 是否正在进行。`ScrollTo(x, y, a...)` 在容器布局后滚动它；`math.MaxFloat32` 表示末端。从右到左时，`X()` 从右边的起始端算起。
+
+```go
+feed := ui.NewScrollState()
+
+ui.ScrollView().TrackScroll(feed).Children(posts)
+ui.Show(func() bool { return feed.Y() > 400 }, func() {
+	ui.Button("Back to top").OnClick(func() { feed.ScrollTo(0, 0, ui.Smooth) })
 })
 ```
 
-`SnapAlign(ui.Start)`、`ui.Center` 或 `ui.End` 把元素的开头、中心或末尾与容器的内容盒对齐（在容器的内边距以内），因此卡片带的第一张卡片会停在它的起始位置；从右向左时，起始位置在右侧。`SnapAlignX` 和 `SnapAlignY` 只标记一个轴，例如 `ScrollBoth` 横向吸附列、纵向可以自由滚动。这里的元素指容器内的任何元素，不限于直接子元素；但另一个滚动容器除外，它的元素归它自己管。`List` 的行在构建时会标记自己的位置。
+状态比容器活得更久：绑定到另一个容器时，比如再次显示的页面，它会把容器滚动到上一个容器所在的位置。每个页面保留一个：
 
-滚动停稳时容器会吸附，和浏览器一样：
+```go
+pages := map[string]*ui.ScrollState{}
+ui.Dynamic(func() {
+	name := current.Get()
+	if pages[name] == nil {
+		pages[name] = ui.NewScrollState()
+	}
+	ui.ScrollView().TrackScroll(pages[name]).Children(pageView(name))
+})
+```
 
-- 触摸板、其后的甩动惯性、触摸屏上的手指，以及松开后的滚动条滑块，都会滑到最近的位置；
-- 鼠标滚轮滚动一格、方向键、Page Up 和 Page Down、Home 和 End，以及按下滚动条的轨道，会沿该方向越过当前位置，前往下一个位置，也就是离它们原本会滚到的位置最近的那个。到了最后一个位置，滚轮就会滚动它外面的容器。
+## 粘性元素
 
-`ui.SnapMandatory` 总是停在某个位置上：它首次显示时会先对齐一个位置，滚轮和按键则逐位移动。`ui.SnapProximity` 只在滚动停在距某个位置不到三分之一个视图时吸附过去，否则可以停在任意位置。比视图大的元素（例如很高的分区）可以在填满视图的任意位置停住，所以滚轮会先滚过它，再到下一个。
+`s.Position(s.Sticky)` 的元素留在流中，在父元素显示期间被固定在外层的滚动容器之内：分区的标题停在顶部，它的行从下面滚过（见[布局](layout.md#定位)）。
 
-停靠在某个元素上后，即使布局移动了它（例如窗口缩放，或上面的行改变高度），容器也会继续停在那里；而进入视图的元素（通过 `ScrollIntoView`，或焦点移动）会对齐到它周围被标记元素的位置。应用通过 `ScrollState`、`ScrollTo` 或 `ListState` 滚动容器时，容器就停在应用放置的位置。桌面要求减少动效时，它会立即停到位。
+## 吸附
+
+`Element.ScrollSnap` 让滚动容器停在其中元素用 `s.SnapAlign`（只作用于一个轴时用 `SnapAlignX` 和 `SnapAlignY`）标记的位置，如同 CSS 的 `scroll-snap-type` 和 `scroll-snap-align`：元素的 `s.Start`、`s.Center` 或 `s.End` 与容器内边距以内的内容盒子对齐的位置。
+
+- `s.SnapMandatory` 总是停在某个位置：滚轮的一格、滚动按键和在滚动条轨道上的按下会前进到那个方向的下一个位置；触控板、手指和拖动的滑块在停稳或松开后滑到最近的位置。
+- `s.SnapProximity` 只在滚动停在离某个位置不到视图三分之一的地方时才停到那里。
+
+```go
+ui.Row().ScrollSnap(s.SnapMandatory).Style(s.Overflow(s.ScrollX), s.Gap(12), s.Padding(16)).Children(func() {
+	ui.For(cards, func(c Card) int { return c.ID }, func(c Card) {
+		cardView(c).Style(s.SnapAlign(s.Start))
+	})
+})
+```
+
+比视图大的元素在填满视图的任何地方都可以停下。停在某个元素时，布局移动它，比如窗口改变尺寸，容器仍停在它那里；应用滚动容器时（`ScrollTo`、`ScrollState`），容器停在那里不动。滚动到可见的元素（`ScrollIntoView`，或焦点移到它）对齐到它的位置，或者外层标记了位置的元素的位置，不论 `Align` 要求什么。`List` 停在它的行的位置。桌面要求减少动效时，立即停下。
+
+`Element.InView` 跟随元素是否显示在周围的容器中，用来在它接近时加载它要显示的内容，或在它滚动进入视口时让它入场（见[动效](motion.md#进入视图和滚动)）。
+
+## 下拉刷新
+
+在触摸屏上，`Element.PullToRefresh` 为纵向滚动容器添加下拉刷新：
+
+```go
+refreshing := ui.NewSignal(false)
+c := ui.Current()
+
+ui.ScrollView().PullToRefresh(refreshing, func() {
+	go func() {
+		got := fetchFeed()
+		c.Post(func() {
+			items.Set(got)
+			refreshing.Set(false)
+		})
+	}()
+}).Children(feed)
+```
+
+下拉越过顶部时，`refreshing` 被设为 true，显示旋转的指示器并运行回调；把 `refreshing` 设回 false 会收起指示器。
+
+## 自定义滚动处理
+
+自己滚动内容的元素，如终端、代码编辑器或可平移的图表，可以用 `Element.OnScroll` 在外层滚动容器之前截获滚轮和触控板输入：
+
+```go
+ui.Box().Style(s.Grow(1)).OnScroll(func(ev ui.ScrollEvent) bool {
+	dx, dy := ev.Distance() // DIPs (converts wheel lines using 40 DIPs/line)
+	pan(dx, dy)
+	return true // consumed; return false to pass to ancestor scroll containers
+})
+```
+
+`ui.ScrollEvent` 带有 `X`、`Y`（相对于元素的指针坐标）、`DX`、`DY`、`Precise`、`Momentum` 和 `Mods`。
+
+对于放在 `ScrollView` 中的自定义虚拟化控件（如全高的编辑器），`Element.Placer` 与 `Element.Shown()` 配合使用，可在外层滚动视图移动时只重新放置可见的部分。
 
 ## 滚动条
 
-内容溢出的滚动容器会在指针位于其上时，在内容上方显示滚动条的滑块，供用户拖动；滑块不占空间。从右向左时，垂直滚动条在左侧。主题的 `ScrollbarWidth` 设置它们的宽度，`Scrollbar` 设置它们的颜色。
+内容溢出的滚动容器在指针位于其上或拖动滑块时显示滚动条：12 DIP 宽的滚动条中一个 6 DIP 宽的圆角滑块，两端各留 2 DIP，颜色为 `Theme.Scrollbar`（`s.Palette.Scrollbar`），拖动时朝视图方向变宽。拖动滑块会滚动内容，在轨道上按下会朝按下的方向翻页；指针在滚动条上时光标是箭头，滚动条以外的地方不接收点击。在触摸屏上，细的指示器在滚动时出现，空闲时淡出。
 
-`ScrollbarStyle` 进一步设置样式：滑块背后轨道的颜色、滑块悬停和拖动时的颜色、滚动条和滑块的宽度、圆角半径，以及最短滑块长度。某个字段有设置时，它会覆盖 `Scrollbar` 和 `ScrollbarWidth`；零值字段跟随主题，因此两者都不设置的主题，绘制效果和以往一样。默认值由 MyGo 自己决定：12 DIP 宽的滚动条中放一个 6 DIP 宽的圆角滑块，距两端 2 DIP。可以在主题中为应用的所有滚动条设置样式，也可以在某个容器上设置它自己的样式，或在编辑器的 `State.Scrollbar` 上设置：
+`ui.ScrollbarStyle` 设置它们的样式：滚动条（`TrackWidth`）和滑块（`ThumbWidth`）的宽度、`Radius` 或 `Square` 的角、`Flush` 的两端、滑块的最短长度（`MinLength`），以及 `Track` 的颜色和滑块静止（`Thumb`）、悬停（`Hover`）和拖动（`Active`）时的颜色。为零的字段跟随主题。在主题中设置它，作用于应用的每个滚动条（`Theme.ScrollbarStyle`，`Theme.ScrollbarWidth` 是滑块的宽度），或者设置在某个容器上：
 
 ```go
-t := *c.Theme()
-// As VS Code's editor: a 14 DIP square thumb in a 14 DIP bar, flush
-// with its ends.
+// As VS Code's editor: a 14 DIP square thumb in a 14 DIP bar, flush with
+// its ends.
 t.ScrollbarStyle = ui.ScrollbarStyle{
 	TrackWidth: 14, ThumbWidth: 14, Square: true, Flush: true, MinLength: 20,
-	Thumb: ui.RGBA(121, 121, 121, 0.4),
-	Hover: ui.RGBA(100, 100, 100, 0.7),
-	Active: ui.RGBA(191, 191, 191, 0.4),
+	Thumb:  s.RGBA(121, 121, 121, 0.4),
+	Hover:  s.RGBA(100, 100, 100, 0.7),
+	Active: s.RGBA(191, 191, 191, 0.4),
 }
-c.SetTheme(&t)
 ```
 
-`TrackWidth` 是滚动条轨道和命中区域的宽度，以 DIP 计，0 表示 `ThumbWidth` 加 6；`ThumbWidth` 是滑块的宽度，0 表示主题的 `ScrollbarWidth`；`Radius` 让滑块圆角化，0 表示宽度的一半；`Square` 让角保持方形，和 VS Code 的滚动条一样；`Flush` 让滑块与轨道两端之间不留间隙，和 VS Code 的一样，否则留出 2 DIP；`MinLength` 是滑块的最小长度，0 表示 24 DIP。`Track` 填充滑块背后的滚动条，零值不绘制任何内容。`Thumb` 给静止时的滑块着色，`Hover` 在指针位于滚动条上时着色，`Active` 在它被拖动时着色；零值 `Thumb` 采用主题的 `Scrollbar`，零值 `Hover` 和 `Active` 采用 `Thumb`。常驻的滚动条（`KeepScrollbars`）显示它的 `Hover` 颜色，和悬停时一样。
+容器自己的滚动条：
 
-容器自己的样式优先于主题的：
+- `Element.ScrollbarStyle(st)` 设置它们的样式。
+- `Element.ScrollbarInsets(s.Pad(64, 0, 0, 0))` 让它们避开覆盖在容器边缘上的东西，比如顶部的工具栏。
+- `Element.Scrollbars(false)` 隐藏它们，`Element.ScrollbarAxes(horizontal, vertical)` 只显示其中一个；容器仍可滚动。
+- `Element.KeepScrollbars(true)` 在内容溢出时一直显示它们，不论指针在哪里。
 
-```go
-ui.Scroll(c).ScrollbarStyle(ui.ScrollbarStyle{TrackWidth: 14, ThumbWidth: 14, Square: true, Flush: true}).Children(func() { /* ... */ })
-```
+从右到左时，垂直滚动条沿左边缘。
 
-`ScrollbarInsets` 以类似 CSS `Padding` 的方式设置滚动条距容器边缘的距离：垂直滚动条的上、下端分别避开顶部和底部指定距离，整体距右边缘指定距离；水平滚动条的左、右端分别避开左右指定距离，整体距底边指定距离。这样就能避开覆盖在滚动内容上方的工具栏等元素，与 AppKit 和 UIKit 的做法相同：
-
-```go
-ui.Scroll(c).Fill().Padding(64, 16, 16).ScrollbarInsets(64, 0, 0).Children(func() { /* ... */ })
-// The toolbar floats over the top 64 DIPs.
-ui.Row(c).Absolute().Top(0).Left(0).Right(0).Height(64).Children(func() { /* ... */ })
-```
-
-对于自行绘制外观或指示当前位置的容器，例如轮播或地图，可用 `Scrollbars(false)` 隐藏滚动条，同时禁用其点击区域；滚轮、`TrackScroll`、键盘和辅助技术仍可滚动容器。
-
-`ScrollbarAxes(horizontal, vertical)` 独立控制两个指示器及其指针命中目标。对于自带垂直导航的视图，保留水平滚动条并隐藏垂直滚动条：
+自己滚动的视图，如代码编辑器或终端，用 `ui.Scrollbar` 和 `Painter.Scrollbar` 画出同样的滚动条：给出滚动条的盒子、视图和内容的长度以及偏移，单位不限。`Scrollbar.Thumb` 和 `OffsetAt` 把对滑块的拖动换算成偏移：
 
 ```go
-ui.ScrollBoth(c).Fill().ScrollbarAxes(true, false).Children(func() { /* ... */ })
-```
-
-隐藏的轴仍可通过滚轮、触摸板、`TrackScroll`、键盘焦点和辅助技术滚动。如果隐藏正在拖动的轴，这次拖动会被取消，下面的内容也不会被点击。剩下的滚动条保留它的轨道，并让共享的角落空着。`Scrollbars(false)` 无论调用顺序如何都会隐藏两者；`Scrollbars(true)` 保留轴的设置。重复调用 `ScrollbarAxes` 时以最后一次的值为准；下一次构建中省略它，就会重新启用两个轴。
-
-`KeepScrollbars(true)` 让滚动条在内容溢出时始终显示，不论指针是否在容器上，适合需要让用户一眼看出自己在内容中位置的视图，例如填满窗口的长日志或差异。它们看起来和悬停时一样，如果样式有轨道就显示在轨道上，所以指针移到它们上面时什么都不会改变，也像悬停时一样接受按压；`Scrollbars(false)` 和 `ScrollbarAxes` 仍会隐藏它们。这三项都适用于 `Scroll`、`ScrollHorizontal`、`ScrollBoth`、`List` 和 `Table`，省略时保持默认值，且不会被继承：
-
-```go
-ui.List(c, &app.rows, len(app.lines), app.line).Fill().KeepScrollbars(true)
-```
-
-自行滚动而不经过容器的元素，例如代码编辑器和终端，用 `ui.Scrollbar` 绘制滚动条，让它们的外观与容器一致，并跟随主题：`Painter.Scrollbar` 绘制轨道和滑块，`Thumb` 和 `OffsetAt` 把对滑块的拖动映射为偏移。在滚动条上绘制标记的视图先绘制 `ScrollbarTrack`，再绘制标记，然后绘制 `ScrollbarThumb`。像容器那样显示：指针位于元素上或正在拖动滑块时显示，或者在应用让滚动条常驻时一直显示，如同代码编辑器的 `KeepScrollbars`：
-
-```go
-bar := ui.Scrollbar{Box: r, View: r.H, Content: contentH, Offset: scrollY}
+bar := ui.Scrollbar{Box: r, View: viewH, Content: contentH, Offset: scrollY}
 if hovered || dragging {
 	p.Scrollbar(bar, ui.ScrollbarState{Hovered: hovered, Dragging: dragging})
 }
 ```
 
-内部用滚轮、触摸板和捏合进行缩放或平移的元素，例如图表，会从容器那里接管这些操作：见[滚动与捏合](input.md#滚动和捏合)。
-
 ## 辅助功能
 
-辅助技术看到一个滚动区域，并滚动它以显示正在读取的内容。
+`ui.ScrollView` 的角色是 `ui.RoleScroll`；辅助技术看到一个滚动区域，并能把其中的元素滚动到可见。

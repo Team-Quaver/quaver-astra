@@ -23,8 +23,8 @@ Commands:
 
 	init [dir]           create a new project (Go + TypeScript frontend built with Vite)
 	install-skills [dir] install or update the bundled MyGo agent skills
-	vet [dir]           run Go vet and check native UI build lifetimes
-	migrate-ui [dir]     preview or apply the checked UI value API migration
+	vet [dir]            run Go vet and check the native UI
+	migrate-ui [dir]     rewrite native UI of before 1.0 toward 1.0 (-write to apply)
 	generate             write the typed TypeScript client for bound Go services,
 	                     and the accessors of the app's catalogs of messages
 	i18n check [dir]     check the app's catalogs of messages
@@ -41,7 +41,7 @@ Commands:
 Run "mygo <command> -h" for the flags of a command.
 `
 
-const version = "0.11.1"
+const version = "1.0.0-beta.4"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -71,7 +71,7 @@ func main() {
 	case "install-skills":
 		err = runInstallSkills(args)
 	case "vet":
-		err = runVetUI(args)
+		err = runVet(args)
 	case "migrate-ui":
 		err = runMigrateUI(args)
 	case "generate", "gen":

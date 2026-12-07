@@ -3,19 +3,21 @@
 // UI: arcs, dots, bars and blocks that MyGo draws itself, each a ui
 // element that moves as long as it shows.
 //
-//	loading.Arc(c)
-//	loading.Ring(c, loading.Options{Size: 32, Color: t.Accent, Easing: loading.EaseInOut})
-//	ui.Row(c).Gap(8).Children(func() {
-//		loading.BouncingDots(c, loading.Options{Size: 12})
-//		ui.Text(c, "Thinking")
+//	loading.Arc()
+//	loading.Ring(loading.Options{Size: 32, Color: s.Palette.Accent, Easing: loading.EaseInOut})
+//	ui.Row().Style(s.Gap(8)).Children(func() {
+//		loading.BouncingDots(loading.Options{Size: 12})
+//		ui.Text("Thinking")
 //	})
 //
 // An indicator is Options.Size DIPs high, 20 unless set, and as wide, or
-// wider for a row of dots; the element's own size, as Size or Fill set it,
+// wider for a row of dots; the element's own size, as its Style sets it,
 // scales it. It draws in the theme's text color unless Options.Color says
 // otherwise, and runs at loading.dev's pace unless Options.Duration says
-// otherwise. Where the desktop asks for less motion
-// (ui.Preferences.ReduceMotion) it stands still, in loading.dev's pose for
+// otherwise. It moves without running a binding or laying anything out:
+// its Draw function paints it again in each frame while it shows
+// (ui.Painter.AnimationFrame), and not while it is out of view. Where the
+// desktop asks for less motion it stands still, in loading.dev's pose for
 // reduced motion; Options.Paused stops it where it is.
 //
 // Assistive technology sees a progress indicator of unknown length; name
@@ -25,6 +27,7 @@ package loading
 import (
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -35,13 +38,15 @@ type Options struct {
 	// same, except for BouncingDots's and LinearDots's rows of dots.
 	Size float32
 	// Color is what the indicator draws in, the theme's Text if zero.
-	Color ui.Color
+	Color style.Color
 	// Duration is the time of one cycle of the indicator's motion, its
 	// own (as loading.dev's) if 0.
 	Duration time.Duration
-	// Paused stops the indicator where it is, and it goes on from there
-	// once false again, as CSS's paused animation-play-state.
-	Paused bool
+	// Paused stops the indicator where it is while it returns true, and
+	// it goes on from there once false again, as CSS's paused
+	// animation-play-state. It runs in an effect: it may read signals,
+	// which it then follows.
+	Paused func() bool
 	// Easing is how the indicators that turn (Arc, Atom, Clock, Comet,
 	// Dual, Orbit, Radar, Ring, Snake and Trace) turn: Linear by default.
 	Easing Easing
@@ -120,7 +125,7 @@ type Spinner struct {
 	// Name is the indicator's name, as loading.dev's: "Arc", "Bouncing dots".
 	Name string
 	// New creates the indicator, as the function of its name does.
-	New func(c *ui.Context, o ...Options) ui.Element
+	New func(o ...Options) ui.Element
 }
 
 // All returns the indicators, by name.
@@ -143,9 +148,6 @@ type spec struct {
 	aspect float32
 	draw   func(d *drawing)
 }
-
-// timerKey keys an indicator's timer in its element.
-type timerKey struct{}
 
 // timer is how long an indicator has run: since start, or held while
 // paused.
@@ -172,25 +174,33 @@ func show(c *ui.Context, s *spec, opts []Options) ui.Element {
 		size = DefaultSize
 	}
 	color := o.Color
-	if color == (ui.Color{}) {
-		color = c.Theme().Text
+	if color == (style.Color{}) {
+		color = style.Palette.Text
 	}
 	cycle := s.cycle
 	if o.Duration > 0 {
 		cycle = o.Duration
 	}
-	still := c.Preferences().ReduceMotion
-	// A progress indicator of unknown length, as ui.Spinner.
-	e := ui.Box(c).Size(size*s.aspect, size).Shrink(0).Role(ui.RoleProgress).Range(0, 1, -1)
-	now := c.Now()
-	k := ui.Local(e, timerKey{}, func() timer { return timer{start: now} })
-	switch {
-	case o.Paused && !k.paused:
-		k.held, k.paused = now.Sub(k.start), true
-	case !o.Paused && k.paused:
-		k.start, k.paused = now.Add(-k.held), false
+	// A progress indicator of unknown length.
+	e := ui.Box().BaseStyle(style.Width(size*s.aspect), style.Height(size), style.NoShrink(true)).Role(ui.RoleProgress)
+	k := &timer{start: c.Now()}
+	pause := false
+	if o.Paused != nil {
+		// Paused is read in an effect: it may follow signals. The frame
+		// that paints next stops or starts the indicator, where it is.
+		ui.Effect(func() {
+			pause = o.Paused()
+			e.Repaint()
+		})
 	}
 	e.Draw(func(p *ui.Painter, r ui.Rect) {
+		switch now := p.Now(); {
+		case pause && !k.paused:
+			k.held, k.paused = now.Sub(k.start), true
+		case !pause && k.paused:
+			k.start, k.paused = now.Add(-k.held), false
+		}
+		still := p.ReduceMotion()
 		d := drawing{p: p, sh: &k.sh, color: color, o: o, still: still}
 		d.s = min(r.H, r.W/s.aspect)
 		d.x, d.y = r.X+(r.W-d.s*s.aspect)/2, r.Y+(r.H-d.s)/2

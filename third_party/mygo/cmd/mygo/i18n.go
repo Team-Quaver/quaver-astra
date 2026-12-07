@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,19 +18,21 @@ import (
 
 func runI18n(args []string) error {
 	if len(args) == 0 || args[0] != "check" {
-		fmt.Fprint(os.Stderr, `Usage: mygo i18n check [dir]
+		fmt.Fprint(os.Stderr, `Usage: mygo i18n check [-generated] [dir]
 
 Checks the catalogs of the app's messages (i18n in mygo.json): that their
 messages parse, that translations have the arguments of the source
 language's messages and the plural forms of their languages, and which
-messages they lack. Errors exit with status 1; warnings do not.
+messages they lack. With -generated, also checks the generated files.
+Errors exit with status 1; warnings do not.
 `)
 		if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
 			return nil
 		}
 		return fmt.Errorf("mygo i18n: unknown subcommand; want check")
 	}
-	flags := newFlags("i18n check", "[dir]", "Checks the catalogs of the app's messages (i18n in mygo.json).")
+	flags := newFlags("i18n check", "[-generated] [dir]", "Checks the catalogs of the app's messages (i18n in mygo.json).")
+	generated := flags.Bool("generated", false, "check that the generated Go and TypeScript catalog files are up to date")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -52,6 +56,11 @@ messages they lack. Errors exit with status 1; warnings do not.
 	}
 	if n := diags.Errors(); n > 0 {
 		return fmt.Errorf("%d %s in the catalogs", n, pluralWord(n, "error", "errors"))
+	}
+	if *generated {
+		if err := checkI18nFiles(c, cat); err != nil {
+			return err
+		}
 	}
 	logf("%d messages in %s", len(cat.Keys), strings.Join(cat.Languages, ", "))
 	return nil
@@ -126,6 +135,27 @@ func writeI18n(c *Config) (*i18nOutput, error) {
 		return nil, fmt.Errorf("the catalogs have errors (mygo i18n check lists them all):\n%v", err)
 	}
 	out.warnings, out.catalog = diags.Warnings(), cat
+	files, err := renderI18nFiles(c, cat)
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, files[path]) {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(path, files[path], 0o644); err != nil {
+			return nil, err
+		}
+		out.written = append(out.written, relPathTo(c.root, path))
+	}
+	return out, nil
+}
+
+// renderI18nFiles returns the files generated from checked catalogs.
+func renderI18nFiles(c *Config, cat *i18ngen.Catalog) (map[string][]byte, error) {
 	dir := c.path(c.I18n.Dir)
 	pkg, err := i18ngen.PackageName(dir)
 	if err != nil {
@@ -143,25 +173,35 @@ func writeI18n(c *Config) (*i18nOutput, error) {
 		}
 		files[mod] = ts
 	}
-	for _, path := range slices.Sorted(func(yield func(string) bool) {
-		for p := range files {
-			if !yield(p) {
-				return
+	return files, nil
+}
+
+func checkI18nFiles(c *Config, cat *i18ngen.Catalog) error {
+	files, err := renderI18nFiles(c, cat)
+	if err != nil {
+		return err
+	}
+	var problems []string
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		rel := relPathTo(c.root, path)
+		got, err := os.ReadFile(path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			problems = append(problems, rel+" is missing")
+		case err != nil:
+			return err
+		default:
+			// Git may check text out with CRLF line endings.
+			want := files[path]
+			if !bytes.Equal(got, want) && !bytes.Equal(bytes.ReplaceAll(got, []byte("\r\n"), []byte("\n")), want) {
+				problems = append(problems, rel+" is out of date")
 			}
 		}
-	}) {
-		if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, files[path]) {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return nil, err
-		}
-		if err := os.WriteFile(path, files[path], 0o644); err != nil {
-			return nil, err
-		}
-		out.written = append(out.written, relPathTo(c.root, path))
 	}
-	return out, nil
+	if len(problems) > 0 {
+		return fmt.Errorf("%s\nrun mygo generate to update the catalog files", strings.Join(problems, "\n"))
+	}
+	return nil
 }
 
 // generateI18n writes the accessors of the catalogs as a step of a

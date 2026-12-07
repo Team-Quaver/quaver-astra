@@ -6,6 +6,7 @@ import (
 
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -36,7 +37,7 @@ var (
 )
 
 // hoverFade 是悬停/选中底色的过渡（主项目 transition: background .14s）。
-var hoverFade = ui.ElementTransition{Colors: true, Duration: 140 * time.Millisecond}
+var hoverFade = ui.Animate(&ui.Transition{Colors: true, Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}})
 
 // bezier 返回 CSS cubic-bezier(x1,y1,x2,y2) 对应的缓动函数。
 //
@@ -126,33 +127,35 @@ func (m motion) at(now time.Time) (float32, bool) {
 
 // styleEnter 把元素摆成「从下方 dy 处淡入」的入场姿态。动画结束后不再碰
 // 元素——不留残留的透明度与位移。
-func styleEnter(c *ui.Context, m motion, e ui.Element, dy float32) {
+func styleEnter(m motion, e ui.Element, dy float32) {
+	c := ui.Current()
 	k, moving := m.at(c.Now())
 	if moving {
-		c.AnimationFrame()
+		// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
 	}
 	if k >= 1 {
 		return
 	}
-	e.Opacity(k)
+	e.Style(ui.LiveOpacity(k))
 	if dy != 0 {
-		e.Top(dy * (1 - k))
+		e.Style(style.Top(dy * (1 - k)))
 	}
 }
 
 // styleFade 按进度把透明度从 from 送到 to（给不该位移的装饰层用）。
-func styleFade(c *ui.Context, m motion, e ui.Element, from, to float32) {
+func styleFade(m motion, e ui.Element, from, to float32) {
+	c := ui.Current()
 	k, moving := m.at(c.Now())
 	if moving {
-		c.AnimationFrame()
+		// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
 	}
 	switch {
 	case k >= 1:
-		e.Opacity(to)
+		e.Style(ui.LiveOpacity(to))
 	case k <= 0:
-		e.Opacity(from)
+		e.Style(ui.LiveOpacity(from))
 	default:
-		e.Opacity(from + (to-from)*k)
+		e.Style(ui.LiveOpacity(from + (to-from)*k))
 	}
 }
 
@@ -162,7 +165,7 @@ func styleFade(c *ui.Context, m motion, e ui.Element, from, to float32) {
 // 返回以及其他页面之间跳转看起来就是同一个动作。
 func newAppRouter(path string) *ui.Router {
 	r := ui.NewRouter(path)
-	r.Transition = ui.TransitionFade
+	r.Transition = ui.PageFade
 	r.Animation = &ui.Animation{Duration: 260 * time.Millisecond, Ease: easePage}
 	return r
 }
@@ -176,8 +179,9 @@ type enterState struct {
 
 // routeEnter 维护 {路径 → 入场时钟}：只有真正导航（路径变化）才起算，
 // 启动首帧直接落终态，免得开机画面从空白淡进来。
-func (a *App) routeEnter(c *ui.Context) *enterState {
-	switch p := a.Router.Path(); {
+func (a *App) routeEnter() *enterState {
+	c := ui.Current()
+	switch p := ui.Untrack(a.Router.Path); {
 	case !a.enter.seen:
 		a.enter.seen, a.enter.path = true, p
 	case a.enter.path != p:
@@ -188,9 +192,9 @@ func (a *App) routeEnter(c *ui.Context) *enterState {
 
 // enterBlock 让路由页里的第 i 个区块按主项目 route-in 的节奏入场。
 // i 是区块在页面内的序号（0 起），块间 40ms 递增。
-func (a *App) enterBlock(c *ui.Context, i int, e ui.Element) {
-	st := a.routeEnter(c)
-	styleEnter(c, motion{
+func (a *App) enterBlock(i int, e ui.Element) {
+	st := a.routeEnter()
+	styleEnter(motion{
 		start: st.base,
 		delay: time.Duration(i) * 40 * time.Millisecond,
 		dur:   260 * time.Millisecond,
@@ -200,8 +204,8 @@ func (a *App) enterBlock(c *ui.Context, i int, e ui.Element) {
 
 // pageEnter 给路由页的最外层容器挂上统一的入场（route-in 的单块版）：
 // 整页由下 8px 淡入。首页那种分块错峰的页面自己再按序号调 enterBlock。
-func (a *App) pageEnter(c *ui.Context, e ui.Element) ui.Element {
-	a.enterBlock(c, 0, e)
+func (a *App) pageEnter(e ui.Element) ui.Element {
+	a.enterBlock(0, e)
 	return e
 }
 
@@ -242,7 +246,8 @@ func (s *posSmoother) smooth(now time.Time, pos float64, playing bool, key strin
 }
 
 // lyricPos 是逐字高亮用的连续播放位置。
-func (a *App) lyricPos(c *ui.Context) float64 {
+func (a *App) lyricPos() float64 {
+	c := ui.Current()
 	key := ""
 	if cur, ok := a.PL.Current(); ok {
 		key = cur.Mid
@@ -270,11 +275,11 @@ func (a *App) lyricKaraoke() bool {
 // 会掉到危险区（主项目同样踩过，最后也定成白色）。整行白字叠在左缘加深的
 // 遮罩上，最坏情况也够读。
 var (
-	karaDim = ui.RGBA(255, 255, 255, 0.4)
-	karaLit = ui.Hex("#ffffff")
+	karaDim = style.RGBA(255, 255, 255, 0.4)
+	karaLit = style.Hex("#ffffff")
 )
 
-func karaokeColor(fill float32) ui.Color {
+func karaokeColor(fill float32) style.Color {
 	switch {
 	case fill >= 1:
 		return karaLit
@@ -296,17 +301,17 @@ func karaokeColor(fill float32) ui.Color {
 // 推进；淡显高亮——整词在暗亮两色间随进度渐变。两档都逐帧推进，所以叫的
 // 是 view 层的 c.AnimationFrame()——p.AnimationFrame() 只重绘不重跑视图，
 // span 颜色会冻在上一帧。
-func (a *App) karaokeRubyLine(c *ui.Context, ql player.QrcLine, current bool, size float32, width float32, align ui.Align, colorAt func(float32) ui.Color, shadow bool) {
-	pos := a.lyricPos(c)
+func (a *App) karaokeRubyLine(ql player.QrcLine, current bool, size float32, width float32, align style.Alignment, colorAt func(float32) style.Color, shadow bool) {
+	pos := a.lyricPos()
 	if current && a.PL.Playing() && pos < ql.End() {
-		c.AnimationFrame()
+		a.animationFrame()
 	}
 	fills := ql.WordFills(pos, a.karaBuf[:0])
 	a.karaBuf = fills
 
 	ktv := a.lyricKaraoke()
 	// KTV 档的基底只分「已唱 / 未唱」两态：亮暗的过渡交给扫色边界。
-	spans, starts := a.qrcWordSpans(ql.Words, fills, size, func(fill float32) ui.Color {
+	spans, starts := a.qrcWordSpans(ql.Words, fills, size, func(fill float32) style.Color {
 		if ktv && current && fill < 1 {
 			return colorAt(0)
 		}
@@ -321,7 +326,7 @@ func (a *App) karaokeRubyLine(c *ui.Context, ql player.QrcLine, current bool, si
 	var lit []ui.Span
 	var wordStarts []int
 	if ktv && current {
-		lit, _ = a.qrcWordSpans(ql.Words, nil, size, func(float32) ui.Color { return colorAt(1) })
+		lit, _ = a.qrcWordSpans(ql.Words, nil, size, func(float32) style.Color { return colorAt(1) })
 		wordStarts = make([]int, len(ql.Words)+1)
 		for i, w := range ql.Words {
 			wordStarts[i+1] = wordStarts[i] + len([]rune(w.Text))
@@ -334,8 +339,9 @@ func (a *App) karaokeRubyLine(c *ui.Context, ql player.QrcLine, current bool, si
 	// there once for both the base and the ruby. Shaping with the real align
 	// would fold the offset into CaretAt and shift ruby a second time on
 	// Center/End lines.
-	layout := ui.ShapeRichTextWith(spans, font, ui.TextShape{Width: width, Align: ui.Start})
-	_, h := layout.Size()
+	fontStyle := style.Of(style.Font(font.Family), style.FontSize(font.Size), style.FontWeight(font.Weight))
+	layout := ui.ShapeRichTextWith(spans, fontStyle, ui.TextShape{Width: width, Align: style.Start})
+	h := layout.Height
 	// 扫色的几何与进度在建视图时就固化：绘制回调到帧末才执行，而 a.karaBuf
 	// 会被后面的行复用覆盖；把 fills 留到绘制时再读，读到的已经是下一行的
 	// 进度（通常全 0），当前句就只剩基底在词尾翻亮。
@@ -346,14 +352,14 @@ func (a *App) karaokeRubyLine(c *ui.Context, ql player.QrcLine, current bool, si
 			if fill <= 0 || fill >= 1 || i+1 >= len(wordStarts) {
 				continue
 			}
-			sc := layout.CaretAt(ui.TextCaretPosition{Index: wordStarts[i]})
-			ec := layout.CaretAt(ui.TextCaretPosition{Index: wordStarts[i+1]})
-			if ec.X <= sc.X {
+			scx, scy, sch := layout.CaretAt(ui.TextCaretPosition{Index: wordStarts[i]})
+			ecx, _, _ := layout.CaretAt(ui.TextCaretPosition{Index: wordStarts[i+1]})
+			if ecx <= scx {
 				// 词被折行拆开（长西文词）时行内扫不动，唱完整词由基底翻亮。
 				continue
 			}
 			sweep = append(sweep, karaokeSweepWord{
-				x0: sc.X, x1: ec.X, sx: sc.X + (ec.X-sc.X)*fill, y: sc.Y, h: sc.H,
+				x0: scx, x1: ecx, sx: scx + (ecx-scx)*fill, y: scy, h: sch,
 			})
 		}
 	}
@@ -378,23 +384,24 @@ func (a *App) karaokeRubyLine(c *ui.Context, ql player.QrcLine, current bool, si
 	if ql.HasRuby() {
 		rowH = lineH + rubyH
 	}
-	box := ui.Box(c).FillWidth().Height(rowH).Role(ui.RoleText).Label(label)
+	// TODO(mygo 1.0): .Height(rowH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	box := ui.Box().Style(style.Width(style.Fill), style.Height(rowH)).Role(ui.RoleText).Label(label)
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		baseY := r.Y + rubyH
 		if shadow {
 			shadowSpans := make([]ui.Span, 0, len(spans))
 			for _, sp := range spans {
-				sp.Color = ui.RGBA(0, 0, 0, 0.34)
+				sp.Style = style.Of(sp.Style, style.TextColor(style.RGBA(0, 0, 0, 0.34)))
 				shadowSpans = append(shadowSpans, sp)
 			}
 			p.RichText(r.X, baseY+8, width, shadowSpans...)
 		}
 		boxX := r.X
-		lw, _ := layout.Size()
+		lw := layout.Width
 		switch align {
-		case ui.Center:
+		case style.Center:
 			boxX += (r.W - lw) / 2
-		case ui.End:
+		case style.End:
 			boxX += r.W - lw
 		}
 		p.RichText(boxX, baseY, width, spans...)
@@ -418,39 +425,38 @@ func (a *App) karaokeRubyLine(c *ui.Context, ql player.QrcLine, current bool, si
 			start := textRuneOffset(spans, starts[rubyIndex])
 			end := start + len([]rune(w.Text))
 			rubyIndex++
-			startCaret := layout.CaretAt(ui.TextCaretPosition{Index: start})
-			endCaret := layout.CaretAt(ui.TextCaretPosition{Index: end})
-			x := startCaret.X
-			if endCaret.Y == startCaret.Y && endCaret.X > startCaret.X {
-				x = (startCaret.X + endCaret.X) / 2
+			startX, startY, startH := layout.CaretAt(ui.TextCaretPosition{Index: start})
+			endX, endY, _ := layout.CaretAt(ui.TextCaretPosition{Index: end})
+			x := startX
+			if endY == startY && endX > startX {
+				x = (startX + endX) / 2
 			}
 			rubySpan := ui.Span{
-				Text:  ruby,
-				Font:  a.lyricFontFamily(),
-				Size:  rubySize,
-				Color: ui.RGBA(255, 255, 255, 0.52),
+				Text: ruby,
+				Style: style.Of(style.Font(a.lyricFontFamily()),
+					style.FontSize(rubySize),
+					style.TextColor(style.RGBA(255, 255, 255, 0.52))),
 			}
+			rw := p.ShapeText(rubySpan.Text, rubySpan.Style, 0).Width
 			if !current {
-				rw, _ := p.MeasureText(0, rubySpan)
-				p.RichText(boxX+x-rw/2, r.Y+startCaret.Y, 0, rubySpan)
+				p.RichText(boxX+x-rw/2, r.Y+startY, 0, rubySpan)
 				continue
 			}
-			rw, _ := p.MeasureText(0, rubySpan)
-			rx, ry := boxX+x-rw/2, r.Y+startCaret.Y
+			rx, ry := boxX+x-rw/2, r.Y+startY
 			if !ktv {
 				// 淡显高亮：注音整段按自己的时间轴在暗亮两色间渐变。
-				rubySpan.Color = karaokeColor(rubyFill(w.Ruby, pos)).Alpha(0.78)
+				rubySpan.Style = style.Of(rubySpan.Style, style.TextColor(karaokeColor(rubyFill(w.Ruby, pos)).Alpha(0.78)))
 				p.RichText(rx, ry, 0, rubySpan)
 				continue
 			}
 			// 注音跟着扫色：底色停在暗态，亮色按注音自己的时间轴从左到右
 			// 裁上去。注音太小，不再叠羽化带。
-			rubySpan.Color = karaokeColor(0).Alpha(0.78)
+			rubySpan.Style = style.Of(rubySpan.Style, style.TextColor(karaokeColor(0).Alpha(0.78)))
 			p.RichText(rx, ry, 0, rubySpan)
 			if rf := rubyFill(w.Ruby, pos); rf > 0 {
 				litRuby := rubySpan
-				litRuby.Color = karaokeColor(1).Alpha(0.78)
-				p.Clip(ui.Rect{X: rx, Y: ry, W: rw * min(rf, 1), H: startCaret.H}, 0, func() {
+				litRuby.Style = style.Of(litRuby.Style, style.TextColor(karaokeColor(1).Alpha(0.78)))
+				p.Clip(ui.Rect{X: rx, Y: ry, W: rw * min(rf, 1), H: startH}, 0, func() {
 					p.RichText(rx, ry, 0, litRuby)
 				})
 			}
@@ -505,7 +511,7 @@ func karaokeSweep(p *ui.Painter, boxX, baseY, width float32, sweep []karaokeSwee
 			}
 			band = band[:0]
 			for _, sp := range litSpans {
-				sp.Color = sp.Color.Alpha(alpha)
+				sp.Style = style.Of(sp.Style, style.TextColor(style.RGBA(255, 255, 255, alpha)))
 				band = append(band, sp)
 			}
 			p.Clip(ui.Rect{X: bx, Y: y, W: bw, H: h}, 0, func() {
@@ -519,7 +525,7 @@ func karaokeSweep(p *ui.Painter, boxX, baseY, width float32, sweep []karaokeSwee
 // stay in the span list: they carry the advance that separates Latin words.
 // starts records the first span of each word so ruby can locate its base
 // word in the shared layout.
-func (a *App) qrcWordSpans(words []player.QrcWord, fills []float32, size float32, colorAt func(float32) ui.Color) ([]ui.Span, []int) {
+func (a *App) qrcWordSpans(words []player.QrcWord, fills []float32, size float32, colorAt func(float32) style.Color) ([]ui.Span, []int) {
 	spans := make([]ui.Span, 0, len(words))
 	starts := make([]int, 0, len(words))
 	for i, w := range words {
@@ -532,11 +538,11 @@ func (a *App) qrcWordSpans(words []player.QrcWord, fills []float32, size float32
 		}
 		idx := len(spans)
 		spans = append(spans, ui.Span{
-			Text:   w.Text,
-			Font:   a.lyricFontFamily(),
-			Size:   fz(size),
-			Weight: 800,
-			Color:  colorAt(fill),
+			Text: w.Text,
+			Style: style.Of(style.Font(a.lyricFontFamily()),
+				style.FontSize(fz(size)),
+				style.FontWeight(800),
+				style.TextColor(colorAt(fill))),
 		})
 		if !w.HasSpace() {
 			starts = append(starts, idx)
@@ -550,15 +556,15 @@ func (a *App) qrcWordSpans(words []player.QrcWord, fills []float32, size float32
 // MyGo 的 RichText 没有 ruby/词上方注音，所以这里把每个 QRC 词拆成一个
 // 纵向小单元：上假名、下原文。整行用 Wrap 排，换行行为与普通文本一致；
 // 当前句仍按每个词的时间轴着色，注音也按自己的时间轴淡入。
-func (a *App) qrcRubyLine(c *ui.Context, ql player.QrcLine, current bool, size float32) {
-	pos := a.lyricPos(c)
+func (a *App) qrcRubyLine(ql player.QrcLine, current bool, size float32) {
+	pos := a.lyricPos()
 	if current && a.PL.Playing() && pos < ql.End() {
-		c.AnimationFrame()
+		a.animationFrame()
 	}
 	fills := ql.WordFills(pos, a.karaBuf[:0])
 	a.karaBuf = fills
 
-	row := ui.Row(c).FillWidth().Wrap().AlignItems(ui.End).GapX(0).GapY(1)
+	row := ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Align(style.End), style.GapX(0), style.GapY(1))
 	row.Label(ql.Text)
 	row.Children(func() {
 		for i, w := range ql.Words {
@@ -569,27 +575,29 @@ func (a *App) qrcRubyLine(c *ui.Context, ql player.QrcLine, current bool, size f
 			if i < len(fills) {
 				fill = fills[i]
 			}
-			base := ui.Hex("#ffffff")
+			base := style.Hex("#ffffff")
 			weight := 500
 			if current {
 				base = karaokeColor(fill)
 				weight = 800
 			}
-			word := ui.Column(c).Shrink(0).AlignItems(ui.Center).Gap(0)
+			word := ui.Column().Style(style.NoShrink(true), style.Align(style.Center), style.Gap(0))
 			word.Children(func() {
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if ruby := rubyText(w.Ruby); ruby != "" {
-					col := ui.RGBA(255, 255, 255, 0.52)
+					col := style.RGBA(255, 255, 255, 0.52)
 					if current {
 						col = karaokeColor(rubyFill(w.Ruby, pos)).Alpha(0.78)
 					}
-					ui.Text(c, ruby).Font(a.lyricFontFamily()).FontSize(fz(size * 0.45)).
-						TextColor(col).SingleLine()
+					// TODO(mygo 1.0): .Font(a.lyricFontFamily()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(ruby).Style(style.Font(a.lyricFontFamily()), style.FontSize(fz(size*0.45)), style.TextColor(col), style.SingleLine(true))
 				} else {
 					// 没有注音的词也占住假名那一行，避免同一句里基线忽上忽下。
-					ui.Box(c).Height(size * 0.5)
+					ui.Box().Style(style.Height(size * 0.5))
 				}
-				ui.Text(c, w.Text).Font(a.lyricFontFamily()).FontSize(fz(size)).
-					FontWeight(weight).TextColor(base)
+				// TODO(mygo 1.0): .Font(a.lyricFontFamily()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(w.Text).Style(style.Font(a.lyricFontFamily()), style.FontSize(fz(size)), style.FontWeight(style.Weight(
+					weight)), style.TextColor(base))
 			})
 		}
 	})

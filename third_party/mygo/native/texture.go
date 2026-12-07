@@ -8,8 +8,8 @@ import "github.com/egoist/mygo/internal/texture"
 // covered, clipped, scaled, rotated and faded like any image. Pass it to a
 // method of the module; in Swift it is a NativeTexture, whose present
 // shows a frame (an IOSurface, or a CVPixelBuffer backed by one) in the
-// next frame of the windows showing the texture, without the app calling
-// Invalidate.
+// next frame of the windows showing the texture, painting the Images
+// showing it again and nothing else.
 type Texture = texture.Texture
 
 // NewTexture makes a texture, which shows nothing until the implementation

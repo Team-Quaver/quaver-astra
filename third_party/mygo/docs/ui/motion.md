@@ -2,637 +2,538 @@
 
 <!-- preview motion 220 -->
 
-An element animates values for you: you give the target, it returns the
-value to show in this frame, and draws frames until the value gets there.
-The view says where things are; the animation finds the way:
+Motion in MyGo lives below the view. Instead of reading animated numbers
+in Go every frame, you describe target styles — through interactive states,
+signal bindings, or `Enter` and `Exit` — and give a `*ui.Transition` with
+`ui.Animate`. While a transition runs, the engine steps its
+retained tracks and repaints (laying out only when `Size` animates),
+without running bindings or components. Apps that use no `Transition` or
+`ContentTransition` link none of the motion engine.
 
 ```go
-card := ui.Box(c).Size(120, 80).Radius(12).Background(t.Accent)
-target := float32(0)
-if app.open {
-	target = 200
-}
-card.Translate(card.AnimateTo("x", target, ui.Snappy), 0)
+var card = s.Of(
+	s.Width(140),
+	s.Height(80),
+	s.Radius(12),
+	s.Background(s.Palette.Surface),
+	s.Hover(s.Background(s.Palette.SurfaceHover), s.Y(-4), s.Scale(1.02)),
+	ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+)
+
+ui.Box().Style(card).OnClick(open)
 ```
 
-The key (`"x"`) tells apart the values of one element, which needs the same
-ID from frame to frame: a `Key`, or the same place among its siblings. A
-value starts at its first target. Use the value in any way: a transform
-(see [Transforms](transforms.md)), a size, an opacity, a color mix, or what
-a `Draw` paints.
+## Transitions
 
-## Animations
+`ui.Animate` takes a `*ui.Transition`:
 
-An `Animation` says how a value goes to a new target:
+```go
+type Transition struct {
+	Animation Animation
+	Colors, Opacity, Radius, Shadow, Pose bool
+	Position, Size                        bool
+	ClipInset                             bool
+}
+```
 
-- **Springs**, the zero `Animation` and the presets `ui.Smooth` (no
-  bounce), `ui.Snappy` (a little) and `ui.Bouncy` (a visible one). A
-  spring keeps its velocity when its target changes on the way: clicked
-  again mid-flight, the card above turns around smoothly instead of
-  stopping dead.
-- **Curves**: a `Duration` and an `Ease` (`ui.EaseOut` when nil), as
-  `ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseInOut}`.
-  `Animate(key, target, d)` and `AnimateWith(key, target, d, ease)` are
-  short for them.
+When an element's resolved style changes — from a state (`s.Hover`,
+`s.Pressed`, `s.Focused`, `s.Disabled`, `s.Checked`), an attribute that
+changes, or a theme switch — `Transition` animates the changed properties from
+what the element currently shows to the new target:
 
-A spring's `SpringOptions` describe it as one perceives it, with a
-`Duration` (500 ms when zero), about how long it takes to arrive, and a
-`Bounce`, from 0, arriving without overshooting, toward 1; negative values
-arrive more slowly still. These are SwiftUI's and Motion's parameters.
-`Stiffness`, `Damping` and `Mass` describe it physically instead:
+- With none of the property flags set, `Transition` animates every
+  paint-only property: `Colors` (background, border and text color),
+  `Opacity`, `Radius` (`Radius` and each of `Corners`), `Shadow` (`Shadow`
+  and `Shadows`, shadow by shadow, a missing one coming from or going to
+  transparent), `ClipInset` and `Pose`.
+- `ClipInset: true` animates `s.ClipInset` as a wipe revealing the
+  element: between insets both in DIPs or both in percent, or to or from
+  none.
+- Setting one or more flags restricts the transition to those properties.
+- `Position: true` glides an element from its previous place in its
+  parent to its new layout position (for example, rows reordering in a
+  `ui.For`), without laying out on each frame.
+- `Size: true` animates width and height changes, laying out the element's
+  contents at each intermediate size.
+- Changes caused by resizing the window do not animate.
+
+## Animations: springs and curves
+
+`ui.Animation` configures how a transition moves to its target:
+
+- **Springs** (when `Duration == 0`): the zero `Animation` is `ui.Smooth`
+  (no overshoot); `ui.Snappy` adds a slight bounce (`0.15`) and
+  `ui.Bouncy` a visible one (`0.3`). Springs are solved analytically and
+  keep their velocity when retargeted mid-flight, so reversing direction
+  mid-motion turns smoothly instead of stopping dead.
+- **Curves** (when `Duration > 0`): move along `Ease` (`ui.EaseOut` when
+  nil) over `Duration`. Built-in easings are `ui.Linear`, `ui.EaseIn`,
+  `ui.EaseOut`, `ui.EaseInOut`, `ui.Bounce(ease)`,
+  `ui.CubicBezier(x1, y1, x2, y2)`, or any `func(t float32) float32`.
+- **`Delay`** waits before heading toward a new target.
+
+`ui.SpringOptions` describes a spring either perceptually with `Duration`
+(500 ms when zero) and `Bounce` (from -1 toward 1), or physically with
+`Mass`, `Stiffness` and `Damping` (plus `Precision`, default `0.001`):
 
 ```go
 gentle := ui.Animation{Spring: ui.SpringOptions{Duration: 700 * time.Millisecond, Bounce: 0.1}}
 stiff := ui.Animation{Spring: ui.SpringOptions{Stiffness: 400, Damping: 30}}
-x := card.AnimateTo("x", target, gentle)
+fade := ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseInOut}
 ```
 
-`Spring(key, target, options)` is short for `AnimateTo` with a spring.
-Springs are solved exactly rather than stepped, so a slow frame does not
-change their path. A value can change its kind of animation on the way: a
-spring taking over a curve keeps the curve's velocity.
+A spring's `Duration` is its **period**, as SwiftUI's `duration`: the time
+one swing of the spring would take undamped, not the time it takes to
+come to rest. A spring of `Bounce` 0 covers 95% of its way in about three
+quarters of `Duration` and 99% in about `Duration`, then creeps the rest,
+resting after about one and a half times `Duration` (`SettleTime()` tells
+when). So a spring of 300 ms is quicker than a 300 ms curve easing in
+and out, which is halfway there at 150 ms; pick a spring's `Duration` by
+how it looks, not from a curve's.
 
-`Easing` functions are `ui.Linear`, `ui.EaseIn`, `ui.EaseOut`,
-`ui.EaseInOut`, `ui.Bounce(e)`, CSS's `ui.CubicBezier(x1, y1, x2, y2)`, or
-any `func(t float32) float32`.
+`SpringOptions.Progress(t)` and `SpringOptions.SettleTime()` evaluate a
+spring directly (for example, when driving frame-by-frame video renders).
 
-`AnimateColor(key, target, a)` animates a color the same way, mixed with
-premultiplied alpha, so that a color fading in from transparent keeps its
-hue:
+## Poses
+
+`s.Pose` (and its parts `s.X`, `s.Scale`, `s.Rotate`, …) moves, scales
+and rotates an element after
+layout: siblings stay where layout placed them, and hit testing follows
+the posed element.
+
+- `X`, `Y`: translation in DIPs.
+- `XPercent`, `YPercent`: translation as a percentage of the element's
+  own width and height.
+- `Scale`: uniform scale (`0` keeps `1`).
+- `Rotate`: clockwise rotation in degrees.
+- `OriginX`, `OriginY`: transform origin as `s.Fraction` of the box
+  (center when unset).
+- `ScaleX`, `ScaleY`, `SkewX`, `SkewY`: one axis's scale and slants.
+- `RotateX`, `RotateY`, `Z`, `Perspective`: turns and moves in 3D (see
+  [Transforms](transforms.md)), with `s.BackfaceHidden` for the two
+  faces of a card turning over.
+
+A later attribute wins: `s.Pose(s.Transform{})` takes away a pose set
+before it.
 
 ```go
-row.Background(row.AnimateColor("bg", bg, ui.Animation{Duration: 120 * time.Millisecond}))
+open := ui.NewSignal(false)
+slide := s.Of(
+	s.Width(120),
+	s.Height(80),
+	s.Radius(12),
+	s.Background(s.Palette.Accent),
+	ui.Animate(&ui.Transition{Animation: ui.Snappy, Pose: true}),
+)
+
+ui.Box().Style(s.Dynamic(func() s.Attr {
+	if open.Get() {
+		return s.Of(slide, s.X(200))
+	}
+	return slide
+})).OnClick(func() { open.Set(!open.Peek()) })
 ```
 
-Colors mix in sRGB, unless the `Animation` has `Oklab`: then in Oklab, as a
-gradient's `Oklab` mixes, whose way between two saturated colors keeps
-their lightness and saturation rather than going through a dull, darker
-middle (yellow to blue through blues, not gray). It mixes the colors of
-a [transition](transitions.md#what-moves) with it too, and those of a
-`ContentTransition`'s morph, and `Color.MixOklab` mixes two colors so:
+## Entering and leaving
+
+`s.Enter` and `s.Exit` animate elements appearing and disappearing
+in `Show`, `For`, `Dynamic` and overlays (`Popover`, `Dialog`):
+
+- **`Enter`** is merged over the element's style as its starting state
+  when it mounts inside an existing parent (an initial page or dialog
+  opening all at once does not trigger every child's `Enter`).
+- **`Exit`** is the target style when the element is removed. While
+  exiting, the element stays painted in place — taking no layout room,
+  pointer input, keyboard focus or accessibility — until its tracks reach
+  the `Exit` style, when it is removed. Its siblings take its room in the
+  frame it starts leaving (gliding there if their `Transition` animates
+  `Position`); `s.Collapse` in its `Exit` gives the room back over the
+  animation instead. An element without an `Exit` and a `Transition` goes
+  at once.
+- On `ui.Dialog`, giving the panel `Transition`, `Enter` and `Exit`
+  automatically fades the backdrop in and out alongside it.
+- `s.Collapse` in an `Enter` or `Exit` grows the element in and
+  collapses it out along its parent's direction, moving its siblings;
+  `s.Blur` crosses through a blur.
+- `Transition.ExitDuration`, `ExitEase` and `ExitDelay` time the way out
+  apart from the way in; `AfterExits` holds an element appearing while
+  its siblings leave until they are gone; `Element.ChildExit` sends the
+  children leaving to a style chosen as they go, as a wizard's page
+  going the way of the step that sent it away. It applies only to
+  children that have an `Exit` of their own (and a `Transition`): one
+  without goes at once.
+- A row of a `For` whose key comes back while it leaves comes back from
+  where it shows.
 
 ```go
-badge.Background(badge.AnimateColor("bg", level, ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond}, Oklab: true}))
+var toastCard = s.Of(
+	s.Padding(10, 14),
+	s.Radius(8),
+	s.Background(s.Palette.Surface),
+	ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+	s.Enter(s.Opacity(0), s.Y(8), s.Scale(0.96)),
+	s.Exit(s.Opacity(0), s.Y(-6)),
+)
+
+ui.Show(visible, func() {
+	ui.Box().Style(toastCard).Children(func() { ui.Text("Saved") })
+})
 ```
 
-## Poses that only paint
+## Shared elements
 
-The values above are read by the view, so every frame that moves runs it.
-`AnimatePose` moves an element instead: it translates, scales, turns and
-fades it, after its own transform, and the frames that move it only paint,
-without running the view, as Core Animation and the Web Animations API run
-transforms and opacity. It is the cheapest motion there is, which keeps a
-large view smooth:
-
-```go
-lift := ui.Pose{}
-if card.Hovered() {
-	lift = ui.Pose{Y: -4, Scale: 1.02}
-}
-card.AnimatePose(lift, ui.Snappy)
-```
-
-A `Pose` moves by `X` and `Y`, and by `XPercent` and `YPercent` percent of
-the element's own width and height (as [`TranslatePercent`](transforms.md)
-moves it, following its size as it changes), scales by `Scale` (0 keeps
-the size), turns by `Rotate` degrees, and fades by `Fade`, from 0, opaque,
-to 1, gone.
-The pointer, carets and overlays follow the element as it moves, and
-`Transitioning()` reports whether its pose was moving.
-
-A pose starts where the element is first posed: an element that the
-frame before did not pose, as one built for the first time, shows at its
-pose at once, and moves only when a later frame poses it elsewhere. To
-come in from a pose, as a flyout's panel rising and fading in as it
-shows, pose the element there in one build, ask for another frame with
-`c.Invalidate()`, and pose it at its place in the next:
+`Transition.Match` gives an element an identity it shares with another,
+as a photo's thumbnail in a grid and the photo in its detail view: an
+element with a `Match` appearing where one with an equal `Match` showed
+in the frame before comes from there, from its box and in its look, even
+from another parent, as SwiftUI's `matchedGeometryEffect`. With `Fly` on
+both, the new one fades in over the old one, which goes with it, fading
+out; `ScaleContent` scales the element laid out once at its size rather
+than laying out its content at each size on the way. Use a type of your
+own for the identity:
 
 ```go
-panel := ui.Column(c)
-entered := ui.Local(panel, "entered", func() bool { return false })
-p := ui.Pose{}
-if !*entered {
-	p, *entered = ui.Pose{Y: 8, Fade: 1}, true
-	c.Invalidate()
-}
-panel.AnimatePose(p, ui.Snappy)
-```
+type photoID int
 
-Without the second build, the element stays where its first pose put
-it. An element appearing in a parent that the frame before showed comes
-in with the `Enter` of its [transition](transitions.md#coming-and-going)
-too, as a row added to a list.
-
-Poses nest: each acts after those of the elements around it, so an
-element inside another adds its own motion, along its own curve. In the
-[confetti example](../../examples/confetti), a burst falls and fades, each
-piece in it bursts out along a curve that slows down, and spins inside:
-hundreds of pieces fly without building the view again. Each element
-posed still costs every frame that paints it, so share a pose among the
-elements that move alike, as the burst's fall, rather than giving each
-its own.
-
-## Delays and staggering
-
-`Delay` keeps the value going as it was for a while after its target
-changes. Delays growing with the index stagger a list:
-
-```go
-for i, it := range app.items {
-	row := ui.Row(c.Key(it.ID))
-	a := ui.Snappy
-	a.Delay = time.Duration(i) * 30 * time.Millisecond
-	row.Opacity(row.AnimateTo("shown", 1, a))
-}
+var thumb = ui.Animate(&ui.Transition{Animation: ui.Smooth, Match: photoID(p.ID)})
 ```
 
 ## Gestures
 
-`Draggable` lets the pointer move an element and throw it, as motion.dev's
-`drag` does: the element follows the pointer, and once let go, the
-pointer's velocity carries it to where it comes to rest, with a spring:
+`Element.Draggable` lets the pointer move an element from its place by
+an offset, a `*ui.Signal[ui.Point]`: the element follows the pointer
+along `Axis`, held within `Bounds` (pulled past them, it goes less and
+less far, as iOS's content does, unless `Rigid`), and once let go it
+springs to where `Snap` chooses from where the throw would carry it.
+Setting the offset moves it there too. A drag moves the element by a
+pose and lays nothing out:
 
 ```go
-card := ui.Box(c).Size(90, 60).Radius(10).Background(t.Accent)
-card.Draggable(&app.card, ui.DraggableOptions{
-	Axis:   ui.Horizontal,
-	Bounds: &ui.Rect{W: 200},
-	Snap:   ui.Nearest(ui.Point{}, ui.Point{X: 200}),
-})
-```
-
-`app.card` is a `ui.Point`, the element's offset from its place in the
-layout. As the pointer drags the element, it follows the pointer; once the
-pointer lets go, it is where the element comes to rest; and setting it
-moves the element there, as a button turning a page does. A nil offset is
-kept in the element. The options say how it moves:
-
-- **`Axis`**, `ui.Horizontal` or `ui.Vertical`, is the direction it moves
-  in; both when zero.
-- **`Bounds`** hold the offset within a rectangle at rest, from `X` to
-  `X+W` and from `Y` to `Y+H`. The pointer pulls the element past them less
-  and less far, as iOS holds content pulled past its edges, and it springs
-  back within them once let go. `Rigid` stops it at them.
-- **`Snap`** chooses where it comes to rest, from where the throw would
-  carry it (`ui.Project`, held within the bounds), so that a flick goes
-  on to the next page or height: `ui.Nearest(points...)` chooses the
-  nearest of points. A `Snap` returning its point lets the
-  element glide where the throw carries it. Without `Snap`, it rests where
-  the pointer lets it go, as an item placed on a canvas.
-- **`Animation`** is how it goes to rest, and to an offset the app sets:
-  `ui.Smooth` when zero. A spring starts at the pointer's velocity.
-
-The pointer drags the element once it moved a few DIPs, and that press is
-no click; a press on the element as it moves catches it. The element moves
-after its own transform and its pose, along its parent's axes, so it
-stays under the pointer as it scales or turns, and it goes to rest in
-frames that only paint, without building the view, as `AnimatePose`
-moves it. `Dragging()` reports that the pointer drags it, to lift it as
-it does:
-
-```go
-lift := ui.Pose{}
-if card.Dragging() {
-	lift = ui.Pose{Scale: 1.05}
-}
-card.AnimatePose(lift, ui.Snappy)
-```
-
-`Transitioning()` is false once it is at rest, for the view to go on, as
-removing a row swiped away:
-
-```go
-for i := range app.rows {
-	r := &app.rows[i]
-	row := ui.Row(c).Key(r.ID)
-	row.Draggable(&r.swipe, ui.DraggableOptions{
-		Axis: ui.Horizontal,
-		Snap: func(p ui.Point) ui.Point {
-			if p.X < -160 {
-				return ui.Point{X: -400} // away to the left
-			}
-			return ui.Point{}
-		},
-	})
-	if r.swipe.X == -400 && !row.Transitioning() {
-		app.remove(r.ID)
-	}
-}
-```
-
-`DragOffset()` returns where the element shows in this frame, following
-the pointer or on its way to rest, for what follows it, as a backdrop
-fading as a sheet goes down. Reading it builds the view in every frame
-the element moves in, as `AnimateTo` does; call it after `Draggable`:
-
-```go
-backdrop := ui.Box(c).Absolute().Fill().Background(ui.RGBA(0, 0, 0, 0.4))
-sheet := ui.Column(c).Draggable(&app.sheet, ui.DraggableOptions{
-	Axis:   ui.Vertical,
+offset := ui.NewSignal(ui.Point{})
+ui.Box().Style(sheet).Draggable(offset, ui.DraggableOptions{
+	Axis:   s.Vertical,
 	Bounds: &ui.Rect{H: 400},
-	Snap:   ui.Nearest(ui.Point{}, ui.Point{Y: 400}),
+	Snap:   ui.Nearest(ui.Point{}, ui.Point{Y: 200}, ui.Point{Y: 400}),
 })
-backdrop.Opacity(1 - sheet.DragOffset().Y/400)
 ```
 
-While the desktop asks for less motion, the element follows the pointer,
-and goes to rest at once.
-
-### By hand
-
-For a value other than an offset that follows the pointer, as the angle
-of a dial, build the gesture from smaller pieces. `Jump` sets a value
-at once, following the pointer, and keeps track of how fast it moves; the
-spring that takes over when the pointer lets go starts at that speed.
-`DragEnded` reports the pointer's velocity as it let go, which
-`SpringOptions.Velocity` hands to the spring:
+`OnDragEnd` gets the pointer's velocity as it lets go, and `Dragging`
+follows whether it drags. The offset is where the element goes; `Shown`,
+a `*ui.Signal[ui.Point]`, follows where it shows, under the pointer and
+then frame by frame as it glides to rest, as Framer Motion's `x` and `y`
+motion values, and `OnSettle` runs as it comes to rest there, as
+`onDragTransitionEnd`. A cover flow flung through its covers needs no
+`OnPointer` of its own:
 
 ```go
-dial := ui.Box(c).Size(80, 80)
-var turn float32
-if dx, _, ok := dial.Dragged(); ok {
-	app.turn += dx
-	turn = dial.Jump("turn", app.turn)
-} else {
-	a := ui.Snappy
-	if vx, _, ok := dial.DragEnded(); ok {
-		// Where the throw would carry it decides the notch it lands on.
-		app.turn = float32(math.Round(float64(ui.Project(app.turn, vx)/45))) * 45
-		a.Spring.Velocity = vx
+at, shown := ui.NewSignal(ui.Point{}), ui.NewSignal(ui.Point{})
+ui.Row().Style(coverRow).Draggable(at, ui.DraggableOptions{
+	Axis:     s.Horizontal,
+	Bounds:   &ui.Rect{X: -float32(len(covers)-1) * coverW, W: float32(len(covers)-1) * coverW},
+	Snap:     func(p ui.Point) ui.Point { return ui.Point{X: float32(math.Round(float64(p.X/coverW))) * coverW} },
+	Shown:    shown,                                       // the covers turn by it as it glides
+	OnSettle: func(p ui.Point) { app.current.Set(int(-p.X / coverW)) },
+})
+```
+
+Each frame of the glide runs only the bindings that read `Shown`; a
+press catches the element on the way, and `OnSettle` waits for it to
+rest. `ui.Project(value, velocity)` returns where a throw comes to rest
+and `ui.Rubberband(value, lo, hi, size)` holds a value as iOS holds
+content pulled past its edges, for gestures of your own.
+
+## In view and scrolling
+
+`Element.InView(ui.InViewOptions{Margin, Amount})` returns a
+`ui.Reader[bool]` that follows whether some of the element (at least
+`Amount` of it) showed in the last frame, within the scroll containers
+and clips around it: to bring content in as it scrolls into view, or
+load it as it nears. `Element.ScrollTo(x, y, ui.Smooth)` scrolls a
+container smoothly, and `Element.ScrollIntoView` shows an element, at
+`Align`, with an optional `Animation` (see [Scroll view](scroll.md)).
+
+## Content transitions
+
+`Element.ContentTransition` animates what an element shows as it
+changes: a `ui.Text`'s, `ui.Textf`'s or `ui.Spans` paragraph's string, a
+`ui.Icon`'s SVG, a `ui.Image`'s picture. By default, the old text
+crossfades into the new text. With `Numeric: true`, only the characters
+that changed roll up (when a number grows) or down (when it shrinks)
+while unchanged characters stay still:
+
+```go
+ui.Textf("%d", count).
+	Style(s.FontSize(32), s.FontWeight(s.Bold)).
+	ContentTransition(ui.ContentTransition{Numeric: true, Animation: ui.Snappy})
+```
+
+With `Morph: true`, the characters both texts have move from where they
+were to where they are, to their size and color, while the others fade
+out or in, as Keynote's Magic Move by characters: words reflowing, a
+title rewritten, letters rearranged. The characters pair along the
+longest sequence the texts share, then with the nearest of the same
+characters left. A text changing again on its way morphs from where its
+characters show. A text with a `Transition.Match` morphs from the
+characters of the text with the same `Match` that showed before, as its
+box flies from that one's:
+
+```go
+type heading struct{}
+
+title := s.Of(s.FontSize(13), ui.Animate(&ui.Transition{Animation: ui.Snappy, Match: heading{}}))
+ui.Text(item.Name).Style(title).ContentTransition(ui.ContentTransition{Morph: true, Animation: ui.Snappy})
+```
+
+An `Icon` or `Image` given a function, signal or memo of its source
+follows it; with a `ContentTransition`, the old icon shrinks away as the
+new one grows in, as SwiftUI's replace symbol effect, and an image
+crossfades:
+
+```go
+ui.Icon(func() *ui.SVG {
+	if muted.Get() {
+		return speakerOff
 	}
-	turn = dial.AnimateTo("turn", app.turn, a)
-}
-dial.Transform(ui.Rotation(turn))
+	return speakerOn
+}).ContentTransition(ui.ContentTransition{})
 ```
 
-The last moves of a drag come while `Dragged` still reports the press, and
-`DragEnded` in the build after: the dial turns as far as the pointer went
-before it springs to a notch.
+Content transitions run purely in paint frames: changing the content
+runs the binding that gave it, and the frames that follow paint without
+running a binding or laying anything out. Under Reduce Motion, they all
+fall back to a crossfade. Apps that never call `ContentTransition` link
+none of their code.
 
-`DragVelocity` is the pointer's velocity while it presses, in DIPs per
-second along the element's axes, zero once it rests a moment. `Velocity(key)`
-is the velocity of an animated value. A click, which does not move, ends no
-drag.
+## Animated values
 
-`ui.Project(value, velocity)` is where a fling would carry a value as
-iOS's scroll views slow down, to choose where it lands, as a page of a
-pager. `ui.Rubberband(value, lo, hi, dimension)` holds a value dragged past
-lo or hi as iOS holds content pulled past its edges, going less and less
-far:
+A transition animates what a style says. For a number a style cannot
+say, such as a value a `Draw` paints with, a number a text shows, or a
+pose a drag hands on to a spring, use an animated value: a `*ui.Animated`
+moves to its targets on the window's frames, and whatever reads it with
+`Get` (a style binding, `ui.Text`, a memo) follows it frame by frame.
+Each frame runs only the bindings that read it, and the window asks for
+frames only while one moves. To move or fade an element with it, bind
+it to the element's pose or opacity instead (see
+[Poses and opacity at paint](#poses-and-opacity-at-paint)):
 
 ```go
-if _, dy, ok := sheet.Dragged(); ok {
-	app.y += dy
-	y = sheet.Jump("y", ui.Rubberband(app.y, 0, 400, 600))
-}
+x := ui.NewAnimated(0, ui.Snappy)
+ui.Box().Style(s.Dynamic(func() s.Attr {
+	return s.Of(s.Width(40), s.Height(40), s.Background(s.Palette.Accent), s.X(x.Get()))
+}))
+ui.Button("Move").OnClick(func() { x.Set(200) })
 ```
 
-## When it is done
+- `ui.NewAnimated(v, animation)` starts at `v`. `Set(target)` heads to
+  `target` with that animation, and `Animate(target, animation)` heads
+  there with another one. A spring retargeted mid-flight keeps its
+  velocity, even from a curve.
+- `ui.AnimateTo(target, animation)` follows a function of signals,
+  heading to each new value it returns. `ui.Spring(target, options...)`
+  is `AnimateTo` with a spring:
 
-`Settled(key)` reports whether a value rests at its target, and
-`Arrived(key)` is true in the one frame in which it came to rest, for the
-view to go on, as removing what faded out:
+  ```go
+  open := ui.NewSignal(false)
+  height := ui.AnimateTo(func() float32 {
+  	if open.Get() {
+  		return 240
+  	}
+  	return 0
+  }, ui.Smooth)
+  ```
+
+- `Get` reads the value (tracked), `Peek` reads it untracked, and
+  `Textf("%.0f", x)` shows it. `Target` is where it is heading,
+  `Velocity` how fast it goes in units per second, and `Settled`
+  (tracked) whether it rests. To act once a value arrives, watch
+  `Settled`: `ui.Watch(x.Settled, func(rest, _ bool) { ... })`.
+- `Jump(v)` moves it at once, as a drag does. Jumps close together give
+  it the velocity a spring starts from after them. You can also set
+  that velocity directly with `SpringOptions.Velocity`.
+- `Stop` stops it where it is.
+- `ui.Project(value, velocity)` is where a fling would carry a value as
+  iOS's scroll views decelerate, and is useful for choosing a spring's
+  target. `ui.Rubberband(value, lo, hi, dimension)` holds a dragged value
+  within its bounds the way iOS holds content dragged past its edges.
+
+An animated value belongs to the window whose view, handler or effect
+makes it. It stops for good when the component, branch or row that made
+it goes.
+
+### Poses and opacity at paint
+
+An attribute given a function reading an animated value runs a binding
+each frame, and the engine merges, interns and compares the style, though
+only a pose or an opacity changed. For those two, give the element the
+value itself: `ui.LivePose` and `ui.LiveOpacity` apply it at paint, with
+no binding, no style and no layout. Hit testing and assistive technology
+find the element where it shows, partial redraws damage only where it
+was and where it goes, and Reduce Motion applies as it does to the value:
 
 ```go
-toast.Opacity(toast.AnimateTo("fade", 0, ui.Animation{Duration: 200 * time.Millisecond}))
-if toast.Arrived("fade") {
-	app.dismiss(toast)
-}
+x := ui.NewAnimated(0, ui.Snappy)
+fade := ui.NewAnimated(1, ui.Animation{Duration: 200 * time.Millisecond, NonMotion: true})
+ui.Box().Style(card).Style(ui.LivePose(ui.AnimatedPose{X: x})).Style(ui.LiveOpacity(fade))
+ui.Button("Move").OnClick(func() { x.Set(200); fade.Set(0.5) })
 ```
 
-## Without animation
+- `ui.LivePose` takes a `ui.AnimatedPose` of animated values (`X`, `Y`,
+  `Scale`, `Rotate`; a nil part moves nothing), which move the element
+  without running a binding. It also takes an `s.Transform`, or a
+  function, signal or memo giving one, which runs a small binding that
+  sets only the pose, for poses computed from several values:
+  `ui.LivePose(func() s.Transform { return s.Transform{X: x.Get(), Rotate: 90 * k.Get()} })`.
+- `ui.LiveOpacity` takes an animated value, a number, or a function,
+  signal or memo of a `float32`.
+- Give each once per element, out of states and `s.When`.
+- They go over the style's pose and opacity, so that a `Transition`,
+  `Enter` or `Exit` of the style still plays: translations and angles
+  add, scales and opacities multiply, and an origin or a perspective
+  given replaces the style's.
 
-`c.DisableAnimations()` makes the values, transitions, poses and router
-pages of the frame go to their targets at once, as SwiftUI's
-disablesAnimations: for a change that should not show as motion, as
-restoring a window's state or jumping to a search result. Call it before
-building what changes. `Keyframes` and timelines play on their own rather
-than towards a target, and go on as they were; seek a timeline to jump it.
-`c.Instant()` reports whether the frame does, for a view that moves a
-value of its own, so that it settles in the same frames.
+On an M5, 1,000 boxes each moved by its own animated value take about
+0.23 ms a frame this way, and about 0.27 ms through an attribute given a
+function each (`BenchmarkLivePose1000`, `BenchmarkAttrPose1000` in `ui`).
 
-## Keyframes
+### Keyframes and loops
 
-`Keyframes` plays timed values, each segment along the `Ease` of the frame
-it arrives at, and holds the last:
+`ui.Keyframes(frames, options...)` plays a sequence of `ui.Keyframe`s
+(`At`, `Value`, and the `Ease` of the segment arriving there), from the
+first frame's value, and holds the last. `Play(frames, options...)`
+plays it again, or plays other frames, from where it shows.
+`ui.KeyframeOptions` takes `Repeat` (`ui.RepeatForever` for ever),
+`Alternate`, `Delay` and `RepeatDelay`:
 
 ```go
-tile := ui.Box(c).Key("tile").Size(80, 50)
-x := tile.Keyframes("x", []ui.Keyframe{
-	{Value: 0},
-	{At: 200 * time.Millisecond, Value: 100, Ease: ui.EaseOut},
-	{At: 700 * time.Millisecond, Value: 40},
-	{At: time.Second, Value: 0, Ease: ui.EaseInOut},
-}, ui.KeyframeOptions{Run: app.shakes})
-tile.Translate(x, 0)
+pulse := ui.Keyframes([]ui.Keyframe{
+	{At: 0, Value: 1},
+	{At: 150 * time.Millisecond, Value: 1.2, Ease: ui.EaseOut},
+	{At: 400 * time.Millisecond, Value: 1, Ease: ui.EaseInOut},
+})
 ```
 
-The first time must be zero and later times must increase. Change `Run` to
-play the sequence again, or a changed one: interrupted, it starts from the
-value shown rather than jumping to its first, the first time through.
-`Repeat` is how many more times it plays after the first, `RepeatForever`
-for as long as it is built, with `Alternate` playing every other time
-backward; `Delay` holds the first value for a while before it plays, and
-`RepeatDelay` the value it got to between plays.
+`ui.Loop(period, ease)` goes from 0 to 1 over and over, for as long as
+its component lasts. A spinner turns by `360 * spin.Get()` degrees with
+`spin := ui.Loop(time.Second, ui.Linear)`.
 
-## Timelines
+### Timelines
 
-A `Timeline` plays several tweens along one playhead, so motion that belongs
-together is arranged, controlled and tested together: a card arriving while
-its title fades in, rows following one another, a small bounce after the
-card lands. `AnimateTo` moves one value of one element towards a target, and
-`Keyframes` plays one value along timed stops; a timeline coordinates many
-such values, each tween of its own, around one clock.
-
-An element keeps a timeline under a key, as it keeps `Keyframes`: build it
-in the view, as everything else, and give each tween the value it shows
-this frame:
+A `*ui.Timeline` places tweens on one playhead, so that they play as a
+choreography: one after the other, together, at times, or at labels.
+`Tween` returns a memo of the tween's value at the playhead, which
+bindings read:
 
 ```go
-card := ui.Column(c)
-tl := card.Timeline("intro", ui.TimelineOptions{Run: app.opened})
-x := tl.Tween(ui.Tween{From: -200, To: 0, Duration: 400 * time.Millisecond})
-fade := tl.Tween(ui.Tween{From: 0, To: 1, Duration: 300 * time.Millisecond},
-	ui.AfterPrevious(-150*time.Millisecond))
-card.Translate(x, 0).Opacity(fade)
+tl := ui.NewTimeline(ui.TimelineOptions{})
+x := tl.Tween(ui.Tween{From: 0, To: 200, Duration: 400 * time.Millisecond, Ease: ui.EaseOut})
+fade := tl.Tween(ui.Tween{From: 0, To: 1, Duration: 200 * time.Millisecond}, ui.WithPrevious(100*time.Millisecond))
+tl.Label("settled")
+y := tl.Tween(ui.Tween{From: 0, To: -20, Duration: 300 * time.Millisecond}, ui.AtLabel("settled", 0))
+
+ui.Box().Style(s.Dynamic(func() s.Attr {
+	return s.Of(s.Opacity(fade.Get()), s.Translate(x.Get(), y.Get()))
+}))
 ```
 
-A tween eases out (`EaseOut`) unless its `Ease` says otherwise, as an
-`Animation` does. A tween with no placement follows the one before it at
-once, so here the second would start at 400ms; placements put it
-elsewhere, as GSAP's position parameter does:
+- Placements: a tween starts after the one before it by default.
+  `ui.AfterPrevious(offset)` and `ui.WithPrevious(offset)` place it after
+  or with the one before, `ui.AtTime(t)` at a time, and
+  `ui.AtLabel(name, offset)` at a label that `Label` placed.
+- `ui.TimelineOptions` takes `Repeat`, `Alternate`, `Delay`,
+  `RepeatDelay` and `Paused` (do not play at once).
+- Methods: `Play`, `Pause`, `Restart`, `Reverse`, `Seek(d)` and
+  `SeekProgress(p)` control the playhead. `Time`, `Progress` and
+  `Settled` are tracked reads, and `Duration` and `Playing` are not.
 
-| Placement | Starts the tween |
-| --- | --- |
-| `AfterPrevious(50*time.Millisecond)` | 50ms after the one before it ends; a negative offset overlaps it, as `-150ms` above starts the fade at 250ms |
-| `WithPrevious(0)` | where the one before it starts, to move along with it, or an offset after that |
-| `AtLabel("rows", 100*time.Millisecond)` | 100ms after a label |
-| `AtTime(500*time.Millisecond)` | at a time of the timeline |
+### Animated colors
 
-Nothing starts before the timeline does: a placement before its start is
-at its start.
-
-### Labels and stagger
-
-`Label` marks a time of the timeline for tweens to start at, and an offset
-from it staggers them by index:
+`ui.NewAnimatedColor(color, animation)` is a color that goes to the colors
+`Set` gives it, as an animated number does, mixed as transitions mix
+colors: with premultiplied alpha, so that a color fading in from
+transparent keeps its hue, and in Oklab with `Animation.Oklab`. It is
+for a color a style cannot say, such as one a `Draw` paints with; a
+style's colors animate with its `Transition`. `ui.AnimateColorTo(target,
+animation)` follows a function of signals:
 
 ```go
-tl := list.Timeline("rows", ui.TimelineOptions{Run: app.shown})
-tl.Label("rows", ui.AtTime(300*time.Millisecond))
-for i := range app.rows {
-	app.rows[i] = tl.Tween(ui.Tween{From: 0, To: 1, Duration: 200 * time.Millisecond},
-		ui.AtLabel("rows", time.Duration(i)*40*time.Millisecond))
-}
-for i, shown := range app.rows {
-	rows[i].Opacity(shown).Translate(0, (1-shown)*12)
-}
+ink := ui.NewAnimatedColor(s.Palette.Text, ui.Animation{Duration: 200 * time.Millisecond})
+chart := ui.Box().Draw(func(p *ui.Painter, r ui.Rect) { p.Fill(r, ink.Peek(), 4) })
+ui.Watch(ink.Get, func(_, _ s.Color) { chart.Repaint() })
+ui.Button("Alert").OnClick(func() { ink.Set(s.Palette.Danger) })
 ```
 
-### Playing it
+`Get`, `Peek`, `Target`, `Settled`, `Animate`, `Jump` and `Stop` work as
+an animated number's. As changing a color moves nothing, it still
+changes smoothly under Reduce Motion. At rest it is the color it was
+given, so a color of the theme follows the theme.
 
-`Duration` is the end of the last tween, `Time` where the playhead is, and
-`Progress` how far along it is, from 0 to 1, for a scrubber. `Paused` holds
-the playhead where it is: time a paused timeline spends is not time it
-played, so letting a pause go plays on from where it held, however long the
-pause was. `Reverse` plays it backward from where the playhead is to its
-start, as a panel that closes the way it opened (`Reverse: !app.open`), and
-a timeline played over while reversed plays from its end. `Seek` and
-`Progress` hold it at a time or a part of the timeline for as long as they
-are given, going on from there when they are not; give one of them at
-most. What the options say takes
-effect in the frame it is said in, so a button that pauses or plays the
-timeline again shows in the frame it was clicked in:
+Under Reduce Motion, animated values go to their targets at once,
+keyframes and timelines end at their last values, and loops rest at 1.
+For values that move nothing on screen, such as an opacity, set
+`Animation.NonMotion`, `KeyframeOptions.NonMotion` or
+`TimelineOptions.NonMotion` to keep them animating.
+
+## Frame loops
+
+`ui.OnFrame(fn)` runs `fn` once a frame, paced by the display, for
+simulations, games and drawings that move on their own. `fn` gets a
+`ui.Frame` with the frame's time (`Now`) and the time since it last ran
+(`Delta`), and returns whether to keep running. What it sets shows in the
+same frame. The window asks for frames only while a loop runs:
 
 ```go
-o := ui.TimelineOptions{Run: app.run, Paused: app.paused, Reverse: app.reverse}
-if app.scrubbing {
-	o.Progress = &app.scrub
-}
-tl := card.Timeline("intro", o)
+var dial ui.Element
+angle := 0.0
+spin := ui.OnFrame(func(f ui.Frame) bool {
+	angle += 90 * f.Delta.Seconds()
+	dial.Repaint()
+	return true
+})
+dial = ui.Box().Style(s.Width(80), s.Height(80)).Draw(func(p *ui.Painter, r ui.Rect) {
+	// paint at angle
+})
+ui.Button("Stop").OnClick(spin.Stop)
 ```
 
-`Repeat` is how many more times the timeline plays after the first, as
-`KeyframeOptions.Repeat` is, `RepeatForever` for as long as the view builds
-it, with `Alternate` playing every other time backward; `Delay` holds the
-timeline at its first value for a while before it plays, and `RepeatDelay`
-the value it got to between plays. `Settled` reports that it rests, at
-its end or, in reverse, at its start, and `Arrived` is true in the one frame
-in which it came to rest, as `Settled(key)` and `Arrived(key)` are for a
-value.
+The returned `*ui.FrameLoop` has `Start`, `Stop` and `Running`, and goes
+with the component that made it. All of a window's loops run in one batch
+before the frame's transitions, so a binding that reads what several
+loops set runs once a frame. A loop that only repaints a `Draw` runs no
+binding and lays nothing out.
 
-Change `Run` to play the timeline again, or a changed one. Building it
-without changing `Run` keeps the playhead where it is, so a view may
-rearrange its tweens from frame to frame: the timeline plays the ones it
-arranged this frame. Arranging a longer one goes on from where the playhead
-is, and it is not `Settled` until the timeline it arranged has played. A
-timeline goes with its element's state when the view stops building the
-element. An element asks for each of its timelines once per build, and the
-`*Timeline` it returns is good while the view builds that frame.
+For a single drawing that moves with time, `Element.Draw` can also pace
+itself with `p.Now()`, `p.AnimationFrame()` and `p.ReduceMotion()` (see
+[Drawing](drawing.md#visible-area-states-and-frame-by-frame-animation)).
+For work at a slower pace, the window's timers (`c.After`, see
+[Views](views.md#the-windows-services)) repaint only when due.
+`examples/blackhole` and `examples/confetti` move on frame loops;
+`examples/wind` paces itself with timers.
 
-While the desktop asks for less motion, a timeline that would play is at
-once where it would come to rest, every tween at its `To`, or at its `From`
-when it plays back to its start, as values, poses and `Keyframes` are, and
-it asks for no frame, unless its `NonMotion` says it only fades (see
-[Less motion](#less-motion-and-frames)). What the view does with the
-playhead itself still works, as a drag still moves a `Draggable` element:
-`Seek` and `Progress` put it where a scrubber asks, and `Paused` holds it
-there.
-`DisableAnimations` does not change a timeline, which plays on its own as
-`Keyframes` do; `Seek` jumps it. A timeline draws frames only while it
-plays, timed by `c.Now()`.
-
-## Scrolling
-
-`InView()` reports whether some of an element showed in the frame before,
-within the scroll containers around it, to bring it in as it scrolls into
-view. When what it answers from changes, as a scroll brings the element in,
-MyGo builds another frame, so the view reads the new answer without waiting
-for the next input; `InViewMargin` and `InViewAmount` do the same, and an
-element that reads none of them costs no frame. A `ScrollState` (see [Scrolling](scroll.md)) gives how far its
-container scrolled, for effects that follow the scrolling:
-
-```go
-card := ui.Box(c).Key(it.ID).Height(120)
-shown := float32(0)
-if card.InView() {
-	shown = 1
-}
-card.Opacity(card.AnimateTo("shown", shown, ui.Smooth))
-
-header.Opacity(1 - min(app.scroll.Y/80, 1)) // fades as the page scrolls
-```
-
-`InViewMargin(margin...)` grows the window and the scroll containers around
-the element by `margin` DIPs before it looks, as IntersectionObserver's
-`rootMargin` and `scrollMargin` do (Motion's `margin`): CSS style as
-`Padding`, all sides, vertical and horizontal, or top, right, bottom and
-left. A thumbnail starts loading 300 DIPs before it scrolls in, so that it
-never shows blank:
-
-```go
-thumb := ui.Image(c, placeholder).Key(it.ID).Size(160, 120)
-if thumb.InViewMargin(300) {
-	app.load(it.ID) // once; the next frames show the picture
-}
-```
-
-A negative margin shrinks them instead, to count an element in view only
-once it is that far inside. Other clips around it (`Clip`, `ClipInset`)
-clip it as they do, without the margin. `InViewMargin()`, with no margin,
-is `InView()`. A `List` or `GridView` builds only the rows near its edges,
-two beyond each, so in one the margin reaches no further than the rows it
-builds.
-
-`InViewAmount(amount, margin...)` waits for that share of the element's
-area, from 0 to 1, to show, as IntersectionObserver's `threshold` and
-Motion's `amount` do: an impression counts once half of a card shows,
-not as it peeks in at the bottom of a list, and an animation starts at a
-fifth of it. `1` waits for all of it, `0` is `InViewMargin`; the margin
-grows the window and the scroll containers as `InViewMargin`'s does. Its
-area is that of its box as transforms move it:
-
-```go
-card := ui.Column(c).Key(ad.ID)
-if card.InViewAmount(0.5) {
-	app.counted(ad.ID)
-}
-```
-
-`ScrollState.ScrollTo(x, y, animation)` scrolls a container smoothly, and
-`ScrollIntoView` with an `Animation` in its options the containers around
-an element (see [Scrolling](scroll.md)).
-
-## Content that changes
-
-`ContentTransition` animates an element's content as it changes: the text
-of a `Text`, the icon of an `Icon`, the picture of an `Image`. By default
-the old content fades out as the new fades in, and an icon shrinks away as
-the new one grows in. `Numeric` rolls the characters of a line of text that
-change, as a counter's digits, those that stay staying: up, or with `Down`
-down, as SwiftUI's numericText:
-
-```go
-ui.Text(c, strconv.Itoa(app.count)).FontSize(32).Bold().
-	ContentTransition(ui.ContentTransition{Numeric: true, Down: app.decreased})
-ui.Icon(c, playOrPause).ContentTransition(ui.ContentTransition{})
-```
-
-`Morph` moves the characters the old and the new text share from where
-they were to where they are, those of the old text alone fading out and
-those of the new fading in, as Keynote's Magic Move by characters: words
-reflowing, a title rewritten, letters rearranged. Rich text morphs too,
-its characters going to the colors of their spans. A text flying with a
-[`Match`](transitions.md#text-that-morphs) morphs from the text of the
-element of its `Match`.
-
-```go
-ui.Text(c, app.title).ContentTransition(ui.ContentTransition{Morph: true})
-```
-
-Content transitions run in frames that only paint. While the desktop asks
-for less motion, content fades without moving.
-
-## Loops and your own motion
-
-`Loop` returns the progress of an animation that starts over every period,
-for spinners and pulses (see [Drawing and animation](drawing.md#animation)).
-To animate otherwise, compute from `c.Now()` and call `c.AnimationFrame()`
-in every frame that moves.
-
-## Less motion and frames
+## Less motion, out-of-sight windows and testing
 
 When the desktop asks for less motion (`c.Preferences().ReduceMotion`),
-values and poses go to their targets at once and sequences end at their
-last value. What changes without moving still changes smoothly: colors
-(`AnimateColor`), a pose's `Fade`, content fading across, and
-[transitions](transitions.md)' colors and fades. `Loop` goes on, as the
-system's spinners do.
+properties that move things (`Pose`, `Position`, `Size`) jump to their
+targets at once, while `Colors`, `Opacity`, `Radius`, `Shadow` and text
+crossfades still transition smoothly.
 
-What a value moves is the view's to say. One that moves nothing, as an
-opacity, a blur or a crossfade the view drives itself, says so with
-`NonMotion` on its `Animation`, `KeyframeOptions` or `TimelineOptions`,
-and then animates with less motion too, as an element's own fades do:
+Windows draw animation frames only while tracks are moving, and draw no
+frames while the window is out of sight (hidden, minimized, on another
+Space, or fully covered on macOS; background browser tab; minimized on
+Windows and X11). Because transitions are solved by wall-clock time,
+an animation running when a window hides resumes at where time puts it
+when the window returns. Compute custom motion from timestamps rather
+than frame counts, and keep polling or background work in goroutines
+rather than `Draw`.
 
-```go
-op := e.AnimateTo("fade", target, ui.Animation{Duration: 200 * time.Millisecond, NonMotion: true})
-ui.Image(c, first).Opacity(1 - op)
-ui.Image(c, second).Opacity(op)
-```
+`c.DisableAnimations()` has the changes made until the next frame go to
+their targets at once, as SwiftUI's `disablesAnimations`: for a change
+that should not show as motion, as restoring a window's state or jumping
+to a search result. `Animation.Oklab` mixes colors on the way in Oklab
+rather than sRGB, so the midpoints of two saturated colors keep their
+lightness.
 
-Leave it off for a position, a size, a scale or a scroll, and give what
-moves a timeline of its own beside its fades', which goes to rest at once.
-
-Animations draw frames only while something moves, at the display's rate,
-and none while the window is out of sight (below). Frames moving values
-the view reads run the view; poses, content transitions, and drawings that
-animate from their `Draw` only paint.
-
-## Out of sight
-
-While nothing of a window shows (on macOS: hidden, minimized, on another
-Space, or entirely covered by other windows; in a browser: a tab in the
-background; on Windows, and on Linux under X11: minimized), MyGo draws no
-frames for it, as browsers draw nothing for pages out of sight and as
-Apple asks of Mac apps. The view does not run,
-`Draw` is not called, and the frames `After` and `Painter.After` ask for
-wait. As soon as some of the window shows, it draws once, with everything
-that changed meanwhile; until then the screen shows its last frame, for
-about a refresh. A frame still builds after input (keys typed into a key
-window another app's window covers), when assistive technology turns on,
-and for `Window.CapturePage`, so that a capture shows the window as it is
-now. Windows and X11 tell MyGo of a window minimized and of no more, and
-Wayland of nothing, so a window that others cover, or one on another
-desktop, draws there as it always did. On macOS a window out of sight
-also gives back the GPU's memory of its frames half a second after its
-last, keeping only the frame it shows, which the Dock, Mission Control
-and captures of the window show: a window in a background tab costs one
-frame of memory, as large as the window, rather than two or three.
-
-What this means for motion:
-
-- **What MyGo animates goes on from where the time puts it.** A spring,
-  an `Animate` on its way, a `Loop`, keyframes and timelines running when
-  the window went out of sight are further along, or done, when it shows.
-- **A target that changed out of sight animates when the window shows.**
-  The view first sees the new target then, so the value moves to it from
-  where it was, as a CSS transition does for a change made in a hidden
-  tab.
-- **Compute your own motion from the time, not from frames.** A start
-  time taken in the first frame that draws something, or a count of
-  frames, starts over when the window shows, and plays what happened
-  meanwhile as if it just began. Take the time from when the state
-  changed, in the code that changes it, and the view shows a change made
-  out of sight as done:
-
-```go
-// counter eases from one value to the next over 400 ms, by the clock.
-type counter struct {
-	from, to float32
-	changed  time.Time
-}
-
-const ease = 400 * time.Millisecond
-
-// at returns the value shown at t.
-func (n counter) at(t time.Time) float32 {
-	p := min(float32(t.Sub(n.changed))/float32(ease), 1)
-	return n.from + (n.to-n.from)*ui.EaseOut(p)
-}
-
-// Where the count changes, outside the view:
-now := time.Now()
-app.count = counter{from: app.count.at(now), to: float32(n), changed: now}
-win.Update(func() {})
-
-// In the view:
-value := app.count.at(c.Now())
-if c.Now().Sub(app.count.changed) < ease {
-	c.AnimationFrame()
-}
-```
-
-- **Keep work out of the view.** Polling, saving, or starting jobs from
-  the view, from `After` or from a `Draw` waits while the window is out of
-  sight. Run such work from the app (a goroutine or a `time.Ticker`) and
-  show what it does with `Window.Update`.
+In tests on `ui.Tester`, advance the clock with `t.Advance(d)`, inspect
+`t.Animating()` (true while a transition, an animated value, a timeline
+or a frame loop moves) and `t.FrameRequested()`, and toggle reduced
+motion with `t.SetReduceMotion(true)`. A `ui.Recorder` runs frame loops
+at the video's times.

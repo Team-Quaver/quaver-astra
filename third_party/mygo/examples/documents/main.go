@@ -13,45 +13,64 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// note is the window of a document: the text its editor shows.
-type note struct {
-	doc  *mygo.Document[string]
-	win  *mygo.Window
-	text string
+// document is what a note's window does with its document: a
+// *mygo.Document[string], or a test's.
+type document interface {
+	Set(text string)
+	Revert() error
+	SaveAnyway() error
 }
 
-func (n *note) view(c *ui.Context) {
-	t := c.Theme()
-	state := n.doc.State()
-	ui.Column(c).Fill().Children(func() {
-		if state.Conflict {
-			ui.Row(c).Padding(10).Gap(8).Background(t.Warning.Alpha(0.15)).Children(func() {
-				ui.Text(c, "Another app changed this note. Save to keep yours, or revert to theirs.").Grow(1)
-				if ui.Button(c.Key("revert"), "Revert").Clicked() {
-					go n.doc.Revert()
-				}
-				if ui.PrimaryButton(c.Key("save"), "Save").Clicked() {
-					go n.doc.SaveAnyway()
-				}
+// note is the window of a document: the text its editor shows, and the
+// document's state, which the window follows.
+type note struct {
+	doc   document
+	text  *ui.Signal[string]
+	state *ui.Signal[mygo.DocumentState]
+}
+
+func newNote(doc document, text string, state mygo.DocumentState) *note {
+	return &note{doc: doc, text: ui.NewSignal(text), state: ui.NewSignal(state)}
+}
+
+var (
+	page     = s.Of(s.Width(s.Fill), s.Height(s.Fill))
+	conflict = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(10), s.Gap(8), s.Background(s.Palette.Warning.Alpha(0.15)))
+	grow     = s.Grow(1)
+	editor   = s.Of(s.Grow(1), s.Height(0), s.Font("monospace"))
+	footer   = s.Of(s.Direction(s.Horizontal), s.Padding(6, 12), s.Gap(12))
+	small    = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+)
+
+func (n *note) view() {
+	// What is typed goes to the document, which saves it in place.
+	ui.Effect(func() { n.doc.Set(n.text.Get()) })
+	ui.Column().Style(page).Children(func() {
+		ui.Show(func() bool { return n.state.Get().Conflict }, func() {
+			ui.Row().Style(conflict).Children(func() {
+				ui.Text("Another app changed this note. Save to keep yours, or revert to theirs.").Style(grow)
+				ui.Button("Revert").OnClick(func() { go n.doc.Revert() })
+				ui.PrimaryButton("Save").OnClick(func() { go n.doc.SaveAnyway() })
 			})
-		}
-		ui.TextArea(c.Key("text"), &n.text).Fill().Font("monospace").Label("Note").AutoFocus().
-			OnChange(func() { n.doc.Set(n.text) })
-		ui.Row(c).Padding(6, 12).Gap(12).Children(func() {
-			ui.Text(c, fmt.Sprintf("%d words", len(strings.Fields(n.text)))).FontSize(12).TextColor(t.TextMuted).Grow(1)
-			status := "Saved"
-			switch {
-			case state.Path == "":
-				status = "Not saved"
-			case state.ReadOnly:
-				status = "Read-only"
-			case state.Edited:
-				status = "Edited"
-			}
-			ui.Text(c, status).FontSize(12).TextColor(t.TextMuted)
+		})
+		ui.TextArea(n.text).Label("Note").Style(editor).Focus()
+		ui.Row().Style(footer).Children(func() {
+			ui.Text(func() string { return fmt.Sprintf("%d words", len(strings.Fields(n.text.Get()))) }).Style(small, grow)
+			ui.Text(func() string {
+				switch state := n.state.Get(); {
+				case state.Path == "":
+					return "Not saved"
+				case state.ReadOnly:
+					return "Read-only"
+				case state.Edited:
+					return "Edited"
+				}
+				return "Saved"
+			}).Style(small)
 		})
 	})
 }
@@ -73,12 +92,12 @@ func main() {
 		// Undoing back to what the file has leaves the note unedited.
 		Equal: func(a, b string) bool { return a == b },
 		Window: func(doc *mygo.Document[string]) *mygo.Window {
-			n := &note{doc: doc, text: doc.Content()}
-			n.win = mygo.NewWindow(mygo.WindowOptions{Width: 640, Height: 480, StateKey: "note", Content: ui.View(n.view)})
+			n := newNote(doc, doc.Content(), doc.State())
+			win := mygo.NewWindow(mygo.WindowOptions{Width: 640, Height: 480, StateKey: "note", Content: ui.View(n.view)})
 			// Reverted, or changed by another app: show the file's text.
-			doc.OnReload(func() { n.text = doc.Content(); n.win.Update(func() {}) })
-			doc.OnStateChange(func(mygo.DocumentState) { n.win.Update(func() {}) })
-			return n.win
+			doc.OnReload(func() { win.Update(func() { n.text.Set(doc.Content()) }) })
+			doc.OnStateChange(func(s mygo.DocumentState) { win.Update(func() { n.state.Set(s) }) })
+			return win
 		},
 	})
 	if err := mygo.App.Run(); err != nil {

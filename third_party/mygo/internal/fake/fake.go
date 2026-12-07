@@ -159,6 +159,8 @@ type Backend struct {
 	OnOpenDialog func(opts *platform.OpenDialogOptions) []string
 	OnSaveDialog func(opts *platform.SaveDialogOptions) string
 	OnMessageBox func(opts *platform.MessageBoxOptions) platform.MessageBoxResult
+	// NotificationSenders is what NotificationSendersSupported reports.
+	NotificationSenders bool
 	// NotificationError, when set, is what showing a notification fails
 	// with.
 	NotificationError error
@@ -237,6 +239,12 @@ func (b *Backend) Quit() {
 		close(b.quit)
 	}
 }
+
+// ClaimMainThread makes the calling goroutine the main thread before Init
+// does, as a real backend knows its main thread from the start: until
+// then every goroutine passes for it, and a call made off it before Run
+// can't be told from one made on it.
+func (b *Backend) ClaimMainThread() { b.mainID = goroutineID() }
 
 func (b *Backend) IsMainThread() bool { return b.mainID == 0 || goroutineID() == b.mainID }
 
@@ -508,7 +516,8 @@ func (b *Backend) PressHotkey(acc string) {
 
 // Notifications are recorded rather than shown, so that a test can see
 // what the app asked for and report a click as a platform does.
-func (b *Backend) NotificationsSupported() bool { return true }
+func (b *Backend) NotificationsSupported() bool       { return true }
+func (b *Backend) NotificationSendersSupported() bool { return b.NotificationSenders }
 
 // WebViewAvailable reports whether the fake system webview is there:
 // windows showing web pages work, unless NoWebView says otherwise.
@@ -793,10 +802,19 @@ func (w *Window) SetClosable(bool)                 {}
 func (w *Window) IsClosable() bool                 { return w.Opts.Closable }
 func (w *Window) SetAlwaysOnTop(v bool)            { w.mu.Lock(); w.alwaysOnTop = v; w.mu.Unlock() }
 func (w *Window) IsAlwaysOnTop() bool              { w.mu.Lock(); defer w.mu.Unlock(); return w.alwaysOnTop }
+func (w *Window) focusable() bool {
+	if w.Opts == nil {
+		return true
+	}
+	if w.Opts.Flyout != nil {
+		return w.Opts.Flyout.Focusable
+	}
+	return w.Opts.Focusable
+}
 func (w *Window) Show() {
 	w.mu.Lock()
 	w.visible = true
-	w.focused = w.focused || w.Opts.Flyout == nil || w.Opts.Flyout.Focusable
+	w.focused = w.focused || w.focusable()
 	w.mu.Unlock()
 	w.framesOnShow()
 }
@@ -812,6 +830,9 @@ func (w *Window) framesOnShow() {
 func (w *Window) Hide()           { w.mu.Lock(); w.visible = false; w.mu.Unlock() }
 func (w *Window) IsVisible() bool { w.mu.Lock(); defer w.mu.Unlock(); return w.visible }
 func (w *Window) Focus() {
+	if !w.focusable() {
+		return
+	}
 	w.mu.Lock()
 	w.focused = true
 	w.mu.Unlock()
@@ -823,7 +844,14 @@ func (w *Window) Blur() {
 	w.mu.Unlock()
 	w.H.Blurred()
 }
-func (w *Window) IsFocused() bool { w.mu.Lock(); defer w.mu.Unlock(); return w.focused }
+func (w *Window) IsFocused() bool {
+	if !w.focusable() {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.focused
+}
 
 // CornerRadius is the frameless window's WindowOptions.CornerRadius, as
 // macOS rounds it, or SetCornerRadius's.
@@ -1720,6 +1748,7 @@ type Surface struct {
 	Scale float64
 
 	mu          sync.Mutex
+	capture     bool
 	requests    int
 	frames      int
 	pixels      []byte
@@ -1821,6 +1850,22 @@ func (s *Surface) PresentPixels(pix []byte, stride, width, height int) {
 	for y := 0; y < height; y++ {
 		copy(s.pixels[y*4*width:(y+1)*4*width], pix[y*stride:])
 	}
+}
+
+// CaptureKeys records whether the content takes every key first
+// (CapturingKeys).
+func (s *Surface) CaptureKeys(on bool) {
+	s.mu.Lock()
+	s.capture = on
+	s.mu.Unlock()
+}
+
+// CapturingKeys reports whether the content asked for every key first, as
+// a shortcut recorder does while it records.
+func (s *Surface) CapturingKeys() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.capture
 }
 
 func (s *Surface) SetCursor(c platform.Cursor) {

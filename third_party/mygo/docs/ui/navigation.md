@@ -1,19 +1,17 @@
 # Pages and navigation
 
 A `ui.Router` keeps the history of the pages of a window, or of a part of
-one, as a browser does for a tab. A page is a path, as `/notes/42`, which
-`View` matches to build the page shown, a `switch` over patterns whose
-`{name}` takes one part of the path and `{name...}` the rest.
+one, as a browser does for a tab. A page is a path such as `/notes/42`,
+and `Router.View` matches it against patterns whose `{name}` captures one
+segment and `{name...}` captures the rest.
 
-The router is part of your app's state: make it once, with the page to
-show first, and keep it in a field. The view, which runs for every frame,
-builds the page it shows:
+Make the router once in your app's state and mount it in your view. The
+function passed to `Router.View` runs **once** for each page when it first
+shows, creating its retained elements:
 
 ```go
-// notesApp is the app's state.
 type notesApp struct {
 	router *ui.Router
-	// … the notes and the files
 }
 
 func main() {
@@ -26,152 +24,207 @@ func main() {
 	}
 }
 
-func (app *notesApp) view(c *ui.Context) {
-	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-		app.sidebar(c) // stays as the pages change, see below
-		app.router.View(c, func(r *ui.Route) {
+func (app *notesApp) view() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+		app.sidebar()
+		app.router.View(func(r *ui.Route) {
 			switch {
 			case r.Match("/notes"):
 				r.Title("Notes")
-				app.notes(c)
+				app.notes()
 			case r.Match("/notes/{id}"):
 				r.Title("Note")
-				app.note(c, r.Param("id"))
+				app.note(r.Param("id"))
 			case r.Match("/files/{path...}"):
-				app.files(c, r.Param("path"))
+				app.files(r.Param("path"))
 			default:
-				ui.Text(c, "Not found")
+				ui.Text("Not found")
 			}
 		})
 	})
 }
 ```
 
-`app.notes`, `app.note` and `app.files` are methods of `notesApp` that
-build those pages, as `view` builds the window.
+`r.Title` takes a string, signal, memo or function giving one. `r.Page()`
+returns the page's column element if you want to style it.
 
 ## Going to pages
 
-`Push` goes to a page, after the page shown, `Replace` shows one in its
-place, and `Back`, `Forward` and `Go` move through the history; paths
-relative to the page shown resolve as links in a web page do, so
-`Push("?tab=info")` changes the query and `Push("edit")` goes to a sibling.
-A [link](link.md) to a path in a page goes there in its router, and
-choosing an item of a [sidebar](sidebar.md) pushes its page, as the sidebar
-of the app above does:
+- `Push(target)` navigates to a new page after the current entry
+  (discarding forward history). Relative paths resolve like web links
+  (`Push("?tab=info")`, `Push("edit")`, `Push("../")`).
+- `Replace(target)` replaces the current history entry without adding a
+  new one.
+- `Back()`, `Forward()` and `Go(n)` move through the history.
+- A [`ui.Link`](link.md) whose target is a path navigates within its
+  enclosing router: `ui.Link("Open note", "/notes/42")`.
+
+The router's read methods — `Path()`, `Location()`, `Query(name)`,
+`Title()`, `CanGoBack()` and `CanGoForward()` — track as signals when
+read inside bindings or effects. Sync a [`ui.Sidebar`](sidebar.md) with
+the router using a signal and two effects:
 
 ```go
-func (app *notesApp) sidebar(c *ui.Context) {
-	page := app.router.Path()
-	ui.Sidebar(c, &page, func() {
-		ui.SidebarItem(c, "/notes", nil, "Notes")
-		ui.SidebarItem(c, "/files", nil, "Files")
-	}).Width(220).OnChange(func() {
-		app.router.Push(page)
+func (app *notesApp) sidebar() {
+	page := ui.NewSignal(ui.Untrack(app.router.Path))
+	ui.Effect(func() { page.Set(app.router.Path()) })
+	ui.Effect(func() {
+		if p := page.Get(); p != "" && p != ui.Untrack(app.router.Path) {
+			app.router.Push(p)
+		}
 	})
+	ui.Sidebar(page, func() {
+		ui.SidebarItem("/notes", nil, "Notes")
+		ui.SidebarItem("/files", nil, "Files")
+	}).Style(s.Width(220))
 }
-
-// In a page:
-ui.Link(c, "Open note", "/notes/42")
 ```
 
-`Path`, `Query` and `Location` read the page shown; `Location` with its
-query, which `NewRouter` takes to show it again when the app starts. A deep
-link (`mygo.App.OnOpenURL`) pushes its page.
+Change a router on the main thread; from another goroutine (such as a deep
+link), call `c.Post` or `win.Update`.
 
 ## Back and forward
 
-Users go back and forward as in browsers and Finder: Cmd+[ and Cmd+] on
-macOS, Alt+Left and Alt+Right on Linux and Windows, the back and forward
-buttons of a mouse and the keys of keyboards that have them, swiping
-between pages on a touchpad on macOS, and the
-[back and forward buttons](history-buttons.md), which a toolbar holds, and
-whose right click lists the pages to go back or forward to, by their
-titles. The keys go to the router holding the keyboard focus, else to the
-first of the window.
+Users move back and forward with:
 
-On phones, `router.SystemStack = true` shows the history as the system's
-own stack of screens, under its navigation bar with each page's title and
-a back button: UIKit moves the pages on iOS, with its swipe from the left
-edge, and Android shows Material's toolbar over them. `InSystemStack`
-tells the view to show no bar of its own then (see
-[Interfaces on phones](../mobile/interface.md#tabs-and-stacks)).
+- `Cmd+[` and `Cmd+]` on macOS, `Alt+Left` and `Alt+Right` on Linux and
+  Windows.
+- Mouse back and forward buttons and keyboard navigation keys
+  (`ui.KeyBack`, `ui.KeyForward`).
+- `ui.BackButton(app.router)` and `ui.ForwardButton(app.router)`, which
+  disable themselves automatically when `CanGoBack` or `CanGoForward` is
+  false, and whose right-click menu lists the pages to go back or
+  forward to (see [History buttons](history-buttons.md)).
 
-In a [browser](browsers.md), the first router a window shows follows the
-tab's history, in the URL's fragment (`#/notes/42`): going to a page adds
-an entry to the browser's history, its back and forward buttons go through
-the router's pages, and a URL with a fragment, opened or reloaded, shows
-its page. After a reload, the router learns the pages before and after
-the one shown as the browser goes to them. An app in a frame of another
-page leaves the tab's history alone.
+In a [right-to-left](right-to-left.md) interface, `Alt+Right` goes back
+and `Alt+Left` forward.
+
+## Page transitions
+
+`Router.Transition` chooses how pages replace each other:
+
+- `ui.PageAuto` (the default) slides a page in from the right going
+  deeper, as from `/notes` to `/notes/42`, and out to the right going
+  back, the page below moving a little the other way; pages across, as
+  from `/notes` to `/settings`, fade in. In a right-to-left interface the
+  slides mirror.
+- `ui.PageFade` fades pages in.
+- `ui.PageNone` shows pages at once.
+- `ui.PageMatch` fades the page going out as the page coming fades in,
+  while the elements with a `Transition.Match` in the page coming move
+  from where those with the same key showed in the page going out (see
+  [Transitions](transitions.md#shared-elements-match)).
+
+`Router.Animation`, if set, is how pages move: by default they ease out
+over 250 ms as they slide, 150 ms as they fade, and 300 ms as they fade
+into each other. Where the desktop asks for less motion, pages fade, and
+`c.DisableAnimations()` shows the next page at once. While a page goes
+away, it takes no clicks or focus. In tests, advance the clock past the
+transition (`tt.Advance(time.Second)`) or use `PageNone` before clicking
+in the new page.
+
+## Browser history
+
+In a browser (`mygo dev -web`, `mygo build -platform web`), the first
+router a window mounts follows the tab's history in the URL's fragment
+(`#/notes/42`): its pages are entries of the tab's history, so the
+browser's back and forward buttons and reloads go to them, and a link to
+a fragment opens its page.
 
 ## Layouts
 
-Anything built around `View`, as a sidebar or a toolbar, stays as pages
-change. A page can also be a layout around the pages of the rest of its
-path, as a page of settings with a list of its sections beside the section
-shown: `r.View` on its route builds them, matching what the pattern's
-`{name...}` took. The layout stays as they change, keeping its state, and
-they slide or fade in its place; `Param` reads the layout's wildcards too.
-A page of settings is another case of the `switch` in the view above:
+Anything built outside `Router.View` (such as a sidebar or toolbar) stays
+mounted as pages change. For a layout shared by a subtree of routes — such
+as a settings page with a section list beside the active section — match
+with a trailing `{name...}` wildcard and call `r.View`:
 
 ```go
 case r.Match("/settings/{section...}"):
-	ui.Row(c).Grow(1).Children(func() {
-		app.sectionList(c) // pushes "/settings/general", "/settings/fonts"
-		r.View(c, func(r *ui.Route) {
+	ui.Row().Style(s.Grow(1), s.Align(s.Stretch)).Children(func() {
+		app.sectionList() // pushes "/settings/general", "/settings/fonts"
+		r.View(func(r *ui.Route) {
 			switch {
 			case r.Match("/general"):
 				r.Title("General")
-				app.general(c)
+				app.general()
 			case r.Match("/fonts"):
 				r.Title("Fonts")
-				app.fonts(c)
+				app.fonts()
 			}
 		})
 	})
 ```
 
-A second `Router` inside a page, in a field of its own, is a history of its
-own, as the detail of a split view going deeper while the list beside it
-stays.
+The layout stays mounted while inner pages swap, and inner pages can read
+outer wildcards with `r.Param`. A second `ui.Router` inside a page keeps
+an independent history of its own.
 
 ## Pages keep their state
 
-A page keeps the state of its elements while it is in the history, ten
-pages either way: going back to one finds it scrolled where it was, with
-its text and the keyboard focus where they were. A path with another query
-is the same page, in another entry of the history, keeping its state, as a
-page whose tabs or search are in its query.
+A router keeps up to 10 pages on either side of the current entry mounted
+(hidden), so going back restores scroll positions, local signals, typed
+text and focus without rebuilding the page.
 
-## The focus and screen readers
+Navigating to the same path with a different query string keeps the same
+mounted page in a new history entry. Read query parameters reactively with
+`r.Query("tab")` inside bindings or effects so the page updates in place.
 
-Going to a page moves the keyboard focus into it, to the element that had
-it there, else to the page itself, which Tab goes into; screen readers read
-the page's `Title`. With the focus outside the page that changes, as in a
-sidebar or a layout's list choosing the pages, it stays there, and screen
-readers hear the title of the page.
+## Focus
 
-## Transitions
+Navigating to a page moves keyboard focus into it — restoring the element
+that had focus there before, or focusing the page itself. When focus is
+outside the router (for example, in a sidebar choosing pages), focus
+stays where it is, and screen readers announce the new page's title
+(`r.Title`).
 
-A page deeper in the paths, as `/notes/42` after `/notes`, slides in from
-the right over the page it leaves, and back up from the left; others fade
-in. With less motion asked of the desktop, all fade, and
-`router.Transition = ui.TransitionNone` shows them at once. The page going
-away takes neither the pointer nor the keyboard as it slides.
+## Phones
 
-`router.Transition = ui.TransitionMatch` fades the page going away out as
-the page coming fades in, while the elements of a
-[`Match`](transitions.md#shared-elements) in both move from the one to the
-other, as Keynote's Magic Move: a photo's thumbnail opening into its page.
-Those that fly (`Fly`) go over both pages, the element of the page going
-away going with the one coming, fading out, and showing no more once
-there.
+On a phone a finger takes the page back. On iOS, a swipe from the left
+edge of the screen (the right one, right to left) moves the page shown
+off the page before it, which shows beneath: let go past half the way,
+or quickly, it goes back, and otherwise it slides back. Android's
+predictive back moves the page part of the way as the gesture goes, and
+going back slides it on from there. Pages that slide (`ui.PageAuto`,
+where less motion is not asked for) follow the finger; others go back as
+it lifts. The router whose page moves is the one the back key goes back
+in: a router inside a page before the router around it, and nothing
+while something open, as a sheet or a menu, takes the system's back.
 
-`router.Animation` sets how pages move, as a spring or a curve (see
-[Motion](motion.md)), in place of easing out over 250 ms as they slide,
-150 ms as they fade, and 300 ms as they fade into each other:
+With `SystemStack` set, phones show the router's pages as the system's
+own stack of screens, under its navigation bar with each page's title and
+a back button: UIKit moves the pages on iOS, with its own swipe from the
+edge, and Android shows Material's toolbar over the pages, which the
+router slides. Set it before the router's `View`, of the window's first
+router, whose view fills the window, and show no bar of your own while
+`InSystemStack` reports it. On desktops and in browsers it changes
+nothing:
 
 ```go
-router.Animation = &ui.Snappy
+app.router.SystemStack = true
+ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+	if !app.router.InSystemStack() {
+		ui.Row().Children(func() {
+			ui.BackButton(app.router)
+			ui.Text(app.router.Title)
+		})
+	}
+	app.router.View(func(r *ui.Route) {
+		switch {
+		case r.Match("/"):
+			r.Title("Notes")
+			app.list()
+		case r.Match("/notes/{id}"):
+			r.Title("Note")
+			r.HideTabs(app.fullScreen)
+			app.note(r.Param("id"))
+		}
+	})
+})
 ```
+
+`r.HideTabs` hides the bar of tabs while the page shows, as UIKit's
+`hidesBottomBarWhenPushed`, for a page that wants the whole height: it
+takes a bool, or a signal, memo or function giving one, read as the page
+goes onto the stack. The router's first page shows in the window itself,
+which the bar belongs to, and never hides it (see
+[Interfaces on phones](../mobile/interface.md#tabs-and-stacks)).

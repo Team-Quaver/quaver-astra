@@ -11,7 +11,7 @@ import (
 // workers in turn: worker k of n draws frames from+k, from+k+n, and so
 // on, while the goroutine of the render hands them to the sink in order.
 // Each worker has a session and a drawer of its own, on a thread of its
-// own (OpenGL's context is current on it), and builds every frame before
+// own, and builds every frame before
 // its last, drawing only its own: what ui animates from frame to frame
 // is then where a render on one thread has it, and the frames are the
 // same, while no scene, which the next frame builds into, crosses

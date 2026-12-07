@@ -50,17 +50,16 @@ func TestNativeGTKDataDrag(t *testing.T) {
 	var frames, providers atomic.Int32
 	var drops []transfer.Drop
 	var over atomic.Bool
-	targetOperations := transfer.Copy | transfer.Move
-	source := newWindow(t, mygo.WindowOptions{Title: "GTK source", X: 30, Y: 40, Width: 240, Height: 200, Content: ui.View(func(c *ui.Context) { ui.Box(c).Fill() })})
-	target := newWindow(t, mygo.WindowOptions{Title: "GTK destination", X: 340, Y: 40, Width: 240, Height: 200, Content: ui.View(func(c *ui.Context) {
-		frames.Add(1)
-		e := ui.Box(c).Fill()
-		opts := transfer.DropOptions{Formats: []transfer.Format{custom, transfer.Text, transfer.FileList, transfer.URIList}, Operations: targetOperations}
-		_, hover := ui.DataDragOver(e, opts)
-		over.Store(hover)
-		if d, ok := ui.DropData(e, opts); ok {
-			drops = append(drops, d)
-		}
+	// The operations the destination takes, which it is made again for.
+	targetOperations := ui.NewSignal(transfer.Copy | transfer.Move)
+	source := newWindow(t, mygo.WindowOptions{Title: "GTK source", X: 30, Y: 40, Width: 240, Height: 200, Content: ui.View(func() { ui.Box().Style(fill) })})
+	target := newWindow(t, mygo.WindowOptions{Title: "GTK destination", X: 340, Y: 40, Width: 240, Height: 200, Content: ui.View(func() {
+		ui.Dynamic(func() {
+			opts := transfer.DropOptions{Formats: []transfer.Format{custom, transfer.Text, transfer.FileList, transfer.URIList}, Operations: targetOperations.Get()}
+			ui.Box().Style(fill).Draw(countFrames(&frames)).
+				OnDataDrop(opts, func(d transfer.Drop) { drops = append(drops, d) }).
+				OnDataDragOver(func(_ transfer.Offer, hover bool) { over.Store(hover) })
+		})
 	})})
 	t.Cleanup(func() {
 		mygo.RunOnMain(func() { linux.TestPressButton(false); linux.TestCancelDataDrag(source.NativeHandle()) })
@@ -84,7 +83,7 @@ func TestNativeGTKDataDrag(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.want == transfer.Move {
 				before := frames.Load()
-				target.Update(func() { targetOperations = transfer.Move })
+				mygo.RunOnMain(func() { targetOperations.Set(transfer.Move) })
 				eventually(t, "move-only destination frame", func() bool { return frames.Load() > before })
 			}
 			gtkPressSource(t, source)
@@ -144,7 +143,7 @@ func TestNativeGTKDataDrag(t *testing.T) {
 func TestNativeGTKDragCancellationCleanup(t *testing.T) {
 	for _, destroy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "cancel", true: "source destruction"}[destroy], func(t *testing.T) {
-			source := newWindow(t, mygo.WindowOptions{Title: "GTK cancel", X: 30, Y: 40, Width: 240, Height: 200, Content: ui.View(func(c *ui.Context) { ui.Box(c).Fill() })})
+			source := newWindow(t, mygo.WindowOptions{Title: "GTK cancel", X: 30, Y: 40, Width: 240, Height: 200, Content: ui.View(func() { ui.Box().Style(fill) })})
 			gtkPressSource(t, source)
 			result := make(chan transfer.Result, 2)
 			mygo.RunOnMain(func() {

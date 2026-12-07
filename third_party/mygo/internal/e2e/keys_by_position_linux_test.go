@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/linux"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -15,27 +16,28 @@ import (
 // them reach an element by position, down and up, with no name for them.
 func TestKeysByPositionGTK(t *testing.T) {
 	type seen struct {
-		kind ui.InputKind
+		down bool
 		code ui.KeyCode
 		mods ui.Modifiers
 	}
 	var mu sync.Mutex
 	var got []seen
 	frames := make(chan struct{}, 1)
-	view := func(c *ui.Context) {
-		ui.Box(c).Grow(1).Focusable().AutoFocus().HandleInput(func(ev ui.InputEvent) bool {
-			if ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputKeyUp {
+	view := func() {
+		hear := func(down bool) func(ui.KeyEvent) bool {
+			return func(k ui.KeyEvent) bool {
 				mu.Lock()
-				got = append(got, seen{ev.Kind, ev.Code, ev.Mods})
+				got = append(got, seen{down, k.Code, k.Mods})
 				mu.Unlock()
 				return true
 			}
-			return false
-		})
-		select {
-		case frames <- struct{}{}:
-		default:
 		}
+		ui.Box().Style(s.Grow(1)).Focusable().OnKey(hear(true)).OnKeyUp(hear(false)).Draw(func(*ui.Painter, ui.Rect) {
+			select {
+			case frames <- struct{}{}:
+			default:
+			}
+		}).Focus()
 	}
 	w := newWindow(t, mygo.WindowOptions{Title: "Keys by position", Width: 300, Height: 200, Content: ui.View(view)})
 	<-frames
@@ -80,10 +82,10 @@ func TestKeysByPositionGTK(t *testing.T) {
 		mu.Lock()
 		down, up := got[0], got[len(got)-1]
 		mu.Unlock()
-		if down.kind != ui.InputKeyDown || down.code != c.code || down.mods != c.mods {
+		if !down.down || down.code != c.code || down.mods != c.mods {
 			t.Errorf("%s pressed: %+v, want code %#x, mods %v", c.keysym, down, uint16(c.code), c.mods)
 		}
-		if up.kind != ui.InputKeyUp || up.code != c.code || up.mods != 0 {
+		if up.down || up.code != c.code || up.mods != 0 {
 			t.Errorf("%s released: %+v, want code %#x, no mods", c.keysym, up, uint16(c.code))
 		}
 	}

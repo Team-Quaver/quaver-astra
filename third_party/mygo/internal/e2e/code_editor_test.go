@@ -17,9 +17,10 @@ import (
 func TestContentWindowCodeEditor(t *testing.T) {
 	var frames atomic.Int32
 	st := &editor.State{Buffer: editor.NewBuffer("first\ncafe")}
-	w := newWindow(t, mygo.WindowOptions{Title: "Code editor", Width: 500, Height: 240, Content: ui.View(func(c *ui.Context) {
-		editor.View(c, st).Fill().AutoFocus()
-		frames.Add(1)
+	w := newWindow(t, mygo.WindowOptions{Title: "Code editor", Width: 500, Height: 240, Content: ui.View(func() {
+		ui.Box().Style(fill).Draw(countFrames(&frames)).Children(func() {
+			editor.View(st).Style(fill).Focus()
+		})
 	})})
 	eventually(t, "an editor frame", func() bool { return frames.Load() > 0 })
 	if _, _, ok := inputClient(w); !ok {
@@ -69,16 +70,17 @@ func TestContentWindowCodeEditorNoInputMethod(t *testing.T) {
 	var typed atomic.Value
 	typed.Store("")
 	st := &editor.State{Buffer: editor.NewBuffer("abc"), NoInputMethod: true, CursorShape: editor.CursorBlock}
-	st.OnInput = func(ev ui.InputEvent) bool {
-		if ev.Kind == ui.InputText {
+	st.OnInput = func(ev editor.InputEvent) bool {
+		if ev.Kind == editor.InputText {
 			typed.Store(typed.Load().(string) + ev.Text)
 			return true
 		}
 		return false
 	}
-	w := newWindow(t, mygo.WindowOptions{Title: "Code editor", Width: 500, Height: 240, Content: ui.View(func(c *ui.Context) {
-		editor.View(c, st).Fill().AutoFocus()
-		frames.Add(1)
+	w := newWindow(t, mygo.WindowOptions{Title: "Code editor", Width: 500, Height: 240, Content: ui.View(func() {
+		ui.Box().Style(fill).Draw(countFrames(&frames)).Children(func() {
+			editor.View(st).Style(fill).Focus()
+		})
 	})})
 	eventually(t, "an editor frame", func() bool { return frames.Load() > 0 })
 	if !click(w, 400, 30) {

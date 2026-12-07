@@ -24,7 +24,7 @@ func sample() Text {
 		Paragraph{Style: ParagraphStyle{Quote: true}, Runs: []Run{{Text: "A quote"}}},
 		Paragraph{Style: ParagraphStyle{CodeBlock: true}, Runs: []Run{{Text: "a := 1"}}},
 		Paragraph{Style: ParagraphStyle{CodeBlock: true}, Runs: []Run{{Text: "b := 2"}}},
-		Paragraph{Style: ParagraphStyle{Align: ui.Center}, Runs: []Run{{Text: "mid", Attributes: Attributes{Underline: true, Strikethrough: true}}, {Text: " and "}, {Text: "x()", Attributes: Attributes{Code: true}}}},
+		Paragraph{Style: ParagraphStyle{Align: AlignCenter}, Runs: []Run{{Text: "mid", Attributes: Attributes{Underline: true, Strikethrough: true}}, {Text: " and "}, {Text: "x()", Attributes: Attributes{Code: true}}}},
 	)
 }
 
@@ -130,7 +130,7 @@ func TestCopyPaste(t *testing.T) {
 	if got := runsOf(doc.Text().Slice(0, 2)); got != "*hi*" {
 		t.Fatalf("pasted HTML %q", got)
 	}
-	tt.Command("pasteAndMatchStyle")
+	tt.Key(ui.Cmd|ui.Shift|ui.Alt, ui.KeyV)
 	if got := runsOf(doc.Text().Slice(0, 4)); got != "*hihi*" {
 		t.Fatalf("pasted matching the style %q", got)
 	}
@@ -171,7 +171,7 @@ func TestParseRTF(t *testing.T) {
 	if r := runsOf(got.Slice(first, 39)); r != "Plain |*bold*| and |_italic_|, café € |[site]| end." {
 		t.Fatalf("runs %q", r)
 	}
-	if st := got.ParagraphStyleAt(45); st.Align != ui.Center {
+	if st := got.ParagraphStyleAt(45); st.Align != AlignCenter {
 		t.Fatalf("centered: %+v", st)
 	}
 	if st := got.ParagraphStyleAt(got.Len()); st.List != Bullets {

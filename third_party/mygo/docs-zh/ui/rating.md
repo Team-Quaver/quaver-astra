@@ -2,14 +2,17 @@
 
 <!-- preview rating 110 -->
 
-`ui.Rating` 创建一行星星，类似 AppKit 的评分等级指示器，填充数量由 `*int` 指定：单击某颗星可设置评分，再次单击当前分值对应的星星可清除评分。控件获得键盘焦点后，可用方向键、Home 和 End 调整评分。`Changed` 报告新值。
+`ui.Rating` 创建一行星星，填充的数量由 `*ui.Signal[int]` 给出：单击某颗星设置评分，单击已设置的那颗星则把评分清为 `0`；评分获得键盘焦点时，方向键、Home 和 End 可调整它。
 
 ```go
-ui.Rating(c, &app.stars, 5).Label("Rating")
+stars := ui.NewSignal(3)
+
+ui.Rating(stars, 5).Label("Rating")
+ui.Textf("Rated %d of 5", stars)
 ```
 
-星星的尺寸取自主题的字号，指针停在上面时，会显示单击将会设置的评分。
+星星的尺寸取自主题的字号；指针停在上面时，会预览单击将设置的评分。要响应变化，在绑定、`ui.Watch` 或 `ui.Effect` 中读取信号。
 
 ## 辅助功能
 
-辅助技术看到一个从 0 到星星数量的滑块，由 `Label` 命名。
+辅助技术看到一个从 `0` 到 `max` 的滑块（`ui.RoleSlider`），带有当前值，由 `Label` 命名。

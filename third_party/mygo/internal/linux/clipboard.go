@@ -3,110 +3,183 @@
 package linux
 
 import (
-	"bytes"
 	"errors"
 	"slices"
 	"strings"
 	"unsafe"
 
-	"github.com/ebitengine/purego"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/transfer"
 )
 
+// The clipboard is the display's GdkClipboard. GTK 4 reads it only
+// asynchronously: the synchronous reads of platform.Clipboard run the
+// main loop until the data came (await), as GTK 3's wait functions did.
+// The data written is offered by MIME type (newLazyContent), each read as
+// a reader asks for it, and released once another owner takes the
+// clipboard, the app clears it, or Flush reads it whole.
+
 var (
-	gtkClipboardSetWithData                            func(ptr, unsafe.Pointer, uint32, ptr, ptr, ptr) bool
-	gtkClipboardSetCanStore                            func(ptr, unsafe.Pointer, int32)
-	gtkClipboardStore                                  func(ptr)
-	gdkClipboardPersistence                            func(ptr) bool
-	cbClipboardGet, cbClipboardClear, cbClipboardOwner ptr
-	gtkClipboardSources                                = map[ptr]*gtkClipboardSource{}
-	gtkClipboardCurrent                                *gtkClipboardSource
-	clipboardID                                        ptr
-	clipboardGeneration                                uint64
-	clipboardConnected                                 bool
-	clipboardChanged                                   func()
+	gdkClipboardSetContent func(cb, provider ptr) bool
+	gdkClipboardGetFormats func(cb ptr) ptr
+	gdkClipboardIsLocal    func(cb ptr) bool
+	gdkClipboardStoreAsync func(cb ptr, prio int32, cancellable, cb2, data ptr)
+	gdkClipboardStoreFin   func(cb, res ptr, gerr *ptr) bool
+	gdkClipboardReadTexAsy func(cb, cancellable, cb2, data ptr)
+	gdkClipboardReadTexFin func(cb, res ptr, gerr *ptr) ptr
+
+	clipboardConnected  bool
+	clipboardGeneration uint64
+	clipboardChanged    func()
+	// clipboardCurrent is what the app wrote, while the clipboard holds it.
+	clipboardCurrent *lazyContent
 )
 
-type gtkClipboardSource struct {
-	id        ptr
-	data      transfer.Data
-	concealed bool
-	released  func()
-}
-
-// gtkPasswordManagerHint is KDE's target of confidential content, offered
-// next to the content with the value "secret", which Klipper and other
-// clipboard managers leave out of their histories.
+// gtkPasswordManagerHint is KDE's MIME type of confidential content,
+// offered next to the content with the value "secret", which Klipper and
+// other clipboard managers leave out of their histories. It is no MIME
+// type to GTK 4, which has no '/' in it: GDK offers it but refuses to
+// convert it, on X11 and Wayland. On X11 the app answers its requests
+// itself (x11ServeConcealed), in an emission hook of GDK's xevent, which
+// runs before GDK's own clipboard sees them; on Wayland a clipboard
+// manager reads no value of it.
 const gtkPasswordManagerHint = "x-kde-passwordManagerHint"
 
-func initClipboardCallbacks() {
-	// Clipboard-only apps may never create a surface or initialize its drag
-	// adapter. Bind the shared selection primitives independently of it.
-	mustBind(libGTK, &gtkSelectionDataSet, "gtk_selection_data_set")
-	mustBind(libGTK, &gtkSelectionDataTarget, "gtk_selection_data_get_target")
-	mustBind(libGTK, &gtkClipboardSetWithData, "gtk_clipboard_set_with_data")
-	mustBind(libGTK, &gtkClipboardSetCanStore, "gtk_clipboard_set_can_store")
-	mustBind(libGTK, &gtkClipboardStore, "gtk_clipboard_store")
-	mustBind(libGDK, &gdkClipboardPersistence, "gdk_display_supports_clipboard_persistence")
-	cbClipboardGet = purego.NewCallback(func(board, sel ptr, info uint32, data ptr) {
-		s := gtkClipboardSources[data]
-		if s == nil {
-			return
-		}
-		atom := gtkSelectionDataTarget(sel)
-		name := takeStr(gdkAtomName(atom))
-		if name == gtkPasswordManagerHint && s.concealed {
-			secret := []byte("secret")
-			gtkSelectionDataSet(sel, atom, 8, &secret[0], int32(len(secret)))
-			return
-		}
-		f := gtkFormat(name)
-		b, err := s.data.Read(f)
-		if errors.Is(err, transfer.ErrFormat) && f == transfer.URIList {
-			b, err = s.data.Read(transfer.FileList)
-		}
-		if err != nil {
-			return
-		}
-		if len(b) == 0 {
-			b = []byte{0}
-			gtkSelectionDataSet(sel, atom, 8, &b[0], 0)
-		} else {
-			gtkSelectionDataSet(sel, atom, 8, &b[0], int32(len(b)))
-		}
-	})
-	cbClipboardClear = purego.NewCallback(func(board, data ptr) {
-		if s := gtkClipboardSources[data]; s != nil {
-			delete(gtkClipboardSources, data)
-			if gtkClipboardCurrent == s {
-				gtkClipboardCurrent = nil
+// x11ServeConcealed answers an X SelectionRequest of the clipboard's
+// gtkPasswordManagerHint while the app owns concealed content, and reports
+// whether it did. ev is an XSelectionRequestEvent.
+func x11ServeConcealed(ev ptr) bool {
+	c := clipboardCurrent
+	if c == nil {
+		return false
+	}
+	value, ok := c.extra[gtkPasswordManagerHint]
+	if !ok || field[uint64](ev, 48) != xatom("CLIPBOARD") || field[uint64](ev, 56) != xatom(gtkPasswordManagerHint) {
+		return false
+	}
+	requestor, selection, target, property, time := field[uint64](ev, 40), field[uint64](ev, 48), field[uint64](ev, 56), field[uint64](ev, 64), field[uint64](ev, 72)
+	if property == 0 { // obsolete requestors name no property
+		property = target
+	}
+	xlib.errorTrapPush(xlib.display)
+	xlib.changeProperty(xlib.dpy, requestor, property, target, 8, 0, unsafe.Pointer(&value[0]), int32(len(value))) // PropModeReplace
+	// XSelectionEvent: type, serial, send_event, display, requestor,
+	// selection, target, property, time.
+	notify := [24]uint64{xSelectionNotify, 0, 1, uint64(xlib.dpy), requestor, selection, target, property, time} // an XEvent
+	xlib.sendEvent(xlib.dpy, requestor, false, 0, unsafe.Pointer(&notify[0]))
+	xlib.flush(xlib.dpy)
+	xlib.errorTrapPop(xlib.display)
+	return true
+}
+
+func initClipboardCallbacks() { initContentCallbacks() }
+
+type clipboard struct{}
+
+// clip returns the display's clipboard, which tells of its changes.
+func clip() ptr {
+	cb := gdkDisplayGetClipboard(gdkDisplayGetDefault())
+	if !clipboardConnected {
+		clipboardConnected = true
+		loadContent()
+		t := libGTK
+		mustBind(t, &gdkClipboardSetContent, "gdk_clipboard_set_content")
+		mustBind(t, &gdkClipboardGetFormats, "gdk_clipboard_get_formats")
+		mustBind(t, &gdkClipboardIsLocal, "gdk_clipboard_is_local")
+		mustBind(t, &gdkClipboardStoreAsync, "gdk_clipboard_store_async")
+		mustBind(t, &gdkClipboardStoreFin, "gdk_clipboard_store_finish")
+		mustBind(t, &gdkClipboardReadTexAsy, "gdk_clipboard_read_texture_async")
+		mustBind(t, &gdkClipboardReadTexFin, "gdk_clipboard_read_texture_finish")
+		connectFunc(cb, "changed", func(ptr) {
+			clipboardGeneration++
+			if clipboardCurrent != nil && !gdkClipboardIsLocal(cb) {
+				clipboardCurrent = nil
 			}
-			s.data = transfer.Data{}
-			s.release()
-		}
-	})
-	cbClipboardOwner = purego.NewCallback(func(board, event, data ptr) {
-		clipboardGeneration++
-		if clipboardChanged != nil {
-			clipboardChanged()
-		}
-	})
+			if clipboardChanged != nil {
+				clipboardChanged()
+			}
+		})
+	}
+	return cb
 }
 
 func (clipboard) WatchChanges(changed func()) (func(), error) {
-	// This signal is already needed to detect ownership changes during
-	// reads. Removing the watch leaves that lightweight guard connected.
 	clip()
 	clipboardChanged = changed
 	return func() { clipboardChanged = nil }, nil
 }
 
-func (s *gtkClipboardSource) release() {
-	if fn := s.released; fn != nil {
-		s.released = nil
-		fn()
+func (clipboard) ReadText() string {
+	b := readClipboardSync(string(mimeTypes([]transfer.Format{transfer.Text})[0]))
+	if b == nil {
+		b = readClipboardSync("text/plain")
 	}
+	return string(b)
+}
+
+func (c clipboard) WriteText(text string) { _ = c.WriteData(transfer.TextData(text), false, nil) }
+
+func (clipboard) ReadHTML() string { return string(readClipboardSync("text/html")) }
+
+func (c clipboard) WriteHTML(markup string) {
+	_ = c.WriteData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.HTML, []byte(markup)), transfer.Bytes(transfer.Text, []byte(markup)))), false, nil)
+}
+
+// ReadImage returns the clipboard's image as PNG, which GDK converts any
+// image it reads to.
+func (clipboard) ReadImage() []byte {
+	board := clip()
+	var png []byte
+	await(func(cancellable ptr, done func()) {
+		id := pending.add(func(source, res ptr) {
+			defer done()
+			var gerr ptr
+			t := gdkClipboardReadTexFin(board, res, &gerr)
+			if t == 0 {
+				gErrorFree(gerr)
+				return
+			}
+			png = pngFromTexture(t)
+			gObjectUnref(t)
+		})
+		gdkClipboardReadTexAsy(board, cancellable, cbAsyncReady, id)
+	})
+	return png
+}
+
+func (c clipboard) WriteImage(png []byte) error {
+	if t := textureFromPNG(png); t == 0 {
+		return errors.New("mygo: not an image GDK reads")
+	} else {
+		gObjectUnref(t)
+	}
+	return c.WriteData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, png))), false, nil)
+}
+
+func (clipboard) Clear() {
+	clipboardCurrent = nil
+	gdkClipboardSetContent(clip(), 0)
+}
+
+func (clipboard) AvailableFormats() []string {
+	return contentFormats(gdkClipboardGetFormats(clip()))
+}
+
+// readClipboardSync reads the clipboard's data of a MIME type, nil for
+// none.
+func readClipboardSync(mime string) []byte {
+	board := clip()
+	if !slices.Contains(contentFormats(gdkClipboardGetFormats(board)), mime) {
+		return nil
+	}
+	var data []byte
+	await(func(cancellable ptr, done func()) {
+		readClipboard(board, mime, cancellable, func(b []byte) {
+			data = b
+			done()
+		})
+	})
+	return data
 }
 
 func (c clipboard) WriteData(data transfer.Data, concealed bool, released func()) error {
@@ -117,130 +190,81 @@ func (c clipboard) WriteData(data transfer.Data, concealed bool, released func()
 		}
 		return nil
 	}
-	clipboardID++
-	s := &gtkClipboardSource{id: clipboardID, data: data, concealed: concealed, released: released}
-	gtkClipboardSources[s.id] = s
-	targets := gtkTargets(data.Formats())
+	var extra map[string][]byte
 	if concealed {
-		targets = append(targets, gtkTargetEntry{target: cs(gtkPasswordManagerHint), info: uint32(len(targets))})
+		extra = map[string][]byte{gtkPasswordManagerHint: []byte("secret")}
+		hookXEvents()
 	}
-	if !gtkClipboardSetWithData(clip(), unsafe.Pointer(&targets[0]), uint32(len(targets)), cbClipboardGet, cbClipboardClear, s.id) {
-		delete(gtkClipboardSources, s.id)
-		return errors.New("mygo: cannot own the clipboard selection")
+	board := clip()
+	content, provider := newLazyContent(data, extra, released)
+	defer gObjectUnref(provider)
+	if !gdkClipboardSetContent(board, provider) {
+		content.released = nil
+		return errors.New("mygo: cannot own the clipboard")
 	}
-	gtkClipboardCurrent = s
-	gtkClipboardSetCanStore(clip(), nil, 0)
+	clipboardCurrent = content
 	return nil
 }
 
-func clipboardTargets() ([]transfer.Format, map[transfer.Format]ptr) {
-	var atoms ptr
-	var n int32
-	out := []transfer.Format{}
-	targets := map[transfer.Format]ptr{}
-	if !gtkClipboardWaitForTargets(clip(), &atoms, &n) || atoms == 0 {
-		return out, targets
-	}
-	defer gFree(atoms)
-	if n < 0 || n > 4096 {
-		return out, targets
-	}
-	for i := range int(n) {
-		atom := field[ptr](atoms, uintptr(i)*unsafe.Sizeof(ptr(0)))
-		name := takeStr(gdkAtomName(atom))
-		if name == "" || strings.ContainsAny(name, "\x00\r\n") {
-			continue
-		}
-		switch name {
-		case "TARGETS", "MULTIPLE", "TIMESTAMP", "SAVE_TARGETS":
-			continue
-		}
-		f := gtkFormat(name)
-		if f == platform.DragSessionFormat {
-			continue
-		}
-		if !slices.Contains(out, f) {
-			out = append(out, f)
-		}
-		// Prefer canonical MIME targets over aliases where both are offered,
-		// except for text: a bare text/plain is compound text, whose encoding
-		// escapes characters outside Latin-1 as \uXXXX literals, so the UTF-8
-		// targets always win.
-		switch {
-		case f == transfer.Text && (name == "UTF8_STRING" || name == "text/plain;charset=utf-8"):
-			targets[f] = atom
-		case targets[f] == 0 || (f != transfer.Text && name == string(f)):
-			targets[f] = atom
-		}
-		if f == transfer.URIList && targets[transfer.FileList] == 0 {
-			targets[transfer.FileList] = atom
-			if !slices.Contains(out, transfer.FileList) {
-				out = append(out, transfer.FileList)
-			}
-		}
-		if strings.HasPrefix(name, "image/") && !slices.Contains(out, transfer.PNG) {
-			out = append(out, transfer.PNG)
-		}
-	}
-	return out, targets
-}
-
 func (clipboard) Formats() []transfer.Format {
-	formats, _ := clipboardTargets()
-	if s := gtkClipboardCurrent; s != nil {
+	if s := clipboardCurrent; s != nil {
 		return s.data.Formats()
+	}
+	formats, _ := offered(contentFormats(gdkClipboardGetFormats(clip())))
+	if formats == nil {
+		formats = []transfer.Format{}
 	}
 	return formats
 }
 
 func (c clipboard) ReadData(formats []transfer.Format) (transfer.Data, error) {
 	generation := clipboardGeneration
-	offered, targets := clipboardTargets()
-	if generation != clipboardGeneration {
-		return transfer.Data{}, platform.ErrClipboardChanged
-	}
-	if s := gtkClipboardCurrent; s != nil {
+	board := clip()
+	if s := clipboardCurrent; s != nil {
 		if len(formats) == 0 {
 			formats = s.data.Formats()
 		}
 		d, err := s.data.Materialize(formats)
-		if generation != clipboardGeneration || gtkClipboardCurrent != s {
+		if generation != clipboardGeneration || clipboardCurrent != s {
 			return transfer.Data{}, platform.ErrClipboardChanged
 		}
 		return d, err
 	}
+	have, from := offered(contentFormats(gdkClipboardGetFormats(board)))
 	if len(formats) == 0 {
-		formats = offered
+		formats = have
 		if len(formats) == 0 {
 			return transfer.Data{}, nil
 		}
 	}
 	var reps []transfer.Representation
 	for n, f := range formats {
-		if slices.Contains(formats[:n], f) || !slices.Contains(offered, f) {
+		if slices.Contains(formats[:n], f) || !slices.Contains(have, f) {
 			continue
 		}
 		var b []byte
-		if f == transfer.PNG && targets[f] == 0 {
+		if f == transfer.PNG && from[f] != string(transfer.PNG) {
 			b = c.ReadImage()
 			if b == nil {
 				return transfer.Data{}, errors.New("mygo: cannot convert clipboard image")
 			}
 		} else {
-			sd := gtkClipboardWaitForContents(clip(), targets[f])
-			if sd == 0 {
+			b = readClipboardSync(from[f])
+			if b == nil {
 				return transfer.Data{}, transfer.ErrFormat
 			}
-			length, p := gtkSelectionDataGetLength(sd), gtkSelectionDataGetData(sd)
-			if length < 0 || length > 64<<20 || (length != 0 && p == 0) {
-				gtkSelectionDataFree(sd)
-				return transfer.Data{}, errors.New("mygo: invalid or oversized clipboard representation")
+			if len(b) > 64<<20 {
+				return transfer.Data{}, errors.New("mygo: oversized clipboard representation")
 			}
-			b = bytes.Clone(unsafe.Slice(*(**byte)(unsafe.Pointer(&p)), int(length)))
-			gtkSelectionDataFree(sd)
 		}
 		if generation != clipboardGeneration {
 			return transfer.Data{}, platform.ErrClipboardChanged
+		}
+		if f == transfer.FileList {
+			b = gtkURIFileList(b)
+			if len(b) == 0 {
+				continue
+			}
 		}
 		reps = append(reps, transfer.Bytes(f, b))
 	}
@@ -250,8 +274,10 @@ func (c clipboard) ReadData(formats []transfer.Format) (transfer.Data, error) {
 	return transfer.New(transfer.NewItem(reps...)), nil
 }
 
+// Flush hands the clipboard to the system's clipboard manager, which keeps
+// it after the app quits.
 func (clipboard) Flush() error {
-	s := gtkClipboardCurrent
+	s := clipboardCurrent
 	if s == nil {
 		return nil
 	}
@@ -260,22 +286,43 @@ func (clipboard) Flush() error {
 	if err != nil {
 		return err
 	}
-	if gtkClipboardCurrent != s || generation != clipboardGeneration {
+	if clipboardCurrent != s || generation != clipboardGeneration {
 		return platform.ErrClipboardChanged
 	}
-	// GTK still serves eager bytes if no clipboard manager is available;
-	// provider closures and their resources can be released in either case.
+	// The provider serves the bytes read now, whether or not a clipboard
+	// manager takes them: what they were read from goes.
 	s.data = d
 	s.release()
-	if !gdkClipboardPersistence(gdkDisplayGetDefault()) {
-		return platform.ErrClipboardPersistence
-	}
-	gtkClipboardStore(clip())
-	return nil
+	board := clip()
+	await(func(cancellable ptr, done func()) {
+		id := pending.add(func(source, res ptr) {
+			defer done()
+			var gerr ptr
+			if !gdkClipboardStoreFin(board, res, &gerr) {
+				gErrorFree(gerr)
+				err = platform.ErrClipboardPersistence
+			}
+		})
+		gdkClipboardStoreAsync(board, 0, cancellable, cbAsyncReady, id)
+	})
+	return err
 }
 
 func (c clipboard) Close() {
-	if gtkClipboardCurrent != nil {
+	if clipboardCurrent != nil {
 		c.Clear()
 	}
+}
+
+// gtkURIFileList returns the file URIs of a URI list, which carries links
+// too: the representation of files, derived apart from the URI list.
+func gtkURIFileList(body []byte) []byte {
+	var files []string
+	for _, line := range strings.Split(string(body), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(strings.ToLower(line), "file:") {
+			files = append(files, line)
+		}
+	}
+	return []byte(strings.Join(files, "\r\n"))
 }

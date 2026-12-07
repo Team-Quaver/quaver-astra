@@ -320,6 +320,7 @@ type diffPartial struct {
 // colors it: a comment or string the hunk before ends in does not go on
 // into it. A Language.Highlighter of the app's sees the texts whole.
 func (d *DiffState) SetPatch(p FilePatch) {
+	defer d.update()
 	var old, nw strings.Builder
 	pt := &diffPartial{}
 	oldLine, newLine := 0, 0
@@ -381,6 +382,7 @@ func (d *DiffState) SetPatch(p FilePatch) {
 // and the lines are numbered as in the files. It returns an error, and
 // changes nothing, when the patch is binary or does not make new from old.
 func (d *DiffState) SetPatchFiles(p FilePatch, old, new string) error {
+	defer d.update()
 	got, err := p.Apply(old)
 	if err != nil {
 		return err

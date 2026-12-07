@@ -10,6 +10,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { promisify } from "node:util"
+import zlib from "node:zlib"
 import type { Plugin } from "vite"
 
 const run = promisify(execFile)
@@ -20,20 +21,48 @@ export const apps = ["mayoi", "loading"]
 /** The package of an app, "" for docs-demo itself. */
 const pkg = (app: string) => (app ? `./examples/${app}` : "./website/docs-demo")
 
-/** Compiles an app for browsers. Go must be installed: the build fails without it. */
+/**
+ * The largest file Cloudflare Workers serve as a static asset: 25 MiB. The
+ * demo of every component outgrew it, so builds publish apps gzipped (a
+ * quarter of their size), which the page loading them inflates.
+ */
+const maxAsset = 25 * 1024 * 1024
+
+/**
+ * Compiles an app for browsers, as a release build: without the native UI
+ * inspector (mygo_noinspector), which the demos do not use. Go must be
+ * installed: the build fails without it.
+ */
 async function compile(repoDir: string, app = ""): Promise<Buffer> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "docs-demo-"))
   const out = path.join(dir, "app.wasm")
   const env = { ...process.env, GOOS: "js", GOARCH: "wasm", CGO_ENABLED: "0" }
+  let wasm: Buffer
   try {
-    await run("go", ["build", "-trimpath", "-ldflags=-s -w", "-o", out, pkg(app)], { cwd: repoDir, env, maxBuffer: 1 << 24 })
-    return await fs.readFile(out)
+    await run("go", ["build", "-trimpath", "-tags", "mygo_noinspector", "-ldflags=-s -w", "-o", out, pkg(app)], {
+      cwd: repoDir,
+      env,
+      maxBuffer: 1 << 24,
+    })
+    wasm = await fs.readFile(out)
   } catch (error) {
     const e = error as { stderr?: string; message: string }
     throw new Error(`docs-demo: go build of ${pkg(app)} failed: ${e.stderr || e.message}`)
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
   }
+  return wasm
+}
+
+/** An app gzipped, as builds publish it: failing over the size Workers serve. */
+function gzipped(app: string, wasm: Buffer): Buffer {
+  const gz = zlib.gzipSync(wasm, { level: 9 })
+  if (gz.length > maxAsset) {
+    throw new Error(
+      `docs-demo: ${pkg(app)} compiles to ${gz.length} bytes gzipped, over the ${maxAsset} bytes Cloudflare Workers serve as one asset`,
+    )
+  }
+  return gz
 }
 
 /** Go's loader of WebAssembly, of the Go that compiles the app. */
@@ -67,9 +96,9 @@ export function docsDemo(repoDir: string): Plugin {
     async generateBundle() {
       const files: Record<string, string> = {}
       for (const app of all) {
-        const wasm = await compile(repoDir, app)
+        const wasm = gzipped(app, await compile(repoDir, app))
         // Named by its content, so that browsers keep it as long as it lasts.
-        const name = `${app || "docs-demo"}.${crypto.createHash("sha256").update(wasm).digest("hex").slice(0, 12)}.wasm`
+        const name = `${app || "docs-demo"}.${crypto.createHash("sha256").update(wasm).digest("hex").slice(0, 12)}.wasm.gz`
         this.emitFile({ type: "asset", fileName: `docs-demo/${name}`, source: wasm })
         files[app] = name
       }

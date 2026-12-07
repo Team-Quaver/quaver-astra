@@ -80,6 +80,28 @@ func TestUIATreeUpdate(t *testing.T) {
 	}
 }
 
+// A tree with the elements of the last under the same parents, as typing
+// changes only a field's value, updates the elements in place: the same
+// elements, with the new nodes, and their links.
+func TestUIATreeSameShape(t *testing.T) {
+	tree := newTestTree(t, false)
+	tree.update(accessTree(2, 3))
+	row := tree.nodes[3]
+	frame := accessTree(2, 3)
+	frame.Nodes[3].Label = "changed"
+	frame.Focus = 3
+	tree.update(frame)
+	if tree.nodes[3] != row || row.n.Label != "changed" {
+		t.Fatalf("the row is %p with %q, want %p with changed", tree.nodes[3], tree.nodes[3].n.Label, row)
+	}
+	if tree.focus != 3 {
+		t.Errorf("the focus is %d, want 3", tree.focus)
+	}
+	if got := ids(tree.nodes[1].children); !slices.Equal(got, []uint64{2, 3}) || row.parent != tree.nodes[1] {
+		t.Fatalf("the list's children %v", got)
+	}
+}
+
 // The nodes with the announcer are let go of once the elements have them,
 // as the strings of a tree that shrank would be kept past its length.
 func TestUIATreeAnnouncer(t *testing.T) {

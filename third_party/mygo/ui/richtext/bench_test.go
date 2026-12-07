@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -42,9 +43,7 @@ func BenchmarkTypeFrame(b *testing.B) {
 	for _, n := range benchParagraphs {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {
 			doc := NewDocument(longText(n))
-			tt := ui.NewTester(func(c *ui.Context) { Editor(c, doc).Fill() }, 1000, 800)
-			tt.Press(500, 400)
-			tt.Release(500, 400)
+			tt := benchTester(doc)
 			mid := doc.Text().Len() / 2
 			doc.SetSelection(mid, mid)
 			tt.Frame()
@@ -90,11 +89,11 @@ func BenchmarkFormat(b *testing.B) {
 // BenchmarkScrollFrame scrolls a long document by a wheel's step a frame.
 func BenchmarkScrollFrame(b *testing.B) {
 	doc := NewDocument(longText(100000))
-	tt := ui.NewTester(func(c *ui.Context) { Editor(c, doc).Fill() }, 1000, 800)
+	tt := benchTester(doc)
 	tt.Frame()
 	b.ReportAllocs()
 	for b.Loop() {
-		tt.Scroll(500, 400, 0, 120)
+		tt.Scroll(ui.Point{X: 500, Y: 400}, 0, 120)
 	}
 }
 
@@ -171,9 +170,7 @@ func BenchmarkTypeInTable(b *testing.B) {
 		for _, table := range []bool{false, true} {
 			b.Run(fmt.Sprintf("rows=%d/table=%v", n, table), func(b *testing.B) {
 				doc := NewDocument(tableText(n, table))
-				tt := ui.NewTester(func(c *ui.Context) { Editor(c, doc).Fill() }, 1000, 800)
-				tt.Press(500, 400)
-				tt.Release(500, 400)
+				tt := benchTester(doc)
 				// A row its table's columns are measured from (measuredRows),
 				// as typing grows its cell without end.
 				mid := doc.Text().paraStart(min(n/2, 10)) + 3
@@ -276,4 +273,14 @@ func BenchmarkParseMarkdown(b *testing.B) {
 			}
 		})
 	}
+}
+
+// benchTester shows an editor of doc in a window of 1000×800, with the
+// focus.
+func benchTester(doc *Document) *ui.Tester {
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { Editor(doc) })
+	}, 1000, 800)
+	tt.Focus("Rich text")
+	return tt
 }

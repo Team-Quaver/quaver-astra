@@ -1,8 +1,8 @@
 # Render
 
 The render plugin makes videos of native UI: a composition is a view of
-package `ui` that builds each frame of a video from the frame's number,
-and the plugin draws the frames on the GPU, as a window's are, or on the
+package `ui` whose bindings follow the number of the video's frame, as a
+window's follow its signals, and the plugin draws the frames on the GPU, as a window's are, or on the
 CPU where there is no GPU, and encodes them with the system's encoders,
 in hardware where it has them. Launch videos, changelog clips, charts
 that animate their data, captions for a recording: what a page made with
@@ -12,17 +12,22 @@ or two of the CPU, and the GPU draws it. It is all Go: no JavaScript
 package, nothing to `mygo.Use`, and no window or `mygo.App` needed.
 
 [examples/render](../../examples/render) makes a six second promo with
-sound, and plays it in a window with `-preview`.
+sound.
 
 ```go
-import "github.com/egoist/mygo/plugins/render"
+import (
+	"github.com/egoist/mygo/plugins/render"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 comp := render.Composition{
 	Width: 1920, Height: 1080, FPS: 30, Frames: 90, Scale: 2,
-	View: func(c *ui.Context, f render.Frame) {
-		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			ui.Text(c, "Hello").FontSize(64).
-				Opacity(float32(f.Interpolate([]float64{0, 20}, []float64{0, 1})))
+	View: func(f render.Frame) {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Text("Hello").Style(s.FontSize(64), s.Opacity(func() float32 {
+				return float32(f.Interpolate([]float64{0, 20}, []float64{0, 1}))
+			}))
 		})
 	},
 }
@@ -33,7 +38,9 @@ err := render.Video(ctx, comp, "hello.mp4", render.Options{})
 
 A `Composition` is the video: `Width` and `Height` in pixels, `FPS`
 (30 by default; 29.97 is 30000/1001 to encoders), its length in
-`Frames`, and the `View` that builds a frame. `Scale` is how many pixels a
+`Frames`, and the `View` that renders it. `View` runs once per worker,
+just as a window's view runs once, and its bindings read `f` as a signal
+so each frame updates only what changed. `Scale` is how many pixels a
 DIP is, as a window's scale: a 1920×1080 video at scale 2 lays its view
 out in 960×540 DIPs, as a window of a Retina display, with text and
 widgets at their usual sizes. `Dark`, `Preferences` and `Locale` build
@@ -46,11 +53,13 @@ PNGs; other codecs show it black.
 
 ## Frames and time
 
-The view gets a `Frame`: its `Index` from 0, the `Count` of frames and
-the `FPS`, with `Time`, `Seconds` and `Progress` (0 at the first frame, 1
-at the last). What the view shows follows from the frame:
+The view gets a `Frame` whose `Count` and `FPS` are fixed and whose
+position methods are tracked reads: `f.Index()` from 0, `f.Exact()`,
+`f.Time()`, `f.Seconds()`, and `f.Progress()` (0 at the first frame, 1 at
+the last). Read them inside bindings (such as `s.Opacity(func() float32 { … })`
+or `ui.Effect`) so elements follow each frame:
 
-- `f.Interpolate(in, out)` maps the frame's index from the frames `in` to
+- `f.Interpolate(in, out)` maps `f.Exact()` from the frames `in` to
   the values `out`, along an `Interpolation`'s `Easing` (one of `ui`'s,
   linear by default), and clamped outside the range unless `Left` or
   `Right` says `Extend` or `Identity`. `render.Interpolate` maps any
@@ -60,34 +69,38 @@ at the last). What the view shows follows from the frame:
   `ui.Snappy`, `ui.Bouncy`, or any `ui.SpringOptions`, perceptual or
   physical) on the trajectory `ui`'s animations take. `f.SpringIn(o, 30)`
   stretches it to come to rest in 30 frames.
-- `f.Sequence(c, from, count, view)` shows `view` during `count` frames
-  from `from`, in a layer filling the composition over those before it,
-  as a video editor stacks clips; its frame counts from 0 at `from`.
-  `f.Shift(from, count)` gives that frame without a layer, `f.Loop(n)`
-  one going round every `n` frames, and `render.Layer(c)` a layer of
-  one's own.
+- `f.Sequence(from, count, view)` shows `view` during `count` frames
+  from `from` (using `ui.Show`), in a layer filling the composition over
+  those before it, as a video editor stacks clips; its frame counts from 0
+  at `from`. `f.Shift(from, count)` gives that frame without a layer (and
+  `g.Shows()` reports whether it is active), `f.Loop(n)` one going round
+  every `n` frames, `render.FrameAt(index, count, fps)` makes a static
+  frame for tests, and `render.Layer()` makes a full-size layer of one's
+  own.
 
 ```go
-View: func(c *ui.Context, f render.Frame) {
-	f.Sequence(c, 0, 60, func(f render.Frame) { title(c, f) })
-	f.Sequence(c, 45, 0, func(f render.Frame) { // to the end
-		s := f.Spring(ui.Snappy.Spring)
-		card(c).Translate(0, float32(80*(1-s)))
+View: func(f render.Frame) {
+	f.Sequence(0, 60, func(f render.Frame) { title(f) })
+	f.Sequence(45, 0, func(f render.Frame) { // to the end
+		card().Style(s.Y(func() float32 {
+			in := f.Spring(ui.Snappy.Spring)
+			return float32(80 * (1 - in))
+		}))
 	})
 },
 ```
 
-Each frame is built anew at its own time, which the view's clock reads,
-so `ui`'s own animations move with the video too: a `Transition`, a
-switch turning on, `AnimateTo` and `Spring` on an element, `Context.After`.
-They are where they would be on screen at that time, however long the
-frame takes to make. As they move from what the frames before showed, a
-render of some frames (`Options.From`) builds the frames before it,
-without drawing them.
+Each frame steps the view's clock to its own time, so `ui`'s own
+animations move with the video too: a `ui.Transition`, a switch turning
+on, `Context.After`, and drawings following `Painter.Now`. They are where
+they would be on screen at that time, however long the frame takes to
+make. As they move from what the frames before showed, a render of some
+frames (`Options.From`) steps through the frames before it, without
+drawing them.
 
-A view must build the same frame the same way each time: `Video` builds
-the frames once to mix the sound before it draws them, and the preview
-builds them again as it seeks. Load what the view shows, pictures,
+A view must show the same frame the same way each time: `Video` steps the
+frames once to mix the sound before it draws them, and each worker runs
+`View` once on its own `ui.Recorder`. Load what the view shows, pictures,
 fonts, data, before rendering, and read the time from the frame, not
 from `time.Now`.
 
@@ -117,7 +130,7 @@ by mistake, render the composition in a test with more than one worker,
 through `render.Frames` or `render.Still`, and run it with `go test
 -race`. With more than one worker, Metal
 no longer draws into the encoder's buffers itself: the frames are read
-back, as Direct3D's and OpenGL's are.
+back, as Direct3D's and Vulkan's are.
 
 ## Frames that hold still
 
@@ -150,26 +163,29 @@ comp.MotionBlur = render.MotionBlur{Samples: 6}
 The samples' times fall between frames, where `f.Exact()` has the
 fraction: what moves with `Interpolate`, `Spring`, `Seconds` or `Exact`,
 and `ui`'s own animations, which follow the clock, blur; what moves with
-the whole `f.Index` does not. Each sample is built and drawn, so a frame
+the whole `f.Index()` does not. Each sample is stepped and drawn, so a frame
 costs `Samples` times as much; the samples are averaged in memory, on
 all cores.
 
 ## Sound
 
-`f.Audio(sound)` plays a sound during the frame, from where it is at
-this frame of the composition, or of the sequence playing it: a sound
-played inside a `Sequence` starts with the sequence. A view plays a
-sound in each frame it is heard, as it shows an element in each frame it
-is seen:
+`f.Audio(sound)` plays a sound starting from frame 0 of `f` (the
+composition, or the sequence playing it) for as long as the view or
+`Sequence` that called it lasts: a sound played inside a `Sequence`
+starts when the sequence enters and stops when it ends. Call `f.Audio`
+once when the view or sequence mounts, just as you create an element:
 
 ```go
 music, err := render.OpenSound("music.mp3") // with _ "github.com/egoist/mygo/audio/mp3"
 ...
-f.Audio(music, render.AudioOptions{Volume: f.Interpolate([]float64{0, 30}, []float64{0, 1})})
+f.Audio(music, render.AudioOptions{
+	VolumeFunc: func() float64 { return f.Interpolate([]float64{0, 30}, []float64{0, 1}) },
+})
 ```
 
-`AudioOptions` set its `Volume`, which may change from frame to frame and
-moves smoothly across each, the `Start` it plays from, and `Loop`.
+`AudioOptions` set a constant `Volume` (1 when zero) or a per-frame
+`VolumeFunc` (which moves smoothly across each frame for fades), the
+`Start` it plays from, and `Loop`.
 `OpenSound` and `DecodeSound` decode the formats package `audio`
 registers (WAV, and MP3, Ogg Vorbis, FLAC and AAC with their packages
 imported) into memory; `SoundOf` takes samples an app makes; `NewSound`
@@ -200,12 +216,12 @@ each frame with how far the render is and what draws it, as
 ## Codecs and platforms
 
 The frames are drawn by Metal on macOS, Direct3D 11 on Windows, and
-OpenGL on Linux, through EGL without a display (Mesa's surfaceless
-platform). On macOS, Metal draws each frame into the pixel buffer the
-encoder takes, an IOSurface: no frame is copied through memory. A
-system with no GPU but a software rasterizer, llvmpipe on Linux or WARP
-on Windows, draws with MyGo's own CPU renderer under `Auto`, which
-redraws only what changed from frame to frame and is faster there.
+Vulkan on Linux, without a window. On macOS, Metal draws each frame into
+the pixel buffer the encoder takes, an IOSurface: no frame is copied
+through memory. A system with no GPU but a software rasterizer,
+lavapipe on Linux or WARP on Windows, draws with MyGo's own CPU
+renderer under `Auto`, which redraws only what changed from frame to
+frame and is faster there; `GPU` takes the rasterizer.
 
 | Codec | macOS (AVFoundation) | Windows (Media Foundation) | Linux (GStreamer) |
 | --- | --- | --- | --- |
@@ -233,12 +249,16 @@ CRF 18 unless `Bitrate` is set.
 for `ui.Video` to show in a window while the video is made: its frames
 are the video's, drawn on the CPU as they come due, and a seek builds
 the frames before the one it goes to without drawing them. It plays no
-sound.
+sound. The composition's view shares the signals' graph with the
+window's, so its frames are built on the main thread, between the
+window's, and drawn on the player's goroutine.
 
 ```go
 player, err := render.NewPlayer(comp)
-...
-ui.Video(c, player).FillWidth()
+if err != nil {
+	log.Fatal(err)
+}
+ui.Video(player).Style(s.Width(s.Fill))
 ```
 
 `go run ./examples/render -preview` shows it with controls to pause and

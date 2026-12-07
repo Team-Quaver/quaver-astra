@@ -1,0 +1,27 @@
+// Package clock shows a time a goroutine changes, which asked the window
+// to run the view again before 1.0.
+package clock
+
+import (
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+type clock struct {
+	win *mygo.Window
+	now time.Time
+}
+
+func (k *clock) view() {
+	ui.Text(k.now.Format(time.Kitchen))
+}
+
+func (k *clock) tick() {
+	for t := range time.Tick(time.Second) {
+		k.now = t
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
+		k.win.Invalidate()
+	}
+}

@@ -145,7 +145,7 @@ func TestUnifiedClipboardNativeRoundTrip(t *testing.T) {
 	preserveClipboard(t)
 	var calls, releases atomic.Int32
 	d := clipboardTestData(func() ([]byte, error) { calls.Add(1); return []byte{0, 1, 2, 0}, nil })
-	w := newWindow(t, mygo.WindowOptions{Hidden: true, Content: ui.View(func(c *ui.Context) { ui.Box(c) })})
+	w := newWindow(t, mygo.WindowOptions{Hidden: true, Content: ui.View(func() { ui.Box() })})
 	if err := mygo.Clipboard.Write(d, mygo.ClipboardOptions{OnRelease: func() { releases.Add(1) }}); err != nil {
 		t.Fatal(err)
 	}
@@ -217,18 +217,29 @@ func TestUnifiedClipboardConcealed(t *testing.T) {
 			}
 		}
 		r := readClipboardPeer(t, formats...)
-		if r.Text != "hunter2" || !slices.Contains(r.Native, mark) {
-			t.Fatalf("flushed %t: text %q, native formats %q lack %q", flushed, r.Text, r.Native, mark)
+		native, hint := r.Native, r.Values[transfer.Format(mark)]
+		if targets, value, ok := x11Clipboard(mark); ok {
+			// The hint as Klipper reads it: GTK 4 reads only MIME types,
+			// and serves none of the others, which the app does itself.
+			native, hint = targets, value
 		}
-		if runtime.GOOS == "linux" && string(r.Values[transfer.Format(mark)]) != "secret" {
-			t.Fatalf("flushed %t: hint %q", flushed, r.Values[transfer.Format(mark)])
+		if r.Text != "hunter2" || !slices.Contains(native, mark) {
+			t.Fatalf("flushed %t: text %q, native formats %q lack %q", flushed, r.Text, native, mark)
+		}
+		if runtime.GOOS == "linux" && string(hint) != "secret" {
+			t.Fatalf("flushed %t: hint %q", flushed, hint)
 		}
 	}
 	if err := mygo.Clipboard.Write(transfer.TextData("plain")); err != nil {
 		t.Fatal(err)
 	}
-	if r := readClipboardPeer(t, transfer.Text); slices.Contains(r.Native, mark) {
-		t.Fatalf("an ordinary write kept the mark: %q", r.Native)
+	r := readClipboardPeer(t, transfer.Text)
+	native := r.Native
+	if targets, _, ok := x11Clipboard(mark); ok {
+		native = targets
+	}
+	if slices.Contains(native, mark) {
+		t.Fatalf("an ordinary write kept the mark: %q", native)
 	}
 }
 
@@ -263,6 +274,9 @@ func TestUnifiedClipboardNativeFilesAndFailures(t *testing.T) {
 	}
 	// External readers receive a failed native representation, while the
 	// source retains its cached error and usable plain-text alternative.
+	// GTK 4 cannot refuse a conversion: GDK closes the stream of a failed
+	// write as a whole one, which X11 reports as a success and Wayland as
+	// a pipe that ends, so readers there get no bytes instead.
 	for range 2 {
 		ctx, cancel := context.WithTimeout(context.Background(), wait.Guard)
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^$")
@@ -270,7 +284,11 @@ func TestUnifiedClipboardNativeFilesAndFailures(t *testing.T) {
 		cmd.Env = append(os.Environ(), "MYGO_E2E_CLIPBOARD_PEER=read", "MYGO_CLIPBOARD_FORMATS="+string(formats))
 		out, err := cmd.CombinedOutput()
 		cancel()
-		if err == nil || !bytes.Contains(out, []byte("clipboard peer read:")) {
+		if runtime.GOOS == "linux" {
+			if err != nil || bytes.Contains(out, []byte{0, 1, 2, 0}) {
+				t.Fatalf("failed native provider gave bytes: %v, %s", err, out)
+			}
+		} else if err == nil || !bytes.Contains(out, []byte("clipboard peer read:")) {
 			t.Fatalf("failed native provider was acknowledged: %v, %s", err, out)
 		}
 	}

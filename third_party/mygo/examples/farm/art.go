@@ -392,19 +392,22 @@ type sprites struct {
 
 func newSprites() sprites { return sprites{ui.NewBitmap(sheet()).Pixelated()} }
 
-// A sprite is a cell of the sheet, drawn flipped and tinted as the game
-// needs.
+// A sprite is a cell of the sheet, drawn flipped as the game needs.
 type sprite struct {
 	src   ui.Rect
 	flipX bool
-	tint  ui.Color
 }
 
 func (s sprites) cell(i int) sprite {
 	return sprite{src: ui.Rect{X: float32(i % 8 * cell), Y: float32(i / 8 * cell), W: cell, H: cell}}
 }
 
-// draw draws sp stretched into dst, a part of the sheet (ImageRegion).
+// draw draws sp stretched into dst, a part of the sheet (ImageRegion),
+// mirrored around its middle when flipped.
 func (s sprites) draw(p *ui.Painter, sp sprite, dst ui.Rect) {
-	p.ImageRegion(s.sheet, sp.src, dst, ui.ImageOptions{FlipX: sp.flipX, Tint: sp.tint})
+	if !sp.flipX {
+		p.ImageRegion(s.sheet, sp.src, dst)
+		return
+	}
+	p.Transform(ui.Matrix{A: -1, D: 1, X: 2*dst.X + dst.W}, func() { p.ImageRegion(s.sheet, sp.src, dst) })
 }

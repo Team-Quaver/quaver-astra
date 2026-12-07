@@ -17,6 +17,7 @@ import (
 
 	"github.com/Team-Quaver/quaver-astra/img"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -37,21 +38,21 @@ var (
 // 沿用 buildTheme 的结果：强制浅色、强制深色和跟随系统都走同一入口。
 // 浅色保留奶油纸感，深色与主界面同底，星星和手写字提亮为暖铜色。
 type splashPalette struct {
-	bg, ink, accent, credits ui.Color
+	bg, ink, accent, credits style.Color
 	logo                     *ui.SVG
 }
 
 func splashColors(dark bool) splashPalette {
 	if dark {
 		return splashPalette{
-			bg: palDark.bg, ink: ui.Hex("#f3eee5"),
-			accent: ui.Hex("#dba88f"), credits: ui.Hex("#b1aaa1"),
+			bg: palDark.bg, ink: style.Hex("#f3eee5"),
+			accent: style.Hex("#dba88f"), credits: style.Hex("#b1aaa1"),
 			logo: splashLogoDark,
 		}
 	}
 	return splashPalette{
-		bg: ui.Hex("#fbf1d8"), ink: ui.Hex("#33302b"),
-		accent: ui.Hex("#a16752"), credits: ui.Hex("#796a57"),
+		bg: style.Hex("#fbf1d8"), ink: style.Hex("#33302b"),
+		accent: style.Hex("#a16752"), credits: style.Hex("#796a57"),
 		logo: splashLogo,
 	}
 }
@@ -82,7 +83,8 @@ const (
 // splashShow 报告本帧是否还需要启动画面；时间到后顺手把 splashDone
 // 置真，后续帧直接跳过。splashAt 为零值（测试里直接构造 App、未走
 // Attach）时恒不显示——与 motion/enterState「零值 = 不播」的约定一致。
-func (a *App) splashShow(c *ui.Context) bool {
+func (a *App) splashShow() bool {
+	c := ui.Current()
 	if a.splashDone || a.splashAt.IsZero() {
 		return false
 	}
@@ -94,47 +96,52 @@ func (a *App) splashShow(c *ui.Context) bool {
 }
 
 // splash 构建整层启动画面，只在 splashShow 为真时由 View 调用。
-func (a *App) splash(c *ui.Context) {
+func (a *App) splash() {
+	c := ui.Current()
 	now := c.Now()
 	colors := splashColors(c.Theme().Dark)
 	fk, fading := (motion{start: a.splashAt, delay: splashFadeDelay, dur: splashFadeDur, ease: ui.EaseOut}).at(now)
 	if fading {
-		c.AnimationFrame()
+		a.animationFrame()
 	}
 
-	ui.Overlay(c, func() {
+	ui.Overlay(func() {
 		// Escape 跳过（在 View 里处理）：把时钟拨到淡出起点，前面各阶段
 		// 全部落终态。
-		ui.Box(c).Absolute().Left(0).Top(0).Fill().Background(colors.bg).
-			Opacity(1 - fk).Label("启动画面")
+		// TODO(mygo 1.0): .Style(style.Background(colors.bg)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Style(style.Opacity(1 - fk)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Opacity(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(style.Fill), style.Height(style.Fill), style.Background(colors.bg), style.Opacity(1-fk)).Label("启动画面")
 
-		col := ui.Column(c).Absolute().Left(0).Top(0).Fill().AlignItems(ui.Center).Opacity(1 - fk)
+		// TODO(mygo 1.0): .Style(style.Opacity(1 - fk)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Opacity(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		col := ui.Column().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Opacity(1-fk))
 		col.Children(func() {
-			ui.Spacer(c)
-			a.splashMark(c, now, colors)
-			a.splashWordmark(c, now, colors)
-			ui.Spacer(c)
-			a.splashCredit(c, now, colors)
+			ui.Spacer()
+			a.splashMark(now, colors)
+			a.splashWordmark(now, colors)
+			ui.Spacer()
+			a.splashCredit(now, colors)
 		})
 	})
 }
 
 // splashMark 是图标部分：无星 Logo 先淡入（带上飘），随后星星以缩放
 // 亮起。星星用 Painter 直接画——单色素材，便于按进度缩放逐帧对位。
-func (a *App) splashMark(c *ui.Context, now time.Time, colors splashPalette) {
+func (a *App) splashMark(now time.Time, colors splashPalette) {
 	lk, lmoving := (motion{start: a.splashAt, delay: splashLogoDelay, dur: splashLogoDur, ease: easePage}).at(now)
 	sk, smoving := (motion{start: a.splashAt, delay: splashStarDelay, dur: splashStarDur, ease: ui.EaseOut}).at(now)
 	if lmoving || smoving {
-		c.AnimationFrame()
+		a.animationFrame()
 	}
 
-	stack := ui.Box(c).Size(splashLogoSize, splashLogoSize).Opacity(lk)
+	// TODO(mygo 1.0): .Style(style.Opacity(lk)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Opacity(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	stack := ui.Box().Style(style.Width(splashLogoSize), style.Height(splashLogoSize)).Style(style.Opacity(lk))
 	if lk < 1 {
-		stack.Top(14 * (1 - lk))
+		// TODO(mygo 1.0): .Top is an attribute now: put s.Top(…) in the element's Style, given a signal or a function of the state
+		stack.Style(style.Top(14 * (1 - lk)))
 	}
 	stack.Children(func() {
-		ui.Image(c, colors.logo).Width(splashLogoSize).Height(splashLogoSize)
-		ui.Box(c).Absolute().Left(0).Top(0).Size(splashLogoSize, splashLogoSize).
+		ui.Image(colors.logo).Style(style.Width(splashLogoSize), style.Height(splashLogoSize))
+		ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0)).Style(style.Width(splashLogoSize), style.Height(splashLogoSize)).
 			Draw(func(p *ui.Painter, r ui.Rect) {
 				if sk <= 0 {
 					return
@@ -150,11 +157,11 @@ func (a *App) splashMark(c *ui.Context, now time.Time, colors splashPalette) {
 // splashWordmark 是 “Quaver Astra” 字标：先 “Quaver” 从左侧右移滑入
 // 占位，随后手写体 “Astra” 在其右侧浮现。轨道宽度一开始就把两个词都
 // 算上，整体始终在窗口水平居中。
-func (a *App) splashWordmark(c *ui.Context, now time.Time, colors splashPalette) {
+func (a *App) splashWordmark(now time.Time, colors splashPalette) {
 	qk, qmoving := (motion{start: a.splashAt, delay: splashQuaverDelay, dur: splashQuaverDur, ease: easePage}).at(now)
 	ak, amoving := (motion{start: a.splashAt, delay: splashAstraDelay, dur: splashAstraDur, ease: ui.EaseOut}).at(now)
 	if qmoving || amoving {
-		c.AnimationFrame()
+		a.animationFrame()
 	}
 
 	qws, qhs := splashQuaver.Size()
@@ -162,21 +169,28 @@ func (a *App) splashWordmark(c *ui.Context, now time.Time, colors splashPalette)
 	aws, ahs := splashAstra.Size()
 	aw := fz(splashAstraHeight) * aws / ahs
 
-	track := ui.Box(c).Width(qw + fz(splashWordGap) + aw).Height(fz(58))
+	// TODO(mygo 1.0): .Width(qw + fz(splashWordGap) + aw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	track := ui.Box().Style(style.Width(qw+fz(splashWordGap)+aw), style.Height(fz(58)))
 	track.Children(func() {
-		ui.Icon(c, splashQuaver).FontSize(fz(splashQuaverHeight)).TextColor(colors.ink).
-			Absolute().Top(fz(10)).Left(-splashSlide * (1 - qk)).Opacity(qk).Label("Quaver")
-		ui.Icon(c, splashAstra).FontSize(fz(splashAstraHeight * (0.9 + 0.1*ak))).TextColor(colors.accent).
-			Absolute().Top(0).Left(qw + fz(splashWordGap)).Opacity(ak).Label("Astra")
+		// TODO(mygo 1.0): .Style(style.TextColor(colors.ink)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Left(-splashSlide * (1 - qk)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Style(style.Opacity(qk)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Opacity(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Icon(splashQuaver).Style(style.FontSize(fz(splashQuaverHeight)), style.TextColor(colors.ink), style.Position(style.Absolute), style.Top(fz(10)), style.Left(-splashSlide*(1-qk)), style.Opacity(qk)).Label("Quaver")
+		// TODO(mygo 1.0): .Style(style.FontSize(fz(splashAstraHeight * (0.9 + 0.1*ak)))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Style(style.TextColor(colors.accent)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Left(qw + fz(splashWordGap)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Style(style.Opacity(ak)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Opacity(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Icon(splashAstra).Style(style.FontSize(fz(splashAstraHeight*(0.9+0.1*ak))), style.TextColor(colors.accent), style.Position(style.Absolute), style.Top(0), style.Left(qw+fz(splashWordGap)), style.Opacity(ak)).Label("Astra")
 	})
 }
 
 // splashCredit 是底部的 “Built by Team Quaver”。
-func (a *App) splashCredit(c *ui.Context, now time.Time, colors splashPalette) {
+func (a *App) splashCredit(now time.Time, colors splashPalette) {
 	ck, cmoving := (motion{start: a.splashAt, delay: splashCreditDelay, dur: splashCreditDur, ease: easePage}).at(now)
 	if cmoving {
-		c.AnimationFrame()
+		a.animationFrame()
 	}
-	ui.Text(c, "Built by Team Quaver").FontSize(fz(13)).TextColor(colors.credits).
-		Padding(0, 0, 30, 0).Opacity(ck)
+	// TODO(mygo 1.0): .Style(style.TextColor(colors.credits)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Style(style.Opacity(ck)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Opacity(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Text("Built by Team Quaver").Style(style.FontSize(fz(13)), style.TextColor(colors.credits), style.Padding(0, 0, 30, 0), style.Opacity(ck))
 }

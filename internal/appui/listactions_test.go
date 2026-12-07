@@ -47,6 +47,7 @@ func TestLikedViewLocateAndBackToTop(t *testing.T) {
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	app.initSignals()
 	tester := ui.NewTester(app.View, testWinW, testWinH)
 	tester.Frame()
 	tester.Frame()
@@ -108,6 +109,7 @@ func TestPlaylistViewLocateAndBackToTop(t *testing.T) {
 	app, _, tester := playlistOrderFixture(t, 60, 60)
 	st := app.playlist[77]
 	app.PL.PlayList(st.songs, len(st.songs)-1)
+	app.invalidate()
 	tester.Frame()
 
 	if _, ok := tester.Find("定位到正在播放"); !ok {
@@ -117,17 +119,17 @@ func TestPlaylistViewLocateAndBackToTop(t *testing.T) {
 		t.Fatalf("点击定位钮失败：%v", err)
 	}
 	tester.Advance(40 * time.Millisecond)
-	mid := st.scroll.Y
+	mid := st.scroll.Y()
 	if mid <= 0 {
 		t.Fatal("定位后在 40ms 内没有任何位移")
 	}
 	tester.Advance(1500 * time.Millisecond)
 
-	if st.scroll.Y <= 0 {
+	if st.scroll.Y() <= 0 {
 		t.Fatal("定位后歌单页没有滚动")
 	}
-	if st.scroll.Y <= mid {
-		t.Fatalf("定位是瞬跳：40ms 已到 %.1f（终点 %.1f）", mid, st.scroll.Y)
+	if st.scroll.Y() <= mid {
+		t.Fatalf("定位是瞬跳：40ms 已到 %.1f（终点 %.1f）", mid, st.scroll.Y())
 	}
 	row := mustFind(t, tester, "song 60")
 	if row.Y < topBarH || row.Y+row.H > float32(testWinH-barH) {
@@ -141,12 +143,12 @@ func TestPlaylistViewLocateAndBackToTop(t *testing.T) {
 		t.Fatalf("点击回到顶部失败：%v", err)
 	}
 	tester.Advance(40 * time.Millisecond)
-	mid = st.scroll.Y
+	mid = st.scroll.Y()
 	if mid <= 0 {
 		t.Fatal("回顶是瞬跳：40ms 内已经回到 0")
 	}
 	tester.Advance(1500 * time.Millisecond)
-	if st.scroll.Y > 0.5 {
-		t.Fatalf("回到顶部后页面停在 %.1f，想回到 0", st.scroll.Y)
+	if st.scroll.Y() > 0.5 {
+		t.Fatalf("回到顶部后页面停在 %.1f，想回到 0", st.scroll.Y())
 	}
 }

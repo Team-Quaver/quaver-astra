@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/internal/raster"
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -54,12 +55,12 @@ func TestBlurLevels(t *testing.T) {
 func TestBlurWanted(t *testing.T) {
 	r := scene.Rect{X: 10, Y: 20, W: 200, H: 80}
 	for _, g := range []ui.LinearGradient{
-		{From: ui.RGB(0, 0, 0), Angle: 180},
-		{From: ui.RGB(0, 0, 0), Angle: 0},
-		{From: ui.RGB(0, 0, 0), Angle: 90, Start: 0.2, End: 0.6},
-		{From: ui.RGB(0, 0, 0), Angle: 30},
-		{From: ui.RGBA(0, 0, 0, 0.3), To: ui.RGB(0, 0, 0), Angle: 225},
-		{From: ui.RGB(0, 0, 0), Angle: 180, Start: 0.5, End: 0.5},
+		{From: style.RGB(0, 0, 0), Angle: 180},
+		{From: style.RGB(0, 0, 0), Angle: 0},
+		{From: style.RGB(0, 0, 0), Angle: 90, Start: 0.2, End: 0.6},
+		{From: style.RGB(0, 0, 0), Angle: 30},
+		{From: style.RGBA(0, 0, 0, 0.3), To: style.RGB(0, 0, 0), Angle: 225},
+		{From: style.RGB(0, 0, 0), Angle: 180, Start: 0.5, End: 0.5},
 	} {
 		at0, at1 := 20*float32(g.From.A)/255, 20*float32(g.To.A)/255
 		line := maskLine(r, g)
@@ -96,10 +97,10 @@ func TestBlurWanted(t *testing.T) {
 
 // stripes paints black columns period/2 DIPs wide, period apart, over
 // white: what blurs to gray.
-func stripes(c *ui.Context, period float32) {
-	ui.Box(c).Fill().Background(ui.RGB(255, 255, 255)).Draw(func(p *ui.Painter, r ui.Rect) {
+func stripes(period float32) {
+	ui.Box().Style(filled(style.RGB(255, 255, 255))).Draw(func(p *ui.Painter, r ui.Rect) {
 		for x := float32(0); x < r.W; x += period {
-			p.Fill(ui.Rect{X: r.X + x, Y: r.Y, W: period / 2, H: r.H}, ui.RGB(0, 0, 0), 0)
+			p.Fill(ui.Rect{X: r.X + x, Y: r.Y, W: period / 2, H: r.H}, style.RGB(0, 0, 0), 0)
 		}
 	})
 }
@@ -116,10 +117,10 @@ func contrast(img *image.RGBA, y, x0, x1 int) int {
 }
 
 func TestBlurBlursWhatIsBehind(t *testing.T) {
-	view := func(c *ui.Context) {
-		ui.Box(c).Fill().Children(func() {
-			stripes(c, 2)
-			ui.Box(c).Absolute().Left(0).Top(0).Size(200, 30).Material(Blur{Radius: 4})
+	view := func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			stripes(2)
+			ui.Box().Style(at(0, 0, 200, 30, 0)).Material(Blur{Radius: 4})
 		})
 	}
 	tt := ui.NewTester(view, 200, 60)
@@ -137,11 +138,11 @@ func TestBlurBlursWhatIsBehind(t *testing.T) {
 }
 
 func TestProgressiveBlur(t *testing.T) {
-	view := func(c *ui.Context) {
-		ui.Box(c).Fill().Children(func() {
-			stripes(c, 8)
-			ui.Box(c).Absolute().Left(0).Top(10).Right(0).Height(80).
-				Material(Blur{Radius: 6, Mask: &ui.LinearGradient{From: ui.RGB(0, 0, 0), To: ui.Transparent, Angle: 180}})
+	view := func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			stripes(8)
+			ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(10), style.Right(0), style.Height(80)).
+				Material(Blur{Radius: 6, Mask: &ui.LinearGradient{From: style.RGB(0, 0, 0), To: style.Transparent, Angle: 180}})
 		})
 	}
 	tt := ui.NewTester(view, 100, 100)
@@ -178,7 +179,7 @@ func TestBlurString(t *testing.T) {
 	if s := (Blur{Radius: 12}).String(); s != "blur(12)" {
 		t.Errorf("String: %q", s)
 	}
-	b := Blur{Radius: 8, Mask: &ui.LinearGradient{From: ui.RGB(0, 0, 0), To: ui.Transparent, Angle: 180}}
+	b := Blur{Radius: 8, Mask: &ui.LinearGradient{From: style.RGB(0, 0, 0), To: style.Transparent, Angle: 180}}
 	if s := b.String(); s != "blur(8) mask(100%→0% 180°)" {
 		t.Errorf("String: %q", s)
 	}
@@ -212,14 +213,14 @@ func blurScene() *scene.Scene {
 	for i := range 14 {
 		s.Ops = append(s.Ops, scene.Op{Kind: scene.OpFill, Rect: scene.Rect{Y: float32(i * 10), W: 260, H: 2}, Color: ink})
 	}
-	black := ui.RGB(0, 0, 0)
+	black := style.RGB(0, 0, 0)
 	blurOp(s, scene.Rect{X: 10, Y: 10, W: 90, H: 50}, r4(14), 6, nil, 0)
-	blurOp(s, scene.Rect{X: 110, Y: 0, W: 120, H: 60}, [4]float32{}, 16, &ui.LinearGradient{From: black, To: ui.Transparent, Angle: 180}, 0)
+	blurOp(s, scene.Rect{X: 110, Y: 0, W: 120, H: 60}, [4]float32{}, 16, &ui.LinearGradient{From: black, To: style.Transparent, Angle: 180}, 0)
 	s.Ops = append(s.Ops, scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 20, Y: 70, W: 120, H: 60}, Radii: r4(16)})
-	blurOp(s, scene.Rect{X: 10, Y: 66, W: 140, H: 70}, [4]float32{}, 10, &ui.LinearGradient{From: ui.Transparent, To: black, Angle: 60}, 0)
+	blurOp(s, scene.Rect{X: 10, Y: 66, W: 140, H: 70}, [4]float32{}, 10, &ui.LinearGradient{From: style.Transparent, To: black, Angle: 60}, 0)
 	s.Ops = append(s.Ops, scene.Op{Kind: scene.OpPopClip})
 	blurOp(s, scene.Rect{X: 150.5, Y: 70.25, W: 60, H: 60}, [4]float32{}, 8,
-		&ui.LinearGradient{From: ui.RGBA(0, 0, 0, 0.4), To: black, Angle: 90, Start: 0.3, End: 0.7}, 0.6)
+		&ui.LinearGradient{From: style.RGBA(0, 0, 0, 0.4), To: black, Angle: 90, Start: 0.3, End: 0.7}, 0.6)
 	blurOp(s, scene.Rect{X: 230, Y: 20, W: 70, H: 100}, r4(10), 5, nil, 0)
 	// A hard scroll edge's tone, over the edge of nothing.
 	p2, p3 := blurTone{saturation: 0.25, offset: 0.03, mix: 0.6, color: [3]float32{0.9, 0.95, 1}}.params()
@@ -268,7 +269,7 @@ func BenchmarkBlur(b *testing.B) {
 	for _, bc := range []struct {
 		name string
 		mask *ui.LinearGradient
-	}{{"even", nil}, {"progressive", &ui.LinearGradient{From: ui.RGB(0, 0, 0), To: ui.Transparent, Angle: 180}}} {
+	}{{"even", nil}, {"progressive", &ui.LinearGradient{From: style.RGB(0, 0, 0), To: style.Transparent, Angle: 180}}} {
 		b.Run(bc.name, func(b *testing.B) {
 			s := &scene.Scene{Width: 1360, Height: 720, Clear: scene.Color{R: 255, G: 255, B: 255, A: 255}}
 			colors := []scene.Color{{R: 239, G: 68, B: 68, A: 255}, {R: 245, G: 158, B: 11, A: 255}, {R: 16, G: 185, B: 129, A: 255}, {R: 59, G: 130, B: 246, A: 255}}

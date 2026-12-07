@@ -12,10 +12,12 @@ package main
 import (
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/sfsymbols"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -35,37 +37,51 @@ var missing = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" vi
 // gallery is what the window shows: every name, those the search keeps,
 // and the options chosen.
 type gallery struct {
-	all, shown          []string
-	query, filtered     string
-	grid                ui.GridState
-	size, color, weight int
-	fill, natural       bool
+	all                 []string
+	query               *ui.Signal[string]
+	shown               *ui.Memo[[]entry]
+	size, color, weight *ui.Signal[int]
+	fill, natural       *ui.Signal[bool]
+}
+
+// entry is a name the grid shows, at its place among those shown: the
+// same name may show twice.
+type entry struct {
+	name string
+	i    int
 }
 
 var (
 	weights = [...]sfsymbols.Weight{sfsymbols.Light, sfsymbols.Regular, sfsymbols.Semibold, sfsymbols.Black}
 	sizes   = [...]float32{16, 24, 32, 48}
+	colors  = [...]s.Color{s.Palette.Text, s.Palette.Accent, s.Palette.TextMuted}
+
+	page    = s.Of(s.Width(s.Fill), s.Height(s.Fill))
+	toolbar = s.Of(s.Direction(s.Horizontal), s.Gap(12), s.Padding(16), s.Align(s.Center))
+	muted   = s.TextColor(s.Palette.TextMuted)
+	grid    = s.Of(s.Grow(1), s.Gap(10), s.Padding(0, 16, 16, 16))
+	cell    = s.Of(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Padding(6), s.Radius(8),
+		s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
+	stage = s.Of(s.Height(48), s.Align(s.Center), s.Justify(s.Center))
+	// The cell's width, with long names ending in an ellipsis: the
+	// tooltip shows them whole.
+	caption = s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.AlignSelf(s.Stretch), s.TextAlign(s.Center), s.MaxLines(1))
 )
 
 func newGallery(names []string) *gallery {
 	if len(names) == 0 {
 		names = fewNames
 	}
-	return &gallery{all: names, shown: names, size: 1, weight: 1}
+	g := &gallery{all: names, query: ui.NewSignal(""), size: ui.NewSignal(1), color: ui.NewSignal(0), weight: ui.NewSignal(1),
+		fill: ui.NewSignal(false), natural: ui.NewSignal(false)}
+	g.shown = ui.NewMemoFunc(func() []entry { return g.filter(g.query.Get()) }, slices.Equal[[]entry])
+	return g
 }
 
-// filter keeps the names that hold every word of the query.
-func (g *gallery) filter() {
-	if g.query == g.filtered {
-		return
-	}
-	g.filtered = g.query
-	words := strings.Fields(strings.ToLower(g.query))
-	if len(words) == 0 {
-		g.shown = g.all
-		return
-	}
-	g.shown = nil
+// filter returns the names that hold every word of query.
+func (g *gallery) filter(query string) []entry {
+	words := strings.Fields(strings.ToLower(query))
+	var shown []entry
 	for _, n := range g.all {
 		keep := true
 		for _, w := range words {
@@ -75,48 +91,44 @@ func (g *gallery) filter() {
 			}
 		}
 		if keep {
-			g.shown = append(g.shown, n)
+			shown = append(shown, entry{n, len(shown)})
 		}
 	}
+	return shown
 }
 
-func (g *gallery) view(c *ui.Context) {
-	t := c.Theme()
-	g.filter()
-	size := sizes[g.size]
-	col := [...]ui.Color{t.Text, t.Accent, t.TextMuted}[g.color]
-	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).Wrap().Gap(12).Padding(16).AlignItems(ui.Center).Children(func() {
-			ui.SearchField(c, &g.query).Label("Search symbols").Width(220)
-			ui.Segmented(c, &g.size, "16", "24", "32", "48").Label("Size")
-			ui.Segmented(c, &g.color, "Text", "Accent", "Muted").Label("Color")
-			ui.Segmented(c, &g.weight, "Light", "Regular", "Semibold", "Black").Label("Weight")
-			ui.Checkbox(c, &g.fill, "Fill")
-			ui.Checkbox(c, &g.natural, "Natural size")
-			ui.Text(c, fmt.Sprintf("%d of %d symbols", len(g.shown), len(g.all))).TextColor(t.TextMuted)
+func (g *gallery) view() {
+	ui.Column().Style(page).Children(func() {
+		ui.Row().Style(toolbar).Children(func() {
+			ui.TextInput(g.query).Placeholder("Search").Label("Search symbols").Style(s.Width(220))
+			ui.Segmented(g.size, "16", "24", "32", "48").Label("Size")
+			ui.Segmented(g.color, "Text", "Accent", "Muted").Label("Color")
+			ui.Segmented(g.weight, "Light", "Regular", "Semibold", "Black").Label("Weight")
+			ui.Checkbox(g.fill, "Fill")
+			ui.Checkbox(g.natural, "Natural size")
+			ui.Text(func() string { return fmt.Sprintf("%d of %d symbols", len(g.shown.Get()), len(g.all)) }).Style(muted)
 			if !sfsymbols.Available() {
-				ui.Text(c, "This system has no SF Symbols").TextColor(t.TextMuted)
+				ui.Text("This system has no SF Symbols").Style(muted)
 			}
 		})
-		ui.GridView(c, &g.grid, len(g.shown), 132, 100, func(i int) {
-			name := g.shown[i]
-			ui.Column(c).Grow(1).Center().Gap(10).Padding(6).Radius(t.Radius).
-				Background(t.Surface).Border(1, t.Border).Tooltip(name).Children(func() {
-				ui.Column(c).Height(48).Center().Children(func() {
-					s := sfsymbols.Symbol(c, name).Size(size).Color(col).Weight(weights[g.weight]).Fallback(missing)
-					if g.fill {
-						s.Fill()
-					}
-					if g.natural {
-						s.Natural()
-					}
+		ui.GridView(g.shown, func(e entry) entry { return e }, func(e entry, _ ui.ListRow) {
+			ui.Column().Style(cell).Tooltip(e.name).Children(func() {
+				ui.Column().Style(stage).Children(func() {
+					// The symbol is made again as an option changes.
+					ui.Dynamic(func() {
+						s := sfsymbols.Symbol(e.name).Size(sizes[g.size.Get()]).Color(colors[g.color.Get()]).
+							Weight(weights[g.weight.Get()]).Fallback(missing)
+						if g.fill.Get() {
+							s.Fill()
+						}
+						if g.natural.Get() {
+							s.Natural()
+						}
+					})
 				})
-				// The cell's width, with long names ending in an ellipsis: the
-				// tooltip shows them whole.
-				ui.Text(c, name).FontSize(11).TextColor(t.TextMuted).
-					AlignSelf(ui.Stretch).TextAlign(ui.Center).MaxLines(1)
+				ui.Text(e.name).Style(caption)
 			})
-		}).Grow(1).Gap(10).Padding(0, 16, 16)
+		}).CellSize(132, 100).Style(grid)
 	})
 }
 

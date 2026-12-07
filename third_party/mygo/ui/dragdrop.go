@@ -1,604 +1,659 @@
 package ui
 
 import (
-	"slices"
-	"sync"
-	"sync/atomic"
+	"errors"
+	"image"
+	"time"
 
-	"github.com/egoist/mygo/internal/scene"
-	"github.com/egoist/mygo/internal/text"
+	"github.com/egoist/mygo/internal/raster"
 	"github.com/egoist/mygo/transfer"
 )
 
-// Elements drag values to others within a window: Drag makes an element
-// the source of a value, which a press moving a few DIPs starts dragging,
-// with a copy of the element following the pointer; Drop and DragOver make
-// an element take values of a type, the innermost under the pointer taking
-// them. Escape gives up a drag. Lists and grids reorder their rows by
-// dragging them (ListState.Reorder, GridState.Reorder), and lists drag
-// them out for other elements to take (ListState.DragRows).
+// Elements drag what they stand for out of themselves once the pointer
+// pressing them moves a few DIPs: a value to elements of the window that
+// take its type (Drag, OnDrop), with a copy of the element following the
+// pointer, or data to other apps and windows (DragData, OnDataDrop),
+// which the system drags with a picture of the element. A press that
+// drags is no click. Escape gives up a drag.
 
-// dragStart is how far the pointer moves pressing a source before it
-// drags it.
+// dragStart is how far the pointer pressing a source moves before it
+// drags.
 const dragStart = 4
-
-// valueDrag is a value being dragged: the element dragging it, the value,
-// where the pointer pressed the element, the element taking it under the
-// pointer, and the source's element in the frame, for its copy. ghost
-// is a copy of the source as it first showed, which follows the pointer
-// once the frame builds the source no more, as a view it was in went.
-type valueDrag struct {
-	src      uint64
-	value    any
-	offX     float32
-	offY     float32
-	over     uint64
-	elem     *node
-	ghost    *node
-	canceled bool
-	native   bool
-	// count is how many things the value stands for, as rows dragged
-	// (countedDrag), for the badge beside the pointer.
-	count int
-	// label, when set (ListState.DragLabel), is what follows the pointer
-	// in place of a copy of the element.
-	label string
-}
 
 // Drag makes the element the source of value, dragged within the window
 // once the pointer pressing the element moves a few DIPs: a copy of the
-// element follows the pointer, and the element taking the value under it
-// gets it when the pointer is released (Drop). A press dragging is no
-// click. Dragging reports the drag.
-func (e *node) Drag(value any) *node {
-	e.flags |= flagDraggable | flagHover
-	e.st.dragValue = value
-	if d := e.c.rt.drag; d != nil && d.src == e.id {
-		d.elem = e
-		// The value as the frame has it, as of rows that moved.
-		if !d.native {
-			d.value = value
+// element follows the pointer, and the innermost element taking values of
+// its type under it (OnDrop) gets it as the pointer is released. With
+// DragData too, the value goes to the elements taking its type in the
+// app's other windows, through the system's drag.
+func (el Element) Drag(value any) Element {
+	if s := el.dragSource(); s != nil {
+		s.value, s.valueFn = value, nil
+	}
+	return el
+}
+
+// DragFrom is Drag with the value value returns as the drag starts, as
+// the rows chosen in a list; nil drags nothing.
+func (el Element) DragFrom(value func() any) Element {
+	if s := el.dragSource(); s != nil {
+		s.value, s.valueFn = nil, value
+	}
+	return el
+}
+
+// DragData makes the element a source of data the system drags, to other
+// apps and windows, once the pointer pressing it moves a few DIPs. The
+// default operation is copy and the default picture the element as it
+// shows.
+func (el Element) DragData(data transfer.Data, options ...transfer.DragOptions) Element {
+	return el.DragDataFrom(func() transfer.Data { return data }, options...)
+}
+
+// DragDataFrom is DragData with the data data returns as the drag starts,
+// as a changing selection. data and options.Done run on the main thread.
+// See transfer.Lazy for deferring individual serialized representations.
+func (el Element) DragDataFrom(data func() transfer.Data, options ...transfer.DragOptions) Element {
+	if data == nil {
+		panic("ui: nil drag data source")
+	}
+	if len(options) > 1 {
+		panic("ui: DragData expects at most one options value")
+	}
+	if s := el.dragSource(); s != nil {
+		s.data = data
+		s.options = transfer.DragOptions{}
+		if len(options) == 1 {
+			s.options = options[0]
 		}
 	}
-	return e
+	return el
 }
 
-// dragFrom makes the element the source of a value that value returns as
-// the drag starts, as the rows chosen in a list.
-func (e *node) dragFrom(value func() any) *node {
-	e.flags |= flagDraggable | flagHover
-	e.st.dragFn = value
-	if d := e.c.rt.drag; d != nil && d.src == e.id {
-		d.elem = e
+// OnDragMissed runs fn with where, in the window, the value the element
+// drags (Drag) was let go over no element taking it: outside the window
+// when it was let go past its edge, as to tear a tab out into a window of
+// its own. A drag given up with Escape is not missed.
+func (el Element) OnDragMissed(fn func(at Point)) Element {
+	if s := el.dragSource(); s != nil {
+		s.missed = fn
 	}
-	return e
+	return el
 }
 
-// DragMissed reports, in the frame after, that the value the element
-// drags (Drag) was let go over no element taking it, and where, in the
-// window's coordinates: outside the window when it was let go past its
-// edge, as to tear a tab out into a window of its own. A drag given up,
-// with Escape, is not missed.
-func (e *node) DragMissed() (Point, bool) {
-	if !e.hasState() || !e.st.dragMissed {
-		return Point{}, false
+// OnDragging runs fn with true as the element starts dragging what it
+// stands for (Drag, DragData), and with false as the drag ends.
+func (el Element) OnDragging(fn func(bool)) Element {
+	if s := el.dragSource(); s != nil {
+		s.dragging = fn
 	}
-	e.c.rt.consumed = true
-	return Point{e.st.missX, e.st.missY}, true
+	return el
 }
 
-// Dragging reports whether the element is dragging its value (Drag), or
-// the pointer is dragging the element (Draggable).
-func (e *node) Dragging() bool {
-	if !e.hasState() {
-		return false
-	}
-	if d := e.c.rt.drag; d != nil && d.src == e.id && !d.canceled {
-		return true
-	}
-	return e.st.pressed && !e.disabled() && e.st.dragRec.dragged(e.c.rt, e.st)
+// dragSource is what an element drags.
+type dragSource struct {
+	gen      uint32
+	value    any
+	valueFn  func() any
+	data     func() transfer.Data
+	options  transfer.DragOptions
+	missed   func(Point)
+	dragging func(bool)
 }
 
-// Drop makes e take values of type T dragged within the window (Element.Drag)
-// and returns the value dropped on it since the last frame.
-//
-//	if f, ok := ui.Drop[*File](folder); ok {
-//		app.move(f, dir)
-//	}
-func coreDrop[T any](e *node) (T, bool) {
-	var zero T
-	e.takes(func(v any) bool { _, ok := v.(T); return ok })
-	if v, ok := e.st.droppedValue.(T); ok && e.st.hasDropped {
-		e.c.rt.consumed = true
-		return v, true
-	}
-	return zero, false
+// dragger follows the drags of a window's sources.
+type dragger struct {
+	e       *engine
+	sources map[nodeID]*dragSource
+	// The press of a source: src, and where the pointer pressed it.
+	src  nodeID
+	gen  uint32
+	from Point
+	// active is the drag going on.
+	active *valueDrag
+	// at is where the pointer drags it, and scrolling cancels the step
+	// of the container it scrolls near an edge (autoScroll).
+	at        Point
+	scrolling func()
 }
 
-// DragOver makes e take values of type T dragged within the window, as
-// Drop does, and returns the value dragged over it, for showing it would
-// take it.
-func coreDragOver[T any](e *node) (T, bool) {
-	var zero T
-	e.takes(func(v any) bool { _, ok := v.(T); return ok })
-	if in := e.c.rt.incoming; in != nil && e.c.rt.dataOver == e.id {
-		v, ok := in.Local.(T)
-		return v, ok
-	}
-	d := e.c.rt.drag
-	if d == nil || d.canceled || d.over != e.id {
-		return zero, false
-	}
-	v, ok := d.value.(T)
-	return v, ok
-}
-
-// takes makes e take the values accepts takes, as well as those it took
-// already this pass: one element takes several types, as a folder takes
-// files and a favorite moved among others.
-func (e *node) takes(accepts func(any) bool) {
-	e.flags |= flagValueDrop
-	if prev := e.st.accepts; prev != nil {
-		e.st.accepts = func(v any) bool { return prev(v) || accepts(v) }
-		return
-	}
-	e.st.accepts = accepts
-}
-
-// valueTarget returns the innermost element at (x, y) taking value. Rows
-// of a list being reordered keep the list as their target while the
-// pointer is above or below it, or over what covers its ends, as a bar
-// floating over them: the rows go to its first or last place. Beside the
-// list, as over a sidebar, they have none.
-func (rt *engine) valueTarget(x, y float32, value any) uint64 {
-	for _, id := range rt.hitChain(x, y) {
-		if s := rt.states[id]; takesValue(s, value) {
-			return id
-		}
-	}
-	if d, ok := value.(*rowDrag); ok && d.s.frame.e != nil {
-		if s := rt.states[d.s.frame.e.id]; takesValue(s, value) {
-			if lx, _ := s.local(x, y); lx >= 0 && lx < s.w {
-				return s.id
-			}
-		}
-	}
-	return 0
-}
-
-// takesValue reports whether s takes value dropped on it.
-func takesValue(s *state, value any) bool {
-	return s != nil && s.flags&flagValueDrop != 0 && s.flags&flagDisabled == 0 && s.accepts != nil && s.accepts(value)
-}
-
-// dragMove starts dragging the source pressed once the pointer moved
-// far enough, and follows the element under it.
-func (rt *engine) dragMove(x, y float32) {
-	s := rt.pressed
-	if s == nil || rt.pressButton != 0 {
-		return
-	}
-	var v countedDrag
-	handed := false
-	if !s.drags() {
-		if s, v = rt.handPress(x, y); s == nil {
-			return
-		}
-		handed = true
-	}
-	d := rt.drag
-	if d == nil {
-		px, py := s.world.Point(s.x+s.pressX, s.y+s.pressY)
-		dx, dy := x-px, y-py
-		if dx*dx+dy*dy < dragStart*dragStart {
-			return
-		}
-		if !handed {
-			v = s.valueToDrag()
-		}
-		if v.value == nil && s.dataSource == nil {
-			return
-		}
-		d = &valueDrag{src: s.id, value: v.value, offX: s.pressX, offY: s.pressY, count: v.n, label: v.label}
-		rt.drag = d
-		if src := s.dataSource; src != nil {
-			d.native = true
-			options := src.options
-			if options.Preview == nil {
-				options.Preview, options.Hotspot = rt.dataPreview(s)
-			}
-			done := options.Done
-			options.Done = func(result transfer.Result) {
-				rt.drag = nil
-				if p := rt.pressed; p != nil {
-					p.pressed = false
-					rt.pressed = nil
-				}
-				rt.clearDataOver()
-				if !rt.closed {
-					rt.requestFrame()
-				}
-				if done != nil {
-					done(result)
-				}
-			}
-			if err := rt.host.startDataDrag(src.data(), v.value, options, x*rt.zoomFactor(), y*rt.zoomFactor()); err != nil {
-				options.Done(transfer.Result{Err: err})
-			}
-			return
-		}
-	}
-	if d.native {
-		return
-	}
-	if d.canceled {
-		return
-	}
-	d.over = rt.valueTarget(x, y, d.value)
-	rt.requestFrame()
-}
-
-// valueToDrag is the value a press on the element drags, with how many
-// things it stands for and its label: a nil value for none, as for a row
-// DragRows leaves out.
-func (s *state) valueToDrag() countedDrag {
-	value := s.dragValue
-	if s.dragFn != nil {
-		value = s.dragFn()
-	}
-	if c, ok := value.(countedDrag); ok {
-		return c
-	}
-	return countedDrag{value: value}
-}
-
-// countedDrag is a value a source drags with how many things it stands
-// for, as a list's rows or a grid's items, and what names them
-// (ListState.DragLabel): the drag carries the value alone, and shows the
-// number and the label.
-type countedDrag struct {
+// valueDrag is what is dragged.
+type valueDrag struct {
+	src   nodeID
+	gen   uint32
 	value any
-	n     int
-	label string
+	// shower shows more of it than the copy of its source, when it does
+	// (dragShower).
+	shower dragShower
+	// off is where the pointer pressed the source, in its box; native
+	// says the system drags it.
+	off    Point
+	native bool
+	// kept says its source went as it was dragged, which keep keeps out
+	// of the tree until the drag ends, for its copy to follow the pointer.
+	kept bool
 }
 
-// drags reports whether the element drags a value (Drag, a list's rows,
-// DragData).
-func (s *state) drags() bool {
-	return s.dragValue != nil || s.dragFn != nil || s.dataSource != nil
+// shownValue is a value dragged with what shows of it beyond the copy of
+// its source, as the rows a list drags out with their number: a source's
+// DragFrom returns one, and the elements taking it get value.
+type shownValue struct {
+	value  any
+	shower dragShower
 }
 
-// pressDragger returns the element around target, the one pressed, that
-// drags a value, as a list's row around a button, when target only takes
-// clicks: one taking the pointer's moves (a text, a slider, a value of its
-// own to drag) keeps them.
-func pressDragger(rt *engine, chain []uint64, target *state) uint64 {
-	if target.drags() || target.flags&(flagEditable|flagSelectable|flagDraggable|flagTrackPointer) != 0 {
-		return 0
+// copyless is a dragShower that shows in place of the copy of the source
+// while noCopy says so, as the label of rows a list drags out.
+type copyless interface{ noCopy() bool }
+
+// dragSource returns the element's record, made the first time.
+func (el Element) dragSource() *dragSource {
+	id := el.node()
+	if id == 0 {
+		return nil
 	}
-	inside := false
-	for _, id := range chain {
-		s := rt.states[id]
-		switch {
-		case s == nil:
-		case s == target:
-			inside = true
-		case inside && s.flags&flagDisabled == 0 && s.drags():
-			return id
-		}
+	e := el.c.e
+	d, ok := e.gesture.(*dragger)
+	if !ok {
+		d = &dragger{e: e, sources: map[nodeID]*dragSource{}}
+		e.gesture = d
 	}
-	return 0
+	s := d.sources[id]
+	if s == nil || s.gen != el.gen {
+		s = &dragSource{gen: el.gen}
+		d.sources[id] = s
+	}
+	return s
 }
 
-// handPress gives the press to the element around the one pressed that
-// drags a value, once the pointer moves as far as starts a drag: the
-// element pressed has no click then. It returns that element with the
-// value it drags, or nil. An element with nothing to drag from there, as
-// a row DragRows leaves out, leaves the element pressed its press, and
-// its click.
-func (rt *engine) handPress(x, y float32) (*state, countedDrag) {
-	s, a := rt.pressed, rt.states[rt.pressDragger]
-	if a == nil || rt.drag != nil || !a.drags() {
-		return nil, countedDrag{}
+// source returns the record of id, nil when it has none or is disabled.
+func (d *dragger) source(id nodeID) *dragSource {
+	s := d.sources[id]
+	if s == nil {
+		return nil
 	}
-	px, py := s.world.Point(s.x+s.pressX, s.y+s.pressY)
-	if dx, dy := x-px, y-py; dx*dx+dy*dy < dragStart*dragStart {
-		return nil, countedDrag{}
+	n := d.e.n(id)
+	if n.gen != s.gen || n.flags&flagRemoved != 0 {
+		delete(d.sources, id)
+		return nil
 	}
-	v := a.valueToDrag()
-	if v.value == nil && a.dataSource == nil {
-		rt.pressDragger = 0
-		return nil, countedDrag{}
+	if n.flags&flagDisabled != 0 {
+		return nil
 	}
-	rt.pressed, rt.pressDragger = a, 0
-	s.pressed = false
-	a.pressed, a.pressButton, a.pressMods, a.pressPending = true, s.pressButton, s.pressMods, true
-	a.pressX, a.pressY = a.local(px, py)
-	a.drag.reset(rt.now(), px, py)
-	return a, v
+	return s
 }
 
-// retarget makes the element taking the value dragged under a pointer
-// that did not move, as one the frame moved there or built anew in a view
-// that just showed, the one the value is over, and builds the frame anew
-// for it to show it.
-func (rt *engine) retarget() {
-	d := rt.drag
-	if d == nil || d.native || d.canceled || !rt.pointerIn {
+// press notes the source around what the pointer pressed at p: unless an
+// element inside it follows the pointer's moves itself, as a text input
+// or a slider, the source drags once the pointer moves.
+func (d *dragger) press(p Point, button int) {
+	d.src = 0
+	if button != 0 || d.active != nil {
 		return
 	}
-	if t := rt.valueTarget(rt.pointerX, rt.pointerY, d.value); t != d.over {
-		d.over = t
-		rt.askBuild()
+	e := d.e
+	for id := e.deepHit(p); id != 0; id = e.n(id).parent {
+		if d.source(id) != nil {
+			d.src, d.gen, d.from = id, e.n(id).gen, p
+			return
+		}
+		if e.n(id).flags&flagTextInput != 0 {
+			return
+		}
+		if x := e.ext[id]; x != nil && x.onPointer != nil {
+			return
+		}
 	}
 }
 
-// dragEnd drops the value dragged on the element taking it under the
-// pointer, and reports whether a drag ended, which is no click.
-func (rt *engine) dragEnd() bool {
-	d := rt.drag
-	if d == nil {
-		return false
-	}
-	if d.native {
+// move starts dragging the source pressed once the pointer moved far
+// enough, and follows the element taking the value under it.
+func (d *dragger) move(p Point) bool {
+	e := d.e
+	if a := d.active; a != nil {
+		if !a.native {
+			d.over(p)
+			if s := a.shower; s != nil {
+				e.handle(func() { s.dragMove(p) })
+			}
+			d.autoScroll(p)
+			// The copy under the pointer paints over the window anew.
+			e.mark(e.root, dirtyPaint)
+		}
 		return true
 	}
-	rt.drag = nil
-	if !d.canceled {
-		if t := rt.states[rt.valueTarget(rt.pointerX, rt.pointerY, d.value)]; t != nil {
-			t.droppedValue, t.hasDropped = d.value, true
-			t.dropX, t.dropY = rt.pointerX, rt.pointerY
-		} else if s := rt.states[d.src]; s != nil {
-			s.dragMissed, s.missX, s.missY = true, rt.pointerX, rt.pointerY
+	if d.src == 0 {
+		return false
+	}
+	if dx, dy := p.X-d.from.X, p.Y-d.from.Y; dx*dx+dy*dy < dragStart*dragStart {
+		return false
+	}
+	id := d.src
+	d.src = 0
+	s := d.source(id)
+	if s == nil || !e.alive(id, d.gen) {
+		return false
+	}
+	value := s.value
+	if s.valueFn != nil {
+		e.handle(func() { value = s.valueFn() })
+	}
+	shower, _ := value.(dragShower)
+	if w, ok := value.(*shownValue); ok {
+		value, shower = w.value, w.shower
+	}
+	if value == nil && s.data == nil {
+		return false
+	}
+	// The press drags: the element pressed has no click.
+	e.cancelPress(p)
+	r := e.absRect(id)
+	a := &valueDrag{src: id, gen: d.gen, value: value, shower: shower, off: Point{d.from.X - r.X, d.from.Y - r.Y}}
+	d.active = a
+	if s.dragging != nil {
+		e.handle(func() { s.dragging(true) })
+	}
+	if s.data == nil {
+		d.over(p)
+		if s := a.shower; s != nil {
+			e.handle(func() { s.dragMove(p) })
+		}
+		d.autoScroll(p)
+		e.mark(e.root, dirtyPaint)
+		return true
+	}
+	a.native = true
+	var data transfer.Data
+	e.handle(func() { data = s.data() })
+	options := s.options
+	if options.Preview == nil {
+		options.Preview, options.Hotspot = e.preview(id, d.from)
+	}
+	done := options.Done
+	options.Done = func(result transfer.Result) {
+		if d.active == a {
+			d.end(a)
+		}
+		if done != nil {
+			e.handle(func() { done(result) })
 		}
 	}
-	rt.requestFrame()
+	h, ok := e.host.(dataDragHost)
+	var err error = errNoDataDrag
+	if ok {
+		at := e.windowPoint(p)
+		err = h.startDataDrag(data, value, options, at.X, at.Y)
+	}
+	if err != nil {
+		options.Done(transfer.Result{Err: err})
+	}
 	return true
 }
 
-// dragCancel gives up the drag, as Escape does.
-func (rt *engine) dragCancel() bool {
-	if d := rt.drag; d != nil && !d.canceled {
-		if d.native {
-			rt.host.cancelDataDrag()
-			return true
+// dragShower is a value dragged within the window that shows more than
+// the copy of its source as it is dragged: rows a list reorders, which
+// show where they would go, and scroll it near its edges.
+type dragShower interface {
+	// dragMove follows the pointer at p, in the window; dragPaint paints
+	// above the window and the copy; dragEnd ends the drag.
+	dragMove(p Point)
+	dragPaint(p *Painter)
+	dragEnd()
+}
+
+// errNoDataDrag is the error of a drag of data where the window drags
+// none.
+var errNoDataDrag = errors.New("ui: the window drags no data")
+
+// over makes the element taking the value dragged at p the one it is
+// over.
+func (d *dragger) over(p Point) {
+	e := d.e
+	dr := e.madeDrops()
+	if dr == nil {
+		return
+	}
+	id, r := d.target(dr, p)
+	entered := id != dr.valueOver
+	d.setOver(id, d.active.value)
+	if id != 0 {
+		dr.moved(r, d.active.value, p, entered)
+	}
+}
+
+// target returns the element taking the value dragged at p, and its
+// record: the innermost under p, or else the one its shower keeps.
+func (d *dragger) target(dr *drops, p Point) (nodeID, *dropRecord) {
+	a := d.active
+	takes := func(r *dropRecord) bool { return r.takesValue(a.value) }
+	id, r := dr.at(p, takes)
+	if k, ok := a.shower.(targetKeeper); ok && id == 0 {
+		if t := k.keeps(p); t != 0 {
+			if r = dr.record(t); r != nil && takes(r) {
+				return t, r
+			}
 		}
-		d.canceled, d.over = true, 0
-		rt.requestFrame()
+	}
+	return id, r
+}
+
+// targetKeeper is a dragShower whose value goes on to the element keeps
+// returns when nothing under p takes it, 0 for none: rows a list reorders
+// keep it as their target above or below it, or over a bar covering its
+// end.
+type targetKeeper interface{ keeps(p Point) nodeID }
+
+// reover finds the element taking the value dragged within the window
+// under the pointer after a frame moved things, as one made under a
+// pointer standing still.
+func (d *dragger) reover() {
+	if a := d.active; a != nil && !a.native {
+		d.over(d.e.pointer)
+	}
+}
+
+// setOver makes id the element the value v is dragged over.
+func (d *dragger) setOver(id nodeID, v any) {
+	dr := d.e.madeDrops()
+	if dr == nil || dr.valueOver == id {
+		return
+	}
+	tell := func(id nodeID, in bool) {
+		if r := dr.record(id); r != nil {
+			for _, t := range r.values {
+				if t.over != nil && t.takes(v) {
+					d.e.handle(func() { t.over(v, in) })
+				}
+			}
+		}
+	}
+	was := dr.valueOver
+	dr.valueOver = id
+	tell(was, false)
+	tell(id, true)
+}
+
+// release drops the value dragged on the element taking it under the
+// pointer, and reports whether a drag ended, which is no click.
+func (d *dragger) release(p Point, canceled bool) bool {
+	d.src = 0
+	a := d.active
+	if a == nil {
+		return false
+	}
+	if a.native {
+		return true // the system's drag ends it (Done)
+	}
+	e := d.e
+	var target *dropRecord
+	if dr := e.madeDrops(); dr != nil && !canceled {
+		_, target = d.target(dr, p)
+	}
+	s := d.source(a.src)
+	d.end(a)
+	switch {
+	case canceled:
+	case target != nil:
+		for _, t := range target.values {
+			if t.drop != nil && t.takes(a.value) {
+				e.handle(func() { t.drop(a.value, p) })
+				break
+			}
+		}
+	case s != nil && s.missed != nil:
+		e.handle(func() { s.missed(p) })
+	}
+	return true
+}
+
+// end ends the drag a.
+func (d *dragger) end(a *valueDrag) {
+	e := d.e
+	d.active = nil
+	if d.scrolling != nil {
+		d.scrolling()
+		d.scrolling = nil
+	}
+	if s := a.shower; s != nil {
+		e.handle(s.dragEnd)
+	}
+	d.setOver(0, a.value)
+	if dr := e.madeDrops(); dr != nil {
+		// The system's drag over the window, which this one is, ends with
+		// it, and so does its scrolling.
+		dr.stopEdge()
+		dr.clearData()
+	}
+	if s := d.source(a.src); s != nil && s.dragging != nil {
+		e.handle(func() { s.dragging(false) })
+	}
+	if a.kept {
+		e.retire(a.src)
+	}
+	if !e.closed {
+		e.wake()
+		e.mark(e.root, dirtyPaint)
+	}
+}
+
+// keep keeps id, the source of the value dragged within the window, which
+// goes as it is dragged, out of the tree until the drag ends, for its copy
+// to follow the pointer: it reports whether it did. The system's drag of
+// data of a source going is given up.
+func (d *dragger) keep(id nodeID) bool {
+	a := d.active
+	if a == nil || a.src != id || a.gen != d.e.n(id).gen {
+		return false
+	}
+	if a.native {
+		// The system's drag of a source gone is given up.
+		d.escape()
+		return false
+	}
+	d.e.detach(id)
+	d.e.gone(id)
+	a.kept = true
+	return true
+}
+
+// escape gives up the drag going on.
+func (d *dragger) escape() bool {
+	a := d.active
+	if a == nil {
+		return false
+	}
+	if a.native {
+		if h, ok := d.e.host.(dataDragHost); ok {
+			h.cancelDataDrag()
+		}
 		return true
 	}
-	return false
+	d.end(a)
+	return true
 }
 
-// dragScroll scrolls the scroll container under the pointer while a value
-// or native transfer is dragged near one of its edges, faster nearer to it.
-func (rt *engine) dragScroll() {
-	d := rt.drag
-	// A native source may still be alive after leaving this window. Only
-	// its destination events (incoming) tell us it is over this window.
-	if rt.incoming == nil && (d == nil || d.canceled || d.native) {
+// paint paints a copy of the element dragging its value under the
+// pointer, above the rest. The copy paints the element's nodes anew,
+// which then paint anew in the next frame too.
+func (d *dragger) paint(p *Painter) {
+	a := d.active
+	e := d.e
+	if a == nil || a.native || !e.alive(a.src, a.gen) || !e.shown(a.src) {
 		return
 	}
-	chain := rt.hitChain(rt.pointerX, rt.pointerY)
-	var s *state
-	for _, id := range chain {
-		if st := rt.states[id]; st != nil && st.flags&flagScrollY != 0 {
-			s = st
-			break
+	n := e.n(a.src)
+	at := Point{e.pointer.X - a.off.X, e.pointer.Y - a.off.Y}
+	saved, savedClip := p.opacity, p.clip
+	p.opacity, p.clip, p.copying = 0.75, Rect{0, 0, e.width, e.height}, true
+	if c, ok := a.shower.(copyless); !ok || !c.noCopy() {
+		p.node(a.src, at.X-n.x, at.Y-n.y, [3]int32{}, [3]int32{}, false)
+	}
+	p.opacity, p.copying = saved, false
+	if s := a.shower; s != nil {
+		s.dragPaint(p)
+	}
+	p.clip = savedClip
+	e.taint(a.src)
+}
+
+// taint has id and what is inside it paint anew in the next frame,
+// without asking for one, as what it painted last is not where the node
+// keeps it.
+func (e *engine) taint(id nodeID) {
+	var walk func(nodeID)
+	walk = func(id nodeID) {
+		n := e.n(id)
+		n.dirty |= dirtyPaint | dirtyPaint<<16
+		for c := n.first; c != 0; c = e.n(c).next {
+			walk(c)
 		}
 	}
-	// A list's rows keep it as their target off it, above or below it or
-	// over a bar covering its end (valueTarget): it scrolls on there, as
-	// it does while rows are chosen dragging (scrollDragSelect).
-	if d != nil && !d.native && !d.canceled && d.over != 0 && !slices.Contains(chain, d.over) {
-		if o := rt.states[d.over]; o != nil && o.flags&flagScrollY != 0 {
-			s = o
-		}
-	}
-	if s == nil {
-		return
-	}
-	// The edges are those of the part not under the bars the scroll bars
-	// keep clear of (ScrollbarInsets), which the pointer reaches.
-	_, y := s.local(rt.pointerX, rt.pointerY)
-	dy := dragScrollSpeed(y-s.barInset[0], s.h-s.barInset[0]-s.barInset[2])
-	if dy != 0 && scrollBy(s, 0, dy) {
-		rt.animating = true
-		// The element under the pointer changes as the content moves.
-		if d != nil && !d.native && !d.canceled {
-			d.over = rt.valueTarget(rt.pointerX, rt.pointerY, d.value)
-		}
+	walk(id)
+	for p := e.n(id).parent; p != 0; p = e.n(p).parent {
+		e.n(p).dirty |= dirtyPaint << 16
 	}
 }
 
-// paintDrag paints a copy of the element dragging its value under the
-// pointer, above the rest, or the label of the rows a list drags
-// (ListState.DragLabel) beside it.
-func (rt *engine) paintDrag(p *Painter, w, h float32) {
-	d := rt.drag
-	if d == nil || d.canceled || d.native {
+// cancelPress ends the press of the element pressed without a click, as
+// a drag takes it.
+func (e *engine) cancelPress(p Point) {
+	id := e.pressed
+	if id == 0 {
 		return
 	}
-	e := d.elem
-	if e == nil {
-		e = d.ghost
+	e.pressed = 0
+	e.setState(id, statePressed, false)
+	if e.n(id).flags&flagRemoved == 0 {
+		e.pointerTo(id, PointerCancel, p, 0, 0)
 	}
-	if e == nil || e.c == nil {
+}
+
+// preview returns a picture of id as the last frame shows it, at most
+// 512 DIPs square, and the point of it at at, for the system to drag: of
+// the box it shows in, as its poses move, scale and turn it.
+func (e *engine) preview(id nodeID, at Point) (image.Image, image.Point) {
+	r := e.shownBox(id)
+	w, h := min(int(r.W), 512), min(int(r.H), 512)
+	if w <= 0 || h <= 0 || e.prev == nil || e.prev.Width <= 0 {
+		return nil, image.Point{}
+	}
+	var rr raster.Renderer
+	rr.Render(e.prev)
+	defer rr.Release()
+	m := &rr.Image
+	s := e.scale
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			px, py := int((r.X+float32(x))*s), int((r.Y+float32(y))*s)
+			if px < 0 || py < 0 || px >= m.W || py >= m.H {
+				continue
+			}
+			i, j := (py*m.W+px)*4, (y*w+x)*4
+			img.Pix[j], img.Pix[j+1], img.Pix[j+2], img.Pix[j+3] = m.Pix[i+2], m.Pix[i+1], m.Pix[i], m.Pix[i+3]
+		}
+	}
+	return img, image.Pt(min(max(int(at.X-r.X), 0), w-1), min(max(int(at.Y-r.Y), 0), h-1))
+}
+
+// autoScroller is a dragShower that scrolls the container id itself as
+// the pointer nears its edges, as a list reordering its rows.
+type autoScroller interface{ scrollsItself(id nodeID) bool }
+
+// autoScroll scrolls the scroll container under the pointer while a value
+// is dragged near one of its edges, or past them, faster nearer, a step a
+// frame: what the value is dragged to may be out of view.
+func (d *dragger) autoScroll(p Point) {
+	d.at = p
+	if d.scrolling == nil {
+		d.scrollStep()
+	}
+}
+
+// scrollStep scrolls the container under the pointer a frame's way, and
+// asks for the next step while it moves.
+func (d *dragger) scrollStep() {
+	d.scrolling = nil
+	a := d.active
+	e := d.e
+	if a == nil || a.native || e.closed {
 		return
 	}
-	if l := dragLabelFuncs.Load(); d.label != "" && l != nil {
-		l.paint(rt, p, e, d, w, h)
+	id, dx, dy := e.edgeScroll(d.at)
+	if id == 0 {
 		return
 	}
-	px, py := e.world.Point(e.x+d.offX, e.y+d.offY)
-	dx, dy := rt.pointerX-px, rt.pointerY-py
-	affine := hasVisualTransform(e)
-	if affine {
-		shiftVisual(e, dx, dy)
+	if s, ok := a.shower.(autoScroller); ok && s.scrollsItself(id) {
+		return
+	}
+	if !e.edgeStep(id, dx, dy) {
+		return
+	}
+	// What is under the pointer changes as the content moves.
+	d.over(d.at)
+	d.scrolling = e.schedule(16*time.Millisecond, d.scrollStep)
+	e.wake()
+}
+
+// edgeStep scrolls container id, which edgeScroll returned, by (dx,
+// dy), and reports whether it moved.
+func (e *engine) edgeStep(id nodeID, dx, dy float32) bool {
+	x := e.x(id)
+	moved := false
+	if x.virt != nil {
+		fn := x.onScroll
+		e.handle(func() { moved = fn(dx, dy) })
 	} else {
-		shift(e, dx, dy)
+		sx, sy := x.scrollX, x.scrollY
+		e.scrollBy(id, dx, dy)
+		moved = x.scrollX != sx || x.scrollY != sy
 	}
-	saved, savedClip, savedTheme, dimmed, copying := p.opacity, p.clip, p.theme, e.opacitySet, p.copying
-	// Painted alone, it takes the theme of the Themed around it. It is a
-	// copy: the page of a web view in it stays where the element is, so the
-	// hole the copy paints tells nothing of how opaque the page shows.
-	p.opacity, p.clip, p.theme, e.opacitySet, p.copying = 0.75, Rect{0, 0, w, h}, e.theme(), false, true
-	p.element(e)
-	p.opacity = 1
-	rt.paintDragCount(p, d, nil)
-	p.opacity, p.clip, p.theme, e.opacitySet, p.copying = saved, savedClip, savedTheme, dimmed, copying
-	if affine {
-		restoreVisual(e)
-	} else {
-		shift(e, -dx, -dy)
-	}
+	return moved
 }
 
-// draggingFrom reports whether the element id is the source of a value
-// dragged within the window.
-func (rt *engine) draggingFrom(id uint64) bool {
-	d := rt.drag
-	return d != nil && !d.native && d.src == id
-}
-
-// dragGhost copies the element e dragging its value, with its children,
-// for its copy to follow the pointer once the frame builds e no more. The
-// copy keeps the text e laid out, as it is laid out no more.
-func dragGhost(e *node) *node {
-	g := ghostOf(e)
-	keepTextLayouts(g, e)
-	return g
-}
-
-// keepTextLayouts gives the copy g of e, and those of its children, the
-// text e and its children laid out.
-func keepTextLayouts(g, e *node) {
-	g.tl = e.tl
-	c := g.first
-	for ec := e.first; ec != nil && c != nil; ec = ec.next {
-		if ec.leaving == 0 {
-			keepTextLayouts(c, ec)
-			c = c.next
+// edgeScroll returns the innermost scroll container under p that p is
+// near an edge of, which it can scroll toward, and how far a frame
+// scrolls it.
+func (e *engine) edgeScroll(p Point) (nodeID, float32, float32) {
+	for id := e.deepHit(p); id != 0; id = e.n(id).parent {
+		x := e.ext[id]
+		if x == nil {
+			continue
+		}
+		n := e.n(id)
+		box := e.absRect(id)
+		var dx, dy float32
+		if x.virt != nil {
+			if x.onScroll == nil {
+				continue
+			}
+			off, content, view := x.virt.bar()
+			if dy = dragScrollSpeed(p.Y-box.Y, box.H); dy < 0 && off <= 0 || dy > 0 && off+view >= content-0.5 {
+				dy = 0
+			}
+			if s, ok := x.virt.(sideBar); ok {
+				if off, content, view := s.barX(); content > view {
+					if dx = dragScrollSpeed(p.X-box.X, box.W); dx < 0 && off <= 0 || dx > 0 && off+view >= content-0.5 {
+						dx = 0
+					}
+				}
+			}
+		} else {
+			sx, sy := e.style(id).scrolls()
+			if sy && x.contentH > n.h {
+				if dy = dragScrollSpeed(p.Y-box.Y, box.H); dy < 0 && x.scrollY <= 0 || dy > 0 && x.scrollY >= x.contentH-n.h {
+					dy = 0
+				}
+			}
+			if sx && x.contentW > n.w {
+				if dx = dragScrollSpeed(p.X-box.X, box.W); dx < 0 && x.scrollX <= 0 || dx > 0 && x.scrollX >= x.contentW-n.w {
+					dx = 0
+				}
+			}
+		}
+		if dx != 0 || dy != 0 {
+			return id, dx, dy
 		}
 	}
-}
-
-func hasVisualTransform(e *node) bool {
-	if e.world.Set {
-		return true
-	}
-	for ch := e.first; ch != nil; ch = ch.next {
-		if hasVisualTransform(ch) {
-			return true
-		}
-	}
-	return false
-}
-
-func restoreVisual(e *node) {
-	e.world = e.st.world
-	for ch := e.first; ch != nil; ch = ch.next {
-		restoreVisual(ch)
-	}
-}
-
-func shiftVisual(e *node, dx, dy float32) {
-	e.world = scene.Translation(dx, dy).Mul(e.world)
-	for ch := e.first; ch != nil; ch = ch.next {
-		shiftVisual(ch, dx, dy)
-	}
-}
-
-func itoa(n int) string {
-	if n < 10 {
-		return string(rune('0' + n))
-	}
-	return itoa(n/10) + string(rune('0'+n%10))
-}
-
-// shift moves an element and those inside it by (dx, dy).
-func shift(e *node, dx, dy float32) {
-	e.x, e.y = e.x+dx, e.y+dy
-	for i := range e.frags {
-		e.frags[i].X += dx
-		e.frags[i].Y += dy
-	}
-	for ch := e.first; ch != nil; ch = ch.next {
-		shift(ch, dx, dy)
-	}
-}
-
-// paintDragCount paints how many go with what is dragged, as several
-// rows: beside the pointer, as the copy may be wider than the window, or
-// with a label (ListState.DragLabel) on its corner, at.
-func (rt *engine) paintDragCount(p *Painter, d *valueDrag, at *Rect) {
-	n := d.count
-	if n <= 1 {
-		return
-	}
-	t := p.Theme()
-	label := Span{Text: itoa(n), Size: t.FontSize - 2, Weight: 600, Color: t.AccentText}
-	tw, th := p.MeasureText(0, label)
-	bw, bh := max(tw+10, th+4), th+4
-	x, y := rt.pointerX+10, rt.pointerY-th-14
-	if at != nil {
-		x, y = max(at.X+at.W-bw/2-2, 0), max(at.Y-bh/2, 0)
-	}
-	p.Fill(Rect{x, y, bw, bh}, t.Accent, bh/2)
-	p.RichText(x+(bw-tw)/2, y+2, 0, label)
-}
-
-// dragLabelLinks publishes the painter of the label of rows a list drags
-// out (ListState.DragLabel).
-type dragLabelLinks struct {
-	paint func(rt *engine, p *Painter, e *node, d *valueDrag, w, h float32)
-}
-
-var (
-	dragLabelOnce  sync.Once
-	dragLabelFuncs atomic.Pointer[dragLabelLinks]
-)
-
-// linkDragLabel publishes the drag label's painter once. A list with a
-// DragLabel calls it as it builds, before its rows can drag, so apps
-// without one do not link the painter.
-func linkDragLabel() {
-	dragLabelOnce.Do(func() {
-		dragLabelFuncs.Store(&dragLabelLinks{paint: (*engine).paintDragLabel})
-	})
-}
-
-// paintDragLabel paints the label of rows a list drags out
-// (ListState.DragLabel) below and to the right of the pointer, clear of
-// its arrow, so that it hides neither the row under the pointer nor its
-// name: on one line, as wide as a tooltip at most. Near the window's
-// right or bottom edge, w by h, it goes to the other side of the pointer,
-// as a tooltip does, rather than over it. Several rows show their number
-// on its corner.
-func (rt *engine) paintDragLabel(p *Painter, e *node, d *valueDrag, w, h float32) {
-	saved := p.theme
-	p.theme = e.theme()
-	t := p.Theme()
-	padX, padY, radius := t.Space(2), t.Space(1.25), t.Space(1.25)
-	// No wider than the window either, and aligned to the left of its
-	// box, which is as wide as the text: right to left text would align
-	// to the right of the width it wraps at, outside the box.
-	m := rt.richSpans(t, max(min(t.Space(80), w-2*padX), t.Space(10)), []Span{{Text: d.label, Size: t.FontSize - 1}})
-	params := m.p
-	params.MaxLines, params.Align = 1, text.Left
-	l := rt.text.Layout(params)
-	r := Rect{rt.pointerX + 14, rt.pointerY + 10, l.Width + 2*padX, l.Height + 2*padY}
-	if r.X+r.W > w {
-		r.X = rt.pointerX - 14 - r.W
-	}
-	if r.Y+r.H > h {
-		r.Y = rt.pointerY - 10 - r.H
-	}
-	r.X, r.Y = max(r.X, 0), max(r.Y, 0)
-	p.Shadow(r, radius, 0, 2, 8, 0, RGBA(0, 0, 0, 0.2))
-	p.Fill(r, t.Surface, radius)
-	p.Stroke(r, t.Border, radius, 1)
-	p.textLayout(l, r.X+padX, r.Y+padY, t.Text, textStyle{size: t.FontSize}, m.paint)
-	rt.paintDragCount(p, d, &r)
-	p.theme = saved
+	return 0, 0, 0
 }

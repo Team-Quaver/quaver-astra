@@ -127,10 +127,10 @@ func TestLinuxWebView(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "\nDepends: libgtk-3-0 | libgtk-3-0t64, libwebkit2gtk-4.1-0, libayatana-appindicator3-1\n"
+		want := "\nDepends: libgtk-4-1 (>= 4.14), libwebkitgtk-6.0-4, libayatana-appindicator3-1\n"
 		asks := true
 		if webview != nil && !*webview {
-			want = "\nDepends: libgtk-3-0 | libgtk-3-0t64, libayatana-appindicator3-1\n"
+			want = "\nDepends: libgtk-4-1 (>= 4.14), libayatana-appindicator3-1\n"
 			asks = false
 		}
 		if control := debMember(t, deb, "control.tar.gz")["control"]; !strings.Contains(control, want) {
@@ -404,7 +404,7 @@ func TestBuildLinuxSlug(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(pkgbuild), "\npkgname='cloud-music'\n") || !strings.Contains(string(pkgbuild), "\nsource=('cloud-music-0.1.0-linux-amd64.tar.gz')\n") || !strings.Contains(string(pkgbuild), "\ndepends=('gtk3')\n") {
+	if !strings.Contains(string(pkgbuild), "\npkgname='cloud-music'\n") || !strings.Contains(string(pkgbuild), "\nsource=('cloud-music-0.1.0-linux-amd64.tar.gz')\n") || !strings.Contains(string(pkgbuild), "\ndepends=('gtk4>=1:4.14')\n") {
 		t.Errorf("the PKGBUILD does not package cloud-music:\n%s", pkgbuild)
 	}
 	if rpm, err := exec.LookPath("rpm"); err == nil {
@@ -412,7 +412,9 @@ func TestBuildLinuxSlug(t *testing.T) {
 		if out := rpmQuery(t, rpm, written, "-qp", "--qf", "%{NAME}\n[%{FILENAMES}\n]"); !strings.HasPrefix(out, "cloud-music\n") || !strings.Contains(out, "\n/opt/cloud-music/cloud-music\n") {
 			t.Errorf("the RPM does not package cloud-music:\n%s", out)
 		}
-		if depends, want := rpmRequirements(t, rpm, written), []string{"libgtk-3.so.0()(64bit)"}; !slices.Equal(depends, want) {
+		want := []string{"libgtk-4.so.1()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)"}
+		slices.Sort(want) // as rpmRequirements sorts what it reads
+		if depends := rpmRequirements(t, rpm, written); !slices.Equal(depends, want) {
 			t.Errorf("RPM dependencies %q, want %q", depends, want)
 		}
 	}

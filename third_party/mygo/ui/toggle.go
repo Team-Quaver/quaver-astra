@@ -1,191 +1,387 @@
 package ui
 
-// buttonStyle is how the buttons being built look: as on their own, in a
-// toolbar, or as the segments of a ToggleGroup or Segmented.
-type buttonStyle uint8
-
-const (
-	ownButtons buttonStyle = iota
-	toolbarButtons
-	segmentButtons
+import (
+	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
-// ToggleBase creates a toggle button without a look: a row that turns *on
-// over when clicked, or with Space while it has the focus, which Changed
-// reports, and that assistive technology sees as a toggle button, pressed
-// while *on. Toggle is ToggleBase with the theme's look.
-func coreToggleBase(c *context, on *bool) *node {
-	return toggle(c, on, RoleToggleButton, "Toggle").Center()
+// toggleLooks are the looks of toggles, radio buttons and check box
+// groups, under the app's, made as the first is.
+type toggleLooks struct {
+	toggle, toggleBase, radio, radioBase, dot, dotOn, group, checks style.Attr
 }
 
-// Toggle creates a button that stays pressed while *on, as Bold in an
-// editor's toolbar: a click presses it or lets it go, as does Space while
-// it has the focus, and Changed reports a change. Give it other content,
-// such as an icon, with Children and an empty label, and name it with
-// Label:
-//
-//	ui.Toggle(c, &app.bold, "").Label("Bold").Children(func() { ui.Icon(c, boldIcon) })
-func coreToggle(c *context, on *bool, label string) *node {
-	b := coreToggleBase(c, on)
-	styleButton(c, b, false)
-	if *on {
-		b.Background(pressedColor(c))
-		if c.buttons == segmentButtons {
-			b.Shadow(0, 1, 2, 0, RGBA(0, 0, 0, 0.12))
+var toggleLooksMade *toggleLooks
+
+func toggleLooksOf() *toggleLooks {
+	return looks(&toggleLooksMade, func() *toggleLooks {
+		return &toggleLooks{
+			toggle: style.Of(buttonStyle.get(),
+				style.NoShrink(true), style.NoWrap(true),
+				style.Checked(style.Background(style.Palette.SurfacePressed))),
+			toggleBase: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)),
+			radioBase:  style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.NoShrink(true)),
+			radio:      style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.NoShrink(true), style.Gap(8), style.Cursor(style.CursorDefault)),
+			dot: style.Of(
+				style.Width(16), style.Height(16), style.Radius(8), style.NoShrink(true),
+				style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.BorderStrong),
+				style.GroupHover(style.BorderColor(style.Palette.Accent)),
+			),
+			dotOn:  style.Of(style.Background(style.Palette.Accent), style.BorderColor(style.Transparent), style.GroupHover(style.BorderColor(style.Transparent))),
+			group:  style.Of(style.Gap(8), style.NoShrink(true)),
+			checks: style.Of(style.Gap(8), style.Padding(0, 0, 0, 24)),
 		}
-	}
+	})
+}
+
+// ToggleBase returns a toggle button without a look: a row that turns on
+// over when clicked, or with Space or Enter while it has the focus, and
+// that assistive technology sees as a toggle button, pressed while on
+// holds true. Toggle is ToggleBase with the theme's look; give it
+// children and style attributes of your own.
+func ToggleBase(on *Signal[bool]) Element {
+	return toggleBase(cur(), on)
+}
+
+func toggleBase(c *Context, on *Signal[bool]) Element {
+	el := c.add(kindBox).baseStyle(toggleLooksOf().toggleBase).Focusable().Role(RoleToggleButton).Checked(on)
+	e, id := c.e, el.id
+	el.OnClick(func() { setByUser(e, id, on, !on.Peek()) })
+	return el
+}
+
+// Toggle returns a button that stays pressed while on holds true, as Bold
+// in an editor's toolbar: a click presses it or lets it go, as do Space
+// and Enter while it has the focus. Give it other content, such as an
+// icon, with Children and an empty label, and name it with Label:
+//
+//	ui.Toggle(app.bold, "").Label("Bold").Children(func() { ui.Icon(boldIcon) })
+//
+// It shows its Checked style while pressed.
+func Toggle(on *Signal[bool], label string) Element {
+	c := cur()
+	el := toggleBase(c, on).baseStyle(toggleLooksOf().toggle)
 	if label != "" {
-		b.Children(func() { coreText(c, label).SingleLine() })
+		el.Label(label).Children(func() { Text(label) })
 	}
-	return b
+	return el
 }
 
-// pressedColor is the face of a toggle that is on, and of the segment
-// chosen: raised from the track of a group, sunk elsewhere.
-func pressedColor(c *context) Color {
-	t := c.theme
-	switch {
-	case c.buttons != segmentButtons:
-		return t.SurfacePressed
-	case t.Dark:
-		return t.SurfacePressed
-	}
-	return t.Background
-}
-
-// segmentTrack creates the track of a ToggleGroup or Segmented, which
-// holds its segments.
-func segmentTrack(c *context) *node {
-	t := c.theme
-	g := coreRow(c).Shrink(0).AlignItems(Stretch).Padding(t.Space(0.5)).Gap(t.Space(0.5)).
-		Radius(t.Radius).Background(t.Surface).Border(1, t.Border)
-	g.FocusGroup(Horizontal | Vertical)
-	return g
-}
-
-// ToggleGroup creates a row of the toggles and buttons that fn builds,
+// ToggleGroup returns a row of the toggles and buttons that fn makes,
 // drawn joined as the segments of one control, as Bold, Italic and
 // Underline. They are one stop of Tab, among which the arrows move the
-// focus, as in a toolbar; name the group with Label.
+// focus, round, and Home and End to the first and the last; Tab comes
+// back to the one it left. Name the group with Label.
 //
-//	ui.ToggleGroup(c, func() {
-//		ui.Toggle(c, &app.bold, "B")
-//		ui.Toggle(c, &app.italic, "I")
+//	ui.ToggleGroup(func() {
+//		ui.Toggle(app.bold, "B").Label("Bold")
+//		ui.Toggle(app.italic, "I").Label("Italic")
 //	}).Label("Style")
-func coreToggleGroup(c *context, fn func()) *node {
-	g := segmentTrack(c)
-	g.widget = "ToggleGroup"
-	saved := c.buttons
-	c.buttons = segmentButtons
-	g.Children(fn)
-	c.buttons = saved
-	return g
+//
+// FillEqually stretches it across its parent, its members sharing the
+// width equally, as a Segmented's.
+func ToggleGroup(fn func()) *ChoiceElement {
+	c := cur()
+	e := c.e
+	cl := choiceLooksOf()
+	el := c.add(kindBox).baseStyle(cl.segmented).Role(RoleGroup)
+	id := el.id
+	el.Children(fn)
+	// The toggles and buttons fn made take the look of segments, but
+	// for those the app styled.
+	tl := toggleLooksOf()
+	toggle, button := e.styles.styleID(tl.toggle), e.styles.styleID(buttonStyle.get())
+	segment := e.styles.styleID(cl.segment)
+	e.eachShown(id, func(n nodeID) {
+		nd := e.n(n)
+		if n == id || nd.base != toggle && nd.base != button {
+			return
+		}
+		// Segments, to assistive technology too, as AppKit's subrole
+		// AXSegment says.
+		e.x(n).states |= platform.AccessSegment
+		if nd.style == nd.base {
+			e.setStyle(n, segment)
+		}
+		nd.base = segment
+	})
+	ch := &ChoiceElement{Element: el}
+	for _, m := range e.roveIn(id) {
+		ch.items = append(ch.items, Element{c: c, id: m, gen: e.n(m).gen})
+	}
+	el.OnKey(func(k KeyEvent) bool { return e.groupKey(id, k, false) })
+	return ch
 }
 
-// RadioGroup creates a column of the radio buttons that fn builds (Radio,
-// RadioBase), which are one stop of Tab: Tab goes to the one chosen, and
-// the arrows choose among them, as do Home and End. Assistive technology
-// sees a radio group; name it with Label. Make it a row with Row.
+// roveIn makes the members of the group id one stop of Tab, the first
+// the one Tab stops at until rove moves it.
+func (e *engine) roveIn(id nodeID) []nodeID {
+	e.skipTab = e.skipsTab
+	members := e.roving(id)
+	for _, m := range members {
+		e.x(m).rove = id
+	}
+	if len(members) > 0 {
+		e.x(id).stop = members[0]
+	}
+	return members
+}
+
+// rove makes at the member of the group id that Tab stops at.
+func (e *engine) rove(id, at nodeID) { e.x(id).stop = at }
+
+// groupKey moves the focus among the members of the group id as the
+// arrows ask, round, and Home and End to the ends; choose clicks the
+// member it moves to, as a radio group chooses. It reports whether it
+// took the key.
+func (e *engine) groupKey(id nodeID, k KeyEvent, choose bool) bool {
+	if k.Mods != 0 {
+		return false
+	}
+	items := e.roving(id)
+	at := -1
+	for i, n := range items {
+		if e.within(e.focused, n) {
+			at = i
+		}
+	}
+	if at < 0 {
+		return false
+	}
+	n := len(items)
+	var to int
+	switch key := e.lineKey(id, k.Key); key {
+	case KeyRight, KeyDown, KeyLeft, KeyUp:
+		by := 1
+		if key == KeyLeft || key == KeyUp {
+			by = -1
+		}
+		to = at + by
+		if to < 0 || to >= n {
+			if e.inToolbar(id) {
+				// Past its ends, a group in a toolbar leaves the arrows
+				// to it.
+				return false
+			}
+			to = (to + n) % n
+		}
+	case KeyHome:
+		to = 0
+	case KeyEnd:
+		to = n - 1
+	default:
+		return false
+	}
+	e.setFocus(items[to], true)
+	e.reveal(items[to])
+	if choose {
+		e.activate(items[to])
+	} else {
+		e.rove(id, items[to])
+	}
+	return true
+}
+
+// inToolbar reports whether id is inside a Toolbar.
+func (e *engine) inToolbar(id nodeID) bool {
+	for a := e.n(id).parent; a != 0; a = e.n(a).parent {
+		if x := e.ext[a]; x != nil && x.role == RoleToolbar {
+			return true
+		}
+	}
+	return false
+}
+
+// radioOn is the widget of a radio button: whether it is the one chosen.
+type radioOn struct{ on *Memo[bool] }
+
+// RadioBase returns a radio button without a look: a row that chooses
+// value into selected when clicked, or with Space or Enter while it has
+// the focus, and that assistive technology sees as a radio button, on
+// while selected holds value. Radio is RadioBase with the theme's look;
+// give it children and style attributes of your own, whose s.Checked shows
+// while it is on.
+func RadioBase[T comparable](selected *Signal[T], value T) Element {
+	el, _ := radioBase(cur(), selected, value)
+	return el
+}
+
+func radioBase[T comparable](c *Context, selected *Signal[T], value T) (Element, *Memo[bool]) {
+	on := NewMemo(func() bool { return selected.Get() == value })
+	el := c.add(kindBox).baseStyle(toggleLooksOf().radioBase).Focusable().Role(RoleRadio).Checked(on)
+	e, id := c.e, el.id
+	el.OnClick(func() { setByUser(e, id, selected, value) })
+	c.e.x(el.id).widget = radioOn{on}
+	return el, on
+}
+
+// Radio returns a radio button that chooses value into selected, with a
+// label. Put the choices in a RadioGroup, which makes them one stop of
+// Tab that the arrows choose among.
+func Radio[T comparable](selected *Signal[T], value T, label string) Element {
+	c := cur()
+	l := toggleLooksOf()
+	el, on := radioBase(c, selected, value)
+	// The dot lights up as the pointer comes over the radio button, its
+	// label too, and rings its focus.
+	el.baseStyle(l.radio).Group().FocusRing(false)
+	id := el.id
+	el.Children(func() {
+		dot := c.add(kindBox).baseStyle(l.dot)
+		dot.Style(style.Dynamic(func() style.Attr {
+			if on.Get() {
+				return l.dotOn
+			}
+			return style.Attr{}
+		}))
+		// The dot inside, drawn as the style changes repaint it.
+		dot.Draw(func(p *Painter, r Rect) {
+			if on.Peek() {
+				const d = 6
+				p.Fill(Rect{r.X + (r.W-d)/2, r.Y + (r.H-d)/2, d, d}, style.Palette.AccentText, d/2)
+			}
+			p.partRing(id, r, 8)
+		})
+		Effect(func() { el.FocusVisible(); dot.Repaint() })
+		if label != "" {
+			// The radio button's baseline is its label's.
+			c.e.x(Text(label).id).baseline = true
+		}
+	})
+	if label != "" {
+		el.Label(label)
+	}
+	return el
+}
+
+// RadioGroup returns a column of the radio buttons that fn makes (Radio,
+// RadioBase), which are one stop of Tab: Tab goes to the one chosen, or
+// the first while none is, and the arrows choose among them, round, as
+// do Home and End. Assistive technology sees a radio group; name it with
+// Label. Make it a row with s.Direction(s.Horizontal).
 //
-//	ui.RadioGroup(c, func() {
-//		for _, size := range []string{"Small", "Medium", "Large"} {
-//			ui.Radio(c, &app.size, size, size)
+//	size := ui.NewSignal("Medium")
+//	ui.RadioGroup(func() {
+//		for _, s := range []string{"Small", "Medium", "Large"} {
+//			ui.Radio(size, s, s)
 //		}
 //	}).Label("Size")
-func coreRadioGroup(c *context, fn func()) *node {
-	g := coreColumn(c).Gap(c.theme.Space(2))
-	g.widget, g.role = "RadioGroup", RoleRadioGroup
-	g.FocusGroup(Horizontal | Vertical)
-	g.groupSelects = true
-	g.Children(fn)
-	return g
-}
-
-// SegmentedParts are the parts of a segmented control without a look:
-// SegmentedBase makes its track, and Segment its segments.
-type segmentedParts struct {
-	// Track holds the segments: build them in its children.
-	Track    *node
-	c        *context
-	selected *int
-	n        int
-}
-
-// SegmentedBase creates a segmented control of n segments without a look,
-// of which *selected is the index of the one chosen: a radio group (see
-// RadioGroup) whose radio buttons are the segments, built in Track with
-// Segment. Track's Changed reports a new choice. Segmented is
-// SegmentedBase with the theme's look.
-func coreSegmentedBase(c *context, selected *int, n int) segmentedParts {
-	g := coreRow(c).Shrink(0)
-	g.widget, g.role = "Segmented", RoleRadioGroup
-	g.FocusGroup(Horizontal | Vertical)
-	g.groupSelects = true
-	if n > 0 {
-		*selected = max(0, min(*selected, n-1))
-	}
-	return segmentedParts{Track: g, c: c, selected: selected, n: n}
-}
-
-// Segment creates segment i: a radio button choosing i. Style it from
-// whether i is the one chosen, and give it children.
-func (p segmentedParts) Segment(i int) *node {
-	s := coreRadioBase(p.c, p.selected, i).Center()
-	s.segment = true
-	s.afterInput(func() {
-		if s.Changed() {
-			p.Track.st.markChanged()
+func RadioGroup(fn func()) Element {
+	c := cur()
+	e := c.e
+	el := c.add(kindBox).baseStyle(toggleLooksOf().group).Role(RoleRadioGroup).control()
+	id := el.id
+	el.Children(fn)
+	members := e.roveIn(id)
+	var ons []*Memo[bool]
+	for _, m := range members {
+		if r, ok := e.x(m).widget.(radioOn); ok {
+			ons = append(ons, r.on)
+		} else {
+			ons = append(ons, nil)
 		}
-	})
-	return s
-}
-
-// Segmented creates a segmented control showing labels, of which
-// *selected is the index of the one chosen, as a switch between views: a
-// click chooses a segment, as do the arrows while it has the focus, and
-// Changed reports a new choice. Assistive technology sees a radio group;
-// name it with Label. For icons, build the segments with SegmentedBase.
-// Its segments are as wide as their labels; FillEqually makes it as wide
-// as its parent, its segments sharing the width.
-//
-//	ui.Segmented(c, &app.view, "List", "Grid").Label("View")
-func coreSegmented(c *context, selected *int, labels ...string) *node {
-	t := c.theme
-	parts := coreSegmentedBase(c, selected, len(labels))
-	g := parts.Track
-	g.AlignItems(Stretch).Padding(t.Space(0.5)).Gap(t.Space(0.5)).Radius(t.Radius).Background(t.Surface).Border(1, t.Border)
-	saved := c.buttons
-	c.buttons = segmentButtons
-	g.Children(func() {
-		for i, label := range labels {
-			s := parts.Segment(i)
-			styleButton(c, s, false)
-			if i == *selected {
-				s.Background(pressedColor(c)).Shadow(0, 1, 2, 0, RGBA(0, 0, 0, 0.12))
+	}
+	// Tab stops at the one chosen.
+	Effect(func() {
+		at := nodeID(0)
+		for i, on := range ons {
+			if on != nil && on.Get() {
+				at = members[i]
 			}
-			s.Children(func() { coreText(c, label).SingleLine() })
 		}
+		e.rove(id, at)
 	})
-	c.buttons = saved
-	return g
+	el.OnKey(func(k KeyEvent) bool { return e.groupKey(id, k, true) })
+	return el
 }
 
-// FillEqually makes a Segmented or a ToggleGroup as wide as its parent's
-// content, as FillWidth does, and shares that width equally among its
-// segments, as AppKit's fillEqually distribution: the one chosen takes
-// its share, its label in the middle, and a label longer than its share
-// ends with an ellipsis. The segments look and behave as they do
-// otherwise, disabled ones too. Call it on SegmentedBase's Track after
-// building its segments; on other elements it is FillWidth. A width set
-// after it sets the control's, which its segments share still.
+// CheckboxGroup returns a check box over the check boxes that fn makes,
+// indented below it, as a list of permissions: it is checked while they
+// all are and mixed while some are, and a click, or Space while it has
+// the focus, checks them all, or none while they all are. Assistive
+// technology sees a check box, mixed while some are checked, named
+// label, over a group of the others.
 //
-//	ui.Segmented(c, &app.theme, "Light", "Dark", "System").FillEqually().Label("Appearance")
-func (e *node) FillEqually() *node {
-	e.width = percent(100)
-	for s := e.first; s != nil; s = s.next {
-		if s.segment {
-			s.Grow(1)
+//	ui.CheckboxGroup("Notifications", func() {
+//		ui.Checkbox(app.mail, "Mail")
+//		ui.Checkbox(app.calendar, "Calendar")
+//	})
+func CheckboxGroup(label string, fn func()) Element {
+	c := cur()
+	e := c.e
+	l := toggleLooksOf()
+	g := c.add(kindBox).baseStyle(l.group)
+	g.Children(func() {
+		head := c.add(kindBox).baseStyle(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(8), style.Cursor(style.CursorDefault)).
+			Focusable().Role(RoleCheckBox).control().Label(label).Group().FocusRing(false)
+		var box Element
+		head.Children(func() {
+			box = c.add(kindBox).baseStyle(checkBoxStyle.get())
+			Text(label)
+		})
+		list := c.add(kindBox).baseStyle(l.checks).Role(RoleGroup).Label(label)
+		list.Children(fn)
+		var boxes []*Signal[bool]
+		e.eachShown(list.id, func(n nodeID) {
+			if x := e.ext[n]; x != nil && x.role == RoleCheckBox {
+				if b, ok := x.widget.(*Signal[bool]); ok {
+					boxes = append(boxes, b)
+				}
+			}
+		})
+		// 0 none checked, 1 all, 2 some.
+		state := NewMemo(func() int {
+			on := 0
+			for _, b := range boxes {
+				if b.Get() {
+					on++
+				}
+			}
+			switch {
+			case on == 0:
+				return 0
+			case on == len(boxes):
+				return 1
+			}
+			return 2
+		})
+		head.Checked(func() bool { return state.Get() == 1 })
+		box.Style(style.Dynamic(func() style.Attr {
+			if state.Get() != 0 {
+				return checkedBoxStyle.get()
+			}
+			return style.Attr{}
+		}))
+		hid := head.id
+		box.Draw(func(p *Painter, r Rect) {
+			if s := state.Peek(); s != 0 {
+				paintCheck(p, r, s == 2)
+			}
+			p.partRing(hid, r, 4)
+		})
+		Effect(func() { head.FocusVisible(); box.Repaint() })
+		e.x(hid).access = func(n *platform.AccessNode) {
+			if state.Peek() == 2 {
+				n.States |= platform.AccessMixed
+			}
 		}
-	}
-	return e
+		Watch(state.Get, func(_, _ int) {
+			box.Repaint()
+			e.mark(hid, dirtyAccess)
+		})
+		head.OnClick(func() {
+			all := state.Peek() != 1
+			changed := false
+			for _, b := range boxes {
+				changed = changed || b.Peek() != all
+				b.Set(all)
+			}
+			if changed {
+				// The group's OnChange; its boxes' run for their own
+				// clicks.
+				e.userChanged(g.id)
+			}
+		})
+	})
+	return g
 }

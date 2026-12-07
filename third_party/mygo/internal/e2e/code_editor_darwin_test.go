@@ -8,24 +8,27 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
 
 // A text input types the keys it keeps through the real keyDown: path,
-// while one its HandleInput takes, Option+Shift+F, types nothing.
+// while one the element around it takes (OnKey), Option+Shift+F, types
+// nothing.
 func TestContentWindowTextInputKeys(t *testing.T) {
 	var frames, taken atomic.Int32
-	var value string
-	w := newWindow(t, mygo.WindowOptions{Title: "Text input", Width: 400, Height: 120, Content: ui.View(func(c *ui.Context) {
-		ui.TextInput(c, &value).AutoFocus().Width(300).HandleInput(func(ev ui.InputEvent) bool {
-			if ev.Kind == ui.InputKeyDown && ev.Mods == ui.Alt|ui.Shift && ev.PhysicalKey == ui.KeyF {
+	value := ui.NewSignal("")
+	w := newWindow(t, mygo.WindowOptions{Title: "Text input", Width: 400, Height: 120, Content: ui.View(func() {
+		ui.Box().Draw(countFrames(&frames)).OnKey(func(k ui.KeyEvent) bool {
+			if k.Mods == ui.Alt|ui.Shift && k.Physical == ui.KeyF {
 				taken.Add(1)
 				return true
 			}
 			return false
+		}).Children(func() {
+			ui.TextInput(value).Style(style.Width(300)).Focus()
 		})
-		frames.Add(1)
 	})})
 	eventually(t, "a frame", func() bool { return frames.Load() > 0 })
 	const option, shift = 1 << 19, 1 << 17
@@ -36,7 +39,7 @@ func TestContentWindowTextInputKeys(t *testing.T) {
 	pressKey(w, 40, "k")                   // kVK_ANSI_K
 	var text string
 	eventually(t, "the keys typed", func() bool {
-		mygo.RunOnMain(func() { text = value })
+		text = onMain(value.Peek)
 		return strings.HasSuffix(text, "k")
 	})
 	if text != "jk" || taken.Load() != 1 {
@@ -44,27 +47,21 @@ func TestContentWindowTextInputKeys(t *testing.T) {
 	}
 }
 
-// An element taking text itself (HandleInput and TextCaret), as a
-// terminal, takes every key down to wait for its text, and the input
-// method still brings the text of those that type (#2569). Option+F's ƒ
-// comes too, which the element drops itself for a key it acted on.
+// An element taking text itself (TextClient and OnKey), as a terminal,
+// takes every key down to wait for its text, and the input method still
+// brings the text of those that type (#2569). Option+F's ƒ comes too,
+// which the element drops itself for a key it acted on.
 func TestContentWindowTextViewKeys(t *testing.T) {
 	var frames atomic.Int32
 	var keys []ui.Key
 	var texts []string
-	w := newWindow(t, mygo.WindowOptions{Title: "Text view", Width: 400, Height: 120, Content: ui.View(func(c *ui.Context) {
-		ui.Box(c).Focusable().AutoFocus().Size(300, 80).HandleInput(func(ev ui.InputEvent) bool {
-			switch ev.Kind {
-			case ui.InputKeyDown:
-				keys = append(keys, ev.PhysicalKey)
+	w := newWindow(t, mygo.WindowOptions{Title: "Text view", Width: 400, Height: 120, Content: ui.View(func() {
+		ui.Box().Style(style.Width(300), style.Height(80)).Draw(countFrames(&frames)).
+			TextClient(&textViewClient{insert: func(s string) { texts = append(texts, s) }}).
+			OnKey(func(k ui.KeyEvent) bool {
+				keys = append(keys, k.Physical)
 				return true
-			case ui.InputText:
-				texts = append(texts, ev.Text)
-				return true
-			}
-			return false
-		}).TextCaret(ui.Rect{W: 1, H: 16})
-		frames.Add(1)
+			}).Focus()
 	})})
 	eventually(t, "a frame", func() bool { return frames.Load() > 0 })
 	const option = 1 << 19
@@ -89,16 +86,17 @@ func TestContentWindowTextViewKeys(t *testing.T) {
 func TestContentWindowCodeEditorKeyTaken(t *testing.T) {
 	var frames, taken atomic.Int32
 	st := &editor.State{Buffer: editor.NewBuffer("abc")}
-	st.OnInput = func(ev ui.InputEvent) bool {
-		if ev.Kind == ui.InputKeyDown && ev.Mods == ui.Alt|ui.Shift && ev.PhysicalKey == ui.KeyF {
+	st.OnInput = func(ev editor.InputEvent) bool {
+		if ev.Kind == editor.InputKeyDown && ev.Mods == ui.Alt|ui.Shift && ev.Code == ui.CodeKeyF {
 			taken.Add(1)
 			return true
 		}
 		return false
 	}
-	w := newWindow(t, mygo.WindowOptions{Title: "Code editor", Width: 500, Height: 240, Content: ui.View(func(c *ui.Context) {
-		editor.View(c, st).Fill().AutoFocus()
-		frames.Add(1)
+	w := newWindow(t, mygo.WindowOptions{Title: "Code editor", Width: 500, Height: 240, Content: ui.View(func() {
+		ui.Box().Style(fill).Draw(countFrames(&frames)).Children(func() {
+			editor.View(st).Style(fill).Focus()
+		})
 	})})
 	eventually(t, "an editor frame", func() bool { return frames.Load() > 0 })
 	if !click(w, 400, 10) {
@@ -125,4 +123,15 @@ func TestContentWindowCodeEditorKeyTaken(t *testing.T) {
 	if text != "abcj" {
 		t.Fatalf("the text is %q, want %q", text, "abcj")
 	}
+}
+
+// textViewClient is the text client of an element taking text itself, as
+// a terminal: it hears the text typed and composes nothing.
+type textViewClient struct{ insert func(string) }
+
+func (v *textViewClient) InsertText(s string, _ bool, _, _ int) { v.insert(s) }
+func (v *textViewClient) Compose(string, int, bool, int, int)   {}
+func (v *textViewClient) EndComposition()                       {}
+func (v *textViewClient) TextInputState() ui.TextInputState {
+	return ui.TextInputState{Caret: ui.Rect{W: 1, H: 16}}
 }

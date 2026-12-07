@@ -168,11 +168,6 @@ func resizeCursor(w *mygo.Window) (name string, supported bool) {
 	return name, true
 }
 
-func pageCursor(w *mygo.Window) (name string, supported bool) {
-	mygo.RunOnMain(func() { name = linux.TestPageCursor(w.NativeHandle()) })
-	return name, true
-}
-
 func menuBarShown(w *mygo.Window) (shown, supported bool) {
 	mygo.RunOnMain(func() { shown, _ = linux.TestMenuBarState(w.NativeHandle()) })
 	return shown, true
@@ -259,54 +254,75 @@ func dropFiles(w *mygo.Window, x, y float64, paths []string) (over, dropped, ok 
 	return over, dropped, true
 }
 
-// The roles of elements in ATK.
-const roleText, roleButton, roleCheckBox, roleTextField, roleSlider = "label", "button", "check box", "entry", "slider"
+// The roles of elements in AT-SPI, as GTK 4 maps them: a text field is a
+// text.
+const roleText, roleButton, roleCheckBox, roleTextField, roleSlider = "label", "button", "check box", "text", "slider"
 
 // roleListItem is the role of the rows of a List.
 const roleListItem = "list item"
 
-func accessibility(w *mygo.Window) (nodes []accessNode, ok bool) {
-	mygo.RunOnMain(func() {
-		var list []linux.TestAccessNode
-		list, ok = linux.TestAccessibility(w.NativeHandle())
-		for _, n := range list {
-			nodes = append(nodes, accessNode{n.Role, n.Label, n.Value})
+// accessNodes reads a window's native UI over AT-SPI, which the main
+// thread answers.
+func accessNodes(w *mygo.Window) ([]linux.TestAccessNode, bool) {
+	return linux.TestAccessibility(w.NativeHandle(), mygo.RunOnMain)
+}
+
+// accessFind returns the first element named label, of the role named
+// role if given.
+func accessFind(w *mygo.Window, label string, role ...string) (linux.TestAccessNode, bool) {
+	nodes, _ := accessNodes(w)
+	for _, n := range nodes {
+		if n.Label == label && (len(role) == 0 || n.Role == role[0]) {
+			return n, true
 		}
-	})
+	}
+	return linux.TestAccessNode{}, false
+}
+
+func accessibility(w *mygo.Window) (nodes []accessNode, ok bool) {
+	list, ok := accessNodes(w)
+	for _, n := range list {
+		nodes = append(nodes, accessNode{n.Role, n.Label, n.Value})
+	}
 	return nodes, ok
 }
 
-func accessPerform(w *mygo.Window, label, action, value string) (ok bool) {
-	mygo.RunOnMain(func() { ok = linux.TestAccessibilityPerform(w.NativeHandle(), label, action, value) })
-	return ok
+func accessPerform(w *mygo.Window, label, action, value string) bool {
+	return linux.TestAccessibilityPerform(w.NativeHandle(), mygo.RunOnMain, label, action, value)
 }
+
+// accessCan reports whether assistive technology can do an action through
+// GTK 4, which gives elements that are not widgets no AT-SPI Action nor
+// EditableText: it sets a range's value, and presses, focuses and types
+// through the keyboard.
+func accessCan(action string) bool { return action == "increment" || action == "decrement" }
 
 // Typing into native UI is only automated on macOS.
 func clickAndType(*mygo.Window, float64, float64, string) bool { return false }
 func compose(*mygo.Window, string, int, bool) bool             { return false }
 
-// glSurface returns how the native UI of a window draws ("opengl",
-// "memory", "cairo") and, for a GtkGLArea, the pixels of its framebuffer,
-// premultiplied BGRA rows from the top.
-func glSurface(w *mygo.Window) (how string, pix []byte, width, height int, supported bool) {
-	mygo.RunOnMain(func() { how, pix, width, height = linux.TestSurfaceGL(w.NativeHandle()) })
-	return how, pix, width, height, true
-}
+// GTK 4 shows the frames of native UI as textures: no framebuffer of
+// OpenGL's to read.
+func glSurface(*mygo.Window) (string, []byte, int, int, bool) { return "", nil, 0, 0, false }
 
 // memoryUI has the windows of native UI created from now on draw in
-// memory, in a GtkDrawingArea, as without a GPU.
+// memory, as without a GPU.
 func memoryUI(t *testing.T) bool {
 	t.Setenv("MYGO_GPU", "0")
 	return true
 }
 
-// surfaceOnScreen returns, as a PNG, what the display shows of a window's
-// native UI.
 // Only Windows reads the screen over native UI.
 func screenColor(*mygo.Window, float64, float64) (uint8, uint8, uint8, bool) { return 0, 0, 0, false }
 
+// surfaceOnScreen returns, as a PNG, what the display shows of a window's
+// native UI. A window just shown has none until GTK 4 lays it out, at its
+// next frame: it waits for that.
 func surfaceOnScreen(w *mygo.Window) (png []byte, supported bool) {
-	mygo.RunOnMain(func() { png = linux.TestSurfaceOnScreen(w.NativeHandle()) })
+	wait.Poll(func() bool {
+		mygo.RunOnMain(func() { png = linux.TestSurfaceOnScreen(w.NativeHandle()) })
+		return png != nil
+	})
 	return png, true
 }
 
@@ -466,3 +482,10 @@ func nativeGlassTint(*mygo.Window) (red, green, blue, alpha float64) { return 0,
 func activateApp() {}
 
 func hitView(*mygo.Window, float64, float64) string { return "" }
+
+// pointerOnContent moves the X server's pointer to (x, y) DIPs of w's
+// content, through XTEST: what was under it before, as a panel that
+// opened under where a test before clicked, is hovered no more.
+func pointerOnContent(w *mygo.Window, x, y float64) {
+	fake(func() bool { return linux.TestMoveSurfacePointer(w.NativeHandle(), x, y) })
+}

@@ -2,32 +2,43 @@ package ui
 
 import (
 	"fmt"
-	"runtime"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
-// expectChosen fails unless sel holds exactly keys.
-func expectChosen[K int | string](t *testing.T, sel *Selection[K], keys ...K) {
+// sbChosen fails unless set holds exactly keys.
+func sbChosen[K int | string](t *testing.T, set *Set[K], keys ...K) {
 	t.Helper()
-	got := slices.Sorted(sel.All())
+	got := slices.Clone(set.PeekKeys())
+	slices.Sort(got)
 	slices.Sort(keys)
 	if !slices.Equal(got, keys) {
 		t.Fatalf("chosen %v, not %v", got, keys)
 	}
 }
 
+// sbSeveral is a list of 20 rows 30 high of which the user chooses
+// several.
+func sbSeveral(set *Set[int], l **ListElement[int, int]) func() {
+	return func() {
+		el := List(ints(20), self, textRow).RowHeight(30).SelectMany(set)
+		if l != nil {
+			*l = el
+		}
+	}
+}
+
+// A click's modifier keys are those held as it came; a click by the keys
+// has none.
 func TestClickModifiers(t *testing.T) {
 	var got Modifiers = 0xff
-	tt := coreNewTester(func(c *context) {
-		if b := coreButton(c, "Go"); b.Clicked() {
-			got = b.ClickModifiers()
-		}
+	tt := NewTester(func() {
+		Button("Go").OnClick(func() { got = Current().Modifiers() })
 	}, 300, 200)
-	tt.ClickWith(Shift|Alt, "Go")
+	clickWith(tt, "Go", Shift|Alt)
 	if got != Shift|Alt {
 		t.Errorf("Shift+Alt-click: %v", got)
 	}
@@ -35,172 +46,330 @@ func TestClickModifiers(t *testing.T) {
 	if got != 0 {
 		t.Errorf("click: %v", got)
 	}
-	tt.ClickWith(Cmd, "Go")
+	clickWith(tt, "Go", Cmd)
 	tt.Key(0, KeyEnter) // focused by the click
 	if got != 0 {
 		t.Errorf("Enter: %v", got)
 	}
 }
 
-// severalView is a list of 20 rows of which the user chooses several.
-func severalView(s *ListState, changes *int) func(c *context) {
-	return func(c *context) {
-		if coreList(c, s, 20, func(i int) { coreTextf(c, "Row %d", i).Height(30) }).Grow(1).Changed() {
-			*changes++
-		}
+func TestListChoosesSeveral(t *testing.T) {
+	set := NewSet[int]()
+	tt := NewTester(sbSeveral(set, nil), 300, 400)
+	tt.Click("Row 2")
+	clickWith(tt, "Row 5", Cmd)
+	sbChosen(t, set, 2, 5)
+	// Shift chooses from the row last chosen: on macOS with the others,
+	// elsewhere in their place.
+	clickWith(tt, "Row 7", Shift)
+	if macKeys {
+		sbChosen(t, set, 2, 5, 6, 7)
+	} else {
+		sbChosen(t, set, 5, 6, 7)
+	}
+	// Again, from the same row: in place of the rows it chose.
+	clickWith(tt, "Row 4", Shift)
+	if macKeys {
+		sbChosen(t, set, 2, 4, 5)
+	} else {
+		sbChosen(t, set, 4, 5)
+	}
+	clickWith(tt, "Row 5", Cmd)
+	if macKeys {
+		sbChosen(t, set, 2, 4)
+	} else {
+		sbChosen(t, set, 4)
+	}
+	// Cmd+Shift keeps the others everywhere.
+	clickWith(tt, "Row 7", Cmd|Shift)
+	if macKeys {
+		sbChosen(t, set, 2, 4, 5, 6, 7)
+	} else {
+		sbChosen(t, set, 4, 5, 6, 7)
+	}
+	tt.Click("Row 9")
+	sbChosen(t, set, 9)
+	// Choosing the row chosen alone again changes nothing.
+	if n := sbSetChanges(t, tt, set, func() { tt.Click("Row 9") }); n != 0 {
+		t.Errorf("choosing the row chosen alone again: %d changes", n)
 	}
 }
 
-func TestListChoosesSeveral(t *testing.T) {
-	var sel Selection[int]
-	s := ListState{Selection: &sel}
-	changes := 0
-	tt := coreNewTester(severalView(&s, &changes), 300, 400)
-	mac := runtime.GOOS == "darwin"
-	tt.Click("Row 2")
-	tt.ClickWith(Cmd, "Row 5")
-	expectChosen(t, &sel, 2, 5)
-	if changes != 2 {
-		t.Errorf("%d changes", changes)
-	}
-	// Shift chooses from the row last chosen: on macOS with the others,
-	// elsewhere in their place.
-	tt.ClickWith(Shift, "Row 7")
-	if mac {
-		expectChosen(t, &sel, 2, 5, 6, 7)
-	} else {
-		expectChosen(t, &sel, 5, 6, 7)
-	}
-	// Again, from the same row: in place of the rows it chose.
-	tt.ClickWith(Shift, "Row 4")
-	if mac {
-		expectChosen(t, &sel, 2, 4, 5)
-	} else {
-		expectChosen(t, &sel, 4, 5)
-	}
-	tt.ClickWith(Cmd, "Row 5")
-	if mac {
-		expectChosen(t, &sel, 2, 4)
-	} else {
-		expectChosen(t, &sel, 4)
-	}
-	// Cmd+Shift keeps the others everywhere.
-	tt.ClickWith(Cmd|Shift, "Row 7")
-	if mac {
-		expectChosen(t, &sel, 2, 4, 5, 6, 7)
-	} else {
-		expectChosen(t, &sel, 4, 5, 6, 7)
-	}
-	tt.Click("Row 9")
-	expectChosen(t, &sel, 9)
-	changes = 0
-	tt.Click("Row 9")
-	if changes != 0 {
-		t.Error("choosing the row chosen alone again is a change")
-	}
+// sbSetChanges counts the changes of set that do makes.
+func sbSetChanges[K comparable](t *testing.T, tt *Tester, set *Set[K], do func()) int {
+	t.Helper()
+	n := 0
+	Effect(func() { set.Len(); n++ })
+	_ = tt
+	n0 := n
+	do()
+	return n - n0
 }
 
 func TestListExtendsTheChoiceWithTheKeys(t *testing.T) {
-	var sel Selection[int]
-	s := ListState{Selection: &sel}
-	changes := 0
-	tt := coreNewTester(severalView(&s, &changes), 300, 400)
+	set := NewSet[int]()
+	var l *ListElement[int, int]
+	tt := NewTester(sbSeveral(set, &l), 300, 400)
 	tt.Click("Row 3")
 	tt.Key(Shift, KeyDown)
 	tt.Key(Shift, KeyDown)
-	expectChosen(t, &sel, 3, 4, 5)
+	sbChosen(t, set, 3, 4, 5)
 	for range 3 {
 		tt.Key(Shift, KeyUp)
 	}
-	expectChosen(t, &sel, 2, 3)
+	sbChosen(t, set, 2, 3)
 	tt.Key(Cmd, KeyA)
-	if sel.Len() != 20 {
-		t.Fatalf("Cmd+A chose %d", sel.Len())
+	if set.PeekLen() != 20 {
+		t.Fatalf("Cmd+A chose %d", set.PeekLen())
 	}
 	// Down goes from the row last chosen, alone.
 	tt.Key(0, KeyDown)
-	expectChosen(t, &sel, 3)
+	sbChosen(t, set, 3)
 	tt.Key(Shift, KeyEnd)
-	if sel.Len() != 17 || !sel.Has(19) {
-		t.Fatalf("Shift+End: %v", slices.Sorted(sel.All()))
+	if set.PeekLen() != 17 || !set.PeekHas(19) {
+		t.Fatalf("Shift+End: %v", set.PeekKeys())
 	}
 	tt.Key(Shift, KeyHome)
-	expectChosen(t, &sel, 0, 1, 2, 3)
-	if _, last := s.Visible(); last >= 19 {
+	sbChosen(t, set, 0, 1, 2, 3)
+	if _, last := l.Visible(); last >= 19 {
 		t.Error("the list did not show the start again")
 	}
 }
 
 func TestListMovesWithoutChoosing(t *testing.T) {
-	if runtime.GOOS == "darwin" {
+	if macKeys {
 		t.Skip("Ctrl with the arrows is for Linux and Windows")
 	}
-	var sel Selection[int]
-	s := ListState{Selection: &sel}
-	changes := 0
-	tt := coreNewTester(severalView(&s, &changes), 300, 400)
+	set := NewSet[int]()
+	tt := NewTester(sbSeveral(set, nil), 300, 400)
 	tt.Click("Row 3")
 	tt.Key(Ctrl, KeyDown)
 	tt.Key(Ctrl, KeyDown)
-	expectChosen(t, &sel, 3)
+	sbChosen(t, set, 3)
 	tt.Key(Ctrl, KeySpace)
-	expectChosen(t, &sel, 3, 5)
+	sbChosen(t, set, 3, 5)
 	tt.Key(Ctrl, KeySpace)
-	expectChosen(t, &sel, 3)
+	sbChosen(t, set, 3)
 	tt.Key(Ctrl, KeySpace)
 	tt.Key(Shift, KeyDown)
-	expectChosen(t, &sel, 5, 6)
+	sbChosen(t, set, 5, 6)
 }
 
 func TestListArrowsAfterRowsRemoved(t *testing.T) {
 	// The app drops rows below the one chosen: Down, as Up, starts again
 	// from the first row.
 	for name, key := range map[string]Key{"Down": KeyDown, "Up": KeyUp} {
-		sel, n := 4, 5
-		s := ListState{Selected: &sel}
-		tt := coreNewTester(func(c *context) {
-			coreTable(c, &s, []TableColumn{{Title: "Name"}}, n, func(i, _ int) { coreTextf(c, "Row %d", i) }).Grow(1).AutoFocus()
+		sel := NewSignal(4)
+		items := NewSignalFunc(ints(5), nil)
+		var tb *TableElement[int, int]
+		tt := NewTester(func() {
+			tb = Table(items, self, []TableColumn{{Title: "Name"}}, func(i, _ int) { Textf("Row %d", i) }).Select(sel)
 		}, 300, 400)
-		n = 2
+		tt.e.setFocus(tb.Rows.id, true)
+		items.Set(ints(2))
 		tt.Frame()
 		tt.Key(0, key)
-		if sel != 0 {
-			t.Errorf("%s with row 4 of 2 chosen went to %d", name, sel)
+		if sel.Peek() != 0 {
+			t.Errorf("%s with row 4 of 2 chosen went to %d", name, sel.Peek())
 		}
 	}
 	// Typing a row's first letter, too.
-	sel, n := 4, 5
-	s := ListState{Selected: &sel, Label: func(i int) string { return fmt.Sprintf("Row %d", i) }}
-	tt := coreNewTester(func(c *context) {
-		coreList(c, &s, n, func(i int) { coreTextf(c, "Row %d", i) }).Grow(1).AutoFocus()
+	sel := NewSignal(4)
+	items := NewSignalFunc(ints(5), nil)
+	var l *ListElement[int, int]
+	tt := NewTester(func() {
+		l = List(items, self, textRow).Select(sel).RowLabel(func(i int) string { return fmt.Sprint("Row ", i) })
 	}, 300, 400)
-	n = 2
+	tt.e.setFocus(l.id, true)
+	items.Set(ints(2))
 	tt.Frame()
 	tt.Key(0, KeyR)
-	if sel != 0 {
-		t.Errorf("R with row 4 of 2 chosen went to %d", sel)
+	if sel.Peek() != 0 {
+		t.Errorf("R with row 4 of 2 chosen went to %d", sel.Peek())
+	}
+}
+
+func TestListPageKeys(t *testing.T) {
+	sel := NewSignal(-1)
+	var l *ListElement[int, int]
+	tt := NewTester(func() {
+		l = List(ints(100), self, textRow).RowHeight(30).Select(sel)
+	}, 300, 400)
+	tt.Click("Row 1")
+	first, last := l.Visible()
+	tt.Key(0, KeyPageDown)
+	if macKeys {
+		// Page Down scrolls, as in AppKit.
+		if f, _ := l.Visible(); sel.Peek() != 1 || f <= first {
+			t.Errorf("Page Down chose %d, scrolled to %d", sel.Peek(), f)
+		}
+		return
+	}
+	// The last row in view: Visible's last is past it.
+	if sel.Peek() != last-1 {
+		t.Fatalf("Page Down chose %d, not the last row in view, %d", sel.Peek(), last-1)
+	}
+	tt.Key(0, KeyPageDown)
+	if f, l := l.Visible(); sel.Peek() < last+10 || sel.Peek() < f || sel.Peek() >= l {
+		t.Fatalf("Page Down again chose %d, showing %d to %d", sel.Peek(), f, l)
+	}
+	first, _ = l.Visible()
+	tt.Key(0, KeyPageUp)
+	if sel.Peek() != first {
+		t.Errorf("Page Up chose %d, not the first row in view, %d", sel.Peek(), first)
+	}
+}
+
+func TestListTypeRightAfterAClick(t *testing.T) {
+	names := []string{"Apple", "Banana", "Cherry"}
+	sel := NewSignal("")
+	tt := NewTester(func() {
+		List(names, func(s string) string { return s }, func(s string, r ListRow) { Text(s) }).
+			RowHeight(30).Select(sel).RowLabel(func(s string) string { return s })
+	}, 300, 400)
+	r, _ := tt.Find("Apple")
+	x, y := float64(r.X+r.W/2), float64(r.Y+r.H/2)
+	// The click and the letter come before the next frame, as from a quick
+	// hand: the letter goes on from the row clicked.
+	for _, ev := range []platform.SurfaceEvent{
+		{Kind: platform.PointerDown, X: x, Y: y, Clicks: 1},
+		{Kind: platform.PointerUp, X: x, Y: y},
+		{Kind: platform.KeyPressed, Key: platform.Key(KeyC)},
+		{Kind: platform.KeyReleased, Key: platform.Key(KeyC)},
+	} {
+		tt.e.event(ev)
+	}
+	tt.Frame()
+	if sel.Peek() != "Cherry" {
+		t.Errorf("a click on Apple, then c, chose %q", sel.Peek())
+	}
+}
+
+// A press on a row choosing it shows the choice in the frame the press
+// paints, in a list and in rows of the app's own; it runs no binding
+// but those of what changed, and holding the pointer runs none.
+func TestPressedSelectionRebuildsBeforePaint(t *testing.T) {
+	for _, virtual := range []bool{false, true} {
+		t.Run(fmt.Sprintf("virtual=%v", virtual), func(t *testing.T) {
+			selected := NewSignal(0)
+			draft := NewSignal("")
+			tt := NewTester(func() {
+				Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					Textf("Selected %d", selected)
+					list := Column().Style(style.Grow(1)).Focusable().Label("Items")
+					list.Children(func() {
+						row := func(i int) {
+							Row().Key(i).Label(fmt.Sprintf("Row %d", i)).
+								Style(style.Dynamic(func() style.Attr {
+									if selected.Get() == i {
+										return style.Of(style.Height(32), style.Background(style.Palette.Accent))
+									}
+									return style.Height(32)
+								})).
+								OnPointer(func(ev PointerEvent) {
+									if ev.Kind == PointerPress {
+										selected.Set(i)
+									}
+								}).
+								Children(func() { Textf("Row %d", i) })
+						}
+						if virtual {
+							List(ints(2), self, func(i int, r ListRow) { row(i) })
+						} else {
+							for i := range 2 {
+								row(i)
+							}
+						}
+					})
+					TextInput(draft).Label("Editor")
+				})
+			}, 240, 200)
+			if err := tt.Click("Editor"); err != nil {
+				t.Fatal(err)
+			}
+			r, ok := tt.Find("Row 1")
+			if !ok {
+				t.Fatal("row is missing")
+			}
+			tt.Press(r.Center(), 0)
+			if selected.Peek() != 1 || !tt.HasText("Selected 1") {
+				t.Fatalf("pointer down chose %d, but the painted frame still shows %q", selected.Peek(), tt.Texts())
+			}
+			before := tt.Stats()
+			tt.Frame()
+			if n := tt.Stats().Bindings - before.Bindings; n != 0 {
+				t.Fatalf("holding the pointer ran %d bindings", n)
+			}
+			tt.Release(r.Center())
+		})
+	}
+}
+
+func TestButtonClickStillWaitsForRelease(t *testing.T) {
+	clicks := 0
+	tt := NewTester(func() {
+		Button("Button").Label("Button control").OnClick(func() { clicks++ })
+	}, 240, 100)
+	r, _ := tt.Find("Button control")
+	tt.Press(r.Center(), 0)
+	if clicks != 0 {
+		t.Fatal("button activated on pointer down")
+	}
+	tt.Release(r.Center())
+	if clicks != 1 {
+		t.Fatalf("button click count %d", clicks)
+	}
+	tt.Press(r.Center(), 0)
+	tt.MoveTo(Point{r.X + r.W + 10, r.Y + r.H/2})
+	tt.Release(Point{r.X + r.W + 10, r.Y + r.H/2})
+	if clicks != 1 {
+		t.Fatal("releasing outside the button activated it")
+	}
+}
+
+// OnPressInside tells a press on an element or inside it without the
+// element taking the pointer: a table's row still chooses on a click on
+// a cell asking it, and a press elsewhere is not one.
+func TestPressedInsideLeavesThePress(t *testing.T) {
+	sel := NewSignal(-1)
+	pressed := map[int]int{}
+	tt := NewTester(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(10)).Children(func() {
+			Table(ints(3), self, []TableColumn{{Title: "Name"}}, func(row, col int) {
+				Box().OnPressInside(func() { pressed[row]++ }).Children(func() { Textf("row %d", row) })
+			}).Select(sel)
+			Text("elsewhere")
+		})
+	}, 400, 300)
+	r, _ := tt.Find("row 1")
+	tt.ClickAt(Point{r.X + 5, r.Y + r.H/2}) // on the cell's text, inside it
+	if pressed[1] != 1 || sel.Peek() != 1 {
+		t.Fatalf("pressed %v, chosen %d", pressed, sel.Peek())
+	}
+	tt.Click("elsewhere")
+	if len(pressed) != 1 || pressed[1] != 1 {
+		t.Fatalf("a press elsewhere counted: %v", pressed)
 	}
 }
 
 func TestListChoiceOfSeveralFollowsItsItems(t *testing.T) {
-	items := []string{"a", "b", "c", "d", "e", "f", "g", "h"}
-	var sel Selection[string]
-	s := ListState{Key: func(i int) any { return items[i] }, Selection: &sel}
-	tt := coreNewTester(func(c *context) {
-		coreList(c, &s, len(items), func(i int) { coreText(c, items[i]).Height(30) }).Grow(1)
+	items := NewSignalFunc([]string{"a", "b", "c", "d", "e", "f", "g", "h"}, nil)
+	set := NewSet[string]()
+	tt := NewTester(func() {
+		List(items, func(s string) string { return s }, func(s string, r ListRow) { Text(s) }).
+			RowHeight(30).SelectMany(set).RowLabel(func(s string) string { return s })
 	}, 300, 400)
 	tt.Click("c")
-	tt.ClickWith(Shift, "e")
-	expectChosen(t, &sel, "c", "d", "e")
-	items = append([]string{"x", "y"}, items...)
+	clickWith(tt, "e", Shift)
+	sbChosen(t, set, "c", "d", "e")
+	items.Set(append([]string{"x", "y"}, items.Peek()...))
 	tt.Frame()
 	// Shift goes on from where it was, at c, the keys from e.
 	tt.Key(Shift, KeyDown)
-	expectChosen(t, &sel, "c", "d", "e", "f")
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
+	sbChosen(t, set, "c", "d", "e", "f")
 	var shown []string
-	for _, n := range tt.h.access.Nodes {
-		if n.Role == platform.RoleListItem && n.States&platform.AccessChecked != 0 {
+	for _, n := range tt.Access().Nodes {
+		if n.Role == platform.RoleListItem && n.States&platform.AccessSelected != 0 {
 			shown = append(shown, n.Label)
 		}
 	}
@@ -209,118 +378,93 @@ func TestListChoiceOfSeveralFollowsItsItems(t *testing.T) {
 	}
 }
 
-func TestListTypeToChoose(t *testing.T) {
-	names := []string{"Apple", "Banana", "Cherry", "Chestnut", "Date", "Citrus"}
-	sel := -1
-	s := ListState{Selected: &sel, Label: func(i int) string { return names[i] }}
-	tt := coreNewTester(func(c *context) {
-		coreList(c, &s, len(names), func(i int) { coreText(c, names[i]).Height(30) }).Grow(1).AutoFocus()
+// TestListKeepOffset sorts a keyed list again under its place: the list
+// goes along with the item at its top, as the choice and the row Shift
+// chooses from follow their items.
+func TestListKeepOffset(t *testing.T) {
+	ids := make([]int, 200)
+	for i := range ids {
+		ids[i] = 1000 + i
+	}
+	items := NewSignalFunc(ids, nil)
+	set := NewSet[int]()
+	var l *ListElement[int, int]
+	tt := NewTester(func() {
+		l = List(items, self, func(id int, r ListRow) { Textf("Item %d", id) }).RowHeight(30).SelectMany(set)
 	}, 300, 400)
-	tt.Key(0, KeyA)
-	if sel != 0 {
-		t.Fatalf("A with no row chosen went to %d", sel)
+	l.ScrollTo(100, style.Start)
+	tt.Frame()
+	tt.Click("Item 1102")
+	sbChosen(t, set, 1102)
+	first, _ := l.Visible()
+	rev := slices.Clone(ids)
+	slices.Reverse(rev)
+	items.Set(rev)
+	tt.Frame()
+	if f, _ := l.Visible(); f != len(ids)-1-first {
+		t.Errorf("sorted again, the first row in view is %d, not %d", f, len(ids)-1-first)
 	}
-	pause := func() { tt.rt.states[s.frame.owner.id].typedAt = time.Time{} }
-	pause()
-	// The same letter again goes to the next row starting with it.
-	var went []int
-	for range 4 {
-		tt.Key(0, KeyC)
-		went = append(went, sel)
-	}
-	if !slices.Equal(went, []int{2, 3, 5, 2}) {
-		t.Fatalf("c, c, c, c went to %v", went)
-	}
-	pause()
-	tt.Key(Shift, KeyD)
-	if sel != 4 {
-		t.Fatalf("D went to %d", sel)
-	}
-	// Letters typed quickly add up.
-	pause()
-	went = went[:0]
-	for _, k := range []Key{KeyC, KeyH, KeyE, KeyS} {
-		tt.Key(0, k)
-		went = append(went, sel)
-	}
-	if !slices.Equal(went, []int{5, 2, 2, 3}) {
-		t.Fatalf("c, h, e, s went to %v", went)
-	}
-	// Assistive technology reads the label.
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	if n := accessNode(t, tt.h.access, platform.RoleListItem, "Chestnut"); n.Label != "Chestnut" {
-		t.Errorf("the row reads %q", n.Label)
-	}
+	// Shift chooses from item 1102, now at row 97, to item 1099.
+	clickWith(tt, "Item 1099", Shift)
+	sbChosen(t, set, 1099, 1100, 1101, 1102)
 }
 
 func TestListTypeToChooseLeavesShortcuts(t *testing.T) {
 	names := []string{"Apple", "Banana", "Cherry"}
-	sel, j := -1, 0
-	s := ListState{Selected: &sel, Label: func(i int) string { return names[i] }}
-	tt := coreNewTester(func(c *context) {
-		if c.Shortcut(0, KeyJ) {
-			j++
-		}
-		coreList(c, &s, len(names), func(i int) { coreText(c, names[i]).Height(30) }).Grow(1)
+	sel := NewSignal("")
+	j := 0
+	var l *ListElement[string, string]
+	tt := NewTester(func() {
+		Shortcut(0, KeyJ, func() { j++ })
+		l = List(names, func(s string) string { return s }, func(s string, r ListRow) { Text(s) }).
+			RowHeight(30).Select(sel).RowLabel(func(s string) string { return s })
 	}, 300, 400)
 	tt.Click("Apple")
 	tt.Key(0, KeyJ)
 	tt.Key(0, KeyB)
-	if j != 1 || sel != 1 {
-		t.Errorf("the window took J %d times; B chose %d", j, sel)
+	if j != 1 || sel.Peek() != "Banana" {
+		t.Errorf("the window took J %d times; B chose %q", j, sel.Peek())
 	}
 	// A space starts nothing, but goes on what was typed.
 	tt.Key(0, KeySpace)
-	if st := tt.rt.states[s.frame.owner.id]; st.typed != "b " {
-		t.Errorf("typed %q", st.typed)
+	if l.ch.typed != "b " {
+		t.Errorf("typed %q", l.ch.typed)
 	}
 }
 
-func TestListPageKeys(t *testing.T) {
-	sel := -1
-	s := ListState{Selected: &sel}
-	tt := coreNewTester(func(c *context) {
-		coreList(c, &s, 100, func(i int) { coreTextf(c, "Row %d", i).Height(30) }).Grow(1)
-	}, 300, 400)
-	tt.Click("Row 1")
-	first, last := s.Visible()
-	tt.Key(0, KeyPageDown)
-	if runtime.GOOS == "darwin" {
-		// Page Down scrolls, as in AppKit.
-		if f, _ := s.Visible(); sel != 1 || f <= first {
-			t.Errorf("Page Down chose %d, scrolled to %d", sel, f)
-		}
-		return
-	}
-	if sel != last {
-		t.Fatalf("Page Down chose %d, not the last row in view, %d", sel, last)
-	}
-	tt.Key(0, KeyPageDown)
-	if f, l := s.Visible(); sel < last+10 || sel < f || sel > l {
-		t.Fatalf("Page Down again chose %d, showing %d to %d", sel, f, l)
-	}
-	first, _ = s.Visible()
-	tt.Key(0, KeyPageUp)
-	if sel != first {
-		t.Errorf("Page Up chose %d, not the first row in view, %d", sel, first)
+func TestTableChoosesSeveral(t *testing.T) {
+	set := NewSet[int]()
+	cols := []TableColumn{{Title: "Name"}, {Title: "Size", Width: 80}}
+	tt := NewTester(func() {
+		Table(ints(50), self, cols, func(row, col int) {
+			if col == 0 {
+				Textf("File %d", row)
+			} else {
+				Textf("%d KB", row)
+			}
+		}).SelectMany(set)
+	}, 400, 400)
+	tt.Click("File 1")
+	clickWith(tt, "File 3", Shift)
+	clickWith(tt, "File 6", Cmd)
+	sbChosen(t, set, 1, 2, 3, 6)
+	if n := accessNode(t, tt.Access(), platform.RoleTable, ""); n.States&platform.AccessMultiselectable == 0 {
+		t.Errorf("the table: %+v", n)
 	}
 }
 
 func TestAccessibilityOfListsChoosingSeveral(t *testing.T) {
-	var sel Selection[int]
-	s := ListState{Selection: &sel}
-	changes := 0
-	tt := coreNewTester(severalView(&s, &changes), 300, 400)
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
+	set := NewSet[int]()
+	tt := NewTester(sbSeveral(set, nil), 300, 400)
 	tt.Click("Row 2")
-	tt.ClickWith(Shift, "Row 4")
-	tree := tt.h.access
+	clickWith(tt, "Row 4", Shift)
+	tree := tt.Access()
 	if l := accessNode(t, tree, platform.RoleList, ""); l.States&platform.AccessMultiselectable == 0 {
 		t.Errorf("the list: %+v", l)
 	}
 	var chosen []int
 	for _, n := range tree.Nodes {
-		if n.Role == platform.RoleListItem && n.States&platform.AccessChecked != 0 {
+		if n.Role == platform.RoleListItem && n.States&platform.AccessSelected != 0 {
 			chosen = append(chosen, n.PosInSet-1)
 		}
 	}
@@ -328,105 +472,13 @@ func TestAccessibilityOfListsChoosingSeveral(t *testing.T) {
 		t.Errorf("assistive technology sees %v chosen", chosen)
 	}
 	// The focus is on the row last chosen.
-	if n, ok := byID(tree, tree.Focus); !ok || n.PosInSet != 5 {
-		t.Errorf("the focus is on %+v", n)
-	}
-}
-
-func TestTableChoosesSeveral(t *testing.T) {
-	var sel Selection[int]
-	s := ListState{Selection: &sel}
-	cols := []TableColumn{{Title: "Name"}, {Title: "Size", Width: 80}}
-	tt := coreNewTester(func(c *context) {
-		coreTable(c, &s, cols, 50, func(row, col int) {
-			if col == 0 {
-				coreTextf(c, "File %d", row)
-			} else {
-				coreTextf(c, "%d KB", row)
-			}
-		}).Grow(1)
-	}, 400, 400)
-	tt.Click("File 1")
-	tt.ClickWith(Shift, "File 3")
-	tt.ClickWith(Cmd, "File 6")
-	expectChosen(t, &sel, 1, 2, 3, 6)
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	if n := accessNode(t, tt.h.access, platform.RoleTable, ""); n.States&platform.AccessMultiselectable == 0 {
-		t.Errorf("the table: %+v", n)
-	}
-}
-
-func TestSelectionOfAnotherKeyPanics(t *testing.T) {
-	var sel Selection[string]
-	defer func() {
-		if r := recover(); r == nil {
-			t.Error("no panic")
+	var focus platform.AccessNode
+	for _, n := range tree.Nodes {
+		if n.ID == tree.Focus {
+			focus = n
 		}
-	}()
-	sel.has(3)
-}
-
-func TestListTypeRightAfterAClick(t *testing.T) {
-	names := []string{"Apple", "Banana", "Cherry"}
-	sel := -1
-	s := ListState{Selected: &sel, Label: func(i int) string { return names[i] }}
-	tt := coreNewTester(func(c *context) {
-		coreList(c, &s, len(names), func(i int) { coreText(c, names[i]).Height(30) }).Grow(1)
-	}, 300, 400)
-	r, _ := tt.Find("Apple")
-	x, y := float64(r.X+r.W/2), float64(r.Y+r.H/2)
-	// The click and the letter come before the next frame, as from a quick
-	// hand: the letter goes on from the row clicked.
-	for _, ev := range []platform.SurfaceEvent{
-		{Kind: platform.PointerDown, X: x, Y: y},
-		{Kind: platform.PointerUp, X: x, Y: y},
-		{Kind: platform.KeyPressed, Key: platform.Key(KeyC)},
-		{Kind: platform.KeyReleased, Key: platform.Key(KeyC)},
-	} {
-		tt.rt.event(ev)
 	}
-	tt.settle()
-	if sel != 2 {
-		t.Errorf("a click on Apple, then c, chose %d", sel)
-	}
-}
-
-// TestListKeepOffset sorts a keyed list again under its place, which
-// stays, as the choice and the row Shift chooses from follow their items.
-func TestListKeepOffset(t *testing.T) {
-	ids := make([]int, 200)
-	for i := range ids {
-		ids[i] = 1000 + i
-	}
-	var sel Selection[int]
-	s := ListState{Selection: &sel, KeepOffset: true, Key: func(i int) any { return ids[i] }}
-	tt := coreNewTester(func(c *context) {
-		coreList(c, &s, len(ids), func(i int) { coreTextf(c, "Item %d", ids[i]).Height(30) }).Grow(1)
-	}, 300, 400)
-	s.ScrollTo(100, Start)
-	tt.Frame()
-	tt.Click("Item 1102")
-	expectChosen(t, &sel, 1102)
-	// Sorted the other way: the list stays at row 100, not with item 1100.
-	slices.Reverse(ids)
-	tt.Frame()
-	if first, _ := s.Visible(); first != 100 {
-		t.Errorf("sorted again, the first row in view is %d", first)
-	}
-	if _, ok := tt.Find("Item 1099"); !ok {
-		t.Fatalf("row 100 shows no item 1099: %q", tt.Texts())
-	}
-	// Shift chooses from item 1102, now at row 97, to item 1099.
-	tt.ClickWith(Shift, "Item 1099")
-	expectChosen(t, &sel, 1099, 1100, 1101, 1102)
-
-	// Without KeepOffset, the list goes along with the item at its top.
-	s.KeepOffset = false
-	tt.Frame()
-	first, _ := s.Visible()
-	slices.Reverse(ids)
-	tt.Frame()
-	if f, _ := s.Visible(); f != len(ids)-1-first {
-		t.Errorf("without KeepOffset, sorted again, the first row in view is %d, not %d", f, len(ids)-1-first)
+	if focus.PosInSet != 5 {
+		t.Errorf("the focus is on %+v", focus)
 	}
 }

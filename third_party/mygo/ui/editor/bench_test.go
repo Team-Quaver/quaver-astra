@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,11 +24,11 @@ func bigGo(n int) string {
 	return b.String()
 }
 
-func newBenchEditor(b *testing.B, text string, wrap bool) (*State, *ui.Tester) {
+func newBenchEditor(b *testing.B, text string, wrap bool) (*State, *tester) {
 	st := &State{Buffer: NewBuffer(text), SoftWrap: wrap}
 	st.Buffer.SetLanguage(LanguageNamed("go"))
-	tt := ui.NewTester(func(c *ui.Context) {
-		View(c, st).Fill().AutoFocus()
+	tt := newTester(func() {
+		focus(View(st).Style(fillStyle))
 	}, 1200, 800)
 	tt.SetScale(2)
 	// Highlight the whole text first, as an idle editor has.
@@ -82,8 +83,8 @@ func BenchmarkCodeEditorOpen(b *testing.B) {
 	for b.Loop() {
 		st := &State{Buffer: NewBuffer(text)}
 		st.Buffer.SetLanguage(LanguageNamed("go"))
-		tt := ui.NewTester(func(c *ui.Context) {
-			View(c, st).Fill()
+		tt := newTester(func() {
+			View(st).Style(fillStyle)
 		}, 1200, 800)
 		tt.SetScale(2)
 		tt.Frame()
@@ -101,8 +102,8 @@ func BenchmarkDiffViewerScroll(b *testing.B) {
 	d := &DiffState{Old: NewBuffer(old), New: NewBuffer(strings.Join(lines, "\n")), ExpandUnchanged: true}
 	d.Old.SetLanguage(LanguageNamed("go"))
 	d.New.SetLanguage(LanguageNamed("go"))
-	tt := ui.NewTester(func(c *ui.Context) {
-		DiffView(c, d).Fill()
+	tt := newTester(func() {
+		DiffView(d).Style(fillStyle)
 	}, 1400, 800)
 	tt.SetScale(2)
 	tt.Frame()
@@ -122,8 +123,8 @@ func BenchmarkDiffViewerType(b *testing.B) {
 		lines[i] += " // changed"
 	}
 	d := &DiffState{Old: NewBuffer(old), New: NewBuffer(strings.Join(lines, "\n")), Editable: true}
-	tt := ui.NewTester(func(c *ui.Context) {
-		DiffView(c, d).Fill()
+	tt := newTester(func() {
+		DiffView(d).Style(fillStyle)
 	}, 1400, 800)
 	tt.SetScale(2)
 	tt.Frame()
@@ -147,7 +148,7 @@ func BenchmarkDiffViewerType(b *testing.B) {
 // newFitBench shows a diff of two versions of a Go file of about n lines,
 // a change every 50 lines, as high as its content in a scrolling list
 // under a header, as an app listing a change's files shows it.
-func newFitBench(n int, layout DiffLayout, wrap bool) *ui.Tester {
+func newFitBench(n int, layout DiffLayout, wrap bool) *tester {
 	old := bigGo(n)
 	lines := strings.Split(old, "\n")
 	for i := 10; i < len(lines); i += 50 {
@@ -156,10 +157,10 @@ func newFitBench(n int, layout DiffLayout, wrap bool) *ui.Tester {
 	d := &DiffState{Old: NewBuffer(old), New: NewBuffer(strings.Join(lines, "\n")), Layout: layout, Wrap: wrap, FitContent: true}
 	d.Old.SetLanguage(LanguageNamed("go"))
 	d.New.SetLanguage(LanguageNamed("go"))
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Scroll(c).Fill().Children(func() {
-			ui.Box(c).Height(200)
-			DiffView(c, d).FillWidth()
+	tt := newTester(func() {
+		ui.ScrollView().Style(fillStyle).Children(func() {
+			ui.Box().Style(style.Height(200))
+			DiffView(d).Style(style.Width(style.Fill))
 		})
 	}, 1400, 800)
 	tt.SetScale(2)
@@ -227,8 +228,8 @@ func BenchmarkDiffFitFrame(b *testing.B) {
 func BenchmarkDiffDeletedFileScroll(b *testing.B) {
 	d := &DiffState{Old: NewBuffer(bigGo(20_000)), New: NewBuffer(""), Layout: DiffUnified}
 	d.Old.SetLanguage(LanguageNamed("go"))
-	tt := ui.NewTester(func(c *ui.Context) {
-		DiffView(c, d).Fill()
+	tt := newTester(func() {
+		DiffView(d).Style(fillStyle)
 	}, 1400, 800)
 	tt.SetScale(2)
 	tt.Frame()
@@ -321,7 +322,7 @@ func BenchmarkCodeEditorTypeBlocks(b *testing.B) {
 				}
 				st.SetReplacements(rs)
 			}
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := newTester(func() {
 				if mode == "set" || mode == "set-folded" || standIn {
 					st.SetBlocks(bs)
 				}
@@ -330,7 +331,7 @@ func BenchmarkCodeEditorTypeBlocks(b *testing.B) {
 					// byte offsets after typing before later replacements.
 					st.SetReplacements(st.Replacements())
 				}
-				View(c, st).Fill().AutoFocus()
+				focus(View(st).Style(fillStyle))
 			}, 1200, 800)
 			tt.SetScale(2)
 			tt.Frame()
@@ -376,8 +377,8 @@ func BenchmarkCodeEditorTypeReplacements(b *testing.B) {
 		b.Run(mode, func(b *testing.B) {
 			text, rs := benchNote(10_000)
 			st := &State{Buffer: NewBuffer(text)}
-			tt := ui.NewTester(func(c *ui.Context) {
-				View(c, st).Fill().AutoFocus()
+			tt := newTester(func() {
+				focus(View(st).Style(fillStyle))
 			}, 1200, 800)
 			tt.SetScale(2)
 			tt.Frame()

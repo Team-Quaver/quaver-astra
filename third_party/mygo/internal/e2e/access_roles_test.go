@@ -8,61 +8,62 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // landmarksAndLiveRegions shows a region, a search landmark, an article,
 // a log, a timer, an alert, a tab panel, the main, banner, content information, complementary and form landmarks, a toolbar's rule and a table's row header, labelled to be found but for
 // the rule, which is the toolbar's only child but its buttons.
-func landmarksAndLiveRegions(frames *atomic.Int32) func(c *ui.Context) {
-	return func(c *ui.Context) {
-		frames.Add(1)
-		ui.Column(c).Fill().Padding(20).Gap(10).Children(func() {
-			ui.Column(c).Role(ui.RoleRegion).Label("Activity").Children(func() {
-				ui.Text(c, "Ann joined")
+func landmarksAndLiveRegions(frames *atomic.Int32) func() {
+	return func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(10)).Draw(countFrames(frames)).Children(func() {
+			ui.Column().Role(platform.RoleRegion).Label("Activity").Children(func() {
+				ui.Text("Ann joined")
 			})
-			ui.Row(c).Role(ui.RoleSearch).Label("Site search").Children(func() {
-				ui.Button(c, "Go")
+			ui.Row().Role(platform.RoleSearch).Label("Site search").Children(func() {
+				ui.Button("Go")
 			})
-			ui.Column(c).Role(ui.RoleArticle).Label("Post by Ann").Children(func() {
-				ui.Text(c, "Shipped the beta")
+			ui.Column().Role(platform.RoleArticle).Label("Post by Ann").Children(func() {
+				ui.Text("Shipped the beta")
 			})
-			ui.Column(c).Role(ui.RoleLog).Label("Messages").Children(func() {
-				ui.Text(c, "Hi")
+			ui.Column().Role(platform.RoleLog).Label("Messages").Children(func() {
+				ui.Text("Hi")
 			})
-			ui.Row(c).Role(ui.RoleTimer).Label("Time left").Children(func() {
-				ui.Text(c, "5:00")
+			ui.Row().Role(platform.RoleTimer).Label("Time left").Children(func() {
+				ui.Text("5:00")
 			})
-			ui.Column(c).Role(ui.RoleAlert).Label("Error").Children(func() {
-				ui.Text(c, "Name is required")
+			ui.Column().Role(platform.RoleAlert).Label("Error").Children(func() {
+				ui.Text("Name is required")
 			})
-			ui.Row(c).Role(ui.RoleToolbar).Label("Format").Height(24).Gap(4).Children(func() {
-				ui.Button(c, "Bold")
-				ui.Divider(c).Role(ui.RoleSeparator)
-				ui.Button(c, "Left")
+			ui.Row().Role(ui.RoleToolbar).Label("Format").Style(style.Height(24), style.Gap(4)).Children(func() {
+				ui.Button("Bold")
+				ui.Divider().Role(ui.RoleSeparator)
+				ui.Button("Left")
 			})
-			ui.Row(c).Role(ui.RoleBanner).Label("Top bar").Children(func() {
-				ui.Text(c, "Mail")
+			ui.Row().Role(platform.RoleBanner).Label("Top bar").Children(func() {
+				ui.Text("Mail")
 			})
-			ui.Column(c).Role(ui.RoleMain).Label("Messages area").Children(func() {
-				ui.Text(c, "Hello")
+			ui.Column().Role(platform.RoleMain).Label("Messages area").Children(func() {
+				ui.Text("Hello")
 			})
-			ui.Column(c).Role(ui.RoleComplementary).Label("Folders").Children(func() {
-				ui.Text(c, "Inbox")
+			ui.Column().Role(platform.RoleComplementary).Label("Folders").Children(func() {
+				ui.Text("Inbox")
 			})
-			ui.Row(c).Role(ui.RoleContentInfo).Label("Footer").Children(func() {
-				ui.Text(c, "3 unread")
+			ui.Row().Role(platform.RoleContentInfo).Label("Footer").Children(func() {
+				ui.Text("3 unread")
 			})
-			ui.Column(c).Role(ui.RoleForm).Label("Sign in").Children(func() {
-				ui.Text(c, "Password")
+			ui.Column().Role(platform.RoleForm).Label("Sign in").Children(func() {
+				ui.Text("Password")
 			})
-			ui.Column(c).Role(ui.RoleTabPanel).Label("Settings panel").Children(func() {
-				ui.Text(c, "Volume")
+			ui.Column().Role(ui.RoleTabPanel).Label("Settings panel").Children(func() {
+				ui.Text("Volume")
 			})
-			ui.Column(c).Role(ui.RoleTable).Label("Prices").Children(func() {
-				ui.Row(c).Role(ui.RoleRow).Children(func() {
-					ui.Text(c, "Apples").Role(ui.RoleRowHeader)
-					ui.Text(c, "3").Role(ui.RoleCell)
+			ui.Column().Role(ui.RoleTable).Label("Prices").Children(func() {
+				ui.Row().Role(ui.RoleRow).Children(func() {
+					ui.Text("Apples").Role(platform.RoleRowHeader)
+					ui.Text("3").Role(ui.RoleCell)
 				})
 			})
 		})
@@ -87,10 +88,13 @@ func TestAccessLandmarksAndLiveRegions(t *testing.T) {
 			"Error": "AXGroup/AXApplicationAlert", "": "AXSplitter", "Apples": "AXCell", "Settings panel": "AXGroup",
 			"Top bar": "AXGroup/AXLandmarkBanner", "Messages area": "AXGroup/AXLandmarkMain", "Folders": "AXGroup/AXLandmarkComplementary", "Footer": "AXGroup/AXLandmarkContentInfo",
 			"Sign in": "AXGroup/AXLandmarkForm"},
-		"linux": {"Activity": "landmark", "Site search": "landmark", "Post by Ann": "article", "Messages": "log", "Time left": "timer", "Error": "notification", "": "separator",
-			"Apples": "row header", "Settings panel": "scroll pane",
-			"Top bar": "landmark", "Messages area": "landmark", "Folders": "landmark", "Footer": "landmark",
-			"Sign in": "landmark"},
+		// GTK 4 presents regions, banners and main landmarks as fillers,
+		// and searches as forms; it has no role of complementary content
+		// nor of content information, groups.
+		"linux": {"Activity": "filler", "Site search": "form", "Post by Ann": "article", "Messages": "log", "Time left": "timer", "Error": "alert", "": "separator",
+			"Apples": "row header", "Settings panel": "panel",
+			"Top bar": "filler", "Messages area": "filler", "Folders": "grouping", "Footer": "grouping",
+			"Sign in": "form"},
 		"windows": {"Activity": "Group", "Site search": "Group", "Post by Ann": "Group", "Messages": "Group", "Time left": "Group", "Error": "Group", "": "Separator",
 			"Apples": "HeaderItem", "Settings panel": "Pane",
 			"Top bar": "Group", "Messages area": "Group", "Folders": "Group", "Footer": "Group",
@@ -117,11 +121,10 @@ func TestAccessLandmarksAndLiveRegions(t *testing.T) {
 // and the new one, on each platform.
 func TestAccessDeletionInsertion(t *testing.T) {
 	var frames atomic.Int32
-	view := func(c *ui.Context) {
-		frames.Add(1)
-		ui.Row(c).Fill().Padding(20).Gap(6).Children(func() {
-			ui.Text(c, "$40").Strikethrough().Role(ui.RoleDeletion)
-			ui.Text(c, "$30").Role(ui.RoleInsertion)
+	view := func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(6)).Draw(countFrames(&frames)).Children(func() {
+			ui.Text("$40").Style(style.Strikethrough(true)).Role(ui.RoleDeletion)
+			ui.Text("$30").Role(ui.RoleInsertion)
 		})
 	}
 	w := newWindow(t, mygo.WindowOptions{Title: "Deletion and insertion", Width: 300, Height: 200, Content: ui.View(view)})
@@ -131,7 +134,7 @@ func TestAccessDeletionInsertion(t *testing.T) {
 	}
 	want := map[string]map[string]string{
 		"darwin":  {"$40": "AXGroup/AXDeleteStyleGroup", "$30": "AXGroup/AXInsertStyleGroup"},
-		"linux":   {"$40": "content deletion", "$30": "content insertion"},
+		"linux":   {"$40": "label", "$30": "label"}, // GTK 4 has no roles of these: their text
 		"windows": {"$40": "Text", "$30": "Text"},
 	}[runtime.GOOS]
 	if want == nil {

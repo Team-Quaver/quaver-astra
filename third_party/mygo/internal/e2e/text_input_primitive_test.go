@@ -3,11 +3,13 @@
 package e2e
 
 import (
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 	"runtime"
 	"sync/atomic"
 	"testing"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 type nativeInputClient struct {
@@ -62,9 +64,13 @@ func (c *nativeInputClient) IndexForPoint(p ui.Point) (int, bool) {
 func TestContentWindowTextInputPrimitive(t *testing.T) {
 	var frames atomic.Int32
 	client := &nativeInputClient{text: "A😀cafe", selection: ui.TextInputSelection{Range: ui.TextInputRange{Start: 7, End: 7}}}
-	view := func(c *ui.Context) {
-		ui.Box(c).Size(350, 70).HandleTextInput(client).AutoFocus().Label("Application text").Role(ui.RoleTextField).Draw(func(p *ui.Painter, r ui.Rect) { p.Text(r.X+8, r.Y+8, client.text, 18, c.Theme().Text) })
-		frames.Add(1)
+	view := func() {
+		c := ui.Current()
+		ui.Box().Style(style.Width(350), style.Height(70)).TextInputClient(client).Label("Application text").Role(ui.RoleTextField).
+			Draw(func(p *ui.Painter, r ui.Rect) {
+				p.Text(c.ShapeText(client.text, style.FontSize(18), 0), r.X+8, r.Y+8, style.Palette.Text)
+				frames.Add(1)
+			}).Focus()
 	}
 	w := newWindow(t, mygo.WindowOptions{Title: "Text input primitive", Width: 400, Height: 160, Content: ui.View(view)})
 	eventually(t, "a client frame", func() bool { return frames.Load() > 0 })

@@ -1,17 +1,17 @@
 package mobile
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
-// ZoomState is how a Zoomable shows its content, kept in the app's state.
-type ZoomState struct {
-	// Scale is how large, 1 by default; X and Y how far the content moved, in
-	// DIPs from its place; Rotation how far it turned, in radians, if
+// Zoom is how a Zoomable shows its content.
+type Zoom struct {
+	// Scale is how large, 1 when 0; X and Y how far the content moved, in
+	// DIPs from its place; Rotation how far it turned, in degrees, if
 	// ZoomOptions.Rotate.
 	Scale, X, Y, Rotation float32
 }
-
-// Reset shows the content as it was.
-func (z *ZoomState) Reset() { *z = ZoomState{Scale: 1} }
 
 // ZoomOptions are how far a Zoomable goes.
 type ZoomOptions struct {
@@ -24,11 +24,11 @@ type ZoomOptions struct {
 	Rotate bool
 }
 
-// Zoomable shows content that two fingers pinch to zoom and one drags, and a
-// double tap zooms, as UIScrollView's zooming and Flutter's InteractiveViewer,
-// for a photo or a map: on what pinches the system tells, around the point
-// between the fingers. It clips the content to its box. Size it: Fill, Height.
-func Zoomable(c *ui.Context, z *ZoomState, o ZoomOptions, content func()) ui.Element {
+// Zoomable shows content that two fingers pinch to zoom, one drags once
+// zoomed, and a double tap zooms, as UIScrollView's zooming and Flutter's
+// InteractiveViewer, for a photo or a map: around the point between the
+// fingers. It clips the content to its box; size it with its Style.
+func Zoomable(z *ui.Signal[Zoom], o ZoomOptions, content func()) ui.Element {
 	if o.Min <= 0 {
 		o.Min = 1
 	}
@@ -38,59 +38,81 @@ func Zoomable(c *ui.Context, z *ZoomState, o ZoomOptions, content func()) ui.Ele
 	if o.DoubleTap <= 0 {
 		o.DoubleTap = 2
 	}
-	if z.Scale == 0 {
-		z.Scale = 1
-	}
-	box := ui.Box(c).Clip().Role(ui.RoleImage)
-	bounds := box.Bounds()
-	clamp := func() {
-		z.Scale = max(o.Min, min(z.Scale, o.Max))
-		mx := bounds.W * (z.Scale - 1) / 2
-		my := bounds.H * (z.Scale - 1) / 2
-		z.X = max(-mx, min(z.X, mx))
-		z.Y = max(-my, min(z.Y, my))
-	}
-	box.HandleInput(func(ev ui.InputEvent) bool {
-		switch ev.Kind {
-		case ui.InputZoom:
-			// Around the point between the fingers.
-			k := max(o.Min, min(z.Scale*ev.Scale, o.Max)) / z.Scale
-			cx, cy := ev.X-bounds.W/2, ev.Y-bounds.H/2
-			z.X = cx - (cx-z.X)*k
-			z.Y = cy - (cy-z.Y)*k
-			z.Scale *= k
-			if o.Rotate {
-				z.Rotation += ev.Rotation
-			}
-			clamp()
-			return true
-		case ui.InputScroll:
-			if z.Scale <= 1 {
-				return false
-			}
-			z.X -= ev.DX
-			z.Y -= ev.DY
-			clamp()
-			return true
+	// animate says the last change goes there with a spring, as a double
+	// tap's; fingers move it at once.
+	animate := ui.NewSignal(false)
+	box := ui.Box().BaseStyle(style.Grow(1), style.Overflow(style.Clip)).Role(ui.RoleImage)
+	clamp := func(v Zoom) Zoom {
+		b := box.Bounds()
+		if v.Scale == 0 {
+			v.Scale = 1
 		}
-		return false
+		v.Scale = max(o.Min, min(v.Scale, o.Max))
+		mx, my := b.W*(v.Scale-1)/2, b.H*(v.Scale-1)/2
+		v.X = max(-mx, min(v.X, mx))
+		v.Y = max(-my, min(v.Y, my))
+		return v
+	}
+	box.OnPinch(func(p ui.Pinch) {
+		b := box.Bounds()
+		v := z.Peek()
+		if v.Scale == 0 {
+			v.Scale = 1
+		}
+		// Around the point between the fingers.
+		k := max(o.Min, min(v.Scale*p.Scale, o.Max)) / v.Scale
+		cx, cy := p.X-b.W/2, p.Y-b.H/2
+		v.X = cx - (cx-v.X)*k
+		v.Y = cy - (cy-v.Y)*k
+		v.Scale *= k
+		if o.Rotate {
+			v.Rotation += p.Rotation * 180 / 3.14159265
+		}
+		animate.Set(false)
+		z.Set(clamp(v))
 	})
-	if box.DoubleClicked() {
-		if z.Scale > o.Min {
-			z.Scale, z.X, z.Y = o.Min, 0, 0
-		} else {
-			z.Scale = o.DoubleTap
-			x, y, _ := box.PointerPosition()
-			z.X = (bounds.W/2 - x) * (z.Scale - 1)
-			z.Y = (bounds.H/2 - y) * (z.Scale - 1)
-			clamp()
+	var last ui.Point
+	box.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			last = ev.Window
+			if ev.Clicks == 2 {
+				v := z.Peek()
+				b := box.Bounds()
+				if v.Scale > o.Min {
+					v = Zoom{Scale: o.Min, Rotation: v.Rotation}
+				} else {
+					v.Scale = o.DoubleTap
+					v.X = (b.W/2 - ev.X) * (v.Scale - 1)
+					v.Y = (b.H/2 - ev.Y) * (v.Scale - 1)
+				}
+				animate.Set(true)
+				z.Set(clamp(v))
+			}
+		case ui.PointerMove:
+			v := z.Peek()
+			if v.Scale <= 1 {
+				return
+			}
+			v.X += ev.Window.X - last.X
+			v.Y += ev.Window.Y - last.Y
+			last = ev.Window
+			animate.Set(false)
+			z.Set(clamp(v))
 		}
-	}
-	scale := box.AnimateTo("scale", z.Scale, ui.Snappy)
-	x := box.AnimateTo("x", z.X, ui.Snappy)
-	y := box.AnimateTo("y", z.Y, ui.Snappy)
+	})
 	box.Children(func() {
-		ui.Box(c).Fill().Translate(x, y).Scale(scale, scale).Rotate(z.Rotation).Children(content)
+		ui.Box().Style(style.Dynamic(func() style.Attr {
+			v := z.Get()
+			if v.Scale == 0 {
+				v.Scale = 1
+			}
+			st := style.Of(style.Width(style.Fill), style.Height(style.Fill), style.Translate(v.X, v.Y), style.Scale(v.Scale), style.Rotate(v.Rotation))
+			if animate.Get() {
+				st = style.Of(st, ui.Animate(settleTransition()))
+			}
+			return st
+		})).Children(content)
 	})
 	return box
 }
