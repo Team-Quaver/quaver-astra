@@ -97,6 +97,42 @@ func bezierCoeffs(p1, p2 float32) (a, b, c float32) {
 	return a, b, c
 }
 
+// progress 是一个按帧时钟送到目标值的 0..1 进度（展开/收起、淡入/淡出）。
+//
+// 视图每帧重建，元素级的 Enter/Exit 与 Transition 都播不出来（父节点每次都是
+// 新的），Animated 又绑死在建它的那个窗口上（同一个 App 被两个 Tester 打开就
+// 会 panic）；所以整页/浮层的开合统一用它自己算：每帧取一次进度，套进
+// LiveOpacity/LivePose，再由 animationFrame 要下一帧。
+//
+// 方向中途反转时从当前进度接着走，不跳回起点。
+type progress struct {
+	cur, from, goal float32
+	at              time.Time
+}
+
+// to 返回 now 时刻的进度与它是否还在动。at 为零值时直接落到目标（首帧与
+// 没跑过动画的环境拿到的都是终态，不会把内容藏在透明里）。
+func (p *progress) to(target float32, now time.Time, dur time.Duration, ease ui.Easing) (float32, bool) {
+	if p.goal != target {
+		p.from, p.goal, p.at = p.cur, target, now
+	}
+	if p.at.IsZero() {
+		p.cur = target
+		return target, false
+	}
+	el := now.Sub(p.at)
+	switch {
+	case el >= dur:
+		p.cur = target
+		return target, false
+	case el <= 0:
+		p.cur = p.from
+		return p.cur, true
+	}
+	p.cur = p.from + (target-p.from)*ease(float32(el)/float32(dur))
+	return p.cur, true
+}
+
 // motion 是一段按帧时钟推进的动画。
 type motion struct {
 	start time.Time

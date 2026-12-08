@@ -124,6 +124,12 @@ type App struct {
 	frameAsked     atomic.Bool
 	hold           atomic.Bool
 	heldInvalidate atomic.Bool
+	// barDrag：指针正在拖某条滚动条的滑块。拖动期间引擎把偏移写在滚动
+	// 容器自己的节点上，而视图重建会把那个节点换掉——拖动随之被打断
+	// （表现就是「滚动条拖起来卡手」：封面一张张加载完就重建一次，拖一次
+	// 断一次）。所以拖动期间与按住一样把 invalidate 压后到松手。
+	barDrag    atomic.Bool
+	barHookSet bool
 	// deferred marks an invalidation that came while a drawn drop-down was
 	// open: rebuilding then would remake the pop-up under the pointer, and
 	// the press choosing an option would go to a node that is gone.
@@ -161,6 +167,26 @@ type App struct {
 	queueFade     *ui.Animated
 	queueSlide    *ui.Animated
 
+	// 正在播放页整页的开合是绘制期的：元素级的 Enter/Exit 永远播不出来
+	// （视图每帧重建，父节点每次都是新的，引擎判定「不是出现在已有的父元素
+	// 里」）。进度由 npStep 按帧时钟推进，写进 npKSig——只有 LiveOpacity /
+	// LivePose 的小绑定读它，所以整页动画期间视图不重建（每帧重建整个
+	// 正在播放页就是「打开时掉帧」的来源）。
+	npProg     progress
+	npK        float32 // 最近一帧的展开进度：视图体用它决定页面要不要留在树上
+	npKSig     *ui.Signal[float32]
+	npStepping bool
+
+	// 首页右侧快捷跳转的展开态：navShown 是普通字段（视图与测试读它），
+	// navProg/navKSig 是淡入 + 右滑的进度，navTimer 是已排过的到期检查。
+	navProg     progress
+	navK        float32
+	navKSig     *ui.Signal[float32]
+	navStepping bool
+	navTimer    bool
+	// scrollStepping：跳转的平滑滚动正在逐帧推进（见 homeScrollStep）。
+	scrollStepping bool
+
 	// 歌词跟随：npScroll 接管列表偏移，换行时按 lyricfollow.go 的曲线缓动
 	// 滚到下一句，而不是瞬间跳位。npListRect/npShown 是上一帧的列表视口与
 	// 实际偏移，和 LayoutBounds 同口径，用来算居中目标。
@@ -194,6 +220,9 @@ type App struct {
 	// 瞬间跳过去；npSnapAt 让这一跳淡入，而不是硬切。
 	npResume bool
 	npSnapAt time.Time
+	// npLyricHover：指针正停在歌词列表上。与滚动静默期同一口径——不模糊、
+	// 不抢方向盘；移走后再走 3s 才回到正在播放的那一句。见 lyricfollow.go。
+	npLyricHover bool
 	// npSongKey 是歌词跟随所属的曲目（Mid）。换曲时清掉上一首的偏移与
 	// 动画，新歌从第一句重新开始。
 	npSongKey string
@@ -490,6 +519,12 @@ func (a *App) initSignals() {
 	if a.npQueueSig == nil {
 		a.npQueueSig = ui.NewSignal(a.npQueue).OwnedWrite()
 	}
+	if a.npKSig == nil {
+		a.npKSig = ui.NewSignal(float32(0))
+	}
+	if a.navKSig == nil {
+		a.navKSig = ui.NewSignal(float32(0))
+	}
 }
 
 // setNPQueue switches the now-playing page's right pane and mirrors the
@@ -588,6 +623,12 @@ func (a *App) watchSelectClose(open *ui.Signal[bool]) {
 // 这个 Dynamic 的订阅，正是整块重建的触发条件，不能改成 Peek/Untrack。
 func (a *App) View() {
 	a.initSignals()
+	// 滚动条拖动的开始/结束由引擎通知（ui.OnBarDrag）：拖动期间不重建视图，
+	// 否则滚动容器被换掉，拖动当场结束。钩子是进程级的，只登记一次。
+	if !a.barHookSet {
+		a.barHookSet = true
+		ui.OnBarDrag(a.setBarDrag)
+	}
 	// A frame clock keeps the immediate-mode behavior the app is written
 	// for: every frame rebuilds the Dynamic below. In a Tester, Frame and
 	// Advance drive it, so no goroutine writes signals in tests.
@@ -639,9 +680,11 @@ func (a *App) View() {
 		// on the node it went down on, and building the view anew would take
 		// that node away, so its moves and its release would never reach the
 		// handler (a seek that never ends, a click that never clicks).
-		if a.hold.Load() || a.seekDragging.Load() {
+		if a.hold.Load() || a.seekDragging.Load() || a.barDrag.Load() {
 			// The pressed node must stay: repaint the seek preview in place
-			// instead of rebuilding the bar from beneath the pointer.
+			// instead of rebuilding the bar from beneath the pointer. A
+			// scroll bar's thumb lives on its container's node too, so a
+			// rebuild would end the drag.
 			if a.seekDragging.Load() && a.barRepaint != nil {
 				a.barRepaint()
 			}
@@ -788,9 +831,14 @@ func (a *App) viewBody() {
 			body := ui.Box().Style(s.Grow(1), s.Overflow(s.Clip))
 			body.Children(func() {
 				a.mainRow()
-				if a.npOpen.Get() {
+				// 正在播放页的整页动效是绘制期的（见 npStep）：收起后页面要
+				// 多留到进度落回 0，把退场播完再从树上摘掉。
+				if a.npOpen.Get() || a.npK > 0 {
 					a.nowPlaying(t)
+					a.npStepArm(c)
 				} else {
+					// 歌词列表不在树上：悬停标记跟着清，否则「不模糊」会一直挂着。
+					a.npLyricHover = false
 					a.npCoverIdle()
 				}
 			})
@@ -1208,6 +1256,12 @@ func (a *App) onTick() {
 			a.barRepaint()
 		}
 		if a.lyricLineMoved(pos) {
+			if a.barDrag.Load() {
+				// 正在拖滚动条：重建会把滚动容器换掉，拖动当场结束。
+				// 等松手再补（见 setBarDrag）。
+				a.heldInvalidate.Store(true)
+				return
+			}
 			a.dirty.Store(false)
 			a.frame.Update(func(n int) int { return n + 1 })
 		}
@@ -1284,8 +1338,10 @@ func (a *App) invalidate() {
 	// A pointer press owns the element it went down on. Rebuilding the tree
 	// while it is held replaces that element, and the release that should
 	// click it or finish a drag never reaches the handler. The dirty flag
-	// stays set, and the release calls invalidate again.
-	if a.hold.Load() || a.seekDragging.Load() {
+	// stays set, and the release calls invalidate again. A scroll bar's
+	// thumb belongs to its container's node the same way: rebuilding while
+	// it is dragged ends the drag, so a drag holds rebuilds back too.
+	if a.hold.Load() || a.seekDragging.Load() || a.barDrag.Load() {
 		a.heldInvalidate.Store(true)
 		return
 	}

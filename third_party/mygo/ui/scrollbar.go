@@ -462,6 +462,46 @@ type barDrag struct {
 	start, from, travel, reach float32
 }
 
+// barDragHook is what OnBarDrag set: it hears of a thumb drag starting
+// and ending.
+var barDragHook func(dragging bool)
+
+// OnBarDrag runs fn with true as the pointer starts dragging the thumb of
+// a scroll bar, and with false as the drag ends: the pointer letting go,
+// the bar hidden, or the container it belongs to going away.
+//
+// An app whose view is rebuilt as its state changes holds its rebuilds
+// back while one is on: a rebuild replaces the scroll container, and the
+// drag of a container that is gone ends at once, which makes a thumb
+// that sticks under the pointer. fn runs as an event handler runs, so it
+// may write signals and ask for a frame.
+//
+//	ui.OnBarDrag(func(dragging bool) {
+//		if dragging {
+//			holdRebuilds()
+//		} else {
+//			releaseRebuilds()
+//		}
+//	})
+//
+// One hook serves every window of the process; a nil fn takes it away.
+func OnBarDrag(fn func(dragging bool)) { barDragHook = fn }
+
+// BarDragging reports whether the pointer is dragging the thumb of a
+// scroll bar of this window now.
+func (c *Context) BarDragging() bool { return c.e.barDrag.id != 0 }
+
+// setBarDrag makes d the drag on its way, and tells the hook of a drag
+// that started or ended.
+func (e *engine) setBarDrag(d barDrag) {
+	was := e.barDrag.id != 0
+	e.barDrag = d
+	if now := d.id != 0; was != now && barDragHook != nil {
+		fn := barDragHook
+		e.handle(func() { fn(now) })
+	}
+}
+
 // scrollGeometry is where the scroll bars of a container go.
 type scrollGeometry struct {
 	vertical, horizontal bool
@@ -712,8 +752,8 @@ func (e *engine) barPress(p Point) bool {
 	}
 	switch {
 	case along >= tStart && along < tStart+tLen:
-		e.barDrag = barDrag{id: id, horizontal: !vertical, start: along, from: off,
-			travel: max(track-2*g.style.inset()-tLen, 0), reach: content - view}
+		e.setBarDrag(barDrag{id: id, horizontal: !vertical, start: along, from: off,
+			travel: max(track-2*g.style.inset()-tLen, 0), reach: content - view})
 		if xe.motion != nil && xe.motion.tracks[propScroll] != nil {
 			// A scroll on its way stops.
 			xe.motion.tracks[propScroll] = nil
@@ -775,7 +815,7 @@ func (e *engine) dragBar(p Point) {
 	d := e.barDrag
 	n := e.n(d.id)
 	if n.flags&flagRemoved != 0 {
-		e.barDrag = barDrag{}
+		e.setBarDrag(barDrag{})
 		return
 	}
 	xe := e.ext[d.id]
@@ -822,7 +862,7 @@ func dragTo(from, moved, travel, reach, now float32) float32 {
 // endBarDrag ends a drag of id's thumb, if one is on its way.
 func (e *engine) endBarDrag(id nodeID) {
 	if e.barDrag.id == id && id != 0 {
-		e.barDrag = barDrag{}
+		e.setBarDrag(barDrag{})
 		e.mark(id, dirtyPaint)
 		if e.snap != nil {
 			// Let go, it rests at the nearest place.

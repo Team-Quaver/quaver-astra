@@ -956,6 +956,18 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/mobile/mobile_test
  		open := ui.NewSignal(true)
  		content := new(ui.Element)
  		tt := ui.NewTester(func() {
+diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/node.go ./ui/node.go
+--- /tmp/mygo-5762a626-1.0.0-beta.6/ui/node.go	2026-12-08 21:32:33.835239811 +0800
++++ ./ui/node.go	2026-12-08 21:25:28.990890543 +0800
+@@ -630,7 +630,7 @@
+ 		e.barOver, e.barOverAxis = 0, 0
+ 	}
+ 	if e.barDrag.id == id {
+-		e.barDrag = barDrag{}
++		e.setBarDrag(barDrag{})
+ 	}
+ 	e.retired = append(e.retired, id)
+ }
 diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/richtext/block_more_test.go ./ui/richtext/block_more_test.go
 --- /tmp/mygo-5762a626-1.0.0-beta.6/ui/richtext/block_more_test.go	2026-12-08 09:11:31.000000000 +0800
 +++ ./ui/richtext/block_more_test.go	2026-12-08 10:43:34.638836296 +0800
@@ -980,6 +992,85 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/richtext/editor_te
  	t.Helper()
  	var el ui.Element
  	tt := ui.NewTester(func() {
+diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/scrollbar.go ./ui/scrollbar.go
+--- /tmp/mygo-5762a626-1.0.0-beta.6/ui/scrollbar.go	2026-12-08 21:32:33.834874552 +0800
++++ ./ui/scrollbar.go	2026-12-08 21:25:28.989666192 +0800
+@@ -462,6 +462,46 @@
+ 	start, from, travel, reach float32
+ }
+ 
++// barDragHook is what OnBarDrag set: it hears of a thumb drag starting
++// and ending.
++var barDragHook func(dragging bool)
++
++// OnBarDrag runs fn with true as the pointer starts dragging the thumb of
++// a scroll bar, and with false as the drag ends: the pointer letting go,
++// the bar hidden, or the container it belongs to going away.
++//
++// An app whose view is rebuilt as its state changes holds its rebuilds
++// back while one is on: a rebuild replaces the scroll container, and the
++// drag of a container that is gone ends at once, which makes a thumb
++// that sticks under the pointer. fn runs as an event handler runs, so it
++// may write signals and ask for a frame.
++//
++//	ui.OnBarDrag(func(dragging bool) {
++//		if dragging {
++//			holdRebuilds()
++//		} else {
++//			releaseRebuilds()
++//		}
++//	})
++//
++// One hook serves every window of the process; a nil fn takes it away.
++func OnBarDrag(fn func(dragging bool)) { barDragHook = fn }
++
++// BarDragging reports whether the pointer is dragging the thumb of a
++// scroll bar of this window now.
++func (c *Context) BarDragging() bool { return c.e.barDrag.id != 0 }
++
++// setBarDrag makes d the drag on its way, and tells the hook of a drag
++// that started or ended.
++func (e *engine) setBarDrag(d barDrag) {
++	was := e.barDrag.id != 0
++	e.barDrag = d
++	if now := d.id != 0; was != now && barDragHook != nil {
++		fn := barDragHook
++		e.handle(func() { fn(now) })
++	}
++}
++
+ // scrollGeometry is where the scroll bars of a container go.
+ type scrollGeometry struct {
+ 	vertical, horizontal bool
+@@ -712,8 +752,8 @@
+ 	}
+ 	switch {
+ 	case along >= tStart && along < tStart+tLen:
+-		e.barDrag = barDrag{id: id, horizontal: !vertical, start: along, from: off,
+-			travel: max(track-2*g.style.inset()-tLen, 0), reach: content - view}
++		e.setBarDrag(barDrag{id: id, horizontal: !vertical, start: along, from: off,
++			travel: max(track-2*g.style.inset()-tLen, 0), reach: content - view})
+ 		if xe.motion != nil && xe.motion.tracks[propScroll] != nil {
+ 			// A scroll on its way stops.
+ 			xe.motion.tracks[propScroll] = nil
+@@ -775,7 +815,7 @@
+ 	d := e.barDrag
+ 	n := e.n(d.id)
+ 	if n.flags&flagRemoved != 0 {
+-		e.barDrag = barDrag{}
++		e.setBarDrag(barDrag{})
+ 		return
+ 	}
+ 	xe := e.ext[d.id]
+@@ -822,7 +862,7 @@
+ // endBarDrag ends a drag of id's thumb, if one is on its way.
+ func (e *engine) endBarDrag(id nodeID) {
+ 	if e.barDrag.id == id && id != 0 {
+-		e.barDrag = barDrag{}
++		e.setBarDrag(barDrag{})
+ 		e.mark(id, dirtyPaint)
+ 		if e.snap != nil {
+ 			// Let go, it rests at the nearest place.
 diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/select.go ./ui/select.go
 --- /tmp/mygo-5762a626-1.0.0-beta.6/ui/select.go	2026-12-08 09:11:31.000000000 +0800
 +++ ./ui/select.go	2026-12-08 11:30:19.163680403 +0800

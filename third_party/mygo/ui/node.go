@@ -630,7 +630,7 @@ func (e *engine) retire(id nodeID) {
 		e.barOver, e.barOverAxis = 0, 0
 	}
 	if e.barDrag.id == id {
-		e.barDrag = barDrag{}
+		e.setBarDrag(barDrag{})
 	}
 	e.retired = append(e.retired, id)
 }

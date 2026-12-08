@@ -35,6 +35,11 @@ const (
 	// 方向由 npCoverWipeDir 决定（见 npCoverMask）。
 	npCoverWipeDur     = 640 * time.Millisecond
 	npCoverWipeFeather = 0.16
+
+	// 整页开合的位移起点（主项目 .np 的 translateY(56px)）与时长
+	// （.34s cubic-bezier(.32,.72,.24,1)）。
+	npSlideFrom = 56.0
+	npOpenDur   = 340 * time.Millisecond
 )
 
 var debugBlurHook func(index int, isCur bool, v float32)
@@ -111,6 +116,47 @@ func npCoverSize() float32 {
 	return size
 }
 
+// npLiveK 是整页开合的绘制期进度（0 收起 → 1 展开）。只有 LiveOpacity /
+// LivePose 的小绑定读它，写它不会重建视图。
+func (a *App) npLiveK() float32 {
+	if a.npKSig == nil {
+		return 1
+	}
+	return a.npKSig.Get()
+}
+
+// npStepArm 起一条整页开合的逐帧推进链（同时只跑一条）。
+func (a *App) npStepArm(c *ui.Context) {
+	if a.npStepping {
+		return
+	}
+	a.npStepping = true
+	c.After(16*time.Millisecond, a.npStep)
+}
+
+// npStep 推进一帧整页开合：写 npKSig（只重绘），播完再按需重建一次，把
+// 收起后的页面从树上摘掉。
+func (a *App) npStep() {
+	c := ui.Current()
+	to := float32(0)
+	if a.npOpen.Peek() {
+		to = 1
+	}
+	k, moving := a.npProg.to(to, c.Now(), npOpenDur, easePanel)
+	a.npK = k
+	if a.npKSig != nil {
+		a.npKSig.Set(k)
+	}
+	if moving {
+		c.After(16*time.Millisecond, a.npStep)
+		return
+	}
+	a.npStepping = false
+	if !a.npOpen.Peek() && k == 0 {
+		a.invalidate()
+	}
+}
+
 // nowPlaying 是正在播放页：绝对定位覆盖内容区（播放条仍在其下方可见）。
 //
 // 左侧是唱片封套与元信息（歌名、歌手、音质、收藏、更多），右侧默认是歌词；
@@ -119,7 +165,12 @@ func npCoverSize() float32 {
 // 背景由封面取色驱动，而不是纯粹压黑一张模糊图。
 //
 // 动效（对齐主项目 .np）：整体上滑 + 淡入，.34s cubic-bezier(.32,.72,.24,1)；
-// 关闭时同样滑回下方（MyGo 的 Exit 会给退场元素留一份副本，兄弟不为它留位）。
+// 关闭时同样滑回下方。
+//
+// 动效必须是绘制期的：视图每帧重建，元素级的 Enter/Exit 需要「父元素上一帧
+// 就在」，而重建后父元素也是新的，引擎直接判成「不播入场」，退场还会每帧
+// 留下一份正在淡出的旧副本。npStep 按帧时钟推进进度并写进 npKSig，这里只
+// 用 LiveOpacity/LivePose 读它：动画期间只重绘、不重建整页。
 func (a *App) nowPlaying(t *ui.Theme) {
 	cur, hasCur := a.PL.Current()
 	a.resetLyricFollowOnSongChange(cur.Mid)
@@ -135,8 +186,10 @@ func (a *App) nowPlaying(t *ui.Theme) {
 	}
 
 	np := ui.Box().Key("nowplaying").Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Background(npBase),
-		style.Enter(style.Y(56), style.Opacity(0)), style.Exit(style.Y(56), style.Opacity(0)),
-		ui.Animate(&ui.Transition{Colors: true, Opacity: true, Position: true, Size: true, Shadow: true, Pose: true, Animation: ui.Animation{Duration: 340 * time.Millisecond, Ease: easePanel}}))
+		ui.LiveOpacity(func() float32 { return a.npLiveK() }),
+		ui.LivePose(func() style.Transform { return style.Transform{Y: (1 - a.npLiveK()) * npSlideFrom} })).
+		// 退场期间页面还在树上，但不能再吃掉下面页面的点击。
+		IgnoreInput(!a.npOpen.Peek())
 	np.Children(func() {
 		a.npBackdrop(coverURLs, blurURLs)
 
@@ -175,6 +228,8 @@ func (a *App) npRightPane(t *ui.Theme) {
 	queue := a.npQueue && !a.PL.RadioActive()
 	ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Overflow(style.Clip)).Children(func() {
 		if queue {
+			// 歌词列表不在树上：悬停标记跟着清，否则「不模糊」会一直挂着。
+			a.npLyricHover = false
 			a.npQueuePane(t)
 		} else {
 			a.npLyricPane(t)
@@ -604,13 +659,16 @@ func (a *App) lyricColumn(t *ui.Theme) {
 	ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Gap(8)).Children(func() {
 		switch state {
 		case "loading":
+			a.npLyricHover = false
 			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() { ui.Spinner() })
 		case "none":
+			a.npLyricHover = false
 			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 				ui.Text("暂无歌词").Style(style.FontSize(fz(14)), style.TextColor(style.RGBA(255, 255, 255, 0.6)))
 			})
 		default:
 			if len(lines) == 0 {
+				a.npLyricHover = false
 				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 					ui.Text("Quaver Astra").Style(style.FontSize(fz(15)), style.FontWeight(700), style.TextColor(style.RGBA(255, 255, 255, 0.7)))
 				})
@@ -642,6 +700,8 @@ func (a *App) lyricList(n, cur int, row func(int)) ui.Element {
 	a.npList.rowH = 44
 	topPad, bottomPad := a.npListPadding()
 	el := ui.ScrollView().Style(style.Grow(1), style.Padding(topPad, 0, bottomPad, 0)).TrackScroll(a.npScroll)
+	// 指针停在歌词上：整片不模糊、换行不拽走列表（同滚动静默期）。
+	el.OnHover(func(in bool) { a.lyricHover(in) })
 	el.Children(func() {
 		for i := 0; i < n; i++ {
 			i := i

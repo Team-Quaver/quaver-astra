@@ -76,14 +76,16 @@ func TestUIShots(t *testing.T) {
 	// 正在播放页（歌词跟随态，默认右栏）。
 	base, baseTester := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
 	base.PL.SeekTo(2.0 / 269)
-	time.Sleep(450 * time.Millisecond)
+	// 整页开合是按帧时钟推进的（见 npProg）：Tester 的时钟只由 Advance 走，
+	// 靠 time.Sleep 等不到动画落定。
+	baseTester.Advance(450 * time.Millisecond)
 	shot(baseTester, "np-lyrics.png")
 
 	// 整个控制条即进度条：拖拽预览时已播放底色铺满条高，时间同步预览。
 	progressApp, progressTester := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
 	progressApp.seekDragging.Store(true)
 	progressApp.seekFrac = 0.42
-	time.Sleep(450 * time.Millisecond)
+	progressTester.Advance(450 * time.Millisecond)
 	shot(progressTester, "np-progress.png")
 
 	// 外观设置。
@@ -103,7 +105,7 @@ func TestUIShots(t *testing.T) {
 	if err := tester.Click("更多操作"); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(250 * time.Millisecond)
+	tester.Advance(450 * time.Millisecond)
 	shot(tester, "np-menu.png")
 
 	// 音质胶囊浮窗（流信息已就位的形态）
@@ -114,7 +116,7 @@ func TestUIShots(t *testing.T) {
 	if err := tester2.Click("音质"); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(250 * time.Millisecond)
+	tester2.Advance(450 * time.Millisecond)
 	shot(tester2, "np-qinfo.png")
 
 	// 正在播放页右栏的完整播放队列。

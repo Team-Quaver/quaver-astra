@@ -519,6 +519,19 @@ func (a *App) setHold(down bool) {
 	}
 }
 
+// setBarDrag 是 ui.OnBarDrag 的回调：指针开始/结束拖一条滚动条的滑块。
+// 拖动期间重建视图会换掉滚动容器，拖动当场结束；所以与按住一样把
+// invalidate 压后到松手，松开时把等着的重建立刻补上。
+func (a *App) setBarDrag(dragging bool) {
+	a.barDrag.Store(dragging)
+	if dragging {
+		return
+	}
+	if a.heldInvalidate.Swap(false) {
+		a.invalidateNow()
+	}
+}
+
 // rowDoubleClickWindow is how long two presses on the same row count as a
 // double click. The engine also pairs them by element; this runs by time so
 // a rebuild between the presses does not split the pair.

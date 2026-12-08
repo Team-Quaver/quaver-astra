@@ -195,6 +195,18 @@ func settleLyricFollow(t *testing.T, app *App, tester *ui.Tester) {
 	}
 }
 
+// leaveLyrics 把指针移出歌词列。
+//
+// 指针停在歌词上与滚动同一口径：不模糊、不抢方向盘（见 lyricHover）。
+// 所以「停手 3s 后回到当前句」的用例必须先把指针移走，否则静默期不会结束。
+func leaveLyrics(t *testing.T, app *App, tester *ui.Tester) {
+	t.Helper()
+	tester.MoveTo(ui.Point{X: 40, Y: 660})
+	if app.npLyricHover {
+		t.Fatal("指针已移出歌词列，但仍被判为悬停")
+	}
+}
+
 // TestLyricFollowPausesWhileUserScrolls 守住「用户滚动时别抢方向盘」：
 // 用户滚过歌词列表后 3 秒内换行不自动跟随（否则正在找/点的歌词会被拽走），
 // 停手 3 秒后再缓动回当前句。
@@ -232,7 +244,8 @@ func TestLyricFollowPausesWhileUserScrolls(t *testing.T) {
 		t.Fatalf("暂停期间偏移从 %.1f 变成了 %.1f", afterScroll, got)
 	}
 
-	// 停手 3 秒后自动回到当前句。
+	// 停手 3 秒后自动回到当前句（指针先移出歌词列：悬停期间不回归）。
+	leaveLyrics(t, app, tester)
 	tester.Advance(3 * time.Second)
 	tester.Frame()
 	if app.lyricFollowPaused(time.Now()) {
@@ -263,6 +276,8 @@ func TestLyricFollowStaysResumedAfterScroll(t *testing.T) {
 		t.Fatal("滚远后没有暂停跟随")
 	}
 
+	// 指针先移出歌词列：悬停期间静默期不会结束（见 lyricHover）。
+	leaveLyrics(t, app, tester)
 	tester.Advance(3 * time.Second)
 	tester.Frame()
 	// 让瞬移淡入与跟随动画都走完，再多跑几秒。
@@ -429,6 +444,60 @@ func TestDebugBlurFlicker(t *testing.T) {
 	}
 }
 
+// TestLyricHoverUnblursAndResumesAfterLeaving 守住用户要的模糊撤销：
+// 指针停在歌词上时整片不模糊、换行不拽走列表；鼠标移走 3s 后才回到
+// 正在播放的那一句，模糊才回来。
+func TestLyricHoverUnblursAndResumesAfterLeaving(t *testing.T) {
+	eng := &seekEngine{pos: 4.5}
+	app, tester := npTestAppEngine(t, color.RGBA{R: 96, G: 148, B: 210, A: 255}, lyricFollowQRC(40), "", eng)
+	app.PL.StartTicker()
+	waitLyricIndex(t, app, 3)
+	tester.Frame()
+	settleLyricFollow(t, app, tester)
+
+	// 指针停在歌词列上：非当前句不再模糊。
+	tester.MoveTo(ui.Point{X: 700, Y: 350})
+	tester.Frame()
+	if !app.npLyricHover {
+		t.Fatal("指针在歌词列上，却没有被判为悬停")
+	}
+	if got := app.lyricLineBlur(false, time.Now()); got != 0 {
+		t.Fatalf("悬停期间非当前句模糊量 = %v，期望 0", got)
+	}
+
+	// 悬停期间当前句前进：列表停在原处，不抢方向盘。
+	before := app.npScroll.Y()
+	eng.set(6.5)
+	waitLyricIndex(t, app, 5)
+	tester.Frame()
+	if app.npFollow.active || app.npFollow.pending {
+		t.Fatal("悬停期间换行仍把列表拽走了")
+	}
+	if got := app.npScroll.Y(); got != before {
+		t.Fatalf("悬停期间偏移从 %.1f 变成了 %.1f", before, got)
+	}
+
+	// 鼠标移走：还得再等 3s 才回归，模糊才回来。
+	leaveLyrics(t, app, tester)
+	if got := app.lyricLineBlur(false, time.Now()); got != 0 {
+		t.Fatalf("刚移走就恢复模糊（%v）：应当再等 3s", got)
+	}
+	tester.Advance(3 * time.Second)
+	tester.Frame()
+	if app.lyricFollowPaused(time.Now()) {
+		t.Fatal("移走 3s 后仍判定为暂停")
+	}
+	if got := app.lyricLineBlur(false, time.Now()); got != npLyricBlur {
+		t.Fatalf("移走 3s 后模糊量 = %v，期望 %v", got, npLyricBlur)
+	}
+	for i := 0; i < 60 && app.npFollow.active; i++ {
+		tester.Advance(16 * time.Millisecond)
+	}
+	if got := app.npScroll.Y(); got == before {
+		t.Fatal("移走 3s 后没有回到正在播放的那一句")
+	}
+}
+
 // TestLyricFollowPausesOnScrollbarDrag 守住拖动滚动条也暂停：拖动不经过
 // 元素事件，只能靠帧与帧之间的偏移差认出来。
 func TestLyricFollowPausesOnScrollbarDrag(t *testing.T) {
@@ -492,6 +561,7 @@ func TestLyricFollowFadesBackWhenFarAway(t *testing.T) {
 	}
 	far := app.npScroll.Y()
 
+	leaveLyrics(t, app, tester)
 	tester.Advance(3 * time.Second)
 	tester.Frame()
 	if app.npSnapAt.IsZero() {

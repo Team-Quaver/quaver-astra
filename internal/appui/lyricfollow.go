@@ -37,12 +37,35 @@ const lyricFollowDur = 320 * time.Millisecond
 // 停手 3 秒后再缓动回当前句。每次滚动都会续期，所以计的是「停手后」。
 const lyricFollowPause = 3 * time.Second
 
-// lyricFollowPaused 报告此刻是否正处于用户滚动的静默期。
+// lyricFollowPaused 报告此刻是否正处于用户滚动的静默期，或者指针正停在
+// 歌词列表上（悬停与滚动同一口径：用户在读、在找，别把歌词拽走、别糊）。
 func (a *App) lyricFollowPaused(now time.Time) bool {
+	if a.npLyricHover {
+		return true
+	}
 	if !a.npFollowPause.IsZero() && now.Before(a.npFollowPause) {
 		return true
 	}
 	return !a.npFollowPauseWall.IsZero() && time.Now().Before(a.npFollowPauseWall)
+}
+
+// lyricHover 是歌词列表的 OnHover：指针进/出歌词区。
+//
+// 悬停与滚动同一口径——整片歌词不模糊、换行不把列表拽走；指针移走后再
+// 走一遍 3s 静默期，到期才回到正在播放的那一句、模糊才回来。
+//
+// 视图重建会换掉悬停节点，旧节点的 OnHover(false) 收不到；这里不靠
+// 「每趟 build 清标记」，而是在列表没建出来的地方显式清（见 lyricColumn），
+// 否则每次重建都会把指针仍在上面的状态清成「已移走」，白白多等 3s。
+func (a *App) lyricHover(in bool) {
+	if a.npLyricHover == in {
+		return
+	}
+	a.npLyricHover = in
+	// 进与出都从现在起算一遍静默期：悬停期间由 hover 自己一直压着，
+	// 移走后这 3s 才是真正的「停手后」。
+	a.pauseLyricFollow(ui.Current().Now())
+	a.invalidate()
 }
 
 // pauseLyricFollow 记下用户刚滚过列表：停掉还在路上的跟随动画，并把恢复

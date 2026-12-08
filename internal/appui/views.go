@@ -42,15 +42,21 @@ type homeState struct {
 	err     string
 
 	// 首页滚动位置与右侧快捷跳转的展开/激活态。
-	scroll       *ui.ScrollState
-	scrollRect   ui.Rect
-	navShown     bool
-	navHideAt    time.Time
-	navActive    int
-	gripHover    bool
-	gripHoverAt  time.Time
-	layerHover   bool
-	layerHoverAt time.Time
+	scroll     *ui.ScrollState
+	scrollRect ui.Rect
+	navShown   bool
+	navHideAt  time.Time
+	navActive  int
+	// gripHover/layerHover 是上一帧结束时指针在不在把手/目录上：视图重建会
+	// 换掉节点，所以每次重建先清掉，帧尾的 rehover 会重新报 enter。
+	gripHover  bool
+	layerHover bool
+	// scrolling/scrollFrom/scrollTo/scrollAt 是跳转的平滑滚动（见
+	// homeScrollStep）：引擎的滚动动画绑在容器节点上，重建就丢。
+	scrolling  bool
+	scrollFrom float32
+	scrollTo   float32
+	scrollAt   time.Time
 
 	recs    []backend.SonglistSummary
 	newsong []player.Song
@@ -841,9 +847,15 @@ func (a *App) guessView() {
 	st := &a.guess
 	if !st.autoStarted {
 		st.autoStarted = true
-		if !a.PL.RadioActive() && !a.PL.RadioLoading() {
-			a.startRadioFromUI(true)
-		}
+		// 自动开台要写 queueOpen 信号（startRadioFromUI）。在视图体里写
+		// 信号会让正在建的这个视图自己再醒一次，mygo 也会报「在组件体 /
+		// memo / effect 运行中写信号」。挪进定时器：它与事件处理器同一
+		// 口径（untracked、可以写），开台时机仍然只差一帧。
+		ui.Current().After(0, func() {
+			if !a.PL.RadioActive() && !a.PL.RadioLoading() {
+				a.startRadioFromUI(true)
+			}
+		})
 	}
 
 	cur, hasCur := a.PL.Current()
