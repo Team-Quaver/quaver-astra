@@ -476,7 +476,9 @@ func TestMenuSeparatorStyle(t *testing.T) {
 		t.Errorf("the styled separator is at %v, the theme's at %v", inset, plain)
 	}
 	tt.Advance(time.Second)
-	c := tt.Image().RGBAAt(int(inset.X+inset.W/2), int(inset.Y))
+	// The line snaps to whole pixels: sample its middle, as inset.Y has a
+	// fraction where the fonts' metrics do (Windows).
+	c := tt.Image().RGBAAt(int(inset.X+inset.W/2), int(inset.Y+inset.H/2))
 	if got := style.RGBA(c.R, c.G, c.B, float32(c.A)/255); got != red {
 		t.Errorf("the styled separator paints %v, want %v", got, red)
 	}

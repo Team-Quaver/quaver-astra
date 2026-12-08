@@ -936,6 +936,7 @@ func (w *window) willShow() {
 		inside := w.opts.UseContentSize || w.seenFrame
 		w.requested, w.requestFrame, w.requestInside = &b, w.frameExtents(), inside
 		w.previous = [2]int32{w.width, w.height}
+		w.asked = w.asked[:0]
 	}
 }
 
@@ -1953,7 +1954,7 @@ func (w *window) laidOut() {
 			}
 		case width == w.previous[0] && height == w.previous[1]:
 			// A layout from before the window manager took the request.
-		case slices.Contains(w.asked[:len(w.asked)-1], [2]int32{width, height}):
+		case len(w.asked) > 1 && slices.Contains(w.asked[:len(w.asked)-1], [2]int32{width, height}):
 			// A size asked for before the last, which GTK keeps as its
 			// default size as it lays the window out: the last again.
 			gtkWindowSetDefaultSize(w.win, rw, rh)

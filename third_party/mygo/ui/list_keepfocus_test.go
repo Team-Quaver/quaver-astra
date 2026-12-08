@@ -45,3 +45,17 @@ func TestListKeepFocus(t *testing.T) {
 		t.Error("the row chosen does not show in the accent")
 	}
 }
+
+// Setting a list to keep the accent, or the focus elsewhere, writes no
+// signal of the view's: it is the list's own state, set as it is made, as
+// a command palette's list is each time the palette opens.
+func TestListKeepFocusWritesNothing(t *testing.T) {
+	items := NewSignalFunc[[]string]([]string{"a", "b"}, nil)
+	tt := NewTester(func() {
+		List(items, func(s string) string { return s }, func(s string, row ListRow) { Text(s) }).KeepFocus()
+		List(items, func(s string) string { return s }, func(s string, row ListRow) { Text(s) }).KeepAccent()
+	}, 200, 200)
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("writes while the view is made: %v", w)
+	}
+}

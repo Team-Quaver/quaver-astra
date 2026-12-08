@@ -2,6 +2,7 @@ package appui
 
 import (
 	"strconv"
+	"time"
 
 	"github.com/Team-Quaver/quaver-astra/internal/backend"
 	"github.com/Team-Quaver/quaver-astra/internal/player"
@@ -24,7 +25,6 @@ func (a *App) playlistsView() {
 			ui.Text("我创建的歌单与我收藏的歌单").Style(s.FontSize(fz(12.5)), s.TextColor(s.Palette.TextMuted))
 		})
 
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !a.PL.LoggedIn() {
 			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Padding(48)).Children(func() {
 				ui.Text("登录后查看你的歌单").Style(s.FontSize(fz(13)), s.TextColor(s.Palette.TextMuted))
@@ -37,7 +37,6 @@ func (a *App) playlistsView() {
 			sectionHeader("我创建的歌单", func() {
 				ui.Textf("%d 个", len(created)).Style(s.FontSize(fz(11.5)), s.TextColor(s.Palette.TextMuted))
 			})
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if len(created) == 0 {
 				ui.Text("还没有创建歌单").Style(s.FontSize(fz(12.5)), s.TextColor(s.Palette.TextMuted), s.Padding(12))
 				return
@@ -53,7 +52,6 @@ func (a *App) playlistsView() {
 		ui.Divider()
 		ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 			sectionHeader("我收藏的歌单", func() {
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if st.total > 0 {
 					ui.Textf("%d 个", st.total).Style(s.FontSize(fz(11.5)), s.TextColor(s.Palette.TextMuted))
 				}
@@ -62,7 +60,6 @@ func (a *App) playlistsView() {
 					st.lists = nil
 				})
 			})
-			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch {
 			case st.err != "":
 				ui.Text(st.err).Style(s.FontSize(fz(12.5)), s.TextColor(s.Palette.TextMuted))
@@ -90,7 +87,6 @@ func (a *App) playlistsView() {
 
 // ===== 排行榜 =====
 
-// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 type toplistState struct {
 	loaded      bool
 	loading     bool
@@ -113,19 +109,16 @@ func (a *App) toplistView(id int64) {
 	a.ensureToplist(st, id)
 
 	a.pageEnter(ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20, 24, 28, 24), s.Gap(16)).TrackScroll(scrollState(&st.scroll))).Children(func() {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.err != "" {
 			ui.Text(st.err).Style(s.FontSize(fz(13)), s.TextColor(s.Palette.TextMuted))
 			return
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.info.Title == "" {
 			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(48)).Children(func() { ui.Spinner() })
 			return
 		}
 		art := a.Covers.Get(st.info.Picurl, a.invalidate)
 		ui.Row().Style(s.Width(s.Fill), s.Gap(20), s.Align(s.Center)).Children(func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if art != nil {
 				ui.Image(art).Fit(ui.Cover).Style(s.Width(168), s.Height(168)).Style(s.Radius(14))
 			} else {
@@ -231,12 +224,10 @@ func (a *App) toplistGridWidth(width float32, lists []backend.ToplistSummary) {
 
 func (a *App) toplistCard(width float32, pl backend.ToplistSummary) {
 	art := a.Covers.Get(pl.Picurl, a.invalidate)
-	card := ui.Column().Style(s.Width(width), s.NoShrink(true), s.Gap(7)).Label(pl.Title)
+	card := ui.Column().Style(s.Width(width), s.NoShrink(true), s.Gap(7)).Label(pl.Title).Group()
 	card.Children(func() {
-		// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
-		box := ui.Box().Style(s.Width(s.Fill), s.AspectRatio(1), s.Overflow(s.Clip), s.Radius(10), s.Background(s.Palette.SurfaceHover), hoverFade)
+		box := ui.Box().Style(s.Width(s.Fill), s.AspectRatio(1), s.Overflow(s.Clip), s.Radius(10), s.Background(s.Palette.SurfaceHover), s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.9))), hoverFade)
 		box.Children(func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if art != nil {
 				ui.Image(art).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
 			} else {
@@ -248,14 +239,9 @@ func (a *App) toplistCard(width float32, pl backend.ToplistSummary) {
 			badge.Children(func() { ui.Text("榜").Style(s.FontSize(fz(10)), s.TextColor(s.Hex("#fff")), s.FontWeight(700)) })
 			play := ui.Box().Style(s.Position(s.Absolute), s.Bottom(8), s.Right(8), s.Radius(17), s.Background(s.RGBA(0, 0, 0, 0.55)), s.Align(s.Center), s.Justify(s.Center)).Style(s.Width(34), s.Height(34))
 
-			vis := float32(0)
-			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-			if false {
-				vis = 1
-			}
-			// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui
-			play.Style(ui.LiveOpacity(vis))
+			// The card is a Group: the play button fades in while the pointer is
+			// anywhere on it, as CSS's .card:hover .play.
+			play.Style(s.Opacity(0), s.GroupHover(s.Opacity(1)), ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}}))
 			play.Children(func() {
 				ui.Icon(Icons["play"]).Style(s.FontSize(fz(16)), s.TextColor(s.Hex("#fff")), s.AlignSelf(s.Center))
 			})

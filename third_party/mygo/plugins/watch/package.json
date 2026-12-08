@@ -1,6 +1,6 @@
 {
   "name": "@mygo-plugins/watch",
-  "version": "1.0.0-beta.4",
+  "version": "1.0.0-beta.6",
   "description": "Watches for changes to files in the directories a MyGo desktop app lets its pages watch",
   "keywords": [
     "mygo",
@@ -34,9 +34,9 @@
     "test": "bun test"
   },
   "peerDependencies": {
-    "mygo-runtime": "^1.0.0-beta.4"
+    "mygo-runtime": "^1.0.0-beta.6"
   },
   "devDependencies": {
-    "mygo-runtime": "^1.0.0-beta.4"
+    "mygo-runtime": "^1.0.0-beta.6"
   }
 }

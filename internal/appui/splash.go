@@ -108,11 +108,8 @@ func (a *App) splash() {
 	ui.Overlay(func() {
 		// Escape 跳过（在 View 里处理）：把时钟拨到淡出起点，前面各阶段
 		// 全部落终态。
-		// TODO(mygo 1.0): .Style(style.Background(colors.bg)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Style(style.Opacity(1 - fk)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Opacity(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(style.Fill), style.Height(style.Fill), style.Background(colors.bg), style.Opacity(1-fk)).Label("启动画面")
 
-		// TODO(mygo 1.0): .Style(style.Opacity(1 - fk)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Opacity(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		col := ui.Column().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Opacity(1-fk))
 		col.Children(func() {
 			ui.Spacer()
@@ -133,10 +130,8 @@ func (a *App) splashMark(now time.Time, colors splashPalette) {
 		a.animationFrame()
 	}
 
-	// TODO(mygo 1.0): .Style(style.Opacity(lk)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Opacity(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	stack := ui.Box().Style(style.Width(splashLogoSize), style.Height(splashLogoSize)).Style(style.Opacity(lk))
 	if lk < 1 {
-		// TODO(mygo 1.0): .Top is an attribute now: put s.Top(…) in the element's Style, given a signal or a function of the state
 		stack.Style(style.Top(14 * (1 - lk)))
 	}
 	stack.Children(func() {
@@ -169,17 +164,9 @@ func (a *App) splashWordmark(now time.Time, colors splashPalette) {
 	aws, ahs := splashAstra.Size()
 	aw := fz(splashAstraHeight) * aws / ahs
 
-	// TODO(mygo 1.0): .Width(qw + fz(splashWordGap) + aw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	track := ui.Box().Style(style.Width(qw+fz(splashWordGap)+aw), style.Height(fz(58)))
 	track.Children(func() {
-		// TODO(mygo 1.0): .Style(style.TextColor(colors.ink)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Left(-splashSlide * (1 - qk)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Style(style.Opacity(qk)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Opacity(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Icon(splashQuaver).Style(style.FontSize(fz(splashQuaverHeight)), style.TextColor(colors.ink), style.Position(style.Absolute), style.Top(fz(10)), style.Left(-splashSlide*(1-qk)), style.Opacity(qk)).Label("Quaver")
-		// TODO(mygo 1.0): .Style(style.FontSize(fz(splashAstraHeight * (0.9 + 0.1*ak)))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Style(style.TextColor(colors.accent)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Left(qw + fz(splashWordGap)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Style(style.Opacity(ak)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Opacity(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Icon(splashAstra).Style(style.FontSize(fz(splashAstraHeight*(0.9+0.1*ak))), style.TextColor(colors.accent), style.Position(style.Absolute), style.Top(0), style.Left(qw+fz(splashWordGap)), style.Opacity(ak)).Label("Astra")
 	})
 }
@@ -190,7 +177,5 @@ func (a *App) splashCredit(now time.Time, colors splashPalette) {
 	if cmoving {
 		a.animationFrame()
 	}
-	// TODO(mygo 1.0): .Style(style.TextColor(colors.credits)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Style(style.Opacity(ck)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Opacity(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Text("Built by Team Quaver").Style(style.FontSize(fz(13)), style.TextColor(colors.credits), style.Padding(0, 0, 30, 0), style.Opacity(ck))
 }

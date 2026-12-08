@@ -48,11 +48,9 @@ func (a *App) hotkeysSettings(t *ui.Theme) {
 func (a *App) hotkeyGlobalSwitch(t *ui.Theme) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 		ui.Text("全局快捷键").Style(s.FontSize(fz(14)), s.FontWeight(700))
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if a.hotkeys.wayland {
 			// Wayland：全局快捷键经门户注册，但改键与开关都交给桌面，
 			// 这一页只保留说明，不提供开关和绑定格。
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text("由桌面持有 · 请在系统快捷键设置中修改").
 				Style(s.FontSize(fz(13)), s.TextColor(t.TextMuted))
 		} else {
@@ -63,7 +61,6 @@ func (a *App) hotkeyGlobalSwitch(t *ui.Theme) {
 				a.syncHotkeys()
 			})
 		}
-		// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text(hotkeyPlatformNote(a.hotkeys.wayland)).Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(6))
 	})
 }
@@ -88,14 +85,10 @@ func hotkeyPlatformNote(wayland bool) string {
 // hotkeyTableHeader 是绑定表表头，列宽与 hotkeyBindRow 一致。
 func (a *App) hotkeyTableHeader(t *ui.Theme) {
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-		// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text("动作").Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted), s.Width(hotkeyActionCol))
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !a.hotkeys.wayland {
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text("全局（后台也生效）").Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted), s.Grow(1))
 		}
-		// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text("窗口内（需聚焦 Astra）").Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted), s.Grow(1))
 	})
 }
@@ -109,7 +102,6 @@ func (a *App) hotkeyBindRow(t *ui.Theme, spec hotkeySpec, idx int) {
 		label.Children(func() {
 			ui.Text(spec.label).Style(s.FontSize(fz(13)))
 			if spec.hint != "" {
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text(spec.hint).Style(s.FontSize(fz(10.5)), s.TextColor(t.TextMuted), s.MaxLines(3))
 			}
 		})
@@ -128,7 +120,6 @@ func (a *App) hotkeyBindCell(t *ui.Theme, scope hotkeyScope, spec hotkeySpec) {
 	col := ui.Column().Style(s.Grow(1), s.Gap(3))
 	col.Children(func() {
 		a.hotkeyBindButton(t, scope, spec)
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if note := a.hotkeyNote(scope, spec); note != "" {
 			ui.Text(note).Style(s.FontSize(fz(10.5)), s.TextColor(s.Hex("#e81123")), s.MaxLines(3))
 		}
@@ -141,43 +132,31 @@ func (a *App) hotkeyBindButton(t *ui.Theme, scope hotkeyScope, spec hotkeySpec) 
 	shown := hotkeyDisplay(a.hotkeyRaw(scope, spec))
 
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
-		// TODO(mygo 1.0): .Style(s.BorderWidth(t.Border)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
 		cell := ui.ButtonBase().Key(hotkeyConfKey(scope, spec.suffix)).
 			Style(s.Padding(6, 10), s.Radius(8), s.BorderWidth(1), s.BorderColor(t.Border), s.Align(s.Center), s.Gap(6), s.Grow(1), s.MinWidth(hotkeyCellMin)).Style(hoverFade).
 			Label(hotkeyBindLabel(scope, spec))
-		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-		if !recording && false {
-			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-			cell.Style(s.Background(t.SurfaceHover))
+		if !recording {
+			cell.Style(s.Hover(s.Background(t.SurfaceHover)))
 		}
 		if recording {
-			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 			cell.Style(s.Background(t.Accent.Alpha(0.14)))
-			// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
 			cell.Style(s.BorderWidth(1), s.BorderColor(t.Accent))
 			// Focus 每帧调用，把键盘留在这格上：HandleInput 只在元素
 			// 持有键盘焦点时收得到按键。
-			// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 			cell.AutoFocus()
-			// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
 			cell.OnKey(func(ev ui.KeyEvent) bool { return a.captureHotkey(scope, spec, ev) })
 		}
 
 		cell.Children(func() {
-			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch {
 			case recording:
-				// TODO(mygo 1.0): .Style(s.TextColor(t.Accent)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text("按下新快捷键…").Style(s.FontSize(fz(12)), s.FontWeight(600), s.TextColor(t.Accent), s.SingleLine(true), s.Ellipsis("…"))
 			case shown != "":
 				ui.Text(shown).Style(s.FontSize(fz(12)), s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"))
 			default:
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text("未绑定").Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted), s.SingleLine(true))
 			}
 		})
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 		cell.OnClick(func() {
 			if !recording {
 				a.toggleRecording(scope, spec)
@@ -186,18 +165,11 @@ func (a *App) hotkeyBindButton(t *ui.Theme, scope hotkeyScope, spec hotkeySpec) 
 		})
 
 		// 解绑按钮：占位常驻（只在有绑定时画图标），避免表格随绑定左右跳动。
-		x := ui.ButtonBase().Style(s.Width(hotkeyClearCol), s.Height(24)).Style(s.Radius(6)).Label(hotkeyClearLabel(scope, spec))
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		x := ui.ButtonBase().Style(s.Width(hotkeyClearCol), s.Height(24)).Style(s.Radius(6), s.Hover(s.Background(t.SurfaceHover))).Label(hotkeyClearLabel(scope, spec))
 		if shown != "" && !recording {
 			x.Children(func() {
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Icon(Icons["clear"]).Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted), s.AlignSelf(s.Center))
 			})
-			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-			if false {
-				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-				x.Style(s.Background(t.SurfaceHover))
-			}
 			x.Tooltip(hotkeyClearLabel(scope, spec))
 			x.OnClick(func() {
 				a.clearHotkey(scope, spec)
@@ -247,13 +219,11 @@ func (a *App) hotkeyHints(t *ui.Theme) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 			ui.Text("同键时全局优先").Style(s.FontSize(fz(12)), s.FontWeight(700))
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text("同一动作在两列用同一组键是默认形态：全局生效时由全局接管，全局不可用时窗口内顶上。不同动作撞车时窗口内不会触发，并会在上表标注。").
 				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(4))
 		})
 		ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 			ui.Text("媒体键只能作全局快捷键").Style(s.FontSize(fz(12)), s.FontWeight(700))
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text("播放/暂停、上一曲、下一曲等媒体键只能绑到「全局」一列。").
 				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(3))
 		})

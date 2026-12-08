@@ -2428,6 +2428,96 @@ func (msgs Messages) DayPeriod() string {
 	return Catalog.Format(msgs.locale, "dayPeriod", nil)
 }
 
+// Hour says "Hour"
+// in the language the app shows.
+//
+// Names the wheel of a phone's date or time picker that chooses the hour,
+// to assistive technology.
+func Hour() string {
+	return i18n.Say(func(l string) string { return In(l).Hour() })
+}
+
+// Hour says "Hour"
+// in the language of msgs.
+//
+// Names the wheel of a phone's date or time picker that chooses the hour,
+// to assistive technology.
+func (msgs Messages) Hour() string {
+	return Catalog.Format(msgs.locale, "hour", nil)
+}
+
+// Minute says "Minute"
+// in the language the app shows.
+//
+// Names the wheel of a phone's date or time picker that chooses the minute,
+// to assistive technology.
+func Minute() string {
+	return i18n.Say(func(l string) string { return In(l).Minute() })
+}
+
+// Minute says "Minute"
+// in the language of msgs.
+//
+// Names the wheel of a phone's date or time picker that chooses the minute,
+// to assistive technology.
+func (msgs Messages) Minute() string {
+	return Catalog.Format(msgs.locale, "minute", nil)
+}
+
+// Month says "Month"
+// in the language the app shows.
+//
+// Names the wheel of a phone's date or time picker that chooses the month,
+// to assistive technology.
+func Month() string {
+	return i18n.Say(func(l string) string { return In(l).Month() })
+}
+
+// Month says "Month"
+// in the language of msgs.
+//
+// Names the wheel of a phone's date or time picker that chooses the month,
+// to assistive technology.
+func (msgs Messages) Month() string {
+	return Catalog.Format(msgs.locale, "month", nil)
+}
+
+// Day says "Day"
+// in the language the app shows.
+//
+// Names the wheel of a phone's date or time picker that chooses the day of
+// the month, to assistive technology.
+func Day() string {
+	return i18n.Say(func(l string) string { return In(l).Day() })
+}
+
+// Day says "Day"
+// in the language of msgs.
+//
+// Names the wheel of a phone's date or time picker that chooses the day of
+// the month, to assistive technology.
+func (msgs Messages) Day() string {
+	return Catalog.Format(msgs.locale, "day", nil)
+}
+
+// Year says "Year"
+// in the language the app shows.
+//
+// Names the wheel of a phone's date or time picker that chooses the year,
+// to assistive technology.
+func Year() string {
+	return i18n.Say(func(l string) string { return In(l).Year() })
+}
+
+// Year says "Year"
+// in the language of msgs.
+//
+// Names the wheel of a phone's date or time picker that chooses the year,
+// to assistive technology.
+func (msgs Messages) Year() string {
+	return Catalog.Format(msgs.locale, "year", nil)
+}
+
 // RichText says "Rich text"
 // in the language the app shows.
 //

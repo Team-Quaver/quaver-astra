@@ -3,8 +3,11 @@
 package linux
 
 import (
+	"os"
 	"strings"
 	"unsafe"
+
+	"github.com/ebitengine/purego"
 
 	"github.com/egoist/mygo/internal/bridge"
 	"github.com/egoist/mygo/internal/platform"
@@ -181,9 +184,7 @@ func (w *window) titleBarScript() string { return bridge.TitleBarScript(w.TitleB
 // the start and at the end of a title bar, such as "close,minimize" and
 // "minimize,maximize,close", without the icon and menu it may name.
 func buttonLayout() (start, end string) {
-	var p ptr
-	gObjectGetPtr(gtkSettingsGetDefault(), cs("gtk-decoration-layout"), unsafe.Pointer(&p), 0)
-	before, after, _ := strings.Cut(takeStr(p), ":")
+	before, after, _ := strings.Cut(decorationLayout(gtkSettingsGetDefault()), ":")
 	return windowButtons(before), windowButtons(after)
 }
 
@@ -212,4 +213,146 @@ func windowButtons(side string) string {
 		}
 	}
 	return strings.Join(kept, ",")
+}
+
+// On Wayland, GTK 4 takes the button layout from the desktop's settings
+// portal alone, and falls back to "menu:close" when the portal names none,
+// as COSMIC's does: windows would show close alone there. GTK 3 read it
+// from GNOME's settings (org.gnome.desktop.wm.preferences button-layout)
+// outside a sandbox, and fell back to all three buttons, and so did MyGo
+// before GTK 4. followButtonLayout does as GTK 3 did when the portal names
+// none, for every title bar of GTK's: it sets gtk-decoration-layout, and
+// sets it again when GNOME's settings change.
+
+// gdkFallbackLayout is the button layout GTK 4 has on Wayland when the
+// settings portal names none.
+const gdkFallbackLayout = "menu:close"
+
+// gtk3FallbackLayout is GtkSettings' default, which GTK 3 had without
+// GNOME's settings or the portal's.
+const gtk3FallbackLayout = "menu:minimize,maximize,close"
+
+// The settings that name the button layout: GNOME's, and the portal's own.
+const (
+	wmSettings        = "org.gnome.desktop.wm.preferences"
+	wmButtonLayout    = "button-layout"
+	buttonPlacement   = "button-placement"
+	buttonPlacementOf = "(asas)"
+)
+
+var (
+	gSettingsSchemaSourceGetDefault func() ptr
+	gSettingsSchemaSourceLookup     func(source ptr, id *byte, recursive bool) ptr
+	gSettingsSchemaHasKey           func(schema ptr, name *byte) bool
+	gSettingsSchemaUnref            func(schema ptr)
+	gSettingsNewFull                func(schema, backend ptr, path *byte) ptr
+	gSettingsGetString              func(settings ptr, key *byte) ptr
+
+	// wmPreferences are GNOME's window manager settings that
+	// followButtonLayout follows, and cbButtonLayout hears them change.
+	wmPreferences  ptr
+	cbButtonLayout ptr
+)
+
+// followButtonLayout gives GTK the button layout GTK 3 had where GTK 4
+// fell back to close alone, on Wayland.
+func followButtonLayout(settings ptr) {
+	if !theBackend.onWayland || decorationLayout(settings) != gdkFallbackLayout || portalNamesButtonLayout() {
+		return
+	}
+	layout := gtk3FallbackLayout
+	// GTK 3 took the portal's in a sandbox, where GNOME's settings are the
+	// sandbox's own.
+	if _, err := os.Stat("/.flatpak-info"); err != nil {
+		if wm := openWMPreferences(); wm != 0 {
+			wmPreferences = wm
+			layout = gtkButtonLayout(takeStr(gSettingsGetString(wm, cs(wmButtonLayout))))
+			if cbButtonLayout == 0 {
+				cbButtonLayout = purego.NewCallback(func(wm, key, data ptr) {
+					layout := gtkButtonLayout(takeStr(gSettingsGetString(wm, cs(wmButtonLayout))))
+					gObjectSetStr(gtkSettingsGetDefault(), cs("gtk-decoration-layout"), cs(layout), 0)
+				})
+			}
+			connect(wm, "changed::"+wmButtonLayout, cbButtonLayout, 0)
+		}
+	}
+	gObjectSetStr(settings, cs("gtk-decoration-layout"), cs(layout), 0)
+}
+
+// decorationLayout returns GTK's gtk-decoration-layout.
+func decorationLayout(settings ptr) string {
+	var p ptr
+	gObjectGetPtr(settings, cs("gtk-decoration-layout"), unsafe.Pointer(&p), 0)
+	return takeStr(p)
+}
+
+// portalNamesButtonLayout reports whether the settings portal names the
+// button layout, which GTK 4 then has: GNOME's, or its own button
+// placement.
+func portalNamesButtonLayout() bool {
+	all, ok := portalSettings(wmSettings, appearanceSettings)
+	if !ok {
+		return false
+	}
+	defer gVariantUnref(all)
+	for _, s := range [...][3]string{{wmSettings, wmButtonLayout, "s"}, {appearanceSettings, buttonPlacement, buttonPlacementOf}} {
+		if v := portalSetting(all, s[0], s[1], s[2]); v != 0 {
+			gVariantUnref(v)
+			return true
+		}
+	}
+	return false
+}
+
+// openWMPreferences returns GNOME's window manager settings, 0 when their
+// schema is not installed.
+func openWMPreferences() ptr {
+	if gSettingsSchemaSourceGetDefault == nil &&
+		(!bind(libGIO, &gSettingsSchemaSourceGetDefault, "g_settings_schema_source_get_default") ||
+			!bind(libGIO, &gSettingsSchemaSourceLookup, "g_settings_schema_source_lookup") ||
+			!bind(libGIO, &gSettingsSchemaHasKey, "g_settings_schema_has_key") ||
+			!bind(libGIO, &gSettingsSchemaUnref, "g_settings_schema_unref") ||
+			!bind(libGIO, &gSettingsNewFull, "g_settings_new_full") ||
+			!bind(libGIO, &gSettingsGetString, "g_settings_get_string")) {
+		gSettingsSchemaSourceGetDefault = nil
+		return 0
+	}
+	source := gSettingsSchemaSourceGetDefault()
+	if source == 0 {
+		return 0
+	}
+	schema := gSettingsSchemaSourceLookup(source, cs(wmSettings), true)
+	if schema == 0 {
+		return 0
+	}
+	defer gSettingsSchemaUnref(schema)
+	if !gSettingsSchemaHasKey(schema, cs(wmButtonLayout)) {
+		return 0
+	}
+	return gSettingsNewFull(schema, 0, nil)
+}
+
+// gtkButtonLayout turns a button layout of GNOME's settings into GTK's, as
+// GTK 3 did: GNOME's menu is GTK's icon, its appmenu GTK's menu, and GTK
+// has no other buttons but minimize, maximize and close.
+func gtkButtonLayout(wm string) string {
+	side := func(s string) string {
+		var kept []string
+		for b := range strings.SplitSeq(s, ",") {
+			switch b {
+			case "menu":
+				kept = append(kept, "icon")
+			case "appmenu":
+				kept = append(kept, "menu")
+			case "minimize", "maximize", "close":
+				kept = append(kept, b)
+			}
+		}
+		return strings.Join(kept, ",")
+	}
+	start, end, both := strings.Cut(wm, ":")
+	if !both {
+		return side(start)
+	}
+	return side(start) + ":" + side(end)
 }

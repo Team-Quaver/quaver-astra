@@ -10,7 +10,7 @@ import { unified } from "unified"
 import { visit } from "unist-util-visit"
 import type { Plugin } from "vite"
 
-import { omitRepositoryOnly, rewriteHref, slugOf, type LinkOptions } from "./src/lib/markdown-source.ts"
+import { omitRepositoryOnly, rewriteCliVersion, rewriteHref, slugOf, type LinkOptions } from "./src/lib/markdown-source.ts"
 import { site } from "./src/lib/site.ts"
 
 /** A tree of the docs: the English pages and their Chinese, at ../docs-zh. */
@@ -20,14 +20,14 @@ const trees = (repoDir: string) => [
 ]
 
 /** All downloads, keyed by their site path, for the build and dev server. */
-export async function docsAssets(repoDir: string): Promise<Map<string, string>> {
+export async function docsAssets(repoDir: string, version?: string): Promise<Map<string, string>> {
   const assets = new Map<string, string>()
   const books = { docs: [] as string[], ui: [] as string[] }
   const full: string[] = [`# ${site.name} documentation`, site.description]
   for (const tree of trees(repoDir)) {
     // A tree not translated yet, as in a checkout of the English docs alone.
     if (!(await fs.stat(tree.dir).catch(() => null))) continue
-    await markdownAssets(repoDir, tree.dir, tree.basePath, tree.index, assets, books, full)
+    await markdownAssets(repoDir, tree.dir, tree.basePath, tree.index, assets, books, full, version)
   }
   assets.set("/llms.txt", [
     `# ${site.name}`,
@@ -48,7 +48,8 @@ async function markdownAssets(
   listed: boolean,
   assets: Map<string, string>,
   books: { docs: string[]; ui: string[] },
-  full: string[]
+  full: string[],
+  version?: string
 ) {
   const processor = unified().use(remarkParse).use(remarkGfm).use(remarkStringify, { fences: true })
   const links: LinkOptions = { docsDir, repoDir, repoUrl: site.repo, basePath }
@@ -61,7 +62,7 @@ async function markdownAssets(
     })
   for (const file of files) {
     const abs = path.join(docsDir, file)
-    const tree = processor.parse(await fs.readFile(abs, "utf8")) as Root
+    const tree = processor.parse(rewriteCliVersion(await fs.readFile(abs, "utf8"), version)) as Root
     omitRepositoryOnly(tree)
     visit(tree, (node) => {
       if (node.type !== "link" && node.type !== "definition" && node.type !== "image") return
@@ -87,12 +88,12 @@ async function markdownAssets(
   }
 }
 
-export function llmsDocs(repoDir: string): Plugin {
+export function llmsDocs(repoDir: string, version?: string): Plugin {
   return {
     name: "mygo-markdown-docs",
     applyToEnvironment: (environment) => environment.name === "client",
     async generateBundle() {
-      for (const [pathname, source] of await docsAssets(repoDir)) {
+      for (const [pathname, source] of await docsAssets(repoDir, version)) {
         this.emitFile({ type: "asset", fileName: pathname.slice(1), source })
       }
     },
@@ -101,7 +102,7 @@ export function llmsDocs(repoDir: string): Plugin {
         const pathname = req.url?.split("?", 1)[0] ?? ""
         if (pathname !== "/llms.txt" && pathname !== "/llms-full.txt" && !/^(?:\/zh)?\/docs(?:\/.*)?\.md$/.test(pathname)) return next()
         try {
-          const source = (await docsAssets(repoDir)).get(pathname)
+          const source = (await docsAssets(repoDir, version)).get(pathname)
           if (source === undefined) return next()
           res.setHeader("Content-Type", `${pathname.endsWith(".md") ? "text/markdown" : "text/plain"}; charset=utf-8`)
           res.end(source)

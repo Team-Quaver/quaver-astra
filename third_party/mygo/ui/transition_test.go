@@ -773,3 +773,40 @@ func TestDialogBaseCentersAndFades(t *testing.T) {
 		t.Errorf("a backdrop with an empty Enter fades: %+v", o)
 	}
 }
+
+// TestPositionCurveTurnsFromWhereItShows checks that an element gliding
+// to its new place on a curve, whose place moves again on its way, goes on
+// from where it shows: back the way it came, or further on, with no frame
+// moving it further than a glide's frame moves it.
+func TestPositionCurveTurnsFromWhereItShows(t *testing.T) {
+	for _, then := range []float32{0, 300, 400} {
+		to := NewSignal[float32](0)
+		tt := NewTester(func() {
+			Row().Style(style.Width(style.Fill)).Children(func() {
+				Box().Style(style.Width(to.Get))
+				Box().Label("cell").Style(style.Width(20), style.Height(20),
+					Animate(&Transition{Position: true, Animation: Animation{Duration: 320 * time.Millisecond}}))
+			})
+		}, 500, 100)
+		x := func() float32 { r, _ := tt.Find("cell"); return r.X }
+		step := float32(0) // the largest step of a glide of 300
+		to.Set(300)
+		for i := range 30 {
+			if i == 4 {
+				to.Set(then)
+			}
+			was := x()
+			tt.Advance(16 * time.Millisecond)
+			d := float32(math.Abs(float64(x() - was)))
+			if i < 4 {
+				step = max(step, d)
+			} else if d > step+1 {
+				t.Errorf("its place moved to %v on its way: a frame moved it %v from %v, a glide's frames at most %v", then, d, was, step)
+				break
+			}
+		}
+		if got := x(); got != then {
+			t.Errorf("its place moved to %v on its way: it rests at %v", then, got)
+		}
+	}
+}

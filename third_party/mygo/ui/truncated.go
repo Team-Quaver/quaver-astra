@@ -4,6 +4,8 @@ package ui
 // cut (Element.Truncated).
 type truncations struct {
 	list []*truncation
+	// of is the live watch of each element, which asking again returns.
+	of map[nodeID]*truncation
 	// moved and shaped are the engine's counts as the list was last
 	// looked through: frames that moved no box and shaped no text leave
 	// every answer as it was.
@@ -34,11 +36,13 @@ type truncation struct {
 //		}
 //		return ""
 //	})
+//
+// Asked again, as a binding asks each time it runs, it returns the same
+// reader, which tells what the last frame cut.
 func (el Element) Truncated() Reader[bool] {
-	sig := NewSignal(false)
 	id := el.node()
 	if id == 0 {
-		return sig
+		return NewSignal(false)
 	}
 	e := el.c.e
 	v, _ := e.truncs.(*truncations)
@@ -47,9 +51,18 @@ func (el Element) Truncated() Reader[bool] {
 		e.truncs = v
 		e.afterFrame(func() { e.checkTruncated(v) })
 	}
-	v.list = append(v.list, &truncation{id: id, gen: e.n(id).gen, cut: sig})
+	gen := e.n(id).gen
+	if w := v.of[id]; w != nil && w.gen == gen {
+		return w.cut
+	}
+	w := &truncation{id: id, gen: gen, cut: NewSignal(false)}
+	v.list = append(v.list, w)
+	if v.of == nil {
+		v.of = map[nodeID]*truncation{}
+	}
+	v.of[id] = w
 	v.first = true
-	return sig
+	return w.cut
 }
 
 // checkTruncated tells the elements whether their text is cut, after a
@@ -65,6 +78,9 @@ func (e *engine) checkTruncated(v *truncations) {
 	for i := range n {
 		w := v.list[i]
 		if nd := e.n(w.id); nd.gen != w.gen || nd.flags&flagRemoved != 0 {
+			if v.of[w.id] == w {
+				delete(v.of, w.id)
+			}
 			continue
 		}
 		v.list[live] = w

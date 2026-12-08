@@ -442,6 +442,16 @@ func TestNewTesterWith(t *testing.T) {
 	if !dark || !reduce || !at.Equal(now) {
 		t.Fatalf("the first frame: dark %v, reduce motion %v, now %v", dark, reduce, at)
 	}
+	// Less motion asked for in the Preferences holds too, as
+	// SetPreferences sets it.
+	var prefs Preferences
+	NewTesterWith(func() {
+		c := Current()
+		prefs, reduce = c.Preferences(), c.e.reduceMotion
+	}, 100, 100, TesterOptions{Preferences: Preferences{ReduceMotion: true}})
+	if !prefs.ReduceMotion || !reduce {
+		t.Fatalf("Preferences{ReduceMotion: true}: the first frame's Preferences().ReduceMotion %v, reduce motion %v", prefs.ReduceMotion, reduce)
+	}
 }
 
 // TestBlurCancelsThePress checks that the window losing the keyboard

@@ -27,8 +27,10 @@ Environment variables:
 - `MYGO_GPU=1` on Linux takes Vulkan even on a software driver
   (lavapipe).
 - `MYGO_GPU_DEVICE` on Linux picks one of several GPUs, by its index in
-  Vulkan's order or by part of its name; otherwise an integrated GPU comes
-  before a discrete one.
+  Vulkan's order or by part of its name; otherwise native UI draws on the
+  first GPU in Vulkan's order, the one GTK composites with. To move both
+  to another GPU, set Mesa's `MESA_VK_DEVICE_SELECT` (or `DRI_PRIME`)
+  instead: a GPU other than GTK's has every frame cross between the two.
 
 ## Partial updates and idle windows
 

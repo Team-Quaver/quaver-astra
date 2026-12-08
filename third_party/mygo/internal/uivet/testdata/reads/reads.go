@@ -82,6 +82,21 @@ func view() {
 		ui.Text("row").Hidden(sel.Is(i)) // want `sel.Is\(i\) reads a signal`
 		ui.Text("row").Hidden(func() bool { return sel.Is(i) })
 	})
+	// The window's values are read as signals are (#3005).
+	if ui.Current().Theme().Dark { // want `ui.Current\(\).Theme\(\) reads a value of the window in a view's body`
+		ui.Text("dark")
+	}
+	c := ui.Current()
+	_ = c.Zoom() // want `c.Zoom\(\) reads a value of the window`
+	ui.Text(func() string {
+		if c.Theme().Dark {
+			return "dark"
+		}
+		return "light"
+	})
+	_ = ui.Untrack(func() bool { return c.Theme().Dark })
+	ui.Button("x").OnClick(func() { _ = c.Modifiers() })
+	_ = c.Locale()
 	// A helper called from a binding reads where it is called.
 	ui.Text(label)
 	ui.Dynamic(func() { status() })

@@ -24,85 +24,85 @@
     },
     "packages/cli": {
       "name": "mygo-cli",
-      "version": "1.0.0-beta.4",
+      "version": "1.0.0-beta.6",
       "bin": {
         "mygo": "bin/mygo.js",
       },
       "optionalDependencies": {
-        "@egoist/mygo-cli-darwin-arm64": "1.0.0-beta.4",
-        "@egoist/mygo-cli-darwin-x64": "1.0.0-beta.4",
-        "@egoist/mygo-cli-linux-arm64": "1.0.0-beta.4",
-        "@egoist/mygo-cli-linux-x64": "1.0.0-beta.4",
-        "@egoist/mygo-cli-win32-arm64": "1.0.0-beta.4",
-        "@egoist/mygo-cli-win32-x64": "1.0.0-beta.4",
+        "@egoist/mygo-cli-darwin-arm64": "1.0.0-beta.6",
+        "@egoist/mygo-cli-darwin-x64": "1.0.0-beta.6",
+        "@egoist/mygo-cli-linux-arm64": "1.0.0-beta.6",
+        "@egoist/mygo-cli-linux-x64": "1.0.0-beta.6",
+        "@egoist/mygo-cli-win32-arm64": "1.0.0-beta.6",
+        "@egoist/mygo-cli-win32-x64": "1.0.0-beta.6",
       },
     },
     "packages/cli/npm/darwin-arm64": {
       "name": "@egoist/mygo-cli-darwin-arm64",
-      "version": "1.0.0-beta.4",
+      "version": "1.0.0-beta.6",
     },
     "packages/cli/npm/darwin-x64": {
       "name": "@egoist/mygo-cli-darwin-x64",
-      "version": "1.0.0-beta.4",
+      "version": "1.0.0-beta.6",
     },
     "packages/cli/npm/linux-arm64": {
       "name": "@egoist/mygo-cli-linux-arm64",
-      "version": "1.0.0-beta.4",
+      "version": "1.0.0-beta.6",
     },
     "packages/cli/npm/linux-x64": {
       "name": "@egoist/mygo-cli-linux-x64",
-      "version": "1.0.0-beta.4",
+      "version": "1.0.0-beta.6",
     },
     "packages/cli/npm/win32-arm64": {
       "name": "@egoist/mygo-cli-win32-arm64",
-      "version": "1.0.0-beta.4",
+      "version": "1.0.0-beta.6",
     },
     "packages/cli/npm/win32-x64": {
       "name": "@egoist/mygo-cli-win32-x64",
-      "version": "1.0.0-beta.4",
+      "version": "1.0.0-beta.6",
     },
     "packages/runtime": {
       "name": "mygo-runtime",
-      "version": "1.0.0-beta.4",
+      "version": "1.0.0-beta.6",
     },
     "plugins/fetch": {
       "name": "@mygo-plugins/fetch",
-      "version": "1.0.0-beta.4",
+      "version": "1.0.0-beta.6",
       "devDependencies": {
-        "mygo-runtime": "^1.0.0-beta.4",
+        "mygo-runtime": "^1.0.0-beta.6",
       },
       "peerDependencies": {
-        "mygo-runtime": "^1.0.0-beta.4",
+        "mygo-runtime": "^1.0.0-beta.6",
       },
     },
     "plugins/sqlite": {
       "name": "@mygo-plugins/sqlite",
-      "version": "1.0.0-beta.4",
+      "version": "1.0.0-beta.6",
       "devDependencies": {
-        "mygo-runtime": "^1.0.0-beta.4",
+        "mygo-runtime": "^1.0.0-beta.6",
       },
       "peerDependencies": {
-        "mygo-runtime": "^1.0.0-beta.4",
+        "mygo-runtime": "^1.0.0-beta.6",
       },
     },
     "plugins/watch": {
       "name": "@mygo-plugins/watch",
-      "version": "1.0.0-beta.4",
+      "version": "1.0.0-beta.6",
       "devDependencies": {
-        "mygo-runtime": "^1.0.0-beta.4",
+        "mygo-runtime": "^1.0.0-beta.6",
       },
       "peerDependencies": {
-        "mygo-runtime": "^1.0.0-beta.4",
+        "mygo-runtime": "^1.0.0-beta.6",
       },
     },
     "plugins/websocket": {
       "name": "@mygo-plugins/websocket",
-      "version": "1.0.0-beta.4",
+      "version": "1.0.0-beta.6",
       "devDependencies": {
-        "mygo-runtime": "^1.0.0-beta.4",
+        "mygo-runtime": "^1.0.0-beta.6",
       },
       "peerDependencies": {
-        "mygo-runtime": "^1.0.0-beta.4",
+        "mygo-runtime": "^1.0.0-beta.6",
       },
     },
     "website": {

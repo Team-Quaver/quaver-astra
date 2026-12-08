@@ -15,8 +15,9 @@ import (
 // 所有方法并发安全；状态变化经 OnNotify 注册的回调通知（从任意 goroutine
 // 触发，UI 负责切回主线程重绘）。
 type Player struct {
-	mu     sync.RWMutex
-	notify func()
+	mu           sync.RWMutex
+	notify       func()
+	tickListener func()
 
 	api  Backend
 	eng  Engine
@@ -374,6 +375,19 @@ func (p *Player) OnNotify(fn func()) { p.notify = fn }
 func (p *Player) notifyChange() {
 	if p.notify != nil {
 		p.notify()
+	}
+}
+
+// OnTick 注册播放位置刷新回调，只在 200ms 心跳里推进位置时调用。
+//
+// 它与 OnNotify 分开：视图要跟着状态变化重建，但位置每 200ms 变一次，
+// 若也走 OnNotify，整棵界面会被播放进度反复重建——悬停、tooltip、按下
+// 中的按钮都会在下一帧被换掉。界面改为在这里只更新位置信号并重绘进度条。
+func (p *Player) OnTick(fn func()) { p.tickListener = fn }
+
+func (p *Player) notifyTick() {
+	if p.tickListener != nil {
+		p.tickListener()
 	}
 }
 
@@ -2568,7 +2582,7 @@ func (p *Player) tick() {
 	p.mu.Unlock()
 
 	if paused {
-		p.notifyChange()
+		p.notifyTick()
 		return
 	}
 
@@ -2599,7 +2613,7 @@ func (p *Player) tick() {
 		p.Next(true)
 		return
 	}
-	p.notifyChange()
+	p.notifyTick()
 }
 
 // ===== 音量 =====

@@ -90,6 +90,10 @@ func TestReduceMotion(t *testing.T) {
 	s := newApp()
 	tt := ui.NewTester(s.view, windowW, windowH)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	if !tt.HasText("Confetti rests while the desktop asks for less motion.") {
+		t.Error("no notice as the desktop asks for less motion, before a throw")
+	}
 	if err := tt.Click("Realistic Look"); err != nil {
 		t.Fatal(err)
 	}

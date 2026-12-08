@@ -154,6 +154,9 @@ type nodeExt struct {
 	run *runExt
 
 	label string
+	// named says the app gave label (Label, or a Field around the
+	// element), which a text input's placeholder then leaves.
+	named bool
 	role  platform.AccessRole
 	value string
 	// onClick runs as the node is clicked, or activated from the
@@ -186,6 +189,9 @@ type nodeExt struct {
 	// scrollRTL says it scrolls sideways from the right, as laid out
 	// right to left last.
 	scrollRTL bool
+	// appScroll says onScroll is the app's (OnScroll), in place of a
+	// list's own wheel, which the notches of a wheel then do not glide.
+	appScroll bool
 	// under is how far it goes on under the window's inset at the
 	// bottom, past where layout ended it (extendUnderBottom).
 	under float32

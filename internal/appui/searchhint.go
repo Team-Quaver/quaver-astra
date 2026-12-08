@@ -44,7 +44,6 @@ func (a *App) syncSearchHints() {
 	}
 	if h.due.IsZero() {
 		h.due = c.Now().Add(searchHintDelay)
-		// TODO(mygo 1.0): c.After(d, a.invalidate) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(searchHintDelay, a.invalidate)
 		return
 	}
@@ -153,7 +152,7 @@ func (a *App) searchHintList(items []string) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(1), s.Padding(6, 0, 0, 0)).Children(func() {
 		for i, hint := range items {
 			active := i == a.searchHint.active
-			row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(32), s.Padding(2, 8), s.Radius(7), s.Align(s.Center), s.Justify(s.Start), s.Gap(8))
+			row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(32), s.Padding(2, 8), s.Radius(7), s.Align(s.Center), s.Justify(s.Start), s.Gap(8), s.Hover(s.Background(s.Palette.SurfaceHover)))
 			row.Children(func() {
 				col := s.Palette.TextMuted
 				if active {
@@ -162,14 +161,8 @@ func (a *App) searchHintList(items []string) {
 				ui.Icon(Icons["search"]).Style(s.FontSize(fz(12.5)), s.TextColor(col))
 				ui.Text(hint).Style(s.FontSize(fz(13)), s.TextColor(col), s.SingleLine(true), s.Ellipsis("…"))
 			})
-			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-			switch {
-			case active:
-				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+			if active {
 				row.Style(s.Background(s.Palette.Accent.Alpha(0.13)))
-			case false:
-				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-				row.Style(s.Background(s.Palette.SurfaceHover))
 			}
 			row.OnClick(func() {
 				a.openSearch(hint)

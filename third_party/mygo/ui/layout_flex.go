@@ -348,7 +348,12 @@ func (e *engine) contentHeight(id nodeID, s *cstyle, cw float32) float32 {
 		_, h := e.layoutGrid(id, cw, inf, false)
 		return h
 	}
-	_, h, _, _ := e.flex(id, s, cw, inf, false, false, false, 0, 0)
+	// A container that scrolls in X lays its children out at any width,
+	// so it is as high as they are there: measured at cw, children that
+	// shrink would wrap their text and make it higher than what it holds
+	// (#2933).
+	sx, _ := s.scrolls()
+	_, h, _, _ := e.flex(id, s, cw, inf, false, sx, false, 0, 0)
 	return h
 }
 

@@ -31,6 +31,15 @@ const (
 //   - Covers 不能为 nil（头像按钮要读头像）
 func testApp(t *testing.T) (*App, *ui.Tester) {
 	t.Helper()
+	app := newTestApp(t)
+	return app, ui.NewTester(app.View, testWinW, testWinH)
+}
+
+// newTestApp is the App testApp makes, without a Tester: a test that needs a
+// view wrapper of its own makes its Tester around it once, not around a
+// first view too (signals belong to the window that made them).
+func newTestApp(t *testing.T) *App {
+	t.Helper()
 	p := player.New(nil, nilEngine{}, &nullPrefs{})
 	app := &App{
 		PL:            p,
@@ -42,7 +51,7 @@ func testApp(t *testing.T) (*App, *ui.Tester) {
 		lastLyricLine: -2,
 	}
 	app.initSignals()
-	return app, ui.NewTester(app.View, testWinW, testWinH)
+	return app
 }
 
 // nilEngine 是空实现，仅为让 player 构造出来（顶栏渲染不碰播放）。

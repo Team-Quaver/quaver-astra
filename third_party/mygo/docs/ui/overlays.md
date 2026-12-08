@@ -148,6 +148,7 @@ methods of its elements:
   focus moves into it, Tab goes round inside it, the window's shortcuts
   made outside it wait, the pointer reaches nothing below it, and
   assistive technology sees it alone; the focus comes back as it goes.
+  Make it in an `Overlay`: outside one, `Modal()` does nothing.
 
 ```go
 ui.Show(open.Get, func() {

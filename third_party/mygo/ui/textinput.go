@@ -335,7 +335,7 @@ func (ed *textEdit) bindPlaceholder[V StringValue](el Element, v V) {
 // setPlaceholder shows s in the empty input, and names it.
 func (ed *textEdit) setPlaceholder(s string) {
 	// The name the last placeholder gave, not one the app gave, follows.
-	if x := ed.e.x(ed.id); x.label == "" || x.label == ed.placeholder {
+	if x := ed.e.x(ed.id); !x.named {
 		x.label = s
 	}
 	ed.placeholder = s

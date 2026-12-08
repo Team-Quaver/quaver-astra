@@ -3,6 +3,7 @@ package appui
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/Team-Quaver/quaver-astra/internal/backend"
 	"github.com/Team-Quaver/quaver-astra/internal/conf"
@@ -84,4 +85,21 @@ func TestCloudViewRendersSignedOut(t *testing.T) {
 	tester := ui.NewTester(app.View, testWinW, testWinH)
 	mustFind(t, tester, "音乐网盘")
 	mustFind(t, tester, "登录 QQ 音乐后才能读取网盘列表。")
+}
+
+// TestCloudViewWithItemsDoesNotPanic：网盘页第一次打开时编辑对话框还
+// 没有信号（零值 open 为 nil）。回归：屏幕末尾的 cloudEditDialog 直接
+// ed.open.Get()，空指针 panic，整个网盘页一进就崩。
+func TestCloudViewWithItemsDoesNotPanic(t *testing.T) {
+	app := loggedApp(t)
+	app.Router = ui.NewRouter("/cloud")
+	app.cloud.loaded = true
+	app.cloud.statusAt = time.Now()
+	app.cloud.items = []backend.CloudItem{{
+		Key: "k", FileID: "f", FileName: "a.flac",
+		Title: "网盘歌", Artist: "歌手", Playable: true,
+	}}
+	tester := ui.NewTester(app.View, testWinW, testWinH)
+	mustFind(t, tester, "音乐网盘")
+	mustFind(t, tester, "网盘歌")
 }

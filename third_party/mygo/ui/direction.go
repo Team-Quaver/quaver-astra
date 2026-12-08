@@ -67,7 +67,7 @@ func (el Element) Direction(d Direction) Element {
 // that draw what points along the line read it; a binding, memo or
 // effect reading it runs again when it changes.
 func (c *Context) Direction() Direction {
-	readChanges(&c.e.dirSig)
+	readWindowValue(&c.e.dirSig)
 	if c.e.rtlAt(c.parent) {
 		return RightToLeft
 	}

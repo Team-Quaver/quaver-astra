@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/style"
 )
@@ -163,13 +164,87 @@ func TestAnimationFrameRateInput(t *testing.T) {
 	if tt.h.frameRate != 8 {
 		t.Fatalf("pacing at 8 frames a second: told the surface %v", tt.h.frameRate)
 	}
-	tt.MoveTo(Point{50, 30})
-	if tt.h.frameRate != 0 && !tt.FrameRequested() {
-		t.Errorf("the pointer came onto an element with a Hover style: told %v, a frame asked %v", tt.h.frameRate, tt.FrameRequested())
+	tt.e.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: 50, Y: 30})
+	if tt.h.frameRate != 0 || !tt.FrameRequested() {
+		t.Errorf("the pointer came onto an element with a Hover style: told %v, a frame asked %v, want 0 and true", tt.h.frameRate, tt.FrameRequested())
 	}
 	tt.Advance(125 * time.Millisecond)
 	if tt.h.frameRate != 8 {
 		t.Errorf("once the drawing painted again: told the surface %v frames a second, want 8 again", tt.h.frameRate)
+	}
+}
+
+// Keys typed into a text input while a drawing paints at a low rate
+// (#3000) each have a frame at the display's rate, even with the
+// drawing's next frame already asked for: what the keys ask for does not
+// wait for the display's next refresh at the lower rate.
+func TestAnimationFrameRateTyping(t *testing.T) {
+	text := NewSignal("")
+	tt := NewTester(func() {
+		Box().Style(style.Width(16), style.Height(16)).Draw(func(p *Painter, r Rect) { p.AnimationFrameRate(5) })
+		TextInput(text).Label("Name")
+	}, 300, 100)
+	tt.h.hz = 60
+	tt.e.markAll(dirtyPaint)
+	tt.Frame()
+	if err := tt.Focus("Name"); err != nil {
+		t.Fatal(err)
+	}
+	for i, k := range "hello" {
+		tt.Advance(190 * time.Millisecond) // the drawing's timer asked for its frame
+		if tt.h.frameRate != 5 {
+			t.Fatalf("key %d: pacing at 5 frames a second: told the surface %v", i, tt.h.frameRate)
+		}
+		tt.e.event(platform.SurfaceEvent{Kind: platform.TextInput, Text: string(k)})
+		if tt.h.frameRate != 0 || !tt.FrameRequested() {
+			t.Fatalf("key %d typed: told the surface %v, a frame asked %v, want 0 and true", i, tt.h.frameRate, tt.FrameRequested())
+		}
+		tt.Frame()
+	}
+	if got := text.Get(); got != "hello" {
+		t.Errorf("typed %q, want hello", got)
+	}
+}
+
+// A wheel's glide in a scroll view has the display refresh at its own
+// rate while it moves, though a drawing beside it paints at a low rate
+// (#3000), which it is told again once the glide ends.
+func TestAnimationFrameRateWheelGlide(t *testing.T) {
+	tt := NewTester(func() {
+		Column().Children(func() {
+			Box().Style(style.Width(16), style.Height(16)).Draw(func(p *Painter, r Rect) { p.AnimationFrameRate(5) })
+			ScrollView().Style(style.Width(200), style.Height(200)).Children(func() {
+				Column().Style(style.Height(1000))
+			})
+		})
+	}, 400, 400)
+	tt.h.hz = 60
+	tt.e.markAll(dirtyPaint)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	if tt.h.frameRate != 5 {
+		t.Fatalf("pacing at 5 frames a second: told the surface %v", tt.h.frameRate)
+	}
+	tt.e.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: 300})
+	if tt.h.frameRate != 0 || !tt.FrameRequested() {
+		t.Errorf("the wheel turned: told the surface %v, a frame asked %v, want 0 and true", tt.h.frameRate, tt.FrameRequested())
+	}
+	tt.Frame()
+	if len(tt.e.wheels) == 0 {
+		t.Fatal("the wheel's lines did not glide")
+	}
+	for i := 0; len(tt.e.wheels) > 0; i++ {
+		if tt.h.frameRate != 0 {
+			t.Fatalf("frame %d of the wheel's glide: told the surface %v frames a second, want the display's (0)", i, tt.h.frameRate)
+		}
+		if i > 120 {
+			t.Fatal("the glide did not end")
+		}
+		tt.Frame()
+	}
+	tt.Advance(250 * time.Millisecond)
+	if tt.h.frameRate != 5 {
+		t.Errorf("after the glide: told the surface %v frames a second, want 5 again", tt.h.frameRate)
 	}
 }
 

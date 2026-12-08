@@ -109,6 +109,48 @@ func TestMenuItemDanger(t *testing.T) {
 	}
 }
 
+// TestMenuItemMutedOnHighlight: the muted text of the item highlighted,
+// its subtitle, trailing text and keys, takes the highlight's text on the
+// themes' saturated highlights, which TextMuted is not legible on, and
+// stays TextMuted on a pale one (#2937).
+func TestMenuItemMutedOnHighlight(t *testing.T) {
+	paleOf := func(th *Theme) *Theme {
+		p := *th
+		p.Accent, p.AccentText = p.Background.Mix(p.Text, 0.10), p.Text
+		return &p
+	}
+	keys := shortcutText(Cmd, KeyB)
+	for _, tc := range []struct {
+		name  string
+		theme *Theme
+		muted func(*Theme) style.Color
+	}{
+		{"light", LightTheme(), func(th *Theme) style.Color { return th.AccentText }},
+		{"dark", DarkTheme(), func(th *Theme) style.Color { return th.AccentText }},
+		{"pale", paleOf(LightTheme()), func(th *Theme) style.Color { return th.TextMuted }},
+		{"dark pale", paleOf(DarkTheme()), func(th *Theme) style.Color { return th.TextMuted }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			theme := tc.theme
+			tt := NewTester(itemsMenu(&theme, func(m *Menu) {
+				m.Item("Back Up Now").Subtitle("Last run: 3 minutes ago").Trailing("2.4 MB").Shortcut(Cmd, KeyB)
+			}), 400, 300)
+			tt.RightClickAt(Point{20, 20})
+			tt.Advance(time.Second)
+			tt.Hover("Back Up Now")
+			if c := ink(t, tt, "Back Up Now"); !sameRGB(c, theme.AccentText) {
+				t.Errorf("the label in %v, not AccentText %v", c, theme.AccentText)
+			}
+			want := tc.muted(theme)
+			for _, s := range []string{"Last run: 3 minutes ago", "2.4 MB", keys} {
+				if c := ink(t, tt, s); !sameRGB(c, want) {
+					t.Errorf("%s in %v, not %v", s, c, want)
+				}
+			}
+		})
+	}
+}
+
 // TestMenuItemDisabledInk: a disabled item, its label and its shortcut,
 // is drawn in TextMuted, not faded further, in both themes.
 func TestMenuItemDisabledInk(t *testing.T) {

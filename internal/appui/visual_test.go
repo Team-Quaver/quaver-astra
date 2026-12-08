@@ -129,14 +129,15 @@ func themeFor(t *testing.T, dark bool, mode string) *ui.Theme {
 	app.Conf.Set("Style.Theme", mode)
 	var got *ui.Theme
 	tester := ui.NewTester(func() {
-		c := ui.Current()
-		th := app.buildTheme()
-		c.SetTheme(th)
-		got = th
+		// A Dynamic follows the window's theme, as View does.
+		ui.Dynamic(func() {
+			c := ui.Current()
+			th := app.buildTheme()
+			c.SetTheme(th)
+			got = th
+		})
 	}, 320, 200)
 	tester.SetDark(dark)
-	got = nil
-	tester.Frame()
 	if got == nil {
 		t.Fatal("视图没有运行")
 	}
@@ -181,12 +182,14 @@ func TestForcedLightThemeOverridesDarkDesktop(t *testing.T) {
 
 	// 强制浅色：桌面仍然报深色，画面必须是浅色。
 	app.Conf.Set("Style.Theme", "light")
+	app.invalidate()
 	tester.Frame()
 	assertWindowBg(t, tester, 850, 20, palLight.bg)
 
 	// 强制深色：桌面报浅色也得是深色。
 	tester.SetDark(false)
 	app.Conf.Set("Style.Theme", "dark")
+	app.invalidate()
 	tester.Frame()
 	assertWindowBg(t, tester, 850, 20, palDark.bg)
 }

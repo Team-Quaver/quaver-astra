@@ -81,7 +81,8 @@ func TestUIShots(t *testing.T) {
 
 	// 整个控制条即进度条：拖拽预览时已播放底色铺满条高，时间同步预览。
 	progressApp, progressTester := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
-	progressApp.seekDragging, progressApp.seekFrac = true, 0.42
+	progressApp.seekDragging.Store(true)
+	progressApp.seekFrac = 0.42
 	time.Sleep(450 * time.Millisecond)
 	shot(progressTester, "np-progress.png")
 

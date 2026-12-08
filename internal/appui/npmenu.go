@@ -35,7 +35,7 @@ func npAttachAbove(panel, anchor ui.Element) {}
 // 正在播放页是铺满内容区的常驻浮层，只换路由它仍盖在最上面。
 func (a *App) npJump(target string) {
 	a.npOpen.Set(false)
-	a.npQueue = false
+	a.setNPQueue(false)
 	a.npMoreOpen.Set(false)
 	a.npQInfoOpen.Set(false)
 	a.Router.Push(target)
@@ -46,7 +46,6 @@ func (a *App) npJump(target string) {
 // npMoreMenu 是 ⋮ 按钮的菜单。扁平列表（对齐主项目 openMoreMenu）：
 // 无在播曲时只留「未在播放」空态，翻译与歌词大小照旧在。
 func (a *App) npMoreMenu(anchor ui.Element) {
-	// TODO(mygo 1.0): ui.PopoverBase takes a signal in 1.0, not a pointer: keep a.npMoreOpen.Get() in a *ui.Signal and pass it
 	ui.PopoverBase(anchor, a.npMoreOpen, func(panel ui.Element) {
 		npAttachAbove(panel, anchor)
 		npPopPanel(ui.Column().Style(s.MinWidth(208))).Children(func() {
@@ -106,19 +105,12 @@ func (a *App) npMenuAuxRow() {
 			}
 			for _, opt := range options {
 				opt := opt
-				// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
-				b := ui.ButtonBase().Style(s.Grow(1), s.Height(28), s.Radius(7), s.Align(s.Center), s.Justify(s.Center), s.BorderWidth(1), s.BorderColor(npPopBorder)).Style(hoverFade)
+				b := ui.ButtonBase().Style(s.Grow(1), s.Height(28), s.Radius(7), s.Align(s.Center), s.Justify(s.Center), s.BorderWidth(1), s.BorderColor(npPopBorder)).Style(hoverFade, s.Hover(s.Background(npPopHover)))
 				b.Children(func() {
 					ui.Text(opt.label).Style(s.FontSize(fz(11.5)), s.TextColor(npPopDim))
 				})
-				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 				if cur == opt.id {
-					// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
-					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					b.Style(s.Background(npPopHover)).Style(s.BorderWidth(1), s.BorderColor(npPopText.Alpha(0.35)))
-				} else if false {
-					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-					b.Style(s.Background(npPopHover))
 				}
 				b.OnClick(func() {
 					a.PL.SetLyricAuxMode(opt.id)
@@ -139,8 +131,7 @@ func (a *App) npMenuSizeRow() {
 		return
 	}
 	val := a.Conf.Float("Style.LyricScale", 100) / 100
-	// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
-	row := ui.Row().Style(s.Width(s.Fill), s.Padding(5, 10), s.Radius(8), s.Align(s.Center), s.Gap(10)).Style(hoverFade)
+	row := ui.Row().Style(s.Width(s.Fill), s.Padding(5, 10), s.Radius(8), s.Align(s.Center), s.Gap(10)).Style(hoverFade, s.Hover(s.Background(npPopHover)))
 	row.Children(func() {
 		ui.Text("歌词大小").Style(s.FontSize(fz(13)), s.TextColor(npPopDim), s.Grow(1))
 		ui.Textf("%.0f%%", math.Round(val*100)).
@@ -154,35 +145,21 @@ func (a *App) npMenuSizeRow() {
 			a.Conf.Set("Style.LyricScale", math.Round(v*100))
 		})
 	})
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if false {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		row.Style(s.Background(npPopHover))
-	}
 }
 
 // npMenuItem 是菜单里的一条跳转项。禁用项不响应点击（对齐主项目 disabled 按钮）。
 func npMenuItem(label string, disabled bool, run func()) {
-	// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
-	item := ui.ButtonBase().Style(s.Width(s.Fill), s.Padding(7, 10), s.Radius(8)).Style(hoverFade)
+	item := ui.ButtonBase().Style(s.Width(s.Fill), s.Padding(7, 10), s.Radius(8)).Style(hoverFade, s.Hover(s.Background(npPopHover), s.TextColor(npPopText)))
 	// 文字必须包进 item.Children：MyGo 的元素挂给当前构建栈的父节点，
 	// 不包就是按钮的兄弟，点文字命不中按钮。
-	var txt ui.Element
 	item.Children(func() {
 		// Grow(1) 把文字撑满行宽：ButtonBase 自带 .Style(s.Align(s.Center), s.Justify(s.Center))，不撑的话
 		// 标签会在行里居中，跟主项目 .np-menu-item 的左对齐不符。
-		txt = ui.Text(label).Style(s.FontSize(fz(13)), s.TextColor(npPopDim), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
+		ui.Text(label).Style(s.FontSize(fz(13)), s.TextColor(npPopDim), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
 	})
 	if disabled {
-		// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
 		item.Disabled(true).Style(ui.LiveOpacity(0.45))
 		return
-	}
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if false {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		item.Style(s.Background(npPopHover))
-		txt.Style(s.TextColor(npPopText))
 	}
 	item.OnClick(func() {
 		run()
@@ -198,7 +175,6 @@ func npMenuEmpty(text string) {
 
 // npQualityInfo 是音质胶囊的浮窗：展示当前播放流的参数，不改任何设置。
 func (a *App) npQualityInfo(anchor ui.Element) {
-	// TODO(mygo 1.0): ui.PopoverBase takes a signal in 1.0, not a pointer: keep a.npQInfoOpen.Get() in a *ui.Signal and pass it
 	ui.PopoverBase(anchor, a.npQInfoOpen, func(panel ui.Element) {
 		npAttachAbove(panel, anchor)
 		npPopPanel(ui.Column().Style(s.MinWidth(228), s.Padding(10, 12))).Children(func() {
@@ -216,7 +192,6 @@ func (a *App) npQInfoBody() {
 	head := ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(14))
 	head.Children(func() {
 		ui.Text("音频流信息").Style(s.FontSize(fz(11)), s.TextColor(npPopText2), s.Grow(1))
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if hasCur && st != nil {
 			// 档位徽标（主项目 qi-tier）：回退了要写明，不然对不上播放条的 ↓ 前缀。
 			label := st.TierLabel

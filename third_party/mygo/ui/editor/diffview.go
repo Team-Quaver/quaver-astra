@@ -178,6 +178,7 @@ type DiffState struct {
 	sideEls       [2]ui.Element
 	width, height float32
 	elems         map[string]*elemNode
+	owner         *reactive.Owner
 	partsPass     int
 	// pointerPart is the part the pointer is over (Revert and Keep, the gutter's
 	// button), which keeps the change or the line it shows for, as the

@@ -52,9 +52,10 @@ type ComboboxParts struct {
 // ComboboxBase returns a combobox without a look: a text input editing
 // text, whose popup of options, made with Popup and Item, shows below it
 // as the user types in it, clicks it or presses Down. The input keeps the
-// focus while the options show: Up and Down highlight one, Enter or a
-// click chooses it, which sets text to its value and runs its OnClick,
-// and Escape, or the input losing the focus, closes them.
+// focus while the options show: what is typed highlights the first, Up
+// and Down another, Enter or a click chooses it, which sets text to its
+// value and runs its OnClick, and Escape, or the input losing the focus,
+// closes them.
 //
 //	cb := ui.ComboboxBase(query)
 //	cb.Input.Label("Font").Style(fieldStyle)
@@ -74,6 +75,7 @@ type ComboboxParts struct {
 func ComboboxBase(text *Signal[string]) *ComboboxParts {
 	c := cur()
 	cb := newCombobox(c, text, TextInputBase(text))
+	cb.first = true
 	cb.anchorTo(cb.Input.Element)
 	return cb
 }
@@ -325,12 +327,18 @@ func (cb *ComboboxParts) options() []nodeID {
 	if cb.panel == 0 || len(cb.items) == 0 {
 		return nil
 	}
+	// The panel's children, not the panel: hidden while it had nothing
+	// to show (blank), it shows again only once its binding reads the
+	// options just made, after the highlight looks for them.
 	var ids []nodeID
-	cb.e.eachShown(cb.panel, func(id nodeID) {
-		if _, ok := cb.items[id]; ok && cb.e.n(id).flags&flagDisabled == 0 {
-			ids = append(ids, id)
-		}
-	})
+	e := cb.e
+	for c := e.n(cb.panel).first; c != 0; c = e.n(c).next {
+		e.eachShown(c, func(id nodeID) {
+			if _, ok := cb.items[id]; ok && e.n(id).flags&flagDisabled == 0 {
+				ids = append(ids, id)
+			}
+		})
+	}
 	return ids
 }
 

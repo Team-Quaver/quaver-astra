@@ -176,7 +176,7 @@ func TestPlayerBarDragPastWindowEdges(t *testing.T) {
 	tester.MoveTo(ui.Point{X: r.X - 60, Y: y})
 	tester.ReleaseButton(ui.Point{X: r.X - 60, Y: y}, 0)
 	tester.Frame()
-	if app.seekDragging {
+	if app.seekDragging.Load() {
 		t.Fatal("拖出左边界后 seek 没有结束")
 	}
 	if app.seekFrac != 0 {
@@ -215,7 +215,7 @@ func TestPlayerBarCanDragToZero(t *testing.T) {
 	tester.ReleaseButton(ui.Point{X: r.X + 2, Y: y}, 0)
 	tester.Frame()
 
-	if app.seekDragging {
+	if app.seekDragging.Load() {
 		t.Fatal("seek drag did not finish")
 	}
 	if app.seekFrac != 0 {
@@ -257,7 +257,8 @@ func TestPlayerBarControlsStillWork(t *testing.T) {
 func TestPlayerBarProgressFillUsesFullHeight(t *testing.T) {
 	app, tester := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
 	tester.Advance(450 * time.Millisecond)
-	app.seekDragging, app.seekFrac = true, 0.5
+	app.seekDragging.Store(true)
+	app.seekFrac = 0.5
 	tester.Frame()
 	r, ok := tester.Find("播放进度")
 	if !ok {
@@ -271,5 +272,29 @@ func TestPlayerBarProgressFillUsesFullHeight(t *testing.T) {
 	empty := at(img, int(r.X+r.W-80), int(r.Y+4))
 	if absDiff(int(filled.R), int(empty.R))+absDiff(int(filled.G), int(empty.G))+absDiff(int(filled.B), int(empty.B)) < 15 {
 		t.Fatalf("progress fill not visible across bar height: filled=%v empty=%v", filled, empty)
+	}
+}
+
+// TestVolumePopoverFollowsPlayerVolume：音量浮窗打开时对齐播放器真实
+// 音量；外部（静音/快捷键/系统媒体中心）改动后，百分比文本跟着信号更新，
+// 而不是停在打开时的旧值。
+func TestVolumePopoverFollowsPlayerVolume(t *testing.T) {
+	app, tester := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
+	tester.Advance(450 * time.Millisecond)
+	app.PL.SetVolume(0.42)
+
+	if err := tester.Click("音量"); err != nil {
+		t.Fatalf("点不到音量按钮：%v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("42%") {
+		t.Fatalf("打开音量浮窗后应显示 42%%；当前文本：%v", tester.Texts())
+	}
+
+	app.PL.SetVolume(0.7)
+	app.onTick()
+	tester.Frame()
+	if !tester.HasText("70%") {
+		t.Fatalf("播放器音量变化后浮窗应显示 70%%；当前文本：%v", tester.Texts())
 	}
 }

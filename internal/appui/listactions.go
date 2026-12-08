@@ -134,8 +134,6 @@ func (a *App) songListActions(locateIndex int, atTop bool, locate, top func()) {
 // listActionButton 是右下角的单枚玻璃圆钮。文字标签供 tooltip 与读屏使用，
 // 视觉上只留图标，避免在列表内容上压出一块文字浮层。
 func (a *App) listActionButton(icon, label string, onClick func()) {
-	// TODO(mygo 1.0): .Style(s.BorderWidth(s.Palette.Border.Alpha(0.8))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
 	b := ui.ButtonBase().Style(s.Width(listActionSize), s.Height(listActionSize)).Style(s.Radius(listActionSize/2), s.Align(s.Center), s.Justify(s.Center), s.BorderWidth(1), s.BorderColor(s.Palette.
 		Border.Alpha(0.8))).FocusRing(false).Style(hoverFade)
 	b.Label(label)
@@ -145,15 +143,8 @@ func (a *App) listActionButton(icon, label string, onClick func()) {
 	})
 
 	tint := s.Palette.Surface.Alpha(0.72)
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if false {
-		tint = s.Palette.SurfaceHover.Alpha(0.92)
-		// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
-		b.Style(s.BorderWidth(1), s.BorderColor(s.Palette.Border))
-	}
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
+	b.Style(s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.92)), s.BorderWidth(1), s.BorderColor(s.Palette.Border)))
 	b.Material(navFrost{blur: 12, tint: tint})
-	// TODO(mygo 1.0): .Shadow is an attribute now: put s.Style(s.Shadow(…)) in the element's Style, given a signal or a function of the state
 	b.Style(s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 22, Spread: 0, Color: s.RGBA(0, 0, 0, 0.22)}))
 
 	b.OnClick(func() {

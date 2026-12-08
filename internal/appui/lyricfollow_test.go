@@ -533,9 +533,11 @@ func TestLyricFollowResetsOnSongChange(t *testing.T) {
 
 	// 同一首歌里继续播放（例如重开正在播放页）不能被当成换曲。
 	app.npScroll.ScrollTo(0, 42)
-	app.npFollow = lyricFollow{active: true, line: 4}
+	app.npFollow = lyricFollow{active: true, line: 4, from: 100, to: 320}
 	app.resetLyricFollowOnSongChange("m1")
-	if app.npScroll.Y() != 42 || !app.npFollow.active {
+	// An unbound ScrollState applies ScrollTo at its next layout, so read the
+	// follow animation rather than Y to know the reset did not happen.
+	if !app.npFollow.active || app.npFollow.line != 4 {
 		t.Fatal("同一首歌不该重置歌词跟随")
 	}
 }

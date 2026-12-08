@@ -393,3 +393,51 @@ func TestSheetCancelsTimers(t *testing.T) {
 		t.Errorf("the sheet left %d timers set", n)
 	}
 }
+
+// A sheet pulled up past its last detent, and a drawer pulled on past
+// open, show their color at the window's edge they leave, not what is
+// under them, and go back as the finger lifts.
+func TestPulledPastShowsNoGap(t *testing.T) {
+	red := style.RGB(255, 0, 0)
+	page := func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(red))
+	}
+	for _, tc := range []struct {
+		name       string
+		view       func(open *ui.Signal[bool])
+		from, to   ui.Point
+		edge, mine ui.Point // a point at the edge it leaves, and one in it at rest
+	}{
+		{"sheet", func(open *ui.Signal[bool]) {
+			Sheet(open, SheetOptions{Detents: []float32{0.3, 0.6}}, func() {
+				ui.Box().Style(style.Width(style.Fill), style.Grow(1))
+			})
+		}, ui.Point{X: 200, Y: 650}, ui.Point{X: 200, Y: 0}, ui.Point{X: 6, Y: 797}, ui.Point{X: 200, Y: 700}},
+		{"drawer", func(open *ui.Signal[bool]) {
+			Drawer(open, DrawerOptions{Width: 200}, func() {})
+		}, ui.Point{X: 100, Y: 400}, ui.Point{X: 400, Y: 400}, ui.Point{X: 3, Y: 400}, ui.Point{X: 150, Y: 400}},
+	} {
+		open := ui.NewSignal(true)
+		tt := ui.NewTester(func() {
+			page()
+			tc.view(open)
+		}, 400, 800)
+		advance(tt, 2*time.Second)
+		rest := tt.Image().RGBAAt(int(tc.mine.X), int(tc.mine.Y))
+		tt.FingerDown(tc.from)
+		for i := 1; i <= 10; i++ {
+			f := float32(i) / 10
+			tt.FingerMove(ui.Point{X: tc.from.X + (tc.to.X-tc.from.X)*f, Y: tc.from.Y + (tc.to.Y-tc.from.Y)*f})
+			tt.Advance(16 * time.Millisecond)
+		}
+		advance(tt, 200*time.Millisecond)
+		if got := tt.Image().RGBAAt(int(tc.edge.X), int(tc.edge.Y)); got != rest {
+			t.Errorf("%s pulled past: %v at the edge it left, its color %v", tc.name, got, rest)
+		}
+		tt.FingerUp(tc.to)
+		advance(tt, 2*time.Second)
+		if !open.Peek() || tt.Image().RGBAAt(int(tc.mine.X), int(tc.mine.Y)) != rest {
+			t.Errorf("%s let go: open %v", tc.name, open.Peek())
+		}
+	}
+}

@@ -25,7 +25,7 @@ import (
 
 // frameworks are measured in this order within each round, so that a machine
 // slowing down over a run weighs on them alike.
-var frameworks = []string{"mygo", "gpui", "nsh", "zgui"}
+var frameworks = []string{"mygo", "gpui", "nsh", "zgui", "rune"}
 
 // scenes that draw every frame, as opposed to the counter.
 var animated = []string{"list", "grid", "document"}
@@ -95,7 +95,7 @@ func main() {
 		}
 	} else if runtime.GOOS == "windows" {
 		// nsh currently only depends on nsh-platform-macos.
-		selected = []string{"mygo", "gpui", "zgui"}
+		selected = []string{"mygo", "gpui", "zgui", "rune"}
 	}
 
 	root, err := moduleRoot()
@@ -416,7 +416,7 @@ func versions(root string, selected []string) map[string]string {
 			v["mygo"] = string(m[1])
 		}
 	}
-	crates := map[string]string{"gpui": "gpui", "nsh": "nsh-core", "zgui": "zgui"}
+	crates := map[string]string{"gpui": "gpui", "nsh": "nsh-core", "zgui": "zgui", "rune": "rune"}
 	for _, f := range selected {
 		crate, ok := crates[f]
 		if !ok {

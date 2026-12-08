@@ -107,7 +107,6 @@ func (a *App) singerView(mid, name string) {
 	a.ensureSinger(st, mid)
 
 	a.pageEnter(ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(16))).Children(func() {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.err != "" {
 			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(48)).Children(func() {
 				ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
@@ -117,7 +116,6 @@ func (a *App) singerView(mid, name string) {
 			})
 			return
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !st.loaded {
 			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
 			return
@@ -125,7 +123,6 @@ func (a *App) singerView(mid, name string) {
 
 		a.singerHead(st, mid)
 
-		// TODO(mygo 1.0): ui.Tabs takes a signal in 1.0, not a pointer: keep st.tabSig().Get() in a *ui.Signal and pass it
 		ui.Tabs(st.tabSig(), "热歌", "新歌", "专辑")
 		switch st.tabSig().Get() {
 		case 1:
@@ -156,7 +153,6 @@ func (a *App) singerHead(st *singerState, mid string) {
 	art := a.Covers.Get(singerPicURL(mid, pic), a.invalidate)
 
 	ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Center)).Children(func() {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if art != nil {
 			ui.Image(art).Fit(ui.Cover).Style(style.Width(168), style.Height(168)).Style(style.Radius(84))
 		} else {
@@ -176,7 +172,6 @@ func (a *App) singerHead(st *singerState, mid string) {
 			)
 			ui.Text(meta).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
 
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if st.profile.Desc != "" {
 				lines := 2
 				toggle := "展开"
@@ -186,8 +181,6 @@ func (a *App) singerHead(st *singerState, mid string) {
 				}
 				body := ui.Text(st.profile.Desc).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
 				if lines > 0 {
-					// TODO(mygo 1.0): .Ellipsis is an attribute now: put s.Ellipsis(…) in the element's Style, given a signal or a function of the state
-					// TODO(mygo 1.0): .MaxLines is an attribute now: put s.MaxLines(…) in the element's Style, given a signal or a function of the state
 					body = body.Style(style.MaxLines(lines), style.Ellipsis("…"))
 				}
 				linkButton(toggle, func() { st.expand = !st.expand })
@@ -242,7 +235,6 @@ func (a *App) singerSongPanel(songs []player.Song, st *songListState, empty stri
 }
 
 func (a *App) singerAlbumPanel(st *singerState, mid string) {
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(st.albums) == 0 {
 		ui.Text("暂无专辑").Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(24))
 		return
@@ -263,10 +255,8 @@ func (a *App) albumCard(al backend.SingerAlbum) {
 	art := a.Covers.Get(coverURL(al.Pmid, al.Mid, 300), a.invalidate)
 	card := ui.Column().Style(style.Width(150), style.Gap(6))
 	card.Children(func() {
-		// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
 		box := ui.Box().Style(style.Width(150), style.Height(150), style.Overflow(style.Clip), style.Radius(10), style.Background(style.Palette.SurfaceHover), hoverFade)
 		box.Children(func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if art != nil {
 				ui.Image(art).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
 			} else {
@@ -461,7 +451,6 @@ func (a *App) ensureSinger(st *singerState, mid string) {
 
 // ===== 专辑页 =====
 
-// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 type albumState struct {
 	loaded      bool
 	loading     bool
@@ -523,7 +512,6 @@ func (a *App) albumView(mid, name string) {
 	a.ensureAlbum(st, mid)
 
 	a.pageEnter(ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(16)).TrackScroll(scrollState(&st.scroll))).Children(func() {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.err != "" {
 			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(48)).Children(func() {
 				ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
@@ -533,7 +521,6 @@ func (a *App) albumView(mid, name string) {
 			})
 			return
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !st.loaded {
 			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
 			return
@@ -542,7 +529,6 @@ func (a *App) albumView(mid, name string) {
 		// 信息头（同歌单页骨架）
 		art := a.Covers.Get(coverURL(st.info.Pmid, mid, 300), a.invalidate)
 		ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Center)).Children(func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if art != nil {
 				ui.Image(art).Fit(ui.Cover).Style(style.Width(168), style.Height(168)).Style(style.Radius(14))
 			} else {
@@ -558,7 +544,6 @@ func (a *App) albumView(mid, name string) {
 					metaCount("歌曲", st.songTotal()),
 					st.info.AlbumType,
 				)).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if st.info.Desc != "" {
 					lines := 2
 					toggle := "展开"
@@ -568,8 +553,6 @@ func (a *App) albumView(mid, name string) {
 					}
 					body := ui.Text(st.info.Desc).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
 					if lines > 0 {
-						// TODO(mygo 1.0): .Ellipsis is an attribute now: put s.Ellipsis(…) in the element's Style, given a signal or a function of the state
-						// TODO(mygo 1.0): .MaxLines is an attribute now: put s.MaxLines(…) in the element's Style, given a signal or a function of the state
 						body = body.Style(style.MaxLines(lines), style.Ellipsis("…"))
 					}
 					linkButton(toggle, func() { st.expand = !st.expand })
@@ -588,7 +571,6 @@ func (a *App) albumView(mid, name string) {
 			for i := range st.songs {
 				a.songRow(&st.list, i, func(i int) { a.playListNow(st.songs, i) })
 			}
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if st.loadingMore {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(14)).Children(func() { ui.Spinner() })
 			}

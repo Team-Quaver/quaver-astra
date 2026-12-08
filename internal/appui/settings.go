@@ -13,7 +13,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 type settingsState struct {
 	tab *ui.Signal[int]
 
@@ -99,7 +98,7 @@ func (a *App) mpvStatus() mpvaudio.MPVInfo {
 func (a *App) settingsView() {
 	c := ui.Current()
 	st := &a.settings
-	t := c.Theme()
+	t := ui.Untrack(func() *ui.Theme { return c.Theme() })
 	if !st.draftsLoaded {
 		st.fontDraft = a.Conf.String("Style.FontCustom", "")
 		st.lyricFontDraft = a.Conf.String("Style.LyricFontCustom", "")
@@ -112,15 +111,14 @@ func (a *App) settingsView() {
 
 	a.pageEnter(ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20, 24, 24, 24), s.Gap(14))).Children(func() {
 		ui.Text("设置").Style(s.FontSize(fz(24)), s.FontWeight(800))
-		// TODO(mygo 1.0): ui.Tabs takes a signal in 1.0, not a pointer: keep st.tabSig().Get() in a *ui.Signal and pass it
 		ui.Tabs(st.tabSig(), "外观", "播放", "快捷键", "关于")
-		if st.tabSig().Get() != st.scrollTab {
-			// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
+		tab := ui.Untrack(func() int { return st.tabSig().Get() })
+		if tab != st.scrollTab {
 			st.scroll = ui.NewScrollState()
-			st.scrollTab = st.tabSig().Get()
+			st.scrollTab = tab
 		}
 		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).TrackScroll(scrollState(&st.scroll)).Children(func() {
-			switch st.tabSig().Get() {
+			switch tab {
 			case appearanceTab:
 				a.settingsAppearance(t)
 			case playbackTab:
@@ -140,21 +138,12 @@ func (a *App) settingsAppearance(t *ui.Theme) {
 		ui.Text("主题").Style(s.FontSize(fz(14)), s.FontWeight(700))
 		cur := a.Conf.String("Style.Theme", "system")
 		ui.Row().Style(s.Gap(8)).Children(func() {
-			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, th := range themeNames {
-				// TODO(mygo 1.0): .Style(s.BorderWidth(t.Border)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
-				btn := ui.ButtonBase().Style(s.Padding(8, 14), s.Radius(8), s.BorderWidth(1), s.BorderColor(t.Border)).Style(hoverFade)
+				btn := ui.ButtonBase().Style(s.Padding(8, 14), s.Radius(8), s.BorderWidth(1), s.BorderColor(t.Border)).Style(hoverFade, s.Hover(s.Background(t.SurfaceHover)))
 				btn.Children(func() { ui.Text(th.name).Style(s.FontSize(fz(13))) })
-				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 				if cur == th.key {
-					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					btn.Style(s.Background(t.Accent.Alpha(0.14)))
-					// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
 					btn.Style(s.TextColor(t.Accent))
-				} else if false {
-					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-					btn.Style(s.Background(t.SurfaceHover))
 				}
 				btn.OnClick(func() {
 					a.setTheme(th.key)
@@ -173,10 +162,10 @@ func (a *App) settingsAppearance(t *ui.Theme) {
 			}
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep curTrayLabel in a *ui.Signal and pass it
 			curTrayLabelSel := ui.NewSignal(curTrayLabel)
-			sel := ui.Select(curTrayLabelSel, trayLabels).Style(s.Width(280))
-			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			open := a.selectOpen("trayIcon")
+			defer a.watchSelectClose(open)
+			sel := ui.SelectOpen(curTrayLabelSel, open, trayLabels).Style(s.Width(280))
 			sel.OnChange(func() {
 				for _, mode := range trayIconModes {
 					if mode.label == curTrayLabelSel.Get() {
@@ -186,7 +175,6 @@ func (a *App) settingsAppearance(t *ui.Theme) {
 					}
 				}
 			})
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text("自动会跟随桌面明暗；识别不准或图标看不清时，可手动指定。").
 				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 		})
@@ -207,7 +195,6 @@ func (a *App) settingsAppearance(t *ui.Theme) {
 		a.fontSettingRow(t, "界面字体", "Style.FontMode", "Style.FontCustom", st.fontDraftSig)
 		a.fontSettingRow(t, "歌词字体", "Style.LyricFontMode", "Style.LyricFontCustom", st.lyricFontDraftSig)
 
-		// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text("自定义字体填写字体 family 名，可用逗号写多个候选，例如「Noto Sans CJK SC, sans-serif」。").
 			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 
@@ -223,12 +210,11 @@ func (a *App) settingsAppearance(t *ui.Theme) {
 			}
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text("歌词辅助行").Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
-			// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep curAuxLabel in a *ui.Signal and pass it
 			curAuxLabelSel := ui.NewSignal(curAuxLabel)
-			sel := ui.Select(curAuxLabelSel, auxLabels).Style(s.Width(280))
-			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			open := a.selectOpen("lyricAux")
+			defer a.watchSelectClose(open)
+			sel := ui.SelectOpen(curAuxLabelSel, open, auxLabels).Style(s.Width(280))
 			sel.OnChange(func() {
 				for i, label := range auxLabels {
 					if label == curAuxLabelSel.Get() {
@@ -237,7 +223,6 @@ func (a *App) settingsAppearance(t *ui.Theme) {
 					}
 				}
 			})
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text("翻译优先时缺翻译回落音译；音译优先时缺音译回落翻译。").
 				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 		})
@@ -249,12 +234,11 @@ func (a *App) settingsAppearance(t *ui.Theme) {
 			curMotionLabel = motionLabels[1]
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text("歌词动效").Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
-			// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep curMotionLabel in a *ui.Signal and pass it
 			curMotionLabelSel := ui.NewSignal(curMotionLabel)
-			sel := ui.Select(curMotionLabelSel, motionLabels).Style(s.Width(280))
-			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			open := a.selectOpen("lyricMotion")
+			defer a.watchSelectClose(open)
+			sel := ui.SelectOpen(curMotionLabelSel, open, motionLabels).Style(s.Width(280))
 			sel.OnChange(func() {
 				if curMotionLabelSel.Get() == motionLabels[1] {
 					a.Conf.Set("Style.LyricMotion", lyricMotionFade)
@@ -272,16 +256,14 @@ func (a *App) settingsAppearance(t *ui.Theme) {
 			curMprisLabel = mprisLabels[0]
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text("系统媒体控件歌词").Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
-			// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep curMprisLabel in a *ui.Signal and pass it
 			curMprisLabelSel := ui.NewSignal(curMprisLabel)
-			sel := ui.Select(curMprisLabelSel, mprisLabels).Style(s.Width(280))
-			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			open := a.selectOpen("mprisLrc")
+			defer a.watchSelectClose(open)
+			sel := ui.SelectOpen(curMprisLabelSel, open, mprisLabels).Style(s.Width(280))
 			sel.OnChange(func() {
 				a.PL.SetMprisLrc(curMprisLabelSel.Get() == mprisLabels[0])
 			})
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text("LRC 供会解析时间戳的媒体控件跟随进度；纯文本适合只按原样展示歌词的控件。").
 				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 		})
@@ -302,10 +284,10 @@ func (a *App) settingsAppearance(t *ui.Theme) {
 				break
 			}
 		}
-		// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep closeLabel in a *ui.Signal and pass it
 		closeLabelSel := ui.NewSignal(closeLabel)
-		cs := ui.Select(closeLabelSel, closeLabels).Style(s.Width(280))
-		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+		open := a.selectOpen("closeAction")
+		defer a.watchSelectClose(open)
+		cs := ui.SelectOpen(closeLabelSel, open, closeLabels).Style(s.Width(280))
 		cs.OnChange(func() {
 			for _, action := range closeActions {
 				if action.label == closeLabelSel.Get() {
@@ -314,7 +296,6 @@ func (a *App) settingsAppearance(t *ui.Theme) {
 				}
 			}
 		})
-		// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text("「关闭窗口」收进托盘，音乐继续播放；「退出应用」关闭窗口并退出 Quaver Astra。").
 			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 	})
@@ -325,21 +306,12 @@ func (a *App) accentSetting(t *ui.Theme) {
 	c := ui.Current()
 	mode := a.accentMode()
 	ui.Row().Style(s.Gap(8)).Children(func() {
-		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for _, option := range accentModeNames {
-			// TODO(mygo 1.0): .Style(s.BorderWidth(t.Border)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
-			btn := ui.ButtonBase().Style(s.Padding(8, 12), s.Radius(8), s.BorderWidth(1), s.BorderColor(t.Border)).Style(hoverFade)
+			btn := ui.ButtonBase().Style(s.Padding(8, 12), s.Radius(8), s.BorderWidth(1), s.BorderColor(t.Border)).Style(hoverFade, s.Hover(s.Background(t.SurfaceHover)))
 			btn.Children(func() { ui.Text(option.name).Style(s.FontSize(fz(12.5))) })
-			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if mode == option.key {
-				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				btn.Style(s.Background(t.Accent.Alpha(0.14)))
-				// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
 				btn.Style(s.TextColor(t.Accent))
-			} else if false {
-				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-				btn.Style(s.Background(t.SurfaceHover))
 			}
 			btn.OnClick(func() {
 				a.Conf.Set(accentModeKey, option.key)
@@ -348,17 +320,14 @@ func (a *App) accentSetting(t *ui.Theme) {
 		}
 	})
 
-	// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	switch mode {
 	case "system":
 		system := c.Preferences().Accent
 		if system.A == 0 {
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text("当前系统/GTK 主题未提供高亮色，已回退到默认青色。").
 				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted))
 		} else {
 			system.A = 255
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text("已读取系统/GTK 高亮色 "+accentHex(system)).
 				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted))
 		}
@@ -368,7 +337,6 @@ func (a *App) accentSetting(t *ui.Theme) {
 			if st.accentSig == nil {
 				st.accentSig = ui.NewSignal(st.accentDraft)
 			}
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text("自定义颜色").Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
 			well := ui.ColorWell(st.accentSig).Label("自定义高亮颜色")
 			well.OnChange(func() {
@@ -377,7 +345,6 @@ func (a *App) accentSetting(t *ui.Theme) {
 				a.Conf.Set(accentCustomKey, accentHex(st.accentDraft))
 				a.invalidate()
 			})
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text(accentHex(a.settings.accentDraft)).Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted))
 		})
 	}
@@ -386,7 +353,6 @@ func (a *App) accentSetting(t *ui.Theme) {
 // fontSettingRow 是一组字体模式选择；custom 模式展开 family list 输入框。
 func (a *App) fontSettingRow(t *ui.Theme, title, modeKey, customKey string, draft *ui.Signal[string]) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text(title).Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
 		mode := a.Conf.String(modeKey, "system")
 		label := "系统"
@@ -397,10 +363,10 @@ func (a *App) fontSettingRow(t *ui.Theme, title, modeKey, customKey string, draf
 				label = option.label
 			}
 		}
-		// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep label in a *ui.Signal and pass it
 		labelSel := ui.NewSignal(label)
-		sel := ui.Select(labelSel, options).Style(s.Width(280))
-		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+		open := a.selectOpen("font:" + modeKey)
+		defer a.watchSelectClose(open)
+		sel := ui.SelectOpen(labelSel, open, options).Style(s.Width(280))
 		sel.OnChange(func() {
 			for _, option := range fontModeNames {
 				if option.label == labelSel.Get() {
@@ -410,7 +376,6 @@ func (a *App) fontSettingRow(t *ui.Theme, title, modeKey, customKey string, draf
 				}
 			}
 		})
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if a.Conf.String(modeKey, "system") == "custom" {
 			in := ui.TextInput(draft).Placeholder("例如：Noto Sans CJK SC").Label("自定义字体 family").Style(s.Width(280))
 			in.OnChange(func() {
@@ -429,27 +394,21 @@ func (a *App) settingsPlayback(t *ui.Theme) {
 		a.prefRow("使用 MPV 作为播放后端", func() bool {
 			return a.mpvBackendEnabled()
 		}, a.setMPVBackend)
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if liinoExperimental() {
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text("macOS 默认使用 mpv 子进程；Liino 在 macOS 上属于实验性后端，"+
 				"关闭开关后会切回 Liino，遇到播放异常可重新打开。").
 				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 		} else {
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text("默认由 Liino 在进程内解码并直连系统音频；打开后改用 mpv 子进程，"+
 				"适合系统 FFmpeg/PipeWire 缺失或需要 mpv 缓存与重连能力的场景。").
 				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if a.mpvBackendEnabled() {
 			info := a.mpvStatus()
 			if info.OK {
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text("已检测到 mpv："+info.Path+"（"+info.Detail+"）").
 					Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 			} else {
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text(info.Detail).Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 			}
 		}
@@ -463,10 +422,10 @@ func (a *App) settingsPlayback(t *ui.Theme) {
 			fadeLabels = append(fadeLabels, preset.Label)
 		}
 		fadeLabel := curFade.Label
-		// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep fadeLabel in a *ui.Signal and pass it
 		fadeLabelSel := ui.NewSignal(fadeLabel)
-		fs := ui.Select(fadeLabelSel, fadeLabels).Style(s.Width(280))
-		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+		open := a.selectOpen("fade")
+		defer a.watchSelectClose(open)
+		fs := ui.SelectOpen(fadeLabelSel, open, fadeLabels).Style(s.Width(280))
 		fs.OnChange(func() {
 			for _, preset := range fade.Presets {
 				if preset.Label == fadeLabelSel.Get() {
@@ -476,7 +435,6 @@ func (a *App) settingsPlayback(t *ui.Theme) {
 				}
 			}
 		})
-		// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text("起播从静音升到当前音量；切歌、暂停与停止时先淡出。MPV 与 Liino 均生效。").
 			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 
@@ -484,7 +442,6 @@ func (a *App) settingsPlayback(t *ui.Theme) {
 
 		// PipeWire 自适应采样率只属于 Liino 的 Linux 输出；mpv 走自己的
 		// 重采样配置，不在这里展示互不相干的开关。
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if runtime.GOOS == "linux" && !a.mpvBackendEnabled() {
 			ui.Text("PipeWire 采样率").Style(s.FontSize(fz(14)), s.FontWeight(700))
 			a.prefRow("跟随曲目采样率（自适应）", func() bool {
@@ -494,7 +451,6 @@ func (a *App) settingsPlayback(t *ui.Theme) {
 				a.applyRatePolicy()
 				a.invalidate()
 			})
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text("开启后不再固定重采样到 48 kHz，解码、DSP、缓冲与 PipeWire 流都跟随当前曲目"+
 				"采样率；切换在下一首生效，不会打断正在播放的声音。").
 				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(3))
@@ -506,7 +462,6 @@ func (a *App) settingsPlayback(t *ui.Theme) {
 					a.applyRatePolicy()
 					a.invalidate()
 				})
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text("让 PipeWire 把硬件时钟切到曲目采样率（需 default.clock.allowed-rates 允许）；"+
 					"部分设备切换时会短暂停顿，关闭则由 PipeWire 重采样。").
 					Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(3))
@@ -530,10 +485,10 @@ func (a *App) settingsPlayback(t *ui.Theme) {
 				curLabel = labels[i]
 			}
 		}
-		// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep curLabel in a *ui.Signal and pass it
 		curLabelSel := ui.NewSignal(curLabel)
-		sel := ui.Select(curLabelSel, labels).Style(s.Width(280))
-		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+		openQ := a.selectOpen("quality")
+		defer a.watchSelectClose(openQ)
+		sel := ui.SelectOpen(curLabelSel, openQ, labels).Style(s.Width(280))
 		sel.OnChange(func() {
 			for i, l := range labels {
 				if l == curLabelSel.Get() {
@@ -545,14 +500,12 @@ func (a *App) settingsPlayback(t *ui.Theme) {
 
 		a.prefRow("回退到全景声（含 7.1 / 5.1，不推荐）", func() bool { return a.Conf.Bool("Quality.FallbackToQMAtmos", false) },
 			func(v bool) { a.Conf.Set("Quality.FallbackToQMAtmos", v) })
-		// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text("关闭后自动选档与降档都跳过全景声（7.1 / 5.1），不影响臻品音质 2.0；手动选择仍然生效。").
 			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 
 		a.prefRow("上报每日听歌音响力", func() bool {
 			return a.Conf.Bool("Playing.ReportListenTime", true)
 		}, func(v bool) { a.Conf.Set("Playing.ReportListenTime", v) })
-		// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text("只统计真实出声时间：整曲累计，切歌/停止/退出时一次提交（分片上报会被记成多条听歌记录）；关闭后立即停止累计。").
 			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 
@@ -574,10 +527,10 @@ func (a *App) settingsPlayback(t *ui.Theme) {
 				curPrevLabel = prevLabels[i]
 			}
 		}
-		// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep curPrevLabel in a *ui.Signal and pass it
 		curPrevLabelSel := ui.NewSignal(curPrevLabel)
-		ps := ui.Select(curPrevLabelSel, prevLabels).Style(s.Width(280))
-		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+		openPrev := a.selectOpen("previewQuality")
+		defer a.watchSelectClose(openPrev)
+		ps := ui.SelectOpen(curPrevLabelSel, openPrev, prevLabels).Style(s.Width(280))
 		ps.OnChange(func() {
 			for i, l := range prevLabels {
 				if l == curPrevLabelSel.Get() {
@@ -597,7 +550,6 @@ func (a *App) settingsPlayback(t *ui.Theme) {
 			a.Conf.Set(sleepInhibitKey, v)
 			a.syncSleep()
 		})
-		// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text("暂停或停止即恢复正常睡眠策略；屏幕仍会按系统电源计划熄灭。").
 			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 	})
@@ -610,7 +562,6 @@ func (a *App) settingsAbout(t *ui.Theme) {
 			ui.Column().Style(s.Grow(1), s.Gap(3)).Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 					ui.Text("Quaver Astra").Style(s.FontSize(fz(16)), s.FontWeight(800))
-					// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Text("（"+a.versionLabel()+"）").Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
 				})
 				ui.Text("现代，流畅的 Q 音第三方客户端，现已轻装上阵")
@@ -622,7 +573,6 @@ func (a *App) settingsAbout(t *ui.Theme) {
 		// 播放后端：默认 Liino 在进程内解码、直连系统音频；用户在设置 →
 		// 播放里打开 MPV 后，这里改为展示 mpv 子进程的定位结果。
 		ui.Text("播放后端").Style(s.FontSize(fz(14)), s.FontWeight(700))
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if a.mpvBackendEnabled() {
 			info := a.mpvStatus()
 			label := "mpv"
@@ -632,35 +582,26 @@ func (a *App) settingsAbout(t *ui.Theme) {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 				dot := ui.Box().Style(s.Width(8), s.Height(8)).Style(s.Radius(4))
 				if info.OK {
-					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					dot.Style(s.Background(s.Hex("#2ea043")))
 				} else {
-					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					dot.Style(s.Background(s.Hex("#e81123")))
 				}
 				ui.Text(label).Style(s.FontSize(fz(13)))
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text("MPV 子进程模式").Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted))
 				ui.Spacer()
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text("mpv 解码 · 独立进程").
 					Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
 			})
 			if info.OK {
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text(info.Path).Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted), s.MaxLines(2))
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text(info.Detail).Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 			} else {
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text(info.Detail).Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted), s.MaxLines(4))
 			}
 			if liinoExperimental() {
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text("可在设置 → 播放中随时切回 Liino（macOS 上为实验性后端）。").
 					Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 			} else {
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text("可在设置 → 播放中随时切回 Liino。").
 					Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 			}
@@ -673,41 +614,30 @@ func (a *App) settingsAbout(t *ui.Theme) {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 				dot := ui.Box().Style(s.Width(8), s.Height(8)).Style(s.Radius(4))
 				if st.OK {
-					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					dot.Style(s.Background(s.Hex("#2ea043")))
 				} else {
-					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					dot.Style(s.Background(s.Hex("#e81123")))
 				}
 				ui.Text("Liino").Style(s.FontSize(fz(13)))
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text("Native 原生模式").Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted))
 				if liinoExperimental() {
 					badge := ui.Badge("实验性")
-					// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
-					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					badge.Style(s.Background(s.Hex("#d29922").Alpha(0.16))).Style(s.TextColor(s.Hex("#d29922")))
 				}
 				ui.Spacer()
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text("进程内解码 · 直连系统音频").
 					Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
 			})
 			if st.OK {
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text("解码："+st.Decoder).Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted), s.MaxLines(2))
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text("输出："+st.Driver).Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted), s.MaxLines(2))
 			} else {
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text(st.Detail).Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted), s.MaxLines(4))
 				for _, line := range append(st.DecoderAll, st.DriverAll...) {
-					// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Text(line).Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 				}
 			}
 			if runtime.GOOS == "linux" {
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text("Linux 需要系统安装 FFmpeg 运行库与 PipeWire 才能播放。").
 					Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 			}

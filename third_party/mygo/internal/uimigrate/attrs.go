@@ -82,6 +82,9 @@ type attrMig struct {
 	// vars are the names of variables of the type Style, whose fields
 	// set are rewritten.
 	vars map[string]bool
+	// notStyles are the names declared with a type that is not Style,
+	// whose With is not Style.With.
+	notStyles map[string]bool
 	// api says a type Style written now is in an exported API of package
 	// ui, which takes attributes.
 	api bool
@@ -110,7 +113,7 @@ const (
 )
 
 func newAttrMig(fs *token.FileSet, src []byte, f *ast.File) *attrMig {
-	m := &attrMig{fs: fs, src: src, f: f, vars: map[string]bool{}, resultLits: map[*ast.FuncType]bool{}}
+	m := &attrMig{fs: fs, src: src, f: f, vars: map[string]bool{}, notStyles: map[string]bool{}, resultLits: map[*ast.FuncType]bool{}}
 	m.inUI = f.Name.Name == "ui" && importName(f, uiImport) == ""
 	m.test = strings.HasSuffix(fs.File(f.Pos()).Name(), "_test.go")
 	if !m.inUI {
@@ -234,6 +237,10 @@ func (m *attrMig) collect() {
 				for _, id := range x.Names {
 					m.vars[id.Name] = true
 				}
+			} else if x.Type != nil {
+				for _, id := range x.Names {
+					m.notStyles[id.Name] = true
+				}
 			}
 			for i, v := range x.Values {
 				if _, ok := m.styleLit(v); ok && i < len(x.Names) {
@@ -265,6 +272,10 @@ func (m *attrMig) collect() {
 			if m.isStyle(unstar(x.Type)) {
 				for _, id := range x.Names {
 					m.vars[id.Name] = true
+				}
+			} else {
+				for _, id := range x.Names {
+					m.notStyles[id.Name] = true
 				}
 			}
 			if ft, ok := x.Type.(*ast.FuncType); ok && m.returnsStyle(ft) {
@@ -322,10 +333,21 @@ func unstar(e ast.Expr) ast.Expr {
 	return e
 }
 
-// isWith reports whether c is a call of Style.With.
+// isWith reports whether c is a call of Style.With: not of a With of a
+// variable, parameter or field the file declares of another type.
 func (m *attrMig) isWith(c *ast.CallExpr) bool {
 	sel, ok := c.Fun.(*ast.SelectorExpr)
-	return ok && sel.Sel.Name == "With" && len(c.Args) == 1
+	if !ok || sel.Sel.Name != "With" || len(c.Args) != 1 {
+		return false
+	}
+	var name string
+	switch x := sel.X.(type) {
+	case *ast.Ident:
+		name = x.Name
+	case *ast.SelectorExpr:
+		name = x.Sel.Name
+	}
+	return !m.notStyles[name] || m.vars[name]
 }
 
 func (m *attrMig) off(p token.Pos) int { return m.fs.Position(p).Offset }
@@ -1475,7 +1497,7 @@ func gofmtBlock(block, prefix, suffix string) string {
 // newAttrMigBlock is newAttrMig for a code block, which names packages ui
 // and style as apps import them, ui and s, without importing them.
 func newAttrMigBlock(fs *token.FileSet, src []byte, f *ast.File) *attrMig {
-	m := &attrMig{fs: fs, src: src, f: f, vars: map[string]bool{}, resultLits: map[*ast.FuncType]bool{}, ui: "ui", s: "s"}
+	m := &attrMig{fs: fs, src: src, f: f, vars: map[string]bool{}, notStyles: map[string]bool{}, resultLits: map[*ast.FuncType]bool{}, ui: "ui", s: "s"}
 	if n := importName(f, uiImport); n != "" {
 		m.ui = n
 	}

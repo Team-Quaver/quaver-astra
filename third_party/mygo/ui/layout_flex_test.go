@@ -90,3 +90,39 @@ func TestPercentHeightInRowOfContentHeight(t *testing.T) {
 	}, 100, 100)
 	wantSize(t, tt, "row", 100, 0)
 }
+
+// A row that scrolls sideways with no height of its own is as high as
+// its children laid out at any width, as they are laid out, and not as
+// high as they would be squeezed into its own width, where their text
+// wraps: the table in it sits at its top (#2933).
+func TestScrollXHeightIsItsContent(t *testing.T) {
+	const cell = "A moderately long cell value that wraps when squeezed"
+	tt := NewTester(func() {
+		Column().Style(sty.Width(240)).Children(func() {
+			Text("above")
+			Row().Label("scroll").Style(sty.Overflow(sty.ScrollX)).Children(func() {
+				// Clipped, the table's automatic minimum width is 0, and it
+				// shrinks, as it does by default.
+				Column().Label("table").Style(sty.Overflow(sty.Clip)).Children(func() {
+					for range 6 {
+						Row().Children(func() {
+							for range 4 {
+								Box().Style(sty.Padding(4), sty.Grow(1), sty.MinWidth(0)).Children(func() {
+									Text(cell)
+								})
+							}
+						})
+					}
+				})
+			})
+			Text("below")
+		})
+	}, 300, 1200)
+	scroll, table := tt.e.absRect(tt.find("scroll")), tt.e.absRect(tt.find("table"))
+	if scroll.H != table.H {
+		t.Errorf("the scrolling row is %v high and the table it holds %v", scroll.H, table.H)
+	}
+	if gap := table.Y - scroll.Y; gap != 0 {
+		t.Errorf("the table sits %v below the top of the scrolling row, want 0", gap)
+	}
+}

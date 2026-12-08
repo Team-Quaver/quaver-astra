@@ -15,14 +15,19 @@ func TestAccentModes(t *testing.T) {
 	app.Conf.Set("Style.Theme", "light")
 
 	var got *ui.Theme
+	refresh := ui.NewSignal(0)
 	tester := ui.NewTester(func() {
-		c := ui.Current()
-		got = app.buildTheme()
-		c.SetTheme(got)
+		ui.Dynamic(func() {
+			refresh.Get()
+			c := ui.Current()
+			got = app.buildTheme()
+			c.SetTheme(got)
+		})
 	}, 320, 200)
 	frame := func() *ui.Theme {
 		t.Helper()
 		got = nil
+		refresh.Update(func(n int) int { return n + 1 })
 		tester.Frame()
 		if got == nil {
 			t.Fatal("视图没有运行")

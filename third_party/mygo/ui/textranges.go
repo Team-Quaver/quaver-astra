@@ -100,10 +100,7 @@ func (ed *textEdit) bindRanges[V ListValue[TextRange]](v V) {
 	tr := ed.tr
 	call := len(tr.calls)
 	tr.calls = append(tr.calls, nil)
-	bindItems(v, func(list []TextRange) {
-		if ed.e.n(ed.id).flags&flagRemoved != 0 {
-			return
-		}
+	bindItems(ed.alive, v, func(list []TextRange) {
 		tr.calls[call] = append(tr.calls[call][:0], list...)
 		ed.setRanges()
 	})

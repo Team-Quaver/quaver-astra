@@ -3360,3 +3360,82 @@ func TestBlurEndsSelecting(t *testing.T) {
 		t.Errorf("the selection followed the pointer with no button held: %q", got)
 	}
 }
+
+// TestPerformableCommandC: Command+C bound as a performable copy goes on
+// to the program without a selection (#3049), as Ghostty's performable:
+// does, whether the view hears the key or, as on macOS, the Edit menu's
+// Copy takes it first, Command held; clicked without a selection, Copy is
+// disabled. With a selection, Command+C copies and lets go of it.
+func TestPerformableCommandC(t *testing.T) {
+	loadLib(t)
+	defer func(was string) { goos = was }(goos)
+	goos = "darwin" // Command's keys and the Edit menu as on macOS
+	conn := newPipe()
+	term, err := New(Options{Conn: conn, Keybinds: []Keybind{
+		{Mods: ui.Super, Key: ui.KeyC, Action: ActionCopy, Performable: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	tt := newTester(func() { show(term) }, 400, 200)
+	term.Feed([]byte("some text\x1b[>3u")) // kitty keyboard protocol, with releases
+	tt.Frame()
+	conn.take(term)
+	if term.v.Command("copy", false) {
+		t.Error("Edit › Copy enabled without a selection")
+	}
+	tt.Key(ui.Super, ui.KeyC)
+	if got, want := conn.take(term), "\x1b[99;9u\x1b[99;9:3u"; got != want {
+		t.Errorf("Command+C without a selection sent %q, want %q", got, want)
+	}
+	// The Edit menu's Copy from Command+C.
+	tt.HoldModifiers(ui.Super)
+	if !term.v.Command("copy", false) {
+		t.Error("Edit › Copy disabled for Command+C")
+	}
+	tt.Command("copy")
+	tt.KeyRelease(ui.Super, ui.KeyC)
+	if got, want := conn.take(term), "\x1b[99;9u\x1b[99;9:3u"; got != want {
+		t.Errorf("Edit › Copy from Command+C without a selection sent %q, want %q", got, want)
+	}
+	tt.Command("selectAll")
+	tt.Command("copy")
+	if got := tt.Clipboard(); got != "some text" {
+		t.Errorf("Edit › Copy from Command+C copied %q", got)
+	}
+	if got := conn.take(term); got != "" {
+		t.Errorf("Edit › Copy from Command+C with a selection sent %q", got)
+	}
+	tt.HoldModifiers(0)
+	if term.v.Command("copy", false) {
+		t.Error("Command+C kept the selection")
+	}
+	// Clicked, Copy copies and keeps the selection.
+	tt.SetClipboard("")
+	tt.Command("selectAll")
+	tt.Command("copy")
+	if got := tt.Clipboard(); got != "some text" {
+		t.Errorf("Edit › Copy copied %q", got)
+	}
+	if !term.v.Command("copy", false) {
+		t.Error("Edit › Copy let go of the selection")
+	}
+	tt.Key(ui.Super, ui.KeyC)
+	if got := conn.take(term); got != "" {
+		t.Errorf("Command+C with a selection sent %q", got)
+	}
+	// Other Command keys, unbound, stay the app's.
+	tt.Key(ui.Super, ui.KeyJ)
+	if got := conn.take(term); got != "" {
+		t.Errorf("unbound Command+J sent %q", got)
+	}
+	// Without the kitty keyboard protocol, Command+C has no encoding and
+	// sends nothing.
+	term.Feed([]byte("\x1b[<u"))
+	tt.Frame()
+	tt.Key(ui.Super, ui.KeyC)
+	if got := conn.take(term); got != "" {
+		t.Errorf("Command+C in the legacy encoding sent %q", got)
+	}
+}

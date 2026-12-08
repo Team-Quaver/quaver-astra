@@ -14,7 +14,7 @@ MyGo 应用用 Go 编写，窗口可以显示系统 webview 中的 Web 前端，
 `mygo` 命令行工具创建、运行和打包应用。它本身是一个 Go 程序，用 Go 就能运行，无需先安装：
 
 ```sh
-go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.4 init my-app
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.6 init my-app
 ```
 
 带 Web 前端的项目还通过 npm 依赖它，即 `mygo-cli` 包，所以用 Bun 或 npm 也能创建项目：
@@ -26,7 +26,7 @@ bunx mygo-cli init my-app      # or: npx mygo-cli init my-app
 你也可以用 Go 安装 CLI，它会把 `mygo` 放进你的 `PATH`：
 
 ```sh
-go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.4
+go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.6
 mygo init my-app
 ```
 
@@ -71,7 +71,7 @@ my-app/
     └── icon.png     the app icon, a 1024×1024 PNG
 ```
 
-模块把 CLI 作为[工具](https://go.dev/doc/modules/managing-dependencies#tools)：`go tool mygo` 会按 `go.mod` 固定的版本运行它，`go get -tool github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.4` 在更新 MyGo 时会一并更新它。
+模块把 CLI 作为[工具](https://go.dev/doc/modules/managing-dependencies#tools)：`go tool mygo` 会按 `go.mod` 固定的版本运行它，`go get -tool github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.6` 在更新 MyGo 时会一并更新它。
 
 ## 开发
 

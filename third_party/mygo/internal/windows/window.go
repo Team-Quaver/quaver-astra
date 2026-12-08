@@ -1693,14 +1693,17 @@ func (w *window) SetHasShadow(v bool) {
 	procDwmExtendFrameIntoClientArea.Call(w.hwnd, uintptr(unsafe.Pointer(&m)))
 }
 
-// Transparent web overlays keep native sizing borders for hit testing, but a
+// Transparent windows keep native sizing borders for hit testing, but a
 // shadowless frameless window must not draw DWM or GDI decorations over them.
+// That is true of a window showing a page and of one showing native UI: on
+// Windows 11 DWM outlines both, and the line it draws along the top of a
+// native-UI window is painted above the content, so the view cannot cover it.
 func (w *window) plainTransparentFrame() bool {
-	return w.frameless && w.opts.Transparent && !w.opts.Surface && w.vibrancy == "" && !w.shadow
+	return w.frameless && w.opts.Transparent && w.vibrancy == "" && !w.shadow
 }
 
 func (w *window) applyTransparentFramePolicy() {
-	if !w.frameless || !w.opts.Transparent || w.opts.Surface {
+	if !w.frameless || !w.opts.Transparent {
 		return
 	}
 	policy := int32(0) // DWMNCRP_USEWINDOWSTYLE

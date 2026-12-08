@@ -32,7 +32,6 @@ func (a *App) favListsView() {
 	a.pageEnter(ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20, 24, 28, 24), s.Gap(18))).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 			ui.Text("收藏的歌单").Style(s.FontSize(fz(24)), s.FontWeight(800))
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if st.total > 0 {
 				ui.Textf("%d 个", st.total).Style(s.FontSize(fz(13)), s.TextColor(s.Palette.TextMuted))
 			}
@@ -43,7 +42,6 @@ func (a *App) favListsView() {
 			})
 		})
 
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !a.PL.LoggedIn() {
 			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Padding(48)).Children(func() {
 				ui.Text("登录后查看你收藏的歌单").Style(s.FontSize(fz(13)), s.TextColor(s.Palette.TextMuted))
@@ -51,12 +49,10 @@ func (a *App) favListsView() {
 			})
 			return
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.err != "" {
 			ui.Text(st.err).Style(s.FontSize(fz(13)), s.TextColor(s.Palette.TextMuted))
 			return
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(st.lists) == 0 {
 			if st.loading {
 				ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(48)).Children(func() { ui.Spinner() })
@@ -75,12 +71,10 @@ func (a *App) favListsView() {
 			})
 		})
 
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.loadingMore {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(14)).Children(func() { ui.Spinner() })
 			return
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.hasMore {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(10, 0, 2, 0)).Children(func() {
 				plainBtn("加载更多", func() { a.loadMoreFavLists(st) })

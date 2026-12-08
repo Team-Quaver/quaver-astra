@@ -40,7 +40,8 @@ type ForStoreValue[T any] interface {
 func ForStore[T any, K comparable, V ForStoreValue[T]](items V, key func(T) K, row func(item *Store[T])) {
 	f := &forStoreList[T, K]{key: hashableKey(key), row: row}
 	f.c = here()
-	f.id = f.c.group()
+	f.group = f.c.group()
+	f.id = f.group.id
 	f.e = f.c.e
 	f.rows = map[K]*forStoreRow[T, K]{}
 	f.seen = map[K]bool{}
@@ -64,7 +65,7 @@ func ForStore[T any, K comparable, V ForStoreValue[T]](items V, key func(T) K, r
 	default:
 		get, _ = asyncRead(x).(func() []T)
 	}
-	reactive.NewWatch(get, func(list, _ []T) { f.update(list) }, nil)
+	watchWhile(f.alive, get, func(list, _ []T) { f.update(list) }, nil)
 }
 
 // forStoreRow is a row of a ForStore: its group, its owner, its item and key,
@@ -82,13 +83,14 @@ type forStoreRow[T any, K comparable] struct {
 
 // forStoreList is what a ForStore keeps: its rows by key, and how it makes them.
 type forStoreList[T any, K comparable] struct {
-	c    *Context
-	e    *engine
-	id   nodeID
-	key  func(T) K
-	row  func(*Store[T])
-	kind *reactive.StoreKind
-	same func(a, b T) bool
+	c     *Context
+	e     *engine
+	id    nodeID
+	group Element
+	key   func(T) K
+	row   func(*Store[T])
+	kind  *reactive.StoreKind
+	same  func(a, b T) bool
 
 	rows map[K]*forStoreRow[T, K]
 	// leaving are the rows whose keys went, on their way out: one comes
@@ -110,6 +112,17 @@ type forStoreList[T any, K comparable] struct {
 	view  *reactive.View
 	shape *Signal[struct{}]
 	stale bool
+}
+
+// alive reports whether the ForStore's group is still there; once it is
+// not, the rows' bindings go.
+func (f *forStoreList[T, K]) alive() bool {
+	if f.group.node() != 0 {
+		return true
+	}
+	f.dispose()
+	f.rows, f.leaving, f.odd, f.oddLeaving, f.order = nil, nil, nil, nil, nil
+	return false
 }
 
 func (f *forStoreList[T, K]) dispose() {
@@ -134,7 +147,7 @@ func (f *forStoreList[T, K]) follow(src *Store[[]T]) {
 	f.src = src
 	f.shape = reactive.NewSignalFunc(struct{}{}, nil).OwnedWrite()
 	f.view = reactive.AddView(src, f)
-	reactive.NewWatch(func() []T {
+	watchWhile(f.alive, func() []T {
 		f.shape.Get()
 		return src.Peek()
 	}, func(list, _ []T) {

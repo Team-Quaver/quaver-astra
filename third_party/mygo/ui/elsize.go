@@ -3,6 +3,8 @@ package ui
 // sizeWatches are the window's elements telling their size (Element.Size).
 type sizeWatches struct {
 	list []*sizeWatch
+	// of is the live watch of each element, which asking again returns.
+	of map[nodeID]*sizeWatch
 	// moved is the engine's count as the list was last looked through:
 	// frames that moved no box leave every size as it was.
 	moved uint32
@@ -24,12 +26,14 @@ type sizeWatch struct {
 //	size := panel.Size()
 //	ui.Text(func() string { return fmt.Sprintf("%.0f wide", size.Get().Width) })
 //
+// Asked again, as a binding asks each time it runs, it returns the same
+// reader, which tells what the last frame laid out.
+//
 // LayoutBounds reads the box once, in a handler.
 func (el Element) Size() Reader[Size] {
-	sig := NewSignal(Size{})
 	id := el.node()
 	if id == 0 {
-		return sig
+		return NewSignal(Size{})
 	}
 	e := el.c.e
 	v, _ := e.sizes.(*sizeWatches)
@@ -38,9 +42,18 @@ func (el Element) Size() Reader[Size] {
 		e.sizes = v
 		e.afterFrame(func() { e.checkSizes(v) })
 	}
-	v.list = append(v.list, &sizeWatch{id: id, gen: e.n(id).gen, size: sig})
+	gen := e.n(id).gen
+	if w := v.of[id]; w != nil && w.gen == gen {
+		return w.size
+	}
+	w := &sizeWatch{id: id, gen: gen, size: NewSignal(Size{})}
+	v.list = append(v.list, w)
+	if v.of == nil {
+		v.of = map[nodeID]*sizeWatch{}
+	}
+	v.of[id] = w
 	v.first = true
-	return sig
+	return w.size
 }
 
 // checkSizes tells the elements their sizes, after a frame that moved
@@ -57,6 +70,9 @@ func (e *engine) checkSizes(v *sizeWatches) {
 		w := v.list[i]
 		nd := e.n(w.id)
 		if nd.gen != w.gen || nd.flags&flagRemoved != 0 {
+			if v.of[w.id] == w {
+				delete(v.of, w.id)
+			}
 			continue
 		}
 		v.list[live] = w

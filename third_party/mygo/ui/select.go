@@ -47,20 +47,30 @@ func selectStyle() style.Attr {
 // scroll when there are more than the window has room for, and give the
 // focus back to the select as they close.
 func Select[V ListValue[string]](selected *Signal[string], options V) Element {
-	c := cur()
+	return selectWith(cur(), SelectBase(selected), options)
+}
+
+// SelectOpen is Select whose options show while open is true, a signal the
+// caller owns, as SelectBaseOpen's: the app may keep it across the view being
+// made anew, so a rebuild while the options are open does not close them and
+// leave the press that was choosing an option with no node to land on.
+func SelectOpen[V ListValue[string]](selected *Signal[string], open *Signal[bool], options V) Element {
+	return selectWith(cur(), SelectBaseOpen(selected, open), options)
+}
+
+func selectWith[V ListValue[string]](c *Context, sel *SelectParts[string], options V) Element {
 	e := c.e
-	sel := SelectBase(selected)
 	el := sel.Trigger.baseStyle(selectStyle())
 	id := el.id
 	Effect(func() {
-		v := selected.Get()
+		v := sel.selected.Get()
 		if e.n(id).flags&flagRemoved == 0 {
 			e.x(id).value = v
 			e.mark(id, dirtyAccess)
 		}
 	})
 	el.Children(func() {
-		Text(selected).Style(style.SingleLine(true))
+		Text(sel.selected).Style(style.SingleLine(true))
 		dropArrow(c)
 	})
 	sel.Popup(func(panel Element) {
@@ -68,7 +78,7 @@ func Select[V ListValue[string]](selected *Signal[string], options V) Element {
 		for _, o := range readList[string](options) {
 			sel.Item(o).Label(o).baseStyle(optionStyle()).Children(func() {
 				Text(func() string {
-					if selected.Get() == o {
+					if sel.selected.Get() == o {
 						return "✓"
 					}
 					return ""

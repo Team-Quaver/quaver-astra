@@ -9,8 +9,12 @@ import (
 )
 
 // group makes a group node: what Show, For and Dynamic make goes in it,
-// laid out in its place in its parent.
-func (c *Context) group() nodeID { return c.add(kindGroup).id }
+// laid out in its place in its parent. What makes it runs again as
+// signals change, which may be after the group went, with an element
+// Remove took out, and its id went to another node: the Element tells
+// whether it is still there (Element.node), and once it is not, what
+// runs stops, without touching the node that has its id.
+func (c *Context) group() Element { return c.add(kindGroup) }
 
 // clearGroup removes what a group holds: at once, or, for what has an
 // Exit, once it went there.
@@ -69,7 +73,8 @@ func boolReader[V BoolValue](v V) (func() bool, bool) {
 // other branch made goes, and the branch's elements are made anew.
 func Show[V BoolValue](cond V, then func(), otherwise ...func()) {
 	c := here()
-	id := c.group()
+	g := c.group()
+	id := g.id
 	e := c.e
 	read, changes := boolReader(cond)
 	build := func(on bool) {
@@ -91,10 +96,27 @@ func Show[V BoolValue](cond V, then func(), otherwise ...func()) {
 	// apply runs as cond changes, and again after a branch panicked (an
 	// Errored's reset), with the same value: either way what the group
 	// holds goes, the other branch or what the one that panicked made.
-	reactive.NewWatch(read, func(on, _ bool) {
+	watchWhile(g.Valid, read, func(on, _ bool) {
 		e.clearGroup(id)
 		build(on)
 	}, func(a, b bool) bool { return a == b })
+}
+
+// watchWhile is reactive.NewWatch for what works on an element, a group
+// of a Show or For, or a list: once alive reports the element gone, when
+// what compute reads changes, the watch stops, and what apply made goes
+// with it, rather than working on an id that may be another element's
+// by then (#3045).
+func watchWhile[T any](alive func() bool, compute func() T, apply func(v, prev T), equal func(a, b T) bool) {
+	var w *reactive.Watch[T]
+	w = reactive.NewWatch(func() T {
+		if w != nil && !alive() {
+			w.Dispose()
+			var zero T
+			return zero
+		}
+		return compute()
+	}, apply, equal)
 }
 
 // Dynamic makes elements with fn, and makes them anew whenever what fn
@@ -110,7 +132,11 @@ func Show[V BoolValue](cond V, then func(), otherwise ...func()) {
 // what decides what to show with DynamicOn.
 func Dynamic(fn func()) {
 	d := newDynamic(true)
-	reactive.NewEffect(func() { d.run(fn) })
+	d.effect = reactive.NewEffect(func() {
+		if !d.stopped() {
+			d.run(fn)
+		}
+	})
 }
 
 // DynamicOn makes elements with fn given what key returns, and makes them
@@ -134,7 +160,10 @@ func Dynamic(fn func()) {
 func DynamicOn[K comparable](key func() K, fn func(K)) {
 	d := newDynamic(false)
 	m := reactive.NewMemoFunc(key, sameDynamicKey[K]())
-	reactive.NewEffect(func() {
+	d.effect = reactive.NewEffect(func() {
+		if d.stopped() {
+			return
+		}
 		k := m.Get()
 		d.run(func() { fn(k) })
 	})
@@ -145,7 +174,9 @@ func DynamicOn[K comparable](key func() K, fn func(K)) {
 type dynamic struct {
 	c       *Context
 	id      nodeID
+	group   Element
 	shown   *reactive.Owner
+	effect  *reactive.Effect
 	tracked bool
 }
 
@@ -153,13 +184,28 @@ type dynamic struct {
 // function reads or, for DynamicOn, not.
 func newDynamic(tracked bool) *dynamic {
 	c := here()
-	d := &dynamic{c: c, id: c.group(), tracked: tracked}
+	g := c.group()
+	d := &dynamic{c: c, id: g.id, group: g, tracked: tracked}
 	reactive.OnCleanup(func() {
 		if d.shown != nil {
 			d.shown.Dispose()
 		}
 	})
 	return d
+}
+
+// stopped reports whether the group went, and if so stops the effect,
+// disposing what showed.
+func (d *dynamic) stopped() bool {
+	if d.effect == nil || d.group.node() != 0 {
+		return false
+	}
+	d.effect.Dispose()
+	if d.shown != nil {
+		untracked(d.shown.Dispose)
+		d.shown = nil
+	}
+	return true
 }
 
 // enter runs fn in o: tracked by the effect running, for Dynamic, or as a
@@ -389,7 +435,8 @@ func makeRow[T any](e *engine, r *forRow[T], fn func()) {
 func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(item T)) {
 	key = hashableKey(key)
 	c := here()
-	id := c.group()
+	group := c.group()
+	id := group.id
 	e := c.e
 	rows := map[K]*forRow[T]{}
 	// leaving are the rows whose keys went, on their way out: one comes
@@ -400,7 +447,7 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 	// oddLeaving are those of them on their way out.
 	var odd, oddLeaving []*forRow[T]
 	same := sameItem[T]()
-	reactive.OnCleanup(func() {
+	dispose := func() {
 		for _, r := range rows {
 			r.owner.Dispose()
 		}
@@ -413,7 +460,8 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 		for _, r := range oddLeaving {
 			r.owner.Dispose()
 		}
-	})
+	}
+	reactive.OnCleanup(dispose)
 	newRow := func(k K, item T) *forRow[T] {
 		r := &forRow[T]{owner: reactive.NewRoot(), item: item}
 		r.group = e.alloc(kindGroup)
@@ -550,5 +598,14 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 			before = g
 		}
 	}
-	bindItems[T](items, update)
+	// Once the group went, the rows' bindings go with what updates them.
+	alive := func() bool {
+		if group.node() != 0 {
+			return true
+		}
+		dispose()
+		rows, leaving, odd, oddLeaving = nil, nil, nil, nil
+		return false
+	}
+	bindItems[T](alive, items, update)
 }

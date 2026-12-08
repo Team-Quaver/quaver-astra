@@ -224,7 +224,20 @@ func Drawer(open *ui.Signal[bool], o DrawerOptions, content func()) {
 						open.Set(false)
 					}
 				}
-				panel.Children(content)
+				panel.Children(func() {
+					// Its color goes on a window out from its middle: pulled
+					// on past open, as far as band lets it, it leaves no gap
+					// at the window's edge.
+					ui.Box().Style(style.Dynamic(func() style.Attr {
+						st := style.Of(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Width(width/2+c.Size().Get().Width),
+							style.Background(style.Palette.Background))
+						if right {
+							return style.Of(st, style.Left(style.Percent(50)))
+						}
+						return style.Of(st, style.Right(style.Percent(50)))
+					}))
+					content()
+				})
 			})
 		})
 	})

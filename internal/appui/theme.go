@@ -299,12 +299,24 @@ func (a *App) lyricFontFamily() string {
 	return a.configuredFont("Style.LyricFontMode", "Style.LyricFontCustom")
 }
 
-// buildTheme 组装 Quaver 风格主题（明暗、系统字号和可选强调色）。
+// buildTheme 组装本帧的 Quaver 风格主题（明暗、系统字号和可选强调色）。
+// 跟随系统时，它只是当前外观的一份快照；viewBody 会用 buildThemeFor 同时
+// 给出明暗两套，交给 SetThemes 跟随桌面。
 func (a *App) buildTheme() *ui.Theme {
-	c := ui.Current()
-	base := c.Theme()
 	dark := a.appearance()
+	base := ui.LightTheme()
+	if dark {
+		base = ui.DarkTheme()
+	}
+	t := a.buildThemeFor(dark, base)
 	a.dark.Store(dark)
+	return t
+}
+
+// buildThemeFor assembles Quaver's palette over base: base is LightTheme or
+// DarkTheme, and dark says which palette to use.
+func (a *App) buildThemeFor(dark bool, base *ui.Theme) *ui.Theme {
+	c := ui.Current()
 	p := palLight
 	if dark {
 		p = palDark

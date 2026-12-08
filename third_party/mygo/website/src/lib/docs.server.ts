@@ -12,6 +12,7 @@ import { unified } from "unified"
 import { bookOf, type Book, type Doc, type Navs, type NavItem, type NavSection, type SearchEntry } from "@/lib/docs"
 import type { Language } from "@/lib/locale"
 import { renderMarkdown, slugOf, type RenderedMarkdown } from "@/lib/markdown.server"
+import { rewriteCliVersion } from "@/lib/markdown-source"
 import { site } from "@/lib/site"
 
 // Vite runs in website/, next to the repository's docs.
@@ -58,7 +59,7 @@ function render(slug: string, lang: Language) {
       return fs.readFile(path.join(source.dir, source.file), "utf8").then(
         // Links stay in the reader's language, even where a page falls back to English.
         (text) =>
-          renderMarkdown(text, path.join(source.dir, source.file), {
+          renderMarkdown(rewriteCliVersion(text, __MYGO_VERSION__), path.join(source.dir, source.file), {
             docsDir: source.dir,
             repoDir,
             repoUrl: site.repo,

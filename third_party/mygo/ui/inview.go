@@ -19,9 +19,17 @@ type InViewOptions struct {
 
 // inViews are the window's elements telling whether they are in view.
 type inViews struct {
-	list  []*inView
+	list []*inView
+	// of is the live watch of each element and options, which asking
+	// again returns.
+	of    map[inViewKey]*inView
 	moved uint32
 	first bool
+}
+
+type inViewKey struct {
+	id nodeID
+	o  InViewOptions
 }
 
 type inView struct {
@@ -43,11 +51,13 @@ type inView struct {
 //			counted(ad.ID)
 //		}
 //	})
+//
+// Asked again with the same o, as a binding asks each time it runs, it
+// returns the same reader, which tells what the last frame showed.
 func (el Element) InView(o InViewOptions) Reader[bool] {
-	sig := NewSignal(false)
 	id := el.node()
 	if id == 0 {
-		return sig
+		return NewSignal(false)
 	}
 	e := el.c.e
 	v, _ := e.inViews.(*inViews)
@@ -56,9 +66,19 @@ func (el Element) InView(o InViewOptions) Reader[bool] {
 		e.inViews = v
 		e.afterFrame(func() { e.checkInView(v) })
 	}
-	v.list = append(v.list, &inView{id: id, gen: e.n(id).gen, o: o, in: sig})
+	gen := e.n(id).gen
+	k := inViewKey{id, o}
+	if w := v.of[k]; w != nil && w.gen == gen {
+		return w.in
+	}
+	w := &inView{id: id, gen: gen, o: o, in: NewSignal(false)}
+	v.list = append(v.list, w)
+	if v.of == nil {
+		v.of = map[inViewKey]*inView{}
+	}
+	v.of[k] = w
 	v.first = true
-	return sig
+	return w.in
 }
 
 // checkInView tells the elements whether they are in view, after a frame
@@ -74,6 +94,9 @@ func (e *engine) checkInView(v *inViews) {
 	for i := range n {
 		w := v.list[i]
 		if nd := e.n(w.id); nd.gen != w.gen || nd.flags&flagRemoved != 0 {
+			if k := (inViewKey{w.id, w.o}); v.of[k] == w {
+				delete(v.of, k)
+			}
 			continue
 		}
 		v.list[live] = w

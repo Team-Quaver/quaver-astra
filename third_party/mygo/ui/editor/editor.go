@@ -345,6 +345,9 @@ type editor struct {
 	// elems are the elements of the app's replacements and blocks in
 	// view, by what they show (elements.go).
 	elems map[elemKey]*elemNode
+	// owner is what the view was made in, which those elements' owners
+	// are made under.
+	owner *reactive.Owner
 	// parts are the signals and elements of the parts (parts.go), and
 	// what of the completions they show.
 	parts            parts

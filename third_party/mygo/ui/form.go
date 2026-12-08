@@ -665,7 +665,8 @@ func Field(label string, fn func()) *FieldElement {
 	if e.namesItself(ctrl) {
 		f.Role(RoleGroup).Label(label)
 	} else {
-		e.x(ctrl).label = label
+		x := e.x(ctrl)
+		x.label, x.named = label, true
 		e.mark(ctrl, dirtyAccess)
 	}
 	e.labelClicks(text, f.control)
@@ -679,13 +680,13 @@ func Field(label string, fn func()) *FieldElement {
 
 // namesItself reports whether a control has a name of its own, as a
 // check box with its own text has, rather than a value: a Label that is
-// not its placeholder.
+// not its placeholder's.
 func (e *engine) namesItself(id nodeID) bool {
 	x := e.ext[id]
 	if x == nil || x.label == "" {
 		return false
 	}
-	if ed, ok := x.widget.(*textEdit); ok && ed.placeholder == x.label {
+	if _, ok := x.widget.(*textEdit); ok && !x.named {
 		return false
 	}
 	return true

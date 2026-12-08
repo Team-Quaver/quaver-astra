@@ -1,6 +1,6 @@
 {
   "name": "@mygo-plugins/websocket",
-  "version": "1.0.0-beta.4",
+  "version": "1.0.0-beta.6",
   "description": "A WebSocket whose connections Go makes, for MyGo desktop apps",
   "keywords": [
     "mygo",
@@ -33,9 +33,9 @@
     "test": "bun test"
   },
   "peerDependencies": {
-    "mygo-runtime": "^1.0.0-beta.4"
+    "mygo-runtime": "^1.0.0-beta.6"
   },
   "devDependencies": {
-    "mygo-runtime": "^1.0.0-beta.4"
+    "mygo-runtime": "^1.0.0-beta.6"
   }
 }

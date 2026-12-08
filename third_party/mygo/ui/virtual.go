@@ -374,6 +374,7 @@ func (v *virtual[T, K]) rowPlace() (int, float64) { return v.anchor, v.off }
 // setRowPlace shows row i at the top of the view, off DIPs into it.
 func (v *virtual[T, K]) setRowPlace(i int, off float64) {
 	v.anchor, v.off, v.keyed = max(i, 0), max(off, 0), false
+	v.e.stopWheel(v.id) // the app takes over from the wheel
 	v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
 }
 
@@ -434,8 +435,10 @@ func (v *virtual[T, K]) scrollBy(dy float64) bool {
 // could, so that what is around it scrolls at its ends.
 func (v *virtual[T, K]) scroll(dx, dy float32) bool {
 	// The wheel, a finger or the keys take over from a ScrollTo on its
-	// way, which scrolls it in frames through scrollFor.
+	// way, which scrolls it in frames through scrollFor, and from the
+	// notches of a wheel on their way (wheelBy).
 	v.e.stopScroll(v.id)
+	v.e.stopWheel(v.id)
 	if v.side != nil {
 		if v.e.mods&Shift != 0 && dx == 0 {
 			// Shift turns the wheel sideways.
@@ -451,6 +454,65 @@ func (v *virtual[T, K]) scroll(dx, dy float32) bool {
 		return true
 	}
 	return false
+}
+
+// notch returns how far a notch of the wheel of dx, dy scrolls the rows,
+// as scroll would take it: sideways where they can go, else down, and
+// 0, 0 where they cannot move, so that what is around them scrolls.
+func (v *virtual[T, K]) notch(dx, dy float32) (float32, float32) {
+	if v.side != nil {
+		if v.e.mods&Shift != 0 && dx == 0 {
+			// Shift turns the wheel sideways.
+			dx, dy = dy, 0
+		}
+		if dx != 0 {
+			w, rtl := v.sideView()
+			sx := dx
+			if rtl {
+				sx = -sx
+			}
+			if to := max(min(v.side.sx+sx, v.side.room(w)), 0); to != v.side.sx {
+				return dx, 0
+			}
+		}
+	}
+	switch {
+	case dy == 0, v.n == 0:
+		return 0, 0
+	case dy > 0 && (!v.atEnd || v.following && v.lagFrom > 0), dy < 0 && (v.anchor > 0 || v.off > 0):
+		return 0, dy
+	}
+	return 0, 0
+}
+
+// wheelAt returns where the rows are scrolled, sideways as the wheel
+// turns (wheelBy) and down, for the notches of a wheel on their way.
+func (v *virtual[T, K]) wheelAt() (float32, float32) {
+	var x float32
+	if v.side != nil {
+		x = v.side.sx
+		if _, rtl := v.sideView(); rtl {
+			x = -x
+		}
+	}
+	off, _, _ := v.bar()
+	return x, float32(off)
+}
+
+// wheelBy scrolls the rows by dx, dy of the notches of a wheel on their
+// way, as scroll does, and reports whether they moved.
+func (v *virtual[T, K]) wheelBy(dx, dy float32) bool {
+	moved := false
+	if dx != 0 && v.side != nil {
+		moved = v.side.scrollBy(v, dx)
+	}
+	if dy != 0 && v.scrollBy(float64(dy)) {
+		moved = true
+	}
+	if moved {
+		v.noteUser()
+	}
+	return moved
 }
 
 // scrollFor scrolls the rows dy down for a ScrollTo on its way, which is not
@@ -521,6 +583,7 @@ func (v *virtual[T, K]) landed() {
 // little scrolling as shows it.
 func (v *virtual[T, K]) show(i int, align style.Alignment) {
 	v.want, v.wantAlign, v.wantPart = i, align, false
+	v.e.stopWheel(v.id) // the app or the keys take over from the wheel
 	v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
 }
 
@@ -1485,9 +1548,11 @@ type choice[K comparable] struct {
 	// changes what is chosen; dirty says a change waits for it (notify).
 	owner nodeID
 	dirty bool
-	// count returns how many items there are, key the key of one.
+	// count returns how many items there are, key the key of one, and gen
+	// the generation of the items, which changes as they do.
 	count func() int
 	key   func(i int) K
+	gen   func() uint32
 	// label returns the text of an item, for typing its first letters;
 	// nil for none.
 	label func(i int) string
@@ -1512,6 +1577,12 @@ type choice[K comparable] struct {
 	at    int
 	atKey K
 	ok    bool
+	// missed is the key last looked for and not among the items of
+	// generation missGen, as an app's key for none chosen: it is not
+	// looked for again until the key or the items change.
+	missed  K
+	missGen uint32
+	miss    bool
 	// pivot is the item Shift chooses from, of key pivotKey, which it
 	// follows; span how far it last chose.
 	pivot, span int
@@ -1549,6 +1620,10 @@ func (ch *choice[K]) cursor() (int, bool) {
 	if !ch.appSel && !ch.ok {
 		return 0, false
 	}
+	if ch.miss && k == ch.missed && ch.gen != nil && ch.gen() == ch.missGen {
+		ch.ok = false
+		return ch.at, false
+	}
 	// Look for it, near where it was first.
 	from := max(0, min(ch.at, n-1))
 	ch.ok = false
@@ -1564,6 +1639,10 @@ func (ch *choice[K]) cursor() (int, bool) {
 		if from+d >= n && from-d < 0 {
 			break
 		}
+	}
+	ch.miss = !ch.ok && ch.gen != nil
+	if ch.miss {
+		ch.missed, ch.missGen = k, ch.gen()
 	}
 	return ch.at, ch.ok
 }

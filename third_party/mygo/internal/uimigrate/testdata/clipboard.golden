@@ -106,7 +106,7 @@ func (d *demo) view() {
 		// TODO(mygo 1.0): ui.DataDragOver is gone: use .OnDataDragOver(func(offer transfer.Offer, over bool) { … })
 		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if _, over := ui.DataDragOver(zone, opts); over {
-			// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
 			zone.Border(2, s.Palette.Accent)
 		}
 		zone.Children(func() { ui.Text("Drop notes, text, or files here") })

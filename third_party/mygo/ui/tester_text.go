@@ -154,6 +154,7 @@ func (t *Tester) KeyUp(mods Modifiers, key Key) {
 // (Context.SetThemes), unless the view set its own theme.
 func (t *Tester) SetDark(dark bool) {
 	e := t.e
+	e.systemDark = dark
 	if !e.themeSet {
 		light, darkT := lightTheme, darkTheme
 		if e.themes[0] != nil {
@@ -178,6 +179,13 @@ func (t *Tester) SetDark(dark bool) {
 // walks.
 func (t *Tester) KeyPress(mods Modifiers, key Key) {
 	t.e.event(platform.SurfaceEvent{Kind: platform.KeyPressed, Key: platform.Key(key), PhysicalKey: platform.Key(key), Mods: platform.Modifiers(mods)})
+	t.Frame()
+}
+
+// KeyRepeat sends key's auto-repeat with mods, as a key KeyPress holds
+// sends it until KeyRelease (KeyEvent.Repeat, Context.ShortcutRepeated).
+func (t *Tester) KeyRepeat(mods Modifiers, key Key) {
+	t.e.event(platform.SurfaceEvent{Kind: platform.KeyPressed, Key: platform.Key(key), PhysicalKey: platform.Key(key), Mods: platform.Modifiers(mods), Repeat: true})
 	t.Frame()
 }
 

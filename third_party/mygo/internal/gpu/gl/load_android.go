@@ -2,6 +2,7 @@ package gl
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"unsafe"
@@ -159,6 +160,9 @@ func load() error {
 		if len(missing) > 0 {
 			errLoad = fmt.Errorf("gl: libGLESv3 lacks %s", strings.Join(missing, ", "))
 			return
+		}
+		if runtime.GOARCH == "arm" {
+			softFloatArgs(gl)
 		}
 		errLoad = loadEGL()
 	})

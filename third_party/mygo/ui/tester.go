@@ -304,9 +304,10 @@ func untrackedAt() string {
 	}
 }
 
-// Untracked returns where the view read signals in a component's body,
-// outside any binding, since the Tester was made: reads that happen once
-// and never update.
+// Untracked returns where the view read signals, or the window's values
+// read like them (Context's Theme, Preferences, Zoom, Modifiers and
+// Direction), in a component's body, outside any binding, since the
+// Tester was made: reads that happen once and never update.
 func (t *Tester) Untracked() []string { return untrackedReads[t.from:] }
 
 // OwnedWrites returns where the view wrote signals while a component's
@@ -858,6 +859,14 @@ func (t *Tester) CloseMenu() {
 	t.Frame()
 }
 
+// Close closes the Tester's window, as an app's closes: what its view
+// and its layers made is disposed of, and the window stops following the
+// app's language. A test closes its Tester as it ends,
+// t.Cleanup(tt.Close), to free it at once, where the view holds on to
+// something that lives on, as a signal of the app's. The Tester is not
+// used after.
+func (t *Tester) Close() { t.e.close() }
+
 // Texts returns the texts the window shows and the labels of its
 // elements (Element.Label), in tree order, an element's label before
 // what it shows. A label naming an element by what it shows, as a
@@ -894,7 +903,7 @@ func (t *Tester) Texts() []string {
 // label, or the placeholder of an input, which names it while it has
 // none of its own.
 func (t *Tester) labelShown(id nodeID, x *nodeExt) bool {
-	if ed, ok := x.widget.(*textEdit); ok && ed.placeholder == x.label {
+	if _, ok := x.widget.(*textEdit); ok && !x.named {
 		return true
 	}
 	e := t.e

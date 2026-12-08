@@ -395,3 +395,73 @@ func TestUntarStaysInside(t *testing.T) {
 		t.Errorf("a framework's link: %v", err)
 	}
 }
+
+// A Swift module's build brings its frameworks and the resource bundles of
+// its package and of those it uses, which an app puts in
+// Contents/Resources beside its Contents/Frameworks, where Bundle.module
+// and libraries looking beside their binary (MLX's Metal shaders) find
+// them; go test and go run find them as Resources beside the builds.
+func TestSwiftResourceBundles(t *testing.T) {
+	bin := t.TempDir()
+	mk := func(rel, data string) {
+		p := filepath.Join(bin, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk("libSpeech.dylib", "lib")
+	mk("libDep.dylib", "dep")
+	mk("Dep.framework/Versions/A/Dep", "fw")
+	if err := os.Symlink("Versions/A/Dep", filepath.Join(bin, "Dep.framework", "Dep")); err != nil {
+		t.Fatal(err)
+	}
+	mk("mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib", "shaders")
+	mk("Speech_Speech.bundle/strings.json", "{}")
+	mk("Speech.swiftmodule/x", "")
+	mk("notes.bundle", "a file, not a bundle")
+	dylib := filepath.Join(bin, "libSpeech.dylib")
+	frameworks, resources := swiftProducts(bin, dylib)
+	names := func(paths []string) (out []string) {
+		for _, p := range paths {
+			out = append(out, filepath.Base(p))
+		}
+		return out
+	}
+	if got := strings.Join(names(frameworks), " "); got != "Dep.framework libDep.dylib" {
+		t.Errorf("frameworks %q", got)
+	}
+	if got := strings.Join(names(resources), " "); got != "Speech_Speech.bundle mlx-swift_Cmlx.bundle" {
+		t.Errorf("resources %q", got)
+	}
+
+	app := filepath.Join(t.TempDir(), "My App.app")
+	c := &Config{native: &nativeApp{builds: []nativeBuild{{name: "Speech", dylib: dylib, frameworks: frameworks, resources: resources}}}}
+	if err := installNative(c, app); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Contents/Frameworks/libSpeech.dylib",
+		"Contents/Frameworks/Dep.framework/Dep",
+		"Contents/Resources/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib",
+		"Contents/Resources/Speech_Speech.bundle/strings.json",
+	} {
+		if _, err := os.Stat(filepath.Join(app, filepath.FromSlash(want))); err != nil {
+			t.Errorf("the app lacks %s", want)
+		}
+	}
+	// A framework keeps its links, on Linux and Windows too, which make
+	// apps for macOS with published Swift builds.
+	if link, err := os.Readlink(filepath.Join(app, "Contents", "Frameworks", "Dep.framework", "Dep")); err != nil || filepath.ToSlash(link) != "Versions/A/Dep" {
+		t.Errorf("the framework's link: %q, %v", link, err)
+	}
+	// Built again, a bundle is replaced, not merged with the old one.
+	if err := copyBundles(resources[:1], filepath.Join(app, "Contents", "Resources")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(app, "Contents/Resources/Speech_Speech.bundle/strings.json")); err != nil {
+		t.Error("copying a bundle again lost its files")
+	}
+}

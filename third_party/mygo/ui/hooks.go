@@ -264,10 +264,12 @@ func (e *engine) command(name string, run bool) bool {
 	return took
 }
 
-// commandKeys are the keys of the Edit menu's commands.
+// commandKeys are the keys of the Edit menu's commands, and of the View
+// menu's zoom, which native UI has no page for.
 var commandKeys = map[string]KeyEvent{
 	"copy": {Mods: Cmd, Key: KeyC}, "cut": {Mods: Cmd, Key: KeyX}, "paste": {Mods: Cmd, Key: KeyV},
 	"selectAll": {Mods: Cmd, Key: KeyA}, "undo": {Mods: Cmd, Key: KeyZ}, "redo": {Mods: Cmd | Shift, Key: KeyZ},
+	"zoomIn": {Mods: Cmd, Key: KeyEqual}, "zoomOut": {Mods: Cmd, Key: KeyMinus}, "resetZoom": {Mods: Cmd, Key: Key0},
 }
 
 // commandKey has an Edit menu's command that the focus does not take go
@@ -447,7 +449,9 @@ func (ev ScrollEvent) Distance() (dx, dy float32) { return ev.DX, ev.DY }
 func (el Element) OnScroll(fn func(ScrollEvent) bool) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
-		e.x(id).onScroll = func(dx, dy float32) bool {
+		x := e.x(id)
+		x.appScroll = true
+		x.onScroll = func(dx, dy float32) bool {
 			ev := e.wheel
 			r := e.absRect(id)
 			ev.X -= r.X
@@ -535,7 +539,7 @@ func (el Element) OnKeyUp(fn func(KeyEvent) bool) Element {
 //		app.choose(item)
 //	})
 func (c *Context) Modifiers() Modifiers {
-	readChanges(&c.e.modsSig)
+	readWindowValue(&c.e.modsSig)
 	if c.e.clicking {
 		return c.e.clickMods
 	}

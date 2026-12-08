@@ -68,7 +68,7 @@ func (p Preferences) AnyHover() bool { return !p.NoAnyHover }
 //
 //	c.SetTheme(myTheme.WithPreferences(c.Preferences()))
 func (c *Context) Preferences() Preferences {
-	readChanges(&c.e.prefsSig)
+	readWindowValue(&c.e.prefsSig)
 	return c.e.preferences()
 }
 

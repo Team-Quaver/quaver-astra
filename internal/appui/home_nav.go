@@ -49,40 +49,58 @@ func (a *App) homeQuickNav(items []homeNavItem, active int) {
 	c := ui.Current()
 	st := &a.home
 	now := c.Now()
-	t := c.Theme()
-	wasShown := st.navShown
+	t := ui.Untrack(func() *ui.Theme { return c.Theme() })
 
 	// 把手先建，展开后的目录在它上面：两者右侧有几像素重叠，
 	// 不能让一层隐形按钮挡住目录最右端的点击。
-	// TODO(mygo 1.0): transforms are attributes in 1.0 (s.Style(s.TranslatePercent(x, y))), animated with ui
 	grip := ui.ButtonBase().Style(s.Position(s.Absolute), s.Top(s.Percent(50)), s.Right(4), s.Radius(homeGripWidth/2), s.Align(s.Center), s.Justify(s.Center)).Style(s.TranslatePercent(0, -50)).Style(s.Width(homeGripWidth), s.Height(homeGripH)).
 		FocusRing(false).Label("快捷跳转")
 	grip.Style(s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.55))))
 	grip.Children(func() {
-		// TODO(mygo 1.0): .Style(s.Background(s.Palette.Accent.Alpha(0.6))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(s.Width(3), s.Height(30), s.Radius(2), s.Background(s.Palette.Accent.Alpha(0.6)))
 	})
 	grip.OnHover(func(in bool) {
-		st.gripHover = in
 		if in {
 			st.gripHoverAt = ui.Current().Now()
+			if st.gripHover {
+				// 重建换掉节点后，指针下同一位置的元素会再报一次 enter；
+				// 只续期，不再 invalidate，否则整页会重建-enter-重建地死循环。
+				return
+			}
+			st.gripHover = true
+		} else {
+			if !st.gripHover {
+				return
+			}
+			st.gripHover = false
 		}
 		a.invalidate()
 	})
 	gripHovered := st.gripHover && now.Before(st.gripHoverAt.Add(homeNavDelay))
-	// TODO(mygo 1.0): this handler changes st.navShown, st.navHideAt, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	// 点把手也要能把目录叫出来：只改普通字段而不 invalidate，视图不会重建，
+	// 看起来就是「侧边按钮没反应」。点击给一段更长的停留时间，够指针移进
+	// 目录；悬停的延长只加不减，不会把点击给的时间改短。
 	grip.OnClick(func() {
 		st.navShown = true
-		st.navHideAt = now.Add(2 * time.Second)
+		if end := now.Add(2 * time.Second); st.navHideAt.Before(end) {
+			st.navHideAt = end
+		}
+		a.invalidate()
 	})
 
-	hovered := wasShown && st.layerHover
+	// 视图每次重建都会换掉悬停节点，OnHover(false) 有时收不到；给两边都
+	// 加一个时间窗，指针真的离开后由到期重建把它收起来。
+	layerHovered := st.layerHover && now.Before(st.layerHoverAt.Add(homeNavDelay))
 	// Decide whether the directory shows before making it, so that its
 	// input follows the state of this frame rather than the last.
 	switch {
-	case gripHovered || hovered:
+	case gripHovered || layerHovered:
 		st.navShown = true
-		st.navHideAt = now.Add(homeNavDelay)
+		if end := now.Add(homeNavDelay); st.navHideAt.Before(end) {
+			st.navHideAt = end
+		}
+		// 指针一直在把手/目录上时，延长到期后继续续期，而不是 420ms 后收起。
+		c.After(homeNavDelay, a.invalidate)
 	case st.navShown && !now.Before(st.navHideAt):
 		st.navShown = false
 	case st.navShown:
@@ -96,21 +114,31 @@ func (a *App) homeQuickNav(items []homeNavItem, active int) {
 			a.homeNavButton(t, it, i, i == active)
 		}
 	})
-	layer.OnHover(func(in bool) { st.layerHover = in; a.invalidate() })
+	layer.OnHover(func(in bool) {
+		if in {
+			st.layerHoverAt = ui.Current().Now()
+			if st.layerHover {
+				return // 同 grip：重复 enter 只续期，不再触发重建
+			}
+			st.layerHover = true
+		} else {
+			if !st.layerHover {
+				return
+			}
+			st.layerHover = false
+		}
+		a.invalidate()
+	})
 
 	vis := float32(0)
 	if st.navShown {
 		vis = 1
 	}
-	// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui
 	k := vis
-	// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui; ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
-	// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
 	layer.Style(ui.LiveOpacity(k), s.TranslatePercent(0, 0), s.Y((1-k)*10)).
 		AccessHidden(!st.navShown)
 
 	// 收起状态留一根很淡的竖线作为入口；展开后跟着目录一起淡出。
-	// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
 	grip.Style(ui.LiveOpacity(1 - k))
 }
 
@@ -126,37 +154,27 @@ func (a *App) homeNavButton(t *ui.Theme, it homeNavItem, index int, active bool)
 		ink = t.Accent
 	}
 
-	// TODO(mygo 1.0): .Style(s.BorderWidth(t.Border.Alpha(0.75))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
-	b := ui.ButtonBase().Style(s.Height(32), s.Padding(0, 12), s.Radius(8), s.Align(s.Center), s.Justify(s.Center), s.BorderWidth(1), s.BorderColor(t.Border.Alpha(0.75))).Style(hoverFade)
+	b := ui.ButtonBase().Style(s.Height(32), s.Padding(0, 12), s.Radius(8), s.Align(s.Center), s.Justify(s.Center), s.BorderWidth(1), s.BorderColor(t.Border.Alpha(0.75))).Style(hoverFade).Style(s.Hover(s.Background(t.SurfaceHover.Alpha(0.5))))
 	b.Label("跳转到" + it.label)
 	b.Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-			// TODO(mygo 1.0): .Style(s.TextColor(ink)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text(it.label).Style(s.FontSize(fz(12.5)), s.FontWeight(700), s.TextColor(ink))
-			// TODO(mygo 1.0): .Style(s.Background(lineCol)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(s.Width(lineW), s.Height(2), s.Radius(1), s.Background(lineCol))
 		})
 	})
 
 	tint := t.Surface.Alpha(0.62)
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	switch {
 	case active:
 		tint = t.Accent.Alpha(0.24)
-		// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
 		b.Style(s.BorderWidth(1), s.BorderColor(t.Accent.Alpha(0.35)))
 	case false:
 		tint = t.SurfaceHover.Alpha(0.78)
-		// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
 		b.Style(s.BorderWidth(1), s.BorderColor(t.Border))
 	}
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	b.Material(navFrost{blur: homeNavBlur, tint: tint})
-	// TODO(mygo 1.0): .Shadow is an attribute now: put s.Style(s.Shadow(…)) in the element's Style, given a signal or a function of the state
 	b.Style(s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: 0, Color: s.RGBA(0, 0, 0, 0.16)}))
 
-	// TODO(mygo 1.0): this handler changes a.home.navActive, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 	b.OnClick(func() {
 		a.home.navActive = index
 		defer a.invalidate()

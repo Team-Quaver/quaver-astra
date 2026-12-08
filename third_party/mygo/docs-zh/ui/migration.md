@@ -633,7 +633,7 @@ ui.Box().Draw(func(p *ui.Painter, r ui.Rect) {
 | `tt.Press(x, y)`、`PressButton(b, x, y)`、`ReleaseButton(b, x, y)` | `tt.Press(p, mods)`、`PressButton(p, button, clicks)`、`ReleaseButton(p, button)` |
 | `tt.Move(x, y)` | `tt.MoveTo(p)`，或 `tt.Hover("text")` |
 | `tt.Scroll(x, y, dx, dy)`、`tt.Wheel(x, y, dx, dy)`、`tt.Pinch(x, y, s)` | `tt.Scroll(p, dx, dy)`、`tt.Wheel(p, dx, dy, precise, mods)`、`tt.Pinch(p, s)` |
-| `tt.KeyDown(k)`、`tt.KeyUp(k)`、`KeyRepeat`、`KeyAt`、`TypeKey(mods, k, text)` | `tt.KeyPress(mods, k)`、`tt.KeyUp(mods, k)` 或 `tt.KeyRelease(mods, k)`、`tt.Key(mods, k)`、`tt.Type(text)` |
+| `tt.KeyDown(k)`、`tt.KeyUp(k)`、`KeyAt`、`TypeKey(mods, k, text)` | `tt.KeyPress(mods, k)`、`tt.KeyUp(mods, k)` 或 `tt.KeyRelease(mods, k)`、`tt.Key(mods, k)`、`tt.Type(text)` |
 | `tt.TouchDown`、`TouchMove`、`TouchUp(id, x, y)`、`TouchCancel(id)` | `tt.Touch(id, phase, p)`、`tt.FingerCancel()` |
 | `tt.ClickWith(mods, s)`、`ClickAtWith` | `tt.Press(p, mods)` 和 `tt.Release(p)`（`CancelPress` 保留） |
 | `tt.SetSize(w, h)`、`tt.Now()`、`tt.FramePending()` | `tt.Resize(w, h)`、`tt.Advance(d)`（时钟，从 `time.Unix(1_000_000, 0)` 开始）、`tt.FrameRequested()`（等待中的定时器不算请求的帧：`tt.Timers()`、`tt.NextTimer()`） |

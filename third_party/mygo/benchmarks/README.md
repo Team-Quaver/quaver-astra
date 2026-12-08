@@ -1,8 +1,9 @@
-# Comparison with GPUI, nsh and zgui
+# Comparison with GPUI, nsh, zgui and Rune
 
 The same small apps written with MyGo's native UI, [GPUI](https://www.gpui.rs),
 [nsh](https://github.com/longbridge/nsh) (native AppKit backend, pure Rust
-without JS) and [zgui](https://github.com/zortax/zgui), each through the usual
+without JS), [zgui](https://github.com/zortax/zgui) and
+[Rune](https://github.com/anomalyco/rune), each through the usual
 way of its framework. The website's
 [/benchmarks](https://mygo.egoist.dev/benchmarks) page shows `results.json`.
 

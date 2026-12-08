@@ -3,14 +3,8 @@ package ui
 import (
 	"testing"
 
-	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 )
-
-// keyRepeat sends key's auto-repeat, as a key held down sends it.
-func keyRepeat(tt *Tester, mods Modifiers, key Key) {
-	tt.send(platform.SurfaceEvent{Kind: platform.KeyPressed, Key: platform.Key(key), PhysicalKey: platform.Key(key), Mods: platform.Modifiers(mods), Repeat: true})
-}
 
 // The window's shortcut tells a key held down repeating from its first
 // press, and the element with the focus reads it from its keys.
@@ -29,8 +23,8 @@ func TestShortcutRepeatedInActions(t *testing.T) {
 			})
 	}, 100, 50)
 	tt.KeyPress(0, KeyDown)
-	keyRepeat(tt, 0, KeyDown)
-	keyRepeat(tt, 0, KeyRight)
+	tt.KeyRepeat(0, KeyDown)
+	tt.KeyRepeat(0, KeyRight)
 	tt.Key(0, KeyRight)
 	if len(window) != 2 || window[0] || !window[1] {
 		t.Fatalf("the window's shortcut saw repeats %v, want [false true]", window)
@@ -50,7 +44,7 @@ func TestOverlayShortcutRepeated(t *testing.T) {
 			})
 		})
 	}, 100, 50)
-	keyRepeat(tt, 0, KeyEscape)
+	tt.KeyRepeat(0, KeyEscape)
 	if len(seen) != 1 || !seen[0] {
 		t.Fatalf("the overlay saw repeats %v, want [true]", seen)
 	}

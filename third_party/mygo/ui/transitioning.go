@@ -4,6 +4,8 @@ package ui
 // transition moves them (Element.Transitioning).
 type transitionings struct {
 	list []*transitioning
+	// of is the live watch of each element, which asking again returns.
+	of map[nodeID]*transitioning
 }
 
 type transitioning struct {
@@ -24,11 +26,13 @@ type transitioning struct {
 //			settle()
 //		}
 //	})
+//
+// Asked again, as a binding asks each time it runs, it returns the same
+// reader, which tells what the last frame moved.
 func (el Element) Transitioning() Reader[bool] {
-	sig := NewSignal(false)
 	id := el.node()
 	if id == 0 {
-		return sig
+		return NewSignal(false)
 	}
 	e := el.c.e
 	v, _ := e.inMotion.(*transitionings)
@@ -37,8 +41,17 @@ func (el Element) Transitioning() Reader[bool] {
 		e.inMotion = v
 		e.afterFrame(func() { e.checkTransitioning(v) })
 	}
-	v.list = append(v.list, &transitioning{id: id, gen: e.n(id).gen, moving: sig})
-	return sig
+	gen := e.n(id).gen
+	if w := v.of[id]; w != nil && w.gen == gen {
+		return w.moving
+	}
+	w := &transitioning{id: id, gen: gen, moving: NewSignal(false)}
+	v.list = append(v.list, w)
+	if v.of == nil {
+		v.of = map[nodeID]*transitioning{}
+	}
+	v.of[id] = w
+	return w.moving
 }
 
 // checkTransitioning tells the elements whether they move, after a frame.
@@ -47,6 +60,9 @@ func (e *engine) checkTransitioning(v *transitionings) {
 	for _, w := range v.list {
 		n := e.n(w.id)
 		if n.gen != w.gen || n.flags&flagRemoved != 0 {
+			if v.of[w.id] == w {
+				delete(v.of, w.id)
+			}
 			continue
 		}
 		live = append(live, w)

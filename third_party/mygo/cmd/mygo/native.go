@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -45,6 +46,12 @@ type nativeBuild struct {
 	// frameworks are the dynamic frameworks and libraries its Swift
 	// package brings, which go next to it.
 	frameworks []string
+	// resources are the resource bundles of its Swift package and of the
+	// packages it uses (SwiftPM's <package>_<target>.bundle), which go in
+	// Resources beside the directory it goes in: an app's
+	// Contents/Resources, where Bundle.module and libraries that look
+	// beside their binary, as MLX does for its Metal shaders, find them.
+	resources []string
 	// key identifies what it was built from: its sources and those of the
 	// modules it uses.
 	key string
@@ -289,9 +296,28 @@ func isLocalPackage(dir string) bool {
 		!strings.Contains(dir+string(filepath.Separator), string(filepath.Separator)+"vendor"+string(filepath.Separator))
 }
 
+// swiftProducts returns what swift build put in binDir beside dylib that
+// goes with it: the dynamic frameworks and libraries its package brings,
+// and the resource bundles of its targets and of those it uses.
+func swiftProducts(binDir, dylib string) (frameworks, resources []string) {
+	entries, _ := os.ReadDir(binDir)
+	for _, e := range entries {
+		name := e.Name()
+		switch {
+		case strings.HasSuffix(name, ".framework") || strings.HasSuffix(name, ".dylib") && name != filepath.Base(dylib):
+			frameworks = append(frameworks, filepath.Join(binDir, name))
+		case strings.HasSuffix(name, ".bundle") && e.IsDir():
+			resources = append(resources, filepath.Join(binDir, name))
+		}
+	}
+	return frameworks, resources
+}
+
 // installLocal copies a build of a Swift library of the package in dir,
 // and the frameworks it brings, to where go run and go test find it: the
-// CLI's builds in the module (nativelib.LocalDir).
+// CLI's builds in the module (nativelib.LocalDir), and its resource
+// bundles to Resources beside them, as an app's Contents/Resources is
+// beside its Contents/Frameworks.
 func installLocal(dir string, b nativeBuild) error {
 	root, err := nativelib.ModuleRoot(dir)
 	if err != nil {
@@ -303,6 +329,26 @@ func installLocal(dir string, b nativeBuild) error {
 	}
 	for _, f := range append([]string{b.dylib}, b.frameworks...) {
 		if err := copyPath(f, filepath.Join(dst, filepath.Base(f))); err != nil {
+			return err
+		}
+	}
+	return copyBundles(b.resources, filepath.Join(filepath.Dir(dst), "Resources"))
+}
+
+// copyBundles copies resource bundles into dir, each anew.
+func copyBundles(bundles []string, dir string) error {
+	if len(bundles) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for _, r := range bundles {
+		dst := filepath.Join(dir, filepath.Base(r))
+		if err := os.RemoveAll(dst); err != nil {
+			return err
+		}
+		if err := copyPath(r, dst); err != nil {
 			return err
 		}
 	}
@@ -414,12 +460,7 @@ func buildSwiftProduct(dir, src, product, what string, args []string, key, goarc
 	if _, err := os.Stat(b.dylib); err != nil {
 		return nativeBuild{}, t.end(fmt.Errorf("%s: swift build made no %s: keep the product %s a dynamic library in Package.swift", what, filepath.Base(b.dylib), product), "")
 	}
-	entries, _ := os.ReadDir(binDir)
-	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".framework") || (strings.HasSuffix(e.Name(), ".dylib") && e.Name() != filepath.Base(b.dylib)) {
-			b.frameworks = append(b.frameworks, filepath.Join(binDir, e.Name()))
-		}
-	}
+	b.frameworks, b.resources = swiftProducts(binDir, b.dylib)
 	if !release {
 		if err := installLocal(dir, b); err != nil {
 			return nativeBuild{}, t.end(err, "")
@@ -467,7 +508,12 @@ func copyPath(src, dst string) error {
 		return err
 	}
 	if runtime.GOOS != "darwin" {
-		// Off macOS, the builds of go test are a library, no bundle.
+		// Off macOS, the builds of go test are a library, which a running
+		// program may have loaded, but an app for macOS made here takes
+		// the frameworks and bundles of published Swift builds.
+		if info, err := os.Stat(src); err == nil && info.IsDir() {
+			return copyResource(src, dst)
+		}
 		return replaceFile(src, dst)
 	}
 	out, err := exec.Command("ditto", src, dst).CombinedOutput()
@@ -487,6 +533,7 @@ func installNative(c *Config, app string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	res := filepath.Join(app, "Contents", "Resources")
 	for _, b := range c.native.builds {
 		for _, f := range append([]string{b.dylib}, b.frameworks...) {
 			dst := filepath.Join(dir, filepath.Base(f))
@@ -494,6 +541,14 @@ func installNative(c *Config, app string) error {
 				continue // another module brought it
 			}
 			if err := copyPath(f, dst); err != nil {
+				return err
+			}
+		}
+		for _, r := range b.resources {
+			if _, err := os.Stat(filepath.Join(res, filepath.Base(r))); err == nil {
+				continue // another module brought it
+			}
+			if err := copyBundles([]string{r}, res); err != nil {
 				return err
 			}
 		}
@@ -796,6 +851,23 @@ func hashNative(w io.Writer, c *Config) error {
 				return err
 			}
 			fmt.Fprintf(w, "%s\x00%d\x00%d\x00", f, info.Size(), info.ModTime().UnixNano())
+		}
+		for _, r := range b.resources {
+			// A bundle changes as its files do.
+			err := filepath.WalkDir(r, func(p string, d fs.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return err
+				}
+				info, err := d.Info()
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(w, "%s\x00%d\x00%d\x00", p, info.Size(), info.ModTime().UnixNano())
+				return nil
+			})
+			if err != nil {
+				return err
+			}
 		}
 	}
 	data, _ := json.Marshal([]any{c.native.info, c.native.entitlements})

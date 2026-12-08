@@ -179,10 +179,9 @@ func TestComboboxBaseNoMatches(t *testing.T) {
 	if tt.HasText("No matches found") || !tt.HasText("Times") {
 		t.Fatalf("ti shows %q", tt.Texts())
 	}
-	tt.Key(0, KeyDown)
 	tt.Key(0, KeyEnter)
-	if !slices.Equal(chosen, []string{"Times"}) && !slices.Equal(chosen, []string{"Optima"}) {
-		t.Errorf("Enter chose %q", chosen)
+	if !slices.Equal(chosen, []string{"Times"}) {
+		t.Errorf("Enter chose %q, not Times", chosen)
 	}
 	// A popup holding nothing but options hides without them.
 	empty.Set(false)
@@ -631,5 +630,34 @@ func TestSelectBaseSetOpen(t *testing.T) {
 	}
 	if tt.Focused("size") {
 		t.Error("Tab left the focus on the trigger")
+	}
+}
+
+// TestComboboxBaseHighlightsFirstAsTyped: as in 0.11, typing in a
+// ComboboxBase highlights its first option, for Enter to choose, also
+// when the options are made without For and the popup first shows for
+// the typing (#3047).
+func TestComboboxBaseHighlightsFirstAsTyped(t *testing.T) {
+	text := NewSignal("")
+	var cb *ComboboxParts
+	tt := NewTester(func() {
+		cb = ComboboxBase(text)
+		cb.Input.Label("Fruit")
+		cb.Popup(func(panel Element) {
+			for _, f := range []string{"apple", "apricot"} {
+				cb.Item(f).Label(f).Children(func() { Text(f) })
+			}
+		})
+	}, 400, 300)
+	if err := tt.Focus("Fruit"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("ap")
+	if v, ok := cb.Highlighted(); !ok || v != "apple" || !tt.Checked("apple") {
+		t.Fatalf("typing highlighted %q, %v", v, ok)
+	}
+	tt.Key(0, KeyEnter)
+	if text.Peek() != "apple" || cb.Open() {
+		t.Errorf("Enter left the text %q, the options open %v", text.Peek(), cb.Open())
 	}
 }

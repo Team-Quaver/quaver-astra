@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/ebitengine/purego v0.11.1
-	github.com/egoist/mygo v1.0.0-beta.4
+	github.com/egoist/mygo v1.0.0-beta.6
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/jixunmoe-go/qrc v0.0.0-20230917162828-866e996416b0
 	github.com/team-quaver/liino v0.0.0-00010101000000-000000000000
@@ -50,6 +50,9 @@ replace github.com/bnema/purego => ./third_party/purego-shim
 // MyGo Linux GtkGLArea render callbacks must stay on the native thread that
 // owns the current OpenGL context; see third_party/mygo/internal/linux/surface.go.
 //
-// 固定到 1.0.0-beta.4：commit 12323e4996822ab48ca39cf56a5913c7936841aa。
-// 第三方源码随仓库分发，团队补丁见 mygo-team-patches.diff。
+// 固定到 1.0.0-beta.6：commit 5762a626949accfbaa42a811c9313c00acd76139。
+// 第三方源码随仓库分发，团队补丁见 mygo-team-patches.diff；其中另回移了
+// 上游 PR #3077（d809073895a6d7482c42f92f4f8b42255f55434f，Linux 滚轮按
+// GDK 增量滚动）与 PR #3012（f8aa1df631e8c3d6eab60b6ab8102e2be90e5ebc，
+// Vulkan 改在 GTK 合成所用的首个 GPU 上绘制）。
 replace github.com/egoist/mygo => ./third_party/mygo

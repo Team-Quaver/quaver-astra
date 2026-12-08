@@ -119,7 +119,6 @@ func (a *App) localCacheStatusRow(t *ui.Theme) {
 	enabled := a.Conf.Bool(localCacheKey, false)
 	a.prefRow("本地音乐缓存", func() bool { return enabled }, a.setLocalCacheEnabled)
 
-	// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Text("缓存按账号隔离并加密保存；关闭后不再命中或写入缓存，已有缓存可手动清理。").
 		Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 
@@ -135,20 +134,16 @@ func (a *App) localCacheStatusRow(t *ui.Theme) {
 		st.at = time.Now()
 	}
 	cur := st.status
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if enabled || cur.Items > 0 {
 		limitMB := float64(cur.LimitBytes) / (1 << 20)
 		if limitMB <= 0 {
 			limitMB = cacheDefaultLimitMB
 		}
-		// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Textf("已缓存 %d 首，占用 %.0f MiB（上限 %.0f MiB）。", cur.Items,
 			float64(cur.Bytes)/(1<<20), limitMB).
 			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if st.notice != "" {
-		// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text(st.notice).Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 	}
 	if enabled {
@@ -199,10 +194,10 @@ func (a *App) localCacheLimitRow(t *ui.Theme) {
 		st := &a.settings.localCache
 		if st.limitSel == nil {
 			st.limitSel = ui.NewSignal(label)
-		} else if st.limitSel.Peek() != label {
-			st.limitSel.Set(label)
 		}
-		sel := ui.Select(st.limitSel, []string{
+		open := a.selectOpen("localCacheLimit")
+		defer a.watchSelectClose(open)
+		sel := ui.SelectOpen(st.limitSel, open, []string{
 			limits[0].label, limits[1].label, limits[2].label, limits[3].label,
 			limits[4].label, limits[5].label, limits[6].label, limits[7].label,
 		}).Style(s.Width(220))
@@ -237,9 +232,7 @@ func (a *App) localCacheDirRow(t *ui.Theme) {
 	custom := MusicCacheRoot(a.Conf)
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
 		ui.Text("缓存位置").Style(s.FontSize(fz(13)), s.Grow(1))
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.moving {
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text("搬家中…").Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
 		} else {
 			plainBtn("更改位置…", func() { a.pickLocalCacheDir() })
@@ -248,10 +241,8 @@ func (a *App) localCacheDirRow(t *ui.Theme) {
 			plainBtn("恢复默认", func() { a.applyLocalCacheDir("") })
 		}
 	})
-	// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Text(localCacheDirLabel(st.status.Dir, custom)).
 		Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
-	// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Text("缓存是可再生数据，默认放在系统缓存目录（Linux XDG_CACHE_HOME、macOS 用户资源库 Caches），不随配置目录备份；换位置时已有缓存会一起搬过去。").
 		Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(3))
 }

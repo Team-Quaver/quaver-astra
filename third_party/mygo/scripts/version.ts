@@ -27,7 +27,6 @@ const cliDocs = [
   "docs/getting-started.md",
   "docs-zh/cli.md",
   "docs-zh/getting-started.md",
-  "website/src/routes/{-$lang}/index.tsx",
 ];
 const cliDocVersion = /(github\.com\/egoist\/mygo\/cmd\/mygo@)(latest|v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]*[0-9A-Za-z])?)/g;
 

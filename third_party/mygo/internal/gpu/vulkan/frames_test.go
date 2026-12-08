@@ -372,3 +372,66 @@ func TestOffscreenFreesImages(t *testing.T) {
 		t.Errorf("%d images kept after %d frames each with a new one", n, frames)
 	}
 }
+
+// TestOpaqueBeforeItsPipeline: the first frame of opaque cores waits for no
+// general pipeline writing them, the largest the driver compiles: it draws
+// them blended over, the same pixels, while that one is made.
+func TestOpaqueBeforeItsPipeline(t *testing.T) {
+	syncPipelines = false
+	defer func() { syncPipelines = true }()
+	var held []func()
+	goLater = func(f func()) { held = append(held, sync.OnceFunc(f)) }
+	defer func() { goLater = func(f func()) { go f() } }()
+	o := offscreen(t)
+	t.Cleanup(func() { // before Release, which waits for them
+		for _, f := range held {
+			f()
+		}
+	})
+	d := o.r.d
+	// As a device with no cache starts: no opaque general pipeline yet,
+	// though an earlier test made one.
+	d.mu.Lock()
+	stash := map[pipeKey]uintptr{}
+	for k, p := range d.pipelines {
+		if k.classes == general && k.mode == blendNone {
+			stash[k] = p
+			delete(d.pipelines, k)
+		}
+	}
+	d.mu.Unlock()
+	d.warmer.mu.Lock()
+	d.warmer.opaque = nil
+	d.warmer.mu.Unlock()
+	t.Cleanup(func() {
+		d.mu.Lock()
+		for k, p := range stash {
+			if q := d.pipelines[k]; q != 0 && q != p {
+				call(d.vk.destroyPipeline, d.dev, q, 0)
+			}
+			d.pipelines[k] = p
+		}
+		d.mu.Unlock()
+	})
+
+	s := gputest.OpaqueScene(640, 480)
+	first := render(t, o, s)
+	k := pipeKey{format: o.r.cur.format, classes: general, cont: true, mode: blendNone}
+	if coresBlend(k.format) {
+		t.Skip("this format blends its opaque cores anyway")
+	}
+	if d.made(k) {
+		t.Fatal("the first frame waited for the opaque general pipeline")
+	}
+	if len(held) != 1 {
+		t.Fatalf("%d pipelines asked for in the background, want the opaque general one", len(held))
+	}
+	held[0]()
+	if !d.made(k) {
+		t.Fatal("the background did not make the opaque general pipeline")
+	}
+	if then := render(t, o, s); !bytes.Equal(first, then) {
+		t.Errorf("%d bytes differ between opaque cores blended over and written", differing(first, then))
+	}
+	gputest.Compare(t, "vulkan-opaque-before-pipeline", first, s.Width*4, s)
+}

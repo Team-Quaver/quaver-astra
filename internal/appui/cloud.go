@@ -81,7 +81,6 @@ func (a *App) cloudView() {
 	a.pageEnter(ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14))).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
 			ui.Text("音乐网盘").Style(style.FontSize(fz(24)), style.FontWeight(800))
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if n := st.stats.Total; n > 0 {
 				ui.Textf("%d 个文件", n).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
 			}
@@ -104,12 +103,10 @@ func (a *App) cloudView() {
 		// 微云 MCP 令牌是独立授权：QQ 登录只决定列表，播放还需要它。
 		a.cloudAuthPanel(st)
 
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.loading && !st.loaded {
 			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
 			return
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.err != "" {
 			ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(12))
 			linkButton("重试", func() {
@@ -117,7 +114,6 @@ func (a *App) cloudView() {
 			})
 			return
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(st.items) == 0 {
 			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(48)).Children(func() {
 				ui.Icon(Icons["cloud"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted))
@@ -134,7 +130,6 @@ func (a *App) cloudView() {
 
 // cloudNotice 是一条带动作的提示。
 func (a *App) cloudNotice(msg, action string, fn func()) {
-	// TODO(mygo 1.0): .Style(style.Background(style.Palette.SurfaceHover.Alpha(0.55))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Row().Style(style.Width(style.Fill), style.Padding(12, 14), style.Radius(10), style.Background(style.Palette.
 		SurfaceHover.Alpha(0.55)), style.Align(style.Center), style.Gap(10)).Children(func() {
 		ui.Text(msg).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted), style.Grow(1))
@@ -213,7 +208,6 @@ func (a *App) cloudAuthPanel(st *cloudState) {
 		}()
 	}
 
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if st.status.Configured {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
 			ui.Icon(Icons["cloud"]).Style(style.FontSize(fz(14)), style.TextColor(style.Palette.Accent))
@@ -239,7 +233,6 @@ func (a *App) cloudAuthPanel(st *cloudState) {
 		return
 	}
 
-	// TODO(mygo 1.0): .Style(style.Background(style.Palette.SurfaceHover.Alpha(0.5))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.Padding(14), style.Radius(10), style.Background(style.Palette.
 		SurfaceHover.Alpha(0.5)), style.BorderWidth(1), style.BorderColor(style.Palette.
 		Border)).Children(func() {
@@ -249,18 +242,15 @@ func (a *App) cloudAuthPanel(st *cloudState) {
 
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			primaryBtn("打开授权页面", func() { a.startWeiyunAuth(st) })
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if st.authPolling {
 				ui.Spinner()
 				ui.Text("等待网页确认…").Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted))
 			}
 		})
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !st.authExpires.IsZero() && time.Now().Before(st.authExpires) {
 			ui.Text("授权码有效期至 "+st.authExpires.Local().Format("15:04:05")).
 				Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted))
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.authMsg != "" {
 			ui.Text(st.authMsg).Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted), style.MaxLines(2))
 		}
@@ -269,7 +259,6 @@ func (a *App) cloudAuthPanel(st *cloudState) {
 		ui.Text("已有令牌？直接粘贴保存。").
 			Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted))
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep st.tokenDraft in a *ui.Signal and pass it
 			in := ui.TextInput(st.draft())
 			in.Placeholder("粘贴微云 MCP 令牌")
 			in.Label("微云令牌")
@@ -371,7 +360,6 @@ func (a *App) saveWeiyunToken(st *cloudState) {
 
 func (a *App) cloudScrapeLine(st *cloudState) {
 	sc := st.scrape
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if sc.Running {
 		done := sc.Processed
 		total := sc.Total
@@ -388,13 +376,11 @@ func (a *App) cloudScrapeLine(st *cloudState) {
 		})
 		return
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if st.stats.Scraped > 0 || st.stats.WithCover > 0 || st.stats.WithLyric > 0 {
 		ui.Textf("已刮削 %d · 有封面 %d · 有歌词 %d · 可播 %d",
 			st.stats.Scraped, st.stats.WithCover, st.stats.WithLyric, st.stats.Playable).
 			Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted))
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if sc.LastError != "" {
 		ui.Text("上次刮削："+sc.LastError).Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted), style.MaxLines(2))
 	}
@@ -569,9 +555,7 @@ func (a *App) cloudBadge(t *ui.Theme, it backend.CloudItem) {
 	if label == "" {
 		return
 	}
-	// TODO(mygo 1.0): .Style(style.BorderWidth(fg.Alpha(0.45))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Row().Style(style.Padding(2, 8), style.Radius(999), style.BorderWidth(1), style.BorderColor(fg.Alpha(0.45)), style.Margin(0, 6, 0, 0)).Children(func() {
-		// TODO(mygo 1.0): .Style(style.TextColor(fg)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text(label).Style(style.FontSize(fz(10.5)), style.FontWeight(700), style.TextColor(fg))
 	})
 }
@@ -666,7 +650,7 @@ func (a *App) cloudCoverURL(it backend.CloudItem, size int) string {
 // 后续自动刮削不再覆盖。
 func (a *App) cloudEditDialog(st *cloudState) {
 	ed := &st.edit
-	if !ed.open.Get() {
+	if ed.open == nil || !ed.open.Get() {
 		return
 	}
 

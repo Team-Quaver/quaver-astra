@@ -67,10 +67,11 @@ func TestSplashSkip(t *testing.T) {
 	if _, found := tester.Find("启动画面"); !found {
 		t.Fatal("应找到启动画面层")
 	}
+	before := app.splashAt
 	tester.Key(0, ui.KeyEscape)
 	tester.Frame()
-	if got := splashTestNow.Sub(app.splashAt); got < splashFadeDelay {
-		t.Fatalf("Escape 跳过后时钟应在淡出起点，实际已过 %v", got)
+	if before.Sub(app.splashAt) < 2*time.Second {
+		t.Fatalf("Escape 没有把启动时钟拨到淡出起点：只早了 %v", before.Sub(app.splashAt))
 	}
 }
 
@@ -121,7 +122,7 @@ func TestSplashShots(t *testing.T) {
 }
 
 func TestSplashThemeModes(t *testing.T) {
-	app, _ := testApp(t)
+	app := newTestApp(t)
 	tester := ui.NewTester(func() {
 		c := ui.Current()
 		app.splashAt = c.Now().Add(-3500 * time.Millisecond)
@@ -166,7 +167,6 @@ func TestSplashPaletteContrastAndLogo(t *testing.T) {
 			t.Errorf("dark=%v 手写字/星星对比度=%.2f，期望至少 3", dark, ratio)
 		}
 		im := ui.Render(func() {
-			// TODO(mygo 1.0): .Background(p.bg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.bg)).Children(func() {
 				ui.Image(p.logo).Style(s.Width(512), s.Height(512))
 			})

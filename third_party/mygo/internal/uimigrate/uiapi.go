@@ -241,6 +241,13 @@ var uiMethods = set(
 	"WindowToLocal",
 )
 
+// elementReaders are Element's methods taking nothing and returning a value that is not an element.
+var elementReaders = set(
+	"AttachedPlacement", "Bounds", "FocusVisible", "FocusWithin", "Focused", "ID",
+	"LayoutBounds", "SelectedTexts", "Selecting", "Shown", "Size", "Transitioning",
+	"Truncated", "Valid",
+)
+
 // elementFuncs are the functions of package ui returning an element or its parts.
 var elementFuncs = set(
 	"Accordion", "AccordionBase", "AccordionItem", "Autocomplete", "Avatar", "BackButton",
@@ -269,9 +276,17 @@ var contextMethods = set(
 	"DisableAnimations", "FocusTakesText", "Instant", "KeyDown", "KeysDown", "Locale",
 	"Modifiers", "NativeGlassSupported", "Now", "OpenURL", "OpenURLThen", "Post",
 	"Preferences", "Region", "Root", "SafeArea", "SetMenuPresentation", "SetTheme",
-	"SetThemes", "SetTooltipStyle", "SetZoom", "ShapeText", "ShortcutRepeated", "Size",
-	"TextSystem", "Theme", "TitleBar", "Toast", "ToastAction", "Vibrancy", "WindowActive",
-	"WindowHidden", "WriteClipboard", "WriteClipboardThen", "Zoom",
+	"SetThemes", "SetTooltipStyle", "SetZoom", "ShapeRichText", "ShapeText",
+	"ShortcutRepeated", "Size", "TextSystem", "Theme", "TitleBar", "Toast", "ToastAction",
+	"Vibrancy", "WindowActive", "WindowHidden", "WriteClipboard", "WriteClipboardThen",
+	"Zoom",
+)
+
+// pointerFuncs are the functions of package ui taking a pointer to what is not a signal: &x given them is what they take.
+var pointerFuncs = set(
+	"Animate", "Avatar", "BackButton", "ForwardButton", "Meter", "Reconcile",
+	"ReconcileByIndex", "Refresh", "SidebarItem", "TextAreaBuffer", "TextAreaBufferBase",
+	"TextInputBuffer", "TextInputBufferBase", "Video",
 )
 
 // stylesElsewhere are 0.x's style methods that some elements of 1.0 have

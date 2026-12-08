@@ -65,7 +65,7 @@ func (c *Context) SetZoom(z float32) { c.e.setZoom(z) }
 // Zoom returns the zoom SetZoom set, 1 for none. A binding, memo or effect
 // reading it runs again when it changes.
 func (c *Context) Zoom() float32 {
-	readChanges(&c.e.zoomSig)
+	readWindowValue(&c.e.zoomSig)
 	return c.e.zoomFactor()
 }
 

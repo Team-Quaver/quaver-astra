@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"slices"
 	"sync"
 	"unsafe"
+	"weak"
 
 	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/internal/i18nlink"
@@ -26,8 +28,10 @@ import (
 var (
 	languageChanged func()
 	lastLanguage    string
-	// views are the windows following the language.
-	views []*engine
+	// views are the windows following the language. They hold them
+	// weakly: a Tester, which no one closes, goes once unreachable
+	// (#2979).
+	views []weak.Pointer[engine]
 	// translated reports whether the app registered catalogs, whose
 	// language may change.
 	translated = i18nlink.Translated.Load
@@ -45,8 +49,11 @@ func followLanguage(e *engine) {
 		i18nlink.Said.Store(&said)
 		sayAgain = again
 	}
-	views = append(views, e)
+	views = append(slices.DeleteFunc(views, viewGone), weak.Make(e))
 }
+
+// viewGone reports whether the window v pointed to was collected.
+func viewGone(v weak.Pointer[engine]) bool { return v.Value() == nil }
 
 // saidMessage is a message said in the language the app shows (i18n.Say):
 // the string, by where its bytes are, and the function saying it again,
@@ -122,8 +129,8 @@ func again(s string) func() string {
 // it opens in.
 func bodyReadLanguage(o *reactive.Owner) {
 	top := o.Root()
-	for _, e := range views {
-		if e.owner == top {
+	for _, v := range views {
+		if e := v.Value(); e != nil && e.owner == top {
 			e.langInBody = true
 		}
 	}
@@ -143,12 +150,10 @@ func (e *engine) tellLanguage(tag string) {
 //
 //go:noinline
 func (e *engine) stopLanguage() {
-	for i, v := range views {
-		if v == e {
-			views = append(views[:i], views[i+1:]...)
-			break
-		}
-	}
+	views = slices.DeleteFunc(views, func(v weak.Pointer[engine]) bool {
+		w := v.Value()
+		return w == nil || w == e
+	})
 }
 
 // focusPath is where an element is in a window's tree: the layer it is

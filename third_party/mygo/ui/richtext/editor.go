@@ -260,7 +260,7 @@ func build(c *ui.Context, doc *Document, options []EditorOptions, styled bool) u
 	if len(options) > 0 {
 		ed.opts = options[0]
 	}
-	ed.setLook()
+	ui.Untrack(ed.setLook) // and again as paragraphs are measured
 	doc.lock()
 	doc.unlock()
 	ed.text, ed.version, ed.selVersion = doc.text, doc.version, doc.selVersion

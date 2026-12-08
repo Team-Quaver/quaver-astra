@@ -50,9 +50,10 @@ func toolbarLooksOf() *toolbarLooks {
 //
 // Controls that do not fit go, from the last, into a menu at its end,
 // where choosing one clicks it: a toggle's item is checked while it is
-// on, a menu button's opens its menu as a submenu, and a split button
-// has its two, the action and its menu; a group of controls, as a
-// ToggleGroup, is set apart by separators.
+// on, a menu button's opens its menu as a submenu, a MenuBase's opens
+// the app's menu below the overflow button, and a split button has its
+// two, the action and its menu; a group of controls, as a ToggleGroup,
+// is set apart by separators.
 //
 //	ui.Toolbar(func() {
 //		ui.Button("Bold").OnClick(app.bold)
@@ -183,6 +184,34 @@ type hid struct {
 // hides reports whether the toolbar still hides h.
 func (tb *toolbar) hides(h hid) bool {
 	return tb.e.alive(h.id, h.gen) && tb.e.overHidden(h.id)
+}
+
+// overflowOf returns the overflow button of the toolbar that hid id, or
+// the control id is in, as it did not fit, while the button shows: 0 when
+// id is not in such a control, or is hidden besides.
+func (e *engine) overflowOf(id nodeID) nodeID {
+	for ; id != 0; id = e.n(id).parent {
+		n := e.n(id)
+		if n.flags&flagHidden == 0 {
+			continue
+		}
+		if !e.overHidden(id) {
+			return 0
+		}
+		for t := n.parent; t != 0; t = e.n(t).parent {
+			if x := e.ext[t]; x != nil {
+				if tb, ok := x.widget.(*toolbar); ok {
+					m := tb.more.node()
+					if m != 0 && e.shown(m) && slices.Contains(tb.over, hid{id, n.gen}) {
+						return m
+					}
+					return 0
+				}
+			}
+		}
+		return 0
+	}
+	return 0
 }
 
 // show shows again the controls the toolbar hid, and hides its overflow

@@ -697,6 +697,26 @@
   "@dayPeriod": {
     "description": "Names the part of a time field that says AM or PM to assistive technology, after the field's label."
   },
+  "hour": "Hour",
+  "@hour": {
+    "description": "Names the wheel of a phone's date or time picker that chooses the hour, to assistive technology."
+  },
+  "minute": "Minute",
+  "@minute": {
+    "description": "Names the wheel of a phone's date or time picker that chooses the minute, to assistive technology."
+  },
+  "month": "Month",
+  "@month": {
+    "description": "Names the wheel of a phone's date or time picker that chooses the month, to assistive technology."
+  },
+  "day": "Day",
+  "@day": {
+    "description": "Names the wheel of a phone's date or time picker that chooses the day of the month, to assistive technology."
+  },
+  "year": "Year",
+  "@year": {
+    "description": "Names the wheel of a phone's date or time picker that chooses the year, to assistive technology."
+  },
   "richText": "Rich text",
   "@richText": {
     "description": "Names a rich text editor to assistive technology when the app gives it no label."

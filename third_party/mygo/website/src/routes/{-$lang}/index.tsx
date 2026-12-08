@@ -439,7 +439,7 @@ function Home() {
             </div>
             <p className="text-sm leading-6 text-muted-foreground">
               {t("Or native UI, with Go alone:")}{" "}
-              <code className="font-mono text-[13px] break-all text-foreground">go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.4 init -template native my-app</code>
+              <code className="font-mono text-[13px] break-all text-foreground">{`go run github.com/egoist/mygo/cmd/mygo@v${__MYGO_VERSION__} init -template native my-app`}</code>
             </p>
           </section>
         </div>

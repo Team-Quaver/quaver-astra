@@ -129,3 +129,20 @@ func TestHomeQuickNavRadioReturnsToTop(t *testing.T) {
 		t.Fatalf("回到顶部时路由被切到了 %q", app.Router.Path())
 	}
 }
+
+// TestHomeQuickNavGripClickOpens：点右侧把手也要打开目录，并且点击给的
+// 停留时间要够指针移进去（不能 420ms 就收）。回归：OnClick 只改普通字段
+// 不 invalidate，真实窗口里点了完全没反应。
+func TestHomeQuickNavGripClickOpens(t *testing.T) {
+	app, tester := homeNavApp(t)
+	grip := mustFind(t, tester, "快捷跳转")
+	tester.ClickAt(ui.Point{X: grip.X + grip.W/2, Y: grip.Y + grip.H/2})
+	tester.MoveTo(ui.Point{X: 200, Y: 200})
+	tester.Advance(1 * time.Second)
+	if !app.home.navShown {
+		t.Fatal("点击把手后目录没有保持展开")
+	}
+	if _, ok := tester.Find("跳转到排行榜"); !ok {
+		t.Fatalf("点击把手后目录没有出现；当前帧文本：%v", tester.Texts())
+	}
+}

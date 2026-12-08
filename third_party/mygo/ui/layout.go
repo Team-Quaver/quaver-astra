@@ -62,8 +62,12 @@ rounds:
 	}
 	// The layers after the view, which they may be placed by, settled as
 	// the view is: a virtual container in one places its rows again.
-	for _, l := range e.layers {
-		if l.ghost {
+	// Laying one out may close others, as a virtual list retiring a row
+	// whose menu is open: the layers are those open as the loop starts,
+	// less those closed since (#2976).
+	var buf [8]*layer
+	for _, l := range append(buf[:0], e.layers...) {
+		if l.ghost || !l.open {
 			continue
 		}
 		var saved Stats
@@ -72,6 +76,9 @@ rounds:
 		}
 		e.layoutLayer(l)
 		for range 4 {
+			if !l.open {
+				break
+			}
 			r := e.n(l.root)
 			if layoutDirty(r) {
 				e.layoutLayer(l)

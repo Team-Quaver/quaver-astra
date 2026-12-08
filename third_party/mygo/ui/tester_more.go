@@ -16,7 +16,7 @@ type TesterOptions struct {
 	// Dark starts in the dark appearance (SetDark).
 	Dark bool
 	// ReduceMotion starts with the desktop asking for less motion
-	// (SetReduceMotion).
+	// (SetReduceMotion), as Preferences.ReduceMotion does: either asks.
 	ReduceMotion bool
 	// Now is the time the Tester's clock starts at, which only Advance
 	// moves: the same in every run, so that a drawing that reads the time
@@ -46,7 +46,9 @@ func NewTesterWith(view func(), width, height float32, o TesterOptions) *Tester 
 	if o.Dark {
 		e.setTheme(darkTheme)
 	}
-	e.reduceMotion = o.ReduceMotion
+	if o.ReduceMotion {
+		e.reduceMotion = true
+	}
 	mountTester(e, view)
 	t.Frame()
 	return t

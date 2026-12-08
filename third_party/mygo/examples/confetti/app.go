@@ -15,9 +15,9 @@ type app struct {
 	emitters []*emitter
 	// air is how many pieces are in the air, as the corner tells.
 	air *ui.Signal[int]
-	// still tells that the desktop asks for less motion, as the last
-	// throw found: nothing flies.
-	still *ui.Signal[bool]
+	// still tells that the desktop asks for less motion, following its
+	// settings: nothing flies.
+	still *ui.Memo[bool]
 	// pressed is where the stage was last pressed, in the window.
 	pressed ui.Point
 	// The stage's options, as its sliders set them.
@@ -253,7 +253,7 @@ var (
 
 func (a *app) view() {
 	a.c = ui.Current()
-	a.still = ui.NewSignal(a.c.Preferences().ReduceMotion)
+	a.still = ui.NewMemo(func() bool { return a.c.Preferences().ReduceMotion })
 	a.loop = ui.OnFrame(a.tick)
 	a.loop.Stop()
 	ui.Column().Style(page).Children(func() {
@@ -300,12 +300,8 @@ func (a *app) view() {
 }
 
 // calm reports whether things may fly: not while the desktop asks for
-// less motion, which it notes.
-func (a *app) calm() bool {
-	still := a.c.Preferences().ReduceMotion
-	a.still.Set(still)
-	return !still
-}
+// less motion.
+func (a *app) calm() bool { return !a.still.Get() }
 
 // tick moves the confetti on to the frame's time: the demos that throw
 // confetti for a while throw more, and bursts that faded away go. It runs

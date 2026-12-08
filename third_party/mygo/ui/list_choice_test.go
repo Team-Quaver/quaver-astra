@@ -345,3 +345,58 @@ func TestListRowPressedWithoutChoosing(t *testing.T) {
 		t.Errorf("released: row %d reports the press", pressed)
 	}
 }
+
+// TestListSelectKeyNoRowHas: a Select holding a key no row has, the
+// documented none chosen, is looked for once per change of the items or
+// of the key, not on every frame that sends assistive technology a tree
+// or every key the list sees (#3048).
+func TestListSelectKeyNoRowHas(t *testing.T) {
+	const n = 10_000
+	items := NewSignalFunc(make([]int, n), nil)
+	for i := range items.Peek() {
+		items.Peek()[i] = i + 1
+	}
+	calls := 0
+	sel := NewSignal(0) // no row has the key 0: none chosen
+	var l *ListElement[int, int]
+	tt := NewTester(func() {
+		l = List(items, func(i int) int { calls++; return i }, func(i int, r ListRow) {
+			Text("row")
+		}).RowHeight(20).Select(sel).Label("rows").Style(style.Grow(1))
+	}, 400, 300)
+	tt.Key(0, KeyTab) // the list takes the focus
+	tt.UseScreenReader()
+	tt.Frame()
+	scroll := func() int {
+		calls = 0
+		tt.Scroll(Point{X: 200, Y: 150}, 0, 20)
+		return calls
+	}
+	key := func() int {
+		calls = 0
+		tt.Key(0, KeyF5) // a key the list does not take
+		return calls
+	}
+	scroll()
+	if c := scroll(); c > 100 {
+		t.Errorf("a frame with none chosen called key %d times", c)
+	}
+	if c := key(); c > 100 {
+		t.Errorf("a key with none chosen called key %d times", c)
+	}
+	// Another key no row has is looked for once.
+	sel.Set(-1)
+	tt.Frame()
+	scroll()
+	if c := scroll(); c > 100 {
+		t.Errorf("a frame with another key no row has called key %d times", c)
+	}
+	// Items that come to have the key choose it.
+	list := slices.Clone(items.Peek())
+	list[n/2] = -1
+	items.Set(list)
+	tt.Frame()
+	if i, ok := l.ch.cursor(); !ok || i != n/2 {
+		t.Errorf("the items that came to have the key: cursor %d, %v", i, ok)
+	}
+}

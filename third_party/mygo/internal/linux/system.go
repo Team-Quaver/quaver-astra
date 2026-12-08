@@ -62,6 +62,9 @@ func initSystemCallbacks() {
 	settings := gtkSettingsGetDefault()
 	connect(settings, "notify::gtk-theme-name", cbThemeChanged, 0)
 	connect(settings, "notify::gtk-font-name", cbThemeChanged, 0) // Theme.UIFont
+	// The button layout GTK 3 had where GTK 4 has close alone, before
+	// any window or listener of the layout.
+	followButtonLayout(settings)
 	connect(settings, "notify::gtk-decoration-layout", cbDecorationLayout, 0)
 	connect(settings, "notify::gtk-application-prefer-dark-theme", cbThemeChanged, 0)
 	connect(settings, "notify::gtk-enable-animations", cbThemeChanged, 0) // Theme.Preferences

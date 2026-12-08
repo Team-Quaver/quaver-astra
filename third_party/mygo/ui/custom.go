@@ -198,7 +198,9 @@ func (el Element) MeasureWithin(maxW, maxH float32) (w, h float32) {
 // Remove takes the element and what is inside it out of the window, as a
 // Placer does with the children leaving its view. Its Elements no longer
 // do anything; what its children closures made with bindings is
-// disposed with it when it was made in a Show, For or Dynamic.
+// disposed with it when it was made in a Show, For or Dynamic. A Show,
+// For, Dynamic or List inside it stops, with what it made, as what it
+// follows next changes.
 func (el Element) Remove() {
 	if id := el.node(); id != 0 {
 		el.c.e.remove(id)

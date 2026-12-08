@@ -59,7 +59,10 @@ func TestWindowRedirectionBitmap(t *testing.T) {
 	}
 }
 
-func TestTransparentWebWindowSuppressesNativeFramePainting(t *testing.T) {
+// TestTransparentWindowSuppressesNativeFramePainting checks which windows
+// paint no frame of DWM or GDI over their content: transparent, frameless,
+// shadowless ones, showing a page or native UI (#3010).
+func TestTransparentWindowSuppressesNativeFramePainting(t *testing.T) {
 	for _, test := range []struct {
 		name        string
 		transparent bool
@@ -73,7 +76,8 @@ func TestTransparentWebWindowSuppressesNativeFramePainting(t *testing.T) {
 		{"opaque frameless window", false, true, false, false, "", false},
 		{"transparent framed window", true, false, false, false, "", false},
 		{"transparent window with shadow", true, true, true, false, "", false},
-		{"transparent native UI", true, true, false, true, "", false},
+		{"transparent native UI", true, true, false, true, "", true},
+		{"transparent native UI with shadow", true, true, true, true, "", false},
 		{"transparent material window", true, true, false, false, "acrylic", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

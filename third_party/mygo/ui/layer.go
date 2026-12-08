@@ -530,12 +530,21 @@ func (e *engine) anchorRect(l *layer) (Rect, bool) {
 		}
 		return l.at, true
 	}
-	if !e.alive(l.anchor, l.anchorGen) || !e.anchorShown(l.anchor) {
+	a := nodeID(0)
+	if e.alive(l.anchor, l.anchorGen) {
+		a = l.anchor
+		if !e.anchorShown(a) {
+			// A menu button a toolbar hid opens its menu below the
+			// toolbar's overflow button, which holds it.
+			a = e.overflowOf(a)
+		}
+	}
+	if a == 0 {
 		gone()
 		// Where the anchor was when last seen.
 		return l.at, e.n(l.root).laid
 	}
-	l.at = e.shownBox(l.anchor)
+	l.at = e.shownBox(a)
 	return l.at, true
 }
 

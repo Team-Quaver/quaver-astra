@@ -98,6 +98,8 @@ func (a *App) advanceLyricFollow() {
 	if !a.npFollowPause.IsZero() {
 		switch {
 		case !now.Before(a.npFollowPause):
+			// Either clock's end releases the pause: clear both, so the wall
+			// copy cannot keep the page paused after the frame clock did.
 			a.npFollowPause = time.Time{}
 			a.npFollowPauseWall = time.Time{}
 			a.npPauseWake = time.Time{}
@@ -105,7 +107,6 @@ func (a *App) advanceLyricFollow() {
 			a.npResume = true
 		case a.npPauseWake != a.npFollowPause:
 			a.npPauseWake = a.npFollowPause
-			// TODO(mygo 1.0): c.After(d, a.invalidate) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 			c.After(a.npFollowPause.Sub(now), a.invalidate)
 		}
 		// 墙钟副本也可能先到（测试的假时钟不走，time.Now 走）。两者任一
@@ -192,7 +193,6 @@ func (a *App) followLyricRowAt(row ui.Element, line int) {
 	if f.pending {
 		f.seen = true
 	}
-	a.npResume = false // 当前句建出来了：走正常缓动，不需要淡入兜底
 	rr, lr := row.LayoutBounds(), a.npListRect
 	if rr.H <= 0 || lr.H <= 0 {
 		// 这一行还没布局：等它的 Effect 在布局后重试。
@@ -230,6 +230,11 @@ func (a *App) followLyricRowAt(row ui.Element, line int) {
 		f.from = a.npScroll.Y()
 		f.to = to
 		f.start = c.Now()
+		// 静默期结束、用户已经滚得很远时，跟着动画走回去会像被硬拽：
+		// 让这一跳淡入，而不是把整页歌词瞬间换掉。
+		if a.npResume {
+			a.npResume, a.npSnapAt = false, c.Now()
+		}
 		// 下一帧由我们自己排：视图不再每帧重建，不排就没人推进这条
 		// 动画（换行后的歌词会停在起点）。
 		a.animationFrame()

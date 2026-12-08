@@ -114,6 +114,34 @@ func TestTesterHasText(t *testing.T) {
 	}
 }
 
+// An input the app labels as its placeholder reads is named by the app,
+// whichever it was given first: Texts lists its label, as before 1.0,
+// and a placeholder that changes leaves it.
+func TestLabelLikeThePlaceholder(t *testing.T) {
+	hint := NewSignal("Search")
+	tt := NewTester(func() {
+		TextInput(NewSignal("")).Placeholder("Name").Label("Name")
+		mail := TextInput(NewSignal(""))
+		mail.Label("Mail")
+		mail.Placeholder("Mail")
+		search := TextInput(NewSignal(""))
+		search.Label("Search")
+		search.Placeholder(hint.Get)
+		TextInput(NewSignal("")).Placeholder("Phone")
+	}, 300, 200)
+	if got, want := tt.Texts(), []string{"Name", "Mail", "Search"}; !slices.Equal(got, want) {
+		t.Errorf("Texts %q, want %q", got, want)
+	}
+	hint.Set("Search 3 items")
+	tt.Frame()
+	if _, ok := tt.AccessByRole(RoleTextField, "Search"); !ok {
+		t.Errorf("a changed placeholder renamed the input the app labeled: %q", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(RoleTextField, "Phone"); !ok {
+		t.Error("an input without a label is not named by its placeholder")
+	}
+}
+
 // A timer asks for no frame until it is due: FrameRequested is false
 // while one waits, which NextTimer tells of. Every step moves the clock
 // on by a frame of 16 ms.

@@ -763,7 +763,6 @@ func (a *App) localHotkeys() {
 	if a.hotkeys.record != nil || len(a.hotkeys.local) == 0 {
 		return
 	}
-	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for _, b := range a.hotkeys.local {
 		ui.Shortcut(b.mods, b.key, func() {
 			a.runHotkeyAction(b.action)
@@ -799,7 +798,6 @@ func (a *App) expireRecording() bool {
 		a.hotkeys.record = nil
 		return false
 	}
-	// TODO(mygo 1.0): c.After(d, a.invalidate) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 	c.After(deadline.Sub(c.Now()), a.invalidate)
 	return true
 }

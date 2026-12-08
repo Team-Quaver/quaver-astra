@@ -181,10 +181,13 @@ func (v *Content) AttachContent(conn *surface.Conn) {
 // the default themes, as the desktop's preferences have them
 // (WithPreferences), or the app's (SetThemes).
 func (e *engine) systemTheme() {
+	h, ok := e.host.(*windowHost)
+	if ok && h.conn.IsDark != nil {
+		e.systemDark = h.conn.IsDark()
+	}
 	if e.themeSet {
 		return
 	}
-	h, ok := e.host.(*windowHost)
 	if !ok || h.conn.IsDark == nil {
 		return
 	}
@@ -193,7 +196,7 @@ func (e *engine) systemTheme() {
 		light, dark = e.themes[0], e.themes[1]
 	}
 	t := light
-	if h.conn.IsDark() {
+	if e.systemDark {
 		t = dark
 	}
 	if e.themes[0] == nil {

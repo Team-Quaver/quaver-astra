@@ -346,7 +346,9 @@ func build(c *ui.Context, src func() string, streaming func() bool, o *Options) 
 		o = &defaultOptions
 	}
 	st := &viewState{c: c, o: o, revealed: ui.NewSignal(false), tick: ui.NewSignal(0)}
-	st.th = resolve(o.Theme, DefaultTheme(c.Theme()))
+	// The theme as the view is made: its colors are the palette's, which
+	// follow the window's theme.
+	st.th = resolve(o.Theme, DefaultTheme(ui.Untrack(c.Theme)))
 	ext := o.Extensions
 	if ext == 0 {
 		ext = parser.Default

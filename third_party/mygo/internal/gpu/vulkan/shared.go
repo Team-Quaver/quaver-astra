@@ -32,8 +32,8 @@ import (
 // the CPU, slower than MyGo's own CPU renderer, and costs as much memory
 // as a driver, never loads; and a device Vulkan says is a CPU is refused.
 // MYGO_GPU_DEVICE picks a device among several, by its index in Vulkan's
-// order or by a part of its name; otherwise an integrated GPU, which
-// costs less power, comes before a discrete one.
+// order or by a part of its name; otherwise the first GPU in Vulkan's
+// order, the one GTK composites with (pickDevice).
 
 // ErrNoGPU is the error of renderers made where Vulkan has no device on a
 // GPU: surfaces draw in memory then, on the CPU.
@@ -324,7 +324,23 @@ func (d *device) choose(software bool, api uint32) (*candidate, error) {
 	for i, p := range phys[:n] {
 		cands = append(cands, d.examine(i, p, api))
 	}
-	pick := os.Getenv("MYGO_GPU_DEVICE")
+	return pickDevice(cands, os.Getenv("MYGO_GPU_DEVICE"), software)
+}
+
+// pickDevice picks the device to draw with among cands, in Vulkan's
+// order, with pick the device MYGO_GPU_DEVICE asks for: its index or a
+// part of its name. It takes the first GPU that can draw, as GTK's
+// Vulkan renderer takes the first device with a graphics queue, so that
+// the toolkit composites frames drawn on its own GPU. A frame drawn on
+// another GPU would cross between the two in every frame GTK composites,
+// in the one format GPUs of different vendors share (linear), which
+// NVIDIA's driver fails to import from an Intel GPU, and GTK then
+// crashes (#2981). Both processes' lists are in the same order: Vulkan's
+// loader lists discrete GPUs first, and Mesa's device-select layer moves
+// the compositor's GPU, or the one MESA_VK_DEVICE_SELECT names, to the
+// front. A device drawing on the CPU (lavapipe) is taken only with
+// software, and only where there is no GPU.
+func pickDevice(cands []*candidate, pick string, software bool) (*candidate, error) {
 	var best *candidate
 	var why []string
 	for _, c := range cands {
@@ -344,7 +360,7 @@ func (d *device) choose(software bool, api uint32) (*candidate, error) {
 			why = append(why, c.name+": "+c.usable)
 			continue
 		}
-		if best == nil || rank(c.kind) > rank(best.kind) {
+		if best == nil || best.kind == physicalDeviceTypeCPU && c.kind != physicalDeviceTypeCPU {
 			best = c
 		}
 	}
@@ -355,22 +371,6 @@ func (d *device) choose(software bool, api uint32) (*candidate, error) {
 		return nil, fmt.Errorf("%w (%s)", ErrNoGPU, strings.Join(why, "; "))
 	}
 	return best, nil
-}
-
-// rank orders the kinds of devices: an integrated GPU first, which costs
-// less power than a discrete one, a CPU last.
-func rank(kind uint32) int {
-	switch kind {
-	case physicalDeviceTypeIntegrated:
-		return 4
-	case physicalDeviceTypeDiscrete:
-		return 3
-	case physicalDeviceTypeVirtual:
-		return 2
-	case physicalDeviceTypeCPU:
-		return 0
-	}
-	return 1
 }
 
 // examine finds what a physical device has, and whether it can draw.

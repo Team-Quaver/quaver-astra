@@ -868,3 +868,40 @@ func TestListDividers(t *testing.T) {
 		t.Error("a divider after the last row")
 	}
 }
+
+// TestThemeSwitchDisableAnimations: DisableAnimations before the theme
+// changes, or in a watch of it, has the elements whose transitions
+// animate their colors take the new theme's at once, as for any other
+// change; without it they cross-fade (#3051).
+func TestThemeSwitchDisableAnimations(t *testing.T) {
+	for _, how := range []string{"fade", "before", "watch"} {
+		t.Run(how, func(t *testing.T) {
+			var c *Context
+			tt := NewTester(func() {
+				c = Current()
+				if how == "watch" {
+					Watch(func() bool { return c.Theme().Dark }, func(bool, bool) { c.DisableAnimations() })
+				}
+				Box().Style(style.Width(40), style.Height(40), style.Background(style.LightDark(style.Hex("#ffffff"), style.Hex("#000000"))),
+					Animate(&Transition{Animation: Animation{Duration: 200 * time.Millisecond}, Colors: true}))
+			}, 50, 50)
+			if how == "before" {
+				c.DisableAnimations()
+			}
+			tt.SetDark(true)
+			px := tt.Image().RGBAAt(20, 20)
+			if how == "fade" {
+				if px.R == 0 || !tt.Animating() {
+					t.Errorf("the theme switch shows %v at once, animating %v: no cross-fade", px, tt.Animating())
+				}
+				return
+			}
+			if px.R != 0 {
+				t.Errorf("the frame of the theme switch shows %v, not black", px)
+			}
+			if tt.Animating() {
+				t.Error("the theme switch animates")
+			}
+		})
+	}
+}

@@ -75,7 +75,9 @@ send input at explicit `ui.Point` coordinates, whatever is there.
   `tt.FinishDataDrag(result)`.
 - **Keyboard and text.** `tt.Key(mods, key)`, `tt.KeyUp(mods, key)`,
   `tt.KeyPress(mods, key)` and `tt.KeyRelease(mods, key)` (setting
-  `KeyEvent.Physical`), `tt.Type(s)` (commits text into the focused
+  `KeyEvent.Physical`), `tt.KeyRepeat(mods, key)` (the auto-repeat of a
+  key held down, for `KeyEvent.Repeat` and `c.ShortcutRepeated()`),
+  `tt.Type(s)` (commits text into the focused
   element), `tt.Compose(s, caret)` (IME preedit composition),
   `tt.Command(name)` (Edit/Format menu commands such as `"copy"` or
   `"bold"`), `tt.Focus(s)`, `tt.Focused(s)`, `tt.TextInputActive()` (whether the
@@ -167,7 +169,9 @@ if after.Made != before.Made {
 }
 ```
 
-`tt.Untracked()` returns file and line locations where a signal was read
+`tt.Untracked()` returns file and line locations where a signal, or a
+value of the window read like one (`c.Theme()`, `c.Preferences()`,
+`c.Zoom()`, `c.Modifiers()`, `c.Direction()`), was read
 in a view body outside any binding or effect since the tester was
 created — reads that run once and never update. Checking `tt.Untracked()`
 at the end of a test catches forgotten closures or missing `Peek()` calls.
@@ -224,6 +228,18 @@ tt := ui.NewTesterWith(view, 400, 300, ui.TesterOptions{
 	Dark: true,
 	Now:  time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC),
 })
+```
+
+## Closing a tester
+
+A tester the test no longer reaches goes with it. `tt.Close()` closes
+its window as an app's closes, disposing of what its view made: a view
+reading something that outlives the test, as a signal of the app's or a
+message in the app's language, keeps its tester until it closes.
+
+```go
+tt := ui.NewTester(view, 320, 240)
+t.Cleanup(tt.Close)
 ```
 
 ## Tests in parallel

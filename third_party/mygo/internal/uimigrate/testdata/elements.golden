@@ -1,0 +1,52 @@
+// Style methods and polls on elements the function does not make: a
+// parameter, a struct's field, a base's parts (#3003), and the old Size,
+// InsetShadow and SegmentedParts.Track (#3001, #3002, #3004).
+
+package app
+
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+type holder struct{ el ui.Element }
+
+func elevate(e ui.Element, h holder, parts *ui.SegmentedParts) {
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+	if e.Hovered() {
+		// TODO(mygo 1.0): .Gap is an attribute now: put s.Gap(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
+		e.Padding(4).Gap(2)
+	}
+	// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
+	e.Shadow(0, 2, 8, -2, s.RGBA(0, 0, 0, 0.2))
+	// TODO(mygo 1.0): .InsetShadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color, Inset: true}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
+	e.InsetShadow(0, 1, 2, 0, s.RGBA(255, 255, 255, 0.4))
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	h.el.Background(s.RGBA(0, 0, 0, 0.1))
+	// TODO(mygo 1.0): .Gap is an attribute now: put s.Gap(…) in the element's Style, given a signal or a function of the state
+	parts.Group.Gap(2)
+	// TODO(mygo 1.0): .Segment() takes no index in 1.0: the first call makes segment 0, the next segment 1, so call it in their order (it was 0)
+	parts.Segment()
+}
+
+func view() {
+	ui.Box().Style(s.Width(20), s.Height(10)).Children(func() {})
+	e := ui.Box()
+	// TODO(mygo 1.0): .Size is an attribute now: put s.Width(…), s.Height(…) in the element's Style, given a signal or a function of the state
+	e.Size(4, 4)
+	// TODO(mygo 1.0): .Fill is an attribute now: put s.Width(s.Fill), s.Height(s.Fill) in the element's Style, given a signal or a function of the state
+	e.Fill()
+	// TODO(mygo 1.0): .Bold is an attribute now: put s.FontWeight(s.Bold) in the element's Style, given a signal or a function of the state
+	e.Bold()
+	selected := 0
+	// TODO(mygo 1.0): ui.SegmentedBase takes a signal in 1.0, not a pointer: keep selected in a *ui.Signal and pass it
+	parts := ui.SegmentedBase(&selected)
+	parts.Group.Children(func() {
+		// TODO(mygo 1.0): .Segment() takes no index in 1.0: the first call makes segment 0, the next segment 1, so call it in their order (it was 0)
+		parts.Segment()
+		// TODO(mygo 1.0): .Segment() takes no index in 1.0: the first call makes segment 0, the next segment 1, so call it in their order (it was 1)
+		parts.Segment()
+	})
+	elevate(e, holder{el: e}, &parts)
+}

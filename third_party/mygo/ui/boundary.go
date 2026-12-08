@@ -59,8 +59,8 @@ func sameError(a, b error) (same bool) {
 
 // contentGroups makes, in a new group, a group for a boundary's content
 // and one after it for its fallback.
-func (c *Context) contentGroups() (content, fallback nodeID) {
-	c.in(c.group(), 0, func() {
+func (c *Context) contentGroups() (content, fallback Element) {
+	c.in(c.group().id, 0, func() {
 		content, fallback = c.group(), c.group()
 	})
 	return content, fallback
@@ -169,7 +169,9 @@ func (e *engine) hiddenFrom(l *layer) bool {
 	}
 	for id := l.from; id != 0; id = e.n(id).parent {
 		if e.n(id).flags&flagHidden != 0 {
-			return true
+			// Inside a control a toolbar hid, it shows from the overflow
+			// button.
+			return e.overflowOf(id) == 0
 		}
 	}
 	return false
@@ -238,7 +240,8 @@ type failure struct {
 func Errored(fallback func(err error, reset func()), content func()) {
 	c := here()
 	e := c.e
-	cg, fg := c.contentGroups()
+	cgEl, fgEl := c.contentGroups()
+	cg, fg := cgEl.id, fgEl.id
 	var (
 		gone  bool
 		owner *reactive.Owner
@@ -306,7 +309,7 @@ func Errored(fallback func(err error, reset func()), content func()) {
 	}
 	resetting := false
 	reset = func() {
-		if gone || resetting || shown == nil {
+		if gone || resetting || shown == nil || !cgEl.Valid() {
 			return
 		}
 		resetting = true
@@ -332,7 +335,7 @@ func Errored(fallback func(err error, reset func()), content func()) {
 	reactive.OnCleanup(func() { gone = true })
 	// Outside the boundary, as the fallback is: its failures go to the
 	// boundary around.
-	reactive.NewWatch(ver.Get, func(int, int) {
+	watchWhile(cgEl.Valid, ver.Get, func(int, int) {
 		e.clearGroup(fg)
 		if shown == nil {
 			e.setHidden(cg, false)
@@ -360,7 +363,8 @@ func Errored(fallback func(err error, reset func()), content func()) {
 func Loading(fallback func(), content func()) {
 	c := here()
 	e := c.e
-	cg, fg := c.contentGroups()
+	cgEl, fgEl := c.contentGroups()
+	cg, fg := cgEl.id, fgEl.id
 	waiting := map[reactive.Node]bool{}
 	revealed := false
 	count := reactive.NewSignal(0).OwnedWrite()
@@ -384,7 +388,7 @@ func Loading(fallback func(), content func()) {
 		revealed = true
 		return
 	}
-	reactive.NewWatch(func() bool { return !revealed && count.Get() > 0 }, func(wait, _ bool) {
+	watchWhile(cgEl.Valid, func() bool { return !revealed && count.Get() > 0 }, func(wait, _ bool) {
 		if wait {
 			// What a fallback that panicked made goes before it is made
 			// again.

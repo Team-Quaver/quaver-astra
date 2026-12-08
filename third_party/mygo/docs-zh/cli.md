@@ -19,13 +19,13 @@ bunx mygo doctor       # any command, in the project
 CLI 是一个 Go 程序，Go 也能直接运行它，无需安装：
 
 ```sh
-go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.4 init my-app
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.6 init my-app
 ```
 
 `go install` 会把 `mygo` 放进你的 `PATH`：
 
 ```sh
-go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.4
+go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.6
 ```
 
 无论用哪种方式，构建应用都需要 Go，因为应用由 Go 编译。

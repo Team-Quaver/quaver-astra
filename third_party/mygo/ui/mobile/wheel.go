@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -111,8 +112,8 @@ func TimePicker(value *ui.Signal[time.Time]) ui.Element {
 	return ui.Row().Style(style.Direction(style.Horizontal), style.Gap(4)).Children(func() {
 		ui.Dynamic(func() {
 			if !h12.Get() {
-				Wheel(hour, numbers(0, 23, "%02d")).Label("Hour")
-				Wheel(minute, numbers(0, 59, "%02d")).Label("Minute")
+				Wheel(hour, numbers(0, 23, "%02d")).Label(l10n.Hour)
+				Wheel(minute, numbers(0, 59, "%02d")).Label(l10n.Minute)
 				return
 			}
 			// 12 is the first hour of a half of the day, shown as the
@@ -127,9 +128,9 @@ func TimePicker(value *ui.Signal[time.Time]) ui.Element {
 				hour.Set(h)
 			})
 			am, pmName := i18n.DayPeriods(locale(c), i18n.Abbreviated)
-			Wheel(half, numbers(1, 12, "%d")).Label("Hour")
-			Wheel(minute, numbers(0, 59, "%02d")).Label("Minute")
-			Wheel(pm, []string{am, pmName}).Label("AM/PM")
+			Wheel(half, numbers(1, 12, "%d")).Label(l10n.Hour)
+			Wheel(minute, numbers(0, 59, "%02d")).Label(l10n.Minute)
+			Wheel(pm, []string{am, pmName}).Label(l10n.DayPeriod)
 		})
 	})
 }
@@ -179,12 +180,12 @@ func DatePicker(value *ui.Signal[time.Time]) ui.Element {
 	})
 	names := i18n.Months(c.Locale(), i18n.Wide, true)
 	return ui.Row().Style(style.Direction(style.Horizontal), style.Gap(4)).Children(func() {
-		Wheel(month, names[:]).Label("Month").Style(style.Grow(2))
+		Wheel(month, names[:]).Label(l10n.Month).Style(style.Grow(2))
 		ui.Dynamic(func() {
 			// The days of the month chosen.
 			last := time.Date(year0+year.Get(), time.Month(month.Get()+2), 0, 0, 0, 0, 0, time.UTC).Day()
-			Wheel(day, numbers(1, last, "%d")).Label("Day")
+			Wheel(day, numbers(1, last, "%d")).Label(l10n.Day)
 		})
-		Wheel(year, numbers(year0, year0+200, "%d")).Label("Year")
+		Wheel(year, numbers(year0, year0+200, "%d")).Label(l10n.Year)
 	})
 }

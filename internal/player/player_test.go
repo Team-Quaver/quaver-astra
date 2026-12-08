@@ -166,6 +166,7 @@ func TestNextIndexModes(t *testing.T) {
 	// 随机播放在末尾同样回绕
 	p.shuf = true
 	p.shufOrder = []int{0, 1, 2}
+	p.shufDay = time.Now().Format("2006-01-02") // keep the order above
 	if got := p.nextIndexLocked(true); got != 0 {
 		t.Errorf("shuffle wrap: got %d", got)
 	}

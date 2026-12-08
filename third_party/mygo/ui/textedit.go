@@ -26,8 +26,9 @@ import (
 // top (top, topOff) as the heights above it are measured. Paragraphs far
 // from the view give their layouts up (maxLaid), keeping their heights.
 type textEdit struct {
-	e  *engine
-	id nodeID
+	e   *engine
+	id  nodeID
+	gen uint32
 	// value is the app's text, or buf its buffer: one of them.
 	value *Signal[string]
 	buf   *TextBuffer
@@ -180,7 +181,7 @@ const maxLaid = 512
 
 // newTextEdit returns the editor of the element id, editing value or buf.
 func newTextEdit(e *engine, id nodeID, value *Signal[string], buf *TextBuffer, multi bool) *textEdit {
-	ed := &textEdit{e: e, id: id, value: value, buf: buf, multi: multi, width: -1}
+	ed := &textEdit{e: e, id: id, gen: e.n(id).gen, value: value, buf: buf, multi: multi, width: -1}
 	if buf != nil {
 		snap := buf.Snapshot()
 		ed.load(rope.TextOf(snap.root))
@@ -941,4 +942,11 @@ func (ed *textEdit) clean(s string) string {
 		s = strings.ReplaceAll(s, "\n", " ")
 	}
 	return s
+}
+
+// alive reports whether the field is still there: its node not removed,
+// its id not another's.
+func (ed *textEdit) alive() bool {
+	n := ed.e.n(ed.id)
+	return n.gen == ed.gen && n.flags&flagRemoved == 0
 }

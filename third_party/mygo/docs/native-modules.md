@@ -1076,6 +1076,12 @@ keeps Swift 6's strict checks of concurrency out of the way of
 implementations, whose classes Go calls from its own threads. Dynamic frameworks the package brings,
 such as an XCFramework's, go into the app's `Contents/Frameworks` with it,
 and `mygo build` signs them all with the app's identity.
+Resource bundles, which SwiftPM makes of the resources of the package's
+targets and of the packages it uses (`<package>_<target>.bundle`), go into
+the app's `Contents/Resources`, beside `Contents/Frameworks`, where
+`Bundle.module` finds them, as do libraries that look beside their binary,
+such as MLX for its Metal shaders (`mlx-swift_Cmlx.bundle`). Under `go test`
+and `go run` they go in `.mygo/native/Resources`, beside the builds.
 
 `rust/Cargo.toml` is the crate's, whose `[dependencies]` take crates as
 any crate's do; keep its `crate-type = ["cdylib"]`. `zig/build.zig` builds

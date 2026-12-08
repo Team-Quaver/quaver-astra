@@ -1505,16 +1505,25 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 				// One that snaps, to the next place it rests at.
 				return true, false
 			}
-			off, _, _ := x.virt.bar()
-			took := false
-			fn := x.onScroll
-			e.handle(func() { took = fn(hdx, hdy) })
-			if took {
-				if x.snap != nil && precise {
-					e.snap.scrolled(id)
+			if w, ok := x.virt.(wheeler); ok && !x.appScroll && !precise && !e.reduceMotion {
+				// A wheel's notches glide, as in a scroll container; a
+				// touchpad's small moves already follow the fingers.
+				if gx, gy := w.notch(hdx, hdy); gx != 0 || gy != 0 {
+					e.wheelScroll(id, gx, gy)
+					return true, gx != 0
 				}
-				now, _, _ := x.virt.bar()
-				return true, now == off
+			} else {
+				off, _, _ := x.virt.bar()
+				took := false
+				fn := x.onScroll
+				e.handle(func() { took = fn(hdx, hdy) })
+				if took {
+					if x.snap != nil && precise {
+						e.snap.scrolled(id)
+					}
+					now, _, _ := x.virt.bar()
+					return true, now == off
+				}
 			}
 		}
 		st := e.style(id)

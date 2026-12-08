@@ -1,10 +1,11 @@
 import { Link } from "@tanstack/react-router"
 import * as React from "react"
 
-import { formatValue, frameworks, results, type Format, type Series } from "@/lib/benchmarks"
+import { formatValue, frameworks as allFrameworks, results, type Format, type Series } from "@/lib/benchmarks"
 import { useLangParams, useT } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 
+const frameworks = allFrameworks.filter((f) => f.id !== "rune")
 type FrameworkId = (typeof frameworks)[number]["id"]
 type SceneTab = "grid" | "document" | "list" | "counter"
 

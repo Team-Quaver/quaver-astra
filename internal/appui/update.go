@@ -186,35 +186,23 @@ func (a *App) settingsUpdate(t *ui.Theme) {
 	ui.Text("更新").Style(style.FontSize(fz(14)), style.FontWeight(700))
 
 	ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-		// TODO(mygo 1.0): .Style(style.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text("当前版本").Style(style.FontSize(fz(13)), style.TextColor(t.TextMuted))
 		ui.Text(a.Version).Style(style.FontSize(fz(13)), style.FontWeight(600))
 		ui.Spacer()
-		// TODO(mygo 1.0): .Style(style.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text("安装形态："+st.form.String()).Style(style.FontSize(fz(11.5)), style.TextColor(t.TextMuted))
 	})
 
 	// 渠道切换：稳定版 / 快照版。切换后立即按新渠道重新检查。
 	ch := a.updateChannel()
-	// TODO(mygo 1.0): .Style(style.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Text("更新渠道").Style(style.FontSize(fz(13)), style.TextColor(t.TextMuted))
 	ui.Row().Style(style.Gap(8)).Children(func() {
 		for _, opt := range []update.Channel{update.Stable, update.Snapshot} {
-			// TODO(mygo 1.0): .Style(style.BorderWidth(t.Border)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
-			btn := ui.ButtonBase().Style(style.Padding(8, 14), style.Radius(8), style.BorderWidth(1), style.BorderColor(t.Border)).Style(hoverFade)
+			btn := ui.ButtonBase().Style(style.Padding(8, 14), style.Radius(8), style.BorderWidth(1), style.BorderColor(t.Border)).Style(hoverFade, style.Hover(style.Background(t.SurfaceHover)))
 			btn.Children(func() { ui.Text(opt.Label()).Style(style.FontSize(fz(12.5))) })
-			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if ch == opt {
-				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				btn.Style(style.Background(t.Accent.Alpha(0.14)))
-				// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
 				btn.Style(style.TextColor(t.Accent))
-			} else if false {
-				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-				btn.Style(style.Background(t.SurfaceHover))
 			}
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			btn.OnClick(func() {
 				if ch != opt {
 					a.Conf.Set(updateChannelKey, string(opt))
@@ -228,7 +216,6 @@ func (a *App) settingsUpdate(t *ui.Theme) {
 			})
 		}
 	})
-	// TODO(mygo 1.0): .Style(style.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Text("稳定版取 GitHub 最新正式 Release；快照版取最近一次 push 构建的预发布版本，可能不稳定。").
 		Style(style.FontSize(fz(11.5)), style.TextColor(t.TextMuted), style.MaxLines(2))
 
@@ -245,23 +232,19 @@ func (a *App) settingsUpdate(t *ui.Theme) {
 
 	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
 		check := ui.Button("检查更新")
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 		check.OnClick(func() {
 			if st.ready {
 				updater.CheckForUpdates()
 			}
 		})
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.available != "" {
 			btn := ui.PrimaryButton("查看更新")
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			btn.OnClick(func() {
 				if st.ready {
 					updater.CheckForUpdates()
 				}
 			})
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !st.selfUpdatable() {
 			ui.Button("打开发行页").OnClick(func() {
 				a.openReleasePage()
@@ -269,24 +252,17 @@ func (a *App) settingsUpdate(t *ui.Theme) {
 		}
 	})
 
-	// TODO(mygo 1.0): .Style(style.TextColor(a.updateStatusColor(t))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Text(a.updateStatusText()).Style(style.FontSize(fz(12)), style.TextColor(a.updateStatusColor(t)), style.MaxLines(3))
 
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if st.available != "" {
-		// TODO(mygo 1.0): .Style(style.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text("更新窗口会显示 Release Notes；Markdown 与图片会按原格式渲染。").
 			Style(style.FontSize(fz(11.5)), style.TextColor(t.TextMuted), style.MaxLines(2))
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if st.form == update.FormSystemPackage && st.pkg != update.PackageNone {
-		// TODO(mygo 1.0): .Style(style.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text("系统包更新会通过 pkexec 提权，使用 "+st.pkg.ManagerHint()+" 安装下载的更新包。").
 			Style(style.FontSize(fz(11.5)), style.TextColor(t.TextMuted), style.MaxLines(2))
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !st.selfUpdatable() {
-		// TODO(mygo 1.0): .Style(style.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text("当前为"+st.form.String()+"安装，请通过包管理器或手动下载更新。").
 			Style(style.FontSize(fz(11.5)), style.TextColor(t.TextMuted), style.MaxLines(2))
 	}

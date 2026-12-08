@@ -57,7 +57,6 @@ func (a *App) profilePopover(t *ui.Theme, anchor ui.Element) {
 	if a.profileOpen.Get() {
 		a.profileEnsure(st, loggedIn)
 	}
-	// TODO(mygo 1.0): ui.PopoverBase takes a signal in 1.0, not a pointer: keep a.profileOpen.Get() in a *ui.Signal and pass it
 	ui.PopoverBase(anchor, a.profileOpen, func(panel ui.Element) {
 		// 右缘对齐头像，340 宽的浮窗在窗口右缘也不会被裁掉。
 		panel.Style(s.Width(340), s.Padding(14), s.Gap(12), s.Background(s.Palette.Surface), s.Radius(14),
@@ -70,9 +69,7 @@ func (a *App) profilePopover(t *ui.Theme, anchor ui.Element) {
 					linkButton("刷新", func() { a.loadProfile(st) })
 				}
 			})
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if st.err != "" {
-				// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text(st.err).Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 			}
 			name, avatar, uid, tier := a.profileWho(st, loggedIn)
@@ -121,12 +118,9 @@ func (a *App) profileIdentity(t *ui.Theme, name, avatar, uid, tier string, logge
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 				badge := ui.Badge(tierBadgeText(loggedIn, tier))
 				if loggedIn && tier != "" {
-					// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
-					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					badge.Style(s.Background(t.Accent.Alpha(0.14))).Style(s.TextColor(t.Accent))
 				}
 				if uid != "" {
-					// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Text("UID "+uid).Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
 				}
 			})
@@ -140,13 +134,11 @@ func (a *App) profilePopoverActions(st *profileState, loggedIn bool) {
 		if loggedIn {
 			out := ui.Button("退出登录")
 			out.Disabled(st.logging)
-			// TODO(mygo 1.0): this handler changes a.profileOpen.Get(), which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 			out.OnClick(func() {
 				// 登录态一跳变，头像就换回「登录」图标；浮窗没有必要继续挂着。
 				a.profileOpen.Set(false)
 				a.profileLogout(st)
 			})
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if st.logging {
 				ui.Spinner()
 			}
@@ -177,39 +169,30 @@ func (a *App) profileVip(t *ui.Theme, st *profileState, loggedIn bool) {
 	c := ui.Current()
 	ui.Text("会员权益").Style(s.FontSize(fz(14)), s.FontWeight(700))
 	if !loggedIn {
-		// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text("登录后查看账号的会员档位与到期时间").Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
 		return
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if st.loading && !st.loaded {
 		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Spinner()
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text("正在获取会员权益…").Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
 		})
 		return
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if st.vipErr != "" {
-		// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text(st.vipErr).Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
 		return
 	}
 	benefits := st.vip.Benefits()
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(benefits) == 0 {
-		// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text("当前账号没有生效中的会员权益，部分高音质档位可能无法播放").
 			Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 		return
 	}
 	now := c.Now()
-	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for _, b := range benefits {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 			ui.Text(b.Label).Style(s.FontSize(fz(13)), s.FontWeight(600), s.Width(90), s.NoShrink(true))
-			// TODO(mygo 1.0): .Style(s.TextColor(t.TextMuted)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text(vipExpiryText(b, now)).Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted), s.Grow(1))
 		})
 	}

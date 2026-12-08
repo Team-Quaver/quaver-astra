@@ -30,6 +30,7 @@ export const frameworks = [
   { id: "gpui", label: "GPUI", url: "https://www.gpui.rs", color: "var(--bench-gpui)" },
   { id: "nsh", label: "nsh", url: "https://github.com/longbridge/nsh", color: "var(--bench-nsh)" },
   { id: "zgui", label: "zgui", url: "https://github.com/zortax/zgui", color: "var(--bench-zgui)" },
+  { id: "rune", label: "Rune", url: "https://github.com/anomalyco/rune", color: "var(--bench-rune)" },
 ] as const
 
 export type Format = "ms" | "bytes" | "fps" | "percent"

@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -38,6 +39,8 @@ func DiffView(d *DiffState) ui.Element {
 	d.endMark = "  " + tx.NoNewlineAtEnd()
 	d.c = c
 	d.elems = map[string]*elemNode{}
+	// What the parts make as they come into view is made under it.
+	d.owner = reactive.CurrentOwner()
 	if diffMountHook != nil {
 		diffMountHook(d)
 	}
@@ -129,7 +132,8 @@ func DiffView(d *DiffState) ui.Element {
 			d.unwatch = nil
 		}
 		d.c, d.root = nil, ui.Element{}
-		d.elems = nil
+		// The parts' owners go with the one they were made under.
+		d.elems, d.owner = nil, nil
 	})
 	return root
 }
@@ -408,7 +412,7 @@ func (d *DiffState) placeParts() {
 	d.placeGutterButton(ed, newX, DiffNew)
 	for k, n := range d.elems {
 		if n.pass != d.partsPass {
-			n.el.Remove()
+			n.drop()
 			delete(d.elems, k)
 			if d.pointerPart.key == k {
 				d.pointerPart = overPart{}
@@ -445,11 +449,13 @@ func (d *DiffState) hold(e ui.Element, part overPart) {
 func (d *DiffState) elem(key string, fill func(e ui.Element)) *elemNode {
 	n := d.elems[key]
 	if n == nil {
-		n = &elemNode{}
-		d.over.Children(func() {
-			n.el = ui.Box()
-			// What fill makes goes into the element.
-			n.el.Children(func() { fill(n.el) })
+		n = newElemNode(d.owner, func() (el ui.Element) {
+			d.over.Children(func() {
+				el = ui.Box()
+				// What fill makes goes into the element.
+				el.Children(func() { fill(el) })
+			})
+			return el
 		})
 		d.elems[key] = n
 	}

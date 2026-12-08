@@ -223,7 +223,10 @@ Development builds log such reads with where they happened, the
 [inspector](inspector.md) lists them as issues, and
 [`Tester.Untracked`](testing.md) returns them, so a test fails on them.
 `Peek` reads a signal deliberately once, without being reported, as a
-handler reading the state it acts on does.
+handler reading the state it acts on does. The window's values read like
+signals (`c.Theme()`, `c.Preferences()`, `c.Zoom()`, `c.Modifiers()`,
+`c.Direction()`) are reported the same; `ui.Untrack(c.Theme)` reads one
+once on purpose.
 
 ## Structure that changes
 

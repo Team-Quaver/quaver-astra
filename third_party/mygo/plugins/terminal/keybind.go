@@ -58,7 +58,9 @@ const (
 // Performable, as Ghostty's performable: prefix, takes the key only when
 // the action does something: Control+C copies a selection, and without
 // one goes on to the program, which it interrupts. A key the action leaves
-// goes on as if unbound.
+// goes to the program, Command held or not: a program that takes the
+// mouse and selects itself hears Command+C through the kitty keyboard
+// protocol.
 type Keybind struct {
 	Mods        ui.Modifiers
 	Key         ui.Key

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/Team-Quaver/quaver-astra/internal/backend"
 	"github.com/Team-Quaver/quaver-astra/internal/player"
@@ -67,7 +68,8 @@ func sameNameSearchRoute(s player.Song) (string, bool) {
 }
 
 // listState is the scroll position and geometry of a column of rows, kept
-// by the app in 1.0: a ScrollView with all rows, scrolled in pixels.
+// by the app in 1.0: a ui.List scrolls it, in pixels, and only makes the
+// rows in view.
 type listState struct {
 	scroll   *ui.ScrollState
 	viewport float32
@@ -168,15 +170,28 @@ func (a *App) songList(st *songListState, loadMore func(page int), doubleClick f
 		}
 		return fmt.Sprint(s.SongID, "/", s.SongType)
 	}
-	lst := ui.List(st.songs, key, func(_ player.Song, r ui.ListRow) {
+	lst := ui.List(st.songs, key, func(s player.Song, r ui.ListRow) {
 		// 行里的状态（当前曲、是否在播、是否收藏）是建行时读一次的普通
 		// 值：外层 ui.Dynamic 每帧会整页重建，这里不需要绑定，Untrack
 		// 说明这一读是故意的，不是漏了 s.Dynamic。
-		ui.Untrack(func() ui.Element { return a.songRow(st, r.Index(), doubleClick) })
+		// 列表里的行把按压留给 List 自己的行节点：把内容标成可点击会抢走
+		// 指针目标，List 就收不到单击/双击，OnActivate 也就不再触发。
+		idx := ui.Untrack(func() int { return r.Index() })
+		ui.Untrack(func() ui.Element { return a.songRow(st, idx, nil) })
+		el := r.Element()
+		el.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Kind == ui.PointerPress && ev.Button == 0 && doubleClick != nil {
+				a.rowPressed(songClickKey(s, idx), func() { doubleClick(idx) })
+			}
+		})
+		a.keepPress(el)
 	})
 	lst.Style(style.Grow(1)).RowHeight(songRowHeight).TrackScroll(st.list.state())
 	if doubleClick != nil {
 		lst.OnActivate(func(s player.Song) {
+			if a.rowActivatedRecently() {
+				return
+			}
 			for i := range st.songs {
 				if st.songs[i].Mid == s.Mid && st.songs[i].SongID == s.SongID {
 					doubleClick(i)
@@ -212,20 +227,20 @@ func (a *App) songList(st *songListState, loadMore func(page int), doubleClick f
 // extraMenu 让调用方追加菜单项（如歌单详情页的「从歌单删除」）。
 func (a *App) songRow(st *songListState, i int, doubleClick func(i int), extraMenu ...func(m *ui.Menu, s player.Song, i int)) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
+	// Every rebuild makes these rows anew, so the theme is read once on
+	// purpose: Untrack keeps it from looking like a missed binding.
+	t := ui.Untrack(func() *ui.Theme { return c.Theme() })
 	s := st.songs[i]
 	cur, _ := a.PL.Current()
 	isCur := cur.Mid == s.Mid
 	playing := a.PL.Playing() && isCur
 	loved := a.PL.IsLoved(s.Mid)
 
-	// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
 	row := ui.Row().Style(style.Width(style.Fill), style.Height(songRowHeight), style.Padding(0, 10, 0, 10), style.Gap(12), style.Align(style.Center), style.Radius(8), hoverFade).
 		Label(s.DisplayName())
 	row.Children(func() {
 		// 序号列
 		ui.Box().Style(style.Width(26), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if playing {
 				ui.Icon(Icons["note"]).Style(style.FontSize(fz(15)), style.TextColor(style.Palette.Accent), style.AlignSelf(style.Center))
 			} else {
@@ -234,7 +249,6 @@ func (a *App) songRow(st *songListState, i int, doubleClick func(i int), extraMe
 		})
 		// 封面
 		art := a.Covers.Get(a.songCoverURL(s, 300), a.invalidate)
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if art != nil {
 			ui.Image(art).Fit(ui.Cover).Style(style.Width(44), style.Height(44)).Style(style.Radius(6))
 		} else {
@@ -260,19 +274,13 @@ func (a *App) songRow(st *songListState, i int, doubleClick func(i int), extraMe
 		//
 		// 配色统一走 heartStyle（未收藏用正文色，不用 TextMuted：线框图标在
 		// 深色底上再降一档亮度就没可读性了；已收藏是实心红）。
-		hb := ui.ButtonBase().Style(style.Width(28), style.Height(28)).Style(style.Radius(14), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade)
-		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-		loveHover := false
+		hb := ui.ButtonBase().Style(style.Width(28), style.Height(28)).Style(style.Radius(14), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade, style.Hover(style.Background(style.Palette.SurfaceHover))).Group()
 		hb.Children(func() {
-			name, col := heartStyle(loved, loveHover, t)
-			// TODO(mygo 1.0): .Style(style.TextColor(col)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Icon(Icons[name]).Style(style.FontSize(fz(16)), style.TextColor(col), style.AlignSelf(style.Center)).
+			name, col := heartStyle(loved, false, t)
+			// 悬停预演红心色，收藏状态由 GroupHover 的图标色表达，不需要重建视图。
+			ui.Icon(Icons[name]).Style(style.FontSize(fz(16)), style.TextColor(col), style.AlignSelf(style.Center), style.GroupHover(style.TextColor(t.Danger))).
 				Label(loveLabel(loved))
 		})
-		if loveHover {
-			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-			hb.Style(style.Background(style.Palette.SurfaceHover))
-		}
 		hb.OnClick(func() {
 			a.PL.ToggleLove(s)
 		})
@@ -280,16 +288,25 @@ func (a *App) songRow(st *songListState, i int, doubleClick func(i int), extraMe
 		ui.Text(fmtTime(s.Interval)).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted), style.Width(44), style.TextAlign(style.End))
 	})
 
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if false && !isCur {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		row.Style(style.Background(style.Palette.SurfaceHover))
+	if !isCur {
+		row.Style(style.Hover(style.Background(style.Palette.SurfaceHover)))
 	}
 	if isCur {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		row.Style(style.Background(a.rowTint(t)))
 	}
-	a.keepPress(row)
+	if doubleClick != nil {
+		// A row outside a ui.List owns its double click: pressing it makes
+		// it the pointer's target, so the press arrives here. Pairing by
+		// time keeps the two clicks together even if a rebuild lands between
+		// them and the engine sees a new element.
+		key := songClickKey(s, i)
+		row.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Kind == ui.PointerPress && ev.Button == 0 {
+				a.rowPressed(key, func() { doubleClick(i) })
+			}
+		})
+		a.keepPress(row)
+	}
 
 	row.ContextMenu(func(m *ui.Menu) {
 		a.songContextMenu(m, s, loved, i, extraMenu...)
@@ -437,7 +454,6 @@ func (a *App) playListNow(songs []player.Song, i int) {
 func sectionHeader(title string, action func()) {
 	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
 		ui.Text(title).Style(style.FontSize(fz(16)), style.FontWeight(800))
-		// TODO(mygo 1.0): .Style(style.Background(style.Palette.Accent.Alpha(0.72))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(style.Width(22), style.Height(2), style.Background(style.Palette.Accent.Alpha(0.72)), style.Margin(0, 0, 0, 1))
 		ui.Spacer()
 		if action != nil {
@@ -448,16 +464,9 @@ func sectionHeader(title string, action func()) {
 
 // linkButton 是文字按钮。
 func linkButton(label string, onClick func()) ui.Element {
-	b := ui.ButtonBase().Style(style.Padding(4, 8), style.Radius(6)).Children(func() {
+	b := ui.ButtonBase().Style(style.Padding(4, 8), style.Radius(6), style.Hover(style.Background(style.Palette.SurfaceHover), style.TextColor(style.Palette.Text))).Children(func() {
 		ui.Text(label).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
 	})
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if false {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		b.Style(style.Background(style.Palette.SurfaceHover))
-		// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
-		b.Style(style.TextColor(style.Palette.Text))
-	}
 	b.OnClick(func() {
 		onClick()
 	})
@@ -490,13 +499,60 @@ func scrollState(p **ui.ScrollState) *ui.ScrollState {
 // keepPress marks an element as owning the pointer from press to release.
 // While it does, invalidate holds the view back: rebuilding would replace
 // the pressed element and the release that clicks it or ends its drag
-// would go to a node that is no longer there. The frame is asked for again
-// once the press ends.
+// would go to a node that is no longer there. Only an invalidation actually
+// held back rebuilds on release: rebuilding after every plain click would
+// replace the row between the two clicks of a double click.
 func (a *App) keepPress(el ui.Element) ui.Element {
-	return el.OnPress(func(down bool) {
-		a.hold.Store(down)
-		if !down {
-			a.animationFrame()
-		}
-	})
+	return el.OnPress(a.setHold)
+}
+
+// setHold begins or ends a press that owns the pointer, rebuilding on
+// release only when an invalidation waited for it.
+func (a *App) setHold(down bool) {
+	if down {
+		a.hold.Store(true)
+		return
+	}
+	a.hold.Store(false)
+	if a.heldInvalidate.Swap(false) {
+		a.invalidateNow()
+	}
+}
+
+// rowDoubleClickWindow is how long two presses on the same row count as a
+// double click. The engine also pairs them by element; this runs by time so
+// a rebuild between the presses does not split the pair.
+const rowDoubleClickWindow = 400 * time.Millisecond
+
+// rowPressed notes a press on the row named key and plays it when the
+// previous press was on the same row within rowDoubleClickWindow.
+func (a *App) rowPressed(key string, play func()) {
+	if key == "" {
+		return
+	}
+	now := ui.Current().Now()
+	if a.lastClickKey == key && !a.lastClickAt.IsZero() && now.Sub(a.lastClickAt) <= rowDoubleClickWindow {
+		a.lastClickKey, a.lastClickAt = "", time.Time{}
+		a.lastActivateAt = now
+		play()
+		return
+	}
+	a.lastClickKey, a.lastClickAt = key, now
+}
+
+// rowActivatedRecently reports whether rowPressed just played a row: a
+// list's OnActivate hears the same double click, and would play it again.
+func (a *App) rowActivatedRecently() bool {
+	return !a.lastActivateAt.IsZero() && ui.Current().Now().Sub(a.lastActivateAt) < 200*time.Millisecond
+}
+
+// songClickKey names a song row for double-click pairing.
+func songClickKey(s player.Song, i int) string {
+	if s.Mid != "" {
+		return s.Mid
+	}
+	if s.SongID != 0 || s.SongType != 0 {
+		return fmt.Sprint(s.SongID, "/", s.SongType)
+	}
+	return fmt.Sprint("row/", i)
 }

@@ -212,3 +212,54 @@ func TestQueueFallsBackToDockWhenNowPlayingCloses(t *testing.T) {
 		t.Fatalf("点了队列里的「夜曲」后当前曲是 %q（ok=%v），应为 m3", cur.Mid, ok)
 	}
 }
+
+// TestQueueOpensDespiteStaleDrawnMenu 守住「打开队列像卡死」：设置页下拉
+// 留下的 open 信号若已不在当前视图里，不能继续拦截 invalidate；否则正在
+// 播放页的队列（plain bool + invalidate）永远不出现。
+func TestQueueOpensDespiteStaleDrawnMenu(t *testing.T) {
+	app, tester := npTestApp(t, color.RGBA{R: 255, A: 255})
+	app.PL.EnqueueMany([]player.Song{{Mid: "m2", Title: "七里香", Artists: "周杰伦"}})
+	// A select left open on a page that is not built any more.
+	app.selectOpen("stale").Set(true)
+	tester.Frame()
+
+	app.npQueue = true
+	app.invalidate()
+	tester.Frame()
+	tester.Advance(400 * time.Millisecond)
+	tester.Frame()
+	if !tester.HasText("播放列表 · 2 首") {
+		t.Fatalf("队列没有出现（stale 下拉把 invalidate 一直挡住了）：%v", tester.Texts())
+	}
+}
+
+// TestLongQueueOpensVirtualized：长队列打开时只建视口里的行。
+//
+// 回归：队列曾用 ScrollView + 逐行 Children 全量构建，2000 首的队列
+// 一打开要造 2000 行（文本排版、封面请求），面板要顿几秒才出来。
+// ui.List 只建可见行，这里用文本数量兜底，防止又退回全量构建。
+func TestLongQueueOpensVirtualized(t *testing.T) {
+	app, tester := npTestApp(t, color.RGBA{R: 255, A: 255})
+	songs := make([]player.Song, 1200)
+	for i := range songs {
+		songs[i] = player.Song{
+			Mid:      fmt.Sprintf("m%d", i),
+			Title:    fmt.Sprintf("虚拟化歌曲%d", i),
+			Artists:  "测试歌手",
+			Interval: 200,
+		}
+	}
+	app.PL.EnqueueMany(songs)
+	tester.Frame()
+
+	if err := tester.Click("显示播放队列"); err != nil {
+		t.Fatalf("点不到队列标签：%v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("虚拟化歌曲0") {
+		t.Fatalf("长队列打开后看不到第一行；当前文本数 %d", len(tester.Texts()))
+	}
+	if n := len(tester.Texts()); n > 200 {
+		t.Fatalf("长队列打开了 %d 段文本，说明整队行都被建了出来，应只建可见行", n)
+	}
+}

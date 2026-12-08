@@ -55,11 +55,8 @@ func (a *App) loginView() {
 						ui.Text(ch).Style(s.FontSize(fz(13)))
 					})
 					if idx == st.channel {
-						// TODO(mygo 1.0): .Shadow is an attribute now: put s.Style(s.Shadow(…)) in the element's Style, given a signal or a function of the state
-						// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 						btn.Style(s.Background(s.Palette.Surface)).Style(s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: s.RGBA(0, 0, 0, 0.1)}))
 					}
-					// TODO(mygo 1.0): this handler changes st.channel, st.qr, st.expired, st.gen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 					btn.OnClick(func() {
 						if st.channel != idx {
 							st.channel = idx
@@ -78,7 +75,6 @@ func (a *App) loginView() {
 		tail := ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10))
 		tail.Children(func() {
 			a.loginQRBox(st)
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if st.status != "" {
 				ui.Text(st.status).Style(s.FontSize(fz(12.5)), s.TextColor(s.Palette.TextMuted))
 			}
@@ -121,8 +117,7 @@ func (a *App) quickLoginCard(st *loginState) {
 		name = "QQ 用户"
 	}
 	// 身份卡对齐主项目 .quick-card：整卡可点，居中栅格，64px 圆头像。
-	// TODO(mygo 1.0): transitions are the attribute ui, with s.Enter(…) and s.Exit(…), in 1.0
-	card := ui.ButtonBase().Style(s.Width(s.Fill), s.MaxWidth(460), s.Align(s.Center), s.Gap(14), s.Padding(14, 16), s.Radius(12)).Style(hoverFade)
+	card := ui.ButtonBase().Style(s.Width(s.Fill), s.MaxWidth(460), s.Align(s.Center), s.Gap(14), s.Padding(14, 16), s.Radius(12)).Style(hoverFade, s.Hover(s.Background(s.Palette.SurfaceHover)))
 	card.Children(func() {
 		ui.Avatar(name, a.Covers.Get(st.quick.Avatar, a.invalidate)).Style(s.Width(64), s.Height(64))
 		ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
@@ -133,16 +128,10 @@ func (a *App) quickLoginCard(st *loginState) {
 			}
 			ui.Text(uin).Style(s.FontSize(fz(12.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		})
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.quickTrying {
 			ui.Spinner()
 		}
 	})
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if false {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		card.Style(s.Background(s.Palette.SurfaceHover))
-	}
 	card.OnClick(func() {
 		a.startQuickLogin(st)
 	})
@@ -182,7 +171,6 @@ func (a *App) startQuickLogin(st *loginState) {
 }
 
 func (a *App) loginQRBox(st *loginState) {
-	// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	switch {
 	case st.qr == nil && !st.expired:
 		ui.Box().Style(s.Width(220), s.Height(220)).Style(s.Radius(12), s.Background(s.Palette.SurfaceHover), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
@@ -194,7 +182,6 @@ func (a *App) loginQRBox(st *loginState) {
 		ui.Box().Style(s.Width(220), s.Height(220)).Style(s.Radius(12), s.Background(s.Palette.SurfaceHover), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 			ui.Column().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
 				ui.Text("二维码已过期").Style(s.FontSize(fz(13)), s.TextColor(s.Palette.TextMuted), s.AlignSelf(s.Center))
-				// TODO(mygo 1.0): this handler changes st.expired, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 				ui.Button("重新生成").OnClick(func() {
 					st.expired = false
 					a.genQR(st)

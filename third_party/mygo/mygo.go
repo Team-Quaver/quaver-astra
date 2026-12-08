@@ -67,7 +67,7 @@ import (
 )
 
 // Version is the MyGo version.
-const Version = "1.0.0-beta.4"
+const Version = "1.0.0-beta.6"
 
 func init() {
 	// Cocoa, GTK and Win32 all require the UI to live on the thread that

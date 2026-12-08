@@ -46,6 +46,9 @@ func main() {
 
 	// 崩溃日志落盘：GTK/GSK 里的段错误只写到 fd 2，终端一滚就没了。
 	installCrashLog()
+	// 过滤 GTK 4.24 把 MyGo 的 TAB_LIST accessible 误判成 GtkNotebook
+	// tab list 时打出的 gtk_widget_get_parent critical；见 gtklog_linux.go。
+	installGTKLogFilter()
 	if os.Getenv("QUAVER_DIAG") == "1" {
 		// 诊断模式：让 MyGo 打印每帧耗时（超过 8 ms 才打），配合 freeze watch
 		// 看是“没有帧”还是“帧很慢”。正常启动不会走到这里。

@@ -75,6 +75,7 @@ type warmer struct {
 	wg      sync.WaitGroup
 	closed  bool
 	warmed  map[uint32]bool // the formats whose likely pipelines were asked for
+	opaque  map[uint32]bool // the formats whose opaque general pipeline was asked for
 	nbuilt  int
 	nfailed int
 }
@@ -155,6 +156,14 @@ func (d *device) pipeFor(format, cl uint32, cont bool, mode blendMode) (pipe uin
 	if mode == blendNone && coresBlend(format) {
 		mode = blendOver
 	}
+	if mode == blendNone && !syncPipelines && !d.made(pipeKey{format: format, classes: general, cont: true, mode: blendNone}) {
+		// Opaque cores blended over draw the same pixels, as coresBlend's
+		// do. The general pipeline is the largest the driver compiles, a
+		// second or so with no cache: the first frame waits for the one
+		// blending over only, and the opaque one is made meanwhile.
+		d.opaqueLater(format)
+		mode = blendOver
+	}
 	gen, err := d.generalPipe(format, mode)
 	if err != nil || !specializable(format, cl, mode) {
 		return gen, false, err
@@ -180,6 +189,40 @@ func (d *device) pipeFor(format, cl uint32, cont bool, mode blendMode) (pipe uin
 	d.enqueue(k)
 	return gen, true, nil
 }
+
+// made reports whether the pipeline k is made.
+func (d *device) made(k pipeKey) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.pipelines[k] != 0
+}
+
+// opaqueLater makes the general pipeline of format writing opaque cores,
+// in the background, once.
+func (d *device) opaqueLater(format uint32) {
+	w := &d.warmer
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.opaque[format] {
+		return
+	}
+	if w.opaque == nil {
+		w.opaque = map[uint32]bool{}
+	}
+	w.opaque[format] = true
+	w.wg.Add(1)
+	goLater(func() {
+		defer w.wg.Done()
+		if _, err := d.generalPipe(format, blendNone); err != nil {
+			fmt.Fprintf(os.Stderr, "%v: drawing opaque cores blended\n", err)
+		}
+		d.saveCache()
+		trimHeap()
+	})
+}
+
+// goLater runs f in the background: a test holds it back.
+var goLater = func(f func()) { go f() }
 
 func or(a, b uintptr) uintptr {
 	if a != 0 {
@@ -251,6 +294,7 @@ func (d *device) pipelineWorker() {
 		w.mu.Unlock()
 		if idle {
 			d.saveCache()
+			trimHeap()
 		}
 	}
 }

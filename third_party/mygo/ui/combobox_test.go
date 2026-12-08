@@ -63,13 +63,10 @@ func TestComboboxBase(t *testing.T) {
 	if !slices.Contains(in.Controls, list.ID) {
 		t.Errorf("the input controls %v, not the options %d", in.Controls, list.ID)
 	}
-	if got := tt.Access().Focus; got != in.ID {
-		t.Errorf("with none highlighted, assistive technology's focus is on %d, not the input", got)
-	}
-	// Down highlights the first, which assistive technology reads.
-	tt.Key(0, KeyDown)
+	// Typing highlights the first, for Enter to choose, which assistive
+	// technology reads (as in 0.11).
 	if v, ok := cb.Highlighted(); !ok || v != "Courier" || !tt.Checked("Courier") {
-		t.Fatalf("Down highlighted %q", v)
+		t.Fatalf("typing highlighted %q", v)
 	}
 	courier, _ := accessNodeOf(tt, "Courier")
 	if f := tt.Access().Focus; f != courier.ID {
@@ -79,12 +76,16 @@ func TestComboboxBase(t *testing.T) {
 		t.Error("the option highlighted is not read as selected")
 	}
 	wantFocus(t, tt, "Font")
-	// Moving the highlight runs the bindings of the two options alone.
+	// Down moves the highlight, running the bindings of the two options
+	// alone.
 	before := tt.Stats()
 	tt.Key(0, KeyDown)
 	tt.Frame()
 	if d := tt.Stats().Bindings - before.Bindings; d > 4 {
 		t.Errorf("moving the highlight ran %d bindings", d)
+	}
+	if v, _ := cb.Highlighted(); v != "Comic Sans" {
+		t.Fatalf("Down highlighted %q", v)
 	}
 	tt.Key(0, KeyEnter)
 	if text.Peek() != "Comic Sans" || !slices.Equal(chosen, []string{"Comic Sans"}) || tt.HasText("Courier") {
@@ -131,9 +132,9 @@ func TestComboboxBase(t *testing.T) {
 	}
 }
 
-// TestComboboxHighlightFollowsTyping checks that the highlight leaves an
-// option that no longer matches, and that a Combobox highlights the first
-// as the user types and its choice as a click shows them all.
+// TestComboboxHighlightFollowsTyping checks that typing highlights the
+// first match again, the arrows having moved the highlight, and that a
+// Combobox highlights its choice as a click shows them all.
 func TestComboboxHighlightFollowsTyping(t *testing.T) {
 	text := NewSignal("")
 	var chosen []string
@@ -143,13 +144,15 @@ func TestComboboxHighlightFollowsTyping(t *testing.T) {
 	tt.Type("c")
 	tt.Key(0, KeyDown)
 	tt.Key(0, KeyDown)
-	if v, _ := cb.Highlighted(); v != "Comic Sans" {
+	if v, _ := cb.Highlighted(); v != "Helvetica" {
 		t.Fatalf("highlighted %q", v)
 	}
+	// Typing on highlights the first match again, Helvetica no longer
+	// matching.
 	tt.Type("o")
 	tt.Type("u")
-	if v, ok := cb.Highlighted(); ok {
-		t.Errorf("%q stays highlighted with cou typed", v)
+	if v, _ := cb.Highlighted(); v != "Courier" {
+		t.Errorf("%q is highlighted with cou typed", v)
 	}
 
 	font := NewSignal("Times")

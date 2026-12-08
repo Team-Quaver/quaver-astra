@@ -1072,6 +1072,7 @@ func loadWebKit() error {
 	if libJSC, err = open("libjavascriptcoregtk-6.0.so.1"); err != nil {
 		return err
 	}
+	configureJSCSignal(libJSC)
 	if libSoup, err = open("libsoup-3.0.so.0"); err != nil {
 		return err
 	}

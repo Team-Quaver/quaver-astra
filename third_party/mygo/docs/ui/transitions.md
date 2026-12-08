@@ -278,7 +278,10 @@ fades play in place. Frames are only requested while tracks are moving.
 
 `c.DisableAnimations()` has the changes made until the next frame go to
 their targets at once, transitions, router pages and all: for a change
-that should not show as motion, as restoring a window's state.
+that should not show as motion, as restoring a window's state. A theme
+change then takes its colors at once too, instead of cross-fading them;
+called in a watch of `c.Theme()`, it ends the cross-fades the change
+began, so that the window takes the system's new appearance in one frame.
 
 ## Whether an element moves
 
