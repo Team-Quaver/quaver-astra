@@ -1076,6 +1076,9 @@ func (a *App) queueIconBtn(s queuePalette, icon, label string, run func()) {
 // queueBody 是队列列表本体，停靠栏与正在播放页右栏共用。它用虚拟化的
 // ui.List：长队列（几百上千首）展开时只建视口里的十几行，不会为了打开
 // 面板把整队行都造一遍。列表项只是队列下标，行内容在需要时才向播放器取。
+//
+// 行可以拖着换序：Reorder 把被拖动的下标交给播放器，由 MoveInQueue 移动
+// 队列并让当前曲跟着走。不开启时整行只响应点击，队列顺序没法改。
 func (a *App) queueBody(s queuePalette) {
 	n := a.PL.QueueLen()
 	a.queueList.rowH = queueRowH
@@ -1090,7 +1093,11 @@ func (a *App) queueBody(s queuePalette) {
 			a.queueRow(s, row, i, cur.Mid)
 		}
 	})
-	el.Style(style.Grow(1)).RowHeight(queueRowH).TrackScroll(a.queueList.state())
+	el.Style(style.Grow(1)).RowHeight(queueRowH)
+	el.Reorder(func(rows []int, to int) {
+		a.PL.MoveInQueue(rows, to)
+	})
+	el.TrackScroll(a.queueList.state())
 	ui.Effect(func() {
 		el.Size().Get()
 		if b := el.Bounds(); b.H > 0 && b.H != a.queueList.viewport {

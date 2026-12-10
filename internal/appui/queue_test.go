@@ -3,6 +3,7 @@ package appui
 import (
 	"fmt"
 	"image/color"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,6 +110,27 @@ func TestNowPlayingQueueRowsAreClickable(t *testing.T) {
 	tester.Frame()
 	if cur, ok := app.PL.Current(); !ok || cur.Mid != "m2" {
 		t.Fatalf("点了队列里的「七里香」后当前曲是 %q（ok=%v），应为 m2：点击被正在播放页吃掉了", cur.Mid, ok)
+	}
+}
+
+// TestNowPlayingQueueRowsReorderByDrag：队列行可以拖着换序（正式版已有，
+// 1.0 移植时漏掉了）。把第二首拖到列表顶部，队列顺序跟着变。
+func TestNowPlayingQueueRowsReorderByDrag(t *testing.T) {
+	app, tester := queueNPApp(t)
+	// 当前曲是 m1「晴天」，左栏的曲名和队列里的行会同名；挑一首只在队列里
+	// 出现的 m2，落到列表顶部（头行之下、m1 行的上半）→ m2 移到最前。
+	row := mustFind(t, tester, "七里香")
+	head := mustFind(t, tester, "播放列表 · 3 首")
+	dragRows(tester, row.X+row.W/2, row.Y+row.H/2, row.X+row.W/2, head.Y+queueHeadH+5)
+	tester.Frame()
+
+	got := make([]string, 0)
+	for _, s := range app.PL.Queue() {
+		got = append(got, s.Mid)
+	}
+	want := []string{"m2", "m1", "m3"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("拖拽后队列顺序 = %v；want %v（行没有挂上 Reorder）", got, want)
 	}
 }
 
