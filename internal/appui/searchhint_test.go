@@ -3,6 +3,7 @@ package appui
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Team-Quaver/quaver-astra/internal/backend"
@@ -35,6 +36,13 @@ func TestSearchHintRendersAndEnterChoosesHighlighted(t *testing.T) {
 
 	if !tester.HasText("周杰伦 晴天") || !tester.HasText("周杰伦 发如雪") {
 		t.Fatalf("搜索建议未渲染；文本：%v", tester.Texts())
+	}
+	// 建议列表在浮层里建，读 searchDraft 必须显式 Untrack，否则 mygo 会报
+	// 「searchhint.go:96 reads a signal outside any binding」。
+	for _, u := range tester.Untracked() {
+		if strings.Contains(u, "/internal/appui/searchhint.go:") {
+			t.Fatalf("搜索建议在绑定外读信号：%s", u)
+		}
 	}
 
 	tester.Key(0, ui.KeyDown)

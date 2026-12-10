@@ -93,7 +93,11 @@ func (a *App) clampSearchHint() {
 // 可见范围。输入框里的文字先于响应变化，旧建议不能挂在新关键词下面。
 func (a *App) visibleSearchHints() []string {
 	h := &a.searchHint
-	if h.kw != strings.TrimSpace(a.searchDraft.Get()) {
+	// 浮窗内容在视图体之外建，这里读 searchDraft 不会被跟踪；搜索按钮的
+	// 视图体里 syncSearchHints 已经读过同一个信号，输入变化会重建整页，
+	// 所以这里显式 Untrack。
+	draft := ui.Untrack(func() string { return a.searchDraft.Get() })
+	if h.kw != strings.TrimSpace(draft) {
 		return nil
 	}
 	n := min(len(h.items), searchHintLimit)

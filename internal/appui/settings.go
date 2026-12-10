@@ -322,7 +322,9 @@ func (a *App) accentSetting(t *ui.Theme) {
 
 	switch mode {
 	case "system":
-		system := c.Preferences().Accent
+		// 系统高亮色只在建这一行时取一次；外观变化会重设主题并重建设置页，
+		// 这里显式 Untrack，避免被报成绑定外的信号读取。
+		system := ui.Untrack(func() s.Color { return c.Preferences().Accent })
 		if system.A == 0 {
 			ui.Text("当前系统/GTK 主题未提供高亮色，已回退到默认青色。").
 				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted))
