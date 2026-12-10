@@ -256,6 +256,10 @@ type App struct {
 	// media 是系统媒体控制中心会话（Linux MPRIS / Windows SMTC），
 	// 在 New 建立会话，Attach 时补窗口句柄，Close 时注销。
 	media smedia.Controller
+	// mediaPosSec 是上次经播放心跳同步给媒体中心的整秒位置。MPRIS 的
+	// Position 查询时现算，但快照需要一个定期刷新的锚点：播放心跳每秒
+	// 最多回写一次，把引擎的真实位置校正回来（缓冲、时钟漂移都靠它）。
+	mediaPosSec int
 	// hotkeys 是快捷键运行态：全局注册（mygo.GlobalShortcut）与窗口内
 	// 轮询（ui.Context.Shortcut）共用一套动作，见 hotkeys.go。
 	// 零值可用：测试直构 App 不碰注册面。
@@ -1278,6 +1282,13 @@ func (a *App) animationFrame() {
 // presses over a click's press and release, and a drawn drop-down's pop-up.
 func (a *App) onTick() {
 	pos := a.PL.Position()
+	// 媒体中心的 Position 需要定期锚定：Update 只在状态变化时由
+	// OnNotify 推送，光靠它的话整首歌的进度都会停在起播那一刻。
+	// 整秒去重后每秒最多补一次，mpris.Update 内部会吞掉无变化的广播。
+	if a.media != nil && int(pos) != a.mediaPosSec {
+		a.mediaPosSec = int(pos)
+		a.syncMedia()
+	}
 	if a.Win == nil {
 		// A Tester has no window thread: only note a line change for the
 		// next frame it drives, as invalidate does outside a view.

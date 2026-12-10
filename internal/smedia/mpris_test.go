@@ -5,9 +5,86 @@ package smedia
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
+
+// mprisPosition 读 Player 接口的 Position 属性（微秒）。
+func mprisPosition(t *testing.T, m *mpris) int64 {
+	t.Helper()
+	all, err := m.GetAll(mprisPlyr)
+	if err != nil {
+		t.Fatalf("GetAll 失败: %v", err)
+	}
+	v, ok := all["Position"]
+	if !ok {
+		t.Fatal("GetAll 缺少 Position")
+	}
+	us, ok := v.Value().(int64)
+	if !ok {
+		t.Fatalf("Position 类型 = %T，期望 int64", v.Value())
+	}
+	return us
+}
+
+// TestMPRISPositionAdvancesWhilePlaying 守住查询时现算的位置：快照只在
+// 起播时锚定一次，若直接返回 snap.Position，整个播放期间 D-Bus 上的
+// 进度都会停在起播值（用户反馈的“时间对不上”）。
+func TestMPRISPositionAdvancesWhilePlaying(t *testing.T) {
+	base := time.Date(2026, 12, 10, 16, 0, 0, 0, time.UTC)
+	m := &mpris{
+		snap: Snapshot{
+			HasTrack: true, TrackID: "t1", Playing: true,
+			Position: 120.25, Duration: 269.3,
+		},
+		snapAt: base,
+		now:    func() time.Time { return base.Add(2500 * time.Millisecond) },
+	}
+	if got, want := mprisPosition(t, m), int64(122.75e6); got != want {
+		t.Fatalf("Position = %dµs，期望 %dµs（快照 + 已播放时间）", got, want)
+	}
+}
+
+// TestMPRISPositionFrozenWhenPaused 暂停后位置不再外推。
+func TestMPRISPositionFrozenWhenPaused(t *testing.T) {
+	base := time.Date(2026, 12, 10, 16, 0, 0, 0, time.UTC)
+	m := &mpris{
+		snap: Snapshot{
+			HasTrack: true, TrackID: "t1", Playing: false,
+			Position: 12.5, Duration: 269.3,
+		},
+		snapAt: base,
+		now:    func() time.Time { return base.Add(5 * time.Second) },
+	}
+	if got, want := mprisPosition(t, m), int64(12.5e6); got != want {
+		t.Fatalf("暂停时 Position = %dµs，期望 %dµs", got, want)
+	}
+}
+
+// TestMPRISPositionClampedToDuration 外推不得越过曲目时长。
+func TestMPRISPositionClampedToDuration(t *testing.T) {
+	base := time.Date(2026, 12, 10, 16, 0, 0, 0, time.UTC)
+	m := &mpris{
+		snap: Snapshot{
+			HasTrack: true, TrackID: "t1", Playing: true,
+			Position: 268, Duration: 269.3,
+		},
+		snapAt: base,
+		now:    func() time.Time { return base.Add(10 * time.Second) },
+	}
+	if got, want := mprisPosition(t, m), int64(269.3e6); got != want {
+		t.Fatalf("Position = %dµs，期望夹到时长 %dµs", got, want)
+	}
+}
+
+// TestMPRISPositionZeroWithoutTrack 无当前曲时不报残留进度。
+func TestMPRISPositionZeroWithoutTrack(t *testing.T) {
+	m := &mpris{snap: Snapshot{Position: 42, Playing: true}}
+	if got := mprisPosition(t, m); got != 0 {
+		t.Fatalf("无曲目时 Position = %d，期望 0", got)
+	}
+}
 
 func TestMPRISMetadataIncludesLyrics(t *testing.T) {
 	m := &mpris{snap: Snapshot{

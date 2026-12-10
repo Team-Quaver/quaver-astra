@@ -5,6 +5,7 @@
 package smedia
 
 import (
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -27,6 +28,11 @@ func playerctl(t *testing.T, args ...string) string {
 }
 
 func TestMPRISLive(t *testing.T) {
+	// 这个用例要在真实会话总线上占用 QuaverAstra 的 bus name，会和正在
+	// 运行的实例抢名字，所以默认不跑；需要时显式 QAA_TEST_MPRIS=1。
+	if os.Getenv("QAA_TEST_MPRIS") != "1" {
+		t.Skip("需 QAA_TEST_MPRIS=1 才在真实会话总线上跑")
+	}
 	if e := exec.Command("playerctl", "--version").Run(); e != nil {
 		t.Skip("playerctl 不可用")
 	}
@@ -93,8 +99,22 @@ func TestMPRISLive(t *testing.T) {
 			t.Fatalf("metadata 缺少 %q:\n%s", want, md)
 		}
 	}
-	if ps, e := strconv.ParseFloat(playerctl(t, "position"), 64); e != nil || ps < 12 || ps > 13 {
+	if ps, e := strconv.ParseFloat(playerctl(t, "position"), 64); e != nil || ps < 12 || ps > 15 {
 		t.Fatalf("position = %v, want ~12s", ps)
+	}
+	// 播放位置必须随时间走：Position 只在快照里存一个锚点，查询时按
+	// Rate/时钟现算，否则整首歌都停在起播值（用户反馈的“时间对不上”）。
+	before, err := strconv.ParseFloat(playerctl(t, "position"), 64)
+	if err != nil {
+		t.Fatalf("读取 position 失败: %v", err)
+	}
+	time.Sleep(1200 * time.Millisecond)
+	after, err := strconv.ParseFloat(playerctl(t, "position"), 64)
+	if err != nil {
+		t.Fatalf("读取 position 失败: %v", err)
+	}
+	if adv := after - before; adv < 0.9 || adv > 3.0 {
+		t.Fatalf("播放中 position 前进 %.2fs（%v → %v），期望约 1.2s", adv, before, after)
 	}
 
 	expect := func(name string, check func(vals []float64)) {
