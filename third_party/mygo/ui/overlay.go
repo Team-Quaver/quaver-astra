@@ -38,9 +38,10 @@ func popoverStyle() style.Attr {
 // over its look), and makes its content. A press outside the panel or
 // Escape sets open to false; the press goes on to what is under the
 // pointer, as with the web's popovers, but one on the anchor does not
-// close it, so that an anchor toggling open closes it. Where there is no
-// room on its side, the panel goes to the other side, and it follows the
-// anchor as the window lays out and scrolls.
+// close it, so that an anchor toggling open closes it. Setting open back
+// to true as it goes false keeps the popover as it was, as for Dialog.
+// Where there is no room on its side, the panel goes to the other side,
+// and it follows the anchor as the window lays out and scrolls.
 //
 //	more := ui.Button("More ▾").OnClick(func() { open.Set(!open.Peek()) })
 //	ui.Popover(more, open, func(panel ui.Element) {
@@ -85,12 +86,13 @@ func PopoverBase(anchor Element, open *Signal[bool], fn func(panel Element), pla
 }
 
 func popoverBase(c *Context, anchor Element, open *Signal[bool], fn func(panel Element), place []Placement) {
-	l := &layer{flags: layerOutside | layerEscape, anchor: anchor.node(), dismiss: func() { open.Set(false) }}
+	held, dismiss := refusable(func() { open.Set(false) })
+	l := &layer{flags: layerOutside | layerEscape, anchor: anchor.node(), dismiss: dismiss}
 	if len(place) > 0 {
 		l.place = place[0]
 	}
 	expands(anchor, open.Get)
-	c.showLayer(open.Get, l, func(panel Element) {
+	c.showLayer(func() bool { return open.Get() || held() }, l, func(panel Element) {
 		panel.Role(RolePopup)
 		fn(panel)
 	})
@@ -159,7 +161,15 @@ func dialogStyle() style.Attr {
 
 // Dialog shows a panel over the dimmed window while open is true: fn gets
 // the panel, to style, and makes its content. A press outside the panel
-// or Escape sets open to false.
+// or Escape sets open to false; an app that must keep it open, as while
+// work it shows goes on, sets open back to true as it sees it go false,
+// and the dialog stays as it was, its content and the focus kept:
+//
+//	ui.Watch(open.Get, func(on, _ bool) {
+//		if !on && app.busy.Peek() {
+//			open.Set(true)
+//		}
+//	})
 //
 // A dialog keeps the keyboard: as it opens the focus goes to its first
 // element that takes it, unless one of its elements took it (Focus), Tab
@@ -186,7 +196,8 @@ func Dialog(open *Signal[bool], fn func(panel Element)) {
 // the panel, unless its style places it otherwise (its Align and
 // Justify, as a sheet at the bottom), and fades in and out with the
 // panel when the panel's style comes and goes with a Transition (Enter,
-// Exit). A press on the backdrop or Escape sets open to false. It keeps
+// Exit). A press on the backdrop or Escape sets open to false, which the
+// app refuses as for Dialog, setting it back to true. It keeps
 // the keyboard as Dialog does, and assistive technology sees only the
 // dialog. fn runs each time it opens, making the panel's content anew,
 // which goes as it closes. Dialog is DialogBase with the theme's look: a
@@ -209,7 +220,8 @@ func DialogBase(open *Signal[bool], fn func(backdrop, panel Element)) {
 // value, as the item being edited: fn gets the value and the panel, and
 // makes the content from the value, which it keeps as the dialog closes.
 // A press outside the panel or Escape sets item to its zero value, and
-// setting it so closes the dialog. Another value while it shows closes
+// setting it so closes the dialog; setting it back to the value as it
+// sees the zero value, as for Dialog, keeps the dialog as it was. Another value while it shows closes
 // the dialog and opens one for the new value. A pointer, an ID or an
 // index item is nil, "" or 0 while nothing shows.
 //
@@ -221,12 +233,19 @@ func DialogBase(open *Signal[bool], fn func(backdrop, panel Element)) {
 //	ui.Button("Edit").OnClick(func() { editing.Set(contact) })
 func DialogFor[T comparable](item *Signal[T], fn func(v T, panel Element)) {
 	c := cur()
-	var zero T
-	l := &layer{flags: layerModal | layerFill | layerOutside | layerEscape, dismiss: func() { item.Set(zero) }}
+	var zero, shown T
+	held, dismiss := refusable(func() { item.Set(zero) })
+	l := &layer{flags: layerModal | layerFill | layerOutside | layerEscape, dismiss: dismiss}
 	if c.parent != 0 {
 		l.from, l.fromGen = c.parent, c.e.n(c.parent).gen
 	}
-	reactive.NewWatch(item.Get, func(v, _ T) {
+	reactive.NewWatch(func() T {
+		if v := item.Get(); v != zero || !held() {
+			return v
+		}
+		return shown
+	}, func(v, _ T) {
+		shown = v
 		if v == zero {
 			return
 		}
@@ -241,8 +260,27 @@ func DialogFor[T comparable](item *Signal[T], fn func(v T, panel Element)) {
 // dialog shows a modal layer: a backdrop over the window, centering a
 // panel that fn fills, with the theme's look when look is set.
 func dialog(c *Context, open *Signal[bool], flags layerFlags, look bool, fn func(back, panel Element)) {
-	l := &layer{flags: flags, dismiss: func() { open.Set(false) }}
-	c.showLayer(open.Get, l, dialogPanel(c, l, look, fn))
+	held, dismiss := refusable(func() { open.Set(false) })
+	l := &layer{flags: flags, dismiss: dismiss}
+	c.showLayer(func() bool { return open.Get() || held() }, l, dialogPanel(c, l, look, fn))
+}
+
+// refusable returns the dismiss of a dialog or popover, which runs close
+// as Escape or a press outside closes it, and held, which the layer
+// shows while it is true too: as close's write runs the app's effects,
+// held keeps the layer, so that one refusing the dismissal, a Watch
+// setting open back to true, keeps it as it was, its elements and their
+// state, rather than closing it and making it anew. The layer closes once
+// no effect wrote the value back.
+func refusable(close func()) (held func() bool, dismiss func()) {
+	h := reactive.NewSignal(false)
+	return h.Get, func() {
+		h.Set(true)
+		defer h.Set(false)
+		close()
+		// The effects of the write run now, while the layer holds.
+		reactive.Flush()
+	}
 }
 
 // dialogPanel makes a dialog's layer, l, under back: a backdrop centering

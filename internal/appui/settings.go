@@ -719,6 +719,8 @@ func (a *App) prefRow(label string, get func() bool, set func(bool)) {
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
 		ui.Text(label).Style(s.FontSize(fz(13)), s.Grow(1))
 		v := a.settings.switchSig(label, get())
-		ui.Switch(v, label).OnChange(func() { set(v.Get()) })
+		// 开关自己不再画一遍名字：左边那行文字就是它的名字，重复一遍只是把
+		// 同一句话念两回。Label 只留给读屏与测试的按名查找。
+		ui.Switch(v, "").Label(label).OnChange(func() { set(v.Get()) })
 	})
 }

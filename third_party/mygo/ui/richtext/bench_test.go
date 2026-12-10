@@ -223,7 +223,7 @@ func readsAsRuns() []Run {
 func BenchmarkReadsAs(bench *testing.B) {
 	runs := readsAsRuns()
 	var builder strings.Builder
-	writeMarkdownRuns(&builder, runs)
+	writeMarkdownRuns(&builder, runs, inLine)
 	markdown := builder.String()
 	if !readsAs(markdown, runs) {
 		bench.Fatal("Markdown does not read back")

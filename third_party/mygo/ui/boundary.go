@@ -168,7 +168,7 @@ func (e *engine) hiddenFrom(l *layer) bool {
 		return false
 	}
 	for id := l.from; id != 0; id = e.n(id).parent {
-		if e.n(id).flags&flagHidden != 0 {
+		if e.hides(id) {
 			// Inside a control a toolbar hid, it shows from the overflow
 			// button.
 			return e.overflowOf(id) == 0

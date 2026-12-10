@@ -124,20 +124,32 @@ func (a *App) singerView(mid, name string) {
 		a.singerHead(st, mid)
 
 		ui.Tabs(st.tabSig(), "热歌", "新歌", "专辑")
-		switch st.tabSig().Get() {
-		case 1:
-			st.newList.songs = st.news
-			a.singerSongPanel(st.news, &st.newList, "暂无新歌", func(i int) {
-				a.playListNow(st.news, i)
+		// 内容区必须用局部 ui.Dynamic 订阅当前标签：本页经 Router.View 的
+		// Untrack 边界构建（newRouteView 里 r.track() 后 Untrack(v.update)），
+		// 深层 switch 读 tab 不会被根 ui.Dynamic 追踪，点标签只写信号、内容不
+		// 重建；真实窗口空闲不逐帧重绘，问题被 Tester 每帧 Frame 强制整树重建
+		// 掩盖。这里只让 tab.Get() 决定重建哪一块，面板内部用 Untrack 构建，
+		// 避免行内播放/封面等高频读取把整个面板拖进本次重建（同 ui.TabPanels）。
+		ui.Dynamic(func() {
+			tab := st.tabSig().Get()
+			ui.Untrack(func() struct{} {
+				switch tab {
+				case 1:
+					st.newList.songs = st.news
+					a.singerSongPanel(st.news, &st.newList, "暂无新歌", func(i int) {
+						a.playListNow(st.news, i)
+					})
+				case 2:
+					a.singerAlbumPanel(st, mid)
+				default:
+					st.hotList.songs = st.hot
+					a.singerSongPanel(st.hot, &st.hotList, "没有取到热门歌曲", func(i int) {
+						a.playListNow(st.hot, i)
+					})
+				}
+				return struct{}{}
 			})
-		case 2:
-			a.singerAlbumPanel(st, mid)
-		default:
-			st.hotList.songs = st.hot
-			a.singerSongPanel(st.hot, &st.hotList, "没有取到热门歌曲", func(i int) {
-				a.playListNow(st.hot, i)
-			})
-		}
+		})
 	})
 }
 
@@ -242,20 +254,29 @@ func (a *App) singerAlbumPanel(st *singerState, mid string) {
 	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
 		ui.Text("共 "+strconv.FormatInt(st.albumN, 10)+" 张").Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted))
 	})
-	ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(16), style.Align(style.Start)).Children(func() {
+	responsiveGrid(albumCardMinW, albumGridGapX, playlistGridGapY, func() {
 		for i := range st.albums {
 			a.albumCard(st.albums[i])
 		}
 	})
 }
 
-// albumCard 专辑卡（150 宽，同 playlistCard 卡面；落点是专辑页）。
-// 标题必须单行省略：两行标题会把同排卡片撑高，垂直对齐后封面就高低不齐。
+// 歌手页专辑网格的轨道参数：与搜索专辑卡同一基准（最小 150、列距 16），
+// 行距沿用全站卡片网格统一的 playlistGridGapY。
+const (
+	albumCardMinW = 150
+	albumGridGapX = 16
+)
+
+// albumCard 专辑卡（最小 150 宽，卡面同 searchAlbumCard；落点是专辑页）。
+// 卡宽由歌手专辑网格的 auto-fill 轨道在布局期决定，封面 1:1 跟随轨道宽，
+// 因此缩放窗口只重排不重建。标题必须单行省略：两行标题会把同排卡片撑高，
+// 垂直对齐后封面就高低不齐。
 func (a *App) albumCard(al backend.SingerAlbum) {
 	art := a.Covers.Get(coverURL(al.Pmid, al.Mid, 300), a.invalidate)
-	card := ui.Column().Style(style.Width(150), style.Gap(6))
+	card := ui.Column().Style(style.NoShrink(true), style.Gap(6))
 	card.Children(func() {
-		box := ui.Box().Style(style.Width(150), style.Height(150), style.Overflow(style.Clip), style.Radius(10), style.Background(style.Palette.SurfaceHover), hoverFade)
+		box := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Overflow(style.Clip), style.Radius(10), style.Background(style.Palette.SurfaceHover), hoverFade)
 		box.Children(func() {
 			if art != nil {
 				ui.Image(art).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))

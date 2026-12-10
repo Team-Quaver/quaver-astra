@@ -1,6 +1,6 @@
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/app.go ./app.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/app.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./app.go	2026-12-08 10:43:34.637536024 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/app.go ./app.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/app.go	2026-12-09 13:48:14.000000000 +0800
++++ ./app.go	2026-12-09 16:00:57.247778782 +0800
 @@ -138,6 +138,7 @@
  	b := backend()
  	if err := b.Init(appHandler{}, platform.AppOptions{
@@ -9,191 +9,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/app.go ./app.go
  		ActivationPolicy: string(a.ActivationPolicy()),
  		DMABUFRenderer:   string(a.dmabuf),
  		Background:       devBackground,
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/docs/architecture.md ./docs/architecture.md
---- /tmp/mygo-5762a626-1.0.0-beta.6/docs/architecture.md	2026-12-08 09:11:31.000000000 +0800
-+++ ./docs/architecture.md	2026-12-08 10:56:33.070153936 +0800
-@@ -5274,7 +5274,12 @@
-     (lavapipe) is refused, unless `MYGO_GPU=1`: lavapipe draws slower than
-     `internal/raster` and costs as much memory as a driver.
-     `MYGO_GPU_DEVICE` picks a device by index or by part of its name;
--    otherwise an integrated GPU comes before a discrete one. A window's
-+    otherwise the renderer takes the first GPU in Vulkan's order, as GTK's
-+    Vulkan renderer does, so that GTK composites frames drawn on its own
-+    GPU: on a laptop with two, a frame drawn on the other GPU crosses
-+    between them in the linear format, which NVIDIA's driver fails to
-+    import from an Intel GPU. Mesa's device-select layer puts the
-+    compositor's GPU first in both processes' lists. A window's
-     frames are DMA-BUFs (`dmabuf.go`): the renderer exports a few images
-     once, of a DRM format and modifier both GDK and the device take, draws
-     a frame into one the toolkit released, only where it changed since
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/docs/ui/rendering.md ./docs/ui/rendering.md
---- /tmp/mygo-5762a626-1.0.0-beta.6/docs/ui/rendering.md	2026-12-08 09:11:31.000000000 +0800
-+++ ./docs/ui/rendering.md	2026-12-08 10:56:33.070671751 +0800
-@@ -27,8 +27,10 @@
- - `MYGO_GPU=1` on Linux takes Vulkan even on a software driver
-   (lavapipe).
- - `MYGO_GPU_DEVICE` on Linux picks one of several GPUs, by its index in
--  Vulkan's order or by part of its name; otherwise an integrated GPU comes
--  before a discrete one.
-+  Vulkan's order or by part of its name; otherwise native UI draws on the
-+  first GPU in Vulkan's order, the one GTK composites with. To move both
-+  to another GPU, set Mesa's `MESA_VK_DEVICE_SELECT` (or `DRI_PRIME`)
-+  instead: a GPU other than GTK's has every frame cross between the two.
- 
- ## Partial updates and idle windows
- 
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/internal/e2e/webview_test.go ./internal/e2e/webview_test.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/internal/e2e/webview_test.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./internal/e2e/webview_test.go	2026-12-08 10:43:34.638725695 +0800
-@@ -325,7 +325,7 @@
- 	p.Page().LoadHTML(tall, "")
- 	waitForPage(t, r.Page(), "window.ready")
- 	waitForPage(t, p.Page(), "window.ready")
--	container := func(box *ui.Element) float32 {
-+	container := func(box ui.Element) float32 {
- 		return onMain(func() float32 { return -box.Bounds().Y })
- 	}
- 	scrolled := func(v *mygo.WebView) float64 {
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/internal/gpu/vulkan/pick_test.go ./internal/gpu/vulkan/pick_test.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/internal/gpu/vulkan/pick_test.go	1970-01-01 08:00:00.000000000 +0800
-+++ ./internal/gpu/vulkan/pick_test.go	2026-12-08 10:56:33.070671751 +0800
-@@ -0,0 +1,62 @@
-+//go:build linux && !android && (amd64 || arm64)
-+
-+package vulkan
-+
-+import (
-+	"errors"
-+	"testing"
-+)
-+
-+// TestPickDeviceFollowsVulkanOrder checks that the renderer draws on the
-+// first GPU Vulkan lists, the one GTK's Vulkan renderer composites with,
-+// whatever its kind: on a laptop whose loader lists its NVIDIA GPU first,
-+// a frame drawn on the Intel one crosses GPUs, which crashed GTK (#2981).
-+func TestPickDeviceFollowsVulkanOrder(t *testing.T) {
-+	devices := func() []*candidate {
-+		return []*candidate{
-+			{index: 0, name: "llvmpipe (LLVM 19.1.7, 256 bits)", kind: physicalDeviceTypeCPU},
-+			{index: 1, name: "NVIDIA GeForce RTX 3060 Laptop GPU", kind: physicalDeviceTypeDiscrete},
-+			{index: 2, name: "Intel(R) Graphics (ADL GT2)", kind: physicalDeviceTypeIntegrated},
-+		}
-+	}
-+	for _, tc := range []struct {
-+		name     string
-+		cands    []*candidate
-+		pick     string
-+		software bool
-+		want     int // the index picked, or -1 for ErrNoGPU
-+	}{
-+		{name: "discrete listed first", cands: devices()[1:], want: 1},
-+		{name: "integrated listed first", cands: []*candidate{devices()[2], devices()[1]}, want: 2},
-+		{name: "a CPU listed first", cands: devices(), want: 1},
-+		{name: "a CPU listed first, with software", cands: devices(), software: true, want: 1},
-+		{name: "a CPU alone", cands: devices()[:1], want: -1},
-+		{name: "a CPU alone, with software", cands: devices()[:1], software: true, want: 0},
-+		{name: "the first unusable", cands: func() []*candidate {
-+			c := devices()[1:]
-+			c[0].usable = "no dynamic rendering"
-+			return c
-+		}(), want: 2},
-+		{name: "by name", cands: devices(), pick: "intel", want: 2},
-+		{name: "by index", cands: devices(), pick: "2", want: 2},
-+	} {
-+		t.Run(tc.name, func(t *testing.T) {
-+			c, err := pickDevice(tc.cands, tc.pick, tc.software)
-+			if tc.want < 0 {
-+				if !errors.Is(err, ErrNoGPU) {
-+					t.Fatalf("pickDevice = %v, %v; want ErrNoGPU", c, err)
-+				}
-+				return
-+			}
-+			if err != nil {
-+				t.Fatal(err)
-+			}
-+			if c.index != tc.want {
-+				t.Errorf("picked device %d (%s), want %d", c.index, c.name, tc.want)
-+			}
-+		})
-+	}
-+	if _, err := pickDevice(devices(), "radeon", false); err == nil || errors.Is(err, ErrNoGPU) {
-+		t.Errorf("pickDevice of a device none is named = %v, want an error naming MYGO_GPU_DEVICE", err)
-+	}
-+}
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/internal/gpu/vulkan/shared.go ./internal/gpu/vulkan/shared.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/internal/gpu/vulkan/shared.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./internal/gpu/vulkan/shared.go	2026-12-08 10:56:33.070731826 +0800
-@@ -32,8 +32,8 @@
- // the CPU, slower than MyGo's own CPU renderer, and costs as much memory
- // as a driver, never loads; and a device Vulkan says is a CPU is refused.
- // MYGO_GPU_DEVICE picks a device among several, by its index in Vulkan's
--// order or by a part of its name; otherwise an integrated GPU, which
--// costs less power, comes before a discrete one.
-+// order or by a part of its name; otherwise the first GPU in Vulkan's
-+// order, the one GTK composites with (pickDevice).
- 
- // ErrNoGPU is the error of renderers made where Vulkan has no device on a
- // GPU: surfaces draw in memory then, on the CPU.
-@@ -324,7 +324,23 @@
- 	for i, p := range phys[:n] {
- 		cands = append(cands, d.examine(i, p, api))
- 	}
--	pick := os.Getenv("MYGO_GPU_DEVICE")
-+	return pickDevice(cands, os.Getenv("MYGO_GPU_DEVICE"), software)
-+}
-+
-+// pickDevice picks the device to draw with among cands, in Vulkan's
-+// order, with pick the device MYGO_GPU_DEVICE asks for: its index or a
-+// part of its name. It takes the first GPU that can draw, as GTK's
-+// Vulkan renderer takes the first device with a graphics queue, so that
-+// the toolkit composites frames drawn on its own GPU. A frame drawn on
-+// another GPU would cross between the two in every frame GTK composites,
-+// in the one format GPUs of different vendors share (linear), which
-+// NVIDIA's driver fails to import from an Intel GPU, and GTK then
-+// crashes (#2981). Both processes' lists are in the same order: Vulkan's
-+// loader lists discrete GPUs first, and Mesa's device-select layer moves
-+// the compositor's GPU, or the one MESA_VK_DEVICE_SELECT names, to the
-+// front. A device drawing on the CPU (lavapipe) is taken only with
-+// software, and only where there is no GPU.
-+func pickDevice(cands []*candidate, pick string, software bool) (*candidate, error) {
- 	var best *candidate
- 	var why []string
- 	for _, c := range cands {
-@@ -344,7 +360,7 @@
- 			why = append(why, c.name+": "+c.usable)
- 			continue
- 		}
--		if best == nil || rank(c.kind) > rank(best.kind) {
-+		if best == nil || best.kind == physicalDeviceTypeCPU && c.kind != physicalDeviceTypeCPU {
- 			best = c
- 		}
- 	}
-@@ -357,22 +373,6 @@
- 	return best, nil
- }
- 
--// rank orders the kinds of devices: an integrated GPU first, which costs
--// less power than a discrete one, a CPU last.
--func rank(kind uint32) int {
--	switch kind {
--	case physicalDeviceTypeIntegrated:
--		return 4
--	case physicalDeviceTypeDiscrete:
--		return 3
--	case physicalDeviceTypeVirtual:
--		return 2
--	case physicalDeviceTypeCPU:
--		return 0
--	}
--	return 1
--}
--
- // examine finds what a physical device has, and whether it can draw.
- func (d *device) examine(index int, phys uintptr, api uint32) *candidate {
- 	c := &candidate{phys: phys, index: index, exts: map[string]bool{}}
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/internal/linux/app.go ./internal/linux/app.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/internal/linux/app.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./internal/linux/app.go	2026-12-08 10:43:34.638725695 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/internal/linux/app.go ./internal/linux/app.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/internal/linux/app.go	2026-12-09 13:48:14.000000000 +0800
++++ ./internal/linux/app.go	2026-12-09 16:00:34.727367729 +0800
 @@ -6,7 +6,6 @@
  	"errors"
  	"fmt"
@@ -273,188 +91,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/internal/linux/app.go
  func (b *Backend) Run() error {
  	b.running = true
  	gIdleAddFull(0, readyCallback, 0, 0)
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/internal/linux/scroll_event_test.go ./internal/linux/scroll_event_test.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/internal/linux/scroll_event_test.go	1970-01-01 08:00:00.000000000 +0800
-+++ ./internal/linux/scroll_event_test.go	2026-12-08 10:43:34.660802592 +0800
-@@ -0,0 +1,97 @@
-+//go:build linux && !android && (amd64 || arm64)
-+
-+package linux
-+
-+import (
-+	"runtime"
-+	"testing"
-+	"unsafe"
-+
-+	"github.com/egoist/mygo/internal/platform"
-+)
-+
-+// testScroll is what the accessors of GdkScrollEvent read in these tests.
-+type testScroll struct {
-+	direction int32
-+	state     uint32
-+	dx, dy    float64
-+	unit      int32
-+}
-+
-+// GdkScrollDirection's values.
-+const (
-+	scrollUp, scrollDown, scrollLeft, scrollRight, scrollSmooth int32 = 0, 1, 2, 3, 4
-+)
-+
-+// scrollSurface stands in for the library for scroll events, as
-+// keySurface does for keys.
-+func scrollSurface(t *testing.T) {
-+	t.Helper()
-+	direction, state, deltas, unit := gdkScrollEventGetDirection, gdkEventGetModifierState, gdkScrollEventGetDeltas, gdkScrollEventGetUnit
-+	t.Cleanup(func() {
-+		gdkScrollEventGetDirection, gdkEventGetModifierState, gdkScrollEventGetDeltas, gdkScrollEventGetUnit = direction, state, deltas, unit
-+	})
-+	read := func(e ptr) *testScroll { return at[testScroll](e, 0) }
-+	gdkScrollEventGetDirection = func(e ptr) int32 { return read(e).direction }
-+	gdkEventGetModifierState = func(e ptr) uint32 { return read(e).state }
-+	gdkScrollEventGetDeltas = func(e ptr, dx, dy *float64) { s := read(e); *dx, *dy = s.dx, s.dy }
-+	gdkScrollEventGetUnit = func(e ptr) int32 { return read(e).unit }
-+}
-+
-+func sendScroll(ev testScroll) platform.SurfaceEvent {
-+	defer runtime.KeepAlive(&ev)
-+	return scrollEvent(ptr(unsafe.Pointer(&ev)), 12, 34)
-+}
-+
-+// A wheel scrolls by GDK's deltas, as GTK's scroll controller does, not
-+// by the direction: GDK gives a notch its delta of ±1, a wheel of high
-+// resolution what it turned of one (value120 / 120), and on Wayland a
-+// notch to the right the direction left. Notches glide; a fraction of
-+// one follows the wheel at once, as on Windows.
-+func TestScrollEventWheel(t *testing.T) {
-+	scrollSurface(t)
-+	for _, c := range []struct {
-+		name    string
-+		ev      testScroll
-+		DX, DY  float64
-+		precise bool
-+	}{
-+		{"a notch down", testScroll{direction: scrollDown, dy: 1}, 0, 50, false},
-+		{"a notch up", testScroll{direction: scrollUp, dy: -1}, 0, -50, false},
-+		{"two notches at once", testScroll{direction: scrollDown, dy: 2}, 0, 100, false},
-+		{"a notch right, on Wayland", testScroll{direction: scrollLeft, dx: 1}, 50, 0, false},
-+		{"a notch left, on Wayland", testScroll{direction: scrollRight, dx: -1}, -50, 0, false},
-+		{"an eighth of a notch", testScroll{direction: scrollDown, dy: 0.125}, 0, 6.25, true},
-+		{"0.15 of a notch up", testScroll{direction: scrollUp, dy: -0.15}, 0, -7.5, true},
-+		{"no deltas: the direction", testScroll{direction: scrollLeft}, -50, 0, false},
-+	} {
-+		got := sendScroll(c.ev)
-+		if got.Kind != platform.PointerScroll || got.X != 12 || got.Y != 34 ||
-+			got.DX != c.DX || got.DY != c.DY || got.Precise != c.precise {
-+			t.Errorf("%s: got %+v, want DX %v DY %v Precise %v", c.name, got, c.DX, c.DY, c.precise)
-+		}
-+	}
-+}
-+
-+// A smooth scroll is a touchpad's, by its pixels in GDK's surface unit,
-+// or on X11 one in the wheel's unit (a touchpad's or a trackpoint's),
-+// precise unless it is whole notches.
-+func TestScrollEventSmooth(t *testing.T) {
-+	scrollSurface(t)
-+	for _, c := range []struct {
-+		name    string
-+		ev      testScroll
-+		DX, DY  float64
-+		precise bool
-+	}{
-+		{"a finger", testScroll{direction: scrollSmooth, unit: gdkScrollUnitSurface, dy: 3.25}, 0, 3.25, true},
-+		{"a finger, whole pixels", testScroll{direction: scrollSmooth, unit: gdkScrollUnitSurface, dx: -4}, -4, 0, true},
-+		{"X11's touchpad", testScroll{direction: scrollSmooth, dy: 0.3}, 0, 15, true},
-+		{"X11's whole notch", testScroll{direction: scrollSmooth, dy: 1}, 0, 50, false},
-+	} {
-+		got := sendScroll(c.ev)
-+		if got.DX != c.DX || got.DY != c.DY || got.Precise != c.precise {
-+			t.Errorf("%s: got %+v, want DX %v DY %v Precise %v", c.name, got, c.DX, c.DY, c.precise)
-+		}
-+	}
-+}
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/internal/linux/surface.go ./internal/linux/surface.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/internal/linux/surface.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./internal/linux/surface.go	2026-12-08 10:43:34.660810785 +0800
-@@ -1037,6 +1037,7 @@
- 	gdkSourceTouchscreen = 3
- 	gdkToolPen           = 1
- 	gdkToolEraser        = 2
-+	gdkScrollUnitSurface = 1
- )
- 
- // eventDevice returns the device of a button or motion event, and the
-@@ -1085,33 +1086,49 @@
- }
- 
- // scrollEvent converts a GdkScrollEvent to the content's scroll at x, y.
--// A wheel's notches scroll 50 DIPs each; a touchpad's scrolls (GDK's
--// surface unit) by its pixels.
-+// A wheel's notches scroll 50 DIPs each, and glide; a touchpad's scrolls
-+// (GDK's surface unit) by its pixels, precisely.
- func scrollEvent(event ptr, x, y float64) platform.SurfaceEvent {
- 	ev := platform.SurfaceEvent{Kind: platform.PointerScroll, X: x, Y: y, Mods: gdkMods(gdkEventGetModifierState(event))}
- 	const step = 50
--	switch gdkScrollEventGetDirection(event) {
--	case 0:
--		ev.DY = -step
--	case 1:
--		ev.DY = step
--	case 2:
--		ev.DX = -step
--	case 3:
--		ev.DX = step
--	case 4: // smooth
--		var dx, dy float64
--		gdkScrollEventGetDeltas(event, &dx, &dy)
--		if gdkScrollEventGetUnit(event) == 1 { // GDK_SCROLL_UNIT_SURFACE
-+	var dx, dy float64
-+	gdkScrollEventGetDeltas(event, &dx, &dy)
-+	switch dir := gdkScrollEventGetDirection(event); dir {
-+	case 4: // smooth: a touchpad's, or on X11 one in the wheel's unit
-+		if gdkScrollEventGetUnit(event) == gdkScrollUnitSurface {
- 			ev.DX, ev.DY, ev.Precise = dx, dy, true
- 			break
- 		}
- 		ev.DX, ev.DY = dx*step, dy*step
--		ev.Precise = dx != float64(int64(dx)) || dy != float64(int64(dy))
-+		ev.Precise = !whole(dx) || !whole(dy)
-+	default:
-+		// A wheel: its deltas are its notches, ±1 each, or what a wheel
-+		// of high resolution turned of one (value120 / 120). They, not
-+		// the direction, are how far and which way it turned, as GTK's
-+		// own scroll controller reads them: on Wayland GDK gives a notch
-+		// to the right the direction left. A fraction of a notch follows
-+		// the wheel at once, as on Windows; notches glide.
-+		if dx == 0 && dy == 0 {
-+			switch dir {
-+			case 0:
-+				dy = -1
-+			case 1:
-+				dy = 1
-+			case 2:
-+				dx = -1
-+			case 3:
-+				dx = 1
-+			}
-+		}
-+		ev.DX, ev.DY = dx*step, dy*step
-+		ev.Precise = !whole(dx) || !whole(dy)
- 	}
- 	return ev
- }
- 
-+// whole tells that a wheel's delta is whole notches.
-+func whole(d float64) bool { return d == float64(int64(d)) }
-+
- func gdkMods(state uint32) platform.Modifiers {
- 	var m platform.Modifiers
- 	if state&1 != 0 {
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/internal/linux/system.go ./internal/linux/system.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/internal/linux/system.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./internal/linux/system.go	2026-12-08 10:43:34.638741935 +0800
-@@ -771,14 +771,18 @@
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/internal/linux/system.go ./internal/linux/system.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/internal/linux/system.go	2026-12-09 13:48:14.000000000 +0800
++++ ./internal/linux/system.go	2026-12-09 16:00:34.731367802 +0800
+@@ -763,14 +763,18 @@
  }
  
  // desktopEntryID is the file name of the app's desktop entry: the one it
@@ -475,9 +115,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/internal/linux/system
  	exe, _ := os.Executable()
  	return filepath.Base(exe) + ".desktop"
  }
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/internal/linux/window.go ./internal/linux/window.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/internal/linux/window.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./internal/linux/window.go	2026-12-08 10:43:34.638751632 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/internal/linux/window.go ./internal/linux/window.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/internal/linux/window.go	2026-12-09 13:48:14.000000000 +0800
++++ ./internal/linux/window.go	2026-12-09 16:01:08.918991810 +0800
 @@ -1474,6 +1474,23 @@
  	return edge
  }
@@ -529,9 +169,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/internal/linux/window
  	}
  	w.pressed(event, sx, sy)
  	if edge := w.resizeEdge(px, py); edge >= 0 {
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/internal/platform/platform.go ./internal/platform/platform.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/internal/platform/platform.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./internal/platform/platform.go	2026-12-08 10:43:34.638751632 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/internal/platform/platform.go ./internal/platform/platform.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/internal/platform/platform.go	2026-12-09 13:48:14.000000000 +0800
++++ ./internal/platform/platform.go	2026-12-09 16:00:57.228778435 +0800
 @@ -242,6 +242,10 @@
  // AppOptions configures Backend.Init.
  type AppOptions struct {
@@ -543,9 +183,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/internal/platform/pla
  	// ActivationPolicy is "regular" (default), "accessory" or "prohibited".
  	// Only meaningful on macOS.
  	ActivationPolicy string
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/login.go ./login.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/login.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./login.go	2026-12-08 10:43:34.638751632 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/login.go ./login.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/login.go	2026-12-09 13:48:14.000000000 +0800
++++ ./login.go	2026-12-09 16:00:57.244778727 +0800
 @@ -58,6 +58,16 @@
  	return openedAtLogin || onMainValue(func() bool { return backend().App().OpenedAtLogin() })
  }
@@ -563,9 +203,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/login.go ./login.go
  // appID identifies the app to the system: its identifier, else its name.
  func appID() string {
  	if info, ok := packageInfo(); ok && info.Identifier != "" {
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/internal/frontend/frontend.go ./plugins/updater/internal/frontend/frontend.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/internal/frontend/frontend.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./plugins/updater/internal/frontend/frontend.go	2026-12-08 10:43:34.638751632 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/plugins/updater/internal/frontend/frontend.go ./plugins/updater/internal/frontend/frontend.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/plugins/updater/internal/frontend/frontend.go	2026-12-09 13:48:14.000000000 +0800
++++ ./plugins/updater/internal/frontend/frontend.go	2026-12-09 16:04:32.864205710 +0800
 @@ -34,6 +34,9 @@
  	Texts() Texts
  	// Icon returns the PNG image of the window, or nil.
@@ -576,9 +216,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/inter
  	// User reports whether the user asked for the check: the window shows
  	// in front.
  	User() bool
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/internal/markdown/markdown.go ./plugins/updater/internal/markdown/markdown.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/internal/markdown/markdown.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./plugins/updater/internal/markdown/markdown.go	2026-12-08 10:43:34.638751632 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/plugins/updater/internal/markdown/markdown.go ./plugins/updater/internal/markdown/markdown.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/plugins/updater/internal/markdown/markdown.go	2026-12-09 13:48:14.000000000 +0800
++++ ./plugins/updater/internal/markdown/markdown.go	2026-12-09 16:04:32.865461093 +0800
 @@ -49,6 +49,7 @@
  	Emphasis
  	Strong
@@ -616,9 +256,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/inter
  		}
  	}
  }
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/internal/markdown/markdown_test.go ./plugins/updater/internal/markdown/markdown_test.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/internal/markdown/markdown_test.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./plugins/updater/internal/markdown/markdown_test.go	2026-12-08 10:43:34.638806153 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/plugins/updater/internal/markdown/markdown_test.go ./plugins/updater/internal/markdown/markdown_test.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/plugins/updater/internal/markdown/markdown_test.go	2026-12-09 13:48:14.000000000 +0800
++++ ./plugins/updater/internal/markdown/markdown_test.go	2026-12-09 16:04:32.866608003 +0800
 @@ -36,7 +36,7 @@
  		{"[**bold** link](https://example.com)", `<p><a href="https://example.com"><strong>bold</strong> link</a></p>`},
  		{"[bad](javascript:alert(1))", "<p>bad)</p>"},
@@ -628,9 +268,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/inter
  		{"<https://example.com> <b>hi</b>", `<p><a href="https://example.com">https://example.com</a> &lt;b&gt;hi&lt;/b&gt;</p>`},
  		{"See https://example.com/x_(y). Or (https://example.com).", `<p>See <a href="https://example.com/x_(y)">https://example.com/x_(y)</a>. Or (<a href="https://example.com">https://example.com</a>).</p>`},
  		{"<script>alert(1)</script>", "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>"},
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/nativewindow.go ./plugins/updater/nativewindow.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/nativewindow.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./plugins/updater/nativewindow.go	2026-12-08 10:43:34.638806153 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/plugins/updater/nativewindow.go ./plugins/updater/nativewindow.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/plugins/updater/nativewindow.go	2026-12-09 13:48:14.000000000 +0800
++++ ./plugins/updater/nativewindow.go	2026-12-09 16:04:32.867714373 +0800
 @@ -15,6 +15,8 @@
  	s     frontend.Session
  	texts frontend.Texts
@@ -658,9 +298,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/nativ
  			})
  		})
  	}
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/nativewindow_test.go ./plugins/updater/nativewindow_test.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/nativewindow_test.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./plugins/updater/nativewindow_test.go	2026-12-08 10:43:34.638818439 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/plugins/updater/nativewindow_test.go ./plugins/updater/nativewindow_test.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/plugins/updater/nativewindow_test.go	2026-12-09 13:48:14.000000000 +0800
++++ ./plugins/updater/nativewindow_test.go	2026-12-09 16:04:32.869074085 +0800
 @@ -51,6 +51,7 @@
  func (s *fakeSession) Done() <-chan struct{}               { return nil }
  func (s *fakeSession) Texts() frontend.Texts               { return s.texts }
@@ -669,9 +309,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/nativ
  func (s *fakeSession) User() bool                          { return true }
  func (s *fakeSession) Fit(width, height int)               { s.fits <- [2]int{width, height} }
  
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/notes.go ./plugins/updater/notes.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/notes.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./plugins/updater/notes.go	2026-12-08 10:43:34.638824617 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/plugins/updater/notes.go ./plugins/updater/notes.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/plugins/updater/notes.go	2026-12-09 13:48:14.000000000 +0800
++++ ./plugins/updater/notes.go	2026-12-09 16:04:32.870133190 +0800
 @@ -1,18 +1,21 @@
  package updater
  
@@ -789,9 +429,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/notes
  		}
  	}
  }
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/session.go ./plugins/updater/session.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/session.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./plugins/updater/session.go	2026-12-08 10:43:34.638830376 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/plugins/updater/session.go ./plugins/updater/session.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/plugins/updater/session.go	2026-12-09 13:48:14.000000000 +0800
++++ ./plugins/updater/session.go	2026-12-09 16:04:32.871296055 +0800
 @@ -168,6 +168,10 @@
  // Icon returns the icon of the window, or nil.
  func (s *session) Icon() []byte { return s.u.icon() }
@@ -803,9 +443,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/sessi
  // icon returns the PNG image of the update window: Options.Icon, else
  // icon.png among the app's resources, or nil.
  func (u *updater) icon() []byte {
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/updater.go ./plugins/updater/updater.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/updater.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./plugins/updater/updater.go	2026-12-08 10:43:34.638836296 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/plugins/updater/updater.go ./plugins/updater/updater.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/plugins/updater/updater.go	2026-12-09 13:48:14.000000000 +0800
++++ ./plugins/updater/updater.go	2026-12-09 16:04:32.872532785 +0800
 @@ -39,6 +39,7 @@
  	"os"
  	"path/filepath"
@@ -906,9 +546,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/plugins/updater/updat
  	if s.ctx.Err() != nil {
  		return // canceled
  	}
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/engine.go ./ui/engine.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/ui/engine.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./ui/engine.go	2026-12-08 11:54:39.773210577 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/ui/engine.go ./ui/engine.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/ui/engine.go	2026-12-09 13:48:14.000000000 +0800
++++ ./ui/engine.go	2026-12-09 16:03:56.408048895 +0800
 @@ -49,7 +49,11 @@
  	// then does not change; themes are the light and dark ones it follows
  	// the appearance with, when the app set them (SetThemes).
@@ -922,7 +562,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/engine.go ./ui/eng
  	// lit is the theme the app set or the appearance chose, which theme
  	// is unless the window is not drawn active (inactive), when theme is
  	// its copy in its InactiveAccent, dim.
-@@ -1330,6 +1334,10 @@
+@@ -1343,6 +1347,10 @@
  	handle(fn)
  }
  
@@ -933,10 +573,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/engine.go ./ui/eng
  // Theme returns the window's theme. A binding, memo or effect reading it
  // runs again when the theme changes; a view's body reads it as it is now.
  func (c *Context) Theme() *Theme {
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/layer.go ./ui/layer.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/ui/layer.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./ui/layer.go	2026-12-08 10:43:34.638836296 +0800
-@@ -738,6 +738,7 @@
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/ui/layer.go ./ui/layer.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/ui/layer.go	2026-12-09 13:48:14.000000000 +0800
++++ ./ui/layer.go	2026-12-09 16:04:12.068334733 +0800
+@@ -743,6 +743,7 @@
  // schedule runs fn on the main thread once d has passed, as an event
  // handler, and returns a function cancelling it.
  func (e *engine) schedule(d time.Duration, fn func()) (cancel func()) {
@@ -944,22 +584,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/layer.go ./ui/laye
  	t := &timer{at: e.clock().Add(d), fn: fn}
  	e.timers = append(e.timers, t)
  	e.host.wakeAt(t.at)
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/mobile/mobile_test.go ./ui/mobile/mobile_test.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/ui/mobile/mobile_test.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./ui/mobile/mobile_test.go	2026-12-08 10:43:34.638836296 +0800
-@@ -295,7 +295,7 @@
- // down and away; down a list scrolled from its top, it scrolls the list,
- // and the sheet stays.
- func TestSheetListHandsOver(t *testing.T) {
--	sheet := func() (*ui.Tester, *ui.Signal[bool], *ui.Element) {
-+	sheet := func() (*ui.Tester, *ui.Signal[bool], ui.Element) {
- 		open := ui.NewSignal(true)
- 		content := new(ui.Element)
- 		tt := ui.NewTester(func() {
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/node.go ./ui/node.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/ui/node.go	2026-12-08 21:32:33.835239811 +0800
-+++ ./ui/node.go	2026-12-08 21:25:28.990890543 +0800
-@@ -630,7 +630,7 @@
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/ui/node.go ./ui/node.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/ui/node.go	2026-12-09 13:48:14.000000000 +0800
++++ ./ui/node.go	2026-12-09 16:01:26.548071775 +0800
+@@ -645,7 +645,7 @@
  		e.barOver, e.barOverAxis = 0, 0
  	}
  	if e.barDrag.id == id {
@@ -968,33 +596,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/node.go ./ui/node.
  	}
  	e.retired = append(e.retired, id)
  }
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/richtext/block_more_test.go ./ui/richtext/block_more_test.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/ui/richtext/block_more_test.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./ui/richtext/block_more_test.go	2026-12-08 10:43:34.638836296 +0800
-@@ -30,7 +30,7 @@
- 
- // focusableCard returns a block's maker of a focusable card, and the
- // card it made last.
--func focusableCard() (func(width float32) ui.Element, *ui.Element) {
-+func focusableCard() (func(width float32) ui.Element, ui.Element) {
- 	var card ui.Element
- 	return func(width float32) ui.Element {
- 		card = ui.Box().Style(style.Height(40)).Focusable().Label("Card")
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/richtext/editor_test.go ./ui/richtext/editor_test.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/ui/richtext/editor_test.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./ui/richtext/editor_test.go	2026-12-08 10:43:34.638873527 +0800
-@@ -21,7 +21,7 @@
- }
- 
- // editorTester shows an editor of doc filling a window of w×h.
--func editorTester(t *testing.T, doc *Document, w, h float32, opts ...EditorOptions) (*ui.Tester, *ui.Element) {
-+func editorTester(t *testing.T, doc *Document, w, h float32, opts ...EditorOptions) (*ui.Tester, ui.Element) {
- 	t.Helper()
- 	var el ui.Element
- 	tt := ui.NewTester(func() {
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/scrollbar.go ./ui/scrollbar.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/ui/scrollbar.go	2026-12-08 21:32:33.834874552 +0800
-+++ ./ui/scrollbar.go	2026-12-08 21:25:28.989666192 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/ui/scrollbar.go ./ui/scrollbar.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/ui/scrollbar.go	2026-12-09 13:48:14.000000000 +0800
++++ ./ui/scrollbar.go	2026-12-09 16:01:26.546313552 +0800
 @@ -462,6 +462,46 @@
  	start, from, travel, reach float32
  }
@@ -1071,9 +675,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/scrollbar.go ./ui/
  		e.mark(id, dirtyPaint)
  		if e.snap != nil {
  			// Let go, it rests at the nearest place.
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/select.go ./ui/select.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/ui/select.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./ui/select.go	2026-12-08 11:30:19.163680403 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/ui/select.go ./ui/select.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/ui/select.go	2026-12-09 13:48:14.000000000 +0800
++++ ./ui/select.go	2026-12-09 16:04:12.065334678 +0800
 @@ -47,20 +47,30 @@
  // scroll when there are more than the window has room for, and give the
  // focus back to the select as they close.
@@ -1118,9 +722,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/select.go ./ui/sel
  						return "✓"
  					}
  					return ""
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/tester_text.go ./ui/tester_text.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/ui/tester_text.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./ui/tester_text.go	2026-12-08 11:54:39.861212083 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/ui/tester_text.go ./ui/tester_text.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/ui/tester_text.go	2026-12-09 13:48:14.000000000 +0800
++++ ./ui/tester_text.go	2026-12-09 16:03:56.413048986 +0800
 @@ -154,6 +154,7 @@
  // (Context.SetThemes), unless the view set its own theme.
  func (t *Tester) SetDark(dark bool) {
@@ -1129,9 +733,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/tester_text.go ./u
  	if !e.themeSet {
  		light, darkT := lightTheme, darkTheme
  		if e.themes[0] != nil {
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/timerstats.go ./ui/timerstats.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/ui/timerstats.go	1970-01-01 08:00:00.000000000 +0800
-+++ ./ui/timerstats.go	2026-12-08 10:43:34.638873527 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/ui/timerstats.go ./ui/timerstats.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/ui/timerstats.go	1970-01-01 08:00:00.000000000 +0800
++++ ./ui/timerstats.go	2026-12-09 16:04:18.805806481 +0800
 @@ -0,0 +1,109 @@
 +package ui
 +
@@ -1242,9 +846,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/timerstats.go ./ui
 +	}
 +	return fn
 +}
-diff -ruN '--exclude=.git' /tmp/mygo-5762a626-1.0.0-beta.6/ui/window.go ./ui/window.go
---- /tmp/mygo-5762a626-1.0.0-beta.6/ui/window.go	2026-12-08 09:11:31.000000000 +0800
-+++ ./ui/window.go	2026-12-08 11:54:39.783210748 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-a2ee244-1.0.0-beta.9/ui/window.go ./ui/window.go
+--- /tmp/mygo-a2ee244-1.0.0-beta.9/ui/window.go	2026-12-09 13:48:14.000000000 +0800
++++ ./ui/window.go	2026-12-09 16:03:56.427049242 +0800
 @@ -181,10 +181,13 @@
  // the default themes, as the desktop's preferences have them
  // (WithPreferences), or the app's (SetThemes).

@@ -370,6 +370,42 @@ func evalAxis(d unsafe.Pointer, x Attr) {
 	sa.Put(d, op.Off, uint(op.Unit), v)
 }
 
+// GridFlowValue is what an attribute of a gridFlow takes: a GridFlow, or a function, signal or memo
+// giving one, which the element follows.
+type GridFlowValue interface {
+	GridFlow | func() GridFlow | *reactive.Signal[GridFlow] | *reactive.Memo[GridFlow]
+}
+
+func gridflowConst(op *sa.Op, v GridFlow) Attr {
+	if v == 0 {
+		return Attr{}
+	}
+	var a, b uint64
+	var p unsafe.Pointer
+	a = uint64(v)
+	return sa.Make(op, a, b, p)
+}
+
+// gridflowOf returns the attribute of op for the constant at p, of the type t
+// points to, if it is one.
+func gridflowOf(op *sa.Op, t any, p unsafe.Pointer) (Attr, bool) {
+	switch t.(type) {
+	case *GridFlow:
+		return gridflowConst(op, *(*GridFlow)(p)), true
+	}
+	return Attr{}, false
+}
+
+func evalGridflow(d unsafe.Pointer, x Attr) {
+	op := sa.OpOf(&x)
+	a, _, p := sa.Words(x)
+	v := sa.Read[GridFlow](sa.Src(a), p)
+	if v == 0 {
+		return
+	}
+	sa.Put(d, op.Off, uint(op.Unit), v)
+}
+
 // PositionValue is what an attribute of a positionMode takes: a PositionMode, or a function, signal or memo
 // giving one, which the element follows.
 type PositionValue interface {
@@ -583,7 +619,7 @@ func putTracks(d unsafe.Pointer, x Attr) {
 	op := sa.OpOf(&x)
 	a, b, p := sa.Words(x)
 	_, _, _ = a, b, p
-	sa.Put(d, op.Off, uint(op.Unit), TrackList{(*[]Track)(p)})
+	sa.Put(d, op.Off, uint(op.Unit), TrackList{(*trackListData)(p)})
 }
 
 func evalTracks(d unsafe.Pointer, x Attr) {
@@ -1078,6 +1114,60 @@ var rowsOp = sa.Op{Name: "Rows", Unit: sa.URows, Off: sa.OffRows, Decode: putTra
 
 var rowsEval = sa.Op{Name: "Rows", Kind: sa.KindReactive, Bind: sa.BindEval, Unit: sa.URows, Off: sa.OffRows, Eval: evalTracks}
 
+// AutoRows sets the track sizes of implicitly created rows of
+// a grid, cycling through the tracks when more than one is given, as
+// CSS's grid-auto-rows.
+func AutoRows[V TracksValue](v V) Attr {
+	if x, ok := tracksOf(&autoRowsOp, any((*V)(nil)), unsafe.Pointer(&v)); ok {
+		return x
+	}
+	switch x := any(v).(type) {
+	case func() TrackList, *reactive.Signal[TrackList], *reactive.Memo[TrackList]:
+		return reactiveOf[TrackList](&autoRowsEval, x)
+	}
+	panic("unreachable")
+}
+
+var autoRowsOp = sa.Op{Name: "AutoRows", Unit: sa.UAutoRows, Off: sa.OffAutoRows, Decode: putTracks}
+
+var autoRowsEval = sa.Op{Name: "AutoRows", Kind: sa.KindReactive, Bind: sa.BindEval, Unit: sa.UAutoRows, Off: sa.OffAutoRows, Eval: evalTracks}
+
+// AutoColumns sets the track sizes of implicitly created columns
+// of a grid, cycling through the tracks when more than one is given, as
+// CSS's grid-auto-columns.
+func AutoColumns[V TracksValue](v V) Attr {
+	if x, ok := tracksOf(&autoColumnsOp, any((*V)(nil)), unsafe.Pointer(&v)); ok {
+		return x
+	}
+	switch x := any(v).(type) {
+	case func() TrackList, *reactive.Signal[TrackList], *reactive.Memo[TrackList]:
+		return reactiveOf[TrackList](&autoColumnsEval, x)
+	}
+	panic("unreachable")
+}
+
+var autoColumnsOp = sa.Op{Name: "AutoColumns", Unit: sa.UAutoColumns, Off: sa.OffAutoColumns, Decode: putTracks}
+
+var autoColumnsEval = sa.Op{Name: "AutoColumns", Kind: sa.KindReactive, Bind: sa.BindEval, Unit: sa.UAutoColumns, Off: sa.OffAutoColumns, Eval: evalTracks}
+
+// AutoFlow controls how auto-placed items fill a grid: FlowRow
+// (default), FlowColumn, FlowRowDense or FlowColumnDense, as CSS's
+// grid-auto-flow.
+func AutoFlow[V GridFlowValue](v V) Attr {
+	if x, ok := gridflowOf(&autoFlowOp, any((*V)(nil)), unsafe.Pointer(&v)); ok {
+		return x
+	}
+	switch x := any(v).(type) {
+	case func() GridFlow, *reactive.Signal[GridFlow], *reactive.Memo[GridFlow]:
+		return reactiveOf[GridFlow](&autoFlowEval, x)
+	}
+	panic("unreachable")
+}
+
+var autoFlowOp = sa.Op{Name: "AutoFlow", Unit: sa.UAutoFlow, WordSize: uint8(unsafe.Sizeof(*(*GridFlow)(nil))), Off: sa.OffAutoFlow, Decode: sa.PutWords}
+
+var autoFlowEval = sa.Op{Name: "AutoFlow", Kind: sa.KindReactive, Bind: sa.BindEval, Unit: sa.UAutoFlow, Off: sa.OffAutoFlow, Eval: evalGridflow}
+
 // JustifyItems places a grid's children in their cells
 // horizontally (Stretch by default); Align places them vertically.
 func JustifyItems[V AlignmentValue](v V) Attr {
@@ -1179,6 +1269,24 @@ func RowSpan[V IntValue](v V) Attr {
 var rowSpanOp = sa.Op{Name: "RowSpan", Unit: sa.URowSpan, WordSize: uint8(unsafe.Sizeof(*(*int16)(nil))), Off: sa.OffRowSpan, Decode: sa.PutWords}
 
 var rowSpanEval = sa.Op{Name: "RowSpan", Kind: sa.KindReactive, Bind: sa.BindEval, Unit: sa.URowSpan, Off: sa.OffRowSpan, Eval: evalInt16}
+
+// Order sets the layout order of a flex or grid item among
+// its siblings (0 by default; lower values come first, ties keep tree
+// order), as CSS's order.
+func Order[V IntValue](v V) Attr {
+	if x, ok := int16Of(&orderOp, any((*V)(nil)), unsafe.Pointer(&v)); ok {
+		return x
+	}
+	switch x := any(v).(type) {
+	case func() int, *reactive.Signal[int], *reactive.Memo[int]:
+		return reactiveOf[int](&orderEval, x)
+	}
+	panic("unreachable")
+}
+
+var orderOp = sa.Op{Name: "Order", Unit: sa.UOrder, WordSize: uint8(unsafe.Sizeof(*(*int16)(nil))), Off: sa.OffOrder, Decode: sa.PutWords}
+
+var orderEval = sa.Op{Name: "Order", Kind: sa.KindReactive, Bind: sa.BindEval, Unit: sa.UOrder, Off: sa.OffOrder, Eval: evalInt16}
 
 // Position takes the element out of its parent's flow:
 // Absolute places it by Top, Right, Bottom and Left from the parent's
@@ -1549,8 +1657,7 @@ var cursorOp = sa.Op{Name: "Cursor", Unit: sa.UCursor, WordSize: uint8(unsafe.Si
 var cursorEval = sa.Op{Name: "Cursor", Kind: sa.KindReactive, Bind: sa.BindEval, Unit: sa.UCursor, Off: sa.OffCursor, Eval: evalCursor}
 
 // Blur blurs the element and what is in it by that many
-// DIPs, as an Enter or Exit crossing through a blur. Its code comes with
-// transitions': it blurs in apps with a transition.
+// DIPs, as an Enter or Exit crossing through a blur.
 func Blur[V NumberValue](v V) Attr {
 	if x, ok := numOf(&blurOp, any((*V)(nil)), unsafe.Pointer(&v)); ok {
 		return x
@@ -2825,6 +2932,15 @@ func (r Resolved) Columns() TrackList { return *(*TrackList)(r.at(sa.OffColumns)
 // Rows returns the value the attributes give Rows, zero for none.
 func (r Resolved) Rows() TrackList { return *(*TrackList)(r.at(sa.OffRows)) }
 
+// AutoRows returns the value the attributes give AutoRows, zero for none.
+func (r Resolved) AutoRows() TrackList { return *(*TrackList)(r.at(sa.OffAutoRows)) }
+
+// AutoColumns returns the value the attributes give AutoColumns, zero for none.
+func (r Resolved) AutoColumns() TrackList { return *(*TrackList)(r.at(sa.OffAutoColumns)) }
+
+// AutoFlow returns the value the attributes give AutoFlow, zero for none.
+func (r Resolved) AutoFlow() GridFlow { return *(*GridFlow)(r.at(sa.OffAutoFlow)) }
+
 // JustifyItems returns the value the attributes give JustifyItems, zero for none.
 func (r Resolved) JustifyItems() Alignment { return *(*Alignment)(r.at(sa.OffJustifyItems)) }
 
@@ -2842,6 +2958,9 @@ func (r Resolved) ColumnSpan() int { return int(*(*int16)(r.at(sa.OffColumnSpan)
 
 // RowSpan returns the value the attributes give RowSpan, zero for none.
 func (r Resolved) RowSpan() int { return int(*(*int16)(r.at(sa.OffRowSpan))) }
+
+// Order returns the value the attributes give Order, zero for none.
+func (r Resolved) Order() int { return int(*(*int16)(r.at(sa.OffOrder))) }
 
 // Position returns the value the attributes give Position, zero for none.
 func (r Resolved) Position() PositionMode { return *(*PositionMode)(r.at(sa.OffPosition)) }

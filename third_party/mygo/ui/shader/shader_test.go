@@ -343,6 +343,12 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 255, 255))).Draw(func(p *ui.Painter, r ui.Rect) {
 			s.Draw(p, ui.Rect{X: 0, Y: 0, W: 100, H: 20}, shader.Options{Values: v})
 			s.Draw(p, ui.Rect{X: 0, Y: 30, W: 100, H: 20}, shader.Options{Values: v, Uniforms: map[string]any{"Flip": true}})
+			// AllocsPerRun counts every goroutine's allocations: those
+			// compiling this test's shaders and earlier tests' for the
+			// GPU, and writing their code to the disk cache, would count
+			// as the draws' whenever they ran in between, as they do when
+			// a busy machine takes the CPU from this goroutine.
+			shader.WaitPrecompiles()
 			allocs = testing.AllocsPerRun(50, func() { s.Draw(p, ui.Rect{X: 0, Y: 60, W: 100, H: 20}, shader.Options{Values: v}) })
 		})
 	}

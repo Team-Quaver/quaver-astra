@@ -102,7 +102,7 @@ func (e *engine) setKeyboard(on bool) {
 		return
 	}
 	e.mark(e.focused, dirtyPaint)
-	if sc, ok := e.ext[e.focused].widgetOf().(*selScope); ok {
+	if sc := e.ext[e.focused].scoped(); sc != nil {
 		// The texts of a Selectable container paint its selection.
 		sc.focus(on)
 	} else if sc := e.scopeOfText(e.focused); sc != nil {

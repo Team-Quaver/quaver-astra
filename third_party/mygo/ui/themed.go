@@ -13,9 +13,10 @@ type ThemeValue interface {
 
 // Themed returns a column whose elements show in the theme t rather than
 // the window's: their colors of the Palette resolve in t, their text
-// takes t's Font, FontSize and Text color, Context.Theme returns t while
-// they are made and Painter.Theme while they paint, and the popovers,
-// menus, tooltips, dialogs and popups they open take t too. The column
+// takes t's Font, FontSize and Text color, the widgets' metrics follow
+// its Spacing, Context.Theme returns t while they are made and
+// Painter.Theme while they paint, and the popovers, menus, tooltips,
+// dialogs and popups they open take t too. The column
 // paints t's Background, unless styled otherwise (a Transparent
 // Background keeps what is behind it). The window, and what is made
 // outside the column, keep the window's theme. Light beside dark, as a
@@ -59,6 +60,17 @@ func Themed[V ThemeValue](t V) Element {
 		bits := dirtyPaint
 		if old.Font != now.Font || old.FontSize != now.FontSize {
 			bits |= dirtyText | dirtyLayout
+		}
+		if old.Space(1) != now.Space(1) {
+			// The widgets' metrics follow its Spacing (composeStyle):
+			// its own as it is made, before it holds anything, and
+			// later what it holds and the layers opened from it too.
+			if e.n(id).first == 0 {
+				e.setStyle(id, e.composeStyle(id))
+			} else {
+				e.restyleAll()
+			}
+			bits |= dirtyLayout
 		}
 		// What it holds, and the layers opened from inside it.
 		e.markAll(bits)

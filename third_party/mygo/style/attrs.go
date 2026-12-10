@@ -728,3 +728,133 @@ func putUnderline(d unsafe.Pointer, on, wavy bool) {
 		sa.Clear(d, other)
 	}
 }
+
+var (
+	sizeOp = sa.Op{Name: "Size", Unit: sa.UWidth, Decode: func(d unsafe.Pointer, x Attr) {
+		a, _, _ := sa.Words(x)
+		w, h := Length(f32(a)), Length(f32(a>>32))
+		if w != 0 {
+			sa.Put(d, sa.OffWidth, sa.UWidth, w)
+		}
+		if h != 0 {
+			sa.Put(d, sa.OffHeight, sa.UHeight, h)
+		}
+	}}
+	sizeEval = sa.Op{Name: "Size", Kind: sa.KindReactive, Bind: sa.BindEval, Unit: sa.UWidth, Eval: func(d unsafe.Pointer, x Attr) {
+		a, _, p := sa.Words(x)
+		v := readLength(a, p)
+		if v != 0 {
+			sa.Put(d, sa.OffWidth, sa.UWidth, v)
+			sa.Put(d, sa.OffHeight, sa.UHeight, v)
+		}
+	}}
+	insetsOp = sa.Op{Name: "Insets", Unit: sa.UTop, Decode: func(d unsafe.Pointer, x Attr) {
+		a, b, _ := sa.Words(x)
+		t, r, bt, l := Length(f32(a)), Length(f32(a>>32)), Length(f32(b)), Length(f32(b>>32))
+		if t != 0 {
+			sa.Put(d, sa.OffTop, sa.UTop, t)
+		}
+		if r != 0 {
+			sa.Put(d, sa.OffRight, sa.URight, r)
+		}
+		if bt != 0 {
+			sa.Put(d, sa.OffBottom, sa.UBottom, bt)
+		}
+		if l != 0 {
+			sa.Put(d, sa.OffLeft, sa.ULeft, l)
+		}
+	}}
+	insetsEval = sa.Op{Name: "Insets", Kind: sa.KindReactive, Bind: sa.BindEval, Unit: sa.UTop, Eval: func(d unsafe.Pointer, x Attr) {
+		a, _, p := sa.Words(x)
+		v := readOffset(a, p)
+		if v != 0 {
+			sa.Put(d, sa.OffTop, sa.UTop, v)
+			sa.Put(d, sa.OffRight, sa.URight, v)
+			sa.Put(d, sa.OffBottom, sa.UBottom, v)
+			sa.Put(d, sa.OffLeft, sa.ULeft, v)
+		}
+	}}
+)
+
+// Size sets Width and Height together: one value makes a square of w×w
+// (s.Size(24), s.Size(s.Fill)), and two set width and height separately
+// (s.Size(120, 40), s.Size(s.Fill, 48)). A function, signal or memo sets
+// both sides reactively.
+func Size[V LengthValue](w V, h ...Length) Attr {
+	if lv, ok := constLength(any((*V)(nil)), unsafe.Pointer(&w)); ok {
+		hv := lv
+		if len(h) > 0 {
+			hv = h[0]
+			if hv == 0 {
+				hv = lengthZero
+			}
+		}
+		return sa.Make(&sizeOp, w32(float32(lv))|w32(float32(hv))<<32, 0, nil)
+	}
+	if len(h) > 0 {
+		panic("style: s.Size given a function, signal or memo and a height")
+	}
+	switch x := any(w).(type) {
+	case func() Length, *reactive.Signal[Length], *reactive.Memo[Length]:
+		return reactiveOf[Length](&sizeEval, x)
+	case func() float32, func() float64, *reactive.Signal[float32], *reactive.Signal[float64],
+		*reactive.Memo[float32], *reactive.Memo[float64]:
+		return reactiveLength(&sizeEval, x)
+	}
+	panic("unreachable")
+}
+
+func constLength(t any, p unsafe.Pointer) (Length, bool) {
+	if _, ok := t.(*Length); ok {
+		return *(*Length)(p), true
+	}
+	if n, ok := number(t, p); ok {
+		return Px(n), true
+	}
+	return 0, false
+}
+
+func constOffset(t any, p unsafe.Pointer) (Length, bool) {
+	if _, ok := t.(*Length); ok {
+		return *(*Length)(p), true
+	}
+	if n, ok := number(t, p); ok {
+		return Offset(n), true
+	}
+	return 0, false
+}
+
+// Insets sets Top, Right, Bottom and Left together, as CSS's inset
+// shorthand: one value for all four sides (s.Insets(0) fills the parent
+// with s.Position(s.Absolute)), two for top/bottom and right/left, three
+// for top, sides and bottom, or four for top, right, bottom and left.
+// A function, signal or memo sets all four sides reactively.
+func Insets[V LengthValue](v V, more ...float32) Attr {
+	if first, ok := constOffset(any((*V)(nil)), unsafe.Pointer(&v)); ok {
+		var t, r, b, l Length
+		switch len(more) {
+		case 0:
+			t, r, b, l = first, first, first, first
+		case 1:
+			m := Offset(more[0])
+			t, r, b, l = first, m, first, m
+		case 2:
+			m0, m1 := Offset(more[0]), Offset(more[1])
+			t, r, b, l = first, m0, m1, m0
+		default:
+			t, r, b, l = first, Offset(more[0]), Offset(more[1]), Offset(more[2])
+		}
+		return sa.Make(&insetsOp, w32(float32(t))|w32(float32(r))<<32, w32(float32(b))|w32(float32(l))<<32, nil)
+	}
+	if len(more) > 0 {
+		panic("style: s.Insets given a function, signal or memo and more values")
+	}
+	switch x := any(v).(type) {
+	case func() Length, *reactive.Signal[Length], *reactive.Memo[Length]:
+		return reactiveOf[Length](&insetsEval, x)
+	case func() float32, func() float64, *reactive.Signal[float32], *reactive.Signal[float64],
+		*reactive.Memo[float32], *reactive.Memo[float64]:
+		return reactiveLength(&insetsEval, x)
+	}
+	panic("unreachable")
+}

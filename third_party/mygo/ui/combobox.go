@@ -419,8 +419,12 @@ func (cb *ComboboxParts) key(k KeyEvent) bool {
 		}
 	case KeyEscape:
 		if open {
+			// It closes the options, and goes on to what holds the input
+			// (a dialog closing) when none showed: the popup was open
+			// with nothing to show (shows, blank).
+			showed := cb.shows() && !cb.blank()
 			cb.Close()
-			return true
+			return showed
 		}
 	}
 	return false

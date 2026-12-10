@@ -317,6 +317,10 @@ func (s *splitState) size1(pane nodeID, along [2]style.Attr) {
 	n.style = st
 	n.rstyle = e.styles.resolve(st, n.states(), e.styles.logical && e.rtlAt(pane))
 	n.dirty |= dirtyLayout
+	n.ipass, n.hpass, n.hConst = 0, 0, false
+	if e.altHeight != nil {
+		delete(e.altHeight, pane)
+	}
 	e.mark(pane, dirtyPaint)
 }
 

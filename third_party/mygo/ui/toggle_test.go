@@ -118,6 +118,37 @@ func TestRadioGroupEntersAtTheOneChosen(t *testing.T) {
 	}
 }
 
+// Radios disabled while the group is made, and enabled after, are one
+// stop of Tab, which enters at the one chosen.
+func TestRadioGroupEnabledLater(t *testing.T) {
+	off, size := NewSignal(true), NewSignal("Large")
+	labels := []string{"Before", "Small", "Large", "After"}
+	tt := NewTester(func() {
+		Column().Style(style.Padding(10), style.Gap(8)).Children(func() {
+			Button("Before")
+			RadioGroup(func() {
+				Radio(size, "Small", "Small").Disabled(off)
+				Radio(size, "Large", "Large").Disabled(off)
+			}).Label("Size")
+			Button("After")
+		})
+	}, 400, 300)
+	if s := tt.StaticEffects(); len(s) > 0 {
+		t.Errorf("static effects: %v", s)
+	}
+	if got := tabs(tt, 0, 2, labels...); !slices.Equal(got, []string{"Before", "After"}) {
+		t.Fatalf("disabled, Tab went %q", got)
+	}
+	off.Set(false)
+	tt.Frame()
+	if got := tabs(tt, Shift, 2, labels...); !slices.Equal(got, []string{"Large", "Before"}) {
+		t.Fatalf("enabled, Shift+Tab went %q, not into the group at the one chosen and on out of it", got)
+	}
+	if got := tabs(tt, 0, 2, labels...); !slices.Equal(got, []string{"Large", "After"}) {
+		t.Errorf("enabled, Tab went %q", got)
+	}
+}
+
 func TestToggle(t *testing.T) {
 	bold := NewSignal(false)
 	tt := NewTester(func() { Toggle(bold, "Bold") }, 300, 200)
@@ -193,6 +224,34 @@ func TestToggleGroupIsOneTabStop(t *testing.T) {
 	g := accessNode(t, tt.Access(), platform.RoleGroup, "Style")
 	if b := accessNode(t, tt.Access(), platform.RoleToggleButton, "B"); tt.Access().Nodes[b.Parent].ID != g.ID {
 		t.Error("the toggle is not in its group")
+	}
+}
+
+// Toggles hidden while the group is made, and shown after, are one stop of
+// Tab with the others, and Choice counts them.
+func TestToggleGroupShownLater(t *testing.T) {
+	shown, bold, italic := NewSignal(false), NewSignal(false), NewSignal(false)
+	labels := []string{"Before", "B", "I", "After"}
+	var ch *ChoiceElement
+	tt := NewTester(func() {
+		Column().Style(style.Padding(10), style.Gap(8), style.Align(style.Start)).Children(func() {
+			Button("Before")
+			ch = ToggleGroup(func() {
+				Toggle(bold, "B").Hidden(func() bool { return !shown.Get() })
+				Toggle(italic, "I")
+			})
+			ch.Label("Style")
+			Button("After")
+		})
+	}, 400, 300)
+	if id := ch.Choice(1).id; id != tt.find("I") {
+		t.Errorf("Choice(1) is %d, not I", id)
+	}
+	shown.Set(true)
+	tt.Frame()
+	tt.Click("Before")
+	if got := tabs(tt, 0, 2, labels...); !slices.Equal(got, []string{"B", "After"}) {
+		t.Errorf("shown, Tab went %q", got)
 	}
 }
 

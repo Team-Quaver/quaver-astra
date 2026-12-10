@@ -89,10 +89,17 @@ func buildDMG(c *Config, app, dir, goarch string, opts buildOptions) (_ string, 
 		return "", err
 	}
 
-	mnt := filepath.Join(work, "mnt")
-	if err := os.Mkdir(mnt, 0o755); err != nil {
+	// The writable image is mounted under /tmp, as create-dmg does with
+	// -mountrandom /tmp, not next to it: macOS writes a .fseventsd folder
+	// into volumes mounted under /Users, as in a project's build folder,
+	// a moment after they are mounted, after it would be removed, and the
+	// image would keep it (#3070). Not under $TMPDIR, which can be set
+	// to a folder in /Users.
+	mnt, err := os.MkdirTemp("/tmp", "mygo-dmg-")
+	if err != nil {
 		return "", err
 	}
+	defer os.Remove(mnt)
 	disk, err := hdiutilAttach("-readwrite", "-noverify", "-noautoopen", "-nobrowse", "-mountpoint", mnt, rw)
 	if err != nil {
 		return "", err

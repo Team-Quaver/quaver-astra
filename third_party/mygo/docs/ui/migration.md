@@ -558,7 +558,7 @@ a row count. The row function gets the item. What `ListState` held is a
 method of the element the list returns: `.Select(sig)` and
 `.SelectMany(set)` (a `*ui.Signal[K]` and a `*ui.Set[K]` of keys, in
 place of `ListState.Selection` and `ui.Selection[K]`), `.FollowEnd()`,
-`.FollowAnimation(a)`, `.MoveAnimation(a)`, `.RowHeight(h)`,
+`.FollowAnimation(a)`, `.MoveAnimation(a)`, `.KeepOffset(v)`, `.RowHeight(h)`,
 `.Reorder(fn)` and `.EndReached(fn)`. `el.ItemKey(fn)` is the key
 function, `el.Selection(sel)` is `.Select` or `.SelectMany`, and
 `RowWidth` and `ScrollWith` are methods of the list, and

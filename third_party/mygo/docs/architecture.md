@@ -1207,7 +1207,14 @@ exclude `ios` and `android`, which their constraints otherwise include.
   on its stack, a `UINavigationController` on iOS and a page with a
   `MaterialToolbar` on Android, and the user's back (the bar's button,
   iOS's edge swipe, Android's back) pops it, which the host reports
-  (`Popped`) and the core takes as a close. A `ui.Router` with
+  (`Popped`) and the core takes as a close. `mygo.PresentSheet` presents a
+  window modally as a native sheet (`UISheetPresentationController` on iOS,
+  Material's `BottomSheetDialog` on Android, wrapped in its own stack so
+  `Push` and `Router.SystemStack` work inside sheets too), with detents
+  (`SetSheetDetent`, `SheetDetent`), `DismissSheet` / `SheetDismissed`, and
+  scroll-to-sheet handoff for native UI via `ScrollsAt`
+  (`platform.SurfaceScrollsAt`, answered by `ui/touch.go`'s `takesVerticalDrag`).
+  A `ui.Router` with
   `SystemStack` shows its history as a window's stack
   (`platform.StackSurface`, `ui/router_stack.go`): as the router moves,
   before the frame that shows the new page presents, the core sends the
@@ -1460,7 +1467,30 @@ document start into the main frame. It installs:
   selected instead. Being JavaScript, it works the same in every engine.
 
 The transport is `window.webkit.messageHandlers.mygo.postMessage` on both
-WebKit platforms and `window.chrome.webview.postMessage` on WebView2.
+WebKit platforms and `window.chrome.webview.postMessage` on WebView2, but
+for older WebKit on macOS. WebKit before 622 (Safari 26, which older macOS
+gets with Safari's updates) turns the body of every script message, and
+the value `callAsyncJavaScript` returns, into an Objective-C object with
+JavaScriptCore on the main thread. That registers the main thread with the
+garbage collector of a VM in the app's process, whose collector scans the
+stacks of the threads it knows from threads of its own; when it catches
+the main thread running Go code, on a goroutine's stack outside the
+thread's, it reads a stack of a negative size and the app dies with
+"Trace/BPT trap: 5" (#3131). There the backend's `BridgeFetch` says so,
+and the bridge (`ipc.ts`) posts its messages with `fetch` to
+`/__mygo/ipc` instead: on the page's own origin when MyGo serves its
+scheme, else on `mygo://localhost` (a dev server's page, a loaded
+string, a file; pages of secure sites keep the script message handler).
+Go takes the request off the scheme handler as bytes (`ipcRequest`), with
+no JavaScriptCore in the app's process. One request goes at a time, with
+the messages posted meanwhile a line each in the next, so that Go gets
+them in order; what the user does that Go acts on before the web view goes
+on (a context menu, a drag, a drop, Escape) goes at once. A page being
+left posts at once too, and a fetch that fails, as when a Content Security
+Policy refuses it, sends its messages, and the page's later ones, to the
+script message handler. There `CallAsyncFunction` has the function throw
+its result between two marks of the process's own, and reads it back from
+the exception's message, which WebKit hands over as a string.
 
 ### The `mygo-runtime` package (`packages/runtime`)
 

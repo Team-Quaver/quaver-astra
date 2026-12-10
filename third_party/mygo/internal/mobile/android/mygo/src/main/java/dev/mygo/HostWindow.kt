@@ -22,6 +22,7 @@ abstract class HostWindow(val context: Context, val id: Long) {
      * keyboard.
      */
     fun covered(): IntArray {
+        Navigation.sheetCovered(this)?.let { return it }
         val root = HostImpl.root
         // Where layout puts it, without the translation of a page sliding
         // in, which ends where layout put it.

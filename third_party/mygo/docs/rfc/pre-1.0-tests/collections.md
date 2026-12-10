@@ -151,7 +151,7 @@ by its content.
 - TestListTypeRightAfterAClick (ui/selection_test.go): ported → TestListTypeRightAfterAClick (ui/selection_test.go)
 - TestAccessibilityOfListsChoosingSeveral (ui/selection_test.go): regression fixed → TestAccessibilityOfListsChoosingSeveral (ui/selection_test.go): assistive technology's focus stayed on the list, not on the row the keys move from
 - TestListChoiceOfSeveralFollowsItsItems (ui/selection_test.go): regression fixed → TestListChoiceOfSeveralFollowsItsItems (ui/selection_test.go): Shift's pivot was an index and did not follow its item as items were inserted
-- TestListKeepOffset (ui/selection_test.go): regression fixed → TestListKeepOffset (ui/selection_test.go): after a re-sort Shift chose from the pivot's old index, not its item (the KeepOffset option itself has no 1.0 counterpart: the default follows the item)
+- TestListKeepOffset (ui/selection_test.go): regression fixed → TestListKeepOffset (ui/selection_test.go): after a re-sort Shift chose from the pivot's old index, not its item; the KeepOffset half restored with `.KeepOffset(v)` (#3148)
 - TestListTypeToChooseLeavesShortcuts (ui/selection_test.go): regression fixed → TestListTypeToChooseLeavesShortcuts (ui/selection_test.go): type-to-choose took letters a window Shortcut owns, and a space did not continue what was typed
 - TestTableChoosesSeveral (ui/selection_test.go): regression fixed → TestTableChoosesSeveral (ui/selection_test.go): Table.SelectMany did not mark the table node multiselectable for assistive technology
 - TestStickyReveal (ui/sticky_test.go): ported → TestStickyReveal (ui/list_sticky_test.go)

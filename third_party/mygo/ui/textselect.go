@@ -71,13 +71,40 @@ type selScope struct {
 // scopeOf returns the selection scope of the box id, made on first use.
 func (e *engine) scopeOf(el Element, id nodeID) *selScope {
 	x := e.x(id)
-	if sc, ok := x.widget.(*selScope); ok {
+	if sc := x.scoped(); sc != nil {
 		return sc
 	}
 	sc := &selScope{e: e, el: el, id: id, listed: -1}
-	if x.widget == nil {
+	switch {
+	case x.widget == nil:
 		x.widget = sc
+	case e.n(id).flags&flagTextInput == 0:
+		// A container with a widget of its own, as a list: its texts
+		// share a selection as a column's do.
+		x.scope = sc
 	}
+	return sc
+}
+
+// selecting returns the selection of a Selectable container whose
+// widget is another's, nil for none.
+func (x *nodeExt) selecting() *selScope {
+	if x == nil || x.scope == nil || !x.scope.made || x.scope.off {
+		return nil
+	}
+	return x.scope
+}
+
+// scoped returns the Selectable or Unselectable container's state of
+// the node, nil for none.
+func (x *nodeExt) scoped() *selScope {
+	if x == nil {
+		return nil
+	}
+	if x.scope != nil {
+		return x.scope
+	}
+	sc, _ := x.widget.(*selScope)
 	return sc
 }
 
@@ -87,7 +114,7 @@ func (e *engine) scopeOf(el Element, id nodeID) *selScope {
 func (e *engine) selScopeAround(id nodeID) *selScope {
 	for p := e.n(id).parent; p != 0; p = e.n(p).parent {
 		if x := e.ext[p]; x != nil {
-			if sc, ok := x.widget.(*selScope); ok {
+			if sc := x.scoped(); sc != nil {
 				if sc.off {
 					return nil
 				}
@@ -172,7 +199,7 @@ func (sc *selScope) list() []nodeID {
 			if n.flags&(flagFocusable|flagTextInput|flagClickable) != 0 {
 				continue // a control's text is the control's
 			}
-			if _, ok := x.widgetOf().(*selScope); ok {
+			if x.scoped() != nil {
 				continue
 			}
 			walk(c)
@@ -737,18 +764,28 @@ func (e *engine) selectableBox(el Element, id nodeID) {
 		sc.off = false
 	}
 	x := e.x(id)
-	if x.widget != sc || sc.made {
-		return // a widget of its own, as a control's, or made already
+	if x.scoped() != sc || sc.made {
+		return // a text input's, or made already
 	}
 	sc.made = true
-	x.onPointer = sc.pointer
+	if x.scope == sc {
+		// The widget's own handlers hear the pointer and the focus too.
+		x.onPointer = beforePointer(sc.pointer, x.onPointer)
+		if own := x.onFocus; own != nil {
+			x.onFocus = func(on bool) { sc.focus(on); own(on) }
+		} else {
+			x.onFocus = sc.focus
+		}
+	} else {
+		x.onPointer = sc.pointer
+		x.onFocus = sc.focus
+	}
 	// Keys the selection does not take go to the container's own.
 	if own := x.onKey; own != nil {
 		x.onKey = func(k KeyEvent) bool { return sc.key(k) || own(k) }
 	} else {
 		x.onKey = sc.key
 	}
-	x.onFocus = sc.focus
 	if !e.scopesHooked {
 		// The texts of a container paint its selection as the focus
 		// comes to one of them, or leaves; the container takes the
@@ -797,7 +834,7 @@ func (el Element) Unselectable() Element {
 		return el
 	}
 	// A container already Selectable stays so.
-	if sc := e.scopeOf(el, id); e.x(id).widget == sc && !sc.made {
+	if sc := e.scopeOf(el, id); e.x(id).scoped() == sc && !sc.made {
 		sc.off = true
 	}
 	return el
@@ -824,8 +861,8 @@ func (el Element) SelectedTexts() []SelectedText {
 	if id == 0 {
 		return nil
 	}
-	sc, ok := el.c.e.ext[id].widgetOf().(*selScope)
-	if !ok || sc.off {
+	sc := el.c.e.ext[id].scoped()
+	if sc == nil || sc.off {
 		return nil
 	}
 	sc.read()
@@ -848,13 +885,14 @@ func (el Element) Selecting() bool {
 	if id == 0 {
 		return false
 	}
-	switch w := el.c.e.ext[id].widgetOf().(type) {
-	case *selScope:
-		if w.off {
+	if sc := el.c.e.ext[id].scoped(); sc != nil {
+		if sc.off {
 			return false
 		}
-		w.read()
-		return w.dragging
+		sc.read()
+		return sc.dragging
+	}
+	switch w := el.c.e.ext[id].widgetOf().(type) {
 	case *textNode:
 		return w.selectable && w.isSelecting()
 	}

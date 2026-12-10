@@ -284,6 +284,9 @@ type editor struct {
 	// rowX is the left of the row painting.
 	rowX    float32
 	unwatch func()
+	// mounts counts the editor's mounts: a cleanup leaves the editor to
+	// a mount made after its own (detach).
+	mounts int
 	// caretsOn says the carets show, as they blink; blinkGen counts the
 	// blinks started, blinkCancel stops the one running; noCursor is
 	// whether the options last said CursorNone.

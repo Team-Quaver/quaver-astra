@@ -44,6 +44,10 @@ func (m *Menu) textCommander() (cm commander, readOnly, selectable bool) {
 		if x == nil {
 			return nil
 		}
+		if sc := x.selecting(); sc != nil {
+			selectable = true
+			return sc
+		}
 		switch w := x.widget.(type) {
 		case *textEdit:
 			readOnly = w.readOnly

@@ -302,3 +302,48 @@ func TestSplitWithoutResetKeepsSizeOnDoubleClick(t *testing.T) {
 		t.Errorf("a double click without Reset changed the first pane to %v", size.Peek())
 	}
 }
+
+// TestSplitSizeSetByCodeInFixedParent checks that a split inside a box of
+// a size of its own, a column or a dialog's panel, follows its size set
+// from code, as one filling the window does (#3083).
+func TestSplitSizeSetByCodeInFixedParent(t *testing.T) {
+	panes := func(size *Signal[float32]) {
+		Split(size,
+			func() { Box().Label("first").Style(style.Width(style.Fill), style.Height(style.Fill)) },
+			func() { Box().Label("second").Style(style.Width(style.Fill), style.Height(style.Fill)) },
+		).Style(style.Width(style.Fill), style.Height(style.Fill))
+	}
+	for _, tc := range []struct {
+		name string
+		view func(size *Signal[float32]) func()
+	}{
+		{"column", func(size *Signal[float32]) func() {
+			return func() {
+				Column().Style(style.Width(500), style.Height(400)).Children(func() { panes(size) })
+			}
+		}},
+		{"dialog", func(size *Signal[float32]) func() {
+			open := NewSignal(true)
+			return func() {
+				Dialog(open, func(panel Element) {
+					panel.Style(style.Width(500), style.Height(400))
+					panes(size)
+				})
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			size := NewSignal(float32(100))
+			tt := NewTester(tc.view(size), 800, 600)
+			tt.Frame()
+			if r := box(t, tt, "first"); r.W != 100 {
+				t.Fatalf("first is %v wide to begin with", r.W)
+			}
+			size.Set(250)
+			tt.Frame()
+			if r := box(t, tt, "first"); r.W != 250 {
+				t.Errorf("first is %v wide once the size is 250", r.W)
+			}
+		})
+	}
+}

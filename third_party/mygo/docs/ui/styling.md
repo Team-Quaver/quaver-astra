@@ -450,8 +450,9 @@ c.SetTheme(&t)
 - `Theme.Space(n)` returns `n` units of the theme's `Spacing` (4 DIPs by
   default), and `Theme.Rem(n)` `n` times its `FontSize`, as CSS's `rem`,
   to size an app's own elements in step: a theme with a larger
-  `Spacing` spaces them out. The built-in widgets follow the window's
-  theme's `Spacing` too: their paddings, gaps and sizes, made for 4,
+  `Spacing` spaces them out. The built-in widgets follow the `Spacing`
+  of the theme they show in, the window's or a `Themed`'s, too: their
+  paddings, gaps and sizes, made for 4,
   scale with it (3 compact, 5 roomy), as do the base styles of your own
   components (`Element.BaseStyle`). What `Element.Style` sets stays as it
 is.
@@ -504,7 +505,8 @@ A window not taking the keyboard draws the accent in
 
 `ui.Themed(t)` shows what it holds in the theme `t` rather than the
 window's: a column whose `s.Palette` colors resolve in `t`, whose texts
-take `t`'s `Font`, `FontSize` and `Text`, and which paints `t`'s
+take `t`'s `Font`, `FontSize` and `Text`, whose widgets follow `t`'s
+`Spacing`, and which paints `t`'s
 `Background` unless styled otherwise (`s.Transparent` keeps what is
 behind it). `c.Theme()` returns `t` while its elements are made and
 `p.Theme()` while they paint, and the popovers, menus, tooltips, dialogs

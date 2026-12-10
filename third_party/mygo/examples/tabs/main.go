@@ -89,7 +89,7 @@ func (a *app) homeView() {
 }
 
 // detailView is fruit i's page.
-func (a *app) detailView(i int, full func()) func() {
+func (a *app) detailView(i int, full, sheet func()) func() {
 	return func() {
 		// The navigation bar shows the window's title.
 		ui.Column().Style(pageStyle).Children(func() {
@@ -104,6 +104,7 @@ func (a *app) detailView(i int, full func()) func() {
 				a.updateBadge()
 			})
 			ui.Button("Full screen").OnClick(full)
+			ui.Button("Sheet").OnClick(sheet)
 		})
 	}
 }
@@ -112,11 +113,63 @@ func (a *app) detailView(i int, full func()) func() {
 func (a *app) open(i int) {
 	var detail *mygo.Window
 	detail = mygo.NewWindow(mygo.WindowOptions{
-		Title:   fruits[i],
-		Hidden:  true,
-		Content: ui.View(a.detailView(i, func() { a.fullScreen(detail, fruits[i], 1) })),
+		Title:  fruits[i],
+		Hidden: true,
+		Content: ui.View(a.detailView(i,
+			func() { a.fullScreen(detail, fruits[i], 1) },
+			func() { a.openSheet(detail, fruits[i]) },
+		)),
 	})
 	a.home.Push(detail)
+}
+
+// openSheet presents a native sheet over w with medium and large detents,
+// showing detent tracking, programmatic detent changes, nested pushing
+// inside the sheet, and scrollable content.
+func (a *app) openSheet(w *mygo.Window, name string) {
+	detent := ui.NewSignal(0)
+	var sheetWin *mygo.Window
+	var sheet *mygo.Sheet
+	sheetWin = mygo.NewWindow(mygo.WindowOptions{
+		Title:  name + " notes",
+		Hidden: true,
+		Content: ui.View(func() {
+			ui.Column().Style(pageStyle).Children(func() {
+				ui.Textf("Native sheet for %s", name).Style(s.FontSize(18), s.FontWeight(s.Bold))
+				ui.Text(func() string {
+					if detent.Get() == 0 {
+						return "Medium detent — drag up to expand or down to dismiss."
+					}
+					return "Large detent — scroll the list below or drag down to collapse."
+				}).Style(muted)
+				ui.Row().Style(s.Gap(8)).Children(func() {
+					ui.Button(func() string {
+						if detent.Get() == 0 {
+							return "Expand"
+						}
+						return "Half"
+					}).OnClick(func() {
+						next := 1 - detent.Peek()
+						detent.Set(next)
+						sheet.SetDetent(next)
+					})
+					ui.Button("Push").OnClick(func() { a.fullScreen(sheetWin, name+" sheet", 1) })
+					ui.Button("Done").OnClick(func() { sheet.Dismiss() })
+				})
+				ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+					ui.Column().Style(s.Gap(8)).Children(func() {
+						for n := 1; n <= 20; n++ {
+							ui.Row().Style(item).Children(func() {
+								ui.Textf("Note %d for %s", n, name)
+							})
+						}
+					})
+				})
+			})
+		}),
+	})
+	sheet = mygo.PresentSheet(w, sheetWin, mygo.SheetOptions{Detents: []float64{0.5, 1}})
+	sheet.OnDetent(func(i int) { detent.Set(i) })
 }
 
 // fullScreen pushes a page of the whole screen over w: the bar of tabs

@@ -1688,6 +1688,62 @@ func TestCommandClickLinks(t *testing.T) {
 	}
 }
 
+// TestRemountClearsPointerState: remounting a terminal's view while a press is
+// held (such as OpenLink splitting a pane on Command+click) leaves no stale
+// linkPress or selection drag on the reused view state.
+func TestRemountClearsPointerState(t *testing.T) {
+	loadLib(t)
+	layout := ui.NewSignal(0)
+	var opened []string
+	term, err := New(Options{Conn: newPipe(), OpenLink: func(link string) bool {
+		opened = append(opened, link)
+		if len(opened) == 1 {
+			layout.Set(layout.Peek() + 1)
+		}
+		return true
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Feed([]byte("https://a.example https://b.example\r\nhello world"))
+	tt := newTester(func() {
+		ui.DynamicOn(layout.Get, func(int) { show(term) })
+	}, 400, 200)
+	tt.Frame()
+
+	ax, ay := cellCenter(term, 4, 0)
+	tt.ClickAtWith(ui.Cmd, ax, ay)
+	tt.Frame()
+	if term.v.linkPress {
+		t.Fatal("linkPress stayed set after OpenLink remounted the view")
+	}
+	bx, by := cellCenter(term, 22, 0)
+	tt.ClickAtWith(ui.Cmd, bx, by)
+	if want := []string{"https://a.example", "https://b.example"}; !slices.Equal(opened, want) {
+		t.Fatalf("opened %q, want %q", opened, want)
+	}
+
+	// Remounting mid-selection press ends the drag so later pointer moves
+	// do not extend a selection on the new element.
+	sx, sy := cellCenter(term, 0, 1)
+	ex, ey := cellCenter(term, 8, 1)
+	tt.Press(sx, sy)
+	if !term.v.selecting {
+		t.Fatal("selecting did not start on press")
+	}
+	layout.Set(layout.Peek() + 1)
+	tt.Frame()
+	tt.Move(ex, ey)
+	tt.Release(ex, ey)
+	if term.v.selecting {
+		t.Fatal("selecting stayed set after remount")
+	}
+	if term.v.selected() {
+		t.Error("pointer move after remount selected text")
+	}
+}
+
 // TestCommandClickWrappedLink: a URL or a hyperlink that soft-wraps onto
 // the next rows is one link, which Command-hover underlines on each row and
 // Command+click opens whole from any of them; a row that ends with a newline

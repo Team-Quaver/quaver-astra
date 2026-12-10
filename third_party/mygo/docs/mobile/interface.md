@@ -92,6 +92,37 @@ mygo.NewWindow(mygo.WindowOptions{Title: "Draft", OwnScene: true, Content: ui.Vi
 Elsewhere it's a window as any: on a phone, over the one before. Android's tablets
 split the screen with other apps by themselves.
 
+## Native sheets
+
+`mygo.PresentSheet` presents a window modally as the system's bottom sheet:
+`UISheetPresentationController` on iOS and Material's `BottomSheetDialog` on
+Android. The sheet can hold native UI or a web page, and can push deeper screens
+of its own with `Window.Push` or a `ui.Router` with `SystemStack`:
+
+```go
+win := mygo.NewWindow(mygo.WindowOptions{Title: "Filters", Hidden: true, Content: ui.View(app.filters)})
+sheet := mygo.PresentSheet(parent, win, mygo.SheetOptions{Detents: []float64{0.5, 1}})
+sheet.OnDetent(func(i int) { detent.Set(i) })
+```
+
+`Detents` gives the resting heights as fractions of the available height in
+`(0, 1]`, opening at the first (default `{1}`); `Sheet.SetDetent` animates to
+another detent, `Sheet.Detent` returns the current index, and `Sheet.OnDetent`
+reports when the user drags to one. `NoGrabber` hides the drag handle,
+`NoDismiss` keeps the user from dismissing by dragging, tapping outside or
+pressing back, `CornerRadius` overrides the top corner radius, and
+`UndimmedUpTo` leaves the content behind the sheet interactive up to that detent
+on iOS (`largestUndimmedDetentIdentifier`). Dismissing the sheet (or calling
+`Sheet.Dismiss`) closes the window. Scrollable content inside native UI
+(`ui.ScrollView`) coordinates with the sheet: dragging up expands the sheet
+first, then scrolls the list, and dragging down at the top of the list collapses
+or dismisses the sheet. On desktops, `PresentSheet` shows the child as a window
+(or a macOS window sheet when made with `Parent` and `Modal: true`).
+`examples/tabs` demonstrates it alongside tabs and stacks.
+
+For an overlay sheet drawn inside a single native UI view (works identically on
+desktops, browsers and in `ui.Tester`), use `mobile.Sheet` from `ui/mobile`.
+
 ## Fingers
 
 Native UI takes fingers as the systems' own toolkits do:

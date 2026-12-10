@@ -201,7 +201,12 @@ func (ed *editor) enter() {
 		if line := lineOf(ed.text, p); strings.HasPrefix(line, "```") && !strings.Contains(line[3:], "`") {
 			ed.edit(func(e *Edit) {
 				e.ReplaceString(ps, pe, "", Attributes{})
-				e.FormatParagraphs(ps, ps, func(s *ParagraphStyle) { *s = ParagraphStyle{CodeBlock: true, Indent: s.Indent, ID: s.ID} })
+				// The info string after the fence, its language, stays
+				// with the block, as Markdown keeps it.
+				info := strings.TrimSpace(line[3:])
+				e.FormatParagraphs(ps, ps, func(s *ParagraphStyle) {
+					*s = ParagraphStyle{CodeBlock: true, CodeInfo: info, Indent: s.Indent, ID: s.ID}
+				})
 				e.Select(ps, ps)
 			})
 			return

@@ -325,7 +325,7 @@ func TestContentWindowWebViewScrollToContainer(t *testing.T) {
 	p.Page().LoadHTML(tall, "")
 	waitForPage(t, r.Page(), "window.ready")
 	waitForPage(t, p.Page(), "window.ready")
-	container := func(box ui.Element) float32 {
+	container := func(box *ui.Element) float32 {
 		return onMain(func() float32 { return -box.Bounds().Y })
 	}
 	scrolled := func(v *mygo.WebView) float64 {

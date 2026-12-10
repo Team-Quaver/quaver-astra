@@ -182,6 +182,14 @@ var calls = []msg{
 	{name: "SetFrameRate", doc: "how many Frames a second come from now on while they follow each other, a whole fraction of the display's rate, or 0 for the display's own (platform.FrameRateSurface)",
 		args: []field{f("ID", "int"), f("FPS", "float")}},
 	{name: "SetTabTitle", doc: "a tab's title, which the bar shows", args: []field{f("ID", "int"), f("Index", "int"), f("Title", "string")}},
+	{name: "PresentSheet", doc: "shows Child modally over Parent as a native sheet, resting at Detents (fractions in (0, 1], opening at Detents[0])",
+		args: []field{f("Parent", "int"), f("Child", "int"), f("Detents", "floats"),
+			f("NoGrabber", "bool"), f("NoDismiss", "bool"), f("CornerRadius", "float"), f("UndimmedUpTo", "float"),
+			f("Animated", "bool")}},
+	{name: "DismissSheet", doc: "takes a window presented as a native sheet away; SheetDismissed answers",
+		args: []field{f("ID", "int"), f("Animated", "bool")}},
+	{name: "SetSheetDetent", doc: "moves a presented sheet to Detents[Index]",
+		args: []field{f("ID", "int"), f("Index", "int"), f("Animated", "bool")}},
 }
 
 // events go from the host to Go.
@@ -277,4 +285,10 @@ var events = []msg{
 		args: []field{f("ID", "int")}, reply: []field{f("Nodes", "bytes")}},
 	{name: "AccessibilityAction", doc: `an assistive technology's action on an element: "press", "increment", "decrement", "focus", "scrollForward", …`, wait: true,
 		args: []field{f("ID", "int"), f("Node", "int"), f("Action", "string")}, reply: []field{f("Handled", "bool")}},
+	{name: "SheetDismissed", doc: "the sheet left the screen: dragged away, tapped outside, back, or DismissSheet",
+		args: []field{f("ID", "int")}},
+	{name: "SheetDetent", doc: "the user moved a sheet to Detents[Index]",
+		args: []field{f("ID", "int"), f("Index", "int")}},
+	{name: "ScrollsAt", doc: "whether the content of window ID takes a vertical finger drag at (X, Y) in direction DY (> 0 down, < 0 up)", wait: true,
+		args: []field{f("ID", "int"), f("X", "float"), f("Y", "float"), f("DY", "float")}, reply: []field{f("Taken", "bool")}},
 }

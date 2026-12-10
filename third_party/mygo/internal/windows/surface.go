@@ -75,6 +75,7 @@ const (
 	wmAppCommand         = 0x0319
 	wmCaptureChanged     = 0x0215
 	wmImeSetContext      = 0x0281
+	wmImeNotify          = 0x0282
 	wmImeChar            = 0x0286
 	wmGetObject          = 0x003D
 	dlgcWantAllKeys      = 0x0004
@@ -86,6 +87,8 @@ const (
 	cfsPoint             = 0x0002
 	cfsExclude           = 0x0080
 	iaceDefault          = 0x0010
+	imnCloseCandidate    = 0x0004
+	imnOpenCandidate     = 0x0005
 	niCompositionStr     = 0x0015
 	cpsComplete          = 0x0001
 	cpsCancel            = 0x0004
@@ -134,13 +137,14 @@ type surface struct {
 	tracking bool
 	buttons  int
 	// pressure is the last WM_POINTER message's (mouseDevice).
-	pressure float64
-	clicks   platform.ClickCounter
-	cursor   platform.Cursor
-	high     uint16 // a high surrogate of WM_CHAR waiting for its pair
-	ime      bool
-	caret    platform.RectF
-	input    platform.TextInputState
+	pressure   float64
+	clicks     platform.ClickCounter
+	cursor     platform.Cursor
+	high       uint16 // a high surrogate of WM_CHAR waiting for its pair
+	ime        bool
+	caret      platform.RectF
+	input      platform.TextInputState
+	candidates uint32 // the bit set of open candidate lists
 
 	// pointerAt is where on the screen the last WM_POINTER message's
 	// pointer was, in pixels (pointerMessage).
@@ -695,13 +699,17 @@ func (s *surface) placeIME() {
 		return
 	}
 	defer procImmReleaseContext.Call(s.hwnd, himc)
-	dpi := s.dpi()
-	x, y := toPx(int(s.caret.X), dpi), toPx(int(s.caret.Y), dpi)
-	h := toPx(int(s.caret.H+0.5), dpi)
-	cf := compositionForm{Style: cfsPoint, Pos: point{x, y}}
+	at, h := imeCaretPixels(s.caret, s.dpi())
+	x, y := at.X, at.Y
+	cf := compositionForm{Style: cfsPoint, Pos: at}
 	procImmSetCompositionWnd.Call(himc, uintptr(unsafe.Pointer(&cf)))
 	cand := candidateForm{Style: cfsExclude, Pos: point{x, y + h}, Area: rect{x, y, x + 1, y + h}}
-	procImmSetCandidateWindow.Call(himc, uintptr(unsafe.Pointer(&cand)))
+	for lists := imeCandidateMask(s.candidates); lists != 0; lists >>= 1 {
+		if lists&1 != 0 {
+			procImmSetCandidateWindow.Call(himc, uintptr(unsafe.Pointer(&cand)))
+		}
+		cand.Index++
+	}
 }
 
 func (s *surface) send(ev platform.SurfaceEvent) bool {
@@ -1006,19 +1014,19 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 	case wmMouseWheel, wmMouseHWheel:
 		pt := point{int32(int16(loword(lp))), int32(int16(hiword(lp)))}
 		procScreenToClient.Call(hwnd, uintptr(unsafe.Pointer(&pt)))
-		delta := float64(int16(hiword(wp)))
-		precise := int(delta)%120 != 0
+		delta := int16(hiword(wp))
+		precise := preciseWheel(delta)
 		if pinching(m, wp) {
 			// A touchpad's pinch, which Windows sends as scrolling with
 			// Ctrl held, as it does Ctrl and two fingers: three notches'
 			// worth zoom twice as large.
-			s.send(platform.SurfaceEvent{Kind: platform.PointerZoom, X: s.toDIP(pt.X), Y: s.toDIP(pt.Y), Scale: math.Exp(delta / 120 * math.Ln2 / 3), Mods: mods()})
+			s.send(platform.SurfaceEvent{Kind: platform.PointerZoom, X: s.toDIP(pt.X), Y: s.toDIP(pt.Y), Scale: math.Exp(float64(delta) / 120 * math.Ln2 / 3), Mods: mods()})
 			return 0, true
 		}
 		// A line of the system's "lines to scroll" is 33 DIPs, as
 		// browsers scroll about 100 pixels a notch at the default 3;
 		// the terminal plugin scrolls a row a line (wheelRows).
-		dist := delta / 120 * float64(wheelLines()) * 33
+		dist := float64(delta) / 120 * float64(wheelLines()) * 33
 		ev := platform.SurfaceEvent{Kind: platform.PointerScroll, X: s.toDIP(pt.X), Y: s.toDIP(pt.Y), Mods: mods(), Precise: precise}
 		if m == wmMouseWheel {
 			ev.DY = -dist
@@ -1139,17 +1147,18 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 				s.composed(platform.SurfaceEvent{Kind: platform.TextInput, Text: text})
 			}
 		}
-		if lp&gcsCompStr != 0 {
+		const preedit = gcsCompStr | gcsCursorPos
+		if lp&preedit != 0 {
 			text := imeString(himc, gcsCompStr)
 			pos, _, _ := procImmGetCompositionStrW.Call(himc, gcsCursorPos, 0, 0)
 			units := utf16.Encode([]rune(text))
-			caret := len(utf16.Decode(units[:min(int(pos), len(units))]))
+			caret := runeOffset(units, imeCursor(pos, len(units)))
 			s.composed(platform.SurfaceEvent{Kind: platform.TextComposition, Text: text, Caret: caret})
 		}
-		if lp&(gcsResultStr|gcsCompStr) == 0 && imeString(himc, gcsCompStr) == "" {
-			// Microsoft's Japanese IME gives the composition up (Esc) with
-			// neither, rather than with an empty GCS_COMPSTR, before
-			// WM_IME_ENDCOMPOSITION, which would keep the marked text.
+		if lp&(gcsResultStr|preedit) == 0 && imeString(himc, gcsCompStr) == "" {
+			// Microsoft's Japanese IME gives the composition up (Esc) without
+			// an update before WM_IME_ENDCOMPOSITION, which would keep the
+			// marked text.
 			if c := s.input.Client; c != nil {
 				s.clientComposition.Cancel(c)
 			} else {
@@ -1160,6 +1169,7 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		s.placeIME()
 		return 0, true
 	case wmImeEndComp:
+		s.candidates = 0
 		s.reconvert = nil
 		if c := s.input.Client; c != nil {
 			s.clientComposition.End(c)
@@ -1169,6 +1179,17 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		return 0, true
 	case wmImeChar:
 		return 0, true
+	case wmImeNotify:
+		switch wp {
+		case imnOpenCandidate:
+			if s.ime {
+				s.candidates |= uint32(lp)
+				s.placeIME()
+			}
+		case imnCloseCandidate:
+			s.candidates &^= uint32(lp)
+		}
+		// DefWindowProc still opens and closes the candidate windows.
 	case wmImeRequest:
 		return s.imeRequest(wp, lp), true
 	case wmGetObject:

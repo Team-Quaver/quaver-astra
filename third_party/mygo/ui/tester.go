@@ -213,11 +213,17 @@ func watchGraph() {
 // NewTester makes view in a window of width×height DIPs, and lays out and
 // paints its first frame.
 func NewTester(view func(), width, height float32) *Tester {
-	return newTesterWith(nil, view, width, height)
+	return newTester(nil, view, width, height, TesterOptions{})
 }
 
 // newTesterWith is NewTester with setup changing the window's host first.
 func newTesterWith(setup func(h *testHost), view func(), width, height float32) *Tester {
+	return newTester(setup, view, width, height, TesterOptions{})
+}
+
+// newTester makes every Tester: setup changes the window's host first, and
+// o are the window's settings from the first frame (NewTesterWith).
+func newTester(setup func(h *testHost), view func(), width, height float32, o TesterOptions) *Tester {
 	watchGraph()
 	// The language of the Tester before, which the app's catalogs said.
 	i18nlink.TesterLocale.Store(nil)
@@ -238,7 +244,19 @@ func newTesterWith(setup func(h *testHost), view func(), width, height float32) 
 	}
 	e.setSize(width, height, e.scale)
 	t := &Tester{e: e, h: h, now: time.Unix(1_000_000, 0), from: len(untrackedReads), writesFrom: len(ownedWrites), staticFrom: len(staticEffects), storeFrom: len(storeWrites)}
+	if !o.Now.IsZero() {
+		t.now = o.Now
+	}
 	h.clock = t.now
+	if o.Preferences != (Preferences{}) {
+		e.setPreferences(o.Preferences)
+	}
+	if o.Dark {
+		e.setTheme(darkTheme)
+	}
+	if o.ReduceMotion {
+		e.reduceMotion = true
+	}
 	mountTester(e, view)
 	t.Frame()
 	if checkAccess || checkAccessWhole {

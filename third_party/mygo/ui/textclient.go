@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"unicode/utf8"
+
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 )
@@ -127,7 +129,7 @@ func (a *clientEditor) pointerOver(x, y float32) style.CursorShape {
 }
 
 // The textEditor methods, for text typed as events (a Tester's Type, and
-// platforms without clients).
+// platforms without clients). The surface's watchers already saw them.
 
 func (a *clientEditor) insert(s string, replace bool, from, to int) {
 	c := a.client()
@@ -221,24 +223,47 @@ func (a *clientEditor) MarkedRange() (platform.TextRange, bool) {
 }
 
 func (a *clientEditor) ReplaceText(r *platform.TextRange, s string) {
-	if c := a.client(); c != nil {
+	// ReplaceText commits what was composed: the composition ends first,
+	// as the platforms' events end it.
+	if c := a.client(); c != nil && observeClientEdit(a, InputCompose, "", 0, true) && observeClientEdit(a, InputText, s, 0, false) {
 		a.e.handle(func() { c.ReplaceText(r, s) })
 		a.changed()
 	}
 }
 
 func (a *clientEditor) SetMarkedText(r *platform.TextRange, s string, selected platform.TextRange) {
-	if c := a.client(); c != nil {
+	if c := a.client(); c != nil && observeClientEdit(a, InputCompose, s, selected.End, s == "" && r == nil) {
 		a.e.handle(func() { c.SetMarkedText(r, s, selected) })
 		a.changed()
 	}
 }
 
 func (a *clientEditor) UnmarkText() {
-	if c := a.client(); c != nil {
+	if c := a.client(); c != nil && observeClientEdit(a, InputCompose, "", 0, true) {
 		a.e.handle(c.UnmarkText)
 		a.changed()
 	}
+}
+
+// observeClientEdit sees what the native text client is about to apply, and
+// reports whether the client can still take it after the observers.
+func observeClientEdit(a *clientEditor, kind InputKind, s string, caret int, needsMark bool) bool {
+	st, _ := a.e.inputs.(*inputState)
+	if st == nil || st.observing == 0 {
+		return true
+	}
+	if ro, ok := a.c.(interface{ isReadOnly() bool }); ok && ro.isReadOnly() {
+		return true
+	}
+	if needsMark {
+		// A client may still have a zero-length mark after the input
+		// method emptied it. Its end has already been seen.
+		if r, ok := a.MarkedRange(); !ok || r.Start == r.End {
+			return true
+		}
+	}
+	st.observeText(a.id, InputEvent{Kind: kind, Text: s, Caret: utf8.RuneCountInString(s[:UTF16ByteOffset(s, caret)])})
+	return a.client() != nil
 }
 
 // BoundsForRange and IndexForPoint are in the window's DIPs, which the

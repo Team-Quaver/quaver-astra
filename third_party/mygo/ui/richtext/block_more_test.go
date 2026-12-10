@@ -30,7 +30,7 @@ func blockDocAt(at *Attachment, build func(width float32) ui.Element, last strin
 
 // focusableCard returns a block's maker of a focusable card, and the
 // card it made last.
-func focusableCard() (func(width float32) ui.Element, ui.Element) {
+func focusableCard() (func(width float32) ui.Element, *ui.Element) {
 	var card ui.Element
 	return func(width float32) ui.Element {
 		card = ui.Box().Style(style.Height(40)).Focusable().Label("Card")

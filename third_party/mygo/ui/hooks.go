@@ -221,6 +221,9 @@ func (e *engine) commanderOf(id nodeID) commander {
 	if sc := e.scopeOfText(id); sc != nil {
 		return sc // a text of a Selectable container, which copies
 	}
+	if sc := x.selecting(); sc != nil {
+		return sc // a Selectable container with a widget of its own
+	}
 	var cm commander
 	switch ed := x.widget.(type) {
 	case textClient:
@@ -415,6 +418,7 @@ func (p *Painter) Decorate(l *text.Layout, x, y float32, from, to int, c style.C
 // ShapeText lays text out in a style, wrapping at width (0 for none),
 // outside any window, in the system's font unless the style names one:
 // for what an app sizes before it shows, as a chip drawn in a rich text.
+// The style's MaxLines or SingleLine cut it with "…", as a text's.
 // Paint it with Painter.Text.
 func ShapeText(s string, attrs style.Attr, width float32) *text.Layout {
 	st := resolved(attrs)
@@ -422,7 +426,7 @@ func ShapeText(s string, attrs style.Attr, width float32) *text.Layout {
 	if size == 0 {
 		size = defaultFontSize()
 	}
-	return text.Shared().Layout(text.Params{Text: s, Style: shapeStyle(st, st.Font, size), Width: width})
+	return text.Shared().Layout(shapeParams(s, st, st.Font, size, width))
 }
 
 // ScrollEvent is the wheel or a touchpad scrolling over an element.

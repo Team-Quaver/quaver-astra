@@ -287,7 +287,8 @@ func (w *window) takeKeyboardForMenus() {
 }
 
 // giveKeyboardBack gives the page the keyboard that takeKeyboardForMenus
-// took, once the menus close, unless it went elsewhere meanwhile.
+// took, or that a page made during the menus waited for, once the menus
+// close, unless it went elsewhere meanwhile.
 func (w *window) giveKeyboardBack() {
 	if !w.menusHaveKeyboard {
 		return

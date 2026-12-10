@@ -147,6 +147,10 @@ func TestMain(m *testing.M) {
 		programName()
 		return
 	}
+	if os.Getenv("MYGO_E2E_SHOW_INACTIVE_MAXIMIZED") == "1" {
+		showInactiveMaximized()
+		return
+	}
 	mygo.Bind(Greeter{}, probe, streams, Bench{})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

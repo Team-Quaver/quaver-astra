@@ -354,7 +354,15 @@ func (w *window) setUp(controller uintptr) {
 	}
 	w.b.applyWebViewTheme(w)
 	if w.IsFocused() {
-		w.focusWebView()
+		if w.inMenu {
+			// A menu loop reads the keys typed from the window's thread:
+			// the page, of WebView2's process, takes the keyboard once its
+			// menus close (giveKeyboardBack), or it reads some of their
+			// keys.
+			w.menusHaveKeyboard = true
+		} else {
+			w.focusWebView()
+		}
 	}
 
 	if !w.b.holdForCookies(w) {

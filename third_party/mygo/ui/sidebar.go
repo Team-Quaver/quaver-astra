@@ -180,8 +180,9 @@ func (s *sidebarState) key(e *engine, id nodeID, k KeyEvent) bool {
 	case KeyEnd:
 		to = len(items) - 1
 	default:
+		// A letter a shortcut of the window takes is the shortcut's.
 		ch := keyLetter(k.Key)
-		if ch == 0 || len(items) == 0 {
+		if ch == 0 || len(items) == 0 || e.shortcutTakes(k) {
 			return false
 		}
 		now := e.clock()

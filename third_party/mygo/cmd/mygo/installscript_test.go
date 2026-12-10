@@ -230,15 +230,32 @@ func TestInstallScript(t *testing.T) {
 
 	// It warns when the library cache has no WebKitGTK, and only then.
 	libc := "\tlibc.so.6 (libc6,x86-64, OS ABI: Linux 3.2.0) => /lib/x86_64-linux-gnu/libc.so.6\n"
+	// gtk is the cache's line for a GTK 4 of version, its library linked
+	// as the distributions link it and named as GTK's build names it:
+	// libgtk-4.so.1 to libgtk-4.so.1.1400.2 for 4.14.2, and, as the
+	// interface age of a development release (odd minor) is 0, to
+	// libgtk-4.so.1.1307.0 for 4.13.7.
+	libDir := t.TempDir()
+	gtk := func(minor, micro int) string {
+		file := fmt.Sprintf("libgtk-4.so.1.%d.%d", minor*100, micro)
+		if minor%2 == 1 {
+			file = fmt.Sprintf("libgtk-4.so.1.%d.0", minor*100+micro)
+		}
+		os.WriteFile(filepath.Join(libDir, file), nil, 0o644)
+		link := filepath.Join(libDir, fmt.Sprintf("v%d.%d", minor, micro), "libgtk-4.so.1")
+		os.MkdirAll(filepath.Dir(link), 0o755)
+		os.Symlink(filepath.Join(libDir, file), link)
+		return "\tlibgtk-4.so.1 (libc6,x86-64) => " + link + "\n"
+	}
 	for _, cache := range []struct {
 		libs  string
 		warns bool
 	}{
 		{libs: "", warns: false}, // no cache
 		{libs: "0 libs found in cache `/etc/ld.so.cache'\n", warns: false},
-		{libs: libc + "\tlibwebkitgtk-6.0.so.4 (libc6,x86-64) => /lib/x86_64-linux-gnu/libwebkitgtk-6.0.so.4\n", warns: false},
-		{libs: libc + "\tlibwebkit2gtk-4.1.so.0 (libc6,x86-64) => /lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0\n", warns: true},
-		{libs: libc + "\tlibgtk-4.so.1 (libc6,x86-64) => /lib/x86_64-linux-gnu/libgtk-4.so.1\n", warns: true},
+		{libs: libc + gtk(14, 2) + "\tlibwebkitgtk-6.0.so.4 (libc6,x86-64) => /lib/x86_64-linux-gnu/libwebkitgtk-6.0.so.4\n", warns: false},
+		{libs: libc + gtk(14, 2) + "\tlibwebkit2gtk-4.1.so.0 (libc6,x86-64) => /lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0\n", warns: true},
+		{libs: libc + gtk(14, 2), warns: true},
 	} {
 		t.Setenv("LD_CACHE", cache.libs)
 		out := run(alone, filepath.Join(local, "my-app-1.0.0-linux-amd64.tar.gz"))
@@ -248,6 +265,45 @@ func TestInstallScript(t *testing.T) {
 	}
 	t.Setenv("LD_CACHE", "")
 	installed("1.0.0")
+
+	// It installs nothing where the app would not open: a GTK 4 older than
+	// 4.14, or GTK 3 without GTK 4, says so and what to do. Where it cannot
+	// tell (no cache, a library named otherwise) and with no GTK at all (a
+	// server) it installs.
+	gtk3 := "\tlibgtk-3.so.0 (libc6,x86-64) => /lib/x86_64-linux-gnu/libgtk-3.so.0\n"
+	for _, cache := range []struct {
+		libs, says string
+	}{
+		{libs: libc + gtk(6, 9), says: "install.sh: My App needs GTK 4.14 or later, and this system has GTK 4.6.9: upgrade the system to one with GTK 4.14 or later (such as Ubuntu 24.04, Debian 13 or Fedora 40), then run this again\n"},
+		{libs: libc + gtk(13, 7), says: "this system has GTK 4.13.7"},
+		{libs: libc + gtk3, says: "install.sh: My App needs GTK 4.14 or later, and this system has no GTK 4: install it (libgtk-4-1 on Debian and Ubuntu, gtk4 on Fedora and Arch Linux), or upgrade the system where that is older than 4.14, then run this again\n"},
+		{libs: libc + gtk3 + gtk(16, 0)},
+		{libs: libc},
+		{libs: libc + gtk(100, 1)}, // 4.100.1
+		{libs: libc + "\tlibgtk-4.so.1 (libc6,x86-64) => /nowhere/libgtk-4.so.1\n"},
+		{libs: ""},
+	} {
+		t.Setenv("LD_CACHE", cache.libs)
+		os.RemoveAll(appDir)
+		out, err := exec.Command("sh", alone, filepath.Join(local, "my-app-1.0.0-linux-amd64.tar.gz")).CombinedOutput()
+		_, statErr := os.Stat(appDir)
+		if cache.says == "" {
+			if err != nil || statErr != nil {
+				t.Errorf("with the library cache\n%s\ninstall.sh failed: %v\n%s", cache.libs, err, out)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(string(out), cache.says) || statErr == nil {
+			t.Errorf("with the library cache\n%s\ninstall.sh exited %v, installed %v, printed:\n%s", cache.libs, err, statErr == nil, out)
+		}
+	}
+	t.Setenv("LD_CACHE", "")
+	run(alone, filepath.Join(local, "my-app-1.0.0-linux-amd64.tar.gz"))
+	installed("1.0.0")
+	// The GTK it asks for is the one the app checks for when it starts.
+	if ffi, _ := os.ReadFile(filepath.Join("..", "..", "internal", "linux", "ffi.go")); !strings.Contains(string(ffi), "gtkMinor < 14 {") {
+		t.Error("install.sh asks for another GTK than the app needs")
+	}
 	// The libraries it looks for are those the app loads.
 	ffi, err := os.ReadFile(filepath.Join("..", "..", "internal", "linux", "ffi.go"))
 	if err != nil {
@@ -312,6 +368,8 @@ func TestInstallScriptTagged(t *testing.T) {
 	bin := t.TempDir()
 	scripts := map[string]string{
 		"uname": "#!/bin/sh\ncase \"$1\" in -s) echo Linux ;; -m) echo x86_64 ;; esac\n",
+		// No library cache: this machine's GTK is not what is tested.
+		"ldconfig": "#!/bin/sh\nexit 1\n",
 		"curl": `#!/bin/sh
 for url; do :; done
 case "$url" in
@@ -793,6 +851,8 @@ func TestInstallScriptNoEd25519(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "downloads")
 	for name, script := range map[string]string{
 		"uname": "#!/bin/sh\ncase \"$1\" in -s) echo Linux ;; -m) echo x86_64 ;; esac\n",
+		// No library cache: this machine's GTK is not what is tested.
+		"ldconfig": "#!/bin/sh\nexit 1\n",
 		// An openssl that cannot check Ed25519 signatures, as before 3.0.
 		"openssl": "#!/bin/sh\necho 'pkeyutl: unsupported algorithm' >&2\nexit 1\n",
 		"curl":    "#!/bin/sh\necho \"$@\" >>\"$DOWNLOADS\"\nexit 22\n",

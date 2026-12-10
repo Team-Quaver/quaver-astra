@@ -277,6 +277,20 @@ func TestDiffViewerLineSelection(t *testing.T) {
 	if r, _ := d.SelectedLines(); r != (DiffLineRange{DiffNew, 1, 2}) {
 		t.Fatalf("extended %+v", r)
 	}
+	// Clicking the number of the one line selected clears the selection,
+	// which is reported too, for an app mirroring it to drop the range.
+	tt.ClickAt(ed.gutterW-8, y)
+	if r, ok := d.SelectedLines(); !ok || r != (DiffLineRange{DiffNew, 1, 1}) {
+		t.Fatalf("a click back on line 1 selected %+v %v", r, ok)
+	}
+	got = DiffLineRange{DiffNew, 9, 9}
+	tt.ClickAt(ed.gutterW-8, y)
+	if _, ok := d.SelectedLines(); ok {
+		t.Fatal("a click on the one line selected did not clear it")
+	}
+	if got != (DiffLineRange{}) {
+		t.Errorf("clearing reported %+v, want the zero range", got)
+	}
 }
 
 // Dragging over the numbers of lines selects the lines it goes over,

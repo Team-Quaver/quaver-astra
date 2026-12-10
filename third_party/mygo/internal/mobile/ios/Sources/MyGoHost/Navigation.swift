@@ -120,8 +120,27 @@ final class RouteController: ScreenController {
     }
 }
 
-final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarControllerDelegate {
+final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarControllerDelegate, UISheetPresentationControllerDelegate {
     static let shared = Navigation()
+
+    /// A window presented modally as a native sheet.
+    private final class Sheet {
+        let window: HostWindow
+        let nav: UINavigationController
+        let detents: [Double]
+        let ids: [UISheetPresentationController.Detent.Identifier]
+        let maxDetent: Double
+        var currentIndex = 0
+        var dismissed = false
+
+        init(window: HostWindow, nav: UINavigationController, detents: [Double], ids: [UISheetPresentationController.Detent.Identifier]) {
+            self.window = window
+            self.nav = nav
+            self.detents = detents
+            self.ids = ids
+            self.maxDetent = detents.max() ?? 1
+        }
+    }
 
     private var controllers: [Int: WindowController] = [:]
     /// The windows of each stack, as it last showed them, to tell which
@@ -129,6 +148,9 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
     private var stacks: [ObjectIdentifier: [Int]] = [:]
     var tabs: [Int: UITabBarController] = [:]
     private var tabIDs: [ObjectIdentifier: Int] = [:]
+    /// Native sheets currently presented, by root window id and by their navigation controller.
+    private var sheets: [Int: Sheet] = [:]
+    private var sheetByNav: [ObjectIdentifier: Sheet] = [:]
     /// The screens of each window's router past its first (SetStack).
     private var routes: [Int: [RouteController]] = [:]
     /// moves counts each window's moves from screen to screen, which a
@@ -195,9 +217,19 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
         add(stack(c))
     }
 
-    /// hide takes a window off the screen: its stack, or the windows above
-    /// it in its stack.
+    /// hide takes a window off the screen: its sheet, its stack, or the
+    /// windows above it in its stack.
     func hide(_ w: HostWindow) {
+        if let s = sheets[w.id] {
+            let gone = dropSheetTree(s)
+            if let presenting = s.nav.presentingViewController {
+                presenting.dismiss(animated: false)
+            }
+            for g in gone where g !== s {
+                Go.send(Event.sheetDismissed(id: g.window.id))
+            }
+            return
+        }
         guard let c = controllers[w.id], let nav = c.navigationController else { return }
         if nav.viewControllers.first === c {
             if nav.tabBarController == nil {
@@ -433,6 +465,156 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
     func tabBarController(_ tbc: UITabBarController, didSelect vc: UIViewController) {
         guard let id = tabIDs[ObjectIdentifier(tbc)], let i = tbc.viewControllers?.firstIndex(of: vc) else { return }
         Go.send(Event.tabSelected(id: id, index: i))
+    }
+
+    // Native sheets (UISheetPresentationController).
+
+    /// sheetAtLargest reports nil when w is not inside a presented sheet, or
+    /// whether that sheet currently rests at its tallest detent.
+    func sheetAtLargest(for w: HostWindow) -> Bool? {
+        guard let nav = controllers[w.id]?.navigationController,
+              let s = sheetByNav[ObjectIdentifier(nav)], !s.dismissed else { return nil }
+        let cur = s.detents[safe: s.currentIndex] ?? s.maxDetent
+        return cur >= s.maxDetent - 0.005
+    }
+
+    func presentSheet(_ w: HostWindow, over parent: HostWindow, detents: [Double], noGrabber: Bool,
+                      noDismiss: Bool, cornerRadius: Double, undimmedUpTo: Double, animated: Bool) {
+        let c = controller(w)
+        if let old = c.navigationController {
+            if old.tabBarController == nil && old.presentingViewController == nil {
+                stacks[ObjectIdentifier(old)] = nil
+                remove(old)
+            }
+            old.setViewControllers([], animated: false)
+        }
+        if let web = w as? WebWindow {
+            c.setContentScrollView(web.webView.scrollView, for: .bottom)
+        }
+        let nav = stack(c)
+        nav.modalPresentationStyle = .pageSheet
+        nav.isModalInPresentation = noDismiss
+
+        let list = detents.isEmpty ? [1.0] : detents
+        var uiDetents: [UISheetPresentationController.Detent] = []
+        var ids: [UISheetPresentationController.Detent.Identifier] = []
+        var usedMedium = false, usedLarge = false
+        for (i, d) in list.enumerated() {
+            if abs(d - 0.5) < 0.005 && !usedMedium {
+                usedMedium = true
+                uiDetents.append(.medium())
+                ids.append(.medium)
+            } else if d >= 0.995 && !usedLarge {
+                usedLarge = true
+                uiDetents.append(.large())
+                ids.append(.large)
+            } else {
+                let id = UISheetPresentationController.Detent.Identifier("mygo.detent.\(w.id).\(i)")
+                let frac = CGFloat(d)
+                uiDetents.append(.custom(identifier: id) { ctx in ctx.maximumDetentValue * frac })
+                ids.append(id)
+            }
+        }
+
+        if let spc = nav.sheetPresentationController {
+            spc.detents = uiDetents
+            spc.selectedDetentIdentifier = ids[0]
+            spc.prefersGrabberVisible = !noGrabber
+            spc.prefersScrollingExpandsWhenScrolledToEdge = true
+            spc.prefersEdgeAttachedInCompactHeight = true
+            if cornerRadius > 0 { spc.preferredCornerRadius = CGFloat(cornerRadius) }
+            if undimmedUpTo > 0 {
+                var best = -1
+                for (i, d) in list.enumerated() {
+                    if d <= undimmedUpTo + 0.005 && (best < 0 || d > list[best]) { best = i }
+                }
+                if best >= 0 { spc.largestUndimmedDetentIdentifier = ids[best] }
+            }
+            spc.delegate = self
+        }
+
+        let s = Sheet(window: w, nav: nav, detents: list, ids: ids)
+        sheets[w.id] = s
+        sheetByNav[ObjectIdentifier(nav)] = s
+        presentSheetVC(s, over: parent, animated: animated, tries: 20)
+    }
+
+    private func presentSheetVC(_ s: Sheet, over parent: HostWindow, animated: Bool, tries: Int) {
+        guard sheets[s.window.id] === s, !s.dismissed else { return }
+        let p = controller(parent)
+        var top: UIViewController = p.viewIfLoaded?.window != nil ? p : Host.shared.presenter
+        while let next = top.presentedViewController { top = next }
+        if (top.isBeingDismissed || top.isBeingPresented) && tries > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                self.presentSheetVC(s, over: parent, animated: animated, tries: tries - 1)
+            }
+            return
+        }
+        top.present(s.nav, animated: animated)
+    }
+
+    /// dropSheetTree removes s and any sheets stacked above it from tracking,
+    /// notifies pushed child windows inside each sheet, and returns the sheets
+    /// removed (innermost first).
+    private func dropSheetTree(_ s: Sheet) -> [Sheet] {
+        var chain: [Sheet] = []
+        var cur: UIViewController? = s.nav
+        while let vc = cur {
+            if let sh = sheetByNav[ObjectIdentifier(vc)], !sh.dismissed {
+                chain.append(sh)
+            }
+            cur = vc.presentedViewController
+        }
+        for sh in chain.reversed() {
+            sh.dismissed = true
+            sheets[sh.window.id] = nil
+            sheetByNav[ObjectIdentifier(sh.nav)] = nil
+            let key = ObjectIdentifier(sh.nav)
+            let pushed = (stacks.removeValue(forKey: key) ?? []).filter { $0 != sh.window.id }
+            for id in pushed { Go.send(Event.popped(id: id)) }
+        }
+        return chain.reversed()
+    }
+
+    func dismissSheet(_ w: HostWindow, animated: Bool) {
+        guard let s = sheets[w.id], !s.dismissed else {
+            Go.send(Event.sheetDismissed(id: w.id))
+            return
+        }
+        let gone = dropSheetTree(s)
+        if let presenting = s.nav.presentingViewController {
+            presenting.dismiss(animated: animated) {
+                for sh in gone { Go.send(Event.sheetDismissed(id: sh.window.id)) }
+            }
+        } else {
+            for sh in gone { Go.send(Event.sheetDismissed(id: sh.window.id)) }
+        }
+    }
+
+    func setSheetDetent(_ w: HostWindow, index: Int, animated: Bool) {
+        guard let s = sheets[w.id], !s.dismissed,
+              let id = s.ids[safe: index],
+              let spc = s.nav.sheetPresentationController else { return }
+        s.currentIndex = index
+        if animated {
+            spc.animateChanges { spc.selectedDetentIdentifier = id }
+        } else {
+            spc.selectedDetentIdentifier = id
+        }
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        guard let s = sheetByNav[ObjectIdentifier(presentationController.presentedViewController)], !s.dismissed else { return }
+        let gone = dropSheetTree(s)
+        for sh in gone { Go.send(Event.sheetDismissed(id: sh.window.id)) }
+    }
+
+    func sheetPresentationControllerDidChangeSelectedDetentIdentifier(_ spc: UISheetPresentationController) {
+        guard let s = sheetByNav[ObjectIdentifier(spc.presentedViewController)], !s.dismissed,
+              let sel = spc.selectedDetentIdentifier,
+              let idx = s.ids.firstIndex(of: sel) else { return }
+        s.currentIndex = idx
+        Go.send(Event.sheetDetent(id: s.window.id, index: idx))
     }
 }
 

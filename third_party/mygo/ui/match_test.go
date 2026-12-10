@@ -929,3 +929,42 @@ func TestMatchTurnsTheShortWay(t *testing.T) {
 		t.Errorf("once over, the hero is posed %+v", p)
 	}
 }
+
+// TestFlyInsideOneThatGlides: an element flying inside one the layout
+// moves, which glides to its new place, stays where it shows and goes on
+// from there, rather than showing a frame across the window by what the
+// layout moved the one around it.
+func TestFlyInsideOneThatGlides(t *testing.T) {
+	detail := NewSignal(false)
+	left := NewSignal[float32](0)
+	glides := &Transition{Animation: lin100, Position: true}
+	tt := NewTester(func() {
+		Box().Style(style.Width(600), style.Height(300)).Children(func() {
+			Box().Label("cell").Style(style.Position(style.Absolute), style.Left(left.Get), style.Top(0), style.Width(300), style.Height(300), Animate(glides)).Children(func() {
+				Show(detail, func() {
+					Box().Label("hero").Style(with(boxAt(100, 100, 40, 40), Animate(flying)))
+				}, func() {
+					Box().Label("thumb").Style(with(boxAt(20, 20, 40, 40), Animate(flying)))
+				})
+			})
+		})
+	}, 600, 300)
+	detail.Set(true)
+	tt.Frame()
+	tt.Advance(34 * time.Millisecond) // 50 ms in
+	hero := tt.find("hero")
+	was := tt.e.shownRect(hero)
+	if !nearRect(was, Rect{60, 60, 40, 40}) {
+		t.Fatalf("halfway, the hero is at %v", was)
+	}
+	left.Set(200)
+	tt.Frame()
+	// A frame further on its way, 16 of its 100 ms: 12.8 of the 80 each way.
+	if now := tt.e.shownRect(hero); !flown(tt, hero) || !nearRect(now, Rect{72.8, 72.8, 40, 40}) {
+		t.Errorf("as the cell is moved by 200, the hero goes from %v to %v (flying %v)", was, now, flown(tt, hero))
+	}
+	settle(tt)
+	if r := tt.e.shownRect(hero); !nearRect(r, Rect{300, 100, 40, 40}) || flown(tt, hero) {
+		t.Errorf("once over, the hero is at %v (flying %v)", r, flown(tt, hero))
+	}
+}

@@ -269,6 +269,9 @@ func newFingers(e *engine) toucher {
 	f := &fingers{e: e, over: map[nodeID]*overState{}}
 	e.on(platform.SurfaceScrollToTop, func(platform.SurfaceEvent) bool { f.scrollToTop(); return false })
 	e.on(platform.SurfaceBackGesture, f.backGesture)
+	e.on(platform.SurfaceScrollsAt, func(ev platform.SurfaceEvent) bool {
+		return f.takesVerticalDrag(float32(ev.X), float32(ev.Y), float32(ev.DY))
+	})
 	e.afterFrame(f.tellBack)
 	return f
 }
@@ -680,6 +683,33 @@ func (f *fingers) dragAlong(x, y float32, axis panAxes, toward float32) nodeID {
 		}
 	}
 	return 0
+}
+
+// takesVerticalDrag reports whether a finger dragging vertically at x, y
+// in direction dy (> 0 down, < 0 up) should be taken by the content rather
+// than an enclosing native sheet: a vertically scrollable container that
+// can scroll that way (not at its top when dragging down, unless it pulls
+// to refresh) or a vertically draggable control.
+func (f *fingers) takesVerticalDrag(x, y, dy float32) bool {
+	e := f.e
+	for id := e.deepHit(Point{x, y}); id != 0; id = e.n(id).parent {
+		n := e.n(id)
+		if xe := e.ext[id]; xe != nil && xe.onPointer != nil && n.flags&flagDisabled == 0 {
+			if xe.touch != nil && xe.touch.drags != 0 {
+				if xe.touch.drags&panY != 0 {
+					return true
+				}
+			} else if n.h > n.w {
+				return true
+			}
+		}
+		if v, _ := f.scrollsAlong(id); v {
+			if dy <= 0 || f.pulls(id) || !f.atStart(id, panY) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // atStart reports whether the content of the scroll container id is at
@@ -1300,10 +1330,11 @@ func (e *engine) takesKey(key Key) bool {
 
 // tellBack tells the system whether the content takes its back, after
 // each frame: a layer Escape closes, or a shortcut of Back or Escape, as a
-// Router's that can go back. Without, Android's back leaves the app.
+// Router's that can go back or an overlay's (OverlayShortcut) that closes
+// it. Without, Android's back leaves the app.
 func (f *fingers) tellBack() {
 	e := f.e
-	on := e.takesKey(KeyBack) || e.takesKey(KeyEscape) || f.layerTakesBack()
+	on := e.takesKey(KeyBack) || e.takesKey(KeyEscape) || e.overlayTakes(KeyBack) || e.overlayTakes(KeyEscape) || f.layerTakesBack()
 	if f.backTold && on == f.backOn {
 		return
 	}

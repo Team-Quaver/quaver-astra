@@ -84,6 +84,7 @@ var newDevice = device.Acquire
 // is none, it was removed, or it draws with WARP and the GPU can make one
 // now.
 func acquireDevice() (*sharedDevice, error) {
+	awaitPrepared()
 	if held := takePrepared(); held != nil {
 		// The renderer holds the device in Prepare's place (or the one
 		// that replaced it, freeing it), once devices' lock is let go.
@@ -120,6 +121,9 @@ var prepared struct {
 	busy  bool
 	ready []func()
 	held  *sharedDevice
+	// done is closed once the device made while busy is (or failed to
+	// be).
+	done chan struct{}
 }
 
 // Prepare reports whether the device renderers share is made, so that a
@@ -149,7 +153,7 @@ func Prepare(ready func()) bool {
 		prepared.ready = append(prepared.ready, ready)
 	}
 	if !prepared.busy {
-		prepared.busy = true
+		prepared.busy, prepared.done = true, make(chan struct{})
 		go prepareDevice()
 	}
 	return false
@@ -174,13 +178,37 @@ func prepareDevice() {
 	}
 	prepared.Lock()
 	prepared.held = d
-	ready := prepared.ready
-	prepared.ready, prepared.busy = nil, false
+	ready, done := prepared.ready, prepared.done
+	prepared.ready, prepared.busy, prepared.done = nil, false, nil
 	prepared.Unlock()
+	close(done)
 	for _, f := range ready {
 		f()
 	}
 }
+
+// awaitPrepared returns once the device Prepare is making, if it is, is
+// made, for the renderer the caller makes to draw on it rather than make
+// another meanwhile: the first renderer of a window whose frames show
+// through DirectComposition (a material, a web view) is made with its
+// first frame, which does not wait for Prepare as other windows' do, and
+// making the device twice at once, each building the shaders and states,
+// delayed the window (#3162). The goroutine making the device needs
+// nothing of the main thread, and the device it makes is no later than
+// one made here instead would be.
+func awaitPrepared() {
+	prepared.Lock()
+	done := prepared.done
+	prepared.Unlock()
+	if done != nil {
+		awaitingPrepared()
+		<-done
+	}
+}
+
+// awaitingPrepared tells that a renderer waits for the device Prepare is
+// making; tests replace it.
+var awaitingPrepared = func() {}
 
 // takePrepared returns the device Prepare made, with the count it holds of
 // it, for the renderer the caller makes; nil when there is none.

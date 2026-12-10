@@ -345,6 +345,18 @@ func (t *track) jump(v []float64, now time.Time) {
 	t.moving, t.pending, t.at = false, false, now
 }
 
+// shift moves channel i of the values by d, where they are and where they
+// go, along with what they follow, as a scroll's content moving under it.
+func (t *track) shift(i int, d float64) {
+	if d == 0 {
+		return
+	}
+	t.value[i] += d
+	t.target[i] += d
+	t.from[i] += d
+	t.pendingTo[i] += d
+}
+
 // to heads the values, as they are at now, for target as a says, and
 // reports whether they move.
 func (t *track) to(target []float64, a Animation, now time.Time) bool {

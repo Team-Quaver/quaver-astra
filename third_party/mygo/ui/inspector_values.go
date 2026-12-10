@@ -48,6 +48,12 @@ func fmtLength(l style.Length) string {
 		return valuePkg + "Fill"
 	case l == style.Auto:
 		return valuePkg + "Auto"
+	case l == style.MinContent:
+		return valuePkg + "MinContent"
+	case l == style.MaxContent:
+		return valuePkg + "MaxContent"
+	case l == style.Fit:
+		return valuePkg + "Fit"
 	case l == style.Px(0):
 		return valuePkg + "Px(0)"
 	}
@@ -265,11 +271,16 @@ func fmtTrack(t style.Track) string {
 		b = valuePkg + "Fixed(" + fmtNum(v) + ")"
 	case style.TrackFr:
 		b = valuePkg + "Fr(" + fmtNum(v) + ")"
+	case style.TrackPercent:
+		b = valuePkg + "PercentTrack(" + fmtNum(v) + ")"
 	default:
 		b = valuePkg + "FitContent()"
 	}
 	if mn != 0 {
 		b += ".Min(" + fmtNum(mn) + ")"
+	}
+	if mx := t.MaxSize(); mx != 0 {
+		b += ".Max(" + fmtNum(mx) + ")"
 	}
 	if mc {
 		b += ".MinContent()"
@@ -279,6 +290,14 @@ func fmtTrack(t style.Track) string {
 
 func fmtTracks(l style.TrackList) string {
 	n := l.Len()
+	if n == 1 {
+		switch l.AutoRepeat() {
+		case style.RepeatFill:
+			return valuePkg + "RepeatAutoFill(" + fmtTrack(l.At(0)) + ")"
+		case style.RepeatFit:
+			return valuePkg + "RepeatAutoFit(" + fmtTrack(l.At(0)) + ")"
+		}
+	}
 	same := n > 1
 	for i := 1; i < n && same; i++ {
 		same = l.At(i) == l.At(0)
@@ -295,7 +314,8 @@ func fmtTracks(l style.TrackList) string {
 
 // The names of the values of the enumerations, from their value 1.
 var (
-	directionNames   = []string{"Vertical", "Horizontal"}
+	directionNames   = []string{"Vertical", "Horizontal", "Stacked"}
+	gridFlowNames    = []string{"FlowRow", "FlowColumn", "FlowRowDense", "FlowColumnDense"}
 	alignNames       = []string{"Start", "Center", "End", "Stretch", "SpaceBetween", "SpaceAround", "SpaceEvenly", "Baseline"}
 	positionNames    = []string{"Relative", "Absolute", "Sticky"}
 	borderStyleNames = []string{"Solid", "Dashed"}
@@ -648,6 +668,12 @@ func toLength(x valExpr) (style.Length, error) {
 		return style.Fill, nil
 	case strings.EqualFold(x.name, "Auto") && !x.call:
 		return style.Auto, nil
+	case strings.EqualFold(x.name, "MinContent") && !x.call:
+		return style.MinContent, nil
+	case strings.EqualFold(x.name, "MaxContent") && !x.call:
+		return style.MaxContent, nil
+	case strings.EqualFold(x.name, "Fit") && !x.call:
+		return style.Fit, nil
 	case x.call && len(x.args) == 1 && strings.EqualFold(x.name, "Px"):
 		v, err := toNum(x.args[0])
 		return style.Px(v), err
@@ -819,13 +845,18 @@ func toTrack(x valExpr) (style.Track, error) {
 		t = style.FitContent()
 	case len(x.args) != 1:
 		return t, errValue
-	case strings.EqualFold(x.name, "Fixed"), strings.EqualFold(x.name, "Fr"):
+	case strings.EqualFold(x.name, "Fixed"), strings.EqualFold(x.name, "Fr"), strings.EqualFold(x.name, "PercentTrack"):
 		v, err := toNum(x.args[0])
 		if err != nil {
 			return t, err
 		}
-		if t = style.Fixed(v); strings.EqualFold(x.name, "Fr") {
+		switch {
+		case strings.EqualFold(x.name, "Fr"):
 			t = style.Fr(v)
+		case strings.EqualFold(x.name, "PercentTrack"):
+			t = style.PercentTrack(v)
+		default:
+			t = style.Fixed(v)
 		}
 	default:
 		return t, errValue
@@ -838,6 +869,12 @@ func toTrack(x valExpr) (style.Track, error) {
 				return t, err
 			}
 			t = t.Min(v)
+		case strings.EqualFold(m.name, "Max") && len(m.args) == 1:
+			v, err := toNum(m.args[0])
+			if err != nil {
+				return t, err
+			}
+			t = t.Max(v)
 		case strings.EqualFold(m.name, "MinContent") && len(m.args) == 0:
 			t = t.MinContent()
 		default:
@@ -856,6 +893,12 @@ func toTracks(x valExpr) (style.TrackList, error) {
 		}
 		t, err := toTrack(x.args[1])
 		return style.Repeat(int(n), t), err
+	case x.call && strings.EqualFold(x.name, "RepeatAutoFill") && len(x.args) == 1:
+		t, err := toTrack(x.args[0])
+		return style.RepeatAutoFill(t), err
+	case x.call && strings.EqualFold(x.name, "RepeatAutoFit") && len(x.args) == 1:
+		t, err := toTrack(x.args[0])
+		return style.RepeatAutoFit(t), err
 	case x.call && strings.EqualFold(x.name, "Tracks") && len(x.args) > 0:
 		ts := make([]style.Track, len(x.args))
 		for i, a := range x.args {

@@ -111,15 +111,20 @@ func writeBlocks(b *strings.Builder, paras []Paragraph) {
 			}
 			writeRuns(b, p.Runs)
 		case st.CodeBlock:
-			b.WriteString("<pre><code>")
+			b.WriteString("<pre><code")
+			if f := strings.Fields(st.CodeInfo); len(f) > 0 {
+				// As CommonMark writes a block's language.
+				b.WriteString(` class="language-` + html.EscapeString(f[0]) + `"`)
+			}
+			b.WriteString(">")
 			empty := false
-			for ; i < len(paras) && paras[i].Style.CodeBlock; i++ {
+			for ; i < len(paras) && sameCodeBlock(st, paras[i].Style); i++ {
 				empty = true
 				for _, r := range paras[i].Runs {
 					b.WriteString(html.EscapeString(r.Text))
 					empty = empty && r.Text == ""
 				}
-				if i+1 < len(paras) && paras[i+1].Style.CodeBlock {
+				if i+1 < len(paras) && sameCodeBlock(st, paras[i+1].Style) {
 					b.WriteByte('\n')
 				}
 			}
@@ -148,6 +153,30 @@ func writeBlocks(b *strings.Builder, paras []Paragraph) {
 		}
 	}
 	closeLists(0)
+}
+
+// preLanguage returns the language of a <pre>, as its class or its
+// code's names it: language-go, as CommonMark writes it, or lang-go.
+func preLanguage(n *xhtml.Node) string {
+	nodes := []*xhtml.Node{n}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == xhtml.ElementNode {
+			if c.DataAtom == atom.Code {
+				nodes = append(nodes, c)
+			}
+			break
+		}
+	}
+	for _, n := range nodes {
+		for _, class := range strings.Fields(attr(n, "class")) {
+			for _, prefix := range []string{"language-", "lang-"} {
+				if lang, ok := strings.CutPrefix(class, prefix); ok && lang != "" {
+					return lang
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // imageSide returns the width or height an img's attribute gives, or 0.
@@ -602,7 +631,7 @@ func (b *htmlBuilder) node(n *xhtml.Node, a Attributes) {
 		block = true
 	case atom.Pre:
 		b.flush()
-		b.style = ParagraphStyle{CodeBlock: true, Indent: saved.Indent, Quote: saved.Quote, QuoteDepth: saved.QuoteDepth}
+		b.style = ParagraphStyle{CodeBlock: true, CodeInfo: preLanguage(n), Indent: saved.Indent, Quote: saved.Quote, QuoteDepth: saved.QuoteDepth}
 		b.pre++
 		defer func() { b.pre-- }()
 		block = true

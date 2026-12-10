@@ -81,12 +81,19 @@ ui.Button(func() string { return fmt.Sprintf("Delete %d", chosen.Len()) }).
 
 `ui.List` 返回 `*ui.ListElement[T, K]`。把它保存在变量中，以便滚动或查看视图中有什么：
 
-- `list.ScrollTo(i, align)` 滚动到第 `i` 行，将其置于 `s.Start`（顶部）、`s.Center`（中间）、`s.End`（底部），或 `0`（滚动最少、刚好完整显示它）。
+- `list.ScrollTo(i, align)` 滚动到第 `i` 行，将其置于 `s.Start`（顶部）、`s.Center`（中间）、`s.End`（底部），或 `0`（滚动最少、刚好完整显示它）。传入 `Animation`（如 `list.ScrollTo(i, align, ui.Smooth)`）时平滑滑动过去，途中即使有行增加或删除，也会落在原先第 `i` 行的条目上；滚轮或应用的即时滚动（不带动画的 `ScrollTo`、`ScrollBy`、`ScrollToEnd`、`Reveal`）会停止它。
 - `list.Reveal(i, y, h)` 以最少的滚动显示第 `i` 行内的 `[y, y+h]` 区间（例如很高的行中的光标）。
 - `list.ScrollBy(dy)` 滚动 `dy` DIP（正值向下），并报告列表是否移动了。
 - `list.Visible()` 返回 `(first, last)`，即上一帧显示的行的半开区间 `[first, last)`。
 - `list.ContentHeight()` 返回所有行连同其间距的高度，以上一次布局的结果为准（尚未显示的行为估计值），用于让列表与其行等高。
 - `list.Keep(rows)` 创建并保留 `rows` 返回的索引所对应的行，无论它们是否在视口中，例如正在播放视频的行在列表滚走时保留其状态。每次布局都会询问它，因此要保存这些索引，而不是每次都搜索所有项。
+
+条目变化时，列表让顶部的条目留在原处，这样上方增加或删除的行（例如加载较早的消息）不会移动视图中的行。`KeepOffset(v)` 在 `v`（布尔值，或返回布尔值的函数、信号或记忆值）为真时改为保持列表的偏移：适用于随变化重新排序的行，比如进程监视器中的行，或者最新条目在最前的列表，在它显示着顶部时让新条目出现在上方。行的状态、选择以及 Shift 选择的起点仍然跟随它们的条目。`Table` 和 `OutlineTable` 也有这个方法。
+
+```go
+atTop := ui.NewSignal(true) // 用户滚动时根据 list.Visible() 设置
+ui.List(entries, func(e Entry) int { return e.ID }, entryRow).KeepOffset(atTop)
+```
 
 ## 跟随末尾
 

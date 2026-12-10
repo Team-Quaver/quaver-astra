@@ -359,11 +359,20 @@ func (a *App) npBackdrop(covers, blurCovers []string) {
 			a.npBlurKey, a.npBlurAt = coverKey, c.Now()
 		}
 		img := ui.Image(blur).Fit(ui.Cover).Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill))
-		a.styleFade(motion{
-			start: a.npBlurAt,
-			dur:   420 * time.Millisecond,
-			ease:  ui.EaseOut,
-		}, img, 0, npBlurOpacity*0.62)
+		// 模糊底的淡入同样是绘制期的：只有 LiveOpacity 读它，进度由
+		// paintTick 推。
+		if a.paintSig == nil {
+			a.paintSig = ui.NewSignal(0)
+		}
+		sig := a.paintSig
+		start := a.npBlurAt
+		to := npBlurOpacity * 0.62
+		img.Style(ui.LiveOpacity(func() float32 {
+			sig.Get()
+			k, _ := motion{start: start, dur: 420 * time.Millisecond, ease: ui.EaseOut}.at(c.Now())
+			return k * to
+		}))
+		a.paintArm(c)
 	}
 
 	// 压暗遮罩：上浅下深（主项目 .np-scrim 的 180° 渐变）。注意角度是 180
@@ -454,13 +463,14 @@ func (a *App) npLeft(t *ui.Theme, cur player.Song, hasCur bool) {
 // The old bitmap stays underneath until the new one has loaded and the
 // wipe begins, so a slow CDN never flashes the background through.
 func (a *App) npCover(cur player.Song, hasCur bool, size float32) {
+	c := ui.Current()
 	var urls []string
 	var art *ui.Bitmap
 	if hasCur {
 		urls = a.songCoverURLs(cur, npCoverSizes)
 		art = a.Covers.GetBest(urls, a.invalidate)
 	}
-	old, dir, k := a.npCoverTransition(cur, art, len(urls) > 0)
+	old, dir := a.npCoverTransition(cur, art, len(urls) > 0)
 	if art == nil && old == nil {
 		box := ui.Box().Style(style.Width(size), style.Height(size)).Style(style.Radius(18), style.Background(style.RGBA(255, 255, 255, 0.07)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.10)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 			ui.Icon(Icons["note"]).Style(style.FontSize(fz(size*0.22)), style.TextColor(style.RGBA(255, 255, 255, 0.35)), style.AlignSelf(style.Center))
@@ -494,7 +504,18 @@ func (a *App) npCover(cur player.Song, hasCur bool, size float32) {
 		if art != nil {
 			img := ui.Image(art).Fit(ui.Cover).Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill))
 			if dir != 0 {
-				img.Mask(ui.Mask{Image: npCoverMask(k, dir)})
+				// 擦入是绘制期的：蒙版由 Effect 跟着 paintSig 每帧重设，
+				// 视图不重建（整页重建每帧要新建 250 个节点）。
+				if a.paintSig == nil {
+					a.paintSig = ui.NewSignal(0)
+				}
+				sig := a.paintSig
+				ui.Effect(func() {
+					sig.Get()
+					k, _ := motion{start: a.npCoverWipeAt, dur: npCoverWipeDur, ease: easePage}.at(c.Now())
+					img.Mask(ui.Mask{Image: npCoverMask(k, dir)})
+				})
+				a.paintArm(c)
 			}
 		}
 	})
@@ -522,10 +543,11 @@ func npCoverMask(k float32, dir int) ui.LinearGradient {
 	}
 }
 
-// npCoverTransition 维护换曲封面的擦入状态。返回旧封面、方向与进度：
+// npCoverTransition 维护换曲封面的擦入状态。返回旧封面与方向：
 // dir=0 表示本帧不播（首次出现、等新图、或已结束），此时旧图若存在就
-// 继续铺满，等新图到了再起表。
-func (a *App) npCoverTransition(cur player.Song, art *ui.Bitmap, hasURL bool) (*ui.Bitmap, int, float32) {
+// 继续铺满，等新图到了再起表。进度由 npWipeTick 推进（只重绘），不在
+// 这里算。
+func (a *App) npCoverTransition(cur player.Song, art *ui.Bitmap, hasURL bool) (*ui.Bitmap, int) {
 	c := ui.Current()
 	key := cur.Mid
 	if key == "" {
@@ -558,30 +580,16 @@ func (a *App) npCoverTransition(cur player.Song, art *ui.Bitmap, hasURL bool) (*
 		a.npCoverWipeAt = time.Time{}
 	}
 	if a.npCoverWipeDir == 0 {
-		return nil, 0, 1
+		return nil, 0
 	}
 	if art == nil {
 		// 新图还在路上：旧图先铺满，等它到了再开始擦入。
-		return a.npCoverPrev, 0, 1
+		return a.npCoverPrev, 0
 	}
 	if a.npCoverWipeAt.IsZero() {
 		a.npCoverWipeAt = c.Now()
 	}
-	k, moving := motion{
-		start: a.npCoverWipeAt,
-		dur:   npCoverWipeDur,
-		ease:  easePage,
-	}.at(c.Now())
-	if moving {
-		a.animationFrame()
-	}
-	if k >= 1 {
-		a.npCoverPrev = nil
-		a.npCoverWipeDir = 0
-		a.npCoverWipeAt = time.Time{}
-		return nil, 0, 1
-	}
-	return a.npCoverPrev, a.npCoverWipeDir, k
+	return a.npCoverPrev, a.npCoverWipeDir
 }
 
 // npCoverIdle 在正在播放页收起时清掉换曲状态：期间切过的歌不该在下次
@@ -700,7 +708,7 @@ func (a *App) lyricList(n, cur int, row func(int)) ui.Element {
 	a.npList.rowH = 44
 	topPad, bottomPad := a.npListPadding()
 	el := ui.ScrollView().Style(style.Grow(1), style.Padding(topPad, 0, bottomPad, 0)).TrackScroll(a.npScroll)
-	// 指针停在歌词上：整片不模糊、换行不拽走列表（同滚动静默期）。
+	// 指针停在歌词上只撤销模糊；自动跟随不中断，只有用户自己滚动才暂停。
 	el.OnHover(func(in bool) { a.lyricHover(in) })
 	el.Children(func() {
 		for i := 0; i < n; i++ {
@@ -752,22 +760,102 @@ func (a *App) lyricList(n, cur int, row func(int)) ui.Element {
 		a.npResume, a.npSnapAt = false, c.Now()
 	}
 	if !a.npSnapAt.IsZero() {
-		k, moving := motion{start: a.npSnapAt, dur: 220 * time.Millisecond, ease: ui.EaseOut}.at(c.Now())
-		el.Style(ui.LiveOpacity(k))
-		if moving {
-			a.animationFrame()
-		} else {
-			a.npSnapAt = time.Time{}
+		// 淡入是绘制期的：视图里只有 LiveOpacity 读它，进度由 paintTick
+		// 推（写 paintSig，不重建整页）。k 按 npSnapAt 现算，所以换曲/
+		// 恢复的第一帧就是 0，不会闪一下旧值。
+		if a.paintSig == nil {
+			a.paintSig = ui.NewSignal(0)
 		}
+		sig := a.paintSig
+		start := a.npSnapAt
+		el.Style(ui.LiveOpacity(func() float32 {
+			sig.Get()
+			k, _ := motion{start: start, dur: 220 * time.Millisecond, ease: ui.EaseOut}.at(c.Now())
+			return k
+		}))
+		a.paintArm(c)
 	}
 	return el
 }
 
-// lyricLineBlur 是一行歌词的目标模糊量：当前句 0，其余句 npLyricBlur；
-// 用户滚动后的静默期（lyricFollowPause）里一律 0，让正在找的那句保持可读。
-// 真正的淡入淡出由调用方的 AnimateWith 按帧插值。
+// paintArm 起一条只重绘的帧链（同时只跑一条）：npSnapTick / npBlurTick
+// 任一还在动就继续跑。
+func (a *App) paintArm(c *ui.Context) {
+	if a.paintTicking {
+		return
+	}
+	a.paintTicking = true
+	c.After(16*time.Millisecond, a.paintTick)
+}
+
+// paintTick 推进一帧绘制期动画：只写 paintSig（LiveOpacity 的绑定读它），
+// 视图不重建。整页重建每帧要新建 250 个节点、量 260 多个盒子、重画 39 个
+// 图层，正在播放页的淡入因此掉到 20 帧以下。
+func (a *App) paintTick() {
+	a.paintTicking = false
+	c := ui.Current()
+	moving := a.npSnapTick(c)
+	if a.npBlurTick(c) {
+		moving = true
+	}
+	if a.npWipeTick(c) {
+		moving = true
+	}
+	if a.paintSig != nil {
+		a.paintSig.Update(func(n int) int { return n + 1 })
+	}
+	if moving {
+		a.paintArm(c)
+	}
+}
+
+// npSnapTick 推进「恢复跟随的那一跳」的淡入，返回是否还在动。
+func (a *App) npSnapTick(c *ui.Context) bool {
+	if a.npSnapAt.IsZero() {
+		return false
+	}
+	_, moving := motion{start: a.npSnapAt, dur: 220 * time.Millisecond, ease: ui.EaseOut}.at(c.Now())
+	if !moving {
+		a.npSnapAt = time.Time{}
+	}
+	return moving
+}
+
+// npBlurTick 推进模糊底图的淡入，返回是否还在动。
+func (a *App) npBlurTick(c *ui.Context) bool {
+	if a.npBlurAt.IsZero() {
+		return false
+	}
+	_, moving := motion{start: a.npBlurAt, dur: 420 * time.Millisecond, ease: ui.EaseOut}.at(c.Now())
+	if !moving {
+		a.npBlurAt = time.Time{}
+	}
+	return moving
+}
+
+// npWipeTick 推进换曲封面的擦入，返回是否还在动。擦完后把旧图从树上摘
+// 掉，重建一次（每帧重建的 640ms 就是这么省下来的）。
+func (a *App) npWipeTick(c *ui.Context) bool {
+	if a.npCoverWipeDir == 0 || a.npCoverWipeAt.IsZero() {
+		return false
+	}
+	_, moving := motion{start: a.npCoverWipeAt, dur: npCoverWipeDur, ease: easePage}.at(c.Now())
+	if moving {
+		return true
+	}
+	a.npCoverPrev = nil
+	a.npCoverWipeDir = 0
+	a.npCoverWipeAt = time.Time{}
+	a.invalidate()
+	return false
+}
+
+// lyricLineBlur 是一行歌词的目标模糊量：当前句 0，其余句 npLyricBlur。
+// 两种情况整片都不糊：指针悬停在歌词上（用户要读），或用户自行滚动后的
+// 静默期（正在找那句）。注意悬停只撤销模糊，不暂停自动跟随——跟随是否
+// 暂停只看滚动静默期（lyricFollowPaused）。真正的淡入淡出由调用方按帧插值。
 func (a *App) lyricLineBlur(isCur bool, now time.Time) float32 {
-	if isCur || a.lyricFollowPaused(now) {
+	if isCur || a.npLyricHover || a.lyricFollowPaused(now) {
 		return 0
 	}
 	return npLyricBlur
@@ -818,7 +906,15 @@ func (a *App) lyricColumnLine(line player.LyricLine, index int) {
 	if debugBlurHook != nil {
 		debugBlurHook(index, isCur, bv)
 	}
-	row.Style(style.Blur(bv))
+	// 模糊量是响应式属性：订阅 npLyricHoverSig，指针进出歌词列时只有这些
+	// 行重算样式，整棵视图不重建。重建会把指针下面的节点换掉，tooltip 与
+	// 悬停底色跟着闪一次；歌词滚动时行不断从指针下经过，那一下闪会连成一片。
+	row.Style(style.Blur(func() float32 {
+		if sig := a.npLyricHoverSig; sig != nil {
+			sig.Get() // 订阅：悬停变化时重新求值
+		}
+		return a.lyricLineBlur(isCur, c.Now())
+	}))
 	if !isCur {
 		// The line shrinks a hair as it gives up the focus. The current line
 		// springs back to full size, matching the reference's lyric motion.
@@ -923,8 +1019,8 @@ const (
 	queueRowH  = 46.0
 )
 
-// queueDockW 是内容区右侧停靠队列栏的宽度。页面网格的可用宽度要按它
-// 收缩，见 App.contentWidth。
+// queueDockW 是内容区右侧停靠队列栏的宽度。它在 mainRow 里作为占空间的
+// flex 兄弟挂载，路由区 Grow 自动收缩，引擎网格跟着重排，无需应用手动减宽。
 const queueDockW = 300
 
 // queuePanel 是内容区右侧的停靠队列栏（正在播放页未打开时的形态）。

@@ -103,7 +103,7 @@ var (
 
 const (
 	// tableRowHeight is the height of the header, and the least of the
-	// rows.
+	// rows, at the default Spacing, which it follows.
 	tableRowHeight = 32
 	// tableFlexMin is the least width of a column sharing the room left.
 	tableFlexMin = 60
@@ -147,8 +147,9 @@ type TableElement[T any, K comparable] struct {
 
 // Table returns a table of items under a header of columns, a row for
 // each item keyed by key, made only while it shows, as a List's rows are:
-// cell makes the content of an item's column, usually a Text. Rows are 32
-// DIPs high unless RowHeight says otherwise.
+// cell makes the content of an item's column, usually a Text. Rows are as
+// high as the header, 8 units of the theme's Spacing (32 DIPs at the
+// default), unless RowHeight says otherwise.
 //
 // The user resizes a column by dragging the end edge of its header, fits
 // it to its cells with a double click there, and moves it by dragging its
@@ -205,7 +206,10 @@ func Table[T any, K comparable, V ListValue[T]](items V, key func(T) K, columns 
 		rows.Role(RoleGroup).Focusable()
 		e.x(rows.id).accessFold = true
 		e.x(tb.id).widget = accessFolder{rows.id}
-		rows.v.fixed = tableRowHeight
+		// 32 at the default Spacing, following the theme's as the
+		// header does.
+		rows.v.spaced = tableRowHeight
+		rows.v.fixed = tableRowHeight * e.spacingOf(rows.id)
 		rows.v.role = RoleRow
 		t.list = rows.id
 		t.order()
@@ -647,14 +651,23 @@ func (tb *TableElement[T, K]) OnActivate(fn func(item T)) *TableElement[T, K] {
 	return tb
 }
 
-// RowHeight gives every row the height h, 32 by default; 0 measures them,
-// each as high as its tallest cell and at least 32, the text of their
-// cells wrapping to the column's width. Cells of rows of a height given
-// hold their content on one line in their middle, without the padding
-// above and below that would keep short rows from shrinking.
+// RowHeight gives every row the height h, the header's by default; 0
+// measures them, each as high as its tallest cell and at least the
+// header, the text of their cells wrapping to the column's width. Cells
+// of rows of a height given hold their content on one line in their
+// middle, without the padding above and below that would keep short rows
+// from shrinking.
 func (tb *TableElement[T, K]) RowHeight(h float32) *TableElement[T, K] {
 	tb.Rows.RowHeight(h)
 	tb.t.setPadY(h)
+	return tb
+}
+
+// KeepOffset keeps the table where it is scrolled as its items change,
+// while v is true, rather than with the item at its top, as a List's
+// KeepOffset does: for rows sorted again as they change.
+func (tb *TableElement[T, K]) KeepOffset[V BoolValue](v V) *TableElement[T, K] {
+	tb.Rows.KeepOffset(v)
 	return tb
 }
 

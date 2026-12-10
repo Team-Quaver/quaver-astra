@@ -3,6 +3,7 @@
 package mygo
 
 import (
+	"math"
 	"slices"
 	"testing"
 )
@@ -96,5 +97,70 @@ func TestWindowPushPop(t *testing.T) {
 	waitFor(t, "the popped window to close", func() bool { return !slices.Contains(Windows(), child) })
 	if child.native != nil {
 		t.Fatal("the popped window is still attached")
+	}
+}
+
+// On a desktop, which has no native sheet, PresentSheet shows the child and
+// Dismiss closes it; Detent and OnDetent track detent changes.
+func TestPresentSheetDismiss(t *testing.T) {
+	parent, _ := testWindow(t, WindowOptions{Title: "Main"})
+	child, _ := testWindow(t, WindowOptions{Title: "Sheet", Hidden: true})
+	sheet := PresentSheet(parent, child, SheetOptions{Detents: []float64{0.5, 1}})
+	waitFor(t, "the sheet window to show", func() bool { return child.IsVisible() })
+	if sheet.Window() != child {
+		t.Fatal("sheet.Window() != child")
+	}
+	if sheet.Detent() != 0 {
+		t.Fatalf("initial detent = %d, want 0", sheet.Detent())
+	}
+
+	got := make(chan int, 4)
+	off := sheet.OnDetent(func(i int) { got <- i })
+	onMain(func() { sheetHandler{s: sheet}.SheetDetent(1) })
+	if d := <-got; d != 1 || sheet.Detent() != 1 {
+		t.Fatalf("detent = %d (reported %d), want 1", sheet.Detent(), d)
+	}
+	// Duplicate detent fires nothing.
+	onMain(func() { sheetHandler{s: sheet}.SheetDetent(1) })
+	if len(got) != 0 {
+		t.Fatalf("duplicate detent fired %d times", len(got))
+	}
+	off()
+	onMain(func() { sheetHandler{s: sheet}.SheetDetent(0) })
+	if len(got) != 0 {
+		t.Fatalf("detent after off fired %d times", len(got))
+	}
+
+	sheet.SetDetent(1)
+	if sheet.Detent() != 1 {
+		t.Fatalf("after SetDetent(1), detent = %d", sheet.Detent())
+	}
+	sheet.SetDetent(-1)
+	sheet.SetDetent(5)
+	if sheet.Detent() != 1 {
+		t.Fatalf("out-of-range SetDetent changed detent to %d", sheet.Detent())
+	}
+
+	sheet.Dismiss()
+	waitFor(t, "the dismissed sheet to close", func() bool { return !slices.Contains(Windows(), child) })
+	if child.native != nil {
+		t.Fatal("the dismissed sheet is still attached")
+	}
+}
+
+func TestNormalizeSheetDetents(t *testing.T) {
+	cases := []struct {
+		in   []float64
+		want []float64
+	}{
+		{nil, []float64{1}},
+		{[]float64{0, -0.5, math.NaN(), math.Inf(1)}, []float64{1}},
+		{[]float64{0.5, 1.5}, []float64{0.5, 1}},
+		{[]float64{1, 0.4}, []float64{1, 0.4}},
+	}
+	for _, c := range cases {
+		if got := normalizeSheetDetents(c.in); !slices.Equal(got, c.want) {
+			t.Errorf("normalizeSheetDetents(%v) = %v, want %v", c.in, got, c.want)
+		}
 	}
 }

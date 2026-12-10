@@ -400,7 +400,7 @@ func (s *tableStrip) follows() bool { return s.wrap != 0 || s.t.virtCols }
 func (s *tableStrip) ContentSize() (float32, float32) {
 	t := s.t
 	t.order()
-	h := float32(tableRowHeight)
+	h := tableRowHeight * t.e.spacingOf(s.holder)
 	if s.header {
 		return t.leastW, h
 	}

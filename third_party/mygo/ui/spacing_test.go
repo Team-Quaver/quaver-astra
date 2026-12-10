@@ -80,3 +80,90 @@ func TestSpacingChangeRestyles(t *testing.T) {
 		t.Errorf("back at Spacing 4 the button is %v, not %v", again, before)
 	}
 }
+
+// The widgets in a Themed follow its Spacing, as they follow the
+// window's, and a change of it lays them out again.
+func TestThemedSpacingScalesWidgets(t *testing.T) {
+	sp := NewSignal[float32](3)
+	tt := NewTester(func() {
+		Column().Style(sty.Align(sty.Start)).Children(func() {
+			Button("OK").Label("outside")
+			Themed(func() *Theme {
+				th := *LightTheme()
+				th.Spacing = sp.Get()
+				return &th
+			}).Children(func() { Button("OK").Label("inside") })
+		})
+	}, 400, 300)
+	outside, compact := box(t, tt, "outside"), box(t, tt, "inside")
+	if !(compact.W < outside.W && compact.H < outside.H) {
+		t.Errorf("a button in a Themed of Spacing 3 is %v, outside it %v", compact, outside)
+	}
+	sp.Set(4)
+	tt.Frame()
+	if again := box(t, tt, "inside"); again.W != outside.W || again.H != outside.H {
+		t.Errorf("at Spacing 4 the button in the Themed is %v, outside it %v", again, outside)
+	}
+	sp.Set(5)
+	tt.Frame()
+	if roomy := box(t, tt, "inside"); !(roomy.W > outside.W && roomy.H > outside.H) {
+		t.Errorf("at Spacing 5 the button in the Themed is %v, outside it %v", roomy, outside)
+	}
+}
+
+// A table's header and rows are 8 units of the Spacing high, in the
+// window's theme or a Themed's, under a line of 1 DIP, as before 1.0: a
+// Spacing of 3 makes them 24.
+func TestTableFollowsSpacing(t *testing.T) {
+	names := []string{"a.txt", "b.txt"}
+	cols := []TableColumn{{Title: "Name"}}
+	for _, scope := range []string{"window", "Themed"} {
+		for _, rowHeight := range []float32{-1, 0, 22} {
+			sp := NewSignal[float32](3)
+			var tb *TableElement[int, int]
+			tt := NewTester(func() {
+				th := func() *Theme {
+					th := *LightTheme()
+					th.Spacing = sp.Get()
+					return &th
+				}
+				table := func() {
+					tb = Table(ints(len(names)), self, cols, func(row, col int) { Text(names[row]) })
+					if rowHeight >= 0 {
+						tb.RowHeight(rowHeight)
+					}
+				}
+				if scope == "window" {
+					c := Current()
+					Effect(func() { c.SetTheme(th()) })
+					Column().Style(sty.Width(sty.Fill), sty.Height(sty.Fill)).Children(table)
+				} else {
+					Themed(th).Style(sty.Width(sty.Fill), sty.Height(sty.Fill)).Children(table)
+				}
+			}, 400, 300)
+			for _, spacing := range []float32{3, 5} {
+				sp.Set(spacing)
+				tt.Frame()
+				unit := spacing * 8
+				h := head(t, tt, "Name")
+				r0, _ := rowBox(tb.Rows, 0)
+				r1, _ := rowBox(tb.Rows, 1)
+				want := unit
+				if rowHeight > 0 {
+					want = rowHeight
+				}
+				// Measured, a row is as high as its cell, the text and 1.5
+				// units above and below it, and at least the header. The
+				// text's height is the platform's font's.
+				if rowHeight == 0 {
+					want = max(unit, box(t, tt, names[0]).H+3*spacing)
+				}
+				rowOK := r0.H == want
+				if h.H != unit || r0.Y != h.Y+h.H+1 || !rowOK || r1.Y != r0.Y+r0.H {
+					t.Errorf("%s, RowHeight %v, Spacing %v: header %v, rows %v and %v; want a header %v high, a line of 1, rows %v high",
+						scope, rowHeight, spacing, h, r0, r1, unit, want)
+				}
+			}
+		}
+	}
+}

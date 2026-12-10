@@ -3,6 +3,7 @@
 import { contextTarget } from "./context-menu";
 import { find, stopFind } from "./find";
 import { type FitLimits, fitContent } from "./fit-content";
+import { fetchTransport, ipcURL } from "./ipc";
 import { createRuntime } from "./runtime";
 import { watchThemeColor } from "./theme-color";
 import type { BridgeConfig, ThemePreferences } from "./types";
@@ -30,7 +31,7 @@ let rootStyle: HTMLStyleElement | null = null;
   if (!raw) return;
   // Only this closure knows the secret: the handler is also reachable from
   // iframes, whose messages Go must ignore.
-  const post = (m: string) => raw.post(__MYGO_CONFIG__.secret + m);
+  const post = (m: string, urgent?: boolean) => raw.post(__MYGO_CONFIG__.secret + m, urgent);
 
   const { runtime, internal, restored } = createRuntime(__MYGO_CONFIG__, post);
   Object.defineProperty(w, "mygo", { value: runtime, enumerable: true });
@@ -62,9 +63,11 @@ let rootStyle: HTMLStyleElement | null = null;
   // `:root[data-mygo-window-inactive] .sidebar { … }`.
   runtime.on<boolean>("mygo:window-active", (active) => markWindowActive(document.documentElement, active));
 
+  // What the user does, which Go acts on before the web view goes on, is
+  // told at once; dom-ready keeps its order with the page's calls.
   const notify = (t: "dom-ready" | "drag" | "dblclick" | "escape") => {
     try {
-      post(JSON.stringify({ t }));
+      post(JSON.stringify({ t }), t !== "dom-ready");
     } catch {
       // The page is being torn down.
     }
@@ -109,6 +112,7 @@ let rootStyle: HTMLStyleElement | null = null;
   // page tells them again, whatever it told before.
   w.addEventListener("pageshow", (e: PageTransitionEvent) => {
     if (!e.persisted) return;
+    raw.show?.();
     restored();
     themeColorReady(true);
     if (fit) fit.again();
@@ -119,8 +123,9 @@ let rootStyle: HTMLStyleElement | null = null;
   // navigation away commits can leave its continuation queued: with no
   // listener of pagehide, nothing runs it before WebKit freezes the page
   // in its back/forward cache, and the eval answers only if Back shows the
-  // page again. Listening has it run as the page is left.
-  w.addEventListener("pagehide", () => {});
+  // page again. Listening has it run as the page is left. The listener
+  // also has the transport post at once what the page posts from then on.
+  w.addEventListener("pagehide", () => raw.hide?.());
 
   const nativeRegion = typeof CSS !== "undefined" && CSS.supports("-webkit-app-region", "drag");
   const appRegion = (el: Element): string => {
@@ -151,10 +156,10 @@ let rootStyle: HTMLStyleElement | null = null;
       if (inPage || !files?.length) return;
       const m = __MYGO_CONFIG__.secret + JSON.stringify({ t: "drop", x: Math.round(e.clientX), y: Math.round(e.clientY) });
       try {
-        raw.postWithFiles ? raw.postWithFiles(m, files) : raw.post(m);
+        raw.postWithFiles ? raw.postWithFiles(m, files) : raw.post(m, true);
       } catch {
         try {
-          raw.post(m); // e.g. File objects not backed by a file
+          raw.post(m, true); // e.g. File objects not backed by a file
         } catch {
           // The page is being torn down.
         }
@@ -189,7 +194,7 @@ let rootStyle: HTMLStyleElement | null = null;
       const el = e.composedPath()[0];
       const target = contextTarget(el instanceof Element ? el : null, getSelection()?.toString() ?? "");
       try {
-        post(JSON.stringify({ t: "context-menu", x: e.clientX, y: e.clientY, ...target }));
+        post(JSON.stringify({ t: "context-menu", x: e.clientX, y: e.clientY, ...target }), true);
       } catch {
         // The page is being torn down.
       }
@@ -261,14 +266,23 @@ function setRootStyle(css: string): void {
 }
 
 interface Transport {
-  post(message: string): void;
+  /** Posts a message; an urgent one may overtake those waiting (ipc.ts). */
+  post(message: string, urgent?: boolean): void;
   /** Posts File objects along with a message (WebView2). */
   postWithFiles?(message: string, files: FileList): void;
+  /** The page is left, or shows again from the back-forward cache. */
+  hide?(): void;
+  show?(): void;
 }
 
 function transport(w: any): Transport | null {
   const handler = w.webkit?.messageHandlers?.mygo;
-  if (handler) return { post: (m) => handler.postMessage(m) };
+  if (handler) {
+    const post = (m: string) => handler.postMessage(m);
+    const ipc = __MYGO_CONFIG__.ipc;
+    const url = ipc && typeof fetch === "function" ? ipcURL(ipc, w.location) : null;
+    return url ? fetchTransport(url, post) : { post };
+  }
   // Android's web view: the host's JavaScript interface.
   const android = w.mygoAndroid;
   if (android) return { post: (m) => android.postMessage(m) };

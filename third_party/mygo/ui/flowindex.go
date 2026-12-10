@@ -1,7 +1,5 @@
 package ui
 
-import "github.com/egoist/mygo/style"
-
 // flowIndexMin is the minimum number of children before a container or
 // group builds a monotonic spatial index for O(log N) hit-testing and
 // paint culling.
@@ -174,8 +172,8 @@ func (e *engine) buildFlowIndex(id nodeID, row bool, capHint int) {
 				return
 			}
 		}
-		st := e.style(target)
-		if st.outOfFlow() || st.Position == style.Sticky || st.ZIndex != 0 {
+		tm := &e.styles.meta[tn.rstyle&styleSlotMask]
+		if tm.flags&lmOutOfFlow != 0 || tm.extra&lmeStickyOrZ != 0 {
 			return
 		}
 		if tx := e.ext[target]; tx != nil && (tx.draw != nil || tx.drawOver != nil || tx.fx != nil || tx.rules != nil && tx.rules.debug) {
@@ -203,7 +201,8 @@ func (e *engine) buildFlowIndex(id nodeID, row bool, capHint int) {
 			crossMin, crossMax = cs0, cs1
 		}
 		prevS, prevE, hasPrev = s, end, true
-		if st.Shadow.Color.IsSet() || st.Shadows != nil || st.Blur > 0 {
+		if tm.extra&lmeHasInk != 0 {
+			st := e.style(target)
 			m := e.reach(target, false) + 3*max(st.Blur, 0) + 16
 			if m > maxPad {
 				maxPad = m

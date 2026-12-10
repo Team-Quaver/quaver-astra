@@ -814,6 +814,11 @@ type SelectParts[T comparable] struct {
 	items map[nodeID]T
 	// hi is the option with the focus, 0 for none.
 	hi *Signal[nodeID]
+	// isHi tells the options whether they have the focus, and none
+	// whether no option has it, so that moving the highlight runs the
+	// bindings of the two options it moves between, not of all of them.
+	isHi *Selector[nodeID]
+	none *Memo[bool]
 }
 
 // SelectBase returns a select without a look, choosing one value into
@@ -896,6 +901,8 @@ func selectBase[T comparable](c *Context, selected *Signal[T], open *Signal[bool
 	p.triggeredBy(trigger)
 	p.l.place = Placement{Offset: 4}
 	s := &SelectParts[T]{Trigger: trigger, p: p, selected: selected, items: map[nodeID]T{}, hi: NewSignal[nodeID](0).OwnedWrite()}
+	s.isHi = NewSelector[nodeID](s.hi)
+	s.none = NewMemo(func() bool { return s.hi.Get() == 0 })
 	p.chosen = func(id nodeID) bool {
 		v, ok := s.items[id]
 		return ok && v == selected.Peek()
@@ -946,10 +953,10 @@ func (s *SelectParts[T]) Item(value T) Element {
 		}
 	})
 	el.AccessSelected(func() bool {
-		if h := s.hi.Get(); h != 0 {
-			return h == id
+		if s.none.Get() {
+			return s.selected.Get() == value
 		}
-		return s.selected.Get() == value
+		return s.isHi.Is(id)
 	})
 	return el
 }

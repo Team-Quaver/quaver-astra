@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -213,5 +214,81 @@ func TestListScrollReducedMotion(t *testing.T) {
 	tt.Frame()
 	if r, ok := rowBox(l, 500); !ok || r.Y != 0 || tt.Animating() {
 		t.Fatalf("row 500 at %v (%v), animating %v", r, ok, tt.Animating())
+	}
+}
+
+// A List's ScrollTo on its way follows the rows that come above, as the
+// list keeps its top item, and lands on the item it was sent to.
+func TestListGlideFollowsItsItem(t *testing.T) {
+	from := func(lo, hi int) []int {
+		var s []int
+		for i := lo; i < hi; i++ {
+			s = append(s, i)
+		}
+		return s
+	}
+	for _, fixed := range []bool{true, false} {
+		items := NewSignalFunc(from(1000, 2000), slices.Equal[[]int])
+		var l *ListElement[int, int]
+		tt := NewTester(func() {
+			l = List(items, self, func(int, ListRow) { Box().Style(style.Height(20)) }).Style(style.Padding(0), style.Grow(1))
+			if fixed {
+				l.RowHeight(20)
+			}
+		}, 400, 300)
+		tt.Frame()
+		l.ScrollTo(500, style.Start, Animation{Duration: 400 * time.Millisecond, Ease: Linear}) // item 1500
+		tt.Advance(150 * time.Millisecond)
+		before, _ := l.Visible()
+		items.Set(append(from(900, 950), items.Peek()...)) // 50 rows above
+		tt.Frame()
+		first, _ := l.Visible()
+		if got := items.Peek()[first]; got < items.Peek()[before+50] {
+			// The item at the top goes on toward 1500, not back.
+			t.Errorf("fixed %v: rows came above: the top went back from item %d to %d", fixed, items.Peek()[before+50], got)
+		}
+		last := first
+		for tt.Animating() {
+			tt.Frame()
+			if f, _ := l.Visible(); f < last {
+				t.Fatalf("fixed %v: on its way, the top went back from row %d to %d", fixed, last, f)
+			} else {
+				last = f
+			}
+			tt.Advance(16 * time.Millisecond)
+		}
+		tt.Frame()
+		if first, _ := l.Visible(); items.Peek()[first] != 1500 {
+			t.Errorf("fixed %v: landed on item %d, not 1500", fixed, items.Peek()[first])
+		}
+	}
+}
+
+// The app scrolling a List at once stops a ScrollTo on its way, as the
+// wheel does.
+func TestListInstantScrollStopsAGlide(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		do   func(l *ListElement[int, int])
+	}{
+		{"ScrollTo", func(l *ListElement[int, int]) { l.ScrollTo(10, style.Start) }},
+		{"ScrollToEnd", func(l *ListElement[int, int]) { l.ScrollToEnd() }},
+		{"Reveal", func(l *ListElement[int, int]) { l.Reveal(10, 0, 20) }},
+		{"ScrollBy", func(l *ListElement[int, int]) { l.ScrollBy(-20) }},
+	} {
+		var l *ListElement[int, int]
+		tt := NewTester(func() {
+			l = List(ints(1000), self, func(int, ListRow) { Text("row") }).RowHeight(20).Style(style.Grow(1))
+		}, 400, 300)
+		tt.Frame()
+		l.ScrollTo(500, style.Start, Animation{Duration: 400 * time.Millisecond})
+		tt.Advance(100 * time.Millisecond)
+		c.do(l)
+		tt.Frame()
+		at, _ := l.Visible()
+		tt.Advance(time.Second)
+		if first, _ := l.Visible(); first != at || first == 500 {
+			t.Errorf("%s on the way: the list went on from row %d to %d", c.name, at, first)
+		}
 	}
 }

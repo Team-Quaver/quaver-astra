@@ -305,6 +305,7 @@ func (t *styleTable) dynamicID(x style.Attr, prev uint32, own bool, ping *[2]uin
 						if !t.logical && m.anyLogical() {
 							t.logical = true
 						}
+						t.updateMeta(slot)
 						t.gens[slot] = nextGen
 						id := slot | uint32(nextGen)<<styleSlotBits
 						ping[pi] = id

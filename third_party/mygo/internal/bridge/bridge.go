@@ -29,7 +29,23 @@ type Config struct {
 	// Fit is the limits of a window that takes the size of its page's
 	// content (FitContent), nil for other windows.
 	Fit *FitContent `json:"fit,omitempty"`
+	// IPC, when set, has the bridge post its messages with fetch to the
+	// web view's handler of MyGo's schemes, instead of to the script
+	// message handler.
+	IPC *IPC `json:"ipc,omitempty"`
 }
+
+// IPC is where the bridge posts its messages with fetch: to Path on the
+// page's own origin when its scheme is one of Schemes, else to Path on
+// Origin, in batches of a message a line.
+type IPC struct {
+	Schemes []string `json:"schemes"`
+	Path    string   `json:"path"`
+	Origin  string   `json:"origin"`
+}
+
+// IPCPath is the path the bridge posts its messages to.
+const IPCPath = "/__mygo/ipc"
 
 // Script returns the bridge source configured for one window.
 func Script(cfg Config) string {

@@ -1,7 +1,8 @@
 package ui
 
-// s.Blur, painted by the motion engine: the element renders with its
-// children into a layer (as Element.Blur's does), drawn blurred.
+// s.Blur: the element renders with its children into a layer (as
+// Element.Blur's does), drawn blurred, in any window, with transitions or
+// without.
 
 // paintBlur paints id at (x, y) blurred, and reports whether it did: one
 // too large for a layer paints as it is.

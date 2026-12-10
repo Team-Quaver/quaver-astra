@@ -2,7 +2,7 @@
 
 <!-- preview menu-button 120 -->
 
-`ui.MenuButton` 创建一个显示标签和向下箭头的按钮，单击它，或在它具有焦点时按 Enter、Space、Down 或 Up，会在下方打开一个菜单。构建函数在每次菜单打开时运行，读取应用的当前状态但不跟随它（信号用 `Peek`）；每个菜单项的 `OnClick` 在菜单关闭后运行：
+`ui.MenuButton` 创建一个显示标签和向下箭头的按钮，单击它，或在它具有焦点时按 Enter、Space、Down 或 Up，会在下方打开一个菜单。构建函数在每次菜单打开时运行，读取应用的当前状态（信号用 `Peek`：系统菜单在显示期间不会变化，而绘制的菜单会[跟随](context-menu.md#跟随应用的状态)它用 `Get` 读取的内容）；每个菜单项的 `OnClick` 在菜单关闭后运行：
 
 ```go
 sortBy := ui.NewSignal("Name")

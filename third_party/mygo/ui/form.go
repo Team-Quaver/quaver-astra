@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/style"
 )
 
@@ -24,9 +25,12 @@ type accessRel struct {
 	// as the row around a NumberInput's input does.
 	label    Element
 	labelOwn bool
-	// desc describes it (Description); describedBy and errorMessage are
-	// the elements whose texts describe it and hold its error.
-	desc                      string
+	// descs describe it, a line each call of Description gives, in the
+	// order of the calls, loose the one line of the calls made outside
+	// any component; describedBy and errorMessage are the elements whose
+	// texts describe it and hold its error.
+	descs                     []*string
+	loose                     *string
 	describedBy, errorMessage []Element
 	// err is the message of its Error, read first while it is invalid.
 	err string
@@ -120,8 +124,10 @@ func (r *accessRel) describe(an *platform.AccessNode) {
 	if an.Description != "" {
 		parts = append(parts, an.Description)
 	}
-	if r.desc != "" {
-		parts = append(parts, r.desc)
+	for _, d := range r.descs {
+		if *d != "" {
+			parts = append(parts, *d)
+		}
 	}
 	for _, d := range r.describedBy {
 		if id := d.node(); id != 0 && e.shown(id) {
@@ -301,7 +307,10 @@ func (el Element) LabelledBy(label Element) Element {
 
 // Description tells assistive technology more about the element than its
 // name, as help text it reads after it. It takes a string, or a function,
-// signal or memo giving one, which it follows. On an element holding a
+// signal or memo giving one, which it follows. Each call a component
+// makes adds a line, read in the order of the calls, until that
+// component goes; a call made outside any, as in an event handler,
+// replaces what the last such call gave. On an element holding a
 // control, as a NumberInput's row, it describes the control.
 func (el Element) Description[V StringValue](v V) Element {
 	id := el.node()
@@ -310,9 +319,33 @@ func (el Element) Description[V StringValue](v V) Element {
 	}
 	e := el.c.e
 	r := e.relOf(e.controlOf(id))
+	// A component's call has a line of its own, which only its binding
+	// writes and which goes with the component; with no component to
+	// take it away, the calls made outside any share one.
+	var line *string
+	if reactive.CurrentOwner() == nil {
+		if r.loose == nil {
+			r.loose = new(string)
+			r.descs = append(r.descs, r.loose)
+		}
+		line = r.loose
+	} else {
+		line = new(string)
+		r.descs = append(r.descs, line)
+		OnCleanup(func() {
+			if i := slices.Index(r.descs, line); i >= 0 {
+				r.descs = slices.Delete(r.descs, i, i+1)
+				if el.node() != 0 {
+					e.mark(r.id, dirtyAccess)
+				}
+			}
+		})
+	}
 	bindString(v, func(s string) {
-		r.desc = s
-		e.mark(r.id, dirtyAccess)
+		*line = s
+		if el.node() != 0 {
+			e.mark(r.id, dirtyAccess)
+		}
 	})
 	return el
 }

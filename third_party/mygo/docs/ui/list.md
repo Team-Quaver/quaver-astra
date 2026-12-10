@@ -152,6 +152,10 @@ inspect what is in view:
 
 - `list.ScrollTo(i, align)` scrolls to show row `i` at `s.Start` (top),
   `s.Center` (middle), `s.End` (bottom), or `0` (as little as shows it whole).
+  Given an `Animation`, as `list.ScrollTo(i, align, ui.Smooth)`, it glides
+  there, and lands on the item that was at row `i` even as rows come or go
+  on the way; the wheel, or the app scrolling at once (`ScrollTo` without
+  one, `ScrollBy`, `ScrollToEnd`, `Reveal`), stops it.
 - `list.Reveal(i, y, h)` scrolls as little as shows the band `[y, y+h]` inside
   row `i` (such as a caret in a tall row).
 - `list.ScrollBy(dy)` scrolls by `dy` DIPs (positive down) and reports whether
@@ -165,6 +169,20 @@ inspect what is in view:
   whether they are in view or not, as a row playing a video keeps its
   state while the list scrolls away. It is asked at each layout, so keep
   the indexes rather than searching the items each time.
+
+As its items change, a list keeps the item at its top where it is, so
+that rows added or removed above it, as older messages loading, leave the
+rows in view in place. `KeepOffset(v)` keeps it at its offset instead
+while `v` (a bool, or a function, signal or memo of one) is true: for rows
+sorted again as they change, as a process monitor's, or for a list of the
+newest first, kept at its top as new items come above it while it shows
+its top. The rows' state, the choice and the row Shift chooses from still
+follow their items. `Table` and `OutlineTable` have it too.
+
+```go
+atTop := ui.NewSignal(true) // set from list.Visible() as the user scrolls
+ui.List(entries, func(e Entry) int { return e.ID }, entryRow).KeepOffset(atTop)
+```
 
 ## Following the end
 

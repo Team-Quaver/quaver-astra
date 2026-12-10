@@ -514,6 +514,7 @@ sh install.sh --uninstall   # keeps the settings and data of the app
 ```
 
 再次运行会在已安装版本之上安装它找到的版本；指向应用已不再使用的名称的链接（slug 除外）会保留，就像用户自己创建的链接一样，直到 `--uninstall` 移除 `~/.local/bin` 中所有指向应用的链接。
+应用需要 GTK 4.14 或更高版本：系统的库缓存中的 GTK 4 比它旧，或只有 GTK 3 而没有 GTK 4 时，`install.sh` 不安装任何东西，并说明系统中是哪个 GTK 以及该怎么做。无法判断，或完全没有 GTK（如服务器）时，照常安装。
 应用需要 WebKitGTK，而 `install.sh` 不安装它：系统的库缓存中没有它时，脚本会在安装后说明这一点，并给出在 Debian、Ubuntu、Fedora、Arch 和 openSUSE 上安装它的命令，除非 `linux.webview` 为 `false`。
 应用自我更新时，会重新注册新版本的桌面条目和文件类型，因此新添加的 URL 协议或文件类型也会生效。希望通过系统包管理器更新应用时，可使用 Debian 或 RPM 包；其他情况可使用 `install.sh`，以便应用在 Linux 上自我更新。
 

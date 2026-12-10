@@ -190,18 +190,26 @@ func (e *engine) mergeLayers(id nodeID) uint32 {
 // base.
 func (e *engine) composeStyle(id nodeID) uint32 {
 	n := e.n(id)
-	f := e.theme.Space(1) / 4
-	if n.app == 0 && (f == 1 || id == e.root) {
-		return n.base
-	}
 	if id == e.root {
+		if n.app == 0 {
+			return n.base
+		}
 		return e.compose(n.base, n.app, 1)
+	}
+	f := e.spacingOf(id)
+	if n.app == 0 && f == 1 {
+		return n.base
 	}
 	if n.base == 0 && f == 1 {
 		// Over no style of its own, at the default spacing, the app's
 		// is its style (TestComposeOverNothing): nothing to merge, nor
 		// another style to make, as a Dynamic's changes each frame.
 		return n.app
+	}
+	if wf := e.theme.Space(1) / 4; f != wf {
+		// In a Themed of a Spacing other than the window's: the pairs
+		// remember the compositions at the window's.
+		return e.compose(n.base, n.app, f)
 	}
 	t := &e.styles
 	if f != t.composedAt {
@@ -217,6 +225,19 @@ func (e *engine) composeStyle(id nodeID) uint32 {
 		p.id = e.compose(n.base, n.app, f) + 1
 	}
 	return p.id - 1
+}
+
+// spacingOf returns what the widgets' metrics at id scale by: the
+// Spacing of the theme it shows in, a Themed's or the window's, over the
+// default 4.
+func (e *engine) spacingOf(id nodeID) float32 {
+	t := e.theme
+	if e.themed {
+		if s := e.scopedTheme(id); s != nil {
+			t = s
+		}
+	}
+	return t.Space(1) / 4
 }
 
 // compose returns the style of app merged over base, base's metrics
@@ -275,7 +296,9 @@ func (s *cstyle) spaced(f float32) {
 	}
 	s.Gap, s.GapX, s.GapY = s.Gap*f, s.GapX*f, s.GapY*f
 	for _, l := range [6]*style.Length{&s.Width, &s.Height, &s.MinWidth, &s.MinHeight, &s.MaxWidth, &s.MaxHeight} {
-		if *l > 0 { // DIPs, not a percentage, Auto or Px(0)
+		// DIPs, not a percentage, Auto or Px(0), nor a hairline, as a
+		// Divider's, which stays 1 DIP as before 1.0.
+		if *l > 1 {
 			*l *= style.Length(f)
 		}
 	}

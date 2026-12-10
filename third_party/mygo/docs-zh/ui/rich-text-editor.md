@@ -262,7 +262,7 @@ video := &richtext.Attachment{
 
 复制会写入 `richtext.Format`（JSON）、HTML 和纯文本。粘贴读取可用的最丰富格式：依次为 `richtext.Format`、HTML、RTF、Markdown（`transfer.Markdown`），然后是纯文本。“粘贴并匹配样式”（⇧⌥⌘V）以当前输入属性粘贴纯文本。
 
-`Text.Markdown()` 导出带 GitHub 表格、任务列表、删除线和行内格式的 CommonMark；`richtext.ParseMarkdown` 用 `ui/markdown/parser` 把它读回来。
+`Text.Markdown()` 导出带 GitHub 表格、任务列表、删除线和行内格式的 CommonMark；`richtext.ParseMarkdown` 用 `ui/markdown/parser` 把它读回来。用户没有设置格式的文本会按原样写回：代码围栏的信息字符串（`ParagraphStyle.CodeInfo`，如 `go`）、段落内的换行（读作 U+2028 行分隔符，编辑器显示为换行），以及编辑器不显示的行内 HTML（作为文本保留）。`Markdown()` 只在字符否则会被读作 Markdown 时才加反斜杠，因此编辑器可以代替纯文本输入框，发送的 Markdown 就是输入的内容。
 
 ## 辅助功能
 

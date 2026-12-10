@@ -1,6 +1,10 @@
 package ui
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/egoist/mygo/style"
+)
 
 // layerRoots returns the roots of the window's layers, bottom first.
 func layerRoots(tt *Tester) []nodeID {
@@ -76,6 +80,40 @@ func TestPopoverIsKeyedByItsOpener(t *testing.T) {
 	}
 	if r[0] == roots[0] && tt.e.alive(panels[0], gen) || panels[1] == panels[0] && tt.e.alive(panels[0], gen) {
 		t.Error("the second opener's popover took the first's")
+	}
+}
+
+// TestTwoPopoversOnOneAnchor: two popovers open on one anchor in the same
+// frame, as a row's menu and its hover card, are two layers with a panel
+// each, and one closing leaves the other as it was (#2634).
+func TestTwoPopoversOnOneAnchor(t *testing.T) {
+	move, card := NewSignal(true), NewSignal(true)
+	var panels [2]nodeID
+	tt := NewTester(func() {
+		row := Box().Label("row").Style(style.Width(100), style.Height(30))
+		Popover(row, move, func(p Element) { panels[0] = p.id; Text("Move to project") })
+		PopoverBase(row, card, func(p Element) { panels[1] = p.id; Text("Hover card") })
+	}, 400, 300)
+	if r := layerRoots(tt); len(r) != 2 || r[0] == r[1] {
+		t.Fatalf("the two open popovers show layers %v, want two", r)
+	}
+	if panels[0] == 0 || panels[1] == 0 || panels[0] == panels[1] {
+		t.Fatalf("the two popovers have panels %v, want one each", panels)
+	}
+	if !tt.HasText("Move to project") || !tt.HasText("Hover card") {
+		t.Fatalf("shows %q, want both popovers' text", tt.Texts())
+	}
+	gen := tt.e.n(panels[1]).gen
+	move.Set(false)
+	tt.Frame()
+	for tt.Animating() {
+		tt.Frame()
+	}
+	if tt.HasText("Move to project") || !tt.HasText("Hover card") {
+		t.Errorf("shows %q once the first closed, want the hover card alone", tt.Texts())
+	}
+	if len(layerRoots(tt)) != 1 || !tt.e.alive(panels[1], gen) {
+		t.Error("the hover card did not keep its layer and its panel as the other popover closed")
 	}
 }
 

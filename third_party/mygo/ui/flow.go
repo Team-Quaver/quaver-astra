@@ -222,6 +222,15 @@ func (d *dynamic) enter(o *reactive.Owner, fn func()) {
 func (d *dynamic) run(fn func()) {
 	c, id := d.c, d.id
 	e := c.e
+	// The focus in what showed stays in the element in the same place of
+	// what fn makes, as a view made anew keeps it (mount): a control whose
+	// change remakes what holds it, as a disclosure expanding a pane, keeps
+	// the keyboard.
+	var focus focusPath
+	refocus, visible := false, e.focusVisible
+	if d.shown != nil && e.focused != 0 && e.focused != id && e.within(e.focused, id) {
+		focus, refocus = e.pathOf(e.focused)
+	}
 	// Made in an owner of its own, kept only once fn ran through: the
 	// first run in place, the next aside, in a group of their own,
 	// while what showed stays until then.
@@ -285,6 +294,24 @@ func (d *dynamic) run(fn func()) {
 		}
 		e.remove(g)
 	})
+	if refocus && (e.focused == 0 || e.n(e.focused).flags&flagExiting != 0) {
+		// Once the frame laid out what fn made, as a list mounts its rows
+		// then, the element in the focus's place takes the keyboard.
+		e.beforeLayout = append(e.beforeLayout, func() {
+			if e.focused != 0 && e.n(e.focused).flags&flagExiting == 0 {
+				return
+			}
+			if n := e.at(focus); n != 0 && e.n(n).flags&(flagFocusable|flagTextInput) != 0 {
+				e.setFocus(n, visible)
+			}
+		})
+	}
+}
+
+// replaced reports whether id is in what a Dynamic making its elements
+// anew replaces: it leaves once the run went through.
+func (e *engine) replaced(id nodeID) bool {
+	return id != 0 && e.replacing != 0 && e.within(id, e.replacing) && !e.within(id, e.building)
 }
 
 // ListValue is what For takes: a slice, or a function, signal, memo or

@@ -188,6 +188,20 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
         guard let w = windows[c.id] else { return }
         Navigation.shared.pop(w, animated: c.animated)
     }
+    func presentSheet(_ c: PresentSheetCall) {
+        guard let p = windows[c.parent], let w = windows[c.child] else { return }
+        Navigation.shared.presentSheet(w, over: p, detents: c.detents, noGrabber: c.noGrabber,
+                                       noDismiss: c.noDismiss, cornerRadius: c.cornerRadius,
+                                       undimmedUpTo: c.undimmedUpTo, animated: c.animated)
+    }
+    func dismissSheet(_ c: DismissSheetCall) {
+        guard let w = windows[c.id] else { return }
+        Navigation.shared.dismissSheet(w, animated: c.animated)
+    }
+    func setSheetDetent(_ c: SetSheetDetentCall) {
+        guard let w = windows[c.id] else { return }
+        Navigation.shared.setSheetDetent(w, index: c.index, animated: c.animated)
+    }
 
     func setBackground(_ c: SetBackgroundCall) { windows[c.id]?.setBackground(UIColor(rgba: c.color)) }
     func focus(_ c: FocusCall) { windows[c.id]?.focus() }

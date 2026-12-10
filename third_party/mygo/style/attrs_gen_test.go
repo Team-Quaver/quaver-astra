@@ -38,12 +38,14 @@ func TestWordsDecode(t *testing.T) {
 		{&justifyOp, unsafe.Sizeof(*new(Alignment))},
 		{&alignSelfOp, unsafe.Sizeof(*new(Alignment))},
 		{&alignContentOp, unsafe.Sizeof(*new(Alignment))},
+		{&autoFlowOp, unsafe.Sizeof(*new(GridFlow))},
 		{&justifyItemsOp, unsafe.Sizeof(*new(Alignment))},
 		{&justifySelfOp, unsafe.Sizeof(*new(Alignment))},
 		{&columnStartOp, unsafe.Sizeof(*new(int16))},
 		{&rowStartOp, unsafe.Sizeof(*new(int16))},
 		{&columnSpanOp, unsafe.Sizeof(*new(int16))},
 		{&rowSpanOp, unsafe.Sizeof(*new(int16))},
+		{&orderOp, unsafe.Sizeof(*new(int16))},
 		{&positionOp, unsafe.Sizeof(*new(PositionMode))},
 		{&topOp, unsafe.Sizeof(*new(Length))},
 		{&rightOp, unsafe.Sizeof(*new(Length))},
@@ -160,6 +162,9 @@ func TestWordsDecode(t *testing.T) {
 	if got, want := Resolve(AlignContent(Alignment(1))).AlignContent(), Alignment(Alignment(1)); got != want {
 		t.Errorf("AlignContent(%v) reads back %v", want, got)
 	}
+	if got, want := Resolve(AutoFlow(GridFlow(1))).AutoFlow(), GridFlow(GridFlow(1)); got != want {
+		t.Errorf("AutoFlow(%v) reads back %v", want, got)
+	}
 	if got, want := Resolve(JustifyItems(Alignment(1))).JustifyItems(), Alignment(Alignment(1)); got != want {
 		t.Errorf("JustifyItems(%v) reads back %v", want, got)
 	}
@@ -177,6 +182,9 @@ func TestWordsDecode(t *testing.T) {
 	}
 	if got, want := Resolve(RowSpan(3)).RowSpan(), int(3); got != want {
 		t.Errorf("RowSpan(%v) reads back %v", want, got)
+	}
+	if got, want := Resolve(Order(3)).Order(), int(3); got != want {
+		t.Errorf("Order(%v) reads back %v", want, got)
 	}
 	if got, want := Resolve(Position(PositionMode(1))).Position(), PositionMode(PositionMode(1)); got != want {
 		t.Errorf("Position(%v) reads back %v", want, got)

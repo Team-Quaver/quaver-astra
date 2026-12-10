@@ -365,7 +365,13 @@ plain text in the current typing attributes.
 
 `Text.Markdown()` exports CommonMark with GitHub tables, task lists,
 strikethrough, and inline formatting; `richtext.ParseMarkdown` reads it back
-using `ui/markdown/parser`.
+using `ui/markdown/parser`. Text the user didn't format comes back as it was
+written: a code fence's info string (`ParagraphStyle.CodeInfo`, such as
+`go`), line breaks within a paragraph (read as U+2028 line separators, which
+the editor shows as line breaks), and inline HTML the editor doesn't show,
+which it keeps as text. `Markdown()` adds a backslash only where a character
+would otherwise read as Markdown, so the editor can stand in for a plain text
+field whose Markdown is sent as typed.
 
 ## Accessibility
 

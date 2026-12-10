@@ -172,7 +172,7 @@ func (e *engine) pathOf(id nodeID) (focusPath, bool) {
 	for p := e.n(k).parent; p != 0; k, p = p, e.n(p).parent {
 		i := 0
 		for s := e.n(p).first; s != k && s != 0; s = e.n(s).next {
-			if e.n(s).flags&flagRemoved == 0 {
+			if e.n(s).flags&(flagRemoved|flagExiting) == 0 {
 				i++
 			}
 		}
@@ -208,7 +208,7 @@ func (e *engine) at(path focusPath) nodeID {
 	for _, i := range path.steps {
 		s := e.n(k).first
 		for ; s != 0; s = e.n(s).next {
-			if e.n(s).flags&flagRemoved != 0 {
+			if e.n(s).flags&(flagRemoved|flagExiting) != 0 {
 				continue
 			}
 			if i == 0 {

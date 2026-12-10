@@ -142,9 +142,6 @@ type motionEngine interface {
 	// fadeWith returns a style fading in and out as one with s comes and
 	// goes, if it does.
 	fadeWith(s *cstyle) (style.Attr, bool)
-	// blur paints id at (x, y) blurred, as its s.Blur says, and
-	// reports whether it did.
-	blur(p *Painter, id nodeID, x, y float32) bool
 	// revive brings back id, leaving: a row whose key came back.
 	revive(e *engine, id nodeID)
 	// placed mirrors the Enter of the panel of l, laid out for the first
@@ -171,9 +168,8 @@ func (motionCode) sized(e *engine, id nodeID, w, h float32) (float32, float32) {
 func (motionCode) leave(e *engine, id nodeID) bool     { return e.leave(id) }
 func (motionCode) leaveLayer(e *engine, l *layer) bool { return e.leaveLayer(l) }
 
-func (motionCode) blur(p *Painter, id nodeID, x, y float32) bool { return p.paintBlur(id, x, y) }
-func (motionCode) revive(e *engine, id nodeID)                   { e.revive(id) }
-func (motionCode) placed(e *engine, l *layer)                    { e.flipEnter(l) }
+func (motionCode) revive(e *engine, id nodeID) { e.revive(id) }
+func (motionCode) placed(e *engine, l *layer)  { e.flipEnter(l) }
 
 func (motionCode) matrix(e *engine, id nodeID, r Rect) (scene.Affine, bool) {
 	return e.movingMatrix(id, r)
@@ -976,11 +972,19 @@ func (e *engine) stopMotion(id nodeID) {
 func (e *engine) relayout(id nodeID) {
 	n := e.n(id)
 	n.dirty |= dirtyLayout
+	n.ipass, n.hpass, n.hConst = 0, 0, false
+	if e.altHeight != nil {
+		delete(e.altHeight, id)
+	}
 	e.mark(id, dirtyPaint)
 	for p := n.parent; p != 0; p = e.n(p).parent {
 		pn := e.n(p)
 		pn.dirty |= dirtyLayout << 16
 		pn.dirtyKid = dirtyKidMany
+		pn.ipass, pn.hpass, pn.hConst = 0, 0, false
+		if e.altHeight != nil {
+			delete(e.altHeight, p)
+		}
 		if pn.flags&flagVirtual != 0 {
 			// In a row of a virtual list, which places its rows by their
 			// heights: it places them again, measured as they show.
@@ -1723,6 +1727,43 @@ func (e *engine) slide(id nodeID, dx, dy float32, a Animation) {
 	}
 	t.to([]float64{0, 0}, a, now)
 	e.startMoving(id, m)
+	e.carryFlights(id, dx, dy)
+}
+
+// carryFlights keeps the elements of a Match flying inside id where they
+// show, as the layout moves id by (-dx, -dy) and it glides from where it
+// showed: lifted, they paint from their place at rest, which moved with
+// id's at once, so their way grows by what it moved and goes on from
+// there, as id's does. Without it, an element still flying as the element
+// around it is moved again shows across the window for a frame.
+func (e *engine) carryFlights(id nodeID, dx, dy float32) {
+	t, _ := e.matches.(*matchTable)
+	if t == nil || dx == 0 && dy == 0 {
+		return
+	}
+	now := e.clock()
+	for _, r := range t.flying {
+		ms := e.flight(r)
+		if ms == nil || ms.start || ms.done || r.id == id || !e.within(r.id, id) {
+			continue
+		}
+		m := e.ext[r.id].motion
+		pos := m.tracks[propPosition]
+		tr := transitionOf(e.style(r.id))
+		if pos == nil || tr == nil {
+			continue
+		}
+		pos.advance(now)
+		pos.value[0] += float64(dx)
+		pos.value[1] += float64(dy)
+		if pos.curve {
+			pos.from, pos.start = pos.value, pos.at
+		}
+		pos.to([]float64{0, 0}, tr.Animation, now)
+		// In this frame too, which showed it already.
+		m.show(e.style(r.id))
+		e.markTree(r.id, dirtyPaint)
+	}
 }
 
 // sized returns the size id shows as the layout gives it w×h: w×h, or

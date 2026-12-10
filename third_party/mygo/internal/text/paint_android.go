@@ -147,6 +147,12 @@ func (e *paintEngine) glyph(f *Font, id uint32, scale, dx float32, _ Shade, _ bo
 // antialiasing, which Android's text has none of.
 func (e *paintEngine) textParams() (scene.TextParams, bool) { return scene.TextParams{}, false }
 
+// positions: a glyph at a whole pixel, as a TextView's Paint, without
+// SUBPIXEL_TEXT_FLAG, draws it. One bitmap a glyph, not one for each of
+// four places within a pixel, which text moving sideways (a page pushed
+// in) would have the host draw each.
+func (e *paintEngine) positions(*Font, float32, bool) (int, bool) { return 1, true }
+
 // maxTexts is how many glyphs, texts, the engine keeps before it has the
 // System let go of its fonts with them.
 const maxPaintTexts = 1 << 16

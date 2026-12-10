@@ -59,40 +59,51 @@ func SwipeRow(s *SwipeState, o SwipeOptions, content func()) ui.Element {
 	leading := float32(len(o.Leading)) * swipeActionWidth
 	box := ui.Box().BaseStyle(style.Width(style.Fill), style.Overflow(style.Clip))
 	d := newDrag(c, style.Horizontal)
+	// The actions show only while the face is off its rest: dragged, or
+	// resting open. At rest they would sit behind the face, whose edges an
+	// over-scrolling list scales, and a line of the actions' color shows
+	// through them (#2931); without them, a row at rest also spares
+	// building its actions in every frame.
+	off := ui.NewMemo(func() bool { return d.dragging.Get() || rest.Get() != 0 })
 	box.Children(func() {
-		actions := func(list []SwipeAction, end bool) {
-			if len(list) == 0 {
-				return
-			}
-			st := style.Of(style.Direction(style.Horizontal), style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Align(style.Stretch))
-			if end {
-				st = style.Of(st, style.Right(0))
-			} else {
-				st = style.Of(st, style.Left(0))
-			}
-			ui.Row().Style(st).Children(func() {
-				for _, a := range list {
-					bg := a.Color
-					if !bg.IsSet() {
-						bg = style.Palette.Accent
-						if a.Destructive {
-							bg = style.Palette.Danger
-						}
-					}
-					ui.Row().Style(style.Direction(style.Horizontal), style.Width(swipeActionWidth), style.Align(style.Center), style.Justify(style.Center), style.Background(bg)).
-						Role(ui.RoleButton).Label(a.Label).OnClick(func() {
-						s.Close()
-						if a.OnTap != nil {
-							a.OnTap()
-						}
-					}).Children(func() {
-						ui.Text(a.Label).Style(style.TextColor(style.RGB(255, 255, 255)), style.FontSize(14), style.TextAlign(style.Center))
-					})
+		ui.Show(off, func() {
+			actions := func(list []SwipeAction, end bool) {
+				if len(list) == 0 {
+					return
 				}
-			})
-		}
-		actions(o.Leading, false)
-		actions(o.Trailing, true)
+				// Closing, they leave as the face slides back over them:
+				// clipped away toward the row's edge with the face's
+				// spring, so they stay under it until it is back.
+				st := style.Of(style.Direction(style.Horizontal), style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Align(style.Stretch))
+				if end {
+					st = style.Of(st, style.Right(0), style.Exit(style.ClipInset(style.Inset{Left: 100, Percent: true})))
+				} else {
+					st = style.Of(st, style.Left(0), style.Exit(style.ClipInset(style.Inset{Right: 100, Percent: true})))
+				}
+				ui.Row().Style(st, ui.Animate(coverTransition())).Children(func() {
+					for _, a := range list {
+						bg := a.Color
+						if !bg.IsSet() {
+							bg = style.Palette.Accent
+							if a.Destructive {
+								bg = style.Palette.Danger
+							}
+						}
+						ui.Row().Style(style.Direction(style.Horizontal), style.Width(swipeActionWidth), style.Align(style.Center), style.Justify(style.Center), style.Background(bg)).
+							Role(ui.RoleButton).Label(a.Label).OnClick(func() {
+							s.Close()
+							if a.OnTap != nil {
+								a.OnTap()
+							}
+						}).Children(func() {
+							ui.Text(a.Label).Style(style.TextColor(style.RGB(255, 255, 255)), style.FontSize(14), style.TextAlign(style.Center))
+						})
+					}
+				})
+			}
+			actions(o.Leading, false)
+			actions(o.Trailing, true)
+		})
 		// The content, over them.
 		face := ui.Box().Style(style.Dynamic(func() style.Attr {
 			return style.Of(style.Width(style.Fill), style.Background(style.Palette.Background),
@@ -122,4 +133,15 @@ func SwipeRow(s *SwipeState, o SwipeOptions, content func()) ui.Element {
 		face.Children(content)
 	})
 	return box
+}
+
+// cover is how a SwipeRow's actions leave as its face closes over them:
+// with the face's spring (settleTransition), clipped from the face's side.
+var cover *ui.Transition
+
+func coverTransition() *ui.Transition {
+	if cover == nil {
+		cover = &ui.Transition{Animation: ui.Snappy, ClipInset: true}
+	}
+	return cover
 }

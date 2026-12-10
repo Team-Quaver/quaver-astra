@@ -4,6 +4,7 @@ import (
 	"math"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
@@ -275,5 +276,47 @@ func TestToolbarOverflowMenuBase(t *testing.T) {
 		if !tt.Focused("More") {
 			t.Errorf("boxed %v: the focus is not back on the overflow button as the menu closes", boxed)
 		}
+	}
+}
+
+// TestToolbarHiddenButtonFace: a button hidden as the toolbar is made,
+// or made later by a Show or a For in it, takes the toolbar's look all
+// the same, flat and as tall as the others once it shows, as one hidden
+// in a toggle group takes a segment's (#3108).
+func TestToolbarHiddenButtonFace(t *testing.T) {
+	shown := NewSignal(false)
+	more := NewSignalFunc([]string{"One"}, slices.Equal[[]string])
+	tt := NewTester(func() {
+		Column().Children(func() {
+			Toolbar(func() {
+				Button("Always")
+				Button("Later").Hidden(func() bool { return !shown.Get() })
+				Show(shown, func() { Button("Shown") })
+				For(more, func(s string) string { return s }, func(s string) { Button(s) })
+			})
+			ToggleGroup(func() {
+				Button("First")
+				Button("Second").Hidden(func() bool { return !shown.Get() })
+			})
+		})
+	}, 600, 120)
+	shown.Set(true)
+	more.Set([]string{"One", "Two"})
+	tt.Advance(50 * time.Millisecond)
+	always := tt.e.style(tt.find("Always"))
+	for _, name := range []string{"Later", "Shown", "One", "Two"} {
+		later := tt.e.style(tt.find(name))
+		if bg := tt.e.theme.Resolve(later.Background); bg.A != 0 || later.BorderWidth != 0 {
+			t.Errorf("%s has a face %+v and a border %+v", name, bg, later.BorderWidth)
+		}
+		if later.Padding != always.Padding {
+			t.Errorf("%s is padded %+v, the others %+v", name, later.Padding, always.Padding)
+		}
+		if a, l := box(t, tt, "Always"), box(t, tt, name); a.H != l.H {
+			t.Errorf("%s is %v tall, the others %v", name, l.H, a.H)
+		}
+	}
+	if first, second := tt.e.n(tt.find("First")).base, tt.e.n(tt.find("Second")).base; first != second {
+		t.Error("the toggle group's button shown later is not a segment")
 	}
 }

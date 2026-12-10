@@ -846,9 +846,9 @@ func (tn *textNode) paintLines(p *Painter, l *text.Layout, x, y float32, ts *tex
 // and the arrows, and copied with Cmd+C or the Edit menu's Copy; Cmd+A
 // selects it all. Its context menu has Copy and Select All.
 //
-// On a container, its Text and RichText elements share one selection,
-// from one to the next in the order they were built, and Copy joins
-// their parts with newlines (CopyData copies them otherwise). Texts in
+// On a container, as a column or a list, its Text and RichText
+// elements share one selection, from one to the next in the order they
+// were built, and Copy joins their parts with newlines (CopyData copies them otherwise). Texts in
 // controls, as buttons and text inputs, keep the control's
 // interaction; Unselectable keeps a text or a container out, and a
 // Selectable container in it has a selection of its own. A press on a

@@ -34,6 +34,10 @@ func DiffView(d *DiffState) ui.Element {
 			}
 		})
 	})
+	// A viewer made again while it shows, by a Dynamic, whose cleanup
+	// runs once the new one is made: it is this one's now.
+	d.mounts++
+	mount := d.mounts
 	d.ensure()
 	tx := l10n.In(c.Locale())
 	d.endMark = "  " + tx.NoNewlineAtEnd()
@@ -71,6 +75,9 @@ func DiffView(d *DiffState) ui.Element {
 		// again over the separators, which span the sides, as the line
 		// crosses them. The line comes between the sides, for Tab.
 		if d.Layout == DiffUnified {
+			// No editor of the old text, as there was in a split view
+			// this one is made in place of.
+			d.eds[0].detach()
 			d.oldView.setBuffer(d.Old)
 			d.oldView.sync(nil)
 		} else {
@@ -127,6 +134,9 @@ func DiffView(d *DiffState) ui.Element {
 		return d.eds[1].onScroll(dx, dy)
 	})
 	ui.OnCleanup(func() {
+		if d.mounts != mount {
+			return
+		}
 		if d.unwatch != nil {
 			d.unwatch()
 			d.unwatch = nil

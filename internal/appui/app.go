@@ -199,6 +199,22 @@ type App struct {
 	npRowLine   int     // npRowRect 是哪一句的行号
 	npRowRect   ui.Rect // 上一次算目标时当前句的 LayoutBounds
 	npFollow    lyricFollow
+	// invalidateN 统计应用自己发起的重建请求（Tester 的每帧重建不计）：
+	// 排查「帧率不高」时用它看是哪条动画还在整页重建。
+	invalidateN atomic.Int64
+	// winW/winH/winSeen 是上次看到的窗口内容尺寸：尺寸一变就要重建视图
+	// （见 View 里的窗口订阅），页面里按窗口算的几何才会跟着变。
+	winW, winH float32
+	winSeen    bool
+	// frameLoopOff 仅测试用：把 Tester 变成「窗口口径」——不每帧重建，
+	// 用来验证窗口尺寸变化时应用自己会重建。
+	frameLoopOff bool
+	// npFollowStepping：跟随动画的帧链正在跑（见 npFollowStep）。它只往
+	// npScroll 写偏移、不重建视图，所以与 npStepping 各管各的。
+	npFollowStepping bool
+	// npFollowSettle：动画已写完最后一个偏移，等布局把它夹好之后把「见过
+	// 的偏移」对齐一次（见 npFollowStep），免得夹回来的差值被当成用户滚动。
+	npFollowSettle bool
 	// npFollowPause 是用户滚过歌词列表后的静默截止时间：在它之前换行不
 	// 自动把列表拽回当前句，好让用户找歌词、点歌词。见 lyricfollow.go。
 	npFollowPause time.Time
@@ -220,9 +236,19 @@ type App struct {
 	// 瞬间跳过去；npSnapAt 让这一跳淡入，而不是硬切。
 	npResume bool
 	npSnapAt time.Time
-	// npLyricHover：指针正停在歌词列表上。与滚动静默期同一口径——不模糊、
-	// 不抢方向盘；移走后再走 3s 才回到正在播放的那一句。见 lyricfollow.go。
+	// paintSig 是只重绘帧链的节拍：paintTick 每帧加一，绘制期动画
+	// （LiveOpacity 的绑定）读它才重算，视图不重建。paintTicking 是帧链
+	// 在跑的标记。
+	paintSig     *ui.Signal[int]
+	paintTicking bool
+	// npLyricHover：指针正停在歌词列表上。只用来撤销非当前句的模糊（方便
+	// 阅读）；不暂停换行自动跟随——跟随只在用户自行滚动后的静默期暂停。
+	// 见 lyricfollow.go。
 	npLyricHover bool
+	// npLyricHoverSig 是 npLyricHover 的信号镜像：歌词行的模糊量是响应式
+	// 样式，订阅它。悬停进出因此只重算这些行的样式，不重建整棵视图——重建
+	// 会换掉指针下面的节点，tooltip 与悬停底色跟着闪一次（见 lyricHover）。
+	npLyricHoverSig *ui.Signal[bool]
 	// npSongKey 是歌词跟随所属的曲目（Mid）。换曲时清掉上一首的偏移与
 	// 动画，新歌从第一句重新开始。
 	npSongKey string
@@ -522,6 +548,9 @@ func (a *App) initSignals() {
 	if a.npKSig == nil {
 		a.npKSig = ui.NewSignal(float32(0))
 	}
+	if a.npLyricHoverSig == nil {
+		a.npLyricHoverSig = ui.NewSignal(a.npLyricHover)
+	}
 	if a.navKSig == nil {
 		a.navKSig = ui.NewSignal(float32(0))
 	}
@@ -623,6 +652,21 @@ func (a *App) watchSelectClose(open *ui.Signal[bool]) {
 // 这个 Dynamic 的订阅，正是整块重建的触发条件，不能改成 Peek/Untrack。
 func (a *App) View() {
 	a.initSignals()
+	c := ui.Current()
+	// 窗口尺寸变化。主界面的网格是引擎布局期的 auto-fill Grid，分栏、封面、
+	// 虚拟列表也都是弹性布局：缩放窗口时引擎直接重排，不必重建整棵保留树——
+	// 拖拽边缘时高频 invalidate 把整页节点销毁重建，正是卡顿/闪烁、点击被抢的
+	// 来源。只有正在播放页的封面边长与歌词排版宽度仍是建视图时按窗口算死的，
+	// 需要重建一次；invalidate 自己会在按住、拖滚动条、下拉打开时把它压后。
+	winSize := c.Size()
+	ui.Effect(func() {
+		sz := winSize.Get()
+		resized := a.winSeen && (sz.Width != a.winW || sz.Height != a.winH)
+		a.winW, a.winH, a.winSeen = sz.Width, sz.Height, true
+		if resized && a.npOpen != nil && a.npOpen.Peek() {
+			a.invalidate()
+		}
+	})
 	// 滚动条拖动的开始/结束由引擎通知（ui.OnBarDrag）：拖动期间不重建视图，
 	// 否则滚动容器被换掉，拖动当场结束。钩子是进程级的，只登记一次。
 	if !a.barHookSet {
@@ -688,14 +732,14 @@ func (a *App) View() {
 			if a.seekDragging.Load() && a.barRepaint != nil {
 				a.barRepaint()
 			}
-			return a.Win == nil
+			return a.Win == nil && !a.frameLoopOff
 		}
 		// A window is driven by its signals: invalidate and the player's
 		// tick write them on the window thread, which asks the next frame
 		// itself. Keeping this loop running in a window made it ask for a
 		// frame every display refresh even while nothing moved, which kept
 		// the CPU (and the GPU) busy at 60 fps on an idle player.
-		if a.Win != nil {
+		if a.Win != nil || a.frameLoopOff {
 			return false
 		}
 		// A Tester has no main loop of its own, and the tests drive the
@@ -1328,6 +1372,7 @@ func (a *App) applyTheme(c *ui.Context) {
 }
 
 func (a *App) invalidate() {
+	a.invalidateN.Add(1)
 	if diagEnabled {
 		diagNoteInvalidate()
 	}
@@ -1368,6 +1413,13 @@ func (a *App) invalidateNow() {
 	bump := func() { a.frame.Update(func(n int) int { return n + 1 }) }
 	if a.Win != nil {
 		a.Win.Update(func() { a.dirty.Store(false); bump() })
+		return
+	}
+	if a.frameLoopOff {
+		// 测试的窗口口径：没有窗口线程，也没有每帧重建的帧循环，这里直接
+		// 把重建排上（相当于 a.Win.Update）。
+		a.dirty.Store(false)
+		bump()
 		return
 	}
 	// A Tester has no main loop of its own: only mark the view for the next

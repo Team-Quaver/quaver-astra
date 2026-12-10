@@ -55,17 +55,24 @@ func (e *engine) wheelScroll(id nodeID, dx, dy float32) {
 		if g.id != id || g.gen != e.n(id).gen {
 			continue
 		}
-		// What is left of it, and the notch; reversed, it turns at once.
+		// The notch goes on from where the ease is by now, not from
+		// where the last frame left the content: a fast wheel's notches
+		// come just before each frame, and starting each over from
+		// there would leave every frame almost nothing to move. Reversed,
+		// it turns at once, from where the content is.
 		ax, ay := e.wheelAt(id)
 		g.shifted(ax, ay)
-		lx, ly := g.toX-ax, g.toY-ay
-		if lx*dx < 0 {
-			lx = 0
+		rest := 1 - g.eased(now)
+		fx, fy := g.toX-g.dx*rest, g.toY-g.dy*rest
+		if (g.toX-fx)*dx < 0 {
+			fx, g.toX = ax, ax
 		}
-		if ly*dy < 0 {
-			ly = 0
+		if (g.toY-fy)*dy < 0 {
+			fy, g.toY = ay, ay
 		}
-		*g = e.newWheelGlide(id, now, lx+dx, ly+dy)
+		g.start = now
+		g.toX, g.toY = g.toX+dx, g.toY+dy
+		g.dx, g.dy = g.toX-fx, g.toY-fy
 		e.wake()
 		return
 	}
@@ -89,6 +96,16 @@ func (g *wheelGlide) shifted(x, y float32) {
 	g.lastX, g.lastY = x, y
 }
 
+// eased returns how far along its ease the glide is at now, from 0 to 1.
+func (g *wheelGlide) eased(now time.Time) float32 {
+	el := now.Sub(g.start)
+	if el >= wheelDuration {
+		return 1
+	}
+	f := float32(max(el, 0)) / float32(wheelDuration)
+	return 1 - (1-f)*(1-f)*(1-f)
+}
+
 // glideWheels moves the containers that notches of a wheel scroll to the
 // frame's time.
 func (e *engine) glideWheels(now time.Time) {
@@ -97,11 +114,14 @@ func (e *engine) glideWheels(now time.Time) {
 		if !e.alive(g.id, g.gen) {
 			continue
 		}
-		f := float32(1)
-		if el := now.Sub(g.start); el < wheelDuration {
-			f = float32(el) / float32(wheelDuration)
-			f = 1 - (1-f)*(1-f)*(1-f)
+		if now.Before(g.start) {
+			// A notch came while this frame waited for the display, so the
+			// frame's time is before the glide's: the glide starts with
+			// it, as an animation starts with the first frame that shows
+			// it, and its frames' times move it only forward.
+			g.start = now
 		}
+		f := g.eased(now)
 		x0, y0 := e.wheelAt(g.id)
 		g.shifted(x0, y0)
 		// Where the ease puts it, which at its end is toX, toY.

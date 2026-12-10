@@ -128,7 +128,8 @@ Elements report their interactive states automatically:
   Japanese apart from Chinese.
 - `LabelledBy(label)` names an element by another one, as a form's label
   beside its input; `Description(text)` and `DescribedBy(desc)` tell more
-  than the name, as help text read after it.
+  than the name, as help text read after it: a line for each call a
+  component makes, while calls from an event handler share one line.
 - `Invalid(v)` says what was typed is not valid, and `ErrorMessage(msg)`
   names the element saying why.
 - `ActiveDescendant(child)` names the option a field highlights while it

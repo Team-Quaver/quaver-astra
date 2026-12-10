@@ -151,3 +151,54 @@ func TestLinkContextMenuCopiesSelection(t *testing.T) {
 		t.Errorf("Copy copied %q", got)
 	}
 }
+
+// TestLinkMenuDrawn: a link's menu drawn in the window (PopoverMenus)
+// stays open after the frames that follow, and a click chooses from it,
+// also for a link in a RichText inside another; it closes when the link
+// goes (#3156).
+func TestLinkMenuDrawn(t *testing.T) {
+	for _, nested := range []bool{false, true} {
+		var chosen []string
+		link := NewSignal(true)
+		tt := NewTester(drawingMenus(func() {
+			Column().Style(style.Padding(10)).Children(func() {
+				RichText(func() {
+					Text("see ")
+					Show(link, func() {
+						l := func() {
+							Link("here", "https://a.example").ContextMenu(func(m *Menu) {
+								m.Item("Copy Link").OnClick(func() { chosen = append(chosen, "Copy Link") })
+							})
+						}
+						if nested {
+							RichText(l)
+						} else {
+							l()
+						}
+					})
+				})
+			})
+		}), 400, 200)
+		if err := tt.RightClick("here"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		tt.Frame()
+		if tt.SystemMenu() != nil || !tt.HasText("Copy Link") {
+			t.Fatalf("nested %v: the menu is not drawn: %q", nested, tt.Texts())
+		}
+		tt.Click("Copy Link")
+		if !slices.Equal(chosen, []string{"Copy Link"}) || tt.HasText("Copy Link") {
+			t.Fatalf("nested %v: chose %q; menu still drawn %v", nested, chosen, tt.HasText("Copy Link"))
+		}
+		if err := tt.RightClick("here"); err != nil {
+			t.Fatal(err)
+		}
+		link.Set(false)
+		tt.Frame()
+		tt.Frame()
+		if tt.HasText("Copy Link") {
+			t.Errorf("nested %v: the menu of a link gone still shows: %q", nested, tt.Texts())
+		}
+	}
+}

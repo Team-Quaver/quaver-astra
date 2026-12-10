@@ -79,7 +79,9 @@ macOS) jump between changes, as does `GoToHunk`.
 - `LineSelection: true` lets clicking, Shift-clicking, or dragging line
   numbers select a `DiffLineRange`, reported by `OnLineSelection` and
   readable/settable via `SelectedLines`, `SetSelectedLines`, and
-  `DraggingLines`.
+  `DraggingLines`. Clicking the one line selected clears the selection,
+  which `OnLineSelection` reports with the zero range (`SelectedLines`
+  then returns false); `SetSelectedLines` reports nothing.
 - `OnGutterButton` shows a `+` button on the hovered line's gutter and calls
   the callback with its `DiffLineRange`.
 - `Annotations` and `RenderAnnotation` reserve room under lines for review

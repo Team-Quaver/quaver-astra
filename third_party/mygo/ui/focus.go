@@ -210,7 +210,9 @@ func (el Element) FocusBind[T comparable](sig *Signal[T], value T) Element {
 	e.n(id).flags |= flagFocusable
 	b := focusBindingOf(e, sig)
 	for _, m := range b.members {
-		if m.value == value && m.el.node() != 0 {
+		// One a Dynamic making its elements anew replaces is still bound
+		// until the run went through: this element takes its place.
+		if m.value == value && m.el.node() != 0 && !e.replaced(m.el.node()) {
 			panic("ui: FocusBind value bound twice to one signal")
 		}
 	}
@@ -342,7 +344,7 @@ func (b *focusBinding[T]) request() {
 	e := b.e
 	want := b.sig.Peek()
 	for _, m := range b.members {
-		if m.value != want {
+		if m.value != want || e.replaced(m.el.node()) {
 			continue
 		}
 		id := m.el.node()

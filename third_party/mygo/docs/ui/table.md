@@ -174,9 +174,11 @@ ui.Table(files, File.Key, cols, fileCell).SelectMany(chosen).
 
 ## Rows, selection, and scrolling
 
-Rows are `32` DIPs high by default. `RowHeight(h)` sets another fixed height,
-with each cell's content in the middle, as a denser table of a log; `0`
-measures each row to its tallest cell, at least `32`.
+Rows are as high as the header by default: 8 units of the theme's
+`Spacing`, `32` DIPs at the default 4, so a compact theme of 3 makes
+both `24`. `RowHeight(h)` sets another fixed height, with each cell's
+content in the middle, as a denser table of a log; `0` measures each row
+to its tallest cell, at least the header's height.
 
 Chosen and hovered rows are square from edge to edge, as in Finder's list
 view; `RoundRows()` rounds their corners, for a table in a sidebar or a

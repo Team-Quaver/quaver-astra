@@ -861,6 +861,10 @@ Running it again installs the version it finds over the installed one; a
 link of a name the app no longer has, other than its slug, stays, as one
 the user made would, until `--uninstall` removes every link to the app in
 `~/.local/bin`.
+The app needs GTK 4.14 or later: where the system's library cache has an
+older GTK 4, or GTK 3 and no GTK 4, `install.sh` installs nothing and says
+which GTK is there and what to do. Where it cannot tell, or there is no
+GTK at all, as on a server, it installs.
 The app needs WebKitGTK, which `install.sh` does not install: when the
 system's library cache has none, it says so after installing, with the
 command that installs it on Debian, Ubuntu, Fedora, Arch and openSUSE,

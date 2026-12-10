@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -287,6 +288,48 @@ func TestSelectBase(t *testing.T) {
 		t.Errorf("size %d, texts %q", size.Peek(), tt.Texts())
 	}
 	wantFocus(t, tt, "Size")
+}
+
+// TestSelectHighlightRunsTwoOptions: moving the highlight of a select's
+// options, by key or pointer, runs the bindings of the two options it
+// moves between, however many there are (#3075).
+func TestSelectHighlightRunsTwoOptions(t *testing.T) {
+	moves := func(n int) (key, hover int) {
+		options := make([]string, n)
+		for i := range options {
+			options[i] = fmt.Sprintf("Option %03d", i)
+		}
+		chosen := NewSignal(options[0])
+		tt := NewTester(func() {
+			Column().Style(style.Padding(20)).Children(func() {
+				Select(chosen, options).Label("Pick")
+			})
+		}, 400, 400)
+		tt.Click("Pick")
+		wantFocus(t, tt, "Option 000")
+		before := tt.Stats()
+		tt.Key(0, KeyDown)
+		wantFocus(t, tt, "Option 001")
+		key = tt.Stats().Bindings - before.Bindings
+		if o, _ := accessNodeOf(tt, "Option 001"); o.States&platform.AccessSelected == 0 {
+			t.Errorf("the option highlighted reads %v", o.States)
+		}
+		if o, _ := accessNodeOf(tt, "Option 000"); o.States&platform.AccessSelected != 0 {
+			t.Errorf("the option chosen, not highlighted, reads %v", o.States)
+		}
+		before = tt.Stats()
+		if err := tt.Hover("Option 002"); err != nil {
+			t.Fatal(err)
+		}
+		wantFocus(t, tt, "Option 002")
+		hover = tt.Stats().Bindings - before.Bindings
+		return key, hover
+	}
+	k3, h3 := moves(3)
+	k300, h300 := moves(300)
+	if k300 != k3 || h300 != h3 || k3 > 6 || h3 > 6 {
+		t.Errorf("moving the highlight ran %d bindings by key and %d by pointer among 3 options, %d and %d among 300", k3, h3, k300, h300)
+	}
 }
 
 // TestChoiceAndDisclosureBases: tabs, segments, collapsibles, accordions

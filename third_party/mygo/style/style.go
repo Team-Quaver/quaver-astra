@@ -31,9 +31,12 @@ import "github.com/egoist/mygo/internal/platform"
 type Length float32
 
 const (
-	lengthZero    Length = -1
-	lengthAuto    Length = -2
-	lengthPercent Length = -1e6
+	lengthZero       Length = -1
+	lengthAuto       Length = -2
+	lengthMinContent Length = -3
+	lengthMaxContent Length = -4
+	lengthFit        Length = -5
+	lengthPercent    Length = -1e6
 	// lengthNeg less a number of DIPs is that many DIPs left or above, as
 	// an inset takes them (Offset): down to lengthPercent.
 	lengthNeg Length = -1e5
@@ -64,11 +67,21 @@ func Offset(v float32) Length {
 func Percent(p float32) Length { return lengthPercent - Length(max(p, 0)) }
 
 // Fill is all of the parent's content box; Auto is the size of the
-// content.
+// content. MinContent, MaxContent and Fit size to the element's intrinsic
+// content, as CSS's min-content, max-content and fit-content: Fit clamps
+// to the available space without stretching to fill it.
 const (
-	Fill Length = lengthPercent - 100
-	Auto Length = lengthAuto
+	Fill       Length = lengthPercent - 100
+	Auto       Length = lengthAuto
+	MinContent Length = lengthMinContent
+	MaxContent Length = lengthMaxContent
+	Fit        Length = lengthFit
 )
+
+// IsIntrinsic reports whether l is MinContent, MaxContent or Fit.
+func (l Length) IsIntrinsic() bool {
+	return l == lengthMinContent || l == lengthMaxContent || l == lengthFit
+}
 
 // Unbounded is a base of Resolve that has no size, as the room of a
 // parent that scrolls: a percentage of it has no length.
@@ -277,6 +290,28 @@ const (
 	Vertical Axis = iota + 1
 	// Horizontal lays them out side by side.
 	Horizontal
+	// Stacked overlays children on top of each other along the Z axis, as
+	// SwiftUI's ZStack, sizing the container to the largest child in each
+	// dimension: Justify/JustifySelf align horizontally, Align/AlignSelf
+	// vertically.
+	Stacked
+)
+
+// GridFlow controls how auto-placed items flow into a grid (AutoFlow), as
+// CSS's grid-auto-flow.
+type GridFlow uint8
+
+const (
+	// FlowRow fills cells row by row, the default.
+	FlowRow GridFlow = iota + 1
+	// FlowColumn fills cells column by column.
+	FlowColumn
+	// FlowRowDense fills cells row by row, backfilling earlier empty cells
+	// left by spanning items.
+	FlowRowDense
+	// FlowColumnDense fills cells column by column, backfilling earlier
+	// empty cells left by spanning items.
+	FlowColumnDense
 )
 
 // Alignment places things: children across their parent's direction

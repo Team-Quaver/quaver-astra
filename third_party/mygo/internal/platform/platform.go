@@ -1745,10 +1745,11 @@ type BarItem struct {
 }
 
 // NavigationBackend is a Backend with the navigation of phones: a bar of
-// tabs, each showing a window, and stacks of windows pushed over others,
-// both the system's own (UIKit's tab bar and navigation controllers,
-// Android's bottom navigation and toolbars). Backends of desktops have
-// none: the core shows the windows as windows.
+// tabs, each showing a window, stacks of windows pushed over others, and
+// windows presented as native sheets, all the system's own (UIKit's tab
+// bar, navigation controllers and UISheetPresentationController; Android's
+// bottom navigation, toolbars and Material bottom sheets). Backends of
+// desktops have none: the core shows the windows as windows.
 type NavigationBackend interface {
 	// NewTabs shows a bar of tabs at the bottom of the screen, tab i
 	// showing tabs[i].Window, over the windows shown before.
@@ -1758,6 +1759,30 @@ type NavigationBackend interface {
 	PushWindow(parent, child Window, animated bool)
 	// PopWindow takes w out of its stack, back to the window under it.
 	PopWindow(w Window, animated bool)
+	// PresentSheet shows child modally over parent as a native bottom sheet;
+	// h hears when it is dismissed or moved to another detent.
+	PresentSheet(parent, child Window, opts SheetOptions, animated bool, h SheetHandler)
+	// DismissSheet takes a window presented by PresentSheet away.
+	DismissSheet(w Window, animated bool)
+	// SetSheetDetent moves a presented sheet to opts.Detents[index].
+	SetSheetDetent(w Window, index int, animated bool)
+}
+
+// SheetOptions configures NavigationBackend.PresentSheet.
+type SheetOptions struct {
+	// Detents are the heights the sheet rests at, as fractions of the
+	// available height in (0, 1]; the sheet opens at Detents[0].
+	Detents []float64
+	// NoGrabber hides the drag handle at the top of the sheet.
+	NoGrabber bool
+	// NoDismiss prevents user-initiated dismissal (drag, outside tap, back).
+	NoDismiss bool
+	// CornerRadius is the top corner radius in DIPs; 0 uses the system default.
+	CornerRadius float64
+	// UndimmedUpTo leaves the background interactive up to this detent
+	// fraction on iOS (largestUndimmedDetentIdentifier); 0 dims at every
+	// detent.
+	UndimmedUpTo float64
 }
 
 // Tab is a tab of a TabBar.
@@ -1789,6 +1814,13 @@ type TabsHandler interface {
 // window off its stack (the back button, a swipe, Android's back).
 type NavigationHandler interface {
 	Popped()
+}
+
+// SheetHandler is a WindowHandler told of a window presented as a native
+// sheet: when it is dismissed and when the user moves it to another detent.
+type SheetHandler interface {
+	SheetDismissed()
+	SheetDetent(index int)
 }
 
 // ThumbBarHandler is a WindowHandler told that the user clicked a button

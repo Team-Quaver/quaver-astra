@@ -2,6 +2,7 @@ package mygo
 
 import (
 	"errors"
+	"math"
 
 	"github.com/egoist/mygo/internal/platform"
 )
@@ -183,3 +184,155 @@ func (w *Window) Pop() {
 
 // Popped closes a window the user took off its stack.
 func (h *windowHandler) Popped() { h.w.destroy() }
+
+// SheetOptions configures PresentSheet.
+type SheetOptions struct {
+	// Detents are the heights the sheet rests at, as fractions of the
+	// available height in (0, 1], in any order: for example []float64{0.5, 1}
+	// for half and full height (UIKit's medium and large). The sheet opens
+	// at the first; when empty, it opens at full height ({1}).
+	//
+	// Android's Material bottom sheet supports up to three detents
+	// (collapsed, half-expanded and expanded); if more are given, the
+	// smallest, middle and largest are used.
+	Detents []float64
+	// NoGrabber hides the drag indicator at the top of the sheet.
+	NoGrabber bool
+	// NoDismiss keeps the user from dismissing the sheet by dragging it
+	// down, tapping outside it, or pressing back. Sheet.Dismiss and
+	// Window.Close still close it.
+	NoDismiss bool
+	// CornerRadius is the radius of the sheet's top corners in DIPs; 0 uses
+	// the system's default.
+	CornerRadius float64
+	// UndimmedUpTo leaves the content behind the sheet interactive (not
+	// dimmed) while the sheet rests at or below this detent fraction, as
+	// Maps's half sheet: 0 dims at every detent. On iOS this sets
+	// UISheetPresentationController.largestUndimmedDetentIdentifier;
+	// Android's modal bottom sheet always dims behind the sheet.
+	UndimmedUpTo float64
+}
+
+// Sheet is a window presented modally as a native bottom sheet on phones
+// (UIKit's UISheetPresentationController on iOS, Material's
+// BottomSheetDialog on Android). Create one with PresentSheet.
+type Sheet struct {
+	win      *Window
+	detents  int
+	detent   int
+	onDetent listeners[func(int)]
+}
+
+func normalizeSheetDetents(in []float64) []float64 {
+	var out []float64
+	for _, d := range in {
+		if math.IsNaN(d) || math.IsInf(d, 0) || d <= 0 {
+			continue
+		}
+		if d > 1 {
+			d = 1
+		}
+		out = append(out, d)
+	}
+	if len(out) == 0 {
+		return []float64{1}
+	}
+	return out
+}
+
+func clampSheetFloat(v, lo, hi float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// PresentSheet shows child modally over parent as a native bottom sheet on
+// phones: UIKit's UISheetPresentationController on iOS and Material's
+// bottom sheet on Android. child is made Hidden; it can show native UI or a
+// web page, and can push screens of its own with Window.Push or a ui.Router
+// with SystemStack. Dismissing the sheet (by dragging it down, tapping
+// outside it, pressing back, or calling Sheet.Dismiss) closes child.
+//
+// On desktops, which have no such sheet, child shows as a window (or a
+// sheet of parent on macOS when child was made with Parent: parent and
+// Modal: true).
+func PresentSheet(parent, child *Window, opts SheetOptions) *Sheet {
+	po := platform.SheetOptions{
+		Detents:      normalizeSheetDetents(opts.Detents),
+		NoGrabber:    opts.NoGrabber,
+		NoDismiss:    opts.NoDismiss,
+		CornerRadius: clampSheetFloat(opts.CornerRadius, 0, math.MaxFloat64),
+		UndimmedUpTo: clampSheetFloat(opts.UndimmedUpTo, 0, 1),
+	}
+	s := &Sheet{win: child, detents: len(po.Detents)}
+	onMain(func() {
+		if parent == nil || parent.native == nil || child == nil || child.native == nil {
+			return
+		}
+		nb, ok := backend().(platform.NavigationBackend)
+		if !ok {
+			child.native.Show()
+			child.shown = true
+			return
+		}
+		child.shown = true
+		nb.PresentSheet(parent.native, child.native, po, true, sheetHandler{s})
+	})
+	return s
+}
+
+// Window returns the window presented in the sheet.
+func (s *Sheet) Window() *Window { return s.win }
+
+// Dismiss takes the sheet away, with animation, which closes its window.
+func (s *Sheet) Dismiss() {
+	onMain(func() {
+		if s == nil || s.win == nil || s.win.native == nil {
+			return
+		}
+		if nb, ok := backend().(platform.NavigationBackend); ok {
+			nb.DismissSheet(s.win.native, true)
+			return
+		}
+		s.win.destroy()
+	})
+}
+
+// Detent returns the index of the detent the sheet currently rests at.
+func (s *Sheet) Detent() int { return onMainValue(func() int { return s.detent }) }
+
+// SetDetent animates the sheet to Detents[index]. Out-of-range indices and
+// calls on desktops do nothing.
+func (s *Sheet) SetDetent(index int) {
+	onMain(func() {
+		if s == nil || s.win == nil || s.win.native == nil || index < 0 || index >= s.detents {
+			return
+		}
+		s.detent = index
+		if nb, ok := backend().(platform.NavigationBackend); ok {
+			nb.SetSheetDetent(s.win.native, index, true)
+		}
+	})
+}
+
+// OnDetent calls fn on the main thread when the user drags the sheet to
+// another detent, with its index in SheetOptions.Detents.
+func (s *Sheet) OnDetent(fn func(index int)) (off func()) { return s.onDetent.add(fn, false) }
+
+type sheetHandler struct{ s *Sheet }
+
+// SheetDismissed closes the sheet's window once dismissed.
+func (h sheetHandler) SheetDismissed() { h.s.win.destroy() }
+
+// SheetDetent reports that the user moved the sheet to detent i.
+func (h sheetHandler) SheetDetent(i int) {
+	if i == h.s.detent {
+		return
+	}
+	h.s.detent = i
+	fire1(&h.s.onDetent, i)
+}

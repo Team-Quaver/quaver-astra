@@ -305,7 +305,7 @@ ui.Button("Copy").OnClick(func() {
 
 ### 列表、表格、树和网格
 
-`ui.List`、`ui.Table`、`ui.OutlineTable`、`ui.Tree` 和 `ui.GridView` 与 `ui.For` 一样，接收条目本身（切片，或切片的函数、信号或记忆值）和一个键函数，取代 `ListState` 和行数。行函数得到条目。`ListState` 以前保存的东西变成了列表返回的元素的方法：`.Select(sig)` 和 `.SelectMany(set)`（键的 `*ui.Signal[K]` 和 `*ui.Set[K]`，取代 `ListState.Selection` 和 `ui.Selection[K]`）、`.FollowEnd()`、`.FollowAnimation(a)`、`.MoveAnimation(a)`、`.RowHeight(h)`、`.Reorder(fn)` 和 `.EndReached(fn)`。`el.ItemKey(fn)` 变成键函数，`el.Selection(sel)` 变成 `.Select` 或 `.SelectMany`，`RowWidth` 和 `ScrollWith` 是列表的方法，`ListState.Choose(row)` 变成对传给 `.Select` 的信号调用 `Set`。
+`ui.List`、`ui.Table`、`ui.OutlineTable`、`ui.Tree` 和 `ui.GridView` 与 `ui.For` 一样，接收条目本身（切片，或切片的函数、信号或记忆值）和一个键函数，取代 `ListState` 和行数。行函数得到条目。`ListState` 以前保存的东西变成了列表返回的元素的方法：`.Select(sig)` 和 `.SelectMany(set)`（键的 `*ui.Signal[K]` 和 `*ui.Set[K]`，取代 `ListState.Selection` 和 `ui.Selection[K]`）、`.FollowEnd()`、`.FollowAnimation(a)`、`.MoveAnimation(a)`、`.KeepOffset(v)`、`.RowHeight(h)`、`.Reorder(fn)` 和 `.EndReached(fn)`。`el.ItemKey(fn)` 变成键函数，`el.Selection(sel)` 变成 `.Select` 或 `.SelectMany`，`RowWidth` 和 `ScrollWith` 是列表的方法，`ListState.Choose(row)` 变成对传给 `.Select` 的信号调用 `Set`。
 
 ```go
 // Pre-1.0

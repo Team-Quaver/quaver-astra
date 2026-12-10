@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"math"
 	"unicode/utf16"
 	"unsafe"
 
@@ -18,8 +19,17 @@ const (
 	wmImeRequest              = 0x0288
 	imrReconvertString        = 0x0004
 	imrConfirmReconvertString = 0x0005
+	imrQueryCharPosition      = 0x0006
 	imrDocumentFeed           = 0x0007
 )
+
+// imeCharPosition is IMECHARPOSITION. At and Document are in screen pixels.
+type imeCharPosition struct {
+	Size, CharPos uint32
+	At            point
+	LineHeight    uint32
+	Document      rect
+}
 
 // reconvertString is RECONVERTSTRING, which the string follows in memory.
 // Lengths count UTF-16 units; offsets, bytes from the string's start.
@@ -31,6 +41,9 @@ type reconvertString struct {
 func (s *surface) imeRequest(wp, lp uintptr) uintptr {
 	if !s.input.Active {
 		return 0
+	}
+	if wp == imrQueryCharPosition {
+		return s.imePosition((*imeCharPosition)(native(lp)))
 	}
 	units := utf16Units(s.input.Text)
 	var context platform.TextContext
@@ -73,6 +86,59 @@ func (s *surface) imeRequest(wp, lp uintptr) uintptr {
 	}
 	return 0
 }
+
+func (s *surface) imePosition(p *imeCharPosition) uintptr {
+	if p == nil || p.Size < uint32(unsafe.Sizeof(*p)) {
+		return 0
+	}
+	bounds, ok := s.imeCharBounds(p.CharPos)
+	if !ok {
+		return 0
+	}
+	var origin point
+	if ok, _, _ := procClientToScreen.Call(s.hwnd, uintptr(unsafe.Pointer(&origin))); ok == 0 {
+		return 0
+	}
+	var client rect
+	if ok, _, _ := procGetClientRect.Call(s.hwnd, uintptr(unsafe.Pointer(&client))); ok == 0 {
+		return 0
+	}
+	p.fill(bounds, s.dpi(), origin, client)
+	return 1
+}
+
+func (s *surface) imeCharBounds(offset uint32) (platform.RectF, bool) {
+	if c := s.input.Client; c != nil {
+		if marked, ok := c.MarkedRange(); ok {
+			at := marked.Start + min(int(offset), marked.End-marked.Start)
+			if bounds, _, ok := c.BoundsForRange(platform.TextRange{Start: at, End: at}); ok {
+				return bounds, true
+			}
+		}
+	}
+	return s.caret, s.caret != (platform.RectF{})
+}
+
+func (p *imeCharPosition) fill(bounds platform.RectF, dpi int, origin point, client rect) {
+	at, height := imeCaretPixels(bounds, dpi)
+	p.At = point{origin.X + at.X, origin.Y + at.Y}
+	p.LineHeight = uint32(height)
+	p.Document = rect{client.Left + origin.X, client.Top + origin.Y, client.Right + origin.X, client.Bottom + origin.Y}
+}
+
+func imeCaretPixels(caret platform.RectF, dpi int) (point, int32) {
+	return point{imePixel(caret.X, dpi), imePixel(caret.Y, dpi)}, max(1, imePixel(caret.H, dpi))
+}
+
+func imePixel(dip float64, dpi int) int32 {
+	return int32(math.Round(dip * float64(dpi) / 96))
+}
+
+// imeCandidateMask includes list 0 even before the IME opens a list.
+func imeCandidateMask(open uint32) uint32 { return open&0xf | 1 }
+
+// imeCursor clamps the IMM's signed LONG, whose error codes are negative.
+func imeCursor(raw uintptr, length int) int { return max(0, min(int(int32(raw)), length)) }
 
 // composed sends what an input method composed or committed, in place of
 // the text it reconverts, if any.

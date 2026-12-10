@@ -159,7 +159,7 @@ func cellMarkdown(runs []Run) string {
 	out := make([]string, len(lines))
 	for i, l := range lines {
 		var c strings.Builder
-		writeMarkdownRuns(&c, l)
+		writeMarkdownRuns(&c, l, inLine)
 		out[i] = strings.ReplaceAll(c.String(), "|", "\\|")
 	}
 	return strings.Join(out, "<br>")

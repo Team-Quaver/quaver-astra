@@ -19,9 +19,13 @@ import (
 
 // Menu is a menu being built, by the function given to ContextMenu,
 // PopoverMenu, Element.Menu, MenuButton or PopoverMenuButton. The function
-// runs each time the menu opens, reading the app's state as it is then
-// (without following it); its items show in the order it adds them, and
-// what they do is their OnClick:
+// runs each time the menu opens, reading the app's state as it is then;
+// its items show in the order it adds them, and what they do is their
+// OnClick. A menu drawn in the window follows the signals the function
+// reads with Get while it shows: the function runs again as they change,
+// and the rows of the items at the top that stay the same are kept, with
+// what their Content holds, as a field filtering the items after it. The
+// system's menus do not change as they show:
 //
 //	row.ContextMenu(func(m *ui.Menu) {
 //		m.Item("Open").Shortcut(ui.Cmd, ui.KeyO).OnClick(app.open)
@@ -316,7 +320,7 @@ func (it *MenuItem) OnHighlight(fn func(on bool)) *MenuItem {
 // Content makes what the item shows in place of its label and subtitle in
 // the menus drawn in the window: fn makes the children of a column
 // between the item's mark and icon and its Trailing text and shortcut,
-// once as the menu opens. Text in it takes the color of the item's label,
+// once as the menu opens, and again only as its row is made anew (Menu). Text in it takes the color of the item's label,
 // which changes with the highlight; content tells it too. The item keeps
 // its label: assistive technology reads it as the item's name, the
 // letters typed go to it, and the system's menus show it, without the
@@ -654,9 +658,33 @@ func (t *menuTrigger) show(p Point, keys bool) {
 		return
 	}
 	e := el.c.e
-	m := &Menu{e: e, owner: id}
-	reactive.Untrack(func() struct{} { t.build(m); return struct{}{} })
+	// The menu is built following what build reads: a menu drawn in the
+	// window shows its items anew as that changes (update), as a filter
+	// typed in a field of an item's content leaves fewer items after it.
+	// follow goes with the menu; the system's menus, which do not change
+	// as they show, go on without it.
+	follow := reactive.NewRoot()
+	var m *Menu
+	var dm *drawnMenu
+	follow.Run(func() {
+		reactive.NewWatch(func() *Menu {
+			defer el.c.enter()()
+			m := &Menu{e: e, owner: id}
+			t.build(m)
+			return m
+		}, func(next, _ *Menu) {
+			defer el.c.enter()()
+			if m == nil {
+				m = next
+				return
+			}
+			if dm != nil && dm.l.open {
+				dm.update(t.dress(next))
+			}
+		}, nil)
+	})
 	if len(m.items) == 0 {
+		follow.Dispose()
 		// Nothing to show: an Open the app set says so.
 		if t.open.Peek() {
 			t.open.Set(false)
@@ -692,6 +720,7 @@ func (t *menuTrigger) show(p Point, keys bool) {
 				e.handle(byID[n-1].onClick)
 			}
 		}) {
+			follow.Dispose()
 			return
 		}
 	}
@@ -700,7 +729,8 @@ func (t *menuTrigger) show(p Point, keys bool) {
 		o.close()
 	}
 	e.menuOpen = t
-	dm := &drawnMenu{c: el.c, m: m, closed: func() {
+	dm = &drawnMenu{c: el.c, m: m, closed: func() {
+		follow.Dispose()
 		t.dm = nil
 		if o, _ := e.menuOpen.(*menuTrigger); o == t {
 			e.menuOpen = nil
@@ -715,19 +745,8 @@ func (t *menuTrigger) show(p Point, keys bool) {
 		dm.l.anchor, dm.l.place = id, Placement{Offset: 4}
 		if o := t.opts; o != nil {
 			dm.l.place = o.Placement
-			if o.Panel != (style.Attr{}) {
-				m.style, m.styled = style.Of(o.Panel, m.style), true
-				for _, it := range m.items {
-					it.sub.panelStyle(o.Panel)
-				}
-			}
-			if o.Item != (style.Attr{}) {
-				m.item(o.Item)
-			}
-			if o.Separator != (style.Attr{}) {
-				m.separator(o.Separator)
-			}
 		}
+		t.dress(m)
 	} else {
 		// At the point, going with the element it opened on.
 		dm.l.at = Rect{p.X, p.Y, 0, 0}
@@ -741,6 +760,27 @@ func (t *menuTrigger) show(p Point, keys bool) {
 		// item chooses it.
 		e.menuRelease = dm.releaseFrom(p)
 	}
+}
+
+// dress gives m the look of a PopoverMenuButton's options, and returns it.
+func (t *menuTrigger) dress(m *Menu) *Menu {
+	o := t.opts
+	if !t.button || o == nil {
+		return m
+	}
+	if o.Panel != (style.Attr{}) {
+		m.style, m.styled = style.Of(o.Panel, m.style), true
+		for _, it := range m.items {
+			it.sub.panelStyle(o.Panel)
+		}
+	}
+	if o.Item != (style.Attr{}) {
+		m.item(o.Item)
+	}
+	if o.Separator != (style.Attr{}) {
+		m.separator(o.Separator)
+	}
+	return m
 }
 
 // showsSelection reports whether the selection of id shows: while it has
@@ -824,8 +864,13 @@ type drawnMenu struct {
 	name    string
 	typed   string
 	typedAt time.Time
-	// rowsOwner owns what the rows bind, made anew with them (setMenu).
-	rowsOwner *reactive.Owner
+	// sel follows hi for the rows. made are the nodes of the items' rows
+	// and separators, in order, each with the owner of what it binds;
+	// marks and icons say whether the rows have room for a mark and for
+	// an icon, which every row lines up with.
+	sel          *Selector[int]
+	made         []menuRow
+	marks, icons bool
 	// closed runs once the menu closed, chose with the item chosen.
 	closed func()
 	chose  func(it *MenuItem)
@@ -887,8 +932,14 @@ func (dm *drawnMenu) build() {
 			}
 		})
 	}
-	reactive.OnCleanup(func() { dm.rowsOwner.Dispose() })
-	dm.buildRows()
+	dm.sel = NewSelector[int](dm.hi)
+	reactive.OnCleanup(func() {
+		for _, r := range dm.made {
+			r.owner.Dispose()
+		}
+		dm.made = nil
+	})
+	dm.buildRows(0)
 }
 
 // maxWidth is the widest the menu is drawn: its MaxWidth, or that of the
@@ -905,8 +956,7 @@ func (dm *drawnMenu) maxWidth() float32 {
 // setMenu shows the items of m in place of those showing, with item hi
 // highlighted, as a combobox's options follow what is typed.
 func (dm *drawnMenu) setMenu(m *Menu, hi int) {
-	dm.rowsOwner.Dispose()
-	dm.c.e.clearGroup(dm.panel.id)
+	dm.removeRows(0)
 	if old := dm.hi.Peek(); hi < 0 && old >= 0 && old < len(dm.m.items) && dm.m.items[old].id != "" {
 		// The highlight stays on the item of its ID.
 		id := dm.m.items[old].id
@@ -920,161 +970,275 @@ func (dm *drawnMenu) setMenu(m *Menu, hi int) {
 	dm.m = m
 	dm.hi.Set(hi)
 	dm.tell(hi, true)
-	dm.buildRows()
+	dm.buildRows(0)
 	if hi >= 0 {
 		dm.setHi(hi, true)
 	}
 }
 
-// buildRows makes the rows of the menu's items.
-func (dm *drawnMenu) buildRows() {
-	dm.rowsOwner = reactive.NewRoot()
-	dm.rowsOwner.Run(func() { dm.c.in(dm.panel.id, 0, dm.rowsIn) })
+// update shows the items of m, the menu's build run again as what it
+// read changed, as a filter typed in a field of an item's content leaves
+// fewer items after it. The rows of the items at the top that did not
+// change stay, with what their content holds (the field, its text and
+// its focus); those after them are made anew. The highlight stays on its
+// item where it stayed, else goes to the item of its ID, or to the item
+// now in its place; and the focus, on a row made anew, goes with it.
+func (dm *drawnMenu) update(m *Menu) {
+	if len(m.items) == 0 {
+		// Nothing left to show.
+		dm.close()
+		return
+	}
+	old := dm.m
+	// The menu keeps the look it opened with, as its panel does: its
+	// styles and its width.
+	m.maxWidth, m.maxSet, m.style, m.styled = old.maxWidth, old.maxSet, old.style, old.styled
+	m.itemStyle, m.itemStyled, m.sepStyle, m.sepStyled = old.itemStyle, old.itemStyled, old.sepStyle, old.sepStyled
+	k := 0
+	if marks, icons := menuRoom(m); marks == dm.marks && icons == dm.icons {
+		for k < len(old.items) && k < len(m.items) && sameMenuItem(old.items[k], m.items[k]) {
+			k++
+		}
+	}
+	if dm.sub != nil {
+		if dm.subOf < k {
+			dm.sub.update(m.items[dm.subOf].sub)
+		} else {
+			dm.sub.close()
+		}
+	}
+	e := dm.c.e
+	refocus := false
+	for _, r := range dm.made[min(k, len(dm.made)):] {
+		refocus = refocus || e.focused != 0 && e.inside(e.focused, r.id)
+	}
+	hi := dm.hi.Peek()
+	to := hi
+	if hi >= k {
+		to = -1
+		switch {
+		case hi < len(old.items) && old.items[hi].id != "":
+			for i := k; i < len(m.items); i++ {
+				if m.items[i].id == old.items[hi].id && m.items[i].reached() {
+					to = i
+				}
+			}
+		case hi < len(m.items) && m.items[hi].reached():
+			to = hi
+		}
+	}
+	if to != hi {
+		dm.tell(hi, false)
+	}
+	dm.removeRows(k)
+	dm.m = m
+	dm.buildRows(k)
+	if to != hi {
+		dm.hi.Set(to)
+		dm.tell(to, true)
+	}
+	if refocus {
+		if to >= 0 && dm.rows[to] != 0 {
+			e.setFocus(dm.rows[to], e.focusVisible)
+		} else {
+			e.setFocus(dm.panel.id, false)
+		}
+	}
 }
 
-func (dm *drawnMenu) rowsIn() {
-	c, e := dm.c, dm.c.e
-	sel := NewSelector[int](dm.hi)
-	marks, icons := false, false
-	for _, it := range dm.m.items {
+// sameMenuItem reports whether items a and b show alike: a row made for
+// a stays for b. What they do is read from the menu as it runs, and an
+// item's Content is part of the window, following its own state.
+func sameMenuItem(a, b *MenuItem) bool {
+	return a.label == b.label && a.subtitle == b.subtitle && a.trailing == b.trailing && a.tooltip == b.tooltip &&
+		a.kind == b.kind && a.checked == b.checked && a.disabled == b.disabled && a.danger == b.danger &&
+		a.mods == b.mods && a.key == b.key && a.iconColor == b.iconColor && a.id == b.id && a.command == b.command &&
+		(a.sub == nil) == (b.sub == nil) && (a.content == nil) == (b.content == nil) &&
+		(a.icon == b.icon || a.icon != nil && b.icon != nil && a.icon.Template == b.icon.Template && bytes.Equal(a.icon.PNG, b.icon.PNG))
+}
+
+// menuRoom reports whether the rows of m have room for a mark, some
+// item being a checkbox or a radio, and for an icon, some item having one.
+func menuRoom(m *Menu) (marks, icons bool) {
+	for _, it := range m.items {
 		marks = marks || it.kind == platform.MenuItemCheckbox || it.kind == platform.MenuItemRadio
 		icons = icons || it.icon != nil
 	}
-	dm.rows = make([]nodeID, len(dm.m.items))
-	for i, it := range dm.m.items {
-		if it.kind == platform.MenuItemSeparator {
-			sepStyle := menuSeparatorStyle()
-			if dm.m.sepStyled {
-				sepStyle = style.Of(sepStyle, dm.m.sepStyle)
-			}
-			c.add(kindBox).baseStyle(sepStyle).Role(RoleSeparator)
-			continue
+	return marks, icons
+}
+
+// menuRow is the node of a menu's item or separator, with the owner of
+// what it binds.
+type menuRow struct {
+	id    nodeID
+	owner *reactive.Owner
+}
+
+// removeRows removes the rows of the items from the from-th on.
+func (dm *drawnMenu) removeRows(from int) {
+	e := dm.c.e
+	for i := len(dm.made) - 1; i >= from; i-- {
+		r := dm.made[i]
+		r.owner.Dispose()
+		if g := e.n(r.id); g.flags&flagRemoved == 0 {
+			e.remove(r.id)
 		}
-		rowStyle := menuRowStyle()
-		if dm.m.itemStyled {
-			rowStyle = style.Of(rowStyle, dm.m.itemStyle)
-		}
-		row := c.add(kindBox).baseStyle(rowStyle).Role(dm.role(it)).Label(it.label)
-		if it.id != "" {
-			row.Key(it.id)
-		}
-		row.Focusable().FocusRing(false)
-		dm.rows[i] = row.id
-		x := e.x(row.id)
-		// Assistive technology reads the subtitle, the trailing text and
-		// the tooltip, a line each, as the item's description.
-		var lines []string
-		for _, s := range []string{it.subtitle, it.trailing, it.tooltip} {
-			if s != "" {
-				lines = append(lines, s)
-			}
-		}
-		desc := strings.Join(lines, "\n")
-		if it.tooltip != "" {
-			// The tip shows as the pointer or the keys rest on the item,
-			// one that cannot be chosen too, to say why.
-			row.Tooltip(it.tooltip)
-			if desc != it.tooltip {
-				row.Access(func(n *platform.AccessNode) { n.Description = desc })
-			}
-		} else {
-			x.desc = desc
-		}
-		if it.checked {
-			row.Checked(true)
-		}
-		if it.disabled {
-			// Unavailable, not Disabled: it stays under the pointer for
-			// its tip.
-			row.AccessDisabled(true)
-		}
-		// What assistive technology reads of the system's menus: the
-		// shortcut, and an item opening a submenu, expanded while it
-		// shows.
-		row.KeyShortcuts(it.mods, it.key)
-		if it.sub != nil {
-			x.states |= platform.AccessExpandable
-			expands(row, func() bool { return dm.subAt.Get() == i })
-		}
-		var own style.Attr
-		switch {
-		case it.disabled:
-			// TextMuted is the look of an item that cannot run.
-			own = style.TextColor(style.Palette.TextMuted)
-		case it.danger:
-			own = style.TextColor(style.Palette.Danger)
-		}
-		row.Style(style.Dynamic(func() style.Attr {
-			if sel.Is(i) && it.disabled {
-				// Reached by the keys where menusReachUnavailable.
-				return style.Of(style.Background(style.Palette.SurfaceHover), style.TextColor(style.Palette.TextMuted))
-			}
-			if sel.Is(i) {
-				// Red where it is legible on the highlight, else the
-				// highlight's text color, as red on the default blue is not.
-				if t := c.Theme(); it.danger && legibleOn(t.Danger, t.Accent, t.AccentText) {
-					return style.Of(menuHiStyle(), style.TextColor(style.Palette.Danger))
-				}
-				return menuHiStyle()
-			}
-			return own
-		}))
-		muted := func() style.Attr {
-			// A pale highlight keeps the subtitle, the trailing text, the
-			// keys and the submenu's arrow muted, as they are on the other
-			// rows; on a saturated one TextMuted all but disappears, and
-			// they take the highlight's text.
-			if t := c.Theme(); sel.Is(i) && !it.disabled && !mutedLegibleOn(t.TextMuted, t.Accent, t.AccentText) {
-				return style.TextColor(style.Palette.AccentText)
-			}
-			return mutedStyle()
-		}
-		row.OnHover(func(in bool) {
-			if in {
-				dm.pointerAt(i)
-			}
-		})
-		row.OnClick(func() { dm.activate(i, false) })
-		row.Children(func() {
-			if marks {
-				mark := ""
-				switch {
-				case it.checked && it.kind == platform.MenuItemRadio:
-					mark = "•"
-				case it.checked:
-					mark = "✓"
-				}
-				Text(mark).Style(style.Width(12), style.NoShrink(true))
-			}
-			if icons {
-				dm.icon(it, sel, i)
-			}
-			Column().Style(style.Grow(1)).Children(func() {
-				if it.content != nil {
-					it.content(MenuItemContent{Highlighted: NewMemo(func() bool { return sel.Is(i) }), Disabled: it.disabled})
-					return
-				}
-				lst := style.Attr{}
-				if dm.maxWidth() > 0 {
-					lst = style.SingleLine(true)
-				}
-				Text(it.label).Style(lst)
-				if it.subtitle != "" {
-					size := dm.c.Theme().FontSize - 1
-					Text(it.subtitle).Style(style.Dynamic(func() style.Attr { return style.Of(muted(), lst, style.FontSize(size)) }))
-				}
-			})
-			if it.trailing != "" {
-				Text(it.trailing).Style(style.Dynamic(muted))
-			}
-			if s := shortcutText(it.mods, it.key); s != "" {
-				Text(s).Style(style.Dynamic(muted))
-			}
-			if it.sub != nil {
-				Text("›").Style(style.Dynamic(muted))
-			}
-		})
 	}
+	dm.made = dm.made[:min(from, len(dm.made))]
+	dm.rows = dm.rows[:min(from, len(dm.rows))]
+}
+
+// buildRows makes the rows of the menu's items from the from-th on, after
+// those there are.
+func (dm *drawnMenu) buildRows(from int) {
+	dm.marks, dm.icons = menuRoom(dm.m)
+	for i := from; i < len(dm.m.items); i++ {
+		r := menuRow{owner: reactive.NewRoot()}
+		r.owner.Run(func() { dm.c.in(dm.panel.id, 0, func() { r.id = dm.rowIn(i, dm.m.items[i]) }) })
+		dm.made = append(dm.made, r)
+		row := r.id
+		if dm.m.items[i].kind == platform.MenuItemSeparator {
+			row = 0
+		}
+		dm.rows = append(dm.rows, row)
+	}
+}
+
+// rowIn makes the row of item i, it, or its separator, and returns it.
+func (dm *drawnMenu) rowIn(i int, it *MenuItem) nodeID {
+	c, e := dm.c, dm.c.e
+	sel, marks, icons := dm.sel, dm.marks, dm.icons
+	if it.kind == platform.MenuItemSeparator {
+		sepStyle := menuSeparatorStyle()
+		if dm.m.sepStyled {
+			sepStyle = style.Of(sepStyle, dm.m.sepStyle)
+		}
+		return c.add(kindBox).baseStyle(sepStyle).Role(RoleSeparator).id
+	}
+	rowStyle := menuRowStyle()
+	if dm.m.itemStyled {
+		rowStyle = style.Of(rowStyle, dm.m.itemStyle)
+	}
+	row := c.add(kindBox).baseStyle(rowStyle).Role(dm.role(it)).Label(it.label)
+	if it.id != "" {
+		row.Key(it.id)
+	}
+	row.Focusable().FocusRing(false)
+	x := e.x(row.id)
+	// Assistive technology reads the subtitle, the trailing text and
+	// the tooltip, a line each, as the item's description.
+	var lines []string
+	for _, s := range []string{it.subtitle, it.trailing, it.tooltip} {
+		if s != "" {
+			lines = append(lines, s)
+		}
+	}
+	desc := strings.Join(lines, "\n")
+	if it.tooltip != "" {
+		// The tip shows as the pointer or the keys rest on the item,
+		// one that cannot be chosen too, to say why.
+		row.Tooltip(it.tooltip)
+		if desc != it.tooltip {
+			row.Access(func(n *platform.AccessNode) { n.Description = desc })
+		}
+	} else {
+		x.desc = desc
+	}
+	if it.checked {
+		row.Checked(true)
+	}
+	if it.disabled {
+		// Unavailable, not Disabled: it stays under the pointer for
+		// its tip.
+		row.AccessDisabled(true)
+	}
+	// What assistive technology reads of the system's menus: the
+	// shortcut, and an item opening a submenu, expanded while it
+	// shows.
+	row.KeyShortcuts(it.mods, it.key)
+	if it.sub != nil {
+		x.states |= platform.AccessExpandable
+		expands(row, func() bool { return dm.subAt.Get() == i })
+	}
+	var own style.Attr
+	switch {
+	case it.disabled:
+		// TextMuted is the look of an item that cannot run.
+		own = style.TextColor(style.Palette.TextMuted)
+	case it.danger:
+		own = style.TextColor(style.Palette.Danger)
+	}
+	row.Style(style.Dynamic(func() style.Attr {
+		if sel.Is(i) && it.disabled {
+			// Reached by the keys where menusReachUnavailable.
+			return style.Of(style.Background(style.Palette.SurfaceHover), style.TextColor(style.Palette.TextMuted))
+		}
+		if sel.Is(i) {
+			// Red where it is legible on the highlight, else the
+			// highlight's text color, as red on the default blue is not.
+			if t := c.Theme(); it.danger && legibleOn(t.Danger, t.Accent, t.AccentText) {
+				return style.Of(menuHiStyle(), style.TextColor(style.Palette.Danger))
+			}
+			return menuHiStyle()
+		}
+		return own
+	}))
+	muted := func() style.Attr {
+		// A pale highlight keeps the subtitle, the trailing text, the
+		// keys and the submenu's arrow muted, as they are on the other
+		// rows; on a saturated one TextMuted all but disappears, and
+		// they take the highlight's text.
+		if t := c.Theme(); sel.Is(i) && !it.disabled && !mutedLegibleOn(t.TextMuted, t.Accent, t.AccentText) {
+			return style.TextColor(style.Palette.AccentText)
+		}
+		return mutedStyle()
+	}
+	row.OnHover(func(in bool) {
+		if in {
+			dm.pointerAt(i)
+		}
+	})
+	row.OnClick(func() { dm.activate(i, false) })
+	row.Children(func() {
+		if marks {
+			mark := ""
+			switch {
+			case it.checked && it.kind == platform.MenuItemRadio:
+				mark = "•"
+			case it.checked:
+				mark = "✓"
+			}
+			Text(mark).Style(style.Width(12), style.NoShrink(true))
+		}
+		if icons {
+			dm.icon(it, sel, i)
+		}
+		Column().Style(style.Grow(1)).Children(func() {
+			if it.content != nil {
+				it.content(MenuItemContent{Highlighted: NewMemo(func() bool { return sel.Is(i) }), Disabled: it.disabled})
+				return
+			}
+			lst := style.Attr{}
+			if dm.maxWidth() > 0 {
+				lst = style.SingleLine(true)
+			}
+			Text(it.label).Style(lst)
+			if it.subtitle != "" {
+				size := dm.c.Theme().FontSize - 1
+				Text(it.subtitle).Style(style.Dynamic(func() style.Attr { return style.Of(muted(), lst, style.FontSize(size)) }))
+			}
+		})
+		if it.trailing != "" {
+			Text(it.trailing).Style(style.Dynamic(muted))
+		}
+		if s := shortcutText(it.mods, it.key); s != "" {
+			Text(s).Style(style.Dynamic(muted))
+		}
+		if it.sub != nil {
+			Text("›").Style(style.Dynamic(muted))
+		}
+	})
+	return row.id
 }
 
 // icon makes the icon of an item, or the room of one in a menu where

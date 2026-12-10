@@ -207,24 +207,25 @@ func (a *App) loadToplistPage(st *toplistState, id int64, page int) {
 	}()
 }
 
-// toplistGrid 与歌单网格同宽同节奏，只是落地页换成榜单详情。
+// toplistGrid 是榜单卡片的自适应网格，和歌单网格同一套 auto-fill 轨道，
+// 只是卡片落地页换成榜单详情。列数与卡宽由引擎在布局期算，缩放窗口、队列
+// 停靠栏开合都只触发重排，不需要应用重建视图。
 func (a *App) toplistGrid(lists []backend.ToplistSummary) {
-	a.toplistGridWidth(a.contentWidth(24), lists)
-}
-
-// toplistGridWidth 按页面内容区宽度排榜单卡片，和歌单网格共用卡宽算法。
-func (a *App) toplistGridWidth(width float32, lists []backend.ToplistSummary) {
-	cardWidth := playlistGridCardWidth(width)
-	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.GapX(playlistGridGapX), s.GapY(24), s.Align(s.Start)).Children(func() {
+	ui.Box().Style(
+		s.Width(s.Fill),
+		s.Columns(s.RepeatAutoFill(s.Fr(1).Min(playlistCardMinW))),
+		s.GapX(playlistGridGapX),
+		s.GapY(playlistGridGapY),
+	).Children(func() {
 		for i := range lists {
-			a.toplistCard(cardWidth, lists[i])
+			a.toplistCard(lists[i])
 		}
 	})
 }
 
-func (a *App) toplistCard(width float32, pl backend.ToplistSummary) {
+func (a *App) toplistCard(pl backend.ToplistSummary) {
 	art := a.Covers.Get(pl.Picurl, a.invalidate)
-	card := ui.Column().Style(s.Width(width), s.NoShrink(true), s.Gap(7)).Label(pl.Title).Group()
+	card := ui.Column().Style(s.NoShrink(true), s.Gap(7)).Label(pl.Title).Group()
 	card.Children(func() {
 		box := ui.Box().Style(s.Width(s.Fill), s.AspectRatio(1), s.Overflow(s.Clip), s.Radius(10), s.Background(s.Palette.SurfaceHover), s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.9))), hoverFade)
 		box.Children(func() {

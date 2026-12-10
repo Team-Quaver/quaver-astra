@@ -31,7 +31,30 @@ func (w *Window) bridgeScript() string {
 		Locale:   App.Locale(),
 		Dir:      appDir(),
 		Fit:      w.fitLimits(),
+		IPC:      ipcConfig(),
 	})
+}
+
+// fetchIPC tells whether the bridge posts its messages with fetch
+// (bridge.IPC) rather than to the script message handler, which the
+// backend says: older WebKit on macOS turns the body of every script
+// message into an Objective-C object with JavaScriptCore on the main
+// thread, whose garbage collector can then catch that thread running Go
+// code, on a stack it does not expect, and crash the app (#3131).
+var fetchIPC = func() bool {
+	b, ok := backend().(interface{ BridgeFetch() bool })
+	return ok && b.BridgeFetch()
+}
+
+// ipcConfig returns where the bridge posts its messages with fetch, or
+// nil where it posts them to the script message handler.
+func ipcConfig() *bridge.IPC {
+	if !fetchIPC() {
+		return nil
+	}
+	schemes := Protocol.schemes()
+	slices.Sort(schemes)
+	return &bridge.IPC{Schemes: schemes, Path: bridge.IPCPath, Origin: frontendScheme + "://localhost"}
 }
 
 // fitLimits returns the limits of the size of a window that takes its

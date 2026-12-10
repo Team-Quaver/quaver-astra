@@ -68,7 +68,7 @@ func Toolbar(fn func()) Element {
 	// control: the groups inside it are part of it.
 	el := c.add(kindBox).baseStyle(l.toolbarStyle).Role(RoleToolbar).FocusGroup(Horizontal)
 	id := el.id
-	tb := &toolbar{e: e, id: id}
+	tb := &toolbar{c: c, e: e, id: id}
 	el.Children(func() {
 		fn()
 		tb.more = buttonBase(c).baseStyle(buttonStyle.get(), l.more).Label(l10n.More).Menu(tb.menu)
@@ -76,53 +76,13 @@ func Toolbar(fn func()) Element {
 		e.n(tb.more.id).flags |= flagHidden
 	})
 	e.x(id).widget = tb
-	// The buttons fn made lose their face, under what the app styled.
-	var split uint32
-	if splitLooksMade != nil {
-		split = e.styles.styleID(splitLooksMade.group)
+	// The buttons fn made lose their face, under what the app styled,
+	// those hidden too, which may show later, and those a Show, For or
+	// Dynamic in it makes later.
+	tb.flatten(id)
+	if e.madeIn == nil {
+		e.madeIn = toolbarMadeIn(e)
 	}
-	e.eachShown(id, func(n nodeID) {
-		nd := e.n(n)
-		var flat style.Attr
-		switch x := e.ext[n]; {
-		case split != 0 && nd.base == split:
-			flat = l.splitFlat
-			// Its line shows with its face, and its segments, without the
-			// group's border, round as a button and a shade darker under
-			// the pointer; the action is as narrow as a toolbar's buttons.
-			Element{c: c, id: n, gen: nd.gen}.Group()
-			lead, trail := segmentCorners(e, n, 6)
-			for s := nd.first; s != 0; s = e.n(s).next {
-				sn := e.n(s)
-				look := l.splitLine
-				if sx := e.ext[s]; sx != nil && sx.role == RoleButton {
-					look = style.Of(l.splitSegment, trail)
-					if s == nd.first {
-						look = style.Of(l.splitSegment, lead, l.toolbarPad)
-					}
-				}
-				sn.base = e.styles.with(sn.base, look)
-				// The app's style over the toolbar's look.
-				e.setStyle(s, e.composeStyle(s))
-			}
-		case x == nil || x.role != RoleButton && x.role != RoleMenuButton || e.styles.get(nd.base).Background != style.Palette.Surface:
-			return
-		default:
-			flat = l.toolbarFlat
-			if p := e.styles.get(nd.base).Padding; p.Top == buttonPadY && p.Bottom == buttonPadY && p.Left == buttonPadX && p.Right == buttonPadX {
-				flat = style.Of(flat, l.toolbarPad)
-			}
-		}
-		f := e.styles.with(nd.base, flat)
-		styled := nd.style != nd.base
-		nd.base = f
-		if styled {
-			// The app's style over the toolbar's look.
-			e.setStyle(n, e.composeStyle(n))
-		} else {
-			e.setStyle(n, f)
-		}
-	})
 	el.OnKey(func(k KeyEvent) bool {
 		if k.Key == KeyTab && k.Mods&^Shift == 0 {
 			e.focusPast(id, k.Mods&Shift != 0)
@@ -169,10 +129,78 @@ func Toolbar(fn func()) Element {
 // toolbar is what a Toolbar keeps: its overflow button, more, and the
 // controls it hid, over, as they did not fit.
 type toolbar struct {
+	c    *Context
 	e    *engine
 	id   nodeID
 	more Element
 	over []hid
+}
+
+// toolbarMadeIn returns what flattens the buttons a Show, For or Dynamic
+// makes anew in a toolbar (engine.madeIn).
+func toolbarMadeIn(e *engine) func(nodeID) {
+	return func(group nodeID) {
+		for p := e.n(group).parent; p != 0; p = e.n(p).parent {
+			if x := e.ext[p]; x != nil {
+				if tb, ok := x.widget.(*toolbar); ok {
+					tb.flatten(group)
+					return
+				}
+			}
+		}
+	}
+}
+
+// flatten takes the face off the buttons and split buttons in top, as
+// the toolbar's look, under what the app styled.
+func (tb *toolbar) flatten(top nodeID) {
+	c, e, l := tb.c, tb.e, toolbarLooksOf()
+	var split uint32
+	if splitLooksMade != nil {
+		split = e.styles.styleID(splitLooksMade.group)
+	}
+	e.eachIn(top, func(n nodeID) {
+		nd := e.n(n)
+		var flat style.Attr
+		switch x := e.ext[n]; {
+		case split != 0 && nd.base == split:
+			flat = l.splitFlat
+			// Its line shows with its face, and its segments, without the
+			// group's border, round as a button and a shade darker under
+			// the pointer; the action is as narrow as a toolbar's buttons.
+			Element{c: c, id: n, gen: nd.gen}.Group()
+			lead, trail := segmentCorners(e, n, 6)
+			for s := nd.first; s != 0; s = e.n(s).next {
+				sn := e.n(s)
+				look := l.splitLine
+				if sx := e.ext[s]; sx != nil && sx.role == RoleButton {
+					look = style.Of(l.splitSegment, trail)
+					if s == nd.first {
+						look = style.Of(l.splitSegment, lead, l.toolbarPad)
+					}
+				}
+				sn.base = e.styles.with(sn.base, look)
+				// The app's style over the toolbar's look.
+				e.setStyle(s, e.composeStyle(s))
+			}
+		case x == nil || x.role != RoleButton && x.role != RoleMenuButton || e.styles.get(nd.base).Background != style.Palette.Surface:
+			return
+		default:
+			flat = l.toolbarFlat
+			if p := e.styles.get(nd.base).Padding; p.Top == buttonPadY && p.Bottom == buttonPadY && p.Left == buttonPadX && p.Right == buttonPadX {
+				flat = style.Of(flat, l.toolbarPad)
+			}
+		}
+		f := e.styles.with(nd.base, flat)
+		styled := nd.style != nd.base
+		nd.base = f
+		if styled {
+			// The app's style over the toolbar's look.
+			e.setStyle(n, e.composeStyle(n))
+		} else {
+			e.setStyle(n, f)
+		}
+	})
 }
 
 // hid is a control a toolbar hid: its node and the node's generation.

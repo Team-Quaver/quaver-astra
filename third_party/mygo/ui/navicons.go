@@ -205,6 +205,16 @@ func (e *engine) eachShown(id nodeID, fn func(nodeID)) {
 	}
 }
 
+// eachIn calls fn with id and the elements inside it, in tree order,
+// those hidden too: what a widget restyles as it is made, as a toolbar
+// its buttons, which may show later.
+func (e *engine) eachIn(id nodeID, fn func(nodeID)) {
+	fn(id)
+	for c := e.n(id).first; c != 0; c = e.n(c).next {
+		e.eachIn(c, fn)
+	}
+}
+
 // disabledIn reports whether id or an ancestor up to top is disabled.
 func (e *engine) disabledIn(id, top nodeID) bool {
 	for ; id != 0; id = e.n(id).parent {

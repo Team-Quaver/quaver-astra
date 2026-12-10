@@ -9,17 +9,35 @@
 
 package dev.mygo
 
+import android.app.Activity
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
+import android.os.Build
+import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.view.ContextThemeWrapper
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.bottomnavigation.BottomNavigationView
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.bottomsheet.BottomSheetDragHandleView
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.color.DynamicColors
+import com.google.android.material.shape.CornerFamily
+import com.google.android.material.shape.MaterialShapeDrawable
+import com.google.android.material.shape.ShapeAppearanceModel
 
 object Navigation {
     /** A window's page in a stack: its toolbar, when it has one, over it. */
@@ -86,6 +104,9 @@ object Navigation {
 
     private val stacks = HashMap<Long, Stack>() // by window
     val tabs = HashMap<Long, Tabs>()
+    private val sheets = ArrayList<Sheet>()
+    private val sheetByWindow = HashMap<Long, Sheet>()
+    private val sheetByStack = HashMap<Stack, Sheet>()
     private val root get() = HostImpl.root
 
     /**
@@ -198,8 +219,12 @@ object Navigation {
         front(stack)
     }
 
-    /** hide takes a window off the screen: its stack, or the pages above it in its stack. */
+    /** hide takes a window off the screen: its sheet, its stack, or the pages above it in its stack. */
     fun hide(w: HostWindow) {
+        sheetByWindow[w.id]?.let { s ->
+            closeSheetQuietly(s)
+            return
+        }
         val s = stacks[w.id] ?: return
         val i = s.pages.indexOfFirst { it.window === w }
         if (i == 0) {
@@ -386,6 +411,7 @@ object Navigation {
             p.toolbar = t
             barItems[p.window.id]?.let { setBarItems(p.window, it) }
         }
+        for (s in sheets) styleSheetBackground(s)
         insetsChanged()
     }
 
@@ -475,6 +501,7 @@ object Navigation {
      * its toolbar, and the bar of tabs while it is in front of its tab.
      */
     fun backgroundChanged(w: HostWindow) {
+        sheetByWindow[w.id]?.let { styleSheetBackground(it) }
         val s = stacks[w.id] ?: return
         s.pages.firstOrNull { it.window === w }?.toolbar?.setBackgroundColor(w.fill)
         val t = s.tabs ?: return
@@ -520,7 +547,377 @@ object Navigation {
      */
     fun insetsChanged() {
         val b = HostImpl.bars
-        for (s in stacks.values.toSet()) for (p in s.pages) p.toolbar?.inset(b)
+        for (s in stacks.values.toSet()) {
+            val inset = if (s in sheetByStack) Insets.NONE else b
+            for (p in s.pages) p.toolbar?.inset(inset)
+        }
         for (w in HostImpl.windows.values) w.insetsChanged()
+    }
+
+    // Native sheets (Material BottomSheetDialog).
+
+    class Sheet(
+        val window: HostWindow,
+        val stack: Stack,
+        val detents: DoubleArray,
+        val noGrabber: Boolean,
+        val noDismiss: Boolean,
+        val cornerRadius: Double,
+    ) {
+        var dialog: SheetDialog? = null
+        var bars: Insets = Insets.NONE
+        var ime: Insets = Insets.NONE
+        var stateToIndex: Map<Int, Int> = emptyMap()
+        var indexToState: IntArray = IntArray(0)
+        val maxDetent: Double = detents.maxOrNull() ?: 1.0
+        var currentIndex: Int = 0
+        var dismissed = false
+        var suppressDismiss = false
+
+        fun atLargest(): Boolean = (detents.getOrNull(currentIndex) ?: maxDetent) >= maxDetent - 0.005
+    }
+
+    /**
+     * A Material BottomSheetDialog that coordinates vertical scrolling inside
+     * native UI (SurfaceWindow) and WebView with BottomSheetBehavior before
+     * CoordinatorLayout intercepts touch events.
+     */
+    class SheetDialog(context: Context, val sheet: Sheet) : BottomSheetDialog(context) {
+        private var downX = 0f
+        private var downY = 0f
+        private var decided = false
+        private val loc = IntArray(2)
+
+        override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    behavior.isDraggable = true
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    decided = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!decided) {
+                        val dx = ev.rawX - downX
+                        val dy = ev.rawY - downY
+                        val slop = ViewConfiguration.get(context).scaledTouchSlop * 0.75f
+                        if (kotlin.math.hypot(dx.toDouble(), dy.toDouble()) >= slop) {
+                            decided = true
+                            val w = sheet.stack.pages.lastOrNull()?.window
+                            if (w != null && w.view.isShown) {
+                                w.view.getLocationOnScreen(loc)
+                                val inView = downX >= loc[0] && downX <= loc[0] + w.view.width &&
+                                    downY >= loc[1] && downY <= loc[1] + w.view.height
+                                if (inView) {
+                                    when {
+                                        kotlin.math.abs(dx) > kotlin.math.abs(dy) -> behavior.isDraggable = false
+                                        w is SurfaceWindow -> {
+                                            if (dy >= 0 || sheet.atLargest()) {
+                                                val d = HostImpl.density.toDouble()
+                                                val lx = (downX - loc[0]) / d
+                                                val ly = (downY - loc[1]) / d
+                                                val r = Go.ask(Event.scrollsAt(w.id, lx, ly, dy / d))
+                                                if (r != null && ScrollsAtReply(r).taken) {
+                                                    behavior.isDraggable = false
+                                                }
+                                            }
+                                        }
+                                        w is WebWindow -> {
+                                            if ((dy > 0 && w.web.canScrollVertically(-1)) ||
+                                                (dy < 0 && sheet.atLargest() && w.web.canScrollVertically(1))
+                                            ) {
+                                                behavior.isDraggable = false
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val res = super.dispatchTouchEvent(ev)
+                    behavior.isDraggable = true
+                    return res
+                }
+            }
+            return super.dispatchTouchEvent(ev)
+        }
+    }
+
+    /** The top window of the topmost presented sheet, or null when no sheet is open. */
+    fun topSheetWindow(): HostWindow? = sheets.lastOrNull()?.stack?.pages?.lastOrNull()?.window
+
+    private fun sheetOf(w: HostWindow): Sheet? = sheetByWindow[w.id] ?: stacks[w.id]?.let { sheetByStack[it] }
+
+    /** Insets covering a window presented inside a BottomSheetDialog. */
+    fun sheetCovered(w: HostWindow): IntArray? {
+        val s = sheetOf(w) ?: return null
+        val decor = s.dialog?.window?.decorView ?: return IntArray(5)
+        if (decor.width == 0 || decor.height == 0) return IntArray(5)
+        // Walk layout positions up to the dialog's decor view: BottomSheetBehavior
+        // offsets design_bottom_sheet via top, while Navigation.push animates
+        // translationX (which getLocationInWindow would wrongly count as right inset).
+        var x = 0
+        var y = 0
+        var v: View? = w.view
+        while (v != null && v !== decor) {
+            x += v.left
+            y += v.top
+            v = v.parent as? View
+        }
+        val vw = if (w.view.width > 0) w.view.width else decor.width
+        val vh = if (w.view.height > 0) w.view.height else decor.height
+        val top = maxOf(0, s.bars.top - y)
+        val left = maxOf(0, s.bars.left - x)
+        val bottom = maxOf(0, (y + vh) - (decor.height - s.bars.bottom))
+        val right = maxOf(0, (x + vw) - (decor.width - s.bars.right))
+        val ime = maxOf(0, (y + vh) - (decor.height - s.ime.bottom))
+        return intArrayOf(top, left, bottom, right, ime)
+    }
+
+    fun presentSheet(w: HostWindow, detents: DoubleArray, noGrabber: Boolean, noDismiss: Boolean, cornerRadius: Double) {
+        // Detach w from any previous non-sheet stack if needed.
+        stacks[w.id]?.let { old ->
+            if (old.tabs == null && old !in sheetByStack) {
+                root.removeView(old)
+                arrange()
+            }
+            stacks.remove(w.id)
+        }
+        val list = if (detents.isEmpty()) doubleArrayOf(1.0) else detents
+        val stack = Stack(w.context)
+        val p = page(w, null, false)
+        stack.pages.add(p)
+        stack.addView(p.view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        stacks[w.id] = stack
+
+        val s = Sheet(w, stack, list, noGrabber, noDismiss, cornerRadius)
+        sheets.add(s)
+        sheetByWindow[w.id] = s
+        sheetByStack[stack] = s
+        HostImpl.activity?.let { openSheetDialog(s, it) }
+    }
+
+    private fun openSheetDialog(s: Sheet, activity: Activity) {
+        val mctx = material(activity)
+        val dialog = SheetDialog(mctx, s)
+        s.dialog = dialog
+        dialog.setCancelable(!s.noDismiss)
+        dialog.setCanceledOnTouchOutside(!s.noDismiss)
+        dialog.dismissWithAnimation = true
+        dialog.window?.let { WindowCompat.setDecorFitsSystemWindows(it, false) }
+
+        val rootH = if (root.height > 0) root.height else activity.resources.displayMetrics.heightPixels
+        val avail = (rootH - HostImpl.bars.top).coerceAtLeast(1)
+
+        // Material's BottomSheetBehavior supports up to 3 resting states:
+        // STATE_COLLAPSED, STATE_HALF_EXPANDED, and STATE_EXPANDED.
+        val sorted = s.detents.withIndex().sortedBy { it.value }
+        val picked = when {
+            sorted.size <= 3 -> sorted
+            else -> listOf(sorted.first(), sorted[sorted.size / 2], sorted.last())
+        }
+
+        val behavior = dialog.behavior
+        behavior.isHideable = !s.noDismiss
+        val containerHeight: Int
+        val stateToIndex = HashMap<Int, Int>()
+        val indexToState = IntArray(s.detents.size)
+
+        when (picked.size) {
+            1 -> {
+                containerHeight = (avail * picked[0].value).toInt().coerceAtLeast(1)
+                behavior.isFitToContents = true
+                behavior.skipCollapsed = true
+                stateToIndex[BottomSheetBehavior.STATE_EXPANDED] = picked[0].index
+                indexToState.fill(BottomSheetBehavior.STATE_EXPANDED)
+            }
+            2 -> {
+                containerHeight = (avail * picked[1].value).toInt().coerceAtLeast(1)
+                behavior.isFitToContents = true
+                behavior.skipCollapsed = false
+                behavior.peekHeight = (avail * picked[0].value).toInt().coerceAtLeast(1)
+                stateToIndex[BottomSheetBehavior.STATE_COLLAPSED] = picked[0].index
+                stateToIndex[BottomSheetBehavior.STATE_EXPANDED] = picked[1].index
+                for (i in s.detents.indices) {
+                    val v = s.detents[i]
+                    indexToState[i] = if (kotlin.math.abs(v - picked[0].value) <= kotlin.math.abs(v - picked[1].value)) {
+                        BottomSheetBehavior.STATE_COLLAPSED
+                    } else {
+                        BottomSheetBehavior.STATE_EXPANDED
+                    }
+                }
+            }
+            else -> {
+                containerHeight = ViewGroup.LayoutParams.MATCH_PARENT
+                behavior.isFitToContents = false
+                behavior.skipCollapsed = false
+                behavior.expandedOffset = (avail * (1.0 - picked[2].value)).toInt().coerceAtLeast(0)
+                behavior.halfExpandedRatio = picked[1].value.toFloat().coerceIn(0.01f, 0.99f)
+                behavior.peekHeight = (avail * picked[0].value).toInt().coerceAtLeast(1)
+                stateToIndex[BottomSheetBehavior.STATE_COLLAPSED] = picked[0].index
+                stateToIndex[BottomSheetBehavior.STATE_HALF_EXPANDED] = picked[1].index
+                stateToIndex[BottomSheetBehavior.STATE_EXPANDED] = picked[2].index
+                for (i in s.detents.indices) {
+                    val v = s.detents[i]
+                    val d0 = kotlin.math.abs(v - picked[0].value)
+                    val d1 = kotlin.math.abs(v - picked[1].value)
+                    val d2 = kotlin.math.abs(v - picked[2].value)
+                    indexToState[i] = when {
+                        d0 <= d1 && d0 <= d2 -> BottomSheetBehavior.STATE_COLLAPSED
+                        d1 <= d2 -> BottomSheetBehavior.STATE_HALF_EXPANDED
+                        else -> BottomSheetBehavior.STATE_EXPANDED
+                    }
+                }
+            }
+        }
+        s.stateToIndex = stateToIndex
+        s.indexToState = indexToState
+
+        (s.stack.parent as? ViewGroup)?.removeView(s.stack)
+        val container = LinearLayout(mctx).apply { orientation = LinearLayout.VERTICAL }
+        if (!s.noGrabber) {
+            val handle = BottomSheetDragHandleView(mctx)
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { gravity = Gravity.CENTER_HORIZONTAL }
+            container.addView(handle, lp)
+        }
+        container.addView(s.stack, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        dialog.setContentView(container, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, containerHeight))
+
+        dialog.findViewById<FrameLayout>(com.google.android.material.R.id.design_bottom_sheet)?.let { sheetView ->
+            sheetView.layoutParams = sheetView.layoutParams.apply { height = containerHeight }
+            if (s.noGrabber && Build.VERSION.SDK_INT >= 33) {
+                sheetView.outlineProvider = ViewOutlineProvider.BACKGROUND
+                sheetView.clipToOutline = true
+            }
+        }
+        styleSheetBackground(s)
+
+        dialog.window?.decorView?.let { decor ->
+            ViewCompat.setOnApplyWindowInsetsListener(decor) { _, insets ->
+                s.bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+                s.ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+                for (p in s.stack.pages) p.window.reportSize()
+                insets
+            }
+        }
+
+        behavior.addBottomSheetCallback(object : BottomSheetBehavior.BottomSheetCallback() {
+            override fun onStateChanged(bottomSheet: View, newState: Int) {
+                for (p in s.stack.pages) p.window.reportSize()
+                val idx = s.stateToIndex[newState] ?: return
+                if (idx != s.currentIndex) {
+                    s.currentIndex = idx
+                    Go.send(Event.sheetDetent(s.window.id, idx.toLong()))
+                }
+            }
+            override fun onSlide(bottomSheet: View, slideOffset: Float) {}
+        })
+
+        dialog.onBackPressedDispatcher.addCallback(dialog, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (s.stack.pages.size > 1) {
+                    pop(s.stack.pages.last().window, true)
+                    return
+                }
+                val top = s.stack.pages.lastOrNull()?.window
+                if (top != null) {
+                    val r = Go.ask(Event.backPressed(top.id))
+                    if (r != null && BackPressedReply(r).handled) return
+                }
+                if (!s.noDismiss) dialog.dismiss()
+            }
+        })
+
+        dialog.setOnShowListener {
+            behavior.state = s.indexToState.getOrElse(s.currentIndex) { BottomSheetBehavior.STATE_EXPANDED }
+            container.post { for (p in s.stack.pages) p.window.reportSize() }
+        }
+
+        dialog.setOnDismissListener {
+            if (s.suppressDismiss || s.dismissed) return@setOnDismissListener
+            finishSheet(s, notify = true)
+        }
+
+        dialog.show()
+    }
+
+    private fun styleSheetBackground(s: Sheet) {
+        val sheetView = s.dialog?.findViewById<FrameLayout>(com.google.android.material.R.id.design_bottom_sheet) ?: return
+        val existing = sheetView.background as? MaterialShapeDrawable
+        val bg = existing ?: MaterialShapeDrawable()
+        if (s.cornerRadius > 0) {
+            val px = (s.cornerRadius * HostImpl.density).toFloat()
+            bg.shapeAppearanceModel = ShapeAppearanceModel.builder()
+                .setTopLeftCorner(CornerFamily.ROUNDED, px)
+                .setTopRightCorner(CornerFamily.ROUNDED, px)
+                .build()
+        }
+        val fill = s.window.fill
+        if (fill != 0) bg.fillColor = ColorStateList.valueOf(fill)
+        if (existing == null) sheetView.background = bg
+    }
+
+    private fun finishSheet(s: Sheet, notify: Boolean) {
+        if (s.dismissed) return
+        s.dismissed = true
+        s.dialog = null
+        sheets.remove(s)
+        sheetByWindow.remove(s.window.id)
+        sheetByStack.remove(s.stack)
+        val pushed = s.stack.pages.drop(1).map { it.window.id }
+        for (p in s.stack.pages) stacks.remove(p.window.id)
+        for (id in pushed) Go.send(Event.popped(id))
+        if (notify) Go.send(Event.sheetDismissed(s.window.id))
+        HostImpl.updateBack()
+    }
+
+    private fun closeSheetQuietly(s: Sheet) {
+        s.suppressDismiss = true
+        val d = s.dialog
+        finishSheet(s, notify = false)
+        d?.dismiss()
+    }
+
+    fun dismissSheet(w: HostWindow, animated: Boolean) {
+        val s = sheetByWindow[w.id] ?: run {
+            Go.send(Event.sheetDismissed(w.id))
+            return
+        }
+        val d = s.dialog
+        if (d == null) {
+            finishSheet(s, notify = true)
+            return
+        }
+        d.dismissWithAnimation = animated
+        d.dismiss()
+    }
+
+    fun setSheetDetent(w: HostWindow, index: Int) {
+        val s = sheetByWindow[w.id] ?: return
+        val state = s.indexToState.getOrNull(index) ?: return
+        s.currentIndex = index
+        s.dialog?.behavior?.state = state
+    }
+
+    /** Temporarily closes sheet dialogs as the Activity goes away, to avoid WindowLeaked. */
+    fun detachActivity() {
+        for (s in sheets) {
+            s.suppressDismiss = true
+            s.dialog?.dismiss()
+            s.dialog = null
+            s.suppressDismiss = false
+        }
+    }
+
+    /** Re-opens any live sheets on a newly created Activity. */
+    fun attachActivity(a: Activity) {
+        for (s in sheets.toList()) {
+            if (!s.dismissed && s.dialog == null) openSheetDialog(s, a)
+        }
     }
 }

@@ -459,7 +459,7 @@ func bindItems[T any, V ListValue[T]](alive func() bool, items V, set func([]T))
 // RowHeight gives every row the height h, which spares measuring them:
 // the way to show millions of rows.
 func (l *ListElement[T, K]) RowHeight(h float32) *ListElement[T, K] {
-	l.v.fixed = max(h, 0)
+	l.v.fixed, l.v.spaced = max(h, 0), 0
 	l.c.e.mark(l.id, dirtyLayout)
 	return l
 }
@@ -648,6 +648,7 @@ func (l *ListElement[T, K]) Reveal(i int, y, h float32) {
 		v := l.v
 		v.held = nil
 		v.want, v.wantPart, v.wantY, v.wantH = i, true, y, h
+		v.takeOver()
 		v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
 	}
 }
@@ -656,7 +657,24 @@ func (l *ListElement[T, K]) Reveal(i int, y, h float32) {
 // wheel does, as far as its rows go, and reports whether it moved: a view
 // that scrolls on its own, as a feed following what comes in.
 func (l *ListElement[T, K]) ScrollBy(dy float32) bool {
-	return l.Valid() && l.v.scrollBy(float64(dy))
+	if !l.Valid() {
+		return false
+	}
+	l.v.takeOver()
+	return l.v.scrollBy(float64(dy))
+}
+
+// KeepOffset keeps the list where it is scrolled as its items change,
+// while v is true, rather than with the item at its top: for rows sorted
+// again as they change, as a process monitor's, which the list would
+// otherwise scroll along with the item at its top, or for a list showing
+// the newest first, kept at its top as new items come above. The state
+// of a row, the choice and the row Shift chooses from still follow their
+// items. v is read as the items change: a signal true only while the
+// list shows its top keeps it there.
+func (l *ListElement[T, K]) KeepOffset[V BoolValue](v V) *ListElement[T, K] {
+	bindBool(v, func(keep bool) { l.v.keepOffset = keep })
+	return l
 }
 
 // Keep makes the rows of the indexes rows returns, and keeps them, whether

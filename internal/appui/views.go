@@ -83,7 +83,7 @@ func (a *App) homeView() {
 	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
 	var items []homeNavItem
 	root.Children(func() {
-		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(24, 28, 30, 28), style.Gap(28)).TrackScroll(scrollState(&st.scroll))
+		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(24, homePagePad, 30, homePagePad), style.Gap(28)).TrackScroll(scrollState(&st.scroll))
 		sv.Children(func() {
 			a.homeHeader()
 
@@ -383,7 +383,7 @@ func (a *App) homeRecommendations(st *homeState) ui.Element {
 	}
 	return ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
 		sectionHeader("推荐歌单", nil)
-		a.playlistGridWidth(a.contentWidth(homePagePad), st.recs)
+		a.playlistGrid(st.recs)
 	})
 }
 
@@ -423,7 +423,7 @@ func (a *App) homeAI(st *homeState) ui.Element {
 			ui.Text("AI 暂时没有生成内容").Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted), style.Padding(16))
 			return
 		}
-		a.playlistGridWidth(a.contentWidth(homePagePad), st.ai)
+		a.playlistGrid(st.ai)
 	})
 }
 
@@ -473,7 +473,7 @@ func (a *App) homeToplists(st *homeState) ui.Element {
 				}
 			})
 		})
-		a.toplistGridWidth(a.contentWidth(homePagePad), st.topGroups[st.topGroup].Toplists)
+		a.toplistGrid(st.topGroups[st.topGroup].Toplists)
 	})
 }
 
@@ -638,73 +638,44 @@ func (a *App) openPlaylistAndPlay(id int64) {
 // homePagePad 是首页内容区的左右内边距。
 const homePagePad = 28
 
-// contentWidth 返回页面内容区在左右内边距之内可用的宽度。
-//
-// ui.Context.Size 给的是窗口内容尺寸，不随队列停靠栏收缩；停靠栏打开时
-// 路由区实际少了 queueDockW，网格必须按收缩后的宽度重新分列，否则卡宽
-// 仍按整窗计算，首行会少一张卡、右侧留下一条空带。
-func (a *App) contentWidth(pad float32) float32 {
-	a.initSignals()
-	c := ui.Current()
-	w := ui.Untrack(func() float32 { return c.Size().Get().Width })
-	if a.queueOpen.Peek() && !a.npOpen.Peek() {
-		w -= queueDockW
-	}
-	if w < 2*pad {
-		return 0
-	}
-	return w - 2*pad
-}
-
-// playlistGrid 是歌单卡片的自适应换行网格。
-//
-// 列数只由最小卡宽决定，卡宽再按整行铺满的结果统一放大；末行数量不足时
-// 仍沿用同一宽度，不会被 flex 拉宽。标题区与元信息区固定高度，单行标题
-// 不会把同排卡片的后续内容顶歪。
+// playlistGrid 是歌单卡片的自适应网格。标题区与元信息区固定高度，单行
+// 标题不会把同排卡片的后续内容顶歪。
 func (a *App) playlistGrid(lists []backend.SonglistSummary, cardMenu ...func(m *ui.Menu, pl backend.SonglistSummary)) {
-	a.playlistGridWidth(a.contentWidth(24), lists, cardMenu...)
-}
-
-// playlistGridWidth 按调用方页面内容区的实际宽度排歌单卡片。
-func (a *App) playlistGridWidth(width float32, lists []backend.SonglistSummary, cardMenu ...func(m *ui.Menu, pl backend.SonglistSummary)) {
-	cardWidth := playlistGridCardWidth(width)
-	ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.GapX(playlistGridGapX), style.GapY(24), style.Align(style.Start)).Children(func() {
+	responsiveGrid(playlistCardMinW, playlistGridGapX, playlistGridGapY, func() {
 		for i := range lists {
-			a.playlistCard(cardWidth, lists[i], cardMenu...)
+			a.playlistCard(lists[i], cardMenu...)
 		}
 	})
 }
 
-// playlistCardWidth 是歌单卡片的最小宽度，也是决定列数的基准。
-//
-// 网格卡片必须跨行保持同宽；如果让最后一行继续 Grow，末行只有两三张时
-// 会把卡片拉宽，看起来就像“后面几张突然变大”。因此这里只用来定列数，
-// 实际卡宽由 playlistGridCardWidth 在整行内均分剩余空间得到。
-const playlistCardWidth = 172
-
-const playlistGridGapX = 18
-
-// playlistGridCardWidth 返回在 width 内铺满一整行的统一卡宽。
-//
-// 列数与固定卡宽换行时相同，余下的宽度均分给每一列，所以宽窗口不会再在
-// 右侧留下接近一张卡的空洞；所有行（包括末行）都只使用这一个宽度。
-func playlistGridCardWidth(width float32) float32 {
-	if width <= 0 {
-		return playlistCardWidth
-	}
-	cols := int((width + playlistGridGapX) / (playlistCardWidth + playlistGridGapX))
-	if cols < 1 {
-		cols = 1
-	}
-	return (width - float32(cols-1)*playlistGridGapX) / float32(cols)
+// responsiveGrid 用引擎原生的 auto-fill 轨道排卡片，等价 CSS 的
+// repeat(auto-fill, minmax(minW, 1fr))：列数与卡宽都在布局期由引擎按网格
+// 实际内容区算，缩放窗口、队列停靠栏开合只触发重排，不再整树重建视图；
+// auto-fill 保留空轨道，末行卡片也不会被拉宽。
+func responsiveGrid(minW, gapX, gapY float32, children func()) {
+	ui.Box().Style(
+		style.Width(style.Fill),
+		style.Columns(style.RepeatAutoFill(style.Fr(1).Min(minW))),
+		style.GapX(gapX),
+		style.GapY(gapY),
+	).Children(children)
 }
+
+// 歌单/榜单/搜索卡片网格的轨道参数：最小卡宽、列间距与行间距。列数与实际
+// 卡宽由引擎的 auto-fill Grid 在布局期算（见 responsiveGrid）：末行保留空
+// 轨道、卡片不会被拉宽，缩放窗口或开合停靠栏都只触发重排，不必重建视图。
+const (
+	playlistCardMinW = 172
+	playlistGridGapX = 18
+	playlistGridGapY = 24
+)
 
 // playlistCard 歌单卡片：封面 1:1，标题单行省略，播放次数紧贴标题下方。
 // 文字区仍用固定高度，保证同排卡片的后续内容不会被长标题顶歪。
 // cardMenu 让调用方给卡片追加右键菜单（如收藏页的「取消收藏」）。
-func (a *App) playlistCard(width float32, pl backend.SonglistSummary, cardMenu ...func(m *ui.Menu, pl backend.SonglistSummary)) {
+func (a *App) playlistCard(pl backend.SonglistSummary, cardMenu ...func(m *ui.Menu, pl backend.SonglistSummary)) {
 	art := a.Covers.Get(pl.Picurl, a.invalidate)
-	card := ui.Column().Style(style.Width(width), style.NoShrink(true), style.Gap(5)).Label(pl.Title)
+	card := ui.Column().Style(style.NoShrink(true), style.Gap(5)).Label(pl.Title)
 	card.Children(func() {
 		box := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Overflow(style.Clip), style.Radius(10), style.Background(style.Palette.SurfaceHover), hoverFade)
 		box.Children(func() {
@@ -1481,14 +1452,13 @@ func (a *App) resetSearch(kw string) {
 // 「加载更多」。歌曲仍走虚拟列表，不套这层滚动容器。
 func (a *App) searchResultGrid(st *searchState, tab int) {
 	sd := st.tabs[tab]
-	cardWidth := searchCardGridWidth(a.contentWidth(24))
 	empty := map[int]string{
 		searchTabSingers:   "没有找到相关歌手",
 		searchTabAlbums:    "没有找到相关专辑",
 		searchTabSonglists: "没有找到相关歌单",
 	}[tab]
 
-	ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
+	ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill), style.Padding(20, 24, 24, 24)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
 			switch tab {
 			case searchTabSingers:
@@ -1496,9 +1466,9 @@ func (a *App) searchResultGrid(st *searchState, tab int) {
 					ui.Text(empty).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(24))
 					return
 				}
-				ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.GapX(searchCardGapX), style.GapY(24), style.Align(style.Start)).Children(func() {
+				responsiveGrid(searchCardMinWidth, searchCardGapX, playlistGridGapY, func() {
 					for i := range sd.singers {
-						a.searchSingerCard(cardWidth, sd.singers[i])
+						a.searchSingerCard(sd.singers[i])
 					}
 				})
 			case searchTabAlbums:
@@ -1506,9 +1476,9 @@ func (a *App) searchResultGrid(st *searchState, tab int) {
 					ui.Text(empty).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(24))
 					return
 				}
-				ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.GapX(searchCardGapX), style.GapY(24), style.Align(style.Start)).Children(func() {
+				responsiveGrid(searchCardMinWidth, searchCardGapX, playlistGridGapY, func() {
 					for i := range sd.albums {
-						a.searchAlbumCard(cardWidth, sd.albums[i])
+						a.searchAlbumCard(sd.albums[i])
 					}
 				})
 			default:
@@ -1531,29 +1501,18 @@ func (a *App) searchResultGrid(st *searchState, tab int) {
 	})
 }
 
-// searchCardGridWidth 与 playlistGridCardWidth 同一算法：先按最小宽度定
-// 列数，再把整行剩余宽度均分给每列，末行也不会突然被拉宽。
-func searchCardGridWidth(width float32) float32 {
-	if width <= 0 {
-		return searchCardMinWidth
-	}
-	cols := int((width + searchCardGapX) / (searchCardMinWidth + searchCardGapX))
-	if cols < 1 {
-		cols = 1
-	}
-	return (width - float32(cols-1)*searchCardGapX) / float32(cols)
-}
-
 // searchSingerCard 歌手卡：圆形头像 + 名称 + 歌曲数，落点是歌手页。
-func (a *App) searchSingerCard(width float32, g backend.SearchSinger) {
+func (a *App) searchSingerCard(g backend.SearchSinger) {
 	name := strings.TrimSpace(stripSearchHighlight(g.Name))
 	if name == "" {
 		name = "歌手"
 	}
 	art := a.Covers.Get(singerPicURL(g.Mid, g.Pic), a.invalidate)
-	card := ui.Column().Style(style.Width(width), style.NoShrink(true), style.Gap(6))
+	card := ui.Column().Style(style.NoShrink(true), style.Gap(6))
 	card.Children(func() {
-		box := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Overflow(style.Clip), style.Radius(width/2), style.Background(style.Palette.SurfaceHover), hoverFade)
+		// 卡宽由 grid 轨道在布局期决定；正方形头像给一个足够大的圆角，
+		// 引擎按边长一半 clamp，视觉仍是正圆。
+		box := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Overflow(style.Clip), style.Radius(999), style.Background(style.Palette.SurfaceHover), hoverFade)
 		box.Children(func() {
 			if art != nil {
 				ui.Image(art).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
@@ -1578,7 +1537,7 @@ func (a *App) searchSingerCard(width float32, g backend.SearchSinger) {
 }
 
 // searchAlbumCard 专辑卡：方形封面 + 名称 + 歌手/发行时间，落点是专辑页。
-func (a *App) searchAlbumCard(width float32, al backend.SearchAlbum) {
+func (a *App) searchAlbumCard(al backend.SearchAlbum) {
 	name := strings.TrimSpace(stripSearchHighlight(al.Name))
 	if name == "" {
 		name = "专辑"
@@ -1591,7 +1550,7 @@ func (a *App) searchAlbumCard(width float32, al backend.SearchAlbum) {
 		pic = coverURL("", al.Mid, 300)
 	}
 	art := a.Covers.Get(pic, a.invalidate)
-	card := ui.Column().Style(style.Width(width), style.NoShrink(true), style.Gap(6))
+	card := ui.Column().Style(style.NoShrink(true), style.Gap(6))
 	card.Children(func() {
 		box := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Overflow(style.Clip), style.Radius(10), style.Background(style.Palette.SurfaceHover), hoverFade)
 		box.Children(func() {

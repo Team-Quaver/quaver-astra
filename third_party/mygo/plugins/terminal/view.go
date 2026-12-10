@@ -48,6 +48,10 @@ import (
 func View(t *Terminal) ui.Element {
 	c := ui.Current()
 	v := t.viewOf(c)
+	// What this view asks frames with. A view made again, as its place in
+	// the layout changes, takes the same state (viewOf) before the old one
+	// is cleaned up: the old one's cleanup must not stop the new one.
+	draw := t.draw.Load()
 	// A terminal's grid is left to right in a right-to-left interface too:
 	// the view places its cells itself.
 	root := ui.Box().BaseStyle(style.Overflow(style.Clip)).Label("Terminal")
@@ -80,10 +84,12 @@ func View(t *Terminal) ui.Element {
 		ui.Dynamic(v.prompt)
 	})
 	ui.OnCleanup(func() {
-		if t.v == v {
-			t.draw.Store(nil)
+		if v.root == root {
+			v.resetPointer()
 		}
-		v.stopTimers()
+		if t.draw.CompareAndSwap(draw, nil) {
+			v.stopTimers()
+		}
 	})
 	v.invalidate()
 	return root
@@ -186,6 +192,7 @@ func (t *Terminal) viewOf(c *ui.Context) *view {
 		t.v = v
 	}
 	v.stopTimers()
+	v.resetPointer()
 	v.c = c
 	v.rows0 = ui.NewSignal(0)
 	v.rowEls = v.rowEls[:0]
@@ -395,6 +402,14 @@ func (v *view) invalidate() {
 		return
 	}
 	v.c.Post(v.refresh)
+}
+
+// resetPointer drops pointer and hover state tied to a single mounted view,
+// whose release or leave event never arrives once its element is removed.
+func (v *view) resetPointer() {
+	v.selecting, v.extending, v.ticking, v.barHeld, v.linkPress = false, false, false, false, false
+	v.reporting = false
+	v.inView, v.overBar, v.barHover = false, false, false
 }
 
 // stopTimers stops what the view waits on.

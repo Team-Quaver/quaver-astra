@@ -27,13 +27,13 @@ which `go tool mygo` runs at the version it pins.
 The CLI is a Go program, which Go runs too, without installing it:
 
 ```sh
-go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.6 init my-app
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.9 init my-app
 ```
 
 `go install` puts `mygo` on your `PATH`:
 
 ```sh
-go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.6
+go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.9
 ```
 
 Either way, building apps needs Go, which compiles them.

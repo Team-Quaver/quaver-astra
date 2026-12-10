@@ -135,6 +135,14 @@ func (o *OutlineTableElement[T, K]) RowHeight(h float32) *OutlineTableElement[T,
 	return o
 }
 
+// KeepOffset keeps the table where it is scrolled as its items change,
+// while v is true, rather than with the item at its top, as a List's
+// KeepOffset does.
+func (o *OutlineTableElement[T, K]) KeepOffset[V BoolValue](v V) *OutlineTableElement[T, K] {
+	o.table.KeepOffset(v)
+	return o
+}
+
 // Style sets the element's style, as Element.Style does.
 func (o *OutlineTableElement[T, K]) Style(attrs ...style.Attr) *OutlineTableElement[T, K] {
 	o.Element.Style(attrs...)

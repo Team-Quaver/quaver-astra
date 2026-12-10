@@ -142,6 +142,101 @@ func TestObserveInputRunsOutermostFirstBeforeTheFocus(t *testing.T) {
 	}
 }
 
+func TestObserveInputSeesNativeCompositionAndCommit(t *testing.T) {
+	value := NewSignal("")
+	readOnly, disabled := NewSignal(false), NewSignal(false)
+	var log []string
+	tt := NewTester(func() {
+		Column().Disabled(disabled).ObserveInput(observed(&log, "outer")).Children(func() {
+			see := observed(&log, "")
+			TextInput(value).ReadOnly(readOnly).AutoFocus().ObserveInput(func(ev InputEvent) {
+				if ev.Kind == InputText && ev.Text == "主题" && value.Peek() != "" {
+					t.Error("the observer ran after the commit")
+				}
+				see(ev)
+			})
+		})
+	}, 300, 100)
+	c := tt.TextInputState().Client
+	if c == nil {
+		t.Fatal("no text input client")
+	}
+	c.SetMarkedText(nil, "zhu'ti", TextInputRange{Start: 6, End: 6})
+	c.ReplaceText(nil, "主题")
+	c.UnmarkText()
+	if want := []string{"outer compose zhu'ti", "compose zhu'ti", "outer compose ", "compose ", "outer text 主题", "text 主题"}; !slices.Equal(log, want) {
+		t.Errorf("native input = %q, want %q", log, want)
+	}
+	if got := value.Peek(); got != "主题" {
+		t.Errorf("committed text = %q, want 主题", got)
+	}
+	log = nil
+	tt.Type("x")
+	if want := []string{"outer text x", "text x"}; !slices.Equal(log, want) {
+		t.Errorf("typed input = %q, want %q", log, want)
+	}
+	log = nil
+	readOnly.Set(true)
+	tt.Frame()
+	c.ReplaceText(nil, "y")
+	readOnly.Set(false)
+	disabled.Set(true)
+	tt.Frame()
+	c.ReplaceText(nil, "z")
+	if got := value.Peek(); got != "主题x" || len(log) != 0 {
+		t.Errorf("read-only or disabled input made %q and was seen as %q", got, log)
+	}
+}
+
+func TestObserveInputSeesNativeUnmark(t *testing.T) {
+	var log []string
+	var carets []int
+	tt := NewTester(func() {
+		see := observed(&log, "")
+		TextArea(NewSignal("")).AutoFocus().ObserveInput(func(ev InputEvent) {
+			see(ev)
+			carets = append(carets, ev.Caret)
+		})
+	}, 300, 100)
+	c := tt.TextInputState().Client
+	if c == nil {
+		t.Fatal("no text input client")
+	}
+	c.SetMarkedText(nil, "zhu", TextInputRange{Start: 3, End: 3})
+	c.SetMarkedText(nil, "😀a", TextInputRange{Start: 2, End: 2})
+	c.UnmarkText()
+	c.UnmarkText()
+	if want := []string{"compose zhu", "compose 😀a", "compose "}; !slices.Equal(log, want) {
+		t.Errorf("native composition = %q, want %q", log, want)
+	}
+	if want := []int{3, 1, 0}; !slices.Equal(carets, want) {
+		t.Errorf("composition carets = %v, want %v", carets, want)
+	}
+}
+
+func TestObserveInputSeesNativeInputOfCustomClient(t *testing.T) {
+	client := &primitiveClient{}
+	var log []string
+	tt := NewTester(func() {
+		Box().TextInputClient(client).AutoFocus().ObserveInput(observed(&log, ""))
+	}, 300, 100)
+	c := tt.TextInputState().Client
+	if c == nil {
+		t.Fatal("no text input client")
+	}
+	c.SetMarkedText(nil, "ni", TextInputRange{Start: 2, End: 2})
+	var composition platform.InputComposition
+	composition.Cancel(c)
+	composition.Replace(c, nil, "你")
+	tt.Type("x")
+	if want := []string{"compose ni", "compose ", "text 你", "text x"}; !slices.Equal(log, want) {
+		t.Errorf("client input = %q, want %q", log, want)
+	}
+	if client.text != "你x" {
+		t.Errorf("client text = %q, want 你x", client.text)
+	}
+}
+
 func TestObserveInputSeesPressesInside(t *testing.T) {
 	var region []string
 	tt := NewTester(func() {
@@ -207,7 +302,7 @@ func TestObserveInputUnusedKeepsNoChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	typeKeyText(tt, KeyA, "a")
-	if st, _ := tt.e.inputs.(*inputState); st != nil && (st.observing != 0 || st.observeWatched) {
-		t.Fatalf("no element observes, yet %d observe, watched %v", st.observing, st.observeWatched)
+	if st, _ := tt.e.inputs.(*inputState); st != nil && (st.observing != 0 || st.observeText != nil) {
+		t.Fatalf("no element observes, yet %d observe, watched %v", st.observing, st.observeText != nil)
 	}
 }

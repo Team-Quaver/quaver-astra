@@ -37,12 +37,13 @@ const lyricFollowDur = 320 * time.Millisecond
 // 停手 3 秒后再缓动回当前句。每次滚动都会续期，所以计的是「停手后」。
 const lyricFollowPause = 3 * time.Second
 
-// lyricFollowPaused 报告此刻是否正处于用户滚动的静默期，或者指针正停在
-// 歌词列表上（悬停与滚动同一口径：用户在读、在找，别把歌词拽走、别糊）。
+// lyricFollowPaused 报告此刻是否正处于「用户自行滚动」后的静默暂停期：
+// 滚轮或拖动滚动条之后的 lyricFollowPause 内，换行不把列表拽走。
+//
+// 指针悬停【不】算暂停：悬停只撤销模糊（见 lyricLineBlur），自动跟随照常
+// 把当前句滚到中心——鼠标放上去可以不糊，但歌词该自己滚还是自己滚，只有
+// 用户真的动手滚了才打断它。
 func (a *App) lyricFollowPaused(now time.Time) bool {
-	if a.npLyricHover {
-		return true
-	}
 	if !a.npFollowPause.IsZero() && now.Before(a.npFollowPause) {
 		return true
 	}
@@ -51,27 +52,35 @@ func (a *App) lyricFollowPaused(now time.Time) bool {
 
 // lyricHover 是歌词列表的 OnHover：指针进/出歌词区。
 //
-// 悬停与滚动同一口径——整片歌词不模糊、换行不把列表拽走；指针移走后再
-// 走一遍 3s 静默期，到期才回到正在播放的那一句、模糊才回来。
+// 悬停只决定模糊——指针停在歌词上时整片不糊（见 lyricLineBlur），方便
+// 阅读；它【不】暂停换行跟随，列表该自动滚到当前句就自动滚。只有用户
+// 自己滚轮 / 拖滚动条才暂停跟随（见 pauseLyricFollow）。移走指针也立即
+// 恢复模糊目标，不再多等一遍静默期：悬停压根没打断跟随，没有要「等回归」
+// 的东西；若用户真滚过，静默期由滚动那一侧自己计着，与悬停无关。
+//
+// 这里【不】重建视图：模糊量是行上的响应式样式，写 npLyricHoverSig 就够。
+// 重建会把指针下面的节点换掉，tooltip 先收再重新计时弹出、悬停底色从零
+// 重新过渡——歌词滚动时行不断从指针下面经过，悬停进出每帧都在发生，整页
+// 重建因此会把 tooltip 与 hover 搅成一片闪烁。
 //
 // 视图重建会换掉悬停节点，旧节点的 OnHover(false) 收不到；这里不靠
 // 「每趟 build 清标记」，而是在列表没建出来的地方显式清（见 lyricColumn），
-// 否则每次重建都会把指针仍在上面的状态清成「已移走」，白白多等 3s。
+// 否则每次重建都会把指针仍在上面的状态清成「已移走」，模糊会错误恢复。
 func (a *App) lyricHover(in bool) {
 	if a.npLyricHover == in {
 		return
 	}
 	a.npLyricHover = in
-	// 进与出都从现在起算一遍静默期：悬停期间由 hover 自己一直压着，
-	// 移走后这 3s 才是真正的「停手后」。
-	a.pauseLyricFollow(ui.Current().Now())
-	a.invalidate()
+	if a.npLyricHoverSig != nil {
+		a.npLyricHoverSig.Set(in)
+	}
 }
 
 // pauseLyricFollow 记下用户刚滚过列表：停掉还在路上的跟随动画，并把恢复
 // 时间推到 now+lyricFollowPause。偏移保持用户滚到的位置，不在这里改。
 func (a *App) pauseLyricFollow(now time.Time) {
 	a.npFollow = lyricFollow{}
+	a.npFollowSettle = false
 	a.npFollowPause = now.Add(lyricFollowPause)
 	a.npFollowPauseWall = time.Now().Add(lyricFollowPause)
 }
@@ -147,23 +156,57 @@ func (a *App) advanceLyricFollow() {
 		a.npScrollSeen, a.npScrollSeenOK = a.npScroll.Y(), true
 		return
 	}
-	m := motion{start: f.start, dur: lyricFollowDur, ease: easePage}
-	k, moving := m.at(now)
-	a.npScroll.ScrollTo(0, f.from+(f.to-f.from)*k)
-	a.npScrollSeen, a.npScrollSeenOK = a.npScroll.Y(), true
-	// 写偏移的这一帧都算「自己滚的」，包括走完的最后一帧：布局可能把
-	// 这次写入再校正一点，下一帧不能把它当成用户滚动。
-	a.npWrote = true
-	if moving {
-		a.animationFrame()
+	// 动画由 npFollowStep 按帧推进：它只往 npScroll 写偏移，视图不重建。
+	// 重建会把滚动容器换成新节点、几何清零，跟随目标会被反复修正；这里
+	// 只负责在重建（比如封面加载完）之后把帧链续上。
+	a.npFollowArm(c)
+}
+
+// npFollowArm 起一条只写滚动偏移的帧链（同时只跑一条）。
+func (a *App) npFollowArm(c *ui.Context) {
+	if a.npFollowStepping {
 		return
 	}
-	f.active = false
-	// 收尾帧的布局把行摆在目标位置；让记录的几何也对上，读当前行
-	// 位置的代码（测试、模糊判断）才不会停在动画开始前的坐标。
-	if a.npRowRect.H > 0 {
-		a.npRowRect.Y = a.npLyricFocusY(a.npListRect) - a.npRowRect.H/2
+	a.npFollowStepping = true
+	c.After(16*time.Millisecond, a.npFollowStep)
+}
+
+// npFollowStep 推进一帧换行跟随：只往持久 ScrollState 写插值偏移，视图不
+// 重建（与 homeScrollStep 同一写法）。走完才重建一次，让记录的行几何与
+// 实际位置对上。
+func (a *App) npFollowStep() {
+	a.npFollowStepping = false
+	f := &a.npFollow
+	c := ui.Current()
+	if a.npFollowSettle {
+		// 落定：布局已经把偏移夹进可滚动范围，行也摆到了目标位置。帧链
+		// 不重建视图，所以「见过的偏移」要在这里对齐到布局后的值——首句/
+		// 末句的目标本来就越界，夹回来的差值不能被当成用户滚动。
+		a.npFollowSettle = false
+		f.active = false
+		a.npScrollSeen, a.npScrollSeenOK = a.npScroll.Y(), true
+		a.npWrote = true
+		if a.npRowRect.H > 0 {
+			a.npRowRect.Y = a.npLyricFocusY(a.npListRect) - a.npRowRect.H/2
+		}
+		a.invalidate()
+		return
 	}
+	if !f.active {
+		return
+	}
+	k, moving := motion{start: f.start, dur: lyricFollowDur, ease: easePage}.at(c.Now())
+	a.npScroll.ScrollTo(0, f.from+(f.to-f.from)*k)
+	// 写偏移的这一帧都算「自己滚的」：布局可能把这次写入再校正一点，下一
+	// 趟 build 不能把它当成用户滚动。
+	a.npWrote = true
+	if moving {
+		a.npFollowArm(c)
+		return
+	}
+	// 再走一帧收尾：等布局把最后一个偏移落下，再对齐记录并重建一次。
+	a.npFollowSettle = true
+	a.npFollowArm(c)
 }
 
 // resetLyricFollowOnSongChange 换曲时把跟随状态清零：上一首的偏移、
@@ -176,6 +219,7 @@ func (a *App) resetLyricFollowOnSongChange(key string) {
 	}
 	a.npSongKey = key
 	a.npFollow = lyricFollow{}
+	a.npFollowSettle = false
 	a.npFollowPause = time.Time{}
 	a.npFollowPauseWall = time.Time{}
 	a.npPauseWake = time.Time{}
@@ -253,14 +297,17 @@ func (a *App) followLyricRowAt(row ui.Element, line int) {
 		f.from = a.npScroll.Y()
 		f.to = to
 		f.start = c.Now()
+		// 动画期间偏移是我们自己写的，且布局会把它夹来夹去：关掉「见过
+		// 的偏移」比对，用户滚动由 OnScroll / 拖动滚动条的回调认出。
+		a.npScrollSeenOK = false
 		// 静默期结束、用户已经滚得很远时，跟着动画走回去会像被硬拽：
 		// 让这一跳淡入，而不是把整页歌词瞬间换掉。
 		if a.npResume {
 			a.npResume, a.npSnapAt = false, c.Now()
 		}
-		// 下一帧由我们自己排：视图不再每帧重建，不排就没人推进这条
-		// 动画（换行后的歌词会停在起点）。
-		a.animationFrame()
+		// 下一帧由我们自己排：帧链只写偏移、不重建视图，不排就没人推进
+		// 这条动画（换行后的歌词会停在起点）。
+		a.npFollowArm(c)
 		return
 	}
 	// 动画已经在跑：只更新这一行的几何（测试与模糊判断要读它），不要

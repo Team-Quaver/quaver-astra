@@ -5,6 +5,7 @@ package mygo
 import (
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"mime"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/egoist/mygo/internal/bridge"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/schemehost"
 )
@@ -112,7 +114,35 @@ func validScheme(s string) bool {
 }
 
 func (h *windowHandler) SchemeRequest(req *platform.SchemeRequest) {
+	if h.w.ipcRequest(req) {
+		return
+	}
 	Protocol.serve(h.w, req)
+}
+
+// ipcRequest takes a batch of messages the bridge posted with fetch
+// (bridge.IPC), a line each with the window's secret, as the script
+// message handler takes them one by one, and reports whether req was one.
+// Other requests to the path, without the secret, go on to the scheme's
+// handler. Main thread only.
+func (w *Window) ipcRequest(req *platform.SchemeRequest) bool {
+	if req.Method != http.MethodPost || req.Body == nil || w.secret == "" {
+		return false
+	}
+	if u, err := url.Parse(req.URL); err != nil || u.Path != bridge.IPCPath {
+		return false
+	}
+	body, _ := io.ReadAll(req.Body)
+	if !strings.HasPrefix(string(body), w.secret) {
+		req.Body = platform.BytesBody(body)
+		return false
+	}
+	for msg := range strings.SplitSeq(string(body), "\n") {
+		w.handleMessage(msg)
+	}
+	req.Responder.Respond(http.StatusNoContent, nil)
+	req.Responder.Finish()
+	return true
 }
 
 // serve runs on the main thread when the webview requests a custom scheme.

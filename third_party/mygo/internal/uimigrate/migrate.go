@@ -515,6 +515,7 @@ func (m *migration) styleName() string {
 // todo leaves a TODO before the statement holding n, or before the
 // declaration holding it when no statement does (a parameter's type).
 func (m *migration) todo(n ast.Node, text string) {
+	text = oneLine(text)
 	stmt := m.statement(n)
 	if stmt == nil {
 		m.declTODO(n, text)
@@ -526,6 +527,34 @@ func (m *migration) todo(n ast.Node, text string) {
 		}
 	}
 	m.todos[stmt] = append(m.todos[stmt], text)
+}
+
+// oneLine folds the lines of the code a TODO quotes, as a func literal
+// printed on several, into one, since a TODO is a line comment:
+// func() float32 {\n\treturn 4\n}() becomes func() float32 { return 4 }(),
+// and the statements of a body are joined with "; ".
+func oneLine(text string) string {
+	if !strings.Contains(text, "\n") {
+		return text
+	}
+	var b strings.Builder
+	for i, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if i > 0 && b.Len() > 0 {
+			prev := b.String()
+			if strings.HasSuffix(prev, "{") || strings.HasSuffix(prev, "(") || strings.HasSuffix(prev, ",") ||
+				strings.HasPrefix(line, "}") || strings.HasPrefix(line, ")") {
+				b.WriteByte(' ')
+			} else {
+				b.WriteString("; ")
+			}
+		}
+		b.WriteString(line)
+	}
+	return b.String()
 }
 
 // todoOnce is todo, once per text in a declaration of the top level.
@@ -1768,7 +1797,11 @@ func (m *migration) partsType(e ast.Expr) string {
 			return t.(*ast.SelectorExpr).Sel.Name
 		}
 	}
-	if name := m.baseRoot(e); strings.HasSuffix(name, "Base") {
+	name := m.baseRoot(e)
+	if t := partsFuncs[name]; t != "" {
+		return t
+	}
+	if strings.HasSuffix(name, "Base") {
 		return strings.TrimSuffix(name, "Base") + "Parts"
 	}
 	return ""
@@ -1877,7 +1910,7 @@ func (m *migration) leftovers() {
 			if root := m.rootName(sel.X); uiNames[root] && !elementFuncs[root] {
 				return true // a value of ui, as ui.Rotation(45).Around(x, y)
 			}
-			if partsMethods[sel.Sel.Name] && strings.HasSuffix(m.baseRoot(sel.X), "Base") {
+			if partsMethods[sel.Sel.Name] && m.partsType(sel.X) != "" {
 				return true // of a base's parts, as TabsParts.Tab
 			}
 			name := sel.Sel.Name

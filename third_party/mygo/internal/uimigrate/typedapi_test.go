@@ -73,6 +73,26 @@ func generateTypedAPI(t *testing.T) []byte {
 			}
 		}
 	}
+	// The functions returning the parts of a base, as *SelectParts[T],
+	// by the name of that type.
+	bases := map[string]string{}
+	for _, name := range ui.Scope().Names() {
+		fn, ok := ui.Scope().Lookup(name).(*types.Func)
+		if !ok || !fn.Exported() {
+			continue
+		}
+		res := fn.Type().(*types.Signature).Results()
+		if res.Len() != 1 {
+			continue
+		}
+		t := res.At(0).Type()
+		if p, ok := t.(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		if n, ok := types.Unalias(t).(*types.Named); ok && n.Obj().Pkg() == ui && strings.HasSuffix(n.Obj().Name(), "Parts") {
+			bases[name] = n.Obj().Name()
+		}
+	}
 	// The methods of the parts the bases return.
 	parts := map[string]bool{}
 	for _, name := range ui.Scope().Names() {
@@ -105,6 +125,11 @@ func generateTypedAPI(t *testing.T) []byte {
 	}
 	b.WriteString("}\n\n")
 	writeSet(&b, "partsMethods are the methods of the parts of 1.0's bases (TabsParts, MenuParts…).", "partsMethods", slices.Sorted(maps.Keys(parts)))
+	b.WriteString("\n// partsFuncs are the functions of ui returning the parts of a base, with\n// the type of those parts: ui.SelectBaseOpen returns a *SelectParts.\nvar partsFuncs = map[string]string{\n")
+	for _, f := range slices.Sorted(maps.Keys(bases)) {
+		fmt.Fprintf(&b, "\t%q: %q,\n", f, bases[f])
+	}
+	b.WriteString("}\n")
 	src, err := format.Source(b.Bytes())
 	if err != nil {
 		t.Fatal(err)

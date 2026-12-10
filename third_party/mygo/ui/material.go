@@ -92,6 +92,11 @@ func (e *engine) setPreferences(pr Preferences) {
 	motion := e.reduceMotion != pr.ReduceMotion
 	e.reduceMotion = pr.ReduceMotion
 	pr.ReduceMotion = false
+	// A drawing reads ReduceMotion as it paints (Painter.ReduceMotion), so
+	// a change of it alone paints again too, as any change did in 0.x.
+	if motion {
+		e.markAll(dirtyPaint)
+	}
 	if pr != e.prefs {
 		e.prefs = pr
 		e.markAll(dirtyPaint)

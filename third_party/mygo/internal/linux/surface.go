@@ -5,6 +5,7 @@ package linux
 import (
 	"image"
 	"log"
+	"math"
 	"sync"
 	"unicode/utf8"
 	"unsafe"
@@ -494,7 +495,36 @@ func (s *surface) snapshot(snap ptr) {
 		return
 	}
 	r := grapheneRect{Width: float32(float64(s.width) / scale), Height: float32(float64(s.height) / scale)}
+	r.X, r.Y = s.pixelGridOffset(scale)
 	gtkSnapshotAppendTexture(snap, s.texture, &r)
+}
+
+// pixelGridOffset returns how far to move the frame, within half a
+// device pixel, for its pixels to land on the surface's: at a fractional
+// scale the widget's origin can fall between them, as it does under the
+// shadow GTK draws around a floating window that decorates itself, and GTK
+// would then resample the frame, blurring it (#3137). GTK 4.24's
+// gtk_snapshot_set_snap with GSK_RECT_SNAP_ROUND rounds the texture's
+// edges the same way.
+func (s *surface) pixelGridOffset(scale float64) (dx, dy float32) {
+	n := gtkWidgetGetNative(s.area)
+	if n == 0 {
+		return 0, 0
+	}
+	var tx, ty float64
+	gtkNativeGetSurfaceTransform(n, &tx, &ty)
+	var o graphenePoint
+	if !gtkWidgetComputePoint(s.area, n, &graphenePoint{}, &o) {
+		return 0, 0
+	}
+	return gridOffset(tx+float64(o.X), scale), gridOffset(ty+float64(o.Y), scale)
+}
+
+// gridOffset returns the logical distance from origin, a coordinate in a
+// surface of the given scale, to the nearest device pixel's edge.
+func gridOffset(origin, scale float64) float32 {
+	device := origin * scale
+	return float32((math.Round(device) - device) / scale)
 }
 
 // show makes texture, whose reference it takes, the frame the widget

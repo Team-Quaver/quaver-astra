@@ -178,23 +178,6 @@ func (a *App) styleEnter(m motion, e ui.Element, dy float32) {
 	}
 }
 
-// styleFade 按进度把透明度从 from 送到 to（给不该位移的装饰层用）。
-func (a *App) styleFade(m motion, e ui.Element, from, to float32) {
-	c := ui.Current()
-	k, moving := m.at(c.Now())
-	if moving {
-		a.animationFrame()
-	}
-	switch {
-	case k >= 1:
-		e.Style(ui.LiveOpacity(to))
-	case k <= 0:
-		e.Style(ui.LiveOpacity(from))
-	default:
-		e.Style(ui.LiveOpacity(from + (to-from)*k))
-	}
-}
-
 // newAppRouter 建路由，并把页面替换统一成淡入：Router 默认的 Auto 会按
 // 路径层级左右侧滑（进详情从右、返回从左、平级淡入），方向不一致；统一
 // 成淡入后，唯一的位移来自 pageEnter 的「由下 8px 上滑」，首页去其他页、
@@ -391,9 +374,54 @@ func (a *App) karaokeRubyLine(ql player.QrcLine, current bool, size float32, wid
 		rowH = lineH + rubyH
 	}
 	box := ui.Box().Style(style.Width(style.Fill), style.Height(rowH)).Role(ui.RoleText).Label(label)
+	// 词与注音的几何在行建出来时算好：整句排版在这一行存活期间不变，绘制
+	// 回调每帧只按进度取用，不再 CaretAt、也不再 ShapeText（每帧给每个注
+	// 音重新整形是正在播放页最贵的绘制之一）。
+	wordGeo := make([]karaokeWordGeo, len(ql.Words))
+	for i := range ql.Words {
+		if i+1 >= len(wordStarts) {
+			break
+		}
+		x0, y0, h0 := layout.CaretAt(ui.TextCaretPosition{Index: wordStarts[i]})
+		x1, _, _ := layout.CaretAt(ui.TextCaretPosition{Index: wordStarts[i+1]})
+		wordGeo[i] = karaokeWordGeo{x0: x0, x1: x1, y: y0, h: h0, sweepable: x1 > x0}
+	}
+	rubyStyle := style.Of(style.Font(a.lyricFontFamily()), style.FontSize(rubySize))
+	var rubies []karaokeRubyGeo
+	rubyIndex := 0
+	for _, w := range ql.Words {
+		if w.HasSpace() {
+			continue
+		}
+		ruby := rubyText(w.Ruby)
+		if ruby == "" {
+			rubyIndex++
+			continue
+		}
+		if rubyIndex >= len(starts) {
+			continue
+		}
+		start := textRuneOffset(baseSpans, starts[rubyIndex])
+		end := start + len([]rune(w.Text))
+		rubyIndex++
+		startX, startY, startH := layout.CaretAt(ui.TextCaretPosition{Index: start})
+		endX, endY, _ := layout.CaretAt(ui.TextCaretPosition{Index: end})
+		x := startX
+		if endY == startY && endX > startX {
+			x = (startX + endX) / 2
+		}
+		rubies = append(rubies, karaokeRubyGeo{
+			text: ruby, ruby: w.Ruby, x: x, y: startY, h: startH,
+			w: ui.ShapeText(ruby, rubyStyle, 0).Width,
+		})
+	}
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		pos := a.lyricPosAt(p.Now())
-		fills := ql.WordFills(pos, nil)
+		// 非当前句的词全是暗态，进度不影响颜色：不再逐帧算一遍 fills。
+		var fills []float32
+		if current {
+			fills = ql.WordFills(pos, nil)
+		}
 		spans, _ := a.qrcWordSpans(ql.Words, fills, size, func(fill float32) style.Color {
 			if ktv && current && fill < 1 {
 				return colorAt(0)
@@ -408,17 +436,16 @@ func (a *App) karaokeRubyLine(ql player.QrcLine, current bool, size float32, wid
 		if ktv && current {
 			sweep = make([]karaokeSweepWord, 0, len(fills))
 			for i, fill := range fills {
-				if fill <= 0 || fill >= 1 || i+1 >= len(wordStarts) {
+				if fill <= 0 || fill >= 1 || i >= len(wordGeo) {
 					continue
 				}
-				scx, scy, sch := layout.CaretAt(ui.TextCaretPosition{Index: wordStarts[i]})
-				ecx, _, _ := layout.CaretAt(ui.TextCaretPosition{Index: wordStarts[i+1]})
-				if ecx <= scx {
+				g := wordGeo[i]
+				if !g.sweepable {
 					// 词被折行拆开（长西文词）时行内扫不动，唱完整词由基底翻亮。
 					continue
 				}
 				sweep = append(sweep, karaokeSweepWord{
-					x0: scx, x1: ecx, sx: scx + (ecx-scx)*fill, y: scy, h: sch,
+					x0: g.x0, x1: g.x1, sx: g.x0 + (g.x1-g.x0)*fill, y: g.y, h: g.h,
 				})
 			}
 		}
@@ -445,43 +472,19 @@ func (a *App) karaokeRubyLine(ql player.QrcLine, current bool, size float32, wid
 			karaokeSweep(p, boxX, baseY, width, sweep, size, lit)
 		}
 
-		rubyIndex := 0
-		for _, w := range ql.Words {
-			ruby := rubyText(w.Ruby)
-			if w.HasSpace() {
-				continue
-			}
-			if ruby == "" {
-				rubyIndex++
-				continue
-			}
-			if rubyIndex >= len(starts) {
-				continue
-			}
-			start := textRuneOffset(spans, starts[rubyIndex])
-			end := start + len([]rune(w.Text))
-			rubyIndex++
-			startX, startY, startH := layout.CaretAt(ui.TextCaretPosition{Index: start})
-			endX, endY, _ := layout.CaretAt(ui.TextCaretPosition{Index: end})
-			x := startX
-			if endY == startY && endX > startX {
-				x = (startX + endX) / 2
-			}
+		for _, g := range rubies {
 			rubySpan := ui.Span{
-				Text: ruby,
-				Style: style.Of(style.Font(a.lyricFontFamily()),
-					style.FontSize(rubySize),
-					style.TextColor(style.RGBA(255, 255, 255, 0.52))),
+				Text:  g.text,
+				Style: style.Of(rubyStyle, style.TextColor(style.RGBA(255, 255, 255, 0.52))),
 			}
-			rw := p.ShapeText(rubySpan.Text, rubySpan.Style, 0).Width
 			if !current {
-				p.RichText(boxX+x-rw/2, r.Y+startY, 0, rubySpan)
+				p.RichText(boxX+g.x-g.w/2, r.Y+g.y, 0, rubySpan)
 				continue
 			}
-			rx, ry := boxX+x-rw/2, r.Y+startY
+			rx, ry := boxX+g.x-g.w/2, r.Y+g.y
 			if !ktv {
 				// 淡显高亮：注音整段按自己的时间轴在暗亮两色间渐变。
-				rubySpan.Style = style.Of(rubySpan.Style, style.TextColor(karaokeColor(rubyFill(w.Ruby, pos)).Alpha(0.78)))
+				rubySpan.Style = style.Of(rubySpan.Style, style.TextColor(karaokeColor(rubyFill(g.ruby, pos)).Alpha(0.78)))
 				p.RichText(rx, ry, 0, rubySpan)
 				continue
 			}
@@ -489,10 +492,10 @@ func (a *App) karaokeRubyLine(ql player.QrcLine, current bool, size float32, wid
 			// 裁上去。注音太小，不再叠羽化带。
 			rubySpan.Style = style.Of(rubySpan.Style, style.TextColor(karaokeColor(0).Alpha(0.78)))
 			p.RichText(rx, ry, 0, rubySpan)
-			if rf := rubyFill(w.Ruby, pos); rf > 0 {
+			if rf := rubyFill(g.ruby, pos); rf > 0 {
 				litRuby := rubySpan
 				litRuby.Style = style.Of(litRuby.Style, style.TextColor(karaokeColor(1).Alpha(0.78)))
-				p.Clip(ui.Rect{X: rx, Y: ry, W: rw * min(rf, 1), H: startH}, 0, func() {
+				p.Clip(ui.Rect{X: rx, Y: ry, W: g.w * min(rf, 1), H: g.h}, 0, func() {
 					p.RichText(rx, ry, 0, litRuby)
 				})
 			}
@@ -517,6 +520,21 @@ var karaFeatherAlpha = [2]float32{0.66, 0.33}
 
 // karaFeatherW 是单条羽化带的宽度，按字号比例。
 const karaFeatherW = 0.16
+
+// karaokeWordGeo 是一个词在整句排版里的位置：词首/词尾 x、所在行 y 与行高。
+// sweepable 为假表示这个词被折行拆开，行内扫不动。
+type karaokeWordGeo struct {
+	x0, x1, y, h float32
+	sweepable    bool
+}
+
+// karaokeRubyGeo 是一个注音在整句排版里的位置与宽度，建行时算好，绘制时
+// 直接用（每帧不再 CaretAt / ShapeText）。
+type karaokeRubyGeo struct {
+	text       string
+	ruby       []player.RubySpan
+	x, y, h, w float32
+}
 
 // karaokeSweepWord 是当前句里一个正在唱的词：词首/词尾与已唱边界都在建视图
 // 时算好（相对整句排版），绘制时只加行首偏移。不能把 layout/fills 留到
@@ -588,55 +606,6 @@ func (a *App) qrcWordSpans(words []player.QrcWord, fills []float32, size float32
 		}
 	}
 	return spans, starts
-}
-
-// qrcRubyLine 画带振假名（QRC [kana:]）的逐字歌词行。
-//
-// MyGo 的 RichText 没有 ruby/词上方注音，所以这里把每个 QRC 词拆成一个
-// 纵向小单元：上假名、下原文。整行用 Wrap 排，换行行为与普通文本一致；
-// 当前句仍按每个词的时间轴着色，注音也按自己的时间轴淡入。
-func (a *App) qrcRubyLine(ql player.QrcLine, current bool, size float32) {
-	pos := a.lyricPos()
-	if current && a.PL.Playing() && pos < ql.End() {
-		a.animationFrame()
-	}
-	fills := ql.WordFills(pos, a.karaBuf[:0])
-	a.karaBuf = fills
-
-	row := ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Align(style.End), style.GapX(0), style.GapY(1))
-	row.Label(ql.Text)
-	row.Children(func() {
-		for i, w := range ql.Words {
-			if w.Text == "" {
-				continue
-			}
-			fill := float32(0)
-			if i < len(fills) {
-				fill = fills[i]
-			}
-			base := style.Hex("#ffffff")
-			weight := 500
-			if current {
-				base = karaokeColor(fill)
-				weight = 800
-			}
-			word := ui.Column().Style(style.NoShrink(true), style.Align(style.Center), style.Gap(0))
-			word.Children(func() {
-				if ruby := rubyText(w.Ruby); ruby != "" {
-					col := style.RGBA(255, 255, 255, 0.52)
-					if current {
-						col = karaokeColor(rubyFill(w.Ruby, pos)).Alpha(0.78)
-					}
-					ui.Text(ruby).Style(style.Font(a.lyricFontFamily()), style.FontSize(fz(size*0.45)), style.TextColor(col), style.SingleLine(true))
-				} else {
-					// 没有注音的词也占住假名那一行，避免同一句里基线忽上忽下。
-					ui.Box().Style(style.Height(size * 0.5))
-				}
-				ui.Text(w.Text).Style(style.Font(a.lyricFontFamily()), style.FontSize(fz(size)), style.FontWeight(style.Weight(
-					weight)), style.TextColor(base))
-			})
-		}
-	})
 }
 
 func rubyText(spans []player.RubySpan) string {

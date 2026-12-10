@@ -33,9 +33,11 @@ type inputState struct {
 	// the elements with OnFocusLeave.
 	focusBinds map[any]any
 	leaving    int
-	// leaveWatched and observeWatched say the window's watchers of
+	// leaveWatched and observeText say the window's watchers of
 	// OnFocusLeave and ObserveInput are there: made once, they stay.
-	leaveWatched, observeWatched bool
+	// observeText also sees edits from native text clients.
+	leaveWatched bool
+	observeText  func(nodeID, InputEvent)
 	// keys are the keys held once the view asks (KeysDown); pressers are
 	// the elements told of presses (OnPressOutside, OnPressInside),
 	// observing counts those observing input (ObserveInput).
@@ -327,8 +329,8 @@ func (el Element) ObserveInput(fn func(InputEvent)) Element {
 	st := e.more()
 	st.observing++
 	reactive.OnCleanup(func() { st.observing-- })
-	if !st.observeWatched {
-		st.observeWatched = true
+	if st.observeText == nil {
+		st.observeText = func(id nodeID, in InputEvent) { observeInput(e, id, in, Point{}) }
 		e.watch(e.observeEvent)
 	}
 	return el
@@ -378,6 +380,10 @@ func (e *engine) observeEvent(ev *platform.SurfaceEvent) {
 	default:
 		return
 	}
+	observeInput(e, at, in, p)
+}
+
+func observeInput(e *engine, at nodeID, in InputEvent, p Point) {
 	type observer struct {
 		id  nodeID
 		gen uint32
@@ -631,6 +637,25 @@ func (el Element) OverlayShortcut(mods Modifiers, key Key, fn func()) Element {
 // layer first, and reports whether one did. A modal layer holds those
 // below it, and Escape goes to a layer it closes above them first.
 func (e *engine) overlayKey(list []*overlayShortcut, k KeyEvent) bool {
+	best := e.overlayFor(list, k)
+	if best == nil {
+		return false
+	}
+	e.repeat = k.Repeat
+	e.handle(best.fn)
+	e.repeat = false
+	return true
+}
+
+// overlayTakes reports whether an overlay's shortcut takes key, without
+// modifiers, now.
+func (e *engine) overlayTakes(key Key) bool {
+	st, _ := e.inputs.(*inputState)
+	return st != nil && st.overlayList != nil && e.overlayFor(*st.overlayList, KeyEvent{Key: key}) != nil
+}
+
+// overlayFor returns the overlay shortcut that takes k, or nil.
+func (e *engine) overlayFor(list []*overlayShortcut, k KeyEvent) *overlayShortcut {
 	floor := e.topModal()
 	if k.Key == KeyEscape {
 		for i := len(e.layers) - 1; i > floor; i-- {
@@ -651,13 +676,7 @@ func (e *engine) overlayKey(list []*overlayShortcut, k KeyEvent) bool {
 			best, bestAt = s, at
 		}
 	}
-	if best == nil {
-		return false
-	}
-	e.repeat = k.Repeat
-	e.handle(best.fn)
-	e.repeat = false
-	return true
+	return best
 }
 
 // Modal makes the element, made in an Overlay, a dialog's backdrop, as

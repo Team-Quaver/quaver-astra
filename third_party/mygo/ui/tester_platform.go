@@ -127,6 +127,14 @@ func (t *Tester) DragRegionAt(p Point) bool {
 	return t.e.event(platform.SurfaceEvent{Kind: platform.DragRegionAt, X: float64(p.X), Y: float64(p.Y)})
 }
 
+// SurfaceScrollsAt reports whether a vertical finger drag at p with motion
+// dy (> 0 down, < 0 up) is taken by scrollable or vertically draggable
+// content rather than an enclosing native sheet.
+func (t *Tester) SurfaceScrollsAt(p Point, dy float32) bool {
+	t.e.enableTouch()
+	return t.e.event(platform.SurfaceEvent{Kind: platform.SurfaceScrollsAt, X: float64(p.X), Y: float64(p.Y), DY: float64(dy)})
+}
+
 // DragFiles drags files from another app over p without dropping them,
 // as from Finder, and reports whether an element there takes them.
 func (t *Tester) DragFiles(p Point) bool {

@@ -8,9 +8,9 @@ import "unsafe"
 // words; OffSet is its offset, Size the size of a resolved style.
 const (
 	MaskWords         = 3
-	OffSet    uintptr = 800
-	Size      uintptr = 824
-	NUnits            = 141
+	OffSet    uintptr = 824
+	Size      uintptr = 848
+	NUnits            = 145
 )
 
 // The units of a resolved style, by their names.
@@ -156,6 +156,10 @@ const (
 	UTransition          = 138
 	UEnter               = 139
 	UExit                = 140
+	UAutoRows            = 141
+	UAutoColumns         = 142
+	UAutoFlow            = 143
+	UOrder               = 144
 )
 
 // The offsets of the units.
@@ -301,6 +305,10 @@ const (
 	OffTransition          uintptr = 768
 	OffEnter               uintptr = 784
 	OffExit                uintptr = 792
+	OffAutoRows            uintptr = 800
+	OffAutoColumns         uintptr = 808
+	OffAutoFlow            uintptr = 816
+	OffOrder               uintptr = 818
 )
 
 // Units are the units of a resolved style.
@@ -446,6 +454,10 @@ var Units = [NUnits]Unit{
 	{768, 16, UnitInterface},
 	{784, 8, UnitState},
 	{792, 8, UnitState},
+	{800, 8, UnitPointer},
+	{808, 8, UnitPointer},
+	{816, 1, UnitBytes},
+	{818, 2, UnitBytes},
 }
 
 // UnitNames are the names of the units, which the inspector reads.
@@ -591,6 +603,10 @@ var UnitNames = [NUnits]string{
 	"Transition",
 	"Enter",
 	"Exit",
+	"AutoRows",
+	"AutoColumns",
+	"AutoFlow",
+	"Order",
 }
 
 // stateUnits are the bits of the units that are states.
@@ -633,5 +649,7 @@ type Mem struct {
 	_ unsafe.Pointer
 	_ unsafe.Pointer
 	_ unsafe.Pointer
-	_ [3]uint64
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ [4]uint64
 }

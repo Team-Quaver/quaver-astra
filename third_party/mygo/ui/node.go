@@ -31,51 +31,70 @@ const (
 // scan the tree, and what fewer elements need lives in side tables of the
 // engine, by id.
 type node struct {
-	parent, first, last, prev, next nodeID
-	// gen tells apart the elements that had this id: an Element of an
-	// earlier one does nothing.
-	gen   uint32
-	kind  kind
-	state uint8 // stateHover and the others
-	flags uint16
-	// dirty holds what the node must do again in its low half, and what
-	// nodes inside it must do again in its high half. dirtyKid is the one
-	// child with dirtyLayout when only one has it, or dirtyKidMany.
+	// Layout-hot fields packed into the first 64 bytes (1 cache line).
+	next     nodeID
+	first    nodeID
+	parent   nodeID
+	rstyle   uint32
 	dirty    uint32
 	dirtyKid nodeID
-	// base is the id of the style a widget gives its element, app that
-	// of the app's, its Style calls merged, style that of app merged
-	// over base, rstyle that of style with the states' styles merged
-	// over it, which layout and paint read.
-	base, app, style, rstyle uint32
-
 	// The box layout gave the node, relative to its parent's box.
 	x, y, w, h float32
-	// The height of its content when it was hw wide was hh, in layout
-	// pass hpass (0 for none); a second measured width, when a flex
-	// container measures a child at two widths, lives in engine.altHeight.
-	// The node's size as last arranged is w×h.
-	hw, hh float32
-	hpass  uint32
-	// imax and imin are the max-content and min-content widths of its
-	// content in layout pass ipass, 0 for none (contentWidths).
-	imax, imin float32
-	ipass      uint32
-	laid bool
+	flags      uint16
+	kind       kind
+	laid       bool
 	// deferred says layout gave the node its box (w×h) while it lay
 	// outside an enclosing scroll view's clip, deferring arrangement of
 	// its children until it enters view or is queried (realize).
 	deferred bool
-	// whole says that nothing of what it painted was left out for being
-	// out of view, so that it can be replayed translated.
-	whole bool
+	// hConst says hh (at hpass) does not depend on the node's width, so
+	// naturalHeight hits its cache at any width until invalidated.
+	hConst bool
+	// tight says the node's outer box (w×h) in its parent did not depend on
+	// its own content when last laid out, so a dirty descendant stops layout
+	// dirty propagation here (a relayout boundary).
+	tight bool
+	// lifted says the node flies with a Match (match.go): it paints over
+	// the rest of its layer, out of the clips and poses around it, and
+	// takes the pointer there, not where its parent paints.
+	lifted bool
+	// The height of its content when it was hw wide was hh, in layout
+	// pass hpass (0 for none); a second measured width, when a flex
+	// container measures a child at two widths, lives in engine.altHeight.
+	hw, hh float32
+	hpass  uint32
+	ipass  uint32
 
+	// Intrinsic width cache + tree linkage + style + paint fields.
+	// imax and imin are the max-content and min-content widths of its
+	// content in layout pass ipass, 0 for none (contentWidths).
+	imax, imin float32
+	last, prev nodeID
+	// gen tells apart the elements that had this id: an Element of an
+	// earlier one does nothing.
+	gen uint32
+	// base is the id of the style a widget gives its element, app that
+	// of the app's, its Style calls merged, style that of app merged
+	// over base, rstyle that of style with the states' styles merged
+	// over it, which layout and paint read.
+	base, app, style uint32
 	// What the node and its subtree painted in the last scene, and where:
 	// where its ops, glyphs and stops start, from where its parent's do,
 	// and how many there are, and its origin in window DIPs.
 	opA, opN, glA, glN, stA, stN int32
 	px, py                       float32
-	painted                      bool
+	state                        uint8 // stateHover and the others
+	// styled tells what the app's style is made of (appStatic and the
+	// others).
+	styled uint8
+	// grp holds the states of the group around the node that it shows
+	// the group styles of (groupHover and the others), and whether it is
+	// a group or a group's dependent (groupIs, groupDep: groups.go).
+	grp     uint8
+	painted bool
+	// whole says that nothing of what it painted was left out for being
+	// out of view, so that it can be replayed translated.
+	whole bool
 	// fleeting says that it painted, itself or inside it, masks the atlas
 	// kept for that frame alone, as an icon the first time it shows,
 	// which the next frame draws over: it paints anew, not copied.
@@ -84,21 +103,10 @@ type node struct {
 	// glyphs take subpixels (Painter.opaque): what it painted is copied
 	// only on one again.
 	lcd bool
-	// styled tells what the app's style is made of (appStatic and the
-	// others).
-	styled uint8
-	// lifted says the node flies with a Match (match.go): it paints over
-	// the rest of its layer, out of the clips and poses around it, and
-	// takes the pointer there, not where its parent paints.
-	lifted bool
 	// live says the node has a Pose or an Opacity of its own beyond its
 	// style's (Element.Pose, live.go): it paints what its motion state
 	// shows (paintStyle).
 	live bool
-	// grp holds the states of the group around the node that it shows
-	// the group styles of (groupHover and the others), and whether it is
-	// a group or a group's dependent (groupIs, groupDep: groups.go).
-	grp uint8
 }
 
 // dirtyKidMany marks a node with more than one child needing layout.
@@ -154,6 +162,9 @@ type nodeExt struct {
 	run *runExt
 
 	label string
+	// labelBy counts the node's Label calls: a binding of one sets the
+	// label only while no later call has named the node.
+	labelBy uint32
 	// named says the app gave label (Label, or a Field around the
 	// element), which a text input's placeholder then leaves.
 	named bool
@@ -227,6 +238,9 @@ type nodeExt struct {
 	owner *reactive.Owner
 	// widget is the state of a widget, as a text input's editor.
 	widget any
+	// scope is the selection of a Selectable container whose widget is
+	// another's, as a list's (a plain container's is its widget).
+	scope *selScope
 	// key is the key of a row of a For.
 	key any
 	// dir is the direction given to it (Element.Direction): 0 for that
@@ -469,6 +483,7 @@ func (e *engine) link(parent, id, before nodeID) {
 	n := e.n(id)
 	p := e.n(parent)
 	n.parent = parent
+	n.tight = false
 	if n.kind == kindText {
 		e.tcache[id].tsGen = 0
 	} else if n.first != 0 {
@@ -705,6 +720,7 @@ func (e *engine) mark(id nodeID, bits uint32) {
 	if e.painting {
 		e.paintMarks = append(e.paintMarks, paintMark{id, n.gen, bits})
 	}
+	wasLay := n.dirty & (dirtyLayout | dirtyLayout<<16)
 	n.dirty |= bits
 	// Layout: the ancestors lay out again too, as their size may follow
 	// their children's.
@@ -714,6 +730,38 @@ func (e *engine) mark(id nodeID, bits uint32) {
 		up = up&^(dirtyRedraw<<16) | dirtyPaint<<16
 	}
 	lay := bits & dirtyLayout
+	if lay != 0 && (n.ipass != 0 || n.hpass != 0) {
+		n.ipass, n.hpass, n.hConst = 0, 0, false
+		if e.altHeight != nil {
+			delete(e.altHeight, id)
+		}
+	}
+	// If id itself is a relayout boundary whose own style/visibility did not
+	// change (restyle and hide clear n.tight), its outer box in its parent
+	// cannot change: queue id directly and stop layout dirty propagation here.
+	if lay != 0 && n.parent != 0 && n.tight && !n.deferred && n.laid && e.insets.Bottom == 0 &&
+		n.flags&(flagVirtual|flagHidden|flagExiting|flagMoving|flagEntering|flagCollapsing) == 0 {
+		if x := e.ext[id]; x == nil || (x.widget == nil && x.snap == nil) {
+			if wasLay == 0 {
+				e.tightDirty = append(e.tightDirty, id)
+			}
+			lay = 0
+			up &^= dirtyLayout << 16
+			for q := n.parent; q != 0; q = e.nodes[q].parent {
+				qn := &e.nodes[q]
+				if qn.ipass == 0 && qn.hpass == 0 {
+					break
+				}
+				qn.ipass, qn.hpass, qn.hConst = 0, 0, false
+				if e.altHeight != nil {
+					delete(e.altHeight, q)
+				}
+			}
+			if up == 0 {
+				return
+			}
+		}
+	}
 	child := id
 	for p := n.parent; p != 0; p = e.nodes[p].parent {
 		pn := &e.nodes[p]
@@ -732,7 +780,8 @@ func (e *engine) mark(id nodeID, bits uint32) {
 			child = p
 			continue
 		}
-		if lay != 0 && e.isTightBoundary(p) {
+		if lay != 0 && (pn.tight && !pn.deferred && pn.laid && pn.dirty&dirtyLayout == 0 && e.insets.Bottom == 0 &&
+			pn.flags&(flagVirtual|flagHidden|flagExiting|flagMoving|flagEntering|flagCollapsing) == 0 || e.isTightBoundary(p)) {
 			if pn.dirty&(dirtyLayout<<16) == 0 {
 				pn.dirtyKid = child
 				e.tightDirty = append(e.tightDirty, p)
@@ -740,6 +789,22 @@ func (e *engine) mark(id nodeID, bits uint32) {
 				pn.dirtyKid = dirtyKidMany
 			}
 			pn.dirty |= up
+			// Clear cached intrinsic/height measurements on this boundary and
+			// any ancestors (e.g. fitContent measures e.root at inf).
+			pn.ipass, pn.hpass, pn.hConst = 0, 0, false
+			if e.altHeight != nil {
+				delete(e.altHeight, p)
+			}
+			for q := pn.parent; q != 0; q = e.nodes[q].parent {
+				qn := &e.nodes[q]
+				if qn.ipass == 0 && qn.hpass == 0 {
+					break
+				}
+				qn.ipass, qn.hpass, qn.hConst = 0, 0, false
+				if e.altHeight != nil {
+					delete(e.altHeight, q)
+				}
+			}
 			lay = 0
 			up &^= dirtyLayout << 16
 			if up == 0 {
@@ -749,22 +814,63 @@ func (e *engine) mark(id nodeID, bits uint32) {
 			continue
 		}
 		if lay != 0 {
+			if pn.ipass != 0 || pn.hpass != 0 {
+				pn.ipass, pn.hpass, pn.hConst = 0, 0, false
+				if e.altHeight != nil {
+					delete(e.altHeight, p)
+				}
+			}
 			if pn.dirty&(dirtyLayout<<16) == 0 {
 				pn.dirtyKid = child
 			} else if pn.dirtyKid != child {
 				pn.dirtyKid = dirtyKidMany
 			}
 		}
-		// A group (Show, For, Dynamic) lays out nothing itself: its
-		// parent arranges its children, which clears their bits but not
-		// the group's, which then tell nothing of what is marked above.
-		if pn.dirty&up == up && (lay == 0 || pn.dirtyKid == child || pn.dirtyKid == dirtyKidMany) && pn.kind != kindGroup {
+		// A group (Show, For, Dynamic), an unlaid node, or a deferred node
+		// still carries its own dirty bits even while its parent is clean,
+		// so its bits tell nothing of what is marked above.
+		if pn.dirty&up == up && (lay == 0 || pn.dirtyKid == child || pn.dirtyKid == dirtyKidMany) && pn.kind != kindGroup && pn.laid && !pn.deferred {
+			if lay != 0 {
+				for q := pn.parent; q != 0; q = e.nodes[q].parent {
+					qn := &e.nodes[q]
+					if qn.ipass == 0 && qn.hpass == 0 {
+						break
+					}
+					qn.ipass, qn.hpass, qn.hConst = 0, 0, false
+					if e.altHeight != nil {
+						delete(e.altHeight, q)
+					}
+				}
+				// Layout deferred a box around p with the bits marked
+				// in it, and arranged what holds the box, which forgot
+				// them: what holds the box must measure it again.
+				if d := e.deferredAround(p); d != 0 {
+					p, child = d, d
+					continue
+				}
+			}
 			break
 		}
 		pn.dirty |= up
 		child = p
 	}
 	e.wake()
+}
+
+// deferredAround returns the deferred box that holds id within the chain
+// of its ancestors marked as holding a node to lay out, or 0. Only layout
+// leaves those bits on what it does not arrange.
+func (e *engine) deferredAround(id nodeID) nodeID {
+	for q := e.nodes[id].parent; q != 0; q = e.nodes[q].parent {
+		qn := &e.nodes[q]
+		if qn.deferred {
+			return q
+		}
+		if qn.dirty&(dirtyLayout<<16) == 0 {
+			return 0
+		}
+	}
+	return 0
 }
 
 // markAccess marks id, and the nodes holding it as holding it, for the
@@ -788,21 +894,42 @@ func (e *engine) markTree(id nodeID, bits uint32) {
 	if e.access {
 		bits |= dirtyAccess
 	}
-	var walk func(nodeID)
-	walk = func(id nodeID) {
-		for c := e.n(id).first; c != 0; c = e.n(c).next {
-			cn := e.n(c)
-			cn.dirty |= bits | bits<<16
-			if bits&dirtyLayout != 0 {
-				cn.dirtyKid = dirtyKidMany
-			}
-			walk(c)
+	both := bits | bits<<16
+	if bits&dirtyLayout != 0 {
+		e.markTreeLayout(id, both)
+		e.nodes[id].dirty |= bits << 16
+		e.nodes[id].dirtyKid = dirtyKidMany
+		return
+	}
+	e.markTreeOther(id, both)
+	e.nodes[id].dirty |= bits << 16
+}
+
+func (e *engine) markTreeLayout(id nodeID, both uint32) {
+	nodes := e.nodes
+	hasAlt := e.altHeight != nil
+	for c := nodes[id].first; c != 0; c = nodes[c].next {
+		cn := &nodes[c]
+		cn.dirty |= both
+		cn.dirtyKid = dirtyKidMany
+		cn.ipass, cn.hpass, cn.hConst, cn.tight = 0, 0, false, false
+		if hasAlt {
+			delete(e.altHeight, c)
+		}
+		if cn.first != 0 {
+			e.markTreeLayout(c, both)
 		}
 	}
-	walk(id)
-	e.n(id).dirty |= bits << 16
-	if bits&dirtyLayout != 0 {
-		e.n(id).dirtyKid = dirtyKidMany
+}
+
+func (e *engine) markTreeOther(id nodeID, both uint32) {
+	nodes := e.nodes
+	for c := nodes[id].first; c != 0; c = nodes[c].next {
+		cn := &nodes[c]
+		cn.dirty |= both
+		if cn.first != 0 {
+			e.markTreeOther(c, both)
+		}
 	}
 }
 
@@ -910,6 +1037,11 @@ func (e *engine) restyle(id nodeID) {
 		// boxes, as web views, looks again.
 		e.moved++
 		e.repose(id)
+	}
+	if d&dirtyLayout != 0 {
+		// Own layout-affecting style (including inherited text metrics) changed:
+		// its box in its parent may change.
+		n.tight = false
 	}
 	if d&(dirtyInherit|dirtyText) != 0 {
 		e.bumpTextStyle()
@@ -1026,6 +1158,18 @@ func (e *engine) setState(id nodeID, states uint8, on bool) {
 
 // style returns the resolved style of id.
 func (e *engine) style(id nodeID) *cstyle { return e.styles.get(e.n(id).rstyle) }
+
+// hides reports whether id hides what is in it: a run of a RichText (a
+// Link, or a RichText inside another) is a hidden node whose words its
+// paragraph shows, so it hides only when the app hid it (Element.Hidden).
+func (e *engine) hides(id nodeID) bool {
+	n := e.n(id)
+	if n.kind == kindRun {
+		x := e.ext[id]
+		return x != nil && x.run != nil && x.run.off
+	}
+	return n.flags&flagHidden != 0
+}
 
 // visible reports whether id and its ancestors are not hidden.
 func (e *engine) shown(id nodeID) bool {

@@ -163,3 +163,30 @@ func TestSidebarSectionArrow(t *testing.T) {
 		t.Fatal("the arrow still shows with the pointer gone")
 	}
 }
+
+// TestSidebarLeavesShortcuts: a focused sidebar types to choose only the
+// keys no shortcut of the window takes, as in 0.11 (#3180).
+func TestSidebarLeavesShortcuts(t *testing.T) {
+	place := NewSignal("a")
+	hits := 0
+	tt := NewTester(func() {
+		Shortcut(Shift, KeyH, func() { hits++ })
+		Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			Sidebar(place, func() {
+				SidebarItem("a", nil, "Alpha")
+				SidebarItem("b", nil, "Bravo")
+				SidebarItem("h", nil, "Hotel")
+			}).Style(style.Width(200))
+		})
+	}, 500, 300)
+	tt.Click("Bravo")
+	tt.Key(Shift, KeyH)
+	if hits != 1 || place.Peek() != "b" {
+		t.Fatalf("Shift+H: shortcut ran %d times, chose %q; want 1 and %q", hits, place.Peek(), "b")
+	}
+	// A letter no shortcut takes still types to choose.
+	tt.Key(0, KeyH)
+	if hits != 1 || place.Peek() != "h" {
+		t.Fatalf("h: shortcut ran %d times, chose %q; want 1 and %q", hits, place.Peek(), "h")
+	}
+}

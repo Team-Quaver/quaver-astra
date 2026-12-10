@@ -83,3 +83,44 @@ func contains(list []string, s string) bool {
 	}
 	return false
 }
+
+// An element with an Exit, holding one with a key that a click inside it
+// takes out of the view, leaves as it showed, with the keyed element and
+// what is inside it, and goes once its Exit ends, its nodes free again
+// (#2751). In 1.0 a key is always given after the element is made, as
+// Box().Key(…) does.
+func TestExitLeavesWithAKeyedChild(t *testing.T) {
+	open := NewSignal(true)
+	tt := NewTester(func() {
+		Show(open, func() {
+			Box().Style(style.Width(100), style.Height(60), Animate(linear), style.Exit(style.Opacity(0))).Children(func() {
+				Text("panel")
+				item := Box().Key("item").Label("item").Style(style.Width(50), style.Height(30))
+				item.Children(func() { Text("inside") })
+				item.OnClick(func() { open.Set(false) })
+			})
+		})
+	}, 200, 120)
+	used := len(tt.e.nodes) - len(tt.e.free)
+	if err := tt.Click("item"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.Animating() {
+		t.Fatal("the panel went at once, not to its Exit")
+	}
+	if shown := paintedTexts(tt); !contains(shown, "panel") || !contains(shown, "inside") {
+		t.Errorf("painted %q as the panel leaves, want the panel and the keyed item's text", shown)
+	}
+	for range 20 {
+		tt.Frame()
+	}
+	if tt.Animating() {
+		t.Fatal("still leaving")
+	}
+	if shown := paintedTexts(tt); len(shown) != 0 {
+		t.Errorf("painted %q once the panel went", shown)
+	}
+	if now := len(tt.e.nodes) - len(tt.e.free); now >= used {
+		t.Errorf("%d nodes in use once the panel went, %d with it shown", now, used)
+	}
+}

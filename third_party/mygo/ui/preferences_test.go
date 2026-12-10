@@ -142,3 +142,25 @@ func TestOwnThemeIgnoresPreferences(t *testing.T) {
 		t.Errorf("a theme of the app's took the desktop's accent: %v", a)
 	}
 }
+
+// A drawing that reads ReduceMotion as it paints is painted again when
+// only that preference changes, either way, as on any other's change
+// (#3170).
+func TestReduceMotionAloneRepaints(t *testing.T) {
+	draws, seen := 0, false
+	tt := NewTester(func() {
+		Box().Style(sty.Width(40), sty.Height(40)).Draw(func(p *Painter, r Rect) {
+			draws++
+			seen = p.ReduceMotion()
+		})
+	}, 100, 100)
+	tt.Frame()
+	for _, on := range []bool{true, false} {
+		before := draws
+		tt.SetReduceMotion(on)
+		tt.Frame()
+		if draws == before || seen != on {
+			t.Fatalf("ReduceMotion %v: draws %d → %d, the drawing saw %v", on, before, draws, seen)
+		}
+	}
+}

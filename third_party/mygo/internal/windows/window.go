@@ -92,7 +92,8 @@ type window struct {
 		live    bool
 	}
 	// taskbarButton is whether Explorer has sent TaskbarButtonCreated for
-	// the window's current taskbar button.
+	// the window: it made the window's taskbar button, which skipTaskbar
+	// takes away (DeleteTab) and brings back (AddTab).
 	taskbarButton bool
 	// badgeShown is whether the shell took the app's badge as the overlay
 	// of the window's taskbar button.
@@ -157,7 +158,7 @@ type window struct {
 	// the keyboard is in the menu bar.
 	autoHideMenu, revealed bool
 	inMenu                 bool    // in a menu loop, of the bar or a popup
-	menusHaveKeyboard      bool    // the bar's menu loop took the keyboard from the page (takeKeyboardForMenus)
+	menusHaveKeyboard      bool    // a menu loop keeps the keyboard from the page (takeKeyboardForMenus, or a page that came during it)
 	menuKey                menuKey // the letter that opened popupMenuBar
 
 	programmatic bool
@@ -487,6 +488,16 @@ func (w *window) placeInitially() {
 // not the window's, WM_DPICHANGED keeps r, rather than the rectangle it
 // suggests, which scales r's size by the change of DPI a second time.
 func (w *window) place(r rect, flags uintptr) {
+	if zoomed, _, _ := procIsZoomed.Call(w.hwnd); zoomed != 0 {
+		// SetWindowPos moves a maximized window without taking it out of
+		// maximized, leaving its client area at the maximized geometry. Clear
+		// the state itself, as macOS takes a window given a frame out of
+		// zoomed: SW_RESTORE would show a hidden window. The frame is
+		// computed again, a maximized one's (frameCalcSize) being another,
+		// also where r keeps the window's size.
+		setWindowLong(w.hwnd, gwlStyle, windowLong(w.hwnd, gwlStyle)&^wsMaximize)
+		flags |= swpFrameChanged
+	}
 	prev := w.placing
 	w.placing = &r
 	procSetWindowPos.Call(w.hwnd, 0, uintptr(r.Left), uintptr(r.Top), uintptr(r.Right-r.Left), uintptr(r.Bottom-r.Top), swpNoZOrder|swpNoActivate|flags)
@@ -1233,6 +1244,7 @@ func utf16Decode(b []uint16) []rune {
 // SetBounds moves the window to r, in the screen's DIPs (dipSpace), at
 // the scale of the display r is on.
 func (w *window) SetBounds(r platform.Rect) {
+	w.showMaximized = false // given bounds, it is no longer to show maximized
 	p, _ := screenSpace().rectToPixels(r)
 	w.place(rect{int32(p.X), int32(p.Y), int32(p.X + p.Width), int32(p.Y + p.Height)}, 0)
 }
@@ -1248,6 +1260,7 @@ func (w *window) Bounds() platform.Rect {
 // SetContentBounds moves the window so that its client area is r, in the
 // screen's DIPs, at the scale of the display r is on.
 func (w *window) SetContentBounds(r platform.Rect) {
+	w.showMaximized = false
 	s := screenSpace()
 	p, i := s.rectToPixels(r)
 	dpi := s.dpiOf(i)

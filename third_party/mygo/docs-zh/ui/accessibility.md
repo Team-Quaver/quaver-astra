@@ -64,7 +64,7 @@ ui.Row().Style(s.Gap(6)).Children(func() {
 - `PositionInSet(pos, size)` 给出元素在整个集合中的位置，用于只创建可见条目的列表（“第 12 项，共 50 项”）。列表框的选项、菜单的菜单项和标签列表的标签没有设置时，会像浏览器那样在同类的兄弟元素中计数。
 - `Controls(target)` 指明元素所控制的元素，例如展开按钮所控制的区域；屏幕阅读器会提示用户跳转过去。
 - `Lang(tag)` 设置元素内部文本的语言，是一个 BCP 47 标签，文本栈会按这种语言绘制文本，例如把日语的汉字与中文区分开。
-- `LabelledBy(label)` 用另一个元素为元素命名，例如表单中输入框旁的标签；`Description(text)` 和 `DescribedBy(desc)` 给出名称之外的说明，例如名称之后读出的帮助文本。
+- `LabelledBy(label)` 用另一个元素为元素命名，例如表单中输入框旁的标签；`Description(text)` 和 `DescribedBy(desc)` 给出名称之外的说明，例如名称之后读出的帮助文本：组件中的每次调用各占一行，事件处理函数中的调用共用一行。
 - `Invalid(v)` 表示输入的内容无效，`ErrorMessage(msg)` 指向说明原因的元素。
 - `ActiveDescendant(child)` 指出字段保持焦点时高亮的选项，例如组合框的选项（`ComboboxBase` 会自己设置）。
 - `Sort(dir)` 说明表格的行按该元素作为表头的那一列以什么顺序排序。

@@ -669,7 +669,7 @@ func (p *Painter) paintSelf(id nodeID, x, y float32, childPrev, start [3]int32, 
 			fade *= 2
 		}
 		group := fade < 1 && n.first != 0
-		if xe != nil && xe.fading != nil && (!group || st.Blur > 0 && e.motion != nil || xe.fx != nil) {
+		if xe != nil && xe.fading != nil && (!group || st.Blur > 0 || xe.fx != nil) {
 			// Opaque now, or in a layer of another kind, which fades it
 			// as one too.
 			p.dropGroup(id, xe)
@@ -677,7 +677,7 @@ func (p *Painter) paintSelf(id nodeID, x, y float32, childPrev, start [3]int32, 
 		// Blurred (s.Blur), it renders into a layer, which takes its
 		// pose, clip and opacity, as an Effect's does. Blurred no more,
 		// the layer goes, and what painted into it paints anew.
-		if (st.Blur > 0 || xe != nil && xe.motion != nil && xe.motion.blur != nil) && e.motion != nil && e.motion.blur(p, id, x, y) {
+		if (st.Blur > 0 || xe != nil && xe.motion != nil && xe.motion.blur != nil) && p.paintBlur(id, x, y) {
 			return
 		}
 		if xe != nil && xe.fx != nil && paintEffect(p, id, xe.fx, x, y) {
@@ -1396,6 +1396,19 @@ func shapeStyle(st cstyle, fam string, size float32) text.Style {
 		LetterSpacing: st.LetterSpacing, Features: st.FontFeatures}
 }
 
+// shapeParams returns the parameters of s laid out alone in st, as
+// ShapeText lays it out at width: cut as a text of that style is, to its
+// MaxLines (one for SingleLine) with its Ellipsis, kept on its lines by
+// NoWrap.
+func shapeParams(s string, st cstyle, fam string, size, width float32) text.Params {
+	p := text.Params{Text: s, Style: shapeStyle(st, fam, size), Width: width,
+		NoWrap: st.NoWrap, MaxLines: st.MaxLines, Ellipsis: st.Ellipsis}
+	if st.SingleLine {
+		p.MaxLines = 1
+	}
+	return p
+}
+
 // TextSystem returns the window's text system: the shared one, unless the
 // window is a Tester's or a Recorder's, whose own keeps its shaping and
 // its glyph atlases apart from the other windows'. What a widget shapes
@@ -1405,7 +1418,8 @@ func (c *Context) TextSystem() *text.System { return c.e.text }
 
 // ShapeText lays text out in a style, wrapping at width (0 for none), to
 // paint with Painter.Text: as a text of that style lays out, its letter
-// spacing and font features with it.
+// spacing and font features with it, cut to its MaxLines or SingleLine
+// with "…" (Layout.Truncated reports it).
 func (c *Context) ShapeText(s string, attrs style.Attr, width float32) *text.Layout {
 	e := c.e
 	st := e.styles.resolveAttrs(attrs)
@@ -1416,7 +1430,7 @@ func (c *Context) ShapeText(s string, attrs style.Attr, width float32) *text.Lay
 	if size == 0 {
 		size = e.theme.FontSize
 	}
-	return e.text.Layout(text.Params{Text: s, Style: shapeStyle(st, fam, size), Width: width})
+	return e.text.Layout(shapeParams(s, st, fam, size, width))
 }
 
 // ShapeRichText lays spans out as a RichText of the window shows them,

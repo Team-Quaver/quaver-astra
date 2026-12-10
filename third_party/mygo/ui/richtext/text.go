@@ -189,6 +189,9 @@ func (s ParagraphStyle) normalized() ParagraphStyle {
 	} else {
 		s.Columns = ""
 	}
+	if !s.CodeBlock {
+		s.CodeInfo = ""
+	}
 	return s
 }
 
@@ -226,6 +229,11 @@ type ParagraphStyle struct {
 	// independent of Indent, which remains the nesting level of a list item.
 	QuoteDepth int  `json:"quoteDepth,omitempty"`
 	CodeBlock  bool `json:"codeBlock,omitempty"`
+	// CodeInfo is a block of code's info string, its language first: go
+	// in Markdown's ```go, which Markdown writes after the opening fence
+	// and HTML as the class language-go of its code. Paragraphs of code
+	// next to each other with the same CodeInfo are one block.
+	CodeInfo string `json:"codeInfo,omitempty"`
 	// Row makes the paragraph a row of a table, its cells apart by tabs
 	// (U+0009), a cell's lines by line separators (U+2028): a HeaderRow
 	// starts a table, and the BodyRows right after it are its rows, as

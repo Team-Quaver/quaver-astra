@@ -66,3 +66,33 @@ func TestBackAfterAnAnimatedDialogCloses(t *testing.T) {
 		t.Error("after the dialog closed, the surface was told that the window takes back")
 	}
 }
+
+// An overlay that closes on Escape by its own shortcut (OverlayShortcut),
+// as a phone's sheet does, takes the back on a page that has none: the
+// surface hears so, and the back closes it instead of leaving the app.
+func TestBackClosesAnOverlayByItsShortcut(t *testing.T) {
+	open := NewSignal(true)
+	tt := NewTester(func() {
+		Text("page")
+		Show(open.Get, func() {
+			Overlay(func() {
+				Box().Modal().OverlayShortcut(0, KeyEscape, func() { open.Set(false) }).Children(func() { Text("sheet") })
+			})
+		})
+	}, 400, 400)
+	tt.e.enableTouch()
+	tt.Frame()
+	if told, on := backTold(tt); !told || !on {
+		t.Fatal("with the sheet, the surface was told that the window does not take back")
+	}
+	if !tt.e.key(KeyEvent{Key: KeyEscape}) {
+		t.Fatal("the back's Escape went untaken with the sheet open")
+	}
+	tt.Frame()
+	if open.Get() {
+		t.Error("the back left the sheet open")
+	}
+	if told, on := backTold(tt); !told || on {
+		t.Error("after the sheet closed, the surface was told that the window takes back")
+	}
+}

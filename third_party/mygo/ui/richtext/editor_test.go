@@ -21,7 +21,7 @@ func init() {
 }
 
 // editorTester shows an editor of doc filling a window of w×h.
-func editorTester(t *testing.T, doc *Document, w, h float32, opts ...EditorOptions) (*ui.Tester, ui.Element) {
+func editorTester(t *testing.T, doc *Document, w, h float32, opts ...EditorOptions) (*ui.Tester, *ui.Element) {
 	t.Helper()
 	var el ui.Element
 	tt := ui.NewTester(func() {

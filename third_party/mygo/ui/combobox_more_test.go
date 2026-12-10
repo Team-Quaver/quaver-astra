@@ -633,6 +633,56 @@ func TestSelectBaseSetOpen(t *testing.T) {
 	}
 }
 
+// TestComboboxWithoutOptionsEscape checks that Escape goes on to a dialog
+// around a combobox whose options are open with none to show, closing the
+// dialog, and stays with options that show (#3084).
+func TestComboboxWithoutOptionsEscape(t *testing.T) {
+	fonts := []string{"alpha", "beta"}
+	for _, tc := range []struct {
+		name string
+		make func(text *Signal[string])
+	}{
+		{"autocomplete", func(text *Signal[string]) {
+			Autocomplete(text, fonts).Label("Name")
+		}},
+		{"base without empty row", func(text *Signal[string]) {
+			cb := ComboboxBase(text)
+			cb.Input.Label("Name")
+			cb.Popup(func(panel Element) {
+				For(func() []string { return matching(fonts, cb.Filter()) }, func(s string) string { return s }, func(f string) {
+					cb.Item(f).Label(f).Children(func() { Text(f) })
+				})
+			})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			open, text := NewSignal(true), NewSignal("")
+			tt := NewTester(func() {
+				Dialog(open, func(panel Element) { tc.make(text) })
+			}, 500, 300)
+			tt.Frame()
+			tt.Focus("Name")
+			tt.Type("a")
+			tt.Frame()
+			if !tt.HasText("alpha") {
+				t.Fatalf("typing a shows %q", tt.Texts())
+			}
+			tt.Key(0, KeyEscape)
+			tt.Frame()
+			if !open.Get() || tt.HasText("alpha") {
+				t.Fatalf("Escape over options shown: dialog open %v, texts %q", open.Get(), tt.Texts())
+			}
+			tt.Type("zzz") // matches nothing: no options show
+			tt.Frame()
+			tt.Key(0, KeyEscape)
+			tt.Frame()
+			if open.Get() {
+				t.Error("the dialog is still open after Escape")
+			}
+		})
+	}
+}
+
 // TestComboboxBaseHighlightsFirstAsTyped: as in 0.11, typing in a
 // ComboboxBase highlights its first option, for Enter to choose, also
 // when the options are made without For and the popup first shows for

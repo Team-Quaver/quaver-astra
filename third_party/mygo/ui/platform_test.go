@@ -62,6 +62,53 @@ func TestDragRegionAt(t *testing.T) {
 	}
 }
 
+// SurfaceScrollsAt tells a native sheet host whether a vertical drag at p
+// belongs to a scrollable or vertically draggable element of the content.
+func TestSurfaceScrollsAt(t *testing.T) {
+	refreshing := NewSignal(false)
+	var list Element
+	tt := NewTester(func() {
+		Column().Style(style.Width(300), style.Height(400)).Children(func() {
+			Box().Style(style.Width(300), style.Height(60), style.NoShrink(true))
+			list = ScrollView().Style(style.Width(300), style.Height(140), style.NoShrink(true)).Children(func() {
+				Box().Style(style.Width(300), style.Height(600), style.NoShrink(true))
+			})
+			ScrollView().Style(style.Width(300), style.Height(100), style.NoShrink(true)).
+				PullToRefresh(refreshing, func() {}).Children(func() {
+				Box().Style(style.Width(300), style.Height(400), style.NoShrink(true))
+			})
+			Box().Style(style.Width(300), style.Height(100), style.NoShrink(true)).
+				DragAxis(style.Vertical).OnPointer(func(PointerEvent) {})
+		})
+	}, 300, 400)
+
+	// Plain non-scrollable header: sheet drags in either direction.
+	if tt.SurfaceScrollsAt(Point{150, 30}, 20) || tt.SurfaceScrollsAt(Point{150, 30}, -20) {
+		t.Error("non-scrollable header claimed vertical drag")
+	}
+	// ScrollView at its top: dragging up scrolls content, dragging down lets sheet dismiss.
+	if !tt.SurfaceScrollsAt(Point{150, 120}, -20) {
+		t.Error("ScrollView at top did not claim upward drag")
+	}
+	if tt.SurfaceScrollsAt(Point{150, 120}, 20) {
+		t.Error("ScrollView at top claimed downward drag")
+	}
+	// Scroll the list down; now dragging down also scrolls the list back up.
+	list.ScrollTo(0, 80)
+	tt.Frame()
+	if !tt.SurfaceScrollsAt(Point{150, 120}, 20) {
+		t.Error("scrolled ScrollView did not claim downward drag")
+	}
+	// PullToRefresh list at top claims downward drag.
+	if !tt.SurfaceScrollsAt(Point{150, 240}, 20) {
+		t.Error("PullToRefresh ScrollView did not claim downward drag")
+	}
+	// Explicit vertical draggable claims both directions.
+	if !tt.SurfaceScrollsAt(Point{150, 350}, 20) || !tt.SurfaceScrollsAt(Point{150, 350}, -20) {
+		t.Error("vertical draggable did not claim vertical drag")
+	}
+}
+
 // A DragWindow handle's double click goes to the window, which maximizes,
 // unless the view takes it with OnWindowDoubleClick; a single press still
 // moves the window either way.

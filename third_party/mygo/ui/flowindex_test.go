@@ -312,3 +312,117 @@ func TestDynamicBundleWithStatesNoSpuriousRestyle(t *testing.T) {
 	}
 }
 
+// TestDeferredBoxRemeasuresWhatChangesInside verifies that a box laid out
+// out of view (deferred) is measured again when something two boxes deep in
+// it changes, so that it, its text and what follows it are laid out as in a
+// view made with the new text once it scrolls into view: made out of view
+// and never arranged, or shown, scrolled away and changed more than once,
+// with the text in the box or in a Show, the box in the scroll view or in a
+// column in it (#3112).
+func TestDeferredBoxRemeasuresWhatChangesInside(t *testing.T) {
+	const last = "Three words here\nand a second line"
+	type result struct {
+		text, box, after Rect
+		extent           float32
+	}
+	layout := func(t *testing.T, nested, shown, show bool, values ...string) result {
+		value := NewSignal(values[0])
+		var scroll, outer, inner, label, below, end Element
+		tt := NewTester(func() {
+			scroll = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill))
+			scroll.Children(func() {
+				content := func() {
+					Box().Style(style.Height(1000))
+					outer = Column().Children(func() {
+						inner = Row().Style(style.Padding(8), style.Background(style.RGB(220, 220, 220)))
+						inner.Children(func() {
+							if show {
+								Show(func() bool { return true }, func() { label = Text(value.Get) })
+							} else {
+								label = Text(value.Get)
+							}
+						})
+					})
+					below = Text("after")
+					end = Box().Style(style.Height(500), style.Width(10))
+				}
+				if nested {
+					Column().Style(style.Align(style.Start), style.Padding(8)).Children(content)
+				} else {
+					content()
+				}
+			})
+		}, 300, 400)
+		defer tt.Close()
+		tt.Frame()
+		if shown {
+			scroll.ScrollTo(0, 900)
+			tt.Frame()
+			scroll.ScrollTo(0, 0)
+			tt.Frame()
+		}
+		for i, v := range values[1:] {
+			value.Set(v)
+			tt.Frame()
+			if i == 0 && !tt.e.n(outer.node()).deferred {
+				t.Fatal("the box out of view was not deferred")
+			}
+		}
+		scroll.ScrollTo(0, 900)
+		tt.Frame()
+		e := end.Bounds()
+		return result{label.Bounds(), inner.Bounds(), below.Bounds(), e.Y + e.H}
+	}
+	for _, nested := range []bool{false, true} {
+		for _, show := range []bool{false, true} {
+			want := layout(t, nested, false, show, last)
+			for _, c := range []struct {
+				shown  bool
+				values []string
+			}{
+				{false, []string{"One", last}},
+				{false, []string{"One", "Two words", last}},
+				{true, []string{"One", "Two words", last}},
+				{true, []string{"One", "Two", "Three", last}},
+			} {
+				if got := layout(t, nested, c.shown, show, c.values...); got != want {
+					t.Errorf("in a column %v, shown %v, in a Show %v, %q changed out of view: %+v\nmade with the text: %+v",
+						nested, c.shown, show, c.values, got, want)
+				}
+			}
+		}
+	}
+}
+
+// TestColumnInScrollViewDefersRowsOutOfView verifies that the rows of a
+// column in a scroll view, as those of the scroll view itself, are not
+// arranged while they lie far out of view.
+func TestColumnInScrollViewDefersRowsOutOfView(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		wrap func(func())
+	}{
+		{"scroll view", func(rows func()) { rows() }},
+		{"column", func(rows func()) { Column().Style(style.Padding(8)).Children(rows) }},
+		{"row", func(rows func()) {
+			Row().Children(func() { Column().Style(style.Width(style.Fill)).Children(rows) })
+		}},
+	} {
+		tt := NewTester(func() {
+			ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				c.wrap(func() {
+					for i := range 300 {
+						Row().Style(style.Padding(4)).Children(func() { Textf("row %d", i) })
+					}
+				})
+			})
+		}, 300, 400)
+		tt.e.markAll(dirtyLayout)
+		tt.e.stats.Arranged = 0
+		tt.Frame()
+		if got := tt.e.stats.Arranged; got > 60 {
+			t.Errorf("in a %s: arranged %d nodes of 600 for a window that shows 16 rows", c.name, got)
+		}
+		tt.Close()
+	}
+}

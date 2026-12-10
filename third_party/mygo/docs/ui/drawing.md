@@ -154,7 +154,10 @@ rasterizing a new path mask each frame.
 
 Lay out a paragraph with `p.ShapeText(text, style, width)` (or
 `c.ShapeText` / `ui.ShapeText`, with `width == 0` for no wrap) and paint
-it with `p.Text(layout, x, y, color)`:
+it with `p.Text(layout, x, y, color)`. The style's `s.MaxLines` and
+`s.SingleLine` cut it as they cut a `Text`, ending in `…` (or
+`s.Ellipsis`), and `layout.Truncated` reports the cut; `s.NoWrap` keeps
+each paragraph on one line:
 
 ```go
 ui.Box().Style(s.Width(200), s.Height(40)).Draw(func(p *ui.Painter, r ui.Rect) {

@@ -93,6 +93,9 @@ const (
 	CallRegisterFont           = 87
 	CallSetFrameRate           = 88
 	CallSetTabTitle            = 89
+	CallPresentSheet           = 90
+	CallDismissSheet           = 91
+	CallSetSheetDetent         = 92
 )
 
 // Numbers of events.
@@ -159,6 +162,9 @@ const (
 	EventTextInputEnded      = 60
 	EventAccessibilityTree   = 61
 	EventAccessibilityAction = 62
+	EventSheetDismissed      = 63
+	EventSheetDetent         = 64
+	EventScrollsAt           = 65
 )
 
 // AppInfo is the app's bundle and the system's settings, asked once at start.
@@ -1839,6 +1845,65 @@ func (m *SetTabTitle) Encode(w *Writer) {
 // Wait reports whether the caller waits for the host to run it.
 func (*SetTabTitle) Wait() bool { return false }
 
+// PresentSheet is shows Child modally over Parent as a native sheet, resting at Detents (fractions in (0, 1], opening at Detents[0]).
+type PresentSheet struct {
+	Parent       int
+	Child        int
+	Detents      []float64
+	NoGrabber    bool
+	NoDismiss    bool
+	CornerRadius float64
+	UndimmedUpTo float64
+	Animated     bool
+}
+
+func (m *PresentSheet) Encode(w *Writer) {
+	w.Uvarint(CallPresentSheet)
+	w.Int(m.Parent)
+	w.Int(m.Child)
+	w.Floats(m.Detents)
+	w.Bool(m.NoGrabber)
+	w.Bool(m.NoDismiss)
+	w.Float(m.CornerRadius)
+	w.Float(m.UndimmedUpTo)
+	w.Bool(m.Animated)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*PresentSheet) Wait() bool { return false }
+
+// DismissSheet is takes a window presented as a native sheet away; SheetDismissed answers.
+type DismissSheet struct {
+	ID       int
+	Animated bool
+}
+
+func (m *DismissSheet) Encode(w *Writer) {
+	w.Uvarint(CallDismissSheet)
+	w.Int(m.ID)
+	w.Bool(m.Animated)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*DismissSheet) Wait() bool { return false }
+
+// SetSheetDetent is moves a presented sheet to Detents[Index].
+type SetSheetDetent struct {
+	ID       int
+	Index    int
+	Animated bool
+}
+
+func (m *SetSheetDetent) Encode(w *Writer) {
+	w.Uvarint(CallSetSheetDetent)
+	w.Int(m.ID)
+	w.Int(m.Index)
+	w.Bool(m.Animated)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*SetSheetDetent) Wait() bool { return false }
+
 // ReadyEvent is the app finished launching.
 type ReadyEvent struct {
 }
@@ -2748,10 +2813,53 @@ func (m *AccessibilityActionReply) Encode(w *Writer) {
 	w.Bool(m.Handled)
 }
 
+// SheetDismissedEvent is the sheet left the screen: dragged away, tapped outside, back, or DismissSheet.
+type SheetDismissedEvent struct {
+	ID int
+}
+
+func (m *SheetDismissedEvent) Decode(r *Reader) {
+	m.ID = r.Int()
+}
+
+// SheetDetentEvent is the user moved a sheet to Detents[Index].
+type SheetDetentEvent struct {
+	ID    int
+	Index int
+}
+
+func (m *SheetDetentEvent) Decode(r *Reader) {
+	m.ID = r.Int()
+	m.Index = r.Int()
+}
+
+// ScrollsAtEvent is whether the content of window ID takes a vertical finger drag at (X, Y) in direction DY (> 0 down, < 0 up).
+type ScrollsAtEvent struct {
+	ID int
+	X  float64
+	Y  float64
+	DY float64
+}
+
+func (m *ScrollsAtEvent) Decode(r *Reader) {
+	m.ID = r.Int()
+	m.X = r.Float()
+	m.Y = r.Float()
+	m.DY = r.Float()
+}
+
+type ScrollsAtReply struct {
+	Taken bool
+}
+
+func (m *ScrollsAtReply) Encode(w *Writer) {
+	w.Bool(m.Taken)
+}
+
 // EventWaits reports whether the host waits for the reply of event op.
 func EventWaits(op uint64) bool {
 	switch op {
-	case EventBackground, EventTerminating, EventBackPressed, EventWillNavigate, EventNewWindow, EventPermissionRequested, EventSurfaceDestroyed, EventKey, EventTextReplace, EventTextMark, EventTextUnmark, EventTextDelete, EventTextSelect, EventTextCommand, EventTextState, EventTextRange, EventTextBounds, EventTextIndexAt, EventAccessibilityTree, EventAccessibilityAction:
+	case EventBackground, EventTerminating, EventBackPressed, EventWillNavigate, EventNewWindow, EventPermissionRequested, EventSurfaceDestroyed, EventKey, EventTextReplace, EventTextMark, EventTextUnmark, EventTextDelete, EventTextSelect, EventTextCommand, EventTextState, EventTextRange, EventTextBounds, EventTextIndexAt, EventAccessibilityTree, EventAccessibilityAction, EventScrollsAt:
 		return true
 	}
 	return false

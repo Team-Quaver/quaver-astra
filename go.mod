@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/ebitengine/purego v0.11.1
-	github.com/egoist/mygo v1.0.0-beta.6
+	github.com/egoist/mygo v1.0.0-beta.9
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/jixunmoe-go/qrc v0.0.0-20230917162828-866e996416b0
 	github.com/team-quaver/liino v0.0.0-00010101000000-000000000000
@@ -50,9 +50,19 @@ replace github.com/bnema/purego => ./third_party/purego-shim
 // MyGo Linux GtkGLArea render callbacks must stay on the native thread that
 // owns the current OpenGL context; see third_party/mygo/internal/linux/surface.go.
 //
-// 固定到 1.0.0-beta.6：commit 5762a626949accfbaa42a811c9313c00acd76139。
-// 第三方源码随仓库分发，团队补丁见 mygo-team-patches.diff；其中另回移了
-// 上游 PR #3077（d809073895a6d7482c42f92f4f8b42255f55434f，Linux 滚轮按
-// GDK 增量滚动）与 PR #3012（f8aa1df631e8c3d6eab60b6ab8102e2be90e5ebc，
-// Vulkan 改在 GTK 合成所用的首个 GPU 上绘制）。
+// 固定到 1.0.0-beta.9：commit a2ee2441a52726bc53281b41c80d349265b121e2。
+// 第三方源码随仓库分发，团队补丁见 mygo-team-patches.diff。
+//
+// beta.6 时代回移的两个上游 PR 现已随 beta.7/beta.9 上线，补丁里不再保留：
+// PR #3077（Linux 滚轮按 GDK 增量滚动）与 PR #3012（Vulkan 改在 GTK 合成所用的
+// 首个 GPU 上绘制）。仍在补丁里的团队改动：
+//   - Linux 程序身份：AppOptions.Identifier、setProgramIdentity、desktopEntryID
+//     按 identifier 命名 desktop entry（门户按该 id 注册应用）；
+//   - edgeTakesPointer：按住按键时无边框窗口边缘的指针移动归页面（滑块拖到边不卡）；
+//   - ui.OnBarDrag / Context.BarDragging：拖动滚动条滑块期间应用可暂缓重建视图；
+//   - Context.SystemDark：应用自绘两套外观时仍能读到系统明暗；
+//   - ui.SelectOpen：下拉选项的展开状态由调用方持有，视图重建不会关掉它；
+//   - MYGO_TIMER_STATS：按延时与调用点统计定时器，定位主线程被定时器链占满的卡顿；
+//   - updater 插件：Options.Enabled / Check / ImageBase 与 Release，Release Notes
+//     里的 Markdown 图片按原格式渲染。
 replace github.com/egoist/mygo => ./third_party/mygo

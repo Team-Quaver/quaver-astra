@@ -1,6 +1,8 @@
 package mobile
 
 import (
+	"image/color"
+	"slices"
 	"testing"
 	"time"
 
@@ -197,6 +199,86 @@ func TestSwipeRow(t *testing.T) {
 	tt.FingerUp(ui.Point{X: 151, Y: 100})
 }
 
+// A row at rest builds no actions: nothing of the actions' color then sits
+// behind the face, whose edges an over-scrolling list scales, and a line of
+// that color shows through (#2931). Swiping builds them, the action's tap
+// closes the row, and the actions go again once it rests closed.
+func TestSwipeRowActionsOffRest(t *testing.T) {
+	var s SwipeState
+	deleted, taps := 0, 0
+	tt := ui.NewTester(func() {
+		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			SwipeRow(&s, SwipeOptions{Trailing: []SwipeAction{{Label: "Delete", Destructive: true, OnTap: func() { deleted++ }}}},
+				func() {
+					ui.Box().Style(style.Height(60), style.Width(style.Fill)).OnClick(func() { taps++ })
+				})
+			ui.Box().Style(style.Height(1000), style.NoShrink(true))
+		})
+	}, 300, 200)
+	hasDelete := func() bool { return slices.Contains(tt.Texts(), "Delete") }
+	if hasDelete() {
+		t.Error("at rest, the row builds its actions")
+	}
+	swipe(tt, ui.Point{X: 280, Y: 30}, ui.Point{X: 170, Y: 30})
+	if !ui.Untrack(s.Open) {
+		t.Fatal("swiped, it stays closed")
+	}
+	if !hasDelete() {
+		t.Error("open, the row does not build its actions")
+	}
+	tt.FingerDown(ui.Point{X: 260, Y: 30})
+	tt.FingerUp(ui.Point{X: 260, Y: 30})
+	advance(tt, time.Second)
+	if deleted != 1 || ui.Untrack(s.Open) {
+		t.Fatalf("tapping the action: %d deletes, open %v", deleted, ui.Untrack(s.Open))
+	}
+	if hasDelete() {
+		t.Error("closed again, the row keeps its actions")
+	}
+	// A tap at rest reaches the content, not actions that are not there.
+	tt.FingerDown(ui.Point{X: 260, Y: 30})
+	tt.FingerUp(ui.Point{X: 260, Y: 30})
+	advance(tt, time.Second)
+	if taps == 0 || deleted != 1 {
+		t.Errorf("a tap at rest: %d taps, %d deletes", taps, deleted)
+	}
+}
+
+// Closing, a row's actions stay under the face as it slides back over
+// them, as they did when they were always built: the edge it has not
+// covered yet still shows them, until it is back.
+func TestSwipeRowClosesOverActions(t *testing.T) {
+	var s SwipeState
+	tt := ui.NewTester(func() {
+		SwipeRow(&s, SwipeOptions{Trailing: []SwipeAction{{Label: "Delete", Destructive: true}}},
+			func() { ui.Box().Style(style.Height(60), style.Width(style.Fill)) })
+	}, 300, 200)
+	at := func() color.RGBA {
+		img := tt.Image()
+		k := img.Bounds().Dx() / 300
+		return img.RGBAAt(295*k, 30*k)
+	}
+	rest := at()
+	swipe(tt, ui.Point{X: 280, Y: 30}, ui.Point{X: 170, Y: 30})
+	action := at()
+	if action == rest {
+		t.Fatal("open, the row's edge does not show its action")
+	}
+	s.Close()
+	tt.Advance(16 * time.Millisecond)
+	tt.Advance(16 * time.Millisecond)
+	if got := at(); got != action {
+		t.Errorf("two frames into closing, the row's edge shows %v, not the action's %v", got, action)
+	}
+	advance(tt, time.Second)
+	if got := at(); got != rest {
+		t.Errorf("closed, the row's edge shows %v, not the face's %v", got, rest)
+	}
+	if slices.Contains(tt.Texts(), "Delete") {
+		t.Error("closed, the row keeps its actions")
+	}
+}
+
 // Two fingers pinch a Zoomable around the point between them, and a
 // double tap zooms back.
 func TestZoomable(t *testing.T) {
@@ -295,7 +377,7 @@ func TestSafeAreaPadding(t *testing.T) {
 // down and away; down a list scrolled from its top, it scrolls the list,
 // and the sheet stays.
 func TestSheetListHandsOver(t *testing.T) {
-	sheet := func() (*ui.Tester, *ui.Signal[bool], ui.Element) {
+	sheet := func() (*ui.Tester, *ui.Signal[bool], *ui.Element) {
 		open := ui.NewSignal(true)
 		content := new(ui.Element)
 		tt := ui.NewTester(func() {

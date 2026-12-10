@@ -87,7 +87,9 @@ type DiffState struct {
 	// select lines, which OnLineSelection reports. A drag selects from the
 	// line pressed to the one under the pointer, on the side it started
 	// on, and scrolls the view while it is held above or below it;
-	// DraggingLines reports it.
+	// DraggingLines reports it. Clicking the number of the one line
+	// selected clears the selection, which OnLineSelection reports with
+	// the zero DiffLineRange; SelectedLines tells it from line 0 of Old.
 	LineSelection   bool
 	OnLineSelection func(DiffLineRange)
 	// OnGutterButton shows a + on the gutter of the line under the
@@ -175,6 +177,9 @@ type DiffState struct {
 	held          *ui.Signal[bool]
 	move          func(dx float32)
 	unwatch       func()
+	// mounts counts the viewer's mounts: a cleanup leaves the viewer to
+	// a mount made after its own.
+	mounts        int
 	sideEls       [2]ui.Element
 	width, height float32
 	elems         map[string]*elemNode
@@ -391,7 +396,8 @@ func (d *DiffState) DraggingLines() bool {
 }
 
 // SetSelectedLines selects lines, as clicking their numbers does; ok
-// false clears the selection.
+// false clears the selection. It does not call OnLineSelection, which
+// reports the user's changes, not the app's own.
 func (d *DiffState) SetSelectedLines(r DiffLineRange, ok bool) {
 	defer d.update()
 	if r.End < r.Start {
@@ -799,8 +805,12 @@ func (d *DiffState) selectLine(side DiffSide, line int, extend bool) {
 	default:
 		d.selected, d.hasSel, d.selAnchor = DiffLineRange{Side: side, Start: line, End: line}, true, line
 	}
-	if d.OnLineSelection != nil && d.hasSel {
-		d.OnLineSelection(d.selected)
+	if d.OnLineSelection != nil {
+		if d.hasSel {
+			d.OnLineSelection(d.selected)
+		} else {
+			d.OnLineSelection(DiffLineRange{})
+		}
 	}
 }
 

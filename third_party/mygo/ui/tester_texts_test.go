@@ -8,6 +8,7 @@ import (
 	"testing"
 	"weak"
 
+	"github.com/egoist/mygo/internal/i18nlink"
 	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/internal/wait"
 	"github.com/egoist/mygo/style"
@@ -205,5 +206,19 @@ func TestTesterLocaleStaysItsOwn(t *testing.T) {
 	}
 	if l := a.e.text.Language(); l != "ja" {
 		t.Errorf("the Tester that set ja shapes in %q", l)
+	}
+}
+
+// A Tester made with options starts as fresh as NewTester's: in no
+// language, with the app's catalogs back in theirs.
+func TestNewTesterWithLocaleStaysItsOwn(t *testing.T) {
+	a := NewTester(func() { Text("文字") }, 200, 100)
+	a.SetLocale("ja")
+	b := NewTesterWith(func() { Text("文字") }, 200, 100, TesterOptions{Dark: true})
+	if l := b.e.text.Language(); l != "" {
+		t.Errorf("a new Tester shapes in %q, the language an earlier Tester set; want none", l)
+	}
+	if l := i18nlink.TesterLocale.Load(); l != nil {
+		t.Errorf("the app's catalogs say %q, the language an earlier Tester set; want the app's", *l)
 	}
 }

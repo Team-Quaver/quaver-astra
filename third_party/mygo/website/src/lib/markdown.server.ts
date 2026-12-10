@@ -42,7 +42,7 @@ let highlighter: Promise<Highlighter> | undefined
 function getHighlighter() {
   highlighter ??= createHighlighter({
     themes: Object.values(themes),
-    langs: ["go", "ts", "tsx", "js", "json", "sh", "css", "html", "xml", "yaml", "swift", "rust", "zig"],
+    langs: ["go", "ts", "tsx", "js", "json", "sh", "css", "html", "xml", "yaml", "swift", "kotlin", "rust", "zig", "powershell", "nsis"],
   })
   return highlighter
 }
@@ -213,6 +213,7 @@ const languageNames: Record<string, string> = {
   html: "HTML",
   js: "JavaScript",
   json: "JSON",
+  kotlin: "Kotlin",
   nsis: "NSIS",
   powershell: "PowerShell",
   rust: "Rust",

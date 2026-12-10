@@ -105,6 +105,14 @@ func TestEnterMenuBar(hwnd uintptr) bool {
 	return true
 }
 
+// TestKeyboardInThread reports whether the keyboard is in a window of the
+// main thread, rather than in a page's, of WebView2's process.
+func TestKeyboardInThread() bool {
+	focus, _, _ := procGetFocus.Call()
+	t, _, _ := procGetWindowThreadProcessId.Call(focus, 0)
+	return focus != 0 && uint32(t) == currentThreadID()
+}
+
 // TestInMenuLoop reports whether a window runs a menu loop, of its bar or
 // a popup, which reads the keys typed from then on.
 func TestInMenuLoop(hwnd uintptr) bool {

@@ -13,7 +13,7 @@ func TestTabs(t *testing.T) {
 	a := newApp()
 	a.themed = func(bool) {}
 	home := ui.NewTester(a.homeView, 390, 700)
-	detail := ui.NewTester(a.detailView(2, func() {}), 390, 700)
+	detail := ui.NewTester(a.detailView(2, func() {}, func() {}), 390, 700)
 	if err := detail.Click("Like"); err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"reflect"
 	"runtime"
 	"slices"
@@ -269,6 +270,60 @@ func TestRoleNone(t *testing.T) {
 	}
 	if c := accessOf(t, tt, RoleGroup, "Card"); !c.Focusable {
 		t.Errorf("Card: %+v", c)
+	}
+}
+
+// TestAccessDescriptionLines checks that each Description call adds a
+// line, as in 0.11: an earlier call's binding writes its own line, not
+// over a later one, and a line made in a Dynamic goes as it runs again.
+func TestAccessDescriptionLines(t *testing.T) {
+	ahead, behind := NewSignal("2 to push"), NewSignal(1)
+	var push Element
+	tt := NewTester(func() {
+		push = Button("Push").Description(ahead).Description("from main")
+		Dynamic(func() {
+			n := behind.Get()
+			push.Description(func() string { return fmt.Sprintf("%d to pull", n) })
+		})
+	}, 300, 100)
+	desc := func() string { return accessOf(t, tt, RoleButton, "Push").Description }
+	if d := desc(); d != "2 to push\nfrom main\n1 to pull" {
+		t.Fatalf("description %q", d)
+	}
+	ahead.Set("3 to push")
+	tt.Frame()
+	if d := desc(); d != "3 to push\nfrom main\n1 to pull" {
+		t.Errorf("after the first line changed: %q", d)
+	}
+	behind.Set(4)
+	tt.Frame()
+	if d := desc(); d != "3 to push\nfrom main\n4 to pull" {
+		t.Errorf("after the Dynamic ran again: %q", d)
+	}
+	ahead.Set("")
+	tt.Frame()
+	if d := desc(); d != "from main\n4 to pull" {
+		t.Errorf("after the first line emptied: %q", d)
+	}
+}
+
+// TestAccessDescriptionOutsideAComponent checks that Description calls
+// made in an event handler, which no component takes away, share one
+// line, each replacing the last, beside the lines the view gave.
+func TestAccessDescriptionOutsideAComponent(t *testing.T) {
+	saves := 0
+	var save Element
+	tt := NewTester(func() {
+		save = Button("Save").Description("To disk").OnClick(func() {
+			saves++
+			save.Description(fmt.Sprintf("Saved %d times", saves))
+		})
+	}, 300, 100)
+	for range 3 {
+		tt.Click("Save")
+	}
+	if d := accessOf(t, tt, RoleButton, "Save").Description; d != "To disk\nSaved 3 times" {
+		t.Errorf("after three clicks: %q", d)
 	}
 }
 

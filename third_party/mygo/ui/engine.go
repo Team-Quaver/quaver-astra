@@ -94,8 +94,13 @@ type engine struct {
 	laidW, laidH float32
 	// layClip is the active scroll-viewport clip in the local coordinates
 	// of the node being arranged, when layClipped is set.
+	// layWIndep and layHIndep report whether the node currently being arranged
+	// received a width/height independent of its own content (so stretched or
+	// percentage children can safely act as relayout boundaries).
 	layClip    Rect
 	layClipped bool
+	layWIndep  bool
+	layHIndep  bool
 	// tightDirty holds laid-out fixed-size boxes whose descendants became
 	// layout-dirty without needing their ancestors to re-run flex.
 	tightDirty []nodeID
@@ -106,6 +111,8 @@ type engine struct {
 	// language or theme changes, so plain text nodes can skip ancestor walks.
 	textStyleGen uint32
 	kidsBuf      []kid
+	fkBuf        []fastKid
+	oofBuf       []nodeID
 	// kidsIdle counts frames since flex needed more than 64 entries in
 	// kidsBuf, so an oversized scratch buffer is released once settled.
 	kidsIdle uint8
@@ -581,6 +588,10 @@ type engine struct {
 	beforeLayout []func()
 	groupKeys    func(k KeyEvent) bool
 	overlayKeys  func(k KeyEvent) bool
+	// madeIn hears a Show, For or Dynamic make its elements anew, in the
+	// group it gives (Toolbar, which styles its buttons): nil until a
+	// widget that needs it is made.
+	madeIn func(group nodeID)
 	// repeat says the key the shortcut running took came as the
 	// auto-repeat of a key held (ShortcutRepeated).
 	repeat bool
@@ -896,9 +907,11 @@ func (e *engine) outOfSight() bool {
 	return ok && h.occluded()
 }
 
-// dirty reports whether the next frame has anything to lay out or paint.
+// dirty reports whether the next frame has anything to lay out or paint:
+// a fixed-size box to lay out anew in place (tightDirty) too, which marks
+// nothing above it.
 func (e *engine) dirty() bool {
-	return e.n(e.root).dirty&workBits != 0 || e.width != e.laidW || e.height != e.laidH || e.layersDirty()
+	return e.n(e.root).dirty&workBits != 0 || len(e.tightDirty) > 0 || e.width != e.laidW || e.height != e.laidH || e.layersDirty()
 }
 
 // frame lays out and paints what changed, and presents it.
@@ -1447,6 +1460,9 @@ func (c *Context) in(id, before nodeID, fn func()) {
 		reactive.ExitBody(u)
 	}()
 	fn()
+	if c.e.madeIn != nil && c.e.n(id).kind == kindGroup {
+		c.e.madeIn(id)
+	}
 }
 
 // madeOutside says which element was made outside a view, and what to do:
@@ -1524,15 +1540,21 @@ func (el Element) Children(fn func()) Element {
 }
 
 // Label names the element for assistive technology, and for Tester's
-// lookups.
+// lookups. The last call names it: a value an earlier call gave as a
+// function or a signal no longer does as it changes, as a Button's own
+// text, which names it, once the app calls Label.
 func (el Element) Label[V StringValue](v V) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
+		x := e.x(id)
+		x.labelBy++
+		by := x.labelBy
 		bindString(v, func(s string) {
 			if el.node() != 0 {
-				x := e.x(id)
-				x.label, x.named = s, s != ""
-				e.mark(id, dirtyAccess)
+				if x := e.x(id); x.labelBy == by {
+					x.label, x.named = s, s != ""
+					e.mark(id, dirtyAccess)
+				}
 			}
 		})
 	}
@@ -1983,6 +2005,14 @@ func Column() Element { return here().add(kindBox) }
 // Row returns an element laying its children out side by side.
 func Row() Element {
 	return here().add(kindBox).baseStyle(style.Direction(style.Horizontal), style.Align(style.Center))
+}
+
+// ZStack returns an element overlaying its children on top of each other along
+// the Z axis, as SwiftUI's ZStack, centered in both axes and sized to its
+// largest child. Justify/JustifySelf align horizontally, Align/AlignSelf
+// vertically.
+func ZStack() Element {
+	return here().add(kindBox).baseStyle(style.Direction(style.Stacked), style.Align(style.Center), style.Justify(style.Center))
 }
 
 // Spacer returns an element taking the room left in its parent.

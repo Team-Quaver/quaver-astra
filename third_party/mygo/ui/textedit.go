@@ -33,6 +33,12 @@ type textEdit struct {
 	value *Signal[string]
 	buf   *TextBuffer
 	multi bool
+	// baseline is the first baseline of a TextInput as a layout last read
+	// it (firstBaseline), and baselineRead says one did: where its text
+	// moves it, as a fallback font's taller ascent does, the input lays out
+	// again, and what lines up with it follows.
+	baseline     float32
+	baselineRead bool
 	// lines bound a text area's height in lines, from lines[0] up to
 	// lines[1], unless lines[1] is 0 (TextAreaElement.Lines).
 	lines [2]int
@@ -633,13 +639,15 @@ func (ed *textEdit) firstBaseline() (float32, bool) {
 	}
 	l := ed.layoutOf(0)
 	if len(l.Lines) == 0 {
+		ed.baseline, ed.baselineRead = 0, true
 		return 0, false
 	}
 	y := t
 	if !ed.multi {
 		y += max((ed.e.n(ed.id).h-t-b-l.Height)/2, 0)
 	}
-	return y + l.Lines[0].Baseline, true
+	ed.baseline, ed.baselineRead = y+l.Lines[0].Baseline, true
+	return ed.baseline, true
 }
 
 // caretRoom returns the width paragraphs wrap at in a box w wide: the
@@ -896,13 +904,18 @@ func (ed *textEdit) sel() (int, int) {
 	return min(ed.caret, ed.anchor), max(ed.caret, ed.anchor)
 }
 
-// changed repaints the input, lays it out again when it is a text area,
-// and tells the input method, once the frame is made.
+// changed repaints the input, lays it out again when it is a text area
+// or when the first baseline a layout lined up with moved, and tells the
+// input method, once the frame is made.
 func (ed *textEdit) changed() {
 	ed.reveal = true
 	bits := dirtyPaint | dirtyAccess
 	if ed.multi {
 		bits |= dirtyLayout
+	} else if was := ed.baseline; ed.baselineRead {
+		if b, _ := ed.firstBaseline(); b != was {
+			bits |= dirtyLayout
+		}
 	}
 	ed.e.mark(ed.id, bits)
 	ed.blink()

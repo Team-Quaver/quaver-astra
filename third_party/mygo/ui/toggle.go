@@ -88,11 +88,11 @@ func ToggleGroup(fn func()) *ChoiceElement {
 	id := el.id
 	el.Children(fn)
 	// The toggles and buttons fn made take the look of segments, but
-	// for those the app styled.
+	// for those the app styled, those hidden too, which may show later.
 	tl := toggleLooksOf()
 	toggle, button := e.styles.styleID(tl.toggle), e.styles.styleID(buttonStyle.get())
 	segment := e.styles.styleID(cl.segment)
-	e.eachShown(id, func(n nodeID) {
+	e.eachIn(id, func(n nodeID) {
 		nd := e.n(n)
 		if n == id || nd.base != toggle && nd.base != button {
 			return
@@ -114,13 +114,18 @@ func ToggleGroup(fn func()) *ChoiceElement {
 }
 
 // roveIn makes the members of the group id one stop of Tab, the first
-// the one Tab stops at until rove moves it.
+// the one Tab stops at until rove moves it. Its members are the elements
+// inside it that take the focus, with those disabled or hidden as it is
+// made, which may take it later.
 func (e *engine) roveIn(id nodeID) []nodeID {
 	e.skipTab = e.skipsTab
-	members := e.roving(id)
-	for _, m := range members {
-		e.x(m).rove = id
-	}
+	var members []nodeID
+	e.eachIn(id, func(n nodeID) {
+		if n != id && e.n(n).flags&(flagFocusable|flagTextInput) != 0 {
+			members = append(members, n)
+			e.x(n).rove = id
+		}
+	})
 	if len(members) > 0 {
 		e.x(id).stop = members[0]
 	}

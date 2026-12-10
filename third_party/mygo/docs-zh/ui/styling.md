@@ -274,7 +274,7 @@ c.SetTheme(&t)
 - `c.SetTheme(t)` 把窗口锁定为 `t`；`c.SetTheme(nil)` 恢复跟随系统外观。
 - `c.SetThemes(light, dark)` 以你自己的一对主题跟随系统的浅色/深色设置（`c.SetThemes(nil, nil)` 恢复默认值）。
 - `ui.Theme` 包含 `Dark`、20 种调色板颜色、`Radius`、`FontSize`、`Font`、`Spacing`、`FocusRingWidth`、`FocusRingOffset`、`ScrollbarWidth`、`ScrollbarStyle` 和 `TooltipDelay`（默认 `0.6s`；为负时立即显示）。
-- `Theme.Space(n)` 返回主题 `Spacing`（默认 4 DIP）的 `n` 倍，`Theme.Rem(n)` 返回它 `FontSize` 的 `n` 倍，如同 CSS 的 `rem`，让应用自己的元素保持一致的比例：`Spacing` 更大的主题会把它们排得更开。内置控件也随窗口主题的 `Spacing` 缩放：它们按 4 设计的内边距、间距和尺寸随之变化（3 紧凑，5 宽松），你自己组件的基础样式（`Element.BaseStyle`）也一样；`Style` 设置的保持不变。
+- `Theme.Space(n)` 返回主题 `Spacing`（默认 4 DIP）的 `n` 倍，`Theme.Rem(n)` 返回它 `FontSize` 的 `n` 倍，如同 CSS 的 `rem`，让应用自己的元素保持一致的比例：`Spacing` 更大的主题会把它们排得更开。内置控件也随所在主题（窗口的或 `Themed` 的）的 `Spacing` 缩放：它们按 4 设计的内边距、间距和尺寸随之变化（3 紧凑，5 宽松），你自己组件的基础样式（`Element.BaseStyle`）也一样；`Style` 设置的保持不变。
 
 ```go
 t := ui.Current().Theme()
@@ -306,7 +306,7 @@ ui.Effect(func() {
 
 ### 视图局部的主题
 
-`ui.Themed(t)` 以主题 `t` 而不是窗口的主题显示它包含的内容：它是一个列，其中 `s.Palette` 的颜色按 `t` 解析，文本采用 `t` 的 `Font`、`FontSize` 和 `Text`，并绘制 `t` 的 `Background`，除非样式另有设置（`s.Transparent` 保留其后的内容）。创建其元素时 `c.Theme()` 返回 `t`，绘制时 `p.Theme()` 返回 `t`，从其中打开的浮层、菜单、工具提示、对话框和弹出框也采用 `t`。它接受 `*ui.Theme`，或给出主题的函数、信号或 memo，并跟随其变化；`nil` 沿用外围的主题。在不接收键盘输入的窗口中，它的强调色和窗口的一样淡化为 `t` 的 `InactiveAccent`（此时 `p.Theme()` 是淡化后的副本）。主题选择器可以并排预览两种外观：
+`ui.Themed(t)` 以主题 `t` 而不是窗口的主题显示它包含的内容：它是一个列，其中 `s.Palette` 的颜色按 `t` 解析，文本采用 `t` 的 `Font`、`FontSize` 和 `Text`，控件随 `t` 的 `Spacing` 缩放，并绘制 `t` 的 `Background`，除非样式另有设置（`s.Transparent` 保留其后的内容）。创建其元素时 `c.Theme()` 返回 `t`，绘制时 `p.Theme()` 返回 `t`，从其中打开的浮层、菜单、工具提示、对话框和弹出框也采用 `t`。它接受 `*ui.Theme`，或给出主题的函数、信号或 memo，并跟随其变化；`nil` 沿用外围的主题。在不接收键盘输入的窗口中，它的强调色和窗口的一样淡化为 `t` 的 `InactiveAccent`（此时 `p.Theme()` 是淡化后的副本）。主题选择器可以并排预览两种外观：
 
 ```go
 ui.Row().Style(s.Gap(12)).Children(func() {

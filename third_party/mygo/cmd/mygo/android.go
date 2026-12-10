@@ -528,8 +528,12 @@ func (t *androidToolchain) gradle(ctx context.Context, c, dc *Config, dir, work,
 	if err != nil {
 		return err
 	}
+	nativeModules, err := androidModules(mods, dir)
+	if err != nil {
+		return err
+	}
 	props := map[string]string{
-		"mygoNativeModules":      androidModules(mods),
+		"mygoNativeModules":      nativeModules,
 		"mygoNdk":                t.ndk,
 		"mygoAbis":               strings.Join(abisIn(jniLibs), ","),
 		"mygoApplicationId":      dc.Identifier,
