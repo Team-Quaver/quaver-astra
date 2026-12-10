@@ -195,7 +195,10 @@ func (a *App) singerHead(st *singerState, mid string) {
 				if lines > 0 {
 					body = body.Style(style.MaxLines(lines), style.Ellipsis("…"))
 				}
-				linkButton(toggle, func() { st.expand = !st.expand })
+				linkButton(toggle, func() {
+					st.expand = !st.expand
+					a.invalidate()
+				})
 			}
 
 			ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0)).Children(func() {
@@ -576,7 +579,10 @@ func (a *App) albumView(mid, name string) {
 					if lines > 0 {
 						body = body.Style(style.MaxLines(lines), style.Ellipsis("…"))
 					}
-					linkButton(toggle, func() { st.expand = !st.expand })
+					linkButton(toggle, func() {
+						st.expand = !st.expand
+						a.invalidate()
+					})
 				}
 				ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0)).Children(func() {
 					if len(st.songs) > 0 {

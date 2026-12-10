@@ -8,7 +8,11 @@
 //	1.55s  “Quaver” 从左侧淡入、右移滑进字标位
 //	2.10s  手写体 “Astra” 在其右侧浮现
 //	2.70s  底部 “Built by Team Quaver” 淡入
-//	4.00s  整体淡出，4.60s 撤层
+//	3.40s  在启动画面背后先建好主界面（暖场，见 splashWarmDelay）
+//	4.00s  整体淡出（绘制期，不重建视图），4.60s 撤层
+//
+// 淡出不是从完整启动画面直接切到一张刚动手建的空白界面：暖场把整页构建的
+// 冷启动开销盖在启动画面下面，淡出露出的就是已经建好的界面。
 package appui
 
 import (
@@ -61,18 +65,21 @@ func splashColors(dark bool) splashPalette {
 // opacity 沿子树累乘），各阶段动画只管自己的透明度与位移。Escape 可随时
 // 跳过（拨到淡出起点）。
 const (
-	splashLogoDelay    = 100 * time.Millisecond
-	splashLogoDur      = 600 * time.Millisecond
-	splashStarDelay    = 850 * time.Millisecond
-	splashStarDur      = 550 * time.Millisecond
-	splashQuaverDelay  = 1550 * time.Millisecond
-	splashQuaverDur    = 550 * time.Millisecond
-	splashAstraDelay   = 2100 * time.Millisecond
-	splashAstraDur     = 600 * time.Millisecond
-	splashCreditDelay  = 2700 * time.Millisecond
-	splashCreditDur    = 600 * time.Millisecond
-	splashFadeDelay    = 4000 * time.Millisecond
-	splashFadeDur      = 600 * time.Millisecond
+	splashLogoDelay   = 100 * time.Millisecond
+	splashLogoDur     = 600 * time.Millisecond
+	splashStarDelay   = 850 * time.Millisecond
+	splashStarDur     = 550 * time.Millisecond
+	splashQuaverDelay = 1550 * time.Millisecond
+	splashQuaverDur   = 550 * time.Millisecond
+	splashAstraDelay  = 2100 * time.Millisecond
+	splashAstraDur    = 600 * time.Millisecond
+	splashCreditDelay = 2700 * time.Millisecond
+	splashCreditDur   = 600 * time.Millisecond
+	splashFadeDelay   = 4000 * time.Millisecond
+	splashFadeDur     = 600 * time.Millisecond
+	// splashWarmDelay 是主界面开始建在启动画面背后的时刻：署名在 3.30s
+	// 落定，再留一帧余量。冷启动的整页构建落在这之后、淡出之前。
+	splashWarmDelay    = 3400 * time.Millisecond
 	splashSlide        = 64 // “Quaver” 右移滑入的行程（DIPs）
 	splashLogoSize     = 180
 	splashQuaverHeight = 40
@@ -88,11 +95,94 @@ func (a *App) splashShow() bool {
 	if a.splashDone || a.splashAt.IsZero() {
 		return false
 	}
-	if c.Now().Sub(a.splashAt) >= splashFadeDelay+splashFadeDur {
+	if a.splashFadeAt.IsZero() {
+		// 淡出还没起算（暖场中，或等 4.0s 的定时器）。若整个时间轴被
+		// 一步跳过去（窗口被遮挡、机器休眠），不补播剩余动画，直接撤层。
+		if c.Now().Sub(a.splashAt) >= splashFadeDelay+splashFadeDur {
+			a.splashDone = true
+			return false
+		}
+		return true
+	}
+	if c.Now().Sub(a.splashFadeAt) >= splashFadeDur {
 		a.splashDone = true
 		return false
 	}
 	return true
+}
+
+// splashFade 返回淡出用的绘制期透明度：1 是完整启动画面，0 是撤层前。
+// 只读 paintSig（由 paintTick 推进），不重建视图；淡出时钟还没起算时恒为 1。
+func (a *App) splashFade(c *ui.Context) func() float32 {
+	if a.paintSig == nil {
+		a.paintSig = ui.NewSignal(0)
+	}
+	sig := a.paintSig
+	return func() float32 {
+		sig.Get()
+		if a.splashFadeAt.IsZero() {
+			return 1
+		}
+		k, _ := (motion{start: a.splashFadeAt, dur: splashFadeDur, ease: ui.EaseOut}).at(c.Now())
+		return 1 - k
+	}
+}
+
+// warmSplash 是暖场定时器的回调：内容动画播完后视图不会再自己醒，这里把
+// 主界面的构建排上（见 splashWarmDelay）。
+func (a *App) warmSplash() {
+	a.splashWarmTimer = nil
+	a.invalidateNow()
+}
+
+// beginSplashFade 在暖场那一帧画到屏幕上之后启动淡出，并排好撤层保底：
+// 绘制期的淡出链可能因窗口被遮挡/合成器卡住而停掉，到点仍要把层撤掉。
+func (a *App) beginSplashFade() {
+	a.splashFadeTimer = nil
+	c := ui.Current()
+	if a.splashDone || a.splashAt.IsZero() || !a.splashFadeAt.IsZero() {
+		return
+	}
+	a.splashFadeAt = c.Now()
+	a.invalidateNow()
+	c.After(splashFadeDur+20*time.Millisecond, func() {
+		if !a.splashDone {
+			a.splashDone = true
+			a.invalidateNow()
+		}
+	})
+}
+
+// splashFadeTick 推进绘制期淡出，返回是否还在动。撤层由 beginSplashFade
+// 排的定时器负责，这里只负责把透明度走完。
+func (a *App) splashFadeTick(c *ui.Context) bool {
+	if a.splashDone || a.splashAt.IsZero() || a.splashFadeAt.IsZero() {
+		return false
+	}
+	_, moving := (motion{start: a.splashFadeAt, dur: splashFadeDur, ease: ui.EaseOut}).at(c.Now())
+	return moving
+}
+
+// skipSplash 是 Escape 的处理：没暖场时把时钟拨到淡出起点，下一次重建会
+// 在启动画面背后把主界面建好再淡出；已经暖场就取消等点的定时器、立刻开始
+// 淡出；正在淡出就直接走完。
+func (a *App) skipSplash() {
+	c := ui.Current()
+	switch {
+	case !a.splashFadeAt.IsZero():
+		a.splashFadeAt = c.Now().Add(-splashFadeDur)
+	default:
+		a.splashAt = c.Now().Add(-splashFadeDelay)
+		if a.splashWarmTimer != nil {
+			a.splashWarmTimer()
+			a.splashWarmTimer = nil
+		}
+		if a.splashFadeTimer != nil {
+			a.splashFadeTimer()
+			a.splashFadeTimer = nil
+		}
+	}
+	a.invalidate()
 }
 
 // splash 构建整层启动画面，只在 splashShow 为真时由 View 调用。
@@ -100,17 +190,18 @@ func (a *App) splash() {
 	c := ui.Current()
 	now := c.Now()
 	colors := splashColors(c.Theme().Dark)
-	fk, fading := (motion{start: a.splashAt, delay: splashFadeDelay, dur: splashFadeDur, ease: ui.EaseOut}).at(now)
-	if fading {
-		a.animationFrame()
+	fade := a.splashFade(c)
+	if !a.splashFadeAt.IsZero() {
+		// 淡出是绘制期的：只重绘、不重建，下面是已经暖好的主界面。
+		a.paintArm(c)
 	}
 
 	ui.Overlay(func() {
 		// Escape 跳过（在 View 里处理）：把时钟拨到淡出起点，前面各阶段
 		// 全部落终态。
-		ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(style.Fill), style.Height(style.Fill), style.Background(colors.bg), style.Opacity(1-fk)).Label("启动画面")
+		ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(style.Fill), style.Height(style.Fill), style.Background(colors.bg), ui.LiveOpacity(fade)).Label("启动画面")
 
-		col := ui.Column().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Opacity(1-fk))
+		col := ui.Column().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), ui.LiveOpacity(fade))
 		col.Children(func() {
 			ui.Spacer()
 			a.splashMark(now, colors)

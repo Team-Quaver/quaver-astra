@@ -801,6 +801,9 @@ func (a *App) paintTick() {
 	if a.npWipeTick(c) {
 		moving = true
 	}
+	if a.splashFadeTick(c) {
+		moving = true
+	}
 	if a.paintSig != nil {
 		a.paintSig.Update(func(n int) int { return n + 1 })
 	}

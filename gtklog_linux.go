@@ -60,19 +60,35 @@ func isIgnoredGTKLog(message string) bool {
 
 var (
 	gtkLogDomain     = []byte("Gtk\x00")
-	gtkLogFilter     gtkLogHandler
+	gtkLogFilter     gtkLogFilterState
 	gtkLogFilterOnce sync.Once
 )
 
-type gtkLogHandler struct {
+// gLogField 镜像 GLib 的 GLogField：key 是字段名，value 指向值，length 是
+// 字节数；length 小于 0 表示 value 是 NUL 结尾的字符串。
+type gLogField struct {
+	key    uintptr
+	value  uintptr
+	length int
+}
+
+// gLogWriterHandled 是 G_LOG_WRITER_HANDLED：writer 要么写成功，要么是
+// 有意丢弃。未命中过滤的消息返回默认 writer 的结果，保持原样输出。
+const gLogWriterHandled = 1
+
+type gtkLogFilterState struct {
 	setLogHandler  uintptr
 	defaultHandler uintptr
-	callback       uintptr
+	handlerCB      uintptr
+	setWriter      uintptr
+	defaultWriter  uintptr
+	writerCB       uintptr
 }
 
 // installGTKLogFilter 安装过滤上面列出的两类已知 GTK 误报的 GLib log
-// handler：AT-SPI 的 gtk_widget_get_parent critical，与右键菜单滑块负尺寸
-// warning。必须在 GTK 首次输出日志前调用（main 里紧跟崩溃日志安装之后即可）。
+// handler 与 writer：AT-SPI 的 gtk_widget_get_parent critical，与右键菜单
+// 滑块负尺寸 warning。必须在 GTK 首次输出日志前调用（main 里紧跟崩溃日志
+// 安装之后即可）。
 func installGTKLogFilter() {
 	gtkLogFilterOnce.Do(func() {
 		lib, err := purego.Dlopen("libglib-2.0.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
@@ -89,7 +105,7 @@ func installGTKLogFilter() {
 		}
 		h := &gtkLogFilter
 		h.setLogHandler, h.defaultHandler = fn, def
-		h.callback = purego.NewCallback(func(domain, level, message, data uintptr) {
+		h.handlerCB = purego.NewCallback(func(domain, level, message, data uintptr) {
 			if isIgnoredGTKLog(goCString(message)) {
 				return
 			}
@@ -104,10 +120,77 @@ func installGTKLogFilter() {
 		purego.SyscallN(h.setLogHandler,
 			uintptr(unsafe.Pointer(&gtkLogDomain[0])),
 			gLogLevelCritical|gLogLevelWarning,
-			h.callback,
+			h.handlerCB,
 			0,
 		)
+
+		// GTK 4 的这两类消息是用 g_log_structured 打出来的：结构化日志
+		// 绕过上面 g_log_set_handler 的 legacy 处理器，直接交给默认
+		// writer（g_log_writer_default）。所以还要装一个 writer，在消息
+		// 进默认 writer 之前按同一套规则拦下来；未命中的照原样转发。
+		setWriter, err := purego.Dlsym(lib, "g_log_set_writer_func")
+		if err != nil {
+			return
+		}
+		defWriter, err := purego.Dlsym(lib, "g_log_writer_default")
+		if err != nil {
+			return
+		}
+		h.setWriter, h.defaultWriter = setWriter, defWriter
+		h.writerCB = purego.NewCallback(func(level, fields, n, userData uintptr) uintptr {
+			if gtkLogFieldsIgnored(fields, n) {
+				return gLogWriterHandled
+			}
+			out, _, _ := purego.SyscallN(h.defaultWriter, level, fields, n, userData)
+			return out
+		})
+		// g_log_set_writer_func 没有返回旧 writer 的接口，GLib 也只允许
+		// 一个 writer；应用与 MyGo 都没装过，这里直接接管，未命中的日志
+		// 交给 g_log_writer_default，输出与没装时一致。
+		purego.SyscallN(h.setWriter, h.writerCB, 0, 0)
 	})
+}
+
+// gtkLogFieldsIgnored 报告一条结构化日志是否属于已知误报：只有 Gtk 域的
+// MESSAGE 命中 isIgnoredGTKLog 才算。其它域（包括应用自己的日志）一律不碰。
+func gtkLogFieldsIgnored(fields, n uintptr) bool {
+	if fields == 0 || n == 0 {
+		return false
+	}
+	// 先取地址再解引用，避免 go vet 把 uintptr→unsafe.Pointer 当成误用。
+	base := *(*unsafe.Pointer)(unsafe.Pointer(&fields))
+	arr := unsafe.Slice((*gLogField)(base), int(n))
+	domain, hasDomain := "", false
+	message, hasMessage := "", false
+	for i := range arr {
+		switch goCString(arr[i].key) {
+		case "GLIB_DOMAIN":
+			domain, hasDomain = gLogFieldValue(&arr[i]), true
+		case "MESSAGE":
+			message, hasMessage = gLogFieldValue(&arr[i]), true
+		}
+	}
+	return hasDomain && hasMessage && domain == "Gtk" && isIgnoredGTKLog(message)
+}
+
+// gLogFieldValue 读一个 GLogField 的值。GLib 的字符串字段通常是 NUL 结尾
+// （length 为 -1），也可能带明确长度，两种都处理。
+func gLogFieldValue(f *gLogField) string {
+	if f.value == 0 {
+		return ""
+	}
+	base := *(*unsafe.Pointer)(unsafe.Pointer(&f.value))
+	if base == nil {
+		return ""
+	}
+	if f.length >= 0 {
+		return string(unsafe.Slice((*byte)(base), f.length))
+	}
+	var n int
+	for *(*byte)(unsafe.Add(base, n)) != 0 {
+		n++
+	}
+	return string(unsafe.Slice((*byte)(base), n))
 }
 
 // goCString 读取 GLib 传入的 NUL 结尾 C 字符串；日志消息是 UTF-8，但这里

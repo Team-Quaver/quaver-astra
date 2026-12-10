@@ -1044,7 +1044,10 @@ func (a *App) playlistView(id int64) {
 						if lines > 0 {
 							body = body.Style(style.MaxLines(lines), style.Ellipsis("…"))
 						}
-						linkButton(toggle, func() { st.expanded = !st.expanded })
+						linkButton(toggle, func() {
+							st.expanded = !st.expanded
+							a.invalidate()
+						})
 					}
 					ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0)).Children(func() {
 						primaryBtn("播放全部", func() { a.playListNow(st.songs, 0) })
@@ -1446,6 +1449,10 @@ func (a *App) resetSearch(kw string) {
 	st.tabs = [searchTabCount]searchTabData{}
 	st.list = songListState{}
 	st.tabSig().Set(0)
+	// 同一路径只换查询参数时，路由复用同一个页面，不会重建正文；而
+	// searchView 是按建页时读到的 kw 取结果的，必须让外层视图重建一次，
+	// 新关键词才会真的去搜。
+	a.invalidate()
 }
 
 // searchResultGrid 渲染歌手/专辑/歌单三块卡片结果，并负责触底之外的

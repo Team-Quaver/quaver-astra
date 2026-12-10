@@ -58,6 +58,46 @@ func TestSplashLifecycle(t *testing.T) {
 	}
 }
 
+// TestSplashWarmsMainBehindSplash：内容动画结束后，主界面先建在启动画面
+// 背后；淡出撤层时不用再当场冷启动一整页，也就不会闪出空底色。
+func TestSplashWarmsMainBehindSplash(t *testing.T) {
+	app, tester := testApp(t)
+	app.splashAt = splashTestNow.Add(-splashWarmDelay)
+	app.invalidate()
+	tester.Frame()
+	if !app.splashWarmed {
+		t.Fatal("内容动画结束后应在启动画面背后先建主界面")
+	}
+	if _, found := tester.Find("启动画面"); !found {
+		t.Fatal("暖场时启动画面仍应盖在最上")
+	}
+	if _, found := tester.Find("播放进度"); !found {
+		t.Fatal("暖场时应已建出主界面（播放条）")
+	}
+	if !app.splashFadeAt.IsZero() {
+		t.Fatal("暖场那一帧不应已经开始淡出")
+	}
+}
+
+// TestSplashFadeThenRemove：暖场之后淡出按绘制期时钟走完，层被撤掉，
+// 全程启动画面仍在主界面之上。
+func TestSplashFadeThenRemove(t *testing.T) {
+	app, tester := testApp(t)
+	app.splashAt = splashTestNow.Add(-splashWarmDelay)
+	app.invalidate()
+	tester.Frame() // 暖场，并排下 4.0s 的淡出启动定时器
+	tester.Advance(splashFadeDelay - splashWarmDelay + splashFadeDur + 100*time.Millisecond)
+	if app.splashFadeAt.IsZero() {
+		t.Fatal("淡出应在暖场之后起算")
+	}
+	if !app.splashDone {
+		t.Fatal("淡出结束后应撤层")
+	}
+	if _, found := tester.Find("启动画面"); found {
+		t.Fatal("撤层后不应再渲染启动画面")
+	}
+}
+
 // TestSplashSkip：Escape 把时钟拨到淡出起点，跳过后续动画。
 func TestSplashSkip(t *testing.T) {
 	app, tester := testApp(t)
@@ -103,6 +143,11 @@ func TestSplashShots(t *testing.T) {
 			tester := ui.NewTester(func() {
 				c := ui.Current()
 				app.splashAt = c.Now().Add(-f.offset)
+				// 淡出现在从 splashFadeAt 起算（暖场之后才起表）：定妆照
+				// 要续上原来的时间轴，关键帧才是「播到 4.3s」的样子。
+				if f.offset > splashFadeDelay {
+					app.splashFadeAt = c.Now().Add(-(f.offset - splashFadeDelay))
+				}
 				app.invalidate()
 				app.View()
 			}, 1000, 700)

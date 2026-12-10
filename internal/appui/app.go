@@ -108,9 +108,16 @@ type App struct {
 
 	// splashAt/splashDone 是启动画面的时钟：Attach 时起算，淡出结束置
 	// Done，此后不再建层。splashAt 零值（测试直构 App）= 不播，见 splash.go。
-	splashAt           time.Time
-	splashDone         bool
-	splashEndScheduled bool
+	splashAt   time.Time
+	splashDone bool
+	// splashWarmed 表示主界面已经在启动画面背后建过一次（见 splashWarmDelay）；
+	// splashFadeAt 是淡出的起算时刻（零值 = 还没开始），splashWarmTimer /
+	// splashFadeTimer 是还没到点的暖场与淡出定时器。它们把冷启动的整页构建
+	// 和淡出错开，见 viewBody。
+	splashWarmed    bool
+	splashFadeAt    time.Time
+	splashWarmTimer func()
+	splashFadeTimer func()
 
 	npList    listState // 正在播放页歌词列表
 	queueList listState // 播放队列列表
@@ -843,71 +850,85 @@ func (a *App) viewBody() {
 		a.probedMid = cur.Mid
 		a.probeCover(a.songCoverURL(cur, 300))
 	}
-	// 启动画面期间不建后面的主界面：它被整层盖住，每帧重建只会让设置页的
+	// 启动画面的前半段不建后面的主界面：它被整层盖住，每帧重建只会让设置页的
 	// Tabs 反复重新 realize，GTK 无障碍层因此反复打印 gtk_widget_get_parent
 	// 断言，也白白花掉启动时的布局/绘制。
 	//
-	// 数据仍在 Attach 时就开始拉（见 Attach 里的 ensureHome）：否则首页要等
-	// 启动画面撤层后才第一次发请求，撤层后还要再对着 spinner 等一轮。
+	// 内容动画播完后（见 splashWarmDelay）先把主界面建在启动画面背后：冷启动
+	// 的第一次整页构建（字体、SVG 栅格化、GTK 无障碍树）就落在这里，淡出时
+	// 露出的已经是界面，而不是一块窗口底色。数据仍在 Attach 时开始拉（见
+	// ensureHome），首页不会先对着 spinner 等一轮。
 	splash := a.splashShow()
-	if splash && !a.splashEndScheduled && !a.splashAt.IsZero() {
-		// 动画帧可能因为窗口被遮挡/合成器卡住而停掉；撤层不能只靠最后
-		// 一帧动画，到点再排一次重建成保底。
-		a.splashEndScheduled = true
-		remaining := a.splashAt.Add(splashFadeDelay + splashFadeDur).Sub(c.Now())
-		if remaining < 0 {
-			remaining = 0
+	if splash {
+		if !a.splashWarmed {
+			if c.Now().Sub(a.splashAt) >= splashWarmDelay {
+				a.splashWarmed = true
+			} else if a.splashWarmTimer == nil {
+				// 内容动画播完后不会再有帧自己醒来：到点把暖场的重建排上。
+				a.splashWarmTimer = c.After(a.splashAt.Add(splashWarmDelay).Sub(c.Now()), a.warmSplash)
+			}
 		}
-		c.After(remaining+20*time.Millisecond, func() {
-			if !a.splashDone {
-				a.splashDone = true
-				a.invalidateNow()
+		if a.splashWarmed {
+			if a.splashWarmTimer != nil {
+				a.splashWarmTimer()
+				a.splashWarmTimer = nil
 			}
-		})
-	}
-	if !splash {
-		root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))
-		root.OnPointer(func(ev ui.PointerEvent) {
-			switch ev.Kind {
-			case ui.PointerPress:
-				a.setHold(true)
-			case ui.PointerRelease, ui.PointerCancel:
-				a.setHold(false)
-			}
-		})
-		root.Children(func() {
-			body := ui.Box().Style(s.Grow(1), s.Overflow(s.Clip))
-			body.Children(func() {
-				a.mainRow()
-				// 正在播放页的整页动效是绘制期的（见 npStep）：收起后页面要
-				// 多留到进度落回 0，把退场播完再从树上摘掉。
-				if a.npOpen.Get() || a.npK > 0 {
-					a.nowPlaying(t)
-					a.npStepArm(c)
-				} else {
-					// 歌词列表不在树上：悬停标记跟着清，否则「不模糊」会一直挂着。
-					a.npLyricHover = false
-					a.npCoverIdle()
+			a.mainView(t)
+			// 暖场的这一帧先落到屏幕上，再起淡出：冷构建花掉的时间不能算进
+			// 淡出进度，否则画面会从完整启动画面直接跳到半透明。
+			if a.splashFadeAt.IsZero() && a.splashFadeTimer == nil {
+				wait := a.splashAt.Add(splashFadeDelay).Sub(c.Now())
+				if wait < 16*time.Millisecond {
+					wait = 16 * time.Millisecond
 				}
-			})
-			a.playerBar(t)
-		})
-
-		if a.pendingToast != "" {
-			c.Toast(a.pendingToast)
-			a.pendingToast = ""
+				a.splashFadeTimer = c.After(wait, a.beginSplashFade)
+			}
 		}
+	} else {
+		a.mainView(t)
 	}
 
 	// 启动画面盖在最上，播完自动撤层；Escape 跳过剩余动画（见 splash.go）。
 	if splash {
-		ui.Shortcut(0, ui.KeyEscape, func() {
-			// The handler runs later than the frame c was made in: read the
-			// current frame time, not the captured one.
-			a.splashAt = ui.Current().Now().Add(-splashFadeDelay)
-			a.invalidate()
-		})
+		ui.Shortcut(0, ui.KeyEscape, a.skipSplash)
 		a.splash()
+	}
+}
+
+// mainView 建主界面（顶栏、路由页、播放条）。启动画面的最后阶段也会调用
+// 它，让淡出露出的是已经建好的界面，而不是空底色。见 viewBody。
+func (a *App) mainView(t *ui.Theme) {
+	c := ui.Current()
+	root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))
+	root.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			a.setHold(true)
+		case ui.PointerRelease, ui.PointerCancel:
+			a.setHold(false)
+		}
+	})
+	root.Children(func() {
+		body := ui.Box().Style(s.Grow(1), s.Overflow(s.Clip))
+		body.Children(func() {
+			a.mainRow()
+			// 正在播放页的整页动效是绘制期的（见 npStep）：收起后页面要
+			// 多留到进度落回 0，把退场播完再从树上摘掉。
+			if a.npOpen.Get() || a.npK > 0 {
+				a.nowPlaying(t)
+				a.npStepArm(c)
+			} else {
+				// 歌词列表不在树上：悬停标记跟着清，否则「不模糊」会一直挂着。
+				a.npLyricHover = false
+				a.npCoverIdle()
+			}
+		})
+		a.playerBar(t)
+	})
+
+	if a.pendingToast != "" {
+		c.Toast(a.pendingToast)
+		a.pendingToast = ""
 	}
 }
 
@@ -923,6 +944,18 @@ func (a *App) mainRow() {
 			}
 		})
 	})
+}
+
+// pageQuery 读页面路由上的查询参数。
+//
+// 路由页的正文是在自己的 effect 里、被 Untrack 包着建出来的（MyGo 的
+// router.go 就是这么做的），所以在正文里直接读 r.Query 会被 MyGo 报
+// 「reads a signal outside any binding」。这里读的 name/kw 都只在建页时
+// 用一次：歌手/专辑名只是数据回来前的占位，搜索词换了则由 View 里的
+// Watch 调 resetSearch 重建页面。用 Untrack 明确这是一次性读取，不订阅
+// 位置信号。
+func pageQuery(r *ui.Route, name string) string {
+	return ui.Untrack(func() string { return r.Query(name) })
 }
 
 // routeArea 把路由页铺进内容区。
@@ -960,13 +993,13 @@ func (a *App) routeArea() {
 			a.playlistView(id)
 		case r.Match("/singer/{mid}"):
 			r.Title("歌手")
-			a.singerView(r.Param("mid"), r.Query("name"))
+			a.singerView(r.Param("mid"), pageQuery(r, "name"))
 		case r.Match("/album/{mid}"):
 			r.Title("专辑")
-			a.albumView(r.Param("mid"), r.Query("name"))
+			a.albumView(r.Param("mid"), pageQuery(r, "name"))
 		case r.Match("/search"):
 			r.Title("搜索")
-			a.searchView(r.Query("kw"))
+			a.searchView(pageQuery(r, "kw"))
 		case r.Match("/login"):
 			r.Title("登录")
 			a.loginView()
