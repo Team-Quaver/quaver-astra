@@ -25,3 +25,20 @@ func TestVIPLabelUsesStableEntitlementContract(t *testing.T) {
 		})
 	}
 }
+
+// TestToPlayerSongCarriesMediaMid 锁住 App 层到播放器的字段搬运：
+// backend.Song.File.MediaMid 必须落到 player.Song.MediaMid，否则起播时
+// 后端拿不到 media_mid，无损会被上游回退成 320ogg。
+func TestToPlayerSongCarriesMediaMid(t *testing.T) {
+	got := toPlayerSong(backend.Song{
+		Mid:  "004GecVY3pnHa3",
+		File: &backend.SongFile{MediaMid: "003WHNKV1CpO4Y"},
+	})
+	if got.MediaMid != "003WHNKV1CpO4Y" {
+		t.Fatalf("MediaMid = %q, want 003WHNKV1CpO4Y", got.MediaMid)
+	}
+
+	if empty := toPlayerSong(backend.Song{Mid: "m"}); empty.MediaMid != "" {
+		t.Fatalf("无 file 时 MediaMid 应为空，实得 %q", empty.MediaMid)
+	}
+}

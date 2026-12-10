@@ -114,7 +114,8 @@ type Song struct {
 	AlbumPmid, AlbumMid        string
 	Interval                   float64
 	SongID                     int64
-	SongType                   int64 // 读侧枚举
+	SongType                   int64  // 读侧枚举
+	MediaMid                   string // 上游 file.media_mid；与 Mid 未必同源，高档位取流拼文件名要用它
 
 	// 微云音乐网盘条目。CloudFileID 非空表示这首歌从网盘播放：取流走
 	// ResolveCloud（cloud_file_id），歌词走网盘刮削结果，封面可以来自
@@ -2132,7 +2133,7 @@ func (p *Player) resolveWithFallback(song Song, want string, dep []string, seq u
 		if stale {
 			return nil, "", errStale
 		}
-		info, err := p.api.Resolve(song.Mid, "", song.SongType, tier, dep, durationMs)
+		info, err := p.api.Resolve(song.Mid, song.MediaMid, song.SongType, tier, dep, durationMs)
 		if err == nil && info != nil {
 			if !allowAtmos && qmAtmosTier(info.Tier) {
 				// 后端会自己沿 rank 往下协商：请求 master 也可能拿回
