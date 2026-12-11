@@ -347,8 +347,8 @@ func (t *text) unavailableView() view {
 	return view{Title: t.Unavailable, Message: msg, Buttons: t.ok()}
 }
 
-func (t *text) errorView(msg string, err error) view {
-	return view{Title: t.Error, Message: msg, Detail: err.Error(), Buttons: t.ok()}
+func (t *text) errorView(msg, detail string) view {
+	return view{Title: t.Error, Message: msg, Detail: detail, Buttons: t.ok()}
 }
 
 func (t *text) availableView(r *release, automaticDownloads bool) view {

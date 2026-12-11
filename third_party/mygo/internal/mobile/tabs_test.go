@@ -311,7 +311,7 @@ func TestPresentSheetAndDetent(t *testing.T) {
 		w.Int(child.id)
 		w.Int(1)
 	}), false)
-	onMain(b, func() {})
+	settle(h)
 	if !slices.Equal(sh.detents, []int{1}) {
 		t.Errorf("SheetDetent events = %v, want [1]", sh.detents)
 	}
@@ -339,7 +339,7 @@ func TestPresentSheetAndDetent(t *testing.T) {
 		w.Uvarint(wire.EventSheetDismissed)
 		w.Int(child.id)
 	}), false)
-	onMain(b, func() {})
+	settle(h)
 	if sh.dismissed != 1 {
 		t.Errorf("SheetDismissed count = %d, want 1", sh.dismissed)
 	}

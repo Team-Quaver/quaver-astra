@@ -12,19 +12,37 @@ import (
 )
 
 var (
-	timeType          = reflect.TypeFor[time.Time]()
-	durationType      = reflect.TypeFor[time.Duration]()
-	rawV1Type         = reflect.TypeFor[jsonv1.RawMessage]()
-	rawV2Type         = reflect.TypeFor[jsontext.Value]()
-	jsonMarshaler     = reflect.TypeFor[jsonv1.Marshaler]()
-	jsonMarshalerTo   = reflect.TypeFor[json.MarshalerTo]()
-	textMarshaler     = reflect.TypeFor[encoding.TextMarshaler]()
-	textAppender      = reflect.TypeFor[encoding.TextAppender]()
-	emptyStructFields = []field{}
+	timeType            = reflect.TypeFor[time.Time]()
+	durationType        = reflect.TypeFor[time.Duration]()
+	rawV1Type           = reflect.TypeFor[jsonv1.RawMessage]()
+	rawV2Type           = reflect.TypeFor[jsontext.Value]()
+	jsonMarshaler       = reflect.TypeFor[jsonv1.Marshaler]()
+	jsonMarshalerTo     = reflect.TypeFor[json.MarshalerTo]()
+	jsonUnmarshaler     = reflect.TypeFor[json.Unmarshaler]()
+	jsonUnmarshalerFrom = reflect.TypeFor[json.UnmarshalerFrom]()
+	textMarshaler       = reflect.TypeFor[encoding.TextMarshaler]()
+	textAppender        = reflect.TypeFor[encoding.TextAppender]()
+	textUnmarshaler     = reflect.TypeFor[encoding.TextUnmarshaler]()
+	emptyStructFields   = []field{}
 )
 
 func implements(t, iface reflect.Type) bool {
 	return t.Implements(iface) || (t.Kind() != reflect.Pointer && reflect.PointerTo(t).Implements(iface))
+}
+
+// customMarshaler reports whether t chooses its own JSON representation when
+// sent to a page. An unmarshaler alone still uses its default Go shape.
+func customMarshaler(t reflect.Type) bool {
+	return implements(t, jsonMarshaler) || implements(t, jsonMarshalerTo) ||
+		implements(t, textMarshaler) || implements(t, textAppender)
+}
+
+// customJSONMethods reports whether t implements a method that changes how JSON
+// treats it, either when marshaling or unmarshaling.
+func customJSONMethods(t reflect.Type) bool {
+	return implements(t, jsonMarshaler) || implements(t, jsonMarshalerTo) ||
+		implements(t, jsonUnmarshaler) || implements(t, jsonUnmarshalerFrom) ||
+		implements(t, textMarshaler) || implements(t, textAppender) || implements(t, textUnmarshaler)
 }
 
 // special returns the TypeScript type of Go types with a custom JSON
@@ -38,11 +56,15 @@ func special(t reflect.Type) (string, bool) {
 	case rawV1Type, rawV2Type:
 		return "unknown", true
 	}
-	if implements(t, jsonMarshaler) || implements(t, jsonMarshalerTo) {
+	if implements(t, jsonMarshaler) || implements(t, jsonMarshalerTo) ||
+		implements(t, jsonUnmarshaler) || implements(t, jsonUnmarshalerFrom) {
 		return "unknown", true
 	}
 	if implements(t, textMarshaler) || implements(t, textAppender) {
 		return "string", true
+	}
+	if implements(t, textUnmarshaler) {
+		return "unknown", true
 	}
 	if (t.Kind() == reflect.Slice || t.Kind() == reflect.Array) && t.Elem() == reflect.TypeFor[byte]() {
 		// Byte slices and arrays are base64 strings, those of a named type
@@ -73,7 +95,7 @@ func validate(t reflect.Type, seen map[reflect.Type]bool) error {
 		return nil
 	}
 	seen[t] = true
-	if _, ok := special(t); ok {
+	if _, ok := special(t); ok && customMarshaler(t) {
 		return nil
 	}
 	switch t.Kind() {
@@ -88,6 +110,21 @@ func validate(t reflect.Type, seen map[reflect.Type]bool) error {
 		}
 		return validate(t.Elem(), seen)
 	case reflect.Struct:
+		for i := range t.NumField() {
+			sf := t.Field(i)
+			name, opts := parseTag(sf.Tag.Get("json"))
+			// JSON does not inline an embedded struct with a marshal or
+			// unmarshal method; it rejects the enclosing type instead.
+			if (sf.Anonymous && name == "") || opts.has("embed") {
+				et := sf.Type
+				if et.Kind() == reflect.Pointer && et.Name() == "" {
+					et = et.Elem()
+				}
+				if et.Kind() == reflect.Struct && customJSONMethods(et) {
+					return fmt.Errorf("embedded field %s must not implement marshal or unmarshal methods", sf.Name)
+				}
+			}
+		}
 		for _, f := range structFields(t) {
 			if err := validate(f.typ, seen); err != nil {
 				return fmt.Errorf("field %s: %w", f.goName, err)

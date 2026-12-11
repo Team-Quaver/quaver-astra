@@ -850,3 +850,64 @@ func TestOnTextKeyTakesEnterByModifier(t *testing.T) {
 		}
 	}
 }
+
+// An inert popover, which ignores input and is hidden from assistive
+// technology, as one an app still draws as it closes, takes no Escape, nor
+// does an element inside an inert overlay: the overlay under them does.
+// One that only ignores input, as a tooltip, or is only hidden, still
+// takes it.
+func TestEscapePassesInertOverlays(t *testing.T) {
+	sheet, pop, boxed := NewSignal(true), NewSignal(true), NewSignal(false)
+	ignores, hidden := NewSignal(false), NewSignal(false)
+	inner := 0
+	tt := NewTester(func() {
+		Show(sheet.Get, func() {
+			Overlay(func() {
+				Box().Style(style.Of(style.Position(style.Absolute), style.Left(0), style.Top(100), style.Width(200), style.Height(100))).
+					OverlayShortcut(0, KeyEscape, func() { sheet.Set(false) })
+			})
+		})
+		b := ButtonBase().Style(style.Width(60), style.Height(20)).Label("status")
+		PopoverBase(b, pop, func(panel Element) {
+			panel.Style(style.Width(80), style.Height(40)).IgnoreInput(ignores).AccessHidden(hidden)
+		})
+		Show(boxed.Get, func() {
+			Overlay(func() {
+				Box().Style(style.Of(style.Position(style.Absolute), style.Left(100), style.Width(40), style.Height(40))).
+					IgnoreInput(true).AccessHidden(true).Children(func() {
+					Box().Style(style.Width(20), style.Height(20)).OverlayShortcut(0, KeyEscape, func() { inner++ })
+				})
+			})
+		})
+	}, 300, 300)
+	tt.Key(0, KeyEscape)
+	if pop.Peek() || !sheet.Peek() {
+		t.Fatalf("Escape over a popover taking input: the popover open %v, the sheet %v", pop.Peek(), sheet.Peek())
+	}
+	for _, alone := range []struct{ ignores, hidden bool }{{true, false}, {false, true}} {
+		pop.Set(true)
+		ignores.Set(alone.ignores)
+		hidden.Set(alone.hidden)
+		tt.Frame()
+		tt.Key(0, KeyEscape)
+		if pop.Peek() || !sheet.Peek() {
+			t.Fatalf("Escape over a popover ignoring input %v, hidden %v: the popover open %v, the sheet %v", alone.ignores, alone.hidden, pop.Peek(), sheet.Peek())
+		}
+	}
+	pop.Set(true)
+	ignores.Set(true)
+	hidden.Set(true)
+	tt.Frame()
+	tt.Key(0, KeyEscape)
+	if !pop.Peek() || sheet.Peek() {
+		t.Errorf("Escape over an inert popover: the popover open %v, the sheet %v", pop.Peek(), sheet.Peek())
+	}
+	pop.Set(false)
+	sheet.Set(true)
+	boxed.Set(true)
+	tt.Frame()
+	tt.Key(0, KeyEscape)
+	if sheet.Peek() || inner != 0 {
+		t.Errorf("Escape over an inert overlay: the sheet %v, the element inside it took %d", sheet.Peek(), inner)
+	}
+}

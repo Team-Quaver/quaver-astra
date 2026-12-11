@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/sessionproxy"
 )
 
 // Sessions (mygo.Session): a store is a WebKitNetworkSession of its own,
@@ -20,6 +21,9 @@ import (
 
 var (
 	sessionsOnce         sync.Once
+	proxySettingsNew     func(*byte, ptr) ptr
+	proxySettingsFree    func(ptr)
+	setProxySettings     func(ptr, int32, ptr)
 	webkitWebContextNew  func() ptr
 	webkitWebViewGetType func() uintptr
 	gObjectNewWebView    func(t uintptr, k1 *byte, v1 ptr, k2 *byte, v2 ptr, k3 *byte, v3 ptr, end ptr) ptr
@@ -34,15 +38,54 @@ func bindSessions() {
 // dataStore is a store of the pages of a session: a network session, a
 // web context, and the custom schemes registered on it.
 type dataStore struct {
-	b       *Backend
-	session ptr
-	ctx     ptr
-	schemes map[string]bool
-	closed  bool
+	b          *Backend
+	session    ptr
+	ctx        ptr
+	schemes    map[string]bool
+	closed     bool
+	proxy      *platform.SessionProxyConfig
+	matchProxy func(string, string, int, bool) bool
 }
 
 // NewDataStore makes a network session and a web context of its own.
 func (a appController) NewDataStore(opts platform.DataStoreOptions) (platform.DataStore, error) {
+	return a.newDataStore(opts, nil)
+}
+
+// NewProxyDataStore opens a session with explicit proxy settings.
+func NewProxyDataStore(app platform.AppController, opts platform.DataStoreOptions) (platform.DataStore, error) {
+	a, ok := app.(appController)
+	if !ok {
+		return nil, platform.ErrUnsupported
+	}
+	store, err := a.newDataStore(opts, configureProxy)
+	if err == nil {
+		store.(*dataStore).matchProxy = sessionproxy.Matches
+	}
+	return store, err
+}
+
+var proxyOnce sync.Once
+
+func configureProxy(session ptr, opts platform.DataStoreOptions) error {
+	proxyOnce.Do(func() {
+		bind(libWebKit, &proxySettingsNew, "webkit_network_proxy_settings_new")
+		bind(libWebKit, &proxySettingsFree, "webkit_network_proxy_settings_free")
+		bind(libWebKit, &setProxySettings, "webkit_network_session_set_proxy_settings")
+	})
+	if proxySettingsNew == nil || proxySettingsFree == nil || setProxySettings == nil {
+		return platform.ErrUnsupported
+	}
+	settings := proxySettingsNew(cs(opts.Proxy.HTTPProxy), 0)
+	if settings == 0 {
+		return fmt.Errorf("cannot create network proxy settings")
+	}
+	setProxySettings(session, 2, settings)
+	proxySettingsFree(settings)
+	return nil
+}
+
+func (a appController) newDataStore(opts platform.DataStoreOptions, configure func(ptr, platform.DataStoreOptions) error) (platform.DataStore, error) {
 	if err := webKit(); err != nil {
 		return nil, err
 	}
@@ -62,7 +105,13 @@ func (a appController) NewDataStore(opts platform.DataStoreOptions) (platform.Da
 	if session == 0 {
 		return nil, fmt.Errorf("WebKitGTK made no network session")
 	}
-	s := &dataStore{b: a.b, session: session, ctx: webkitWebContextNew(), schemes: map[string]bool{}}
+	if configure != nil {
+		if err := configure(session, opts); err != nil {
+			gObjectUnref(session)
+			return nil, err
+		}
+	}
+	s := &dataStore{b: a.b, session: session, ctx: webkitWebContextNew(), schemes: map[string]bool{}, proxy: opts.Proxy}
 	a.b.stores = append(a.b.stores, s)
 	a.b.applyWebLanguages()
 	connect(session, "download-started", cbDownloadStarted, 0)

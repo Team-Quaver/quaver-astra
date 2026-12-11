@@ -8,6 +8,55 @@ import (
 // voices are the voices playing, or fading out, under mu.
 var voices []*voice
 
+// The rates the output may open at: what the system's devices take.
+const (
+	minRate = 8000
+	maxRate = 192000
+)
+
+// primaryGen counts the players marked primary, so that the last one
+// marked is the one that counts.
+var primaryGen int64
+
+// nextPrimary counts a player marked primary.
+func nextPrimary() int64 {
+	primaryGen++
+	return primaryGen
+}
+
+// primaryRateLocked returns the rate of the voice the app marked primary
+// last, or 0 when none of them plays.
+func primaryRateLocked() int {
+	var last int64
+	rate := 0
+	for _, v := range voices {
+		if v.active && v.primary && v.primaryAt > last {
+			last, rate = v.primaryAt, int(v.rate)
+		}
+	}
+	if rate < minRate || rate > maxRate {
+		return 0
+	}
+	return rate
+}
+
+// wantedRateLocked returns the rate the output should play at: the rate of
+// the voice the app marked primary, or of the voice that started it, or 0
+// when nothing plays.
+func wantedRateLocked() int {
+	if r := primaryRateLocked(); r != 0 {
+		return r
+	}
+	for _, v := range voices {
+		if v.active {
+			if r := int(v.rate); r >= minRate && r <= maxRate {
+				return r
+			}
+		}
+	}
+	return 0
+}
+
 // The output's clock, under mu: the frames mixed so far, how many of the
 // latest the device holds, not heard yet, and how many it holds at most.
 var (
@@ -41,7 +90,7 @@ type source interface {
 	// a stream decodes, where it is false. It goes on from the start when
 	// looping.
 	read(dst []float32) (n int, ended bool)
-	seek(frame int64)
+	seek(frame int64, clearErr bool)
 	// setLoop sets whether the source loops, from frame start to end
 	// (0 for its end).
 	setLoop(loop bool, start, end int64)
@@ -55,6 +104,10 @@ type voice struct {
 	rate   float64
 	mono   bool
 	length int64 // frames, or -1
+
+	// The app marked this voice primary: the output plays at its rate.
+	primary   bool
+	primaryAt int64 // which mark came last: the one that counts
 
 	playing bool // as the API sees it
 	active  bool // in voices, which it stays in while fading out
@@ -329,21 +382,21 @@ func (v *voice) retarget(t [4]float32) {
 // mix adds the voice's next frames to out, which the output mixes from
 // its frame at, and reports whether it is still active: false once at its
 // end, or faded out.
-func (v *voice) mix(out []float32, master float64, at, heard int64) bool {
+func (v *voice) mix(out []float32, master float64, at, heard int64, rate int) bool {
 	v.mark(at, heard)
-	n, ok := v.play(out, master)
+	n, ok := v.play(out, master, rate)
 	v.mark(at+int64(n), heard)
 	return ok
 }
 
 // play adds the voice's next frames to out and returns how many it moved
 // through its source for, and whether it is still active.
-func (v *voice) play(out []float32, master float64) (int, bool) {
+func (v *voice) play(out []float32, master float64, rate int) (int, bool) {
 	v.retarget(v.gains(master))
-	step := v.rate / sampleRate * v.speed
+	step := v.rate / float64(rate) * v.speed
 	if v.st != nil && v.st.on {
 		// Stretched to the speed already.
-		step = v.rate / sampleRate
+		step = v.rate / float64(rate)
 	}
 	// The spline reaches 2 frames ahead, the sinc further the faster.
 	reach := 2
@@ -408,16 +461,16 @@ func (v *voice) sample() (l, r float32) {
 func mix(out []float32) bool {
 	mu.Lock()
 	defer mu.Unlock()
-	return mixLocked(out)
+	return mixLocked(out, sampleRate)
 }
 
-// mixLocked is mix, under mu.
-func mixLocked(out []float32) bool {
+// mixLocked is mix, under mu, at the rate the output plays at.
+func mixLocked(out []float32, rate int) bool {
 	clear(out)
 	at, h := mixed, heard()
 	n := 0
 	for _, v := range voices {
-		if v.closed || !v.mix(out, volume, at, h) {
+		if v.closed || !v.mix(out, volume, at, h, rate) {
 			if v.atEnd {
 				v.atEnd = false
 				for _, l := range v.onEnd {

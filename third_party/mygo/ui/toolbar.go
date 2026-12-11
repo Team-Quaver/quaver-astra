@@ -69,13 +69,14 @@ func Toolbar(fn func()) Element {
 	el := c.add(kindBox).baseStyle(l.toolbarStyle).Role(RoleToolbar).FocusGroup(Horizontal)
 	id := el.id
 	tb := &toolbar{c: c, e: e, id: id}
+	// Before fn, whose ToolbarOverflow finds it.
+	e.x(id).widget = tb
 	el.Children(func() {
 		fn()
 		tb.more = buttonBase(c).baseStyle(buttonStyle.get(), l.more).Label(l10n.More).Menu(tb.menu)
 		tb.more.Children(func() { chevrons(c) })
 		e.n(tb.more.id).flags |= flagHidden
 	})
-	e.x(id).widget = tb
 	// The buttons fn made lose their face, under what the app styled,
 	// those hidden too, which may show later, and those a Show, For or
 	// Dynamic in it makes later.
@@ -126,14 +127,43 @@ func Toolbar(fn func()) Element {
 	return el
 }
 
-// toolbar is what a Toolbar keeps: its overflow button, more, and the
-// controls it hid, over, as they did not fit.
+// toolbar is what a Toolbar keeps: its overflow button, more, the
+// controls it hid, over, as they did not fit, and what ToolbarOverflow
+// adds to its menu, extra.
 type toolbar struct {
-	c    *Context
-	e    *engine
-	id   nodeID
-	more Element
-	over []hid
+	c     *Context
+	e     *engine
+	id    nodeID
+	more  Element
+	over  []hid
+	extra []func(m *Menu)
+}
+
+// ToolbarOverflow adds rows to the overflow menu of the Toolbar it is
+// made in: commands that belong in that menu rather than on the bar, as a
+// toolbar's secondary ones. build makes them as the menu opens, after the
+// controls that did not fit, set apart by a separator, and their OnClick
+// runs as they are chosen. The overflow button then shows even where
+// every control fits, taking its room on the bar.
+//
+//	ui.Toolbar(func() {
+//		ui.Button("Bold").OnClick(app.bold)
+//		ui.ToolbarOverflow(func(m *ui.Menu) {
+//			m.Item("Reset layout").OnClick(app.resetLayout)
+//		})
+//	})
+func ToolbarOverflow(build func(m *Menu)) {
+	c := cur()
+	e := c.e
+	for id := c.parent; id != 0; id = e.n(id).parent {
+		if x := e.ext[id]; x != nil {
+			if tb, ok := x.widget.(*toolbar); ok {
+				tb.extra = append(tb.extra, build)
+				return
+			}
+		}
+	}
+	panic("ui: ToolbarOverflow is made outside a Toolbar")
 }
 
 // toolbarMadeIn returns what flattens the buttons a Show, For or Dynamic
@@ -173,7 +203,7 @@ func (tb *toolbar) flatten(top nodeID) {
 			for s := nd.first; s != 0; s = e.n(s).next {
 				sn := e.n(s)
 				look := l.splitLine
-				if sx := e.ext[s]; sx != nil && sx.role == RoleButton {
+				if sx := e.ext[s]; sx != nil && (sx.role == RoleButton || sx.role == RoleMenuButton) {
 					look = style.Of(l.splitSegment, trail)
 					if s == nd.first {
 						look = style.Of(l.splitSegment, lead, l.toolbarPad)
@@ -283,6 +313,13 @@ func (tb *toolbar) measureContent(maxW, maxH float32) (float32, float32) {
 			add(h.id)
 		}
 	}
+	if len(tb.extra) > 0 && more != 0 {
+		// The overflow button shows whatever fits.
+		cw, ch := e.measure(more, inf, maxH)
+		w += cw
+		h = max(h, ch)
+		n++
+	}
 	if n > 1 {
 		w += s.Gap * float32(n-1)
 	}
@@ -327,7 +364,7 @@ func (tb *toolbar) fit(iw, ih float32) {
 		total += w
 		kids, widths = append(kids, c), append(widths, w)
 	}
-	if total <= iw+0.5 {
+	if total <= iw+0.5 && len(tb.extra) == 0 {
 		return
 	}
 	mw, _ := e.measure(more, inf, ih)
@@ -382,6 +419,14 @@ func (tb *toolbar) menu(m *Menu) {
 			m.items = append(m.items[:n], append([]*MenuItem{{kind: platform.MenuItemSeparator}}, m.items[n:]...)...)
 		}
 		group = g
+	}
+	for _, build := range tb.extra {
+		n := len(m.items)
+		build(m)
+		if len(m.items) > n && n > 0 && m.items[n].kind != platform.MenuItemSeparator && m.items[n-1].kind != platform.MenuItemSeparator {
+			// The app's set apart from the controls.
+			m.items = append(m.items[:n], append([]*MenuItem{{kind: platform.MenuItemSeparator}}, m.items[n:]...)...)
+		}
 	}
 }
 

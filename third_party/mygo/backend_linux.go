@@ -26,3 +26,7 @@ func linkContextMenus() { linux.LinkContextMenus() }
 func linkDMABUFProbe() { linux.LinkDMABUFProbe() }
 
 func linkTrays() { linux.LinkTrays() }
+
+var openProxyStore = linux.NewProxyDataStore
+
+func supportsSessionProxy() bool { return true }

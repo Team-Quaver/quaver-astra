@@ -24,6 +24,8 @@ type Manifest struct {
 	Version string `json:"version"`
 	// Notes are the release notes, in Markdown.
 	Notes string `json:"notes,omitempty"`
+	// Changelog holds notes of earlier releases, newest first.
+	Changelog ReleaseHistory `json:"changelog,omitempty"`
 	// Date is when the version was built, in RFC 3339 format.
 	Date string `json:"date,omitempty"`
 	// URL of the archive, its size in bytes and the Ed25519 signature of
@@ -155,7 +157,12 @@ func compareFields(a, b string) int {
 		xnum, ynum := decimal(x), decimal(y)
 		switch {
 		case xnum && ynum:
-			return compareDecimal(x, y)
+			// Fields equal as numbers but written with different digits
+			// (leading zeros) still leave the later fields to compare.
+			if c := compareDecimal(x, y); c != 0 {
+				return c
+			}
+			continue
 		case xnum:
 			return -1 // numbers sort before words
 		case ynum:
@@ -341,37 +348,4 @@ func ExtractArchive(r io.Reader, dir string) error {
 			return fmt.Errorf("unsupported entry in update archive: %q", hdr.Name)
 		}
 	}
-}
-
-// ReleaseNotes returns the section of a Markdown changelog under the
-// "## <version>" heading, or "## [<version>]" as in Keep a Changelog (a date
-// or other text may follow the version), or "" when there is none.
-func ReleaseNotes(changelog, version string) string {
-	var notes []string
-	in := false
-	version = strings.TrimPrefix(version, "v")
-	for _, line := range strings.Split(strings.ReplaceAll(changelog, "\r\n", "\n"), "\n") {
-		if rest, ok := strings.CutPrefix(line, "## "); ok {
-			if in {
-				break
-			}
-			fields := strings.Fields(rest)
-			in = len(fields) > 0 && strings.TrimPrefix(headingVersion(fields[0]), "v") == version
-			continue
-		}
-		if in {
-			notes = append(notes, line)
-		}
-	}
-	return strings.TrimSpace(strings.Join(notes, "\n"))
-}
-
-// headingVersion returns the version a changelog heading starts with, from
-// "1.2.0", or from "[1.2.0]" and "[1.2.0](link)" as Keep a Changelog and
-// release tools write it.
-func headingVersion(s string) string {
-	if rest, ok := strings.CutPrefix(s, "["); ok {
-		s, _, _ = strings.Cut(rest, "]")
-	}
-	return s
 }

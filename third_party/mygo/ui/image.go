@@ -734,7 +734,7 @@ func (p *Painter) Image(src ImageSource, box Rect, fit Fit) {
 			c := p.e.theme.Resolve(p.imageCurrent)
 			current = color.NRGBA{c.R, c.G, c.B, c.A}
 		}
-		img := p.e.picture(s, pictureKey{doc: s.doc, w: w, h: h, dark: s.darkIn(p.e.theme.Dark), stretch: fit == FillBox}, current)
+		img := p.e.picture(s, pictureKey{doc: s.doc, w: w, h: h, dark: s.darkIn(p.e.theme.Dark), stretch: fit == FillBox, current: current}, p.at)
 		p.image(img, box, dst, float32(w), float32(h), false)
 	}
 }
@@ -758,44 +758,88 @@ func (p *Painter) image(img *scene.Image, box, dst Rect, iw, ih float32, pixelat
 	p.add(op)
 }
 
-// pictureKey identifies the picture of an SVG drawn w×h pixels: of its
-// document, which the copies WithDark makes share, in a scheme.
+// pictureKey identifies the picture of an SVG drawn w×h pixels, with
+// current for its currentColor: of its document, which the copies
+// WithDark makes share, in a scheme.
 type pictureKey struct {
 	doc           *svg.Doc
 	w, h          int
 	dark, stretch bool
+	current       color.NRGBA
 }
 
-// picture is the picture of an SVG at a size, and the currentColor it
-// was drawn with.
+// picture is the picture of an SVG at a size in a color, the element
+// that drew it, and whether others show it too.
 type picture struct {
-	img     *scene.Image
-	current color.NRGBA
+	img    *scene.Image
+	by     nodeID
+	shared bool
+	// used is the frame that last painted it (sweepPictures).
+	used uint64
 }
 
-// picture returns the picture of SVG s at a size, with current for its
-// currentColor, drawing it once: again, in its texture, when current
-// changes.
-func (e *engine) picture(s *SVG, k pictureKey, current color.NRGBA) *scene.Image {
+// pictureOf is an element's picture of an SVG at a size, in whatever
+// color: its key's current is zero.
+type pictureOf struct {
+	k  pictureKey
+	by nodeID
+}
+
+// picture returns the picture of SVG s at a size in a color for element
+// by, drawing it once. By's own picture in another color, which no other
+// element shows, is drawn again in its texture; one others show stays as
+// it is, as frames may copy them without drawing them again.
+func (e *engine) picture(s *SVG, k pictureKey, by nodeID) *scene.Image {
 	if e.pictures == nil {
 		e.pictures = map[pictureKey]*picture{}
+		e.picturesBy = map[pictureOf]pictureKey{}
 	}
-	pic, ok := e.pictures[k]
-	if ok && pic.current == current {
+	now := uint64(e.stats.Frames)
+	if pic, ok := e.pictures[k]; ok {
+		if pic.by != by {
+			pic.shared = true
+		}
+		pic.used = now
 		return pic.img
 	}
-	if !ok {
-		pic = &picture{img: scene.NewImageRGBA(k.w, k.h, make([]byte, k.w*k.h*4))}
-		e.pictures[k] = pic
-	} else {
+	e.sweepPictures(now)
+	of := pictureOf{k, by}
+	of.k.current = color.NRGBA{}
+	pic := &picture{by: by, used: now}
+	if old, ok := e.picturesBy[of]; ok && e.pictures[old] != nil && e.pictures[old].by == by && !e.pictures[old].shared {
+		pic = e.pictures[old]
+		delete(e.pictures, old)
 		clear(pic.img.Pix)
+	} else {
+		pic.img = scene.NewImageRGBA(k.w, k.h, make([]byte, k.w*k.h*4))
 	}
-	pic.current = current
-	o := s.options(current, k.dark, e.text)
+	e.pictures[k], e.picturesBy[of] = pic, k
+	o := s.options(k.current, k.dark, e.text)
 	o.Stretch = k.stretch
 	k.doc.Draw(&image.RGBA{Pix: pic.img.Pix, Stride: k.w * 4, Rect: image.Rect(0, 0, k.w, k.h)}, o)
 	pic.img.Changed()
 	return pic.img
+}
+
+// sweepPictures forgets the pictures no frame painted lately, as the
+// colors a color's transition went through, once there are many: those
+// an element still shows stay in its scene, and are drawn again if it
+// paints again.
+func (e *engine) sweepPictures(now uint64) {
+	if len(e.pictures) < e.picturesMax {
+		return
+	}
+	for k, pic := range e.pictures {
+		if pic.used+2 < now {
+			delete(e.pictures, k)
+		}
+	}
+	for of, k := range e.picturesBy {
+		if pic := e.pictures[k]; pic == nil || pic.by != of.by {
+			delete(e.picturesBy, of)
+		}
+	}
+	e.picturesMax = max(2*len(e.pictures), 32)
 }
 
 var svgSeed = maphash.MakeSeed()

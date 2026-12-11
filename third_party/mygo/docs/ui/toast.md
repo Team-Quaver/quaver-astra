@@ -62,6 +62,19 @@ c.CloseToast(id)
 
 `c.CloseToast("")` closes every toast.
 
+## Placing toasts
+
+`ui.ToastViewport` keeps the theme's toasts and places the column holding
+them where you want, rather than near the bottom: `viewport` gets the
+column, in a layer over the window. Call it in the view, before toasts
+show:
+
+```go
+ui.ToastViewport(func(v ui.Element) {
+	v.Style(s.Margin(s.AutoMargin)) // in the middle of the window
+})
+```
+
 ## Custom toasts
 
 `ui.ToastViewportBase` shows the toasts of `c.AddToast` with a look of

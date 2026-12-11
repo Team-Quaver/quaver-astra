@@ -144,6 +144,10 @@ m.Popup(func(panel ui.Element) {
 })
 ```
 
+`Element.MenuBase(open)` attaches the same menu to an element the app
+made, keeping its look: a [split button](split-button.md#built-by-the-app)
+arrow, or any other element that opens an app-built menu.
+
 `Submenu`, made in the menu's `Popup`, returns the parts of a submenu:
 its `Trigger` is an item of the menu that opens it beside it as the
 pointer moves onto it or clicks it, and for Right, Enter or Space on its

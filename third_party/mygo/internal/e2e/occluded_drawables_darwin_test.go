@@ -73,3 +73,43 @@ func TestOccludedWindowGivesBackDrawables(t *testing.T) {
 	w.Restore()
 	eventually(t, "a frame at the window's size, with the change, as it shows", func() bool { return paintedBlue.Load() && full() })
 }
+
+// TestHiddenWindowDrawsNoFrame changes what a window of native UI shows
+// and hides it in the same turn of the main thread, as a click hiding a
+// menu bar app's window does: the change draws no frame while the window
+// is hidden, though AppKit tells it out of sight only some time after
+// orderOut:, which drew one more into a new drawable as large as the
+// window that stayed while it was hidden (#3342), and draws as it shows.
+func TestHiddenWindowDrawsNoFrame(t *testing.T) {
+	var painted atomic.Int32
+	var root ui.Element // main thread only
+	count := ui.NewSignal(0)
+	w := newWindow(t, mygo.WindowOptions{Title: "Hidden, no frame", Width: 320, Height: 240, Content: ui.View(func() {
+		root = ui.Box().Style(style.Of(style.Width(style.Fill), style.Height(style.Fill))).Draw(func(*ui.Painter, ui.Rect) {
+			painted.Store(int32(count.Peek()))
+		})
+		ui.Effect(func() {
+			count.Get()
+			root.Repaint()
+		})
+	})})
+	waitOnScreen(w)
+	eventually(t, "the first frame", func() bool { return painted.Load() == 0 && w.IsVisible() })
+	w.Update(func() {
+		count.Set(1)
+		w.Hide()
+	})
+	eventually(t, "the window out of sight, as AppKit tells", func() (off bool) {
+		mygo.RunOnMain(func() { off = !darwin.TestOnScreen(w.NativeHandle()) })
+		return off
+	})
+	// Turns of the main thread, in which a frame asked for would draw.
+	for range 5 {
+		mygo.RunOnMain(func() {})
+	}
+	if n := painted.Load(); n != 0 {
+		t.Fatalf("hidden, the window painted the change (%d)", n)
+	}
+	w.Show()
+	eventually(t, "the change painted as the window shows", func() bool { return painted.Load() == 1 })
+}

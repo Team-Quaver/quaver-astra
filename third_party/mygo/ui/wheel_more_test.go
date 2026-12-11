@@ -354,3 +354,88 @@ func TestPointerRestingOverScrollAsksNoFrames(t *testing.T) {
 		t.Error("the pointer resting over it asks for frames")
 	}
 }
+
+// Pressing a scrollbar's thumb or track takes over from an active wheel glide
+// on both ScrollView and virtual List instead of letting the wheel keep moving
+// the scroll offset while the thumb is held.
+func TestScrollbarPressStopsWheelGlide(t *testing.T) {
+	t.Run("scrollview thumb", func(t *testing.T) {
+		s := NewScrollState()
+		var sv Element
+		tt := NewTester(func() {
+			sv = ScrollView().TrackScroll(s).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				Box().Style(style.Height(1000), style.NoShrink(true))
+			})
+		}, 200, 200)
+		p := Point{100, 100}
+		tt.MoveTo(p)
+		wheelNotch(tt, p, 200)
+		tt.Advance(32 * time.Millisecond)
+		if s.Y() <= 0 || s.Y() >= 200 {
+			t.Fatalf("mid-glide offset = %v, want between 0 and 200", s.Y())
+		}
+		g := tt.e.barGeometry(sv.id, tt.e.absRect(sv.id))
+		thumb := Point{g.v.X + g.v.W/2, g.v.Y + g.v.H/2}
+		tt.MoveTo(thumb)
+		tt.Press(thumb, 0)
+		held := s.Y()
+		tt.Advance(500 * time.Millisecond)
+		if math.Abs(float64(s.Y()-held)) > 0.01 {
+			t.Fatalf("holding thumb let wheel glide move offset from %v to %v", held, s.Y())
+		}
+		tt.Release(thumb)
+	})
+	t.Run("scrollview track", func(t *testing.T) {
+		s := NewScrollState()
+		var sv Element
+		tt := NewTester(func() {
+			sv = ScrollView().TrackScroll(s).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				Box().Style(style.Height(1000), style.NoShrink(true))
+			})
+		}, 200, 200)
+		p := Point{100, 100}
+		tt.MoveTo(p)
+		wheelNotch(tt, p, 200)
+		tt.Advance(32 * time.Millisecond)
+		g := tt.e.barGeometry(sv.id, tt.e.absRect(sv.id))
+		track := Point{g.vTrack.X + g.vTrack.W/2, g.vTrack.Y + g.vTrack.H - 10}
+		tt.MoveTo(track)
+		tt.Press(track, 0)
+		tt.Release(track)
+		paged := s.Y()
+		tt.Advance(500 * time.Millisecond)
+		if math.Abs(float64(s.Y()-paged)) > 0.01 {
+			t.Fatalf("paging on track let wheel glide move offset from %v to %v", paged, s.Y())
+		}
+	})
+	t.Run("virtual list thumb", func(t *testing.T) {
+		items := make([]int, 100)
+		for i := range items {
+			items[i] = i
+		}
+		s := NewScrollState()
+		var list Element
+		tt := NewTester(func() {
+			list = List(func() []int { return items }, func(i int) int { return i }, func(i int, _ ListRow) {
+				Box().Style(style.Height(30))
+			}).TrackScroll(s).Style(style.Width(style.Fill), style.Height(style.Fill))
+		}, 200, 200)
+		p := Point{100, 100}
+		tt.MoveTo(p)
+		wheelNotch(tt, p, 200)
+		tt.Advance(32 * time.Millisecond)
+		if s.Y() <= 0 || s.Y() >= 200 {
+			t.Fatalf("mid-glide list offset = %v, want between 0 and 200", s.Y())
+		}
+		g := tt.e.barGeometry(list.id, tt.e.absRect(list.id))
+		thumb := Point{g.v.X + g.v.W/2, g.v.Y + g.v.H/2}
+		tt.MoveTo(thumb)
+		tt.Press(thumb, 0)
+		held := s.Y()
+		tt.Advance(500 * time.Millisecond)
+		if math.Abs(float64(s.Y()-held)) > 0.01 {
+			t.Fatalf("holding virtual list thumb let wheel glide move offset from %v to %v", held, s.Y())
+		}
+		tt.Release(thumb)
+	})
+}

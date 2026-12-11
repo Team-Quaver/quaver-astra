@@ -16,6 +16,17 @@ type CodeBlockView struct {
 	// Language is the language its fence names, as "go", and Info the
 	// whole info string after the fence.
 	Language, Info string
+	// TabSize is the width of a tab, in columns: four when zero, as in
+	// editors. A hook sets it before it makes the block, as for a
+	// language whose code is indented by two:
+	//
+	//	CodeBlock: func(b *markdown.CodeBlockView) {
+	//		if b.Language == "js" {
+	//			b.TabSize = 2
+	//		}
+	//		markdown.DefaultCodeBlock(b)
+	//	},
+	TabSize float32
 
 	st *viewState
 	r  *blockRow
@@ -273,6 +284,14 @@ func (b *CodeBlockView) CopyButton() ui.Element {
 	})
 }
 
+// tabSize is the width of the block's tabs, in columns.
+func (b *CodeBlockView) tabSize() float32 {
+	if b.TabSize > 0 {
+		return b.TabSize
+	}
+	return 4
+}
+
 // Body makes the block's code, highlighted, scrolling sideways unless
 // Options.WrapCode: text of the view's selection, which copies it as the
 // block's lines.
@@ -280,7 +299,7 @@ func (b *CodeBlockView) Body() ui.Element {
 	st := b.st
 	th := &st.th
 	pad := th.em(th.CodeBlockPadding)
-	outer := style.Of(style.Font(th.CodeFont), style.FontSize(th.em(th.CodeSize)), style.LineHeight(th.CodeLineHeight), style.TabSize(4))
+	outer := style.Of(style.Font(th.CodeFont), style.FontSize(th.em(th.CodeSize)), style.LineHeight(th.CodeLineHeight), style.TabSize(b.tabSize()))
 	if !st.o.WrapCode {
 		outer = style.Of(outer, style.Overflow(style.ScrollX))
 	}

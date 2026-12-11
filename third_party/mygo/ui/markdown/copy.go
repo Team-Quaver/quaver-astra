@@ -127,6 +127,21 @@ func (st *viewState) writeText(b *strings.Builder, inf elemInfo, p ui.SelectedTe
 func (st *viewState) copyData(parts []ui.SelectedText) transfer.Data {
 	md := st.copyMarkdown(parts)
 	text := st.copyText(parts)
+	return clipboardData(text, st.copyHTML(parts, md, text), md)
+}
+
+// clipboardData is the text, the HTML body and the Markdown of a copy.
+func clipboardData(text, body, md string) transfer.Data {
+	return transfer.New(transfer.NewItem(
+		transfer.Bytes(transfer.Text, []byte(text)),
+		transfer.Bytes(transfer.HTML, []byte(`<meta charset="utf-8">`+body)),
+		transfer.Bytes(transfer.Markdown, []byte(md)),
+	))
+}
+
+// copyHTML returns the HTML of the selected parts, whose Markdown is md
+// and text text.
+func (st *viewState) copyHTML(parts []ui.SelectedText, md, text string) string {
 	var body string
 	if owner, fm := st.inFrontmatter(parts); owner != nil {
 		// Metadata is not Markdown, which would read a comment as a
@@ -140,11 +155,7 @@ func (st *viewState) copyData(parts []ui.SelectedText) transfer.Data {
 		d.Set(md)
 		body = d.HTML()
 	}
-	return transfer.New(transfer.NewItem(
-		transfer.Bytes(transfer.Text, []byte(text)),
-		transfer.Bytes(transfer.HTML, []byte(`<meta charset="utf-8">`+body)),
-		transfer.Bytes(transfer.Markdown, []byte(md)),
-	))
+	return body
 }
 
 // inFrontmatter returns the view and block of front matter that all the
@@ -281,7 +292,8 @@ func (st *viewState) srcAt(inf elemInfo, r int, end bool) int {
 // between this one's.
 func (st *viewState) copyMarkdown(parts []ui.SelectedText) string {
 	if len(parts) == 0 {
-		return st.doc.Source()
+		src := st.doc.Source()
+		return st.hardBreaks(src, 0, len(src))
 	}
 	runs := st.runs(parts)
 	if len(runs) == 1 && runs[0].st == st {
@@ -299,6 +311,44 @@ func (st *viewState) copyMarkdown(parts []ui.SelectedText) string {
 		b.WriteString(r.st.copyMarkdown(parts[r.from:r.to]))
 	}
 	return b.String()
+}
+
+// hardBreaks returns the source of a selection, from a to b, with the soft
+// breaks of the paragraphs whose lines the view keeps as hard breaks, so
+// that the Markdown copied shows the lines the view shows.
+func (st *viewState) hardBreaks(src string, a, b int) string {
+	if !st.o.PreserveLineBreaks || b <= a {
+		return src[a:b]
+	}
+	var at []int
+	for i := range st.doc.Len() {
+		blk := st.doc.Block(i)
+		switch blk.Kind {
+		case parser.Paragraph, parser.Heading, parser.TableCell:
+		default:
+			continue
+		}
+		if blk.End < a || blk.Start > b {
+			continue
+		}
+		for _, inl := range st.doc.Inlines(i) {
+			if inl.Kind == parser.SoftBreak && inl.Start >= a && inl.Start < b {
+				at = append(at, inl.Start)
+			}
+		}
+	}
+	if len(at) == 0 {
+		return src[a:b]
+	}
+	var out strings.Builder
+	prev := a
+	for _, o := range at {
+		out.WriteString(src[prev:o])
+		out.WriteString("\\\n")
+		prev = o + 1
+	}
+	out.WriteString(src[prev:b])
+	return out.String()
 }
 
 // mdRun is a run of selected parts that one view copies as Markdown:
@@ -406,7 +456,7 @@ func (st *viewState) ownMarkdown(parts []ui.SelectedText) string {
 	if b < a {
 		a, b = b, a
 	}
-	body := d.Source()[a:b]
+	body := st.hardBreaks(d.Source(), a, b)
 	prefix := st.openAt(fi.block, a)
 	suffix := st.closeAt(li.block, b)
 	// Emphasis's delimiters open and close nothing next to whitespace,

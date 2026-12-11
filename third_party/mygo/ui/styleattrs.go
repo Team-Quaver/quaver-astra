@@ -36,6 +36,12 @@ func (el Element) Style(attrs ...style.Attr) Element {
 // it, so that the list stays on the caller's stack.
 func (e *engine) applyStyle(el Element, id nodeID, attrs []style.Attr) {
 	t := &e.styles
+	if len(attrs) > 0 && len(attrs) <= attrCacheMax {
+		if v, ok := t.internConstAttrs(attrs); ok {
+			e.setStyle(id, e.setLayer(id, e.addLayer(id, false), v))
+			return
+		}
+	}
 	// The constants given in a row go into one layer: one bundle, as most
 	// elements are given, by its id; more, decoded into m.
 	var m *cstyle
@@ -95,6 +101,81 @@ func (e *engine) applyStyle(el Element, id nodeID, attrs []style.Attr) {
 		}
 	}
 	flush()
+}
+
+// internConstAttrs looks up or interns a short list of constant plain/bundle
+// attributes in styleTable.attrCache, bypassing scratch zeroing, decoding,
+// and full cstyle hashing on cache hits.
+func (t *styleTable) internConstAttrs(attrs []style.Attr) (uint32, bool) {
+	n := len(attrs)
+	if n == 1 {
+		x := attrs[0]
+		op := sa.OpOf(&x)
+		if op == nil {
+			return 0, false
+		}
+		if op.Kind == sa.KindBundle {
+			_, _, p := sa.Words(x)
+			b := (*sa.Bundle)(p)
+			if b.Parts != nil {
+				return 0, false
+			}
+			return t.bundleID(b), true
+		}
+	}
+	h := uint64(n) * 0x9e3779b97f4a7c15
+	for i := range attrs {
+		x := attrs[i]
+		op := sa.OpOf(&x)
+		if op == nil {
+			return 0, false
+		}
+		a, b, p := sa.Words(x)
+		switch op.Kind {
+		case sa.KindPlain:
+			if p != nil {
+				return 0, false
+			}
+		case sa.KindBundle:
+			if (*sa.Bundle)(p).Parts != nil {
+				return 0, false
+			}
+		default:
+			return 0, false
+		}
+		h = h*0xbf58476d1ce4e5b9 ^ uint64(uintptr(unsafe.Pointer(op))) ^ a*0x94d049bb133111eb ^ b*0x517cc1b727220a95 ^ uint64(uintptr(p))
+		h ^= h >> 30
+	}
+	if t.attrCache == nil {
+		t.attrCache = new([attrCacheSize]attrCacheEntry)
+	}
+	ce := &t.attrCache[h&(attrCacheSize-1)]
+	if ce.id != 0 && int(ce.n) == n {
+		match := true
+		for i := range attrs {
+			if ce.attrs[i] != attrs[i] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return ce.id - 1, true
+		}
+	}
+	m := t.take()
+	for i := range attrs {
+		t.decode(m, attrs[i])
+	}
+	v := t.internp(m)
+	t.give()
+	oldN := int(ce.n)
+	ce.n = uint8(n)
+	ce.id = v + 1
+	copy(ce.attrs[:n], attrs)
+	for i := n; i < oldN; i++ {
+		ce.attrs[i] = style.Attr{}
+	}
+	return v, true
 }
 
 // styleHost is a window's Context as the host of the attributes that

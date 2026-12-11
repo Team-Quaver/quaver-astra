@@ -108,6 +108,26 @@ mygo.NewNotification(mygo.NotificationOptions{
 }).Show()
 ```
 
+`Level` 设定通知打扰用户的程度。默认的 `mygo.NotificationActive` 会显示横幅并播放声音。`mygo.NotificationPassive` 把通知直接放进系统的通知历史，不显示横幅，也不播放声音，应用在前台时也是如此：适合已经在自己的窗口里提醒过用户的应用，例如托盘应用的面板（专注模式不会把它挡住），同时仍为离开过的用户留下每个事件。不这样做的话，用户会看到两次提醒：
+
+```go
+showAlertPanel(event) // the app's own alert
+mygo.NewNotification(mygo.NotificationOptions{
+	ID:    "event:" + event.ID,
+	Title: "Blocked",
+	Body:  event.Summary,
+	Level: mygo.NotificationPassive, // to Notification Center only
+}).Show()
+```
+
+| 级别 | macOS 12+、iOS 15+ | Android | Windows | Linux |
+| --- | --- | --- | --- | --- |
+| `NotificationActive` | `interruptionLevel` 为 active：横幅和声音 | 默认渠道 | 气泡，显示为 toast | 通知 |
+| `NotificationPassive` | `interruptionLevel` 为 passive：只进通知中心 | 最低重要性的渠道：只在通知栏里，没有状态栏图标、声音或弹出 | 没有声音的气泡：它的 toast 仍会弹出，因为气泡没有只进历史的模式 | 忽略：通知 |
+| `NotificationTimeSensitive` | `interruptionLevel` 为 time-sensitive：穿过允许它的专注模式，需要 `com.apple.developer.usernotifications.time-sensitive` 权限 | 同 active | 同 active | 忽略：通知 |
+
+更早的 macOS 和 iOS 版本忽略该级别。
+
 ### macOS 上的发送者头像
 
 在 macOS 12 及更高版本上，收到的私信可以提供发送者，从而显示一个醒目的头像，并附上应用的小图标：
@@ -281,6 +301,8 @@ idle := mygo.Power.IdleTime() // since the last keyboard or mouse input
 
 macOS 会在一分钟内把没有任何窗口显示的应用——窗口被隐藏、最小化、被遮挡，或位于锁屏之后——置于 App Nap：它降低应用的优先级，合并计时器并限制 I/O，这会拖慢在后台提供网络服务、串流或同步的应用。托盘图标只要还显示在菜单栏上，就算作一个正在显示的窗口。`KeepRunning` 会在释放之前一直阻止 App Nap，并让计算机在空闲时仍能休眠，正如整天待在菜单栏里的应用所希望的那样；`KeepAwake` 也会阻止 App Nap，但同时让计算机保持唤醒。Windows 对看不见的进程也做类似的节流：EcoQoS 会放慢它的线程，在混合架构处理器上还会把它们移到能效核心上。`KeepRunning` 会在释放之前关掉这种节流，释放后再把节流交还给 Windows，于是重新显示窗口的应用会和其他应用一样由 Windows 决定。Linux 桌面不会放慢看不见的应用，对 `KeepRunning` 不做任何事。
 
+手机会在应用离开屏幕后不久把它挂起，这会断开用户刚开始的 SSH 会话或传输的连接。`KeepRunning` 在手机上给它时间完成：在 iOS 上是一个后台任务（`beginBackgroundTask`），约 30 秒，在 iOS 挂起应用之前结束；在 Android 上是一个短时前台服务，约 3 分钟，它的通知会显示原因。Android 只在应用位于前台时才会启动它，所以要在工作开始时持有它。可以等系统安排的工作属于 background 插件。
+
 在 Linux 上，`OnLockScreen` 会在屏幕保护程序启动时被调用（它通常会锁定屏幕）；在不上报空闲时间的桌面上，`IdleTime` 为 0。
 
 ## 正在播放和媒体键
@@ -376,6 +398,8 @@ client := &http.Client{Transport: netproxy.Transport(), Timeout: time.Minute}
 1. 回环主机（`localhost`、`*.localhost`、`127.0.0.0/8`、`::1`）直接访问。
 2. 如果设置了 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 或 `NO_PROXY`（或其小写名称），则由环境变量决定，与 `http.ProxyFromEnvironment` 相同，因此只为应用某次运行设置的代理会优先。
 3. 否则由系统针对该 URL 的设置决定：在 Windows 上是由 WinHTTP 读取的用户设置，带自动检测（WPAD）和设置脚本；在 macOS 上是由 CFNetwork 读取的“系统设置 > 网络 > 代理”中的设置，带设置脚本；在 Linux 上是 GIO 的默认代理解析器，如同 WebKitGTK。系统没有答案时，请求直接连接。
+
+应用可以在自定义的 `http.Transport.Proxy` 函数中调用 `netproxy.System(req.URL)`。这个函数直接查询系统的代理解析器，应用可先应用自己的代理和绕过规则，再查询系统。需要直连时（包括回环地址）返回 `nil`。
 
 系统针对某个 URL 协议和主机返回的代理设置会缓存 5 秒，因此应用运行期间开启、关闭或修改代理后，后续请求会采用新设置。正在进行的下载或流等请求仍使用原连接。Go 的传输层支持 HTTP、HTTPS 代理和 SOCKS5，不支持 SOCKS4；只有系统返回的设置中包含代理密码时，才会发送密码，GNOME 的设置就可能包含密码。在浏览器中，Go 的请求由浏览器通过自己的代理发出。
 
@@ -506,3 +530,38 @@ err := mygo.GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+.", mygo.GlobalShortcutOp
 ```
 
 没有描述时，桌面在描述的位置显示加速键。`OnKeys` 在桌面作出回答后在主线程上运行一次，用户更改按键时会再次运行；它拿到的是桌面写出的按键形式，所以按原样显示即可。在应用自己抓取按键的地方（macOS、Windows、X11），它不会被调用，快捷键使用其加速键的按键。
+
+## 测试
+
+`apptest` 包在一个假的桌面上运行应用自己的测试，使把应用接到系统上的代码按原样得到测试：显示对话框和通知、设置角标、打开 URL 和创建窗口的那些函数。屏幕上什么也不显示，而且只有测试导入它，所以构建出的应用不链接它的任何部分。在 `TestMain` 中调用 `apptest.Run`，就会像 `main` 运行应用那样，在应用内部运行测试，`App.Run` 位于主 goroutine 上：
+
+```go
+func TestMain(m *testing.M) {
+	os.Exit(apptest.Run(m))
+}
+```
+
+测试先回答应用将要显示的对话框，再调用应用自己的函数，然后读取它向桌面请求了什么：
+
+```go
+func TestArchive(t *testing.T) {
+	apptest.Reset()
+	apptest.AnswerOpen([]string{"a.pdf"})                // the picker returns this
+	apptest.AnswerMessage(mygo.MessageResult{Button: 1}) // Delete
+	app.archiveSelected()                                // the app's real function
+
+	got := apptest.Dialogs() // the picker, then the question
+	if len(got) != 2 || got[1].Message.Parent != app.main {
+		t.Fatalf("dialogs = %+v", got)
+	}
+	if got := apptest.Badge(); got != "3" {
+		t.Errorf("badge = %q", got)
+	}
+}
+```
+
+- **对话框。** `AnswerOpen`、`AnswerSave` 和 `AnswerMessage` 回答下一个同类对话框，每个对话框调用一次，按顺序使用；没有回答的对话框会被取消，消息对话框则如同按下 Escape，选择它的 `CancelButton`。`Dialogs` 返回显示过的对话框，每个都带有它显示时的选项（`Open`、`Save` 或 `Message`，包括其 `Parent`），以及是否得到了回答。
+- **通知。** `Notifications` 按顺序返回已显示且未关闭的通知及其 ID；`ClickNotification(id)` 像用户一样单击其中一个，并在应用的 `OnClick` 和 `App.OnNotificationClick` 监听器运行后返回；应用没有显示过的 ID 视为之前某次运行留下的通知。`FailNotifications(mygo.ErrNotificationsDenied)` 让通知被拒绝。
+- **其余部分。** `Badge` 是 `App.SetBadgeCount` 和 `App.Dock.SetBadge` 显示在图标上的文本，`OpenedURLs` 是 `Shell.OpenExternal` 打开的 URL，`Trashed` 是 `Shell.TrashItem` 的路径（文件留在原处），`Windows` 是应用创建过的窗口，包括已关闭的。
+
+测试共用同一个应用，就像它们共用同一个进程：`Reset` 会忘掉对话框、剩下的回答、URL、移到废纸篓的路径和窗口，让每个测试只读到自己的部分。应用的状态保持不变：它的窗口、通知和角标。最后一个窗口关闭时应用会继续运行，如同注册了 `App.OnWindowAllClosed` 监听器的应用；退出应用的测试会让之后的测试无应用可用。原生 UI 的视图用 [`Tester`](ui/testing.md) 测试。

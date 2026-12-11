@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"slices"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/reactive"
@@ -46,7 +47,7 @@ func NewSet[K comparable](keys ...K) *Set[K] { return reactive.NewSet(keys...) }
 // function makes, as wide as the list, rounded as it shows chosen.
 var (
 	listStyle    = &lazyStyle{make: func() style.Attr { return style.Overflow(style.Scroll) }}
-	listRowStyle = &lazyStyle{make: func() style.Attr { return style.Radius(6) }}
+	listRowStyle = &lazyStyle{make: func() style.Attr { return themedRadius(6) }}
 	// Chosen in a collection without the focus, and with it.
 	chosenDim   = &lazyStyle{make: func() style.Attr { return style.Background(style.Palette.SurfacePressed) }}
 	chosenFocus = &lazyStyle{make: func() style.Attr {
@@ -111,39 +112,75 @@ type ListElement[T any, K comparable] struct {
 	// sideways, choosing a table's cells (CellSelect).
 	drag   *dragSel
 	across *dragAcross
-	// editors are the EditableTexts of rows, by row; rename cancels
-	// editing the text of a chosen row clicked, due after renameDelay.
-	editors map[nodeID]*rowEditor
-	rename  func()
+	// editors are the EditableTexts of rows, by row, in the order made;
+	// rename cancels editing the text of a chosen row clicked, due after
+	// renameDelay. pickEditor chooses among a row's the one the keys
+	// edit, as a table's cursor cell's (CellSelect); without it, the
+	// first.
+	editors    map[nodeID][]*rowEditor
+	rename     func()
+	pickEditor func(row nodeID, eds []*rowEditor) *rowEditor
 }
 
 func (l *ListElement[T, K]) addEditor(row nodeID, ed *rowEditor) func() {
 	if l.editors == nil {
-		l.editors = map[nodeID]*rowEditor{}
+		l.editors = map[nodeID][]*rowEditor{}
 	}
-	l.editors[row] = ed
+	l.editors[row] = append(l.editors[row], ed)
 	return func() {
-		if l.editors[row] == ed {
-			delete(l.editors, row)
+		eds := l.editors[row]
+		if i := slices.Index(eds, ed); i >= 0 {
+			eds = slices.Delete(eds, i, i+1)
+			if len(eds) == 0 {
+				delete(l.editors, row)
+			} else {
+				l.editors[row] = eds
+			}
 		}
 	}
 }
 
 func (l *ListElement[T, K]) editDone() { l.c.e.setFocus(l.id, true) }
 
-// editChosen edits the text of the row chosen, reporting whether it has
-// one.
-func (l *ListElement[T, K]) editChosen() bool {
+// chosenEditor returns the EditableText the keys edit: of the row
+// chosen, and in a table choosing cells, of the cursor's cell.
+func (l *ListElement[T, K]) chosenEditor() *rowEditor {
 	i, ok := l.ch.cursor()
 	if !ok || len(l.editors) == 0 {
-		return false
+		return nil
 	}
 	r := l.v.rows[l.ch.key(i)]
 	if r == nil {
+		return nil
+	}
+	eds := l.editors[r.node]
+	switch {
+	case len(eds) == 0:
+		return nil
+	case l.pickEditor != nil:
+		return l.pickEditor(r.node, eds)
+	}
+	return eds[0]
+}
+
+// editChosen edits the text of the row chosen, reporting whether it has
+// one.
+func (l *ListElement[T, K]) editChosen() bool {
+	ed := l.chosenEditor()
+	return ed != nil && ed.start()
+}
+
+// EditChosen starts editing the EditableText of the row chosen, in a
+// table choosing cells (CellSelect) that of the cursor's cell, as F2
+// does, and reports whether there is one to edit: for an app's own
+// gesture, as a double click (OnActivate) editing a cell.
+func (l *ListElement[T, K]) EditChosen() bool {
+	if !l.Valid() {
 		return false
 	}
-	ed := l.editors[r.node]
-	return ed != nil && ed.start()
+	var ok bool
+	l.c.e.handle(func() { ok = l.editChosen() })
+	return ok
 }
 
 // pressEdit follows a press on row r for its EditableText: a click on the
@@ -154,9 +191,17 @@ func (l *ListElement[T, K]) pressEdit(r *vrow[T, K], ev PointerEvent, chosen boo
 		l.rename()
 		l.rename = nil
 	}
-	ed := l.editors[r.node]
 	e := l.c.e
-	if ed == nil || !chosen || ev.Clicks != 1 || ev.Mods != 0 || !e.absRect(ed.text).Contains(ev.Window) {
+	if !chosen || ev.Clicks != 1 || ev.Mods != 0 {
+		return
+	}
+	var ed *rowEditor
+	for _, x := range l.editors[r.node] {
+		if e.absRect(x.text).Contains(ev.Window) {
+			ed = x
+		}
+	}
+	if ed == nil {
 		return
 	}
 	key := r.key
@@ -166,7 +211,7 @@ func (l *ListElement[T, K]) pressEdit(r *vrow[T, K], ev PointerEvent, chosen boo
 			return
 		}
 		if i, ok := l.ch.cursor(); ok && l.ch.key(i) == key {
-			if ed := l.editors[r.node]; ed != nil && l.v.rows[key] == r {
+			if slices.Contains(l.editors[r.node], ed) && l.v.rows[key] == r {
 				ed.start()
 			}
 		}
@@ -255,6 +300,12 @@ func newList[T any, K comparable](c *Context, key func(T) K, style, rowStyle sty
 		r := l.v.rowOfNode(target)
 		if r == nil {
 			return
+		}
+		// The list takes the keyboard focus, as Finder's and Explorer's
+		// do, so the keys act on the rows the menu acts on, as the paste
+		// key on what the menu cut.
+		if e := c.e; !e.within(e.focused, el.id) {
+			e.setFocus(el.id, false)
 		}
 		if rx := c.e.ext[r.node]; rx != nil && rx.menuPress != nil {
 			return

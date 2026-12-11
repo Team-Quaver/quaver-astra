@@ -442,7 +442,7 @@ func (e *engine) layer(id nodeID) *effectState {
 	}
 	enableEffects()
 	paintEffect = func(p *Painter, id nodeID, st any, x, y float32) bool {
-		return p.paintLayer(id, st.(*effectState), x, y)
+		return p.paintLayer(id, p.copyLayer(st.(*effectState)), x, y)
 	}
 	layerDrawn = effectDrawn
 	layerReach = effectReach
@@ -462,6 +462,23 @@ func (e *engine) dropLayer(id nodeID, st *effectState) {
 			e.forgetPaint(id)
 		}
 	}
+}
+
+// copyLayer returns the layer to paint st's element through: st, or,
+// painting a copy of it elsewhere (Painter.copying), one of the copy's,
+// as it is: the element's layer, which the scene of the frame draws in
+// place, keeps what it rendered there, at its pixel offset and size.
+func (p *Painter) copyLayer(st *effectState) *effectState {
+	if !p.copying || p.copies == nil {
+		return st
+	}
+	c := p.copies[st]
+	if c == nil {
+		c = &effectState{}
+		p.copies[st] = c
+	}
+	c.fx, c.cache, c.blur, c.group = st.fx, st.cache, st.blur, st.group
+	return c
 }
 
 // paintLayer paints id at (x, y) through its layer, and reports whether
@@ -541,7 +558,7 @@ func (p *Painter) paintLayer(id nodeID, st *effectState, x, y float32) (inLayer 
 		// frames that leave it as it is draw elsewhere; one an effect or
 		// a blur draws anew is freed
 		// once frames stop drawing it.
-		st.img.Transient = !st.cache && !st.group
+		st.img.Transient = !st.cache && !st.group || p.copying
 		ls := st.img.Scene
 		ls.Reset(st.img.W, st.img.H, scene.Color{})
 		part := st.img.W != w || st.img.H != h
@@ -555,7 +572,7 @@ func (p *Painter) paintLayer(id nodeID, st *effectState, x, y float32) (inLayer 
 		// The content moved to the layer's corner, untransformed, so that
 		// it paints the pixels it paints in the window, and nothing
 		// beyond its part of the layer.
-		sp := &Painter{e: e, s: ls, prev: ls, scale: s, opacity: 1, clip: unbounded, layerOf: id}
+		sp := &Painter{e: e, s: ls, prev: ls, scale: s, opacity: 1, clip: unbounded, layerOf: id, copying: p.copying, copies: p.copies}
 		content := func() { sp.self(id, x-x0/s, y-y0/s, [3]int32{}, [3]int32{}, false) }
 		if part {
 			sp.clip = Rect{W: float32(w) / s, H: float32(h) / s}

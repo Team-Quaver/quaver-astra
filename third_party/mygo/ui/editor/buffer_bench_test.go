@@ -2,6 +2,9 @@ package editor
 
 import (
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -50,6 +53,41 @@ func BenchmarkBufferModifiedLarge(b *testing.B) {
 			}
 			for b.Loop() {
 				buf.Modified()
+			}
+		})
+	}
+}
+
+// BenchmarkBufferWriteCRLF saves a Windows-style log with 200,000 lines
+// already in the editor, to a discard writer and to a regular file.
+func BenchmarkBufferWriteCRLF(b *testing.B) {
+	const line = "2026-12-08 11:00:00 INFO build application service=editor workspace=desktop status=ready\r\n"
+	src := strings.Repeat(line, 200_000) + "中文🙂 no final newline"
+	snapshot := NewBuffer(src).Snapshot()
+	for _, target := range []string{"discard", "file"} {
+		b.Run(target, func(b *testing.B) {
+			w := io.Discard
+			var f *os.File
+			if target == "file" {
+				var err error
+				f, err = os.Create(filepath.Join(b.TempDir(), "out.log"))
+				if err != nil {
+					b.Fatal(err)
+				}
+				defer f.Close()
+				w = f
+			}
+			b.SetBytes(int64(len(src)))
+			b.ReportAllocs()
+			for b.Loop() {
+				if f != nil {
+					if _, err := f.Seek(0, io.SeekStart); err != nil {
+						b.Fatal(err)
+					}
+				}
+				if n, err := snapshot.WriteTo(w); err != nil || n != int64(len(src)) {
+					b.Fatalf("wrote %d bytes: %v", n, err)
+				}
 			}
 		})
 	}

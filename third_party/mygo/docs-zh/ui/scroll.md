@@ -57,6 +57,12 @@ list.ScrollTo(0, s.Start, ui.Smooth) // back to the top
 row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center, Animation: &ui.Smooth})
 ```
 
+`NearestContainer` 只滚动元素外层最内侧的滚动容器，与 Web 的 `container: "nearest"` 一样，因此搜索面板可以显示匹配项，而不移动它外面的页面。外层容器保持原位，即使最内层容器没有可滚动的内容也是如此，并且外层容器仍可能裁剪该元素：
+
+```go
+hit.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center, NearestContainer: true})
+```
+
 ## 用代码滚动
 
 `Element.ScrollTo(x, y)` 把滚动容器滚动到其内容中的 `(x, y)`：立即滚动，或在给定动画时平滑滚动，期间的帧只做绘制。滚轮、手指或另一次 `ScrollTo` 会接管进行中的滚动；桌面要求减少动效时，立即滚动：
@@ -93,6 +99,16 @@ ui.Dynamic(func() {
 		pages[name] = ui.NewScrollState()
 	}
 	ui.ScrollView().TrackScroll(pages[name]).Children(pageView(name))
+})
+```
+
+## 跟随末端
+
+`Element.FollowEnd` 让滚动容器在显示末端时，随着内容变多或容器变矮，始终让末端留在视野中，就像聊天或日志那样：在内容变化的同一帧里完成，不会有一帧显示内容被挪动。它从末端开始；滚离末端就不再跟随，滚回末端又会重新跟随。[List](list.md) 用 `ListElement.FollowEnd` 做同样的事。
+
+```go
+ui.ScrollView().FollowEnd().Children(func() {
+	ui.For(lines.Get, key, line)
 })
 ```
 

@@ -742,6 +742,7 @@ func (t *menuTrigger) show(p Point, keys bool) {
 	// presses it.
 	dm.l = layer{flags: layerOutside | layerEscape}
 	if t.button {
+		dm.trigger = id
 		dm.l.anchor, dm.l.place = id, Placement{Offset: 4}
 		if o := t.opts; o != nil {
 			dm.l.place = o.Placement
@@ -809,7 +810,7 @@ func (t *menuTrigger) close() {
 // its items, and menuHiStyle of the item highlighted.
 func menuStyle() style.Attr {
 	return style.Of(
-		style.Padding(4), style.Radius(8), style.MinWidth(160), style.Overflow(style.Scroll),
+		style.Padding(4), themedRadius(8), style.MinWidth(160), style.Overflow(style.Scroll),
 		style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
 		style.Shadow(style.BoxShadow{Y: 6, Blur: 20, Color: style.RGBA(0, 0, 0, 0.16)}),
 	)
@@ -820,7 +821,7 @@ func menuStyle() style.Attr {
 // leave it near 2:1 on the panel.
 func menuRowStyle() style.Attr {
 	return style.Of(
-		style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(8), style.Padding(4, 8), style.MinHeight(24), style.Radius(5),
+		style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(8), style.Padding(4, 8), style.MinHeight(24), themedRadius(5),
 	)
 }
 
@@ -862,6 +863,9 @@ type drawnMenu struct {
 	// reads expanded by; name is a submenu's, its item's label.
 	subAt   *Signal[int]
 	name    string
+	// trigger is the menu button a root menu opened from, which names
+	// it when it has no name of its own, as ARIA's menu button pattern.
+	trigger nodeID
 	typed   string
 	typedAt time.Time
 	// sel follows hi for the rows. made are the nodes of the items' rows
@@ -929,6 +933,14 @@ func (dm *drawnMenu) build() {
 		panel.Access(func(n *platform.AccessNode) {
 			if n.Label == "" {
 				n.Label = name
+			}
+		})
+	} else if t := dm.trigger; t != 0 {
+		// A menu button's menu is named by the button.
+		e, gen := dm.c.e, dm.c.e.n(t).gen
+		panel.Access(func(n *platform.AccessNode) {
+			if n.Label == "" && e.n(t).gen == gen {
+				n.Label = e.accessName(t)
 			}
 		})
 	}

@@ -88,8 +88,9 @@ type trayTestHandler struct {
 	changed             func()
 }
 
-func (h *trayTestHandler) Clicked()      { h.clicks++ }
-func (h *trayTestHandler) RightClicked() { h.rightClicks++ }
+func (h *trayTestHandler) Clicked()            { h.clicks++ }
+func (h *trayTestHandler) RightClicked()       { h.rightClicks++ }
+func (h *trayTestHandler) VisibleChanged(bool) {}
 func (h *trayTestHandler) AppearanceChanged() {
 	if h.changed != nil {
 		h.changed()

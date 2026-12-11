@@ -529,6 +529,15 @@ func (ps *pathState) lastRoom(e *engine) {
 	// What of the paths still finds no room in the last paint draws on
 	// the CPU (pathSpill).
 	ps.spill.last = true
+	if e.text.GlyphsLeftOut() {
+		// Paths painted before text can keep the atlas so full that the
+		// glyphs after them find no room in any paint, frame after frame.
+		// A path's mask can draw on the CPU; a glyph cannot: in the last
+		// paint, and the paints after it, large paths draw there at once,
+		// and the room their masks took goes to the text.
+		ps.spill.yield = e.paints + pathCrowdedPaints
+		e.text.Unkeep(ps.large)
+	}
 	switching := ps.painted == e.paints && ps.switching || ps.crowded < e.paints
 	if switching && ps.painted == e.paints && len(ps.large) > 0 && e.text.MaskFull() {
 		ps.switching = true
@@ -720,7 +729,9 @@ func (p *Painter) drawPath(f *flatPath, width float32, c style.Color) {
 	ps.cur = spillPath{op: op, tint: tint}
 	if l := p.spillOnTop(); l != nil {
 		ps.cur.layer, ps.cur.into, ps.cur.start = l, true, int32(len(l.mini.Glyphs))
-	} else if spillEveryPath {
+	} else if spillEveryPath || ps.spill.yield >= p.e.paints && (w > pathTile || h > pathTile) {
+		// While large paths leave the atlas to the glyphs it had no room
+		// for (pathState.lastRoom), they draw on the CPU.
 		p.spillAll()
 	}
 	large := w > pathTile || h > pathTile

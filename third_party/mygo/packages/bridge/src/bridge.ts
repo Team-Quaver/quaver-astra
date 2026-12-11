@@ -45,6 +45,8 @@ let rootStyle: HTMLStyleElement | null = null;
       "--mygo-titlebar-inset-left": `${tb.left}px`,
       "--mygo-titlebar-inset-right": `${tb.right}px`,
       "--mygo-titlebar-controls-bottom": `${tb.bottom}px`,
+      "--mygo-titlebar-controls-left": `${tb.controlsLeft}px`,
+      "--mygo-titlebar-controls-right": `${tb.controlsRight}px`,
     }),
   );
 
@@ -222,6 +224,8 @@ interface TitleBar {
   left: number;
   right: number;
   bottom: number;
+  controlsLeft: number;
+  controlsRight: number;
 }
 
 /** Sets MyGo's CSS variables of :root, keeping the ones already set. A null

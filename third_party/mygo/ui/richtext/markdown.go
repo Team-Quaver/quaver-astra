@@ -186,9 +186,8 @@ func isASCIIPunct(c byte) bool {
 
 func isASCIILetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
 
-// lineSeparator breaks a line within a paragraph: Markdown's soft line
-// break, as a table's cells break lines.
-const lineSeparator = '\u2028'
+// lineSeparator breaks a line within a paragraph (LineSeparator).
+const lineSeparator = LineSeparator
 
 // plainOf returns the text of a paragraph.
 func plainOf(p Paragraph) string {

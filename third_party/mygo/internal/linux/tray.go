@@ -242,6 +242,9 @@ type tray struct {
 	title, tip string
 	// activatable tells that a click has somewhere to go (SetActivatable).
 	activatable bool
+	// hidden is SetVisible(false): the item's Status is Passive, which
+	// panels hide, as KDE's and GNOME's AppIndicator extension do.
+	hidden bool
 	// token is the XDG activation token a panel gives before activating
 	// the icon (ProvideXdgActivationToken), for the window a click shows.
 	token string
@@ -479,7 +482,7 @@ func (t *tray) property(prop string) ptr {
 	case "Title":
 		return gVariantNewString(cs(t.tip))
 	case "Status":
-		return gVariantNewString(cs("Active"))
+		return gVariantNewString(cs(t.status()))
 	case "WindowId":
 		return gVariantNewInt32(0)
 	case "Menu":
@@ -615,6 +618,34 @@ func (t *tray) appearanceChanged(dark bool) {
 // SetID does nothing: the item's Id is given as it is made (NewTray), and
 // panels place icons themselves.
 func (t *tray) SetID(string) {}
+
+// SetRemovable does nothing: panels keep their own settings of which
+// icons show.
+func (t *tray) SetRemovable(bool) {}
+
+func (t *tray) Visible() bool { return trays.byID[t.id] == t && !t.hidden }
+
+// status is the item's Status: Passive while hidden, which panels hide.
+func (t *tray) status() string {
+	if t.hidden {
+		return "Passive"
+	}
+	return "Active"
+}
+
+// SetVisible shows or hides the icon, through its Status.
+func (t *tray) SetVisible(visible bool) {
+	if visible == !t.hidden || trays.byID[t.id] != t {
+		return
+	}
+	t.hidden = !visible
+	t.emit(sniPath, sniInterface, "NewStatus", func() ptr {
+		return tuple(gVariantNewString(cs(t.status())))
+	})
+	if t.h != nil {
+		t.h.VisibleChanged(visible)
+	}
+}
 
 func (t *tray) SetTitle(title string) {
 	if t.title == title {

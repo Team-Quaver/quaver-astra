@@ -275,6 +275,48 @@ func TestBreakAllTabs(t *testing.T) {
 	}
 }
 
+// trimEngine is breakEngine that draws a fullwidth comma ending the text it
+// shapes half as wide, as Core Text trims fullwidth punctuation at a line's
+// end.
+type trimEngine struct{ breakEngine }
+
+func (e *trimEngine) shape(text []rune, style Style, spans []Span, width float32, rtl, wholeWords bool) []shapedLine {
+	lines := e.breakEngine.shape(text, style, spans, width, rtl, wholeWords)
+	for i := range lines {
+		runs := lines[i].runs
+		if len(runs) == 0 {
+			continue
+		}
+		gs := runs[len(runs)-1].glyphs
+		if g := &gs[len(gs)-1]; text[g.Cluster] == '，' {
+			g.Advance /= 2
+		}
+	}
+	return lines
+}
+
+// TestBreakAllTrimmedLineEnd keeps on a line the punctuation that fits it
+// as the engine draws it at the line's end, narrower than within the
+// paragraph, as Core Text draws a fullwidth comma.
+func TestBreakAllTrimmedLineEnd(t *testing.T) {
+	s := newSystem()
+	s.eng = &trimEngine{}
+	s.UseBreakAll()
+	l := s.Layout(Params{Text: "ab，cd", Style: Style{Size: 10}, Width: 25, BreakAll: true})
+	if got := texts(l); !slices.Equal(got, []string{"ab，", "cd"}) {
+		t.Errorf("lines %q, want [ab， cd]", got)
+	}
+	checkLines(t, l)
+	if l.Lines[0].Width != 25 {
+		t.Errorf("the first line is %v wide, want 25", l.Lines[0].Width)
+	}
+	// Narrower still, the comma goes on as it would.
+	l = s.Layout(Params{Text: "ab，cd", Style: Style{Size: 10}, Width: 24, BreakAll: true})
+	if got := texts(l); !slices.Equal(got, []string{"ab", "，c", "d"}) {
+		t.Errorf("at 24: lines %q, want [ab ，c d]", got)
+	}
+}
+
 // TestBreakAllPaddedAndObjects accounts for span padding and inline object
 // widths when breaking lines at grapheme boundaries.
 func TestBreakAllPaddedAndObjects(t *testing.T) {

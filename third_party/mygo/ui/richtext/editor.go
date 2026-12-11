@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	sa "github.com/egoist/mygo/internal/styleattr"
 	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -215,7 +216,7 @@ const editorBorder = 1
 var (
 	baseEditorStyle = style.Of(style.Overflow(style.Scroll), style.Grow(1), style.Padding(0), style.Cursor(style.CursorText), style.MinHeight(40))
 	editorStyle     = style.Of(baseEditorStyle,
-		style.Background(style.Palette.Surface), style.BorderWidth(editorBorder), style.BorderColor(style.Palette.Border), style.Radius(6), style.MinHeight(120),
+		style.Background(style.Palette.Surface), style.BorderWidth(editorBorder), style.BorderColor(style.Palette.Border), style.Radius(6), sa.ThemeRadius(), style.MinHeight(120),
 		style.Focused(style.BorderColor(style.Palette.Accent)))
 	rowStyle = style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Padding(0))
 )
@@ -483,7 +484,6 @@ func (ed *editor) mount(k rowKey, r ui.ListRow) {
 		}
 		pv.el = ui.Element{}
 	})
-	el.OnPointer(ed.pointer)
 	if k.block {
 		if i, ok := ed.index(k.id); ok {
 			if at := blockAttachment(seqAt(ed.text.seq(), i)); at != nil {
@@ -615,7 +615,7 @@ func (ed *editor) caretHeld(i int) bool {
 	if pv == nil || !pv.el.Valid() || pv.t == nil || pv.block {
 		return false
 	}
-	b, eb := pv.el.Bounds(), ed.el.Bounds()
+	b, eb := pv.el.LayoutBounds(), ed.el.LayoutBounds()
 	_, y, h := ed.caretIn(i, pv)
 	top := b.Y + pv.above + y
 	return top >= eb.Y && top+h <= eb.Y+eb.H
@@ -750,10 +750,10 @@ func (ed *editor) caretRect() ui.Rect {
 	id := seqAt(ed.text.seq(), i).id
 	pv := ed.rows[id]
 	if pv == nil || !pv.el.Valid() || pv.t == nil {
-		b := ed.el.Bounds()
+		b := ed.el.LayoutBounds()
 		return ui.Rect{X: b.X, Y: b.Y, W: 1, H: ed.look.size}
 	}
-	b := pv.el.Bounds()
+	b := pv.el.LayoutBounds()
 	if pv.block {
 		return ui.Rect{X: b.X, Y: b.Y, W: 1, H: b.H}
 	}
@@ -782,7 +782,7 @@ func (ed *editor) hitShown(p ui.Point) (int, int, text.Affinity, bool) {
 		if !pv.el.Valid() {
 			continue
 		}
-		b := pv.el.Bounds()
+		b := pv.el.LayoutBounds()
 		switch {
 		case p.Y >= b.Y && p.Y < b.Y+b.H:
 			best, bestB = pv, b
@@ -879,14 +879,14 @@ func (d *Document) VisibleParagraphs() []ParagraphBox {
 		return nil
 	}
 	ed.sync()
-	eb := ed.el.Bounds()
+	eb := ed.el.LayoutBounds()
 	var out []ParagraphBox
 	for _, pv := range ed.rows {
 		i, ok := ed.index(pv.id)
 		if !ok || !pv.el.Valid() || pv.t == nil && !pv.block {
 			continue
 		}
-		b := pv.el.Bounds()
+		b := pv.el.LayoutBounds()
 		if b.Y+b.H <= eb.Y || b.Y >= eb.Y+eb.H {
 			continue // beyond the edges of the view
 		}
@@ -913,7 +913,7 @@ func (d *Document) CaretRect() (r ui.Rect, ok bool) {
 		return ui.Rect{}, false
 	}
 	c := ed.caretRect()
-	eb := ed.el.Bounds()
+	eb := ed.el.LayoutBounds()
 	c.X, c.Y = c.X-eb.X, c.Y-eb.Y
 	return c, c.Y+c.H > 0 && c.Y < eb.H
 }
@@ -929,7 +929,7 @@ func (d *Document) ScrollToParagraph(i int, align style.Alignment) {
 	}
 	ed.sync()
 	i = max(0, min(i, ed.text.ParagraphCount()-1))
-	H := ed.el.Bounds().H - ed.padY
+	H := ed.el.LayoutBounds().H - ed.padY
 	if ed.width <= 0 || H <= 0 {
 		ed.list.ScrollTo(i, align)
 		return

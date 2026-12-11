@@ -14,14 +14,11 @@ import (
 
 type mobileDevice struct{}
 
-// mobileFrames is how many frames go in a write: 10 ms.
-const mobileFrames = sampleRate / 100
-
-func openDevice(ahead time.Duration) (device, int, error) {
-	if err := mobile.AudioOpen(sampleRate, int(ahead/time.Millisecond)); err != nil {
-		return nil, 0, err
+func openDevice(ahead time.Duration, rate int) (device, int, int, error) {
+	if err := mobile.AudioOpen(rate, int(ahead/time.Millisecond)); err != nil {
+		return nil, 0, 0, err
 	}
-	return mobileDevice{}, mobileFrames, nil
+	return mobileDevice{}, max(2, rate/100), rate, nil
 }
 
 func (mobileDevice) write(samples []float32) error {

@@ -667,7 +667,8 @@ func TestPopoverMenuButtonAccessibility(t *testing.T) {
 	}
 	wantFocus(t, tt, "Open")
 	tree := tt.Access()
-	menu := accessNode(t, tree, platform.RoleMenu, "")
+	// The menu is named by its button, as ARIA's menu button pattern.
+	menu := accessNode(t, tree, platform.RoleMenu, "Actions")
 	open := accessNode(t, tree, platform.RoleMenuItem, "Open")
 	if open.PosInSet != 1 || open.SetSize != 5 || tree.Nodes[open.Parent].ID != menu.ID {
 		t.Errorf("Open: %+v", open)

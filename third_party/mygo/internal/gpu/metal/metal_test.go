@@ -1512,3 +1512,26 @@ func TestGPUSourceFallsBackToPixels(t *testing.T) {
 		t.Fatalf("the pixels draw red %d blue %d, not red", r, b)
 	}
 }
+
+// TestImageLargerThanTextures draws an image taller than the device's
+// textures can be, which Metal aborted the process on (#3343), and one
+// taller than a limit lowered as the image changes.
+func TestImageLargerThanTextures(t *testing.T) {
+	r, err := newRenderer()
+	if err != nil {
+		unavailable(t, err)
+	}
+	defer r.Release()
+	render := func(s *scene.Scene) []byte {
+		pix, err := r.renderOffscreen(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pix
+	}
+	gputest.LargeImage(t, r.maxTexture+2, render)
+	limit := r.maxTexture
+	defer func() { r.maxTexture = limit }()
+	r.maxTexture = 16
+	gputest.LargeImage(t, 64, render)
+}

@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"hash/maphash"
 	"math"
 	"slices"
 	"strconv"
@@ -40,6 +41,7 @@ type options struct {
 	scrollPastEnd       bool
 	scrollMargin        int
 	autoClose           bool
+	noCommentAtEnd      bool
 	folding             bool
 	activeLine          bool
 	cursorShape         CursorShape
@@ -90,7 +92,10 @@ type options struct {
 	noDefinitionClick, noDefinitionLink bool
 }
 
-// sharedScroll is the vertical scroll several editors share.
+// sharedScroll is the vertical scroll several editors share: the sides of
+// a split diff scroll together, by the same distance. A side shorter than
+// the other, as the unaligned layout's, scrolls past its end through a
+// transparent tail.
 type sharedScroll struct {
 	y   float64
 	eds []*editor
@@ -105,11 +110,18 @@ func (s *sharedScroll) setX(x float32) {
 	}
 }
 
-func (s *sharedScroll) set(y float64) {
+// scrollMax is how far the editors scroll: as far as the one that
+// scrolls the furthest does.
+func (s *sharedScroll) scrollMax() float64 {
 	m := 0.0
 	for _, ed := range s.eds {
-		m = max(m, ed.scrollMax())
+		m = max(m, ed.naturalScrollMax())
 	}
+	return m
+}
+
+func (s *sharedScroll) set(y float64) {
+	m := s.scrollMax()
 	s.y = max(0, min(y, m))
 	for _, ed := range s.eds {
 		if ed.scrollY != s.y {
@@ -147,6 +159,9 @@ type lineLook struct {
 	bar                style.Color
 	stripes            bool   // the bar is striped, as deletions' are
 	sign               string // "+" or "-" in classic indicators
+	// edgeTop and edgeBottom are lines across the line, where the other
+	// side has lines the side lacks, as of an IDE's diff (unaligned).
+	edgeTop, edgeBottom style.Color
 }
 
 // diffRange is a range of a line's bytes a diff highlights.
@@ -255,6 +270,8 @@ type editor struct {
 	// beforePlace and afterPlace are a diff's, around its side's Place.
 	beforePlace func(w, h float32)
 	afterPlace  func()
+	// beforeParts is a diff's, as its side's parts follow its state.
+	beforeParts func()
 	// barsIn holds the bars in place of the editor's element: a diff's
 	// box over its side, above what it shows over its lines.
 	barsIn    ui.Element
@@ -361,13 +378,37 @@ type editor struct {
 
 // lastClip is what an editor last copied, which pasting its text in any
 // editor takes the pieces and lines of, as Zed keeps them with the
-// clipboard's text. Editors build on the main thread.
+// clipboard's text. It keeps the text's length and hash, not the text,
+// as Zed's clipboard on macOS does, so a large copy isn't held twice
+// for as long as nothing else is copied. Editors build on the main
+// thread.
 var lastClip clipboard
 
+var clipSeed = maphash.MakeSeed()
+
 type clipboard struct {
-	text   string
-	pieces []string
+	size   int    // the text's length
+	sum    uint64 // its hash, with clipSeed
+	pieces []int  // the pieces' lengths
 	lines  []bool // pieces copied as whole lines
+}
+
+// holds reports whether text is what was copied.
+func (c *clipboard) holds(text string) bool {
+	return c.pieces != nil && len(text) == c.size && maphash.String(clipSeed, text) == c.sum
+}
+
+// split cuts the text c holds into its pieces, which a newline joins
+// after each piece that isn't whole lines.
+func (c *clipboard) split(text string) []string {
+	pieces := make([]string, len(c.pieces))
+	for i, n := range c.pieces {
+		if i > 0 && !c.lines[i-1] {
+			text = text[1:]
+		}
+		pieces[i], text = text[:n], text[n:]
+	}
+	return pieces
 }
 
 type autoclose struct {
@@ -860,8 +901,17 @@ func (ed *editor) verticalMove(off int, goal float32, rows int) (int, float32) {
 	return l.start + l.fromDisp(dd), goal
 }
 
-// scrollMax returns how far the content scrolls down.
+// scrollMax returns how far the content scrolls down: as far as the
+// editors sharing its scroll do.
 func (ed *editor) scrollMax() float64 {
+	if s := ed.o.sharedScroll; s != nil {
+		return s.scrollMax()
+	}
+	return ed.naturalScrollMax()
+}
+
+// naturalScrollMax returns how far the editor's own content scrolls down.
+func (ed *editor) naturalScrollMax() float64 {
 	total := ed.view.heights.total()
 	if ed.o.scrollPastEnd {
 		return max(0, total-float64(ed.view.lineHeight))

@@ -19,6 +19,13 @@ func (e *engine) atlasesMoved() bool {
 	return e.textGen != [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
 }
 
+// atlasesWritten reports whether anything was put in the atlases since
+// the last frame painted, as another window's frame does: it may have
+// drawn over the masks the frame put in their transient room.
+func (e *engine) atlasesWritten() bool {
+	return e.textVer != [2]uint64{e.text.MaskAtlas.Version(), e.text.ColorAtlas.Version()}
+}
+
 // corner returns the radius, in DIPs, that the frames cut their corners
 // to (surface.Conn.ContentCorners): 0 for a frame too small for it.
 func (e *engine) corner() float32 {
@@ -151,6 +158,7 @@ func (e *engine) paint() {
 	}
 	e.text.EndFrame()
 	e.textGen = [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
+	e.textVer = [2]uint64{e.text.MaskAtlas.Version(), e.text.ColorAtlas.Version()}
 	e.theme0 = e.theme
 	e.cur, e.prev = prev, cur
 	// The frame before this one served to copy what did not change: let
@@ -188,8 +196,10 @@ type Painter struct {
 	// in device pixels, which every op it paints takes.
 	xf scene.Affine
 	// copying says the painter paints a copy of an element elsewhere, as
-	// one a drag shows under the pointer.
+	// one a drag shows under the pointer; copies are the layers it paints
+	// into in place of the elements' own (copyLayer).
 	copying bool
+	copies  map[*effectState]*effectState
 	// at is the element whose Draw function paints.
 	at nodeID
 	// ts is the text style of the text being painted, which painters of
@@ -1146,6 +1156,22 @@ func (p *Painter) InsetShadow(r Rect, radius, x, y, blur, spread float32, c styl
 	p.insetShadow(r, [4]float32{radius, radius, radius, radius}, [4]float32{}, style.BoxShadow{X: x, Y: y, Blur: blur, Spread: spread, Color: c, Inset: true})
 }
 
+// ShadowRadii paints the shadow of r with each corner rounded by its
+// radius, from the top left clockwise, as Shadow paints that of one
+// radius: the shadow of a box styled s.Radius(tl, tr, br, bl).
+func (p *Painter) ShadowRadii(r Rect, radii [4]float32, x, y, blur, spread float32, c style.Color) {
+	p.boxShadow(r, radii, p.pixelRadii(radii), style.BoxShadow{X: x, Y: y, Blur: blur, Spread: spread, Color: c})
+}
+
+// InsetShadowRadii paints an inner shadow of r with each corner rounded
+// by its radius, from the top left clockwise, as InsetShadow paints that
+// of one radius, within a border along its edges border DIPs wide (0 for
+// none), as Border draws one: inside the border's inner edge and corners,
+// as an element with that border and an inset shadow paints it.
+func (p *Painter) InsetShadowRadii(r Rect, radii [4]float32, border, x, y, blur, spread float32, c style.Color) {
+	p.insetShadow(r, radii, [4]float32{border, border, border, border}, style.BoxShadow{X: x, Y: y, Blur: blur, Spread: spread, Color: c, Inset: true})
+}
+
 // boxShadow paints the shadow sh of box, rounded by radii in DIPs,
 // outside box, as CSS's box-shadow does.
 func (p *Painter) boxShadow(box Rect, radii, pr [4]float32, sh style.BoxShadow) {
@@ -1333,6 +1359,9 @@ func (p *Painter) glyphs(l *text.Layout, x, y float32, c style.Color, colorAt fu
 	gw := p.wide(c.Alpha(p.opacity), style.Color{}, style.Color{})
 	base, baseShade, baseWide := gc, shade, gw
 	lcd := p.lcd()
+	if len(l.Lines) > 0 {
+		gs.settle(sys, (y+l.Lines[0].Baseline)*s+gs.dy)
+	}
 	if colorAt == nil {
 		var culls int
 		p.s.Glyphs, culls = sys.AppendGlyphs(p.s.Glyphs, l, x, y, s, gs.dx, gs.dy, p.clip.Y, p.clip.Y+p.clip.H, shade, lcd, gs.hint(), gc, gw)
@@ -1388,12 +1417,13 @@ func (p *Painter) glyphs(l *text.Layout, x, y float32, c style.Color, colorAt fu
 // shapeStyle is the text style a text of st lays out in, in the family
 // fam at size.
 func shapeStyle(st cstyle, fam string, size float32) text.Style {
-	lh := st.LineHeight
+	lh, exact := st.LineHeight, false
 	if st.FixedLineHeight > 0 {
-		lh = st.FixedLineHeight / size
+		// Whatever fonts its runs fall back to (#2016).
+		lh, exact = st.FixedLineHeight/size, true
 	}
 	return text.Style{Family: fam, Size: size, Weight: int(st.FontWeight), Italic: st.Italic, LineHeight: lh,
-		LetterSpacing: st.LetterSpacing, Features: st.FontFeatures}
+		ExactLineHeight: exact, LetterSpacing: st.LetterSpacing, Features: st.FontFeatures}
 }
 
 // shapeParams returns the parameters of s laid out alone in st, as

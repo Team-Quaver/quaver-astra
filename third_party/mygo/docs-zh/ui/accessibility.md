@@ -86,7 +86,7 @@ ui.Text("直").Lang("ja")
 - `Level(n)` 是标题的级别，或树中条目的深度，从 1 开始。
 - `Current(kind)` 表示元素是周围元素中的当前项（`aria-current`）：`CurrentPage`、`CurrentStep`、`CurrentLocation`、`CurrentDate`、`CurrentTime`、`CurrentItem` 或 `CurrentNone`。
 - `RoleDescription(s)` 用用户的语言为角色命名，例如一组幻灯片组成的“carousel”（`aria-roledescription`）。
-- `HasPopup(kind)` 是元素打开的弹出层的类型：`PopupMenu`、`PopupListBox`、`PopupTree`、`PopupGrid`、`PopupDialog` 或 `PopupNone`。菜单按钮（`MenuButton`、`Element.Menu`、`MenuBase`）自己声明 `PopupMenu`。
+- `HasPopup(kind)` 是元素打开的弹出层的类型：`PopupMenu`、`PopupListBox`、`PopupTree`、`PopupGrid`、`PopupDialog` 或 `PopupNone`。菜单按钮（`MenuButton`、`Element.Menu`、`MenuBase`、`Element.MenuBase`）自己声明 `PopupMenu`。
 - `Orientation(o)` 表示元素沿 `ui.Vertical` 或 `ui.Horizontal` 方向排列（`aria-orientation`）；它只做说明。
 - `KeyShortcuts(mods, key)` 指出按下或聚焦元素的按键（`aria-keyshortcuts`），写法与平台菜单相同；用 `Shortcut` 处理该按键。每个按键调用一次。
 - `Multiselectable(v)`、`ReadOnly(v)` 和 `Multiline(on)` 说明可以选择多个条目的列表，以及你自己的字段。

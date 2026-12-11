@@ -44,6 +44,8 @@ ui.Column().DragWindow().Style(s.Dynamic(func() s.Attr {
 })
 ```
 
+`b.ControlsLeft` 是左侧控件从左边缘开始的距离（macOS 上红绿灯按钮中关闭按钮的位置），`b.ControlsRight` 是右侧控件结束处到右边缘的距离（Windows 上为 0，控件紧贴右边缘）。在 macOS 上，`b.Left` 止于缩放按钮，红绿灯按钮下方宽为 `b.Left + b.ControlsLeft` 的侧边栏在按钮后面留出与前面同样多的空间。
+
 在 `Frameless` 窗口中，`DragWindow` 移动窗口，双击则使窗口最大化。要在保留拖动窗口的同时自己处理双击，如双击侧边栏空白处新建条目，添加 `OnWindowDoubleClick`：
 
 ```go

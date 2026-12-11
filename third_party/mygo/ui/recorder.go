@@ -190,7 +190,7 @@ func (h *recordHost) setTextInput(platform.TextInputState)     {}
 func (h *recordHost) updateAccessibility(*platform.AccessTree) {}
 func (h *recordHost) clipboard() clipboard                     { return &h.clip }
 func (h *recordHost) now() time.Time                           { return h.clock }
-func (h *recordHost) wakeAt(time.Time)                         {}
+func (h *recordHost) wakeAt(time.Time) func()                  { return nil }
 func (h *recordHost) locale() string                           { return h.lang }
 func (h *recordHost) refreshRate() float32                     { return h.hz }
 func (h *recordHost) setFrameRate(float32)                     {}

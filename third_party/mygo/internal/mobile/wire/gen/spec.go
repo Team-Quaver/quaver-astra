@@ -45,6 +45,7 @@ var calls = []msg{
 			f("Schemes", "strings"), f("Scripts", "strings"), f("ScriptFlags", "strings"),
 			f("UserAgent", "string"), f("UserAgentSuffix", "string"), f("Inspectable", "bool"),
 			f("Autoplay", "bool"), f("SwipeNavigation", "bool"), f("PinchZoom", "bool"), f("NoBackgroundThrottling", "bool"),
+			f("ScrollToContainer", "bool"),
 			f("Parent", "int"), f("ViewType", "string"), f("ViewArgs", "string"),
 		},
 		reply: []field{f("Error", "string"), f("Layer", "int")}},
@@ -110,10 +111,12 @@ var calls = []msg{
 
 	{name: "Notify", doc: "a local notification; NotifyDone answers once the system has it",
 		args: []field{f("Req", "int"), f("NotificationID", "string"), f("Title", "string"), f("Subtitle", "string"),
-			f("Body", "string"), f("Group", "string"), f("Silent", "bool")}},
+			f("Body", "string"), f("Group", "string"), f("Silent", "bool"), f("Level", "int")}},
 	{name: "RemoveNotification", args: []field{f("NotificationID", "string")}},
 	{name: "RemoveAllNotifications"},
 	{name: "KeepAwake", doc: "keeps the screen on while the app shows", args: []field{f("On", "bool")}},
+	{name: "KeepRunning", doc: "keeps the app running a while in the background, for work the user started (Power.KeepRunning): iOS's background task, Android's short foreground service with Reason in its notification; On is false once the last hold is released",
+		args: []field{f("On", "bool"), f("Reason", "string")}},
 	{name: "NetworkStatus", wait: true, reply: []field{f("Online", "bool"), f("Metered", "bool")}},
 	{name: "WatchNetwork", doc: "starts NetworkChanged"},
 	{name: "Battery", wait: true, reply: []field{f("Level", "float"), f("Charging", "bool"), f("LowPower", "bool")}},
@@ -190,6 +193,8 @@ var calls = []msg{
 		args: []field{f("ID", "int"), f("Animated", "bool")}},
 	{name: "SetSheetDetent", doc: "moves a presented sheet to Detents[Index]",
 		args: []field{f("ID", "int"), f("Index", "int"), f("Animated", "bool")}},
+	{name: "SetTitleScroll", doc: "updates the host navigation bar's scroll offset for large title collapse",
+		args: []field{f("ID", "int"), f("Y", "float")}},
 }
 
 // events go from the host to Go.

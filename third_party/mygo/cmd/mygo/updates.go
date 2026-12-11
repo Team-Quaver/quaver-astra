@@ -49,7 +49,7 @@ type Updates struct {
 	// PrivateKey is the path of mygo-update.key. MYGO_UPDATER_PRIVATE_KEY,
 	// holding the key itself, takes precedence.
 	PrivateKey string `json:"privateKey"`
-	// Changelog is a Markdown file whose "## <version>" section becomes the
+	// Changelog is a Markdown file whose "## <version>" sections become
 	// release notes (default CHANGELOG.md when it exists).
 	Changelog string `json:"changelog"`
 	// Deltas is how many earlier versions get a delta update: a smaller
@@ -142,6 +142,20 @@ func updateFlags(c *Config, target string) string {
 		" -X github.com/egoist/mygo.packageUpdateKey=" + c.Updates.PublicKey
 }
 
+// updatesTag is the build tag of an app with updates, which judges the
+// first start of an update at the app's start (the package's
+// updater_start.go): apps without updates leave it out.
+const updatesTag = "mygo_updates"
+
+// updateTags returns the build tags of updates: updatesTag for an app with
+// them.
+func updateTags(c *Config) []string {
+	if c.Updates == nil {
+		return nil
+	}
+	return []string{updatesTag}
+}
+
 // signingKey returns the private key that signs updates, or nil when none
 // is available.
 func (c *Config) signingKey() (ed25519.PrivateKey, error) {
@@ -171,24 +185,24 @@ func (c *Config) signingKey() (ed25519.PrivateKey, error) {
 	return key, nil
 }
 
-// releaseNotes returns the changelog section of this version.
-func (c *Config) releaseNotes() (string, error) {
+// releaseNotes reads the changelog for this version and earlier releases.
+func (c *Config) releaseNotes() (string, []update.ReleaseNote, error) {
 	name := c.Updates.Changelog
 	if name == "" {
 		name = "CHANGELOG.md"
 		if !fileExists(c.path(name)) {
-			return "", nil
+			return "", nil, nil
 		}
 	}
 	data, err := os.ReadFile(c.path(name))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	notes := update.ReleaseNotes(string(data), c.Version)
+	notes, history := update.ReleaseNotes(string(data), c.Version)
 	if notes == "" {
-		return "", fmt.Errorf("%s has no notes for %s: add a \"## %s\" section", name, c.Version, c.Version)
+		return "", nil, fmt.Errorf("%s has no notes for %s: add a \"## %s\" section", name, c.Version, c.Version)
 	}
-	return notes, nil
+	return notes, history, nil
 }
 
 // writeArchive archives the entries of stage, the app of target: updates
@@ -214,9 +228,10 @@ func writeArchive(c *Config, stage, target string, entries []string) ([]string, 
 		warnUnsignedUpdate(c, target, entries)
 	}
 	var notes string
+	var history []update.ReleaseNote
 	if key != nil {
 		var err error
-		if notes, err = c.releaseNotes(); err != nil {
+		if notes, history, err = c.releaseNotes(); err != nil {
 			return nil, err
 		}
 	}
@@ -234,6 +249,7 @@ func writeArchive(c *Config, stage, target string, entries []string) ([]string, 
 	m := update.Manifest{
 		Version:   c.Version,
 		Notes:     notes,
+		Changelog: history,
 		Date:      time.Now().UTC().Format(time.RFC3339),
 		URL:       c.updateFile(name, false),
 		Size:      size,
@@ -247,12 +263,55 @@ func writeArchive(c *Config, stage, target string, entries []string) ([]string, 
 		}
 		files = append(files, deltas...)
 	}
-	data, _ := json.MarshalIndent(m, "", "  ")
+	data, err := marshalUpdateManifest(m)
+	if err != nil {
+		return nil, err
+	}
 	manifest := filepath.Join(stage, update.ManifestName(target))
 	if err := os.WriteFile(manifest, append(data, '\n'), 0o644); err != nil {
 		return nil, err
 	}
 	return append(files, manifest), nil
+}
+
+// Keep the extra bytes small on each check. Count the encoded history
+// after JSON escaping and leave room for the rest of the manifest.
+const maxChangelogBytes = 64 << 10
+
+func marshalUpdateManifest(m update.Manifest) ([]byte, error) {
+	history := m.Changelog
+	m.Changelog = nil
+	base, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	available := update.MaxManifestSize - len(base) - 1 // trailing newline
+	if available < 0 {
+		return nil, fmt.Errorf("update manifest exceeds %d bytes", update.MaxManifestSize)
+	}
+	budget := min(available, maxChangelogBytes)
+	left := budget
+	// The strings alone give a lower bound before allocating the JSON.
+	for i, note := range history {
+		left -= len(note.Version) + len(note.Notes)
+		if left < 0 {
+			history = history[:i]
+			break
+		}
+	}
+	limit := len(base) + budget
+	for len(history) > 0 {
+		m.Changelog = history
+		data, err := json.MarshalIndent(m, "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		if len(data) <= limit {
+			return data, nil
+		}
+		history = history[:len(history)-1]
+	}
+	return base, nil
 }
 
 // warnUnsignedUpdate says that the update of a macOS build holds a bundle

@@ -71,12 +71,24 @@ func (s *diffSide) lineStyle(line int) lineLook {
 			st.bg, st.gutter, st.number = dc.addedLine, dc.addedGutter, dc.added
 			st.bar, st.sign = dc.added, "+"
 		}
+		// With connectors, a change of lines on both sides is blue on both,
+		// as the band between them.
+		if d.unaligned() {
+			if hk := d.model.hunks[s.hunkOf(line)]; hk.A1 > hk.A0 && hk.B1 > hk.B0 {
+				st.bg, st.gutter = bridgeTints(ed.theme, dc.modified)
+				st.number = dc.modified
+			}
+		}
 		if d.NoBackground {
 			st.bg, st.gutter = style.Color{}, style.Color{}
 		}
-		if d.Indicators != DiffBars {
+		// The band between the sides marks a change; the bar would double it.
+		if d.Indicators != DiffBars || d.unaligned() {
 			st.bar = style.Color{}
 		}
+	}
+	if d.unaligned() {
+		s.edges(&st, line, ed)
 	}
 	side := DiffNew
 	if s.old {
@@ -90,7 +102,7 @@ func (s *diffSide) lineStyle(line int) lineLook {
 // side's text, or a deleted line of a unified view.
 func (s *diffSide) selectedLook(ed *editor, side DiffSide, line int, st lineLook) lineLook {
 	d := s.d
-	if !d.hasSel || d.selected.Side != side || line < d.selected.Start || line > d.selected.End {
+	if !d.lineSelected(side, line) {
 		return st
 	}
 	m := ed.theme.Modified
@@ -157,6 +169,17 @@ func (s *diffSide) paintBlock(p *ui.Painter, ed *editor, b *block, r ui.Rect, to
 				p.StrokePolyline([][2]float32{from, to}, 1, c)
 			})
 		})
+	case blockAnnotation:
+		// With connectors, what is under a changed line takes its tint, so
+		// that the change reads as one block with the band beside it.
+		if s.d.unaligned() && s.hunkOf(b.line) >= 0 {
+			if st := s.lineStyle(b.line); st.bg.A != 0 {
+				p.Fill(ui.Rect{X: r.X + ed.gutterW, Y: r.Y, W: r.W - ed.gutterW, H: r.H}, st.bg, 0)
+				if st.gutter.A != 0 {
+					p.Fill(ui.Rect{X: r.X, Y: r.Y, W: ed.gutterW, H: r.H}, st.gutter, 0)
+				}
+			}
+		}
 	case blockDeleted:
 		s.paintDeleted(p, ed, b, r, top)
 	}

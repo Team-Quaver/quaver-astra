@@ -4,7 +4,7 @@
 
 `ui.SplitButton` 创建一个按钮，旁边连着一个箭头，用来打开相关操作的菜单，如“存储”旁的“另存为…”、“运行”旁的“运行方式…”，或“新建”旁的“从模板新建…”。它是一个控件，绘制方式与[按钮](button.md)相同：两个分段共用一个表面和一圈边框，中间有一条分隔线，指针悬停和按下时各自单独高亮。`ui.PrimarySplitButton` 使用强调色，与 `ui.PrimaryButton` 一样。
 
-它返回自己的组成部分，即包含三个元素的 `ui.SplitButtonParts`：前面的分段 `Button` 显示标签，单击它，或在它获得键盘焦点时按 Enter 或 Space，会执行其 `OnClick` 给出的操作；后面的分段 `Arrow` 打开其 `Menu` 给出的菜单，即[系统菜单](menu-button.md)，和菜单按钮一样显示在它下方：
+它返回自己的组成部分，即包含三个元素的 `ui.SplitButtonParts`：前面的分段 `Button` 显示标签，单击它，或在它获得键盘焦点时按 Enter 或 Space，会执行其 `OnClick` 给出的操作；后面的分段 `Arrow` 打开其 `Menu` 给出的菜单，和菜单按钮一样显示在它下方：默认是[系统菜单](menu-button.md)，也可以是[在窗口中绘制](#在窗口中绘制)的菜单，或应用[自行构建](#由应用构建)的菜单：
 
 ```go
 save := ui.SplitButton("Save")
@@ -31,6 +31,24 @@ run.Arrow.PopoverMenuButton(func(m *ui.Menu) {
 })
 ```
 
+## 由应用构建
+
+`Arrow.MenuBase(open)` 把一个 [`MenuBase`](menu-button.md#无外观) 菜单挂到箭头上。箭头保留自己的外观，分组保留表面、分隔线、悬停和焦点，以及按键；菜单的面板和行由应用构建：
+
+```go
+open := ui.NewSignal(false)
+save := ui.SplitButton("Save")
+m := save.Arrow.MenuBase(open)
+m.Popup(func(panel ui.Element) {
+	panel.Style(s.Padding(4), s.Radius(8), s.Background(s.Palette.Background))
+	m.Item().Style(itemStyle).OnClick(app.saveAs).Children(func() {
+		ui.Text("Save As…")
+	})
+})
+```
+
+`Element.MenuBase` 可以把菜单挂到应用构建的任何元素上，并保留它的外观，正如 `ui.MenuBase` 为它创建的按钮所做的那样。在工具栏的溢出菜单中，箭头的那一项会在溢出按钮下方打开这个菜单，而不是作为子菜单。
+
 ## 内容和状态
 
 用 `Button.Children` 为按钮提供其他内容，如标签前的图标，并用 `Button.Label` 为它命名。容纳两个分段的 `Group` 在兄弟元素之间像按钮一样布局：尺寸或对齐写在它的 `Style` 中。
@@ -43,7 +61,7 @@ save.Group.Disabled(app.saving)
 save.Button.Disabled(func() bool { return !app.dirty.Get() })
 ```
 
-在[工具栏](toolbar.md)中，它和工具栏的按钮一样，在指针移上去之前不显示自己的表面：之后表面显示出来，指针下的分段颜色再深一级。工具栏放不下它时，溢出菜单会列出它的两个分段：选择按钮的那项执行操作，选择箭头的那项（“More options”或它的 `Label`）把它的菜单作为子菜单打开。
+在[工具栏](toolbar.md)中，它和工具栏的按钮一样，在指针移上去之前不显示自己的表面：之后表面显示出来，指针下的分段颜色再深一级。工具栏放不下它时，溢出菜单会列出它的两个分段：选择按钮的那项执行操作，选择箭头的那项（“More options”或它的 `Label`）打开它的菜单：`Menu` 和 `PopoverMenuButton` 的菜单作为子菜单打开，`MenuBase` 的菜单则在溢出按钮下方打开。
 
 ## 键盘
 

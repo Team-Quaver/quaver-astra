@@ -270,12 +270,28 @@ type power struct {
 	b *Backend
 }
 
+// KeepRunning keeps the app running a while once it goes to the
+// background, for the work the user started finishing: iOS's background
+// task (beginBackgroundTask), about 30 seconds, and Android's short
+// foreground service, with reason in its notification, about 3 minutes.
+// The host holds one for all of the app's holds, from the first to the
+// last release. Work that must wait for the system goes to
+// plugins/background.
+func (p power) KeepRunning(reason string) func() {
+	p.b.keepRunning++
+	if p.b.keepRunning == 1 {
+		p.b.call(&wire.KeepRunning{On: true, Reason: reason}, nil)
+	}
+	return func() {
+		p.b.keepRunning--
+		if p.b.keepRunning == 0 {
+			p.b.call(&wire.KeepRunning{On: false}, nil)
+		}
+	}
+}
+
 // KeepAwake keeps the screen on, as phones keep apps running while their
 // screens show them.
-// KeepRunning does nothing: the systems suspend an app in the
-// background as they choose (plugins/background schedules work).
-func (power) KeepRunning(string) func() { return func() {} }
-
 func (p power) KeepAwake(_ bool, _ string) func() {
 	p.b.call(&wire.KeepAwake{On: true}, nil)
 	return func() { p.b.call(&wire.KeepAwake{On: false}, nil) }

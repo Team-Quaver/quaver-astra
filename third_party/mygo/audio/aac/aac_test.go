@@ -130,11 +130,19 @@ func TestADTS(t *testing.T) {
 	}
 	audiotest.SeekLands(t, d, got, 0.05, 0, 1, 4096, 50000, 77777)
 
-	// After an ID3 tag too.
-	tag := append([]byte("ID3\x04\x00\x00\x00\x00\x00\x20"), make([]byte, 32)...)
-	d = audiotest.Open(t, append(tag, b...), "aac")
-	if again := audiotest.ReadAll(t, d); len(again) != len(got) {
-		t.Errorf("decoded %d samples after an ID3 tag, %d without", len(again), len(got))
+	// After an ID3 tag too, including sizes whose low bits overlap 10 (0x0a).
+	for _, size := range []int{32, 42, 10} {
+		tag := append([]byte{
+			'I', 'D', '3', 4, 0, 0,
+			byte((size >> 21) & 0x7f),
+			byte((size >> 14) & 0x7f),
+			byte((size >> 7) & 0x7f),
+			byte(size & 0x7f),
+		}, make([]byte, size)...)
+		d = audiotest.Open(t, append(tag, b...), "aac")
+		if again := audiotest.ReadAll(t, d); len(again) != len(got) {
+			t.Errorf("ID3 size %d: decoded %d samples after an ID3 tag, %d without", size, len(again), len(got))
+		}
 	}
 }
 

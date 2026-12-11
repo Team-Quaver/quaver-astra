@@ -22,7 +22,7 @@ func main() {
 
 - 它会在启动 10 秒后于后台检查，之后在应用运行期间每天检查一次，因此自应用上次运行以来发布的版本会在它再次打开时显示。有新版本时，窗口会显示发布说明，并提供 **安装更新**、**稍后提醒我** 和 **跳过这个版本**。后台检查不会再次提供已跳过的版本，但会提供下一个版本。
 - 安装会用进度条下载更新，然后询问是否重新启动；否则更新会在下一次启动时生效。
-- 勾选窗口中的“以后自动下载并安装更新”后，后台检查会不经询问就安装更新，更新会在下一次启动时生效。
+- 勾选窗口中的“以后自动下载并安装更新”后，后台检查会不经询问就安装更新，更新会在下一次启动时生效；应用设置了 `OfferRelaunch` 时除外。
 
 无法自我更新的构建，例如开发构建和由包管理器安装的应用，从不进行后台检查；用户手动检查时，窗口会说明原因。
 
@@ -53,12 +53,14 @@ mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 mygo.Use(updater.New(updater.Options{
 	Interval:               12 * time.Hour, // between checks (default a day)
 	DisableAutomaticChecks: true,           // until SetAutomaticChecks(true)
+	OfferRelaunch:          true,           // after installing in the background too
 	Icon:                   iconPNG,        // default: icon.png among the resources
 }))
 ```
 
 - `Interval` 是后台检查之间的时间，默认一天。
 - `DisableAutomaticChecks` 关闭后台检查，直到 `SetAutomaticChecks(true)`，用于先询问用户或只从菜单检查的应用。
+- `OfferRelaunch` 让后台找到的更新不经询问装好后，也显示询问是否重新启动的窗口，和用户自己安装更新后一样。不设置时，这样的更新在下一次启动时生效，只有用户检查更新时窗口才会询问是否重新启动。
 - `Icon` 是窗口的 PNG 图像；默认是应用资源中的 `icon.png`，即 `mygo build` 使用的图标（如果存在）。
 - `Language` 和 `Strings` 选择并更改窗口的文本（见[语言](#语言)）。
 

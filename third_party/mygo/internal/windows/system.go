@@ -745,6 +745,11 @@ func (b *Backend) applyTheme() {
 	for _, w := range b.windows {
 		b.applyWindowTheme(w)
 		w.withWebView(func() { b.applyWebViewTheme(w) })
+		// A window of native UI has no web view of its own, but may show
+		// some in its surface (#2791).
+		for _, v := range w.webViews {
+			v.withWebView(func() { b.applyWebViewTheme(v) })
+		}
 	}
 }
 

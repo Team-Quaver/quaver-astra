@@ -191,7 +191,7 @@ func TestRPMMetadata(t *testing.T) {
 		c := &Config{Name: "My App", Version: "1.0.0", License: "MIT"}
 		c.Linux.WebView = new(false)
 		dir := t.TempDir()
-		written, err := writeRpm(c, dir, "my-app", tc.goarch, nil)
+		written, err := writeRpm(c, dir, "my-app", tc.goarch, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -215,7 +215,7 @@ func TestRPMLegacyDepends(t *testing.T) {
 		Deb:    []string{"libglib2.0-0", "ffmpeg", "libayatana-appindicator3-1"},
 		legacy: true,
 	}
-	written, err := writeRpm(c, t.TempDir(), "my-app", "amd64", nil)
+	written, err := writeRpm(c, t.TempDir(), "my-app", "amd64", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,11 +281,11 @@ func TestRPM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deb, err := writeDeb(c, stage, "note-pad", "amd64", app)
+	deb, err := writeDeb(c, stage, "note-pad", "amd64", app, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	written, err := writeRpm(c, stage, "note-pad", "amd64", app)
+	written, err := writeRpm(c, stage, "note-pad", "amd64", app, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,6 +306,12 @@ func TestRPM(t *testing.T) {
 	slices.Sort(wantDepends)
 	if !slices.Equal(depends, wantDepends) {
 		t.Errorf("Requires %q, want %q", depends, wantDepends)
+	}
+	recommends := rpmQuery(t, rpm, written, "-qp", "--recommends")
+	for _, want := range []string{"libsecret-1.so.0()(64bit)", "libayatana-appindicator3.so.1()(64bit)"} {
+		if !strings.Contains(recommends, want) {
+			t.Errorf("Recommends %q, want %q", recommends, want)
+		}
 	}
 	if out := rpmQuery(t, rpm, written, "-K"); !strings.Contains(strings.ToLower(out), "digests ok") {
 		t.Errorf("RPM digests: %s", out)

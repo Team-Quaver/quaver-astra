@@ -482,6 +482,22 @@ Windows, where the user chooses which icons show on the taskbar rather
 than in its overflow, an icon with an `ID` keeps that choice, whatever
 order the app makes its icons in.
 
+`Tray.SetVisible(false)` hides an icon without destroying it, and
+`SetVisible(true)` shows it again; `Visible` reports which, and
+`OnVisibleChange` tells of every change. On macOS an icon made with
+`Removable` can also be taken out of the menu bar by the user, dragging it
+out with ⌘ held, as the system's own items can: the app keeps running,
+`OnVisibleChange` gets `false`, and the app can offer the icon back from a
+setting with `SetVisible(true)`. With an `ID`, macOS remembers it hidden
+at the next launch too, so check `Visible` once the icon is made. On
+Linux a hidden icon's status is Passive, which panels hide; on Windows it
+leaves the notification area.
+
+```go
+tray, _ := mygo.NewTray(mygo.TrayOptions{ID: "status", Icon: icon, Removable: true})
+tray.OnVisibleChange(func(visible bool) { settings.ShowInMenuBar.Set(visible) })
+```
+
 A template icon follows the menu bar by itself. An icon in color, as one
 drawing each of its measures in its own color, draws its ink for the bar
 it shows on: `Tray.Dark` reports whether that bar is dark (the macOS menu

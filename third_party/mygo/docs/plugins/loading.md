@@ -97,6 +97,11 @@ loading.Ring(loading.Options{
 - **`Paused`** stops it where it is while it returns true; returning
   false again, it goes on from there. It runs in an effect, so it may read
   signals: `Paused: app.idle.Get`.
+- **`FrameRate`**, above 0, has it paint again that many times a
+  second rather than at each of the display's refreshes: an indicator
+  shown for hours, or a slow one, looks as smooth at 30 as at a ProMotion
+  display's 120, for a fraction of the work. Other drawings of the
+  window keep their own rate.
 - **`Easing`** is how the indicators that turn (`Arc`, `Atom`, `Clock`,
   `Comet`, `Dual`, `Orbit`, `Radar`, `Ring`, `Snake`, `Trace`) go
   around: `Linear` at one speed, `EaseInOut` slowing at the end of each

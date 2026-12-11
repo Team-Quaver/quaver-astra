@@ -50,7 +50,7 @@ func (e *engine) automationKeys(t *platform.AccessTree) map[uint64]any {
 			if e.n(c).flags&(flagHidden|flagExiting|flagRemoved) != 0 {
 				continue
 			}
-			if x := e.ext[c]; x != nil && x.key != nil {
+			if e.nodeKey(c) != nil {
 				continue
 			}
 			if seen[uint64(c)] {
@@ -62,18 +62,18 @@ func (e *engine) automationKeys(t *platform.AccessTree) map[uint64]any {
 		}
 		return 0
 	}
-	for id, x := range e.ext {
-		if x == nil || x.key == nil || e.nodes[id].flags&flagRemoved != 0 {
+	for id, k := range e.keys {
+		if k == nil || e.nodes[id].flags&flagRemoved != 0 {
 			continue
 		}
-		at := nodeID(id)
+		at := id
 		if !seen[uint64(at)] {
 			if at = first(at); at == 0 {
 				continue
 			}
 		}
-		if _, ok := keys[uint64(at)]; !ok || at == nodeID(id) {
-			keys[uint64(at)] = x.key
+		if _, ok := keys[uint64(at)]; !ok || at == id {
+			keys[uint64(at)] = k
 		}
 	}
 	return keys

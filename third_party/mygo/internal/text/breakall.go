@@ -194,6 +194,9 @@ func (b *allBreaker) measure(whole shapedLine) (mixedBiDi bool) {
 func (b *allBreaker) cut(whole shapedLine, start int, limit float32, reshape bool) int {
 	end, solid, prevStart := -1, start, start
 	forced := false
+	// trimmed is the line ending in punctuation that fits as the engine
+	// draws it there, shaped on its own.
+	var trimmed *shapedLine
 	for i := start + 1; i <= whole.end; i++ {
 		if b.text[i-1] == '\u2028' {
 			end = i
@@ -207,6 +210,14 @@ func (b *allBreaker) cut(whole shapedLine, start int, limit float32, reshape boo
 		}
 		w := b.pens[solid] - b.pens[start]
 		if w > limit+breakAllSlack {
+			// An engine may draw punctuation narrower at a line's end than
+			// within the paragraph, as Core Text trims a fullwidth comma.
+			if solid == i && unicode.IsPunct(b.text[i-1]) {
+				if l := b.shapeSlice(start, i); b.fitWidth(l, i) <= limit+breakAllSlack {
+					end, trimmed = i, &l
+					break
+				}
+			}
 			if splitEnd, splitLine, ok := b.splitMultiGlyph(start, prevStart, i, whole.end, limit, end < 0); ok {
 				b.out = append(b.out, splitLine)
 				return splitEnd
@@ -227,6 +238,10 @@ func (b *allBreaker) cut(whole shapedLine, start int, limit float32, reshape boo
 	}
 	if end < 0 {
 		end = whole.end
+	}
+	if trimmed != nil {
+		b.out = append(b.out, *trimmed)
+		return end
 	}
 	l := b.lineOf(whole, start, end, reshape)
 	for (b.pads || reshape) && !forced {

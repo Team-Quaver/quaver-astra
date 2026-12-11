@@ -417,6 +417,73 @@ func TestPlaceBuildSyncsResources(t *testing.T) {
 	}
 }
 
+// TestPlaceDevBuildStopsForResourcesInUse places development builds while
+// a resource is in use, as a program the running build started on
+// Windows: the build is stopped only when the resource changed, and the
+// new one placed once that frees it; a resource that stopping does not
+// free still fails the build, by name.
+func TestPlaceDevBuildStopsForResourcesInUse(t *testing.T) {
+	dir, src := t.TempDir(), t.TempDir()
+	writeFiles(t, src, map[string]string{"bin/helper.exe": "helper", "data.txt": "v1"})
+	res := []resource{{name: "bin", src: filepath.Join(src, "bin")}, {name: "data.txt", src: filepath.Join(src, "data.txt")}}
+	locked := filepath.Join(dir, "bin", "helper.exe")
+	inUse, stops := false, 0
+	place := func(app string, frees bool) error {
+		stage := t.TempDir()
+		writeFiles(t, stage, map[string]string{"app": app})
+		return placeDevBuild(stage, dir, res, func() {
+			stops++
+			if frees {
+				inUse = false
+			}
+		})
+	}
+	defer func(rename func(string, string) error) { renameResource = rename }(renameResource)
+	renameResource = func(from, to string) error {
+		if inUse && to == locked {
+			return &os.LinkError{Op: "rename", Old: from, New: to, Err: fs.ErrPermission}
+		}
+		return renamePackageStage(from, to)
+	}
+	if err := place("1", true); err != nil {
+		t.Fatal(err)
+	}
+
+	// The resource in use did not change: the build runs on.
+	inUse = true
+	writeFiles(t, src, map[string]string{"data.txt": "v22"})
+	if err := place("2", true); err != nil {
+		t.Fatal(err)
+	}
+	if stops != 0 {
+		t.Errorf("placing a build whose resources in use did not change stopped the running one %d times", stops)
+	}
+
+	// It changed: the running build is stopped, freeing it.
+	writeFiles(t, src, map[string]string{"bin/helper.exe": "helper two"})
+	if err := place("3", true); err != nil {
+		t.Fatal(err)
+	}
+	if stops != 1 {
+		t.Errorf("placing a changed resource in use stopped the running build %d times, want 1", stops)
+	}
+	want := map[string]string{"app": "3", "bin/helper.exe": "helper two", "data.txt": "v22"}
+	if got := dirFiles(t, dir); !maps.Equal(got, want) {
+		t.Errorf("dir = %q, want %q", got, want)
+	}
+
+	// Another program keeps it.
+	inUse = true
+	writeFiles(t, src, map[string]string{"bin/helper.exe": "helper three"})
+	err := place("4", false)
+	if err == nil || !strings.Contains(err.Error(), locked) {
+		t.Errorf("placing a changed resource still in use: err = %v, want one naming %s", err, locked)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "app")); string(b) != "3" {
+		t.Errorf("app = %q after a failed build, want the previous one", b)
+	}
+}
+
 // thinMachO returns a Mach-O header followed by load commands of the given
 // types: 64-bit little-endian, or 32-bit big-endian as on PowerPC.
 func thinMachO(order binary.ByteOrder, cmds ...uint32) []byte {

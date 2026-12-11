@@ -3,6 +3,7 @@
 package web
 
 import (
+	"image"
 	"log"
 	"math"
 	"strconv"
@@ -29,6 +30,18 @@ type surface struct {
 	ctx2d         js.Value
 	image         js.Value // ImageData of the frames drawn in memory
 	rgba          []byte
+	// dmgImages caches scratch ImageDatas by size, so PresentDamage
+	// doesn't allocate one per rect: damage rectangles often repeat
+	// (a button, a line of text), differing by a pixel as glyphs change.
+	dmgImages [8]dmgImage
+	dmgImageN int
+	// full asks the next PresentDamage for the whole frame: the 2D
+	// canvas lost what it showed, as when the browser evicts a tab's
+	// canvas in the background (contextlost) or restores the page.
+	full bool
+	// shownW and shownH are the size of the frame the 2D canvas shows: a
+	// frame of another size, the canvas resized and cleared, shows whole.
+	shownW, shownH int
 
 	// width and height are the canvas's size in DIPs, CSS pixels, and
 	// scale the device pixels of one.
@@ -147,6 +160,21 @@ func (s *surface) listen() {
 			s.RequestFrame()
 		}
 	})
+	if s.gl == nil {
+		// A 2D canvas the browser took the memory of (Chrome does, of
+		// background tabs) comes back blank: the next frame paints it all.
+		// So does a page back from the back/forward cache.
+		renew := func() {
+			s.full = true
+			s.send(platform.SurfaceEvent{Kind: platform.SurfaceRenew})
+		}
+		s.on(c, "contextrestored", true, func(js.Value) { renew() })
+		s.on(js.Global(), "pageshow", true, func(e js.Value) {
+			if e.Get("persisted").Truthy() {
+				renew()
+			}
+		})
+	}
 	if s.gl != nil {
 		s.on(c, "webglcontextlost", false, func(e js.Value) { e.Call("preventDefault") })
 		s.on(c, "webglcontextrestored", true, func(js.Value) {
@@ -812,27 +840,85 @@ func (s *surface) PresentPixels(pix []byte, stride, width, height int) {
 	if s.ctx2d.IsUndefined() || s.ctx2d.IsNull() || width <= 0 || height <= 0 {
 		return
 	}
-	// ImageData holds straight RGBA; frames are premultiplied BGRA.
-	n := 4 * width * height
-	if cap(s.rgba) < n {
-		s.rgba = make([]byte, n)
-	}
-	rgba := s.rgba[:n]
-	for y := range height {
-		src, dst := pix[y*stride:][:4*width], rgba[4*width*y:][:4*width]
-		for x := 0; x < 4*width; x += 4 {
-			b, g, r, a := src[x], src[x+1], src[x+2], src[x+3]
-			if a != 0 && a != 255 {
-				r, g, b = unpremul(r, a), unpremul(g, a), unpremul(b, a)
-			}
-			dst[x], dst[x+1], dst[x+2], dst[x+3] = r, g, b, a
-		}
-	}
+	s.full, s.shownW, s.shownH = false, width, height
+	rgba := s.straight(pix, stride, image.Rect(0, 0, width, height))
 	if s.image.IsUndefined() || s.image.Get("width").Int() != width || s.image.Get("height").Int() != height {
 		s.image = s.ctx2d.Call("createImageData", width, height)
 	}
 	js.CopyBytesToJS(s.image.Get("data"), rgba)
 	s.ctx2d.Call("putImageData", s.image, 0, 0)
+}
+
+// straight returns the pixels of r of a premultiplied BGRA frame as
+// straight RGBA, which ImageData holds, in s.rgba.
+func (s *surface) straight(pix []byte, stride int, r image.Rectangle) []byte {
+	n := 4 * r.Dx() * r.Dy()
+	if cap(s.rgba) < n {
+		s.rgba = make([]byte, n)
+	}
+	toStraightRGBA(s.rgba[:n], pix, stride, r)
+	return s.rgba[:n]
+}
+
+// toStraightRGBA writes the pixels of r of a premultiplied BGRA frame to
+// dst, rows of r's width, as straight RGBA.
+func toStraightRGBA(dst, pix []byte, stride int, r image.Rectangle) {
+	w := 4 * r.Dx()
+	for y := 0; y < r.Dy(); y++ {
+		src, out := pix[(r.Min.Y+y)*stride+4*r.Min.X:][:w], dst[w*y:][:w]
+		for x := 0; x < w; x += 4 {
+			b, g, rr, a := src[x], src[x+1], src[x+2], src[x+3]
+			if a != 0 && a != 255 {
+				rr, g, b = unpremul(rr, a), unpremul(g, a), unpremul(b, a)
+			}
+			out[x], out[x+1], out[x+2], out[x+3] = rr, g, b, a
+		}
+	}
+}
+
+func (s *surface) PresentDamage(pix []byte, stride, width, height int, damage []image.Rectangle) {
+	if s.gl != nil || s.full || width != s.shownW || height != s.shownH {
+		s.PresentPixels(pix, stride, width, height)
+		return
+	}
+	if s.ctx2d.IsUndefined() || s.ctx2d.IsNull() || width <= 0 || height <= 0 {
+		return
+	}
+	frame := image.Rect(0, 0, width, height)
+	for _, d := range damage {
+		d = d.Intersect(frame)
+		if d.Empty() {
+			continue
+		}
+		rgba := s.straight(pix, stride, d)
+		img := s.dmgScratch(d.Dx(), d.Dy())
+		js.CopyBytesToJS(img.Get("data"), rgba)
+		s.ctx2d.Call("putImageData", img, d.Min.X, d.Min.Y)
+	}
+}
+
+// dmgImage is a scratch ImageData of one size, reused across frames.
+type dmgImage struct {
+	w, h int
+	img  js.Value
+}
+
+// dmgScratch returns a scratch ImageData of dw×dh, reusing a cached one
+// when a rectangle of that size was uploaded before.
+func (s *surface) dmgScratch(dw, dh int) js.Value {
+	for i := 0; i < s.dmgImageN; i++ {
+		if d := &s.dmgImages[i]; d.w == dw && d.h == dh {
+			return d.img
+		}
+	}
+	img := s.ctx2d.Call("createImageData", dw, dh)
+	if s.dmgImageN < len(s.dmgImages) {
+		s.dmgImages[s.dmgImageN] = dmgImage{dw, dh, img}
+		s.dmgImageN++
+	} else {
+		s.dmgImages[0] = dmgImage{dw, dh, img}
+	}
+	return img
 }
 
 func unpremul(c, a byte) byte { return byte(min(255, (int(c)*255+int(a)/2)/int(a))) }
@@ -908,6 +994,7 @@ func inputMode(t platform.TextInputState) string {
 	case platform.KeyboardSearch:
 		return "search"
 	}
+	// Both the default keyboard and KeyboardASCII use the text inputmode.
 	return "text"
 }
 

@@ -52,8 +52,8 @@ func (f *fingers) backRouter() *Router {
 // and the entry it goes back to: the shallowest view whose page the entry
 // before shows another of. nil where the pages do not slide, or the entry
 // before is the same page with another query.
-func (f *fingers) backView(r *Router) (*routeView, *routeEntry) {
-	if r == nil || r.at == 0 || r.Transition != PageAuto || r.stackMoves || f.e.reduceMotion {
+func backView(r *Router) (*routeView, *routeEntry) {
+	if r == nil || r.at == 0 || r.Transition != PageAuto || r.stackMoves {
 		return nil, nil
 	}
 	cur, prev := r.entries[r.at], r.entries[r.at-1]
@@ -67,6 +67,9 @@ func (f *fingers) backView(r *Router) (*routeView, *routeEntry) {
 	for _, v := range r.views {
 		if v.level == level && v.shown == cur.pages[level] && v.pages[v.shown] != nil &&
 			(v.parent == nil || v.parent.page.id == cur.pages[level-1]) {
+			if v.c.e.reduceMotion {
+				return nil, nil
+			}
 			return v, prev
 		}
 	}
@@ -77,7 +80,7 @@ func (f *fingers) backView(r *Router) (*routeView, *routeEntry) {
 // back in, if its page slides.
 func (f *fingers) startSwipe() {
 	f.giveUpSwipe()
-	if v, prev := f.backView(f.backRouter()); v != nil {
+	if v, prev := backView(f.backRouter()); v != nil {
 		v.peekStart(prev)
 		f.swipe = v
 	}
@@ -252,4 +255,102 @@ func (f *fingers) layerTakesBack() bool {
 		}
 	}
 	return false
+}
+
+// BackGesture is going back in a Router as the app's own gesture goes,
+// as UIKit's percent-driven transitions are: the page shown follows the
+// gesture off the page before, which shows beneath it as it was left,
+// with its state and where it was scrolled (BeginBack).
+type BackGesture struct {
+	r *Router
+	// v is the view whose page moves, nil where the pages do not slide;
+	// peek is the gesture's, which ends as it does, or as something else
+	// shows another page.
+	v    *routeView
+	peek *pagePeek
+	done bool
+}
+
+// BeginBack starts going back as a gesture of the app's own goes, as a
+// drag from the window's edge on a desktop's touchscreen or with the
+// mouse, or a swipe on Android with three-button navigation: Update takes
+// the page shown the gesture's way off the page before, Finish goes back
+// one entry from there, and Cancel slides it back, staying. Where the
+// pages do not slide (Transition, reduced motion, SystemStack), Update
+// moves nothing and Finish goes back all the same. It returns nil where
+// there is no page before. The swipe from iOS's edge and Android's
+// predictive back need none of it.
+//
+//	var back *ui.BackGesture
+//	var from float32
+//	edge.OnPointer(func(p ui.PointerEvent) {
+//		switch p.Kind {
+//		case ui.PointerPress:
+//			back, from = router.BeginBack(), p.Window.X
+//		case ui.PointerMove:
+//			back.Update((p.Window.X - from) / width)
+//		case ui.PointerRelease:
+//			if p.Window.X-from > width/2 {
+//				back.Finish()
+//			} else {
+//				back.Cancel()
+//			}
+//		}
+//	})
+//
+// Its methods do nothing on nil, or once it ended.
+func (r *Router) BeginBack() *BackGesture {
+	r.current()
+	if r.at == 0 {
+		return nil
+	}
+	g := &BackGesture{r: r}
+	v, prev := backView(r)
+	if v == nil {
+		return g
+	}
+	if f, ok := v.c.e.touch.(*fingers); ok && f.swipe != nil {
+		// A finger's swipe going on gives way.
+		f.swipe = nil
+	}
+	v.peekStart(prev)
+	g.v, g.peek = v, v.peek
+	return g
+}
+
+// moving reports whether the gesture still moves the page.
+func (g *BackGesture) moving() bool {
+	return g.v != nil && g.v.peek == g.peek && g.peek.settle == nil
+}
+
+// Update takes the page shown progress of the way back, from 0, where it
+// is, to 1, off the page before: the gesture's way, right to left too.
+func (g *BackGesture) Update(progress float32) {
+	if g == nil || g.done || !g.moving() {
+		return
+	}
+	g.v.peekAt(max(0, min(progress, 1)))
+	g.v.c.e.wake()
+}
+
+// Finish goes back, the page sliding on from where the gesture took it.
+func (g *BackGesture) Finish() {
+	if g == nil || g.done {
+		return
+	}
+	g.done = true
+	if g.v == nil || g.moving() {
+		g.r.Back()
+	}
+}
+
+// Cancel slides the page shown back over the page before, staying.
+func (g *BackGesture) Cancel() {
+	if g == nil || g.done {
+		return
+	}
+	g.done = true
+	if g.moving() {
+		g.v.peekGiveUp()
+	}
 }

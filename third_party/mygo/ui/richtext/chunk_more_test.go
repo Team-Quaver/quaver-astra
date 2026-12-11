@@ -371,7 +371,7 @@ func TestChunkedSelectionGesturesAndFindJump(t *testing.T) {
 	doc.SetSelection(far, far+5)
 	tt.Frame()
 	_, y, _ := ed.view(0, ed.width).t.caretAt(text.CaretPosition{Index: far})
-	eb := ed.el.Bounds()
+	eb := ed.el.LayoutBounds()
 	top := doc.VisibleParagraphs()[0].Top
 	if wy := eb.Y + top + y; wy < eb.Y || wy > eb.Y+eb.H {
 		t.Fatalf("the selection jumped to is at %v, out of the view %v", wy, eb)

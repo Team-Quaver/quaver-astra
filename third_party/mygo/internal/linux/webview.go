@@ -63,7 +63,7 @@ func initWebViewCallbacks() {
 		if w == nil || w.host == nil || w.host.closed || w.host.surface == nil {
 			return false
 		}
-		if w.host.roleKey(keyval, state) {
+		if w.host.roleKey(keyval, keycode, state) {
 			return true
 		}
 		k, physical, mods := keyvalKey(keyval), physicalKey(keycode), gdkMods(state)

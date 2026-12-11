@@ -11,9 +11,9 @@ import (
 
 // keyedNode returns the node given the key k.
 func keyedNode(tt *Tester, k any) nodeID {
-	for id, x := range tt.e.ext {
-		if x != nil && x.key == k && tt.e.n(nodeID(id)).flags&flagRemoved == 0 {
-			return nodeID(id)
+	for id, nk := range tt.e.keys {
+		if nk == k && tt.e.n(id).flags&flagRemoved == 0 {
+			return id
 		}
 	}
 	return 0

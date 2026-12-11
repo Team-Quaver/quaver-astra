@@ -37,7 +37,10 @@ MYGO_AUTOMATION=/tmp/app.sock ./app
 ```
 
 It listens only when `MYGO_AUTOMATION` names the path of the socket, and
-does nothing otherwise. Builds without the inspector of native UI leave
+does nothing otherwise. It starts listening once the app is ready
+(`App.WhenReady`), so a process that never runs the app, or `main`'s own
+checks before `App.Run`, leave no socket behind; windows opened before
+that are still reached. Builds without the inspector of native UI leave
 it out, as they do the inspector: `go build -tags mygo_noinspector` and
 the release builds of `mygo build`, unless `-debug` or
 `MYGO_INSPECTOR=1` keeps the inspector. Such a build that

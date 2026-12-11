@@ -532,8 +532,10 @@ func TestDiffViewerActiveSide(t *testing.T) {
 		t.Fatal("Run(Find) did nothing")
 	}
 	tt.Frame()
-	if !d.eds[0].find.open || d.eds[1].find.open {
-		t.Fatalf("find bars open: old %v, new %v", d.eds[0].find.open, d.eds[1].find.open)
+	// A split search lights matches on both sides, but only the new side's
+	// bar is visible. The old side is its peer, not a second visible bar.
+	if !d.eds[1].find.open || d.eds[0].find.master != &d.eds[1].find {
+		t.Fatalf("split find does not have one new-side bar: old master %p, new find %p", d.eds[0].find.master, &d.eds[1].find)
 	}
 	// Back in the new side, between the changes, Find selects the match
 	// after the caret.
@@ -786,8 +788,15 @@ func TestDiffFindQuery(t *testing.T) {
 	if got := d.FindQuery(); got != q {
 		t.Fatalf("old side FindQuery = %+v, want %+v", got, q)
 	}
+	// From the old side's caret, through the one search of both sides:
+	// its match, then on past its last to the new side's.
+	d.eds[0].setSels([]sel{d.eds[0].newSel(0, 0)}, revealNone)
 	if !d.Run(FindNext) || d.eds[0].selectedText() != "Alpha" {
 		t.Fatalf("old side FindNext selected %q, want \"Alpha\"", d.eds[0].selectedText())
+	}
+	d.eds[1].setSels([]sel{d.eds[1].newSel(0, 0)}, revealNone)
+	if !d.Run(FindNext) || d.eds[1].primary().start() != 6 || d.eds[1].selectedText() != "Alpha" {
+		t.Fatalf("old side's second FindNext selected %q on the new side, want its \"Alpha\"", d.eds[1].selectedText())
 	}
 
 	// UseSelectionForFind updates the active side's query and can be read back.
@@ -1525,6 +1534,63 @@ func TestDiffSplitKeys(t *testing.T) {
 // Neither side is dragged narrower than its gutter and 12 columns, and a
 // view too narrow for both shows halves, keeping the share for when it is
 // wide enough again.
+// SideMin keeps each side of a split view at least that wide: the line
+// stops there as it is dragged and as the arrows move it, which its range
+// says to assistive technology, and a share past it shows there and is
+// kept.
+func TestDiffSplitSideMin(t *testing.T) {
+	d := splitDiff(false)
+	d.SideMin = 270
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 901, 400)
+	tt.Frame()
+	ed := &d.eds[0]
+	least := ed.textX + diffMinColumns*ed.view.charWidth + ed.trackWidth() + 4
+	if least >= d.SideMin {
+		t.Fatal("a side's own least room is not under SideMin")
+	}
+	if div, ok := tt.AccessByRole(ui.RoleSplitter, ""); !ok || div.Min != 270 || div.Max != 630 || div.Now != 450 {
+		t.Fatalf("the line's range is %v to %v, at %v (%v), want 270 to 630, at 450", div.Min, div.Max, div.Now, ok)
+	}
+	tt.Press(450.5, 200)
+	tt.Move(0, 200)
+	tt.Release(0, 200)
+	if a, b, _ := sideWidths(d); a != 270 || b != 630 {
+		t.Fatalf("dragged to the left edge, the sides are %v and %v wide, want the old one 270", a, b)
+	}
+	tt.Key(0, ui.KeyLeft)
+	if a, _, _ := sideWidths(d); a != 270 {
+		t.Fatalf("Left at the stop: the old side is %v wide", a)
+	}
+	tt.Press(270.5, 200)
+	tt.Move(900, 200)
+	tt.Release(900, 200)
+	if a, b, _ := sideWidths(d); a != 630 || b != 270 {
+		t.Fatalf("dragged to the right edge, the sides are %v and %v wide, want the new one 270", a, b)
+	}
+	if div, _ := tt.AccessByRole(ui.RoleSplitter, ""); div.Now != 630 {
+		t.Fatalf("at the right stop, the line reads %v", div.Now)
+	}
+	d.SplitPercent = 10
+	d.root.Relayout()
+	tt.Frame()
+	if a, _, _ := sideWidths(d); a != 270 || d.SplitPercent != 10 {
+		t.Fatalf("at 10%%, the old side is %v wide, the share %v", a, d.SplitPercent)
+	}
+	// Too narrow for both: halves, the share kept.
+	tt.SetSize(501, 400)
+	tt.Frame()
+	if a, b, _ := sideWidths(d); a != 250 || b != 250 || d.SplitPercent != 10 {
+		t.Fatalf("in 501 DIPs, the sides are %v and %v wide, the share %v", a, b, d.SplitPercent)
+	}
+	// One that is not a number keeps none.
+	d.SideMin = float32(math.NaN())
+	tt.SetSize(901, 400)
+	tt.Frame()
+	if div, _ := tt.AccessByRole(ui.RoleSplitter, ""); div.Min != float64(least) || div.Max != float64(900-least) {
+		t.Fatalf("with a NaN SideMin, the line's range is %v to %v, want %v to %v", div.Min, div.Max, least, 900-least)
+	}
+}
+
 func TestDiffSplitMinimum(t *testing.T) {
 	d := splitDiff(false)
 	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 901, 400)

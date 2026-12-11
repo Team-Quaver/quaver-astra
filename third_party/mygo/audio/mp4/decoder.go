@@ -24,16 +24,21 @@ type decoder struct {
 	last int64
 	// more finds the next fragment's packets, and says if there were
 	// any. Nil once all are found.
-	more   func() (bool, error)
-	prime  int64 // the encoder's priming, in frames, to drop
-	frames int64 // the length, or -1 if unknown
-	exact  bool  // whether it is: then what's past it is padding, dropped
-	next   int   // the packet decoded next
-	pos    int64 // the frame Read returns next
-	skip   int64 // frames to drop before it
-	packet []byte
-	out    []float32
-	pend   []float32
+	more    func() (bool, error)
+	prime   int64 // the encoder's priming, in frames, to drop
+	frames  int64 // the length, or -1 if unknown
+	exact   bool  // whether it is: then what's past it is padding, dropped
+	next    int   // the packet decoded next
+	pos     int64 // the frame Read returns next
+	skip    int64 // frames to drop before it
+	packet  []byte
+	out     []float32
+	pend    []float32
+	drained bool
+}
+
+type drainer interface {
+	Drain(dst []float32) ([]float32, error)
 }
 
 func newDecoder(r io.ReaderAt, size int64) (*decoder, error) {
@@ -163,6 +168,22 @@ func (d *decoder) Read(dst []float32) (int, error) {
 			if err != nil {
 				return 0, err
 			}
+			if !d.drained {
+				d.drained = true
+				if dr, ok := d.codec.(drainer); ok {
+					out, derr := dr.Drain(d.out[:0])
+					d.out = out
+					if derr != nil {
+						return 0, derr
+					}
+					drop := min(d.skip, int64(len(out)/2))
+					d.skip -= drop
+					d.pend = out[drop*2:]
+					if len(d.pend) > 0 {
+						continue
+					}
+				}
+			}
 			return 0, io.EOF
 		}
 		if !d.exact {
@@ -230,6 +251,7 @@ func (d *decoder) SetPosition(frame int64) error {
 	d.next, d.pos = start, frame
 	d.skip = at - d.packetStart(start)
 	d.pend = nil
+	d.drained = false
 	return nil
 }
 

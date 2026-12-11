@@ -70,7 +70,8 @@ type tray struct {
 	icon  uintptr
 	tip   string
 	menu  *platform.Menu
-	added bool
+	added  bool
+	hidden bool
 	// refused is whether the notification area refused the icon's last
 	// add, which the log told.
 	refused bool
@@ -112,7 +113,7 @@ func (b *Backend) NewTray(_ string, h platform.TrayHandler) (platform.Tray, erro
 // addNewTrays adds the icons made since it last ran.
 func (b *Backend) addNewTrays() {
 	for _, t := range b.trays {
-		if !t.added && !t.temporary {
+		if !t.added && !t.temporary && !t.hidden {
 			t.add()
 		}
 	}
@@ -266,6 +267,29 @@ func (t *tray) SetMenu(m *platform.Menu) { t.menu = m }
 // SetActivatable does nothing: the notification area reports its clicks
 // itself.
 func (t *tray) SetActivatable(bool) {}
+
+// SetRemovable does nothing: Windows manages notification area visibility
+// in Taskbar Settings rather than through ⌘-drag removal.
+func (t *tray) SetRemovable(bool) {}
+
+func (t *tray) Visible() bool { return !t.hidden }
+
+func (t *tray) SetVisible(visible bool) {
+	if visible == !t.hidden {
+		return
+	}
+	t.hidden = !visible
+	if t.hidden {
+		if t.added {
+			d := t.data(0)
+			procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&d)))
+			t.added = false
+		}
+	} else if !t.added && !t.temporary {
+		t.add()
+	}
+	t.h.VisibleChanged(visible)
+}
 
 func (t *tray) PopUpMenu(m *platform.Menu) {
 	if m == nil {
@@ -508,7 +532,9 @@ func (b *Backend) showNotification(n *platform.Notification) error {
 	copyUTF16(d.InfoTitle[:], title)
 	copyUTF16(d.Info[:], body)
 	d.InfoFlags = niifUser
-	if n.Silent {
+	// Balloons have no history-only mode: a passive notification's toast
+	// still pops up, only without its sound.
+	if n.Silent || n.Level == platform.NotificationPassive {
 		d.InfoFlags |= niifNoSound
 	}
 	if len(n.Image) > 0 && notificationIcon != nil {
@@ -578,7 +604,7 @@ func (b *Backend) finishNotification(t *tray) {
 
 // Global shortcuts.
 
-func (b *Backend) RegisterHotkey(id int, acc, _ string) error {
+func (b *Backend) RegisterHotkey(id int, acc string, _ platform.HotkeyOptions) error {
 	a, err := accelerator.Parse(acc, "windows")
 	if err != nil {
 		return err

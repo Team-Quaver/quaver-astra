@@ -173,6 +173,31 @@ func TestNotificationOptionsReachTheBackend(t *testing.T) {
 	if got.Group != "chat:ada" {
 		t.Errorf("Group = %q, want chat:ada", got.Group)
 	}
+	if got.Level != platform.NotificationActive {
+		t.Errorf("Level = %v, want the default, active", got.Level)
+	}
+}
+
+// TestNotificationLevelReachesTheBackend checks that each level reaches
+// the backend as the platform's level of the same name.
+func TestNotificationLevelReachesTheBackend(t *testing.T) {
+	for _, tc := range []struct {
+		level NotificationLevel
+		want  platform.NotificationLevel
+	}{
+		{NotificationActive, platform.NotificationActive},
+		{NotificationPassive, platform.NotificationPassive},
+		{NotificationTimeSensitive, platform.NotificationTimeSensitive},
+	} {
+		n := showNotification(t, NotificationOptions{Title: "level", Level: tc.level})
+		got := fb.Notification(n.id)
+		if got == nil {
+			t.Fatalf("level %v: the notification did not reach the backend", tc.level)
+		}
+		if got.Level != tc.want {
+			t.Errorf("level %v reached the backend as %v, want %v", tc.level, got.Level, tc.want)
+		}
+	}
 }
 
 func TestNotificationSenderSnapshot(t *testing.T) {
@@ -281,5 +306,23 @@ func TestAppNotificationClick(t *testing.T) {
 	onMain(func() { fb.ClickNotification("chat:grace") })
 	if want := []string{"notification", "app chat:ada", "app chat:grace"}; !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// TestNotificationsInOrder: the fake backend lists notifications in the
+// order they were shown, one replaced by another of its ID last, as apptest
+// reports them.
+func TestNotificationsInOrder(t *testing.T) {
+	ClearNotifications()
+	t.Cleanup(ClearNotifications)
+	for _, id := range []string{"a", "b", "c", "a"} {
+		showNotification(t, NotificationOptions{ID: id})
+	}
+	var ids []string
+	for _, n := range fb.Notifications() {
+		ids = append(ids, n.ID)
+	}
+	if want := []string{"b", "c", "a"}; !slices.Equal(ids, want) {
+		t.Errorf("notifications %q, want %q", ids, want)
 	}
 }

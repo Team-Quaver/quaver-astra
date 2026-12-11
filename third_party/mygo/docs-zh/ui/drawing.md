@@ -40,7 +40,7 @@ ui.Effect(func() {
 - `p.Fill(r, c, radius)` 和 `p.FillRadii(r, [4]float32{tl, tr, br, bl}, c)` 填充圆角矩形。
 - `p.FillGradient(r, ui.LinearGradient{From: a, To: b, Angle: 135}, radius)` 用线性渐变填充圆角矩形，渐变可以是两种颜色或一组 `Stops`，在 sRGB 中混合，设置 `Oklab: true` 时在 Oklab 中混合。`p.FillRadialGradient(r, ui.RadialGradient{…}, radius)` 和 `p.FillConicGradient(r, ui.ConicGradient{…}, radius)` 用另外两种渐变填充，与元素的 `Gradient` 一样（见[样式](styling.md#渐变阴影和圆角)）。
 - `p.Border(r, c, width, radius)` 绘制内侧边框，`p.StrokeDashed(r, c, radius, width)` 绘制虚线边框，例如拖放区域的边框。
-- `p.Shadow(r, radius, x, y, blur, spread, c)` 投射盒子阴影，`p.InsetShadow(r, radius, x, y, blur, spread, c)` 则在矩形边缘内侧投射内阴影。
+- `p.Shadow(r, radius, x, y, blur, spread, c)` 投射盒子阴影，`p.InsetShadow(r, radius, x, y, blur, spread, c)` 则在矩形边缘内侧投射内阴影。各角半径不同的矩形（如 `p.FillRadii` 填充的）用 `p.ShadowRadii(r, radii, …)` 和 `p.InsetShadowRadii(r, radii, border, …)`，内阴影位于 `border` DIP 宽的边框之内，与具有相同半径、边框和阴影的元素绘制的像素一致。
 - `p.Line(x0, y0, x1, y1, width, c)` 绘制水平或垂直的线。
 - `p.Clip(r, radius, fn)` 把 `fn` 绘制的一切裁剪到圆角矩形中，`p.ClipPath(&path, fn)` 则按路径的 `FillRule` 裁剪到路径内部，边缘经过平滑。裁剪可以嵌套，并随 `p.Transform` 旋转；路径的裁剪是一个蒙版，对它绘制的每种形状和尺寸只生成一次：
 
@@ -130,7 +130,7 @@ ui.Box().Style(s.Height(24)).Draw(func(p *ui.Painter, r ui.Rect) {
 })
 ```
 
-对于基于网格的文本，例如终端，`ui.Shape(str, font)` 用 `ui.Font`（`Family`、`Size`、`Weight`、`Italic`、`Features`、`Lang`、`Thicken`、`Antialiased`）塑形单行文本，并按视觉顺序返回 `[]ui.Glyph`（`Cluster`、`Runes`、`X`、`Advance`、`RTL`）。调整每个字形的 `X`，然后用 `p.Glyphs(glyphs, x, baselineY, color)` 绘制。`font.Metrics()` 返回 `Ascent`、`Descent` 和 `LineGap`；`p.Scale()` 返回每 DIP 的设备像素数。`ui.Shape` 不缓存输出，因此跨帧绘制时要保留这个切片。
+对于基于网格的文本，例如终端，`ui.Shape(str, font)` 用 `ui.Font`（`Family`、`Size`、`Weight`、`Italic`、`Features`、`Lang`、`Thicken`、`Antialiased`）塑形单行文本，并按视觉顺序返回 `[]ui.Glyph`（`Cluster`、`Runes`、`X`、`Advance`、`RTL`）。调整每个字形的 `X`，然后用 `p.Glyphs(glyphs, x, baselineY, color)` 绘制。在它之前调用 `p.GlyphShadow(glyphs, x, baselineY, color, dx, dy, blur, shadow)` 会像 `ui.TextShadow` 那样投射字形的阴影；有多个阴影时每个调用一次，最后一个最先调用，如同 CSS 的 `text-shadow`。`font.Metrics()` 返回 `Ascent`、`Descent` 和 `LineGap`；`p.Scale()` 返回每 DIP 的设备像素数。`ui.Shape` 不缓存输出，因此跨帧绘制时要保留这个切片。
 
 ## 图像和图标
 

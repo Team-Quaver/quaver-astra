@@ -72,10 +72,15 @@ func (b *Builder) prepare(in *Instance, m scene.Affine, c *clip) bool {
 	// moves, in a clip in the frame's coordinates (as a clip only moved
 	// is, scene.MovedClip), whose rectangle moves the other way: as a
 	// pane reaching into the rounded corners of the frame around it
-	// (markEnclosing), which then needs no mask of its own.
-	shared, dx, dy := c.shape.Transform == m && m.Set, float32(0), float32(0)
+	// (markEnclosing), which then needs no mask of its own. A clip whose
+	// scale is folded into its rectangle shares the coordinates of drawing
+	// under the transform it was pushed with, as a cell of a card that an
+	// animation scales holds the cell's content (#3340).
+	shared, dx, dy, local := c.shape.Transform == m && m.Set, float32(0), float32(0), c.rect
 	if tx, ty, moved := m.Translation(); !c.shape.Transform.Set && (!m.Set || moved) {
 		dx, dy, shared = -tx, -ty, true
+	} else if c.scaled.Set && c.scaled == m {
+		shared, local = true, c.scaledRect
 	}
 	if c.shape.Radii == [4]float32{} && !c.shape.Masks() && shared && len(b.stack) > 1 {
 		parent := &b.stack[len(b.stack)-2]
@@ -84,7 +89,7 @@ func (b *Builder) prepare(in *Instance, m scene.Affine, c *clip) bool {
 			if b.preparedMask == 0 {
 				return false
 			}
-			in.Clip = rect(c.rect)
+			in.Clip = rect(local)
 			in.Clip[0], in.Clip[1] = in.Clip[0]+dx, in.Clip[1]+dy
 			in.ClipRadii = areaRect(parent.maskArea)
 			in.Transform1[3] = 2

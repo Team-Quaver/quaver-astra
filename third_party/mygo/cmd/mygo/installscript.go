@@ -381,7 +381,7 @@ latest_tag() {
 		tag="$(awk -v prefix="$tag_prefix" '
 			/^"tag_name"/ { sub(/^"tag_name": *"/, ""); sub(/"$/, ""); tag = $0; draft = 0; next }
 			/^"draft"/ { draft = /true$/; next }
-			/^"prerelease"/ { if (!draft && /false$/ && index(tag, prefix) == 1) { print tag; exit } }
+			/^"prerelease"/ { if (!draft && /false$/ && index(tag, prefix) == 1 && substr(tag, length(prefix) + 1) ~ /^[0-9]/) { print tag; exit } }
 		' "$work/fields")"
 		if [ -n "$tag" ]; then
 			echo "$tag"
@@ -500,6 +500,9 @@ macos_uninstall() {
 	fi
 	quit_app
 	rm -rf "$app" || fail "could not remove $app"
+	# The version an update replaced waits beside the bundle until the new
+	# one has started well.
+	rm -rf "$dir/.$bundle.previous" "$dir/.$bundle.previous".* 2>/dev/null || true
 	echo "Uninstalled $app_name. Its settings and data are still in place."
 }
 

@@ -191,6 +191,10 @@ st.OnInput = func(ev editor.InputEvent) bool {
 - `ReadOnly`, `Placeholder`, `Label`, `NoAutoClose`, `NoFolding`,
   `NoActiveLine`, `NoScrollPastEnd`, `ScrollMargin` (3 when zero; negative
   removes margin).
+- `NoExtendCommentsAtEnd` leaves a line comment when Enter is pressed at
+  its end: the new line keeps the indentation, without the comment's
+  marker. Enter before the rest of a comment still keeps that rest
+  commented.
 - `FitContent` sizes the editor to the height of its lines for embedding
   inside a scroll view; find and go-to-line bars stick to the visible top.
 - `KeepScrollbars`, `NoScrollbars`, and `Scrollbar` (`editor.ScrollbarStyle`):

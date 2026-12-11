@@ -27,6 +27,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/egoist/mygo/internal/appbackend"
 	"github.com/egoist/mygo/internal/fake"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/tsgen"
@@ -38,11 +39,24 @@ import (
 var fb *fake.Backend
 
 func TestMain(m *testing.M) {
+	// The single instance tests keep their sockets and locks out of the
+	// user's runtime folder, in one that helper processes inherit.
+	var runtimeDir string
+	if os.Getenv("MYGO_TEST_RUNTIME_DIR") == "" {
+		dir, err := os.MkdirTemp(shortTempParent(), "mygo-test-")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		runtimeDir = dir
+		os.Setenv("MYGO_TEST_RUNTIME_DIR", dir)
+		os.Setenv("XDG_RUNTIME_DIR", dir)
+	}
 	if os.Getenv("MYGO_TEST_SECOND_INSTANCE") == "1" {
 		// Helper process for TestSingleInstance. Only an instance that
 		// hands over passes the foreground on (Windows).
 		helper := fake.New()
-		backendOnce.Do(func() { theBackend = helper })
+		appbackend.Once.Do(func() { appbackend.Backend = helper })
 		packageIdentifier = os.Getenv("MYGO_TEST_IDENTIFIER")
 		App.SetName(cmp.Or(os.Getenv("MYGO_TEST_INSTANCE_NAME"), "MyGoTest"))
 		singleInstanceTestHelper(helper)
@@ -61,7 +75,7 @@ func TestMain(m *testing.M) {
 		panic("mygo test crash")
 	}
 	fb = fake.New()
-	backendOnce.Do(func() { theBackend = fb })
+	appbackend.Once.Do(func() { appbackend.Backend = fb })
 	// The fake backend's download controls, which record what they do.
 	linkNativeDownloadControls = func(platform.DownloadProgress) func(platform.Page, string, string, platform.DownloadAction) error {
 		return func(p platform.Page, url, path string, action platform.DownloadAction) error {
@@ -82,6 +96,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv("MYGO_TEST_EVAL_AFTER_QUIT") == "1" {
 		evalAfterQuit()
 	}
+	if mode := os.Getenv("MYGO_TEST_SYSTEM_TERM"); mode != "" {
+		systemTerm(mode)
+	}
 	// A quit that a test lets through must not end the tests.
 	stopGrace = 0
 	if os.Getenv("MYGO_TEST_BEFORE_RUN") == "1" {
@@ -96,7 +113,13 @@ func TestMain(m *testing.M) {
 		whenLaunched(func() { os.Exit(0) })
 	} else {
 		App.WhenReady(func() {
-			go func() { os.Exit(m.Run()) }()
+			go func() {
+				code := m.Run()
+				if runtimeDir != "" {
+					os.RemoveAll(runtimeDir)
+				}
+				os.Exit(code)
+			}()
 		})
 	}
 	if err := App.Run(); err != nil {
@@ -1007,7 +1030,7 @@ func TestChannels(t *testing.T) {
 	const size = 600 << 10
 	page(fw, `{"t":"call","id":2,"k":"tok","m":"Stream.Blobs","a":[3,`+fmt.Sprint(size)+`,8]}`)
 	for range 2 {
-		if err := <-s.sent; err != nil {
+		if err := wait.For(t, "the send to be acknowledged", s.sent); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1037,7 +1060,7 @@ func TestChannels(t *testing.T) {
 	case <-time.After(20 * time.Millisecond):
 	}
 	page(fw, `{"t":"chan-ack","c":8,"k":"tok","n":2}`)
-	if err := <-s.sent; err != nil {
+	if err := wait.For(t, "the page to acknowledge the values", s.sent); err != nil {
 		t.Fatal(err)
 	}
 	received(t, fw, func(m map[string]any) bool { return m["t"] == "reply" && m["id"] == float64(2) })
@@ -1046,10 +1069,10 @@ func TestChannels(t *testing.T) {
 	page(fw, `{"t":"call","id":3,"k":"tok","m":"Stream.Wait","a":[9]}`)
 	received(t, fw, func(m map[string]any) bool { return m["c"] == float64(9) && m["p"] == "ready" })
 	page(fw, `{"t":"chan-close","c":9,"k":"tok"}`)
-	if err := <-s.stopped; !errors.Is(err, context.Canceled) {
+	if err := wait.For(t, "the call to be canceled", s.stopped); !errors.Is(err, context.Canceled) {
 		t.Errorf("call context: %v", err)
 	}
-	if err := <-s.sent; !errors.Is(err, ErrChannelClosed) {
+	if err := wait.For(t, "the send to be canceled", s.sent); !errors.Is(err, ErrChannelClosed) {
 		t.Errorf("Send after the page closed the channel = %v", err)
 	}
 	received(t, fw, func(m map[string]any) bool { return m["t"] == "reply" && m["id"] == float64(3) })
@@ -1063,10 +1086,10 @@ func TestChannels(t *testing.T) {
 	page(fw, `{"t":"call","id":4,"k":"tok","m":"Stream.Wait","a":[10]}`)
 	received(t, fw, func(m map[string]any) bool { return m["c"] == float64(10) && m["p"] == "ready" })
 	onMain(func() { fw.H.NavigationCommitted("about:blank#next") })
-	if err := <-s.stopped; !errors.Is(err, context.Canceled) {
+	if err := wait.For(t, "the call to be canceled", s.stopped); !errors.Is(err, context.Canceled) {
 		t.Errorf("call context after navigating: %v", err)
 	}
-	if err := <-s.sent; !errors.Is(err, ErrChannelClosed) {
+	if err := wait.For(t, "the send to be canceled", s.sent); !errors.Is(err, ErrChannelClosed) {
 		t.Errorf("Send after navigating = %v", err)
 	}
 
@@ -1083,7 +1106,7 @@ func TestChannels(t *testing.T) {
 	case <-time.After(wait.Guard):
 		t.Fatal("a channel the page closed before its call started did not cancel the call")
 	}
-	if err := <-s.sent; !errors.Is(err, ErrChannelClosed) {
+	if err := wait.For(t, "the send to be canceled", s.sent); !errors.Is(err, ErrChannelClosed) {
 		t.Errorf("Send on a channel closed early = %v", err)
 	}
 
@@ -1282,10 +1305,12 @@ func TestEval(t *testing.T) {
 		switch {
 		case strings.Contains(body, "(async()=>(\ndocument.title\n))()"):
 			return `{"ok":true,"v":"Title"}`, nil
-		case strings.Contains(body, "(async()=>(\nlet x = 1; return x\n))()"):
-			return "", errors.New("SyntaxError: Unexpected token")
 		case strings.Contains(body, "(async()=>{\nlet x = 1; return x\n})()"):
 			return `{"ok":true,"v":1}`, nil
+		case strings.Contains(body, "(async()=>(\nx++\nreturn2()\n))()"):
+			return "", errors.New("SyntaxError: Unexpected identifier 'return2'")
+		case strings.Contains(body, "(async()=>{\nx++\nreturn2()\n})()"):
+			return `{"ok":true,"v":2}`, nil
 		case strings.Contains(body, "boom"):
 			return `{"ok":false,"e":"boom"}`, nil
 		}
@@ -1295,9 +1320,18 @@ func TestEval(t *testing.T) {
 	if err != nil || v != "Title" {
 		t.Errorf("Eval expression = %v, %v", v, err)
 	}
+	// Statements that cannot be an expression run as a function body at
+	// once: WebKit tells the page of a script that does not compile.
+	bodies = nil
 	n, err := EvalAs[int](w.Page(), "let x = 1; return x")
-	if err != nil || n != 1 {
+	if err != nil || n != 1 || len(bodies) != 1 {
 		t.Errorf("Eval statements = %v, %v (bodies %q)", n, err, bodies)
+	}
+	// Others are tried as an expression first.
+	bodies = nil
+	n, err = EvalAs[int](w.Page(), "x++\nreturn2()")
+	if err != nil || n != 2 || len(bodies) != 2 {
+		t.Errorf("Eval statements tried as an expression = %v, %v (bodies %q)", n, err, bodies)
 	}
 	var evalErr *EvalError
 	if _, err := w.Page().Eval("boom()"); !errors.As(err, &evalErr) || evalErr.Message != "boom" {
@@ -1413,7 +1447,7 @@ func TestEvalAnsweredByNextPage(t *testing.T) {
 		v, err := w.Page().Eval("navigator.userAgent")
 		done <- res{v, err}
 	}()
-	reply := <-replies
+	reply := wait.For(t, "the call to reach the page", replies)
 	onMain(func() { fw.H.NavigationCommitted("app://localhost/") })
 	onMain(func() { reply(`{"ok":true,"v":"Agent"}`, nil) })
 	select {
@@ -2655,6 +2689,34 @@ func TestGlobalShortcut(t *testing.T) {
 	}
 }
 
+// A shortcut's ID is what the desktop keeps it by, the accelerator
+// without one; two shortcuts cannot share one (#3158).
+func TestGlobalShortcutID(t *testing.T) {
+	defer GlobalShortcut.UnregisterAll()
+	opts := GlobalShortcutOptions{ID: "toggle-window", Description: "Show or hide the window"}
+	if err := GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+J", opts, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	if err := GlobalShortcut.Register("CmdOrCtrl+Alt+K", func() {}); err != nil {
+		t.Fatal(err)
+	}
+	onMain(func() {
+		if id := fb.HotkeyID("CmdOrCtrl+Alt+J"); id != "toggle-window" {
+			t.Errorf("the desktop heard the ID %q", id)
+		}
+		if id := fb.HotkeyID("CmdOrCtrl+Alt+K"); id != "" {
+			t.Errorf("a shortcut without an ID got %q", id)
+		}
+	})
+	if err := GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+L", opts, func() {}); err == nil {
+		t.Error("a second shortcut took the same ID")
+	}
+	GlobalShortcut.Unregister("CmdOrCtrl+Alt+J")
+	if err := GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+L", opts, func() {}); err != nil {
+		t.Errorf("the ID of a shortcut that went: %v", err)
+	}
+}
+
 func TestGlobalShortcutKeys(t *testing.T) {
 	defer GlobalShortcut.UnregisterAll()
 	const acc = "CmdOrCtrl+Alt+."
@@ -2864,6 +2926,20 @@ func TestSingleInstance(t *testing.T) {
 		}
 	case <-time.After(wait.Guard):
 		t.Fatal("OnOpenURL not called for the forwarded URL")
+	}
+}
+
+// TestBadgeCount: the count reaches the backend as the Dock's badge, which
+// the fake keeps so that an app's tests can read it, and zero clears it.
+func TestBadgeCount(t *testing.T) {
+	t.Cleanup(func() { App.Dock.SetBadge("") })
+	App.SetBadgeCount(3)
+	if got := App.Dock.Badge(); got != "3" {
+		t.Errorf("badge %q after SetBadgeCount(3)", got)
+	}
+	App.SetBadgeCount(0)
+	if got := App.Dock.Badge(); got != "" {
+		t.Errorf("badge %q after SetBadgeCount(0)", got)
 	}
 }
 

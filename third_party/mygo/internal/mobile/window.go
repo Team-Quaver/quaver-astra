@@ -113,7 +113,8 @@ func (b *Backend) makeWindow(opts *platform.WindowOptions, h platform.WindowHand
 		ID: w.id, Surface: opts.Surface, OwnScene: opts.OwnScene, Schemes: opts.Schemes, Scripts: src, ScriptFlags: flags,
 		UserAgent: opts.UserAgent, UserAgentSuffix: opts.UserAgentSuffix, Inspectable: opts.DevTools,
 		Autoplay: opts.Autoplay, SwipeNavigation: opts.SwipeNavigation, PinchZoom: opts.PinchZoom,
-		NoBackgroundThrottling: opts.NoBackgroundThrottling, ViewType: viewType, ViewArgs: viewArgs,
+		NoBackgroundThrottling: opts.NoBackgroundThrottling, ScrollToContainer: opts.ScrollToContainer,
+		ViewType: viewType, ViewArgs: viewArgs,
 	}
 	if parent != nil {
 		c.Parent = parent.id
@@ -412,6 +413,12 @@ func (w *window) GPUProcessID() int    { return 0 }
 func (w *window) IsAudible() bool      { return false }
 func (w *window) SetAudioMuted(m bool) { w.muted = m }
 func (w *window) IsAudioMuted() bool   { return false }
+
+// The phones' web views have no memory target or suspension MyGo reaches.
+func (w *window) SetMemoryTarget(platform.MemoryTarget) {}
+func (w *window) Suspend(cb func(error))                { cb(platform.ErrUnsupported) }
+func (w *window) Resume()                               {}
+func (w *window) IsSuspended() bool                     { return false }
 func (w *window) CaptureState(platform.CaptureKind) platform.CaptureState {
 	return platform.CaptureNone
 }

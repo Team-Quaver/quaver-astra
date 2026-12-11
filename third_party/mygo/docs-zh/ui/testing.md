@@ -127,6 +127,10 @@ func TestCounter(t *testing.T) {
 
 `tt.SetWindowActive(false)` 把窗口绘制为位于其他窗口后面的样子，`tt.SetWindowHidden(true)` 隐藏它，`tt.SetRegion(r)` 更改用户的区域格式，`tt.SetPreferences(p)` 更改桌面的设置，每一项都和系统所做的一样，作用于 `c.WindowActive()`、`c.WindowHidden()`、`c.Region()` 和 `c.Preferences()` 的信号。`tt.SetZoom(z)` 像 `c.SetZoom` 一样缩放内容；测试器的坐标仍是窗口的：`Find`、`ClickAt`、`MoveTo`、`Scroll`、`Access` 和 `TextInputState` 以窗口的 DIP 为单位，是视图的 `z` 倍。
 
+## 测试应用的接线代码
+
+测试器运行的是视图，而不是应用向周围桌面提出的请求：把应用接起来的代码所用到的对话框、通知、角标和窗口。`apptest` 包在应用自己的测试中、在一个假的桌面上运行这些代码，回答它的对话框并记录其余的一切（[桌面 API](../native.md#测试)）。
+
 ## 测试构建后的应用
 
 测试器在 `go test` 中运行视图。要从另一个进程测试构建后的应用及其真实窗口，如端到端测试运行器或智能体所做的那样，在测试构建中导入[自动化插件](../plugins/automation.md)：它按标签或 `Element.Key` 读取每个窗口的元素，对它们执行操作，并通过其套接字驱动应用。

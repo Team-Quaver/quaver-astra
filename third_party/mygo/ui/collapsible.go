@@ -24,11 +24,11 @@ var (
 func collapsibleLooksOf() *collapsibleLooks {
 	return looks(&collapsibleLooksMade, func() *collapsibleLooks {
 		return &collapsibleLooks{
-			collapsibleTrigger: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(4), style.Padding(4, 8, 4, 2), style.Radius(6),
+			collapsibleTrigger: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(4), style.Padding(4, 8, 4, 2), themedRadius(6),
 				style.AlignSelf(style.Start), style.NoShrink(true), style.NoWrap(true), style.Hover(style.Background(style.Palette.SurfaceHover))),
 			collapsiblePanel: style.Of(style.Padding(4, 0, 4, 22), style.Gap(8), style.NoShrink(true),
 				Animate(panelMotion), style.Enter(collapsed.get()), style.Exit(collapsed.get())),
-			accordionStyle: style.Of(style.Radius(6), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Overflow(style.Clip)),
+			accordionStyle: style.Of(themedRadius(6), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Overflow(style.Clip)),
 			accordionTrigger: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(8), style.Padding(10, 12), style.NoShrink(true),
 				style.Hover(style.Background(style.Palette.SurfaceHover))),
 			accordionPanel: style.Of(style.Padding(0, 12, 12, 12), style.Gap(8), style.NoShrink(true),

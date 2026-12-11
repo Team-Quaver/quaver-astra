@@ -194,3 +194,35 @@ func TestDragSelectAfterListStateReset(t *testing.T) {
 	tt.Frame()
 	tt.Release(Point{r.X, r.Y + 95})
 }
+
+// A right-click on a row gives its list the keyboard focus, as Finder's
+// and Explorer's do: a key then acts on what the menu acted on.
+func TestRightClickFocusesList(t *testing.T) {
+	items := NewSignalFunc([]string{"a", "b", "c"}, nil)
+	set := NewSet[string]()
+	text := NewSignal("")
+	tt := NewTester(func() {
+		Column().Style(style.Grow(1)).Children(func() {
+			TextInput(text).Label("Field")
+			List(items, func(s string) string { return s }, func(s string, r ListRow) {
+				Text("Row " + s)
+				r.Element().ContextMenu(func(m *Menu) { m.Item("Cut") })
+			}).RowHeight(20).SelectMany(set).Label("Files")
+		})
+	}, 300, 300)
+	tt.Click("Field")
+	if !tt.Focused("Field") || tt.Focused("Files") {
+		t.Fatal("the field clicked has not the focus")
+	}
+	if err := tt.RightClick("Row b"); err != nil {
+		t.Fatal(err)
+	}
+	tt.CloseMenu()
+	tt.Frame()
+	if tt.Focused("Field") || !tt.Focused("Files") {
+		t.Error("a right-click on a row leaves its list without the focus")
+	}
+	if got := set.PeekKeys(); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("chose %v", got)
+	}
+}

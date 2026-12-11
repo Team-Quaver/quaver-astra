@@ -579,6 +579,9 @@ type routeView struct {
 	// away first, and settle when it ends.
 	moving [2]*routePage
 	settle func()
+	// watch settles a transition when its animation is turned off while it
+	// runs; it stops when the transition does.
+	watch *FrameLoop
 	// gone is the page going away that no entry keeps, as one Replace
 	// replaced: dropped as its transition ends.
 	gone *routePage
@@ -847,6 +850,7 @@ func (v *routeView) transition(old, pg *routePage, from, to string, swiped float
 		e.animateWith(pg.frame.id, &from, &to, tr, anim)
 	}
 	fade := func(s cstyle) cstyle { s.Opacity = style.Frac(0); s.mark(sa.UOpacity); return s }
+	pages := [2]*routePage{old, pg}
 	switch {
 	case r.Transition == PageMatch && swiped < 0:
 		// The page going away fades out under the one coming, whose
@@ -859,8 +863,9 @@ func (v *routeView) transition(old, pg *routePage, from, to string, swiped float
 	case dir == 0:
 		// Across, the page fades in in place of the other, which goes at
 		// once: the two would blur into each other.
+		old.frame.Hidden(true)
 		move(pg, fade(pageSt), pageSt)
-		return false
+		pages[0] = nil
 	default:
 		// The page going away and the one coming: the one in front in
 		// the history slides over the other, which moves less.
@@ -877,13 +882,26 @@ func (v *routeView) transition(old, pg *routePage, from, to string, swiped float
 			move(pg, at(lower, -30*(1-s)), lower)
 		}
 	}
-	v.moving = [2]*routePage{old, pg}
-	e.inertRoots = append(e.inertRoots, old.frame.id)
+	v.moving = pages
+	if pages[0] != nil {
+		e.inertRoots = append(e.inertRoots, old.frame.id)
+	}
 	d := anim.Duration
 	if d <= 0 {
 		d = anim.Spring.SettleTime()
 	}
 	v.settle = e.schedule(d+anim.Delay, v.done)
+	v.watch = newFrameLoop(e, func(Frame) bool {
+		if v.settle == nil {
+			return false
+		}
+		if r.Transition == PageNone || e.instant || e.reduceMotion && dir != 0 {
+			v.done()
+			return false
+		}
+		return true
+	})
+	v.watch.Start()
 	return true
 }
 
@@ -908,6 +926,10 @@ func (v *routeView) slide() (upper, lower cstyle, at func(cstyle, float32) cstyl
 // done ends the transition going on, if any: the page going away hides,
 // and the one shown stands in the stage as it did before.
 func (v *routeView) done() {
+	if v.watch != nil {
+		v.watch.Stop()
+		v.watch = nil
+	}
 	if v.settle != nil {
 		v.settle()
 		v.settle = nil

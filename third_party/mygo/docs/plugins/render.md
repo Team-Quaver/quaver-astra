@@ -233,9 +233,11 @@ frame and is faster there; `GPU` takes the rasterizer.
 On Linux, the first encoder of the codec that encodes a test frame
 encodes the video: VA-API's or NVENC's in hardware, else x264, x265 or
 OpenH264 (`gstreamer1.0-plugins-ugly`), with `gstreamer1.0-plugins-bad`'s
-parsers and `gstreamer1.0-libav`'s AAC encoder. What a system cannot
-encode fails with an error wrapping `errors.ErrUnsupported`, which names
-what to install.
+parsers and `gstreamer1.0-libav`'s AAC encoder. The plugin names these
+packages in its manifest, so the packages of an app that imports it
+depend on the base and good plugins and recommend the rest. What a system
+cannot encode fails with an error wrapping `errors.ErrUnsupported`, which
+names what to install.
 
 `Options{Encoder: render.FFmpeg}` encodes with ffmpeg instead
 (`Options.FFmpeg` names it, `ffmpeg` from `PATH` by default): every codec

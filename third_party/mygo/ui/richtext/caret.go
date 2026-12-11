@@ -106,7 +106,7 @@ func (ed *editor) dragStep() {
 // pastEdge returns how far the pointer of a drag is above the editor's
 // top (negative) or below its bottom (positive), 0 within.
 func (ed *editor) pastEdge() float32 {
-	b := ed.el.Bounds()
+	b := ed.el.LayoutBounds()
 	switch y := ed.dragAt.Y; {
 	case y < b.Y:
 		return y - b.Y

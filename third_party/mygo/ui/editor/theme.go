@@ -133,17 +133,21 @@ func DefaultTheme(t *ui.Theme) *Theme {
 	return ct
 }
 
-// resolve fills the zero colors of ct from the default theme for t.
+// resolve fills the zero colors of ct from the default theme for t, and
+// resolves the colors of the theme (style.Palette, style.LightDark) for
+// t: the editor mixes and measures them, which needs their R, G and B.
+// It runs again when t changes.
 func (ct *Theme) resolve(t *ui.Theme) *Theme {
 	def := DefaultTheme(t)
 	if ct == nil {
-		return def
+		ct = def
 	}
 	out := *ct
 	fill := func(c *style.Color, d style.Color) {
 		if *c == (style.Color{}) {
 			*c = d
 		}
+		*c = t.Resolve(*c)
 	}
 	fill(&out.Background, def.Background)
 	fill(&out.Text, def.Text)

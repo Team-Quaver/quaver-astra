@@ -242,6 +242,7 @@ mygo.NewWindow(mygo.WindowOptions{
 | `--mygo-titlebar-height` | 标题栏的高度 |
 | `--mygo-titlebar-inset-left`, `--mygo-titlebar-inset-right` | 控件从左右边缘占用的空间 |
 | `--mygo-titlebar-controls-bottom` | 控件从顶部边缘算起结束的位置：macOS 上交通灯按钮的底部，Linux 和 Windows 上标题栏的高度 |
+| `--mygo-titlebar-controls-left`、`--mygo-titlebar-controls-right` | 左侧控件从左边缘开始的距离（macOS 上交通灯按钮中的关闭按钮），以及右侧控件结束处到右边缘的距离（Windows 上为 `0px`） |
 
 在全屏时它们是 `0px`，此时控件隐藏（在 macOS 上，它们会随菜单栏一起回来）。页面的标题栏避开控件，并标记 `--app-region: drag`，以便拖动窗口：
 

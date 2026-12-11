@@ -38,7 +38,16 @@ func cursorMasks(c platform.Cursor, size int) (and, xor []byte, hx, hy int) {
 	and, xor = make([]byte, stride*size), make([]byte, stride*size)
 	black := make([]bool, size*size)
 	white := make([]bool, size*size)
-	at := func(i, j int) (x, y float64) { return (float64(i) + 0.5) / f, (float64(j) + 0.5) / f }
+	// A system cursor leaves more of its cell transparent than the
+	// magnifier did at full size (#2945).
+	scale := 1.0
+	if c != platform.CursorCell {
+		scale = 0.75
+	}
+	at := func(i, j int) (x, y float64) {
+		x, y = (float64(i)+0.5)/f, (float64(j)+0.5)/f
+		return 16 + (x-16)/scale, 16 + (y-16)/scale
+	}
 	if c == platform.CursorCell {
 		// A white plus with a black edge.
 		const arm, half = 10.5, 2.5
@@ -89,7 +98,8 @@ func cursorMasks(c platform.Cursor, size int) (and, xor []byte, hx, hy int) {
 				}
 			}
 		}
-		hx, hy = int(cx*f), int(cy*f)
+		hx = int((16 + (cx-16)*scale) * f)
+		hy = int((16 + (cy-16)*scale) * f)
 	}
 	for j := range size {
 		for i := range size {

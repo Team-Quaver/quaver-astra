@@ -163,6 +163,18 @@ ui.Table(sheet, Line.Key, cols, lineCell).SelectMany(rows).CellSelect(cells).
 	})
 ```
 
+### 编辑单元格
+
+装有 [EditableText](editable-text.md) 的单元格可以就地编辑：F2（macOS 上还有 Return）编辑 `Cursor` 所在单元格的文本，保留原文本。`TypeToEdit()` 让表格有焦点时输入的文本也编辑这个单元格，就像电子表格那样：第一个字符替换单元格的文本，之后在单元格中继续编辑，输入法也在那里组字。这时字母不再按开头字母选择行（`RowLabel`）。`EditChosen()` 从应用自己的手势（如双击）开始编辑这个单元格：
+
+```go
+var grid *ui.TableElement[int, int]
+grid = ui.Table(sheet, Line.Key, cols, func(i, col int) {
+	ui.EditableText(sheet[i].Cells[col])
+}).SelectMany(rows).CellSelect(cells).TypeToEdit().
+	OnActivate(func(int) { grid.EditChosen() })
+```
+
 ## 辅助功能
 
 辅助技术看到一个由 `Label` 命名的表格（`RoleTable`），其中有报告升序或降序排序状态的列表头（`RoleColumnHeader`），由 `RowLabel` 或其文本命名、带位置和数量的行（`RoleRow`），以及单元格（`RoleCell`，在 `RowHeader` 列中为 `RoleRowHeader`），每个单元格都报告它在所有列中的位置，无论是否已构建。设置了 `CellSelect` 时，块中的单元格报告自己被选中。在列中显示的大纲是 [`OutlineTable`](outline.md)。

@@ -149,7 +149,7 @@ func (w *window) popoverAnchor() (view id, r NSRect, edge uint) {
 	// NSRectEdge
 	edge = map[platform.Side]uint{platform.SideBottom: 1, platform.SideTop: 3, platform.SideRight: 2, platform.SideLeft: 0}[w.flyout.Side]
 	if t, ok := w.flyout.Tray.(*tray); ok {
-		if t.item == 0 {
+		if t.item == 0 || !t.Visible() || send(t.button, "window") == 0 {
 			return 0, r, edge
 		}
 		return t.button, msgRect(t.button, sel("bounds")), edge

@@ -4,6 +4,7 @@ package web
 
 import (
 	"errors"
+	"image"
 	"io/fs"
 	"os"
 	"path"
@@ -427,9 +428,40 @@ func TestInputMode(t *testing.T) {
 		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardEmail}}, "email"},
 		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardURL}}, "url"},
 		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardSearch}}, "search"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardASCII}}, "text"},
 	} {
 		if got := inputMode(tc.state); got != tc.want {
 			t.Errorf("inputMode(%+v) = %q, want %q", tc.state, got, tc.want)
 		}
+	}
+}
+
+// toStraightRGBA converts the pixels of a rectangle of a premultiplied
+// BGRA frame, and of the rectangle only, for PresentDamage.
+func TestToStraightRGBA(t *testing.T) {
+	const w, h = 4, 3
+	pix := make([]byte, 4*w*h)
+	for i := range w * h {
+		// B, G, R, A: pixel i is blue i, green 0x20, red 0x40, and
+		// half transparent from the third on.
+		a := byte(255)
+		if i >= 2 {
+			a = 128
+		}
+		pix[4*i], pix[4*i+1], pix[4*i+2], pix[4*i+3] = byte(i), 0x20, 0x40, a
+	}
+	r := image.Rect(1, 1, 3, 3) // pixels 5, 6, 9, 10
+	dst := make([]byte, 4*r.Dx()*r.Dy())
+	toStraightRGBA(dst, pix, 4*w, r)
+	for k, i := range []int{5, 6, 9, 10} {
+		want := []byte{unpremul(0x40, 128), unpremul(0x20, 128), unpremul(byte(i), 128), 128}
+		if got := dst[4*k : 4*k+4]; !slices.Equal(got, want) {
+			t.Errorf("pixel %d: got %v, want %v", i, got, want)
+		}
+	}
+	// Opaque pixels keep their values.
+	toStraightRGBA(dst[:8], pix, 4*w, image.Rect(0, 0, 2, 1))
+	if want := []byte{0x40, 0x20, 0, 255, 0x40, 0x20, 1, 255}; !slices.Equal(dst[:8], want) {
+		t.Errorf("opaque: got %v, want %v", dst[:8], want)
 	}
 }

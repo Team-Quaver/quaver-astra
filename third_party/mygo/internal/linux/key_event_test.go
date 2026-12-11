@@ -199,3 +199,36 @@ func checkEvents(t *testing.T, got, want []platform.SurfaceEvent) {
 		}
 	}
 }
+
+// The shortcut of an item with a role is found by what the key types, and
+// by its place where the layout types no US key, as Ctrl+S on a Cyrillic
+// layout: with a shortcut's modifier only, so that typing stays on the
+// layout.
+func TestRoleActionByPlace(t *testing.T) {
+	keySurface(t)
+	lower := gdkKeyvalToLower
+	t.Cleanup(func() { gdkKeyvalToLower = lower })
+	gdkKeyvalToLower = func(keyval uint32) uint32 { return keyval }
+	const ctrl, save, yeru = 1 << 2, ptr(7), 0x6d9 // Cyrillic_yeru, which the S key types
+	w := &window{
+		roleKeys:   map[[2]uint32]ptr{{'s', ctrl}: save},
+		rolePlaces: map[rolePlace]ptr{{platform.KeyS, ctrl}: save},
+	}
+	for _, c := range []struct {
+		name          string
+		keyval, state uint32
+		evdev         uint16
+		want          ptr
+	}{
+		{"Ctrl+S", 's', ctrl, 31, save},
+		{"Ctrl+S on a Cyrillic layout", yeru, ctrl, 31, save},
+		{"the same key typed", yeru, 0, 31, 0},
+		{"Ctrl+D", 'd', ctrl, 32, 0},
+		{"Ctrl and the key beside it on a Cyrillic layout", 0x6d7, ctrl, 32, 0},
+	} {
+		got, ok := w.roleAction(c.keyval, uint32(c.evdev)+8, c.state)
+		if got != c.want || ok != (c.want != 0) {
+			t.Errorf("%s: action %v, found %v, want %v", c.name, got, ok, c.want)
+		}
+	}
+}

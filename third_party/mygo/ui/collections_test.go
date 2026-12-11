@@ -134,8 +134,10 @@ func TestTableColumns(t *testing.T) {
 	cols := []TableColumn{{Title: "Name"}, {Title: "Kind", Width: 100, MinWidth: 60}, {Title: "Size", Width: 80, Align: style.End}}
 	tt := NewTester(fileTable(files, NewSignal(SortOrder{}), NewSignal(0), cols), 500, 300)
 	head := func(title string) platform.RectF { return accessNode(t, tt.Access(), RoleColumnHeader, title).Bounds }
-	// 480 inside the padding: Name takes what Kind and Size leave.
-	if n, k, s := head("Name"), head("Kind"), head("Size"); n.W != 300 || k.W != 100 || s.W != 80 || k.X != n.X+n.W {
+	// 480 inside the padding: Name takes what Kind, Size and the room of
+	// the rows' scroll bar after them leave.
+	room := float64(ScrollbarStyle{}.Resolve(tt.e.theme).TrackWidth)
+	if n, k, s := head("Name"), head("Kind"), head("Size"); n.W != 300-room || k.W != 100 || s.W != 80 || k.X != n.X+n.W {
 		t.Fatalf("headers %v %v %v", n, k, s)
 	}
 	// The cells line up under their headers, and End puts them at the end.
@@ -148,7 +150,7 @@ func TestTableColumns(t *testing.T) {
 	// Dragging the right edge of Kind's header.
 	edge, y := float32(kb.X+kb.W)-2, float32(kb.Y+kb.H/2)
 	tt.Drag(Point{edge, y}, Point{edge + 30, y})
-	if k, n := head("Kind"), head("Name"); k.W != 130 || n.W != 300 || float32(k.X+k.W)-2 != edge+30 {
+	if k, n := head("Kind"), head("Name"); k.W != 130 || n.W != 300-room || float32(k.X+k.W)-2 != edge+30 {
 		t.Fatalf("dragged 30 DIPs wider: Kind %v, Name %v", k, n)
 	}
 	if doc2, _ := tt.Find("10 KB"); doc2.X != size.X+30 {

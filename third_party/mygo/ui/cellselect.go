@@ -114,6 +114,8 @@ func (tb *TableElement[T, K]) CellSelect(cells *Signal[ColumnRange]) *TableEleme
 			}
 		}
 	}
+	// The keys edit the EditableText of the cursor's cell.
+	l.pickEditor = tb.cellEditor
 	keys := e.x(l.id).onKey
 	l.OnKey(func(k KeyEvent) bool { return tb.cellKeys(k, keys) })
 	// The Cursor names a column shown that is not a RowHeader column, and
@@ -206,7 +208,7 @@ func (tb *TableElement[T, K]) styleRow(r *vrow[T, K], s *tableStrip) {
 	if bg.IsSet() {
 		look = e.styles.with(look, style.Background(bg))
 	}
-	e.setStyle(id, look)
+	e.setBase(id, look)
 	x := e.x(id)
 	was := x.states
 	x.states |= accessSelectable

@@ -60,6 +60,21 @@ var rpmPackages = map[string][]string{
 	"git":        {"git"},
 }
 
+// rpmRecommends are the packages every app recommends: the shared library
+// of the system keyring and of the tray icon, which carry the architecture
+// marker of rpmSuffix as the requirements do.
+var rpmRecommends = []string{"libsecret-1.so.0", "libayatana-appindicator3.so.1"}
+
+// rpmSuffix is the marker the requirements of a shared library carry on the
+// 64-bit architectures.
+func rpmSuffix(goarch string) string {
+	switch goarch {
+	case "amd64", "arm64", "riscv64":
+		return "()(64bit)"
+	}
+	return ""
+}
+
 // rpmDepends returns the RPM requirements of the app: GTK and WebKitGTK by
 // their shared library SONAMEs, which carry the "()(64bit)" marker on 64-bit
 // architectures, GTK's at version 4.14 or later (rpmGTK), followed by l.Depends.RPM as written, or when
@@ -67,11 +82,7 @@ var rpmPackages = map[string][]string{
 // entries of debDepends mapped through rpmPackages along with the Debian
 // packages that have none rpmPackages knows.
 func (l *Linux) rpmDepends(goarch string) (depends, unknown []string) {
-	suffix := ""
-	switch goarch {
-	case "amd64", "arm64", "riscv64":
-		suffix = "()(64bit)"
-	}
+	suffix := rpmSuffix(goarch)
 
 	if !l.Depends.legacy {
 		depends = []string{"libgtk-4.so.1" + suffix, rpmGTK}
@@ -108,8 +119,10 @@ func (l *Linux) rpmDepends(goarch string) (depends, unknown []string) {
 	return depends, unknown
 }
 
-// writeRpm packages the Linux app in stage with go.digitalxero.dev/rpm.
-func writeRpm(c *Config, stage, name, goarch string, app []string) (string, error) {
+// writeRpm packages the Linux app in stage with go.digitalxero.dev/rpm. It
+// depends on the Linux packages the app's packages name in their manifests,
+// and recommends the ones they recommend.
+func writeRpm(c *Config, stage, name, goarch string, app []string, manifests []linuxManifest) (string, error) {
 	arch, ok := rpmArch[goarch]
 	if !ok {
 		return "", fmt.Errorf("no rpm architecture for: %s", goarch)
@@ -190,9 +203,19 @@ func writeRpm(c *Config, stage, name, goarch string, app []string) (string, erro
 	for _, dep := range unknown {
 		warnf("Leaving %s out of the RPM package's dependencies: it is a Debian package with no RPM package known for it", dep)
 	}
+	suffix := rpmSuffix(goarch)
+	defaults := make([]string, 0, len(rpmRecommends))
+	for _, r := range rpmRecommends {
+		defaults = append(defaults, r+suffix)
+	}
+	packages := mergeLinuxPackages(formatRPM, depends, manifests, defaults)
 	requires := builder.Requires()
-	for _, depend := range depends {
+	for _, depend := range packages.depends {
 		requires.AddParsed(depend)
+	}
+	recommends := builder.Recommends()
+	for _, recommend := range packages.recommends {
+		recommends.AddParsed(recommend)
 	}
 
 	p, err := builder.Build()

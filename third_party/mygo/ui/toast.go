@@ -128,13 +128,19 @@ func (ts *toaster) push() {
 					ts.hover = in
 					ts.timers()
 				})
+				each := ts.custom
+				if ts.toast == nil {
+					// The theme's toasts, placed by the app (ToastViewport).
+					each = ts.row
+					v.baseStyle(toastColumn())
+				}
 				ts.viewport(v)
-				v.Children(func() { For(ts.shown, func(t *toastEntry) *toastEntry { return t }, ts.custom) })
+				v.Children(func() { For(ts.shown, func(t *toastEntry) *toastEntry { return t }, each) })
 			})
 			return
 		}
 		root.baseStyle(style.Justify(style.End), style.Align(style.Center), style.Padding(16))
-		Column().Style(style.Gap(8), style.Align(style.Center)).OnHover(func(in bool) {
+		Column().Style(toastColumn()).OnHover(func(in bool) {
 			ts.hover = in
 			ts.timers()
 		}).Children(func() {
@@ -142,6 +148,9 @@ func (ts *toaster) push() {
 		})
 	})
 }
+
+// toastColumn is the look of the column of the theme's toasts.
+func toastColumn() style.Attr { return style.Of(style.Gap(8), style.Align(style.Center)) }
 
 // shown returns the toasts that show: the newest.
 func (ts *toaster) shown() []*toastEntry {
@@ -167,6 +176,25 @@ func (ts *toaster) shown() []*toastEntry {
 //		}
 //	})
 func ToastViewportBase(viewport func(v Element), toast func(t ToastParts)) {
+	if toast == nil {
+		panic("ui: ToastViewportBase without a toast: ToastViewport places the theme's")
+	}
+	toastViewport(viewport, toast)
+}
+
+// ToastViewport places the window's toasts (Context.Toast, AddToast), in
+// the theme's look: viewport gets the column holding them, in a layer over
+// the window, to place as the app wants rather than near the bottom, as in
+// the middle of the window or at its top. Call it in the view, before the
+// toasts show.
+//
+//	ui.ToastViewport(func(v ui.Element) { v.Style(s.Margin(s.AutoMargin)) }) // in the middle
+//	ui.ToastViewport(func(v ui.Element) {
+//		v.Style(s.AlignSelf(s.Center), s.Margin(16, 0, 0, 0)) // at the top
+//	})
+func ToastViewport(viewport func(v Element)) { toastViewport(viewport, nil) }
+
+func toastViewport(viewport func(v Element), toast func(t ToastParts)) {
 	c := cur()
 	e := c.e
 	if ts, ok := e.toasts.(*toaster); ok {

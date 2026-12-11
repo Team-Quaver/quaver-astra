@@ -440,6 +440,11 @@ func buildSwiftProduct(dir, src, product, what string, args []string, key, goarc
 		config = "release"
 	}
 	cmdArgs := []string{"build", "--package-path", src, "-c", config, "--product", product}
+	if !release {
+		// Debug builds keep their own folder: SwiftPM shares files of one
+		// between configurations, and a switch rebuilds every dependency.
+		cmdArgs = append(cmdArgs, "--scratch-path", filepath.Join(src, ".build", "mygo-debug"))
+	}
 	if !linux {
 		cmdArgs = append(cmdArgs, swiftArchs(goarch)...)
 	}

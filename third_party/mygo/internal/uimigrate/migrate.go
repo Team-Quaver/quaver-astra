@@ -118,7 +118,8 @@ func Files(sources map[string][]byte) (map[string]Result, error) {
 		alias := importName(f, uiPath)
 		if alias == "" || alias == "_" {
 			if !moved {
-				results[name] = Result{Source: sources[name]}
+				// The TODOs of a file a run before left without ui.
+				results[name] = Result{Source: sources[name], Notes: collectNotes(sources[name])}
 				continue
 			}
 			var buf bytes.Buffer
@@ -1285,6 +1286,43 @@ func (m *migration) dropThemes() {
 	})
 }
 
+// textf turns ui.Text(fmt.Sprintf(f, args...)) into ui.Textf(f, args...).
+func textf(call *ast.CallExpr) {
+	if len(call.Args) != 1 {
+		return
+	}
+	inner, ok := call.Args[0].(*ast.CallExpr)
+	if !ok || len(inner.Args) == 0 || inner.Ellipsis.IsValid() {
+		return
+	}
+	if s, ok := inner.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "Sprintf" {
+		if id, ok := s.X.(*ast.Ident); ok && id.Name == "fmt" && id.Obj == nil {
+			sel := call.Fun.(*ast.SelectorExpr)
+			sel.Sel = &ast.Ident{Name: "Textf", NamePos: sel.Sel.Pos()}
+			call.Args = inner.Args
+		}
+	}
+}
+
+// fromCurrent reports whether e is a variable declared as ui.Current(),
+// as the migration declares one in place of a context parameter.
+func (m *migration) fromCurrent(e ast.Expr) bool {
+	id, ok := e.(*ast.Ident)
+	if !ok || id.Obj == nil {
+		return false
+	}
+	as, ok := id.Obj.Decl.(*ast.AssignStmt)
+	if !ok || len(as.Lhs) != len(as.Rhs) {
+		return false
+	}
+	for i, l := range as.Lhs {
+		if l, ok := l.(*ast.Ident); ok && l.Obj == id.Obj {
+			return m.isCurrent(as.Rhs[i])
+		}
+	}
+	return false
+}
+
 // isCurrent reports whether e is ui.Current().
 func (m *migration) isCurrent(e ast.Expr) bool {
 	call, ok := e.(*ast.CallExpr)
@@ -1542,16 +1580,8 @@ func (m *migration) rewriteCall(call *ast.CallExpr) (out ast.Expr) {
 		if name == "RichText" {
 			return m.richText(call)
 		}
-		// ui.Text(fmt.Sprintf(f, args...)) → ui.Textf(f, args...).
-		if name == "Text" && len(call.Args) == 1 {
-			if inner, ok := call.Args[0].(*ast.CallExpr); ok && len(inner.Args) > 0 && !inner.Ellipsis.IsValid() {
-				if s, ok := inner.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "Sprintf" {
-					if id, ok := s.X.(*ast.Ident); ok && id.Name == "fmt" && id.Obj == nil {
-						fun.(*ast.SelectorExpr).Sel = &ast.Ident{Name: "Textf", NamePos: fun.(*ast.SelectorExpr).Sel.Pos()}
-						call.Args = inner.Args
-					}
-				}
-			}
+		if name == "Text" {
+			textf(call)
 		}
 		m.pointerArgs(call)
 		if (name == "ShapeText" || name == "ShapeRichText" || name == "ShapeRichTextWith") && len(call.Args) >= 2 {
@@ -1958,7 +1988,7 @@ func (m *migration) changedCall(call *ast.CallExpr) {
 		}
 		return
 	}
-	if name == "Invalidate" && len(call.Args) == 0 && m.old && m.mygo != "" && !m.rootedAtUI(sel.X) {
+	if name == "Invalidate" && len(call.Args) == 0 && m.old && m.mygo != "" && !m.rootedAtUI(sel.X) && !m.fromCurrent(sel.X) {
 		// Most likely a *mygo.Window's, which ran the view again before
 		// 1.0 and only repaints now.
 		m.todoOnce(call, "w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)")

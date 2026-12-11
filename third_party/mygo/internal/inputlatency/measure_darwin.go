@@ -225,8 +225,8 @@ var (
 	errResult error
 )
 
-func measure(m string, events, warmup, x, y, n int) error {
-	boxes = n
+func measure(m string, events, warmup, x, y, n int, glass bool) error {
+	boxes, onGlass = n, glass
 	switch m {
 	case "type", "scroll", "drag", "anim", "heavy":
 	default:

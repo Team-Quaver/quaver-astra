@@ -31,6 +31,12 @@ type ScrollIntoViewOptions struct {
 	Align style.Alignment
 	// Animation, if set, scrolls smoothly, as ScrollTo does.
 	Animation *Animation
+	// NearestContainer scrolls only the innermost scroll container
+	// around the element, as the web's container: "nearest" does, even
+	// when that one has nothing to scroll or shows the element already:
+	// a search panel reveals a match without moving the page around it.
+	// The containers around it may still clip the element.
+	NearestContainer bool
 }
 
 // ScrollIntoView scrolls the scroll containers around the element to
@@ -88,6 +94,9 @@ func (el Element) ScrollIntoView(o ScrollIntoViewOptions) {
 				e.scrollTo(p, 0, ty, a)
 				r.Y -= ty - float32(off)
 			}
+			if o.NearestContainer {
+				return
+			}
 			continue
 		}
 		if x.contentH == 0 && x.contentW == 0 {
@@ -115,6 +124,9 @@ func (el Element) ScrollIntoView(o ScrollIntoViewOptions) {
 		dx, dy := intoView(r.X, r.W, box.X, box.W, ax), intoView(r.Y, r.H, box.Y, box.H, o.Align)
 		snaps := e.snap != nil && x.snap != nil
 		if dx == 0 && dy == 0 && !snaps {
+			if o.NearestContainer {
+				return
+			}
 			continue
 		}
 		tx := min(max(x.scrollX+dx, 0), max(x.contentW-e.n(p).w, 0))
@@ -126,9 +138,15 @@ func (el Element) ScrollIntoView(o ScrollIntoViewOptions) {
 			if sx, sy, ok := e.snap.reveal(p, id, tx, ty, a); ok {
 				r.X -= sx - ox
 				r.Y -= sy - oy
+				if o.NearestContainer {
+					return
+				}
 				continue
 			}
 			if dx == 0 && dy == 0 {
+				if o.NearestContainer {
+					return
+				}
 				continue
 			}
 		}
@@ -136,6 +154,9 @@ func (el Element) ScrollIntoView(o ScrollIntoViewOptions) {
 		e.scrollTo(p, tx, ty, a)
 		r.X -= dx
 		r.Y -= dy
+		if o.NearestContainer {
+			return
+		}
 	}
 }
 
@@ -259,3 +280,23 @@ func (e *engine) stopScroll(id nodeID) {
 
 // rectScene returns r as a scene's rectangle.
 func rectScene(r Rect) scene.Rect { return scene.Rect{X: r.X, Y: r.Y, W: r.W, H: r.H} }
+
+// FollowEnd keeps the end of the element, a scroll container, in view as
+// what it holds grows or the container shrinks, while it shows its end,
+// as a chat or a log does: in the frame that grows it, with no frame
+// showing the content moved. It starts at its end; scrolling away from the
+// end stops following it, and scrolling back to it follows again. A List
+// does so with ListElement.FollowEnd.
+//
+//	ui.ScrollView().FollowEnd().Children(lines)
+func (el Element) FollowEnd() Element {
+	if id := el.node(); id != 0 {
+		e := el.c.e
+		x := e.x(id)
+		if !x.followEnd {
+			x.followEnd, x.endY = true, 0
+			e.mark(id, dirtyLayout|dirtyPaint)
+		}
+	}
+	return el
+}

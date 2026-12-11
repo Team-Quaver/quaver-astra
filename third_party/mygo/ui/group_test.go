@@ -387,3 +387,261 @@ func TestOverlapping(t *testing.T) {
 		t.Error("boxes overlapping out of the clip overlap")
 	}
 }
+
+// TestOpacityGroupFlatDropsDiscardedCanvas checks that when paintGroup falls
+// back to painting flat (nothing overlapping, or a hole), the discarded layer
+// canvas does not remain in Scene.Canvases.
+func TestOpacityGroupFlatDropsDiscardedCanvas(t *testing.T) {
+	white, red := style.RGB(255, 255, 255), style.RGB(255, 0, 0)
+	t.Run("apart", func(t *testing.T) {
+		tt := NewTester(func() {
+			Box().Style(style.Width(100), style.Height(80), style.Background(white)).Children(func() {
+				Box().Style(style.Width(100), style.Height(80), style.Opacity(0.5)).Children(func() {
+					Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(40), style.Height(40), style.Background(red))
+					Box().Style(style.Position(style.Absolute), style.Left(50), style.Top(0), style.Width(40), style.Height(40), style.Background(red))
+				})
+			})
+		}, 100, 80)
+		if got := len(tt.scene().Canvases); got != 0 {
+			t.Fatalf("first frame left %d discarded canvas(es) in Scene.Canvases", got)
+		}
+		nearPixel(t, tt.Image(), 20, 20, [3]int{255, 127, 127})
+		nearPixel(t, tt.Image(), 70, 20, [3]int{255, 127, 127})
+	})
+	t.Run("hole", func(t *testing.T) {
+		tt := NewTester(func() {
+			Box().Style(style.Width(100), style.Height(80), style.Background(white)).Children(func() {
+				Box().Style(style.Width(100), style.Height(80), style.Opacity(0.5)).Children(func() {
+					Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(40), style.Height(40), style.Background(red))
+					Box().Style(style.Position(style.Absolute), style.Left(10), style.Top(0), style.Width(40), style.Height(40)).Draw(func(p *Painter, r Rect) {
+						p.add(scene.Op{Kind: scene.OpHole, Rect: scene.Rect{X: r.X * p.scale, Y: r.Y * p.scale, W: r.W * p.scale, H: r.H * p.scale}})
+					})
+				})
+			})
+		}, 100, 80)
+		if got := len(tt.scene().Canvases); got != 0 {
+			t.Fatalf("hole fallback left %d discarded canvas(es) in Scene.Canvases", got)
+		}
+		nearPixel(t, tt.Image(), 5, 20, [3]int{255, 127, 127})
+	})
+}
+
+// TestOpacityGroupFlatDropsScaledChildCanvas checks that when a scaled, faded
+// group falls back to flat, both the discarded group layer and any child
+// ui.Canvas drawn only during the speculative layer pass are removed from
+// Scene.Canvases.
+func TestOpacityGroupFlatDropsScaledChildCanvas(t *testing.T) {
+	white, red := style.RGB(255, 255, 255), style.RGB(255, 0, 0)
+	var cur *Canvas
+	var curScale float32
+	tt := NewTester(func() {
+		Box().Style(style.Width(100), style.Height(80), style.Background(white)).Children(func() {
+			Box().Style(style.Position(style.Absolute), style.Left(10), style.Top(10), style.Width(40), style.Height(40),
+				style.Scale(1.5), style.Opacity(0.5)).Children(func() {
+				Box().Style(style.Width(40), style.Height(40)).Draw(func(p *Painter, r Rect) {
+					if cur == nil || curScale != p.scale {
+						curScale = p.scale
+						cur = NewCanvas(int(r.W*p.scale), int(r.H*p.scale))
+						cur.Draw(p, func(cp *Painter) {
+							cp.Fill(Rect{W: r.W * p.scale, H: r.H * p.scale}, red, 0)
+						})
+					}
+					p.Image(cur.Bitmap(), r, FillBox)
+				})
+			})
+		})
+	}, 100, 80)
+	if cur == nil {
+		t.Fatal("child canvas was never drawn")
+	}
+	cs := tt.scene().Canvases
+	if len(cs) != 1 || cs[0] != cur.img {
+		t.Fatalf("Scene.Canvases has %d entries (want only the flat child canvas %p): %v", len(cs), cur.img, cs)
+	}
+	nearPixel(t, tt.Image(), 30, 30, [3]int{255, 127, 127})
+}
+
+// TestOpacityGroupCheckKeepsLayerAndDropsFlatCanvases checks that when
+// checkGroup switches a flat group to its layer in the same frame, the new
+// group layer stays in Scene.Canvases while canvases created only during the
+// discarded flat pass are removed.
+func TestOpacityGroupCheckKeepsLayerAndDropsFlatCanvases(t *testing.T) {
+	white, red := style.RGB(255, 255, 255), style.RGB(255, 0, 0)
+	x := NewSignal[float32](50)
+	var flatOnly, layerChild *Canvas
+	tt := NewTester(func() {
+		Box().Style(style.Width(100), style.Height(80), style.Background(white)).Children(func() {
+			Box().Style(style.Width(100), style.Height(80), style.Opacity(0.5)).Children(func() {
+				Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(40), style.Height(40), style.Background(red))
+				Box().Style(style.Dynamic(func() style.Attr {
+					return style.Of(style.Position(style.Absolute), style.Left(x.Get()), style.Top(0), style.Width(40), style.Height(40))
+				})).Draw(func(p *Painter, r Rect) {
+					// Allocate a fresh canvas on each paint so the flat pass
+					// and checkGroup's layer pass produce distinct canvases.
+					cv := NewCanvas(40, 40)
+					cv.Draw(p, func(cp *Painter) {
+						cp.Fill(Rect{W: 40, H: 40}, red, 0)
+					})
+					if p.s == p.e.painter.s {
+						flatOnly = cv
+					} else {
+						layerChild = cv
+					}
+					p.Image(cv.Bitmap(), r, FillBox)
+				})
+			})
+		})
+	}, 100, 80)
+	tt.Frame() // settle flat (st.apart = true)
+	for _, op := range tt.scene().Ops {
+		if op.Kind == scene.OpImage && op.Image != nil && op.Image.Scene != nil && op.Image != flatOnly.img {
+			t.Fatal("non-overlapping boxes painted into a group layer")
+		}
+	}
+	flatOnly, layerChild = nil, nil
+	x.Set(20) // now overlaps -> checkGroup upgrades to a layer
+	tt.Frame()
+	if flatOnly == nil || layerChild == nil {
+		t.Fatalf("expected both flat pass (%v) and checkGroup layer pass (%v) to run", flatOnly != nil, layerChild != nil)
+	}
+	var layerImg *scene.Image
+	for _, op := range tt.scene().Ops {
+		if op.Kind == scene.OpImage && op.Image != nil && op.Image.Scene != nil && op.Image != flatOnly.img && op.Image != layerChild.img {
+			layerImg = op.Image
+		}
+	}
+	if layerImg == nil {
+		t.Fatal("group layer op missing from Scene.Ops")
+	}
+	var hasLayer, hasLayerChild bool
+	for _, c := range tt.scene().Canvases {
+		if c == layerImg {
+			hasLayer = true
+		}
+		if c == layerChild.img {
+			hasLayerChild = true
+		}
+		if c == flatOnly.img {
+			t.Fatal("discarded flat-pass canvas remained in Scene.Canvases")
+		}
+	}
+	if !hasLayer || !hasLayerChild {
+		t.Fatalf("checkGroup dropped needed canvases from Scene.Canvases (hasLayer=%v, hasLayerChild=%v)", hasLayer, hasLayerChild)
+	}
+	nearPixel(t, tt.Image(), 25, 20, [3]int{255, 127, 127})
+	nearPixel(t, tt.Image(), 5, 20, [3]int{255, 127, 127})
+	nearPixel(t, tt.Image(), 55, 20, [3]int{255, 127, 127})
+}
+
+// TestOpacityGroupNestedAndSharedCanvas checks that taking back discarded group
+// canvases keeps pre-existing sibling canvases, still renders guarded child
+// canvases shown in the flat pass, and handles nested groups without leaking
+// discarded layer canvases.
+func TestOpacityGroupNestedAndSharedCanvas(t *testing.T) {
+	white, red, blue := style.RGB(255, 255, 255), style.RGB(255, 0, 0), style.RGB(0, 0, 255)
+	t.Run("shared-and-guarded", func(t *testing.T) {
+		shared := NewCanvas(20, 20)
+		guarded := NewCanvas(20, 20)
+		guardedDrawn := false
+		tt := NewTester(func() {
+			Box().Style(style.Width(100), style.Height(80), style.Background(white)).Children(func() {
+				Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(20), style.Height(20)).Draw(func(p *Painter, r Rect) {
+					shared.Draw(p, func(cp *Painter) {
+						cp.Fill(Rect{W: 20, H: 20}, blue, 0)
+					})
+					p.Image(shared.Bitmap(), r, FillBox)
+				})
+				Box().Style(style.Position(style.Absolute), style.Left(30), style.Top(0), style.Width(60), style.Height(40), style.Opacity(0.5)).Children(func() {
+					Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(20), style.Height(20)).Draw(func(p *Painter, r Rect) {
+						if !guardedDrawn {
+							guardedDrawn = true
+							guarded.Draw(p, func(cp *Painter) {
+								cp.Fill(Rect{W: 20, H: 20}, red, 0)
+							})
+						}
+						p.Image(guarded.Bitmap(), r, FillBox)
+					})
+					Box().Style(style.Position(style.Absolute), style.Left(30), style.Top(0), style.Width(20), style.Height(20), style.Background(red))
+				})
+			})
+		}, 100, 80)
+		cs := tt.scene().Canvases
+		if len(cs) != 1 || cs[0] != shared.img {
+			t.Fatalf("Scene.Canvases = %v, want only pre-existing sibling canvas %p", cs, shared.img)
+		}
+		img := tt.Image()
+		nearPixel(t, img, 10, 10, [3]int{0, 0, 255})
+		nearPixel(t, img, 40, 10, [3]int{255, 127, 127})
+		nearPixel(t, img, 70, 10, [3]int{255, 127, 127})
+	})
+
+	t.Run("outer-flat-inner-layered", func(t *testing.T) {
+		tt := NewTester(func() {
+			Box().Style(style.Width(100), style.Height(80), style.Background(white)).Children(func() {
+				Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(100), style.Height(80), style.Opacity(0.5)).Children(func() {
+					Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(60), style.Height(40), style.Opacity(0.5)).Children(func() {
+						Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(40), style.Height(40), style.Background(red))
+						Box().Style(style.Position(style.Absolute), style.Left(20), style.Top(0), style.Width(40), style.Height(40), style.Background(red))
+					})
+				})
+			})
+		}, 100, 80)
+		var shownLayer *scene.Image
+		for _, op := range tt.scene().Ops {
+			if op.Kind == scene.OpImage && op.Image != nil && op.Image.Scene != nil {
+				shownLayer = op.Image
+			}
+		}
+		if shownLayer == nil {
+			t.Fatal("inner overlapping group did not paint into a layer")
+		}
+		for _, c := range tt.scene().Canvases {
+			if c != shownLayer {
+				t.Fatalf("discarded outer group canvas %p remained in Scene.Canvases (shown=%p)", c, shownLayer)
+			}
+		}
+		// Combined opacity is 0.5 * 0.5 = 0.25 over white -> (255, 191, 191).
+		nearPixel(t, tt.Image(), 30, 20, [3]int{255, 191, 191})
+	})
+
+	t.Run("outer-layered-inner-flat", func(t *testing.T) {
+		var innerCV *Canvas
+		var innerScale float32
+		tt := NewTester(func() {
+			Box().Style(style.Width(100), style.Height(80), style.Background(white)).Children(func() {
+				Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(100), style.Height(80), style.Opacity(0.5)).Children(func() {
+					Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(60), style.Height(40), style.Background(blue))
+					Box().Style(style.Position(style.Absolute), style.Left(20), style.Top(0), style.Width(60), style.Height(40), style.Scale(1.5), style.Opacity(0.5)).Children(func() {
+						Box().Style(style.Width(20), style.Height(20)).Draw(func(p *Painter, r Rect) {
+							if innerCV == nil || innerScale != p.scale {
+								innerScale = p.scale
+								innerCV = NewCanvas(int(r.W*p.scale), int(r.H*p.scale))
+								innerCV.Draw(p, func(cp *Painter) {
+									cp.Fill(Rect{W: r.W * p.scale, H: r.H * p.scale}, red, 0)
+								})
+							}
+							p.Image(innerCV.Bitmap(), r, FillBox)
+						})
+					})
+				})
+			})
+		}, 100, 80)
+		var outerLayer *scene.Image
+		for _, op := range tt.scene().Ops {
+			if op.Kind == scene.OpImage && op.Image != nil && op.Image.Scene != nil {
+				outerLayer = op.Image
+			}
+		}
+		if outerLayer == nil {
+			t.Fatal("outer overlapping group did not paint into a layer")
+		}
+		if len(outerLayer.Scene.Canvases) != 0 {
+			t.Fatalf("discarded inner group canvas remained in outer layer Scene.Canvases: %d", len(outerLayer.Scene.Canvases))
+		}
+		for _, c := range tt.scene().Canvases {
+			if c != outerLayer && c != innerCV.img {
+				t.Fatalf("unexpected discarded canvas %p in root Scene.Canvases", c)
+			}
+		}
+	})
+}

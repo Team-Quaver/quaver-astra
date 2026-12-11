@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/ebitengine/purego v0.11.1
-	github.com/egoist/mygo v1.0.0-beta.9
+	github.com/egoist/mygo v1.0.0-beta.11
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/jixunmoe-go/qrc v0.0.0-20230917162828-866e996416b0
 	github.com/team-quaver/liino v0.0.0-00010101000000-000000000000
@@ -50,12 +50,14 @@ replace github.com/bnema/purego => ./third_party/purego-shim
 // MyGo Linux GtkGLArea render callbacks must stay on the native thread that
 // owns the current OpenGL context; see third_party/mygo/internal/linux/surface.go.
 //
-// 固定到 1.0.0-beta.9：commit a2ee2441a52726bc53281b41c80d349265b121e2。
+// 固定到 1.0.0-beta.11：commit 391364077e27fa38b3fc1030569aca603e18cd5c。
 // 第三方源码随仓库分发，团队补丁见 mygo-team-patches.diff。
 //
 // beta.6 时代回移的两个上游 PR 现已随 beta.7/beta.9 上线，补丁里不再保留：
 // PR #3077（Linux 滚轮按 GDK 增量滚动）与 PR #3012（Vulkan 改在 GTK 合成所用的
-// 首个 GPU 上绘制）。仍在补丁里的团队改动：
+// 首个 GPU 上绘制）。beta.11 上游自带懒惰的 compositor 装饰判断
+// （hasServerDecoration / decorationsChecked），补丁不再提前设置
+// b.compositorDecorates。仍在补丁里的团队改动：
 //   - Linux 程序身份：AppOptions.Identifier、setProgramIdentity、desktopEntryID
 //     按 identifier 命名 desktop entry（门户按该 id 注册应用）；
 //   - edgeTakesPointer：按住按键时无边框窗口边缘的指针移动归页面（滑块拖到边不卡）；

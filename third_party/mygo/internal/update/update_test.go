@@ -31,6 +31,9 @@ func TestCompare(t *testing.T) {
 		{"1.0.0-99999999999999999999", "1.0.0-100000000000000000000", -1},
 		{"1.0.0-99999999999999999999", "1.0.0--99999999999999999999", -1},
 		{"1.0.0--2", "1.0.0--3", -1}, // hyphenated identifiers are words, not negative numbers
+		{"1.01.2", "1.1.3", -1},      // fields equal as numbers leave the later ones to compare
+		{"2024.1.15", "2024.01.16", -1},
+		{"1.01.2", "1.1.2", 0},
 	} {
 		if got := Compare(c.a, c.b); got != c.want {
 			t.Errorf("Compare(%q, %q) = %d, want %d", c.a, c.b, got, c.want)
@@ -110,20 +113,20 @@ func TestArchive(t *testing.T) {
 
 func TestReleaseNotes(t *testing.T) {
 	changelog := "# Changelog\n\nIntro.\n\n## 1.2.0 - 2026-09-19\n\nFaster.\n\n### Fixed\n- Drafts\n\n## 1.1.0\n- Tray\n"
-	if got := ReleaseNotes(changelog, "1.2.0"); got != "Faster.\n\n### Fixed\n- Drafts" {
+	if got, _ := ReleaseNotes(changelog, "1.2.0"); got != "Faster.\n\n### Fixed\n- Drafts" {
 		t.Errorf("notes = %q", got)
 	}
-	if got := ReleaseNotes(changelog, "v1.1.0"); got != "- Tray" {
+	if got, _ := ReleaseNotes(changelog, "v1.1.0"); got != "- Tray" {
 		t.Errorf("notes = %q", got)
 	}
-	if got := ReleaseNotes(changelog, "1.3.0"); got != "" {
+	if got, _ := ReleaseNotes(changelog, "1.3.0"); got != "" {
 		t.Errorf("notes = %q", got)
 	}
 
 	// Keep a Changelog, with a Windows checkout's line endings.
 	keep := "# Changelog\r\n\r\n## [Unreleased]\r\n\r\n- Soon\r\n\r\n## [1.2.0] - 2026-09-19\r\n\r\n- Faster\r\n\r\n## [v1.1.0](https://example.com/compare/v1.0.0...v1.1.0)\r\n- Tray\r\n"
 	for version, want := range map[string]string{"1.2.0": "- Faster", "1.1.0": "- Tray", "Unreleased": "- Soon", "1.0.0": ""} {
-		if got := ReleaseNotes(keep, version); got != want {
+		if got, _ := ReleaseNotes(keep, version); got != want {
 			t.Errorf("notes of %s = %q, want %q", version, got, want)
 		}
 	}

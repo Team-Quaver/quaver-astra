@@ -118,13 +118,15 @@ func writeBlocks(b *strings.Builder, paras []Paragraph) {
 			}
 			b.WriteString(">")
 			empty := false
-			for ; i < len(paras) && sameCodeBlock(st, paras[i].Style); i++ {
+			// One block per depth and language: a code paragraph dedented out
+			// of a list item is not a line of the block under it.
+			for ; i < len(paras) && paras[i].Style.Indent == st.Indent && sameCodeBlock(st, paras[i].Style); i++ {
 				empty = true
 				for _, r := range paras[i].Runs {
 					b.WriteString(html.EscapeString(r.Text))
 					empty = empty && r.Text == ""
 				}
-				if i+1 < len(paras) && sameCodeBlock(st, paras[i+1].Style) {
+				if i+1 < len(paras) && paras[i+1].Style.Indent == st.Indent && sameCodeBlock(st, paras[i+1].Style) {
 					b.WriteByte('\n')
 				}
 			}
@@ -299,7 +301,12 @@ func writeRun(b *strings.Builder, r Run) {
 	for _, t := range tags {
 		b.WriteString("<" + t + ">")
 	}
-	b.WriteString(html.EscapeString(r.Text))
+	for k, part := range strings.Split(r.Text, string(LineSeparator)) {
+		if k > 0 {
+			b.WriteString("<br>")
+		}
+		b.WriteString(html.EscapeString(part))
+	}
 	for k := len(tags) - 1; k >= 0; k-- {
 		b.WriteString("</" + tags[k] + ">")
 	}
@@ -443,8 +450,10 @@ func (b *htmlBuilder) flush() {
 		return
 	}
 	p := b.cur
-	// Trailing whitespace of a paragraph is not shown.
+	// A <br> that is the last of a block starts no line, as browsers show
+	// it, and trailing whitespace of a paragraph is not shown.
 	if n := len(p.Runs); n > 0 && b.pre == 0 {
+		p.Runs[n-1].Text = strings.TrimSuffix(p.Runs[n-1].Text, string(LineSeparator))
 		p.Runs[n-1].Text = strings.TrimRight(p.Runs[n-1].Text, " ")
 		if p.Runs[n-1].Text == "" {
 			p.Runs = p.Runs[:n-1]
@@ -475,6 +484,18 @@ func (b *htmlBuilder) begin() {
 		b.cur = Paragraph{Style: st}
 		b.started = true
 	}
+}
+
+// lineBreak adds a line break (<br>) within the paragraph being built, in
+// attributes a.
+func (b *htmlBuilder) lineBreak(a Attributes) {
+	b.begin()
+	// Whitespace around a line break is not shown.
+	if n := len(b.cur.Runs); n > 0 {
+		b.cur.Runs[n-1].Text = strings.TrimRight(b.cur.Runs[n-1].Text, " ")
+	}
+	b.cur.Runs = append(b.cur.Runs, Run{Text: string(LineSeparator), Attributes: a})
+	b.space = true
 }
 
 // text adds text in attributes a.
@@ -540,9 +561,14 @@ func (b *htmlBuilder) node(n *xhtml.Node, a Attributes) {
 	case atom.Script, atom.Style, atom.Head, atom.Title, atom.Template, atom.Noscript:
 		return
 	case atom.Br:
-		b.begin()
-		b.flush()
-		b.br = true
+		if b.pre > 0 {
+			// A code block holds a paragraph per line.
+			b.begin()
+			b.flush()
+			b.br = true
+		} else {
+			b.lineBreak(a)
+		}
 		return
 	case atom.Img:
 		src, alt := attr(n, "src"), attr(n, "alt")

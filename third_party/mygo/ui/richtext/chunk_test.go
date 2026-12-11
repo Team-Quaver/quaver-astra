@@ -213,7 +213,7 @@ func TestChunkedClickAndDrag(t *testing.T) {
 	doc.ScrollBy(ct.chunks[1].y - 50)
 	tt.Frame()
 	b := doc.VisibleParagraphs()[0]
-	eb := ed.el.Bounds()
+	eb := ed.el.LayoutBounds()
 	y := eb.Y + b.Top + ct.chunks[1].y + 2
 	tt.ClickAt(ui.Point{X: eb.X + 30, Y: y})
 	a, _ := doc.Selection()

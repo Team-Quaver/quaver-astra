@@ -75,7 +75,7 @@ func main() {
 - [菜单与托盘](menus.md)：应用菜单、上下文菜单和 Dock 菜单，键盘快捷键和托盘图标。
 - [文稿](documents.md)：以文稿为中心的应用，每个文件一个窗口，支持“文件”菜单、自动保存、崩溃后恢复、关闭和退出前询问是否保存，以及处理其他应用对文件的更改。
 - [语言](i18n.md)：为应用提供多语言文本，包括 ICU 消息目录、带类型的 Go 和 TypeScript 函数、复数规则、MyGo 内置文本，以及用于测试布局的伪区域设置。
-- [桌面 API](native.md)：对话框、通知、剪贴板、shell、显示器、深色模式、电源、网络状态、机密、监视文件和全局快捷键。
+- [桌面 API](native.md)：对话框、通知、剪贴板、shell、显示器、深色模式、电源、网络状态、机密、监视文件和全局快捷键，以及测试应用对它们的调用。
 - [原生模块](native-modules.md)：用 Swift、Kotlin、Rust 或 Zig 实现 Go 接口的实验性功能，无需 cgo 即可对接 macOS、iOS 和 Android 的框架和视图、Rust crate，以及 Zig 和 C 库；CLI 负责构建、打包到应用中，并发布给使用你的 Go 包的开发者。
 - [剪贴板与拖放数据](data-transfer.md)：多种表示形式、文件列表、自定义格式、惰性提供方和剪贴板持久化。
 - [音频](audio.md)：音效、流式音乐和应用自己合成的声音，在 Go 中混音，支持 WAV、Ogg Vorbis 和 MP3。
@@ -115,6 +115,7 @@ func main() {
 - [玻璃](plugins/glass.md)：原生 UI 的 Liquid Glass，在每个平台上都像 macOS 绘制的那样，带 macOS 的滚动边缘和背景模糊。
 - [游戏](plugins/game.md)：按需启用的游戏功能，包括固定步长的游戏循环及输入处理、摄像机，以及采用统一标准布局的游戏手柄。
 - [Loading](plugins/loading.md)：loading.dev 的 29 种原生 UI 加载指示器。
+- [Lottie](plugins/lottie.md)：用于原生 UI 的 Lottie 动画，由 MyGo 绘制和播放的 Lottie JSON 子集。
 - [SF Symbols](plugins/sfsymbols.md)：macOS 上用于原生 UI 的 Apple SF Symbols，由系统绘制。
 - [自动化](plugins/automation.md)：供端到端测试工具和智能体从其他进程控制运行中的应用，包括窗口、元素、输入、菜单和截图，以及面向智能体的命令行客户端 `mygo-automation`。
 - [PermissionFlow](plugins/permissionflow.md)：检查并请求需要用户授权的系统权限，例如“辅助功能”和“屏幕录制”，并引导用户前往“系统设置”，将应用拖入对应的权限列表。
@@ -135,7 +136,7 @@ func main() {
 
 | 平台 | 带网页的窗口需要 | 原生 UI 的窗口需要 |
 |---|---|---|
-| macOS 12 或更高版本 | 什么都不需要：WKWebView 是 macOS 的一部分 | 什么都不需要：它们用 Metal 绘制 |
+| macOS 13 或更高版本 | 什么都不需要：WKWebView 是 macOS 的一部分 | 什么都不需要：它们用 Metal 绘制 |
 | Linux（x64、arm64） | GTK 4.14 或更高版本和 WebKitGTK 6.0：Debian 和 Ubuntu 上 `libwebkitgtk-6.0-4`，Fedora 上 `webkitgtk6.0`，Arch Linux 上 `webkitgtk-6.0` | 仅 GTK 4.14 或更高版本：用 Vulkan 绘制，没有 Vulkan 驱动时在 CPU 上绘制 |
 | Windows 10 和 11（x64、arm64） | [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)，Windows 11 已包含 | 什么都不需要：它们用 Direct3D 11 绘制 |
 

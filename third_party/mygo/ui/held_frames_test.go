@@ -385,3 +385,39 @@ func TestCaptureAfterAtlasMoved(t *testing.T) {
 		t.Errorf("a capture of what was captured laid out %d more", b.frames()-built)
 	}
 }
+
+// A window hidden by the input it takes, as a click on a button that
+// hides it or ⌘W in a menu bar app, draws no frame for that input while
+// it is out of sight, but as it shows again (#3342); input out of sight,
+// as keys typed into a key window others cover, still draws.
+func TestHiddenByInputHolds(t *testing.T) {
+	var o *heldHost
+	o = newHeldHost(t, false, func(o *heldHost) {
+		Button("Hide").OnClick(func() {
+			o.count.Set(o.count.Peek() + 1)
+			if o.count.Peek() == 1 {
+				o.hide()
+			}
+		})
+		Text(func() string { return fmt.Sprint(o.count.Get()) })
+	})
+	o.frame()
+	button := accessNode(t, o.e.accessTree(), platform.RoleButton, "Hide")
+	built, presented := o.frames(), o.s.presented
+	o.event(platform.SurfaceEvent{Kind: platform.AccessAction, ID: button.ID, Action: platform.AccessPress})
+	o.frame()
+	if o.frames() != built || o.s.presented != presented || !o.held {
+		t.Fatalf("hidden by a press: laid out %d frames, presented %d, held %v", o.frames()-built, o.s.presented-presented, o.held)
+	}
+	o.show()
+	o.frame()
+	if o.s.presented != presented+1 || o.shows() != "1" {
+		t.Fatalf("shown again: presented %d, showing %q", o.s.presented-presented, o.shows())
+	}
+	o.hide()
+	o.event(platform.SurfaceEvent{Kind: platform.AccessAction, ID: button.ID, Action: platform.AccessPress})
+	o.frame()
+	if o.s.presented != presented+2 {
+		t.Errorf("input out of sight: presented %d frames, want 1", o.s.presented-presented-1)
+	}
+}

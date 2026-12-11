@@ -19,13 +19,13 @@ bunx mygo doctor       # any command, in the project
 CLI 是一个 Go 程序，Go 也能直接运行它，无需安装：
 
 ```sh
-go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.9 init my-app
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.11 init my-app
 ```
 
 `go install` 会把 `mygo` 放进你的 `PATH`：
 
 ```sh
-go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.9
+go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.11
 ```
 
 无论用哪种方式，构建应用都需要 Go，因为应用由 Go 编译。
@@ -42,7 +42,7 @@ mygo init [flags] <dir>
 
 使用 `-template native` 时，项目就是一个 Go 模块，其窗口显示[原生 UI](ui/README.md)：`main.go`、视图的测试、`mygo.json` 和图标。该模块把 CLI 作为[工具](https://go.dev/doc/modules/managing-dependencies#tools)，所以 `go tool mygo dev` 和 `go tool mygo build` 会运行它固定的 CLI 版本，不需要 Bun。见[原生 UI](getting-started.md#原生-ui)。
 
-两个模板都在 `.agents/skills/mygo-maintenance/` 中包含 `mygo-maintenance` 智能体技能，讲解维护应用时的元素生命周期、稳定标识、线程和测试。
+两个模板都在 `.agents/skills/mygo-skills/` 中包含 `mygo-skills` 智能体技能，它让智能体从项目固定版本的 CLI 加载 MyGo 的指导（[mygo skills](#mygo-skills)）：维护应用（元素生命周期、稳定标识、线程、测试、升级）、原生模块，以及驱动运行中的应用。
 
 | 标志 | |
 |---|---|
@@ -51,15 +51,22 @@ mygo init [flags] <dir>
 | `-module` | Go 模块路径（默认：目录的名称） |
 | `-mygo` | 要使用的 MyGo 检出目录，通过 `replace` 指令代替已发布的模块；脚本随后用 `go run` 运行该检出的 CLI；对于 Web 模板，先在检出目录中运行 `bun install && bun run build` |
 
+## mygo skills
+
+```sh
+mygo skills
+mygo skills get <name>
+```
+
+列出这个版本的 CLI 携带的智能体指南，每个都说明何时使用，或者打印其中一个：`automation`（驱动运行中的应用，即 `mygo-automation` 的指南）、`maintenance`（维护 MyGo 应用：元素生命周期、稳定标识、线程、测试、升级）和 `native-modules`（编写和修改原生模块）。项目的 `mygo-skills` 技能让智能体用项目固定的 CLI 运行它，即模块中的 `go tool mygo skills` 或 `go run github.com/egoist/mygo/cmd/mygo skills`，这样指导内容随应用的 MyGo 版本更新，无需刷新副本。
+
 ## mygo install-skills
 
 ```sh
 mygo install-skills [dir]
 ```
 
-在现有项目的 `.agents/skills/` 中，安装或更新随你运行的 CLI 版本一起捆绑的智能体技能。目录默认为当前目录；不需要项目配置、Go 构建环境或前端工具。新项目也会通过 `mygo init` 获得这些技能。
-
-该命令会覆盖捆绑的文件，例如 `mygo-maintenance/SKILL.md` 和 `mygo-maintenance/agents/openai.yaml`，这些文件的本地修改也会被覆盖。其他技能和额外的自定义文件会被保留。升级 CLI 后再次运行该命令，即可刷新这些指导内容。
+在现有项目的 `.agents/skills/` 中安装或更新 `mygo-skills` 技能，并删除早期版本安装的 `mygo-maintenance` 和 `mygo-native-modules` 指南副本，它们现在由 `mygo skills` 提供。目录默认为当前目录；不需要项目配置、Go 构建环境或前端工具。新项目也会通过 `mygo init` 获得这个技能。其他技能和额外的自定义文件会被保留。
 
 ## mygo vet
 

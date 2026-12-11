@@ -314,3 +314,58 @@ func TestReadConfigSaysWhenItCannotLook(t *testing.T) {
 		t.Errorf("readConfig of an empty project = %q %q %v", data, file, err)
 	}
 }
+
+// macos.formats chooses the disk image, the default, and the installer
+// package, which productbuild makes installing the app in /Applications,
+// signed with macos.installerIdentity when there is one.
+func TestMacOSFormats(t *testing.T) {
+	var m MacOS
+	if !m.builds("dmg") || m.builds("pkg") {
+		t.Error("by default a disk image alone")
+	}
+	m.Formats = []string{"pkg"}
+	if m.builds("dmg") || !m.builds("pkg") {
+		t.Error(`["pkg"]: the installer package alone`)
+	}
+	c := &Config{Name: "My App", Version: "1.2.0"}
+	if got := pkgFileName(c, "arm64"); got != "my-app-1.2.0-arm64.pkg" {
+		t.Errorf("pkg name %q", got)
+	}
+	if got := strings.Join(productbuildArgs("A.app", "", "a.pkg"), " "); got != "--component A.app /Applications a.pkg" {
+		t.Errorf("unsigned: %s", got)
+	}
+	if got := strings.Join(productbuildArgs("A.app", "Developer ID Installer: J (T)", "a.pkg"), " "); got != "--component A.app /Applications --sign Developer ID Installer: J (T) --timestamp a.pkg" {
+		t.Errorf("signed: %s", got)
+	}
+	dir := t.TempDir()
+	writeBytes(t, filepath.Join(dir, jsonConfig), []byte(`{"macos": {"formats": ["zip"]}}`))
+	if _, err := loadConfig(dir); err == nil || !strings.Contains(err.Error(), "macos.formats") {
+		t.Errorf("a zip: %v", err)
+	}
+}
+
+// Go's programs run on macOS 13 and later, which is macos.minimumSystemVersion's
+// default and its least: an older one would promise a system the app can't
+// launch on.
+func TestMacOSMinimum(t *testing.T) {
+	dir := t.TempDir()
+	for cfg, want := range map[string]string{
+		`{}`: "13.0",
+		`{"macos": {"minimumSystemVersion": "13"}}`:    "13",
+		`{"macos": {"minimumSystemVersion": "14.2"}}`:  "14.2",
+		`{"macos": {"minimumSystemVersion": "12.0"}}`:  "",
+		`{"macos": {"minimumSystemVersion": "10.15"}}`: "",
+	} {
+		writeBytes(t, filepath.Join(dir, jsonConfig), []byte(cfg))
+		c, err := loadConfig(dir)
+		if want == "" {
+			if err == nil || !strings.Contains(err.Error(), "macos.minimumSystemVersion") {
+				t.Errorf("%s: %v", cfg, err)
+			}
+			continue
+		}
+		if err != nil || c.MacOS.MinimumSystemVersion != want {
+			t.Errorf("%s: %v, %v", cfg, c, err)
+		}
+	}
+}

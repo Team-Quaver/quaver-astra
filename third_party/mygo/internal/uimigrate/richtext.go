@@ -228,7 +228,9 @@ func (m *migration) spanRun(lit *ast.CompositeLit) (ast.Expr, bool) {
 		text = &ast.BasicLit{Kind: token.STRING, Value: `""`}
 	}
 	at := lit.Pos()
-	run := ast.Expr(&ast.CallExpr{Fun: &ast.SelectorExpr{X: &ast.Ident{Name: m.ui, NamePos: at}, Sel: ast.NewIdent("Text")}, Args: []ast.Expr{text}})
+	call := &ast.CallExpr{Fun: &ast.SelectorExpr{X: &ast.Ident{Name: m.ui, NamePos: at}, Sel: ast.NewIdent("Text")}, Args: []ast.Expr{text}}
+	textf(call)
+	run := ast.Expr(call)
 	if st != nil {
 		run = &ast.CallExpr{Fun: &ast.SelectorExpr{X: run, Sel: ast.NewIdent("Style")}, Args: []ast.Expr{st}}
 	}

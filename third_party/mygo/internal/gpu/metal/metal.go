@@ -17,6 +17,7 @@ import (
 	"image"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -85,8 +86,10 @@ const (
 	pixelFormatRGBA16Float = 115
 	pixelFormatRGBA32Float = 125
 
-	// gpuFamilyMac2 is MTLGPUFamilyMac2.
-	gpuFamilyMac2 = 2002
+	// gpuFamilyMac2 is MTLGPUFamilyMac2, gpuFamilyApple10
+	// MTLGPUFamilyApple10.
+	gpuFamilyMac2    = 2002
+	gpuFamilyApple10 = 1010
 
 	usageShaderRead   = 1
 	usageRenderTarget = 4
@@ -438,6 +441,10 @@ type Renderer struct {
 	// ones, as Intel's Haswell (#1566), draw every batch with the general
 	// pipeline, and their batches are not separated by class.
 	canSpecialize bool
+	// maxTexture is the most pixels a side of the device's textures:
+	// 16,384, or 32,768 on Apple10's GPUs. Metal aborts the process on a
+	// texture larger than that.
+	maxTexture int
 	// formats has what draws into BGRA8 targets, as frames do, and into
 	// RGBA16Float ones, as frames showing colors outside the sRGB gamut do
 	// (SetWide), made for the first of those; cur is that of the target
@@ -457,12 +464,16 @@ type Renderer struct {
 	scale             float64
 
 	// synced tells that the layer presents with the Core Animation
-	// transaction, and holes that the last frame had holes (web views
-	// under it). pre fetches the drawables of frames following each
-	// other, and pending is a frame waiting for its drawable (present.go).
-	synced, holes bool
-	pre           presenter
-	pending       pendingFrame
+	// transaction, and holes where the last frame had holes (web views and
+	// the system's glass under it), which nextHoles and holeClips are
+	// reused to find for the next one. pre fetches the drawables of frames
+	// following each other, and pending is a frame waiting for its
+	// drawable (present.go).
+	synced           bool
+	holes, nextHoles []holeShape
+	holeClips        []int
+	pre              presenter
+	pending          pendingFrame
 	// post runs a function on the main thread (SetPost), fetched has the
 	// presenter's thread draw pending through it, and wake is what Ready
 	// was given while a frame was pending.
@@ -633,7 +644,12 @@ func (r *Renderer) init() (err error) {
 	// Haswell GPU on macOS 14 (through OpenCore Legacy Patcher) hung in
 	// a frame drawn while two of them compiled (#1566). GPUs older than
 	// the Mac2 family keep to the general pipeline, from the first frame.
-	r.canSpecialize = respondsTo(r.device, "supportsFamily:") && byte(send(r.device, "supportsFamily:", gpuFamilyMac2)) != 0
+	families := respondsTo(r.device, "supportsFamily:")
+	r.canSpecialize = families && byte(send(r.device, "supportsFamily:", gpuFamilyMac2)) != 0
+	r.maxTexture = 16384
+	if families && byte(send(r.device, "supportsFamily:", gpuFamilyApple10)) != 0 {
+		r.maxTexture = 32768
+	}
 	return nil
 }
 
@@ -1092,32 +1108,34 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 		delete(r.images, img.ID())
 		t = nil
 	}
+	// An image larger than textures can be goes to a smaller one.
+	w, h := gpu.TextureSize(img.W, img.H, r.maxTexture)
 	if t == nil {
-		pix := img.Pixels()
+		pix := gpu.TexturePixels(img, w, h)
 		if pix == nil {
 			return 0
 		}
-		tex := r.newTexture(img.W, img.H, pixelFormatRGBA8Unorm, usageShaderRead, pix, img.W*4)
+		tex := r.newTexture(w, h, pixelFormatRGBA8Unorm, usageShaderRead, pix, w*4)
 		if tex == 0 {
 			return 0
 		}
-		t = &texture{tex: tex, w: img.W, h: img.H, ver: img.Version()}
+		t = &texture{tex: tex, w: w, h: h, ver: img.Version()}
 		r.images[img.ID()] = t
 		img.Uploaded()
-	} else if t.w != img.W || t.h != img.H {
-		if pix := img.Pixels(); pix != nil {
-			tex := r.newTexture(img.W, img.H, pixelFormatRGBA8Unorm, usageShaderRead, pix, img.W*4)
+	} else if t.w != w || t.h != h {
+		if pix := gpu.TexturePixels(img, w, h); pix != nil {
+			tex := r.newTexture(w, h, pixelFormatRGBA8Unorm, usageShaderRead, pix, w*4)
 			if tex == 0 {
 				return 0
 			}
 			release(&t.tex)
-			t.tex, t.w, t.h, t.ver = tex, img.W, img.H, img.Version()
+			t.tex, t.w, t.h, t.ver = tex, w, h, img.Version()
 			img.Uploaded()
 		}
 	} else if t.ver != img.Version() {
-		if pix := img.Pixels(); pix != nil {
+		if pix := gpu.TexturePixels(img, w, h); pix != nil {
 			r.waitLast() // frames in flight read this texture
-			msgReplaceRegion(t.tex, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), mtlRegion{W: uint(img.W), H: uint(img.H), D: 1}, 0, unsafe.Pointer(&pix[0]), uint(img.W*4))
+			msgReplaceRegion(t.tex, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), mtlRegion{W: uint(w), H: uint(h), D: 1}, 0, unsafe.Pointer(&pix[0]), uint(w*4))
 			t.ver = img.Version()
 			img.Uploaded()
 		}
@@ -1258,6 +1276,9 @@ func (r *Renderer) prepare(s *scene.Scene) (cb id, built *scene.Scene, err error
 // drawCanvas draws a canvas into its texture, unless it holds its version
 // already.
 func (r *Renderer) drawCanvas(cb id, c *scene.Image) error {
+	if c.W > r.maxTexture || c.H > r.maxTexture {
+		return nil // larger than textures can be: it shows nothing
+	}
 	if r.canvases == nil {
 		r.canvases = map[uint64]*canvasTexture{}
 	}
@@ -1655,6 +1676,9 @@ func (r *Renderer) syncStops(d *drawState) error {
 // BGRA8 whatever the frame's format, as internal/raster computes them,
 // and returns it, or 0.
 func (r *Renderer) blurImage(cb id, img *scene.Image, bk scene.Backdrop) uintptr {
+	if img.W > r.maxTexture || img.H > r.maxTexture {
+		return 0 // its texture is smaller than bk's pixels say
+	}
 	src := id(r.imageTexture(img))
 	w, h := bk.Size()
 	f := &r.formats[0]
@@ -1760,15 +1784,44 @@ func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
 	return nil
 }
 
-// hasHoles reports whether s has holes (scene.OpHole), where it shows
-// web views under it.
-func hasHoles(s *scene.Scene) bool {
+// holeShape is what places a hole (scene.OpHole), where a frame shows web
+// views or the system's glass under it, or a clip a hole is drawn in.
+type holeShape struct {
+	kind       scene.Kind
+	rect       scene.Rect
+	transform  scene.Affine
+	radii      [4]float32
+	continuous bool
+	opacity    float32
+}
+
+// holeShapes appends to dst where s's holes are: each hole after the clips
+// it is drawn in, outermost first. Frames whose holes are where the last
+// frame's were show the views under them where they were.
+func (r *Renderer) holeShapes(dst []holeShape, s *scene.Scene) []holeShape {
+	clips := r.holeClips[:0]
 	for i := range s.Ops {
-		if s.Ops[i].Kind == scene.OpHole {
-			return true
+		op := &s.Ops[i]
+		switch op.Kind {
+		case scene.OpPushClip:
+			clips = append(clips, i)
+		case scene.OpPopClip:
+			if len(clips) > 0 {
+				clips = clips[:len(clips)-1]
+			}
+		case scene.OpHole:
+			for _, c := range clips {
+				dst = append(dst, shapeOf(&s.Ops[c]))
+			}
+			dst = append(dst, shapeOf(op))
 		}
 	}
-	return false
+	r.holeClips = clips
+	return dst
+}
+
+func shapeOf(op *scene.Op) holeShape {
+	return holeShape{op.Kind, op.Rect, op.Transform, op.Radii, op.Continuous, op.Opacity}
 }
 
 // Ready reports whether a frame following the last one can draw at once,
@@ -1818,11 +1871,15 @@ func (r *Renderer) render(s *scene.Scene) error {
 		scale /= float64(s.Zoom)
 	}
 	changes := r.layerChanges(s, scale)
+	// Holes that appear, go or move since the last frame move with the
+	// views under them, which the window places in the transaction.
+	r.nextHoles = r.holeShapes(r.nextHoles[:0], s)
+	movedHoles := !slices.Equal(r.nextHoles, r.holes)
 	if r.pending.cb != 0 {
 		// A frame not paced by the display, as a resize's, draws after
 		// the one waiting for its drawable, which fetches none for it
 		// when it takes its own.
-		if err := r.finishPending(!changes && !hasHoles(s) && !r.holes); err != nil {
+		if err := r.finishPending(!changes && !movedHoles); err != nil {
 			return err
 		}
 	}
@@ -1837,19 +1894,19 @@ func (r *Renderer) render(s *scene.Scene) error {
 	changed := r.setLayerWide(r.wide)
 	changed = r.setLayerReadable(len(s.Effects) > 0) || changed
 	changed = r.fit(s.Width, s.Height, scale) || changed
-	// A frame changing the layer, or showing web views, which move with
-	// the window's other changes, presents with the Core Animation
-	// transaction, so that they show together, as during a live resize.
-	// Others present as soon as the GPU has them, sparing a commit of the
-	// transaction for each.
-	holes := hasHoles(s)
-	sync := changed || holes || r.holes
+	// A frame changing the layer, or moving the holes web views and the
+	// system's glass show through, which move with the window's other
+	// changes, presents with the Core Animation transaction, so that they
+	// show together, as during a live resize. Others, holes that stay
+	// where they were included, present as soon as the GPU has them,
+	// sparing a commit of the transaction for each.
+	sync := changed || movedHoles
 	if runtime.GOOS == "ios" {
 		// The frames draw on Go's thread, apart from UIKit's, which has
 		// no run loop to commit a transaction they would present with.
 		sync = false
 	}
-	r.holes = holes
+	r.holes, r.nextHoles = r.nextHoles, r.holes
 	if sync {
 		// A drawable fetched before the layer changed, or to present
 		// on its own, is not this frame's.

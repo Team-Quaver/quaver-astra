@@ -26,6 +26,7 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.system.Os
@@ -42,6 +43,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.WindowInsetsCompat
 import java.io.File
+import java.io.IOException
 import java.util.Calendar
 import java.util.Locale
 
@@ -394,6 +396,7 @@ object HostImpl : HostCalls {
         return SetStackReply()
     }
     override fun stackShown(c: StackShownCall) {}
+    override fun setTitleScroll(c: SetTitleScrollCall) {}
     override fun popWindow(c: PopWindowCall) {
         windows[c.id]?.let { Navigation.pop(it, c.animated) }
         updateBack()
@@ -513,7 +516,7 @@ object HostImpl : HostCalls {
             return
         }
         val code = nextResultCode()
-        picks[code] = c.req
+        picks[code] = PickRequest(c.req, c.directories)
         val intent = if (c.directories) {
             Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
         } else {
@@ -525,6 +528,7 @@ object HostImpl : HostCalls {
                 putExtra(Intent.EXTRA_ALLOW_MULTIPLE, c.multiple)
             }
         }
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         @Suppress("DEPRECATION")
         a.startActivityForResult(intent, code)
     }
@@ -547,10 +551,10 @@ object HostImpl : HostCalls {
             }.start()
             return
         }
-        val req = picks.remove(requestCode)
-        if (req != null) {
+        val pick = picks.remove(requestCode)
+        if (pick != null) {
             if (resultCode != Activity.RESULT_OK || data == null) {
-                Go.send(Event.filesResult(req, emptyList(), ""))
+                Go.send(Event.filesResult(pick.req, emptyList(), ""))
                 return
             }
             val uris = ArrayList<Uri>()
@@ -561,10 +565,14 @@ object HostImpl : HostCalls {
             Thread {
                 try {
                     val dir = File(app.cacheDir, "picked/${System.nanoTime()}").apply { mkdirs() }
-                    val paths = uris.map { copyToFile(it, dir).absolutePath }
-                    Go.send(Event.filesResult(req, paths, ""))
+                    val paths = if (pick.directories) {
+                        uris.map { copyTree(it, dir).absolutePath }
+                    } else {
+                        uris.map { copyToFile(it, dir).absolutePath }
+                    }
+                    Go.send(Event.filesResult(pick.req, paths, ""))
                 } catch (e: Exception) {
-                    Go.send(Event.filesResult(req, emptyList(), e.toString()))
+                    Go.send(Event.filesResult(pick.req, emptyList(), e.toString()))
                 }
             }.start()
         } else {
@@ -573,13 +581,71 @@ object HostImpl : HostCalls {
     }
 
     fun copyToFile(uri: Uri, dir: File): File {
-        var name = "file"
-        app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) name = it.getString(0) ?: name
-        }
-        val f = File(dir, name.replace('/', '_'))
-        app.contentResolver.openInputStream(uri)!!.use { input -> f.outputStream().use { input.copyTo(it) } }
+        val name = safeName(displayName(uri), "file")
+        val f = uniqueFile(dir, name)
+        val input = app.contentResolver.openInputStream(uri) ?: throw IOException("cannot open $uri")
+        input.use { source -> f.outputStream().use { source.copyTo(it) } }
         return f
+    }
+
+    fun copyTree(tree: Uri, dir: File): File {
+        val rootID = DocumentsContract.getTreeDocumentId(tree)
+        val root = uniqueFile(dir, safeName(displayName(DocumentsContract.buildDocumentUriUsingTree(tree, rootID)), "directory"))
+        if (!root.mkdirs() && !root.isDirectory) throw IOException("cannot create ${root.absolutePath}")
+        copyTree(tree, rootID, root, HashSet())
+        return root
+    }
+
+    private fun copyTree(tree: Uri, documentID: String, dir: File, visited: MutableSet<String>) {
+        if (!visited.add(documentID)) return
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, documentID)
+        val columns = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            OpenableColumns.DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+        )
+        val cursor = app.contentResolver.query(children, columns, null, null, null)
+            ?: throw IOException("cannot list $children")
+        cursor.use {
+            val idColumn = it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameColumn = it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)
+            val mimeColumn = it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            while (it.moveToNext()) {
+                val childID = it.getString(idColumn) ?: continue
+                val name = it.getString(nameColumn)
+                val child = DocumentsContract.buildDocumentUriUsingTree(tree, childID)
+                if (it.getString(mimeColumn) == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    if (visited.contains(childID)) continue
+                    val childDir = uniqueFile(dir, safeName(name, "directory"))
+                    if (!childDir.mkdirs() && !childDir.isDirectory) throw IOException("cannot create ${childDir.absolutePath}")
+                    copyTree(tree, childID, childDir, visited)
+                } else {
+                    copyToFile(child, dir)
+                }
+            }
+        }
+    }
+
+    private fun displayName(uri: Uri): String? {
+        return app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    }
+
+    fun safeName(name: String?, fallback: String = "file"): String {
+        val sanitized = name.orEmpty().replace('\u0000', '_').replace('/', '_').replace('\\', '_').trim()
+        return if (sanitized.isBlank() || sanitized == "." || sanitized == "..") fallback else sanitized
+    }
+
+    private fun uniqueFile(dir: File, name: String): File {
+        dir.mkdirs()
+        var candidate = File(dir, name)
+        var suffix = 2
+        while (candidate.exists()) {
+            candidate = File(dir, "$name ($suffix)")
+            suffix++
+        }
+        return candidate
     }
 
     override fun shareFile(c: ShareFileCall) {
@@ -653,10 +719,21 @@ object HostImpl : HostCalls {
 
     private fun post(c: NotifyCall) {
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channel = if (c.silent) "mygo.silent" else "mygo"
+        // A passive notification (mygo.NotificationPassive, level 1) waits in the
+        // shade alone: minimum importance has no status bar icon, sound or pop-up.
+        val passive = c.level == 1L
+        val channel = when {
+            passive -> "mygo.passive"
+            c.silent -> "mygo.silent"
+            else -> "mygo"
+        }
         if (nm.getNotificationChannel(channel) == null) {
-            val ch = NotificationChannel(channel, appInfo().name, if (c.silent) NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_DEFAULT)
-            nm.createNotificationChannel(ch)
+            val importance = when {
+                passive -> NotificationManager.IMPORTANCE_MIN
+                c.silent -> NotificationManager.IMPORTANCE_LOW
+                else -> NotificationManager.IMPORTANCE_DEFAULT
+            }
+            nm.createNotificationChannel(NotificationChannel(channel, appInfo().name, importance))
         }
         val id = c.notificationID.ifEmpty { System.nanoTime().toString() }
         val open = Intent(app, MyGoActivity::class.java).putExtra("mygo.notification", id).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -679,6 +756,23 @@ object HostImpl : HostCalls {
 
     override fun removeAllNotifications() {
         (app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancelAll()
+    }
+
+    // keepRunning starts the short foreground service of Power.KeepRunning,
+    // which keeps the process running about 3 minutes in the background, or
+    // stops it. Android refuses to start one from the background: the hold
+    // then does nothing.
+    override fun keepRunning(c: KeepRunningCall) {
+        val intent = Intent(app, KeepRunningService::class.java)
+        if (!c.on) {
+            app.stopService(intent)
+            return
+        }
+        try {
+            app.startForegroundService(intent.putExtra(KeepRunningService.REASON, c.reason))
+        } catch (e: Exception) {
+            android.util.Log.w("mygo", "Power.KeepRunning: ${e.message}")
+        }
     }
 
     override fun keepAwake(c: KeepAwakeCall) {
@@ -824,7 +918,8 @@ object HostImpl : HostCalls {
 
     // What the pickers on screen answer, by their request codes: one tapped
     // twice opens two, each answering its own.
-    private val picks = HashMap<Int, Long>()
+    private data class PickRequest(val req: Long, val directories: Boolean)
+    private val picks = HashMap<Int, PickRequest>()
     private val saves = HashMap<Int, Pair<Long, String>>()
     private var lastResultCode = 0
 

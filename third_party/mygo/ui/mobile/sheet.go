@@ -13,6 +13,10 @@ type SheetOptions struct {
 	// in any order: UISheetPresentationController's medium and large are
 	// {0.5, 0.92}. It opens at the first, and at 0.5 when there is none.
 	Detents []float32
+	// DetentsFunc returns the detents in place of Detents, which the sheet
+	// follows while it shows, as one fitting a list that grows: a change
+	// moves it, in the same order, to the detent it rests at, or the last.
+	DetentsFunc func() []float32
 	// NoGrabber hides the grabber at its top.
 	NoGrabber bool
 	// NoDismiss keeps it from going away by a drag, a tap outside or back.
@@ -38,21 +42,32 @@ const closing = 400 * time.Millisecond
 //	})
 func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 	c := ui.Current()
-	detents := o.Detents
-	if len(detents) == 0 {
-		detents = []float32{0.5}
+	// detents are the heights it rests at now, and tall the tallest.
+	detents := func() []float32 {
+		ds := o.Detents
+		if o.DetentsFunc != nil {
+			ds = o.DetentsFunc()
+		}
+		if len(ds) == 0 {
+			ds = []float32{0.5}
+		}
+		return ds
 	}
-	tall := float32(0)
-	for _, d := range detents {
-		tall = max(tall, d)
+	tall := func() float32 {
+		t := float32(0)
+		for _, d := range detents() {
+			t = max(t, d)
+		}
+		return t
 	}
 	bg := o.Background
 	if !bg.IsSet() {
 		bg = style.Palette.Background
 	}
-	// detent is the detent it rests at, len(detents) for closed; shown
+	// detent is the detent it rests at, closed for none; shown
 	// says it is in the window, which it stays in as it goes down.
-	detent := ui.NewSignal(len(detents))
+	const closed = -1
+	detent := ui.NewSignal(closed)
 	shown := ui.NewSignal(false)
 	stop := func() {} // cancels the timer set, as the sheet goes
 	ui.OnCleanup(func() { stop() })
@@ -67,7 +82,7 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 				}
 			})
 		} else if shown.Peek() {
-			detent.Set(len(detents))
+			detent.Set(closed)
 			stop()
 			stop = c.After(closing, func() {
 				if !open.Peek() {
@@ -79,10 +94,11 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 	// rest is how far down the panel rests at detent i, in percent of its
 	// height (tall of the window's).
 	rest := func(i int) float32 {
-		if i >= len(detents) {
+		if i == closed {
 			return 100
 		}
-		return (tall - detents[i]) / tall * 100
+		ds, t := detents(), tall()
+		return (t - ds[min(i, len(ds)-1)]) / t * 100
 	}
 	dismiss := func() {
 		if !o.NoDismiss {
@@ -104,7 +120,7 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 			})).Modal().OverlayShortcut(0, ui.KeyEscape, dismiss).OnClick(dismiss)
 			back.Children(func() {
 				panel = ui.Column().Style(style.Dynamic(func() style.Attr {
-					return style.Of(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(style.Percent(tall*100)),
+					return style.Of(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(style.Percent(tall()*100)),
 						style.Background(bg), style.Radius(overlayRadius()), style.Shadow(style.BoxShadow{Y: -2, Blur: 16, Color: style.RGBA(0, 0, 0, 0.18)}),
 						style.Y(d.at.Get()), style.TranslatePercent(0, rest(detent.Get())), style.Scale(1), ui.Animate(d.transition()))
 				})).Role(ui.RoleDialog).Label(o.Label).OnClick(func() {}) // clicks in it stay in it
@@ -114,8 +130,9 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 					at := rest(detent.Peek()) / 100 * h
 					lo, hi := -at, h-at
 					if o.NoDismiss {
-						hi = (rest(len(detents)-1)/100)*h - at
-						for i := range detents {
+						n := len(detents())
+						hi = (rest(n-1)/100)*h - at
+						for i := range n {
 							hi = max(hi, rest(i)/100*h-at)
 						}
 					}
@@ -127,16 +144,18 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 						return
 					}
 					to := rest(detent.Peek())/100*h + pos + throw(velocity)
+					n := len(detents())
 					var points []float32
-					for i := range detents {
+					for i := range n {
 						points = append(points, rest(i)/100*h)
 					}
 					if !o.NoDismiss {
 						points = append(points, h)
 					}
-					i := nearest(to, points)
-					detent.Set(i)
-					if i >= len(detents) {
+					if i := nearest(to, points); i < n {
+						detent.Set(i)
+					} else {
+						detent.Set(closed)
 						open.Set(false)
 					}
 				}
@@ -146,7 +165,7 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 					// as far as band lets it, it leaves no gap at the
 					// window's bottom.
 					ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(style.Percent(50)),
-						style.Height(style.Percent(50+100/tall)), style.Background(bg))
+						style.Background(bg), style.Dynamic(func() style.Attr { return style.Height(style.Percent(50 + 100/tall())) }))
 					if !o.NoGrabber {
 						ui.Box().Style(style.Width(36), style.Height(5), style.Radius(2.5), style.Background(style.Palette.TextMuted.Alpha(0.35)),
 							style.AlignSelf(style.Center), style.NoShrink(true), style.Top(8))

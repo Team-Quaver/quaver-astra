@@ -53,6 +53,10 @@ type pathSpills struct {
 	// once, without asking for room.
 	last  bool
 	until uint64
+	// yield is the last paint in which paths larger than a tile spill at
+	// once, without trying the atlas, which glyphs found no room in
+	// (pathState.lastRoom).
+	yield uint64
 	// drawn counts the paths drawn into layers, by which a node tells
 	// that it spilled (node.fleeting).
 	drawn uint64

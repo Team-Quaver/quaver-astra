@@ -84,6 +84,68 @@ func Shape(s string, f Font) []Glyph {
 	return out
 }
 
+// GlyphShadow paints the shadow of glyphs that Shape made, drawn in c
+// from x on the baseline at y as Glyphs places them, and nothing of the
+// glyphs: their shapes offset by sx and sy DIPs and blurred by blur, in
+// shadow, as TextShadow casts those of text in c. Painted before Glyphs,
+// it goes under them; called once for each shadow, the last first, it
+// paints a list of shadows as CSS's text-shadow does. A transparent c
+// casts the shadow of glyphs left undrawn, as transparent text does.
+//
+//	glyphs := ui.Shape(label, font)
+//	p.GlyphShadow(glyphs, x, y, s.Palette.Text, 0, 1, 2, s.RGBA(0, 0, 0, 0.4))
+//	p.Glyphs(glyphs, x, y, s.Palette.Text)
+func (p *Painter) GlyphShadow(glyphs []Glyph, x, y float32, c style.Color, sx, sy, blur float32, shadow style.Color) {
+	c, shadow = p.e.theme.Resolve(c), p.e.theme.Resolve(shadow)
+	if shadow.A == 0 || len(glyphs) == 0 {
+		return
+	}
+	blur = max(blur, 0)
+	sys := p.e.text
+	// Rasterized at the size a transform shows them at, as Glyphs does.
+	gs := glyphSpace{scale: p.scale, q: 1}
+	if p.xf.Set {
+		last := glyphs[len(glyphs)-1]
+		if f := glyphs[0].font; f != nil {
+			gs = p.glyphSpaceAt(x+(glyphs[0].X+last.X+last.Advance)/2, y, f.Size)
+		}
+	}
+	s := gs.scale
+	// The glyphs blurred are those of the text's color, as for elements.
+	shade := text.ShadeOf(c.R, c.G, c.B)
+	gc := sceneColor(shadow.Alpha(p.opacity))
+	// The blur reaches three sigmas, of half the blur each.
+	reach := blur * 1.5
+	left, right := (p.clip.X-reach)*s, (p.clip.X+p.clip.W+reach)*s
+	start := int32(len(p.s.Glyphs))
+	for _, g := range glyphs {
+		if g.font == nil {
+			continue
+		}
+		pen := (x+g.X+sx)*s + gs.dx
+		if !p.xf.Set && (pen > right || pen+(g.Advance+g.font.Size)*s < left) {
+			continue
+		}
+		sh := shade
+		if g.thick {
+			sh = text.Thick
+		} else if g.flat {
+			sh = text.Flat
+		}
+		gi := sys.ShadowGlyph(g.font, g.id, s, pen, sh, p.lcd(), gs.hint(), blur/2*s)
+		if !gi.OK {
+			continue
+		}
+		p.s.Glyphs = append(p.s.Glyphs, scene.Glyph{
+			X: float32(math.Floor(float64(pen))) + gi.Left, Y: sys.Baseline((y+g.y+sy)*s+gs.dy) + gi.Top, W: float32(gi.W), H: float32(gi.H),
+			U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H, Color: gc,
+		})
+	}
+	if end := int32(len(p.s.Glyphs)); end > start {
+		gs.op(p, start, end)
+	}
+}
+
 // Glyphs paints glyphs that Shape made from x, on the baseline at y, in
 // c. Glyphs outside what shows of the window are left out.
 func (p *Painter) Glyphs(glyphs []Glyph, x, y float32, c style.Color) {
@@ -104,6 +166,7 @@ func (p *Painter) Glyphs(glyphs []Glyph, x, y float32, c style.Color) {
 	s := gs.scale
 	shade := text.ShadeOf(c.R, c.G, c.B)
 	gc := sceneColor(c.Alpha(p.opacity))
+	gs.settle(sys, y*s+gs.dy)
 	baseline := sys.Baseline(y*s + gs.dy)
 	start := int32(len(p.s.Glyphs))
 	left, right := p.clip.X*s, (p.clip.X+p.clip.W)*s

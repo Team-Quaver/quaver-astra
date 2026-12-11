@@ -258,7 +258,8 @@ func (e *engine) popLayer(l *layer) {
 func (c *Context) showLayer(show func() bool, l *layer, fn func(root Element)) {
 	e := c.e
 	if l.from == 0 && c.parent != 0 {
-		l.from, l.fromGen = c.parent, e.n(c.parent).gen
+		from := e.kept(c.parent)
+		l.from, l.fromGen = from, e.n(from).gen
 	}
 	reactive.NewWatch(show, func(on, _ bool) {
 		if on {
@@ -650,11 +651,12 @@ func (e *engine) pressOutside(p Point) bool {
 
 // escapeLayer dismisses the topmost layer that Escape closes, and
 // reports whether there was one. A modal layer holds Escape from the
-// layers below it.
+// layers below it. An inert one (inertTree), as a popover an app still
+// draws as it closes, leaves it to the one under it.
 func (e *engine) escapeLayer() bool {
 	for i := len(e.layers) - 1; i >= 0; i-- {
 		l := e.layers[i]
-		if l.flags&layerEscape != 0 && l.dismiss != nil {
+		if l.flags&layerEscape != 0 && l.dismiss != nil && !e.inertTree(l.root) {
 			e.handle(l.dismiss)
 			return true
 		}
@@ -731,27 +733,51 @@ func (e *engine) shortcutHeld(at nodeID) bool {
 // shows, so that apps without one do without it.
 var pageHolds func(e *engine, at nodeID) bool
 
-// timer is a function the engine runs at a time.
+// timer is a function the engine runs at a time; stop stops what the
+// host set to wake the engine for it (wakeAt), if anything.
 type timer struct {
-	at time.Time
-	fn func()
+	at   time.Time
+	fn   func()
+	stop func()
 }
 
 // clock returns the time: the window's, or a Tester's.
 func (e *engine) clock() time.Time { return e.host.now() }
 
 // schedule runs fn on the main thread once d has passed, as an event
-// handler, and returns a function cancelling it.
+// handler, and returns a function cancelling it. Cancelled, or with the
+// window closed, the host's wake for it is stopped too, which would hold
+// the window until it came.
 func (e *engine) schedule(d time.Duration, fn func()) (cancel func()) {
+	if e.closed {
+		return func() {}
+	}
 	noteTimer(d)
 	t := &timer{at: e.clock().Add(d), fn: fn}
 	e.timers = append(e.timers, t)
-	e.host.wakeAt(t.at)
+	t.stop = e.host.wakeAt(t.at)
 	return func() {
 		if i := slices.Index(e.timers, t); i >= 0 {
 			e.timers = slices.Delete(e.timers, i, i+1)
+			t.halt()
 		}
 	}
+}
+
+// halt stops the host's wake for t.
+func (t *timer) halt() {
+	if t.stop != nil {
+		t.stop()
+		t.stop = nil
+	}
+}
+
+// stopTimers drops the timers set, as the window closes.
+func (e *engine) stopTimers() {
+	for _, t := range e.timers {
+		t.halt()
+	}
+	e.timers = nil
 }
 
 // runTimers runs the timers due at now.
@@ -763,6 +789,8 @@ func (e *engine) runTimers(now time.Time) {
 		}
 		t := e.timers[i]
 		e.timers = slices.Delete(e.timers, i, i+1)
+		// Run with others due, its own wake has not come yet.
+		t.halt()
 		e.handle(t.fn)
 	}
 }

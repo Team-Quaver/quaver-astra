@@ -194,14 +194,14 @@ func TestInspectorOpensTheEditor(t *testing.T) {
 	if err := tt.Click("main.go:42"); err != nil {
 		t.Fatal(err)
 	}
+	// Wait for the file to read, not only to exist: on Windows another
+	// process, such as an antivirus scanning the new file, can hold it open
+	// for a moment after the helper renamed it into place.
+	var got []byte
 	wait.Until(t, "the editor to run", func() bool {
-		_, err := os.Stat(out)
+		got, err = os.ReadFile(out)
 		return err == nil
 	})
-	got, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if want := file + "\n42"; string(got) != want {
 		t.Errorf("the editor got %q, want %q", got, want)
 	}

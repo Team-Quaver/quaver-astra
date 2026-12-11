@@ -9,6 +9,7 @@ import (
 
 type app struct {
 	name    string
+	port    int
 	spans   []ui.Span
 	formula ui.Span
 	draw    func(p *ui.Painter, at int, r ui.Rect)
@@ -34,6 +35,7 @@ func (a *app) view() {
 		ui.Text("Hello, ")
 		ui.Link("world", "https://example.com")
 	}).Style(s.FontWeight(s.Bold))
+	ui.RichText(func() { ui.Text(a.name); ui.Textf(":%d", a.port).Style(s.FontSize(12)) })
 	ui.Spans(a.spans)
 	// TODO(mygo 1.0): DrawObjects is gone: make the object an element inside the RichText, where it stands among the words, as ui.Box().Style(s.Width(w), s.Height(h)).Draw(fn)
 	ui.Spans([]ui.Span{{Text: "area "}, a.formula}).DrawObjects(a.draw)

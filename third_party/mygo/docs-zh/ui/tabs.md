@@ -35,6 +35,41 @@ tabs.List.Style(s.Direction(s.Horizontal), s.Gap(2)).Children(func() {
 })
 ```
 
+标签页的索引是它在 `List` 的标签页中的位置，所以用 `ui.For` 创建的标签页在数据项增加、移除和移动时编号始终正确。
+
+### 关闭和重新排序
+
+文档的标签页可以关闭，也可以拖动来移动。`Reorder` 让用户把标签页拖到列表中的另一个位置，拖动时列表会显示它将落在哪里：请把对应的数据项移到那里。被拖动的标签页在放下时被选中，就像系统的标签栏在按下标签页时选中它一样。`OnClose` 用于关闭标签页：在拥有焦点的标签页上按 Delete 或 Backspace 会关闭它，单击它的 `CloseButton()` 也会关闭它。`CloseButton()` 是在标签页内创建的无外观按钮，不占用 Tab 键的停靠位，也不会选中该标签页。选中的标签页被关闭时，它后面的标签页被选中；如果它是最后一个，则选中它前面的那个，并接过被关闭标签页原有的焦点。两种情况下，索引都会跟随选中的标签页，列表的 `OnChange` 会报告选中了另一个标签页。请用 `ui.For` 创建标签页，这样每个标签页随它的数据项移动，一个标签页移除时其他的保持不变：
+
+```go
+tabs := ui.TabsBase(app.tab)
+tabs.Reorder(func(from, to int) {
+	app.files.Set(ui.MoveItems(app.files.Peek(), []int{from}, to))
+})
+tabs.OnClose(func(i int) {
+	app.files.Set(slices.Delete(slices.Clone(app.files.Peek()), i, i+1))
+})
+tabs.List.Style(s.Direction(s.Horizontal), s.Gap(4)).Children(func() {
+	ui.For(app.files, File.Path, func(f File) {
+		tabs.Tab().Label(f.Name).Style(tabStyle).Children(func() {
+			ui.Text(f.Name)
+			tabs.CloseButton().Style(closeStyle).Children(func() { ui.Text("×") })
+		})
+	})
+})
+```
+
+只有列表自己的标签页才能放到它上面。标签页在别处松开时（例如拖出窗口边缘，以便在独立窗口中打开），它的 `Tab()` 上的 `OnDragMissed` 会报告松开的位置；它上面的 `OnDragging` 可在拖动期间让它变暗。禁用的标签页留在原处，因为它不接受单击。
+
+### 标签页放不下时
+
+在列表上设置 `s.Overflow(s.ScrollX)` 可滚动放不下的标签页，标签页被拖到列表边缘附近时列表也会滚动。指针位于列表上方时，滚动条显示在标签页之上，并接收落在其轨道上的按下操作，默认是底部 12 DIP：在那里按下会滚动一页，拖动会移动滚动条，而用户本意是操作标签页。请给列表设置细滚动条，就像代码编辑器的标签栏那样，或用 `Scrollbars(false)` 不显示滚动条，此时触控板以及按住 Shift 滚动滚轮仍可滚动：
+
+```go
+tabs.List.Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX)).
+	ScrollbarStyle(ui.ScrollbarStyle{TrackWidth: 3, ThumbWidth: 3})
+```
+
 ## 辅助功能
 
-辅助技术看到一个标签页列表（`RoleTabList`），其中的标签页（`RoleTab`）由各自的标签命名，选中的标签页处于选中状态，禁用的处于禁用状态；`TabPanels` 则是一个标签页面板（`RoleTabPanel`）。
+辅助技术看到一个标签页列表（`RoleTabList`），其中的标签页（`RoleTab`）由各自的标签命名，选中的标签页处于选中状态，禁用的处于禁用状态；`TabPanels` 则是一个标签页面板（`RoleTabPanel`）。辅助技术把一个标签页读作一个元素，由它的标签命名，没有标签时由其中的文本命名，所以关闭按钮对它隐藏：按 Delete 可关闭拥有焦点的标签页，与 WAI-ARIA 的标签页一致。

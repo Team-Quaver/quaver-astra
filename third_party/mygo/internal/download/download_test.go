@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/internal/wait"
 )
 
 func sum(b []byte) string {
@@ -162,7 +164,7 @@ func TestCachedDownloadsOnceForConcurrentProcesses(t *testing.T) {
 	if err := Cached(context.Background(), f, path); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-first; err != nil {
+	if err := wait.For(t, "the first call to end", first); err != nil {
 		t.Fatal(err)
 	}
 	if n := requests.Load(); n != 1 {

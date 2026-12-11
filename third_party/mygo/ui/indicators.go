@@ -19,11 +19,11 @@ func indicatorLooksOf() *indicatorLooks {
 	return looks(&indicatorLooksMade, func() *indicatorLooks {
 		return &indicatorLooks{
 			crumbsStyle: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(2), style.MinWidth(0)),
-			crumbStyle: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Padding(2, 6), style.Radius(6), style.MinWidth(24),
+			crumbStyle: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Padding(2, 6), themedRadius(6), style.MinWidth(24),
 				style.NoWrap(true), style.MaxLines(1), style.TextColor(style.Palette.TextMuted), style.Hover(style.Background(style.Palette.SurfaceHover))),
 			crumbLastStyle: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Padding(2, 6), style.MinWidth(24),
 				style.NoWrap(true), style.MaxLines(1), style.FontWeight(style.Medium)),
-			stepperStyle: style.Of(style.Width(20), style.Radius(6), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Background(style.Palette.Surface),
+			stepperStyle: style.Of(style.Width(20), themedRadius(6), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Background(style.Palette.Surface),
 				style.Overflow(style.Clip), style.NoShrink(true)),
 			stepperArrow: style.Of(style.Height(14), style.Hover(style.Background(style.Palette.SurfaceHover)),
 				style.Pressed(style.Background(style.Palette.SurfacePressed))),

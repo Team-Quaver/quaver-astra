@@ -116,7 +116,7 @@ Signed [auto-updates](updates.md). `publicKey` and one of `github` and
 | Field | Default | |
 |---|---|---|
 | `icon` | | the icon as an asset catalog, an `Assets.car` or an Icon Composer `.icon`, beside the `.icns` of `icon`; or an `.icns` in its place. See [the icon](distribution.md#name-icon-and-version) |
-| `minimumSystemVersion` | `12.0` | the oldest macOS the app runs on |
+| `minimumSystemVersion` | `13.0` | the oldest macOS the app runs on, 13.0 or later: Go's programs need macOS 13 |
 | `signingIdentity` | `-`, ad hoc | the identity that signs the app and its disk image, e.g. `Developer ID Application: Jane Doe (TEAMID)` |
 | `signCommand` | | instead of `codesign`, a command that signs the app bundle, with `%1` for its path, on any system, e.g. with rcodesign on Linux. See [signing off a Mac](distribution.md#signing-off-a-mac) |
 | `entitlements` | | a property list of entitlements to sign the app with |
@@ -125,6 +125,8 @@ Signed [auto-updates](updates.md). `publicKey` and one of `github` and
 | `extensions` | | prebuilt app extensions, as a share extension, each `path`, its `.appex`, signed with its own entitlements: copied into `Contents/PlugIns/` and signed with the app's identity, keeping those entitlements; `mygo dev` leaves them out. See [app extensions](distribution.md#app-extensions) |
 | `infoPlist` | | keys added to the app's `Info.plist`, replacing MyGo's, e.g. `NSCameraUsageDescription` |
 | `dmgTitle` | `name` | the volume name of the disk image |
+| `formats` | `["dmg"]` | what `mygo build` packages the app in: `dmg`, a disk image, and `pkg`, an installer package (see [the installer package](distribution.md#the-installer-package)) |
+| `installerIdentity` | | the identity that signs the installer package, as `Developer ID Installer: Jane Doe (TEAMID)` |
 | `notarize` | | notarizes the app and the disk image of production builds: `keychainProfile`, the profile of `xcrun notarytool store-credentials`, and optionally `keychain`, the keychain holding it |
 
 See [macOS](distribution.md#macos).
@@ -161,14 +163,17 @@ See [Linux](distribution.md#linux).
 
 | Field | Default | |
 |---|---|---|
+| `identifier` | `identifier` | the iOS app's bundle identifier, for one settled before, as an app moving to MyGo that updates the one it replaces: iOS builds and their development app use it, the other platforms `identifier` |
 | `minimumSystemVersion` | `"17.0"` | the oldest iOS the app runs on |
 | `team` | | the ID of the Apple developer team that signs the app for devices |
 | `provisioningProfile` | the installed one that best fits | the profile to sign with: its name, UUID or the path of a `.mobileprovision` |
-| `distribution` | `"app-store"` | what the build is for: `app-store` (and TestFlight), `ad-hoc`, `development` or `enterprise` |
+| `distribution` | `"app-store"` | what the build is for: `app-store` (and TestFlight), `ad-hoc`, `development` or `enterprise`; or `unsigned`, an `.ipa` with no signature or profile, which needs neither, signed later, as a sideloading tool signs it |
 | `buildNumber` | `version` | `CFBundleVersion`, which must grow with every upload of a version |
 | `orientations` | both | the orientations the app turns to on iPhones, `portrait` and `landscape`; iPads take every one |
 | `multipleWindows` | `false` | lets `WindowOptions.OwnScene` open windows of the system's own on iPad |
 | `associatedDomains` | | the hosts of universal links, as `example.com`, which reach `App.OnOpenURL`; the profile needs the capability Associated Domains |
+| `darkIcon` | | a PNG for the dark Home Screen appearance on iOS 18 and later, alongside the default `icon` |
+| `tintedIcon` | | a grayscale PNG for the tinted Home Screen appearance on iOS 18 and later, alongside the default `icon` |
 | `launchScreen` | | what shows as the app launches: `background`, a color, and `image`, a file |
 | `backgroundModes` | | the app's `UIBackgroundModes`, as `audio`, with those its plugins ask for |
 | `extensions` | | prebuilt app extensions, as a Network Extension, each `path`, its `.appex`, and `provisioningProfile`: copied into `PlugIns/` and signed with their own profiles (see [App extensions](mobile/building.md#app-extensions)) |
@@ -184,12 +189,16 @@ See [Linux](distribution.md#linux).
 | `permissions` | | permissions the manifest declares besides INTERNET and notifications, as `CAMERA` |
 | `keystore` | the debug key | the keystore of the upload key that signs release builds, its passwords from `MYGO_ANDROID_KEYSTORE_PASSWORD` and `MYGO_ANDROID_KEY_PASSWORD` |
 | `keyAlias` | | the alias of the upload key in the keystore |
-| `appLinks` | | the domains the app opens links of, as `example.com` |
+| `appLinks` | | the domains the app opens links of, as `example.com`, or a domain and the one path it opens, as `example.com/s` |
+| `cleartextLocalhost` | `false` | lets the app reach `localhost`, `127.0.0.1` and `::1` over plain http, which Android refuses before Android 16, for a server of its own on the loopback. Development builds always have it, and the dev server's host too |
 | `adaptiveIcon` | | the launcher's icon, in layers: `foreground`, a square PNG, and `background`, a color |
 | `splash` | the theme's | the color that shows as the app launches, as `#102030` |
+| `splashDark` | `splash` | the color that shows as the app launches while the system is in dark mode |
+| `hideSplashIcon` | `false` | leaves the app's icon off the splash of Android 12 and later, for an app whose first screen shows its own logo |
 | `extractNativeLibs` | `false` | extracts the native libraries on install, so the app can exec an executable it ships as `lib<name>.so` (see [Executables](mobile/building.md#executables)) |
 | `abis` | all three | the ABIs the app is built for, as `arm64`, `arm` or `amd64`: for native modules with prebuilt libraries for some only, as an executable (see [Executables](mobile/building.md#executables)) |
 | `v1Signing` | `false` | signs the APK with the JAR signature (v1) too, which some phones' installers still ask for |
+| `launcherAlias` | | the launcher entry's fully qualified name, as `com.example.app.MainActivity`, for an app replacing one whose launcher activity had it: launchers keep its home-screen icons and pinned shortcuts. The entry is an activity-alias of MyGo's activity, the only one the launcher shows |
 
 See [Building and publishing for phones](mobile/building.md).
 

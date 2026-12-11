@@ -33,6 +33,8 @@ editor.DiffView(diff).Style(s.Grow(1), s.Width(s.Fill))
 
 - `Layout`：`editor.DiffSplit`（旧文本在左，新文本在右，一起滚动）或 `editor.DiffUnified`（删除的行在其更改上方行内显示）。
 - `SplitPercent`：分栏布局中旧文本一侧所占宽度的百分比（为 0 时为 50%）。用户可以拖动分隔条，或在它具有焦点时用方向键移动它；保存 `diff.SplitPercent` 以记住用户的偏好。
+- `Connectors`：在分栏布局中，把两侧之间的细线加宽成一列，用色带把旧文本一侧的每处更改连到新文本一侧对应的位置，效果和 IDE 的 diff 相同。两侧各按自己的行高排列，不再为对方新增的行留空白填充，并按相同的距离一起滚动；缺少某处更改的那一侧，会在这些行本应所在的位置画一条线，通向色带。色带的颜色取自两端的行，`DiffBars` 的更改色条会让位给色带。两侧各有自己的分隔条，新文本一侧的只显示横条：`RenderSeparator` 收到的这些分隔条设置了 `Blank`。在统一布局中不起作用，默认关闭。
+- `SideMin`：分栏布局中每侧的最小宽度（DIP），用于应用需要比行号栏加 12 列文本更宽的情况，例如在某一侧的行旁显示卡片。分隔条会停在这里，辅助技术读到的范围也到此为止。
 - `Inline`：`editor.DiffInlineWordAlt`（默认值，合并相隔 1 个字符的单词）、`DiffInlineWord`、`DiffInlineWordLine`、`DiffInlineChar` 或 `DiffInlineNone`。
 - `Indicators`：`editor.DiffBars`（默认值）、`DiffClassic`（`+` / `-`）或 `DiffNoIndicators`。`NoBackground` 隐藏更改行的底色；`NoLineNumbers` 隐藏行号。
 - `ContextLines`：更改周围保留的未更改行数（为 0 时为 3；负数表示不保留）。折叠的连续行显示分隔条，每次单击展开 `ExpansionLines` 行（为 0 时为 100），按住 Shift 则全部展开。`ExpandUnchanged`、`ExpandAll()` 和 `CollapseAll()` 控制折叠。
@@ -45,6 +47,8 @@ editor.DiffView(diff).Style(s.Grow(1), s.Width(s.Fill))
 
 - `HunkActions: true` 在悬停或活动的差异块上显示 Revert 和 Keep 按钮（`Revert(i)` 在 `New` 中恢复旧的行；`Accept(i)` 把新的行复制到 `Old` 中）。
 - `LineSelection: true` 允许通过单击、Shift 单击或拖动行号选择一个 `DiffLineRange`，由 `OnLineSelection` 报告，并可通过 `SelectedLines`、`SetSelectedLines` 和 `DraggingLines` 读取和设置。单击唯一选中的行号会清除选择，`OnLineSelection` 以零值 `DiffLineRange` 报告（此时 `SelectedLines` 返回 false）；`SetSelectedLines` 不报告。
+- `SetExtraSelectedLines` 会把另外几段行范围也画成选中状态，与 `SetSelectedLines` 保存的那一段并存。它们只改变行的外观：点击和按键仍然只会扩展那一段选区，需要同时保留多个独立选区的应用，可以把那一段当作最近一次的选择。传入 nil 即可清除。
+- `LineActions` 会把 `RenderLineActions` 构建的内容放在某一侧某一行的右边缘，类似合并工具放在冲突标记上的按钮（`DiffLineAction` 包含 `Side`、`Line` 和用来区分各项的 `Key`）。它们不占用额外空间，会随着滚动、编辑和重新换行跟着该行移动；折叠区域里的行没有这些按钮。统一视图也会在旧文本的行上显示它们。
 - `OnGutterButton` 在悬停行的行号栏上显示一个 `+` 按钮，并以该行的 `DiffLineRange` 调用回调。
 - `Annotations` 和 `RenderAnnotation` 在行下方预留空间，用于审查评论或行内控件：
 
@@ -61,6 +65,18 @@ diff.RenderAnnotation = func(a editor.DiffAnnotation) {
 	commentView(comments[a.Key.(int)])
 }
 ```
+
+非 nil 的 `Key` 是批注挂载期间的身份。只改变 `Line` 时，查看器移动现有元素，因此其中的输入框会保留焦点和光标。`RenderAnnotation` 每次挂载只调用一次；它收到的 `a` 是该次挂载时的批注。需要跟随批注当前数据时，请用 `Key` 读取应用中的数据，并把变化放在信号中。`Key == nil` 时仍按行确定身份，`Line` 改变会重建元素。
+
+要替换两段文本而不替换 `DiffState` 或已挂载的批注元素，请重置现有缓冲区并刷新查看器：
+
+```go
+diff.Old.Reset(newOld)
+diff.New.Reset(newNew)
+diff.Refresh()
+```
+
+分栏视图只有一个查找：查找栏在新文本一侧，旧文本一侧跟随它的查询词和选项。两侧的匹配项都会高亮，并合并计数（`FindBar.Matches`）、一起逐个跳转，先走旧文本一侧的。键盘在旧文本一侧时按 Ctrl/Cmd+F，会打开新文本一侧的查找栏，在那里查找下一个和上一个会从它的光标处逐个跳转同一个搜索；关闭查找栏会同时结束两侧的搜索。替换只改新文本一侧的匹配项，旧文本一侧是只读的。
 
 `ActiveSide`、`Cursor`、`CursorPos`、`CurrentHunk`、`Run`、`Find`、`FindQuery`、`SetFindQuery` 和 `Focus` 让工具栏或菜单控制活动的一侧：
 

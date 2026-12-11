@@ -63,8 +63,9 @@ func TestTableResize(t *testing.T) {
 		t.Fatalf("dragged 30 DIPs wider: %v, the header %v", w, h)
 	}
 	// The column before it, sharing the room left, kept its width, for the
-	// edge to follow the pointer.
-	if w := layout.Peek().Widths["Name"]; w != 300 {
+	// edge to follow the pointer: the table's, less the others' and the
+	// scroll bar's room after them.
+	if w := layout.Peek().Widths["Name"]; w != 300-(ScrollbarStyle{}).Resolve(tt.e.theme).TrackWidth {
 		t.Errorf("Name took %v", w)
 	}
 	// No narrower than its least.
@@ -295,7 +296,8 @@ func TestTableScrollsSideways(t *testing.T) {
 	size = head(t, tt, "Size")
 	first, _ := (*tb).Rows.Visible()
 	cell = textBox(tt, strconv.Itoa(first+1)+" KB")
-	if size.X != 10 || cell.X+cell.W != size.X+size.W-10 {
+	// The scroll bar's room is after the last column, on the left.
+	if room := (ScrollbarStyle{}).Resolve(tt.e.theme).TrackWidth; size.X != 10+room || cell.X+cell.W != size.X+size.W-10 {
 		t.Errorf("right to left, scrolled: Size at %v, its cell at %v", size, cell)
 	}
 }
@@ -754,5 +756,40 @@ func TestTableMovedHeaderAbove(t *testing.T) {
 	tt.Release(Point{name.X + 60, y})
 	if tt.e.style(cell).ZIndex != 0 {
 		t.Error("let go, the header stays above the others")
+	}
+}
+
+// The last column's text stays clear of the rows' scroll bar, which lies
+// over them at their side, in the header and the rows alike, whether the
+// bar shows or not, and on the left right to left.
+func TestTableLastColumnClearsTheScrollbar(t *testing.T) {
+	cols := []TableColumn{{Title: "Name"}, {Title: "Size", Width: 90, Align: style.End}}
+	for _, rtl := range []bool{false, true} {
+		for _, n := range []int{3, 200} {
+			tt := NewTester(func() {
+				Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					Table(ints(n), self, cols, func(row, col int) {
+						if col == 0 {
+							Textf("file %d", row)
+						} else {
+							Text("974 MB")
+						}
+					}).Style(style.Grow(1))
+				})
+			}, 400, 300)
+			if rtl {
+				tt.SetDirection(RightToLeft)
+			}
+			room := ScrollbarStyle{}.Resolve(tt.e.theme).TrackWidth
+			for _, label := range []string{"Size", "974 MB"} {
+				r, ok := tt.Find(label)
+				if !ok {
+					t.Fatalf("no %q", label)
+				}
+				if !rtl && r.X+r.W > 400-room || rtl && r.X < room {
+					t.Errorf("rtl %v, %d rows: %q at %v, under the scroll bar's %v", rtl, n, label, r, room)
+				}
+			}
+		}
 	}
 }

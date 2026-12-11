@@ -448,6 +448,11 @@ type clip struct {
 	// maskArea are the frame pixels the clip's mask covers, with
 	// maskTexture.
 	maskArea image.Rectangle
+	// scaled and scaledRect are the transform and rectangle a clip was
+	// pushed with when its shape folds a scale into its rectangle
+	// (scene.MovedClipOp): drawing under the same transform shares them.
+	scaled     scene.Affine
+	scaledRect scene.Rect
 }
 
 // pushed returns the clip that op (an OpPushClip) of s makes within top,
@@ -461,7 +466,12 @@ func (b *Builder) pushed(s *scene.Scene, top *clip, op *scene.Op, i int) clip {
 	// and those inside it, with a mask of the clips, as a clip reaching
 	// into the rounded corners of one around it, which is then masked too
 	// (markEnclosing).
-	c := clip{rect: rect, radii: scene.Corners(rect, op.Radii, op.Continuous), bounds: bounds, shape: shape, maskSlot: -1}
+	c := clip{rect: rect, radii: scene.Corners(rect, shape.Radii, shape.Continuous), bounds: bounds, shape: shape, maskSlot: -1}
+	if !transform.Set && op.Transform.Set {
+		if _, _, moved := op.Transform.Translation(); !moved {
+			c.scaled, c.scaledRect = op.Transform, op.Rect
+		}
+	}
 	c.moved = top.moved || transform.Set
 	c.masks = top.masks || shape.Masks()
 	c.masked = c.moved || c.masks || b.cuts[i] || b.encloses[i] && (top.masked || c.radii != [4]float32{})

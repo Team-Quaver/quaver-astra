@@ -316,6 +316,12 @@ ui.Button("Stop").OnClick(spin.Stop)
 
 桌面要求减少动效时（`c.Preferences().ReduceMotion`），移动东西的属性（`Pose`、`Position`、`Size`）立即跳到目标，而 `Colors`、`Opacity`、`Radius`、`Shadow` 和文本交叉淡化仍会平滑过渡。
 
+应用有自己的动效设置时（例如“减少动效：跟随系统、开、关”），把它传给 `c.SetMotion`：`ui.MotionReduced` 在桌面要求完整动效时也减少动效，`ui.MotionFull` 在桌面要求减少动效时也完整运动（Windows 的“调整为最佳性能”会为所有应用关闭动画），默认的 `ui.MotionSystem` 重新跟随桌面。此后 `c.Preferences().ReduceMotion` 表示窗口实际的做法，跟随它的所有动画都照此执行，包括滚轮滚动和 Markdown 的逐步显示：
+
+```go
+ui.Current().SetMotion(app.motion.Get()) // ui.MotionSystem、MotionReduced 或 MotionFull
+```
+
 窗口只在轨道移动时绘制动画帧，窗口不可见时不绘制任何帧（隐藏、最小化、位于另一个空间，或在 macOS 上被完全遮挡；浏览器的后台标签页；Windows 和 X11 上的最小化）。过渡按挂钟时间求解，因此窗口隐藏时正在运行的动画，在窗口回来时从时间所对应的位置继续。根据时间戳而不是帧数计算自定义动效，并把轮询或后台工作放在 goroutine 中，而不是 `Draw` 中。
 
 `c.DisableAnimations()` 让直到下一帧之前所做的更改立即到达目标，就像 SwiftUI 的 `disablesAnimations`：用于不应显示为动效的更改，例如恢复窗口的状态或跳到搜索结果。`Animation.Oklab` 让颜色在途中于 Oklab 而不是 sRGB 中混合，这样两种饱和颜色的中间色能保持亮度。

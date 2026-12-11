@@ -1497,3 +1497,29 @@ func TestX11StuckOwner(mime string) (stop func(), ok bool) {
 		<-stopped
 	}, true
 }
+
+// TestHoldClipboardRead keeps the next synchronous read of the clipboard
+// waiting, once its data came, until a key is pressed in a window of
+// native UI, as a read of another app's clipboard does that answers
+// slower than the user types on. stop ends the wait.
+func TestHoldClipboardRead() (stop func()) {
+	stopped := false
+	testReadHeld = func() func() bool {
+		pressed := false
+		testSurfaceEvent = func(event ptr) {
+			if gdkEventGetEventType(event) == gdkKeyPress {
+				pressed = true
+			}
+		}
+		return func() bool {
+			if pressed || stopped {
+				testSurfaceEvent = nil
+			}
+			return pressed || stopped
+		}
+	}
+	return func() {
+		stopped = true
+		testReadHeld, testSurfaceEvent = nil, nil
+	}
+}

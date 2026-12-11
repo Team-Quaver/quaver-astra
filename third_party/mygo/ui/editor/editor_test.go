@@ -195,6 +195,44 @@ func TestCodeEditorNewline(t *testing.T) {
 	ct.want("def f():\n    |")
 }
 
+func TestCodeEditorNewlineNoExtendCommentsAtEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name, lang, input, want string
+	}{
+		{"go", "go", "\t// done|", "\t// done\n\t|"},
+		{"python", "python", "    # done|", "    # done\n    |"},
+		{"lua", "lua", "-- done|", "-- done\n|"},
+		{"trailing spaces", "go", "// done|  ", "// done\n|  "},
+		{"selected tail", "go", "\t// done[ with more]", "\t// done\n\t|"},
+		{"split line comment", "go", "\t// call(|)", "\t// call(\n\t// |)"},
+		{"split trailing comment", "python", "if x: # note|more", "if x: # note\n    # |more"},
+		{"trailing comment at end", "go", "\tif x { // done|", "\tif x { // done\n\t\t|"},
+		{"code between braces", "go", "func main() {|}", "func main() {\n\t|\n}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ct := newEditorTest(t, tc.lang, tc.input)
+			ct.st.NoExtendCommentsAtEnd = true
+			ct.tt.Frame()
+			ct.key(0, ui.KeyEnter)
+			ct.want(tc.want)
+		})
+	}
+}
+
+func TestCodeEditorNewlineNoExtendCommentsAtEndMultipleCarets(t *testing.T) {
+	const input = "\t// first|\n\t// cal|l()\n\tif x {|}"
+	const want = "\t// first\n\t|\n\t// cal\n\t// |l()\n\tif x {\n\t\t|\n\t}"
+	ct := newEditorTest(t, "go", input)
+	ct.st.NoExtendCommentsAtEnd = true
+	ct.tt.Frame()
+	ct.st.Run(Newline)
+	ct.want(want)
+	ct.st.Run(Undo)
+	ct.want(input)
+	ct.st.Run(Redo)
+	ct.want(want)
+}
+
 func TestCodeEditorNewlineKeepsClosersInLineComments(t *testing.T) {
 	for _, tc := range []struct {
 		name, lang, input, want string
@@ -740,6 +778,44 @@ func TestCodeEditorMultiCursorPaste(t *testing.T) {
 		dst.tt.SetClipboard(src.tt.Clipboard())
 		dst.key(ui.Cmd, ui.KeyV)
 		dst.want("xa\nb|\nyc\nd|")
+	})
+
+	t.Run("selection-of-copied-text", func(t *testing.T) {
+		// A whole line copied, then the same text copied as a selection,
+		// pastes inline: the clipboard is what was copied last.
+		ct := newEditorTest(t, "", "o|ne\ntwo")
+		ct.key(ui.Cmd, ui.KeyC)
+		ct.st.Select(0, 4) // "one\n"
+		ct.key(ui.Cmd, ui.KeyC)
+		dst := newEditorTest(t, "", "a|b")
+		dst.tt.SetClipboard(ct.tt.Clipboard())
+		dst.key(ui.Cmd, ui.KeyV)
+		dst.want("aone\n|b")
+	})
+
+	t.Run("other-text-of-same-length", func(t *testing.T) {
+		// Text from elsewhere as long as what was copied pastes as itself.
+		src := newEditorTest(t, "", "o|ne\ntwo")
+		src.key(ui.Cmd, ui.KeyC)
+		dst := newEditorTest(t, "", "a|b")
+		dst.tt.SetClipboard("six\n")
+		dst.key(ui.Cmd, ui.KeyV)
+		dst.want("asix\n|b")
+	})
+
+	t.Run("large-whole-line", func(t *testing.T) {
+		big := strings.Repeat("x", 2<<20)
+		src := newEditorTest(t, "", "|"+big)
+		src.key(ui.Cmd, ui.KeyC)
+		if got := src.tt.Clipboard(); got != big+"\n" {
+			t.Fatalf("clipboard len = %d, want %d", len(got), len(big)+1)
+		}
+		dst := newEditorTest(t, "", "a|b")
+		dst.tt.SetClipboard(src.tt.Clipboard())
+		dst.key(ui.Cmd, ui.KeyV)
+		if got, want := written(t, dst.st.Buffer), big+"\nab"; got != want {
+			t.Fatalf("pasted %d bytes, want the line above: %d", len(got), len(want))
+		}
 	})
 }
 

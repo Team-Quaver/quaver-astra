@@ -117,6 +117,26 @@ func (ed *editor) mount(c *ui.Context, st *State, buf *Buffer, opts func() optio
 	return root
 }
 
+// setBuffer switches a mounted editor to buf in place, keeping its
+// elements and moving its watcher to the new buffer.
+func (ed *editor) setBuffer(buf *Buffer) {
+	if ed.view.buf == buf {
+		return
+	}
+	if ed.unwatch != nil {
+		ed.unwatch()
+		ed.unwatch = nil
+	}
+	if ed.view.buf != nil {
+		ed.resetForBuffer()
+	}
+	ed.view.setBuffer(buf)
+	ed.sync()
+	if ed.c != nil && buf != nil {
+		ed.unwatch = buf.watch(ed.watchBuffer)
+	}
+}
+
 // detach lets go of the elements the editor was last made of, as they
 // go: it stops following its buffer and blinking.
 func (ed *editor) detach() {
@@ -166,10 +186,11 @@ func (ed *editor) update() {
 }
 
 // track has a binding reading the editor's text or selections follow
-// them (State.Version, CursorPos, Selections).
+// them (State.Version, CursorPos, Selections). Reading them may notify
+// of the app's edit while the binding runs, a write the graph expects.
 func (ed *editor) track() {
 	if ed.changes == nil {
-		ed.changes = reactive.NewSignal(uint64(0))
+		ed.changes = reactive.NewSignal(uint64(0)).OwnedWrite()
 	}
 	ed.changes.Get()
 }
@@ -714,6 +735,8 @@ func (ed *editor) rowKey(line int, g lineGeometry) uint64 {
 		h.color(s.bar)
 		h.bool(s.stripes)
 		h.str(s.sign)
+		h.color(s.edgeTop)
+		h.color(s.edgeBottom)
 		for _, w := range ed.o.decor.words(line) {
 			h.int(w.start)
 			h.int(w.end)

@@ -25,7 +25,7 @@ ui.Toolbar(func() {
 
 ## 溢出
 
-放不下的控件从最后一个起移入工具栏末端的菜单，菜单位于一个 » 按钮之后，该按钮以应用的语言命名为“More”，只在此时显示。选择菜单项会单击对应的控件：切换按钮的菜单项在打开时处于勾选状态，菜单按钮的菜单项把它的菜单作为子菜单打开，拆分按钮则有两项，分别是它的操作和它的菜单。一组控件（如 `ToggleGroup`）用分隔线隔开。应用用 `Hidden` 隐藏的控件既不在工具栏中，也不在菜单中。工具栏变宽时，控件会回到原处；工具栏单独重新布局，不会重新运行视图。
+放不下的控件从最后一个起移入工具栏末端的菜单，菜单位于一个 » 按钮之后，该按钮以应用的语言命名为“More”，只在此时显示。选择菜单项会单击对应的控件：切换按钮的菜单项在打开时处于勾选状态，菜单按钮的菜单项把它的菜单作为子菜单打开，`MenuBase` 的菜单项在溢出按钮下方打开它的菜单，拆分按钮则有两项，分别是它的操作和它的菜单。一组控件（如 `ToggleGroup`）用分隔线隔开。应用用 `Hidden` 隐藏的控件既不在工具栏中，也不在菜单中。工具栏变宽时，控件会回到原处；工具栏单独重新布局，不会重新运行视图。
 
 ```go
 ui.Toolbar(func() {
@@ -38,6 +38,17 @@ ui.Toolbar(func() {
 	save.Arrow.Menu(func(m *ui.Menu) { m.Item("Save As…").OnClick(app.saveAs) })
 	ui.Button("Share").OnClick(app.share)
 }).Label("Format").Style(s.Width(s.Fill))
+```
+
+属于菜单而不属于工具栏的命令（例如工具栏的次要命令）用 `ui.ToolbarOverflow` 放进菜单，它在工具栏内调用：这些行排在放不下的控件之后，用分隔线隔开，选择时运行它们的 `OnClick`。此时即使所有控件都放得下，溢出按钮也会显示。
+
+```go
+ui.Toolbar(func() {
+	ui.Button("Bold").OnClick(app.bold)
+	ui.ToolbarOverflow(func(m *ui.Menu) {
+		m.Item("Reset layout").OnClick(app.resetLayout)
+	})
+})
 ```
 
 ## 辅助功能

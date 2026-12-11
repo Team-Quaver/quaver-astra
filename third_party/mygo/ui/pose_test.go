@@ -204,3 +204,43 @@ func TestPosePercent(t *testing.T) {
 		t.Errorf("on its way from 45 to 5, the card shows at %v", b.X)
 	}
 }
+
+// OnPointerMove reports coordinates in the element's local box after undoing
+// poses on the element and its ancestors, matching OnPointer.
+func TestOnPointerMoveUnposesTransforms(t *testing.T) {
+	var moved, pressed Point
+	var gotMove, gotPress bool
+	tt := NewTester(func() {
+		Box().Style(style.Position(style.Absolute), style.Left(10), style.Top(20), style.X(40), style.Y(15)).Children(func() {
+			Box().Style(style.Width(80), style.Height(60), style.X(20), style.Y(10), style.Scale(2), style.Origin(0, 0)).
+				OnPointerMove(func(x, y float32) {
+					moved = Point{x, y}
+					gotMove = true
+				}).
+				OnPointer(func(ev PointerEvent) {
+					if ev.Kind == PointerPress {
+						pressed = Point{ev.X, ev.Y}
+						gotPress = true
+					}
+				})
+		})
+	}, 300, 200)
+	// Visual origin is (10+40+20, 20+15+10) = (70, 45); at scale 2 around (0, 0),
+	// local (25, 15) sits at window (120, 75).
+	p := Point{120, 75}
+	tt.MoveTo(p)
+	if !gotMove {
+		t.Fatal("OnPointerMove did not fire over the posed element")
+	}
+	tt.Press(p, 0)
+	tt.Release(p)
+	if !gotPress {
+		t.Fatal("OnPointer did not fire over the posed element")
+	}
+	if math.Abs(float64(moved.X-25)) > 0.01 || math.Abs(float64(moved.Y-15)) > 0.01 {
+		t.Fatalf("OnPointerMove reported %+v, want {25 15}", moved)
+	}
+	if math.Abs(float64(moved.X-pressed.X)) > 0.01 || math.Abs(float64(moved.Y-pressed.Y)) > 0.01 {
+		t.Fatalf("OnPointerMove reported %+v, OnPointer reported %+v", moved, pressed)
+	}
+}

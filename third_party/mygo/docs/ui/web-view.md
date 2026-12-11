@@ -200,9 +200,9 @@ cross-origin iframes keep their keys; browsers have no web views).
 
 When a web view displays a full-height document inside a native
 `ui.ScrollView`, set `WebViewOptions.ScrollToContainer: true` so mouse
-wheel and touchpad scrolling over the page scrolls the native scroll
-container instead (clicks, selection, keyboard and touchpad pinch still
-go to the page):
+wheel, touchpad and single-finger vertical touch scrolling over the page
+scrolls the native scroll container instead (clicks, taps, selection,
+horizontal scrolls, keyboard and pinch zoom still go to the page):
 
 ```go
 article, _ := win.NewWebView(mygo.WebViewOptions{URL: "/article", ScrollToContainer: true})

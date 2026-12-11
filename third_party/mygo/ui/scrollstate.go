@@ -139,6 +139,11 @@ func (t *scrollTracks) sync(presented bool) {
 	for _, s := range t.states {
 		id := s.el.node()
 		if id == 0 || s.el.c.e != e {
+			if id == 0 && s.el.c != nil && s.el.c.e == e {
+				// Its container went: the state, which may outlive the
+				// window, holds it no more (#3373).
+				s.el = Element{}
+			}
 			continue
 		}
 		dup := false
@@ -156,6 +161,18 @@ func (t *scrollTracks) sync(presented bool) {
 	}
 	clear(t.states[len(kept):])
 	t.states = kept
+}
+
+// unbind lets go of the containers of the window's states, as it closes:
+// a state kept beyond the window holds it no more, and keeps where it
+// was, for the next container it is bound to (#3373).
+func (t *scrollTracks) unbind() {
+	for _, s := range t.states {
+		if s.el.c != nil && s.el.c.e == t.e {
+			s.el = Element{}
+		}
+	}
+	t.states = nil
 }
 
 // limits returns how far id scrolls, its offset and how far it goes,

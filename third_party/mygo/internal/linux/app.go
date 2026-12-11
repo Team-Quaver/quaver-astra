@@ -73,6 +73,11 @@ type Backend struct {
 	x11ID func(surface ptr) ptr
 	// compositorDecorates reports a tiling Wayland compositor that
 	// decorates windows itself, and wants no buttons of GTK's (titlebar.go).
+	// Checked lazily (prefersServerDecorations) only when a window or
+	// WindowButtons needs it, and skipped when the compositor does not
+	// advertise org_kde_kwin_server_decoration_manager.
+	hasServerDecoration bool
+	decorationsChecked  bool
 	compositorDecorates bool
 	// onKWin reports KWin under Wayland, which activates a layer surface
 	// that takes the keyboard on demand as it maps (layerMode).
@@ -133,22 +138,29 @@ func (b *Backend) Init(h platform.AppHandler, opts platform.AppOptions) error {
 	if !gtkInitCheck() {
 		return errors.New("mygo: cannot open display (is DISPLAY or WAYLAND_DISPLAY set?)")
 	}
-	// Before any page loads, so that the first already has the desktop's
-	// prefers-color-scheme; Run then applies a source the app set.
-	followSystemScheme(gtkSettingsGetDefault())
 	display := gdkDisplayGetDefault()
 	var x11Type, waylandType func() uintptr
 	b.onX11 = bind(libGDK, &x11Type, "gdk_x11_display_get_type") && gTypeCheckInstanceIsA(display, x11Type()) &&
 		bind(libGDK, &b.x11ID, "gdk_x11_surface_get_xid") && loadXlib(display)
 	b.onWayland = bind(libGDK, &waylandType, "gdk_wayland_display_get_type") && gTypeCheckInstanceIsA(display, waylandType())
+	// Before any page loads, so that the first already has the desktop's
+	// prefers-color-scheme; Run then applies a source the app set.
+	// On Wayland, GTK 4.20+ already populates gtk-interface-color-scheme from
+	// the portal during gtk_init_check, so skip the synchronous D-Bus round-trip
+	// when GTK already knows the scheme (or is already dark).
+	settings := gtkSettingsGetDefault()
+	if scheme := interfaceColorScheme(settings); scheme != colorSchemeDark && !(b.onWayland && scheme != 0) {
+		followSystemScheme(settings)
+	}
 	// KWin prefers them too, but it draws title bars, with buttons where
 	// KDE's layout puts GTK's. It alone offers its title bars' palette.
 	var offers func(display ptr, global *byte) bool
-	b.onKWin = b.onWayland && bind(libGDK, &offers, "gdk_wayland_display_query_registry") &&
-		offers(display, cs("org_kde_kwin_server_decoration_palette_manager"))
-	// GTK has the compositor's default decoration mode once the display is
-	// open, and decides with it which windows it decorates.
-	b.compositorDecorates = b.onWayland && !b.onKWin && serverDecorates()
+	if b.onWayland && bind(libGDK, &offers, "gdk_wayland_display_query_registry") {
+		b.onKWin = offers(display, cs("org_kde_kwin_server_decoration_palette_manager"))
+		b.hasServerDecoration = offers(display, cs("org_kde_kwin_server_decoration_manager"))
+	} else {
+		b.hasServerDecoration = b.onWayland
+	}
 	b.setProgramIdentity()
 	initCallbacks()
 	// Something may have posted while GLib was loading: dispatch it.

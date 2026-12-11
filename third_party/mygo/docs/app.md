@@ -87,7 +87,7 @@ mygo.App.OnActivate(func(hasVisibleWindows bool) {
 - `App.Quit()` closes every window, which `OnClose` listeners can refuse,
   then quits; `OnBeforeQuit` and `OnWillQuit` listeners can cancel it too.
   Cmd+Q, the Quit menu item and Ctrl+C in the terminal (SIGINT and SIGTERM)
-  quit the same way; a second signal exits at once.
+  quit the same way on desktops; a second signal exits at once.
 - When one of them cancels the quit, `OnQuitCanceled` runs: an app that set
   its own quitting state in `OnBeforeQuit` clears it there, or it would go on
   running with that state set. The windows a canceled `OnWillQuit` had
@@ -101,6 +101,11 @@ mygo.App.OnActivate(func(hasVisibleWindows bool) {
   only finishes. Linux tells MyGo of no session end: shutdown, and a
   logout that stops the user's processes, send SIGTERM, which quits like
   `App.Quit()`.
+- On iOS and Android the system ends apps, and a SIGTERM is the system
+  ending the process: it runs what the system's own termination runs (the
+  quit listeners with `SessionEnding` set and the windows' `OnClose`, which
+  can't cancel it, then `OnQuit`), and the process ends by SIGTERM, after
+  at most two seconds should the main thread not get to them.
 - `App.Exit(code)` exits right away, without events.
 - `App.Relaunch()` quits, then starts the app again with the same
   arguments, for example after a setting that needs a restart.
@@ -144,6 +149,17 @@ command lines: a launch meanwhile, such as `Relaunch`'s or an update's,
 waits for it to exit, however long that takes, and then runs. The system
 releases the lock when the process ends, also when it crashes or is killed,
 and the processes the app started don't keep it.
+
+The lock and the socket that carries command lines live in a folder only
+the user can reach. If there is none (another user made it first, say),
+`RequestSingleInstanceLock` logs why and returns true: the app runs without
+the lock. That is also the case in a sandbox of its own user namespace
+without `XDG_RUNTIME_DIR`, where the temporary folder's owner, root, shows
+as `nobody`: nothing tells that another user cannot rename what is in it.
+
+Android and iOS run one instance of an app themselves and hand it later
+launches, whose URLs reach [`OnOpenURL`](#deep-links): there
+`RequestSingleInstanceLock` returns true and takes no lock.
 
 ## Deep links
 
@@ -553,6 +569,49 @@ whatever the `Session` of the options the open handler returns. Custom
 protocols (`mygo.Protocol`) serve the pages of every session, and a web
 view in [native UI](ui/web-view.md) takes a session in its `PageOptions`
 too.
+
+Use `NewSessionWithOptions(SessionOptions{Name: "work", Proxy: proxy})` for a
+persistent proxied session, or set `Ephemeral: true` and omit the name for a
+fresh private session. A nil proxy uses system settings. Supply a
+`SessionProxyConfig` with an HTTP URL containing a numeric IP and explicit
+port, and optional Basic credentials; hostnames are rejected so the proxy
+endpoint cannot be redirected by DNS resolution or rebinding and so proxy auth
+challenges match unambiguously across platforms. Reopening a name with different
+options returns an error. `NewSession(name)` retrieves the existing session with
+its original settings.
+
+- macOS 14 and later configure a Network.framework HTTP CONNECT proxy on the
+  `WKWebsiteDataStore` with direct failover disabled (used for both `http://`
+  and `https://`). Network.framework still bypasses loopback destinations
+  (`127.0.0.1`, `::1`), and `SessionProxyConfig` does not disable WebRTC UDP on
+  macOS; apps enforcing SSRF boundaries must block loopback/WebRTC separately.
+  Older macOS versions and non-desktop platforms return an error matching
+  `errors.ErrUnsupported`.
+- Linux applies WebKitGTK's `WebKitNetworkProxySettings` with an empty ignore
+  list to the session (using `CONNECT` for `https://` and standard absolute-URI
+  HTTP proxy forwarding for `http://`, including loopback `127.0.0.1`) and
+  answers Basic proxy challenges through the web view's `authenticate` signal.
+  `SessionProxyConfig` does not disable WebRTC UDP on Linux. Authenticated
+  proxies on Linux require a libsoup 3 build carrying the CVE-2026-66339 fix
+  (unpatched libsoup sends `Proxy-Authorization` to tunneled HTTPS origins).
+- On Windows, each proxied session gets its own WebView2 environment and browser
+  process, which costs extra memory. It uses `CONNECT` for `https://` and
+  standard HTTP proxy forwarding for `http://`, routes loopback through the
+  proxy (`<-loopback>`), and disables QUIC and non-proxied WebRTC UDP. Its data
+  directory (`WebView2Proxy/<profile>`) is separate from the same name's
+  unproxied storage across app runs. Ephemeral proxied sessions use a disposable
+  directory under `WebView2Proxy` that is removed once WebView2 exits; quitting
+  the app while an ephemeral proxied session is still closing may wait up to
+  1.5 seconds for that cleanup. WebView2 supplies session credentials via CDP
+  `Fetch` for matching HTTP/HTTPS Basic proxy challenges on the page and its
+  auto-attached child targets, once per exchange (WebSocket handshakes reuse
+  cached HTTP/HTTPS credentials, uncached WebSocket-only proxy auth is not
+  intercepted by CDP `Fetch`, and Service Worker `407` challenges fall back to
+  `BasicAuthenticationRequested`). Any data-folder or browser-argument override
+  from environment, process switches, or WebView2 registry policy (including
+  wildcard `*` `AdditionalBrowserArguments` on enterprise-managed machines)
+  prevents proxied environment creation so the proxy cannot be silently
+  bypassed.
 
 `ClearData` takes `SiteDataCookies`, `SiteDataLocalStorage` (with session
 storage), `SiteDataIndexedDB` (with WebSQL), `SiteDataCaches` (the HTTP

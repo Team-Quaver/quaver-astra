@@ -26,3 +26,22 @@ func TestCodeBlockTabs(t *testing.T) {
 		t.Errorf("a tab and a letter are %v wide, 4 spaces and the letter %v", a, b)
 	}
 }
+
+// A hook's TabSize sets the block's tab stops: a tab as wide as two
+// spaces at 2.
+func TestCodeBlockTabSize(t *testing.T) {
+	src := "```js\n  b\n```\n\n```js\n\tb\n```"
+	o := &Options{Theme: &Theme{FontSize: 24}, CodeBlock: func(b *CodeBlockView) {
+		b.TabSize = 2
+		DefaultCodeBlock(b)
+	}}
+	tt := ui.NewTester(func() { View(src, o) }, 600, 400)
+	tab, ok1 := tt.Find("\tb")
+	spaces, ok2 := tt.Find("  b")
+	if !ok1 || !ok2 {
+		t.Fatalf("no code in %q", tt.Texts())
+	}
+	if tab.W != spaces.W {
+		t.Errorf("a tab and a letter are %v wide, 2 spaces and the letter %v", tab.W, spaces.W)
+	}
+}

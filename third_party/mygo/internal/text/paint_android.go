@@ -184,8 +184,13 @@ func (e *paintEngine) appFamilies() []FontFamily {
 // generic ones.
 func (e *paintEngine) systemFamilies() func() []FontFamily { return nil }
 
+// paintFonts are the fonts the engines registered with the host, whose
+// registry is the process's: a System New makes registers the app's fonts
+// again (takeAppFonts), which the host reads, and keeps, once.
+var paintFonts hostFonts
+
 func (e *paintEngine) register(data []byte, family string) error {
-	name, err := mobile.RegisterFont(data, family)
+	name, err := paintFonts.register(data, family, mobile.RegisterFont)
 	if err != nil {
 		return err
 	}

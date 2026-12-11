@@ -269,8 +269,8 @@ func TestStyleTableSweepShortcuts(t *testing.T) {
 // between fields.
 func stylePadding(off uintptr) bool {
 	for _, p := range styleLayout.pads {
-		if uintptr(p.i) == off/8 {
-			return p.keep>>(off%8*8)&0xff == 0
+		if uintptr(p.i) == off/styleWord {
+			return p.keep>>(off%styleWord*8)&0xff == 0
 		}
 	}
 	return false
@@ -293,7 +293,7 @@ func TestComposeOverNothing(t *testing.T) {
 		style.Of(style.Shadow(style.BoxShadow{Y: 2, Blur: 8}), style.Radius(6), style.MinWidth(40), style.NoShrink(true)),
 	} {
 		app := e.styles.styleID(a)
-		if got := e.compose(0, app, 1); got != app {
+		if got := e.compose(0, app, 1, 0); got != app {
 			t.Errorf("%s over nothing is style %d, not the app's %d", describeAttr(a), got, app)
 		}
 	}

@@ -221,6 +221,14 @@ jobs:
       - name: Test without the inspector, as production builds
         if: runner.os == 'Linux'
         run: go test -tags mygo_noinspector ./ui .
+      # 32-bit targets (386, arm) lay styles out with smaller pointers
+      # (internal/styleattr/units32.go): ui starts there, and its styles
+      # merge, intern and hash, on 386, which the runner runs as it is.
+      - name: Test styles on a 32-bit target
+        if: runner.os == 'Linux'
+        env:
+          GOARCH: '386'
+        run: go test -run '^TestStyle' ./ui ./style
       # Runners have no GPU, so go test ./... skipped the Vulkan renderer's
       # tests: MYGO_GPU=1 runs them on Mesa's lavapipe.
       - name: Test the Vulkan renderer on the CPU
@@ -309,6 +317,18 @@ jobs:
           go vet ./...
           # Production builds leave the inspector of native UI out.
           go vet -tags mygo_noinspector ./...
+      # Native-UI-only apps on macOS and Linux can leave the web view out.
+      - name: Build without a webview
+        if: matrix.goos == 'darwin' || matrix.goos == 'linux'
+        env:
+          GOOS: ${{ matrix.goos }}
+        run: |
+          go vet -tags mygo_nowebview ./internal/$GOOS/... . ./ui/...
+          go build -tags mygo_nowebview -o "$RUNNER_TEMP/nowebview" ./examples/counter-native
+          if grep -qaE 'WebKit\.framework|libwebkitgtk|libjavascriptcoregtk' "$RUNNER_TEMP/nowebview"; then
+            echo "a mygo_nowebview build still loads the web engine" >&2
+            exit 1
+          fi
       # Native-UI-only Windows apps can leave WebView2 out, with the
       # strings antivirus heuristics flag.
       - name: Build without WebView2

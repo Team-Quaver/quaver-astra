@@ -60,6 +60,13 @@ ui.Column().DragWindow().Style(s.Dynamic(func() s.Attr {
 })
 ```
 
+`b.ControlsLeft` is how far from the left edge the controls on the left
+start (the close button of the traffic lights on macOS), and
+`b.ControlsRight` how far from the right edge those on the right end (0 on
+Windows, where they reach it). On macOS, where `b.Left` ends at the zoom
+button, a sidebar under the traffic lights `b.Left + b.ControlsLeft` wide
+leaves as much room after them as before.
+
 In a `Frameless` window, `DragWindow` moves the window and double-clicking
 maximizes it. To handle double-clicks yourself while keeping window
 dragging — for example, creating a new item when double-clicking empty
@@ -237,17 +244,20 @@ are disposed and its nodes and GPU resources are released.
 
 ## No webview
 
-An app whose windows all use native UI needs no webview: on Linux it
-needs only GTK 4 (not WebKitGTK), and on Windows no WebView2 Runtime.
+An app whose windows all use native UI needs no webview: MyGo opens the
+web engine only when the first page or web view needs it, so on macOS
+MyGo never opens WebKit, on Linux the app needs only GTK 4 (not
+WebKitGTK), and on Windows no WebView2 Runtime.
 
-On Windows, the build tag `mygo_nowebview` omits WebView2 loader code and
-strings from the binary (~500 KB smaller):
+The build tag `mygo_nowebview` says so in the binary, on macOS, Linux
+and Windows: the code that loads the web engine is left out (on Windows,
+WebView2's loader code and strings, ~500 KB smaller):
 
 ```sh
-GOFLAGS=-tags=mygo_nowebview go tool mygo build -platform windows/amd64
+GOFLAGS=-tags=mygo_nowebview go tool mygo build
 GOOS=windows go build -tags mygo_nowebview .
 ```
 
 With `mygo_nowebview`, `NewWindow` panics for webview windows (without
 `Content`), `Window.NewWebView` returns an error, `WebViewAvailable`
-returns false, and cookie calls fail. Other platforms ignore the tag.
+returns false, and cookie and browsing-data calls fail.

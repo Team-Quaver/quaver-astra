@@ -900,7 +900,7 @@ mygo native call modules/language Analyzer.DetectLanguage '{"text": "Bonjour"}'
 
 它不接受 `ctx` 参数：它会自行创建上下文，并由 `-timeout` 限制时长。回调会打印各自的调用。
 
-`mygo native` 的每个命令都在 [CLI 参考](cli.md#mygo-native)中。`mygo native new` 写入模块的 `AGENTS.md` 说明了这些内容；`mygo install-skills` 会安装一个教 agent 编写原生模块的 skill。
+`mygo native` 的每个命令都在 [CLI 参考](cli.md#mygo-native)中。`mygo native new` 写入模块的 `AGENTS.md` 说明了这些内容；`mygo skills get native-modules` 会打印一份教 agent 编写原生模块的指南。
 
 ## 从网页中使用它
 

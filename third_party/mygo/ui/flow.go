@@ -308,6 +308,17 @@ func (d *dynamic) run(fn func()) {
 	}
 }
 
+// kept returns the element that keeps what is made in id: the Dynamic's
+// own group for the group it builds a later run in aside, which goes once
+// the run went through, as a shortcut or a layer made in the run belongs
+// to it as it does in the first run.
+func (e *engine) kept(id nodeID) nodeID {
+	if id != 0 && id == e.building {
+		return e.replacing
+	}
+	return id
+}
+
 // replaced reports whether id is in what a Dynamic making its elements
 // anew replaces: it leaves once the run went through.
 func (e *engine) replaced(id nodeID) bool {
@@ -450,6 +461,12 @@ func makeRow[T any](e *engine, r *forRow[T], fn func()) {
 	ok = true
 }
 
+// rowsPlaced hears a For settle its rows, which came, went or moved, with
+// its group: what numbers elements by their places follows them, as a row
+// of tabs does (choiceBase), the first of which sets it, so that apps
+// without one link none of it.
+var rowsPlaced func(e *engine, id nodeID)
+
 // For makes a row of elements for each item, with row, keyed by key: when
 // the items change, the rows of the keys that stay are kept, moved where
 // their items went, those of keys that went go, and rows are made for the
@@ -465,7 +482,7 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 	group := c.group()
 	id := group.id
 	e := c.e
-	rows := map[K]*forRow[T]{}
+	var rows map[K]*forRow[T]
 	// leaving are the rows whose keys went, on their way out: one comes
 	// back, from where it is, if its key does.
 	var leaving map[K]*forRow[T]
@@ -494,17 +511,22 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 		r.group = e.alloc(kindGroup)
 		r.gen = e.n(r.group).gen
 		e.insert(id, r.group, 0)
-		e.x(r.group).key = k
+		e.setNodeKey(r.group, k)
 		makeRow(e, r, func() { c.in(r.group, 0, func() { row(item) }) })
 		return r
 	}
 	// depart makes r go, after its Exit if it has one, reporting whether
 	// it is on its way out.
 	depart := func(r *forRow[T]) bool {
-		e.x(r.group).owner = r.owner
-		return e.depart(r.group)
+		if e.motion != nil && (e.hasExit || e.matches != nil) {
+			e.x(r.group).owner = r.owner
+			return e.motion.leave(e, r.group)
+		}
+		e.remove(r.group)
+		r.owner.Dispose()
+		return false
 	}
-	seen := map[K]bool{}
+	var seen map[K]bool
 	update := func(list []T) {
 		if len(list) == 0 && len(rows) > 0 && !e.hasExit && e.matches == nil && len(leaving) == 0 && len(odd) == 0 && len(oddLeaving) == 0 {
 			// Fast bulk clear: detach all row groups from id once and
@@ -523,8 +545,8 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 				k = next
 			}
 			for _, r := range rows {
-				e.x(r.group).owner = r.owner
 				e.retire(r.group)
+				r.owner.Dispose()
 			}
 			if e.inline != nil {
 				e.inline.moved(id)
@@ -533,7 +555,18 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 			e.mark(id, dirtyLayout|dirtyPaint|dirtyAccess)
 			return
 		}
-		clear(seen)
+		if len(list) > 0 {
+			if rows == nil {
+				rows = make(map[K]*forRow[T], len(list))
+			}
+			if seen == nil {
+				seen = make(map[K]bool, len(list))
+			} else {
+				clear(seen)
+			}
+		} else {
+			clear(seen)
+		}
 		// Made or kept, in order.
 		order := make([]*forRow[T], 0, len(list))
 		var kept []*forRow[T]
@@ -623,6 +656,9 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 				e.insert(id, g, before)
 			}
 			before = g
+		}
+		if rowsPlaced != nil {
+			rowsPlaced(e, id)
 		}
 	}
 	// Once the group went, the rows' bindings go with what updates them.

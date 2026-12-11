@@ -432,7 +432,7 @@ cat "$file"
 	if out, err := exec.Command("sh", script).CombinedOutput(); err == nil || !strings.Contains(string(out), "no release of My App is published") {
 		t.Errorf("without a release, install.sh printed %v:\n%s", err, out)
 	}
-	page(rel("cli-v2.0.0", false, false), rel("desktop-v1.2.0", true, false), rel("desktop-v1.2.0-beta.1", false, true),
+	page(rel("cli-v2.0.0", false, false), rel("desktop-v-cli-2.0.0", false, false), rel("desktop-v1.2.0", true, false), rel("desktop-v1.2.0-beta.1", false, true),
 		rel("desktop-v1.1.0", false, false), rel("desktop-v1.0.0", false, false))
 	out, err := exec.Command("sh", script).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "Downloading My App 1.1.0") {
@@ -599,11 +599,18 @@ func TestInstallScriptMacOS(t *testing.T) {
 	settings := filepath.Join(home, "Library", "Application Support", c.Identifier, "settings.json")
 	os.MkdirAll(filepath.Dir(settings), 0o755)
 	os.WriteFile(settings, []byte("{}"), 0o644)
+	// as an update left it before its first start, and one moved aside
+	previous := filepath.Join(filepath.Dir(app), "."+filepath.Base(app)+".previous")
+	os.MkdirAll(filepath.Join(previous, filepath.Base(app), "Contents"), 0o755)
+	os.MkdirAll(previous+".old-1", 0o755)
 	if out, err := run("--uninstall"); err != nil || !strings.Contains(out, "Uninstalled My App. Its settings and data are still in place.") {
 		t.Errorf("install.sh --uninstall: %v\n%s", err, out)
 	}
 	if _, err := os.Stat(app); err == nil {
 		t.Error("the app is still there")
+	}
+	if left, _ := filepath.Glob(previous + "*"); len(left) > 0 {
+		t.Errorf("the previous version is still there: %q", left)
 	}
 	if _, err := os.Stat(settings); err != nil {
 		t.Error(err)

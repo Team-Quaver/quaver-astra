@@ -76,9 +76,11 @@ func TestFrameLatencyTokens(t *testing.T) {
 // wait on the object timed out, as it does while the window shows
 // nowhere, takes no token and does not wait for one again on the main
 // thread, which would stall it a whole timeout more for each such frame.
+// The object, signaled before the present, tells whether it waited: a wait
+// takes the object's count, which stays for none.
 func TestLapsedWaitPresentsAtOnce(t *testing.T) {
 	defer func(ms uintptr) { latencyTimeout = ms }(latencyTimeout)
-	latencyTimeout = 400
+	latencyTimeout = 20
 	h, _, err := procCreateSemaphore.Call(0, 0, 8, 0)
 	if h == 0 {
 		t.Fatal(err)
@@ -89,13 +91,13 @@ func TestLapsedWaitPresentsAtOnce(t *testing.T) {
 	woke := make(chan struct{}, 1)
 	l.waitThen(func() { woke <- struct{}{} })
 	wait.For(t, "the wait's timeout", woke)
-	start := time.Now()
+	procReleaseSemaphore.Call(h, 1, 0)
 	l.take()
-	if d := time.Since(start); d >= 200*time.Millisecond {
-		t.Fatalf("the present waited %v again after a lapsed wait", d)
-	}
 	if l.token || l.lapsed {
 		t.Fatalf("after the present: token %v, lapsed %v", l.token, l.lapsed)
+	}
+	if !l.waitObject(0) {
+		t.Fatal("the present waited on the object again after a lapsed wait")
 	}
 	// The next present that the screen has room for takes its token as
 	// before.

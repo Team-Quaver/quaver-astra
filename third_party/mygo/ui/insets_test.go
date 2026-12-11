@@ -66,3 +66,69 @@ func TestSafeArea(t *testing.T) {
 		t.Errorf("SafeArea did not follow: %+v", safe)
 	}
 }
+
+type titleScrollHost struct {
+	*testHost
+	scrolls []float64
+}
+
+func (h *titleScrollHost) TitleScrolls() bool { return true }
+
+func (h *titleScrollHost) SetTitleScroll(y float64) {
+	h.scrolls = append(h.scrolls, y)
+}
+
+func TestTitleScrollAndExtendUnderTop(t *testing.T) {
+	more := NewSignal(false)
+	tt := NewTester(func() {
+		ScrollView().Label("list").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			Box().Label("first").Style(style.Height(60), style.NoShrink(true))
+			Box().Style(style.Height(1000), style.NoShrink(true))
+			Show(more, func() { Box().Style(style.Height(80), style.NoShrink(true)) })
+		})
+	}, 300, 600)
+	h := &titleScrollHost{testHost: tt.h}
+	tt.e.host = h
+	tt.e.enableTouch()
+
+	tt.SetInsets(148, 0, 34, 0)
+	tt.Frame()
+
+	list := box(t, tt, "list")
+	if list.Y != 0 || list.H != 600 {
+		t.Fatalf("list box = %+v, want Y=0 H=600", list)
+	}
+	first := box(t, tt, "first")
+	if first.Y != 148 {
+		t.Fatalf("first child starts at Y=%v, want 148 (under top inset)", first.Y)
+	}
+	id := tt.find("list")
+	x := tt.e.ext[id]
+	if want := float32(1060 + 148 + 34); x.contentH != want {
+		t.Fatalf("contentH = %v, want %v", x.contentH, want)
+	}
+	if len(h.scrolls) == 0 || h.scrolls[len(h.scrolls)-1] != 0 {
+		t.Fatalf("initial title scrolls = %v, want 0", h.scrolls)
+	}
+
+	tt.Scroll(Point{X: 150, Y: 300}, 0, 120)
+	tt.Frame()
+	if got := h.scrolls[len(h.scrolls)-1]; got != 120 {
+		t.Fatalf("after scroll down, last SetTitleScroll = %v, want 120", got)
+	}
+	if first := box(t, tt, "first"); first.Y != 28 {
+		t.Fatalf("after scroll 120, first child Y = %v, want 28 (under translucent bar)", first.Y)
+	}
+
+	more.Set(true)
+	tt.Frame()
+	if list := box(t, tt, "list"); list.Y != 0 || list.H != 600 {
+		t.Fatalf("after relayout, list box = %+v, want Y=0 H=600", list)
+	}
+
+	tt.Scroll(Point{X: 150, Y: 300}, 0, -120)
+	tt.Frame()
+	if got := h.scrolls[len(h.scrolls)-1]; got != 0 {
+		t.Fatalf("after scroll back to top, last SetTitleScroll = %v, want 0", got)
+	}
+}

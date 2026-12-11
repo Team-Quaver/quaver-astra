@@ -528,7 +528,10 @@ func TestScaledTextGrowsWithScale(t *testing.T) {
 			t.Errorf("at %.3f, while scaling, the glyphs are drawn %v times their size, want their bucket's rest", scale, r)
 		}
 		moving = h
-		tt.Frame() // at rest: at the scale itself
+		tt.Frame() // at rest: at the scale itself, its baselines settling
+		for tt.FrameRequested() {
+			tt.Frame()
+		}
 		if ops := glyphOps(tt.scene()); len(ops) != 1 || ops[0].Transform.Set {
 			t.Errorf("at %.3f, at rest, glyphs drawn as %+v, want them on the frame's pixels", scale, ops)
 		}

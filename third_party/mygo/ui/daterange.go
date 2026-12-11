@@ -61,9 +61,9 @@ func rangeLooks() *rangeLook {
 			arrows: style.Of(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Direction(style.Horizontal), style.Justify(style.SpaceBetween)),
 			slot:   style.Of(style.Width(32), style.Height(28), style.NoShrink(true)),
 			cell:   style.Of(style.Width(32), style.Height(28)),
-			hover: style.Of(style.Width(32), style.Height(28), style.Radius(6),
+			hover: style.Of(style.Width(32), style.Height(28), themedRadius(6),
 				style.Hover(style.Background(style.Palette.SurfaceHover))),
-			mark: style.Of(style.Width(32), style.Height(28), style.Radius(6), style.Align(style.Center), style.Justify(style.Center)),
+			mark: style.Of(style.Width(32), style.Height(28), themedRadius(6), style.Align(style.Center), style.Justify(style.Center)),
 		}
 	})
 }

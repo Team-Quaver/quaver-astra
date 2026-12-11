@@ -155,7 +155,7 @@ func TestMenuBaseGroupAccessibility(t *testing.T) {
 	tt := NewTester(a.view, 400, 400)
 	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
 	tree := tt.Access()
-	menu := accessNode(t, tree, platform.RoleMenu, "")
+	menu := accessNode(t, tree, platform.RoleMenu, "Account")
 	group := accessNode(t, tree, platform.RoleGroup, "Theme")
 	if tree.Nodes[group.Parent].ID != menu.ID {
 		t.Errorf("the group is not in the menu: %+v", group)

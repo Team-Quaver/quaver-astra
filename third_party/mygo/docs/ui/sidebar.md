@@ -34,6 +34,17 @@ ui.Sidebar(mailbox, func() {
   `title` while `open` is true. Clicking the title toggles `open`, and a
   chevron appears on hover. Pass `nil` for `open` to keep the section
   always open.
+- `ui.SidebarSectionWith(title, open, opts, fn)` is `SidebarSection` with
+  options: `opts.Action` puts a small button beside the title, as the `+`
+  by which Mail adds a mailbox. Its click runs `OnClick` and leaves the
+  section as it was; `Label` names it for assistive technology and its
+  tooltip.
+
+  ```go
+  ui.SidebarSectionWith("Feeds", nil, ui.SidebarSectionOptions{
+  	Action: &ui.SidebarAction{Icon: plusIcon, Label: "New Feed", OnClick: newFeed},
+  }, func() { ... })
+  ```
 
 ## Choosing
 

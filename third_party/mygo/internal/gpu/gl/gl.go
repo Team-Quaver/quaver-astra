@@ -547,9 +547,6 @@ func (r *Renderer) syncAtlas(t *texture, a *scene.Atlas, internal int32, format 
 }
 
 func (r *Renderer) imageTexture(img *scene.Image) uintptr {
-	if img.W > r.maxSize || img.H > r.maxSize {
-		return 0
-	}
 	if img.Scene != nil {
 		// A canvas, drawn before the scene showing it.
 		if c := r.canvases[img.ID()]; c != nil {
@@ -557,9 +554,13 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 		}
 		return 0
 	}
-	if s := img.Surface; s != nil && s.Format == scene.SurfaceNV12 && s.Planes[1].Pix != nil {
+	s := img.Surface
+	planes, native := s != nil && s.Format == scene.SurfaceNV12 && s.Planes[1].Pix != nil, s != nil && s.Native != 0
+	if (planes || native) && (img.W > r.maxSize || img.H > r.maxSize) {
+		return 0 // a frame of video larger than textures can be
+	} else if planes {
 		return r.planesTexture(img, s)
-	} else if s != nil && s.Native != 0 {
+	} else if native {
 		return r.elementTexture(img, s)
 	}
 	t := r.images[img.ID()]
@@ -570,26 +571,28 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 		delete(r.images, img.ID())
 		t = nil
 	}
+	// An image larger than textures can be goes to a smaller one.
+	w, h := gpu.TextureSize(img.W, img.H, r.maxSize)
 	if t == nil {
-		pix := img.Pixels()
+		pix := gpu.TexturePixels(img, w, h)
 		if pix == nil {
 			return 0
 		}
-		t = &texture{tex: newTexture(glRGBA8, glRGBA, img.W, img.H, pix, img.W*4), w: img.W, h: img.H, ver: img.Version()}
+		t = &texture{tex: newTexture(glRGBA8, glRGBA, w, h, pix, w*4), w: w, h: h, ver: img.Version()}
 		r.images[img.ID()] = t
 		img.Uploaded()
-	} else if t.w != img.W || t.h != img.H {
-		if pix := img.Pixels(); pix != nil {
+	} else if t.w != w || t.h != h {
+		if pix := gpu.TexturePixels(img, w, h); pix != nil {
 			glDeleteTextures(1, &t.tex)
-			t.tex = newTexture(glRGBA8, glRGBA, img.W, img.H, pix, img.W*4)
-			t.w, t.h, t.ver = img.W, img.H, img.Version()
+			t.tex = newTexture(glRGBA8, glRGBA, w, h, pix, w*4)
+			t.w, t.h, t.ver = w, h, img.Version()
 			img.Uploaded()
 		}
 	} else if t.ver != img.Version() {
-		if pix := img.Pixels(); pix != nil {
+		if pix := gpu.TexturePixels(img, w, h); pix != nil {
 			glBindTexture(glTexture2D, t.tex)
-			unpack(img.W*4, glRGBA8)
-			glTexSubImage2D(glTexture2D, 0, 0, 0, int32(img.W), int32(img.H), glRGBA, glUnsignedByte, unsafe.Pointer(&pix[0]))
+			unpack(w*4, glRGBA8)
+			glTexSubImage2D(glTexture2D, 0, 0, 0, int32(w), int32(h), glRGBA, glUnsignedByte, unsafe.Pointer(&pix[0]))
 			unpackReset()
 			t.ver = img.Version()
 			img.Uploaded()
@@ -1133,6 +1136,9 @@ func (t *target) release() {
 // rows go down as an image's, as internal/raster computes it, and returns
 // it, or 0. It leaves the framebuffer bound as it was.
 func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
+	if img.W > r.maxSize || img.H > r.maxSize {
+		return 0 // its texture is smaller than bk's pixels say
+	}
 	src := uint32(r.imageTexture(img))
 	w, h := bk.Size()
 	if src == 0 || w <= 0 || h <= 0 || w > r.maxSize || h > r.maxSize {

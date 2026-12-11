@@ -35,8 +35,11 @@ const (
 // wrapFont is what wrapping keeps for a font.
 type wrapFont struct {
 	// space is the advance of a space with nothing after it, which a space
-	// ending a line has; spaceKnown tells that it was measured.
+	// ending a line has; midSpace is its unkerned advance inside a line
+	// (which Pango rounds differently from a line-ending space); spaceKnown
+	// tells that they were measured.
 	space      float32
+	midSpace   float32
 	spaceKnown bool
 	// lines is how many texts were wrapped, checked how many of them the
 	// system agreed with, and disagreed that it did not with one.

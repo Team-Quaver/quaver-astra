@@ -65,6 +65,47 @@ func TestContentWindowCloakedUntilFirstFrame(t *testing.T) {
 	}
 }
 
+// TestContentWindowShowsFrameDrawnHidden checks that a window of native UI
+// made hidden, whose first frame was drawn in memory, as it may be while
+// the GPU renderer's device is made, shows that frame as it shows: GDI
+// draws nothing in a hidden window, and the window showed white until the
+// next WM_PAINT drew a frame (#3232).
+func TestContentWindowShowsFrameDrawnHidden(t *testing.T) {
+	t.Setenv("MYGO_GPU", "0") // every frame drawn in memory
+	var w *mygo.Window
+	var ready atomic.Bool
+	mygo.RunOnMain(func() {
+		w = newWindow(t, mygo.WindowOptions{Hidden: true, Width: 320, Height: 240, Content: ui.View(func() {
+			setBackground(style.RGB(30, 30, 30))
+		})})
+		w.OnReadyToShow(func() { ready.Store(true) })
+	})
+	eventually(t, "ready to show", ready.Load)
+	if c, drawn := cloaked(w); !c || !drawn {
+		t.Fatalf("hidden after its first frame: cloaked %v, drawn %v", c, drawn)
+	}
+	var c bool
+	var off string
+	var ok bool
+	mygo.RunOnMain(func() {
+		// What DWM shows of the window once Show returns, before any
+		// WM_PAINT.
+		w.Show()
+		c, _ = win.TestCloaked(w.NativeHandle())
+		off, ok = win.TestSurfacePixels(w.NativeHandle())
+	})
+	switch {
+	case !ok:
+		t.Fatal("cannot read the window's pixels")
+	case !c && off != "":
+		t.Fatalf("shown without its first frame: %s, not the background #1e1e1e", off)
+	}
+	eventually(t, "the window uncloaked with its first frame", func() bool { return firstFrameRevealed(w) })
+	if !w.IsVisible() {
+		t.Error("not visible")
+	}
+}
+
 // firstFrameRevealed reports whether w, whose first frame was drawn, is
 // out of DWM's cloak: shown, it showed its frame.
 func firstFrameRevealed(w *mygo.Window) bool {

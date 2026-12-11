@@ -6,6 +6,8 @@ import (
 	"slices"
 
 	"github.com/ebitengine/purego/objc"
+
+	"github.com/egoist/mygo/internal/platform"
 )
 
 // A window with a Parent stays above it by being ordered there, not
@@ -347,10 +349,24 @@ func orderWindowRelativeTo(className string) func(self id, cmd objc.SEL, place, 
 	return func(self id, cmd objc.SEL, place, other int) {
 		sendSuper(self, className, cmd, uintptr(place), uintptr(other))
 		const out = 0 // NSWindowOut
-		if b := theBackend; b != nil && place != out && !b.orderingChildren {
-			if w := b.byNSWindow[self]; w != nil {
-				w.orderChildrenLater()
+		b := theBackend
+		if b == nil || place == out {
+			return
+		}
+		w := b.byNSWindow[self]
+		if w == nil {
+			return
+		}
+		if w.orderedOut {
+			// Shown again after Hide. A window that AppKit had not told
+			// out of sight yet shows now; else it tells as it shows.
+			w.orderedOut = false
+			if s := w.surface; s != nil && s.visible() {
+				s.send(platform.SurfaceEvent{Kind: platform.SurfaceShown})
 			}
+		}
+		if !b.orderingChildren {
+			w.orderChildrenLater()
 		}
 	}
 }

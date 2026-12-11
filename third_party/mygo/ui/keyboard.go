@@ -4,9 +4,13 @@ import "github.com/egoist/mygo/internal/platform"
 
 // What an on-screen keyboard shows for a text input, as a phone's: its
 // keys, its return key, how it capitalizes and corrects, and what the
-// system offers to fill in. Desktops' keyboards ignore them.
+// system offers to fill in. macOS and Windows also use ASCII keyboard
+// kinds to start an input in alphanumeric mode and restore the user's
+// input mode on blur.
 type (
-	// KeyboardKind is the keys an on-screen keyboard shows.
+	// KeyboardKind is the keys an on-screen keyboard shows. Its method is:
+	//
+	//	ASCII() bool // whether the kind starts in alphanumeric mode on macOS and Windows
 	KeyboardKind = platform.KeyboardKind
 	// ReturnKeyKind is what its return key says.
 	ReturnKeyKind = platform.ReturnKeyKind
@@ -25,6 +29,8 @@ const (
 	KeyboardPhone   = platform.KeyboardPhone
 	KeyboardURL     = platform.KeyboardURL
 	KeyboardSearch  = platform.KeyboardSearch
+	// KeyboardASCII requests a keyboard capable of entering ASCII characters.
+	KeyboardASCII = platform.KeyboardASCII
 
 	ReturnDefault = platform.ReturnDefault
 	ReturnDone    = platform.ReturnDone
@@ -60,7 +66,10 @@ func (ed *textEdit) textTraits() platform.TextTraits {
 }
 
 // Keyboard sets the keys an on-screen keyboard shows for the input, as
-// an email address's or a number's.
+// an email address's or a number's. On macOS and Windows, KeyboardASCII,
+// KeyboardEmail, KeyboardURL, KeyboardNumber, KeyboardDecimal and
+// KeyboardPhone start in alphanumeric mode with the input method available.
+// The user's input mode is restored on blur.
 func (t *TextInputElement) Keyboard(k KeyboardKind) *TextInputElement {
 	t.ed.traits.Keyboard = k
 	return t
@@ -91,7 +100,9 @@ func (t *TextInputElement) Autofill(k AutofillKind) *TextInputElement {
 	return t
 }
 
-// Keyboard sets the keys an on-screen keyboard shows for the area.
+// Keyboard sets the keys an on-screen keyboard shows for the area, and
+// chooses the initial input mode on macOS and Windows as
+// [TextInputElement.Keyboard] does.
 func (t *TextAreaElement) Keyboard(k KeyboardKind) *TextAreaElement {
 	t.ed.traits.Keyboard = k
 	return t

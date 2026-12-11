@@ -553,6 +553,7 @@ func (w *window) installShortcuts(list []shortcut) {
 		}
 	}
 	w.roleKeys = map[[2]uint32]ptr{}
+	w.rolePlaces = map[rolePlace]ptr{}
 	if len(list) == 0 {
 		return
 	}
@@ -569,6 +570,9 @@ func (w *window) installShortcuts(list []shortcut) {
 		if s.role && w.surface != nil {
 			c, phase = &w.roleShortcuts, 2 // GTK_PHASE_BUBBLE
 			w.roleKeys[[2]uint32{gdkKeyvalToLower(s.key), s.mods}] = s.action
+			if k := keyvalKey(s.key); k != platform.KeyUnknown {
+				w.rolePlaces[rolePlace{k, s.mods}] = s.action
+			}
 		}
 		if *c == 0 {
 			*c = controller(phase)
@@ -577,14 +581,37 @@ func (w *window) installShortcuts(list []shortcut) {
 	}
 }
 
-// roleKey runs the item with a role whose shortcut a key is, which a web
-// view under native UI left unhandled, and reports whether there was one.
-func (w *window) roleKey(keyval, state uint32) bool {
-	key, ok := w.roleKeys[[2]uint32{gdkKeyvalToLower(keyval), state & modifierMask}]
+// rolePlace is a shortcut by the place of its key on a US keyboard.
+type rolePlace struct {
+	key  platform.Key
+	mods uint32
+}
+
+// roleKey runs the item with a role whose shortcut a key is, which the
+// content or a web view under it left unhandled, and reports whether
+// there was one.
+func (w *window) roleKey(keyval, keycode, state uint32) bool {
+	key, ok := w.roleAction(keyval, keycode, state)
 	if !ok {
 		return false
 	}
 	return shortcutActivated(key)
+}
+
+// roleAction finds the action of the item with a role whose shortcut a
+// key is: by what the key types, or by its place where the layout types
+// no US key, as S on a Cyrillic layout, as the content's shortcuts take it
+// (platform.KeyByPosition).
+func (w *window) roleAction(keyval, keycode, state uint32) (ptr, bool) {
+	if key, ok := w.roleKeys[[2]uint32{gdkKeyvalToLower(keyval), state & modifierMask}]; ok {
+		return key, true
+	}
+	physical := physicalKey(keycode)
+	if !platform.KeyByPosition(keyvalKey(keyval), physical, gdkMods(state)) {
+		return 0, false
+	}
+	key, ok := w.rolePlaces[rolePlace{physical, state & modifierMask}]
+	return key, ok
 }
 
 var gdkKeyNames = map[string]string{

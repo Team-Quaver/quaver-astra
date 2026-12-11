@@ -133,7 +133,7 @@ knob.Draw(func(p *ui.Painter, r ui.Rect) {
 
 以自己的外观（如边框）代替焦点环来表示键盘焦点的控件，关闭焦点环，并在样式中给出 `FocusVisible` 样式：`.FocusRing(false).Style(s.FocusVisible(s.BorderColor(s.Palette.Focus)))`。
 
-禁用的元素连同其内部的元素以一半的不透明度显示，除非它的 `Disabled` 样式自己设置了不透明度（主题的 `DisableAutoDimming` 对所有元素关闭这一点）；它内部的元素也被禁用，并应用它们的 `Disabled` 样式。`DimDisabled(false)` 让它保持不透明，供以自己的外观表示禁用的控件使用。
+禁用的元素连同其内部的元素以一半的不透明度显示（或主题的 `DisabledOpacity` 给出的比例，例如设计系统的 0.64），除非它的 `Disabled` 样式自己设置了不透明度（主题的 `DisableAutoDimming` 对所有元素关闭这一点）；它内部的元素也被禁用，并应用它们的 `Disabled` 样式。`DimDisabled(false)` 让它保持不透明，供以自己的外观表示禁用的控件使用。
 
 ## 无外观的基础
 
@@ -153,7 +153,7 @@ ui.ButtonBase().Label("Close").OnClick(close).
 | `CheckboxBase(checked)`、`CheckboxStateBase(state)`、`SwitchBase(on)` | 方框，打开时为 `Checked`；`CheckboxStateBase` 可以是混合状态（`CheckOff`、`CheckOn`、`CheckMixed`） |
 | `SliderBase(value, lo, hi, options)` | 滑块，由指针和按键设置，横向或竖直向上（`SliderOptions{Orientation, Step, LargeStep}`）；根据 `value` 绘制它 |
 | `TextInputBase(value)`、`TextAreaBase(value)` | 文本框，编辑方式与 `TextInput` 和 `TextArea` 相同 |
-| `TabsBase(selected)` | `List`，以及每个标签页的 `Tab()` |
+| `TabsBase(selected)` | `List`，以及每个标签页的 `Tab()`；`Reorder(move)` 和 `OnClose(close)` 让用户拖动和关闭标签页，每个标签页中可放一个 `CloseButton()` |
 | `SegmentedBase(selected)` | `Group`，以及每个分段的 `Segment()` |
 | `CollapsibleBase(open)` | `Trigger`，以及 `Panel(fn)` |
 | `AccordionBase()` | `Root`，以及每个分区的 `Item(open)`，含其 `Trigger` 和 `Panel` |
@@ -162,6 +162,8 @@ ui.ButtonBase().Label("Close").OnClick(close).
 | `SelectBase(selected)` | `Trigger`，以及带 `Item(value)` 的 `Popup(fn)` |
 | `ComboboxBase(text)` | `Input`，以及带 `Item(value)` 和 `Empty(fn)` 的 `Popup(fn)`（见[组合框](combobox.md#无外观)） |
 | `PopoverBase(anchor, open, fn)`、`DialogBase(open, fn)`、`TooltipBase(anchor, text, fn)`、`PreviewCardBase(trigger, fn)`、`ToastViewportBase(viewport, toast)` | 见[浮层](overlays.md#无外观的浮层) |
+
+`Element.MenuBase(open)` 可以把应用构建的元素（如拆分按钮的箭头）变成菜单按钮，得到同样的组成部分，并保留它自己的外观。
 
 状态通过样式显示：选中的标签页、勾选的方框或选中的选项为 `Checked`，菜单或选择器中高亮的项为 `Focused`，组合框中高亮的选项为 `Checked`（焦点留在其文本框中），无法使用的为 `Disabled`。
 

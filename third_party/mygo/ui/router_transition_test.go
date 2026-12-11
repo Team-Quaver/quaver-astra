@@ -114,6 +114,102 @@ func TestRouterFades(t *testing.T) {
 	}
 }
 
+// TestRouterTransitionStopsMidFlight settles a slide when its transition is
+// turned off, animations are disabled, or the desktop asks for less motion.
+// A fade is not motion and keeps going.
+func TestRouterTransitionStopsMidFlight(t *testing.T) {
+	for _, mode := range []string{"none", "disabled", "reduced motion"} {
+		t.Run(mode, func(t *testing.T) {
+			r := NewRouter("/notes")
+			var c *Context
+			tt := NewTester(func() {
+				c = Current()
+				r.View(func(rt *Route) {
+					switch {
+					case rt.Match("/notes"):
+						Text("All notes")
+					case rt.Match("/notes/{id}"):
+						Text("Note " + rt.Param("id"))
+					}
+				})
+			}, 400, 300)
+			r.Push("/notes/1")
+			tt.Frame()
+			tt.Advance(50 * time.Millisecond)
+			if !tt.HasText("All notes") || !tt.HasText("Note 1") || !tt.Animating() {
+				t.Fatalf("transition did not start: %q, animating %v", tt.Texts(), tt.Animating())
+			}
+			switch mode {
+			case "none":
+				r.Transition = PageNone
+			case "disabled":
+				tt.e.handle(func() { c.DisableAnimations() })
+			default:
+				tt.SetReduceMotion(true)
+			}
+			tt.Frame()
+			if tt.HasText("All notes") || shownX(tt, "Note 1") != 0 || tt.Animating() || tt.FrameRequested() {
+				t.Errorf("transition did not settle: %q, page at %v, animating %v, frame requested %v", tt.Texts(), shownX(tt, "Note 1"), tt.Animating(), tt.FrameRequested())
+			}
+		})
+	}
+
+	for _, mode := range []string{"none", "disabled"} {
+		t.Run(mode+" fade", func(t *testing.T) {
+			r := NewRouter("/notes")
+			var c *Context
+			tt := NewTester(func() {
+				c = Current()
+				r.View(func(rt *Route) {
+					switch {
+					case rt.Match("/notes"):
+						Text("All notes")
+					case rt.Match("/settings"):
+						Text("Settings")
+					}
+				})
+			}, 400, 300)
+			r.Push("/settings")
+			tt.Frame()
+			tt.Advance(50 * time.Millisecond)
+			if !tt.Animating() {
+				t.Fatal("fade did not start")
+			}
+			if mode == "none" {
+				r.Transition = PageNone
+			} else {
+				tt.e.handle(func() { c.DisableAnimations() })
+			}
+			tt.Frame()
+			if tt.HasText("All notes") || !tt.HasText("Settings") || tt.Animating() || tt.FrameRequested() {
+				t.Errorf("fade did not settle: %q, animating %v, frame requested %v", tt.Texts(), tt.Animating(), tt.FrameRequested())
+			}
+		})
+	}
+
+	t.Run("reduced motion fade", func(t *testing.T) {
+		r := NewRouter("/notes")
+		tt := NewTester(func() {
+			r.View(func(rt *Route) {
+				switch {
+				case rt.Match("/notes"):
+					Text("All notes")
+				case rt.Match("/settings"):
+					Text("Settings")
+				}
+			})
+		}, 400, 300)
+		r.Push("/settings")
+		tt.Frame()
+		tt.Advance(50 * time.Millisecond)
+		tt.SetReduceMotion(true)
+		tt.Frame()
+		if tt.HasText("All notes") || !tt.HasText("Settings") || !tt.Animating() || !tt.FrameRequested() {
+			t.Errorf("reduced motion stopped the fade: %q, animating %v, frame requested %v", tt.Texts(), tt.Animating(), tt.FrameRequested())
+		}
+	})
+}
+
 // TestRouterMatch fades the pages into each other, the element of a Match
 // growing from its place in the page going away.
 func TestRouterMatch(t *testing.T) {

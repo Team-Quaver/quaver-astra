@@ -180,7 +180,7 @@ func writeInstaller(c *Config, stage, work, exe, goarch string, installed []stri
 func installerScript(c *Config, out, exe, files, icon, signing string) (string, error) {
 	uninstallKey := `Software\Microsoft\Windows\CurrentVersion\Uninstall\` + c.Identifier
 	shortcut := nsisEscape(c.shortcutName()) + ".lnk"
-	register, unregister := nsisAssociations(c, exe)
+	register, unregister, notify := nsisAssociations(c, exe)
 	langs, err := c.languages()
 	if err != nil {
 		return "", err
@@ -225,7 +225,7 @@ Section
   SetOutPath "$INSTDIR"
 ` + files + `  WriteUninstaller "$INSTDIR\Uninstall.exe"
 ` + nsisRenamedShortcuts(c) + `  CreateShortCut "$SMPROGRAMS\` + shortcut + `" "$INSTDIR\` + nsisEscape(exe) + `"
-` + nsisUninstallEntry(c, uninstallKey, exe) + register + install + `SectionEnd
+` + nsisUninstallEntry(c, uninstallKey, exe) + register + install + notify + `SectionEnd
 
 ; The finish page offers it, so silent installs (/S) make none.
 Function CreateDesktopShortcut
@@ -262,7 +262,7 @@ Section "Uninstall"
   Push "$DESKTOP\` + shortcut + `"
   Call un.DeleteShortcut
   DeleteRegKey HKCU ` + nsisString(uninstallKey) + `
-` + nsisLoginEntry(c) + unregister + uninstall + `  ; Last, so that the app's folder is gone once the uninstall is done:
+` + nsisLoginEntry(c) + unregister + uninstall + notify + `  ; Last, so that the app's folder is gone once the uninstall is done:
   ; the uninstaller runs from a copy of itself that nothing waits for.
   RMDir /r "$INSTDIR"
 SectionEnd
@@ -537,8 +537,7 @@ func uninstallerSigning(c *Config, tool string) (script string, env []string, er
 		return "", nil, nil
 	}
 	if major, minor := nsisVersion(tool); major < 3 || major == 3 && minor < 8 {
-		warnf("Not signing Uninstall.exe: that needs NSIS 3.08 or later, not %s", tool)
-		return "", nil, nil
+		return "", nil, fmt.Errorf("signing Uninstall.exe needs NSIS 3.08 or later, not %s: update NSIS", tool)
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -571,8 +570,9 @@ func nsisVersion(tool string) (major, minor int) {
 
 // nsisAssociations returns the installer commands that register, and
 // unregister, the file associations and URL schemes of the app for the
-// user, opening them with exe.
-func nsisAssociations(c *Config, exe string) (register, unregister string) {
+// user, opening them with exe, and the command that tells Explorer they
+// changed.
+func nsisAssociations(c *Config, exe string) (register, unregister, notify string) {
 	var r, u strings.Builder
 	open := `'"$INSTDIR\` + nsisEscape(exe) + `" "%1"'`
 	prefix := strings.Map(func(r rune) rune {
@@ -602,11 +602,9 @@ func nsisAssociations(c *Config, exe string) (register, unregister string) {
 	}
 	if r.Len() > 0 {
 		// Tell Explorer the associations changed.
-		notify := "  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'\n"
-		r.WriteString(notify)
-		u.WriteString(notify)
+		notify = "  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'\n"
 	}
-	return r.String(), u.String()
+	return r.String(), u.String(), notify
 }
 
 // writeNSIS writes the installer's script to path as UTF-8 with a byte order

@@ -8,8 +8,9 @@ import "github.com/egoist/mygo/internal/platform"
 // shows. The window follows fingers from the first, as a phone's does.
 func (t *Tester) FingerDown(p Point) {
 	t.e.enableTouch()
-	t.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(p.X), Y: float64(p.Y), Touch: true})
-	t.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(p.X), Y: float64(p.Y), Clicks: 1, Touch: true})
+	t.e.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(p.X), Y: float64(p.Y), Touch: true})
+	t.e.event(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(p.X), Y: float64(p.Y), Clicks: 1, Touch: true})
+	t.Frame()
 }
 
 // FingerMove moves the finger on the screen to p.
@@ -19,8 +20,9 @@ func (t *Tester) FingerMove(p Point) {
 
 // FingerUp lifts the finger at p.
 func (t *Tester) FingerUp(p Point) {
-	t.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: float64(p.X), Y: float64(p.Y), Clicks: 1, Touch: true})
-	t.send(platform.SurfaceEvent{Kind: platform.PointerLeave, Touch: true})
+	t.e.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: float64(p.X), Y: float64(p.Y), Clicks: 1, Touch: true})
+	t.e.event(platform.SurfaceEvent{Kind: platform.PointerLeave, Touch: true})
+	t.Frame()
 }
 
 // CancelPress ends the pointer's press as the system does when it takes
@@ -34,8 +36,9 @@ func (t *Tester) CancelPress() {
 // FingerCancel ends the finger as the system does when it takes it away:
 // as a system gesture starts, or a call comes.
 func (t *Tester) FingerCancel() {
-	t.send(platform.SurfaceEvent{Kind: platform.PointerCancel, Touch: true, Canceled: true})
-	t.send(platform.SurfaceEvent{Kind: platform.PointerLeave, Touch: true})
+	t.e.event(platform.SurfaceEvent{Kind: platform.PointerCancel, Touch: true, Canceled: true})
+	t.e.event(platform.SurfaceEvent{Kind: platform.PointerLeave, Touch: true})
+	t.Frame()
 }
 
 // SetInsets sets how far in from each edge the window is covered, in

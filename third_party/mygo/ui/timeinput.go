@@ -27,7 +27,7 @@ func timeLooks() *timeLook {
 		return timeLook{
 			timeInputStyle: style.Of(
 				style.Direction(style.Horizontal), style.Align(style.Center), style.AlignSelf(style.Start), style.Padding(6, 8), style.MinHeight(28), style.NoShrink(true),
-				style.Radius(6), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+				themedRadius(6), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
 				style.Invalid(style.BorderColor(style.Palette.Danger)),
 			),
 			timeSegmentStyle: style.Of(

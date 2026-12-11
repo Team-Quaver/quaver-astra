@@ -66,6 +66,23 @@ func TestDrawnCursors(t *testing.T) {
 			}
 		}
 	}
+	// The zoom glyphs leave room around them, as system cursors do (#2945).
+	for _, c := range []platform.Cursor{platform.CursorZoomIn, platform.CursorZoomOut} {
+		for _, size := range []int{32, 48, 64} {
+			and, xor, _, _ := cursorMasks(c, size)
+			ink := 0
+			for y := 0; y < size; y++ {
+				for x := 0; x < size; x++ {
+					if and[y*size/8+x/8]&(0x80>>(x%8)) == 0 || xor[y*size/8+x/8]&(0x80>>(x%8)) != 0 {
+						ink++
+					}
+				}
+			}
+			if frac := float64(ink) / float64(size*size); frac > 0.33 {
+				t.Errorf("cursor %d at %d: ink covers %.2f of the cell", c, size, frac)
+			}
+		}
+	}
 	// The plus of zooming in crosses the lens, the minus of zooming out
 	// does not.
 	in, inXor, hx, hy := cursorMasks(platform.CursorZoomIn, 32)

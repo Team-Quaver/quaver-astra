@@ -206,7 +206,7 @@ func TestDocumentSave(t *testing.T) {
 	<-writing
 	d.Set("four")
 	close(release)
-	if err := <-done; err != nil {
+	if err := wait.For(t, "the save to end", done); err != nil {
 		t.Fatal(err)
 	}
 	if readString(t, path) != "three" || !d.IsEdited() {

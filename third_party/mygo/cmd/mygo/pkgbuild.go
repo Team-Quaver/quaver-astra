@@ -86,6 +86,14 @@ func (l *Linux) archDepends() (depends, unknown []string) {
 	return depends, unknown
 }
 
+// archRecommends are the packages every app recommends: the system keyring
+// for its secrets and the tray icon for its indicator, with the reason the
+// optdepends of a PKGBUILD carry.
+var archRecommends = []string{
+	"libsecret: store secrets in the system keyring",
+	"libayatana-appindicator: show a tray icon",
+}
+
 // pkgnameRe matches what an Arch Linux package name cannot hold.
 var pkgnameRe = regexp.MustCompile(`[^a-z0-9@._+-]+`)
 
@@ -207,7 +215,10 @@ func shArray(words []string) string {
 // through the triggers of the packages that own those directories, and
 // the hooks of pacman do it for the same packages on Arch Linux, so the
 // PKGBUILD needs no install script either.
-func writePKGBUILD(c *Config, stage, name, goarch string, app []string, archive string) ([]string, error) {
+//
+// It depends on the Linux packages the app's packages name in their
+// manifests, and recommends the ones they recommend.
+func writePKGBUILD(c *Config, stage, name, goarch string, app []string, archive string, manifests []linuxManifest) ([]string, error) {
 	arch, ok := archArch[goarch]
 	if !ok {
 		return nil, fmt.Errorf("no Arch Linux architecture for %s", goarch)
@@ -237,6 +248,7 @@ func writePKGBUILD(c *Config, stage, name, goarch string, app []string, archive 
 	for _, dep := range unknown {
 		warnf("Leaving %s out of the PKGBUILD's dependencies: it is a Debian package with no Arch Linux package known for it", dep)
 	}
+	packages := mergeLinuxPackages(formatArch, depends, manifests, archRecommends)
 	description := c.Linux.Comment
 	if description == "" {
 		description = c.Name
@@ -252,7 +264,10 @@ func writePKGBUILD(c *Config, stage, name, goarch string, app []string, archive 
 		fmt.Fprintf(&b, "url=%s\n", shQuote(u))
 	}
 	fmt.Fprintf(&b, "license=%s\n", shArray([]string{c.linuxLicense()}))
-	fmt.Fprintf(&b, "depends=%s\n", shArray(depends))
+	fmt.Fprintf(&b, "depends=%s\n", shArray(packages.depends))
+	if len(packages.recommends) > 0 {
+		fmt.Fprintf(&b, "optdepends=%s\n", shArray(packages.recommends))
+	}
 	// The executable as built, as the Debian package has it.
 	b.WriteString("options=('!strip' '!debug')\n")
 	fmt.Fprintf(&b, "source=%s\nsha256sums=%s\n", shArray(sources), shArray(sums))

@@ -76,6 +76,7 @@ const (
 	devCreateRasterizerState    = 22
 	devCreateSamplerState       = 23
 	devCreateQuery              = 24
+	devGetFeatureLevel          = 37
 
 	// ID3D11DeviceContext
 	viewGetResource            = 7 // ID3D11View
@@ -299,6 +300,17 @@ type canvasTexture struct {
 	canvas weak.Pointer[scene.Image]
 }
 
+type imageBlurKey struct {
+	image, version, generation uint64
+	size                       image.Point
+	blur                       scene.Backdrop
+}
+
+type blurredTexture struct {
+	texture
+	key imageBlurKey
+}
+
 // Renderer draws scenes into a window.
 type Renderer struct {
 	hwnd uintptr
@@ -313,6 +325,9 @@ type Renderer struct {
 	rtv       uintptr
 	w, h      int  // the size drawn, which the swap chain shows
 	warp      bool // the device is WARP, Windows' software rasterizer
+	// maxTexture is the most pixels a side of the device's textures:
+	// 16,384 at feature level 11_0, 8,192 at 10_x.
+	maxTexture int
 
 	// composed tells that the swap chain shows on the window through
 	// DirectComposition, with its alpha, as the content of visual, the
@@ -431,7 +446,7 @@ type Renderer struct {
 	// them, and blurTmp the textures their passes go through.
 	stops    texture
 	stopsSRV uintptr
-	blurred  []texture
+	blurred  []blurredTexture
 	used     int
 	blurTmp  [2]texture
 
@@ -974,29 +989,31 @@ func (r *Renderer) imageView(img *scene.Image) uintptr {
 		delete(r.images, img.ID())
 		t = nil
 	}
+	// An image larger than textures can be goes to a smaller one.
+	w, h := gpu.TextureSize(img.W, img.H, r.maxTexture)
 	if t == nil {
-		pix := img.Pixels()
+		pix := gpu.TexturePixels(img, w, h)
 		if pix == nil {
 			return 0
 		}
 		t = &texture{source: weak.Make(img)}
-		if err := r.newTexture(t, img.W, img.H, formatR8G8B8A8Unorm, pix, 4); err != nil {
+		if err := r.newTexture(t, w, h, formatR8G8B8A8Unorm, pix, 4); err != nil {
 			return 0
 		}
 		t.ver = img.Version()
 		r.images[img.ID()] = t
 		img.Uploaded()
-	} else if t.w != img.W || t.h != img.H {
-		if pix := img.Pixels(); pix != nil {
-			if err := r.newTexture(t, img.W, img.H, formatR8G8B8A8Unorm, pix, 4); err != nil {
+	} else if t.w != w || t.h != h {
+		if pix := gpu.TexturePixels(img, w, h); pix != nil {
+			if err := r.newTexture(t, w, h, formatR8G8B8A8Unorm, pix, 4); err != nil {
 				return 0
 			}
 			t.ver = img.Version()
 			img.Uploaded()
 		}
 	} else if t.ver != img.Version() {
-		if pix := img.Pixels(); pix != nil {
-			call(r.ctx, ctxUpdateSubresource, t.tex, 0, 0, uintptr(unsafe.Pointer(&pix[0])), uintptr(img.W*4), 0)
+		if pix := gpu.TexturePixels(img, w, h); pix != nil {
+			call(r.ctx, ctxUpdateSubresource, t.tex, 0, 0, uintptr(unsafe.Pointer(&pix[0])), uintptr(w*4), 0)
 			t.ver = img.Version()
 			img.Uploaded()
 		}
@@ -1206,6 +1223,9 @@ func (r *Renderer) drawCanvases(s *scene.Scene) (err error) {
 }
 
 func (r *Renderer) drawCanvas(c *scene.Image) error {
+	if c.W > r.maxTexture || c.H > r.maxTexture {
+		return nil // larger than textures can be: it shows nothing
+	}
 	if r.canvases == nil {
 		r.canvases = map[uint64]*canvasTexture{}
 	}
@@ -1255,6 +1275,7 @@ func (r *Renderer) drawCanvas(c *scene.Image) error {
 		return err
 	}
 	t.ver = c.Version()
+	t.gen = r.frame
 	return nil
 }
 
@@ -1630,11 +1651,38 @@ func (r *Renderer) syncStops(b *gpu.Builder) error {
 // internal/raster computes it, and returns its view, or 0. drawScene sets
 // again the state its passes change.
 func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
+	if img.W > r.maxTexture || img.H > r.maxTexture {
+		return 0 // its texture is smaller than bk's pixels say
+	}
 	src := r.imageView(img)
 	w, h := bk.Size()
 	if src == 0 || w <= 0 || h <= 0 {
 		return 0
 	}
+	// Reuse the blur of a current bitmap upload or renderer-owned
+	// canvas. A canvas recreated after a sweep has a new generation.
+	var source *texture
+	switch {
+	case img.Scene != nil:
+		if c := r.canvases[img.ID()]; c != nil {
+			source = &c.texture
+		}
+	case img.GPU == nil && img.Surface == nil:
+		source = r.images[img.ID()]
+	}
+	var key imageBlurKey
+	if source != nil && source.srv == src && source.ver == img.Version() && source.w == img.W && source.h == img.H {
+		key = imageBlurKey{image: img.ID(), version: source.ver, generation: source.gen, size: image.Pt(source.w, source.h), blur: bk}
+	}
+	if r.used == len(r.blurred) {
+		r.blurred = append(r.blurred, blurredTexture{})
+	}
+	out := &r.blurred[r.used]
+	r.used++
+	if key.image != 0 && out.key == key {
+		return out.srv
+	}
+	out.key = imageBlurKey{}
 	for i := range r.blurTmp {
 		if t := &r.blurTmp[i]; t.w < w || t.h < h {
 			if r.newTarget(t, max(w, t.w), max(h, t.h), true) != nil {
@@ -1642,13 +1690,8 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
 			}
 		}
 	}
-	if r.used == len(r.blurred) {
-		r.blurred = append(r.blurred, texture{})
-	}
-	out := &r.blurred[r.used]
-	r.used++
 	if out.tex == 0 || out.w != w || out.h != h {
-		if r.newTarget(out, w, h, true) != nil {
+		if r.newTarget(&out.texture, w, h, true) != nil {
 			return 0
 		}
 	}
@@ -1663,12 +1706,13 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
 	ctxCall(ctx, ctxVSSetShader, r.passVS, 0, 0)
 	ctxCall(ctx, ctxPSSetConstantBuffers, 1, 1, uintptr(unsafe.Pointer(&r.passCB)))
 	if bk.Radius == 0 {
-		r.pass(r.downPS, src, out, w, h, gpu.ImageDownPass(bk))
-		return out.srv
+		r.pass(r.downPS, src, &out.texture, w, h, gpu.ImageDownPass(bk))
+	} else {
+		r.pass(r.downPS, src, &r.blurTmp[0], w, h, gpu.ImageDownPass(bk))
+		r.pass(r.blurPS, r.blurTmp[0].srv, &r.blurTmp[1], w, h, gpu.ImageBlurPass(bk, [2]int32{1, 0}))
+		r.pass(r.blurPS, r.blurTmp[1].srv, &out.texture, w, h, gpu.ImageBlurPass(bk, [2]int32{0, 1}))
 	}
-	r.pass(r.downPS, src, &r.blurTmp[0], w, h, gpu.ImageDownPass(bk))
-	r.pass(r.blurPS, r.blurTmp[0].srv, &r.blurTmp[1], w, h, gpu.ImageBlurPass(bk, [2]int32{1, 0}))
-	r.pass(r.blurPS, r.blurTmp[1].srv, out, w, h, gpu.ImageBlurPass(bk, [2]int32{0, 1}))
+	out.key = key
 	return out.srv
 }
 

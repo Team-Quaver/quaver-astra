@@ -20,7 +20,7 @@ type treeEntry[T any] struct {
 // The look of trees.
 var (
 	treeRowBase = &lazyStyle{make: func() style.Attr {
-		return style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Radius(5))
+		return style.Of(style.Direction(style.Horizontal), style.Align(style.Center), themedRadius(5))
 	}}
 	treeRowStyle   = &lazyStyle{make: func() style.Attr { return style.Of(treeRowBase.get(), style.Gap(4), style.Padding(4, 8)) }}
 	treeArrowStyle = &lazyStyle{make: func() style.Attr { return style.Of(style.Width(16), style.Height(16), style.NoShrink(true)) }}

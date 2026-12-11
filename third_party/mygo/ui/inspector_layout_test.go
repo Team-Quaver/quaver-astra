@@ -221,14 +221,14 @@ func TestInspectorLayoutBadges(t *testing.T) {
 	openInspector(tt, in)
 	kinds := map[any]string{}
 	for _, r := range in.rows.Peek() {
-		if x := tt.e.ext[r.key.id]; x != nil && x.key != nil && !r.key.close {
+		if k := tt.e.nodeKey(r.key.id); k != nil && !r.key.close {
 			switch {
 			case r.badge && r.grid:
-				kinds[x.key] = "grid"
+				kinds[k] = "grid"
 			case r.badge:
-				kinds[x.key] = "flex"
+				kinds[k] = "flex"
 			default:
-				kinds[x.key] = ""
+				kinds[k] = ""
 			}
 		}
 	}

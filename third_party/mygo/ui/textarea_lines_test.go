@@ -56,3 +56,40 @@ func TestTextAreaLinesBound(t *testing.T) {
 		t.Errorf("typed into %q, want it at the end", draft.Peek())
 	}
 }
+
+// A text area as high as its text, in a scroll view, keeps the caret in
+// view through it as typing grows it past the view; the app setting the
+// text leaves the view where it is.
+func TestTextAreaLinesRevealsInScrollView(t *testing.T) {
+	draft := NewSignal("")
+	tt := NewTester(func() {
+		ScrollView().Style(style.Height(200)).Children(func() {
+			Column().Children(func() {
+				TextArea(draft).Lines(2, 1<<20).Label("Message").Style(style.MinHeight(0)).Focus()
+			})
+		})
+	}, 400, 300)
+	tt.Frame()
+	for range 30 {
+		tt.Type("a line\n")
+	}
+	tt.Type("last")
+	tt.Frame()
+	// The caret's line, its last, shows: the padding under it may not.
+	if r := box(t, tt, "Message"); r.Y+r.H > 212 || r.Y+r.H < 180 {
+		t.Errorf("the caret's line is out of view: the text at %v", r)
+	}
+	tt.Key(Ctrl, KeyHome) // the start of the text, on every platform
+	tt.Frame()
+	// Its first line shows; the padding over it may not.
+	start := box(t, tt, "Message")
+	if start.Y < -12 {
+		t.Errorf("the text's start is out of view at %v", start)
+	}
+	// The app's text leaves the view where it is.
+	draft.Set(draft.Peek() + "\nmore\nmore\nmore")
+	tt.Frame()
+	if r := box(t, tt, "Message"); r.Y != start.Y {
+		t.Errorf("the app's text scrolled the view: the text at %v, was %v", r, start)
+	}
+}

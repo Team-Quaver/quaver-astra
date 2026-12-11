@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/wait"
 )
 
 // SaveAs writes the document where the dialog says, and the document
@@ -155,14 +156,14 @@ func TestDocumentOnStateChange(t *testing.T) {
 	off := d.OnStateChange(func(s DocumentState) { states <- s })
 
 	d.Set("x")
-	s := <-states
+	s := wait.For(t, "the state change", states)
 	if !s.Edited || s.Name != "a.txt" {
 		t.Fatalf("state %v", s)
 	}
 	if err := d.Save(); err != nil {
 		t.Fatal(err)
 	}
-	s = <-states
+	s = wait.For(t, "the saved state", states)
 	if s.Edited {
 		t.Fatalf("state after the save: %v", s)
 	}

@@ -257,9 +257,10 @@ func (ed *editor) SetTextSelection(r ui.TextInputRange) {
 }
 
 // BoundsForRange returns the box of range r of the text with the
-// composition, from the top left of the editor: the caret's at its start,
-// as wide as the range on that line. It reports false when the range's
-// paragraph is not laid out in view.
+// composition, from the top left of the box the layout gave the editor:
+// the caret's at its start, as wide as the range on that line. The text
+// client poses that box itself, so a parent's pose is not in it. It
+// reports false when the range's paragraph is not laid out in view.
 func (ed *editor) BoundsForRange(r ui.TextInputRange) (ui.Rect, ui.TextInputRange, bool) {
 	ed.sync()
 	start, end := ed.virtualRune(min(r.Start, r.End)), ed.virtualRune(max(r.Start, r.End))
@@ -281,7 +282,7 @@ func (ed *editor) BoundsForRange(r ui.TextInputRange) (ui.Rect, ui.TextInputRang
 			got.End = ed.virtualUnits(end)
 		}
 	}
-	eb := ed.el.Bounds()
+	eb := ed.el.LayoutBounds()
 	b.X, b.Y = b.X-eb.X, b.Y-eb.Y
 	return b, got, b.Y+b.H > 0 && b.Y < eb.H
 }
@@ -295,7 +296,7 @@ func (ed *editor) caretBox(i, extra int, aff text.Affinity) (ui.Rect, bool) {
 	if pv == nil || !pv.el.Valid() || pv.t == nil && !pv.block {
 		return ui.Rect{}, false
 	}
-	b := pv.el.Bounds()
+	b := pv.el.LayoutBounds()
 	ps := ed.text.paraStart(p)
 	if pv.block {
 		x := b.X
@@ -316,7 +317,7 @@ func (ed *editor) caretBox(i, extra int, aff text.Affinity) (ui.Rect, bool) {
 // composition at p, from the top left of the editor.
 func (ed *editor) IndexForPoint(p ui.Point) (int, bool) {
 	ed.sync()
-	eb := ed.el.Bounds()
+	eb := ed.el.LayoutBounds()
 	i, d, _, ok := ed.hitShown(ui.Point{X: eb.X + p.X, Y: eb.Y + p.Y})
 	if !ok {
 		return 0, false

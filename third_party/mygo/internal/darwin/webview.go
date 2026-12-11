@@ -38,6 +38,9 @@ import (
 const nsViewMinYMargin = 8
 
 func (s *surface) NewWebView(o *platform.WindowOptions, h platform.WindowHandler) (platform.WebView, error) {
+	if !webViewBuilt {
+		return nil, errBuiltWithoutWebView
+	}
 	host := s.w
 	b := host.b
 	v := &window{b: b, h: h, opts: o, win: host.win, host: host, downloads: map[id][2]string{}}
@@ -627,12 +630,18 @@ func registerClipViewClass() {
 // threads of its own, and when it catches the main thread running Go code,
 // on a goroutine's stack outside the thread's, it reads a stack of a
 // negative size and the app dies (#3131).
-func (b *Backend) BridgeFetch() bool { return webKitConvertsWithJSC() }
+func (b *Backend) BridgeFetch() bool { return webViewBuilt && webKitConvertsWithJSC() }
 
 var webKitConvertsWithJSC = sync.OnceValue(func() bool {
+	if !webViewBuilt {
+		return false
+	}
 	var v string
 	withPool(func() {
-		bundle := send(class("NSBundle"), "bundleForClass:", uintptr(class("WKWebView")))
+		// Its bundle read from its path, which loads none of its code:
+		// native UI's windows ask too, and an app whose windows all show it
+		// never opens WebKit (openWebKit).
+		bundle := send(class("NSBundle"), "bundleWithPath:", uintptr(nsString("/System/Library/Frameworks/WebKit.framework")))
 		v = goString(send(send(bundle, "infoDictionary"), "objectForKey:", uintptr(nsString("CFBundleVersion"))))
 	})
 	return webKitBranch(v) < 622

@@ -281,6 +281,13 @@ tray.SetTitle("↓" + pad(down) + " ↑" + pad(up))
 
 应用可以显示多个图标，例如菜单栏应用把它的各项指标分别放在自己的菜单项中。在 macOS 上，新图标出现在已有图标的左边，用户按住 ⌘ 拖动图标来移动它们：给每个图标一个在应用的图标中唯一的 `ID`，每当它再次被创建时（下次启动或 `Destroy` 之后），它都会回到用户放置的位置。在 Windows 上，用户选择哪些图标显示在任务栏上，而不是溢出区域中，带 `ID` 的图标会保持这一选择，无论应用以什么顺序创建它的图标。
 
+`Tray.SetVisible(false)` 隐藏图标而不销毁它，`SetVisible(true)` 再次显示；`Visible` 返回当前状态，每次变化都会触发 `OnVisibleChange`。在 macOS 上，用 `Removable` 创建的图标还可以由用户按住 ⌘ 拖出菜单栏移除，与系统自带的菜单栏项一样：应用继续运行，`OnVisibleChange` 收到 `false`，应用可以在设置中用 `SetVisible(true)` 把图标找回来。设置了 `ID` 的图标，macOS 在下次启动时也会记住它已隐藏，所以创建图标后要检查 `Visible`。在 Linux 上，隐藏的图标状态为 Passive，面板会把它隐藏；在 Windows 上，它会离开通知区域。
+
+```go
+tray, _ := mygo.NewTray(mygo.TrayOptions{ID: "status", Icon: icon, Removable: true})
+tray.OnVisibleChange(func(visible bool) { settings.ShowInMenuBar.Set(visible) })
+```
+
 模板图标会自动适应菜单栏颜色。彩色图标（例如用不同颜色绘制各项指标的图标）则需要根据所在栏的外观调整颜色：`Tray.Dark` 返回该栏是否为深色，可以是受系统外观或壁纸影响的 macOS 菜单栏，也可以是 Windows 任务栏；外观变化时会触发 `OnAppearanceChange`，可在回调中重新设置图标：
 
 ```go

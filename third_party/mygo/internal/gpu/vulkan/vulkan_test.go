@@ -116,3 +116,12 @@ type compileError struct {
 }
 
 func (e *compileError) Error() string { return e.err.Error() + ": " + e.msg }
+
+// An image larger than images can be shows scaled down to fit (#3343).
+func TestImageLargerThanTextures(t *testing.T) {
+	o := offscreen(t)
+	limit := o.r.d.maxImage
+	defer func() { o.r.d.maxImage = limit }()
+	o.r.d.maxImage = 16
+	gputest.LargeImage(t, 64, func(s *scene.Scene) []byte { return render(t, o, s) })
+}

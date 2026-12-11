@@ -155,6 +155,18 @@ func (ed *editor) paintRow(p *ui.Painter, box ui.Rect, line int) {
 	ed.paintGutterLine(p, r, f, line, g)
 }
 
+// paintEdges paints a line's lines across (lineLook's edges) in the part
+// of a row from x, w wide, at y, h high: inside the row, which paints
+// alone.
+func paintEdges(p *ui.Painter, st *lineLook, x, w, y, h float32, first, last bool) {
+	if first && st.edgeTop.A > 0 {
+		p.Fill(ui.Rect{X: x, Y: y, W: w, H: 2}, st.edgeTop, 0)
+	}
+	if last && st.edgeBottom.A > 0 {
+		p.Fill(ui.Rect{X: x, Y: y + h - 2, W: w, H: 2}, st.edgeBottom, 0)
+	}
+}
+
 // paintStandIn paints what shows of the selections on a block standing
 // in for lines: as selected behind it when a selection covers it. r is
 // the editor's box as paintLine takes it.
@@ -239,7 +251,7 @@ func (ed *editor) prepare(f *frame) {
 		i := sort.Search(len(m), func(i int) bool { return m[i].end >= a })
 		j := sort.Search(len(m), func(i int) bool { return m[i].start > z })
 		f.matches = m[i:j]
-		if ed.find.current < len(m) {
+		if ed.find.current < len(m) && ed.find.ownsCurrent() {
 			f.current = m[ed.find.current]
 		}
 	}
@@ -429,6 +441,7 @@ func (ed *editor) paintLine(p *ui.Painter, r ui.Rect, f *frame, line int, g line
 		if st.bg.A > 0 {
 			p.Fill(ui.Rect{X: textRect.X, Y: y, W: textRect.W, H: lh}, st.bg, 0)
 		}
+		paintEdges(p, &st, textRect.X, textRect.W, y, lh, ri == 0, ri == len(l.rows)-1)
 		for _, b := range ed.o.backgrounds {
 			if line >= b.First && line <= b.Last && b.Color.A > 0 {
 				p.Fill(ui.Rect{X: textRect.X, Y: y, W: textRect.W, H: lh}, b.Color, 0)
@@ -955,6 +968,9 @@ func (ed *editor) paintGutterLine(p *ui.Painter, r ui.Rect, f *frame, line int, 
 			if st.gutter.A > 0 {
 				p.Fill(ui.Rect{X: r.X, Y: y, W: ed.gutterW, H: rowsH}, st.gutter, 0)
 			}
+			// The lines across a change the side lacks go over its gutter
+			// too.
+			paintEdges(p, &st, r.X, ed.gutterW, y, rowsH, true, true)
 		}
 		active := f.activeLines[line]
 		if numbersOn {

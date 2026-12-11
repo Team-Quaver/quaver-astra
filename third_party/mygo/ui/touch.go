@@ -17,8 +17,9 @@ import (
 // with OnPointer), drags it. Past the content's ends the content follows
 // less and less far, and goes back as the finger lifts (overscrollKind).
 // Lifted while it moves, it flings the content on, which slows down as
-// UIKit's decelerates (UIScrollView.DecelerationRate.normal), from frame
-// to frame. Held still it long-presses.
+// the system's scroll views do: as UIKit's decelerates on iOS
+// (UIScrollView.DecelerationRate.normal), along OverScroller's spline on
+// Android (touch_spline.go). Held still it long-presses.
 //
 // Desktops send no touches: a window has fingers (engine.touch) only
 // where the platform has touch screens (touch_mobile.go sets newTouch),
@@ -57,7 +58,8 @@ const (
 	touchSlop = 8
 	// flingDecay is how much of its speed a fling keeps each millisecond,
 	// UIKit's normal deceleration; flingStop the speed, in DIPs a second,
-	// under which it stops.
+	// under which it stops. Android's flings follow a spline instead
+	// (androidSpline).
 	flingDecay = 0.998
 	flingStop  = 20
 	// pressDelay is how long a finger on what scrolls waits before it
@@ -192,6 +194,9 @@ type fingers struct {
 	pressTimer, holdTimer func()
 	// backOn is what the surface was last told of the back.
 	backOn, backTold bool
+	// titleScrollY is what the surface was last told of the page's scroll.
+	titleScrollY    float64
+	titleScrollTold bool
 	// tx is the handles and the edit menu of the text a finger edits
 	// (touch_text.go).
 	tx touchText
@@ -240,6 +245,9 @@ type touchPan struct {
 	aimX, aimY float32
 	samples    [6]touchSample
 	n          int
+	// hostTimed tells that samples hold the host's times of the events
+	// (SurfaceEvent.TouchTime), not the window clock's.
+	hostTimed bool
 }
 
 type touchSample struct {
@@ -254,6 +262,9 @@ type fling struct {
 	x, y   float32
 	vx, vy float32 // DIPs a second
 	at     time.Time
+	// spline is each axis's way along OverScroller's spline from at, on
+	// Android; iOS's flings decay instead.
+	spline [2]splineAxis
 }
 
 // enableTouch has the window follow fingers.
@@ -273,6 +284,7 @@ func newFingers(e *engine) toucher {
 		return f.takesVerticalDrag(float32(ev.X), float32(ev.Y), float32(ev.DY))
 	})
 	e.afterFrame(f.tellBack)
+	e.afterFrame(f.tellTitleScroll)
 	return f
 }
 
@@ -299,7 +311,7 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 	case platform.PointerDown:
 		f.stopTimers()
 		*t = touchPan{down: true, x0: x, y0: y, lx: x, ly: y, aimX: t.aimX, aimY: t.aimY}
-		t.sample(f.now(), x, y)
+		t.sample(f.now(), ev.TouchTime, x, y)
 		if h := f.handleAt(x, y); h != handleNone {
 			// A text handle takes the finger before what is under it;
 			// the edit menu goes while it drags.
@@ -345,7 +357,7 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 			t.swallow, t.caught = false, false
 		}
 		if t.edge {
-			t.sample(f.now(), x, y)
+			t.sample(f.now(), ev.TouchTime, x, y)
 			t.lx, t.ly = x, y
 			if e.width > 0 {
 				f.swipeTo(abs32(x-t.x0) / e.width)
@@ -363,7 +375,7 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 				axis = panX
 			}
 			if axis == panX && f.startEdgeSwipe(dx) {
-				t.sample(f.now(), x, y)
+				t.sample(f.now(), ev.TouchTime, x, y)
 				t.lx, t.ly = x, y
 				if e.width > 0 {
 					f.swipeTo(abs32(dx) / e.width)
@@ -403,7 +415,7 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 		}
 		dx, dy := t.lx-x, t.ly-y
 		t.lx, t.ly = x, y
-		t.sample(f.now(), x, y)
+		t.sample(f.now(), ev.TouchTime, x, y)
 		f.pan(t.target, t.axes, t.x0, t.y0, dx, dy, false)
 		return true
 	case platform.PointerUp, platform.PointerCancel:
@@ -427,8 +439,8 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 			return true
 		}
 		if was.edge {
-			t.sample(f.now(), x, y)
-			vx, _ := t.velocity(f.now())
+			t.sample(f.now(), ev.TouchTime, x, y)
+			vx, _ := t.velocity()
 			// The finger's speed: velocity is the content's way.
 			f.endEdgeSwipe(was, x, -vx)
 			return true
@@ -445,8 +457,8 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 			f.e.schedule(0, f.textTapped)
 			return false
 		}
-		t.sample(f.now(), x, y)
-		vx, vy := t.velocity(f.now())
+		t.sample(f.now(), ev.TouchTime, x, y)
+		vx, vy := t.velocity()
 		if was.axes&panX == 0 {
 			vx = 0
 		}
@@ -468,8 +480,11 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 			}
 			// The content moves slower than the finger, on the band.
 			f.startBounce(was.target, vx*o.bandSlope(0, f.e, was.target), vy*o.bandSlope(1, f.e, was.target))
-		} else if math.Hypot(float64(vx), float64(vy)) > flingStop && !e.reduceMotion {
+		} else if vx, vy, ok := flingSpeed(vx, vy); ok && !e.reduceMotion {
 			f.fl = fling{on: true, target: was.target, x: was.x0, y: was.y0, vx: vx, vy: vy, at: f.now()}
+			if overscrollKind == overscrollStretch {
+				f.fl.spline = [2]splineAxis{androidSpline(vx, e.scale), androidSpline(vy, e.scale)}
+			}
 			f.stepAt = f.now()
 			e.fingersMove = true
 			e.wake()
@@ -610,25 +625,37 @@ func (f *fingers) pressNow() {
 	e.pointerDown(p, 0, max(t.clicks, 1), e.mods)
 }
 
-func (t *touchPan) sample(now time.Time, x, y float32) {
+// sample adds where the finger is: at the host's time of the event when
+// it gives one, which phones do, so that events it queued and delivers
+// together don't read as a fast fling, else at now. Samples of the two
+// clocks never mix.
+func (t *touchPan) sample(now time.Time, hostTime float64, x, y float32) {
+	hostTimed := hostTime > 0
+	if hostTimed {
+		now = time.Unix(0, int64(hostTime*float64(time.Second)))
+	}
+	if hostTimed != t.hostTimed {
+		t.n, t.hostTimed = 0, hostTimed
+	}
 	copy(t.samples[1:], t.samples[:len(t.samples)-1])
 	t.samples[0] = touchSample{now, x, y}
 	t.n = min(t.n+1, len(t.samples))
 }
 
-// velocity is the finger's speed over its last tenth of a second, in DIPs
-// a second the content moves: against the finger.
-func (t *touchPan) velocity(now time.Time) (float32, float32) {
+// velocity is the finger's speed over the last tenth of a second before
+// its last sample, which its release makes, in DIPs a second the content
+// moves: against the finger.
+func (t *touchPan) velocity() (float32, float32) {
 	last := t.samples[0]
 	first := last
 	for i := 1; i < t.n; i++ {
-		if now.Sub(t.samples[i].t) > 100*time.Millisecond {
+		if last.t.Sub(t.samples[i].t) > 100*time.Millisecond {
 			break
 		}
 		first = t.samples[i]
 	}
 	dt := float32(last.t.Sub(first.t).Seconds())
-	if dt <= 0 || now.Sub(last.t) > 100*time.Millisecond {
+	if dt <= 0 {
 		return 0, 0
 	}
 	return (first.x - last.x) / dt, (first.y - last.y) / dt
@@ -1164,27 +1191,38 @@ func (f *fingers) flingStep(now time.Time) bool {
 	if !fl.on {
 		return false
 	}
-	ms := float32(now.Sub(fl.at).Seconds() * 1000)
-	if ms <= 0 {
+	var dx, dy float32
+	ends := false
+	if overscrollKind == overscrollStretch {
+		dx, dy, ends = fl.splineStep(now)
+		if dx == 0 && dy == 0 {
+			fl.on = !ends
+			return fl.on
+		}
+	} else {
+		ms := float32(now.Sub(fl.at).Seconds() * 1000)
+		if ms <= 0 {
+			fl.at = now
+			return true
+		}
+		// The distance of a speed decaying by flingDecay each millisecond.
+		k := float32(math.Pow(flingDecay, float64(ms)))
+		scale := (1 - k) / -float32(math.Log(flingDecay)) / 1000
+		dx, dy = fl.vx*scale, fl.vy*scale
+		if dx == 0 && dy == 0 {
+			// Too soon after the last to move it: the time adds up to the
+			// next frame.
+			return true
+		}
 		fl.at = now
-		return true
+		fl.vx, fl.vy = fl.vx*k, fl.vy*k
+		ends = math.Hypot(float64(fl.vx), float64(fl.vy)) < flingStop
 	}
-	// The distance of a speed decaying by flingDecay each millisecond.
-	k := float32(math.Pow(flingDecay, float64(ms)))
-	scale := (1 - k) / -float32(math.Log(flingDecay)) / 1000
-	dx, dy := fl.vx*scale, fl.vy*scale
-	if dx == 0 && dy == 0 {
-		// Too soon after the last to move it: the time adds up to the
-		// next frame.
-		return true
-	}
-	fl.at = now
-	fl.vx, fl.vy = fl.vx*k, fl.vy*k
 	axes := panAxes(0)
-	if fl.vx != 0 {
+	if dx != 0 {
 		axes |= panX
 	}
-	if fl.vy != 0 {
+	if dy != 0 {
 		axes |= panY
 	}
 	if !f.pan(fl.target, axes, fl.x, fl.y, dx, dy, true) {
@@ -1203,7 +1241,7 @@ func (f *fingers) flingStep(now time.Time) bool {
 		}
 		return false
 	}
-	if math.Hypot(float64(fl.vx), float64(fl.vy)) < flingStop {
+	if ends {
 		fl.on = false
 		return false
 	}
@@ -1344,6 +1382,35 @@ func (f *fingers) tellBack() {
 			s.SetBackAvailable(on)
 		}
 	}
+}
+
+func (f *fingers) tellTitleScroll() {
+	e := f.e
+	surf := e.titleScrollSurface()
+	if surf == nil {
+		return
+	}
+	x, y := e.width/2, e.height/2
+	var off float64
+	for id := e.deepHit(Point{x, y}); id != 0; id = e.n(id).parent {
+		v, _ := f.scrollsAlong(id)
+		if !v {
+			continue
+		}
+		if xe := e.ext[id]; xe != nil && xe.virt != nil {
+			o, _, _ := xe.virt.bar()
+			off = float64(o)
+		} else {
+			xe := e.x(id)
+			off = float64(xe.scrollY + xe.overY)
+		}
+		break
+	}
+	if f.titleScrollTold && math.Abs(off-f.titleScrollY) < 0.25 && (off != 0 || f.titleScrollY == 0) {
+		return
+	}
+	f.titleScrollTold, f.titleScrollY = true, off
+	surf.SetTitleScroll(off)
 }
 
 // scrollToTop sends what scrolls under the middle of the window back to

@@ -126,7 +126,7 @@ func TestWebSocket(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	go func() { errs <- s.send(1, "a", 1, message{Type: "text", Text: "one"}) }()
 	for range 3 {
-		if err := <-errs; err != nil {
+		if err := wait.For(t, "the send to end", errs); err != nil {
 			t.Fatal(err)
 		}
 	}

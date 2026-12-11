@@ -131,14 +131,13 @@ func (p *popupBase) popup(role AccessRole, fn func(panel Element), place []Place
 		p.items, p.unsorted = p.items[:0], false
 		p.typed, p.rest, p.last = "", e.pointer, e.pointer
 		panel.Role(role).Focusable().OnKey(p.key)
-		if trig := p.trigger; trig != 0 && p.parent != nil {
+		if trig := p.trigger; trig != 0 && (p.parent != nil || role == RoleMenu) {
 			// A submenu is named to assistive technology by its item,
-			// unless the app names it.
+			// and a menu button's menu by the button, as ARIA's menu
+			// button pattern has it, unless the app names it.
 			panel.Access(func(n *platform.AccessNode) {
 				if n.Label == "" && e.n(trig).flags&flagRemoved == 0 {
-					if n.Label = e.x(trig).label; n.Label == "" {
-						n.Label = e.innerText(trig)
-					}
+					n.Label = e.accessName(trig)
 				}
 			})
 		}
@@ -615,8 +614,8 @@ func (p *popupBase) releaseFrom(from Point) func(Point) {
 }
 
 // MenuParts are the parts of a menu without a look (MenuBase,
-// ContextMenuBase): its Trigger, and its popup, which Popup makes with
-// its items.
+// Element.MenuBase, ContextMenuBase): its Trigger, and its popup, which
+// Popup makes with its items.
 type MenuParts struct {
 	// Trigger is the menu button opening it, or the element whose context
 	// menu it is.
@@ -645,11 +644,43 @@ type MenuParts struct {
 // its OnClick; Escape, Tab and a press outside close it. Assistive
 // technology sees a menu button, expanded while the menu shows, and a
 // menu of items. PopoverMenuButton draws a Menu with the theme's look.
+// Element.MenuBase attaches one to an element the app made, as a
+// SplitButton's Arrow.
 func MenuBase(open *Signal[bool]) *MenuParts {
 	c := cur()
+	return menuBase(buttonBase(c).Role(RoleMenuButton), open)
+}
+
+// MenuBase makes the element a menu button without a look, as the
+// package's MenuBase does, keeping its own look: it opens the menu that
+// Popup makes below it, as a menu button does, and takes the focus and
+// the keys of one. It is for an element the app made, as the arrow of a
+// split button, whose menu's rows and panel the app styles and fills:
+//
+//	save := ui.SplitButton("Save")
+//	m := save.Arrow.MenuBase(open)
+//	m.Popup(func(panel ui.Element) {
+//		panel.Style(panelStyle)
+//		m.Item().Style(itemStyle).OnClick(app.saveAs).Children(func() { ui.Text("Save As…") })
+//	})
+func (el Element) MenuBase(open *Signal[bool]) *MenuParts {
+	return menuBase(el, open)
+}
+
+// menuBase makes trigger open a menu of role Menu, showing while open is
+// true, with no look of its own.
+func menuBase(trigger Element, open *Signal[bool]) *MenuParts {
+	id := trigger.node()
+	if id == 0 {
+		return &MenuParts{Trigger: trigger}
+	}
+	c := trigger.c
 	p := newPopup(c, open)
 	p.round = true
-	trigger := buttonBase(c).Role(RoleMenuButton)
+	trigger.Focusable()
+	if x := c.e.x(id); x.role == 0 || x.role == RoleButton {
+		x.role = RoleMenuButton
+	}
 	p.triggeredBy(trigger)
 	p.l.place = Placement{Offset: 4}
 	return &MenuParts{Trigger: trigger, p: p}
@@ -693,29 +724,55 @@ func ContextMenuBase(target Element, open *Signal[bool]) *MenuParts {
 // makes its items. place places it, below the menu button by default,
 // and at the pointer for a context menu.
 func (m *MenuParts) Popup(fn func(panel Element), place ...Placement) {
-	m.p.popup(RoleMenu, fn, place)
+	if p := m.live(); p != nil {
+		p.popup(RoleMenu, fn, place)
+	}
+}
+
+// live returns the popup of m, nil for a menu of an element that was not
+// in a window.
+func (m *MenuParts) live() *popupBase {
+	if m == nil {
+		return nil
+	}
+	return m.p
 }
 
 // Item returns an item of the menu, which the app styles and fills: its
 // OnClick runs as it is chosen, after the menu closed. Disabled keeps it
 // from being chosen, and the keys pass it by.
-func (m *MenuParts) Item() Element { return m.p.item(RoleMenuItem, nil) }
+func (m *MenuParts) Item() Element {
+	if p := m.live(); p != nil {
+		return p.item(RoleMenuItem, nil)
+	}
+	return Element{}
+}
 
 // CheckItem returns an item turning checked on and off as it is chosen,
 // checked for its Checked style and to assistive technology while
 // checked is true.
 func (m *MenuParts) CheckItem(checked *Signal[bool]) Element {
-	return m.p.item(RoleMenuItemCheckBox, func() { checked.Set(!checked.Peek()) }).Checked(checked)
+	if p := m.live(); p != nil {
+		return p.item(RoleMenuItemCheckBox, func() { checked.Set(!checked.Peek()) }).Checked(checked)
+	}
+	return Element{}
 }
 
 // Separator returns a line between groups of items, which the app
 // styles.
 func (m *MenuParts) Separator() Element {
+	if m.live() == nil {
+		return Element{}
+	}
 	return Box().Role(RoleSeparator)
 }
 
 // Close closes the menu.
-func (m *MenuParts) Close() { m.p.open.Set(false) }
+func (m *MenuParts) Close() {
+	if p := m.live(); p != nil {
+		p.open.Set(false)
+	}
+}
 
 // Group makes a group of the items fn makes in the menu, a row that fn
 // gets to style and name: the keys take it as one item, Up and Down
@@ -736,7 +793,10 @@ func (m *MenuParts) Close() { m.p.open.Set(false) }
 // Assistive technology sees a group, named by its Label, of the items in
 // it, which it counts on their own. It returns the group.
 func (m *MenuParts) Group(fn func(row Element)) Element {
-	p := m.p
+	p := m.live()
+	if p == nil {
+		return Element{}
+	}
 	g := Row().Role(RoleGroup)
 	id := g.id
 	p.groups = append(p.groups, id)
@@ -777,7 +837,10 @@ func (el Element) KeepOpen() Element {
 // macOS's menus do. Assistive technology sees a menu item that expands,
 // expanded while its submenu shows.
 func (m *MenuParts) Submenu() *MenuParts {
-	p := m.p
+	p := m.live()
+	if p == nil {
+		return &MenuParts{}
+	}
 	sp := newPopup(p.c, NewSignal(false))
 	sp.parent, sp.round = p, true
 	sp.l.flags = layerOutside | layerEscape
@@ -796,8 +859,11 @@ func (m *MenuParts) Submenu() *MenuParts {
 // selected to value as it is chosen, and checked while selected holds
 // value.
 func (m *MenuParts) RadioItem[T comparable](selected *Signal[T], value T) Element {
-	return m.p.item(RoleMenuItemRadio, func() { selected.Set(value) }).
-		Checked(func() bool { return selected.Get() == value })
+	if p := m.live(); p != nil {
+		return p.item(RoleMenuItemRadio, func() { selected.Set(value) }).
+			Checked(func() bool { return selected.Get() == value })
+	}
+	return Element{}
 }
 
 // SelectParts are the parts of a select without a look (SelectBase,

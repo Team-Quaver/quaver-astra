@@ -258,3 +258,30 @@ func TestBudget(t *testing.T) {
 		}
 	}
 }
+
+// With a FrameRate, an indicator paints again that often, not at each
+// of the display's refreshes, and still moves in its cycles (#3028).
+func TestFrameRate(t *testing.T) {
+	for _, s := range All() {
+		paints := func(fps float32) int {
+			o := Options{Duration: time.Second, FrameRate: fps}
+			tt := ui.NewTester(func() {
+				ui.Column().Style(page).Children(func() { s.New(o) })
+			}, 120, 120)
+			tt.Frame()
+			s0 := tt.Stats()
+			start := tt.Image()
+			for range 60 {
+				tt.Advance(16 * time.Millisecond)
+			}
+			if !differ(start, tt.Image()) {
+				t.Errorf("%s at %v fps: does not move", s.Name, fps)
+			}
+			return tt.Stats().Painted - s0.Painted
+		}
+		full, slow := paints(0), paints(10)
+		if slow*4 > full {
+			t.Errorf("%s: %d nodes painted at 10 fps, %d at the display's", s.Name, slow, full)
+		}
+	}
+}

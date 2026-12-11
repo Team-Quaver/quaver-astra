@@ -183,11 +183,11 @@ func TestPKGBUILD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deb, err := writeDeb(c, stage, "note-pad", "amd64", app)
+	deb, err := writeDeb(c, stage, "note-pad", "amd64", app, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rpm, err := writeRpm(c, stage, "note-pad", "amd64", app)
+	rpm, err := writeRpm(c, stage, "note-pad", "amd64", app, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestPKGBUILD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	written, err := writePKGBUILD(c, stage, "note-pad", "amd64", app, archives[0])
+	written, err := writePKGBUILD(c, stage, "note-pad", "amd64", app, archives[0], nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,6 +233,12 @@ func TestPKGBUILD(t *testing.T) {
 	}
 	if len(fields) != len(want)+1 || !slices.Equal(fields[:len(want)], want) {
 		t.Fatalf("PKGBUILD fields %q, want %q", fields, want)
+	}
+	// The app recommends the system keyring and the tray icon.
+	if out, err := exec.Command(bash, "-c", `set -eu; source "$1"; printf '%s\n' "${optdepends[*]}"`, "-", pkgbuild).Output(); err != nil {
+		t.Fatalf("reading the optdepends of the PKGBUILD: %v", err)
+	} else if got := strings.TrimSpace(string(out)); got != "libsecret: store secrets in the system keyring libayatana-appindicator: show a tray icon" {
+		t.Errorf("the optdepends of the PKGBUILD are %q", got)
 	}
 	sources, sums := strings.Fields(fields[len(want)-1]), strings.Fields(fields[len(want)])
 	for i, s := range sources {

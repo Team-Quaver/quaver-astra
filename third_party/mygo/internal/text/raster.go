@@ -139,6 +139,7 @@ func (s *System) BeginFrame() {
 func (s *System) forgetLeftOut() {
 	s.full, s.want = [2]bool{}, [2]int{}
 	s.wantSize = [2]image.Point{}
+	s.glyphsOut = false
 	clear(s.outGlyphs)
 	clear(s.outRuns)
 	clear(s.outMasks)
@@ -634,7 +635,18 @@ func (s *System) TextParams() scene.TextParams {
 	return p
 }
 
-// alloc finds lasting room in an atlas, or records that it is full.
+// GlyphsLeftOut reports whether the coverage atlas left out glyphs of text
+// during the frame being painted, rather than masks alone: the mask of a
+// path the atlas has no room for can draw on the CPU instead, but a glyph
+// shows nothing, its advance kept, until the atlas has room for it.
+func (s *System) GlyphsLeftOut() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.glyphsOut
+}
+
+// alloc finds lasting room in an atlas for a glyph, or a run of them, or
+// records that it is full.
 func (s *System) alloc(color bool, w, h int) (int, int, bool) {
 	a := s.MaskAtlas
 	if color {
@@ -661,6 +673,7 @@ func (s *System) alloc(color bool, w, h int) (int, int, bool) {
 		return x, y, true
 	}
 	s.leftOut(color, w, h)
+	s.glyphsOut = s.glyphsOut || !color
 	return 0, 0, false
 }
 

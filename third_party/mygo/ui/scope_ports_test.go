@@ -62,7 +62,7 @@ func TestUnhandledEscape(t *testing.T) {
 	d := newDialogView()
 	tt := NewTester(d.view, 500, 400)
 	escapes := 0
-	tt.e.escape = func() { escapes++ }
+	tt.e.escape = func() bool { escapes++; return false }
 	tt.Key(0, KeyEscape)
 	if escapes != 1 {
 		t.Fatalf("an Escape nothing took reached the window %d times", escapes)
@@ -82,7 +82,7 @@ func TestEscapeBeforeTheFrame(t *testing.T) {
 	tt := NewTester(func() {
 		Show(handles, func() { Shortcut(0, KeyEscape, func() { took++ }) })
 	}, 200, 100)
-	tt.e.escape = func() { escapes++ }
+	tt.e.escape = func() bool { escapes++; return false }
 	handles.Set(true) // no frame shows it yet
 	tt.Key(0, KeyEscape)
 	if took != 1 || escapes != 0 {

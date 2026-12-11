@@ -245,6 +245,22 @@ func TestDynamicKeysOnce(t *testing.T) {
 	}
 }
 
+func TestForRowDuplicateKeysReported(t *testing.T) {
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	items := []int{1, 2}
+	NewTester(func() {
+		For(items, func(v int) int { return v }, func(v int) {
+			Text("a").Key("dup")
+			Text("b").Key("dup")
+		})
+	}, 200, 200)
+	if !strings.Contains(out.String(), "given twice") {
+		t.Errorf("expected duplicate key warning inside For row, got %q", out.String())
+	}
+}
+
 // DynamicOn makes its elements anew only when its key changes: a signal
 // read to make them (as a window's size for an Enter pose) remakes
 // nothing, and is reported as read untracked.

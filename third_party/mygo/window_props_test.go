@@ -112,6 +112,9 @@ func TestWindowLook(t *testing.T) {
 	if w.NativeHandle() == 0 {
 		t.Error("a live window has no handle")
 	}
+	if w.Page().NativeHandle() == 0 {
+		t.Error("a live window's page has no web view handle")
+	}
 
 	if got := w.Opacity(); got != 1 {
 		t.Errorf("a window made without an opacity has %v, want 1", got)
@@ -147,5 +150,19 @@ func TestWindowLook(t *testing.T) {
 	}
 	if !w.HasShadow() {
 		t.Error("a window that was not asked to go without has no shadow")
+	}
+}
+
+// TestPageNativeHandleAfterClose checks that a closed window's page hands
+// out no web view.
+func TestPageNativeHandleAfterClose(t *testing.T) {
+	w := NewWindow(WindowOptions{})
+	p := w.Page()
+	if p.NativeHandle() == 0 {
+		t.Fatal("a live window's page has no web view handle")
+	}
+	w.Destroy()
+	if h := p.NativeHandle(); h != 0 {
+		t.Errorf("a closed window's page has web view handle %#x, want 0", h)
 	}
 }

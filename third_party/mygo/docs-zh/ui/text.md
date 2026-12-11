@@ -31,7 +31,7 @@ ui.Text(func() string {
 - `s.MaxLines`：把换行限制在指定行数内，超出部分以 `…` 截断。行的宽度容不下它时，它不会窄于自己最宽的一个词。
 - `s.SingleLine`：让文本保持在一行，以 `…` 截断，并且行可以把它缩到没有：给旁边内容让位的标签。
 - `s.NoWrap`：让每个段落保持在一行，只在换行符处断行。
-- `s.FixedLineHeight`：以 DIP 为单位的行高，与字号无关，优先于 `LineHeight`：让多行文本对齐到网格。一行永远不会比字体的上伸部和下伸部之和更矮。
+- `s.FixedLineHeight`：以 DIP 为单位的行高，与字号无关，优先于 `LineHeight`：让多行文本对齐到网格。一行永远不会比字体的上伸部和下伸部之和更矮；回退到更高字体的文字（如拉丁字体旁的乌尔都语波斯体）也不会让它变高，其笔画会超出这一行。
 - `s.WavyUnderline` 和 `s.DottedUnderline`：波浪形的下划线（如拼写检查标记单词）或点状的下划线。`s.DecorationColor`、`s.DecorationThickness` 和 `s.UnderlineOffset` 设置下划线和删除线的颜色、粗细以及在基线下方的位置，如同 CSS 的 `text-decoration-color`、`text-decoration-thickness` 和 `text-underline-offset`。
 - `s.TextBackground`：在文本后面填充它的各行，作为高亮。
 - `ui.TextStroke(width, color)`在字形下方描出其轮廓，形成光晕，让标签在图表或照片上仍然易读；`ui.TextShadow(x, y, blur, color)`为字形投下阴影。不创建它们的应用不会链接它们的绘制代码。

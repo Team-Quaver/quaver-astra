@@ -212,6 +212,18 @@ func TestMenuBase(t *testing.T) {
 	}
 }
 
+// TestMenuBaseWithoutElement: Element.MenuBase on an element that is not
+// in a window does nothing, as the element's own methods do.
+func TestMenuBaseWithoutElement(t *testing.T) {
+	m := Element{}.MenuBase(NewSignal(false))
+	m.Popup(func(Element) { t.Fatal("a detached menu made its panel") })
+	m.Group(func(Element) { t.Fatal("a detached menu made its group") })
+	m.Close()
+	if m.Item().Valid() || m.CheckItem(NewSignal(false)).Valid() || m.Separator().Valid() || m.Submenu().Trigger.Valid() {
+		t.Error("a detached menu made elements")
+	}
+}
+
 // TestContextMenuBase: a context menu opens where its target is
 // right-clicked, and for the menu key.
 func TestContextMenuBase(t *testing.T) {

@@ -5,10 +5,12 @@
 //
 // An attribute decodes into ui's resolved style, a struct package style
 // cannot name, as ui imports style. Its layout is told here instead, by
-// units generated from it (units.go: go test ./ui -run TestStyleUnits
-// -update): where each property lies in the struct, how large it is and
-// whether it holds pointers. Decoders write a property at its offset and
-// mark its unit set; merges copy the units one style sets over another.
+// units generated from it (units.go, and units64.go and units32.go for
+// targets of 64-bit and of 32-bit pointers: go test ./ui -run
+// TestStyleUnits -update): where each property lies in the struct, how
+// large it is and whether it holds pointers. Decoders write a property
+// at its offset and mark its unit set; merges copy the units one style
+// sets over another.
 // Package ui checks the units against its struct as it starts, so that a
 // stale table panics rather than writes in the wrong place.
 package styleattr

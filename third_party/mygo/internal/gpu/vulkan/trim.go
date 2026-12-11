@@ -4,6 +4,8 @@ package vulkan
 
 import (
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/ebitengine/purego"
 )
@@ -26,7 +28,20 @@ func trimHeap() {
 	}
 }
 
+// trimHeapIdle trims the C heap at most once per interval across all windows
+// going idle, avoiding repeated arena walks on the main thread.
+func trimHeapIdle() {
+	const minInterval = int64(5 * time.Second)
+	now := time.Now().UnixNano()
+	last := lastIdleTrim.Load()
+	if now-last < minInterval || !lastIdleTrim.CompareAndSwap(last, now) {
+		return
+	}
+	trimHeap()
+}
+
 var (
-	trimOnce sync.Once
-	trimFn   uintptr
+	trimOnce     sync.Once
+	trimFn       uintptr
+	lastIdleTrim atomic.Int64
 )

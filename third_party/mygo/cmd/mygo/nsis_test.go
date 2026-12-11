@@ -721,6 +721,62 @@ Var RemoveDataBox
 	}
 }
 
+// TestNSISAssociationsAfterInstallerHooks checks that Explorer is notified
+// after installer hooks have made their own association changes.
+func TestNSISAssociationsAfterInstallerHooks(t *testing.T) {
+	dir := t.TempDir()
+	include := filepath.Join(dir, "installer.nsh")
+	if err := os.WriteFile(include, []byte(`!macro customInstall
+!macroend
+!macro customUnInstall
+!macroend
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := &Config{
+		Name:       "Associations Test",
+		Identifier: "com.example.associations",
+		Version:    "1.0.0",
+		root:       dir,
+		URLSchemes: []string{"association"},
+		FileAssociations: []FileAssociation{{
+			Ext:  []string{"assoc"},
+			Name: "Association File",
+		}},
+		Windows: Windows{InstallerInclude: "installer.nsh"},
+	}
+	exe := c.executableName() + ".exe"
+	script, err := installerScript(c, `C:\out\setup.exe`, exe, "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	notify := "SHChangeNotify"
+	for _, section := range []struct {
+		name, hook string
+	}{
+		{"install", "!insertmacro customInstall\n"},
+		{"uninstall", "!insertmacro customUnInstall\n"},
+	} {
+		start := strings.Index(script, "\nSection\n")
+		if section.name == "uninstall" {
+			start = strings.Index(script, "\nSection \"Uninstall\"\n")
+		}
+		if start < 0 {
+			t.Fatalf("no %s section in script:\n%s", section.name, script)
+		}
+		end := strings.Index(script[start:], "\nSectionEnd\n")
+		if end < 0 {
+			t.Fatalf("no end of %s section in script:\n%s", section.name, script)
+		}
+		sectionScript := script[start : start+end]
+		hookAt := strings.Index(sectionScript, section.hook)
+		notifyAt := strings.Index(sectionScript, notify)
+		if hookAt < 0 || notifyAt < 0 || notifyAt < hookAt {
+			t.Errorf("%s section notifies Explorer after %s:\n%s", section.name, section.hook, sectionScript)
+		}
+	}
+}
+
 // TestNSISLoginEntry checks that the uninstaller deletes the Run entry of
 // App.SetOpenAtLogin and Task Manager's state of it, under the keys and the
 // value name that internal/windows/login.go writes, the identifier, before

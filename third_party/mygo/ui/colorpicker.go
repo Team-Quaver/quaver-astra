@@ -107,15 +107,15 @@ func colorLooks() *colorLook {
 	return colorLookOf.get(func() colorLook {
 		return colorLook{
 			colorPickerStyle: style.Of(style.Gap(10), style.Width(240), style.NoShrink(true)),
-			colorSquareStyle: style.Of(style.Height(160), style.Radius(6), style.Cursor(style.CursorCrosshair)),
+			colorSquareStyle: style.Of(style.Height(160), themedRadius(6), style.Cursor(style.CursorCrosshair)),
 			colorSliderStyle: style.Of(style.Height(16), style.Padding(0, 6)),
 			colorRowStyle:    style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(8)),
-			colorChipStyle:   style.Of(style.Width(28), style.Height(28), style.Radius(6), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Overflow(style.Clip), style.NoShrink(true)),
+			colorChipStyle:   style.Of(style.Width(28), style.Height(28), themedRadius(6), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Overflow(style.Clip), style.NoShrink(true)),
 			colorSwatchRow:   style.Of(style.Direction(style.Horizontal), style.Gap(6)),
-			colorSwatchStyle: style.Of(style.Grow(1), style.Height(20), style.Radius(6),
+			colorSwatchStyle: style.Of(style.Grow(1), style.Height(20), themedRadius(6),
 				style.Checked(style.BorderWidth(2), style.BorderColor(style.Palette.Text))),
 			colorWellStyle: style.Of(
-				style.Padding(4), style.Radius(6), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+				style.Padding(4), themedRadius(6), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
 				style.NoShrink(true), style.AlignSelf(style.Start),
 				style.Hover(style.Background(style.Palette.SurfaceHover)),
 			),
@@ -202,8 +202,10 @@ func ColorPicker(color *Signal[style.Color]) Element {
 		sq.Draw(func(p *Painter, r Rect) {
 			x := hsv.Peek()
 			hue := hsva{x.h, 1, 1, 1}.color()
-			p.FillGradient(r, LinearGradient{From: style.RGB(255, 255, 255), To: hue, Angle: 90}, 6)
-			p.FillGradient(r, LinearGradient{From: style.RGBA(0, 0, 0, 0), To: style.RGB(0, 0, 0), Angle: 180}, 6)
+			// Its corners, the theme's (themedRadius).
+			rad := e.style(sqID).Radius
+			p.FillGradient(r, LinearGradient{From: style.RGB(255, 255, 255), To: hue, Angle: 90}, rad)
+			p.FillGradient(r, LinearGradient{From: style.RGBA(0, 0, 0, 0), To: style.RGB(0, 0, 0), Angle: 180}, rad)
 			// The color chosen, ringed.
 			cx, cy := r.X+r.W*float32(x.s), r.Y+r.H*float32(1-x.v)
 			const d = 14

@@ -495,7 +495,7 @@ func TestDownloadSchemeCaller(t *testing.T) {
 			if d.Err != nil {
 				t.Errorf("%s: %v", tt.name, d.Err)
 			}
-			if got := <-asked; got != tt.want {
+			if got := wait.For(t, tt.name+"'s ask", asked); got != tt.want {
 				t.Errorf("%s: the handler was asked by %v, want %v", tt.name, got, tt.want)
 			}
 		case <-time.After(wait.Guard):

@@ -51,6 +51,20 @@ empty line after the final newline so typing can append lines.
 - `SplitPercent`: percentage of width for the old side in split layout (50%
   when 0). Users can drag the divider or move it with arrow keys while
   focused; save `diff.SplitPercent` to persist their preference.
+- `Connectors`: in split layout, widens the line between the sides into a
+  column where a band joins each change on the old side to its place on the
+  new one, as an IDE's diff does. Each side keeps its own height, with no
+  blank filler across from the lines the other adds, and both scroll
+  together by the same distance; a side lacking the lines of a change gets
+  a line across where they would go, leading to the band. The bands take the
+  colors of the lines at their ends, and `DiffBars` change bars give way to
+  them. Each side has its own separators, the new side's showing the bar
+  alone: a `RenderSeparator` gets those with `Blank` set. It does nothing in
+  unified layout and is off by default.
+- `SideMin`: the least width of each side in split layout, in DIPs, where
+  the app needs more than the gutter and 12 columns of text, as for cards
+  shown by a side's lines. The divider stops there, and so does the range
+  assistive technology reads.
 - `Inline`: `editor.DiffInlineWordAlt` (default, joins words 1 char apart),
   `DiffInlineWord`, `DiffInlineWordLine`, `DiffInlineChar`, or
   `DiffInlineNone`.
@@ -82,6 +96,17 @@ macOS) jump between changes, as does `GoToHunk`.
   `DraggingLines`. Clicking the one line selected clears the selection,
   which `OnLineSelection` reports with the zero range (`SelectedLines`
   then returns false); `SetSelectedLines` reports nothing.
+- `SetExtraSelectedLines` paints further line ranges as selected, beside
+  the one `SetSelectedLines` holds. They only change how the lines look:
+  clicks and keys still extend the one range, which an app that keeps
+  several independent selections uses as the latest. Pass nil to clear
+  them.
+- `LineActions` put what `RenderLineActions` builds at the right edge of
+  the row of a line of a side (`DiffLineAction`: `Side`, `Line` and a
+  `Key` that tells them apart), as the buttons a merge tool puts on a
+  conflict marker. They take no room of their own and follow the line as
+  the sides scroll, edit and rewrap; a line in a collapsed run has none.
+  A unified view shows the old side's on its rows too.
 - `OnGutterButton` shows a `+` button on the hovered line's gutter and calls
   the callback with its `DiffLineRange`.
 - `Annotations` and `RenderAnnotation` reserve room under lines for review
@@ -100,6 +125,30 @@ diff.RenderAnnotation = func(a editor.DiffAnnotation) {
 	commentView(comments[a.Key.(int)])
 }
 ```
+
+A non-nil `Key` is the annotation's identity while it is mounted. Changing
+only `Line` moves the existing element, so an input in it keeps its focus and
+caret. `RenderAnnotation` is called once per mount; the `a` it receives is the
+annotation at that mount. Use `Key` to read the annotation's current app data,
+and keep changing data in signals. With `Key == nil`, the annotation keeps its
+line-based identity and is rebuilt when `Line` changes.
+
+To replace both texts without replacing `DiffState` or its mounted annotation
+elements, reset the existing buffers and refresh the viewer:
+
+```go
+diff.Old.Reset(newOld)
+diff.New.Reset(newNew)
+diff.Refresh()
+```
+
+A split view has one find: its bar is on the new side, and the old side
+follows its query and options. Matches on both sides light up, are counted
+together (`FindBar.Matches`) and stepped through together, the old side's
+first. Ctrl/Cmd+F with the keyboard on the old side opens the new side's
+bar, Find Next and Find Previous there step the same search from its caret,
+and closing the bar closes the search on both. Replace changes the new
+side's matches only, the old side being read-only.
 
 `ActiveSide`, `Cursor`, `CursorPos`, `CurrentHunk`, `Run`, `Find`,
 `FindQuery`, `SetFindQuery`, and `Focus` control the active side from toolbars

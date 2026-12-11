@@ -169,8 +169,8 @@ widget tells of itself:
   "carousel" of slides (`aria-roledescription`).
 - `HasPopup(kind)` is the kind of popup the element opens: `PopupMenu`,
   `PopupListBox`, `PopupTree`, `PopupGrid`, `PopupDialog`, or
-  `PopupNone`. Menu buttons (`MenuButton`, `Element.Menu`, `MenuBase`)
-  tell `PopupMenu` themselves.
+  `PopupNone`. Menu buttons (`MenuButton`, `Element.Menu`, `MenuBase`,
+  `Element.MenuBase`) tell `PopupMenu` themselves.
 - `Orientation(o)` says the element runs `ui.Vertical` or
   `ui.Horizontal` (`aria-orientation`); it only tells it.
 - `KeyShortcuts(mods, key)` names a key that presses or focuses the

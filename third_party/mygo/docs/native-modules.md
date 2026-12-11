@@ -1287,8 +1287,8 @@ Callbacks print their calls.
 
 Every command of `mygo native` is in [the CLI's reference](cli.md#mygo-native).
 The `AGENTS.md` that `mygo native new` writes into the module says this, and
-`mygo install-skills` installs a skill that teaches agents to write native
-modules.
+`mygo skills get native-modules` prints a guide that teaches agents to
+write native modules.
 
 ## Use it from web pages
 

@@ -655,14 +655,14 @@ func (in *inspector) walk(rows []inspRow, id nodeID, depth int) []inspRow {
 	}
 	var keys map[any]bool
 	for c := n.first; c != 0; c = e.n(c).next {
-		if x := e.ext[c]; x != nil && x.key != nil && reflect.TypeOf(x.key).Comparable() {
+		if k := e.nodeKey(c); k != nil && reflect.TypeOf(k).Comparable() {
 			if keys == nil {
 				keys = map[any]bool{}
 			}
-			if keys[x.key] {
-				in.dupes = append(in.dupes, fmt.Sprintf("Two elements in <%s> have the key %v: one of them is not found by it", name, x.key))
+			if keys[k] {
+				in.dupes = append(in.dupes, fmt.Sprintf("Two elements in <%s> have the key %v: one of them is not found by it", name, k))
 			}
-			keys[x.key] = true
+			keys[k] = true
 		}
 		rows = in.walk(rows, c, depth+1)
 	}
@@ -698,10 +698,10 @@ func (in *inspector) flowKids(id nodeID) int {
 func (in *inspector) attrs(id nodeID) string {
 	e := in.e
 	var b strings.Builder
+	if k := e.nodeKey(id); k != nil {
+		fmt.Fprintf(&b, " key=%q", fmt.Sprint(k))
+	}
 	if x := e.ext[id]; x != nil {
-		if x.key != nil {
-			fmt.Fprintf(&b, " key=%q", fmt.Sprint(x.key))
-		}
 		if x.label != "" && e.n(id).kind != kindText && !in.labelShown(id, x.label) {
 			fmt.Fprintf(&b, " label=%q", clip(x.label, 30))
 		}

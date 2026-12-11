@@ -27,7 +27,7 @@ func Overlay(fn func()) {
 // they start.
 func popoverStyle() style.Attr {
 	return style.Of(
-		style.Padding(4), style.Gap(4), style.Radius(8), style.MinWidth(120),
+		style.Padding(4), style.Gap(4), themedRadius(8), style.MinWidth(120),
 		style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
 		style.Shadow(style.BoxShadow{Y: 6, Blur: 20, Color: style.RGBA(0, 0, 0, 0.18)}),
 	)
@@ -237,7 +237,8 @@ func DialogFor[T comparable](item *Signal[T], fn func(v T, panel Element)) {
 	held, dismiss := refusable(func() { item.Set(zero) })
 	l := &layer{flags: layerModal | layerFill | layerOutside | layerEscape, dismiss: dismiss}
 	if c.parent != 0 {
-		l.from, l.fromGen = c.parent, c.e.n(c.parent).gen
+		from := c.e.kept(c.parent)
+		l.from, l.fromGen = from, c.e.n(from).gen
 	}
 	reactive.NewWatch(func() T {
 		if v := item.Get(); v != zero || !held() {

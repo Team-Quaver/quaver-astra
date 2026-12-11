@@ -33,13 +33,21 @@ func TestDecode(t *testing.T) {
 func TestID3(t *testing.T) {
 	b := audiotest.Read(t, "testdata/tone.flac")
 	want := audiotest.ReadAll(t, audiotest.Open(t, b, "flac"))
-	tag := append([]byte("ID3\x04\x00\x00\x00\x00\x01\x00"), make([]byte, 128)...)
-	d := audiotest.Open(t, append(tag, b...), "flac")
-	got := audiotest.ReadAll(t, d)
-	if len(got) != len(want) || audiotest.MaxDiff(got, want) != 0 {
-		t.Fatalf("decoded %d samples, off by up to %g", len(got), audiotest.MaxDiff(got, want))
+	for _, size := range []int{128, 138, 10} {
+		tag := append([]byte{
+			'I', 'D', '3', 4, 0, 0,
+			byte((size >> 21) & 0x7f),
+			byte((size >> 14) & 0x7f),
+			byte((size >> 7) & 0x7f),
+			byte(size & 0x7f),
+		}, make([]byte, size)...)
+		d := audiotest.Open(t, append(tag, b...), "flac")
+		got := audiotest.ReadAll(t, d)
+		if len(got) != len(want) || audiotest.MaxDiff(got, want) != 0 {
+			t.Fatalf("size %d: decoded %d samples, off by up to %g", size, len(got), audiotest.MaxDiff(got, want))
+		}
+		audiotest.SeekLands(t, d, want, 0, 70000)
 	}
-	audiotest.SeekLands(t, d, want, 0, 70000)
 }
 
 // Opening a FLAC must not read the bodies of metadata blocks after STREAMINFO.

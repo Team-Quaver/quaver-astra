@@ -45,3 +45,28 @@ func TestBindingsFollowTheEditor(t *testing.T) {
 		t.Fatalf("after moving down, the status shows %q", tt.Texts())
 	}
 }
+
+// A binding reading the State after the app set its text is not
+// reported as writing a signal.
+func TestBindingsAfterTheAppEdits(t *testing.T) {
+	st := &State{Buffer: NewBuffer("one\ntwo\n")}
+	d := &DiffState{Old: NewBuffer("one\ntwo\n"), New: st.Buffer}
+	tt := ui.NewTester(func() {
+		ui.Column().Style(fillStyle).Children(func() {
+			View(st).Style(style.Width(style.Fill), style.Grow(1))
+			ui.Text(func() string {
+				added, deleted := d.Stats()
+				return fmt.Sprintf("v%d +%d -%d", st.Version(), added, deleted)
+			})
+		})
+	}, 500, 300)
+	before := st.Buffer.Version()
+	st.Buffer.Set("one\ntwo\nthree\n")
+	tt.Frame()
+	if want := fmt.Sprintf("v%d +1 -0", st.Buffer.Version()); st.Buffer.Version() == before || !tt.HasText(want) {
+		t.Fatalf("after the app's edit, the status shows %q, want %q", tt.Texts(), want)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("the editor's own writes are reported: %v", w)
+	}
+}

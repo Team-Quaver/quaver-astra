@@ -249,6 +249,25 @@ ui.Table(sheet, Line.Key, cols, lineCell).SelectMany(rows).CellSelect(cells).
 	})
 ```
 
+### Editing cells
+
+Cells holding an [EditableText](editable-text.md) edit in place: F2, and
+Return on macOS, edit the text of the cell at `Cursor`, keeping it.
+`TypeToEdit()` has text typed while the table has the focus edit that cell
+too, as a spreadsheet does: the first character replaces the cell's text,
+and editing goes on in the cell, with input methods composing there. Letters
+then no longer choose a row by its first letters (`RowLabel`).
+`EditChosen()` starts editing the cell from the app's own gestures, as a
+double click:
+
+```go
+var grid *ui.TableElement[int, int]
+grid = ui.Table(sheet, Line.Key, cols, func(i, col int) {
+	ui.EditableText(sheet[i].Cells[col])
+}).SelectMany(rows).CellSelect(cells).TypeToEdit().
+	OnActivate(func(int) { grid.EditChosen() })
+```
+
 ## Accessibility
 
 Assistive technology sees a table (`RoleTable`) named by `Label`, with column

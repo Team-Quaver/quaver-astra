@@ -24,7 +24,10 @@ import (
 // frame, and leaves the atlas a few sizes of it: the glyphs, drawn as
 // large or a little smaller (by 9% at most), stay as sharp. The frame in
 // which the scale stops changing asks for one more, which draws them at
-// the scale itself (scaleWatch).
+// the scale itself (scaleWatch). A text's baselines lie on the frame's
+// whole pixels at rest, and where the scale puts them while it changes;
+// they go from one to the other by settleStep a frame, the frames after
+// the scale stops asking for more until they are there (settle).
 
 // scaleSteps is how many buckets an octave of scales has: 2^(1/8) apart,
 // about 9%, so that a glyph rasterized at its bucket shows at least 92% of
@@ -101,7 +104,22 @@ type scaleWatch struct {
 	paint      uint64
 	k, last    float32
 	at, lastAt [2]float32
+	// For a text's scale (glyphSpace.settle): offs holds, for each text
+	// the element paints, in order, how far its first baseline is from
+	// where its scale puts it, in the frame's pixels; calls counts them in
+	// a paint. rest tells that the scale rested in the last paint, calm
+	// that it did in the two before with every baseline settled, and
+	// unsettled that one wasn't in this paint.
+	offs                  []float32
+	calls                 int
+	rest, calm, unsettled bool
 }
+
+// settleStep is the most, in the frame's pixels, a scaled text's
+// baselines go in a frame toward the frame's whole pixels once its scale
+// rests, or toward where the scale puts them while it changes: as little
+// as a slow scale moves them.
+const settleStep = 0.2
 
 // note notes k, and at, as the paint's, the first time the paint asks.
 func (w *scaleWatch) note(paint uint64, k float32, at [2]float32) (first bool) {
@@ -123,6 +141,7 @@ func (e *engine) watches(id nodeID) *scaleWatches {
 	x := e.x(id)
 	if x.scales == nil {
 		x.scales = &scaleWatches{}
+		x.scales.text.rest, x.scales.text.calm = true, true
 		if e.n(id).painted {
 			x.scales.text.last, x.scales.layer.last = 1, 1
 		}
@@ -168,6 +187,50 @@ type glyphSpace struct {
 	scale, q float32
 	dx, dy   float32
 	screen   bool
+	// ya and yc map the glyphs' pixels to the frame's along y, as
+	// ya*y + yc, under a transform that scales them, unless ya is 0.
+	// Their baselines snap to their own pixels, which fall elsewhere in
+	// the frame as the scale changes: shift, in the frame's pixels, moves
+	// them where settle puts the first (#2752). w is the scale's watch,
+	// and moving tells that the scale changed.
+	ya, yc, shift float32
+	w             *scaleWatch
+	moving        bool
+}
+
+// settle sets the shift of the glyphs whose first baseline is at y in
+// their pixels, before it snaps to them. Text at rest has its baselines
+// on the frame's whole pixels, and text whose scale changes has them
+// where the scale puts them, between pixels, so that it moves evenly: as
+// the scale starts or stops changing, the baseline goes from one to the
+// other by settleStep a frame, rather than in one frame, by as much as a
+// pixel (#2752).
+func (gs *glyphSpace) settle(sys *text.System, y float32) {
+	if gs.ya == 0 {
+		return
+	}
+	u := gs.ya*y + gs.yc // where the scale puts it in the frame
+	snapped := sys.Baseline(u) - u
+	f := u + snapped
+	if w := gs.w; w != nil {
+		target := snapped
+		if gs.moving {
+			target = 0
+		}
+		i := w.calls
+		w.calls++
+		if i == len(w.offs) {
+			w.offs = append(w.offs, snapped) // from where it showed at rest
+		}
+		off := w.offs[i]
+		off += max(min(target-off, settleStep), -settleStep)
+		w.offs[i] = off
+		if off != target {
+			w.unsettled = true
+		}
+		f = u + off
+	}
+	gs.shift = f - (gs.ya*sys.Baseline(y) + gs.yc)
 }
 
 // glyphSpace returns where the glyphs of l, laid out from (x, y), lie and
@@ -201,15 +264,34 @@ func (p *Painter) glyphSpaceAt(x, y, size float32) glyphSpace {
 	if px := size * p.scale; px > 0 {
 		most = maxGlyphEm / px
 	}
+	first := w != nil && w.paint != p.e.paints
 	q, exact := p.rasterScale(id, dirtyPaint, w, k, most, [2]float32{})
-	if q == 1 {
-		return gs
+	if q != 1 {
+		gs.scale, gs.q = p.scale*q, q
 	}
-	gs.scale, gs.q = p.scale*q, q
-	if exact && m.A == q && m.D == q && m.B == 0 && m.C == 0 && !m.Perspective() {
+	calm := true
+	if w != nil {
+		if first {
+			w.calm = w.rest && !w.unsettled
+			w.rest, w.unsettled, w.calls = exact, false, 0
+		}
+		calm = w.calm
+		if exact && !calm {
+			// Its baselines settle onto the frame's pixels (settle).
+			p.e.mark(id, dirtyPaint)
+		}
+	}
+	aligned := m.B == 0 && m.C == 0 && !m.Perspective() && m.D != 0
+	if exact && calm && q != 1 && m.A == q && m.D == q && aligned {
 		// Only scaled by q and moved: the glyphs lie where they show.
 		gs.screen = true
 		gs.dx, gs.dy = m.X, m.Y
+		if w != nil {
+			w.offs = w.offs[:0] // settled where they show
+		}
+	} else if aligned && (m.D != q || !calm) {
+		// Drawn q times smaller under m (op), their baselines settling.
+		gs.ya, gs.yc, gs.w, gs.moving = m.D/q, m.Y, w, !exact
 	}
 	return gs
 }
@@ -230,6 +312,9 @@ func (gs glyphSpace) op(p *Painter, start, end int32) {
 		op.Transform = scene.Affine{}
 	case gs.q != 1:
 		op.Transform = p.xf.Mul(scene.Scaling(1/gs.q, 1/gs.q))
+	}
+	if gs.shift != 0 {
+		op.Transform = scene.Translation(0, gs.shift).Mul(op.Transform)
 	}
 	p.s.Ops = append(p.s.Ops, op)
 }

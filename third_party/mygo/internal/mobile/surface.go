@@ -313,6 +313,14 @@ func (s *surface) SetStack(screens []platform.StackScreen) {
 
 func (s *surface) StackShown() { s.w.b.call(&wire.StackShown{ID: s.w.id}, nil) }
 
+// TitleScrolls is true on iOS, whose navigation bar collapses its large
+// title as the page scrolls under it.
+func (s *surface) TitleScrolls() bool { return runtime.GOOS == "ios" }
+
+func (s *surface) SetTitleScroll(y float64) {
+	s.w.b.call(&wire.SetTitleScroll{ID: s.w.id, Y: y}, nil)
+}
+
 func (s *surface) ShowMagnifier(x, y float64) {
 	s.w.b.call(&wire.ShowMagnifier{ID: s.w.id, X: x, Y: y}, nil)
 }
@@ -415,7 +423,7 @@ func (s *surface) touch(e *wire.TouchEvent) {
 			s.taps = 1
 		}
 		s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: e.X, Y: e.Y, Touch: true, Pointer: platform.PointerTouch})
-		s.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: e.X, Y: e.Y, Clicks: s.taps, Touch: true, Pointer: platform.PointerTouch})
+		s.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: e.X, Y: e.Y, Clicks: s.taps, Touch: true, Pointer: platform.PointerTouch, TouchTime: e.Time})
 	case "move":
 		if _, ok := s.fingers[e.Pointer]; !ok {
 			return
@@ -432,7 +440,7 @@ func (s *surface) touch(e *wire.TouchEvent) {
 			return
 		}
 		if s.touching && e.Pointer == s.primary {
-			s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: e.X, Y: e.Y, Touch: true, Pointer: platform.PointerTouch})
+			s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: e.X, Y: e.Y, Touch: true, Pointer: platform.PointerTouch, TouchTime: e.Time})
 		}
 	case "up", "cancel":
 		delete(s.fingers, e.Pointer)
@@ -449,7 +457,7 @@ func (s *surface) touch(e *wire.TouchEvent) {
 			s.cancel()
 			return
 		}
-		s.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: e.X, Y: e.Y, Clicks: s.taps, Touch: true, Pointer: platform.PointerTouch})
+		s.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: e.X, Y: e.Y, Clicks: s.taps, Touch: true, Pointer: platform.PointerTouch, TouchTime: e.Time})
 		s.send(platform.SurfaceEvent{Kind: platform.PointerLeave, Touch: true})
 		s.lastTapX, s.lastTapY, s.lastTapTime = e.X, e.Y, e.Time
 	}

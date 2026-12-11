@@ -138,6 +138,9 @@ func (st *routerStack) sync(screens []platform.StackScreen) {
 	}
 	st.sent = screens
 	st.surface.SetStack(screens)
+	if f, ok := st.e.touch.(*fingers); ok {
+		f.titleScrollTold = false
+	}
 	st.due = true
 	st.e.mark(st.e.root, dirtyPaint)
 	st.e.wake()
@@ -162,6 +165,9 @@ func (st *routerStack) popped(n int) {
 		return
 	}
 	st.due = true
+	if f, ok := st.e.touch.(*fingers); ok {
+		f.titleScrollTold = false
+	}
 	if r := st.router; r.at >= n-1 {
 		r.Go(n - 1 - r.at)
 	}

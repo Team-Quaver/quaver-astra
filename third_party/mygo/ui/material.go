@@ -83,9 +83,57 @@ func (e *engine) preferences() Preferences {
 	return pr
 }
 
+// MotionSetting is how much a window moves, as an app's own setting of
+// it asks (Context.SetMotion).
+type MotionSetting uint8
+
+const (
+	// MotionSystem moves as the desktop asks: less where it asks for less
+	// motion (Preferences.ReduceMotion).
+	MotionSystem MotionSetting = iota
+	// MotionReduced moves less, as where the desktop asks for less motion.
+	MotionReduced
+	// MotionFull moves fully, even where the desktop asks for less motion.
+	MotionFull
+)
+
+// SetMotion sets how much the window moves, as an app's own setting of
+// it asks: as the desktop asks (MotionSystem, as by default), less
+// (MotionReduced) or fully (MotionFull). Preferences().ReduceMotion then
+// tells what the window does, and every animation that follows it, as
+// transitions, scrolls, lists' moves, routers and Markdown's reveal, does
+// as it says. It lasts until set again; the desktop's own setting still
+// shows while it is MotionSystem.
+//
+//	ui.Current().SetMotion(app.settings.Motion) // a "Reduce motion: System, On, Off" choice
+func (c *Context) SetMotion(m MotionSetting) {
+	e := c.e
+	if e.motionSetting == m {
+		return
+	}
+	e.motionSetting = m
+	pr := e.preferences()
+	pr.ReduceMotion = e.desktopReduce
+	e.setPreferences(pr)
+}
+
+// reduce returns whether the window moves less, the desktop asking for it
+// or not.
+func (m MotionSetting) reduce(desktop bool) bool {
+	switch m {
+	case MotionReduced:
+		return true
+	case MotionFull:
+		return false
+	}
+	return desktop
+}
+
 // setPreferences follows the desktop's settings: what they change of the
 // window's looks paints again.
 func (e *engine) setPreferences(pr Preferences) {
+	e.desktopReduce = pr.ReduceMotion
+	pr.ReduceMotion = e.motionSetting.reduce(pr.ReduceMotion)
 	if pr == e.preferences() {
 		return
 	}

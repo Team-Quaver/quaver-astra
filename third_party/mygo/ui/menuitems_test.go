@@ -171,7 +171,7 @@ func TestMenuItemID(t *testing.T) {
 	handle(func() { dm.show(false) })
 	tt.Frame()
 	row := tt.find("Sync 3 files")
-	if x := tt.e.ext[row]; x == nil || x.key != "sync" {
+	if tt.e.nodeKey(row) != "sync" {
 		t.Fatalf("the row is not keyed by the item's ID")
 	}
 	tt.Hover("Quit")

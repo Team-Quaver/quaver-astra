@@ -728,6 +728,87 @@ func TestMouse(t *testing.T) {
 	tt.Frame()
 }
 
+func TestMiddleClickPaste(t *testing.T) {
+	loadLib(t)
+	conn := newPipe()
+	var seen []string
+	takePaste := false
+	term, err := New(Options{Conn: conn, MiddleClickPaste: true, OnPaste: func(d transfer.Data) bool {
+		text, _ := d.Read(transfer.Text)
+		seen = append(seen, string(text))
+		return takePaste
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Feed([]byte("selected text"))
+	tt := newTester(func() { show(term) }, 400, 200)
+	tt.Command("selectAll")
+	const clipboard = "clipboard text"
+	tt.SetClipboard(clipboard)
+	p := pt(cellCenter(term, 2, 3))
+	wantSent := func(event, want string) {
+		t.Helper()
+		if got := conn.take(term); got != want {
+			t.Errorf("%s sent %q, want %q", event, got, want)
+		}
+	}
+
+	tt.PressButton(p, 2, 1)
+	wantSent("middle press", clipboard)
+	tt.ReleaseButton(p, 2)
+	wantSent("middle release", "")
+	tt.Command("copy")
+	if got := tt.Clipboard(); got != clipboard {
+		t.Errorf("copy after middle paste put %q on the clipboard, want %q", got, clipboard)
+	}
+
+	term.Feed([]byte("\x1b[?2004h"))
+	tt.PressButton(p, 2, 1)
+	tt.ReleaseButton(p, 2)
+	wantSent("bracketed paste", "\x1b[200~"+clipboard+"\x1b[201~")
+	term.Feed([]byte("\x1b[?2004l\x1b[?1002h\x1b[?1006h"))
+	tt.PressButton(p, 2, 1)
+	tt.ReleaseButton(p, 2)
+	wantSent("mouse reporting", "\x1b[<1;3;4M\x1b[<1;3;4m")
+
+	tt.HoldModifiers(ui.Shift)
+	tt.PressButton(p, 2, 1)
+	wantSent("Shift-middle press", clipboard)
+	tt.HoldModifiers(0)
+	term.Feed([]byte("\x1b[?1003h")) // The program now asks for every move.
+	to := pt(cellCenter(term, 5, 3))
+	tt.MoveTo(to)
+	tt.ReleaseButton(to, 2)
+	wantSent("drag and release after Shift is let go", "")
+
+	term.Feed([]byte("\x1b[?1003l\x1b[?1002h"))
+	takePaste = true
+	tt.HoldModifiers(ui.Shift)
+	tt.PressButton(p, 2, 1)
+	wantSent("paste taken by OnPaste", "")
+	tt.SetFocused(false) // Losing window focus delivers a pointer cancel.
+	if term.v.middleHeld {
+		t.Error("pointer cancel left the middle button held")
+	}
+	tt.SetFocused(true)
+	tt.ReleaseButton(p, 2)
+	wantSent("cancel and release", "")
+	tt.PressButton(p, 2, 1)
+	tt.ReleaseButton(p, 2)
+	wantSent("mouse reporting after cancel", "\x1b[<1;3;4M\x1b[<1;3;4m")
+
+	term.Feed([]byte("\x1b[?1002l"))
+	tt.SetClipboard("")
+	tt.PressButton(p, 2, 1)
+	tt.ReleaseButton(p, 2)
+	wantSent("empty clipboard", "")
+	if want := []string{clipboard, clipboard, clipboard, clipboard}; !slices.Equal(seen, want) {
+		t.Errorf("OnPaste saw %q, want %q", seen, want)
+	}
+}
+
 // TestKilledJobModes: a job killed with the mouse's reports on leaves them
 // on, which the terminal turns off as the shell takes it back; the
 // program the terminal runs keeps those it sets.

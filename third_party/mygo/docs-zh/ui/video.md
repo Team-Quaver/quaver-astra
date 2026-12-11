@@ -146,7 +146,7 @@ func (f *frames) Rewind() error { f.next = 0; return nil }
 
 `video.Open` 打开文件，`video.OpenURL` 打开 `file:`、`http:` 或 `https:` URL 或 HLS 播放列表，`video.OpenData` 打开内存中的字节，无需写入临时文件。`video.ErrUnsupported` 表示系统没有视频框架（如 Linux 上没有 GStreamer 及其基础插件），让应用可以回退到 GIF。
 
-能播放哪些格式取决于系统：MP4 中的 H.264 和 AAC 在所有平台上都能播放。Linux 需要 `gstreamer1.0-plugins-base`，H.264 还需要 `gstreamer1.0-libav`（或其他 H.264 解码器），MPEG-TS、MPEG-PS、HLS 和 AV1 需要 `gstreamer1.0-plugins-bad`；缺少解码器时通过 `Err()` 报告错误。在 Linux 上，非 HLS 的 HTTP 视频会在用户的缓存目录中缓冲最多 32 MB 以便跳转，关闭时清理。
+能播放哪些格式取决于系统：MP4 中的 H.264 和 AAC 在所有平台上都能播放。Linux 需要 `gstreamer1.0-plugins-base`，H.264 还需要 `gstreamer1.0-libav`（或其他 H.264 解码器），MPEG-TS、MPEG-PS、HLS 和 AV1 需要 `gstreamer1.0-plugins-bad`；缺少解码器时通过 `Err()` 报告错误。在 Linux 上，非 HLS 的 HTTP 视频会在用户的缓存目录中缓冲最多 32 MB 以便跳转，关闭时清理。这个包在自己的 manifest 里声明它需要的 Linux 包，因此导入它的应用，其包依赖 base 和 good 插件，并推荐其余的。
 
 | 容器：视频                    | macOS                    | iOS（模拟器） | Windows                                 | Linux                                      |
 | ----------------------------------- | ------------------------ | --------------- | --------------------------------------- | ------------------------------------------ |

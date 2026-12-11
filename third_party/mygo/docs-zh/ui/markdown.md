@@ -65,6 +65,10 @@ ui.Show(func() bool { return msg.Done.Get() && md.Revealed().Get() }, func() {
 
 把每条消息显示为[列表](list.md)的一行，用户已经位于底部时，随 token 到达滚动到末尾。完整的流式聊天示例见 [`examples/markdown-chat`](../../examples/markdown-chat)。
 
+### 换行
+
+CommonMark 把段落中的单个换行读作空格，因此逐行写成短句的消息会连成一段。`Options.PreserveLineBreaks` 把它们显示为真正的换行，如聊天应用那样：段落的各行保留自己的行，文稿中的列表和引用也一样，复制的文本保留这些换行。复制的 Markdown 把它们保留为硬换行，因此粘贴到别处时也显示为换行。文稿的源文本不变。
+
 ## 选择和复制
 
 视图中的文本是一个跨所有块的选区，如在浏览器中那样。复制会把选中的文本放到剪贴板，段落之间有空行，列表项各占一行，表格单元格以制表符分隔；它会以 HTML 格式复制，以便连同格式粘贴到[富文本编辑器](rich-text-editor.md)、邮件或文字处理软件中；也会以 Markdown 格式复制（`transfer.Markdown`）。上下文菜单中的 Copy as Markdown，以及 Shift+Cmd+C（Linux 和 Windows 上为 Shift+Ctrl+C），会复制选区的源文本，补全它截断的强调、代码和链接；没有选区时则复制整个文稿。回复流入时，文本会保持选区。
@@ -166,6 +170,12 @@ opts.LinkIcon = func(dest string, size float32) (markdown.InlineObject, bool) {
 opts.LoadImage = markdown.FileImages(filepath.Dir(docPath))
 ```
 
+应用自己获取并解码图像时（例如带自己的授权、大小限制或缓存），用 `SetImage` 提供它们。共享这些选项的视图会立即显示它，无论有没有 `LoadImage`；已经显示或正在等待该图像的视图会接着显示它，仍在进行的加载不会替换它。传入 nil 会忘掉该图像，之后创建的视图会再次加载它：
+
+```go
+opts.SetImage("https://example.com/chart.png", ui.NewBitmap(decoded))
+```
+
 ## 任务列表
 
 任务列表项（`- [ ]` 和 `- [x]`）显示复选框。没有 `OnTask` 时，它们只用于显示。设置了 `OnTask` 时，单击复选框（或在它具有焦点时按 Space 或 Enter）会以源文本中从 1 开始的行号和请求的状态调用 `OnTask(line, checked)`。复选框反映的是源文本，因此要在 `OnTask` 中更新 Markdown 的信号：
@@ -206,6 +216,17 @@ opts.CodeBlock = func(b *markdown.CodeBlockView) {
 		b.Body()       // highlighted, selectable code
 		b.CopyButton() // copy button
 	})
+}
+```
+
+代码以四列宽的制表符缩进，与编辑器一致；钩子可在生成代码块之前设置 `b.TabSize`，使用其他制表位，例如以两列缩进的语言：
+
+```go
+opts.CodeBlock = func(b *markdown.CodeBlockView) {
+	if b.Language == "js" {
+		b.TabSize = 2
+	}
+	markdown.DefaultCodeBlock(b)
 }
 ```
 

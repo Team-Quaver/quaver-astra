@@ -405,6 +405,10 @@ func (d *sharedDevice) free() {
 func (r *Renderer) useDevice(d *sharedDevice) {
 	r.dev = d
 	r.device, r.ctx, r.ctx1, r.factory, r.warp = d.device, d.ctx, d.ctx1, d.factory, d.warp
+	r.maxTexture = 8192
+	if r.device != 0 && uint32(call(r.device, devGetFeatureLevel)) >= 0xb000 { // 11_0
+		r.maxTexture = 16384
+	}
 	r.vs, r.ps, r.layout = d.vs, d.ps, d.layout
 	r.blend, r.holeBlend, r.overBlend, r.overHoleBlend = d.blend, d.holeBlend, d.overBlend, d.overHoleBlend
 	r.raster, r.samp = d.raster, d.samp

@@ -202,8 +202,8 @@ export const zh: Record<string, string> = {
   "New projects come with skills that teach agents MyGo's practices, and agents can drive the running app to see what they changed.":
     "新项目自带技能，让智能体了解 MyGo 的最佳实践；智能体还能操作运行中的应用，查看自己改动的效果。",
   "Skills in every project.": "每个项目都带有技能。",
-  "mygo init puts them in .agents/skills/, and mygo install-skills refreshes them when you upgrade.":
-    "mygo init 会把它们放进 .agents/skills/，升级后用 mygo install-skills 刷新。",
+  "mygo init adds one skill that loads them from the CLI the app pins, with mygo skills, so they follow your upgrades.":
+    "mygo init 会添加一个技能，用 mygo skills 从应用固定版本的 CLI 加载它们，所以它们随升级更新。",
   "CLI docs": "CLI 文档",
   "Agents drive the app.": "智能体操作应用。",
   "mygo-automation reads a window's elements and acts on them in short commands, printing what changed.":

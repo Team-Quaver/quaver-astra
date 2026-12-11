@@ -51,6 +51,16 @@ c.CloseToast(id)
 
 `c.CloseToast("")` 关闭所有 toast。
 
+## 放置 toast
+
+`ui.ToastViewport` 保留主题的 toast 外观，把容纳它们的列放到你想要的位置，而不是靠近底部：`viewport` 拿到这一列，它位于窗口上方的一层中。在视图中、toast 显示之前调用它：
+
+```go
+ui.ToastViewport(func(v ui.Element) {
+	v.Style(s.Margin(s.AutoMargin)) // 在窗口中间
+})
+```
+
 ## 自定义 toast
 
 `ui.ToastViewportBase` 以你自己的外观显示 `c.AddToast` 的 toast：`viewport` 设置容纳它们的列的样式和位置，`toast` 根据每个 toast 的字段，用它的 `ActionButton`、`CloseButton` 和 `Dismiss` 填充内容。在视图中、toast 显示之前调用它：

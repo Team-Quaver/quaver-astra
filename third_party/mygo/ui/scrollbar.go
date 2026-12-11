@@ -691,14 +691,23 @@ func (p *Painter) scrollbars(id nodeID, box Rect, xe *nodeExt, alpha float32) {
 func (e *engine) barAt(id nodeID, p Point) (nodeID, uint8, scrollGeometry) {
 	for a := id; a != 0; a = e.n(a).parent {
 		xe := e.ext[a]
-		if xe == nil || e.n(a).kind == kindGroup || !e.overflowing(a) || !e.barsShown(a, xe) {
+		if xe == nil || e.n(a).kind == kindGroup {
+			continue
+		}
+		ob, own := xe.widget.(ownBars)
+		if own && e.touch != nil && e.lastTouch || !own && (!e.overflowing(a) || !e.barsShown(a, xe)) {
 			continue
 		}
 		box := e.absRect(a)
 		if !box.Contains(p) {
 			continue
 		}
-		g := e.barGeometry(a, box)
+		var g scrollGeometry
+		if own {
+			g = ob.ownBarGeometry(box)
+		} else {
+			g = e.barGeometry(a, box)
+		}
 		switch {
 		case g.vertical && g.vTrack.Contains(p):
 			return a, 1, g
@@ -739,6 +748,7 @@ func (e *engine) barPress(p Point) bool {
 	if id == 0 {
 		return false
 	}
+	e.stopWheel(id)
 	xe := e.ext[id]
 	vertical := axis == 1
 	thumb, along, view, content, off := g.h, p.X, g.viewW, g.contentW, g.offX
@@ -776,9 +786,23 @@ func (e *engine) barPress(p Point) bool {
 	return true
 }
 
+// ownBars is a widget that scrolls what it shows itself and paints its
+// own scroll bars, as a text area: its bars take presses and drags as a
+// scroll container's.
+type ownBars interface {
+	// ownBarGeometry returns where its bars are, in its box at box.
+	ownBarGeometry(box Rect) scrollGeometry
+	// ownBarScroll scrolls it by (dx, dy), as its bars do.
+	ownBarScroll(dx, dy float32)
+}
+
 // scrollBar scrolls id by (dx, dy), as its bar does: a virtual
 // container through its wheel.
 func (e *engine) scrollBar(id nodeID, xe *nodeExt, dx, dy float32) {
+	if ob, ok := xe.widget.(ownBars); ok {
+		ob.ownBarScroll(dx, dy)
+		return
+	}
 	if xe.virt != nil && xe.onScroll != nil {
 		fn := xe.onScroll
 		e.handle(func() {
@@ -827,9 +851,17 @@ func (e *engine) dragBar(p Point) {
 		return
 	}
 	// A virtual list's content changes size as it measures the rows it
-	// comes to: the thumb goes as far through it as along the track.
+	// comes to, as a text area's its paragraphs: the thumb goes as far
+	// through it as along the track.
 	now := d.reach
-	if xe.virt != nil {
+	x, y := barOffsets(xe)
+	if ob, ok := xe.widget.(ownBars); ok {
+		g := ob.ownBarGeometry(e.absRect(d.id))
+		x, y, now = g.offX, g.offY, g.contentH-g.viewH
+		if d.horizontal {
+			now = g.contentW - g.viewW
+		}
+	} else if xe.virt != nil {
 		if !d.horizontal {
 			_, content, view := xe.virt.bar()
 			now = float32(content - view)
@@ -839,7 +871,6 @@ func (e *engine) dragBar(p Point) {
 		}
 	}
 	to := dragTo(d.from, along-d.start, d.travel, d.reach, now)
-	x, y := barOffsets(xe)
 	if d.horizontal {
 		e.scrollBar(d.id, xe, to-x, 0)
 		return

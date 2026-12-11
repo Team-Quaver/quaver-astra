@@ -156,6 +156,33 @@ mygo.NewNotification(mygo.NotificationOptions{
 }).Show()
 ```
 
+`Level` sets how much a notification interrupts. The default,
+`mygo.NotificationActive`, shows a banner and plays the sound.
+`mygo.NotificationPassive` puts the notification straight into the
+system's notification history, with no banner and no sound, also while the
+app is in the foreground: for an app that already alerted the user in its
+own window, as a tray app's panel that a Focus does not hide, and still
+keeps each event for a user who was away. Without it, the user would see
+two alerts:
+
+```go
+showAlertPanel(event) // the app's own alert
+mygo.NewNotification(mygo.NotificationOptions{
+	ID:    "event:" + event.ID,
+	Title: "Blocked",
+	Body:  event.Summary,
+	Level: mygo.NotificationPassive, // to Notification Center only
+}).Show()
+```
+
+| Level | macOS 12+, iOS 15+ | Android | Windows | Linux |
+| --- | --- | --- | --- | --- |
+| `NotificationActive` | `interruptionLevel` active: a banner and the sound | the default channel | a balloon, shown as a toast | the notification |
+| `NotificationPassive` | `interruptionLevel` passive: Notification Center only | a channel of minimum importance: the shade only, no status bar icon, sound or pop-up | a balloon without sound: its toast still pops up, as balloons have no history-only mode | ignored: the notification |
+| `NotificationTimeSensitive` | `interruptionLevel` time-sensitive: through a Focus that allows it, with the `com.apple.developer.usernotifications.time-sensitive` entitlement | as active | as active | ignored: the notification |
+
+Older macOS and iOS versions ignore the level.
+
 ### Sender avatars on macOS
 
 An incoming direct message can supply a sender to display a prominent
@@ -438,6 +465,15 @@ to Windows again, so an app that shows its window again is treated as
 Windows treats any other. Linux desktops do not slow an app out of sight,
 and do nothing for `KeepRunning`.
 
+Phones suspend an app soon after it leaves the screen, which drops the
+connection of an SSH session or a transfer the user just started.
+`KeepRunning` gives it time to finish there: on iOS a background task
+(`beginBackgroundTask`), about 30 seconds, ended before iOS suspends the
+app; on Android a short foreground service, about 3 minutes, whose
+notification shows the reason. Android starts one only while the app is
+in front, so hold it as the work starts. Work that can wait for the system
+belongs to the background plugin.
+
 On Linux, `OnLockScreen` is called when the screen saver starts,
 which usually locks the screen, and `IdleTime` is 0 on desktops that do not
 report it.
@@ -587,6 +623,12 @@ request:
    scripts; on macOS those of System Settings > Network > Proxies, read
    by CFNetwork, with setup scripts; on Linux GIO's default proxy
    resolver, as WebKitGTK. Without an answer, requests go direct.
+
+Apps with their own proxy selection can use `netproxy.System(req.URL)`
+in a custom `http.Transport.Proxy` function. It goes straight to the
+system resolver, so the app can apply its own overrides and bypass rules
+before asking the system. It returns `nil` for a direct connection,
+including loopback.
 
 The system's answer for a scheme and host is kept for 5 seconds, so
 turning the proxy on or off, or changing it, applies to the requests that
@@ -816,6 +858,7 @@ the shortcut does, and tells the app the keys the shortcut got:
 
 ```go
 err := mygo.GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+.", mygo.GlobalShortcutOptions{
+	ID:          "stop-all",
 	Description: "Stop all",
 	OnKeys: func(keys string) {
 		// "Ctrl+Alt+.", other keys the user picked, or "" for none.
@@ -825,7 +868,71 @@ err := mygo.GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+.", mygo.GlobalShortcutOp
 ```
 
 Without a description the desktop shows the accelerator in its place.
+`ID` is what the desktop keeps the shortcut by, and what a user's
+configuration names it by, as Hyprland's `hl.dsp.global("myapp:stop-all")`:
+give one that says what it does, and keep it as the app's keys change, so
+the keys the user gave it stay. Without one it is the accelerator.
 `OnKeys` runs on the main thread once the desktop answered and again when
 the user changes the keys; it gets them as the desktop writes them, so show
 them as they are. Where the app takes the keys itself (macOS, Windows, X11)
 it is not called, and the shortcut has its accelerator's keys.
+
+## Testing
+
+Package `apptest` runs an app's own tests on a fake desktop, so that the
+code wiring the app to the system is tested as it is: the functions that
+show dialogs and notifications, set the badge, open URLs and make windows.
+Nothing shows on the screen, and only tests import it, so a built app links
+none of it. `apptest.Run` in `TestMain` runs the tests inside the app, with
+`App.Run` on the main goroutine, as `main` runs the app:
+
+```go
+func TestMain(m *testing.M) {
+	os.Exit(apptest.Run(m))
+}
+```
+
+A test answers the dialogs the app will show, calls the app's own
+function, and reads what it asked of the desktop:
+
+```go
+func TestArchive(t *testing.T) {
+	apptest.Reset()
+	apptest.AnswerOpen([]string{"a.pdf"})                // the picker returns this
+	apptest.AnswerMessage(mygo.MessageResult{Button: 1}) // Delete
+	app.archiveSelected()                                // the app's real function
+
+	got := apptest.Dialogs() // the picker, then the question
+	if len(got) != 2 || got[1].Message.Parent != app.main {
+		t.Fatalf("dialogs = %+v", got)
+	}
+	if got := apptest.Badge(); got != "3" {
+		t.Errorf("badge = %q", got)
+	}
+}
+```
+
+- **Dialogs.** `AnswerOpen`, `AnswerSave` and `AnswerMessage` answer the
+  next dialog of their kind, one call per dialog, in order; a dialog
+  without an answer is canceled, a message dialog as Escape does, which
+  chooses its `CancelButton`. `Dialogs` returns those shown, each with the
+  options it showed (`Open`, `Save` or `Message`, with its `Parent`) and
+  whether an answer was given.
+- **Notifications.** `Notifications` returns those shown and not closed,
+  in order, with their IDs; `ClickNotification(id)` clicks one as the user
+  does and returns once the app's `OnClick` and `App.OnNotificationClick`
+  listeners ran, and an ID the app did not show is one of an earlier run.
+  `FailNotifications(mygo.ErrNotificationsDenied)` has them refused.
+- **The rest.** `Badge` is the text `App.SetBadgeCount` and
+  `App.Dock.SetBadge` put on the icon, `OpenedURLs` the URLs of
+  `Shell.OpenExternal`, `Trashed` the paths of `Shell.TrashItem`, which
+  stay where they are, and `Windows` the windows the app created, closed
+  ones too.
+
+The tests share the app, as they share a process: `Reset` forgets the
+dialogs, the answers left, the URLs, the trashed paths and the windows,
+so that a test reads only its own. The app's state stays: its windows, its
+notifications and its badge. The app keeps running when its last window
+closes, as one with an `App.OnWindowAllClosed` listener does; a test that
+quits it ends it for the tests after it. Views of native UI are tested
+with a [`Tester`](ui/testing.md).

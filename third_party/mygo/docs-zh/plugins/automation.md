@@ -23,7 +23,7 @@ go build -tags e2e -o app .
 MYGO_AUTOMATION=/tmp/app.sock ./app
 ```
 
-只有当 `MYGO_AUTOMATION` 指定了套接字路径时，它才会监听；否则什么都不做。不含原生 UI 检查器的构建会把它排除在外，正如这些构建也排除检查器：`go build -tags mygo_noinspector` 和 `mygo build` 的发布版本构建都是如此，除非 `-debug` 或 `MYGO_INSPECTOR=1` 保留检查器。这样的构建即使导入了它，也会忽略 `MYGO_AUTOMATION`，并在标准错误上说明这一点。
+只有当 `MYGO_AUTOMATION` 指定了套接字路径时，它才会监听；否则什么都不做。它在应用就绪后（`App.WhenReady`）才开始监听，因此从不运行应用的进程、或 `main` 在 `App.Run` 之前做的检查，都不会留下套接字；在此之前打开的窗口仍然可以被操作。不含原生 UI 检查器的构建会把它排除在外，正如这些构建也排除检查器：`go build -tags mygo_noinspector` 和 `mygo build` 的发布版本构建都是如此，除非 `-debug` 或 `MYGO_INSPECTOR=1` 保留检查器。这样的构建即使导入了它，也会忽略 `MYGO_AUTOMATION`，并在标准错误上说明这一点。
 
 应用退出时没有关闭套接字，留在该路径上的套接字会被替换；但另一个应用正在监听的套接字不会被替换，不是套接字的文件也不会。应用退出时会删除自己的套接字。
 

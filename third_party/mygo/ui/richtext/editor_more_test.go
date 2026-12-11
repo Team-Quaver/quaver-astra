@@ -502,3 +502,45 @@ func TestVisibleParagraphsPerEditor(t *testing.T) {
 		t.Errorf("the frames do not settle: %+v, then %+v", before, d)
 	}
 }
+
+// An outer OnPointer attached to Editor or EditorBase composes with
+// presses and drags over its paragraphs while keeping editing and
+// interactive block attachments working.
+func TestEditorOuterOnPointerComposesWithParagraphs(t *testing.T) {
+	clicks := 0
+	doc, _ := blockDoc(func(width float32) ui.Element {
+		return ui.Button("inside").OnClick(func() { clicks++ })
+	})
+	var kinds []ui.PointerEventKind
+	var edEl ui.Element
+	tt := ui.NewTester(func() {
+		edEl = EditorBase(doc).Style(style.Width(300), style.Height(200)).OnPointer(func(ev ui.PointerEvent) {
+			kinds = append(kinds, ev.Kind)
+		})
+	}, 300, 200)
+	boxes := doc.VisibleParagraphs()
+	if len(boxes) < 1 {
+		t.Fatal("no paragraph boxes")
+	}
+	slices.SortFunc(boxes, func(a, b ParagraphBox) int { return a.Index - b.Index })
+	b := edEl.Bounds()
+	y := b.Y + boxes[0].Top + boxes[0].Height/2
+	p0 := pt(b.X+4, y)
+	p1 := pt(b.X+120, y)
+	tt.Press(p0, 0)
+	tt.MoveTo(p1)
+	tt.Release(p1)
+	want := []ui.PointerEventKind{ui.PointerPress, ui.PointerMove, ui.PointerRelease}
+	if !slices.Equal(kinds, want) {
+		t.Errorf("outer OnPointer saw %v, want %v", kinds, want)
+	}
+	if a, z := doc.Selection(); a == z {
+		t.Errorf("dragging across paragraph did not select text: %d..%d", a, z)
+	}
+	if err := tt.Click("inside"); err != nil {
+		t.Fatal(err)
+	}
+	if clicks != 1 {
+		t.Errorf("block attachment button clicks = %d, want 1", clicks)
+	}
+}

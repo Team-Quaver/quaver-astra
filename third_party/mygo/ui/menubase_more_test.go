@@ -235,7 +235,8 @@ func TestMenuBaseAccessibility(t *testing.T) {
 	if n := accessNode(t, tree, platform.RoleMenuButton, "Actions"); n.States&platform.AccessExpanded == 0 {
 		t.Error("the button is not expanded with its menu open")
 	}
-	menu := accessNode(t, tree, platform.RoleMenu, "")
+	// The menu is named by its button, as ARIA's menu button pattern.
+	menu := accessNode(t, tree, platform.RoleMenu, "Actions")
 	open := accessNode(t, tree, platform.RoleMenuItem, "Open")
 	if open.PosInSet != 1 || open.SetSize != 4 || tree.Nodes[open.Parent].ID != menu.ID {
 		t.Errorf("Open: %+v", open)

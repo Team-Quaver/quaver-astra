@@ -1,0 +1,19 @@
+// Package inbox keeps a name of the old ui the migration leaves for a
+// person, and asks its context to run the view again.
+package inbox
+
+import (
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+type inbox struct {
+	win  *mygo.Window
+	rows *ui.ListState
+	read bool
+}
+
+func (b *inbox) markRead(c *ui.Context) {
+	b.read = true
+	c.Invalidate()
+}

@@ -109,7 +109,7 @@ f.Audio(music, render.AudioOptions{
 | `ProRes`、`ProRes4444` | MOV | – | – |
 | `VP9` | – | – | WebM |
 
-在 Linux 上，由该编解码器的编码器中第一个能编码测试帧的来编码视频：硬件的 VA-API 或 NVENC，否则是 x264、x265 或 OpenH264（`gstreamer1.0-plugins-ugly`），以及 `gstreamer1.0-plugins-bad` 的解析器和 `gstreamer1.0-libav` 的 AAC 编码器。系统无法编码的内容会返回一个包装了 `errors.ErrUnsupported` 的错误，其中写明需要安装什么。
+在 Linux 上，由该编解码器的编码器中第一个能编码测试帧的来编码视频：硬件的 VA-API 或 NVENC，否则是 x264、x265 或 OpenH264（`gstreamer1.0-plugins-ugly`），以及 `gstreamer1.0-plugins-bad` 的解析器和 `gstreamer1.0-libav` 的 AAC 编码器。这个插件在自己的 manifest 里声明这些包，因此导入它的应用，其包依赖 base 和 good 插件，并推荐其余的。系统无法编码的内容会返回一个包装了 `errors.ErrUnsupported` 的错误，其中写明需要安装什么。
 
 `Options{Encoder: render.FFmpeg}` 改用 ffmpeg 编码（`Options.FFmpeg` 指定它，默认是 `PATH` 中的 `ffmpeg`）：任意编解码器写入任意容器。帧通过管道传给它；绘制仍由 MyGo 完成。H.264 在未设置 `Bitrate` 时使用 libx264 的 CRF 18。
 

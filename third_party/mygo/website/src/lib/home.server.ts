@@ -221,8 +221,7 @@ mygo build -platform web   # a static site: index.html, wasm_exec.js and the app
   skills: ["text", `
 my-app/
 ├── .agents/skills/
-│   ├── mygo-maintenance/
-│   └── mygo-native-modules/
+│   └── mygo-skills/
 ├── src/
 ├── index.html
 ├── main.go

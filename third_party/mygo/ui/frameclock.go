@@ -45,7 +45,8 @@ type FrameLoop struct {
 // their readers, which lay out and paint as any change does. It runs
 // with the window's context current and its changes batched, as a
 // handler does, and stops for good when the component, branch or row
-// that made it goes:
+// that made it goes, or, made outside one (in a handler), when the
+// window closes:
 //
 //	stars := ui.NewSignal(0.0)
 //	ui.OnFrame(func(f ui.Frame) bool {
@@ -107,10 +108,12 @@ func (l *FrameLoop) Stop() {
 // Running reports whether the loop runs.
 func (l *FrameLoop) Running() bool { return l.running }
 
-// dispose stops the loop for good, as its component goes.
+// dispose stops the loop for good, as its component or its window goes:
+// the loop, if the app keeps it, holds the window no more.
 func (l *FrameLoop) dispose() {
 	l.Stop()
 	l.gone = true
+	l.e = nil
 }
 
 // frameRunner runs a window's frame loops in its frames (frameLoops).
@@ -119,6 +122,8 @@ type frameRunner interface {
 	run(now time.Time)
 	// running reports whether a loop runs, for which frames are asked.
 	running() bool
+	// dispose stops the loops that run for good, as the window closes.
+	dispose()
 }
 
 // frameLoops are the loops of a window that run, in the order they
@@ -130,6 +135,13 @@ type frameLoops struct {
 }
 
 func (ls *frameLoops) running() bool { return len(ls.list) > 0 }
+
+func (ls *frameLoops) dispose() {
+	for len(ls.list) > 0 {
+		ls.list[len(ls.list)-1].dispose()
+	}
+	ls.scratch = nil
+}
 
 // run runs the loops in one batch: what they set wakes its readers once,
 // before the frame lays out. A loop started by another runs from the next

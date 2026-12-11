@@ -399,16 +399,23 @@ func (ed *textEdit) key(k KeyEvent) bool {
 	if ed.keys != nil && ed.keys(k) {
 		return true
 	}
-	if ed.onTextKey != nil && ed.composing == "" && !typesText(k) {
-		ed.keySeq++
-		ed.keying = true
-		took := ed.onTextKey(TextKey{Key: k.Key, Mods: k.Mods, ed: ed, seq: ed.keySeq})
-		ed.keying = false
-		if took {
-			return true
-		}
+	if ed.appKey(k) {
+		return true
 	}
 	return ed.editKey(k)
+}
+
+// appKey offers the key to the app's OnTextKey, reporting whether it took
+// it.
+func (ed *textEdit) appKey(k KeyEvent) bool {
+	if ed.onTextKey == nil || ed.composing != "" || typesText(k) {
+		return false
+	}
+	ed.keySeq++
+	ed.keying = true
+	took := ed.onTextKey(TextKey{Key: k.Key, Mods: k.Mods, ed: ed, seq: ed.keySeq})
+	ed.keying = false
+	return took
 }
 
 // emacsKeys are the Control keys of macOS text fields that act as other

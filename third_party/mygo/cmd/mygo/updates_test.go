@@ -246,7 +246,8 @@ func TestKeygen(t *testing.T) {
 
 // TestUpdateEndToEnd builds and publishes two versions of an app on a
 // local server, installs the first and lets it update itself to the second
-// with the delta update of the second.
+// with the delta update of the second, reading the notes of a skipped
+// release too.
 func TestUpdateEndToEnd(t *testing.T) {
 	if testing.Short() {
 		t.Skip("compiles programs")
@@ -279,7 +280,7 @@ func main() {
 	fmt.Println("installed", up.Version, up.Notes)
 }
 `,
-		"CHANGELOG.md": "# Changelog\n\n## 1.1.0\n\n- New things\n\n## 1.0.0\n\n- First\n",
+		"CHANGELOG.md": "# Changelog\n\n## 1.1.0\n\n- New things\n\n## 1.0.1\n\n- An earlier fix\n\n## 1.0.0\n\n- First\n",
 	})
 	pub, priv, _ := ed25519.GenerateKey(nil)
 	t.Setenv("MYGO_UPDATER_PRIVATE_KEY", base64.StdEncoding.EncodeToString(priv))
@@ -350,6 +351,9 @@ func main() {
 	if m.Version != "1.1.0" || m.Notes != "- New things" {
 		t.Errorf("manifest = %+v", m)
 	}
+	if want := []update.ReleaseNote{{Version: "1.0.1", Notes: "- An earlier fix"}, {Version: "1.0.0", Notes: "- First"}}; !slices.Equal(m.Changelog, want) {
+		t.Errorf("changelog = %+v, want %+v", m.Changelog, want)
+	}
 	if len(m.Deltas) != 1 || m.Deltas[0].From != "1.0.0" || len(m.Previous) != 1 || m.Previous[0].Version != "1.0.0" {
 		t.Fatalf("deltas %+v, previous %+v", m.Deltas, m.Previous)
 	}
@@ -393,7 +397,8 @@ func main() {
 	mu.Lock()
 	requests = nil
 	mu.Unlock()
-	if out := run("UPDATE=1"); !strings.Contains(out, "version 1.0.0") || !strings.Contains(out, "installed 1.1.0 - New things") {
+	const notes = "installed 1.1.0 ## 1.1.0\n\n- New things\n\n## 1.0.1\n\n- An earlier fix"
+	if out := run("UPDATE=1"); !strings.Contains(out, "version 1.0.0") || !strings.Contains(out, notes) {
 		t.Fatalf("updating printed:\n%s", out)
 	}
 	mu.Lock()
@@ -419,6 +424,47 @@ func main() {
 		if out, err := exec.Command("codesign", "--verify", "--deep", "--strict", filepath.Join(install, "Update Test.app")).CombinedOutput(); err != nil {
 			t.Errorf("the updated bundle fails codesign: %v\n%s", err, out)
 		}
+	}
+}
+
+func TestMarshalUpdateManifestChangelog(t *testing.T) {
+	m := update.Manifest{Version: "1.4.0", Notes: "- Target", URL: "app.tar.gz", Signature: "fixture"}
+	base, err := marshalUpdateManifest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recent := update.ReleaseNote{Version: "1.3.0", Notes: "- Recent"}
+	// The raw text fits the history budget. Escaping the angle brackets
+	// costs more, so the oldest entry is dropped as a whole.
+	m.Changelog = update.ReleaseHistory{recent, {Version: "1.2.0", Notes: strings.Repeat("<", maxChangelogBytes/2)}}
+	data, err := marshalUpdateManifest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded update.Manifest
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(data)-len(base) > maxChangelogBytes || !slices.Equal(decoded.Changelog, []update.ReleaseNote{recent}) {
+		t.Fatalf("history size = %d bytes, versions kept = %d", len(data)-len(base), len(decoded.Changelog))
+	}
+
+	// Target notes and other metadata keep priority at the reader's limit.
+	m.Notes += strings.Repeat("x", update.MaxManifestSize-len(base)-1)
+	data, err = marshalUpdateManifest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded = update.Manifest{}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(data)+1 != update.MaxManifestSize || len(decoded.Changelog) != 0 || decoded.Notes != m.Notes {
+		t.Fatal("history pushed the base manifest past the read limit")
+	}
+	m.Notes += "x"
+	if _, err := marshalUpdateManifest(m); err == nil {
+		t.Error("accepted a base manifest past the read limit")
 	}
 }
 

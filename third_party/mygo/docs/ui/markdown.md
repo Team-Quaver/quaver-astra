@@ -99,6 +99,17 @@ tokens arrive when the user is already at the bottom. See
 [`examples/markdown-chat`](../../examples/markdown-chat) for a complete
 streaming chat example.
 
+### Line breaks
+
+CommonMark reads a single newline within a paragraph as a space, so the
+lines of a message written as a list of short lines run together.
+`Options.PreserveLineBreaks` shows them as the line breaks they are, as
+the chat apps show them: a paragraph's lines keep their own lines, in
+the lists and quotes of the document alike, and the text copied keeps
+them. The Markdown copied keeps them as hard breaks, so that what is
+pasted elsewhere shows them too. The source of the document is
+untouched.
+
 ## Selecting and copying
 
 A view's text is one selection across its blocks, as in a browser. Copy
@@ -117,6 +128,27 @@ the view, as one across a chat's messages. A view sharing the selection
 within another, as one a `Code` hook makes of a block of Markdown, shares
 that view's, whose Copy as Markdown copies its text as the Markdown of its
 own source.
+
+A container that is no view copies the views sharing its selection as
+they copy their own (text with blocks apart, HTML and Markdown) when its
+`CopyData` is `markdown.CopyData`, and the app's own rows between them as
+their text, a block each. `markdown.CopyMarkdown` gives the Markdown of
+its selection, for its own Copy as Markdown:
+
+```go
+var msg ui.Element
+msg = ui.Column().Selectable().CopyData(markdown.CopyData).
+	ContextMenu(func(m *ui.Menu) {
+		m.EditItems()
+		m.Item("Copy as Markdown").OnClick(func() {
+			ui.Current().Clipboard().SetText(markdown.CopyMarkdown(msg.SelectedTexts()))
+		})
+	}).
+	Children(func() {
+		markdown.Stream(reply, done, &markdown.Options{ShareSelection: true})
+		toolCalls()
+	})
+```
 
 ## Links, mentions, and images
 
@@ -261,6 +293,16 @@ up to the width of the view, keeping their shape as they shrink:
 opts.LoadImage = markdown.FileImages(filepath.Dir(docPath))
 ```
 
+An app that fetches and decodes images itself, with its own authorization,
+size limits or cache, gives them with `SetImage`. Views sharing the options
+show one at once, with or without `LoadImage`; views already showing or
+waiting for that image show it next, and a load still running doesn't
+replace it. A nil image forgets it, so views made after load it again:
+
+```go
+opts.SetImage("https://example.com/chart.png", ui.NewBitmap(decoded))
+```
+
 ## Task lists
 
 Task list items (`- [ ]` and `- [x]`) show check boxes. Without `OnTask`, they
@@ -312,6 +354,19 @@ opts.CodeBlock = func(b *markdown.CodeBlockView) {
 		b.Body()       // highlighted, selectable code
 		b.CopyButton() // copy button
 	})
+}
+```
+
+Code is indented with tabs of four columns, as in editors; a hook sets
+`b.TabSize` before it makes the block for other stops, as for a
+language written with two:
+
+```go
+opts.CodeBlock = func(b *markdown.CodeBlockView) {
+	if b.Language == "js" {
+		b.TabSize = 2
+	}
+	markdown.DefaultCodeBlock(b)
 }
 ```
 

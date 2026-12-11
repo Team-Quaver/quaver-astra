@@ -463,6 +463,12 @@ ui.Column().Style(s.Gap(t.Space(2)), s.Padding(t.Space(4)))
 ui.Icon(star).Style(s.Width(t.Rem(1.25)))
 ```
 
+- `Theme.Radius` (6 in the default themes) rounds the corners of the
+  built-in controls in the theme, the window's or a `Themed`'s: buttons,
+  fields, segmented controls and tabs, menus and popovers, list, tree and
+  table rows. Corners made rounder or squarer than a button's (a menu's 8,
+  a segment's 4) move with it, to no less than 0. A radius set with
+  `s.Radius` on an element stays as it is.
 - `ScrollbarStyle` styles the window's scroll bars (see
   [Scroll view](scroll.md#scroll-bars)).
 - Keyboard-focused controls automatically draw a focus ring in

@@ -367,3 +367,67 @@ func TestReviewDiffDeletedAnnotations(t *testing.T) {
 		t.Fatalf("selected %+v (%v), want old line 3", r, ok)
 	}
 }
+
+// Old and New set to other buffers after the viewer is made show, after
+// Refresh, in the same viewer, as they did in 0.11: its annotations'
+// elements stay, with an input's caret, and the new buffers' edits show.
+func TestReviewDiffBuffersReplaced(t *testing.T) {
+	for name, layout := range map[string]DiffLayout{"unified": DiffUnified, "split": DiffSplit} {
+		t.Run(name, func(t *testing.T) {
+			old := strings.Repeat("same line\n", 30)
+			d := &DiffState{Layout: layout, Old: NewBuffer(old), New: NewBuffer(strings.Replace(old, "same line\n", "changed line\n", 1))}
+			d.Annotations = []DiffAnnotation{{Side: DiffNew, Line: 1, Height: 40, Key: "comment-1"}}
+			draft := ui.NewSignal("")
+			made := 0
+			d.RenderAnnotation = func(a DiffAnnotation) {
+				made++
+				ui.TextInput(draft).AutoFocus().Label("Comment")
+			}
+			tt := newTester(func() { DiffView(d).Style(fillStyle).Label("Diff") }, 500, 600)
+			tt.Frame()
+			tt.Frame()
+			if err := tt.Click("Comment"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Type("abc")
+			tt.Key(0, ui.KeyHome)
+			tt.Type("X")
+
+			was := d.New
+			d.Old = NewBuffer("header\n" + old)
+			d.New = NewBuffer("header\n" + strings.Replace(old, "same line\n", "updated line\n", 1))
+			d.Refresh()
+			tt.Frame()
+			tt.Frame()
+			tt.Type("Y")
+			if made != 1 {
+				t.Fatalf("annotation made %d times, want 1", made)
+			}
+			if got := draft.Peek(); got != "XYabc" {
+				t.Fatalf("draft %q, want %q", got, "XYabc")
+			}
+			if got, want := d.Hunks(), []DiffHunk{{1, 2, 1, 2}}; !slices.Equal(got, want) {
+				t.Fatalf("hunks %v, want %v", got, want)
+			}
+			if d.eds[1].view.buf != d.New || d.eds[1].view.text.Line(1) != "updated line" {
+				t.Fatalf("new side shows %q, not the new New", d.eds[1].view.text.Line(1))
+			}
+			if layout == DiffSplit && (d.eds[0].view.buf != d.Old || d.eds[0].view.text.Line(0) != "header") {
+				t.Fatalf("old side shows %q, not the new Old", d.eds[0].view.text.Line(0))
+			}
+
+			// The viewer follows the edits of the new New, not the old one.
+			was.Edit(Edit{Start: 0, End: 0, Text: "gone\n"})
+			tt.Frame()
+			d.New.Edit(Edit{Start: 0, End: 0, Text: "added\n"})
+			tt.Frame()
+			tt.Frame()
+			if got, want := d.Hunks(), []DiffHunk{{0, 0, 0, 1}, {1, 2, 2, 3}}; !slices.Equal(got, want) {
+				t.Fatalf("hunks after an edit %v, want %v", got, want)
+			}
+			if got := d.eds[1].view.text.Line(0); got != "added" {
+				t.Fatalf("new side's first line %q after an edit, want %q", got, "added")
+			}
+		})
+	}
+}

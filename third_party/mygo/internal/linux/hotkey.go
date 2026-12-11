@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/egoist/mygo/internal/accelerator"
+	"github.com/egoist/mygo/internal/platform"
 )
 
 // On X11, global shortcuts grab their keys on the root window, and the key
@@ -31,13 +32,13 @@ type grab struct {
 	mods    uint32
 }
 
-func (b *Backend) RegisterHotkey(id int, acc, description string) error {
+func (b *Backend) RegisterHotkey(id int, acc string, o platform.HotkeyOptions) error {
 	a, err := accelerator.Parse(acc, "linux")
 	if err != nil {
 		return err
 	}
 	if b.shortcutsThroughPortal() {
-		return b.bindShortcut(id, a, description)
+		return b.bindShortcut(id, a, o)
 	}
 	x := &xlib
 	keycode := x.keysymToKeycode(x.dpy, x.stringToKeysym(cs(a.Keysym())))

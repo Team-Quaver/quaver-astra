@@ -38,7 +38,7 @@ func main() {
   relaunch; otherwise the update runs at the next launch.
 - With the window's "Automatically download and install updates in the
   future" checked, background checks install updates without asking, and
-  they run at the next launch.
+  they run at the next launch, unless the app sets `OfferRelaunch`.
 
 Builds that cannot update themselves, such as development builds and apps
 installed by a package manager, never check in the background, and the
@@ -76,6 +76,7 @@ window to the front.
 mygo.Use(updater.New(updater.Options{
 	Interval:               12 * time.Hour, // between checks (default a day)
 	DisableAutomaticChecks: true,           // until SetAutomaticChecks(true)
+	OfferRelaunch:          true,           // after installing in the background too
 	Icon:                   iconPNG,        // default: icon.png among the resources
 }))
 ```
@@ -84,10 +85,30 @@ mygo.Use(updater.New(updater.Options{
 - `DisableAutomaticChecks` turns background checks off until
   `SetAutomaticChecks(true)`, for apps that ask the user first or only
   check from the menu.
+- `OfferRelaunch` shows the window offering to relaunch once an update
+  found in the background is installed without asking, as after the user
+  installs one. Otherwise such an update runs at the next launch, and the
+  window offers to relaunch into it only when the user checks for updates.
 - `Icon` is the PNG image of the window; by default, `icon.png` among the
   app's resources, the icon that `mygo build` uses, when there is one.
 - `Language` and `Strings` choose and change the window's texts (see
   [languages](#languages)).
+- `ErrorDetail` is the detail line the window shows under the message of
+  an error. By default it is the error's own text, which names the
+  framework and is not translated. An app that shows its users something
+  else returns that text instead, or an empty string to hide the line, as
+  it logs the error itself. It is called on the goroutine of the check,
+  not on the main thread, so it must be safe to call from any goroutine:
+
+```go
+updater.New(updater.Options{
+	ErrorDetail: func(err error) string {
+		log.Print("the update check failed: ", err)
+		return "The update server is unreachable. Try again later."
+	},
+})
+```
+
 
 ## Preferences
 

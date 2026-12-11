@@ -77,6 +77,10 @@ type TitleBar struct {
 	Left   float64 `json:"left"`
 	Right  float64 `json:"right"`
 	Bottom float64 `json:"bottom"`
+	// ControlsLeft and ControlsRight are how far from the side edges the
+	// controls on that side start: the room before them.
+	ControlsLeft  float64 `json:"controlsLeft"`
+	ControlsRight float64 `json:"controlsRight"`
 }
 
 // NewTitleBar converts the room of the window controls to the CSS pixels
@@ -85,7 +89,8 @@ func NewTitleBar(tb platform.TitleBar, zoom float64) TitleBar {
 	if zoom <= 0 {
 		zoom = 1
 	}
-	return TitleBar{Height: float64(tb.Height) / zoom, Left: float64(tb.Left) / zoom, Right: float64(tb.Right) / zoom, Bottom: float64(tb.Bottom) / zoom}
+	return TitleBar{Height: float64(tb.Height) / zoom, Left: float64(tb.Left) / zoom, Right: float64(tb.Right) / zoom, Bottom: float64(tb.Bottom) / zoom,
+		ControlsLeft: float64(tb.ControlsLeft) / zoom, ControlsRight: float64(tb.ControlsRight) / zoom}
 }
 
 // FitContentEvent tells the page of a window that takes the size of its

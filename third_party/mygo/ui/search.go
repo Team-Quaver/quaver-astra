@@ -222,7 +222,7 @@ func tokenLooksOf() *tokenLooks {
 				style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(4), style.Wrap(true), style.Padding(3, 4), style.Cursor(style.CursorText)),
 			chip: style.Of(
 				style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(4), style.Padding(1, 4, 1, 8), style.NoShrink(true),
-				style.Radius(4), style.Background(style.Palette.SurfacePressed), style.NoWrap(true),
+				themedRadius(4), style.Background(style.Palette.SurfacePressed), style.NoWrap(true),
 			),
 			remove: style.Of(
 				style.Width(14), style.Height(14), style.Radius(4), style.TextColor(style.Palette.TextMuted), style.Cursor(style.CursorDefault),

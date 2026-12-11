@@ -92,6 +92,11 @@ func NewRoot() *Owner {
 	return o
 }
 
+// NewDetached returns an owner made under none, whatever runs as it is
+// made: a window's, whose life is its own. Its maker disposes it; what
+// it makes looks up no boundary outside it, and Root stops at it.
+func NewDetached() *Owner { return &Owner{} }
+
 // OnError has o take the panics of the memos and effects it owns, and of
 // what they own in turn, with fn, rather than letting them unwind: an
 // error boundary shows a fallback in place of what failed. The innermost

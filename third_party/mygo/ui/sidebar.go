@@ -19,8 +19,8 @@ func sidebarLooksOf() *sidebarLooks {
 		return &sidebarLooks{
 			sidebarStyle: style.Of(style.Overflow(style.Scroll), style.Padding(10), style.Gap(2), style.Background(style.Palette.Surface), style.NoShrink(true)),
 			sectionStyle: style.Of(style.Gap(2), style.NoShrink(true)),
-			sectionHead:  style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Padding(4, 8), style.Radius(6), style.NoShrink(true)),
-			itemStyle: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(8), style.Padding(6, 8), style.Radius(6), style.NoShrink(true),
+			sectionHead:  style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Padding(4, 8), themedRadius(6), style.NoShrink(true)),
+			itemStyle: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(8), style.Padding(6, 8), themedRadius(6), style.NoShrink(true),
 				style.NoWrap(true), style.Hover(style.Background(style.Palette.SurfaceHover))),
 			// An item chosen: in the accent while the sidebar has the focus, in
 			// gray otherwise, as AppKit's.
@@ -97,6 +97,19 @@ func (it *sidebarItem) describe(n *platform.AccessNode) {
 // sidebarSection is a section's header: whether it is open, nil for
 // always.
 type sidebarSection struct{ open *Signal[bool] }
+
+// sidebarSectionRow is the row holding a section's header beside its
+// action (SidebarSectionOptions.Action).
+type sidebarSectionRow struct{}
+
+// isSectionHead says a widget is a section's header, or the row holding it.
+func isSectionHead(w any) bool {
+	switch w.(type) {
+	case *sidebarSection, sidebarSectionRow:
+		return true
+	}
+	return false
+}
 
 func (s *sidebarSection) describe(n *platform.AccessNode) {
 	n.Level = 1
@@ -237,6 +250,29 @@ var sectionArrow = &lazyStyle{make: func() style.Attr {
 // shows and hides them, as does its arrow, which shows as the pointer
 // rests on the title. A nil open keeps the section open.
 func SidebarSection(title string, open *Signal[bool], fn func()) Element {
+	return SidebarSectionWith(title, open, SidebarSectionOptions{}, fn)
+}
+
+// SidebarSectionOptions are what a SidebarSectionWith adds to a
+// SidebarSection.
+type SidebarSectionOptions struct {
+	// Action, when set, is a small button at the end of the title, as
+	// the + by which Mail adds a mailbox to a section.
+	Action *SidebarAction
+}
+
+// SidebarAction is a button on a SidebarSection's title: Icon drawn,
+// named Label for assistive technology and its tooltip. A click on it
+// runs OnClick, and leaves the section as it was.
+type SidebarAction struct {
+	Icon    *SVG
+	Label   string
+	OnClick func()
+}
+
+// SidebarSectionWith is SidebarSection with options, as a button on
+// its title.
+func SidebarSectionWith(title string, open *Signal[bool], o SidebarSectionOptions, fn func()) Element {
 	c := cur()
 	e := c.e
 	st := sidebarLooksOf().sectionStyle
@@ -245,7 +281,31 @@ func SidebarSection(title string, open *Signal[bool], fn func()) Element {
 	}
 	sec := c.add(kindBox).baseStyle(st)
 	sec.Children(func() {
-		head := c.add(kindBox).baseStyle(sidebarLooksOf().sectionHead).Role(RoleTreeItem).Label(title)
+		var head Element
+		if a := o.Action; a != nil {
+			// Beside the title, not in it: a tree item reads as one, so a
+			// button in it would be lost to assistive technology, and its
+			// click would fold the section.
+			row := Row().Style(style.Align(style.Center), style.NoShrink(true))
+			// The items under it count it as their section's header.
+			e.x(row.node()).widget = sidebarSectionRow{}
+			row.Children(func() {
+				head = c.add(kindBox).baseStyle(sidebarLooksOf().sectionHead).Style(style.Grow(1)).Role(RoleTreeItem).Label(title)
+				Box().Style(style.Width(18), style.Height(18), style.Margin(0, 4, 0, 0), style.Radius(4), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+					style.Hover(style.Background(style.Palette.SurfaceHover)), style.Pressed(style.Background(style.Palette.SurfacePressed))).
+					Role(RoleButton).Label(a.Label).Tooltip(a.Label).OnClick(func() {
+					if a.OnClick != nil {
+						a.OnClick()
+					}
+				}).Children(func() {
+					if a.Icon != nil {
+						Icon(a.Icon).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.TextMuted))
+					}
+				})
+			})
+		} else {
+			head = c.add(kindBox).baseStyle(sidebarLooksOf().sectionHead).Role(RoleTreeItem).Label(title)
+		}
 		e.x(head.id).widget = &sidebarSection{open: open}
 		head.Children(func() {
 			Text(title).Style(style.FontSize(max(c.Theme().FontSize-1, 1)), style.FontWeight(style.Semibold),
@@ -296,7 +356,7 @@ func SidebarItem(id string, icon *SVG, label string) Element {
 		// The sections around it, by their headers.
 		for k := e.n(p).first; k != 0; k = e.n(k).next {
 			if x := e.ext[k]; x != nil {
-				if _, ok := x.widget.(*sidebarSection); ok {
+				if isSectionHead(x.widget) {
 					it.level++
 					break
 				}

@@ -13,8 +13,10 @@ presses it. `ui.PrimarySplitButton` is one in the accent color, as
 It returns its parts, a `ui.SplitButtonParts` of three elements: `Button`,
 the leading segment, shows the label and does the action its `OnClick`
 gives it, from a click, or Enter or Space while it has the keyboard focus;
-`Arrow`, the trailing segment, opens the menu that its `Menu` gives it, the
-[system's](menu-button.md), below it as a menu button's:
+`Arrow`, the trailing segment, opens the menu that its `Menu` gives it,
+below it as a menu button's: the [system's](menu-button.md) by default, one
+[drawn in the window](#drawn-in-the-window), or one the app
+[builds](#built-by-the-app):
 
 ```go
 save := ui.SplitButton("Save")
@@ -44,6 +46,30 @@ run.Arrow.PopoverMenuButton(func(m *ui.Menu) {
 })
 ```
 
+## Built by the app
+
+`Arrow.MenuBase(open)` attaches a
+[`MenuBase`](menu-button.md#headless) menu to the arrow. The arrow keeps
+its look, and the group its face, divider, hover and focus, and its keys;
+the app makes the menu's panel and its rows:
+
+```go
+open := ui.NewSignal(false)
+save := ui.SplitButton("Save")
+m := save.Arrow.MenuBase(open)
+m.Popup(func(panel ui.Element) {
+	panel.Style(s.Padding(4), s.Radius(8), s.Background(s.Palette.Background))
+	m.Item().Style(itemStyle).OnClick(app.saveAs).Children(func() {
+		ui.Text("Save As…")
+	})
+})
+```
+
+`Element.MenuBase` attaches a menu to any element the app made, keeping
+its look, as `ui.MenuBase` does for the button it makes. In a toolbar's
+overflow menu, the arrow's item opens this menu below the overflow button,
+rather than as a submenu.
+
 ## Content and states
 
 Give the button other content, as an icon before the label, with
@@ -68,7 +94,8 @@ is over it, as the toolbar's buttons: then its face shows, and the
 segment under the pointer a shade deeper. When the toolbar has no room
 for it, its overflow menu lists its two segments: choosing the button's
 does the action, and the arrow's ("More options", or its `Label`) opens
-its menu as a submenu.
+its menu: as a submenu for `Menu` and `PopoverMenuButton`, or below the
+overflow button for `MenuBase`.
 
 ## Keyboard
 

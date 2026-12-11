@@ -3,11 +3,14 @@
 package richtext
 
 import (
+	"fmt"
+
 	"github.com/egoist/mygo/ui"
 )
 
 type app struct {
 	name    string
+	port    int
 	spans   []ui.Span
 	formula ui.Span
 	draw    func(p *ui.Painter, at int, r ui.Rect)
@@ -31,6 +34,7 @@ func (a *app) view(c *ui.Context) {
 	ui.RichText(c, ui.Span{Text: "Hello, "}).Bold().Children(func() {
 		ui.Link(c, "world", "https://example.com")
 	})
+	ui.RichText(c, ui.Span{Text: a.name}, ui.Span{Text: fmt.Sprintf(":%d", a.port), Size: 12})
 	ui.RichText(c, a.spans...)
 	ui.RichText(c, ui.Span{Text: "area "}, a.formula).DrawObjects(a.draw)
 	icons := []ui.Span{{Text: "a", PaddingStart: 18, Lang: "ja"}, {Text: "b", Weight: a.weight()}}

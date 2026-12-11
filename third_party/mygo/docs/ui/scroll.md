@@ -89,6 +89,16 @@ shows it whole), smoothly with an `Animation`:
 row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center, Animation: &ui.Smooth})
 ```
 
+`NearestContainer` scrolls only the innermost container around the
+element, as the web's `container: "nearest"` does, so a search panel can
+reveal a match without moving the page around it. The containers around
+it stay where they are, even when the innermost one has nothing to
+scroll, and may still clip the element:
+
+```go
+hit.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center, NearestContainer: true})
+```
+
 ## Scrolling from code
 
 `Element.ScrollTo(x, y)` scrolls a scroll container to `(x, y)` in its
@@ -137,6 +147,21 @@ ui.Dynamic(func() {
 		pages[name] = ui.NewScrollState()
 	}
 	ui.ScrollView().TrackScroll(pages[name]).Children(pageView(name))
+})
+```
+
+## Following the end
+
+`Element.FollowEnd` keeps the end of a scroll container in view as what it
+holds grows or the container shrinks, while it shows its end, as a chat or
+a log does: in the frame that grows it, so no frame shows the content
+moved. It starts at its end; scrolling away from the end stops following
+it, and scrolling back to it follows again. A [List](list.md) does the same
+with `ListElement.FollowEnd`.
+
+```go
+ui.ScrollView().FollowEnd().Children(func() {
+	ui.For(lines.Get, key, line)
 })
 ```
 

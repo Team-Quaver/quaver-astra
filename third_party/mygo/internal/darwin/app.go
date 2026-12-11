@@ -37,6 +37,7 @@ type Backend struct {
 	appMenu    []int
 
 	trays       map[id]*tray
+	trayItems   map[id]*tray
 	hotkeys     map[int]uintptr
 	hkInstalled bool
 
@@ -86,6 +87,7 @@ func New() *Backend {
 		byAccess:   map[id]*accessElement{},
 		menuItems:  map[int][]id{},
 		trays:      map[id]*tray{},
+		trayItems:  map[id]*tray{},
 		hotkeys:    map[int]uintptr{},
 	}
 }
@@ -547,4 +549,4 @@ func (appController) SetJumpList(platform.JumpList) error { return nil }
 
 // WebViewAvailable reports whether a window showing a web page can have
 // one. WKWebView is part of macOS, so this holds wherever the app runs.
-func (b *Backend) WebViewAvailable() bool { return hasClass("WKWebView") }
+func (b *Backend) WebViewAvailable() bool { return webViewBuilt && hasClass("WKWebView") }

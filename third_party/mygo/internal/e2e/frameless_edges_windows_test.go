@@ -22,12 +22,29 @@ import (
 // The content is the issue's: the root has no background, a column filling
 // it has one.
 func TestNativeUIFramelessEdges(t *testing.T) {
+	checkContentToEdges(t, mygo.WindowOptions{Frameless: true})
+}
+
+// TestNativeUIHiddenTitleBarEdges checks the same of a window with a
+// hidden title bar, in front: on Windows 10, the line DWM draws while the
+// window is active went around its left, right and bottom edges (#3197).
+func TestNativeUIHiddenTitleBarEdges(t *testing.T) {
+	checkContentToEdges(t, mygo.WindowOptions{TitleBarStyle: mygo.TitleBarHidden})
+}
+
+// checkContentToEdges opens a window of native UI with opts, focused,
+// whose content is a red column, and reads the screen at the middle of
+// each of its edges.
+func checkContentToEdges(t *testing.T, opts mygo.WindowOptions) {
 	var frames atomic.Int32
-	w := newWindow(t, mygo.WindowOptions{X: 80, Y: 80, Width: 480, Height: 360, Frameless: true, AlwaysOnTop: true,
-		Content: ui.View(func() {
-			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(180, 20, 20))).Draw(countFrames(&frames))
-		})})
+	opts.X, opts.Y, opts.Width, opts.Height, opts.AlwaysOnTop = 80, 80, 480, 360, true
+	opts.Content = ui.View(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(180, 20, 20))).Draw(countFrames(&frames))
+	})
+	w := newWindow(t, opts)
 	eventually(t, "a frame", func() bool { return frames.Load() > 0 })
+	w.Focus()
+	eventually(t, "the window focused", w.IsFocused)
 	red := func(c [3]uint8) bool {
 		near := func(v, want uint8) bool { return int(v) >= int(want)-8 && int(v) <= int(want)+8 }
 		return near(c[0], 180) && near(c[1], 20) && near(c[2], 20)

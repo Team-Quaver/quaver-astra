@@ -59,7 +59,7 @@ func TestBodyStreamRead(t *testing.T) {
 	<-full // WebView2 gets the stream once the handler filled the pipe
 	s := newBodyStream(pipe, int64(len(want)), func() { canceled.Store(true) })
 	got := readStream(s) // reads until S_FALSE
-	if err := <-wrote; err != nil {
+	if err := wait.For(t, "the handler's writes", wrote); err != nil {
 		t.Fatalf("the handler's writes: %v", err)
 	}
 	if !bytes.Equal(got, want) {

@@ -537,7 +537,7 @@ func (r *Renderer) syncAtlas(t *atlasImage, a *scene.Atlas, format uint32) error
 // imageTexture returns the view of an image's image, uploading it when
 // new or changed, or 0.
 func (r *Renderer) imageTexture(img *scene.Image) uintptr {
-	if img.W > r.d.maxImage || img.H > r.d.maxImage || img.W <= 0 || img.H <= 0 {
+	if img.W <= 0 || img.H <= 0 {
 		return 0
 	}
 	if img.Scene != nil {
@@ -548,10 +548,15 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 		return 0
 	}
 	if s := img.Surface; s != nil && s.Format == scene.SurfaceNV12 && s.Planes[1].Pix != nil {
+		if img.W > r.d.maxImage || img.H > r.d.maxImage {
+			return 0 // a frame of video larger than images can be
+		}
 		return r.planesTexture(img, s)
 	}
+	// An image larger than images can be goes to a smaller one.
+	w, h := gpu.TextureSize(img.W, img.H, r.d.maxImage)
 	t := r.images[img.ID()]
-	if t != nil && (t.chroma != nil || t.im.w != img.W || t.im.h != img.H) {
+	if t != nil && (t.chroma != nil || t.im.w != w || t.im.h != h) {
 		// It showed a frame of video in planes, and no longer does, or
 		// its size changed.
 		r.drop(t.im)
@@ -560,7 +565,7 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 		t = nil
 	}
 	if t == nil || t.ver != img.Version() {
-		pix := img.Pixels()
+		pix := gpu.TexturePixels(img, w, h)
 		if pix == nil {
 			if t != nil {
 				t.lastFrame = r.frame
@@ -569,7 +574,7 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 			return 0
 		}
 		if t == nil {
-			im, err := r.newImage(img.W, img.H, formatR8G8B8A8Unorm, imageUsageSampled|imageUsageTransferDst)
+			im, err := r.newImage(w, h, formatR8G8B8A8Unorm, imageUsageSampled|imageUsageTransferDst)
 			if err != nil {
 				r.buildErr = err
 				return 0
@@ -577,7 +582,7 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 			t = &texture{im: im}
 			r.images[img.ID()] = t
 		}
-		if err := r.uploadImage(t.im, pix, img.W*4, 4, []rectXYWH{{w: img.W, h: img.H}}); err != nil {
+		if err := r.uploadImage(t.im, pix, w*4, 4, []rectXYWH{{w: w, h: h}}); err != nil {
 			r.buildErr = err
 			return 0
 		}
@@ -669,6 +674,9 @@ func (r *Renderer) prepare(s *scene.Scene) (*scene.Scene, error) {
 // drawCanvas draws a canvas into its image, unless it holds its version
 // already.
 func (r *Renderer) drawCanvas(c *scene.Image) error {
+	if c.W > r.d.maxImage || c.H > r.d.maxImage {
+		return nil // larger than images can be: it shows nothing
+	}
 	t := r.canvases[c.ID()]
 	if t == nil {
 		t = &canvasTexture{canvas: weak.Make(c)}
@@ -1165,6 +1173,9 @@ func (r *Renderer) pass(blur bool, format uint32, src, dst *vkImage, w, h int, p
 // (gpu.Builder.BlurredImage) into an image of the frame's own, in BGRA8
 // whatever the frame's format, and returns its view, or 0.
 func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
+	if img.W > r.d.maxImage || img.H > r.d.maxImage {
+		return 0 // its image is smaller than bk's pixels say
+	}
 	src := r.imageTexture(img)
 	w, h := bk.Size()
 	if src == 0 || w <= 0 || h <= 0 {
@@ -1453,6 +1464,7 @@ func (r *Renderer) Idle() {
 	r.releaseImages()
 	r.ages.Reset()
 	r.diff.Release()
+	trimHeapIdle()
 }
 
 // Release frees the renderer's GPU objects.

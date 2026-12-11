@@ -580,6 +580,15 @@ func TestTextAreaIME(t *testing.T) {
 	}
 }
 
+func TestTextInputASCIIKeyboard(t *testing.T) {
+	s := NewSignal("")
+	tt := NewTester(func() { TextInput(s).Keyboard(KeyboardASCII).Label("username") }, 400, 300)
+	tt.Focus("username")
+	if in := tt.TextInputState(); !in.Active || in.Traits.Keyboard != KeyboardASCII {
+		t.Errorf("input state %+v, want an active ASCII input", in)
+	}
+}
+
 // TestTextAreaTraits: an area tells the system its keyboard, its return
 // key and what to fill it with, as an input does.
 func TestTextAreaTraits(t *testing.T) {

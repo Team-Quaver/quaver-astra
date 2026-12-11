@@ -234,12 +234,11 @@ hint that hides while the user picks a candidate.
 
 ## On-screen keyboards
 
-On phones, `TextInput` accepts hints for the on-screen keyboard (desktops
-ignore them):
+`TextInput` accepts hints for on-screen keyboards:
 
 - `Keyboard(k)`: `ui.KeyboardDefault`, `ui.KeyboardEmail`,
   `ui.KeyboardNumber`, `ui.KeyboardDecimal`, `ui.KeyboardPhone`,
-  `ui.KeyboardURL`, `ui.KeyboardSearch`.
+  `ui.KeyboardURL`, `ui.KeyboardSearch`, `ui.KeyboardASCII`.
 - `ReturnKey(k)`: `ui.ReturnDefault`, `ui.ReturnDone`, `ui.ReturnGo`,
   `ui.ReturnNext`, `ui.ReturnSearch`, `ui.ReturnSend`.
 - `Capitalize(k)`: `ui.CapitalizeDefault`, `ui.CapitalizeNone`,
@@ -251,6 +250,11 @@ ignore them):
   `ui.AutofillOneTimeCode`, `ui.AutofillEmail`, `ui.AutofillName`,
   `ui.AutofillPhone`, `ui.AutofillAddress`, `ui.AutofillPostalCode`,
   `ui.AutofillCreditCard`.
+
+On macOS and Windows, `ui.KeyboardASCII`, `ui.KeyboardEmail`, `ui.KeyboardURL`,
+`ui.KeyboardNumber`, `ui.KeyboardDecimal` and `ui.KeyboardPhone` start the
+focused field in alphanumeric mode with the input method available, and
+restore the user's input mode when the field loses focus.
 
 `TextArea` accepts `Capitalize` and `Autocorrect`.
 

@@ -4,6 +4,7 @@ package mygo
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
@@ -25,7 +26,27 @@ func TestThumbBar(t *testing.T) {
 				}
 			}
 			t.Error("Click ran with a button outside the toolbar")
+			clicks <- -1
 		}}
+	}
+	click := func(id int) {
+		t.Helper()
+		// The handler invokes Click synchronously on the main thread. Capture
+		// its state there so a missing callback reports what it saw.
+		state := onMainValue(func() string {
+			fw.H.(platform.ThumbBarHandler).ThumbButtonClicked(id)
+			h := fw.H.(*windowHandler)
+			hasClick := id >= 0 && id < len(w.thumbBar) && w.thumbBar[id].Click != nil
+			return fmt.Sprintf("native=%p fake=%p handler window=%p want window=%p buttons=%d click set=%t", w.native, fw, h.w, w, len(w.thumbBar), hasClick)
+		})
+		select {
+		case i := <-clicks:
+			if i != id {
+				t.Errorf("Click reported button %d, want %d", i, id)
+			}
+		default:
+			t.Fatalf("Click did not run for button %d: %s", id, state)
+		}
 	}
 
 	// A first call missing an icon fails and leaves the toolbar undefined.
@@ -43,14 +64,8 @@ func TestThumbBar(t *testing.T) {
 
 	// A click runs the Click of the button at the position the shell
 	// reports.
-	onMain(func() { fw.H.(platform.ThumbBarHandler).ThumbButtonClicked(1) })
-	if i := <-clicks; i != 1 {
-		t.Errorf("Click reported button %d", i)
-	}
-	onMain(func() { fw.H.(platform.ThumbBarHandler).ThumbButtonClicked(0) })
-	if i := <-clicks; i != 0 {
-		t.Errorf("Click reported button %d", i)
-	}
+	click(1)
+	click(0)
 
 	// Later calls fill a nil icon with the saved PNG; a new icon is cloned.
 	changed := append([]byte(nil), third...)
@@ -76,10 +91,7 @@ func TestThumbBar(t *testing.T) {
 		t.Errorf("Click ran for button %d", i)
 	default:
 	}
-	onMain(func() { fw.H.(platform.ThumbBarHandler).ThumbButtonClicked(1) })
-	if i := <-clicks; i != 1 {
-		t.Errorf("Click reported button %d", i)
-	}
+	click(1)
 	for _, bad := range []int{-1, 2} {
 		onMain(func() { fw.H.(platform.ThumbBarHandler).ThumbButtonClicked(bad) })
 		select {

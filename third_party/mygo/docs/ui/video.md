@@ -208,7 +208,9 @@ everywhere. Linux requires `gstreamer1.0-plugins-base`, plus
 `gstreamer1.0-plugins-bad` for MPEG-TS, MPEG-PS, HLS and AV1; missing
 decoders report an error through `Err()`. On Linux, non-HLS HTTP videos
 buffer up to 32 MB in the user's cache directory for seeking, cleaned up
-on close.
+on close. The package names the Linux packages it needs in its manifest, so the
+packages of an app that imports it depend on the base and good plugins and
+recommend the rest.
 
 | Container: video                    | macOS                    | iOS (simulator) | Windows                                 | Linux                                      |
 | ----------------------------------- | ------------------------ | --------------- | --------------------------------------- | ------------------------------------------ |

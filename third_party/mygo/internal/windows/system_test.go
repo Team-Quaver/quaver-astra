@@ -2,7 +2,10 @@
 
 package windows
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestExternalShellTarget(t *testing.T) {
 	for _, tt := range []struct {
@@ -29,5 +32,46 @@ func TestExternalShellTarget(t *testing.T) {
 		if got := externalShellTarget(tt.target); got != tt.want {
 			t.Errorf("externalShellTarget(%q) = %q, want %q", tt.target, got, tt.want)
 		}
+	}
+}
+
+// TestApplyThemeVisitsEmbeddedWebViews checks that applyTheme reaches web
+// views embedded in a window of native UI, including when returning to the
+// system appearance, while skipping the native UI host itself and closed or
+// failed web views (#2791).
+func TestApplyThemeVisitsEmbeddedWebViews(t *testing.T) {
+	b := &Backend{windows: map[uintptr]*window{}}
+	defer func() {
+		b.themeSource = ""
+		b.applyMenuTheme()
+	}()
+	top := &window{b: b}
+	host := &window{b: b, surface: &surface{}}
+	embedded := &window{b: b, host: host}
+	closed := &window{b: b, host: host, closed: true}
+	failed := &window{b: b, host: host, webViewErr: errors.New("boom")}
+	host.webViews = []*window{embedded, closed, failed}
+	b.windows[1] = top
+	b.windows[2] = host
+
+	b.themeSource = "dark"
+	b.applyTheme()
+	b.themeSource = "system"
+	b.applyTheme()
+
+	if len(top.pending) != 2 {
+		t.Errorf("top-level page window pending calls = %d, want 2", len(top.pending))
+	}
+	if len(host.pending) != 0 {
+		t.Errorf("native UI host pending calls = %d, want 0", len(host.pending))
+	}
+	if len(embedded.pending) != 2 {
+		t.Errorf("embedded web view pending calls = %d, want 2", len(embedded.pending))
+	}
+	if len(closed.pending) != 0 {
+		t.Errorf("closed embedded web view pending calls = %d, want 0", len(closed.pending))
+	}
+	if len(failed.pending) != 0 {
+		t.Errorf("failed embedded web view pending calls = %d, want 0", len(failed.pending))
 	}
 }

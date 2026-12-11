@@ -72,6 +72,15 @@ func (g *glyphLook) at(cluster int) (style.Color, textShadow, textStroke) {
 	return fill, sh, st
 }
 
+// ownColor reports whether the run of a cluster sets its own TextColor.
+func (g *glyphLook) ownColor(cluster int) bool {
+	if g.tn == nil {
+		return false
+	}
+	k := g.tn.spanAt(cluster)
+	return k >= 0 && g.tn.looks[k].TextColor.IsSet()
+}
+
 // linkTextShadows and linkTextStrokes publish the painting of shadows and
 // strokes, as NewTextShadow and NewTextStroke are called.
 func linkTextShadows() {
@@ -99,6 +108,9 @@ func (p *Painter) textShadows(l *text.Layout, x, y float32, look *glyphLook) {
 	// At the scale its glyphs rasterize at (glyphSpace).
 	gs := p.glyphSpace(l, x, y)
 	s := gs.scale
+	if len(l.Lines) > 0 {
+		gs.settle(p.e.text, (y+l.Lines[0].Baseline)*s+gs.dy)
+	}
 	start := int32(len(p.s.Glyphs))
 	for li := range l.Lines {
 		line := &l.Lines[li]
@@ -108,7 +120,9 @@ func (p *Painter) textShadows(l *text.Layout, x, y float32, look *glyphLook) {
 			}
 			fill, sh, _ := look.at(g.Cluster)
 			fill = p.e.theme.Resolve(fill)
-			if sh.color.A == 0 || fill.A == 0 {
+			// Transparent text casts its shadow, as CSS's does, but a run
+			// made transparent leaves its glyphs' shadows out with them.
+			if sh.color.A == 0 || fill.A == 0 && look.ownColor(g.Cluster) {
 				continue
 			}
 			// The blur reaches three sigmas, of half the blur each.
@@ -141,6 +155,9 @@ func (p *Painter) textStrokes(l *text.Layout, x, y float32, look *glyphLook) {
 	// At the scale its glyphs rasterize at (glyphSpace).
 	gs := p.glyphSpace(l, x, y)
 	s := gs.scale
+	if len(l.Lines) > 0 {
+		gs.settle(p.e.text, (y+l.Lines[0].Baseline)*s+gs.dy)
+	}
 	start := int32(len(p.s.Glyphs))
 	for li := range l.Lines {
 		line := &l.Lines[li]

@@ -32,8 +32,10 @@ type Conn struct {
 	// (maximized, full screen). Each frame asks it. Main thread only.
 	ContentCorners func() float64
 	// Escape is called with an Escape that no element or shortcut of the
-	// content handled, which closes a flyout.
-	Escape func()
+	// content handled, which closes a flyout, and reports whether it did
+	// anything with it: on a touch screen, an Escape it leaves goes on to
+	// the Back key (Android's back).
+	Escape func() bool
 	// StartDataDrag connects a UI source to the core's process-local
 	// registry. local never leaves the process.
 	StartDataDrag  func(transfer.Data, any, transfer.DragOptions, float64, float64) error

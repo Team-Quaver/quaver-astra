@@ -36,6 +36,10 @@ type para struct {
 	// Options.LinkColor, which linkColor says was set, gave them.
 	colored   []coloredLink
 	linkColor bool
+	// lines tells whether the paragraph keeps the lines of its source,
+	// as Options.PreserveLineBreaks says: it builds anew when the option
+	// changes.
+	lines bool
 }
 
 // piece is spans of a paragraph up to end, or the object of one: words
@@ -104,6 +108,9 @@ type spanBuilder struct {
 	// and CodeLink), and resolvers says which of those are set.
 	resolve   func(in parser.Inline) (string, bool)
 	resolvers uint8
+	// lines keeps the lines of a paragraph's source, as
+	// Options.PreserveLineBreaks says.
+	lines bool
 	// base is the size of the paragraph's text, which sub text shrinks.
 	base float32
 	// math makes math within text objects (Options.InlineMath), and
@@ -141,7 +148,7 @@ func (sb *spanBuilder) colorLink(dest string) Color {
 
 // build makes the paragraph of block i, of base style s.
 func (sb *spanBuilder) build(p *para, base spanStyle) {
-	*p = para{resolvers: sb.resolvers, linkColor: sb.linkColor != nil}
+	*p = para{resolvers: sb.resolvers, linkColor: sb.linkColor != nil, lines: sb.lines}
 	sb.p = p
 	sb.in = sb.d.Inlines(sb.block)
 	sb.html = sb.html[:0]
@@ -373,7 +380,12 @@ func (sb *spanBuilder) inlines(from, to int, s spanStyle) {
 			exact := n.End-n.Start == len(n.Text) && sb.d.Source()[n.Start:n.End] == n.Text
 			sb.addText(n, exact, sb.htmlStyle(s))
 		case parser.SoftBreak:
-			sb.add(" ", n.Start, n.End, false, s)
+			if sb.lines {
+				// The line of the source keeps its own line.
+				sb.add("\n", n.Start, n.End, false, s)
+			} else {
+				sb.add(" ", n.Start, n.End, false, s)
+			}
 		case parser.LineBreak:
 			sb.add("\n", n.Start, n.End, false, s)
 		case parser.Mention, parser.Reference:

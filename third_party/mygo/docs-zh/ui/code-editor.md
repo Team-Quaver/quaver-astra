@@ -127,6 +127,7 @@ st.OnInput = func(ev editor.InputEvent) bool {
 - `Whitespace`（`WhitespaceSelection`、`WhitespaceNone`、`WhitespaceAll`、`WhitespaceTrailing`、`WhitespaceBoundary`）。
 - `WrapGuides`（例如 `[]int{80, 100}`）和 `NoIndentGuides`。
 - `ReadOnly`、`Placeholder`、`Label`、`NoAutoClose`、`NoFolding`、`NoActiveLine`、`NoScrollPastEnd`、`ScrollMargin`（为零时取 3；负数表示去掉边距）。
+- `NoExtendCommentsAtEnd`：在行注释末尾按 Enter 会离开注释，新行保留缩进，不带注释符；在注释其余文字之前按 Enter，其余文字仍保留注释。
 - `FitContent` 让编辑器的高度等于其各行的高度，以便嵌入滚动视图中；查找栏和“转到行”栏会贴在可见区域的顶部。
 - `KeepScrollbars`、`NoScrollbars` 和 `Scrollbar`（`editor.ScrollbarStyle`）：
 

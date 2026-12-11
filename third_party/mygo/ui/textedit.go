@@ -118,8 +118,12 @@ type textEdit struct {
 
 	hist        textHistory
 	placeholder string
-	submit      func()
-	readOnly    bool
+	// lineMeasured is the height of a single line, as measureContent
+	// last found it: a change of the value that changes it lays the input
+	// out again.
+	lineMeasured float32
+	submit       func()
+	readOnly     bool
 	// maxLen is the most UTF-16 units the user may make the text
 	// (MaxLength), none when <= 0; onPaste sees a paste first (OnPaste).
 	maxLen  int
@@ -587,7 +591,11 @@ func (ed *textEdit) measureContent(maxW, maxH float32) (float32, float32) {
 	// place.
 	_, _, lh := ed.e.text.Metrics(ts)
 	if !ed.multi {
-		return 0, lh
+		// Its line, and its value's and its placeholder's, which fall
+		// back to fonts whose lines may be taller, as Noto Nastaliq
+		// Urdu's beside a Latin font's: they show whole (#2016).
+		ed.lineMeasured = ed.lineHeight(lh)
+		return 0, ed.lineMeasured
 	}
 	if maxW < inf {
 		// The width its lines wrap at, which its first baseline reads.
@@ -622,6 +630,17 @@ func (ed *textEdit) measureContent(maxW, maxH float32) (float32, float32) {
 		h = min(max(ed.height(), lo), hi)
 	}
 	return 0, h
+}
+
+// lineHeight returns the height of a single-line input's line, at least
+// lh, its font's.
+func (ed *textEdit) lineHeight(lh float32) float32 {
+	ed.setWidth(inf)
+	h := max(lh, ed.layoutOf(0).Height)
+	if ed.placeholder != "" {
+		h = max(h, ed.e.text.Layout(ed.params(ed.placeholder)).Height)
+	}
+	return h
 }
 
 // firstBaseline returns how far below the top of the input its first
@@ -908,6 +927,12 @@ func (ed *textEdit) sel() (int, int) {
 // or when the first baseline a layout lined up with moved, and tells the
 // input method, once the frame is made.
 func (ed *textEdit) changed() {
+	ed.change()
+	ed.revealAround()
+}
+
+// change is changed without showing the caret around the input.
+func (ed *textEdit) change() {
 	ed.reveal = true
 	bits := dirtyPaint | dirtyAccess
 	if ed.multi {
@@ -917,21 +942,38 @@ func (ed *textEdit) changed() {
 			bits |= dirtyLayout
 		}
 	}
+	if !ed.multi && ed.lineMeasured > 0 && bits&dirtyLayout == 0 {
+		_, _, lh := ed.e.text.Metrics(ed.e.textStyleOf(ed.id).ts)
+		if ed.lineHeight(lh) != ed.lineMeasured {
+			bits |= dirtyLayout
+		}
+	}
 	ed.e.mark(ed.id, bits)
 	ed.blink()
+}
+
+// revealAround has a text area as high as its text (Lines) show its caret
+// through the scroll containers around it once the frame is laid out, as
+// it shows it within itself: it scrolls only while its text passes its
+// max lines.
+func (ed *textEdit) revealAround() {
+	if ed.multi && ed.lines[1] > 0 && ed.e.focused == ed.id {
+		ed.e.revealFocus = true
+	}
 }
 
 // appChanged repaints the input after the app set its text, and lays it
 // out again: the view stays where it is, as a log the app appends to
 // stays where the wheel put it, rather than going to the caret.
 func (ed *textEdit) appChanged() {
-	ed.changed()
+	ed.change()
 	ed.reveal = false
 }
 
 // moved repaints the input after the caret moved.
 func (ed *textEdit) moved() {
 	ed.reveal = true
+	ed.revealAround()
 	ed.hist.last = editOther
 	ed.e.mark(ed.id, dirtyPaint|dirtyAccess)
 	ed.blink()

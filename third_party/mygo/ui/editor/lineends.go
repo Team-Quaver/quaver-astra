@@ -228,20 +228,14 @@ func writeText(t rope.Text, e lineEnds, w io.Writer) (int64, error) {
 	case lf == 0 && e.crlf == 0:
 		only = "\r"
 	}
+	var codes string // each line's ending, when they differ
+	if only == "" {
+		codes = e.codes.String()
+	}
 	var n int64
 	var err error
-	if only != "" {
-		t.Chunks(0, t.Len(), func(s string) bool {
-			var k int
-			k, err = io.WriteString(w, strings.ReplaceAll(s, "\n", only))
-			n += int64(k)
-			return err == nil
-		})
-		return n, err
-	}
-	codes := e.codes.String()
 	line := 0
-	var buf []byte
+	var buf []byte // a chunk with its endings, reused for each
 	t.Chunks(0, t.Len(), func(s string) bool {
 		buf = buf[:0]
 		for {
@@ -251,17 +245,24 @@ func writeText(t rope.Text, e lineEnds, w io.Writer) (int64, error) {
 				break
 			}
 			buf = append(buf, s[:i]...)
-			c := endLF
-			if line < len(codes) {
-				c = codes[line]
+			end := only
+			if end == "" {
+				c := endLF
+				if line < len(codes) {
+					c = codes[line]
+				}
+				end = ending(c)
+				line++
 			}
-			buf = append(buf, ending(c)...)
-			line++
+			buf = append(buf, end...)
 			s = s[i+1:]
 		}
 		var k int
 		k, err = w.Write(buf)
 		n += int64(k)
+		if err == nil && k != len(buf) {
+			err = io.ErrShortWrite
+		}
 		return err == nil
 	})
 	return n, err

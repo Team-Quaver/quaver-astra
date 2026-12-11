@@ -37,11 +37,12 @@ past the toolbar.
 Controls that do not fit go, from the last, into a menu at the toolbar's
 end, behind a » button named "More" in the app's language, which shows
 only then. Choosing an item clicks its control: a toggle's item is
-checked while it is on, a menu button's opens its menu as a submenu, and
-a split button has two, its action and its menu. A group of controls, as
-a `ToggleGroup`, is set apart by separators. Controls the app hides with
-`Hidden` are in neither the toolbar nor the menu. As the toolbar grows
-they come back; it lays out alone, without running the view again.
+checked while it is on, a menu button's opens its menu as a submenu, a
+`MenuBase`'s opens below the overflow button, and a split button has two,
+its action and its menu. A group of controls, as a `ToggleGroup`, is set
+apart by separators. Controls the app hides with `Hidden` are in neither
+the toolbar nor the menu. As the toolbar grows they come back; it lays
+out alone, without running the view again.
 
 ```go
 ui.Toolbar(func() {
@@ -54,6 +55,21 @@ ui.Toolbar(func() {
 	save.Arrow.Menu(func(m *ui.Menu) { m.Item("Save As…").OnClick(app.saveAs) })
 	ui.Button("Share").OnClick(app.share)
 }).Label("Format").Style(s.Width(s.Fill))
+```
+
+Commands that belong in the menu rather than on the bar, as a toolbar's
+secondary ones, go there with `ui.ToolbarOverflow`, made inside the
+toolbar: its rows come after the controls that did not fit, set apart by
+a separator, and their `OnClick` runs as they are chosen. The overflow
+button then shows even where every control fits.
+
+```go
+ui.Toolbar(func() {
+	ui.Button("Bold").OnClick(app.bold)
+	ui.ToolbarOverflow(func(m *ui.Menu) {
+		m.Item("Reset layout").OnClick(app.resetLayout)
+	})
+})
 ```
 
 ## Accessibility

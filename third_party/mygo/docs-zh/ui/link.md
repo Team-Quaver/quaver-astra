@@ -2,7 +2,7 @@
 
 <!-- preview link 160 -->
 
-`ui.Link` 创建一个文本，单击它，或在它获得键盘焦点时按 Enter 或 Space，会在浏览器或为该 URL 协议注册的应用中打开 URL。它使用主题的强调色，指针悬停时显示下划线：
+`ui.Link` 创建一个文本，单击它，或在它获得键盘焦点时按 Enter 或 Space，会在浏览器或为该 URL 协议注册的应用中打开 URL。它使用主题的强调色，指针悬停时显示下划线；系统要求更高对比度时（`Preferences.HighContrast`）始终显示下划线，使链接不只靠颜色区分：
 
 ```go
 ui.Link("Privacy policy", "https://example.com/privacy")

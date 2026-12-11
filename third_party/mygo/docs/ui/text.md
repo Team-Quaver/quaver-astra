@@ -50,7 +50,9 @@ the nearest element that sets one gives it, `false` and `0` too:
   newlines.
 - `s.FixedLineHeight`: the height of a line in DIPs, whatever the font
   size, over `LineHeight`: rows of text that line up with a grid. A line
-  is never shorter than its font's ascent and descent.
+  is never shorter than its font's ascent and descent, and a run that falls
+  back to a taller font, as Urdu's Nastaliq beside a Latin font, doesn't
+  make it taller: its ink reaches past the line.
 - `s.WavyUnderline` and `s.DottedUnderline`: an underline in a wave, as spell
   checkers mark a word, or in dots. `s.DecorationColor`,
   `s.DecorationThickness` and `s.UnderlineOffset` set the color, the

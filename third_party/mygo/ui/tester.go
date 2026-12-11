@@ -50,7 +50,9 @@ type testHost struct {
 	last   *scene.Scene
 	cursor style.CursorShape
 	input  platform.TextInputState
-	access *platform.AccessTree
+	// inputCalls counts the host's setTextInput calls.
+	inputCalls int
+	access     *platform.AccessTree
 	// told are the texts the access trees announced.
 	told []string
 	// alerts are the texts the access trees read out at once.
@@ -100,9 +102,12 @@ func (h *testHost) present(s *scene.Scene) {
 		h.damage.present(s)
 	}
 }
-func (h *testHost) setCursor(c style.CursorShape)          { h.cursor = c }
-func (h *testHost) setTextInput(t platform.TextInputState) { h.input = t }
-func (h *testHost) heard(said []string)                    { h.told = append(h.told, said...) }
+func (h *testHost) setCursor(c style.CursorShape) { h.cursor = c }
+func (h *testHost) setTextInput(t platform.TextInputState) {
+	h.inputCalls++
+	h.input = t
+}
+func (h *testHost) heard(said []string) { h.told = append(h.told, said...) }
 func (h *testHost) updateAccessibility(t *platform.AccessTree) {
 	h.access, h.told = t, append(h.told, t.Announcements...)
 	h.alerts = append(h.alerts, t.Alerts...)
@@ -128,9 +133,9 @@ func (h *testHost) pending() bool {
 	defer h.mu.Unlock()
 	return len(h.posted) > 0
 }
-func (h *testHost) clipboard() clipboard { return &h.clip }
-func (h *testHost) now() time.Time       { return h.clock }
-func (h *testHost) wakeAt(time.Time)     {}
+func (h *testHost) clipboard() clipboard    { return &h.clip }
+func (h *testHost) now() time.Time          { return h.clock }
+func (h *testHost) wakeAt(time.Time) func() { return nil }
 
 func (h *testHost) popupMenu(m *platform.Menu, x, y float32, chosen func(int)) bool {
 	if !h.native {

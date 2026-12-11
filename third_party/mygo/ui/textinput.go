@@ -65,7 +65,7 @@ func (e *engine) updateTextInput() {
 	if ed == nil || e.unfocused {
 		if e.textInput != 0 {
 			e.textInput = 0
-			e.host.setTextInput(platform.TextInputState{})
+			e.tellTextInput(platform.TextInputState{})
 		}
 		return
 	}
@@ -76,13 +76,24 @@ func (e *engine) updateTextInput() {
 			f.focusIn()
 		}
 	}
-	e.host.setTextInput(e.windowInput(ed.inputState()))
+	e.tellTextInput(e.windowInput(ed.inputState()))
+}
+
+// tellTextInput gives the platform the input method's state when it
+// changed: a frame that left it as it was asks the host for nothing, as
+// IMM32's calls cost syscalls each on Windows.
+func (e *engine) tellTextInput(t platform.TextInputState) {
+	if e.sentInputSet && t == e.sentInput {
+		return
+	}
+	e.sentInput, e.sentInputSet = t, true
+	e.host.setTextInput(t)
 }
 
 // inputStyle is the look of text inputs and text areas.
 var inputStyle = &lazyStyle{make: func() style.Attr {
 	return style.Of(
-		style.Padding(6, 10), style.MinHeight(28), style.MinWidth(80), style.Radius(6), style.Overflow(style.Clip),
+		style.Padding(6, 10), style.MinHeight(28), style.MinWidth(80), themedRadius(6), style.Overflow(style.Clip),
 		style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Cursor(style.CursorText),
 		style.Hover(style.BorderColor(style.Palette.BorderStrong)),
 		style.Focused(style.BorderColor(style.Palette.Accent)),
@@ -339,7 +350,11 @@ func (ed *textEdit) setPlaceholder(s string) {
 		x.label = s
 	}
 	ed.placeholder = s
-	ed.e.mark(ed.id, dirtyPaint|dirtyAccess)
+	bits := dirtyPaint | dirtyAccess
+	if !ed.multi {
+		bits |= dirtyLayout // its line may be taller (measureContent)
+	}
+	ed.e.mark(ed.id, bits)
 }
 
 // isReadOnly reports whether the text cannot be changed, which leaves the

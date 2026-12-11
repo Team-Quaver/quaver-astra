@@ -47,6 +47,12 @@ type Options struct {
 	// animation-play-state. It runs in an effect: it may read signals,
 	// which it then follows.
 	Paused func() bool
+	// FrameRate, when above 0, is how many times a second the indicator
+	// paints again, as ui.Painter's AnimationFrameRate: one shown for
+	// hours, or a slow one, looks as smooth at 30 as at a display's 120,
+	// for a fraction of the work. The display's rate when 0. Other
+	// drawings of the window keep their own.
+	FrameRate float32
 	// Easing is how the indicators that turn (Arc, Atom, Clock, Comet,
 	// Dual, Orbit, Radar, Ring, Snake and Trace) turn: Linear by default.
 	Easing Easing
@@ -208,7 +214,11 @@ func show(c *ui.Context, s *spec, opts []Options) ui.Element {
 			ran := k.held
 			if !k.paused {
 				ran = p.Now().Sub(k.start)
-				p.AnimationFrame()
+				if o.FrameRate > 0 {
+					p.AnimationFrameRate(o.FrameRate)
+				} else {
+					p.AnimationFrame()
+				}
 			}
 			d.cycles = float64(ran) / float64(cycle)
 		}

@@ -464,7 +464,7 @@ func (r *renderer) transformedGlyphs(op *scene.Op) {
 					continue
 				}
 				lx, ly := inv.Point(wx, wy)
-				a := atlasSample(atlas, float32(g.U)+lx-box.X, float32(g.V)+ly-box.Y, int(g.U), int(g.V), int(g.UW), int(g.VH))
+				a := atlasSample(atlas, lx-box.X, ly-box.Y, int(g.U), int(g.V), int(g.UW), int(g.VH))
 				tint := g.Color.Premul(1)
 				if pt != nil {
 					tint = pt.at(lx, ly)
@@ -492,10 +492,15 @@ func (r *renderer) transformedGlyphs(op *scene.Op) {
 	}
 }
 
+// atlasSample returns the atlas's pixels at (u, v) of the w×h glyph at
+// (ax, ay), between its pixels' centers. u and v are from the glyph's
+// corner, so that what it returns does not depend on where the glyph is
+// in the atlas.
 func atlasSample(a *scene.Atlas, u, v float32, ax, ay, w, h int) [4]float32 {
 	u, v = u-0.5, v-0.5
 	x, y := int(math.Floor(float64(u))), int(math.Floor(float64(v)))
 	tx, ty := u-float32(x), v-float32(y)
+	x, y = x+ax, y+ay
 	var c [4]float32
 	for j := range 2 {
 		for i := range 2 {

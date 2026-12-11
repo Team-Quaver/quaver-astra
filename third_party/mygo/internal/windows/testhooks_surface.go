@@ -414,6 +414,36 @@ func TestWindowPixelsUnderSurface(hwnd uintptr) (off string, ok bool) {
 		return "", false
 	}
 	defer procReleaseDC.Call(s.w.hwnd, dc)
+	return offBackground(s, dc, c)
+}
+
+// TestSurfacePixels reads the pixels of the window's surface showing
+// native UI drawn in memory, which GDI copied into the window, as DWM
+// shows them, and returns the first that is not the content's background,
+// as "(x, y) is #rrggbb", or "" when all are. ok is false when it cannot
+// tell: the content has no opaque background yet, or its frames show
+// otherwise (a GPU renderer's swap chain, DirectComposition).
+func TestSurfacePixels(hwnd uintptr) (off string, ok bool) {
+	s := surfaceByHandle(hwnd)
+	if s == nil || s.bgBrush == 0 || !s.pixels || s.viaComposition() {
+		return "", false
+	}
+	var c rect
+	procGetClientRect.Call(s.hwnd, uintptr(unsafe.Pointer(&c)))
+	if c.Right <= 0 || c.Bottom <= 0 {
+		return "", false
+	}
+	dc, _, _ := procGetDC.Call(s.hwnd)
+	if dc == 0 {
+		return "", false
+	}
+	defer procReleaseDC.Call(s.hwnd, dc)
+	return offBackground(s, dc, c)
+}
+
+// offBackground returns the first pixel of dc within c that is not the
+// content's background, as "(x, y) is #rrggbb", or "" when all are.
+func offBackground(s *surface, dc uintptr, c rect) (off string, ok bool) {
 	want := uint32(s.bg.R) | uint32(s.bg.G)<<8 | uint32(s.bg.B)<<16
 	// A grid of 17 by 17 pixels, the edges of the client area among them.
 	const n = 16

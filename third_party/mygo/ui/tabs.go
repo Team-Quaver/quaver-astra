@@ -16,17 +16,17 @@ func choiceLooksOf() *choiceLooks {
 		return &choiceLooks{
 			tabList: style.Of(style.Direction(style.Horizontal), style.Align(style.Stretch), style.Gap(4), style.NoShrink(true)),
 			tab: style.Of(
-				style.Direction(style.Horizontal), style.Align(style.Center), style.Padding(8, 12), style.Radius(6), style.NoShrink(true),
+				style.Direction(style.Horizontal), style.Align(style.Center), style.Padding(8, 12), themedRadius(6), style.NoShrink(true),
 				style.TextColor(style.Palette.TextMuted),
 				style.Hover(style.TextColor(style.Palette.Text)),
 				style.Checked(style.TextColor(style.Palette.Text), style.FontWeight(style.Semibold)),
 			),
 			segmented: style.Of(
-				style.Direction(style.Horizontal), style.Align(style.Stretch), style.Padding(2), style.Gap(2), style.Radius(6), style.NoShrink(true),
+				style.Direction(style.Horizontal), style.Align(style.Stretch), style.Padding(2), style.Gap(2), themedRadius(6), style.NoShrink(true),
 				style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
 			),
 			segment: style.Of(
-				style.Direction(style.Horizontal), style.Align(style.Center), style.Justify(style.Center), style.Padding(4, 12), style.Radius(4),
+				style.Direction(style.Horizontal), style.Align(style.Center), style.Justify(style.Center), style.Padding(4, 12), themedRadius(4),
 				style.NoShrink(true),
 				style.Hover(style.Background(style.Palette.SurfaceHover)),
 				style.Pressed(style.Background(style.Palette.SurfacePressed)),
@@ -138,26 +138,47 @@ func choices(c *Context, selected *Signal[int], labels []string, rowStyle, itemS
 // choiceBase is a row of choices without a look, of which one is chosen:
 // a click chooses one, the arrows the one before or after, round, Home
 // and End the first and last, past those disabled, and the focus
-// follows.
+// follows. A choice's index is its place among the choices in the row,
+// which follows them as a For makes them, moves them and takes them away.
 type choiceBase struct {
 	c        *Context
 	selected *Signal[int]
 	sel      *Selector[int]
 	row      Element
+	// items are the choices, in the order of the row once sorted says
+	// so; places wakes what read a choice's place as the places change.
 	items    []Element
+	sorted   bool
+	places   *reactive.Signal[int]
 	itemRole AccessRole
+	// What tabs that move and close set (TabsParts.Reorder, OnClose), so
+	// that those that do neither link none of it: reorder moves a tab,
+	// made makes each tab drag, and closeAt closes the tab at an index,
+	// from the keyboard or not.
+	reorder func(from, to int)
+	made    func(tab Element)
+	closeAt func(i int, keys bool)
 }
 
 func newChoiceBase(c *Context, selected *Signal[int], role, itemRole AccessRole) *choiceBase {
-	cb := &choiceBase{c: c, selected: selected, sel: NewSelector[int](selected), itemRole: itemRole}
+	cb := &choiceBase{c: c, selected: selected, sel: NewSelector[int](selected), itemRole: itemRole, sorted: true}
+	// The choices' bindings read it, and what makes and moves them
+	// writes it, as they are made.
+	cb.places = reactive.NewSignal(0).OwnedWrite()
 	// One stop of Tab, on the choice, as WAI-ARIA's tabs and radio
 	// groups are: the arrows move among them.
 	cb.row = c.add(kindBox).baseStyle(style.Direction(style.Horizontal), style.NoShrink(true)).Role(role).FocusGroup(Horizontal | Vertical)
 	e := c.e
+	// A For inside the row tells it of its rows (rowsPlaced).
+	e.x(cb.row.id).widget = cb
+	if rowsPlaced == nil {
+		rowsPlaced = (*engine).choicesPlaced
+	}
 	cb.row.OnKey(func(k KeyEvent) bool {
 		if k.Mods != 0 {
 			return false
 		}
+		cb.sort()
 		at := -1
 		for i, it := range cb.items {
 			if it.id == e.focused {
@@ -176,6 +197,11 @@ func newChoiceBase(c *Context, selected *Signal[int], role, itemRole AccessRole)
 			cb.choose(0, 1, true)
 		case KeyEnd:
 			cb.choose(len(cb.items)-1, -1, true)
+		case KeyDelete, KeyBackspace:
+			if cb.closeAt == nil {
+				return false
+			}
+			cb.closeAt(at, true)
 		default:
 			return false
 		}
@@ -184,24 +210,123 @@ func newChoiceBase(c *Context, selected *Signal[int], role, itemRole AccessRole)
 	return cb
 }
 
-// item makes the next choice, in the current parent.
+// item makes a choice, in the current parent: its index is its place
+// among the choices in the row.
 func (cb *choiceBase) item() Element {
-	i := len(cb.items)
-	item := here().add(kindBox).baseStyle(keptRow.get()).Focusable().Role(cb.itemRole).Checked(func() bool { return cb.sel.Is(i) })
-	item.OnClick(func() { cb.choose(i, 1, false) })
+	e := cb.c.e
+	item := here().add(kindBox).baseStyle(keptRow.get()).Focusable().Role(cb.itemRole)
+	id := item.id
+	cb.items = append(cb.items, item)
+	if !cb.last(id) {
+		// Made before others, whose places it moves.
+		cb.moved()
+	}
+	OnCleanup(cb.moved)
+	item.Checked(func() bool { return cb.sel.Is(cb.place(id)) })
+	item.OnClick(func() { cb.choose(cb.index(id), 1, false) })
 	if cb.itemRole == RoleRadio {
 		// A segmented control's: segments, to assistive technology too,
 		// as AppKit's subrole AXSegment says.
-		cb.c.e.x(item.id).states |= accessSegment
+		e.x(id).states |= accessSegment
 	}
-	cb.items = append(cb.items, item)
+	if cb.made != nil {
+		cb.made(item)
+	}
 	return item
+}
+
+// last reports whether nothing comes after id in the row.
+func (cb *choiceBase) last(id nodeID) bool {
+	e := cb.c.e
+	for p := id; p != 0 && p != cb.row.id; p = e.n(p).parent {
+		if e.n(p).next != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// moved says the choices' places may have changed: one came before
+// others, went, or a For moved its rows.
+func (cb *choiceBase) moved() {
+	if cb.row.node() == 0 {
+		return
+	}
+	cb.sorted = false
+	cb.places.Set(cb.places.Peek() + 1)
+}
+
+// choicesPlaced tells the row of choices a For is in, if it is in one,
+// that its rows came, went or moved (rowsPlaced).
+func (e *engine) choicesPlaced(id nodeID) {
+	for p := id; p != 0; p = e.n(p).parent {
+		if x := e.ext[p]; x != nil {
+			if cb, ok := x.widget.(*choiceBase); ok {
+				cb.moved()
+				return
+			}
+		}
+	}
+}
+
+// sort puts the choices in the order of the row, without those gone or
+// going.
+func (cb *choiceBase) sort() {
+	if cb.sorted {
+		return
+	}
+	cb.sorted = true
+	e := cb.c.e
+	made := make(map[nodeID]Element, len(cb.items))
+	for _, it := range cb.items {
+		if it.node() != 0 {
+			made[it.id] = it
+		}
+	}
+	items := make([]Element, 0, len(made))
+	var walk func(nodeID)
+	walk = func(p nodeID) {
+		for c := e.n(p).first; c != 0; c = e.n(c).next {
+			n := e.n(c)
+			if n.flags&(flagRemoved|flagExiting) != 0 {
+				continue
+			}
+			if it, ok := made[c]; ok {
+				items = append(items, it)
+			} else if n.first != 0 {
+				walk(c)
+			}
+		}
+	}
+	if cb.row.node() != 0 {
+		walk(cb.row.id)
+	}
+	cb.items = items
+}
+
+// index returns the place of the choice id among the choices, -1 for one
+// gone.
+func (cb *choiceBase) index(id nodeID) int {
+	cb.sort()
+	for i, it := range cb.items {
+		if it.id == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// place is index for a binding, which runs again as the places change.
+func (cb *choiceBase) place(id nodeID) int {
+	cb.places.Get()
+	return cb.index(id)
 }
 
 // choose chooses choice i, or the first after it by by that is not
 // disabled, round.
 func (cb *choiceBase) choose(i, by int, keys bool) {
 	e := cb.c.e
+	cb.sort()
 	n := len(cb.items)
 	for range n {
 		i = (i%n + n) % n
@@ -230,8 +355,10 @@ type TabsParts struct {
 // arrows, Home and End while one has the keyboard focus, which follows
 // the choice, past the tabs disabled. Assistive technology sees a tab
 // list, whose tab chosen is checked; its Checked style shows it. Show the
-// chosen tab's content with TabPanels. Tabs is TabsBase with the theme's
-// look.
+// chosen tab's content with TabPanels. A tab's index is its place among
+// the tabs in List, which a For making them keeps right as its items
+// come, go and move; Reorder lets the user drag the tabs to other places,
+// and OnClose close them. Tabs is TabsBase with the theme's look.
 //
 //	tabs := ui.TabsBase(tab)
 //	tabs.List.Style(s.Direction(s.Horizontal), s.Gap(2)).Children(func() {
@@ -244,7 +371,8 @@ func TabsBase(selected *Signal[int]) *TabsParts {
 	return &TabsParts{List: cb.row, cb: cb}
 }
 
-// Tab makes the next tab, in List's children: the first is tab 0.
+// Tab makes a tab, in List's children: its index is its place among the
+// tabs there, 0 for the first.
 func (t *TabsParts) Tab() Element { return t.cb.item() }
 
 // SegmentedParts are the parts of a segmented control without a look
@@ -268,6 +396,6 @@ func SegmentedBase(selected *Signal[int]) *SegmentedParts {
 	return &SegmentedParts{Group: cb.row, cb: cb}
 }
 
-// Segment makes the next segment, in Group's children: the first is
-// segment 0.
+// Segment makes a segment, in Group's children: its index is its place
+// among the segments there, 0 for the first.
 func (s *SegmentedParts) Segment() Element { return s.cb.item() }

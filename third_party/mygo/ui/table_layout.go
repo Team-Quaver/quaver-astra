@@ -31,16 +31,20 @@ type tableCore struct {
 	verSig *Signal[int]
 	// ord is the columns in the order shown, pos their places, frozenN
 	// how many lead pinned, frozenW how wide they are, and leastW how
-	// wide a row is at least, all as of ordVer.
+	// wide a row is at least, the room of the rows' scroll bar, barW,
+	// after its columns, all as of ordVer.
 	ord, pos []int
 	frozenN  int
 	frozenW  float32
 	leastW   float32
+	barW     float32
 	ordVer   int
-	// g is where the columns go in a row as wide as gW, as of gVer.
+	// g is where the columns go in a row as wide as gW, as of gVer and
+	// gBar.
 	g    tableGeom
 	gVer int
 	gW   float32
+	gBar float32
 	// frozen says a column is Frozen: the header and the rows hold the
 	// cells scrolling in a box of their own, beside those pinned.
 	frozen   bool
@@ -122,10 +126,11 @@ func clampWidth(col *TableColumn, w float32) float32 {
 // its order, the others after them in theirs, and Fixed columns where they
 // are.
 func (t *tableCore) order() []int {
-	if t.ordVer == t.ver {
+	bar := t.barRoom()
+	if t.ordVer == t.ver && t.barW == bar {
 		return t.ord
 	}
-	t.ordVer = t.ver
+	t.ordVer, t.barW = t.ver, bar
 	cols := t.cols
 	var named []int
 	for _, id := range t.lay.Order {
@@ -164,7 +169,35 @@ func (t *tableCore) order() []int {
 			t.frozenW += w
 		}
 	}
+	t.leastW += bar
+	if t.side != nil {
+		t.side.rowW = t.leastW
+	}
 	return t.ord
+}
+
+// barRoom returns the room a row leaves after its last column for the
+// rows' vertical scroll bar, which lies over them at their side, the
+// left right to left: the bar's TrackWidth, there or not, so the last
+// column's text keeps clear of it, and the columns stay where they are
+// as it comes and goes, as AppKit's table views leave room for overlay
+// scrollers. The header leaves as much, lined up. None when the rows
+// hide their scroll bars.
+func (t *tableCore) barRoom() float32 {
+	if t.list == 0 {
+		return 0
+	}
+	e := t.e
+	var own ScrollbarStyle
+	if xe := e.ext[t.list]; xe != nil && xe.bars != nil {
+		if xe.bars.hide&barHideAll != 0 {
+			return 0
+		}
+		if xe.bars.style != nil {
+			own = *xe.bars.style
+		}
+	}
+	return own.Resolve(e.theme).TrackWidth
 }
 
 // geom returns where the columns go in a row rowW wide: the room the
@@ -172,14 +205,15 @@ func (t *tableCore) order() []int {
 // MinWidth and 60.
 func (t *tableCore) geom(rowW float32) *tableGeom {
 	g := &t.g
-	if t.gVer == t.ver && t.gW == rowW {
+	order := t.order()
+	if t.gVer == t.ver && t.gW == rowW && t.gBar == t.barW {
 		return g
 	}
-	order := t.order()
-	t.gVer, t.gW = t.ver, rowW
+	t.gVer, t.gW, t.gBar = t.ver, rowW, t.barW
 	n := len(order)
 	g.x, g.w = slices.Grow(g.x[:0], n)[:n], slices.Grow(g.w[:0], n)[:n]
-	room := rowW
+	// The room after the last column is the scroll bar's (barRoom).
+	room := rowW - t.barW
 	flex := 0
 	for k, j := range order {
 		if w, ok := t.width(j); ok {

@@ -550,6 +550,30 @@ func TestOtherCode(t *testing.T) {
 	}
 }
 
+// TestNotesOnceUIGone lists the TODOs of a file the migration left
+// without ui's import again on a second run.
+func TestNotesOnceUIGone(t *testing.T) {
+	src := map[string][]byte{
+		"a.go": []byte("package app\n\nimport \"github.com/egoist/mygo/ui\"\n\nfunc btn(c *ui.Context, label string) ui.Element { return ui.Button(c, label) }\n"),
+		"b.go": []byte("package app\n\nimport \"github.com/egoist/mygo/ui\"\n\nfunc row(c *ui.Context, k string) {\n\tbtn(c.Key(k), \"x\")\n}\n"),
+	}
+	first, err := Files(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := first["b.go"]
+	if strings.Contains(string(b.Source), "mygo/ui") || len(b.Notes) == 0 {
+		t.Fatalf("b.go should lose ui's import and keep a TODO (%q):\n%s", b.Notes, b.Source)
+	}
+	again, err := Files(map[string][]byte{"a.go": first["a.go"].Source, "b.go": b.Source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(again["b.go"].Notes, "\n"); got != strings.Join(b.Notes, "\n") {
+		t.Errorf("notes the second time: %q, want %q", again["b.go"].Notes, b.Notes)
+	}
+}
+
 // TestFlowOverState points only at the if, for and switch whose way may
 // change while the view lives: over state (a pointer, a receiver's
 // field, a package's variable, a local made of those, ui's queries), not

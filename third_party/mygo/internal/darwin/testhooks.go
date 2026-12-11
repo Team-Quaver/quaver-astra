@@ -1990,3 +1990,24 @@ func TestSetStatusItemPosition(name string, pos int) {
 		send(defaults, "setObject:forKey:", uintptr(nsNumberInt(pos)), uintptr(key))
 	})
 }
+
+// TestStatusItemBehavior reports the NSStatusItemBehavior bitmask of the
+// live tray icon with autosave name name, if one exists.
+func TestStatusItemBehavior(name string) (behavior uintptr, ok bool) {
+	for item, t := range theBackend.trayItems {
+		if t.autosave == name {
+			return uintptr(send(item, "behavior")), true
+		}
+	}
+	return 0, false
+}
+
+// TestClearStatusItemVisible removes any persisted visibility default for
+// the tray icon named name.
+func TestClearStatusItemVisible(name string) {
+	withPool(func() {
+		defaults := send(class("NSUserDefaults"), "standardUserDefaults")
+		send(defaults, "removeObjectForKey:", uintptr(nsString("NSStatusItem Visible "+name)))
+		send(defaults, "removeObjectForKey:", uintptr(nsString("NSStatusItem VisibleCC "+name)))
+	})
+}

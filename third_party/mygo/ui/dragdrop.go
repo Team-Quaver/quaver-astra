@@ -130,8 +130,14 @@ type valueDrag struct {
 	off    Point
 	native bool
 	// kept says its source went as it was dragged, which keep keeps out
-	// of the tree until the drag ends, for its copy to follow the pointer.
-	kept bool
+	// of the tree until the drag ends, for its copy to follow the pointer;
+	// scope is the theme of the Themed it was in when last in the tree,
+	// which the copy takes.
+	kept  bool
+	scope *Theme
+	// layers are the layers the copy paints into (Painter.copies), kept
+	// for the drag.
+	layers map[*effectState]*effectState
 }
 
 // shownValue is a value dragged with what shows of it beyond the copy of
@@ -248,7 +254,7 @@ func (d *dragger) move(p Point) bool {
 	// The press drags: the element pressed has no click.
 	e.cancelPress(p)
 	r := e.absRect(id)
-	a := &valueDrag{src: id, gen: d.gen, value: value, shower: shower, off: Point{d.from.X - r.X, d.from.Y - r.Y}}
+	a := &valueDrag{src: id, gen: d.gen, value: value, shower: shower, off: Point{d.from.X - r.X, d.from.Y - r.Y}, scope: e.scopedTheme(id)}
 	d.active = a
 	if s.dragging != nil {
 		e.handle(func() { s.dragging(true) })
@@ -474,7 +480,9 @@ func (d *dragger) escape() bool {
 
 // paint paints a copy of the element dragging its value under the
 // pointer, above the rest. The copy paints the element's nodes anew,
-// which then paint anew in the next frame too.
+// which then paint anew in the next frame too, in the theme of the Themed
+// around it, as in place, and into layers of its own: the element's
+// layers keep what the frame draws in place.
 func (d *dragger) paint(p *Painter) {
 	a := d.active
 	e := d.e
@@ -484,11 +492,23 @@ func (d *dragger) paint(p *Painter) {
 	n := e.n(a.src)
 	at := Point{e.pointer.X - a.off.X, e.pointer.Y - a.off.Y}
 	saved, savedClip := p.opacity, p.clip
-	p.opacity, p.clip, p.copying = 0.75, Rect{0, 0, e.width, e.height}, true
-	if c, ok := a.shower.(copyless); !ok || !c.noCopy() {
-		p.node(a.src, at.X-n.x, at.Y-n.y, [3]int32{}, [3]int32{}, false)
+	if a.layers == nil {
+		a.layers = map[*effectState]*effectState{}
 	}
-	p.opacity, p.copying = saved, false
+	p.opacity, p.clip, p.copying, p.copies = 0.75, Rect{0, 0, e.width, e.height}, true, a.layers
+	if c, ok := a.shower.(copyless); !ok || !c.noCopy() {
+		if !a.kept {
+			a.scope = e.scopedTheme(a.src)
+		}
+		// Out of the tree, it is in no Themed: it takes the one it was in.
+		savedTheme := e.theme
+		if a.scope != nil {
+			e.theme = e.drawnScoped(a.scope)
+		}
+		p.node(a.src, at.X-n.x, at.Y-n.y, [3]int32{}, [3]int32{}, false)
+		e.theme = savedTheme
+	}
+	p.opacity, p.copying, p.copies = saved, false, nil
 	if s := a.shower; s != nil {
 		s.dragPaint(p)
 	}

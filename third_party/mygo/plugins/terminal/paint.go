@@ -660,7 +660,8 @@ func (v *view) drawRow(p *ui.Painter, y int, r ui.Rect) {
 	}
 	v.drawImages(p, belowText, ox, oy, y, band)
 	cur, curColor, curText, block := v.cursorRect(ox, oy, cw, ch)
-	curHere := v.cursor.Y == y && cur.W > 0
+	// A CursorPainter paints the cursor in the root and the overlay.
+	curHere := v.cursor.Y == y && cur.W > 0 && v.painter == nil
 	if block && curHere {
 		p.Fill(cur, curColor, 0)
 	}
@@ -731,6 +732,7 @@ func (v *view) drawOverlay(p *ui.Painter, r ui.Rect) {
 	if v.scale == 0 || v.theme == nil {
 		return
 	}
+	v.paintCursor(p, CursorOver, r)
 	if v.preedit != "" && v.focused {
 		ox, oy, cw, ch, base := v.grid(r)
 		v.drawPreedit(p, ox, oy, cw, ch, base)
@@ -850,19 +852,7 @@ func (v *view) cursorRect(ox, oy, cw, ch float32) (r ui.Rect, c, text style.Colo
 	if v.blinkOff {
 		return
 	}
-	c = color(v.colors.Foreground)
-	if v.colors.HasCursor {
-		c = color(v.colors.Cursor)
-	}
-	// The terminal's colors are opaque: the theme's cursor keeps its alpha
-	// unless a program set another (OSC 12).
-	if th := v.theme.Cursor; th.A > 0 && (!v.colors.HasCursor || v.colors.Cursor == rgb(th)) {
-		c = th
-	}
-	text = color(v.colors.Background)
-	if v.theme.CursorText.A > 0 {
-		text = v.theme.CursorText
-	}
+	c, text = v.cursorColors()
 	x := cu.X
 	if cu.WideTail && x > 0 {
 		x--
@@ -889,6 +879,25 @@ func (v *view) cursorRect(ox, oy, cw, ch float32) (r ui.Rect, c, text style.Colo
 		block = true
 	}
 	return r, c, text, block
+}
+
+// cursorColors returns the cursor's color and that of the text under a
+// block.
+func (v *view) cursorColors() (c, text style.Color) {
+	c = color(v.colors.Foreground)
+	if v.colors.HasCursor {
+		c = color(v.colors.Cursor)
+	}
+	// The terminal's colors are opaque: the theme's cursor keeps its alpha
+	// unless a program set another (OSC 12).
+	if th := v.theme.Cursor; th.A > 0 && (!v.colors.HasCursor || v.colors.Cursor == rgb(th)) {
+		c = th
+	}
+	text = color(v.colors.Background)
+	if v.theme.CursorText.A > 0 {
+		text = v.theme.CursorText
+	}
+	return c, text
 }
 
 // wideAt reports whether the cell at column x of row y holds a wide

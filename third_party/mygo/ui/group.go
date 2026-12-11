@@ -18,15 +18,33 @@ import "github.com/egoist/mygo/internal/scene"
 // subtree paints twice in a frame only as it comes to overlap or stops.
 
 // groupMark is how much of the scene there was as an element faded as a
-// group began to paint flat, to take back what it painted.
+// group began to paint, to take back what it painted.
 type groupMark struct {
 	ops, glyphs, stops, effects, words, wide int
+	canvases, topCanvases                    int
 }
 
 // groupMark returns where the scene is.
 func (p *Painter) groupMark() groupMark {
-	s := p.s
-	return groupMark{len(s.Ops), len(s.Glyphs), len(s.Stops), len(s.Effects), len(s.Words), len(s.Wide)}
+	s, top := p.s, p.topScene()
+	return groupMark{
+		ops:         len(s.Ops),
+		glyphs:      len(s.Glyphs),
+		stops:       len(s.Stops),
+		effects:     len(s.Effects),
+		words:       len(s.Words),
+		wide:        len(s.Wide),
+		canvases:    len(s.Canvases),
+		topCanvases: len(top.Canvases),
+	}
+}
+
+// topScene returns the frame's top scene, where Canvas.Draw appends canvases.
+func (p *Painter) topScene() *scene.Scene {
+	if p.e.painter.s != nil {
+		return p.e.painter.s
+	}
+	return p.s
 }
 
 // paintGroup paints id at (x, y), faded with what is inside it, as a
@@ -43,6 +61,7 @@ func (p *Painter) paintGroup(id nodeID, x, y float32) bool {
 		st = &effectState{group: true}
 		xe.fading = st
 	}
+	st = p.copyLayer(st)
 	if st.apart {
 		// Flat, what is inside it anew, the layer let go of.
 		p.flatten(id, st)
@@ -50,7 +69,11 @@ func (p *Painter) paintGroup(id nodeID, x, y float32) bool {
 	}
 	m := p.groupMark()
 	if !p.paintLayer(id, st, x, y) {
-		p.dropGroup(id, xe)
+		if p.copying {
+			p.flatten(id, st)
+		} else {
+			p.dropGroup(id, xe)
+		}
 		return false
 	}
 	sc := st.img.Scene
@@ -58,7 +81,7 @@ func (p *Painter) paintGroup(id nodeID, x, y float32) bool {
 	if flat || !over {
 		// What shows through the layer shows only flat; and apart, it
 		// paints flat now, as it shows faded each on its own.
-		p.takeBack(m)
+		p.takeBack(m, p.groupMark())
 		st.apart = true
 		p.flatten(id, st)
 		return false
@@ -93,7 +116,7 @@ func (p *Painter) checkGroup(id nodeID, x, y float32, m groupMark) {
 	if over, flat := overlapping(s, s.Ops[m.ops:], scene.Rect{X: c.X * sc, Y: c.Y * sc, W: c.W * sc, H: c.H * sc}); !over || flat {
 		return
 	}
-	st := p.e.x(id).fading
+	st := p.copyLayer(p.e.x(id).fading)
 	end := p.groupMark()
 	if !p.paintLayer(id, st, x, y) {
 		return // too large for a layer: as it is
@@ -101,19 +124,34 @@ func (p *Painter) checkGroup(id nodeID, x, y float32, m groupMark) {
 	st.apart = false
 	// The layer's op, drawn in place of what it painted flat.
 	op := s.Ops[end.ops]
-	p.takeBack(m)
+	p.takeBack(m, end)
 	s.Ops = append(s.Ops, op)
 }
 
-// takeBack takes what was painted since m out of the scene. The canvases
-// it rendered stay in the list of those to render, which is harmless.
-func (p *Painter) takeBack(m groupMark) {
+// takeBack takes what was painted from m up to end out of the scene,
+// keeping canvases appended after end (as checkGroup's layer).
+func (p *Painter) takeBack(m, end groupMark) {
 	s := p.s
-	// What is taken back keeps no image alive.
+	// What is taken back keeps no image or canvas alive.
 	clear(s.Ops[m.ops:])
 	clear(s.Effects[m.effects:])
 	s.Ops, s.Glyphs, s.Stops = s.Ops[:m.ops], s.Glyphs[:m.glyphs], s.Stops[:m.stops]
 	s.Effects, s.Words, s.Wide = s.Effects[:m.effects], s.Words[:m.words], s.Wide[:m.wide]
+	s.Canvases = dropCanvases(s.Canvases, m.canvases, end.canvases)
+	if top := p.topScene(); top != s {
+		top.Canvases = dropCanvases(top.Canvases, m.topCanvases, end.topCanvases)
+	}
+}
+
+// dropCanvases removes cs[from:to], keeping entries after to, and clears the
+// vacated tail so discarded canvases are not kept alive.
+func dropCanvases(cs []*scene.Image, from, to int) []*scene.Image {
+	if from >= to {
+		return cs
+	}
+	n := copy(cs[from:], cs[to:])
+	clear(cs[from+n:])
+	return cs[:from+n]
 }
 
 // groupOps is how many operations painting something overlapping checks

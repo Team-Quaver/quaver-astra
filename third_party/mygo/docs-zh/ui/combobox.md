@@ -29,7 +29,7 @@ ui.Combobox(font, fonts).Placeholder("Choose a font").Label("Font")
 
 ## 无外观
 
-`ui.ComboboxBase(text)` 是无外观的组合框，`Combobox`、[`Autocomplete`](autocomplete.md) 和 [`TokenField`](token-field.md) 都由它构成：一个编辑 `text` 的文本输入（`Input`，可设置样式和命名的 `*ui.TextInputElement`），以及一个由 `Popup` 用 `Item` 构建的选项弹出层。用户输入、单击输入框或按 Down 时显示选项；`Filter` 返回选项应当匹配的内容（键入的文本；因单击或 Down 显示时为 `""`，即显示全部）。焦点留在输入框中：Up 和 Down 高亮一个选项，它此时为 `Checked`，应用其 `Checked` 样式；Enter 或单击选择它，把 `text` 设为它的值，然后运行它的 `OnClick`。`Empty` 构建弹出层没有选项时显示的内容，它出现时屏幕阅读器会读出。
+`ui.ComboboxBase(text)` 是无外观的组合框，`Combobox`、[`Autocomplete`](autocomplete.md) 和 [`TokenField`](token-field.md) 都由它构成：一个编辑 `text` 的文本输入（`Input`，可设置样式和命名的 `*ui.TextInputElement`），以及一个由 `Popup` 用 `Item` 构建的选项弹出层。用户输入、单击输入框或按 Down 时显示选项；`Filter` 返回选项应当匹配的内容（键入的文本；因单击或 Down 显示时为 `""`，即显示全部）。焦点留在输入框中：Up 和 Down 高亮一个选项，它此时为 `Checked`，应用其 `Checked` 样式；Enter 或单击选择它，把 `text` 设为它的值，然后运行它的 `OnClick`。只补全了文本一部分的选项（例如查询的键，后面还要跟值）在它的 `OnClick` 中调用 `Suggest`：显示新文本对应的选项，像输入了它一样筛选，并高亮第一项。选项关闭时，输入框的 `OnTextKey` 会先于它们收到 Up 和 Down，例如搜索框浏览历史记录；它不处理的按键会显示选项。`Empty` 构建弹出层没有选项时显示的内容，它出现时屏幕阅读器会读出。
 
 ```go
 query := ui.NewSignal("")

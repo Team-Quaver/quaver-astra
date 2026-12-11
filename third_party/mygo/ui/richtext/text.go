@@ -151,6 +151,13 @@ func imageSize(src ui.ImageSource) (float32, float32) {
 // ObjectReplacement is the character an Attachment takes in a text.
 const ObjectReplacement = '￼'
 
+// LineSeparator is the rune of a line break within a paragraph, as
+// Shift+Enter makes in a word processor and Markdown's hard line break:
+// one Paragraph holds the lines around it, and layout breaks the line
+// there. PlainText and the clipboard write it as "\n", HTML as <br>, RTF
+// as \line, and Markdown as a line break.
+const LineSeparator = '\u2028'
+
 // ListKind is what a paragraph is an item of.
 type ListKind uint8
 

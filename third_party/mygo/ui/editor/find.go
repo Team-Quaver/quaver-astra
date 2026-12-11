@@ -43,6 +43,82 @@ type finder struct {
 	lowerVer  uint64
 	scrollTo  bool
 	builtW    float32 // the editor's width the bar was built for
+	// A split diff has one find for both sides: the new side's finder (the
+	// one with the bar) has the old side's as peer, and the old side's has
+	// the new side's as master; peerEd is the editor of the other. They search the same query, the
+	// bar counts the matches of both, and stepping goes through the old
+	// side's matches first, then the new side's; onPeer says the current
+	// match is the old side's.
+	peer, master *finder
+	peerEd       *editor
+	onPeer       bool
+}
+
+// ownsCurrent says this finder's current match is the one the bar is at.
+func (f *finder) ownsCurrent() bool {
+	switch {
+	case f.master != nil:
+		return f.master.onPeer
+	case f.peer != nil:
+		return !f.onPeer
+	}
+	return true
+}
+
+// together returns how many matches the bar counts, and the index of the
+// current one among them (the old side's first), for a finder with a peer.
+func (f *finder) together() (total, current int) {
+	pn, n := len(f.peer.matches), len(f.matches)
+	switch {
+	case pn+n == 0:
+		return 0, -1
+	case f.onPeer && pn > 0:
+		return pn + n, min(f.peer.current, pn-1)
+	}
+	return pn + n, pn + min(f.current, max(n-1, 0))
+}
+
+// stepBoth is step through the matches of both sides of a split diff, the
+// old side's first, from the newest caret of the old side when fromOld,
+// else of the new; past a side's last match it goes on to the other's.
+func (f *finder) stepBoth(ed *editor, dir int, fromOld bool) bool {
+	pf, pe := f.peer, f.peerEd
+	f.search(ed)
+	pf.search(pe)
+	pn, total := len(pf.matches), len(pf.matches)+len(f.matches)
+	if total == 0 {
+		return false
+	}
+	ms, p, base := f.matches, ed.primary(), pn
+	if fromOld {
+		ms, p, base = pf.matches, pe.primary(), 0
+	}
+	var i int
+	if dir > 0 {
+		j := sort.Search(len(ms), func(i int) bool { return ms[i].start >= p.end() })
+		if j < len(ms) && ms[j].start == p.start() && ms[j].end == p.end() {
+			j++
+		}
+		i = base + j
+	} else {
+		i = base + sort.Search(len(ms), func(i int) bool { return ms[i].start >= p.start() }) - 1
+	}
+	i = (i%total + total) % total
+	if i < pn {
+		f.onPeer, pf.current = true, i
+		m := pf.matches[i]
+		pe.setSels([]sel{pe.newSel(m.start, m.end)}, revealCenter)
+		pe.askRevealNow(m.start)
+	} else {
+		f.onPeer, f.current = false, i-pn
+		m := f.matches[i-pn]
+		ed.setSels([]sel{ed.newSel(m.start, m.end)}, revealCenter)
+		ed.askRevealNow(m.start)
+	}
+	// Both sides paint again: the current match moved, maybe across.
+	ed.update()
+	pe.update()
+	return true
 }
 
 // FindQuery is what find searches for, and how: the find bar's query
@@ -112,6 +188,7 @@ func (f *finder) update(ed *editor) {
 	}
 	f.scrollTo = false
 	f.current = f.nearest(ed.primary().start())
+	f.onPeer = false
 	m := f.matches[f.current]
 	// In the middle of the view when out of it, either way, and out of a
 	// fold.
@@ -389,6 +466,14 @@ func (f *finder) nearest(off int) int {
 
 // step selects the next match (or previous) after the newest caret.
 func (f *finder) step(ed *editor, dir int) bool {
+	switch {
+	case f.peer != nil:
+		// From the side the current match is on, as from the bar.
+		return f.stepBoth(ed, dir, f.onPeer)
+	case f.master != nil:
+		// From the old side's caret, with the keyboard on it.
+		return f.master.stepBoth(f.peerEd, dir, true)
+	}
 	f.search(ed)
 	if len(f.matches) == 0 {
 		return false
@@ -418,6 +503,12 @@ func (f *finder) step(ed *editor, dir int) bool {
 // replaceOne replaces the current match when selected, and goes to the
 // next.
 func (f *finder) replaceOne(ed *editor) {
+	if f.peer != nil && f.onPeer {
+		// The current match is the old side's of a split diff, which is
+		// read-only, not whatever the new side still has selected.
+		f.step(ed, 1)
+		return
+	}
 	f.search(ed)
 	p := ed.primary()
 	text := f.textForReplacing(ed)
@@ -480,6 +571,18 @@ func (f *finder) replacement(text string, i int) string {
 
 // status is what the bar says of the matches, in the language of tx.
 func (f *finder) status(tx l10n.Messages) string {
+	if f.peer != nil {
+		total, cur := f.together()
+		switch {
+		case f.err != nil || f.peer.err != nil:
+			return tx.Invalid()
+		case f.query == "":
+			return ""
+		case total == 0:
+			return tx.NoResults()
+		}
+		return tx.Matches(cur+1, total)
+	}
 	switch {
 	case f.err != nil:
 		return tx.Invalid()

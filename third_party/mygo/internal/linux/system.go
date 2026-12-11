@@ -344,25 +344,17 @@ func (theme) UIFont() string {
 // portalColorScheme reads the desktop wide preference (1 = dark, 2 =
 // light, 0 = no preference) from the settings portal.
 func portalColorScheme() (uint32, bool) {
-	params := tuple(gVariantNewString(cs("org.freedesktop.appearance")), gVariantNewString(cs("color-scheme")))
-	res, err := portalCall(portalPath, "org.freedesktop.portal.Settings", "Read", params, "(v)")
-	if err != nil {
+	all, ok := portalSettings(appearanceSettings)
+	if !ok {
 		return 0, false
 	}
-	defer gVariantUnref(res)
-	v := gVariantGetChildValue(res, 0) // v
-	inner := gVariantGetVariant(v)     // v (the portal wraps twice)
-	gVariantUnref(v)
-	for strings.HasPrefix(goStr(gVariantGetTypeString(inner)), "v") {
-		next := gVariantGetVariant(inner)
-		gVariantUnref(inner)
-		inner = next
-	}
-	defer gVariantUnref(inner)
-	if goStr(gVariantGetTypeString(inner)) != "u" {
+	defer gVariantUnref(all)
+	v := portalSetting(all, appearanceSettings, "color-scheme", "u")
+	if v == 0 {
 		return 0, false
 	}
-	return gVariantGetUint32(inner), true
+	defer gVariantUnref(v)
+	return gVariantGetUint32(v), true
 }
 
 // doubleClick reads the double click as GTK's settings have it from the

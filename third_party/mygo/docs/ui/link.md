@@ -5,7 +5,9 @@
 `ui.Link` makes a text that opens a URL in the browser, or the app
 registered for its scheme, when clicked, or on Enter or Space while it has
 the keyboard focus. It shows in the theme's accent color, underlined while
-the pointer is over it:
+the pointer is over it, and always where the system asks for more
+contrast (`Preferences.HighContrast`), so that it shows by more than its
+color:
 
 ```go
 ui.Link("Privacy policy", "https://example.com/privacy")

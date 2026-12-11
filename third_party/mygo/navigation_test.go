@@ -6,6 +6,8 @@ import (
 	"math"
 	"slices"
 	"testing"
+
+	"github.com/egoist/mygo/internal/wait"
 )
 
 // NewTabs needs a tab, and every tab a window; on a desktop, which has
@@ -50,7 +52,7 @@ func TestNewTabs(t *testing.T) {
 	chose := make(chan int, 4)
 	off := tabs.OnSelect(func(i int) { chose <- i })
 	onMain(func() { tabsHandler{t: tabs}.TabSelected(0) })
-	if i := <-chose; i != 0 || tabs.Selected() != 0 {
+	if i := wait.For(t, "the tab's choice", chose); i != 0 || tabs.Selected() != 0 {
 		t.Fatalf("chose %d, selected %d", i, tabs.Selected())
 	}
 	onMain(func() { tabsHandler{t: tabs}.TabSelected(0) })

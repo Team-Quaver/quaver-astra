@@ -103,6 +103,26 @@ func settle(h *fakeHost) {
 	})
 }
 
+func TestKeyboardNames(t *testing.T) {
+	for _, tc := range []struct {
+		kind platform.KeyboardKind
+		want string
+	}{
+		{platform.KeyboardDefault, ""},
+		{platform.KeyboardEmail, "email"},
+		{platform.KeyboardNumber, "number"},
+		{platform.KeyboardDecimal, "decimal"},
+		{platform.KeyboardPhone, "phone"},
+		{platform.KeyboardURL, "url"},
+		{platform.KeyboardSearch, "search"},
+		{platform.KeyboardASCII, "ascii"},
+	} {
+		if got := keyboardNames[tc.kind]; got != tc.want {
+			t.Errorf("keyboardNames[%d] = %q, want %q", tc.kind, got, tc.want)
+		}
+	}
+}
+
 // The keyboard edits the document through its client, by UTF-16 offsets, and
 // gets the state after each edit in the answer.
 func TestKeyboardEdits(t *testing.T) {
@@ -275,6 +295,69 @@ func TestEarlyEvents(t *testing.T) {
 	early.events = nil
 }
 
+// File URLs from the mobile host reach the app as decoded local paths, while
+// other URLs remain URL events.
+func TestOpenURLs(t *testing.T) {
+	_, h, a := startBackendApp(t)
+	h.onUI(func() {
+		deliver(encodeEvent(func(w *wire.Writer) {
+			w.Uvarint(wire.EventOpenURLs)
+			w.Strings([]string{
+				"file:///var/mobile/My%20Song%20%E6%AD%8C.flac",
+				"file://localhost/var/mobile/a%20b.txt",
+				"myapp://open?x=1",
+			})
+		}), true)
+	})
+	wait.Until(t, "the open URL events", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return len(a.urls) == 1 && len(a.files) == 2
+	})
+	a.mu.Lock()
+	urls, files := slices.Clone(a.urls), slices.Clone(a.files)
+	a.mu.Unlock()
+	if !slices.Equal(urls, []string{"myapp://open?x=1"}) {
+		t.Errorf("URLs = %q, want [myapp://open?x=1]", urls)
+	}
+	if !slices.Equal(files, []string{"/var/mobile/My Song 歌.flac", "/var/mobile/a b.txt"}) {
+		t.Errorf("files = %q, want decoded local paths", files)
+	}
+}
+
+// Non-local and malformed file URLs stay URL events, and URL metadata is not
+// included in paths delivered to the file handler.
+func TestOpenURLsFileURLValidation(t *testing.T) {
+	_, h, a := startBackendApp(t)
+	h.onUI(func() {
+		deliver(encodeEvent(func(w *wire.Writer) {
+			w.Uvarint(wire.EventOpenURLs)
+			w.Strings([]string{
+				"file:///var/mobile/with%20metadata.flac?download=1#part",
+				"file://server/var/mobile/remote.txt",
+				"file://localhost/var/mobile/bad%zz.txt",
+			})
+		}), true)
+	})
+	wait.Until(t, "the validated file URL events", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return len(a.urls) == 2 && len(a.files) == 1
+	})
+	a.mu.Lock()
+	urls, files := slices.Clone(a.urls), slices.Clone(a.files)
+	a.mu.Unlock()
+	if !slices.Equal(urls, []string{
+		"file://server/var/mobile/remote.txt",
+		"file://localhost/var/mobile/bad%zz.txt",
+	}) {
+		t.Errorf("URLs = %q, want non-local or malformed file URLs", urls)
+	}
+	if !slices.Equal(files, []string{"/var/mobile/with metadata.flac"}) {
+		t.Errorf("files = %q, want query and fragment stripped", files)
+	}
+}
+
 // A plugin's method answers through its request, or with its error.
 func TestPluginCall(t *testing.T) {
 	b, h := startBackend(t)
@@ -337,6 +420,59 @@ func TestHeldViews(t *testing.T) {
 	onMain(b, func() { v.Close() })
 	if !child.closed || len(w.children) != 0 {
 		t.Errorf("closed %v, children %d", child.closed, len(w.children))
+	}
+}
+
+// ScrollToContainer reaches the host on CreateWindow for embedded web views.
+func TestHeldWebViewScrollToContainer(t *testing.T) {
+	b, h := startBackend(t)
+	w, _ := surfaceWindow(t, b, h)
+	var mu sync.Mutex
+	var got []bool
+	h.mu.Lock()
+	h.answer = func(op uint64, r *wire.Reader) []byte {
+		if op == wire.CallCreateWindow {
+			_ = r.Int()     // ID
+			_ = r.Bool()    // Surface
+			_ = r.Bool()    // OwnScene
+			_ = r.Int()     // Background
+			_ = r.Bool()    // HasBackground
+			_ = r.Strings() // Schemes
+			_ = r.Strings() // Scripts
+			_ = r.Strings() // ScriptFlags
+			_ = r.String()  // UserAgent
+			_ = r.String()  // UserAgentSuffix
+			_ = r.Bool()    // Inspectable
+			_ = r.Bool()    // Autoplay
+			_ = r.Bool()    // SwipeNavigation
+			_ = r.Bool()    // PinchZoom
+			_ = r.Bool()    // NoBackgroundThrottling
+			stc := r.Bool() // ScrollToContainer
+			parent := r.Int()
+			if parent == w.id {
+				mu.Lock()
+				got = append(got, stc)
+				mu.Unlock()
+			}
+		}
+		return nil
+	}
+	h.mu.Unlock()
+
+	for _, on := range []bool{true, false} {
+		onMain(b, func() {
+			v, err := w.s.NewWebView(&platform.WindowOptions{ScrollToContainer: on}, &winHandler{})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			v.Close()
+		})
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 2 || !got[0] || got[1] {
+		t.Fatalf("CreateWindow.ScrollToContainer = %v, want [true false]", got)
 	}
 }
 

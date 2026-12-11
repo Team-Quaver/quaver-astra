@@ -75,6 +75,10 @@ type lazyContent struct {
 // initContentCallbacks makes MyGoContentProvider's functions, which the
 // clipboard and drags share.
 func initContentCallbacks() {
+	cbReleaseInput = purego.NewCallback(func(ptr) int32 {
+		runHeldInput()
+		return 0 // G_SOURCE_REMOVE
+	})
 	cbContentClassInit = purego.NewCallback(func(class, data ptr) {
 		*at[ptr](class, contentClassRefFormats) = cbContentFormats
 		*at[ptr](class, contentClassWriteAsync) = cbContentWrite
@@ -399,13 +403,91 @@ func uriListPaths(data []byte) []string {
 // as it does a dialog's (runModal): it cancels the operation through the
 // cancellable start is given, and waits no longer, for an operation that
 // cancels late, or not at all, would keep Run from returning.
+//
+// The input of native UI that comes while it waits is held (holdInput),
+// for the read is the work of an event the content handles, as a paste
+// is Ctrl+V's: a key typed after Ctrl+V comes after the text pasted.
 func await(start func(cancellable ptr, done func())) {
 	cancellable := gCancellableNew()
 	defer gObjectUnref(cancellable)
 	finished, quit := false, false
+	var held func() bool
+	if testReadHeld != nil {
+		held, testReadHeld = testReadHeld(), nil
+	}
+	awaiting++
+	defer func() {
+		awaiting--
+		releaseInput()
+	}()
 	start(cancellable, func() { finished = true })
-	theBackend.runModal(func() bool { return finished || quit }, func() {
+	theBackend.runModal(func() bool { return finished && (held == nil || held()) || quit }, func() {
 		quit = true
 		gCancellableCancel(cancellable)
 	})
+}
+
+var (
+	// awaiting counts the synchronous reads of the clipboard under way
+	// (await).
+	awaiting int
+	// heldInput is the input of native UI held while a read was under
+	// way, in the order it came.
+	heldInput []func()
+	// inputReleasing is set while heldInput runs.
+	inputReleasing bool
+	// inputReleaseQueued is set while cbReleaseInput is queued.
+	inputReleaseQueued bool
+	cbReleaseInput     ptr
+
+	// testReadHeld, set by TestHoldClipboardRead, is called as the next
+	// read begins, and keeps it waiting until what it returns reports
+	// true once its data came.
+	testReadHeld func() func() bool
+)
+
+// inputHeld reports whether the input of native UI is held now
+// (holdInput): while a synchronous read of the clipboard runs the main
+// loop (await), and after it, until what was held ran.
+func inputHeld() bool {
+	return awaiting > 0 || len(heldInput) > 0 && !inputReleasing
+}
+
+// holdInput holds fn, the handling of an input event of native UI, while
+// inputHeld. The event came after the one whose handling reads, and is
+// handled after it: browsers apply a paste before the keys typed after it,
+// as they read the clipboard without running their loops. What was held
+// runs in order once the main loop is back, before the events after it.
+func holdInput(fn func()) { heldInput = append(heldInput, fn) }
+
+// releaseInput queues the input held to run when the main loop is back,
+// once no read is under way, before the events after it
+// (G_PRIORITY_HIGH).
+func releaseInput() {
+	if awaiting > 0 || len(heldInput) == 0 || inputReleaseQueued {
+		return
+	}
+	inputReleaseQueued = true
+	gIdleAddFull(-100, cbReleaseInput, 0, 0)
+}
+
+// runHeldInput runs the input held, as cbReleaseInput.
+func runHeldInput() {
+	inputReleaseQueued = false
+	if awaiting > 0 || inputReleasing {
+		// The read's end queues it again; the loop running it takes
+		// what came since.
+		return
+	}
+	inputReleasing = true
+	defer func() { inputReleasing = false }()
+	// What a held event's handling holds in turn, by reading again,
+	// comes after the rest, and runs here too.
+	for len(heldInput) > 0 {
+		fn := heldInput[0]
+		heldInput[0] = nil
+		heldInput = heldInput[1:]
+		fn()
+	}
+	heldInput = nil
 }

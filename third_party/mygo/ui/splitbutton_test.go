@@ -220,3 +220,88 @@ func TestSplitButtonLook(t *testing.T) {
 		t.Errorf("a primary split button's face is %v", bg)
 	}
 }
+
+// TestSplitButtonMenuBase: the arrow takes an app-built menu, whose panel
+// and rows are the app's, keeping the split button's face and keys.
+func TestSplitButtonMenuBase(t *testing.T) {
+	open := NewSignal(false)
+	disabled := NewSignal(false)
+	var chose []string
+	var save SplitButtonParts
+	var menu *MenuParts
+	tt := NewTester(func() {
+		Column().Style(style.Padding(20), style.Gap(10), style.Align(style.Start)).Children(func() {
+			Button("Before")
+			save = SplitButton("Save")
+			save.Group.Disabled(disabled)
+			save.Button.OnClick(func() { chose = append(chose, "Save") })
+			menu = save.Arrow.MenuBase(open)
+			menu.Popup(func(panel Element) {
+				panel.Label("Save menu").Style(style.Padding(6), style.Radius(10))
+				for _, name := range []string{"Save As…", "Save a Copy"} {
+					name := name
+					menu.Item().Label(name).Style(style.Padding(8, 12)).
+						OnClick(func() { chose = append(chose, name) }).Children(func() { Text(name) })
+				}
+			})
+			Button("After")
+		})
+	}, 400, 300)
+	n := accessNode(t, tt.Access(), platform.RoleMenuButton, "More options")
+	if n.States&platform.AccessExpanded != 0 {
+		t.Fatal("the arrow is expanded before its menu shows")
+	}
+	tt.Click("More options")
+	if !open.Peek() || !tt.HasText("Save As…") {
+		t.Fatalf("a click: open %v", open.Peek())
+	}
+	if pad := tt.e.style(menu.p.items[0].id).Padding; pad.Top != 8 || pad.Left != 12 {
+		t.Errorf("the app's row style is %+v", pad)
+	}
+	if r := tt.e.style(menu.p.panel).Radius; r != 10 {
+		t.Errorf("the app's panel style is %v", r)
+	}
+	n = accessNode(t, tt.Access(), platform.RoleMenuButton, "More options")
+	if n.States&platform.AccessExpanded == 0 {
+		t.Error("the arrow is not expanded while its menu shows")
+	}
+	// Up moves to its last item, Escape closes it, the focus back on the
+	// arrow.
+	tt.Key(0, KeyUp)
+	wantFocus(t, tt, "Save a Copy")
+	tt.Key(0, KeyEscape)
+	if open.Peek() || !tt.Focused("More options") {
+		t.Errorf("Escape: open %v, focus %q", open.Peek(), focusedOf(tt, "Save", "More options"))
+	}
+	// Alt+Down on the button opens the same menu; Enter chooses, the
+	// focus back on the button.
+	tt.Focus("Save")
+	tt.Key(Alt, KeyDown)
+	if !open.Peek() || !tt.HasText("Save As…") {
+		t.Fatalf("Alt+Down: open %v", open.Peek())
+	}
+	tt.Key(0, KeyEnter)
+	if !slices.Equal(chose, []string{"Save As…"}) || open.Peek() || !tt.Focused("Save") {
+		t.Errorf("Enter: chose %q, open %v, focus %q", chose, open.Peek(), focusedOf(tt, "Save", "More options"))
+	}
+	// The app opens and closes it too, below the arrow.
+	open.Set(true)
+	tt.Frame()
+	panel, arrow := box(t, tt, "Save menu"), box(t, tt, "More options")
+	if panel.Y < arrow.Y+arrow.H {
+		t.Errorf("the app opened it at %+v, not below the arrow at %+v", panel, arrow)
+	}
+	open.Set(false)
+	tt.Frame()
+	tt.Frame()
+	if open.Peek() || tt.HasText("Save As…") {
+		t.Error("the app closed it, and it shows")
+	}
+	// Disabled, the arrow opens none.
+	disabled.Set(true)
+	tt.Frame()
+	tt.Click("More options")
+	if open.Peek() || tt.HasText("Save As…") {
+		t.Error("a disabled arrow opened its menu")
+	}
+}

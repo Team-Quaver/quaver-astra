@@ -92,6 +92,13 @@ The release notes are the section of the version in `CHANGELOG.md`
 `## [1.2.0] - 2026-09-19` as in [Keep a Changelog](https://keepachangelog.com).
 When the file exists, it must have that section.
 
+The manifest keeps that section in `notes` for older clients. It can
+also include notes for up to 20 earlier releases, newest first, in
+`changelog`. This adds at most 64 KiB of encoded JSON and leaves the whole
+manifest within the updater's 1 MiB limit. When space runs out, the
+oldest sections are left out. Stable releases carry stable history,
+and prereleases can include earlier previews.
+
 Publish the files where `updates` points to:
 
 - **GitHub**: `mygo build -upload` uploads them, with the installers, to a
@@ -260,7 +267,10 @@ func checkForUpdates(ctx context.Context) {
 ```
 
 - `Check` returns the newer version, with its `Version`, `Notes` and
-  `Date`, or nil when the app is up to date.
+  `Date`, or nil when the app is up to date. If the manifest has notes
+  for skipped releases, `Notes` shows each version newer than the
+  running app under its own heading, newest first. Single-version
+  upgrades and manifests without history keep the target's notes as is.
 - `Install` downloads the archive, or the delta of the running version,
   checks its signature, and replaces the app. The progress callback gets
   the bytes of the delta, and when the delta fails, starts over with those
@@ -275,6 +285,24 @@ func checkForUpdates(ctx context.Context) {
   before MyGo wrote the list has none, so its first update removes
   nothing. On Windows, when the installer's entry in Settings > Apps is
   the app's folder, it shows the new version.
+- The version an update replaces is kept until the new one has started
+  well: until it shows its first window, or quits normally before. A
+  start of the new version that follows a first start that ended sooner,
+  as one that crashed, puts the previous version back and opens it
+  instead, so an update that cannot start is not one the user is stuck
+  with. A second copy of the app opened while the first start runs does
+  not count. The version put back is offered no more, only a newer one,
+  and `RolledBack` returns it once, for the app to tell the user. That
+  version is remembered in `mygo-rolled-back` in the app's user data,
+  written where `PathUserData` is as `App.Run` starts: an app that moves
+  it with `App.SetPath` does so before `Run`, or the file is not found
+  there and that version may be offered again. An app without windows,
+  as one of the menu bar's, calls `ConfirmStart` once it is up. The
+  previous version waits in `.mygo-previous` in the app's folder, or
+  beside the bundle on macOS (`.My App.app.previous`); the uninstallers
+  of `mygo build` remove it with the app. Apps built without `updates`
+  carry none of it: `mygo build` builds those with it with the tag
+  `mygo_updates`.
 - `Enabled` reports whether the app can update itself: it was built with
   updates, and it can write where it is installed. Development builds
   cannot, and `Check` returns `mygo.ErrUpdatesDisabled` in them.

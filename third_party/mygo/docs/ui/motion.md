@@ -516,6 +516,19 @@ properties that move things (`Pose`, `Position`, `Size`) jump to their
 targets at once, while `Colors`, `Opacity`, `Radius`, `Shadow` and text
 crossfades still transition smoothly.
 
+An app with a motion setting of its own, as "Reduce motion: System, On,
+Off", passes it to `c.SetMotion`: `ui.MotionReduced` moves less where the
+desktop asks for full motion, `ui.MotionFull` moves fully where it asks
+for less (Windows' "Adjust for best performance" turns animations off for
+every app), and `ui.MotionSystem`, the default, follows the desktop
+again. `c.Preferences().ReduceMotion` then tells what the window does, and
+every animation that follows it does as it says, wheel scrolling and
+Markdown's reveal included:
+
+```go
+ui.Current().SetMotion(app.motion.Get()) // ui.MotionSystem, MotionReduced or MotionFull
+```
+
 Windows draw animation frames only while tracks are moving, and draw no
 frames while the window is out of sight (hidden, minimized, on another
 Space, or fully covered on macOS; background browser tab; minimized on

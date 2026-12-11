@@ -61,8 +61,9 @@ func Themed[V ThemeValue](t V) Element {
 		if old.Font != now.Font || old.FontSize != now.FontSize {
 			bits |= dirtyText | dirtyLayout
 		}
-		if old.Space(1) != now.Space(1) {
-			// The widgets' metrics follow its Spacing (composeStyle):
+		if old.Space(1) != now.Space(1) || old.Radius != now.Radius {
+			// The widgets' metrics follow its Spacing, and their corners
+			// its Radius (composeStyle):
 			// its own as it is made, before it holds anything, and
 			// later what it holds and the layers opened from it too.
 			if e.n(id).first == 0 {

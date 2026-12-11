@@ -126,6 +126,77 @@ func TestPrefetchedFrames(t *testing.T) {
 	}
 }
 
+// TestHoleFrames renders frames with a hole (scene.OpHole), as the
+// system's glass and web views leave: a frame where a hole appears, moves,
+// is clipped otherwise or goes presents with the transaction, as the views
+// under it move in it; frames whose hole stays where it was present as
+// soon as drawn, as frames without holes do, however much else changes.
+func TestHoleFrames(t *testing.T) {
+	if err := load(); err != nil {
+		t.Skip("no Metal:", err)
+	}
+	var layer id
+	pool(func() { layer = send(class("CALayer"), "new") })
+	if layer == 0 {
+		t.Skip("no Core Animation")
+	}
+	defer pool(func() { release(&layer) })
+	r, err := New(uintptr(layer))
+	if err != nil {
+		unavailable(t, err)
+	}
+	defer r.Release()
+	type hole struct {
+		rect scene.Rect
+		clip float32 // the clip's width, or 0 for none
+	}
+	frame := func(i int, holes ...hole) bool {
+		t.Helper()
+		s := &scene.Scene{}
+		s.Reset(64, 32, scene.Color{A: 255})
+		// What changes in each frame, as text being typed.
+		s.Ops = append(s.Ops, scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: float32(i % 50), W: 8, H: 8}, Color: scene.Color{R: 255, A: 255}})
+		for _, h := range holes {
+			if h.clip > 0 {
+				s.Ops = append(s.Ops, scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{W: h.clip, H: 32}})
+			}
+			s.Ops = append(s.Ops, scene.Op{Kind: scene.OpHole, Rect: h.rect, Radii: [4]float32{4, 4, 4, 4}})
+			if h.clip > 0 {
+				s.Ops = append(s.Ops, scene.Op{Kind: scene.OpPopClip})
+			}
+		}
+		r.pre.wait()
+		if err := r.Render(s); err != nil {
+			t.Fatal(err)
+		}
+		r.pre.wait()
+		return r.synced
+	}
+	pane := hole{rect: scene.Rect{X: 8, Y: 8, W: 40, H: 16}}
+	frame(0) // the first frame changes the layer
+	frame(1)
+	steps := []struct {
+		name  string
+		holes []hole
+		want  bool
+	}{
+		{"a hole appears", []hole{pane}, true},
+		{"it stays", []hole{pane}, false},
+		{"it stays, again", []hole{pane}, false},
+		{"it moves", []hole{{rect: scene.Rect{X: 9, Y: 8, W: 40, H: 16}}}, true},
+		{"it stays where it moved", []hole{{rect: scene.Rect{X: 9, Y: 8, W: 40, H: 16}}}, false},
+		{"a clip cuts it", []hole{{rect: scene.Rect{X: 9, Y: 8, W: 40, H: 16}, clip: 30}}, true},
+		{"the clip stays", []hole{{rect: scene.Rect{X: 9, Y: 8, W: 40, H: 16}, clip: 30}}, false},
+		{"it goes", nil, true},
+		{"no hole", nil, false},
+	}
+	for i, step := range steps {
+		if got := frame(2+i, step.holes...); got != step.want {
+			t.Errorf("%s: synced %v, want %v", step.name, got, step.want)
+		}
+	}
+}
+
 // TestPendingFrames renders a frame while its drawable is being fetched:
 // it is built at once and waits, frames paced by the display are not
 // ready meanwhile, and the presenter has it drawn on the main thread

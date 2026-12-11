@@ -282,6 +282,7 @@ ui.Column().Style(s.Gap(t.Space(2)), s.Padding(t.Space(4)))
 ui.Icon(star).Style(s.Width(t.Rem(1.25)))
 ```
 
+- `Theme.Radius`（默认主题中为 6）决定所在主题（窗口的或 `Themed` 的）中内置控件的圆角：按钮、输入框、分段控件和标签页、菜单和弹出框，以及列表、树和表格的行。比按钮更圆或更方的圆角（菜单的 8、分段的 4）随之变化，最小为 0。用 `s.Radius` 在元素上设置的圆角保持不变。
 - `ScrollbarStyle` 设置窗口中滚动条的样式（见[滚动视图](scroll.md#滚动条)）。
 - 获得键盘焦点的控件会自动以 `Theme.Focus` 绘制焦点环，宽 `Theme.FocusRingWidth` 个 DIP（默认为 2），位于其边缘之外 `Theme.FocusRingOffset` 个 DIP（1）；元素自己的焦点环见[自定义控件](custom-widgets.md#焦点环和禁用外观)。
 

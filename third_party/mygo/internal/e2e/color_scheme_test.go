@@ -8,9 +8,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 // A page follows the appearance the app sets, as its prefers-color-scheme,
@@ -30,6 +33,63 @@ func TestPageColorScheme(t *testing.T) {
 		if got := mygo.Theme.IsDark(); got != dark {
 			t.Errorf("%s: Theme.IsDark() = %v", source, got)
 		}
+	}
+}
+
+// A web view in a window of native UI follows the appearance the app sets,
+// back to the system's too, in place: the page keeps its JS state and
+// CSS @media (prefers-color-scheme: dark) updates without reloading (#2791).
+func TestWebViewColorScheme(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		page mygo.PageOptions
+	}{
+		{"default session", mygo.PageOptions{}},
+		// Another session gets a profile of its own on WebView2, so a hidden
+		// top-level page window of TestMain (earlyWindow) cannot update its
+		// color scheme for it.
+		{"another session", mygo.PageOptions{Session: mygo.NewSession("color-scheme-e2e")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := ui.NewSignal[*mygo.WebView](nil)
+			var frames atomic.Int32
+			w := newWindow(t, mygo.WindowOptions{Title: "Web view color scheme", Width: 300, Height: 200, Content: ui.View(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Draw(countFrames(&frames)).Children(func() {
+					webViewSlot(view, style.Grow(1))
+				})
+			})})
+			eventually(t, "a frame", func() bool { return frames.Load() > 0 })
+			defer mygo.Theme.SetSource(mygo.Theme.Source())
+			// The web view starts with an appearance the app chose.
+			mygo.Theme.SetSource(mygo.ThemeLight)
+			v, err := w.NewWebView(mygo.WebViewOptions{Page: tc.page})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mygo.RunOnMain(func() { view.Set(v) })
+			v.Page().LoadHTML(`<!doctype html><meta name="color-scheme" content="light dark"><style>
+body { background: rgb(255, 255, 255); }
+@media (prefers-color-scheme: dark) { body { background: rgb(0, 0, 0); } }
+</style><p id="s">scheme</p>`, "")
+			waitForPage(t, v.Page(), "document.getElementById('s') && !matchMedia('(prefers-color-scheme: dark)').matches && getComputedStyle(document.body).backgroundColor === 'rgb(255, 255, 255)'")
+			// Mark the live document after load so a reload would clear it.
+			if _, err := v.Page().Eval("window.kept = true"); err != nil {
+				t.Fatal(err)
+			}
+			// Back to the system's after each, which differs from one of them.
+			for _, source := range []mygo.ThemeSource{mygo.ThemeDark, mygo.ThemeSystem, mygo.ThemeLight, mygo.ThemeSystem} {
+				mygo.Theme.SetSource(source)
+				dark := mygo.Theme.IsDark()
+				wantBG := "rgb(255, 255, 255)"
+				if dark {
+					wantBG = "rgb(0, 0, 0)"
+				}
+				waitForPage(t, v.Page(), fmt.Sprintf("matchMedia('(prefers-color-scheme: dark)').matches === %v && getComputedStyle(document.body).backgroundColor === %q", dark, wantBG))
+			}
+			if kept, err := mygo.EvalAs[bool](v.Page(), "window.kept === true"); err != nil || !kept {
+				t.Errorf("the page was loaded again (%v)", err)
+			}
+		})
 	}
 }
 

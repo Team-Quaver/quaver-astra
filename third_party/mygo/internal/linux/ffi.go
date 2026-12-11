@@ -146,6 +146,8 @@ var (
 	gFileNewForPath                func(path *byte) ptr
 	gFileGetURI                    func(file ptr) ptr
 	gFileTrash                     func(file ptr, cancellable ptr, err *ptr) bool
+	gBusGet                        func(busType int32, cancellable, cb, data ptr)
+	gBusGetFinish                  func(res ptr, err *ptr) ptr
 	gBusGetSync                    func(busType int32, cancellable ptr, err *ptr) ptr
 	gDBusConnectionCallSync        func(conn ptr, name, path, iface, method *byte, params ptr, replyType ptr, flags int32, timeout int32, cancellable ptr, err *ptr) ptr
 	gDBusConnectionSignalSubscribe func(conn ptr, sender, iface, member, path, arg0 *byte, flags int32, cb ptr, data ptr, free ptr) uint32
@@ -162,6 +164,7 @@ var (
 	gVariantGetBoolean             func(v ptr) bool
 	gVariantGetDouble              func(v ptr) float64
 	gVariantGetString              func(v ptr, length *uintptr) ptr
+	gVariantRef                    func(v ptr) ptr
 	gVariantUnref                  func(v ptr)
 	gVariantGetVariant             func(v ptr) ptr
 	gVariantGetTypeString          func(v ptr) ptr
@@ -679,6 +682,7 @@ func load() error {
 	mustBind(g, &gVariantGetBoolean, "g_variant_get_boolean")
 	mustBind(g, &gVariantGetDouble, "g_variant_get_double")
 	mustBind(g, &gVariantGetString, "g_variant_get_string")
+	mustBind(g, &gVariantRef, "g_variant_ref")
 	mustBind(g, &gVariantUnref, "g_variant_unref")
 	mustBind(g, &gVariantGetVariant, "g_variant_get_variant")
 	mustBind(g, &gVariantGetTypeString, "g_variant_get_type_string")
@@ -711,6 +715,8 @@ func load() error {
 	mustBind(i, &gFileNewForPath, "g_file_new_for_path")
 	mustBind(i, &gFileGetURI, "g_file_get_uri")
 	mustBind(i, &gFileTrash, "g_file_trash")
+	mustBind(i, &gBusGet, "g_bus_get")
+	mustBind(i, &gBusGetFinish, "g_bus_get_finish")
 	mustBind(i, &gBusGetSync, "g_bus_get_sync")
 	mustBind(i, &gDBusConnectionEmitSignal, "g_dbus_connection_emit_signal")
 	mustBind(i, &gDBusConnectionCallSync, "g_dbus_connection_call_sync")
@@ -1053,6 +1059,9 @@ var schemeOnce sync.Once
 // first call, persistCookies, waits for the main thread, whose users of
 // WebKit all call webKit first.
 func webKit() error {
+	if !webViewBuilt {
+		return errBuiltWithoutWebView
+	}
 	webKitOnce.Do(func() {
 		errWebKit = loadWebKit()
 		webKitLoaded.Store(errWebKit == nil)

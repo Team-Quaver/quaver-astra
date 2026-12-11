@@ -7,9 +7,13 @@ var linkStyle = &lazyStyle{make: func() style.Attr {
 	return style.Of(style.TextColor(style.Palette.Accent), style.Cursor(style.CursorPointer), style.Hover(style.Underline(true)))
 }}
 
+// linkContrast is what a Link adds under HighContrast.
+var linkContrast = &lazyStyle{make: func() style.Attr { return style.Underline(true) }}
+
 // Link returns a text that opens url in the browser when clicked, or
 // activated from the keyboard (Enter or Space while it has the focus). In
-// the theme's accent, it is underlined while the pointer is on it. With
+// the theme's accent, it is underlined while the pointer is on it, and
+// always where the desktop asks for more contrast (HighContrast). With
 // an empty url, it does what its OnClick says:
 //
 //	ui.Link("Learn more", "https://example.com")
@@ -27,6 +31,10 @@ var linkStyle = &lazyStyle{make: func() style.Attr {
 func Link[V StringValue](label V, url string) Element {
 	c := cur()
 	el := Text(label).baseStyle(linkStyle.get()).Focusable().Role(RoleLink)
+	// Underlined at rest too where the desktop asks for more contrast, so
+	// that a link shows by more than its color (WCAG G182). A style of
+	// the app's, set after, still wins.
+	el.Style(style.When(func() bool { return c.Preferences().HighContrast }, linkContrast.get()))
 	if url != "" {
 		e, id := c.e, el.id
 		if e.n(id).kind == kindRun {

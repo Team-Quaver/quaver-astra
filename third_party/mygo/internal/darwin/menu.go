@@ -1564,6 +1564,8 @@ type tray struct {
 	autosave string
 	// dark is the menu bar's appearance, as last told.
 	dark bool
+	// visible is whether the status item is currently shown, as last told.
+	visible bool
 	// mono draws the title in the monospaced font (SetTitleMonospaced).
 	mono bool
 	// image, title and tip are what the button shows, the setters doing
@@ -1608,17 +1610,22 @@ func registerTrayTarget() {
 				t.h.Clicked()
 			}
 		}),
-		// The menu bar under the button turned dark or light: with the
-		// system's appearance, or the wallpaper under a translucent menu
-		// bar.
+		// KVO for tray icons: effectiveAppearance on the button (menu bar
+		// dark/light) and visible on the status item (⌘-drag removal or
+		// SetVisible).
 		method("observeValueForKeyPath:ofObject:change:context:", func(self id, _ objc.SEL, keyPath, object, change id, ctx uintptr) {
-			t := theBackend.trays[object]
-			if t == nil {
+			if t := theBackend.trays[object]; t != nil {
+				if dark := t.Dark(); dark != t.dark {
+					t.dark = dark
+					t.h.AppearanceChanged()
+				}
 				return
 			}
-			if dark := t.Dark(); dark != t.dark {
-				t.dark = dark
-				t.h.AppearanceChanged()
+			if t := theBackend.trayItems[object]; t != nil {
+				if visible := t.Visible(); visible != t.visible {
+					t.visible = visible
+					t.h.VisibleChanged(visible)
+				}
 			}
 		}),
 	})
@@ -1630,23 +1637,29 @@ var (
 	trayMenus = map[id]*tray{}
 )
 
-func (b *Backend) NewTray(_ string, h platform.TrayHandler) (platform.Tray, error) {
+func (b *Backend) NewTray(name string, h platform.TrayHandler) (platform.Tray, error) {
 	if trayTarget == 0 {
 		trayTarget = alloc("MyGoTrayTarget")
 	}
-	t := &tray{b: b, h: h, owner: newOwner()}
+	t := &tray{b: b, h: h, owner: newOwner(), autosave: name}
 	withPool(func() {
 		bar := send(class("NSStatusBar"), "systemStatusBar")
 		t.item = retain(msgFloatID(bar, sel("statusItemWithLength:"), -1)) // NSVariableStatusItemLength
+		if name != "" {
+			send(t.item, "setAutosaveName:", uintptr(nsString(name)))
+		}
 		t.button = send(t.item, "button")
 		send(t.button, "setTarget:", uintptr(trayTarget))
 		send(t.button, "setAction:", uintptr(sel("mygoTrayClicked:")))
 		send(t.button, "sendActionOn:", 1<<2|1<<4) // left and right mouse up
 		t.setTitleFont()
 		send(t.button, "addObserver:forKeyPath:options:context:", uintptr(trayTarget), uintptr(nsString("effectiveAppearance")), 0, 0)
+		send(t.item, "addObserver:forKeyPath:options:context:", uintptr(trayTarget), uintptr(nsString("visible")), 0, 0)
 	})
 	b.trays[t.button] = t
+	b.trayItems[t.item] = t
 	t.dark = t.Dark()
+	t.visible = t.Visible()
 	return t, nil
 }
 
@@ -1671,6 +1684,40 @@ func (t *tray) Dark() bool {
 func (t *tray) SetID(name string) {
 	t.autosave = name
 	withPool(func() { send(t.item, "setAutosaveName:", uintptr(nsString(name))) })
+	t.visible = t.Visible()
+}
+
+const nsStatusItemBehaviorRemovalAllowed uintptr = 1 << 1
+
+// SetRemovable allows the user to remove the status item by dragging it out
+// of the menu bar while holding ⌘ (NSStatusItemBehaviorRemovalAllowed).
+func (t *tray) SetRemovable(on bool) {
+	if t.item == 0 {
+		return
+	}
+	withPool(func() {
+		behavior := uintptr(send(t.item, "behavior"))
+		if on {
+			behavior |= nsStatusItemBehaviorRemovalAllowed
+		} else {
+			behavior &^= nsStatusItemBehaviorRemovalAllowed
+		}
+		send(t.item, "setBehavior:", behavior)
+	})
+}
+
+func (t *tray) Visible() bool {
+	if t.item == 0 {
+		return false
+	}
+	return sendBool(t.item, "isVisible")
+}
+
+func (t *tray) SetVisible(visible bool) {
+	if t.item == 0 {
+		return
+	}
+	withPool(func() { send(t.item, "setVisible:", boolArg(visible)) })
 }
 
 func (t *tray) SetImage(png []byte, template bool) error {
@@ -1881,31 +1928,48 @@ func (t *tray) Destroy() {
 		return
 	}
 	delete(t.b.trays, t.button)
+	delete(t.b.trayItems, t.item)
 	// Removing a status item deletes the place the user dragged it to with
-	// ⌘ ("NSStatusItem Preferred Position <name>" in the app's defaults),
-	// and freeing it deletes it again: an app that removes its icon as it
-	// quits would find it back at the left. Keep the place and put it back
-	// once the item is gone.
-	var key, pos id
+	// ⌘ ("NSStatusItem Preferred Position <name>" in the app's defaults)
+	// and its visibility ("NSStatusItem Visible <name>" / "NSStatusItem
+	// VisibleCC <name>" on macOS 26+), and freeing it deletes them again:
+	// an app that removes its icon as it quits would find it back at the
+	// left or visible again. Keep them and put them back once the item is
+	// gone.
+	type savedDefault struct{ key, val id }
+	var saved []savedDefault
 	withPool(func() {
 		if t.autosave != "" {
-			key = retain(nsString("NSStatusItem Preferred Position " + t.autosave))
-			pos = retain(send(send(class("NSUserDefaults"), "standardUserDefaults"), "objectForKey:", uintptr(key)))
+			defaults := send(class("NSUserDefaults"), "standardUserDefaults")
+			for _, prefix := range []string{
+				"NSStatusItem Preferred Position ",
+				"NSStatusItem Visible ",
+				"NSStatusItem VisibleCC ",
+			} {
+				k := nsString(prefix + t.autosave)
+				if v := send(defaults, "objectForKey:", uintptr(k)); v != 0 {
+					saved = append(saved, savedDefault{retain(k), retain(v)})
+				}
+			}
 		}
 		send(t.button, "removeObserver:forKeyPath:", uintptr(trayTarget), uintptr(nsString("effectiveAppearance")))
+		send(t.item, "removeObserver:forKeyPath:", uintptr(trayTarget), uintptr(nsString("visible")))
 		t.SetMenu(nil)
 		dropOwner(t.owner)
 		send(send(class("NSStatusBar"), "systemStatusBar"), "removeStatusItem:", uintptr(t.item))
 		release(t.item)
 	})
 	t.item = 0
-	if pos != 0 {
+	if len(saved) > 0 {
 		withPool(func() {
-			send(send(class("NSUserDefaults"), "standardUserDefaults"), "setObject:forKey:", uintptr(pos), uintptr(key))
+			defaults := send(class("NSUserDefaults"), "standardUserDefaults")
+			for _, s := range saved {
+				send(defaults, "setObject:forKey:", uintptr(s.val), uintptr(s.key))
+			}
 		})
-		release(pos)
-	}
-	if key != 0 {
-		release(key)
+		for _, s := range saved {
+			release(s.val)
+			release(s.key)
+		}
 	}
 }

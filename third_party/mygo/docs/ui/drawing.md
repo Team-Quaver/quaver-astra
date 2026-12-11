@@ -59,7 +59,11 @@ frame over a picture or a badge over an icon; `Draw` paints before them.
   `p.StrokeDashed(r, c, radius, width)` a dashed one, as a drop zone's.
 - `p.Shadow(r, radius, x, y, blur, spread, c)` casts a box shadow, and
   `p.InsetShadow(r, radius, x, y, blur, spread, c)` an inner one, inside
-  the rectangle's edges.
+  the rectangle's edges. `p.ShadowRadii(r, radii, …)` and
+  `p.InsetShadowRadii(r, radii, border, …)` paint those of a rectangle
+  whose corners have radii of their own, as `p.FillRadii` fills one, the
+  inner one within a border `border` DIPs wide, the pixels an element
+  with those radii, that border and shadows paints.
 - `p.Line(x0, y0, x1, y1, width, c)` draws a horizontal or vertical line.
 - `p.Clip(r, radius, fn)` clips everything `fn` paints to a rounded
   rectangle, and `p.ClipPath(&path, fn)` to the inside of a path, by its
@@ -195,6 +199,10 @@ single line with `ui.Font` (`Family`, `Size`, `Weight`, `Italic`,
 `Features`, `Lang`, `Thicken`, `Antialiased`) and returns `[]ui.Glyph` in
 visual order (`Cluster`, `Runes`, `X`, `Advance`, `RTL`). Adjust each
 glyph's `X` and paint with `p.Glyphs(glyphs, x, baselineY, color)`.
+`p.GlyphShadow(glyphs, x, baselineY, color, dx, dy, blur, shadow)`,
+painted before them, casts their shadow as `ui.TextShadow` casts text's;
+call it once per shadow, the last first, for several, as CSS's
+`text-shadow`.
 `font.Metrics()` returns `Ascent`, `Descent` and `LineGap`; `p.Scale()`
 returns device pixels per DIP. `ui.Shape` does not cache its output, so
 keep the slice when painting across frames.

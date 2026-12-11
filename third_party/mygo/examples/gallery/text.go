@@ -22,12 +22,14 @@ var (
 func (g *gallery) text() {
 	card("Form", func() {
 		name, email, bio := ui.NewSignal(""), ui.NewSignal(""), ui.NewSignal("")
+		username := ui.NewSignal("")
 		news := ui.NewSignal(false)
 		birthday := ui.NewSignal(time.Date(1990, 4, 12, 0, 0, 0, 0, time.Local))
 		ui.Form(func() {
 			ui.Field("Name", func() { ui.TextInput(name).Placeholder("Ada Lovelace") })
+			ui.Field("Username", func() { ui.TextInput(username).Keyboard(ui.KeyboardASCII).Placeholder("ada") })
 			ui.Field("Email", func() {
-				ui.TextInput(email).Placeholder("ada@example.com").OnSubmit(func() { g.dialog.Set(true) })
+				ui.TextInput(email).Keyboard(ui.KeyboardEmail).Placeholder("ada@example.com").OnSubmit(func() { g.dialog.Set(true) })
 			}).Description("Enter opens a dialog.").Error(func() string {
 				if e := email.Get(); e != "" && !strings.Contains(e, "@") {
 					return "Enter an email address, such as ada@example.com."

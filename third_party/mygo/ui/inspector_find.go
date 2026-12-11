@@ -62,9 +62,13 @@ func (in *inspector) findMatches(q string) []nodeID {
 		n := e.n(id)
 		hit := strings.Contains(strings.ToLower(in.tagOf(id)), q) ||
 			n.kind == kindText && strings.Contains(strings.ToLower(e.texts[id]), q)
+		if !hit {
+			if k := e.nodeKey(id); k != nil {
+				hit = strings.Contains(strings.ToLower(fmt.Sprint(k)), q)
+			}
+		}
 		if x := e.ext[id]; !hit && x != nil {
-			hit = strings.Contains(strings.ToLower(x.label), q) ||
-				x.key != nil && strings.Contains(strings.ToLower(fmt.Sprint(x.key)), q)
+			hit = strings.Contains(strings.ToLower(x.label), q)
 		}
 		if hit {
 			out = append(out, id)
@@ -161,10 +165,10 @@ func (in *inspector) elementText(id nodeID) string {
 		name := in.tagOf(id)
 		ind := strings.Repeat("  ", depth)
 		var attrs strings.Builder
+		if k := e.nodeKey(id); k != nil {
+			fmt.Fprintf(&attrs, " key=%q", fmt.Sprint(k))
+		}
 		if x := e.ext[id]; x != nil {
-			if x.key != nil {
-				fmt.Fprintf(&attrs, " key=%q", fmt.Sprint(x.key))
-			}
 			if x.label != "" && n.kind != kindText && !in.labelShown(id, x.label) {
 				fmt.Fprintf(&attrs, " label=%q", x.label)
 			}

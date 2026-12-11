@@ -114,3 +114,37 @@ func TestDisableAutoDimming(t *testing.T) {
 		}
 	}
 }
+
+// TestDisabledOpacity: a theme's DisabledOpacity is the share of their
+// opacity disabled elements show at, in the window or in a Themed; half
+// when zero or out of (0, 1].
+func TestDisabledOpacity(t *testing.T) {
+	for _, c := range []struct{ set, want float32 }{{0, 0.5}, {0.3, 0.3}, {0.64, 0.64}, {1, 1}, {-1, 0.5}, {1.5, 0.5}} {
+		var ctx *Context
+		tt := NewTester(func() {
+			ctx = Current()
+			local := *LightTheme()
+			local.DisabledOpacity = 0.2
+			Column().Children(func() {
+				Themed(&local).Children(func() {
+					Box().Label("Inside").Style(style.Width(20), style.Height(20)).Disabled(true)
+				})
+				Box().Label("Outside").Style(style.Width(20), style.Height(20)).Disabled(true)
+				Box().Label("Faded").Style(style.Width(20), style.Height(20), style.Opacity(0.5)).Disabled(true)
+			})
+		}, 140, 140)
+		th := *LightTheme()
+		th.DisabledOpacity = c.set
+		handle(func() { ctx.SetTheme(&th) })
+		tt.Frame()
+		if o := opacityOf(tt, tt.find("Outside")); o != c.want {
+			t.Errorf("DisabledOpacity %v: a disabled box at %v, want %v", c.set, o, c.want)
+		}
+		if o := opacityOf(tt, tt.find("Faded")); o != 0.5*c.want {
+			t.Errorf("DisabledOpacity %v: a disabled box of opacity 0.5 at %v, want %v", c.set, o, 0.5*c.want)
+		}
+		if o := opacityOf(tt, tt.find("Inside")); o != 0.2 {
+			t.Errorf("DisabledOpacity %v: inside a Themed of 0.2, a disabled box at %v", c.set, o)
+		}
+	}
+}

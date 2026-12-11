@@ -52,3 +52,39 @@ func TestPainterRichTextDecorations(t *testing.T) {
 		t.Errorf("%d glyph strokes, want 4", n)
 	}
 }
+
+// TestPainterRichTextSmallerThanTheTheme: spans that all set their size
+// measure as tall as their own text, whatever the theme's font size, so a
+// small letter drawn with no element sits where its size puts it, not on
+// the theme's baseline. A span leaving its size to the theme keeps the
+// theme's line, and a faded span color draws nothing.
+func TestPainterRichTextSmallerThanTheTheme(t *testing.T) {
+	var small, theme, mixed, font float32
+	faded := style.RGB(255, 0, 0).Alpha(0)
+	tt := NewTester(func() {
+		Box().Style(style.Width(100), style.Height(40), style.Background(style.RGB(255, 255, 255))).Draw(func(p *Painter, r Rect) {
+			_, small = p.RichText(0, 0, 0, Span{Text: "T", Style: style.Of(style.FontSize(9), style.FontWeight(700), style.TextColor(faded))})
+			_, theme = p.RichText(0, 0, 0, Span{Text: "T", Style: style.TextColor(faded)})
+			_, mixed = p.RichText(0, 0, 0, Span{Text: "T", Style: style.Of(style.FontSize(9), style.TextColor(faded))}, Span{Text: "x", Style: style.TextColor(faded)})
+			_, font = p.RichText(0, 0, 0, Span{Text: "T", Style: style.Of(style.FontSize(9), style.Font("Menlo"), style.TextColor(faded))},
+				Span{Text: "x", Style: style.Of(style.FontSize(12), style.TextColor(faded))})
+		})
+	}, 100, 40)
+	if small <= 0 || small >= theme*0.85 {
+		t.Errorf("a letter of 9 measures %v high, the theme's %v", small, theme)
+	}
+	if mixed != theme {
+		t.Errorf("with a span of the theme's size: %v high, the theme's %v", mixed, theme)
+	}
+	if font <= small {
+		t.Errorf("a 12 span measures %v, no taller than a 9 one's %v", font, small)
+	}
+	img := tt.Image()
+	for y := range 40 {
+		for x := range 100 {
+			if c := img.RGBAAt(x, y); c.R < 250 || c.G < 250 || c.B < 250 {
+				t.Fatalf("at (%d, %d): %v, drawn faded to nothing", x, y, c)
+			}
+		}
+	}
+}

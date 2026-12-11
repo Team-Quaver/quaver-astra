@@ -208,3 +208,39 @@ func TestTouchCancelLongPressesNothing(t *testing.T) {
 		t.Errorf("taken away: %d long presses, %d clicks", long, clicks)
 	}
 }
+
+// FingerDown, FingerUp and FingerCancel deliver their paired pointer events
+// before one frame, as a touch screen does, with no frame drawn between
+// PointerUp or PointerCancel and PointerLeave.
+func TestFingerBatchDrawsOneFrame(t *testing.T) {
+	clicks, frames := 0, 0
+	var pointerIn, hovered []bool
+	tt := NewTester(func() {
+		ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			Box().Label("origo").
+				Style(style.Height(600), style.NoShrink(true), style.Hover(style.Background(style.Palette.Accent))).
+				OnClick(func() { clicks++ })
+		})
+	}, 200, 200)
+	tt.e.afterFrame(func() {
+		frames++
+		pointerIn = append(pointerIn, tt.e.pointerIn)
+		hovered = append(hovered, tt.e.hovered != 0)
+	})
+	before := tt.now
+	tt.FingerDown(Point{50, 50})
+	if frames != 1 || tt.now.Sub(before) != refresh {
+		t.Fatalf("FingerDown ran %d frames over %v, want 1 (%v)", frames, tt.now.Sub(before), refresh)
+	}
+	frames, pointerIn, hovered, before = 0, nil, nil, tt.now
+	tt.FingerUp(Point{50, 50})
+	if clicks != 1 || frames != 1 || tt.now.Sub(before) != refresh || pointerIn[0] || hovered[0] {
+		t.Fatalf("FingerUp: clicks=%d frames=%d elapsed=%v pointerIn=%v hovered=%v", clicks, frames, tt.now.Sub(before), pointerIn, hovered)
+	}
+	tt.FingerDown(Point{50, 50})
+	frames, pointerIn, hovered, before = 0, nil, nil, tt.now
+	tt.FingerCancel()
+	if frames != 1 || tt.now.Sub(before) != refresh || pointerIn[0] || hovered[0] {
+		t.Fatalf("FingerCancel: frames=%d elapsed=%v pointerIn=%v hovered=%v", frames, tt.now.Sub(before), pointerIn, hovered)
+	}
+}

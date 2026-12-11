@@ -8,6 +8,8 @@ import (
 // SwipeAction is a button a SwipeRow reveals.
 type SwipeAction struct {
 	Label string
+	// Icon, when set, shows above the label, as Mail's swipe actions.
+	Icon *ui.SVG
 	// Color is its background, the theme's Danger for one that is
 	// Destructive, or else its Accent, when not set.
 	Color       style.Color
@@ -18,6 +20,10 @@ type SwipeAction struct {
 // SwipeOptions are the actions a SwipeRow reveals.
 type SwipeOptions struct {
 	Leading, Trailing []SwipeAction
+	// Rounded draws each action as a rounded tile, a little apart from
+	// the next and from the row's edges, as iOS 26's Mail does; else they
+	// fill the row's height edge to edge.
+	Rounded bool
 }
 
 // SwipeState is how a SwipeRow rests, for the app to close it: its zero
@@ -41,6 +47,9 @@ func (s *SwipeState) Open() bool { return s.offset().Get() != 0 }
 
 const swipeActionWidth = 80
 
+// swipeTileInset is the room around a Rounded action's tile.
+const swipeTileInset = 6
+
 // SwipeRow shows content that a finger swipes aside to reveal actions
 // behind it, as UITableView's swipe actions: Trailing as it goes left,
 // Leading as it goes right. A finger going down the list scrolls the list
@@ -55,8 +64,19 @@ func SwipeRow(s *SwipeState, o SwipeOptions, content func()) ui.Element {
 		s = &SwipeState{}
 	}
 	rest := s.offset()
-	trailing := float32(len(o.Trailing)) * swipeActionWidth
-	leading := float32(len(o.Leading)) * swipeActionWidth
+	// How far the face opens: over the actions, and over the room around
+	// Rounded tiles, which keeps the first apart from the face too.
+	width := func(list []SwipeAction) float32 {
+		if len(list) == 0 {
+			return 0
+		}
+		w := float32(len(list)) * swipeActionWidth
+		if o.Rounded {
+			w += swipeTileInset
+		}
+		return w
+	}
+	trailing, leading := width(o.Trailing), width(o.Leading)
 	box := ui.Box().BaseStyle(style.Width(style.Fill), style.Overflow(style.Clip))
 	d := newDrag(c, style.Horizontal)
 	// The actions show only while the face is off its rest: dragged, or
@@ -80,6 +100,9 @@ func SwipeRow(s *SwipeState, o SwipeOptions, content func()) ui.Element {
 				} else {
 					st = style.Of(st, style.Left(0), style.Exit(style.ClipInset(style.Inset{Right: 100, Percent: true})))
 				}
+				if o.Rounded {
+					st = style.Of(st, style.Padding(swipeTileInset, swipeTileInset/2))
+				}
 				ui.Row().Style(st, ui.Animate(coverTransition())).Children(func() {
 					for _, a := range list {
 						bg := a.Color
@@ -89,14 +112,25 @@ func SwipeRow(s *SwipeState, o SwipeOptions, content func()) ui.Element {
 								bg = style.Palette.Danger
 							}
 						}
-						ui.Row().Style(style.Direction(style.Horizontal), style.Width(swipeActionWidth), style.Align(style.Center), style.Justify(style.Center), style.Background(bg)).
+						dir, size := style.Horizontal, float32(14)
+						if a.Icon != nil {
+							dir, size = style.Vertical, 12.5
+						}
+						shape := style.Of(style.Width(swipeActionWidth))
+						if o.Rounded {
+							shape = style.Of(style.Width(swipeActionWidth-swipeTileInset), style.Margin(0, swipeTileInset/2), style.Radius(14))
+						}
+						ui.Row().Style(style.Direction(dir), style.Gap(4), shape, style.Align(style.Center), style.Justify(style.Center), style.Background(bg)).
 							Role(ui.RoleButton).Label(a.Label).OnClick(func() {
 							s.Close()
 							if a.OnTap != nil {
 								a.OnTap()
 							}
 						}).Children(func() {
-							ui.Text(a.Label).Style(style.TextColor(style.RGB(255, 255, 255)), style.FontSize(14), style.TextAlign(style.Center))
+							if a.Icon != nil {
+								ui.Icon(a.Icon).Style(style.Width(22), style.Height(22), style.TextColor(style.RGB(255, 255, 255)))
+							}
+							ui.Text(a.Label).Style(style.TextColor(style.RGB(255, 255, 255)), style.FontSize(size), style.TextAlign(style.Center))
 						})
 					}
 				})

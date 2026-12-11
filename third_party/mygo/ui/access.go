@@ -749,7 +749,7 @@ func (el Element) Key(k any) Element {
 		if e.siblingKeyed(id, k) {
 			e.keyGivenTwice(k, 1)
 		}
-		e.x(id).key = k
+		e.setNodeKey(id, k)
 	}
 	return el
 }

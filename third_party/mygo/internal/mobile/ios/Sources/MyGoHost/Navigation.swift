@@ -19,6 +19,8 @@ class ScreenController: UIViewController, UIScrollViewDelegate {
     /// titles is the scroll view UIKit takes for the page's content, over
     /// the window, in which iOS 26 shows a large title.
     var titles: UIScrollView?
+    private var expandedTopInset: CGFloat = 0
+    private var titleScrollY: CGFloat = 0
 
     init(_ w: HostWindow) {
         window = w
@@ -45,6 +47,10 @@ class ScreenController: UIViewController, UIScrollViewDelegate {
             // the root's, which tells Go.
             t.scrollsToTop = false
             t.backgroundColor = .clear
+            t.showsVerticalScrollIndicator = false
+            t.showsHorizontalScrollIndicator = false
+            t.alwaysBounceVertical = true
+            t.contentSize = CGSize(width: v.bounds.width, height: max(v.bounds.height * 3, 4000))
             t.delegate = self
             v.addSubview(t)
             setContentScrollView(t, for: .top)
@@ -60,15 +66,45 @@ class ScreenController: UIViewController, UIScrollViewDelegate {
     /// topInset is how far down the bars and a large title cover the page.
     var topInset: CGFloat? {
         guard let t = titles else { return nil }
-        return t.adjustedContentInset.top
+        if titleScrollY <= 0.5 {
+            let cur = t.adjustedContentInset.top
+            if cur > 0 { expandedTopInset = cur }
+        }
+        return expandedTopInset > 0 ? expandedTopInset : t.adjustedContentInset.top
+    }
+
+    func setTitleScroll(_ y: Double) {
+        guard let t = titles else { return }
+        let needH = max(view.bounds.height * 3, CGFloat(y) + view.bounds.height + 500)
+        if t.contentSize.height < needH || t.contentSize.width != view.bounds.width {
+            t.contentSize = CGSize(width: view.bounds.width, height: max(t.contentSize.height, needH))
+        }
+        let base = expandedTopInset > 0 ? expandedTopInset : t.adjustedContentInset.top
+        if expandedTopInset == 0 && base > 0 { expandedTopInset = base }
+        titleScrollY = CGFloat(y)
+        let target = -base + CGFloat(y)
+        if abs(t.contentOffset.y - target) >= 0.25 {
+            t.contentOffset = CGPoint(x: 0, y: target)
+        }
     }
 
     func scrollViewDidChangeAdjustedContentInset(_ s: UIScrollView) {
         if window.superview === view { window.reportSize() }
     }
 
+    override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        expandedTopInset = 0
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        if let t = titles {
+            let wantH = max(view.bounds.height * 3, titleScrollY + view.bounds.height + 500)
+            if t.contentSize.width != view.bounds.width || t.contentSize.height < wantH {
+                t.contentSize = CGSize(width: view.bounds.width, height: max(t.contentSize.height, wantH))
+            }
+        }
         if window.superview === view { window.reportSize() }
     }
 }
@@ -369,6 +405,11 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
             self.uncover(vc)
             w.isHidden = false
         }
+    }
+
+    func setTitleScroll(_ w: HostWindow, y: Double) {
+        guard let vc = w.superview?.next as? ScreenController else { return }
+        vc.setTitleScroll(y)
     }
 
     /// cover leaves in vc a snapshot of what the window shows, over it.

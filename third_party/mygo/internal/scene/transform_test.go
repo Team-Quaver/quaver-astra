@@ -96,6 +96,54 @@ func TestMovedClip(t *testing.T) {
 	}
 }
 
+// TestScaledClipFolds checks that a clip nothing masks, scaled along its
+// axes and moved, is the rectangle of the frame it is mapped to, its
+// corners scaled with it, and that the transforms a rectangle with
+// corners cannot take stay with the clip (#3340).
+func TestScaledClipFolds(t *testing.T) {
+	r4 := func(v float32) [4]float32 { return [4]float32{v, v, v, v} }
+	card := Rect{X: 10, Y: 20, W: 100, H: 50}
+	// A card scaled around its corner, as an animation shrinks it.
+	m := Translation(10, 20).Mul(Scaling(0.75, 0.75)).Mul(Translation(-10, -20))
+	o := MovedClipOp(&Op{Kind: OpPushClip, Rect: card, Radii: r4(12), Continuous: true, Transform: m})
+	if o.Transform.Set || o.Rect != m.Bounds(card) || o.Rect != (Rect{X: 10, Y: 20, W: 75, H: 37.5}) || o.Radii != r4(9) || !o.Continuous {
+		t.Errorf("a rounded clip scaled uniformly: %+v", o)
+	}
+	// A square one scaled along one axis only, as an overscroll stretches.
+	o = MovedClipOp(&Op{Kind: OpPushClip, Rect: card, Transform: Translation(3, 4).Mul(Scaling(1, 1.25))})
+	if o.Transform.Set || o.Rect != (Rect{X: 13, Y: 29, W: 100, H: 62.5}) {
+		t.Errorf("a square clip stretched: %+v", o)
+	}
+	for _, c := range []struct {
+		name string
+		op   Op
+	}{
+		{"rounded, stretched", Op{Rect: card, Radii: [4]float32{0, 0, 4, 0}, Transform: Scaling(1, 1.25)}},
+		{"flipped", Op{Rect: card, Transform: Scaling(-1, 1)}},
+		{"turned", Op{Rect: card, Transform: Rotation(180)}},
+		{"skewed", Op{Rect: card, Transform: Matrix(1, 0, 0.2, 1, 0, 0)}},
+		{"in perspective", Op{Rect: card, Transform: Projective(0.5, 0, 0, 0.5, 0, 0, 0.001, 0)}},
+		{"masked by a gradient", Op{Rect: card, Transform: Scaling(2, 2), Paint: PaintRadial}},
+		{"masked by an image", Op{Rect: card, Transform: Scaling(2, 2), Image: &Image{}}},
+	} {
+		c.op.Kind = OpPushClip
+		if o := MovedClipOp(&c.op); o.Rect != c.op.Rect || o.Radii != c.op.Radii || o.Transform != c.op.Transform {
+			t.Errorf("%s: %+v, want the clip as it was", c.name, o)
+		}
+	}
+	// A clip folded reshapes none around it; one not folded does.
+	s := &Scene{}
+	if Reshaped(s, &Op{Kind: OpPushClip, Rect: card, Radii: r4(12), Transform: m}) {
+		t.Error("a clip scaled uniformly reshapes those around it")
+	}
+	if !Reshaped(s, &Op{Kind: OpPushClip, Rect: card, Radii: r4(12), Transform: Scaling(1, 2)}) {
+		t.Error("a rounded clip stretched reshapes none around it")
+	}
+	if !Reshaped(s, &Op{Kind: OpFill, Rect: card, Transform: m}) {
+		t.Error("a fill scaled reshapes none around it")
+	}
+}
+
 // A plane turned in perspective around a point far from its origin can
 // have the origin behind the viewer, past the horizon, while what is
 // drawn around that point is in front (#1406). Moving the turn there
@@ -219,10 +267,15 @@ func TestClipShapeOf(t *testing.T) {
 	if c := ClipShapeOf(op, stops); c.Rect != (Rect{X: 5, Y: 7, W: 10, H: 10}) || c.Transform.Set {
 		t.Errorf("ClipShapeOf of a moved clip = %+v", c)
 	}
-	// One that scales it stays with the clip.
+	// One that scales it is folded into its rectangle (MovedClipOp).
 	op = &Op{Kind: OpPushClip, Rect: Rect{X: 0, Y: 0, W: 10, H: 10}, Transform: Scaling(2, 2)}
-	if c := ClipShapeOf(op, stops); c.Rect != op.Rect || !c.Transform.Set {
+	if c := ClipShapeOf(op, stops); c.Rect != (Rect{W: 20, H: 20}) || c.Transform.Set {
 		t.Errorf("ClipShapeOf of a scaled clip = %+v", c)
+	}
+	// Unless a gradient masks it: that stays with the clip.
+	op = &Op{Kind: OpPushClip, Rect: Rect{X: 0, Y: 0, W: 10, H: 10}, Transform: Scaling(2, 2), Paint: PaintLinear}
+	if c := ClipShapeOf(op, stops); c.Rect != op.Rect || !c.Transform.Set {
+		t.Errorf("ClipShapeOf of a scaled gradient clip = %+v", c)
 	}
 
 	// A gradient of stops takes its part of the scene's stops.

@@ -132,7 +132,8 @@ func (e *engine) dimsItself(id nodeID) bool {
 }
 
 // dimDisabled returns the style r, which id resolved disabled itself, at
-// half its opacity, with what is inside it: the theme's look of what is
+// the theme's share of its opacity (DisabledOpacity, half by default),
+// with what is inside it: the theme's look of what is
 // disabled. It is r when id's Disabled style sets an opacity of its own,
 // or its theme turns dimming off (DisableAutoDimming).
 func (e *engine) dimDisabled(id nodeID, r uint32) uint32 {
@@ -144,7 +145,7 @@ func (e *engine) dimDisabled(id nodeID, r uint32) uint32 {
 	if !ok {
 		o = 1
 	}
-	s.Opacity = style.Frac(o * 0.5)
+	s.Opacity = style.Frac(o * e.themeOf(id).disabledOpacity())
 	s.mark(sa.UOpacity)
 	return e.styles.intern(s)
 }

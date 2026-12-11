@@ -13,12 +13,55 @@ import (
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
-// imageEntry is an image loading or loaded, and the views waiting for it.
+// imageEntry is an image loading or loaded, and the views showing it,
+// which follow it. set tells that SetImage gave it, which a load still
+// running doesn't replace.
 type imageEntry struct {
-	mu      sync.Mutex
-	src     ui.ImageSource
-	done    bool
-	waiters []func(ui.ImageSource)
+	mu    sync.Mutex
+	src   ui.ImageSource
+	done  bool
+	set   bool
+	next  int
+	views map[int]func(ui.ImageSource)
+}
+
+// tell has the views showing e show src. Call it without e.mu held.
+func (e *imageEntry) tell(src ui.ImageSource) {
+	e.mu.Lock()
+	views := make([]func(ui.ImageSource), 0, len(e.views))
+	for _, v := range e.views {
+		views = append(views, v)
+	}
+	e.mu.Unlock()
+	for _, v := range views {
+		v(src)
+	}
+}
+
+// SetImage gives the views that share o the image at url, decoded by the
+// app, as one it fetched with its own authorization or keeps in a cache
+// of its own: a view made after shows it at once, even without
+// LoadImage, and one showing it or waiting for it shows it next. A load
+// LoadImage started for url doesn't replace it when it ends. A nil src
+// forgets the image, so that views made after load it again with
+// LoadImage. An empty url does nothing. Safe from any goroutine.
+func (o *Options) SetImage(url string, src ui.ImageSource) {
+	if url == "" {
+		return
+	}
+	if src == nil {
+		o.images.Delete(url)
+		return
+	}
+	v, loaded := o.images.LoadOrStore(url, &imageEntry{src: src, done: true, set: true})
+	if !loaded {
+		return
+	}
+	e := v.(*imageEntry)
+	e.mu.Lock()
+	e.src, e.done, e.set = src, true, true
+	e.mu.Unlock()
+	e.tell(src)
 }
 
 // imageRef is an image of a paragraph of images.
@@ -71,39 +114,52 @@ func (st *viewState) syncImages(r *blockRow, j int) {
 // loading it the first time.
 func (st *viewState) image(c *ui.Context, url string) ui.Reader[ui.ImageSource] {
 	o := st.o
-	if o.LoadImage == nil || url == "" {
+	if url == "" {
 		return ui.NewSignal[ui.ImageSource](nil)
 	}
-	v, loaded := o.images.LoadOrStore(url, &imageEntry{})
+	v, loaded := o.images.Load(url)
+	if !loaded {
+		if o.LoadImage == nil {
+			return ui.NewSignal[ui.ImageSource](nil)
+		}
+		v, loaded = o.images.LoadOrStore(url, &imageEntry{})
+	}
 	e := v.(*imageEntry)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.done {
-		// Loaded already: made with it, as the view is made.
-		return ui.NewSignal(e.src)
-	}
-	out := ui.NewSignal[ui.ImageSource](nil)
+	out := ui.NewSignal(e.src)
 	alive := true
-	ui.OnCleanup(func() { alive = false })
-	e.waiters = append(e.waiters, func(src ui.ImageSource) {
+	if e.views == nil {
+		e.views = map[int]func(ui.ImageSource){}
+	}
+	id := e.next
+	e.next++
+	e.views[id] = func(src ui.ImageSource) {
 		c.Post(func() {
 			if alive {
 				out.Set(src)
 			}
 		})
+	}
+	ui.OnCleanup(func() {
+		alive = false
+		e.mu.Lock()
+		delete(e.views, id)
+		e.mu.Unlock()
 	})
 	if !loaded {
 		load := o.LoadImage
 		go func() {
 			src, _ := load(url)
 			e.mu.Lock()
-			e.src, e.done = src, true
-			waiters := e.waiters
-			e.waiters = nil
-			e.mu.Unlock()
-			for _, w := range waiters {
-				w(src)
+			if e.set {
+				// SetImage gave it meanwhile.
+				e.mu.Unlock()
+				return
 			}
+			e.src, e.done = src, true
+			e.mu.Unlock()
+			e.tell(src)
 		}()
 	}
 	return out
@@ -121,15 +177,22 @@ func (st *viewState) images(c *ui.Context, r *blockRow) {
 				src = st.image(c, ref.dest)
 			}
 			ui.Show(func() bool { return src != nil && src.Get() != nil }, func() {
-				s := src.Peek()
-				img := ui.Image(func() ui.ImageSource { return s }).Fit(ui.Contain)
-				is := style.Of(style.MaxWidth(style.Percent(100)), style.Radius(th.em(0.3)))
-				if w, h := imageSize(s); w > 0 && h > 0 {
-					// Narrowed to the view, it keeps its shape: its height
-					// follows its width, as CSS's height: auto.
-					is = style.Of(is, style.Height(style.Auto), style.AspectRatio(w/h))
+				// It follows the image SetImage gives in its place.
+				shown := func() ui.ImageSource {
+					if v := src.Get(); v != nil {
+						return v
+					}
+					return src.Peek()
 				}
-				img.Style(is).Label(ref.alt)
+				img := ui.Image(shown).Fit(ui.Contain)
+				img.Style(style.MaxWidth(style.Percent(100)), style.Radius(th.em(0.3)), style.Dynamic(func() style.Attr {
+					if w, h := imageSize(shown()); w > 0 && h > 0 {
+						// Narrowed to the view, it keeps its shape: its
+						// height follows its width, as CSS's height: auto.
+						return style.Of(style.Height(style.Auto), style.AspectRatio(w/h))
+					}
+					return style.Of()
+				})).Label(ref.alt)
 				if ref.title != "" {
 					img.Tooltip(ref.title)
 				}
