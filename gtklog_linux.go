@@ -58,8 +58,39 @@ func isIgnoredGTKLog(message string) bool {
 	return true
 }
 
+// gdkDuplicatePresentedWarning 是 GTK 4.24 起 GdkFrameClock 收到同一帧的
+// 两份不同展示时间时打的 warning（gdk/gdkframetimings.c 的 g_warning_once，
+// 只在 4.24 及以后存在）：
+//
+//	Duplicate call to gdk_frame_timings_presented() with different values: presentation time is 12.165ms off from expected
+//
+// GTK 自己的注释写明重复上报是允许的（duplicate calls are allowed），只是
+// 两次数值不一致时提醒一句，先到的一份照旧保留，绘制与交互都不受影响；
+// g_warning_once 也保证一个进程最多打一次。MyGo 自绘的 Wayland 曲面提交
+// 路径改不到预编译 Gtk 的 presentation 记账，故按同一口径精确吞掉。
+const gdkDuplicatePresentedWarning = "Duplicate call to gdk_frame_timings_presented() with different values: presentation time is"
+
+// isIgnoredGDKLog 报告一条 Gdk 域日志是否是上面那条 presentation 记账提示。
+// 只认这一句；Gdk 的其它 warning（曲面/输入/剪贴板）照常输出。
+func isIgnoredGDKLog(message string) bool {
+	return strings.Contains(message, gdkDuplicatePresentedWarning)
+}
+
+// glibLogIgnored 按日志域分派已知误报：Gtk 与 Gdk 各有一份收窄的匹配表，
+// 其它域（GLib、应用自己的域）一律放行。
+func glibLogIgnored(domain, message string) bool {
+	switch domain {
+	case "Gtk":
+		return isIgnoredGTKLog(message)
+	case "Gdk":
+		return isIgnoredGDKLog(message)
+	}
+	return false
+}
+
 var (
 	gtkLogDomain     = []byte("Gtk\x00")
+	gdkLogDomain     = []byte("Gdk\x00")
 	gtkLogFilter     gtkLogFilterState
 	gtkLogFilterOnce sync.Once
 )
@@ -85,10 +116,10 @@ type gtkLogFilterState struct {
 	writerCB       uintptr
 }
 
-// installGTKLogFilter 安装过滤上面列出的两类已知 GTK 误报的 GLib log
-// handler 与 writer：AT-SPI 的 gtk_widget_get_parent critical，与右键菜单
-// 滑块负尺寸 warning。必须在 GTK 首次输出日志前调用（main 里紧跟崩溃日志
-// 安装之后即可）。
+// installGTKLogFilter 安装过滤上面列出的已知 GTK/GDK 误报的 GLib log
+// handler 与 writer：AT-SPI 的 gtk_widget_get_parent critical、右键菜单
+// 滑块负尺寸 warning，以及 GTK 4.24 的重复 presentation 记账 warning。
+// 必须在 GTK 首次输出日志前调用（main 里紧跟崩溃日志安装之后即可）。
 func installGTKLogFilter() {
 	gtkLogFilterOnce.Do(func() {
 		lib, err := purego.Dlopen("libglib-2.0.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
@@ -106,23 +137,26 @@ func installGTKLogFilter() {
 		h := &gtkLogFilter
 		h.setLogHandler, h.defaultHandler = fn, def
 		h.handlerCB = purego.NewCallback(func(domain, level, message, data uintptr) {
-			if isIgnoredGTKLog(goCString(message)) {
+			if glibLogIgnored(goCString(domain), goCString(message)) {
 				return
 			}
 			purego.SyscallN(h.defaultHandler, domain, level, message, data)
 		})
 		// 同时接管 CRITICAL 与 WARNING：前者过滤 AT-SPI 误报，后者过滤
-		// GtkPopoverMenu 滑块负尺寸误报。未命中的日志仍转发默认处理器。
+		// GtkPopoverMenu 滑块负尺寸与 Gdk presentation 记账误报。未命中
+		// 的日志仍转发默认处理器。两个域各注册一次。
 		const (
 			gLogLevelCritical = 1 << 3 // G_LOG_LEVEL_CRITICAL
 			gLogLevelWarning  = 1 << 4 // G_LOG_LEVEL_WARNING
 		)
-		purego.SyscallN(h.setLogHandler,
-			uintptr(unsafe.Pointer(&gtkLogDomain[0])),
-			gLogLevelCritical|gLogLevelWarning,
-			h.handlerCB,
-			0,
-		)
+		for _, dom := range [][]byte{gtkLogDomain, gdkLogDomain} {
+			purego.SyscallN(h.setLogHandler,
+				uintptr(unsafe.Pointer(&dom[0])),
+				gLogLevelCritical|gLogLevelWarning,
+				h.handlerCB,
+				0,
+			)
+		}
 
 		// GTK 4 的这两类消息是用 g_log_structured 打出来的：结构化日志
 		// 绕过上面 g_log_set_handler 的 legacy 处理器，直接交给默认
@@ -151,8 +185,9 @@ func installGTKLogFilter() {
 	})
 }
 
-// gtkLogFieldsIgnored 报告一条结构化日志是否属于已知误报：只有 Gtk 域的
-// MESSAGE 命中 isIgnoredGTKLog 才算。其它域（包括应用自己的日志）一律不碰。
+// gtkLogFieldsIgnored 报告一条结构化日志是否属于已知误报：只有 Gtk 或 Gdk
+// 域的 MESSAGE 命中 glibLogIgnored 才算。其它域（包括应用自己的日志）一律
+// 不碰。
 func gtkLogFieldsIgnored(fields, n uintptr) bool {
 	if fields == 0 || n == 0 {
 		return false
@@ -170,7 +205,7 @@ func gtkLogFieldsIgnored(fields, n uintptr) bool {
 			message, hasMessage = gLogFieldValue(&arr[i]), true
 		}
 	}
-	return hasDomain && hasMessage && domain == "Gtk" && isIgnoredGTKLog(message)
+	return hasDomain && hasMessage && glibLogIgnored(domain, message)
 }
 
 // gLogFieldValue 读一个 GLogField 的值。GLib 的字符串字段通常是 NUL 结尾

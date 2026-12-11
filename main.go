@@ -47,8 +47,9 @@ func main() {
 	// 崩溃日志落盘：GTK/GSK 里的段错误只写到 fd 2，终端一滚就没了。
 	installCrashLog()
 	// 过滤 GTK 4.24 的已知误报：把 MyGo 的 TAB_LIST accessible 误判成
-	// GtkNotebook tab list 时的 gtk_widget_get_parent critical，以及右键
-	// 菜单（GtkPopoverMenu）内部滑块算出负最小尺寸的 Gtk-WARNING；
+	// GtkNotebook tab list 时的 gtk_widget_get_parent critical、右键菜单
+	// （GtkPopoverMenu）内部滑块算出负最小尺寸的 Gtk-WARNING，以及 Wayland
+	// 下同一帧收到两份 presentation feedback 的 Gdk-WARNING；
 	// 见 gtklog_linux.go。
 	installGTKLogFilter()
 	if os.Getenv("QUAVER_DIAG") == "1" {
