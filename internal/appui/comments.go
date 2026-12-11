@@ -434,17 +434,17 @@ func (p *commentPanel) send() {
 // applyTheme 给浮窗铺应用自己的主题。浮窗是另一个窗口，不会继承主窗口的
 // 主题；也不走主窗口 applyTheme 的 themeKey 记账（那是主窗口的）。
 func (p *commentPanel) applyTheme(c *ui.Context) {
-	mode := p.app.Conf.String("Style.Theme", "system")
+	mode := themeMode(p.app.Conf.String("Style.Theme", themeSystem))
 	dark := c.SystemDark()
-	if mode == "light" || mode == "dark" {
-		dark = mode == "dark"
+	if forced, ok := forcedDark(mode); ok {
+		dark = forced
 	}
-	key := mode + "|" + strconv.FormatBool(dark) + "|" + strconv.FormatFloat(float64(c.Preferences().TextScale), 'f', 3, 32)
+	key := mode + "|" + strconv.FormatBool(dark) + "|" + p.app.lightPalette() + "|" + p.app.darkPalette() + "|" + strconv.FormatFloat(float64(c.Preferences().TextScale), 'f', 3, 32)
 	if key == p.themeKey {
 		return
 	}
 	p.themeKey = key
-	if mode == "light" || mode == "dark" {
+	if _, forced := forcedDark(mode); forced {
 		base := ui.LightTheme()
 		if dark {
 			base = ui.DarkTheme()

@@ -60,10 +60,28 @@ func (st *settingsState) tabSig() *ui.Signal[int] {
 	return st.tab
 }
 
-var themeNames = []struct {
+type themeOption struct {
 	key  string
 	name string
-}{{"system", "跟随系统"}, {"light", "浅色"}, {"dark", "深色"}}
+}
+
+var themeNames = []themeOption{
+	{themeSystem, "跟随系统"},
+	{themeLight, "浅色"},
+	{themeDark, "深色"},
+}
+
+// 浅色/深色主题的可选变体，显示在主题按钮下方的两个下拉菜单里。跟随
+// 系统时，桌面切到深色就使用「深色主题」，切回浅色就使用「浅色主题」。
+var lightThemeModes = []themeOption{
+	{lightPalettePaper, "暖灰纸面"},
+	{lightPaletteWhite, "纯白"},
+}
+
+var darkThemeModes = []themeOption{
+	{darkPaletteInk, "深墨"},
+	{darkPaletteOLED, "纯黑（OLED）"},
+}
 
 var accentModeNames = []struct {
 	key  string
@@ -136,7 +154,7 @@ func (a *App) settingsAppearance(t *ui.Theme) {
 	st := &a.settings
 	ui.Column().Style(s.Width(s.Fill), s.Gap(16), s.MaxWidth(560)).Children(func() {
 		ui.Text("主题").Style(s.FontSize(fz(14)), s.FontWeight(700))
-		cur := a.Conf.String("Style.Theme", "system")
+		cur := themeMode(a.Conf.String("Style.Theme", themeSystem))
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			for _, th := range themeNames {
 				btn := ui.ButtonBase().Style(s.Padding(8, 14), s.Radius(8), s.BorderWidth(1), s.BorderColor(t.Border)).Style(hoverFade, s.Hover(s.Background(t.SurfaceHover)))
@@ -150,6 +168,13 @@ func (a *App) settingsAppearance(t *ui.Theme) {
 				})
 			}
 		})
+
+		ui.Row().Style(s.Width(s.Fill), s.Gap(16), s.Align(s.End)).Children(func() {
+			a.themeVariantSetting(t, "浅色主题", lightPaletteKey, lightThemeModes)
+			a.themeVariantSetting(t, "深色主题", darkPaletteKey, darkThemeModes)
+		})
+		ui.Text("跟随系统时，会按桌面明暗在以上两套主题之间自动切换。").
+			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 
 		ui.Text("托盘图标").Style(s.FontSize(fz(14)), s.FontWeight(700))
 		trayLabels := make([]string, len(trayIconModes))
@@ -330,7 +355,7 @@ func (a *App) accentSetting(t *ui.Theme) {
 				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted))
 		} else {
 			system.A = 255
-			ui.Text("已读取系统/GTK 高亮色 "+accentHex(system)).
+			ui.Text("已读取系统/GTK 高亮色 "+colorHex(system)).
 				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted))
 		}
 	case "custom":
@@ -344,10 +369,10 @@ func (a *App) accentSetting(t *ui.Theme) {
 			well.OnChange(func() {
 				st.accentDraft = st.accentSig.Get()
 				st.accentDraft.A = 255
-				a.Conf.Set(accentCustomKey, accentHex(st.accentDraft))
+				a.Conf.Set(accentCustomKey, colorHex(st.accentDraft))
 				a.invalidate()
 			})
-			ui.Text(accentHex(a.settings.accentDraft)).Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted))
+			ui.Text(colorHex(a.settings.accentDraft)).Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted))
 		})
 	}
 }
@@ -654,6 +679,35 @@ func (a *App) settingsAbout(t *ui.Theme) {
 	})
 }
 
+// themeVariantSetting 是主题按钮下方的下拉菜单：浅色、深色各一套变体，
+// 跟随系统时分别用于桌面的浅色与深色外观。
+func (a *App) themeVariantSetting(t *ui.Theme, title, key string, modes []themeOption) {
+	curKey := a.Conf.String(key, modes[0].key)
+	labels := make([]string, len(modes))
+	curLabel := modes[0].name
+	for i, mode := range modes {
+		labels[i] = mode.name
+		if mode.key == curKey {
+			curLabel = mode.name
+		}
+	}
+	ui.Column().Style(s.Width(220), s.Gap(6)).Children(func() {
+		ui.Text(title).Style(s.FontSize(fz(13)), s.TextColor(t.TextMuted))
+		cur := ui.NewSignal(curLabel)
+		open := a.selectOpen(key)
+		defer a.watchSelectClose(open)
+		sel := ui.SelectOpen(cur, open, labels).Style(s.Width(s.Fill))
+		sel.OnChange(func() {
+			for _, mode := range modes {
+				if mode.name == cur.Get() {
+					a.setThemePalette(key, mode.key)
+					break
+				}
+			}
+		})
+	})
+}
+
 // setTheme 写回外观设置。
 //
 // 关键：应用自己的明暗由 App.appearance（读 Style.Theme）决定，不走
@@ -668,6 +722,17 @@ func (a *App) settingsAbout(t *ui.Theme) {
 // 尽量跟上），真正的明暗一律看 a.appearance / a.dark。
 func (a *App) setTheme(key string) {
 	a.Conf.Set("Style.Theme", key)
+	a.themeChanged()
+}
+
+// setThemePalette 写回浅色或深色主题的变体（纯白 / 纯黑 OLED）。
+func (a *App) setThemePalette(key, value string) {
+	a.Conf.Set(key, value)
+	a.themeChanged()
+}
+
+// themeChanged 在主题模式或变体变化后刷新原生窗口底色、封面取色与界面。
+func (a *App) themeChanged() {
 	a.ApplyThemeSource()
 	// 托盘图标不跟应用主题走，但部分平台的兜底路径会读 MyGo 的明暗；
 	// 切换后重新评估一次，避免图标停在旧外观。

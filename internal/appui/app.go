@@ -496,19 +496,22 @@ func (a *App) ApplyWindowBackground() error {
 	return a.Win.SetBackgroundColor(WindowBackground(a.Conf))
 }
 
-// WindowBackground 返回启动首帧前的窗口底色：强制浅/深色按应用调色板，
-// 跟随系统时交给 MyGo 的 light-dark（原生侧据此解析当前桌面外观）。
+// WindowBackground 返回启动首帧前的窗口底色：强制浅/深色按对应的主题
+// 变体，跟随系统时交给 MyGo 的 light-dark（两侧都用用户选定的变体）。
 func WindowBackground(store *conf.Store) string {
-	if store == nil {
-		return "light-dark(#f3efe6, #101412)"
+	light := colorHex(paletteFor(store, false).bg)
+	dark := colorHex(paletteFor(store, true).bg)
+	mode := themeSystem
+	if store != nil {
+		mode = themeMode(store.String("Style.Theme", themeSystem))
 	}
-	switch store.String("Style.Theme", "system") {
-	case "light":
-		return "#f3efe6"
-	case "dark":
-		return "#101412"
+	switch mode {
+	case themeLight:
+		return light
+	case themeDark:
+		return dark
 	default:
-		return "light-dark(#f3efe6, #101412)"
+		return "light-dark(" + light + ", " + dark + ")"
 	}
 }
 
@@ -1389,19 +1392,20 @@ func (a *App) applyTheme(c *ui.Context) {
 	}
 	a.themeApplying = true
 	defer func() { a.themeApplying = false }()
-	mode := a.Conf.String("Style.Theme", "system")
+	mode := themeMode(a.Conf.String("Style.Theme", themeSystem))
 	dark := c.SystemDark()
-	if mode == "light" || mode == "dark" {
-		dark = mode == "dark"
+	if forced, ok := forcedDark(mode); ok {
+		dark = forced
 	}
 	base := ui.LightTheme()
 	if dark {
 		base = ui.DarkTheme()
 	}
 	accent, glow := a.configuredAccent()
-	key := fmt.Sprintf("%s|%t|%s|%s|%s|%s|%s|%s|%v|%v|%v", mode, dark,
+	key := fmt.Sprintf("%s|%t|%s|%s|%s|%s|%s|%s|%s|%s|%v|%v|%v", mode, dark,
 		a.Conf.String("Style.FontMode", ""), a.Conf.String("Style.FontCustom", ""),
 		a.Conf.String("Style.LyricFontMode", ""), a.Conf.String("Style.LyricFontCustom", ""),
+		a.lightPalette(), a.darkPalette(),
 		a.accentMode(), a.Conf.String(accentCustomKey, ""),
 		accent, glow, c.Preferences().TextScale)
 	a.glowNow = glow
@@ -1412,7 +1416,7 @@ func (a *App) applyTheme(c *ui.Context) {
 	// Assign before writing the theme: the view reads the theme, and may run
 	// again within the write. Seeing the new key, that run writes nothing.
 	a.themeKey = key
-	if mode == "light" || mode == "dark" {
+	if _, forced := forcedDark(mode); forced {
 		c.SetTheme(a.buildThemeFor(dark, base))
 		return
 	}
@@ -1595,10 +1599,10 @@ func (a *App) maybeSelfCheck() {
 
 // ApplyThemeSource 依据配置应用明暗主题来源（启动时调用一次）。
 func (a *App) ApplyThemeSource() {
-	switch a.Conf.String("Style.Theme", "system") {
-	case "light":
+	switch themeMode(a.Conf.String("Style.Theme", themeSystem)) {
+	case themeLight:
 		mygo.Theme.SetSource(mygo.ThemeLight)
-	case "dark":
+	case themeDark:
 		mygo.Theme.SetSource(mygo.ThemeDark)
 	default:
 		mygo.Theme.SetSource(mygo.ThemeSystem)

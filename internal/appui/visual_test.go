@@ -96,18 +96,24 @@ func TestMotionProgress(t *testing.T) {
 // 3.4:1；播放条用 TextMuted，浅色下只有 4.8:1。
 func TestHeartUnlovedHasTextLevelContrast(t *testing.T) {
 	cases := []struct {
-		name string
-		dark bool
-		mode string
-		bg   func(t *ui.Theme) style.Color
+		name         string
+		dark         bool
+		mode         string
+		lightVariant string
+		darkVariant  string
+		bg           func(t *ui.Theme) style.Color
 	}{
-		{"浅色·播放条", false, "light", func(*ui.Theme) style.Color { return palLight.bg }},
-		{"浅色·列表悬停底", false, "light", func(t *ui.Theme) style.Color { return t.SurfaceHover }},
-		{"深色·播放条", true, "dark", func(t *ui.Theme) style.Color { return palDark.card }},
-		{"深色·列表悬停底", true, "dark", func(t *ui.Theme) style.Color { return t.SurfaceHover }},
+		{"浅色·播放条", false, "light", "", "", func(*ui.Theme) style.Color { return palLight.bg }},
+		{"浅色·列表悬停底", false, "light", "", "", func(t *ui.Theme) style.Color { return t.SurfaceHover }},
+		{"深色·播放条", true, "dark", "", "", func(t *ui.Theme) style.Color { return palDark.card }},
+		{"深色·列表悬停底", true, "dark", "", "", func(t *ui.Theme) style.Color { return t.SurfaceHover }},
+		{"纯白·播放条", false, "light", lightPaletteWhite, "", func(t *ui.Theme) style.Color { return t.Background }},
+		{"纯白·列表悬停底", false, "light", lightPaletteWhite, "", func(t *ui.Theme) style.Color { return t.SurfaceHover }},
+		{"纯黑 OLED·播放条", true, "dark", "", darkPaletteOLED, func(t *ui.Theme) style.Color { return t.Background }},
+		{"纯黑 OLED·列表悬停底", true, "dark", "", darkPaletteOLED, func(t *ui.Theme) style.Color { return t.SurfaceHover }},
 	}
 	for _, tc := range cases {
-		th := themeFor(t, tc.dark, tc.mode)
+		th := themeFor(t, tc.dark, tc.mode, lightPaletteKey, tc.lightVariant, darkPaletteKey, tc.darkVariant)
 		_, col := heartStyle(false, false, th)
 		if r := contrastRatio(col, tc.bg(th)); r < 7 {
 			t.Errorf("%s：未收藏红心对比度仅 %.2f:1（要求 ≥7:1）", tc.name, r)
@@ -122,11 +128,15 @@ func TestHeartUnlovedHasTextLevelContrast(t *testing.T) {
 }
 
 // themeFor 用给定外观与 Style.Theme 跑一帧空视图，取回 buildTheme 的结果。
-func themeFor(t *testing.T, dark bool, mode string) *ui.Theme {
+// pairs 可追加配置键值（例如浅色/深色主题变体）。
+func themeFor(t *testing.T, dark bool, mode string, pairs ...string) *ui.Theme {
 	t.Helper()
 	app := &App{Conf: conf.Open(t.TempDir())}
 	app.initSignals()
 	app.Conf.Set("Style.Theme", mode)
+	for i := 0; i+1 < len(pairs); i += 2 {
+		app.Conf.Set(pairs[i], pairs[i+1])
+	}
 	var got *ui.Theme
 	tester := ui.NewTester(func() {
 		// A Dynamic follows the window's theme, as View does.
@@ -192,6 +202,40 @@ func TestForcedLightThemeOverridesDarkDesktop(t *testing.T) {
 	app.invalidate()
 	tester.Frame()
 	assertWindowBg(t, tester, 850, 20, palDark.bg)
+}
+
+// TestThemeVariants 钉住浅色/深色主题变体和跟随系统的切换：纯白与纯黑
+// （OLED）分别作用于浅色、深色外观；桌面明暗变化时，跟随系统要自动在
+// 用户选定的两套变体之间切换。
+func TestThemeVariants(t *testing.T) {
+	app, tester := testApp(t)
+	app.Router = ui.NewRouter("/settings")
+	app.Conf.Set(lightPaletteKey, lightPaletteWhite)
+	app.Conf.Set(darkPaletteKey, darkPaletteOLED)
+
+	// 强制浅色 + 纯白：桌面报深色也用纯白。
+	tester.SetDark(true)
+	app.Conf.Set("Style.Theme", themeLight)
+	app.invalidate()
+	tester.Frame()
+	assertWindowBg(t, tester, 850, 20, palWhite.bg)
+
+	// 强制深色 + 纯黑：桌面报浅色也用纯黑。
+	tester.SetDark(false)
+	app.Conf.Set("Style.Theme", themeDark)
+	app.invalidate()
+	tester.Frame()
+	assertWindowBg(t, tester, 850, 20, palOLED.bg)
+
+	// 跟随系统：浅色桌面用纯白，深色桌面用纯黑。
+	app.Conf.Set("Style.Theme", themeSystem)
+	app.invalidate()
+	tester.Frame() // 先让视图装好明暗两套主题，再模拟桌面切换。
+	tester.SetDark(false)
+	assertWindowBg(t, tester, 850, 20, palWhite.bg)
+
+	tester.SetDark(true)
+	assertWindowBg(t, tester, 850, 20, palOLED.bg)
 }
 
 // assertWindowBg 断言某点的像素是给定的窗口底色（容许 ±2 的取整误差）。

@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/Team-Quaver/quaver-astra/internal/colorprobe"
+	"github.com/Team-Quaver/quaver-astra/internal/conf"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -15,7 +16,8 @@ import (
 
 // Quaver 调色板：暖灰纸面 + 墨色文字，不再沿用系统设置页那种冷白玻璃感。
 // 这是 Astra 自己的视觉口径：像一张放在工作台上的唱片封套，而不是一块
-// 悬浮的 macOS 面板。
+// 悬浮的 macOS 面板。palWhite/palOLED 是两套可选的高对比外观：纯白与
+// 纯黑（OLED），不改变默认纸面/深墨两套的暖调。
 type palette struct {
 	bg, card, side     style.Color
 	ink, ink2          style.Color
@@ -43,7 +45,108 @@ var (
 		line:  style.Hex("#374039"),
 		heart: style.Hex("#ef666f"),
 	}
+	// 纯白把窗口铺满 #ffffff，卡片也保持纯白，靠描边分出层次：适合纸面
+	// 之外的另一种干净口径，也让用户能彻底避开暖灰纸感。
+	palWhite = palette{
+		bg:    style.Hex("#ffffff"),
+		card:  style.Hex("#ffffff"),
+		side:  style.Hex("#f7f7f7"),
+		ink:   style.Hex("#111111"),
+		ink2:  style.Hex("#6b6b6b"),
+		hover: style.Hex("#f2f2f2"),
+		line:  style.Hex("#e3e3e3"),
+		heart: style.Hex("#d94b54"),
+	}
+	// 纯黑（OLED）把窗口铺成 #000000，让 OLED 面板真正熄灯；卡片保持
+	// 纯黑，仅用比常规深色更暗的描边与悬停底提供层级。
+	palOLED = palette{
+		bg:    style.Hex("#000000"),
+		card:  style.Hex("#000000"),
+		side:  style.Hex("#080808"),
+		ink:   style.Hex("#f5f5f5"),
+		ink2:  style.Hex("#a3a3a3"),
+		hover: style.Hex("#1a1a1a"),
+		line:  style.Hex("#2a2a2a"),
+		heart: style.Hex("#ef666f"),
+	}
 )
+
+// 主题模式键：system 跟随桌面，light/dark 强制明暗。具体用哪套浅色或
+// 深色调色板由下面的 lightPaletteKey/darkPaletteKey 决定，跟随系统时
+// 这两套变体会随桌面的明暗自动切换。
+const (
+	themeSystem = "system"
+	themeLight  = "light"
+	themeDark   = "dark"
+)
+
+// 浅色/深色主题的变体。默认是暖灰纸面与深墨，可选纯白与纯黑（OLED）。
+const (
+	lightPaletteKey = "Style.LightPalette"
+	darkPaletteKey  = "Style.DarkPalette"
+
+	lightPalettePaper = "paper"
+	lightPaletteWhite = "white"
+	darkPaletteInk    = "ink"
+	darkPaletteOLED   = "oled"
+)
+
+// themeMode 把 Style.Theme 收口到已知取值：损坏或旧配置一律回到跟随系统。
+func themeMode(raw string) string {
+	switch raw {
+	case themeLight, themeDark:
+		return raw
+	default:
+		return themeSystem
+	}
+}
+
+// forcedDark 报告强制主题的明暗。只有 system 返回 ok=false，由桌面决定。
+func forcedDark(mode string) (dark, ok bool) {
+	switch mode {
+	case themeLight:
+		return false, true
+	case themeDark:
+		return true, true
+	}
+	return false, false
+}
+
+// lightPaletteOf 返回存储里的浅色主题变体：paper（暖灰纸面）或 white（纯白）。
+func lightPaletteOf(store *conf.Store) string {
+	if store != nil && store.String(lightPaletteKey, lightPalettePaper) == lightPaletteWhite {
+		return lightPaletteWhite
+	}
+	return lightPalettePaper
+}
+
+// darkPaletteOf 返回存储里的深色主题变体：ink（深墨）或 oled（纯黑 OLED）。
+func darkPaletteOf(store *conf.Store) string {
+	if store != nil && store.String(darkPaletteKey, darkPaletteInk) == darkPaletteOLED {
+		return darkPaletteOLED
+	}
+	return darkPaletteInk
+}
+
+// paletteFor 按明暗选出调色板；具体变体来自用户的浅色/深色主题设置。
+func paletteFor(store *conf.Store, dark bool) palette {
+	if dark {
+		if darkPaletteOf(store) == darkPaletteOLED {
+			return palOLED
+		}
+		return palDark
+	}
+	if lightPaletteOf(store) == lightPaletteWhite {
+		return palWhite
+	}
+	return palLight
+}
+
+func (a *App) lightPalette() string { return lightPaletteOf(a.Conf) }
+func (a *App) darkPalette() string  { return darkPaletteOf(a.Conf) }
+func (a *App) paletteFor(dark bool) palette {
+	return paletteFor(a.Conf, dark)
+}
 
 const (
 	accentModeKey   = "Style.AccentMode"
@@ -124,14 +227,10 @@ func (t *tintState) reset() {
 // 被 portal 覆盖，浅色模式完全无法生效（详见 setTheme 的注释）。
 // 这里自己拿主意，跨平台行为一致。
 func (a *App) appearance() bool {
-	c := ui.Current()
-	switch a.Conf.String("Style.Theme", "system") {
-	case "light":
-		return false
-	case "dark":
-		return true
+	if dark, ok := forcedDark(themeMode(a.Conf.String("Style.Theme", themeSystem))); ok {
+		return dark
 	}
-	return c.Theme().Dark
+	return ui.Current().Theme().Dark
 }
 
 // baseFontSize 是应用设计的基准字号（DIP）：界面上写死的字号都以它为参照。
@@ -209,7 +308,7 @@ func parseAccentColor(s string) (style.Color, bool) {
 	}
 }
 
-func accentHex(c style.Color) string {
+func colorHex(c style.Color) string {
 	return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
 }
 
@@ -314,13 +413,11 @@ func (a *App) buildTheme() *ui.Theme {
 }
 
 // buildThemeFor assembles Quaver's palette over base: base is LightTheme or
-// DarkTheme, and dark says which palette to use.
+// DarkTheme, and dark says which palette to use (the selected light or dark
+// variant).
 func (a *App) buildThemeFor(dark bool, base *ui.Theme) *ui.Theme {
 	c := ui.Current()
-	p := palLight
-	if dark {
-		p = palDark
-	}
+	p := a.paletteFor(dark)
 	t := *base
 	t.Dark = dark
 	t.Background = p.bg

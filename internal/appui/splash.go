@@ -61,6 +61,26 @@ func splashColors(dark bool) splashPalette {
 	}
 }
 
+// splashColorsFor 让启动画面跟着纯白/纯黑主题换底：其余模式沿用品牌
+// 暖纸/深墨的两套配色。lightVariant/darkVariant 来自用户的主题变体设置。
+func splashColorsFor(lightVariant, darkVariant string, dark bool) splashPalette {
+	if dark && darkVariant == darkPaletteOLED {
+		return splashPalette{
+			bg: palOLED.bg, ink: style.Hex("#f3eee5"),
+			accent: style.Hex("#dba88f"), credits: style.Hex("#b1aaa1"),
+			logo: splashLogoDark,
+		}
+	}
+	if !dark && lightVariant == lightPaletteWhite {
+		return splashPalette{
+			bg: palWhite.bg, ink: style.Hex("#33302b"),
+			accent: style.Hex("#a16752"), credits: style.Hex("#796a57"),
+			logo: splashLogo,
+		}
+	}
+	return splashColors(dark)
+}
+
 // 时间轴常量。淡出开始后 fade 进度乘在背景与内容列上（Painter 的
 // opacity 沿子树累乘），各阶段动画只管自己的透明度与位移。Escape 可随时
 // 跳过（拨到淡出起点）。
@@ -189,7 +209,7 @@ func (a *App) skipSplash() {
 func (a *App) splash() {
 	c := ui.Current()
 	now := c.Now()
-	colors := splashColors(c.Theme().Dark)
+	colors := splashColorsFor(a.lightPalette(), a.darkPalette(), c.Theme().Dark)
 	fade := a.splashFade(c)
 	if !a.splashFadeAt.IsZero() {
 		// 淡出是绘制期的：只重绘、不重建，下面是已经暖好的主界面。
