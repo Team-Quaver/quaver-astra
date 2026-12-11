@@ -617,7 +617,8 @@ func (a *App) compactSongRow(songs []player.Song, i int) {
 		}
 	})
 	row.ContextMenu(func(m *ui.Menu) {
-		a.songContextMenu(m, s, loved, i)
+		// 首页新歌速递不在评论入口的页面范围内：来源留空，菜单不出「评论」。
+		a.songContextMenu(m, s, loved, i, "")
 	})
 }
 
@@ -721,6 +722,7 @@ func (a *App) playlistCard(pl backend.SonglistSummary, cardMenu ...func(m *ui.Me
 func (a *App) likedView() {
 	liked := a.PL.LikedCache()
 	st := &a.liked
+	st.source = "我喜欢"
 	if len(liked) > 0 {
 		st.songs = liked
 	}
@@ -755,20 +757,21 @@ func (a *App) likedView() {
 				return
 			}
 			a.enableSongReorder(st, func(rows []int, to int) { a.reorderLiked(st, rows, to) })
-			a.songList(st, nil, func(i int) { a.playListNow(st.songs, i) })
+			a.songList(st, nil, func(i int) { a.playFrom(st.songs, i, st.source) })
 		})
 	})
 }
 
 func (a *App) dailyView() {
 	st := &a.daily
+	st.source = "每日 30 首"
 	a.ensureDaily()
 	a.pageEnter(ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14))).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
 			ui.Text("每日 30 首").Style(style.FontSize(fz(24)), style.FontWeight(800))
 			ui.Spacer()
 			if len(st.songs) > 0 {
-				primaryBtn("播放全部", func() { a.playListNow(st.songs, 0) })
+				primaryBtn("播放全部", func() { a.playFrom(st.songs, 0, st.source) })
 			}
 		})
 		if st.err != "" {
@@ -779,7 +782,7 @@ func (a *App) dailyView() {
 			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
 			return
 		}
-		a.songList(st, nil, func(i int) { a.playListNow(st.songs, i) })
+		a.songList(st, nil, func(i int) { a.playFrom(st.songs, i, st.source) })
 	})
 }
 
@@ -950,6 +953,8 @@ func (a *App) playlistView(id int64) {
 	}
 	st := getOrCreatePage(a.playlist, &a.playlistRec, id, func() *playlistState { return &playlistState{} })
 	a.ensurePlaylist(st, id)
+	// 歌单页的右键菜单带「评论」，浮窗顶部的播放来源也从这里取。
+	st.list.source = pageSource("歌单", st.info.Title)
 
 	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
 	root.Children(func() {
@@ -1050,7 +1055,7 @@ func (a *App) playlistView(id int64) {
 						})
 					}
 					ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0)).Children(func() {
-						primaryBtn("播放全部", func() { a.playListNow(st.songs, 0) })
+						primaryBtn("播放全部", func() { a.playFrom(st.songs, 0, st.list.source) })
 						// 自建歌单不显示收藏按钮：收藏是收藏别人的歌单。
 						if !a.isCreatedPlaylist(id) {
 							favLabel := "收藏歌单"
@@ -1116,7 +1121,7 @@ func (a *App) playlistView(id int64) {
 				el := r.Element()
 				el.OnPointer(func(ev ui.PointerEvent) {
 					if ev.Kind == ui.PointerPress && ev.Button == 0 {
-						a.rowPressed(songClickKey(s, idx), func() { a.playListNow(st.songs, idx) })
+						a.rowPressed(songClickKey(s, idx), func() { a.playFrom(st.songs, idx, st.list.source) })
 					}
 				})
 				a.keepPress(el)
@@ -1130,7 +1135,7 @@ func (a *App) playlistView(id int64) {
 				}
 				for i := range st.songs {
 					if st.songs[i].Mid == s.Mid && st.songs[i].SongID == s.SongID {
-						a.playListNow(st.songs, i)
+						a.playFrom(st.songs, i, st.list.source)
 						return
 					}
 				}
@@ -1405,11 +1410,15 @@ func (a *App) searchView(kw string) {
 			}
 			return
 		}
-		if st.loadedTab != st.tabSig().Get() {
-			st.loadedTab = st.tabSig().Get()
-			a.ensureSearchTab(st, st.tabSig().Get())
+		// 标签信号由根 Dynamic 跟踪（app.go 里 a.search.tab），切换标签会
+		// 重建整个视图；这里只需要这一次的值挑选分支，显式 Untrack，免得
+		// 被 mygo 报成「reads a signal outside any binding」。
+		tab := ui.Untrack(func() int { return st.tabSig().Get() })
+		if st.loadedTab != tab {
+			st.loadedTab = tab
+			a.ensureSearchTab(st, tab)
 		}
-		sd := &st.tabs[st.tabSig().Get()]
+		sd := &st.tabs[tab]
 		if sd.err != "" {
 			ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
 				ui.Text(sd.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
@@ -1424,7 +1433,7 @@ func (a *App) searchView(kw string) {
 			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
 			return
 		}
-		switch st.tabSig().Get() {
+		switch tab {
 		case searchTabSongs:
 			st.list.songs = sd.songs
 			st.list.loading = sd.loading
@@ -1436,7 +1445,7 @@ func (a *App) searchView(kw string) {
 					a.PL.PlayNow(sd.songs[i])
 				})
 		default:
-			a.searchResultGrid(st, st.tabSig().Get())
+			a.searchResultGrid(st, tab)
 		}
 	})
 }

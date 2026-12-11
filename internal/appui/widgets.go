@@ -140,6 +140,10 @@ type songListState struct {
 	fetching bool // 防并发重复拉
 	list     listState
 	viewport float32
+	// source 是这一列歌所在的页面（评论浮窗顶部的「播放来源」，也决定
+	// 右键菜单里出不出「评论」）。只有歌单/歌手/我喜欢/专辑/每日 30 首
+	// 这些页面会填，其余页面留空。
+	source string
 	// scrollAnim 是本页自己驱动的平滑滚动：ListState.ScrollTo 按行瞬跳，
 	// 定位/回顶要按像素缓动，见 listactions.go。
 	scrollAnim listScrollAnim
@@ -309,7 +313,7 @@ func (a *App) songRow(st *songListState, i int, doubleClick func(i int), extraMe
 	}
 
 	row.ContextMenu(func(m *ui.Menu) {
-		a.songContextMenu(m, s, loved, i, extraMenu...)
+		a.songContextMenu(m, s, loved, i, st.source, extraMenu...)
 	})
 	return row
 }
@@ -317,10 +321,13 @@ func (a *App) songRow(st *songListState, i int, doubleClick func(i int), extraMe
 // songContextMenu 填充歌曲的右键菜单。歌单/榜单的完整行与首页「新歌速递」
 // 的紧凑行共用它，两处能力不会各自漂移。
 //
+// source 是这一行所在页面（评论浮窗顶部的「播放来源」）；为空时菜单里
+// 不出「评论」项——只在歌单/歌手/我喜欢/专辑/每日 30 首这些页面提供。
+//
 // extraMenu 是页面专属的追加项。只有调用方确实有追加项时才传回调；
 // 传 nil 时这里不会再补前置分隔线，避免「添加到歌单」后面出现两条
 // 紧挨着的分隔线（从首页进入非自建歌单时曾触发）。
-func (a *App) songContextMenu(m *ui.Menu, s player.Song, loved bool, row int, extraMenu ...func(m *ui.Menu, s player.Song, row int)) {
+func (a *App) songContextMenu(m *ui.Menu, s player.Song, loved bool, row int, source string, extraMenu ...func(m *ui.Menu, s player.Song, row int)) {
 	// 下一首播放：排到当前曲之后等着，不打断当前播放（主项目
 	// enqueueNext 的语义）。队列还空着时 EnqueueNext 会直接起播，
 	// toast 文案跟着分叉，否则「什么都没发生」。
@@ -427,6 +434,14 @@ func (a *App) songContextMenu(m *ui.Menu, s player.Song, loved bool, row int, ex
 			c.Toast("已复制：" + s.DisplayName())
 		})
 	})
+	// 评论：只有标明来源的页面才出这一项（见 source）。评论接口按数字
+	// 歌曲 id 取，没有 id 的条目（网盘/异常条目）置灰。
+	if source != "" {
+		m.Separator()
+		m.Item("评论").Disabled(s.SongID == 0).OnClick(func() {
+			a.openComments(s, source)
+		})
+	}
 }
 
 // loveLabel 是红心的无障碍名（也供 UI 测试定位）：图标本身对读屏是隐形的。
@@ -446,6 +461,17 @@ func (a *App) rowTint(t *ui.Theme) style.Color {
 func (a *App) playListNow(songs []player.Song, i int) {
 	if len(songs) == 0 {
 		return
+	}
+	a.PL.PlayList(songs, i)
+}
+
+// playFrom 与 playListNow 相同，但记下播放来源（评论浮窗顶部的「播放来源」）。
+func (a *App) playFrom(songs []player.Song, i int, source string) {
+	if len(songs) == 0 {
+		return
+	}
+	if i >= 0 && i < len(songs) {
+		a.setPlayOrigin(songs[i], source)
 	}
 	a.PL.PlayList(songs, i)
 }

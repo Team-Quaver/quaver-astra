@@ -123,6 +123,10 @@ func (a *App) singerView(mid, name string) {
 
 		a.singerHead(st, mid)
 
+		// 歌手页的右键菜单带「评论」，浮窗顶部的播放来源也从这里取。
+		st.hotList.source = pageSource("歌手", st.displayName())
+		st.newList.source = st.hotList.source
+
 		ui.Tabs(st.tabSig(), "热歌", "新歌", "专辑")
 		// 内容区必须用局部 ui.Dynamic 订阅当前标签：本页经 Router.View 的
 		// Untrack 边界构建（newRouteView 里 r.track() 后 Untrack(v.update)），
@@ -137,14 +141,14 @@ func (a *App) singerView(mid, name string) {
 				case 1:
 					st.newList.songs = st.news
 					a.singerSongPanel(st.news, &st.newList, "暂无新歌", func(i int) {
-						a.playListNow(st.news, i)
+						a.playFrom(st.news, i, st.newList.source)
 					})
 				case 2:
 					a.singerAlbumPanel(st, mid)
 				default:
 					st.hotList.songs = st.hot
 					a.singerSongPanel(st.hot, &st.hotList, "没有取到热门歌曲", func(i int) {
-						a.playListNow(st.hot, i)
+						a.playFrom(st.hot, i, st.hotList.source)
 					})
 				}
 				return struct{}{}
@@ -203,10 +207,10 @@ func (a *App) singerHead(st *singerState, mid string) {
 
 			ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0)).Children(func() {
 				if len(st.hot) > 0 {
-					primaryBtn("播放热歌", func() { a.playListNow(st.hot, 0) })
+					primaryBtn("播放热歌", func() { a.playFrom(st.hot, 0, st.hotList.source) })
 				}
 				if len(st.news) > 0 {
-					plainBtn("播放新歌", func() { a.playListNow(st.news, 0) })
+					plainBtn("播放新歌", func() { a.playFrom(st.news, 0, st.newList.source) })
 				}
 			})
 		})
@@ -550,6 +554,9 @@ func (a *App) albumView(mid, name string) {
 			return
 		}
 
+		// 专辑页的右键菜单带「评论」，浮窗顶部的播放来源也从这里取。
+		st.list.source = pageSource("专辑", st.displayName())
+
 		// 信息头（同歌单页骨架）
 		art := a.Covers.Get(coverURL(st.info.Pmid, mid, 300), a.invalidate)
 		ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Center)).Children(func() {
@@ -586,7 +593,7 @@ func (a *App) albumView(mid, name string) {
 				}
 				ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0)).Children(func() {
 					if len(st.songs) > 0 {
-						primaryBtn("播放全部", func() { a.playListNow(st.songs, 0) })
+						primaryBtn("播放全部", func() { a.playFrom(st.songs, 0, st.list.source) })
 					}
 				})
 			})
@@ -596,7 +603,7 @@ func (a *App) albumView(mid, name string) {
 		ui.Column().Style(style.Width(style.Fill)).Children(func() {
 			st.list.songs = st.songs
 			for i := range st.songs {
-				a.songRow(&st.list, i, func(i int) { a.playListNow(st.songs, i) })
+				a.songRow(&st.list, i, func(i int) { a.playFrom(st.songs, i, st.list.source) })
 			}
 			if st.loadingMore {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(14)).Children(func() { ui.Spinner() })

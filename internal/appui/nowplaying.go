@@ -434,12 +434,16 @@ func (a *App) npLeft(t *ui.Theme, cur player.Song, hasCur bool) {
 				})
 			})
 
-			// 音质 + 收藏 + 更多。浮层锚点跟按钮走，所以这一行必须常驻
+			// 音质 + 评论 + 收藏 + 更多。浮层锚点跟按钮走，所以这一行必须常驻
 			//（无在播曲时两个浮层显示各自的空态文案）。
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 				a.qualityPillNP()
 				ui.Spacer()
 				if hasCur {
+					// 评论气泡在红心左边；没有数字 id 的条目（网盘等）给不出评论。
+					if cur.SongID != 0 {
+						a.npComment(t, cur)
+					}
 					if cur.CloudFileID == "" {
 						a.npLove(cur)
 					}
@@ -618,6 +622,27 @@ func (a *App) npLove(cur player.Song) {
 	b.Tooltip(loveLabel(loved))
 	b.OnClick(func() {
 		a.PL.ToggleLove(cur)
+	})
+}
+
+// npComment 是红心左边的评论气泡：点开这首歌的评论浮窗（非模态）。
+// 评论数是贴在图标右上角的角标，超过 99 只显示 99。
+func (a *App) npComment(t *ui.Theme, cur player.Song) {
+	n := a.commentCountOf(cur.SongID)
+	b := ui.ButtonBase().Style(style.Width(32), style.Height(32)).Style(style.Radius(16), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade, style.Hover(style.Background(style.RGBA(255, 255, 255, 0.10))))
+	b.Children(func() {
+		ui.Icon(Icons["comment"]).Style(style.FontSize(fz(17)), style.TextColor(style.RGBA(255, 255, 255, 0.78)), style.AlignSelf(style.Center))
+		if n > 0 {
+			ui.Box().Label("评论数").Style(style.Position(style.Absolute), style.Top(-5), style.Right(-7), style.MinWidth(17), style.Height(17), style.Padding(0, 4),
+				style.Radius(999), style.Background(t.Accent), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Text(commentBadge(n)).Style(style.FontSize(fz(10)), style.FontWeight(700), style.TextColor(t.AccentText), style.NoWrap(true))
+			})
+		}
+	})
+	b.Tooltip("评论")
+	b.Label("评论")
+	b.OnClick(func() {
+		a.openComments(cur, a.playSourceLabel(cur))
 	})
 }
 

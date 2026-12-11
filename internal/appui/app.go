@@ -71,6 +71,12 @@ type App struct {
 	npQInfoOpen *ui.Signal[bool]
 	// npQInfo 是音质胶囊浮窗的流参数探测缓存（后台探测、回填重绘）。
 	npQInfo qinfoProbe
+	// commentWin 是当前打开的评论浮窗（同一时刻只开一个）；commentCount
+	// 按曲目缓存评论总数（正在播放页右上角的角标）；origin 记下当前曲目
+	// 是从哪个页面起播的（评论浮窗顶部的「播放来源」）。见 comments.go。
+	commentWin   *mygo.Window
+	commentCount commentCountCache
+	origin       playOrigin
 	// qualTiers 是按曲目缓存的可播档位：切档菜单只列这首歌实际拥有的音质。
 	qualTiers    songTierProbe
 	seekDragging atomic.Bool

@@ -109,12 +109,13 @@ func seedAlbum(app *App) {
 // 顶层必须是 [下一首播放, 添加到队列, -, 收藏, 添加到歌单, -, 跳转至, 更多操作]——
 // 旧菜单的「插队播放（立即切歌）」「加入队列（语义名不副实）」不得回来。
 // 「添加到歌单」子菜单列出用户自建歌单，无自建歌单时显示占位项。
+// 每日 30 首是带评论入口的页面，末尾多一条分隔线 + 「评论」。
 func TestSongRowMenuStructure(t *testing.T) {
 	_, _, tester := menuTestApp(t)
 	if err := tester.RightClick("稻香"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"下一首播放", "添加到队列", "-", "收藏", "添加到歌单", "-", "跳转至", "更多操作"}
+	want := []string{"下一首播放", "添加到队列", "-", "收藏", "添加到歌单", "-", "跳转至", "更多操作", "-", "评论"}
 	if got := tester.Menu(); !slices.Equal(got, want) {
 		t.Fatalf("右键菜单 = %v，期望 %v", got, want)
 	}
@@ -379,7 +380,7 @@ func TestNonCreatedPlaylistMenuSingleSeparator(t *testing.T) {
 	if err := tester.RightClick("稻香"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"下一首播放", "添加到队列", "-", "收藏", "添加到歌单", "-", "跳转至", "更多操作"}
+	want := []string{"下一首播放", "添加到队列", "-", "收藏", "添加到歌单", "-", "跳转至", "更多操作", "-", "评论"}
 	if got := tester.Menu(); !slices.Equal(got, want) {
 		t.Fatalf("非自建歌单右键菜单 = %v，期望 %v", got, want)
 	}
@@ -417,7 +418,7 @@ func TestCreatedPlaylistMenuKeepsDelete(t *testing.T) {
 	if err := tester.RightClick("稻香"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"下一首播放", "添加到队列", "-", "收藏", "添加到歌单", "-", "从歌单删除", "-", "跳转至", "更多操作"}
+	want := []string{"下一首播放", "添加到队列", "-", "收藏", "添加到歌单", "-", "从歌单删除", "-", "跳转至", "更多操作", "-", "评论"}
 	if got := tester.Menu(); !slices.Equal(got, want) {
 		t.Fatalf("自建歌单右键菜单 = %v，期望 %v", got, want)
 	}
