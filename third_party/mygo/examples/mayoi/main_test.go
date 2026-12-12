@@ -10,6 +10,12 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// tap presses k and lets it go, as a player does.
+func tap(tt *ui.Tester, k ui.Key) {
+	tt.KeyPress(0, k)
+	tt.KeyRelease(0, k)
+}
+
 // inPlay returns a world in play, without enemies coming for a while.
 func inPlay() *world {
 	w := newWorld(1)
@@ -147,34 +153,70 @@ func TestView(t *testing.T) {
 	step := func() {
 		tt.Advance(3 * time.Second / game.Rate)
 	}
-	tt.Key(0, ui.KeySpace)
+	tap(tt, ui.KeySpace)
 	step()
 	if h.w.state != playing || !h.sounding {
 		t.Fatalf("state %v after Space, music %v", h.w.state, h.sounding)
 	}
 	// Paused, the music pauses too.
-	tt.Key(0, ui.KeyEscape)
+	tap(tt, ui.KeyEscape)
 	step()
 	if !h.paused || h.sounding {
 		t.Errorf("after Esc: paused %v, music %v", h.paused, h.sounding)
 	}
-	tt.Key(0, ui.KeyEscape)
+	tap(tt, ui.KeyEscape)
 	step()
 	if h.paused || !h.sounding {
 		t.Errorf("after Esc again: paused %v, music %v", h.paused, h.sounding)
 	}
 	x := h.w.pos.x
-	tt.KeyDown(ui.KeyD)
+	tt.KeyPress(0, ui.KeyD)
 	tt.Advance(200 * time.Millisecond)
 	if h.w.pos.x <= x || h.w.facingLeft {
 		t.Errorf("D held: at %v, facing left %v", h.w.pos.x, h.w.facingLeft)
 	}
-	tt.KeyUp(ui.KeyD)
+	tt.KeyRelease(0, ui.KeyD)
 	tt.SetFocused(false)
 	step()
 	before := h.w.time
 	step()
 	if h.w.time != before || !h.frozen || h.sounding {
 		t.Errorf("without the keyboard: the world went on %v, music %v", h.w.time != before, h.sounding)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("signals read once, outside any binding, at %v", u)
+	}
+}
+
+// Every screen draws: the title, play with the band and the HUD, the
+// choice of upgrades and the end.
+func TestScreens(t *testing.T) {
+	h := newMayoi(false)
+	tt := ui.NewTester(h.view, 960, 640)
+	tap(tt, ui.KeySpace)
+	tt.Advance(time.Second)
+	for _, u := range []upgrade{upHarmony, upPicks, upDrums} {
+		h.w.state, h.w.choices = choosing, []upgrade{u}
+		h.w.choose(0)
+	}
+	h.w.add(crow, h.w.pos.add(vec{40, 0}))
+	tt.Advance(time.Second)
+	h.w.stones = append(h.w.stones, stone{pos: h.w.pos, value: 50})
+	tt.Advance(100 * time.Millisecond)
+	if h.w.state != choosing {
+		t.Fatalf("state %v, want choosing", h.w.state)
+	}
+	for i := 0; h.w.state == choosing && i < 20; i++ {
+		tap(tt, ui.Key1)
+		tt.Advance(100 * time.Millisecond)
+	}
+	h.w.hp, h.w.hurt = 1, 0
+	h.w.add(shadow, h.w.pos)
+	tt.Advance(2 * time.Second)
+	if h.w.state != over {
+		t.Errorf("state %v, want over", h.w.state)
+	}
+	if img := tt.Image(); img.Bounds().Dx() != 960 {
+		t.Errorf("drew %v", img.Bounds())
 	}
 }

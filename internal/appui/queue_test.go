@@ -3,6 +3,7 @@ package appui
 import (
 	"fmt"
 	"image/color"
+	"strings"
 	"testing"
 	"time"
 
@@ -112,6 +113,27 @@ func TestNowPlayingQueueRowsAreClickable(t *testing.T) {
 	}
 }
 
+// TestNowPlayingQueueRowsReorderByDrag：队列行可以拖着换序（正式版已有，
+// 1.0 移植时漏掉了）。把第二首拖到列表顶部，队列顺序跟着变。
+func TestNowPlayingQueueRowsReorderByDrag(t *testing.T) {
+	app, tester := queueNPApp(t)
+	// 当前曲是 m1「晴天」，左栏的曲名和队列里的行会同名；挑一首只在队列里
+	// 出现的 m2，落到列表顶部（头行之下、m1 行的上半）→ m2 移到最前。
+	row := mustFind(t, tester, "七里香")
+	head := mustFind(t, tester, "播放列表 · 3 首")
+	dragRows(tester, row.X+row.W/2, row.Y+row.H/2, row.X+row.W/2, head.Y+queueHeadH+5)
+	tester.Frame()
+
+	got := make([]string, 0)
+	for _, s := range app.PL.Queue() {
+		got = append(got, s.Mid)
+	}
+	want := []string{"m2", "m1", "m3"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("拖拽后队列顺序 = %v；want %v（行没有挂上 Reorder）", got, want)
+	}
+}
+
 // TestQueueDockSlidesInFromRight：非播放页的停靠队列栏从右缘外侧滑入，
 // 与正在播放页右栏的队列是同一个动作。
 func TestQueueDockSlidesInFromRight(t *testing.T) {
@@ -119,11 +141,11 @@ func TestQueueDockSlidesInFromRight(t *testing.T) {
 	app.PL.EnqueueMany([]player.Song{
 		{Mid: "m2", Title: "七里香", Artists: "周杰伦", Interval: 269},
 	})
-	app.npOpen = false
+	app.npOpen.Set(false)
 	tester.Advance(450 * time.Millisecond)
 	tester.Frame()
 
-	app.queueOpen = true
+	app.queueOpen.Set(true)
 	tester.Frame()
 	start, ok := tester.Find("播放列表 · 2 首")
 	if !ok {
@@ -151,7 +173,8 @@ func TestQueueReopensAtCurrentSong(t *testing.T) {
 	}
 	const current = 25
 	app.PL.PlayList(songs, current)
-	app.npOpen = false
+	app.invalidate()
+	app.npOpen.Set(false)
 	tester.Frame()
 	tester.Advance(450 * time.Millisecond)
 	tester.Frame()
@@ -188,9 +211,9 @@ func TestQueueReopensAtCurrentSong(t *testing.T) {
 // 而且回到顶栏下方的停靠栏——右栏只是队列在播放页上的形态。
 func TestQueueFallsBackToDockWhenNowPlayingCloses(t *testing.T) {
 	app, tester := queueNPApp(t)
-	app.queueOpen = true
+	app.queueOpen.Set(true)
 
-	app.npOpen = false
+	app.npOpen.Set(false)
 	tester.Frame()
 	// 停靠栏从右缘外侧滑入，等它落定再找位置/点击。
 	tester.Advance(400 * time.Millisecond)
@@ -209,5 +232,56 @@ func TestQueueFallsBackToDockWhenNowPlayingCloses(t *testing.T) {
 	tester.Frame()
 	if cur, ok := app.PL.Current(); !ok || cur.Mid != "m3" {
 		t.Fatalf("点了队列里的「夜曲」后当前曲是 %q（ok=%v），应为 m3", cur.Mid, ok)
+	}
+}
+
+// TestQueueOpensDespiteStaleDrawnMenu 守住「打开队列像卡死」：设置页下拉
+// 留下的 open 信号若已不在当前视图里，不能继续拦截 invalidate；否则正在
+// 播放页的队列（plain bool + invalidate）永远不出现。
+func TestQueueOpensDespiteStaleDrawnMenu(t *testing.T) {
+	app, tester := npTestApp(t, color.RGBA{R: 255, A: 255})
+	app.PL.EnqueueMany([]player.Song{{Mid: "m2", Title: "七里香", Artists: "周杰伦"}})
+	// A select left open on a page that is not built any more.
+	app.selectOpen("stale").Set(true)
+	tester.Frame()
+
+	app.npQueue = true
+	app.invalidate()
+	tester.Frame()
+	tester.Advance(400 * time.Millisecond)
+	tester.Frame()
+	if !tester.HasText("播放列表 · 2 首") {
+		t.Fatalf("队列没有出现（stale 下拉把 invalidate 一直挡住了）：%v", tester.Texts())
+	}
+}
+
+// TestLongQueueOpensVirtualized：长队列打开时只建视口里的行。
+//
+// 回归：队列曾用 ScrollView + 逐行 Children 全量构建，2000 首的队列
+// 一打开要造 2000 行（文本排版、封面请求），面板要顿几秒才出来。
+// ui.List 只建可见行，这里用文本数量兜底，防止又退回全量构建。
+func TestLongQueueOpensVirtualized(t *testing.T) {
+	app, tester := npTestApp(t, color.RGBA{R: 255, A: 255})
+	songs := make([]player.Song, 1200)
+	for i := range songs {
+		songs[i] = player.Song{
+			Mid:      fmt.Sprintf("m%d", i),
+			Title:    fmt.Sprintf("虚拟化歌曲%d", i),
+			Artists:  "测试歌手",
+			Interval: 200,
+		}
+	}
+	app.PL.EnqueueMany(songs)
+	tester.Frame()
+
+	if err := tester.Click("显示播放队列"); err != nil {
+		t.Fatalf("点不到队列标签：%v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("虚拟化歌曲0") {
+		t.Fatalf("长队列打开后看不到第一行；当前文本数 %d", len(tester.Texts()))
+	}
+	if n := len(tester.Texts()); n > 200 {
+		t.Fatalf("长队列打开了 %d 段文本，说明整队行都被建了出来，应只建可见行", n)
 	}
 }

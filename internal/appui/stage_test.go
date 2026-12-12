@@ -9,6 +9,7 @@ import (
 
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/image/font/gofont/goregular"
 )
@@ -41,8 +42,8 @@ func TestClassicQRCKeepsWordSpaces(t *testing.T) {
 func TestQRCKanaRubyIsNotDuplicated(t *testing.T) {
 	app, _ := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
 	ql := player.ParseQRC("[0,2000]震(0,1000)えて(1000,1000)\n[kana:1ふる]")[0]
-	tester := ui.NewTester(func(c *ui.Context) {
-		app.karaokeRubyLine(c, ql, true, 20, 300, ui.Start, karaokeColor, false)
+	tester := ui.NewTester(func() {
+		app.karaokeRubyLine(ql, true, 20, 300, style.Start, karaokeColor, false)
 	}, 400, 200)
 	tester.Frame()
 
@@ -62,8 +63,8 @@ func TestQRCKanaRubyBandHugsLyric(t *testing.T) {
 	app, _ := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
 	ql := player.ParseQRC("[0,2000]震(0,1000)えて(1000,1000)\n[kana:1ふる]")[0]
 	const size = 20
-	tester := ui.NewTester(func(c *ui.Context) {
-		app.karaokeRubyLine(c, ql, true, size, 300, ui.Start, karaokeColor, false)
+	tester := ui.NewTester(func() {
+		app.karaokeRubyLine(ql, true, size, 300, style.Start, karaokeColor, false)
 	}, 400, 200)
 	tester.Frame()
 
@@ -71,7 +72,7 @@ func TestQRCKanaRubyBandHugsLyric(t *testing.T) {
 	if !ok {
 		t.Fatalf("找不到 ruby 行；当前文本：%v", tester.Texts())
 	}
-	_, baseH := ui.ShapeText("震えて", ui.Font{Family: app.lyricFontFamily(), Size: fz(size), Weight: 800}, 300).Size()
+	baseH := ui.ShapeText("震えて", style.Of(style.Font(app.lyricFontFamily()), style.FontSize(fz(size)), style.FontWeight(800)), 300).Height
 	rm := ui.Font{Family: app.lyricFontFamily(), Size: fz(size * 0.45), Weight: 800}.Metrics()
 	want := baseH + rm.Ascent + rm.Descent
 	if math.Abs(float64(r.H-want)) > 1.5 {
@@ -130,10 +131,10 @@ func TestKTVSweepSurvivesFollowingRows(t *testing.T) {
 		tail.Words = append(tail.Words, player.QrcWord{Time: 10, Dur: 1, Text: "a"})
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).FillWidth().FillHeight().Padding(8).Background(ui.Hex("#10141a")).Children(func() {
-			app.karaokeRubyLine(c, ql, true, size, 400, ui.Start, karaokeColor, false)
-			app.karaokeRubyLine(c, tail, false, size, 400, ui.Start, karaokeColor, false)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(8), style.Background(style.Hex("#10141a"))).Children(func() {
+			app.karaokeRubyLine(ql, true, size, 400, style.Start, karaokeColor, false)
+			app.karaokeRubyLine(tail, false, size, 400, style.Start, karaokeColor, false)
 		})
 	}, 500, 260)
 	tester.Frame()
@@ -142,7 +143,7 @@ func TestKTVSweepSurvivesFollowingRows(t *testing.T) {
 	if !ok {
 		t.Fatalf("找不到扫色行；当前文本：%v", tester.Texts())
 	}
-	wordW, _ := ui.ShapeText("MMMM", ui.Font{Family: family, Size: fz(size), Weight: 800}, 400).Size()
+	wordW := ui.ShapeText("MMMM", style.Of(style.Font(family), style.FontSize(fz(size)), style.FontWeight(800)), 400).Width
 	if wordW <= 0 {
 		t.Fatalf("测试字体没有排出版本宽度（wordW=%.1f）", wordW)
 	}

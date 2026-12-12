@@ -68,7 +68,7 @@ func npMenuApp(t *testing.T, qrc string) (*App, *player.Player, *ui.Tester) {
 		Conf:          conf.Open(t.TempDir()),
 		Router:        ui.NewRouter("/daily"),
 		Covers:        covers,
-		npOpen:        true,
+		npOpen:        ui.NewSignal(true),
 		probedMid:     "m1", // 跳过封面取色：否则会异步拉图并改强调色
 		daily:         songListState{loaded: true},
 		singers:       map[string]*singerState{},
@@ -76,6 +76,7 @@ func npMenuApp(t *testing.T, qrc string) (*App, *player.Player, *ui.Tester) {
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	app.initSignals()
 	tester := ui.NewTester(app.View, testWinW, testWinH)
 	// 开门动画（上滑 + 淡入）落定再交互，否则按钮还在移动中，点不准。
 	tester.Advance(450 * time.Millisecond)
@@ -86,7 +87,7 @@ func npMenuApp(t *testing.T, qrc string) (*App, *player.Player, *ui.Tester) {
 // reopenNP 重新打开正在播放页并等动画落定（跳转后浮层/页面都被收起）。
 func reopenNP(t *testing.T, app *App, tester *ui.Tester) {
 	t.Helper()
-	app.npOpen = true
+	app.npOpen.Set(true)
 	tester.Frame()
 	tester.Advance(450 * time.Millisecond)
 	tester.Frame()
@@ -99,7 +100,7 @@ func clickNP(t *testing.T, app *App, tester *ui.Tester, item string) {
 		t.Fatalf("打不开 ⋮ 菜单：%v", err)
 	}
 	tester.Frame()
-	if !app.npMoreOpen {
+	if !app.npMoreOpen.Get() {
 		t.Fatal("⋮ 菜单没开")
 	}
 	if err := tester.Click(item); err != nil {
@@ -120,7 +121,7 @@ func TestNowPlayingMoreMenuStructure(t *testing.T) {
 		t.Fatalf("点不到 ⋮ 按钮：%v", err)
 	}
 	tester.Frame()
-	if !app.npMoreOpen {
+	if !app.npMoreOpen.Get() {
 		t.Fatal("⋮ 菜单没开")
 	}
 	for _, want := range []string{
@@ -173,7 +174,7 @@ func TestNowPlayingMoreMenuJumps(t *testing.T) {
 	if got := app.Router.Query("kw"); got != "晴天" {
 		t.Errorf("同名搜索 kw = %q，期望 晴天", got)
 	}
-	if app.npOpen || app.npMoreOpen {
+	if app.npOpen.Get() || app.npMoreOpen.Get() {
 		t.Error("跳转前应把正在播放页与菜单都收起")
 	}
 
@@ -241,11 +242,11 @@ func TestNowPlayingMoreMenuLyricSize(t *testing.T) {
 		t.Fatal("找不到歌词大小步进器")
 	}
 	up := func() {
-		tester.ClickAt(r.X+r.W/2, r.Y+r.H*0.25)
+		tester.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H*0.25})
 		tester.Frame()
 	}
 	down := func() {
-		tester.ClickAt(r.X+r.W/2, r.Y+r.H*0.75)
+		tester.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H*0.75})
 		tester.Frame()
 	}
 
@@ -287,10 +288,10 @@ func TestNowPlayingQualityInfoRows(t *testing.T) {
 		t.Fatalf("点不到音质胶囊：%v", err)
 	}
 	tester.Frame()
-	if !app.npQInfoOpen {
+	if !app.npQInfoOpen.Get() {
 		t.Fatal("音质胶囊浮窗没开")
 	}
-	if app.qualityOpen {
+	if app.qualityOpen.Get() {
 		t.Error("音质胶囊浮窗不该动播放条的切档状态")
 	}
 	if tester.HasText("无损 SQ") {
@@ -383,8 +384,8 @@ func TestNowPlayingQualityPillIndependentFromPlayerBar(t *testing.T) {
 		t.Fatalf("点不到正在播放页的音质胶囊：%v", err)
 	}
 	tester.Frame()
-	if !app.npQInfoOpen || app.qualityOpen {
-		t.Fatalf("npQInfoOpen=%v qualityOpen=%v，两套状态应互不联动", app.npQInfoOpen, app.qualityOpen)
+	if !app.npQInfoOpen.Get() || app.qualityOpen.Get() {
+		t.Fatalf("npQInfoOpen=%v qualityOpen=%v，两套状态应互不联动", app.npQInfoOpen.Get(), app.qualityOpen.Get())
 	}
 	if !tester.HasText("音频流信息") {
 		t.Error("正在播放页的音质胶囊应弹出音频流信息浮窗")
@@ -394,8 +395,8 @@ func TestNowPlayingQualityPillIndependentFromPlayerBar(t *testing.T) {
 	}
 
 	// 收起正在播放页后，播放条胶囊照旧弹切档菜单，且不带出流信息浮窗。
-	app.npOpen = false
-	app.npQInfoOpen = false
+	app.npOpen.Set(false)
+	app.npQInfoOpen.Set(false)
 	tester.Frame()
 	tester.Advance(450 * time.Millisecond) // 等退场动画把浮层摘掉
 	tester.Frame()
@@ -403,10 +404,10 @@ func TestNowPlayingQualityPillIndependentFromPlayerBar(t *testing.T) {
 		t.Fatalf("点不到播放条的音质胶囊：%v", err)
 	}
 	tester.Frame()
-	if !app.qualityOpen {
+	if !app.qualityOpen.Get() {
 		t.Error("播放条胶囊应打开切档菜单")
 	}
-	if app.npQInfoOpen {
+	if app.npQInfoOpen.Get() {
 		t.Error("播放条胶囊不该动正在播放页浮窗的状态")
 	}
 	if !tester.HasText("FLAC 无损") {

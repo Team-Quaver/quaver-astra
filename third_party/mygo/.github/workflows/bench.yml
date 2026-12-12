@@ -61,11 +61,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
-      - name: Install WebKitGTK and a virtual display
+      - name: Install GTK 4, WebKitGTK and a virtual display
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0 xvfb xauth dbus-x11 libgl1-mesa-dri libglx-mesa0 libegl-mesa0
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 libwebkitgtk-6.0-4 xvfb xauth dbus-x11 libvulkan1 mesa-vulkan-drivers
       - name: Run the benchmarks
         run: |
           bench=(bun scripts/bench.ts run --e2e --out "$RUNNER_TEMP/bench-$RUNNER_OS.json")

@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/plugins/terminal/internal/vt"
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 // halves returns the Kitty graphics sequence that transmits a w×h image,
@@ -37,14 +37,14 @@ func TestPlaceholders(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 400, 200)
+	tt := newTester(func() { View(term).Style(fill) }, 400, 200)
 	tt.Frame()
-	at := func(col, row int) ui.Color {
+	at := func(col, row int) style.Color {
 		x, y := cellCenter(term, col, row)
 		c := tt.Image().RGBAAt(int(x*term.v.scale), int(y*term.v.scale))
-		return ui.RGB(c.R, c.G, c.B)
+		return style.RGB(c.R, c.G, c.B)
 	}
-	red, blue := ui.RGB(255, 0, 0), ui.RGB(0, 0, 255)
+	red, blue := style.RGB(255, 0, 0), style.RGB(0, 0, 255)
 	bg := LightTheme().Background
 	const p = "\U0010EEEE"
 	row0, row1, col2 := "̅", "̍", "̎"
@@ -59,7 +59,7 @@ func TestPlaceholders(t *testing.T) {
 	tt.Frame()
 	for _, c := range []struct {
 		col, row int
-		want     ui.Color
+		want     style.Color
 	}{
 		{2, 1, red}, {5, 1, red}, {2, 2, blue}, {5, 2, blue},
 		{1, 1, bg}, {6, 1, bg}, {2, 3, bg},

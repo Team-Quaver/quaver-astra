@@ -6,8 +6,9 @@
 import UIKit
 import QuartzCore
 
-final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate {
+final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate, UIScribbleInteractionDelegate, UIGestureRecognizerDelegate {
     private var link: CADisplayLink?
+    private var sheetScroll: UIPanGestureRecognizer?
     private var fingers: [ObjectIdentifier: Int] = [:]
     private var nextFinger = 1
 
@@ -68,6 +69,50 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         wheel.maximumNumberOfTouches = 0
         addGestureRecognizer(wheel)
         addInteraction(UIPointerInteraction(delegate: self))
+        // The window takes text (UITextInput), which iPadOS's Scribble writes
+        // into: an Apple Pencil would write there, not press the content.
+        addInteraction(UIScribbleInteraction(delegate: self))
+        // Coordinates vertical scrolls inside a native sheet with UIKit's
+        // sheet pan gesture: fails when the content does not take the drag
+        // so the sheet moves natively, and holds off the sheet when a
+        // ScrollView or vertical draggable inside native UI takes it.
+        let sp = UIPanGestureRecognizer(target: self, action: #selector(sheetScrolled(_:)))
+        sp.cancelsTouchesInView = false
+        sp.delaysTouchesBegan = false
+        sp.delaysTouchesEnded = false
+        sp.delegate = self
+        addGestureRecognizer(sp)
+        sheetScroll = sp
+    }
+
+    @objc private func sheetScrolled(_ g: UIPanGestureRecognizer) {}
+
+    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        guard g === sheetScroll, let pan = g as? UIPanGestureRecognizer else {
+            return super.gestureRecognizerShouldBegin(g)
+        }
+        guard let atLargest = Navigation.shared.sheetAtLargest(for: self) else { return false }
+        let v = pan.velocity(in: self)
+        if abs(v.x) > abs(v.y) { return true }
+        // Dragging up while not at the tallest detent expands the sheet first.
+        if v.y < 0 && !atLargest { return false }
+        let p = pan.location(in: self)
+        return Go.answer(Event.scrollsAt(id: id, x: Double(p.x), y: Double(p.y), dy: Double(v.y))) {
+            ScrollsAtReply(&$0).taken
+        } ?? false
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        guard g === sheetScroll else { return false }
+        if other is UIScreenEdgePanGestureRecognizer { return false }
+        guard let ov = other.view, ov !== self, !ov.isDescendant(of: self) else { return false }
+        return Navigation.shared.sheetAtLargest(for: self) != nil
+    }
+
+    // Scribble writes only while native UI edits text: elsewhere the pen
+    // presses and draws as a pointer.
+    func scribbleInteraction(_ interaction: UIScribbleInteraction, shouldBeginAt location: CGPoint) -> Bool {
+        editing
     }
 
     @objc private func hovered(_ g: UIHoverGestureRecognizer) {
@@ -83,6 +128,12 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
     private var wheelLast = CGPoint.zero
 
     @objc private func wheeled(_ g: UIPanGestureRecognizer) {
+        forwardWheel(g)
+    }
+
+    /// Forwards a wheel or trackpad pan gesture (from this view or an embedded
+    /// ScrollToContainer web view) to native UI as a scroll event.
+    func forwardWheel(_ g: UIPanGestureRecognizer) {
         if g.state == .began { wheelLast = .zero }
         let t = g.translation(in: self)
         let p = g.location(in: self)
@@ -249,8 +300,10 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
             case .indirectPointer: kind = "mouse"
             default: kind = "touch"
             }
+            // UITouch's force is up to maximumPossibleForce, the pressure 0 to 1.
+            let pressure = t.maximumPossibleForce > 0 ? Double(t.force / t.maximumPossibleForce) : 0
             Go.send(Event.touch(id: id, pointer: n!, phase: phase, kind: kind, x: Double(p.x), y: Double(p.y),
-                                pressure: Double(t.force), buttons: 1, time: t.timestamp))
+                                pressure: pressure, buttons: 1, time: t.timestamp))
             if phase == "up" || phase == "cancel" { fingers[key] = nil }
         }
     }
@@ -359,6 +412,7 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         case "phone": kb = .phonePad
         case "url": kb = .URL
         case "search": kb = .webSearch
+        case "ascii": kb = .asciiCapable
         default: kb = .default
         }
         let ret: UIReturnKeyType
@@ -708,6 +762,7 @@ final class AccessElement: UIAccessibilityElement {
     // platform.AccessRole and its states, as Go numbers them.
     private enum Role: Int {
         case group = 0, text, button, link, checkBox, radio, toggle, slider, progress, textField, image
+        case popUpButton = 16, menuButton = 28
         case tab = 18, toggleButton = 31, menuItem = 40, heading = 43
     }
 
@@ -732,7 +787,7 @@ final class AccessElement: UIAccessibilityElement {
                 e.accessibilityFrameInContainerSpace = e.box
                 var traits: UIAccessibilityTraits = []
                 switch Role(rawValue: role) {
-                case .button, .toggleButton, .menuItem, .tab, .checkBox, .radio, .toggle: traits.insert(.button)
+                case .button, .popUpButton, .menuButton, .toggleButton, .menuItem, .tab, .checkBox, .radio, .toggle: traits.insert(.button)
                 case .link: traits.insert(.link)
                 case .slider: traits.insert(.adjustable)
                 case .image: traits.insert(.image)

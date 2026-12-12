@@ -40,7 +40,8 @@ func TestUpdateStatusText(t *testing.T) {
 // 且没有可用更新时不再显示「查看更新」。
 func TestSettingsUpdateShowsWindowEntry(t *testing.T) {
 	app, tester := testApp(t)
-	app.settings.tab = aboutTab
+	app.settings.tabSig().Set(aboutTab)
+	app.invalidate()
 	app.Version = "1.4.0"
 	app.upd = updateState{
 		form:      update.FormAppImage,
@@ -63,7 +64,8 @@ func TestSettingsUpdateShowsWindowEntry(t *testing.T) {
 // 安装形态仍回落到发行页入口。
 func TestSettingsUpdateSystemPackageOpensRelease(t *testing.T) {
 	app, tester := testApp(t)
-	app.settings.tab = aboutTab
+	app.settings.tabSig().Set(aboutTab)
+	app.invalidate()
 	app.upd = updateState{form: update.FormSystemPackage}
 	tester.Frame()
 	if !tester.HasText("打开发行页") {
@@ -78,7 +80,8 @@ func TestSettingsUpdateSystemPackageOpensRelease(t *testing.T) {
 // 通过更新窗口交给包管理器安装。
 func TestSettingsUpdateSystemPackageUsesManager(t *testing.T) {
 	app, tester := testApp(t)
-	app.settings.tab = aboutTab
+	app.settings.tabSig().Set(aboutTab)
+	app.invalidate()
 	app.Version = "1.4.0"
 	app.upd = updateState{
 		form:      update.FormSystemPackage,
@@ -101,7 +104,8 @@ func TestSettingsUpdateSystemPackageUsesManager(t *testing.T) {
 // TestSettingsAboutShowsVersion 断言「关于」页标题旁显示当前版本号。
 func TestSettingsAboutShowsVersion(t *testing.T) {
 	app, tester := testApp(t)
-	app.settings.tab = aboutTab
+	app.settings.tabSig().Set(aboutTab)
+	app.invalidate()
 	app.Version = "1.2.3"
 	tester.Frame()
 	if !tester.HasText("Quaver Astra（1.2.3）") && !tester.HasText("（1.2.3）") {

@@ -64,7 +64,7 @@ func TestUIShots(t *testing.T) {
 
 	// 设置 - 关于（产品图标在介绍文案左侧）
 	about, aboutTester := testApp(t)
-	about.settings.tab = aboutTab
+	about.settings.tabSig().Set(aboutTab)
 	shot(aboutTester, "settings-about.png")
 
 	// 个人中心浮窗（头像下拉：身份、权益、退出登录）。
@@ -76,18 +76,21 @@ func TestUIShots(t *testing.T) {
 	// 正在播放页（歌词跟随态，默认右栏）。
 	base, baseTester := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
 	base.PL.SeekTo(2.0 / 269)
-	time.Sleep(450 * time.Millisecond)
+	// 整页开合是按帧时钟推进的（见 npProg）：Tester 的时钟只由 Advance 走，
+	// 靠 time.Sleep 等不到动画落定。
+	baseTester.Advance(450 * time.Millisecond)
 	shot(baseTester, "np-lyrics.png")
 
 	// 整个控制条即进度条：拖拽预览时已播放底色铺满条高，时间同步预览。
 	progressApp, progressTester := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
-	progressApp.seekDragging, progressApp.seekFrac = true, 0.42
-	time.Sleep(450 * time.Millisecond)
+	progressApp.seekDragging.Store(true)
+	progressApp.seekFrac = 0.42
+	progressTester.Advance(450 * time.Millisecond)
 	shot(progressTester, "np-progress.png")
 
 	// 外观设置。
 	appearance, appearanceTester := testApp(t)
-	appearance.settings.tab = appearanceTab
+	appearance.settings.tabSig().Set(appearanceTab)
 	shot(appearanceTester, "settings-appearance.png")
 
 	// 振假名 + 翻译辅助行。
@@ -102,7 +105,7 @@ func TestUIShots(t *testing.T) {
 	if err := tester.Click("更多操作"); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(250 * time.Millisecond)
+	tester.Advance(450 * time.Millisecond)
 	shot(tester, "np-menu.png")
 
 	// 音质胶囊浮窗（流信息已就位的形态）
@@ -113,7 +116,7 @@ func TestUIShots(t *testing.T) {
 	if err := tester2.Click("音质"); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(250 * time.Millisecond)
+	tester2.Advance(450 * time.Millisecond)
 	shot(tester2, "np-qinfo.png")
 
 	// 正在播放页右栏的完整播放队列。
@@ -157,7 +160,7 @@ func TestUIShots(t *testing.T) {
 	}
 	shot(ui.NewTester(homeApp.View, 1280, 1400), "home.png")
 	navTester := ui.NewTester(homeApp.View, 1280, 1400)
-	navTester.Move(1263, 681)
+	navTester.MoveTo(ui.Point{X: 1263, Y: 681})
 	navTester.Advance(260 * time.Millisecond)
 	shot(navTester, "home-quick-nav.png")
 
@@ -180,6 +183,7 @@ func TestUIShots(t *testing.T) {
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	radioApp.initSignals()
 	shot(ui.NewTester(radioApp.View, testWinW, testWinH), "guess-radio.png")
 
 	// 歌单页：我创建的歌单 + 我收藏的歌单。
@@ -190,7 +194,7 @@ func TestUIShots(t *testing.T) {
 
 	// 设置 - 快捷键：一格处于录制态，绑定态与录制态同框
 	hk, _, _ := hotkeyApp(t)
-	hk.settings.tab = hotkeysTab
+	hk.settings.tabSig().Set(hotkeysTab)
 	hk.syncHotkeys()
 	hkTester := ui.NewTester(hk.View, 1280, 900)
 	hkTester.Frame()
@@ -200,7 +204,7 @@ func TestUIShots(t *testing.T) {
 
 	// 设置 - 快捷键（问题态）：同键冲突 + 注册被拒，看提示会不会把表格挤歪
 	hk2, reg2, _ := hotkeyApp(t)
-	hk2.settings.tab = hotkeysTab
+	hk2.settings.tabSig().Set(hotkeysTab)
 	hk2.Conf.Set(hotkeyConfKey(scopeGlobal, "PlayPause"), "Ctrl+Alt+P")
 	hk2.Conf.Set(hotkeyConfKey(scopeLocal, "PlayPause"), "Ctrl+Alt+P")
 	reg2.fail["Ctrl+Alt+P"] = errors.New("mygo: Ctrl+Alt+P is already a global shortcut of another app")
@@ -218,12 +222,12 @@ func TestUIShots(t *testing.T) {
 	}
 	t.Cleanup(cacheSrv.Shutdown)
 	cacheShots := localCacheAppAt(t, cacheSrv.BaseURL())
-	cacheShots.settings.tab = playbackTab
+	cacheShots.settings.tabSig().Set(playbackTab)
 	cacheShots.Conf.Set(localCacheKey, true)
 	cacheTester := ui.NewTester(cacheShots.View, 1280, 1400)
 	cacheTester.Frame()
 	for i := 0; i < 60 && !cacheTester.HasText("缓存位置"); i++ {
-		cacheTester.Scroll(640, 700, 0, 240)
+		cacheTester.Scroll(ui.Point{X: 640, Y: 700}, 0, 240)
 		cacheTester.Frame()
 	}
 	shot(cacheTester, "settings-cache-dir.png")

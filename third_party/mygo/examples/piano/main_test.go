@@ -1,22 +1,77 @@
 package main
 
 import (
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
 
-// Tests don't press keys, which would sound on the machine running them.
-func TestView(t *testing.T) {
+// testPiano is a piano whose keys sound nowhere: it notes what it strikes,
+// as tests must not sound on the machine running them.
+func testPiano() (*piano, *[]int) {
 	p := newPiano()
-	tt := ui.NewTester(p.view, int(keyboardWidth)+48, 330)
+	var struck []int
+	p.strike = func(note int) func() {
+		struck = append(struck, note)
+		return func() {}
+	}
+	return p, &struck
+}
+
+func TestView(t *testing.T) {
+	p, struck := testPiano()
+	tt := ui.NewTester(p.view, keyboardWidth+48, 330)
 	for _, s := range songs {
 		if !tt.HasText(s.name) {
 			t.Errorf("no %q button in %q", s.name, tt.Texts())
 		}
 	}
+	// The computer's keys play from C4 while held, and Left
+	// moves them an octave down.
+	tt.KeyPress(0, ui.KeyZ)
+	tt.KeyRelease(0, ui.KeyZ)
+	tt.Key(0, ui.KeyLeft)
+	tt.Key(0, ui.KeyQ)
+	if !slices.Equal(*struck, []int{60, 60}) || !tt.HasText("Keys Z–M and Q–I play from C3 · Space sustains · ← → change octaves") {
+		t.Errorf("struck %v, texts %q", *struck, tt.Texts())
+	}
+	// A press on the keyboard plays the key under it.
+	r, _ := tt.Find("Piano")
+	*struck = nil
+	tt.ClickAt(ui.Point{X: r.X + whiteWidth*r.W/keyboardWidth/2, Y: r.Y + r.H - 10})
+	if !slices.Equal(*struck, []int{48}) {
+		t.Errorf("a click on C3 struck %v", *struck)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("signals read once, outside any binding, at %v", u)
+	}
 }
 
+// A tune plays on the window's clock, and Stop ends it.
+func TestPlay(t *testing.T) {
+	p, struck := testPiano()
+	tt := ui.NewTester(p.view, keyboardWidth+48, 330)
+	if err := tt.Click("Ode to Joy"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(*struck, []int{64, 48}) {
+		t.Errorf("the tune's first chord struck %v", *struck)
+	}
+	tt.Advance(time.Second)
+	if len(*struck) < 4 || p.song.Peek() == nil {
+		t.Errorf("a second in, struck %v", *struck)
+	}
+	if err := tt.Click("Stop"); err != nil {
+		t.Fatal(err)
+	}
+	n := len(*struck)
+	tt.Advance(10 * time.Second)
+	if len(*struck) != n || len(p.sources) != 0 {
+		t.Errorf("stopped, it struck %v, holds %v", (*struck)[n:], p.sources)
+	}
+}
 func TestKeys(t *testing.T) {
 	if n := whites(); n != 22 {
 		t.Errorf("%d white keys, want 22", n)

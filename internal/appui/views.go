@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -10,16 +11,27 @@ import (
 	"github.com/Team-Quaver/quaver-astra/internal/backend"
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // update 把状态回填切回主线程（Win 未就绪时直接调用——测试环境用）。
 func (a *App) update(fn func()) {
 	if a.Win != nil {
+		// fn 改的是普通 Go 字段：回填后必须让视图重建，否则异步
+		// 加载的数据不会出现（要等下一次无关的重绘才刷新）。
+		// Win.Update 只把 fn 放回主线程并重绘，不会重跑视图；真正的
+		// 重建仍要靠 invalidate 推 frame 信号。
 		a.Win.Update(fn)
-	} else {
-		fn()
+		a.invalidate()
+		return
 	}
+	// A Tester has no main thread: serialize the state a goroutine fills
+	// with the frames the test drives.
+	a.testMu.Lock()
+	fn()
+	a.testMu.Unlock()
+	a.invalidate()
 }
 
 // ===== 首页 =====
@@ -30,10 +42,21 @@ type homeState struct {
 	err     string
 
 	// 首页滚动位置与右侧快捷跳转的展开/激活态。
-	scroll    ui.ScrollState
-	navShown  bool
-	navHideAt time.Time
-	navActive int
+	scroll     *ui.ScrollState
+	scrollRect ui.Rect
+	navShown   bool
+	navHideAt  time.Time
+	navActive  int
+	// gripHover/layerHover 是上一帧结束时指针在不在把手/目录上：视图重建会
+	// 换掉节点，所以每次重建先清掉，帧尾的 rehover 会重新报 enter。
+	gripHover  bool
+	layerHover bool
+	// scrolling/scrollFrom/scrollTo/scrollAt 是跳转的平滑滚动（见
+	// homeScrollStep）：引擎的滚动动画绑在容器节点上，重建就丢。
+	scrolling  bool
+	scrollFrom float32
+	scrollTo   float32
+	scrollAt   time.Time
 
 	recs    []backend.SonglistSummary
 	newsong []player.Song
@@ -53,28 +76,28 @@ type homeState struct {
 	topErr    string
 }
 
-func (a *App) homeView(c *ui.Context) {
+func (a *App) homeView() {
 	st := &a.home
 	a.ensureHome()
 
-	root := a.pageEnter(c, ui.Box(c).Fill())
+	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
 	var items []homeNavItem
 	root.Children(func() {
-		ui.Scroll(c).Fill().Padding(24, 28, 30, 28).Gap(28).
-			TrackScroll(&st.scroll).Children(func() {
-			a.homeHeader(c)
+		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(24, homePagePad, 30, homePagePad), style.Gap(28)).TrackScroll(scrollState(&st.scroll))
+		sv.Children(func() {
+			a.homeHeader()
 
 			// 无限电台 hero + 新歌速递。宽屏双栏，窄屏自动换行。
 			var radio, news ui.Element
-			lead := ui.Row(c).FillWidth().Wrap().GapX(18).GapY(18).AlignItems(ui.Stretch)
+			lead := ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.GapX(18), style.GapY(18), style.Align(style.Stretch))
 			lead.Children(func() {
-				radio = a.homeRadioCard(c)
-				news = a.homeNewSongs(c, st)
+				radio = a.homeRadioCard()
+				news = a.homeNewSongs(st)
 			})
 
-			recs := a.homeRecommendations(c, st)
-			ai := a.homeAI(c, st)
-			tops := a.homeToplists(c, st)
+			recs := a.homeRecommendations(st)
+			ai := a.homeAI(st)
+			tops := a.homeToplists(st)
 
 			items = []homeNavItem{
 				{label: "无限电台", anchor: radio, top: true},
@@ -84,16 +107,22 @@ func (a *App) homeView(c *ui.Context) {
 				{label: "排行榜", anchor: tops},
 			}
 		})
+		// 布局后的视口位置：快捷跳转要用它把区块滚到顶。
+		ui.Effect(func() {
+			sv.Size().Get()
+			if b := sv.Bounds(); b.H > 0 {
+				st.scrollRect = b
+			}
+		})
 
-		a.homeQuickNav(c, items, a.homeActiveSection(items))
+		a.homeQuickNav(items, a.homeActiveSection(items))
 	})
 }
 
 // homeHeader 把首页从“后台仪表盘”拉回一张有日期的听歌桌面：
 // 早上、下午与深夜各有自己的问候，右侧只留日期和星期，不放无意义的
 // 统计数字。它是页面里唯一的大字号标题，下面各区围绕它降一级。
-func (a *App) homeHeader(c *ui.Context) {
-	t := c.Theme()
+func (a *App) homeHeader() {
 	now := time.Now()
 	name := ""
 	if a.PL.LoggedIn() {
@@ -104,13 +133,13 @@ func (a *App) homeHeader(c *ui.Context) {
 	greeting := homeGreeting(now.Hour()) + name
 	weekday := [...]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}[int(now.Weekday())]
 
-	ui.Row(c).FillWidth().AlignItems(ui.End).Gap(18).Children(func() {
-		ui.Column(c).Grow(1).Gap(5).Children(func() {
-			ui.Text(c, greeting).FontSize(fz(30)).FontWeight(800).SingleLine().Ellipsis("…")
+	ui.Row().Style(style.Width(style.Fill), style.Align(style.End), style.Gap(18)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Gap(5)).Children(func() {
+			ui.Text(greeting).Style(style.FontSize(fz(30)), style.FontWeight(800), style.SingleLine(true), style.Ellipsis("…"))
 		})
-		ui.Column(c).AlignItems(ui.End).Gap(1).Children(func() {
-			ui.Text(c, now.Format("01 / 02")).Font("monospace").FontSize(fz(17)).FontWeight(800)
-			ui.Text(c, weekday).FontSize(fz(10.5)).TextColor(t.TextMuted)
+		ui.Column().Style(style.Align(style.End), style.Gap(1)).Children(func() {
+			ui.Text(now.Format("01 / 02")).Style(style.Font("monospace"), style.FontSize(fz(17)), style.FontWeight(800))
+			ui.Text(weekday).Style(style.FontSize(fz(10.5)), style.TextColor(style.Palette.TextMuted))
 		})
 	})
 }
@@ -132,12 +161,13 @@ func homeGreeting(h int) string {
 	}
 }
 
-// homeRadioCard 是首页的无限电台入口，整张卡就是封面本身：未开播时
-// 强调色从卡心晕开，开播后当前曲封面铺满整卡并压暗。徽章钉在左上，
-// 播放控制悬在卡心，标题落在左下；详情页走顶栏的「猜你喜欢」，只恢复
-// 主舞台，不会打断队列——这正是电台的「退出页面保留」语义。
-func (a *App) homeRadioCard(c *ui.Context) ui.Element {
-	t := c.Theme()
+// homeRadioCard 是首页的无限电台入口：左侧深色封套承载强调色渐变或
+// 当前曲封面，右侧信息区跟随主题表面；徽章钉在封套左上，播放控制悬在
+// 信息区中部，标题落在左下。详情页走顶栏的「猜你喜欢」，只恢复主舞台，
+// 不会打断队列——这正是电台的「退出页面保留」语义。
+func (a *App) homeRadioCard() ui.Element {
+	c := ui.Current()
+	t := ui.Untrack(func() *ui.Theme { return c.Theme() })
 	cur, hasCur := a.PL.Current()
 	active := a.PL.RadioActive()
 	busy := a.PL.RadioLoading()
@@ -147,97 +177,115 @@ func (a *App) homeRadioCard(c *ui.Context) ui.Element {
 	}
 	art := a.Covers.Get(artURL, a.invalidate)
 
-	heroBg := ui.Hex("#151b18")
-	heroInk := ui.Hex("#f7f1e4")
-	heroMuted := ui.RGBA(247, 241, 228, 0.64)
-	ghostLine := ui.RGBA(247, 241, 228, 0.22)
+	heroInk := t.Text
+	heroMuted := t.TextMuted
+	ghostLine := t.Border
 
-	// 舞台恒为暗色（沿用原 heroBg 的约定）：明暗两种主题下墨色都成立。
-	ground := ui.Hex("#080b09")
+	// 卡面跟随当前主题：浅色/纯白首页上不再突然出现一整块黑色。
+	// 左侧封面仍保留深色套封，让强调色渐变有足够的明暗层次；右侧信息区
+	// 用主题表面，控制键与标题都按当前主题取色。
+	ground := style.Hex("#0b0e19")
 
 	// 卡高即方形封面的边长：专辑画保持原比例，不再被拉成全景条。
 	// 与新歌速递永久五五开：两者 Basis 归零、等权 Grow，任何窗宽都等分。
 	const heroH = 248
-	card := ui.Box(c).Grow(1).Basis(0).MinWidth(480).
-		Height(heroH).Radius(16).Clip().Background(heroBg)
+	card := ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(480), style.Height(heroH), style.Radius(16), style.Overflow(style.Clip), style.Background(t.Surface),
+		style.BorderWidth(1), style.BorderColor(t.Border)).Label("无限电台卡片")
 	card.Children(func() {
 		// 左侧方形封面位：开播铺当前曲封面；未开播（或封面未就绪）时是
 		// 强调色从套心晕开落到近黑的封套，与电台页主舞台同一套渐变。
-		sleeve := ui.Box(c).Absolute().Left(0).Top(0).Size(heroH, heroH)
+		sleeve := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0)).Style(style.Width(heroH), style.Height(heroH))
 		sleeve.Children(func() {
 			if art != nil {
-				ui.Image(c, art).Fill().Fit(ui.Cover)
+				ui.Image(art).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
 			} else {
-				glow := ui.Box(c).Fill()
-				glow.RadialGradient(ui.RadialGradient{
+				glow := ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
+				glow.Style(ui.GradientFill(ui.RadialGradient{
 					Stops: []ui.GradientStop{
-						{Color: t.Accent, At: 0},
+						{Color: style.Palette.Accent, At: 0},
 						{Color: t.Accent.Mix(ground, 0.55), At: 0.5},
 						{Color: ground, At: 1},
 					},
 					Oklab: true,
-				})
+				}))
 				glow.Children(func() {
-					ui.Box(c).Fill().Center().Children(func() {
-						ui.Icon(c, Icons["guess"]).FontSize(fz(56)).TextColor(t.AccentText)
+					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						ui.Icon(Icons["guess"]).Style(style.FontSize(fz(56)), style.TextColor(style.Palette.AccentText))
 					})
 				})
 			}
 		})
 
-		// 右侧信息区：控制悬在卡心，标题落在左下。
-		ui.Column(c).Absolute().Left(heroH).Right(0).Top(0).Bottom(0).
-			Padding(18, 20).Children(func() {
-			// 控制三键等大：白色主圆键播放/暂停，幽灵圆键下一首与收藏。
-			ui.Box(c).FillWidth().Grow(1).Center().Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(12).Children(func() {
-					play := ui.ButtonBase(c).Size(52, 52).Radius(26).Center().Transition(hoverFade)
+		// 右侧信息区：控制悬在卡心，标题落在左下。信息区铺一层极淡的强调色，
+		// 从封套边缘向内过渡到主题表面，消掉左右两半的硬切边。
+		panelBg := ui.LinearGradient{
+			Stops: []ui.GradientStop{
+				{Color: t.Accent.Mix(t.Surface, 0.90), At: 0},
+				{Color: t.Surface, At: 0.34},
+				{Color: t.Surface, At: 1},
+			},
+			Angle: 0,
+			Oklab: true,
+		}
+		ui.Column().Style(style.Position(style.Absolute), style.Left(heroH), style.Right(0), style.Top(0), style.Bottom(0), style.Padding(18, 20)).Style(ui.GradientFill(panelBg)).Children(func() {
+			// 封套与信息区之间的窄阴影，让左侧封面像一张压在卡片上的实体
+			// 封套，而不是两块颜色硬拼在一起。宽度落在信息区的左内边距里，
+			// 不压标题。
+			ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Bottom(0), style.Width(18)).
+				Style(ui.GradientFill(ui.LinearGradient{
+					From:  style.RGBA(0, 0, 0, 0.26),
+					To:    style.RGBA(0, 0, 0, 0),
+					Angle: 90,
+				}))
+			// 控制三键等大：强调色主圆键播放/暂停，幽灵圆键下一首与收藏。
+			controls := ui.Box().Style(style.Width(style.Fill), style.Grow(1), style.Align(style.Center), style.Justify(style.Center))
+			controls.Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(12)).Children(func() {
+					play := ui.ButtonBase().Style(style.Width(52), style.Height(52)).Style(style.Radius(26), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade)
 					play.Children(func() {
 						icon := "play"
 						if active && a.PL.Playing() {
 							icon = "pause"
 						}
-						ui.Icon(c, Icons[icon]).FontSize(fz(20)).TextColor(heroBg)
+						ui.Icon(Icons[icon]).Style(style.FontSize(fz(20)), style.TextColor(t.AccentText))
 					})
-					play.Background(heroInk)
+					play.Style(style.Background(t.Accent), style.Hover(style.Background(t.AccentHover)))
 					play.Tooltip("播放/暂停")
-					if play.Clicked() {
+					play.OnClick(func() {
 						if active {
 							a.PL.PlayOrPause()
 						} else {
 							a.startRadioFromUI(true)
 						}
-					}
-
-					next := ui.ButtonBase(c).Size(52, 52).Radius(26).Center().Transition(hoverFade)
-					next.Children(func() {
-						ui.Icon(c, Icons["next"]).FontSize(fz(20)).TextColor(heroInk)
 					})
-					next.Background(ui.RGBA(247, 241, 228, 0.1)).Border(1, ghostLine)
-					next.Tooltip("下一首")
-					if next.Hovered() {
-						next.Background(ui.RGBA(247, 241, 228, 0.2))
-					}
-					if next.Clicked() && active {
-						a.PL.Next(false)
-					}
 
-					love := ui.ButtonBase(c).Size(52, 52).Radius(26).Center().Transition(hoverFade)
+					next := ui.ButtonBase().Style(style.Width(52), style.Height(52)).Style(style.Radius(26), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade)
+					next.Children(func() {
+						ui.Icon(Icons["next"]).Style(style.FontSize(fz(20)), style.TextColor(heroInk))
+					})
+					next.Style(style.Background(t.SurfaceHover.Alpha(0.55))).Style(style.BorderWidth(1), style.BorderColor(ghostLine), style.Hover(style.Background(t.SurfaceHover)))
+					next.Tooltip("下一首")
+					next.OnClick(func() {
+						if active {
+							a.PL.Next(false)
+						}
+					})
+
+					love := ui.ButtonBase().Style(style.Width(52), style.Height(52)).Style(style.Radius(26), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade)
 					love.Children(func() {
 						icon := "heart"
 						if hasCur && a.PL.IsLoved(cur.Mid) {
 							icon = "heartFill"
 						}
-						ui.Icon(c, Icons[icon]).FontSize(fz(20)).TextColor(heroInk)
+						ui.Icon(Icons[icon]).Style(style.FontSize(fz(20)), style.TextColor(heroInk))
 					})
-					love.Background(ui.RGBA(247, 241, 228, 0.1)).Border(1, ghostLine)
+					love.Style(style.Background(t.SurfaceHover.Alpha(0.55))).Style(style.BorderWidth(1), style.BorderColor(ghostLine), style.Hover(style.Background(t.SurfaceHover)))
 					love.Tooltip("收藏")
-					if love.Hovered() {
-						love.Background(ui.RGBA(247, 241, 228, 0.2))
-					}
-					if love.Clicked() && hasCur {
-						a.PL.ToggleLove(cur)
-					}
+					love.OnClick(func() {
+						if hasCur {
+							a.PL.ToggleLove(cur)
+						}
+					})
 				})
 			})
 
@@ -255,22 +303,21 @@ func (a *App) homeRadioCard(c *ui.Context) ui.Element {
 			} else if e := a.PL.RadioError(); e != "" {
 				sub = e
 			}
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				ui.Text(c, title).FontSize(fz(24)).FontWeight(800).TextColor(heroInk).
-					SingleLine().Ellipsis("…")
-				ui.Text(c, sub).FontSize(fz(12)).TextColor(heroMuted).SingleLine().Ellipsis("…")
+			ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+				ui.Box().Style(style.Width(26), style.Height(3), style.Radius(2), style.Background(t.Accent.Alpha(0.72)))
+				ui.Text(title).Style(style.FontSize(fz(24)), style.FontWeight(800), style.TextColor(heroInk), style.SingleLine(true), style.Ellipsis("…"))
+				ui.Text(sub).Style(style.FontSize(fz(12)), style.TextColor(heroMuted), style.SingleLine(true), style.Ellipsis("…"))
 			})
 		})
 
 		// 左上徽章压在封面上：跟随主题强调色，与电台页、顶栏选中态同源。
-		pill := ui.Row(c).Absolute().Left(14).Top(14).AlignItems(ui.Center).Gap(6).
-			Padding(4, 11).Radius(999).
-			Background(ui.RGBA(8, 10, 9, 0.55)).Border(1, t.Accent.Alpha(0.38))
+		pill := ui.Row().Style(style.Position(style.Absolute), style.Left(14), style.Top(14), style.Align(style.Center), style.Gap(6), style.Padding(4, 11), style.Radius(999), style.Background(style.RGBA(8, 10, 9, 0.55)), style.BorderWidth(1), style.BorderColor(style.Palette.
+			Accent.Alpha(0.38)))
 		pill.Children(func() {
-			ui.Text(c, "∞").FontSize(fz(12)).FontWeight(800).TextColor(t.Accent)
-			ui.Text(c, "无限电台").FontSize(fz(11)).FontWeight(700).TextColor(t.Accent)
+			ui.Text("∞").Style(style.FontSize(fz(12)), style.FontWeight(800), style.TextColor(style.RGBA(247, 241, 228, 0.95)))
+			ui.Text("无限电台").Style(style.FontSize(fz(11)), style.FontWeight(700), style.TextColor(style.RGBA(247, 241, 228, 0.92)))
 			if active && busy {
-				ui.Text(c, "正在续歌…").FontSize(fz(10.5)).TextColor(heroMuted)
+				ui.Text("正在续歌…").Style(style.FontSize(fz(10.5)), style.TextColor(style.RGBA(247, 241, 228, 0.64)))
 			}
 		})
 	})
@@ -281,44 +328,44 @@ func (a *App) homeRadioCard(c *ui.Context) ui.Element {
 // glows from the middle into the theme's black (dark) or white (light) ground.
 // The infinity mark is a vector icon, not a font glyph, so it stays crisp and
 // matches the navigation icon. On air, the current track's cover takes over.
-func (a *App) radioIdleCover(c *ui.Context, iconSize float32) ui.Element {
+func (a *App) radioIdleCover(iconSize float32) ui.Element {
+	c := ui.Current()
 	t := c.Theme()
-	ground := ui.Hex("#f7f1e4")
-	if a.appearance(c) {
-		ground = ui.Hex("#080b09")
+	ground := style.Hex("#f7f1e4")
+	if a.appearance() {
+		ground = style.Hex("#080b09")
 	}
-	sleeve := ui.Box(c).Fill().Center().Label("无限电台封面")
-	sleeve.RadialGradient(ui.RadialGradient{
+	sleeve := ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Label("无限电台封面")
+	sleeve.Style(ui.GradientFill(ui.RadialGradient{
 		Stops: []ui.GradientStop{
-			{Color: t.Accent, At: 0},
+			{Color: style.Palette.Accent, At: 0},
 			{Color: t.Accent.Mix(ground, 0.55), At: 0.5},
 			{Color: ground, At: 1},
 		},
 		Oklab: true,
-	})
+	}))
 	sleeve.Children(func() {
-		ui.Icon(c, Icons["guess"]).FontSize(iconSize).TextColor(t.AccentText).
-			AlignSelf(ui.Center)
+		ui.Icon(Icons["guess"]).Style(style.FontSize(iconSize), style.TextColor(style.Palette.AccentText), style.AlignSelf(style.Center))
 	})
 	return sleeve
 }
 
-func (a *App) homeNewSongs(c *ui.Context, st *homeState) ui.Element {
-	t := c.Theme()
-	panel := ui.Column(c).Grow(1).Basis(0).MinWidth(340).Height(248).
-		Padding(14).Radius(16).Background(t.Surface).Border(1, t.Border)
+func (a *App) homeNewSongs(st *homeState) ui.Element {
+	panel := ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(340), style.Height(248), style.Padding(14), style.Radius(16), style.Background(style.Palette.
+		Surface), style.BorderWidth(1), style.BorderColor(style.Palette.
+		Border))
 	panel.Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Column(c).Grow(1).Gap(0).Children(func() {
-				ui.Text(c, "新歌速递").FontSize(fz(15)).FontWeight(800)
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Gap(0)).Children(func() {
+				ui.Text("新歌速递").Style(style.FontSize(fz(15)), style.FontWeight(800))
 			})
 			if len(st.newsong) > 0 {
-				linkButton(c, "播放全部", func() { a.playListNow(st.newsong, 0) })
+				linkButton("播放全部", func() { a.playListNow(st.newsong, 0) })
 			}
 		})
-		ui.Box(c).FillWidth().Height(1).Margin(8, 0, 4, 0).Background(t.Border.Alpha(0.7))
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Margin(8, 0, 4, 0), style.Background(style.Palette.Border.Alpha(0.7)))
 		if st.loading && len(st.newsong) == 0 {
-			ui.Column(c).FillWidth().Grow(1).Center().Children(func() { ui.Spinner(c) })
+			ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() { ui.Spinner() })
 			return
 		}
 		if len(st.newsong) == 0 {
@@ -326,63 +373,63 @@ func (a *App) homeNewSongs(c *ui.Context, st *homeState) ui.Element {
 			if msg == "" {
 				msg = "暂时没有新歌"
 			}
-			ui.Column(c).FillWidth().Grow(1).Center().Children(func() {
-				ui.Text(c, msg).FontSize(fz(12)).TextColor(t.TextMuted)
+			ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Text(msg).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted))
 			})
 			return
 		}
 		for i := 0; i < len(st.newsong) && i < 5; i++ {
-			a.compactSongRow(c, st.newsong, i)
+			a.compactSongRow(st.newsong, i)
 		}
 	})
 	return panel
 }
 
-func (a *App) homeRecommendations(c *ui.Context, st *homeState) ui.Element {
+func (a *App) homeRecommendations(st *homeState) ui.Element {
 	if st.loading && len(st.recs) == 0 {
-		return ui.Column(c).FillWidth().Gap(10).Children(func() {
-			sectionHeader(c, "推荐歌单", nil)
-			ui.Row(c).FillWidth().Center().Padding(28).Children(func() { ui.Spinner(c) })
+		return ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+			sectionHeader("推荐歌单", nil)
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(28)).Children(func() { ui.Spinner() })
 		})
 	}
 	if len(st.recs) == 0 {
 		if st.err != "" {
-			return ui.Column(c).FillWidth().Gap(10).Children(func() {
-				sectionHeader(c, "推荐歌单", nil)
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-					ui.Text(c, st.err).FontSize(fz(12.5)).TextColor(c.Theme().TextMuted).Grow(1)
-					plainBtn(c, "重试", func() { st.loaded, st.loading = false, false })
+			return ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+				sectionHeader("推荐歌单", nil)
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+					ui.Text(st.err).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted), style.Grow(1))
+					plainBtn("重试", func() { st.loaded, st.loading = false, false })
 				})
 			})
 		}
 		return ui.Element{}
 	}
-	return ui.Column(c).FillWidth().Gap(12).Children(func() {
-		sectionHeader(c, "推荐歌单", nil)
-		a.playlistGridWidth(c, a.contentWidth(c, homePagePad), st.recs)
+	return ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+		sectionHeader("推荐歌单", nil)
+		a.playlistGrid(st.recs)
 	})
 }
 
-func (a *App) homeAI(c *ui.Context, st *homeState) ui.Element {
+func (a *App) homeAI(st *homeState) ui.Element {
 	if st.aiErr != "" {
-		return ui.Column(c).FillWidth().Gap(10).Children(func() {
-			sectionHeader(c, "AI 歌单", func() {
-				linkButton(c, "重试", func() { a.loadHomeAI(1) })
+		return ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+			sectionHeader("AI 歌单", func() {
+				linkButton("重试", func() { a.loadHomeAI(1) })
 			})
-			ui.Text(c, st.aiErr).FontSize(fz(12.5)).TextColor(c.Theme().TextMuted)
+			ui.Text(st.aiErr).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
 		})
 	}
 	if !st.aiLoaded && !st.aiBusy {
 		return ui.Element{}
 	}
-	return ui.Column(c).FillWidth().Gap(12).Children(func() {
-		sectionHeader(c, "AI 歌单", func() {
+	return ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+		sectionHeader("AI 歌单", func() {
 			label := "换一批"
 			if st.aiBusy {
 				label = "生成中…"
 			}
 			if !st.aiBusy {
-				linkButton(c, label, func() {
+				linkButton(label, func() {
 					page := st.aiPage + 1
 					if !st.aiMore {
 						page = 1
@@ -392,33 +439,33 @@ func (a *App) homeAI(c *ui.Context, st *homeState) ui.Element {
 			}
 		})
 		if st.aiBusy && len(st.ai) == 0 {
-			ui.Row(c).FillWidth().Center().Padding(28).Children(func() { ui.Spinner(c) })
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(28)).Children(func() { ui.Spinner() })
 			return
 		}
 		if len(st.ai) == 0 {
-			ui.Text(c, "AI 暂时没有生成内容").FontSize(fz(12.5)).TextColor(c.Theme().TextMuted).Padding(16)
+			ui.Text("AI 暂时没有生成内容").Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted), style.Padding(16))
 			return
 		}
-		a.playlistGridWidth(c, a.contentWidth(c, homePagePad), st.ai)
+		a.playlistGrid(st.ai)
 	})
 }
 
-func (a *App) homeToplists(c *ui.Context, st *homeState) ui.Element {
+func (a *App) homeToplists(st *homeState) ui.Element {
 	if st.topErr != "" {
-		return ui.Column(c).FillWidth().Gap(10).Children(func() {
-			sectionHeader(c, "排行榜", func() {
-				linkButton(c, "重试", func() {
+		return ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+			sectionHeader("排行榜", func() {
+				linkButton("重试", func() {
 					st.topErr = ""
 					st.loaded, st.loading = false, false
 				})
 			})
-			ui.Text(c, st.topErr).FontSize(fz(12.5)).TextColor(c.Theme().TextMuted)
+			ui.Text(st.topErr).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
 		})
 	}
 	if st.topBusy && len(st.topGroups) == 0 {
-		return ui.Column(c).FillWidth().Gap(10).Children(func() {
-			sectionHeader(c, "排行榜", nil)
-			ui.Row(c).FillWidth().Center().Padding(28).Children(func() { ui.Spinner(c) })
+		return ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+			sectionHeader("排行榜", nil)
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(28)).Children(func() { ui.Spinner() })
 		})
 	}
 	if len(st.topGroups) == 0 {
@@ -427,31 +474,29 @@ func (a *App) homeToplists(c *ui.Context, st *homeState) ui.Element {
 	if st.topGroup < 0 || st.topGroup >= len(st.topGroups) {
 		st.topGroup = 0
 	}
-	return ui.Column(c).FillWidth().Gap(12).Children(func() {
-		sectionHeader(c, "排行榜", func() {
-			ui.Row(c).Wrap().Gap(6).Children(func() {
+	return ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+		sectionHeader("排行榜", func() {
+			ui.Row().Style(style.Wrap(true), style.Gap(6)).Children(func() {
 				for i, g := range st.topGroups {
 					idx := i
 					label := g.Name
 					if label == "" {
 						label = "分类"
 					}
-					b := ui.ButtonBase(c).Padding(4, 10).Radius(999)
+					b := ui.ButtonBase().Style(style.Padding(4, 10), style.Radius(999), style.Hover(style.Background(style.Palette.SurfaceHover)))
 					b.Children(func() {
-						ui.Text(c, label).FontSize(fz(11.5))
+						ui.Text(label).Style(style.FontSize(fz(11.5)))
 					})
 					if i == st.topGroup {
-						b.Background(c.Theme().Accent.Alpha(0.14))
-					} else if b.Hovered() {
-						b.Background(c.Theme().SurfaceHover)
+						b.Style(style.Background(style.Palette.Accent.Alpha(0.14)))
 					}
-					if b.Clicked() {
+					b.OnClick(func() {
 						st.topGroup = idx
-					}
+					})
 				}
 			})
 		})
-		a.toplistGridWidth(c, a.contentWidth(c, homePagePad), st.topGroups[st.topGroup].Toplists)
+		a.toplistGrid(st.topGroups[st.topGroup].Toplists)
 	})
 }
 
@@ -568,38 +613,35 @@ func (a *App) loadHomeAI(page int) {
 // startRadioFromUI 统一处理首页与电台页的开台入口：收起可编辑队列，
 // 开台本身由 player 维护，离开页面不会停。
 func (a *App) startRadioFromUI(autoplay bool) {
-	a.queueOpen = false
+	a.queueOpen.Set(false)
 	a.Conf.Set("Window.QueueOpen", false)
 	a.PL.StartRadio(autoplay)
 }
 
 // compactSongRow 是新歌速递的紧凑行（无封面）。
-func (a *App) compactSongRow(c *ui.Context, songs []player.Song, i int) {
-	t := c.Theme()
+func (a *App) compactSongRow(songs []player.Song, i int) {
 	s := songs[i]
 	loved := a.PL.IsLoved(s.Mid)
-	row := ui.Row(c).FillWidth().Height(34).PaddingX(4).Gap(10).AlignItems(ui.Center).Radius(7).
-		Transition(hoverFade)
+	row := ui.Row().Style(style.Width(style.Fill), style.Height(34), style.Padding(0, 4, 0, 4), style.Gap(10), style.Align(style.Center), style.Radius(7), hoverFade)
 	row.Children(func() {
-		col := t.TextMuted
+		col := style.Palette.TextMuted
 		if i == 0 {
-			col = t.Accent
+			col = style.Palette.Accent
 		}
-		ui.Textf(c, "%02d", i+1).Font("monospace").FontSize(fz(10)).
-			FontWeight(700).TextColor(col).Width(22)
-		ui.Text(c, s.DisplayName()).FontSize(fz(12.5)).FontWeight(600).
-			SingleLine().Ellipsis("…").Grow(1)
-		ui.Text(c, s.Artists).FontSize(fz(10.5)).TextColor(t.TextMuted).
-			SingleLine().Ellipsis("…").Width(108).TextAlign(ui.End)
+		ui.Textf("%02d", i+1).Style(style.Font("monospace"), style.FontSize(fz(10)), style.FontWeight(700), style.TextColor(col), style.Width(22))
+		ui.Text(s.DisplayName()).Style(style.FontSize(fz(12.5)), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1))
+		ui.Text(s.Artists).Style(style.FontSize(fz(10.5)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.Width(108), style.TextAlign(style.End))
 	})
-	if row.Hovered() {
-		row.Background(t.SurfaceHover)
-	}
-	if row.DoubleClicked() {
-		a.playListNow(songs, i)
-	}
+	row.Style(style.Hover(style.Background(style.Palette.SurfaceHover)))
+	key := songClickKey(s, i)
+	row.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress && ev.Button == 0 {
+			a.rowPressed(key, func() { a.playListNow(songs, i) })
+		}
+	})
 	row.ContextMenu(func(m *ui.Menu) {
-		a.songContextMenu(c, m, s, loved, i)
+		// 首页新歌速递不在评论入口的页面范围内：来源留空，菜单不出「评论」。
+		a.songContextMenu(m, s, loved, i, "")
 	})
 }
 
@@ -620,105 +662,72 @@ func (a *App) openPlaylistAndPlay(id int64) {
 // homePagePad 是首页内容区的左右内边距。
 const homePagePad = 28
 
-// contentWidth 返回页面内容区在左右内边距之内可用的宽度。
-//
-// ui.Context.Size 给的是窗口内容尺寸，不随队列停靠栏收缩；停靠栏打开时
-// 路由区实际少了 queueDockW，网格必须按收缩后的宽度重新分列，否则卡宽
-// 仍按整窗计算，首行会少一张卡、右侧留下一条空带。
-func (a *App) contentWidth(c *ui.Context, pad float32) float32 {
-	w, _ := c.Size()
-	if a.queueOpen && !a.npOpen {
-		w -= queueDockW
-	}
-	if w < 2*pad {
-		return 0
-	}
-	return w - 2*pad
-}
-
-// playlistGrid 是歌单卡片的自适应换行网格。
-//
-// 列数只由最小卡宽决定，卡宽再按整行铺满的结果统一放大；末行数量不足时
-// 仍沿用同一宽度，不会被 flex 拉宽。标题区与元信息区固定高度，单行标题
-// 不会把同排卡片的后续内容顶歪。
-func (a *App) playlistGrid(c *ui.Context, lists []backend.SonglistSummary, cardMenu ...func(m *ui.Menu, pl backend.SonglistSummary)) {
-	a.playlistGridWidth(c, a.contentWidth(c, 24), lists, cardMenu...)
-}
-
-// playlistGridWidth 按调用方页面内容区的实际宽度排歌单卡片。
-func (a *App) playlistGridWidth(c *ui.Context, width float32, lists []backend.SonglistSummary, cardMenu ...func(m *ui.Menu, pl backend.SonglistSummary)) {
-	cardWidth := playlistGridCardWidth(width)
-	ui.Row(c).FillWidth().Wrap().GapX(playlistGridGapX).GapY(24).AlignItems(ui.Start).Children(func() {
+// playlistGrid 是歌单卡片的自适应网格。标题区与元信息区固定高度，单行
+// 标题不会把同排卡片的后续内容顶歪。
+func (a *App) playlistGrid(lists []backend.SonglistSummary, cardMenu ...func(m *ui.Menu, pl backend.SonglistSummary)) {
+	responsiveGrid(playlistCardMinW, playlistGridGapX, playlistGridGapY, func() {
 		for i := range lists {
-			a.playlistCard(c, cardWidth, lists[i], cardMenu...)
+			a.playlistCard(lists[i], cardMenu...)
 		}
 	})
 }
 
-// playlistCardWidth 是歌单卡片的最小宽度，也是决定列数的基准。
-//
-// 网格卡片必须跨行保持同宽；如果让最后一行继续 Grow，末行只有两三张时
-// 会把卡片拉宽，看起来就像“后面几张突然变大”。因此这里只用来定列数，
-// 实际卡宽由 playlistGridCardWidth 在整行内均分剩余空间得到。
-const playlistCardWidth = 172
-
-const playlistGridGapX = 18
-
-// playlistGridCardWidth 返回在 width 内铺满一整行的统一卡宽。
-//
-// 列数与固定卡宽换行时相同，余下的宽度均分给每一列，所以宽窗口不会再在
-// 右侧留下接近一张卡的空洞；所有行（包括末行）都只使用这一个宽度。
-func playlistGridCardWidth(width float32) float32 {
-	if width <= 0 {
-		return playlistCardWidth
-	}
-	cols := int((width + playlistGridGapX) / (playlistCardWidth + playlistGridGapX))
-	if cols < 1 {
-		cols = 1
-	}
-	return (width - float32(cols-1)*playlistGridGapX) / float32(cols)
+// responsiveGrid 用引擎原生的 auto-fill 轨道排卡片，等价 CSS 的
+// repeat(auto-fill, minmax(minW, 1fr))：列数与卡宽都在布局期由引擎按网格
+// 实际内容区算，缩放窗口、队列停靠栏开合只触发重排，不再整树重建视图；
+// auto-fill 保留空轨道，末行卡片也不会被拉宽。
+func responsiveGrid(minW, gapX, gapY float32, children func()) {
+	ui.Box().Style(
+		style.Width(style.Fill),
+		style.Columns(style.RepeatAutoFill(style.Fr(1).Min(minW))),
+		style.GapX(gapX),
+		style.GapY(gapY),
+	).Children(children)
 }
+
+// 歌单/榜单/搜索卡片网格的轨道参数：最小卡宽、列间距与行间距。列数与实际
+// 卡宽由引擎的 auto-fill Grid 在布局期算（见 responsiveGrid）：末行保留空
+// 轨道、卡片不会被拉宽，缩放窗口或开合停靠栏都只触发重排，不必重建视图。
+const (
+	playlistCardMinW = 172
+	playlistGridGapX = 18
+	playlistGridGapY = 24
+)
 
 // playlistCard 歌单卡片：封面 1:1，标题单行省略，播放次数紧贴标题下方。
 // 文字区仍用固定高度，保证同排卡片的后续内容不会被长标题顶歪。
 // cardMenu 让调用方给卡片追加右键菜单（如收藏页的「取消收藏」）。
-func (a *App) playlistCard(c *ui.Context, width float32, pl backend.SonglistSummary, cardMenu ...func(m *ui.Menu, pl backend.SonglistSummary)) {
-	t := c.Theme()
+func (a *App) playlistCard(pl backend.SonglistSummary, cardMenu ...func(m *ui.Menu, pl backend.SonglistSummary)) {
 	art := a.Covers.Get(pl.Picurl, a.invalidate)
-	card := ui.Column(c).Width(width).Shrink(0).Gap(5).Label(pl.Title)
+	card := ui.Column().Style(style.NoShrink(true), style.Gap(5)).Label(pl.Title)
 	card.Children(func() {
-		box := ui.Box(c).FillWidth().AspectRatio(1).Clip().Radius(10).Background(t.SurfaceHover).
-			Transition(hoverFade)
+		box := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Overflow(style.Clip), style.Radius(10), style.Background(style.Palette.SurfaceHover), hoverFade)
 		box.Children(func() {
 			if art != nil {
-				ui.Image(c, art).Fill().Fit(ui.Cover)
+				ui.Image(art).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
 			} else {
-				ui.Box(c).Fill().Center().Children(func() {
-					ui.Icon(c, Icons["note"]).FontSize(fz(34)).TextColor(t.TextMuted).AlignSelf(ui.Center)
+				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					ui.Icon(Icons["note"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
 				})
 			}
 			// 悬停播放按钮
-			play := ui.Box(c).Absolute().Bottom(8).Right(8).Size(34, 34).Radius(17).
-				Background(ui.RGBA(0, 0, 0, 0.55)).Center()
+			play := ui.Box().Style(style.Position(style.Absolute), style.Bottom(8), style.Right(8), style.Radius(17), style.Background(style.RGBA(0, 0, 0, 0.55)), style.Align(style.Center), style.Justify(style.Center)).Style(style.Width(34), style.Height(34))
+
 			// 悬停淡入而不是硬切（主项目 .card:hover .art .play 同一件事）。
-			vis := float32(0)
-			if box.Hovered() {
-				vis = 1
-			}
-			play.Opacity(play.Animate("hover", vis, 160*time.Millisecond))
+			play.Style(style.Opacity(0), style.Hover(style.Opacity(1)), ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}}))
 			play.Children(func() {
-				ui.Icon(c, Icons["play"]).FontSize(fz(16)).TextColor(ui.Hex("#ffffff")).AlignSelf(ui.Center)
+				ui.Icon(Icons["play"]).Style(style.FontSize(fz(16)), style.TextColor(style.Hex("#ffffff")), style.AlignSelf(style.Center))
 			})
-			if play.Clicked() {
+			play.OnClick(func() {
 				a.openPlaylistAndPlay(pl.ID)
-			}
+			})
 		})
-		ui.Box(c).FillWidth().Height(fz(18)).Children(func() {
-			ui.Text(c, pl.Title).FontSize(fz(12.5)).SingleLine().Ellipsis("…")
+		ui.Box().Style(style.Width(style.Fill), style.Height(fz(18))).Children(func() {
+			ui.Text(pl.Title).Style(style.FontSize(fz(12.5)), style.SingleLine(true), style.Ellipsis("…"))
 		})
 		sub := compactNumber(pl.Listennum) + " 次播放"
-		ui.Box(c).FillWidth().Height(fz(16)).Children(func() {
-			ui.Text(c, sub).FontSize(fz(11)).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+		ui.Box().Style(style.Width(style.Fill), style.Height(fz(16))).Children(func() {
+			ui.Text(sub).Style(style.FontSize(fz(11)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
 		})
 	})
 	if len(cardMenu) > 0 && cardMenu[0] != nil {
@@ -726,76 +735,77 @@ func (a *App) playlistCard(c *ui.Context, width float32, pl backend.SonglistSumm
 			cardMenu[0](m, pl)
 		})
 	}
-	if card.Clicked() {
+	card.OnClick(func() {
 		a.Router.Push("/playlist/" + strconv.FormatInt(pl.ID, 10))
-	}
+	})
 }
 
 // ===== 我喜欢 / 每日 30 首 =====
 
-func (a *App) likedView(c *ui.Context) {
-	t := c.Theme()
+func (a *App) likedView() {
 	liked := a.PL.LikedCache()
 	st := &a.liked
+	st.source = "我喜欢"
 	if len(liked) > 0 {
 		st.songs = liked
 	}
-	root := a.pageEnter(c, ui.Box(c).Fill())
+	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
 	root.Children(func() {
 		// 浮钮先建：点击落在本帧时，后面的 List 才能在同一帧消费滚动请求。
 		if a.PL.LoggedIn() && len(liked) > 0 {
 			idx := a.songRowIndex(st.songs)
 			first, _ := st.list.Visible()
-			a.songListActions(c, idx, first <= 0,
-				func() { a.scrollSongListToRow(c, st, idx) },
-				func() { a.scrollSongListToTop(c, st) })
+			a.songListActions(idx, first <= 0,
+				func() { a.scrollSongListToRow(st, idx) },
+				func() { a.scrollSongListToTop(st) })
 		}
-		ui.Column(c).Fill().Padding(20, 24, 24, 24).Gap(14).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-				ui.Text(c, "我喜欢").FontSize(fz(24)).FontWeight(800)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Text("我喜欢").Style(style.FontSize(fz(24)), style.FontWeight(800))
 				if n := a.PL.LikedTotal(); n > 0 {
-					ui.Textf(c, "%d 首", n).FontSize(fz(13)).TextColor(t.TextMuted)
+					ui.Textf("%d 首", n).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
 				}
 			})
 			if !a.PL.LoggedIn() {
-				ui.Column(c).FillWidth().Center().Gap(10).Padding(48).Children(func() {
-					ui.Text(c, "登录后同步你收藏的音乐").FontSize(fz(13)).TextColor(t.TextMuted)
-					plainBtn(c, "去登录", func() { a.Router.Push("/login") })
+				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(48)).Children(func() {
+					ui.Text("登录后同步你收藏的音乐").Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+					plainBtn("去登录", func() { a.Router.Push("/login") })
 				})
 				return
 			}
 			if len(liked) == 0 {
-				ui.Column(c).FillWidth().Center().Padding(48).Children(func() {
-					ui.Spinner(c)
+				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() {
+					ui.Spinner()
 				})
 				return
 			}
 			a.enableSongReorder(st, func(rows []int, to int) { a.reorderLiked(st, rows, to) })
-			a.songList(c, st, nil, func(i int) { a.playListNow(st.songs, i) })
+			a.songList(st, nil, func(i int) { a.playFrom(st.songs, i, st.source) })
 		})
 	})
 }
 
-func (a *App) dailyView(c *ui.Context) {
+func (a *App) dailyView() {
 	st := &a.daily
+	st.source = "每日 30 首"
 	a.ensureDaily()
-	a.pageEnter(c, ui.Column(c).Fill().Padding(20, 24, 24, 24).Gap(14)).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-			ui.Text(c, "每日 30 首").FontSize(fz(24)).FontWeight(800)
-			ui.Spacer(c)
+	a.pageEnter(ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14))).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+			ui.Text("每日 30 首").Style(style.FontSize(fz(24)), style.FontWeight(800))
+			ui.Spacer()
 			if len(st.songs) > 0 {
-				primaryBtn(c, "播放全部", func() { a.playListNow(st.songs, 0) })
+				primaryBtn("播放全部", func() { a.playFrom(st.songs, 0, st.source) })
 			}
 		})
 		if st.err != "" {
-			ui.Text(c, st.err).FontSize(fz(13)).TextColor(c.Theme().TextMuted).Padding(24)
+			ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(24))
 			return
 		}
 		if len(st.songs) == 0 {
-			ui.Column(c).FillWidth().Center().Padding(48).Children(func() { ui.Spinner(c) })
+			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
 			return
 		}
-		a.songList(c, st, nil, func(i int) { a.playListNow(st.songs, i) })
+		a.songList(st, nil, func(i int) { a.playFrom(st.songs, i, st.source) })
 	})
 }
 
@@ -830,15 +840,21 @@ type guessState struct {
 // guessView 是猜你喜欢无限电台的主舞台。电台状态在 player 里，页面只读：
 // 离开再回来不会重开一轮；「换一批」是唯一主动换歌的入口，已播的歌可以
 // 用「上一首」回听。
-func (a *App) guessView(c *ui.Context) {
+func (a *App) guessView() {
 	st := &a.guess
 	if !st.autoStarted {
 		st.autoStarted = true
-		if !a.PL.RadioActive() && !a.PL.RadioLoading() {
-			a.startRadioFromUI(true)
-		}
+		// 自动开台要写 queueOpen 信号（startRadioFromUI）。在视图体里写
+		// 信号会让正在建的这个视图自己再醒一次，mygo 也会报「在组件体 /
+		// memo / effect 运行中写信号」。挪进定时器：它与事件处理器同一
+		// 口径（untracked、可以写），开台时机仍然只差一帧。
+		ui.Current().After(0, func() {
+			if !a.PL.RadioActive() && !a.PL.RadioLoading() {
+				a.startRadioFromUI(true)
+			}
+		})
 	}
-	t := c.Theme()
+
 	cur, hasCur := a.PL.Current()
 	active := a.PL.RadioActive()
 	busy := a.PL.RadioLoading()
@@ -848,31 +864,30 @@ func (a *App) guessView(c *ui.Context) {
 	}
 	art := a.Covers.Get(artURL, a.invalidate)
 
-	a.pageEnter(c, ui.Column(c).Fill().Padding(28, 32, 32, 32).Gap(18).AlignItems(ui.Center)).Children(func() {
-		ui.Row(c).FillWidth().MaxWidth(680).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, "∞").FontSize(fz(17)).FontWeight(800).TextColor(t.Accent)
-			ui.Text(c, "无限电台").FontSize(fz(15)).FontWeight(800).TextColor(t.Accent)
-			ui.Spacer(c)
+	a.pageEnter(ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(28, 32, 32, 32), style.Gap(18), style.Align(style.Center))).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.MaxWidth(680), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Text("∞").Style(style.FontSize(fz(17)), style.FontWeight(800), style.TextColor(style.Palette.Accent))
+			ui.Text("无限电台").Style(style.FontSize(fz(15)), style.FontWeight(800), style.TextColor(style.Palette.Accent))
+			ui.Spacer()
 			if busy {
-				ui.Text(c, "正在续上下一轮…").FontSize(fz(11.5)).TextColor(t.TextMuted)
+				ui.Text("正在续上下一轮…").Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted))
 			} else if active {
-				ui.Text(c, "自动续批 · 可回听上一首").FontSize(fz(11.5)).TextColor(t.TextMuted)
+				ui.Text("自动续批 · 可回听上一首").Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted))
 			}
 		})
 
-		ui.Spacer(c)
-		stage := ui.Column(c).Width(520).MaxWidth(640).AlignItems(ui.Center).Gap(14)
+		ui.Spacer()
+		stage := ui.Column().Style(style.Width(520), style.MaxWidth(640), style.Align(style.Center), style.Gap(14))
 		stage.Children(func() {
-			cover := ui.Box(c).Size(252, 252).Radius(20).Clip().Background(t.SurfaceHover).
-				Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.22))
+			cover := ui.Box().Style(style.Width(252), style.Height(252)).Style(style.Radius(20), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.22)}))
 			cover.Children(func() {
 				if art != nil {
-					ui.Image(c, art).Fill().Fit(ui.Cover)
+					ui.Image(art).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
 				} else if !active {
-					a.radioIdleCover(c, fz(92))
+					a.radioIdleCover(fz(92))
 				} else {
-					ui.Box(c).Fill().Center().Children(func() {
-						ui.Text(c, "∞").FontSize(fz(92)).FontWeight(800).TextColor(t.Accent)
+					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						ui.Text("∞").Style(style.FontSize(fz(92)), style.FontWeight(800), style.TextColor(style.Palette.Accent))
 					})
 				}
 			})
@@ -891,34 +906,34 @@ func (a *App) guessView(c *ui.Context) {
 			} else if e := a.PL.RadioError(); e != "" {
 				sub = e
 			}
-			ui.Text(c, title).FontSize(fz(27)).FontWeight(800).SingleLine().Ellipsis("…")
-			ui.Text(c, sub).FontSize(fz(13)).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+			ui.Text(title).Style(style.FontSize(fz(27)), style.FontWeight(800), style.SingleLine(true), style.Ellipsis("…"))
+			ui.Text(sub).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
 
-			ui.Row(c).AlignItems(ui.Center).Gap(10).Margin(4, 0, 0, 0).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Margin(4, 0, 0, 0)).Children(func() {
 				if !active {
-					primaryBtn(c, "开始电台", func() { a.startRadioFromUI(true) })
+					primaryBtn("开始电台", func() { a.startRadioFromUI(true) })
 				} else {
 					label := "播放"
 					if a.PL.Playing() {
 						label = "暂停"
 					}
-					primaryBtn(c, label, func() { a.PL.PlayOrPause() })
+					primaryBtn(label, func() { a.PL.PlayOrPause() })
 					if a.PL.CanPrev() {
-						plainBtn(c, "上一首", func() { a.PL.Prev() })
+						plainBtn("上一首", func() { a.PL.Prev() })
 					}
-					plainBtn(c, "下一首", func() { a.PL.Next(false) })
+					plainBtn("下一首", func() { a.PL.Next(false) })
 					if hasCur {
 						love := "收藏"
 						if a.PL.IsLoved(cur.Mid) {
 							love = "已收藏"
 						}
-						plainBtn(c, love, func() { a.PL.ToggleLove(cur) })
+						plainBtn(love, func() { a.PL.ToggleLove(cur) })
 					}
 				}
-				plainBtn(c, "换一批", func() { a.startRadioFromUI(true) })
+				plainBtn("换一批", func() { a.startRadioFromUI(true) })
 			})
 		})
-		ui.Spacer(c)
+		ui.Spacer()
 	})
 }
 
@@ -942,7 +957,12 @@ type playlistState struct {
 	// prefetchTried 本轮加载已尝试过后台补齐：失败也不重试，退回滚动翻页。
 	prefetchTried bool
 	list          songListState
-	scroll        ui.ScrollState
+	scroll        *ui.ScrollState
+	// listRect/scrollRect 是上一帧布局里内层列表与外层滚动视口的窗口盒：
+	// 「定位到正在播放」用它直接算目标偏移，给持久 ScrollState 做缓动。
+	listRect   ui.Rect
+	scrollRect ui.Rect
+	scrollAnim listScrollAnim
 	// reveal/revealRow 是「定位到正在播放」的一次性请求。整页滚动由外层
 	// Scroll 接管，内层 List 自己不会滚，所以只能让目标行在下一趟 build 时
 	// 调 ScrollIntoView；发完即清，否则用户再也滚不开这一行。
@@ -950,49 +970,82 @@ type playlistState struct {
 	revealRow int
 }
 
-func (a *App) playlistView(c *ui.Context, id int64) {
+func (a *App) playlistView(id int64) {
 	if a.playlist == nil {
 		a.playlist = map[int64]*playlistState{}
 	}
 	st := getOrCreatePage(a.playlist, &a.playlistRec, id, func() *playlistState { return &playlistState{} })
 	a.ensurePlaylist(st, id)
-	t := c.Theme()
+	// 歌单页的右键菜单带「评论」，浮窗顶部的播放来源也从这里取。
+	st.list.source = pageSource("歌单", st.info.Title)
 
-	root := a.pageEnter(c, ui.Box(c).Fill())
+	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
 	root.Children(func() {
 		// 浮钮先建：点击落在本帧时，后面铺开的行才能在同一帧挂上
 		// ScrollIntoView 请求。
 		if st.err == "" && st.info.Title != "" && len(st.songs) > 0 {
 			idx := a.songRowIndex(st.songs)
-			a.songListActions(c, idx, st.scroll.Y <= 1,
+			// 滚动状态懒建：这一段先于下面的 ScrollView 跑，首次进入本页时
+			// st.scroll 还是 nil。
+			sc := scrollState(&st.scroll)
+			a.advanceScrollTo(&st.scrollAnim, sc)
+			a.songListActions(idx, ui.Untrack(func() bool { return sc.Y() <= 1 }),
 				func() {
-					if idx >= 0 {
-						st.reveal, st.revealRow = true, idx
+					if idx < 0 {
+						return
 					}
+					// ScrollIntoView 的平滑动画挂在当帧的滚动容器节点上，
+					// 视图重建就丢了；算好目标偏移，交给持久 ScrollState。
+					if st.listRect.H > 0 && st.scrollRect.H > 0 {
+						rowY := st.listRect.Y + float32(idx)*songRowHeight
+						to := sc.Y() + rowY - st.scrollRect.Y - (st.scrollRect.H-songRowHeight)/2
+						if to < 0 {
+							to = 0
+						}
+						if max := sc.MaxY(); max > 0 && to > max {
+							to = max
+						}
+						st.scrollAnim = listScrollAnim{active: true, from: float64(sc.Y()), to: float64(to), start: ui.Current().Now()}
+						a.animationFrame()
+						return
+					}
+					st.reveal, st.revealRow = true, idx
 				},
-				func() { st.scroll.ScrollTo(0, 0, ui.Smooth) })
+				func() {
+					st.scrollAnim = listScrollAnim{active: true, from: float64(sc.Y()), to: 0, start: ui.Current().Now()}
+					a.animationFrame()
+				})
 		}
-		ui.Scroll(c).Fill().Padding(20, 24, 24, 24).Gap(16).TrackScroll(&st.scroll).Children(func() {
+		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(16)).TrackScroll(scrollState(&st.scroll))
+		ui.Effect(func() {
+			sv.Size().Get()
+			ui.Current().Size().Get()
+			if b := sv.Bounds(); b.H > 0 {
+				st.scrollRect = b
+				st.list.viewport = b.H
+			}
+		})
+		sv.Children(func() {
 			if st.err != "" {
-				ui.Text(c, st.err).FontSize(fz(13)).TextColor(t.TextMuted)
+				ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
 				return
 			}
 			if st.info.Title == "" {
-				ui.Column(c).FillWidth().Center().Padding(48).Children(func() { ui.Spinner(c) })
+				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
 				return
 			}
 			// 头部
 			art := a.Covers.Get(st.info.Picurl, a.invalidate)
-			ui.Row(c).FillWidth().Gap(20).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Center)).Children(func() {
 				if art != nil {
-					ui.Image(c, art).Size(168, 168).Fit(ui.Cover).Radius(14)
+					ui.Image(art).Fit(ui.Cover).Style(style.Width(168), style.Height(168)).Style(style.Radius(14))
 				} else {
-					ui.Box(c).Size(168, 168).Radius(14).Background(t.SurfaceHover).Center().Children(func() {
-						ui.Icon(c, Icons["note"]).FontSize(fz(48)).TextColor(t.TextMuted).AlignSelf(ui.Center)
+					ui.Box().Style(style.Width(168), style.Height(168)).Style(style.Radius(14), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						ui.Icon(Icons["note"]).Style(style.FontSize(fz(48)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
 					})
 				}
-				ui.Column(c).Grow(1).Gap(8).Children(func() {
-					ui.Text(c, st.info.Title).FontSize(fz(26)).FontWeight(800).MaxLines(2).Ellipsis("…")
+				ui.Column().Style(style.Grow(1), style.Gap(8)).Children(func() {
+					ui.Text(st.info.Title).Style(style.FontSize(fz(26)), style.FontWeight(800), style.MaxLines(2), style.Ellipsis("…"))
 					created := a.isCreatedPlaylist(id)
 					meta := ""
 					if !created {
@@ -1007,7 +1060,7 @@ func (a *App) playlistView(c *ui.Context, id int64) {
 						}
 						meta += strconv.FormatInt(n, 10) + " 首"
 					}
-					ui.Text(c, meta).FontSize(fz(13)).TextColor(t.TextMuted)
+					ui.Text(meta).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
 					if st.info.Desc != "" {
 						lines := 2
 						toggle := "展开"
@@ -1015,21 +1068,24 @@ func (a *App) playlistView(c *ui.Context, id int64) {
 							lines = 0
 							toggle = "收起"
 						}
-						body := ui.Text(c, st.info.Desc).FontSize(fz(12.5)).TextColor(t.TextMuted)
+						body := ui.Text(st.info.Desc).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
 						if lines > 0 {
-							body = body.MaxLines(lines).Ellipsis("…")
+							body = body.Style(style.MaxLines(lines), style.Ellipsis("…"))
 						}
-						linkButton(c, toggle, func() { st.expanded = !st.expanded })
+						linkButton(toggle, func() {
+							st.expanded = !st.expanded
+							a.invalidate()
+						})
 					}
-					ui.Row(c).Gap(8).Margin(4, 0, 0, 0).Children(func() {
-						primaryBtn(c, "播放全部", func() { a.playListNow(st.songs, 0) })
+					ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0)).Children(func() {
+						primaryBtn("播放全部", func() { a.playFrom(st.songs, 0, st.list.source) })
 						// 自建歌单不显示收藏按钮：收藏是收藏别人的歌单。
 						if !a.isCreatedPlaylist(id) {
 							favLabel := "收藏歌单"
 							if st.faved {
 								favLabel = "已收藏"
 							}
-							plainBtn(c, favLabel, func() { a.togglePlaylistFav(st, id) })
+							plainBtn(favLabel, func() { a.togglePlaylistFav(st, id) })
 						}
 					})
 				})
@@ -1052,17 +1108,17 @@ func (a *App) playlistView(c *ui.Context, id int64) {
 			if a.canReorderPlaylist(st, id) {
 				a.enableSongReorder(&st.list, func(rows []int, to int) { a.reorderCreatedPlaylist(st, id, rows, to) })
 			} else {
-				st.list.list.Reorder = nil
-				st.list.list.Key = nil
+				st.list.list.reorder = nil
+				st.list.list.key = nil
 			}
 			// 只有自建歌单才有「从歌单删除」；非自建歌单传 nil，菜单不会
 			// 因为空追加项多出一条分隔线。
 			var extraMenu func(m *ui.Menu, s player.Song, row int)
 			if a.isCreatedPlaylist(id) {
 				extraMenu = func(m *ui.Menu, s player.Song, row int) {
-					if m.Item("从歌单删除").Chosen() {
+					m.Item("从歌单删除").OnClick(func() {
 						a.deleteFromPlaylist(st, row, s)
-					}
+					})
 				}
 			}
 			// 打开页面时用户歌单可能还没同步上来（冷启动直接进歌单页），
@@ -1071,21 +1127,62 @@ func (a *App) playlistView(c *ui.Context, id int64) {
 				st.prefetching, st.prefetchTried = true, true
 				go a.prefetchPlaylistPages(st, id, st.page+1)
 			}
-			ui.List(c, &st.list.list, len(st.songs), func(i int) {
-				row := a.songRow(c, &st.list, i, func(i int) { a.playListNow(st.songs, i) }, extraMenu)
-				if i == reveal {
-					row.ScrollIntoView(ui.ScrollIntoViewOptions{
-						Block:     ui.ScrollCenter,
-						Animation: &ui.Smooth,
-					})
+			songsKey := func(s player.Song) string {
+				if s.Mid != "" {
+					return s.Mid
 				}
-			}).FillWidth().Padding(0, 0, 24, 0)
+				return fmt.Sprint(s.SongID, "/", s.SongType)
+			}
+			lst := ui.List(st.songs, songsKey, func(s player.Song, r ui.ListRow) {
+				// 行函数构造时只读一次行号：列表本身负责行的复用，这里
+				// 不需要订阅索引信号，用 Untrack 标明是故意的。
+				idx := ui.Untrack(func() int { return r.Index() })
+				row := a.songRow(&st.list, idx, nil, extraMenu)
+				// The row keeps the press on the list's own row node, so the
+				// list still hears the click and the double click. Pairing the
+				// two clicks by time survives a rebuild between them.
+				el := r.Element()
+				el.OnPointer(func(ev ui.PointerEvent) {
+					if ev.Kind == ui.PointerPress && ev.Button == 0 {
+						a.rowPressed(songClickKey(s, idx), func() { a.playFrom(st.songs, idx, st.list.source) })
+					}
+				})
+				a.keepPress(el)
+				if idx == reveal {
+					row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: style.Center, Animation: &ui.Smooth})
+				}
+			})
+			lst.OnActivate(func(s player.Song) {
+				if a.rowActivatedRecently() {
+					return
+				}
+				for i := range st.songs {
+					if st.songs[i].Mid == s.Mid && st.songs[i].SongID == s.SongID {
+						a.playFrom(st.songs, i, st.list.source)
+						return
+					}
+				}
+			})
+			lst.Style(style.Width(style.Fill), style.Padding(0, 0, 24, 0)).RowHeight(songRowHeight).TrackScroll(st.list.list.state())
+			if st.list.list.reorder != nil {
+				lst.Reorder(st.list.list.reorder)
+			}
+			ui.Effect(func() {
+				lst.Size().Get()
+				if b := lst.Bounds(); b.H > 0 {
+					st.listRect = b
+				}
+			})
 			if st.loadingMore {
-				ui.Row(c).FillWidth().Center().Padding(14).Children(func() { ui.Spinner(c) })
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(14)).Children(func() { ui.Spinner() })
 			}
 
-			// 接近底部：翻页（自建歌单后台补齐期间不重复拉）
-			if st.hasMore && !st.loadingMore && !st.prefetching && st.scroll.MaxY > 0 && st.scroll.Y >= st.scroll.MaxY-300 {
+			// 接近底部：翻页（自建歌单后台补齐期间不重复拉）。滚动位置
+			// 在这里读一次就够（重建会再读），Untrack 说明是故意的。
+			if st.hasMore && !st.loadingMore && !st.prefetching && ui.Untrack(func() bool {
+				max := st.scroll.MaxY()
+				return max > 0 && st.scroll.Y() >= max-300
+			}) {
 				st.loadingMore = true
 				st.page++
 				go a.loadPlaylistPage(st, id, st.page)
@@ -1273,26 +1370,30 @@ type searchTabData struct {
 	songlists   []backend.SonglistSummary
 }
 
+func (st *searchState) tabSig() *ui.Signal[int] {
+	if st.tab == nil {
+		st.tab = ui.NewSignal(0)
+	}
+	return st.tab
+}
+
 type searchState struct {
 	kw         string
 	requestSeq uint64
-	tab        int // 0 歌曲 1 歌手 2 专辑 3 歌单
-	loadedTab  int // 已触发过加载的标签；-1 表示需要重新加载
+	tab        *ui.Signal[int] // 0 歌曲 1 歌手 2 专辑 3 歌单
+	loadedTab  int             // 已触发过加载的标签；-1 表示需要重新加载
 	tabs       [searchTabCount]searchTabData
 	hot        []string
 	hotLoaded  bool
 	list       songListState
 }
 
-func (a *App) searchView(c *ui.Context, kw string) {
+func (a *App) searchView(kw string) {
 	st := &a.search
 	if kw != st.kw {
-		st.kw = kw
-		st.requestSeq++
-		st.tab = 0
-		st.loadedTab = -1
-		st.tabs = [searchTabCount]searchTabData{}
-		st.list = songListState{}
+		// The Watch in View resets this page for the new keyword before the
+		// frame that shows it; if a build wins the race, show nothing.
+		return
 	}
 	if kw == "" && !st.hotLoaded {
 		st.hotLoaded = true
@@ -1308,42 +1409,43 @@ func (a *App) searchView(c *ui.Context, kw string) {
 		}()
 	}
 
-	a.pageEnter(c, ui.Column(c).Fill().Padding(20, 24, 24, 24).Gap(14)).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-			ui.Text(c, "搜索").FontSize(fz(24)).FontWeight(800)
-			ui.Spacer(c)
-			ui.Tabs(c, &st.tab, "歌曲", "歌手", "专辑", "歌单")
+	a.pageEnter(ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14))).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+			ui.Text("搜索").Style(style.FontSize(fz(24)), style.FontWeight(800))
+			ui.Spacer()
+			ui.Tabs(st.tabSig(), "歌曲", "歌手", "专辑", "歌单")
 		})
 		if st.kw == "" {
 			// 热搜词
 			if len(st.hot) > 0 {
-				ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8)).Children(func() {
 					for _, h := range st.hot {
 						hk := h
-						chip := ui.ButtonBase(c).Padding(4, 12).Radius(999).Border(1, c.Theme().Border)
-						chip.Children(func() { ui.Text(c, hk).FontSize(fz(12.5)) })
-						if chip.Hovered() {
-							chip.Background(c.Theme().SurfaceHover)
-						}
-						if chip.Clicked() {
+						chip := ui.ButtonBase().Style(style.Padding(4, 12), style.Radius(999), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Hover(style.Background(style.Palette.SurfaceHover)))
+						chip.Children(func() { ui.Text(hk).Style(style.FontSize(fz(12.5))) })
+						chip.OnClick(func() {
 							a.openSearch(hk)
-						}
+						})
 					}
 				})
 			} else {
-				ui.Text(c, "输入关键词搜索").FontSize(fz(13)).TextColor(c.Theme().TextMuted).Padding(24)
+				ui.Text("输入关键词搜索").Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(24))
 			}
 			return
 		}
-		if st.loadedTab != st.tab {
-			st.loadedTab = st.tab
-			a.ensureSearchTab(st, st.tab)
+		// 标签信号由根 Dynamic 跟踪（app.go 里 a.search.tab），切换标签会
+		// 重建整个视图；这里只需要这一次的值挑选分支，显式 Untrack，免得
+		// 被 mygo 报成「reads a signal outside any binding」。
+		tab := ui.Untrack(func() int { return st.tabSig().Get() })
+		if st.loadedTab != tab {
+			st.loadedTab = tab
+			a.ensureSearchTab(st, tab)
 		}
-		sd := &st.tabs[st.tab]
+		sd := &st.tabs[tab]
 		if sd.err != "" {
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, sd.err).FontSize(fz(13)).TextColor(c.Theme().TextMuted)
-				linkButton(c, "重试", func() {
+			ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
+				ui.Text(sd.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+				linkButton("重试", func() {
 					sd.err = ""
 					st.loadedTab = -1
 				})
@@ -1351,74 +1453,85 @@ func (a *App) searchView(c *ui.Context, kw string) {
 			return
 		}
 		if sd.loading && !sd.loaded {
-			ui.Column(c).FillWidth().Center().Padding(48).Children(func() { ui.Spinner(c) })
+			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
 			return
 		}
-		switch st.tab {
+		switch tab {
 		case searchTabSongs:
 			st.list.songs = sd.songs
 			st.list.loading = sd.loading
 			st.list.err = sd.err
-			a.songList(c, &st.list, nil,
+			a.songList(&st.list, nil,
 				func(i int) {
 					// 搜索结果是临时列表：双击只立即播放这一首，不把整页
 					// 结果塞进队列，原来的播放队列保持不动。
 					a.PL.PlayNow(sd.songs[i])
 				})
 		default:
-			a.searchResultGrid(c, st, st.tab)
+			a.searchResultGrid(st, tab)
 		}
 	})
 }
 
+func (a *App) resetSearch(kw string) {
+	st := &a.search
+	st.kw = kw
+	st.requestSeq++
+	st.loadedTab = -1
+	st.tabs = [searchTabCount]searchTabData{}
+	st.list = songListState{}
+	st.tabSig().Set(0)
+	// 同一路径只换查询参数时，路由复用同一个页面，不会重建正文；而
+	// searchView 是按建页时读到的 kw 取结果的，必须让外层视图重建一次，
+	// 新关键词才会真的去搜。
+	a.invalidate()
+}
+
 // searchResultGrid 渲染歌手/专辑/歌单三块卡片结果，并负责触底之外的
 // 「加载更多」。歌曲仍走虚拟列表，不套这层滚动容器。
-func (a *App) searchResultGrid(c *ui.Context, st *searchState, tab int) {
-	sd := &st.tabs[tab]
-	cardWidth := searchCardGridWidth(a.contentWidth(c, 24))
+func (a *App) searchResultGrid(st *searchState, tab int) {
+	sd := st.tabs[tab]
 	empty := map[int]string{
 		searchTabSingers:   "没有找到相关歌手",
 		searchTabAlbums:    "没有找到相关专辑",
 		searchTabSonglists: "没有找到相关歌单",
 	}[tab]
 
-	ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-		ui.Column(c).FillWidth().Gap(16).Children(func() {
+	ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill), style.Padding(20, 24, 24, 24)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
 			switch tab {
 			case searchTabSingers:
 				if len(sd.singers) == 0 {
-					ui.Text(c, empty).FontSize(fz(13)).TextColor(c.Theme().TextMuted).Padding(24)
+					ui.Text(empty).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(24))
 					return
 				}
-				ui.Row(c).FillWidth().Wrap().GapX(searchCardGapX).GapY(24).
-					AlignItems(ui.Start).Children(func() {
+				responsiveGrid(searchCardMinWidth, searchCardGapX, playlistGridGapY, func() {
 					for i := range sd.singers {
-						a.searchSingerCard(c, cardWidth, sd.singers[i])
+						a.searchSingerCard(sd.singers[i])
 					}
 				})
 			case searchTabAlbums:
 				if len(sd.albums) == 0 {
-					ui.Text(c, empty).FontSize(fz(13)).TextColor(c.Theme().TextMuted).Padding(24)
+					ui.Text(empty).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(24))
 					return
 				}
-				ui.Row(c).FillWidth().Wrap().GapX(searchCardGapX).GapY(24).
-					AlignItems(ui.Start).Children(func() {
+				responsiveGrid(searchCardMinWidth, searchCardGapX, playlistGridGapY, func() {
 					for i := range sd.albums {
-						a.searchAlbumCard(c, cardWidth, sd.albums[i])
+						a.searchAlbumCard(sd.albums[i])
 					}
 				})
 			default:
 				if len(sd.songlists) == 0 {
-					ui.Text(c, empty).FontSize(fz(13)).TextColor(c.Theme().TextMuted).Padding(24)
+					ui.Text(empty).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(24))
 					return
 				}
-				a.playlistGrid(c, sd.songlists)
+				a.playlistGrid(sd.songlists)
 			}
 			if sd.nextpage > 0 {
 				if sd.loadingMore {
-					ui.Row(c).FillWidth().Center().Padding(14).Children(func() { ui.Spinner(c) })
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(14)).Children(func() { ui.Spinner() })
 				} else {
-					linkButton(c, "加载更多", func() {
+					linkButton("加载更多", func() {
 						a.loadSearchPage(st, tab, sd.page+1)
 					})
 				}
@@ -1427,55 +1540,43 @@ func (a *App) searchResultGrid(c *ui.Context, st *searchState, tab int) {
 	})
 }
 
-// searchCardGridWidth 与 playlistGridCardWidth 同一算法：先按最小宽度定
-// 列数，再把整行剩余宽度均分给每列，末行也不会突然被拉宽。
-func searchCardGridWidth(width float32) float32 {
-	if width <= 0 {
-		return searchCardMinWidth
-	}
-	cols := int((width + searchCardGapX) / (searchCardMinWidth + searchCardGapX))
-	if cols < 1 {
-		cols = 1
-	}
-	return (width - float32(cols-1)*searchCardGapX) / float32(cols)
-}
-
 // searchSingerCard 歌手卡：圆形头像 + 名称 + 歌曲数，落点是歌手页。
-func (a *App) searchSingerCard(c *ui.Context, width float32, g backend.SearchSinger) {
-	t := c.Theme()
+func (a *App) searchSingerCard(g backend.SearchSinger) {
 	name := strings.TrimSpace(stripSearchHighlight(g.Name))
 	if name == "" {
 		name = "歌手"
 	}
 	art := a.Covers.Get(singerPicURL(g.Mid, g.Pic), a.invalidate)
-	card := ui.Column(c).Width(width).Shrink(0).Gap(6)
+	card := ui.Column().Style(style.NoShrink(true), style.Gap(6))
 	card.Children(func() {
-		box := ui.Box(c).FillWidth().AspectRatio(1).Clip().Radius(width / 2).Background(t.SurfaceHover).
-			Transition(hoverFade)
+		// 卡宽由 grid 轨道在布局期决定；正方形头像给一个足够大的圆角，
+		// 引擎按边长一半 clamp，视觉仍是正圆。
+		box := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Overflow(style.Clip), style.Radius(999), style.Background(style.Palette.SurfaceHover), hoverFade)
 		box.Children(func() {
 			if art != nil {
-				ui.Image(c, art).Fill().Fit(ui.Cover)
+				ui.Image(art).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
 			} else {
-				ui.Box(c).Fill().Center().Children(func() {
-					ui.Icon(c, Icons["user"]).FontSize(fz(34)).TextColor(t.TextMuted).AlignSelf(ui.Center)
+				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					ui.Icon(Icons["user"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
 				})
 			}
 		})
-		ui.Text(c, name).FontSize(fz(12.5)).SingleLine().Ellipsis("…")
+		ui.Text(name).Style(style.FontSize(fz(12.5)), style.SingleLine(true), style.Ellipsis("…"))
 		sub := ""
 		if g.SongNum > 0 {
 			sub = strconv.FormatInt(g.SongNum, 10) + " 首"
 		}
-		ui.Text(c, sub).FontSize(fz(11)).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+		ui.Text(sub).Style(style.FontSize(fz(11)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
 	})
-	if card.Clicked() && g.Mid != "" {
-		a.Router.Push("/singer/" + g.Mid + "?name=" + url.QueryEscape(name))
-	}
+	card.OnClick(func() {
+		if g.Mid != "" {
+			a.Router.Push("/singer/" + g.Mid + "?name=" + url.QueryEscape(name))
+		}
+	})
 }
 
 // searchAlbumCard 专辑卡：方形封面 + 名称 + 歌手/发行时间，落点是专辑页。
-func (a *App) searchAlbumCard(c *ui.Context, width float32, al backend.SearchAlbum) {
-	t := c.Theme()
+func (a *App) searchAlbumCard(al backend.SearchAlbum) {
 	name := strings.TrimSpace(stripSearchHighlight(al.Name))
 	if name == "" {
 		name = "专辑"
@@ -1488,26 +1589,27 @@ func (a *App) searchAlbumCard(c *ui.Context, width float32, al backend.SearchAlb
 		pic = coverURL("", al.Mid, 300)
 	}
 	art := a.Covers.Get(pic, a.invalidate)
-	card := ui.Column(c).Width(width).Shrink(0).Gap(6)
+	card := ui.Column().Style(style.NoShrink(true), style.Gap(6))
 	card.Children(func() {
-		box := ui.Box(c).FillWidth().AspectRatio(1).Clip().Radius(10).Background(t.SurfaceHover).
-			Transition(hoverFade)
+		box := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Overflow(style.Clip), style.Radius(10), style.Background(style.Palette.SurfaceHover), hoverFade)
 		box.Children(func() {
 			if art != nil {
-				ui.Image(c, art).Fill().Fit(ui.Cover)
+				ui.Image(art).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
 			} else {
-				ui.Box(c).Fill().Center().Children(func() {
-					ui.Icon(c, Icons["note"]).FontSize(fz(34)).TextColor(t.TextMuted).AlignSelf(ui.Center)
+				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					ui.Icon(Icons["note"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
 				})
 			}
 		})
-		ui.Text(c, name).FontSize(fz(12.5)).SingleLine().Ellipsis("…").LineHeight(1.35)
-		ui.Text(c, joinParts(stripSearchHighlight(al.Singer), al.TimePublic)).
-			FontSize(fz(11)).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+		ui.Text(name).Style(style.FontSize(fz(12.5)), style.SingleLine(true), style.Ellipsis("…"), style.LineHeight(1.35))
+		ui.Text(joinParts(stripSearchHighlight(al.Singer), al.TimePublic)).
+			Style(style.FontSize(fz(11)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
 	})
-	if card.Clicked() && al.Mid != "" {
-		a.Router.Push("/album/" + al.Mid + "?name=" + url.QueryEscape(name))
-	}
+	card.OnClick(func() {
+		if al.Mid != "" {
+			a.Router.Push("/album/" + al.Mid + "?name=" + url.QueryEscape(name))
+		}
+	})
 }
 
 // ensureSearchTab 首次切到某个分类时拉第一页；各分类独立缓存。

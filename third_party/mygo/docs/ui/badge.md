@@ -2,20 +2,27 @@
 
 <!-- preview badge 180 -->
 
-`ui.Badge` creates a short text in a pill, as a count of unread messages
-beside a [sidebar](sidebar.md)'s item:
+`ui.Badge` makes a short text in a pill, as a count of unread messages
+beside a [sidebar](sidebar.md)'s item. Its text is a string, or a signal,
+a memo or a function giving one, which the badge follows:
 
 ```go
-ui.SidebarItem(c, "inbox", inboxIcon, "Inbox").Children(func() {
-	ui.Badge(c, fmt.Sprint(app.unread))
+unread := ui.NewSignal(3)
+ui.SidebarItem("inbox", inboxIcon, "Inbox").Children(func() {
+	ui.Show(func() bool { return unread.Get() > 0 }, func() {
+		ui.Badge(func() string { return fmt.Sprint(unread.Get()) })
+	})
 })
 ```
 
-It returns its element: `Background` and `TextColor` color it, as a badge
-in the accent color for what needs attention.
+It returns its element: `Style` colors it, as a badge in the accent color
+for what needs attention:
 
 ```go
-ui.Badge(c, "New").Background(t.Accent).TextColor(t.AccentText)
+ui.Badge("New").Style(
+	s.Background(s.Palette.Accent),
+	s.TextColor(s.Palette.AccentText),
+)
 ```
 
 ## Accessibility

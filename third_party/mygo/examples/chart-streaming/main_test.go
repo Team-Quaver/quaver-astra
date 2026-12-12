@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/chart"
 )
 
@@ -52,6 +53,37 @@ func TestWaveformIndex(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+// TestView draws the waveforms, and takes in samples on the frames after:
+// each repaints the plot's area, and runs no binding nor shapes a label.
+func TestView(t *testing.T) {
+	for _, mode := range []string{"polyline", "path", "index", "raw"} {
+		s := newWaveform(mode, 2000)
+		tt := ui.NewTester(s.view, 640, 400)
+		count := func() int {
+			img := tt.Image()
+			n := 0
+			for i := 0; i < len(img.Pix); i += 4 {
+				if p := img.Pix[i:]; p[2] > 200 && p[0] < 80 && p[1] > 100 && p[1] < 180 {
+					n++
+				}
+			}
+			return n
+		}
+		if n := count(); n < 100 {
+			t.Errorf("%s: the first waveform shows %d pixels", mode, n)
+		}
+		before, next := tt.Stats(), s.next
+		tt.Advance(frame)
+		d := tt.Stats()
+		if s.next <= next {
+			t.Errorf("%s: no samples came", mode)
+		}
+		if d.Frames == before.Frames || d.Shaped != before.Shaped || d.Bindings != before.Bindings {
+			t.Errorf("%s: a frame of samples drew %d frames, shaped %d, ran %d bindings", mode, d.Frames-before.Frames, d.Shaped-before.Shaped, d.Bindings-before.Bindings)
 		}
 	}
 }

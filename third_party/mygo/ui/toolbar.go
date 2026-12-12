@@ -1,86 +1,474 @@
 package ui
 
-// toolbarItem is a control a toolbar had no room for, which its overflow
-// menu shows.
-type toolbarItem struct {
-	id                    uint64
-	label                 string
-	toggle, checked, menu bool
-	disabled, startsGroup bool
+import (
+	"slices"
+
+	"github.com/egoist/mygo/internal/l10n"
+	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
+)
+
+// toolbarLooks are the looks of the widgets of this file, under the app's, made
+// as the first is.
+type toolbarLooks struct {
+	toolbarStyle, toolbarFlat, toolbarPad, splitFlat, splitSegment, splitLine, more style.Attr
 }
 
-// Toolbar creates a row of the controls that fn builds, as along the top
-// of a window: buttons, toggles, toggle groups, segmented controls and
-// menu buttons, which take no face of their own until hovered. It is one
-// stop of Tab, and Left and Right move the focus among its controls, Home
-// and End to the first and the last; assistive technology sees a toolbar,
-// which Label names. Controls that do not fit go, from the last, into a
-// menu at its end, where choosing one clicks it. Spacer pushes those after
-// it to the end.
+var toolbarLooksMade *toolbarLooks
+
+func toolbarLooksOf() *toolbarLooks {
+	return looks(&toolbarLooksMade, func() *toolbarLooks {
+		return &toolbarLooks{
+			toolbarStyle: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(4), style.Padding(4), style.MinWidth(0)),
+			// Its buttons have no face nor border until hovered, and are
+			// narrower, but where their widget pads them its own way.
+			toolbarFlat: style.Of(style.Background(style.Transparent), style.BorderWidth(0)),
+			toolbarPad:  style.Padding(buttonPadY, 10),
+			// A split button has no face nor border until the pointer is
+			// over it, then the face of a toolbar's hovered button, the
+			// segment under the pointer a shade darker, halfway to the
+			// pressed face, and the line between them.
+			splitFlat: style.Of(
+				style.Background(style.Transparent), style.BorderWidth(0),
+				style.Hover(style.Background(style.Palette.SurfaceHover)),
+			),
+			splitSegment: style.Hover(style.Background(style.Palette.SurfacePressed.Alpha(0.5))),
+			splitLine:    style.Of(style.Background(style.Transparent), style.GroupHover(style.Background(style.Palette.Border))),
+			// The overflow button, as a toolbar's.
+			more: style.Of(style.NoShrink(true), style.Background(style.Transparent), style.BorderWidth(0), style.Padding(buttonPadY, 10)),
+		}
+	})
+}
+
+// Toolbar returns a row of the controls that fn makes, as along the top
+// of a window: the buttons and split buttons in it take no face of their
+// own until hovered. It is one stop of Tab, entered at the control the
+// focus left it from, or else at its first, and Left and Right move the
+// focus among its controls, Home and End to the first and the last;
+// assistive technology sees a toolbar, which Label names. Spacer pushes
+// those after it to the end.
 //
-//	ui.Toolbar(c, func() {
-//		ui.ToggleGroup(c, func() {
-//			ui.Toggle(c, &app.bold, "Bold")
-//			ui.Toggle(c, &app.italic, "Italic")
-//		})
-//		ui.Spacer(c)
-//		if ui.Button(c, "Share").Clicked() {
-//			app.share()
-//		}
+// Controls that do not fit go, from the last, into a menu at its end,
+// where choosing one clicks it: a toggle's item is checked while it is
+// on, a menu button's opens its menu as a submenu, a MenuBase's opens
+// the app's menu below the overflow button, and a split button has its
+// two, the action and its menu; a group of controls, as a ToggleGroup,
+// is set apart by separators.
+//
+//	ui.Toolbar(func() {
+//		ui.Button("Bold").OnClick(app.bold)
+//		ui.Spacer()
+//		ui.Button("Share").OnClick(app.share)
 //	}).Label("Format")
-func coreToolbar(c *context, fn func()) *node {
-	t := c.theme
-	tb := coreRow(c).AlignItems(Center).Gap(t.Space(1)).Padding(t.Space(1)).MinWidth(0)
-	tb.widget, tb.role = "Toolbar", RoleToolbar
-	tb.FocusGroup(Horizontal)
-	items := coreLocal(tb, "overflow", func() []toolbarItem { return nil })
-	tb.overflow = items
-	tb.special = true // it lays its own controls out
-	saved := c.buttons
-	c.buttons = toolbarButtons
-	tb.Children(func() {
+func Toolbar(fn func()) Element {
+	c := cur()
+	e := c.e
+	l := toolbarLooksOf()
+	// One stop of Tab, entered where it was left, or at its first
+	// control: the groups inside it are part of it.
+	el := c.add(kindBox).baseStyle(l.toolbarStyle).Role(RoleToolbar).FocusGroup(Horizontal)
+	id := el.id
+	tb := &toolbar{c: c, e: e, id: id}
+	// Before fn, whose ToolbarOverflow finds it.
+	e.x(id).widget = tb
+	el.Children(func() {
 		fn()
-		more := coreButtonBase(c)
-		styleButton(c, more, false)
-		more.Label(c.texts().More()).Children(func() { chevrons(c) })
-		more.Menu(func(m *Menu) {
-			for i, it := range *items {
-				if it.startsGroup && i > 0 {
-					m.Separator()
-				}
-				mi := m.Item(it.label).Disabled(it.disabled)
-				if it.toggle {
-					mi.Checked(it.checked)
-				}
-				if !mi.Chosen() {
-					continue
-				}
-				// Choosing an item does what clicking it does.
-				rt := c.rt
-				if s := rt.states[it.id]; s != nil {
-					if it.menu {
-						// Below the overflow button, in the next pass,
-						// which builds the menu button again.
-						x, y := more.st.menuCorner()
-						rt.askMenuLater(s, x, y)
-					} else {
-						rt.clickLater = append(rt.clickLater, it.id)
-						rt.consumed = true
-					}
-				}
+		tb.more = buttonBase(c).baseStyle(buttonStyle.get(), l.more).Label(l10n.More).Menu(tb.menu)
+		tb.more.Children(func() { chevrons(c) })
+		e.n(tb.more.id).flags |= flagHidden
+	})
+	// The buttons fn made lose their face, under what the app styled,
+	// those hidden too, which may show later, and those a Show, For or
+	// Dynamic in it makes later.
+	tb.flatten(id)
+	if e.madeIn == nil {
+		e.madeIn = toolbarMadeIn(e)
+	}
+	el.OnKey(func(k KeyEvent) bool {
+		if k.Key == KeyTab && k.Mods&^Shift == 0 {
+			e.focusPast(id, k.Mods&Shift != 0)
+			return true
+		}
+		if k.Mods != 0 {
+			return false
+		}
+		var items []nodeID
+		e.eachShown(id, func(n nodeID) {
+			if f := e.n(n).flags; n != id && f&(flagFocusable|flagTextInput) != 0 && f&flagDisabled == 0 {
+				items = append(items, n)
 			}
 		})
+		at := -1
+		for i, n := range items {
+			if e.within(e.focused, n) {
+				at = i
+			}
+		}
+		if at < 0 || len(items) == 0 {
+			return false
+		}
+		to := at
+		// Right to left, Left goes on.
+		switch e.lineKey(id, k.Key) {
+		case KeyRight:
+			to = min(at+1, len(items)-1)
+		case KeyLeft:
+			to = max(at-1, 0)
+		case KeyHome:
+			to = 0
+		case KeyEnd:
+			to = len(items) - 1
+		default:
+			return false
+		}
+		e.setFocus(items[to], true)
+		return true
 	})
-	c.buttons = saved
-	return tb
+	return el
 }
 
-// chevrons draws », of a toolbar's overflow menu, or « right to left.
-func chevrons(c *context) {
-	t := c.theme
-	e := coreBox(c).Size(t.Space(3), t.Space(3)).Shrink(0)
-	rtl := e.rtl()
-	e.Draw(func(p *Painter, r Rect) {
+// toolbar is what a Toolbar keeps: its overflow button, more, the
+// controls it hid, over, as they did not fit, and what ToolbarOverflow
+// adds to its menu, extra.
+type toolbar struct {
+	c     *Context
+	e     *engine
+	id    nodeID
+	more  Element
+	over  []hid
+	extra []func(m *Menu)
+}
+
+// ToolbarOverflow adds rows to the overflow menu of the Toolbar it is
+// made in: commands that belong in that menu rather than on the bar, as a
+// toolbar's secondary ones. build makes them as the menu opens, after the
+// controls that did not fit, set apart by a separator, and their OnClick
+// runs as they are chosen. The overflow button then shows even where
+// every control fits, taking its room on the bar.
+//
+//	ui.Toolbar(func() {
+//		ui.Button("Bold").OnClick(app.bold)
+//		ui.ToolbarOverflow(func(m *ui.Menu) {
+//			m.Item("Reset layout").OnClick(app.resetLayout)
+//		})
+//	})
+func ToolbarOverflow(build func(m *Menu)) {
+	c := cur()
+	e := c.e
+	for id := c.parent; id != 0; id = e.n(id).parent {
+		if x := e.ext[id]; x != nil {
+			if tb, ok := x.widget.(*toolbar); ok {
+				tb.extra = append(tb.extra, build)
+				return
+			}
+		}
+	}
+	panic("ui: ToolbarOverflow is made outside a Toolbar")
+}
+
+// toolbarMadeIn returns what flattens the buttons a Show, For or Dynamic
+// makes anew in a toolbar (engine.madeIn).
+func toolbarMadeIn(e *engine) func(nodeID) {
+	return func(group nodeID) {
+		for p := e.n(group).parent; p != 0; p = e.n(p).parent {
+			if x := e.ext[p]; x != nil {
+				if tb, ok := x.widget.(*toolbar); ok {
+					tb.flatten(group)
+					return
+				}
+			}
+		}
+	}
+}
+
+// flatten takes the face off the buttons and split buttons in top, as
+// the toolbar's look, under what the app styled.
+func (tb *toolbar) flatten(top nodeID) {
+	c, e, l := tb.c, tb.e, toolbarLooksOf()
+	var split uint32
+	if splitLooksMade != nil {
+		split = e.styles.styleID(splitLooksMade.group)
+	}
+	e.eachIn(top, func(n nodeID) {
+		nd := e.n(n)
+		var flat style.Attr
+		switch x := e.ext[n]; {
+		case split != 0 && nd.base == split:
+			flat = l.splitFlat
+			// Its line shows with its face, and its segments, without the
+			// group's border, round as a button and a shade darker under
+			// the pointer; the action is as narrow as a toolbar's buttons.
+			Element{c: c, id: n, gen: nd.gen}.Group()
+			lead, trail := segmentCorners(e, n, 6)
+			for s := nd.first; s != 0; s = e.n(s).next {
+				sn := e.n(s)
+				look := l.splitLine
+				if sx := e.ext[s]; sx != nil && (sx.role == RoleButton || sx.role == RoleMenuButton) {
+					look = style.Of(l.splitSegment, trail)
+					if s == nd.first {
+						look = style.Of(l.splitSegment, lead, l.toolbarPad)
+					}
+				}
+				sn.base = e.styles.with(sn.base, look)
+				// The app's style over the toolbar's look.
+				e.setStyle(s, e.composeStyle(s))
+			}
+		case x == nil || x.role != RoleButton && x.role != RoleMenuButton || e.styles.get(nd.base).Background != style.Palette.Surface:
+			return
+		default:
+			flat = l.toolbarFlat
+			if p := e.styles.get(nd.base).Padding; p.Top == buttonPadY && p.Bottom == buttonPadY && p.Left == buttonPadX && p.Right == buttonPadX {
+				flat = style.Of(flat, l.toolbarPad)
+			}
+		}
+		f := e.styles.with(nd.base, flat)
+		styled := nd.style != nd.base
+		nd.base = f
+		if styled {
+			// The app's style over the toolbar's look.
+			e.setStyle(n, e.composeStyle(n))
+		} else {
+			e.setStyle(n, f)
+		}
+	})
+}
+
+// hid is a control a toolbar hid: its node and the node's generation.
+type hid struct {
+	id  nodeID
+	gen uint32
+}
+
+// hides reports whether the toolbar still hides h.
+func (tb *toolbar) hides(h hid) bool {
+	return tb.e.alive(h.id, h.gen) && tb.e.overHidden(h.id)
+}
+
+// overflowOf returns the overflow button of the toolbar that hid id, or
+// the control id is in, as it did not fit, while the button shows: 0 when
+// id is not in such a control, or is hidden besides.
+func (e *engine) overflowOf(id nodeID) nodeID {
+	for ; id != 0; id = e.n(id).parent {
+		n := e.n(id)
+		if n.flags&flagHidden == 0 {
+			continue
+		}
+		if !e.overHidden(id) {
+			return 0
+		}
+		for t := n.parent; t != 0; t = e.n(t).parent {
+			if x := e.ext[t]; x != nil {
+				if tb, ok := x.widget.(*toolbar); ok {
+					m := tb.more.node()
+					if m != 0 && e.shown(m) && slices.Contains(tb.over, hid{id, n.gen}) {
+						return m
+					}
+					return 0
+				}
+			}
+		}
+		return 0
+	}
+	return 0
+}
+
+// show shows again the controls the toolbar hid, and hides its overflow
+// button.
+func (tb *toolbar) show() {
+	e := tb.e
+	for _, h := range tb.over {
+		if tb.hides(h) {
+			e.n(h.id).flags &^= flagHidden
+			e.ext[h.id].over = false
+		}
+	}
+	tb.over = tb.over[:0]
+	if m := tb.more.node(); m != 0 {
+		e.n(m).flags |= flagHidden
+	}
+}
+
+// measureContent sizes the toolbar as wide as all its controls, those it
+// hid too, so that it gets the room for them where there is some.
+func (tb *toolbar) measureContent(maxW, maxH float32) (float32, float32) {
+	e := tb.e
+	s := e.style(tb.id)
+	more := tb.more.node()
+	var w, h float32
+	n := 0
+	add := func(c nodeID) {
+		if c == more || e.style(c).outOfFlow() {
+			return
+		}
+		cw, ch := e.measure(c, inf, maxH)
+		w += cw
+		h = max(h, ch)
+		n++
+	}
+	for c := e.firstKid(tb.id); c != 0; c = e.nextKid(c, tb.id) {
+		add(c)
+	}
+	for _, h := range tb.over {
+		if tb.hides(h) {
+			add(h.id)
+		}
+	}
+	if len(tb.extra) > 0 && more != 0 {
+		// The overflow button shows whatever fits.
+		cw, ch := e.measure(more, inf, maxH)
+		w += cw
+		h = max(h, ch)
+		n++
+	}
+	if n > 1 {
+		w += s.Gap * float32(n-1)
+	}
+	return min(w, maxW), h
+}
+
+// fit hides the controls that do not fit in iw, from the last, and shows
+// the overflow button in their place.
+func (tb *toolbar) fit(iw, ih float32) {
+	e := tb.e
+	more := tb.more.node()
+	was := slices.Clone(tb.over)
+	tb.show()
+	if more == 0 {
+		return
+	}
+	defer func() {
+		if !slices.Equal(was, tb.over) {
+			// What shows changed: it paints anew, and assistive
+			// technology reads it anew.
+			for _, h := range append(was, tb.over...) {
+				if e.alive(h.id, h.gen) {
+					e.mark(h.id, dirtyPaint|dirtyAccess)
+				}
+			}
+			e.mark(more, dirtyPaint)
+			e.mark(tb.id, dirtyPaint|dirtyAccess)
+		}
+	}()
+	s := e.style(tb.id)
+	var kids []nodeID
+	var widths []float32
+	total := float32(0)
+	for c := e.firstKid(tb.id); c != 0; c = e.nextKid(c, tb.id) {
+		if e.style(c).outOfFlow() {
+			continue
+		}
+		w, _ := e.measure(c, inf, ih)
+		if len(kids) > 0 {
+			total += s.Gap
+		}
+		total += w
+		kids, widths = append(kids, c), append(widths, w)
+	}
+	if total <= iw+0.5 && len(tb.extra) == 0 {
+		return
+	}
+	mw, _ := e.measure(more, inf, ih)
+	room := iw - mw - s.Gap
+	used := float32(0)
+	fits := 0
+	for ; fits < len(kids); fits++ {
+		w := widths[fits]
+		if fits > 0 {
+			w += s.Gap
+		}
+		if used+w > room+0.5 {
+			break
+		}
+		used += w
+	}
+	for _, c := range kids[fits:] {
+		e.n(c).flags |= flagHidden
+		e.x(c).over = true
+		tb.over = append(tb.over, hid{c, e.n(c).gen})
+		if e.focused != 0 && e.within(e.focused, c) {
+			// The focus goes to the overflow button, which holds the
+			// control now: once laid out, which runs no handler.
+			gen := e.n(more).gen
+			e.beforeLayout = append(e.beforeLayout, func() {
+				if e.alive(more, gen) && e.focused != 0 && !e.shown(e.focused) && e.within(e.focused, tb.id) {
+					e.setFocus(more, e.focusVisible)
+				}
+			})
+			e.wake()
+		}
+	}
+	e.n(more).flags &^= flagHidden
+}
+
+// menu makes the overflow menu of the controls the toolbar hid.
+func (tb *toolbar) menu(m *Menu) {
+	group := false
+	for _, h := range tb.over {
+		if !tb.hides(h) {
+			continue
+		}
+		n := len(m.items)
+		tb.items(m, h.id)
+		added := len(m.items) - n
+		if added == 0 {
+			continue
+		}
+		g := added > 1
+		if (g || group) && n > 0 {
+			// A group of controls is set apart.
+			m.items = append(m.items[:n], append([]*MenuItem{{kind: platform.MenuItemSeparator}}, m.items[n:]...)...)
+		}
+		group = g
+	}
+	for _, build := range tb.extra {
+		n := len(m.items)
+		build(m)
+		if len(m.items) > n && n > 0 && m.items[n].kind != platform.MenuItemSeparator && m.items[n-1].kind != platform.MenuItemSeparator {
+			// The app's set apart from the controls.
+			m.items = append(m.items[:n], append([]*MenuItem{{kind: platform.MenuItemSeparator}}, m.items[n:]...)...)
+		}
+	}
+}
+
+// items adds to m the items of the control id, or of the controls in it.
+func (tb *toolbar) items(m *Menu, id nodeID) {
+	e := tb.e
+	n := e.n(id)
+	x := e.ext[id]
+	if n.flags&flagRemoved != 0 || x != nil && x.ignore {
+		return
+	}
+	if x != nil && (n.flags&flagClickable != 0 || x.role == RoleButton || x.role == RoleMenuButton) {
+		label := x.label
+		if label == "" {
+			label = e.innerText(id)
+		}
+		disabled := e.disabledIn(id, 0)
+		if t, ok := x.widget.(*menuTrigger); ok && t.button {
+			// A menu button's menu opens as a submenu.
+			m.Submenu(label, t.build).Disabled(disabled)
+			return
+		}
+		it := m.Item(label).Disabled(disabled).OnClick(func() { e.activate(id) })
+		if x.role == RoleToggleButton || x.role == RoleCheckBox || x.role == RoleSwitch {
+			it.Checked(n.state&stateChecked != 0)
+		}
+		return
+	}
+	for c := n.first; c != 0; c = e.n(c).next {
+		if e.n(c).flags&flagHidden == 0 {
+			tb.items(m, c)
+		}
+	}
+}
+
+// chevrons returns », the icon of a toolbar's overflow button, « right
+// to left, 12 DIPs square in the color of text.
+func chevrons(c *Context) Element {
+	el := c.add(kindBox).baseStyle(style.Width(12), style.Height(12), style.NoShrink(true))
+	e, id := c.e, el.id
+	el.Draw(func(p *Painter, r Rect) {
+		rtl := e.rtlAt(id)
 		for _, x := range []float32{0.2, 0.5} {
 			var path Path
 			if rtl {
@@ -88,104 +476,8 @@ func chevrons(c *context) {
 			} else {
 				path.MoveTo(r.X+r.W*x, r.Y+r.H*0.25).LineTo(r.X+r.W*(x+0.25), r.Y+r.H*0.5).LineTo(r.X+r.W*x, r.Y+r.H*0.75)
 			}
-			p.StrokePath(&path, 1.5, t.Text)
+			p.StrokePath(&path, 1.5, e.textStyleOf(id).color)
 		}
 	})
-}
-
-// layoutToolbar takes out of the flow the controls of a toolbar cw wide
-// that do not fit, from the last, and notes them for its overflow menu,
-// whose button, its last child, shows only then.
-func (e *node) layoutToolbar(cw float32) {
-	var kids []*node
-	for ch := e.first; ch != nil; ch = ch.next {
-		if ch.collapsed {
-			// Laid out again: the room may have grown.
-			journalKeep(e.c.rt, &ch.flags)
-			journalKeep(e.c.rt, &ch.collapsed)
-			ch.flags &^= flagAbsolute | flagInvisible
-			ch.collapsed = false
-			e.forgetIntrinsic()
-		}
-		if ch.flags&flagAbsolute == 0 && !ch.hidden {
-			kids = append(kids, ch)
-		}
-	}
-	if len(kids) == 0 {
-		return
-	}
-	more, items := kids[len(kids)-1], kids[:len(kids)-1]
-	width := func(ch *node) float32 { return intrinsic(ch, true) + ch.marginX() }
-	total := float32(0)
-	for i, ch := range items {
-		if i > 0 {
-			total += e.gapX
-		}
-		total += width(ch)
-	}
-	fits := len(items)
-	if total > cw+0.5 {
-		room := cw - width(more) - e.gapX
-		used := float32(0)
-		for fits = 0; fits < len(items); fits++ {
-			w := width(items[fits])
-			if fits > 0 {
-				w += e.gapX
-			}
-			if used+w > room+0.5 {
-				break
-			}
-			used += w
-		}
-	}
-	collapse := func(ch *node) {
-		journalKeep(e.c.rt, &ch.flags)
-		journalKeep(e.c.rt, &ch.collapsed)
-		ch.flags |= flagInvisible
-		ch.markAbsolute()
-		ch.collapsed = true
-		e.forgetIntrinsic()
-	}
-	// The items of a group of controls, as a toggle group's, are set apart
-	// by separators.
-	list := (*e.overflow)[:0]
-	prevGroup := false
-	for _, ch := range items[fits:] {
-		n := len(list)
-		list = appendToolbarItems(list, ch) // while it has its text
-		collapse(ch)
-		group := len(list)-n > 1
-		if len(list) > n && (group || prevGroup) {
-			list[n].startsGroup = true
-		}
-		if len(list) > n {
-			prevGroup = group
-		}
-	}
-	*e.overflow = list
-	if fits == len(items) {
-		collapse(more)
-	}
-}
-
-// appendToolbarItems appends the controls of e, or e, to list, but those
-// that are hidden or invisible.
-func appendToolbarItems(list []toolbarItem, e *node) []toolbarItem {
-	if e.hidden || e.flags&flagInvisible != 0 {
-		return list
-	}
-	if e.flags&(flagClickable|flagMenuButton) != 0 {
-		label := e.label
-		if label == "" {
-			label = e.innerText()
-		}
-		return append(list, toolbarItem{
-			id: e.id, label: label, toggle: e.flags&flagToggle != 0, checked: e.checked == 2,
-			menu: e.flags&flagMenuButton != 0, disabled: e.IsDisabled(),
-		})
-	}
-	for ch := e.first; ch != nil; ch = ch.next {
-		list = appendToolbarItems(list, ch)
-	}
-	return list
+	return el
 }

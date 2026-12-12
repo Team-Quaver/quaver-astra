@@ -659,17 +659,19 @@ Var RemoveDataBox
 		"Function un.mygoConfirmShow\n  !ifmacrodef customUnConfirmShow\n    !insertmacro customUnConfirmShow\n  !endif\nFunctionEnd\n" +
 		"Function un.mygoConfirmLeave\n  !ifmacrodef customUnConfirmLeave\n    !insertmacro customUnConfirmLeave\n  !endif\nFunctionEnd\n"
 	install := "  !ifmacrodef customInstall\n    !insertmacro customInstall\n  !endif\n"
+	uninstallBefore := "  !ifmacrodef customUnInstallBefore\n    !insertmacro customUnInstallBefore\n  !endif\n"
 	uninstall := "  !ifmacrodef customUnInstall\n    !insertmacro customUnInstall\n  !endif\n"
 	// Each in its place: the uninstaller's page and the confirm page's
 	// functions after the installer's pages and right before the confirm
 	// page, which MUI_PAGE_CUSTOMFUNCTION_* apply to; the include, with the
 	// functions they name, after MUI2.nsh and the languages; customInstall
-	// last in the install's section, and customUnInstall in the
-	// uninstall's, before it removes $INSTDIR.
+	// last in the install's section, customUnInstallBefore right after
+	// un.CloseApp, and customUnInstall in the uninstall's, before it
+	// removes $INSTDIR.
 	for _, order := range [][]string{
 		{`!include "MUI2.nsh"`, "!insertmacro MUI_PAGE_FINISH\n", pages + "!insertmacro MUI_UNPAGE_CONFIRM\n", "!insertmacro MUI_UNPAGE_INSTFILES\n", `!insertmacro MUI_LANGUAGE "English"`, include, "\nSection\n"},
 		{"\nSection\n", "  WriteUninstaller ", install + "SectionEnd\n"},
-		{"Section \"Uninstall\"\n", "  DeleteRegKey HKCU ", uninstall + "  ; Last,", "  RMDir /r \"$INSTDIR\"\n"},
+		{"Section \"Uninstall\"\n", "  Call un.CloseApp\n", uninstallBefore, "  DeleteRegKey HKCU ", uninstall + "  ; Last,", "  RMDir /r \"$INSTDIR\"\n"},
 	} {
 		at := 0
 		for _, s := range order {
@@ -682,7 +684,7 @@ Var RemoveDataBox
 	}
 	// It adds them, and changes nothing else.
 	rest := script
-	for _, s := range []string{pages, include, install, uninstall} {
+	for _, s := range []string{pages, include, install, uninstallBefore, uninstall} {
 		if strings.Count(rest, s) != 1 {
 			t.Fatalf("%q is not in the script once:\n%s", s, script)
 		}
@@ -715,6 +717,62 @@ Var RemoveDataBox
 		// unused.
 		if b, err := exec.Command(tool, "-V2", nsi).CombinedOutput(); err != nil || strings.Contains(strings.ToLower(string(b)), "warning") {
 			t.Errorf("makensis: %v\n%s", err, b)
+		}
+	}
+}
+
+// TestNSISAssociationsAfterInstallerHooks checks that Explorer is notified
+// after installer hooks have made their own association changes.
+func TestNSISAssociationsAfterInstallerHooks(t *testing.T) {
+	dir := t.TempDir()
+	include := filepath.Join(dir, "installer.nsh")
+	if err := os.WriteFile(include, []byte(`!macro customInstall
+!macroend
+!macro customUnInstall
+!macroend
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := &Config{
+		Name:       "Associations Test",
+		Identifier: "com.example.associations",
+		Version:    "1.0.0",
+		root:       dir,
+		URLSchemes: []string{"association"},
+		FileAssociations: []FileAssociation{{
+			Ext:  []string{"assoc"},
+			Name: "Association File",
+		}},
+		Windows: Windows{InstallerInclude: "installer.nsh"},
+	}
+	exe := c.executableName() + ".exe"
+	script, err := installerScript(c, `C:\out\setup.exe`, exe, "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	notify := "SHChangeNotify"
+	for _, section := range []struct {
+		name, hook string
+	}{
+		{"install", "!insertmacro customInstall\n"},
+		{"uninstall", "!insertmacro customUnInstall\n"},
+	} {
+		start := strings.Index(script, "\nSection\n")
+		if section.name == "uninstall" {
+			start = strings.Index(script, "\nSection \"Uninstall\"\n")
+		}
+		if start < 0 {
+			t.Fatalf("no %s section in script:\n%s", section.name, script)
+		}
+		end := strings.Index(script[start:], "\nSectionEnd\n")
+		if end < 0 {
+			t.Fatalf("no end of %s section in script:\n%s", section.name, script)
+		}
+		sectionScript := script[start : start+end]
+		hookAt := strings.Index(sectionScript, section.hook)
+		notifyAt := strings.Index(sectionScript, notify)
+		if hookAt < 0 || notifyAt < 0 || notifyAt < hookAt {
+			t.Errorf("%s section notifies Explorer after %s:\n%s", section.name, section.hook, sectionScript)
 		}
 	}
 }

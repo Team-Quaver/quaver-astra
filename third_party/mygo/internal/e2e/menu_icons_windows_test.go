@@ -24,7 +24,7 @@ func TestMenuIconsWindows(t *testing.T) {
 			{ID: "direct", Label: "Direct", Type: mygo.MenuItemRadio},
 		}},
 	})
-	w := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, Content: ui.View(func(c *ui.Context) { ui.Text(c, "menus") })})
+	w := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, Content: ui.View(func() { ui.Text("menus") })})
 	w.SetMenu(menu)
 	type state struct {
 		w, h    int

@@ -3,381 +3,304 @@ package ui
 import (
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
-// A handler gets the count of clicks with a press and its release, and
+// recordClicks has an element note the count of clicks of its presses,
+// and of its releases in ups.
+func recordClicks(downs, ups *[]int) func(PointerEvent) {
+	return func(ev PointerEvent) {
+		switch ev.Kind {
+		case PointerPress:
+			*downs = append(*downs, ev.Clicks)
+		case PointerRelease:
+			if ups != nil {
+				*ups = append(*ups, ev.Clicks)
+			}
+		}
+	}
+}
+
+// An element hears the count of clicks with a press and its release, and
 // each button counts its own.
 func TestHandlerClickCount(t *testing.T) {
 	var clicks []int
-	tt := NewTester(func(c *Context) {
-		Box(c).Size(100, 100).HandleInput(func(ev InputEvent) bool {
-			if ev.Kind == InputPointerDown || ev.Kind == InputPointerUp {
+	tt := NewTester(func() {
+		Box().Style(style.Width(100), style.Height(100)).OnPointer(func(ev PointerEvent) {
+			if ev.Kind == PointerPress || ev.Kind == PointerRelease {
 				clicks = append(clicks, ev.Clicks)
 			}
-			return true
 		})
 	}, 100, 100)
-	defer tt.rt.close()
-	tt.Frame()
-	tt.ClickAt(50, 50)
-	tt.ClickAt(50, 50)
-	tt.RightClickAt(50, 50)
-	tt.ClickAt(50, 50)
+	p := Point{50, 50}
+	tt.ClickCount(p, 1)
+	tt.ClickCount(p, 2)
+	tt.RightClickAt(p)
+	tt.ClickCount(p, 1)
 	if want := []int{1, 1, 2, 2, 1, 1, 1, 1}; !slices.Equal(clicks, want) {
-		t.Fatalf("presses and releases saw clicks %v, want %v", clicks, want)
+		t.Fatalf("presses and releases heard clicks %v, want %v", clicks, want)
 	}
 }
 
 // A release carries its press's count, though another button went down
 // meanwhile.
 func TestReleaseCarriesPressCount(t *testing.T) {
-	var ups []int
-	tt := NewTester(func(c *Context) {
-		Box(c).Size(100, 100).HandleInput(func(ev InputEvent) bool {
-			if ev.Kind == InputPointerUp && ev.Button == 0 {
-				ups = append(ups, ev.Clicks)
-			}
-			return ev.Button == 0
-		})
+	var downs, ups []int
+	tt := NewTester(func() {
+		Box().Style(style.Width(100), style.Height(100)).OnPointer(recordClicks(&downs, &ups))
 	}, 100, 100)
-	defer tt.rt.close()
-	tt.Frame()
-	tt.ClickAt(50, 50)
-	tt.Press(50, 50)
-	tt.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: 50, Y: 50, Button: 1})
-	tt.Release(50, 50)
+	p := Point{50, 50}
+	tt.ClickCount(p, 1)
+	tt.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: 50, Y: 50, Clicks: 2})
+	tt.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: 50, Y: 50, Button: 1, Clicks: 1})
+	tt.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: 50, Y: 50})
 	if want := []int{1, 2}; !slices.Equal(ups, want) {
-		t.Fatalf("releases saw clicks %v, want %v", ups, want)
+		t.Fatalf("releases heard clicks %v, want %v", ups, want)
 	}
 }
 
 // A click that puts another element under the pointer does not make the
-// next click on it a double click, inside a handler that leaves presses.
+// next click, on it, a double click, though the system counts two.
 func TestClickOnNewElementIsNotDouble(t *testing.T) {
-	opened := false
-	doubles := 0
-	tt := NewTester(func(c *Context) {
-		Box(c).Size(200, 100).HandleInput(func(InputEvent) bool { return false }).Children(func() {
-			if !opened {
-				opened = Button(c.Key("open"), "Open").Size(100, 40).Clicked()
-			} else if Button(c.Key("row"), "Row").Size(100, 40).DoubleClicked() {
-				doubles++
-			}
+	opened := NewSignal(false)
+	var rowClicks []int
+	tt := NewTester(func() {
+		Box().Style(style.Width(200), style.Height(100)).Children(func() {
+			Show(func() bool { return !opened.Get() }, func() {
+				Button("Open").Style(style.Width(100), style.Height(40)).OnClick(func() { opened.Set(true) })
+			})
+			Show(opened.Get, func() {
+				Box().Style(style.Width(100), style.Height(40)).OnPointer(recordClicks(&rowClicks, nil))
+			})
 		})
 	}, 200, 100)
-	defer tt.rt.close()
-	tt.Frame()
-	tt.ClickAt(50, 20)
-	tt.Frame()
-	tt.Frame()
-	if !opened {
+	tt.ClickCount(Point{50, 20}, 1)
+	if !opened.Peek() {
 		t.Fatal("the click did not open")
 	}
-	tt.ClickAt(50, 20)
-	tt.Frame()
-	if doubles != 0 {
-		t.Fatal("the first click on the new element was a double click")
+	tt.ClickCount(Point{50, 20}, 2)
+	if !slices.Equal(rowClicks, []int{1}) {
+		t.Fatalf("the first click on the new element counted %v", rowClicks)
 	}
 }
 
-// A backend's count, as macOS's, starts over on another element than the
-// last press's: a click then a click on its neighbor is no double click,
-// and the release carries the count its press got.
+// The system's count, as macOS's, starts over on another element than
+// the last press's: a click then a click on its neighbor is no double
+// click, and the release carries the count its press got.
 func TestBackendCountPerElement(t *testing.T) {
-	var a, b []int
-	record := func(to *[]int) func(InputEvent) bool {
-		return func(ev InputEvent) bool {
-			if ev.Kind == InputPointerDown {
-				*to = append(*to, ev.Clicks)
-			} else if ev.Kind == InputPointerUp && ev.Clicks != (*to)[len(*to)-1] {
-				t.Errorf("a release carried clicks %d, its press %d", ev.Clicks, (*to)[len(*to)-1])
-			}
-			return true
-		}
-	}
-	tt := NewTester(func(c *Context) {
-		Row(c).Children(func() {
-			Box(c).Size(50, 50).HandleInput(record(&a))
-			Box(c).Size(50, 50).HandleInput(record(&b))
+	var a, b, aUp, bUp []int
+	tt := NewTester(func() {
+		Row().Children(func() {
+			Box().Style(style.Width(50), style.Height(50)).OnPointer(recordClicks(&a, &aUp))
+			Box().Style(style.Width(50), style.Height(50)).OnPointer(recordClicks(&b, &bUp))
 		})
 	}, 100, 50)
-	defer tt.rt.close()
-	tt.Frame()
-	for i, x := range []float64{25, 75, 75, 75, 25} {
-		tt.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: x, Y: 25, Clicks: i + 1})
-		tt.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: x, Y: 25, Clicks: i + 1})
+	for i, x := range []float32{25, 75, 75, 75, 25} {
+		tt.ClickCount(Point{x, 25}, i+1)
 	}
 	if !slices.Equal(a, []int{1, 1}) || !slices.Equal(b, []int{1, 2, 3}) {
-		t.Fatalf("the left box saw clicks %v and the right %v, want [1 1] and [1 2 3]", a, b)
+		t.Fatalf("the left box heard clicks %v and the right %v, want [1 1] and [1 2 3]", a, b)
+	}
+	if !slices.Equal(aUp, a) || !slices.Equal(bUp, b) {
+		t.Errorf("the releases carried %v and %v", aUp, bUp)
 	}
 }
 
-// Two handlers in one focusable element count apart: the element pressed
-// is the innermost of the target and the handler.
+// Two elements taking presses in one focusable element count apart: the
+// element pressed is the innermost that takes the press.
 func TestBackendCountPerHandlerInFocusable(t *testing.T) {
 	var a, b []int
-	record := func(to *[]int) func(InputEvent) bool {
-		return func(ev InputEvent) bool {
-			if ev.Kind == InputPointerDown {
-				*to = append(*to, ev.Clicks)
-			}
-			return true
-		}
-	}
-	tt := NewTester(func(c *Context) {
-		Row(c).Focusable().Label("Grid").Children(func() {
-			Box(c).Size(50, 50).HandleInput(record(&a))
-			Box(c).Size(50, 50).HandleInput(record(&b))
+	tt := NewTester(func() {
+		Row().Focusable().Label("Grid").Children(func() {
+			Box().Style(style.Width(50), style.Height(50)).OnPointer(recordClicks(&a, nil))
+			Box().Style(style.Width(50), style.Height(50)).OnPointer(recordClicks(&b, nil))
 		})
 	}, 100, 50)
-	defer tt.rt.close()
-	tt.Frame()
-	for i, x := range []float64{25, 75, 75} {
-		tt.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: x, Y: 25, Clicks: i + 1})
-		tt.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: x, Y: 25, Clicks: i + 1})
+	for i, x := range []float32{25, 75, 75} {
+		tt.ClickCount(Point{x, 25}, i+1)
 	}
 	if !slices.Equal(a, []int{1}) || !slices.Equal(b, []int{1, 2}) {
-		t.Fatalf("the left box saw clicks %v and the right %v, want [1] and [1 2]", a, b)
+		t.Fatalf("the left box heard clicks %v and the right %v, want [1] and [1 2]", a, b)
 	}
+}
+
+// barTrack returns, in the window, a point on the vertical track of the
+// scroll container sc below its thumb, and one on the content beside it.
+func barTrack(tt *Tester, sc Element) (bar, content Point) {
+	g := tt.e.barGeometry(sc.node(), tt.e.absRect(sc.node()))
+	y := g.v.Y + g.v.H + 20
+	return Point{g.vTrack.X + g.vTrack.W/2, y}, Point{g.vTrack.X - 1, y}
 }
 
 // A press the scroll bar takes is of no element: a click on the content,
 // one on the bar beside it, and one on the content again make no double
 // click.
 func TestScrollbarPressStartsOver(t *testing.T) {
-	doubles := 0
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Size(300, 200).Children(func() {
-			row := coreBox(c).Key("row").Size(300, 2000)
-			row.flags |= flagClickable
-			if row.DoubleClicked() {
-				doubles++
-			}
+	var clicks []int
+	var sc Element
+	tt := NewTester(func() {
+		sc = ScrollView().Style(style.Width(300), style.Height(200)).Children(func() {
+			Box().Style(style.Width(300), style.Height(2000), style.NoShrink(true)).OnPointer(recordClicks(&clicks, nil))
 		})
 	}, 300, 200)
-	defer tt.rt.close()
-	tt.Frame()
-	tt.Move(150, 100)
-	var st *state
-	for id := tt.rt.hitChain(150, 100)[0]; id != 0; id = st.parent {
-		if st = tt.rt.states[id]; st.flags&flagScrollY != 0 {
-			break
-		}
-	}
-	bars := scrollBars(Rect{st.x, st.y, st.w, st.h}, st.barInset, float32(st.contentW), float32(st.contentH), 0, float32(st.scrollY), st.flags, ScrollbarStyle{}.Resolve(tt.rt.c.theme), false)
-	content, bar, y := bars.vTrack.X-1, bars.vTrack.X+4, bars.v.Y+2
-	tt.Move(content, y)
-	tt.ClickAt(content, y)
-	tt.ClickAt(bar, y)
-	tt.Frame()
-	tt.ClickAt(content, y)
-	tt.Frame()
-	if doubles != 0 || tt.rt.pressClicks != 1 {
-		t.Fatalf("%d double clicks, the last press counted %d, want none and 1", doubles, tt.rt.pressClicks)
+	tt.MoveTo(Point{150, 100})
+	bar, content := barTrack(tt, sc)
+	tt.MoveTo(content)
+	tt.ClickCount(content, 1)
+	tt.ClickCount(bar, 2)
+	tt.ClickCount(content, 3)
+	if !slices.Equal(clicks, []int{1, 1}) {
+		t.Fatalf("the content heard clicks %v, want [1 1]", clicks)
 	}
 }
 
 // A hidden scroll bar takes no press: one on its track before the
 // pointer showed it, as the first click into a window, goes to the row
-// under it. Once the bar shows, a press there pages, and once the
-// pointer leaves and it hides again, a press goes to the row again.
+// under it. Once the pointer moving shows the bar, a press there pages,
+// and once the pointer leaves and it hides again, a press goes to the row
+// again.
 func TestHiddenScrollbarPassesPress(t *testing.T) {
-	var sc *node
+	var sc Element
 	clicks := 0
-	tt := coreNewTester(func(c *context) {
-		sc = coreScroll(c).Size(100, 200).Children(func() {
-			row := coreBox(c).Key("row").Size(100, 800)
-			row.flags |= flagClickable
-			if row.Clicked() {
-				clicks++
-			}
+	tt := NewTester(func() {
+		Column().Style(style.Align(style.Start)).Children(func() {
+			sc = ScrollView().Style(style.Width(100), style.Height(200), style.NoShrink(true)).Children(func() {
+				Box().Style(style.Width(100), style.Height(800), style.NoShrink(true)).OnClick(func() { clicks++ })
+			})
 		})
 	}, 200, 200)
-	defer tt.rt.close()
+	scrollY := func() float32 { _, y := tt.e.scrollOffset(tt.e.x(sc.node())); return y }
+	// The track's place, with the bar shown, then hidden again.
+	tt.MoveTo(Point{50, 50})
+	bar, _ := barTrack(tt, sc)
+	tt.send(platform.SurfaceEvent{Kind: platform.PointerLeave})
 	tt.Frame()
-	st := sc.st
-	g := scrollBars(Rect{st.x, st.y, st.w, st.h}, st.barInset, float32(st.contentW), float32(st.contentH), 0, 0, st.flags, ScrollbarStyle{}.Resolve(tt.rt.c.theme), false)
-	// On the track, below the thumb.
-	x, y := g.vTrack.X+g.vTrack.W/2, g.v.Y+g.v.H+20
 	press := func() {
-		tt.Press(x, y)
-		tt.Release(x, y)
+		// As the first click into a window: no move before it.
+		tt.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(bar.X), Y: float64(bar.Y), Clicks: 1})
+		tt.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: float64(bar.X), Y: float64(bar.Y)})
 		tt.Frame()
 	}
 	press()
-	if clicks != 1 || st.scrollY != 0 {
-		t.Fatalf("a press on the hidden track made %d clicks and scrolled to %v, want 1 and 0", clicks, st.scrollY)
+	if clicks != 1 || scrollY() != 0 {
+		t.Fatalf("a press on the hidden track made %d clicks and scrolled to %v, want 1 and 0", clicks, scrollY())
 	}
-	if !st.barsShown {
-		t.Fatal("the bar does not show with the pointer over the container")
+	tt.MoveTo(bar)
+	if !tt.e.barsShown(sc.node(), tt.e.ext[sc.node()]) {
+		t.Fatal("the bar does not show with the pointer moving over the container")
 	}
 	press()
-	if clicks != 1 || st.scrollY == 0 {
-		t.Fatalf("a press on the track showing made %d clicks and scrolled to %v, want 1 and down a page", clicks, st.scrollY)
+	if clicks != 1 || scrollY() == 0 {
+		t.Fatalf("a press on the track showing made %d clicks and scrolled to %v, want 1 and down a page", clicks, scrollY())
 	}
 	tt.send(platform.SurfaceEvent{Kind: platform.PointerLeave})
 	tt.Frame()
-	scrolled := st.scrollY
+	scrolled := scrollY()
 	press()
-	if clicks != 2 || st.scrollY != scrolled {
-		t.Fatalf("a press on the track hidden again made %d clicks and scrolled from %v to %v, want 2 and no scrolling", clicks, scrolled, st.scrollY)
+	if clicks != 2 || scrollY() != scrolled {
+		t.Fatalf("a press on the track hidden again made %d clicks and scrolled from %v to %v, want 2 and no scrolling", clicks, scrolled, scrollY())
 	}
 }
 
-// A release that comes while a handler handles its press, through a main
-// loop it runs nested, as GTK's clipboard waits do, ends the press once it
-// is recorded: the handler hears of it after the press, and the element a
-// handler left the press to is clicked.
+// A release that comes while an element handles its press, through a
+// main loop run nested, as GTK's clipboard waits do, ends the press: the
+// element hears it after the press, and is clicked.
 func TestReleaseDuringPress(t *testing.T) {
-	for _, takes := range []bool{true, false} {
-		var events []InputKind
-		clicked := 0
-		var tt *Tester
-		tt = NewTester(func(c *Context) {
-			Box(c).Size(100, 100).HandleInput(func(ev InputEvent) bool {
-				if ev.Kind == InputPointerDown || ev.Kind == InputPointerUp {
-					events = append(events, ev.Kind)
-				}
-				if ev.Kind == InputPointerDown {
-					tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: 50, Y: 50})
-				}
-				return takes
-			}).Children(func() {
-				if Button(c, "OK").Size(100, 100).Clicked() {
-					clicked++
-				}
-			})
-		}, 100, 100)
-		tt.Frame()
-		tt.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: 50, Y: 50})
-		tt.Frame()
-		if tt.rt.pressed != nil {
-			t.Errorf("taken %v: the press outlived its release", takes)
-		}
-		want, clicks := []InputKind{InputPointerDown, InputPointerUp}, 0
-		if !takes {
-			want, clicks = []InputKind{InputPointerDown}, 1
-		}
-		if !slices.Equal(events, want) {
-			t.Errorf("taken %v: the handler heard %v, want %v", takes, events, want)
-		}
-		if clicked != clicks {
-			t.Errorf("taken %v: the button was clicked %d times, want %d", takes, clicked, clicks)
-		}
-		tt.rt.close()
-	}
-}
-
-// A release that comes with moves no frame read, and the window losing the
-// focus before the next frame, click the element once: the release ended
-// the press, and the blur ends no other.
-func TestBlurAfterReleaseOfDrag(t *testing.T) {
-	held, clicks := false, 0
-	tt := NewTester(func(c *Context) {
-		b := Box(c).Size(100, 100)
-		_, _, held = b.Dragged()
-		if b.Clicked() {
-			clicks++
-		}
+	var events []PointerEventKind
+	clicked := 0
+	var tt *Tester
+	tt = NewTester(func() {
+		Box().Style(style.Width(100), style.Height(100)).OnClick(func() { clicked++ }).OnPointer(func(ev PointerEvent) {
+			events = append(events, ev.Kind)
+			if ev.Kind == PointerPress {
+				tt.e.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: 50, Y: 50})
+			}
+		})
 	}, 100, 100)
-	tt.Press(20, 50)
-	tt.Move(30, 50)
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: 40, Y: 50})
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
+	tt.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: 50, Y: 50, Clicks: 1})
 	tt.Frame()
-	if held || clicks != 1 {
-		t.Errorf("let go, then the window lost the focus: still pressed %v, %d clicks, want 1", held, clicks)
+	if tt.e.pressed != 0 {
+		t.Error("the press outlived its release")
+	}
+	if want := []PointerEventKind{PointerPress, PointerRelease}; !slices.Equal(events, want) {
+		t.Errorf("the element heard %v, want %v", events, want)
+	}
+	if clicked != 1 {
+		t.Errorf("the element was clicked %d times, want 1", clicked)
 	}
 }
 
-// Enter on an element whose release still waits for its pass clicks it
-// after that release: the element sees both clicks, the last without the
-// release's Shift.
+// A release that comes with moves before a frame, and the window losing
+// the focus before the next frame, click the element once: the release
+// ended the press, and the blur ends no other.
+func TestBlurAfterReleaseOfDrag(t *testing.T) {
+	clicks := 0
+	tt := NewTester(func() {
+		Box().Style(style.Width(100), style.Height(100)).OnClick(func() { clicks++ })
+	}, 100, 100)
+	tt.Press(Point{20, 50}, 0)
+	tt.e.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: 30, Y: 50})
+	tt.e.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: 40, Y: 50})
+	tt.e.event(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
+	tt.Frame()
+	if tt.e.pressed != 0 || clicks != 1 {
+		t.Errorf("let go, then the window lost the focus: still pressed %v, %d clicks, want 1", tt.e.pressed != 0, clicks)
+	}
+}
+
+// Enter on an element just released, before a frame, clicks it again:
+// it hears both clicks.
 func TestEnterAfterReleaseOfDrag(t *testing.T) {
-	clicks, mods := 0, Modifiers(0)
-	tt := NewTester(func(c *Context) {
-		b := Box(c).Size(100, 100).Focusable()
-		if n := b.Clicks(); n > 0 {
-			clicks += n
-			mods = b.ClickModifiers()
-		}
+	clicks := 0
+	tt := NewTester(func() {
+		Box().Style(style.Width(100), style.Height(100)).Focusable().OnClick(func() { clicks++ })
 	}, 100, 100)
 	shift := platform.Modifiers(Shift)
-	tt.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: 20, Y: 50, Mods: shift})
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: 30, Y: 50, Mods: shift})
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: 30, Y: 50, Mods: shift})
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.KeyPressed, Key: platform.Key(KeyEnter)})
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.KeyReleased, Key: platform.Key(KeyEnter)})
+	tt.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: 20, Y: 50, Mods: shift, Clicks: 1})
+	tt.e.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: 30, Y: 50, Mods: shift})
+	tt.e.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: 30, Y: 50, Mods: shift})
+	tt.e.event(platform.SurfaceEvent{Kind: platform.KeyPressed, Key: platform.Key(KeyEnter)})
+	tt.e.event(platform.SurfaceEvent{Kind: platform.KeyReleased, Key: platform.Key(KeyEnter)})
 	tt.Frame()
-	if clicks != 2 || mods != 0 {
-		t.Errorf("Shift-clicked, then Enter before a frame: %d clicks, the last with %v, want 2 and none", clicks, mods)
+	if clicks != 2 {
+		t.Errorf("Shift-clicked, then Enter before a frame: %d clicks, want 2", clicks)
 	}
 }
 
-// A press that moves the element taking it into another container, as a
+// A press that moves what it pressed into another container, as a
 // Command-click on a link in a terminal opening a side panel beside it,
-// gets its release, though the element pressed is gone: one built over by
-// a pane of the split, or, keyed, not built again. The next click on the
-// element moved is a press and a release of its own, not that release.
-// Built over, the release comes in the axes of the element pressed, not
-// of the pane built in its place.
+// makes the element anew there: the release of that press, whose element
+// went, reaches no element, and the next click on the element moved is a
+// press and a release of its own.
 func TestPressOfElementGoneReleases(t *testing.T) {
-	for _, keyed := range []bool{false, true} {
-		split, held, presses, releases := false, false, 0, 0
-		var down, up [2]float32
-		size := float32(100)
-		tt := NewTester(func(c *Context) {
-			element := func() {
-				b := c
-				if keyed {
-					b = c.Key("element")
-				}
-				Box(b).Size(100, 100).HandleInput(func(ev InputEvent) bool {
-					if held {
-						// The press is the handler's: its moves and its
-						// release are no one else's.
-						held = ev.Kind != InputPointerUp
-						if !held {
-							releases++
-							if releases == 1 {
-								up = [2]float32{ev.X, ev.Y}
-							}
-						}
-						return true
-					}
-					if ev.Kind == InputPointerDown && ev.Button == 0 {
-						presses++
-						if presses == 1 {
-							down = [2]float32{ev.X, ev.Y}
-						}
-						held, split = true, true
-						return true
-					}
-					return false
-				})
+	split := NewSignal(false)
+	var heard []PointerEventKind
+	element := func() {
+		Box().Style(style.Width(100), style.Height(100)).OnPointer(func(ev PointerEvent) {
+			heard = append(heard, ev.Kind)
+			if ev.Kind == PointerPress {
+				split.Set(true)
 			}
-			if !split {
-				Row(c).Size(200, 100).Padding(20).Children(element)
-			} else {
-				Split(c, &size, element, func() { Box(c).Size(10, 10) }).Size(200, 100)
-			}
-		}, 200, 100)
-		tt.Frame()
-		tt.ClickAt(50, 50)
-		if !split || held {
-			t.Errorf("keyed %v: the press moved the element %v, and its handler still held it %v; want moved, not held", keyed, split, held)
-		}
-		if !keyed && up != down {
-			t.Errorf("the release came at %v, want %v, where the press came in the axes of the element pressed", up, down)
-		}
-		tt.Advance(time.Second)
-		tt.ClickAt(50, 50)
-		if presses != 2 || releases != 2 {
-			t.Errorf("keyed %v: the handler saw %d presses and %d releases, want 2 and 2", keyed, presses, releases)
-		}
-		tt.rt.close()
+		})
+	}
+	tt := NewTester(func() {
+		Row().Children(func() {
+			Show(func() bool { return !split.Get() }, element)
+			Show(split.Get, func() {
+				Column().Children(element)
+			})
+		})
+	}, 200, 100)
+	tt.Press(Point{50, 50}, 0)
+	tt.Release(Point{50, 50})
+	if !split.Peek() || !slices.Equal(heard, []PointerEventKind{PointerPress}) || tt.e.pressed != 0 {
+		t.Fatalf("pressed and released: split %v, heard %v, still pressed %v", split.Peek(), heard, tt.e.pressed != 0)
+	}
+	heard = nil
+	tt.ClickAt(Point{50, 50})
+	if !slices.Equal(heard, []PointerEventKind{PointerPress, PointerRelease}) {
+		t.Errorf("the next click on the element moved: heard %v", heard)
 	}
 }

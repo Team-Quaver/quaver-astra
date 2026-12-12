@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"sync"
-	"unicode"
-	"unicode/utf8"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -16,432 +14,547 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 )
 
-// Assistive technology, such as Orca, reads applications through AT-SPI,
-// which GTK bridges to ATK. The widget of a surface is a subclass of
-// GtkDrawingArea whose accessible, a subclass of GtkWidgetAccessible, has
-// the nodes of the content's tree below it: ATK objects of types
-// registered here, which answer from the last tree and turn what assistive
-// technology does into AccessAction events. The page of a web view is
-// inside the node standing for it: the node's child is the web view's
-// accessible, an AtkSocket the web process's tree is embedded in, which
-// the overlay holding the web views and the surface (a subclass) does not
-// list beside the content.
+// Assistive technology, such as Orca, reads GTK 4 applications through
+// GtkAccessible, which GTK bridges to AT-SPI itself. The content's
+// elements are objects of a GObject type registered here (MyGoAccessible,
+// with MyGoAccessibleText implementing GtkAccessibleText, GTK 4.14, and
+// MyGoAccessibleRange implementing GtkAccessibleRange), each with a
+// GtkATContext of its own, below the surface's widget: MyGoWidget's
+// get_first_accessible_child is the content's first element. Their
+// GtkAccessible functions (GTK 4.10) answer from the last tree; roles,
+// states, properties and relations go to GTK through the _value variants
+// of gtk_accessible_update_state and the like, as only what changed
+// between trees, and GTK tells assistive technology what changed. What
+// assistive technology does that GTK passes on (a range's value set, a
+// caret or a selection moved, GTK 4.22) comes back as AccessAction events.
 //
-// Registering types writes functions into ATK's class and interface
-// structures at offsets of its headers. The class's size is checked
-// against the one GObject reports, and the interfaces' layout against
-// ATK's version; native UI goes without accessibility rather than write
-// past them.
+// GTK 4.24 logs two criticals of gtk_widget_get_parent as it realizes a
+// tab list's element, taking any tab list for a GtkNotebook's
+// (IS_NOTEBOOK_TAB_LIST in gtkatspiselection.c): they are harmless.
+//
+// GTK's bridge gives objects that are not widgets no AT-SPI Action,
+// EditableText nor Selection, and no Component's GrabFocus nor ScrollTo
+// (widgets have none of these two either): assistive technology presses,
+// focuses and types through the keyboard, which the surface has. GTK
+// passes on only the object attributes it knows (placeholder-text, level,
+// posinset, setsize, keyshortcuts, valuetext).
+//
+// Elements are linked with gtk_accessible_set_accessible_parent, which
+// realizes their contexts, so that GTK can tell of an element added or
+// removed: GTK emits children-changed on the parent as an element's
+// hidden state changes, which an element added turns off and one going
+// turns on. An element whose parent changes is made anew. The page of a
+// web view is inside the element standing for it: its WebKitWebView is
+// the element's child, and the GtkFixed holding the web views is hidden
+// from assistive technology.
+//
+// The functions are written into the interfaces' structures at offsets
+// of GTK's headers, only those the running GTK's version has.
 
 var (
-	accessOnce sync.Once
+	accessOnce  sync.Once
+	accessReady bool
 
-	// The types: the drawing area, its accessible, and the nodes', by
-	// the interfaces they implement.
-	areaType, glAreaType, rootType, nodeType, rangeType, textType, editableType, selectionType uintptr
-	overlayType, overlayAccessType                                                             uintptr
-
-	gTypeRegisterStaticSimple func(parent uintptr, name *byte, classSize uint32, classInit ptr, instanceSize uint32, instanceInit ptr, flags uint32) uintptr
-	gTypeAddInterfaceStatic   func(instanceType, ifaceType uintptr, info *gInterfaceInfo)
-	gTypeQuery                func(t uintptr, q *gTypeQueryInfo)
-	gObjectNew                func(t uintptr, end ptr) ptr
-	gValueInit                func(v ptr, t uintptr) ptr
-	gValueSetDouble           func(v ptr, d float64)
+	gTypeAddInterfaceStatic   func(t, iface ptr, info *gInterfaceInfo)
+	gtkAccessibleGetType      func() ptr
+	gtkAccessibleTextGetType  func() ptr
+	gtkAccessibleRangeGetType func() ptr
+	gtkATContextCreate        func(role int32, accessible, display ptr) ptr
+	gtkAccessibleSetParent    func(self, parent, next ptr)
+	gtkAccessibleUpdateStates func(self ptr, n int32, which *int32, values *gValue)
+	gtkAccessibleUpdateProps  func(self ptr, n int32, which *int32, values *gValue)
+	gtkAccessibleUpdateRels   func(self ptr, n int32, which *int32, values *gValue)
+	gtkAccessibleResetState   func(self ptr, which int32)
+	gtkAccessibleResetProp    func(self ptr, which int32)
+	gtkAccessibleResetRel     func(self ptr, which int32)
+	gtkAccessibleAnnounce     func(self ptr, message *byte, priority int32)
+	gtkAccessibleTextCaret    func(self ptr)
+	gtkAccessibleTextBound    func(self ptr)
+	gtkAccessibleTextContents func(self ptr, change int32, start, end uint32)
+	gObjectRunDispose         func(obj ptr)
+	gListAppend               func(list, data ptr) ptr
 	gStrdup                   func(s *byte) ptr
 	gMalloc0                  func(n uintptr) ptr
-	gSlistAppend              func(list, data ptr) ptr
-	gSignalEmitChild          func(obj ptr, signal *byte, index uint32, child ptr)
-	gSignalEmitText           func(obj ptr, signal *byte, pos, length int32, text *byte)
-	gSignalEmitInt            func(obj ptr, signal *byte, v int32)
-	gSignalEmit               func(obj ptr, signal *byte)
-	gObjectNotify             func(obj ptr, property *byte)
-	// gSignalEmitAnnouncement emits AtkObject's announcement signal, which
-	// ATK has had since 2.46: announces is set where it has.
-	gSignalLookup           func(name *byte, t uintptr) uint32
-	gSignalEmitAnnouncement func(obj ptr, signal *byte, text *byte)
-	announces               bool
-	// gSignalEmitNotification emits AtkObject's notification signal, of
-	// ATK 2.50, with a politeness: notifies is set where it has.
-	gSignalEmitNotification func(obj ptr, signal *byte, text *byte, politeness int32)
-	notifies                bool
+	gObjectGetType            func() ptr
+	gObjectClassOverrideProp  func(class ptr, id uint32, name *byte)
+	gValueSetEnum             func(v ptr, e int32)
+	// gtkAccessibleUpdatePlatformState came in GTK 4.18: before, the focus
+	// moving between elements raises no event.
+	gtkAccessibleUpdatePlatformState func(self ptr, state int32)
 
-	gtkWidgetAccessibleGetType      func() uintptr
-	gtkDrawingAreaGetType           func() uintptr
-	gtkGLAreaGetType                func() uintptr
-	gtkWidgetClassSetAccessibleType func(class ptr, t uintptr)
-	gtkWidgetClassSetAccessibleRole func(class ptr, role int32)
-	gtkAccessibleGetWidget          func(accessible ptr) ptr
-	gtkWidgetGetAccessible          func(widget ptr) ptr
-	gtkOverlayGetType               func() uintptr
-	gtkContainerAccessibleGetType   func() uintptr
-	atkSocketGetType                func() uintptr
+	// The element types, by the interfaces they implement.
+	accessNodeType, accessTextType, accessRangeType ptr
+	// cbAccessClassInit makes MyGoAccessible's accessible-role, the
+	// property of GtkAccessible, the role of its element.
+	cbAccessClassInit ptr
 
-	atkGetMajorVersion, atkGetMinorVersion                  func() uint32
-	atkObjectGetType, atkComponentGetType, atkActionGetType func() uintptr
-	atkValueGetType, atkTextGetType, atkEditableTextGetType func() uintptr
-	atkSelectionGetType                                     func() uintptr
-	atkRoleForName, atkStateTypeForName                     func(name *byte) int32
-	atkObjectSetName, atkObjectSetDescription               func(obj ptr, name *byte)
-	atkObjectSetRole                                        func(obj ptr, role int32)
-	atkObjectSetParent                                      func(obj, parent ptr)
-	atkObjectNotifyStateChange                              func(obj ptr, state uint64, value bool)
-	atkStateSetNew                                          func() ptr
-	atkStateSetAddState                                     func(set ptr, state int32) bool
-	atkRangeNew                                             func(lower, upper float64, description *byte) ptr
-	atkComponentGetExtents                                  func(obj ptr, x, y, w, h *int32, coords int32)
-	// Relations, as what a node controls (aria-controls).
-	atkRelationSetNew                                 func() ptr
-	atkRelationNew                                    func(targets *ptr, n int32, relation int32) ptr
-	atkRelationSetAdd                                 func(set, relation ptr)
-	atkRelationTypeForName                            func(name *byte) int32
-	atkRelationControllerFor, atkRelationControlledBy int32
-	// The relations of descriptions (aria-describedby) and errors
-	// (aria-errormessage), each with the one back.
-	atkRelationDescribedBy, atkRelationDescriptionFor int32
-	atkRelationErrorMessage, atkRelationErrorFor      int32
+	// surfaceFirstChild is GtkWidget's get_first_accessible_child, which
+	// MyGoWidget calls for the clips of web views.
+	surfaceFirstChild                        ptr
+	surfaceAccessInfo, nodeInfo, textInfo    gInterfaceInfo
+	rangeInfo                                gInterfaceInfo
+	cbSurfaceAccessInit, cbSurfaceFirstChild ptr
 
-	cbAreaClassInit, cbRootClassInit, cbNodeClassInit, cbRootComponent     ptr
-	cbComponentInit, cbActionInit, cbValueInit, cbTextInit, cbEditableInit ptr
-	cbSelectionInit, cbOverlayClassInit, cbOverlayAccessClassInit          ptr
-
-	// rootParentIndex is GtkWidgetAccessible's get_index_in_parent.
-	rootParentIndex ptr
-
-	atkRoles  = map[platform.AccessRole]int32{}
-	atkRole   struct{ panel, text, password, listBox int32 }
-	atkStates struct {
-		enabled, sensitive, visible, showing, focusable, focused, checkable, checked, indeterminate,
-		expandable, expanded, editable, readOnly, multiLine, singleLine, selectableText, defunct int32
-		selectable, selected, multiselectable, hasPopup, invalidEntry, vertical, horizontal int32
-		busy, active, supportsAutocompletion                                                int32
-	}
-
-	// The trees of surfaces, by the surface and by its accessible, and the
-	// nodes, by their ATK object.
-	surfaceTrees  = map[*surface]*accessTree{}
-	accessTrees   = map[ptr]*accessTree{}
+	// accessObjects finds elements by their object.
 	accessObjects = map[ptr]*accessNode{}
-
-	// Static strings of actions.
-	clickName, expandName, emptyName = []byte("click\x00"), []byte("expand or contract\x00"), []byte("\x00")
 )
-
-// gTypeQueryInfo is GTypeQuery.
-type gTypeQueryInfo struct {
-	typ                     uintptr
-	name                    ptr
-	classSize, instanceSize uint32
-}
 
 // gInterfaceInfo is GInterfaceInfo.
 type gInterfaceInfo struct{ init, finalize, data ptr }
 
+// gValue is GValue: its type and its data.
+type gValue struct {
+	typ  uintptr
+	data [2]uint64
+}
+
+// GValue types.
 const (
-	atkObjectClassSize = 352 // GObjectClass, 26 functions and a pad
-	gTypeDouble        = 15 << 2
-	atkXYParent        = 2
+	gTypeBoolean = 5 << 2
+	gTypeInt     = 6 << 2
+	gTypeDouble  = 15 << 2
+	gTypeString  = 16 << 2
+	gTypePointer = 17 << 2
+	gTypeObject  = 20 << 2
 )
 
-// Offsets of the functions of AtkObjectClass.
+// Offsets of the functions of GtkAccessibleInterface (GTK 4.10), after
+// its GTypeInterface.
 const (
-	atkGetNChildren      = 160
-	atkRefChild          = 168
-	atkGetIndexInParent  = 176
-	atkRefRelationSet    = 184
-	atkRefStateSet       = 216
-	atkGetAttributes     = 328
-	gTypeInterfaceHeader = 16 // the functions of interfaces follow a GTypeInterface
+	accGetATContext     = 16
+	accGetPlatformState = 24
+	accGetParent        = 32
+	accGetFirstChild    = 40
+	accGetNextSibling   = 48
+	accGetBounds        = 56
 )
 
-// newSurfaceArea creates the widget of a surface, a GtkGLArea or a drawing
-// area, that assistive technology sees the content of when ATK allows it.
-func newSurfaceArea(gl bool) ptr {
-	accessOnce.Do(registerAccess)
+// Offsets of the functions of GtkAccessibleTextInterface: GTK 4.14 has
+// those up to get_default_attributes, 4.16 get_extents and get_offset,
+// 4.22 set_caret_position and set_selection.
+const (
+	textGetContents          = 16
+	textGetContentsAt        = 24
+	textGetCaretPosition     = 32
+	textGetSelection         = 40
+	textGetAttributes        = 48
+	textGetDefaultAttributes = 56
+	textGetExtents           = 64
+	textSetCaretPosition     = 80
+	textSetSelection         = 88
+)
+
+// rangeSetCurrentValue is the offset of GtkAccessibleRangeInterface's
+// set_current_value (GTK 4.10).
+const rangeSetCurrentValue = 16
+
+// GtkAccessibleRole's values.
+const (
+	gtkRoleAlert         = 0
+	gtkRoleAlertDialog   = 1
+	gtkRoleBanner        = 2
+	gtkRoleButton        = 3
+	gtkRoleCell          = 5
+	gtkRoleCheckbox      = 6
+	gtkRoleColumnHeader  = 7
+	gtkRoleComboBox      = 8
+	gtkRoleDialog        = 11
+	gtkRoleForm          = 14
+	gtkRoleGeneric       = 15
+	gtkRoleGrid          = 16
+	gtkRoleGroup         = 18
+	gtkRoleHeading       = 19
+	gtkRoleImg           = 20
+	gtkRoleLabel         = 22
+	gtkRoleLink          = 25
+	gtkRoleList          = 26
+	gtkRoleListBox       = 27
+	gtkRoleListItem      = 28
+	gtkRoleLog           = 29
+	gtkRoleMain          = 30
+	gtkRoleMeter         = 33
+	gtkRoleMenu          = 34
+	gtkRoleMenuBar       = 35
+	gtkRoleMenuItem      = 36
+	gtkRoleMenuItemCheck = 37
+	gtkRoleMenuItemRadio = 38
+	gtkRoleNavigation    = 39
+	gtkRoleProgressBar   = 44
+	gtkRoleRadio         = 45
+	gtkRoleRadioGroup    = 46
+	gtkRoleRegion        = 48
+	gtkRoleRow           = 49
+	gtkRoleRowHeader     = 51
+	gtkRoleSearch        = 53
+	gtkRoleSearchBox     = 54
+	gtkRoleSeparator     = 58
+	gtkRoleSlider        = 59
+	gtkRoleSpinButton    = 60
+	gtkRoleStatus        = 61
+	gtkRoleSwitch        = 63
+	gtkRoleTab           = 64
+	gtkRoleTable         = 65
+	gtkRoleTabList       = 66
+	gtkRoleTabPanel      = 67
+	gtkRoleTextBox       = 68
+	gtkRoleTimer         = 70
+	gtkRoleToolbar       = 71
+	gtkRoleTooltip       = 72
+	gtkRoleTree          = 73
+	gtkRoleTreeGrid      = 74
+	gtkRoleTreeItem      = 75
+	gtkRoleToggleButton  = 78 // GTK 4.10
+	gtkRoleArticle       = 82 // GTK 4.14
+)
+
+// GtkAccessibleState's, GtkAccessibleProperty's and
+// GtkAccessibleRelation's values.
+const (
+	stateBusy     = 0
+	stateChecked  = 1
+	stateDisabled = 2
+	stateExpanded = 3
+	stateHidden   = 4
+	stateInvalid  = 5
+	statePressed  = 6
+	stateSelected = 7
+
+	propAutocomplete    = 0
+	propDescription     = 1
+	propHasPopup        = 2
+	propKeyShortcuts    = 3
+	propLabel           = 4
+	propLevel           = 5
+	propMultiLine       = 7
+	propMultiSelectable = 8
+	propOrientation     = 9
+	propPlaceholder     = 10
+	propReadOnly        = 11
+	propRoleDescription = 13
+	propSort            = 14
+	propValueMax        = 15
+	propValueMin        = 16
+	propValueNow        = 17
+	propValueText       = 18
+
+	relColCount     = 1
+	relColIndex     = 2
+	relColSpan      = 4
+	relControls     = 5
+	relErrorMessage = 8
+	relPosInSet     = 12
+	relRowCount     = 13
+	relRowIndex     = 14
+	relRowSpan      = 16
+	relSetSize      = 17
+)
+
+// GtkAccessiblePlatformState's values, and the other enumerations.
+const (
+	platformFocusable = 0
+	platformFocused   = 1
+	platformActive    = 2
+
+	tristateMixed = 2
+
+	announceMedium = 1
+	announceHigh   = 2
+
+	textInsert = 0
+	textRemove = 1
+)
+
+// accessKind is the GObject type of an element: plain, with text, or with
+// a value in a range.
+type accessKind uint8
+
+const (
+	kindPlain accessKind = iota
+	kindText
+	kindRange
+)
+
+func (k accessKind) gtype() ptr {
+	switch k {
+	case kindText:
+		return accessTextType
+	case kindRange:
+		return accessRangeType
+	}
+	return accessNodeType
+}
+
+// kindOf returns the type of a node's element: a text field's, a combo
+// box's and a text's have text, a range's its value.
+func kindOf(n *platform.AccessNode) accessKind {
 	switch {
-	case gl && glAreaType != 0:
-		return gObjectNew(glAreaType, 0)
-	case gl:
-		return gtkGLAreaNew()
-	case areaType != 0:
-		return gObjectNew(areaType, 0)
+	case n.Role.Ranged():
+		return kindRange
+	case n.Role == platform.RoleTextField || n.Role == platform.RoleComboBox || labelText(n.Role):
+		return kindText
 	}
-	return gtkDrawingAreaNew()
+	return kindPlain
 }
 
-// slot returns the address of a function pointer in a C structure.
-func slot(p ptr, offset uintptr) *ptr {
-	return (*ptr)(unsafe.Add(*(*unsafe.Pointer)(unsafe.Pointer(&p)), offset))
+// labelText reports whether the text of nodes of a role is their label:
+// texts', and those of content removed and added.
+func labelText(r platform.AccessRole) bool {
+	return r == platform.RoleText || r == platform.RoleDeletion || r == platform.RoleInsertion
 }
 
-func setIface(iface ptr, fns map[int]ptr) {
-	for i, fn := range fns {
-		*slot(iface, gTypeInterfaceHeader+uintptr(i)*8) = fn
-	}
+// gtkRoles are the GtkAccessibleRoles of the roles, but for those that
+// depend on the node (gtkRole).
+var gtkRoles = [...]int32{
+	platform.RoleGroup: gtkRoleGeneric, platform.RoleText: gtkRoleLabel, platform.RoleButton: gtkRoleButton,
+	platform.RoleLink: gtkRoleLink, platform.RoleCheckBox: gtkRoleCheckbox, platform.RoleRadio: gtkRoleRadio,
+	platform.RoleSwitch: gtkRoleSwitch, platform.RoleSlider: gtkRoleSlider, platform.RoleProgress: gtkRoleProgressBar,
+	platform.RoleTextField: gtkRoleTextBox, platform.RoleImage: gtkRoleImg, platform.RoleList: gtkRoleList,
+	platform.RoleScroll: gtkRoleGeneric, platform.RoleDialog: gtkRoleDialog, platform.RolePopup: gtkRoleDialog,
+	platform.RoleTooltip: gtkRoleTooltip, platform.RolePopUpButton: gtkRoleComboBox, platform.RoleTabList: gtkRoleTabList,
+	platform.RoleTab: gtkRoleTab, platform.RoleSplitter: gtkRoleSeparator, platform.RoleStatus: gtkRoleStatus,
+	platform.RoleTable: gtkRoleTable, platform.RoleRow: gtkRoleRow, platform.RoleCell: gtkRoleCell,
+	platform.RoleColumnHeader: gtkRoleColumnHeader, platform.RoleTree: gtkRoleTree, platform.RoleTreeItem: gtkRoleTreeItem,
+	platform.RoleListItem: gtkRoleListItem, platform.RoleMenuButton: gtkRoleButton, platform.RoleToolbar: gtkRoleToolbar,
+	platform.RoleRadioGroup: gtkRoleRadioGroup, platform.RoleToggleButton: gtkRoleToggleButton,
+	platform.RoleComboBox: gtkRoleComboBox, platform.RoleDisclosure: gtkRoleButton, platform.RoleMeter: gtkRoleMeter,
+	platform.RoleStepper: gtkRoleSpinButton, platform.RoleColorWell: gtkRoleButton, platform.RoleAlertDialog: gtkRoleAlertDialog,
+	platform.RoleMenu: gtkRoleMenu, platform.RoleMenuBar: gtkRoleMenuBar, platform.RoleMenuItem: gtkRoleMenuItem,
+	platform.RoleMenuItemCheckBox: gtkRoleMenuItemCheck, platform.RoleMenuItemRadio: gtkRoleMenuItemRadio,
+	platform.RoleHeading: gtkRoleHeading, platform.RoleRegion: gtkRoleRegion, platform.RoleLog: gtkRoleLog,
+	platform.RoleTimer: gtkRoleTimer, platform.RoleAlert: gtkRoleAlert, platform.RoleSeparator: gtkRoleSeparator,
+	platform.RoleRowHeader: gtkRoleRowHeader, platform.RoleSearch: gtkRoleSearch, platform.RoleArticle: gtkRoleArticle,
+	platform.RoleNavigation: gtkRoleNavigation, platform.RoleGrid: gtkRoleGrid, platform.RoleTreeGrid: gtkRoleTreeGrid,
+	// GTK has no roles of content removed and added, which read as their
+	// text, nor of these landmarks, groups.
+	platform.RoleDeletion: gtkRoleLabel, platform.RoleInsertion: gtkRoleLabel, platform.RoleTabPanel: gtkRoleTabPanel,
+	platform.RoleMain: gtkRoleMain, platform.RoleBanner: gtkRoleBanner, platform.RoleContentInfo: gtkRoleGroup,
+	platform.RoleComplementary: gtkRoleGroup, platform.RoleForm: gtkRoleForm,
 }
 
-func registerAccess() {
-	libATK, err := open("libatk-1.0.so.0")
-	if err != nil {
-		return
+// gtkRole returns the GtkAccessibleRole of a node: a list choosing its
+// items is a list box, a search field a search box, and a group named a
+// group, as GTK names no generic element (ARIA prohibits it).
+func gtkRole(n *platform.AccessNode) int32 {
+	switch {
+	case n.Role == platform.RoleGroup && n.Label != "":
+		return gtkRoleGroup
+	case n.Role == platform.RoleList && n.States&platform.AccessSelectable != 0:
+		return gtkRoleListBox
+	case n.Role == platform.RoleTextField && n.States&platform.AccessSearch != 0:
+		return gtkRoleSearchBox
+	case int(n.Role) < len(gtkRoles):
+		return gtkRoles[n.Role]
 	}
-	a, o, g, t := libATK, libGObject, libGLib, libGTK
-	ok := bind(a, &atkGetMajorVersion, "atk_get_major_version") && bind(a, &atkGetMinorVersion, "atk_get_minor_version")
-	for _, b := range []struct {
-		lib  ptr
-		fn   any
-		name string
-	}{
-		{o, &gTypeRegisterStaticSimple, "g_type_register_static_simple"}, {o, &gTypeAddInterfaceStatic, "g_type_add_interface_static"},
-		{o, &gTypeQuery, "g_type_query"}, {o, &gObjectNew, "g_object_new"}, {o, &gValueInit, "g_value_init"},
-		{o, &gValueSetDouble, "g_value_set_double"}, {g, &gStrdup, "g_strdup"}, {g, &gMalloc0, "g_malloc0"},
-		{g, &gSlistAppend, "g_slist_append"}, {o, &gSignalEmitChild, "g_signal_emit_by_name"},
-		{o, &gSignalEmitText, "g_signal_emit_by_name"}, {o, &gSignalEmitInt, "g_signal_emit_by_name"},
-		{o, &gSignalEmit, "g_signal_emit_by_name"}, {o, &gObjectNotify, "g_object_notify"},
-		{t, &gtkWidgetAccessibleGetType, "gtk_widget_accessible_get_type"}, {t, &gtkDrawingAreaGetType, "gtk_drawing_area_get_type"},
-		{t, &gtkWidgetClassSetAccessibleType, "gtk_widget_class_set_accessible_type"},
-		{t, &gtkWidgetClassSetAccessibleRole, "gtk_widget_class_set_accessible_role"},
-		{t, &gtkAccessibleGetWidget, "gtk_accessible_get_widget"}, {t, &gtkWidgetGetAccessible, "gtk_widget_get_accessible"},
-		{a, &atkObjectGetType, "atk_object_get_type"}, {a, &atkComponentGetType, "atk_component_get_type"},
-		{a, &atkActionGetType, "atk_action_get_type"}, {a, &atkValueGetType, "atk_value_get_type"},
-		{a, &atkTextGetType, "atk_text_get_type"}, {a, &atkEditableTextGetType, "atk_editable_text_get_type"},
-		{a, &atkSelectionGetType, "atk_selection_get_type"},
-		{a, &atkRoleForName, "atk_role_for_name"}, {a, &atkStateTypeForName, "atk_state_type_for_name"},
-		{a, &atkObjectSetName, "atk_object_set_name"}, {a, &atkObjectSetRole, "atk_object_set_role"},
-		{a, &atkObjectSetDescription, "atk_object_set_description"},
-		{a, &atkObjectSetParent, "atk_object_set_parent"}, {a, &atkObjectNotifyStateChange, "atk_object_notify_state_change"},
-		{a, &atkStateSetNew, "atk_state_set_new"}, {a, &atkStateSetAddState, "atk_state_set_add_state"},
-		{a, &atkRangeNew, "atk_range_new"}, {a, &atkComponentGetExtents, "atk_component_get_extents"},
-		{a, &atkRelationSetNew, "atk_relation_set_new"}, {a, &atkRelationNew, "atk_relation_new"},
-		{a, &atkRelationSetAdd, "atk_relation_set_add"}, {a, &atkRelationTypeForName, "atk_relation_type_for_name"},
-	} {
-		ok = ok && bind(b.lib, b.fn, b.name)
-	}
-	// The value and text functions written below arrived in ATK 2.12.
-	if !ok || atkGetMajorVersion() < 2 || atkGetMajorVersion() == 2 && atkGetMinorVersion() < 12 {
-		return
-	}
-	var q gTypeQueryInfo
-	if gTypeQuery(atkObjectGetType(), &q); q.classSize != atkObjectClassSize {
-		return
-	}
-	loadAccessNames()
-	initAccessCallbacks()
-	announces = bind(o, &gSignalLookup, "g_signal_lookup") && bind(o, &gSignalEmitAnnouncement, "g_signal_emit_by_name") &&
-		gSignalLookup(cs("announcement"), atkObjectGetType()) != 0
-	notifies = announces && bind(o, &gSignalEmitNotification, "g_signal_emit_by_name") &&
-		gSignalLookup(cs("notification"), atkObjectGetType()) != 0
-	register := func(parent uintptr, name string, classInit ptr) uintptr {
-		var q gTypeQueryInfo
-		gTypeQuery(parent, &q)
-		return gTypeRegisterStaticSimple(parent, cs(name), q.classSize, classInit, q.instanceSize, 0, 0)
-	}
-	implement := func(t, iface uintptr, init ptr) {
-		gTypeAddInterfaceStatic(t, iface, &gInterfaceInfo{init: init})
-	}
-	rootType = register(gtkWidgetAccessibleGetType(), "MyGoSurfaceAccessible", cbRootClassInit)
-	nodeType = register(atkObjectGetType(), "MyGoAccessible", cbNodeClassInit)
-	if rootType == 0 || nodeType == 0 {
-		return
-	}
-	rangeType = register(nodeType, "MyGoAccessibleRange", 0)
-	textType = register(nodeType, "MyGoAccessibleText", 0)
-	editableType = register(textType, "MyGoAccessibleEditable", 0)
-	selectionType = register(nodeType, "MyGoAccessibleSelection", 0)
-	if rangeType == 0 || textType == 0 || editableType == 0 || selectionType == 0 {
-		return
-	}
-	implement(rootType, atkComponentGetType(), cbRootComponent)
-	implement(nodeType, atkComponentGetType(), cbComponentInit)
-	implement(nodeType, atkActionGetType(), cbActionInit)
-	implement(rangeType, atkValueGetType(), cbValueInit)
-	implement(textType, atkTextGetType(), cbTextInit)
-	implement(editableType, atkEditableTextGetType(), cbEditableInit)
-	implement(selectionType, atkSelectionGetType(), cbSelectionInit)
-	areaType = register(gtkDrawingAreaGetType(), "MyGoSurfaceArea", cbAreaClassInit)
-	// GtkGLArea came in GTK 3.16.
-	if bind(t, &gtkGLAreaGetType, "gtk_gl_area_get_type") {
-		glAreaType = register(gtkGLAreaGetType(), "MyGoSurfaceGLArea", cbAreaClassInit)
-	}
-	// The overlay holding web views lists the surface alone, whose nodes
-	// hold the pages.
-	if bind(t, &gtkOverlayGetType, "gtk_overlay_get_type") && bind(t, &gtkContainerAccessibleGetType, "gtk_container_accessible_get_type") &&
-		bind(a, &atkSocketGetType, "atk_socket_get_type") {
-		if overlayAccessType = register(gtkContainerAccessibleGetType(), "MyGoSurfaceOverlayAccessible", cbOverlayAccessClassInit); overlayAccessType != 0 {
-			overlayType = register(gtkOverlayGetType(), "MyGoSurfaceOverlay", cbOverlayClassInit)
+	return gtkRoleGeneric
+}
+
+// The kinds of attributes: GtkAccessibleState, GtkAccessibleProperty and
+// GtkAccessibleRelation.
+const (
+	attrState = iota
+	attrProp
+	attrRel
+)
+
+// accessAttr is a state, a property or a relation of an element as GTK
+// takes it: kind<<8 | its value in its enumeration.
+type accessAttr struct {
+	key uint16
+	v   accessValue
+}
+
+// accessValue is the value of an attribute: an integer (booleans,
+// tristates and tokens included), a number, a string, or elements.
+type accessValue struct {
+	i    int
+	f    float64
+	s    string
+	refs []uint64
+}
+
+func (a accessValue) equal(b accessValue) bool {
+	return a.i == b.i && (a.f == b.f || math.IsNaN(a.f) && math.IsNaN(b.f)) && a.s == b.s && slices.Equal(a.refs, b.refs)
+}
+
+func attrKey(kind, which int) uint16 { return uint16(kind<<8 | which) }
+
+// gvalueType returns the GValue type GTK reads an attribute's value as.
+func gvalueType(key uint16) uintptr {
+	kind, which := key>>8, key&0xff
+	switch kind {
+	case attrState:
+		switch which {
+		case stateBusy, stateDisabled, stateHidden:
+			return gTypeBoolean
 		}
-	}
-}
-
-// newOverlay creates the overlay putting a surface's area over its web
-// views.
-func newOverlay() ptr {
-	if overlayType != 0 {
-		return gObjectNew(overlayType, 0)
-	}
-	return gtkOverlayNew()
-}
-
-// layersOf returns the surface whose web views the overlay holds.
-func layersOf(overlay ptr) *surface {
-	for _, s := range surfaceAreas {
-		if s.layers == overlay && overlay != 0 {
-			return s
+		return gTypeInt // tristates, tokens, and booleans that may be undefined
+	case attrProp:
+		switch which {
+		case propDescription, propKeyShortcuts, propLabel, propPlaceholder, propRoleDescription, propValueText:
+			return gTypeString
+		case propValueMax, propValueMin, propValueNow:
+			return gTypeDouble
+		case propLevel, propAutocomplete, propOrientation, propSort:
+			return gTypeInt
 		}
+		return gTypeBoolean
 	}
-	return nil
+	switch which {
+	case relControls, relErrorMessage:
+		return gTypePointer
+	}
+	return gTypeInt
 }
 
-// pageAccessible returns the accessible of a web view, the AtkSocket its
-// page's tree is embedded in, or 0.
-func (w *window) pageAccessible() ptr {
-	if atkSocketGetType == nil || w.web == 0 {
-		return 0
+// accessAttrs returns the states, properties and relations of a node, in
+// the order of their keys; parent is its parent's node, nil at the top.
+func accessAttrs(n, parent *platform.AccessNode) []accessAttr {
+	var list []accessAttr
+	add := func(kind, which int, v accessValue) {
+		list = append(list, accessAttr{attrKey(kind, which), v})
 	}
-	if acc := gtkWidgetGetAccessible(w.web); acc != 0 && gTypeCheckInstanceIsA(acc, atkSocketGetType()) {
-		return acc
-	}
-	return 0
-}
-
-// loadAccessNames finds ATK's roles and states by name, which, unlike
-// their numbers, do not change between versions.
-func loadAccessNames() {
-	role := func(names ...string) int32 {
-		for _, n := range names {
-			if r := atkRoleForName(cs(n)); r != 0 {
-				return r
-			}
+	flag := func(s platform.AccessStates) int {
+		if n.States&s != 0 {
+			return 1
 		}
 		return 0
 	}
-	atkRole.panel, atkRole.text, atkRole.password = role("panel"), role("text"), role("password text")
-	atkRole.listBox = role("list box")
-	atkRelationControllerFor = atkRelationTypeForName(cs("controller-for"))
-	atkRelationControlledBy = atkRelationTypeForName(cs("controlled-by"))
-	atkRelationDescribedBy = atkRelationTypeForName(cs("described-by"))
-	atkRelationDescriptionFor = atkRelationTypeForName(cs("description-for"))
-	atkRelationErrorMessage = atkRelationTypeForName(cs("error-message")) // ATK 2.26
-	atkRelationErrorFor = atkRelationTypeForName(cs("error-for"))
-	for r, names := range map[platform.AccessRole][]string{
-		platform.RoleGroup: {"panel"}, platform.RoleText: {"label"}, platform.RoleButton: {"push button", "button"},
-		platform.RoleLink: {"link"}, platform.RoleCheckBox: {"check box"}, platform.RoleRadio: {"radio button"},
-		platform.RoleSwitch: {"switch", "toggle button"}, platform.RoleSlider: {"slider"},
-		platform.RoleProgress: {"progress bar"}, platform.RoleTextField: {"entry"}, platform.RoleImage: {"image"},
-		platform.RoleList: {"list"}, platform.RoleScroll: {"scroll pane"}, platform.RoleDialog: {"dialog"},
-		platform.RolePopup: {"popup menu"}, platform.RoleTooltip: {"tool tip"}, platform.RolePopUpButton: {"combo box"},
-		platform.RoleTabList: {"page tab list"}, platform.RoleTab: {"page tab"}, platform.RoleSplitter: {"separator"},
-		platform.RoleStatus: {"notification", "status bar"}, platform.RoleTable: {"table"}, platform.RoleRow: {"table row"},
-		platform.RoleCell: {"table cell"}, platform.RoleColumnHeader: {"column header", "table column header"},
-		platform.RoleTree: {"tree", "tree table"}, platform.RoleTreeItem: {"tree item", "list item"},
-		platform.RoleListItem: {"list item"}, platform.RoleMenuButton: {"push button menu", "push button", "button"},
-		platform.RoleToolbar: {"tool bar"}, platform.RoleRadioGroup: {"panel"}, platform.RoleToggleButton: {"toggle button"},
-		platform.RoleComboBox: {"combo box"}, platform.RoleDisclosure: {"toggle button"},
-		platform.RoleMeter: {"level bar", "progress bar"}, platform.RoleStepper: {"spin button"},
-		platform.RoleColorWell: {"push button", "button"}, platform.RoleAlertDialog: {"alert", "dialog"},
-		platform.RoleMenu: {"menu"}, platform.RoleMenuBar: {"menu bar"}, platform.RoleMenuItem: {"menu item"},
-		platform.RoleMenuItemCheckBox: {"check menu item", "menu item"}, platform.RoleMenuItemRadio: {"radio menu item", "menu item"},
-		platform.RoleHeading: {"heading", "label"},
-		// A landmark, whose xml-roles attribute says which, as Chromium's.
-		platform.RoleNavigation: {"landmark", "panel"}, platform.RoleRegion: {"landmark", "panel"},
-		platform.RoleSearch: {"landmark", "panel"}, platform.RoleMain: {"landmark", "panel"},
-		platform.RoleBanner: {"landmark", "panel"}, platform.RoleContentInfo: {"landmark", "panel"}, platform.RoleComplementary: {"landmark", "panel"},
-		platform.RoleForm: {"landmark", "panel"},
-		platform.RoleArticle: {"article", "panel"},
-		// Live regions, which their object attributes say how to read.
-		platform.RoleLog: {"log", "panel"}, platform.RoleTimer: {"timer", "panel"},
-		platform.RoleAlert:     {"notification", "alert"},
-		platform.RoleSeparator: {"separator"}, platform.RoleRowHeader: {"row header", "table row header"},
-		// Tables, whose xml-roles attribute says which, as Chromium's.
-		platform.RoleGrid: {"table"}, platform.RoleTreeGrid: {"tree table", "table"},
-		// Content removed and added (ATK 2.34), as Chromium's del and ins.
-		platform.RoleDeletion: {"content deletion", "panel"}, platform.RoleInsertion: {"content insertion", "panel"},
-		// A tab panel is a scroll pane, as Core-AAM says.
-		platform.RoleTabPanel: {"scroll pane", "panel"},
-	} {
-		atkRoles[r] = role(names...)
+	str := func(which int, s string) {
+		if s != "" {
+			add(attrProp, which, accessValue{s: s})
+		}
 	}
-	st := &atkStates
-	for p, name := range map[*int32]string{
-		&st.enabled: "enabled", &st.sensitive: "sensitive", &st.visible: "visible", &st.showing: "showing",
-		&st.focusable: "focusable", &st.focused: "focused", &st.checkable: "checkable", &st.checked: "checked",
-		&st.indeterminate: "indeterminate", &st.expandable: "expandable", &st.expanded: "expanded",
-		&st.editable: "editable", &st.readOnly: "read-only", &st.multiLine: "multi-line",
-		&st.singleLine: "single-line", &st.selectableText: "selectable-text", &st.defunct: "defunct",
-		&st.selectable: "selectable", &st.selected: "selected", &st.multiselectable: "multiselectable",
-		&st.hasPopup: "has-popup", &st.invalidEntry: "invalid-entry", &st.vertical: "vertical", &st.horizontal: "horizontal",
-		&st.busy: "busy", &st.active: "active", &st.supportsAutocompletion: "supports-autocompletion",
-	} {
-		*p = atkStateTypeForName(cs(name))
+	num := func(which, v int) {
+		if v > 0 {
+			add(attrRel, which, accessValue{i: v})
+		}
 	}
-}
+	refs := func(which int, ids []uint64) {
+		if len(ids) > 0 {
+			add(attrRel, which, accessValue{refs: ids})
+		}
+	}
 
-// xmlRoles are the ARIA roles of nodes whose ATK role does not say all,
-// as the landmarks' and live regions', in their xml-roles attribute.
-var xmlRoles = map[platform.AccessRole]string{
-	platform.RoleNavigation: "navigation", platform.RoleRegion: "region", platform.RoleSearch: "search", platform.RoleLog: "log",
-	platform.RoleTimer: "timer", platform.RoleAlert: "alert", platform.RoleStatus: "status",
-	platform.RoleGrid: "grid", platform.RoleTreeGrid: "treegrid",
-	platform.RoleDeletion: "deletion", platform.RoleInsertion: "insertion", platform.RoleTabPanel: "tabpanel",
-	platform.RoleMain: "main", platform.RoleBanner: "banner", platform.RoleContentInfo: "contentinfo", platform.RoleComplementary: "complementary",
-	platform.RoleForm: "form",
-}
+	// States.
+	if n.States&platform.AccessBusy != 0 {
+		add(attrState, stateBusy, accessValue{i: 1})
+	}
+	tristate := flag(platform.AccessChecked)
+	if n.States&platform.AccessMixed != 0 {
+		tristate = tristateMixed
+	}
+	switch n.Role {
+	case platform.RoleCheckBox, platform.RoleRadio, platform.RoleSwitch, platform.RoleMenuItemCheckBox, platform.RoleMenuItemRadio:
+		add(attrState, stateChecked, accessValue{i: tristate})
+	}
+	if n.States&platform.AccessDisabled != 0 {
+		add(attrState, stateDisabled, accessValue{i: 1})
+	}
+	switch {
+	case n.States&(platform.AccessExpandable|platform.AccessExpanded) != 0,
+		n.Role == platform.RoleDisclosure, n.Role == platform.RoleComboBox, n.Role == platform.RolePopUpButton:
+		add(attrState, stateExpanded, accessValue{i: flag(platform.AccessExpanded)})
+	}
+	if n.States&platform.AccessInvalid != 0 {
+		add(attrState, stateInvalid, accessValue{i: 1})
+	}
+	if n.Role == platform.RoleToggleButton {
+		add(attrState, statePressed, accessValue{i: tristate})
+	}
+	// The choice among a tab list's tabs, a tree's items, and the rows and
+	// cells a list or a table chooses.
+	switch n.Role {
+	case platform.RoleTab, platform.RoleTreeItem:
+		add(attrState, stateSelected, accessValue{i: flag(platform.AccessChecked)})
+	case platform.RoleRow, platform.RoleListItem, platform.RoleCell, platform.RoleColumnHeader, platform.RoleRowHeader:
+		if n.States&platform.AccessSelectable != 0 {
+			add(attrState, stateSelected, accessValue{i: flag(platform.AccessChecked)})
+		}
+	}
 
-// accessTree is what assistive technology sees of a surface.
-type accessTree struct {
-	s     *surface
-	root  ptr // the surface's accessible
-	nodes map[uint64]*accessNode
-	top   []*accessNode
-	focus uint64
-	quiet bool // building the tree assistive technology asked for
-}
+	// Properties.
+	if a := n.AutoComplete; a != platform.AutoCompleteNone {
+		add(attrProp, propAutocomplete, accessValue{i: int(a)}) // as GtkAccessibleAutocomplete
+	}
+	str(propDescription, n.Description)
+	if n.HasPopup != platform.PopupNone || n.Role == platform.RoleMenuButton {
+		add(attrProp, propHasPopup, accessValue{i: 1})
+	}
+	str(propKeyShortcuts, n.KeyShortcuts)
+	str(propLabel, n.Label)
+	if n.Level > 0 {
+		add(attrProp, propLevel, accessValue{i: n.Level})
+	}
+	textual := n.Role == platform.RoleTextField || n.Role == platform.RoleComboBox
+	if textual && n.States&platform.AccessMultiline != 0 {
+		add(attrProp, propMultiLine, accessValue{i: 1})
+	}
+	if n.States&platform.AccessMultiselectable != 0 {
+		add(attrProp, propMultiSelectable, accessValue{i: 1})
+	}
+	// Which way it runs, as aria-orientation: a slider or a separator
+	// across unless told, as GtkScale and GtkSeparator.
+	switch {
+	case n.States&platform.AccessVertical != 0:
+		add(attrProp, propOrientation, accessValue{i: 1})
+	case n.States&platform.AccessHorizontal != 0, n.Role == platform.RoleSlider, n.Role == platform.RoleSeparator,
+		n.Role == platform.RoleSplitter:
+		add(attrProp, propOrientation, accessValue{i: 0})
+	}
+	str(propPlaceholder, n.Placeholder)
+	if n.States&platform.AccessReadOnly != 0 {
+		add(attrProp, propReadOnly, accessValue{i: 1})
+	}
+	str(propRoleDescription, n.RoleDescription)
+	switch {
+	case n.States&platform.AccessSortAscending != 0:
+		add(attrProp, propSort, accessValue{i: 1})
+	case n.States&platform.AccessSortDescending != 0:
+		add(attrProp, propSort, accessValue{i: 2})
+	case n.States&platform.AccessSortOther != 0:
+		add(attrProp, propSort, accessValue{i: 3})
+	}
+	if n.Role.Ranged() {
+		add(attrProp, propValueMax, accessValue{f: n.Max})
+		add(attrProp, propValueMin, accessValue{f: n.Min})
+		if n.Now >= n.Min { // a progress of unknown length has none
+			add(attrProp, propValueNow, accessValue{f: n.Now})
+		}
+		str(propValueText, n.Value) // aria-valuetext
+	}
 
-// accessNode is a node of the tree, with its ATK object.
-type accessNode struct {
-	obj      ptr // owned
-	typ      uintptr
-	tree     *accessTree
-	parent   *accessNode
-	children []*accessNode
-	n        platform.AccessNode
-	// chosen are the rows a list choosing its rows chose, among those
-	// built.
-	chosen []uint64
-	// page is the accessible of the web view's page the node stands for,
-	// its only child.
-	page ptr
-}
-
-// chooses reports whether a node is the row of a list, a table or an
-// outline that its list chooses.
-func chooses(n platform.AccessNode) bool {
-	return (n.Role == platform.RoleListItem || n.Role == platform.RoleRow || n.Role == platform.RoleTreeItem) && n.States&platform.AccessSelectable != 0
-}
-
-// gridNames are the object attributes of gridAttributes' values, as
-// Chromium names them, and those of a cell's spans, as Gecko and Orca
-// name them.
-var gridNames = [...]string{"rowcount", "colcount", "rowindex", "colindex", "rowspan", "colspan"}
-
-// gridAttributes returns the size of a table or a grid, the place of a
-// row or a cell in it, as the app gave them, and the rows and columns a
-// cell covers when more than one (aria-rowspan, aria-colspan): 0 for
-// those not given. A cell's row index is its row's unless it has one of
-// its own.
-func (an *accessNode) gridAttributes() (v [6]int) {
-	n := &an.n
+	// Relations: the size of a table and the place of its rows and cells,
+	// a cell's row index its row's unless it has its own.
 	switch {
 	case n.Role.Tabular():
-		v[0], v[1] = n.RowCount, n.ColCount
-	case n.Role == platform.RoleRow:
-		v[2] = n.RowIndex
+		num(relColCount, n.ColCount)
 	case cellRole(n.Role):
-		v[2], v[3], v[4], v[5] = n.RowIndex, n.ColIndex, n.RowSpan, n.ColSpan
-		if p := an.parent; v[2] == 0 && p != nil && p.n.Role == platform.RoleRow {
-			v[2] = p.n.RowIndex
-		}
+		num(relColIndex, n.ColIndex)
+		num(relColSpan, n.ColSpan)
 	}
-	return v
+	refs(relControls, n.Controls)
+	// Not DescribedBy: GTK would describe the element with the
+	// descriptions of the elements describing it, not their text, in
+	// place of the description, which has their text.
+	if n.States&platform.AccessInvalid != 0 {
+		refs(relErrorMessage, n.ErrorMessage)
+	}
+	num(relPosInSet, n.PosInSet)
+	switch {
+	case n.Role.Tabular():
+		num(relRowCount, n.RowCount)
+	case n.Role == platform.RoleRow:
+		num(relRowIndex, n.RowIndex)
+	case cellRole(n.Role):
+		row := n.RowIndex
+		if row == 0 && parent != nil && parent.Role == platform.RoleRow {
+			row = parent.RowIndex
+		}
+		num(relRowIndex, row)
+		num(relRowSpan, n.RowSpan)
+	}
+	num(relSetSize, n.SetSize)
+	return list
 }
 
 // cellRole reports whether nodes of a role are cells of a table, headers
@@ -450,52 +563,218 @@ func cellRole(r platform.AccessRole) bool {
 	return r == platform.RoleCell || r == platform.RoleColumnHeader || r == platform.RoleRowHeader
 }
 
-// chosenRows returns the rows of a list or table that are chosen.
-func (an *accessNode) chosenRows() []*accessNode {
-	var rows []*accessNode
-	for _, c := range an.children {
-		if chooses(c.n) && c.n.States&platform.AccessChecked != 0 {
-			rows = append(rows, c)
+// diffAttrs returns the attributes of now that old has not, or with
+// another value, and the keys of those of old that now has not. stale
+// tells whether an element's object was made anew, whose references are
+// sent again.
+func diffAttrs(old, now []accessAttr, stale func(id uint64) bool) (set []accessAttr, reset []uint16) {
+	i, j := 0, 0
+	for i < len(old) || j < len(now) {
+		switch {
+		case j == len(now) || i < len(old) && old[i].key < now[j].key:
+			reset = append(reset, old[i].key)
+			i++
+		case i == len(old) || now[j].key < old[i].key:
+			set = append(set, now[j])
+			j++
+		default:
+			if !old[i].v.equal(now[j].v) || slices.ContainsFunc(now[j].v.refs, stale) {
+				set = append(set, now[j])
+			}
+			i++
+			j++
 		}
 	}
-	return rows
+	return set, reset
 }
 
-// rootTree returns the tree below a surface's accessible, asking the
-// content for it while it has none, as before its first frame.
-func rootTree(root ptr) *accessTree {
-	t := accessTrees[root]
-	if t == nil {
-		s := surfaceAreas[gtkAccessibleGetWidget(root)]
-		if s == nil || s.w.closed {
-			return nil
+// textChange returns where two texts differ: the runes from start, del
+// of old and ins of now, between the text both have at their ends.
+func textChange(old, now []rune) (start, del, ins int) {
+	for start < len(old) && start < len(now) && old[start] == now[start] {
+		start++
+	}
+	end := 0
+	for end < len(old)-start && end < len(now)-start && old[len(old)-1-end] == now[len(now)-1-end] {
+		end++
+	}
+	return start, len(old) - start - end, len(now) - start - end
+}
+
+// accessTree is what assistive technology sees of a surface.
+type accessTree struct {
+	s     *surface
+	nodes map[uint64]*accessNode
+	top   []*accessNode
+	focus uint64
+	// focused is the element of focus, which an element made anew under
+	// the same ID replaces.
+	focused *accessNode
+	// hidden tells that the GtkFixed holding the web views is hidden from
+	// assistive technology, which finds the pages in the elements.
+	hidden bool
+}
+
+// accessNode is an element of the tree, with its object and its context.
+type accessNode struct {
+	obj, ctx ptr // owned
+	kind     accessKind
+	role     int32
+	tree     *accessTree
+	parent   *accessNode
+	children []*accessNode
+	next     *accessNode // the sibling after it, nil for the last
+	n        platform.AccessNode
+	attrs    []accessAttr // as GTK last got them
+	// text is the text GtkAccessibleText reads: the value of a text field,
+	// the label of a text.
+	text []rune
+	// page is the WebKitWebView of the web view the element stands for,
+	// its only child.
+	page ptr
+}
+
+// implementSurfaceAccess makes MyGoWidget's first accessible child the
+// first element of the surface's content: loadSurface calls it as it
+// registers the type, before its class exists.
+func implementSurfaceAccess(t ptr) {
+	mustBind(libGObject, &gTypeAddInterfaceStatic, "g_type_add_interface_static")
+	mustBind(libGTK, &gtkAccessibleGetType, "gtk_accessible_get_type")
+	cbSurfaceAccessInit = purego.NewCallback(func(iface, data ptr) {
+		surfaceFirstChild = *slot(iface, accGetFirstChild) // GtkWidget's, copied
+		*slot(iface, accGetFirstChild) = cbSurfaceFirstChild
+	})
+	cbSurfaceFirstChild = purego.NewCallback(func(widget ptr) ptr {
+		if s := surfaceAreas[widget]; s != nil && accessHooks.first != nil {
+			return accessHooks.first(s)
 		}
-		t = &accessTree{s: s, root: root, nodes: map[uint64]*accessNode{}}
-		accessTrees[root], surfaceTrees[s] = t, t
+		r, _, _ := purego.SyscallN(surfaceFirstChild, widget)
+		return r
+	})
+	surfaceAccessInfo = gInterfaceInfo{init: cbSurfaceAccessInit}
+	gTypeAddInterfaceStatic(t, gtkAccessibleGetType(), &surfaceAccessInfo)
+}
+
+// accessHooks are the bridge, which the widget's interface and the
+// surface reach only once package ui enabled it (EnableAccessibility):
+// apps without native UI link none of it. They cannot be methods of
+// surface: an app binding Go to its pages (mygo.Bind) reflects on
+// methods, which makes the linker keep every exported method of the types
+// stored in interfaces. first returns the content's first element,
+// referenced, or 0.
+var accessHooks struct {
+	first   func(*surface) ptr
+	update  func(*accessTree, *platform.AccessTree)
+	destroy func(*surface)
+}
+
+// EnableAccessibility has assistive technology reach the elements of
+// native UI. Package ui calls it, on Linux's desktops, as it attaches
+// content to a window, so that apps with web pages alone link none of the
+// bridge.
+func EnableAccessibility() {
+	accessHooks.first = func(s *surface) ptr {
+		if an := s.accessFirst(); an != nil {
+			return gObjectRef(an.obj)
+		}
+		return 0
+	}
+	accessHooks.update = (*accessTree).update
+	accessHooks.destroy = (*surface).destroyAccess
+}
+
+// accessFirst returns the first element of the surface's content, asking
+// the content to describe its frames the first time assistive technology
+// asks.
+func (s *surface) accessFirst() *accessNode {
+	accessOnce.Do(loadAccess)
+	if !accessReady || s.w.closed {
+		return nil
+	}
+	t := s.access
+	if t == nil {
+		t = &accessTree{s: s, nodes: map[uint64]*accessNode{}}
+		s.access = t
+		s.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
 	}
 	if len(t.top) == 0 {
-		t.quiet = true
-		t.s.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-		t.quiet = false
+		return nil
 	}
-	return t
+	return t.top[0]
+}
+
+// loadAccess binds what the elements need and registers their types.
+func loadAccess() {
+	t, o, g := libGTK, libGObject, libGLib
+	ok := true
+	for _, b := range []struct {
+		lib  ptr
+		fn   any
+		name string
+	}{
+		{t, &gtkAccessibleTextGetType, "gtk_accessible_text_get_type"},
+		{t, &gtkAccessibleRangeGetType, "gtk_accessible_range_get_type"},
+		{t, &gtkATContextCreate, "gtk_at_context_create"},
+		{t, &gtkAccessibleSetParent, "gtk_accessible_set_accessible_parent"},
+		{t, &gtkAccessibleUpdateStates, "gtk_accessible_update_state_value"},
+		{t, &gtkAccessibleUpdateProps, "gtk_accessible_update_property_value"},
+		{t, &gtkAccessibleUpdateRels, "gtk_accessible_update_relation_value"},
+		{t, &gtkAccessibleResetState, "gtk_accessible_reset_state"},
+		{t, &gtkAccessibleResetProp, "gtk_accessible_reset_property"},
+		{t, &gtkAccessibleResetRel, "gtk_accessible_reset_relation"},
+		{t, &gtkAccessibleAnnounce, "gtk_accessible_announce"},
+		{t, &gtkAccessibleTextCaret, "gtk_accessible_text_update_caret_position"},
+		{t, &gtkAccessibleTextBound, "gtk_accessible_text_update_selection_bound"},
+		{t, &gtkAccessibleTextContents, "gtk_accessible_text_update_contents"},
+		{o, &gObjectRunDispose, "g_object_run_dispose"},
+		{g, &gListAppend, "g_list_append"},
+		{g, &gStrdup, "g_strdup"},
+		{g, &gMalloc0, "g_malloc0"},
+		{o, &gObjectGetType, "g_object_get_type"},
+		{o, &gObjectClassOverrideProp, "g_object_class_override_property"},
+		{o, &gValueSetEnum, "g_value_set_enum"},
+	} {
+		ok = ok && bind(b.lib, b.fn, b.name)
+	}
+	if !ok {
+		return
+	}
+	if !bind(t, &gtkAccessibleUpdatePlatformState, "gtk_accessible_update_platform_state") {
+		gtkAccessibleUpdatePlatformState = nil
+	}
+	initAccessCallbacks()
+	var q gTypeQueryInfo
+	gTypeQuery(gObjectGetType(), &q)
+	accessNodeType = gTypeRegisterStaticSimple(gObjectGetType(), cs("MyGoAccessible"), q.classSize, cbAccessClassInit, q.instSize, 0, 0)
+	if accessNodeType == 0 {
+		return
+	}
+	accessTextType = gTypeRegisterStaticSimple(accessNodeType, cs("MyGoAccessibleText"), q.classSize, 0, q.instSize, 0, 0)
+	accessRangeType = gTypeRegisterStaticSimple(accessNodeType, cs("MyGoAccessibleRange"), q.classSize, 0, q.instSize, 0, 0)
+	if accessTextType == 0 || accessRangeType == 0 {
+		return
+	}
+	gTypeAddInterfaceStatic(accessNodeType, gtkAccessibleGetType(), &nodeInfo)
+	gTypeAddInterfaceStatic(accessTextType, gtkAccessibleTextGetType(), &textInfo)
+	gTypeAddInterfaceStatic(accessRangeType, gtkAccessibleRangeGetType(), &rangeInfo)
+	accessReady = true
 }
 
 // UpdateAccessibility shows assistive technology the content's last
 // frame, and tells it what changed.
 func (s *surface) UpdateAccessibility(tree *platform.AccessTree) {
-	if t := surfaceTrees[s]; t != nil && tree != nil {
-		t.update(tree)
+	if t := s.access; t != nil && tree != nil && !s.w.closed && accessHooks.update != nil {
+		accessHooks.update(t, tree)
 	}
 }
 
+// destroyAccess lets go of what assistive technology had of the surface.
 func (s *surface) destroyAccess() {
-	t := surfaceTrees[s]
+	t := s.access
 	if t == nil {
 		return
 	}
-	delete(surfaceTrees, s)
-	delete(accessTrees, t.root)
+	s.access = nil
 	t.graft(nil)
 	for _, an := range t.nodes {
 		an.release()
@@ -503,403 +782,390 @@ func (s *surface) destroyAccess() {
 	t.nodes, t.top = nil, nil
 }
 
-// release lets go of a node that left the tree.
+// newNode makes the element of a node into an, which has its parent.
+func (t *accessTree) newNode(an *accessNode, n *platform.AccessNode) {
+	an.tree, an.kind, an.role = t, kindOf(n), gtkRole(n)
+	an.obj = gObjectNewWithProperties(an.kind.gtype(), 0, 0, 0)
+	accessObjects[an.obj] = an
+	an.ctx = gtkATContextCreate(an.role, an.obj, gtkWidgetGetDisplay(t.s.area))
+}
+
+// release lets go of an element that left the tree: its context goes
+// first, which tells assistive technology it is gone.
 func (an *accessNode) release() {
-	atkObjectNotifyStateChange(an.obj, uint64(atkStates.defunct), true)
 	delete(accessObjects, an.obj)
+	if an.ctx != 0 {
+		gObjectRunDispose(an.ctx)
+		gObjectUnref(an.ctx)
+		an.ctx = 0
+	}
 	gObjectUnref(an.obj)
 }
 
-func accessType(n platform.AccessNode) uintptr {
-	switch n.Role {
-	case platform.RoleSlider, platform.RoleProgress, platform.RoleMeter, platform.RoleStepper:
-		return rangeType
-	case platform.RoleTextField, platform.RoleComboBox:
-		return editableType
-	case platform.RoleText:
-		return textType
-	case platform.RoleList, platform.RoleTable, platform.RoleTree, platform.RoleGrid, platform.RoleTreeGrid:
-		if n.States&platform.AccessSelectable != 0 {
-			return selectionType // choosing its rows
-		}
+// parentObj returns the object of the element's parent: the surface's
+// widget at the top.
+func (an *accessNode) parentObj() ptr {
+	if an.parent != nil {
+		return an.parent.obj
 	}
-	return nodeType
+	return an.tree.s.area
 }
 
-func (an *accessNode) role() int32 {
-	r := atkRoles[an.n.Role]
-	if an.n.Role == platform.RoleList && an.n.States&platform.AccessSelectable != 0 && atkRole.listBox != 0 {
-		r = atkRole.listBox // choosing its items
-	}
-	if an.n.Role == platform.RoleTextField {
-		switch {
-		case an.n.States&platform.AccessPassword != 0:
-			r = atkRole.password
-		case an.n.States&platform.AccessMultiline != 0:
-			r = atkRole.text
-		}
-	}
-	if r == 0 {
-		r = atkRole.panel
-	}
-	return r
-}
-
-func (t *accessTree) update(tree *platform.AccessTree) {
-	notify := !t.quiet
-	old := t.nodes
-	t.nodes = make(map[uint64]*accessNode, len(tree.Nodes))
-	list := make([]*accessNode, len(tree.Nodes))
-	prev := make([]platform.AccessNode, len(tree.Nodes))
-	fresh := make([]bool, len(tree.Nodes))
-	oldKids := map[*accessNode][]*accessNode{nil: t.top}
-	for i, n := range tree.Nodes {
-		typ := accessType(n)
-		an := old[n.ID]
-		if an != nil && an.typ == typ {
-			delete(old, n.ID)
-			oldKids[an] = an.children
-			prev[i] = an.n
-		} else {
-			an = &accessNode{obj: gObjectNew(typ, 0), typ: typ, tree: t}
-			accessObjects[an.obj] = an
-			fresh[i] = true
-		}
-		an.n, an.children = n, nil
-		t.nodes[n.ID] = an
-		list[i] = an
-	}
-	t.top = nil
-	for i, an := range list {
-		parent, parentObj := (*accessNode)(nil), t.root
-		if an.n.Parent >= 0 {
-			parent = list[an.n.Parent]
-			parentObj = parent.obj
-			parent.children = append(parent.children, an)
-		} else {
-			t.top = append(t.top, an)
-		}
-		if fresh[i] || an.parent != parent {
-			atkObjectSetParent(an.obj, parentObj)
-		}
-		an.parent = parent
-		if roleStates := platform.AccessPassword | platform.AccessMultiline | platform.AccessSelectable | platform.AccessMultiselectable; fresh[i] || prev[i].Role != an.n.Role || prev[i].States&roleStates != an.n.States&roleStates {
-			atkObjectSetRole(an.obj, an.role())
-		}
-		if fresh[i] || prev[i].Label != an.n.Label {
-			atkObjectSetName(an.obj, cs(an.n.Label))
-		}
-		if fresh[i] || prev[i].Description != an.n.Description {
-			atkObjectSetDescription(an.obj, cs(an.n.Description))
-		}
-	}
-	if notify {
-		// Children that left their parent, then those that joined it, for
-		// the parents that were in the tree before.
-		for parent, kids := range oldKids {
-			obj, now := t.root, t.top
-			if parent != nil {
-				obj, now = parent.obj, parent.children
-			}
-			for i := len(kids) - 1; i >= 0; i-- {
-				if !slices.Contains(now, kids[i]) {
-					gSignalEmitChild(obj, cs("children-changed::remove"), uint32(i), kids[i].obj)
-				}
-			}
-			for i, kid := range now {
-				if !slices.Contains(kids, kid) {
-					gSignalEmitChild(obj, cs("children-changed::add"), uint32(i), kid.obj)
-				}
-			}
-		}
-		for i, an := range list {
-			if !fresh[i] {
-				an.notifyChanges(prev[i])
-			}
-		}
-	}
-	// Lists choosing their rows tell when the choice moves.
-	for _, an := range list {
-		if an.typ != selectionType {
-			continue
-		}
-		var chosen []uint64
-		for _, r := range an.chosenRows() {
-			chosen = append(chosen, r.n.ID)
-		}
-		if !slices.Equal(chosen, an.chosen) {
-			an.chosen = chosen
-			if notify {
-				gSignalEmit(an.obj, cs("selection-changed"))
-			}
-		}
-	}
-	t.graft(list)
-	for _, an := range old {
-		an.release()
-	}
-	if focus := tree.Focus; focus != t.focus {
-		if an := t.nodes[t.focus]; an != nil && notify {
-			atkObjectNotifyStateChange(an.obj, uint64(atkStates.focused), false)
-		}
-		t.focus = focus
-		if an := t.nodes[focus]; an != nil && notify {
-			atkObjectNotifyStateChange(an.obj, uint64(atkStates.focused), true)
-		}
-	}
-	if announces && notify {
-		for _, text := range tree.Announcements {
-			gSignalEmitAnnouncement(t.root, cs("announcement"), cs(text))
-		}
-		// Alerts interrupt, through the notification signal of ATK 2.50,
-		// assertive (ATK_LIVE_ASSERTIVE); before it, they are announced.
-		for _, text := range tree.Alerts {
-			if notifies {
-				gSignalEmitNotification(t.root, cs("notification"), cs(text), 2)
-			} else {
-				gSignalEmitAnnouncement(t.root, cs("announcement"), cs(text))
-			}
-		}
-	}
-}
-
-// notifyChanges tells assistive technology how a node changed since the
-// last tree, but for its focus.
-func (an *accessNode) notifyChanges(prev platform.AccessNode) {
-	n := an.n
-	before, after := stateList(prev, false), stateList(n, false)
-	for _, s := range before {
-		if !slices.Contains(after, s) {
-			atkObjectNotifyStateChange(an.obj, uint64(s), false)
-		}
-	}
-	for _, s := range after {
-		if !slices.Contains(before, s) {
-			atkObjectNotifyStateChange(an.obj, uint64(s), true)
-		}
-	}
-	switch an.typ {
-	case rangeType:
-		if prev.Now != n.Now || prev.Min != n.Min || prev.Max != n.Max {
-			gObjectNotify(an.obj, cs("accessible-value"))
-		}
-	case editableType:
-		if prev.Value != n.Value {
-			// What changed, between the text both have at their ends.
-			a, b := []rune(prev.Value), []rune(n.Value)
-			start := 0
-			for start < len(a) && start < len(b) && a[start] == b[start] {
-				start++
-			}
-			end := 0
-			for end < len(a)-start && end < len(b)-start && a[len(a)-1-end] == b[len(b)-1-end] {
-				end++
-			}
-			if removed := a[start : len(a)-end]; len(removed) > 0 {
-				gSignalEmitText(an.obj, cs("text-remove"), int32(start), int32(len(removed)), cs(string(removed)))
-			}
-			if inserted := b[start : len(b)-end]; len(inserted) > 0 {
-				gSignalEmitText(an.obj, cs("text-insert"), int32(start), int32(len(inserted)), cs(string(inserted)))
-			}
-		}
-		if prev.SelEnd != n.SelEnd {
-			gSignalEmitInt(an.obj, cs("text-caret-moved"), int32(n.SelEnd))
-		}
-		if prev.SelStart != n.SelStart || prev.SelEnd != n.SelEnd {
-			if prev.SelStart != prev.SelEnd || n.SelStart != n.SelEnd {
-				gSignalEmit(an.obj, cs("text-selection-changed"))
-			}
-		}
-	}
-}
-
-// stateList returns the ATK states of a node.
-func stateList(n platform.AccessNode, focused bool) []int32 {
-	st := &atkStates
-	list := []int32{st.visible}
-	if n.States&platform.AccessOffscreen == 0 {
-		list = append(list, st.showing)
-	}
-	if n.States&platform.AccessDisabled == 0 {
-		list = append(list, st.enabled, st.sensitive)
-	}
-	if n.States&platform.AccessFocusable != 0 {
-		list = append(list, st.focusable)
-	}
-	if focused {
-		list = append(list, st.focused)
-	}
-	switch n.Role {
-	case platform.RoleCheckBox, platform.RoleRadio, platform.RoleSwitch, platform.RoleMenuItemCheckBox, platform.RoleMenuItemRadio:
-		list = append(list, st.checkable)
-	case platform.RoleTab, platform.RoleTreeItem, platform.RoleRow, platform.RoleListItem,
-		platform.RoleCell, platform.RoleColumnHeader, platform.RoleRowHeader:
-		// Rows and items of lists only where their list chooses them, and
-		// cells where they are chosen or not, as ARIA's gridcells.
-		if n.States&platform.AccessSelectable == 0 && n.Role != platform.RoleTab && n.Role != platform.RoleTreeItem {
-			break
-		}
-		list = append(list, st.selectable)
-		if n.States&platform.AccessChecked != 0 {
-			list = append(list, st.selected) // not checked
-		}
-	case platform.RolePopUpButton:
-		list = append(list, st.expandable)
-	case platform.RoleSlider, platform.RoleSeparator:
-		// As GtkScale's and GtkSeparator's, across unless told.
-		if n.States&(platform.AccessVertical|platform.AccessHorizontal) == 0 {
-			list = append(list, st.horizontal)
-		}
-	case platform.RoleDisclosure:
-		// Checked while open, as GTK's expanders.
-		list = append(list, st.expandable)
-		if n.States&platform.AccessExpanded != 0 {
-			list = append(list, st.checked)
-		}
-	case platform.RoleMenuButton:
-		list = append(list, st.hasPopup)
-	case platform.RoleTextField, platform.RoleComboBox:
-		if n.Role == platform.RoleComboBox {
-			list = append(list, st.expandable)
-		}
-		list = append(list, st.selectableText)
-		if n.States&platform.AccessReadOnly == 0 {
-			list = append(list, st.editable)
-		} else {
-			list = append(list, st.readOnly)
-		}
-		if n.States&platform.AccessMultiline != 0 {
-			list = append(list, st.multiLine)
-		} else {
-			list = append(list, st.singleLine)
-		}
-	}
-	// Read-only is a state of the other roles aria-readonly is for too;
-	// Core-AAM maps it to STATE_READ_ONLY alone. The text roles above
-	// have it.
-	if n.States&platform.AccessReadOnly != 0 && n.Role != platform.RoleTextField && n.Role != platform.RoleComboBox {
-		list = append(list, st.readOnly)
-	}
-	// A toggle button is checked while pressed, as GTK's are.
-	if n.States&platform.AccessChecked != 0 && n.Role != platform.RoleTab && n.Role != platform.RoleTreeItem && n.Role != platform.RoleRow && n.Role != platform.RoleListItem &&
-		(!cellRole(n.Role) || n.States&platform.AccessSelectable == 0) {
-		list = append(list, st.checked)
-	}
-	if n.HasPopup != platform.PopupNone {
-		list = append(list, st.hasPopup)
-	}
-	if n.States&platform.AccessMixed != 0 || n.Now < n.Min {
-		list = append(list, st.indeterminate) // a progress of unknown length
-	}
-	if n.States&platform.AccessExpandable != 0 {
-		list = append(list, st.expandable)
-	}
-	if n.States&platform.AccessExpanded != 0 {
-		list = append(list, st.expanded)
-	}
-	if n.States&platform.AccessMultiselectable != 0 {
-		list = append(list, st.multiselectable)
-	}
-	if n.States&platform.AccessInvalid != 0 {
-		list = append(list, st.invalidEntry)
-	}
-	// Which way it runs, as aria-orientation.
-	switch {
-	case n.States&platform.AccessVertical != 0:
-		list = append(list, st.vertical)
-	case n.States&platform.AccessHorizontal != 0:
-		list = append(list, st.horizontal)
-	}
-	if n.States&platform.AccessBusy != 0 {
-		list = append(list, st.busy)
-	}
-	// The current item is active, as Chromium's aria-current is.
-	if n.Current != platform.CurrentNone {
-		list = append(list, st.active)
-	}
-	// A field whose suggestions complete it, as Core-AAM maps
-	// aria-autocomplete, with its autocomplete attribute.
-	if n.AutoComplete != platform.AutoCompleteNone {
-		list = append(list, st.supportsAutocompletion)
-	}
-	return slices.DeleteFunc(list, func(s int32) bool { return s == 0 })
-}
-
-// act performs an action of assistive technology on the node.
-func (an *accessNode) act(action platform.AccessActionKind, text string) {
-	an.tree.s.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: an.n.ID, Action: action, Text: text})
-}
-
-// extents returns the node's bounds in ATK's coordinates.
-func (an *accessNode) extents(coords int32) (x, y, w, h int32) {
-	b := an.n.Bounds
-	if coords == atkXYParent {
-		if an.parent != nil {
-			b.X, b.Y = b.X-an.parent.n.Bounds.X, b.Y-an.parent.n.Bounds.Y
-		}
-	} else {
-		var rx, ry, rw, rh int32
-		atkComponentGetExtents(an.tree.root, &rx, &ry, &rw, &rh, coords)
-		if rx == math.MinInt32 {
-			return rx, rx, int32(b.W), int32(b.H) // not on the screen
-		}
-		b.X, b.Y = b.X+float64(rx), b.Y+float64(ry)
-	}
-	return int32(math.Floor(b.X)), int32(math.Floor(b.Y)), int32(math.Round(b.W)), int32(math.Round(b.H))
-}
-
-func (an *accessNode) contains(x, y, coords int32) bool {
-	nx, ny, w, h := an.extents(coords)
-	return x >= nx && y >= ny && x < nx+w && y < ny+h
-}
-
-// at returns a new reference to the topmost of nodes at a point, or 0.
-func at(nodes []*accessNode, x, y, coords int32) ptr {
-	for i := len(nodes) - 1; i >= 0; i-- {
-		if nodes[i].contains(x, y, coords) {
-			return gObjectRef(nodes[i].obj)
-		}
+func (an *accessNode) nextObj() ptr {
+	if an.next != nil {
+		return an.next.obj
 	}
 	return 0
 }
 
-// text returns the text of a node that ATK reads as text.
-func (an *accessNode) text() []rune {
-	if an.typ == textType {
+func (t *accessTree) update(tree *platform.AccessTree) {
+	// Match the nodes with the elements of the last tree: one whose type,
+	// role or parent changed is made anew.
+	old := t.nodes
+	list := make([]*accessNode, len(tree.Nodes))
+	fresh := make([]bool, len(tree.Nodes))
+	kept := make(map[*accessNode]bool, len(tree.Nodes))
+	for i := range tree.Nodes {
+		n := &tree.Nodes[i]
+		an := old[n.ID]
+		var parent *accessNode
+		if n.Parent >= 0 {
+			parent = list[n.Parent]
+		}
+		if an == nil || kept[an] || an.kind != kindOf(n) || an.role != gtkRole(n) || an.parent != parent ||
+			parent != nil && fresh[n.Parent] {
+			an, fresh[i] = nil, true
+		} else {
+			kept[an] = true
+		}
+		list[i] = an
+		if an == nil {
+			list[i] = &accessNode{parent: parent} // its element is made below
+		}
+	}
+	// What leaves the tree: assistive technology hears of the elements at
+	// the top of what goes, while the parents still list them.
+	var gone []*accessNode
+	for _, an := range old {
+		if !kept[an] {
+			gone = append(gone, an)
+		}
+	}
+	for _, an := range gone {
+		if an.parent == nil || kept[an.parent] {
+			an.setHidden(true)
+		}
+	}
+
+	// The new tree.
+	t.nodes = make(map[uint64]*accessNode, len(tree.Nodes))
+	t.top = t.top[:0]
+	for _, an := range list {
+		an.children = an.children[:0]
+	}
+	for i := range tree.Nodes {
+		n := &tree.Nodes[i]
+		an := list[i]
+		if fresh[i] {
+			t.newNode(an, n)
+		}
+		if an.parent != nil {
+			an.parent.children = append(an.parent.children, an)
+		} else {
+			t.top = append(t.top, an)
+		}
+		t.nodes[n.ID] = an
+	}
+	freshIDs := map[uint64]bool{}
+	for i, an := range list {
+		if fresh[i] {
+			freshIDs[tree.Nodes[i].ID] = true
+		}
+		an.next = nil
+	}
+	link := func(siblings []*accessNode) {
+		for i, an := range siblings[:max(0, len(siblings)-1)] {
+			an.next = siblings[i+1]
+		}
+	}
+	link(t.top)
+	for _, an := range list {
+		link(an.children)
+	}
+
+	// Elements kept: what changed, and their next siblings. GTK tells
+	// assistive technology of what changed in elements it has.
+	for i, an := range list {
+		n := &tree.Nodes[i]
+		var parent *platform.AccessNode
+		if n.Parent >= 0 {
+			parent = &tree.Nodes[n.Parent]
+		}
+		attrs := accessAttrs(n, parent)
+		set, reset := diffAttrs(an.attrs, attrs, func(id uint64) bool { return freshIDs[id] })
+		an.send(set, reset)
+		an.attrs = attrs
+		prev := an.n
+		an.n = *n
+		if !fresh[i] {
+			an.textChanged(prev)
+			// Not gtk_accessible_update_next_accessible_sibling, which drops
+			// a reference of the parent it does not hold (GTK 4.10 to 4.24).
+			gtkAccessibleSetParent(an.obj, an.parentObj(), an.nextObj())
+			if gtkAccessibleUpdatePlatformState != nil {
+				if prev.States&platform.AccessFocusable != n.States&platform.AccessFocusable {
+					gtkAccessibleUpdatePlatformState(an.obj, platformFocusable)
+				}
+				if (prev.Current != platform.CurrentNone) != (n.Current != platform.CurrentNone) {
+					gtkAccessibleUpdatePlatformState(an.obj, platformActive)
+				}
+			}
+		} else {
+			an.text = an.textOf()
+		}
+	}
+	// Elements made anew, linked parents first, which realizes their
+	// contexts: those at the top of what comes are hidden while linked,
+	// which tells assistive technology they came as they show.
+	for i, an := range list {
+		if !fresh[i] {
+			continue
+		}
+		top := an.parent == nil || !fresh[tree.Nodes[i].Parent]
+		if top {
+			an.setHidden(true)
+		}
+		gtkAccessibleSetParent(an.obj, an.parentObj(), an.nextObj())
+		if top {
+			an.setHidden(false)
+		}
+	}
+	t.graft(list)
+	for _, an := range gone {
+		an.release()
+	}
+
+	// The focus, as the elements' focused state: the element of focus
+	// changes as it moves, and as the element is made anew, which gets the
+	// state, and is read, as one the focus moved to.
+	if an := t.nodes[tree.Focus]; tree.Focus != t.focus || an != t.focused {
+		prev := t.focused
+		t.focus, t.focused = tree.Focus, an
+		if gtkAccessibleUpdatePlatformState != nil {
+			// The element that had the focus, unless it is gone.
+			if prev != nil && prev != an && t.nodes[prev.n.ID] == prev {
+				gtkAccessibleUpdatePlatformState(prev.obj, platformFocused)
+			}
+			if an != nil {
+				gtkAccessibleUpdatePlatformState(an.obj, platformFocused)
+			}
+		}
+	}
+	// Announcements are read after what is read; alerts interrupt it.
+	for _, text := range tree.Announcements {
+		gtkAccessibleAnnounce(t.s.area, cs(text), announceMedium)
+	}
+	for _, text := range tree.Alerts {
+		gtkAccessibleAnnounce(t.s.area, cs(text), announceHigh)
+	}
+}
+
+// setHidden sets the element's hidden state, as GTK tells its parent's
+// children changing.
+func (an *accessNode) setHidden(hidden bool) {
+	v := 0
+	if hidden {
+		v = 1
+	}
+	an.send([]accessAttr{{attrKey(attrState, stateHidden), accessValue{i: v}}}, nil)
+}
+
+// send gives GTK the attributes of the element that changed: those set,
+// of each kind in one call, then those gone.
+func (an *accessNode) send(set []accessAttr, reset []uint16) {
+	if len(set) > 0 {
+		var strs, lists []ptr // what GTK copies, freed after
+		var which [3][]int32
+		var values [3][]gValue
+		for _, a := range set {
+			kind := int(a.key >> 8)
+			v := gValue{typ: gvalueType(a.key)}
+			switch v.typ {
+			case gTypeBoolean, gTypeInt:
+				v.data[0] = uint64(int64(a.v.i))
+			case gTypeDouble:
+				v.data[0] = math.Float64bits(a.v.f)
+			case gTypeString:
+				str := gStrdup(cs(a.v.s))
+				strs = append(strs, str)
+				v.data[0] = uint64(str)
+			case gTypePointer:
+				var objs []ptr
+				for _, id := range a.v.refs {
+					if target := an.tree.nodes[id]; target != nil {
+						objs = append(objs, target.obj)
+					}
+				}
+				if a.key&0xff == relErrorMessage && gtkMinor < 16 {
+					// One element, not a list, before GTK 4.16.
+					v.typ = gTypeObject
+					if len(objs) > 0 {
+						v.data[0] = uint64(objs[0])
+					}
+					break
+				}
+				// A GList: GTK copies it from 4.20, and takes it before,
+				// freeing it with the relation. (GtkAccessibleList, which
+				// GTK copies since 4.14, cannot be made of elements:
+				// gtk_accessible_list_new_from_array refuses any.)
+				var list ptr
+				for _, obj := range objs {
+					list = gListAppend(list, obj)
+				}
+				if gtkMinor >= 20 {
+					lists = append(lists, list)
+				}
+				v.data[0] = uint64(list)
+			}
+			which[kind] = append(which[kind], int32(a.key&0xff))
+			values[kind] = append(values[kind], v)
+		}
+		for kind, update := range []func(ptr, int32, *int32, *gValue){gtkAccessibleUpdateStates, gtkAccessibleUpdateProps, gtkAccessibleUpdateRels} {
+			if len(which[kind]) > 0 {
+				update(an.obj, int32(len(which[kind])), &which[kind][0], &values[kind][0])
+			}
+		}
+		for _, l := range lists {
+			if l != 0 {
+				gListFree(l)
+			}
+		}
+		for _, str := range strs {
+			gFree(str)
+		}
+	}
+	for _, key := range reset {
+		switch which := int32(key & 0xff); key >> 8 {
+		case attrState:
+			gtkAccessibleResetState(an.obj, which)
+		case attrProp:
+			gtkAccessibleResetProp(an.obj, which)
+		default:
+			gtkAccessibleResetRel(an.obj, which)
+		}
+	}
+}
+
+// textOf returns the text of an element GtkAccessibleText reads.
+func (an *accessNode) textOf() []rune {
+	switch {
+	case an.kind != kindText:
+		return nil
+	case labelText(an.n.Role):
 		return []rune(an.n.Label)
 	}
 	return []rune(an.n.Value)
 }
 
-// span clamps a range of runes of ATK, whose end is -1 for the end.
-func span(start, end int32, n int) (int, int) {
-	if end < 0 || int(end) > n {
-		end = int32(n)
+// textChanged tells GTK how an element's text, caret and selection
+// changed: GTK reads the text removed before it goes.
+func (an *accessNode) textChanged(prev platform.AccessNode) {
+	if an.kind != kindText {
+		return
 	}
-	a := max(0, min(int(start), n))
-	return a, max(a, int(end))
+	now := an.textOf()
+	if start, del, ins := textChange(an.text, now); del > 0 || ins > 0 {
+		if del > 0 {
+			gtkAccessibleTextContents(an.obj, textRemove, uint32(start), uint32(start+del))
+		}
+		an.text = now
+		if ins > 0 {
+			gtkAccessibleTextContents(an.obj, textInsert, uint32(start), uint32(start+ins))
+		}
+	}
+	an.text = now
+	if labelText(an.n.Role) {
+		return
+	}
+	if prev.SelEnd != an.n.SelEnd {
+		gtkAccessibleTextCaret(an.obj)
+	}
+	if prev.SelStart != an.n.SelStart && (prev.SelStart != prev.SelEnd || an.n.SelStart != an.n.SelEnd) {
+		gtkAccessibleTextBound(an.obj)
+	}
 }
 
-// segment returns the range of the character, word, or line, for the
-// granularities of ATK 0, 1, and above, at a rune offset.
+// graft puts the pages of the surface's web views in the elements of
+// list standing for them, and takes those of the others out.
+func (t *accessTree) graft(list []*accessNode) {
+	if s := t.s; s.web != 0 && !t.hidden && list != nil {
+		t.hidden = true
+		v := gValue{typ: gTypeBoolean, data: [2]uint64{1}}
+		which := int32(stateHidden)
+		gtkAccessibleUpdateStates(s.web, 1, &which, &v)
+	}
+	grafted := map[*window]bool{}
+	for _, an := range list {
+		an.page = 0
+		v, ok := an.n.WebView.(*window)
+		if !ok || grafted[v] || v.closed || v.host == nil || v.host.surface != t.s || v.web == 0 {
+			continue
+		}
+		grafted[v], an.page = true, v.web
+		if v.accessParent != an.obj {
+			v.accessParent = an.obj
+			gtkAccessibleSetParent(v.web, an.obj, 0)
+		}
+	}
+	for _, v := range t.s.w.webViews {
+		if !grafted[v] && v.accessParent != 0 {
+			v.accessParent = 0
+			if !v.closed {
+				gtkAccessibleSetParent(v.web, 0, 0)
+			}
+		}
+	}
+}
+
+// act performs an action of assistive technology on the element.
+func (an *accessNode) act(action platform.AccessActionKind, from, to int) {
+	an.tree.s.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: an.n.ID, Action: action, From: from, To: to})
+}
+
+// bounds returns the element's box relative to its parent's, rounded out
+// to whole pixels as GTK rounds widgets'.
+func (an *accessNode) bounds() (x, y, w, h int32) {
+	b := an.n.Bounds
+	if an.parent != nil {
+		b.X, b.Y = b.X-an.parent.n.Bounds.X, b.Y-an.parent.n.Bounds.Y
+	}
+	x, y = int32(math.Floor(b.X)), int32(math.Floor(b.Y))
+	return x, y, int32(math.Ceil(b.X+b.W)) - x, int32(math.Ceil(b.Y+b.H)) - y
+}
+
+// segment returns the range of the character, word, sentence, line or
+// paragraph, for GtkAccessibleTextGranularity's values, at a rune offset:
+// sentences are lines, and paragraphs lines too, as values break lines
+// only between paragraphs.
 func segment(r []rune, offset, granularity int) (int, int) {
 	offset = max(0, min(offset, len(r)))
+	space := func(c rune) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0xa0 || c == 0x3000 }
 	switch granularity {
 	case 0:
 		return offset, min(offset+1, len(r))
 	case 1:
 		start := offset
-		for start > 0 && unicode.IsSpace(r[start-1]) && (start == len(r) || unicode.IsSpace(r[start])) {
+		for start > 0 && space(r[start-1]) && (start == len(r) || space(r[start])) {
 			start-- // between words: the one before
 		}
-		for start > 0 && !unicode.IsSpace(r[start-1]) {
+		for start > 0 && !space(r[start-1]) {
 			start--
 		}
 		end := start
-		for end < len(r) && !unicode.IsSpace(r[end]) {
+		for end < len(r) && !space(r[end]) {
 			end++
 		}
-		for end < len(r) && unicode.IsSpace(r[end]) {
+		for end < len(r) && space(r[end]) {
 			end++
 		}
 		return start, end
@@ -914,629 +1180,10 @@ func segment(r []rune, offset, granularity int) (int, int) {
 	return start, min(end+1, len(r))
 }
 
-func cString(s string) ptr { return gStrdup(cs(s)) }
-
-func setInt(p ptr, v int) {
-	if p != 0 {
-		*(*int32)(unsafe.Pointer(slot(p, 0))) = int32(v)
-	}
-}
-
-func setDouble(gvalue ptr, v float64) {
-	gValueInit(gvalue, gTypeDouble)
-	gValueSetDouble(gvalue, v)
-}
-
-// cBytes copies length bytes of a C string, or all of it for -1.
-func cBytes(p ptr, length int32) string {
-	if length < 0 || p == 0 {
-		return goStr(p)
-	}
-	return string(unsafe.Slice((*byte)(unsafe.Pointer(slot(p, 0))), length))
-}
-
-func initAccessCallbacks() {
-	node := func(obj ptr) *accessNode { return accessObjects[obj] }
-	cbAreaClassInit = purego.NewCallback(func(class, data ptr) {
-		gtkWidgetClassSetAccessibleType(class, rootType)
-		gtkWidgetClassSetAccessibleRole(class, atkRole.panel)
-	})
-	rootChildren := purego.NewCallback(func(root ptr) int32 {
-		if t := rootTree(root); t != nil {
-			return int32(len(t.top))
-		}
-		return 0
-	})
-	rootChild := purego.NewCallback(func(root ptr, i int32) ptr {
-		if t := rootTree(root); t != nil && i >= 0 && int(i) < len(t.top) {
-			return gObjectRef(t.top[i].obj)
-		}
-		return 0
-	})
-	// In the overlay holding web views, the surface is its only child.
-	rootIndex := purego.NewCallback(func(root ptr) int32 {
-		if s := surfaceAreas[gtkAccessibleGetWidget(root)]; s != nil && s.layers != 0 && overlayType != 0 {
-			return 0
-		}
-		r, _, _ := purego.SyscallN(rootParentIndex, root)
-		return int32(r)
-	})
-	cbRootClassInit = purego.NewCallback(func(class, data ptr) {
-		*slot(class, atkGetNChildren) = rootChildren
-		*slot(class, atkRefChild) = rootChild
-		rootParentIndex = *slot(class, atkGetIndexInParent)
-		*slot(class, atkGetIndexInParent) = rootIndex
-	})
-	overlayChildren := purego.NewCallback(func(obj ptr) int32 {
-		if layersOf(gtkAccessibleGetWidget(obj)) != nil {
-			return 1
-		}
-		return 0
-	})
-	overlayChild := purego.NewCallback(func(obj ptr, i int32) ptr {
-		if s := layersOf(gtkAccessibleGetWidget(obj)); s != nil && i == 0 {
-			return gObjectRef(gtkWidgetGetAccessible(s.area))
-		}
-		return 0
-	})
-	cbOverlayAccessClassInit = purego.NewCallback(func(class, data ptr) {
-		*slot(class, atkGetNChildren) = overlayChildren
-		*slot(class, atkRefChild) = overlayChild
-	})
-	cbOverlayClassInit = purego.NewCallback(func(class, data ptr) {
-		gtkWidgetClassSetAccessibleType(class, overlayAccessType)
-	})
-	rootAt := purego.NewCallback(func(root ptr, x, y, coords int32) ptr {
-		if t := rootTree(root); t != nil {
-			return at(t.top, x, y, coords)
-		}
-		return 0
-	})
-	cbRootComponent = purego.NewCallback(func(iface, data ptr) {
-		setIface(iface, map[int]ptr{2: rootAt}) // ref_accessible_at_point; the rest is GtkWidgetAccessible's
-	})
-
-	children := purego.NewCallback(func(obj ptr) int32 {
-		if an := node(obj); an != nil && an.page != 0 {
-			return 1
-		} else if an != nil {
-			return int32(len(an.children))
-		}
-		return 0
-	})
-	child := purego.NewCallback(func(obj ptr, i int32) ptr {
-		if an := node(obj); an != nil && an.page != 0 && i == 0 {
-			return gObjectRef(an.page)
-		}
-		if an := node(obj); an != nil && i >= 0 && int(i) < len(an.children) {
-			return gObjectRef(an.children[i].obj)
-		}
-		return 0
-	})
-	index := purego.NewCallback(func(obj ptr) int32 {
-		an := node(obj)
-		if an == nil {
-			return -1
-		}
-		siblings := an.tree.top
-		if an.parent != nil {
-			siblings = an.parent.children
-		}
-		return int32(slices.Index(siblings, an))
-	})
-	states := purego.NewCallback(func(obj ptr) ptr {
-		set := atkStateSetNew()
-		an := node(obj)
-		if an == nil {
-			atkStateSetAddState(set, atkStates.defunct)
-			return set
-		}
-		for _, s := range stateList(an.n, an.n.ID == an.tree.focus) {
-			atkStateSetAddState(set, s)
-		}
-		return set
-	})
-	// Relations: the nodes a node controls (controller-for), and those
-	// controlling it (controlled-by), as ARIA's aria-controls; those
-	// describing it (described-by) and those it describes
-	// (description-for), as aria-describedby; and those holding its error
-	// while it is invalid (error-message) and those whose error it holds
-	// (error-for), as aria-errormessage.
-	relations := purego.NewCallback(func(obj ptr) ptr {
-		set := atkRelationSetNew()
-		an := node(obj)
-		if an == nil {
-			return set
-		}
-		add := func(targets []ptr, relation int32) {
-			if len(targets) > 0 && relation != 0 {
-				r := atkRelationNew(&targets[0], int32(len(targets)), relation)
-				atkRelationSetAdd(set, r)
-				gObjectUnref(r) // the set holds it
-			}
-		}
-		both := func(of func(n platform.AccessNode) []uint64, to, back int32) {
-			var targets, from []ptr
-			for _, id := range of(an.n) {
-				if c := an.tree.nodes[id]; c != nil {
-					targets = append(targets, c.obj)
-				}
-			}
-			for _, o := range an.tree.nodes {
-				if slices.Contains(of(o.n), an.n.ID) {
-					from = append(from, o.obj)
-				}
-			}
-			add(targets, to)
-			add(from, back)
-		}
-		both(func(n platform.AccessNode) []uint64 { return n.Controls }, atkRelationControllerFor, atkRelationControlledBy)
-		both(func(n platform.AccessNode) []uint64 { return n.DescribedBy }, atkRelationDescribedBy, atkRelationDescriptionFor)
-		both(func(n platform.AccessNode) []uint64 {
-			if n.States&platform.AccessInvalid == 0 {
-				return nil
-			}
-			return n.ErrorMessage
-		}, atkRelationErrorMessage, atkRelationErrorFor)
-		return set
-	})
-	// Object attributes: the placeholder of a text field, the place of a
-	// row among its list's, which Orca reads as "5 of 10000", which item
-	// the node is the current one of (aria-current), what a field's
-	// suggestions complete (aria-autocomplete), the size of a grid and
-	// the place of its rows and cells as the app gave them (aria-rowcount
-	// and the like), the rows and columns a cell covers (aria-rowspan,
-	// aria-colspan), and the ARIA role of a landmark, a live region or a
-	// grid.
-	attributes := purego.NewCallback(func(obj ptr) ptr {
-		an := node(obj)
-		if an == nil {
-			return 0
-		}
-		var list ptr
-		add := func(name, value string) {
-			attr := gMalloc0(16) // AtkAttribute: name, value
-			*slot(attr, 0), *slot(attr, 8) = cString(name), cString(value)
-			list = gSlistAppend(list, attr)
-		}
-		if an.n.Placeholder != "" {
-			add("placeholder-text", an.n.Placeholder)
-		}
-		// The keys that press or focus it (aria-keyshortcuts), as
-		// Chromium says.
-		if an.n.KeyShortcuts != "" {
-			add("keyshortcuts", an.n.KeyShortcuts)
-		}
-		if an.n.PosInSet > 0 {
-			add("posinset", strconv.Itoa(an.n.PosInSet))
-		}
-		if an.n.SetSize > 0 {
-			add("setsize", strconv.Itoa(an.n.SetSize))
-		}
-		if an.n.Level > 0 {
-			add("level", strconv.Itoa(an.n.Level))
-		}
-		if c := an.n.Current; c != platform.CurrentNone {
-			add("current", c.String())
-		}
-		for i, v := range an.gridAttributes() {
-			if v > 0 {
-				add(gridNames[i], strconv.Itoa(v))
-			}
-		}
-		if a := an.n.AutoComplete; a != platform.AutoCompleteNone {
-			add("autocomplete", a.String())
-		}
-		if r := xmlRoles[an.n.Role]; r != "" {
-			add("xml-roles", r)
-		}
-		// A search field, as Chromium's searchbox.
-		if an.n.Role == platform.RoleTextField && an.n.States&platform.AccessSearch != 0 {
-			add("xml-roles", "searchbox")
-			add("text-input-type", "search")
-		}
-		// How a live region and what is inside it are read, as
-		// Chromium's say aria-live, aria-atomic and aria-relevant.
-		for p := an; p != nil; p = p.parent {
-			live, atomic := p.n.Role.Live()
-			if live == "" {
-				continue
-			}
-			if p == an {
-				add("live", live)
-				add("atomic", strconv.FormatBool(atomic))
-				add("relevant", "additions text")
-			}
-			add("container-live", live)
-			add("container-atomic", strconv.FormatBool(atomic))
-			add("container-relevant", "additions text")
-			add("container-live-role", xmlRoles[p.n.Role])
-			break
-		}
-		// The order of the column a table is sorted by, as Chromium says.
-		switch {
-		case an.n.States&platform.AccessSortAscending != 0:
-			add("sort", "ascending")
-		case an.n.States&platform.AccessSortDescending != 0:
-			add("sort", "descending")
-		case an.n.States&platform.AccessSortOther != 0:
-			add("sort", "other")
-		}
-		// What the app calls the node's role (aria-roledescription), and
-		// the kind of popup it opens (aria-haspopup), as Chromium says.
-		if d := an.n.RoleDescription; d != "" {
-			add("roledescription", d)
-		}
-		if p := an.n.HasPopup; p != platform.PopupNone {
-			add("haspopup", p.String())
-		}
-		return list
-	})
-	cbNodeClassInit = purego.NewCallback(func(class, data ptr) {
-		*slot(class, atkGetNChildren) = children
-		*slot(class, atkRefChild) = child
-		*slot(class, atkGetIndexInParent) = index
-		*slot(class, atkRefStateSet) = states
-		*slot(class, atkGetAttributes) = attributes
-		*slot(class, atkRefRelationSet) = relations
-	})
-
-	contains := purego.NewCallback(func(obj ptr, x, y, coords int32) bool {
-		an := node(obj)
-		return an != nil && an.contains(x, y, coords)
-	})
-	nodeAt := purego.NewCallback(func(obj ptr, x, y, coords int32) ptr {
-		if an := node(obj); an != nil && an.page != 0 {
-			return gObjectRef(an.page)
-		}
-		if an := node(obj); an != nil {
-			return at(an.children, x, y, coords)
-		}
-		return 0
-	})
-	extents := purego.NewCallback(func(obj, px, py, pw, ph ptr, coords int32) {
-		if an := node(obj); an != nil {
-			x, y, w, h := an.extents(coords)
-			setInt(px, int(x))
-			setInt(py, int(y))
-			setInt(pw, int(w))
-			setInt(ph, int(h))
-		}
-	})
-	grabFocus := purego.NewCallback(func(obj ptr) bool {
-		an := node(obj)
-		if an == nil || an.n.Actions&platform.ActionFocus == 0 {
-			return false
-		}
-		gtkWidgetGrabFocus(an.tree.s.area)
-		an.act(platform.AccessFocus, "")
-		return true
-	})
-	// What assistive technology moves to out of view scrolls into view.
-	scrollTo := purego.NewCallback(func(obj ptr, how int32) bool {
-		an := node(obj)
-		if an == nil || an.n.Actions&platform.ActionScrollIntoView == 0 {
-			return false
-		}
-		an.act(platform.AccessScrollIntoView, "")
-		return true
-	})
-	// scroll_to arrived in ATK 2.30, past the end of the interface before.
-	scrolls := atkGetMajorVersion() > 2 || atkGetMinorVersion() >= 30
-	cbComponentInit = purego.NewCallback(func(iface, data ptr) {
-		fns := map[int]ptr{1: contains, 2: nodeAt, 3: extents, 6: grabFocus}
-		if scrolls {
-			fns[15] = scrollTo
-		}
-		setIface(iface, fns)
-	})
-
-	// The actions of a node: click, then expand or contract, for an item
-	// of a tree with children, as GTK's tree views have.
-	actions := func(obj ptr) (*accessNode, []platform.AccessActions) {
-		an := node(obj)
-		if an == nil {
-			return nil, nil
-		}
-		var list []platform.AccessActions
-		for _, a := range []platform.AccessActions{platform.ActionPress, platform.ActionExpand} {
-			if an.n.Actions&a != 0 {
-				list = append(list, a)
-			}
-		}
-		return an, list
-	}
-	action := func(obj ptr, i int32) (*accessNode, platform.AccessActions) {
-		an, list := actions(obj)
-		if i < 0 || int(i) >= len(list) {
-			return nil, 0
-		}
-		return an, list[i]
-	}
-	doAction := purego.NewCallback(func(obj ptr, i int32) bool {
-		an, a := action(obj, i)
-		switch {
-		case a == platform.ActionPress:
-			an.act(platform.AccessPress, "")
-		case a == platform.ActionExpand && an.n.States&platform.AccessExpanded != 0:
-			an.act(platform.AccessCollapse, "")
-		case a == platform.ActionExpand:
-			an.act(platform.AccessExpand, "")
-		}
-		return an != nil
-	})
-	nActions := purego.NewCallback(func(obj ptr) int32 {
-		_, list := actions(obj)
-		return int32(len(list))
-	})
-	actionName := purego.NewCallback(func(obj ptr, i int32) ptr {
-		switch _, a := action(obj, i); a {
-		case platform.ActionPress:
-			return ptr(unsafe.Pointer(&clickName[0]))
-		case platform.ActionExpand:
-			return ptr(unsafe.Pointer(&expandName[0]))
-		}
-		return 0
-	})
-	actionEmpty := purego.NewCallback(func(obj ptr, i int32) ptr {
-		if an, _ := action(obj, i); an != nil {
-			return ptr(unsafe.Pointer(&emptyName[0]))
-		}
-		return 0
-	})
-	cbActionInit = purego.NewCallback(func(iface, data ptr) {
-		// do_action, get_n_actions, get_description, get_name,
-		// get_keybinding and get_localized_name.
-		setIface(iface, map[int]ptr{0: doAction, 1: nActions, 2: actionEmpty, 3: actionName, 4: actionEmpty, 6: actionName})
-	})
-
-	valueOf := func(pick func(n platform.AccessNode) float64) ptr {
-		return purego.NewCallback(func(obj, gvalue ptr) {
-			if an := node(obj); an != nil {
-				setDouble(gvalue, pick(an.n))
-			}
-		})
-	}
-	current := valueOf(func(n platform.AccessNode) float64 { return max(n.Now, n.Min) })
-	maximum := valueOf(func(n platform.AccessNode) float64 { return n.Max })
-	minimum := valueOf(func(n platform.AccessNode) float64 { return n.Min })
-	// The step, through the GValue of get_minimum_increment: callbacks
-	// return no floats for get_increment, which AT-SPI's bridge then
-	// leaves for this.
-	increment := valueOf(func(n platform.AccessNode) float64 { return n.Step })
-	valueAndText := purego.NewCallback(func(obj, value, text ptr) {
-		if an := node(obj); an != nil && value != 0 {
-			*(*float64)(unsafe.Pointer(slot(value, 0))) = max(an.n.Now, an.n.Min)
-		}
-		if text != 0 {
-			// The text of the value (aria-valuetext), the caller's to free.
-			*slot(text, 0) = 0
-			if an := node(obj); an != nil && an.n.Value != "" {
-				*slot(text, 0) = cString(an.n.Value)
-			}
-		}
-	})
-	valueRange := purego.NewCallback(func(obj ptr) ptr {
-		if an := node(obj); an != nil {
-			return atkRangeNew(an.n.Min, an.n.Max, nil)
-		}
-		return 0
-	})
-	// Values change as the arrow keys change them.
-	setValue := purego.NewCallback(func(obj ptr, v float64) {
-		an := node(obj)
-		switch {
-		case an == nil || an.n.Actions&platform.ActionIncrement == 0:
-		case v > an.n.Now:
-			an.act(platform.AccessIncrement, "")
-		case v < an.n.Now:
-			an.act(platform.AccessDecrement, "")
-		}
-	})
-	cbValueInit = purego.NewCallback(func(iface, data ptr) {
-		// get_current_value, get_maximum_value, get_minimum_value,
-		// get_minimum_increment, get_value_and_text, get_range and
-		// set_value.
-		setIface(iface, map[int]ptr{0: current, 1: maximum, 2: minimum, 4: increment, 5: valueAndText, 6: valueRange, 9: setValue})
-	})
-
-	getText := purego.NewCallback(func(obj ptr, start, end int32) ptr {
-		an := node(obj)
-		if an == nil {
-			return 0
-		}
-		r := an.text()
-		a, b := span(start, end, len(r))
-		return cString(string(r[a:b]))
-	})
-	charAt := purego.NewCallback(func(obj ptr, offset int32) uint32 {
-		if an := node(obj); an != nil {
-			if r := an.text(); offset >= 0 && int(offset) < len(r) {
-				return uint32(r[offset])
-			}
-		}
-		return 0
-	})
-	caret := purego.NewCallback(func(obj ptr) int32 {
-		if an := node(obj); an != nil && an.typ == editableType {
-			return int32(an.n.SelEnd)
-		}
-		return -1
-	})
-	count := purego.NewCallback(func(obj ptr) int32 {
-		if an := node(obj); an != nil {
-			return int32(len(an.text()))
-		}
-		return 0
-	})
-	selections := purego.NewCallback(func(obj ptr) int32 {
-		if an := node(obj); an != nil && an.n.SelStart != an.n.SelEnd {
-			return 1
-		}
-		return 0
-	})
-	selection := purego.NewCallback(func(obj ptr, i int32, start, end ptr) ptr {
-		an := node(obj)
-		if an == nil || i != 0 || an.n.SelStart == an.n.SelEnd {
-			setInt(start, 0)
-			setInt(end, 0)
-			return 0
-		}
-		r := an.text()
-		a, b := span(int32(an.n.SelStart), int32(an.n.SelEnd), len(r))
-		setInt(start, a)
-		setInt(end, b)
-		return cString(string(r[a:b]))
-	})
-	stringAt := func(obj ptr, offset int32, granularity int, start, end ptr) ptr {
-		an := node(obj)
-		if an == nil {
-			return 0
-		}
-		r := an.text()
-		a, b := segment(r, int(offset), granularity)
-		setInt(start, a)
-		setInt(end, b)
-		return cString(string(r[a:b]))
-	}
-	stringAtOffset := purego.NewCallback(func(obj ptr, offset, granularity int32, start, end ptr) ptr {
-		return stringAt(obj, offset, int(granularity), start, end)
-	})
-	// Boundaries of the older text_at_offset: characters, the starts and
-	// ends of words, sentences and lines.
-	textAtOffset := purego.NewCallback(func(obj ptr, offset, boundary int32, start, end ptr) ptr {
-		return stringAt(obj, offset, int([]int32{0, 1, 1, 3, 3, 3, 3}[max(0, min(boundary, 6))]), start, end)
-	})
-	// The formats of a rich text's runs, in ATK's text attributes, which
-	// Orca reads as bold, italic, underlined.
-	runAttributes := purego.NewCallback(func(obj ptr, offset int32, start, end ptr) ptr {
-		an := node(obj)
-		if an == nil {
-			setInt(start, 0)
-			setInt(end, 0)
-			return 0
-		}
-		run, a, z := textRunAt(an.n.TextRuns, int(offset), len(an.text()))
-		setInt(start, a)
-		setInt(end, z)
-		return textAttributeSet(run)
-	})
-	defaultAttributes := purego.NewCallback(func(obj ptr) ptr {
-		return textAttributeSet(platform.AccessTextRun{})
-	})
-	cbTextInit = purego.NewCallback(func(iface, data ptr) {
-		// get_text, get_text_at_offset, get_character_at_offset,
-		// get_caret_offset, get_run_attributes, get_default_attributes,
-		// get_character_count, get_n_selections, get_selection and
-		// get_string_at_offset.
-		setIface(iface, map[int]ptr{0: getText, 2: textAtOffset, 3: charAt, 5: caret, 6: runAttributes, 7: defaultAttributes,
-			9: count, 11: selections, 12: selection, 23: stringAtOffset})
-	})
-
-	// The rows a list chooses, which choosing a row as a click does
-	// changes: it chooses that row alone.
-	childAt := func(obj ptr, i int32) *accessNode {
-		if an := node(obj); an != nil && i >= 0 && int(i) < len(an.children) {
-			return an.children[i]
-		}
-		return nil
-	}
-	addSelection := purego.NewCallback(func(obj ptr, i int32) bool {
-		c := childAt(obj, i)
-		if c == nil || !chooses(c.n) || c.n.Actions&platform.ActionPress == 0 {
-			return false
-		}
-		c.act(platform.AccessPress, "")
-		return true
-	})
-	refuse := purego.NewCallback(func(obj ptr) bool { return false })
-	refuseAt := purego.NewCallback(func(obj ptr, i int32) bool { return false })
-	refSelection := purego.NewCallback(func(obj ptr, i int32) ptr {
-		if an := node(obj); an != nil {
-			if rows := an.chosenRows(); i >= 0 && int(i) < len(rows) {
-				return gObjectRef(rows[i].obj)
-			}
-		}
-		return 0
-	})
-	selectionCount := purego.NewCallback(func(obj ptr) int32 {
-		if an := node(obj); an != nil {
-			return int32(len(an.chosenRows()))
-		}
-		return 0
-	})
-	isSelected := purego.NewCallback(func(obj ptr, i int32) bool {
-		c := childAt(obj, i)
-		return c != nil && chooses(c.n) && c.n.States&platform.AccessChecked != 0
-	})
-	cbSelectionInit = purego.NewCallback(func(iface, data ptr) {
-		// add_selection, clear_selection, ref_selection,
-		// get_selection_count, is_child_selected, remove_selection and
-		// select_all_selection.
-		setIface(iface, map[int]ptr{0: addSelection, 1: refuse, 2: refSelection, 3: selectionCount, 4: isSelected,
-			5: refuseAt, 6: refuse})
-	})
-
-	editable := func(obj ptr) *accessNode {
-		if an := node(obj); an != nil && an.n.Actions&platform.ActionSetValue != 0 {
-			return an
-		}
-		return nil
-	}
-	setContents := purego.NewCallback(func(obj, text ptr) {
-		if an := editable(obj); an != nil {
-			an.act(platform.AccessSetValue, goStr(text))
-		}
-	})
-	insert := purego.NewCallback(func(obj, text ptr, length int32, position ptr) {
-		an := editable(obj)
-		if an == nil || position == 0 {
-			return
-		}
-		s, r := cBytes(text, length), an.text()
-		at := max(0, min(int(*(*int32)(unsafe.Pointer(slot(position, 0)))), len(r)))
-		an.act(platform.AccessSetValue, string(r[:at])+s+string(r[at:]))
-		setInt(position, at+utf8.RuneCountInString(s))
-	})
-	remove := purego.NewCallback(func(obj ptr, start, end int32) {
-		if an := editable(obj); an != nil {
-			r := an.text()
-			a, b := span(start, end, len(r))
-			an.act(platform.AccessSetValue, string(r[:a])+string(r[b:]))
-		}
-	})
-	cbEditableInit = purego.NewCallback(func(iface, data ptr) {
-		// set_text_contents, insert_text and delete_text.
-		setIface(iface, map[int]ptr{1: setContents, 2: insert, 5: remove})
-	})
-}
-
-// graft puts the pages of the surface's web views in the nodes of list
-// standing for them, and takes those of the others out.
-func (t *accessTree) graft(list []*accessNode) {
-	grafted := map[*window]bool{}
-	for _, an := range list {
-		an.page = 0
-		v, ok := an.n.WebView.(*window)
-		if !ok || grafted[v] || v.closed || v.host == nil || v.host.surface != t.s {
-			continue
-		}
-		if acc := v.pageAccessible(); acc != 0 {
-			grafted[v], an.page = true, acc
-			if v.accessParent != an.obj {
-				v.accessParent = an.obj
-				atkObjectSetParent(acc, an.obj)
-			}
-		}
-	}
-	for _, v := range t.s.w.webViews {
-		if !grafted[v] && v.accessParent != 0 {
-			v.accessParent = 0
-			if acc := v.pageAccessible(); acc != 0 {
-				atkObjectSetParent(acc, 0)
-			}
-		}
-	}
+// span clamps a range of runes, whose end is G_MAXUINT for the end.
+func span(start, end uint32, n int) (int, int) {
+	a := int(min(start, uint32(n)))
+	return a, max(a, int(min(end, uint32(n))))
 }
 
 // textRunAt returns the run of runs holding rune i of a text of n runes,
@@ -1556,26 +1203,24 @@ func textRunAt(runs []platform.AccessTextRun, i, n int) (platform.AccessTextRun,
 	return platform.AccessTextRun{}, min(start, n), n
 }
 
-// textAttributeSet returns the formats of a run as an AtkAttributeSet,
-// which ATK frees.
-func textAttributeSet(r platform.AccessTextRun) ptr {
-	var list ptr
+// textAttributes returns the formats of a run by the names of GTK's text
+// attributes, which AT-SPI's are: Orca reads them as bold, italic,
+// underlined.
+func textAttributes(r platform.AccessTextRun) (names, values []string) {
 	add := func(name, value string) {
-		attr := gMalloc0(16) // AtkAttribute: name, value
-		*slot(attr, 0), *slot(attr, 8) = cString(name), cString(value)
-		list = gSlistAppend(list, attr)
+		names, values = append(names, name), append(values, value)
 	}
 	if r.Family != "" {
 		add("family-name", r.Family)
 	}
 	if r.Size > 0 {
-		add("size", strconv.FormatFloat(float64(r.Size)*0.75, 'g', 4, 32)) // points
+		add("size", strconv.FormatFloat(float64(r.Size)*0.75, 'g', -1, 64)) // points
 	}
 	weight := r.Weight
 	if weight <= 0 {
 		weight = 400
 	}
-	add("weight", strconv.Itoa(weight))
+	add("weight", itoa(weight))
 	if r.Italic {
 		add("style", "italic")
 	} else {
@@ -1586,9 +1231,13 @@ func textAttributeSet(r platform.AccessTextRun) ptr {
 	} else {
 		add("underline", "none")
 	}
-	add("strikethrough", strconv.FormatBool(r.Strikethrough))
+	if r.Strikethrough {
+		add("strikethrough", "true")
+	} else {
+		add("strikethrough", "false")
+	}
 	color := func(c [4]uint8) string {
-		return strconv.Itoa(int(c[0])*257) + "," + strconv.Itoa(int(c[1])*257) + "," + strconv.Itoa(int(c[2])*257)
+		return itoa(int(c[0])*257) + "," + itoa(int(c[1])*257) + "," + itoa(int(c[2])*257)
 	}
 	if r.Color[3] > 0 {
 		add("fg-color", color(r.Color))
@@ -1596,5 +1245,292 @@ func textAttributeSet(r platform.AccessTextRun) ptr {
 	if r.Background[3] > 0 {
 		add("bg-color", color(r.Background))
 	}
-	return list
+	return names, values
+}
+
+// strv returns a NULL-terminated array of strings that GLib frees
+// (g_strfreev).
+func strv(list []string) ptr {
+	v := gMalloc0(uintptr(len(list)+1) * 8)
+	for i, s := range list {
+		*slot(v, uintptr(i)*8) = gStrdup(cs(s))
+	}
+	return v
+}
+
+// cBytes returns the runes as a GBytes of UTF-8 ending in a NUL, which
+// GTK reads as a C string.
+func cBytes(r []rune) ptr {
+	b := append([]byte(string(r)), 0)
+	return gBytesNew(unsafe.Pointer(&b[0]), uintptr(len(b)))
+}
+
+func setOut[T any](p ptr, v T) {
+	if p != 0 {
+		*(*T)(cptr(p)) = v
+	}
+}
+
+// cptr returns a C address as a pointer.
+func cptr(p ptr) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(&p)) }
+
+// GObjectClass's set_property and get_property.
+const (
+	classSetProperty = 24
+	classGetProperty = 32
+)
+
+func initAccessCallbacks() {
+	// GObject: accessible-role, which GTK reads of an element whose context
+	// is not realized yet.
+	getProperty := purego.NewCallback(func(obj ptr, id uint32, value, pspec ptr) {
+		if an := accessObjects[obj]; an != nil && id == 1 {
+			gValueSetEnum(value, an.role)
+		}
+	})
+	setProperty := purego.NewCallback(func(obj ptr, id uint32, value, pspec ptr) {})
+	cbAccessClassInit = purego.NewCallback(func(class, data ptr) {
+		*slot(class, classSetProperty) = setProperty
+		*slot(class, classGetProperty) = getProperty
+		gObjectClassOverrideProp(class, 1, cs("accessible-role"))
+	})
+
+	node := func(obj ptr) *accessNode { return accessObjects[obj] }
+	ref := func(obj ptr) ptr {
+		if obj == 0 {
+			return 0
+		}
+		return gObjectRef(obj)
+	}
+
+	// GtkAccessible.
+	context := purego.NewCallback(func(obj ptr) ptr {
+		if an := node(obj); an != nil {
+			return ref(an.ctx)
+		}
+		return 0
+	})
+	platformState := purego.NewCallback(func(obj ptr, state int32) bool {
+		an := node(obj)
+		if an == nil {
+			return false
+		}
+		switch state {
+		case platformFocusable:
+			return an.n.States&platform.AccessFocusable != 0
+		case platformFocused:
+			return an.n.ID == an.tree.focus
+		case platformActive:
+			return an.n.Current != platform.CurrentNone // aria-current, as Chromium's
+		}
+		return false
+	})
+	parent := purego.NewCallback(func(obj ptr) ptr {
+		if an := node(obj); an != nil {
+			return ref(an.parentObj())
+		}
+		return 0
+	})
+	firstChild := purego.NewCallback(func(obj ptr) ptr {
+		switch an := node(obj); {
+		case an == nil:
+		case an.page != 0:
+			return ref(an.page)
+		case len(an.children) > 0:
+			return ref(an.children[0].obj)
+		}
+		return 0
+	})
+	nextSibling := purego.NewCallback(func(obj ptr) ptr {
+		if an := node(obj); an != nil {
+			return ref(an.nextObj())
+		}
+		return 0
+	})
+	bounds := purego.NewCallback(func(obj, px, py, pw, ph ptr) bool {
+		an := node(obj)
+		if an == nil {
+			return false
+		}
+		x, y, w, h := an.bounds()
+		setOut(px, x)
+		setOut(py, y)
+		setOut(pw, w)
+		setOut(ph, h)
+		return true
+	})
+	nodeInfo.init = purego.NewCallback(func(iface, data ptr) {
+		*slot(iface, accGetATContext) = context
+		*slot(iface, accGetPlatformState) = platformState
+		*slot(iface, accGetParent) = parent
+		*slot(iface, accGetFirstChild) = firstChild
+		*slot(iface, accGetNextSibling) = nextSibling
+		*slot(iface, accGetBounds) = bounds
+	})
+
+	// GtkAccessibleText: the text, by ranges and around an offset, the
+	// caret and the selection of a text field, the formats of a rich
+	// text's runs, and where ranges show (GTK 4.16).
+	contents := purego.NewCallback(func(obj ptr, start, end uint32) ptr {
+		an := node(obj)
+		if an == nil {
+			return cBytes(nil)
+		}
+		a, b := span(start, end, len(an.text))
+		return cBytes(an.text[a:b])
+	})
+	contentsAt := purego.NewCallback(func(obj ptr, offset uint32, granularity int32, pstart, pend ptr) ptr {
+		an := node(obj)
+		if an == nil {
+			return cBytes(nil)
+		}
+		a, b := segment(an.text, int(min(offset, uint32(len(an.text)))), int(granularity))
+		setOut(pstart, uint32(a))
+		setOut(pend, uint32(b))
+		return cBytes(an.text[a:b])
+	})
+	caret := purego.NewCallback(func(obj ptr) uint32 {
+		if an := node(obj); an != nil && !labelText(an.n.Role) {
+			return uint32(max(0, min(an.n.SelEnd, len(an.text))))
+		}
+		return 0
+	})
+	selection := purego.NewCallback(func(obj, pn, pranges ptr) bool {
+		an := node(obj)
+		if an == nil || labelText(an.n.Role) || an.n.SelStart == an.n.SelEnd {
+			setOut(pn, uintptr(0))
+			setOut(pranges, ptr(0))
+			return false
+		}
+		a, b := max(0, min(an.n.SelStart, an.n.SelEnd, len(an.text))), min(max(an.n.SelStart, an.n.SelEnd), len(an.text))
+		setOut(pn, uintptr(1))
+		if pranges != 0 {
+			r := gMalloc0(16) // GtkAccessibleTextRange: start, length
+			setOut(r, uintptr(a))
+			setOut(r+8, uintptr(b-a))
+			setOut(pranges, r)
+		}
+		return true
+	})
+	attributes := purego.NewCallback(func(obj ptr, offset uint32, pn, pranges, pnames, pvalues ptr) bool {
+		an := node(obj)
+		var names, values []string
+		a, b := 0, 0
+		if an != nil && len(an.n.TextRuns) > 0 {
+			var run platform.AccessTextRun
+			run, a, b = textRunAt(an.n.TextRuns, int(offset), len(an.text))
+			names, values = textAttributes(run)
+		}
+		setOut(pn, uintptr(len(names)))
+		setOut(pnames, strv(names))
+		setOut(pvalues, strv(values))
+		if len(names) == 0 {
+			setOut(pranges, ptr(0))
+			return false
+		}
+		if pranges != 0 {
+			r := gMalloc0(uintptr(16 * len(names)))
+			for i := range names {
+				setOut(r+uintptr(16*i), uintptr(a))
+				setOut(r+uintptr(16*i+8), uintptr(b-a))
+			}
+			setOut(pranges, r)
+		}
+		return true
+	})
+	defaultAttributes := purego.NewCallback(func(obj, pnames, pvalues ptr) {
+		names, values := textAttributes(platform.AccessTextRun{})
+		setOut(pnames, strv(names))
+		setOut(pvalues, strv(values))
+	})
+	extents := purego.NewCallback(func(obj ptr, start, end uint32, rect ptr) bool {
+		an := node(obj)
+		if an == nil || rect == 0 {
+			return false
+		}
+		a, b := span(start, end+1, len(an.text))
+		u := utf16Len(an.text[:a])
+		r := platform.RangeBounds(&an.n, u, utf16Len(an.text[a:b]))
+		// Relative to the element, as GTK adds its place.
+		setOut(rect, grapheneRect{float32(r.X - an.n.Bounds.X), float32(r.Y - an.n.Bounds.Y), float32(r.W), float32(r.H)})
+		return true
+	})
+	editable := func(obj ptr) *accessNode {
+		an := node(obj)
+		if an == nil || labelText(an.n.Role) || an.n.States&platform.AccessDisabled != 0 {
+			return nil
+		}
+		return an
+	}
+	setCaret := purego.NewCallback(func(obj ptr, offset uint32) bool {
+		an := editable(obj)
+		if an == nil {
+			return false
+		}
+		at := int(min(offset, uint32(len(an.text))))
+		an.act(platform.AccessSelectText, at, at)
+		return true
+	})
+	setSelection := purego.NewCallback(func(obj ptr, i uintptr, r ptr) bool {
+		an := editable(obj)
+		if an == nil || i != 0 || r == 0 {
+			return false
+		}
+		start, length := *(*uintptr)(cptr(r)), *(*uintptr)(cptr(r + 8))
+		a, b := span(uint32(min(start, math.MaxUint32)), uint32(min(start+length, math.MaxUint32)), len(an.text))
+		an.act(platform.AccessSelectText, a, b)
+		return true
+	})
+	textInfo.init = purego.NewCallback(func(iface, data ptr) {
+		*slot(iface, textGetContents) = contents
+		*slot(iface, textGetContentsAt) = contentsAt
+		*slot(iface, textGetCaretPosition) = caret
+		*slot(iface, textGetSelection) = selection
+		*slot(iface, textGetAttributes) = attributes
+		*slot(iface, textGetDefaultAttributes) = defaultAttributes
+		// GtkAccessibleTextInterface grew in GTK 4.16 and 4.22: interfaces
+		// have no size GObject reports, but GTK's version tells it.
+		if gtkMinor >= 16 {
+			*slot(iface, textGetExtents) = extents
+		}
+		if gtkMinor >= 22 {
+			*slot(iface, textSetCaretPosition) = setCaret
+			*slot(iface, textSetSelection) = setSelection
+		}
+	})
+
+	// GtkAccessibleRange: a value set moves it a step, as the arrow keys.
+	setValue := purego.NewCallback(func(obj ptr, v float64) bool {
+		an := node(obj)
+		switch {
+		case an == nil, v > an.n.Now && an.n.Actions&platform.ActionIncrement == 0,
+			v < an.n.Now && an.n.Actions&platform.ActionDecrement == 0:
+			return false
+		case v > an.n.Now:
+			an.act(platform.AccessIncrement, 0, 0)
+		case v < an.n.Now:
+			an.act(platform.AccessDecrement, 0, 0)
+		}
+		return true
+	})
+	rangeInfo.init = purego.NewCallback(func(iface, data ptr) {
+		*slot(iface, rangeSetCurrentValue) = setValue
+	})
+}
+
+// utf16Len returns how many UTF-16 units the runes take.
+func utf16Len(r []rune) int {
+	n := 0
+	for _, c := range r {
+		n++
+		if c >= 0x10000 {
+			n++
+		}
+	}
+	return n
+}
+
+// slot returns the address of a function pointer in a C structure.
+func slot(p ptr, offset uintptr) *ptr {
+	return (*ptr)(unsafe.Add(cptr(p), offset))
 }

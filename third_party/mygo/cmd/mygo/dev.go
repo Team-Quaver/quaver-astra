@@ -345,6 +345,12 @@ func (s *devSession) run(ctx context.Context, c *Config) error {
 		case restart:
 			running, title, verb = [32]byte{}, "Restarting ", "Restarted "
 		}
+		if !s.liveRunning() {
+			// None runs, or a build stopped it and then failed, which
+			// the loop may hear before the stopped one's exit: launch
+			// even an unchanged build.
+			running = [32]byte{}
+		}
 		// Why it builds: the step's title is plain, its line dims it.
 		why := ""
 		if len(changed) > 0 {
@@ -397,7 +403,10 @@ func (s *devSession) run(ctx context.Context, c *Config) error {
 			return nil
 		case <-exited:
 			if s.app.replaced.Load() {
-				s.setApp(nil) // stopped for the next build
+				// Stopped for the next build, which sets the fingerprint
+				// once it runs: none runs if it fails.
+				s.setApp(nil)
+				s.sum = [32]byte{}
 				continue
 			}
 			err, exe := s.app.err, s.app.exe
@@ -591,6 +600,7 @@ func devConfig(c *Config) *Config {
 	d.Name += " Dev"
 	d.Identifier += ".dev"
 	d.MacOS.Extensions = nil
+	d.Android.dev = true
 	if d.Slug != "" {
 		d.Slug += "-dev"
 	}
@@ -724,7 +734,7 @@ func (s *devSession) buildAndLaunch(ctx context.Context, t *task, running [32]by
 			return nil, sum, err
 		}
 		exe = bundleExecutable(final)
-	} else if err := placeBuild(stage, dir, res); err != nil {
+	} else if err := placeDevBuild(stage, dir, res, s.stopLive); err != nil {
 		return nil, sum, err
 	}
 	s.stopLive()
@@ -800,6 +810,22 @@ func placeBuild(stage, dir string, res []resource) error {
 		}
 	}
 	return nil
+}
+
+// placeDevBuild places a development build as placeBuild does while the
+// previous one runs, and when a changed resource cannot be replaced, as
+// Windows keeps a program the app started or a file it has open, stops it
+// with stop, which returns once it and the processes it started exited,
+// and places the build again. A resource still in use then fails the
+// build, by name.
+func placeDevBuild(stage, dir string, res []resource, stop func()) error {
+	err := placeBuild(stage, dir, res)
+	var inUse *resourceInUseError
+	if !errors.As(err, &inUse) {
+		return err
+	}
+	stop()
+	return placeBuild(stage, dir, res)
 }
 
 // windowsResources puts the resources of the development app (icon,

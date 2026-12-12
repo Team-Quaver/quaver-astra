@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -77,16 +78,16 @@ func newAtlas(cellW int, scale float32) *atlas {
 		shaped[i] = g
 	}
 	w, h := 16*cellW, (len(chars)+15)/16*cellH
-	sheet := ui.Render(func(c *ui.Context) {
-		c.Root().Background(ui.Transparent)
-		ui.Box(c).Fill().Draw(func(p *ui.Painter, _ ui.Rect) {
+	sheet := ui.Render(func() {
+		ui.Current().Root().Style(s.Background(s.Transparent))
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, _ ui.Rect) {
 			for i, g := range shaped {
 				if g == nil {
 					continue
 				}
 				x, y := float32(i%16*cellW), float32(i/16*cellH)
 				p.Clip(ui.Rect{X: x / scale, Y: y / scale, W: float32(cellW) / scale, H: float32(cellH) / scale}, 0, func() {
-					p.Glyphs(g, (x+left)/scale, (y+base)/scale, ui.Hex("#ffffff"))
+					p.Glyphs(g, (x+left)/scale, (y+base)/scale, s.RGB(255, 255, 255))
 				})
 			}
 		})

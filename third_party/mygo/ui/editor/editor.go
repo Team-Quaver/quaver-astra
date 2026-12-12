@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"hash/maphash"
 	"math"
 	"slices"
 	"strconv"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/reactive"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,55 +26,59 @@ const (
 type options struct {
 	// diffSide is the side of a diff viewer the editor shows, which
 	// names it.
-	diffSide      int8
-	readOnly      bool
-	font          ui.Font
-	lineHeight    float32
-	tabSize       int
-	indent        IndentStyle
-	wrap          bool
-	wrapColumn    int
-	lineNumbers   LineNumbers
-	whitespace    Whitespace
-	wrapGuides    []int
-	indentGuides  bool
-	scrollPastEnd bool
-	scrollMargin  int
-	autoClose     bool
-	folding       bool
-	activeLine    bool
-	cursorShape   CursorShape
-	fitContent    bool
-	placeholder   string
-	label         string
-	theme         *Theme
-	bindings      []Binding
-	gutterMarks   []GutterMark
-	backgrounds   []LineBackground
-	textBgs       []TextBackground
-	diffBase      *Buffer
-	onCompletion  func(CompletionRequest)
-	onHover       func(HoverRequest)
-	onDefinition  func(int)
-	onGutterClick func(int)
-	contextMenu   func(m *ui.Menu)
-	onInput       func(ui.InputEvent) bool
-	noInputMethod bool
+	diffSide            int8
+	readOnly            bool
+	font                Font
+	lineHeight          float32
+	tabSize             int
+	indent              IndentStyle
+	wrap                bool
+	wrapColumn          int
+	lineNumbers         LineNumbers
+	whitespace          Whitespace
+	wrapGuides          []int
+	indentGuides        bool
+	scrollPastEnd       bool
+	scrollMargin        int
+	autoClose           bool
+	noCommentAtEnd      bool
+	folding             bool
+	activeLine          bool
+	cursorShape         CursorShape
+	fitContent          bool
+	placeholder         string
+	label               string
+	theme               *Theme
+	bindings            []Binding
+	multiCursorModifier ui.Modifiers
+	gutterMarks         []GutterMark
+	backgrounds         []LineBackground
+	textBgs             []TextBackground
+	diffBase            *Buffer
+	onCompletion        func(CompletionRequest)
+	onHover             func(HoverRequest)
+	onDefinition        func(int)
+	onGutterClick       func(int)
+	contextMenu         func(m *ui.Menu)
+	onInput             func(InputEvent) bool
+	noInputMethod       bool
 	// The parts' render functions, nil for the editor's own.
-	renderFindBar     func(*ui.Context, ui.Element, *FindBar)
-	renderGoToLine    func(*ui.Context, ui.Element, *GoToLineBar)
-	renderCompletions func(*ui.Context, ui.Element, *CompletionMenu)
-	renderHover       func(*ui.Context, ui.Element, *HoverCard)
+	renderFindBar     func(ui.Element, *FindBar)
+	renderGoToLine    func(ui.Element, *GoToLineBar)
+	renderCompletions func(ui.Element, *CompletionMenu)
+	renderHover       func(ui.Element, *HoverCard)
 	// decor shows a diff in the editor.
 	decor decor
 	// noScrollbar draws no vertical scroll bar, as the old side of a split
 	// diff, whose sides share the new one's, though it keeps its room.
-	noScrollbar bool
+	// noScrollbarCarets draws no marks of the carets along the vertical
+	// bar (NoScrollbarCarets).
+	noScrollbar, noScrollbarCarets bool
 	// keepScrollbars shows the thumbs with the pointer away, and
 	// hideScrollbars shows no bars, nor keeps their room (KeepScrollbars,
 	// NoScrollbars). scrollbar is how the bars look (Scrollbar).
 	keepScrollbars, hideScrollbars bool
-	scrollbar                      ui.ScrollbarStyle
+	scrollbar                      ScrollbarStyle
 	// minDigits is how many digits the gutter has room for at least.
 	minDigits int
 	// sharedScroll scrolls the sides of a split diff together.
@@ -87,7 +94,10 @@ type options struct {
 	noDefinitionClick, noDefinitionLink bool
 }
 
-// sharedScroll is the vertical scroll several editors share.
+// sharedScroll is the vertical scroll several editors share: the sides of
+// a split diff scroll together, by the same distance. A side shorter than
+// the other, as the unaligned layout's, scrolls past its end through a
+// transparent tail.
 type sharedScroll struct {
 	y   float64
 	eds []*editor
@@ -95,18 +105,31 @@ type sharedScroll struct {
 
 func (s *sharedScroll) setX(x float32) {
 	for _, ed := range s.eds {
-		ed.scrollX = max(0, min(x, ed.maxScrollX()))
+		if to := max(0, min(x, ed.maxScrollX())); to != ed.scrollX {
+			ed.scrollX = to
+			ed.update()
+		}
 	}
 }
 
-func (s *sharedScroll) set(y float64) {
+// scrollMax is how far the editors scroll: as far as the one that
+// scrolls the furthest does.
+func (s *sharedScroll) scrollMax() float64 {
 	m := 0.0
 	for _, ed := range s.eds {
-		m = max(m, ed.scrollMax())
+		m = max(m, ed.naturalScrollMax())
 	}
+	return m
+}
+
+func (s *sharedScroll) set(y float64) {
+	m := s.scrollMax()
 	s.y = max(0, min(y, m))
 	for _, ed := range s.eds {
-		ed.scrollY = s.y
+		if ed.scrollY != s.y {
+			ed.scrollY = s.y
+			ed.update()
+		}
 	}
 }
 
@@ -130,14 +153,17 @@ type decor interface {
 	words(line int) []diffRange
 	number(line int) int
 	paintBlock(p *ui.Painter, ed *editor, b *block, r ui.Rect, top float64)
-	blockInput(ed *editor, b *block, ev ui.InputEvent, r ui.Rect) bool
+	blockInput(ed *editor, b *block, ev InputEvent, r ui.Rect) bool
 }
 
 type lineLook struct {
-	bg, gutter, number ui.Color
-	bar                ui.Color
+	bg, gutter, number style.Color
+	bar                style.Color
 	stripes            bool   // the bar is striped, as deletions' are
 	sign               string // "+" or "-" in classic indicators
+	// edgeTop and edgeBottom are lines across the line, where the other
+	// side has lines the side lacks, as of an IDE's diff (unaligned).
+	edgeTop, edgeBottom style.Color
 }
 
 // diffRange is a range of a line's bytes a diff highlights.
@@ -154,7 +180,7 @@ type editor struct {
 	theme *Theme
 	// barStyle is how the editor's scroll bars look, its Scrollbar with
 	// the theme's zero fields filled in.
-	barStyle ui.ScrollbarStyle
+	barStyle ScrollbarStyle
 	// texts are MyGo's strings in the window's language, as of the last
 	// frame.
 	texts l10n.Messages
@@ -181,8 +207,9 @@ type editor struct {
 	markedActive  bool
 	autoclosed    []autoclose
 
-	scrollY float64
-	scrollX float32
+	scrollY    float64
+	scrollX    float32
+	unclampedX float32
 	// paintedW is how wide the content was as the last frame painted it
 	// (contentWidth).
 	paintedW   float32
@@ -190,8 +217,9 @@ type editor struct {
 	anchorOff  float64
 	// anchorRows keeps visible text fixed when a partly visible app block
 	// above it changes height. Otherwise the anchor is the line's top.
-	anchorRows bool
-	reveal     reveal
+	anchorRows  bool
+	reveal      reveal
+	keepScrollX bool
 	// revealAt is the offset of the text to bring into view, -1 for none:
 	// a find bar's match or a go to line, in a viewer as high as its
 	// lines, which has no scroll of its own. revealed is the offset asked
@@ -217,23 +245,82 @@ type editor struct {
 	shown [2]int // the first and last lines the last frame showed
 	// accessLinesFn is accessLines, made once rather than every frame.
 	accessLinesFn func(parent *platform.AccessNode, add func(platform.AccessNode))
-	// shownY is the part of the content the last frame painted showed,
-	// and pad the height of the view it showed in, for an editor as high
-	// as its content; builtY is the part the last build built the blocks
-	// of (buildRange). builds counts its builds, and paintedBuild is the
-	// build its last paint followed.
-	shownY       [2]float64
-	pad          float64
-	builtY       [2]float64
-	builds       int
-	paintedBuild int
-	focused      bool // the editor and its window have the keyboard
-	blinkStart   time.Time
-	services     ui.Services
-	chord        *Binding
-	pointer      ui.Point
-	pointerIn    bool
-	hoverLine    int
+	// shownY is the part of the content the window showed as it was last
+	// placed, and pad the height of the view it showed in, for an editor
+	// as high as its content.
+	shownY [2]float64
+	pad    float64
+	// paintingLine is the line whose row paints, and repaintLines those
+	// whose rows paint again in the next frame, as a diff's deleted lines
+	// that its highlighter has yet to finish.
+	paintingLine int
+	repaintLines []int
+	// changes is bumped as the text or the selections change, for the
+	// bindings reading them (track), made as one does; changedKey is what
+	// it was bumped for.
+	changes    *reactive.Signal[uint64]
+	changedKey uint64
+	focused    bool // the editor and its window have the keyboard
+	blinkStart time.Time
+	// The retained view (mount.go): the window's context, the State, the
+	// editor's element, its overlay of carets and scroll bars, the rows of
+	// the lines in view and the layout that placed them last, what the
+	// overlay and the element painted last, and the frame they read.
+	c    *ui.Context
+	st   *State
+	opts func() options
+	// beforePlace and afterPlace are a diff's, around its side's Place.
+	beforePlace func(w, h float32)
+	afterPlace  func()
+	// beforeParts is a diff's, as its side's parts follow its state.
+	beforeParts func()
+	// barsIn holds the bars in place of the editor's element: a diff's
+	// box over its side, above what it shows over its lines.
+	barsIn    ui.Element
+	barsLater bool
+	// focusHook hears the editor take the focus and lose it: a diff's.
+	focusHook      func(on bool)
+	uiTheme        *ui.Theme
+	root, content  ui.Element
+	lines, elemBox ui.Element
+	overlay        ui.Element
+	rows           map[int]*rowNode
+	// coming and free are a frame's lines coming into view and rows
+	// leaving it, kept for the next.
+	coming         []int
+	free           []*rowNode
+	pass           int
+	frame          frame
+	overlayPainted uint64
+	bgPainted      uint64
+	hash           *hasher
+	// lookGen counts the changes of how everything looks, as the theme's.
+	lookGen int
+	// themeOpt is the State's Theme the editor's colors were resolved
+	// of, and optsKey the options' key (optionsKey).
+	themeOpt *Theme
+	optsKey  uint64
+	// rowX is the left of the row painting.
+	rowX    float32
+	unwatch func()
+	// mounts counts the editor's mounts: a cleanup leaves the editor to
+	// a mount made after its own (detach).
+	mounts int
+	// caretsOn says the carets show, as they blink; blinkGen counts the
+	// blinks started, blinkCancel stops the one running; noCursor is
+	// whether the options last said CursorNone.
+	caretsOn    bool
+	noCursor    bool
+	blinkGen    int
+	blinkCancel func()
+	laterSet    bool
+	nextSet     bool
+	// autoAt is when a drag held past the edges last scrolled.
+	autoAt    time.Time
+	chord     *Binding
+	pointer   ui.Point
+	pointerIn bool
+	hoverLine int
 	// blinkAgain starts the caret's blink at the next frame, shown first,
 	// after the carets moved: the app may move them between frames, long
 	// after the last frame's time.
@@ -277,25 +364,53 @@ type editor struct {
 	indentLang  *Language
 	indentKnown bool
 
-	// placed are the elements of replacements and blocks the last build
-	// placed, at the scroll of placedScroll, which a frame painting them
-	// elsewhere builds again (elementsMoved); placeScratch is where
-	// they are found anew.
-	placed, placeScratch []placed
-	placedScroll         [2]float64
-	// built are the elements of blocks the last build made.
-	built []builtBlock
+	// elems are the elements of the app's replacements and blocks in
+	// view, by what they show (elements.go).
+	elems map[elemKey]*elemNode
+	// owner is what the view was made in, which those elements' owners
+	// are made under.
+	owner *reactive.Owner
+	// parts are the signals and elements of the parts (parts.go), and
+	// what of the completions they show.
+	parts            parts
+	partsCompVersion uint64
+	partsCompPrefix  string
+	partsCompN       int
 }
 
 // lastClip is what an editor last copied, which pasting its text in any
 // editor takes the pieces and lines of, as Zed keeps them with the
-// clipboard's text. Editors build on the main thread.
+// clipboard's text. It keeps the text's length and hash, not the text,
+// as Zed's clipboard on macOS does, so a large copy isn't held twice
+// for as long as nothing else is copied. Editors build on the main
+// thread.
 var lastClip clipboard
 
+var clipSeed = maphash.MakeSeed()
+
 type clipboard struct {
-	text   string
-	pieces []string
+	size   int    // the text's length
+	sum    uint64 // its hash, with clipSeed
+	pieces []int  // the pieces' lengths
 	lines  []bool // pieces copied as whole lines
+}
+
+// holds reports whether text is what was copied.
+func (c *clipboard) holds(text string) bool {
+	return c.pieces != nil && len(text) == c.size && maphash.String(clipSeed, text) == c.sum
+}
+
+// split cuts the text c holds into its pieces, which a newline joins
+// after each piece that isn't whole lines.
+func (c *clipboard) split(text string) []string {
+	pieces := make([]string, len(c.pieces))
+	for i, n := range c.pieces {
+		if i > 0 && !c.lines[i-1] {
+			text = text[1:]
+		}
+		pieces[i], text = text[:n], text[n:]
+	}
+	return pieces
 }
 
 type autoclose struct {
@@ -326,16 +441,22 @@ type gesture struct {
 	drag func(cx float32, cy float64)
 }
 
+// barStyle returns how the editor's scroll bars look, in its style s
+// and the theme t. The editor's bar has always been 10 DIPs wide; its
+// style, or the theme's, may say otherwise, and the theme fills in the
+// rest.
+func barStyle(s ScrollbarStyle, t *ui.Theme) ScrollbarStyle {
+	if s.TrackWidth == 0 && (t == nil || t.ScrollbarStyle.TrackWidth == 0) {
+		s.TrackWidth = scrollbarWidth
+	}
+	return s.Resolve(t)
+}
+
 // init sets up the editor for a frame.
 func (ed *editor) init(buf *Buffer, o options, t *ui.Theme) {
 	ed.o = o
-	// The editor's bar has always been 10 DIPs wide; its style, or the
-	// theme's, may say otherwise, and the theme fills in the rest.
-	style := o.scrollbar
-	if style.TrackWidth == 0 && (t == nil || t.ScrollbarStyle.TrackWidth == 0) {
-		style.TrackWidth = scrollbarWidth
-	}
-	ed.barStyle = style.Resolve(t)
+	ed.barStyle = barStyle(o.scrollbar, t)
+	ed.uiTheme = t
 	if o.hideScrollbars {
 		// Bars taken away while a thumb is dragged let it go, rather than
 		// scroll on under the pointer (NoScrollbars).
@@ -535,8 +656,8 @@ func (ed *editor) resetForBuffer() {
 	ed.gesture.active = false
 	ed.brackets = bracketCache{}
 	ed.indentKnown = false
-	ed.scrollY, ed.scrollX, ed.anchorLine, ed.anchorOff = 0, 0, 0, 0
-	ed.anchorRows = false
+	ed.scrollY, ed.scrollX, ed.unclampedX, ed.anchorLine, ed.anchorOff = 0, 0, 0, 0, 0
+	ed.anchorRows, ed.keepScrollX = false, false
 	ed.paintedW = 0
 }
 
@@ -556,6 +677,7 @@ func (ed *editor) setSels(sels []sel, reveal reveal) {
 	ed.sels = mergeSels(sels)
 	if reveal != revealNone {
 		ed.reveal = max(ed.reveal, reveal)
+		ed.keepScrollX = false
 	}
 	ed.blinkAgain = true
 	ed.autoclosed = ed.autoclosed[:0]
@@ -781,8 +903,17 @@ func (ed *editor) verticalMove(off int, goal float32, rows int) (int, float32) {
 	return l.start + l.fromDisp(dd), goal
 }
 
-// scrollMax returns how far the content scrolls down.
+// scrollMax returns how far the content scrolls down: as far as the
+// editors sharing its scroll do.
 func (ed *editor) scrollMax() float64 {
+	if s := ed.o.sharedScroll; s != nil {
+		return s.scrollMax()
+	}
+	return ed.naturalScrollMax()
+}
+
+// naturalScrollMax returns how far the editor's own content scrolls down.
+func (ed *editor) naturalScrollMax() float64 {
 	total := ed.view.heights.total()
 	if ed.o.scrollPastEnd {
 		return max(0, total-float64(ed.view.lineHeight))
@@ -796,7 +927,7 @@ func (ed *editor) scrollMax() float64 {
 func (ed *editor) setScroll(y float64) {
 	y = max(0, min(y, ed.scrollMax()))
 	if y != ed.scrollY {
-		ed.reveal = revealNone
+		ed.reveal, ed.keepScrollX = revealNone, false
 	}
 	ed.scrollY = y
 	h := &ed.view.heights
@@ -835,13 +966,46 @@ func (ed *editor) restoreScroll() {
 	ed.scrollY = max(0, min(top+ed.anchorOff, ed.scrollMax()))
 }
 
+// clampScrollX brings an explicit scrollX into range before build places
+// elements over the text, measuring the visible lines only when scrollX
+// exceeds the width already known. When clamping reduces scrollX, it saves
+// the requested offset in unclampedX so paint can re-clamp against the new
+// box width if the editor shrinks in the same frame.
+// viewRange is the part of the content in view: the view's, or what the
+// window showed of an editor as high as its content as it was placed.
+func (ed *editor) viewRange() (y0, y1 float64) {
+	if ed.o.fitContent {
+		return ed.shownY[0], ed.shownY[1]
+	}
+	return ed.scrollY, ed.scrollY + float64(ed.viewH)
+}
+
+func (ed *editor) clampScrollX() {
+	ed.unclampedX = 0
+	if ed.r.W <= 0 || ed.scrollX <= ed.maxScrollX() {
+		return
+	}
+	first, last := ed.visibleLines(ed.viewRange())
+	for line := first; line <= last; line++ {
+		if !ed.view.heights.isHidden(line) {
+			ed.view.line(line)
+		}
+	}
+	ed.paintedW = ed.view.measured.widest()
+	if clamped := min(ed.scrollX, ed.maxScrollX()); clamped < ed.scrollX {
+		ed.unclampedX = ed.scrollX
+		ed.scrollX = clamped
+	}
+}
+
 // doReveal scrolls the newest caret into view.
 func (ed *editor) doReveal() {
 	if ed.reveal == revealNone || ed.viewH <= 0 {
 		return
 	}
 	mode := ed.reveal
-	ed.reveal = revealNone
+	keepX := ed.keepScrollX
+	ed.reveal, ed.keepScrollX = revealNone, false
 	s := ed.primary()
 	v := &ed.view
 	line := v.text.LineOf(s.head)
@@ -879,7 +1043,7 @@ func (ed *editor) doReveal() {
 	// the one on the caret's counts.
 	w := ed.r.W - ed.textX - 8
 	// A stand-in caret stays fixed horizontally with its block.
-	if !v.wrap && w > 0 && !v.heights.isHidden(line) {
+	if !keepX && !v.wrap && w > 0 && !v.heights.isHidden(line) {
 		start, end := cr.X, cr.X
 		if p := ed.primary(); !p.empty() {
 			if r, ok := ed.caretRect(p.start()); ok && r.Y == cr.Y {

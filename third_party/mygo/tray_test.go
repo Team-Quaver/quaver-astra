@@ -139,3 +139,52 @@ func TestTrayClicksAndBounds(t *testing.T) {
 		t.Fatalf("the destroyed icon was told of %q", got)
 	}
 }
+
+// Removable configures whether the user may ⌘-drag the icon out of the menu
+// bar, Visible reports its current visibility, SetVisible changes it, and
+// OnVisibleChange fires when it changes.
+func TestTrayRemovableAndVisibility(t *testing.T) {
+	icon, err := NewTray(TrayOptions{ID: "removable", Removable: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := len(fb.TrayStates()) - 1
+	if st := fb.TrayStates()[i]; !st.Removable || !st.Visible {
+		t.Fatalf("removable tray state = %+v, want Removable=true Visible=true", st)
+	}
+	if !icon.Visible() {
+		t.Fatal("Visible() = false, want true")
+	}
+
+	var events []bool
+	off := icon.OnVisibleChange(func(visible bool) { events = append(events, visible) })
+
+	// System-initiated removal (e.g. ⌘-drag off the menu bar).
+	onMain(func() { fb.SetTrayVisible(i, false) })
+	if icon.Visible() {
+		t.Fatal("Visible() = true after removal, want false")
+	}
+	if len(events) != 1 || events[0] != false {
+		t.Fatalf("OnVisibleChange events = %v, want [false]", events)
+	}
+
+	// Restoring visibility via SetVisible(true).
+	icon.SetVisible(true)
+	if !icon.Visible() {
+		t.Fatal("Visible() = false after SetVisible(true), want true")
+	}
+	if len(events) != 2 || events[1] != true {
+		t.Fatalf("OnVisibleChange events = %v, want [false true]", events)
+	}
+
+	off()
+	icon.SetVisible(false)
+	if len(events) != 2 {
+		t.Fatalf("after off, OnVisibleChange received %v", events)
+	}
+
+	icon.Destroy()
+	if icon.Visible() {
+		t.Fatal("Visible() = true after Destroy, want false")
+	}
+}

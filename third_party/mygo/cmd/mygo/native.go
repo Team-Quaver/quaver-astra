@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -45,9 +46,18 @@ type nativeBuild struct {
 	// frameworks are the dynamic frameworks and libraries its Swift
 	// package brings, which go next to it.
 	frameworks []string
-	// key identifies what it was built from: its sources and those of the
-	// modules it uses.
+	// resources are the resource bundles of its Swift package and of the
+	// packages it uses (SwiftPM's <package>_<target>.bundle), which go in
+	// Resources beside the directory it goes in: an app's
+	// Contents/Resources, where Bundle.module and libraries that look
+	// beside their binary, as MLX does for its Metal shaders, find them.
+	resources []string
+	// key identifies what it was built from, wherever its sources are:
+	// their hash, those of the modules it uses, and the target.
 	key string
+	// cached is the key of its entry in the cache (native_cache.go), when
+	// it is there, which also names the toolchain that built it.
+	cached string
 }
 
 // appNativeModules returns the directories of the native modules among the
@@ -289,20 +299,69 @@ func isLocalPackage(dir string) bool {
 		!strings.Contains(dir+string(filepath.Separator), string(filepath.Separator)+"vendor"+string(filepath.Separator))
 }
 
+// swiftProducts returns what swift build put in binDir beside dylib that
+// goes with it: the dynamic frameworks and libraries its package brings,
+// and the resource bundles of its targets and of those it uses.
+func swiftProducts(binDir, dylib string) (frameworks, resources []string) {
+	entries, _ := os.ReadDir(binDir)
+	for _, e := range entries {
+		name := e.Name()
+		switch {
+		case strings.HasSuffix(name, ".framework") || strings.HasSuffix(name, ".dylib") && name != filepath.Base(dylib):
+			frameworks = append(frameworks, filepath.Join(binDir, name))
+		case strings.HasSuffix(name, ".bundle") && e.IsDir():
+			resources = append(resources, filepath.Join(binDir, name))
+		}
+	}
+	return frameworks, resources
+}
+
 // installLocal copies a build of a Swift library of the package in dir,
 // and the frameworks it brings, to where go run and go test find it: the
-// CLI's builds in the module (nativelib.LocalDir).
+// CLI's builds in the module (nativelib.LocalDir), and its resource
+// bundles to Resources beside them, as an app's Contents/Resources is
+// beside its Contents/Frameworks.
 func installLocal(dir string, b nativeBuild) error {
 	root, err := nativelib.ModuleRoot(dir)
 	if err != nil {
 		return err
 	}
 	dst := nativelib.LocalDir(root, runtime.GOOS, runtime.GOARCH)
+	// What a run before took from the cache, or built, is there already.
+	lib := filepath.Join(dst, filepath.Base(b.dylib))
+	if installed(dst, b.name, b.cached) && fileExists(lib) {
+		return nil
+	}
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return err
 	}
+	markInstalled(dst, b.name, "")
 	for _, f := range append([]string{b.dylib}, b.frameworks...) {
 		if err := copyPath(f, filepath.Join(dst, filepath.Base(f))); err != nil {
+			return err
+		}
+	}
+	if err := copyBundles(b.resources, filepath.Join(filepath.Dir(dst), "Resources")); err != nil {
+		return err
+	}
+	markInstalled(dst, b.name, b.cached)
+	return nil
+}
+
+// copyBundles copies resource bundles into dir, each anew.
+func copyBundles(bundles []string, dir string) error {
+	if len(bundles) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for _, r := range bundles {
+		dst := filepath.Join(dir, filepath.Base(r))
+		if err := os.RemoveAll(dst); err != nil {
+			return err
+		}
+		if err := copyPath(r, dst); err != nil {
 			return err
 		}
 	}
@@ -336,7 +395,7 @@ func buildSwiftModule(dir, goarch string, release bool) (nativeBuild, error) {
 	if err != nil {
 		return nativeBuild{}, err
 	}
-	key := fmt.Sprint(m.Dir, goarch, release, hash)
+	key := fmt.Sprint(m.Name, " ", goarch, " ", release, " ", hash)
 	var depFlags []string
 	for _, path := range slices.Sorted(maps.Keys(m.Deps)) {
 		dep := m.Deps[path]
@@ -367,16 +426,17 @@ func buildSwiftLibrary(dir string, lib nativelib.Library, goarch string, release
 	if err != nil {
 		return nativeBuild{}, err
 	}
-	return buildSwiftProduct(dir, src, lib.Name, lib.Name, lib.Build.Args, fmt.Sprint(src, goarch, release, hash), goarch, release)
+	return buildSwiftProduct(dir, src, lib.Name, lib.Name, lib.Build.Args, fmt.Sprint(lib.Name, " ", goarch, " ", release, " ", hash), goarch, release)
 }
 
 // buildSwiftProduct builds the dynamic library product of the Swift
 // package in src, of the Go package in dir, with more arguments of swift
-// build; key identifies what it builds from, built once per run of the
-// CLI. what names it in messages.
+// build, or takes its build from the cache (native_cache.go); key
+// identifies what it builds from, wherever it is, built once per run of
+// the CLI. what names it in messages.
 func buildSwiftProduct(dir, src, product, what string, args []string, key, goarch string, release bool) (nativeBuild, error) {
 	builtMu.Lock()
-	b, ok := built[key]
+	b, ok := built[src+"\x00"+key]
 	builtMu.Unlock()
 	if ok {
 		return b, nil
@@ -393,32 +453,10 @@ func buildSwiftProduct(dir, src, product, what string, args []string, key, goarc
 	if release {
 		config = "release"
 	}
-	cmdArgs := []string{"build", "--package-path", src, "-c", config, "--product", product}
-	if !linux {
-		cmdArgs = append(cmdArgs, swiftArchs(goarch)...)
-	}
-	cmdArgs = append(cmdArgs, args...)
 	t := con.start("Building " + what)
-	var out bytes.Buffer
-	cmd := exec.Command("swift", cmdArgs...)
-	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Run(); err != nil {
-		return nativeBuild{}, t.end(fmt.Errorf("swift build of %s: %v\n%s", what, err, swiftProblems(out.String())), "")
-	}
-	bin, err := exec.Command("swift", append(append([]string{}, cmdArgs...), "--show-bin-path")...).Output()
+	b, cached, err := swiftProduct(dir, src, product, what, args, key, goarch, config, linux, t)
 	if err != nil {
-		return nativeBuild{}, t.end(fmt.Errorf("swift build --show-bin-path: %v", err), "")
-	}
-	binDir := strings.TrimSpace(string(bin))
-	b = nativeBuild{name: product, dir: dir, dylib: filepath.Join(binDir, nativelib.FileName(product, runtime.GOOS)), key: key}
-	if _, err := os.Stat(b.dylib); err != nil {
-		return nativeBuild{}, t.end(fmt.Errorf("%s: swift build made no %s: keep the product %s a dynamic library in Package.swift", what, filepath.Base(b.dylib), product), "")
-	}
-	entries, _ := os.ReadDir(binDir)
-	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".framework") || (strings.HasSuffix(e.Name(), ".dylib") && e.Name() != filepath.Base(b.dylib)) {
-			b.frameworks = append(b.frameworks, filepath.Join(binDir, e.Name()))
-		}
+		return nativeBuild{}, t.end(err, "")
 	}
 	if !release {
 		if err := installLocal(dir, b); err != nil {
@@ -426,13 +464,122 @@ func buildSwiftProduct(dir, src, product, what string, args []string, key, goarc
 		}
 	}
 	builtMu.Lock()
-	built[key] = b
+	built[src+"\x00"+key] = b
 	builtMu.Unlock()
+	if cached {
+		t.doneAs(cacheNote(what))
+		return b, nil
+	}
 	return b, t.end(nil, "Built "+what)
 }
 
-// built are the modules built by this run of the CLI, by their
-// directories, targets and sources.
+// swiftProduct takes the build of buildSwiftProduct from the cache, or
+// builds it with swift build, showing its progress in t, and keeps it in
+// the cache.
+func swiftProduct(dir, src, product, what string, args []string, key, goarch, config string, linux bool, t *task) (b nativeBuild, cached bool, err error) {
+	b = nativeBuild{name: product, dir: dir, key: key}
+	toolchain := swiftToolchain()
+	group := strings.Join([]string{"swift", product, runtime.GOOS, goarch, config}, " ")
+	// The arguments of libraries are part of their sources' hash, and
+	// those of modules name the builds of the modules they use, which
+	// key names.
+	cacheKey := nativeCacheKey(group, key, toolchain)
+	if toolchain != "" {
+		if files, e, ok := lookupNativeCache(cacheKey, src); ok {
+			b.dylib = filepath.Join(files, e.Lib)
+			for _, f := range e.Frameworks {
+				b.frameworks = append(b.frameworks, filepath.Join(files, f))
+			}
+			for _, r := range e.Resources {
+				b.resources = append(b.resources, filepath.Join(files, r))
+			}
+			b.cached = cacheKey
+			return b, true, nil
+		}
+	}
+	var scratch []string
+	if config == "debug" {
+		// Debug builds keep their own folder: SwiftPM shares files of one
+		// between configurations, and a switch rebuilds every dependency.
+		scratch = []string{"--scratch-path", filepath.Join(src, ".build", "mygo-debug")}
+	}
+	cmdArgs := append([]string{"build", "--package-path", src, "-c", config, "--product", product}, scratch...)
+	if !linux {
+		cmdArgs = append(cmdArgs, swiftArchs(goarch)...)
+	}
+	cmdArgs = append(cmdArgs, args...)
+	out := &progress{t: t}
+	cmd := exec.Command("swift", cmdArgs...)
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Run(); err != nil {
+		return b, false, fmt.Errorf("swift build of %s: %v\n%s", what, err, swiftProblems(out.String()))
+	}
+	bin, err := exec.Command("swift", append(append([]string{}, cmdArgs...), "--show-bin-path")...).Output()
+	if err != nil {
+		return b, false, fmt.Errorf("swift build --show-bin-path: %v", err)
+	}
+	binDir := strings.TrimSpace(string(bin))
+	b.dylib = filepath.Join(binDir, nativelib.FileName(product, runtime.GOOS))
+	if _, err := os.Stat(b.dylib); err != nil {
+		return b, false, fmt.Errorf("%s: swift build made no %s: keep the product %s a dynamic library in Package.swift", what, filepath.Base(b.dylib), product)
+	}
+	b.frameworks, b.resources = swiftProducts(binDir, b.dylib)
+	if toolchain == "" {
+		return b, false, nil
+	}
+	t.set("keeping the build")
+	if c, err := cacheSwift(cacheKey, group, src, scratch, binDir, b); err != nil {
+		warnf("Keeping the build of %s in the cache: %v", what, err)
+	} else if c.dylib != "" {
+		b = c
+	}
+	return b, false, nil
+}
+
+// cacheSwift keeps the Swift build b, made in binDir, in the cache as the
+// entry of key, and returns it there: with the modules it compiled, which
+// the modules that use it import.
+func cacheSwift(key, group, src string, scratch []string, binDir string, b nativeBuild) (nativeBuild, error) {
+	inputs, err := swiftPathDeps(src, scratch)
+	if err != nil {
+		return nativeBuild{}, err
+	}
+	e := nativeCacheEntry{Group: group, Lib: filepath.Base(b.dylib)}
+	paths := append([]string{b.dylib}, b.frameworks...)
+	for _, f := range b.frameworks {
+		e.Frameworks = append(e.Frameworks, filepath.Base(f))
+	}
+	for _, r := range b.resources {
+		e.Resources = append(e.Resources, filepath.Base(r))
+		paths = append(paths, r)
+	}
+	// SwiftPM puts the .swiftmodule of a build in Modules, from Swift 6,
+	// and next to the library before, or with Swift Build.
+	entries, _ := os.ReadDir(binDir)
+	for _, d := range entries {
+		if d.Name() == "Modules" || strings.HasSuffix(d.Name(), ".swiftmodule") {
+			paths = append(paths, filepath.Join(binDir, d.Name()))
+		}
+	}
+	files, err := storeNativeCache(key, src, e, paths, inputs)
+	if err != nil || files == "" {
+		return nativeBuild{}, err
+	}
+	c := b
+	c.cached = key
+	c.dylib = filepath.Join(files, e.Lib)
+	c.frameworks, c.resources = nil, nil
+	for _, f := range e.Frameworks {
+		c.frameworks = append(c.frameworks, filepath.Join(files, f))
+	}
+	for _, r := range e.Resources {
+		c.resources = append(c.resources, filepath.Join(files, r))
+	}
+	return c, nil
+}
+
+// built are the modules built by this run of the CLI, by their sources'
+// directories and keys.
 var (
 	builtMu sync.Mutex
 	built   = map[string]nativeBuild{}
@@ -467,7 +614,12 @@ func copyPath(src, dst string) error {
 		return err
 	}
 	if runtime.GOOS != "darwin" {
-		// Off macOS, the builds of go test are a library, no bundle.
+		// Off macOS, the builds of go test are a library, which a running
+		// program may have loaded, but an app for macOS made here takes
+		// the frameworks and bundles of published Swift builds.
+		if info, err := os.Stat(src); err == nil && info.IsDir() {
+			return copyResource(src, dst)
+		}
 		return replaceFile(src, dst)
 	}
 	out, err := exec.Command("ditto", src, dst).CombinedOutput()
@@ -487,6 +639,7 @@ func installNative(c *Config, app string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	res := filepath.Join(app, "Contents", "Resources")
 	for _, b := range c.native.builds {
 		for _, f := range append([]string{b.dylib}, b.frameworks...) {
 			dst := filepath.Join(dir, filepath.Base(f))
@@ -494,6 +647,14 @@ func installNative(c *Config, app string) error {
 				continue // another module brought it
 			}
 			if err := copyPath(f, dst); err != nil {
+				return err
+			}
+		}
+		for _, r := range b.resources {
+			if _, err := os.Stat(filepath.Join(res, filepath.Base(r))); err == nil {
+				continue // another module brought it
+			}
+			if err := copyBundles([]string{r}, res); err != nil {
 				return err
 			}
 		}
@@ -796,6 +957,23 @@ func hashNative(w io.Writer, c *Config) error {
 				return err
 			}
 			fmt.Fprintf(w, "%s\x00%d\x00%d\x00", f, info.Size(), info.ModTime().UnixNano())
+		}
+		for _, r := range b.resources {
+			// A bundle changes as its files do.
+			err := filepath.WalkDir(r, func(p string, d fs.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return err
+				}
+				info, err := d.Info()
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(w, "%s\x00%d\x00%d\x00", p, info.Size(), info.ModTime().UnixNano())
+				return nil
+			})
+			if err != nil {
+				return err
+			}
 		}
 	}
 	data, _ := json.Marshal([]any{c.native.info, c.native.entitlements})

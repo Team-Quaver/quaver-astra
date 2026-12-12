@@ -3,11 +3,15 @@
 package linux
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -43,128 +47,249 @@ func TestSetProgramName(name string) error {
 	return nil
 }
 
+// The menus of the tests are the items MyGo built them of (ownerItems):
+// GTK 4 builds its own widgets of their models.
+
 // TestActivateMenuItem activates an item of a window's menu bar, found by
-// the labels along its path. plugins/automation's menu request chooses
-// items with it too.
+// the labels along its path, as a click does. plugins/automation's menu
+// request chooses items with it too.
 func TestActivateMenuItem(handle uintptr, path ...string) error {
-	item, err := menuItemAt(handle, path)
-	if err == nil {
-		gtkMenuItemActivate(item)
+	n, err := menuItemAt(handle, path)
+	if err == nil && n.action != 0 {
+		activateNative(n)
 	}
 	return err
 }
 
+// activateNative activates an item's action, as GTK does when it is
+// chosen: the action does nothing while disabled.
+func activateNative(n *nativeItem) {
+	loadMenuTests()
+	var target ptr
+	if n.radio {
+		target = gVariantNewString(cs("on"))
+	}
+	gActionActivate(n.action, target)
+}
+
 // menuItemAt finds an item of a window's menu bar by the labels along its
 // path.
-func menuItemAt(handle uintptr, path []string) (ptr, error) {
+func menuItemAt(handle uintptr, path []string) (*nativeItem, error) {
 	w := windowByHandle(handle)
 	if w == nil || w.menubar == 0 {
-		return 0, fmt.Errorf("mygo: window has no menu bar")
+		return nil, fmt.Errorf("mygo: window has no menu bar")
 	}
-	shell := w.menubar
+	var parent *nativeItem
 	for i, label := range path {
-		item := findMenuItem(shell, label)
-		if item == 0 {
-			return 0, fmt.Errorf("mygo: no menu item %q", label)
+		n := findMenuItem(w.owner, parent, label)
+		if n == nil {
+			return nil, fmt.Errorf("mygo: no menu item %q", label)
 		}
 		if i == len(path)-1 {
-			return item, nil
+			return n, nil
 		}
-		shell = gtkMenuItemGetSubmenu(item)
-		if shell == 0 {
-			return 0, fmt.Errorf("mygo: menu %q has no submenu", label)
+		if n.sub == 0 {
+			return nil, fmt.Errorf("mygo: menu %q has no submenu", label)
 		}
+		parent = n
 	}
-	return 0, fmt.Errorf("mygo: no menu item")
+	return nil, fmt.Errorf("mygo: no menu item")
 }
 
-func findMenuItem(shell ptr, label string) ptr {
-	list := gtkContainerGetChildren(shell)
-	defer gListFree(list)
-	for node := list; node != 0; node = field[ptr](node, 8) {
-		item := field[ptr](node, 0)
-		if menuItemLabel(item) == label {
-			return item
+// findMenuItem returns the item of an owner's menu labeled label, under
+// parent, or nil.
+func findMenuItem(owner int, parent *nativeItem, label string) *nativeItem {
+	for _, n := range ownerItems[owner] {
+		if n.parent == parent && !n.sep && n.label == label {
+			return n
 		}
 	}
-	return 0
-}
-
-// menuItemLabel returns the label of a menu item, which one with an icon
-// holds in a box with the image.
-func menuItemLabel(item ptr) string {
-	loadMenuTests()
-	for _, list := range itemsByID {
-		for _, n := range list {
-			if n.item == item && n.label != 0 {
-				return goStr(gtkLabelGetLabel(n.label))
-			}
-		}
-	}
-	return goStr(gtkMenuItemGetLabel(item))
+	return nil
 }
 
 var (
-	menuTestOnce              sync.Once
-	gtkLabelGetLabel          func(label ptr) ptr
-	gtkCheckMenuItemGetActive func(item ptr) bool
-	gtkMenuShellSelectItem    func(shell, item ptr)
+	menuTestOnce                sync.Once
+	gActionActivate             func(action, param ptr)
+	gObjectAddWeakPointer       func(obj ptr, location ptr)
+	gSignalLookup               func(name *byte, typ uintptr) uint32
+	gSignalEmitv                func(params *gValue, signal uint32, detail uint32, ret *gValue)
+	gtkWidgetObserveControllers func(widget ptr) ptr
+	gtkGestureClickGetType      func() uintptr
 )
 
 func loadMenuTests() {
 	menuTestOnce.Do(func() {
-		mustBind(libGTK, &gtkLabelGetLabel, "gtk_label_get_label")
-		mustBind(libGTK, &gtkCheckMenuItemGetActive, "gtk_check_menu_item_get_active")
-		mustBind(libGTK, &gtkMenuShellSelectItem, "gtk_menu_shell_select_item")
+		mustBind(libGIO, &gActionActivate, "g_action_activate")
+		mustBind(libGObject, &gObjectAddWeakPointer, "g_object_add_weak_pointer")
+		mustBind(libGObject, &gSignalLookup, "g_signal_lookup")
+		mustBind(libGObject, &gSignalEmitv, "g_signal_emitv")
+		mustBind(libGTK, &gtkWidgetObserveControllers, "gtk_widget_observe_controllers")
+		mustBind(libGTK, &gtkGestureClickGetType, "gtk_gesture_click_get_type")
+		if gMalloc0 == nil { // bound with accessibility
+			mustBind(libGLib, &gMalloc0, "g_malloc0")
+		}
 	})
 }
 
-// TestMenuItemEnabled reports whether an item of a window's menu bar,
-// found as TestActivateMenuItem finds it, is sensitive once the bar's menu
-// holding it opens.
-func TestMenuItemEnabled(handle uintptr, path ...string) (bool, error) {
-	loadMenuTests()
-	item, err := menuItemAt(handle, path)
+// TestMenuItemShownEnabled reports whether the action of an item of a
+// window's menu bar is enabled now, as GTK shows it, without making the
+// edit items as the content can act on them first, as
+// TestMenuItemEnabled does.
+func TestMenuItemShownEnabled(handle uintptr, path ...string) (bool, error) {
+	n, err := menuItemAt(handle, path)
 	if err != nil {
 		return false, err
 	}
+	return n.visible && (n.action == 0 || gActionGetEnabled(n.action)), nil
+}
+
+// TestPressMenuBar emits pressed on the click gesture a window's menu bar
+// sees presses with in the capture phase, as a press of the bar does,
+// with its arguments (one press, at 2, 3), and reports whether there was
+// one.
+func TestPressMenuBar(handle uintptr) bool {
 	w := windowByHandle(handle)
-	top := findMenuItem(w.menubar, path[0])
-	gtkMenuShellSelectItem(w.menubar, top)
-	defer gtkMenuShellDeactivate(w.menubar)
-	if !gtkWidgetGetMapped(gtkMenuItemGetSubmenu(top)) {
-		return false, fmt.Errorf("mygo: menu %q did not open", path[0])
+	if w == nil || w.menubar == 0 {
+		return false
 	}
-	return gtkWidgetIsSensitive(item), nil
+	loadMenuTests()
+	list := gtkWidgetObserveControllers(w.menubar)
+	defer gObjectUnref(list)
+	items, release := listModel(list)
+	defer release()
+	click := gtkGestureClickGetType()
+	for _, c := range items {
+		if !gTypeCheckInstanceIsA(c, click) || gtkEventControllerGetPropagationPhase(c) != 1 { // GTK_PHASE_CAPTURE
+			continue
+		}
+		params := [4]gValue{
+			{typ: click, data: [2]uint64{uint64(c)}},
+			{typ: gTypeInt, data: [2]uint64{1}},
+			{typ: gTypeDouble, data: [2]uint64{math.Float64bits(2)}},
+			{typ: gTypeDouble, data: [2]uint64{math.Float64bits(3)}},
+		}
+		gSignalEmitv(&params[0], gSignalLookup(cs("pressed"), click), 0, nil)
+		return true
+	}
+	return false
+}
+
+// TestWatchMenuItem watches the action and the submenu of an item of a
+// window's menu bar, and returns a function that reports how many of them
+// are alive still: none once the menu is gone.
+func TestWatchMenuItem(handle uintptr, path ...string) (alive func() int, err error) {
+	n, err := menuItemAt(handle, path)
+	if err != nil {
+		return nil, err
+	}
+	loadMenuTests()
+	var locations []ptr
+	for _, obj := range []ptr{n.action, n.sub} {
+		if obj == 0 {
+			continue
+		}
+		loc := gMalloc0(8) // GLib clears it as obj is finalized
+		*at[ptr](loc, 0) = obj
+		gObjectAddWeakPointer(obj, loc)
+		locations = append(locations, loc)
+	}
+	return func() int {
+		alive := 0
+		for _, loc := range locations {
+			if field[ptr](loc, 0) != 0 {
+				alive++
+			}
+		}
+		return alive
+	}, nil
+}
+
+// TestConnectedFuncs returns how many Go functions are connected to
+// signals (connectFunc, connectInt), which GLib forgets with the objects.
+func TestConnectedFuncs() int {
+	handlers.mu.Lock()
+	defer handlers.mu.Unlock()
+	return len(handlers.m)
+}
+
+// TestMenuItemEnabled reports whether an item of a window's menu bar,
+// found as TestActivateMenuItem finds it, is enabled as its menu opens.
+func TestMenuItemEnabled(handle uintptr, path ...string) (bool, error) {
+	n, err := menuItemAt(handle, path)
+	if err != nil {
+		return false, err
+	}
+	windowByHandle(handle).enableEditItems()
+	return n.visible && (n.action == 0 || gActionGetEnabled(n.action)), nil
 }
 
 // TestMenuItemIcon reports the size, in points, of the icon an item of a
 // window's menu bar shows, 0 by 0 for none, and whether the item is
-// checked.
+// checked: GTK shows an icon in a square of the theme's size for menus.
 func TestMenuItemIcon(handle uintptr, path ...string) (width, height int, checked bool, err error) {
-	loadMenuTests()
-	item, err := menuItemAt(handle, path)
+	n, err := menuItemAt(handle, path)
 	if err != nil {
 		return 0, 0, false, err
 	}
-	for _, list := range itemsByID {
-		for _, n := range list {
-			if n.item != item {
-				continue
+
+	switch {
+	case n.radio:
+		state := gActionGetState(n.action)
+		checked = goStr(gVariantGetString(state, nil)) == "on"
+		gVariantUnref(state)
+	case n.check:
+		state := gActionGetState(n.action)
+		checked = gVariantGetBoolean(state)
+		gVariantUnref(state)
+	}
+	if image := menuItemImage(windowByHandle(handle).menubar, n.label); image != 0 {
+		var minimum, w, h int32
+		gtkWidgetMeasure(image, gtkOrientationHorizontal, -1, &minimum, &w, nil, nil)
+		gtkWidgetMeasure(image, gtkOrientationVertical, -1, &minimum, &h, nil, nil)
+		width, height = int(w), int(h)
+	}
+	return width, height, checked, nil
+}
+
+// menuItemImage returns the image GTK shows beside the label of an item
+// of a menu, under widget, or 0 for none.
+func menuItemImage(widget ptr, label string) ptr {
+	loadMenuIcons()
+	button := gTypeFromName(cs("GtkModelButton"))
+	if button == 0 {
+		return 0
+	}
+	text := strings.ReplaceAll(label, "_", "__")
+	var found ptr
+	var walk func(w ptr)
+	walk = func(w ptr) {
+		if found != 0 {
+			return
+		}
+		if gTypeCheckInstanceIsA(w, button) {
+			var p ptr
+			gObjectGetPtr(w, cs("text"), unsafe.Pointer(&p), 0)
+			if takeStr(p) == text {
+				for c := gtkWidgetGetFirstChild(w); c != 0; c = gtkWidgetGetNextSibling(c) {
+					if gTypeCheckInstanceIsA(c, gtkImageGetType()) && gtkWidgetGetVisible(c) {
+						found = c
+					}
+				}
+				if found == 0 {
+					found = 1 // the item, without an image
+				}
+				return
 			}
-			if n.check {
-				checked = gtkCheckMenuItemGetActive(item)
-			}
-			if n.image != 0 && gtkWidgetGetVisible(n.image) {
-				var minimum, w, h int32
-				gtkWidgetGetPreferredWidth(n.image, &minimum, &w)
-				gtkWidgetGetPreferredHeight(n.image, &minimum, &h)
-				width, height = int(w), int(h)
-			}
-			return width, height, checked, nil
+		}
+		for c := gtkWidgetGetFirstChild(w); c != 0; c = gtkWidgetGetNextSibling(c) {
+			walk(c)
 		}
 	}
-	return 0, 0, false, fmt.Errorf("mygo: the item is not MyGo's")
+	walk(widget)
+	if found == 1 {
+		return 0
+	}
+	return found
 }
 
 func windowByHandle(handle uintptr) *window {
@@ -177,40 +302,51 @@ func windowByHandle(handle uintptr) *window {
 }
 
 // TestMenuBarState reports whether a window shows its menu bar, and whether
-// the bar's first menu is open.
+// a menu of the bar is open.
 func TestMenuBarState(handle uintptr) (shown, open bool) {
 	w := windowByHandle(handle)
 	if w == nil || w.menubar == 0 {
 		return false, false
 	}
-	if item := firstMenu(w.menubar); item != 0 {
-		if sub := gtkMenuItemGetSubmenu(item); sub != 0 {
-			open = gtkWidgetGetVisible(sub)
-		}
-	}
-	return gtkWidgetGetVisible(w.menubar), open
+	loadMenus()
+	return gtkWidgetGetVisible(w.menubar), menuBarOpen(w.menubar)
 }
 
 // TestCloseMenuBar closes the menus of a window's menu bar, as Escape does.
 func TestCloseMenuBar(handle uintptr) {
-	if w := windowByHandle(handle); w != nil && w.menubar != 0 {
-		gtkMenuShellDeactivate(w.menubar)
+	w := windowByHandle(handle)
+	if w == nil || w.menubar == 0 {
+		return
+	}
+	for i := gtkWidgetGetFirstChild(w.menubar); i != 0; i = gtkWidgetGetNextSibling(i) {
+		if p := menuBarPopover(i); p != 0 && gtkWidgetGetVisible(p) {
+			gtkPopoverPopdown(p)
+		}
 	}
 }
 
 // TestActivateAccelerator presses a window's shortcut, as its keys do, and
 // reports whether a menu item took it.
 func TestActivateAccelerator(handle uintptr, acc string) bool {
-	var activate func(object ptr, key, mods uint32) bool
+	w := windowByHandle(handle)
 	key, mods, ok := gtkAccelerator(acc)
-	return ok && bind(libGTK, &activate, "gtk_accel_groups_activate") && activate(handle, key, mods)
+	if w == nil || !ok {
+		return false
+	}
+	name := takeStr(gtkAcceleratorName(key, mods))
+	for _, n := range ownerItems[w.owner] {
+		if n.accel == name && n.key != 0 {
+			return shortcutActivated(n.key)
+		}
+	}
+	return false
 }
 
 // TestDismissPopups closes the context menus being shown, as if the user
 // pressed Escape, and reports how many there were.
 func TestDismissPopups() int {
 	for _, m := range theBackend.popups {
-		gtkMenuShellDeactivate(m)
+		gtkPopoverPopdown(m)
 	}
 	return len(theBackend.popups)
 }
@@ -245,16 +381,13 @@ var xtest struct {
 	motion func(dpy ptr, screen int32, x, y int32, delay uint64) int32
 	sync   func(dpy ptr, discard bool) int32
 
-	queryPointer func(dpy ptr, window uint64, root, child *uint64, rootX, rootY, winX, winY *int32, mask *uint32) bool
+	queued func(dpy ptr, mode int32) int32
 }
-
-// gdkEventsPending reports whether GDK has events it has yet to handle.
-var gdkEventsPending func() bool
 
 // loadXTest binds the XTEST extension and returns the X display, or 0
 // without an X server.
 func loadXTest() ptr {
-	if !loadX11() {
+	if !xlib.ok {
 		return 0
 	}
 	if xtest.key == nil {
@@ -262,12 +395,12 @@ func loadXTest() ptr {
 		x, xerr := open("libX11.so.6")
 		if err != nil || xerr != nil || !bind(lib, &xtest.button, "XTestFakeButtonEvent") ||
 			!bind(lib, &xtest.motion, "XTestFakeMotionEvent") || !bind(x, &xtest.sync, "XSync") ||
-			!bind(libGDK, &gdkEventsPending, "gdk_events_pending") || !bind(lib, &xtest.key, "XTestFakeKeyEvent") ||
-			!bind(x, &xtest.queryPointer, "XQueryPointer") {
+			!bind(x, &xtest.queued, "XEventsQueued") || !bind(lib, &xtest.key, "XTestFakeKeyEvent") {
+			xtest.key = nil
 			return 0
 		}
 	}
-	return x11.xdisplay(gdkDisplayGetDefault())
+	return xlib.dpy
 }
 
 // sent waits for the X server to have made the events of the input faked
@@ -282,7 +415,21 @@ func sent(dpy ptr) { xtest.sync(dpy, false) }
 // the app handled that input, as a window's content does on the main
 // thread when GDK hands it an event. GDK leaves out a last motion, which
 // it holds until the window's next frame to merge it with the next ones.
-func TestInputPending() bool { return gdkEventsPending != nil && gdkEventsPending() }
+// The events wait in Xlib's queue, then in the GdkDisplay's, which GDK
+// handles one at a time: a GQueue, queued_events, right after the
+// display's GObject (gdkdisplayprivate.h), whose length is after its head
+// and tail.
+func TestInputPending() bool {
+	dpy := loadXTest()
+	if dpy == 0 {
+		return false
+	}
+	const queuedAfterReading = 1
+	if xtest.queued(dpy, queuedAfterReading) > 0 {
+		return true
+	}
+	return field[uint32](gdkDisplayGetDefault(), 24+16) > 0
+}
 
 // TestPressKeys presses keys, X keysym names such as "Control_L", together
 // and releases them, through the XTEST extension like a keyboard would. It
@@ -294,7 +441,7 @@ func TestPressKeys(names ...string) bool {
 	}
 	var codes []uint32
 	for _, n := range names {
-		codes = append(codes, uint32(x11.keysymToKeycode(dpy, x11.stringToKeysym(cs(n)))))
+		codes = append(codes, uint32(xlib.keysymToKeycode(dpy, xlib.stringToKeysym(cs(n)))))
 	}
 	for _, c := range codes {
 		xtest.key(dpy, c, true, 0)
@@ -315,7 +462,7 @@ func TestHoldKey(name string, press bool) bool {
 	if dpy == 0 {
 		return false
 	}
-	code := x11.keysymToKeycode(dpy, x11.stringToKeysym(cs(name)))
+	code := xlib.keysymToKeycode(dpy, xlib.stringToKeysym(cs(name)))
 	if code == 0 {
 		return false // the keyboard's layout has no such key, for now
 	}
@@ -379,7 +526,7 @@ func TestKeyboardState() (TestKeyboard, bool) {
 	var root, child uint64
 	var rootX, rootY, winX, winY int32
 	var mask uint32
-	xtest.queryPointer(dpy, x11.defaultRoot(dpy), &root, &child, &rootX, &rootY, &winX, &winY, &mask)
+	xlib.queryPointer(dpy, xlib.root, &root, &child, &rootX, &rootY, &winX, &winY, &mask)
 	k := TestKeyboard{Held: strings.Join(slices.Sorted(maps.Keys(testHeld)), " ")}
 	for _, l := range testLockKeys {
 		k.Locks |= mask & l.mask
@@ -439,44 +586,56 @@ func pressButton(button uint32, press bool) bool {
 // shown, "-" for separators.
 func TestPopups() [][]string {
 	var menus [][]string
-	for _, m := range theBackend.popups {
+	for _, owner := range theBackend.popupOwners {
 		labels := []string{}
-		list := gtkContainerGetChildren(m)
-		for node := list; node != 0; node = field[ptr](node, 8) {
-			label := goStr(gtkMenuItemGetLabel(field[ptr](node, 0)))
-			if label == "" {
+		for _, n := range ownerItems[owner] {
+			if n.parent != nil {
+				continue
+			}
+			label := n.label
+			if n.sep {
 				label = "-"
 			}
 			labels = append(labels, label)
 		}
-		gListFree(list)
 		menus = append(menus, labels)
 	}
 	return menus
 }
 
-// TestPopupItemEnabled reports whether the item labeled label of a context
-// menu being shown is sensitive, and whether there is one.
-func TestPopupItemEnabled(label string) (enabled, ok bool) {
-	for _, m := range theBackend.popups {
-		if item := findMenuItem(m, label); item != 0 {
-			return gtkWidgetIsSensitive(item), true
+// popupItem returns the item labeled label of a context menu being shown,
+// and its popover.
+func popupItem(label string) (*nativeItem, ptr) {
+	for i, owner := range theBackend.popupOwners {
+		if n := findMenuItem(owner, nil, label); n != nil {
+			return n, theBackend.popups[i]
 		}
 	}
-	return false, false
+	return nil, 0
+}
+
+// TestPopupItemEnabled reports whether the item labeled label of a context
+// menu being shown is enabled, and whether there is one.
+func TestPopupItemEnabled(label string) (enabled, ok bool) {
+	n, _ := popupItem(label)
+	if n == nil {
+		return false, false
+	}
+	return n.action == 0 || gActionGetEnabled(n.action), true
 }
 
 // TestChoosePopupItem chooses the item labeled label of a context menu
 // being shown, and closes the menu, and reports whether it has one.
 func TestChoosePopupItem(label string) bool {
-	for _, m := range theBackend.popups {
-		if item := findMenuItem(m, label); item != 0 {
-			gtkMenuItemActivate(item)
-			gtkMenuShellDeactivate(m)
-			return true
-		}
+	n, popover := popupItem(label)
+	if n == nil {
+		return false
 	}
-	return false
+	if n.action != 0 {
+		activateNative(n)
+	}
+	gtkPopoverPopdown(popover)
+	return true
 }
 
 // TestResizeCursor returns the name of the resize cursor a frameless
@@ -490,24 +649,6 @@ func TestResizeCursor(handle uintptr) string {
 	return ""
 }
 
-// TestPageCursor returns the name of the cursor the content window of a
-// window's page shows, as the surface set it: "default", "ew-resize", or ""
-// while a resize cursor of the edges, which the surface does not know,
-// shows over it.
-func TestPageCursor(handle uintptr) string {
-	w := windowByHandle(handle)
-	if w == nil {
-		return ""
-	}
-	cur := gdkWindowGetCursor(w.contentWindow())
-	for c, h := range surfaceCursors {
-		if h == cur {
-			return cursorNames[c]
-		}
-	}
-	return ""
-}
-
 // TestUsePortalShortcuts makes global shortcuts bind through the XDG desktop
 // portal, as on Wayland, and reports whether the desktop offers it.
 func TestUsePortalShortcuts(on bool) bool {
@@ -515,52 +656,42 @@ func TestUsePortalShortcuts(on bool) bool {
 	return !on || portalVersion(shortcutsPortal) != 0
 }
 
-// Walking a header bar's own children, its title buttons among them.
-var (
-	walkOnce                sync.Once
-	walkCallback            ptr
-	walked                  []ptr
-	gtkContainerForall      func(c, cb, data ptr)
-	gtkContainerGetType     func() uintptr
-	gtkStyleContextHasClass func(c ptr, name *byte) bool
-	gtkButtonClicked        func(b ptr)
-)
+// descendants calls f with each widget under widget, depth first.
+func descendants(widget ptr, f func(ptr)) {
+	for c := gtkWidgetGetFirstChild(widget); c != 0; c = gtkWidgetGetNextSibling(c) {
+		f(c)
+		descendants(c, f)
+	}
+}
 
-// titleButtons returns the title buttons shown over the page of a window
-// with a hidden title bar, in order across its bars, with their names:
-// "minimize", "maximize" or "close".
-func titleButtons(w *window) (names []string, buttons []ptr) {
-	walkOnce.Do(func() {
-		mustBind(libGTK, &gtkContainerForall, "gtk_container_forall")
-		mustBind(libGTK, &gtkContainerGetType, "gtk_container_get_type")
-		mustBind(libGTK, &gtkStyleContextHasClass, "gtk_style_context_has_class")
-		mustBind(libGTK, &gtkButtonClicked, "gtk_button_clicked")
-		walkCallback = purego.NewCallback(func(widget, data ptr) {
-			walked = append(walked, widget)
-			if gTypeCheckInstanceIsA(widget, gtkContainerGetType()) {
-				gtkContainerForall(widget, walkCallback, 0)
+// buttonsOf returns the title buttons under widget, GtkWindowControls'
+// buttons, in order, with their names: "minimize", "maximize" or "close".
+func buttonsOf(widget ptr) (names []string, buttons []ptr) {
+	var buttonType func() uintptr
+	mustBind(libGTK, &buttonType, "gtk_button_get_type")
+	descendants(widget, func(c ptr) {
+		if !gtkWidgetGetVisible(c) || !gTypeCheckInstanceIsA(c, buttonType()) {
+			return
+		}
+		for _, name := range []string{"minimize", "maximize", "close"} {
+			if gtkWidgetHasCSSClass(c, cs(name)) {
+				names, buttons = append(names, name), append(buttons, c)
 			}
-		})
+		}
 	})
+	return names, buttons
+}
+
+// titleButtons returns the title buttons shown over the content of a
+// window with a hidden title bar, in order across its bars.
+func titleButtons(w *window) (names []string, buttons []ptr) {
 	if w == nil || w.controls == nil {
 		return nil, nil
 	}
 	for _, bar := range w.controls.bars {
-		if bar == 0 {
-			continue
-		}
-		walked = nil
-		gtkContainerForall(bar, walkCallback, 0)
-		for _, widget := range walked {
-			style := gtkWidgetGetStyleContext(widget)
-			if !gtkWidgetGetVisible(widget) || !gtkStyleContextHasClass(style, cs("titlebutton")) {
-				continue
-			}
-			for _, name := range []string{"minimize", "maximize", "close"} {
-				if gtkStyleContextHasClass(style, cs(name)) {
-					names, buttons = append(names, name), append(buttons, widget)
-				}
-			}
+		if bar != 0 {
+			n, b := buttonsOf(bar)
+			names, buttons = append(names, n...), append(buttons, b...)
 		}
 	}
 	return names, buttons
@@ -575,14 +706,45 @@ func TestTitleButtons(handle uintptr) []string {
 
 // TestPressTitleButton clicks one of them.
 func TestPressTitleButton(handle uintptr, name string) bool {
+	loadMenus() // gtk_widget_activate
 	names, buttons := titleButtons(windowByHandle(handle))
 	for i, n := range names {
 		if n == name {
-			gtkButtonClicked(buttons[i])
-			return true
+			return gtkWidgetActivate(buttons[i])
 		}
 	}
 	return false
+}
+
+// onScreen returns where (x, y), in DIPs, of widget in a window is on the
+// X screen, in its pixels, and false off X11.
+func onScreen(w *window, widget ptr, x, y float64) (int, int, bool) {
+	laidOut(w)
+	id := w.xid()
+	if id == 0 || widget == 0 {
+		return 0, 0, false
+	}
+	ox, oy, ok := xOriginPixels(id)
+	if !ok {
+		return 0, 0, false
+	}
+	var p graphenePoint
+	if !gtkWidgetComputePoint(widget, w.win, &graphenePoint{float32(x), float32(y)}, &p) {
+		return 0, 0, false
+	}
+	var tx, ty float64
+	gtkNativeGetSurfaceTransform(w.win, &tx, &ty)
+	scale := float64(max(gdkSurfaceGetScaleFactor(w.gdkSurface()), 1))
+	return int(ox) + int((float64(p.X)+tx)*scale), int(oy) + int((float64(p.Y)+ty)*scale), true
+}
+
+// laidOut runs the main loop until GTK has laid out a window that shows:
+// GTK 4 does as its frame clock ticks after the window shows, where GTK 3
+// did at once, and input before reaches no widget.
+func laidOut(w *window) {
+	for !w.closed && gtkWidgetGetMapped(w.win) && gtkWidgetGetWidth(w.win) == 0 {
+		gMainContextIteration(0, true)
+	}
 }
 
 // TestClickSurface clicks (x, y), in DIPs, in a window showing native UI,
@@ -592,19 +754,19 @@ func TestClickSurface(handle uintptr, x, y float64) bool {
 	return clickSurface(handle, x, y, 1)
 }
 
+// TestMiddleClickSurface clicks (x, y), in DIPs, in a window showing
+// native UI with the middle mouse button, through XTEST.
+func TestMiddleClickSurface(handle uintptr, x, y float64) bool {
+	return clickSurface(handle, x, y, 2)
+}
+
 func clickSurface(handle uintptr, x, y float64, button uint32) bool {
 	w := windowByHandle(handle)
 	if w == nil || w.surface == nil {
 		return false
 	}
-	var origin func(window ptr, x, y *int32) int32
-	if !bind(libGDK, &origin, "gdk_window_get_origin") {
-		return false
-	}
-	var ox, oy int32
-	origin(w.surface.eventWindow(), &ox, &oy)
-	scale := float64(gtkWidgetGetScaleFactor(w.surface.area))
-	if !TestMovePointer(int((float64(ox)+x)*scale), int((float64(oy)+y)*scale)) {
+	sx, sy, ok := onScreen(w, w.contentWidget(), x, y)
+	if !ok || !TestMovePointer(sx, sy) {
 		return false
 	}
 	return pressButton(button, true) && pressButton(button, false)
@@ -627,11 +789,8 @@ func clickPage(handle uintptr, x, y float64, button uint32) bool {
 	if w == nil || w.surface != nil || w.web == 0 {
 		return false
 	}
-	loadFlyouts() // contentOrigin's
-	loadSurface() // gtk_widget_get_scale_factor
-	ox, oy := w.contentOrigin()
-	scale := float64(max(gtkWidgetGetScaleFactor(w.web), 1))
-	if !TestMovePointer(int((float64(ox)+x)*scale), int((float64(oy)+y)*scale)) {
+	sx, sy, ok := onScreen(w, w.web, x, y)
+	if !ok || !TestMovePointer(sx, sy) {
 		return false
 	}
 	return pressButton(button, true) && pressButton(button, false)
@@ -655,15 +814,9 @@ func TestDragSurface(handle uintptr, points [][2]float64) bool {
 	if w == nil || w.surface == nil || len(points) < 2 {
 		return false
 	}
-	var origin func(window ptr, x, y *int32) int32
-	if !bind(libGDK, &origin, "gdk_window_get_origin") {
-		return false
-	}
-	var ox, oy int32
-	origin(w.surface.eventWindow(), &ox, &oy)
-	scale := float64(gtkWidgetGetScaleFactor(w.surface.area))
 	move := func(p [2]float64) bool {
-		return TestMovePointer(int((float64(ox)+p[0])*scale), int((float64(oy)+p[1])*scale))
+		x, y, ok := onScreen(w, w.contentWidget(), p[0], p[1])
+		return ok && TestMovePointer(x, y)
 	}
 	if !move(points[0]) || !pressButton(1, true) {
 		return false
@@ -697,57 +850,23 @@ func TestHasRecentItem(path string) bool {
 func TestWindowTitle(handle uintptr) string { return goStr(gtkWindowGetTitle(handle)) }
 
 // TestPinchSurface pinches a touchpad at (x, y), in DIPs, in a window
-// showing native UI, from 1 to scale: the begin, update and end events of
-// GDK's pinch, which only Wayland makes, go through GTK as its own do.
+// showing native UI, from 1 to scale: the begin, update and end of GDK's
+// pinch, which only Wayland makes and GTK 4 cannot be handed, go to the
+// content as GDK's own do.
 func TestPinchSurface(handle uintptr, x, y, scale float64) bool {
 	w := windowByHandle(handle)
 	if w == nil || w.surface == nil {
 		return false
 	}
-	return pinchGdkWindow(w.surface.eventWindow(), x, y, []float64{1, scale, scale})
-}
-
-// pinchGdkWindow sends a GDK window a touchpad's pinch at (x, y), in DIPs:
-// a begin event, then an update for each scale but the last, which ends
-// it.
-func pinchGdkWindow(win ptr, x, y float64, scales []float64) bool {
-	var eventNew func(typ int32) ptr
-	var doEvent func(event ptr)
-	var setDevice func(event, device ptr)
-	var display func() ptr
-	var seat func(display ptr) ptr
-	var pointer func(seat ptr) ptr
-	if !bind(libGDK, &eventNew, "gdk_event_new") || !bind(libGTK, &doEvent, "gtk_main_do_event") ||
-		!bind(libGDK, &setDevice, "gdk_event_set_device") || !bind(libGDK, &display, "gdk_display_get_default") ||
-		!bind(libGDK, &seat, "gdk_display_get_default_seat") || !bind(libGDK, &pointer, "gdk_seat_get_pointer") {
-		return false
-	}
-	device := pointer(seat(display()))
-	if win == 0 {
-		return false
-	}
-	// GdkEventTouchpadPinch: window 8, send_event 16, phase 17, n_fingers
-	// 18, x 24, y 32, scale 64.
-	for i, at := range scales {
-		phase := int8(1) // update
+	for i, at := range []float64{1, scale, scale} {
+		phase := 1 // update
 		switch i {
 		case 0:
 			phase = 0 // begin
-		case len(scales) - 1:
+		case 2:
 			phase = 2 // end
 		}
-		ev := eventNew(42) // GDK_TOUCHPAD_PINCH
-		base := *(*unsafe.Pointer)(unsafe.Pointer(&ev))
-		*(*ptr)(unsafe.Add(base, 8)) = gObjectRef(win)
-		*(*int8)(unsafe.Add(base, 16)) = 1
-		*(*int8)(unsafe.Add(base, 17)) = phase
-		*(*int8)(unsafe.Add(base, 18)) = 2
-		*(*float64)(unsafe.Add(base, 24)) = x
-		*(*float64)(unsafe.Add(base, 32)) = y
-		*(*float64)(unsafe.Add(base, 64)) = at
-		setDevice(ev, device)
-		doEvent(ev)
-		gdkEventFree(ev)
+		w.surface.pinchAt(phase, x, y, at, 0)
 	}
 	return true
 }
@@ -768,15 +887,14 @@ func pageOf(handle uintptr, webView int) *window {
 // TestPageGestures reports whether a swipe navigates and a pinch magnifies
 // the page of a window, or with webView 0 or more, of its web view of that
 // index: the web view's enable-back-forward-navigation-gestures setting,
-// and whether its zoom gesture takes events. ok is false without that page
-// or on WebKitGTK older than 2.38, whose zoom gesture can't be reached.
+// and whether its zoom gesture takes events. ok is false without that page.
 func TestPageGestures(handle uintptr, webView int) (swipe, pinch, ok bool) {
 	w := pageOf(handle, webView)
-	if w == nil || w.web == 0 || gObjectGetData == nil {
+	if w == nil || w.web == 0 {
 		return false, false, false
 	}
 	var phase func(c ptr) int32
-	g := gObjectGetData(w.web, cs(zoomGesture))
+	g := zoomGesture(w.web)
 	if g == 0 || !bind(libGTK, &phase, "gtk_event_controller_get_propagation_phase") {
 		return false, false, false
 	}
@@ -785,80 +903,61 @@ func TestPageGestures(handle uintptr, webView int) (swipe, pinch, ok bool) {
 	return on != 0, phase(g) != 0, true // GTK_PHASE_NONE
 }
 
-// TestPinchPage pinches a touchpad at (x, y), in DIPs, over the page of a
-// window, or with webView 0 or more, of its web view of that index, from 1
-// through scales, as TestPinchSurface does over native UI.
-func TestPinchPage(handle uintptr, webView int, x, y float64, scales []float64) bool {
-	w := pageOf(handle, webView)
-	if w == nil || w.web == 0 {
-		return false
-	}
-	return pinchGdkWindow(gtkWidgetGetWindow(w.web), x, y, append([]float64{1}, scales...))
-}
+// TestPinchPage would pinch a touchpad over a page: GTK 4 takes no events
+// but the display's, so it reports false.
+func TestPinchPage(handle uintptr, webView int, x, y float64, scales []float64) bool { return false }
 
-// TestTrayActivates tells whether the AppIndicator library can report
-// activation at all; call it after making a tray.
-func TestTrayActivates() bool { return trayActivates() }
-
-// TestActivateTray activates the tray icon made last, as a panel does when
-// its icon is double-clicked. It reports false when the icon answers no
-// activation: no click has anywhere to go.
-func TestActivateTray() bool {
+// lastTray returns the tray icon made last, nil for none.
+func lastTray() *tray {
 	var last *tray
-	for _, t := range theBackend.trays {
+	for _, t := range trays.byID {
 		if last == nil || t.id > last.id {
 			last = t
 		}
 	}
-	if last == nil || last.activate == 0 {
+	return last
+}
+
+// TestActivateTray activates the tray icon made last, as a panel does when
+// its icon is double-clicked (Activate). It reports false when the icon
+// answers no activation: no click has anywhere to go.
+func TestActivateTray() bool {
+	t := lastTray()
+	if t == nil || !t.activatable {
 		return false
 	}
-	var lookup func(name *byte, typ uintptr) uint32
-	var typeFromName func(name *byte) uintptr
-	var emit func(instance ptr, signal, detail uint32, x, y int32)
-	if !bind(libGObject, &lookup, "g_signal_lookup") ||
-		!bind(libGObject, &typeFromName, "g_type_from_name") ||
-		!bind(libGObject, &emit, "g_signal_emit") {
-		return false
-	}
-	signal := lookup(cs("activate"), typeFromName(cs("AppIndicator")))
-	if signal == 0 {
-		return false
-	}
-	emit(last.ind, signal, 0, 0, 0)
+	t.h.Clicked()
 	return true
 }
 
-// TestTrayIcon returns the icon the tray icon made last gives the panel
-// (app_indicator_get_icon), "" for none.
-func TestTrayIcon() string {
-	var last *tray
-	for _, t := range theBackend.trays {
-		if last == nil || t.id > last.id {
-			last = t
-		}
-	}
-	var get func(ind ptr) ptr
-	if last == nil || !bind(libIndicator, &get, "app_indicator_get_icon") {
-		return ""
-	}
-	return goStr(get(last.ind))
+// TrayPixmap is an image the tray icon gives the panel (IconPixmap): its
+// size and its ARGB32 pixels in network byte order.
+type TrayPixmap struct {
+	Width, Height int
+	ARGB          []byte
 }
 
-// TestTrayID returns the ID of the tray icon made last, as libayatana
-// gives it to the panel (app_indicator_get_id).
+// TestTrayPixmaps returns the images the tray icon made last gives the
+// panel.
+func TestTrayPixmaps() []TrayPixmap {
+	t := lastTray()
+	if t == nil {
+		return nil
+	}
+	out := make([]TrayPixmap, len(t.pixmaps))
+	for i, p := range t.pixmaps {
+		out[i] = TrayPixmap{int(p.w), int(p.h), p.argb}
+	}
+	return out
+}
+
+// TestTrayID returns the ID of the tray icon made last, its
+// StatusNotifierItem Id.
 func TestTrayID() string {
-	var last *tray
-	for _, t := range theBackend.trays {
-		if last == nil || t.id > last.id {
-			last = t
-		}
+	if t := lastTray(); t != nil {
+		return t.name
 	}
-	var get func(ind ptr) ptr
-	if last == nil || !bind(libIndicator, &get, "app_indicator_get_id") {
-		return ""
-	}
-	return goStr(get(last.ind))
+	return ""
 }
 
 // Decorations are what TestDecorations reports.
@@ -882,40 +981,89 @@ func TestDecorations(handle uintptr) Decorations {
 	if w == nil {
 		return d
 	}
-	var win, box, content gdkRectangle
-	gtkWidgetGetAllocation(w.win, &win)
-	gtkWidgetGetAllocation(w.box, &box)
-	gtkWidgetGetAllocation(w.contentWidget(), &content)
+	surface := w.gdkSurface()
+	if surface == 0 {
+		return d
+	}
+	var tx, ty float64
+	gtkNativeGetSurfaceTransform(w.win, &tx, &ty)
+	var box, content grapheneRect
+	gtkWidgetComputeBounds(w.box, w.win, &box)
+	gtkWidgetComputeBounds(w.contentWidget(), w.contentWidget(), &content)
+	sw, sh := float64(gdkSurfaceGetWidth(surface)), float64(gdkSurfaceGetHeight(surface))
+	left, top := tx+float64(box.X), ty+float64(box.Y)
 	d.CSD = w.csd
-	d.Room = [4]int{int(box.X), int(box.Y), int(win.Width - box.X - box.Width), int(win.Height - box.Y - box.Height)}
+	d.Room = [4]int{int(left), int(top), int(sw - left - float64(box.Width)), int(sh - top - float64(box.Height))}
 	d.Content = [2]int{int(content.Width), int(content.Height)}
 	return d
 }
 
 // pageMenu returns the context menu WebKitGTK shows over a page of ours, a
-// GtkMenu in a popup window attached to the web view, or 0.
+// GtkPopoverMenu of a web view, or 0.
 func pageMenu() ptr {
-	var toplevels func() ptr
-	var attached func(menu ptr) ptr
-	var menuType func() uintptr
-	if !bind(libGTK, &toplevels, "gtk_window_list_toplevels") || !bind(libGTK, &attached, "gtk_menu_get_attach_widget") ||
-		!bind(libGTK, &menuType, "gtk_menu_get_type") {
+	var popoverMenuType func() uintptr
+	if !bind(libGTK, &popoverMenuType, "gtk_popover_menu_get_type") {
 		return 0
 	}
-	loadMenuIcons() // gtk_bin_get_child
-	list := toplevels()
-	defer gListFree(list)
-	for node := list; node != 0; node = field[ptr](node, 8) {
-		win := field[ptr](node, 0)
-		menu := gtkBinGetChild(win)
-		if menu == 0 || !gtkWidgetGetMapped(win) || !gTypeCheckInstanceIsA(menu, menuType()) {
-			continue
-		}
-		if theBackend.byWebView[attached(menu)] != nil {
-			return menu
+	for web := range theBackend.byWebView {
+		for c := gtkWidgetGetFirstChild(web); c != 0; c = gtkWidgetGetNextSibling(c) {
+			if gTypeCheckInstanceIsA(c, popoverMenuType()) && gtkWidgetGetVisible(c) {
+				return c
+			}
 		}
 	}
 	return 0
+}
+
+// pageMenuItem is an item of a page's context menu, from its model.
+type pageMenuItem struct {
+	label, action string
+	target        ptr // GVariant, or 0
+	sep           bool
+}
+
+// pageMenuItems returns the items of a popover menu's model, "-" between
+// its sections.
+func pageMenuItems(menu ptr) []pageMenuItem {
+	var getModel func(p ptr) ptr
+	var nItems func(m ptr) int32
+	var attr func(m ptr, i int32, name *byte, typ ptr) ptr
+	var link func(m ptr, i int32, name *byte) ptr
+	var variantType func(s *byte) ptr
+	if !bind(libGTK, &getModel, "gtk_popover_menu_get_menu_model") || !bind(libGIO, &nItems, "g_menu_model_get_n_items") ||
+		!bind(libGIO, &attr, "g_menu_model_get_item_attribute_value") || !bind(libGIO, &link, "g_menu_model_get_item_link") ||
+		!bind(libGLib, &variantType, "g_variant_type_checked_") {
+		return nil
+	}
+	str := func(m ptr, i int32, name string) string {
+		v := attr(m, i, cs(name), variantType(cs("s")))
+		if v == 0 {
+			return ""
+		}
+		defer gVariantUnref(v)
+		return goStr(gVariantGetString(v, nil))
+	}
+	var items []pageMenuItem
+	var walk func(m ptr)
+	walk = func(m ptr) {
+		for i := range nItems(m) {
+			if section := link(m, i, cs("section")); section != 0 {
+				if len(items) > 0 && !items[len(items)-1].sep {
+					items = append(items, pageMenuItem{label: "-", sep: true})
+				}
+				walk(section)
+				gObjectUnref(section)
+				continue
+			}
+			items = append(items, pageMenuItem{label: withoutMnemonic(str(m, i, "label")), action: str(m, i, "action"),
+				target: attr(m, i, cs("target"), 0)})
+		}
+	}
+	walk(getModel(menu))
+	for len(items) > 0 && items[len(items)-1].sep {
+		items = items[:len(items)-1]
+	}
+	return items
 }
 
 // TestPageMenu returns the labels of the items of the context menu shown
@@ -927,18 +1075,8 @@ func TestPageMenu() ([]string, bool) {
 		return nil, false
 	}
 	labels := []string{}
-	list := gtkContainerGetChildren(menu)
-	defer gListFree(list)
-	for node := list; node != 0; node = field[ptr](node, 8) {
-		item := field[ptr](node, 0)
-		if !gtkWidgetGetVisible(item) {
-			continue
-		}
-		label := withoutMnemonic(goStr(gtkMenuItemGetLabel(item)))
-		if label == "" {
-			label = "-"
-		}
-		labels = append(labels, label)
+	for _, it := range pageMenuItems(menu) {
+		labels = append(labels, it.label)
 	}
 	return labels, true
 }
@@ -951,13 +1089,14 @@ func TestChoosePageMenuItem(label string) bool {
 	if menu == 0 {
 		return false
 	}
-	list := gtkContainerGetChildren(menu)
-	defer gListFree(list)
-	for node := list; node != 0; node = field[ptr](node, 8) {
-		item := field[ptr](node, 0)
-		if gtkWidgetGetVisible(item) && withoutMnemonic(goStr(gtkMenuItemGetLabel(item))) == label {
-			gtkMenuItemActivate(item)
-			gtkMenuShellDeactivate(menu)
+	var activate func(w ptr, name *byte, target ptr) bool
+	if !bind(libGTK, &activate, "gtk_widget_activate_action_variant") {
+		return false
+	}
+	for _, it := range pageMenuItems(menu) {
+		if !it.sep && it.label == label && it.action != "" {
+			activate(menu, cs(it.action), it.target)
+			gtkPopoverPopdown(menu)
 			return true
 		}
 	}
@@ -967,7 +1106,7 @@ func TestChoosePageMenuItem(label string) bool {
 // TestDismissPageMenu closes the context menu shown over a page, if one is.
 func TestDismissPageMenu() {
 	if menu := pageMenu(); menu != 0 {
-		gtkMenuShellDeactivate(menu)
+		gtkPopoverPopdown(menu)
 	}
 }
 
@@ -1016,76 +1155,387 @@ func TestMockCaptureDevices(handle uintptr) bool {
 	return true
 }
 
-// TitleBarStyle is how GTK styles a header bar and its title buttons.
+// TitleBarStyle is how GTK styles the title buttons of a header bar.
 type TitleBarStyle struct {
-	// Button is the size a title button asks for, in DIPs, inside its CSS
-	// margins: its border box.
+	// Button is the size of what a title button draws, in DIPs: GTK 4's
+	// buttons fill the bar's height and draw their round image, whose
+	// border box this is.
 	Button [2]int
-	// Background is the header bar's background color.
-	Background [4]float64
 }
 
-var (
-	titleBarStyleOnce                 sync.Once
-	gtkButtonNew                      func() ptr
-	gtkWidgetGetPreferredSize         func(w ptr, minimum, natural *[2]int32)
-	gtkStyleContextGetState           func(c ptr) uint32
-	gtkStyleContextGetMargin          func(c ptr, state uint32, margin *[4]int16)
-	gtkStyleContextGetBackgroundColor func(c ptr, state uint32, color *gdkRGBA)
-)
-
-func loadTitleBarStyle() {
-	titleBarStyleOnce.Do(func() {
-		mustBind(libGTK, &gtkButtonNew, "gtk_button_new")
-		mustBind(libGTK, &gtkWidgetGetPreferredSize, "gtk_widget_get_preferred_size")
-		mustBind(libGTK, &gtkStyleContextGetState, "gtk_style_context_get_state")
-		mustBind(libGTK, &gtkStyleContextGetMargin, "gtk_style_context_get_margin")
-		mustBind(libGTK, &gtkStyleContextGetBackgroundColor, "gtk_style_context_get_background_color")
-	})
+// buttonFace returns the size of the image of a title button: what it
+// draws.
+func buttonFace(button ptr) [2]int {
+	for c := gtkWidgetGetFirstChild(button); c != 0; c = gtkWidgetGetNextSibling(c) {
+		var r grapheneRect
+		if gtkWidgetComputeBounds(c, c, &r) {
+			return [2]int{int(r.Width), int(r.Height)}
+		}
+	}
+	return [2]int{}
 }
 
-// borderBox takes a widget's CSS margins, which GTK 3 counts in its size
-// and its allocation, off a size.
-func borderBox(widget ptr, width, height int32) [2]int {
-	style := gtkWidgetGetStyleContext(widget)
-	var m [4]int16 // GtkBorder: left, right, top, bottom
-	gtkStyleContextGetMargin(style, gtkStyleContextGetState(style), &m)
-	return [2]int{int(width) - int(m[0]) - int(m[1]), int(height) - int(m[2]) - int(m[3])}
-}
-
-// TestTitleBarStyle makes a header bar holding a title button, as GTK's
-// own title bars do, and returns how the style providers style them.
+// TestTitleBarStyle makes the window controls of a header bar with a close
+// button, as GTK's own title bars have, in a window it never shows, and
+// returns how the style providers style them.
 func TestTitleBarStyle() TitleBarStyle {
-	loadTitleBarStyle()
-	bar := gObjectRefSink(gtkHeaderBarNew())
-	defer gObjectUnref(bar)
-	defer gtkWidgetDestroy(bar)
-	button := gtkButtonNew()
-	gtkStyleContextAddClass(gtkWidgetGetStyleContext(button), cs("titlebutton"))
-	gtkContainerAdd(bar, button)
-	gtkWidgetShow(button) // GTK sizes hidden widgets 0x0
+	var allocate func(w ptr, width, height, baseline int32, transform ptr)
+	mustBind(libGTK, &allocate, "gtk_widget_allocate")
+	// GtkWindowControls makes its buttons once in a window.
+	win := gtkWindowNew()
+	defer gtkWindowDestroy(win)
+	bar := gtkHeaderBarNew()
+	gtkHeaderBarSetDecorationLayout(bar, cs(":close"))
+	gtkWindowSetTitlebar(win, bar)
+	var minimum, width, height int32
+	gtkWidgetMeasure(bar, gtkOrientationHorizontal, -1, &minimum, &width, nil, nil)
+	gtkWidgetMeasure(bar, gtkOrientationVertical, width, &minimum, &height, nil, nil)
+	allocate(bar, width, height, -1, 0)
 	var s TitleBarStyle
-	var minimum, natural [2]int32
-	gtkWidgetGetPreferredSize(button, &minimum, &natural)
-	s.Button = borderBox(button, natural[0], natural[1])
-	style := gtkWidgetGetStyleContext(bar)
-	var bg gdkRGBA
-	gtkStyleContextGetBackgroundColor(style, gtkStyleContextGetState(style), &bg)
-	s.Background = [4]float64{bg.R, bg.G, bg.B, bg.A}
+	if _, buttons := buttonsOf(bar); len(buttons) > 0 {
+		s.Button = buttonFace(buttons[0])
+	}
 	return s
 }
 
-// TestTitleButtonSizes returns the sizes GTK gave the title buttons over
-// the page of a window with a hidden title bar, in DIPs, inside their CSS
-// margins.
+// TestTitleButtonSizes returns the sizes of what the title buttons over the
+// page of a window with a hidden title bar draw, in DIPs, as
+// TitleBarStyle.Button.
 func TestTitleButtonSizes(handle uintptr) [][2]int {
-	loadTitleBarStyle()
 	_, buttons := titleButtons(windowByHandle(handle))
 	sizes := make([][2]int, len(buttons))
 	for i, b := range buttons {
-		var a gdkRectangle
-		gtkWidgetGetAllocation(b, &a)
-		sizes[i] = borderBox(b, a.Width, a.Height)
+		sizes[i] = buttonFace(b)
 	}
 	return sizes
+}
+
+// TestTitleButtonBoxes returns the sizes of the title buttons over the
+// page of a window with a hidden title bar, in DIPs, inside their CSS
+// margins: their border boxes, 0 by 0 until GTK lays them out.
+func TestTitleButtonBoxes(handle uintptr) [][2]int {
+	_, buttons := titleButtons(windowByHandle(handle))
+	sizes := make([][2]int, len(buttons))
+	for i, b := range buttons {
+		var r grapheneRect
+		gtkWidgetComputeBounds(b, b, &r)
+		sizes[i] = [2]int{int(r.Width), int(r.Height)}
+	}
+	return sizes
+}
+
+// TestX11Selection reads the CLIPBOARD selection as an X client apart from
+// GTK does, such as Klipper: its targets, and the bytes of target. GTK 4
+// reads only the targets that are MIME types. It is called off the main
+// thread, which answers; ok is false off X11.
+func TestX11Selection(target string) (targets []string, value []byte, ok bool) {
+	return testX11Selection("CLIPBOARD", target)
+}
+
+// TestX11Primary reads PRIMARY with a separate X11 connection.
+func TestX11Primary() (value []byte, ok bool) {
+	_, value, ok = testX11Selection("PRIMARY", "UTF8_STRING")
+	return value, ok
+}
+
+func testX11Selection(selection, target string) (targets []string, value []byte, ok bool) {
+	if !xlib.ok {
+		return nil, nil, false
+	}
+	lib, err := open("libX11.so.6")
+	if err != nil {
+		return nil, nil, false
+	}
+	var (
+		openDisplay   func(name *byte) ptr
+		closeDisplay  func(dpy ptr) int32
+		createWindow  func(dpy ptr, parent uint64, x, y int32, w, h, border uint32, borderPixel, background uint64) uint64
+		destroyWindow func(dpy ptr, w uint64) int32
+		internAtom    func(dpy ptr, name *byte, onlyIfExists bool) uint64
+		atomName      func(dpy ptr, atom uint64) ptr
+		convert       func(dpy ptr, selection, target, property, requestor, time uint64) int32
+		nextEvent     func(dpy ptr, event unsafe.Pointer) int32
+		defaultRoot   func(dpy ptr) uint64
+		getProperty   func(dpy ptr, w, prop uint64, offset, length int64, del bool, reqType uint64, actualType *uint64, actualFormat *int32, nitems, after *uint64, data *ptr) int32
+		free          func(p ptr) int32
+	)
+	if !bind(lib, &openDisplay, "XOpenDisplay") || !bind(lib, &closeDisplay, "XCloseDisplay") ||
+		!bind(lib, &createWindow, "XCreateSimpleWindow") || !bind(lib, &destroyWindow, "XDestroyWindow") ||
+		!bind(lib, &internAtom, "XInternAtom") || !bind(lib, &atomName, "XGetAtomName") ||
+		!bind(lib, &convert, "XConvertSelection") || !bind(lib, &nextEvent, "XNextEvent") ||
+		!bind(lib, &defaultRoot, "XDefaultRootWindow") || !bind(lib, &getProperty, "XGetWindowProperty") ||
+		!bind(lib, &free, "XFree") {
+		return nil, nil, false
+	}
+	dpy := openDisplay(nil)
+	if dpy == 0 {
+		return nil, nil, false
+	}
+	defer closeDisplay(dpy)
+	win := createWindow(dpy, defaultRoot(dpy), 0, 0, 1, 1, 0, 0, 0)
+	defer destroyWindow(dpy, win)
+	sel, prop := internAtom(dpy, cs(selection), false), internAtom(dpy, cs("MYGO_SELECTION"), false)
+	// get converts the selection to a target and returns the property's
+	// format and items, false where the owner refused.
+	get := func(t uint64) (format int32, data []byte, n uint64, ok bool) {
+		convert(dpy, sel, t, prop, win, 0) // CurrentTime
+		var event [24]uint64               // XEvent
+		for {
+			nextEvent(dpy, unsafe.Pointer(&event[0]))
+			if int32(event[0]) == 31 { // SelectionNotify
+				break
+			}
+		}
+		if event[7] == 0 { // XSelectionEvent.property
+			return 0, nil, 0, false
+		}
+		var typ, after uint64
+		var p ptr
+		getProperty(dpy, win, prop, 0, 1<<24, true, 0, &typ, &format, &n, &after, &p)
+		if p == 0 {
+			return format, nil, 0, true
+		}
+		defer free(p)
+		size := n
+		if format == 32 {
+			size *= 8 // Xlib's 32-bit items are longs
+		} else if format == 16 {
+			size *= 2
+		}
+		return format, bytes.Clone(unsafe.Slice(at[byte](p, 0), size)), n, true
+	}
+	_, atoms, n, ok := get(internAtom(dpy, cs("TARGETS"), false))
+	if !ok {
+		return nil, nil, true
+	}
+	for i := range n {
+		if name := atomName(dpy, *(*uint64)(unsafe.Pointer(&atoms[i*8]))); name != 0 {
+			targets = append(targets, goStr(name))
+			free(name)
+		}
+	}
+	if slices.Contains(targets, target) {
+		_, value, _, _ = get(internAtom(dpy, cs(target), false))
+	}
+	return targets, value, true
+}
+
+// X11Hints are what a window's X window tells the window manager, as its
+// properties are on the server.
+type X11Hints struct {
+	// OK is false off X11 or before the window is realized.
+	OK bool
+	// States are the atoms of _NET_WM_STATE.
+	States []string
+	// Desktop is _NET_WM_DESKTOP, -1 without it.
+	Desktop int64
+	// Input is the input hint of WM_HINTS, and HasInput whether it has one.
+	Input, HasInput bool
+	// UserTime is _NET_WM_USER_TIME, on the window that has it, -1 without.
+	UserTime int64
+	// MaxSize is WM_NORMAL_HINTS' maximum size, in the screen's pixels,
+	// zero without one; Aspect its minimum and maximum aspect ratios.
+	MaxSize [2]int
+	Aspect  [4]int
+	// Scale is xScale, the screen's pixels in one of GDK's.
+	Scale int
+}
+
+// TestX11Hints reads a window's X properties from the server.
+func TestX11Hints(handle uintptr) X11Hints {
+	w := windowByHandle(handle)
+	if w == nil || !xlib.ok {
+		return X11Hints{}
+	}
+	id := w.xid()
+	if id == 0 {
+		return X11Hints{}
+	}
+	var atomName func(dpy ptr, atom uint64) ptr
+	if !bind(xlib.lib, &atomName, "XGetAtomName") {
+		return X11Hints{}
+	}
+	h := X11Hints{OK: true, Desktop: -1, UserTime: -1, Scale: int(xScale())}
+	for _, a := range xCardinals(id, "_NET_WM_STATE") {
+		if p := atomName(xlib.dpy, a); p != 0 {
+			h.States = append(h.States, goStr(p))
+			xlib.free(p)
+		}
+	}
+	if d := xCardinals(id, "_NET_WM_DESKTOP"); len(d) == 1 {
+		h.Desktop = int64(uint32(d[0]))
+	}
+	// GDK sets it on the window named by _NET_WM_USER_TIME_WINDOW when the
+	// window manager supports it, and on the window itself otherwise.
+	windows := []uint64{id}
+	if v := xCardinals(id, "_NET_WM_USER_TIME_WINDOW"); len(v) == 1 {
+		windows = []uint64{v[0], id}
+	}
+	for _, tw := range windows {
+		if v := xCardinals(tw, "_NET_WM_USER_TIME"); len(v) == 1 {
+			h.UserTime = int64(uint32(v[0]))
+			break
+		}
+	}
+	if p := xlib.getWMHints(xlib.dpy, id); p != 0 {
+		hints := field[xWMHints](p, 0)
+		xlib.free(p)
+		h.HasInput, h.Input = hints.flags&xInputHint != 0, hints.input != 0
+	}
+	var size xSizeHints
+	var supplied int64
+	if xlib.getWMNormalHints(xlib.dpy, id, unsafe.Pointer(&size), &supplied) != 0 {
+		if size.flags&xPMaxSize != 0 {
+			h.MaxSize = [2]int{int(size.maxWidth), int(size.maxHeight)}
+		}
+		if size.flags&xPAspect != 0 {
+			h.Aspect = [4]int{int(size.minAspectX), int(size.minAspectY), int(size.maxAspectX), int(size.maxAspectY)}
+		}
+	}
+	return h
+}
+
+var gtkCriticals struct {
+	n  atomic.Int32
+	cb ptr
+}
+
+// TestGTKCriticals returns how many criticals GTK logged since it was first
+// called of its calls of windows given another object, a popover: they
+// log that GTK_IS_WINDOW failed, and do nothing.
+func TestGTKCriticals() int {
+	if gtkCriticals.cb == 0 {
+		var setHandler func(domain *byte, levels uint32, fn, data ptr) uint32
+		var defaultHandler func(domain ptr, level uint32, message, data ptr)
+		if !bind(libGLib, &setHandler, "g_log_set_handler") || !bind(libGLib, &defaultHandler, "g_log_default_handler") {
+			return 0
+		}
+		gtkCriticals.cb = purego.NewCallback(func(domain ptr, level uint32, message, data ptr) {
+			if strings.Contains(goStr(message), "GTK_IS_WINDOW") {
+				gtkCriticals.n.Add(1)
+			}
+			defaultHandler(domain, level, message, data)
+		})
+		const critical = 1 << 3 // G_LOG_LEVEL_CRITICAL
+		setHandler(cs("Gtk"), critical, gtkCriticals.cb, 0)
+	}
+	return int(gtkCriticals.n.Load())
+}
+
+// TestModals returns how many waits on nested main loops Quit would end
+// now (runModal).
+func TestModals() int { return len(theBackend.modals) }
+
+// TestEndModals ends the waits on nested main loops as Quit does, without
+// quitting the app.
+func TestEndModals() {
+	for _, m := range slices.Clone(theBackend.modals) {
+		m.dismiss()
+	}
+}
+
+// TestX11StuckOwner owns the CLIPBOARD selection as an X client apart from
+// GTK, offering the target mime and never answering a request for it, as
+// an app that hangs does. stop gives the selection up. ok is false off X11.
+func TestX11StuckOwner(mime string) (stop func(), ok bool) {
+	if !xlib.ok {
+		return nil, false
+	}
+	var (
+		openDisplay  func(name *byte) ptr
+		closeDisplay func(dpy ptr) int32
+		createWindow func(dpy ptr, parent uint64, x, y int32, w, h, border uint32, borderPixel, background uint64) uint64
+		internAtom   func(dpy ptr, name *byte, onlyIfExists bool) uint64
+		setOwner     func(dpy ptr, selection, owner, time uint64) int32
+		pending      func(dpy ptr) int32
+		nextEvent    func(dpy ptr, event unsafe.Pointer) int32
+		change       func(dpy ptr, w, prop, typ uint64, format, mode int32, data unsafe.Pointer, n int32) int32
+		send         func(dpy ptr, w uint64, propagate bool, mask int64, event unsafe.Pointer) int32
+		flush        func(dpy ptr) int32
+		defaultRoot  func(dpy ptr) uint64
+	)
+	l := xlib.lib
+	if !bind(l, &openDisplay, "XOpenDisplay") || !bind(l, &closeDisplay, "XCloseDisplay") ||
+		!bind(l, &createWindow, "XCreateSimpleWindow") || !bind(l, &internAtom, "XInternAtom") ||
+		!bind(l, &setOwner, "XSetSelectionOwner") || !bind(l, &pending, "XPending") ||
+		!bind(l, &nextEvent, "XNextEvent") || !bind(l, &change, "XChangeProperty") ||
+		!bind(l, &send, "XSendEvent") || !bind(l, &flush, "XFlush") || !bind(l, &defaultRoot, "XDefaultRootWindow") {
+		return nil, false
+	}
+	dpy := openDisplay(nil)
+	if dpy == 0 {
+		return nil, false
+	}
+	win := createWindow(dpy, defaultRoot(dpy), 0, 0, 1, 1, 0, 0, 0)
+	atom := func(name string) uint64 { return internAtom(dpy, cs(name), false) }
+	clipboard, targets, offered, atomType := atom("CLIPBOARD"), atom("TARGETS"), atom(mime), atom("ATOM")
+	setOwner(dpy, clipboard, win, 0)
+	flush(dpy)
+	done, stopped := make(chan struct{}), make(chan struct{})
+	// The connection is the goroutine's alone, which polls it: Xlib is
+	// not made thread-safe for a wait another thread ends.
+	go func() {
+		defer close(stopped)
+		defer closeDisplay(dpy)
+		var ev [24]uint64 // XEvent
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			if pending(dpy) == 0 {
+				time.Sleep(5 * time.Millisecond)
+				continue
+			}
+			nextEvent(dpy, unsafe.Pointer(&ev[0]))
+			// XSelectionRequestEvent: requestor 40, selection 48, target
+			// 56, property 64, time 72.
+			if int32(ev[0]) != xSelectionRequest || ev[7] != targets {
+				continue // the data, never answered
+			}
+			requestor, property := ev[5], ev[8]
+			list := []uint64{targets, offered}
+			change(dpy, requestor, property, atomType, 32, 0, unsafe.Pointer(&list[0]), int32(len(list)))
+			// XSelectionEvent: requestor 32, selection 40, target 48,
+			// property 56, time 64.
+			var reply [24]uint64
+			reply[0] = xSelectionNotify
+			reply[2] = 1 // send_event
+			reply[3] = uint64(dpy)
+			reply[4], reply[5], reply[6], reply[7], reply[8] = requestor, ev[6], targets, property, ev[9]
+			send(dpy, requestor, false, 0, unsafe.Pointer(&reply[0]))
+			flush(dpy)
+		}
+	}()
+	return func() {
+		close(done)
+		<-stopped
+	}, true
+}
+
+// TestHoldClipboardRead keeps the next synchronous read of the clipboard
+// waiting, once its data came, until a key is pressed in a window of
+// native UI, as a read of another app's clipboard does that answers
+// slower than the user types on. stop ends the wait.
+func TestHoldClipboardRead() (stop func()) {
+	stopped := false
+	testReadHeld = func() func() bool {
+		pressed := false
+		testSurfaceEvent = func(event ptr) {
+			if gdkEventGetEventType(event) == gdkKeyPress {
+				pressed = true
+			}
+		}
+		return func() bool {
+			if pressed || stopped {
+				testSurfaceEvent = nil
+			}
+			return pressed || stopped
+		}
+	}
+	return func() {
+		stopped = true
+		testReadHeld, testSurfaceEvent = nil, nil
+	}
 }

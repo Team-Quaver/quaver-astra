@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"testing"
 )
 
@@ -30,9 +32,9 @@ func TestRestoredState(t *testing.T) {
 	// the flag of it makes writeState and RestoredState act.
 	var saved []byte
 	App.OnSaveState(func() []byte { return saved })
-	t.Cleanup(func() { App.saveState = nil })
-	onMain(func() { devLaunched = true })
-	t.Cleanup(func() { onMain(func() { devLaunched = false }) })
+	t.Cleanup(func() { App.OnSaveState(nil) })
+	onMain(func() { devLaunched.Store(true) })
+	t.Cleanup(func() { onMain(func() { devLaunched.Store(false) }) })
 
 	saved = []byte("tab=3")
 	onMain(func() { appHandler{}.PowerEvent("suspend") })
@@ -60,7 +62,7 @@ func TestRestoredState(t *testing.T) {
 	}
 
 	// Not under mygo dev, a desktop writes nothing and reads nothing.
-	onMain(func() { devLaunched = false })
+	onMain(func() { devLaunched.Store(false) })
 	saved = []byte("tab=4")
 	onMain(func() { App.writeState() })
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -72,6 +74,32 @@ func TestRestoredState(t *testing.T) {
 	if got := App.RestoredState(); got != nil {
 		t.Fatalf("a desktop restored %q", got)
 	}
+}
+
+// OnSaveState is safe from any goroutine: registering the provider
+// while writeState reads it on the main thread races nothing.
+func TestOnSaveStateRace(t *testing.T) {
+	stop := make(chan struct{})
+	t.Cleanup(func() { App.OnSaveState(nil) })
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				App.OnSaveState(func() []byte { return nil })
+				runtime.Gosched()
+			}
+		}
+	}()
+	for range 200 {
+		onMain(func() { App.writeState() })
+	}
+	close(stop)
+	wg.Wait()
 }
 
 // KeepState writes the value down as it goes, and the next launch comes
@@ -88,7 +116,14 @@ func TestKeepState(t *testing.T) {
 		}
 	})
 	path := filepath.Join(dir, "restoration.state")
-	t.Cleanup(func() { onMain(func() { App.saveState, devLaunched = nil, false }) })
+	t.Cleanup(func() {
+		onMain(func() {
+			App.mu.Lock()
+			App.saveState, App.keepingState = nil, false
+			App.mu.Unlock()
+			devLaunched.Store(false)
+		})
+	})
 
 	type kept struct {
 		Tab   int
@@ -102,7 +137,15 @@ func TestKeepState(t *testing.T) {
 	// The value is written down as it is when it is asked for, not as it
 	// was when KeepState was called. KeepState reads it on the main thread.
 	onMain(func() { v.Tab = 5 })
-	data := onMainValue(func() []byte { return App.saveState() })
+	data := onMainValue(func() []byte {
+		App.mu.Lock()
+		fn := App.saveState
+		App.mu.Unlock()
+		if fn == nil {
+			return nil
+		}
+		return fn()
+	})
 	if data == nil {
 		t.Fatal("KeepState gave nothing to keep")
 	}
@@ -115,12 +158,16 @@ func TestKeepState(t *testing.T) {
 	back := &kept{}
 	onMain(func() {
 		KeepState(back)
-		devLaunched = true
+		devLaunched.Store(true)
 	})
 	waitFor(t, "the kept state to come back", func() bool {
 		return onMainValue(func() bool { return *back == kept{Tab: 5, Title: "Docs"} })
 	})
-	if onMainValue(func() bool { return App.keepingState }) {
+	if onMainValue(func() bool {
+		App.mu.Lock()
+		defer App.mu.Unlock()
+		return App.keepingState
+	}) {
 		t.Error("the test started keeping the state every second")
 	}
 }

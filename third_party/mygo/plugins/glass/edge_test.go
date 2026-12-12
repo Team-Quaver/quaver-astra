@@ -3,6 +3,7 @@ package glass
 import (
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -10,14 +11,15 @@ import (
 // and 100 high, with the scroll edge e over its top 40 DIPs, or its
 // bottom 40.
 func edgeOver(e ScrollEdge) *ui.Tester {
-	view := func(c *ui.Context) {
-		ui.Box(c).Fill().Background(ui.RGB(0, 0, 0)).Children(func() {
-			b := ui.Box(c).Absolute().Left(0).Right(0).Height(40).Material(e)
+	view := func() {
+		ui.Box().Style(filled(style.RGB(0, 0, 0))).Children(func() {
+			s := style.Of(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Height(40))
 			if e.Bottom {
-				b.Bottom(0)
+				s = style.Of(s, style.Bottom(0))
 			} else {
-				b.Top(0)
+				s = style.Of(s, style.Top(0))
 			}
+			ui.Box().Style(s).Material(e)
 		})
 	}
 	tt := ui.NewTester(view, 200, 100)
@@ -40,7 +42,7 @@ func TestSoftScrollEdge(t *testing.T) {
 		t.Errorf("from the bottom, the edge goes from %d to %d", top, bottom)
 	}
 	// Its own background, dark.
-	img = edgeOver(ScrollEdge{Background: ui.RGB(0, 0, 200)}).Image()
+	img = edgeOver(ScrollEdge{Background: style.RGB(0, 0, 200)}).Image()
 	if p := pixelAt(img, 100, 0); p[0] != 0 || p[2] < 165 || p[2] > 172 {
 		t.Errorf("over a blue background, the top is %v", p)
 	}
@@ -60,9 +62,10 @@ func TestHardScrollEdge(t *testing.T) {
 		t.Errorf("the hairline over black is %d", got)
 	}
 	// Over white, the hairline shows: 90% of it.
-	view := func(c *ui.Context) {
-		ui.Box(c).Fill().Background(ui.RGB(255, 255, 255)).Children(func() {
-			ui.Box(c).Absolute().Left(0).Right(0).Top(0).Height(40).Material(ScrollEdge{Hard: true})
+	view := func() {
+		ui.Box().Style(filled(style.RGB(255, 255, 255))).Children(func() {
+			ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Height(40)).
+				Material(ScrollEdge{Hard: true})
 		})
 	}
 	wt := ui.NewTester(view, 200, 100)
@@ -81,6 +84,22 @@ func TestHardScrollEdge(t *testing.T) {
 	}
 	if got := pixelAt(wt.Image(), 100, 40)[0]; got > 80 {
 		t.Errorf("a dark hard edge over white is %d", got)
+	}
+}
+
+// A hard edge over a background that differs in light and dark mode, as
+// an app's palette of LightDark pairs, lays the theme's side over the
+// content. It read the pair's own RGB, none, and showed black in light
+// mode: a player bar dark over a light page.
+func TestHardScrollEdgeLightDark(t *testing.T) {
+	tt := edgeOver(ScrollEdge{Hard: true, Background: style.LightDark(style.RGB(255, 255, 255), style.RGB(20, 20, 20))})
+	// As over white, its light side: 212.
+	if got := pixelAt(tt.Image(), 100, 40)[0]; got < 210 || got > 213 {
+		t.Errorf("in light mode, the edge is %d", got)
+	}
+	tt.SetDark(true)
+	if got := pixelAt(tt.Image(), 100, 40)[0]; got > 40 {
+		t.Errorf("in dark mode, the edge is %d", got)
 	}
 }
 

@@ -21,6 +21,8 @@ var archArch = map[string]string{"amd64": "x86_64", "arm64": "aarch64", "386": "
 // archPackages maps the Debian packages that apps commonly depend on to
 // those of Arch Linux, by the Debian name without its "t64" suffix.
 var archPackages = map[string]string{
+	"libgtk-4-1":                 archGTK,
+	"libwebkitgtk-6.0-4":         "webkitgtk-6.0",
 	"libgtk-3-0":                 "gtk3",
 	"libwebkit2gtk-4.1-0":        "webkit2gtk-4.1",
 	"libayatana-appindicator3-1": "libayatana-appindicator",
@@ -49,17 +51,17 @@ var archPackages = map[string]string{
 	"git":                        "git",
 }
 
-// archDepends returns the Arch Linux packages the app depends on: GTK,
-// WebKitGTK and l.Depends.Arch, or when l.Depends.legacy is true (linux.depends
+// archDepends returns the Arch Linux packages the app depends on: GTK 4.14
+// or later, WebKitGTK 6.0 when it shows web pages, and l.Depends.Arch, or when l.Depends.legacy is true (linux.depends
 // is a list of Debian packages), those of debDepends mapped through
 // archPackages and the Debian packages that have none it knows.
 // A Debian dependency is one package, with its version and architecture
 // left out, or alternatives, of which the first that has one counts.
 func (l *Linux) archDepends() (depends, unknown []string) {
 	if !l.Depends.legacy {
-		depends = []string{"gtk3"}
+		depends = []string{archGTK}
 		if l.webView() {
-			depends = append(depends, "webkit2gtk-4.1")
+			depends = append(depends, "webkitgtk-6.0")
 		}
 		return append(depends, l.Depends.Arch...), nil
 	}
@@ -82,6 +84,14 @@ func (l *Linux) archDepends() (depends, unknown []string) {
 		}
 	}
 	return depends, unknown
+}
+
+// archRecommends are the packages every app recommends: the system keyring
+// for its secrets and the tray icon for its indicator, with the reason the
+// optdepends of a PKGBUILD carry.
+var archRecommends = []string{
+	"libsecret: store secrets in the system keyring",
+	"libayatana-appindicator: show a tray icon",
 }
 
 // pkgnameRe matches what an Arch Linux package name cannot hold.
@@ -205,7 +215,10 @@ func shArray(words []string) string {
 // through the triggers of the packages that own those directories, and
 // the hooks of pacman do it for the same packages on Arch Linux, so the
 // PKGBUILD needs no install script either.
-func writePKGBUILD(c *Config, stage, name, goarch string, app []string, archive string) ([]string, error) {
+//
+// It depends on the Linux packages the app's packages name in their
+// manifests, and recommends the ones they recommend.
+func writePKGBUILD(c *Config, stage, name, goarch string, app []string, archive string, manifests []linuxManifest) ([]string, error) {
 	arch, ok := archArch[goarch]
 	if !ok {
 		return nil, fmt.Errorf("no Arch Linux architecture for %s", goarch)
@@ -235,6 +248,7 @@ func writePKGBUILD(c *Config, stage, name, goarch string, app []string, archive 
 	for _, dep := range unknown {
 		warnf("Leaving %s out of the PKGBUILD's dependencies: it is a Debian package with no Arch Linux package known for it", dep)
 	}
+	packages := mergeLinuxPackages(formatArch, depends, manifests, archRecommends)
 	description := c.Linux.Comment
 	if description == "" {
 		description = c.Name
@@ -250,7 +264,10 @@ func writePKGBUILD(c *Config, stage, name, goarch string, app []string, archive 
 		fmt.Fprintf(&b, "url=%s\n", shQuote(u))
 	}
 	fmt.Fprintf(&b, "license=%s\n", shArray([]string{c.linuxLicense()}))
-	fmt.Fprintf(&b, "depends=%s\n", shArray(depends))
+	fmt.Fprintf(&b, "depends=%s\n", shArray(packages.depends))
+	if len(packages.recommends) > 0 {
+		fmt.Fprintf(&b, "optdepends=%s\n", shArray(packages.recommends))
+	}
 	// The executable as built, as the Debian package has it.
 	b.WriteString("options=('!strip' '!debug')\n")
 	fmt.Fprintf(&b, "source=%s\nsha256sums=%s\n", shArray(sources), shArray(sums))

@@ -31,7 +31,7 @@ func TestMouseActivateConsumeActivationClick(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		w := &window{
 			b:       b,
-			opts:    &platform.WindowOptions{ConsumeActivationClick: enabled},
+			opts:    &platform.WindowOptions{Focusable: true, ConsumeActivationClick: enabled},
 			surface: &surface{},
 		}
 		w.surface.w = w
@@ -71,13 +71,35 @@ func TestMouseActivateConsumeActivationClick(t *testing.T) {
 	}
 }
 
+func TestMouseActivateDisableFocus(t *testing.T) {
+	b := &Backend{
+		windows: map[uintptr]*window{},
+	}
+	w := &window{
+		b:       b,
+		opts:    &platform.WindowOptions{Focusable: false, ConsumeActivationClick: true},
+		surface: &surface{},
+	}
+	w.surface.w = w
+
+	for _, ht := range []uintptr{htClient, htCaption} {
+		res, handled := w.message(wmMouseActivate, 0, ht|uintptr(wmLButtonDown)<<16)
+		if !handled || res != maNoActivate {
+			t.Fatalf("ht=%d: got (%d, %v), want (%d, true)", ht, res, handled, maNoActivate)
+		}
+		if w.surface.ateUp != 0 {
+			t.Fatalf("ht=%d: unexpected ateUp=%#x", ht, w.surface.ateUp)
+		}
+	}
+}
+
 func TestSurfaceEatActivationRelease(t *testing.T) {
 	h := &recordingWindowHandler{}
 	b := &Backend{
 		windows:  map[uintptr]*window{},
 		surfaces: map[uintptr]*surface{},
 	}
-	w := &window{b: b, h: h, opts: &platform.WindowOptions{ConsumeActivationClick: true}}
+	w := &window{b: b, h: h, opts: &platform.WindowOptions{Focusable: true, ConsumeActivationClick: true}}
 	s := &surface{w: w, hwnd: 1234}
 	w.surface = s
 
@@ -171,7 +193,7 @@ func TestSyncWebViewEnabled(t *testing.T) {
 		h:          &recordingWindowHandler{},
 		hwnd:       hwnd,
 		controller: uintptr(unsafe.Pointer(&ctlPtr)),
-		opts:       &platform.WindowOptions{ConsumeActivationClick: true},
+		opts:       &platform.WindowOptions{Focusable: true, ConsumeActivationClick: true},
 	}
 	b.windows[hwnd] = w
 	defer delete(b.windows, hwnd)

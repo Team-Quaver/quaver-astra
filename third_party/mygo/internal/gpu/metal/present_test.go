@@ -3,6 +3,7 @@
 package metal
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/egoist/mygo/internal/scene"
@@ -123,6 +124,77 @@ func TestPrefetchedFrames(t *testing.T) {
 	frame(96, 6)
 	if r.pre.drawable != 0 || !r.synced {
 		t.Errorf("a resize: drawable fetched %#x, synced %v", r.pre.drawable, r.synced)
+	}
+}
+
+// TestHoleFrames renders frames with a hole (scene.OpHole), as the
+// system's glass and web views leave: a frame where a hole appears, moves,
+// is clipped otherwise or goes presents with the transaction, as the views
+// under it move in it; frames whose hole stays where it was present as
+// soon as drawn, as frames without holes do, however much else changes.
+func TestHoleFrames(t *testing.T) {
+	if err := load(); err != nil {
+		t.Skip("no Metal:", err)
+	}
+	var layer id
+	pool(func() { layer = send(class("CALayer"), "new") })
+	if layer == 0 {
+		t.Skip("no Core Animation")
+	}
+	defer pool(func() { release(&layer) })
+	r, err := New(uintptr(layer))
+	if err != nil {
+		unavailable(t, err)
+	}
+	defer r.Release()
+	type hole struct {
+		rect scene.Rect
+		clip float32 // the clip's width, or 0 for none
+	}
+	frame := func(i int, holes ...hole) bool {
+		t.Helper()
+		s := &scene.Scene{}
+		s.Reset(64, 32, scene.Color{A: 255})
+		// What changes in each frame, as text being typed.
+		s.Ops = append(s.Ops, scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: float32(i % 50), W: 8, H: 8}, Color: scene.Color{R: 255, A: 255}})
+		for _, h := range holes {
+			if h.clip > 0 {
+				s.Ops = append(s.Ops, scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{W: h.clip, H: 32}})
+			}
+			s.Ops = append(s.Ops, scene.Op{Kind: scene.OpHole, Rect: h.rect, Radii: [4]float32{4, 4, 4, 4}})
+			if h.clip > 0 {
+				s.Ops = append(s.Ops, scene.Op{Kind: scene.OpPopClip})
+			}
+		}
+		r.pre.wait()
+		if err := r.Render(s); err != nil {
+			t.Fatal(err)
+		}
+		r.pre.wait()
+		return r.synced
+	}
+	pane := hole{rect: scene.Rect{X: 8, Y: 8, W: 40, H: 16}}
+	frame(0) // the first frame changes the layer
+	frame(1)
+	steps := []struct {
+		name  string
+		holes []hole
+		want  bool
+	}{
+		{"a hole appears", []hole{pane}, true},
+		{"it stays", []hole{pane}, false},
+		{"it stays, again", []hole{pane}, false},
+		{"it moves", []hole{{rect: scene.Rect{X: 9, Y: 8, W: 40, H: 16}}}, true},
+		{"it stays where it moved", []hole{{rect: scene.Rect{X: 9, Y: 8, W: 40, H: 16}}}, false},
+		{"a clip cuts it", []hole{{rect: scene.Rect{X: 9, Y: 8, W: 40, H: 16}, clip: 30}}, true},
+		{"the clip stays", []hole{{rect: scene.Rect{X: 9, Y: 8, W: 40, H: 16}, clip: 30}}, false},
+		{"it goes", nil, true},
+		{"no hole", nil, false},
+	}
+	for i, step := range steps {
+		if got := frame(2+i, step.holes...); got != step.want {
+			t.Errorf("%s: synced %v, want %v", step.name, got, step.want)
+		}
 	}
 }
 
@@ -374,5 +446,75 @@ func TestStalePost(t *testing.T) {
 	finish()
 	if r.pending.cb != 0 {
 		t.Fatal("the frame pending was not drawn once its drawable came")
+	}
+}
+
+// TestPrefetchedFramesAfterLayerChanges checks that, where frames never
+// present with the transaction (iOS), the frame that changes the layer's
+// pixel format takes no drawable the presenter fetched before the change,
+// of the old format, but one of the new (#3360).
+func TestPrefetchedFramesAfterLayerChanges(t *testing.T) {
+	if err := load(); err != nil {
+		t.Skip("no Metal:", err)
+	}
+	var layer id
+	pool(func() { layer = send(class("CALayer"), "new") })
+	if layer == 0 {
+		t.Skip("no Core Animation")
+	}
+	defer pool(func() { release(&layer) })
+	defer func(on bool) { withTransactions = on }(withTransactions)
+	withTransactions = false
+	r, err := New(uintptr(layer))
+	if err != nil {
+		unavailable(t, err)
+	}
+	defer r.Release()
+	// The formats of the drawables fetched, by the frames and by the
+	// presenter, in order.
+	var formats []uintptr
+	var mu sync.Mutex
+	record := func(fetch func(id) id) func(id) id {
+		return func(l id) id {
+			d := fetch(l)
+			if d != 0 {
+				mu.Lock()
+				formats = append(formats, send(send(d, "texture"), "pixelFormat"))
+				mu.Unlock()
+			}
+			return d
+		}
+	}
+	next, own := nextDrawable, frameDrawable
+	nextDrawable, frameDrawable = record(next), record(own)
+	defer func() { nextDrawable, frameDrawable = next, own }()
+	frame := func(i int) {
+		t.Helper()
+		s := &scene.Scene{}
+		s.Reset(64, 32, scene.Color{A: 255})
+		s.Ops = append(s.Ops, scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: float32(i), W: 8, H: 8}, Color: scene.Color{R: 255, A: 255}})
+		if err := r.Render(s); err != nil {
+			t.Fatal(err)
+		}
+		r.pre.wait()
+	}
+	for i := range 3 {
+		frame(i)
+	}
+	if r.pre.drawable == 0 {
+		t.Fatal("no drawable fetched for the next frame")
+	}
+	if !r.SetWide(true) {
+		t.Skip("no wide colors:", r.wideErr)
+	}
+	mu.Lock()
+	before := len(formats)
+	mu.Unlock()
+	frame(3)
+	mu.Lock()
+	defer mu.Unlock()
+	// The frame fetched its own drawable, then the presenter the next.
+	if got := formats[before:]; len(got) != 2 || got[0] != pixelFormatRGBA16Float || got[1] != pixelFormatRGBA16Float {
+		t.Fatalf("the frame turning wide colors on drew into a drawable fetched before: formats fetched since %v, want two of %d", got, pixelFormatRGBA16Float)
 	}
 }

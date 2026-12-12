@@ -37,7 +37,10 @@ MYGO_AUTOMATION=/tmp/app.sock ./app
 ```
 
 It listens only when `MYGO_AUTOMATION` names the path of the socket, and
-does nothing otherwise. Builds without the inspector of native UI leave
+does nothing otherwise. It starts listening once the app is ready
+(`App.WhenReady`), so a process that never runs the app, or `main`'s own
+checks before `App.Run`, leave no socket behind; windows opened before
+that are still reached. Builds without the inspector of native UI leave
 it out, as they do the inspector: `go build -tags mygo_noinspector` and
 the release builds of `mygo build`, unless `-debug` or
 `MYGO_INSPECTOR=1` keeps the inspector. Such a build that
@@ -168,17 +171,17 @@ would round. `keyShortcuts` is the keys that press or focus the element,
 as ARIA's `aria-keyshortcuts`, written as the platform's menus write
 them (`⌘K` on macOS, `Ctrl+K` elsewhere) and separated by spaces.
 
-`key` is the element's `Key`, given with `Element.Key` or, for widgets
-that take theirs before they are made, `Context.Key`: a string, a
-boolean or an integer as itself, another value as Go prints it. Unlike
+`key` is the element's key, given with `Element.Key`, or the key of the
+row of a `For`, a `List`, a `Table`, a `Tree` or a `GridView` whose first
+element it is: a string, a boolean or an integer as itself, another
+value as Go prints it. Unlike
 an ID, which a frame may change as the view changes, it is the app's
 own name for the element, made to last; give the elements tests look
 for keys of their own:
 
 ```go
-c.Key("name")
-ui.TextInput(c, &name).Label("Name")
-ui.Button(c, "Add").Key("add")
+ui.TextInput(name).Label("Name").Key("name")
+ui.Button("Add").Key("add")
 ```
 
 Only the elements assistive technology reads are in the tree: a row or
@@ -296,9 +299,9 @@ does: an expression's value, with promises awaited, or what statements
 
 Answers once the window settled, so that clients wait for the UI rather
 than sleep: for native UI, once the content asks for no frame it has not
-drawn, as `Tester.FramePending` tells; for a page, once it has loaded and
-answered a script. It waits for nothing that `Context.After` or
-`Painter.After` asked for later, as a tester's frames don't. Content that
+drawn, as `Tester.FrameRequested` tells; for a page, once it has loaded and
+answered a script. It waits for nothing that `Context.After` asked for
+later, as a tester's frames don't. Content that
 never settles, as an indicator that keeps moving, never answers: give
 `timeout`, in milliseconds, to have it fail with `timeout` instead.
 

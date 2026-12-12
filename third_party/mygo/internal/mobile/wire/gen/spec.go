@@ -1,7 +1,7 @@
 package main
 
 // field is a field of a message: its name, in Go's form, and its type:
-// int, float, bool, string, bytes or strings.
+// int, float, bool, string, bytes, strings, floats or bools.
 type field struct{ name, typ string }
 
 // msg is a message. A call goes from Go to the host, which runs it on the
@@ -29,9 +29,11 @@ var calls = []msg{
 		f("System", "string"), f("SystemVersion", "string"), f("Model", "string"), f("Restoring", "bool"), f("Background", "bool"),
 	}},
 	{name: "TimeZone", doc: "the name of the system's time zone; any thread", wait: true, reply: []field{f("ID", "string")}},
-	{name: "Theme", doc: "the appearance and the accessibility preferences", wait: true, reply: []field{
+	{name: "Theme", doc: "the appearance, the accessibility preferences, and the thresholds of touch gestures where the system has its own (Android's ViewConfiguration), in DIPs, DIPs a second and milliseconds, 0 for MyGo's", wait: true, reply: []field{
 		f("Dark", "bool"), f("Accent", "int"), f("ReduceMotion", "bool"), f("ReduceTransparency", "bool"),
 		f("IncreaseContrast", "bool"), f("TextScale", "float"),
+		f("TouchSlop", "float"), f("PagingTouchSlop", "float"), f("LongPressTimeout", "int"),
+		f("MinimumFling", "float"), f("MaximumFling", "float"),
 	}},
 	{name: "SetAppearance", doc: `the appearance the app asks for: "light", "dark" or "system"`, args: []field{f("Source", "string")}},
 	{name: "Screen", doc: "the screen's size in DIPs and scale", wait: true, reply: []field{
@@ -45,6 +47,7 @@ var calls = []msg{
 			f("Schemes", "strings"), f("Scripts", "strings"), f("ScriptFlags", "strings"),
 			f("UserAgent", "string"), f("UserAgentSuffix", "string"), f("Inspectable", "bool"),
 			f("Autoplay", "bool"), f("SwipeNavigation", "bool"), f("PinchZoom", "bool"), f("NoBackgroundThrottling", "bool"),
+			f("ScrollToContainer", "bool"),
 			f("Parent", "int"), f("ViewType", "string"), f("ViewArgs", "string"),
 		},
 		reply: []field{f("Error", "string"), f("Layer", "int")}},
@@ -64,10 +67,10 @@ var calls = []msg{
 	{name: "SetTabBadge", args: []field{f("ID", "int"), f("Index", "int"), f("Badge", "string")}},
 	{name: "CloseTabs", args: []field{f("ID", "int")}},
 	{name: "PushWindow", doc: "shows Child over Parent in Parent's stack, under a bar with its Title and a back button",
-		args: []field{f("Parent", "int"), f("Child", "int"), f("Title", "string"), f("Animated", "bool")}},
+		args: []field{f("Parent", "int"), f("Child", "int"), f("Title", "string"), f("Animated", "bool"), f("HideTabs", "bool")}},
 	{name: "PopWindow", args: []field{f("ID", "int"), f("Animated", "bool")}},
-	{name: "SetStack", doc: "a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming",
-		wait: true, args: []field{f("ID", "int"), f("Titles", "strings"), f("Keys", "strings")}},
+	{name: "SetStack", doc: "a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. HideTabs tells, per screen, that the bar of tabs hides while it shows. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming",
+		wait: true, args: []field{f("ID", "int"), f("Titles", "strings"), f("Keys", "strings"), f("HideTabs", "bools")}},
 	{name: "StackShown", doc: "the surface shows the page of the stack's last screen, after SetStack or StackPopped", args: []field{f("ID", "int")}},
 
 	{name: "LoadURL", args: []field{f("ID", "int"), f("URL", "string")}},
@@ -110,10 +113,12 @@ var calls = []msg{
 
 	{name: "Notify", doc: "a local notification; NotifyDone answers once the system has it",
 		args: []field{f("Req", "int"), f("NotificationID", "string"), f("Title", "string"), f("Subtitle", "string"),
-			f("Body", "string"), f("Group", "string"), f("Silent", "bool")}},
+			f("Body", "string"), f("Group", "string"), f("Silent", "bool"), f("Level", "int")}},
 	{name: "RemoveNotification", args: []field{f("NotificationID", "string")}},
 	{name: "RemoveAllNotifications"},
 	{name: "KeepAwake", doc: "keeps the screen on while the app shows", args: []field{f("On", "bool")}},
+	{name: "KeepRunning", doc: "keeps the app running a while in the background, for work the user started (Power.KeepRunning): iOS's background task, Android's short foreground service with Reason in its notification; On is false once the last hold is released",
+		args: []field{f("On", "bool"), f("Reason", "string")}},
 	{name: "NetworkStatus", wait: true, reply: []field{f("Online", "bool"), f("Metered", "bool")}},
 	{name: "WatchNetwork", doc: "starts NetworkChanged"},
 	{name: "Battery", wait: true, reply: []field{f("Level", "float"), f("Charging", "bool"), f("LowPower", "bool")}},
@@ -182,6 +187,21 @@ var calls = []msg{
 	{name: "SetFrameRate", doc: "how many Frames a second come from now on while they follow each other, a whole fraction of the display's rate, or 0 for the display's own (platform.FrameRateSurface)",
 		args: []field{f("ID", "int"), f("FPS", "float")}},
 	{name: "SetTabTitle", doc: "a tab's title, which the bar shows", args: []field{f("ID", "int"), f("Index", "int"), f("Title", "string")}},
+	{name: "PresentSheet", doc: "shows Child modally over Parent as a native sheet, resting at Detents (fractions in (0, 1], opening at Detents[0])",
+		args: []field{f("Parent", "int"), f("Child", "int"), f("Detents", "floats"),
+			f("NoGrabber", "bool"), f("NoDismiss", "bool"), f("CornerRadius", "float"), f("UndimmedUpTo", "float"),
+			f("Animated", "bool")}},
+	{name: "DismissSheet", doc: "takes a window presented as a native sheet away; SheetDismissed answers",
+		args: []field{f("ID", "int"), f("Animated", "bool")}},
+	{name: "SetSheetDetent", doc: "moves a presented sheet to Detents[Index]",
+		args: []field{f("ID", "int"), f("Index", "int"), f("Animated", "bool")}},
+	{name: "SetTitleScroll", doc: "updates the host navigation bar's scroll offset for large title collapse",
+		args: []field{f("ID", "int"), f("Y", "float")}},
+	{name: "PictureInPicture", doc: "readies picture in picture for Player, the AVPlayer of a video window ID shows at X, Y, Width, Height, auto-starting in the background when Auto",
+		args: []field{f("ID", "int"), f("Player", "int"), f("X", "float"), f("Y", "float"), f("Width", "float"), f("Height", "float"), f("Auto", "bool")}},
+	{name: "ReleasePictureInPicture", doc: "stops and forgets Player's picture in picture; Go waits for it before it releases Player, which an earlier PictureInPicture still in the queue takes", wait: true, args: []field{f("Player", "int")}},
+	{name: "TogglePictureInPicture", doc: "moves Player's video into or out of picture in picture", args: []field{f("Player", "int")}},
+	{name: "PictureInPictureRestored", doc: "the app shows Player's video again: the system may finish restoring it", args: []field{f("Player", "int")}},
 }
 
 // events go from the host to Go.
@@ -277,4 +297,12 @@ var events = []msg{
 		args: []field{f("ID", "int")}, reply: []field{f("Nodes", "bytes")}},
 	{name: "AccessibilityAction", doc: `an assistive technology's action on an element: "press", "increment", "decrement", "focus", "scrollForward", …`, wait: true,
 		args: []field{f("ID", "int"), f("Node", "int"), f("Action", "string")}, reply: []field{f("Handled", "bool")}},
+	{name: "SheetDismissed", doc: "the sheet left the screen: dragged away, tapped outside, back, or DismissSheet",
+		args: []field{f("ID", "int")}},
+	{name: "SheetDetent", doc: "the user moved a sheet to Detents[Index]",
+		args: []field{f("ID", "int"), f("Index", "int")}},
+	{name: "ScrollsAt", doc: "whether the content of window ID takes a vertical finger drag at (X, Y) in direction DY (> 0 down, < 0 up)", wait: true,
+		args: []field{f("ID", "int"), f("X", "float"), f("Y", "float"), f("DY", "float")}, reply: []field{f("Taken", "bool")}},
+	{name: "PictureInPictureChanged", doc: "Player's video went into or out of picture in picture", args: []field{f("Player", "int"), f("Active", "bool")}},
+	{name: "PictureInPictureRestore", doc: "the user asked for Player's video back from picture in picture; the host completes it on PictureInPictureRestored", args: []field{f("Player", "int")}},
 }

@@ -24,7 +24,7 @@ func sample() Text {
 		Paragraph{Style: ParagraphStyle{Quote: true}, Runs: []Run{{Text: "A quote"}}},
 		Paragraph{Style: ParagraphStyle{CodeBlock: true}, Runs: []Run{{Text: "a := 1"}}},
 		Paragraph{Style: ParagraphStyle{CodeBlock: true}, Runs: []Run{{Text: "b := 2"}}},
-		Paragraph{Style: ParagraphStyle{Align: ui.Center}, Runs: []Run{{Text: "mid", Attributes: Attributes{Underline: true, Strikethrough: true}}, {Text: " and "}, {Text: "x()", Attributes: Attributes{Code: true}}}},
+		Paragraph{Style: ParagraphStyle{Align: AlignCenter}, Runs: []Run{{Text: "mid", Attributes: Attributes{Underline: true, Strikethrough: true}}, {Text: " and "}, {Text: "x()", Attributes: Attributes{Code: true}}}},
 	)
 }
 
@@ -90,8 +90,11 @@ func TestParseForeignHTML(t *testing.T) {
 	}
 	// Whitespace collapses; scripts and styles are left out.
 	got = ParseHTML("<style>p{}</style><p>  a \n  b  </p><script>x()</script><p>c<br>d</p>")
-	if s := got.String(); s != "a b\nc\nd" {
+	if s := got.String(); s != "a b\nc"+string(LineSeparator)+"d" {
 		t.Fatalf("text %q", s)
+	}
+	if s := got.PlainText(); s != "a b\nc\nd" {
+		t.Fatalf("plain text %q", s)
 	}
 }
 
@@ -130,7 +133,7 @@ func TestCopyPaste(t *testing.T) {
 	if got := runsOf(doc.Text().Slice(0, 2)); got != "*hi*" {
 		t.Fatalf("pasted HTML %q", got)
 	}
-	tt.Command("pasteAndMatchStyle")
+	tt.Key(ui.Cmd|ui.Shift|ui.Alt, ui.KeyV)
 	if got := runsOf(doc.Text().Slice(0, 4)); got != "*hihi*" {
 		t.Fatalf("pasted matching the style %q", got)
 	}
@@ -171,7 +174,7 @@ func TestParseRTF(t *testing.T) {
 	if r := runsOf(got.Slice(first, 39)); r != "Plain |*bold*| and |_italic_|, café € |[site]| end." {
 		t.Fatalf("runs %q", r)
 	}
-	if st := got.ParagraphStyleAt(45); st.Align != ui.Center {
+	if st := got.ParagraphStyleAt(45); st.Align != AlignCenter {
 		t.Fatalf("centered: %+v", st)
 	}
 	if st := got.ParagraphStyleAt(got.Len()); st.List != Bullets {
@@ -306,16 +309,17 @@ e\_mail vis{\v hid}ible\par alpha\cell beta\cell\row {\field{\*\fldinst HYPERLIN
 }
 
 // TestParseHTMLLineBreaks checks that a <br> breaks a line as browsers
-// break it: the last content of a block adds no line after it.
+// break it, with a LineSeparator in its paragraph: the last content of a
+// block adds no line after it.
 func TestParseHTMLLineBreaks(t *testing.T) {
 	for _, c := range []struct{ html, want string }{
 		{"<p>a</p><p></p><p>b</p>", "a\n\nb"},
 		{"<p>a</p><p><br></p><p>b</p>", "a\n\nb"},
 		{"<p><br></p><p>z</p>", "\nz"},
 		{"<p>a<br></p><p>z</p>", "a\nz"},
-		{"<p>a<br><br></p><p>z</p>", "a\n\nz"},
-		{"<p>a<br>b</p>", "a\nb"},
-		{"<p>a<br><br>b</p>", "a\n\nb"},
+		{"<p>a<br><br></p><p>z</p>", "a\u2028\nz"},
+		{"<p>a<br>b</p>", "a\u2028b"},
+		{"<p>a<br><br>b</p>", "a\u2028\u2028b"},
 		{"<p><b>a<br></b> </p><p>z</p>", "a\nz"},
 		{"<p>a<br></p><p></p><p>z</p>", "a\n\nz"},
 		{"<div>a</div><div><br></div><div>b</div>", "a\n\nb"},
@@ -325,7 +329,8 @@ func TestParseHTMLLineBreaks(t *testing.T) {
 		{"<h1>a<br></h1><p>z</p>", "a\nz"},
 		{"<h2><br></h2><p>z</p>", "\nz"},
 		{"<blockquote><p><br></p></blockquote><p>z</p>", "\nz"},
-		{"a<br>b<br>", "a\nb"},
+		{"a<br>b<br>", "a\u2028b"},
+		{"<p>a <br>  b</p>", "a\u2028b"},
 	} {
 		if got := ParseHTML(c.html).String(); got != c.want {
 			t.Errorf("%s: %q, want %q", c.html, got, c.want)
@@ -398,6 +403,7 @@ func TestHTMLUnderItem(t *testing.T) {
 		TextOf(p(item, ""), p(ParagraphStyle{Indent: 1, CodeBlock: true}, "x")),
 		TextOf(p(item, ""), p(ParagraphStyle{List: Bullets, Indent: 1}, "x"), p(under, "b")),
 		TextOf(p(ParagraphStyle{List: Bullets, Indent: 1}, "x"), p(under, "b")),
+		TextOf(p(item, "a"), p(ParagraphStyle{Indent: 1, CodeBlock: true}, "x := 1"), p(ParagraphStyle{CodeBlock: true}, "y")),
 	} {
 		html := in.HTML()
 		if got := ParseHTML(html); dump(got) != dump(in) {

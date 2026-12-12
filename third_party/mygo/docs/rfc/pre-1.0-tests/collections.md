@@ -1,0 +1,188 @@
+# Pre-1.0 tests: collections
+
+The tests of lists, tables, grids, trees, outlines, choosing rows and
+cells, dragging to choose, drag and drop, data drags, sticky headers and
+lists' moves, resets and holds that the 1.0 rewrite deleted, and what
+became of each. Old files are at 53e31139c.
+
+Recorded decisions applied: DragSelect is off in lists that reorder;
+rows of grids are named by their app (`Label`), as 1.0 names no element
+by its content.
+
+- TestCellSelectClickColumnIsWherePressed (ui/cellselect_test.go): ported → TestCellSelectClickColumnIsWherePressed (ui/cellselect_more_test.go)
+- TestCellSelectClickWithoutPressKeepsColumns (ui/cellselect_test.go): ported → TestCellSelectClickWithoutPressKeepsColumns (ui/cellselect_more_test.go)
+- TestRowHeaderDragUntitled (ui/cellselect_test.go): ported → TestCellSelectRowHeaderDragUntitled (ui/cellselect_more_test.go)
+- TestRowHeaderShowsWholeRowsChosen (ui/cellselect_test.go): ported → TestCellSelectRowHeaderShowsWholeRows (ui/cellselect_more_test.go)
+- TestCellsStyleCursorBorder (ui/cellselect_test.go): ported → TestCellsStyleCursorBorder (ui/cellselect_more_test.go)
+- TestCellsStylePartial (ui/cellselect_test.go): ported → TestCellsStylePartial (ui/cellselect_more_test.go)
+- TestCellsStyleZeroDrawsAsTheAccent (ui/cellselect_test.go): ported → TestCellsStyleZeroDrawsAsTheAccent (ui/cellselect_more_test.go)
+- TestCellSelectBlockLooksChosen (ui/cellselect_test.go): regression fixed → TestCellSelectBlockLooksChosen (ui/cellselect_more_test.go): the cell whose editor has the focus stopped telling assistive technology it is chosen
+- TestCellSelectUnderTransform (ui/cellselect_test.go): regression fixed → TestCellSelectUnderTransform (ui/cellselect_more_test.go): a click on a table under a Pose chose the column at the unposed x
+- TestCellSelectedQuery (ui/cellselect_test.go): regression fixed → TestCellSelectedOutOfRange (ui/cellselect_more_test.go): CellSelected panicked on a column out of range (the table not choosing cells is in TestCellSelected)
+- TestOutlineTableCellSelectKeys (ui/cellselect_test.go): regression fixed → TestOutlineTableCellSelectKeys (ui/cellselect_more_test.go): OutlineTable had no CellSelect; it has one, Left and Right still expanding and collapsing
+- TestCellSelectLeftRightCollapseRows (ui/cellselect_test.go): renamed → TestCellSelectKeys (ui/cellselect_test.go)
+- TestCellSelectAccessibility (ui/cellselect_test.go): renamed → TestCellSelectLooks (ui/cellselect_test.go)
+- TestRowHeaderSelectsRowsAndAll (ui/cellselect_test.go): renamed → TestCellSelectRowHeaders (ui/cellselect_test.go), its sorting part ported → TestCellSelectRowHeaderDoesNotSort (ui/cellselect_more_test.go)
+- TestCellSelectedMatchesDrawing (ui/cellselect_test.go): renamed → TestCellSelected (ui/cellselect_test.go)
+- TestCellsStyleTwoLevelAndStripes (ui/cellselect_test.go): renamed → TestCellsStyle (ui/cellselect_test.go)
+- TestNativeDataDropNegotiatesAndReadsOnDrop (ui/data_drag_test.go): ported → TestNativeDataDropNegotiatesAndReadsOnDrop (ui/data_drag_test.go)
+- TestNativeDestinationRejectsMismatchDisabledAndFailedData (ui/data_drag_test.go): ported → TestNativeDestinationRejectsMismatchDisabledAndFailedData (ui/data_drag_test.go)
+- TestNativeDragEdgeScroll (ui/data_drag_test.go): ported → TestNativeDragEdgeScrollSameWindow (ui/data_drag_test.go), the external case being TestDragInScrollsNearEdges (ui/platform_test.go)
+- TestNativeTypedDropKeepsGoValue (ui/data_drag_test.go): ported → TestNativeTypedDropKeepsGoValue (ui/data_drag_test.go)
+- TestNativeDragCancellationAndSourceRemoval (ui/data_drag_test.go): regression fixed → TestNativeDragCancellationAndSourceRemoval (ui/data_drag_test.go): the system's drag of data went on, Done never told, when its source was taken away
+- TestNativeDragCloseReleasesTextInputClient (ui/data_drag_test.go): regression fixed → TestNativeDragCloseCancels (ui/data_drag_test.go): closing the window left its drag of data going; its half on releasing a TextInputClient's composition as the window closes is not ported here (text input, outside the drags; unchecked in 1.0)
+- TestNativeDragEdgeScrollStops (ui/data_drag_test.go): regression fixed → TestNativeDragEdgeScrollStops (ui/data_drag_test.go): Escape gave the window's own drag of data up but its edge scrolling went on
+- TestDragAroundControls (ui/dragdrop_test.go): ported → TestDragAroundControls (ui/dragdrop_test.go)
+- TestDragRowsNilKeepsButtonClick (ui/dragdrop_test.go): ported → TestDragRowsNilKeepsButtonClick (ui/dragdrop_test.go)
+- TestDropSeveralTypes (ui/dragdrop_test.go): ported → TestDropSeveralTypes (ui/dragdrop_test.go)
+- TestGridReorderTakesOtherDrops (ui/dragdrop_test.go): ported → TestGridReorderTakesOtherDrops (ui/dragdrop_test.go)
+- TestListReorderTakesOtherDrops (ui/dragdrop_test.go): ported → TestListReorderTakesOtherDrops (ui/dragdrop_test.go)
+- TestDragSourceGone (ui/dragdrop_test.go): regression fixed → TestDragSourceGone (ui/dragdrop_test.go): a source taken away while dragged left no copy under the pointer
+- TestDragTargetBuiltUnderPointer (ui/dragdrop_test.go): regression fixed → TestDragTargetBuiltUnderPointer (ui/dragdrop_test.go): a target made under a still pointer heard nothing of the value over it until the pointer moved
+- TestListDragLabelRTL (ui/dragdrop_test.go): regression fixed → TestListDragLabelRTL, TestListDragLabelOneLine (ui/dragdrop_test.go): the label of rows dragged out wrapped onto several lines, and right to left text drew outside its box
+- TestListReorderScrollsUnderBars (ui/dragdrop_test.go): regression fixed → TestListReorderScrollsUnderBars (ui/dragdrop_test.go): rows reordered ignored ScrollbarInsets for the edges that scroll, and dropped nowhere over a bar off the list
+- TestGridReorder (ui/dragdrop_test.go): renamed → TestGridViewReorder (ui/gridview_reorder_test.go), its drop where released before the frame ported → TestGridViewReorderWherePressed (ui/dragdrop_test.go)
+- TestDragMissed (ui/dragdrop_test.go): renamed → TestValueDrag (ui/platform_test.go), its case past the window's edge ported → TestDragMissedPastTheEdge (ui/dragdrop_test.go)
+- TestDragSelectAddingShrinksBack (ui/dragselect_test.go): ported → TestDragSelectAddingShrinksBack (ui/dragselect_test.go)
+- TestDragSelectBetweenFrames (ui/dragselect_test.go): ported → TestDragSelectBetweenFrames (ui/dragselect_test.go)
+- TestDragSelectRows (ui/dragselect_test.go): ported → TestDragSelectRows (ui/dragselect_test.go)
+- TestDragSelectScrollsAtEdge (ui/dragselect_test.go): ported → TestDragSelectScrollsAtEdge (ui/dragselect_test.go)
+- TestDragSelectShortListScrollsTowardThePointer (ui/dragselect_test.go): ported → TestDragSelectShortListScrollsTowardThePointer (ui/dragselect_test.go)
+- TestDragSelectWithReorderPanics (ui/dragselect_test.go): ported → TestDragSelectWithReorderIsOff (ui/dragselect_test.go)
+- TestDragSelecting (ui/dragselect_test.go): ported → TestDragSelecting (ui/dragselect_test.go)
+- TestPressChoiceDoesNotSwallowClicks (ui/dragselect_test.go): ported → TestPressChoiceDoesNotSwallowClicks (ui/dragselect_test.go)
+- TestShiftPressDragExtends (ui/dragselect_test.go): ported → TestShiftPressDragExtends (ui/dragselect_test.go)
+- TestDragSelectScrollsAboveBar (ui/dragselect_test.go): regression fixed → TestDragSelectScrollsAboveBar (ui/dragselect_test.go): DragSelect's edge scroll ignored ScrollbarInsets, so a bar floating over the list's end hid the scroll zone
+- TestDragSelectUnderTransform (ui/dragselect_test.go): regression fixed → TestDragSelectUnderTransform (ui/dragselect_test.go): DragSelect compared the pointer with unposed row boxes, choosing the wrong rows under a pose
+- TestPressChoosesInDragAndCellLists (ui/dragselect_test.go): regression fixed → TestPressChoosesInDragAndCellLists (ui/dragselect_test.go): in DragSelect lists a press on a row chosen among others chose it alone on press instead of waiting for the release
+- TestDragFiles (ui/drop_test.go): renamed → TestFileDrops (ui/platform_test.go)
+- TestGridViewShiftAfterItemsRemoved (ui/gridview_test.go): ported → TestGridViewShiftAfterItemsRemoved (ui/gridview_test.go)
+- TestGridViewTypeToChoose (ui/gridview_test.go): ported → TestGridViewTypeToChoose (ui/gridview_test.go)
+- TestListEndReachedNotByResizing (ui/list_end_test.go): ported → TestListEndReachedNotByResizing (ui/list_place_test.go)
+- TestListFollowEndOnAtTheEnd (ui/list_hold_test.go): dropped: FollowEnd is a method set as the list is made, not a field turned on later (porting.md); HoldPlace and ScrollToEnd cover holding and following again (TestListHoldPlace)
+- TestListFollowEndOffBetweenLayouts (ui/list_hold_test.go): regression fixed → TestListFollowEndOffBetweenLayouts (ui/list_hold_test.go): 1.0 lost the way to hold a following list in place (issue 1389); ListElement.HoldPlace
+- TestListFollowEndOffInTheClicksFrame (ui/list_hold_test.go): regression fixed → TestListFollowEndOffInTheClicksFrame (ui/list_hold_test.go): a fold opening in the last message, clicked, followed the end instead of keeping the line clicked; HoldPlace
+- TestListHoldPlace (ui/list_hold_test.go): regression fixed → TestListHoldPlace (ui/list_hold_test.go): HoldPlace lost in 1.0, with and without FollowAnimation
+- TestMenuKeyWithoutChosenRow (ui/list_menukey_test.go): ported → TestMenuKeyWithoutChosenRow (ui/list_menu_test.go)
+- TestMenuKeyOpensChosenRowsMenu (ui/list_menukey_test.go): regression fixed → TestMenuKeyOpensChosenRowsMenu (ui/list_menu_test.go): the menu key opened the list's own menu at its top, not the chosen row's below it
+- TestMenuKeyOpensChosenTableRowsMenu (ui/list_menukey_test.go): regression fixed → TestMenuKeyOpensChosenTableRowsMenu (ui/list_menu_test.go): the menu key in a table did not open the chosen row's cell menu
+- TestListMoveAnimationKeepsRowsInPlace (ui/list_move_test.go): ported → TestListMoveAnimationKeepsRowsInPlace (ui/list_move_test.go)
+- TestListMoveAnimationRevealsAtOnce (ui/list_move_test.go): ported → TestListMoveAnimationRevealsAtOnce (ui/list_move_test.go)
+- TestListMoveAnimationWhileScrolling (ui/list_move_test.go): ported → TestListMoveAnimationWhileScrolling (ui/list_move_test.go)
+- TestListMoveAnimation (ui/list_move_test.go): regression fixed → TestListMoveAnimation (ui/list_move_test.go): rows coming above showed over the rows sliding, and rows going left a gap at the bottom
+- TestListMoveAnimationAtTheEnd (ui/list_move_test.go): regression fixed → TestListMoveAnimationAtTheEnd (ui/list_move_test.go): rows placed twice in one layout (at the end) jumped instead of gliding
+- TestListMoveAnimationKeepsTheHeaderPinned (ui/list_move_test.go): regression fixed → TestListMoveAnimationKeepsTheHeaderPinned (ui/list_move_test.go): ScrollTo put the row under its pinned header, so the header was not pinned at the top (same fix as TestListRowsShowBelowThePinnedHeader)
+- TestAccessAfterListStateReset (ui/list_reset_test.go): ported → TestAccessAfterListStateReset (ui/list_menu_test.go): ListState is gone; as the items replaced between frames
+- TestDragSelectAfterListStateReset (ui/list_reset_test.go): ported → TestDragSelectAfterListStateReset (ui/list_menu_test.go): ListState is gone; as the items replaced between frames
+- TestRightClickAfterListStateReset (ui/list_reset_test.go): ported → TestRightClickAfterListStateReset (ui/list_menu_test.go): ListState is gone; as the items replaced between frames
+- TestListStateOfTwoListsPanics (ui/list_test.go): dropped: ListState is gone, its fields methods of the collections (porting.md); lists keep their own state, which two lists cannot share
+- TestListChoiceAtTheEnds (ui/list_test.go): ported → TestListChoiceAtTheEnds (ui/list_choice_test.go)
+- TestListChooseAtTheSameIndex (ui/list_test.go): ported → TestListChooseAtTheSameIndex (ui/list_choice_test.go)
+- TestListCursorFollowsItsItemNotChosen (ui/list_test.go): ported → TestListCursorFollowsItsItemNotChosen (ui/list_choice_test.go)
+- TestListFollowEndStartsAtTheEnd (ui/list_test.go): ported → TestListFollowEndStartsAtTheEnd (ui/list_place_test.go)
+- TestListGapAndPadding (ui/list_test.go): ported → TestListGapAndPadding (ui/list_place_test.go)
+- TestListHeights (ui/list_test.go): ported → TestListHeights (ui/list_place_test.go): the height cache's shift is gone in 1.0, the rest kept
+- TestListInsideConstructorReportsChanged (ui/list_test.go): ported → TestListInsideConstructorReportsChanged (ui/list_choice_test.go)
+- TestListKeepsPlaceAsRowsAboveChange (ui/list_test.go): ported → TestListKeepsPlaceAsRowsAboveChange (ui/list_place_test.go)
+- TestListKeysAppChoiceAtTheSameIndex (ui/list_test.go): ported → TestListKeysAppChoiceAtTheSameIndex (ui/list_choice_test.go)
+- TestListKeysKeepTheChoice (ui/list_test.go): ported → TestListKeysKeepTheChoice (ui/list_choice_test.go)
+- TestListNewStateStartsAtTheStart (ui/list_test.go): ported → TestListNewStateStartsAtTheStart (ui/list_place_test.go): a new ScrollState in place of a new ListState
+- TestListOfManyStates (ui/list_test.go): ported → TestListOfManyStates (ui/list_place_test.go): a ScrollState per page in place of ListStates
+- TestListPinnedHeaderHandlesAClickOnce (ui/list_test.go): ported → TestListPinnedHeaderHandlesAClickOnce (ui/list_sticky_test.go)
+- TestListRevealsAFarRowWithoutAGap (ui/list_test.go): ported → TestListRevealsAFarRowWithoutAGap (ui/list_place_test.go)
+- TestListRowPointerState (ui/list_test.go): ported → TestListRowPointerState (ui/list_choice_test.go)
+- TestListRowPressedWithoutChoosing (ui/list_test.go): ported → TestListRowPressedWithoutChoosing (ui/list_choice_test.go)
+- TestListScrollBarDragReachesTheEnd (ui/list_test.go): ported → TestListScrollBarDragReachesTheEnd (ui/list_place_test.go)
+- TestListStateMovesToAnotherWindow (ui/list_test.go): ported → TestListStateMovesToAnotherWindow (ui/list_place_test.go): a ScrollState in place of a ListState
+- TestListTabRevealsRows (ui/list_test.go): ported → TestListTabRevealsRows (ui/list_place_test.go)
+- TestListTrackScrollBeforeTheFirstFrame (ui/list_test.go): ported → TestListTrackScrollBeforeTheFirstFrame (ui/list_place_test.go)
+- TestPivotKeptAcrossRebuilds (ui/list_test.go): ported → TestPivotKeptAcrossRebuilds (ui/list_choice_test.go)
+- TestExtendToFromPivot (ui/list_test.go): regression fixed → TestExtendToFromPivot (ui/list_choice_test.go): 1.0 lost the way for an app's keys to extend the choice from the pivot; ListElement.ExtendTo
+- TestListEndShowsTheEnd (ui/list_test.go): regression fixed → TestListEndShowsTheEnd (ui/list_place_test.go): End or a ScrollState past the end stopped short of the end when the rows there were taller than estimated
+- TestListJustifyEnd (ui/list_test.go): regression fixed → TestListJustifyEnd (ui/list_place_test.go): Justify End/Center was ignored for rows not filling the list
+- TestListKeepsPlaceWhenBuiltAnew (ui/list_test.go): regression fixed → TestListKeepsPlaceWhenBuiltAnew (ui/list_place_test.go): a ScrollState brought a list of varied heights, built anew, back to another row
+- TestListRowsShowBelowThePinnedHeader (ui/list_test.go): regression fixed → TestListRowsShowBelowThePinnedHeader (ui/list_sticky_test.go): ScrollTo and moving the choice up put the row under its section's pinned header
+- TestListScrollAndRowsAboveInOneFrame (ui/list_test.go): regression fixed → TestListScrollAndRowsAboveInOneFrame (ui/list_place_test.go): rows coming above in the frame the wheel scrolls threw the view away
+- TestListScrollBarDragFollowsThePointerAsEstimatesChange (ui/list_test.go): regression fixed → TestListScrollBarDragFollowsThePointerAsEstimatesChange (ui/list_place_test.go): the thumb dragged ran away from the pointer as rows were measured
+- TestListScrollsByTheStepIntoRowsNotMeasured (ui/list_test.go): regression fixed → TestListScrollsByTheStepIntoRowsNotMeasured (ui/list_place_test.go): scrolling up into rows not measured jumped by their estimates
+- TestRightClickAfterRowsChanged (ui/list_test.go): regression fixed → TestRightClickAfterRowsChanged (ui/list_menu_test.go): a click or right-click between an items change and the frame chose the item now at the row's old index, and opened the menu for a row gone
+- TestListViewSeesWhereItIs (ui/list_test.go): renamed → TestListAtEndShowsInTheSameFrame (ui/list_follow_test.go)
+- TestListKeys (ui/list_test.go): renamed → TestListKeepsPlaceAsRowsComeAbove (ui/list_test.go)
+- TestMenuKeepsSelection (ui/list_test.go): renamed → TestListRightClickChooses (ui/collections_menu_test.go)
+- TestRightClickChoiceIsChanged (ui/list_test.go): renamed → TestListRightClickChooses (ui/collections_menu_test.go)
+- TestRightClickChoosesRowOutsideSelection (ui/list_test.go): renamed → TestListRightClickChooses (ui/collections_menu_test.go)
+- TestRightClickSingleChoiceKeepsChoice (ui/list_test.go): renamed → TestListRightClickChoosingOne (ui/collections_menu_test.go)
+- TestListStickyHeadersSkipTheChoice (ui/list_test.go): renamed → TestListStickyHeaders (ui/list_follow_test.go)
+- TestListKeepAccent (ui/list_unfocused_test.go): regression fixed → TestListKeepAccent (ui/list_focus_look_test.go): KeepAccent was never ported, so a list under a search field went gray; ListElement.KeepAccent is back
+- TestListSelectionGraysWithoutFocus (ui/list_unfocused_test.go): ported → TestListSelectionGraysWithoutFocus (ui/list_focus_look_test.go)
+- TestTableCellsGrayWithoutFocus (ui/list_unfocused_test.go): ported → TestTableCellsGrayWithoutFocus (ui/list_focus_look_test.go)
+- TestTableRowsAndOutlineGrayWithoutFocus (ui/list_unfocused_test.go): ported → TestTableRowsAndOutlineGrayWithoutFocus (ui/list_focus_look_test.go)
+- TestListAccentFollowsFocusWithin (ui/list_unfocused_test.go): regression fixed → TestListAccentFollowsFocusWithin (ui/list_focus_look_test.go): the accent went gray while the focus was in a row's field or a menu opened from a row
+- TestListAccentWithContextMenu (ui/list_unfocused_test.go): regression fixed → TestListAccentWithContextMenu (ui/list_focus_look_test.go): a row's context menu and its submenu taking the focus turned the list's choice gray
+- TestListBoxSemantics (ui/listbox_test.go): ported → TestListBoxBuiltByHand (ui/list_listbox_test.go): the hand-built list box with an active descendant; its SelectBase and ComboboxBase parts are TestSelectBase's and TestComboboxBase's (SelectBase's options take the focus in 1.0, porting.md)
+- TestOutlineRowAllocs (ui/outline_test.go): dropped: components run once (retained-ui.md), rows are not rebuilt per frame; per-row cost is TestTreeExpandBudget's
+- TestSelectionStamp (ui/outline_test.go): dropped: ui.Selection and its stamp are replaced by the typed *ui.Set (docs/ui/migration.md)
+- TestOutlineBuildsWhatShows (ui/outline_test.go): ported → TestOutlineBuildsWhatShows (ui/outline_test.go)
+- TestOutlineExpandsForAssistiveTechnology (ui/outline_test.go): ported → TestOutlineExpandsForAssistiveTechnology (ui/outline_test.go)
+- TestOutlineGeneration (ui/outline_test.go): ported → TestOutlineGeneration (ui/outline_test.go)
+- TestOutlineKeepsRows (ui/outline_test.go): ported → TestOutlineKeepsRows (ui/outline_test.go)
+- TestOutlineSelectionColors (ui/outline_test.go): ported → TestOutlineSelectionColors (ui/outline_test.go)
+- TestOutlineWithoutGenerationFollowsChildren (ui/outline_test.go): ported → TestOutlineWithoutGenerationFollowsChildren (ui/outline_test.go)
+- TestOutline (ui/outline_test.go): regression fixed → TestTreeExpandAll (ui/outline_test.go): an item whose children are empty but not nil (an empty folder) was not expandable
+- TestOutlineIndent (ui/outline_test.go): renamed → TestTreeIndent (ui/outline_test.go)
+- TestRowClickOutsideARowPanicsInTester (ui/rowclick_test.go): dropped: RowClicked/RowDoubleClicked are gone (docs/ui/migration.md); handlers on the row's element have no outside-a-row case
+- TestRowClickOutsideARowWarnsOnce (ui/rowclick_test.go): dropped: RowClicked/RowDoubleClicked are gone (docs/ui/migration.md); handlers on the row's element have no outside-a-row case
+- TestCellSeesRowDoubleClick (ui/rowclick_test.go): ported → TestCellSeesRowDoubleClick (ui/rowclick_test.go)
+- TestRowClicked (ui/rowclick_test.go): ported → TestRowClicked (ui/rowclick_test.go)
+- TestRowClickedDoubleInOneFrame (ui/rowclick_test.go): ported → TestRowClickedDoubleInOneFrame (ui/rowclick_test.go)
+- TestRowClickedWithoutChoosing (ui/rowclick_test.go): ported → TestRowClickedWithoutChoosing (ui/rowclick_test.go)
+- TestRowDoubleClickEditorKeepsFocus (ui/rowclick_test.go): ported → TestRowDoubleClickEditorKeepsFocus (ui/rowclick_test.go)
+- TestRowClickedTableAndAccess (ui/rowclick_test.go): regression fixed → TestRowClickedTableAndAccess (ui/rowclick_test.go): assistive technology focusing a row did not choose it
+- TestButtonClickStillWaitsForRelease (ui/selection_press_test.go): ported → TestButtonClickStillWaitsForRelease (ui/selection_test.go)
+- TestPressedInsideLeavesThePress (ui/selection_press_test.go): ported → TestPressedInsideLeavesThePress (ui/selection_test.go)
+- TestPressedSelectionRebuildsBeforePaint (ui/selection_press_test.go): ported → TestPressedSelectionRebuildsBeforePaint (ui/selection_test.go)
+- TestSelectionOfAnotherKeyPanics (ui/selection_test.go): dropped: ui.Selection is replaced by the typed *ui.Set, whose key type the compiler checks (docs/ui/migration.md)
+- TestClickModifiers (ui/selection_test.go): ported → TestClickModifiers (ui/selection_test.go)
+- TestListArrowsAfterRowsRemoved (ui/selection_test.go): ported → TestListArrowsAfterRowsRemoved (ui/selection_test.go)
+- TestListChoosesSeveral (ui/selection_test.go): ported → TestListChoosesSeveral (ui/selection_test.go)
+- TestListExtendsTheChoiceWithTheKeys (ui/selection_test.go): ported → TestListExtendsTheChoiceWithTheKeys (ui/selection_test.go)
+- TestListMovesWithoutChoosing (ui/selection_test.go): ported → TestListMovesWithoutChoosing (ui/selection_test.go)
+- TestListPageKeys (ui/selection_test.go): ported → TestListPageKeys (ui/selection_test.go)
+- TestListTypeRightAfterAClick (ui/selection_test.go): ported → TestListTypeRightAfterAClick (ui/selection_test.go)
+- TestAccessibilityOfListsChoosingSeveral (ui/selection_test.go): regression fixed → TestAccessibilityOfListsChoosingSeveral (ui/selection_test.go): assistive technology's focus stayed on the list, not on the row the keys move from
+- TestListChoiceOfSeveralFollowsItsItems (ui/selection_test.go): regression fixed → TestListChoiceOfSeveralFollowsItsItems (ui/selection_test.go): Shift's pivot was an index and did not follow its item as items were inserted
+- TestListKeepOffset (ui/selection_test.go): regression fixed → TestListKeepOffset (ui/selection_test.go): after a re-sort Shift chose from the pivot's old index, not its item; the KeepOffset half restored with `.KeepOffset(v)` (#3148)
+- TestListTypeToChooseLeavesShortcuts (ui/selection_test.go): regression fixed → TestListTypeToChooseLeavesShortcuts (ui/selection_test.go): type-to-choose took letters a window Shortcut owns, and a space did not continue what was typed
+- TestTableChoosesSeveral (ui/selection_test.go): regression fixed → TestTableChoosesSeveral (ui/selection_test.go): Table.SelectMany did not mark the table node multiselectable for assistive technology
+- TestStickyReveal (ui/sticky_test.go): ported → TestStickyReveal (ui/list_sticky_test.go)
+- TestEnterOnAButtonInARow (ui/table_keys_test.go): ported → TestEnterOnAButtonInARow (ui/table_keys_test.go)
+- TestSortableHeaderByKeyboard (ui/table_keys_test.go): renamed → TestTableSortableHeaderByKeyboard (ui/table_test.go), Enter on the rows and Tab out ported → TestSortableHeaderByKeyboardLeaves (ui/table_keys_test.go), in 1.0's Tab order (headers, then rows)
+- TestEditableTextInTable (ui/table_test.go): ported → TestEditableTextInTable (ui/table_more_test.go)
+- TestEditableTextKeepsItsClickAlone (ui/table_test.go): ported → TestEditableTextKeepsItsClickAlone (ui/editable_test.go)
+- TestTableCellMenu (ui/table_test.go): ported → TestTableCellMenu (ui/table_more_test.go)
+- TestTableReadsTheFocusOnlyForVirtualColumns (ui/table_test.go): ported → TestTableFocusInCellsCostsNothing (ui/table_more_test.go)
+- TestTableFrozenArrangeAndGeometry (ui/table_test.go): ported → TestTableFrozenArrangeAndGeometry (ui/table_more_test.go)
+- TestFrozenStyleTakesTheRowsStartCorners (ui/table_test.go): ported → TestTableFrozenCoversWhatScrolls (ui/table_more_test.go)
+- TestTableFrozenHeaderHoveredIsOpaque (ui/table_test.go): ported → TestTableFrozenCoversWhatScrolls (ui/table_more_test.go)
+- TestTableFrozenHeaderFollowsThePointer (ui/table_test.go): ported → TestTableFrozenHeaderFollowsThePointer (ui/table_more_test.go)
+- TestTableHeaderMenu (ui/table_test.go): ported → TestTableHeaderMenu (ui/table_more_test.go)
+- TestTableHeaderMenuPastTheColumns (ui/table_test.go): ported → TestTableHeaderMenuPastTheColumns (ui/table_more_test.go)
+- TestTableVirtualColumnsGapsKeepTheirKeys (ui/table_test.go): ported → TestTableVirtualColumnsKeepTheCellsInView (ui/table_more_test.go)
+- TestTableVirtualColumnsKeepTheCursorColumn (ui/table_test.go): ported → TestTableVirtualColumnsKeepTheCursorColumn (ui/table_more_test.go)
+- TestTableVirtualColumnsKeepTheDragColumn (ui/table_test.go): ported → TestTableVirtualColumnsKeepTheDragColumn (ui/table_more_test.go)
+- TestTableVirtualColumnsKeepTheFocusedColumn (ui/table_test.go): ported → TestTableVirtualColumnsKeepTheFocusedColumn (ui/table_more_test.go)
+- TestTableVirtualColumnsKeepTheFocusedUntitledColumn (ui/table_test.go): ported → TestTableVirtualColumnsKeepTheFocusedUntitledColumn (ui/table_more_test.go)
+- TestTableVirtualColumnsRightToLeft (ui/table_test.go): ported → TestTableVirtualColumnsRightToLeft (ui/table_more_test.go)
+- TestCellSelectRevealsColumnsRightToLeftFrozen (ui/table_test.go): regression fixed → TestCellSelectRevealsColumnsFrozen (ui/table_more_test.go): the cursor's column scrolled under the frozen ones was not scrolled out from under them
+- TestEditableTextLeavesClicksToItsContainer (ui/table_test.go): regression fixed → TestEditableTextLeavesClicksToItsContainer (ui/editable_test.go): the double click editing the text was a second click of its card too
+- TestTableSortFollowsSortBy (ui/table_test.go): regression fixed → TestTableSortFollowsSortBy (ui/table_more_test.go): Sort did not follow SortBy set by the app
+- TestTableFrozenHitTest (ui/table_test.go): renamed → TestCellSelectFrozen (ui/cellselect_test.go)
+- TestTableFrozenRevealsCursor (ui/table_test.go): renamed → TestCellSelectFrozen (ui/cellselect_test.go)
+- TestTableColumnsChanged (ui/table_test.go): renamed → TestTableColumnsSaved (ui/table_test.go), with regression fixed → TestTableColumnsSavedOncePerGesture (ui/table_more_test.go): a click on a header's edge that moved nothing saved the columns
+- TestFrozenStyleIsOpaque (ui/table_test.go): renamed → TestTableFrozenColumns (ui/table_test.go), with the pixels ported → TestTableFrozenCoversWhatScrolls (ui/table_more_test.go)
+- TestTableVirtualColumnsBuildsAllHeaders (ui/table_test.go): renamed → TestTableVirtualColumnsAccess (ui/table_test.go)
+- TestTableVirtualColumnsBuildsThoseInView (ui/table_test.go): renamed → TestTableVirtualColumnsMakesThoseInView (ui/table_test.go)
+- TestTableWithoutVirtualOrFrozenIsUnchanged (ui/table_test.go): renamed → TestTableVirtualColumnsMakesThoseInView, TestTableScrollsSideways (ui/table_test.go)
+- TestTreeBase (ui/treebase_test.go): ported → TestTreeBase (ui/treebase_test.go)
+- TestTreeKeys (ui/treebase_test.go): ported → TestTreeKeys (ui/treebase_test.go)
+- TestOutlinePrefix (ui/treebase_test.go): regression fixed → TestOutlinePrefix (ui/treebase_test.go): Prefix rows kept the list's gap (Style.With ignores Gap 0); an empty folder had no arrow

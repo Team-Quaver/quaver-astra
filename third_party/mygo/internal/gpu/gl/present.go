@@ -12,8 +12,8 @@ import (
 var errNoContext = errors.New("gl: no current context")
 
 // Presenter shows frames drawn in memory in the bound framebuffer: what a
-// GtkGLArea shows when its content draws on the CPU after all, as when the
-// GL renderer fails. GTK shows only what OpenGL draws into a GtkGLArea.
+// surface drawing with GL shows when its content draws on the CPU after
+// all, as when the GL renderer fails.
 type Presenter struct {
 	context uintptr
 	tex, fb uint32
@@ -28,17 +28,13 @@ func (p *Presenter) Present(pix []byte, stride, width, height int) error {
 	if err := load(); err != nil {
 		return err
 	}
-	c := currentContext()
-	if currentGDKContext != nil && c == 0 {
-		return errors.New("gl: no current OpenGL context")
-	}
 	if width <= 0 || height <= 0 || len(pix) < stride*(height-1)+4*width {
 		return nil
 	}
 	if !hasContext() {
 		return errNoContext
 	}
-	if c != p.context {
+	if c := currentContext(); c != p.context {
 		// A new context: the old one took the texture with it.
 		p.context, p.tex, p.fb, p.w, p.h = c, 0, 0, 0, 0
 	}

@@ -1,294 +1,247 @@
 package ui
 
 import (
-	"fmt"
-	"image"
-	"image/color"
-	"math"
+	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/style"
 )
 
+func isBlue(r, g, b uint8) bool { return b > 200 && r < 80 && g < 80 }
+
 func TestRichText(t *testing.T) {
-	red, blue := RGB(255, 0, 0), RGB(0, 0, 255)
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Padding(10).Gap(10).AlignItems(Start).Children(func() {
-			coreRichText(c, Span{Text: "plain "}, Span{Text: "RED", Color: red, Size: 30, Weight: 700}).Label("rich")
-			coreRichText(c, Span{Text: "under", Underline: true, Color: blue}, Span{Text: " over"}).Label("lined")
-			coreText(c, "plain RED").Label("text")
+	red, blue := style.RGB(255, 0, 0), style.RGB(0, 0, 255)
+	tt := NewTester(func() {
+		Column().Style(style.Padding(10), style.Gap(10), style.Align(style.Start)).Children(func() {
+			RichText(func() {
+				Text("plain ")
+				Text("RED").Style(style.TextColor(red), style.FontSize(30), style.FontWeight(style.Bold))
+			}).Label("rich")
+			Spans([]Span{{Text: "under", Style: style.Of(style.Underline(true), style.TextColor(blue))}, {Text: " over"}}).Label("lined")
+			Text("plain RED").Label("text")
 		})
 	}, 400, 200)
-	rich, _ := tt.Find("rich")
-	lined, _ := tt.Find("lined")
-	plain, _ := tt.Find("text")
+	rich, lined, plain := box(t, tt, "rich"), box(t, tt, "lined"), box(t, tt, "text")
 	if rich.H < plain.H*1.5 {
 		t.Errorf("a span of size 30 leaves the text %v high, plain text %v", rich.H, plain.H)
 	}
-	img := tt.Image()
-	count := func(r Rect, match func(r, g, b uint8) bool) (n, widest int) {
-		box := image.Rect(int(r.X), int(r.Y), int(r.X+r.W), int(r.Y+r.H))
-		for y := box.Min.Y; y < box.Max.Y; y++ {
-			row := 0
-			for x := box.Min.X; x < box.Max.X; x++ {
-				if c := img.RGBAAt(x, y); match(c.R, c.G, c.B) {
-					n++
-					row++
-				}
-			}
-			widest = max(widest, row)
-		}
-		return n, widest
+	if !tt.HasText("plain RED") {
+		t.Errorf("texts %q", shownTexts(tt))
 	}
-	isRed := func(r, g, b uint8) bool { return r > 200 && g < 80 && b < 80 }
-	isBlue := func(r, g, b uint8) bool { return tinted(color.RGBA{r, g, b, 255}, blue) }
-	if n, _ := count(rich, isRed); n < 30 {
+	img := tt.Image()
+	if n, _ := countPixels(img, rich, 1, isRed); n < 30 {
 		t.Errorf("%d red pixels in the red span", n)
 	}
-	if n, _ := count(plain, isRed); n != 0 {
+	if n, _ := countPixels(img, plain, 1, isRed); n != 0 {
 		t.Errorf("%d red pixels in plain text", n)
 	}
 	// The underline is a row of blue under the first word alone.
-	_, widest := count(lined, isBlue)
+	_, widest := countPixels(img, lined, 1, isBlue)
 	if float32(widest) < lined.W*0.4 || float32(widest) > lined.W*0.8 {
 		t.Errorf("the widest row of blue is %d pixels of %v", widest, lined.W)
 	}
 }
 
-// TestMeasureTextAgain checks that measuring spans measured before
-// allocates nothing, and that other spans measure anew.
-func TestMeasureTextAgain(t *testing.T) {
-	tt := coreNewTester(func(c *context) {}, 100, 100)
-	c := &tt.rt.c
-	short, _ := c.MeasureText(0, Span{Text: "000"})
-	long, _ := c.MeasureText(0, Span{Text: "000000"})
-	bold, _ := c.MeasureText(0, Span{Text: "000", Weight: 800, Size: 30})
-	if again, _ := c.MeasureText(0, Span{Text: "000"}); again != short || long <= short || bold <= short {
-		t.Errorf("widths %v, %v, %v, then %v", short, long, bold, again)
-	}
-	if n := allocsPerRun(t, 20, func() { c.MeasureText(0, Span{Text: "000"}, Span{Text: "1", Weight: 700}) }); n != 0 {
-		t.Errorf("measuring the same spans allocates %v times", n)
+// TestRichTextFollowsSpans changes the style of a run of a RichText
+// through a signal: the text shapes anew.
+func TestRichTextFollowsSpans(t *testing.T) {
+	big := NewSignal(false)
+	tt := NewTester(func() {
+		RichText(func() {
+			Text("a ")
+			Text("word").Style(style.Dynamic(func() style.Attr {
+				if big.Get() {
+					return style.FontSize(40)
+				}
+				return style.Attr{}
+			}))
+		}).Label("text")
+	}, 400, 200)
+	h := box(t, tt, "text").H
+	big.Set(true)
+	tt.Frame()
+	if h2 := box(t, tt, "text").H; h2 < h*2 {
+		t.Errorf("a span of size 40 leaves the text %v high, from %v", h2, h)
 	}
 }
 
-// TestSpanNoLetterSpacing checks that a span, or an inline element, can
-// take no letter spacing within tracked text, as CSS's letter-spacing: 0
-// on an inline box: the number of a tracked label.
-func TestSpanNoLetterSpacing(t *testing.T) {
-	var para *node
-	b := boxes(t, func(c *context) {
-		coreColumn(c).AlignItems(Start).Children(func() {
-			coreRichText(c, Span{Text: "LABEL "}, Span{Text: "4200"}).Label("plain")
-			coreRichText(c, Span{Text: "LABEL "}, Span{Text: "4200"}).LetterSpacing(3).Label("tracked")
-			coreRichText(c, Span{Text: "LABEL "}, Span{Text: "4200", NoLetterSpacing: true}).LetterSpacing(3).Label("span")
-			para = coreRichText(c, Span{Text: "LABEL "}).LetterSpacing(3).Label("inline").Children(func() {
-				coreText(c, "4200").LetterSpacing(0)
-			})
-			coreRichText(c, Span{Text: "LABEL "}).LetterSpacing(3).Label("nested").Children(func() {
-				coreRichText(c).LetterSpacing(0).Children(func() { coreText(c, "4200") })
-			})
-			// A span's own spacing wins over that of the element around it.
-			coreRichText(c, Span{Text: "LABEL "}).Label("over").Children(func() {
-				coreRichText(c, Span{Text: "4200", LetterSpacing: 3}).LetterSpacing(0)
-			})
+func TestRichTextLinks(t *testing.T) {
+	clicked := 0
+	tt := NewTester(func() {
+		Column().Style(style.Padding(10), style.Align(style.Start)).Children(func() {
+			RichText(func() {
+				Text("Read ")
+				Link("the guide", "https://example.com/guide")
+				Text(" or ")
+				Text("this").OnClick(func() { clicked++ })
+			}).Label("para")
 		})
-	}, 600, 400, "plain", "tracked", "span", "inline", "nested", "over")
-	plain, tracked, span := b["plain"].W, b["tracked"].W, b["span"].W
-	// Three DIPs after each of the four digits, or of three of them.
-	if d := tracked - span; d < 3*3-0.5 || d > 3*4+0.5 {
-		t.Errorf("tracked text is %v wide, %v with the number untracked", tracked, span)
+	}, 400, 100)
+	id := tt.find("para")
+	tn := tt.e.ext[id].widget.(*textNode)
+	lay, l, top := tn.layout()
+	r := box(t, tt, "para")
+	at := func(i int) Point {
+		x, y, h := lay.Caret(i)
+		return Point{r.X + l + x + 2, r.Y + top + y + h/2}
 	}
-	if span <= plain {
-		t.Errorf("the label untracked but its number is %v wide, untracked %v", span, plain)
+	// Plain text clicked opens nothing.
+	tt.ClickAt(at(1))
+	if len(tt.OpenedURLs()) != 0 || clicked != 0 {
+		t.Errorf("a click on plain text opened %v, clicked %d", tt.OpenedURLs(), clicked)
 	}
-	for _, name := range []string{"inline", "nested"} {
-		if b[name].W != span {
-			t.Errorf("%s: %v wide, the span untracked %v", name, b[name].W, span)
-		}
+	tt.MoveTo(at(7))
+	if tn.hover != 1 || tt.h.cursor != style.CursorPointer {
+		t.Errorf("over the link: hover %d, cursor %v", tn.hover, tt.h.cursor)
 	}
-	if b["over"].W <= plain {
-		t.Errorf("a span's own spacing within no spacing is %v wide, plain %v", b["over"].W, plain)
+	tt.ClickAt(at(7))
+	if got := tt.OpenedURLs(); len(got) != 1 || got[0] != "https://example.com/guide" {
+		t.Errorf("the link opened %v", got)
 	}
-	if s := para.spans[1]; !s.NoLetterSpacing || s.LetterSpacing != 0 {
-		t.Errorf("the inline element's span %+v", s)
+	tt.ClickAt(at(len("Read the guide or ") + 1))
+	if clicked != 1 {
+		t.Errorf("the run with OnClick ran %d times", clicked)
+	}
+	tt.MoveTo(at(1))
+	if tn.hover != -1 || tt.h.cursor == style.CursorPointer {
+		t.Errorf("off the link: hover %d, cursor %v", tn.hover, tt.h.cursor)
+	}
+	// A press on the link and a release off it opens nothing.
+	tt.Drag(at(7), at(1))
+	if len(tt.OpenedURLs()) != 1 {
+		t.Errorf("a drag off the link opened %v", tt.OpenedURLs())
 	}
 }
 
-// TestSpanPadding checks the padding of a span's background, as CSS
-// pads an inline box: PaddingX takes room in the line, PaddingY only
-// paints, and each line's piece of a span gets both, as
-// box-decoration-break: clone.
-func TestSpanPadding(t *testing.T) {
-	red := RGB(255, 0, 0)
-	const px, py = 6, 3
-	chip := Span{Text: "Ctrl K", Background: red, PaddingX: px, PaddingY: py}
-	var padded, wrapped *node
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Padding(10).Gap(20).AlignItems(Start).Children(func() {
-			coreRichText(c, Span{Text: "See "}, Span{Text: "Ctrl K"}, Span{Text: " now"}).Label("plain")
-			padded = coreRichText(c, Span{Text: "See "}, chip, Span{Text: " now"}).Label("padded")
-			wrapped = coreRichText(c, Span{Text: "See "}, Span{Text: "Ctrl K now", Background: red, PaddingX: px, PaddingY: py}).Width(70)
+// TestRichTextHoverRepaintsOnly checks that the pointer moving over a link
+// repaints the text, and lays out nothing.
+func TestRichTextHoverRepaintsOnly(t *testing.T) {
+	tt := NewTester(func() {
+		Column().Style(style.Align(style.Start)).Children(func() {
+			RichText(func() {
+				Text("a ")
+				Link("link", "https://example.com")
+			}).Label("para")
 		})
-	}, 300, 200)
-	plain, _ := tt.Find("plain")
-	chipped, _ := tt.Find("padded")
-	if d := chipped.W - plain.W; d < 2*px-0.01 || d > 2*px+0.01 {
-		t.Errorf("padding of %v widens the text by %v", px, d)
-	}
-	if chipped.H != plain.H {
-		t.Errorf("vertical padding makes the text %v high, %v without", chipped.H, plain.H)
-	}
-	img := tt.Image()
-	isRed := func(x, y int) bool { c := img.RGBAAt(x, y); return c.R > 200 && c.G < 60 && c.B < 60 }
-	// The background of each line's piece of the span, runes a to b: the
-	// glyphs' extent, PaddingX to the sides, on the row of their middle,
-	// and their height, PaddingY above and below, for a span on one line.
-	check := func(name string, e *node, a, b int) {
-		t.Helper()
-		ox, oy := e.x+e.contentX(), e.y+e.contentY()
-		pieces := 0
-		for li, line := range e.tl.Lines {
-			x0, x1, size := float32(math.MaxFloat32), float32(-math.MaxFloat32), float32(0)
-			for _, g := range line.Glyphs {
-				if g.Cluster >= a && g.Cluster < b {
-					x0, x1, size = min(x0, g.X), max(x1, g.X+g.Advance), g.Size
-				}
-			}
-			if size == 0 {
-				continue
-			}
-			pieces++
-			row := int(oy + line.Baseline - size*0.3)
-			left, right := -1, -1
-			for x := 0; x < img.Bounds().Dx(); x++ {
-				if isRed(x, row) {
-					if left < 0 {
-						left = x
-					}
-					right = x + 1
-				}
-			}
-			if want := int(math.Round(float64(ox + x0 - px))); left < want-1 || left > want+1 {
-				t.Errorf("%s, line %d: red from x %d, want %d", name, li, left, want)
-			}
-			if want := int(math.Round(float64(ox + x1 + px))); right < want-1 || right > want+1 {
-				t.Errorf("%s, line %d: red to x %d, want %d", name, li, right, want)
-			}
-			if len(e.tl.Lines) > 1 {
-				continue
-			}
-			col := int(ox + (x0+x1)/2)
-			top, bottom := -1, -1
-			for y := int(oy+line.Y) - 2*py; y < int(oy+line.Y+line.Height)+2*py; y++ {
-				if isRed(col, y) {
-					if top < 0 {
-						top = y
-					}
-					bottom = y + 1
-				}
-			}
-			if want := int(math.Round(float64(oy + line.Baseline - size*0.98 - py))); top < want-1 || top > want+1 {
-				t.Errorf("%s: red from y %d, want %d", name, top, want)
-			}
-			if want := int(math.Round(float64(oy + line.Baseline + size*0.34 + py))); bottom < want-1 || bottom > want+1 {
-				t.Errorf("%s: red to y %d, want %d", name, bottom, want)
-			}
-		}
-		if want := len(e.tl.Lines); pieces != want {
-			t.Errorf("%s: %d pieces of the span on %d lines", name, pieces, want)
-		}
-	}
-	check("padded", padded, 4, 10)
-	if len(wrapped.tl.Lines) < 2 {
-		t.Fatalf("the wrapped span takes %d lines", len(wrapped.tl.Lines))
-	}
-	check("wrapped", wrapped, 4, 14)
-	for i, line := range wrapped.tl.Lines {
-		if line.Width > 70+0.01 {
-			t.Errorf("line %d of the wrapped span is %v wide, past 70", i, line.Width)
-		}
+	}, 400, 100)
+	r := box(t, tt, "para")
+	before := tt.Stats()
+	tt.MoveTo(Point{r.X + r.W - 4, r.Y + r.H/2})
+	d := diff(tt.Stats(), before)
+	if d.Measured != 0 || d.Shaped != 0 || d.Painted > 3 {
+		t.Errorf("hovering a link: %+v", d)
 	}
 }
 
-// richLines draws shown of its lines from line from through
-// Painter.RichText, each two spans filled into the one slice, as a view
-// reusing its scratch does: line i's second span is red, or blue for odd
-// i, swapped by swap.
-type richLines struct {
-	texts       []string
-	scratch     []Span
-	from, shown int
-	swap        bool
-}
-
-// richLineStep is how far apart richLines draws its lines, in DIPs: more
-// than a line of the default font is high on any system, so that no
-// line's glyphs reach into the next's band.
-const richLineStep = 32
-
-func newRichLines(n int) *richLines {
-	rl := &richLines{shown: n}
-	for i := range n {
-		rl.texts = append(rl.texts, fmt.Sprintf("line %d: ", i), fmt.Sprintf("value %d", i*7))
-	}
-	return rl
-}
-
-func (rl *richLines) color(i int) Color {
-	if (i%2 == 0) != rl.swap {
-		return RGB(255, 0, 0)
-	}
-	return RGB(0, 0, 255)
-}
-
-func (rl *richLines) view(c *context) {
-	coreBox(c).Fill().Draw(func(p *Painter, r Rect) {
-		lines := len(rl.texts) / 2
-		for k := range rl.shown {
-			i := (rl.from + k) % lines
-			// Both spans in the line's color, a primary one: the fringes of
-			// text in the theme's, which subpixel antialiasing tints, could
-			// pass for the other line color.
-			rl.scratch = append(rl.scratch[:0], Span{Text: rl.texts[2*i], Color: rl.color(i)}, Span{Text: rl.texts[2*i+1], Color: rl.color(i), Weight: 700})
-			p.RichText(0, float32(k)*richLineStep, 0, rl.scratch...)
-		}
-	})
-}
-
-// A view drawing many rich texts through Painter.RichText lays out and
-// encodes their spans once, not every frame, and draws each line with its
-// own spans, though it fills them all into one slice (#1976).
-func TestPainterRichTextKeepsSpans(t *testing.T) {
-	const lines = 40
-	rl := newRichLines(lines)
-	tt := coreNewTester(rl.view, 300, lines*richLineStep)
-	check := func(when string) {
-		t.Helper()
-		img := tt.Image()
-		for i := range lines {
-			want := rl.color(i)
-			found, wrong := false, false
-			for y := i * richLineStep; y < (i+1)*richLineStep; y++ {
-				for x := range 300 {
-					c := img.RGBAAt(x, y)
-					red, blue := c.R > 200 && c.B < 80, c.B > 200 && c.R < 80
-					found = found || want.R == 255 && red || want.B == 255 && blue
-					wrong = wrong || want.R == 255 && blue || want.B == 255 && red
-				}
+func TestTextColorRepaints(t *testing.T) {
+	red := NewSignal(false)
+	tt := NewTester(func() {
+		Text("hello").Style(style.Dynamic(func() style.Attr {
+			if red.Get() {
+				return style.TextColor(style.RGB(255, 0, 0))
 			}
-			if !found || wrong {
-				t.Fatalf("%s: line %d drawn without its color %v (found %v, other color %v)", when, i, want, found, wrong)
-			}
-		}
-	}
+			return style.TextColor(style.RGB(0, 0, 255))
+		}))
+	}, 100, 40)
+	red.Set(true)
+	before := tt.Stats()
 	tt.Frame()
-	check("first frame")
-	tt.Frame()
-	check("steady frame")
-	if n := allocsPerRun(t, 20, tt.Frame); n > 2 {
-		t.Errorf("a steady frame of %d rich texts allocates %.0f times", lines, n)
+	if g := tt.scene().Glyphs[0].Color; g.R != 255 || g.B != 0 {
+		t.Errorf("the text is %v after its color changed to red", g)
 	}
-	rl.swap = true
-	tt.Frame()
-	check("swapped colors")
-	tt.Frame()
-	check("swapped colors, steady")
+	if d := diff(tt.Stats(), before); d.Shaped != 0 || d.Measured != 0 {
+		t.Errorf("a new color shaped %d and measured %d", d.Shaped, d.Measured)
+	}
+}
+
+func TestLink(t *testing.T) {
+	clicked := false
+	tt := NewTester(func() {
+		Column().Style(style.Align(style.Start), style.Gap(8)).Children(func() {
+			Link("Docs", "https://example.com/docs")
+			Link("Undo", "").OnClick(func() { clicked = true })
+		})
+	}, 300, 100)
+	tt.Click("Docs")
+	if got := tt.OpenedURLs(); len(got) != 1 || got[0] != "https://example.com/docs" {
+		t.Errorf("opened %v", got)
+	}
+	tt.Focus("Undo")
+	tt.Key(0, KeyEnter)
+	if !clicked {
+		t.Error("Enter on a link with OnClick did nothing")
+	}
+	// Underlined while hovered.
+	tt.SetScale(2)
+	tt.MoveTo(Point{290, 90})
+	r := box(t, tt, "Docs")
+	accent := tt.e.theme.Accent
+	isAccent := func(r, g, b uint8) bool {
+		return absDiff(r, accent.R) < 40 && absDiff(g, accent.G) < 40 && absDiff(b, accent.B) < 40
+	}
+	_, before := countPixels(tt.Image(), r, 2, isAccent)
+	tt.Hover("Docs")
+	_, after := countPixels(tt.Image(), r, 2, isAccent)
+	if float32(after) < r.W*2*0.9 || after <= before {
+		t.Errorf("the widest row of the accent is %d pixels hovered, %d not, of %v", after, before, r.W*2)
+	}
+}
+
+func TestSelectableText(t *testing.T) {
+	const first = "The first paragraph is long enough to wrap onto lines of its own.\n"
+	const s = first + "Second.\nThird one."
+	tt := NewTester(func() {
+		Column().Style(style.Width(160)).Children(func() {
+			Text(s).Selectable()
+			TextInput(NewSignal("")).Label("other")
+		})
+	}, 300, 400)
+	id := tt.find(s)
+	tn := tt.e.ext[id].widget.(*textNode)
+	lay, l, top := tn.layout()
+	r := box(t, tt, s)
+	at := func(i int) Point {
+		x, y, h := lay.Caret(i)
+		return Point{r.X + l + x + 1, r.Y + top + y + h/2}
+	}
+	i := strings.Index(first, "lines")
+	if lay.LineAt(i) == 0 {
+		t.Fatalf("%q did not wrap before %d", first, i)
+	}
+	tt.ClickCount(at(i), 3)
+	tt.Key(Cmd, KeyC)
+	if tt.Clipboard() != first {
+		t.Errorf("a triple click copied %q, want %q", tt.Clipboard(), first)
+	}
+	tt.ClickCount(at(i+1), 2)
+	tt.Key(Cmd, KeyC)
+	if tt.Clipboard() != "lines" {
+		t.Errorf("a double click copied %q", tt.Clipboard())
+	}
+	tt.Drag(at(len(first)), at(len(first)+6))
+	tt.Key(Cmd, KeyC)
+	if tt.Clipboard() != "Second" {
+		t.Errorf("a drag copied %q", tt.Clipboard())
+	}
+	tt.Key(Shift, KeyRight)
+	tt.Key(Cmd, KeyC)
+	if tt.Clipboard() != "Second." {
+		t.Errorf("Shift+Right made %q", tt.Clipboard())
+	}
+	tt.Key(Cmd, KeyA)
+	tt.Key(Cmd, KeyC)
+	if tt.Clipboard() != s {
+		t.Errorf("Cmd+A copied %q", tt.Clipboard())
+	}
+	// It shows the selection until another element takes the focus.
+	if tn.caret == tn.anchor {
+		t.Error("no selection")
+	}
+	tt.Click("other")
+	if tn.caret != tn.anchor {
+		t.Error("the selection stays as another element takes the focus")
+	}
+	if c := tt.e.style(id).Cursor; c != style.CursorText {
+		t.Errorf("cursor %v over selectable text", c)
+	}
 }

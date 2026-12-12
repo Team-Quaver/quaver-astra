@@ -1,0 +1,16 @@
+{
+  "mobile": {
+    "id": "audiocapture",
+    "ios": {
+      "sources": ["ios/*.swift"],
+      "class": "AudioCapturePlugin",
+      "frameworks": ["AVFoundation"],
+      "infoPlist": {"NSMicrophoneUsageDescription": "This app records audio."}
+    },
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "AudioCapturePlugin",
+      "permissions": ["RECORD_AUDIO"]
+    }
+  }
+}

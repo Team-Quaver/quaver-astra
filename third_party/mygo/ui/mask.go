@@ -4,163 +4,325 @@ import (
 	"encoding/binary"
 	"hash/maphash"
 	"math"
+	"slices"
 
+	"github.com/egoist/mygo/internal/raster"
 	"github.com/egoist/mygo/internal/scene"
 )
 
-// clipping is how an element clips and masks what it paints, itself and
-// what is inside it (ClipInset, MaskLinearGradient and the others, and
-// the layers of Masks), made the first time.
-type clipping struct {
-	// inset are the insets of the clip from the box, top, right, bottom
-	// and left, in DIPs or, with percent, in percent of the box's height
-	// and width; radius rounds its corners.
-	inset    [4]float32
-	percent  bool
-	radius   float32
-	insetSet bool
-	mask     maskKind
-	linear   LinearGradient
-	radial   RadialGradient
-	conic    ConicGradient
-	layers   []Mask
+// Mask is a layer of an element's mask (Element.Mask), as one image of
+// CSS's mask-image, with its mask-composite and its mask-origin and
+// mask-clip.
+type Mask struct {
+	// Image is what the layer masks by: the alpha of a LinearGradient,
+	// RadialGradient or ConicGradient across Box, whatever its colors. A
+	// gradient of one color, as LinearGradient{From: black, To: black},
+	// shows all of Box.
+	Image Gradient
+	// Composite is how the layer goes with those after it in the list,
+	// which are under it: MaskAdd, by default, shows what either shows.
+	// The last layer's is not used.
+	Composite MaskComposite
+	// Box is the box the image lies across, nothing of the layer showing
+	// outside it: the element's border box by default, or its padding box
+	// or its content box.
+	Box MaskBox
 }
 
-type maskKind uint8
+// MaskComposite is how a layer of a mask goes with the layers under it,
+// as CSS's mask-composite: each point shows as much as the result there.
+type MaskComposite uint8
 
 const (
-	maskNone maskKind = iota
-	maskLinear
-	maskRadial
-	maskConic
-	maskLayers
+	// MaskAdd shows the layer over those under it: what either shows.
+	MaskAdd MaskComposite = iota
+	// MaskSubtract shows the layer where those under it do not.
+	MaskSubtract
+	// MaskIntersect shows the layer where those under it show too.
+	MaskIntersect
+	// MaskExclude shows the layer and those under it where the other does
+	// not: what one of them shows, but not both.
+	MaskExclude
 )
 
-// clippings returns the element's clipping, made the first time.
-func (e *node) clippings() *clipping {
-	if e.clipping == nil {
-		e.clipping = &clipping{}
-	}
-	return e.clipping
-}
+// MaskBox is the box a layer of a mask lies across (Mask.Box), as CSS's
+// mask-origin and mask-clip.
+type MaskBox uint8
 
-// ClipInset clips the element and what is inside it, its background,
-// shadows, border and children, to its box inset by top, right, bottom and
-// left DIPs, with corners rounded by radius, as CSS's clip-path: inset()
-// does. A negative inset reaches beyond the box on that side, as a clip
-// along one axis that leaves a shadow whole along the other. The insets
-// may change every frame, as values an element animates do:
-//
-//	hidden := float32(100)
-//	if app.open {
-//		hidden = 0
-//	}
-//	card.ClipInsetPercent(0, card.AnimateTo("wipe", hidden, ui.Smooth), 0, 0, 0)
-//
-// What the clip hides takes no clicks.
-func (e *node) ClipInset(top, right, bottom, left, radius float32) *node {
-	k := e.clippings()
-	k.inset, k.percent, k.radius, k.insetSet = [4]float32{top, right, bottom, left}, false, max(radius, 0), true
-	return e
-}
+const (
+	// MaskBorderBox is the element's box, its border included.
+	MaskBorderBox MaskBox = iota
+	// MaskPaddingBox is the box inside its border.
+	MaskPaddingBox
+	// MaskContentBox is the box inside its border and padding.
+	MaskContentBox
+)
 
-// ClipInsetPercent is ClipInset with insets in percent of the box: top
-// and bottom of its height, right and left of its width, as CSS's inset()
-// takes percentages. An inset going from 100 to 0 wipes the element in
-// from the other side.
-func (e *node) ClipInsetPercent(top, right, bottom, left, radius float32) *node {
-	k := e.clippings()
-	k.inset, k.percent, k.radius, k.insetSet = [4]float32{top, right, bottom, left}, true, max(radius, 0), true
-	return e
-}
-
-// MaskLinearGradient masks the element and what is inside it by a linear
-// gradient across its box, as CSS's mask-image: linear-gradient() does:
-// each point shows as much as the gradient's alpha there, whatever its
-// colors, and nothing shows outside the box (or the inset of ClipInset).
-// A list whose rows fade out at its top and bottom edges:
+// Mask masks the element and what is inside it by layers of masks, the
+// first on top, each composited with those after it as its Composite
+// says, as CSS's mask-image with mask-composite does: each point shows as
+// much as the result's alpha there, and nothing shows outside the box (or
+// its s.ClipInset). No layers takes the mask off. A list whose rows
+// fade out at its top and bottom edges:
 //
-//	black := ui.RGB(0, 0, 0)
-//	fade := []ui.GradientStop{{ui.Transparent, 0}, {black, 0.1}, {black, 0.9}, {ui.Transparent, 1}}
-//	list.MaskLinearGradient(ui.LinearGradient{Angle: 180, Stops: fade})
+//	black := s.RGB(0, 0, 0)
+//	fade := ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+//		{Color: s.Transparent, At: 0}, {Color: black, At: 0.1},
+//		{Color: black, At: 0.9}, {Color: s.Transparent, At: 1},
+//	}}
+//	list.Mask(ui.Mask{Image: fade})
+//
+// A ring 1.5 DIPs wide, of a gradient, its middle cut out by a layer over
+// the content box:
+//
+//	solid := ui.LinearGradient{From: black, To: black}
+//	ring.Style(s.Radius(20), s.Padding(1.5), ui.GradientFill(rainbow)).Mask(
+//		ui.Mask{Image: solid, Box: ui.MaskContentBox, Composite: ui.MaskExclude},
+//		ui.Mask{Image: solid},
+//	)
 //
 // Each thing drawn is masked on its own, rather than the element drawn
 // into a layer first, as Opacity fades a group: where the mask lets a
-// part through, a row's background shows what is under it too.
-func (e *node) MaskLinearGradient(g LinearGradient) *node {
-	k := e.clippings()
-	k.mask, k.linear, k.layers = maskLinear, g, nil
-	return e
-}
-
-// MaskRadialGradient masks the element and what is inside it by a radial
-// gradient, as MaskLinearGradient does by a linear one: a vignette, or a
-// spotlight.
-func (e *node) MaskRadialGradient(g RadialGradient) *node {
-	k := e.clippings()
-	k.mask, k.radial, k.layers = maskRadial, g, nil
-	return e
-}
-
-// MaskConicGradient masks the element and what is inside it by a conic
-// gradient, as MaskLinearGradient does by a linear one: a ring revealed
-// as its stops turn.
-func (e *node) MaskConicGradient(g ConicGradient) *node {
-	k := e.clippings()
-	k.mask, k.conic, k.layers = maskConic, g, nil
-	return e
-}
-
-// selfClip returns the rectangle and corner radius that the element clips
-// itself to (ClipInset, or its box for a mask alone), and false when it
-// clips nothing of itself.
-func (e *node) selfClip() (Rect, float32, bool) {
-	k := e.clipping
-	if k == nil || !k.insetSet && k.mask == maskNone || e.isInline() {
-		return Rect{}, 0, false
+// part through, a row's background shows what is under it too. One
+// gradient across the border box masks on the GPU as it draws; other
+// layers make a mask of their alpha, drawn once for each size the element
+// paints at. What the mask hides still takes clicks.
+func (el Element) Mask(layers ...Mask) Element {
+	id := el.node()
+	if id == 0 {
+		return el
 	}
-	r := Rect{e.x, e.y, e.w, e.h}
-	if !k.insetSet {
-		return r, 0, true
+	e := el.c.e
+	x := e.x(id)
+	if len(layers) == 0 {
+		x.mask = nil
+	} else {
+		x.mask = &maskState{layers: slices.Clone(layers)}
 	}
-	in := k.inset
-	if k.percent {
-		in = [4]float32{in[0] * r.H / 100, in[1] * r.W / 100, in[2] * r.H / 100, in[3] * r.W / 100}
-	}
-	r = Rect{r.X + in[3], r.Y + in[0], max(r.W-in[1]-in[3], 0), max(r.H-in[0]-in[2], 0)}
-	return r, k.radius, true
+	e.mark(id, dirtyPaint)
+	return el
 }
 
-// clipSelf pushes the clip of e, painting, around all it paints
-// (selfClip): its inset, and its mask's gradient across its box, or the
-// mask of its layers (Masks).
-func (p *Painter) clipSelf(e *node) {
-	r, radius, _ := e.selfClip()
-	if e.clipping.mask == maskLayers {
-		pushMaskLayers(p, e, r, radius)
+// maskState is an element's mask (Element.Mask).
+type maskState struct {
+	layers []Mask
+}
+
+// masker is a node's mask (nodeExt.mask): an interface, so that apps
+// without masks link neither maskState nor what pushes its clip.
+type masker interface {
+	pushMask(p *Painter, id nodeID, r Rect, radius float32, box Rect)
+}
+
+func (m *maskState) pushMask(p *Painter, id nodeID, r Rect, radius float32, box Rect) {
+	p.pushMask(id, r, radius, box)
+}
+
+// clipSelf pushes the clip of the element id, painting, around all it
+// paints: its ClipInset, and its mask. It reports whether any of it
+// shows; its caller pops the clip either way.
+func (p *Painter) clipSelf(id nodeID, box Rect, st *cstyle, xe *nodeExt) bool {
+	r, radius := box, float32(0)
+	if ci := st.ClipInset; ci.IsSet() {
+		in := ci.Edges(box.W, box.H)
+		r = Rect{box.X + in[3], box.Y + in[0], max(box.W-in[1]-in[3], 0), max(box.H-in[0]-in[2], 0)}
+		radius = max(ci.Radius, 0)
+	}
+	if r.W <= 0 || r.H <= 0 {
+		p.clip = Rect{}
+		p.add(scene.Op{Kind: scene.OpPushClip})
+		return false
+	}
+	p.clip = p.clip.Intersect(r)
+	if xe != nil && xe.mask != nil {
+		xe.mask.pushMask(p, id, r, radius, box)
+	} else {
+		p.pushClip(r, radius)
+	}
+	return !p.clip.Empty()
+}
+
+// insetHides reports whether the ClipInset of st hides p, a point in the
+// box of its element.
+func insetHides(st *cstyle, box Rect, p Point) bool {
+	in := st.ClipInset.Edges(box.W, box.H)
+	return !(Rect{box.X + in[3], box.Y + in[0], box.W - in[1] - in[3], box.H - in[0] - in[2]}).Contains(p)
+}
+
+// pushMask pushes the clip of id to r, its corners rounded by radius,
+// within its box, masked by its layers (Element.Mask): one gradient
+// across the box by the clip's paint, others by the alpha of a mask they
+// draw.
+func (p *Painter) pushMask(id nodeID, r Rect, radius float32, box Rect) {
+	layers := p.e.ext[id].mask.(*maskState).layers
+	if len(layers) == 1 && layers[0].Box == MaskBorderBox && layers[0].Image != nil {
+		if _, stripes := layers[0].Image.(Stripes); !stripes {
+			op := scene.Op{Kind: scene.OpPushClip, Rect: p.snap(box)}
+			layers[0].Image.paintOp(p, &op)
+			op.Rect, op.Radii, op.Continuous = p.snap(r), p.radii(radius), continuousCorners
+			p.add(op)
+			return
+		}
+	}
+	p.pushMaskLayers(id, layers, r, radius, box)
+}
+
+// maskLayersMax is the largest width and height of the mask of layers,
+// in pixels: larger elements are masked by one drawn smaller, stretched.
+const maskLayersMax = 4096
+
+// pushMaskLayers pushes the clip to r, its corners rounded by radius,
+// within box, masked by the alpha of layers composited.
+func (p *Painter) pushMaskLayers(id nodeID, layers []Mask, r Rect, radius float32, box Rect) {
+	bp, rp := p.snap(box), p.snap(r.Intersect(box))
+	w, h := int(min(bp.W, maskLayersMax)), int(min(bp.H, maskLayersMax))
+	if w <= 0 || h <= 0 || rp.W <= 0 || rp.H <= 0 {
+		p.clip = Rect{}
+		p.add(scene.Op{Kind: scene.OpPushClip})
 		return
 	}
-	op := scene.Op{Kind: scene.OpPushClip, Rect: p.snap(Rect{e.x, e.y, e.w, e.h})}
-	switch k := e.clipping; k.mask {
-	case maskLinear:
-		p.gradient(&op, k.linear)
-	case maskRadial:
-		p.radial(&op, k.radial)
-	case maskConic:
-		p.conic(&op, k.conic)
+	kx, ky := float32(w)/bp.W, float32(h)/bp.H
+	// The layers' ops in the pixels of the mask, as the painter makes them
+	// at that scale, into a scene of their own.
+	ps := p.e.pathState()
+	if ps.maskScene == nil {
+		ps.maskScene = &scene.Scene{}
 	}
-	op.Rect, op.Radii, op.Continuous = p.snap(r), p.radii([4]float32{radius, radius, radius, radius}), continuousCorners
-	p.clip = intersect(p.clip, transformRect(p.transform, r))
-	p.add(op)
+	s := ps.maskScene
+	*s = scene.Scene{Width: w, Height: h, Ops: s.Ops[:0], Stops: s.Stops[:0]}
+	savedScene, savedScale := p.s, p.scale
+	p.s, p.scale = s, p.scale*kx
+	st := p.e.paintStyle(id)
+	for _, l := range layers {
+		lb, radii := maskBox(st, box, l.Box)
+		op := scene.Op{Kind: scene.OpFill, Opacity: 1, Rect: scene.Rect{
+			X: (lb.X*savedScale - bp.X) * kx, Y: (lb.Y*savedScale - bp.Y) * ky,
+			W: lb.W * savedScale * kx, H: lb.H * savedScale * ky}, Continuous: continuousCorners}
+		for i, rr := range radii {
+			op.Radii[i] = rr * savedScale * kx
+		}
+		if l.Image != nil {
+			l.Image.paintOp(p, &op)
+		} else {
+			op.Rect = scene.Rect{} // nothing
+		}
+		s.Ops = append(s.Ops, op)
+	}
+	p.s, p.scale = savedScene, savedScale
+	key := maskLayersKey(s, layers)
+	img := p.e.keptMask(key)
+	if img == nil {
+		img = drawMaskLayers(s, layers)
+		p.e.keepMask(key, img)
+	}
+	// The part of the mask under the clip.
+	src := scene.Rect{X: (rp.X - bp.X) * kx, Y: (rp.Y - bp.Y) * ky, W: rp.W * kx, H: rp.H * ky}
+	p.add(scene.Op{Kind: scene.OpPushClip, Rect: rp, Radii: p.radii(radius), Continuous: continuousCorners, Image: img, Src: src})
+}
+
+// maskBox returns the box b of an element of style st whose border box is
+// box, and the radii of its corners in DIPs, as CSS rounds the boxes
+// inside a border and padding: each corner's radius less the wider of its
+// two sides, as the inner edge of a border.
+func maskBox(st *cstyle, box Rect, b MaskBox) (Rect, [4]float32) {
+	r := scene.Rect{X: box.X, Y: box.Y, W: box.W, H: box.H}
+	radii := scene.Corners(r, st.radii(), false)
+	if b >= MaskPaddingBox && st.bordered() {
+		r, radii = scene.InnerRadii(r, radii, st.borderSides())
+	}
+	if b >= MaskContentBox {
+		pad := st.Padding
+		r, radii = scene.InnerRadii(r, radii, [4]float32{pad.Top, pad.Right, pad.Bottom, pad.Left})
+	}
+	return Rect{r.X, r.Y, max(r.W, 0), max(r.H, 0)}, radii
+}
+
+// maskLayersKey returns the key of the mask of the ops of s, one for each
+// of layers, by which keepMask keeps it.
+func maskLayersKey(s *scene.Scene, layers []Mask) uint64 {
+	var hs maphash.Hash
+	hs.SetSeed(pathSeed)
+	var buf [4]byte
+	f := func(v float32) {
+		binary.LittleEndian.PutUint32(buf[:], math.Float32bits(v))
+		hs.Write(buf[:])
+	}
+	color := func(c scene.Color) { hs.Write([]byte{c.R, c.G, c.B, c.A}) }
+	hs.WriteString("mask layers")
+	f(float32(s.Width))
+	f(float32(s.Height))
+	for i, op := range s.Ops {
+		hs.WriteByte(byte(layers[i].Composite))
+		hs.WriteByte(byte(op.Paint))
+		for _, v := range op.Radii {
+			f(v)
+		}
+		f(op.Rect.X)
+		f(op.Rect.Y)
+		f(op.Rect.W)
+		f(op.Rect.H)
+		for _, v := range op.Gradient {
+			f(v)
+		}
+		color(op.Color)
+		color(op.Color2)
+		for _, st := range s.Stops[op.Stops[0]:op.Stops[1]] {
+			color(st.Color)
+			f(st.At)
+		}
+	}
+	return hs.Sum64()
+}
+
+// drawMaskLayers draws the ops of s, one for each of layers, each on its
+// own, and returns their alphas composited from the last up as their
+// Composite says, as an image's alpha.
+func drawMaskLayers(s *scene.Scene, layers []Mask) *scene.Image {
+	w, h := s.Width, s.Height
+	n := w * h
+	acc := make([]float32, n)
+	dst := raster.NewImage(w, h)
+	ops := s.Ops
+	defer func() { s.Ops = ops }()
+	for i := len(ops) - 1; i >= 0; i-- {
+		clear(dst.Pix)
+		s.Ops = ops[i : i+1]
+		raster.Render(dst, s)
+		bottom := i == len(ops)-1
+		op := layers[i].Composite
+		for j := range acc {
+			src, d := float32(dst.Pix[4*j+3])/255, acc[j]
+			switch {
+			case bottom:
+				d = src
+			case op == MaskSubtract:
+				d = src * (1 - d)
+			case op == MaskIntersect:
+				d = src * d
+			case op == MaskExclude:
+				d = src*(1-d) + d*(1-src)
+			default:
+				d = src + d*(1-src)
+			}
+			acc[j] = d
+		}
+	}
+	pix := make([]byte, 4*n)
+	for j, a := range acc {
+		pix[4*j+3] = byte(max(0, min(a*255+0.5, 255)))
+	}
+	return scene.NewImageRGBA(w, h, pix)
 }
 
 // ClipPath restricts what fn draws to the inside of a path, by its
-// FillRule (as SVG's clip-rule), its edges smoothed: a drawing cut to a polygon or to any
-// outline, as CSS's and SVG's clip-path. Clips nest with those of Clip,
-// and turn with a transform:
+// FillRule (as SVG's clip-rule), its edges smoothed: a drawing cut to a
+// polygon or to any outline, as CSS's and SVG's clip-path. Clips nest
+// with those of Clip, and turn with a transform:
 //
-//	star := ui.MustParsePath("M50 0 L61 35 L98 35 L68 57 L79 91 L50 70 L21 91 L32 57 L2 35 L39 35 Z")
-//	p.ClipPath(star, func() {
+//	var star ui.Path
+//	star.MoveTo(50, 0).LineTo(61, 35).LineTo(98, 35).LineTo(68, 57).LineTo(79, 91).
+//		LineTo(50, 70).LineTo(21, 91).LineTo(32, 57).LineTo(2, 35).LineTo(39, 35).Close()
+//	p.ClipPath(&star, func() {
 //		p.FillGradient(r, ui.LinearGradient{From: gold, To: orange, Angle: 135}, 0)
 //	})
 //
@@ -168,7 +330,7 @@ func (p *Painter) clipSelf(e *node) {
 // size it is drawn at.
 func (p *Painter) ClipPath(path *Path, fn func()) {
 	saved := p.clip
-	f := &p.rt.paths.flat
+	f := &p.e.pathState().flat
 	path.flatten(f, p.scale)
 	p.pushPathClip(f)
 	fn()
@@ -206,13 +368,11 @@ func (p *Painter) pushPathClip(f *flatPath) {
 	x0, y0 := float64(gx-1), float64(gy-1)
 	x1, y1 := math.Ceil(float64(maxX))+1, math.Ceil(float64(maxY))+1
 	s := float64(p.scale)
-	if v, t := p.clip, p.transform; !t.Set {
+	if v := p.clip; v != unbounded {
+		// What shows, in the space the path is in, as the painter's clip
+		// is, posed or not.
 		x0, y0 = max(x0, math.Floor(float64(v.X)*s)-1), max(y0, math.Floor(float64(v.Y)*s)-1)
 		x1, y1 = min(x1, math.Ceil(float64(v.X+v.W)*s)+1), min(y1, math.Ceil(float64(v.Y+v.H)*s)+1)
-	} else if m, ok := t.Pixels(p.scale).Inverse(); ok && !t.Perspective() {
-		b := m.Bounds(scene.Rect{X: v.X * p.scale, Y: v.Y * p.scale, W: v.W * p.scale, H: v.H * p.scale})
-		x0, y0 = max(x0, math.Floor(float64(b.X))-1), max(y0, math.Floor(float64(b.Y))-1)
-		x1, y1 = min(x1, math.Ceil(float64(b.X+b.W))+1), min(y1, math.Ceil(float64(b.Y+b.H))+1)
 	}
 	w, h := int(min(x1-x0, pathClipMax)), int(min(y1-y0, pathClipMax))
 	if w <= 0 || h <= 0 {
@@ -221,13 +381,13 @@ func (p *Painter) pushPathClip(f *flatPath) {
 		return
 	}
 	ox, oy := float32(x0), float32(y0)
-	img := p.rt.clipMask(f, ox, oy, w, h)
+	img := p.e.clipMask(f, ox, oy, w, h)
 	r := scene.Rect{X: ox, Y: oy, W: float32(w), H: float32(h)}
-	p.clip = intersect(p.clip, transformRect(p.transform, Rect{ox / p.scale, oy / p.scale, float32(w) / p.scale, float32(h) / p.scale}))
+	p.clip = p.clip.Intersect(Rect{ox / p.scale, oy / p.scale, float32(w) / p.scale, float32(h) / p.scale})
 	p.add(scene.Op{Kind: scene.OpPushClip, Rect: r, Image: img, Src: scene.Rect{W: float32(w), H: float32(h)}})
 }
 
-// pathClip is the mask of a path a clip was cut to (Painter.ClipPath),
+// pathClip is a mask a clip was cut to (Painter.ClipPath, Element.Mask),
 // and the last paint that used it.
 type pathClip struct {
 	img  *scene.Image
@@ -237,7 +397,7 @@ type pathClip struct {
 // clipMask returns the w×h mask of the coverage of the path f from (x0,
 // y0), in device pixels, as an image's alpha: the one made for the same
 // shape lately, or a new one (keptMask).
-func (rt *engine) clipMask(f *flatPath, x0, y0 float32, w, h int) *scene.Image {
+func (e *engine) clipMask(f *flatPath, x0, y0 float32, w, h int) *scene.Image {
 	var buf [8]byte
 	var hs maphash.Hash
 	hs.SetSeed(pathSeed)
@@ -256,47 +416,50 @@ func (rt *engine) clipMask(f *flatPath, x0, y0 float32, w, h int) *scene.Image {
 		hs.WriteByte(0xfe)
 	}
 	key := hs.Sum64()
-	if img := rt.keptMask(key); img != nil {
+	if img := e.keptMask(key); img != nil {
 		return img
 	}
-	z := &rt.paths.raster
+	ps := e.pathState()
+	z := &ps.raster
 	z.Reset(w, h)
 	fillInto(z, f, x0, y0)
 	n := w * h
-	if cap(rt.paths.pix) < n {
-		rt.paths.pix = make([]byte, n)
+	if cap(ps.pix) < n {
+		ps.pix = make([]byte, n)
 	}
-	cov := rt.paths.pix[:n]
+	cov := ps.pix[:n]
 	fillMask(z, f, cov, w)
 	pix := make([]byte, 4*n)
 	for i, a := range cov {
 		pix[4*i+3] = a
 	}
 	img := scene.NewImageRGBA(w, h, pix)
-	rt.keepMask(key, img)
+	e.keepMask(key, img)
 	return img
 }
 
 // keptMask returns the mask of a clip kept by key (keepMask), made
 // lately, or nil, which forgets the masks no paint used since the one
 // before; the scenes that drew them keep them as long as they need.
-func (rt *engine) keptMask(key uint64) *scene.Image {
-	if c, ok := rt.pathClips[key]; ok {
-		c.used = rt.paints
+func (e *engine) keptMask(key uint64) *scene.Image {
+	ps := e.pathState()
+	if c, ok := ps.clips[key]; ok {
+		c.used = e.paints
 		return c.img
 	}
-	for k, c := range rt.pathClips {
-		if c.used+1 < rt.paints {
-			delete(rt.pathClips, k)
+	for k, c := range ps.clips {
+		if c.used+1 < e.paints {
+			delete(ps.clips, k)
 		}
 	}
 	return nil
 }
 
 // keepMask keeps img, the mask of a clip, by key, for keptMask.
-func (rt *engine) keepMask(key uint64, img *scene.Image) {
-	if rt.pathClips == nil {
-		rt.pathClips = map[uint64]*pathClip{}
+func (e *engine) keepMask(key uint64, img *scene.Image) {
+	ps := e.pathState()
+	if ps.clips == nil {
+		ps.clips = map[uint64]*pathClip{}
 	}
-	rt.pathClips[key] = &pathClip{img: img, used: rt.paints}
+	ps.clips[key] = &pathClip{img: img, used: e.paints}
 }

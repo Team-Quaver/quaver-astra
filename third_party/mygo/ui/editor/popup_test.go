@@ -12,25 +12,30 @@ import (
 func TestCodeEditorPopup(t *testing.T) {
 	ct := newEditorTest(t, "", "|cat dog")
 	st := ct.st
-	sel, chosen := 0, -1
+	chosen := -1
 	items := []string{"usage one", "usage two"}
-	list := func(c *ui.Context, panel ui.Element) {
-		if panel.Shortcut(0, ui.KeyDown) {
-			sel = min(sel+1, len(items)-1)
-		}
-		if panel.Shortcut(0, ui.KeyEnter) {
-			chosen = sel
-			st.ClosePopup()
-		}
-		panel.Children(func() {
-			for i, it := range items {
-				mark := "  "
-				if i == sel {
-					mark = "> "
-				}
-				ui.Text(c, mark+it)
+	list := func(panel ui.Element) {
+		sel := ui.NewSignal(0)
+		panel.OnKey(func(k ui.KeyEvent) bool {
+			switch {
+			case k.Key == ui.KeyDown && k.Mods == 0:
+				sel.Set(min(sel.Peek()+1, len(items)-1))
+			case k.Key == ui.KeyEnter && k.Mods == 0:
+				chosen = sel.Peek()
+				st.ClosePopup()
+			default:
+				return false
 			}
+			return true
 		})
+		for i, it := range items {
+			ui.Text(func() string {
+				if i == sel.Get() {
+					return "> " + it
+				}
+				return "  " + it
+			})
+		}
 	}
 	st.ShowPopup(4, list)
 	ct.tt.Frame()
@@ -41,7 +46,7 @@ func TestCodeEditorPopup(t *testing.T) {
 	ct.key(0, ui.KeyDown)
 	ct.key(0, ui.KeyEnter)
 	ct.tt.Frame()
-	if chosen != 1 || st.PopupShown() || ct.tt.HasText("usage two") {
+	if chosen != 1 || st.PopupShown() || ct.tt.HasText("> usage two") {
 		t.Fatalf("Enter in the popup: chosen %d, shown %v", chosen, st.PopupShown())
 	}
 	// The keys are the editor's again: typing goes into its text.
@@ -73,8 +78,8 @@ func TestCodeEditorPopup(t *testing.T) {
 func TestCodeEditorPopupClosesWhenItsLineIsHidden(t *testing.T) {
 	ct := newEditorTest(t, "go", "func a() {\n\tx()\n}\nz|")
 	st := ct.st
-	build := func(c *ui.Context, panel ui.Element) {
-		panel.Children(func() { ui.Text(c, "usage") })
+	build := func(panel ui.Element) {
+		panel.Children(func() { ui.Text("usage") })
 	}
 	st.ShowPopup(len("func a() {\n"), build)
 	ct.tt.Frame()
@@ -97,8 +102,8 @@ func TestCodeEditorPopupClampsItsOffset(t *testing.T) {
 	for _, off := range []int{1000, -5} {
 		ct := newEditorTest(t, "", "|cat dog")
 		st := ct.st
-		st.ShowPopup(off, func(c *ui.Context, panel ui.Element) {
-			panel.Children(func() { ui.Text(c, "usage") })
+		st.ShowPopup(off, func(panel ui.Element) {
+			panel.Children(func() { ui.Text("usage") })
 		})
 		ct.tt.Frame()
 		ct.tt.Frame()

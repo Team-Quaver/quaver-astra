@@ -97,6 +97,15 @@ VSOut vs(uint vid : SV_VertexID, Inst i) {
 	o.transform0 = i.transform0;
 	o.transform1 = i.transform1;
 	o.transform2 = i.transform2;
+	// A square clip holding the whole quad, and what a fragment's pixel
+	// reaches beyond it, covers its fragments by 1: none computes that (3),
+	// as the shaders of the classes decide (classvs), so that an instance
+	// draws the same pixels whichever shader its batch draws with. Computed,
+	// the coverage can come out a unit in the last place below 1.
+	if (kind < 5.5 && i.transform0.w < 0.5 && i.transform1.w < 0.5 && !any(i.clipRadii) && all(i.clip.xy <= r.xy - 1) &&
+		all(i.clip.xy + i.clip.zw >= r.xy + r.zw + 1)) {
+		o.transform1.w = 3;
+	}
 	return o;
 }
 
@@ -201,6 +210,8 @@ float localCoverage(float2 p, float4 rect, float4 radii, float affine, Frame fr)
 float clipCoverage(VSOut i) {
 	Frame fr = frameOf(i);
 	float2 world = fr.s;
+	if (i.transform1.w > 2.5)
+		return 1;
 	if (i.transform1.w < 0.5)
 		return rectCoverage(world, i.clip, i.clipRadii);
 	if (i.transform1.w > 1.5)

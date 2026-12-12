@@ -14,6 +14,7 @@ import (
 	"runtime"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -22,51 +23,70 @@ import (
 type notes struct {
 	win      *mygo.Window
 	tray     *mygo.Tray
-	editor   ui.Handle
-	text     string
-	status   string
+	editor   ui.Element
+	text     *ui.Signal[string]
+	status   *ui.Signal[string]
 	quitting bool
+	// hide hides the window, copy puts text on the clipboard: the
+	// window's and the system's, but in tests.
+	hide func()
+	copy func(string)
 }
 
-func (s *notes) view(c *ui.Context) {
-	if c.Shortcut(0, ui.KeyEscape) || c.Shortcut(ui.Cmd, ui.KeyW) {
-		s.win.Hide()
-	}
-	c.OnShortcut(ui.Cmd, ui.KeyQ, mygo.App.Quit)
-	t := c.Theme()
-	ui.Column(c).Fill().Padding(20).Gap(12).Children(func() {
-		ui.Row(c).Gap(12).Children(func() {
-			ui.Column(c).Grow(1).Gap(4).Children(func() {
-				ui.Text(c, "Quick Notes").FontSize(22).Bold()
-				ui.Text(c, "A little space for a quick thought.").FontSize(12).TextColor(t.TextMuted)
+func newNotes() *notes {
+	s := &notes{text: ui.NewSignal(""), status: ui.NewSignal(""), copy: mygo.Clipboard.WriteText}
+	s.hide = func() { s.win.Hide() }
+	return s
+}
+
+var (
+	page    = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Gap(12))
+	row     = s.Of(s.Direction(s.Horizontal), s.Gap(12))
+	heading = s.Of(s.Grow(1), s.Gap(4))
+	title   = s.Of(s.FontSize(22), s.FontWeight(s.Bold))
+	muted   = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+	note    = s.Of(s.Grow(1), s.Height(0))
+	buttons = s.Of(s.Direction(s.Horizontal), s.Gap(8))
+	footer  = s.Of(s.Direction(s.Horizontal), s.Gap(8), s.Align(s.Center))
+	status  = s.Of(s.Grow(1), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+)
+
+func (s *notes) view() {
+	ui.Shortcut(0, ui.KeyEscape, s.hide)
+	ui.Shortcut(ui.Cmd, ui.KeyW, s.hide)
+	ui.Shortcut(ui.Cmd, ui.KeyQ, mygo.App.Quit)
+	// Editing the note clears what the last action said.
+	ui.Watch(s.text.Get, func(string, string) { s.status.Set("") })
+	empty := func() bool { return s.text.Get() == "" }
+	ui.Column().Style(page).Children(func() {
+		ui.Row().Style(row).Children(func() {
+			ui.Column().Style(heading).Children(func() {
+				ui.Text("Quick Notes").Style(title)
+				ui.Text("A little space for a quick thought.").Style(muted)
 			})
-			if ui.Button(c, "Hide").Label("Hide Quick Notes").Clicked() {
-				s.win.Hide()
-			}
+			ui.Button("Hide").Label("Hide Quick Notes").OnClick(s.hide)
 		})
-		if ui.TextArea(c.Key("note"), &s.text).Grow(1).Bind(&s.editor).
-			Label("Note").Placeholder("Write something to remember…").Changed() {
-			s.status = ""
-		}
-		ui.Row(c).Gap(8).Children(func() {
-			if ui.Button(c, "Clear").Disabled(s.text == "").Clicked() {
-				s.text, s.status = "", ""
+		s.editor = ui.TextArea(s.text).Placeholder("Write something to remember…").Label("Note").Style(note)
+		ui.Row().Style(buttons).Children(func() {
+			ui.Button("Clear").Disabled(empty).OnClick(func() {
+				s.text.Set("")
 				s.editor.Focus()
-			}
-			ui.Spacer(c)
-			if ui.PrimaryButton(c, "Copy note").Disabled(s.text == "").Clicked() {
-				mygo.Clipboard.WriteText(s.text)
-				s.status = "Copied to clipboard."
-			}
+			})
+			ui.Spacer()
+			ui.PrimaryButton("Copy note").Disabled(empty).OnClick(func() {
+				s.copy(s.text.Peek())
+				s.status.Set("Copied to clipboard.")
+			})
 		})
-		ui.Divider(c)
-		ui.Row(c).Gap(8).Children(func() {
-			status := s.status
-			if status == "" {
-				status = "Kept here until you quit."
-			}
-			ui.Text(c, status).Grow(1).FontSize(11).TextColor(t.TextMuted)
-			ui.Button(c, "Quit").OnClick(mygo.App.Quit)
+		ui.Divider()
+		ui.Row().Style(footer).Children(func() {
+			ui.Text(func() string {
+				if st := s.status.Get(); st != "" {
+					return st
+				}
+				return "Kept here until you quit."
+			}).Style(status)
+			ui.Button("Quit").OnClick(mygo.App.Quit)
 		})
 	})
 }
@@ -76,7 +96,7 @@ func (s *notes) view(c *ui.Context) {
 func (s *notes) show() {
 	anchor := s.tray.Bounds()
 	if anchor.Width == 0 || anchor.Height == 0 {
-		// AppIndicator reports no bounds. This also handles a Windows icon
+		// Linux's panels report no bounds. This also handles a Windows icon
 		// hidden in the notification area's overflow panel.
 		s.win.Center()
 	} else {
@@ -148,9 +168,11 @@ func (s *notes) ready() {
 		{Role: mygo.RoleQuit},
 	})
 	if runtime.GOOS == "linux" {
-		// AppIndicator only supports menus. Its Open action shows the
-		// same native window as a direct icon click on macOS/Windows.
+		// The panel opens the menu on a right click, and sends a left
+		// click to OnClick (GNOME's AppIndicator extension a double
+		// click), so the icon toggles the window as on macOS/Windows.
 		s.tray.SetMenu(menu)
+		s.tray.OnClick(s.toggle)
 	} else {
 		// A TrayOptions.Menu would consume the primary click on macOS.
 		// Leave it unset so the icon toggles our actual native window.
@@ -190,7 +212,7 @@ func trayIcon() []byte {
 }
 
 func main() {
-	s := &notes{}
+	s := newNotes()
 	mygo.App.SetName("Quick Notes")
 	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { s.quitting = true })

@@ -30,8 +30,8 @@ func TestScrollMargin(t *testing.T) {
 				Buffer:       NewBuffer(strings.Repeat("line\n", 100)),
 				ScrollMargin: tc.margin,
 			}
-			tt := ui.NewTester(func(c *ui.Context) {
-				View(c, st).Fill().AutoFocus()
+			tt := newTester(func() {
+				focus(View(st).Style(fillStyle))
 			}, 600, tc.height)
 			tt.Frame()
 			end := st.Buffer.Len()
@@ -101,8 +101,8 @@ func TestDiffScrollMarginDefault(t *testing.T) {
 	for _, layout := range []DiffLayout{DiffSplit, DiffUnified} {
 		source := strings.Repeat("line\n", 100)
 		d := &DiffState{Old: NewBuffer(source), New: NewBuffer(source), Layout: layout, ExpandUnchanged: true}
-		tt := ui.NewTester(func(c *ui.Context) {
-			DiffView(c, d).Fill()
+		tt := newTester(func() {
+			DiffView(d).Style(fillStyle)
 		}, 600, 400)
 		tt.Frame()
 		for _, side := range []DiffSide{DiffNew, DiffOld} {
@@ -192,7 +192,7 @@ func TestSplitDiffScrollAfterGoToHunkStands(t *testing.T) {
 	nw[150] = "changed"
 	d := &DiffState{Old: NewBuffer(strings.Join(old, "\n")), New: NewBuffer(strings.Join(nw, "\n")),
 		Layout: DiffSplit, ExpandUnchanged: true}
-	tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 800, 400)
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 800, 400)
 	d.GoToHunk(0)
 	d.SetScrollY(0)
 	tt.Frame()

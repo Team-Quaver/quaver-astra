@@ -20,11 +20,12 @@ import (
 	"github.com/egoist/mygo/internal/fake"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // contentWindow creates a window showing view and draws its first frame.
-func contentWindow(t *testing.T, view func(c *ui.Context)) (*Window, *fake.Window, *fake.Surface) {
+func contentWindow(t *testing.T, view func()) (*Window, *fake.Window, *fake.Surface) {
 	t.Helper()
 	w := NewWindow(WindowOptions{Width: 300, Height: 200, Content: ui.View(view)})
 	t.Cleanup(w.Destroy)
@@ -37,11 +38,19 @@ func contentWindow(t *testing.T, view func(c *ui.Context)) (*Window, *fake.Windo
 	return w, fw, s
 }
 
+// frame has the window's content draw the frame it asked for, after what
+// was posted to the main thread ran.
+func frame(s *fake.Surface) {
+	onMain(func() {})
+	onMain(func() { s.Frame() })
+}
+
 // TestContentReadyToShow checks that a window showing Content is ready to
 // show once it drew its first frame, which also tells mygo dev that a new
 // build is up.
 func TestContentReadyToShow(t *testing.T) {
-	w := NewWindow(WindowOptions{Width: 300, Height: 200, Content: ui.View(func(c *ui.Context) {})})
+	n := ui.NewSignal(0)
+	w := NewWindow(WindowOptions{Width: 300, Height: 200, Content: ui.View(func() { ui.Textf("%d", n) })})
 	t.Cleanup(w.Destroy)
 	ready := make(chan struct{}, 2)
 	w.OnReadyToShow(func() { ready <- struct{}{} })
@@ -56,9 +65,8 @@ func TestContentReadyToShow(t *testing.T) {
 	case <-time.After(wait.Guard):
 		t.Fatal("not ready after its first frame")
 	}
-	w.Invalidate()
-	onMain(func() {})
-	onMain(func() { s.Frame() })
+	w.Update(func() { n.Set(1) })
+	frame(s)
 	onMain(func() {})
 	if s.Frames() != 2 || len(ready) != 0 {
 		t.Errorf("%d frames, ready %d more times", s.Frames(), len(ready))
@@ -66,24 +74,22 @@ func TestContentReadyToShow(t *testing.T) {
 }
 
 // TestContentViewRunsAfterNewWindow checks that the view of native UI
-// first runs once NewWindow returned, where the system draws a window as it
-// shows it too, so that the view can use the window NewWindow returns
-// (#1053). The window shows on the main loop's next turn, or once a method
-// acts on it; Hide right after NewWindow keeps it from showing, as Hidden
-// does. Called from another goroutine, NewWindow shows it before it
-// returns.
+// first runs once NewWindow returned, so that the view can use the window
+// NewWindow returns (#1053). The window shows on the main loop's next
+// turn, or once a method acts on it; Hide right after NewWindow keeps it
+// from showing, as Hidden does.
 func TestContentViewRunsAfterNewWindow(t *testing.T) {
 	onMain(func() { fb.FramesOnShow = true })
 	t.Cleanup(func() { onMain(func() { fb.FramesOnShow = false }) })
 	newWindow := func(opts WindowOptions, titles *[]string) (*Window, *fake.Window) {
 		var w *Window
-		opts.Content = ui.View(func(c *ui.Context) {
+		opts.Content = ui.View(func() {
 			if w == nil {
 				*titles = append(*titles, "<nil>")
 				return
 			}
 			*titles = append(*titles, w.Title())
-			ui.Text(c, w.Title())
+			ui.Text(w.Title())
 		})
 		w = NewWindow(opts)
 		t.Cleanup(w.Destroy)
@@ -98,12 +104,12 @@ func TestContentViewRunsAfterNewWindow(t *testing.T) {
 		w, fw = newWindow(WindowOptions{Title: "Next turn"}, &titles)
 		w.OnShow(func() { shows++ })
 		if len(titles) != 0 || fw.IsVisible() {
-			t.Errorf("in NewWindow: frames %q, visible %v", titles, fw.IsVisible())
+			t.Errorf("in NewWindow: views %q, visible %v", titles, fw.IsVisible())
 		}
 	})
 	onMain(func() {}) // the next turn
 	if !slices.Equal(titles, []string{"Next turn"}) || !fw.IsVisible() || shows != 1 {
-		t.Errorf("on the next turn: frames %q, visible %v, OnShow %d times", titles, fw.IsVisible(), shows)
+		t.Errorf("on the next turn: views %q, visible %v, OnShow %d times", titles, fw.IsVisible(), shows)
 	}
 
 	// A method acting on the window shows it first, as NewWindow returned
@@ -112,41 +118,9 @@ func TestContentViewRunsAfterNewWindow(t *testing.T) {
 	onMain(func() {
 		w, fw := newWindow(WindowOptions{Title: "Method"}, &titles)
 		if !w.IsVisible() || !fw.IsVisible() || !slices.Equal(titles, []string{"Method"}) {
-			t.Errorf("IsVisible right after NewWindow: %v, frames %q", w.IsVisible(), titles)
+			t.Errorf("IsVisible right after NewWindow: %v, views %q", w.IsVisible(), titles)
 		}
 	})
-
-	// A first frame drawn while the window is hidden, as systems draw it
-	// on that turn, does not show the window from within the frame, where
-	// the view asks for its title.
-	onMain(func() { fb.FramesOnShow = false })
-	titles = nil
-	var visibleInFrame []bool
-	onMain(func() {
-		var w *Window
-		w = NewWindow(WindowOptions{Title: "Hidden frame", Content: ui.View(func(c *ui.Context) {
-			ui.Text(c, w.Title())
-			visibleInFrame = append(visibleInFrame, fakeWindow(w).IsVisible())
-		})})
-		t.Cleanup(w.Destroy)
-		fw = fakeWindow(w)
-		fw.FakeSurface().Frame()
-	})
-	onMain(func() {})
-	if !slices.Equal(visibleInFrame, []bool{false}) || !fw.IsVisible() {
-		t.Errorf("visible in the frame drawn hidden: %v, then %v", visibleInFrame, fw.IsVisible())
-	}
-	onMain(func() { fb.FramesOnShow = true })
-
-	// Called from another goroutine, NewWindow shows the window before it
-	// returns, as the main thread goes on.
-	onMain(func() { fb.FramesOnShow = false })
-	w := NewWindow(WindowOptions{Content: ui.View(func(c *ui.Context) {})})
-	t.Cleanup(w.Destroy)
-	if fw := fakeWindow(w); !fw.IsVisible() {
-		t.Error("not shown by NewWindow called from another goroutine")
-	}
-	onMain(func() { fb.FramesOnShow = true })
 
 	// Hide right after NewWindow, and Hidden, keep the window hidden.
 	for _, hide := range []bool{true, false} {
@@ -159,52 +133,19 @@ func TestContentViewRunsAfterNewWindow(t *testing.T) {
 			fw = f
 		})
 		onMain(func() {})
-		if fw.IsVisible() || len(titles) != 0 {
-			t.Errorf("hide %v: visible %v, frames %q", hide, fw.IsVisible(), titles)
+		if fw.IsVisible() {
+			t.Errorf("hide %v: visible %v", hide, fw.IsVisible())
 		}
-	}
-}
-
-// TestContentFirstFrameWaits checks that the window shows when its first
-// frame waits on the main thread, handling events meanwhile, as
-// Secrets.Get does: the show NewWindow left to the next turn runs within
-// that frame, and must not be lost.
-func TestContentFirstFrameWaits(t *testing.T) {
-	frames := 0
-	var fw *fake.Window
-	onMain(func() {
-		w := NewWindow(WindowOptions{Title: "Waits", Content: ui.View(func(c *ui.Context) {
-			frames++
-			if frames == 1 {
-				// A read that returns once what the main loop queued
-				// before it has run, as a keychain read of some
-				// milliseconds does.
-				release := make(chan struct{})
-				postMain(func() { close(release) })
-				offMain(func() int { <-release; return 0 })
-			}
-			ui.Text(c, "hello")
-		})})
-		t.Cleanup(w.Destroy)
-		fw = fakeWindow(w)
-		// The system draws the first frame on NewWindow's turn.
-		fw.FakeSurface().Frame()
-	})
-	for range 3 {
-		onMain(func() {})
-	}
-	if frames == 0 || !fw.IsVisible() {
-		t.Errorf("after a first frame that waits: %d frames, visible %v", frames, fw.IsVisible())
 	}
 }
 
 func TestContentDrawsAndHandlesInput(t *testing.T) {
 	clicks := 0
-	view := func(c *ui.Context) {
-		c.Root().Background(ui.RGB(255, 0, 0))
-		if ui.Button(c, "Press").Absolute().Left(10).Top(10).Size(100, 40).Clicked() {
-			clicks++
-		}
+	view := func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 0, 0))).Children(func() {
+			ui.Button("Press").Style(style.Position(style.Absolute), style.Left(10), style.Top(10), style.Width(100), style.Height(40)).
+				OnClick(func() { clicks++ })
+		})
 	}
 	w, _, s := contentWindow(t, view)
 	if s.Frames() != 1 {
@@ -234,17 +175,6 @@ func TestContentDrawsAndHandlesInput(t *testing.T) {
 	if err := p.LoadURL("https://example.com"); !errors.Is(err, errNoPage) || p.URL() != "" {
 		t.Errorf("LoadURL: %v, URL %q", err, p.URL())
 	}
-	if err := p.LoadFile("index.html"); !errors.Is(err, errNoPage) {
-		t.Errorf("LoadFile: %v", err)
-	}
-	if _, err := p.PrintToPDF(PDFOptions{}); !errors.Is(err, errNoPage) {
-		t.Errorf("PrintToPDF: %v", err)
-	}
-	if _, err := p.FindInPage("x", FindOptions{}); !errors.Is(err, errNoPage) {
-		t.Errorf("FindInPage: %v", err)
-	}
-	p.StopFindInPage()
-	p.Reload()
 
 	data, err := w.CapturePage()
 	if err != nil {
@@ -262,23 +192,55 @@ func TestContentDrawsAndHandlesInput(t *testing.T) {
 	}
 }
 
+// Update changes what the view shows, in one frame; Invalidate with
+// nothing changed asks for a frame that draws nothing new.
 func TestContentInvalidateAndUpdate(t *testing.T) {
-	n := 0
-	view := func(c *ui.Context) { ui.Textf(c, "n = %d", n) }
+	n := ui.NewSignal(0)
+	view := func() { ui.Textf("n = %d", n) }
 	w, _, s := contentWindow(t, view)
 	before := s.Frames()
-	w.Update(func() { n = 5 })
-	onMain(func() {})
-	onMain(func() { s.Frame() })
+	w.Update(func() { n.Set(5) })
+	frame(s)
 	if s.Frames() != before+1 {
 		t.Errorf("Update drew %d frames", s.Frames()-before)
 	}
 	w.Invalidate()
 	w.Invalidate()
-	onMain(func() {})
-	onMain(func() { s.Frame() })
-	if s.Frames() != before+2 {
+	frame(s)
+	if s.Frames() > before+2 {
 		t.Errorf("two Invalidate calls drew %d frames", s.Frames()-before-1)
+	}
+}
+
+// TestContentUpdateIsAHandler checks that Update runs its function as an
+// event handler of the Content: with the window's context current, which
+// panicked, and its writes batched, so that an effect reading two signals
+// it sets runs once, not once for each.
+func TestContentUpdateIsAHandler(t *testing.T) {
+	x, y := ui.NewSignal(0), ui.NewSignal(0)
+	runs := 0
+	view := func() {
+		ui.Effect(func() {
+			x.Get()
+			y.Get()
+			runs++
+		})
+		ui.Text("x")
+	}
+	w, _, s := contentWindow(t, view)
+	before := runs
+	current := make(chan bool, 1)
+	w.Update(func() {
+		x.Set(1)
+		y.Set(1)
+		current <- ui.Current() != nil
+	})
+	frame(s)
+	if !<-current {
+		t.Error("no context current in Update")
+	}
+	if runs-before != 1 {
+		t.Errorf("the effect ran %d times for one Update", runs-before)
 	}
 }
 
@@ -305,7 +267,11 @@ func (w *contentTitleBarWindow) Zoom() float64 {
 func testContentTitleBar(t *testing.T, style TitleBarStyle) {
 	t.Helper()
 	var bar ui.TitleBar
-	view := func(c *ui.Context) { bar = c.TitleBar() }
+	view := func() {
+		c := ui.Current()
+		b := c.TitleBar()
+		ui.Effect(func() { bar = b.Get() })
+	}
 	w := NewWindow(WindowOptions{Width: 300, Height: 200, TitleBarStyle: style, TitleBarHeight: 52, Content: ui.View(view)})
 	t.Cleanup(w.Destroy)
 	fw := fakeWindow(w)
@@ -317,15 +283,14 @@ func testContentTitleBar(t *testing.T, style TitleBarStyle) {
 	if bar != (ui.TitleBar{Height: 52, Right: 138, Bottom: 52}) {
 		t.Errorf("TitleBar = %+v", bar)
 	}
-	var framed bool
 	onMain(func() {
 		// The traffic lights, 14 high, 16 below the top edge.
 		fw.TitleBarRoom = platform.TitleBar{Height: 46, Left: 80, Bottom: 30}
 		fw.H.TitleBarChanged()
-		framed = s.Frame()
+		s.Frame()
 	})
-	if !framed || bar != (ui.TitleBar{Height: 46, Left: 80, Bottom: 30}) {
-		t.Errorf("after a change: frame %v, TitleBar = %+v", framed, bar)
+	if bar != (ui.TitleBar{Height: 46, Left: 80, Bottom: 30}) {
+		t.Errorf("after a change: TitleBar = %+v", bar)
 	}
 	// Full screen removes the controls, and leaving it restores them.
 	// Native UI must hear both changes without queuing events for a page
@@ -334,10 +299,10 @@ func testContentTitleBar(t *testing.T, style TitleBarStyle) {
 		onMain(func() {
 			fw.TitleBarRoom = room
 			fw.H.TitleBarChanged()
-			framed = s.Frame()
+			s.Frame()
 		})
-		if !framed || bar != (ui.TitleBar{Height: float32(room.Height), Left: float32(room.Left), Right: float32(room.Right), Bottom: float32(room.Bottom)}) {
-			t.Errorf("after a full screen change: frame %v, TitleBar = %+v, want %+v", framed, bar, room)
+		if bar != (ui.TitleBar{Height: float32(room.Height), Left: float32(room.Left), Right: float32(room.Right), Bottom: float32(room.Bottom)}) {
+			t.Errorf("after a full screen change: TitleBar = %+v, want %+v", bar, room)
 		}
 	}
 	w.outMu.Lock()
@@ -359,10 +324,8 @@ func testContentTitleBar(t *testing.T, style TitleBarStyle) {
 // listeners.
 func TestContentFileDrop(t *testing.T) {
 	var zone []string
-	view := func(c *ui.Context) {
-		if files := ui.Box(c).Size(100, 50).DroppedFiles(); files != nil {
-			zone = files
-		}
+	view := func() {
+		ui.Box().Style(style.Width(100), style.Height(50)).OnFileDrop(func(files []string) { zone = files })
 	}
 	w, _, s := contentWindow(t, view)
 	send := func(ev platform.SurfaceEvent) (taken bool) {
@@ -393,20 +356,21 @@ func TestContentFileDrop(t *testing.T) {
 }
 
 func TestContentTextInputTurnsOnIME(t *testing.T) {
-	name := ""
-	view := func(c *ui.Context) {
-		ui.TextInput(c, &name).Absolute().Left(10).Top(10).Width(200)
+	name := ui.NewSignal("")
+	view := func() {
+		ui.TextInput(name).Style(style.Position(style.Absolute), style.Left(10), style.Top(10), style.Width(200))
 	}
 	_, _, s := contentWindow(t, view)
 	onMain(func() {
+		s.Send(platform.SurfaceEvent{Kind: platform.PointerMove, X: 30, Y: 25})
 		s.Send(platform.SurfaceEvent{Kind: platform.PointerDown, X: 30, Y: 25})
 		s.Send(platform.SurfaceEvent{Kind: platform.PointerUp, X: 30, Y: 25})
 		s.Frame()
 		s.Send(platform.SurfaceEvent{Kind: platform.TextInput, Text: "héllo"})
 		s.Frame()
 	})
-	if name != "héllo" {
-		t.Errorf("typed %q", name)
+	if got := onMainValue(name.Peek); got != "héllo" {
+		t.Errorf("typed %q", got)
 	}
 	if on, caret := s.TextInput(); !on || caret.X < 10 || caret.H <= 0 {
 		t.Errorf("text input %v at %+v", on, caret)
@@ -416,100 +380,14 @@ func TestContentTextInputTurnsOnIME(t *testing.T) {
 	}
 }
 
-func TestContentFollowsPreferences(t *testing.T) {
-	var prefs ui.Preferences
-	var accent ui.Color
-	_, _, s := contentWindow(t, func(c *ui.Context) {
-		prefs, accent = c.Preferences(), c.Theme().Accent
-	})
-	t.Cleanup(func() { onMain(func() { fb.SetPreferences(platform.Preferences{}) }) })
-	onMain(func() {
-		fb.SetPreferences(platform.Preferences{Accent: platform.Color{R: 255, G: 128, A: 255}, ReduceMotion: true, TextScale: 1.25,
-			Pointer: platform.PointerCoarse, NoHover: true})
-		s.Frame()
-	})
-	if !prefs.ReduceMotion || prefs.TextScale != 1.25 || accent != ui.RGB(255, 128, 0) ||
-		prefs.Pointer != ui.PointerCoarse || prefs.AnyPointer != ui.PointerFine || prefs.Hover() || !prefs.AnyHover() {
-		t.Errorf("the content sees %+v, accent %v", prefs, accent)
-	}
-}
-
-func TestContentMenuRoles(t *testing.T) {
-	name := "Ada"
-	view := func(c *ui.Context) {
-		ui.TextInput(c, &name).Absolute().Left(10).Top(10).Width(200)
-	}
-	w, fw, s := contentWindow(t, view)
-	onMain(func() {
-		s.Send(platform.SurfaceEvent{Kind: platform.PointerDown, X: 30, Y: 25})
-		s.Send(platform.SurfaceEvent{Kind: platform.PointerUp, X: 30, Y: 25})
-		s.Frame()
-		// The page roles find no page; the edit roles edit the input.
-		for _, role := range []MenuRole{RoleReload, RoleForceReload, RoleToggleDevTools, RoleZoomIn, RoleResetZoom} {
-			performRole(role, w)
-		}
-		performRole(RoleSelectAll, w)
-		s.Frame()
-		performRole(RoleCut, w)
-		s.Frame()
-	})
-	if fw.IsDevToolsOpened() || len(fw.Scripts()) != 0 {
-		t.Errorf("page roles reached the window: devtools %v, scripts %q", fw.IsDevToolsOpened(), fw.Scripts())
-	}
-	if name != "" {
-		t.Errorf("Select All and Cut left %q", name)
-	}
-	if text := Clipboard.ReadText(); text != "Ada" {
-		t.Errorf("the clipboard has %q", text)
-	}
-}
-
-func TestContentDuplicateKeyTellsWhere(t *testing.T) {
-	view := func(c *ui.Context) {
-		ui.Row(c.Key(1))
-		ui.Row(c.Key(1))
-	}
-	var out bytes.Buffer
-	log.SetOutput(&out)
-	defer log.SetOutput(os.Stderr)
-	_, _, _ = contentWindow(t, view)
-	if s := out.String(); !strings.Contains(s, "key 1") || !strings.Contains(s, "content_test.go:") {
-		t.Errorf("a duplicate key logs %q", s)
-	}
-}
-
-// TestContentMenuRightToLeft shows the context menu of an element laid
-// out right to left right to left, and others left to right.
-func TestContentMenuRightToLeft(t *testing.T) {
-	view := func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() {
-			ui.Box(c).Size(100, 100).ContextMenu(func(m *ui.Menu) { m.Item("Left to right") })
-			ui.Row(c).Direction(ui.RightToLeft).Size(100, 100).ContextMenu(func(m *ui.Menu) { m.Item("Right to left") })
-		})
-	}
-	_, fw, s := contentWindow(t, view)
-	for _, x := range []float64{50, 150} {
-		onMain(func() {
-			s.Send(platform.SurfaceEvent{Kind: platform.PointerDown, X: x, Y: 50, Button: 1})
-			s.Send(platform.SurfaceEvent{Kind: platform.PointerUp, X: x, Y: 50, Button: 1})
-			s.Frame()
-		})
-		onMain(func() {}) // the menu, posted
-	}
-	var got []string
-	for _, p := range fb.WindowPopups(fw) {
-		got = append(got, fmt.Sprintf("%s %v", p.Menu.Items[0].Label, p.Menu.RightToLeft))
-	}
-	if want := []string{"Left to right false", "Right to left true"}; !slices.Equal(got, want) {
-		t.Errorf("the menus shown are %q, want %q", got, want)
-	}
-}
-
 // HideWindowButtons leaves native UI the whole title bar: the controls it
 // draws itself take no room of the system's.
 func TestContentHiddenWindowButtons(t *testing.T) {
 	var bar ui.TitleBar
-	view := func(c *ui.Context) { bar = c.TitleBar() }
+	view := func() {
+		c := ui.Current()
+		bar = c.TitleBar().Peek()
+	}
 	w := NewWindow(WindowOptions{Width: 300, Height: 200, TitleBarStyle: TitleBarHidden, HideWindowButtons: true, Content: ui.View(view)})
 	t.Cleanup(w.Destroy)
 	fw := fakeWindow(w)
@@ -529,13 +407,13 @@ func TestContentHiddenWindowButtons(t *testing.T) {
 // The view tells the backend where it shows the maximize button, and that
 // it shows none once the button goes.
 func TestContentMaximizeButton(t *testing.T) {
-	shown := true
-	view := func(c *ui.Context) {
-		ui.Row(c).Fill().AlignItems(ui.Start).Children(func() {
-			ui.Spacer(c)
-			if shown {
-				ui.ButtonBase(c.Key("max")).Size(40, 30).Label("Maximize").MaximizeButton()
-			}
+	shown := ui.NewSignal(true)
+	view := func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Start)).Children(func() {
+			ui.Spacer()
+			ui.Show(shown, func() {
+				ui.Box().Style(style.Width(40), style.Height(30)).Label("Maximize").OnClick(func() {}).MaximizeButton()
+			})
 		})
 	}
 	w := NewWindow(WindowOptions{Width: 300, Height: 200, TitleBarStyle: TitleBarHidden, HideWindowButtons: true, Content: ui.View(view)})
@@ -549,9 +427,8 @@ func TestContentMaximizeButton(t *testing.T) {
 	if want := (platform.RectF{X: 260, Y: 0, W: 40, H: 30}); fw.MaximizeButton != want {
 		t.Errorf("maximize button at %+v, want %+v", fw.MaximizeButton, want)
 	}
-	onMain(func() { shown = false })
-	w.Invalidate()
-	onMain(func() { s.Frame() })
+	w.Update(func() { shown.Set(false) })
+	frame(s)
 	if fw.MaximizeButton != (platform.RectF{}) {
 		t.Errorf("maximize button at %+v after it went", fw.MaximizeButton)
 	}
@@ -560,9 +437,8 @@ func TestContentMaximizeButton(t *testing.T) {
 // TestContentClosedWindowLetsItsBitmapsGo checks issue #1281: once a
 // window of native UI closes, nothing of it keeps its view, the bitmaps
 // its last frame drew, or that frame, though the app keeps the window, as
-// apps that stay open between windows do (a tool in the menu bar showing
-// a capture of the screen in a window of its own), whether the app or
-// the view closed it.
+// apps that stay open between windows do, whether the app or the view
+// closed it.
 func TestContentClosedWindowLetsItsBitmapsGo(t *testing.T) {
 	for _, fromView := range []bool{false, true} {
 		t.Run(fmt.Sprint("fromView=", fromView), func(t *testing.T) {
@@ -582,11 +458,10 @@ func TestContentClosedWindowLetsItsBitmapsGo(t *testing.T) {
 			}
 			if fromView {
 				onMain(func() {
-					st.close = w
-					w.Invalidate()
+					st.win = w
+					s.Send(platform.SurfaceEvent{Kind: platform.PointerDown, X: 5, Y: 5, Clicks: 1})
+					s.Send(platform.SurfaceEvent{Kind: platform.PointerUp, X: 5, Y: 5})
 				})
-				onMain(func() {})
-				onMain(func() { s.Frame() })
 			} else {
 				w.Close()
 			}
@@ -610,19 +485,14 @@ func TestContentClosedWindowLetsItsBitmapsGo(t *testing.T) {
 // shotState is an app's state that its view shows, a capture.
 type shotState struct {
 	bitmap *ui.Bitmap
-	// close is the window the view closes, as a press of its last button
-	// does.
-	close *Window
+	// win is the window, which a press on the capture closes.
+	win *Window
 }
 
-func (st *shotState) view(c *ui.Context) {
-	if st.close != nil {
-		st.close.Close()
-		return
-	}
-	ui.Box(c).Size(300, 200).Draw(func(p *ui.Painter, r ui.Rect) {
-		p.ImageRegion(st.bitmap, ui.Rect{}, r, ui.ImageOptions{})
-	})
+func (st *shotState) view() {
+	ui.Box().Style(style.Width(300), style.Height(200)).
+		OnClick(func() { st.win.Close() }).
+		Draw(func(p *ui.Painter, r ui.Rect) { p.Image(st.bitmap, r, ui.FillBox) })
 }
 
 // TestBackgroundShowsWindowsInactive checks an app `mygo dev
@@ -638,7 +508,7 @@ func TestBackgroundShowsWindowsInactive(t *testing.T) {
 		onMain(func() {
 			opts := WindowOptions{Title: title}
 			if content {
-				opts.Content = ui.View(func(c *ui.Context) { ui.Text(c, title) })
+				opts.Content = ui.View(func() { ui.Text(title) })
 			}
 			w := NewWindow(opts)
 			t.Cleanup(w.Destroy)
@@ -667,5 +537,145 @@ func TestBackgroundShowsWindowsInactive(t *testing.T) {
 		if third := show(content, "Third"); !third.IsVisible() || !third.IsFocused() {
 			t.Errorf("content %v: after a window took the focus, a new one visible %v, focused %v; want shown focused", content, third.IsVisible(), third.IsFocused())
 		}
+	}
+}
+
+// TestContentFirstFrameWaits checks that the window shows when its view,
+// run for its first frame, waits on the main thread, handling events
+// meanwhile, as Secrets.Get does: the show NewWindow left to the next turn
+// runs within that frame, and must not be lost.
+func TestContentFirstFrameWaits(t *testing.T) {
+	runs := 0
+	var fw *fake.Window
+	onMain(func() {
+		w := NewWindow(WindowOptions{Title: "Waits", Content: ui.View(func() {
+			runs++
+			// A read that returns once what the main loop queued before
+			// it has run, as a keychain read of some milliseconds does.
+			release := make(chan struct{})
+			postMain(func() { close(release) })
+			offMain(func() int { <-release; return 0 })
+			ui.Text("hello")
+		})})
+		t.Cleanup(w.Destroy)
+		fw = fakeWindow(w)
+		// The system draws the first frame on NewWindow's turn.
+		fw.FakeSurface().Frame()
+	})
+	for range 3 {
+		onMain(func() {})
+	}
+	if runs != 1 || !fw.IsVisible() {
+		t.Errorf("after a first frame that waits: the view ran %d times, visible %v", runs, fw.IsVisible())
+	}
+}
+
+// TestContentFollowsPreferences checks that native UI follows the
+// desktop's settings: less motion, which a drawing reads as it paints
+// next, the accent the default theme takes, the scale of text, the
+// pointer and hover.
+func TestContentFollowsPreferences(t *testing.T) {
+	var reduce bool
+	var prefs ui.Preferences
+	var accent style.Color
+	var box ui.Element
+	w, _, s := contentWindow(t, func() {
+		c := ui.Current()
+		box = ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Draw(func(p *ui.Painter, _ ui.Rect) {
+			reduce, prefs, accent = p.ReduceMotion(), c.Preferences(), c.Theme().Accent
+		})
+	})
+	t.Cleanup(func() { onMain(func() { fb.SetPreferences(platform.Preferences{}) }) })
+	onMain(func() {
+		fb.SetPreferences(platform.Preferences{Accent: platform.Color{R: 255, G: 128, A: 255}, ReduceMotion: true, TextScale: 1.25,
+			Pointer: platform.PointerCoarse, NoHover: true})
+	})
+	w.Update(func() { box.Repaint() })
+	frame(s)
+	if !reduce {
+		t.Error("the content does not see less motion asked for")
+	}
+	if prefs.TextScale != 1.25 || accent != style.RGB(255, 128, 0) ||
+		prefs.Pointer != ui.PointerCoarse || prefs.AnyPointer != ui.PointerFine || prefs.Hover() || !prefs.AnyHover() {
+		t.Errorf("the content sees %+v, accent %v", prefs, accent)
+	}
+}
+
+func TestContentMenuRoles(t *testing.T) {
+	name := ui.NewSignal("Ada")
+	view := func() {
+		ui.TextInput(name).Style(style.Position(style.Absolute), style.Left(10), style.Top(10), style.Width(200))
+	}
+	w, fw, s := contentWindow(t, view)
+	onMain(func() {
+		s.Send(platform.SurfaceEvent{Kind: platform.PointerDown, X: 30, Y: 25})
+		s.Send(platform.SurfaceEvent{Kind: platform.PointerUp, X: 30, Y: 25})
+		s.Frame()
+		// The page roles find no page.
+		for _, role := range []MenuRole{RoleReload, RoleForceReload, RoleToggleDevTools, RoleZoomIn, RoleResetZoom} {
+			performRole(role, w)
+		}
+	})
+	if fw.IsDevToolsOpened() || len(fw.Scripts()) != 0 {
+		t.Errorf("page roles reached the window: devtools %v, scripts %q", fw.IsDevToolsOpened(), fw.Scripts())
+	}
+	// The edit roles edit the input.
+	onMain(func() {
+		performRole(RoleSelectAll, w)
+		s.Frame()
+		performRole(RoleCut, w)
+		s.Frame()
+	})
+	if fw.IsDevToolsOpened() || len(fw.Scripts()) != 0 {
+		t.Errorf("page roles reached the window: devtools %v, scripts %q", fw.IsDevToolsOpened(), fw.Scripts())
+	}
+	if got := onMainValue(name.Peek); got != "" {
+		t.Errorf("Select All and Cut left %q", got)
+	}
+	if text := Clipboard.ReadText(); text != "Ada" {
+		t.Errorf("the clipboard has %q", text)
+	}
+}
+
+// TestContentDuplicateKeyTellsWhere checks that two elements given the
+// same key log where the second was made.
+func TestContentDuplicateKeyTellsWhere(t *testing.T) {
+	view := func() {
+		ui.Row().Key(1)
+		ui.Row().Key(1)
+	}
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	_, _, _ = contentWindow(t, view)
+	if s := out.String(); !strings.Contains(s, "key 1") || !strings.Contains(s, "content_test.go:") {
+		t.Errorf("a duplicate key logs %q", s)
+	}
+}
+
+// TestContentMenuRightToLeft shows the context menu of an element laid
+// out right to left right to left, and others left to right.
+func TestContentMenuRightToLeft(t *testing.T) {
+	view := func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Box().Style(style.Width(100), style.Height(100)).ContextMenu(func(m *ui.Menu) { m.Item("Left to right") })
+			ui.Row().Direction(ui.RightToLeft).Style(style.Width(100), style.Height(100)).ContextMenu(func(m *ui.Menu) { m.Item("Right to left") })
+		})
+	}
+	_, fw, s := contentWindow(t, view)
+	for _, x := range []float64{50, 150} {
+		onMain(func() {
+			s.Send(platform.SurfaceEvent{Kind: platform.PointerDown, X: x, Y: 50, Button: 1})
+			s.Send(platform.SurfaceEvent{Kind: platform.PointerUp, X: x, Y: 50, Button: 1})
+			s.Frame()
+		})
+		onMain(func() {}) // the menu, posted
+	}
+	var got []string
+	for _, p := range fb.WindowPopups(fw) {
+		got = append(got, fmt.Sprintf("%s %v", p.Menu.Items[0].Label, p.Menu.RightToLeft))
+	}
+	if want := []string{"Left to right false", "Right to left true"}; !slices.Equal(got, want) {
+		t.Errorf("the menus shown are %q, want %q", got, want)
 	}
 }

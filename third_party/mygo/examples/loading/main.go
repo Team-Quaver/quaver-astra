@@ -10,50 +10,77 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/loading"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // gallery is what the window shows: the options chosen.
 type gallery struct {
-	size, color, easing, cap int
-	paused                   bool
+	size, color, easing, cap *ui.Signal[int]
+	paused                   *ui.Signal[bool]
 }
 
-var sizes = [...]float32{16, 24, 32, 48}
+func newGallery() *gallery {
+	return &gallery{size: ui.NewSignal(1), color: ui.NewSignal(0), easing: ui.NewSignal(0), cap: ui.NewSignal(0), paused: ui.NewSignal(false)}
+}
 
-func (g *gallery) view(c *ui.Context) {
-	t := c.Theme()
-	o := loading.Options{
-		Size:   sizes[g.size],
-		Color:  [...]ui.Color{t.Text, t.Accent, t.TextMuted}[g.color],
-		Easing: loading.Easing(g.easing),
-		Cap:    loading.Cap(g.cap),
-		Paused: g.paused,
-	}
-	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).Wrap().Gap(12).Padding(16).AlignItems(ui.Center).Children(func() {
-			ui.Segmented(c, &g.size, "16", "24", "32", "48").Label("Size")
-			ui.Segmented(c, &g.color, "Text", "Accent", "Muted").Label("Color")
-			ui.Segmented(c, &g.easing, "Linear", "Ease in out", "Stacked").Label("Easing")
-			ui.Segmented(c, &g.cap, "Round", "Flat").Label("Cap")
-			ui.Checkbox(c, &g.paused, "Paused")
+var (
+	sizes  = [...]float32{16, 24, 32, 48}
+	colors = [...]s.Color{s.Palette.Text, s.Palette.Accent, s.Palette.TextMuted}
+
+	page    = s.Of(s.Width(s.Fill), s.Height(s.Fill))
+	toolbar = s.Of(s.Direction(s.Horizontal), s.Wrap(true), s.Gap(12), s.Padding(16), s.Align(s.Center))
+	grid    = s.Of(s.Gap(12), s.Padding(0, 16, 16, 16))
+	row     = s.Of(s.Direction(s.Horizontal), s.Gap(12))
+	card    = s.Of(s.Width(132), s.Height(116), s.Align(s.Center), s.Justify(s.Center), s.Gap(14),
+		s.Radius(8), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
+	stage = s.Of(s.Height(48), s.Align(s.Center), s.Justify(s.Center))
+	name  = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+)
+
+// perRow is how many indicators a row of the gallery shows.
+const perRow = 5
+
+func (g *gallery) view() {
+	ui.Column().Style(page).Children(func() {
+		ui.Row().Style(toolbar).Children(func() {
+			ui.Segmented(g.size, "16", "24", "32", "48").Label("Size")
+			ui.Segmented(g.color, "Text", "Accent", "Muted").Label("Color")
+			ui.Segmented(g.easing, "Linear", "Ease in out", "Stacked").Label("Easing")
+			ui.Segmented(g.cap, "Round", "Flat").Label("Cap")
+			ui.Checkbox(g.paused, "Paused")
 		})
-		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Row(c).Wrap().Gap(12).Padding(0, 16, 16).Children(func() {
-				for _, s := range loading.All() {
-					ui.Column(c).Width(132).Height(116).Center().Gap(14).Radius(t.Radius).
-						Background(t.Surface).Border(1, t.Border).Children(func() {
-						ui.Column(c).Height(48).Center().Children(func() { s.New(c, o).Label(s.Name) })
-						ui.Text(c, s.Name).FontSize(12).TextColor(t.TextMuted)
-					})
+		ui.ScrollView().Style(s.Grow(1)).Children(func() {
+			// The indicators are made again as an option changes; the
+			// pause they follow.
+			ui.Dynamic(func() {
+				o := loading.Options{
+					Size:   sizes[g.size.Get()],
+					Color:  colors[g.color.Get()],
+					Easing: loading.Easing(g.easing.Get()),
+					Cap:    loading.Cap(g.cap.Get()),
+					Paused: g.paused.Get,
 				}
+				all := loading.All()
+				ui.Column().Style(grid).Children(func() {
+					for i := 0; i < len(all); i += perRow {
+						ui.Row().Style(row).Children(func() {
+							for _, s := range all[i:min(i+perRow, len(all))] {
+								ui.Column().Style(card).Children(func() {
+									ui.Column().Style(stage).Children(func() { s.New(o).Label(s.Name) })
+									ui.Text(s.Name).Style(name)
+								})
+							}
+						})
+					}
+				})
 			})
 		})
 	})
 }
 
 func main() {
-	g := &gallery{size: 1}
+	g := newGallery()
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
 			Title:   "Loading",

@@ -2,47 +2,47 @@
 
 <!-- preview token-field 260 -->
 
-`ui.TokenField` 创建多项输入框，用于编辑 `*[]string`，例如标签或邮件收件人：每项显示为带移除按钮的小标签（chip），末尾是输入框。按 Enter 或输入逗号会添加当前输入的内容，输入框为空时按 Backspace 会移除最后一项。输入框下方会显示包含当前输入内容的建议，排除已添加的项；用 Up 和 Down 选择建议，按 Enter 或单击即可添加。`Changed` 报告变化。
+`ui.TokenField` 创建一个标记字段，如标签或邮件收件人，编辑一个 `*ui.Signal[[]string]`：标记显示为小标签，每个都带一个移除它的按钮，后面是一个输入框，按 Enter 或逗号会添加已输入的内容；输入框为空时按 Backspace 会移除最后一个标记。输入框下方显示包含已输入文本的建议，以它开头的排在前面，已成为标记的不再列出：Up 和 Down 在建议之间移动，Enter 或单击添加一项。
 
 ```go
-ui.TokenField(c, &app.tags, allTags).Label("Tags")
+tags := ui.NewSignalFunc([]string{"go"}, slices.Equal[[]string])
+ui.TokenField(tags, allTags).Label("Tags")
 ```
 
-小标签排满一行后会自动换行。`Placeholder` 在输入框为空时显示提示文本，例如“Add a tag…”；未设置时则不显示。
+建议是一个切片，或给出它的函数、信号或 memo；`[]string(nil)` 表示不提供建议。`Label` 为字段的输入框命名，`Placeholder` 在输入框为空时显示一段文字，如“Add a tag…”；`Style` 设置字段的布局。小标签填满字段后会换到更多行（[换行](layout.md#换行)），输入框占用最后一行剩余的空间，剩余不足 80 DIP 时则独占一行；添加标记只会单独创建它的小标签，并重新布局字段。
 
 ## 随输入给出建议
 
-`Query` 把一个 `*string` 绑定（binding）到正在输入的文本，供应用据此查找建议，例如在服务器上的通讯录中查找邮件收件人。调用 `Query` 时，字段已经处理完用户的输入，会把文本写入其中；添加一项时，它会像清空输入框一样清空这段文本。输入法正在组合的内容要等提交后才会写入，与文本输入的值一样。在 `Query` 之后调用 `Changed`，它也会报告文本的变化，就像报告各项的变化一样。应用把查到的结果作为之后某次构建的建议传入，并由应用自己负责匹配：字段按给出的顺序原样显示这些建议，只排除已添加的项，而不是只显示包含该文本的那些。这样，忽略重音的查找就可以为“emile”给出 Émile。在应用传入新的建议之前，字段会一直显示它们。
+`Query` 把一个 `*ui.Signal[string]` 绑定到正在输入的文本，供应用据此查找建议，如在服务器上的通讯录中查找邮件收件人：信号跟随输入变化，输入法正在组合的文本在提交后才进入，与文本输入的值相同；添加标记会清空它。设置它会设置输入框中的文本，如应用从草稿开始时那样。应用把查到的结果作为字段的建议传入（一个信号），并自行匹配：字段按给定的内容和顺序显示它们，只排除已成为标记的，而不再筛选包含该文本的，这样忽略重音的查找可以为“emile”建议 Émile。
 
-要等用户停止输入片刻后再查找，就记下 `Changed` 报告变化的时间，并在查找之前的每一帧里用 `c.After` 请求停顿结束时的一帧：每一帧都要重新请求它需要的帧。
+要在用户停止输入后才查找，用 `Context.After` 等待停顿，再用 `Context.Post` 把 goroutine 查到的结果送回：
 
 ```go
 const pause = 300 * time.Millisecond
 
-to := ui.TokenField(c, &app.to, app.found).Label("To").Query(&app.query)
-if to.Changed() {
-	app.typedAt = c.Now()
-}
-if app.query != app.asked {
-	if wait := pause - c.Now().Sub(app.typedAt); wait > 0 {
-		c.After(wait) // still typing
-	} else {
-		app.asked = app.query
-		q := app.query
+c := ui.Current()
+query := ui.NewSignal("")
+found := ui.NewSignalFunc([]string(nil), slices.Equal[[]string])
+ui.TokenField(app.to, found).Label("To").Query(query)
+
+var cancel func()
+ui.Watch(query.Get, func(q, _ string) {
+	if cancel != nil {
+		cancel()
+	}
+	cancel = c.After(pause, func() {
 		go func() {
-			found := app.book.Suggest(q) // shown as given: "emile" finds Émile
-			win.Update(func() {
-				if q == app.asked { // no newer lookup started since
-					app.found = found
+			hits := app.book.Suggest(q) // shown as given: "emile" finds Émile
+			c.Post(func() {
+				if q == query.Peek() { // no newer text since
+					found.Set(hits)
 				}
 			})
 		}()
-	}
-}
+	})
+})
 ```
-
-写入这个字符串会设置输入框中的文本，与设置文本输入的值一样，不会报告变化：从草稿开始的应用可以设置它，自己添加了一项的应用可以清空它。
 
 ## 辅助功能
 
-辅助技术将整个控件识别为由 `Label` 命名的输入区域：有建议或设置了 `Query` 时，内部输入框是提供列表补全的组合框（`aria-autocomplete="list"`），否则是普通文本框。每个小标签的移除按钮也可单独访问，名称由“Remove”和该项文本组成。
+辅助技术看到由 `Label` 命名的输入框：它是一个组合框，其建议补全已输入的内容（`aria-autocomplete="list"`），显示建议时处于展开状态；没有建议也没有 `Query` 时，它是一个文本框。每个小标签的按钮以应用的语言命名为“Remove”加上它的标记。

@@ -384,6 +384,59 @@ type Scene struct {
 	// than its content: backdrops end at its edge (BackdropOf), as at the
 	// edge of a canvas of its size, and nothing is drawn beyond it.
 	Drawn image.Point
+	// Frame, unless zero, tells this scene's content from every other
+	// scene's. KeptFrom, unless zero, is the Frame of the scene painted
+	// before it, Kept the runs of its ops copied from that scene's
+	// unchanged, but for where in this scene's lists their glyphs,
+	// stops, effects and wide colors are: what a painter that keeps its
+	// scenes knows, which a Differ compared with that scene trusts rather
+	// than compare the ops again (Differ.Diff).
+	Frame, KeptFrom uint64
+	Kept            []KeptRun
+	keptSpare       []KeptRun // KeepSame's
+}
+
+// KeptRun is a run of the ops of a scene copied from the one painted
+// before it (Scene.Kept): ops At to At+N of the scene, From to From+N of
+// the other.
+type KeptRun struct{ At, From, N int32 }
+
+var lastFrame atomic.Uint64
+
+// NewFrame returns a Frame no scene had (Scene.Frame).
+func NewFrame() uint64 { return lastFrame.Add(1) }
+
+// Keep notes that ops at to at+n of s are ops from to from+n of the scene
+// painted before it, unchanged (Scene.Kept), joining the run before when
+// it continues it.
+func (s *Scene) Keep(at, from, n int32) {
+	if n <= 0 {
+		return
+	}
+	if k := len(s.Kept); k > 0 {
+		r := &s.Kept[k-1]
+		if r.At+r.N == at && r.From+r.N == from {
+			r.N += n
+			return
+		}
+	}
+	s.Kept = append(s.Kept, KeptRun{at, from, n})
+}
+
+// Unkeep forgets the runs of ops from at on (Scene.Kept), as their ops
+// change after they were copied.
+func (s *Scene) Unkeep(at int32) {
+	for len(s.Kept) > 0 {
+		r := &s.Kept[len(s.Kept)-1]
+		if r.At >= at {
+			s.Kept = s.Kept[:len(s.Kept)-1]
+			continue
+		}
+		if r.At+r.N > at {
+			r.N = at - r.At
+		}
+		return
+	}
 }
 
 // BackdropOf is BackdropOf in s, a frame of w×h pixels, ending at the edge
@@ -436,8 +489,15 @@ func (s *Scene) Reset(width, height int, color Color) {
 	s.Width, s.Height, s.Clear = width, height, color
 	s.Drawn = image.Point{}
 	// Ops and effects can keep images and effect resources alive beyond
-	// the end of the shorter list the next frame paints.
-	clear(s.Ops)
+	// the end of the shorter list the next frame paints. An op's Image is
+	// its one pointer (TestOpPointers): let go of rather than all of the
+	// ops cleared, most of which hold none, and which the next frame
+	// paints over.
+	for i := range s.Ops {
+		if s.Ops[i].Image != nil {
+			s.Ops[i].Image = nil
+		}
+	}
 	s.Ops = s.Ops[:0]
 	s.Glyphs = s.Glyphs[:0]
 	s.Stops = s.Stops[:0]
@@ -447,6 +507,8 @@ func (s *Scene) Reset(width, height int, color Color) {
 	s.Words = s.Words[:0]
 	clear(s.Canvases)
 	s.Canvases = s.Canvases[:0]
+	s.Frame, s.KeptFrom = 0, 0
+	s.Kept = s.Kept[:0]
 }
 
 var lastImageID atomic.Uint64

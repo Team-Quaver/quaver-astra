@@ -3,638 +3,268 @@ package ui
 import (
 	"math"
 	"runtime"
-	"slices"
-	"sync"
-	"sync/atomic"
-	"time"
-	"weak"
 
-	"github.com/egoist/mygo/internal/imagesrc"
 	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/text"
+	"github.com/egoist/mygo/style"
 )
 
-// Painter draws an element's own content in Element.Draw and DrawOver
-// callbacks, in DIPs relative to the window.
+// continuousCorners curves rounded corners as Apple does, on macOS.
+const continuousCorners = runtime.GOOS == "darwin"
+
+// atlasesMoved reports whether the glyph atlases every window shares made
+// room (System.MakeRoom) since the last frame painted: its glyphs refer
+// to where they were then, which may hold others now.
+func (e *engine) atlasesMoved() bool {
+	return e.textGen != [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
+}
+
+// atlasesWritten reports whether anything was put in the atlases since
+// the last frame painted, as another window's frame does: it may have
+// drawn over the masks the frame put in their transient room.
+func (e *engine) atlasesWritten() bool {
+	return e.textVer != [2]uint64{e.text.MaskAtlas.Version(), e.text.ColorAtlas.Version()}
+}
+
+// corner returns the radius, in DIPs, that the frames cut their corners
+// to (surface.Conn.ContentCorners): 0 for a frame too small for it.
+func (e *engine) corner() float32 {
+	if e.corners == nil {
+		return 0
+	}
+	corner := float32(e.corners())
+	if pw, ph := e.pixels(); 2*corner*e.scale > float32(min(pw, ph)) {
+		return 0
+	}
+	return corner
+}
+
+// paint builds the frame's scene. A node whose subtree did not change,
+// painted where it was, copies what it painted in the last scene; the
+// others paint anew. The renderers then draw only where the scenes differ.
+func (e *engine) paint() {
+	e.painting = true
+	defer e.markPainted()
+	cur, prev := e.cur, e.prev
+	s := e.scale
+	pw, ph := e.pixels()
+	gens := [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
+	reuse := prev.Width == pw && prev.Height == ph && prev.Scale == s && gens == e.textGen && e.theme0 == e.theme
+	// A window whose system does not round its corners (Windows 10,
+	// Linux) cuts its frames to the radius here (surface.Conn.ContentCorners),
+	// through a clip that both the raster and the GPU renderers antialias:
+	// what the frame draws outside the corners shows neither way, and the
+	// frames clear to nothing beyond them. A change of the radius, as the
+	// window maximizes, paints everything anew.
+	corner := e.corner()
+	if corner != e.cornerR {
+		e.cornerR = corner
+		reuse = false
+	}
+	e.text.BeginFrame()
+	e.paints++
+	if len(e.stickies) > 0 {
+		e.unstick()
+	}
+	if e.paths != nil {
+		e.paths.spill.last = false
+	}
+	for try := 0; ; try++ {
+		if e.paths != nil {
+			e.paths.spill.beginPaint()
+		}
+		cur.Reset(pw, ph, scene.Color{})
+		// What it copies of the last scene, it notes for the renderers'
+		// Differs (scene.Scene.Kept), which then compare only what it
+		// painted anew.
+		cur.Frame = scene.NewFrame()
+		if reuse {
+			cur.KeptFrom = prev.Frame
+		}
+		cur.Scale = s
+		cur.MaskAtlas, cur.ColorAtlas = e.text.MaskAtlas, e.text.ColorAtlas
+		cur.Text = e.text.TextParams()
+		// The window's background, none where the root's is not opaque:
+		// Reset leaves the one this scene had two frames ago.
+		cur.Background = scene.Color{}
+		bg := e.theme.Resolve(e.paintStyle(e.root).Background)
+		if bg.A == 255 && corner == 0 {
+			cur.Background = sceneColor(bg)
+		}
+		if corner > 0 {
+			cur.Ops = append(cur.Ops, scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{W: float32(pw), H: float32(ph)}, Radii: scene.Uniform(corner * s)})
+		}
+		under := e.opaqueUnder[:0]
+		if cur.Background.A == 255 {
+			// Under all the window paints, as what it drags and the
+			// layers above it.
+			under = append(under, opaqueBox{r: Rect{0, 0, e.width, e.height}, opaque: true})
+		}
+		e.painter = Painter{e: e, s: cur, prev: prev, scale: s, opacity: 1, reuse: reuse,
+			clip: Rect{0, 0, e.width, e.height}, under: under, holes: e.holes[:0]}
+		e.painter.node(e.root, 0, 0, [3]int32{}, [3]int32{}, true)
+		lift, _ := e.matches.(lifter)
+		if lift != nil {
+			lift.paintLifted(&e.painter, e.root)
+		}
+		// The layers above, each from where it starts in the scenes.
+		for _, l := range e.layers {
+			var saved Stats
+			if inspectorBuilt {
+				saved = e.stats
+			}
+			if e.themed {
+				// The theme of the element it opened from (Themed).
+				e.withTheme(l.root, func() { e.painter.node(l.root, 0, 0, [3]int32{}, [3]int32{}, true) })
+			} else {
+				e.painter.node(l.root, 0, 0, [3]int32{}, [3]int32{}, true)
+			}
+			if lift != nil {
+				lift.paintLifted(&e.painter, l.root)
+			}
+			if inspectorBuilt && l.flags&layerUncounted != 0 {
+				e.stats = saved
+			}
+		}
+		if e.gesture != nil {
+			// The copy of what a drag carries, under the pointer.
+			e.gesture.paint(&e.painter)
+		}
+		if e.touch != nil {
+			// A text's handles, over all of it.
+			e.touch.paintTop(&e.painter)
+		}
+		if e.paths != nil && len(e.paths.spill.layers) > 0 {
+			// The layers of paths drawn on the CPU hold what they drew.
+			e.finishSpills()
+		}
+		if corner > 0 {
+			cur.Ops = append(cur.Ops, scene.Op{Kind: scene.OpPopClip})
+		}
+		if reuse {
+			// The ops it painted anew as they were count as kept too.
+			cur.KeepSame(prev)
+		}
+		e.opaqueUnder, e.holes = e.painter.under[:0], e.painter.holes[:0] // kept for the next paint's
+		if try == 2 || !e.text.Full() {
+			break
+		}
+		// The glyph atlas filled up: make room, and paint everything again.
+		if e.paths != nil && try == 1 {
+			e.paths.lastRoom(e)
+		}
+		e.text.MakeRoom()
+		reuse = false
+	}
+	e.text.EndFrame()
+	e.textGen = [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
+	e.textVer = [2]uint64{e.text.MaskAtlas.Version(), e.text.ColorAtlas.Version()}
+	e.theme0 = e.theme
+	e.cur, e.prev = prev, cur
+	// The frame before this one served to copy what did not change: let
+	// go of the images and effects it holds now, rather than as the next
+	// frame paints, which an idle window may not do for long. A layer of
+	// an element that left, as large as the window, goes with it.
+	prev.Reset(0, 0, scene.Color{})
+}
+
+// Painter paints an element: what the engine paints of its style and
+// text, and what an element's Draw function paints, in window DIPs.
 type Painter struct {
-	rt        *engine
-	s         *scene.Scene
-	scale     float32
-	opacity   float32
-	clip      Rect
-	transform scene.Affine
-	inline    *node
-	// theme is that of the innermost Themed around the element painting
-	// (Theme), nil outside any.
-	theme *Theme
+	e       *engine
+	s, prev *scene.Scene
+	scale   float32
+	opacity float32
+	// imageRadii round and imageGray grays the images an Image element
+	// paints, imageCurrent is its SVGs' currentColor, and imagePos is
+	// where it places them in its box, from the middle
+	// (ImageElement.ObjectPosition).
+	imageRadii   [4]float32
+	imageGray    bool
+	imageCurrent style.Color
+	imagePos     [2]float32
+	// clip is what shows of the window, in the DIPs the painter paints
+	// in, before its pose (xf): elements outside it are left out. Posed,
+	// it starts as the bounds of what the pose shows of the clip around
+	// it (posedClip), and the clips inside the pose narrow it.
+	clip  Rect
+	reuse bool
+	// culls counts what was left out of the scene for being out of view,
+	// which tells whether a node painted whole.
+	culls int
+	// xf is the pose of the element being painted and those around it,
+	// in device pixels, which every op it paints takes.
+	xf scene.Affine
+	// copying says the painter paints a copy of an element elsewhere, as
+	// one a drag shows under the pointer; copies are the layers it paints
+	// into in place of the elements' own (copyLayer).
+	copying bool
+	// stretch is how much the stretches of content past its end the
+	// painter is inside (fingers.stretch) scale it at most, multiplied, or
+	// 0 for none: what rasterizes under them takes the scale of its pose
+	// without them, the stretch drawn on the GPU, as Android's
+	// StretchEdgeEffect stretches the layer of what it shows.
+	stretch float32
+	copies  map[*effectState]*effectState
+	// at is the element whose Draw function paints.
+	at nodeID
+	// ts is the text style of the text being painted, which painters of
+	// texts take by pointer: here rather than made each time.
+	ts textStyle
+	// pathPaint is the gradient a path fills with (FillPathGradient and
+	// the others), nil for its color.
+	pathPaint Gradient
+	// layerOf is the element with an Effect whose content the painter
+	// paints, into the effect's layer (effect.go).
+	layerOf nodeID
+	// id is the element being painted, whose drawing or material reads
+	// its states (Hovered) and asks to paint again (RepaintNext).
+	id nodeID
+	// lift is the element flying with a Match painted over its layer,
+	// which paints only then (lifter).
+	lift nodeID
 	// opaque tells that the glyphs painted now land on an opaque
-	// background, which subpixel glyphs need: the root's, covering the
-	// window, or that of an element around them, as a pane beside a
-	// sidebar over the window's material. under holds the boxes of the
-	// elements painting with an opaque background around the one painting.
-	// holes are those painted for web views (WebView) since the frame
-	// began, under which nothing is opaque.
+	// background, which subpixel glyphs need (ClearType, LCD): the
+	// root's, covering the window, or that of an element around them, as
+	// a pane beside a sidebar over the window's material. under holds the
+	// boxes of the elements painting with a background around the one
+	// painting, and holes those painted for web views since the frame
+	// began, under which nothing is opaque. pin is the pose under which
+	// glyphs keep subpixels: one that only moves what an element moving
+	// in a transition, or flying, by what is left to its resting pixels,
+	// which renderers make gray while it moves, so that they are the text
+	// at rest once there (Painter.lcd).
 	opaque bool
+	pin    scene.Affine
 	under  []opaqueBox
 	holes  []Rect
-	// cull skips the elements whose ink is clipped out (paintable): in
-	// the frame's painting, where the elements are where commit put them.
-	cull bool
-	// drawing tells that a Draw or DrawOver callback paints into the
-	// window's scene, and asked that it asked to be painted again (see
-	// paintPart).
-	drawing, asked bool
-	// lifting is the element flying (ElementTransition.Fly) being painted
-	// over the rest of its layer (matches.paint), which elsewhere paints
-	// nothing.
-	lifting *node
-	// owner is the state of the element painting, which keeps the scales
-	// its text rasterized at (glyphSpace).
-	owner *state
-	// copying tells that what paints is a copy of an element, as the one a
-	// drag paints under the pointer (paintDrag): the page of a web view
-	// stays where the element is, so the copy's hole tells nothing of how
-	// opaque the page shows.
-	copying bool
 }
 
 // opaqueBox is the box of a background an element painted, and how many
 // holes were painted before it, which it covers. opaque tells that the
-// background was painted whole: what lies under it shows through nothing,
-// where one painted through, as at an element's own opacity, still has
-// something for a web view's hole to blend its page over.
+// background was painted whole, not through, as at an element's own
+// opacity.
 type opaqueBox struct {
 	r      Rect
 	holes  int
 	opaque bool
 }
 
-// continuousCorners curves rounded corners as Apple does, on macOS, where
-// AppKit's and SwiftUI's controls have them (scene.Op.Continuous): circular
-// elsewhere, as Windows and GTK draw them.
-const continuousCorners = runtime.GOOS == "darwin"
-
-func (rt *engine) paint(root *node, w, h, scale float32) {
-	rt.painting = true
-	defer func() { rt.painting = false }()
-	rt.paints++
-	rt.drawn = rt.drawn[:0]
-	rt.paths.spill.beginPaint()
-	s := &rt.scene
-	// The root paints the theme's background: frames start transparent, so
-	// that a transparent root shows what is behind the content, such as a
-	// window's vibrancy.
-	pw, ph := rt.pixels(w, h, scale)
-	s.Reset(pw, ph, scene.Color{})
-	s.Scale, s.Zoom = scale, rt.zoomFactor()
-	s.MaskAtlas, s.ColorAtlas = rt.text.MaskAtlas, rt.text.ColorAtlas
-	s.Text = rt.text.TextParams()
-	opaque := root.bg.A == 255 && root.fill == fillColor && (!root.opacitySet || root.opacity >= 1)
-	s.Background = scene.Color{}
-	if opaque {
-		// What the window shows where it grew before the frame of its new
-		// size shows (platform.BackgroundSurface).
-		s.Background = root.bg.scene()
-	}
-	// A window whose system does not round its corners (Windows 10, Linux) cuts
-	// its frames to the radius here, through the clip that both the raster
-	// and the GPU renderers antialias (scene.OpPushClip's radii), so that
-	// what it draws outside the corners is not shown either way. The
-	// background fills the rounded rect, and the frames clear to nothing
-	// beyond it. Only a transparent window has something behind it to
-	// show there (surface.Conn.ContentCorners).
-	rounded := false
-	if rt.corners != nil {
-		rounded = roundFrame(s, float32(rt.corners())*scale, pw, ph)
-	}
-	under := rt.under[:0]
-	if opaque {
-		// Under all the window paints, as what it drags.
-		under = append(under, opaqueBox{r: Rect{0, 0, w, h}, opaque: true})
-	}
-	// The painter is the engine's, which draw callbacks get, so that
-	// painting allocates none.
-	rt.painter = Painter{rt: rt, s: s, scale: scale, opacity: 1, clip: Rect{0, 0, w, h}, opaque: opaque, under: under, holes: rt.holes[:0]}
-	p := &rt.painter
-	uses, opened := rt.text.TransientUses(), rt.paths.spill.opened
-	rt.partTransient, rt.paths.spill.inParts = 0, 0
-	p.cull = !rt.inkStale && !rt.noCull
-	p.element(root)
-	p.cull = false
-	if touch := touchFuncs.Load(); touch != nil {
-		touch.paint(rt, p)
-	}
-	if rt.insp.open {
-		rt.insp.paintHighlight(rt, p, h)
-	}
-	rt.paintDrag(p, w, h)
-	rt.finishSpills()
-	if rounded {
-		s.Ops = append(s.Ops, scene.Op{Kind: scene.OpPopClip})
-	}
-	rt.under, rt.holes = p.under[:0], p.holes[:0] // kept for the next frame's
-	rt.partsBase = sceneData(s)
-	rt.atlases = atlasGenerations(s)
-	// Layers of paths drawn on the CPU (pathSpill) outside the parts are
-	// reused as the parts are painted again, as masks of the transient
-	// room are.
-	rt.transient = rt.text.TransientUses()-uses > rt.partTransient || rt.paths.spill.opened-opened > rt.paths.spill.inParts
-}
-
-// roundFrame cuts a frame s, pw wide and ph high, to corners of radius: a clip
-// with the radii the raster renderer and the GPU's shader antialias alike, and
-// the background filled inside it, so that what the frame draws outside the arc
-// is not shown and the frames clear to nothing beyond it.
-func roundFrame(s *scene.Scene, radius float32, pw, ph int) bool {
-	if radius <= 0 || 2*radius > float32(min(pw, ph)) {
-		return false
-	}
-	bg := s.Background
-	s.Background = scene.Color{}
-	r := scene.Rect{W: float32(pw), H: float32(ph)}
-	s.Ops = append(s.Ops, scene.Op{Kind: scene.OpPushClip, Rect: r, Radii: scene.Uniform(radius)})
-	if bg.A != 0 {
-		s.Ops = append(s.Ops, scene.Op{Kind: scene.OpFill, Rect: r, Color: bg})
-	}
-	return true
-}
-
-// atlasGenerations returns the generations of the atlases s draws glyphs
-// and masks from.
-func atlasGenerations(s *scene.Scene) [2]uint64 {
-	return [2]uint64{s.MaskAtlas.Generation(), s.ColorAtlas.Generation()}
-}
-
-// Now returns the time of the frame being painted, which drawings that
-// move compute from.
-func (p *Painter) Now() time.Time { return p.rt.c.now }
-
-// Accelerated reports whether the frame draws on a GPU: false where it
-// draws in memory (with MYGO_GPU=0, without a GPU MyGo can draw with, as
-// in most virtual machines, and in Render and tests) and where the GPU's
-// renderer draws on the CPU (Direct3D's WARP, Mesa's llvmpipe, browsers'
-// SwiftShader). A drawing that costs too much there, as a shader covering
-// much of the window (package shader runs one pixel by pixel on the CPU),
-// can draw less, or nothing. Should the answer change, as when the GPU goes
-// away or comes back, the window is painted again.
-func (p *Painter) Accelerated() bool {
-	a, ok := p.rt.host.(interface{ accelerated() bool })
-	return ok && a.accelerated()
-}
-
-// AnimationFrame asks for the element to be painted again as soon as the
-// display can show it, for a drawing that moves with Now while the layout
-// stays, as a spinner's: unless something else changed meanwhile, the next
-// frame paints the elements of this one again without building the view.
-// Call it in every frame while the drawing moves; an element out of view
-// is not painted, so it asks for none.
-func (p *Painter) AnimationFrame() {
-	p.rt.repainting, p.rt.repaintFull = true, true
-	p.asks()
-}
-
-// AnimationFrameRate is AnimationFrame for a drawing that looks as smooth
-// at fps frames a second as at the display's rate, as a record turning, a
-// slow wave or a level meter: the window paints it again as often, rather
-// than at each of the display's refreshes, 120 a second on ProMotion and
-// many others, and has the display refresh as often where it can (macOS),
-// for less power. The rate rounds up to one the display shows evenly, a
-// whole number of its refreshes a frame: 60, 40 or 30 a second of a
-// 120 Hz display's, 60 or 30 of a 60 Hz one's. The window draws at the
-// fastest anything in it asks for: at the display's while another drawing
-// asks for AnimationFrame or the view animates.
-func (p *Painter) AnimationFrameRate(fps float32) {
-	p.rt.repainting = true
-	p.rt.repaintRate = max(p.rt.repaintRate, fps)
-	p.asks()
-}
-
-// After asks for the element to be painted again after d, for a drawing
-// that changes then, as a spinner's next step: unless something else
-// changed meanwhile, that frame paints the elements of this one again
-// without building the view. An element out of view is not painted, so
-// it asks for none.
-func (p *Painter) After(d time.Duration) {
-	at := p.rt.c.now.Add(d)
-	if p.rt.repaintAt.IsZero() || at.Before(p.rt.repaintAt) {
-		p.rt.repaintAt = at
-	}
-	p.asks()
-}
-
-// snap converts a rectangle to device pixels, rounding its edges to whole
-// pixels so that edges stay crisp.
-func (p *Painter) snap(r Rect) scene.Rect {
-	s := p.scale
-	x0, y0 := round(r.X*s), round(r.Y*s)
-	x1, y1 := round((r.X+r.W)*s), round((r.Y+r.H)*s)
-	return scene.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
-}
-
-func round(v float32) float32 { return float32(math.Round(float64(v))) }
-
-func (p *Painter) radii(r [4]float32) [4]float32 {
-	return [4]float32{r[0] * p.scale, r[1] * p.scale, r[2] * p.scale, r[3] * p.scale}
-}
-
-func (p *Painter) visible(r Rect, margin float32) bool {
-	r = transformRect(p.transform, r)
-	return r.X-margin < p.clip.X+p.clip.W && r.Y-margin < p.clip.Y+p.clip.H &&
-		r.X+r.W+margin > p.clip.X && r.Y+r.H+margin > p.clip.Y
-}
-
-// shadowMargin returns how far beyond its box the element's shadows reach.
-func (e *node) shadowMargin() float32 {
-	margin := float32(0)
-	for _, sh := range e.shadows {
-		if !sh.inset {
-			margin = max(margin, abs32(sh.x)+abs32(sh.y)+sh.blur+sh.spread)
-		}
-	}
-	return margin
-}
-
-// ringMargin returns how far beyond its box the focus ring of the
-// element may reach, and a DIP more, for its edge's antialiasing: 4 for
-// the theme's ring by default.
-func (e *node) ringMargin() float32 {
-	return max(4, e.ringReach()+1)
-}
-
-// ringReach returns how far beyond its box the focus ring of the element
-// reaches, with the offset it sets or the theme's: 3 for the theme's ring
-// by default, 0 for a ring inside its edge.
-func (e *node) ringReach() float32 {
-	t := e.c.window
-	off := t.FocusRingOffset
-	if e.ringSet&ringOffsetSet != 0 {
-		off = e.ringOffset
-	}
-	return max(0, off+t.focusRingWidth())
-}
-
-// setInk sets e's ink from vis, its box in the window, once commit set
-// those of the elements inside it: the union of the areas within which
-// element paints its own content (visible, from its box grown by its
-// shadows' margin) — so that painting, where none of the union shows,
-// would paint nothing of e, and skips it. As in Blink and Flutter, which
-// skip painting what lies outside the cull rect by its visual overflow.
-//
-// Elements that paint beyond those areas, or do more than paint as they
-// are painted, are noCull, and so are those around them: inline text,
-// whose words paint over its paragraph (paintInline); effects and blurs,
-// which draw their content on a layer reaching beyond it; dividers, laid
-// across a container; the debug overlay, over margins; exit transitions'
-// copies; and color and shadow transitions, which note the frames they
-// paint in.
-func (e *node) setInk(vis Rect) {
-	m := e.shadowMargin() + e.ringMargin()
-	ink := [4]float32{vis.X - m, vis.Y - m, vis.X + vis.W + m, vis.Y + vis.H + m}
-	no := e.isInline() || e.kind == kindText && e.first != nil || e.effect != nil || e.blur > 0 ||
-		e.flags&(flagDividers|flagDebug) != 0 || e.ghosts || e.leaving != 0 || e.st.trec != nil
-	for ch := e.first; ch != nil; ch = ch.next {
-		ink = [4]float32{min(ink[0], ch.ink[0]), min(ink[1], ch.ink[1]), max(ink[2], ch.ink[2]), max(ink[3], ch.ink[3])}
-		no = no || ch.noCull
-	}
-	e.ink, e.noCull = ink, no
-}
-
-// paintable reports whether painting e may paint something: whether some
-// of its ink shows in the clip, as visible tests a box.
-func (p *Painter) paintable(e *node) bool {
-	if !p.cull || e.noCull {
-		return true
-	}
-	c, r := p.clip, e.ink
-	if r[0] < c.X+c.W && r[1] < c.Y+c.H && r[2] > c.X && r[3] > c.Y {
-		return true
-	}
-	p.rt.culled++
-	return false
-}
-
-func (p *Painter) element(e *node) {
-	if e.hidden || e.lift && p.lifting != e {
-		return
-	}
-	savedTransform, savedInline, savedTheme, savedOwner := p.transform, p.inline, p.theme, p.owner
-	p.transform, p.inline, p.owner = e.world, nil, e.st
-	if e.themed != nil {
-		p.theme = e.themed
-	}
-	// What its styleFn and Transition change as it paints goes back as it
-	// is painted, so that it holds what the view built, and painting it
-	// again starts from that.
-	r := e.st.trec
-	if r != nil && (r.built != p.rt.frame || r.elem != e) {
-		r = nil
-	}
-	styled := e.styleFn != nil || r != nil
-	var built builtStyle
-	if styled {
-		built = builtStyle{e.bg, e.borderC, e.ts.color, e.opacity, e.opacitySet, e.shadows}
-	}
-	defer func() {
-		p.transform, p.inline, p.theme, p.owner = savedTransform, savedInline, savedTheme, savedOwner
-		if styled {
-			e.bg, e.borderC, e.ts.color, e.opacity, e.opacitySet, e.shadows = built.bg, built.border, built.text, built.opacity, built.opacitySet, built.shadows
-		}
-	}()
-
-	// Whether its look follows its hover, as this painting tells
-	// (Hovered): an element not painted keeps what its last did.
-	e.st.hoverLook = false
-	if e.styleFn != nil {
-		e.styleFn(e)
-	}
-	if r != nil {
-		p.rt.animateColors(e, r)
-		if animateShadows != nil {
-			animateShadows(p.rt, e, r)
-		}
-	}
-	if e.flags&flagInvisible != 0 || e.backface && e.transform.facesAway() {
-		return
-	}
-	if e.isInline() {
-		p.paintInline(e)
-		return
-	}
-	if e.clipping != nil && !e.effecting {
-		// Around its effect's or its blur's layer too, as CSS's clip-path
-		// and mask go after its filter.
-		savedClip := p.clip
-		p.clipSelf(e)
-		defer func() { p.popClip(); p.clip = savedClip }()
-		if p.clip.W <= 0 || p.clip.H <= 0 {
-			// Nothing of it shows, as an inset wiping it in starts.
-			return
-		}
-	}
-	if p.paintEffect(e) {
-		return
-	}
-	// Faded with what is inside it, it paints as a group (paintGroup), or
-	// flat when that shows the same, which painting tells (checkFlat).
-	var flat groupMark
-	grouped := false
-	groups := groupFuncs.Load()
-	if groups != nil && e.first != nil && !e.effecting && e.fade() < 1 {
-		if p.opacity*e.fade() <= 0.001 {
-			// Faded out, as an Exit or a pose's Fade ends: nothing shows,
-			// and its layer drawn at an opacity of 0 would show whole, as
-			// an op's 0 means 1.
-			return
-		}
-		if flat, grouped = groups.paint(p, e); !grouped {
-			return
-		}
-	} else if e.st.effectLayer != nil && !e.effecting {
-		e.dropGroupLayer()
-	}
-	saved := p.opacity
-	if (e.flags&flagDisabled != 0 || e.unavailable) && !e.undimmed && !p.Theme().DisableAutoDimming {
-		p.opacity *= 0.5
-	}
-	// In its layer (paintEffect, paintGroup), the layer takes its fade.
-	if !e.effecting || e.effect != nil {
-		p.opacity *= e.fade()
-	}
-	if p.opacity <= 0.001 {
-		p.opacity = saved
-		return
-	}
-	box := Rect{e.x, e.y, e.w, e.h}
-	savedOpaque, under := p.opaque, len(p.under)
-	if e.fill == fillColor && e.bg.A > 0 {
-		// Painted whole, it covers what lies under it; painted through, as
-		// at an element's own opacity, it still has something for a web
-		// view's hole to blend its page over.
-		p.under = append(p.under, opaqueBox{box, len(p.holes), e.bg.A == 255 && p.opacity >= 1})
-	}
-	// What the element paints lands on an opaque background when all of
-	// it that shows does.
-	p.opaque = p.covered(intersect(box, p.clip))
-	if e.world.Set && ((p.lifting == nil && !e.pinWorld) || !translates(e.world)) {
-		// Transformed glyphs are drawn with grayscale coverage; but those
-		// of an element flying, which a translation shows where it is
-		// (matches.pin), or moving in a transition, which only its
-		// remainders to its resting pixels translate (pinsOnly), as at
-		// rest, which renderers make gray while it moves, so that they are
-		// the text at rest once there.
-		p.opaque = false
-	}
-	margin := e.shadowMargin()
-	clips := e.flags&(flagClipX|flagClipY|flagScrollX|flagScrollY) != 0
-	// What an element clips meets its border where both are smoothed, on
-	// rounded corners: painted over it there, it would thin the border. The
-	// border goes over them instead.
-	borderOver := clips && e.first != nil && e.hasBorder()
-	own := p.visible(box, margin+4)
-	if !own && e.kind == kindText && e.first != nil {
-		own = p.inlineVisible(e)
-	}
-	if own {
-		for _, sh := range e.shadows {
-			if !sh.inset {
-				p.shadow(box, e.radius, sh)
-			}
-		}
-		p.background(e, box, !borderOver)
-		if e.webView != nil {
-			p.hole(e)
-		}
-		// Over a web view's page, as over a background.
-		for _, sh := range e.shadows {
-			if sh.inset {
-				p.insetShadow(box, e.radius, e.border, sh)
-			}
-		}
-		if e.paintFn != nil {
-			p.draw(e, box, false)
-		}
-		switch e.kind {
-		case kindText:
-			cw := e.w - e.padX()
-			if e.maxLines > 0 && !e.noWrap && cw <= 0 {
-				break
-			}
-			ts := e.resolvedText()
-			ox, oy := e.x+e.contentX(), e.y+e.contentY()
-			var sp spanPaint
-			p.inline = e
-			overflows := e.tl != nil && e.tl.Width > cw+1e-3
-			if !overflows && e.contentSet && e.st != nil && e.st.crec != nil {
-				r := e.st.crec
-				overflows = r.oldTL != nil && r.oldTL.Width > cw+1e-3 || r.tl != nil && r.tl.Width > cw+1e-3
-			}
-			clipX := e.maxLines > 0 && !e.noWrap && overflows
-			var savedClip Rect
-			if clipX {
-				const far = 1e6
-				savedClip = p.clip
-				p.pushClip(Rect{ox, -far, cw, 2 * far}, [4]float32{})
-			}
-			if spans := e.paintSpans(&sp); !e.contentSet || !p.contentText(e, ox, oy, ts, spans) {
-				p.textLayout(e.tl, ox, oy, ts.color, ts, spans)
-				if e.objectFn != nil {
-					paintObjects(p, e.tl, ox, oy, e.objectFn)
-				}
-			}
-			if clipX {
-				p.popClip()
-				p.clip = savedClip
-			}
-			p.inline = nil
-		case kindImage:
-			if !e.contentSet || !p.contentImage(e) {
-				p.image(e)
-			}
-		case kindIcon:
-			c := e.resolvedText().color
-			if e.gray {
-				c = c.gray()
-			}
-			if !e.contentSet || !p.contentIcon(e, e.contentBox(), c) {
-				p.drawIcon(e.svg, e.contentBox(), c, e.rotate)
-			}
-		case kindInput:
-			e.paintInput(p)
-		}
-	}
-	savedClip := p.clip
-	if clips {
-		inner, rad := e.clipRect()
-		p.pushClip(inner, rad)
-	}
-	if !clips || p.clip.W > 0 && p.clip.H > 0 {
-		var zo *zOrdering
-		if e.zOrder && e != e.c.overlay {
-			zo = zByZ.Load()
-		}
-		zOrder := zo != nil
-		if e.ghosts && !zOrder {
-			// Elements leaving go under their siblings; by z-index, under
-			// those of the same one (paintByZ).
-			for c := e.first; c != nil; c = c.next {
-				if c.leaving != 0 {
-					p.element(c)
-				}
-			}
-		}
-		if zOrder {
-			zo.paint(p, e)
-		} else {
-			// Elements flying go over their layer: the window's content, under
-			// its overlays, or their overlay, under those after it.
-			m := p.rt.matches
-			layers := m != nil && e == e.c.overlay
-			for c := e.first; c != nil; c = c.next {
-				if c.flags&flagAbsolute == 0 && !c.sticky && p.paintable(c) {
-					p.element(c)
-					if layers {
-						m.paint(p, c)
-					}
-				}
-			}
-			if e.flags&flagDividers != 0 && !e.grid {
-				p.dividers(e)
-			}
-			content := m != nil && e.parent == nil
-			for c := e.first; c != nil; c = c.next {
-				if content && c == e.c.overlay {
-					m.paint(p, nil)
-					content = false
-				}
-				// Sticky children paint above the flow too, in their order
-				// among the absolute ones, as CSS's positioned elements do.
-				if (c.flags&flagAbsolute != 0 && c.leaving == 0 || c.flags&flagAbsolute == 0 && c.sticky) && p.paintable(c) {
-					p.element(c)
-					if layers {
-						m.paint(p, c)
-					}
-				}
-			}
-			if content {
-				m.paint(p, nil)
-			}
-		}
-	}
-	if clips {
-		p.popClip()
-		p.clip = savedClip
-	}
-	if e.scrolls() && own {
-		p.scrollbars(e)
-		if refreshPainter != nil {
-			refreshPainter(p, e)
-		}
-	}
-	if own && borderOver {
-		p.border(e, box)
-	}
-	if own && e.paintAfterFn != nil {
-		p.draw(e, box, true)
-	}
-	if e.flags&flagDebug != 0 && (e.parent == nil || e.parent.flags&flagDebug == 0) {
-		p.debug(e)
-	}
-	if own && e.kind != kindInput && e.ringShown() {
-		p.focusRingOf(e, box, e.radius)
-	}
-	p.opacity = saved
-	if grouped {
-		groups.flat(p, e, flat)
-	}
-	p.opaque, p.under = savedOpaque, p.under[:under]
-}
-
-// pinsOnly reports whether the world transform of e, with base the one
-// the elements around it give it, only moves it by the remainders that
-// transitions moving it, or the elements around it, carry to their
-// resting pixels (transition.apply): the glyphs of text at rest, which
-// renderers make gray while they move.
-func pinsOnly(e *node, base scene.Affine) bool {
-	if !e.world.Set || !translates(e.world) || e.translatePct != ([2]float32{}) || e.poseM.Set || e.transform.set() && !e.pinned {
-		return false
-	}
-	return !base.Set || e.parent.pinWorld && base == e.parent.world
-}
-
-// translates reports whether m only moves what it transforms.
-func translates(m scene.Affine) bool {
-	_, _, ok := m.Translation()
-	return ok
-}
-
-// covered reports whether an opaque background around the element painting
-// holds all of r, when r has an area.
+// covered reports whether an opaque background around the element
+// painting holds all of r, when r has an area, and no web view's hole
+// painted since shows there.
 func (p *Painter) covered(r Rect) bool {
-	return p.holds(r, true)
-}
-
-// blends reports whether anything painted around the element painting holds
-// all of r, when r has an area, opaque or through: the hole a web view
-// punches then blends the page with what is painted there, and the page
-// needs no fade of its own.
-func (p *Painter) blends(r Rect) bool {
-	return p.holds(r, false)
-}
-
-// holds reports whether a background painted around the element painting
-// holds all of r, when r has an area; opaque asks for one painted whole.
-func (p *Painter) holds(r Rect, opaque bool) bool {
 	if r.W <= 0 || r.H <= 0 {
 		return true
 	}
-	for _, u := range slices.Backward(p.under) {
-		if opaque && !u.opaque {
+	for i := len(p.under) - 1; i >= 0; i-- {
+		u := &p.under[i]
+		if !u.opaque {
 			continue
 		}
 		if b := u.r; r.X >= b.X && r.Y >= b.Y && r.X+r.W <= b.X+b.W && r.Y+r.H <= b.Y+b.H {
-			// Unless the web view of a hole painted since shows there.
 			for _, h := range p.holes[u.holes:] {
-				if i := intersect(r, h); i.W > 0 && i.H > 0 {
+				if in := r.Intersect(h); in.W > 0 && in.H > 0 {
 					return false
 				}
 			}
@@ -644,1204 +274,946 @@ func (p *Painter) holds(r Rect, opaque bool) bool {
 	return false
 }
 
-// clipRect returns the box an element clips its children to, inside its
-// border, and its radii: as far as the clip reaches along an axis it does
-// not clip.
-func (e *node) clipRect() (Rect, [4]float32) {
-	r := Rect{e.x + e.border[3], e.y + e.border[0], e.w - e.border[1] - e.border[3], e.h - e.border[0] - e.border[2]}
-	all := e.flags&(flagScrollX|flagScrollY) != 0 || e.flags&flagClip == flagClip
-	if all {
-		return r, e.innerRadii()
-	}
-	const far = 1e6
-	if e.flags&flagClipX == 0 {
-		r.X, r.W = -far, 2*far
-	}
-	if e.flags&flagClipY == 0 {
-		r.Y, r.H = -far, 2*far
-	}
-	return r, [4]float32{}
+// lcd reports whether the glyphs painted now may be subpixel ones: on
+// an opaque background, untransformed or only pinned (Painter.pin).
+func (p *Painter) lcd() bool {
+	return p.opaque && (!p.xf.Set || p.xf == p.pin)
 }
 
-// innerRadii returns the radii of the corners inside the border: each
-// corner's radius less the wider of the borders that meet there.
-func (e *node) innerRadii() [4]float32 {
-	var rad [4]float32
-	for i, side := range [4][2]int{{0, 3}, {0, 1}, {2, 1}, {2, 3}} {
-		rad[i] = max(e.radius[i]-max(e.border[side[0]], e.border[side[1]]), 0)
-	}
-	return rad
+// lcdAt reports whether what paints in box would land on an opaque
+// background, as the painter is now: what an element's glyphs depend on
+// of what is around it, which tells whether what it painted can be
+// copied (Painter.node).
+func (p *Painter) lcdAt(box Rect) bool {
+	return (!p.xf.Set || p.xf == p.pin) && len(p.under) > 0 && p.covered(box.Intersect(p.clip))
 }
 
-// borders returns border widths in device pixels, whole ones at least one
-// wide where they are not zero.
+// unbounded is a clip that leaves nothing out, under a pose, which moves
+// what it paints elsewhere than its box.
+var unbounded = Rect{-inf, -inf, 2 * inf, 2 * inf}
+
+// posedClip returns clip, in the DIPs painted in before the pose m (in
+// DIPs), in those after it: the bounds of the part of that space m shows
+// in clip, so that an element zoomed in paints what shows of it, not all
+// of it (Painter.Visible). A turn in perspective, whose bounds may lie
+// behind the viewer, leaves nothing out.
+func posedClip(clip Rect, m scene.Affine) Rect {
+	if clip == unbounded || m.Perspective() || !finiteRect(clip) {
+		return unbounded
+	}
+	inv, ok := m.Inverse()
+	if !ok {
+		return unbounded
+	}
+	b := inv.Bounds(scene.Rect{X: clip.X, Y: clip.Y, W: clip.W, H: clip.H})
+	if r := (Rect{b.X, b.Y, b.W, b.H}); finiteRect(r) {
+		return r
+	}
+	return unbounded
+}
+
+// finiteRect reports whether r's edges are finite and within the
+// unbounded clip.
+func finiteRect(r Rect) bool {
+	for _, v := range [4]float32{r.X, r.Y, r.W, r.H} {
+		if math.IsNaN(float64(v)) || math.Abs(float64(v)) >= float64(inf) {
+			return false
+		}
+	}
+	return true
+}
+
+// paintMark is a mark made while painting (engine.paintMarks).
+type paintMark struct {
+	id   nodeID
+	gen  uint32
+	bits uint32
+}
+
+// markPainted ends painting, and marks again what was marked while it
+// painted, for the next frame.
+func (e *engine) markPainted() {
+	e.painting = false
+	marks := e.paintMarks
+	e.paintMarks = e.paintMarks[:0]
+	for _, m := range marks {
+		if int(m.id) < len(e.nodes) && e.n(m.id).gen == m.gen {
+			e.mark(m.id, m.bits)
+		}
+	}
+}
+
+// node paints id, whose flow parent's box is at (ox, oy). prevBase and
+// curBase are where the parent's ops, glyphs and stops start in the last
+// scene and this one; prevOK tells that the parent painted in the last
+// scene, so that id's ranges in it are known.
+func (p *Painter) node(id nodeID, ox, oy float32, prevBase, curBase [3]int32, prevOK bool) {
+	e := p.e
+	n := e.n(id)
+	if n.flags&flagHidden != 0 {
+		n.painted = false
+		n.dirty &^= dirtyPaint | dirtyRedraw | dirtyPaint<<16
+		return
+	}
+	if n.lifted && p.lift != id {
+		// Flying, it paints over its layer (lifter).
+		n.painted = false
+		return
+	}
+	x, y := ox+n.x, oy+n.y
+	if len(e.stickies) > 0 && e.isSticky(id) {
+		dx, dy := e.stickyShift(id)
+		x, y = x+dx, y+dy
+	}
+	if n.kind == kindGroup || n.w <= 0 || n.h <= 0 ||
+		x+n.w <= p.clip.X || x >= p.clip.X+p.clip.W || y+n.h <= p.clip.Y || y >= p.clip.Y+p.clip.H ||
+		e.paintStyle(id).Invisible {
+		if p.inkOutOfView(id, x, y) {
+			// Out of view, by what it paints: it paints when it comes into it.
+			n.painted = false
+			n.dirty &^= dirtyPaint | dirtyRedraw | dirtyPaint<<16
+			p.culls++
+			return
+		}
+	}
+	if n.deferred {
+		e.realize(id)
+		n = e.n(id)
+	}
+	start := [3]int32{int32(len(p.s.Ops)), int32(len(p.s.Glyphs)), int32(len(p.s.Stops))}
+	// Left out in part for being out of view, it copies what it painted
+	// only under the clip it painted under: one grown shows more of it.
+	clean := n.dirty&(dirtyPaint|dirtyRedraw|dirtyPaint<<16) == 0 && (n.whole || e.clips[id] == p.clip) && !n.fleeting
+	// Whether what lies under it is opaque, which its glyphs' subpixels
+	// tell (Painter.opaque): a group's, its parent's; a plain leaf box
+	// paints no glyphs.
+	lcd := false
+	if n.kind == kindGroup {
+		lcd = p.lcd()
+	} else if n.kind == kindText || n.first != 0 || e.ext[id] != nil {
+		lcd = p.lcdAt(Rect{x, y, n.w, n.h})
+	}
+	clean = clean && n.lcd == lcd
+	if p.reuse && prevOK && n.painted && clean && n.px == x && n.py == y {
+		p.copy(n, prevBase)
+		p.s.Keep(start[0], prevBase[0]+n.opA, n.opN)
+		p.copiedHoles(start[0])
+		n.opA, n.glA, n.stA = start[0]-curBase[0], start[1]-curBase[1], start[2]-curBase[2]
+		if !n.whole {
+			p.culls++
+		}
+		e.stats.Reused++
+		return
+	}
+	if p.reuse && prevOK && n.painted && clean && n.whole && p.copyMoved(n, prevBase, x-n.px, y-n.py) {
+		// Moved by whole device pixels, as the rows of a list or the
+		// lines of an editor scrolling: what it painted, translated.
+		n.opA, n.glA, n.stA = start[0]-curBase[0], start[1]-curBase[1], start[2]-curBase[2]
+		p.copiedHoles(start[0])
+		// What is inside it moved along: painted where it is now.
+		e.shiftPainted(id, x-n.px, y-n.py)
+		n.px, n.py = x, y
+		e.stats.Moved++
+		return
+	}
+	culls, clip := p.culls, p.clip
+	fleeting, spilled := e.text.TransientUses(), e.spilled()
+	// Where id's children painted in the last scene start.
+	childPrev := [3]int32{prevBase[0] + n.opA, prevBase[1] + n.glA, prevBase[2] + n.stA}
+	childPrevOK := prevOK && n.painted
+	e.stats.Painted++
+	if n.kind == kindGroup {
+		if xe := e.ext[id]; xe != nil && xe.flow != nil && xe.flow.valid && !p.copying && !noInkCull && finiteRect(p.clip) {
+			fi := xe.flow
+			visA, visB := p.flowVisible(fi, ox, oy)
+			for i := visA; i < visB; i++ {
+				p.node(fi.spans[i].id, ox, oy, childPrev, start, childPrevOK)
+			}
+		} else {
+			for c := n.first; c != 0; c = e.n(c).next {
+				p.node(c, ox, oy, childPrev, start, childPrevOK)
+			}
+		}
+	} else {
+		p.self(id, x, y, childPrev, start, childPrevOK)
+	}
+	n = e.n(id)
+	n.opA, n.glA, n.stA = start[0]-curBase[0], start[1]-curBase[1], start[2]-curBase[2]
+	n.opN, n.glN, n.stN = int32(len(p.s.Ops))-start[0], int32(len(p.s.Glyphs))-start[1], int32(len(p.s.Stops))-start[2]
+	n.px, n.py, n.painted, n.lcd = x, y, true, lcd
+	// Whole: nothing of it was left out for being out of view, so that
+	// what it painted can be replayed elsewhere.
+	n.whole = p.culls == culls
+	// What used masks of the frame alone, or drew into a layer of paths
+	// drawn on the CPU, which a later paint reuses (pathSpill), paints
+	// anew.
+	n.fleeting = e.text.TransientUses() != fleeting || e.spilled() != spilled
+	if !n.whole {
+		if e.clips == nil {
+			e.clips = map[nodeID]Rect{}
+		}
+		e.clips[id] = clip
+	} else if e.clips != nil {
+		delete(e.clips, id)
+	}
+	n.dirty &^= dirtyPaint | dirtyRedraw | dirtyPaint<<16
+}
+
+// flowVisible finds the visible range of spans in fi at (ox, oy), clears
+// painted flags on spans that left view, and updates fi's range.
+func (p *Painter) flowVisible(fi *flowIndex, ox, oy float32) (int, int) {
+	pad := fi.pad
+	var lo, hi float32
+	if fi.row {
+		lo, hi = p.clip.X-ox-pad, p.clip.X+p.clip.W-ox+pad
+	} else {
+		lo, hi = p.clip.Y-oy-pad, p.clip.Y+p.clip.H-oy+pad
+	}
+	visA, visB := flowRange(fi.spans, lo, hi)
+	if fi.visA < fi.visB {
+		if fi.visA < visA {
+			p.e.clearFlowRange(fi, fi.visA, min(fi.visB, visA))
+		}
+		if fi.visB > visB {
+			p.e.clearFlowRange(fi, max(fi.visA, visB), fi.visB)
+		}
+	}
+	fi.visA, fi.visB = visA, visB
+	if visA > 0 || visB < len(fi.spans) {
+		p.culls++
+	}
+	return visA, visB
+}
+
+// copyMoved appends what n painted in the last scene translated by (dx,
+// dy) DIPs, and reports whether it could: only by whole device pixels,
+// where painting anew would paint the same pixels, and for what moves by
+// translating its rectangles and glyphs alone.
+func (p *Painter) copyMoved(n *node, prevBase [3]int32, dx, dy float32) bool {
+	if p.xf.Set {
+		return false
+	}
+	px, py := dx*p.scale, dy*p.scale
+	if px != round(px) || py != round(py) || px == 0 && py == 0 {
+		return false
+	}
+	op0, gl0 := prevBase[0]+n.opA, prevBase[1]+n.glA
+	ops := p.prev.Ops[op0 : op0+n.opN]
+	for i := range ops {
+		op := &ops[i]
+		if op.Transform.Set || op.Paint != scene.PaintSolid || op.Kind == scene.OpEffect || op.Kind == scene.OpHole {
+			return false
+		}
+	}
+	for _, g := range p.prev.Glyphs[gl0 : gl0+n.glN] {
+		if g.Transform.Set {
+			return false
+		}
+	}
+	base, gbase := len(p.s.Ops), len(p.s.Glyphs)
+	p.copy(n, prevBase)
+	for i := base; i < len(p.s.Ops); i++ {
+		op := &p.s.Ops[i]
+		op.Rect.X += px
+		op.Rect.Y += py
+		if op.Kind == scene.OpShadow {
+			op.Cast.X += px
+			op.Cast.Y += py
+		}
+	}
+	for i := gbase; i < len(p.s.Glyphs); i++ {
+		g := &p.s.Glyphs[i]
+		g.X += px
+		g.Y += py
+	}
+	return true
+}
+
+// shiftPainted moves where what is inside id painted by (dx, dy) DIPs,
+// as copyMoved moved what they painted with id's. (What painted into a
+// layer inside it paints anew as the layer does.)
+func (e *engine) shiftPainted(id nodeID, dx, dy float32) {
+	for c := e.n(id).first; c != 0; c = e.n(c).next {
+		cn := e.n(c)
+		cn.px += dx
+		cn.py += dy
+		e.shiftPainted(c, dx, dy)
+	}
+}
+
+// copy appends what n painted in the last scene, its ops pointing at its
+// glyphs and stops where they land in this one.
+func (p *Painter) copy(n *node, prevBase [3]int32) {
+	op0, gl0, st0 := prevBase[0]+n.opA, prevBase[1]+n.glA, prevBase[2]+n.stA
+	dGl := int32(len(p.s.Glyphs)) - gl0
+	dSt := int32(len(p.s.Stops)) - st0
+	p.s.Glyphs = append(p.s.Glyphs, p.prev.Glyphs[gl0:gl0+n.glN]...)
+	p.s.Stops = append(p.s.Stops, p.prev.Stops[st0:st0+n.stN]...)
+	base := len(p.s.Ops)
+	p.s.Ops = append(p.s.Ops, p.prev.Ops[op0:op0+n.opN]...)
+	if len(p.prev.Effects) > 0 && copyEffects != nil {
+		// Shaders' effects, with their words, which the last scene's
+		// lists hold (effect.go).
+		copyEffects(p, base, dGl)
+	}
+	if len(p.prev.Wide) > 0 {
+		// The colors outside the sRGB gamut, which the last scene's list
+		// holds (widecolor.go).
+		if w := wideOn.Load(); w != nil {
+			w.copy(p, base, int(n.glN))
+		}
+	}
+	if dGl == 0 && dSt == 0 {
+		return
+	}
+	for i := base; i < len(p.s.Ops); i++ {
+		op := &p.s.Ops[i]
+		if op.Kind == scene.OpGlyphs {
+			op.Start += dGl
+			op.End += dGl
+		}
+		if op.Stops != [2]int32{} {
+			op.Stops[0] += dSt
+			op.Stops[1] += dSt
+		}
+	}
+}
+
+// copiedHoles notes the holes of web views among the ops copied from
+// index from on (Painter.holes): nothing over them is opaque.
+func (p *Painter) copiedHoles(from int32) {
+	if p.e.web == nil {
+		return
+	}
+	for _, op := range p.s.Ops[from:] {
+		if op.Kind == scene.OpHole {
+			p.holes = append(p.holes, holeRect(op, p.scale))
+		}
+	}
+}
+
+// holeRect returns the box of the hole op, in window DIPs.
+func holeRect(op scene.Op, scale float32) Rect {
+	b := op.Rect
+	if op.Transform.Set {
+		b = op.Transform.Bounds(b)
+	}
+	return Rect{b.X / scale, b.Y / scale, b.W / scale, b.H / scale}
+}
+
+// self paints a box or a text at (x, y), then its children.
+func (p *Painter) self(id nodeID, x, y float32, childPrev, start [3]int32, prevOK bool) {
+	e := p.e
+	saved, savedXF, savedClip, savedID, savedTheme := p.opacity, p.xf, p.clip, p.id, e.theme
+	savedOpaque, savedPin, under := p.opaque, p.pin, len(p.under)
+	pushed := 0
+	p.paintSelf(id, x, y, childPrev, start, prevOK, &pushed)
+	for ; pushed > 0; pushed-- {
+		p.popClip()
+	}
+	p.opacity, p.xf, p.clip, p.id, e.theme = saved, savedXF, savedClip, savedID, savedTheme
+	p.opaque, p.pin, p.under = savedOpaque, savedPin, p.under[:under]
+}
+
+// paintSelf paints for self, counting in pushed the clips it pushes,
+// which self pops.
+func (p *Painter) paintSelf(id nodeID, x, y float32, childPrev, start [3]int32, prevOK bool, pushed *int) {
+	e := p.e
+	n := e.n(id)
+	st := e.paintStyle(id)
+	if st.Invisible {
+		// It keeps its room, and paints nothing.
+		return
+	}
+	box := Rect{x, y, n.w, n.h}
+	p.id = id
+	xe := e.ext[id]
+	if xe != nil && xe.theme != nil {
+		// A Themed's: it and what is inside it paint in its theme.
+		e.theme = e.drawnScoped(xe.theme)
+	}
+	// In a layer of its own (an Effect, Cache or Blur: effect.go), the
+	// element renders unposed, unclipped and opaque: the layer takes its
+	// pose, clip and opacity.
+	inLayer := p.layerOf == id
+	if !inLayer {
+		own := float32(1)
+		if o, ok := st.Opacity.Value(); ok {
+			own = o
+			p.opacity *= o
+		}
+		if p.opacity <= 0 {
+			if f, ok := e.web.(fader); ok {
+				// The web views inside it show none of their pages.
+				f.fadedOut(id)
+			}
+			return
+		}
+		if m, ok := e.matrixOf(id, box); ok {
+			outer := p.xf
+			p.xf = p.xf.Mul(m.Pixels(p.scale))
+			p.clip = posedClip(p.clip, m)
+			// Moving in a transition, or flying, by a translation alone, as
+			// at rest: its glyphs keep their subpixels (Painter.pin).
+			if (!outer.Set || outer == p.pin) && (n.flags&(flagMoving|flagPosed) == flagMoving || p.lift == id) {
+				if _, _, ok := m.Translation(); ok {
+					p.pin = p.xf
+				}
+			}
+		}
+		if cr, ok := e.visiblePart(id, box); ok {
+			// Its back turned, nothing; collapsing, the part of it that
+			// takes room.
+			if cr.Empty() {
+				return
+			}
+			p.pushClip(cr, 0)
+			p.clip = p.clip.Intersect(cr)
+			*pushed++
+		}
+		if st.ClipInset.IsSet() || xe != nil && xe.mask != nil {
+			*pushed++
+			if !p.clipSelf(id, box, st, xe) {
+				return // nothing of it shows
+			}
+		}
+		// What is disabled dims flat, each thing it paints at half its
+		// opacity, as the theme's dimming always painted: only an
+		// opacity of its own fades it as a group.
+		fade := own
+		if fade < 1 && e.dimsItself(id) {
+			fade *= 2
+		}
+		group := fade < 1 && n.first != 0
+		if xe != nil && xe.fading != nil && (!group || st.Blur > 0 || xe.fx != nil) {
+			// Opaque now, or in a layer of another kind, which fades it
+			// as one too.
+			p.dropGroup(id, xe)
+		}
+		// Blurred (s.Blur), it renders into a layer, which takes its
+		// pose, clip and opacity, as an Effect's does. Blurred no more,
+		// the layer goes, and what painted into it paints anew.
+		if (st.Blur > 0 || xe != nil && xe.motion != nil && xe.motion.blur != nil) && p.paintBlur(id, x, y) {
+			return
+		}
+		if xe != nil && xe.fx != nil && paintEffect(p, id, xe.fx, x, y) {
+			return
+		}
+		if group {
+			// Faded with what is inside it, it paints as a group
+			// (group.go): through its layer, or flat, then checked.
+			if p.paintGroup(id, x, y) {
+				return
+			}
+			if xe = e.ext[id]; xe.fading != nil {
+				defer p.checkGroup(id, x, y, p.groupMark())
+			}
+		}
+	}
+	// Only elements with children, text, or custom drawing read p.under / p.opaque.
+	if n.first != 0 || n.kind == kindText || xe != nil && (xe.draw != nil || xe.drawOver != nil) {
+		if bg := e.theme.shown(st.Background); bg.A > 0 && st.Gradient == nil && (xe == nil || xe.material == nil) {
+			// Painted whole, its background covers what lies under it.
+			p.under = append(p.under, opaqueBox{box, len(p.holes), bg.A == 255 && p.opacity >= 1})
+		}
+		// What it paints lands on an opaque background when all of it that
+		// shows does.
+		p.opaque = p.covered(box.Intersect(p.clip))
+	}
+	radii := st.radii()
+	pr := p.pixelRadii(radii)
+	if st.Shadow.Color.IsSet() && !st.Shadow.Inset {
+		p.boxShadow(box, radii, pr, st.Shadow)
+	}
+	if st.Shadows != nil {
+		for _, sh := range *st.Shadows {
+			if !sh.Inset {
+				p.boxShadow(box, radii, pr, sh)
+			}
+		}
+	}
+	// What an element clips meets its border at rounded corners, where
+	// both are smoothed: painted over it there, it would thin the border.
+	// The border goes over them instead.
+	clips := st.clips()
+	borderOver := clips && st.clipsBoth() && n.first != 0 && st.bordered() && st.Gradient == nil && st.BorderGradient == nil
+	p.background(id, xe, box, radii, pr, st, !borderOver)
+	if st.Shadow.Color.IsSet() && st.Shadow.Inset {
+		p.insetShadow(box, radii, st.borderSides(), st.Shadow)
+	}
+	if st.Shadows != nil {
+		for _, sh := range *st.Shadows {
+			if sh.Inset {
+				p.insetShadow(box, radii, st.borderSides(), sh)
+			}
+		}
+	}
+	if xe != nil && xe.draw != nil {
+		p.at = id
+		from, spilled := len(p.s.Ops), e.spilled()
+		xe.draw(p, box)
+		p.drawnInk(id, box, from, spilled, true)
+	}
+	if n.kind == kindText {
+		l, t, _, _ := st.edges()
+		p.text(id, box.X+l, box.Y+t)
+	}
+	if n.first == 0 {
+		if xe != nil && xe.drawOver != nil {
+			p.at = id
+			from, spilled := len(p.s.Ops), e.spilled()
+			xe.drawOver(p, box)
+			p.drawnInk(id, box, from, spilled, xe.draw == nil)
+		}
+		if xe != nil && xe.rules != nil && xe.rules.debug {
+			e.rules.debug(p, id, x, y)
+		}
+		p.focusRing(id, box, st)
+		return
+	}
+	ox, oy := x, y
+	if clips {
+		// Inside the border, as CSS clips to the padding box.
+		inner, innerRadii := box, radii
+		if st.bordered() {
+			w := p.borders(st.borderSides())
+			s := p.scale
+			t, r, b, l := w[0]/s, w[1]/s, w[2]/s, w[3]/s
+			inner = Rect{box.X + l, box.Y + t, max(box.W-l-r, 0), max(box.H-t-b, 0)}
+			// Each corner less the wider of its sides, as maskBox.
+			for i, d := range [4]float32{max(t, l), max(t, r), max(b, r), max(b, l)} {
+				innerRadii[i] = max(innerRadii[i]-d, 0)
+			}
+		}
+		if !st.clipsBoth() {
+			// Along one axis, as far as the other reaches, square.
+			inner, innerRadii = st.clipTo(inner), [4]float32{}
+		}
+		p.pushClipRadii(inner, innerRadii)
+	}
+	outer, outerXF, outerStretch := p.clip, p.xf, p.stretch
+	if clips {
+		p.clip = p.clip.Intersect(st.clipTo(box))
+		if xe := e.ext[id]; xe != nil {
+			ox -= xe.scrollX + xe.overX
+			oy -= xe.scrollY + xe.overY
+		}
+		if e.touch != nil {
+			// Android's stretch of content past its end.
+			if m, ok := e.touch.stretch(id, box); ok {
+				p.xf = p.xf.Mul(m.Pixels(p.scale))
+				p.stretch = max(p.stretch, 1) * max(m.A, m.D)
+			}
+		}
+	}
+	// Children with a place of their own in the order siblings paint in
+	// (ZIndex, Sticky) paint in it, groups flattened; what they painted
+	// is where the parent's starts, unlike in tree order, so a change of
+	// order paints them anew.
+	zmode := e.zUsed && e.zOrdered(id)
+	if was := xe != nil && xe.zmode; zmode != was {
+		e.x(id).zmode = zmode
+		prevOK = false
+		xe = e.ext[id]
+	}
+	if zmode {
+		e.settleGroups(id)
+		base := e.zKids(id)
+		for i := base; i < len(e.zBuf); i++ {
+			p.child(e.zBuf[i], ox, oy, clips, childPrev, start, prevOK)
+		}
+		e.zBuf = e.zBuf[:base]
+	} else if xe != nil && xe.flow != nil && xe.flow.valid && !p.copying && !noInkCull && finiteRect(p.clip) {
+		fi := xe.flow
+		visA, visB := p.flowVisible(fi, ox, oy)
+		for i := visA; i < visB; i++ {
+			p.child(fi.spans[i].id, ox, oy, clips, childPrev, start, prevOK)
+		}
+	} else {
+		for c := n.first; c != 0; c = e.n(c).next {
+			p.child(c, ox, oy, clips, childPrev, start, prevOK)
+		}
+	}
+	if xe := e.ext[id]; xe != nil && xe.rules != nil {
+		e.rules.dividers(p, id, box, st, xe.rules.dividers)
+	}
+	p.clip, p.xf, p.stretch = outer, outerXF, outerStretch
+	if clips {
+		bars := float32(1)
+		if e.touch != nil {
+			// What fingers show of it, as a pull to refresh's indicator,
+			// and its scroll indicators only while it moves.
+			e.touch.paint(p, id, box)
+			bars = e.touch.bars(id)
+		}
+		p.popClip()
+		if xe := e.ext[id]; xe != nil && (bars > 0 || e.touch != nil && e.barsShown(id, xe)) {
+			p.scrollbars(id, box, xe, bars)
+		}
+	}
+	if borderOver {
+		if bc := p.e.theme.Resolve(st.BorderColor); bc.A > 0 {
+			p.fillStyled(box, p.pixelRadii(radii), style.Transparent, st, bc)
+		}
+	}
+	if xe != nil && xe.drawOver != nil {
+		p.at = id
+		from, spilled := len(p.s.Ops), e.spilled()
+		xe.drawOver(p, box)
+		p.drawnInk(id, box, from, spilled, xe.draw == nil)
+	}
+	if xe != nil && xe.rules != nil && xe.rules.debug {
+		e.rules.debug(p, id, x, y)
+	}
+	p.focusRing(id, box, st)
+}
+
+// child paints the child c of a node whose children are at (ox, oy),
+// unless it clips them and c (with any shadow or blur) is out of view.
+func (p *Painter) child(c nodeID, ox, oy float32, clips bool, childPrev, start [3]int32, prevOK bool) {
+	e := p.e
+	cn := e.n(c)
+	if clips && cn.kind != kindGroup && !e.isSticky(c) {
+		r := Rect{ox + cn.x, oy + cn.y, cn.w, cn.h}
+		if st := e.paintStyle(c); st.Shadow.Color.IsSet() || st.Shadows != nil || st.Blur > 0 {
+			m := e.reach(c, false) + 3*max(st.Blur, 0)
+			r = Rect{r.X - m, r.Y - m, r.W + 2*m, r.H + 2*m}
+		}
+		// What reaches out of its box, as a row of a list no higher than
+		// 0 showing what it holds, may show though its box does not.
+		if p.clip.Intersect(r).Empty() && (cn.flags&(flagOverflows|flagPosed|flagMoving) == 0 || p.inkOutOfView(c, ox+cn.x, oy+cn.y)) {
+			// Out of view: it paints when it comes into it.
+			cn.painted = false
+			p.culls++
+			return
+		}
+	}
+	p.node(c, ox, oy, childPrev, start, prevOK)
+}
+
+// ringOwner is a widget that paints the focus ring itself, as a text
+// around its link with the focus.
+type ringOwner interface{ ownRing() bool }
+
+// focusRing rings the node with the focus, when the keyboard gave it, or
+// whose :focus-visible the inspector forces.
+func (p *Painter) focusRing(id nodeID, box Rect, st *cstyle) {
+	e := p.e
+	if (e.focused != id || !e.focusVisible) && !(inspectorBuilt && e.insp != nil && e.insp.forced(id)&stateFocusVisible != 0) ||
+		e.n(id).flags&flagTextInput != 0 {
+		return
+	}
+	if r, ok := e.ext[id].widgetOf().(ringOwner); ok && r.ownRing() {
+		return // the text rings its link with the focus
+	}
+	if x := e.ext[id]; x != nil && x.ring != nil && x.ring.hide {
+		return // the widget rings a part of itself (FocusRing(false))
+	}
+	p.ringAround(id, box, st.radii())
+}
+
+// sideBar is a virtual container whose rows may scroll sideways: barX
+// returns where the view is among them, how wide they are and the view.
+type sideBar interface {
+	barX() (off, content, view float64)
+}
+
+// add appends an op. (Not inlined: appending an Op is large to make in
+// each caller.)
+//
+//go:noinline
+func (p *Painter) add(op scene.Op) {
+	p.s.Ops = append(p.s.Ops, op)
+	p.added(&p.s.Ops[len(p.s.Ops)-1])
+}
+
+// newOp appends an op, zero, for its painter to fill in place and then
+// end with added: as add, without copying it twice, for the ops every
+// box paints.
+func (p *Painter) newOp() *scene.Op {
+	p.s.Ops = append(p.s.Ops, scene.Op{})
+	return &p.s.Ops[len(p.s.Ops)-1]
+}
+
+// added poses and fades the op appended last as the painter does.
+func (p *Painter) added(op *scene.Op) {
+	if p.xf.Set {
+		op.Transform = p.xf.Mul(op.Transform)
+	}
+	if p.opacity < 1 {
+		if op.Opacity == 0 {
+			op.Opacity = p.opacity
+		} else {
+			op.Opacity *= p.opacity
+		}
+	}
+}
+
+// snap converts a rectangle to device pixels, its edges on whole pixels.
+func (p *Painter) snap(r Rect) scene.Rect {
+	s := p.scale
+	x0, y0 := round(r.X*s), round(r.Y*s)
+	x1, y1 := round((r.X+r.W)*s), round((r.Y+r.H)*s)
+	return scene.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
+}
+
+// round rounds v to the nearest whole number, halves up, so that what
+// moves by whole pixels rounds as it did where it was (Painter.copyMoved):
+// math.Round's halves away from zero put an edge at -10.5 at -11, and at
+// 112, not 111, 122 pixels lower.
+func round(v float32) float32 { return float32(math.Floor(float64(v) + 0.5)) }
+
+func (p *Painter) radii(r float32) [4]float32 {
+	r *= p.scale
+	return [4]float32{r, r, r, r}
+}
+
+func (p *Painter) fill(r Rect, radius float32, bg style.Color, bw float32, bc style.Color) {
+	p.fillRadii(r, p.radii(radius), bg, bw, bc)
+}
+
+// fillRadii is fill with the corners' radii, in pixels.
+func (p *Painter) fillRadii(r Rect, radii [4]float32, bg style.Color, bw float32, bc style.Color) {
+	op := p.newOp()
+	op.Kind, op.Rect, op.Radii, op.Continuous, op.Color = scene.OpFill, p.snap(r), radii, continuousCorners, sceneColor(bg)
+	if bw > 0 && bc.A > 0 {
+		b := p.borderWidth(bw)
+		op.Border, op.BorderColor = [4]float32{b, b, b, b}, sceneColor(bc)
+	} else {
+		bc = style.Color{}
+	}
+	op.Wide = p.wide(bg, style.Color{}, bc)
+	p.added(op)
+}
+
+// fillStyled is fillRadii with the border of the style st: its sides'
+// widths and its BorderStyle.
+func (p *Painter) fillStyled(r Rect, radii [4]float32, bg style.Color, st *cstyle, bc style.Color) {
+	if st.Borders.IsSet() || st.BorderStyle == style.Dashed {
+		op := scene.Op{Kind: scene.OpFill, Rect: p.snap(r), Radii: radii, Continuous: continuousCorners, Color: sceneColor(bg)}
+		if w := p.borders(st.borderSides()); scene.HasBorder(w) && bc.A > 0 {
+			op.Border, op.BorderColor, op.Dashed = w, sceneColor(bc), st.BorderStyle == style.Dashed
+		} else {
+			bc = style.Color{}
+		}
+		op.Wide = p.wide(bg, style.Color{}, bc)
+		p.add(op)
+		return
+	}
+	p.fillRadii(r, radii, bg, st.BorderWidth, bc)
+}
+
+// borderWidth is the width of a border bw DIPs wide, in whole pixels.
+func (p *Painter) borderWidth(bw float32) float32 { return max(round(bw*p.scale), 1) }
+
+// borders is borderWidth of each side's width; a side of none has none.
 func (p *Painter) borders(w [4]float32) [4]float32 {
 	for i, v := range w {
 		if v > 0 {
-			w[i] = max(round(v*p.scale), 1)
+			w[i] = p.borderWidth(v)
+		} else {
+			w[i] = 0
 		}
 	}
 	return w
 }
 
-// fill paints a rounded rectangle with a solid border of bw DIPs.
-func (p *Painter) fill(r Rect, radius [4]float32, bg Color, bw float32, bc Color) {
-	op := scene.Op{Kind: scene.OpFill, Rect: p.snap(r), Radii: p.radii(radius), Continuous: continuousCorners, Color: bg.scene(), BorderColor: bc.scene(), Opacity: p.opacity}
-	var drawn Color // the border's, if any
-	if bw > 0 {
-		op.Border = p.borders([4]float32{bw, bw, bw, bw})
-		drawn = bc
-	}
-	op.Wide = p.wide(bg, Color{}, drawn)
-	p.add(op)
+// pixelRadii returns radii in DIPs in pixels.
+func (p *Painter) pixelRadii(r [4]float32) [4]float32 {
+	s := p.scale
+	return [4]float32{r[0] * s, r[1] * s, r[2] * s, r[3] * s}
 }
 
-// background paints the background of an element, and its border with it
-// unless withBorder is false.
-func (p *Painter) background(e *node, box Rect, withBorder bool) {
-	border := withBorder && e.hasBorder()
-	if e.fill == fillMaterial {
-		e.material.PaintMaterial(p, box, e.radius)
+// background paints the element's background, or a material in its
+// place, and its border, with the corners' radii in DIPs. A gradient in
+// either place paints through gradientBox, which only the gradients'
+// methods reach: apps that make none do not link painting them.
+func (p *Painter) background(id nodeID, xe *nodeExt, box Rect, radii, pr [4]float32, st *cstyle, withBorder bool) {
+	if g := st.Gradient; g != nil || st.BorderGradient != nil {
+		if g == nil {
+			g = st.BorderGradient
+		}
+		g.paintBox(p, xe, box, radii, st)
+		return
+	}
+	t := p.e.theme
+	bc := t.shown(st.BorderColor)
+	border := withBorder && st.bordered() && bc.A > 0
+	if xe != nil && xe.material != nil {
+		// The material in place of the background, under the border.
+		xe.material.PaintMaterial(p, box, radii)
 		if border {
-			p.border(e, box)
+			p.fillStyled(box, pr, style.Transparent, st, bc)
 		}
 		return
 	}
-	// A border of a gradient goes over the background on an op of its own,
-	// as it would on the background's.
-	if border && e.grads != nil && e.grads.border != borderColor {
-		p.background(e, box, false)
-		p.border(e, box)
-		return
-	}
-	var visible bool
-	switch e.fill {
-	case fillColor:
-		visible = e.bg.A > 0
-	case fillGradient:
-		visible = e.grad.From.A > 0 || e.grad.To.A > 0 || anyVisible(e.grad.Stops)
-	case fillStripes:
-		visible = e.bg.A > 0 || e.stripes.c.A > 0
-	case fillConic:
-		visible = anyVisible(e.grads.conic.Stops)
-	case fillRadial:
-		visible = anyVisible(e.grads.radial.Stops)
-	}
-	if !visible && !border {
-		return
-	}
-	op := scene.Op{Kind: scene.OpFill, Rect: p.snap(box), Radii: p.radii(e.radius), Continuous: continuousCorners, Color: e.bg.scene(), Opacity: p.opacity}
-	var bc Color // the border's, if op draws it
-	if border {
-		op.Border, op.BorderColor, op.Dashed = p.borders(e.border), e.borderC.scene(), e.borderStyle == BorderDashed
-		bc = e.borderC
-	}
-	c, c2 := e.bg, Color{}
-	switch e.fill {
-	case fillGradient:
-		p.gradient(&op, e.grad)
-		c, c2 = e.grad.From, e.grad.To
-		if len(e.grad.Stops) > 0 {
-			c = Color{}
+	if bg := t.shown(st.Background); bg.A > 0 || border {
+		if !border {
+			bc = style.Color{}
 		}
-	case fillConic:
-		p.conic(&op, e.grads.conic)
-		c = Color{}
-	case fillRadial:
-		p.radial(&op, e.grads.radial)
-		c = Color{}
-	case fillStripes:
-		st := e.stripes
-		c, c2 = st.c, e.bg
-		a := float64(st.angle) * math.Pi / 180
-		w := max(st.width*p.scale, 0.5)
-		op.Paint, op.Color, op.Color2 = scene.PaintStripes, st.c.scene(), e.bg.scene()
-		op.Gradient = [4]float32{float32(math.Cos(a)), float32(math.Sin(a)), w, w + max(st.gap*p.scale, 0)}
-	}
-	op.Wide = p.wide(c, c2, bc)
-	p.add(op)
-}
-
-// hasBorder reports whether the element has a border that shows: of a
-// color, or of a gradient.
-func (e *node) hasBorder() bool {
-	return scene.HasBorder(e.border) && (e.borderC.A > 0 || e.grads != nil && e.grads.border != borderColor)
-}
-
-// anyVisible reports whether any of the stops shows.
-func anyVisible(stops []GradientStop) bool {
-	for _, s := range stops {
-		if s.Color.A > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// border paints e's border alone.
-func (p *Painter) border(e *node, box Rect) {
-	op := scene.Op{Kind: scene.OpFill, Rect: p.snap(box), Radii: p.radii(e.radius), Continuous: continuousCorners, Opacity: p.opacity,
-		Border: p.borders(e.border), BorderColor: e.borderC.scene(), Dashed: e.borderStyle == BorderDashed, Wide: p.wide(Color{}, Color{}, e.borderC)}
-	if g := e.grads; g != nil && g.border != borderColor {
-		// The gradient paints it, times opaque white.
-		op.BorderPaint, op.BorderColor, op.Wide = true, scene.Color{R: 255, G: 255, B: 255, A: 255}, 0
-		if g.border == borderLinear {
-			// As stops: Color, which two colors' From would be, is the
-			// inside's, none.
-			lg := g.borderLinear
-			if len(lg.Stops) == 0 {
-				start, end := lg.Start, lg.End
-				if start == 0 && end == 0 {
-					end = 1
-				}
-				lg.Stops = []GradientStop{{lg.From, start}, {lg.To, end}}
-			}
-			p.gradient(&op, lg)
-		} else {
-			p.conic(&op, g.borderConic)
-		}
-	}
-	p.add(op)
-}
-
-// gradient sets the paint of op to g, across its rectangle; the caller
-// sets op.Wide.
-func (p *Painter) gradient(op *scene.Op, g LinearGradient) {
-	// CSS angles: 0deg points up, 90deg right.
-	a := float64(g.Angle) * math.Pi / 180
-	dx, dy := float32(math.Sin(a)), float32(-math.Cos(a))
-	half := (abs32(op.Rect.W*dx) + abs32(op.Rect.H*dy)) / 2
-	cx, cy := op.Rect.X+op.Rect.W/2, op.Rect.Y+op.Rect.H/2
-	x0, y0, x1, y1 := cx-dx*half, cy-dy*half, cx+dx*half, cy+dy*half
-	if len(g.Stops) > 0 {
-		op.Paint = scene.PaintLinearStops
-		if g.Oklab {
-			op.Paint = scene.PaintLinearStopsOklab
-		}
-		if half < 0.25 {
-			x1, y1 = x0+dx*0.5, y0+dy*0.5
-		}
-		op.Gradient, op.Stops = [4]float32{x0, y0, x1, y1}, p.stops(g.Stops)
-		return
-	}
-	start, end := g.Start, g.End
-	if start == 0 && end == 0 {
-		end = 1
-	}
-	op.Paint = scene.PaintLinear
-	if g.Oklab {
-		op.Paint = scene.PaintOklab
-	}
-	op.Color, op.Color2 = g.From.scene(), g.To.scene()
-	sx, sy := x0+(x1-x0)*start, y0+(y1-y0)*start
-	ex, ey := x0+(x1-x0)*end, y0+(y1-y0)*end
-	if end-start < 0.5/max(2*half, 1) {
-		// Stops at one place: a hard edge, half a pixel wide.
-		ex, ey = sx+dx*0.5, sy+dy*0.5
-	}
-	op.Gradient = [4]float32{sx, sy, ex, ey}
-}
-
-// conic sets the paint of op to g, around its rectangle.
-func (p *Painter) conic(op *scene.Op, g ConicGradient) {
-	c := g.Center
-	if c == (Point{}) {
-		c = Point{0.5, 0.5}
-	}
-	op.Paint = scene.PaintConic
-	if g.Oklab {
-		op.Paint = scene.PaintConicOklab
-	}
-	op.Gradient = [4]float32{op.Rect.X + op.Rect.W*c.X, op.Rect.Y + op.Rect.H*c.Y, g.Angle * math.Pi / 180, 0}
-	op.Stops = p.stops(g.Stops)
-}
-
-// radial sets the paint of op to g, from a point of its rectangle.
-func (p *Painter) radial(op *scene.Op, g RadialGradient) {
-	c := g.Center
-	if c == (Point{}) {
-		c = Point{0.5, 0.5}
-	}
-	r := op.Rect
-	cx, cy := r.X+r.W*c.X, r.Y+r.H*c.Y
-	radius := g.Radius * p.scale
-	if radius <= 0 {
-		// The farthest corner, as CSS's farthest-corner.
-		dx, dy := max(abs32(cx-r.X), abs32(r.X+r.W-cx)), max(abs32(cy-r.Y), abs32(r.Y+r.H-cy))
-		radius = float32(math.Sqrt(float64(dx*dx + dy*dy)))
-	}
-	op.Paint = scene.PaintRadial
-	if g.Oklab {
-		op.Paint = scene.PaintRadialOklab
-	}
-	// At least half a pixel, as in an empty box: its stops a hard edge.
-	op.Gradient = [4]float32{cx, cy, max(radius, 0.5), 0}
-	op.Stops = p.stops(g.Stops)
-}
-
-// stops adds a gradient's stops to the scene, at most scene.MaxStops of
-// them, in order, and returns where they are (scene.Op.Stops).
-func (p *Painter) stops(stops []GradientStop) [2]int32 {
-	a := int32(len(p.s.Stops))
-	last := float32(math.Inf(-1))
-	for i, st := range stops {
-		if i == scene.MaxStops {
-			break
-		}
-		at := max(st.At, last) // in order, as CSS puts them
-		last = at
-		p.s.Stops = append(p.s.Stops, scene.Stop{Color: st.Color.scene(), At: at})
-	}
-	return [2]int32{a, int32(len(p.s.Stops))}
-}
-
-// dividers draws the lines between the children of e (Dividers), in the
-// middle of the room between each two: after each row of a List but its
-// last, else between children next to each other in the tree, on the same
-// line.
-func (p *Painter) dividers(e *node) {
-	var d dividers
-	for _, d = range e.c.dividers {
-		if d.e == e {
-			break
-		}
-	}
-	if d.e != e {
-		return
-	}
-	row := e.row
-	if e.list != nil {
-		row = false
-	}
-	// Across the element inside its border, or as far as children reach
-	// beyond it, as the rows of a table scrolling sideways.
-	lo, hi := e.y+e.border[0], e.y+e.h-e.border[2]
-	if !row {
-		lo, hi = e.x+e.border[3], e.x+e.w-e.border[1]
-	}
-	var prev *node
-	for c := e.first; c != nil; c = c.next {
-		if c.flags&flagAbsolute != 0 || c.collapsed || c.hidden {
-			continue
-		}
-		if f := e.list; f != nil {
-			// A List places its rows in any order: a line goes below each.
-			if c.listRow && c.rowIndex < f.n-1 {
-				p.divider(row, c.y+c.h+max(e.gapY, 0)/2, min(lo, c.x), max(hi, c.x+c.w), d.width, d.color)
-			}
-			continue
-		}
-		if a := prev; a != nil {
-			// Main-axis start and end of a and c, and their cross extents.
-			as, ae, cs, ce := a.y, a.y+a.h, c.y, c.y+c.h
-			ax0, ax1, cx0, cx1 := a.x, a.x+a.w, c.x, c.x+c.w
-			if row {
-				as, ae, cs, ce = a.x, a.x+a.w, c.x, c.x+c.w
-				ax0, ax1, cx0, cx1 = a.y, a.y+a.h, c.y, c.y+c.h
-			}
-			// On the same line of a row or a column that wraps.
-			if !e.wrap || ax0 < cx1 && cx0 < ax1 {
-				mid := (ae + cs) / 2
-				if cs < as {
-					mid = (ce + as) / 2 // a reversed row or column
-				}
-				p.divider(row, mid, min(lo, ax0, cx0), max(hi, ax1, cx1), d.width, d.color)
-			}
-		}
-		prev = c
+		p.fillStyled(box, pr, bg, st, bc)
 	}
 }
 
-// divider draws a line width DIPs thick centered on at, from lo to hi
-// across: vertical in a row, horizontal in a column, whole pixels thick.
-func (p *Painter) divider(row bool, at, lo, hi, width float32, c Color) {
-	s := p.scale
-	t := max(round(width*s), 1)
-	a := round(at*s - t/2)
-	r := scene.Rect{X: round(lo * s), Y: a, W: round(hi*s) - round(lo*s), H: t}
-	box := Rect{lo, a / s, hi - lo, t / s}
-	if row {
-		r = scene.Rect{X: a, Y: round(lo * s), W: t, H: round(hi*s) - round(lo*s)}
-		box = Rect{a / s, lo, t / s, hi - lo}
-	}
-	if !p.visible(box, 0) {
-		return
-	}
-	p.add(scene.Op{Kind: scene.OpFill, Rect: r, Color: c.scene(), Wide: p.wide(c, Color{}, Color{}), Opacity: p.opacity})
-}
-
-// debug outlines an element and the elements inside it: their margins in
-// orange, borders and padding in green, and content in blue.
-func (p *Painter) debug(e *node) {
-	saved := p.opacity
-	p.opacity = 1
-	var walk func(e *node)
-	walk = func(e *node) {
-		if e.flags&flagInvisible != 0 || e.hidden {
-			return
-		}
-		box := Rect{e.x, e.y, e.w, e.h}
-		if e.marginX() > 0 || e.marginY() > 0 {
-			p.fill(Rect{box.X - e.m(3), box.Y - e.m(0), box.W + e.marginX(), box.H + e.marginY()}, [4]float32{}, Color{}, 1, RGBA(249, 115, 22, 0.8))
-		}
-		if e.padX() > 0 || e.padY() > 0 {
-			p.fill(e.contentBox(), [4]float32{}, Color{}, 1, RGBA(34, 197, 94, 0.8))
-		}
-		p.fill(box, [4]float32{}, Color{}, 1, RGBA(59, 130, 246, 0.9))
-		for c := e.first; c != nil; c = c.next {
-			walk(c)
-		}
-	}
-	walk(e)
-	p.opacity = saved
-}
-
-func (p *Painter) pushClip(r Rect, radius [4]float32) {
-	p.clip = intersect(p.clip, transformRect(p.transform, r))
-	p.add(scene.Op{Kind: scene.OpPushClip, Rect: p.snap(r), Radii: p.radii(radius), Continuous: continuousCorners})
-}
-
-func (p *Painter) popClip() {
-	p.add(scene.Op{Kind: scene.OpPopClip})
-}
-
-// textLayout paints a laid out text from (x, y), in color, with the
-// background, underline or strikethrough of ts, and the colors, backgrounds
-// and lines of the spans of sp, if any.
-func (p *Painter) textLayout(l *text.Layout, x, y float32, color Color, ts textStyle, sp *spanPaint) {
-	p.textBackgrounds(l, x, y, ts, sp)
-	// Content transitions also paint the old layout; only the current text
-	// carries its selection, in the same position, clip and opacity as its glyphs.
-	if e := p.inline; e != nil && e.tl == l {
-		if ed := e.st.editor; ed != nil && e.flags&flagSelectable != 0 && p.rt.textSelectionVisible(e.st) {
-			if a, b := ed.selection(); a != b {
-				for _, r := range l.Selection(a, b) {
-					p.Fill(Rect{x + r.X, y + r.Y, r.W, r.H}, ts.selectionColor(p.Theme()), 0)
-				}
-			}
-		}
-	}
-	p.textForeground(l, x, y, color, ts, sp)
-}
-
-// paintObjects is textObjects once DrawObjects is called, so that apps
-// that never call it do not link it.
-var (
-	paintObjects func(p *Painter, l *text.Layout, x, y float32, fn func(p *Painter, at int, r Rect))
-	linkObjects  sync.Once
-)
-
-// textObjects calls fn with each inline object of l, laid out from
-// (x, y), that shows: its rune and its box, in the transform of the
-// inline element holding it.
-func (p *Painter) textObjects(l *text.Layout, x, y float32, fn func(p *Painter, at int, r Rect)) {
-	if l == nil {
-		return
-	}
-	var spans []text.Span
-	saved := p.transform
-	defer func() { p.transform = saved }()
-	for li := range l.Lines {
-		line := &l.Lines[li]
-		for _, g := range line.Glyphs {
-			if !g.Object {
-				continue
-			}
-			if spans == nil {
-				spans = text.DecodeSpans(l.Params.Spans)
-			}
-			h, d := objectMetrics(spans, g.Cluster)
-			r := Rect{x + g.X, y + line.Baseline - h, g.Advance, h + d}
-			p.transform = saved.Mul(p.inlineTransform(g.Cluster))
-			if p.visible(r, 0) {
-				fn(p, g.Cluster, r)
-			}
-		}
-	}
-}
-
-// textBackgrounds paints all backgrounds before the foreground, so a
-// selection can sit above them and below the glyphs and decorations.
-func (p *Painter) textBackgrounds(l *text.Layout, x, y float32, ts textStyle, sp *spanPaint) {
-	if l == nil || ts.background.A == 0 && sp == nil {
-		return
-	}
-	// Inline transforms do not change while the text paints; look for them once.
-	clips := !p.transform.Set && !p.inlineTransforms()
-	for li := range l.Lines {
-		line := &l.Lines[li]
-		if clips && (y+line.Y > p.clip.Y+p.clip.H || y+line.Y+line.Height < p.clip.Y) {
-			continue
-		}
-		if ts.background.A > 0 && line.Width > 0 {
-			p.Fill(Rect{x + line.X, y + line.Y, line.Width, line.Height}, ts.background, 0)
-		}
-		if sp != nil {
-			sp.backgrounds(p, line, x, y)
-		}
-	}
-}
-
-// textForeground paints glyphs and decorations over backgrounds and selection.
-func (p *Painter) textForeground(l *text.Layout, x, y float32, color Color, ts textStyle, sp *spanPaint) {
-	if l == nil {
-		return
-	}
-	sys := p.rt.text
-	deco := decoration{underline: ts.underline, wavy: ts.wavy, dotted: ts.dotted, strike: ts.strike, solid: ts.solid, color: ts.decoColor, thick: ts.decoThick,
-		offset: ts.decoOffset, hasOffset: ts.set&setDecoOffset != 0}
-	shade := text.ShadeOf(color.R, color.G, color.B)
-	// Inline transforms do not change while the text paints; look for them once.
-	moves := p.inlineTransforms()
-	clips := !p.transform.Set && !moves
-	if shadow := textShadowFuncs.Load(); shadow != nil && (ts.shadow.color.A > 0 || sp != nil && sp.shadows()) {
-		var spans spanPaint
-		if sp != nil {
-			spans = *sp
-		}
-		shadow.paint(p, l, x, y, color, ts, spans, moves, clips)
-	}
-	if stroke := textStrokeFuncs.Load(); stroke != nil && (ts.strokeWidth > 0 && ts.strokeColor.A > 0 || sp != nil && sp.strokes()) {
-		// The spans by value, as a call through a variable would move a
-		// pointer to the caller's to the heap.
-		var spans spanPaint
-		if sp != nil {
-			spans = *sp
-		}
-		stroke.paint(p, l, x, y, color, ts, spans, moves, clips)
-	}
-	// Rasterized at the size the transform shows them at, if it scales
-	// them; else at the painter's scale, clips then applying to pen.
-	gs := p.glyphSpace(l, x, y, moves)
-	s := gs.scale
-	start := int32(len(p.s.Glyphs))
-	var run *glyphRun
-	if sys.JoinsGlyphs() && !moves {
-		// The engine's, whose buffers each text reuses.
-		run = &p.rt.glyphRun
-		run.ids, run.pens, run.glyphs = run.ids[:0], run.pens[:0], run.glyphs[:0]
-		run.scale = s
-	}
-	for li := range l.Lines {
-		line := &l.Lines[li]
-		if clips && (y+line.Y > p.clip.Y+p.clip.H || y+line.Y+line.Height < p.clip.Y) {
-			continue
-		}
-		baseline := sys.Baseline((y+line.Baseline)*s + gs.dy)
-		for _, g := range line.Glyphs {
-			pen := (x+g.X)*s + gs.dx
-			if g.Object || clips && (pen > (p.clip.X+p.clip.W)*s || pen+(g.Advance+g.Size)*s < p.clip.X*s) {
-				continue
-			}
-			ix := float32(math.Floor(float64(pen)))
-			glyphColor, glyphShade := color, shade
-			if sp != nil {
-				if glyphColor = sp.color(sp.at(g.Cluster), color); glyphColor != color {
-					if glyphColor.A == 0 {
-						continue // faded out, or hidden: its advance stays
-					}
-					glyphShade = text.ShadeOf(glyphColor.R, glyphColor.G, glyphColor.B)
-				}
-			}
-			gi := sys.Glyph(g.Font, g.ID, s, pen, glyphShade, p.opaque && !moves)
-			if !gi.OK {
-				continue
-			}
-			glyphColor = glyphColor.Alpha(p.opacity)
-			gb := glyphBaseline(sys, &g, line, y, baseline, gs)
-			sg := scene.Glyph{
-				X: ix + gi.Left, Y: gb + gi.Top, W: float32(gi.W), H: float32(gi.H),
-				U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H,
-				Transform: gs.inlineTransform(p, g.Cluster, moves),
-				Color:     glyphColor.scene(), Wide: p.glyphWide(glyphColor), Colored: gi.Colored, Subpixel: gi.Subpixel, Thin: gi.Thin,
-			}
-			if run != nil {
-				run.add(p, g, gi, pen, sg, glyphShade, gb)
-				continue
-			}
-			p.s.Glyphs = append(p.s.Glyphs, sg)
-		}
-		if run != nil {
-			run.flush(p)
-		}
-		if sp != nil {
-			sp.lines(p, l, li, x, y, color, deco)
-		}
-		if deco.underline || deco.strike {
-			p.decorations(l, li, 0, len(line.Glyphs), x, y, deco, color)
-		}
-	}
-	if end := int32(len(p.s.Glyphs)); end > start {
-		gs.add(p, scene.Op{Kind: scene.OpGlyphs, Start: start, End: end})
-	}
-}
-
-// textStrokeLinks publishes the paint and glyph lookup used for strokes.
-type textStrokeLinks struct {
-	paint func(p *Painter, l *text.Layout, x, y float32, color Color, ts textStyle, sp spanPaint, moves, clips bool)
-	glyph func(s *text.System, f *text.Font, id uint32, scale, x float32, shade text.Shade, opaque bool, width float32) text.GlyphImage
-}
-
-var (
-	textStrokeOnce  sync.Once
-	textStrokeFuncs atomic.Pointer[textStrokeLinks]
-)
-
-// linkStrokes publishes the text stroke functions once. TextStroke calls it,
-// so apps that never stroke text do not link the painter or glyph function.
-func linkStrokes() {
-	textStrokeOnce.Do(func() {
-		textStrokeFuncs.Store(&textStrokeLinks{
-			paint: (*Painter).textStrokes, glyph: (*text.System).StrokeGlyph,
-		})
-	})
-}
-
-// textStrokes paints the strokes of the glyphs of l, laid out from (x, y),
-// under them (TextStroke): those of ts, or of spans where it has any, in
-// their colors, along the glyphs of color, as textForeground draws them.
-// moves tells that inline transforms move glyphs, and clips that glyphs
-// outside the clip are left out.
-func (p *Painter) textStrokes(l *text.Layout, x, y float32, color Color, ts textStyle, spans spanPaint, moves, clips bool) {
-	var sp *spanPaint
-	if spans.spans != nil {
-		sp = &spans
-	}
-	sys := p.rt.text
-	strokeGlyph := textStrokeFuncs.Load().glyph
-	gs := p.glyphSpace(l, x, y, moves)
-	s := gs.scale
-	shade := text.ShadeOf(color.R, color.G, color.B)
-	start := int32(len(p.s.Glyphs))
-	for li := range l.Lines {
-		line := &l.Lines[li]
-		if clips && (y+line.Y > p.clip.Y+p.clip.H || y+line.Y+line.Height < p.clip.Y) {
-			continue
-		}
-		baseline := sys.Baseline((y+line.Baseline)*s + gs.dy)
-		for _, g := range line.Glyphs {
-			pen := (x+g.X)*s + gs.dx
-			width, stroke := ts.strokeWidth, ts.strokeColor
-			if g.Object || clips && (pen > (p.clip.X+p.clip.W+width)*s || pen+(g.Advance+g.Size+width)*s < p.clip.X*s) {
-				continue
-			}
-			glyphShade := shade
-			if sp != nil {
-				k := sp.at(g.Cluster)
-				if c := sp.color(k, color); c != color {
-					glyphShade = text.ShadeOf(c.R, c.G, c.B)
-				}
-				width, stroke = sp.stroke(k, width, stroke)
-			}
-			if width <= 0 || stroke.A == 0 {
-				continue
-			}
-			gi := strokeGlyph(sys, g.Font, g.ID, s, pen, glyphShade, p.opaque && !moves, width*s)
-			if !gi.OK {
-				continue
-			}
-			stroke = stroke.Alpha(p.opacity)
-			p.s.Glyphs = append(p.s.Glyphs, scene.Glyph{
-				X: float32(math.Floor(float64(pen))) + gi.Left, Y: glyphBaseline(sys, &g, line, y, baseline, gs) + gi.Top, W: float32(gi.W), H: float32(gi.H),
-				U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H,
-				Transform: gs.inlineTransform(p, g.Cluster, moves),
-				Color:     stroke.scene(), Wide: p.glyphWide(stroke),
-			})
-		}
-	}
-	if end := int32(len(p.s.Glyphs)); end > start {
-		gs.add(p, scene.Op{Kind: scene.OpGlyphs, Start: start, End: end})
-	}
-}
-
-// textShadowLinks publishes the paint and glyph lookup used for shadows.
-type textShadowLinks struct {
-	paint func(p *Painter, l *text.Layout, x, y float32, color Color, ts textStyle, sp spanPaint, moves, clips bool)
-	glyph func(s *text.System, f *text.Font, id uint32, scale, x float32, shade text.Shade, opaque bool, sigma float32) text.GlyphImage
-}
-
-var (
-	textShadowOnce  sync.Once
-	textShadowFuncs atomic.Pointer[textShadowLinks]
-)
-
-// linkTextShadows publishes the text shadow functions once. NewTextShadow
-// calls it, so apps whose text casts no shadow do not link the painter or
-// glyph function.
-func linkTextShadows() {
-	textShadowOnce.Do(func() {
-		textShadowFuncs.Store(&textShadowLinks{
-			paint: (*Painter).textShadows, glyph: (*text.System).ShadowGlyph,
-		})
-	})
-}
-
-// textShadows paints the shadows the glyphs of l, laid out from (x, y),
-// cast under them and their strokes (TextShadow): that of ts, or of spans
-// where it has any, as textForeground draws the glyphs. moves tells that
-// inline transforms move glyphs, and clips that glyphs whose shadow falls
-// outside the clip are left out.
-func (p *Painter) textShadows(l *text.Layout, x, y float32, color Color, ts textStyle, spans spanPaint, moves, clips bool) {
-	var sp *spanPaint
-	if spans.spans != nil {
-		sp = &spans
-	}
-	sys := p.rt.text
-	shadowGlyph := textShadowFuncs.Load().glyph
-	gs := p.glyphSpace(l, x, y, moves)
-	s := gs.scale
-	shade := text.ShadeOf(color.R, color.G, color.B)
-	start := int32(len(p.s.Glyphs))
-	for li := range l.Lines {
-		line := &l.Lines[li]
-		for _, g := range line.Glyphs {
-			if g.Object {
-				continue
-			}
-			sh := ts.shadow
-			glyphShade := shade
-			if sp != nil {
-				k := sp.at(g.Cluster)
-				c := sp.color(k, color)
-				if c.A == 0 {
-					continue // faded out, or hidden, with its glyph
-				}
-				if c != color {
-					glyphShade = text.ShadeOf(c.R, c.G, c.B)
-				}
-				sh = sp.shadow(k, sh)
-			}
-			if sh.color.A == 0 {
-				continue
-			}
-			// The blur reaches three sigmas, of half the blur each.
-			reach := sh.blur * 1.5
-			gx, gy := x+g.X+sh.x, y+line.Y+sh.y
-			if clips && (gy-reach > p.clip.Y+p.clip.H || gy+line.Height+reach < p.clip.Y ||
-				gx-reach > p.clip.X+p.clip.W || gx+g.Advance+g.Size+reach < p.clip.X) {
-				continue
-			}
-			pen := gx*s + gs.dx
-			gi := shadowGlyph(sys, g.Font, g.ID, s, pen, glyphShade, p.opaque && !moves, sh.blur/2*s)
-			if !gi.OK {
-				continue
-			}
-			c := sh.color.Alpha(p.opacity)
-			p.s.Glyphs = append(p.s.Glyphs, scene.Glyph{
-				X: float32(math.Floor(float64(pen))) + gi.Left, Y: sys.Baseline((y+g.Y+sh.y)*s+gs.dy) + gi.Top, W: float32(gi.W), H: float32(gi.H),
-				U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H,
-				Transform: gs.inlineTransform(p, g.Cluster, moves),
-				Color:     c.scene(), Wide: p.glyphWide(c),
-			})
-		}
-	}
-	if end := int32(len(p.s.Glyphs)); end > start {
-		gs.add(p, scene.Op{Kind: scene.OpGlyphs, Start: start, End: end})
-	}
-}
-
-// glyphBaseline returns the device row of the baseline that glyph g of
-// line, laid out from y, sits on: baseline, the line's as the text system
-// snaps it, or, for a glyph off it, its own, snapped likewise. Shaping
-// moves a mark above or below its base (OpenType's mark positioning, as
-// a fatha over a joined kaf and a kasra under a joined reh), and a span
-// its glyphs (text.Span.BaselineShift).
-func glyphBaseline(sys *text.System, g *text.Glyph, line *text.Line, y, baseline float32, gs glyphSpace) float32 {
-	if g.Y == line.Baseline {
-		return baseline
-	}
-	return sys.Baseline((y+g.Y)*gs.scale + gs.dy)
-}
-
-// glyphRun gathers glyphs of a line in one font and color whose
-// antialiased edges share pixels, which the text system joins where the
-// system's text stack draws them joined (System.JoinsGlyphs).
-type glyphRun struct {
-	font *text.Font
-	// scale is the pixels a DIP its glyphs rasterize at (glyphSpace).
-	scale  float32
-	shade  text.Shade
-	ids    []uint32
-	pens   []float32
-	glyphs []scene.Glyph
-	last   text.GlyphImage
-	// baseline is the device row its glyphs sit on, which they all share:
-	// GlyphRun joins glyphs on one baseline.
-	baseline float32
-}
-
-// add takes a glyph, its pen at pen and its scene glyph sg, sitting on
-// the baseline at device row baseline, into the run if it shares pixels
-// with the last on the same baseline, else starts a run with it.
-func (r *glyphRun) add(p *Painter, g text.Glyph, gi text.GlyphImage, pen float32, sg scene.Glyph, shade text.Shade, baseline float32) {
-	if n := len(r.glyphs); n > 0 {
-		prev := &r.glyphs[n-1]
-		if g.Font == r.font && baseline == r.baseline && sg.Color == prev.Color && sg.Wide == prev.Wide && !gi.Colored && p.rt.text.Shares(r.last, prev.X, prev.Y, gi, sg.X, sg.Y) {
-			r.ids, r.pens, r.glyphs, r.last = append(r.ids, g.ID), append(r.pens, pen), append(r.glyphs, sg), gi
-			return
-		}
-		r.flush(p)
-	}
-	r.font, r.shade, r.last, r.baseline = g.Font, shade, gi, baseline
-	r.ids, r.pens, r.glyphs = append(r.ids, g.ID), append(r.pens, pen), append(r.glyphs, sg)
-}
-
-// flush paints the run: one glyph as it is, more joined.
-func (r *glyphRun) flush(p *Painter) {
-	switch n := len(r.glyphs); {
-	case n == 1:
-		p.s.Glyphs = append(p.s.Glyphs, r.glyphs[0])
-	case n > 1:
-		gi := p.rt.text.GlyphRun(r.font, r.ids, r.pens, r.scale, r.shade, p.opaque)
-		if !gi.OK {
-			p.s.Glyphs = append(p.s.Glyphs, r.glyphs...)
-			break
-		}
-		sg := r.glyphs[0]
-		sg.X, sg.Y = float32(math.Floor(float64(r.pens[0])))+gi.Left, r.baseline+gi.Top
-		sg.W, sg.H, sg.U, sg.V, sg.UW, sg.VH = float32(gi.W), float32(gi.H), gi.X, gi.Y, gi.W, gi.H
-		sg.Subpixel, sg.Thin = gi.Subpixel, gi.Thin
-		p.s.Glyphs = append(p.s.Glyphs, sg)
-	}
-	r.ids, r.pens, r.glyphs = r.ids[:0], r.pens[:0], r.glyphs[:0]
-}
-
-// decoration is how lines go through or under text.
-type decoration struct {
-	underline, wavy, dotted, strike bool
-	// solid draws the underline through descenders.
-	solid bool
-	// color, if set, is the lines', and thick their thickness in DIPs;
-	// offset, if hasOffset, is how far below the baseline the top of the
-	// underline is, in DIPs.
-	color     Color
-	thick     float32
-	offset    float32
-	hasOffset bool
-}
-
-// lineStyle returns how text's engine draws the lines of d.
-func (d decoration) lineStyle() text.LineStyle {
-	return text.LineStyle{Thick: d.thick, Offset: d.offset, HasOffset: d.hasOffset}
-}
-
-// decorations draws the lines of d along glyphs [i, j) of line li of l,
-// laid out from (x, y) in DIPs, where the system's text stack places
-// underlines and strikethroughs, in the color of d or c. Wavy underlines
-// follow the underline, at least a pixel thick.
-func (p *Painter) decorations(l *text.Layout, li, i, j int, x, y float32, d decoration, c Color) {
-	if !p.inlineTransforms() {
-		p.decorationRun(l, li, i, j, x, y, d, c)
-		return
-	}
-	gs := l.Lines[li].Glyphs
-	saved := p.transform
-	for i < j {
-		m := p.inlineTransform(gs[i].Cluster)
-		end := i + 1
-		for end < j && p.inlineTransform(gs[end].Cluster) == m {
-			end++
-		}
-		p.transform = saved.Mul(m)
-		p.decorationRun(l, li, i, end, x, y, d, c)
-		i = end
-	}
-	p.transform = saved
-}
-
-func (p *Painter) decorationRun(l *text.Layout, li, i, j int, x, y float32, d decoration, c Color) {
-	if d.color.A > 0 {
-		c = d.color
-	}
-	for _, k := range [2]text.Decoration{text.Underline, text.Strikethrough} {
-		if k == text.Underline && !d.underline || k == text.Strikethrough && !d.strike {
-			continue
-		}
-		kind := k
-		if k == text.Underline && d.solid {
-			kind = text.SolidUnderline
-		}
-		for _, st := range p.rt.text.Decorate(l, li, i, j, x, y, p.scale, kind, d.lineStyle()) {
-			if st.X1 <= st.X0 || st.Bottom <= st.Top {
-				continue
-			}
-			if k == text.Underline && d.wavy {
-				p.wave(st.X0, st.X1, (st.Top+st.Bottom)/2, max(st.Bottom-st.Top, 1), c)
-				continue
-			}
-			if k == text.Underline && d.dotted {
-				p.dots(st.X0, st.X1, st.Bottom, st.Bottom-st.Top, c)
-				continue
-			}
-			p.add(scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: st.X0, Y: st.Top, W: st.X1 - st.X0, H: st.Bottom - st.Top}, Color: c.scene(), Wide: p.wide(c, Color{}, Color{}), Opacity: p.opacity})
-		}
-	}
-}
-
-// wave strokes a wave from x0 to x1 around y, thick device pixels wide,
-// one and a half times as high, as spell checkers underline words.
-func (p *Painter) wave(x0, x1, y, thick float32, c Color) {
-	s := p.scale
-	amp := thick * 1.5 / 2
-	length := thick * 6
-	y += amp
-	var path Path
-	// Eight points a wave, the last at x1.
-	n := max(int(math.Ceil(float64((x1-x0)/(length/8)))), 1)
-	path.MoveTo(x0/s, y/s)
-	for i := 1; i <= n; i++ {
-		x := x0 + (x1-x0)*float32(i)/float32(n)
-		path.LineTo(x/s, (y-amp*float32(math.Sin(float64((x-x0)/length*2*math.Pi))))/s)
-	}
-	p.StrokePath(&path, thick/s, c)
-}
-
-// dots fills square dots as thick as the underline's stroke, which ends
-// at bottom in device pixels, every three DIPs or two dots' widths apart
-// when they are thicker, as links mark hover.
-func (p *Painter) dots(x0, x1, bottom, thick float32, c Color) {
-	size := max(float32(math.Round(float64(thick))), 1)
-	for x := x0; x < x1; x += max(3*p.scale, 2*size) {
-		p.add(scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: x, Y: bottom - size, W: size, H: size}, Color: c.scene(), Wide: p.wide(c, Color{}, Color{}), Opacity: p.opacity})
-	}
-}
-
-// contentBox returns the element's box inside its padding and border.
-func (e *node) contentBox() Rect {
-	return Rect{e.x + e.contentX(), e.y + e.contentY(), e.w - e.padX(), e.h - e.padY()}
-}
-
-func (p *Painter) image(e *node) {
-	if s := e.svg; s != nil {
-		p.drawSVG(s, e.contentBox(), e.fit, e.objectPos, e.radius, e.resolvedText().color, e.gray)
-		return
-	}
-	if e.texture != nil {
-		p.drawTexture(e, e.texture)
-		return
-	}
-	img := e.image
-	if img == nil || img.w == 0 || img.h == 0 {
-		return
-	}
-	p.drawBitmap(img, e.contentBox(), e.fit, e.objectPos, e.radius, e.gray)
-}
-
-// drawTexture draws the frame a native module presented last into a
-// texture; the next it presents asks the window for a frame.
-func (p *Painter) drawTexture(e *node, t imagesrc.Frames) {
-	rt := e.c.rt
-	owner := weak.Make(rt)
-	img := t.Frame(owner, func() { Services{owner: owner}.Invalidate() })
-	if img == nil || img.W == 0 || img.H == 0 {
-		return
-	}
-	iw, ih := float32(img.W), float32(img.H)
-	dst, frac := fitIn(e.contentBox(), iw, ih, e.fit, e.objectPos)
-	if dst.W <= 0 || dst.H <= 0 {
-		return
-	}
-	src := scene.Rect{X: frac.X * iw, Y: frac.Y * ih, W: frac.W * iw, H: frac.H * ih}
-	p.add(scene.Op{Kind: scene.OpImage, Rect: p.snap(dst), Radii: p.radii(e.radius), Continuous: continuousCorners, Image: img, Src: src, Opacity: p.opacity, Grayscale: e.gray})
-}
-
-// fitIn returns where a picture w×h DIPs goes in box as fit says, placed
-// pos from the middle of the room around it (ObjectPosition), and which
-// part of it shows there, as fractions of its size.
-func fitIn(box Rect, w, h float32, fit Fit, pos [2]float32) (dst, src Rect) {
-	dst, src = box, Rect{0, 0, 1, 1}
-	scale := float32(1)
-	switch fit {
-	case FillBox:
-		return dst, src
-	case Contain:
-		scale = min(box.W/w, box.H/h)
-	case Cover:
-		scale = max(box.W/w, box.H/h)
-	case ScaleDown:
-		scale = min(box.W/w, box.H/h, 1)
-	}
-	dst = placeIn(box, w*scale, h*scale, pos)
-	// Only what falls in the box shows.
-	shown := intersect(dst, box)
-	src = Rect{(shown.X - dst.X) / dst.W, (shown.Y - dst.Y) / dst.H, shown.W / dst.W, shown.H / dst.H}
-	return shown, src
-}
-
-// placeIn returns the box of a picture w×h DIPs in box, placed pos from
-// the middle of the room around it (ObjectPosition).
-func placeIn(box Rect, w, h float32, pos [2]float32) Rect {
-	return Rect{box.X + (box.W-w)*(0.5+pos[0]), box.Y + (box.H-h)*(0.5+pos[1]), w, h}
-}
-
-func (p *Painter) drawBitmap(img *Bitmap, box Rect, fit Fit, pos [2]float32, radius [4]float32, gray bool) {
-	// A bitmap's own size is its pixels in DIPs, as an Image lays it out.
-	iw, ih := float32(img.w), float32(img.h)
-	dst, frac := fitIn(box, iw, ih, fit, pos)
-	if dst.W <= 0 || dst.H <= 0 {
-		return
-	}
-	// Far smaller than its pixels, a level of it, as smooth.
-	shrink := min(frac.W*iw/(dst.W*p.scale), frac.H*ih/(dst.H*p.scale))
-	shown := img.smaller(shrink)
-	// The bitmap in the pixels of the level shown: all of it, but for the
-	// part of a canvas an effect gets (Canvas.region).
-	sw, sh := iw*float32(shown.W)/float32(img.img.W), ih*float32(shown.H)/float32(img.img.H)
-	src := scene.Rect{X: frac.X * sw, Y: frac.Y * sh, W: frac.W * sw, H: frac.H * sh}
-	p.add(scene.Op{Kind: scene.OpImage, Rect: p.snap(dst), Radii: p.radii(radius), Continuous: continuousCorners, Image: shown, Src: src, Opacity: p.opacity, Grayscale: gray,
-		Pixelated: img.pixelated && shrink <= 1})
-}
-
-// scrollbars draws the thumbs of a scroll container whose content
-// overflows it.
-func (p *Painter) scrollbars(e *node) {
-	st := e.st
-	rt := e.c.rt
-	hovered := false
-	for _, id := range rt.hover {
-		if id == e.id {
-			hovered = true
-			break
-		}
-	}
-	dragging := rt.scrollDrag.st == st
-	// A press takes the bars only where the window shows them
-	// (scrollbarPress). Kept, they show as on hover, so that the pointer
-	// coming over changes nothing.
-	hide, keep := st.barFlags == 0, st.barFlags&keepBarsVisible != 0
-	if !hide && !keep {
-		// The bars show on hover (hoverNeeds).
-		st.hoverLook = true
-	}
-	// A finger is no pointer hovering, on it or after it, however it ended: only
-	// a mouse or a trackpad, as on a tablet, shows them by being over them.
-	hovered = hovered && !rt.lastPointerTouch
-	st.barsShown = !hide && (keep || hovered || dragging)
-	style := *st.barStyle
-	fade := float32(1)
-	if !st.barsShown {
-		// A finger shows a thin thumb on no track for a moment as it moves
-		// the content, and it fades: no press takes it.
-		touch := touchFuncs.Load()
-		if touch == nil {
-			return
-		}
-		fade = touch.bars(st, rt)
-		if hide || fade <= 0 {
-			return
-		}
-		style.TrackWidth, style.ThumbWidth, style.Track = touchIndicatorWidth, touchIndicatorWidth, Color{}
-	}
-	w, h := st.contentW, st.contentH
-	x, y := st.scrollX, st.scrollY
-	if dragging {
-		// The thumb keeps its length, and goes as far along the track as
-		// the offset is through the content now (dragTo).
-		d := &rt.scrollDrag
-		w, h = d.contentW, d.contentH
-		x = rescale(x, e.contentW-float64(e.w), w-float64(e.w))
-		y = rescale(y, e.contentH-float64(e.h), h-float64(e.h))
-	}
-	g := scrollBars(Rect{e.x, e.y, st.w, st.h}, st.barInset, float32(w), float32(h), float32(x), float32(y), st.flags, style, st.rtl)
-	g.vertical = g.vertical && st.barFlags&flagScrollY != 0
-	g.horizontal = g.horizontal && st.barFlags&flagScrollX != 0
-	if style.Track.A > 0 {
-		if g.vertical {
-			p.Fill(g.vTrack, style.Track, 0)
-		}
-		if g.horizontal {
-			p.Fill(g.hTrack, style.Track, 0)
-		}
-	}
-	// Hover colors the bar the pointer is over, and both while kept, as
-	// they show as on hover.
-	var overV, overH bool
-	if hovered {
-		lx, ly := st.local(rt.pointerX, rt.pointerY)
-		lx, ly = lx+e.x, ly+e.y
-		overV = g.vertical && g.vTrack.Contains(lx, ly)
-		overH = g.horizontal && g.hTrack.Contains(lx, ly)
-	}
-	vertical, horizontal := style.Thumb, style.Thumb
+// gradientBox is background for a style with a Gradient or a
+// BorderGradient. (A function, not a method, which the type descriptors
+// of every app would list.)
+func gradientBox(p *Painter, xe *nodeExt, box Rect, radii [4]float32, st *cstyle) {
+	t := p.e.theme
+	pr := p.pixelRadii(radii)
+	bc := t.Resolve(st.BorderColor)
+	border := st.bordered() && (bc.A > 0 || st.BorderGradient != nil)
 	switch {
-	case dragging && !rt.scrollDrag.horizontal:
-		vertical = style.Active
-	case keep || overV:
-		vertical = style.Hover
-	}
-	switch {
-	case dragging && rt.scrollDrag.horizontal:
-		horizontal = style.Active
-	case keep || overH:
-		horizontal = style.Hover
-	}
-	if fade < 1 {
-		vertical.A = uint8(float32(vertical.A) * fade)
-		horizontal.A = uint8(float32(horizontal.A) * fade)
-	}
-	grow := style.ThumbWidth+2 <= style.TrackWidth
-	if g.vertical {
-		p.scrollThumbFill(g.v, false, grow && dragging && !rt.scrollDrag.horizontal, vertical, style.Radius)
-	}
-	if g.horizontal {
-		p.scrollThumbFill(g.h, true, grow && dragging && rt.scrollDrag.horizontal, horizontal, style.Radius)
-	}
-}
-
-// rescale returns offset off of content scrolling as far as now as far
-// through content scrolling as far as then.
-func rescale(off, now, then float64) float64 {
-	if now <= 0 {
-		return 0
-	}
-	return off / now * then
-}
-
-// scrollGeometry is where the scroll bars of a container go.
-type scrollGeometry struct {
-	vertical, horizontal bool
-	// v and h are the thumbs, vTrack and hTrack the tracks they move on.
-	v, h, vTrack, hTrack Rect
-}
-
-// scrollBars returns the scroll bars of a container box scrolled by
-// (x, y) over content w×h, as style says, moved in from its edges by inset
-// (top, right, bottom, left, ScrollbarInsets): those of the directions its
-// flags scroll that overflow, which leave each other the corner where both
-// show. Right to left (rtl), the vertical bar is on the left, as in
-// Flutter, browsers and GTK, the corner at the bottom left, and x, which
-// counts from the right, puts the horizontal thumb at the right at 0.
-func scrollBars(box Rect, inset [4]float32, w, h, x, y float32, flags uint32, style ScrollbarStyle, rtl bool) scrollGeometry {
-	var g scrollGeometry
-	g.vertical = flags&flagScrollY != 0 && h > box.H+0.5
-	g.horizontal = flags&flagScrollX != 0 && w > box.W+0.5
-	width, thumb := style.TrackWidth, style.ThumbWidth
-	corner := float32(0)
-	if g.vertical && g.horizontal {
-		// The bars overlap by 3 DIPs, as the thumb's inset from the edge.
-		corner = max(width-3, 0)
-	}
-	top, right, bottom, left := inset[0], inset[1], inset[2], inset[3]
-	if g.vertical {
-		track := max(box.H-top-bottom-corner, 0)
-		g.vTrack = Rect{box.X + box.W - right - width, box.Y + top, width, track}
-		t := scrollThumb(box.Y+top, track, box.H, h, y, style.MinLength, style.inset())
-		g.v = Rect{box.X + box.W - right - width + (width-thumb)/2, t.Y, thumb, t.H}
-		if rtl {
-			g.vTrack.X = box.X + left
-			g.v.X = box.X + left + (width-thumb)/2
+	case xe != nil && xe.material != nil:
+		// The material in place of the background, under the border.
+		xe.material.PaintMaterial(p, box, radii)
+		if border {
+			p.border(box, pr, st, bc)
 		}
-	}
-	if g.horizontal {
-		track := max(box.W-left-right-corner, 0)
-		g.hTrack = Rect{box.X + left, box.Y + box.H - bottom - width, track, width}
-		t := scrollThumb(box.X+left, track, box.W, w, x, style.MinLength, style.inset())
-		g.h = Rect{t.Y, box.Y + box.H - bottom - width + (width-thumb)/2, t.H, thumb}
-		if rtl {
-			g.hTrack.X += corner
-			// As far from the right of the track as the thumb would be
-			// from its left.
-			g.h.X = g.hTrack.X + g.hTrack.W - (t.Y - (box.X + left)) - t.H
+		return
+	case st.Gradient != nil:
+		bg := t.Resolve(st.Background)
+		if _, stripes := st.Gradient.(Stripes); stripes && bg.A == 0 && !st.Gradient.shows(t) ||
+			!stripes && !st.Gradient.shows(t) {
+			break
 		}
-	}
-	return g
-}
-
-// scrollThumb returns the thumb's position (Y) and length (H) along a
-// track starting at pos, track long, for a view of content of size content
-// scrolled by offset, no shorter than minLength, and inset from each end of
-// the track.
-func scrollThumb(pos, track, view, content, offset, minLength, inset float32) Rect {
-	if minLength <= 0 {
-		minLength = 24
-	}
-	inner := max(track-2*inset, 0)
-	thumb := min(max(inner*view/content, minLength), inner)
-	travel := inner - thumb
-	at := float32(0)
-	if content > view {
-		at = max(0, min(travel*offset/(content-view), travel))
-	}
-	return Rect{Y: pos + inset + at, H: thumb}
-}
-
-// Fill paints a rounded rectangle.
-func (p *Painter) Fill(r Rect, c Color, radius float32) {
-	p.fill(r, [4]float32{radius, radius, radius, radius}, c, 0, Color{})
-}
-
-// FillRadii paints a rounded rectangle whose corners have radii of their
-// own, clockwise from the top left, as Element.Radius does.
-func (p *Painter) FillRadii(r Rect, radii [4]float32, c Color) {
-	p.fill(r, radii, c, 0, Color{})
-}
-
-// FillGradient paints a rounded rectangle with a gradient.
-func (p *Painter) FillGradient(r Rect, g LinearGradient, radius float32) {
-	op := scene.Op{Kind: scene.OpFill, Rect: p.snap(r), Radii: p.radii([4]float32{radius, radius, radius, radius}), Continuous: continuousCorners, Opacity: p.opacity}
-	p.gradient(&op, g)
-	op.Wide = p.wide(g.From, g.To, Color{})
-	p.add(op)
-}
-
-// FillConicGradient fills a rounded rectangle with a conic gradient
-// around it.
-func (p *Painter) FillConicGradient(r Rect, g ConicGradient, radius float32) {
-	op := scene.Op{Kind: scene.OpFill, Rect: p.snap(r), Radii: p.radii([4]float32{radius, radius, radius, radius}), Continuous: continuousCorners, Opacity: p.opacity}
-	p.conic(&op, g)
-	p.add(op)
-}
-
-// FillRadialGradient fills a rounded rectangle with a radial gradient,
-// its colors spreading out from a point of it.
-func (p *Painter) FillRadialGradient(r Rect, g RadialGradient, radius float32) {
-	op := scene.Op{Kind: scene.OpFill, Rect: p.snap(r), Radii: p.radii([4]float32{radius, radius, radius, radius}), Continuous: continuousCorners, Opacity: p.opacity}
-	p.radial(&op, g)
-	p.add(op)
-}
-
-// Stroke paints the outline of a rounded rectangle, width DIPs wide inside
-// its edge.
-func (p *Painter) Stroke(r Rect, c Color, radius, width float32) {
-	p.fill(r, [4]float32{radius, radius, radius, radius}, Color{}, width, c)
-}
-
-// StrokeDashed paints the outline of a rounded rectangle in dashes, as a
-// dashed border.
-func (p *Painter) StrokeDashed(r Rect, c Color, radius, width float32) {
-	op := scene.Op{Kind: scene.OpFill, Rect: p.snap(r), Radii: p.radii([4]float32{radius, radius, radius, radius}), Continuous: continuousCorners,
-		Border: p.borders([4]float32{width, width, width, width}), BorderColor: c.scene(), Dashed: true, Opacity: p.opacity, Wide: p.wide(Color{}, Color{}, c)}
-	p.add(op)
-}
-
-// Shadow paints the box shadow of a rounded rectangle as Element.Shadow
-// does: offset by x and y, blurred by blur and grown by spread DIPs, and
-// only outside the rectangle, so that it does not show through what is
-// drawn there.
-func (p *Painter) Shadow(r Rect, radius, x, y, blur, spread float32, c Color) {
-	p.shadow(r, [4]float32{radius, radius, radius, radius}, shadow{x, y, blur, spread, c, false})
-}
-
-// shadow paints the shadow sh of box, rounded by rad, outside box, as
-// CSS's box-shadow does.
-func (p *Painter) shadow(box Rect, rad [4]float32, sh shadow) {
-	r := Rect{box.X + sh.x - sh.spread, box.Y + sh.y - sh.spread, box.W + 2*sh.spread, box.H + 2*sh.spread}
-	grown := rad
-	for i := range grown {
-		if grown[i] > 0 {
-			grown[i] = max(grown[i]+sh.spread, 0)
+		op := scene.Op{Kind: scene.OpFill, Rect: p.snap(box), Radii: pr, Continuous: continuousCorners, Color: sceneColor(bg)}
+		var wc style.Color
+		if border && st.BorderGradient == nil {
+			op.Border, op.BorderColor, op.Dashed = p.borders(st.borderSides()), sceneColor(bc), st.BorderStyle == style.Dashed
+			wc, border = bc, false
 		}
+		c, c2 := st.Gradient.paintOp(p, &op)
+		if _, ok := st.Gradient.(Stripes); ok {
+			c2 = bg
+		}
+		op.Wide = p.wide(c, c2, wc)
+		p.add(op)
+		if border {
+			p.border(box, pr, st, bc)
+		}
+		return
 	}
-	p.add(scene.Op{Kind: scene.OpShadow, Rect: p.snap(r), Radii: p.radii(grown), Continuous: continuousCorners, Color: sh.color.scene(),
-		Wide: p.wide(sh.color, Color{}, Color{}), Blur: sh.blur * p.scale, Cast: p.snap(box), CastRadii: p.radii(rad), Opacity: p.opacity})
+	bg := t.Resolve(st.Background)
+	if st.BorderGradient != nil {
+		if bg.A > 0 {
+			p.fillRadii(box, pr, bg, 0, style.Color{})
+		}
+		if border {
+			p.border(box, pr, st, bc)
+		}
+		return
+	}
+	if bg.A > 0 || border {
+		p.fillStyled(box, pr, bg, st, bc)
+	}
 }
 
-// insetShadow paints the inner shadow sh of box, rounded by rad, inside
-// its padding edge, within a border of widths bw, as CSS's box-shadow:
-// inset does.
-func (p *Painter) insetShadow(box Rect, rad, bw [4]float32, sh shadow) {
+// border paints the element's border alone, of its color or its
+// BorderGradient, with the corners' radii in pixels.
+func (p *Painter) border(box Rect, radii [4]float32, st *cstyle, bc style.Color) {
+	if st.BorderGradient == nil {
+		p.fillStyled(box, radii, style.Transparent, st, bc)
+		return
+	}
+	op := scene.Op{Kind: scene.OpFill, Rect: p.snap(box), Radii: radii, Continuous: continuousCorners,
+		Border: p.borders(st.borderSides()), Dashed: st.BorderStyle == style.Dashed}
+	// The gradient paints it, times opaque white; Color, which two
+	// colors' From would be, is the inside's: none.
+	op.BorderPaint, op.BorderColor = true, scene.Color{R: 255, G: 255, B: 255, A: 255}
+	g := st.BorderGradient
+	if lg, ok := g.(LinearGradient); ok && len(lg.Stops) == 0 {
+		// As stops.
+		start, end := lg.Start, lg.End
+		if start == 0 && end == 0 {
+			end = 1
+		}
+		g = LinearGradient{Angle: lg.Angle, Oklab: lg.Oklab, Stops: []GradientStop{{lg.From, start}, {lg.To, end}}}
+	}
+	if _, ok := g.(Stripes); ok {
+		return // stripes fill; a border takes gradients alone
+	}
+	g.paintOp(p, &op)
+	op.Color = scene.Color{}
+	p.add(op)
+}
+
+// Fill paints r in c, its corners rounded by radius.
+func (p *Painter) Fill(r Rect, c style.Color, radius float32) {
+	p.fill(r, radius, p.e.theme.Resolve(c), 0, style.Color{})
+}
+
+// Border paints the outline of r, width DIPs wide, inside its edges.
+func (p *Painter) Border(r Rect, c style.Color, width, radius float32) {
+	p.fill(r, radius, style.Transparent, width, p.e.theme.Resolve(c))
+}
+
+// Shadow paints the shadow r casts, as CSS's box-shadow: offset by x and
+// y, blurred by blur and grown by spread DIPs, and only outside r, so that
+// it does not show through what is drawn there.
+func (p *Painter) Shadow(r Rect, radius, x, y, blur, spread float32, c style.Color) {
+	rad := [4]float32{radius, radius, radius, radius}
+	p.boxShadow(r, rad, p.pixelRadii(rad), style.BoxShadow{X: x, Y: y, Blur: blur, Spread: spread, Color: c})
+}
+
+// InsetShadow paints an inner shadow of r, as CSS's box-shadow: inset:
+// offset by x and y, blurred by blur and grown inward by spread DIPs, and
+// only inside r.
+func (p *Painter) InsetShadow(r Rect, radius, x, y, blur, spread float32, c style.Color) {
+	p.insetShadow(r, [4]float32{radius, radius, radius, radius}, [4]float32{}, style.BoxShadow{X: x, Y: y, Blur: blur, Spread: spread, Color: c, Inset: true})
+}
+
+// ShadowRadii paints the shadow of r with each corner rounded by its
+// radius, from the top left clockwise, as Shadow paints that of one
+// radius: the shadow of a box styled s.Radius(tl, tr, br, bl).
+func (p *Painter) ShadowRadii(r Rect, radii [4]float32, x, y, blur, spread float32, c style.Color) {
+	p.boxShadow(r, radii, p.pixelRadii(radii), style.BoxShadow{X: x, Y: y, Blur: blur, Spread: spread, Color: c})
+}
+
+// InsetShadowRadii paints an inner shadow of r with each corner rounded
+// by its radius, from the top left clockwise, as InsetShadow paints that
+// of one radius, within a border along its edges border DIPs wide (0 for
+// none), as Border draws one: inside the border's inner edge and corners,
+// as an element with that border and an inset shadow paints it.
+func (p *Painter) InsetShadowRadii(r Rect, radii [4]float32, border, x, y, blur, spread float32, c style.Color) {
+	p.insetShadow(r, radii, [4]float32{border, border, border, border}, style.BoxShadow{X: x, Y: y, Blur: blur, Spread: spread, Color: c, Inset: true})
+}
+
+// boxShadow paints the shadow sh of box, rounded by radii in DIPs,
+// outside box, as CSS's box-shadow does.
+func (p *Painter) boxShadow(box Rect, radii, pr [4]float32, sh style.BoxShadow) {
+	c := p.e.theme.shown(sh.Color)
+	if c.A == 0 || sh.Blur <= 0 && sh.Spread <= 0 && sh.X == 0 && sh.Y == 0 {
+		return
+	}
+	r := Rect{box.X + sh.X - sh.Spread, box.Y + sh.Y - sh.Spread, box.W + 2*sh.Spread, box.H + 2*sh.Spread}
+	grownPR := pr
+	if sh.Spread != 0 {
+		grown := radii
+		for i := range grown {
+			if grown[i] > 0 {
+				grown[i] = max(grown[i]+sh.Spread, 0)
+			}
+		}
+		grownPR = p.pixelRadii(grown)
+	}
+	op := p.newOp()
+	op.Kind, op.Rect, op.Radii, op.Continuous = scene.OpShadow, p.snap(r), grownPR, continuousCorners
+	op.Color, op.Wide, op.Blur = sceneColor(c), p.wide(c, style.Color{}, style.Color{}), max(sh.Blur, 0)*p.scale
+	op.Cast, op.CastRadii = p.snap(box), pr
+	p.added(op)
+}
+
+// insetShadow paints the inner shadow sh of box, rounded by radii in
+// DIPs, inside its padding edge, within a border of sides bw DIPs wide,
+// as CSS's box-shadow: inset does.
+func (p *Painter) insetShadow(box Rect, radii [4]float32, bw [4]float32, sh style.BoxShadow) {
+	c := p.e.theme.Resolve(sh.Color)
+	if c.A == 0 {
+		return
+	}
 	pad := p.snap(box)
-	padRadii := scene.FitRadii(pad, p.radii(rad))
+	padRadii := scene.FitRadii(pad, p.pixelRadii(radii))
 	if scene.HasBorder(bw) {
 		pad, padRadii = scene.InnerRadii(pad, padRadii, p.borders(bw))
 	}
@@ -1851,24 +1223,20 @@ func (p *Painter) insetShadow(box Rect, rad, bw [4]float32, sh shadow) {
 	// The hole the shadow leaves: the padding box offset and shrunk by
 	// the spread.
 	s := p.scale
-	spread := sh.spread * s
-	hole := scene.Rect{X: pad.X + round(sh.x*s) + spread, Y: pad.Y + round(sh.y*s) + spread, W: max(pad.W-2*spread, 0), H: max(pad.H-2*spread, 0)}
+	spread := sh.Spread * s
+	hole := scene.Rect{X: pad.X + round(sh.X*s) + spread, Y: pad.Y + round(sh.Y*s) + spread, W: max(pad.W-2*spread, 0), H: max(pad.H-2*spread, 0)}
 	holeRadii := padRadii
 	for i := range holeRadii {
 		if holeRadii[i] > 0 {
 			holeRadii[i] = max(holeRadii[i]-spread, 0)
 		}
 	}
-	p.add(scene.Op{Kind: scene.OpShadow, Inset: true, Rect: hole, Radii: holeRadii, Continuous: continuousCorners, Color: sh.color.scene(),
-		Wide: p.wide(sh.color, Color{}, Color{}), Blur: sh.blur * s, Cast: pad, CastRadii: padRadii, Opacity: p.opacity})
+	p.add(scene.Op{Kind: scene.OpShadow, Inset: true, Rect: hole, Radii: holeRadii, Continuous: continuousCorners, Color: sceneColor(c),
+		Wide: p.wide(c, style.Color{}, style.Color{}), Blur: max(sh.Blur, 0) * s, Cast: pad, CastRadii: padRadii})
 }
 
-// Line paints a straight horizontal or vertical line between two points,
-// width DIPs thick. It draws no other angle: between points that differ in
-// both x and y, it paints the longer of the top and left edges of the box
-// between them, the top if they are as long. StrokePolyline draws a
-// slanted line.
-func (p *Painter) Line(x0, y0, x1, y1, width float32, c Color) {
+// Line paints a horizontal or vertical line from (x0, y0) to (x1, y1).
+func (p *Painter) Line(x0, y0, x1, y1, width float32, c style.Color) {
 	r := Rect{min(x0, x1), min(y0, y1), abs32(x1 - x0), abs32(y1 - y0)}
 	if r.W < r.H {
 		r.X -= width / 2
@@ -1880,150 +1248,241 @@ func (p *Painter) Line(x0, y0, x1, y1, width float32, c Color) {
 	p.Fill(r, c, 0)
 }
 
-// Text draws a line of text with its top-left corner at (x, y).
-func (p *Painter) Text(x, y float32, s string, size float32, c Color) {
-	l := p.rt.text.Layout(text.Params{Text: s, Style: text.Style{Size: size}})
-	p.textLayout(l, x, y, c, textStyle{size: size}, nil)
-}
-
-// Image draws a bitmap, or an SVG in its own colors (with the theme's text
-// color for its currentColor), scaled to fit r.
-func (p *Painter) Image(src ImageSource, r Rect, fit Fit) {
-	switch s := src.(type) {
-	case *Bitmap:
-		if s != nil && s.w > 0 && s.h > 0 {
-			p.drawBitmap(s, r, fit, [2]float32{}, [4]float32{}, false)
-		}
-	case *SVG:
-		p.drawSVG(s, r, fit, [2]float32{}, [4]float32{}, p.Theme().Text, false)
+func abs32(v float32) float32 {
+	if v < 0 {
+		return -v
 	}
+	return v
 }
 
-// ImageOptions are how Painter.ImageRegion draws a part of a bitmap.
-type ImageOptions struct {
-	// FlipX mirrors the part left to right, FlipY top to bottom.
-	FlipX, FlipY bool
-	// Tint multiplies its colors and alpha, as a colored filter would;
-	// zero for none.
-	Tint Color
+func (p *Painter) pushClip(r Rect, radius float32) {
+	p.pushClipRadii(r, [4]float32{radius, radius, radius, radius})
 }
 
-// ImageRegion draws the part src of bitmap b, in its pixels (empty for all
-// of it), stretched into dst, as Image draws a bitmap (pixelated if it
-// is), unless dst is outside what the painter shows. Nothing of the bitmap
-// around src shows, so that the parts of a bitmap holding many, as the
-// icons of a sheet or the frames of an animation, draw on their own. Under
-// a transform (Painter.Transform), dst is where it is, not snapped to
-// pixels, so that a part moving through a zoomed view glides:
+// pushClipRadii pushes a clip to r with corners of radii in DIPs.
+func (p *Painter) pushClipRadii(r Rect, radii [4]float32) {
+	p.add(scene.Op{Kind: scene.OpPushClip, Rect: p.snap(r), Radii: p.pixelRadii(radii), Continuous: continuousCorners})
+}
+
+// popClip pops the last clip pushed. (Not inlined: an Op is large to
+// make in each caller.)
 //
-//	p.ImageRegion(icons, ui.Rect{X: 32, W: 16, H: 16}, box, ui.ImageOptions{})
-func (p *Painter) ImageRegion(b *Bitmap, src, dst Rect, o ImageOptions) {
-	if b == nil || b.w == 0 || b.h == 0 || dst.W <= 0 || dst.H <= 0 || !p.visible(dst, 1) {
-		return
-	}
-	if src.W <= 0 || src.H <= 0 {
-		src = Rect{W: float32(b.w), H: float32(b.h)}
-	}
-	// Far smaller than its pixels, a level of the bitmap, as smooth.
-	shrink := min(src.W/(dst.W*p.scale), src.H/(dst.H*p.scale))
-	shown := b.smaller(shrink)
-	// Pixels of the bitmap to those of the level shown, whose size is its
-	// image's, larger than the bitmap for the part of a canvas an effect
-	// gets (Canvas.region).
-	kx, ky := float32(shown.W)/float32(b.img.W), float32(shown.H)/float32(b.img.H)
-	sr := scene.Rect{X: src.X * kx, Y: src.Y * ky, W: src.W * kx, H: src.H * ky}
-	if o.FlipX {
-		sr.X, sr.W = sr.X+sr.W, -sr.W
-	}
-	if o.FlipY {
-		sr.Y, sr.H = sr.Y+sr.H, -sr.H
-	}
-	var tint scene.Color
-	if o.Tint != (Color{}) {
-		tint = o.Tint.scene()
-	}
-	// Snapped to the pixels of the screen, unless a transform places it:
-	// snapping before a zoom would move a part in steps of several
-	// pixels, where pixelated sampling glides.
-	rect := p.snap(dst)
-	if p.transform.Set {
-		rect = scene.Rect{X: dst.X * p.scale, Y: dst.Y * p.scale, W: dst.W * p.scale, H: dst.H * p.scale}
-	}
-	p.add(scene.Op{Kind: scene.OpImage, Rect: rect, Image: shown, Src: sr, Opacity: p.opacity, Color: tint,
-		Pixelated: b.pixelated && shrink <= 1})
-}
+//go:noinline
+func (p *Painter) popClip() { p.s.Ops = append(p.s.Ops, scene.Op{Kind: scene.OpPopClip}) }
 
-// FocusRing draws the ring that shows the keyboard focus around r, whose
-// corners are rounded by radius, as the theme draws it: FocusRingWidth
-// wide, FocusRingOffset outside r, in Focus.
-func (p *Painter) FocusRing(r Rect, radius [4]float32) {
-	t := p.Theme()
-	p.ring(r, radius, t.FocusRingOffset, t.focusRingWidth(), t.Focus)
-}
-
-// focusRingOf draws the focus ring of e around r, a part of e or its box,
-// with the offset and the color e sets (FocusRingOffset, FocusRingColor),
-// else the theme's.
-func (p *Painter) focusRingOf(e *node, r Rect, radius [4]float32) {
-	t := p.Theme()
-	off, color := t.FocusRingOffset, t.Focus
-	if e.ringSet&ringOffsetSet != 0 {
-		off = e.ringOffset
-	}
-	if e.ringSet&ringColorSet != 0 {
-		color = e.ringColor
-	}
-	p.ring(r, radius, off, t.focusRingWidth(), color)
-}
-
-// ring draws a ring w wide whose inner edge is off outside r, inside for a
-// negative off, its corners following radius as CSS's outline does.
-func (p *Painter) ring(r Rect, radius [4]float32, off, w float32, color Color) {
-	d := off + w
-	o := Rect{r.X - d, r.Y - d, r.W + 2*d, r.H + 2*d}
-	if o.W <= 0 || o.H <= 0 {
-		return
-	}
-	for i := range radius {
-		radius[i] = max(0, radius[i]+d)
-	}
-	p.fill(o, radius, Color{}, w, color)
-}
-
-// Clip restricts what fn draws to r.
+// Clip paints what fn paints clipped to r.
 func (p *Painter) Clip(r Rect, radius float32, fn func()) {
-	saved := p.clip
-	p.pushClip(r, [4]float32{radius, radius, radius, radius})
+	p.pushClip(r, radius)
 	fn()
 	p.popClip()
-	p.clip = saved
 }
 
-// Transform transforms what fn draws by t around the point (ox, oy), which
-// t leaves where it is, after the painter's own transforms: it nests. A
-// view that pans and zooms, as a map or a diagram, draws its content
-// through one, and a dial turns its needle around its center with another:
-//
-//	view := ui.Translation(-panX, -panY).Then(ui.Scaling(zoom, zoom))
-//	p.Transform(view, r.X, r.Y, func() {
-//		drawDiagram(p)
-//		p.Transform(ui.Rotation(angle), cx, cy, func() { p.Line(cx, cy, cx, cy-40, 2, red) })
-//	})
-//
-// Clips made in fn turn with what it draws, and what the transform moves
-// out of view is culled as usual. Input is not transformed: the pointer
-// comes in the element's coordinates, which the app maps to its content
-// itself.
-func (p *Painter) Transform(t Transform, ox, oy float32, fn func()) {
-	saved := p.transform
-	if t.set() {
-		// Flattened around its own origin, then moved there in 2D, as an
-		// element's (transformAt): the product keeps the divisor's sign,
-		// so that a card turning over in perspective around (ox, oy) far
-		// from the window's origin is in front of the viewer, though the
-		// window's origin is behind it (#1406).
-		p.transform = saved.Mul(scene.Translation(ox, oy).Mul(t.flat()).Mul(scene.Translation(-ox, -oy)))
+// Theme returns the window's theme.
+func (p *Painter) Theme() *Theme { return p.e.theme }
+
+// text paints the text of a text node, from (x, y).
+func (p *Painter) text(id nodeID, x, y float32) {
+	e := p.e
+	n := e.n(id)
+	st := e.style(id)
+	l, _, r, _ := st.edges()
+	cw := max(n.w-l-r, 0)
+	l2 := e.shape(id, cw)
+	if tc := &e.tcache[id]; tc.ok && tc.tsGen == e.textStyleGen && tc.plain && !e.themed && e.motion == nil && e.ext[id] == nil {
+		p.Text(l2, x, y, tc.color)
+		return
 	}
-	fn()
-	p.transform = saved
+	// The style's color as it is now: a new TextColor repaints, and
+	// shapes nothing again.
+	outer := p.ts
+	defer func() { p.ts = outer }()
+	p.ts = e.textStyleOf(id)
+	ts := &p.ts
+	if ts.maxLines > 0 && !ts.noWrap && l2 != nil && l2.Width > cw+1e-3 {
+		// A text cut to lines that a word wider than its box runs over
+		// is clipped at the box's sides, as CSS's line-clamp clips what
+		// overflows: with no room, it shows nothing.
+		if cw <= 0 {
+			return
+		}
+		const far = 1e6
+		p.pushClip(Rect{x, -far, cw, 2 * far}, 0)
+		p.paintText(id, l2, x, y, ts)
+		p.popClip()
+		return
+	}
+	p.paintText(id, l2, x, y, ts)
+}
+
+// paintText paints the text of a text node laid out as l2 at (x, y).
+func (p *Painter) paintText(id nodeID, l2 *text.Layout, x, y float32, ts *textStyle) {
+	e := p.e
+	if cm, v, ok := e.contentMoving(id); ok && cm.paintText(p, id, v, l2, x, y, ts) {
+		return
+	}
+	if xe := e.ext[id]; xe != nil {
+		if tp, ok := xe.widget.(textPainter); ok {
+			tp.paintText(p, l2, x, y, ts)
+			return
+		}
+	}
+	if !ts.plain() {
+		p.styledText(l2, x, y, ts)
+		return
+	}
+	p.Text(l2, x, y, ts.color)
+	if ts.underline || ts.strike {
+		p.decorate(l2, x, y, 0, len(l2.Runes), ts.color, ts.underline, ts.strike)
+	}
+}
+
+// textPainter is the widget of a text that paints it itself: a RichText,
+// or a text that can be selected.
+type textPainter interface {
+	paintText(p *Painter, l *text.Layout, x, y float32, ts *textStyle)
+}
+
+// Text paints a text laid out with ShapeText at (x, y), in c.
+func (p *Painter) Text(l *text.Layout, x, y float32, c style.Color) { p.glyphs(l, x, y, c, nil) }
+
+// glyphs paints the glyphs of l at (x, y) in c, or in the color colorAt
+// gives the cluster of a glyph, when it gives one.
+func (p *Painter) glyphs(l *text.Layout, x, y float32, c style.Color, colorAt func(cluster int) (style.Color, bool)) {
+	if l == nil {
+		return
+	}
+	c = p.e.theme.Resolve(c)
+	if c.A == 0 && colorAt == nil {
+		return
+	}
+	sys := p.e.text
+	// Rasterized at the size a transform shows them at, if it scales
+	// them.
+	gs := p.glyphSpace(l, x, y)
+	s := gs.scale
+	shade := text.ShadeOf(c.R, c.G, c.B)
+	start := int32(len(p.s.Glyphs))
+	gc := sceneColor(c.Alpha(p.opacity))
+	gw := p.wide(c.Alpha(p.opacity), style.Color{}, style.Color{})
+	base, baseShade, baseWide := gc, shade, gw
+	lcd := p.lcd()
+	if len(l.Lines) > 0 {
+		gs.settle(sys, (y+l.Lines[0].Baseline)*s+gs.dy)
+	}
+	if colorAt == nil {
+		var culls int
+		p.s.Glyphs, culls = sys.AppendGlyphs(p.s.Glyphs, l, x, y, s, gs.dx, gs.dy, p.clip.Y, p.clip.Y+p.clip.H, shade, lcd, gs.hint(), gc, gw)
+		p.culls += culls
+		if end := int32(len(p.s.Glyphs)); end > start {
+			gs.op(p, start, end)
+		}
+		return
+	}
+	for li := range l.Lines {
+		line := &l.Lines[li]
+		if y+line.Y > p.clip.Y+p.clip.H || y+line.Y+line.Height < p.clip.Y {
+			p.culls++
+			continue
+		}
+		baseline := sys.Baseline((y+line.Baseline)*s + gs.dy)
+		for _, g := range line.Glyphs {
+			pen := (x+g.X)*s + gs.dx
+			if g.Object {
+				continue
+			}
+			if colorAt != nil {
+				gc, shade, gw = base, baseShade, baseWide
+				if sc, ok := colorAt(g.Cluster); ok {
+					rc := p.e.theme.Resolve(sc)
+					gc, shade = sceneColor(rc.Alpha(p.opacity)), text.ShadeOf(rc.R, rc.G, rc.B)
+					gw = p.wide(rc.Alpha(p.opacity), style.Color{}, style.Color{})
+				}
+				if gc.A == 0 {
+					continue
+				}
+			}
+			gi := sys.Glyph(g.Font, g.ID, s, pen, shade, lcd, gs.hint())
+			if !gi.OK {
+				continue
+			}
+			gb := baseline
+			if g.Y != line.Baseline {
+				gb = sys.Baseline((y+g.Y)*s + gs.dy)
+			}
+			p.s.Glyphs = append(p.s.Glyphs, scene.Glyph{
+				X: float32(math.Floor(float64(pen))) + gi.Left, Y: gb + gi.Top, W: float32(gi.W), H: float32(gi.H),
+				U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H,
+				Color: gc, Wide: gw, Colored: gi.Colored, Subpixel: gi.Subpixel, Thin: gi.Thin,
+			})
+		}
+	}
+	if end := int32(len(p.s.Glyphs)); end > start {
+		gs.op(p, start, end)
+	}
+}
+
+// shapeStyle is the text style a text of st lays out in, in the family
+// fam at size.
+func shapeStyle(st cstyle, fam string, size float32) text.Style {
+	lh, exact := st.LineHeight, false
+	if st.FixedLineHeight > 0 {
+		// Whatever fonts its runs fall back to (#2016).
+		lh, exact = st.FixedLineHeight/size, true
+	}
+	return text.Style{Family: fam, Size: size, Weight: int(st.FontWeight), Italic: st.Italic, LineHeight: lh,
+		ExactLineHeight: exact, LetterSpacing: st.LetterSpacing, Features: st.FontFeatures}
+}
+
+// shapeParams returns the parameters of s laid out alone in st, as
+// ShapeText lays it out at width: cut as a text of that style is, to its
+// MaxLines (one for SingleLine) with its Ellipsis, kept on its lines by
+// NoWrap.
+func shapeParams(s string, st cstyle, fam string, size, width float32) text.Params {
+	p := text.Params{Text: s, Style: shapeStyle(st, fam, size), Width: width,
+		NoWrap: st.NoWrap, MaxLines: st.MaxLines, Ellipsis: st.Ellipsis}
+	if st.SingleLine {
+		p.MaxLines = 1
+	}
+	return p
+}
+
+// TextSystem returns the window's text system: the shared one, unless the
+// window is a Tester's or a Recorder's, whose own keeps its shaping and
+// its glyph atlases apart from the other windows'. What a widget shapes
+// to paint with Painter.Text, as package editor's lines, it shapes in it,
+// in the window's language.
+func (c *Context) TextSystem() *text.System { return c.e.text }
+
+// ShapeText lays text out in a style, wrapping at width (0 for none), to
+// paint with Painter.Text: as a text of that style lays out, its letter
+// spacing and font features with it, cut to its MaxLines or SingleLine
+// with "…" (Layout.Truncated reports it).
+func (c *Context) ShapeText(s string, attrs style.Attr, width float32) *text.Layout {
+	e := c.e
+	st := e.styles.resolveAttrs(attrs)
+	fam, size := st.Font, st.FontSize
+	if fam == "" {
+		fam = e.theme.Font
+	}
+	if size == 0 {
+		size = e.theme.FontSize
+	}
+	return e.text.Layout(shapeParams(s, st, fam, size, width))
+}
+
+// ShapeRichText lays spans out as a RichText of the window shows them,
+// wrapping at width (0 for none): each span in the font its Style gives
+// over attrs', and attrs in the theme's font and size where it names
+// none. A table sizes its columns so, from what its cells show.
+func (c *Context) ShapeRichText(spans []Span, attrs style.Attr, width float32) *text.Layout {
+	e := c.e
+	st := e.styles.resolveAttrs(attrs)
+	fam, size := st.Font, st.FontSize
+	if fam == "" {
+		fam = e.theme.Font
+	}
+	if size == 0 {
+		size = e.theme.FontSize
+	}
+	return shapeRich(e.text, spans, shapeStyle(st, fam, size), TextShape{Width: width})
 }

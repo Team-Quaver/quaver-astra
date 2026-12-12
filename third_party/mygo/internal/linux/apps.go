@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/ebitengine/purego"
+
 	"github.com/egoist/mygo/internal/platform"
 )
 
@@ -31,12 +33,17 @@ var (
 )
 
 // loadLaunch binds what launches an application with the display's launch
-// context, apart from loadApps, which Shell's openers do without.
+// context (launchContext), apart from loadApps, which Shell's openers do
+// without.
 func loadLaunch() {
 	launchOnce.Do(func() {
 		mustBind(libGDK, &gdkDisplayGetAppLaunchContext, "gdk_display_get_app_launch_context")
 		mustBind(libGIO, &gAppLaunchContextGetStartupID, "g_app_launch_context_get_startup_notify_id")
 		mustBind(libGIO, &gAppLaunchContextLaunchFailed, "g_app_launch_context_launch_failed")
+		mustBind(libGIO, &gAppInfoGetExecutable, "g_app_info_get_executable")
+		// Bound with trays too, to the same function.
+		mustBind(libGLib, &gVariantGetInt32, "g_variant_get_int32")
+		cbLaunched = purego.NewCallback(launched) // scope.go
 	})
 }
 
@@ -88,7 +95,7 @@ func (shell) OpenApplication(path string) error {
 		return fmt.Errorf("mygo: %q is not a desktop entry of an application", path)
 	}
 	defer gObjectUnref(info)
-	ctx := gdkDisplayGetAppLaunchContext(gdkDisplayGetDefault())
+	ctx := launchContext()
 	defer gObjectUnref(ctx)
 	var gerr ptr
 	if !gAppInfoLaunch(info, 0, ctx, &gerr) {

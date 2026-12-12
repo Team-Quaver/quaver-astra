@@ -31,7 +31,7 @@ func TestCaptionlessTopEdge(t *testing.T) {
 	}{
 		"frameless":                {mygo.WindowOptions{Frameless: true}, true},
 		"frameless with acrylic":   {mygo.WindowOptions{Frameless: true, Transparent: true, Vibrancy: mygo.VibrancyAcrylic}, true},
-		"frameless native UI":      {mygo.WindowOptions{Frameless: true, Content: ui.View(func(c *ui.Context) { ui.Text(c, "native") })}, true},
+		"frameless native UI":      {mygo.WindowOptions{Frameless: true, Content: ui.View(func() { ui.Text("native") })}, true},
 		"hidden title bar":         {mygo.WindowOptions{TitleBarStyle: mygo.TitleBarHidden}, false},
 		"hidden title, no buttons": {mygo.WindowOptions{TitleBarStyle: mygo.TitleBarHidden, HideWindowButtons: true}, true},
 	} {

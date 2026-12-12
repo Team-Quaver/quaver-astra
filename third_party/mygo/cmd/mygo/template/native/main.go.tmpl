@@ -1,45 +1,49 @@
 package main
 
 import (
-	"fmt"
 	"log"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// app is the state the window shows. Its view builds the interface from
-// it, on the main thread, whenever the window needs a frame: after input,
-// after Window.Update, and while something animates.
+// app is the state the window shows, in signals: the elements that show
+// them change as they do.
 type app struct {
-	name  string
-	count int
+	name  *ui.Signal[string]
+	count *ui.Signal[int]
 }
 
-func (a *app) view(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).Fill().Center().Gap(16).Padding(24).Children(func() {
-		ui.Text(c, {{printf "%q" .Name}}).FontSize(26).Bold()
-		ui.TextInput(c, &a.name).Placeholder("Your name").Label("Name").Width(240)
-		greeting := "Hello!"
-		if a.name != "" {
-			greeting = fmt.Sprintf("Hello, %s!", a.name)
-		}
-		ui.Text(c, greeting).TextColor(t.TextMuted)
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c, "−").Width(44).Clicked() {
-				a.count--
+func newApp() *app { return &app{name: ui.NewSignal(""), count: ui.NewSignal(0)} }
+
+var (
+	page  = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(16), s.Padding(24))
+	title = s.Of(s.FontSize(26), s.FontWeight(s.Bold))
+	muted = s.TextColor(s.Palette.TextMuted)
+)
+
+// view makes the window's interface. It runs once, as the window opens.
+func (a *app) view() {
+	ui.Column().Style(page).Children(func() {
+		ui.Text({{printf "%q" .Name}}).Style(title)
+		ui.TextInput(a.name).Placeholder("Your name").Label("Name").Style(s.Width(240))
+		ui.Text(func() string {
+			if n := a.name.Get(); n != "" {
+				return "Hello, " + n + "!"
 			}
-			ui.Textf(c, "%d", a.count).FontSize(20).Width(48).TextAlign(ui.Center)
-			if ui.PrimaryButton(c, "+").Width(44).Clicked() {
-				a.count++
-			}
+			return "Hello!"
+		}).Style(muted)
+		ui.Row().Style(s.Gap(10)).Children(func() {
+			ui.Button("−").Style(s.Width(44)).OnClick(func() { a.count.Update(func(n int) int { return n - 1 }) })
+			ui.Textf("%d", a.count).Style(s.FontSize(20), s.Width(48), s.TextAlign(s.Center))
+			ui.PrimaryButton("+").Style(s.Width(44)).OnClick(func() { a.count.Update(func(n int) int { return n + 1 }) })
 		})
 	})
 }
 
 func main() {
-	a := &app{}
+	a := newApp()
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
 			Title:     {{printf "%q" .Name}},

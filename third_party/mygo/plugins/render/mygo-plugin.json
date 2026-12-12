@@ -1,0 +1,18 @@
+{
+  "linux": {
+    "depends": {
+      "deb": ["gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good"],
+      "rpm": ["gstreamer1-plugins-base", "gstreamer1-plugins-good"],
+      "arch": ["gst-plugins-base", "gst-plugins-good"]
+    },
+    "recommends": {
+      "deb": ["gstreamer1.0-plugins-bad", "gstreamer1.0-plugins-ugly", "gstreamer1.0-libav"],
+      "rpm": ["gstreamer1-plugins-bad-free", "gstreamer1-plugins-ugly-free", "gstreamer1-plugin-libav"],
+      "arch": [
+        "gst-plugins-bad: parsers for mpeg-ts and hls",
+        "gst-plugins-ugly: h.264 and hevc encoders",
+        "gst-libav: aac encoder"
+      ]
+    }
+  }
+}

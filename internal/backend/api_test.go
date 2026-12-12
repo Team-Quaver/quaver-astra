@@ -403,3 +403,29 @@ func TestSonglistReorderBackendRejects(t *testing.T) {
 		t.Fatal("want error when backend returns ok=false")
 	}
 }
+
+// TestSongParsesFileMediaMid 锁住 search/歌单列表的上游结构：
+// media_mid 在 file 下，与歌曲 mid 不是一回事；漏解析会让高档位取流
+// 只剩歌曲 mid 可用，无损被上游回退成 320ogg。
+func TestSongParsesFileMediaMid(t *testing.T) {
+	const raw = `{"mid":"004GecVY3pnHa3","name":"Take My Soul","interval":301,
+		"file":{"media_mid":"003WHNKV1CpO4Y","size_flac":64708982,"size_new":[0,0,0,13058582]}}`
+	var s Song
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.File == nil || s.File.MediaMid != "003WHNKV1CpO4Y" {
+		t.Fatalf("file.media_mid = %+v, want 003WHNKV1CpO4Y", s.File)
+	}
+	if got := s.File.AvailableTiers(); len(got) != 2 || got[0] != "320ogg" || got[1] != "flac" {
+		t.Fatalf("AvailableTiers() = %v, want [320ogg flac]", got)
+	}
+
+	var noFile Song
+	if err := json.Unmarshal([]byte(`{"mid":"m"}`), &noFile); err != nil {
+		t.Fatal(err)
+	}
+	if noFile.File != nil {
+		t.Fatalf("缺少 file 时应为 nil，实得 %+v", noFile.File)
+	}
+}

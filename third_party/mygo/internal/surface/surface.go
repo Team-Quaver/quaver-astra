@@ -16,6 +16,9 @@ type Conn struct {
 	Surface platform.Surface
 	// Window is the *mygo.Window.
 	Window any
+	// Menus gives the window's menus: a MenuShortcuts, held as an any so
+	// that only what asserts it, a shortcut recorder, links its method.
+	Menus any
 	// Clipboard is the system clipboard.
 	Clipboard platform.Clipboard
 	// StartDrag moves the window with the pointer, for drag regions;
@@ -29,8 +32,10 @@ type Conn struct {
 	// (maximized, full screen). Each frame asks it. Main thread only.
 	ContentCorners func() float64
 	// Escape is called with an Escape that no element or shortcut of the
-	// content handled, which closes a flyout.
-	Escape func()
+	// content handled, which closes a flyout, and reports whether it did
+	// anything with it: on a touch screen, an Escape it leaves goes on to
+	// the Back key (Android's back).
+	Escape func() bool
 	// StartDataDrag connects a UI source to the core's process-local
 	// registry. local never leaves the process.
 	StartDataDrag  func(transfer.Data, any, transfer.DragOptions, float64, float64) error
@@ -78,6 +83,16 @@ type Conn struct {
 	// Post runs fn on the main thread soon, unless the window has closed;
 	// it is safe from any goroutine.
 	Post func(fn func())
+	// Handle runs fn, on the main thread, as the content runs an event
+	// handler: with its context current, untracked, the writes of its
+	// signals batched (Window.Update); the content sets it.
+	Handle func(fn func())
+	// PostMain runs fn on the main thread soon, whatever window shows,
+	// and reports false once the app has quit, which drops it;
+	// IsMainThread reports whether the caller runs on the main thread.
+	// Both are safe from any goroutine.
+	PostMain     func(fn func()) bool
+	IsMainThread func() bool
 	// Ready tells that the content presented its first frame: the window
 	// is ready to show (Window.OnReadyToShow).
 	Ready func()
@@ -138,4 +153,12 @@ type WebView interface {
 	// SurfaceWebView returns the web view's native side when it is of the
 	// window of conn and not destroyed, else nil. Main thread only.
 	SurfaceWebView(conn *Conn) platform.WebView
+}
+
+// MenuShortcuts gives a shortcut recorder the window's menus, to refuse
+// a shortcut one of their items has.
+type MenuShortcuts interface {
+	// Menus returns the window's menu bar and the app's menu, either nil
+	// where it has none, as the backends get them.
+	Menus() (window, app *platform.Menu)
 }

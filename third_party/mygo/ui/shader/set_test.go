@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/shaderir"
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 // Uniforms take numbers of any of Go's kinds, alone, in slices and in
@@ -27,7 +27,7 @@ func TestSet(t *testing.T) {
 		{shaderir.Bool, 3, []bool{true, false, true}, []uint32{1, 0, 1}},
 		{shaderir.Uint, 2, []uint8{3, 255}, []uint32{3, 255}},
 		{shaderir.Float, 1, 3, []uint32{f(3)}},
-		{shaderir.Float, 4, ui.Color{R: 255, A: 255}, []uint32{f(1), 0, 0, f(1)}},
+		{shaderir.Float, 4, style.Color{R: 255, A: 255}, []uint32{f(1), 0, 0, f(1)}},
 	} {
 		lanes := make([]uint32, c.n)
 		set(lanes, c.kind, "X", c.v)

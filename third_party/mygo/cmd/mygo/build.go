@@ -32,7 +32,8 @@ mygo.json, then compiles the app with the frontendDist files embedded, served
 at mygo://localhost/. macOS gets a signed .app bundle and a
 "<slug>-<version>-<arch>.dmg" disk image (slug in mygo.json, by default
 the name in lower case), without the arch for darwin/universal, whose
-window invites dragging the app to Applications; other platforms get an
+window invites dragging the app to Applications, and with "pkg" in
+macos.formats an installer package of it; other platforms get an
 executable. Linux also gets the app as
 <slug>-<version>-linux-<arch>.tar.gz with install.sh, which installs it
 for the user in ~/.local, where it can update itself, and the packages of
@@ -58,7 +59,8 @@ Off a Mac, macos.signCommand signs the app instead, e.g. with rcodesign,
 before the update files take it.
 
 With updates in mygo.json and the key of mygo keygen in
-MYGO_UPDATER_PRIVATE_KEY, each platform also gets a signed update archive,
+MYGO_UPDATER_PRIVATE_KEY (and those of updates.publicKeys in
+MYGO_UPDATER_PRIVATE_KEY_<ALGORITHM>), each platform also gets a signed update archive,
 delta updates from the last versions published (updates.deltas), and
 update-<platform>.json: publish them where updates point to.
 
@@ -158,6 +160,11 @@ WebAssembly, named by its content: a static site, to serve from anywhere.`)
 	}
 	if opts.overlay, err = frontendFiles(c, opts.pkg, work); err != nil {
 		return err
+	}
+	if !opts.debug {
+		if err := catalogOverlay(c, work, opts.overlay); err != nil {
+			return err
+		}
 	}
 
 	var built []string
@@ -301,7 +308,7 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
 				return err
 			}
 			flags := []string{"-trimpath", "-ldflags", ldflags}
-			flags = append(flags, productionTags(opts.debug)...)
+			flags = append(flags, productionTags(opts.debug, updateTags(c)...)...)
 			if overlay != "" {
 				flags = append(flags, "-overlay", overlay)
 			}
@@ -363,7 +370,7 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
 		}
 		artifacts = append(artifacts, app)
 		switch {
-		case opts.skipDMG:
+		case opts.skipDMG || !c.MacOS.builds("dmg"):
 		case runtime.GOOS != "darwin":
 			warnf("Skipping the disk image: it needs macOS")
 		default:
@@ -372,6 +379,17 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
 				return nil, err
 			}
 			artifacts = append(artifacts, dmg)
+		}
+		switch {
+		case !c.MacOS.builds("pkg"):
+		case runtime.GOOS != "darwin":
+			warnf("Skipping the installer package: it needs macOS")
+		default:
+			pkg, err := buildPkg(c, app, stage, goarch, opts)
+			if err != nil {
+				return nil, err
+			}
+			artifacts = append(artifacts, pkg)
 		}
 	case "windows":
 		exe := filepath.Join(stage, name+".exe")
@@ -496,16 +514,21 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
 // update files, which install.sh installs and updates from, and returns
 // their paths.
 func writeLinuxPackages(c *Config, stage, target, goarch string, installed []string) ([]string, error) {
+	// The Linux packages the app's own packages name in their manifests.
+	manifests, err := c.linuxManifests(goarch)
+	if err != nil {
+		return nil, err
+	}
 	var written []string
 	if _, ok := debArch[goarch]; ok && c.Linux.builds("deb") {
-		deb, err := writeDeb(c, stage, c.slug(), goarch, installed)
+		deb, err := writeDeb(c, stage, c.slug(), goarch, installed, manifests)
 		if err != nil {
 			return nil, err
 		}
 		written = append(written, deb)
 	}
 	if _, ok := rpmArch[goarch]; ok && c.Linux.builds("rpm") {
-		rpm, err := writeRpm(c, stage, c.slug(), goarch, installed)
+		rpm, err := writeRpm(c, stage, c.slug(), goarch, installed, manifests)
 		if err != nil {
 			return nil, err
 		}
@@ -520,7 +543,7 @@ func writeLinuxPackages(c *Config, stage, target, goarch string, installed []str
 	// has it.
 	if _, ok := archArch[goarch]; ok && c.Linux.builds("pkgbuild") {
 		archive := files[slices.IndexFunc(files, func(f string) bool { return strings.HasSuffix(f, ".tar.gz") })]
-		pkg, err := writePKGBUILD(c, stage, c.slug(), goarch, installed, archive)
+		pkg, err := writePKGBUILD(c, stage, c.slug(), goarch, installed, archive, manifests)
 		if err != nil {
 			return nil, err
 		}
@@ -544,10 +567,10 @@ func keepInspector() bool { return os.Getenv("MYGO_INSPECTOR") == "1" }
 const noDownloadTag = "mygo_nodownload"
 
 // productionTags returns the -tags of a build: those GOFLAGS sets, which a
-// -tags flag would override, the downloader's, and the inspector's in a
-// production build unless it keeps it.
-func productionTags(debug bool) []string {
-	if debug {
+// -tags flag would override, extra, and in a production build the
+// downloader's and the inspector's unless it keeps it.
+func productionTags(debug bool, extra ...string) []string {
+	if debug && len(extra) == 0 {
 		return nil
 	}
 	var tags []string
@@ -556,9 +579,12 @@ func productionTags(debug bool) []string {
 			tags = append(tags, v)
 		}
 	}
-	tags = append(tags, noDownloadTag)
-	if !keepInspector() {
-		tags = append(tags, inspectorTag)
+	tags = append(tags, extra...)
+	if !debug {
+		tags = append(tags, noDownloadTag)
+		if !keepInspector() {
+			tags = append(tags, inspectorTag)
+		}
 	}
 	return []string{"-tags", strings.Join(tags, ",")}
 }

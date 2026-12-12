@@ -1,530 +1,159 @@
 package ui
 
 import (
-	"math"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
-func TestWheelGlides(t *testing.T) {
-	var s ScrollState
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-			coreBox(c).Height(1000).Shrink(0)
+// A notch of a mouse wheel scrolls as far as the platform says, in DIPs,
+// gliding there over wheelDuration rather than jumping.
+func TestWheelNotchGlides(t *testing.T) {
+	var sv Element
+	tt := NewTester(func() {
+		sv = ScrollView().Style(style.Width(200), style.Height(100)).Children(func() {
+			Box().Style(style.Height(2000), style.Width(style.Fill))
 		})
-	}, 200, 200)
-	tt.Move(100, 100)
-	// A notch of a wheel glides there, as browsers scroll it.
-	tt.Wheel(100, 100, 0, 100)
+	}, 200, 100)
 	tt.Frame()
-	if s.Y != 0 {
-		t.Errorf("a notch scrolled at once, to %v", s.Y)
+	notch := func() {
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 50, Y: 50, DY: 40})
 	}
-	tt.Advance(50 * time.Millisecond)
-	if s.Y <= 0 || s.Y >= 100 {
-		t.Errorf("a notch on its way: at %v", s.Y)
+	notch()
+	tt.Advance(wheelDuration / 3)
+	mid := tt.e.x(sv.id).scrollY
+	if mid <= 0 || mid >= 40 {
+		t.Fatalf("a third of the way through the glide, it scrolled %v of 40", mid)
 	}
-	// Notches on the way add up.
-	tt.Wheel(100, 100, 0, 100)
-	tt.Advance(time.Second)
-	if s.Y != 200 || tt.FramePending() {
-		t.Errorf("after two notches: at %v, frames pending %v", s.Y, tt.FramePending())
+	tt.Advance(wheelDuration)
+	if got := tt.e.x(sv.id).scrollY; got != 40 {
+		t.Fatalf("a notch of 40 DIPs scrolled %v", got)
 	}
-	// Past the end, they stop there.
-	for range 10 {
-		tt.Wheel(100, 100, 0, 100)
+	// Two notches in a row go twice as far.
+	notch()
+	tt.Advance(time.Millisecond)
+	notch()
+	tt.Advance(2 * wheelDuration)
+	if got := tt.e.x(sv.id).scrollY; got != 120 {
+		t.Fatalf("two more notches scrolled to %v, want 120", got)
 	}
-	tt.Advance(time.Second)
-	if s.Y != 800 {
-		t.Errorf("past the end: at %v", s.Y)
-	}
-	// The app setting the offset takes over.
-	tt.Wheel(100, 100, 0, -100)
-	tt.Advance(50 * time.Millisecond)
-	s.Y = 10
-	tt.Advance(time.Second)
-	if s.Y != 10 {
-		t.Errorf("set to 10 on the way: at %v", s.Y)
-	}
-	// A touchpad scrolls at once.
-	tt.Scroll(100, 100, 0, 30)
-	if s.Y != 40 {
-		t.Errorf("a touchpad scrolled to %v", s.Y)
+	if tt.FrameRequested() {
+		t.Error("the glide asks for frames once it ended")
 	}
 }
 
-func TestWheelMomentumReachesInput(t *testing.T) {
-	var got InputEvent
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Fill().HandleInput(func(ev InputEvent) bool {
-			got = ev
-			return true
-		})
-	}, 200, 200)
-	tt.Move(100, 100)
-	tt.send(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: -40, Precise: true, Momentum: true})
-	if got.Kind != InputScroll || !got.Precise || !got.Momentum {
-		t.Errorf("input got kind %v, precise %v, momentum %v; want InputScroll, true, true", got.Kind, got.Precise, got.Momentum)
+// A frame that waits for the display moves a glide to the time it was
+// asked for, not the clock's. A notch that comes while it waits starts a
+// glide after that time: the glide starts with the frame, so that it
+// never moves back, in that frame or in the next ones, whose times lag
+// the clock.
+func TestWheelGlidesWhileFrameWaitsForDisplay(t *testing.T) {
+	ms := func(t0 time.Time, n int) time.Time { return t0.Add(time.Duration(n) * time.Millisecond) }
+	p := Point{100, 100}
+	firstFrame := func(delay time.Duration) (*Tester, *ScrollState) {
+		s := NewScrollState()
+		tt := wheelView(s)
+		t.Cleanup(tt.Close)
+		wheelNotch(tt, p, 100)
+
+		requested := tt.now.Add(wheelDuration / 3)
+		tt.h.clock = requested.Add(delay)
+		tt.e.frame(requested)
+		return tt, s
+	}
+	_, onTime := firstFrame(0)
+	tt, s := firstFrame(refresh)
+	want, prev := onTime.Y(), s.Y()
+	if want <= 0 || want >= 100 {
+		t.Fatalf("glide at the requested time: %v, want partway to 100", want)
+	}
+	if prev != want {
+		t.Fatalf("glide at the delayed frame: %v, want %v", prev, want)
+	}
+
+	// The next notch comes at 10 ms, while the frame asked for at 5 ms
+	// waits; that frame and those after it run 2 or 3 ms late.
+	t0 := tt.h.clock
+	tt.h.clock = ms(t0, 10)
+	wheelNotch(tt, p, 100)
+	for _, f := range []struct{ asked, clock int }{{5, 12}, {11, 14}, {27, 30}, {43, 45}} {
+		tt.h.clock = ms(t0, f.clock)
+		tt.e.frame(ms(t0, f.asked))
+		y := s.Y()
+		if y < prev || y >= 200 {
+			t.Fatalf("the frame asked for at %d ms scrolled from %v to %v, want on toward 200", f.asked, prev, y)
+		}
+		prev = y
+	}
+	if prev == want {
+		t.Fatalf("the frames after the notch left the offset at %v", prev)
+	}
+
+	tt.frameAt(ms(t0, 43).Add(wheelDuration))
+	if s.Y() != 200 || tt.FrameRequested() {
+		t.Fatalf("after two notches: at %v, frames asked for %v", s.Y(), tt.FrameRequested())
 	}
 }
 
-// TestWheelHighResGlides guards a high-resolution wheel: its smooth
-// events are precise, but they are still a wheel, and glide as its
-// notches do.
-func TestWheelHighResGlides(t *testing.T) {
-	var s ScrollState
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-			coreBox(c).Height(1000).Shrink(0)
-		})
-	}, 200, 200)
-	tt.Move(100, 100)
-	tt.send(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: 40, Precise: true, Wheel: true})
-	tt.Frame()
-	if s.Y != 0 {
-		t.Errorf("a high-resolution wheel scrolled at once, to %v", s.Y)
-	}
-	tt.Advance(50 * time.Millisecond)
-	if s.Y <= 0 || s.Y >= 40 {
-		t.Errorf("a high-resolution wheel on its way: at %v", s.Y)
-	}
-	tt.Advance(time.Second)
-	if s.Y != 40 {
-		t.Errorf("a high-resolution wheel settled at %v, want 40", s.Y)
-	}
-}
-
-// TestTrackpadFlingCoasts guards the inertia of a touchpad: its precise
-// moves follow the fingers, and the content coasts on once they leave.
-func TestTrackpadFlingCoasts(t *testing.T) {
-	var s ScrollState
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-			coreBox(c).Height(1000).Shrink(0)
-		})
-	}, 200, 200)
-	tt.Move(100, 100)
-	// Four quick moves of 20 DIPs follow the fingers at once.
-	for range 4 {
-		tt.Scroll(100, 100, 0, 20)
-		tt.Advance(16 * time.Millisecond)
-	}
-	if s.Y != 80 {
-		t.Fatalf("the moves are at %v, want 80", s.Y)
-	}
-	// Once the fingers stop, the content coasts on.
-	tt.Advance(100 * time.Millisecond)
-	coasting := s.Y
-	if coasting <= 80 {
-		t.Fatalf("after the fingers left: at %v, want past 80", coasting)
-	}
-	tt.Advance(100 * time.Millisecond)
-	if s.Y <= coasting {
-		t.Errorf("the fling stopped at once: at %v, was %v", s.Y, coasting)
-	}
-	// It settles without frames pending.
-	tt.Advance(3 * time.Second)
-	if s.Y <= coasting || s.Y >= 800 {
-		t.Errorf("the fling settled at %v, was %v at its start", s.Y, coasting)
-	}
-	if tt.FramePending() {
-		t.Error("frames are pending after the fling settled")
-	}
-}
-
-// TestTrackpadMomentumTakesOver keeps MyGo from adding a second inertia to
-// the momentum that the platform sends itself, as macOS does.
-func TestTrackpadMomentumTakesOver(t *testing.T) {
-	var s ScrollState
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-			coreBox(c).Height(1000).Shrink(0)
-		})
-	}, 200, 200)
-	tt.Move(100, 100)
-	for range 4 {
-		tt.Scroll(100, 100, 0, 20)
-		tt.Advance(16 * time.Millisecond)
-	}
-	// The platform's momentum carries on from the fingers: MyGo follows
-	// its moves rather than flinging on its own.
-	tt.send(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: 20, Precise: true, Momentum: true})
-	if s.Y != 100 {
-		t.Fatalf("the momentum moved to %v, want 100", s.Y)
-	}
-	tt.Advance(time.Second)
-	if s.Y != 100 {
-		t.Errorf("MyGo flung after the momentum: at %v, want 100", s.Y)
-	}
-}
-
-// TestTrackpadSlowDoesNotFling keeps a touchpad moved slowly, or a pause
-// between moves, from drifting on.
-func TestTrackpadSlowDoesNotFling(t *testing.T) {
-	var s ScrollState
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-			coreBox(c).Height(1000).Shrink(0)
-		})
-	}, 200, 200)
-	tt.Move(100, 100)
-	for i := range 3 {
-		tt.Scroll(100, 100, 0, 20)
-		tt.Advance(200 * time.Millisecond)
-		if want := float32(20 * (i + 1)); s.Y != want {
-			t.Fatalf("move %d settled at %v, want %v", i, s.Y, want)
+// A glide lands where its notches go exactly, however many frames it
+// takes: its steps do not add up their rounding.
+func TestWheelLandsExactly(t *testing.T) {
+	s := NewScrollState()
+	tt := wheelView(s)
+	p := Point{100, 100}
+	tt.MoveTo(p)
+	for _, to := range []float32{100, 200, 300} {
+		wheelNotch(tt, p, 100)
+		for range 30 {
+			tt.Frame()
+		}
+		if s.Y() != to {
+			t.Fatalf("a notch glided to %v, want %v", s.Y(), to)
 		}
 	}
 }
 
-// TestWheelMomentumCoasts guards the inertia of the wheel: notches turned
-// fast keep the content going once they stop, slowing as they go.
-func TestWheelMomentumCoasts(t *testing.T) {
-	var s ScrollState
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-			coreBox(c).Height(1000).Shrink(0)
-		})
-	}, 200, 200)
-	tt.Move(100, 100)
-	// Three notches close together build up the speed.
-	for range 3 {
-		tt.Wheel(100, 100, 0, 100)
-		tt.Advance(30 * time.Millisecond)
-	}
-	if s.Y >= 300 {
-		t.Fatalf("the notches already reached %v", s.Y)
-	}
-	// Once they stop, the content coasts on past them.
-	tt.Advance(100 * time.Millisecond)
-	coasting := s.Y
-	if coasting <= 300 {
-		t.Fatalf("after the notches: at %v, want past their 300", coasting)
-	}
-	tt.Advance(100 * time.Millisecond)
-	if s.Y <= coasting {
-		t.Errorf("the coast stopped at once: at %v, was %v", s.Y, coasting)
-	}
-	// It settles before the end of the content, without frames pending.
-	tt.Advance(time.Second)
-	if s.Y <= coasting || s.Y >= 800 {
-		t.Errorf("the coast settled at %v, was %v at its start", s.Y, coasting)
-	}
-	if tt.FramePending() {
-		t.Error("frames are pending after the coast settled")
-	}
-}
-
-// TestWheelSlowDoesNotCoast keeps a wheel turned a notch at a time from
-// drifting on, as a touchpad's fling does.
-func TestWheelSlowDoesNotCoast(t *testing.T) {
-	var s ScrollState
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-			coreBox(c).Height(1000).Shrink(0)
-		})
-	}, 200, 200)
-	tt.Move(100, 100)
-	for i := range 2 {
-		tt.Wheel(100, 100, 0, 100)
-		tt.Advance(200 * time.Millisecond)
-		if want := float32(100 * (i + 1)); s.Y != want {
-			t.Fatalf("notch %d settled at %v, want %v", i, s.Y, want)
-		}
-	}
-}
-
-// TestWheelReverseStopsCoast turns the wheel back while the notches coast:
-// the content follows at once, rather than finishing the old fling.
-func TestWheelReverseStopsCoast(t *testing.T) {
-	var s ScrollState
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-			coreBox(c).Height(1000).Shrink(0)
-		})
-	}, 200, 200)
-	tt.Move(100, 100)
-	for range 3 {
-		tt.Wheel(100, 100, 0, 100)
-		tt.Advance(30 * time.Millisecond)
-	}
-	tt.Advance(100 * time.Millisecond)
-	from := s.Y
-	if from <= 300 {
-		t.Fatalf("setup: at %v, want the notches coasting", from)
-	}
-	tt.Wheel(100, 100, 0, -100)
-	tt.Advance(40 * time.Millisecond)
-	if s.Y >= from {
-		t.Errorf("the wheel turned back at %v, still at %v", from, s.Y)
-	}
-	tt.Advance(time.Second)
-	if s.Y >= from {
-		t.Errorf("the old coast carried on to %v, was %v when it turned", s.Y, from)
-	}
-}
-
-func TestWheelReducedMotion(t *testing.T) {
-	var s ScrollState
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-			coreBox(c).Height(1000).Shrink(0)
-		})
-	}, 200, 200)
-	tt.SetPreferences(Preferences{ReduceMotion: true, TextScale: 1})
-	tt.Move(100, 100)
-	tt.Wheel(100, 100, 0, 100)
-	if s.Y != 100 {
-		t.Errorf("with less motion, a notch scrolled to %v", s.Y)
-	}
-}
-
-func TestWheelInnerAtEnd(t *testing.T) {
-	var outer, inner ScrollState
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().TrackScroll(&outer).Children(func() {
-			coreScroll(c).Height(100).Shrink(0).TrackScroll(&inner).Children(func() {
-				coreBox(c).Height(150).Shrink(0)
-			})
-			coreBox(c).Height(1000).Shrink(0)
-		})
-	}, 200, 200)
-	tt.Move(100, 50)
-	// The inner container takes the notches it has room for, the outer
-	// the next.
-	tt.Wheel(100, 50, 0, 40)
-	tt.Wheel(100, 50, 0, 40)
-	tt.Advance(time.Second)
-	if inner.Y != 50 || outer.Y != 0 {
-		t.Errorf("two notches: inner at %v, outer at %v", inner.Y, outer.Y)
-	}
-	tt.Wheel(100, 50, 0, 40)
-	tt.Advance(time.Second)
-	if inner.Y != 50 || outer.Y != 40 {
-		t.Errorf("three notches: inner at %v, outer at %v", inner.Y, outer.Y)
-	}
-}
-
-// The app scrolling a List, or an element coming into view, takes over
-// from the notches of a wheel on their way, as setting a ScrollState does.
-func TestWheelListScrollTakesOver(t *testing.T) {
-	var s ListState
-	tt := coreNewTester(func(c *context) {
-		coreList(c, &s, 200, func(i int) { coreBox(c).Height(20) }).Fill()
-	}, 200, 200)
-	offset := func() float64 { return tt.rt.states[tt.rt.c.root.first.id].scrollY }
-	tt.Move(100, 100)
-	tt.Wheel(100, 100, 0, 300)
-	tt.Advance(30 * time.Millisecond)
-	if offset() <= 0 {
-		t.Fatalf("a notch on its way: at %v", offset())
-	}
-	s.ScrollTo(0, Start)
-	tt.Advance(time.Second)
-	if offset() != 0 {
-		t.Errorf("ScrollTo(0) on the way: at %v", offset())
-	}
-	// A notch after the app's ScrollTo glides as usual.
-	tt.Wheel(100, 100, 0, 100)
-	tt.Advance(time.Second)
-	if math.Abs(offset()-100) > 0.01 {
-		t.Errorf("a notch after ScrollTo: at %v", offset())
-	}
-	tt.Wheel(100, 100, 0, -100)
-	tt.Advance(30 * time.Millisecond)
-	s.ScrollToEnd()
-	tt.Advance(time.Second)
-	if end := float64(200*20 - 200); math.Abs(offset()-end) > 0.01 {
-		t.Errorf("ScrollToEnd on the way up: at %v, want %v", offset(), end)
-	}
-}
-
-func TestWheelRevealTakesOver(t *testing.T) {
-	reveal := false
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().Children(func() {
-			for i := range 50 {
-				e := coreBox(c).Height(40).Shrink(0)
-				if i == 0 && reveal {
-					e.ScrollIntoView()
-				}
+// A wheel spun fast sends a notch just before each frame, as AppKit
+// delivers the notches it coalesced right before the display's refresh.
+// Each notch adds to the glide from where its ease is by then, so every
+// frame moves a good share of what the notches have left to go: the
+// content follows the wheel from the second frame, rather than crawling
+// and then coasting on for thousands of DIPs once the wheel stops.
+func TestWheelFastNotchesKeepUp(t *testing.T) {
+	const notch, notches = 50, 12
+	spin := func(t *testing.T, tt *Tester, at func() float32) {
+		p := Point{50, 50}
+		tt.MoveTo(p)
+		t0 := tt.now
+		var last time.Time
+		for i := 1; i <= notches; i++ {
+			frame := t0.Add(time.Duration(i) * refresh)
+			last = frame.Add(-200 * time.Microsecond)
+			tt.h.clock = last
+			wheelNotch(tt, p, notch)
+			tt.frameAt(frame)
+			if behind := float32(i*notch) - at(); i >= 3 && behind > 4*notch {
+				t.Fatalf("frame %d: scrolled %v of %v, %v behind the wheel", i, at(), i*notch, behind)
 			}
-		})
-	}, 200, 200)
-	offset := func() float64 { return tt.rt.states[tt.rt.c.root.first.id].scrollY }
-	tt.Move(100, 100)
-	tt.Wheel(100, 100, 0, 400)
-	tt.Advance(30 * time.Millisecond)
-	if offset() <= 0 {
-		t.Fatalf("a notch on its way: at %v", offset())
-	}
-	reveal = true
-	tt.Frame()
-	reveal = false
-	tt.Advance(time.Second)
-	if offset() != 0 {
-		t.Errorf("the first box brought into view on the way: at %v", offset())
-	}
-}
-
-// TestWheelReverseAtEnd reproduces a wheel gliding to the end of the
-// content, and the user turning it the other way while the notches are
-// still on their way: the remaining travel must not absorb the turn, or
-// the wheel seems to not respond until the old notches run out.
-func TestWheelReverseAtEnd(t *testing.T) {
-	var s ScrollState
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-			coreBox(c).Height(1000).Shrink(0)
-		})
-	}, 200, 200)
-	tt.Move(100, 100)
-	// The notches of a fast wheel add up on their way.
-	for range 10 {
-		tt.Wheel(100, 100, 0, 100)
-	}
-	tt.Advance(50 * time.Millisecond)
-	if s.Y <= 0 || s.Y >= 800 {
-		t.Fatalf("setup: gliding at %v, want between 0 and 800", s.Y)
-	}
-	// Keep scrolling to the end, then turn the wheel the other way at once.
-	for range 10 {
-		tt.Wheel(100, 100, 0, 100)
-	}
-	// Advance frame by frame until the content reaches the end, rather than
-	// relying on a fixed time that may land it a hair short: arm64 fuses
-	// float multiply-add into FMA, so the notches have not run out at 50 ms
-	// and the content is still on its way (e.g. at 770). Reaching the end
-	// is what matters, not how long it took.
-	for i := 0; s.Y < 800 && i < 100; i++ {
-		tt.Advance(16 * time.Millisecond)
-	}
-	if s.Y != 800 {
-		t.Fatalf("setup: at the end %v, want 800", s.Y)
-	}
-	tt.Wheel(100, 100, 0, -100)
-	tt.Advance(50 * time.Millisecond)
-	if s.Y >= 800 {
-		t.Fatalf("the wheel did not turn back at the end: still at %v, want < 800", s.Y)
-	}
-}
-
-func TestPointerScrollConsumed(t *testing.T) {
-	t.Run("non-scrollable", func(t *testing.T) {
-		tt := coreNewTester(func(c *context) {
-			coreBox(c).Fill()
-		}, 200, 200)
-		if tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: 40, Precise: true}) {
-			t.Error("precise scroll over non-scrollable box reported taken")
 		}
-		if tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: 40}) {
-			t.Error("wheel scroll over non-scrollable box reported taken")
+		// Once the wheel stops, the last notch's glide ends on time.
+		tt.frameAt(last.Add(wheelDuration))
+		if got := at(); got != notches*notch || tt.FrameRequested() {
+			t.Fatalf("after the wheel stopped: scrolled %v of %v, frames asked for %v", got, notches*notch, tt.FrameRequested())
 		}
+	}
+	t.Run("ScrollView", func(t *testing.T) {
+		s := NewScrollState()
+		tt := wheelView(s)
+		defer tt.Close()
+		tt.Frame()
+		spin(t, tt, s.Y)
 	})
-
-	t.Run("scrollable and boundaries", func(t *testing.T) {
-		tt := coreNewTester(func(c *context) {
-			coreScroll(c).Fill().Children(func() {
-				coreBox(c).Height(500).Shrink(0)
-			})
-		}, 200, 200)
-		if tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: -40, Precise: true}) {
-			t.Error("precise scroll up at top reported taken")
-		}
-		if tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: -40}) {
-			t.Error("wheel scroll up at top reported taken")
-		}
-		if !tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: 100, Precise: true}) {
-			t.Error("precise scroll down with room reported not taken")
-		}
-		if !tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: 200}) {
-			t.Error("wheel glide with room reported not taken")
-		}
-	})
-
-	t.Run("snap container", func(t *testing.T) {
-		tt := coreNewTester(func(c *context) {
-			coreScroll(c).Fill().ScrollSnap(SnapMandatory).Children(func() {
-				coreBox(c).Height(200).Shrink(0).SnapAlign(Start)
-				coreBox(c).Height(200).Shrink(0).SnapAlign(Start)
-			})
-		}, 200, 200)
-		if tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: -40}) {
-			t.Error("snap notch up at first item reported taken")
-		}
-		if !tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: 40}) {
-			t.Error("snap notch down to next item reported not taken")
-		}
-		tt.Advance(time.Second)
-		if tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: 40}) {
-			t.Error("snap notch down at last item reported taken")
-		}
-	})
-
-	t.Run("input handler", func(t *testing.T) {
-		take := true
-		tt := coreNewTester(func(c *context) {
-			coreBox(c).Fill().HandleInput(func(ev InputEvent) bool {
-				return ev.Kind == InputScroll && take
-			})
-		}, 200, 200)
-		if !tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: 40, Precise: true}) {
-			t.Error("HandleInput returning true reported not taken")
-		}
-		take = false
-		if tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: 40, Precise: true}) {
-			t.Error("HandleInput returning false over non-scrollable box reported taken")
-		}
-	})
-}
-
-// TestPointerScrollSwipe checks what a scroll that may be a touchpad's
-// swipe between pages reports: whether the content took it sideways, so
-// that a swipe over a list that scrolls down still goes back, and one
-// over what scrolls sideways stays a scroll.
-func TestPointerScrollSwipe(t *testing.T) {
-	swipe := func(tt *Tester, dx, dy float64) bool {
-		return tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 50, Y: 50, DX: dx, DY: dy, Precise: true, Swipe: true})
-	}
-	t.Run("down", func(t *testing.T) {
-		var s ScrollState
-		tt := coreNewTester(func(c *context) {
-			coreScroll(c).Height(100).Width(100).TrackScroll(&s).Children(func() {
-				coreBox(c).Height(500).Shrink(0)
-			})
-		}, 200, 200)
-		if swipe(tt, -40, 10) {
-			t.Error("a swipe that scrolled a list down reported taken sideways")
-		}
-		if s.Y != 10 {
-			t.Errorf("the list scrolled to %v, want 10", s.Y)
-		}
-		if !tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 50, Y: 50, DX: -40, DY: 10, Precise: true}) {
-			t.Error("a scroll that moved the list reported not taken")
-		}
-	})
-	t.Run("sideways", func(t *testing.T) {
-		var s ScrollState
-		tt := coreNewTester(func(c *context) {
-			coreScrollHorizontal(c).Height(100).Width(100).TrackScroll(&s).Children(func() {
-				coreBox(c).Width(500).Height(20).Shrink(0)
-			})
-		}, 200, 200)
-		if swipe(tt, -40, 0) {
-			t.Error("a swipe toward the start of a row at its start reported taken")
-		}
-		if !swipe(tt, 40, 0) {
-			t.Error("a swipe that scrolled a row reported not taken")
-		}
-	})
-	t.Run("handler", func(t *testing.T) {
-		tt := coreNewTester(func(c *context) {
-			coreBox(c).Fill().HandleInput(func(ev InputEvent) bool { return ev.Kind == InputScroll })
-		}, 200, 200)
-		if !swipe(tt, -40, 0) {
-			t.Error("a swipe a handler took reported not taken")
-		}
+	t.Run("List", func(t *testing.T) {
+		tt, l := listWheelView()
+		defer tt.Close()
+		spin(t, tt, func() float32 { return listOffset(tt, l) })
 	})
 }

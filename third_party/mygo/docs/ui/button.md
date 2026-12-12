@@ -2,20 +2,32 @@
 
 <!-- preview button 140 -->
 
-`ui.Button` creates a push button showing a label, and `ui.PrimaryButton`
+`ui.Button` makes a push button showing a label, and `ui.PrimaryButton`
 one in the accent color, for the main action of a window or a dialog.
-`Clicked` reports a click, or Enter or Space while the button has the
-keyboard focus:
+`OnClick` runs on a click, or on Enter or Space while the button has the
+keyboard focus: Enter clicks as it goes down, and Space holds the button
+down (its `Pressed` style) and clicks as it goes up, unless the focus
+left the button meanwhile:
 
 ```go
-ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-	if ui.Button(c, "Cancel").Clicked() {
-		app.editing = false
-	}
-	if ui.PrimaryButton(c, "Save").Clicked() {
-		app.save()
-	}
+editing := ui.NewSignal(true)
+ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+	ui.Button("Cancel").OnClick(func() { editing.Set(false) })
+	ui.PrimaryButton("Save").OnClick(save)
 })
+```
+
+The label is a string, or a signal, a memo or a function giving one, which
+the button then follows:
+
+```go
+playing := ui.NewSignal(false)
+ui.Button(func() string {
+	if playing.Get() {
+		return "Pause"
+	}
+	return "Play"
+}).OnClick(func() { playing.Set(!playing.Peek()) })
 ```
 
 ## Content
@@ -25,9 +37,9 @@ Give it other content, as an icon before the label, with `Children` and an
 empty label:
 
 ```go
-ui.PrimaryButton(c, "").Children(func() {
-	ui.Icon(c, save)
-	ui.Text(c, "Save").SingleLine()
+ui.PrimaryButton("").Label("Save").Children(func() {
+	ui.Icon(saveIcon)
+	ui.Text("Save").Style(s.NoWrap(true))
 })
 ```
 
@@ -35,55 +47,54 @@ A button showing only an icon needs a `Label`, which names it for
 assistive technology, and a `Tooltip`:
 
 ```go
-if ui.Button(c, "").Label("Delete").Tooltip("Delete").Children(func() { ui.Icon(c, trash) }).Clicked() {
-	app.delete()
-}
+ui.Button("").Label("Delete").Tooltip("Delete").OnClick(remove).Children(func() {
+	ui.Icon(trashIcon)
+})
 ```
 
 ## States
 
-`Disabled(true)` grays a button out: it takes neither clicks nor the focus.
-`AccessDisabled(true)` only tells screen readers it is unavailable, while
-it keeps the focus and its look, for one they must still reach, as a
-submit button while the form is not valid: see
-[accessibility](accessibility.md#unavailable-still-reachable).
-In a [toolbar](toolbar.md), buttons take no face of their own until
-hovered. A default button that Enter presses wherever the focus is takes
-the key with a [shortcut](input.md#shortcuts):
+`Disabled` grays a button out: it takes neither clicks nor the focus. It
+takes a bool, or a signal, memo or function of one, which it follows:
 
 ```go
-if ui.PrimaryButton(c, "Sign in").Clicked() || c.Shortcut(0, ui.KeyEnter) {
-	app.signIn()
-}
+ui.Button("Reset").Disabled(func() bool { return count.Get() == 0 }).OnClick(func() { count.Set(0) })
 ```
 
-A focused button keeps Enter and Space for itself, so the shortcut fires
+In a [toolbar](toolbar.md), buttons take no face of their own until
+hovered. A default button that Enter presses wherever the focus is takes
+the key with a [shortcut](input.md#shortcuts) too:
+
+```go
+ui.PrimaryButton("Sign in").OnClick(signIn)
+ui.Shortcut(0, ui.KeyEnter, signIn)
+```
+
+A focused button keeps Enter and Space for itself, so the shortcut runs
 only when the focus is elsewhere. A focused single-line text input takes
-Enter too: ask its `Submitted` as well, for Enter in a form's field.
+Enter too: give it `OnSubmit` as well, for Enter in a form's field.
 
 ## Style
 
-The button returns its element: calls after it change its look, as
-`ui.Button(c, "Save").Padding(10, 20).Radius(999)`. `ui.ButtonBase` is a
-button without a look, a row that takes the focus and reports `Clicked`,
-for a design of your own: see [custom widgets](custom-widgets.md).
+The button returns its element, whose `Style` merges over the button's
+own look: `ui.Button("Save").Style(s.Padding(10, 20), s.Radius(999))`. Its states are styles too, merged over it while they
+apply:
+
+```go
+var pill = s.Of(
+	s.Radius(999),
+	s.Padding(6, 14),
+	s.Hover(s.Background(s.Palette.AccentHover), s.TextColor(s.Palette.AccentText)),
+)
+
+ui.Button("Follow").Style(pill).OnClick(follow)
+```
+
+A button of your own design is a `ui.ButtonBase()`, a button without a
+look that takes the focus and a click, which you style and fill: see
+[custom widgets](custom-widgets.md#headless-bases).
 
 ## Accessibility
 
 Assistive technology sees a button named by its text or its `Label`, which
 it presses as a click does.
-
-## Click actions
-
-Use `Clicked()` for inline control flow or `OnClick` to run an action after
-construction:
-
-```go
-ui.Button(c, "Save").Disabled(app.saving).OnClick(app.save)
-```
-
-The callback sees the final configuration and runs after bound-value input.
-It can change the model without interrupting a loop that is building controls.
-Handled input is consumed before the view rebuilds. See
-[Events and actions](views.md#events-and-actions) for choosing between queries
-and callbacks.

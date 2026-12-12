@@ -15,6 +15,7 @@ import (
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -40,84 +41,100 @@ type cloudState struct {
 	authMsg     string
 
 	// 手动令牌输入草稿（TextInput 需要跨帧稳定持有）。
-	tokenDraft string
+	tokenDraft *ui.Signal[string]
 
 	scrapePolling bool
-	list          ui.ListState
+	list          listState
 
 	// 手动编辑曲目信息（后端 /cloud/meta/set，编辑后刮削不再覆盖）。
 	edit cloudEditState
 }
 
 type cloudEditState struct {
-	open          bool
+	open          *ui.Signal[bool]
 	key           string
-	title, artist string
-	album         string
+	title, artist *ui.Signal[string]
+	album         *ui.Signal[string]
 }
 
-func (a *App) cloudView(c *ui.Context) {
+func (st *cloudState) draft() *ui.Signal[string] {
+	if st.tokenDraft == nil {
+		st.tokenDraft = ui.NewSignal("")
+	}
+	return st.tokenDraft
+}
+
+func newCloudEditState(key, title, artist, album string) cloudEditState {
+	return cloudEditState{
+		open:   ui.NewSignal(true),
+		key:    key,
+		title:  ui.NewSignal(title),
+		artist: ui.NewSignal(artist),
+		album:  ui.NewSignal(album),
+	}
+}
+
+func (a *App) cloudView() {
 	st := &a.cloud
 	a.ensureCloud()
 
-	a.pageEnter(c, ui.Column(c).Fill().Padding(20, 24, 24, 24).Gap(14)).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-			ui.Text(c, "音乐网盘").FontSize(fz(24)).FontWeight(800)
+	a.pageEnter(ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14))).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+			ui.Text("音乐网盘").Style(style.FontSize(fz(24)), style.FontWeight(800))
 			if n := st.stats.Total; n > 0 {
-				ui.Textf(c, "%d 个文件", n).FontSize(fz(13)).TextColor(c.Theme().TextMuted)
+				ui.Textf("%d 个文件", n).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
 			}
-			ui.Spacer(c)
-			linkButton(c, "刷新", func() {
+			ui.Spacer()
+			linkButton("刷新", func() {
 				a.refreshCloud(st)
 			})
 			if st.stats.Total > 0 {
-				linkButton(c, "刮削全部", func() { a.startCloudScrape(st, nil, true) })
+				linkButton("刮削全部", func() { a.startCloudScrape(st, nil, true) })
 			}
 		})
 
 		if !a.PL.LoggedIn() {
-			a.cloudNotice(c, "登录 QQ 音乐后才能读取网盘列表。", "去登录", func() {
+			a.cloudNotice("登录 QQ 音乐后才能读取网盘列表。", "去登录", func() {
 				a.Router.Push("/login")
 			})
 			return
 		}
 
 		// 微云 MCP 令牌是独立授权：QQ 登录只决定列表，播放还需要它。
-		a.cloudAuthPanel(c, st)
+		a.cloudAuthPanel(st)
 
 		if st.loading && !st.loaded {
-			ui.Column(c).FillWidth().Center().Padding(48).Children(func() { ui.Spinner(c) })
+			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
 			return
 		}
 		if st.err != "" {
-			ui.Text(c, st.err).FontSize(fz(13)).TextColor(c.Theme().TextMuted).Padding(12)
-			linkButton(c, "重试", func() {
+			ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(12))
+			linkButton("重试", func() {
 				a.refreshCloud(st)
 			})
 			return
 		}
 		if len(st.items) == 0 {
-			ui.Column(c).FillWidth().Center().Gap(8).Padding(48).Children(func() {
-				ui.Icon(c, Icons["cloud"]).FontSize(fz(34)).TextColor(c.Theme().TextMuted)
-				ui.Text(c, "网盘里还没有音乐文件").FontSize(fz(13)).TextColor(c.Theme().TextMuted)
+			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(48)).Children(func() {
+				ui.Icon(Icons["cloud"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted))
+				ui.Text("网盘里还没有音乐文件").Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
 			})
 			return
 		}
 
-		a.cloudScrapeLine(c, st)
-		a.cloudList(c, st)
-		a.cloudEditDialog(c, st)
+		a.cloudScrapeLine(st)
+		a.cloudList(st)
+		a.cloudEditDialog(st)
 	})
 }
 
 // cloudNotice 是一条带动作的提示。
-func (a *App) cloudNotice(c *ui.Context, msg, action string, fn func()) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Padding(12, 14).Radius(10).
-		Background(t.SurfaceHover.Alpha(0.55)).AlignItems(ui.Center).Gap(10).Children(func() {
-		ui.Text(c, msg).FontSize(fz(12.5)).TextColor(t.TextMuted).Grow(1)
+func (a *App) cloudNotice(msg, action string, fn func()) {
+	ui.Row().Style(style.Width(style.Fill), style.Padding(12, 14), style.Radius(10), style.Background(style.Palette.
+		SurfaceHover.Alpha(0.55)), style.Align(style.Center), style.Gap(10)).Children(func() {
+		ui.Text(msg).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted), style.Grow(1))
 		if action != "" {
-			plainBtn(c, action, fn)
+			plainBtn(action, fn)
 		}
 	})
 }
@@ -174,8 +191,7 @@ func (a *App) refreshCloud(st *cloudState) {
 }
 
 // cloudAuthPanel 显示微云授权状态；未授权时展开授权入口。
-func (a *App) cloudAuthPanel(c *ui.Context, st *cloudState) {
-	t := c.Theme()
+func (a *App) cloudAuthPanel(st *cloudState) {
 	if !st.authPolling && (st.statusAt.IsZero() || time.Since(st.statusAt) > 3*time.Second) {
 		// 已授权时只低频刷新状态，不阻塞列表；授权轮询期间不重复查。
 		st.statusAt = time.Now()
@@ -193,11 +209,11 @@ func (a *App) cloudAuthPanel(c *ui.Context, st *cloudState) {
 	}
 
 	if st.status.Configured {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Icon(c, Icons["cloud"]).FontSize(fz(14)).TextColor(t.Accent)
-			ui.Text(c, "微云已连接").FontSize(fz(12.5)).TextColor(t.TextMuted)
-			ui.Spacer(c)
-			linkButton(c, "断开授权", func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Icon(Icons["cloud"]).Style(style.FontSize(fz(14)), style.TextColor(style.Palette.Accent))
+			ui.Text("微云已连接").Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
+			ui.Spacer()
+			linkButton("断开授权", func() {
 				go func() {
 					_, err := a.API.WeiyunAuthClear()
 					a.update(func() {
@@ -212,47 +228,53 @@ func (a *App) cloudAuthPanel(c *ui.Context, st *cloudState) {
 			})
 		})
 		if st.authMsg != "" {
-			ui.Text(c, st.authMsg).FontSize(fz(11.5)).TextColor(t.TextMuted)
+			ui.Text(st.authMsg).Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted))
 		}
 		return
 	}
 
-	ui.Column(c).FillWidth().Gap(10).Padding(14).Radius(10).
-		Background(t.SurfaceHover.Alpha(0.5)).Border(1, t.Border).Children(func() {
-		ui.Text(c, "连接微云").FontSize(fz(14)).FontWeight(700)
-		ui.Text(c, "授权后即可播放网盘文件；令牌只保存在本机。").
-			FontSize(fz(11.5)).TextColor(t.TextMuted)
+	ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.Padding(14), style.Radius(10), style.Background(style.Palette.
+		SurfaceHover.Alpha(0.5)), style.BorderWidth(1), style.BorderColor(style.Palette.
+		Border)).Children(func() {
+		ui.Text("连接微云").Style(style.FontSize(fz(14)), style.FontWeight(700))
+		ui.Text("授权后即可播放网盘文件；令牌只保存在本机。").
+			Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted))
 
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			primaryBtn(c, "打开授权页面", func() { a.startWeiyunAuth(c, st) })
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			primaryBtn("打开授权页面", func() { a.startWeiyunAuth(st) })
 			if st.authPolling {
-				ui.Spinner(c)
-				ui.Text(c, "等待网页确认…").FontSize(fz(12)).TextColor(t.TextMuted)
+				ui.Spinner()
+				ui.Text("等待网页确认…").Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted))
 			}
 		})
 		if !st.authExpires.IsZero() && time.Now().Before(st.authExpires) {
-			ui.Text(c, "授权码有效期至 "+st.authExpires.Local().Format("15:04:05")).
-				FontSize(fz(11.5)).TextColor(t.TextMuted)
+			ui.Text("授权码有效期至 "+st.authExpires.Local().Format("15:04:05")).
+				Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted))
 		}
 		if st.authMsg != "" {
-			ui.Text(c, st.authMsg).FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+			ui.Text(st.authMsg).Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted), style.MaxLines(2))
 		}
 
-		ui.Divider(c)
-		ui.Text(c, "已有令牌？直接粘贴保存。").
-			FontSize(fz(11.5)).TextColor(t.TextMuted)
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			in := ui.TextInput(c, &st.tokenDraft).Label("微云令牌").
-				Placeholder("粘贴微云 MCP 令牌").Width(320)
-			if in.Submitted() && strings.TrimSpace(st.tokenDraft) != "" {
-				a.saveWeiyunToken(st)
-			}
-			plainBtn(c, "保存令牌", func() { a.saveWeiyunToken(st) })
+		ui.Divider()
+		ui.Text("已有令牌？直接粘贴保存。").
+			Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted))
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			in := ui.TextInput(st.draft())
+			in.Placeholder("粘贴微云 MCP 令牌")
+			in.Label("微云令牌")
+			in.OnSubmit(func() {
+				if strings.TrimSpace(st.draft().Get()) != "" {
+					a.saveWeiyunToken(st)
+				}
+			})
+			in.Style(style.Width(320))
+			plainBtn("保存令牌", func() { a.saveWeiyunToken(st) })
 		})
 	})
 }
 
-func (a *App) startWeiyunAuth(c *ui.Context, st *cloudState) {
+func (a *App) startWeiyunAuth(st *cloudState) {
+	c := ui.Current()
 	if st.authPolling {
 		return
 	}
@@ -315,7 +337,7 @@ func (a *App) pollWeiyunAuth(st *cloudState, expiresInSec int) {
 }
 
 func (a *App) saveWeiyunToken(st *cloudState) {
-	token := strings.TrimSpace(st.tokenDraft)
+	token := strings.TrimSpace(st.draft().Get())
 	if token == "" {
 		st.authMsg = "令牌不能为空"
 		return
@@ -327,7 +349,7 @@ func (a *App) saveWeiyunToken(st *cloudState) {
 				st.authMsg = "保存失败：" + err.Error()
 				return
 			}
-			st.tokenDraft = ""
+			st.draft().Set("")
 			st.authMsg = "令牌已保存"
 			st.status.Configured = true
 			st.statusAt = time.Now()
@@ -336,8 +358,7 @@ func (a *App) saveWeiyunToken(st *cloudState) {
 	}()
 }
 
-func (a *App) cloudScrapeLine(c *ui.Context, st *cloudState) {
-	t := c.Theme()
+func (a *App) cloudScrapeLine(st *cloudState) {
 	sc := st.scrape
 	if sc.Running {
 		done := sc.Processed
@@ -345,23 +366,23 @@ func (a *App) cloudScrapeLine(c *ui.Context, st *cloudState) {
 		if total <= 0 {
 			total = st.stats.Total
 		}
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Spinner(c)
-			ui.Textf(c, "刮削中 %d / %d", done, total).FontSize(fz(12)).TextColor(t.TextMuted)
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Spinner()
+			ui.Textf("刮削中 %d / %d", done, total).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted))
 			if sc.Matched > 0 || sc.Unmatched > 0 {
-				ui.Textf(c, "匹配 %d · 未匹配 %d", sc.Matched, sc.Unmatched).
-					FontSize(fz(12)).TextColor(t.TextMuted)
+				ui.Textf("匹配 %d · 未匹配 %d", sc.Matched, sc.Unmatched).
+					Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted))
 			}
 		})
 		return
 	}
 	if st.stats.Scraped > 0 || st.stats.WithCover > 0 || st.stats.WithLyric > 0 {
-		ui.Textf(c, "已刮削 %d · 有封面 %d · 有歌词 %d · 可播 %d",
+		ui.Textf("已刮削 %d · 有封面 %d · 有歌词 %d · 可播 %d",
 			st.stats.Scraped, st.stats.WithCover, st.stats.WithLyric, st.stats.Playable).
-			FontSize(fz(11.5)).TextColor(t.TextMuted)
+			Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted))
 	}
 	if sc.LastError != "" {
-		ui.Text(c, "上次刮削："+sc.LastError).FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+		ui.Text("上次刮削："+sc.LastError).Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted), style.MaxLines(2))
 	}
 }
 
@@ -417,114 +438,114 @@ func (a *App) pollCloudScrape(st *cloudState) {
 	}()
 }
 
-func (a *App) cloudList(c *ui.Context, st *cloudState) {
+func (a *App) cloudList(st *cloudState) {
+	c := ui.Current()
 	t := c.Theme()
-	lst := ui.List(c, &st.list, len(st.items), func(i int) {
-		it := st.items[i]
-		row := ui.Row(c).FillWidth().Height(58).PaddingX(10).Gap(12).
-			AlignItems(ui.Center).Radius(8).Label(cloudDisplayTitle(it)).Transition(hoverFade)
-		cur, _ := a.PL.Current()
-		isCur := cur.CloudKey != "" && cur.CloudKey == it.Key
-		playing := isCur && a.PL.Playing()
-		row.Children(func() {
-			ui.Box(c).Width(26).Center().Children(func() {
-				if playing {
-					ui.Icon(c, Icons["note"]).FontSize(fz(15)).TextColor(t.Accent).AlignSelf(ui.Center)
-				} else {
-					ui.Textf(c, "%02d", i+1).FontSize(fz(12)).TextColor(t.TextMuted).AlignSelf(ui.Center)
-				}
-			})
-			if art := a.Covers.Get(a.cloudCoverURL(it, 300), a.invalidate); art != nil {
-				ui.Image(c, art).Size(44, 44).Fit(ui.Cover).Radius(6)
-			} else {
-				ui.Box(c).Size(44, 44).Radius(6).Background(t.SurfaceHover).Center().Children(func() {
-					ui.Icon(c, Icons["note"]).FontSize(fz(18)).TextColor(t.TextMuted).AlignSelf(ui.Center)
-				})
-			}
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(1).Children(func() {
-				ui.Text(c, cloudDisplayTitle(it)).FontSize(fz(14)).SingleLine().Ellipsis("…")
-				sub := it.Artist
-				if it.Album != "" {
-					sub += " · " + it.Album
-				}
-				if sub == "" {
-					sub = it.FileName
-				}
-				ui.Text(c, sub).FontSize(fz(12)).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
-			})
-			a.cloudBadge(c, t, it)
-			dur := 0.0
-			if it.Song != nil {
-				dur = it.Song.Duration()
-			}
-			ui.Text(c, fmtTime(dur)).FontSize(fz(12)).TextColor(t.TextMuted).
-				Width(44).TextAlign(ui.End)
-		})
-		if row.Hovered() && !isCur {
-			row.Background(t.SurfaceHover)
-		}
-		if isCur {
-			row.Background(a.rowTint(t))
-		}
-		if row.DoubleClicked() {
-			if !it.Playable {
-				c.Toast("这条网盘记录没有可用的 file_id")
-				return
-			}
-			a.playCloudSong(st, it)
-		}
-		row.ContextMenu(func(m *ui.Menu) {
-			if m.Item("播放").Chosen() {
-				a.playCloudSong(st, it)
-			}
-			if it.Playable {
-				song := cloudSong(it)
-				if m.Item("下一首播放").Chosen() {
-					a.PL.EnqueueNext(song)
-					c.Toast("已插队：" + cloudDisplayTitle(it))
-				}
-				if m.Item("加入队列").Chosen() {
-					a.PL.EnqueueMany([]player.Song{song})
-					c.Toast("已加入队列")
-				}
-			}
-			m.Separator()
-			if m.Item("编辑曲目信息").Chosen() {
-				st.edit = cloudEditState{
-					open: true, key: it.Key, title: it.Title,
-					artist: it.Artist, album: it.Album,
-				}
-			}
-			if m.Item("重新刮削此条").Chosen() {
-				a.startCloudScrape(st, []string{it.Key}, false)
-			}
-			if m.Item("导入歌词文件…").Chosen() {
-				a.importCloudLyric(st, it)
-			}
-			if it.LyricImport && m.Item("恢复自动刮削的歌词").Chosen() {
-				a.revertCloudLyric(st, it)
-			}
-			if m.Item("导入封面图片…").Chosen() {
-				a.importCloudCover(st, it)
-			}
-		})
-	}).Grow(1).FillWidth()
-
 	if len(st.items) == 0 {
-		lst.Children(func() {
-			ui.Text(c, "网盘里还没有音乐文件").FontSize(fz(13)).TextColor(t.TextMuted)
-		})
+		ui.Text("网盘里还没有音乐文件").Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+		return
 	}
+	sc := ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill)).TrackScroll(st.list.state())
+	sc.Children(func() {
+		for i := range st.items {
+			i := i
+			it := st.items[i]
+			row := ui.Row().Style(style.Width(style.Fill), style.Height(58), style.Padding(0, 10, 0, 10), style.Gap(12), style.Align(style.Center), style.Radius(8)).Label(cloudDisplayTitle(it)).Style(hoverFade)
+			cur, _ := a.PL.Current()
+			isCur := cur.CloudKey != "" && cur.CloudKey == it.Key
+			playing := isCur && a.PL.Playing()
+			row.Children(func() {
+				ui.Box().Style(style.Width(26), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					if playing {
+						ui.Icon(Icons["note"]).Style(style.FontSize(fz(15)), style.TextColor(style.Palette.Accent), style.AlignSelf(style.Center))
+					} else {
+						ui.Textf("%02d", i+1).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+					}
+				})
+				if art := a.Covers.Get(a.cloudCoverURL(it, 300), a.invalidate); art != nil {
+					ui.Image(art).Fit(ui.Cover).Style(style.Width(44), style.Height(44), style.Radius(6))
+				} else {
+					ui.Box().Style(style.Width(44), style.Height(44), style.Radius(6), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						ui.Icon(Icons["note"]).Style(style.FontSize(fz(18)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+					})
+				}
+				ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(1)).Children(func() {
+					ui.Text(cloudDisplayTitle(it)).Style(style.FontSize(fz(14)), style.SingleLine(true), style.Ellipsis("…"))
+					sub := it.Artist
+					if it.Album != "" {
+						sub += " · " + it.Album
+					}
+					if sub == "" {
+						sub = it.FileName
+					}
+					ui.Text(sub).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
+				})
+				a.cloudBadge(t, it)
+				dur := 0.0
+				if it.Song != nil {
+					dur = it.Song.Duration()
+				}
+				ui.Text(fmtTime(dur)).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted), style.Width(44), style.TextAlign(style.End))
+			})
+			if isCur {
+				row.Style(style.Background(a.rowTint(t)))
+			}
+			row.OnPointer(func(ev ui.PointerEvent) {
+				if ev.Kind != ui.PointerPress || ev.Clicks != 2 {
+					return
+				}
+				if !it.Playable {
+					c.Toast("这条网盘记录没有可用的 file_id")
+					return
+				}
+				a.playCloudSong(st, it)
+			})
+			row.ContextMenu(func(m *ui.Menu) {
+				m.Item("播放").OnClick(func() {
+					a.playCloudSong(st, it)
+				})
+				if it.Playable {
+					song := cloudSong(it)
+					m.Item("下一首播放").OnClick(func() {
+						a.PL.EnqueueNext(song)
+						c.Toast("已插队：" + cloudDisplayTitle(it))
+					})
+					m.Item("加入队列").OnClick(func() {
+						a.PL.EnqueueMany([]player.Song{song})
+						c.Toast("已加入队列")
+					})
+				}
+				m.Separator()
+				m.Item("编辑曲目信息").OnClick(func() {
+					st.edit = newCloudEditState(it.Key, it.Title, it.Artist, it.Album)
+				})
+				m.Item("重新刮削此条").OnClick(func() {
+					a.startCloudScrape(st, []string{it.Key}, false)
+				})
+				m.Item("导入歌词文件…").OnClick(func() {
+					a.importCloudLyric(st, it)
+				})
+				m.Item("恢复自动刮削的歌词").OnClick(func() {
+					if it.LyricImport {
+						a.revertCloudLyric(st, it)
+					}
+				})
+				m.Item("导入封面图片…").OnClick(func() {
+					a.importCloudCover(st, it)
+				})
+			})
+		}
+	})
 }
 
-func (a *App) cloudBadge(c *ui.Context, t *ui.Theme, it backend.CloudItem) {
+func (a *App) cloudBadge(t *ui.Theme, it backend.CloudItem) {
 	label := ""
 	fg := t.TextMuted
 	switch {
 	case !it.Playable:
-		label, fg = "不可播", ui.Hex("#e81123")
+		label, fg = "不可播", style.Hex("#e81123")
 	case it.PlaybackState == "blocked":
-		label, fg = "已阻止", ui.Hex("#e81123")
+		label, fg = "已阻止", style.Hex("#e81123")
 	case it.Matched == 2:
 		label = "未匹配"
 	case it.ScrapedAt > 0:
@@ -534,9 +555,8 @@ func (a *App) cloudBadge(c *ui.Context, t *ui.Theme, it backend.CloudItem) {
 	if label == "" {
 		return
 	}
-	ui.Row(c).Padding(2, 8).Radius(999).Border(1, fg.Alpha(0.45)).
-		Margin(0, 6, 0, 0).Children(func() {
-		ui.Text(c, label).FontSize(fz(10.5)).FontWeight(700).TextColor(fg)
+	ui.Row().Style(style.Padding(2, 8), style.Radius(999), style.BorderWidth(1), style.BorderColor(fg.Alpha(0.45)), style.Margin(0, 6, 0, 0)).Children(func() {
+		ui.Text(label).Style(style.FontSize(fz(10.5)), style.FontWeight(700), style.TextColor(fg))
 	})
 }
 
@@ -628,26 +648,26 @@ func (a *App) cloudCoverURL(it backend.CloudItem, size int) string {
 
 // cloudEditDialog 手动修正曲名/歌手/专辑。后端会把这条记录标记为已编辑，
 // 后续自动刮削不再覆盖。
-func (a *App) cloudEditDialog(c *ui.Context, st *cloudState) {
+func (a *App) cloudEditDialog(st *cloudState) {
 	ed := &st.edit
-	if !ed.open {
+	if ed.open == nil || !ed.open.Get() {
 		return
 	}
-	t := c.Theme()
-	ui.DialogBase(c, &ed.open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.45))
-		panel.Width(420).Padding(18).Gap(12).Background(t.Surface).Radius(14).
-			Border(1, t.Border).Shadow(0, 12, 36, 0, ui.RGBA(0, 0, 0, 0.28))
+
+	ui.DialogBase(ed.open, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
+		panel.Style(style.Width(420), style.Padding(18), style.Gap(12), style.Background(style.Palette.Surface), style.Radius(14),
+			style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Shadow(style.BoxShadow{Y: 12, Blur: 36, Color: style.RGBA(0, 0, 0, 0.28)}))
 		panel.Children(func() {
-			ui.Text(c, "编辑曲目信息").FontSize(fz(15)).FontWeight(800)
-			ui.TextInput(c, &ed.title).Label("曲名").Placeholder("曲名").FillWidth()
-			ui.TextInput(c, &ed.artist).Label("歌手").Placeholder("歌手").FillWidth()
-			ui.TextInput(c, &ed.album).Label("专辑").Placeholder("专辑").FillWidth()
-			ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
-				plainBtn(c, "取消", func() { ed.open = false })
-				primaryBtn(c, "保存", func() {
-					key, title, artist, album := ed.key, ed.title, ed.artist, ed.album
-					ed.open = false
+			ui.Text("编辑曲目信息").Style(style.FontSize(fz(15)), style.FontWeight(800))
+			ui.TextInput(ed.title).Placeholder("曲名").Label("曲名").Style(style.Width(style.Fill))
+			ui.TextInput(ed.artist).Placeholder("歌手").Label("歌手").Style(style.Width(style.Fill))
+			ui.TextInput(ed.album).Placeholder("专辑").Label("专辑").Style(style.Width(style.Fill))
+			ui.Row().Style(style.Justify(style.End), style.Gap(8)).Children(func() {
+				plainBtn("取消", func() { ed.open.Set(false) })
+				primaryBtn("保存", func() {
+					key, title, artist, album := ed.key, ed.title.Get(), ed.artist.Get(), ed.album.Get()
+					ed.open.Set(false)
 					go func() {
 						err := a.API.CloudMetaSet(key, title, artist, album)
 						a.update(func() {

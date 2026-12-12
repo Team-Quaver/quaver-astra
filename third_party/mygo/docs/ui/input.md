@@ -1,829 +1,426 @@
 # Input
 
-Elements report what the user did to them since the last frame, as you
-build them: ask, and handle it where the element is built.
+Elements handle user input through event callbacks attached when the
+element is made: `OnClick`, `OnHover`, `OnPointer`, `OnPointerMove`,
+`OnKey`, `OnKeyUp`, `OnScroll`, `OnFocus`, `OnTouch`, `OnPinch`,
+`OnLongPress` and `ui.Shortcut`.
 
-A `ui.Element` value is valid for one build pass. Its zero value is absent,
-and queries on that value return false or zero. Use `Valid` to check optional
-controls. Stale use is diagnosed in development and `Tester`; production
-methods return empty results or ignore the operation.
+Handlers run on the main thread between frames, batched and untracked:
+multiple signal writes inside one handler flush together before the next
+frame, and reading signals with `Get` or `Peek` inside a handler does not
+create subscriptions.
 
-Store a `ui.Handle` for focus or shortcuts across builds. Each window has
-its own binding for the handle; use that window's Context when querying it.
+A `ui.Element` lasts as long as the element stays in the window. Save it
+in a variable or with `Ref` to reach it from handlers (`Focus`, `Bounds`,
+`Focused`, `FocusWithin`, `Valid`); its methods do nothing once the
+element is removed.
 
 ```go
-card := ui.Column(c).Padding(12).Radius(8).Focusable()
-if card.Hovered() {
-	card.Background(t.SurfaceHover)
-}
-if card.DoubleClicked() {
-	app.open(item)
-}
+var cardStyle = s.Of(
+	s.Padding(12),
+	s.Radius(8),
+	s.Hover(s.Background(s.Palette.SurfaceHover)),
+)
+
+ui.Column().Style(cardStyle).Focusable().OnPointer(func(ev ui.PointerEvent) {
+	if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
+		open(item)
+	}
+})
 ```
 
 ## The pointer
 
-`Hovered`, `Pressed`, `Clicked`, `DoubleClicked`, `RightClicked`, `Dragged`
-(how far the pointer moved since the last frame while pressing the
-element) and `PointerPosition`. `ClickModifiers` returns the modifier keys
-held for the last click, as Shift for a Shift-click. `c.Modifiers()` returns the modifier
-keys held now, as one goes down or up on its own too, and the view draws
-again as they change: a list showing each row's Cmd+1–9 while Cmd is held
-reads it. `PassThrough` lets the
-pointer through the element to what is below; `HitTest` lets it through
-where a function of the pointer's position says, as a ring's hole or the
-gaps between a pie's segments (see
-[Drawing](drawing.md#fill-rules-and-hits));  `IgnoreInput` lets the
-pointer through it and those inside it, and keeps the keyboard focus away
-from them; with
-[`AccessHidden`](accessibility.md#out-of-assistive-technologys-way), which
-hides them from assistive technology, they are inert.
+- **`OnClick(func())`** runs on a primary-button release inside the
+  element, on Enter or Space while focused (for non-text elements:
+  Enter as it goes down, Space as it goes up, having held the element
+  pressed), or when activated by assistive technology.
+- **`OnHover(func(in bool))`** runs with `true` when the pointer enters
+  the element and `false` when it leaves. For visual hover changes alone,
+  prefer `s.Hover(…)` in its style, which needs no handler or
+  binding. While the pointer presses an element, the elements it was over
+  as the press began, as the row around a button, hover while it is over
+  them, as in CSS, and no other: dragging over other elements does not
+  light them up.
+- **`OnPointer(func(ui.PointerEvent))`** runs on presses, moves and
+  releases (`PointerPress`, `PointerMove`, `PointerRelease`,
+  `PointerCancel`). Pressing an element captures the pointer until
+  release or cancel. `PointerEvent` carries `X` and `Y` in the element's
+  box, `Window` (`ui.Point`), `Button` (0 primary, 1 secondary, 2 middle;
+  the moves of a press tell the button pressing),
+  `Clicks` (1 single, 2 double, …) and `Mods`. A canceled press
+  (`PointerCancel`, for example when the system or a menu steals the
+  pointer) does not trigger `OnClick`. `Pointer` tells the device
+  (`ui.PointerMouse`, `ui.PointerPen`, `ui.PointerTouch`) and `Pressure`
+  how hard it presses, from 0 to 1: a pen's own pressure, 0.5 for a
+  device that cannot tell, and 0 once released, as the web's
+  `PointerEvent.pressure`. Given to a widget that handles the pointer
+  itself (a slider, a `Draggable`, a base), it runs before the widget's
+  own handler, which still runs, as Base UI merges an app's handlers with
+  its components': a slider given an `OnPointer` still drags. Of two
+  `OnPointer` on one element, the last given runs first.
+- **`OnPointerMove(func(x, y float32))`** runs as the unpressed pointer
+  moves over the element or its children (and again if modifier keys
+  change while resting), with `(x, y)` in the element's box.
+- **`c.Modifiers()`** returns the modifier keys held as of the last input
+  event (`ui.Shift`, `ui.Ctrl`, `ui.Alt`, `ui.Super`, `ui.Cmd`). While an
+  `OnClick` runs, it returns those its click was made with: held as the
+  pointer went down, none for a click by the keyboard or assistive
+  technology, so a click with Shift or Cmd can extend a choice:
+  `if ui.Current().Modifiers()&ui.Shift != 0 { … }`.
+- **`OnPressOutside(func())`** runs as the pointer goes down outside the
+  element, its children and the overlays attached to them (and, for an
+  element of an overlay, the element it is attached to); the press goes
+  on to what is under the pointer. **`OnPressInside(func())`** runs on a
+  press inside, without taking it from what is pressed. Both run once the
+  press went to what is under the pointer: the focus has moved to what it
+  pressed.
+- **`ObserveInput(func(ui.InputEvent))`** sees the keys, text, edit
+  commands and presses that come to the element or to one inside it,
+  before they get there and without taking them, as an ancestor
+  listening in the capture phase: a demo that stops at the first key
+  pressed in it, a panel that hides a hint once one of its fields is
+  typed in.
 
-Elements that take the pointer give it to the innermost under it: a button
-in a clickable row takes its own clicks.
+Elements deliver pointer events to the innermost target under the pointer:
+a button inside a clickable row takes its own clicks. Secondary clicks (or
+Control-click on macOS) open the innermost `ContextMenu` or `PopoverMenu`.
 
-`PressedInside` reports a press on an element or inside it without the
-element taking the pointer, where `Pressed` and `Clicked` make it take
-it: a table's cell notices an Alt-click while its row still chooses:
+`PassThrough(true)` lets the pointer through an element to what is under it
+while its children take it as they would, as a floating layer of controls
+over a canvas does; `IgnoreInput(true)` lets it through the children too.
+Both also take a function, signal or memo, which they follow, as a layer
+that lets the pointer through while it closes:
+`PassThrough(func() bool { return !open.Get() })`.
+`HitTest(func(x, y float32, r ui.Rect) bool)` makes the element take the
+pointer only where `fn` says, as SVG's `pointer-events: visiblePainted`,
+so that a ring, a pie's slice or a map's region takes presses, hover and
+the cursor only where it paints:
 
 ```go
-cell := ui.Box(c).Children(func() { ui.Text(c, value) })
-if cell.PressedInside() && c.Modifiers()&ui.Alt != 0 {
-	app.inspect(row, col)
+ring := func(r ui.Rect) *ui.Path {
+	cx, cy := r.X+r.W/2, r.Y+r.H/2
+	return new(ui.Path).Circle(cx, cy, r.W/2).Circle(cx, cy, r.W/2-12).FillRule(ui.EvenOdd)
 }
+ui.Box().Style(s.Width(120), s.Height(120)).
+	Draw(func(p *ui.Painter, r ui.Rect) { p.FillPath(ring(r), accent) }).
+	HitTest(func(x, y float32, r ui.Rect) bool { return ring(r).Contains(x, y) }).
+	OnClick(choose)
 ```
 
-`Pressed` stays true while the pointer is held inside the element. A
-release that comes with moves no build has read leaves the element
-pressed for the build that reads them, with the pointer where it let go
-(`PointerPosition`), and released in the build after. Observing
-the start of a press rebuilds the view before painting, so a row chosen by
-`if row.Pressed() || row.Clicked()` shows its new selection and focus colors
-in that frame. Guard the choice against selecting the same item again.
-`Clicked` reports activation on release inside the element, or through the
-keyboard or assistive technology; buttons use that activation.
-
-`Pressed`, `Clicked`, `Dragged`, `DragVelocity` and `DragEnded` follow the
-primary button alone, as CSS's `:active` and the web's drag gestures do
-(`event.button === 0`): a right or middle drag moves no card, slider or
-split, and only the right-click (`RightClicked`) or [context
-menu](context-menu.md) it opens comes of it. `PressedButton` returns the
-button pressing the element, whichever it is (0 the primary, 1 the
-secondary, 2 the middle), while the press lasts; with `PointerPosition`,
-it builds a gesture of another button, as a canvas panning with the
-middle button:
-
 ```go
-x, y, _ := canvas.PointerPosition()
-if b, ok := canvas.PressedButton(); ok && b == 2 {
-	if app.panning {
-		app.pan.X += x - app.last.X
-		app.pan.Y += y - app.last.Y
-	}
-	app.panning, app.last = true, ui.Point{X: x, Y: y}
-} else {
-	app.panning = false
-}
-```
-
-Every press comes from the primary pointer: the mouse, or the first finger
-on a touchscreen; a second finger presses nothing, in browsers too
-(`isPrimary`). [`HandleInput`](#every-key-as-it-comes) hears every
-button go down and up, with `InputEvent.Button`, and
-[`Touches`](#fingers-on-a-touchscreen) every finger.
-
-`PressedPointer` tells what presses the element, and how hard, as
-Pointer Events' `pointerType` and `pressure`: `PointerMouse` (a mouse or
-a touchpad), `PointerPen` (a pen on a tablet or a screen) or
-`PointerTouch` (a finger on a touchscreen), and a pressure from 0 to 1
-as of the press's last move. A device that tells no pressure, as a
-mouse, presses 0.5 while a button is down. `HandleInput` gets the same
-on every `InputPointerDown`, `InputPointerMove` and `InputPointerUp`
-(`InputEvent.Pointer` and `Pressure`), every move as it comes rather
-than once a frame, and a pen pressing harder or softer where it stands
-comes as a move too. A signature pad widens its stroke with a pen's
-pressure, and goes by the pointer's speed for a mouse:
-
-```go
-ui.Box(c).Grow(1).Draw(app.paint).HandleInput(func(ev ui.InputEvent) bool {
-	switch {
-	case ev.Kind == ui.InputPointerDown, ev.Kind == ui.InputPointerMove && ev.Button == 0:
-		width := app.widthBySpeed(ev.X, ev.Y, ev.Time) // a mouse's, or a finger's
-		if ev.Pointer == ui.PointerPen {
-			width = 1 + 5*ev.Pressure
-		}
-		app.stroke = append(app.stroke, stroke{ev.X, ev.Y, width})
-		return true
-	}
-	return ev.Kind == ui.InputPointerUp
-})
-```
-
-The systems tell the device of each press and move: AppKit's tablet
-events on macOS (a mouse event's subtype and `pressure`, and
-`tabletPoint:` between moves), the `WM_POINTER` messages of pens and
-fingers on Windows, which Windows turns into the mouse messages it
-marks as theirs, GDK's source device and pressure axis on Linux, and
-`PointerEvent` in browsers. A `Tester` presses as a pen or a finger
-after `UsePointer(ui.PointerPen, 0.6)`.
-
-### A press the system cancels
-
-The system can end a press without the pointer letting go, as Pointer
-Events' `pointercancel`: a browser turning a touch into the page's
-scrolling, a menu or another window taking the mouse while a button is
-down, a pen or a finger Windows gives up on. The window losing the
-keyboard ends a press the same way. Such a press commits nothing a release
-would: it clicks nothing (`Clicked`, `RightClicked`), drops no value it
-drags (`Drop`), ends no drag (`DragEnded`), opens no context menu, and a
-`Draggable` element goes back to where the press took it. `PressCanceled`
-reports it, in the frame after, for a gesture to undo what it began:
-
-```go
-dx, _, held := handle.Dragged()
-switch {
-case held:
-	app.preview += dx
-case handle.PressCanceled():
-	app.preview = 0 // as it was
-case app.preview != 0:
-	app.width, app.preview = app.width+app.preview, 0
-}
-```
-
-`HandleInput` still gets the press's `InputPointerUp`, so that what it
-holds lets go, with `InputEvent.Canceled` set: roll back rather than
-commit.
-
-```go
-ui.Box(c).Size(120, 40).HandleInput(func(ev ui.InputEvent) bool {
+var last ui.Point
+panning := false
+ui.Box().Style(s.Grow(1)).OnPointer(func(ev ui.PointerEvent) {
 	switch ev.Kind {
-	case ui.InputPointerDown:
-		app.armed = true
-	case ui.InputPointerUp:
-		if app.armed && !ev.Canceled {
-			app.fire()
+	case ui.PointerPress:
+		if ev.Button == 2 {
+			panning, last = true, ui.Point{X: ev.X, Y: ev.Y}
 		}
-		app.armed = false
-	}
-	return true
-})
-```
-
-A `Tester` cancels a press with `CancelPress`.
-
-While the pointer presses an element, the elements it was over as the
-press began, as the row around a button, stay `Hovered` as long as it is
-over them, as in CSS, and the others hover no more: dragging over other
-elements does not light them up. A button that shows while its row is
-hovered stays as it is pressed, to take its click:
-
-```go
-row := ui.Row(c).Padding(8)
-hovered := row.Hovered()
-row.Children(func() {
-	ui.Text(c, item.Title).Grow(1)
-	if hovered && ui.Button(c, "Remove").Clicked() {
-		removed = item.ID
-	}
-})
-```
-
-Built only while the row is hovered, the button is not there for
-assistive technology. `IgnoreInput` keeps it built, transparent and out of
-the pointer's and the keyboard's way at rest, still read and pressed by
-assistive technology (see [Accessibility](accessibility.md#out-of-the-pointers-way)):
-
-```go
-del := ui.Button(c, "Remove").IgnoreInput(!hovered)
-if !hovered {
-	del.Opacity(0)
-}
-```
-
-## The keyboard focus
-
-`Focusable` elements take the focus when clicked, and Tab and Shift+Tab
-move it between them, with a focus ring when it moves by keyboard.
-`AutoFocus` gives an element the focus when it appears, such as the first
-field of a dialog, and `Focus` keeps it there while you call it; `Focused`,
-`FocusVisible` and `FocusWithin` report it. Enter and Space press a focused
-button, and Space toggles a focused check box, switch, toggle or radio
-button. A focused link, or an element with `Role(ui.RoleLink)`, takes Enter
-alone, as in a web page: Space scrolls the container around it.
-
-When the focus moves to an element by the keyboard or by the app (`Focus`,
-`AutoFocus`, a [handle](#persistent-focus)'s `Focus`, or a field bound with
-[`FocusBind`](#focus-bound-to-data)), the scroll containers around it scroll
-as little as shows it, as the web's `element.focus()` does, so keyboard
-navigation of your own keeps the focus in sight. They leave room for its
-focus ring too, which reaches past its edge: one that Tab brings to a
-container's edge stands that far inside it, its ring whole. It scrolls once, as the
-focus moves: calling `Focus` in every frame leaves the user's scrolling
-alone. A click focuses an element where it is, and so does `Focus` while
-a pointer button is held, as for a line that takes the focus from a press
-on its grip. To line it up otherwise, call `ScrollIntoView` with its
-options in the frame it takes the focus. To keep the scroll where it is,
-as the web's `focus({ preventScroll: true })`, pass `ui.FocusOptions` to
-`Focus`, `AutoFocus`, or a handle's `FocusWith`:
-`cell.Focus(ui.FocusOptions{PreventScroll: true})` gives the focus back to
-a cell of a grid when a dialog closes, without scrolling the grid, and
-`field.AutoFocus(ui.FocusOptions{PreventScroll: true})` focuses a newly
-mounted control in place. It holds through a field that gives the focus to
-its input. The zero options are those of `Focus()` without them.
-
-`TabStop(false)` makes an element focusable but out of Tab's order, as
-HTML's `tabindex="-1"`: it takes the focus from a click, from `Focus` and
-`AutoFocus`, and from assistive technology, while Tab and Shift+Tab pass
-over it, on to the controls inside it and after it. A card or a panel
-takes the focus so to hold its keys without coming before its own
-buttons; `TabStop(true)` puts it back in the order. In a [focus
-group](#focus-groups), Tab enters at a member it stops at, while the
-arrows still reach the others.
-
-```go
-card := ui.Column(c).Padding(12).TabStop(false).Children(func() {
-	ui.Text(c, item.Title)
-	ui.Button(c, "Open") // Tab goes here, past the card
-})
-if card.Shortcut(0, ui.KeyDelete) {
-	app.remove(item)
-}
-```
-
-`FocusLeft` reports that the focus left an element since the last frame:
-it was on the element or inside it, and is now outside it, or nowhere, as
-the window lost the keyboard. That is the web's `focusout` whose
-`relatedTarget` the element does not contain. The overlays attached to the
-element and to those inside it (`AttachTo`), as a combobox's list or a
-button's popover, are inside it, as for `PressedOutside`, so a popup field
-closes as the focus leaves it but not as it moves into its own list:
-
-```go
-var field ui.Element
-combo := ui.Column(c).Children(func() {
-	field = ui.TextInput(c, &app.query)
-})
-if combo.FocusLeft() {
-	app.open = false
-}
-if app.open {
-	ui.Overlay(c, func() {
-		ui.Column(c).AttachTo(field, ui.AnchorBottomLeft, ui.AnchorTopLeft).Children(app.options)
-	})
-}
-```
-
-Where the focus went is what the elements report as they are built
-(`Focused`, `FocusWithin`), and a [handle](#persistent-focus)'s
-`FocusWithin(c)` before its control is built.
-
-`c.FocusTakesText()` reports whether the focus takes text, typed or
-composed: a text input or text area, or an editor of rich text or code,
-that is not read only, or an element that takes text itself
-(`HandleTextInput`, `TextCaret`). It is the web's guard of single-key
-shortcuts (`isContentEditable`, an `input` or a `textarea`): a command
-palette's letters step aside while a field types them.
-
-```go
-if !c.FocusTakesText() && c.Shortcut(0, ui.KeyK) {
-	app.palette = true
-}
-```
-
-## Persistent focus
-
-Bind an app-owned handle to a control on each build:
-
-```go
-ui.TextInput(c.Key("search"), &app.query).Bind(&app.search)
-```
-
-Declare `search ui.Handle` in your app state. `app.search.Focus()` requests
-focus and waits while the control is hidden; `app.search.FocusWith(ui.FocusOptions{PreventScroll: true})`
-does the same without scrolling the containers around the control. `app.search.SelectAll()` does
-the same and selects all of the input's text, as Tab into it does, even when it
-has the focus already: a search box opened again selects its query, and typing
-replaces it. `CancelFocus()` cancels the request. `Focused(c)` and `FocusWithin(c)` read the control's identity before
-or after it is built. `c.Resolve(app.search)` returns only this pass's element.
-`app.search.Bounds(c)` reads its box from the committed frame, including
-between builds in an input callback. Closing a window cancels its focus
-request.
-
-A handle can bind in several windows. Queries take that window's Context;
-use `Focus(c)`, `FocusWith(options, c)`, `SelectAll(c)` or `CancelFocus(c)` to select a window explicitly. The
-no-argument focus form requires at most one open binding.
-
-## Focus bound to data
-
-```go
-type pane int
-const (none pane = iota; files; diff)
-
-ui.Column(c.Key("files")).FocusBind(&app.pane, files).Children(func() { app.filesView(c) })
-ui.Column(c.Key("diff")).FocusBind(&app.pane, diff).Children(func() { app.diffView(c) })
-
-// In an action:
-app.pane = diff
-
-// Actual focus in this window:
-focused := ui.FocusedValue(c, &app.pane)
-```
-
-`FocusBind` takes a pointer to a comparable field and a matching value.
-Each value names one control in the window; reserve zero for no focus.
-The field holds desired focus. A request waits if its control is hidden,
-so use `FocusedValue` to read actual focus while it waits. Assigning zero
-clears focus. User focus changes update the field when no request is pending.
-Use separate fields for separate windows.
-
-## Focus groups
-
-The controls of a toolbar, a radio group, a segmented control or a tab list
-are one stop of Tab, as they are natively: Tab moves the focus into the
-group, to the control that had it last (or the radio button or tab chosen),
-and on out of it, while the arrows move it among them, Home and End to the
-first and last. `FocusGroup` does it for a container of your own, with the
-arrows `ui.Horizontal`, `ui.Vertical` or both; a slider or a text input
-inside keeps the arrows it takes.
-
-```go
-ui.Row(c).Gap(4).FocusGroup(ui.Horizontal).Children(func() {
-	for _, tool := range tools {
-		if ui.Button(c, tool.Name).Clicked() {
-			app.tool = tool
+	case ui.PointerMove:
+		if panning {
+			pan.Update(func(p ui.Point) ui.Point {
+				return ui.Point{X: p.X + ev.X - last.X, Y: p.Y + ev.Y - last.Y}
+			})
+			last = ui.Point{X: ev.X, Y: ev.Y}
 		}
+	case ui.PointerRelease, ui.PointerCancel:
+		panning = false
 	}
 })
+```
+
+## Keyboard focus
+
+`Focusable()` lets an element take focus on click and puts it in the Tab /
+Shift+Tab order. Moving focus with the keyboard draws the focus ring and
+scrolls enclosing scroll containers just enough to reveal the element.
+
+- `el.Focus()` moves keyboard focus to `el`. Its focus ring shows as the
+  last input left it, as with the web's `focus()`: after Tab or a key that
+  pressed a button, but not after a click.
+- `el.Focused()` reports whether `el` currently has focus; `el.FocusWithin()`
+  reports whether `el` or a descendant has focus, and `el.FocusVisible()`
+  whether `el` has it from the keyboard. Read in a binding, a memo or an
+  effect, they track the focus: it runs again as the focus comes or goes.
+  To only style the focus, use the attributes `s.Focused` and `s.FocusVisible`.
+- `el.OnFocus(func(in bool))` runs when `el` gains or loses focus.
+- `el.Disabled(v)` removes the element from focus and input while `v` is
+  true.
+- An Escape that nothing handles (no overlay closes, no shortcut or
+  `OnKey` takes it) leaves the focus where it is, as in a browser, and
+  the next Tab goes on from it. To let go of the focus on Escape, as an
+  empty search field may, take Escape in its `OnKey` and set its
+  `FocusBind` signal to the zero value.
+- `el.Focus(ui.FocusOptions{PreventScroll: true})` moves the focus without
+  scrolling, as the web's `focus({preventScroll: true})`, and
+  `ui.FocusOptions{FocusVisible: true}` shows its ring even after a click,
+  as `focus({focusVisible: true})` does. Use it for focus that a gamepad or
+  a remote moved. The next click that moves the focus hides the ring.
+- `el.AutoFocus()` gives the element the focus once it shows, as HTML's
+  `autofocus`: the first field of a form, the button of a dialog.
+- `el.TabStop(false)` takes the focus from a click or `Focus` while Tab
+  passes over it, as HTML's `tabindex="-1"`.
+- `el.OnFocusLeave(func())` runs as the focus leaves the element and what
+  it holds, overlays attached to them included, or the window loses the
+  keyboard: a combo box closes its list, an inline editor commits.
+- `el.KeepFocus()` leaves the focus where it is while the element, or
+  what is inside it, is pressed: a field's toolbar whose buttons act on
+  its text, the completions of an editor. Only the primary button moves
+  the focus; a press of another leaves it.
+- `c.FocusTakesText()` reports whether the focused element takes typed
+  text (a text field, an editor not read only). Shortcuts already leave
+  it the keys that type; it guards an `OnKey` taking letters, as a list's
+  type-ahead around a filter field.
+
+```go
+var search ui.Element
+ui.TextInput(query).Ref(&search).Placeholder("Search")
+ui.Shortcut(ui.Cmd, ui.KeyK, func() { search.Focus() })
+```
+
+`FocusGroup(o)` makes the focusable elements inside an element one Tab
+stop, as a toolbar's, a radio group's or a tab list's: Tab enters at the
+one focused last, else at the radio button or tab chosen (never at a
+check box or a toggle that is on), else at the first; in a radio group or
+a tab list at the one checked first, and in a toolbar never at the one
+chosen. The arrows of `o` (`ui.Horizontal`, `ui.Vertical`, or both) move
+among them, Home and End to the ends. Elements that take the arrows
+themselves, as a text input or a slider, keep them:
+
+```go
+ui.Row().Role(ui.RoleToolbar).Label("Format").FocusGroup(ui.Horizontal).Children(func() {
+	ui.Button("Bold").OnClick(bold)
+	ui.Button("Italic").OnClick(italic)
+})
+```
+
+`FocusBind(sig, value)` ties the focus to a signal, as SwiftUI's
+`@FocusState`: setting the signal to an element's value focuses it (once
+it shows), the zero value takes the focus away, and the signal follows
+the user's focus, the zero value when it is on none of them:
+
+```go
+type field int
+const (
+	none field = iota
+	name
+	email
+)
+focus := ui.NewSignal(name)
+ui.TextInput(nameText).Label("Name").FocusBind(focus, name)
+ui.TextInput(emailText).OnSubmit(func() { focus.Set(none) }).Label("Email").FocusBind(focus, email)
+```
+
+A TV's remote, or a game pad, has arrows and OK but no pointer and no
+Tab. `ui.Current().SetSpatialFocus(true)` has the arrows move the focus
+by where the elements are, as Android TV does: to the nearest element
+that way that takes the focus or clicks (`OnClick`), in the dialog on
+top while one shows, and OK (Enter) clicks it. An arrow an element takes
+itself stays its own, as a slider's along it, those across it moving on;
+one with nothing that way scrolls, and the focus goes on to what comes
+into view. The focus shows, and stays on something: at the top start
+(left, or right in a window read right to left) as the window shows, and
+on the nearest element when the one with it goes away. A card that
+clicks gives way to the buttons in it, and moving into a `FocusGroup`
+lands where Tab would. A text input is one more stop: OK opens it for
+typing, with the on-screen keyboard, and Back (Escape) closes it. Back
+elsewhere keeps the focus where it is: it closes the dialog on top, or
+goes on to the system.
+
+```go
+if tv {
+	ui.Current().SetSpatialFocus(true)
+}
 ```
 
 ## Shortcuts
 
-`c.Shortcut(ui.Cmd, ui.KeyS)` reports a key pressed with exactly those
-modifiers anywhere in the window, and `Element.Shortcut` only while the
-element or one inside it has the focus, which comes first. A focused button
-keeps Enter and Space, a link Enter, and a toggle Space, so
-`c.Shortcut(0, ui.KeyEnter)` presses a dialog's default button wherever
-else the focus is. A text input keeps Enter as well: a single-line one
-reports it with [`Submitted`](text-input.md), a text area breaks the line.
+`ui.Shortcut(mods, key, fn)` binds a window-wide shortcut for as long as
+the component, `Show` branch, `For` row or overlay that called it stays
+mounted:
 
 ```go
-if c.Shortcut(ui.Cmd, ui.KeyS) {
-	app.save()
-}
+ui.Shortcut(ui.Cmd, ui.KeyS, save)
 ```
 
-A button doing what a shortcut does tells screen readers its key with
-[`KeyShortcuts`](accessibility.md#keyboard-shortcuts), as
-`ui.Button(c, "Save").KeyShortcuts(ui.Cmd, ui.KeyS)`.
+- `ui.Cmd` is Command on macOS and iOS, and Control elsewhere.
+- `ui.KeyBack` and `ui.KeyForward` match mouse back/forward buttons and
+  browser keys (handled automatically by [`ui.Router`](navigation.md)).
+- Focus comes first: if the focused element or an ancestor handles the key
+  in `OnKey`, the shortcut does not run.
+- A field taking text takes the keys that type: `ui.Shortcut(0, ui.KeyJ, …)`
+  and `ui.Shortcut(ui.Shift, ui.KeyJ, …)` step aside while one has the
+  focus, as `Element.OnShortcut` of its ancestors does, so J types there.
+  Shortcuts with Cmd or Ctrl still run, and Alt ones too but on macOS and
+  in browsers on a Mac, where Option types.
+- Modal overlays (`ui.Dialog`, `ui.AlertDialog`) hold shortcuts registered
+  outside them while open.
+- `ui.ShortcutText(mods, key)` formats a shortcut as the platform's menus
+  do (`⌘K`, `⇧⌘Z` on macOS; `Ctrl+K`, `Ctrl+Shift+Z` elsewhere).
+- `c.ShortcutRepeated()`, in a shortcut's handler, reports whether the key
+  is held down and repeating, for a shortcut that should not repeat.
 
-A key held down repeats, and each repeat comes as a press again, so an
-action that steps runs while the key is held. `c.ShortcutRepeated()` tells
-whether the key that the last shortcut to report one took came as such a
-repeat, as the web's `KeyboardEvent.repeat`, whichever shortcut that was
-(the window's, an element's, a list's or an overlay's), and an
-`OnShortcut` action can ask it as it runs. A toggle takes the press alone:
+## Keys on an element
+
+`Element.OnKey(func(ui.KeyEvent) bool)` receives key presses while the
+element or a descendant has focus, bubbling from the focused element up to
+its ancestors. Return `true` to consume the key, or `false` to let it
+bubble to parents, shortcuts and Tab navigation. Given to a widget that
+takes keys itself, as a slider, it runs first, and the keys it returns
+`false` for go on to the widget's own handler: returning `true` keeps a
+key from the widget.
+
+`Element.OnShortcut(mods, key, fn)` runs `fn` for one key with exactly
+those modifiers while the focus is on the element or inside it, unless
+what has the focus takes the key first: a shortcut of a panel or an
+editor rather than the window's (`ui.Shortcut`). It is an `OnKey` taking
+that key.
+
+`Element.OnKeyUp(func(ui.KeyEvent) bool)` receives key releases the same
+way (for example, games tracking held keys).
+
+`c.KeyDown(key)` reports whether a key is held, and `c.KeysDown()` the
+keys held in the order pressed, wherever the focus is; both are
+reactive, so a binding reading them follows the keys. The window knows
+the keys pressed from the first call on, and lets them all go as it loses
+the keyboard.
+
+`ui.KeyEvent` carries:
+
+- `Key` (`ui.Key`): the logical key according to the active keyboard
+  layout (`ui.KeyA`, `ui.KeyEnter`, `ui.KeyLeft`, …).
+- `Physical` (`ui.Key`): the key by its physical position on a US layout
+  (such as WASD regardless of layout), or `ui.KeyUnknown` where
+  unavailable.
+- `Code` (`ui.KeyCode`): USB HID physical key code distinguishing left and
+  right modifiers (`ui.CodeShiftLeft`, `ui.CodeSuperRight`,
+  `ui.CodeNumpad5`, …).
+- `Mods` (`ui.Modifiers`) and `Repeat` (`bool`).
 
 ```go
-if c.Shortcut(0, ui.KeyUp) {
-	app.count++ // and again while Up is held
-}
-if c.Shortcut(0, ui.KeyT) && !c.ShortcutRepeated() {
-	app.panel = !app.panel // once a press
-}
+ui.Box().Style(s.Grow(1)).Focusable().
+	OnKey(func(ev ui.KeyEvent) bool {
+		if ev.Physical == ui.KeyW && !ev.Repeat {
+			moveForward(true)
+			return true
+		}
+		return false
+	}).
+	OnKeyUp(func(ev ui.KeyEvent) bool {
+		if ev.Physical == ui.KeyW {
+			moveForward(false)
+			return true
+		}
+		return false
+	})
 ```
-
-A repeat the action leaves is still taken: it goes to no other shortcut.
-GTK flags no repeat, so on Linux a press of a key held already, with no
-release between, is one, as X11 (with detectable auto-repeat, which GDK
-turns on) and Wayland send them.
-
-`ui.Cmd` is Command on macOS and iOS, and Ctrl elsewhere. `ui.KeyBack` and
-`ui.KeyForward` are the back and forward buttons of a mouse and the keys of
-keyboards that have them, which a [router](navigation.md) takes. Shortcuts
-of [menus](../menus.md) still work, and the Edit menu's roles (cut, copy,
-paste, select all, undo, redo) act on the focused text input. Where the
-focus takes no such command, as a list with nothing editable, the role
-goes to the shortcuts of its key, so `c.Shortcut(ui.Cmd, ui.KeyV)` sees
-Paste on macOS too, where the menu takes Command+V before the window. The
-Edit menu enables a role's item only while the focus, or such a shortcut,
-would take it.
-
-Shortcuts work on layouts that type no Latin letters too: with Cmd, Ctrl,
-Alt or Super held, a key typing a letter of no US key, as ы on a Russian
-layout, stands for the key at its place on a US keyboard, so Cmd+ы is
-`ui.KeyS`. Typed without those modifiers, it stays text.
-
-A focused text input takes the editing keys of the platform first: on
-macOS and iOS, Option and Command with the arrows and Backspace, and Control with
-A, E, B, F, N, P, D, H and K, as in other Mac apps; elsewhere, it leaves Alt
-and the arrows, which go back and forward, and the function keys.
-
-A shortcut action can be declared before binding its control:
-
-```go
-app.filesView.OnShortcut(c, ui.Cmd, ui.KeyK, app.openSelected)
-ui.List(c.Key("files"), &app.list, len(app.files)).Bind(&app.filesView).
-    Rows(func(row ui.ListRow) {
-        ui.Text(row.Context, app.files[row.Index].Name)
-    })
-```
-
-`Handle.OnShortcut` runs after construction only when the window built an
-enabled control for that handle. Hidden controls take no command.
-`c.OnShortcut` declares an action in the current parent scope; the root
-Context handles keys left by the focused control and active overlays.
-Use `Element.OnShortcut` for an action inside an element's focus subtree.
-`c.OnWindowShortcut` declares the window's action wherever `c` is, as
-`c.Shortcut` reports it: a component built deep in the view, as a hint
-that shows its key and runs it, hears it while the focus is anywhere else,
-or nowhere. Built inside a dialog, it runs while the dialog shows; built
-behind one, it waits.
-
-```go
-func shortcutHint(c *ui.Context, key ui.Key, run func()) {
-	c.OnWindowShortcut(ui.Cmd, key, run)
-	ui.Text(c, ui.ShortcutText(ui.Cmd, key)) // "⌘K", or "Ctrl+K"
-}
-```
-
-`ui.ShortcutText(mods, key)` writes a key with its modifiers as a menu draws
-it: `⌘K` and `⇧⌘Z` on a Mac, in the order of macOS's menus, and `Ctrl+K`
-and `Ctrl+Shift+Z` elsewhere, with a browser on a Mac writing the keys
-pressed. It is empty for the zero key (`ui.KeyUnknown`), so a row can show
-its shortcut, as the [command palette](command-palette.md)'s do, without
-asking whether there is one. It only writes the text: bind the key with `c.Shortcut` or
-`OnShortcut`, and tell assistive technology with `KeyShortcuts`.
-
-## Keys held
-
-`c.KeyDown(ui.KeyK)` reports whether a key is held down in the window, and
-`c.KeysDown()` lists the keys held, in the order they went down, whichever
-element has the focus and whether or not it took them: they only watch,
-so the focused field still types. A view that reads them draws again as
-they change. A cheat sheet of shortcuts lights the key caps held while its
-search field has the focus, and fades the rows that use none of them:
-
-```go
-ui.SearchField(c, &app.query).Label("Search shortcuts").AutoFocus()
-held, mods := c.KeysDown(), c.Modifiers()
-for _, s := range app.shortcuts {
-	row := shortcutRow(c, s, held, mods) // lights the caps held
-	if (len(held) > 0 || mods != 0) && !s.uses(held, mods) {
-		row.Opacity(0.4)
-	}
-}
-```
-
-Keys count as shortcuts take them, so Cmd+ы on a Russian layout holds
-`ui.KeyS`; the modifier keys are `c.Modifiers()`'s. A key whose press runs
-a menu item's shortcut goes to the menu, not the window. The window lets
-go of every key as it loses the keyboard to another window or app, where
-their releases go, and of each key whose release the system keeps from
-it: on macOS, and in a Mac's browsers, one let go of while Command is
-held; on Windows, one held as a menu opens, as with Alt and a letter or
-Alt and Space, whose release the menu takes; and one whose release an
-input method takes, as it begins composing while the key is held. A
-`Tester` holds keys with `KeyDown` and `KeyUp`, and `SetFocused(false)`
-lets go of them.
-
-## Input methods
-
-Text inputs take text composed with input methods, which see the text
-around the caret: macOS's press and hold replaces the letter it accents,
-Japanese input methods convert typed text again, and others predict from
-what comes before.
-
-## Dropped files
-
-`DroppedFiles` returns the paths of the files dropped on the element from
-Finder, Explorer or a file manager, and `FileDragOver` reports files dragged
-over it, to show it would take them. The window takes files only over such
-elements, or anywhere when it has `OnFileDrop` listeners, which get the
-files no element takes, with where they were dropped:
-
-```go
-zone := ui.Column(c).Size(260, 80).Border(1, t.Border)
-if files := zone.DroppedFiles(); files != nil {
-	app.files = files
-}
-if zone.FileDragOver() {
-	zone.Border(2, t.Accent)
-}
-```
-
-A `Tester` drops files with `DropFiles`, and holds them over a point with
-`DragFiles`, which reports whether an element there takes them, until
-`DragFilesOut` drags them out of the window.
-
-Values dragged within or between windows, and serialized data exchanged
-with other applications, are [drag and drop](drag-and-drop.md).
 
 ## Scrolling and pinching
 
-Scroll containers scroll with the wheel and the touchpad on their own. An
-element that does something else with them, as a chart zooming and
-panning its candles, gets them with `HandleInput`: `ui.InputScroll`
-scrolls by `DX` and `DY` DIPs, positive down and to the right of the
-content, with `X` and `Y` the pointer relative to the element; `Precise`
-tells a touchpad, which scrolls by pixels, from a mouse wheel's notches.
-`ui.InputZoom` is a touchpad's pinch, at `X` and `Y`, zooming by `Scale`:
-2 shows the content twice as large as it was. macOS, Linux on Wayland and
-browsers report pinches; Windows sends them as scrolling with Ctrl held,
-so there a touchpad's scrolling with Ctrl comes as `ui.InputZoom` too,
-while a mouse wheel's notches stay `ui.InputScroll` with `ui.Ctrl` in
-`Mods`. On Linux and Windows a touchscreen scrolls and pinches as a
-touchpad does: a finger dragging scrolls the content under it along with
-it (`Precise`), two fingers pinch, between them, and scroll as they move
-together, a tap clicks and a finger held still for half a second
-right-clicks. What the element takes no scroll container around it
-scrolls with; what it leaves, by returning false, they do. On Windows a
-finger landing on a [`DragWindow`](windows.md) element moves the window,
-as the mouse does, unless the element, or a scroll container around it,
-can scroll.
+Scroll containers (`ScrollView`, `List`, `Table`, `Tree`, `GridView`)
+handle wheel and touchpad scrolling automatically; holding Shift turns a
+vertical wheel scroll sideways for scroll containers.
+
+For custom scrollable or zoomable views (such as a chart or terminal):
+
+- `Element.OnScroll(func(ui.ScrollEvent) bool)` runs before enclosing
+  scroll containers. `ScrollEvent` has `X`, `Y`, `DX`, `DY`, `Precise`
+  (true for touchpads, false for mouse wheel notches), `Momentum`, `Mods`,
+  and `Distance() (dx, dy float32)` (scaling non-precise notches by 40
+  DIPs). Return `false` to let enclosing scroll containers scroll.
+- `Element.OnPinch(func(ui.Pinch))` runs on touchpad or two-finger
+  touchscreen pinches (`X`, `Y`, `Scale`, `Rotation`).
 
 ```go
-ui.Box(c).Fill().HandleInput(func(ev ui.InputEvent) bool {
-	switch {
-	case ev.Kind == ui.InputZoom:
-		app.chart.zoom(ev.X, ev.Scale)
-	case ev.Kind == ui.InputScroll && !ev.Precise:
-		// A notch, which scrolls further on some platforms than on
-		// others, zooms by a quarter.
-		if ev.DY < 0 {
-			app.chart.zoom(ev.X, 1.25)
-		} else if ev.DY > 0 {
-			app.chart.zoom(ev.X, 0.8)
-		}
-	case ev.Kind == ui.InputScroll:
-		app.chart.pan(ev.DX)
-	default:
-		return false
-	}
-	return true
-})
-```
-
-A `Tester` scrolls with `Scroll` (a touchpad), `Wheel` (a notch) and
-`Pinch`.
-
-## Fingers on a touchscreen
-
-`Touches` returns the fingers on a touchscreen that landed on the element
-or on an element inside it: every finger down, and those that lifted or
-that the system took since the last build, in the order they landed. Each
-`ui.Touch` keeps its `ID` from the moment the finger lands until it
-lifts, whatever the other fingers do, with where it is (`X`, `Y`) and
-where it landed (`StartX`, `StartY`) relative to the element's box, how
-hard it presses (`Pressure`, 0.5 where the system tells none), the size
-of its contact with the screen (`Width`, `Height`, in the element's units,
-0 where the system tells none) and its `Phase` since the last build: `ui.TouchBegan`, `ui.TouchMoved`,
-`ui.TouchStationary`, `ui.TouchEnded` (where it lifted) or
-`ui.TouchCanceled` (the system took it, as for its own gesture at the
-screen's edge: no completed gesture). A finger that ended or was canceled
-shows in one build, then is gone. An element asking for them gets a frame
-whenever a finger lands, moves or lifts.
-
-The fingers still do what they do without it: a tap clicks, a finger
-scrolls the content under it, two pinch, a finger held still on Linux
-right-clicks. Apps that ask for no touches see no difference, and the
-window follows its fingers only once a view asks: those down before go
-untold. With every finger, a view recognizes gestures of its own, as a
-whiteboard on a large screen draws a stroke for each finger, turns the
-page as four fingers swipe, and clears itself as five tap:
-
-```go
-canvas := ui.Box(c).Grow(1).Draw(app.paint)
-fingers := canvas.Touches()
-down, dx := 0, float32(0)
-for _, t := range fingers {
-	if t.Phase < ui.TouchEnded {
-		down++
-	}
-	dx += (t.X - t.StartX) / float32(len(fingers))
-	if app.most <= 1 && t.Phase != ui.TouchCanceled {
-		app.ink.LineTo(t.ID, t.X, t.Y) // a stroke for each finger, by its ID
-	}
-}
-if down > app.most {
-	app.most = down // the most fingers down at once in this gesture
-	if down == 1 {
-		app.began = c.Now()
-	}
-}
-if len(fingers) > 0 && down == 0 { // the last finger lifted
-	quick := c.Now().Sub(app.began) < 300*time.Millisecond
-	switch {
-	case app.most == 4 && dx < -120:
-		app.nextPage()
-	case app.most == 4 && dx > 120:
-		app.previousPage()
-	case app.most == 5 && quick && math.Abs(float64(dx)) < 10:
-		app.ink.Clear()
-	}
-	app.most = 0
-}
-```
-
-Windows (`WM_POINTER`), Linux (GDK's touch sequences) and browsers
-(Pointer Events of `pointerType` `touch`, each finger by its `pointerId`)
-report touches. macOS has no touchscreens, and a trackpad's fingers are
-not points on the screen: it reports none, and its pinches and swipes
-come as `ui.InputZoom`, `ui.InputScroll` and the history keys. A `Tester`
-puts fingers down with `TouchDown(id, x, y)`, and moves, lifts and
-cancels them with `TouchMove`, `TouchUp` and `TouchCancel`; it sends the
-touches alone, not the taps and scrolls a backend makes of them.
-
-Windows keeps three- and four-finger swipes and taps for its own gestures
-(switching apps and desktops) unless the user turns them off under
-Settings, Bluetooth & devices, Touch: until then an app sees at most two
-fingers there. A finger that lands and lifts
-before a build, as a quick tap does, comes as `TouchBegan` in one build
-and `TouchEnded` in the next, so a view counting the fingers that land
-counts each.
-
-### Palms and fingers
-
-A palm presses a larger area of the screen than a fingertip, which a
-whiteboard on a large screen tells apart by the contact's size, to erase
-with the palm and draw with a finger:
-
-```go
-for _, t := range canvas.Touches() {
-	if t.Phase == ui.TouchEnded || t.Phase == ui.TouchCanceled {
-		continue
-	}
-	if t.Width*t.Height > 40*40 { // a palm
-		app.ink.Erase(t.X, t.Y, t.Width, t.Height)
-	} else {
-		app.ink.LineTo(t.ID, t.X, t.Y)
-	}
-}
-```
-
-The size comes in the element's units: halved on an element scaled by 2,
-as `X` and `Y` are. A finger growing to a palm where it stands comes as
-`TouchMoved`. Where the system tells it:
-
-| Platform | Contact size |
-| --- | --- |
-| Windows | `rcContact` of the finger's `POINTER_TOUCH_INFO`, where the touchscreen reports it (`TOUCH_MASK_CONTACTAREA`), in DIPs |
-| Browsers | the Pointer Event's `width` and `height`; 0 where the browser reports 1 by 1, as it does when it cannot tell |
-| Linux | none: GDK tells no contact size, so `Width` and `Height` are 0 |
-| macOS | no touchscreens, so no touches |
-
-Large touchscreens made for whiteboards commonly report the contact on
-Windows. An app that needs it should tell a palm from a finger some other
-way where `Width` and `Height` are 0.
-
-## Every key, as it comes
-
-Widgets that take every key themselves, as the
-[terminal](../plugins/terminal.md) does, get their input as it comes with
-`HandleInput`, before the next frame: keys pressed and released, text typed
-and composed while they have the focus, the edit commands of the menus,
-and the pointer pressed on them, moving over them or scrolling over them.
-`InputEvent.PhysicalKey` is the key by its place on a US keyboard,
-whatever the layout types, for keys that go by position, as a game's WASD.
-The function reports whether it took the event; one it leaves goes on to
-shortcuts, Tab, context menus and scroll containers as usual, and keys that
-the window or an element around the focus handles with `Shortcut` go there
-first. `TextCaret` turns on the system's input methods for such an element
-while it has the focus, composing at the caret it gives; `InputMethod(false)`
-turns them off again while keys still type text, as for Vim's normal mode,
-except in browsers, which cannot. `c.ReadClipboard`,
-`c.WriteClipboard` and `c.OpenURL` copy, paste and open links for them;
-`c.OpenURLThen` opens a link too, and its function gets what came of it a
-moment later, as the system opens it, with an error when no app could,
-and the view builds a frame anew. `c.WriteClipboardThen` copies text the
-same way, as `navigator.clipboard.writeText` resolves or rejects: its
-function gets an error when the text did not get there, as when
-another app holds the clipboard, or a browser refuses a write the user
-did not act for, so that a copy button can show "Copied" or "Failed"
-(a `Tester` refuses them after `FailClipboard`). `Services.ReadClipboardData` and
-`WriteClipboardData` read and write several formats at once, as a rich
-text editor copies its own, HTML and plain text, and
-`ClipboardFormats` lists the clipboard's without reading them, as a
-terminal decides what a paste reads. A text field of the app's
-own gets `InputSelect` when a screen reader moves its selection: the runes
-`Start` to `End` of the text its `Access` describes.
-
-```go
-ui.Box(c).Fill().Focusable().HandleInput(func(ev ui.InputEvent) bool {
-	switch ev.Kind {
-	case ui.InputKeyDown:
-		return app.key(ev.Mods, ev.Key)
-	case ui.InputText:
-		app.insert(ev.Text)
+ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).
+	OnPinch(func(pn ui.Pinch) { zoomAt(pn.X, pn.Y, pn.Scale) }).
+	OnScroll(func(ev ui.ScrollEvent) bool {
+		dx, dy := ev.Distance()
+		panBy(dx, dy)
 		return true
-	}
-	return false
-}).TextCaret(app.caretRect())
-
-c.OpenURLThen(url, func(err error) {
-	if err != nil {
-		c.Toast("No app opens " + url)
-	}
-})
-
-if ui.Button(c, "Copy").Clicked() {
-	c.WriteClipboardThen(link, func(err error) {
-		app.copied, app.copyFailed = err == nil, err != nil
 	})
-}
 ```
 
-### Every key of the keyboard
+## Touchscreens
 
-`InputEvent.Code` is the key by its position on any keyboard, a `ui.KeyCode`:
-it tells the sides of the modifiers (`ui.CodeShiftLeft`, `ui.CodeAltRight`,
-`ui.CodeSuperLeft`) and names the keys `ui.Key` has no name for, as
-`ui.CodeNumpad5` or `ui.CodeIntlBackslash`, the 102nd key beside the left
-Shift. Its values are USB HID usage IDs of the keyboard page and its names
-those of `KeyboardEvent.code`, with Super for Meta, so one table turns them
-into a guest's scancodes.
+On touchscreens (Windows, Linux, browsers, iOS and Android):
 
-`HandleInput` and `ObserveInput` get every key the system tells the window
-of, as a web page's listeners do. That includes modifiers pressed and released
-on their own, a lone tap of Super among them, Caps Lock, Num Lock, Scroll Lock,
-Print Screen and Pause, and the keys whose press the layout types no `Key` for,
-as a key held with AltGr. Those come as `ui.InputKeyDown` and `ui.InputKeyUp`
-with `Key` being `ui.KeyUnknown`, and only `Code` names them. `Mods` includes
-the modifier a press brings and leaves out the one a release takes. A handler
-that picks its keys with a `switch` never notices them; one that reacts to any
-key should check that `Key` is not `ui.KeyUnknown`.
+- `Element.OnTouch(func(ui.Touch))` receives individual fingers landing on
+  the element or its children, with `ID`, `X`, `Y`, `StartX`, `StartY`,
+  `Phase` (`TouchBegan`, `TouchMoved`, `TouchEnded`, `TouchCanceled`),
+  `Pressure` and contact `Width`/`Height` (where reported).
+- `Element.OnLongPress(func())` runs when a finger holds still on the
+  element.
+- `Element.DragAxis(s.Horizontal | s.Vertical)` lets an `OnPointer`
+  element claim touch drags along one axis without blocking an enclosing
+  scroll container along the other.
+- `Element.PullToRefresh(refreshing, fn)` adds pull-to-refresh to a scroll
+  container, calling `fn` when pulled past the threshold while
+  `refreshing` (`*ui.Signal[bool]`) tracks completion.
+
+## Dropped files
+
+`Element.OnFileDrop(func(files []string))` accepts files dragged from
+Finder, Explorer or a file manager, and `Element.OnFileDragOver(func(over
+bool))` notifies while files hover over the target:
 
 ```go
-ui.Box(c).Grow(1).Focusable().AutoFocus().Bind(&app.screen).HandleInput(func(ev ui.InputEvent) bool {
-	switch ev.Kind {
-	case ui.InputKeyDown:
-		return app.guest.press(ev.Code)
-	case ui.InputKeyUp:
-		return app.guest.release(ev.Code)
-	}
-	return false
-})
-if !app.screen.Focused(c) {
-	app.guest.releaseAll() // what is let go of elsewhere never comes up here
-}
+over := ui.NewSignal(false)
+ui.Column().
+	Style(s.Dynamic(func() s.Attr {
+		if over.Get() {
+			return s.Of(dropStyle, s.BorderWidth(2), s.BorderColor(s.Palette.Accent))
+		}
+		return dropStyle
+	})).
+	OnFileDragOver(over.Set).
+	OnFileDrop(func(files []string) { loadFiles(files) })
 ```
 
-What the function takes goes no further, as Alt, which otherwise opens the
-menu bar on Windows and Linux, so return false for keys you don't use;
-shortcuts keep working either way. `Tester.CodeDown` and `Tester.CodeUp` press
-and let go of such keys in tests.
-
-What a system tells has limits:
-
-- Keys the desktop takes for itself never come, as Super where a launcher
-  opens with it, or combinations a window manager binds.
-- On macOS Caps Lock comes as a press and a release together as its lock
-  changes, not as the key moves. Fn has no code.
-- On Windows AltGr comes as `ui.CodeControlLeft` then `ui.CodeAltRight`, as
-  Windows makes up the left Control, and `Mods` holds Ctrl and Alt. Print
-  Screen comes only as a release, as Windows keeps its press. With both Shifts
-  held, only the last one's release comes. The Windows key's release still
-  opens the Start menu.
-- In browsers the page gets what the browser leaves it: `Code` is the
-  event's `code`.
-- `WebView`s take the keys while they have the focus.
-
-## Input inside a region
-
-`ObserveInput` has a container see the input that comes to the elements
-inside it, as an ancestor listening to the `keydown` events that bubble up
-to it, without taking it: the keys pressed and released (with `Repeat`),
-the text typed and composed and the menus' edit commands while the focus
-is the container or inside it, and the pointer pressed and released over
-it. A demo that stops playing at the first key pressed in it, or a panel
-that closes its hint once one of its fields is typed in, use it:
+`Element.OnFileDragMove(func(at ui.Point))` tells where, in the window,
+the files are as they come over the element and as they move over it, for
+a target that takes them at a place of its own, as a timeline inserting
+clips between others shows where they would go:
 
 ```go
-panel := ui.Column(c).Gap(8).ObserveInput(func(ev ui.InputEvent) {
-	if ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputText {
-		app.hint = false
-	}
-})
-panel.Children(func() {
-	if app.hint {
-		ui.Text(c, "Type a name and an email")
-	}
-	ui.TextInput(c, &app.name).Label("Name")
-	ui.TextInput(c, &app.email).Label("Email")
-})
+ui.Box().
+	OnFileDragMove(func(at ui.Point) {
+		x, _, _ := timeline.WindowToLocal(at.X, at.Y)
+		insertAt.Set(slotAt(x))
+	}).
+	OnFileDragOver(func(over bool) {
+		if !over {
+			insertAt.Set(-1)
+		}
+	}).
+	OnFileDrop(func(files []string) { insert(files, insertAt.Peek()) })
 ```
 
-The function runs before the focused element gets the input, as UI Events'
-capture phase, the outermost container first, and a frame follows. The
-input then goes on as it would: to the focused element's `HandleInput`,
-the text input, the shortcuts and Tab, so the function sees the keys a
-`Shortcut` takes too. It does not see the keys the system or the menus
-take before the window does (an edit command comes instead), nor the input
-of popovers, menus and dialogs the container opens, which are not inside
-it. A key that moved the focus, as Tab, comes up where the focus went.
+For dragging Go values or typed `transfer.Data` within or between windows
+and apps, see [Drag and drop](drag-and-drop.md).
 
-## See also
+## Input methods, clipboard and URLs
 
-- [Context menus](context-menu.md) and [menu buttons](menu-button.md).
-- [Tooltips](tooltip.md).
-- Custom title bars: [windows with native UI](windows.md).
+`TextInput` and `TextArea` connect to the system's input methods (IME)
+automatically. Custom editors connect with `Element.TextClient` or
+`Element.TextInputClient` (see [Custom widgets](custom-widgets.md#custom-text-editors)).
+
+From `c := ui.Current()`:
+
+- `c.WriteClipboard(text)` writes text to the clipboard.
+- `c.Clipboard()` returns a `ui.Clipboard` with `Text()`, `SetText(s)`,
+  `Formats()`, `Data(formats...)` and `SetData(data)` for multi-format
+  transfers.
+- `c.OpenURL(url)` opens a URL in the system browser.
+- `c.OpenURLThen(url, func(err error))` and
+  `c.WriteClipboardThen(text, func(err error))` do the same and tell what
+  came of it on the main thread: an error when no app opened the URL, or
+  the text did not reach the clipboard (as a browser refuses a write the
+  user did not act for).
+
+```go
+ui.Button("Copy").OnClick(func() {
+	ui.Current().WriteClipboardThen(link, func(err error) { copied.Set(err == nil) })
+})
+```

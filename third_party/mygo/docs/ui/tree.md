@@ -2,97 +2,96 @@
 
 <!-- preview tree 280 -->
 
-`ui.Tree` creates a tree whose items `ui.TreeItem` builds, each inside the
-item it belongs to. An item's children show while its `*bool` is true; a
-click on its arrow opens or closes it, and `Clicked` reports a click
-elsewhere on it, or Enter, for choosing it, which `Selected` shows.
+`ui.Tree` shows a hierarchy of items that expand and collapse. It is backed by
+a virtualized [list](list.md), so only the rows in view are made — trees of a
+million items are as fast as small ones.
 
 ```go
-item := func(path, label string, open *bool, children func()) {
-	if ui.TreeItem(c, label, open, children).Selected(app.chosen == path).Clicked() {
-		app.chosen = path
-	}
+type Node struct {
+	Path string
+	Kids []*Node
 }
-ui.Tree(c, func() {
-	item("src", "src", &app.srcOpen, func() {
-		item("src/main.go", "main.go", nil, nil)
-	})
-	item("go.mod", "go.mod", nil, nil)
-})
+
+chosen := ui.NewSignal("src/main.go")
+open := ui.NewSet("src")
+
+ui.Tree(roots,
+	func(n *Node) string { return n.Path },
+	func(n *Node) []*Node { return n.Kids },
+	func(n *Node, r ui.TreeRow) {
+		ui.Text(path.Base(n.Path)).Style(s.NoWrap(true))
+	},
+).Select(chosen).Expanded(open).
+	RowLabel(func(n *Node) string { return path.Base(n.Path) }).
+	Label("Files")
 ```
 
-Nil children, or a nil open, makes a leaf.
+- `roots` is a slice, or a signal, memo, or function returning the top-level
+  items.
+- `key` returns a unique comparable key for each item.
+- `children` returns an item's children, or `nil` for a leaf.
+- `row` makes the content of each item's row after its indentation and
+  disclosure arrow. It receives the item and a `ui.TreeRow`.
+
+## TreeRow
+
+`ui.TreeRow` embeds `ui.ListRow` (`Index()`, `Selected()`, `Element()`) and
+adds:
+
+- `r.Depth()` — nesting depth, `0` for root items;
+- `r.Expanded()` — whether the item currently shows its children (a binding
+  reading it follows that item);
+- `r.HasChildren()` — whether the item has children;
+- `r.Toggle()` — expands or collapses the item;
+- `r.Arrow()` — in a `Prefix`, makes the box that expands and collapses the
+  item ([rows of your own](outline.md#rows-of-your-own)).
+
+## Expansion, selection, and scrolling
+
+- `Expanded(set)` binds the open items to a `*ui.Set[K]` (made with
+  `ui.NewSet`), so the app can read or change which branches are open. Without
+  it, the tree keeps an internal set of its own.
+- `Select(sel)` chooses one item by key (`*ui.Signal[K]`).
+- `SelectMany(set)` chooses several items by key (`*ui.Set[K]`).
+- `OnActivate(fn)` runs `fn(item)` on a double click or Enter.
+- `RowLabel(fn)` names items for type-ahead selection and assistive technology.
+- `RowHeight(h)` sets a fixed row height in DIPs, skipping per-row
+  measurement.
+- Because `*ui.TreeElement[T, K]` embeds `*ui.ListElement`, `ScrollTo`,
+  `ScrollBy`, and `Visible` work directly on it.
 
 ## Keyboard
 
-The tree is one stop of Tab, which goes to the item that had the focus
-last, or the one `Selected`. While an item has the keyboard focus, Up and
-Down move it to the items around, Home and End to the first and the last,
-Right opens the item or moves to its first child, and Left closes it or
-moves to its parent; right to left, Left opens and Right closes. Typing
-the first letters of an item moves to it, and the same letter again to the
-next item starting with it.
+A tree choosing items (`Select`, `SelectMany`) is one stop of Tab. While
+focused:
 
-A tree builds every item it shows. For trees of thousands of items, or
-with columns, use an [outline](outline.md), which builds only the rows in
-view.
+- **Up** and **Down** move the selection; **Home** and **End** jump to the
+  first and last visible items (plus **Page Up** and **Page Down** off macOS).
+- **Right** expands the chosen branch, or moves to its first child if already
+  open.
+- **Left** collapses the chosen branch if open, or moves to its parent;
+  collapsing a branch with the item chosen inside it chooses the branch.
+- With **Option** on macOS, **Shift** elsewhere, **Right** and **Left**
+  expand and collapse all inside the chosen branch.
+- **Enter** activates the chosen item (`OnActivate`).
+- Typing letters jumps to the matching item when `RowLabel` is set.
 
-## Without a look
+## Outlines
 
-`ui.TreeBase` is a tree without a look, for rows of your own, as a JSON
-viewer's: a `Root` column holding the items, each made by `Item`, whose
-`Row` you style and fill, and whose `Group` builds the items inside it, in
-a column below the row, while its `*bool` is true (a nil one makes a leaf).
-The tree has the keys and the focus of `Tree`'s, and `Depth` says how deep
-an item is, to indent its row by. A key given with `Context.Key` before
-`Item` keeps the focus on an item as items above it open and close.
+Option-click (Alt-click) on an arrow, and Right and Left with Option on
+macOS and Shift elsewhere, open and close all inside an item; `Indent` and
+`Prefix` change the start of the rows, and `ui.OutlineTable` shows a tree in a
+table's columns: see [Outline](outline.md).
 
-```go
-var node func(n *Node)
-tree := ui.TreeBase(c)
-tree.Root.Children(func() {
-	node = func(n *Node) {
-		c.Key(n.path)
-		item := tree.Item(n.open) // nil for a leaf
-		row := item.Row.Gap(4).Padding(3, 8).PaddingStart(8 + 16*float32(item.Depth())).Radius(6)
-		if app.chosen == n.path {
-			row.Background(t.Surface)
-		}
-		if row.Clicked() {
-			app.chosen = n.path
-		}
-		row.Children(func() {
-			if n.open != nil {
-				arrow := ui.Icon(c, chevron).Size(16, 16)
-				if *n.open {
-					arrow.Rotate(90)
-				}
-				if arrow.Clicked() {
-					*n.open = !*n.open
-				}
-			}
-			ui.Text(c, n.key).FontWeight(500)
-			ui.Text(c, n.value).TextColor(t.TextMuted)
-		})
-		item.Group(func() {
-			for _, kid := range n.children {
-				node(kid)
-			}
-		}) // nil while closed; style it, as with a line along it
-	}
-	for _, n := range app.roots {
-		node(n)
-	}
-})
-```
+## Headless
 
-`Tree` is `TreeBase` with the theme's look. `TreeBase` builds every item
-that shows; for trees of thousands of items, use an
-[outline](outline.md#rows-of-your-own) with a `Prefix` of your own. See
-[custom widgets](custom-widgets.md).
+`ui.TreeBase` takes the same arguments as `Tree` and has its keys, choice
+and roles, without the look, the indentation or the arrow: `row` makes
+the whole row, from the `TreeRow`'s `Depth`, `HasChildren`, `Expanded`
+and `Toggle`.
 
 ## Accessibility
 
-Assistive technology sees a tree of items, each with its level, open or
-closed when it has children, and which of the items shown it is, as an
-outline's rows; it opens and closes them as the arrows do.
+Assistive technology sees a tree (`RoleTree`) of tree items (`RoleTreeItem`),
+each reporting its level (`Depth + 1`), position among siblings, sibling count,
+and expandable/expanded state.

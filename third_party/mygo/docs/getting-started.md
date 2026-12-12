@@ -11,20 +11,20 @@ Install [Go](https://go.dev/dl/) 1.27 or later. A project with a web
 frontend also needs [Bun](https://bun.sh), which runs its tools, and apps
 with web pages need the system's webview:
 
-- on Linux, GTK 3 and WebKitGTK 4.1, e.g.
-  `sudo apt install libwebkit2gtk-4.1-0` on Debian and Ubuntu;
+- on Linux, GTK 4.14 or later and WebKitGTK 6.0, e.g.
+  `sudo apt install libwebkitgtk-6.0-4` on Debian and Ubuntu;
 - on Windows 10, the
   [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/),
   which Windows 11 includes.
 
 Native UI needs nothing more: Go builds the app, and it runs on what the
-system has (GTK 3 on Linux).
+system has (GTK 4 on Linux, and Vulkan where a driver has it).
 
 The `mygo` command line tool creates, runs and packages apps. It is a Go
 program, which Go runs without installing it:
 
 ```sh
-go run github.com/egoist/mygo/cmd/mygo@latest init my-app
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.12 init my-app
 ```
 
 Projects with a web frontend also depend on it through npm, as the
@@ -37,7 +37,7 @@ bunx mygo-cli init my-app      # or: npx mygo-cli init my-app
 You can also install the CLI with Go, which puts `mygo` on your `PATH`:
 
 ```sh
-go install github.com/egoist/mygo/cmd/mygo@latest
+go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.12
 mygo init my-app
 ```
 
@@ -89,7 +89,7 @@ my-app/
 The module has the CLI as a
 [tool](https://go.dev/doc/modules/managing-dependencies#tools): `go tool
 mygo` runs it at the version `go.mod` pins, which
-`go get -tool github.com/egoist/mygo/cmd/mygo@latest` updates with MyGo.
+`go get -tool github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.12` updates with MyGo.
 
 ## Develop
 
@@ -159,17 +159,25 @@ can take and return, errors, events and security.
 ### From native UI
 
 Native UI is Go, so it calls your code directly, with no bindings. The view
-is a function of your app's state that MyGo calls to build each frame; it
-asks its elements what happened since the last one:
+is a function that makes the window's elements once, as it opens. The app's
+state lives in signals: handlers change them, and the elements that show
+them change as they do:
 
 ```go
-func (a *app) view(c *ui.Context) {
-	ui.Column(c).Fill().Center().Gap(16).Children(func() {
-		ui.TextInput(c, &a.name).Placeholder("Your name").Width(240)
-		if ui.PrimaryButton(c, "Greet").Clicked() {
-			a.greeting = greet(a.name) // your Go code
-		}
-		ui.Text(c, a.greeting)
+type app struct {
+	name     *ui.Signal[string]
+	greeting *ui.Signal[string]
+}
+
+var page = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(16))
+
+func (a *app) view() {
+	ui.Column().Style(page).Children(func() {
+		ui.TextInput(a.name).Placeholder("Your name").Style(s.Width(240))
+		ui.PrimaryButton("Greet").OnClick(func() {
+			a.greeting.Set(greet(a.name.Peek())) // your Go code
+		})
+		ui.Text(a.greeting)
 	})
 }
 ```
@@ -223,14 +231,14 @@ The apps run where they are, but to ship them to users, sign them: see
     bar, its material picked in it), `examples/effort-slider` (a web
     demo's animated slider redrawn: letters blurring in, a burst of
     pixels, a shaking card), `examples/confetti` (canvas-confetti's
-    demos, every piece flying on poses that only paint), `examples/wind`
+    demos, every piece flying in one drawing a frame loop repaints), `examples/wind`
     (the glyph texture behind the Claude app's Code tab: characters lit by
     a passing wind, ripples from clicks, drawn by two shaders written in
     Go), `examples/blackhole` (a black hole whose light a shader traces
     through its gravity: the lensed accretion disk, Doppler beaming and an
     Einstein ring of stars, in three passes with bloom), `examples/chat-glow`
     (an assistant lit as Apple Intelligence: the window's edges glowing
-    while it thinks, borders of conic gradients blurred, and a glowing
+    while it thinks, conic gradients blurred by a shader, and a glowing
     field, shimmering text and an orb, shaders), `examples/timeline`
     (an intro on one playhead: a card sliding in, its title and rows
     following it, with play, pause, reverse and restart) and

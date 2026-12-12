@@ -21,9 +21,10 @@ func configureGPUEnvironment() {
 }
 
 func configureGPUEnvironmentAt(root string) {
-	if hasNVIDIAGPU(root) {
-		_ = os.Setenv(nvidiaThreadOptimEnv, nvidiaThreadOptimDisable)
+	if !hasNVIDIAGPU(root) {
+		return
 	}
+	_ = os.Setenv(nvidiaThreadOptimEnv, nvidiaThreadOptimDisable)
 }
 
 // hasNVIDIAGPU 通过 PCI vendor id 检测 NVIDIA 显示/3D 控制器，不启动

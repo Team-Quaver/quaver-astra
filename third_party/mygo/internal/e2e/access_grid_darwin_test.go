@@ -3,13 +3,14 @@
 package e2e
 
 import (
-	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/darwin"
+	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,26 +24,11 @@ import (
 // in the column after those.
 func TestAccessGrid(t *testing.T) {
 	var frames atomic.Int32
-	cell := func(c *ui.Context, name string) ui.Element {
-		return ui.Box(c).Role(ui.RoleCell).Label(name).Padding(2).Children(func() { ui.Text(c, name) })
-	}
-	view := func(c *ui.Context) {
-		frames.Add(1)
-		ui.Column(c).Fill().Padding(20).Gap(10).Children(func() {
-			ui.Column(c).Role(ui.RoleGrid).Label("Sheet").RowCount(10001).ColumnCount(3).Multiselectable(true).Children(func() {
-				for r := 4120; r < 4122; r++ {
-					ui.Row(c).Role(ui.RoleRow).RowIndex(r + 1).Selected(r == 4121).Children(func() {
-						cell(c, fmt.Sprintf("A%d", r))
-						cell(c, fmt.Sprintf("C%d", r)).ColumnIndex(3)
-					})
-				}
-				ui.Row(c).Role(ui.RoleRow).RowIndex(10001).Children(func() {
-					cell(c, "Total").ColumnSpan(2)
-					cell(c, "Sum")
-				})
-			})
-			ui.Column(c).Role(ui.RoleTreeGrid).Label("Outline").Children(func() {
-				ui.Row(c).Role(ui.RoleRow).Level(1).Children(func() { cell(c, "src") })
+	view := func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(10)).Draw(countFrames(&frames)).Children(func() {
+			spreadsheet()
+			ui.Column().Role(platform.RoleTreeGrid).Label("Outline").Children(func() {
+				gridRow("src", func(n *platform.AccessNode) { n.Level = 1 }, func() { gridCell("src", nil) })
 			})
 		})
 	}

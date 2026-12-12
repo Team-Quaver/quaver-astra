@@ -1,41 +1,37 @@
-//go:build linux && !android && (amd64 || arm64) && !android
+//go:build linux && !android && (amd64 || arm64)
 
 package ui
 
 import (
-	"github.com/egoist/mygo/internal/gpu/gl"
+	"errors"
+
+	"github.com/egoist/mygo/internal/gpu/vulkan"
 	"github.com/egoist/mygo/internal/platform"
-	"github.com/egoist/mygo/internal/scene"
 )
 
-// newGPURenderer returns an OpenGL renderer for a surface drawing in a
-// GtkGLArea's render signal. Surfaces draw in memory where OpenGL does
-// not run on a GPU, which the backend tells.
+// Making the device takes tens of milliseconds, which the first frame
+// of a window then does not wait out.
+func init() {
+	prepareGPU = func(s platform.Surface, ready func()) bool {
+		var p platform.DMABUFPresenter
+		if s != nil {
+			p = s.Native().DMABUF
+		}
+		return vulkan.Prepare(p, ready)
+	}
+}
+
+// newGPURenderer returns a Vulkan renderer for a surface showing frames
+// as DMA-BUFs (GTK 4's), which draws them into memory the surface shows
+// where GTK takes none of the device's. Surfaces draw on the CPU where
+// they show no DMA-BUF, or Vulkan has no device on a GPU.
 func newGPURenderer(n platform.SurfaceNative) (gpuRenderer, error) {
-	if n.GLArea == 0 {
+	if n.DMABUF == nil {
 		return nil, nil
 	}
-	// The renderer reads the version of the context current.
-	gl.MakeAreaCurrent(n.GLArea)
-	r, err := gl.New()
-	if err != nil {
-		return nil, err
+	r, err := vulkan.New(n.DMABUF)
+	if errors.Is(err, vulkan.ErrNoGPU) {
+		return nil, nil
 	}
-	// GTK keeps what the area's framebuffer holds from render to render,
-	// but as it allocates the area (SurfaceResize, see invalidator).
-	r.Partial = true
-	return &areaRenderer{Renderer: r, area: n.GLArea}, nil
-}
-
-// areaRenderer draws into a GtkGLArea with the area's context current: the
-// frame, as a window a button's action creates or hides, may have left
-// another current, or none, since GTK made it current (gl.MakeAreaCurrent).
-type areaRenderer struct {
-	*gl.Renderer
-	area uintptr
-}
-
-func (r *areaRenderer) Render(s *scene.Scene) error {
-	gl.MakeAreaCurrent(r.area)
-	return r.Renderer.Render(s)
+	return r, err
 }

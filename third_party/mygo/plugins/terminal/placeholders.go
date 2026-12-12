@@ -143,9 +143,9 @@ func holderRegion(h holderRun, vi virtualImage, cw, ch int) (src, dst ui.Rect, o
 
 // drawHolders draws what placeholder cells show of the virtual
 // placements of a layer, within grid.
-func (v *view) drawHolders(p *ui.Painter, layer int, ox, oy float32, grid ui.Rect) {
+func (v *view) drawHolders(p *ui.Painter, layer int, ox, oy float32, y int, grid ui.Rect) {
 	s := v.scale
-	for y := range v.lines {
+	{
 		for _, h := range v.lines[y].holders {
 			vi, ok := v.virtualFor(h.image, h.placement)
 			if !ok || vi.layer != layer {
@@ -158,7 +158,7 @@ func (v *view) drawHolders(p *ui.Painter, layer int, ox, oy float32, grid ui.Rec
 			dst.X = ox + (float32(h.x*v.cellW)+dst.X)/s
 			dst.Y = oy + (float32(y*v.cellH)+dst.Y)/s
 			dst.W, dst.H = dst.W/s, dst.H/s
-			p.Clip(grid, 0, func() { p.ImageRegion(vi.bmp, src, dst, ui.ImageOptions{}) })
+			p.Clip(grid, 0, func() { p.ImageRegion(vi.bmp, src, dst) })
 		}
 	}
 }

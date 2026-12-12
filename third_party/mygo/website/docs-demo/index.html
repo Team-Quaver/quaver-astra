@@ -60,7 +60,16 @@
       const app = Object.hasOwn(files, params.get("app")) ? params.get("app") : ""
       const go = new Go()
       go.argv = app ? [app] : ["docs-demo", params.get("demo") || ""]
-      WebAssembly.instantiateStreaming(fetch("/docs-demo/" + files[app]), go.importObject)
+      // The app's WebAssembly, which builds publish gzipped (docs-demo.ts):
+      // inflated here, unless a server already did, by its first bytes.
+      const load = async (url) => {
+        const res = await fetch(url)
+        if (!res.ok) throw new Error(res.status + " " + url)
+        const b = new Uint8Array(await res.arrayBuffer())
+        const body = b[0] === 0x1f && b[1] === 0x8b ? new Blob([b]).stream().pipeThrough(new DecompressionStream("gzip")) : b
+        return new Response(body, { headers: { "Content-Type": "application/wasm" } })
+      }
+      WebAssembly.instantiateStreaming(load("/docs-demo/" + files[app]), go.importObject)
         .then((r) => go.run(r.instance))
         .catch((e) => {
           const p = document.createElement("p")

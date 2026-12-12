@@ -216,6 +216,31 @@ func TestBuildDMG(t *testing.T) {
 	checkDMG(t, dmg, icns)
 }
 
+// TestBuildDMGInProject builds the disk image in a folder of the project,
+// not of the temporary directory, as "mygo build" does: macOS writes a
+// .fseventsd folder into a volume mounted in /Users, where repositories
+// are checked out, which the image must not keep (#3070).
+func TestBuildDMGInProject(t *testing.T) {
+	if runtime.GOOS != "darwin" || testing.Short() {
+		t.Skip("needs macOS")
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(wd, ".dmg-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	c, app, icns := dmgTestAppIn(t, dir)
+	dmg, err := buildDMG(c, app, filepath.Dir(app), runtime.GOARCH, buildOptions{sign: "-"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkDMG(t, dmg, icns)
+}
+
 // TestBuildDMGOnAPFS builds the disk image on APFS, where HFS+ fails, as
 // on macOS 26.7.1 (#1352).
 func TestBuildDMGOnAPFS(t *testing.T) {
@@ -288,10 +313,8 @@ func checkDMG(t *testing.T, dmg string, icns []byte) string {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	for _, want := range []string{".DS_Store", ".VolumeIcon.icns", "Applications", "DMG Test.app"} {
-		if !slices.Contains(names, want) {
-			t.Errorf("image lacks %s: %q", want, names)
-		}
+	if want := []string{".DS_Store", ".VolumeIcon.icns", "Applications", "DMG Test.app"}; !slices.Equal(names, want) {
+		t.Errorf("the image holds %q, want %q", names, want)
 	}
 	if target, _ := os.Readlink(filepath.Join(mnt, "Applications")); target != "/Applications" {
 		t.Errorf("Applications links to %q", target)
@@ -364,7 +387,11 @@ func dmgTestApp(t *testing.T) (*Config, string, []byte) {
 	if runtime.GOOS != "darwin" || testing.Short() {
 		t.Skip("needs macOS")
 	}
-	dir := t.TempDir()
+	return dmgTestAppIn(t, t.TempDir())
+}
+
+// dmgTestAppIn writes the app of dmgTestApp into dir.
+func dmgTestAppIn(t *testing.T, dir string) (*Config, string, []byte) {
 	c := &Config{Name: "DMG Test", Version: "1.2.3", root: dir}
 	c.applyDefaults()
 	bin := filepath.Join(dir, "exe")
@@ -400,6 +427,7 @@ func attachDMG(t *testing.T, dmg string) string {
 // TestFrontendOverlay compiles an app with the overlay that embeds its
 // frontendDist, which lives outside the app's package.
 func TestFrontendOverlay(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("compiles a program")
 	}
@@ -497,6 +525,7 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 // TestWindowsResources links the generated resources into Windows
 // executables and finds them in the .rsrc section.
 func TestWindowsResources(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("compiles programs")
 	}

@@ -18,17 +18,23 @@ func TestShortcutRepeatedGTK(t *testing.T) {
 	var mu sync.Mutex
 	var seen []bool
 	frames := make(chan struct{}, 1)
-	view := func(c *ui.Context) {
-		if c.Shortcut(0, ui.KeyUp) {
+	view := func() {
+		ui.Box().Style(fill).Focusable().OnKey(func(k ui.KeyEvent) bool {
+			if k.Key != ui.KeyUp || k.Mods != 0 {
+				return false
+			}
 			mu.Lock()
-			seen = append(seen, c.ShortcutRepeated())
+			seen = append(seen, k.Repeat)
 			mu.Unlock()
-		}
-		ui.Text(c, "hold Up")
-		select {
-		case frames <- struct{}{}:
-		default:
-		}
+			return true
+		}).Draw(func(*ui.Painter, ui.Rect) {
+			select {
+			case frames <- struct{}{}:
+			default:
+			}
+		}).Children(func() {
+			ui.Text("hold Up")
+		}).Focus()
 	}
 	w := newWindow(t, mygo.WindowOptions{Title: "Key repeat", Width: 300, Height: 200, Content: ui.View(view)})
 	<-frames

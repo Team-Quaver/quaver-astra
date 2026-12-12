@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/internal/fake"
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -41,9 +43,6 @@ func TestFitContentDIPs(t *testing.T) {
 	}
 }
 
-// The room of the scrollbars counts where the content needs them: a
-// vertical scrollbar where the content is taller than the window may be,
-// not while the window is only shorter than the content for a moment.
 func TestFitContentScrollbars(t *testing.T) {
 	f := &fitContent{max: platform.Size{Width: 300, Height: 200}}
 	for _, c := range []struct {
@@ -70,11 +69,79 @@ func TestFitContentScrollbars(t *testing.T) {
 	}
 }
 
-// fitLimitsEvent matches the page event of FitContent's limits.
 func fitLimitsEvent(minW, minH, maxW, maxH float64) func(m map[string]any) bool {
 	return func(m map[string]any) bool {
 		p, _ := m["p"].(map[string]any)
 		return m["n"] == "mygo:fit-content" && p["minWidth"] == minW && p["minHeight"] == minH && p["maxWidth"] == maxW && p["maxHeight"] == maxH
+	}
+}
+
+func TestWindowFitContent(t *testing.T) {
+	w, fw := testWindow(t, WindowOptions{X: 100, Y: 100, Width: 400, Height: 300, FitContent: true, MinHeight: 100, MaxWidth: 600})
+	if s := fw.Opts.UserScripts[0].Source; !strings.Contains(s, `"fit":{"minWidth":0,"minHeight":100,"maxWidth":600,"maxHeight":0}`) {
+		t.Errorf("the bridge's configuration has no limits: %s", s[strings.LastIndex(s, "})("):])
+	}
+	size := func(what string, width, height int) {
+		t.Helper()
+		if gw, gh := w.ContentSize(); gw != width || gh != height {
+			t.Errorf("%s: page area %dx%d, want %dx%d", what, gw, gh, width, height)
+		}
+	}
+	page(fw, `{"t":"content-size","w":250,"h":150}`)
+	size("the content's size", 250, 150)
+	if x, y := w.Position(); x != 100 || y != 100 {
+		t.Errorf("the window moved to %d,%d", x, y)
+	}
+
+	// The user resizes it: that holds until the content changes, in the
+	// dimension it changes in.
+	w.SetContentSize(320, 200)
+	page(fw, `{"t":"content-size","w":250,"h":150}`)
+	size("the same content after a resize", 320, 200)
+	page(fw, `{"t":"content-size","w":250,"h":180}`)
+	size("taller content", 320, 180)
+	page(fw, `{"t":"content-size","w":260,"h":180}`)
+	size("wider content", 260, 180)
+
+	// The user resizes it, and the content grows before the web view takes
+	// the size: the page shows a vertical scrollbar for a moment, which
+	// changes none of the content's width.
+	w.SetContentSize(400, 200)
+	page(fw, `{"t":"content-size","w":260,"h":220,"sw":17}`)
+	size("taller content right after a resize", 400, 220)
+	page(fw, `{"t":"content-size","w":260,"h":220}`)
+	size("the scrollbar gone", 400, 220)
+
+	// Its limits, and the fake display's work area (1440x875).
+	page(fw, `{"t":"content-size","w":900,"h":5000}`)
+	size("huge content", 600, 875)
+	page(fw, `{"t":"content-size","w":200,"h":10}`)
+	size("short content", 200, 100)
+
+	// Not while maximized.
+	w.Maximize()
+	page(fw, `{"t":"content-size","w":300,"h":300}`)
+	size("content of a maximized window", 200, 100)
+
+	// Without FitContent, the content's size changes nothing.
+	plain, pfw := testWindow(t, WindowOptions{Width: 400, Height: 300})
+	if strings.Contains(pfw.Opts.UserScripts[0].Source, `"fit"`) {
+		t.Error("limits in the bridge of a window that does not fit")
+	}
+	page(pfw, `{"t":"content-size","w":250,"h":150}`)
+	if gw, gh := plain.ContentSize(); gw != 400 || gh != 300 {
+		t.Errorf("a window without FitContent took its content's size: %dx%d", gw, gh)
+	}
+}
+
+func TestUserZoomChanged(t *testing.T) {
+	w, fw := testWindow(t, WindowOptions{FitContent: true, MinWidth: 100, MinHeight: 40, MaxWidth: 300, MaxHeight: 200, Page: PageOptions{ZoomControl: true}})
+	page(fw, `{"t":"dom-ready"}`)
+	fw.SetZoom(2)
+	onMain(fw.H.ZoomChanged)
+	received(t, fw, fitLimitsEvent(50, 20, 150, 100))
+	if z := w.Page().ZoomFactor(); z != 2 {
+		t.Errorf("ZoomFactor after the user zoomed = %v", z)
 	}
 }
 
@@ -135,7 +202,7 @@ func TestFlyoutFitContent(t *testing.T) {
 
 	// A flyout without FitContent does not fit; native UI fits without a
 	// bridge (TestFlyoutFitNativeContent).
-	native, nfw := testFlyout(t, FlyoutOptions{Parent: parent, FitContent: true, Content: ui.View(func(c *ui.Context) {})})
+	native, nfw := testFlyout(t, FlyoutOptions{Parent: parent, FitContent: true, Content: ui.View(func() {})})
 	plain, pfw := testFlyout(t, FlyoutOptions{Parent: parent})
 	onMain(func() {
 		if native.fit == nil || plain.fit != nil {
@@ -151,15 +218,57 @@ func TestFlyoutFitContent(t *testing.T) {
 	}
 }
 
+// fitView is the content of a flyout of native UI taking its content's
+// size: rows of boxes width wide, built anew as they change.
+func fitView(rows *ui.Signal[int], width *ui.Signal[float32], builds *int) func() {
+	return func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(10), style.Gap(5)).Children(func() {
+			ui.Dynamic(func() {
+				n, w := rows.Get(), width.Get()
+				if builds != nil {
+					*builds++
+				}
+				for range n {
+					ui.Box().Style(style.Width(w), style.Height(20), style.NoShrink(true))
+				}
+			})
+		})
+	}
+}
+
+// settleFit draws the frames the flyout asks for, as the display would,
+// and runs the resize each posts; a surface tells its content it resized,
+// which asks for the next frame. It returns the resizes.
+func settleFit(t *testing.T, fl *Window, s *fake.Surface) int {
+	t.Helper()
+	resizes := 0
+	for i := 0; ; i++ {
+		if i == 10 {
+			t.Fatal("the flyout keeps resizing")
+		}
+		before := fl.Bounds()
+		drew := false
+		onMain(func() { drew = s.Frame() })
+		onMain(func() {})
+		if b := fl.Bounds(); b.Width == before.Width && b.Height == before.Height {
+			if !drew {
+				return resizes
+			}
+			continue
+		}
+		resizes++
+		onMain(func() { s.Send(platform.SurfaceEvent{Kind: platform.SurfaceResize}) })
+	}
+}
+
 // A flyout of native UI with FitContent takes the size its content
 // measures, within its limits and the work area, and follows it as it
-// changes, placed against its anchor at each size: two frames, the first
-// laid out at the size the flyout has, the next at the size it took.
+// changes, placed against its anchor at each size.
 func TestFlyoutFitNativeContent(t *testing.T) {
 	// The fake display's work area is 1440x875 at 0,25: the anchor is 100
 	// DIPs above its bottom.
 	parent, _ := testWindow(t, WindowOptions{X: 100, Y: 600, Width: 400, Height: 300})
-	rows, width := 2, float32(100)
+	rows, width := ui.NewSignal(2), ui.NewSignal(float32(100))
 	fl, fw := testFlyout(t, FlyoutOptions{
 		Parent:     parent,
 		Anchor:     Rectangle{Y: 200},
@@ -170,39 +279,9 @@ func TestFlyoutFitNativeContent(t *testing.T) {
 		MinHeight:  40,
 		MaxWidth:   300,
 		MaxHeight:  250,
-		Content: ui.View(func(c *ui.Context) {
-			ui.Column(c).Fill().Padding(10).Gap(5).Children(func() {
-				for i := 0; i < rows; i++ {
-					ui.Box(c).Size(width, 20)
-				}
-			})
-		}),
+		Content:    ui.View(fitView(rows, width, nil)),
 	})
 	s := fw.FakeSurface()
-	resizes := 0
-	// settle draws the frames the flyout asks for, as the display would,
-	// and runs the resize each posts; a surface tells its content it
-	// resized, which asks for the next frame.
-	settle := func() {
-		t.Helper()
-		for i := 0; ; i++ {
-			if i == 10 {
-				t.Fatal("the flyout keeps resizing")
-			}
-			before := fl.Bounds()
-			drew := false
-			onMain(func() { drew = s.Frame() })
-			onMain(func() {})
-			if b := fl.Bounds(); b.Width == before.Width && b.Height == before.Height {
-				if !drew {
-					return
-				}
-				continue
-			}
-			resizes++
-			onMain(func() { s.Send(platform.SurfaceEvent{Kind: platform.SurfaceResize}) })
-		}
-	}
 	bounds := func(what string, x, y, w, h int) {
 		t.Helper()
 		if b := fl.Bounds(); b != (Rectangle{X: x, Y: y, Width: w, Height: h}) {
@@ -213,50 +292,47 @@ func TestFlyoutFitNativeContent(t *testing.T) {
 		t.Helper()
 		fl.Update(fn)
 		onMain(func() {})
-		settle()
+		settleFit(t, fl, s)
 	}
 	bounds("before its first frame, above the anchor", 100, 800-120, 150, 120)
-	settle()
-	bounds("its content's size, below the anchor", 100, 800, 120, 65)
-	if resizes != 1 {
+	if resizes := settleFit(t, fl, s); resizes != 1 {
 		t.Errorf("%d resizes for the first frame", resizes)
 	}
+	bounds("its content's size, below the anchor", 100, 800, 120, 65)
 
 	// It follows the content, flipping above the anchor where the work
 	// area has no room below.
-	update(func() { rows = 12 })
+	update(func() { rows.Set(12) })
 	bounds("taller, above the anchor", 100, 800-250, 120, 250) // 12 rows: 315 DIPs, the most 250
-	update(func() { rows, width = 1, 20 })
+	update(func() { rows.Set(1); width.Set(20) })
 	bounds("smaller, below again", 100, 800, 100, 40)
-	update(func() { width = 500 })
+	update(func() { width.Set(500) })
 	bounds("wider than the most", 100, 800, 300, 40)
 
 	// The same content resizes nothing, and a size SetSize gives holds
 	// until the content's changes.
-	resizes = 0
 	fl.Invalidate()
 	onMain(func() {})
-	settle()
-	if resizes != 0 {
+	if resizes := settleFit(t, fl, s); resizes != 0 {
 		t.Errorf("%d resizes for the same content", resizes)
 	}
 	fl.SetSize(220, 90)
 	fl.Invalidate()
 	onMain(func() {})
-	settle()
+	settleFit(t, fl, s)
 	bounds("the same content after SetSize", 100, 800, 220, 90)
-	update(func() { width = 180 })
+	update(func() { width.Set(180) })
 	bounds("other content after SetSize", 100, 800, 200, 40)
 
 	// Without limits, the work area bounds it.
 	free, ffw := testFlyout(t, FlyoutOptions{
 		Parent:     parent,
 		FitContent: true,
-		Content:    ui.View(func(c *ui.Context) { ui.Box(c).Size(2000, 2000) }),
+		Content: ui.View(func() {
+			ui.Box().Style(style.Width(2000), style.Height(2000), style.NoShrink(true))
+		}),
 	})
-	s = ffw.FakeSurface()
-	fl = free
-	settle()
+	settleFit(t, free, ffw.FakeSurface())
 	if b := free.Bounds(); b.Width != 1440 || b.Height != 875 {
 		t.Errorf("huge content: flyout %+v, want the work area's 1440x875", b)
 	}
@@ -268,7 +344,8 @@ func TestFlyoutFitNativeContent(t *testing.T) {
 // at with a resize after its first frame.
 func TestFlyoutFitNativeContentHidden(t *testing.T) {
 	parent, _ := testWindow(t, WindowOptions{X: 100, Y: 100, Width: 400, Height: 300})
-	rows, width, builds := 2, float32(100), 0
+	rows, width := ui.NewSignal(2), ui.NewSignal(float32(100))
+	builds := 0
 	fl, fw := testFlyout(t, FlyoutOptions{
 		Parent:     parent,
 		Anchor:     Rectangle{Y: 200},
@@ -278,39 +355,9 @@ func TestFlyoutFitNativeContentHidden(t *testing.T) {
 		MinWidth:   100,
 		MinHeight:  40,
 		Hidden:     true,
-		Content: ui.View(func(c *ui.Context) {
-			builds++
-			ui.Column(c).Fill().Padding(10).Gap(5).Children(func() {
-				for i := 0; i < rows; i++ {
-					ui.Box(c).Size(width, 20)
-				}
-			})
-		}),
+		Content:    ui.View(fitView(rows, width, &builds)),
 	})
 	s := fw.FakeSurface()
-	resizes := 0
-	// settle draws the frames the flyout asks for, as the display would
-	// while it shows, and runs the resizes they post.
-	settle := func() {
-		t.Helper()
-		for i := 0; ; i++ {
-			if i == 10 {
-				t.Fatal("the flyout keeps resizing")
-			}
-			before := fl.Bounds()
-			drew := false
-			onMain(func() { drew = s.Frame() })
-			onMain(func() {})
-			if b := fl.Bounds(); b.Width == before.Width && b.Height == before.Height {
-				if !drew {
-					return
-				}
-				continue
-			}
-			resizes++
-			onMain(func() { s.Send(platform.SurfaceEvent{Kind: platform.SurfaceResize}) })
-		}
-	}
 	// The size the platform has the flyout at as it shows it.
 	var shown platform.Size
 	fl.OnShow(func() {
@@ -319,39 +366,37 @@ func TestFlyoutFitNativeContentHidden(t *testing.T) {
 	})
 	show := func(what string, showFn func(), w, h int) {
 		t.Helper()
-		resizes = 0
 		showFn()
 		if want := (platform.Size{Width: w, Height: h}); shown != want {
 			t.Errorf("%s: shown at %v, want %v", what, shown, want)
 		}
-		settle()
+		resizes := settleFit(t, fl, s)
 		if b := fl.Bounds(); b.Width != w || b.Height != h || resizes != 0 {
 			t.Errorf("%s: %+v after %d resizes once shown, want %dx%d after none", what, b, resizes, w, h)
 		}
 	}
 
 	// Its first frame draws while hidden, which makes it ready to show.
-	settle()
+	settleFit(t, fl, s)
 	if b := fl.Bounds(); b.Width != 120 || b.Height != 65 {
 		t.Fatalf("hidden, after its first frame: %+v, want 120x65", b)
 	}
 	// Changed while hidden, before its first Show: 4 rows.
-	fl.Update(func() { rows = 4 })
+	fl.Update(func() { rows.Set(4) })
 	onMain(func() {})
 	show("changed before its first Show", fl.Show, 120, 115)
 
 	// Shown, hidden, changed and shown again.
 	fl.Hide()
-	fl.Update(func() { rows, width = 1, 20 })
+	fl.Update(func() { rows.Set(1); width.Set(20) })
 	onMain(func() {})
 	show("changed while hidden", fl.ShowInactive, 100, 40)
 
-	// Changed on the main thread, with Invalidate, and shown at once.
+	// Changed on the main thread and shown at once.
 	fl.Hide()
-	show("invalidated and shown at once", func() {
+	show("changed and shown at once", func() {
 		onMain(func() {
-			rows = 3
-			fl.Invalidate()
+			rows.Set(3)
 			fl.Show()
 		})
 	}, 100, 90)
@@ -365,78 +410,4 @@ func TestFlyoutFitNativeContentHidden(t *testing.T) {
 			t.Errorf("%d builds as a flyout shows again unchanged", builds-n)
 		}
 	}, 100, 90)
-}
-
-// A window with FitContent sizes its page area to its content, in the
-// dimension it changes in, within its limits and the work area.
-func TestWindowFitContent(t *testing.T) {
-	w, fw := testWindow(t, WindowOptions{X: 100, Y: 100, Width: 400, Height: 300, FitContent: true, MinHeight: 100, MaxWidth: 600})
-	if s := fw.Opts.UserScripts[0].Source; !strings.Contains(s, `"fit":{"minWidth":0,"minHeight":100,"maxWidth":600,"maxHeight":0}`) {
-		t.Errorf("the bridge's configuration has no limits: %s", s[strings.LastIndex(s, "})("):])
-	}
-	size := func(what string, width, height int) {
-		t.Helper()
-		if gw, gh := w.ContentSize(); gw != width || gh != height {
-			t.Errorf("%s: page area %dx%d, want %dx%d", what, gw, gh, width, height)
-		}
-	}
-	page(fw, `{"t":"content-size","w":250,"h":150}`)
-	size("the content's size", 250, 150)
-	if x, y := w.Position(); x != 100 || y != 100 {
-		t.Errorf("the window moved to %d,%d", x, y)
-	}
-
-	// The user resizes it: that holds until the content changes, in the
-	// dimension it changes in.
-	w.SetContentSize(320, 200)
-	page(fw, `{"t":"content-size","w":250,"h":150}`)
-	size("the same content after a resize", 320, 200)
-	page(fw, `{"t":"content-size","w":250,"h":180}`)
-	size("taller content", 320, 180)
-	page(fw, `{"t":"content-size","w":260,"h":180}`)
-	size("wider content", 260, 180)
-
-	// The user resizes it, and the content grows before the web view takes
-	// the size: the page shows a vertical scrollbar for a moment, which
-	// changes none of the content's width.
-	w.SetContentSize(400, 200)
-	page(fw, `{"t":"content-size","w":260,"h":220,"sw":17}`)
-	size("taller content right after a resize", 400, 220)
-	page(fw, `{"t":"content-size","w":260,"h":220}`)
-	size("the scrollbar gone", 400, 220)
-
-	// Its limits, and the fake display's work area (1440x875).
-	page(fw, `{"t":"content-size","w":900,"h":5000}`)
-	size("huge content", 600, 875)
-	page(fw, `{"t":"content-size","w":200,"h":10}`)
-	size("short content", 200, 100)
-
-	// Not while maximized.
-	w.Maximize()
-	page(fw, `{"t":"content-size","w":300,"h":300}`)
-	size("content of a maximized window", 200, 100)
-
-	// Without FitContent, the content's size changes nothing.
-	plain, pfw := testWindow(t, WindowOptions{Width: 400, Height: 300})
-	if strings.Contains(pfw.Opts.UserScripts[0].Source, `"fit"`) {
-		t.Error("limits in the bridge of a window that does not fit")
-	}
-	page(pfw, `{"t":"content-size","w":250,"h":150}`)
-	if gw, gh := plain.ContentSize(); gw != 400 || gh != 300 {
-		t.Errorf("a window without FitContent took its content's size: %dx%d", gw, gh)
-	}
-}
-
-// A zoom the backend reports, as the user's Ctrl+wheel on Windows
-// (ZoomControl), changes the CSS pixels of FitContent's limits as
-// SetZoomFactor's does.
-func TestUserZoomChanged(t *testing.T) {
-	w, fw := testWindow(t, WindowOptions{FitContent: true, MinWidth: 100, MinHeight: 40, MaxWidth: 300, MaxHeight: 200, Page: PageOptions{ZoomControl: true}})
-	page(fw, `{"t":"dom-ready"}`)
-	fw.SetZoom(2)
-	onMain(fw.H.ZoomChanged)
-	received(t, fw, fitLimitsEvent(50, 20, 150, 100))
-	if z := w.Page().ZoomFactor(); z != 2 {
-		t.Errorf("ZoomFactor after the user zoomed = %v", z)
-	}
 }

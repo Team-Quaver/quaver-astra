@@ -192,3 +192,39 @@ func BenchmarkTransformed(b *testing.B) {
 		})
 	}
 }
+
+// A turned glyph draws the same pixels wherever its mask is in the atlas:
+// a frame's pixels do not depend on what was drawn before it.
+func TestTransformedGlyphsWhereverInTheAtlas(t *testing.T) {
+	const w, h = 12, 13
+	atlas := &scene.Atlas{BPP: 1, W: 1024, H: 64, Pix: make([]byte, 1024*64)}
+	places := [][2]int{{0, 0}, {105, 20}, {359, 0}, {743, 20}, {1012, 51}}
+	for _, at := range places {
+		for y := range h {
+			for x := range w {
+				atlas.Pix[(at[1]+y)*atlas.W+at[0]+x] = byte((x*37 + y*91) % 256)
+			}
+		}
+	}
+	draw := func(at [2]int, degrees float32) *Image {
+		s := &scene.Scene{Width: 64, Height: 64, Clear: scene.Color{R: 255, G: 255, B: 255, A: 255}, MaskAtlas: atlas}
+		s.Glyphs = []scene.Glyph{{X: 26, Y: 25, W: w, H: h, U: uint16(at[0]), V: uint16(at[1]), UW: w, VH: h, Color: scene.Color{R: 37, G: 99, B: 235, A: 255}}}
+		s.Ops = []scene.Op{{Kind: scene.OpGlyphs, Start: 0, End: 1, Transform: scene.Translation(32, 32).Mul(scene.Rotation(degrees)).Mul(scene.Translation(-32, -32))}}
+		img := NewImage(s.Width, s.Height)
+		Render(img, s)
+		return img
+	}
+	for degrees := float32(10); degrees < 90; degrees += 10 {
+		want := draw(places[0], degrees)
+		for _, at := range places[1:] {
+			got := draw(at, degrees)
+			for y := range 64 {
+				for x := range 64 {
+					if g, w := pixel(got, x, y), pixel(want, x, y); g != w {
+						t.Fatalf("turned by %v° with the mask at %v, pixel (%d, %d) is %v, and %v with it at %v", degrees, at, x, y, g, w, places[0])
+					}
+				}
+			}
+		}
+	}
+}

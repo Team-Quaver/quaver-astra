@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -55,7 +56,7 @@ func TestClicks(t *testing.T) {
 	tt := ui.NewTester(s.view, windowW, windowH)
 
 	for i := range 3 {
-		tt.ClickAt(100+float32(i)*50, 120)
+		tt.ClickAt(ui.Point{X: 100 + float32(i)*50, Y: 120})
 	}
 	taps := s.tex.hand.taps
 	if len(taps) != 3 || taps[0].x != 100 || taps[0].y != 120 {
@@ -117,9 +118,9 @@ func stillTexture(soft, click bool) *texture {
 // interpreted, and returns how many pixels show the plain ink and how many
 // the ripples' tint.
 func render(tex *texture) (plain, tinted int) {
-	img := ui.Render(func(c *ui.Context) {
-		c.Root().Background(ui.Hex("#ffffff"))
-		ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) { tex.draw(p, r, false) })
+	img := ui.Render(func() {
+		ui.Current().Root().Style(s.Background(s.RGB(255, 255, 255)))
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) { tex.draw(p, r, false) })
 	}, 300, 200, 1)
 	for i := 0; i < len(img.Pix); i += 4 {
 		r, g, b := int(img.Pix[i]), int(img.Pix[i+1]), int(img.Pix[i+2])
@@ -169,5 +170,36 @@ func TestStillWhileCalm(t *testing.T) {
 	tex.still = false
 	if plain, _ := render(tex); plain != 0 {
 		t.Errorf("%d pixels drawn once moving again, settled, want none", plain)
+	}
+}
+
+// The texture moves on at its own pace, a frame every frameTime, through
+// timers rather than the display's frames: each paints its drawing anew
+// and nothing else, and none reads a signal untracked.
+func TestPace(t *testing.T) {
+	a := newApp(7)
+	a.tex.soft = true
+	a.tex.atlases[atlasKey{7, 1}] = newAtlas(7, 1)
+	tt := ui.NewTester(a.view, windowW, windowH)
+	if a.tex.windValues == nil {
+		t.Fatal("the texture drew no frame")
+	}
+	if tt.FrameRequested() {
+		t.Fatal("the texture asks for every frame")
+	}
+	drawn := a.tex.rendered
+	before := tt.Stats()
+	tt.Advance(frameTime)
+	d := tt.Stats()
+	if !a.tex.rendered.After(drawn) {
+		t.Fatal("no frame after frameTime")
+	}
+	// The pane, and the root on the way to it.
+	if d.Painted-before.Painted > 2 || d.Measured != before.Measured || d.Bindings != before.Bindings {
+		t.Errorf("a frame of the texture painted %d, measured %d and ran %d bindings",
+			d.Painted-before.Painted, d.Measured-before.Measured, d.Bindings-before.Bindings)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
 	}
 }

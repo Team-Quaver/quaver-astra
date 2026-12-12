@@ -20,6 +20,9 @@ import (
 // ~/.local/bin (never over a file it did not make), and
 // registers its desktop entry and file types (writeLinuxDesktop) with the
 // paths of the install, as updates do again (update.RefreshDesktopEntry).
+// It installs nothing on a system whose GTK 4 is older than 4.14, the
+// first MyGo runs on, or that has GTK 3 and no GTK 4, where the app would
+// not open, and says which GTK is there and what to do.
 // It warns when WebKitGTK is missing, with the command that installs it,
 // unless the app shows no web page (linux.webview false). It installs the
 // archive it is given, else the one of its version next to it, else, with
@@ -259,6 +262,8 @@ linux() {
 	staging="$HOME/.local/.$name.app.install"
 	trap 'rm -rf "$work" "$staging"' EXIT
 	trap 'exit 1' HUP INT TERM
+	# Before anything is downloaded or put in place.
+	check_gtk
 
 	archive="${1:-}"
 	if [ -z "$archive" ] && [ -f "$0" ] && [ -f "$(dirname -- "$0")/$name-$version-$target.tar.gz" ]; then
@@ -376,7 +381,7 @@ latest_tag() {
 		tag="$(awk -v prefix="$tag_prefix" '
 			/^"tag_name"/ { sub(/^"tag_name": *"/, ""); sub(/"$/, ""); tag = $0; draft = 0; next }
 			/^"draft"/ { draft = /true$/; next }
-			/^"prerelease"/ { if (!draft && /false$/ && index(tag, prefix) == 1) { print tag; exit } }
+			/^"prerelease"/ { if (!draft && /false$/ && index(tag, prefix) == 1 && substr(tag, length(prefix) + 1) ~ /^[0-9]/) { print tag; exit } }
 		' "$work/fields")"
 		if [ -n "$tag" ]; then
 			echo "$tag"
@@ -495,6 +500,9 @@ macos_uninstall() {
 	fi
 	quit_app
 	rm -rf "$app" || fail "could not remove $app"
+	# The version an update replaced waits beside the bundle until the new
+	# one has started well.
+	rm -rf "$dir/.$bundle.previous" "$dir/.$bundle.previous".* 2>/dev/null || true
 	echo "Uninstalled $app_name. Its settings and data are still in place."
 }
 
@@ -675,16 +683,48 @@ EOF
 }
 {{- end}}
 
-# has_webkit fails when the system's library cache has no WebKitGTK, which
-# the app loads when it starts (4.1, else 4.0), with GTK, which it depends
-# on. It succeeds when it cannot tell, as without ldconfig (NixOS) or a
+# check_gtk fails when the system's library cache has a GTK 4 older than
+# 4.14, the first MyGo runs on, or GTK 3 and no GTK 4: the app would not
+# open, and says so only to a terminal. The version is in the name of the
+# file the library links to, as GTK's build names it: libgtk-4.so.1.1400.2
+# is GTK 4.14.2, and libgtk-4.so.1.1307.0 the development release 4.13.7
+# (its interface age is 0). It passes
+# when it cannot tell, as without ldconfig (NixOS) or a cache (musl), and
+# with no GTK at all: a server, where the app runs without a window.
+check_gtk() {
+	for ldconfig in "$(command -v ldconfig || true)" /sbin/ldconfig /usr/sbin/ldconfig; do
+		[ -n "$ldconfig" ] && [ -x "$ldconfig" ] || continue
+		"$ldconfig" -p >"$work/libs" 2>/dev/null || return 0
+		grep -qF libc.so.6 "$work/libs" || return 0
+		lib="$(sed -n 's/^[[:space:]]*libgtk-4\.so\.1 (.*) => //p' "$work/libs" | head -n 1)"
+		if [ -z "$lib" ]; then
+			grep -qF libgtk-3.so.0 "$work/libs" || return 0
+			fail "$app_name needs GTK 4.14 or later, and this system has no GTK 4: install it (libgtk-4-1 on Debian and Ubuntu, gtk4 on Fedora and Arch Linux), or upgrade the system where that is older than 4.14, then run this again"
+		fi
+		file="$(readlink -f "$lib" 2>/dev/null)" || return 0
+		gtk="${file##*/libgtk-4.so.1.}"
+		case "$gtk" in
+		*[!0-9.]* | *.*.* | .* | *. | "") return 0 ;;
+		*.*) ;;
+		*) return 0 ;;
+		esac
+		minor=$((${gtk%.*} / 100))
+		[ "$minor" -lt 14 ] || return 0
+		micro=$((${gtk%.*} % 100 + ${gtk#*.}))
+		fail "$app_name needs GTK 4.14 or later, and this system has GTK 4.$minor.$micro: upgrade the system to one with GTK 4.14 or later (such as Ubuntu 24.04, Debian 13 or Fedora 40), then run this again"
+	done
+	return 0
+}
+
+# has_webkit fails when the system's library cache has no WebKitGTK 6.0,
+# which the app loads to show web pages, with GTK 4, which it depends on. It succeeds when it cannot tell, as without ldconfig (NixOS) or a
 # cache (musl).
 has_webkit() {
 	for ldconfig in "$(command -v ldconfig || true)" /sbin/ldconfig /usr/sbin/ldconfig; do
 		[ -n "$ldconfig" ] && [ -x "$ldconfig" ] || continue
 		"$ldconfig" -p >"$work/libs" 2>/dev/null || return 0
 		grep -qF libc.so.6 "$work/libs" || return 0
-		grep -qF -e libwebkit2gtk-4.1.so.0 -e libwebkit2gtk-4.0.so.37 "$work/libs"
+		grep -qF libwebkitgtk-6.0.so.4 "$work/libs"
 		return
 	done
 	return 0
@@ -700,13 +740,13 @@ webkit_install_command() {
 	done
 	for id in $distro; do
 		case "$id" in
-		debian | ubuntu) echo "sudo apt install libwebkit2gtk-4.1-0" && return ;;
-		fedora) echo "sudo dnf install webkit2gtk4.1" && return ;;
-		arch) echo "sudo pacman -S webkit2gtk-4.1" && return ;;
-		opensuse* | suse) echo "sudo zypper install libwebkit2gtk-4_1-0" && return ;;
+		debian | ubuntu) echo "sudo apt install libwebkitgtk-6.0-4" && return ;;
+		fedora) echo "sudo dnf install webkitgtk6.0" && return ;;
+		arch) echo "sudo pacman -S webkitgtk-6.0" && return ;;
+		opensuse* | suse) echo "sudo zypper install libwebkitgtk-6_0-4" && return ;;
 		esac
 	done
-	echo "the package manager of your system (the library is libwebkit2gtk-4.1.so.0)"
+	echo "the package manager of your system (the library is libwebkitgtk-6.0.so.4)"
 }
 
 uninstall() {

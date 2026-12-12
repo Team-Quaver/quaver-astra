@@ -67,7 +67,6 @@ const (
 	audclntStreamFlagsAutoConvert = 0x80000000
 	audclntStreamFlagsSRCQuality  = 0x08000000
 	waitObject0                   = 0
-	windowsFrames                 = sampleRate / 100 // per write: 10 ms
 )
 
 // comCall calls method i of the COM interface obj. Pointers converted to
@@ -138,26 +137,26 @@ func defaultID(enumerator uintptr) (string, error) {
 	return syscall.UTF16ToString(unsafe.Slice(p, n)), nil
 }
 
-func openDevice(ahead time.Duration) (device, int, error) {
+func openDevice(ahead time.Duration, rate int) (device, int, int, error) {
 	if !comInitialized {
 		// COM is initialized per thread: run's goroutine keeps this one.
 		runtime.LockOSThread()
 		// S_FALSE, already initialized, succeeds as well.
 		if hr, _, _ := procCoInitializeEx.Call(0, coinitMultithreaded); failed(hr) {
 			runtime.UnlockOSThread()
-			return nil, 0, hresult("CoInitializeEx", hr)
+			return nil, 0, 0, hresult("CoInitializeEx", hr)
 		}
 		comInitialized = true
 	}
 	d := &wasapiDevice{}
-	if err := d.open(ahead); err != nil {
+	if err := d.open(ahead, rate); err != nil {
 		d.close()
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
-	return d, windowsFrames, nil
+	return d, max(2, rate/100), rate, nil
 }
 
-func (d *wasapiDevice) open(ahead time.Duration) error {
+func (d *wasapiDevice) open(ahead time.Duration, rate int) error {
 	if hr, _, _ := procCoCreateInstance.Call(uintptr(unsafe.Pointer(&clsidMMDeviceEnumerator)), 0, clsctxAll,
 		uintptr(unsafe.Pointer(&iidIMMDeviceEnumerator)), uintptr(unsafe.Pointer(&d.enumerator))); failed(hr) {
 		return hresult("CoCreateInstance(MMDeviceEnumerator)", hr)
@@ -181,8 +180,8 @@ func (d *wasapiDevice) open(ahead time.Duration) error {
 	f := waveFormatExtensible{
 		formatTag:      waveFormatExtensibleTag,
 		channels:       channels,
-		samplesPerSec:  sampleRate,
-		avgBytesPerSec: sampleRate * channels * 4,
+		samplesPerSec:  uint32(rate),
+		avgBytesPerSec: uint32(rate * channels * 4),
 		blockAlign:     channels * 4,
 		bitsPerSample:  32,
 		size:           22,

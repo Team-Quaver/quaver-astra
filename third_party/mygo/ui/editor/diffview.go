@@ -5,7 +5,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/egoist/mygo/internal/l10n"
+	"github.com/egoist/mygo/internal/reactive"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -27,9 +28,17 @@ type DiffState struct {
 	// between the sides to change it, or moves it with the arrows once it
 	// has the keyboard focus, as ui.SplitPercent's divider, and the app
 	// keeps it to show the sides as the user left them. Each side keeps
-	// the room of its gutter and 12 columns of text, where the view is
-	// wide enough for both, and the share is kept for when it is again.
+	// the room of its gutter and 12 columns of text, or SideMin, where the
+	// view is wide enough for both, and the share is kept for when it is
+	// again.
 	SplitPercent float32
+	// SideMin is the least width of each side of a split view, in DIPs,
+	// as for the cards an app shows by a side's lines: the line between
+	// the sides stops there, as the user drags it and as the arrows move
+	// it, and its range, which assistive technology reads, ends there; a
+	// share past it shows there, and is kept. Under a side's own least
+	// room it changes nothing.
+	SideMin float32
 	// Editable lets the new text be edited where it shows, with all an
 	// editor does; the diff follows as it is typed. It also shows the empty
 	// line after each text's final newline, where typing adds a line,
@@ -48,6 +57,11 @@ type DiffState struct {
 	ContextLines    int
 	ExpansionLines  int
 	ExpandUnchanged bool
+	// Connectors widens the line between the sides of a split view into a
+	// column where a band joins each change on the old side to its place on
+	// the new one, as an IDE's diff does: each side is then as high as its
+	// own lines, without fillers, and the sides scroll together.
+	Connectors bool
 	// NoBackground leaves changed lines without their tint, and
 	// NoLineNumbers the gutter without numbers.
 	NoBackground  bool
@@ -69,21 +83,35 @@ type DiffState struct {
 	KeepScrollbars bool
 	NoScrollbars   bool
 	// Font, LineHeight, TabSize and Theme are those of State.
-	Font       ui.Font
+	Font       Font
 	LineHeight float32
 	TabSize    int
 	Theme      *Theme
 	// Bindings add key bindings to the editors of the sides.
 	Bindings []Binding
+	// MultiCursorModifier is State's MultiCursorModifier, applied to both
+	// sides.
+	MultiCursorModifier ui.Modifiers
 	// HunkActions shows Revert and Keep on the change under the pointer,
 	// or the caret's, which put the old lines back in New, or make the
 	// new lines Old's, as an agent's changes are reviewed.
 	HunkActions bool
+	// LineActions show what RenderLineActions makes at the right edge of
+	// the row of a line of a side, as the buttons a merge tool puts on a
+	// conflict marker: they take no room of their own and follow the line
+	// as the sides scroll, edit and rewrap, the old side's on its rows of
+	// a unified view too. RenderLineActions is given the element placed
+	// there to fill, once as it comes into view: give an action another
+	// Key for another look.
+	LineActions       []DiffLineAction
+	RenderLineActions func(bar ui.Element, a DiffLineAction)
 	// LineSelection lets the numbers of lines be clicked and dragged to
 	// select lines, which OnLineSelection reports. A drag selects from the
 	// line pressed to the one under the pointer, on the side it started
 	// on, and scrolls the view while it is held above or below it;
-	// DraggingLines reports it.
+	// DraggingLines reports it. Clicking the number of the one line
+	// selected clears the selection, which OnLineSelection reports with
+	// the zero DiffLineRange; SelectedLines tells it from line 0 of Old.
 	LineSelection   bool
 	OnLineSelection func(DiffLineRange)
 	// OnGutterButton shows a + on the gutter of the line under the
@@ -92,9 +120,16 @@ type DiffState struct {
 	OnGutterButton func(DiffLineRange)
 	// Annotations show what RenderAnnotation builds under lines, as
 	// comments of a review, as high as each asks; the other side of a
-	// split view leaves the room empty.
+	// split view leaves the room empty. A non-nil DiffAnnotation.Key keeps
+	// the annotation's element when its line changes.
 	Annotations      []DiffAnnotation
-	RenderAnnotation func(c *ui.Context, a DiffAnnotation)
+	RenderAnnotation func(a DiffAnnotation)
+	// OnView runs as a frame lays the diff out with its view elsewhere
+	// than the last told: scrolled (ScrollY), resized (ViewportHeight),
+	// or the diff grown or shrunk (LineTop of a side's count of lines),
+	// as a minimap beside it follows it by painting again. It runs as the
+	// frame lays out, before it paints.
+	OnView func()
 
 	// RenderSeparator, RenderHunkActions and RenderGutterButton build the
 	// viewer's separators, the actions on a change and the gutter's
@@ -104,24 +139,35 @@ type DiffState struct {
 	// the part shows and does. A separator is as wide as the viewer, less
 	// the room of the scroll bar's track while the viewer scrolls, and 32
 	// DIPs high.
-	RenderSeparator    func(c *ui.Context, sep ui.Element, s *DiffSeparator)
-	RenderHunkActions  func(c *ui.Context, bar ui.Element, a *DiffHunkActions)
-	RenderGutterButton func(c *ui.Context, btn ui.Element, line DiffLineRange)
+	RenderSeparator    func(sep ui.Element, s *DiffSeparator)
+	RenderHunkActions  func(bar ui.Element, a *DiffHunkActions)
+	RenderGutterButton func(btn ui.Element, line DiffLineRange)
 	// RenderFindBar and RenderGoToLine build the bars of the sides'
 	// editors, as State's.
-	RenderFindBar  func(c *ui.Context, bar ui.Element, f *FindBar)
-	RenderGoToLine func(c *ui.Context, bar ui.Element, g *GoToLineBar)
+	RenderFindBar  func(bar ui.Element, f *FindBar)
+	RenderGoToLine func(bar ui.Element, g *GoToLineBar)
 
-	model   diffModel
-	eds     [2]editor // the old side's and the new side's
-	sides   [2]diffSide
-	oldView view // the old text, for its lines in a unified view
+	model diffModel
+	// changes is bumped as the changes found change, for the bindings
+	// reading them (Hunks, Stats, Comparing); changedKey is what it was
+	// bumped for.
+	changes    *reactive.Signal[uint64]
+	changedKey uint64
+	eds        [2]editor // the old side's and the new side's
+	sides      [2]diffSide
+	oldView    view // the old text, for its lines in a unified view
 	// deletedTops are, for each hunk, the tops of its deleted lines in a
 	// unified view from the top of their block, and the block's bottom
 	// last, as prepare placed them.
 	deletedTops [][]float64
 	scroll      sharedScroll
 	split       diffSplit
+	// bridge is the column of Connectors between the sides, bridged what
+	// it painted of, and bridgeOn whether it shows, which hides the line
+	// between the sides.
+	bridge   ui.Element
+	bridged  bridgeKey
+	bridgeOn *ui.Signal[bool]
 	// revealed are the unchanged lines expanded, in the old text, which
 	// edits of the new text leave where they are; revealedVer is the old
 	// text's version they are of.
@@ -131,6 +177,12 @@ type DiffState struct {
 	expandV     int
 	selected    DiffLineRange
 	hasSel      bool
+	// extraSel are further ranges painted as selected, beside the one the
+	// clicks and keys extend (SetExtraSelectedLines).
+	extraSel []DiffLineRange
+	// findMirrored says the old side's find was opened by syncFind, and
+	// syncingFind that syncFind runs.
+	findMirrored, syncingFind bool
 	// selAnchor is the line of selected a drag or Shift-click extends
 	// from: the one pressed, or the end Shift-click left in place.
 	selAnchor int
@@ -148,6 +200,36 @@ type DiffState struct {
 	// endMark marks a last line without a final newline, in the
 	// window's language (markEnds).
 	endMark string
+
+	// The retained view (diffmount.go): the window's context, the
+	// viewer's element and its size, the sides' elements, the line
+	// between them, and the elements over the lines, by what they show,
+	// with the pass that placed them last.
+	c             *ui.Context
+	root, divider ui.Element
+	grip, over    ui.Element
+	bars          [2]ui.Element
+	held          *ui.Signal[bool]
+	move          func(dx float32)
+	// told is the range and place of the divider assistive technology
+	// was last told (tellRange).
+	told    [3]float32
+	unwatch func()
+	// mounts counts the viewer's mounts: a cleanup leaves the viewer to
+	// a mount made after its own.
+	mounts        int
+	sideEls       [2]ui.Element
+	width, height float32
+	elems         map[string]*elemNode
+	owner         *reactive.Owner
+	partsPass     int
+	// pointerPart is the part the pointer is over (Revert and Keep, the gutter's
+	// button), which keeps the change or the line it shows for, as the
+	// pointer left the side for it.
+	pointerPart overPart
+	// viewed is the view OnView was last told of: ScrollY,
+	// ViewportHeight and the height of the whole diff.
+	viewed [3]float64
 }
 
 // DiffLayout is how a diff viewer lays out its two texts.
@@ -208,12 +290,24 @@ type DiffLineRange struct {
 
 // DiffAnnotation is room under a line of a side for what
 // RenderAnnotation builds there, Height DIPs high. Key identifies it
-// among the others.
+// among the others. A non-nil Key keeps the same mounted element when Line
+// changes, preserving what it holds, such as an input's caret. RenderAnnotation
+// is not called again for that move: the a it received is the annotation from
+// when the element was mounted, so content following the annotation's current
+// data reads it by Key.
 type DiffAnnotation struct {
 	Side   DiffSide
 	Line   int
 	Height float32
 	Key    any
+}
+
+// DiffLineAction is a place for what RenderLineActions makes on the line
+// Line, from 0, of a side. Key tells it from the others.
+type DiffLineAction struct {
+	Side DiffSide
+	Line int
+	Key  any
 }
 
 // DiffHunk is a change: the old lines OldStart to OldEnd, exclusive,
@@ -277,6 +371,7 @@ func (d *DiffState) ensure() {
 // Hunks returns the changes between the texts.
 func (d *DiffState) Hunks() []DiffHunk {
 	d.ensure()
+	d.track()
 	out := make([]DiffHunk, len(d.model.hunks))
 	for i, h := range d.model.hunks {
 		out[i] = DiffHunk{h.A0, h.A1, h.B0, h.B1}
@@ -284,23 +379,30 @@ func (d *DiffState) Hunks() []DiffHunk {
 	return out
 }
 
-// Stats returns how many lines the changes add and delete.
+// Stats returns how many lines the changes add and delete. Like Hunks
+// and Comparing, a binding reading it follows the changes as the viewer
+// finds them, and as the editors of its buffers edit them.
 func (d *DiffState) Stats() (added, deleted int) {
 	d.ensure()
+	d.track()
 	return d.model.stats()
 }
 
 // Comparing reports whether the texts are being compared off the main
 // thread, as large texts a window shows are: until they are, the viewer
-// shows them without changes, and Hunks and Stats have none. The window
-// draws again when the comparison is done.
+// shows the changes found before, moved with the edits of either text
+// since, and Hunks and Stats report those, or none when there were none
+// or they could not be moved. The window draws again when the
+// comparison is done.
 func (d *DiffState) Comparing() bool {
 	d.ensure()
+	d.track()
 	return d.model.comparing()
 }
 
 // Revert puts the old lines of hunk i back in New.
 func (d *DiffState) Revert(i int) {
+	defer d.update()
 	d.ensure()
 	d.model.revert(i)
 }
@@ -308,6 +410,7 @@ func (d *DiffState) Revert(i int) {
 // Accept makes the new lines of hunk i Old's, so it is no longer a
 // change.
 func (d *DiffState) Accept(i int) {
+	defer d.update()
 	d.ensure()
 	d.model.accept(i)
 }
@@ -315,11 +418,13 @@ func (d *DiffState) Accept(i int) {
 // ExpandAll shows every unchanged line; CollapseAll collapses them again
 // into separators.
 func (d *DiffState) ExpandAll() {
+	defer d.update()
 	d.ensure()
 	d.ExpandUnchanged = true
 }
 
 func (d *DiffState) CollapseAll() {
+	defer d.update()
 	d.ExpandUnchanged = false
 	d.revealed = nil
 	d.expandV++
@@ -343,17 +448,42 @@ func (d *DiffState) DraggingLines() bool {
 }
 
 // SetSelectedLines selects lines, as clicking their numbers does; ok
-// false clears the selection.
+// false clears the selection. It does not call OnLineSelection, which
+// reports the user's changes, not the app's own.
 func (d *DiffState) SetSelectedLines(r DiffLineRange, ok bool) {
+	defer d.update()
 	if r.End < r.Start {
 		r.Start, r.End = r.End, r.Start
 	}
 	d.selected, d.hasSel, d.selAnchor = r, ok, r.Start
 }
 
+// SetExtraSelectedLines paints further line ranges as selected, beside the
+// range SetSelectedLines holds. They only change how the lines look: clicks
+// and keys still extend the one range, which a caller that keeps several
+// independent selections uses as the latest. Pass nil to clear them.
+func (d *DiffState) SetExtraSelectedLines(ranges []DiffLineRange) {
+	d.extraSel = append(d.extraSel[:0:0], ranges...)
+	d.update()
+}
+
+// lineSelected reports whether a line of a side is painted as selected.
+func (d *DiffState) lineSelected(side DiffSide, line int) bool {
+	if d.hasSel && d.selected.Side == side && line >= d.selected.Start && line <= d.selected.End {
+		return true
+	}
+	for _, r := range d.extraSel {
+		if r.Side == side && line >= r.Start && line <= r.End {
+			return true
+		}
+	}
+	return false
+}
+
 // GoToHunk puts the caret of the active side (ActiveSide) at the start
 // of hunk i and scrolls it to the middle of the view.
 func (d *DiffState) GoToHunk(i int) {
+	defer d.update()
 	d.ensure()
 	if i < 0 || i >= len(d.model.hunks) {
 		return
@@ -374,6 +504,7 @@ func (d *DiffState) GoToHunk(i int) {
 // viewer is next built, so that its caret shows, as after GoToHunk from
 // a button.
 func (d *DiffState) Focus() {
+	defer d.update()
 	d.editorOf(d.ActiveSide()).refocus = true
 }
 
@@ -386,6 +517,7 @@ func (d *DiffState) Focus() {
 func (d *DiffState) ScrollY() float64 { return d.eds[1].scrollY }
 
 func (d *DiffState) SetScrollY(y float64) {
+	defer d.update()
 	ed := d.editorOf(DiffNew)
 	// The position asked for stands, as State.SetScrollY's does, though
 	// the sides are there already or not laid out yet.
@@ -508,6 +640,7 @@ func (d *DiffState) deletedTop(line int) float64 {
 // its key would, and reports whether it did something: Find opens its
 // find bar, as an app's menu item does.
 func (d *DiffState) Run(cmd Command) bool {
+	defer d.update()
 	ed := d.editorOf(d.ActiveSide())
 	return ed.retry(func() bool { return ed.run(cmd) })
 }
@@ -515,15 +648,41 @@ func (d *DiffState) Run(cmd Command) bool {
 // Find opens the find bar of the active side's editor (ActiveSide) with
 // query, and selects its first match after the caret.
 func (d *DiffState) Find(query string) {
-	ed := d.editorOf(d.ActiveSide())
+	defer d.update()
+	// A split view has one find, on the new side's bar, which searches both.
+	side := d.ActiveSide()
+	if d.Layout == DiffSplit {
+		side = DiffNew
+	}
+	ed := d.editorOf(side)
 	f := &ed.find
 	f.open, f.query, f.stale = true, query, true
+	d.syncFind()
+	if f.peer != nil {
+		// From the caret of the side that has the keyboard.
+		f.stepBoth(ed, 1, d.ActiveSide() == DiffOld)
+		return
+	}
 	f.step(ed, 1)
+}
+
+// FindQuery returns the find query and options of the active side
+// (ActiveSide).
+func (d *DiffState) FindQuery() FindQuery { return d.eds[d.ActiveSide()].find.queryState() }
+
+// SetFindQuery sets what FindNext and FindPrevious search for on both
+// sides, without opening a find bar or moving the selection.
+func (d *DiffState) SetFindQuery(q FindQuery) {
+	defer d.update()
+	for i := range d.eds {
+		d.eds[i].find.setQuery(q)
+	}
 }
 
 // ActiveSide returns the side that has the keyboard, or had it last: the
 // new side before either had it, and in a unified view. Cursor,
-// CursorPos, CurrentHunk, GoToHunk, Run and Find act in its editor.
+// CursorPos, CurrentHunk, GoToHunk, Run, Find and FindQuery act in its
+// editor.
 func (d *DiffState) ActiveSide() DiffSide {
 	if d.oldActive && d.Layout == DiffSplit {
 		return DiffOld
@@ -593,7 +752,7 @@ func (d *DiffState) sideOptions(old bool) options {
 	o := options{
 		readOnly: old || !d.Editable, font: d.Font, lineHeight: d.LineHeight, tabSize: d.TabSize,
 		wrap: d.Wrap, lineNumbers: LineNumbersOn, whitespace: WhitespaceNone, autoClose: true,
-		theme: d.Theme, bindings: d.Bindings, fitContent: d.FitContent, minDigits: digits,
+		theme: d.Theme, bindings: d.Bindings, multiCursorModifier: d.MultiCursorModifier, fitContent: d.FitContent, minDigits: digits,
 		scrollPastEnd:  d.ScrollPastEnd && !d.FitContent,
 		keepScrollbars: d.KeepScrollbars, hideScrollbars: d.NoScrollbars,
 		renderFindBar: d.RenderFindBar, renderGoToLine: d.RenderGoToLine,
@@ -609,176 +768,6 @@ func (d *DiffState) sideOptions(old bool) options {
 	return o
 }
 
-// DiffView builds the diff viewer.
-func DiffView(c *ui.Context, d *DiffState) ui.Element {
-	if d.New == nil {
-		d.New = NewBuffer("")
-	}
-	// The window showing the buffers from the first frame, for which
-	// large texts are compared off the main thread, the window drawing
-	// again when they are (diffModel.full).
-	d.New.watch(c.Services())
-	d.ensure()
-	d.endMark = "  " + l10n.In(c.Locale()).NoNewlineAtEnd()
-	// The new side's editor scrolls as it is built, as to a caret
-	// GoToHunk moved, where a split view's scrolls as it is drawn
-	// (rebuildIfMoved): either builds the view again, for what read
-	// ScrollY before.
-	scrolled := d.eds[1].scrollY
-	defer func() {
-		if d.eds[1].scrollY != scrolled {
-			c.Invalidate()
-		}
-	}()
-	t := c.Theme()
-	ct := d.Theme.resolve(t)
-	opts := d.sideOptions
-	// The sides are made again each build, and keep the version of their
-	// hidden lines across them, for the find bar's matches to hold of it.
-	d.sides[0] = diffSide{d: d, old: true, hide: d.sides[0].hide, blks: d.sides[0].blks, hideV: d.sides[0].hideV}
-	d.sides[1] = diffSide{d: d, unified: d.Layout == DiffUnified, hide: d.sides[1].hide, blks: d.sides[1].blks, hideV: d.sides[1].hideV}
-	if d.Layout == DiffUnified {
-		d.oldView.setTheme(ct)
-		d.oldView.setBuffer(d.Old)
-		d.oldView.sync(nil)
-		o := opts(false)
-		o.decor = &d.sides[1]
-		if d.Indicators == DiffClassic {
-			o.signs = true
-		}
-		root := ui.Box(c).Direction(ui.LeftToRight).Clip()
-		root.Draw(func(p *ui.Painter, r ui.Rect) {
-			ed := &d.eds[1]
-			ed.layout(r.W, r.H, p.Scale())
-			d.oldView.sys = ed.view.sys
-			d.oldView.setStyle(ed.view.font, ed.o.lineHeight, p.Scale(), ed.tabSize())
-			d.oldView.setWrap(ed.view.wrap, ed.view.wrapWidth)
-			d.prepare()
-			ed.layout(r.W, r.H, p.Scale())
-			d.rebuildIfMoved()
-		})
-		root.Children(func() {
-			ed := d.eds[1].build(c, d.New, o)
-			ed.Fill()
-			if d.FitContent {
-				ed.FillWidth()
-			}
-			d.buildSeparators(c, ct)
-			d.buildBars(c, 1)
-		})
-		if d.FitContent {
-			d.fit()
-			root.Height(float32(d.eds[1].view.heights.total()))
-		}
-		return root
-	}
-	// Side by side: two editors sharing their scroll.
-	d.scroll.eds = []*editor{&d.eds[0], &d.eds[1]}
-	// The old text on the left, as code reads left to right.
-	row := ui.Row(c).Direction(ui.LeftToRight).Clip()
-	row.Draw(func(p *ui.Painter, r ui.Rect) {
-		if r.W != d.split.width {
-			// Resized: the build shares the new width between the sides.
-			d.split.width = r.W
-			d.eds[1].services.Invalidate()
-		}
-		w := d.split.widths(r.W)
-		for i := range d.eds {
-			d.eds[i].layout(w[i], r.H, p.Scale())
-		}
-		if d.Wrap && d.eds[0].view.wrapWidth != d.eds[1].view.wrapWidth {
-			// Sides wrapping at unlike widths are aligned line by line
-			// (prepare): the lines in view measured first, which the
-			// editors would measure as they paint, after.
-			for i := range d.eds {
-				d.eds[i].view.measureWraps(d.eds[i].anchorLine, 0)
-			}
-		}
-		d.prepare()
-		for i := range d.eds {
-			d.eds[i].layout(w[i], r.H, p.Scale())
-		}
-		if !d.FitContent {
-			d.scroll.set(d.scroll.y)
-			// The new side reveals its carets for both.
-			ed := &d.eds[1]
-			if ed.reveal != revealNone {
-				ed.doReveal()
-				d.scroll.set(ed.scrollY)
-			}
-			if ed0 := &d.eds[0]; ed0.reveal != revealNone {
-				ed0.doReveal()
-				d.scroll.set(ed0.scrollY)
-			}
-		}
-		d.rebuildIfMoved()
-	})
-	row.Children(func() {
-		var sides [2]ui.Element
-		var div ui.Element
-		for i, b := range []*Buffer{d.Old, d.New} {
-			o := opts(i == 0)
-			o.decor = &d.sides[i]
-			o.sharedScroll = &d.scroll
-			if d.FitContent {
-				o.sharedScroll = nil
-			}
-			o.noScrollbar = i == 0
-			if d.Indicators == DiffClassic {
-				o.signs = true
-			}
-			sides[i] = d.eds[i].build(c, b, o).Basis(0).FillHeight()
-			if i == 0 {
-				div = ui.Box(c).Key("diff divider").Width(1).Shrink(0).FillHeight()
-			}
-			if d.eds[i].focused {
-				d.oldActive = i == 0
-			}
-		}
-		if d.buildDivider(c, ct, div) {
-			row.SetChanged()
-		}
-		for i := range sides {
-			sides[i].Grow(d.split.grow[i])
-		}
-		d.buildSeparators(c, ct)
-		d.buildBars(c, 0, 1)
-	})
-	if d.FitContent {
-		d.fit()
-		row.Height(float32(max(d.eds[0].view.heights.total(), d.eds[1].view.heights.total())))
-	}
-	return row
-}
-
-// buildBars builds the find and go to line bars of the sides, after the
-// separators, which would else cover them: each in a box over its side
-// that lets the pointer through to the text.
-func (d *DiffState) buildBars(c *ui.Context, sides ...int) {
-	w := d.split.widths(d.split.width)
-	for _, i := range sides {
-		ed := &d.eds[i]
-		if !ed.find.open && !ed.goTo.open {
-			continue
-		}
-		box := ui.Box(c).Key("diff bars " + strconv.Itoa(i)).Absolute().Top(0).Bottom(0).PassThrough()
-		switch {
-		case d.Layout == DiffUnified:
-			box.Left(0).Right(0)
-		case i == 0:
-			box.Left(0).Width(w[0])
-		default:
-			box.Right(0).Width(w[1])
-		}
-		box.Children(func() { ed.buildBars(c) })
-	}
-}
-
-// diffMinColumns is how many columns of text a side of a split view
-// keeps at least, besides its gutter, wherever the line between the
-// sides is dragged.
-const diffMinColumns = 12
-
 // diffSplit is how a split view shares its width between its sides.
 type diffSplit struct {
 	// width is the view's as the last frame drew it, which the build
@@ -787,14 +776,16 @@ type diffSplit struct {
 	// grow are the sides' factors of growth as built, by which the frame
 	// lays them out (widths).
 	grow [2]float32
+	// gap is the width of what lies between the sides.
+	gap float32
 }
 
 // widths returns the widths the layout gives the sides in a view w wide,
-// the divider taking 1 DIP: its arithmetic, that of a row whose items
+// the divider taking 1 DIP, or the bridge's width: its arithmetic, that of a row whose items
 // grow from nothing, so that the sides are laid out for painting at the
 // widths they are drawn at to the bit.
 func (s *diffSplit) widths(w float32) [2]float32 {
-	free := w - 1
+	free := w - s.gapW()
 	var sum float32
 	sum += s.grow[0]
 	sum += s.grow[1]
@@ -802,105 +793,6 @@ func (s *diffSplit) widths(w float32) [2]float32 {
 		return [2]float32{}
 	}
 	return [2]float32{free * s.grow[0] / sum, free * s.grow[1] / sum}
-}
-
-// sideMin returns the least width of a side of a split view: its gutter
-// and diffMinColumns columns of text, as its editor was last laid out,
-// and at least what ui.Split keeps of a pane.
-func (d *DiffState) sideMin(t *ui.Theme) float32 {
-	m := t.Space(10)
-	for i := range d.eds {
-		ed := &d.eds[i]
-		m = max(m, ed.textX+diffMinColumns*ed.view.charWidth+ed.trackWidth()+4)
-	}
-	return m
-}
-
-// buildDivider builds the line between the sides of a split view, div,
-// as ui.Split's divider: the pointer drags it, from a handle a few DIPs
-// wide over either side, and it takes the focus between the sides, in
-// their order, and moves with the arrows. It shares the view's width
-// between the sides by SplitPercent (split.grow), and reports whether a
-// drag or a key moved it.
-func (d *DiffState) buildDivider(c *ui.Context, ct *Theme, div ui.Element) bool {
-	t := c.Theme()
-	minSide, grip, step := d.sideMin(t), t.Space(1.5), t.Space(2.5)
-	// The room to share, as the last frame drew it: none before.
-	room := max(d.split.width-1, 0)
-	fits := d.split.width > 0 && room >= 2*minSide
-	fit := func(v float32) float32 { return max(minSide, min(v, room-minSide)) }
-	share := min(d.SplitPercent, 100) / 100
-	// shown is the old side's width as the last frame laid it out, which
-	// drags and keys move the line from: half the room with no share, or
-	// where the sides do not fit beside each other.
-	shown := room / 2
-	if d.SplitPercent > 0 && fits {
-		shown = fit(share * room)
-	}
-	moved := false
-	set := func(v float32) {
-		if !fits {
-			return
-		}
-		if v = fit(v); v != shown {
-			d.SplitPercent, shown, moved = v*100/room, v, true
-		}
-	}
-	div.Focusable().FocusRing(false).Role(ui.RoleSplitter).Label(l10n.In(c.Locale()).Divider())
-	// The arrows move the line the way they point: the view is laid out
-	// left to right in either direction, as code reads.
-	if div.Shortcut(0, ui.KeyLeft) {
-		set(shown - step)
-	}
-	if div.Shortcut(0, ui.KeyRight) {
-		set(shown + step)
-	}
-	// The handle the pointer drags spans a few DIPs over either side,
-	// above them. The wheel over it scrolls the diff, as over the lines.
-	// The line and its handle are above the separators, which span both
-	// sides, built after them: it crosses them, as a header's text keeps
-	// short of it, and is dragged from over them too.
-	div.ZIndex(1)
-	handle := ui.Box(c).Key("diff divider handle").Absolute().Top(0).Bottom(0).Width(grip).ZIndex(1).
-		Cursor(ui.CursorResizeEW).HandleInput(d.eds[1].wheelOnly)
-	// A press there focuses the line, as a press on it would; only a move
-	// moves it.
-	dx, _, held := handle.Dragged()
-	if held {
-		div.Focus()
-		if dx != 0 {
-			set(shown + dx)
-		}
-	}
-	handle.Left(shown - (grip-1)/2)
-	lo, hi := minSide, max(room-minSide, minSide)
-	if !fits {
-		lo, hi = shown, shown
-	}
-	div.Range(float64(lo), float64(hi), float64(shown)).Step(float64(step))
-	line := ct.Background.Mix(t.Border, 0.6)
-	if held || handle.Hovered() {
-		line = t.Accent
-	}
-	div.Background(line)
-	handle.Draw(func(p *ui.Painter, r ui.Rect) {
-		if div.FocusVisible() {
-			p.FocusRing(r, [4]float32{})
-		}
-	})
-	// The layout shares this frame's width as the last frame's: the old
-	// side's width, as shown, and the rest; halves, as two items growing
-	// alike are laid out, where the share is not set or the sides do not
-	// fit beside each other.
-	switch {
-	case d.SplitPercent > 0 && fits:
-		d.split.grow = [2]float32{shown, room - shown}
-	case d.SplitPercent > 0 && d.split.width == 0:
-		d.split.grow = [2]float32{share, 1 - share}
-	default:
-		d.split.grow = [2]float32{1, 1}
-	}
-	return moved
 }
 
 // fit lays out a diff that fits its content as its Draw does, its
@@ -917,6 +809,7 @@ func (d *DiffState) fit() {
 		d.oldView.setStyle(ed.view.font, ed.o.lineHeight, max(1, ed.view.scale), ed.tabSize())
 		d.oldView.setWrap(ed.view.wrap, ed.view.wrapWidth)
 	}
+	d.split.gap = d.bridgeGap()
 	layout := func() {
 		d.prepare()
 		for i := range eds {
@@ -942,6 +835,7 @@ func (d *DiffState) fit() {
 // expand reveals lines of the gap starting at old line a: at its top,
 // below the change before it (dir 1), at its bottom (dir -1), or all.
 func (d *DiffState) expand(a int, dir int, all bool) {
+	defer d.update()
 	for _, g := range d.gapList {
 		if g.a != a || g.hidden == 0 {
 			continue
@@ -986,6 +880,7 @@ func (d *DiffState) revealedBefore(a int) int {
 // selectLine selects a line by its number, or extends the selection to
 // it from its nearer end.
 func (d *DiffState) selectLine(side DiffSide, line int, extend bool) {
+	defer d.update()
 	switch {
 	case extend && d.hasSel && d.selected.Side == side:
 		if line < d.selected.Start {
@@ -998,8 +893,12 @@ func (d *DiffState) selectLine(side DiffSide, line int, extend bool) {
 	default:
 		d.selected, d.hasSel, d.selAnchor = DiffLineRange{Side: side, Start: line, End: line}, true, line
 	}
-	if d.OnLineSelection != nil && d.hasSel {
-		d.OnLineSelection(d.selected)
+	if d.OnLineSelection != nil {
+		if d.hasSel {
+			d.OnLineSelection(d.selected)
+		} else {
+			d.OnLineSelection(DiffLineRange{})
+		}
 	}
 }
 
@@ -1008,6 +907,7 @@ func (d *DiffState) selectLine(side DiffSide, line int, extend bool) {
 // other side, as the added lines below deleted ones in a unified view,
 // leave it as it is.
 func (d *DiffState) dragLine(side DiffSide, line int) {
+	defer d.update()
 	if !d.hasSel || side != d.selected.Side {
 		return
 	}
@@ -1033,6 +933,9 @@ func (d *DiffState) deletedLineAt(b *block, y float64) int {
 // activeHunk returns the hunk under the pointer on either side, or else
 // the one holding the new side's newest caret, or -1.
 func (d *DiffState) activeHunk() int {
+	if o := d.pointerPart; o.key != "" && o.line < 0 && o.hunk < len(d.model.hunks) {
+		return o.hunk
+	}
 	for i := range d.eds {
 		ed := &d.eds[i]
 		if !ed.pointerIn || ed.hoverLine < 0 {
@@ -1063,7 +966,7 @@ func (d *DiffState) activeHunk() int {
 }
 
 // isDark reports whether a background is dark.
-func isDark(c ui.Color) bool {
+func isDark(c style.Color) bool {
 	l := 0.2126*float64(c.R) + 0.7152*float64(c.G) + 0.0722*float64(c.B)
 	return l < 128
 }
@@ -1092,6 +995,101 @@ func (d *DiffState) geom() diffGeom {
 // something else builds the view, as the pointer moving.
 func (d *DiffState) rebuildIfMoved() {
 	if d.geom() != d.built {
-		d.eds[1].services.Invalidate()
+		d.eds[1].update()
+	}
+}
+
+// track has a binding reading the changes follow them.
+func (d *DiffState) track() {
+	if d.changes == nil {
+		d.changes = reactive.NewSignal(uint64(0))
+	}
+	d.changes.Get()
+	// The texts' edits, as other editors make them too.
+	if d.Old != nil {
+		d.Old.track()
+	}
+	if d.New != nil {
+		d.New.track()
+	}
+}
+
+// notifyChanges runs the bindings following the changes when they
+// changed: none until one reads them.
+func (d *DiffState) notifyChanges() {
+	if d.changes == nil {
+		return
+	}
+	var h uint64
+	if d.Old != nil {
+		h = d.Old.Version()
+	}
+	if d.New != nil {
+		h = h*31 + d.New.Version()
+	}
+	h = h*31 + uint64(len(d.model.hunks))
+	if d.model.comparing() {
+		h++
+	}
+	if h != d.changedKey {
+		d.changedKey = h
+		d.changes.Set(d.changes.Peek() + 1)
+	}
+}
+
+// syncFind makes the two sides of a split view one search: the new side has
+// the bar and the old side's finder follows its query and options, so both
+// sides' matches light up, are counted and are stepped through together.
+// Opening the find on the old side opens the new side's bar, and closing
+// either closes both. The sides call it as they change.
+func (d *DiffState) syncFind() {
+	o, m := &d.eds[0].find, &d.eds[1].find
+	if d.Layout != DiffSplit {
+		o.master, o.peerEd, m.peer, m.peerEd, d.findMirrored = nil, nil, nil, nil, false
+		return
+	}
+	if d.syncingFind || d.eds[0].c == nil || d.eds[1].c == nil {
+		return
+	}
+	d.syncingFind = true
+	defer func() { d.syncingFind = false }()
+	m.peer, m.peerEd, o.master, o.peerEd = o, &d.eds[0], m, &d.eds[1]
+	newChanged := false
+	if o.focusQuery && o.open {
+		// Cmd+F on the old side: the one bar opens on the new side.
+		m.open, m.focusQuery, m.stale = true, true, true
+		m.replacing = m.replacing || o.replacing
+		if o.query != "" {
+			m.query = o.query
+		}
+		o.focusQuery = false
+		newChanged = true
+	} else if d.findMirrored && !o.open && m.open {
+		// Escape on the old side closes the one search.
+		m.open = false
+		newChanged = true
+	}
+	oldChanged := false
+	if !m.open {
+		oldChanged = o.open
+		o.open, d.findMirrored = false, false
+	} else {
+		oldChanged = !o.open || o.query != m.query || o.caseSens != m.caseSens ||
+			o.wholeWord != m.wholeWord || o.regex != m.regex || o.inSelection
+		o.open, d.findMirrored = true, true
+		o.query, o.caseSens, o.wholeWord, o.regex = m.query, m.caseSens, m.wholeWord, m.regex
+		o.inSelection = false
+		// The old side follows without moving its caret as the query is typed.
+		o.typed, o.scrollTo = o.query, false
+		if oldChanged {
+			o.stale = true
+			o.search(&d.eds[0])
+		}
+	}
+	if oldChanged {
+		d.eds[0].update()
+	}
+	if newChanged {
+		d.eds[1].update()
 	}
 }

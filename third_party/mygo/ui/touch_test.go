@@ -1,809 +1,635 @@
 package ui
 
 import (
+	"image/color"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
+
+var tall = style.Of(style.Height(1000), style.NoShrink(true))
+
+// scrollOf returns how far el scrolled down and what shows past its ends.
+func scrollOf(tt *Tester, el Element) (y, over float32) {
+	x := tt.e.x(el.id)
+	return x.scrollY, x.overY
+}
+
+func withOverscroll(t *testing.T, k overscroll) {
+	old := overscrollKind
+	overscrollKind = k
+	t.Cleanup(func() { overscrollKind = old })
+}
 
 // A finger pans what scrolls under it once it moves, and the press ends
 // without a click; lifted as it moves, the content flings on and slows
 // down to a stop.
 func TestTouchPans(t *testing.T) {
-	var s ScrollState
+	var sv Element
 	clicks := 0
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-			b := coreBox(c).Height(1000).Shrink(0)
-			if b.Clicked() {
-				clicks++
-			}
+	tt := NewTester(func() {
+		sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			Box().Style(tall).OnClick(func() { clicks++ })
 		})
 	}, 200, 200)
 	// A tap clicks.
-	tt.FingerDown(100, 150)
-	tt.FingerUp(100, 150)
-	tt.Frame()
-	if clicks != 1 || s.Y != 0 {
-		t.Fatalf("a tap: %d clicks, scrolled to %v", clicks, s.Y)
+	tt.FingerDown(Point{100, 150})
+	tt.FingerUp(Point{100, 150})
+	if y, _ := scrollOf(tt, sv); clicks != 1 || y != 0 {
+		t.Fatalf("a tap: %d clicks, scrolled to %v", clicks, y)
 	}
 	// Moving less than the slop is still a press.
 	tt.Advance(time.Second)
-	tt.FingerDown(100, 150)
-	tt.FingerMove(100, 146)
-	if s.Y != 0 {
-		t.Errorf("within the slop: scrolled to %v", s.Y)
+	tt.FingerDown(Point{100, 150})
+	tt.FingerMove(Point{100, 146})
+	if y, _ := scrollOf(tt, sv); y != 0 {
+		t.Errorf("within the slop: scrolled to %v", y)
 	}
 	// Past it, the finger drags the content, which follows it from there.
-	tt.FingerMove(100, 140)
+	tt.FingerMove(Point{100, 140})
 	tt.Advance(16 * time.Millisecond)
-	tt.FingerMove(100, 100)
-	if s.Y != 40 {
-		t.Errorf("dragged 40 up: scrolled to %v", s.Y)
+	tt.FingerMove(Point{100, 100})
+	if y, _ := scrollOf(tt, sv); y != 40 {
+		t.Errorf("dragged 40 up: scrolled to %v", y)
 	}
 	tt.Advance(16 * time.Millisecond)
-	tt.FingerMove(100, 60)
-	tt.Advance(16 * time.Millisecond)
-	tt.FingerUp(100, 20)
-	tt.Frame()
-	if clicks != 1 {
-		t.Errorf("a pan clicked: %d clicks", clicks)
-	}
-	at := s.Y
+	tt.FingerMove(Point{100, 60})
+	at, _ := scrollOf(tt, sv)
 	if at != 80 {
 		t.Errorf("after the pan: at %v", at)
 	}
+	tt.Advance(16 * time.Millisecond)
+	tt.FingerUp(Point{100, 20})
+	if clicks != 1 {
+		t.Errorf("a pan clicked: %d clicks", clicks)
+	}
 	// It flings on, slower and slower, until it stops.
 	tt.Advance(50 * time.Millisecond)
-	if s.Y <= at {
-		t.Errorf("no fling: at %v, was %v", s.Y, at)
+	if y, _ := scrollOf(tt, sv); y <= at {
+		t.Errorf("no fling: at %v, was %v", y, at)
 	}
-	tt.Advance(10 * time.Second)
-	if tt.FramePending() || s.Y <= at || s.Y > 800 {
-		t.Errorf("after the fling: at %v, frames pending %v", s.Y, tt.FramePending())
+	for range 400 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if y, _ := scrollOf(tt, sv); tt.FingersMoving() || y <= at || y > 800 {
+		t.Errorf("after the fling: at %v, moving %v", y, tt.FingersMoving())
+	}
+	// Idle: no frames asked for, and a frame paints nothing.
+	if tt.FrameRequested() {
+		t.Errorf("idle after the fling: a frame requested")
+	}
+	before := tt.Stats().Painted
+	tt.Advance(time.Second)
+	if n := tt.Stats().Painted - before; n != 0 {
+		t.Errorf("idle after the fling: %d nodes painted", n)
 	}
 	// A finger stops a fling and taps nothing.
-	s.Y = 0
-	tt.Frame()
+	tt.FingerDown(Point{100, 150})
+	tt.Advance(16 * time.Millisecond)
+	tt.FingerMove(Point{100, 100})
+	tt.Advance(16 * time.Millisecond)
+	tt.FingerUp(Point{100, 40})
+	tt.Advance(16 * time.Millisecond)
+	tt.FingerDown(Point{100, 100})
+	tt.FingerUp(Point{100, 100})
+	stopped, _ := scrollOf(tt, sv)
 	tt.Advance(time.Second)
-	tt.FingerDown(100, 150)
-	tt.Advance(16 * time.Millisecond)
-	tt.FingerMove(100, 100)
-	tt.Advance(16 * time.Millisecond)
-	tt.FingerUp(100, 40)
-	tt.Advance(16 * time.Millisecond)
-	tt.FingerDown(100, 100)
-	tt.FingerUp(100, 100)
-	stopped := s.Y
-	tt.Advance(time.Second)
-	if s.Y != stopped || clicks != 1 {
-		t.Errorf("a tap on a fling: moved from %v to %v, %d clicks", stopped, s.Y, clicks)
+	if y, _ := scrollOf(tt, sv); y != stopped || clicks != 1 {
+		t.Errorf("a tap on a fling: moved from %v to %v, %d clicks", stopped, y, clicks)
 	}
 }
 
-// A finger that lands on a fling stops it and taps nothing, but pans once
-// it moves past the slop, as UIKit's scroll views follow the finger that
-// stops their deceleration: flicking again and again keeps the content
-// going (#2003).
-func TestTouchPansAfterCatchingFling(t *testing.T) {
-	var s ScrollState
-	clicks := 0
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-			if coreBox(c).Height(5000).Shrink(0).Clicked() {
-				clicks++
+// A pan paints the container and what moves into view, and runs no
+// binding and lays out nothing.
+func TestTouchPanBudget(t *testing.T) {
+	var sv Element
+	tt := NewTester(func() {
+		sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			for i := range 50 {
+				Textf("row %d", i).Style(style.Height(40), style.NoShrink(true))
 			}
 		})
 	}, 200, 200)
-	flick := func() {
-		tt.FingerDown(100, 150)
-		tt.Advance(16 * time.Millisecond)
-		tt.FingerMove(100, 100)
-		tt.Advance(16 * time.Millisecond)
-		tt.FingerUp(100, 40)
+	tt.FingerDown(Point{100, 150})
+	tt.FingerMove(Point{100, 130})
+	before := tt.Stats()
+	tt.FingerMove(Point{100, 90})
+	s := tt.Stats()
+	if y, _ := scrollOf(tt, sv); y != 40 {
+		t.Fatalf("scrolled to %v", y)
 	}
-	flick()
-	// Whole frames (60 Hz), for the frame of the finger's landing not to
-	// come too soon after the last, which TestTouchFlingSurvivesFrameTooSoon
-	// tests.
-	tt.Advance(3 * (time.Second / 60))
-	if !tt.rt.flinging.on {
-		t.Fatalf("no fling after a flick: at %v", s.Y)
+	if d := s.Bindings - before.Bindings; d != 0 {
+		t.Errorf("a pan ran %d bindings", d)
 	}
-	// The finger stops it.
-	tt.FingerDown(100, 150)
-	caught := s.Y
-	tt.Advance(50 * time.Millisecond)
-	if tt.rt.flinging.on || s.Y != caught {
-		t.Fatalf("the finger did not stop the fling: at %v, was %v", s.Y, caught)
+	if d := s.Measured - before.Measured + s.Arranged - before.Arranged; d != 0 {
+		t.Errorf("a pan laid out %d nodes", d)
 	}
-	// Within the slop it moves nothing; past it, the content follows it
-	// from there.
-	tt.FingerMove(100, 146)
-	tt.FingerMove(100, 140)
-	if s.Y != caught {
-		t.Errorf("within and at the slop: at %v, was %v", s.Y, caught)
+	if d := s.Shaped - before.Shaped; d > 1 {
+		t.Errorf("a pan shaped %d texts", d)
 	}
-	tt.Advance(16 * time.Millisecond)
-	tt.FingerMove(100, 100)
-	if s.Y != caught+40 {
-		t.Errorf("dragged 40 up after catching the fling: at %v, want %v", s.Y, caught+40)
-	}
-	// Lifted as it moves, it flings again, and clicked nothing.
-	tt.Advance(16 * time.Millisecond)
-	tt.FingerUp(100, 40)
-	if !tt.rt.flinging.on {
-		t.Errorf("no fling after the second flick")
-	}
-	tt.Advance(10 * time.Second)
-	if clicks != 0 {
-		t.Errorf("flicks clicked: %d clicks", clicks)
-	}
-	// A finger that catches a fling and lifts without moving still taps
-	// nothing, and stays swallowed within the slop.
-	s.Y = 0
-	tt.Frame()
-	tt.Advance(time.Second)
-	flick()
-	tt.Advance(16 * time.Millisecond)
-	tt.FingerDown(100, 100)
-	tt.FingerMove(100, 95)
-	stopped := s.Y
-	tt.FingerUp(100, 95)
-	tt.Advance(time.Second)
-	if s.Y != stopped || clicks != 0 {
-		t.Errorf("a tap on a fling: moved from %v to %v, %d clicks", stopped, s.Y, clicks)
-	}
+	tt.FingerUp(Point{100, 90})
 }
 
-// A frame too soon after the last to move a fling (its decay rounds to
-// none in float32) leaves the fling going, its time adding up to the next
-// frame, rather than ending it as if the content had reached its end
-// (#2003).
-func TestTouchFlingSurvivesFrameTooSoon(t *testing.T) {
-	var s ScrollState
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-			coreBox(c).Height(5000).Shrink(0)
-		})
-	}, 200, 200)
-	tt.FingerDown(100, 150)
-	tt.Advance(16 * time.Millisecond)
-	tt.FingerMove(100, 100)
-	tt.Advance(16 * time.Millisecond)
-	tt.FingerUp(100, 40)
-	f := &tt.rt.flinging
-	if !f.on {
-		t.Fatalf("no fling after a flick")
-	}
-	at, vy, was := f.at, f.vy, s.Y
-	tt.rt.flingStep(at.Add(time.Nanosecond))
-	if !f.on {
-		t.Fatalf("a frame 1ns after the last ended the fling")
-	}
-	if f.at != at || f.vy != vy || s.Y != was {
-		t.Errorf("a frame that moved nothing changed the fling: at %v (was %v), vy %v (was %v), scrolled to %v (was %v)", f.at, at, f.vy, vy, s.Y, was)
-	}
-	tt.Advance(50 * time.Millisecond)
-	if s.Y <= was {
-		t.Errorf("the fling did not go on: at %v, was %v", s.Y, was)
-	}
-}
-
-// A scroll container reaching the bottom of the safe area goes on under
-// the bottom inset, as UIKit's under a floating tab bar, and scrolls as
-// far again; what does not scroll stays clear of the insets.
-func TestScrollUnderBottomInset(t *testing.T) {
-	var s ScrollState
-	var box *node
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Fill().Children(func() {
-			box = coreBox(c).Height(20).Shrink(0)
-			coreScroll(c).Grow(1).TrackScroll(&s).Children(func() {
-				coreBox(c).Height(1000).Shrink(0)
-			})
+// The view lays out inside what covers the window's edges.
+func TestInsets(t *testing.T) {
+	var top Element
+	tt := NewTester(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			top = Box().Style(style.Height(20), style.NoShrink(true))
 		})
 	}, 200, 400)
-	tt.SetInsets(30, 0, 50, 0)
-	if box.y != 30 {
-		t.Errorf("the box is at %v, under the top inset", box.y)
-	}
-	s.Y = 10000
-	tt.Frame()
-	tt.Frame()
-	// 400 high: 30 above, 20 of box, the scroll from 50 to the bottom
-	// edge, 350 high, whose end comes out 50 above it.
-	if want := float32(1000 - (400 - 50 - 50)); s.Y != want {
-		t.Errorf("scrolled to the end at %v, want %v", s.Y, want)
+	tt.SetInsets(30, 0, 50, 10)
+	if r := top.Bounds(); r.Y != 30 || r.X != 10 || r.W != 190 {
+		t.Errorf("under the insets: %+v", r)
 	}
 }
 
-// A finger on what scrolls presses only once pressDelay passed without
-// it moving: a pan that starts sooner presses nothing.
+// A finger on what scrolls presses only once pressDelay passed without it
+// moving: a pan that starts sooner presses nothing.
 func TestTouchPressDelay(t *testing.T) {
-	pressed := false
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().Children(func() {
-			b := coreBox(c).Height(1000).Shrink(0)
-			b.Clicked()
-			pressed = b.Pressed()
+	var b Element
+	tt := NewTester(func() {
+		ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			b = Box().Style(tall).OnClick(func() {})
 		})
 	}, 200, 200)
-	tt.FingerDown(100, 100)
-	tt.Frame()
-	if pressed {
+	pressed := func() bool { return tt.e.n(b.id).state&statePressed != 0 }
+	tt.FingerDown(Point{100, 100})
+	if pressed() {
 		t.Error("pressed before the delay")
 	}
 	tt.Advance(pressDelay + 20*time.Millisecond)
-	if !pressed {
+	if !pressed() {
 		t.Error("not pressed after the delay")
 	}
-	tt.FingerUp(100, 100)
+	tt.FingerUp(Point{100, 100})
 	tt.Advance(time.Second)
-	tt.FingerDown(100, 150)
+	tt.FingerDown(Point{100, 150})
 	tt.Advance(16 * time.Millisecond)
-	tt.FingerMove(100, 120)
+	tt.FingerMove(Point{100, 120})
 	tt.Advance(pressDelay * 2)
-	if pressed {
+	if pressed() {
 		t.Error("a pan pressed")
 	}
-	tt.FingerUp(100, 100)
+	tt.FingerUp(Point{100, 100})
 }
 
-// A finger keeps to the way it first went, and to the container that scrolls
-// that way: a list across inside a list down takes only what goes across.
+// A finger keeps to the way it first went, and to the container that
+// scrolls that way: a list across inside a list down takes only what goes
+// across.
 func TestTouchLocksAxis(t *testing.T) {
-	var outer, inner ScrollState
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().TrackScroll(&outer).Children(func() {
-			coreScrollHorizontal(c).Height(100).Shrink(0).TrackScroll(&inner).Children(func() {
-				coreBox(c).Width(1000).Height(100).Shrink(0)
+	var outer, inner Element
+	tt := NewTester(func() {
+		outer = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			inner = Box().Style(style.Overflow(style.ScrollX), style.Height(100), style.NoShrink(true), style.Direction(style.Horizontal)).Children(func() {
+				Box().Style(style.Width(1000), style.Height(100), style.NoShrink(true))
 			})
-			coreBox(c).Height(1000).Shrink(0)
+			Box().Style(tall)
 		})
 	}, 200, 200)
-	tt.FingerDown(100, 50)
+	tt.FingerDown(Point{100, 50})
 	tt.Advance(time.Millisecond)
-	tt.FingerMove(70, 52) // across
+	tt.FingerMove(Point{70, 52}) // across
 	tt.Advance(16 * time.Millisecond)
-	tt.FingerMove(40, 90) // then diagonally: it keeps going across
-	tt.Frame()
-	if inner.X != 30 || outer.Y != 0 {
-		t.Errorf("across: inner %v, outer %v", inner.X, outer.Y)
+	tt.FingerMove(Point{40, 90}) // then diagonally: it keeps going across
+	if ix, oy := tt.e.x(inner.id).scrollX, tt.e.x(outer.id).scrollY; ix != 30 || oy != 0 {
+		t.Errorf("across: inner %v, outer %v", ix, oy)
 	}
-	tt.FingerUp(40, 90)
+	tt.FingerUp(Point{40, 90})
 	tt.Advance(5 * time.Second)
-	inner.X = 0
-	tt.Frame()
-	tt.FingerDown(100, 150)
+	tt.FingerDown(Point{100, 150})
 	tt.Advance(time.Millisecond)
-	tt.FingerMove(102, 120) // down the list, from outside the inner one
+	tt.FingerMove(Point{102, 120}) // down the list, from outside the inner one
 	tt.Advance(16 * time.Millisecond)
-	tt.FingerMove(102, 100)
-	tt.Frame()
-	if inner.X != 0 || outer.Y != 20 {
-		t.Errorf("down: inner %v, outer %v", inner.X, outer.Y)
+	tt.FingerMove(Point{102, 100})
+	if oy := tt.e.x(outer.id).scrollY; oy != 20 {
+		t.Errorf("down: outer %v", oy)
 	}
+	tt.FingerUp(Point{102, 100})
 }
 
-// Past the end the content follows the finger less and less far, and springs
-// back as it lifts.
+// Past the end the content follows the finger less and less far, and
+// springs back as it lifts.
 func TestTouchOverscrolls(t *testing.T) {
-	defer func(k overscroll) { overscrollKind = k }(overscrollKind)
-	overscrollKind = overscrollBounce
-	var s ScrollState
-	var top float32
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-			b := coreBox(c).Height(1000).Shrink(0)
-			top = b.st.y
+	withOverscroll(t, overscrollBounce)
+	var sv, row Element
+	tt := NewTester(func() {
+		sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			row = Box().Style(tall).OnClick(func() {})
 		})
 	}, 200, 200)
-	tt.Frame()
-	tt.FingerDown(100, 50)
+	tt.FingerDown(Point{100, 50})
 	tt.Advance(time.Millisecond)
-	tt.FingerMove(100, 60)
+	tt.FingerMove(Point{100, 60})
 	tt.Advance(16 * time.Millisecond)
-	tt.FingerMove(100, 110) // 50 past the top
-	tt.Frame()
-	tt.Frame()
-	if s.Y != 0 {
-		t.Fatalf("scrolled to %v", s.Y)
+	tt.FingerMove(Point{100, 110}) // 50 past the top
+	y, over := scrollOf(tt, sv)
+	if y != 0 {
+		t.Fatalf("scrolled to %v", y)
 	}
-	if top <= 0 || top >= 50 {
-		t.Fatalf("pulled 50 past the top: the content shows %v down", top)
+	if over >= 0 || over <= -50 {
+		t.Fatalf("pulled 50 past the top: shows %v", over)
 	}
-	pulled := top
+	if r := row.Bounds(); r.Y != -over {
+		t.Errorf("the content shows at %v, overscrolled %v", r.Y, over)
+	}
+	// What the finger pulls hits where it shows.
+	if id := tt.e.hit(Point{100, 5}); id == row.id {
+		t.Errorf("above the pulled content: hit the row")
+	}
+	pulled := over
 	tt.Advance(200 * time.Millisecond) // a finger at rest throws nothing
-	tt.FingerUp(100, 110)
+	tt.FingerUp(Point{100, 110})
 	tt.Advance(100 * time.Millisecond)
-	tt.Frame()
-	if top >= pulled {
-		t.Errorf("as it lifts, it should spring back: %v from %v", top, pulled)
+	if _, o := scrollOf(tt, sv); o <= pulled {
+		t.Errorf("as it lifts, it should spring back: %v from %v", o, pulled)
 	}
 	for range 200 {
 		tt.Advance(16 * time.Millisecond)
 	}
-	tt.Frame()
-	if top != 0 {
-		t.Errorf("after the spring, it shows at %v", top)
+	if _, o := scrollOf(tt, sv); o != 0 || tt.FingersMoving() {
+		t.Errorf("after the spring, it shows at %v, moving %v", o, tt.FingersMoving())
 	}
 	// Without overscroll it stops at the end.
 	overscrollKind = overscrollNone
-	tt.FingerDown(100, 50)
+	tt.FingerDown(Point{100, 50})
 	tt.Advance(time.Millisecond)
-	tt.FingerMove(100, 60)
-	tt.FingerMove(100, 110)
-	tt.Frame()
-	tt.Frame()
-	if top != 0 {
-		t.Errorf("without overscroll it shows at %v", top)
+	tt.FingerMove(Point{100, 60})
+	tt.FingerMove(Point{100, 110})
+	if _, o := scrollOf(tt, sv); o != 0 {
+		t.Errorf("without overscroll it shows at %v", o)
 	}
-	tt.FingerUp(100, 110)
+	tt.FingerUp(Point{100, 110})
+}
+
+// A virtual list pans, flings and overscrolls as a scroll view does.
+func TestTouchPansList(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	items := make([]int, 200)
+	for i := range items {
+		items[i] = i
+	}
+	var l Element
+	tt := NewTester(func() {
+		l = List(items, func(i int) int { return i }, func(i int, _ ListRow) {
+			Textf("item %d", i)
+		}).Element.Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 200, 200)
+	off := func() float64 { o, _, _ := tt.e.x(l.id).virt.bar(); return o }
+	// Past the top.
+	tt.FingerDown(Point{100, 10})
+	tt.FingerMove(Point{100, 20})
+	tt.FingerMove(Point{100, 190})
+	if o, over := off(), tt.e.x(l.id).overY; o != 0 || over >= 0 {
+		t.Errorf("pulled past the top: at %v, over %v", o, over)
+	}
+	tt.FingerUp(Point{100, 190})
+	for range 200 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if over := tt.e.x(l.id).overY; over != 0 {
+		t.Errorf("after the spring: over %v", over)
+	}
+	// Down, and on.
+	tt.FingerDown(Point{100, 150})
+	tt.FingerMove(Point{100, 140})
+	tt.Advance(16 * time.Millisecond)
+	tt.FingerMove(Point{100, 100})
+	if o := off(); o != 40 {
+		t.Errorf("dragged 40 up: at %v", o)
+	}
+	tt.FingerUp(Point{100, 100})
+	for range 400 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if o := off(); o <= 40 || tt.FingersMoving() {
+		t.Errorf("after the fling: at %v, moving %v", o, tt.FingersMoving())
+	}
 }
 
 // A finger held still long-presses, which clicks nothing; moved first, it
 // does not.
 func TestTouchLongPress(t *testing.T) {
 	long, clicks := 0, 0
-	tt := coreNewTester(func(c *context) {
-		b := coreBox(c).Fill()
-		if b.LongPressed() {
-			long++
-		}
-		if b.Clicked() {
-			clicks++
-		}
+	tt := NewTester(func() {
+		Box().Style(style.Width(style.Fill), style.Height(style.Fill)).OnClick(func() { clicks++ }).OnLongPress(func() { long++ })
 	}, 200, 200)
-	tt.Frame()
-	tt.FingerDown(50, 50)
+	tt.FingerDown(Point{50, 50})
 	tt.Advance(400 * time.Millisecond)
 	if long != 0 {
 		t.Fatal("too soon")
 	}
 	tt.Advance(200 * time.Millisecond)
-	tt.Frame()
 	if long != 1 {
 		t.Fatalf("long presses: %d", long)
 	}
-	tt.FingerUp(50, 50)
-	tt.Frame()
+	tt.FingerUp(Point{50, 50})
 	if clicks != 0 {
 		t.Errorf("a long press clicked %d times", clicks)
 	}
 	// A tap clicks, and long-presses nothing.
 	tt.Advance(time.Second)
-	tt.FingerDown(50, 50)
+	tt.FingerDown(Point{50, 50})
 	tt.Advance(50 * time.Millisecond)
-	tt.FingerUp(50, 50)
+	tt.FingerUp(Point{50, 50})
 	tt.Advance(time.Second)
-	tt.Frame()
 	if long != 1 || clicks != 1 {
 		t.Errorf("a tap: %d long, %d clicks", long, clicks)
 	}
+	// A finger that moves long-presses nothing.
+	tt.FingerDown(Point{50, 50})
+	tt.FingerMove(Point{50, 90})
+	tt.Advance(time.Second)
+	tt.FingerUp(Point{50, 90})
+	if long != 1 {
+		t.Errorf("a moving finger long-pressed: %d", long)
+	}
 }
 
-// A sideways Draggable in a list takes what goes sideways, and leaves what
-// goes down to the list.
-func TestTouchDraggableAxisInScroll(t *testing.T) {
-	var s ScrollState
-	var off Point
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-			coreBox(c).Height(100).Shrink(0).Draggable(&off, DraggableOptions{Axis: Horizontal})
-			coreBox(c).Height(1000).Shrink(0)
+// What follows the pointer across, as a slider, in a list takes what goes
+// across, and leaves what goes down to the list.
+func TestTouchDragAcrossInScroll(t *testing.T) {
+	var sv Element
+	var moves []float32
+	tt := NewTester(func() {
+		sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			Box().Style(style.Height(100), style.NoShrink(true)).OnPointer(func(ev PointerEvent) {
+				if ev.Kind == PointerMove {
+					moves = append(moves, ev.X)
+				}
+			})
+			Box().Style(tall)
 		})
 	}, 200, 200)
-	tt.Frame()
 	// Down: the list.
-	tt.FingerDown(100, 50)
-	tt.Advance(time.Millisecond)
-	tt.FingerMove(101, 30)
+	tt.FingerDown(Point{100, 50})
+	tt.FingerMove(Point{101, 30})
 	tt.Advance(16 * time.Millisecond)
-	tt.FingerMove(101, 20)
-	tt.Frame()
-	if off.X != 0 || s.Y != 10 {
-		t.Errorf("down: dragged %v, scrolled %v", off.X, s.Y)
+	tt.FingerMove(Point{101, 20})
+	if y, _ := scrollOf(tt, sv); len(moves) != 0 || y != 10 {
+		t.Errorf("down: moves %v, scrolled %v", moves, y)
 	}
-	tt.FingerUp(101, 20)
+	tt.FingerUp(Point{101, 20})
 	tt.Advance(5 * time.Second)
-	s.Y = 0
+	tt.e.x(sv.id).scrollY = 0
+	tt.e.mark(sv.id, dirtyPaint)
 	tt.Frame()
 	// Across: the row.
-	tt.FingerDown(100, 50)
-	tt.Advance(time.Millisecond)
-	tt.FingerMove(70, 51)
-	tt.Frame()
-	tt.Advance(16 * time.Millisecond)
-	tt.FingerMove(40, 51)
-	tt.Frame()
-	if off.X >= 0 || s.Y != 0 {
-		t.Errorf("across: dragged %v, scrolled %v", off.X, s.Y)
+	tt.FingerDown(Point{100, 50})
+	tt.FingerMove(Point{70, 51})
+	tt.FingerMove(Point{40, 51})
+	if y, _ := scrollOf(tt, sv); len(moves) == 0 || moves[len(moves)-1] != 40 || y != 0 {
+		t.Errorf("across: moves %v, scrolled %v", moves, y)
 	}
-	tt.FingerUp(40, 51)
+	tt.FingerUp(Point{40, 51})
 }
 
 // Pulling a container past its top by enough refreshes it.
 func TestPullToRefresh(t *testing.T) {
-	defer func(k overscroll) { overscrollKind = k }(overscrollKind)
-	overscrollKind = overscrollBounce
-	var r RefreshState
+	withOverscroll(t, overscrollBounce)
+	refreshing := NewSignal(false)
 	fired := 0
-	tt := coreNewTester(func(c *context) {
-		e := coreScroll(c).Fill()
-		if e.PullToRefresh(&r) {
-			fired++
-		}
-		e.Children(func() { coreBox(c).Height(50).Shrink(0) })
+	var sv Element
+	tt := NewTester(func() {
+		sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).PullToRefresh(refreshing, func() { fired++ }).Children(func() {
+			Box().Style(style.Height(50), style.NoShrink(true))
+		})
 	}, 200, 200)
-	tt.Frame()
-	tt.FingerDown(100, 20)
-	tt.Advance(time.Millisecond)
-	tt.FingerMove(100, 30)
+	tt.FingerDown(Point{100, 20})
+	tt.FingerMove(Point{100, 30})
 	tt.Advance(16 * time.Millisecond)
-	tt.FingerMove(100, 60) // not far enough
-	tt.FingerUp(100, 60)
+	tt.FingerMove(Point{100, 60}) // not far enough
+	tt.FingerUp(Point{100, 60})
 	for range 100 {
 		tt.Advance(16 * time.Millisecond)
 	}
-	if fired != 0 || r.Refreshing {
+	if fired != 0 || refreshing.Peek() {
 		t.Fatalf("a short pull fired %d times", fired)
 	}
-	tt.FingerDown(100, 20)
-	tt.Advance(time.Millisecond)
-	tt.FingerMove(100, 30)
+	tt.FingerDown(Point{100, 20})
+	tt.FingerMove(Point{100, 30})
 	tt.Advance(16 * time.Millisecond)
-	tt.FingerMove(100, 190)
-	tt.FingerUp(100, 190)
-	tt.Frame()
-	if fired != 1 || !r.Refreshing {
-		t.Fatalf("a long pull: fired %d, refreshing %v", fired, r.Refreshing)
+	tt.FingerMove(Point{100, 190})
+	tt.FingerUp(Point{100, 190})
+	if fired != 1 || !refreshing.Peek() {
+		t.Fatalf("a long pull: fired %d, refreshing %v", fired, refreshing.Peek())
 	}
 	// It rests with the indicator showing until the app is done.
 	for range 100 {
 		tt.Advance(16 * time.Millisecond)
 	}
-	st := tt.rt.states[tt.rt.lastScrollerForTest()]
-	if st == nil || st.over[1] != -refreshPull {
-		t.Fatalf("while refreshing: over %+v", st)
+	if _, over := scrollOf(tt, sv); over != -refreshPull {
+		t.Fatalf("while refreshing: over %v", over)
 	}
-	r.Refreshing = false
-	tt.Frame()
+	refreshing.Set(false)
 	for range 100 {
 		tt.Advance(16 * time.Millisecond)
 	}
-	if st.over[1] != 0 {
-		t.Errorf("after refreshing: over %v", st.over[1])
+	if _, over := scrollOf(tt, sv); over != 0 || tt.FingersMoving() {
+		t.Errorf("after refreshing: over %v, moving %v", over, tt.FingersMoving())
 	}
 }
 
-// What takes clicks inside a sideways Draggable leaves what goes sideways to
-// it, and takes no click for it.
-func TestTouchDraggableAroundClickable(t *testing.T) {
-	var off Point
+// A finger the system takes away clicks nothing and throws nothing, and
+// what it pulled springs back.
+func TestTouchCancel(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
 	clicks := 0
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Fill().Draggable(&off, DraggableOptions{Axis: Horizontal}).Children(func() {
-			if coreBox(c).Fill().Clicked() {
-				clicks++
-			}
+	var sv Element
+	tt := NewTester(func() {
+		sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			Box().Style(tall).OnClick(func() { clicks++ })
 		})
 	}, 200, 200)
-	tt.Frame()
-	tt.FingerDown(150, 50)
-	tt.Advance(time.Millisecond)
-	tt.FingerMove(120, 50)
-	tt.Frame()
+	tt.FingerDown(Point{100, 100})
+	tt.Advance(pressDelay * 2)
+	tt.FingerCancel()
+	if clicks != 0 {
+		t.Errorf("a canceled press clicked")
+	}
+	tt.FingerDown(Point{100, 50})
+	tt.FingerMove(Point{100, 60})
 	tt.Advance(16 * time.Millisecond)
-	tt.FingerMove(80, 50)
-	tt.Frame()
-	tt.Advance(200 * time.Millisecond)
-	tt.FingerUp(80, 50)
-	tt.Frame()
-	if clicks != 0 || off.X >= -30 {
-		t.Errorf("%d clicks, dragged to %v", clicks, off.X)
-	}
-}
-
-// A finger holding a word chooses it; the handles at its ends drag them.
-func TestTouchTextHandles(t *testing.T) {
-	defer func(k overscroll) { overscrollKind = k }(overscrollKind)
-	overscrollKind = overscrollBounce
-	v := "hello big world"
-	var in *node
-	tt := coreNewTester(func(c *context) {
-		in = coreTextInput(c, &v).Fill().AutoFocus()
-	}, 300, 60)
-	tt.Frame()
-	tt.Frame()
-	tt.FingerDown(20, 30)
-	tt.Advance(600 * time.Millisecond)
-	tt.FingerUp(20, 30)
-	tt.Frame()
-	if got := in.st.editor.selectedText(); got != "hello" {
-		t.Fatalf("held: chose %q", got)
-	}
-	_, _, end, sel, ok := tt.rt.handles()
-	if !ok || sel.End != 5 {
-		t.Fatalf("handles: %v %v", ok, sel)
-	}
-	// The end handle, dragged to the end of the text.
-	x, y := float32(end.X), float32(end.Y+end.H)
-	tt.FingerDown(x, y)
-	if tt.rt.touchText.held != handleEnd {
-		t.Fatalf("near the end handle, it holds %d", tt.rt.touchText.held)
-	}
-	tt.FingerMove(x+200, y)
-	tt.Frame()
-	tt.FingerUp(x+200, y)
-	tt.Frame()
-	if got := in.st.editor.selectedText(); got != "hello big world" {
-		t.Errorf("dragged to the end: chose %q", got)
-	}
-}
-
-// The keyboard coming up shows the input in use.
-func TestKeyboardRevealsFocus(t *testing.T) {
-	v := ""
-	var s ScrollState
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-			coreBox(c).Height(500).Shrink(0)
-			coreTextInput(c, &v).AutoFocus()
-		})
-	}, 300, 600)
-	tt.Frame()
-	tt.Frame()
-	y0 := s.Y
-	tt.SetInsets(0, 0, 300, 0)
-	tt.Frame()
-	tt.Frame()
-	if s.Y <= y0 {
-		t.Errorf("under the keyboard: scrolled from %v to %v", y0, s.Y)
-	}
-}
-
-// A finger leaves no hover behind: what scrolls does not keep its bars.
-func TestTouchLeavesNoHover(t *testing.T) {
-	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Fill().Children(func() { coreBox(c).Height(1000).Shrink(0) })
-	}, 200, 200)
-	tt.Frame()
-	tt.FingerDown(100, 150)
-	tt.Advance(time.Millisecond)
-	tt.FingerMove(100, 130)
-	tt.Advance(16 * time.Millisecond)
-	tt.FingerMove(100, 100)
-	tt.Advance(200 * time.Millisecond)
-	tt.FingerUp(100, 100)
-	tt.Advance(5 * time.Second)
-	tt.Frame()
-	if len(tt.rt.hover) != 0 {
-		t.Errorf("hovering %v after the finger lifted", tt.rt.hover)
-	}
-}
-
-// A finger from the left edge takes a Router's page back, following it; let
-// go short of half the way, the page comes back.
-func TestTouchEdgeSwipeBack(t *testing.T) {
-	defer func(k overscroll) { overscrollKind = k }(overscrollKind)
-	overscrollKind = overscrollBounce
-	r := NewRouter("/a")
-	var c2 *context
-	tt := coreNewTester(func(c *context) {
-		c2 = c
-		r.coreView(c, func(rt *Route) { coreBox(c).Fill() })
-	}, 400, 400)
-	_ = c2
-	r.Push("/a/b")
-	tt.Frame()
-	tt.Advance(time.Second)
-	// Short of half the way: it stays.
-	tt.FingerDown(10, 200)
-	tt.Advance(time.Millisecond)
-	tt.FingerMove(30, 200)
-	tt.Frame()
-	tt.Advance(16 * time.Millisecond)
-	tt.FingerMove(100, 200)
-	tt.Frame()
-	if !r.swiping || r.swipe <= 0 {
-		t.Fatalf("following: swiping %v, %v", r.swiping, r.swipe)
-	}
-	tt.Advance(200 * time.Millisecond)
-	tt.FingerUp(100, 200)
-	for range 60 {
+	tt.FingerMove(Point{100, 150})
+	tt.FingerCancel()
+	for range 200 {
 		tt.Advance(16 * time.Millisecond)
 	}
-	if r.Path() != "/a/b" || r.swipe != 0 || r.settling {
-		t.Fatalf("given up: at %s, swipe %v, settling %v", r.Path(), r.swipe, r.settling)
-	}
-	// Past it: back.
-	tt.FingerDown(10, 200)
-	tt.Advance(time.Millisecond)
-	tt.FingerMove(30, 200)
-	tt.Frame()
-	tt.Advance(16 * time.Millisecond)
-	tt.FingerMove(300, 200)
-	tt.Frame()
-	tt.Advance(200 * time.Millisecond)
-	tt.FingerUp(300, 200)
-	tt.Frame()
-	if r.Path() != "/a" {
-		t.Errorf("past half the way: at %s", r.Path())
+	if y, over := scrollOf(tt, sv); y != 0 || over != 0 || clicks != 0 {
+		t.Errorf("after a canceled pull: at %v, over %v, %d clicks", y, over, clicks)
 	}
 }
 
-// Without a page to go back to, an edge swipe is any other finger.
-func TestTouchEdgeSwipeNowhere(t *testing.T) {
-	defer func(k overscroll) { overscrollKind = k }(overscrollKind)
-	overscrollKind = overscrollBounce
-	r := NewRouter("/a")
-	tt := coreNewTester(func(c *context) {
-		r.coreView(c, func(rt *Route) { coreBox(c).Fill() })
-	}, 400, 400)
-	tt.Frame()
-	tt.FingerDown(10, 200)
-	tt.Advance(time.Millisecond)
-	tt.FingerMove(30, 200)
-	tt.Frame()
-	if r.swiping {
-		t.Error("swiping with nowhere to go")
+// A finger lifting leaves nothing hovered.
+func TestTouchLeavesNoHover(t *testing.T) {
+	var b Element
+	tt := NewTester(func() {
+		b = Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Hover(style.Background(style.Palette.Accent))).OnClick(func() {})
+	}, 200, 200)
+	tt.FingerDown(Point{50, 50})
+	tt.FingerUp(Point{50, 50})
+	if tt.e.n(b.id).state&stateHover != 0 {
+		t.Errorf("hovered after the finger lifted")
 	}
-	tt.FingerUp(30, 200)
 }
 
-// A finger nearly on a small button takes it; one on nothing does nothing, and
-// one between two buttons takes the one under it.
+// A finger near a small button, on nothing, takes it.
 func TestTouchReach(t *testing.T) {
 	clicks := 0
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Fill().Children(func() {
-			if coreBox(c).Absolute().Left(100).Top(100).Size(20, 20).Clicked() {
-				clicks++
+	tt := NewTester(func() {
+		Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(50)).Children(func() {
+			Box().Style(style.Width(20), style.Height(20)).OnClick(func() { clicks++ })
+		})
+	}, 200, 200)
+	tt.FingerDown(Point{45, 60})
+	tt.FingerUp(Point{45, 60})
+	if clicks != 1 {
+		t.Errorf("a finger 5 DIPs off: %d clicks", clicks)
+	}
+	tt.FingerDown(Point{20, 20})
+	tt.FingerUp(Point{20, 20})
+	if clicks != 1 {
+		t.Errorf("a finger far off: %d clicks", clicks)
+	}
+}
+
+// iOS's swipe from the left edge goes back, as its status bar's tap
+// scrolls to the top.
+func TestTouchEdgeSwipeBack(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	r := NewRouter("/")
+	tt := NewTester(func() {
+		r.View(func(rt *Route) {
+			if rt.Match("/") {
+				Text("home")
+			} else {
+				Text("next")
 			}
 		})
-	}, 300, 300)
+	}, 200, 200)
+	r.Push("/next")
 	tt.Frame()
-	tt.FingerDown(95, 110)
-	tt.FingerUp(95, 110)
-	tt.Frame()
-	if clicks != 1 {
-		t.Errorf("nearly on it: %d clicks", clicks)
+	tt.FingerDown(Point{5, 100})
+	tt.FingerMove(Point{20, 100})
+	tt.Advance(16 * time.Millisecond)
+	tt.FingerMove(Point{60, 100})
+	tt.Advance(200 * time.Millisecond)
+	tt.FingerUp(Point{60, 100})
+	if r.Path() != "/next" {
+		t.Errorf("a short, slow swipe went back to %v", r.Path())
 	}
-	tt.Advance(time.Second)
-	tt.FingerDown(50, 50)
-	tt.FingerUp(50, 50)
-	tt.Frame()
-	if clicks != 1 {
-		t.Errorf("far from it: %d clicks", clicks)
+	tt.FingerDown(Point{5, 100})
+	tt.FingerMove(Point{20, 100})
+	tt.Advance(16 * time.Millisecond)
+	tt.FingerMove(Point{150, 100})
+	tt.FingerUp(Point{150, 100})
+	if r.Path() != "/" {
+		t.Errorf("a long swipe: at %v", r.Path())
 	}
 }
 
-// menuSurface is a touch screen's system, which notes whether its edit menu
-// shows.
-type menuSurface struct {
-	shows        bool
-	shown, hides int
+func TestScrollToTop(t *testing.T) {
+	var sv Element
+	tt := NewTester(func() {
+		sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { Box().Style(tall) })
+	}, 200, 200)
+	tt.e.enableTouch()
+	tt.Scroll(Point{100, 100}, 0, 500)
+	if y, _ := scrollOf(tt, sv); y != 500 {
+		t.Fatalf("scrolled to %v", y)
+	}
+	tt.send(platform.SurfaceEvent{Kind: platform.SurfaceScrollToTop})
+	for range 200 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if y, _ := scrollOf(tt, sv); y != 0 {
+		t.Errorf("after a tap on the status bar: at %v", y)
+	}
 }
 
-func (m *menuSurface) Haptic(string)                           {}
-func (m *menuSurface) ShowEditMenu(float64, float64, []string) { m.shows = true; m.shown++ }
-func (m *menuSurface) HideEditMenu()                           { m.shows = false; m.hides++ }
-func (m *menuSurface) ShowMagnifier(float64, float64)          {}
-func (m *menuSurface) HideMagnifier()                          {}
-func (m *menuSurface) SetBackAvailable(bool)                   {}
-
-// The system's edit menu, which a tap on the caret shows, goes as the input
-// it was for goes (#2249), as a finger lands elsewhere, as keys type, and as
-// the caret is tapped again.
-func TestTouchEditMenuGoes(t *testing.T) {
-	v, open := "", true
-	m := &menuSurface{}
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Fill().Children(func() {
-			coreBox(c).Height(100).Shrink(0)
-			if open {
-				coreTextInput(c, &v).Width(200).AutoFocus()
-			}
+// stripeApp is a scroll view of a red stripe 100 down its content, 10
+// tall, over more.
+func stripeApp(refreshing *Signal[bool]) (func(), *Element, *Element) {
+	sv, stripe := new(Element), new(Element)
+	return func() {
+		*sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			Box().Style(style.Height(100), style.NoShrink(true))
+			*stripe = Box().Style(style.Height(10), style.NoShrink(true), style.Background(style.RGB(255, 0, 0)))
+			Box().Style(style.Height(400), style.NoShrink(true))
 		})
-	}, 300, 300)
-	tt.h.touch = m
-	tt.Frame()
-	tt.Frame()
-	tap := func(x, y float32) {
-		tt.Advance(time.Second)
-		tt.FingerDown(x, y)
-		tt.FingerUp(x, y)
-		tt.Frame()
-	}
-	menu := func(at float32) {
-		t.Helper()
-		// Once to place the caret, where it isn't yet.
-		if tap(20, at); !m.shows {
-			tap(20, at)
+		if refreshing != nil {
+			sv.PullToRefresh(refreshing, func() {})
 		}
-		if !m.shows {
-			t.Fatalf("tapped twice on the caret: no menu (%d shown)", m.shown)
-		}
-	}
-	menu(110)
-	// Tapped once more on the caret, it goes, as on phones.
-	tap(20, 110)
-	if m.shows {
-		t.Errorf("the caret tapped again: the menu stays")
-	}
-	// A finger landing elsewhere takes it away.
-	menu(110)
-	tap(20, 250)
-	if m.shows {
-		t.Errorf("a tap elsewhere: the menu stays")
-	}
-	// Typing does.
-	menu(110)
-	tt.Type("a")
+	}, sv, stripe
+}
+
+func red(c color.RGBA) bool { return c.R > 200 && c.G < 60 && c.B < 60 }
+
+// On Android, content pulled past its end stretches where it is, from
+// its other end, rather than moving: it lays out and takes the pointer
+// where it was.
+func TestTouchStretches(t *testing.T) {
+	withOverscroll(t, overscrollStretch)
+	app, sv, stripe := stripeApp(nil)
+	tt := NewTester(app, 200, 200)
+	tt.FingerDown(Point{100, 50})
+	tt.Advance(time.Millisecond)
+	tt.FingerMove(Point{100, 60})
+	tt.Advance(16 * time.Millisecond)
+	tt.FingerMove(Point{100, 160})
 	tt.Frame()
-	if m.shows {
-		t.Errorf("typed: the menu stays")
+	o := tt.e.touch.(*fingers).overOf(sv.id)
+	if o == nil || o.over[1] >= 0 {
+		t.Fatalf("pulled past the top, it shows %+v", o)
 	}
-	// The input going, as a dialog holding it closes, does.
-	menu(110)
-	open = false
-	tt.Frame()
-	if m.shows {
-		t.Errorf("the input gone: the menu stays")
+	if _, over := scrollOf(tt, *sv); over != 0 {
+		t.Errorf("the content moved by %v", over)
 	}
-	tt.Frame()
-	if m.hides != 4 {
-		t.Errorf("hidden %d times, want 4", m.hides)
+	if r := stripe.Bounds(); r.Y != 100 {
+		t.Errorf("the stripe lays out at %v", r.Y)
+	}
+	sy := 1 - o.over[1]/200*stretchShare
+	img := tt.Image()
+	if top := 100 * sy; !red(img.RGBAAt(100, int(top+5))) || red(img.RGBAAt(100, int(top-3))) {
+		t.Errorf("stretched by %v, the stripe does not start at %v", sy, top)
+	}
+	tt.FingerUp(Point{100, 160})
+	for range 100 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if !red(tt.Image().RGBAAt(100, 101)) {
+		t.Error("back at rest, the stripe does not show at 100")
 	}
 }
 
-// As in #2249: the menu of an input in a dialog goes as Save closes it, and
-// as the dialog closes without a finger, too.
-func TestTouchEditMenuGoesWithDialog(t *testing.T) {
-	v, open := "", true
-	m := &menuSurface{}
-	var in, save *node
-	tt := coreNewTester(func(c *context) {
-		coreModal(c, &open, func() {
-			coreColumn(c).Width(200).Children(func() {
-				in = coreTextInput(c, &v).AutoFocus()
-				save = corePrimaryButton(c, "Save")
-				if save.Clicked() {
-					open = false
-				}
-			})
-		})
-	}, 400, 400)
-	tt.h.touch = m
+// On Android, a pull to refresh's indicator comes down over the content,
+// which does not move.
+func TestPullToRefreshOverContent(t *testing.T) {
+	withOverscroll(t, overscrollStretch)
+	refreshing := NewSignal(false)
+	app, sv, _ := stripeApp(refreshing)
+	tt := NewTester(app, 200, 200)
+	tt.FingerDown(Point{100, 20})
+	tt.FingerMove(Point{100, 30})
+	tt.Advance(16 * time.Millisecond)
+	tt.FingerMove(Point{100, 190})
 	tt.Frame()
-	tt.Frame()
-	tap := func(r Rect) {
-		tt.Advance(time.Second)
-		tt.FingerDown(r.X+10, r.Y+r.H/2)
-		tt.FingerUp(r.X+10, r.Y+r.H/2)
-		tt.Frame()
+	o := tt.e.touch.(*fingers).overOf(sv.id)
+	if o == nil || -o.over[1] < refreshPull {
+		t.Fatalf("pulled, it shows %+v", o)
 	}
-	menu := func() {
-		t.Helper()
-		if tap(in.Bounds()); !m.shows {
-			tap(in.Bounds())
-		}
-		if !m.shows {
-			t.Fatal("no menu")
-		}
+	img := tt.Image()
+	if !red(img.RGBAAt(100, 105)) || !red(img.RGBAAt(5, 105)) {
+		t.Error("the content moved as the finger pulled")
 	}
-	menu()
-	tap(save.Bounds())
-	if open || m.shows {
-		t.Errorf("Save tapped: open %v, the menu shows %v", open, m.shows)
+	cy := int(min(-o.over[1], refreshPull*1.5) - 20)
+	if img.RGBAAt(100, cy) == img.RGBAAt(5, cy) {
+		t.Errorf("no indicator at %v", cy)
 	}
-	open = true
-	tt.Frame()
-	tt.Frame()
-	menu()
-	open = false
-	tt.Frame()
-	if m.shows {
-		t.Error("the dialog closed: the menu stays")
+	tt.FingerUp(Point{100, 190})
+	if !refreshing.Peek() {
+		t.Error("the pull did not refresh")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -89,15 +90,24 @@ func livePreview(st *editor.State) ([]editor.Replacement, []editor.Block) {
 // as high as a real one would lay out.
 func imageBlock(line int, alt string) editor.Block {
 	return editor.Block{Line: line, Height: 96, Label: alt,
-		Content: func(c *ui.Context, e ui.Element, b editor.Block) {
-			t := c.Theme()
-			e.Padding(4, 0).Children(func() {
-				ui.Box(c).Width(220).Height(88).Center().Background(t.Surface).Radius(8).Children(func() {
-					ui.Text(c, alt).TextColor(t.TextMuted)
+		Content: func(e ui.Element, b editor.Block) {
+			e.Style(s.Padding(4, 0)).Children(func() {
+				ui.Box().Style(imageCard).Children(func() {
+					ui.Text(alt).Style(s.TextColor(s.Palette.TextMuted))
 				})
 			})
 		}}
 }
+
+var (
+	imageCard = s.Of(s.Width(220), s.Height(88), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(s.Palette.Surface), s.Radius(8))
+	table     = s.Of(s.Width(360), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6))
+	tableRow  = s.Of(s.Direction(s.Horizontal), s.Padding(4, 8))
+	tableCell = s.Of(s.Grow(1), s.Width(0))
+	taskMark  = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center),
+		s.Cursor(s.CursorPointer))
+)
 
 // tableBlock shows the table of lines first to last in place of them,
 // its second line being the one under its head.
@@ -114,17 +124,17 @@ func tableBlock(b *editor.Buffer, first, last int) editor.Block {
 		rows = append(rows, cells)
 	}
 	return editor.Block{Line: first, Height: float32(len(rows)) * 28, Label: "Table",
-		Content: func(c *ui.Context, e ui.Element, _ editor.Block) {
-			t := c.Theme()
-			e.Padding(4, 0).Children(func() {
-				ui.Column(c).Width(360).Border(1, t.Border).Radius(6).Children(func() {
+		Content: func(e ui.Element, _ editor.Block) {
+			e.Style(s.Padding(4, 0)).Children(func() {
+				ui.Column().Style(table).Children(func() {
 					for i, row := range rows {
-						ui.Row(c).Padding(4, 8).Children(func() {
+						ui.Row().Style(tableRow).Children(func() {
 							for _, cell := range row {
-								text := ui.Text(c, cell).Grow(1).Width(0)
+								st := tableCell
 								if i == 0 {
-									text.Bold()
+									st = s.Of(st, s.FontWeight(s.Bold))
 								}
+								ui.Text(cell).Style(st)
 							}
 						})
 					}
@@ -134,7 +144,7 @@ func tableBlock(b *editor.Buffer, first, last int) editor.Block {
 }
 
 // taskBox draws a check box in place of a task's "- [ ]", which a click
-// toggles in the text.
+// toggles in the text, the editor keeping the focus.
 func taskBox(st *editor.State, start, end int) editor.Replacement {
 	done := strings.Contains(st.Buffer.Slice(start, end), "x")
 	label, mark := "Not done", "☐"
@@ -142,17 +152,15 @@ func taskBox(st *editor.State, start, end int) editor.Replacement {
 		label, mark = "Done", "☑"
 	}
 	return editor.Replacement{Start: start, End: end, Label: label, Interactive: true,
-		Content: func(c *ui.Context, e ui.Element, r editor.Replacement) {
+		Content: func(e ui.Element, r editor.Replacement) {
 			e.Children(func() {
-				b := ui.ButtonBase(c).Fill().Center().KeepFocus().Cursor(ui.CursorPointer).Label(label)
-				b.Children(func() { ui.Text(c, mark) })
-				if b.Clicked() {
+				ui.Box().Style(taskMark).Role(ui.RoleCheckBox).Label(label).OnClick(func() {
 					text := "x"
 					if done {
 						text = " "
 					}
 					st.Buffer.Edit(editor.Edit{Start: r.End - 2, End: r.End - 1, Text: text})
-				}
+				}).Children(func() { ui.Text(mark) })
 			})
 		}}
 }
@@ -169,7 +177,7 @@ func headingStyles(b *editor.Buffer) []editor.LineStyle {
 		}
 		if m := markdownHeading.FindString(line); m != "" && !fenced {
 			level := len(m) - 1
-			out = append(out, editor.LineStyle{Line: i, Font: ui.Font{Size: float32(26 - 3*level), Weight: 700}})
+			out = append(out, editor.LineStyle{Line: i, Font: editor.Font{Size: float32(26 - 3*level), Weight: 700}})
 		}
 	}
 	return out

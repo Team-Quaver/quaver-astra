@@ -2,8 +2,8 @@
 // plugins' packages (@mygo-plugins/*), the platform
 // packages of mygo-cli with freshly built binaries, then mygo-cli, which
 // depends on them, once npm serves them. Versions already on npm are
-// skipped, so a release that failed halfway can run again, and prereleases
-// get the next dist-tag. Arguments go to npm publish, e.g. --dry-run or
+// skipped, so a release that failed halfway can run again. Every release,
+// betas too, becomes the latest dist-tag. Arguments go to npm publish, e.g. --dry-run or
 // --provenance.
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -50,8 +50,7 @@ async function publish(pkg: string): Promise<boolean> {
     console.log(`${name}@${version} is already published`);
     return true;
   }
-  const tag = version.includes("-") ? ["--tag", "next"] : [];
-  const npm = Bun.spawn(["npm", "publish", "--access", "public", ...tag, ...flags], {
+  const npm = Bun.spawn(["npm", "publish", "--access", "public", "--tag", "latest", ...flags], {
     cwd: pkg,
     stdout: "pipe",
     stderr: "pipe",

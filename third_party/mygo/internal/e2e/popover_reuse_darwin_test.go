@@ -20,7 +20,7 @@ func TestPopoverFlyoutsReuseNSPopovers(t *testing.T) {
 	eventually(t, "anchor window visible", parent.IsVisible)
 	open := func() (*mygo.Window, uintptr) {
 		t.Helper()
-		fl := mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Anchor: mygo.Rectangle{X: 100, Y: 20, Width: 80, Height: 24}, Popover: true, Width: 220, Height: 120, Content: ui.View(func(c *ui.Context) { ui.Text(c, "Popover reuse test") })})
+		fl := mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Anchor: mygo.Rectangle{X: 100, Y: 20, Width: 80, Height: 24}, Popover: true, Width: 220, Height: 120, Content: ui.View(func() { ui.Text("Popover reuse test") })})
 		eventually(t, "popover window adopted", func() bool { return fl.NativeHandle() != 0 })
 		var popover uintptr
 		mygo.RunOnMain(func() { popover = darwin.TestPopover(fl.NativeHandle()) })
@@ -57,7 +57,7 @@ func TestPopoverFlyoutClosedAsItHides(t *testing.T) {
 	parent := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200})
 	eventually(t, "anchor window visible", parent.IsVisible)
 	open := func() *mygo.Window {
-		return mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Anchor: mygo.Rectangle{X: 100, Y: 20, Width: 80, Height: 24}, Popover: true, Width: 220, Height: 120, Content: ui.View(func(c *ui.Context) { ui.Text(c, "Popover reuse test") })})
+		return mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Anchor: mygo.Rectangle{X: 100, Y: 20, Width: 80, Height: 24}, Popover: true, Width: 220, Height: 120, Content: ui.View(func() { ui.Text("Popover reuse test") })})
 	}
 	closing := func(popover uintptr) (closing bool) {
 		mygo.RunOnMain(func() { closing = darwin.TestPopoverClosing(popover) })

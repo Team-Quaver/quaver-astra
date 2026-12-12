@@ -26,7 +26,10 @@ type Backend struct {
 	// window (behindForeground).
 	background bool
 	appHwnd    uintptr // hidden window receiving app level messages
-	running    bool
+	// msg is the message Run's loop takes, on the heap: the window
+	// procedures GetMessageW and DispatchMessageW call may grow the stack.
+	msg     msg
+	running bool
 	// exiting is set by Exiting: the windows get only the default
 	// window procedure while they are destroyed.
 	exiting bool
@@ -37,6 +40,9 @@ type Backend struct {
 	posted   []func()
 
 	windows map[uintptr]*window // by HWND
+	// uncloaked tells that a window uncloaked since the test hooks last
+	// waited for DWM to compose it (awaitShown).
+	uncloaked bool
 	// languages are those SetLanguages told: the first is the language
 	// of the WebView2 environment, once made.
 	languages []string
@@ -194,14 +200,14 @@ func (b *Backend) whenEnvironment(fn func()) {
 func (b *Backend) Run() error {
 	b.running = true
 	postMessage(b.appHwnd, wmAppReady, 0, 0)
-	var m msg
+	get, translate, dispatch := procGetMessageW.Addr(), procTranslateMessage.Addr(), procDispatchMessageW.Addr()
+	m := uintptr(unsafe.Pointer(&b.msg))
 	for {
-		r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
-		if int32(r) <= 0 {
+		if r := callN(get, m, 0, 0, 0); int32(r) <= 0 {
 			break
 		}
-		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
-		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+		callN(translate, m)
+		callN(dispatch, m)
 	}
 	b.running = false
 	return nil
@@ -209,7 +215,16 @@ func (b *Backend) Run() error {
 
 // Quit ends the event loop. Modal loops (dialogs, menus) end too: they
 // forward WM_QUIT to the loop they run in.
-func (b *Backend) Quit() { procPostQuitMessage.Call(0) }
+func (b *Backend) Quit() {
+	if proxyQuitHook != nil && proxyQuitHook(b, false) {
+		return
+	}
+	procPostQuitMessage.Call(0)
+}
+
+var proxyQuitHook func(*Backend, bool) bool
+
+const timerProxyQuit = 0x5058
 
 func (b *Backend) Signal() {
 	if b.appHwnd == 0 || !b.signaled.CompareAndSwap(false, true) {
@@ -222,8 +237,11 @@ func (b *Backend) Signal() {
 func (b *Backend) post(fn func()) {
 	b.postedMu.Lock()
 	b.posted = append(b.posted, fn)
+	first := len(b.posted) == 1
 	b.postedMu.Unlock()
-	postMessage(b.appHwnd, wmAppRun, 0, 0)
+	if first {
+		postMessage(b.appHwnd, wmAppRun, 0, 0)
+	}
 }
 
 func (b *Backend) runPosted() {
@@ -451,6 +469,10 @@ func (b *Backend) appMessage(m uint32, wp, lp uintptr) (uintptr, bool) {
 		b.h.DisplaysChanged()
 		return 0, false
 	case wmTimer:
+		if wp == timerProxyQuit && proxyQuitHook != nil {
+			proxyQuitHook(b, true)
+			return 0, true
+		}
 		if wp == timerCompose {
 			b.recompose()
 			return 0, true
@@ -480,7 +502,7 @@ func (b *Backend) appMessage(m uint32, wp, lp uintptr) (uintptr, bool) {
 		// the rest of explorer, so it is not added again: what is left of it
 		// is reclaimed on its own timer.
 		for _, t := range b.trays {
-			if !t.temporary {
+			if !t.temporary && !t.hidden {
 				t.add()
 			}
 		}

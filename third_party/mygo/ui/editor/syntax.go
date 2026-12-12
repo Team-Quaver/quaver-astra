@@ -1,134 +1,103 @@
 package editor
 
 import (
-	"regexp"
 	"slices"
 	"time"
+
+	"github.com/egoist/mygo/ui/syntax"
 )
 
+// The languages and their tokenizers are package ui/syntax's, which the
+// code blocks of package markdown color with too.
+
 // TokenKind is what a token of code is, which the editor's theme colors.
-type TokenKind uint8
+type TokenKind = syntax.TokenKind
 
 // Kinds of tokens.
 const (
-	TokenText TokenKind = iota
-	TokenKeyword
-	TokenType
-	TokenFunction
-	TokenVariable
-	TokenProperty
-	TokenConstant
-	TokenNumber
-	TokenString
-	TokenEscape // escapes and interpolations in strings
-	TokenRegexp
-	TokenComment
-	TokenOperator
-	TokenPunctuation
-	TokenTag       // HTML and XML elements
-	TokenAttribute // their attributes
-	TokenMeta      // preprocessor lines, decorators, annotations
-	TokenHeading
-	TokenEmphasis
-	TokenStrong
-	TokenLink
-	TokenCode // code in prose, as Markdown's
-	TokenInserted
-	TokenDeleted
-	TokenInvalid
-	tokenKinds
+	TokenText        = syntax.TokenText
+	TokenKeyword     = syntax.TokenKeyword
+	TokenType        = syntax.TokenType
+	TokenFunction    = syntax.TokenFunction
+	TokenVariable    = syntax.TokenVariable
+	TokenProperty    = syntax.TokenProperty
+	TokenConstant    = syntax.TokenConstant
+	TokenNumber      = syntax.TokenNumber
+	TokenString      = syntax.TokenString
+	TokenEscape      = syntax.TokenEscape
+	TokenRegexp      = syntax.TokenRegexp
+	TokenComment     = syntax.TokenComment
+	TokenOperator    = syntax.TokenOperator
+	TokenPunctuation = syntax.TokenPunctuation
+	TokenTag         = syntax.TokenTag
+	TokenAttribute   = syntax.TokenAttribute
+	TokenMeta        = syntax.TokenMeta
+	TokenHeading     = syntax.TokenHeading
+	TokenEmphasis    = syntax.TokenEmphasis
+	TokenStrong      = syntax.TokenStrong
+	TokenLink        = syntax.TokenLink
+	TokenCode        = syntax.TokenCode
+	TokenInserted    = syntax.TokenInserted
+	TokenDeleted     = syntax.TokenDeleted
+	TokenInvalid     = syntax.TokenInvalid
 )
 
-// Token is a run of a line of code of one kind, from the end of the
-// token before it, or the start of the line, to End, a byte offset in
-// the line.
-type Token struct {
-	End  int
-	Kind TokenKind
+// tokenKinds is how many kinds of tokens there are.
+const tokenKinds = syntax.TokenKinds
+
+type (
+	// Token is a run of a line of one kind (syntax.Token).
+	Token = syntax.Token
+	// Tokenizer splits lines of code into tokens (syntax.Tokenizer).
+	Tokenizer = syntax.Tokenizer
+	// TokenizerFunc is a function that is a Tokenizer.
+	TokenizerFunc = syntax.TokenizerFunc
+	// BracketPair is a pair of brackets of a language (syntax.BracketPair).
+	BracketPair = syntax.BracketPair
+	// Language is what an editor knows of the language of its text
+	// (syntax.Language). A Tokenizer that is a HighlighterFunc highlights
+	// with a Highlighter of its own, as a parser's.
+	Language = syntax.Language
+)
+
+// LanguageFor returns the language of a file by its name, or nil
+// (syntax.LanguageFor).
+func LanguageFor(filename string) *Language { return syntax.LanguageFor(filename) }
+
+// LanguageForText returns the language of a file by its name, else by
+// its first line (syntax.LanguageForText).
+func LanguageForText(filename, text string) *Language {
+	return syntax.LanguageForText(filename, text)
 }
 
-// Tokenizer splits lines of code into tokens. Tokenize appends the tokens
-// of line, which has no newline, to tokens, starting in state, and
-// returns them with the state the line ends in, which the next line
-// starts in: 0 at the start of the text, and states that compare equal
-// for lines that go on alike, as being inside a comment.
-type Tokenizer interface {
-	Tokenize(line string, state uint64, tokens []Token) ([]Token, uint64)
-}
+// LanguageNamed returns the language of a name, as a Markdown fence's,
+// or nil (syntax.LanguageNamed).
+func LanguageNamed(name string) *Language { return syntax.LanguageNamed(name) }
 
-// TokenizerFunc is a function that is a Tokenizer.
-type TokenizerFunc func(line string, state uint64, tokens []Token) ([]Token, uint64)
+// Languages returns the languages MyGo knows (syntax.Languages).
+func Languages() []*Language { return syntax.Languages() }
 
-// Tokenize calls f.
-func (f TokenizerFunc) Tokenize(line string, state uint64, tokens []Token) ([]Token, uint64) {
-	return f(line, state, tokens)
-}
+// HighlighterFunc makes the highlighter of a buffer of a language, for
+// highlighting of its own, as a parser's, as tree-sitter's: text is the
+// buffer's text, and invalidate draws the windows showing it again, from
+// any goroutine, for work done in the background. Set as a Language's
+// Tokenizer, the editor highlights with what it makes; what tokenizes a
+// line alone, as Markdown's code blocks, sees plain text.
+//
+//	lang := &editor.Language{Name: "Go", Tokenizer: editor.HighlighterFunc(newParser)}
+//
+// A patch's texts (DiffState.SetPatch) are its hunks' lines one after
+// another: the default highlighter starts each hunk in state 0, as the
+// start of a text, and a Highlighter finds the lines where they start in
+// its snapshots' Restarts.
+type HighlighterFunc func(text Snapshot, invalidate func()) Highlighter
 
-// BracketPair is an opening and a closing text, as ( and ), that the
-// editor matches, closes as the opening is typed, and wraps a selection
-// in.
-type BracketPair struct {
-	Open, Close string
-	// NotIn lists kinds of tokens in which typing Open does not close it,
-	// as a quote typed in a string.
-	NotIn []TokenKind
-}
-
-// Language is what a Buffer knows of the language of its text: how to
-// highlight it, comment it, match its brackets and indent it.
-type Language struct {
-	Name string
-	// Extensions and Filenames find the language of a file, as ".go" or
-	// "Makefile" (LanguageFor).
-	Extensions []string
-	Filenames  []string
-	// Interpreters are the programs a script's #! line runs it with, as
-	// "python" or "bash", without a version: LanguageForText finds the
-	// language of a file its name does not tell by them.
-	Interpreters []string
-	// LineComment starts a comment to the end of the line, as "//";
-	// BlockComment encloses one, as {"/*", "*/"}. Toggling comments uses
-	// the first, else the second.
-	LineComment  string
-	BlockComment [2]string
-	// Brackets are matched, highlighted at the caret, and indent the
-	// lines between them; AutoClose are closed as they are typed, and
-	// wrap the selection.
-	Brackets  []BracketPair
-	AutoClose []BracketPair
-	// IncreaseIndent matches a line after which the next is indented one
-	// more level, as one ending in { or :; DecreaseIndent a line that is
-	// one level less than the one before, as one starting with end, which
-	// typing outdents. Without them, the Brackets decide; and a closing
-	// bracket typed first on its line takes its opener's indentation.
-	IncreaseIndent *regexp.Regexp
-	DecreaseIndent *regexp.Regexp
-	// Imports matches a line that imports, as one starting with import:
-	// a run of them folds as one, the lines in brackets of each with
-	// them, and State.FoldImports folds the first.
-	Imports *regexp.Regexp
-	// WordChars are characters other than letters, digits and _ that
-	// words hold, as - in CSS.
-	WordChars string
-	// TabSize and HardTabs are the indentation the language's files
-	// usually have, which editors take unless set: Go's tabs.
-	TabSize  int
-	HardTabs bool
-	// Tokenizer highlights the text a line at a time, as TextMate
-	// grammars do (NewTokenHighlighter): the default highlighter, which
-	// Highlighter replaces.
-	Tokenizer Tokenizer
-	// Highlighter makes the highlighter of a buffer of the language, for
-	// highlighting of its own, as a parser's, as tree-sitter's: text is
-	// the buffer's text, and invalidate draws the windows showing it
-	// again, from any goroutine, for work done in the background. When
-	// nil, Tokenizer highlights.
-	//
-	// A patch's texts (DiffState.SetPatch) are its hunks' lines one after
-	// another: the default highlighter starts each hunk in state 0, as
-	// the start of a text, and a Highlighter finds the lines where they
-	// start in its snapshots' Restarts.
-	Highlighter func(text Snapshot, invalidate func()) Highlighter
+// Tokenize leaves the line plain.
+func (HighlighterFunc) Tokenize(line string, state uint64, tokens []Token) ([]Token, uint64) {
+	if len(line) > 0 {
+		tokens = append(tokens, Token{End: len(line), Kind: TokenText})
+	}
+	return tokens, 0
 }
 
 // Highlighter highlights a buffer's text and follows its edits, as Zed's
@@ -402,7 +371,7 @@ type syntaxState struct {
 func (b *Buffer) highlighter() Highlighter {
 	b.mu.Lock()
 	lang := b.language
-	if lang == nil || lang.Tokenizer == nil && lang.Highlighter == nil {
+	if lang == nil || lang.Tokenizer == nil {
 		b.mu.Unlock()
 		return nil
 	}
@@ -439,8 +408,8 @@ func (b *Buffer) highlighter() Highlighter {
 // newHighlighter makes the highlighter of text in l: l's own, else the
 // default one.
 func newHighlighter(l *Language, text Snapshot, invalidate func()) Highlighter {
-	if l.Highlighter != nil {
-		return l.Highlighter(text, invalidate)
+	if f, ok := l.Tokenizer.(HighlighterFunc); ok {
+		return f(text, invalidate)
 	}
 	return newTokenHighlighter(l.Tokenizer, text)
 }

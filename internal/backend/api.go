@@ -157,6 +157,8 @@ type AlbumRef struct {
 }
 
 // Song 对齐上游扁平 Song 结构（mid/name/title/subtitle/singer/album/interval/type）。
+// File 只取取流必需的字段：media_mid 与歌曲 mid 未必同源，高档位文件名必须
+// 用它拼，否则上游会按「没有这个文件」回退到低档位。
 type Song struct {
 	Mid      string      `json:"mid"`
 	ID       json.Number `json:"id"`
@@ -167,11 +169,13 @@ type Song struct {
 	Singer   []SingerRef `json:"singer"`
 	Album    *AlbumRef   `json:"album"`
 	Interval int         `json:"interval"`
+	File     *SongFile   `json:"file"`
 }
 
 // SongFile 是歌曲详情里的可用文件大小表。某个档位大小为 0 表示该曲没有
 // 这一档；size_new 是臻品系列/OGG 高档位的数组（索引语义见 AvailableTiers）。
 type SongFile struct {
+	MediaMid   string  `json:"media_mid"`
 	Size96Ogg  int64   `json:"size_96ogg"`
 	Size192Ogg int64   `json:"size_192ogg"`
 	Size128MP3 int64   `json:"size_128mp3"`

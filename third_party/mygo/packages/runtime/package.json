@@ -1,6 +1,6 @@
 {
   "name": "mygo-runtime",
-  "version": "0.11.1",
+  "version": "1.0.0-beta.12",
   "description": "Typed access to the MyGo runtime in the pages of MyGo desktop apps",
   "keywords": [
     "mygo",

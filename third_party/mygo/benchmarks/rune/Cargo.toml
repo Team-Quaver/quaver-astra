@@ -1,0 +1,27 @@
+[package]
+name = "bench-rune"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "c10f996096b69250c776bf546d4cac8135d750c9" }
+
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "c10f996096b69250c776bf546d4cac8135d750c9" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "c10f996096b69250c776bf546d4cac8135d750c9" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "c10f996096b69250c776bf546d4cac8135d750c9" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "c10f996096b69250c776bf546d4cac8135d750c9" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "c10f996096b69250c776bf546d4cac8135d750c9" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "c10f996096b69250c776bf546d4cac8135d750c9" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "c10f996096b69250c776bf546d4cac8135d750c9" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "c10f996096b69250c776bf546d4cac8135d750c9" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "c10f996096b69250c776bf546d4cac8135d750c9" }
+
+# The smallest and fastest build Cargo makes.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true

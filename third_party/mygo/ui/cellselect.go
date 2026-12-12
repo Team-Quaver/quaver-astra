@@ -1,34 +1,40 @@
 package ui
 
+import (
+	"github.com/egoist/mygo/internal/reactive"
+	"github.com/egoist/mygo/style"
+)
+
 // A CellsStyle paints the block of cells a Table chooses (CellSelect),
 // and the rows chosen, in its own colors rather than the accent, as a
-// spreadsheet does: the chosen cell stands out over its row, and the rows
-// alternate.
+// spreadsheet does: the chosen cells stand out over their rows, and the
+// rows alternate.
 //
-//	grid.CellsStyle = ui.CellsStyle{
-//		Cell:     t.Accent,
-//		CellText: t.AccentText,
-//		Row:      t.Accent.Alpha(0.12),
-//		Stripe:   t.Text.Alpha(0.04),
-//	}
+//	grid.CellsStyle(ui.CellsStyle{
+//		Cell:     s.Palette.Accent,
+//		CellText: s.Palette.AccentText,
+//		Row:      s.Palette.Accent.Alpha(0.12),
+//		Stripe:   s.Palette.Text.Alpha(0.04),
+//	})
 //
-// A zero color paints none, leaving the theme's background, except where
-// Cell is zero: the block then shows as chosen rows do, in the accent.
+// A zero color paints none, leaving the table's background, except where
+// Cell is zero: the block then shows as chosen rows do, in the accent
+// while the table has the focus and in gray without it.
 type CellsStyle struct {
 	// Cell is the background of the cells of the block, and the border of
 	// the cursor where it is out of the block.
-	Cell Color
+	Cell style.Color
 	// CellText is the color of their text and of the cursor's border in
 	// the block, as AccentText is of chosen rows.
-	CellText Color
+	CellText style.Color
 	// Row is the background of the rows chosen.
-	Row Color
+	Row style.Color
 	// Stripe is the background of every other row.
-	Stripe Color
+	Stripe style.Color
 }
 
 // ColumnRange is the columns of the block of cells a Table chooses
-// (ListState.CellSelect), by column ID (TableColumn.ID, or Title).
+// (CellSelect), by column ID (TableColumn.ID, or Title).
 type ColumnRange struct {
 	// Cursor is the column the keys move from, where the border shows.
 	Cursor string
@@ -38,333 +44,595 @@ type ColumnRange struct {
 	All bool
 }
 
-// tableCol is a column of a Table choosing cells: its ID, its index in the
-// columns given to Table, whether it holds row headers, and the state ID of
-// its header's cell.
-type tableCol struct {
-	id        string
-	col       int
-	rowHeader bool
-	head      uint64
+// cellLook is what a row of a table choosing cells shows them by.
+type cellLook struct {
+	st cellState
+	// border is the color of the cursor's border, by column, unset for
+	// none.
+	border []style.Color
 }
 
-// choosesCells reports whether the list holds the rows of a Table choosing
-// blocks of cells (ListState.CellSelect).
-func (f *listFrame) choosesCells() bool { return f.flat && f.s.choosesCells() }
-
-// choosesCells reports whether a Table of the list chooses cells.
-func (s *ListState) choosesCells() bool { return s.CellSelect && s.Selection != nil }
-
-// chooseAllColumns makes the block every column, the rows as they are.
-func (f *listFrame) chooseAllColumns() {
-	c := f.s.Cells
-	c.All = true
-	f.setCells(c)
+// cellState is the state of a row of a table choosing cells: whether it
+// is chosen, whether it is the one the keys move from, whether the table
+// has the focus, the block's columns, and the columns' layout.
+type cellState struct {
+	on, cur, focus bool
+	cells          ColumnRange
+	ver            int
+	// inCell is what holds the focus inside the rows (TableElement.inCell).
+	inCell nodeID
 }
 
-// cursorBorder draws the border of the cell at Cells.Cursor in color while
-// table has the focus.
-func cursorBorder(table *node, color Color) func(p *Painter, r Rect) {
-	return func(p *Painter, r Rect) {
-		if table.Focused() {
-			p.Stroke(r, color, 0, 1)
-		}
-	}
-}
-
-// colIndex returns the place of the column whose ID is id among those
-// shown, or -1.
-func (s *ListState) colIndex(id string) int {
-	for k, col := range s.tableCols {
-		if col.id == id {
-			return k
-		}
-	}
-	return -1
-}
-
-// fixCells moves Cells.Cursor to the first column shown that is not a
-// RowHeader column when it names none, and Cells.Anchor to the Cursor when
-// it names none.
-func (s *ListState) fixCells() {
-	c := &s.Cells
-	if k := s.colIndex(c.Cursor); k < 0 || s.tableCols[k].rowHeader {
-		c.Cursor = ""
-		if k := s.nextCol(-1, 1); k >= 0 {
-			c.Cursor = s.tableCols[k].id
-		}
-	}
-	if k := s.colIndex(c.Anchor); k < 0 || s.tableCols[k].rowHeader {
-		c.Anchor = c.Cursor
-	}
-}
-
-// nextCol returns the first column from place k on by d that is not a
-// RowHeader column, or -1.
-func (s *ListState) nextCol(k, d int) int {
-	for k += d; k >= 0 && k < len(s.tableCols); k += d {
-		if !s.tableCols[k].rowHeader {
-			return k
-		}
-	}
-	return -1
-}
-
-// block returns the places of the first and the last column of the block
-// among those shown, hi below lo for none.
-func (s *ListState) block() (lo, hi int) {
-	if s.Cells.All {
-		return 0, len(s.tableCols) - 1
-	}
-	a, c := s.colIndex(s.Cells.Anchor), s.colIndex(s.Cells.Cursor)
-	if a < 0 || c < 0 {
-		return 0, -1
-	}
-	return min(a, c), max(a, c)
-}
-
-// inBlock reports whether the column at place k is one of the block's.
-func (s *ListState) inBlock(k int) bool {
-	lo, hi := s.block()
-	return k >= lo && k <= hi && !s.tableCols[k].rowHeader
-}
-
-// CellSelected reports whether the cell of row and col, as a Table's cell
-// builder receives them, is chosen: its row is chosen and, in a table
-// choosing cells (CellSelect), its column is in the block, or it is a
-// RowHeader cell of a row chosen with every column. In a table that does
-// not choose cells, every cell of a chosen row is. It is false before the
-// list is first built. A cell builder can style what it holds with it,
-// and Emphasized, as the block shows in the accent only while the table
-// has the focus, or a menu or popover opened from it does (KeepAccent):
+// CellSelect makes the table choose a block of cells, as a spreadsheet:
+// the rows SelectMany chooses, and of them the columns cells holds, from
+// Anchor to Cursor in the order shown. A click on a cell chooses its row
+// and its column, a Shift-click extends both, a Cmd-click adds the row
+// keeping the columns, and a drag over the cells chooses those it goes
+// over. Left and Right move the Cursor's column, Shift with them extends
+// the columns; the keys that move the rows without Shift leave one column,
+// and Cmd+A chooses every cell. The cells of the block show as a chosen
+// row does, or as CellsStyle says, and the Cursor's cell has a border
+// while the table has the focus. Cells of a RowHeader column choose whole
+// rows. It needs SelectMany, given first.
 //
-//	ui.Table(c, &app.grid, cols, len(app.rows), func(row, col int) {
-//		text := ui.Text(c, app.rows[row][col])
-//		if app.grid.CellSelected(row, col) && app.grid.Emphasized(c) {
-//			text.TextColor(c.Theme().AccentText)
-//		}
-//	})
-func (s *ListState) CellSelected(row, col int) bool {
-	f := &s.frame
-	if s.cursor() == nil || row < 0 || row >= f.n || f.isHeader(row) || !f.chosen(row, f.key(row)) {
-		return false
+//	ui.Table(rows, Row.Key, cols, cell).SelectMany(app.rows).CellSelect(app.cells)
+func (tb *TableElement[T, K]) CellSelect(cells *Signal[ColumnRange]) *TableElement[T, K] {
+	l := tb.Rows
+	if l.ch.set == nil {
+		panic("ui: a table chooses cells (CellSelect) among the rows SelectMany chooses: give SelectMany first")
 	}
-	if !s.choosesCells() {
-		return true
+	tb.cells = cells
+	t := tb.t
+	e := t.e
+	l.ownLook = true
+	l.DragSelect()
+	l.across = &dragAcross{to: tb.cellDragTo, area: tb.scrolledArea}
+	// The cursor's column stays made out of view (VirtualColumns), for the
+	// keys to move from it.
+	t.keep = func(j int) bool { return t.cols[j].id() == cells.Peek().Cursor }
+	t.look = func(s *tableStrip, j int) { tb.styleCell(s, j) }
+	placed := l.v.placed
+	l.v.placed = func(r *vrow[T, K]) {
+		placed(r)
+		if s := t.strips[r.node]; s != nil && s.look != nil {
+			tb.styleRow(r, s)
+		}
 	}
-	for k, tc := range s.tableCols {
-		if tc.col == col {
-			if tc.rowHeader {
-				return s.Cells.All
+	// A cell whose editor takes the focus shows what it holds: the list
+	// keeps its focus (followFocusOwned), so the cells follow what in
+	// them has it.
+	tb.inCell = NewSignal(nodeID(0))
+	if st := e.more(); st.owners != nil {
+		if owned := st.owners[l.id]; owned != nil {
+			st.owners[l.id] = func(on bool) {
+				owned(on)
+				in := e.focused
+				if in == l.id || !e.inside(in, l.id) {
+					in = 0
+				}
+				tb.inCell.Set(in)
 			}
-			return s.inBlock(k)
+		}
+	}
+	// The keys edit the EditableText of the cursor's cell.
+	l.pickEditor = tb.cellEditor
+	keys := e.x(l.id).onKey
+	l.OnKey(func(k KeyEvent) bool { return tb.cellKeys(k, keys) })
+	// The Cursor names a column shown that is not a RowHeader column, and
+	// the Anchor too.
+	WatchFunc(func() ColumnRange {
+		t.verSig.Get()
+		return tb.fixCells(cells.Get())
+	}, func(f, _ ColumnRange) {
+		if f != cells.Peek() {
+			cells.Set(f)
+		}
+	}, nil)
+	return tb
+}
+
+// CellsStyle paints the block of cells chosen (CellSelect) and the rows
+// chosen in st's colors. Give it before the rows show, in the chain that
+// makes the table.
+func (tb *TableElement[T, K]) CellsStyle(st CellsStyle) *TableElement[T, K] {
+	tb.look = st
+	return tb
+}
+
+// cellRow makes row r of strip s show the block of cells chosen.
+func (tb *TableElement[T, K]) cellRow(r *vrow[T, K], s *tableStrip) {
+	t := tb.t
+	e := t.e
+	l := tb.Rows
+	s.look = &cellLook{border: make([]style.Color, len(t.cols))}
+	k := r.key
+	reactive.Bind(func() cellState {
+		return cellState{on: l.ch.chosen(k), cur: l.ch.sel.Get() == k, focus: l.focus.Get(), cells: tb.cells.Get(), ver: t.verSig.Get(), inCell: tb.inCell.Get()}
+	}, func(st cellState) {
+		if e.n(r.node).flags&flagRemoved != 0 {
+			return
+		}
+		s.look.st = st
+		tb.styleRow(r, s)
+		for _, j := range s.made {
+			tb.styleCell(s, j)
+		}
+	})
+	// A right-click on a cell out of the block chooses it, alone, for the
+	// menu to act on it; on one in the block, it keeps the block.
+	x := e.x(r.node)
+	press := x.onPointer
+	x.fingerPans = false
+	x.onPointer = func(ev PointerEvent) {
+		if press != nil {
+			press(ev)
+		}
+		tb.cellPointer(r, ev)
+	}
+	x.menuPress = func(nodeID) {
+		// The rows may have changed since this one was placed: it is its
+		// item's, wherever it went, and opens no menu where it went away.
+		i, ok := l.v.current(r)
+		switch {
+		case !ok:
+			e.menuGone = true
+			return
+		case l.ch.keepOnMenu || l.v.header != nil && l.v.header(i):
+			return
+		}
+		j := tb.columnAt(e.pointer)
+		if j >= 0 && s.look.st.on && tb.inBlock(j) {
+			return
+		}
+		l.ch.choose(i)
+		if j >= 0 {
+			id := t.cols[j].id()
+			setByUser(tb.t.e, tb.id, tb.cells, ColumnRange{Cursor: id, Anchor: id, All: t.cols[j].RowHeader})
+		}
+	}
+}
+
+// styleRow shows row r chosen, or striped (CellsStyle), and tells
+// assistive technology whether it is chosen.
+func (tb *TableElement[T, K]) styleRow(r *vrow[T, K], s *tableStrip) {
+	e := tb.t.e
+	id := r.node
+	st := s.look.st
+	var bg style.Color
+	switch {
+	case st.on:
+		bg = tb.look.Row
+	case r.i%2 == 1:
+		bg = tb.look.Stripe
+	}
+	look := tb.Rows.styles[0]
+	if bg.IsSet() {
+		look = e.styles.with(look, style.Background(bg))
+	}
+	e.setBase(id, look)
+	x := e.x(id)
+	was := x.states
+	x.states |= accessSelectable
+	if st.on {
+		x.states |= accessSelected
+	} else {
+		x.states &^= accessSelected
+	}
+	if x.states != was {
+		e.mark(id, dirtyAccess)
+	}
+}
+
+// styleCell shows the cell of column j of strip s in the block, or as the
+// cursor's, or neither.
+func (tb *TableElement[T, K]) styleCell(s *tableStrip, j int) {
+	t := tb.t
+	e := t.e
+	id := s.cells[j]
+	if id == 0 || s.look == nil {
+		return
+	}
+	st := s.look.st
+	col := &t.cols[j]
+	on := st.on && (col.RowHeader && st.cells.All || !col.RowHeader && tb.inBlockOf(st.cells, j))
+	at := st.cur && st.focus && !col.RowHeader && col.id() == st.cells.Cursor
+	// Assistive technology hears it chosen, whatever it shows.
+	chosen := on
+	if e.focused != 0 && e.focused != id && e.inside(e.focused, id) {
+		// A cell holding the focus, as an editor in it, shows what it
+		// holds.
+		on, at = false, false
+	}
+	bg, fg := style.Palette.Accent, style.Palette.AccentText
+	if !st.focus {
+		// In gray with the text's own color without the focus, as a
+		// chosen row.
+		bg, fg = style.Palette.SurfacePressed, style.Color{}
+	}
+	if c := tb.look.Cell; c.IsSet() {
+		bg = c
+	}
+	if c := tb.look.CellText; c.IsSet() {
+		fg = c
+	}
+	look := e.n(id).base
+	var border style.Color
+	switch {
+	case on:
+		look = e.styles.with(look, style.Background(bg), style.TextColor(fg))
+		if at {
+			// The border in the text's color, on the cell's own.
+			border = fg
+			if !border.IsSet() {
+				border = style.Palette.Text
+			}
+		}
+	case at:
+		// The border in the block's own color, the accent without one.
+		border = tb.look.Cell
+		if !border.IsSet() {
+			border = style.Palette.Accent
+		}
+	}
+	e.setStyle(id, look)
+	if s.look.border[j] != border {
+		s.look.border[j] = border
+		e.mark(id, dirtyPaint)
+	}
+	if x := e.x(id); x.draw == nil {
+		x.draw = func(p *Painter, r Rect) {
+			if c := s.look.border[j]; c.IsSet() {
+				p.Border(r, c, 1, 0)
+			}
+		}
+	}
+	x := e.x(id)
+	was := x.states
+	x.states |= accessSelectable
+	if chosen {
+		x.states |= accessSelected
+	} else {
+		x.states &^= accessSelected
+	}
+	if x.states != was {
+		e.mark(id, dirtyAccess)
+	}
+}
+
+// inside reports whether id is in the subtree of root.
+func (e *engine) inside(id, root nodeID) bool {
+	for ; id != 0; id = e.n(id).parent {
+		if id == root {
+			return true
 		}
 	}
 	return false
 }
 
-// SelectedColumns returns the IDs of the columns of the block of cells a
-// Table chooses (CellSelect), in the order shown in the last frame,
-// without RowHeader columns.
-func (s *ListState) SelectedColumns() []string {
-	lo, hi := s.block()
+// block returns the places of the first and the last column of the block
+// of cells, shown in the order of the columns, hi below lo for none.
+func (tb *TableElement[T, K]) block(c ColumnRange) (lo, hi int) {
+	t := tb.t
+	t.order()
+	if c.All {
+		return 0, len(t.cols) - 1
+	}
+	a, b := tb.colIndex(c.Anchor), tb.colIndex(c.Cursor)
+	if a < 0 || b < 0 {
+		return 0, -1
+	}
+	return min(t.pos[a], t.pos[b]), max(t.pos[a], t.pos[b])
+}
+
+// inBlockOf reports whether column j is one of the block c chooses.
+func (tb *TableElement[T, K]) inBlockOf(c ColumnRange, j int) bool {
+	if tb.t.cols[j].RowHeader {
+		return false
+	}
+	lo, hi := tb.block(c)
+	k := tb.t.pos[j]
+	return k >= lo && k <= hi
+}
+
+// inBlock reports whether column j is one of the block chosen now.
+func (tb *TableElement[T, K]) inBlock(j int) bool { return tb.inBlockOf(tb.cells.Peek(), j) }
+
+// colIndex returns the column whose ID is id, or -1.
+func (tb *TableElement[T, K]) colIndex(id string) int {
+	for j := range tb.t.cols {
+		if tb.t.cols[j].id() == id {
+			return j
+		}
+	}
+	return -1
+}
+
+// nextCol returns the column shown from place k on by d that is not a
+// RowHeader column, or -1.
+func (tb *TableElement[T, K]) nextCol(k, d int) int {
+	t := tb.t
+	order := t.order()
+	for k += d; k >= 0 && k < len(order); k += d {
+		if !t.cols[order[k]].RowHeader {
+			return order[k]
+		}
+	}
+	return -1
+}
+
+// fixCells returns c with its Cursor on the first column shown that is
+// not a RowHeader column when it names none, and its Anchor on the
+// Cursor when it names none.
+func (tb *TableElement[T, K]) fixCells(c ColumnRange) ColumnRange {
+	t := tb.t
+	if j := tb.colIndex(c.Cursor); j < 0 || t.cols[j].RowHeader {
+		c.Cursor = ""
+		if j := tb.nextCol(-1, 1); j >= 0 {
+			c.Cursor = t.cols[j].id()
+		}
+	}
+	if j := tb.colIndex(c.Anchor); j < 0 || t.cols[j].RowHeader {
+		c.Anchor = c.Cursor
+	}
+	return c
+}
+
+// columnAt returns the column whose cells are at the window's point p,
+// as the table shows them under the poses around it, the nearest when p
+// is past them, or -1.
+func (tb *TableElement[T, K]) columnAt(p Point) int {
+	t := tb.t
+	e := t.e
+	h := t.head
+	if h.rowW == 0 {
+		return -1
+	}
+	g := t.geom(h.rowW)
+	b := e.absRect(h.holder)
+	// Where p is among the columns from the start of their row.
+	lx := e.unpose(h.holder, p).X - b.X
+	if e.rtlAt(h.holder) {
+		lx = b.W - lx
+	}
+	order := t.order()
+	if t.frozenN > 0 && lx < t.frozenW {
+		for k := range t.frozenN {
+			if lx < g.x[k]+g.w[k] {
+				return order[k]
+			}
+		}
+	}
+	lx += h.s
+	for k := t.frozenN; k < len(order); k++ {
+		if lx < g.x[k]+g.w[k] {
+			return order[k]
+		}
+	}
+	if len(order) == 0 {
+		return -1
+	}
+	return order[len(order)-1]
+}
+
+// cellPointer sets the columns of the block as the pointer presses a cell
+// of row r and drags over the cells.
+func (tb *TableElement[T, K]) cellPointer(r *vrow[T, K], ev PointerEvent) {
+	t := tb.t
+	l := tb.Rows
+	if ev.Button != 0 {
+		return
+	}
+	if i, ok := l.v.current(r); !ok || l.v.header != nil && l.v.header(i) {
+		return
+	}
+	switch ev.Kind {
+	case PointerPress:
+		j := tb.columnAt(ev.Window)
+		if j < 0 {
+			return
+		}
+		c, id := tb.cells.Peek(), t.cols[j].id()
+		switch {
+		case t.cols[j].RowHeader:
+			c.All = true
+		case ev.Mods&Shift != 0:
+			c.Cursor, c.All = id, false
+		case ev.Mods&Cmd != 0:
+			return
+		default:
+			c = ColumnRange{Cursor: id, Anchor: id}
+		}
+		setByUser(tb.t.e, tb.id, tb.cells, c)
+	case PointerMove:
+		if d := l.drag; d != nil && d.on {
+			tb.cellDragTo(ev.Window.X)
+		}
+	}
+}
+
+// cellDragTo sets the Cursor's column to the one at the window's x, as a
+// drag over the cells goes.
+func (tb *TableElement[T, K]) cellDragTo(x float32) {
+	t := tb.t
+	c := tb.cells.Peek()
+	from := tb.colIndex(c.Anchor)
+	if c.All || from < 0 {
+		return // whole rows, from a row header
+	}
+	to := tb.columnAt(Point{x, t.e.pointer.Y})
+	if to < 0 {
+		return
+	}
+	if t.cols[to].RowHeader {
+		// Over a RowHeader column, the nearest of the others toward the
+		// cell pressed.
+		dir := 1
+		if t.pos[to] > t.pos[from] {
+			dir = -1
+		}
+		if to = tb.nextCol(t.pos[to], dir); to < 0 {
+			return
+		}
+	}
+	c.Cursor = t.cols[to].id()
+	setByUser(tb.t.e, tb.id, tb.cells, c)
+}
+
+// scrolledArea returns the part of the rows that scrolls sideways, in
+// the window: beside the frozen columns.
+func (tb *TableElement[T, K]) scrolledArea() (x, w float32) {
+	t := tb.t
+	b := tb.Rows.Bounds()
+	fw := min(t.frozenW, b.W)
+	if t.e.rtlAt(tb.Rows.id) {
+		return b.X, b.W - fw
+	}
+	return b.X + fw, b.W - fw
+}
+
+// cellKeys moves the Cursor's column with Left and Right, extending the
+// columns with Shift, as the screen shows them right to left too; the
+// keys that move the rows without Shift leave one column, and Cmd+A
+// chooses every column. keys are the list's.
+func (tb *TableElement[T, K]) cellKeys(k KeyEvent, keys func(KeyEvent) bool) bool {
+	t := tb.t
+	e := t.e
+	l := tb.Rows
+	d := 0
+	if k.Mods&^Shift == 0 && !tb.outline {
+		switch k.Key {
+		case KeyLeft:
+			d = -1
+		case KeyRight:
+			d = 1
+		}
+	}
+	if d != 0 {
+		if e.rtlAt(l.id) {
+			d = -d
+		}
+		c := tb.cells.Peek()
+		if j := tb.colIndex(c.Cursor); j >= 0 {
+			if next := tb.nextCol(t.pos[j], d); next >= 0 {
+				c.Cursor = t.cols[next].id()
+				tb.revealColumn(next)
+			}
+		}
+		if k.Mods&Shift == 0 {
+			c.Anchor, c.All = c.Cursor, false
+			// One cell, as the keys moving the rows leave one row.
+			if cur, ok := l.ch.cursor(); ok {
+				l.ch.choose(cur)
+			}
+		}
+		setByUser(tb.t.e, tb.id, tb.cells, c)
+		return true
+	}
+	if !keys(k) {
+		return false
+	}
+	c := tb.cells.Peek()
+	switch {
+	case k.Key == KeyA && k.Mods == Cmd:
+		c.All = true
+	case k.Mods&Shift == 0:
+		switch k.Key {
+		case KeyUp, KeyDown, KeyHome, KeyEnd, KeyPageUp, KeyPageDown:
+			c.Anchor, c.All = c.Cursor, false
+		}
+	}
+	setByUser(tb.t.e, tb.id, tb.cells, c)
+	return true
+}
+
+// revealColumn scrolls the rows sideways as little as shows column j.
+func (tb *TableElement[T, K]) revealColumn(j int) {
+	t := tb.t
+	e := t.e
+	k := t.pos[j]
+	if k < t.frozenN || t.head.rowW == 0 {
+		return // pinned: always in view
+	}
+	g := t.geom(t.head.rowW)
+	v := tb.Rows.v
+	l, _, _, _ := e.style(v.id).edges()
+	rowW := v.rowWidth()
+	x := g.x[k]
+	if e.rtlAt(v.id) {
+		x = rowW - x - g.w[k]
+	}
+	left := float32(0)
+	if v.side != nil {
+		left = v.side.left(v.w, e.rtlAt(v.id))
+	}
+	v.revealSide(l-left+x, g.w[k], false)
+}
+
+// chooseEveryCell chooses every row and every column, as a click on the
+// header of a RowHeader column does.
+func (tb *TableElement[T, K]) chooseEveryCell() {
+	if tb.cells == nil {
+		return
+	}
+	l := tb.Rows
+	reactive.Batch(func() {
+		l.ch.all()
+		c := tb.cells.Peek()
+		c.All = true
+		setByUser(tb.t.e, tb.id, tb.cells, c)
+	})
+	tb.t.e.setFocus(l.id, false)
+}
+
+// CellSelected reports whether the cell of the item keyed k and column col
+// is chosen: its row is chosen and, in a table choosing cells
+// (CellSelect), its column is in the block, or it is a RowHeader cell of
+// a row chosen with every column. In a table that does not choose cells,
+// every cell of a chosen row is. A binding reading it follows it, as a
+// cell styling what it holds.
+func (tb *TableElement[T, K]) CellSelected(k K, col int) bool {
+	l := tb.Rows
+	if col < 0 || col >= len(tb.t.cols) || !l.ch.chosen(k) {
+		return false
+	}
+	if tb.cells == nil {
+		return true
+	}
+	c := tb.cells.Get()
+	tb.t.verSig.Get()
+	if tb.t.cols[col].RowHeader {
+		return c.All
+	}
+	return tb.inBlockOf(c, col)
+}
+
+// SelectedColumns returns the IDs of the columns of the block of cells
+// chosen (CellSelect), in the order shown, without RowHeader columns.
+func (tb *TableElement[T, K]) SelectedColumns() []string {
+	if tb.cells == nil {
+		return nil
+	}
+	t := tb.t
+	lo, hi := tb.block(tb.cells.Peek())
 	var ids []string
-	for k := lo; k <= hi; k++ {
-		if col := s.tableCols[k]; !col.rowHeader {
-			ids = append(ids, col.id)
+	order := t.order()
+	for k := max(lo, 0); k <= hi && k < len(order); k++ {
+		if col := &t.cols[order[k]]; !col.RowHeader {
+			ids = append(ids, col.id())
 		}
 	}
 	return ids
 }
 
-// SelectColumns chooses every row of a Table choosing cells (CellSelect)
-// and the columns from the one whose ID is from to the one whose ID is
-// to, which becomes Cells.Cursor. Call it in the view, after the table is
-// built.
-func (s *ListState) SelectColumns(from, to string) {
-	f := &s.frame
-	if f.owner == nil || !f.choosesCells() {
+// SelectColumns chooses every row of a table choosing cells (CellSelect)
+// and the columns from the one whose ID is from to the one whose ID is to,
+// which becomes the Cursor.
+func (tb *TableElement[T, K]) SelectColumns(from, to string) {
+	if tb.cells == nil {
 		return
 	}
-	f.chooseAll()
-	f.setCells(ColumnRange{Cursor: to, Anchor: from})
-}
-
-// setCells makes c the columns of the block, reporting a new choice.
-func (f *listFrame) setCells(c ColumnRange) {
-	if f.s.Cells != c {
-		f.s.Cells = c
-		f.changed()
-	}
-}
-
-// columnAt returns the place of the column at the window's point (x, y) in
-// the last frame, as its header shows it, the nearest when the point is
-// past them, or -1.
-func (f *listFrame) columnAt(x, y float32) int {
-	at, best := -1, float32(0)
-	for k, col := range f.s.tableCols {
-		st := f.c.rt.states[col.head]
-		if st == nil {
-			continue
-		}
-		lx, _ := st.local(x, y)
-		d := max(-lx, lx-st.w, 0)
-		if at < 0 || d < best {
-			at, best = k, d
-		}
-	}
-	return at
-}
-
-// clickCell sets the columns of the block for a click with mods on a row
-// at the window's point (x, y): those of a RowHeader cell are all.
-func (f *listFrame) clickCell(x, y float32, mods Modifiers) {
-	s := f.s
-	k := f.columnAt(x, y)
-	if k < 0 {
-		return
-	}
-	c, id := s.Cells, s.tableCols[k].id
-	switch {
-	case s.tableCols[k].rowHeader:
-		c.All = true
-	case mods&Shift != 0:
-		c.Cursor, c.All = id, false
-	case mods&Cmd != 0:
-		return
-	default:
-		c = ColumnRange{Cursor: id, Anchor: id}
-	}
-	f.setCells(c)
-}
-
-// cellInBlockAt reports whether the cell at the window's point (x, y), in
-// a row chosen, is in the block: a RowHeader cell, or none, counts as in it.
-func (f *listFrame) cellInBlockAt(x, y float32) bool {
-	k := f.columnAt(x, y)
-	return k < 0 || f.s.tableCols[k].rowHeader || f.s.inBlock(k)
-}
-
-// cellKeys moves Cells.Cursor with Left and Right, extending the columns
-// with Shift, as the screen shows them right to left too; without Shift
-// they leave the cursor's cell alone. collapse leaves one column, as the
-// keys moving the rows without Shift do, and all chooses every column, as
-// Cmd+A does. In an OutlineTable, Left and Right stay the outline's, which
-// open and close the rows.
-func (f *listFrame) cellKeys(collapse, all bool) {
-	s, o := f.s, f.owner
-	d, extend := 0, false
-	switch {
-	case f.tree:
-	case o.Shortcut(0, KeyLeft):
-		d = -1
-	case o.Shortcut(0, KeyRight):
-		d = 1
-	case o.Shortcut(Shift, KeyLeft):
-		d, extend = -1, true
-	case o.Shortcut(Shift, KeyRight):
-		d, extend = 1, true
-	}
-	if o.rtl() {
-		d = -d
-	}
-	c := s.Cells
-	if d != 0 {
-		if at := s.colIndex(c.Cursor); at >= 0 {
-			if k := s.nextCol(at, d); k >= 0 {
-				c.Cursor = s.tableCols[k].id
-				f.revealColumn(k)
-			}
-		}
-		collapse = collapse || !extend
-		if cur := *s.cursor(); !extend && cur >= 0 && cur < f.n && !f.isHeader(cur) {
-			f.choose(cur) // leave one cell, as the keys that move the rows do
-		}
-	}
-	if collapse {
-		c.Anchor, c.All = c.Cursor, false
-	}
-	if all {
-		c.All = true
-	}
-	f.setCells(c)
-}
-
-// revealColumn scrolls the table sideways as little as shows the column at
-// place k, as its header showed it in the last frame.
-func (f *listFrame) revealColumn(k int) {
-	h, st := f.c.rt.states[f.s.tableCols[k].head], f.e.st
-	if h == nil || st == nil {
-		return
-	}
-	if k < f.s.frozenN {
-		return // pinned: always in view
-	}
-	// The columns scrolling are seen in what the pinned ones leave: the
-	// view without them, which are at its start, on the right right to left.
-	from, to := st.x, st.x+st.w
-	if st.rtl {
-		to -= f.s.frozenW
-	} else {
-		from += f.s.frozenW
-	}
-	var dx float32
-	switch {
-	case h.x < from:
-		dx = h.x - from
-	case h.x+h.w > to:
-		dx = min(h.x+h.w-to, h.x-from)
-	}
-	if dx != 0 && scrollBy(st, dx, 0) {
-		f.c.rt.consumed = true
-	}
-}
-
-// dragCells sets the columns of the block a drag over the cells chooses:
-// from the column of the cell pressed to the one at the window's point
-// (x, y).
-func (f *listFrame) dragCells(x, y float32) {
-	s := f.s
-	from := s.colIndex(s.dragSel.fromCol)
-	if from < 0 || s.tableCols[from].rowHeader {
-		// None, or a drag from a RowHeader cell, which chooses whole rows
-		// (fromCol is "", which an untitled RowHeader column's ID is too).
-		return
-	}
-	to := f.columnAt(x, y)
-	if to < 0 {
-		return
-	}
-	// Over a RowHeader column, the nearest of the others toward the cell
-	// pressed.
-	if s.tableCols[to].rowHeader {
-		d := 1
-		if to > from {
-			d = -1
-		}
-		to = s.nextCol(to, d)
-	}
-	f.setCells(ColumnRange{Cursor: s.tableCols[to].id, Anchor: s.dragSel.fromCol})
-}
-
-// startDragCells notes the column a drag over the cells extends from: that
-// of the cell it started on, at the window's point (x, y), or with extend,
-// as a Shift-press, Cells.Anchor. A RowHeader cell's chooses every column.
-func (f *listFrame) startDragCells(x, y float32, extend bool) {
-	s := f.s
-	if extend && s.colIndex(s.Cells.Anchor) >= 0 {
-		s.dragSel.fromCol = s.Cells.Anchor
-		return
-	}
-	s.dragSel.fromCol = ""
-	k := f.columnAt(x, y)
-	if k < 0 {
-		return
-	}
-	if s.tableCols[k].rowHeader {
-		f.chooseAllColumns()
-		return
-	}
-	s.dragSel.fromCol = s.tableCols[k].id
+	reactive.Batch(func() {
+		tb.Rows.ch.all()
+		setByUser(tb.t.e, tb.id, tb.cells, ColumnRange{Cursor: to, Anchor: from})
+	})
 }

@@ -2,35 +2,48 @@
 
 <!-- preview combobox 280 -->
 
-`ui.Combobox` 创建一个组合框，在选项中选定一个 `*string`：一个显示当前选择的文本框，用户输入时其文本会过滤下方的选项，以输入内容开头的排在前面；单击或按 Down 则显示全部。单击显示全部时会选中当前值，以便直接输入替换。Up 和 Down 在选项之间移动，Enter 选择，单击也一样；Escape 关闭选项，文本框失去焦点时，文本恢复为当前选择。`Changed` 报告新的选择。
+`ui.Combobox` 创建一个文本框，在选项中选定一个 `*ui.Signal[string]`：文本框显示当前选择，输入时会筛选下方的选项，以输入内容开头的排在前面，包含它的排在后面。单击文本框，或在关闭时按 Up 或 Down，会显示全部选项。Up 和 Down 在选项之间移动，Enter 或单击选择一项，Escape 关闭列表；文本框失去焦点时，重新显示当前选择。
 
 ```go
-ui.Combobox(c, &app.font, fonts).Label("Font")
+font := ui.NewSignal("Georgia")
+fonts := []string{"Arial", "Courier New", "Georgia", "Helvetica", "Times New Roman"}
+
+ui.Combobox(font, fonts).Label("Font").Style(s.Width(240))
 ```
 
-用户输入和挑选时，文本框保持键盘焦点。`Placeholder` 在文本为空时显示一段占位文本。
+`options` 是一个 `[]string`，也可以是给出它的函数、`*ui.Signal[[]string]` 或 `*ui.Memo[[]string]`，在选项打开或筛选时读取。用户输入和挑选时，文本框保持键盘焦点；应用把 `selected` 设为别的值时，它会随之更新。
 
-若文本可以是任意内容并需要建议，用[自动补全](autocomplete.md)；若是一份无需输入的短列表，用[选择](select.md)。
-
-## 无外观
-
-`ui.ComboboxBase` 是无外观的组合框：`Input` 的文本用于筛选下方 `Popup` 中的 `Item`，方向键移动高亮，Enter 或单击确认选择（`Chosen`）：见[自定义控件](custom-widgets.md)。如果选项与输入内容匹配（如下例），用 [`cb.Input.AutoComplete(ui.AutoCompleteList)`](accessibility.md#建议) 向辅助技术声明这一点。
-
-没有选项的弹出层会隐藏，除非它含有其他可读内容，例如一行“没有匹配项”的提示，这时它会显示在选项的位置上：
+`ui.Combobox` 返回 `*ui.TextInputElement`，因此 `Placeholder`、`ReadOnly`、`OnSubmit`、`Disabled`、`Label` 和 `Style` 在它上面的作用与在[文本输入](text-input.md)上一样：
 
 ```go
-cb.Popup(func(panel ui.Element) {
-	panel.Padding(4).Background(t.Background).Border(1, t.Border)
-	matches := app.matching(app.query)
-	for _, f := range matches {
-		cb.Item(f).Padding(6, 10).Children(func() { ui.Text(c, f) })
-	}
-	if len(matches) == 0 {
-		ui.Text(c, "No matches found").Padding(6, 10).TextColor(t.TextMuted)
-	}
-})
+ui.Combobox(font, fonts).Placeholder("Choose a font").Label("Font")
 ```
+
+要对新的选择作出反应，在绑定、`ui.Watch` 或 `ui.Effect` 中读取该信号。
+
+若是一份无需输入的短列表，用[选择器](select.md)。
 
 ## 辅助功能
 
-辅助技术会将其识别为由 `Label` 命名、可展开的组合框，能像文本框一样编辑，选项用于补全输入内容（`aria-autocomplete="list"`）；方向键高亮的选项会被识别为焦点项，并朗读为“第几项，共几项”。没有选项时，焦点留在文本框中；弹出层中替代选项的提示行会在出现时被读出。
+辅助技术看到一个由 `Label`（或 `Placeholder`）命名的组合框（`ui.RoleComboBox`），能像文本框一样编辑，选项用于补全输入内容（`AutoCompleteList`）；选项显示时它处于展开状态，并控制这些选项。选项是一个列表框（`ui.RoleListBox`），其中是一个个选项（`ui.RoleOption`）。焦点一直留在文本框中，高亮的选项是文本框的活动后代：方向键移动时屏幕阅读器读出它，与 Web 的组合框模式一样。
+
+## 无外观
+
+`ui.ComboboxBase(text)` 是无外观的组合框，`Combobox`、[`Autocomplete`](autocomplete.md) 和 [`TokenField`](token-field.md) 都由它构成：一个编辑 `text` 的文本输入（`Input`，可设置样式和命名的 `*ui.TextInputElement`），以及一个由 `Popup` 用 `Item` 构建的选项弹出层。用户输入、单击输入框或按 Down 时显示选项；`Filter` 返回选项应当匹配的内容（键入的文本；因单击或 Down 显示时为 `""`，即显示全部）。焦点留在输入框中：Up 和 Down 高亮一个选项，它此时为 `Checked`，应用其 `Checked` 样式；Enter 或单击选择它，把 `text` 设为它的值，然后运行它的 `OnClick`。只补全了文本一部分的选项（例如查询的键，后面还要跟值）在它的 `OnClick` 中调用 `Suggest`：显示新文本对应的选项，像输入了它一样筛选，并高亮第一项。选项关闭时，输入框的 `OnTextKey` 会先于它们收到 Up 和 Down，例如搜索框浏览历史记录；它不处理的按键会显示选项。`Empty` 构建弹出层没有选项时显示的内容，它出现时屏幕阅读器会读出。
+
+```go
+query := ui.NewSignal("")
+cb := ui.ComboboxBase(query)
+cb.Input.Label("Font").Style(fieldStyle)
+cb.Popup(func(panel ui.Element) {
+	panel.Style(s.Padding(4), s.Radius(8), s.Background(s.Palette.Background))
+	matches := func() []string { return match(fonts, cb.Filter()) }
+	ui.For(matches, func(f string) string { return f }, func(f string) {
+		cb.Item(f).Label(f).Style(optionStyle).OnClick(func() { app.font.Set(f) }).
+			Children(func() { ui.Text(f) })
+	})
+	cb.Empty(func() { ui.Text("No fonts match") })
+})
+```
+
+`Open`、`SetOpen`、`Close`、`Filtering` 和 `Highlighted` 读取和改变它的状态。其他在用户于选项间移动时把焦点留在文本框中的控件，例如命令面板，用 `Element.ActiveDescendant` 告诉辅助技术高亮的选项。

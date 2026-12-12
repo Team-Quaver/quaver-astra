@@ -33,12 +33,14 @@ jobs:
   test:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       # GStreamer's plugins play the videos of ui/video's tests: -bad has
       # the demuxers of MPEG-TS, MPEG-PS and HLS, and an AV1 decoder, which
-      # TestFormatMatrix plays.
-      LINUX_PACKAGES: libwebkit2gtk-4.1-0 libayatana-appindicator3-1 xvfb xauth dbus-x11 libgl1-mesa-dri libglx-mesa0 libegl-mesa0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+      # TestFormatMatrix plays. Mesa's Vulkan drivers bring lavapipe, which
+      # draws native UI with Vulkan on runners without a GPU; spirv-tools
+      # validates the SPIR-V that package shaderir/spirv writes.
+      LINUX_PACKAGES: libgtk-4-1 libwebkitgtk-6.0-4 at-spi2-core libgtk4-layer-shell0 xvfb xauth dbus-x11 libvulkan1 mesa-vulkan-drivers spirv-tools weston gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
     strategy:
       fail-fast: false
       matrix:
@@ -102,34 +104,6 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Build the JavaScript packages
         run: bun run build
-      - name: Build and vet every platform
-        if: runner.os == 'Linux'
-        run: |
-          for os in darwin linux windows; do
-            GOOS=$os go build ./...
-            GOOS=$os go vet ./...
-            # Production builds leave the inspector of native UI out.
-            GOOS=$os go vet -tags mygo_noinspector ./...
-          done
-          # Native-UI-only Windows apps can leave WebView2 out, with the
-          # strings antivirus heuristics flag.
-          GOOS=windows go vet -tags mygo_nowebview ./...
-          GOOS=windows go build -tags mygo_nowebview -o "$RUNNER_TEMP/nowebview.exe" ./examples/counter-native
-          if grep -qaE 'WebView2Loader\.dll|msedgewebview2\.exe|CreateCoreWebView2EnvironmentWithOptions|WEBVIEW2_USER_DATA_FOLDER|internal/webview2' "$RUNNER_TEMP/nowebview.exe"; then
-            echo "a mygo_nowebview build still links WebView2" >&2
-            exit 1
-          fi
-          GOOS=freebsd go build ./...
-          # 32-bit Windows and Linux have no backend, but compile.
-          GOOS=windows GOARCH=386 go build ./...
-          GOOS=linux GOARCH=386 go build ./...
-          # Browsers run native UI; the CLI is for desktops.
-          export GOOS=js GOARCH=wasm
-          go build $(go list -f '{{if .GoFiles}}{{.ImportPath}}{{end}}' ./... | grep -v /cmd/mygo)
-          go vet $(go list ./... | grep -v /cmd/mygo)
-          go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./internal/web ./internal/gpu/gl
-          # The canvas engine's line breaking, with a canvas of its test's.
-          go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" -run 'TestCanvas|TestKeepWords|TestClusterRunHost' ./internal/text
       # Phones link with their own toolchains (cgo): Xcode's clang for iOS,
       # the NDK's for Android, which the macOS runners have.
       - name: Vet iOS and Android
@@ -209,10 +183,10 @@ jobs:
         if: steps.sqlitecore-cache.outputs.cache-hit == 'true'
         shell: bash
         run: touch "${{ steps.sqlitecore.outputs.path }}"
-      # cmd/mygo builds and packages apps, which takes the macOS runners
-      # about six minutes and, on a slow one beside the other packages,
-      # past go test's ten: the same tests, more time.
-      - run: go test -timeout ${{ runner.os == 'macOS' && '20m' || '10m' }} ./...
+      # cmd/mygo builds and packages apps, which takes the macOS and
+      # Windows runners about six minutes and, on a slow one beside the
+      # other packages, past go test's ten: the same tests, more time.
+      - run: go test -timeout ${{ runner.os != 'Linux' && '20m' || '10m' }} ./...
       # A Rust crate that the CLI builds and package ffi binds, with the
       # cargo of the runners' images, which go test ./... skips unbuilt.
       - name: Test a native library built from its sources
@@ -247,8 +221,52 @@ jobs:
       - name: Test without the inspector, as production builds
         if: runner.os == 'Linux'
         run: go test -tags mygo_noinspector ./ui .
+      # 32-bit targets (386, arm) lay styles out with smaller pointers
+      # (internal/styleattr/units32.go): ui starts there, and its styles
+      # merge, intern and hash, on 386, which the runner runs as it is.
+      - name: Test styles on a 32-bit target
+        if: runner.os == 'Linux'
+        env:
+          GOARCH: '386'
+        run: go test -run '^TestStyle' ./ui ./style
+      # Runners have no GPU, so go test ./... skipped the Vulkan renderer's
+      # tests: MYGO_GPU=1 runs them on Mesa's lavapipe.
+      - name: Test the Vulkan renderer on the CPU
+        if: runner.os == 'Linux'
+        env:
+          MYGO_GPU: 1
+        run: go test -timeout 15m ./internal/gpu/vulkan ./ui/shader ./plugins/glass ./plugins/render
       - run: bun run test
       - run: bun run typecheck
+      # The runner's agent shows its console on the desktop, where it can
+      # cover the tests' windows and take the clicks of the system's input
+      # meant for them: minimize it.
+      - name: Minimize the runner's console
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-Type -TypeDefinition @'
+          using System; using System.Text; using System.Runtime.InteropServices;
+          public static class Desk {
+            delegate bool Enum(IntPtr h, IntPtr p);
+            [DllImport("user32.dll")] static extern bool EnumWindows(Enum f, IntPtr p);
+            [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int c);
+            public static void Minimize(string part) {
+              EnumWindows((h, p) => {
+                var s = new StringBuilder(512);
+                GetWindowText(h, s, s.Capacity);
+                if (IsWindowVisible(h) && s.ToString().Contains(part)) {
+                  Console.WriteLine("minimized " + s);
+                  ShowWindow(h, 6);
+                }
+                return true;
+              }, IntPtr.Zero);
+            }
+          }
+          '@
+          [Desk]::Minimize('hosted-compute-agent')
       - name: GUI tests
         if: runner.os != 'Linux'
         env:
@@ -262,13 +280,88 @@ jobs:
           XDG_CONFIG_HOME: ${{ runner.temp }}/xdg-config
         run: xvfb-run -a dbus-run-session -- go test ./internal/e2e
       # Runners have no GPU, so native UI draws on the CPU above; MYGO_GPU=1
-      # draws it with OpenGL all the same, on Mesa's llvmpipe.
-      - name: GUI tests of native UI drawn with OpenGL
+      # draws it with Vulkan all the same, on Mesa's lavapipe.
+      - name: GUI tests of native UI drawn with Vulkan
         if: runner.os == 'Linux'
         env:
           MYGO_E2E: 1
           MYGO_GPU: 1
         run: xvfb-run -a dbus-run-session -- go test -run 'TestContentWindow' ./internal/e2e
+
+  # Every platform builds and vets from Linux. In the Linux job above
+  # this took 10 to 16 of its 30 minutes (December 2026), before its
+  # tests: in jobs of their own, one per target, it runs beside them.
+  build:
+    name: Build for ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, goos: darwin }
+          - { name: Linux, goos: linux }
+          - { name: Windows, goos: windows }
+          - { name: browsers, goos: js }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Build and vet
+        if: matrix.goos != 'js'
+        env:
+          GOOS: ${{ matrix.goos }}
+        run: |
+          go build ./...
+          go vet ./...
+          # Production builds leave the inspector of native UI out.
+          go vet -tags mygo_noinspector ./...
+      # Native-UI-only apps on macOS and Linux can leave the web view out.
+      - name: Build without a webview
+        if: matrix.goos == 'darwin' || matrix.goos == 'linux'
+        env:
+          GOOS: ${{ matrix.goos }}
+        run: |
+          go vet -tags mygo_nowebview ./internal/$GOOS/... . ./ui/...
+          go build -tags mygo_nowebview -o "$RUNNER_TEMP/nowebview" ./examples/counter-native
+          if grep -qaE 'WebKit\.framework|libwebkitgtk|libjavascriptcoregtk' "$RUNNER_TEMP/nowebview"; then
+            echo "a mygo_nowebview build still loads the web engine" >&2
+            exit 1
+          fi
+      # Native-UI-only Windows apps can leave WebView2 out, with the
+      # strings antivirus heuristics flag.
+      - name: Build without WebView2
+        if: matrix.goos == 'windows'
+        env:
+          GOOS: windows
+        run: |
+          go vet -tags mygo_nowebview ./...
+          go build -tags mygo_nowebview -o "$RUNNER_TEMP/nowebview.exe" ./examples/counter-native
+          if grep -qaE 'WebView2Loader\.dll|msedgewebview2\.exe|CreateCoreWebView2EnvironmentWithOptions|WEBVIEW2_USER_DATA_FOLDER|internal/webview2' "$RUNNER_TEMP/nowebview.exe"; then
+            echo "a mygo_nowebview build still links WebView2" >&2
+            exit 1
+          fi
+      # Other platforms have no backend, but compile: FreeBSD through
+      # internal/unsupported, and 32-bit Windows and Linux.
+      - name: Build for FreeBSD
+        if: matrix.goos == 'darwin'
+        run: GOOS=freebsd go build ./...
+      - name: Build for 32-bit
+        if: matrix.goos == 'windows' || matrix.goos == 'linux'
+        run: GOOS=${{ matrix.goos }} GOARCH=386 go build ./...
+      # Browsers run native UI; the CLI is for desktops.
+      - name: Build, vet and test for browsers
+        if: matrix.goos == 'js'
+        env:
+          GOOS: js
+          GOARCH: wasm
+        run: |
+          go build $(go list -f '{{if .GoFiles}}{{.ImportPath}}{{end}}' ./... | grep -v /cmd/mygo)
+          go vet $(go list ./... | grep -v /cmd/mygo)
+          go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./internal/web ./internal/gpu/gl
+          # The canvas engine's line breaking, with a canvas of its test's.
+          go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" -run 'TestCanvas|TestKeepWords|TestClusterRunHost' ./internal/text
 
   # Windows on ARM64, which no machine of the maintainers runs: DirectWrite's
   # methods taking floats go through purego, which sets the floating point

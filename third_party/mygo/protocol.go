@@ -3,8 +3,10 @@
 package mygo
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"mime"
@@ -17,7 +19,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unsafe"
 
+	"github.com/egoist/mygo/internal/bridge"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/schemehost"
 )
@@ -112,7 +116,48 @@ func validScheme(s string) bool {
 }
 
 func (h *windowHandler) SchemeRequest(req *platform.SchemeRequest) {
+	if h.w.ipcRequest(req) {
+		return
+	}
 	Protocol.serve(h.w, req)
+}
+
+// stringOf shares b as a string without copying it: b must not be
+// modified while the string exists. A request body is never modified
+// once it arrives, and the string's pointer keeps its bytes alive
+// until the messages sharing it are decoded.
+func stringOf(b []byte) string { return unsafe.String(unsafe.SliceData(b), len(b)) }
+
+// ipcRequest takes a batch of messages the bridge posted with fetch
+// (bridge.IPC), a line each with the window's secret, as the script
+// message handler takes them one by one, and reports whether req was one.
+// Other requests to the path, without the secret, go on to the scheme's
+// handler. Main thread only.
+func (w *Window) ipcRequest(req *platform.SchemeRequest) bool {
+	if req.Method != http.MethodPost || req.Body == nil || w.secret == "" {
+		return false
+	}
+	if u, err := url.Parse(req.URL); err != nil || u.Path != bridge.IPCPath {
+		return false
+	}
+	body, ok := req.BodyBytes()
+	if !ok {
+		// A body that streams (every backend holds its body in memory):
+		// read it whole, and put it back for the handler.
+		body, _ = io.ReadAll(req.Body)
+		req.Body = platform.BytesBody(body)
+	}
+	if !bytes.HasPrefix(body, stringBytes(w.secret)) {
+		return false
+	}
+	// Split the batch in place, its messages sharing its bytes: no copy of
+	// the whole batch.
+	for line := range bytes.SplitSeq(body, []byte{'\n'}) {
+		w.handleMessage(stringOf(line))
+	}
+	req.Responder.Respond(http.StatusNoContent, nil)
+	req.Responder.Finish()
+	return true
 }
 
 // serve runs on the main thread when the webview requests a custom scheme.

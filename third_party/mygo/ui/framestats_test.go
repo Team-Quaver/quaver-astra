@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/style"
 )
 
 func TestFrameStatsSetting(t *testing.T) {
@@ -29,34 +31,46 @@ func TestFrameStatsSetting(t *testing.T) {
 	}
 }
 
+// With MYGO_FRAME_STATS set, a frame logs how long its parts took, what
+// it laid out and painted, how it was drawn and what the process
+// allocated; frames under the threshold log nothing.
 func TestFrameStats(t *testing.T) {
 	var logged []string
 	defer func(f func(...any)) { frameLog = f }(frameLog)
 	frameLog = func(v ...any) { logged = append(logged, v[0].(string)) }
 
-	clicked := false
-	tt := coreNewTester(func(c *context) {
-		if coreButton(c, "Go").Clicked() {
-			clicked = true
-		}
-		coreText(c, "Hello")
+	count := NewSignal(0)
+	tt := NewTester(func() {
+		Button("Go").OnClick(func() { count.Set(count.Peek() + 1) })
+		Text(func() string { return strings.Repeat("Hello ", count.Get()+1) }).Style(style.TextColor(style.Palette.Accent))
 	}, 200, 100)
-	tt.rt.stats = newFrameStats(0)
-	if err := tt.Click("Go"); err != nil || !clicked {
-		t.Fatal(err, clicked)
+	tt.e.fstats = newFrameStats(0)
+	if err := tt.Click("Go"); err != nil || count.Peek() != 1 {
+		t.Fatal(err, count.Peek())
 	}
+	tt.Frame()
 	if len(logged) == 0 {
 		t.Fatal("no frame logged")
 	}
-	line := logged[len(logged)-1]
-	for _, want := range []string{"build ", "layout ", "paint ", "present ", "(drawn in memory)", "allocations", "KB", "text layouts"} {
+	// The frame that showed the click: it shaped the text anew and painted.
+	line := ""
+	for _, l := range logged {
+		if strings.Contains(l, " 1 shaped") && !strings.Contains(l, " 0 painted") {
+			line = l
+		}
+	}
+	if line == "" {
+		t.Fatalf("no frame logged shaping the text: %q", logged)
+	}
+	for _, want := range []string{"animation ", "layout ", "measured", "paint ", "painted", "present ", "(drawn in memory)", "bindings ran", "allocations", "KB", "text layouts"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("%q lacks %q", line, want)
 		}
 	}
 	// Frames under the threshold are not logged.
 	logged = nil
-	tt.rt.stats = newFrameStats(time.Hour)
+	tt.e.fstats = newFrameStats(time.Hour)
+	count.Set(2)
 	tt.Frame()
 	if len(logged) > 0 {
 		t.Errorf("a fast frame logged %q", logged)

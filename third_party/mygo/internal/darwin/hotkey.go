@@ -9,6 +9,7 @@ import (
 	"github.com/ebitengine/purego"
 
 	"github.com/egoist/mygo/internal/accelerator"
+	"github.com/egoist/mygo/internal/platform"
 )
 
 // Global shortcuts use Carbon's RegisterEventHotKey, which needs no
@@ -55,7 +56,7 @@ var hotKeyHandler = purego.NewCallback(func(next, event, userData uintptr) uintp
 	return 0
 })
 
-func (b *Backend) RegisterHotkey(hid int, acc, _ string) error {
+func (b *Backend) RegisterHotkey(hid int, acc string, _ platform.HotkeyOptions) error {
 	a, err := accelerator.Parse(acc, "darwin")
 	if err != nil {
 		return err

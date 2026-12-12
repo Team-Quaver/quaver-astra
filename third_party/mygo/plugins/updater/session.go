@@ -347,21 +347,20 @@ func (t *text) unavailableView() view {
 	return view{Title: t.Unavailable, Message: msg, Buttons: t.ok()}
 }
 
-func (t *text) errorView(msg string, err error) view {
-	return view{Title: t.Error, Message: msg, Detail: err.Error(), Buttons: t.ok()}
+func (t *text) errorView(msg, detail string) view {
+	return view{Title: t.Error, Message: msg, Detail: detail, Buttons: t.ok()}
 }
 
 func (t *text) availableView(r *release, automaticDownloads bool) view {
 	name := mygo.App.Name()
 	notes := markdown.Parse(r.notes)
 	return view{
-		Release:   len(notes) > 0,
-		Title:     fmt.Sprintf(t.Available, name),
-		Message:   fmt.Sprintf(t.AvailableMessage, name, r.version, appVersion()),
-		Notes:     notes,
-		NotesText: r.notes,
-		Checkbox:  true,
-		Checked:   automaticDownloads,
+		Release:  len(notes) > 0,
+		Title:    fmt.Sprintf(t.Available, name),
+		Message:  fmt.Sprintf(t.AvailableMessage, name, r.version, appVersion()),
+		Notes:    notes,
+		Checkbox: true,
+		Checked:  automaticDownloads,
 		Buttons: []button{
 			{Action: actionSkip, Label: t.Skip, Aside: true},
 			{Action: actionLater, Label: t.RemindLater, Cancel: true},

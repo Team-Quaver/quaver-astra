@@ -4,295 +4,474 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/style"
 )
 
-// DateInput creates a field showing *date in the user's regional formats,
-// as 1/5/2026 in the United States, which a calendar below it changes. A click, Enter or Space opens the calendar, where a
-// click chooses a day, as do the arrows and Enter; Page Up and Page Down,
-// or its buttons, move by months, and Escape closes it. Changed reports a
-// new date, which keeps the time of day and location of *date.
-func coreDateInput(c *context, date *time.Time) *node {
-	t := c.theme
-	_, locale := c.formats()
-	text := c.formatted(fmtKey{locale, fmtShortDate, dayNumber(*date)}, func() string {
-		return i18n.FormatDate(locale, *date, i18n.DateOptions{Skeleton: "yMd"})
-	})
-	b := coreButton(c, "")
-	b.widget, b.role, b.accValue = "DateInput", RolePopUpButton, text
-	b.MinWidth(t.Space(32.5)).Justify(SpaceBetween)
-	open := coreLocal(b, "open", func() bool { return false })
-	// cursor is the day the keys move in the calendar.
-	cursor := coreLocal(b, "cursor", func() time.Time { return *date })
-	b.afterInput(func() {
-		if b.Clicked() {
-			*open = !*open
-			*cursor = *date
+// dateLook is the look of calendars and date inputs, made as the first of them is
+// (lazy).
+type dateLook struct {
+	calendarStyle    style.Attr
+	calendarHead     style.Attr
+	calendarTitle    style.Attr
+	calendarArrow    style.Attr
+	calendarWeek     style.Attr
+	calendarWeekday  style.Attr
+	calendarDayStyle style.Attr
+	dateInputStyle   style.Attr
+}
+
+var dateLookOf lazy[dateLook]
+
+func dateLooks() *dateLook {
+	return dateLookOf.get(func() dateLook {
+		return dateLook{
+			calendarStyle:   style.Of(style.Gap(2), style.NoShrink(true), themedRadius(6)),
+			calendarHead:    style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(4), style.Padding(0, 0, 4, 0)),
+			calendarTitle:   style.FontWeight(style.Bold),
+			calendarArrow:   style.Of(buttonStyle.get(), style.Padding(4, 10), style.MinHeight(24)),
+			calendarWeek:    style.Direction(style.Horizontal),
+			calendarWeekday: style.Of(style.Width(32), style.TextAlign(style.Center), style.FontSize(11), style.TextColor(style.Palette.TextMuted)),
+			calendarDayStyle: style.Of(style.Width(32), style.Height(28), themedRadius(6), style.Align(style.Center), style.Justify(style.Center),
+				style.Hover(style.Background(style.Palette.SurfaceHover)),
+				style.Checked(style.Background(style.Palette.Accent), style.TextColor(style.Palette.AccentText))),
+			dateInputStyle: style.Of(buttonStyle.get(), style.Justify(style.SpaceBetween), style.AlignSelf(style.Start), style.MinWidth(130), style.Padding(5, 8, 5, 10)),
 		}
-		b.expanded = *open
 	})
-	b.Children(func() {
-		coreText(c, text).SingleLine().FontFeatures("tnum")
-		coreBox(c).Size(t.Space(3.5), t.Space(3.5)).Shrink(0).Draw(func(p *Painter, r Rect) {
-			// A calendar page.
-			p.Stroke(Rect{r.X + 1, r.Y + 2, r.W - 2, r.H - 3}, t.TextMuted, 2, 1.2)
-			p.Fill(Rect{r.X + 1, r.Y + 5, r.W - 2, 1.2}, t.TextMuted, 0)
+}
+
+// CalendarElement is a Calendar.
+type CalendarElement struct {
+	Element
+	cal *calendar
+}
+
+// calendar is the state of a Calendar.
+type calendar struct {
+	// browse says that the keys and the buttons move the cursor without
+	// choosing; choose runs as a day is chosen.
+	browse bool
+	choose func(day time.Time)
+	grid   Element
+	// changed runs as the user changes the date, for the OnChange of
+	// the element the calendar is part of.
+	changed func()
+}
+
+// Calendar returns a month's calendar choosing date's day, as SwiftUI's
+// graphical date picker, in the window's language, its weeks starting on
+// the first day of the user's regional formats (Context.Region): a click
+// chooses a day, as the arrows do while the calendar has the focus, Page
+// Up and Page Down or its buttons move by months, with Shift by years,
+// and Home and End go to the first and the last day of the month. A day chosen keeps the time of
+// day and the location of date. Assistive technology reads the day under
+// the keys as they move. Browse makes the keys and the buttons move
+// without choosing.
+//
+//	due := ui.NewSignal(time.Now())
+//	ui.Calendar(due).Label("Due date")
+func Calendar(date *Signal[time.Time]) *CalendarElement {
+	c := cur()
+	cal := &calendar{}
+	el := calendarView(c, date, cal)
+	cal.changed = func() { c.e.userChanged(el.id) }
+	return &CalendarElement{Element: el, cal: cal}
+}
+
+// Browse lets the user move about the calendar without choosing a day:
+// its buttons and Page Up and Page Down only show other months, and the
+// arrows, Home and End only move among the days, until a click, Enter or
+// Space chooses one, as in a date input's calendar. The calendar goes
+// back to date's day as the app sets another.
+func (cal *CalendarElement) Browse() *CalendarElement {
+	cal.cal.browse = true
+	return cal
+}
+
+// OnChoose runs fn with the day a click, Enter or Space chose, after it
+// set the date, even when it was the day chosen already: a calendar in a
+// popover closing as the user picks a day.
+func (cal *CalendarElement) OnChoose(fn func(day time.Time)) *CalendarElement {
+	cal.cal.choose = fn
+	return cal
+}
+
+// Style sets the calendar's style, as Element.Style does.
+func (cal *CalendarElement) Style(attrs ...style.Attr) *CalendarElement {
+	cal.Element.Style(attrs...)
+	return cal
+}
+
+// calendarView makes a calendar choosing date's day.
+func calendarView(c *Context, date *Signal[time.Time], cal *calendar) Element {
+	v := newCalView(c, date.Peek(), nil)
+	cursor := v.cursor
+	Watch(date.Get, func(d, _ time.Time) { cursor.Set(d) })
+	chosenDay := NewMemo(func() int64 { return dayNumber(date.Get()) })
+	chosen := NewSelector[int64](chosenDay)
+	// set sets the date the user chose.
+	set := func(next time.Time) {
+		was := date.Peek()
+		date.Set(next)
+		if !next.Equal(was) && cal.changed != nil {
+			cal.changed()
+		}
+	}
+	choose := func(d time.Time) {
+		next := withDay(date.Peek(), d)
+		set(next)
+		cursor.Set(next)
+		if cal.choose != nil {
+			cal.choose(next)
+		}
+	}
+	move := func(d time.Time) {
+		if cal.browse {
+			cursor.Set(d)
+		} else {
+			set(withDay(date.Peek(), d))
+		}
+	}
+	title := v.title(0)
+	grid := c.add(kindBox).baseStyle(dateLooks().calendarStyle).Focusable().Role(RoleTable)
+	defaultLabel(grid, title)
+	cal.grid = grid
+	v.keys(grid, move, choose, nil)
+	grid.Children(func() {
+		Row().Style(dateLooks().calendarHead).Children(func() {
+			monthButton(c, v.f, true).OnClick(func() { move(v.monthsAway(-1)) })
+			Text(title).Style(dateLooks().calendarTitle)
+			monthButton(c, v.f, false).OnClick(func() { move(v.monthsAway(1)) })
+		})
+		v.weeks(0, func(i int64, day func() int64) Element {
+			cell := c.add(kindBox).baseStyle(dateLooks().calendarDayStyle).Role(RoleButton)
+			cell.Label(v.dayLabel(day))
+			cell.Checked(func() bool { return chosen.Is(day()) })
+			cell.Style(style.Dynamic(func() style.Attr {
+				n := day()
+				var s [3]style.Attr
+				if dayOf(n).Month() != firstOf(v.first.Get()).Month() {
+					s[0] = style.TextColor(style.Palette.TextMuted)
+				}
+				if v.atCursor.Is(n) {
+					s[1] = style.Background(style.Palette.SurfaceHover)
+				}
+				if n == v.today {
+					s[2] = style.Of(style.BorderWidth(1), style.BorderColor(style.Palette.Accent))
+				}
+				return style.Of(s[:]...)
+			}))
+			cell.OnClick(func() { choose(dayOf(day())) })
+			cell.Children(func() { Text(v.dayNumeral(day)) })
+			return cell
 		})
 	})
-	choose := func(d time.Time) {
-		if setDay(date, d) {
-			b.st.markChanged()
-			c.rt.consumed = true
+	v.follow(grid)
+	return grid
+}
+
+// calView is what the months of a calendar share: the day the keys move
+// from, the months shown and their days.
+type calView struct {
+	c *Context
+	f *formats
+	// cursor is the day the keys move from.
+	cursor    *Signal[time.Time]
+	cursorDay *Memo[int64]
+	atCursor  *Selector[int64]
+	// months is the number of months shown, one when nil; first is the
+	// first of them, as year*12 + month-1, and shown what it was last.
+	months *Signal[int]
+	first  *Memo[int64]
+	shown  int64
+	// starts are the first days the months show, cells their days.
+	starts [maxMonths]*Memo[int64]
+	cells  [maxMonths][42]Element
+	today  int64
+}
+
+// maxMonths is the most months a calendar shows side by side.
+const maxMonths = 3
+
+// newCalView returns the view of a calendar showing months months (one
+// when nil) from at's, the cursor on at.
+func newCalView(c *Context, at time.Time, months *Signal[int]) *calView {
+	v := &calView{c: c, f: c.formatsOf(), cursor: NewSignal(at), months: months, today: dayNumber(c.Now())}
+	v.cursorDay = NewMemo(func() int64 { return dayNumber(v.cursor.Get()) })
+	v.atCursor = NewSelector[int64](v.cursorDay)
+	v.shown = monthOf(at)
+	cursorMonth := NewMemo(func() int64 { return monthOf(v.cursor.Get()) })
+	// The months shown follow the cursor a page at a time: going before
+	// them, the cursor's month is the last shown, after them the first.
+	v.first = NewMemo(func() int64 {
+		m, n := cursorMonth.Get(), int64(v.count())
+		if m < v.shown {
+			v.shown = m - n + 1
+		} else if m >= v.shown+n {
+			v.shown = m
 		}
-		*open = false
-		b.Focus()
+		return v.shown
+	})
+	return v
+}
+
+// count returns the number of months shown.
+func (v *calView) count() int {
+	if v.months == nil {
+		return 1
 	}
-	// The calendar keeps its own width under a wide field: not Popover,
-	// whose panel is as wide as the field at least.
-	corePopoverBase(c, b, open, func(panel *node) {
-		stylePanel(c, panel)
-		calendarGrid(c, calendarBox(c), date, cursor, false, choose).AutoFocus()
+	return min(max(v.months.Get(), 1), maxMonths)
+}
+
+// monthOf returns t's month, as year*12 + month-1.
+func monthOf(t time.Time) int64 {
+	y, m, _ := t.Date()
+	return int64(y)*12 + int64(m-1)
+}
+
+// firstOf returns the first day of the month m (as monthOf), at midnight
+// UTC.
+func firstOf(m int64) time.Time {
+	y, mo := m/12, m%12
+	if mo < 0 {
+		y, mo = y-1, mo+12
+	}
+	return time.Date(int(y), time.Month(mo+1), 1, 0, 0, 0, 0, time.UTC)
+}
+
+// monthsAway returns the cursor delta months away: in the month asked for,
+// on its last day when it has fewer days than the cursor's (AddDate turns
+// February 31 into March), at the cursor's time of day.
+func (v *calView) monthsAway(delta int) time.Time {
+	cur := v.cursor.Peek()
+	last := time.Date(cur.Year(), cur.Month()+time.Month(delta)+1, 0, 0, 0, 0, 0, time.UTC)
+	return time.Date(last.Year(), last.Month(), min(cur.Day(), last.Day()),
+		cur.Hour(), cur.Minute(), cur.Second(), cur.Nanosecond(), cur.Location())
+}
+
+// title returns month i's title, as "January 2026".
+func (v *calView) title(i int) *Memo[string] {
+	f := v.f
+	return NewMemo(func() string {
+		_, locale := f.get()
+		m := v.first.Get() + int64(i)
+		return f.formatted(fmtKey{locale, fmtMonthYear, m}, func() string {
+			return i18n.FormatDate(locale, firstOf(m), i18n.DateOptions{Skeleton: "yMMMM"})
+		})
+	})
+}
+
+// dayLabel returns the name of the day a cell shows, for assistive
+// technology: "January 5, 2026".
+func (v *calView) dayLabel(day func() int64) func() string {
+	f := v.f
+	return func() string {
+		n := day()
+		_, locale := f.get()
+		return f.formatted(fmtKey{locale, fmtDay, n}, func() string {
+			return i18n.FormatDate(locale, dayOf(n), i18n.DateOptions{Skeleton: "yMMMMd"})
+		})
+	}
+}
+
+// dayNumeral returns the number a cell shows, in the language's digits.
+func (v *calView) dayNumeral(day func() int64) func() string {
+	f := v.f
+	return func() string {
+		_, locale := f.get()
+		return f.number(locale, dayOf(day()).Day(), 1)
+	}
+}
+
+// keys moves the cursor with the keys while grid has the focus: move
+// takes the cursor to a day, choose chooses it (Enter and Space), and
+// escape, if given, takes Escape.
+func (v *calView) keys(grid Element, move, choose func(time.Time), escape func() bool) {
+	e := v.c.e
+	grid.OnKey(func(k KeyEvent) bool {
+		if k.Mods == Shift && (k.Key == KeyPageUp || k.Key == KeyPageDown) {
+			// Shift goes by years.
+			if k.Key == KeyPageUp {
+				move(v.monthsAway(-12))
+			} else {
+				move(v.monthsAway(12))
+			}
+			return true
+		}
+		if k.Mods != 0 {
+			return false
+		}
+		cur := v.cursor.Peek()
+		// Right to left, the days run from the right.
+		switch e.lineKey(grid.id, k.Key) {
+		case KeyLeft:
+			move(cur.AddDate(0, 0, -1))
+		case KeyRight:
+			move(cur.AddDate(0, 0, 1))
+		case KeyUp:
+			move(cur.AddDate(0, 0, -7))
+		case KeyDown:
+			move(cur.AddDate(0, 0, 7))
+		case KeyPageUp:
+			move(v.monthsAway(-1))
+		case KeyPageDown:
+			move(v.monthsAway(1))
+		case KeyHome:
+			move(time.Date(cur.Year(), cur.Month(), 1, cur.Hour(), cur.Minute(), cur.Second(), cur.Nanosecond(), cur.Location()))
+		case KeyEnd:
+			move(time.Date(cur.Year(), cur.Month()+1, 0, cur.Hour(), cur.Minute(), cur.Second(), cur.Nanosecond(), cur.Location()))
+		case KeyEnter, KeySpace:
+			choose(cur)
+		case KeyEscape:
+			return escape != nil && escape()
+		default:
+			return false
+		}
+		return true
+	})
+}
+
+// weeks makes the weekdays' names and the six weeks month i shows, each
+// day's element made by cell with its index and its day number.
+func (v *calView) weeks(m int, cell func(i int64, day func() int64) Element) {
+	f := v.f
+	start := NewMemo(func() int64 {
+		region, _ := f.get()
+		first := firstOf(v.first.Get() + int64(m))
+		return dayNumber(first) - int64((int(first.Weekday())-int(region.FirstWeekday)+7)%7)
+	})
+	v.starts[m] = start
+	Row().Style(dateLooks().calendarWeek).Children(func() {
+		for i := range 7 {
+			Text(func() string {
+				region, locale := f.get()
+				return i18n.Weekdays(locale, i18n.Short, true)[(int(region.FirstWeekday)+i)%7]
+			}).Style(dateLooks().calendarWeekday).Role(RoleColumnHeader)
+		}
+	})
+	for w := range 6 {
+		Row().Style(dateLooks().calendarWeek).Role(RoleRow).Children(func() {
+			for d := range 7 {
+				i := int64(w*7 + d)
+				v.cells[m][i] = cell(i, func() int64 { return start.Get() + i })
+			}
+		})
+	}
+}
+
+// defaultLabel names el by label until the app names it: a calendar by
+// its month, unless given a Label.
+func defaultLabel(el Element, label *Memo[string]) {
+	e := el.c.e
+	id := el.id
+	mine := ""
+	Effect(func() {
+		s := label.Get()
+		if e.n(id).flags&flagRemoved != 0 {
+			return
+		}
+		if x := e.x(id); x.label == mine {
+			x.label = s
+			e.mark(id, dirtyAccess)
+		}
+		mine = s
+	})
+}
+
+// follow makes assistive technology read the day under the keys, as
+// grid's active descendant.
+func (v *calView) follow(grid Element) {
+	e := v.c.e
+	r := e.relOf(grid.id)
+	Effect(func() {
+		day := v.cursorDay.Get()
+		if m := monthOf(v.cursor.Get()) - v.first.Get(); m >= 0 && m < int64(v.count()) {
+			if start := v.starts[m]; start != nil {
+				if i := day - start.Get(); i >= 0 && i < 42 {
+					r.active = v.cells[m][i]
+				}
+			}
+		}
+		e.mark(grid.id, dirtyAccess)
+	})
+}
+
+// monthButton makes a calendar's button going to the month before, back,
+// or after, its arrow drawn.
+func monthButton(c *Context, f *formats, back bool) Element {
+	b := c.add(kindBox).baseStyle(dateLooks().calendarArrow).Focusable().Role(RoleButton)
+	b.Label(func() string {
+		if back {
+			return f.texts().PreviousMonth()
+		}
+		return f.texts().NextMonth()
+	})
+	b.Children(func() {
+		Box().Style(style.Width(6), style.Height(10), style.NoShrink(true)).Draw(func(p *Painter, r Rect) {
+			tip, ends := float32(0.15), float32(0.85) // ‹
+			if !back {
+				tip, ends = ends, tip // ›
+			}
+			var path Path
+			path.MoveTo(r.X+r.W*ends, r.Y+r.H*0.1).LineTo(r.X+r.W*tip, r.Y+r.H*0.5).LineTo(r.X+r.W*ends, r.Y+r.H*0.9)
+			p.StrokePath(&path, 1.5, style.Palette.Text)
+		})
 	})
 	return b
 }
 
-// Calendar creates a month's calendar choosing *date, as SwiftUI's
-// graphical date picker, in the window's language, its weeks starting on
-// the first day of the user's regional formats (Context.Region): a click chooses a day, as the arrows do while the
-// calendar has the focus, Page Up and Page Down or its buttons move by
-// months, and Home and End go to the first and the last day of the month.
-// Changed reports a new date, which keeps the time of day and location of
-// *date. Assistive technology reads the day chosen as the arrows move.
-// Browse makes the keys and the buttons move without choosing.
-func coreCalendar(c *context, date *time.Time) *node {
-	g := calendarBox(c)
-	g.widget = "Calendar"
-	// Input reaches the calendar as its constructor returns, before this
-	// build's Browse: it follows the build before, which the user saw.
-	set := coreLocal(g, calendarKey{}, func() calendarSettings { return calendarSettings{} })
-	set.shown, set.now = set.now, false
-	// The cursor follows the date the app sets.
-	if !set.shown || !sameDay(set.date, *date) {
-		set.cursor = *date
-	}
-	set.date = *date
-	cursor := date
-	if set.shown {
-		cursor = &set.cursor
-	}
-	calendarGrid(c, g, date, cursor, !set.shown, func(d time.Time) {
-		if setDay(date, d) {
-			g.st.markChanged()
-			c.rt.consumed = true
+// DateInput returns a field showing date's day in the user's regional
+// formats, as 1/5/2026 in the United States, which a calendar below it
+// changes. A click, Enter, Space or Down opens the calendar, where a
+// click chooses a day, as do the arrows and Enter; Page Up and Page
+// Down, or its buttons, move by months, and Escape closes it. A day
+// chosen keeps the time of day and the location of date.
+//
+//	ui.Field("Due", func() { ui.DateInput(due) })
+func DateInput(date *Signal[time.Time]) Element {
+	c := cur()
+	e := c.e
+	f := c.formatsOf()
+	open := NewSignal(false)
+	text := NewMemo(func() string {
+		_, locale := f.get()
+		d := date.Get()
+		return f.formatted(fmtKey{locale, fmtShortDate, dayNumber(d)}, func() string {
+			return i18n.FormatDate(locale, d, i18n.DateOptions{Skeleton: "yMd"})
+		})
+	})
+	el := c.add(kindBox).baseStyle(dateLooks().dateInputStyle).Focusable().Role(RolePopUpButton)
+	id := el.id
+	Effect(func() {
+		v := text.Get()
+		if e.n(id).flags&flagRemoved == 0 {
+			e.x(id).value = v
+			e.mark(id, dirtyAccess)
 		}
 	})
-	return g
-}
-
-type calendarKey struct{}
-
-// calendarSettings are a Calendar's: whether it browses, in this build
-// and in the one before, its cursor while it does, and the date the
-// cursor followed last.
-type calendarSettings struct {
-	now, shown   bool
-	cursor, date time.Time
-}
-
-// Browse lets the user move about a Calendar without choosing a day: its
-// buttons and Page Up and Page Down only show other months, and the
-// arrows, Home and End only move among the days, until a click, Enter or
-// Space chooses one, as in a date input's calendar. Changed then reports
-// only a day chosen, as a calendar in a popover that closes when the
-// user picks a day needs. The calendar goes back to *date as the app
-// sets another.
-func (e *node) Browse() *node {
-	if e.widget == "Calendar" {
-		coreLocal(e, calendarKey{}, func() calendarSettings { return calendarSettings{} }).now = true
-	}
-	return e
-}
-
-// monthChevron draws the arrow of a calendar's button to the month before,
-// back, or after, mirrored right to left: drawn, it sits in the middle of
-// the button, where the text's ‹ and › sat low.
-func monthChevron(c *context, back bool) {
-	t := c.theme
-	e := coreBox(c).Size(t.Space(1.5), t.Space(2.5)).Shrink(0)
-	tip, ends := float32(0.15), float32(0.85) // ‹
-	if back == e.rtl() {
-		tip, ends = ends, tip // ›
-	}
-	e.Draw(func(p *Painter, r Rect) {
-		var path Path
-		path.MoveTo(r.X+r.W*ends, r.Y+r.H*0.1).LineTo(r.X+r.W*tip, r.Y+r.H*0.5).LineTo(r.X+r.W*ends, r.Y+r.H*0.9)
-		p.StrokePath(&path, 1.5, t.Text)
+	el.Children(func() {
+		Text(text).Style(style.SingleLine(true))
+		dateIcon()
 	})
-}
-
-// setDay sets the day of *date to d's, keeping its time of day and its
-// location, and reports whether it changed.
-func setDay(date *time.Time, d time.Time) bool {
-	y, m, day := d.Date()
-	h, mi, s := date.Clock()
-	next := time.Date(y, m, day, h, mi, s, date.Nanosecond(), date.Location())
-	if next.Equal(*date) {
+	el.OnClick(func() { open.Set(!open.Peek()) })
+	el.OnKey(func(k KeyEvent) bool {
+		if k.Mods == 0 && (k.Key == KeyEnter || k.Key == KeySpace || k.Key == KeyDown) {
+			open.Set(true)
+			return true
+		}
 		return false
-	}
-	*date = next
-	return true
+	})
+	Popover(el, open, func(panel Element) {
+		cal := &calendar{browse: true, choose: func(time.Time) { open.Set(false) }, changed: func() { e.userChanged(id) }}
+		calendarView(c, date, cal).Focus()
+	})
+	return el
 }
 
-// sameDay reports whether a and b fall on the same day.
-func sameDay(a, b time.Time) bool {
-	ay, am, ad := a.Date()
-	by, bm, bd := b.Date()
-	return ay == by && am == bm && ad == bd
-}
-
-// calendarBox creates the element of a month's grid, which calendarGrid
-// fills.
-func calendarBox(c *context) *node {
-	grid := coreColumn(c).Gap(c.theme.Space(0.5)).Focusable().Shrink(0).Role(RoleTable)
-	grid.flags |= flagOwnRing
-	return grid
-}
-
-// calendarGrid fills grid, from calendarBox, with the month around
-// *cursor, the day the keys move, with *date chosen; choose chooses a
-// day, as a click and Enter do, and every move does with moveChooses.
-func calendarGrid(c *context, grid *node, date, cursor *time.Time, moveChooses bool, choose func(time.Time)) *node {
-	t := c.theme
-	region, locale := c.formats()
-	cur := *cursor
-	month := time.Date(cur.Year(), cur.Month(), 1, 0, 0, 0, 0, time.UTC)
-	title := c.formatted(fmtKey{locale, fmtMonthYear, int64(month.Year())*12 + int64(month.Month())}, func() string {
-		return i18n.FormatDate(locale, month, i18n.DateOptions{Skeleton: "yMMMM"})
+// dateIcon draws a calendar's page, the icon of a date input.
+func dateIcon() {
+	Box().Style(style.Width(14), style.Height(14), style.NoShrink(true)).Draw(func(p *Painter, r Rect) {
+		c := style.Palette.TextMuted
+		p.Border(Rect{r.X + 1, r.Y + 2, r.W - 2, r.H - 3}, c, 1.2, 2)
+		p.Fill(Rect{r.X + 1, r.Y + 5, r.W - 2, 1.2}, c, 0)
 	})
-	grid.Label(title)
-	move := func(d time.Time) {
-		// Choosing it moves the cursor where it is the date chosen.
-		if moveChooses {
-			choose(d)
-		} else {
-			*cursor = d
-		}
-		c.rt.consumed = true
-	}
-	moveMonth := func(delta int) {
-		// AddDate normalizes February 31 into March. Keep the cursor in
-		// the requested month, on its last day when it has fewer days.
-		last := time.Date(cur.Year(), cur.Month()+time.Month(delta)+1, 0, 0, 0, 0, 0, time.UTC)
-		move(time.Date(last.Year(), last.Month(), min(cur.Day(), last.Day()),
-			cur.Hour(), cur.Minute(), cur.Second(), cur.Nanosecond(), cur.Location()))
-	}
-	grid.afterInput(func() {
-		// The days of a week go from the right right to left.
-		back, forth := grid.arrows()
-		switch {
-		case grid.Shortcut(0, back):
-			move(cur.AddDate(0, 0, -1))
-		case grid.Shortcut(0, forth):
-			move(cur.AddDate(0, 0, 1))
-		case grid.Shortcut(0, KeyUp):
-			move(cur.AddDate(0, 0, -7))
-		case grid.Shortcut(0, KeyDown):
-			move(cur.AddDate(0, 0, 7))
-		case grid.Shortcut(0, KeyPageUp):
-			moveMonth(-1)
-		case grid.Shortcut(0, KeyPageDown):
-			moveMonth(1)
-		case grid.Shortcut(0, KeyHome):
-			move(time.Date(cur.Year(), cur.Month(), 1, 0, 0, 0, 0, cur.Location()))
-		case grid.Shortcut(0, KeyEnd):
-			move(time.Date(cur.Year(), cur.Month()+1, 0, 0, 0, 0, 0, cur.Location()))
-		case grid.Shortcut(0, KeyEnter), grid.Shortcut(0, KeySpace):
-			choose(cur)
-		}
-	})
-	grid.Children(func() {
-		coreRow(c).AlignItems(Center).Gap(t.Space(1)).Children(func() {
-			prev := coreButton(c, "").Padding(t.Space(1), t.Space(2.5)).Label(c.texts().PreviousMonth())
-			prev.Children(func() { monthChevron(c, true) })
-			prev.flags |= flagClickable
-			prev.afterInput(func() {
-				if prev.Clicked() {
-					moveMonth(-1)
-				}
-			})
-			coreText(c, title).Bold().Grow(1).TextAlign(Center)
-			next := coreButton(c, "").Padding(t.Space(1), t.Space(2.5)).Label(c.texts().NextMonth())
-			next.Children(func() { monthChevron(c, false) })
-			next.flags |= flagClickable
-			next.afterInput(func() {
-				if next.Clicked() {
-					moveMonth(1)
-				}
-			})
-		})
-		names := i18n.Weekdays(locale, i18n.Short, true)
-		first := region.FirstWeekday
-		coreRow(c).Children(func() {
-			for i := range 7 {
-				d := names[(int(first)+i)%7]
-				coreText(c, d).Width(t.Space(8)).TextAlign(Center).FontSize(t.FontSize - 2).TextColor(t.TextMuted).Role(RoleColumnHeader)
-			}
-		})
-		// Six weeks from the first day of the week on or before the first.
-		start := month.AddDate(0, 0, -((int(month.Weekday()) - int(first) + 7) % 7))
-		today := c.now
-		for w := range 6 {
-			coreRow(c).Role(RoleRow).Children(func() {
-				for d := range 7 {
-					day := start.AddDate(0, 0, w*7+d)
-					label := c.formatted(fmtKey{locale, fmtDay, dayNumber(day)}, func() string {
-						return i18n.FormatDate(locale, day, i18n.DateOptions{Skeleton: "yMMMMd"})
-					})
-					cell := coreBox(c).Size(t.Space(8), t.Space(7)).Center().Radius(t.Radius).Role(RoleButton).Label(label)
-					cell.flags |= flagClickable | flagHover
-					cell.afterInput(func() {
-						if cell.Clicked() {
-							choose(day)
-							if cursor != date {
-								*cursor = day
-							}
-						}
-					})
-					chosen, atCursor := sameDay(day, *date), sameDay(day, cur)
-					fg := t.Text
-					if day.Month() != month.Month() {
-						fg = t.TextMuted
-					}
-					switch {
-					case chosen:
-						cell.Background(c.accent(t))
-						fg = t.AccentText
-					case atCursor:
-						cell.Background(t.SurfaceHover)
-					}
-					if sameDay(day, today) && !chosen {
-						cell.Border(1, t.Accent)
-					}
-					cell.styleFn = func(cell *node) {
-						if !chosen && cell.Hovered() {
-							cell.bg = t.SurfaceHover
-						}
-					}
-					cell.checked = 1 + int8(b2f(chosen))
-					if atCursor {
-						// Assistive technology reads the day the keys are on.
-						grid.activeDescendant = refTo(cell)
-					}
-					cell.Children(func() {
-						coreText(c, c.formatNumber(locale, day.Day(), 1)).TextColor(fg).FontFeatures("tnum")
-					})
-				}
-			})
-		}
-	})
-	grid.DrawOver(func(p *Painter, r Rect) {
-		if grid.FocusVisible() {
-			p.focusRingOf(grid, r, [4]float32{t.Radius, t.Radius, t.Radius, t.Radius})
-		}
-	})
-	return grid
 }

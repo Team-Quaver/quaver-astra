@@ -26,7 +26,10 @@ mygo.App.WhenReady(func() {
 A tab names an SF Symbol for iOS and gives a PNG for Android (and for iOS
 without a symbol), drawn as a template in the bar's colors. The back
 button, iOS's swipe from the left edge and Android's back pop a pushed
-window, which closes it; `Window.Pop` does too. On iOS the bars float
+window, which closes it; `Window.Pop` does too. A window pushed with
+`WindowOptions.HideTabsWhenPushed` hides the bar of tabs until it is
+popped, for a screen that wants the whole height (an editor, a
+terminal, a chat), as UIKit's `hidesBottomBarWhenPushed`. On iOS the bars float
 over native UI, whose lists scroll on beneath the tab bar's glass; on
 Android the bars take the color of the window's background. `Tabs.SetTitle`
 changes a tab's title after the fact, for an app whose language changes
@@ -44,34 +47,40 @@ Material's toolbar, with its back arrow, and the router slides the pages as
 Android's apps do. Show no bar of your own while `InSystemStack` reports it:
 
 ```go
-func (app *notes) view(c *ui.Context) {
+func (app *notes) view() {
 	app.router.SystemStack = true // on desktops and in browsers, nothing changes
-	ui.Column(c).Fill().Children(func() {
-		if !app.router.InSystemStack(c) {
-			ui.Row(c).Children(func() {
-				ui.BackButton(c, app.router)
-				ui.Text(c, app.router.Title()).Bold()
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		if !app.router.InSystemStack() {
+			ui.Row().Children(func() {
+				ui.BackButton(app.router)
+				ui.Text(app.router.Title).Style(s.FontWeight(s.Bold))
 			})
 		}
-		app.router.View(c, func(r *ui.Route) {
+		app.router.View(func(r *ui.Route) {
 			switch {
 			case r.Match("/"):
 				r.Title("Notes")
-				app.list(c)
+				app.list()
 			case r.Match("/notes/{id}"):
 				r.Title("Note")
-				app.note(c, r.Param("id"))
+				r.HideTabs(true)
+				app.note(r.Param("id"))
 			}
 		})
 	})
 }
 ```
 
-The router's View fills the window. On iOS the window keeps one surface,
-which goes with the page shown: the screens beneath hold a snapshot of
-their page as it last showed, which a finger going back uncovers, and
-the page shows live again once back. `examples/gallery` shows its
-pages so on phones.
+The router's View fills the window. A page that wants the whole height
+asks for it with `Route.HideTabs`, as `WindowOptions.HideTabsWhenPushed`
+does for a pushed window: the bar of tabs hides while the page shows, and
+comes back when the router goes back to a page that does not hide it. It
+takes a bool, or a signal, memo or function giving one; as with UIKit, the
+page asks as it goes onto the stack. On iOS the window
+keeps one surface, which goes with the page shown: the screens beneath
+hold a snapshot of their page as it last showed, which a finger going
+back uncovers, and the page shows live again once back.
+`examples/tabs` shows its settings' pages so.
 
 On iPad a window can be a window of the system's own, beside the app's others, with
 `"ios": {"multipleWindows": true}` in `mygo.json`:
@@ -82,6 +91,37 @@ mygo.NewWindow(mygo.WindowOptions{Title: "Draft", OwnScene: true, Content: ui.Vi
 
 Elsewhere it's a window as any: on a phone, over the one before. Android's tablets
 split the screen with other apps by themselves.
+
+## Native sheets
+
+`mygo.PresentSheet` presents a window modally as the system's bottom sheet:
+`UISheetPresentationController` on iOS and Material's `BottomSheetDialog` on
+Android. The sheet can hold native UI or a web page, and can push deeper screens
+of its own with `Window.Push` or a `ui.Router` with `SystemStack`:
+
+```go
+win := mygo.NewWindow(mygo.WindowOptions{Title: "Filters", Hidden: true, Content: ui.View(app.filters)})
+sheet := mygo.PresentSheet(parent, win, mygo.SheetOptions{Detents: []float64{0.5, 1}})
+sheet.OnDetent(func(i int) { detent.Set(i) })
+```
+
+`Detents` gives the resting heights as fractions of the available height in
+`(0, 1]`, opening at the first (default `{1}`); `Sheet.SetDetent` animates to
+another detent, `Sheet.Detent` returns the current index, and `Sheet.OnDetent`
+reports when the user drags to one. `NoGrabber` hides the drag handle,
+`NoDismiss` keeps the user from dismissing by dragging, tapping outside or
+pressing back, `CornerRadius` overrides the top corner radius, and
+`UndimmedUpTo` leaves the content behind the sheet interactive up to that detent
+on iOS (`largestUndimmedDetentIdentifier`). Dismissing the sheet (or calling
+`Sheet.Dismiss`) closes the window. Scrollable content inside native UI
+(`ui.ScrollView`) coordinates with the sheet: dragging up expands the sheet
+first, then scrolls the list, and dragging down at the top of the list collapses
+or dismisses the sheet. On desktops, `PresentSheet` shows the child as a window
+(or a macOS window sheet when made with `Parent` and `Modal: true`).
+`examples/tabs` demonstrates it alongside tabs and stacks.
+
+For an overlay sheet drawn inside a single native UI view (works identically on
+desktops, browsers and in `ui.Tester`), use `mobile.Sheet` from `ui/mobile`.
 
 ## Fingers
 
@@ -98,10 +138,11 @@ Native UI takes fingers as the systems' own toolkits do:
   content moves.
 - What drags along a way takes what goes that way: a sideways `Draggable` in a
   list, even with buttons inside it, leaves what goes down to the list.
-- Held still for half a second, a finger long-presses: `Element.LongPressed`,
+- Held still for half a second, a finger long-presses: `Element.OnLongPress`,
   a context menu, a word of text, or what drags a value, as a list's rows that
   `Reorder` moves. The device gives a tick.
-- Two fingers pinch and turn (`InputEvent`'s `InputZoom`, with `Rotation`).
+- Two fingers pinch and turn (`Element.OnPinch`, a `ui.Pinch` with `Scale` and
+  `Rotation`).
 - From the left edge on iOS, a finger takes a `ui.Router`'s page back, following
   it, as UIKit's stacks do. A tap on iOS's status bar sends what scrolls back to
   its top.
@@ -109,13 +150,12 @@ Native UI takes fingers as the systems' own toolkits do:
 `Element.PullToRefresh` lets a finger pull a scroll container past its top:
 
 ```go
-list := ui.Scroll(c).Fill()
-if list.PullToRefresh(&app.refresh) {
+ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).PullToRefresh(app.refreshing, func() {
 	go func() {
 		items := fetch()
-		win.Update(func() { app.items, app.refresh.Refreshing = items, false })
+		win.Update(func() { app.items.Set(items); app.refreshing.Set(false) })
 	}()
-}
+})
 ```
 
 ## Text
@@ -125,7 +165,7 @@ suggestions and input methods. Elements say what they hold, which chooses the
 keyboard:
 
 ```go
-ui.TextInput(c, &app.email).
+ui.TextInput(app.email).
 	Keyboard(ui.KeyboardEmail).ReturnKey(ui.ReturnNext).
 	Capitalize(ui.CapitalizeNone).Autocorrect(false).Autofill(ui.AutofillEmail)
 ```
@@ -147,13 +187,22 @@ pay for it.
 | `Sheet`, `ActionSheet` | Panels coming up from the bottom, with detents, which a finger drags away |
 | `Drawer` | A panel sliding in from the side |
 | `PageView`, `PageDots` | Pages a finger swipes between, built as they come near |
-| `SwipeRow` | A row a finger swipes aside to reveal actions |
-| `Wheel`, `DatePicker`, `TimePicker` | Wheels that spin, with a tick as the choice changes |
+| `SwipeRow` | A row a finger swipes aside to reveal actions, each with an optional `Icon` over its label, as rounded tiles with `SwipeOptions.Rounded` |
+| `Wheel`, `DatePicker`, `TimePicker` | Wheels that spin, with a tick as the choice changes; times of 12 hours or 24 as the user's region writes them |
 | `TopBar`, `BottomBar`, `FloatingButton` | Bars drawn by the app, for one window that routes within it |
 | `ListRow`, `Section` | Rows and groups of them, with a press's look |
 | `Ink` | Material's ripple |
 | `Switch` | The system's switch |
 | `Zoomable` | Content that fingers pinch, turn and drag, as a photo |
+
+The window keeps native UI inside what covers its edges (the status
+bar, the cutout, the home indicator, the keyboard), and the scroll
+containers that end at its bottom go on under the home indicator, their
+content scrolling under it and out from under it, as UIKit's and
+Android's do. `Context.SafeArea` reads those insets as a signal, for what
+draws above the view or along an edge: `Sheet` and `Drawer` pad their
+content for them, and `BottomBar` draws its background down under the
+home indicator, hiding while the keyboard shows.
 
 `mobile.SetLook` chooses a design whatever the system. `examples/mobile` shows
 them all.
@@ -161,7 +210,7 @@ them all.
 Pictures from the network take `ui/netimage`, in place of `ui.Image`:
 
 ```go
-netimage.Image(c, user.AvatarURL, netimage.Options{MaxSide: 240}).Size(80, 80).Radius(40)
+netimage.Image(user.AvatarURL, netimage.Options{MaxSide: 240}).Style(s.Width(80), s.Height(80), s.Radius(40))
 ```
 
 A placeholder holds their place, and they fade in once they come. They stay in

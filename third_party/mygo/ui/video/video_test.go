@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -40,7 +41,7 @@ func played(t *testing.T, open func() (*ui.VideoPlayer, error)) (*ui.VideoPlayer
 	}
 	t.Cleanup(p.Close)
 	p.SetMuted(true)
-	tt := ui.NewTester(func(c *ui.Context) { ui.Video(c, p).Size(64, 48) }, 64, 48)
+	tt := ui.NewTester(func() { ui.Video(p).Style(style.Width(64), style.Height(48)) }, 64, 48)
 	shows := func() color.RGBA { return tt.Image().RGBAAt(32, 24) }
 	wait.Until(t, "the first picture", func() bool {
 		tt.Frame()
@@ -103,11 +104,11 @@ func TestWakesForFirstPicture(t *testing.T) {
 	}
 	t.Cleanup(p.Close)
 	p.SetMuted(true)
-	tt := ui.NewTester(func(c *ui.Context) { ui.Video(c, p).Size(64, 48) }, 64, 48)
+	tt := ui.NewTester(func() { ui.Video(p).Style(style.Width(64), style.Height(48)) }, 64, 48)
 	for !p.Ready() {
 		// Only the frames the window is woken for build: the engine's
 		// changes of state, and its first picture.
-		wait.Until(t, "a wake, the video not ready", tt.FramePending)
+		wait.Until(t, "a wake, the video not ready", tt.FrameRequested)
 		tt.Frame()
 		checkErr(t, p)
 	}
@@ -129,6 +130,52 @@ var (
 	blue  = color.RGBA{0, 0, 255, 255}
 )
 
+// The system's engines play on its clock, not the Tester's: each color of
+// rgb.mp4 shows for 0.4 s of it, which a busy machine (CI's iOS
+// simulator) passes over between two frames of the Tester. So a test
+// waits for a picture only where the video stands still, paused or at
+// its end, and checks of one playing only that its pictures come in
+// order.
+
+// fromStart pauses p at its start and waits for its first picture, red.
+func fromStart(t *testing.T, p *ui.VideoPlayer, tt *ui.Tester, shows func() color.RGBA) {
+	t.Helper()
+	p.Pause()
+	p.Seek(0)
+	wait.Until(t, "the picture at the start, red", func() bool {
+		tt.Frame()
+		checkErr(t, p)
+		return near(shows(), red)
+	})
+}
+
+// playsToEnd plays p, standing at its start, to its end, and checks that
+// the pictures it shows on the way go red, green, blue, never back, and
+// that it stops at the last, blue.
+func playsToEnd(t *testing.T, p *ui.VideoPlayer, tt *ui.Tester, shows func() color.RGBA) {
+	t.Helper()
+	p.Play()
+	order := []color.RGBA{red, green, blue}
+	at := 0
+	wait.Until(t, "the end", func() bool {
+		tt.Frame()
+		checkErr(t, p)
+		c := shows()
+		for i, want := range order {
+			if near(c, want) {
+				if i < at {
+					t.Fatalf("playing, showed %s after %s", colorName(want), colorName(order[at]))
+				}
+				at = i
+			}
+		}
+		return p.Ended()
+	})
+	if p.Playing() || !near(shows(), blue) {
+		t.Fatalf("at the end: playing %v, showing %v", p.Playing(), shows())
+	}
+}
+
 // TestPlays checks that a video in memory plays its frames, as the system
 // decodes them, in order and to its end, reporting its length.
 func TestPlays(t *testing.T) {
@@ -139,16 +186,8 @@ func TestPlays(t *testing.T) {
 	if d := p.Duration(); d < 1100*time.Millisecond || d > 1300*time.Millisecond {
 		t.Errorf("duration %v, want 1.2s", d)
 	}
-	for _, want := range []color.RGBA{red, green, blue} {
-		wait.Until(t, "the picture "+colorName(want), func() bool {
-			tt.Frame()
-			return near(shows(), want)
-		})
-	}
-	wait.Until(t, "the end", func() bool { tt.Frame(); return p.Ended() })
-	if p.Playing() || !near(shows(), blue) {
-		t.Fatalf("at the end: playing %v, showing %v", p.Playing(), shows())
-	}
+	fromStart(t, p, tt, shows)
+	playsToEnd(t, p, tt, shows)
 }
 
 // TestSeek checks that a paused video shows the picture a seek asks for,
@@ -181,8 +220,20 @@ func TestSeek(t *testing.T) {
 	p.Seek(time.Second)
 	p.Play()
 	wait.Until(t, "the end", func() bool { tt.Frame(); return p.Ended() })
+	playsAgain(t, p, tt, shows)
+}
+
+// playsAgain checks that p, at its end, plays again from its start: it
+// plays it and pauses it at once, before it moved past its first picture.
+func playsAgain(t *testing.T, p *ui.VideoPlayer, tt *ui.Tester, shows func() color.RGBA) {
+	t.Helper()
 	p.Play()
-	wait.Until(t, "the start, played again", func() bool { tt.Frame(); return near(shows(), red) })
+	p.Pause()
+	wait.Until(t, "the start, played again", func() bool {
+		tt.Frame()
+		checkErr(t, p)
+		return near(shows(), red)
+	})
 }
 
 // TestStreamEnds checks that a stream plays to its end, and again from its
@@ -191,20 +242,10 @@ func TestSeek(t *testing.T) {
 func TestStreamEnds(t *testing.T) {
 	url := servedStream(t)
 	p, tt, shows := played(t, func() (*ui.VideoPlayer, error) { return OpenURL(url) })
-	for _, want := range []color.RGBA{red, green, blue} {
-		wait.Until(t, "the picture "+colorName(want), func() bool {
-			tt.Frame()
-			checkErr(t, p)
-			return near(shows(), want)
-		})
-	}
-	wait.Until(t, "the end", func() bool { tt.Frame(); checkErr(t, p); return p.Ended() })
-	if p.Playing() || !near(shows(), blue) {
-		t.Fatalf("at the end: playing %v, showing %v", p.Playing(), shows())
-	}
-	p.Play()
-	wait.Until(t, "the start, played again", func() bool { tt.Frame(); return near(shows(), red) })
-	wait.Until(t, "the end, again", func() bool { tt.Frame(); checkErr(t, p); return p.Ended() })
+	fromStart(t, p, tt, shows)
+	playsToEnd(t, p, tt, shows)
+	playsAgain(t, p, tt, shows)
+	playsToEnd(t, p, tt, shows)
 }
 
 // TestStreamLoops checks that a looping stream plays again from its start
@@ -327,7 +368,7 @@ func TestNoPicture(t *testing.T) {
 					}
 					t.Cleanup(p.Close)
 					p.SetMuted(true)
-					tt := ui.NewTester(func(c *ui.Context) { ui.Video(c, p).Size(64, 64) }, 64, 64)
+					tt := ui.NewTester(func() { ui.Video(p).Style(style.Width(64), style.Height(64)) }, 64, 64)
 					wait.Until(t, "a picture or an error", func() bool {
 						tt.Frame()
 						return p.Ready() || p.Err() != nil
@@ -421,7 +462,7 @@ func opens(t *testing.T, path string) error {
 	}
 	defer p.Close()
 	p.SetMuted(true)
-	tt := ui.NewTester(func(c *ui.Context) { ui.Video(c, p).Size(64, 48) }, 64, 48)
+	tt := ui.NewTester(func() { ui.Video(p).Style(style.Width(64), style.Height(48)) }, 64, 48)
 	wait.Until(t, "a picture or an error", func() bool {
 		tt.Frame()
 		return p.Ready() || p.Err() != nil

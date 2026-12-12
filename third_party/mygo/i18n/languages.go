@@ -1,6 +1,8 @@
 package i18n
 
 import (
+	"github.com/egoist/mygo/internal/i18nlink"
+
 	"slices"
 	"sync"
 )
@@ -16,6 +18,7 @@ var languages struct {
 // declare adds the languages of a catalog to those the app ships, its
 // source language first when it is the first catalog.
 func declare(source string, others []string) {
+	i18nlink.Translated.Store(true)
 	languages.mu.Lock()
 	defer languages.mu.Unlock()
 	for _, tag := range append([]string{source}, others...) {

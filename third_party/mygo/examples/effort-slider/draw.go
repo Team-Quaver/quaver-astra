@@ -1,6 +1,7 @@
 package main
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -56,7 +57,7 @@ func kerned(s string, f ui.Font) word {
 }
 
 // drawWord draws w from x on the baseline at y.
-func drawWord(p *ui.Painter, w word, x, y float32, c ui.Color) {
+func drawWord(p *ui.Painter, w word, x, y float32, c s.Color) {
 	for i, g := range w.letters {
 		p.Glyphs(g, x+w.x[i], y, c)
 	}
@@ -100,7 +101,7 @@ func icon(paths []svgPath, cx, cy, size float32) *ui.Path {
 var helpFont = ui.Font{Family: "system-ui", Size: 8.8, Weight: 600, Antialiased: true}
 
 // drawHelp draws the help button, centered on (cx, cy).
-func drawHelp(p *ui.Painter, cx, cy float32, c ui.Color) {
+func drawHelp(p *ui.Painter, cx, cy float32, c s.Color) {
 	var ring ui.Path
 	ring.Circle(cx, cy, helpRadius-0.5)
 	p.StrokePath(&ring, 1, c)
@@ -111,7 +112,7 @@ func drawHelp(p *ui.Painter, cx, cy float32, c ui.Color) {
 }
 
 // drawBrain draws the brain filled with fill and outlined in stroke.
-func drawBrain(p *ui.Painter, cx, cy, size float32, fill, stroke ui.Color) {
+func drawBrain(p *ui.Painter, cx, cy, size float32, fill, stroke s.Color) {
 	p.FillPath(icon(brainPaths[:2], cx, cy, size), fill)
 	p.StrokePath(icon(brainPaths, cx, cy, size), 2*size/24, stroke)
 }

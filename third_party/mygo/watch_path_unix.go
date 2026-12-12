@@ -22,3 +22,5 @@ func fileWatchInaccessible(err error) bool { return errors.Is(err, fs.ErrPermiss
 func fileWatchEntryInfo(root *os.Root, entry fs.DirEntry) (os.FileInfo, error) {
 	return entry.Info()
 }
+
+func fileWatchUnchangedEntry(fs.DirEntry, fileWatchEntry) bool { return false }

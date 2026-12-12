@@ -9,36 +9,38 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/linux"
+	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// TestAccessControlsPopupSortSelected reads, as Orca does through ATK, a
-// carousel's role description, a disclosure button controlling the region
-// it opens (controller-for, and controlled-by back), a button opening a
-// list box (has-popup), a column sorted in another order, and a grid's
-// day chosen without painting it (selected, not checked), with Checked
-// or AccessSelected.
+// TestAccessControlsPopupSortSelected reads, as Orca does over AT-SPI, a
+// disclosure button controlling the region it opens (controller-for, and
+// controlled-by back), a button opening a list box (has-popup), and a
+// grid's day chosen without painting it (selected, not checked), with
+// Checked or AccessSelected (both chosenCell, through Access). GTK 4
+// passes on neither role descriptions nor how columns are sorted, nor
+// which kind of popup opens.
 func TestAccessControlsPopupSortSelected(t *testing.T) {
 	var frames atomic.Int32
-	view := func(c *ui.Context) {
-		frames.Add(1)
-		ui.Column(c).Fill().Padding(20).Gap(10).Children(func() {
-			ui.Column(c).Role(ui.RoleGroup).Label("Highlights").RoleDescription("carousel")
-			toggle := ui.Button(c, "Details").Expanded(true)
-			details := ui.Column(c).Role(ui.RoleRegion).Label("More details").Children(func() {
-				ui.Text(c, "Shipped today")
+	view := func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(10)).Draw(countFrames(&frames)).Children(func() {
+			ui.Column().Role(ui.RoleGroup).Label("Highlights").Access(func(n *platform.AccessNode) { n.RoleDescription = "carousel" })
+			toggle := ui.Button("Details").Access(func(n *platform.AccessNode) { n.States |= platform.AccessExpandable | platform.AccessExpanded })
+			details := ui.Column().Role(ui.RoleRegion).Label("More details").Children(func() {
+				ui.Text("Shipped today")
 			})
 			toggle.Controls(details)
-			ui.Button(c, "Fruit").HasPopup(ui.PopupListBox)
-			ui.Column(c).Role(ui.RoleTable).Label("November").Children(func() {
-				ui.Row(c).Role(ui.RoleRow).Gap(8).Children(func() {
-					ui.Text(c, "Day").Role(ui.RoleColumnHeader).Sort(ui.SortOther)
+			ui.Button("Fruit").Access(func(n *platform.AccessNode) { n.HasPopup = platform.PopupListBox })
+			ui.Column().Role(ui.RoleTable).Label("November").Children(func() {
+				ui.Row().Role(ui.RoleRow).Style(style.Gap(8)).Children(func() {
+					ui.Text("Day").Role(ui.RoleColumnHeader).Access(func(n *platform.AccessNode) { n.States |= platform.AccessSortOther })
 				})
-				ui.Row(c).Role(ui.RoleRow).Gap(8).Children(func() {
-					ui.Text(c, "1").Role(ui.RoleCell).Checked(false)
-					ui.Text(c, "2").Role(ui.RoleCell).Checked(true)
-					ui.Text(c, "3").Role(ui.RoleCell).AccessSelected(true)
-					ui.Text(c, "4").Role(ui.RoleCell).AccessSelected(false)
+				ui.Row().Role(ui.RoleRow).Style(style.Gap(8)).Children(func() {
+					ui.Text("1").Role(ui.RoleCell).Access(chosenCell(false))
+					ui.Text("2").Role(ui.RoleCell).Access(chosenCell(true))
+					ui.Text("3").Role(ui.RoleCell).Access(chosenCell(true))
+					ui.Text("4").Role(ui.RoleCell).Access(chosenCell(false))
 				})
 			})
 		})
@@ -49,21 +51,9 @@ func TestAccessControlsPopupSortSelected(t *testing.T) {
 		t.Skip("accessibility automation not available on this platform")
 	}
 	read := func(label string) (n linux.TestAccessNode, states []string, relations map[string][]string, ok bool) {
-		mygo.RunOnMain(func() {
-			nodes, _ := linux.TestAccessibility(w.NativeHandle())
-			for _, node := range nodes {
-				if node.Label == label {
-					n = node
-				}
-			}
-			states, relations, ok = linux.TestAccessStatesAndRelations(w.NativeHandle(), label)
-		})
-		return n, states, relations, ok
+		n, ok = accessFind(w, label)
+		return n, n.States, n.Relations, ok
 	}
-	eventually(t, "the carousel", func() bool {
-		n, _, _, ok := read("Highlights")
-		return ok && n.Attributes["roledescription"] == "carousel"
-	})
 	eventually(t, "the button controlling the region", func() bool {
 		_, _, rel, ok := read("Details")
 		return ok && slices.Equal(rel["controller-for"], []string{"More details"})
@@ -73,12 +63,8 @@ func TestAccessControlsPopupSortSelected(t *testing.T) {
 		return ok && slices.Equal(rel["controlled-by"], []string{"Details"})
 	})
 	eventually(t, "the button opening a list box", func() bool {
-		n, states, _, ok := read("Fruit")
-		return ok && n.Attributes["haspopup"] == "listbox" && slices.Contains(states, "has-popup")
-	})
-	eventually(t, "the column sorted otherwise", func() bool {
-		n, _, _, ok := read("Day")
-		return ok && n.Attributes["sort"] == "other"
+		_, states, _, ok := read("Fruit")
+		return ok && slices.Contains(states, "has-popup")
 	})
 	eventually(t, "the day chosen", func() bool {
 		_, states, _, ok := read("2")

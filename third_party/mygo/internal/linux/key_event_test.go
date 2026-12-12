@@ -10,25 +10,12 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 )
 
-// gdkEventKey is GTK 3's struct, as physical_key_test.go checks it.
-type gdkEventKey struct {
-	kind            int32
-	window          uintptr
-	sendEvent       int8
-	time            uint32
-	state           uint32
-	keyval          uint32
-	length          int32
-	text            uintptr
-	hardwareKeycode uint16
-	group           uint8
-	isModifier      uint32
+// testKey is what the accessors of GdkKeyEvent read in these tests.
+type testKey struct {
+	keyval, keycode, state uint32
 }
 
 const (
-	gdkKeyPress   = 8
-	gdkKeyRelease = 9
-
 	gdkShiftMask = 1
 	gdkSuperMask = 1 << 26
 )
@@ -49,10 +36,14 @@ func (k *keySink) SurfaceEvent(ev platform.SurfaceEvent) bool {
 // key stands in for the library.
 func keySurface(t *testing.T) (*surface, *keySink) {
 	t.Helper()
-	free, copyEvent, toUnicode := gdkEventFree, gdkEventCopy, gdkKeyvalToUnicode
-	t.Cleanup(func() { gdkEventFree, gdkEventCopy, gdkKeyvalToUnicode = free, copyEvent, toUnicode })
-	gdkEventFree = func(ptr) {}
-	gdkEventCopy = func(ptr) ptr { return 0 }
+	keyval, keycode, state, toUnicode := gdkKeyEventGetKeyval, gdkKeyEventGetKeycode, gdkEventGetModifierState, gdkKeyvalToUnicode
+	t.Cleanup(func() {
+		gdkKeyEventGetKeyval, gdkKeyEventGetKeycode, gdkEventGetModifierState, gdkKeyvalToUnicode = keyval, keycode, state, toUnicode
+	})
+	key := func(ev ptr) *testKey { return at[testKey](ev, 0) }
+	gdkKeyEventGetKeyval = func(ev ptr) uint32 { return key(ev).keyval }
+	gdkKeyEventGetKeycode = func(ev ptr) uint32 { return key(ev).keycode }
+	gdkEventGetModifierState = func(ev ptr) uint32 { return key(ev).state }
 	gdkKeyvalToUnicode = func(keyval uint32) uint32 {
 		switch {
 		case keyval == 0xffb5: // KP_5
@@ -67,9 +58,9 @@ func keySurface(t *testing.T) (*surface, *keySink) {
 }
 
 func sendKey(s *surface, kind int32, keyval uint32, evdev uint16, state uint32) bool {
-	ev := gdkEventKey{kind: kind, keyval: keyval, hardwareKeycode: evdev + 8, state: state}
+	ev := testKey{keyval: keyval, keycode: uint32(evdev) + 8, state: state}
 	defer runtime.KeepAlive(&ev)
-	return s.keyEvent(ptr(unsafe.Pointer(&ev)))
+	return s.keyEvent(kind, ptr(unsafe.Pointer(&ev)))
 }
 
 // A modifier on its own tells the state as ever, then the key by position,
@@ -205,6 +196,39 @@ func checkEvents(t *testing.T, got, want []platform.SurfaceEvent) {
 		g := got[i]
 		if g.Kind != w.Kind || g.Key != w.Key || g.PhysicalKey != w.PhysicalKey || g.Code != w.Code || g.Mods != w.Mods || g.Repeat != w.Repeat {
 			t.Errorf("event %d: %+v\nwant %+v", i, g, w)
+		}
+	}
+}
+
+// The shortcut of an item with a role is found by what the key types, and
+// by its place where the layout types no US key, as Ctrl+S on a Cyrillic
+// layout: with a shortcut's modifier only, so that typing stays on the
+// layout.
+func TestRoleActionByPlace(t *testing.T) {
+	keySurface(t)
+	lower := gdkKeyvalToLower
+	t.Cleanup(func() { gdkKeyvalToLower = lower })
+	gdkKeyvalToLower = func(keyval uint32) uint32 { return keyval }
+	const ctrl, save, yeru = 1 << 2, ptr(7), 0x6d9 // Cyrillic_yeru, which the S key types
+	w := &window{
+		roleKeys:   map[[2]uint32]ptr{{'s', ctrl}: save},
+		rolePlaces: map[rolePlace]ptr{{platform.KeyS, ctrl}: save},
+	}
+	for _, c := range []struct {
+		name          string
+		keyval, state uint32
+		evdev         uint16
+		want          ptr
+	}{
+		{"Ctrl+S", 's', ctrl, 31, save},
+		{"Ctrl+S on a Cyrillic layout", yeru, ctrl, 31, save},
+		{"the same key typed", yeru, 0, 31, 0},
+		{"Ctrl+D", 'd', ctrl, 32, 0},
+		{"Ctrl and the key beside it on a Cyrillic layout", 0x6d7, ctrl, 32, 0},
+	} {
+		got, ok := w.roleAction(c.keyval, uint32(c.evdev)+8, c.state)
+		if got != c.want || ok != (c.want != 0) {
+			t.Errorf("%s: action %v, found %v, want %v", c.name, got, ok, c.want)
 		}
 	}
 }

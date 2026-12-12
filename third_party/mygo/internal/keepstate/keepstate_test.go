@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/internal/scene"
 )
 
@@ -339,5 +340,37 @@ func TestTooLarge(t *testing.T) {
 	big := make([]int, maxNodes+10)
 	if _, err := Encode(&big); err == nil {
 		t.Error("no error")
+	}
+}
+
+// A state of signals, as views keep theirs, is kept as the values they
+// hold, read back into the signals the program made; a nil signal stays
+// nil.
+func TestSignals(t *testing.T) {
+	defer func(m string) { ownModule = m }(ownModule)
+	ownModule = "github.com/egoist/mygo"
+	type state struct {
+		tab   *reactive.Signal[int]
+		rows  *reactive.Signal[[]string]
+		in    *reactive.Signal[inner]
+		none  *reactive.Signal[bool]
+		same  *reactive.Signal[int]
+		count int
+	}
+	tab := reactive.NewSignal(3)
+	src := &state{tab: tab, rows: reactive.NewSignalFunc([]string{"a", "b"}, func(a, b []string) bool { return false }),
+		in: reactive.NewSignal(inner{Name: "x", count: 2}), same: tab, count: 7}
+	data, err := Encode(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := &state{tab: reactive.NewSignal(0), rows: reactive.NewSignalFunc[[]string](nil, func(a, b []string) bool { return false }),
+		in: reactive.NewSignal(inner{}), same: reactive.NewSignal(0)}
+	if err := Decode(data, dst); err != nil {
+		t.Fatal(err)
+	}
+	if dst.tab.Peek() != 3 || !reflect.DeepEqual(dst.rows.Peek(), []string{"a", "b"}) || dst.in.Peek() != (inner{Name: "x", count: 2}) ||
+		dst.none != nil || dst.count != 7 {
+		t.Errorf("read back %s as tab %v, rows %v, in %+v, none %v, count %v", data, dst.tab.Peek(), dst.rows.Peek(), dst.in.Peek(), dst.none, dst.count)
 	}
 }

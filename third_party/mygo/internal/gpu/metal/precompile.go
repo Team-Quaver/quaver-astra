@@ -36,13 +36,21 @@ func PrecompileShader(src string) {
 	e := &shaderEntry{done: make(chan struct{})}
 	shaders.byKey[src] = e
 	shaders.mu.Unlock()
+	shaders.running.Add(1)
 	go func() {
+		defer shaders.running.Done()
 		shaders.sem <- struct{}{}
 		defer func() { <-shaders.sem }()
 		defer close(e.done)
 		pool(func() { e.make(src) })
 	}()
 }
+
+// WaitPrecompiles waits for the goroutines PrecompileShader started,
+// which allocate as they make libraries and pipelines, for tests counting
+// what the program allocates (testing.AllocsPerRun counts every
+// goroutine's allocations).
+func WaitPrecompiles() { shaders.running.Wait() }
 
 // shaders holds what PrecompileShader made, by source.
 var shaders struct {
@@ -51,6 +59,9 @@ var shaders struct {
 	byKey  map[string]*shaderEntry
 	sem    chan struct{} // the goroutines making them at once
 	device id
+
+	// running counts the goroutines PrecompileShader started.
+	running sync.WaitGroup
 }
 
 // shaderEntry is what PrecompileShader made of a source: its library and

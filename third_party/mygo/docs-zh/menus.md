@@ -37,6 +37,8 @@ menu := mygo.NewMenu([]*mygo.MenuItem{
 - `Disabled`、`Hidden` 和 `ToolTip`；
 - `Icon`，显示在标签旁边的图像（见[图标](#图标)）；
 - `Subtitle`，标签下方第二行较小的文字。macOS 14 和浏览器这样显示它；更早的 macOS、Windows 和 Linux 把它显示在标签之后，即 `Label — Subtitle`；
+- `Badge`，菜单项末端的文字，如计数或延迟，以及 `BadgeAlign`，即它在菜单各徽标共用的那一列中的位置：`BadgeAlignLeft`、`BadgeAlignCenter` 或 `BadgeAlignRight`（默认值）。macOS 把这一列放在菜单最长的标签之后（副标题跟在标签后面时，也算上副标题），并用数字等宽的字体绘制徽标，所以一个数值在数字变化时宽度不变。标签、徽标或菜单项的可见性变化时，这一列会移动。例外是这样的菜单：它的菜单项都让菜单保持打开，徽标都有背景，并且都是右对齐（或未设置对齐）。这时每个徽标位于各自那一行的末端，菜单的宽度是最宽的一行中标签与徽标并排的宽度，而不是最宽的标签加上最宽的徽标。只要有纯文字徽标，或左对齐、居中对齐，就仍共用一列，菜单宽度取两者之和。`BadgeShape` 在徽标后面绘制背景：任何 macOS 菜单项都可用 `BadgeShapeSquare`，`KeepOpen` 菜单项还可用 `BadgeShapeRounded` 或 `BadgeShapePill`（其他菜单项无论哪种形状都显示为方形）。`BadgeColor`（CSS 颜色）是背景色，`BadgeTextColor` 是文字颜色，有没有背景都适用。其他平台把徽标显示在标签和副标题之后，忽略形状和颜色；
+- `KeepOpen`，在 macOS 上选中该菜单项时让菜单保持打开。MyGo 自己在一个处理单击的视图中绘制这个菜单项，包括它的标签、徽标和勾选标记：菜单项所在的菜单及其上一级菜单都保持显示，所以单击可以就地显示状态变化或开始工作。这个视图像任何菜单项一样响应键盘和 VoiceOver。它不适用于带子菜单的菜单项，也不适用于其他平台；
 - `ID`，用于通过 `Menu.ItemByID` 找到该菜单项；
 - `Role`，一种内置行为，带有它的标签和快捷键。
 
@@ -54,11 +56,11 @@ menu := mygo.NewMenu([]*mygo.MenuItem{
 
 带 macOS 专用角色的菜单项在其他平台上会被略去，因此同一份模板可用于所有平台。
 
-编辑类角色的菜单项，无论位于菜单栏还是弹出菜单，都与其他应用一样，只在当前焦点支持相应操作时启用：在[原生 UI](ui/README.md) 中，选中文本时可剪切、复制，有可撤销的内容时可撤销，文本输入中可粘贴；接受输入的元素（`HandleInput`）则启用全部编辑操作。在 macOS 上，如果焦点元素或窗口的某个[快捷键](ui/input.md)使用了该角色的按键，对应菜单项也会启用。macOS 会根据焦点验证菜单项：页面的 webview 按 WebKit 的行为启用编辑项和朗读项，不支持朗读的原生 UI 则禁用朗读项。在 Linux 和 Windows 上，页面的菜单项保持应用设置的状态。应用明确禁用的菜单项始终保持禁用。
+编辑类角色的菜单项，无论位于菜单栏还是弹出菜单，都与其他应用一样，只在当前焦点支持相应操作时启用：在[原生 UI](ui/README.md) 中，选中文本时可剪切、复制，有可撤销的内容时可撤销，文本输入中可粘贴，元素的 `TextClient` 或 `TextInputClient` 用其 `Command` 启用的那些也会启用。在 macOS 上，如果焦点元素或窗口的某个[快捷键](ui/input.md)使用了该角色的按键，对应菜单项也会启用。macOS 会根据焦点验证菜单项：页面的 webview 按 WebKit 的行为启用编辑项和朗读项，不支持朗读的原生 UI 则禁用朗读项。在 Linux 和 Windows 上，页面的菜单项保持应用设置的状态。应用明确禁用的菜单项始终保持禁用。
 
 ### 修改菜单项
 
-用菜单项自身的方法修改正在使用的菜单项，让原生菜单随之更新：`SetLabel`、`SetEnabled`、`SetVisible`、`SetChecked`、`SetAccelerator`、`SetSubtitle` 和 `SetIcon`：
+用菜单项自身的方法修改正在使用的菜单项，让原生菜单随之更新：`SetLabel`、`SetBadge`、`SetBadgeAlign`、`SetBadgeShape`、`SetBadgeColor`、`SetBadgeTextColor`、`SetEnabled`、`SetVisible`、`SetChecked`、`SetAccelerator`、`SetSubtitle` 和 `SetIcon`：
 
 ```go
 item := menu.ItemByID("sidebar")
@@ -66,6 +68,19 @@ item.SetChecked(false)
 ```
 
 `Menu.Append` 和 `Menu.Insert` 添加菜单项。
+
+### 保持菜单打开
+
+用户选中一项后，菜单通常会关闭。`KeepOpen` 让菜单项所在的菜单及其上一级菜单保持打开，这样一个节点子菜单无需关闭再打开，就能显示选中了哪一个：
+
+```go
+mygo.NewMenu([]*mygo.MenuItem{
+	{Label: "Hong Kong 01", Badge: "45 ms", Type: mygo.MenuItemCheckbox, KeepOpen: true},
+	{Label: "Tokyo IEPL", Badge: "120 ms", Type: mygo.MenuItemCheckbox, KeepOpen: true},
+})
+```
+
+MyGo 在单独的视图中绘制每个这样的菜单项，包括它的标签、徽标、勾选标记，以及它有的图标和副标题；视图只有一行，所以副标题跟在标签之后。`Click` 照常运行，`SetLabel`、`SetBadge` 和 `SetChecked` 会更新视图。在 macOS 上，这个菜单项让菜单保持打开；其他平台照常关闭菜单。
 
 ### 图标
 
@@ -101,7 +116,7 @@ servers.ItemByID("osaka").SetIcon(nil)
 //go:embed icons/trash.svg
 var trashSVG []byte
 
-var trash = ui.MustParseSVG(trashSVG) // ui.Icon(c, trash) in the window
+var trash = ui.MustParseSVG(trashSVG) // ui.Icon(trash) in the window
 
 trashIcon, err := mygo.NewMenuIconSVG(trash, true)
 ```
@@ -114,7 +129,7 @@ MyGo 对每个图像只解码和缩放一次，无论多少菜单项显示同一
 
 - **macOS** 在每个菜单的勾选标记列之后显示图标（`NSImage`），包括菜单栏自己的菜单项，它们在菜单栏中显示图标。
 - **Windows 11** 的菜单由 MyGo 绘制，像系统的菜单那样，在勾选标记和标签之间为图标留出单独的一列，按菜单的显示缩放绘制。**Windows 10** 把图标作为菜单项的位图（32 位，带 alpha）绘制在它的勾选标记列中：已勾选的菜单项显示带勾选边框的图标，代替勾选标记。菜单栏本身的菜单项不显示图标。
-- **Linux** 在菜单栏的菜单和上下文菜单（GTK）的菜单项中显示图标；菜单栏本身的菜单项不显示。托盘图标的菜单由面板绘制，面板通过 DBusMenu（`icon-data`）获取图标：GNOME Shell 的 AppIndicator 扩展和 KDE Plasma 会显示它们，其他面板可能不会。
+- **Linux** 在菜单栏的菜单和上下文菜单（GTK）的菜单项中显示图标；菜单栏本身的菜单项不显示。托盘图标的菜单由面板绘制，面板通过 dbusmenu（`icon-data`）获取图标：GNOME Shell 的 AppIndicator 扩展、KDE Plasma 和 waybar 会显示它们，其他面板可能不会。
 
 ## 菜单栏
 
@@ -201,7 +216,7 @@ webview 的菜单项在每个支持它们的平台上都有相同的 ID：
 - **Linux** 就地修改 WebKitGTK 的菜单。WebKitGTK 会告知链接、图像、媒体以及元素是否可编辑，页面则会告知选区。应用的菜单项不显示快捷键或图标，单选按钮项显示为复选框，只有 WebKitGTK 标准操作的菜单项可以重命名。`FrameURL` 保持为空。
 - **Windows** 从 WebView2（1.0.1185 及更高版本；更旧的运行时不调用监听器）获得一切。应用修改过的菜单由 MyGo 绘制，与其他弹出菜单一样，其中 WebView2 的菜单项仍做它们原本做的事；保持原样的菜单则是 WebView2 自己的。WebView2 不给拼写建议提供词，因此 MyGo 绘制的菜单会略去它们；它也不提供 `data:` 图像的 URL，这个 URL 改由页面的 `contextmenu` 事件提供。
 
-应用修改过的菜单会隐藏开头、结尾和连续重复的分隔符，避免移除菜单项后留下多余分隔符。
+应用修改过的菜单不会在开头、结尾或另一个分隔符之后显示分隔符，移除两个分隔符之间的菜单项时就会留下这样的分隔符。
 
 ## Dock 菜单
 
@@ -254,9 +269,24 @@ func speed(mbps float64) string {
 tray.SetTitle(speed(rate))
 ```
 
-只有数字等宽，字母仍有各自的宽度，因此切换单位的标题（先 `9 KB/s`，后 `1.2 MB/s`）仍会改变宽度。应用可自行保持宽度稳定，例如像上面那样始终使用同一单位。
+只有数字等宽：字母和标点仍有各自的宽度，所以切换单位的标题（先 `9 KB/s`，后 `1.2 MB/s`）会随单位改变宽度。要让它保持稳定，可以像上面那样只用一个单位显示数值，或者创建托盘时设置 `MonospacedTitle`：它的标题用系统的等宽字体绘制，其中每个字符都与数字一样宽，数字空格也是。
+
+```go
+tray, err := mygo.NewTray(mygo.TrayOptions{Icon: icon, MonospacedTitle: true})
+
+// "↓  0B ↑ 60K", "↓1.3M ↑999M": all as wide, each rate padded to four
+// characters.
+tray.SetTitle("↓" + pad(down) + " ↑" + pad(up))
+```
 
 应用可以显示多个图标，例如菜单栏应用把它的各项指标分别放在自己的菜单项中。在 macOS 上，新图标出现在已有图标的左边，用户按住 ⌘ 拖动图标来移动它们：给每个图标一个在应用的图标中唯一的 `ID`，每当它再次被创建时（下次启动或 `Destroy` 之后），它都会回到用户放置的位置。在 Windows 上，用户选择哪些图标显示在任务栏上，而不是溢出区域中，带 `ID` 的图标会保持这一选择，无论应用以什么顺序创建它的图标。
+
+`Tray.SetVisible(false)` 隐藏图标而不销毁它，`SetVisible(true)` 再次显示；`Visible` 返回当前状态，每次变化都会触发 `OnVisibleChange`。在 macOS 上，用 `Removable` 创建的图标还可以由用户按住 ⌘ 拖出菜单栏移除，与系统自带的菜单栏项一样：应用继续运行，`OnVisibleChange` 收到 `false`，应用可以在设置中用 `SetVisible(true)` 把图标找回来。设置了 `ID` 的图标，macOS 在下次启动时也会记住它已隐藏，所以创建图标后要检查 `Visible`。在 Linux 上，隐藏的图标状态为 Passive，面板会把它隐藏；在 Windows 上，它会离开通知区域。
+
+```go
+tray, _ := mygo.NewTray(mygo.TrayOptions{ID: "status", Icon: icon, Removable: true})
+tray.OnVisibleChange(func(visible bool) { settings.ShowInMenuBar.Set(visible) })
+```
 
 模板图标会自动适应菜单栏颜色。彩色图标（例如用不同颜色绘制各项指标的图标）则需要根据所在栏的外观调整颜色：`Tray.Dark` 返回该栏是否为深色，可以是受系统外观或壁纸影响的 macOS 菜单栏，也可以是 Windows 任务栏；外观变化时会触发 `OnAppearanceChange`，可在回调中重新设置图标：
 
@@ -286,7 +316,7 @@ win.OnClose(func(e *mygo.CloseEvent) {
 tray.OnClick(win.Show)
 ```
 
-在 Linux 上，托盘图标使用 AppIndicator，它需要 `libayatana-appindicator3`：它们显示菜单，带 `OnClick` 监听器的图标会响应激活（需要包含 `activate` 信号的库版本；更旧的版本不会报告单击），GNOME 的 AppIndicator 扩展在双击时发送激活，而超过双击时间间隔后的单击会打开菜单。没有该库时 `NewTray` 返回错误。当桌面偏好深色时，模板托盘图标为白色，保留其 alpha，并在设置门户的配色方案变化时重绘。`Tray.Dark` 读取该桌面偏好，独立于 `Theme.SetSource`；没有门户时返回 false。AppIndicator 无法报告面板自己的主题，它可能与桌面的不同。
+在 Linux 上，托盘图标是 StatusNotifierItem，由 MyGo 自己通过 D-Bus 提供，无需安装任何库：KDE Plasma、GNOME 的 AppIndicator 扩展、waybar、quickshell 以及其他遵循该规范的面板都会显示它们，面板出现时图标就会出现，即使面板晚于应用启动。它们显示菜单，带 `OnClick` 监听器的图标会响应激活：大多数面板在单击时发送激活，GNOME 的 AppIndicator 扩展在双击时发送，而超过双击时间间隔后的单击会打开菜单。没有 `OnClick` 监听器的图标在单击时打开菜单。没有该规范面板的桌面（例如没有该扩展的 GNOME）不显示托盘图标。当桌面偏好深色时，模板托盘图标为白色，保留其 alpha，并在设置门户的配色方案变化时重绘。`Tray.Dark` 读取该桌面偏好，独立于 `Theme.SetSource`；没有门户时返回 false。面板不报告自己的主题，它可能与桌面的不同。
 
 常驻菜单栏的应用在 macOS 上通常会去掉 Dock 图标：
 
@@ -294,7 +324,7 @@ tray.OnClick(win.Show)
 mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
 ```
 
-关于能打开原生 UI 窗口的图标，见[菜单栏示例](https://github.com/egoist/mygo/tree/main/examples/menubar-native)。它在 macOS 和 Windows 上不设置托盘菜单，用 `OnClick` 切换一个用 `Tray.Bounds` 定位的无边框窗口，并在 `OnBlur` 或 Escape 时隐藏它。在 Linux 上，一个 AppIndicator 菜单项打开同一个窗口。
+关于能打开原生 UI 窗口的图标，见[菜单栏示例](https://github.com/egoist/mygo/tree/main/examples/menubar-native)。它在 macOS 和 Windows 上不设置托盘菜单，用 `OnClick` 切换一个用 `Tray.Bounds` 定位的无边框窗口，并在 `OnBlur` 或 Escape 时隐藏它。在 Linux 上，面板不报告图标的位置，图标切换一个居中显示的窗口，面板在右键单击时打开的托盘菜单也能打开它。
 
 ## 快捷键
 

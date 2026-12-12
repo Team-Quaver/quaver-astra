@@ -15,8 +15,9 @@ import (
 // 所有方法并发安全；状态变化经 OnNotify 注册的回调通知（从任意 goroutine
 // 触发，UI 负责切回主线程重绘）。
 type Player struct {
-	mu     sync.RWMutex
-	notify func()
+	mu           sync.RWMutex
+	notify       func()
+	tickListener func()
 
 	api  Backend
 	eng  Engine
@@ -113,7 +114,8 @@ type Song struct {
 	AlbumPmid, AlbumMid        string
 	Interval                   float64
 	SongID                     int64
-	SongType                   int64 // 读侧枚举
+	SongType                   int64  // 读侧枚举
+	MediaMid                   string // 上游 file.media_mid；与 Mid 未必同源，高档位取流拼文件名要用它
 
 	// 微云音乐网盘条目。CloudFileID 非空表示这首歌从网盘播放：取流走
 	// ResolveCloud（cloud_file_id），歌词走网盘刮削结果，封面可以来自
@@ -374,6 +376,19 @@ func (p *Player) OnNotify(fn func()) { p.notify = fn }
 func (p *Player) notifyChange() {
 	if p.notify != nil {
 		p.notify()
+	}
+}
+
+// OnTick 注册播放位置刷新回调，只在 200ms 心跳里推进位置时调用。
+//
+// 它与 OnNotify 分开：视图要跟着状态变化重建，但位置每 200ms 变一次，
+// 若也走 OnNotify，整棵界面会被播放进度反复重建——悬停、tooltip、按下
+// 中的按钮都会在下一帧被换掉。界面改为在这里只更新位置信号并重绘进度条。
+func (p *Player) OnTick(fn func()) { p.tickListener = fn }
+
+func (p *Player) notifyTick() {
+	if p.tickListener != nil {
+		p.tickListener()
 	}
 }
 
@@ -2118,7 +2133,7 @@ func (p *Player) resolveWithFallback(song Song, want string, dep []string, seq u
 		if stale {
 			return nil, "", errStale
 		}
-		info, err := p.api.Resolve(song.Mid, "", song.SongType, tier, dep, durationMs)
+		info, err := p.api.Resolve(song.Mid, song.MediaMid, song.SongType, tier, dep, durationMs)
 		if err == nil && info != nil {
 			if !allowAtmos && qmAtmosTier(info.Tier) {
 				// 后端会自己沿 rank 往下协商：请求 master 也可能拿回
@@ -2568,7 +2583,7 @@ func (p *Player) tick() {
 	p.mu.Unlock()
 
 	if paused {
-		p.notifyChange()
+		p.notifyTick()
 		return
 	}
 
@@ -2599,7 +2614,7 @@ func (p *Player) tick() {
 		p.Next(true)
 		return
 	}
-	p.notifyChange()
+	p.notifyTick()
 }
 
 // ===== 音量 =====

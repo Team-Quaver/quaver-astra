@@ -1,0 +1,203 @@
+# Pre-1.0 tests: layout, style and lifecycle
+
+The tests of flex and absolute layout, baselines, the layout cache,
+styles and themes, paint and cursors, scrolling, z-indexes, identity and
+lifetimes, right to left, routers, dialogs and overlays, focus, typing,
+held frames and the demo window that the 1.0 rewrite deleted, and what
+became of each. Old files are at 53e31139c.
+
+Recorded decisions applied: Element.Style merges layer over layer; a row
+child shrinks no narrower than its widest word (`MinWidth: 0` opts out);
+buttons keep their label on one line (`NoShrink`); a Size transition
+moves siblings; the tests of identity and scopes across immediate-mode
+rebuilds port to For, Dynamic and Show, keyed, where the behavior still
+applies.
+
+- TestAttachToFitsRoom (ui/attach_room_test.go): ported → TestAttachToFitsRoom (ui/attach_room_test.go)
+- TestBaselineCheckboxLabel (ui/baseline_test.go): regression fixed → TestBaselineCheckboxLabel (ui/layout_baseline_test.go): a labeled check box or radio button took its baseline from its box's bottom, not its label's
+- TestBaselineColumn (ui/baseline_test.go): regression fixed → TestBaselineColumn (ui/layout_baseline_test.go): Baseline across a column right to left lined up right edges, not left ones as Chrome does
+- TestBaselineGrid (ui/baseline_test.go): renamed → TestGridBaseline (ui/grid_test.go)
+- TestBaselineInvisible (ui/baseline_test.go): ported → TestBaselineInvisible (ui/layout_baseline_test.go)
+- TestBaselineNested (ui/baseline_test.go): renamed → TestLayoutBaselineNested (ui/layout_more_test.go)
+- TestBaselineSelf (ui/baseline_test.go): renamed → TestLayoutBaselineSelf (ui/layout_more_test.go)
+- TestBaselineText (ui/baseline_test.go): renamed → TestLayoutBaselineText (ui/layout_more_test.go)
+- TestContentTransitionOnlyPaints (ui/content_test.go): ported → TestContentTransitionOnlyPaints (ui/content_paint_test.go)
+- TestRTLAccessibility (ui/direction_controls_test.go): ported → TestRTLAccessibility (ui/direction_controls_test.go)
+- TestRTLArrows (ui/direction_controls_test.go): ported → TestRTLArrows (ui/direction_controls_test.go)
+- TestRTLColorPicker (ui/direction_controls_test.go): regression fixed → TestRTLColorPicker (ui/direction_controls_test.go): the color square took the window's direction, so right to left assistive technology's increment lowered the saturation
+- TestRTLParagraphs (ui/direction_controls_test.go): ported → TestRTLParagraphs (ui/direction_controls_test.go)
+- TestRTLPopups (ui/direction_controls_test.go): ported → TestRTLPopups (ui/direction_controls_test.go)
+- TestRTLProgress (ui/direction_controls_test.go): regression fixed → TestRTLProgress (ui/direction_controls_test.go): a Meter filled from the left right to left, and a progress bar ignored Reverse
+- TestRTLRangeSlider (ui/direction_controls_test.go): renamed → TestRangeSliderRightToLeft (ui/direction_mirror_test.go)
+- TestRTLScrollBars (ui/direction_controls_test.go): ported → TestRTLScrollBars (ui/direction_controls_test.go)
+- TestRTLSlider (ui/direction_controls_test.go): ported → TestRTLSlider (ui/direction_controls_test.go)
+- TestRTLSplit (ui/direction_controls_test.go): renamed → TestSplitRightToLeft (ui/direction_mirror_test.go)
+- TestRTLTable (ui/direction_controls_test.go): renamed → TestTableLastColumnEdge (ui/table_test.go)
+- TestRTLTextAlign (ui/direction_controls_test.go): ported → TestRTLTextAlign (ui/direction_controls_test.go)
+- TestRTLTextInput (ui/direction_controls_test.go): regression fixed → TestRTLTextInput (ui/direction_controls_test.go): text inputs ignored the direction (and TextAlign): an empty input's caret, its placeholder and short text started at the left right to left
+- TestRTLToggles (ui/direction_controls_test.go): ported → TestRTLToggles (ui/direction_controls_test.go)
+- TestRTLTree (ui/direction_controls_test.go): ported → TestRTLTree (ui/direction_controls_test.go)
+- TestRTLWordArrows (ui/direction_controls_test.go): regression fixed → TestRTLWordArrows (ui/direction_controls_test.go): the word arrows moved back on Left in a right-to-left paragraph instead of the way they point
+- TestDirectionColumn (ui/direction_test.go): ported → TestDirectionColumn (ui/direction_layout_test.go)
+- TestDirectionEdges (ui/direction_test.go): ported → TestDirectionEdges (ui/direction_layout_test.go)
+- TestDirectionGrid (ui/direction_test.go): renamed → TestGridRightToLeft (ui/gridview_reorder_test.go)
+- TestDirectionGridView (ui/direction_test.go): renamed → TestGridViewRightToLeft (ui/gridview_reorder_test.go)
+- TestDirectionLate (ui/direction_test.go): ported → TestDirectionLate (ui/direction_layout_test.go)
+- TestDirectionOverride (ui/direction_test.go): ported → TestDirectionOverride (ui/direction_layout_test.go)
+- TestDirectionRow (ui/direction_test.go): ported → TestDirectionRow (ui/direction_layout_test.go)
+- TestDirectionScroll (ui/direction_test.go): ported → TestDirectionScroll (ui/direction_layout_test.go)
+- TestDirectionTableHeader (ui/direction_test.go): renamed → TestListRowWidthRightToLeft (ui/list_side_test.go)
+- TestDirectionTextArea (ui/direction_test.go): regression fixed → TestDirectionTextArea (ui/direction_layout_test.go): an empty text area's caret and its paragraphs started at the left right to left (the TestRTLTextInput fix)
+- TestFitContentBounds (ui/fit_test.go): ported → TestFitContentBounds (ui/fit_test.go)
+- TestFitContentHoldsAViewFollowingItsSize (ui/fit_test.go): ported → TestFitContentHoldsAViewFollowingItsSize (ui/fit_test.go)
+- TestFitContentMeasures (ui/fit_test.go): regression fixed → TestFitContentMeasures (ui/fit_test.go): zooming the content of a window that fits it told the window no new size
+- TestFitContentScrollsBeyondTheMost (ui/fit_test.go): ported → TestFitContentScrollsBeyondTheMost (ui/fit_test.go)
+- TestHiddenAccessibility (ui/hidden_test.go): ported → TestHiddenAccessibility (ui/hidden_test.go)
+- TestHiddenDialog (ui/hidden_test.go): regression fixed → TestHiddenDialog (ui/hidden_test.go): a Hidden modal element made its layer modal anyway, keeping the focus from the window, and took no focus as it showed
+- TestHiddenInline (ui/hidden_test.go): ported → TestHiddenInline (ui/hidden_test.go)
+- TestHiddenInput (ui/hidden_test.go): ported → TestHiddenInput (ui/hidden_test.go)
+- TestHiddenKeepsState (ui/hidden_test.go): ported → TestHiddenKeepsState (ui/hidden_test.go)
+- TestHiddenPopover (ui/hidden_test.go): ported → TestHiddenPopover (ui/hidden_test.go)
+- TestHiddenTakesNoRoom (ui/hidden_test.go): ported → TestHiddenTakesNoRoom (ui/hidden_test.go)
+- TestValueFrameRetainedHeap (ui/api_bench_test.go): ported → TestValueFrameRetainedHeap (ui/lifecycle_test.go)
+- TestPlainCallbackNil (ui/api_callbacks_test.go): ported → TestPlainCallbackNil (ui/lifecycle_test.go)
+- TestPlainCallbackRegistrationAllocs (ui/api_callbacks_test.go): ported → TestPlainCallbackRegistrationAllocs (ui/lifecycle_test.go)
+- TestReferenceNamesOneElement (ui/elementref_test.go): ported → TestReferenceNamesOneElement (ui/lifecycle_test.go)
+- TestClosedWindowHoldsNoNode (ui/identity_test.go): ported → TestClosedWindowHoldsNoNode (ui/lifecycle_test.go)
+- TestDuplicateKeyDoesNotTakeTheNodeBeingBuilt (ui/identity_test.go): ported → TestDuplicateKeyKeepsTheTreeWhole (ui/lifecycle_test.go)
+- TestDuplicateKeyKeepsTheTreeWhole (ui/identity_test.go): ported → TestDuplicateKeyKeepsTheTreeWhole (ui/lifecycle_test.go)
+- TestElementComesBackAsItsExitEnds (ui/identity_test.go): ported → TestElementComesBackAsItsExitEnds (ui/lifecycle_test.go)
+- TestHandleSurvivesALateKey (ui/identity_test.go): ported → TestHandleSurvivesALateKey (ui/lifecycle_test.go)
+- TestLateKeyedElementIsBuiltInANodeOfItsOwn (ui/identity_test.go): dropped: components run once (docs/rfc/retained-ui.md, "The model"): an element is made once and keeps its node, so a key given after making it no longer moves it to a node of its own; that its handle stays valid is TestHandleSurvivesALateKey
+- TestNodeLivesPerIdentity (ui/identity_test.go): renamed → TestForKeepsRows (ui/engine_test.go)
+- TestListStateFocusAndShortcutsFollowCurrentBuild (ui/lifetime_test.go): ported → TestListStateFocusAndShortcutsFollowCurrentBuild (ui/lifecycle_test.go)
+- TestListStateFocusDuringRowBuild (ui/lifetime_test.go): ported → TestListStateFocusDuringRowBuild (ui/lifecycle_test.go)
+- TestListStateInputRequiresItsActiveContext (ui/lifetime_test.go): ported → TestListStateInputRequiresItsActiveContext (ui/lifecycle_test.go)
+- TestOptionalElementInput (ui/lifetime_test.go): ported → TestOptionalElementInput (ui/lifecycle_test.go)
+- TestControlsSayTheLanguage (ui/l10n_test.go): ported → TestControlsSayTheLanguage (ui/l10n_test.go)
+- TestLayoutAbsoluteChild (ui/layout_absolute_test.go): ported → TestLayoutAbsoluteChild (ui/layout_css_test.go)
+- TestLayoutInsetChild (ui/layout_absolute_test.go): regression fixed → TestLayoutInsetChild (ui/layout_inset_test.go): Top/Left on an element in the flow no longer moved it (relative positioning)
+- TestLayoutAttachedChild (ui/layout_absolute_test.go): ported → TestLayoutAttachedChild (ui/layout_css_test.go)
+- TestLayoutOverlayChild (ui/layout_absolute_test.go): ported → TestLayoutOverlayChild (ui/layout_css_test.go)
+- TestLayoutAbsoluteAfterBuild (ui/layout_absolute_test.go): renamed → TestToolbarOverflow (ui/toolbar_test.go)
+- TestLayoutBenchTrees (ui/layout_bench_test.go): not ported: checks the trees of pre-1.0's BenchmarkLayout, which laid out detached trees (forgetLayout, layoutBox) 1.0 does not have; the area's benchmarks are BenchmarkRows3000Mount and BenchmarkRows1000Change (ui/framecost_bench_test.go)
+- TestFlexItemFitsCacheLine (ui/layout_bench_test.go): not ported: the size of pre-1.0's flexItem; 1.0 lays out with kid, a different struct
+- TestChildWalkFitsCacheLines (ui/layout_bench_test.go): not ported: offsets of pre-1.0 node fields (n.shrink, n.basis, n.pad…) that 1.0's node does not have; its style is interned apart
+- TestNodeFitsCacheLines (ui/layout_bench_test.go): not ported: the size of pre-1.0's node, allocated in chunks; 1.0 keeps nodes in one slice
+- TestSizeNoSmallerThanPadding (ui/layout_css_test.go): regression fixed → TestSizeNoSmallerThanPadding (ui/layout_flex_test.go) in #2830: a box whose Width was less than its padding and border was laid out narrower than them
+- TestShrinkByInnerBaseSize (ui/layout_css_test.go): regression fixed → TestShrinkByInnerBaseSize (ui/layout_flex_test.go) in #2830: a row's children shrank in proportion to their whole sizes, not to their sizes less their padding
+- TestBaseSizeNoSmallerThanPadding (ui/layout_css_test.go): regression fixed → TestBaseSizeNoSmallerThanPadding (ui/layout_flex_test.go) in #2830: a growing child whose Height was less than its padding grew from its Height, not its padding
+- TestBaseSizeBeforeMinimum (ui/layout_css_test.go): renamed → TestGrowStartsFromNone (ui/layout_shrink_test.go), #2826: what grows starts from none in a parent of a known size, so its minimum no longer raises the size it grows from (the old test passes on it)
+- TestMinimumOverMaximumFreezes (ui/layout_css_test.go): ported → TestMinimumOverMaximumFreezes (ui/layout_css_test.go)
+- TestWrappingColumnStretchesToLine (ui/layout_css_test.go): ported → TestWrappingColumnStretchesToLine (ui/layout_css_test.go)
+- TestContentWidthOfRowByBasis (ui/layout_css_test.go): ported → TestContentWidthOfRowByBasis (ui/layout_css_test.go), the item that cannot shrink; the one sized by Basis alone is not expressible, as 1.0 has no Basis (migration.md: `Width` or `Height` with `Grow`), and a Width caps the content minimum as CSS's width does
+- TestNoBreakSpaceText (ui/layout_css_test.go): ported → TestNoBreakSpaceText (ui/layout_css_test.go)
+- TestEmptyBoxes (ui/layout_css_test.go): ported → TestEmptyBoxes (ui/layout_css_test.go)
+- TestStretchedItemsOfRowTakeItsHeight (ui/layout_css_test.go): ported → TestStretchedItemsOfRowTakeItsHeight (ui/layout_css_test.go), the sizes; how many measures pre-1.0 kept (nmeasure) has no 1.0 counterpart
+- TestGrowInColumnOfContentHeight (ui/layout_grow_test.go): ported → TestGrowInColumnOfContentHeight (ui/layout_css_test.go)
+- TestHoldKeepsLayout (ui/layout_hold_test.go): not ported: compares pre-1.0's layout with and without its hold of measured flex items (noHold); 1.0 has no hold, its cache is checked against layouts made anew by TestLayoutCacheMatches
+- TestHoldKeepsWhatMeasured (ui/layout_hold_test.go): not ported: counters of pre-1.0's hold (holdSaved, holdUsed), which 1.0 does not have
+- TestLeafHeightIsItsPadding (ui/layout_leaf_height_test.go): regression fixed → TestLeafHeightIsItsPadding (ui/layout_flex_test.go) in #2830: an empty box whose Width was less than its padding was not widened to it
+- TestLeafIsNotMeasured (ui/layout_leaf_height_test.go): not ported: pre-1.0's list of measures per node (nmeasure); 1.0 keeps two measures in the node
+- TestDefiniteRowHeight (ui/layout_row_height_test.go): ported → TestDefiniteRowHeight (ui/layout_css_test.go), the height; pre-1.0's fast path (definiteRowHeight) has no 1.0 counterpart
+- TestDefiniteRowHeightFallsBack (ui/layout_row_height_test.go): ported → TestDefiniteRowHeightFallsBack (ui/layout_css_test.go), the automatic and baseline cases; its percentage case, a regression, fixed → TestPercentHeightInRowOfContentHeight (ui/layout_flex_test.go) in #2830: a percentage height in a row of no set height took a share of the room, not its content's height
+- TestItemsSurviveTheScratchGrowing (ui/layout_scratch_test.go): ported → TestItemsSurviveTheScratchGrowing (ui/layout_css_test.go)
+- TestSpecialTellsWhatLaysOut (ui/layout_special_test.go): not ported: pre-1.0's node.special flag, which 1.0 does not have (widgets lay out through contentMeasurer and contentFitter)
+- TestSpecialChangesNothing (ui/layout_special_test.go): not ported: the same flag
+- TestLayoutCacheMatches (ui/layoutcache_test.go): ported → TestLayoutCacheMatches (ui/layout_cache_test.go), the random trees changed by signals and For, against trees made anew
+- TestLayoutCacheReuses (ui/layoutcache_test.go): regression fixed → TestLayoutCacheReuses (ui/layout_cache_test.go): a wider window shaped every one-line text in it again
+- TestLayoutInputs (ui/layoutcache_test.go): not ported: lists the fields of pre-1.0's node its layout cache compared (sameLayout); 1.0 invalidates by dirty bits
+- TestLayoutCacheInvalidates (ui/layoutcache_test.go): regression fixed → TestLayoutCacheInvalidates (ui/layout_cache_test.go): an Image kept its size when Bitmap.Update changed the bitmap's
+- TestHeldText (ui/layoutcache_test.go): not ported: pre-1.0 List rows were rebuilt each frame and took their text layouts from state; 1.0 rows are retained and keep their own (Stats.Shaped is checked by TestLayoutCacheReuses)
+- TestGridMeasures (ui/layoutcache_test.go): not ported: which grid items pre-1.0 measured (node.leafOK), a field 1.0 does not have
+- TestButtonLabelsAtIntrinsicWidth (ui/style_test.go): ported → TestButtonLabelsAtIntrinsicWidth (ui/flex_options_test.go)
+- TestClipOneWay (ui/style_test.go): dropped: 1.0's Overflow clips both axes; migration.md maps `el.ClipX()` and `el.ClipY()` to `Overflow`
+- TestCursorStopsAtClickable (ui/style_test.go): ported → TestCursorStopsAtClickable (ui/cursor_scroll_test.go), but that a clickable element stops an inherited cursor is dropped: 1.0's style.Cursor shows its parent's when unset, and CursorDefault sets the arrow (TestCursorDefaultOverridesAncestor)
+- TestDebugAndCursors (ui/style_test.go): ported → TestDebugAndCursors (ui/cursor_scroll_test.go)
+- TestEasingAndLoop (ui/style_test.go): ported → TestEasingAndLoop (ui/paint_style_test.go), the easings' bends and Bounce; Loop moving is TestLoop (ui/animated_test.go)
+- TestFlexOptions (ui/style_test.go): regression fixed → TestFlexOptions (ui/flex_options_test.go): automatic margins no longer centered an absolute element between its insets
+- TestIconRotates (ui/style_test.go): ported → TestIconRotates (ui/paint_style_test.go)
+- TestImageFitsAndGray (ui/style_test.go): ported → TestImageFitsAndGray (ui/paint_style_test.go)
+- TestMeasureAndDrawText (ui/style_test.go): ported → TestMeasureAndDrawText (ui/paint_style_test.go)
+- TestMorphDottedUnderline (ui/style_test.go): ported → TestMorphDottedUnderline (ui/paint_style_test.go)
+- TestPaints (ui/style_test.go): ported → TestPaints (ui/paint_style_test.go)
+- TestReviewedEdges (ui/style_test.go): regression fixed → TestReviewedEdges (ui/paint_style_test.go), TestInvisibleGivesUpTheFocus (ui/hidden_test.go): a focused element turning Invisible kept the focus, and Enter pressed it
+- TestScrollBoth (ui/style_test.go): ported → TestScrollBoth (ui/cursor_scroll_test.go)
+- TestScrollContentShrinks (ui/style_test.go): ported → TestScrollContentShrinks (ui/cursor_scroll_test.go)
+- TestScrollbarCursor (ui/style_test.go): ported → TestScrollbarCursor (ui/cursor_scroll_test.go)
+- TestScrollbarInsets (ui/style_test.go): ported → TestScrollbarInsets (ui/cursor_scroll_test.go)
+- TestTextOptions (ui/style_test.go): ported → TestTextOptions (ui/flex_options_test.go)
+- TestThemeUnits (ui/style_test.go): renamed → TestThemeSpaceAndRem (ui/theme_helpers_test.go)
+- TestSpacingScalesWidgets (ui/theme_test.go): regression fixed → TestSpacingScalesWidgets (ui/spacing_test.go): the theme's Spacing no longer scaled the built-in widgets' paddings, gaps and sizes (porting.md listed it as left)
+- TestParseHex (ui/theme_test.go): ported → TestParseHex (style/hex_test.go)
+- TestInverseColors (ui/theme_test.go): renamed → TestThemeInverse (ui/theme_helpers_test.go)
+- TestInverseFillsTooltipsAndToasts (ui/theme_test.go): ported → TestInverseFillsTooltipsAndToasts (ui/theme_ports_test.go)
+- TestThemedGhostKeepsTheme (ui/themed_test.go): not ported: pre-1.0 copied a leaving node into a ghost (ghostOf) with its theme; 1.0 keeps a leaving element in its tree (flagExiting), with no copy
+- TestThemedNilIsAColumn (ui/themed_test.go): renamed → TestThemedNilTakesTheThemeAround (ui/themed_test.go)
+- TestThemedSetThemeInside (ui/themed_test.go): ported → TestThemedSetThemeInside (ui/theme_ports_test.go)
+- TestPhysicalSpacingEdges (ui/spacing_edges_test.go): ported → TestPhysicalSpacingEdges (ui/spacing_edges_test.go)
+- TestPhysicalSpacingLogicalPrecedence (ui/spacing_edges_test.go): ported → TestPhysicalSpacingLogicalPrecedence (ui/spacing_edges_test.go), logical sides in both directions; the old setters' order of precedence has no 1.0 counterpart, an Edges value being physical or logical (Edges.Logical)
+- TestPhysicalSpacingReplacesLogicalEdges (ui/spacing_edges_test.go): ported → TestPhysicalSpacingReplacesLogicalEdges (ui/spacing_edges_test.go)
+- TestPhysicalMarginsWithAutoAndNegativeValues (ui/spacing_edges_test.go): ported → TestPhysicalMarginsWithAutoAndNegativeValues (ui/spacing_edges_test.go)
+- TestZIndexHoverGrows (ui/zindex_test.go): ported → TestZIndexHoverGrows (ui/zindex_ports_test.go)
+- TestZIndexAllocs (ui/zindex_test.go): ported → TestZIndexAllocs (ui/zindex_ports_test.go)
+- TestZIndexExit (ui/zindex_test.go): ported → TestZIndexExit (ui/zindex_ports_test.go); siblings of one z-index paint in the tree's order in 1.0, in the flow or not (TestZIndexOrder), so the two cases of an absolute element under a later sibling of its z-index expect it over
+- TestZIndexUnderOverlays (ui/zindex_test.go): ported → TestZIndexUnderOverlays (ui/zindex_ports_test.go)
+- TestZIndexWebView (ui/zindex_test.go): regression fixed → TestZIndexWebView (ui/zindex_ports_test.go): a web view's covers and stacking followed the tree's order, not the z-index
+- TestZIndexCache (ui/zindex_test.go): renamed → TestZIndexChanges (ui/zorder_test.go)
+- TestZIndexSet (ui/zindex_test.go): not ported: checks pre-1.0 node fields (zIndexSet, zOrder); what they decided, painting in z-order only while a child has a z-index, TestZIndexChanges checks
+- TestZIndexUnused (ui/zindex_test.go): not ported: ZIndex 0 is the zero value of Style in 1.0, unset itself, so no element can set a z-index of 0 apart from not setting one
+- TestCaptureBuildsHeldFrame (ui/occluded_test.go): regression fixed → TestCaptureBuildsHeldFrame (ui/held_frames_test.go): a window out of sight laid out and painted every frame its surface sent
+- TestCaptureBuildsFrameAskedOutOfSight (ui/occluded_test.go): ported → TestCaptureBuildsFrameAskedOutOfSight (ui/held_frames_test.go)
+- TestCaptureAfterAtlasMoved (ui/occluded_test.go): regression fixed → TestCaptureAfterAtlasMoved (ui/held_frames_test.go): a capture after another window made room in the glyph atlases drew the last frame's stale glyphs
+- TestHiddenWindowShowsAfterCapture (ui/occluded_test.go): ported → TestHiddenWindowShowsAfterCapture (ui/held_frames_test.go)
+- TestFirstFrameTold (ui/occluded_test.go): ported → TestFirstFrameTold (ui/held_frames_test.go)
+- TestOccludedHoldsWithAccessibility (ui/occluded_test.go): regression fixed → TestOccludedHoldsWithAccessibility (ui/held_frames_test.go): the same as TestCaptureBuildsHeldFrame's
+- TestCaptureBuildsPendingFrame (ui/occluded_test.go): ported → TestCaptureBuildsPendingFrame (ui/held_frames_test.go)
+- TestCaptureConsumesPendingPressOnce (ui/occluded_test.go): ported → TestCaptureConsumesPendingPressOnce (ui/held_frames_test.go); the press is taken once, whether at once or in the frame (1.0 handles assistive technology's actions as they come)
+- TestWindowHiddenBuilds (ui/visibility_test.go): regression fixed → TestWindowHiddenBuilds (ui/held_frames_test.go): the same as TestCaptureBuildsHeldFrame's; the view follows WindowHidden as a signal, with no frame (TestWindowHiddenBuildsAsItHides in internal/e2e too)
+- TestShownDrawsHeldFrame (ui/visibility_test.go): regression fixed → TestShownDrawsHeldFrame (ui/held_frames_test.go): the same as TestCaptureBuildsHeldFrame's
+- TestAnimateWithoutMotion (ui/preferences_test.go): renamed → TestAnimatedNonMotionAnimatesWithLessMotion (ui/animated_test.go)
+- TestOwnThemeIgnoresPreferences (ui/preferences_test.go): ported → TestOwnThemeIgnoresPreferences (ui/preferences_test.go)
+- TestThemeFollowsContrastAndTextSize (ui/preferences_test.go): regression fixed → TestThemeFollowsContrastAndTextSize (ui/preferences_test.go): a Tester's default theme ignored SetPreferences, and its preferences started at TextScale 0
+- TestThemeFollowsTheAccent (ui/preferences_test.go): regression fixed → TestThemeFollowsTheAccent (ui/preferences_test.go): the same as TestThemeFollowsContrastAndTextSize's
+- TestThemeWithAccent (ui/preferences_test.go): ported → TestThemeWithAccent (ui/preferences_test.go), after the fix of TestThemeFollowsContrastAndTextSize
+- TestThemeWithPreferencesAgain (ui/preferences_test.go): regression fixed → TestThemeWithPreferencesAgain (ui/preferences_test.go): a theme that followed the desktop's settings followed them again over what it had followed
+- TestRouterBackLeavesEscape (ui/router_back_escape_test.go): regression fixed → TestRouterBackLeavesEscape (ui/router_ports_test.go): the shortcuts of the pages a Router keeps hidden took keys from the page shown
+- TestAnnounce (ui/router_test.go): renamed → TestAnnounceAndStatus (ui/access_live_test.go), with TestToastAnnounced (ui/toast_test.go)
+- TestEditorLeavesHistoryKeys (ui/router_test.go): ported → TestEditorLeavesHistoryKeys (ui/router_ports_test.go)
+- TestRouterAnimation (ui/router_test.go): ported → TestRouterAnimation (ui/router_ports_test.go)
+- TestRouterNested (ui/router_test.go): regression fixed → TestRouterNested (ui/router_ports_test.go): the same as TestRouterBackLeavesEscape's, an inner router in a page kept hidden taking the back key
+- TestRouterRebuiltElementShowsOwnColors (ui/router_test.go): not ported: pre-1.0 rebuilt the element outside the router as the path changed and checked it took no other element's state; in 1.0 it is the same element, whose color transition animates back as the path does
+- TestRouterTransition (ui/router_test.go): renamed → TestRouterSlides and TestRouterFades (ui/router_transition_test.go)
+- TestDialogKeepsTheFocus (ui/scope_test.go): renamed → TestDialog (ui/overlay_test.go), with TestModal (ui/inputmore_test.go)
+- TestEscapeClosesTheOverlayOnTop (ui/scope_test.go): ported → TestEscapeClosesTheOverlayOnTop (ui/scope_ports_test.go)
+- TestUnhandledEscape (ui/scope_test.go): ported → TestUnhandledEscape (ui/scope_ports_test.go)
+- TestOverlayGivesTheFocusBack (ui/scope_test.go): ported → TestOverlayGivesTheFocusBack (ui/scope_ports_test.go)
+- TestOverlayFocusedAsItIsBuiltGivesTheFocusBack (ui/scope_test.go): ported → TestOverlayFocusedAsItIsBuiltGivesTheFocusBack (ui/scope_ports_test.go)
+- TestNestedDialogGivesTheFocusBack (ui/scope_test.go): ported → TestNestedDialogGivesTheFocusBack (ui/scope_ports_test.go)
+- TestDialogWithNothingToFocusTakesTheFocus (ui/scope_test.go): ported → TestDialogWithNothingToFocusTakesTheFocus (ui/scope_ports_test.go)
+- TestFocusWithinAnElementFocusedAsItIsBuilt (ui/scope_test.go): ported → TestFocusWithinAnElementFocusedAsItIsBuilt (ui/scope_ports_test.go)
+- TestPopoverRestoresFocusWithToastViewport (ui/scope_test.go): ported → TestPopoverRestoresFocusWithToastViewport (ui/scope_ports_test.go)
+- TestShortcutsWaitBehindADialog (ui/scope_test.go): ported → TestShortcutsWaitBehindADialog (ui/scope_ports_test.go)
+- TestPopoverFollowsItsAnchor (ui/scope_test.go): ported → TestPopoverFollowsItsAnchor (ui/scope_ports_test.go)
+- TestBehindADialogIsHidden (ui/scope_test.go): ported → TestBehindADialogIsHidden (ui/scope_ports_test.go)
+- TestEscapeGoesToTheFocusedElementFirst (ui/scope_test.go): ported → TestEscapeGoesToTheFocusedElementFirst (ui/scope_ports_test.go)
+- TestEscapeBeforeTheFrame (ui/scope_test.go): ported → TestEscapeBeforeTheFrame (ui/scope_ports_test.go), with a Show making and dropping the shortcut; 1.0 makes it as the signal changes, with no frame to wait for
+- TestKeyRetriedOnce (ui/scope_test.go): not ported: pre-1.0 retried a key no shortcut of the last frame took in one more frame built; 1.0 routes keys to the shortcuts its live tree has, and builds no frame to find one
+- TestNestedDialogWithNothingToFocusGivesTheFocusBack (ui/scope_test.go): ported → TestNestedDialogGivesTheFocusBack (ui/scope_ports_test.go), its case of an inner dialog with nothing to focus
+- TestAutoFocus (ui/ui_test.go): ported → TestAutoFocus (ui/demo_ports_test.go)
+- TestClickCounts (ui/ui_test.go): ported → TestClickCounts (ui/demo_ports_test.go)
+- TestElementsGoneInARebuild (ui/ui_test.go): ported → TestElementsGoneInARebuild (ui/demo_ports_test.go)
+- TestListScrollsAndSelects (ui/ui_test.go): ported → TestListScrollsAndSelects (ui/demo_ports_test.go)
+- TestRecycledStateIsFresh (ui/ui_test.go): ported → TestRecycledStateIsFresh (ui/demo_ports_test.go)
+- TestTabFocus (ui/ui_test.go): ported → TestTabFocus (ui/demo_ports_test.go)
+- TestTextInputFollowsTheFocusAtOnce (ui/ui_test.go): ported → TestTextInputFollowsTheFocusAtOnce (ui/demo_ports_test.go)
+- TestTyping (ui/ui_test.go): ported → TestTyping (ui/demo_ports_test.go)
+- TestDemoRenders (ui/ui_test.go): ported → TestDemoRenders (ui/demo_ports_test.go), checking the scale and the dark theme's pixels where it saved PNGs
+- TestEmacsKeys (ui/ui_test.go): regression fixed → TestEmacsKeys (ui/emacs_keys_test.go): macOS's Control keys of Emacs did nothing in text inputs and areas
+- TestHoverFollowsLayout (ui/ui_test.go): ported → TestHoverFollowsLayout (ui/hover_ports_test.go); the cursor of the button showing as the row hovers shows with the frame that lays the button out, which it asks for
+- TestHoverFollowsScroll (ui/ui_test.go): regression fixed → TestHoverFollowsScroll (ui/hover_ports_test.go): the frame showing a scroll painted the row that left the pointer hovering, the highlight a frame late
+- TestHoverWhilePressed (ui/ui_test.go): regression fixed → TestHoverWhilePressed (ui/hover_ports_test.go): while pressing, the elements around the one pressed kept hovering wherever the pointer went
+- TestKeyLeavesNoStateBehind (ui/ui_test.go): not ported: checks pre-1.0 per-frame states kept by key (rt.states, maxFree); 1.0 keeps nodes, made once, and For's keys
+- TestKeyOnAWidget (ui/ui_test.go): not ported: pre-1.0 Key gave a widget an identity across frames, and panicked on a Radio; 1.0's Element.Key names an element for automation, and For keys rows

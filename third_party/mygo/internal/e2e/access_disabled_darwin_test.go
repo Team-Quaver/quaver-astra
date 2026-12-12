@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -18,15 +19,12 @@ import (
 func TestAccessDisabled(t *testing.T) {
 	var frames, deleted atomic.Int32
 	var focused atomic.Bool
-	view := func(c *ui.Context) {
-		frames.Add(1)
-		ui.Column(c).Padding(20).Gap(10).Children(func() {
-			del := ui.Button(c, "Delete project").AccessDisabled(true)
-			focused.Store(del.Focused())
-			if del.Clicked() {
-				deleted.Add(1)
-			}
-			ui.Button(c, "Close").Disabled(true)
+	view := func() {
+		ui.Column().Style(style.Padding(20), style.Gap(10)).Draw(countFrames(&frames)).Children(func() {
+			ui.Button("Delete project").AccessDisabled(true).
+				OnFocus(focused.Store).
+				OnClick(func() { deleted.Add(1) })
+			ui.Button("Close").Disabled(true)
 		})
 	}
 	w := newWindow(t, mygo.WindowOptions{Title: "Unavailable", Width: 400, Height: 200, Content: ui.View(view)})

@@ -543,9 +543,19 @@ func TestShaderClipsDrawAsTheClipsTheyReplace(t *testing.T) {
 	// the CPU renderer: the sidebar, the toolbar and the pane in
 	// gputest.ContinuousCornerClipScene keep the curves of the corners
 	// they reach into, continuous corners cut by a pane keeping their
-	// shape (#1511), as gputest.CornerClipScene's circular ones do.
-	for name, s := range map[string]*scene.Scene{"continuous": gputest.ContinuousCornerClipScene(), "circular": gputest.CornerClipScene()} {
+	// shape (#1511), as gputest.CornerClipScene's circular ones do. The
+	// clips of gputest.NestedClipsScene, which leave the scissor rectangle
+	// nothing to cut, draw within the frame's (sharedScissor, #3404): of
+	// those scenes, the ops drawn so are compared (the badge reaching out
+	// of its cell, cut to whole pixels by the cell's, is not).
+	scenes := map[string]*scene.Scene{"continuous": gputest.ContinuousCornerClipScene(), "circular": gputest.CornerClipScene()}
+	shared := map[string]bool{}
+	for _, c := range gputest.NestedClipsCases() {
+		scenes[c.Name], shared[c.Name] = c.Scene, true
+	}
+	for name, s := range scenes {
 		t.Run(name, func(t *testing.T) {
+			frame := Scissor{Right: int32(s.Width), Bottom: int32(s.Height)}
 			b := Builder{NoCull: true}
 			b.contClips = true // as SplitCorners has it, without its nine-patches
 			defer b.Release()
@@ -571,6 +581,9 @@ func TestShaderClipsDrawAsTheClipsTheyReplace(t *testing.T) {
 						sc = bt.Scissor
 					}
 				}
+				if shared[name] && sc != frame {
+					continue
+				}
 				in := ins[0]
 				for _, o := range ins[1:] {
 					if o.Clip != in.Clip || o.ClipRadii != in.ClipRadii || o.Transform1[3] != 0 {
@@ -582,9 +595,9 @@ func TestShaderClipsDrawAsTheClipsTheyReplace(t *testing.T) {
 					radii[k] = abs32(radii[k])
 				}
 				pop := scene.Op{Kind: scene.OpPopClip}
-				nested := &scene.Scene{Width: s.Width, Height: s.Height}
+				nested := &scene.Scene{Width: s.Width, Height: s.Height, MaskAtlas: s.MaskAtlas, Text: s.Text, Glyphs: s.Glyphs}
 				nested.Ops = append(append(append(nested.Ops, clips...), op), slices.Repeat([]scene.Op{pop}, len(clips))...)
-				shader := &scene.Scene{Width: s.Width, Height: s.Height, Ops: []scene.Op{
+				shader := &scene.Scene{Width: s.Width, Height: s.Height, MaskAtlas: s.MaskAtlas, Text: s.Text, Glyphs: s.Glyphs, Ops: []scene.Op{
 					{Kind: scene.OpPushClip, Rect: scene.Rect{X: in.Clip[0], Y: in.Clip[1], W: in.Clip[2], H: in.Clip[3]}, Radii: radii, Continuous: cont},
 					{Kind: scene.OpPushClip, Rect: scene.Rect{X: float32(sc.Left), Y: float32(sc.Top), W: float32(sc.Right - sc.Left), H: float32(sc.Bottom - sc.Top)}},
 					op, pop, pop,
@@ -1007,9 +1020,9 @@ func TestJoinBatches(t *testing.T) {
 	s.Ops = append(s.Ops, scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: 0, Y: 50, W: 300, H: 200}, Color: scene.Color{G: 200, A: 200}},
 		scene.Op{Kind: scene.OpFill, Rect: box(10, 60), Color: red, Border: scene.Uniform(1), BorderColor: red},
 		scene.Op{Kind: scene.OpShadow, Rect: box(40, 60), Color: scene.Color{A: 60}, Blur: 4},
-		// A clip: another scissor rectangle.
-		scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 100, Y: 100, W: 50, H: 50}},
-		scene.Op{Kind: scene.OpFill, Rect: box(110, 110), Color: red},
+		// A clip reaching out of the frame: another scissor rectangle.
+		scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 380, Y: 100, W: 50, H: 50}},
+		scene.Op{Kind: scene.OpFill, Rect: box(385, 110), Color: red},
 		scene.Op{Kind: scene.OpPopClip},
 		// A transformed fill joins as the general class: every path.
 		scene.Op{Kind: scene.OpFill, Rect: box(200, 60), Color: red},
@@ -1402,6 +1415,76 @@ func TestCornerSplitPaysForItsDrawCalls(t *testing.T) {
 	}
 }
 
+func TestScaledClipStaysInTheShader(t *testing.T) {
+	// A card that shrinks as a drawer slides in, its content scaled with
+	// it, the rounded cells in it among that content (#3340): the cells'
+	// clips cut in the shader as rectangles of the frame, rather than
+	// with masks rasterized anew on each frame of the animation.
+	r4 := func(v float32) [4]float32 { return [4]float32{v, v, v, v} }
+	card := scene.Rect{X: 40, Y: 30, W: 320, H: 240}
+	var b Builder
+	defer b.Release()
+	for frame := range 20 {
+		k := 1 - 0.29*float32(frame)/19
+		m := scene.Translation(card.X, card.Y).Mul(scene.Scaling(k, k)).Mul(scene.Translation(-card.X, -card.Y))
+		cell := scene.Rect{X: 70, Y: 60, W: 120, H: 80}
+		s := &scene.Scene{Width: 400, Height: 300, Ops: []scene.Op{
+			{Kind: scene.OpPushClip, Rect: card, Radii: r4(16)},
+			{Kind: scene.OpFill, Rect: card, Color: scene.Color{R: 250, G: 250, B: 250, A: 255}, Transform: m},
+			{Kind: scene.OpPushClip, Rect: cell, Radii: r4(10), Transform: m},
+			{Kind: scene.OpFill, Rect: scene.Rect{X: 60, Y: 50, W: 200, H: 40}, Color: scene.Color{B: 200, A: 255}, Transform: m},
+			{Kind: scene.OpPopClip},
+			{Kind: scene.OpPopClip},
+		}}
+		masks := 0
+		b.Build(s, func(*scene.Image) uintptr { masks++; return 1 })
+		if masks != 0 {
+			t.Fatalf("frame %d: %d clip masks for a clip scaled with its element", frame, masks)
+		}
+		want := m.Bounds(cell)
+		if in := b.Instances[len(b.Instances)-1]; in.Transform1[3] != 0 || in.Clip != [4]float32{want.X, want.Y, want.W, want.H} ||
+			in.ClipRadii != r4(10*k) {
+			t.Fatalf("frame %d: clip %v radii %v, mask mode %v; want %v", frame, in.Clip, in.ClipRadii, in.Transform1[3], want)
+		}
+	}
+}
+
+func TestScaledSquareClipSharesTheDrawing(t *testing.T) {
+	// A square cell against the edge of a rounded card with fractional
+	// edges, both in content an animation scales: the cell cuts in the
+	// shader in the coordinates of the drawing it shares its transform
+	// with, within the card's mask, which stays as it was, rather than
+	// with a mask of both made anew on each frame (#3340).
+	card := scene.Rect{X: 40.5, Y: 30.5, W: 320, H: 240}
+	cell := scene.Rect{X: 40.5, Y: 80, W: 150, H: 60}
+	var b Builder
+	defer b.Release()
+	type version struct {
+		image   *scene.Image
+		version uint64
+	}
+	rasterized := map[version]bool{}
+	for frame := 1; frame <= 20; frame++ {
+		k := 1 - 0.29*float32(frame)/20
+		m := scene.Translation(card.X, card.Y).Mul(scene.Scaling(k, k)).Mul(scene.Translation(-card.X, -card.Y))
+		s := &scene.Scene{Width: 400, Height: 300, Ops: []scene.Op{
+			{Kind: scene.OpPushClip, Rect: card, Radii: [4]float32{16, 16, 16, 16}},
+			{Kind: scene.OpFill, Rect: card, Color: scene.Color{R: 250, G: 250, B: 250, A: 255}, Transform: m},
+			{Kind: scene.OpPushClip, Rect: cell, Transform: m},
+			{Kind: scene.OpFill, Rect: scene.Rect{X: 30, Y: 70, W: 200, H: 40}, Color: scene.Color{B: 200, A: 255}, Transform: m},
+			{Kind: scene.OpPopClip},
+			{Kind: scene.OpPopClip},
+		}}
+		b.Build(s, func(img *scene.Image) uintptr { rasterized[version{img, img.Version()}] = true; return 1 })
+		if in := b.Instances[len(b.Instances)-1]; in.Transform1[3] != 2 || in.Clip != [4]float32{cell.X, cell.Y, cell.W, cell.H} {
+			t.Fatalf("frame %d: clip %v, mask mode %v; want the cell in the drawing's coordinates", frame, in.Clip, in.Transform1[3])
+		}
+	}
+	if len(rasterized) != 1 {
+		t.Fatalf("rasterized %d clip masks in 20 frames of the scale, want the card's once", len(rasterized))
+	}
+}
+
 func TestMovedClipStaysInTheShader(t *testing.T) {
 	// A panel sliding in, its content in a rounded card scrolled by a
 	// clip, both only moved: no mask, and the clips cut where they moved.
@@ -1422,5 +1505,55 @@ func TestMovedClipStaysInTheShader(t *testing.T) {
 	}
 	if in := b.Instances[0]; in.Transform1[3] != 0 || in.Clip != [4]float32{20, 57.5, 200, 100} {
 		t.Fatalf("clip %v, mask mode %v", in.Clip, in.Transform1[3])
+	}
+}
+
+// TestNestedClipsShareBatches checks that the clips of a card's cells, each
+// with a caption and a value in clips of their own, draw with the frame's
+// scissor rectangle, in a few batches rather than a batch or more each
+// (#3404): as they are, and scaled within the card's rounded clip, which
+// masks it. What reaches out of the clips around it (the badge), and the
+// content of the list, far larger than its clip, keep their clip's.
+func TestNestedClipsShareBatches(t *testing.T) {
+	for _, c := range gputest.NestedClipsCases() {
+		t.Run(c.Name, func(t *testing.T) {
+			// As OpenGL's renderer builds, with a shader for every class
+			// (Metal's and Direct3D's keep large fills of a class apart
+			// from glyphs, joinLast).
+			count := func(keep bool) (int, int) {
+				b := Builder{NoShareClips: keep}
+				defer b.Release()
+				b.Build(c.Scene, func(*scene.Image) uintptr { return 1 })
+				frame := 0
+				for _, bt := range b.Batches {
+					if bt.Scissor == (Scissor{Right: int32(c.Scene.Width), Bottom: int32(c.Scene.Height)}) {
+						frame++
+					}
+				}
+				return len(b.Batches), frame
+			}
+			kept, _ := count(true)
+			shared, frame := count(false)
+			t.Logf("%d batches, %d with their clips' scissor rectangles", shared, kept)
+			if shared*2 > kept || frame == 0 {
+				t.Errorf("%d batches (%d of the frame's), %d with their clips' scissor rectangles", shared, frame, kept)
+			}
+		})
+	}
+	// The badge and the list's content fill keep their clips'.
+	s := gputest.NestedClipsScene(1, false)
+	b := Builder{}
+	defer b.Release()
+	b.Build(s, func(*scene.Image) uintptr { return 1 })
+	frame := Scissor{Right: int32(s.Width), Bottom: int32(s.Height)}
+	for i, op := range s.Ops {
+		if op.Kind != scene.OpFill || (op.Rect.H != 4000 && op.Rect.H != 24) || b.OpStart[i] == b.OpStart[i+1] {
+			continue
+		}
+		for _, bt := range b.Batches {
+			if bt.Start <= int(b.OpStart[i]) && int(b.OpStart[i]) < bt.Start+bt.Count && bt.Scissor == frame {
+				t.Errorf("op %d (%v) drew within the frame's scissor rectangle", i, op.Rect)
+			}
+		}
 	}
 }

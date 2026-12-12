@@ -86,6 +86,7 @@ func TestReorderCreatedPlaylistPostsFullOrder(t *testing.T) {
 		API:  backend.NewClient(srv.URL),
 		Conf: conf.Open(t.TempDir()),
 	}
+	app.initSignals()
 	p := player.New(fixtureWithPlaylist{}, loadEngine{}, &nullPrefs{})
 	p.RefreshUser()
 	deadline := time.Now().Add(3 * time.Second)
@@ -154,6 +155,7 @@ func TestEnsurePlaylistPrefetchesAllPagesForCreated(t *testing.T) {
 		PL:   player.New(fixtureWithPlaylist{}, loadEngine{}, &nullPrefs{}),
 		Conf: conf.Open(t.TempDir()),
 	}
+	app.initSignals()
 	app.PL.RefreshUser()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) && len(app.PL.Playlists()) == 0 {

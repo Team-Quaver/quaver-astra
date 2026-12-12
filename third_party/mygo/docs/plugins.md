@@ -16,7 +16,7 @@ JavaScript package whose functions call them. The app uses the Go half with
   lets pages watch.
 - [Updater](plugins/updater.md): an update window in the manner of
   Sparkle, which checks for updates and offers to install them. It is all
-  Go, and its window is a web page or, for apps of native UI, native UI.
+  Go, and its window is drawn in native UI, with no webview.
 - [Terminal](plugins/terminal.md): a terminal for native UI, a view that
   runs the shell or any program with Ghostty's terminal emulator. It is
   all Go, with a native library that the CLI puts into apps.
@@ -28,6 +28,9 @@ JavaScript package whose functions call them. The app uses the Go half with
   one standard layout. It is all Go.
 - [Loading](plugins/loading.md): loading.dev's 29 loading indicators for
   native UI, as they look and move in browsers. It is all Go.
+- [Lottie](plugins/lottie.md): Lottie animations for native UI, a subset
+  of Lottie JSON that MyGo draws and plays: shapes, solids, parents and
+  precompositions. It is all Go.
 - [SF Symbols](plugins/sfsymbols.md): Apple's SF Symbols for native UI on
   macOS, drawn by the system. It is all Go.
 - [Automation](plugins/automation.md): a socket through which another
@@ -40,8 +43,12 @@ JavaScript package whose functions call them. The app uses the Go half with
   the microphone: checked, asked for, and a guide to System Settings with
   the app to drag into its list, after PermissionFlow. It is all Go.
 - [Render](plugins/render.md): videos of native UI, as Remotion makes
-  them of pages: a view builds each frame from its number, drawn on the
+  them of pages: a view follows the number of each frame, drawn on the
   GPU and encoded with the system's encoders, with sound. It is all Go.
+- [Audio Capture](plugins/audiocapture.md): zero-cgo microphone and system
+  audio loopback recording with real-time PCM streaming, anti-aliased
+  resampling, live VU metering, waveform peaks, VAD, and streaming WAV export,
+  for Go, native UI, and web pages (`@mygo-plugins/audiocapture`).
 
 ## Using plugins
 

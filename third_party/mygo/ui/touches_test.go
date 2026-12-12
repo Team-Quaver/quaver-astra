@@ -5,103 +5,19 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
-// A view sees every finger on an element, by an ID that stays the same
-// while the finger moves, until it lifts or the system takes it, as a
-// whiteboard recognizing gestures of its own needs (#1879).
-func TestTouches(t *testing.T) {
-	var seen []Touch
-	tt := NewTester(func(c *Context) {
-		Column(c).Children(func() {
-			Box(c).Size(300, 20)
-			canvas := Box(c).Size(300, 200).Children(func() {
-				Box(c).Size(50, 50) // a finger landing on it lands on the canvas
-			})
-			seen = canvas.Touches()
-			Box(c).Size(300, 80)
-		})
-	}, 300, 300)
-	tt.Frame()
-	if seen != nil {
-		t.Fatalf("no finger down: %+v", seen)
-	}
-	type finger struct {
-		id    uint64
-		x, y  float32
-		phase TouchPhase
-	}
-	check := func(step string, want ...finger) {
-		t.Helper()
-		var got []finger
-		for _, f := range seen {
-			got = append(got, finger{f.ID, f.X, f.Y, f.Phase})
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("%s:\n got %+v\nwant %+v", step, got, want)
-		}
-	}
-
-	tt.TouchDown(1, 10, 30) // on the box in the canvas
-	check("one down", finger{1, 10, 10, TouchBegan})
-	tt.TouchDown(2, 100, 70)
-	tt.TouchDown(3, 200, 170)
-	check("three down", finger{1, 10, 10, TouchStationary}, finger{2, 100, 50, TouchStationary}, finger{3, 200, 150, TouchBegan})
-	tt.TouchDown(7, 150, 250) // below the canvas
-	check("one elsewhere", finger{1, 10, 10, TouchStationary}, finger{2, 100, 50, TouchStationary}, finger{3, 200, 150, TouchStationary})
-
-	tt.TouchMove(2, 120, 80)
-	check("moved", finger{1, 10, 10, TouchStationary}, finger{2, 120, 60, TouchMoved}, finger{3, 200, 150, TouchStationary})
-	// Moving out of the canvas, the finger is still the canvas's.
-	tt.TouchMove(2, 120, 290)
-	check("moved out", finger{1, 10, 10, TouchStationary}, finger{2, 120, 270, TouchMoved}, finger{3, 200, 150, TouchStationary})
-	if tt.rt.event(platform.SurfaceEvent{Kind: platform.TouchMove, ID: 2, X: 120, Y: 290}); tt.FramePending() {
-		t.Error("a move to where the finger is asked for a frame")
-	}
-
-	tt.TouchUp(1, 12, 34)
-	check("lifted", finger{1, 12, 14, TouchEnded}, finger{2, 120, 270, TouchStationary}, finger{3, 200, 150, TouchStationary})
-	tt.TouchCancel(3)
-	check("canceled", finger{2, 120, 270, TouchStationary}, finger{3, 200, 150, TouchCanceled})
-	tt.Frame()
-	check("gone", finger{2, 120, 270, TouchStationary})
-
-	// The platform gives the ID of a finger that lifted to the next: the
-	// window gives it one of its own.
-	tt.TouchDown(1, 40, 40)
-	check("ID used again", finger{2, 120, 270, TouchStationary}, finger{5, 40, 20, TouchBegan})
-	if s := seen[1]; s.StartX != 40 || s.StartY != 20 || s.Pressure != 0.5 {
-		t.Errorf("start %v, %v, pressure %v, want 40, 20, 0.5", s.StartX, s.StartY, s.Pressure)
-	}
-
-	// A finger landing and moving between two builds comes as it began,
-	// where it is, with where it landed.
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.TouchDown, ID: 8, X: 60, Y: 60, Pressure: 0.25})
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.TouchMove, ID: 8, X: 90, Y: 100, Pressure: 0.25})
-	tt.Frame()
-	if s := seen[len(seen)-1]; s.ID != 6 || s.Phase != TouchBegan || s.X != 90 || s.Y != 80 || s.StartX != 60 || s.StartY != 40 || s.Pressure != 0.25 {
-		t.Errorf("landed and moved: %+v", s)
-	}
-	// One landing and lifting between two builds comes as it began, and
-	// lifts in the build after.
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.TouchDown, ID: 9, X: 60, Y: 60})
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.TouchUp, ID: 9, X: 60, Y: 60})
-	tt.Frame() // which builds twice (TestTouchesTapBetweenBuilds)
-	if s := seen[len(seen)-1]; s.ID != 7 || s.Phase != TouchEnded {
-		t.Errorf("landed and lifted, then built again: %+v", s)
-	}
-	// Unknown fingers, as those down before a view asked, do nothing.
-	tt.TouchMove(42, 10, 10)
-	tt.TouchUp(42, 10, 10)
-	check("unknown", finger{2, 120, 270, TouchStationary}, finger{5, 40, 20, TouchStationary}, finger{6, 90, 80, TouchStationary})
-}
+// Pre-1.0's tests of the fingers elements hear (ui/touches_test.go at
+// 53e31139c), whose Touches, the fingers down at each build, is OnTouch,
+// each finger as it lands, moves and lifts.
 
 // Fingers counted as they land and lift: a five-finger tap, as a
 // whiteboard clears itself with.
 func TestTouchesFiveFingerTap(t *testing.T) {
 	down, most, cleared := map[uint64]bool{}, 0, 0
-	tt := NewTester(func(c *Context) {
-		for _, f := range Box(c).Size(400, 400).Touches() {
+	tt := NewTester(func() {
+		Box().Style(style.Width(400), style.Height(400)).OnTouch(func(f Touch) {
 			switch f.Phase {
 			case TouchBegan:
 				down[f.ID] = true
@@ -115,14 +31,13 @@ func TestTouchesFiveFingerTap(t *testing.T) {
 					most = 0
 				}
 			}
-		}
+		})
 	}, 400, 400)
-	tt.Frame()
 	for i := range uint64(5) {
-		tt.TouchDown(i, float32(50+50*i), 200)
+		tt.Touch(i, TouchBegan, Point{float32(50 + 50*i), 200})
 	}
 	for i := range uint64(5) {
-		tt.TouchUp(i, float32(50+50*i), 200)
+		tt.Touch(i, TouchEnded, Point{float32(50 + 50*i), 200})
 	}
 	if cleared != 1 {
 		t.Errorf("five fingers tapped: cleared %d times", cleared)
@@ -133,22 +48,19 @@ func TestTouchesFiveFingerTap(t *testing.T) {
 // frame, and the taps the backend makes of them click as they did.
 func TestTouchesUnasked(t *testing.T) {
 	clicks := 0
-	tt := NewTester(func(c *Context) {
-		if Box(c).Size(100, 100).Label("pad").Clicked() {
-			clicks++
-		}
+	tt := NewTester(func() {
+		Box().Style(style.Width(100), style.Height(100)).Label("pad").OnClick(func() { clicks++ })
 	}, 200, 200)
-	tt.Frame()
 	for _, kind := range []platform.SurfaceEventKind{platform.TouchDown, platform.TouchMove, platform.TouchUp} {
-		if tt.rt.event(platform.SurfaceEvent{Kind: kind, ID: 1, X: 50, Y: 50}); tt.FramePending() {
+		if tt.e.event(platform.SurfaceEvent{Kind: kind, ID: 1, X: 50, Y: 50}); tt.FrameRequested() {
 			t.Errorf("touch %d nothing asked about asked for a frame", kind)
 		}
 	}
-	if tt.rt.touchIn != nil {
+	if tt.e.touches != nil {
 		t.Error("touches followed while nothing asked")
 	}
-	tt.UsePointer(PointerTouch, 0)
-	tt.ClickAt(50, 50)
+	tt.FingerDown(Point{50, 50})
+	tt.FingerUp(Point{50, 50})
 	if clicks != 1 {
 		t.Errorf("a tap clicked %d times", clicks)
 	}
@@ -156,49 +68,53 @@ func TestTouchesUnasked(t *testing.T) {
 
 // A disabled element tells of no finger.
 func TestTouchesDisabled(t *testing.T) {
-	disabled := false
+	disabled := NewSignal(false)
 	var seen []Touch
-	tt := NewTester(func(c *Context) {
-		seen = Box(c).Size(100, 100).Disabled(disabled).Touches()
+	tt := NewTester(func() {
+		Box().Style(style.Width(100), style.Height(100)).Disabled(disabled).OnTouch(func(f Touch) { seen = append(seen, f) })
 	}, 200, 200)
-	tt.Frame()
-	tt.TouchDown(1, 50, 50)
-	if len(seen) != 1 {
+	tt.Touch(1, TouchBegan, Point{50, 50})
+	tt.Touch(1, TouchMoved, Point{60, 50})
+	if len(seen) != 2 {
 		t.Fatalf("enabled: %+v", seen)
 	}
-	if tt.rt.event(platform.SurfaceEvent{Kind: platform.TouchMove, ID: 1, X: 60, Y: 50}); !tt.FramePending() {
-		t.Error("a finger moving asked for no frame")
-	}
-	disabled = true
+	disabled.Set(true)
 	tt.Frame()
-	if seen != nil {
-		t.Errorf("disabled: %+v", seen)
+	tt.Touch(1, TouchMoved, Point{70, 50})
+	tt.Touch(2, TouchBegan, Point{50, 50})
+	if len(seen) != 2 {
+		t.Errorf("disabled: %+v", seen[2:])
 	}
 }
 
-// A finger landing and lifting before a build, as a quick tap, or as
-// Windows sends a two-finger tap once it decided it is no gesture of its
-// own, is seen to begin in one build and to end in the next.
+// Fingers landing and lifting quickly, as Windows sends a two-finger
+// tap once it decided it is no gesture of its own, and one landing with
+// the ID of one that lifted, are heard as they come, each from its
+// landing to its lifting.
 func TestTouchesTapBetweenBuilds(t *testing.T) {
-	var phases []TouchPhase
-	tt := NewTester(func(c *Context) {
-		for _, f := range Box(c).Size(200, 200).Touches() {
-			phases = append(phases, f.Phase)
-		}
-	}, 200, 200)
-	tt.Frame()
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.TouchDown, ID: 1, X: 50, Y: 50})
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.TouchDown, ID: 2, X: 90, Y: 50})
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.TouchUp, ID: 1, X: 50, Y: 50})
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.TouchCancel, ID: 2})
-	// The platform gives the ID to a finger landing before the build.
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.TouchDown, ID: 1, X: 120, Y: 50})
-	for range 3 {
-		tt.Frame()
+	type heard struct {
+		id    uint64
+		phase TouchPhase
+		x     float32
 	}
-	want := []TouchPhase{TouchBegan, TouchBegan, TouchBegan, TouchEnded, TouchCanceled, TouchStationary}
-	if len(phases) < len(want) || !reflect.DeepEqual(phases[:len(want)], want) {
-		t.Errorf("phases %v, want %v", phases, want)
+	var got []heard
+	tt := NewTester(func() {
+		Box().Style(style.Width(200), style.Height(200)).OnTouch(func(f Touch) { got = append(got, heard{f.ID, f.Phase, f.X}) })
+	}, 200, 200)
+	for _, ev := range []platform.SurfaceEvent{
+		{Kind: platform.TouchDown, ID: 1, X: 50, Y: 50},
+		{Kind: platform.TouchDown, ID: 2, X: 90, Y: 50},
+		{Kind: platform.TouchUp, ID: 1, X: 50, Y: 50},
+		{Kind: platform.TouchCancel, ID: 2},
+		// The platform gives the ID to a finger landing before the frame.
+		{Kind: platform.TouchDown, ID: 1, X: 120, Y: 50},
+	} {
+		tt.e.event(ev)
+	}
+	tt.Frame()
+	want := []heard{{1, TouchBegan, 50}, {2, TouchBegan, 90}, {1, TouchEnded, 50}, {2, TouchCanceled, 0}, {1, TouchBegan, 120}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("heard %+v, want %+v", got, want)
 	}
 }
 
@@ -206,47 +122,50 @@ func TestTouchesTapBetweenBuilds(t *testing.T) {
 // system tells it, as a whiteboard tells a palm erasing from a finger
 // drawing (#1879): a finger growing to a palm where it stands moves.
 func TestTouchesContact(t *testing.T) {
-	scale := float32(1)
 	var seen []Touch
-	tt := NewTester(func(c *Context) {
-		seen = Box(c).Size(200, 200).TransformOrigin(0, 0).Scale(scale, scale).Touches()
+	tt := NewTester(func() {
+		Box().Style(style.Width(200), style.Height(200)).OnTouch(func(f Touch) { seen = append(seen, f) })
 	}, 400, 400)
-	tt.Frame()
-	tt.TouchDown(1, 50, 50)
-	if s := seen[0]; s.Width != 0 || s.Height != 0 {
+	last := func() Touch { return seen[len(seen)-1] }
+	tt.Touch(1, TouchBegan, Point{50, 50})
+	if s := last(); s.Width != 0 || s.Height != 0 {
 		t.Errorf("a finger the system tells no contact of: %v x %v, want 0 x 0", s.Width, s.Height)
 	}
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.TouchDown, ID: 2, X: 100, Y: 100, Width: 12, Height: 16})
-	tt.Frame()
-	if s := seen[1]; s.Width != 12 || s.Height != 16 {
+	tt.e.event(platform.SurfaceEvent{Kind: platform.TouchDown, ID: 2, X: 100, Y: 100, Width: 12, Height: 16})
+	if s := last(); s.Width != 12 || s.Height != 16 {
 		t.Errorf("landed: %v x %v, want 12 x 16", s.Width, s.Height)
 	}
-	if tt.rt.event(platform.SurfaceEvent{Kind: platform.TouchMove, ID: 2, X: 100, Y: 100, Width: 60, Height: 80}); !tt.FramePending() {
-		t.Error("a contact growing asked for no frame")
-	}
-	tt.Frame()
-	if s := seen[1]; s.Phase != TouchMoved || s.Width != 60 || s.Height != 80 {
+	tt.e.event(platform.SurfaceEvent{Kind: platform.TouchMove, ID: 2, X: 100, Y: 100, Width: 60, Height: 80})
+	if s := last(); s.Phase != TouchMoved || s.Width != 60 || s.Height != 80 {
 		t.Errorf("grown: %+v, want moved, 60 x 80", s)
 	}
-	// Lifting, it keeps the last contact.
-	tt.TouchUp(2, 100, 100)
-	if s := seen[1]; s.Phase != TouchEnded || s.Width != 60 || s.Height != 80 {
+	tt.e.event(platform.SurfaceEvent{Kind: platform.TouchUp, ID: 2, X: 100, Y: 100, Width: 60, Height: 80})
+	if s := last(); s.Phase != TouchEnded || s.Width != 60 || s.Height != 80 {
 		t.Errorf("lifted: %+v, want ended, 60 x 80", s)
 	}
+}
 
-	// In the units of a scaled element, and of zoomed content.
-	scale = 2
-	tt.Frame()
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.TouchDown, ID: 3, X: 100, Y: 100, Width: 60, Height: 80})
-	tt.Frame()
-	if s := seen[len(seen)-1]; s.Width != 30 || s.Height != 40 {
-		t.Errorf("on an element scaled by 2: %v x %v, want 30 x 40", s.Width, s.Height)
+// In the units of a scaled element, and of zoomed content: where the
+// finger is, where it landed, and its contact.
+func TestTouchesScaled(t *testing.T) {
+	var seen []Touch
+	tt := NewTester(func() {
+		Box().Style(style.Width(200), style.Height(200), style.Pose(style.Transform{Scale: 2, OriginX: style.Frac(0), OriginY: style.Frac(0)})).
+			OnTouch(func(f Touch) { seen = append(seen, f) })
+	}, 400, 400)
+	tt.e.event(platform.SurfaceEvent{Kind: platform.TouchDown, ID: 3, X: 100, Y: 100, Width: 60, Height: 80})
+	tt.e.event(platform.SurfaceEvent{Kind: platform.TouchMove, ID: 3, X: 140, Y: 120, Width: 60, Height: 80})
+	if s := seen[len(seen)-1]; s.Width != 30 || s.Height != 40 || s.X != 70 || s.Y != 60 || s.StartX != 50 || s.StartY != 50 {
+		t.Errorf("on an element scaled by 2: at %v, %v from %v, %v, %v x %v, want at 70, 60 from 50, 50, 30 x 40", s.X, s.Y, s.StartX, s.StartY, s.Width, s.Height)
 	}
-	scale = 1
+
+	seen = nil
+	tt = NewTester(func() {
+		Box().Style(style.Width(200), style.Height(200)).OnTouch(func(f Touch) { seen = append(seen, f) })
+	}, 400, 400)
 	tt.SetZoom(2)
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.TouchDown, ID: 4, X: 100, Y: 100, Width: 60, Height: 80})
-	tt.Frame()
-	if s := seen[len(seen)-1]; s.Width != 30 || s.Height != 40 {
-		t.Errorf("zoomed by 2: %v x %v, want 30 x 40", s.Width, s.Height)
+	tt.e.event(platform.SurfaceEvent{Kind: platform.TouchDown, ID: 4, X: 100, Y: 100, Width: 60, Height: 80})
+	if s := seen[len(seen)-1]; s.Width != 30 || s.Height != 40 || s.X != 50 {
+		t.Errorf("zoomed by 2: at %v, %v x %v, want at 50, 30 x 40", s.X, s.Width, s.Height)
 	}
 }

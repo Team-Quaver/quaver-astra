@@ -1,49 +1,52 @@
 package mobile
 
 import (
-	"time"
-
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// Switch shows a switch of the system's size and color: UISwitch's on
-// Cupertino, green when on, Material's on Material. Changed reports a change.
-func Switch(c *ui.Context, on *bool) ui.Element {
-	t := c.Theme()
+// Switch shows a switch of the system's size and color, turning on: a
+// UISwitch on Cupertino, green when on, and Material's, whose knob grows
+// as it turns on, on Material. A tap turns it, with a light tap of the
+// haptics.
+func Switch(on *ui.Signal[bool], label string) ui.Element {
+	cupertino := Current() == Cupertino
 	w, h := float32(51), float32(31)
-	if Current() == Material {
+	onColor := style.RGB(0x34, 0xC7, 0x59)
+	if !cupertino {
 		w, h = 52, 32
+		onColor = style.Palette.Accent
 	}
-	sw := ui.SwitchBase(c, on).Size(w, h).Radius(h / 2)
-	if sw.Changed() {
-		mygo.Haptics.Light()
-	}
-	pos := sw.Animate("knob", onFloat(*on), 180*time.Millisecond)
-	bg := t.Border
-	onColor := t.Accent
-	if Current() == Cupertino {
-		onColor = ui.Hex("#34C759")
-	}
-	sw.Background(bg.Mix(onColor, pos))
-	sw.Draw(func(p *ui.Painter, r ui.Rect) {
-		in := float32(2)
-		d := r.H - 2*in
-		if Current() == Material {
-			// Grows as it turns on.
-			d = 16 + 8*pos
-			in = (r.H - d) / 2
+	sw := ui.Box().Style(style.Dynamic(func() style.Attr {
+		bg := style.Palette.Border
+		if on.Get() {
+			bg = onColor
 		}
-		k := ui.Rect{X: r.X + in + pos*(r.W-d-2*in), Y: r.Y + in, W: d, H: d}
-		p.Shadow(k, d/2, 0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.25))
-		p.Fill(k, ui.RGB(255, 255, 255), d/2)
+		return style.Of(style.Width(w), style.Height(h), style.Radius(h/2), style.Background(bg), style.NoShrink(true),
+			ui.Animate(settleTransition()))
+	})).Role(ui.RoleSwitch).Label(label).Checked(on).Focusable().OnClick(func() {
+		on.Set(!on.Peek())
+		mygo.Haptics.Light()
+	})
+	sw.Children(func() {
+		ui.Box().Style(style.Dynamic(func() style.Attr {
+			in, d := float32(2), h-4
+			if !cupertino {
+				d = 16
+				if on.Get() {
+					d = 24
+				}
+				in = (h - d) / 2
+			}
+			x := float32(0)
+			if on.Get() {
+				x = w - d - 2*in
+			}
+			return style.Of(style.Position(style.Absolute), style.Left(in), style.Top(in), style.Width(d), style.Height(d), style.Radius(d/2),
+				style.Background(style.RGB(255, 255, 255)), style.Shadow(style.BoxShadow{Y: 1, Blur: 3, Color: style.RGBA(0, 0, 0, 0.25)}),
+				style.X(x), style.Scale(1), ui.Animate(settleTransition()))
+		}))
 	})
 	return sw
-}
-
-func onFloat(on bool) float32 {
-	if on {
-		return 1
-	}
-	return 0
 }

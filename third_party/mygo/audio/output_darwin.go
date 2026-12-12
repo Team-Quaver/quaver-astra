@@ -100,12 +100,12 @@ type aqDevice struct {
 	c       cCaller
 }
 
-func openDevice(ahead time.Duration) (device, int, error) {
+func openDevice(ahead time.Duration, rate int) (device, int, int, error) {
 	if err := loadAudioToolbox(); err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	desc := audioStreamBasicDescription{
-		sampleRate:       sampleRate,
+		sampleRate:       float64(rate),
 		formatID:         kAudioFormatLinearPCM,
 		formatFlags:      kAudioFormatFlagIsFloat,
 		bytesPerPacket:   channels * 4,
@@ -114,20 +114,20 @@ func openDevice(ahead time.Duration) (device, int, error) {
 		channelsPerFrame: channels,
 		bitsPerChannel:   32,
 	}
-	n := max(2, int((int64(ahead)*sampleRate/int64(time.Second)+aqFrames-1)/aqFrames))
+	n := max(2, int((int64(ahead)*int64(rate)/int64(time.Second)+aqFrames-1)/aqFrames))
 	// Fails only for a negative value.
 	d := &aqDevice{sema: dispatchSemaphoreCreate(0), bufs: make([]*audioQueueBuffer, n)}
 	if st := audioQueueNewOutput(&desc, dispatchSemaphoreSignal, d.sema, 0, 0, 0, &d.q); st != 0 {
 		dispatchRelease(d.sema)
-		return nil, 0, fmt.Errorf("audio: AudioQueueNewOutput failed (OSStatus %d)", st)
+		return nil, 0, 0, fmt.Errorf("audio: AudioQueueNewOutput failed (OSStatus %d)", st)
 	}
 	for i := range d.bufs {
 		if st := audioQueueAllocateBuffer(d.q, aqFrames*channels*4, &d.bufs[i]); st != 0 {
 			d.close()
-			return nil, 0, fmt.Errorf("audio: AudioQueueAllocateBuffer failed (OSStatus %d)", st)
+			return nil, 0, 0, fmt.Errorf("audio: AudioQueueAllocateBuffer failed (OSStatus %d)", st)
 		}
 	}
-	return d, aqFrames, nil
+	return d, aqFrames, rate, nil
 }
 
 func (d *aqDevice) write(samples []float32) error {

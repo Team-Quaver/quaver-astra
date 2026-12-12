@@ -1,218 +1,321 @@
 # 样式与主题
 
-`Background`、`Border`、`Radius`、`Shadow` 和 `Opacity` 设置元素盒子的样式，`Cursor` 设置指针悬停在它上面时的形状：
+元素的外观和布局是**样式属性**，传给 `Element.Style`。`style` 包（以 `s` 导入）为每个属性提供一个函数：`s.Width`、`s.Padding`、`s.Background`……，`s.Of` 把它们打包成一个可以命名和共享的值：
 
 ```go
-ui.Column(c).Padding(18).Gap(12).Radius(10).
-	Background(t.Background).Border(1, t.Border).
-	Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.06))
-```
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
-- **边框。** `Border(1, c)` 在每条边的内侧画一条边框；`BorderWidth` 按 CSS 的方式分别设置各边，配合 `BorderColor`，例如用 `BorderWidth(0, 0, 1, 0)` 在标题下画一条线，`BorderStyle(ui.BorderDashed)` 把它变成虚线。与 CSS 的 `box-sizing: border-box` 一样，边框占用元素尺寸内的空间，内边距和子元素都在它里面。
-- **阴影。** `Shadow(x, y, blur, spread, c)` 投射盒子阴影，与 CSS 的 `box-shadow` 一样：多个阴影会叠加，每个都只在盒子外部显示，因此半透明背景永远不会透出自己的阴影。`InsetShadow(x, y, blur, spread, c)` 绘制内阴影，如 `box-shadow: inset`：位于盒子的内边距边缘之内，受其边框和圆角限制，在背景之上、子元素之下；偏移量移动它，正的扩展让它向内扩大。内阴影也会叠加，并可与外阴影一起使用，例如深色模式下为输入框描边的一条细线：
+var card = s.Of(
+	s.Padding(18),
+	s.Gap(12),
+	s.Radius(10),
+	s.Background(s.Palette.Background),
+	s.BorderWidth(1),
+	s.BorderColor(s.Palette.Border),
+	s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: s.RGBA(0, 0, 0, 0.06)}),
+)
 
-  ```go
-  field.Radius(12).Background(t.Surface).
-  	Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.3)).
-  	InsetShadow(0, 0, 1, 0, ui.RGBA(255, 255, 255, 0.2))
-  ```
-
-  `NoShadow()` 会移除之前添加的所有阴影，如 `box-shadow: none`，可用于去掉辅助函数返回的卡片自带的阴影；之后仍可重新添加阴影。[过渡](transitions.md#移动的是什么)会在阴影变化时以淡入淡出衔接。
-- **渐变和条纹。** `Gradient(from, to, angle)` 用线性渐变填充盒子；`LinearGradient` 还可用 `Start`、`End` 指定颜色在线上的位置，选择在 Oklab 而非 sRGB 中混色以保持亮度，或通过 `Stops` 指定任意多个色标，每个色标为 `GradientStop{Color, At}`，位置范围为 0 到 1。`ConicGradient` 让色标围绕一个点分布，如 CSS 的 `conic-gradient()`（SwiftUI 的 `AngularGradient`）：以 `Center` 为中心（默认是盒子中心），从 `Angle` 开始，角度从正上方顺时针计算，以度为单位。`RadialGradient` 让色标从 `Center` 向外呈圆形扩散，如 CSS 的 `radial-gradient()`（SwiftUI 和 Flutter 的 `RadialGradient`）：中心处为 0，距中心 `Radius` DIP 处为 1，未指定半径时取到盒子最远角的距离，如 CSS 的 `farthest-corner`；中心之前使用首个颜色，半径之外使用末尾颜色，可用于辉光、聚光和暗角：
-
-  ```go
-  ui.Box(c).Size(240, 140).Radius(16).RadialGradient(ui.RadialGradient{
-  	Center: ui.Point{X: 0.3, Y: 0.2}, Oklab: true,
-  	Stops:  []ui.GradientStop{{ui.Hex("#a5b4fc"), 0}, {ui.Hex("#312e81"), 1}},
-  })
-  ```
-
-  `BorderLinearGradient` 和 `BorderConicGradient` 用渐变代替颜色来绘制边框，如 SwiftUI 带渐变的 `strokeBorder`：
-
-  ```go
-  rainbow := []ui.GradientStop{{red, 0}, {yellow, 0.33}, {blue, 0.66}, {red, 1}}
-  ui.Box(c).Size(120, 80).Radius(16).Border(4, ui.Color{}).
-  	BorderConicGradient(ui.ConicGradient{Stops: rainbow, Oklab: true})
-  ```
-
-  `Stripes(c, width, gap, angle)` 在背景上绘制条纹，比如用在不可用的内容上。绘制器用同样的渐变填充矩形和路径（`FillGradient`、`FillConicGradient`、`FillRadialGradient`、`FillPathGradient`、`FillPathConicGradient`、`StrokePathConicGradient`）。
-- **不透明度。** `Opacity(o)` 把元素及其子元素作为一个组淡化，如 CSS 的 `opacity`：它们绘制的内容先合在一起，再淡化，因此卡片边缘上的徽章，或图表中重叠的两根柱子，显示为一个整体，而不是彼此透叠。
-
-  ```go
-  ui.Row(c).Gap(8).Children(func() { /* … */ }).Opacity(0.5) // a toolbar, faded
-  ```
-
-  不与其他内容重叠的子元素会各自调整透明度，视觉效果相同，也没有额外开销；发生重叠时，则和模糊一样先渲染到 GPU 位图中，其中文本使用灰度抗锯齿。Web 视图和显示背后内容的材质无法合成到位图中，因此会单独调整透明度；`Disabled` 的变暗效果也是分别应用的。
-- **模糊。** `Blur(sigma)` 模糊元素及其子元素，如 CSS 的 `filter: blur()`：它们绘制的内容在 GPU 上向四周扩散约 3 sigma DIP，超出部分透明。它们会先渲染到位图中，如[效果](shaders.md#对元素的效果)那样，绘制的每一帧都如此；点击、焦点和辅助技术仍按元素所在的位置处理。辉光是模糊后的边框，一个清晰的边框和若干模糊的边框叠加：
-
-  ```go
-  for _, l := range []struct{ width, blur float32 }{{6, 0}, {9, 4}, {15, 15}} {
-  	ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().
-  		Radius(16).Border(l.width, ui.Color{}).BorderConicGradient(glow).Blur(l.blur)
-  }
-  ```
-- **裁剪到内缩区域。** `ClipInset(top, right, bottom, left, radius)` 按指定的 DIP 距离内缩盒子，并将元素及其全部内容（背景、阴影、边框、子元素）裁剪到该区域，如 CSS 的 `clip-path: inset()`。`ClipInsetPercent` 改用盒子尺寸的百分比。负的内缩量会向外扩展对应边，因此 `ClipInset(0, -40, 0, -40, 0)` 会裁剪上下两侧，同时保留左右两侧的阴影。内缩区域直接用场景裁剪实现，不生成图层，因此可以逐帧改变。为某一侧的内缩量添加动画，就能让元素以擦除式过渡逐渐显现：
-
-  ```go
-  hidden := float32(100)
-  if app.open {
-  	hidden = 0
-  }
-  card.ClipInsetPercent(0, card.AnimateTo("wipe", hidden, ui.Smooth), 0, 0, 12)
-  ```
-
-  内缩区域遮住的部分不接收点击。
-- **渐变遮罩。** `MaskLinearGradient`、`MaskRadialGradient` 和 `MaskConicGradient` 用一个横跨元素盒子的渐变遮罩元素及其内部内容，如 CSS 的 `mask-image`。每个点显示的程度等于渐变在该处的 alpha；颜色无关紧要。盒子之外（或使用 `ClipInset` 时内缩区域之外）什么也不显示。让一个滚动列表的行在边缘淡出：
-
-  ```go
-  black := ui.RGB(0, 0, 0)
-  fade := []ui.GradientStop{{ui.Transparent, 0}, {black, 0.08}, {black, 0.92}, {ui.Transparent, 1}}
-  list.MaskLinearGradient(ui.LinearGradient{Angle: 180, Stops: fade})
-  ```
-
-  被截断文本的末尾以同样的方式沿其宽度淡出：`MaskLinearGradient(ui.LinearGradient{Angle: 90, Stops: …})`。与 `Opacity` 不同，遮罩分别作用于绘制的每个对象；元素不会先绘制到图层中。因此，当一行的背景被淡化时，该行下方的内容也会透过它显示。点击不受遮罩影响。
-- **多层遮罩。** `Masks` 用多个图层遮罩元素，如 CSS 的 `mask-image` 配合 `mask-composite`：每个图层都是一个渐变（`ui.Mask` 的 `Image`，一个 `LinearGradient`、`RadialGradient` 或 `ConicGradient`），横跨边框盒，或横跨内边距盒或内容盒（其 `Box`，如同 `mask-origin` 和 `mask-clip`），第一个在最上面。每个图层与列表中它下面的图层按它的 `Composite` 组合：默认的 `MaskAdd` 显示任一图层显示的内容，`MaskSubtract` 显示该层中下面图层不显示的部分，`MaskIntersect` 显示两者都显示的部分，`MaskExclude` 显示只有其中一个显示的部分。一个 1.5 DIP 宽的渐变圆环，从边框盒中切出内容盒，如 CSS 的渐变边框技巧：
-
-  ```go
-  black := ui.RGB(0, 0, 0)
-  solid := ui.LinearGradient{From: black, To: black}
-  ui.Box(c).Size(120, 40).Radius(20).Padding(1.5).Gradient(pink, violet, 90).Masks(
-  	ui.Mask{Image: solid, Box: ui.MaskContentBox, Composite: ui.MaskExclude},
-  	ui.Mask{Image: solid},
-  )
-  ```
-
-  以及一弯新月，一个圆盘减去旁边另一个圆盘：
-
-  ```go
-  disc := func(x, y float32) ui.RadialGradient {
-  	return ui.RadialGradient{Center: ui.Point{X: x, Y: y}, Radius: 40,
-  		Stops: []ui.GradientStop{{black, 0.98}, {ui.Transparent, 1}}}
-  }
-  moon := ui.Box(c).Size(80, 80).Background(t.Text)
-  moon.Masks(ui.Mask{Image: disc(0.5, 0.5), Composite: ui.MaskSubtract}, ui.Mask{Image: disc(0.7, 0.35)})
-  ```
-
-  `Masks` 会替换上面的渐变遮罩，上面的渐变遮罩也会替换它。只有一个横跨边框盒的图层时，遮罩效果和它们一样；图层更多时，会在 CPU 上按它们的 alpha 生成遮罩，元素每个显示尺寸生成一次，各渲染器再把它画成路径裁剪。与渐变遮罩一样，它分别作用于绘制的每个对象。
-- **缓存。** `Cache()` 把元素及其子元素绘制的内容保存在 GPU 位图中，如 Flutter 的 `RepaintBoundary` 和 SwiftUI 的 `drawingGroup()`，仅在内容、尺寸、窗口缩放比例或主题发生变化时重新绘制。例如，动态绘图周围的静态卡片即使包含渐变、模糊图像和大阴影，每帧重绘时也只需绘制一张图像；用变换移动或旋转元素时，也只需变换位图，无需重绘其中的内容。被变换缩放时，位图按其在屏幕上覆盖的像素绘制，使其中的文本保持清晰：静止时按缩放比例本身，动画缩放期间按约 9% 的步长。位图包含盒子、阴影，以及超出盒子但未被裁剪的子元素；如果子树没有为文本提供不透明背景，文本就和模糊效果中的文本一样使用灰度抗锯齿。使用 `Blur` 或效果时，会直接缓存它们生成的位图。
-
-  ```go
-  ui.Box(c).Size(900, 212).Radius(16).Gradient(from, to, 30).
-  	Shadow(0, 10, 40, 0, shade).Cache().Children(func() { /* … */ })
-  ```
-- **材质。** `Material(m)` 用包提供的材质填充盒子，代替背景，例如 [glass 插件](../plugins/glass.md) 的 Liquid Glass（透出下方内容，带磨砂效果和边缘折射）、滚动边缘效果，以及可沿渐变淡出的背景模糊。
-- **指针。** `Cursor` 使用各平台的指针形状：`CursorPointer`、`CursorText`、`CursorMove`、`CursorGrab` 和 `CursorGrabbing`、调整大小的光标（双向的，以及朝一侧的 `CursorResizeE`，还有列和行的）、用于拖放的 `CursorCopy` 和 `CursorAlias`、`CursorContextMenu`、`CursorVerticalText`、`CursorNotAllowed`、`CursorCrosshair`、`CursorNone`（隐藏指针）、CSS 的 `progress` 和 `wait`（`CursorProgress` 用于忙碌但仍接受输入的控件，如带有 `aria-busy` 的控件；`CursorWait` 用于什么也做不了的时候）、`CursorHelp`、`CursorCell`、`CursorZoomIn` 和 `CursorZoomOut`、`CursorAllScroll` 和 `CursorNoDrop`。Windows 没有缩放和单元格光标，MyGo 会自行绘制，就像浏览器自带这些光标一样；macOS 的 `CursorWait`、`CursorHelp`、缩放光标和 `CursorAllScroll` 属于 AppKit 的私有光标，WebKit 就是这样使用的；某个版本没有它们时，会显示最接近的公开光标（`CursorCell` 用十字准线）。元素的指针也会在其子元素上显示，但接收点击的子元素（按钮，或任何带有 `Clicked` 或 `OnClick` 的元素）除外：它们显示自己的指针，除非设置了其他指针，否则是默认箭头，因此带有 `CursorText` 的文本框中的按钮不会显示 I 形光标。
-
-`ui.Oklch(l, c, h)` 是 CSS 的 `oklch()`；`.Alpha(a)` 是它的 `/ a`。它返回一个和别的颜色一样的 `ui.Color`，因此填充、边框、渐变、条纹、阴影、分隔线、文本、装饰、文本背景、玻璃的色调和主题（`t.Accent = ui.Oklch(0.6, 0.2, 240)`）都接受它。它可以表示 sRGB 之外的颜色，比大多数屏幕显示的更鲜艳。这样的颜色同时保留两者：它的真实值，在窗口位于能显示更宽色域的屏幕（近期 Mac 上的 Display P3）上时绘制；以及最接近的 sRGB 颜色，按 CSS 的方式选择（饱和度更低，亮度和色相相同）。该回退值就是它的 `R`、`G` 和 `B`，也是 sRGB 屏幕、Linux、Windows 和 SVG 图片绘制的内容；`SRGB()` 返回它而不含真实值。`Mix` 和过渡混合真实值：混合回 sRGB 内的结果是普通颜色。不要给这种颜色的 `R`、`G` 或 `B` 赋值，因为真实值将不再匹配：请创建一个新颜色。
-
-可用 `ui.RGB`、`ui.RGBA` 和 `ui.Hex("#2563eb")` 创建颜色；`Mix` 混合两种颜色，`MixOklab` 则与渐变的 `Oklab` 选项一样在 Oklab 中混色（黄色与蓝色混合的中间色偏蓝，而不是 sRGB 中的灰色），`Alpha` 用于调整颜色的透明度。
-
-## 状态，而非选择器
-
-没有样式表，也没有状态选择器：视图就是代码，因此元素的外观跟随视图自身的状态，如 `if row.Hovered() { row.Background(t.SurfaceHover) }`，一个元素的状态可以给另一个元素设置样式，就像 CSS 中一个组的悬停那样。
-
-控件会返回它的元素，因此在其后继续链式调用，就能单独给它设置不同的样式：`ui.Button(c, "Save").Padding(10, 20).Radius(999)`。想做出自己的外观，就基于各控件的基础类型来构建，它们本身无外观：参见[自定义控件](custom-widgets.md)。
-
-## 主题
-
-控件从主题 `c.Theme()` 获取颜色和尺寸参数：默认采用浅色或深色主题，随系统外观变化，并遵循系统控件所用的桌面设置。自定义元素也使用主题颜色，就能随之变化。要修改主题，请设置一个副本：
-
-```go
-// The default, which follows the system, in an accent of the app's,
-// with its hover, pressed, selection and focus shades.
-t := *c.Theme().WithAccent(ui.Hex("#7c3aed"))
-t.Radius = 8
-t.Spacing = 3 // compact
-// A square bar, as VS Code's editor.
-t.ScrollbarStyle = ui.ScrollbarStyle{
-	TrackWidth: 14, ThumbWidth: 14, Square: true, Flush: true, MinLength: 20,
-}
-c.SetTheme(&t)
-```
-
-`Spacing` 是控件留出空间的单位：它们的内边距和间隙，以及复选框、开关、滑块和表格与树的行的大小，都是它的倍数。默认是 4；3 让所有控件紧凑，5 则更宽松。`FontSize` 决定它们文本的大小，`Radius` 让它们的角变圆，`Scrollbar` 和 `ScrollbarWidth` 设置滚动条滑块的颜色和大小，`ScrollbarStyle` 进一步设置样式：轨道、悬停和拖动颜色、宽度、圆角和滑块的最短长度。在 macOS 上，无论是控件的还是你自己元素的圆角，都像 AppKit 和 SwiftUI 那样连续弯曲，在其他地方则是四分之一圆，如 Windows 和 GTK 所绘制。用主题来设置你自己的元素尺寸，它们也会跟随：`t.Space(3)` 是三个间距单位，`t.Rem(2)` 是其字体大小的两倍，如 CSS 的 rem。
-
-工具提示和 toast 使用反色主题，以便与下方内容区分：背景用 `Inverse`，文字用 `InverseText`；两者为零值时，分别采用主题的 `Text` 和 `Background`。深色应用如果希望它们也保持深色，可以同时设置这两个值：
-
-```go
-t.Inverse, t.InverseText = ui.Hex("#3f3f46"), ui.Hex("#fafafa")
-```
-
-`TooltipDelay` 是指针在元素上停留多久后显示其工具提示，留零时为 0.6 秒（参见[工具提示](tooltip.md#延迟)）。
-
-在不是接收用户输入的窗口中，控件会把强调色淡化为灰色，如 AppKit 淡化非活动窗口那样（参见[活动和非活动窗口](windows.md#活动与非活动窗口)）：选中的行、勾选的控件、滑块和进度条用 `InactiveAccent` 填充，留零时是一种能让 `AccentText` 醒目的灰色，主按钮看起来则与其他按钮一样。一个希望在每个窗口中都保留强调色的主题，把它设置为强调色：
-
-```go
-t.InactiveAccent = t.Accent
-```
-
-## 焦点环
-
-通过键盘获得焦点的元素会显示一个环，由主题绘制：宽度为 `FocusRingWidth` DIP（默认 2），其内边缘在元素边缘之外 `FocusRingOffset` DIP（浅色和深色主题中为 1；0 把它放在边缘上，负偏移则放在里面），颜色为 `Focus`。它的角跟随元素的角，如 CSS 的轮廓。一个环更粗、位置更靠外的主题：
-
-```go
-t.FocusRingWidth, t.FocusRingOffset = 3, 2
-```
-
-元素可以用 `FocusRingOffset` 设置自己的偏移，用 `FocusRingColor` 设置颜色，比如某个控件的环必须落在它内部，因为包着它的元素会裁掉超出边缘的部分，手风琴盒子里的标题就是如此：
-
-```go
-header.FocusRingOffset(-4) // inside, its outer edge 2 DIPs in
-```
-
-只给自身一部分画环的控件（例如复选框给它的方框画环）接受相同的设置。`FocusRing(false)` 为这样的控件关闭环：它自己用 `Painter.FocusRing`（主题围绕任意矩形的环）在 `FocusVisible` 时绘制。
-
-## 窗口一部分的主题
-
-`SetTheme` 为整个窗口设置主题，包括根元素、根元素的背景和文本，以及调用之后构建的控件。`ui.Themed(c, t)` 则创建一个列容器，让其中的子元素使用 `t` 构建，只改变窗口局部的主题，例如在主题选择器中并排预览浅色和深色，或在深色界面中嵌入浅色预览窗格：
-
-```go
-ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-	for _, t := range []*ui.Theme{ui.LightTheme(), ui.DarkTheme()} {
-		ui.Themed(c, t).Grow(1).Padding(16).Gap(8).Children(func() {
-			ui.Text(c, "Preview")
-			ui.Button(c, "OK")
-		})
-	}
+ui.Column().Style(card).Children(func() {
+	// ...
 })
 ```
 
-该列内部的行为与整个窗口使用 `t` 时相同：构建子元素时 `c.Theme()` 返回该主题，绘制时 `Painter.Theme()` 也返回该主题，因此自定义控件也能采用它；控件使用其中的颜色和尺寸参数（`Spacing`、`Radius`、`FontSize`、`ScrollbarWidth`、`ScrollbarStyle`，以及 `t.Space` 和 `t.Rem`）；从内部打开的浮层、菜单、工具提示和对话框即使显示在窗口上层，也使用该主题。该列以 `t` 的 `Background` 绘制背景，文本使用 `t` 的 `Text` 颜色、`FontSize` 和 `Font`，与根元素使用窗口主题的方式相同；也可以像根元素一样，用 `.Background(ui.Transparent)` 透出背后内容。根元素和该列之后构建的内容仍使用窗口主题；toast 属于窗口，因此也不受局部主题影响。主题可以嵌套，传入 nil 主题则得到普通列。在内部调用 `SetTheme` 仍会改变整个窗口的主题，包括根元素和该列之后的内容，但该列的子元素仍使用 `t`。
+- **后面的属性优先。** `s.Of(card, s.Radius(4))` 是圆角更小的卡片；列表中的属性包就是它的各个属性放在那个位置：`.Style(s.Width(10), card, s.Width(20))` 宽 20。
+- **属性设置的就是给它的值**，`0` 和 `false` 也一样：`s.Padding(0)` 去掉按钮的内边距，`s.Italic(false)` 让斜体中的文本保持正体，`s.Width(0)` 宽度为零。没有属性设置的值保持控件或布局的默认值。
+- **无类型常量会转换。** `s.Width(240)`、`s.Width(s.Fill)`、`s.Width(s.Percent(50))` 和 `s.Width(s.Auto)` 都是长度；`float32`、`float64` 或 `int` 类型的数值变量也会转换。
+- **常量没有开销。** 常量属性不分配内存，`s.Of` 只解码一次它的属性：在 M5 上挂载一个带属性包的元素约 60 ns，一千行共享它时每行也是如此（`BenchmarkStyleMountShared`）。
 
-## 桌面的偏好设置
-
-`c.Preferences()` 返回桌面的设置，默认主题遵循它，每一帧也会跟随它的变化：
-
-- **`Accent`。** 用户选择的强调色（macOS、Windows，以及通过桌面门户提供强调色的桌面环境，如 GNOME 47 和 KDE），用于主按钮、选中状态和焦点环，并配以对比鲜明的文字颜色。
-- **`HighContrast`。** macOS 的增强对比度、Windows 的对比度主题、桌面门户的更高对比度：边框和次要文本更深（深色模式下更浅），焦点环不透明。
-- **`TextScale`。** Windows 和 GNOME 的文本大小：`FontSize` 增大相应倍数。
-- **`ReduceMotion`。** macOS 的减弱动态效果、Windows 的动画效果和 GNOME 的动画被关闭，或 KDE 的动画速度设为“即时”：`Animate` 立即到达目标。
-- **`Pointer`、`AnyPointer`、`Hover()` 和 `AnyHover()`。** 描述指向设备的能力，对应 Media Queries 4 的 `pointer`、`any-pointer`、`hover` 和 `any-hover`：`Pointer` 表示主指向设备的精度，`ui.PointerFine` 表示鼠标、触摸板或笔，`ui.PointerCoarse` 表示触摸屏，`ui.PointerNone` 表示无指向设备，`AnyPointer` 表示所有设备中的最高精度；`NoHover` 和 `NoAnyHover` 分别表示主设备不支持悬停、所有设备都不支持悬停（`Hover()` 和 `AnyHover()` 返回相反结果）。触摸优先的布局应为低精度指针提供更大的点击目标，并且仅在设备支持悬停时，才将某些内容设为悬停后显示：
-
-  ```go
-  p := c.Preferences()
-  size := float32(28)
-  if p.Pointer == ui.PointerCoarse {
-  	size = 44
-  }
-  del := ui.Button(c, "×").Size(size, size).Label("Delete")
-  if p.Hover() {
-  	del.Tooltip("Delete")
-  }
-  ```
-
-  Linux 读取 seat（输入设备组）中的设备（来自 GDK），并跟随它们的出现和消失；Windows 读取是否有鼠标、笔或触摸屏，在平板模式下触摸屏是主设备；浏览器回答媒体查询。macOS 的以及未知的设备按鼠标处理：精细，且可悬停。
-
-自定义主题（`SetTheme`）不会自动遵循这些设置，而是由你控制。要让它像默认主题一样遵循桌面设置（例如允许用户手动选择浅色或深色、不随系统外观切换），可将设置传给 `WithPreferences`，得到采用桌面强调色、对比度和文本大小的主题副本：
+属性包像列表一样合并到另一个之上：
 
 ```go
-t := ui.DarkTheme()
-t.Background = ui.Hex("#18181b")
-c.SetTheme(t.WithPreferences(c.Preferences()))
+var activeCard = s.Of(card, s.BorderColor(s.Palette.Accent))
 ```
 
-已经遵循它们的主题（如 `c.Theme()` 和 `WithPreferences` 的返回值）会改为遵循这次传入的设置：先撤销之前跟随所做的更改，因此文本不会被放大两次，用户关闭的设置会被移除，而你此后设置的颜色会保留。`WithAccent` 只接收一个强调色，可以是桌面的或你自己的，并带上默认主题为它生成的色调：`AccentHover`、`AccentPressed`、`Selection` 和 `Focus` 成为该强调色的色调，在深色模式下更浅，`AccentText` 为白色，在像黄色这样浅的强调色上则接近黑色。`A` 为 0 的强调色（例如桌面没有强调色时）保留主题自己的强调色：
+`Element.Style` 也这样合并：每次调用都合并到之前的调用之上，因此组件可以返回一个设好样式的元素，调用者再往上添加：
 
 ```go
-t := ui.LightTheme().WithAccent(ui.Hex("#7c3aed")) // a brand color
+card("Sales", body).Style(s.Width(340)) // 仍是卡片，宽 340
+```
+
+会变化的属性（见下文）自成一层：它变化时，仍在之前的属性之上、之后的属性之下。
+
+每个窗口都会驻留不同的样式，因此使用同一样式的成千上万个元素共用一份。
+
+## 会变化的属性
+
+每个属性都接受一个值，或给出值的函数、`*ui.Signal` 或 `*ui.Memo`。元素用**一个绑定**跟随它，随读取的内容变化只写入这一个属性：
+
+```go
+ui.Box().Style(s.Width(func() s.Length { return s.Px(w.Get()) }), s.Background(tint))
+```
+
+`s.When(cond, attrs...)` 在 `cond` 为真时（一个 bool，或给出 bool 的函数、信号或 memo）启用一个属性包，只用一个绑定跟随条件；属性包只解码一次：
+
+```go
+ui.Text(t.Title).Style(title, s.When(t.Done, struck))
+```
+
+`s.Dynamic` 由再次运行的 Go 代码给出属性，适合用代码更容易表达的样式；它每次都解码返回的属性，所以优先使用传入函数的属性，以及配合预先创建的属性包的 `s.When`：
+
+```go
+ui.Box().Style(s.Dynamic(func() s.Attr {
+	if online.Get() {
+		return s.Of(dot, s.Background(s.Palette.Success))
+	}
+	return dot
+}))
+```
+
+样式变化时，引擎逐个属性比较新旧样式，只做变化所需的工作：颜色变化只重绘，宽度变化会重新布局，字号变化会重新塑形文本（见[样式改动的开销](performance.md#样式改动的开销)）。
+
+动画值（`ui.NewAnimated`）在绘制时移动姿态或改变不透明度，完全不运行绑定：`ui.LivePose(ui.AnimatedPose{X: x})` 和 `ui.LiveOpacity(fade)`（见[动效](motion.md)）。
+
+状态、`s.Enter`、`s.Exit` 和 `s.When` 中的属性都是常量：状态中的状态，或状态中会变化的属性，会 panic，`mygo vet` 会报告它们。
+
+## 盒子和文本属性
+
+- **背景和边框：** `s.Background`、`s.BorderWidth`、`s.BorderColor`、`s.Radius`（在 macOS 上以连续曲线绘制，其他平台为圆弧），或用 `s.Radius(tl, tr, br, bl)` 分别设置各个角。边框位于元素尺寸之内（`border-box`）。
+- **每边宽度不同的边框：** `s.BorderWidth(0, 0, 1, 0)`（标题下方的一条线），如同四个值的 CSS `border-width`；宽度为 0 的一边不绘制。`s.BorderStyle(s.Dashed)` 画出虚线，每段约为该边宽度的三倍，两端各有一段；`s.Solid` 是默认值。
+- **渐变：** `ui.GradientFill` 绘制 `*ui.LinearGradient`、`*ui.RadialGradient`、`*ui.ConicGradient` 或 `*ui.Stripes` 来代替背景（条纹画在背景之上），`ui.BorderGradient` 绘制边框（见[渐变、阴影和圆角](#渐变阴影和圆角)）。
+- **阴影：** `s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color, Inset}, more...)`，每个画在之前的之上；`[]s.BoxShadow`，或给出它的函数、信号或 memo，给出其中所有阴影，可以变化。
+- **裁剪：** `s.ClipInset(s.Inset{Top, Right, Bottom, Left, Percent, Radius})` 把元素及其子元素裁剪到向内收缩的方框，如 CSS 的 `clip-path: inset()`；被隐藏的部分不接受单击。
+- **不透明度：** `s.Opacity(0.5)`（`0` 到 `1`；未设置时不透明）把元素及其内部内容作为一个整体淡化，与 CSS 的 opacity 相同：相互重叠的子元素或叠在元素背景上的内容显示为一张该不透明度的图像，而不是彼此透出。
+- **姿态：** `s.Pose(s.Transform{X, Y, XPercent, YPercent, Scale, Rotate, OriginX, OriginY})`，或它的一部分（`s.X`、`s.Y`、`s.Translate`、`s.Scale`、`s.Rotate`、`s.Origin`……），在绘制时移动、缩放和旋转元素，不影响布局（见[动效](motion.md#姿态)）。
+- **光标：** `s.Cursor` 接受任何 `s.Cursor...` 值（`s.CursorPointer`、`s.CursorText`、`s.CursorGrab`、`s.CursorGrabbing`、`s.CursorMove`、`s.CursorResizeEW`、`s.CursorResizeNS`、`s.CursorResizeColumn`、`s.CursorResizeRow`、`s.CursorNotAllowed`、`s.CursorCrosshair`、`s.CursorNone`、`s.CursorProgress`、`s.CursorWait`、`s.CursorHelp`、`s.CursorCell`、`s.CursorZoomIn`、`s.CursorZoomOut`、`s.CursorAllScroll`、`s.CursorNoDrop`……）。
+- **文本（由后代继承）：** `s.Font`、`s.FontSize`、`s.FontWeight`（`s.Thin` 100、`s.Light` 300、`s.Regular` 400、`s.Medium` 500、`s.Semibold` 600、`s.Bold` 700、`s.Black` 900）、`s.Italic`、`s.TextColor`、`s.LineHeight`（`FontSize` 的倍数）、`s.LetterSpacing`、`s.TextAlign`（`s.Start`、`s.Center`、`s.End`）、`s.NoWrap`、`s.Underline`、`s.Strikethrough`。由设置它的最近的元素给出，`false` 和 `0` 也一样。`s.MaxLines` 以 `"…"` 截断单个文本元素；`s.SingleLine` 让它保持在一行、以 `"…"` 截断，行可以把它缩到没有；两者都不被继承。
+
+布局属性（`s.Width`、`s.Height`、`s.Padding`、`s.Gap`、`s.Align`、`s.Justify`、`s.Overflow`、`s.Position`……）见[布局](layout.md)。
+
+## 渐变、阴影和圆角
+
+渐变是独立的值：作为包变量只创建一次，这样不变的样式比较起来相同，不产生任何开销。
+
+```go
+var sunset = ui.LinearGradient{Angle: 135, Oklab: true, Stops: []ui.GradientStop{
+	{Color: s.Hex("#f97316"), At: 0},
+	{Color: s.Hex("#db2777"), At: 1},
+}}
+
+var card = s.Of(
+	ui.GradientFill(sunset),
+	s.Radius(16, 16, 4, 4),
+	s.Shadow(
+		s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.12)},
+		s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.08)},
+		s.BoxShadow{Y: 1, Color: s.RGBA(255, 255, 255, 0.5), Inset: true},
+	),
+)
+```
+
+- `ui.LinearGradient` 沿 `Angle`（同 CSS：0 向上，90 向右）从 `From` 到 `To` 延伸，或经过 `Stops`；`ui.RadialGradient` 从 `Center`（方框的比例位置）扩散到 `Radius` DIP，或扩散到最远的角；`ui.ConicGradient` 从 `Angle` 起围绕 `Center` 旋转。`Oklab: true` 在 Oklab 中混合它们的颜色，如 CSS 的 `in oklab`。
+- `ui.Stripes{Color, Width, Gap, Angle}` 在背景之上绘制条纹，如进度条的条纹。
+- `ui.BorderGradient` 用渐变绘制边框，画在背景之上，背景保持不变。
+- 外阴影画在背景之下，内阴影（`Inset: true`）画在背景之上、边框之内，每个阴影都画在之前的阴影之上。
+
+## 遮罩、图层和模糊
+
+- `Element.Mask(layers...)` 按遮罩的 alpha 显示元素，如 CSS 的 `mask`：每个 `ui.Mask` 是一个横跨其方框（`ui.MaskBorderBox`、`ui.MaskPaddingBox` 或 `ui.MaskContentBox`）的渐变（`Image`），与其下方的遮罩合成（`ui.MaskAdd`、`ui.MaskSubtract`、`ui.MaskIntersect`、`ui.MaskExclude`），第一个位于其他遮罩之上。横跨边框盒的单个渐变在绘制时直接遮罩；多个图层则为每种尺寸生成一次遮罩。
+
+```go
+var fadeOut = ui.LinearGradient{Angle: 180, From: s.RGB(0, 0, 0), To: s.Transparent}
+
+ui.ScrollView().Mask(ui.Mask{Image: fadeOut})
+```
+
+- `Element.Cache()` 把元素及其子元素绘制的内容保存在 GPU 的位图中，各帧把它当作一张图像绘制，如 Flutter 的 `RepaintBoundary`：用于绘制开销大、且旁边有内容在变化的静止子树。它的姿态和不透明度只移动位图；只有内部内容变化时才重新渲染。
+- `Element.Blur(sigma)` 把元素及其子元素模糊 `sigma` DIP，如 CSS 的 `filter: blur()`，作用于与 `Cache` 所保存的相同的位图：信号或过渡改变模糊程度时，只重新模糊该位图，不重绘内部内容。
+
+## 交互状态
+
+交互状态是包含属性的属性，生效期间合并到元素的样式之上：`s.FocusWithin`、`s.Hover`、`s.Pressed`、`s.Focused`、`s.FocusVisible`、`s.Disabled`、`s.Checked`、`s.Invalid`，每个都在前面的之上。它们不需要绑定或事件处理器：
+
+```go
+var pill = s.Of(
+	s.Padding(6, 14),
+	s.Radius(999),
+	s.Background(s.Palette.Surface),
+	s.Hover(s.Background(s.Palette.SurfaceHover)),
+	s.Pressed(s.Background(s.Palette.SurfacePressed)),
+	s.Disabled(s.Opacity(0.45)),
+)
+```
+
+无论元素怎样获得焦点，`Focused` 都会生效；`FocusVisible` 只在键盘（或辅助技术）给它焦点时生效，如同 CSS 的 `:focus-visible`，合并在 `Focused` 之上。用它做按 Tab 到达元素时显示、点击时不显示的焦点环或高亮：
+
+```go
+var swatch = s.Of(
+	s.Radius(6),
+	s.FocusVisible(s.BorderWidth(2), s.BorderColor(s.Palette.Focus)),
+)
+```
+
+`FocusWithin` 在元素或其内部任何元素拥有焦点时生效，如同 CSS 的 `:focus-within`，无论焦点来自点击还是 Tab：例如输入框正在输入时点亮的字段边框。
+
+`Checked` 在元素被选中（`.Checked(v)`）时生效，本身没有外观。`.Selected(v)` 选中元素，并给它主题中表示选择的外观：强调色（窗口未以活动状态绘制时变淡），文字使用强调色上的文字颜色。你自己的 `Checked` 样式绘制在它之上：
+
+```go
+ui.Row().Selected(func() bool { return current.Get() == id }).Children(func() {
+	ui.Text(name)
+})
+```
+
+### 分组状态
+
+要根据外层元素的状态来设置内层元素的样式，用 `Element.Group()` 把外层元素设为分组，再给内层元素设 `s.GroupHover`、`s.GroupPressed` 或 `s.GroupFocusWithin`，如同 Tailwind 的 `group` 和 `group-hover:`。例如，行被悬停或键盘焦点在行内时才显示的操作按钮：
+
+```go
+var (
+	row     = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Padding(4, 8))
+	actions = s.Of(
+		s.Opacity(0),
+		s.GroupHover(s.Opacity(1)),
+		s.GroupFocusWithin(s.Opacity(1)),
+		ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 120 * time.Millisecond}}),
+	)
+)
+
+ui.For(files, fileKey, func(f *File) {
+	ui.Row().Group().Style(row).Children(func() {
+		ui.Text(f.Name).Style(s.Grow(1))
+		ui.Row().Style(actions).Children(func() {
+			ui.Button("Rename").OnClick(func() { rename(f) })
+			ui.Button("Delete").OnClick(func() { remove(f) })
+		})
+	})
+})
+```
+
+- `GroupHover` 在指针位于分组之上时生效：在它自己的空间上，或在其内部的任何元素上。分组在整个盒子上跟随指针，与设了 `Hover` 样式的元素一样。
+- `GroupPressed` 在分组或其内部的某个元素被按下时生效，无论是指针按下还是在拥有焦点的按钮上按住空格，如同 CSS 的 `:active`。
+- `GroupFocusWithin` 在分组或其内部的某个元素拥有焦点时生效。
+- 元素跟随离它**最近**的外层分组，因此分组可以嵌套：卡片的页脚跟随卡片，卡片中的行内元素跟随该行。（Tailwind 不带名字的 `group-hover:` 会匹配任何被悬停的祖先分组，所以它还提供了具名分组；跟随最近的分组就不需要名字。）元素自己的分组样式不跟随它自身，即使它是分组：它们跟随它外层的分组。
+
+分组的状态先合并，元素自己的状态在其上，因此完整的顺序是 `GroupFocusWithin`、`GroupHover`、`GroupPressed`、`FocusWithin`、`Hover`、`Pressed`、`Focused`、`FocusVisible`、`Disabled`、`Checked`、`Invalid`：在 `Hover` 时变暗的按钮，在被悬停的行中仍会变暗。
+
+分组状态的开销与元素自身的状态相同：不运行绑定，分组状态变化时只重新解析其内部带分组样式的元素的样式，每个分组在这些元素挂载、移动和卸载时维护它们的列表。参见[样式改动的开销](performance.md#样式改动的开销)。优先使用它们，而不是 `OnHover` 加信号和样式函数，后者每次变化都运行一个绑定并构建一整个样式。
+
+内置控件在你的样式之下设置自己的基础样式，因此 `ui.Button("Save").Style(pill)` 会合并到按钮的默认样式之上。编写自己的可复用组件时，用 `Element.BaseStyle` 设置默认样式，让调用者可以用 `Element.Style` 覆盖它们。
+
+状态的样式也逐个属性合并，你的在控件的之上。`ui.Link` 悬停时带下划线；给它一个悬停颜色，下划线仍然保留：
+
+```go
+ui.Link("Docs", url).Style(s.Hover(s.TextColor(s.Palette.Text)))
+```
+
+空的状态会去掉控件自己的：`s.Hover()` 让链接悬停时没有任何变化，`s.Enter(), s.Exit()` 让菜单打开和关闭时不移动。`s.Enter` 和 `s.Exit` 的合并方式与状态相同。
+
+### 条件
+
+`s.When(cond, attrs...)` 是应用自己的状态：`cond` 为真时它的属性生效，其中可以包含状态。
+
+```go
+var (
+	selected = s.Of(s.Background(s.Palette.Selection), s.Hover(s.Background(s.Palette.Selection)))
+	row      = s.Of(s.Padding(4, 8), s.Hover(s.Background(s.Palette.SurfaceHover)))
+)
+
+ui.Row().Style(row, s.When(func() bool { return picked.Get() == id }, selected))
+```
+
+## 颜色
+
+用 `style` 包创建颜色：
+
+- `s.RGB(r, g, b)` 和 `s.RGBA(r, g, b, alpha)`。
+- `s.Hex("#2563eb")`（接受 `#rgb`、`#rgba`、`#rrggbb`、`#rrggbbaa`；输入无效时 panic）和 `s.ParseHex(str)`（返回错误）。
+- `s.Transparent`，什么也没有的颜色。零值 `s.Color{}` 不是颜色：属性接到它时什么也不设置。
+- `c.Alpha(a)` 缩放 alpha，同时保留主题令牌。
+- `c.Mix(other, t)` 在 sRGB 中混合两种颜色，`c.MixOklab(other, t)` 在 Oklab 中混合，如 CSS 的 `color-mix(in oklab)`：两种饱和颜色之间的中间色更明亮。
+- `c.Over(base)` 按渲染器混合颜色的方式把 `c` 画在 `base` 之上（source-over）：`s.RGBA(0, 0, 0, 0.06).Over(card)` 就是半透明的悬停色叠在卡片上呈现出的不透明颜色。底色半透明时，结果的不透明度是两者叠加后的不透明度。
+- `s.Oklch(l, c, h)` 和 `s.P3(r, g, b)` 创建超出 sRGB 的颜色，如 CSS 的 `oklch()` 和 `color(display-p3)`。屏幕显示广色域的窗口（如 Mac 的 Display P3）在 GPU 上按原样绘制它们，包括填充、边框、阴影、渐变、文本和着色器的 uniform；在其他地方以及 CPU 上，它们绘制为最接近的 sRGB 颜色。
+
+### 主题令牌和自适应颜色对
+
+- **`s.Palette`** 指代当前主题的 20 种颜色：`Background`、`Surface`、`SurfaceHover`、`SurfacePressed`、`Border`、`Text`、`TextMuted`、`Accent`、`AccentHover`、`AccentPressed`、`AccentText`、`Danger`、`Warning`、`Success`、`Selection`、`Focus`、`Scrollbar`、`BorderStrong`，以及 `Inverse` 和 `InverseText`：反转的主题，浅色主题中为深色，深色主题中为浅色，让工具提示和 toast 从下面的内容中突出。
+- **`s.LightDark(light, dark)`** 创建一个自适应颜色，在绘制时于浅色主题中解析为 `light`，在深色主题中解析为 `dark`，无需绑定（作为包变量只定义一次；最多追踪 224 个不同的颜色对）：
+
+```go
+var calloutBg = s.LightDark(s.Hex("#fef3c7"), s.Hex("#422006"))
+```
+
+颜色对按两侧分别混合：`calloutBg.Mix(s.Hex("#ffffff"), 0.2)` 是另一个颜色对，由混合后的浅色和深色组成（同样只混合一次）；`Over` 把颜色对画在某个颜色之上，或把某个颜色画在颜色对之上，也按两侧分别计算。`s.Palette` 令牌本身没有可供混合的颜色：先解析它。
+
+`s.Palette` 令牌和 `s.LightDark` 颜色对在属性和 `ui.Painter` 中都会自动解析。自定义代码需要具体的 RGBA 值时，调用 `theme.Resolve(c)`：
+
+```go
+rgba := c.Theme().Resolve(s.Palette.Accent)
+```
+
+## 材质和效果
+
+- `Element.Material(m)`（响应式材质用 `Element.MaterialFunc(fn)`）在边框之下绘制一个 `ui.Material` 来代替 `Background`，如 [Liquid Glass](../plugins/glass.md)。
+- `Element.NativeGlass(spec)` 在支持的地方请求系统的玻璃效果（`c.NativeGlassSupported()`）。
+- `Element.Effect(fx)` 通过 GPU 着色器效果渲染元素及其子元素（见[着色器](shaders.md)）。
+- `Element.Mask`、`Element.Cache` 和 `Element.Blur`（见[遮罩、图层和模糊](#遮罩图层和模糊)）。
+
+## 主题和偏好设置
+
+默认情况下，每个窗口都用 `ui.LightTheme()` 和 `ui.DarkTheme()` 跟随系统的浅色或深色外观。在 `c := ui.Current()` 上自定义主题：
+
+```go
+c := ui.Current()
+t := *ui.LightTheme()
+t.Accent = s.Hex("#7c3aed")
+t.AccentHover = s.Hex("#6d28d9")
+t.AccentPressed = s.Hex("#5b21b6")
+t.Radius = 8
+c.SetTheme(&t)
+```
+
+- `c.Theme()` 返回窗口当前的 `*ui.Theme`。
+- `c.SetTheme(t)` 把窗口锁定为 `t`；`c.SetTheme(nil)` 恢复跟随系统外观。
+- `c.SetThemes(light, dark)` 以你自己的一对主题跟随系统的浅色/深色设置（`c.SetThemes(nil, nil)` 恢复默认值）。
+- `ui.Theme` 包含 `Dark`、20 种调色板颜色、`Radius`、`FontSize`、`Font`、`Spacing`、`FocusRingWidth`、`FocusRingOffset`、`ScrollbarWidth`、`ScrollbarStyle` 和 `TooltipDelay`（默认 `0.6s`；为负时立即显示）。
+- `Theme.Space(n)` 返回主题 `Spacing`（默认 4 DIP）的 `n` 倍，`Theme.Rem(n)` 返回它 `FontSize` 的 `n` 倍，如同 CSS 的 `rem`，让应用自己的元素保持一致的比例：`Spacing` 更大的主题会把它们排得更开。内置控件也随所在主题（窗口的或 `Themed` 的）的 `Spacing` 缩放：它们按 4 设计的内边距、间距和尺寸随之变化（3 紧凑，5 宽松），你自己组件的基础样式（`Element.BaseStyle`）也一样；`Style` 设置的保持不变。
+
+```go
+t := ui.Current().Theme()
+ui.Column().Style(s.Gap(t.Space(2)), s.Padding(t.Space(4)))
+ui.Icon(star).Style(s.Width(t.Rem(1.25)))
+```
+
+- `Theme.Radius`（默认主题中为 6）决定所在主题（窗口的或 `Themed` 的）中内置控件的圆角：按钮、输入框、分段控件和标签页、菜单和弹出框，以及列表、树和表格的行。比按钮更圆或更方的圆角（菜单的 8、分段的 4）随之变化，最小为 0。用 `s.Radius` 在元素上设置的圆角保持不变。
+- `ScrollbarStyle` 设置窗口中滚动条的样式（见[滚动视图](scroll.md#滚动条)）。
+- 获得键盘焦点的控件会自动以 `Theme.Focus` 绘制焦点环，宽 `Theme.FocusRingWidth` 个 DIP（默认为 2），位于其边缘之外 `Theme.FocusRingOffset` 个 DIP（1）；元素自己的焦点环见[自定义控件](custom-widgets.md#焦点环和禁用外观)。
+
+`c.Preferences()`（在 `Draw` 中为 `p.Preferences()`）返回桌面的辅助功能偏好设置，窗口会实时跟踪它们：
+
+- `ReduceMotion`：用户希望减少动效（见[动效](motion.md)）。
+- `ReduceTransparency`：用户希望用不透明的表面代替半透明材质。
+- `HighContrast`：用户希望提高对比度。
+- `Accent`：系统的强调色，系统没有强调色时不设置。
+- `TextScale`：用户希望把文本放大多少，默认为 1（Windows 和 GNOME 的文本大小设置）。
+- `Pointer` 和 `AnyPointer`：主指针以及最精确的指针有多精确（`PointerFine`、`PointerCoarse`、`PointerNone`），如 CSS 的 `pointer` 和 `any-pointer`；`Hover()` 和 `AnyHover()` 指出它们能否悬停，鼠标可以，手指不能。
+
+应用没有设置自己的主题时，窗口的主题会跟随这些设置：强调色、`HighContrast` 下更明显的边框，以及放大 `TextScale` 倍的文本。你自己的主题可以用 `Theme.WithPreferences` 跟随它们，并用 `Theme.WithAccent` 采用你选择的强调色，连同它的悬停和按下色调以及其上的文字颜色：
+
+```go
+ui.Effect(func() {
+	c.SetTheme(brand.WithPreferences(c.Preferences()))
+})
+```
+
+不接收键盘输入的窗口以 `Theme.InactiveAccent` 绘制强调色（见[窗口](windows.md#活动隐藏和区域)）。
+
+### 视图局部的主题
+
+`ui.Themed(t)` 以主题 `t` 而不是窗口的主题显示它包含的内容：它是一个列，其中 `s.Palette` 的颜色按 `t` 解析，文本采用 `t` 的 `Font`、`FontSize` 和 `Text`，控件随 `t` 的 `Spacing` 缩放，并绘制 `t` 的 `Background`，除非样式另有设置（`s.Transparent` 保留其后的内容）。创建其元素时 `c.Theme()` 返回 `t`，绘制时 `p.Theme()` 返回 `t`，从其中打开的浮层、菜单、工具提示、对话框和弹出框也采用 `t`。它接受 `*ui.Theme`，或给出主题的函数、信号或 memo，并跟随其变化；`nil` 沿用外围的主题。在不接收键盘输入的窗口中，它的强调色和窗口的一样淡化为 `t` 的 `InactiveAccent`（此时 `p.Theme()` 是淡化后的副本）。主题选择器可以并排预览两种外观：
+
+```go
+ui.Row().Style(s.Gap(12)).Children(func() {
+	for _, t := range []*ui.Theme{ui.LightTheme(), ui.DarkTheme()} {
+		ui.Themed(t).Style(s.Grow(1), s.Padding(16), s.Gap(8), s.Radius(8)).Children(func() {
+			ui.Text("Preview")
+			ui.Button("OK")
+		})
+	}
+})
 ```

@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -24,9 +25,10 @@ func TestContentWindowHiddenReadyToShow(t *testing.T) {
 	var w *mygo.Window
 	readyHidden := make(chan bool, 1)
 	mygo.RunOnMain(func() {
-		w = newWindow(t, mygo.WindowOptions{Width: 320, Height: 240, Hidden: true, Content: ui.View(func(c *ui.Context) {
+		w = newWindow(t, mygo.WindowOptions{Width: 320, Height: 240, Hidden: true, Content: ui.View(func() {
 			frames.Add(1)
-			c.Root().Background(ui.RGB(30, 30, 30)).Draw(func(_ *ui.Painter, r ui.Rect) {
+			setBackground(style.RGB(30, 30, 30))
+			ui.Box().Style(fill).Draw(func(_ *ui.Painter, r ui.Rect) {
 				firstWidth.CompareAndSwap(0, math.Float64bits(float64(r.W)))
 			})
 		})})
@@ -75,13 +77,13 @@ func TestContentViewRunsAfterNewWindow(t *testing.T) {
 		var w *mygo.Window
 		var frames, early atomic.Int32
 		mygo.RunOnMain(func() {
-			w = newWindow(t, mygo.WindowOptions{Title: "After NewWindow", Width: 320, Height: 240, Maximized: maximized, Content: ui.View(func(c *ui.Context) {
+			w = newWindow(t, mygo.WindowOptions{Title: "After NewWindow", Width: 320, Height: 240, Maximized: maximized, Content: ui.View(func() {
 				frames.Add(1)
 				if w == nil {
 					early.Add(1)
 					return
 				}
-				ui.Text(c, w.Title())
+				ui.Text(w.Title())
 			})})
 			if n := frames.Load(); n != 0 {
 				t.Errorf("maximized %v: %d frames built in NewWindow", maximized, n)

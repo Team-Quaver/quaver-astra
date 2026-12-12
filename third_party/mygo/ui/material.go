@@ -1,291 +1,362 @@
 package ui
 
 import (
-	"math"
-	"slices"
-
-	"github.com/egoist/mygo/internal/gpu"
-	"github.com/egoist/mygo/internal/raster"
+	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/style"
 )
+
+// Preferences are the desktop's settings that controls and materials
+// follow: macOS's Reduce Motion, Reduce Transparency and Increase
+// Contrast, and their kin elsewhere. A window reads them from the system,
+// and paints again as they change; a Tester and a Recorder take them.
+type Preferences struct {
+	// ReduceMotion asks for less motion: transitions jump to their ends.
+	ReduceMotion bool
+	// ReduceTransparency asks for opaque surfaces in place of
+	// translucent ones, as glass.
+	ReduceTransparency bool
+	// HighContrast asks for more contrast: the default themes then draw
+	// borders and secondary text stronger, and the focus ring opaque.
+	HighContrast bool
+	// Accent is the accent color the user chose, which the default themes
+	// take (Theme.WithAccent); unset where the desktop has none.
+	Accent style.Color
+	// TextScale is how many times larger than usual text should be, as
+	// Windows's and GNOME's text size settings say, 1 for usual: the
+	// default themes' FontSize is that much larger.
+	TextScale float32
+	// Pointer is how accurately the primary pointing device points, and
+	// AnyPointer the most accurate of all, as Media Queries 4's pointer
+	// and any-pointer: PointerFine for a mouse, a touchpad or a pen,
+	// PointerCoarse for a touch screen alone. A touch-first layout, with
+	// larger targets, reads Pointer.
+	Pointer, AnyPointer PointerAccuracy
+	// NoHover tells that the primary pointing device cannot hover, as a
+	// finger on a touch screen, and NoAnyHover that none can: Media
+	// Queries 4's hover: none and any-hover: none. Tooltips and what shows
+	// on hover alone want a pointer that hovers.
+	NoHover, NoAnyHover bool
+}
+
+// PointerAccuracy is how accurately a pointing device points.
+type PointerAccuracy uint8
+
+const (
+	// PointerFine is a mouse's, a touchpad's or a pen's: the default.
+	PointerFine PointerAccuracy = iota
+	// PointerCoarse is a finger's on a touch screen, which wants larger
+	// targets.
+	PointerCoarse
+	// PointerNone is that of no pointing device, as a keyboard alone.
+	PointerNone
+)
+
+// Hover reports whether the primary pointing device can hover, as Media
+// Queries 4's hover: hover.
+func (p Preferences) Hover() bool { return !p.NoHover }
+
+// AnyHover reports whether any pointing device can hover, as Media
+// Queries 4's any-hover: hover.
+func (p Preferences) AnyHover() bool { return !p.NoAnyHover }
+
+// Preferences returns the desktop's settings the window follows, as they
+// are now: a binding, memo or effect reading them runs again when they
+// change, and a material reads them as it paints (Painter.Preferences),
+// which a change of them repaints. The default themes follow them
+// (Theme.WithPreferences); a theme of the app's can too:
+//
+//	c.SetTheme(myTheme.WithPreferences(c.Preferences()))
+func (c *Context) Preferences() Preferences {
+	readWindowValue(&c.e.prefsSig)
+	return c.e.preferences()
+}
+
+// Preferences returns the desktop's settings, as Context.Preferences
+// does: a material that reduces its translucency or strengthens its
+// contrast reads them here.
+func (p *Painter) Preferences() Preferences { return p.e.preferences() }
+
+func (e *engine) preferences() Preferences {
+	pr := e.prefs
+	pr.ReduceMotion = e.reduceMotion
+	return pr
+}
+
+// MotionSetting is how much a window moves, as an app's own setting of
+// it asks (Context.SetMotion).
+type MotionSetting uint8
+
+const (
+	// MotionSystem moves as the desktop asks: less where it asks for less
+	// motion (Preferences.ReduceMotion).
+	MotionSystem MotionSetting = iota
+	// MotionReduced moves less, as where the desktop asks for less motion.
+	MotionReduced
+	// MotionFull moves fully, even where the desktop asks for less motion.
+	MotionFull
+)
+
+// SetMotion sets how much the window moves, as an app's own setting of
+// it asks: as the desktop asks (MotionSystem, as by default), less
+// (MotionReduced) or fully (MotionFull). Preferences().ReduceMotion then
+// tells what the window does, and every animation that follows it, as
+// transitions, scrolls, lists' moves, routers and Markdown's reveal, does
+// as it says. It lasts until set again; the desktop's own setting still
+// shows while it is MotionSystem.
+//
+//	ui.Current().SetMotion(app.settings.Motion) // a "Reduce motion: System, On, Off" choice
+func (c *Context) SetMotion(m MotionSetting) {
+	e := c.e
+	if e.motionSetting == m {
+		return
+	}
+	e.motionSetting = m
+	pr := e.preferences()
+	pr.ReduceMotion = e.desktopReduce
+	e.setPreferences(pr)
+}
+
+// reduce returns whether the window moves less, the desktop asking for it
+// or not.
+func (m MotionSetting) reduce(desktop bool) bool {
+	switch m {
+	case MotionReduced:
+		return true
+	case MotionFull:
+		return false
+	}
+	return desktop
+}
+
+// setPreferences follows the desktop's settings: what they change of the
+// window's looks paints again.
+func (e *engine) setPreferences(pr Preferences) {
+	e.desktopReduce = pr.ReduceMotion
+	pr.ReduceMotion = e.motionSetting.reduce(pr.ReduceMotion)
+	if pr == e.preferences() {
+		return
+	}
+	motion := e.reduceMotion != pr.ReduceMotion
+	e.reduceMotion = pr.ReduceMotion
+	pr.ReduceMotion = false
+	// A drawing reads ReduceMotion as it paints (Painter.ReduceMotion), so
+	// a change of it alone paints again too, as any change did in 0.x.
+	if motion {
+		e.markAll(dirtyPaint)
+	}
+	if pr != e.prefs {
+		e.prefs = pr
+		e.markAll(dirtyPaint)
+		e.systemTheme()
+	}
+	if motion && e.reduceChanged != nil {
+		e.reduceChanged()
+	}
+	e.changed(e.prefsSig)
+}
+
+// SetPreferences sets the desktop's settings the window follows, as a
+// change of the system's does: the default themes follow them, and the
+// next frame paints with them.
+func (t *Tester) SetPreferences(pr Preferences) {
+	e := t.e
+	e.setPreferences(pr)
+	switch {
+	case e.systemDarkSet:
+		t.SetDark(e.systemDark)
+	case e.themeSet:
+		// The view shows its own theme, and nothing recorded the
+		// system's appearance, which the view's theme does not say.
+		t.Frame()
+	default:
+		t.SetDark(e.theme.Dark)
+	}
+}
 
 // Material is what Element.Material fills an element with in place of a
 // background: a look a package paints, as the glass plugin's Liquid Glass
-// (github.com/egoist/mygo/plugins/glass).
+// (github.com/egoist/mygo/plugins/glass), commonly with Painter.Effect,
+// over what the elements under it painted.
+//
+// A material that keeps state for each element it fills, as glass that
+// grows while pressed, has a method AttachMaterial(el Element) Material,
+// which Element.Material calls, painting the material it returns.
 type Material interface {
-	// PaintMaterial paints the material over box, rounded by radii, in
-	// DIPs, under the element's border and children.
+	// PaintMaterial paints the material over box, rounded by radii (from
+	// the top-left corner clockwise), in DIPs, under the element's border
+	// and children.
 	PaintMaterial(p *Painter, box Rect, radii [4]float32)
 }
 
-// MaterialBuilder is a Material that follows the element it fills, as
-// its state: Element.Material calls BuildMaterial as the element is
-// built, and paints the material it returns.
-type nodeMaterialBuilder interface {
-	Material
-	BuildMaterial(e *node) Material
+// materialAttacher is a Material with state for each element.
+type materialAttacher interface {
+	AttachMaterial(el Element) Material
 }
 
 // Material fills the element with m in place of a background, shaped by
-// its Radius:
+// its Radius; nil paints its Background again:
 //
-//	ui.Row(c).Padding(8, 16).Radius(22).Material(glass.Glass{})
-func (e *node) Material(m Material) *node {
-	if b, ok := m.(nodeMaterialBuilder); ok {
-		m = b.BuildMaterial(e)
+//	ui.Row().Style(bar).Material(glass.Glass{})
+//
+// What the element and its children read of it paints, and lays out
+// nothing.
+func (el Element) Material(m Material) Element {
+	if id := el.node(); id != 0 {
+		el.c.e.setMaterial(id, el.attach(m))
 	}
-	e.material, e.fill = m, fillMaterial
-	return e
+	return el
 }
 
-// Theme returns the theme of the element being painted: that of the
-// Themed around it, else the window's.
-func (p *Painter) Theme() *Theme {
-	if p.theme != nil {
-		return p.theme
+// MaterialFunc fills the element with the material fn returns, as
+// Material does, and again whenever what fn read changes, as a glass's
+// tint following a signal: a change paints the element alone. The
+// materials fn returns are compared with ==: their types must be
+// comparable, as glass's are.
+func (el Element) MaterialFunc(fn func() Material) Element {
+	if id := el.node(); id != 0 {
+		e := el.c.e
+		reactive.Bind(fn, func(m Material) {
+			if el.node() != 0 {
+				e.setMaterial(id, el.attach(m))
+			}
+		})
 	}
-	return p.rt.c.theme
+	return el
 }
 
-// Preferences returns the settings of the desktop that materials follow,
-// as Context.Preferences does: a material that reduces its translucency or
-// strengthens its contrast reads them here.
-func (p *Painter) Preferences() Preferences { return p.rt.preferences() }
-
-// EffectColor returns c as a parameter of an effect: straight RGBA from 0
-// to 1, its sRGB value, and wide, its color outside the sRGB gamut in
-// extended sRGB, which the effect's Metal shader takes where e.wide tells
-// that the target keeps it (wide is the sRGB value for a color inside the
-// gamut). Like a color an element paints, it has the frame drawn in a wide
-// gamut where the window shows one.
-func (p *Painter) EffectColor(c Color) (srgb, wide [4]float32) {
-	srgb = [4]float32{float32(c.R) / 255, float32(c.G) / 255, float32(c.B) / 255, float32(c.A) / 255}
-	wide = srgb
-	if a, ok := c.wideRGBA(); ok {
-		wide = a
-		p.addWide(scene.WideColors{Color: a, Set: scene.WideColor})
+func (el Element) attach(m Material) Material {
+	if a, ok := m.(materialAttacher); ok {
+		return a.AttachMaterial(el)
 	}
-	return srgb, wide
+	return m
+}
+
+func (e *engine) setMaterial(id nodeID, m Material) {
+	if e.n(id).flags&flagRemoved != 0 {
+		return
+	}
+	x := e.ext[id]
+	if x == nil && m == nil {
+		return
+	}
+	e.x(id).material = m
+	e.mark(id, dirtyPaint)
+}
+
+// Hovered reports whether the pointer is over the element being painted,
+// or over what is inside it; Pressed whether it, or what is inside it, is
+// pressed. An element that read either paints again as it changes.
+func (p *Painter) Hovered() bool {
+	if !p.reads() {
+		return false
+	}
+	// The pointer's moves find it, as an element with OnHover.
+	n := p.e.n(p.id)
+	n.flags |= flagHovers
+	return n.state&stateHover != 0
+}
+
+// Pressed: see Hovered.
+func (p *Painter) Pressed() bool {
+	if !p.reads() {
+		return false
+	}
+	return p.e.pressed != 0 && p.e.within(p.e.pressed, p.id)
+}
+
+// Disabled reports whether the element being painted, or an element it
+// is inside, is disabled: a widget that keeps its opacity
+// (Element.DimDisabled(false)) draws its disabled look while it does. An
+// element that read it paints again as it changes.
+func (p *Painter) Disabled() bool {
+	if !p.reads() {
+		return false
+	}
+	p.e.readsDisabled = true
+	return p.e.disabledIn(p.id, 0)
+}
+
+// disabledRead paints again the elements in id that read Disabled, as
+// id's Disabled changed.
+func (e *engine) disabledRead(id nodeID) {
+	if !e.readsDisabled {
+		return
+	}
+	for c := e.n(id).first; c != 0; c = e.n(c).next {
+		if x := e.ext[c]; x != nil && x.paintStates {
+			e.mark(c, dirtyPaint)
+		}
+		e.disabledRead(c)
+	}
+}
+
+// reads notes that the element being painted reads its states.
+func (p *Painter) reads() bool {
+	if p.id == 0 || p.copying {
+		return p.id != 0
+	}
+	p.e.x(p.id).paintStates = true
+	return true
+}
+
+// statesRead paints again the elements that read the pointer's states as
+// id's change: id and, for a press, those it is inside.
+func (e *engine) statesRead(id nodeID, states uint8) {
+	for a := id; a != 0; a = e.n(a).parent {
+		if x := e.ext[a]; x != nil && x.paintStates {
+			e.mark(a, dirtyPaint)
+		}
+		if states&statePressed == 0 {
+			return
+		}
+	}
+}
+
+// RepaintNext paints the element being painted again in the next frame,
+// which it asks for: a drawing that animates calls it until it comes to
+// rest.
+func (p *Painter) RepaintNext() {
+	if p.id == 0 || p.copying {
+		return
+	}
+	e := p.e
+	e.again = append(e.again, movingRef{p.id, e.n(p.id).gen})
+}
+
+// repaintAgain marks what painted asking for the next frame
+// (RepaintNext).
+func (e *engine) repaintAgain() {
+	again := e.again
+	e.again = e.againBuf[:0]
+	for _, r := range again {
+		if e.alive(r.id, r.gen) {
+			e.mark(r.id, dirtyRedraw)
+		}
+	}
+	e.againBuf = again[:0]
 }
 
 // Effect paints the rectangle r rounded by radii, in DIPs, with an effect:
 // shaders the renderers draw it with (see scene.Effect), which only this
 // module's packages define, as the official plugins do. params are the
 // effect's own, in device pixels (Scale), and blur the standard deviation
-// of the blur of its backdrop, in device pixels, for an effect reading one.
+// of the blur of its backdrop, in device pixels, for an effect reading
+// one. What it reads of the backdrop is what painted under it in the
+// frame: the renderers draw it again where that changes.
 func (p *Painter) Effect(fx *scene.Effect, r Rect, radii [4]float32, blur float32, params [5][4]float32) {
 	if fx == nil || r.W <= 0 || r.H <= 0 {
 		return
 	}
-	p.add(scene.Op{Kind: scene.OpEffect, Rect: p.snap(r), Radii: p.radii(radii), Continuous: continuousCorners,
-		Start: int32(len(p.s.Effects)), Opacity: p.opacity})
+	enableEffects() // the copy of effects into frames reusing them
+	s := p.scale
+	p.add(scene.Op{Kind: scene.OpEffect, Rect: p.snap(r), Radii: [4]float32{radii[0] * s, radii[1] * s, radii[2] * s, radii[3] * s},
+		Continuous: continuousCorners, Start: int32(len(p.s.Effects))})
 	p.s.Effects = append(p.s.Effects, scene.EffectOp{Effect: fx, Blur: blur, Params: params})
 }
 
-// ShaderInput is what the effect of a shader of package ui/shader reads:
-// the words of its uniforms' lanes, the words a wide gamut reads in their
-// place (nil when the same), from EffectWords, and up to four images,
-// bitmaps or canvases' (nil for none).
-type ShaderInput struct {
-	Uniforms, WideUniforms []uint32
-	Images                 [4]*Bitmap
-	// Blur, for a shader reading its backdrop, is the standard deviation
-	// of the backdrop's blur, in pixels.
-	Blur float32
-}
-
-// EffectBackdrop is where the backdrop of an effect lies (Painter.
-// EffectBackdrop), as the renderers capture it: ToFrame maps a point in
-// DIPs from a corner to the frame's pixels (x' = ToFrame[0]·(x, y, 1), y'
-// = ToFrame[1]·(x, y, 1)); the texels start at Origin, in the frame's
-// pixels, each Down pixels across, W×H of them.
-type EffectBackdrop struct {
-	ToFrame [2][3]float32
-	Origin  [2]float32
-	Down    float32
-	W, H    int
-}
-
-// EffectBackdrop returns where the backdrop of an effect over r, in DIPs,
-// blurred by blur pixels, lies, its points from inset, in pixels from the
-// corner of r on the pixel grid: what the renderers read for it, the
-// same for every renderer.
-func (p *Painter) EffectBackdrop(r Rect, blur float32, inset Point) EffectBackdrop {
-	rect := p.snap(r)
-	m := p.transform.Pixels(p.scale)
-	bk := p.s.BackdropOf(m.Bounds(rect), blur, p.s.Width, p.s.Height)
-	w, h := bk.Size()
-	s := p.scale
-	// Corner, then the op's local pixels, then the frame's.
-	cx, cy := rect.X+inset.X, rect.Y+inset.Y
-	a, b, c, d, x, y := float32(1), float32(0), float32(0), float32(1), float32(0), float32(0)
-	if m.Set {
-		a, b, c, d, x, y = m.A, m.B, m.C, m.D, m.X, m.Y
-	}
-	return EffectBackdrop{
-		ToFrame: [2][3]float32{{a * s, c * s, a*cx + c*cy + x}, {b * s, d * s, b*cx + d*cy + y}},
-		Origin:  [2]float32{float32(bk.Area.Min.X), float32(bk.Area.Min.Y)},
-		Down:    float32(bk.Down),
-		W:       w, H: h,
-	}
-}
-
-// op returns the effect op of fx reading in.
-func (in *ShaderInput) op(fx *scene.Effect) scene.EffectOp {
-	op := scene.EffectOp{Effect: fx, Uniforms: in.Uniforms, WideUniforms: in.WideUniforms, Blur: in.Blur}
-	for i, b := range in.Images {
-		if b != nil {
-			op.Images[i] = b.img
-		}
-	}
-	return op
-}
-
-// EffectWords returns n words, zero, for the uniforms of an effect this
-// frame paints (ShaderInput), which last until the frame is drawn.
-func (p *Painter) EffectWords(n int) []uint32 {
-	at := len(p.s.Words)
-	p.s.Words = slices.Grow(p.s.Words, n)[:at+n]
-	w := p.s.Words[at : at+n : at+n]
-	clear(w)
-	return w
-}
-
-// ShaderEffect paints the rectangle r rounded by radius, in DIPs, with fx,
-// the effect of a shader of package ui/shader (scene.Effect.Shader),
-// reading in. Only this module's packages make such effects.
-func (p *Painter) ShaderEffect(fx *scene.Effect, r Rect, radius float32, in ShaderInput) {
-	if fx == nil || r.W <= 0 || r.H <= 0 {
-		return
-	}
-	p.add(scene.Op{Kind: scene.OpEffect, Rect: p.snap(r), Radii: p.radii([4]float32{radius, radius, radius, radius}), Continuous: continuousCorners,
-		Start: int32(len(p.s.Effects)), Opacity: p.opacity})
-	p.s.Effects = append(p.s.Effects, in.op(fx))
-}
-
-// ShaderInstances paints quads, rectangles in DIPs each rounded by
-// radius, with fx, the effect of a shader of package ui/shader reading in,
-// in one op, which the GPU's renderers draw with one instanced draw: each
-// quad as ShaderEffect paints a rectangle alone, its shader reading, for
-// quad i, stride floats of data from data[i*stride:], at most
-// scene.MaxInstanceData of them. Only this module's packages make such
-// effects.
-func (p *Painter) ShaderInstances(fx *scene.Effect, quads []Rect, data []float32, stride int, radius float32, in ShaderInput) {
-	if fx == nil || len(quads) == 0 || stride < 0 || stride > scene.MaxInstanceData || len(data) < len(quads)*stride {
-		return
-	}
-	// The renderers' code for them, which apps drawing none leave out.
-	gpu.EnableInstances()
-	raster.EnableInstances()
-	at := len(p.s.Words)
-	n := scene.InstanceHead + stride
-	words := p.EffectWords(len(quads) * n)
-	var bounds scene.Rect
-	for i, r := range quads {
-		w := words[i*n : (i+1)*n]
-		var q scene.Rect
-		if r.W > 0 && r.H > 0 {
-			q = p.snap(r)
-		}
-		for k, v := range [scene.InstanceHead]float32{q.X, q.Y, q.W, q.H, r.W, r.H} {
-			w[k] = math.Float32bits(v)
-		}
-		for k, v := range data[i*stride : (i+1)*stride] {
-			w[scene.InstanceHead+k] = math.Float32bits(v)
-		}
-		if q.Empty() {
-			continue
-		}
-		if bounds.Empty() {
-			bounds = q
-		} else {
-			x0, y0 := min(bounds.X, q.X), min(bounds.Y, q.Y)
-			x1, y1 := max(bounds.X+bounds.W, q.X+q.W), max(bounds.Y+bounds.H, q.Y+q.H)
-			bounds = scene.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
-		}
-	}
-	if bounds.Empty() {
-		p.s.Words = p.s.Words[:at]
-		return
-	}
-	p.add(scene.Op{Kind: scene.OpEffect, Rect: bounds, Radii: p.radii([4]float32{radius, radius, radius, radius}), Continuous: continuousCorners,
-		Start: int32(len(p.s.Effects)), Opacity: p.opacity})
-	op := in.op(fx)
-	op.Instances, op.InstanceWords = words, int32(n)
-	p.s.Effects = append(p.s.Effects, op)
-}
-
-// ShaderFill paints the text, paths and icons that fn paints with fx, the
-// effect of a shader of package ui/shader, in place of their colors: each
-// pixel the shader's color times the shape's coverage. box, in DIPs, is
-// the box the shader fills, whose top left corner its positions start
-// from. Glyphs of color, as emoji, keep their colors, and what fn paints
-// besides, as rectangles and images, paints as it would. fx reads in.
-// Only this module's packages make such effects.
-func (p *Painter) ShaderFill(fx *scene.Effect, box Rect, in ShaderInput, fn func()) {
-	if fx == nil || fn == nil {
-		return
-	}
-	// Grayscale masks, which a shader's color can fill: no subpixel ones.
-	savedOpaque := p.opaque
-	p.opaque = false
-	start := len(p.s.Ops)
-	fn()
-	p.opaque = savedOpaque
-	origin := p.snap(box)
-	at := p.transform.Pixels(p.scale)
-	// The ops fn added, each of glyphs becoming the effect's, followed by
-	// one of its glyphs of color, if any.
-	tail := append([]scene.Op(nil), p.s.Ops[start:]...)
-	p.s.Ops = p.s.Ops[:start]
-	for _, op := range tail {
-		if op.Kind != scene.OpGlyphs || op.End <= op.Start {
-			p.s.Ops = append(p.s.Ops, op)
-			continue
-		}
-		masks := int32(len(p.s.Glyphs))
-		var bounds scene.Rect
-		for _, g := range p.s.Glyphs[op.Start:op.End] {
-			if g.Colored {
-				continue
-			}
-			p.s.Glyphs = append(p.s.Glyphs, g)
-			gb := scene.Rect{X: float32(math.Floor(float64(g.X))), Y: float32(math.Floor(float64(g.Y))), W: g.W + 1, H: g.H + 1}
-			if masks == int32(len(p.s.Glyphs))-1 {
-				bounds = gb
-			} else {
-				x0, y0 := min(bounds.X, gb.X), min(bounds.Y, gb.Y)
-				x1, y1 := max(bounds.X+bounds.W, gb.X+gb.W), max(bounds.Y+bounds.H, gb.Y+gb.H)
-				bounds = scene.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
-			}
-		}
-		end := int32(len(p.s.Glyphs))
-		if end == masks {
-			p.s.Ops = append(p.s.Ops, op) // color only
-			continue
-		}
-		// The box's corner, where the op's geometry lies.
-		ox, oy := origin.X, origin.Y
-		if op.Transform != at {
-			if inv, ok := op.Transform.Inverse(); ok {
-				ox, oy = inv.Point(at.Point(ox, oy))
-			}
-		}
-		p.s.Ops = append(p.s.Ops, scene.Op{Kind: scene.OpEffect, Rect: bounds, Transform: op.Transform,
-			Start: int32(len(p.s.Effects)), Opacity: p.opacity})
-		fop := in.op(fx)
-		fop.Glyphs, fop.Origin = [2]int32{masks, end}, [2]float32{ox, oy}
-		p.s.Effects = append(p.s.Effects, fop)
-		if end-masks < op.End-op.Start {
-			c := op
-			c.Start = int32(len(p.s.Glyphs))
-			for _, g := range p.s.Glyphs[op.Start:op.End] {
-				if g.Colored {
-					p.s.Glyphs = append(p.s.Glyphs, g)
-				}
-			}
-			c.End = int32(len(p.s.Glyphs))
-			p.s.Ops = append(p.s.Ops, c)
-		}
-	}
+// FillRadii paints r in c, each corner rounded by its radius, from the
+// top-left clockwise.
+func (p *Painter) FillRadii(r Rect, radii [4]float32, c style.Color) {
+	p.fillRadii(r, p.pixelRadii(radii), p.e.theme.Resolve(c), 0, style.Color{})
 }

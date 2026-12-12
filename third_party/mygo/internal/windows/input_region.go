@@ -65,6 +65,10 @@ func (w *window) SetIgnoreMouseEvents(v bool) {
 	w.ignoreMouse, w.through = v, v
 	w.setExStyle(wsExTransparent, v)
 	w.updateLayered()
+	if inputRegionShown != nil {
+		shown, _, _ := procIsWindowVisible.Call(w.hwnd)
+		inputRegionShown(w, shown != 0)
+	}
 	if checkInputRegion != nil {
 		checkInputRegion(w) // false gives the region back the mouse
 	}
@@ -84,10 +88,17 @@ func (w *window) SetInputRegion(region []platform.Rect) {
 }
 
 // pollCursor asks where the cursor is while a window with an input region
-// shows, and stops asking otherwise.
+// is shown, unminimized, and accepting mouse events, and stops asking otherwise.
 func (w *window) pollCursor(shown bool) {
-	if w.inputRegion != nil && shown {
+	iconic, _, _ := procIsIconic.Call(w.hwnd)
+	want := !w.closed && !w.ignoreMouse && w.inputRegion != nil && shown && iconic == 0
+	if want == w.regionPolling {
+		return
+	}
+	w.regionPolling = want
+	if want {
 		procSetTimer.Call(w.hwnd, timerInputRegion, inputRegionPoll, 0)
+		w.followCursor()
 	} else {
 		procKillTimer.Call(w.hwnd, timerInputRegion)
 	}

@@ -1,36 +1,53 @@
 # 渲染
 
-MyGo 在 macOS 上使用 Metal，在 Windows 上使用 Direct3D 11（没有可用的 GPU 驱动时使用 Windows 自带的软件渲染器 WARP），在 Linux 上通过 GTK 的 GtkGLArea 使用 OpenGL，在[浏览器](browsers.md)中使用 WebGL 2，并复用 Linux 的着色器。着色器根据与边缘的距离绘制圆角矩形、边框、渐变和阴影，因此在任意尺寸和缩放比例下都能保持清晰；文本使用字形图集，且只上传变化的部分。
+MyGo 在 GPU 上绘制：macOS 和 iOS 上用 Metal，Windows 上用 Direct3D 11（没有可用的 GPU 驱动时用 Windows 的软件渲染器 WARP），Linux 上用 Vulkan，Android 上用 OpenGL，[浏览器](browsers.md)中用 WebGL 2，使用与 Android 相同的着色器。圆角矩形、边框、渐变和阴影在着色器中根据到边缘的距离解析计算，因此在任何缩放下都保持清晰；文本从字形图集渲染，只上传新的字形。
 
-有 GPU 时，每一帧都在 GPU 上绘制。Linux 的首个原生 UI 窗口会加载 OpenGL：Mesa 驱动会常驻约 50 MB 内存，约等于一个小应用其余部分的占用。在 OpenGL 无法使用 GPU 的环境中，例如某些虚拟机或 WSL，Linux 会改用 CPU 渲染器（WSL 可用 `GALLIUM_DRIVER=d3d12` 让 Mesa 使用 GPU）。在高密度显示器上，多核绘制一个完整的大窗口约需 1 毫秒；通常发生变化的局部内容（如指针下的按钮）只需不到 0.1 毫秒，因为只会重绘该区域，并仅将该区域提交给合成器。设置 `MYGO_GPU=0` 可在所有平台上使用 CPU 渲染器，便于对比；Linux 上设置 `MYGO_GPU=1` 则强制使用 OpenGL，即使它实际运行在 CPU 上。
+## GPU 和 CPU 渲染器
 
-设置 `MYGO_FRAME_STATS=1` 可记录耗时超过 8 毫秒的帧，也可用 `MYGO_FRAME_STATS=4` 等值指定其他毫秒阈值（`all` 记录每一帧）。每行日志包含构建（含构建轮次）、布局、绘制和呈现的耗时，绘制位置是 GPU 还是内存（窗口没有 GPU 渲染器时），期间整个进程的内存分配量和文本排版次数，以及是否发生垃圾回收、goroutine 协助标记的耗时：
+只要可用，每个窗口都在 GPU 上绘制。在 Linux 上，第一个原生 UI 窗口会在另一个线程上加载 Vulkan 的驱动（Mesa 大约占用 50 MB 常驻内存），因此窗口无需等待即可显示；它把帧作为 DMA-BUF 交给 GTK，GTK 合成它们，或由合成器直接显示，无需复制。在 Vulkan 没有 GPU 设备的环境中，如没有 GPU 的虚拟机或 WSL，Linux 用 CPU 渲染器（`internal/raster`）绘制：它在多个核心上只重绘受损区域，并把这些脏矩形交给合成器；此时从不使用 Mesa 在 CPU 上运行 Vulkan 的 lavapipe，因为它比 CPU 渲染器慢。
+
+环境变量：
+
+- `MYGO_GPU=0` 在所有平台上强制使用 CPU 渲染器。
+- `MYGO_GPU=1` 在 Linux 上即使是软件驱动（lavapipe）也使用 Vulkan。
+- `MYGO_GPU_DEVICE` 在 Linux 上从多个 GPU 中选择一个，按它在 Vulkan 中的序号或名称的一部分；否则集成 GPU 优先于独立 GPU。
+
+## 局部更新和空闲窗口
+
+每一帧构建一个保留的 `scene.Scene`：干净的子树复制它之前的操作（`Reused`），按整设备像素移动的子树复制并平移它的操作（`Moved`），`scene.Differ` 计算受损矩形，让 GPU 和 CPU 渲染器都只重绘变化的部分。
+
+只有某些事情把窗口标脏时，它才绘制一帧：用户输入、信号更新、`Context.Post`、`Context.After`、进行中的过渡或 `Painter.AnimationFrame`。空闲的窗口什么都不绘制。
+
+在 macOS 上播放动画时，窗口保留三个 drawable，使 120 Hz 显示器不会因等待缓冲区而卡顿（动画期间每像素大约 4 字节，空闲时释放）。
+
+要查看每帧的工作（绘制、复用、移动、塑形的节点数以及运行的绑定数），打开[检查器](inspector.md#性能与问题)的 **Performance** 标签页，或在测试中读取 `Tester.Stats()`。
+
+设置 `MYGO_FRAME_STATS=1` 可记录每个耗时超过 8 ms 的帧，`MYGO_FRAME_STATS=4` 则以毫秒为单位设置另一个阈值（`all` 记录每一帧）。每一行说明该帧的动画（帧循环、过渡和重新绘制的绘图）、布局、绘制和呈现各花了多久，测量、布局、塑形、绘制、复用和移动了多少节点，是在 GPU 上绘制（附带 GPU 渲染器的批次）还是在 CPU 上绘制，自上一帧以来运行了多少绑定，进程在此期间分配了什么、排版了多少文本，以及垃圾回收器是否运行：
 
 ```
-mygo: frame 412 took 17.3 ms: build 3.1 (2 passes), layout 1.2, paint 0.8, present 11.5 (drawn on the GPU), other 0.7; meanwhile the process made about 2312 allocations, 171.0 KB, 12 text layouts; GC: 1 cycles ended, 4.1 ms of assists
+mygo: frame 412 took 17.3 ms: animation 0.2, layout 1.2 (3 measured, 2 arranged, 1 shaped), paint 0.8 (4 painted, 12 reused, 0 moved), present 14.4 (drawn on the GPU: …), other 0.7; 2 bindings ran since the frame before; meanwhile the process made 2312 allocations, 171.0 KB, 1 text layouts; GC: 1 cycles ended
 ```
 
-内存分配和垃圾回收统计覆盖整个进程，包括其他 goroutine，并沿用 `runtime/metrics` 按 span 统计的方式，因此分配较少时读数可能偏低。未设置该变量时，不会进行帧测量。连续帧会等待显示器的下一次刷新，呈现操作也可能等待刷新；要测量最高帧率，可同时设置 `MYGO_UNCAPPED=1`（[帧节奏](#帧节奏)）。
+分配和回收器统计的是整个进程，包括其他 goroutine。读取它们会让程序短暂地全部停下，只有在设置了该变量时测量的帧才会这样做；未设置时，帧不做任何测量。相继的帧会等待显示器的下一次刷新，呈现也可能等待它；要看帧最快能多快到来，同时设置 `MYGO_UNCAPPED=1`（[帧节奏](#帧节奏)）。
 
-MyGo 只在有东西变化时绘制一帧：输入、`Invalidate`、`After`，或会移动的动画。空闲窗口不绘制任何东西，在最后一帧之后两秒，它会释放内存中绘制的帧。
+## 无窗口渲染和视频渲染
 
-macOS 上播放动画的窗口会为显示输出保留三个帧缓冲区，而不是交替使用两个：在 120 Hz 显示器上，系统经常会同时占用两个缓冲区，导致绘制等待可用缓冲区，部分帧因而无法绘制。额外的第三个缓冲区会保留到窗口空闲，按窗口每像素约占 4 字节（使用超出 sRGB 的颜色时为 8 字节）。
+- `ui.Render(view, width, height, scale)` 挂载一个视图，在 CPU 上渲染一帧，并返回 `*image.RGBA`。
+- `ui.NewRecorder(view, ui.RecorderOptions{...})` 在明确的时间戳上逐帧驱动保留式视图，用于在屏幕外以 GPU 或 CPU 编码视频（`plugins/render` 使用它）。Recorder 与窗口共享信号图：当 `ui` 包的窗口显示时，在其他 goroutine 上的 Recorder 会在主线程上构建它的帧，与窗口的帧轮流进行，再由调用者在自己所在的地方绘制。
 
 ## 帧节奏
 
-连续帧（如动画）按显示器刷新节奏绘制。只要每帧耗时小于刷新间隔，无论场景负载高低，都显示为刷新率对应的帧率，例如 120 Hz 显示器上均为每秒 120 帧。设置 `MYGO_UNCAPPED=1` 可不等待刷新就呈现帧，用于测量场景在一个刷新周期内还剩多少性能余量、比较不同负载下的两个构建，或满足手写笔迹、远程桌面和游戏等低延迟需求。只要仍有动画或帧请求，下一帧就会在上一帧呈现后立即开始；内容不变的窗口仍然不绘制。同时设置 `MYGO_FRAME_STATS` 时，MyGo 会记录每秒帧数，并为每条帧日志标注 uncapped：
+连续的帧，如过渡或 `Painter.AnimationFrame`，按显示器的刷新率控制节奏（例如在 120 Hz 显示器上为 120 fps）。设置 `MYGO_UNCAPPED=1` 可在不等待显示同步的情况下呈现帧，用于测量帧的余量或尽量降低延迟。不限帧率时，只有在有内容播放动画或请求帧时才绘制；空闲窗口仍然什么都不绘制。同时设置 `MYGO_FRAME_STATS` 时，MyGo 会记录每秒到来多少帧，且记录的每一帧都注明 uncapped：
 
 ```
 mygo: 2481 frames a second, uncapped: 0.40 ms a frame
 ```
 
-默认仍同步刷新节奏：不限帧率会尽可能占用 CPU 和 GPU，还可能出现画面撕裂，通常不适合普通应用。各平台行为如下：
-
-| 平台 | Uncapped |
+| 平台 | 不限帧率（`MYGO_UNCAPPED=1`） |
 |---|---|
-| Windows | 在系统允许时，交换链允许撕裂（`DXGI_FEATURE_PRESENT_ALLOW_TEARING`），每一帧都以同步间隔 0 呈现，既不等交换链的帧延迟对象，也不等 DWM 的下一次合成。只有当窗口占据整个显示器时，帧才会出现撕裂，如覆盖屏幕的无边框窗口；在其他地方，DWM 仍会在每次刷新时显示最新的帧。不允许撕裂时，帧仍会立即呈现，新帧会取代 DWM 尚未显示的那一帧。位于材质（DirectComposition）之上的窗口没有撕裂。窗口改变大小时，从开始到上次改变后半秒的那一帧为止，帧都按节奏呈现，如同没有 `MYGO_UNCAPPED`，并记录 `paced while resizing`：uncapped 的帧在 DWM 调整窗口大小时排队，使一次呈现停顿数秒。新尺寸的帧最多等待 DWM 两次刷新来显示，此后每一帧都用 `DXGI_PRESENT_DO_NOT_WAIT` 呈现：Present 无法在一次刷新内接受的帧，在下次合成后呈现，或让位给下一帧，同时窗口继续处理自己的消息，这样任何帧都不会长时间等待 DWM。100 毫秒后仍未被接受的帧会不带该标志呈现，在另一个线程上等待 DXGI，同时窗口继续处理消息，它完成后下一帧再绘制。此后，帧保持按节奏，使用 `DXGI_PRESENT_DO_NOT_WAIT`，直到调整大小稳定后 DXGI 立即接受一帧；缓冲区的调整大小（无论为了稳定还是增长）也在另一个线程上进行：除非有一次调用等待它，否则 DXGI 不会再以该标志接受帧，而在主线程上进行这样一次调用会让一帧卡住约一秒。这样一次调用等待期间到来的帧会被推迟，窗口显示最后一帧。Present 拒绝的帧记录 `Present still drawing N times`，等待时记录 `presenting once DXGI can`；被推迟的帧记录 `put off while Present waits on another thread`（或 `ResizeBuffers`），它之后的帧记录 `after Present waited on another thread`，调整大小稳定后按节奏的帧记录 `paced until DXGI takes a frame at once`。 |
-| macOS | 不再由显示链接控制帧节奏：事件循环处理完新输入后，在下一轮开始绘制，将帧提交到关闭了 `displaySyncEnabled` 的 `CAMetalLayer`。窗口服务器仍在每次刷新时合成窗口，显示最新帧，不会撕裂。超过显示器刷新率的帧仍会绘制并计入测量，但不会全部显示。 |
-| Linux | GTK 帧时钟在上一帧绘制完毕后立即开始下一帧。X11 上窗口的 GLX 交换间隔设为 0（Wayland 上 GTK 的 EGL 交换间隔原本就是 0）。如果合成器也会控制窗口的帧节奏，这部分限制仍然有效：X11 下包括发送 `_NET_WM_FRAME_TIMINGS` 的合成器，Wayland 下包括内存绘制帧的帧回调。 |
-| 浏览器 | 忽略此设置：帧节奏由 `requestAnimationFrame` 控制，无法提前呈现。 |
+| Windows | 在支持的情况下允许交换链撕裂（`DXGI_FEATURE_PRESENT_ALLOW_TEARING`），并以同步间隔 0 呈现（窗口调整大小期间回退到按节奏呈现，以免 DWM 卡住）。 |
+| macOS | 关闭 `CAMetalLayer.displaySyncEnabled`，并在下一轮运行循环中安排下一帧；窗口服务器仍每次刷新合成一次，不会撕裂。 |
+| Linux | 忽略：GTK 4 的帧时钟按合成器的节奏绘制帧。 |
+| 浏览器 | 忽略：`requestAnimationFrame` 始终按显示器控制节奏。 |
 
-游戏在不限帧率时仍保持固定的逻辑更新频率：无论绘制多少帧，[`game.View`](../plugins/game.md) 都按实际经过的时间，每秒运行 `Update` 60 次，`Draw` 则根据当前帧在下一个逻辑步长内的进度绘制。
+在 [`plugins/game`](../plugins/game.md) 中，`game.View` 的固定模拟步长与显示器帧率或不限的帧率无关。

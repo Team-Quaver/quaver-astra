@@ -3,19 +3,23 @@ package glass
 import (
 	"fmt"
 	"math"
+	"slices"
+	"sync"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
 
-// Group is a row of elements on one pane of glass, whose corners merge
-// while they are close, as macOS's NSGlassEffectContainerView draws them:
+// Group is the glass of a row of elements on one pane, whose corners
+// merge while they are close, as macOS's NSGlassEffectContainerView
+// draws them. NewGroup makes the row; its Pane puts an element of it on
+// the glass:
 //
-//	g := glass.NewGroup(c)
-//	g.Radius = 22
-//	g.Gap(6).Children(func() {
-//		g.Pane(ui.Box(c).Padding(8, 16).Center().Children(func() { ui.Text(c, "Cut") }))
-//		g.Pane(ui.Box(c).Padding(8, 16).Center().Children(func() { ui.Text(c, "Copy") }))
+//	g := glass.NewGroup(glass.Group{Radius: 22})
+//	g.Style(s.Gap(6)).Children(func() {
+//		g.Pane(ui.Box().Style(cut).Children(func() { ui.Text("Cut") }))
+//		g.Pane(ui.Box().Style(cut).Children(func() { ui.Text("Copy") }))
 //	})
 //
 // The elements are an ordinary row's; the glass is painted behind them,
@@ -23,66 +27,82 @@ import (
 // instead of showing two panes. The elements keep their own backgrounds,
 // borders and hit areas.
 type Group struct {
-	ui.Element
 	// Style is the group's material, as Glass's.
 	Style Style
 	// Tint colors the glass, as Glass's.
-	Tint ui.Color
+	Tint style.Color
 	// Clarity makes large groups clearer, as Glass's.
 	Clarity float32
 	// Radius is the corners of each element's pane, in DIPs.
 	Radius float32
-	// Merge is how smoothly panes blend into one surface, in DIPs: 24 by
-	// default, which bridges panes up to about 12 DIPs apart; 0 keeps
-	// them apart.
+	// Merge is how smoothly panes blend into one surface, in DIPs: 0 is
+	// 24, which bridges panes up to about 12 DIPs apart; a negative Merge
+	// keeps them apart.
 	Merge float32
-	// panes are the elements whose boxes the glass covers.
+}
+
+// GroupElement is the row of a Group (NewGroup), whose Pane puts its
+// elements on the glass.
+type GroupElement struct {
+	ui.Element
+	m *groupMaterial
+}
+
+// NewGroup returns a row, laid out left to right, whose material paints
+// g's glass behind the elements its Pane puts on it. A row of up to 8
+// panes: the glass leaves out those after them.
+func NewGroup(g Group) *GroupElement {
+	m := &groupMaterial{g: g}
+	el := ui.Row().Material(m)
+	m.row = el
+	return &GroupElement{Element: el, m: m}
+}
+
+// Pane puts el, an element inside the group's row, on the group's glass,
+// and returns it. It paints the row again as el lays out anew, and leaves
+// the glass as el goes.
+func (g *GroupElement) Pane(el ui.Element) ui.Element {
+	g.m.panes = append(g.m.panes, el)
+	g.Element.Repaint()
+	return el
+}
+
+// groupMaterial paints a group's glass behind its panes.
+type groupMaterial struct {
+	g     Group
+	row   ui.Element
 	panes []ui.Element
-}
-
-// NewGroup returns an empty Group, a row, whose Material paints the glass
-// behind the elements its Pane adds.
-func NewGroup(c *ui.Context) *Group {
-	g := &Group{Element: ui.Row(c), Merge: 24}
-	g.Element.Material(g)
-	return g
-}
-
-// Pane adds e to the group's glass, and returns it.
-func (g *Group) Pane(e ui.Element) ui.Element {
-	g.panes = append(g.panes, e)
-	return e
+	rects []ui.Rect
 }
 
 // PaintMaterial paints the group's glass over the union of its panes.
-func (g *Group) PaintMaterial(p *ui.Painter, box ui.Rect, _ [4]float32) {
-	if box.W <= 0 || box.H <= 0 || len(g.panes) == 0 {
+func (m *groupMaterial) PaintMaterial(p *ui.Painter, box ui.Rect, _ [4]float32) {
+	g := m.g
+	m.panes = slices.DeleteFunc(m.panes, func(el ui.Element) bool { return !el.Valid() })
+	if box.W <= 0 || box.H <= 0 || len(m.panes) == 0 {
 		return
 	}
-	rects := make([]ui.Rect, 0, len(g.panes))
+	// Where the row is now, which its box is, and its panes within it.
+	at := m.row.Bounds()
+	rects := m.rects[:0]
 	minSide := float32(math.MaxFloat32)
-	for i := range g.panes {
-		b := g.panes[i].LayoutBounds()
+	for _, el := range m.panes {
+		b := el.Bounds()
 		if b.W <= 0 || b.H <= 0 {
 			continue
 		}
-		b = ui.Rect{X: b.X - box.X, Y: b.Y - box.Y, W: b.W, H: b.H}
+		b = ui.Rect{X: b.X - at.X, Y: b.Y - at.Y, W: b.W, H: b.H}
 		rects = append(rects, b)
 		minSide = min(minSide, b.W, b.H)
 	}
+	m.rects = rects
 	if len(rects) == 0 {
 		return
 	}
 	if p.Preferences().ReduceTransparency {
-		c := p.Theme().Surface
-		if g.Style == Clear {
-			c = p.Theme().Background
-		}
-		if g.Tint.A > 0 {
-			c = c.Mix(g.Tint, float32(g.Tint.A)/255*0.88)
-		}
 		for _, r := range rects {
-			p.FillRadii(r, [4]float32{g.Radius, g.Radius, g.Radius, g.Radius}, c)
+			paintOpaque(p, ui.Rect{X: box.X + r.X, Y: box.Y + r.Y, W: r.W, H: r.H},
+				[4]float32{g.Radius, g.Radius, g.Radius, g.Radius}, Glass{Style: g.Style, Tint: g.Tint})
 		}
 		return
 	}
@@ -91,11 +111,15 @@ func (g *Group) PaintMaterial(p *ui.Painter, box ui.Rect, _ [4]float32) {
 		mat.rim = min(mat.rim+0.15, 1)
 		mat.rimWidth = max(mat.rimWidth, 1.5)
 	}
-	tint := [4]float32{0, 0, 0, 0}
-	if g.Tint.A > 0 {
-		tint = [4]float32{float32(g.Tint.R) / 255, float32(g.Tint.G) / 255, float32(g.Tint.B) / 255, float32(g.Tint.A) / 255 * 0.88}
+	var tint [4]float32
+	if t := p.Theme().Resolve(g.Tint); t.A > 0 {
+		tint = [4]float32{float32(t.R) / 255, float32(t.G) / 255, float32(t.B) / 255, float32(t.A) / 255 * 0.88}
 	}
-	groupShader.Draw(p, box, shader.Options{
+	merge := g.Merge
+	if merge == 0 {
+		merge = 24
+	}
+	groupShader().Draw(p, box, shader.Options{
 		Uniforms: map[string]any{
 			"Count":      len(rects),
 			"Rects":      groupRects(rects),
@@ -108,7 +132,7 @@ func (g *Group) PaintMaterial(p *ui.Painter, box ui.Rect, _ [4]float32) {
 			"High":       mat.high,
 			"Curve":      mat.curve,
 			"Saturation": mat.saturation,
-			"Merge":      g.Merge,
+			"Merge":      max(merge, 0),
 			"Tint":       tint[:],
 			"Light":      []float32{float32(math.Cos(float64(mat.light))), float32(math.Sin(float64(mat.light)))},
 		},
@@ -117,8 +141,8 @@ func (g *Group) PaintMaterial(p *ui.Painter, box ui.Rect, _ [4]float32) {
 }
 
 // String describes the group, as the inspector shows it.
-func (g *Group) String() string {
-	return fmt.Sprintf("glass group(%d)", len(g.panes))
+func (m *groupMaterial) String() string {
+	return fmt.Sprintf("glass group(%d)", len(m.panes))
 }
 
 // groupRects lays out up to maxGroupPanes rects for the shader, in DIPs.
@@ -147,8 +171,15 @@ func groupRadii(n int, radius float32) []float32 {
 const maxGroupPanes = 8
 
 // groupShader draws the union of the panes: one bezel around the whole
-// surface, as the panes merge.
-var groupShader = shader.MustCompile(`package main
+// surface, as the panes merge. It compiles the first time a group draws,
+// not as the package initializes: compiling starts making its Metal
+// library, so a process that links the plugin and never draws a group
+// (one without windows) would make a Metal device for nothing.
+var groupShader = sync.OnceValue(func() *shader.Shader {
+	return shader.MustCompile(groupSource)
+})
+
+const groupSource = `package main
 
 var Count int
 var Rects [32]float
@@ -250,4 +281,4 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	}
 	return vec4(c.x*a, c.y*a, c.z*a, a)
 }
-`)
+`

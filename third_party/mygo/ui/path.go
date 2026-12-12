@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/binary"
 	"hash/maphash"
+	"log"
 	"math"
 	"slices"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/internal/vec"
+	"github.com/egoist/mygo/style"
 )
 
 // Path is a vector shape, in DIPs, for Painter.FillPath and StrokePath:
@@ -145,7 +147,7 @@ func (p *Path) Join(j LineJoin) *Path {
 // default, which bevels corners sharper than about 29 degrees, and at
 // least 1.
 func (p *Path) MiterLimit(limit float32) *Path {
-	finiteMotion("miter limit", float64(limit))
+	finitePath("miter limit", float64(limit))
 	p.miter = max(limit, 1)
 	return p
 }
@@ -160,11 +162,11 @@ func (p *Path) MiterLimit(limit float32) *Path {
 // lengths, a negative one, or lengths that add up to none stroke the path
 // whole. As Trim trims the path, its dashes stay where they are on it.
 func (p *Path) Dash(offset float32, lengths ...float32) *Path {
-	finiteMotion("dash", float64(offset))
+	finitePath("dash", float64(offset))
 	p.dash, p.dashOffset = p.dash[:0], offset
 	var total float32
 	for _, l := range lengths {
-		finiteMotion("dash", float64(l))
+		finitePath("dash", float64(l))
 		if l < 0 {
 			p.dash = p.dash[:0]
 			return p
@@ -255,7 +257,7 @@ func (f *flatPath) inside(winding int) bool {
 // stroke trimmed shorter than its width fades with its length, rather than
 // its round or square caps showing a dot that comes or goes at once.
 func (p *Path) Trim(from, to float32) *Path {
-	finiteMotion("trim", float64(from), float64(to))
+	finitePath("trim", float64(from), float64(to))
 	p.trim, p.trimmed = [2]float32{max(0, min(from, 1)), max(0, min(to, 1))}, true
 	return p
 }
@@ -480,10 +482,10 @@ func dist(a, b [2]float32) float32 {
 
 var pathSeed = maphash.MakeSeed()
 
-// paths holds what the engine reuses to paint paths, frame after frame:
+// pathState is what an engine reuses to paint paths, frame after frame:
 // the flattened path, the job of drawing its mask, and the rasterizer
-// and pixels that draw it.
-type paths struct {
+// and pixels that draw it. Apps that paint no path never make one.
+type pathState struct {
 	flat   flatPath
 	job    pathJob
 	raster vec.Rasterizer
@@ -494,17 +496,22 @@ type paths struct {
 	reached []bool
 	cross   []pathCrossing
 	// crowded is the last paint (engine.paints) that draws as tiles the
-	// paths larger than a tile whose masks the atlas would hold: it
-	// could not hold a path's mask lately (pathCrowdedPaints).
-	crowded uint64
-	// large holds the keys of whole masks and tiles of large paths drawn
-	// this frame, including earlier recovery paints. Both must go when
-	// crowded: lasting and transient shelves pack separately.
-	large []uint64
-	// switching records a transition to crowded mode in this frame.
-	// Already-tiled frames keep their cached tiles so MakeRoom can pack
-	// them together instead of allocating them again in drawing order.
-	switching bool
+	// paths larger than a tile whose masks the atlas would hold: it could
+	// not hold a path's mask lately (pathCrowdedPaints). large holds the
+	// keys of the whole masks and tiles of large paths the frame drew,
+	// in its earlier paints too, which go as the atlas makes room once it
+	// is crowded; painted is the paint they are of, and switching tells
+	// that the frame turned crowded.
+	crowded, painted uint64
+	large            []uint64
+	switching        bool
+	// told tells that a path not drawn was logged (lost).
+	told bool
+	// clips are the masks of clips and of masks' layers made lately
+	// (Painter.ClipPath, Element.Mask), by their shapes; maskScene is
+	// where masks' layers are drawn.
+	clips     map[uint64]*pathClip
+	maskScene *scene.Scene
 	// What draws the paths the atlas has no room for on the CPU (see
 	// pathSpill).
 	spill pathSpills
@@ -512,6 +519,50 @@ type paths struct {
 	// whether its job's mask was just rasterized into pix (rasterizeJob).
 	cur        spillPath
 	rasterized bool
+}
+
+// lastRoom readies the last paint of a frame the atlas had no room for:
+// what found none may be a tile, an icon or a glyph, not a path's whole
+// mask, and the paths larger than a tile then draw as tiles too, and
+// their masks go as the atlas makes room.
+func (ps *pathState) lastRoom(e *engine) {
+	// What of the paths still finds no room in the last paint draws on
+	// the CPU (pathSpill).
+	ps.spill.last = true
+	if e.text.GlyphsLeftOut() {
+		// Paths painted before text can keep the atlas so full that the
+		// glyphs after them find no room in any paint, frame after frame.
+		// A path's mask can draw on the CPU; a glyph cannot: in the last
+		// paint, and the paints after it, large paths draw there at once,
+		// and the room their masks took goes to the text.
+		ps.spill.yield = e.paints + pathCrowdedPaints
+		e.text.Unkeep(ps.large)
+	}
+	switching := ps.painted == e.paints && ps.switching || ps.crowded < e.paints
+	if switching && ps.painted == e.paints && len(ps.large) > 0 && e.text.MaskFull() {
+		ps.switching = true
+		ps.crowded = e.paints + pathCrowdedPaints
+		// Cached tiles can strand room in lasting shelves that new tiles
+		// cannot use: they go when the paths turn to tiles, but keep
+		// their packing once paths already draw as tiles.
+		e.text.Unkeep(ps.large)
+	}
+}
+
+// lost logs, once, that a path was not drawn, and why.
+func (ps *pathState) lost(why string) {
+	if !ps.told {
+		ps.told = true
+		log.Print("mygo: a path was not drawn: " + why)
+	}
+}
+
+// paths returns the engine's path state, made on first use.
+func (e *engine) pathState() *pathState {
+	if e.paths == nil {
+		e.paths = &pathState{}
+	}
+	return e.paths
 }
 
 // pathJob is the mask drawPath asks the text system for, which draws it
@@ -522,8 +573,9 @@ type pathJob struct {
 	hw     float32 // half the stroke's width; 0 fills
 	x0, y0 float32
 	// full draws a mask covered whole, as a tile inside a filled path.
-	full      bool
-	rasterize func() (w, h int, pix []byte)
+	full  bool
+	ps    *pathState
+	atlas *scene.Atlas
 }
 
 // A path's mask is a bitmap in the mask atlas, which is at most
@@ -543,10 +595,10 @@ var (
 // takes a shelf of the atlas of its own, mostly empty for a long thin
 // stroke, and a few of them, as wires redrawn every frame, can leave no
 // room for the rest of the frame's paths. Tiles pack eight to a row of
-// the largest atlas and skip what the path does not reach, so the frame
-// painted again holds them; on the pixel grid they draw the same pixels.
-// After those paints, paths try one mask again, which draws faster and
-// shows no line between tiles under a transform.
+// the largest atlas and skip what the path does not reach or what does
+// not show, so the frame painted again holds them; on the pixel grid they
+// draw the same pixels. After those paints, paths try one mask again,
+// which draws faster and shows no line between tiles under a transform.
 const pathCrowdedPaints = 120
 
 // pathSpanMax is the largest width and height of a path's mask, in device
@@ -561,19 +613,19 @@ type pathCrossing struct {
 	dir int
 }
 
-// drawPath paints a flattened path with c, from a mask cached by the shape:
-// filled by its rule, or with width > 0 stroked that many pixels
-// wide with its caps, joins and dashes.
-func (p *Painter) drawPath(f *flatPath, width float32, c Color, g *LinearGradient) {
-	p.drawPathPaint(f, width, c, g, nil)
-}
-
-// drawPathPaint is drawPath in a linear gradient (g) or a conic one (cg).
-func (p *Painter) drawPathPaint(f *flatPath, width float32, c Color, g *LinearGradient, cg *ConicGradient) {
+// drawPath paints a flattened path in c, from a mask cached by its shape:
+// filled by its rule, or with width > 0 stroked that many pixels wide
+// with its caps, joins and dashes.
+func (p *Painter) drawPath(f *flatPath, width float32, c style.Color) {
 	if f.polys() == 0 {
 		return
 	}
+	c = p.e.theme.Resolve(c)
+	if c.A == 0 || p.opacity <= 0 {
+		return
+	}
 	hw := max(width, 0) / 2
+	ps := p.e.pathState()
 	minX, minY := float32(math.MaxFloat32), float32(math.MaxFloat32)
 	maxX, maxY := float32(-math.MaxFloat32), float32(-math.MaxFloat32)
 	for _, pt := range f.pts {
@@ -590,7 +642,7 @@ func (p *Painter) drawPathPaint(f *flatPath, width float32, c Color, g *LinearGr
 	}
 	x0, y0, _, _, ok := bounds(hw)
 	if !ok {
-		p.rt.pathLost("it is wider or taller than float32 can place its points in (pathSpanMax)")
+		ps.lost("it is wider or taller than float32 can place its points in (pathSpanMax)")
 		return
 	}
 	// The key covers the shape relative to the pixel grid, in quarters of
@@ -609,7 +661,7 @@ func (p *Painter) drawPathPaint(f *flatPath, width float32, c Color, g *LinearGr
 	// show that the mask draws.
 	x0, y0, w, h, ok := bounds(f.reach(hw))
 	if !ok {
-		p.rt.pathLost("it is wider or taller than float32 can place its points in (pathSpanMax)")
+		ps.lost("it is wider or taller than float32 can place its points in (pathSpanMax)")
 		return
 	}
 	key := uint64(1)
@@ -656,36 +708,35 @@ func (p *Painter) drawPathPaint(f *flatPath, width float32, c Color, g *LinearGr
 		hs.WriteByte(end)
 	}
 	start := int32(len(p.s.Glyphs))
-	c = c.Alpha(p.opacity)
-	tint := scene.Glyph{Color: c.scene(), Wide: p.glyphWide(c)}
-	op := scene.Op{Kind: scene.OpGlyphs}
-	if g != nil || cg != nil {
-		// The gradient spans the path's bounds, and half a stroke's width
-		// beyond: what square caps and miter joins reach past it takes
-		// the color of its edge, so that they do not move the gradient.
+	tint := scene.Glyph{Color: sceneColor(c.Alpha(p.opacity))}
+	op := scene.Op{Kind: scene.OpGlyphs, Transform: p.xf}
+	stops := len(p.s.Stops)
+	if p.pathPaint != nil {
+		// The gradient spans the path's bounds, and half a stroke's
+		// width beyond: what square caps and miter joins reach past it
+		// takes the color of its edge.
 		op.Rect = scene.Rect{X: minX - hw, Y: minY - hw, W: maxX - minX + 2*hw, H: maxY - minY + 2*hw}
 		op.Opacity = p.opacity
-		if g != nil {
-			p.gradient(&op, *g)
-			op.Wide = p.wide(g.From, g.To, Color{})
-		} else {
-			p.conic(&op, *cg)
-		}
+		p.pathPaint.paintOp(p, &op)
 	}
-	ps := &p.rt.paths
+	sum := hs.Sum64()
+	if ps.painted != p.e.paints {
+		ps.painted, ps.large, ps.switching = p.e.paints, ps.large[:0], false
+	}
 	// The path spills into the layer of paths drawn on the CPU that the
 	// scene draws last, if any, after those drawn there before it; else
 	// what of it the atlas has no room for may spill into a new one.
 	ps.cur = spillPath{op: op, tint: tint}
-	ps.cur.tint.Wide = 0
 	if l := p.spillOnTop(); l != nil {
 		ps.cur.layer, ps.cur.into, ps.cur.start = l, true, int32(len(l.mini.Glyphs))
-	} else if spillEveryPath {
+	} else if spillEveryPath || ps.spill.yield >= p.e.paints && (w > pathTile || h > pathTile) {
+		// While large paths leave the atlas to the glyphs it had no room
+		// for (pathState.lastRoom), they draw on the CPU.
 		p.spillAll()
 	}
-	sum, large := hs.Sum64(), w > pathTile || h > pathTile
-	tiled := w > pathMaskMax || h > pathMaskMax || large && p.rt.paths.crowded >= p.rt.paints ||
-		ps.cur.into && !p.transform.Set && (w > spillTile || h > spillTile)
+	large := w > pathTile || h > pathTile
+	tiled := w > pathMaskMax || h > pathMaskMax || large && ps.crowded >= p.e.paints ||
+		ps.cur.into && !p.xf.Set && (w > spillTile || h > spillTile)
 	if !tiled {
 		got := p.pathMask(sum, f, hw, x0, y0, w, h, false, tint)
 		if got == maskDrawn {
@@ -693,23 +744,19 @@ func (p *Painter) drawPathPaint(f *flatPath, width float32, c Color, g *LinearGr
 				ps.large = append(ps.large, sum)
 			}
 		} else if !ps.cur.into {
-			// The atlas is full: the runtime makes room and paints the
-			// frame again, in which paths larger than a tile draw as
-			// tiles. Try them now too, in what room is left, rather than
-			// show nothing if room is not made in time. The masks of
-			// those this paint drew before go as room is made: kept, as
-			// the frame drew them, they could leave the tiles no room,
-			// and the frame would show none of them.
-			// A mask wider or taller than the current atlas only needs
-			// growth, which MakeRoom accounts for. Do not make that a
-			// lasting crowding decision: keep trying whole masks so their
-			// dimensions guide growth too. Include Alloc's padding pixel.
-			a := p.rt.text.MaskAtlas
-			if w < a.W && h < a.H {
-				ps.switching = ps.switching || ps.crowded < p.rt.paints
-				ps.crowded = p.rt.paints + pathCrowdedPaints
+			// The atlas is full: the engine makes room and paints the frame
+			// again, in which paths larger than a tile draw as tiles. Try
+			// them now too, in what room is left. The masks of those this
+			// frame drew before go as room is made: kept, as the frame drew
+			// them, they could leave the tiles no room, and the frame would
+			// show none of them. A mask wider or taller than the atlas
+			// only needs it to grow, which MakeRoom does: that crowds
+			// nothing, and whole masks keep guiding its growth.
+			if a := p.e.text.MaskAtlas; w < a.W && h < a.H {
+				ps.switching = ps.switching || ps.crowded < p.e.paints
+				ps.crowded = p.e.paints + pathCrowdedPaints
 				if ps.switching {
-					p.rt.text.Unkeep(ps.large)
+					p.e.text.Unkeep(ps.large)
 				}
 			}
 			// A mask drawn on the CPU (spilled) is drawn whole.
@@ -723,20 +770,33 @@ func (p *Painter) drawPathPaint(f *flatPath, width float32, c Color, g *LinearGr
 				ps.large = append(ps.large, sum)
 			}
 		} else {
-			p.rt.pathLost("more than pathTilesMax tiles of its mask show")
+			ps.lost("more than pathTilesMax tiles of its mask show")
 		}
 	}
 	if end := int32(len(p.s.Glyphs)); end > start {
 		op.Start, op.End = start, end
-		p.add(op)
+		if p.pathPaint == nil {
+			if w := p.wide(c.Alpha(p.opacity), style.Color{}, style.Color{}); w != 0 {
+				// The glyphs' color outside the sRGB gamut.
+				for i := start; i < end; i++ {
+					p.s.Glyphs[i].Wide = w
+				}
+			}
+		}
+		p.s.Ops = append(p.s.Ops, op)
 	}
 	p.endSpill()
+	if end := int32(len(p.s.Glyphs)); end == start {
+		// Nothing of it draws from the atlas: no stops of its gradient
+		// either (a layer took a copy of them).
+		p.s.Stops = p.s.Stops[:stops]
+	}
 }
 
 // What pathMask did with a mask.
 const (
 	// maskMissed: the atlas had no room for it, and the frame is painted
-	// again once the runtime makes room (System.MakeRoom).
+	// again once the engine makes room (System.MakeRoom).
 	maskMissed = iota
 	// maskDrawn: it draws from the atlas, as a glyph of the scene.
 	maskDrawn
@@ -748,18 +808,17 @@ const (
 // pathMask adds the glyph of the w×h mask of the path f at (x0, y0), in
 // device pixels, cached under key, with tint's color: of all of the path,
 // or of a tile, the whole path clipped to it, or, if full, covered whole.
-// It reports maskMissed when the atlas has no room for the mask, unless
-// the mask spills into a layer drawn on the CPU (maskSpilled): as the
-// paths after one that did do, and, when the atlas is at its largest, as
-// those do that find no room in the frame's last paint (engine.makeRoom)
-// or in the paints after one that spilled (pathSpills).
+// It reports maskMissed when the atlas has no room for the mask, and the
+// frame is painted again once the text system makes room
+// (System.MakeRoom), unless the mask spills into a layer drawn on the CPU
+// (maskSpilled): as the paths after one that did do, and, when the atlas
+// is at its largest, as those do that find no room in the frame's last
+// paint (pathState.lastRoom) or in the paints after one that spilled
+// (pathSpills).
 func (p *Painter) pathMask(key uint64, f *flatPath, hw, x0, y0 float32, w, h int, full bool, tint scene.Glyph) int {
-	ps := &p.rt.paths
+	ps := p.e.pathState()
 	j := &ps.job
-	if j.rasterize == nil {
-		j.rasterize = p.rt.rasterizePath
-	}
-	j.f, j.w, j.h, j.hw, j.x0, j.y0, j.full = f, w, h, hw, x0, y0, full
+	*j = pathJob{f: f, w: w, h: h, hw: hw, x0: x0, y0: y0, full: full, ps: ps, atlas: p.e.text.MaskAtlas}
 	if ps.cur.into {
 		got := p.spillMask(false)
 		j.f = nil
@@ -769,9 +828,9 @@ func (p *Painter) pathMask(key uint64, f *flatPath, hw, x0, y0 float32, w, h int
 	ps.rasterized = false
 	var gi text.GlyphImage
 	if quiet {
-		gi = p.rt.text.TryMask(key, j.rasterize)
+		gi = p.e.text.TryMask(key, j.rasterize)
 	} else {
-		gi = p.rt.text.Mask(key, j.rasterize)
+		gi = p.e.text.Mask(key, j.rasterize)
 	}
 	if !gi.OK {
 		got := maskMissed
@@ -788,19 +847,17 @@ func (p *Painter) pathMask(key uint64, f *flatPath, hw, x0, y0 float32, w, h int
 	return maskDrawn
 }
 
-// pathTiles draws the w×h mask of the path f at (x0, y0), too large for
-// one, as tiles of pathTile pixels a side from its corner: each a mask of
-// its own, cached under the path's key and its place, of the whole path
-// clipped to it, so that tiles meet as the pixels of one mask do. It draws
+// pathTiles draws the w×h mask of the path f at (x0, y0) as tiles of it:
 // the tiles that show, within a pixel, and that the path reaches: those
 // within a pixel of its edges, and those inside a filled path, covered
 // whole, which share one mask of their size. Under a transform off the
 // pixel grid, renderers smooth each mask's edges, so a faint line shows
-// where tiles meet. It reports false, drawing nothing, when the atlas
-// could not hold the tiles that show.
+// where tiles meet. It reports false, drawing nothing, when more than
+// pathTilesMax tiles of it show.
 func (p *Painter) pathTiles(key uint64, f *flatPath, hw, x0, y0 float32, w, h int, tint scene.Glyph) bool {
 	t := pathTile
-	if p.rt.paths.cur.into && !p.transform.Set {
+	ps := p.e.pathState()
+	if ps.cur.into && !p.xf.Set {
 		// Drawn on the CPU (pathSpill), tiles take no shelf of the atlas
 		// each: smaller ones leave out more of what a path does not reach.
 		// Under a transform, they would show more lines where they meet.
@@ -827,13 +884,13 @@ func (p *Painter) pathTiles(key uint64, f *flatPath, hw, x0, y0 float32, w, h in
 	if cols*rows > pathTilesMax {
 		return false
 	}
-	reached := p.rt.paths.reached
+	reached := ps.reached
 	if cap(reached) < cols*rows {
 		reached = make([]bool, cols*rows)
 	}
 	reached = reached[:cols*rows]
 	clear(reached)
-	p.rt.paths.reached = reached
+	ps.reached = reached
 	// segments calls fn with each edge of the path, from the mask's
 	// corner: a filled polyline's, back to its start too.
 	segments := func(fn func(ax, ay, bx, by float32)) {
@@ -874,8 +931,7 @@ func (p *Painter) pathTiles(key uint64, f *flatPath, hw, x0, y0 float32, w, h in
 	})
 	// The tiles the path reaches are masks of their own: more than half
 	// the largest atlas of them would not fit beside the frame's glyphs,
-	// and such a path draws on the CPU (pathSpill). One of which more than
-	// pathTilesMax tiles show is not drawn.
+	// and such a path draws on the CPU (pathSpill).
 	room := 0
 	for i, ok := range reached {
 		if ok {
@@ -883,9 +939,9 @@ func (p *Painter) pathTiles(key uint64, f *flatPath, hw, x0, y0 float32, w, h in
 			room += (tw + 1) * (th + 1)
 		}
 	}
-	if room > scene.MaxAtlasSize*scene.MaxAtlasSize/2 && !p.rt.paths.cur.into && !p.spillAll() {
-		// No atlas holds them, however much room the runtime makes, but
-		// a layer drawn on the CPU does, one atlas of them after another.
+	if room > scene.MaxAtlasSize*scene.MaxAtlasSize/2 && !ps.cur.into && !p.spillAll() {
+		// No atlas holds them, however much room the engine makes, but a
+		// layer drawn on the CPU does, one atlas of them after another.
 		return false
 	}
 	for r := r0; r < r1; r++ {
@@ -893,7 +949,7 @@ func (p *Painter) pathTiles(key uint64, f *flatPath, hw, x0, y0 float32, w, h in
 		// Inside a filled path, a tile no edge reaches is covered whole,
 		// where its edges wind around a point of it by its rule: count
 		// those crossing a line across the row, left of the point.
-		cross := p.rt.paths.cross[:0]
+		cross := ps.cross[:0]
 		if hw == 0 && slices.Contains(reached[(r-r0)*cols:(r-r0+1)*cols], false) {
 			y := float32(ty) + 0.5
 			segments(func(ax, ay, bx, by float32) {
@@ -905,14 +961,14 @@ func (p *Painter) pathTiles(key uint64, f *flatPath, hw, x0, y0 float32, w, h in
 					cross = append(cross, pathCrossing{ax + (y-ay)*(bx-ax)/(by-ay), dir})
 				}
 			})
-			p.rt.paths.cross = cross
+			ps.cross = cross
 		}
 		for c := c0; c < c1; c++ {
 			tx, tw := c*t, min(t, w-c*t)
 			if reached[(r-r0)*cols+c-c0] {
 				mask := tileKey(key, tx, ty, tw, th)
 				if p.pathMask(mask, f, hw, x0+float32(tx), y0+float32(ty), tw, th, false, tint) == maskDrawn {
-					p.rt.paths.large = append(p.rt.paths.large, mask)
+					ps.large = append(ps.large, mask)
 				}
 				continue
 			}
@@ -927,7 +983,7 @@ func (p *Painter) pathTiles(key uint64, f *flatPath, hw, x0, y0 float32, w, h in
 				// key of no path, at no place.
 				mask := tileKey(0, -1, -1, tw, th)
 				if p.pathMask(mask, f, 0, x0+float32(tx), y0+float32(ty), tw, th, true, tint) == maskDrawn {
-					p.rt.paths.large = append(p.rt.paths.large, mask)
+					ps.large = append(ps.large, mask)
 				}
 			}
 		}
@@ -951,39 +1007,39 @@ func tileKey(key uint64, x, y, w, h int) uint64 {
 	return maphash.Bytes(pathSeed, buf[:])
 }
 
-// rasterizePath draws the mask of the path job, into memory the engine
-// reuses: the text system copies it into its atlas.
-func (rt *engine) rasterizePath() (int, int, []byte) {
-	j := &rt.paths.job
-	// Mask holds the text system's lock while calling us. An allocation
-	// this wide or tall cannot fit, including its padding pixel: report
-	// the dimensions for growth without rasterizing a bitmap it discards.
-	if a := rt.text.MaskAtlas; j.w >= a.W || j.h >= a.H {
+// rasterize draws the mask of the job into memory the engine reuses: the
+// text system copies it into its atlas. Mask holds the text system's lock
+// while calling it.
+func (j *pathJob) rasterize() (int, int, []byte) {
+	// An allocation this wide or tall cannot fit, including its padding
+	// pixel: report the dimensions for growth without rasterizing a
+	// bitmap it discards.
+	if a := j.atlas; a != nil && (j.w >= a.W || j.h >= a.H) {
 		return j.w, j.h, nil
 	}
-	return rt.rasterizeJob()
+	return j.rasterizeAll()
 }
 
-// rasterizeJob draws the mask of the path job into rt.paths.pix, however
-// large, and notes that it did (paths.rasterized).
-func (rt *engine) rasterizeJob() (int, int, []byte) {
-	j := &rt.paths.job
-	rt.paths.rasterized = true
-	z := &rt.paths.raster
+// rasterizeAll draws the mask of the job into memory the engine reuses,
+// however large, and notes that it did (pathState.rasterized).
+func (j *pathJob) rasterizeAll() (int, int, []byte) {
+	ps := j.ps
+	ps.rasterized = true
 	n := j.w * j.h
-	if cap(rt.paths.pix) < n {
-		rt.paths.pix = make([]byte, n)
+	if cap(ps.pix) < n {
+		ps.pix = make([]byte, n)
 	}
-	pix := rt.paths.pix[:n]
+	pix := ps.pix[:n]
 	if j.full {
 		for i := range pix {
 			pix[i] = 255
 		}
 		return j.w, j.h, pix
 	}
+	z := &ps.raster
 	z.Reset(j.w, j.h)
 	if j.hw > 0 {
-		strokeInto(z, &rt.paths.stroke, j.f, j.hw, j.x0, j.y0)
+		strokeInto(z, &ps.stroke, j.f, j.hw, j.x0, j.y0)
 		z.Mask(pix, j.w)
 	} else {
 		fillInto(z, j.f, j.x0, j.y0)
@@ -1003,18 +1059,10 @@ func fillMask(z *vec.Rasterizer, f *flatPath, dst []byte, stride int) {
 }
 
 // FillPath fills a path, by its FillRule.
-func (p *Painter) FillPath(path *Path, c Color) {
-	f := &p.rt.paths.flat
+func (p *Painter) FillPath(path *Path, c style.Color) {
+	f := &p.e.pathState().flat
 	path.flatten(f, p.scale)
-	p.drawPath(f, 0, c, nil)
-}
-
-// FillPathGradient fills a path with a gradient across its bounds, as the
-// area under a chart's line.
-func (p *Painter) FillPathGradient(path *Path, g LinearGradient) {
-	f := &p.rt.paths.flat
-	path.flatten(f, p.scale)
-	p.drawPath(f, 0, g.From, &g)
+	p.drawPath(f, 0, c)
 }
 
 // StrokePath draws the outline of a path, width DIPs wide, with the
@@ -1022,15 +1070,22 @@ func (p *Painter) FillPathGradient(path *Path, g LinearGradient) {
 // and whole unless it sets them.
 //
 // Each path is a coverage mask of its bounds, drawn on the GPU from an
-// atlas the frame shares: it suits icons, charts and shapes. Thousands of
-// large paths that change every frame, as the links of a node editor
-// under a zoom that changes, can take more than the atlas holds; those
-// still draw, on the CPU, more slowly, which is logged once. Opaque lines
+// atlas the frame shares: it suits icons, charts and shapes. Opaque lines
 // of StrokePolyline draw without masks on a GPU.
-func (p *Painter) StrokePath(path *Path, width float32, c Color) {
-	f := &p.rt.paths.flat
+func (p *Painter) StrokePath(path *Path, width float32, c style.Color) {
+	f := &p.e.pathState().flat
 	path.flatten(f, p.scale)
-	p.drawPath(f, width*p.scale, c.Alpha(f.capFade(width*p.scale)), nil)
+	p.drawPath(f, width*p.scale, c.Alpha(f.capFade(width*p.scale)))
+}
+
+// finitePath panics on a value of a path that is NaN or infinite, which
+// is a mistake in the program.
+func finitePath(what string, v ...float64) {
+	for _, x := range v {
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			panic("ui: the " + what + " of a path is not finite")
+		}
+	}
 }
 
 // capFade returns how opaque a stroke width pixels wide of f shows:
@@ -1139,36 +1194,6 @@ func (f *flatPath) dashAt(at float32) (k int, left float32) {
 	return k, max(f.dash[k]-o, 0)
 }
 
-// FillPathConicGradient fills a path with a conic gradient around its
-// bounds.
-func (p *Painter) FillPathConicGradient(path *Path, g ConicGradient) {
-	f := &p.rt.paths.flat
-	path.flatten(f, p.scale)
-	p.drawPathPaint(f, 0, Color{R: 255, G: 255, B: 255, A: 255}, nil, &g)
-}
-
-// StrokePathConicGradient draws the outline of a path as StrokePath does,
-// in a conic gradient around its bounds.
-func (p *Painter) StrokePathConicGradient(path *Path, width float32, g ConicGradient) {
-	f := &p.rt.paths.flat
-	path.flatten(f, p.scale)
-	// Trimmed short, it fades as its caps would (capFade).
-	saved := p.opacity
-	p.opacity *= f.capFade(width * p.scale)
-	p.drawPathPaint(f, width*p.scale, Color{R: 255, G: 255, B: 255, A: 255}, nil, &g)
-	p.opacity = saved
-}
-
-// StrokePathGradient draws the outline of a path as StrokePath does, in a
-// gradient across its bounds.
-func (p *Painter) StrokePathGradient(path *Path, width float32, g LinearGradient) {
-	f := &p.rt.paths.flat
-	path.flatten(f, p.scale)
-	k := f.capFade(width * p.scale)
-	g.From, g.To = g.From.Alpha(k), g.To.Alpha(k)
-	p.drawPath(f, width*p.scale, g.From, &g)
-}
-
 func fillInto(z *vec.Rasterizer, f *flatPath, x0, y0 float32) {
 	for i := range f.polys() {
 		poly := f.poly(i)
@@ -1188,6 +1213,12 @@ func fillInto(z *vec.Rasterizer, f *flatPath, x0, y0 float32) {
 type strokeBufs struct {
 	line, dash, head [][2]float32
 	cuts             int
+	// reach is how far the stroke reaches from its center line, and a
+	// pixel of antialiasing: a dash farther than that from the mask
+	// draws nothing in it (strokeDash), which counts in stroked those it
+	// strokes.
+	reach   float32
+	stroked int
 }
 
 // strokeCutsMax is how many dashes and gaps strokeInto cuts a path into,
@@ -1207,6 +1238,9 @@ var strokeCutsMax = 1 << 16
 // coverage would add up and thicken the stroke.
 func strokeInto(z *vec.Rasterizer, b *strokeBufs, f *flatPath, hw, x0, y0 float32) {
 	b.cuts = 0
+	if len(f.dash) > 0 {
+		b.reach = f.reach(hw) + 1
+	}
 	for i := range f.polys() {
 		// The polyline without repeated points, moved to the mask.
 		pts := b.line[:0]
@@ -1277,7 +1311,7 @@ func strokeDashes(z *vec.Rasterizer, b *strokeBufs, pts [][2]float32, closed boo
 					b.head, dash = dash, b.head[:0]
 					waiting = true
 				} else {
-					dash = strokeLine(z, dash, false, f, hw, dir)[:0]
+					dash = strokeDash(z, b, dash, f, hw, dir)[:0]
 				}
 			} else {
 				dash = append(dash, pt)
@@ -1289,9 +1323,9 @@ func strokeDashes(z *vec.Rasterizer, b *strokeBufs, pts [][2]float32, closed boo
 				for j := s + 1; j <= segs; j++ {
 					dash = appendApart(dash, pts[j%n])
 				}
-				dash = strokeLine(z, dash, false, f, hw, dir)[:0]
+				dash = strokeDash(z, b, dash, f, hw, dir)[:0]
 				if waiting {
-					b.head = strokeLine(z, b.head, false, f, hw, dir)
+					b.head = strokeDash(z, b, b.head, f, hw, dir)
 				}
 				b.dash = dash
 				return
@@ -1310,16 +1344,37 @@ func strokeDashes(z *vec.Rasterizer, b *strokeBufs, pts [][2]float32, closed boo
 		b.line = strokeLine(z, pts, true, f, hw, dir)
 	case on && waiting:
 		// The last dash ends on the first point, where the first starts.
-		dash = strokeLine(z, append(dash, b.head[1:]...), false, f, hw, dir)
+		dash = strokeDash(z, b, append(dash, b.head[1:]...), f, hw, dir)
 	default:
 		if on {
-			dash = strokeLine(z, dash, false, f, hw, dir)
+			dash = strokeDash(z, b, dash, f, hw, dir)
 		}
 		if waiting {
-			b.head = strokeLine(z, b.head, false, f, hw, dir)
+			b.head = strokeDash(z, b, b.head, f, hw, dir)
 		}
 	}
 	b.dash = dash[:0]
+}
+
+// strokeDash draws the stroke of a dash, an open polyline, as strokeLine
+// does, unless it lies farther than b.reach from the mask, where it would
+// draw nothing: the tiles of a long dashed stroke (pathTiles) each stroke
+// only the dashes near them, rather than every dash of the path.
+func strokeDash(z *vec.Rasterizer, b *strokeBufs, dash [][2]float32, f *flatPath, hw float32, dir [2]float32) [][2]float32 {
+	if len(dash) == 0 {
+		return dash
+	}
+	minX, minY, maxX, maxY := dash[0][0], dash[0][1], dash[0][0], dash[0][1]
+	for _, pt := range dash[1:] {
+		minX, maxX = min(minX, pt[0]), max(maxX, pt[0])
+		minY, maxY = min(minY, pt[1]), max(maxY, pt[1])
+	}
+	w, h := z.Size()
+	if r := b.reach; maxX+r < 0 || maxY+r < 0 || minX-r > float32(w) || minY-r > float32(h) {
+		return dash
+	}
+	b.stroked++
+	return strokeLine(z, dash, false, f, hw, dir)
 }
 
 // appendApart appends pt to a dash unless it lies within a 64th of a

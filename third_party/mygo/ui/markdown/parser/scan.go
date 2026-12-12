@@ -454,9 +454,13 @@ func splitRow(line string) [][2]int {
 	return cells
 }
 
-// rowHasCells reports whether a line makes a table row of cells.
+// rowHasCells reports whether splitRow would find any cells. Only an
+// empty line or a leading pipe followed solely by spaces or tabs has none.
 func rowHasCells(line string) bool {
-	return len(splitRow(line)) > 0
+	if rest, ok := strings.CutPrefix(line, "|"); ok {
+		return strings.TrimLeft(rest, " \t") != ""
+	}
+	return line != ""
 }
 
 // isEscapable reports whether a backslash escapes c: ASCII punctuation.

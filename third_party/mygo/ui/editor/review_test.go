@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -62,31 +63,6 @@ func TestReviewHighlighterConfirmed(t *testing.T) {
 	}
 }
 
-// Swapping a State's Buffer kept the old buffer's carets, past the new
-// text's end, and its find matches.
-func TestReviewSwapBuffer(t *testing.T) {
-	long := strings.Repeat("line\n", 100)
-	st := &State{Buffer: NewBuffer(long)}
-	st.Buffer.SetLanguage(LanguageNamed("go"))
-	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill().AutoFocus() }, 500, 300)
-	tt.Frame()
-	st.Select(len(long), len(long))
-	st.Find("line")
-	tt.Frame()
-	nb := NewBuffer("short line")
-	nb.SetLanguage(LanguageNamed("go"))
-	st.Buffer = nb
-	tt.Frame()
-	if n, _ := st.FindMatches(); n != 1 {
-		t.Fatalf("%d matches in the new buffer, want 1", n)
-	}
-	st.Select(0, 0)
-	tt.Type("x")
-	if got := nb.String(); got != "xshort line" {
-		t.Fatalf("typed into the new buffer: %q", got)
-	}
-}
-
 // Diagnostics given for a version are moved through the edits since, a
 // new buffer's version 0 too, and keep End at or after Start.
 func TestReviewDiagnosticsVersionZero(t *testing.T) {
@@ -122,10 +98,10 @@ func TestReviewMapOffsetInsertions(t *testing.T) {
 func TestReviewSelectionBias(t *testing.T) {
 	buf := NewBuffer("hello world")
 	a, b := &State{Buffer: buf}, &State{Buffer: buf}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() {
-			View(c, a).Grow(1)
-			View(c, b).Grow(1)
+	tt := newTester(func() {
+		ui.Row().Style(fillStyle).Children(func() {
+			View(a).Style(style.Grow(1))
+			View(b).Style(style.Grow(1))
 		})
 	}, 800, 300)
 	tt.Frame()
@@ -178,10 +154,10 @@ func TestReviewScrollAnchorMoves(t *testing.T) {
 	}
 	buf := NewBuffer(strings.Join(lines, "\n"))
 	a, b := &State{Buffer: buf}, &State{Buffer: buf}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() {
-			View(c, a).Grow(1).AutoFocus()
-			View(c, b).Grow(1)
+	tt := newTester(func() {
+		ui.Row().Style(fillStyle).Children(func() {
+			focus(View(a).Style(style.Grow(1)))
+			View(b).Style(style.Grow(1))
 		})
 	}, 800, 300)
 	tt.Frame()
@@ -218,11 +194,11 @@ func TestReviewFarBehindEditor(t *testing.T) {
 	buf := NewBuffer("hello world\nsecond\n")
 	a, b := &State{Buffer: buf}, &State{Buffer: buf}
 	showB := true
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() {
-			View(c, a).Grow(1).AutoFocus()
+	tt := newTester(func() {
+		ui.Row().Style(fillStyle).Children(func() {
+			focus(View(a).Style(style.Grow(1)))
 			if showB {
-				View(c, b).Grow(1)
+				View(b).Style(style.Grow(1))
 			}
 		})
 	}, 800, 300)
@@ -346,40 +322,6 @@ func TestReviewFoldCarets(t *testing.T) {
 	}
 }
 
-// Toggle Line Numbers gives the numbers room in the gutter.
-func TestReviewToggleLineNumbers(t *testing.T) {
-	st := &State{Buffer: NewBuffer("a\nb"), LineNumbers: LineNumbersOff, NoFolding: true}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill().AutoFocus() }, 400, 200)
-	tt.Frame()
-	st.Run(ToggleLineNumbers)
-	tt.Frame()
-	if st.ed.gutterW == 0 {
-		t.Fatal("no gutter for the numbers toggled on")
-	}
-}
-
-// No hover rests where no text is: over the gutter, or past a line's end.
-func TestReviewHoverOffText(t *testing.T) {
-	st := &State{Buffer: NewBuffer("first line\nfoo := bar\n")}
-	var asked []int
-	st.OnHover = func(r HoverRequest) { asked = append(asked, r.Offset) }
-	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill().AutoFocus() }, 600, 300)
-	tt.Frame()
-	ed := &st.ed
-	y := float32(ed.view.heights.geometry(1).rows-ed.scrollY) + ed.view.lineHeight/2
-	rest := func() {
-		tt.Advance(time.Hour)
-	}
-	tt.Move(ed.textX+40, y)
-	tt.Move(5, y) // to the gutter
-	rest()
-	tt.Move(500, y) // past the line's end
-	rest()
-	if len(asked) != 0 {
-		t.Fatalf("hover asked for %v off the text", asked)
-	}
-}
-
 // Go to line's column counts characters.
 func TestReviewGoToColumn(t *testing.T) {
 	ct := newEditorTest(t, "", "|héllo")
@@ -416,31 +358,6 @@ func TestReviewLuaBlockComment(t *testing.T) {
 	}
 	if len(toks) != 1 || toks[0].Kind != TokenComment {
 		t.Fatalf("the second line of a block comment: %v", toks)
-	}
-}
-
-// With soft wrap, a press past a row's end and Down put the caret on that
-// row, not at the start of the next.
-func TestReviewWrapRowEnd(t *testing.T) {
-	st := &State{Buffer: NewBuffer(strings.Repeat("x", 38) + "\nabcdefghij " + strings.Repeat("z", 45)), SoftWrap: true, WrapColumn: 40}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill().AutoFocus() }, 800, 400)
-	tt.Frame()
-	st.Select(35, 35)
-	tt.Frame()
-	tt.Key(0, ui.KeyDown)
-	tt.Frame()
-	ed := &st.ed
-	if cr, _ := ed.caretRect(st.Cursor()); cr.Y != float32(ed.rowTop(1)) {
-		t.Fatalf("Down to y %v, want the first row of line 1 at %v", cr.Y, ed.rowTop(1))
-	}
-	st2 := &State{Buffer: NewBuffer("abcdefghij " + strings.Repeat("z", 45)), SoftWrap: true, WrapColumn: 40}
-	tt = ui.NewTester(func(c *ui.Context) { View(c, st2).Fill().AutoFocus() }, 800, 400)
-	tt.Frame()
-	ed = &st2.ed
-	tt.ClickAt(ed.textX+ed.view.charWidth*30, float32(ed.rowTop(0))+ed.view.lineHeight/2)
-	tt.Frame()
-	if cr, _ := ed.caretRect(st2.Cursor()); cr.Y != float32(ed.rowTop(0)) {
-		t.Fatalf("a press past row 0's end put the caret at y %v", cr.Y)
 	}
 }
 
@@ -836,9 +753,9 @@ func TestReviewMarkedRangeCarets(t *testing.T) {
 // edit's own texts, as an incremental parser needs.
 func TestReviewUndoHighlighterTexts(t *testing.T) {
 	var bad []string
-	lang := &Language{Name: "Check", Highlighter: func(text Snapshot, invalidate func()) Highlighter {
+	lang := &Language{Name: "Check", Tokenizer: HighlighterFunc(func(text Snapshot, invalidate func()) Highlighter {
 		return &checkingHighlighter{bad: &bad}
-	}}
+	})}
 	ct := newEditorTest(t, "", "|")
 	ct.st.Buffer.SetLanguage(lang)
 	ct.tt.Frame()

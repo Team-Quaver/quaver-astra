@@ -107,7 +107,7 @@ export default defineConfig({
 | 字段 | 默认值 | |
 |---|---|---|
 | `icon` | | 以资源目录（asset catalog）、`Assets.car` 或 Icon Composer 的 `.icon` 提供图标，放在 `icon` 指定的 `.icns` 旁边；也可用另一个 `.icns` 替代原图标。见[图标](distribution.md#名称图标与版本) |
-| `minimumSystemVersion` | `12.0` | 应用支持的最旧 macOS 版本 |
+| `minimumSystemVersion` | `13.0` | 应用支持的最旧 macOS 版本，不早于 13.0：Go 编译的程序需要 macOS 13 |
 | `signingIdentity` | `-`，临时签名 | 签署应用及其磁盘映像的身份，例如 `Developer ID Application: Jane Doe (TEAMID)` |
 | `signCommand` | | 代替 `codesign` 为应用包签名的命令，`%1` 表示应用包路径，可在任何系统上运行，例如在 Linux 上用 rcodesign。见[在 Mac 以外签名](distribution.md#在-mac-以外签名) |
 | `entitlements` | | 用于签署应用的权限（entitlements）属性列表 |
@@ -116,6 +116,8 @@ export default defineConfig({
 | `extensions` | | 预先构建的应用扩展，如共享扩展，每个是 `path`，即它的 `.appex`，已用它自己的权限签名：复制进 `Contents/PlugIns/`，用应用的签名身份签名，并保留这些权限；`mygo dev` 不带上它们。见[应用扩展](distribution.md#应用扩展) |
 | `infoPlist` | | 添加到应用 `Info.plist` 的键，替换 MyGo 的，例如 `NSCameraUsageDescription` |
 | `dmgTitle` | `name` | 磁盘映像的卷名 |
+| `formats` | `["dmg"]` | `mygo build` 打包应用的格式：`dmg` 磁盘映像，`pkg` 安装包（见[安装包](distribution.md#安装包)） |
+| `installerIdentity` | | 为安装包签名的身份，如 `Developer ID Installer: Jane Doe (TEAMID)` |
 | `notarize` | | 对生产构建的应用和磁盘映像进行公证：`keychainProfile`，即 `xcrun notarytool store-credentials` 的钥匙串描述文件，以及可选的 `keychain`，存放该描述文件的钥匙串 |
 
 见 [macOS](distribution.md#macos)。
@@ -129,7 +131,8 @@ export default defineConfig({
 | `certificate` | | 用于可执行文件、资源中未签名的可执行文件和库，以及安装程序的代码签名证书（`.pfx`）；密码来自 `MYGO_WINDOWS_CERTIFICATE_PASSWORD` |
 | `signCommand` | | 代替 `certificate` 的签名命令，`%1` 表示文件路径 |
 | `timestampUrl` | `http://timestamp.digicert.com` | `certificate` 的时间戳服务器 |
-| `installerInclude` | | 安装程序会包含的 NSIS 脚本，例如 `build/installer.nsh`，其 `customInit`、`customInstall` 和 `customUnInstall` 宏分别在安装程序启动时、安装结束时，以及卸载时、移除应用文件夹之前运行；`customUnPage` 在确认页之前添加一个卸载程序页面，`customUnConfirmShow` 和 `customUnConfirmLeave` 在确认页上运行。见[安装程序钩子](distribution.md#安装程序钩子) |
+| `installerInclude` | | 安装程序会包含的 NSIS 脚本，例如 `build/installer.nsh`，其 `customInit`、`customInstall`、`customUnInstallBefore` 和 `customUnInstall` 宏分别在安装程序启动时、安装结束时、卸载关闭应用后（删除快捷方式与注册表键之前），以及移除应用文件夹之前运行；`customUnPage` 在确认页之前添加一个卸载程序页面，`customUnConfirmShow` 和 `customUnConfirmLeave` 在确认页上运行。见[安装程序钩子](distribution.md#安装程序钩子) |
+| `packageIdentity` | | 外部位置 MSIX（稀疏包）身份信息（`{ name, publisher, applicationId }`），作为 `<msix>` 元素写入内嵌的 Win32 应用清单 |
 
 见 [Windows](distribution.md#windows)。
 
@@ -146,6 +149,47 @@ export default defineConfig({
 | `formats` | `["deb", "rpm", "pkgbuild"]` | `mygo build` 写入的包，可选 `deb`、`rpm` 和 `pkgbuild`；带 install.sh 的归档总会生成，因为 install.sh 从它更新应用，PKGBUILD 也打包它，所以设为 `[]` 时只生成它 |
 
 见 [Linux](distribution.md#linux)。
+
+## ios
+
+| 字段 | 默认值 | |
+|---|---|---|
+| `identifier` | `identifier` | iOS 应用的 bundle identifier，用于此前已确定的应用，例如迁移到 MyGo、要更新所替代应用的应用：iOS 构建和它们的开发版应用使用它，其他平台使用 `identifier` |
+| `minimumSystemVersion` | `"17.0"` | 应用支持的最旧 iOS 版本 |
+| `team` | | 为设备签署应用的 Apple 开发者团队的 ID |
+| `provisioningProfile` | 已安装的描述文件中最合适的一个 | 签名所用的描述文件：它的名称、UUID 或 `.mobileprovision` 文件的路径 |
+| `distribution` | `"app-store"` | 构建的用途：`app-store`（以及 TestFlight）、`ad-hoc`、`development` 或 `enterprise`；或 `unsigned`：不带签名和描述文件的 `.ipa`，构建时两者都不需要，之后再签名，例如由侧载工具签名 |
+| `buildNumber` | `version` | `CFBundleVersion`，同一版本每次上传都必须增大 |
+| `orientations` | 两者 | 应用在 iPhone 上会转到的方向，`portrait` 和 `landscape`；iPad 支持所有方向 |
+| `multipleWindows` | `false` | 让 `WindowOptions.OwnScene` 在 iPad 上打开系统自己的窗口 |
+| `associatedDomains` | | 通用链接的主机，如 `example.com`，这些链接会传给 `App.OnOpenURL`；描述文件需要有 Associated Domains 功能 |
+| `launchScreen` | | 应用启动时显示的内容：`background`，一种颜色，以及 `image`，一个文件 |
+| `backgroundModes` | | 应用的 `UIBackgroundModes`，如 `audio`，再加上它的插件要求的那些 |
+| `extensions` | | 预先构建的应用扩展，如 Network Extension，每个有 `path`，即它的 `.appex`，以及 `provisioningProfile`：复制进 `PlugIns/`，用它们各自的描述文件签名（见[应用扩展](mobile/building.md#应用扩展)） |
+| `infoPlist` | | Info.plist 的额外键，会替换 MyGo 自己的，如用途说明 |
+
+## android
+
+| 字段 | 默认值 | |
+|---|---|---|
+| `identifier` | `identifier` | Android 应用的包名，用于此前已确定包名的应用，例如迁移到 MyGo、要更新所替代应用的应用：Android 构建、它们的开发版应用和 Google Play 的上传使用它，其他平台使用 `identifier` |
+| `minSdk` | `26` | 应用支持的最旧 Android API 级别 |
+| `versionCode` | 由 `version` 得出 | Google Play 为上传排序所用的整数版本：主版本 × 10000 + 次版本 × 100 + 修订号 |
+| `permissions` | | 清单在 INTERNET 和通知之外声明的权限，如 `CAMERA` |
+| `keystore` | 调试密钥 | 存放为发布构建签名的上传密钥的密钥库，密码来自 `MYGO_ANDROID_KEYSTORE_PASSWORD` 和 `MYGO_ANDROID_KEY_PASSWORD` |
+| `keyAlias` | | 上传密钥在密钥库中的别名 |
+| `appLinks` | | 应用打开其链接的域名，如 `example.com`，或域名加应用只打开的那一个路径，如 `example.com/s` |
+| `adaptiveIcon` | | 启动器的分层图标：`foreground`，一个正方形 PNG，以及 `background`，一种颜色 |
+| `splash` | 主题的颜色 | 应用启动时显示的颜色，如 `#102030` |
+| `splashDark` | `splash` | 系统处于深色模式时，应用启动时显示的颜色 |
+| `hideSplashIcon` | `false` | Android 12 及以上的启动画面不放应用图标，用于首屏自己会显示 logo 的应用 |
+| `extractNativeLibs` | `false` | 安装时解压原生库，让应用可以执行它以 `lib<name>.so` 形式附带的可执行文件（见[可执行文件](mobile/building.md#可执行文件)） |
+| `abis` | 全部三种 | 应用构建的目标 ABI，如 `arm64`、`arm` 或 `amd64`：用于只为部分 ABI 提供预构建库的原生模块，例如可执行文件（见[可执行文件](mobile/building.md#可执行文件)） |
+| `v1Signing` | `false` | 同时用 JAR 签名（v1）为 APK 签名，有些手机的安装程序仍要求这种签名 |
+| `launcherAlias` | | 启动器入口的完整类名，如 `com.example.app.MainActivity`，用于替换一个启动 activity 用这个名字的应用：启动器上的图标和固定的快捷方式得以保留。入口是 MyGo 的 activity 的 activity-alias，启动器只显示它一个 |
+| `tvBanner` | | Android TV 启动器上的横幅，320x180dp 的 PNG 或矢量图（`.xml`）：设了它，应用会出现在电视的启动器上，也不再要求触摸屏 |
+
+见[为手机构建和发布](mobile/building.md)。
 
 ## 计算出的配置
 

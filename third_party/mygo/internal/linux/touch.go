@@ -25,23 +25,23 @@ type touchPoint struct {
 }
 
 // event returns the kind and the finger's ID of the touch event of a
-// GdkEventTouch of type typ (GDK_TOUCH_BEGIN 37, UPDATE 38, END 39, CANCEL
-// 40) of seq, and false for a sequence that did not begin here.
+// GdkEventTouch of type typ (gdkTouchBegin, gdkTouchUpdate, gdkTouchEnd,
+// gdkTouchCancel) of seq, and false for a sequence that did not begin here.
 func (p *touchPoints) event(typ int32, seq uintptr) (kind platform.SurfaceEventKind, id uint64, ok bool) {
 	i := slices.IndexFunc(p.down, func(t touchPoint) bool { return t.seq == seq })
 	switch {
-	case typ == 37 && i < 0:
+	case typ == gdkTouchBegin && i < 0:
 		p.last++
 		p.down = append(p.down, touchPoint{seq, p.last})
 		return platform.TouchDown, p.last, true
-	case i < 0, typ == 37:
+	case i < 0, typ == gdkTouchBegin:
 		return 0, 0, false
-	case typ == 38:
+	case typ == gdkTouchUpdate:
 		return platform.TouchMove, p.down[i].id, true
 	}
 	id = p.down[i].id
 	p.down = slices.Delete(p.down, i, i+1)
-	if typ == 40 {
+	if typ == gdkTouchCancel {
 		return platform.TouchCancel, id, true
 	}
 	return platform.TouchUp, id, true

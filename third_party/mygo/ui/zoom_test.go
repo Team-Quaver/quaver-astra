@@ -6,161 +6,14 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
-// A chart in a scroll container zooms with a mouse wheel and pinches, and
-// pans with a touchpad's scrolling, with where the pointer is over it:
-// the container scrolls with neither.
-func TestChartZoomsAndPans(t *testing.T) {
-	var page ScrollState
-	scale, panX := float32(1), float32(0)
-	var at [2]float32
-	tt := NewTester(func(c *Context) {
-		Scroll(c).Fill().TrackScroll(&page).Children(func() {
-			Box(c).Height(100).Shrink(0)
-			Box(c).Size(200, 100).Shrink(0).HandleInput(func(ev InputEvent) bool {
-				switch {
-				case ev.Kind == InputZoom:
-					scale *= ev.Scale
-				case ev.Kind == InputScroll && !ev.Precise:
-					if ev.DY < 0 {
-						scale *= 1.25
-					} else if ev.DY > 0 {
-						scale *= 0.8
-					}
-				case ev.Kind == InputScroll:
-					panX += ev.DX
-				default:
-					return false
-				}
-				at = [2]float32{ev.X, ev.Y}
-				return true
-			})
-			Box(c).Height(1000).Shrink(0)
-		})
-	}, 200, 200)
-	defer tt.rt.close()
-	tt.Frame()
-
-	tt.Wheel(50, 130, 0, -40)
-	tt.Advance(wheelAnimation.Duration)
-	if scale != 1.25 || page.Y != 0 {
-		t.Errorf("a notch up zoomed to %v and scrolled the page to %v, want 1.25 and 0", scale, page.Y)
-	}
-	if at != [2]float32{50, 30} {
-		t.Errorf("the wheel was at %v of the chart, want [50 30]", at)
-	}
-	tt.Pinch(150, 160, 2)
-	if scale != 2.5 || at != [2]float32{150, 60} {
-		t.Errorf("a pinch zoomed to %v at %v, want 2.5 at [150 60]", scale, at)
-	}
-	tt.Scroll(60, 150, 30, 5)
-	if panX != 30 || page.Y != 0 {
-		t.Errorf("the touchpad panned %v and scrolled the page to %v, want 30 and 0", panX, page.Y)
-	}
-
-	// Over the rest of the page, the touchpad scrolls the page, and a
-	// pinch zooms nothing.
-	tt.Scroll(50, 50, 0, 40)
-	tt.Pinch(50, 20, 3)
-	tt.Frame()
-	if page.Y != 40 || scale != 2.5 {
-		t.Errorf("over the page: scrolled to %v, zoomed to %v; want 40 and 2.5", page.Y, scale)
-	}
-}
-
-// An element that leaves scrolling to the scroll container still gets
-// the pinches it takes, and a pinch that zooms by 1 comes to no element.
-func TestZoomLeftToContainer(t *testing.T) {
-	var page ScrollState
-	var zooms []float32
-	tt := NewTester(func(c *Context) {
-		Scroll(c).Fill().TrackScroll(&page).Children(func() {
-			Box(c).Size(200, 100).Shrink(0).HandleInput(func(ev InputEvent) bool {
-				if ev.Kind == InputZoom {
-					zooms = append(zooms, ev.Scale)
-					return true
-				}
-				return false
-			})
-			Box(c).Height(1000).Shrink(0)
-		})
-	}, 200, 200)
-	defer tt.rt.close()
-	tt.Frame()
-	tt.Scroll(50, 50, 0, 30)
-	tt.Pinch(50, 20, 0.5)
-	tt.Pinch(50, 20, 1) // no zoom
-	tt.Frame()
-	if page.Y != 30 || len(zooms) != 1 || zooms[0] != 0.5 {
-		t.Errorf("page scrolled to %v, zooms %v; want 30 and [0.5]", page.Y, zooms)
-	}
-}
-
 // zoomText is a line of text, laid out in a box of fixed size.
-func zoomText(c *context) {
-	coreColumn(c).Absolute().Top(0).Left(0).Width(160).Height(30).Padding(6).Children(func() {
-		coreText(c, "Hamburgefonstiv 0123").FontSize(13)
+func zoomText() {
+	Column().Style(style.Width(160), style.Height(30), style.Padding(6)).Children(func() {
+		Text("Hamburgefonstiv 0123").Style(style.FontSize(13))
 	})
-}
-
-// sharpness sums the squared differences of horizontally neighboring
-// pixels' luminance: blurrier text has softer edges, and less of it.
-func sharpness(m *image.RGBA) float64 {
-	b := m.Bounds()
-	lum := func(x, y int) float64 {
-		i := m.PixOffset(x, y)
-		return 0.2126*float64(m.Pix[i]) + 0.7152*float64(m.Pix[i+1]) + 0.0722*float64(m.Pix[i+2])
-	}
-	var s float64
-	for y := b.Min.Y; y < b.Max.Y; y++ {
-		for x := b.Min.X + 1; x < b.Max.X; x++ {
-			d := lum(x, y) - lum(x-1, y)
-			s += d * d
-		}
-	}
-	return s
-}
-
-// TestZoomDrawsAtTheScreensResolutionTimesTheZoom checks that text zoomed
-// 2 times draws as text at twice the scale does, pixel for pixel, and
-// sharper than the text drawn at scale 1, its bitmap scaled up.
-func TestZoomDrawsAtTheScreensResolutionTimesTheZoom(t *testing.T) {
-	native := coreNewTester(zoomText, 160, 30)
-	native.SetScale(2)
-	zoomed := coreNewTester(zoomText, 320, 60)
-	zoomed.SetZoom(2)
-	a, b := native.Image(), zoomed.Image()
-	if a.Bounds() != b.Bounds() || a.Bounds().Dx() != 320 {
-		t.Fatalf("frames of %v and %v, want 320×60", a.Bounds(), b.Bounds())
-	}
-	differ, maxDiff := 0, 0
-	for i := range a.Pix {
-		d := int(a.Pix[i]) - int(b.Pix[i])
-		if d < 0 {
-			d = -d
-		}
-		if d > 0 {
-			differ++
-		}
-		maxDiff = max(maxDiff, d)
-	}
-	if differ > 0 {
-		t.Errorf("zoomed 2 times, %d of %d components differ from scale 2's, by up to %d", differ, len(a.Pix), maxDiff)
-	}
-
-	z, s := sharpness(b), sharpness(upscaled(coreNewTester(zoomText, 160, 30).Image(), 2))
-	t.Logf("sharpness zoomed %.0f, scaled up as a bitmap %.0f", z, s)
-	if z < s*1.2 {
-		t.Errorf("zoomed text's sharpness %.0f, scaled up as a bitmap %.0f: want it clearly sharper", z, s)
-	}
-	// Unzoomed, nothing changes.
-	once := coreNewTester(zoomText, 160, 30)
-	once.SetZoom(1)
-	plain := coreNewTester(zoomText, 160, 30)
-	if !identicalImage(once.Image(), plain.Image()) {
-		t.Error("zoom 1 draws otherwise than no zoom")
-	}
 }
 
 // identicalImage reports whether a and b have the same size and pixels.
@@ -176,53 +29,71 @@ func identicalImage(a, b *image.RGBA) bool {
 	return true
 }
 
-// TestZoomHitTesting checks that the pointer hits, in the window, the
-// elements as the zoom shows them, and that the view sees the content's
-// size and title bar.
+// Text zoomed 2 times draws as text at twice the scale does, pixel for
+// pixel: at the screen's resolution times the zoom, not a picture of the
+// window scaled up.
+func TestZoomDrawsAtTheScreensResolutionTimesTheZoom(t *testing.T) {
+	native := NewTester(zoomText, 160, 30)
+	native.SetScale(2)
+	zoomed := NewTester(zoomText, 320, 60)
+	zoomed.SetZoom(2)
+	a, b := native.Image(), zoomed.Image()
+	if a.Bounds() != b.Bounds() || a.Bounds().Dx() != 320 {
+		t.Fatalf("frames of %v and %v, want 320×60", a.Bounds(), b.Bounds())
+	}
+	if !identicalImage(a, b) {
+		t.Error("zoomed 2 times, the frame differs from scale 2's")
+	}
+	// Zoom 1 draws as no zoom does.
+	once := NewTester(zoomText, 160, 30)
+	once.SetZoom(1)
+	if !identicalImage(once.Image(), NewTester(zoomText, 160, 30).Image()) {
+		t.Error("zoom 1 draws otherwise than no zoom")
+	}
+}
+
+// The pointer hits, in the window, the elements as the zoom shows them,
+// and the view sees the content's size and title bar.
 func TestZoomHitTesting(t *testing.T) {
 	var (
-		clicked    string
-		w, h       float32
-		bar        TitleBar
-		zoom       float32
-		scrolled   float32
-		scrollArea ScrollState
+		clicked  string
+		size     Reader[Size]
+		bar      Reader[TitleBar]
+		zoom     float32
+		scrolled float32
 	)
-	view := func(c *context) {
-		w, h = c.Size()
-		bar, zoom = c.TitleBar(), c.Zoom()
-		coreRow(c).Children(func() {
-			if coreBox(c).Size(50, 50).Label("A").Clicked() {
-				clicked = "A"
-			}
-			coreBox(c).Size(10, 50)
-			if coreBox(c).Size(50, 50).Label("B").Clicked() {
-				clicked = "B"
-			}
+	tt := NewTester(func() {
+		c := Current()
+		size, bar = c.Size(), c.TitleBar()
+		Column().Style(style.Align(style.Start)).Children(func() {
+			Row().Children(func() {
+				Box().Style(style.Width(50), style.Height(50)).Label("A").OnClick(func() { clicked = "A"; zoom = c.Zoom() })
+				Box().Style(style.Width(10), style.Height(50))
+				Box().Style(style.Width(50), style.Height(50)).Label("B").OnClick(func() { clicked = "B"; zoom = c.Zoom() })
+			})
+			Box().Style(style.Width(100), style.Height(40)).OnScroll(func(ev ScrollEvent) bool {
+				scrolled += ev.DY
+				return true
+			})
 		})
-		coreScroll(c).TrackScroll(&scrollArea).Absolute().Top(60).Left(0).Size(100, 40).Children(func() {
-			coreBox(c).Size(100, 400)
-		})
-		scrolled = scrollArea.Y
-	}
-	tt := coreNewTester(view, 400, 200)
+	}, 400, 200)
 	tt.SetTitleBar(TitleBar{Height: 28, Left: 72, Right: 10, Bottom: 20})
 	tt.SetZoom(2)
-	if w != 200 || h != 100 || zoom != 2 {
-		t.Errorf("zoomed 2 times, the view sees %v×%v at zoom %v, want 200×100 at 2", w, h, zoom)
+	if got := size.Get(); got != (Size{200, 100}) {
+		t.Errorf("zoomed 2 times, the view sees %v, want 200×100", got)
 	}
-	if bar != (TitleBar{Height: 14, Left: 36, Right: 5, Bottom: 10}) {
-		t.Errorf("TitleBar = %+v, want the window's halved", bar)
+	if got := bar.Get(); got != (TitleBar{Height: 14, Left: 36, Right: 5, Bottom: 10}) {
+		t.Errorf("TitleBar = %+v, want the window's halved", got)
 	}
 	if r, _ := tt.Find("B"); r != (Rect{120, 0, 100, 100}) {
 		t.Errorf("Find(B) = %v, want the window's box {120 0 100 100}", r)
 	}
 	// (170, 50) is past both boxes in the content, and on B zoomed.
-	tt.ClickAt(170, 50)
-	if clicked != "B" {
-		t.Fatalf("a click at (170, 50) hit %q, want B", clicked)
+	tt.ClickAt(Point{170, 50})
+	if clicked != "B" || zoom != 2 {
+		t.Fatalf("a click at (170, 50) hit %q at zoom %v, want B at 2", clicked, zoom)
 	}
-	tt.ClickAt(90, 90)
+	tt.ClickAt(Point{90, 90})
 	if clicked != "A" {
 		t.Fatalf("a click at (90, 90) hit %q, want A", clicked)
 	}
@@ -231,224 +102,143 @@ func TestZoomHitTesting(t *testing.T) {
 	}
 	// A touchpad scrolls the content as far as the fingers move in the
 	// window: 40 DIPs of it are 20 of the content.
-	tt.send(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 160, DY: 40, Precise: true})
+	tt.Scroll(Point{100, 160}, 0, 40)
 	if scrolled != 20 {
 		t.Errorf("40 DIPs of a touchpad scrolled the content %v, want 20", scrolled)
 	}
 	tt.SetZoom(1)
-	if w != 400 || h != 200 {
-		t.Errorf("back at 1, the view sees %v×%v", w, h)
+	if got := size.Get(); got != (Size{400, 200}) {
+		t.Errorf("back at 1, the view sees %v", got)
 	}
 	clicked = ""
-	tt.ClickAt(170, 50)
+	tt.ClickAt(Point{170, 50})
 	if clicked != "" {
 		t.Errorf("unzoomed, a click at (170, 50) hit %q", clicked)
 	}
+	// The window resizing while zoomed resizes the content by the zoom.
+	tt.SetZoom(4)
+	tt.Resize(800, 400)
+	if got := size.Get(); got != (Size{200, 100}) {
+		t.Errorf("zoomed 4 times in 800×400, the view sees %v", got)
+	}
+	if b := tt.Image().Bounds(); b.Dx() != 800 || b.Dy() != 400 {
+		t.Errorf("the frame is %v, want the window's 800×400 pixels", b)
+	}
 }
 
-// TestZoomSetByTheView checks that a view zooming its content builds the
-// frame at the new size at once.
+// A zoom set while the view builds lays the frame out at the new size,
+// in the window's pixels; zooms out of range are clamped.
 func TestZoomSetByTheView(t *testing.T) {
-	z := float32(1)
-	var sizes [][2]float32
-	tt := coreNewTester(func(c *context) {
-		c.SetZoom(z)
-		w, h := c.Size()
-		sizes = append(sizes, [2]float32{w, h})
-		coreBox(c).Size(10, 10)
+	z := NewSignal(float32(1))
+	var box Element
+	tt := NewTester(func() {
+		c := Current()
+		Effect(func() { c.SetZoom(z.Get()) })
+		box = Box().Style(style.Width(s100), style.Height(s100))
 	}, 300, 200)
-	sizes = nil
-	z = 1.5
+	z.Set(1.5)
 	tt.Frame()
-	if last := sizes[len(sizes)-1]; last != [2]float32{200, 200 / 1.5} {
-		t.Errorf("zoomed 1.5 times, the frame's last pass saw %v", last)
+	if b := box.Bounds(); b.W != 200 || math.Abs(float64(b.H-200/1.5)) > 0.01 {
+		t.Errorf("zoomed 1.5 times, the box filling the content is %v", b)
 	}
 	if b := tt.Image().Bounds(); b.Dx() != 300 || b.Dy() != 200 {
 		t.Errorf("the zoomed frame is %v, want the window's 300×200 pixels", b)
 	}
-	z = 0
-	tt.Frame()
-	if c := tt.rt.zoomFactor(); c != 1 {
-		t.Errorf("SetZoom(0) left zoom %v, want 1", c)
+	for _, tc := range []struct{ set, want float32 }{{0, 1}, {100, 5}, {0.1, 0.25}, {float32(math.NaN()), 1}} {
+		z.Set(tc.set)
+		tt.Frame()
+		if got := tt.e.zoomFactor(); got != tc.want {
+			t.Errorf("SetZoom(%v) left zoom %v, want %v", tc.set, got, tc.want)
+		}
 	}
 }
 
-// TestZoomTellsTheWindowsCoordinates checks what goes to the window in its
-// DIPs: input methods' caret, assistive technology's boxes and context
-// menus' places.
+// s100 fills the content: 100% of it.
+var s100 = style.Percent(100)
+
+// What goes to the window is in its DIPs: the input method's caret,
+// assistive technology's boxes, context menus' places and the maximize
+// button.
 func TestZoomTellsTheWindowsCoordinates(t *testing.T) {
-	value := "Ada"
-	page := &testWebView{"page"}
-	view := func(c *context) {
-		coreColumn(c).Padding(10).Gap(10).Children(func() {
-			coreTextInput(c, &value).Width(120).Label("Name").AutoFocus()
-			coreRow(c).Padding(8).Children(func() { coreText(c, "Report") }).ContextMenu(func(m *Menu) { m.Item("Open") })
-			coreBox(c).Size(30, 20).MaximizeButton()
-			coreWebView(c, page).Size(100, 40).Children(func() {
-				coreText(c, "Badge").Absolute().Top(4).Left(4)
-			})
+	view := func() {
+		Column().Style(style.Padding(10), style.Gap(10), style.Align(style.Start)).Children(func() {
+			TextInput(NewSignal("Ada")).Style(style.Width(120)).Label("Name")
+			Row().Style(style.Padding(8)).Children(func() { Text("Report") }).ContextMenu(func(m *Menu) { m.Item("Open") })
+			Box().Style(style.Width(30), style.Height(20)).MaximizeButton()
 		})
 	}
-	var maxButton [3]Rect
-	var webView [3]placedWebView
-	caret := func(z float32) (Rect, platform.RectF, [2]float32) {
-		tt := coreNewTester(view, 400, 400)
+	type told struct {
+		caret, field platform.RectF
+		menu         Point
+		max          Rect
+	}
+	at := func(z float32) told {
+		tt := NewTester(view, 400, 400)
 		tt.SetZoom(z)
-		tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-		r, ok := tt.TextCaret()
-		if !ok {
-			t.Fatalf("zoom %v: no caret", z)
+		tt.UseScreenReader()
+		if err := tt.Focus("Name"); err != nil {
+			t.Fatal(err)
 		}
-		field := accessNode(t, tt.h.access, platform.RoleTextField, "Name")
-		maxButton[int(z)] = tt.h.maxButton
-		webView[int(z)], _ = placed(tt, page)
+		var w told
+		w.caret = tt.TextInputState().Caret
+		for _, n := range tt.Access().Nodes {
+			if n.Role == platform.RoleTextField {
+				w.field = n.Bounds
+			}
+		}
+		w.max = tt.MaximizeButton()
 		if err := tt.RightClick("Report"); err != nil {
 			t.Fatal(err)
 		}
-		return r, field.Bounds, tt.h.menuAt
+		w.menu = tt.h.menuAt
+		return w
 	}
-	c1, f1, m1 := caret(1)
-	c2, f2, m2 := caret(2)
-	near := func(a, b float64) bool { return math.Abs(a-b) < 0.01 }
-	if !near(float64(c2.X), 2*float64(c1.X)) || !near(float64(c2.Y), 2*float64(c1.Y)) || !near(float64(c2.H), 2*float64(c1.H)) {
-		t.Errorf("caret %v zoomed 2 times, %v unzoomed", c2, c1)
-	}
-	if !near(f2.X, 2*f1.X) || !near(f2.Y, 2*f1.Y) || !near(f2.W, 2*f1.W) || !near(f2.H, 2*f1.H) {
-		t.Errorf("text field's accessibility box %+v zoomed 2 times, %+v unzoomed", f2, f1)
-	}
-	if !near(float64(m2[0]), 2*float64(m1[0])) || !near(float64(m2[1]), 2*float64(m1[1])) {
-		t.Errorf("context menu at %v zoomed 2 times, %v unzoomed", m2, m1)
-	}
-	if b1, b2 := maxButton[1], maxButton[2]; b1.W == 0 || b2 != (Rect{2 * b1.X, 2 * b1.Y, 2 * b1.W, 2 * b1.H}) {
-		t.Errorf("maximize button at %v zoomed 2 times, %v unzoomed", b2, b1)
-	}
-	w1, w2 := webView[1], webView[2]
-	// Lines snap to pixels in the zoomed layout as in the unzoomed one, so
-	// with a platform's own fonts (Core Text) what lies below text can land
-	// up to a DIP of the window from twice its unzoomed place.
+	a, b := at(1), at(2)
+	near := func(z, r float64) bool { return math.Abs(z-2*r) < 0.01 }
 	doubled := func(z, r platform.RectF) bool {
-		within := func(a, b float64) bool { return math.Abs(a-2*b) <= 1 }
-		return within(z.X, r.X) && within(z.Y, r.Y) && within(z.W, r.W) && within(z.H, r.H)
+		return r.W > 0 && near(z.X, r.X) && near(z.Y, r.Y) && near(z.W, r.W) && near(z.H, r.H)
 	}
-	if w1.frame.W == 0 || !doubled(w2.frame, w1.frame) || !doubled(w2.clip, w1.clip) ||
-		len(w1.covers) != 1 || len(w2.covers) != 1 || !doubled(w2.covers[0], w1.covers[0]) {
-		t.Errorf("web view placed at %+v zoomed 2 times, %+v unzoomed", w2, w1)
+	if !doubled(b.caret, a.caret) {
+		t.Errorf("caret %+v zoomed 2 times, %+v unzoomed", b.caret, a.caret)
 	}
-}
-
-// Scrolling over an element whose handler leaves it goes on to the
-// handler around it, as it would without the inner one: an editor scrolls
-// under the boxes it shows over its text, and a scroll container around
-// both scrolls only when neither takes it.
-func TestScrollPassesToOuterHandler(t *testing.T) {
-	var page ScrollState
-	var outer float32
-	take := true
-	tt := NewTester(func(c *Context) {
-		Scroll(c).Fill().TrackScroll(&page).Children(func() {
-			Box(c).Size(200, 150).Shrink(0).HandleInput(func(ev InputEvent) bool {
-				if ev.Kind != InputScroll || !take {
-					return false
-				}
-				outer += ev.DY
-				return true
-			}).Children(func() {
-				Box(c).Size(100, 50).HandleInput(func(InputEvent) bool { return false })
-			})
-			Box(c).Height(1000).Shrink(0)
-		})
-	}, 200, 200)
-	defer tt.rt.close()
-	tt.Frame()
-
-	tt.Scroll(20, 20, 0, 30)
-	tt.Frame()
-	if outer != 30 || page.Y != 0 {
-		t.Fatalf("over the inner box: outer handler scrolled %v, page %v; want 30, 0", outer, page.Y)
+	if !doubled(b.field, a.field) {
+		t.Errorf("text field's accessibility box %+v zoomed 2 times, %+v unzoomed", b.field, a.field)
 	}
-	take = false
-	tt.Scroll(20, 20, 0, 30)
-	tt.Frame()
-	if outer != 30 || page.Y != 30 {
-		t.Fatalf("neither handler taking it: outer %v, page %v; want 30, 30", outer, page.Y)
+	if a.menu == (Point{}) || !near(float64(b.menu.X), float64(a.menu.X)) || !near(float64(b.menu.Y), float64(a.menu.Y)) {
+		t.Errorf("context menu at %v zoomed 2 times, %v unzoomed", b.menu, a.menu)
+	}
+	if a.max.W == 0 || b.max != (Rect{2 * a.max.X, 2 * a.max.Y, 2 * a.max.W, 2 * a.max.H}) {
+		t.Errorf("maximize button at %v zoomed 2 times, %v unzoomed", b.max, a.max)
 	}
 }
 
-// A handler around a scroll container sees the wheel before the container
-// scrolls, as a canvas that zooms with Ctrl and the wheel does, and the
-// container scrolls when the handler leaves it.
-func TestScrollHandlerAroundContainer(t *testing.T) {
-	var inner ScrollState
-	var zoomed float32
-	tt := NewTester(func(c *Context) {
-		Box(c).Fill().HandleInput(func(ev InputEvent) bool {
-			if ev.Kind != InputScroll || ev.Mods&Ctrl == 0 {
-				return false
+// The frames ui draws have the size in device pixels the backends show,
+// which both compute with platform.FramePixels from the surface's size, as
+// a surface reports it, at fractional scales too: a frame a pixel off is
+// drawn again on each of GTK's paints and stretched. In float64, 336
+// widths of 1 to 4000 DIPs at 1.2 would round up to another pixel.
+func TestFramePixelsMatchTheSurfaces(t *testing.T) {
+	e := newEngine(&testHost{native: true})
+	defer e.close()
+	for _, scale := range []float64{1, 1.2, 1.25, 1.5, 1.75, 2, 2.25, 2.4, 2.5, 3} {
+		var float64Rule int
+		for w := 1; w <= 4000; w++ {
+			h := 4001 - w
+			// What a surface's Size reports, as windowHost.size reads it.
+			e.setSize(float32(float64(w)), float32(float64(h)), float32(scale))
+			pw, ph := e.pixels()
+			if sw, sh := platform.FramePixels(float32(float64(w)), float32(float64(h)), float32(scale)); pw != sw || ph != sh {
+				t.Fatalf("%dx%d DIPs at %v: ui draws %dx%d device pixels, the surface shows %dx%d", w, h, scale, pw, ph, sw, sh)
 			}
-			zoomed += ev.DY
-			return true
-		}).Children(func() {
-			Scroll(c).Size(200, 200).TrackScroll(&inner).Children(func() {
-				Box(c).Height(1000).Shrink(0)
-			})
-		})
-	}, 200, 200)
-	defer tt.rt.close()
-	tt.Frame()
-
-	tt.send(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 20, Y: 20, DY: 30, Precise: true, Mods: platform.Modifiers(Ctrl)})
-	tt.Frame()
-	if zoomed != 30 || inner.Y != 0 {
-		t.Fatalf("Ctrl and the wheel: handler took %v, container scrolled %v; want 30, 0", zoomed, inner.Y)
-	}
-	tt.Scroll(20, 20, 0, 30)
-	tt.Frame()
-	if zoomed != 30 || inner.Y != 30 {
-		t.Fatalf("the wheel alone: handler took %v, container scrolled %v; want 30, 30", zoomed, inner.Y)
-	}
-}
-
-// Pinching over an element whose handler leaves it goes on to the handler
-// around it, as scrolling does; one whose handler takes it stops it.
-func TestZoomPassesToOuterHandler(t *testing.T) {
-	var outer float32 = 1
-	var inner float32 = 1
-	takeInner, takeOuter := false, true
-	tt := NewTester(func(c *Context) {
-		Box(c).Size(200, 150).HandleInput(func(ev InputEvent) bool {
-			if ev.Kind != InputZoom || !takeOuter {
-				return false
+			if exact := float64(w) * scale; float64(pw) < exact-1e-3 || float64(pw) > exact+1+1e-3 {
+				t.Fatalf("%d DIPs at %v: %d device pixels", w, scale, pw)
 			}
-			outer *= ev.Scale
-			return true
-		}).Children(func() {
-			Box(c).Size(100, 50).HandleInput(func(ev InputEvent) bool {
-				if ev.Kind != InputZoom || !takeInner {
-					return false
-				}
-				inner *= ev.Scale
-				return true
-			})
-		})
-	}, 200, 200)
-	defer tt.rt.close()
-	tt.Frame()
-
-	tt.Pinch(20, 20, 2)
-	tt.Frame()
-	if outer != 2 || inner != 1 {
-		t.Fatalf("over the inner box: outer %v, inner %v; want 2, 1", outer, inner)
-	}
-	takeInner = true
-	tt.Pinch(20, 20, 3)
-	tt.Frame()
-	if outer != 2 || inner != 3 {
-		t.Fatalf("inner handler taking it: outer %v, inner %v; want 2, 3", outer, inner)
-	}
-	takeInner, takeOuter = false, false
-	tt.Pinch(20, 20, 2)
-	tt.Frame()
-	if outer != 2 || inner != 3 {
-		t.Fatalf("neither handler taking it: outer %v, inner %v; want 2, 3", outer, inner)
+			if int(math.Ceil(float64(w)*scale)) != pw {
+				float64Rule++
+			}
+		}
+		if scale == 1.2 && float64Rule == 0 {
+			t.Error("at 1.2, rounding in float64 agrees with ui everywhere: the test no longer tells the rules apart")
+		}
 	}
 }

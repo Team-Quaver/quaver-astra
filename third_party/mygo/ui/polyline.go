@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/style"
 )
 
 // StrokePolyline draws a line through points in DIPs, width DIPs wide,
@@ -14,14 +15,14 @@ import (
 // rasterizing a mask of the whole line, so that its edges can look a
 // little bolder where segments overlap. Translucent lines draw as
 // StrokePath's, which keeps overlaps from showing darker, unless they are
-// one segment, which has nothing to overlap: many lines of one, as a
-// hatching, each stroked alone, cost no masks.
-func (p *Painter) StrokePolyline(points [][2]float32, width float32, c Color) {
+// one segment, which has nothing to overlap.
+func (p *Painter) StrokePolyline(points [][2]float32, width float32, c style.Color) {
 	finite := func(v float32) bool { return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0) }
+	c = p.e.theme.Resolve(c)
 	if width <= 0 || !finite(width) || c.A == 0 {
 		return
 	}
-	f := &p.rt.paths.flat
+	f := &p.e.pathState().flat
 	f.reset()
 	from := 0
 	flush := func() {
@@ -46,17 +47,15 @@ func (p *Painter) StrokePolyline(points [][2]float32, width float32, c Color) {
 	if !finite(w) {
 		return
 	}
-	h, ok := p.rt.host.(*windowHost)
-	if !ok || !h.onGPU || h.degraded || (c.A != 255 || p.opacity != 1) && len(f.pts) != 2 {
-		p.drawPath(f, w, c, nil)
+	if !gpuLines(p.e) || (c.A != 255 || p.opacity != 1) && len(f.pts) != 2 {
+		p.drawPath(f, w, c)
 		return
 	}
 	hw := w / 2
-	wide := p.wide(c, Color{}, Color{})
-	op := scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: -hw, Y: -hw, H: w}, Radii: scene.Uniform(hw), Color: c.scene(), Wide: wide, Opacity: p.opacity}
-	// Painter.add converts this transform for each op; all segments here
-	// share it, as they share the style above.
-	transform := p.transform.Pixels(p.scale)
+	op := scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: -hw, Y: -hw, H: w}, Radii: scene.Uniform(hw), Color: sceneColor(c),
+		Wide: p.wide(c, style.Color{}, style.Color{}), Opacity: p.opacity}
+	// Every segment takes the painter's pose (Painter.add), as the ops
+	// share the style above.
 	for i := range f.polys() {
 		pts := f.poly(i)
 		for j := 1; j < len(pts); j++ {
@@ -73,10 +72,34 @@ func (p *Painter) StrokePolyline(points [][2]float32, width float32, c Color) {
 			}
 			op.Rect.W = length + w
 			op.Transform = m
-			if transform.Set {
-				op.Transform = transform.Mul(m)
+			if p.xf.Set {
+				op.Transform = p.xf.Mul(m)
 			}
 			p.s.Ops = append(p.s.Ops, op)
 		}
 	}
 }
+
+// gpuLines reports whether the window draws its frames on a GPU, which
+// draws the segments of StrokePolyline (not a renderer drawing in
+// software, which draws masks faster): tests replace it.
+var gpuLines = func(e *engine) bool {
+	h, ok := e.host.(*windowHost)
+	return ok && h.gpu != nil && !software(h.gpu)
+}
+
+// Visible returns what shows of the window inside the scroll containers
+// and clips around the element being painted, in the DIPs it paints in
+// (the window's, but under a pose, which leaves nothing out of it
+// outside the clips the pose moves along): an element taller than the
+// window, as a long chart, paints only what falls in it.
+// What reads it paints anew rather than replaying what it painted where
+// it moved.
+func (p *Painter) Visible() Rect {
+	p.culls++
+	return p.clip
+}
+
+// Scale returns how many device pixels a DIP is, for drawing that lines
+// up with the pixels of the display.
+func (p *Painter) Scale() float32 { return p.scale }

@@ -79,6 +79,8 @@ type app struct {
 	ready chan struct{}
 	mu    sync.Mutex
 	posts []func()
+	urls  []string
+	files []string
 	// themes counts ThemeChanged.
 	themes atomic.Int32
 }
@@ -93,14 +95,22 @@ func (a *app) Dispatch() {
 		f()
 	}
 }
-func (a *app) QuitRequested() bool                               { return true }
-func (a *app) Terminating()                                      {}
-func (a *app) HotkeyBound(int, string)                           {}
-func (a *app) Activated(bool)                                    {}
-func (a *app) DidBecomeActive()                                  {}
-func (a *app) DidResignActive()                                  {}
-func (a *app) OpenURLs([]string)                                 {}
-func (a *app) OpenFiles([]string)                                {}
+func (a *app) QuitRequested() bool     { return true }
+func (a *app) Terminating()            {}
+func (a *app) HotkeyBound(int, string) {}
+func (a *app) Activated(bool)          {}
+func (a *app) DidBecomeActive()        {}
+func (a *app) DidResignActive()        {}
+func (a *app) OpenURLs(urls []string) {
+	a.mu.Lock()
+	a.urls = append(a.urls, urls...)
+	a.mu.Unlock()
+}
+func (a *app) OpenFiles(files []string) {
+	a.mu.Lock()
+	a.files = append(a.files, files...)
+	a.mu.Unlock()
+}
 func (a *app) MenuItemClicked(int)                               {}
 func (a *app) ThemeChanged()                                     { a.themes.Add(1) }
 func (a *app) DisplaysChanged()                                  {}
@@ -136,7 +146,7 @@ func startBackendApp(t *testing.T) (*Backend, *fakeHost, *app) {
 		inited <- nil
 		b.Run()
 	}()
-	if err := <-inited; err != nil {
+	if err := wait.For(t, "the app to be initialized", inited); err != nil {
 		t.Fatal(err)
 	}
 	wait.For(t, "the app to be ready", a.ready)

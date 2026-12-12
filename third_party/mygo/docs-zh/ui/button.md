@@ -2,64 +2,80 @@
 
 <!-- preview button 140 -->
 
-`ui.Button` 创建一个显示标签的按钮，`ui.PrimaryButton` 则创建一个强调色的按钮，用于窗口或对话框的主要操作。单击按钮，或在按钮具有键盘焦点时按 Enter 或 Space，都会触发 `Clicked`：
+`ui.Button` 创建一个显示标签的按钮，`ui.PrimaryButton` 创建一个使用强调色的按钮，用于窗口或对话框的主要操作。单击按钮，或在按钮获得键盘焦点时按 Enter 或 Space，会运行 `OnClick`：
 
 ```go
-ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-	if ui.Button(c, "Cancel").Clicked() {
-		app.editing = false
-	}
-	if ui.PrimaryButton(c, "Save").Clicked() {
-		app.save()
-	}
+editing := ui.NewSignal(true)
+ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+	ui.Button("Cancel").OnClick(func() { editing.Set(false) })
+	ui.PrimaryButton("Save").OnClick(save)
 })
+```
+
+标签是一个字符串，或者一个返回字符串的信号、memo 或函数，按钮会跟随它：
+
+```go
+playing := ui.NewSignal(false)
+ui.Button(func() string {
+	if playing.Get() {
+		return "Pause"
+	}
+	return "Play"
+}).OnClick(func() { playing.Set(!playing.Peek()) })
 ```
 
 ## 内容
 
-按钮把子元素排成一行，子元素继承按钮的文本颜色。用空标签配合 `Children` 可以自定义内容，例如在标签前添加图标：
+按钮把子元素排成一行，并把自己的文本颜色赋给它们。要放入其他内容，例如标签前的图标，使用 `Children` 并把标签留空：
 
 ```go
-ui.PrimaryButton(c, "").Children(func() {
-	ui.Icon(c, save)
-	ui.Text(c, "Save").SingleLine()
+ui.PrimaryButton("").Label("Save").Children(func() {
+	ui.Icon(saveIcon)
+	ui.Text("Save").Style(s.NoWrap(true))
 })
 ```
 
-只显示图标的按钮需要 `Label`（供辅助技术命名）和 `Tooltip`：
+只显示图标的按钮需要一个 `Label`，为辅助技术命名它，还需要一个 `Tooltip`：
 
 ```go
-if ui.Button(c, "").Label("Delete").Tooltip("Delete").Children(func() { ui.Icon(c, trash) }).Clicked() {
-	app.delete()
-}
+ui.Button("").Label("Delete").Tooltip("Delete").OnClick(remove).Children(func() {
+	ui.Icon(trashIcon)
+})
 ```
 
 ## 状态
 
-`Disabled(true)` 把按钮变灰：它既不接受单击，也不接受焦点。`AccessDisabled(true)` 只告诉屏幕阅读器它不可用，同时保留焦点和外观，用于用户仍必须到达的按钮，如表单无效时的提交按钮：见[辅助功能](accessibility.md#不可用但仍可到达)。在[工具栏](toolbar.md)中，按钮在悬停前没有自己的外观。若要让某个默认按钮在焦点位于任何位置时都由 Enter 按下，就用[快捷键](input.md#快捷键)接管该键：
+`Disabled` 让按钮变灰：它既不接收单击，也不接收焦点。它接受一个 bool，或者一个返回 bool 的信号、memo 或函数，并跟随它：
 
 ```go
-if ui.PrimaryButton(c, "Sign in").Clicked() || c.Shortcut(0, ui.KeyEnter) {
-	app.signIn()
-}
+ui.Button("Reset").Disabled(func() bool { return count.Get() == 0 }).OnClick(func() { count.Set(0) })
 ```
 
-具有焦点的按钮会自行处理 Enter 和 Space，因此快捷键只在焦点位于别处时触发。具有焦点的单行文本输入框也会自行处理 Enter：表单的输入框里按 Enter，还要查询它的 `Submitted`。
+在[工具栏](toolbar.md)中，按钮在指针悬停之前不显示自己的外观。无论焦点在哪里，按 Enter 都会按下的默认按钮，还要用一个[快捷键](input.md#快捷键)接收这个键：
+
+```go
+ui.PrimaryButton("Sign in").OnClick(signIn)
+ui.Shortcut(0, ui.KeyEnter, signIn)
+```
+
+获得焦点的按钮会把 Enter 和 Space 留给自己，因此只有焦点在别处时，快捷键才会运行。获得焦点的单行文本输入也会接收 Enter：同时给它设置 `OnSubmit`，用于在表单字段中按 Enter。
 
 ## 样式
 
-按钮返回自身的元素：其后的调用会改变它的外观，如 `ui.Button(c, "Save").Padding(10, 20).Radius(999)`。`ui.ButtonBase` 是无预设外观的按钮，本质上是一个可获取焦点并报告 `Clicked` 的行，供你自定义外观：见[自定义控件](custom-widgets.md)。
+按钮返回它的元素，其 `Style` 合并到按钮自身的外观之上：`ui.Button("Save").Style(s.Padding(10, 20), s.Radius(999))`。它的各个状态也是样式，在生效期间合并到它之上：
+
+```go
+var pill = s.Of(
+	s.Radius(999),
+	s.Padding(6, 14),
+	s.Hover(s.Background(s.Palette.AccentHover), s.TextColor(s.Palette.AccentText)),
+)
+
+ui.Button("Follow").Style(pill).OnClick(follow)
+```
+
+自己设计的按钮是一个 `ui.ButtonBase()`，即一个无外观、能接收焦点和单击的按钮，由你设置样式并填充内容：见[自定义控件](custom-widgets.md#无外观的基础)。
 
 ## 辅助功能
 
-辅助技术看到一个由文本或 `Label` 命名的按钮，按下它的方式与单击一样。
-
-## 点击操作
-
-在构建过程中需要分支时用 `Clicked()`，要在构建后执行操作则用 `OnClick`：
-
-```go
-ui.Button(c, "Save").Disabled(app.saving).OnClick(app.save)
-```
-
-回调看到的是最终配置，并在绑定值处理输入之后运行。它可以在不中断正在构建控件的循环的情况下改变模型。已处理的输入会在视图重建前被消耗。关于如何在查询和回调之间选择，见[事件与动作](views.md#事件与动作)。
+辅助技术将其识别为以文本或 `Label` 命名的按钮，并像单击一样按下它。

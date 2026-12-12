@@ -8,101 +8,26 @@ import (
 	"image/png"
 	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/internal/media"
-	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/style"
 )
-
-// TestVideoSeek checks that a decoder's video reports its length and the
-// time it shows, that a seek shows the frame at the time it asks for and
-// plays on from there, in the frame as far as it was asked, that a seek
-// past the end ends the video at its last frame, and that a paused video
-// stays paused.
-func TestVideoSeek(t *testing.T) {
-	p := newVideo(t, videoRed, videoGreen, videoBlue)
-	tt, shows := videoTester(p, nil)
-	if d := p.Duration(); d != 300*time.Millisecond {
-		t.Fatalf("duration %v, want 300ms", d)
-	}
-	decodedAhead(t, p, 2)
-	tt.Advance(50 * time.Millisecond)
-	if pos := p.Position(); pos != 50*time.Millisecond {
-		t.Fatalf("position %v, want 50ms", pos)
-	}
-
-	p.Seek(250 * time.Millisecond)
-	tt.Frame()
-	if got, pos := shows(), p.Position(); got != videoBlue || pos != 250*time.Millisecond {
-		t.Fatalf("sought to 250ms: %v at %v", got, pos)
-	}
-	decodedAhead(t, p, 1) // the end
-	tt.Advance(49 * time.Millisecond)
-	if p.Ended() {
-		t.Fatal("ended before the end")
-	}
-	tt.Advance(time.Millisecond)
-	if got := shows(); got != videoBlue || !p.Ended() || p.Playing() {
-		t.Fatalf("at the end: %v, ended %v, playing %v", got, p.Ended(), p.Playing())
-	}
-
-	// Sought back, an ended video plays on from there.
-	p.Seek(120 * time.Millisecond)
-	tt.Frame()
-	if got, pos := shows(), p.Position(); got != videoGreen || pos != 120*time.Millisecond || p.Ended() || !p.Playing() {
-		t.Fatalf("sought to 120ms after the end: %v at %v, ended %v, playing %v", got, pos, p.Ended(), p.Playing())
-	}
-	decodedAhead(t, p, 1)
-	tt.Advance(80 * time.Millisecond)
-	if got := shows(); got != videoBlue {
-		t.Fatalf("80ms after 120ms: %v", got)
-	}
-
-	// Paused, a seek shows the frame and stays paused.
-	p.Pause()
-	p.Seek(0)
-	tt.Frame()
-	tt.Advance(time.Second)
-	if got, pos := shows(), p.Position(); got != videoRed || pos != 0 || p.Playing() {
-		t.Fatalf("paused, sought to 0: %v at %v, playing %v", got, pos, p.Playing())
-	}
-
-	// Past the end: the last frame, ended.
-	p.Play()
-	p.Seek(time.Hour)
-	tt.Frame()
-	if got, pos := shows(), p.Position(); got != videoBlue || pos != 300*time.Millisecond || !p.Ended() {
-		t.Fatalf("sought past the end: %v at %v, ended %v", got, pos, p.Ended())
-	}
-
-	// Looping, past the end goes on from the start.
-	p = newVideo(t, videoRed, videoGreen).SetLoop(true)
-	tt, shows = videoTester(p, nil)
-	p.Seek(time.Hour)
-	if p.Ended() || p.cur == nil || p.cur.RGBAAt(0, 0) != videoGreen {
-		t.Fatalf("looping, sought past the end: ended %v", p.Ended())
-	}
-	tt.Frame()
-	wait.Until(t, "the first frame decoded again", func() bool { return p.frames == nil || len(p.frames) >= 1 || shows() == videoRed })
-	tt.Frame() // as the frame decoded wakes the window
-	if got := shows(); got != videoRed {
-		t.Fatalf("looping, after the end: %v", got)
-	}
-}
 
 // TestVideoRate checks that a video plays as fast as its rate says,
 // asking for frames as soon.
 func TestVideoRate(t *testing.T) {
 	p := newVideo(t, videoRed, videoGreen, videoBlue).SetRate(2)
-	tt, shows := videoTester(p, nil)
-	if !tt.h.afterAt.Equal(tt.Now().Add(50 * time.Millisecond)) {
-		t.Fatalf("After due %v, want 50ms", tt.h.afterAt.Sub(tt.Now()))
+	tt, _, shows := videoTester(p, NewSignal(true))
+	if d, ok := tt.NextTimer(); !ok || d != 50*time.Millisecond {
+		t.Fatalf("the next frame due in %v, want 50ms", d)
 	}
 	decodedAhead(t, p, 2)
-	tt.Advance(50 * time.Millisecond)
+	tt.Advance(50*time.Millisecond - 16*time.Millisecond)
 	if got, pos := shows(), p.Position(); got != videoGreen || pos != 100*time.Millisecond {
 		t.Fatalf("at double speed after 50ms: %v at %v", got, pos)
 	}
@@ -329,10 +254,11 @@ func nearRGBA(a, b color.RGBA) bool {
 	return d(a.R, b.R) && d(a.G, b.G) && d(a.B, b.B) && d(a.A, b.A)
 }
 
-// fakeEngine is a system engine playing frames of solid colors, a tenth
-// of a second each, as its clock says: it starts on Play.
-type fakeEngine struct {
+// pictureEngine is a system engine playing frames of solid colors, a
+// tenth of a second each, as clock says: it starts on Play.
+type pictureEngine struct {
 	mu      sync.Mutex
+	clock   func() time.Time
 	colors  []color.RGBA
 	playing bool
 	started time.Time
@@ -352,9 +278,9 @@ type fakeEngine struct {
 	readyOnFrame bool
 }
 
-func (e *fakeEngine) SetWake(w func()) { e.mu.Lock(); e.wake = w; e.mu.Unlock() }
+func (e *pictureEngine) SetWake(w func()) { e.mu.Lock(); e.wake = w; e.mu.Unlock() }
 
-func (e *fakeEngine) pos(t time.Time) time.Duration {
+func (e *pictureEngine) pos(t time.Time) time.Duration {
 	p := e.base
 	if e.playing && !e.started.IsZero() {
 		p += t.Sub(e.started)
@@ -362,7 +288,8 @@ func (e *fakeEngine) pos(t time.Time) time.Duration {
 	return p
 }
 
-func (e *fakeEngine) Frame(t time.Time) (media.Picture, bool, bool) {
+func (e *pictureEngine) Frame(time.Time) (media.Picture, bool, bool) {
+	t := e.clock()
 	if e.state == media.Loading {
 		if !e.readyOnFrame {
 			return media.Picture{}, false, false
@@ -385,43 +312,68 @@ func (e *fakeEngine) Frame(t time.Time) (media.Picture, bool, bool) {
 	return pic, changed, true
 }
 
-func (e *fakeEngine) Interval() time.Duration     { e.intervals++; return 100 * time.Millisecond }
-func (e *fakeEngine) State() (media.State, error) { return e.state, nil }
-func (e *fakeEngine) Size() (int, int)            { return 4, 4 }
-func (e *fakeEngine) Duration() time.Duration {
+func (e *pictureEngine) Interval() time.Duration     { e.intervals++; return 100 * time.Millisecond }
+func (e *pictureEngine) State() (media.State, error) { return e.state, nil }
+func (e *pictureEngine) Size() (int, int)            { return 4, 4 }
+func (e *pictureEngine) Duration() time.Duration {
 	return time.Duration(len(e.colors)) * 100 * time.Millisecond
 }
-func (e *fakeEngine) Position() time.Duration { return e.base }
-func (e *fakeEngine) Play()                   { e.playing = true; e.plays++ }
-func (e *fakeEngine) Pause()                  { e.playing = false }
-func (e *fakeEngine) Seek(d time.Duration) {
+func (e *pictureEngine) Position() time.Duration { return e.base }
+func (e *pictureEngine) Play() {
+	if !e.playing {
+		e.started = time.Time{}
+	}
+	e.playing = true
+	e.plays++
+}
+func (e *pictureEngine) Pause() {
+	if e.playing && !e.started.IsZero() {
+		e.base = e.pos(e.clock())
+	}
+	e.playing = false
+	e.started = time.Time{}
+}
+func (e *pictureEngine) Seek(d time.Duration) {
 	e.seeks = append(e.seeks, d)
 	e.base = d
 	e.started = time.Time{}
 	e.state = media.Ready
 }
-func (e *fakeEngine) SetLoop(l bool)         { e.loop = l }
-func (e *fakeEngine) SetRate(float64)        {}
-func (e *fakeEngine) SetVolume(float64)      {}
-func (e *fakeEngine) SetMuted(m bool)        { e.muted = m }
-func (e *fakeEngine) Close() error           { e.closed = true; return nil }
-func (e *fakeEngine) wakeNow()               { e.mu.Lock(); w := e.wake; e.mu.Unlock(); w() }
-func (e *fakeEngine) setState(s media.State) { e.state = s }
+func (e *pictureEngine) SetLoop(l bool)         { e.loop = l }
+func (e *pictureEngine) SetRate(float64)        {}
+func (e *pictureEngine) SetVolume(float64)      {}
+func (e *pictureEngine) SetMuted(m bool)        { e.muted = m }
+func (e *pictureEngine) Close() error           { e.closed = true; return nil }
+func (e *pictureEngine) wakeNow()               { e.mu.Lock(); w := e.wake; e.mu.Unlock(); w() }
+func (e *pictureEngine) setState(s media.State) { e.state = s }
+
+// engineTester shows a player of e, which follows the Tester's clock.
+func engineTester(e *pictureEngine, muted bool, visible *Signal[bool]) (*VideoPlayer, *Tester, func() color.RGBA) {
+	p := NewEngineVideoPlayer(e).SetMuted(muted)
+	tt := newTesterWith(func(h *testHost) {
+		e.clock = func() time.Time { return h.clock }
+	}, func() {
+		Show(visible, func() {
+			Video(p).Fit(FillBox).Style(style.Width(16), style.Height(16))
+		})
+	}, 40, 40)
+	return p, tt, func() color.RGBA { return tt.Image().RGBAAt(8, 8) }
+}
 
 // TestEngineVideo checks that a player of a system's engine plays once a
 // Video shows it, shows the engine's pictures as they come due, asking
-// for frames at the video's rate, builds a frame when the engine wakes
+// for frames at the video's rate, makes a frame when the engine wakes
 // it, plays again from the start once ended, holds a muted video that
 // goes out of the view and lets one with sound play on, and closes the
 // engine.
 func TestEngineVideo(t *testing.T) {
-	e := &fakeEngine{colors: []color.RGBA{videoRed, videoGreen, videoBlue}, shown: -1, state: media.Loading}
-	p := NewEngineVideoPlayer(e).SetMuted(true)
-	if e.plays != 0 || p.Ready() {
+	e := &pictureEngine{colors: []color.RGBA{videoRed, videoGreen, videoBlue}, shown: -1, state: media.Loading}
+	if p := NewEngineVideoPlayer(e).SetMuted(true); e.plays != 0 || p.Ready() {
 		t.Fatal("played or ready before a Video showed it")
 	}
-	visible := true
-	tt, shows := videoTester(p, &visible)
+	e = &pictureEngine{colors: e.colors, shown: -1, state: media.Loading}
+	visible := NewSignal(true)
+	p, tt, shows := engineTester(e, true, visible)
 	if e.plays != 1 || p.Ready() {
 		t.Fatalf("shown, loading: %d plays, ready %v", e.plays, p.Ready())
 	}
@@ -432,23 +384,23 @@ func TestEngineVideo(t *testing.T) {
 		t.Fatalf("Interval asked %d times while loading", e.intervals)
 	}
 	e.setState(media.Ready)
-	builds := tt.rt.frame
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("loading: a frame asked for")
 	}
 	e.wakeNow()
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("the engine's wake asked for no frame")
 	}
 	tt.Frame()
-	if got := shows(); got != videoRed || !p.Ready() || tt.rt.frame == builds {
+	if got := shows(); got != videoRed || !p.Ready() {
 		t.Fatalf("loaded: %v, ready %v", got, p.Ready())
 	}
 	if w, h := p.Size(); w != 4 || h != 4 {
 		t.Fatalf("size %d×%d", w, h)
 	}
-	if !tt.h.afterAt.Equal(tt.Now().Add(100 * time.Millisecond)) {
-		t.Fatalf("After due %v, want 100ms", tt.h.afterAt.Sub(tt.Now()))
+	// 100 ms after the wake, which ran as the frame began, 16 ms before it.
+	if d, ok := tt.NextTimer(); !ok || d != 100*time.Millisecond-16*time.Millisecond {
+		t.Fatalf("the next picture due in %v, want 100ms", d)
 	}
 	tt.Advance(100 * time.Millisecond)
 	if got := shows(); got != videoGreen {
@@ -456,24 +408,24 @@ func TestEngineVideo(t *testing.T) {
 	}
 
 	// Muted, out of the view: held, then played again once shown.
-	visible = false
+	visible.Set(false)
 	tt.Frame()
 	if e.playing {
 		t.Fatal("a muted video out of the view plays")
 	}
-	visible = true
+	visible.Set(true)
 	tt.Frame()
 	if !e.playing || !p.Playing() {
 		t.Fatal("a muted video back in the view does not play")
 	}
 	// With sound, it plays on, unseen.
 	p.SetMuted(false)
-	visible = false
+	visible.Set(false)
 	tt.Frame()
 	if !e.playing {
 		t.Fatal("a video with sound out of the view stopped")
 	}
-	visible = true
+	visible.Set(true)
 	tt.Frame()
 
 	// Ended, played again from the start.
@@ -501,15 +453,16 @@ func TestEngineVideo(t *testing.T) {
 // TestEngineVideoReadyByFrame checks that a video whose engine became
 // ready by the picture the frame took, with no wake, asks for the next.
 func TestEngineVideoReadyByFrame(t *testing.T) {
-	e := &fakeEngine{colors: []color.RGBA{videoRed, videoGreen}, shown: -1, state: media.Loading, readyOnFrame: true}
-	p := NewEngineVideoPlayer(e).SetMuted(true)
-	visible := true
-	tt, shows := videoTester(p, &visible)
+	e := &pictureEngine{colors: []color.RGBA{videoRed, videoGreen}, shown: -1, state: media.Loading, readyOnFrame: true}
+	p, tt, shows := engineTester(e, true, NewSignal(true))
+	t.Cleanup(p.Close)
+	tt.Frame()
 	if got := shows(); got != videoRed || !p.Ready() {
 		t.Fatalf("first picture: %v, ready %v", got, p.Ready())
 	}
-	if !tt.h.afterAt.Equal(tt.Now().Add(100 * time.Millisecond)) {
-		t.Fatalf("After due %v, want 100ms", tt.h.afterAt.Sub(tt.Now()))
+	d, ok := tt.NextTimer()
+	if !ok || d > 100*time.Millisecond {
+		t.Fatalf("the next picture due in %v, %v: want within 100ms", d, ok)
 	}
 	tt.Advance(100 * time.Millisecond)
 	if got := shows(); got != videoGreen {
@@ -517,34 +470,24 @@ func TestEngineVideoReadyByFrame(t *testing.T) {
 	}
 }
 
-// TestEngineVideoBuiltOutOfSight checks that a frame built while none of
-// the window shows, as keys typed into a window that another covers build
-// one, asks for the frame of the next picture, which waits for the window
-// to show and builds once it does: the video goes on, muted or not,
-// rather than stand still for good while its sound plays on.
+// TestEngineVideoBuiltOutOfSight checks that a frame made while none of
+// the window shows, as keys typed into a window that another covers make
+// one, leaves the video to go on once the window shows: muted or not, it
+// goes on rather than stand still for good while its sound plays on.
 func TestEngineVideoBuiltOutOfSight(t *testing.T) {
 	for _, muted := range []bool{false, true} {
-		e := &fakeEngine{colors: []color.RGBA{videoRed, videoGreen, videoBlue}, shown: -1, state: media.Loading, readyOnFrame: true}
-		p := NewEngineVideoPlayer(e).SetMuted(muted)
-		tt, shows := videoTester(p, nil)
+		e := &pictureEngine{colors: []color.RGBA{videoRed, videoGreen, videoBlue}, shown: -1, state: media.Loading, readyOnFrame: true}
+		p, tt, shows := engineTester(e, muted, NewSignal(true))
+		tt.Frame()
 		if got := shows(); got != videoRed || !p.Ready() {
 			t.Fatalf("muted %v, first picture: %v, ready %v", muted, got, p.Ready())
 		}
-		tt.h.hidden = true
+		tt.SetWindowHidden(true)
 		tt.Frame()
-		if tt.h.afterAt.IsZero() {
-			t.Fatalf("muted %v, built out of sight: no frame asked for", muted)
-		}
 		tt.Advance(100 * time.Millisecond)
-		if !tt.rt.held {
-			t.Fatalf("muted %v, out of sight: the frame asked for is not held", muted)
-		}
-		tt.h.hidden = false
-		tt.rt.event(platform.SurfaceEvent{Kind: platform.SurfaceShown})
-		if !tt.FramePending() {
-			t.Fatalf("muted %v, shown again: no frame asked for", muted)
-		}
+		tt.SetWindowHidden(false)
 		tt.Frame()
+		tt.Advance(100 * time.Millisecond)
 		if !e.playing || shows() == videoRed {
 			t.Fatalf("muted %v, shown again: playing %v, showing %v", muted, e.playing, shows())
 		}
@@ -610,7 +553,7 @@ func TestVideoSeeker(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(p.Close)
-	tt, shows := videoTester(p, nil)
+	tt, _, shows := videoTester(p, NewSignal(true))
 	decodedAhead(t, p, 2)
 	// Paused, the player decodes nothing ahead after the seek.
 	p.Pause()
@@ -628,4 +571,131 @@ func TestVideoSeeker(t *testing.T) {
 	if got, pos := shows(), p.Position(); got != videoBlue || pos != 5*time.Second || !p.Ended() {
 		t.Fatalf("sought past the end: %v at %v, ended %v", got, pos, p.Ended())
 	}
+}
+
+// slowDecoder decodes 1×1 frames of the colors given, each a tenth of a
+// second, those after the first only as the test lets it.
+type slowDecoder struct {
+	colors []color.RGBA
+	next   int
+	gate   chan struct{}
+	closed atomic.Bool
+}
+
+func (d *slowDecoder) Next() (VideoFrame, error) {
+	if d.next >= len(d.colors) {
+		return VideoFrame{}, io.EOF
+	}
+	if d.next > 0 {
+		<-d.gate
+	}
+	c := d.colors[d.next]
+	d.next++
+	img := &image.RGBA{Pix: []uint8{c.R, c.G, c.B, c.A}, Stride: 4, Rect: image.Rect(0, 0, 1, 1)}
+	return VideoFrame{Image: img, Duration: 100 * time.Millisecond}, nil
+}
+
+func (d *slowDecoder) Rewind() error { d.next = 0; return nil }
+func (d *slowDecoder) Close() error  { d.closed.Store(true); return nil }
+
+// TestVideoDropsLateFrames checks that a decoder slower than the display
+// delays no frame: the window waits for the frame due without asking for
+// frames meanwhile, the decoder wakes it as it has one, and of the frames
+// that came due meanwhile only the last shows, at the time the clock puts
+// the video at, rather than each in turn behind it.
+func TestVideoDropsLateFrames(t *testing.T) {
+	gate := make(chan struct{}, 8)
+	d := &slowDecoder{colors: []color.RGBA{videoRed, videoGreen, videoBlue, videoWhite}, gate: gate}
+	p, err := NewVideoPlayer(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tt, _, shows := videoTester(p, NewSignal(true))
+	// The second frame is due, but not decoded: the window waits for it.
+	d0, _ := tt.NextTimer()
+	start := tt.now.Add(d0 - 100*time.Millisecond) // when the first frame showed
+	tt.Advance(d0 - 16*time.Millisecond)           // the frame asked for, on time
+	tt.Advance(150*time.Millisecond - 16*time.Millisecond)
+	if _, timer := tt.NextTimer(); shows() != videoRed || tt.FrameRequested() || timer {
+		t.Fatalf("waiting for the decoder: %v, asked for a frame %v, a timer set %v", shows(), tt.FrameRequested(), timer)
+	}
+	gate <- struct{}{}
+	gate <- struct{}{}
+	wait.Until(t, "the decoder to wake the window", tt.h.pending)
+	decodedAhead(t, p, 2)
+	tt.Frame()
+	// At 250 ms the third frame shows, the second passed over unshown, and
+	// the fourth is due at 300 ms.
+	if got := shows(); got != videoBlue {
+		t.Fatalf("after the decoder caught up: %v", got)
+	}
+	if d, ok := tt.NextTimer(); !ok || tt.now.Add(d).Sub(start) != 300*time.Millisecond {
+		t.Errorf("the next frame is due at %v", tt.now.Add(d).Sub(start))
+	}
+	// Closed while the decoder waits for the fourth frame, the player
+	// closes the decoder once it decoded it.
+	p.Close()
+	close(gate)
+	wait.Until(t, "the decoder to close", d.closed.Load)
+}
+
+// TestVideoDropsSuspendedTime checks that a video whose window made no
+// frame for well past the one it asked for, as when the process stops
+// with the window showing (App Nap, the machine asleep), shows the frame
+// that came due and goes on from it at its own pace, rather than racing
+// through frames to where the clock puts it; that a frame made a little
+// late still counts its time; and that a window slower than the video
+// still moves it on a frame each time it makes one.
+func TestVideoDropsSuspendedTime(t *testing.T) {
+	p := newVideo(t, videoRed, videoGreen, videoBlue).SetLoop(true)
+	tt, _, shows := videoTester(p, NewSignal(true))
+	// at moves the Tester's clock to d after now and makes the frame
+	// there, running what came due.
+	at := func(d time.Duration) {
+		tt.now = tt.now.Add(d - 16*time.Millisecond)
+		tt.Frame()
+	}
+	start := tt.now
+	decodedAhead(t, p, 2)
+	at(150 * time.Millisecond)
+	if got := shows(); got != videoGreen {
+		t.Fatalf("playing: %v", got)
+	}
+	// The frame due at 200 ms comes a minute late, with no SurfaceHidden
+	// or SurfaceShown between.
+	decodedAhead(t, p, 2)
+	at(time.Minute + 50*time.Millisecond)
+	resumed := tt.now
+	if d, ok := tt.NextTimer(); shows() != videoBlue || p.Position() != 200*time.Millisecond || !ok || d != 100*time.Millisecond {
+		t.Fatalf("after the suspension: %v at %v, the next frame due in %v: want blue at 200ms, 100ms", shows(), p.Position(), d)
+	}
+	decodedAhead(t, p, 2)
+	at(99 * time.Millisecond)
+	if got := shows(); got != videoBlue {
+		t.Fatalf("after the suspension, before the next frame is due: %v", got)
+	}
+	at(time.Millisecond)
+	if got := shows(); got != videoRed || tt.now.Sub(resumed) != 100*time.Millisecond {
+		t.Fatalf("after the suspension, the next frame: %v", got)
+	}
+
+	// A frame 30 ms late, as one waiting for the display, counts the 30
+	// ms: the next is due 70 ms after it.
+	decodedAhead(t, p, 2)
+	at(130 * time.Millisecond)
+	if d, ok := tt.NextTimer(); shows() != videoGreen || !ok || d != 70*time.Millisecond {
+		t.Fatalf("a frame 30ms late: %v, the next due in %v: want green, 70ms", shows(), d)
+	}
+
+	// Each frame 150 ms late, as a main thread busy that long: each shows
+	// the next frame of the video.
+	for i, want := range []color.RGBA{videoBlue, videoRed, videoGreen, videoBlue} {
+		decodedAhead(t, p, 2)
+		d, _ := tt.NextTimer()
+		at(d + 150*time.Millisecond)
+		if got := shows(); got != want {
+			t.Fatalf("frame %d, 150ms late: %v, want %v", i, got, want)
+		}
+	}
+	_ = start
 }

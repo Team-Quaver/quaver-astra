@@ -1,31 +1,31 @@
 package main
 
 import (
+	"math"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/i18n"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
+// noUntracked fails a test whose views read signals once, outside any
+// binding.
+func noUntracked(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("signals read once, outside any binding, at %v", u)
+	}
+}
+
+// Every page shows, from the sidebar, which follows the history.
 func TestSidebarNavigation(t *testing.T) {
-	g := &gallery{router: ui.NewRouter("/overview"), sectionsOpen: [2]bool{true, true}}
-	g.router.Transition = ui.TransitionNone
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-			g.sidebar(c)
-			ui.Column(c).Grow(1).Children(func() {
-				g.toolbar(c)
-				g.router.View(c, func(r *ui.Route) {
-					r.Title(pageOf(r.Path()))
-					ui.Text(c, "Page: "+r.Path())
-				})
-			})
-		})
-	}, 980, 720)
+	g := newGallery("/overview")
+	tt := ui.NewTester(g.view, 980, 720)
 	check := func(want string) {
 		t.Helper()
-		if got := g.router.Path(); got != want || !tt.HasText("Page: "+want) {
+		if got := g.router.Path(); got != want {
 			t.Fatalf("want %s, router at %s, texts %q", want, got, tt.Texts())
 		}
 	}
@@ -39,142 +39,153 @@ func TestSidebarNavigation(t *testing.T) {
 		click(page)
 		check(pagePath(page))
 	}
-	// Clicking the current page adds no history entry.
+	// Clicking the page shown adds no entry to the history.
 	click("Languages")
 	click("Back")
 	check("/motion")
 	click("Forward")
 	check("/languages")
-	// Arrow navigation uses the selection that survived the click's rebuild.
+	// The arrows choose among the pages while the sidebar has the focus.
 	click("Text")
 	tt.Key(0, ui.KeyDown)
 	check("/rich-text")
-	// History and other navigation synchronize the sidebar's selection.
+	// The history moves the sidebar's choice.
 	g.router.Back()
 	tt.Frame()
 	check("/text")
 	tt.Key(0, ui.KeyDown)
 	check("/rich-text")
-	g.router.Push("/list/42")
-	tt.Frame()
-	tt.Key(0, ui.KeyDown)
-	check("/charts")
+	noUntracked(t, tt)
+}
+
+// Every page makes its elements, and draws a few frames, without a
+// signal read outside a binding.
+func TestPages(t *testing.T) {
+	for _, page := range pages {
+		t.Run(page, func(t *testing.T) {
+			g := newGallery(pagePath(page))
+			tt := ui.NewTester(g.view, 980, 720)
+			tt.Advance(100 * time.Millisecond)
+			if !tt.HasText(page) {
+				t.Errorf("texts %q", tt.Texts())
+			}
+			noUntracked(t, tt)
+		})
+	}
 }
 
 func TestRowStarAndBreadcrumb(t *testing.T) {
-	g := &gallery{router: ui.NewRouter("/list/42"), starred: map[int]bool{}}
-	g.router.Transition = ui.TransitionNone
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			g.toolbar(c)
-			g.router.View(c, func(r *ui.Route) {
-				if r.Match("/list/{row}") {
-					g.listRow(c, r)
-				}
-			})
-		})
-	}, 600, 400)
+	g := newGallery("/list/42")
+	tt := ui.NewTester(g.view, 980, 720)
 	for _, want := range []bool{true, false} {
 		if err := tt.Click("Starred"); err != nil {
 			t.Fatal(err)
 		}
-		if g.starred[42] != want {
-			t.Fatalf("row's star = %v, want %v", g.starred[42], want)
+		if g.starred.PeekHas(42) != want {
+			t.Fatalf("row's star = %v, want %v", g.starred.PeekHas(42), want)
 		}
 	}
-	if err := tt.Click("List"); err != nil {
+	if err := tt.Click("Next row →"); err != nil {
 		t.Fatal(err)
 	}
-	if got := g.router.Path(); got != "/list" {
-		t.Fatalf("breadcrumb went to %q", got)
+	if got := g.router.Path(); got != "/list/43" {
+		t.Fatalf("the link went to %q", got)
 	}
+	// The path's first crumb goes to the list.
+	r, ok := tt.Find("Path")
+	if !ok {
+		t.Fatal("no path")
+	}
+	tt.ClickAt(ui.Point{X: r.X + 10, Y: r.Center().Y})
+	if got := g.router.Path(); got != "/list" {
+		t.Fatalf("the breadcrumb went to %q", got)
+	}
+	noUntracked(t, tt)
 }
 
-func TestListDerivedSelection(t *testing.T) {
-	g := &gallery{router: ui.NewRouter("/list"), picked: -1, tree: map[string]bool{}, starred: map[int]bool{}}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Scroll(c).Fill().Children(func() { g.list(c) })
-	}, 980, 720)
+func TestListPicksAndOpens(t *testing.T) {
+	g := newGallery("/list")
+	tt := ui.NewTester(g.view, 980, 720)
 	if err := tt.Click("Row 2"); err != nil {
 		t.Fatal(err)
 	}
-	if g.picked != 2 {
-		t.Fatalf("click picked %d", g.picked)
-	}
 	tt.Key(0, ui.KeyDown)
-	if g.picked != 3 {
-		t.Fatalf("Down picked %d", g.picked)
+	tt.Key(0, ui.KeyEnter)
+	if got := g.router.Path(); got != "/list/3" {
+		t.Fatalf("Enter went to %q", got)
 	}
+	g.router.Back()
+	tt.Frame()
 	if err := tt.Click("Filter"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("99")
-	if err := tt.Click("Row 99"); err != nil {
-		t.Fatal(err)
+	if !tt.HasText("Row 99") || tt.HasExactText("Row 2") {
+		t.Errorf("filtered: %q", tt.Texts())
 	}
-	if g.picked != 99 {
-		t.Fatalf("filtered row picked %d", g.picked)
-	}
-	tt.Key(0, ui.KeyEnter)
-	if got := g.router.Path(); got != "/list/99" {
-		t.Fatalf("Enter went to %q", got)
-	}
+	noUntracked(t, tt)
 }
 
 func TestOverviewCounter(t *testing.T) {
-	g := &gallery{router: ui.NewRouter("/overview")}
-	tt := ui.NewTester(g.overview, 980, 720)
-	for _, step := range []struct{ click, want string }{{"Increment", "1"}, {"Increment", "2"}, {"−", "1"}} {
+	g := newGallery("/overview")
+	tt := ui.NewTester(g.view, 980, 720)
+	for _, step := range []struct{ click, want string }{{"Increment", "1"}, {"Increment", "2"}, {"Decrement", "1"}} {
 		if err := tt.Click(step.click); err != nil {
 			t.Fatal(err)
 		}
+		tt.Advance(time.Second) // the digits roll
 		if !tt.HasText(step.want) {
 			t.Fatalf("after %s, want %s, texts %q", step.click, step.want, tt.Texts())
 		}
 	}
+	// The live data repaints the sparkline alone.
+	before := tt.Stats()
+	g.samples.Set([]float64{0.1, 0.5, 0.9})
+	tt.Frame()
+	if after := tt.Stats(); after.Made != before.Made || after.Measured != before.Measured {
+		t.Errorf("new samples made %d nodes and measured %d", after.Made-before.Made, after.Measured-before.Measured)
+	}
 }
 
-// TestLanguagesPage checks the Languages page in English and in Chinese:
-// the formats and MyGo's own strings follow the window's language.
+// The Languages page formats numbers and dates in the language chosen in
+// its menu.
 func TestLanguagesPage(t *testing.T) {
-	g := &gallery{router: ui.NewRouter("/languages"), now: time.Date(2026, 1, 5, 13, 7, 0, 0, time.UTC), meeting: time.Date(2026, 1, 5, 9, 30, 0, 0, time.UTC)}
-	tt := ui.NewTester(g.languages, 980, 1400)
-	tt.SetRegion(i18n.Region{Locale: "en-US", FirstWeekday: time.Sunday, HourCycle: 12})
-	for _, want := range []string{"1,234,567.891", "Monday, January 5, 2026", "1:07 PM", "January 2026", "简体中文 (zh-Hans)", "Pseudo right to left (ar-XB)", "12,34,567.891"} {
+	g := newGallery("/languages")
+	g.now.Set(time.Date(2026, 1, 5, 13, 7, 0, 0, time.UTC))
+	tt := ui.NewTester(g.view, 980, 1400)
+	if err := tt.Click("Language"); err != nil {
+		t.Fatal(err)
+	}
+	tt.ChooseMenuItem("English (en)")
+	for _, want := range []string{"1,234,567.891", "Monday, January 5, 2026", "1:07 PM", "January 2026", "12,34,567.891"} {
 		if !tt.HasText(want) {
 			t.Errorf("no %q in %q", want, tt.Texts())
 		}
 	}
-	tt.SetLocale("zh-Hans")
-	for _, want := range []string{"2026年1月5日星期一", "2026年1月", "上个月", "上午/下午"} {
+	g.language.Set("zh-Hans")
+	tt.Frame()
+	for _, want := range []string{"2026年1月5日星期一", "2026年1月"} {
 		if !tt.HasText(want) {
 			t.Errorf("in Chinese, no %q in %q", want, tt.Texts())
 		}
 	}
-	// The menu of languages chooses one.
-	if err := tt.Click("Deutsch (de)"); err != nil {
-		t.Fatal(err)
-	}
-	if g.language != "de" {
-		t.Errorf("after clicking Deutsch, the language chosen is %q", g.language)
-	}
+	noUntracked(t, tt)
 }
 
-// TestTextEnterOpensDialog checks that Enter in the Text page's email
-// field opens the dialog it says it does, on that page.
+// Enter in the Text page's email field opens the dialog it says it does,
+// as Open dialog on the Overlays page does.
 func TestTextEnterOpensDialog(t *testing.T) {
-	g := &gallery{router: ui.NewRouter("/text"), sectionsOpen: [2]bool{true, true}}
-	g.router.Transition = ui.TransitionNone
+	g := newGallery("/text")
 	tt := ui.NewTester(g.view, 980, 720)
+	// The field's label focuses its input.
 	if err := tt.Click("Email"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("ada@example.com")
 	tt.Key(0, ui.KeyEnter)
-	if !g.dialog || !tt.HasText("A modal dialog") {
-		t.Fatalf("after Enter, dialog %v, texts %q", g.dialog, tt.Texts())
+	if !g.dialog.Peek() || !tt.HasText("A modal dialog") {
+		t.Fatalf("after Enter, dialog %v, texts %q", g.dialog.Peek(), tt.Texts())
 	}
-	// Open dialog on the Overlays page still opens it.
 	for _, label := range []string{"Done", "Overlays", "Open dialog"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err)
@@ -185,36 +196,151 @@ func TestTextEnterOpensDialog(t *testing.T) {
 	}
 }
 
-// TestDonutLegendFitsItsCard checks that the legend of Users by platform
-// stays inside its card at the widths the Charts page gives its cards,
-// from the narrowest (320) to the default window's (350).
-func TestDonutLegendFitsItsCard(t *testing.T) {
-	g := &gallery{chart: newCharts()}
-	for _, width := range []float32{320, 350, 372} {
-		tt := ui.NewTester(func(c *ui.Context) {
-			ui.Row(c).Fill().AlignItems(ui.Start).Children(func() {
-				card(c, "Users by platform", func() { g.donutChart(c) }).Width(width)
-			})
-		}, 600, 600)
-		for _, share := range []string{"46%", "31%", "14%", "9%"} {
-			r, ok := tt.Find(share)
-			if !ok {
-				t.Fatalf("width %v: missing %q", width, share)
-			}
-			if right := r.X + r.W; right > width-18 {
-				t.Errorf("width %v: %q ends at %v, past the card's padding at %v", width, share, right, width-18)
-			}
-		}
+func TestCommandPaletteNavigation(t *testing.T) {
+	g := newGallery("/overview")
+	tt := ui.NewTester(g.view, 980, 720)
+	tt.Key(ui.Cmd, ui.KeyK)
+	tt.Type("rcht")
+	tt.Key(0, ui.KeyEnter)
+	if g.router.Path() != "/rich-text" {
+		t.Fatalf("the command did not go to the page: %s", g.router.Path())
+	}
+	if g.palette.Open.Peek() {
+		t.Fatal("the palette stayed open")
+	}
+	if err := tt.Click("Go to page…"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("charts")
+	tt.Key(0, ui.KeyEnter)
+	if g.router.Path() != "/charts" {
+		t.Fatal(g.router.Path())
 	}
 }
 
-// TestCardPaddingFollowsDirection checks that the Overlays page's
-// Right-click me card keeps its wide padding before its text, on the
-// right when the gallery is laid out right to left.
+func TestNonlinearCharts(t *testing.T) {
+	g := newGallery("/charts")
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Gap(12)).Children(func() {
+			g.latencyChart()
+			g.signedChart()
+		})
+	}, 700, 650)
+	point := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing mark %q", label)
+		}
+		return r
+	}
+	logGap := math.Abs(float64(point("Local latency").Y - point("Cache latency").Y))
+	if err := tt.Click("Logarithmic scale"); err != nil {
+		t.Fatal(err)
+	}
+	linearGap := math.Abs(float64(point("Local latency").Y - point("Cache latency").Y))
+	if logGap < 20 || linearGap > 1 {
+		t.Fatalf("small samples: log gap %v, linear gap %v", logGap, linearGap)
+	}
+	before := math.Abs(float64(point("Change +1").Y - point("Change +0").Y))
+	if err := tt.Click("c=100"); err != nil {
+		t.Fatal(err)
+	}
+	after := math.Abs(float64(point("Change +1").Y - point("Change +0").Y))
+	if after >= before {
+		t.Fatalf("a larger linear region did not bring the small change closer to zero: %v -> %v", before, after)
+	}
+}
+
+// Tasks drag between the columns of the Controls page.
+func TestDragTasks(t *testing.T) {
+	g := newGallery("/controls")
+	tt := ui.NewTester(g.view, 980, 2400)
+	from, ok := tt.Find("Write the docs")
+	to, ok2 := tt.Find("Done")
+	if !ok || !ok2 {
+		t.Fatalf("texts %q", tt.Texts())
+	}
+	tt.Drag(from.Center(), ui.Point{X: to.X + 20, Y: to.Y + 60})
+	r, _ := tt.Find("Write the docs")
+	if r.X < to.X-20 {
+		t.Errorf("the task is at %v, the Done column at %v", r, to)
+	}
+}
+
+// TestRightToLeft lays the gallery out right to left with the toolbar's
+// toggle: the sidebar goes to the right, and comes back.
+func TestRightToLeft(t *testing.T) {
+	g := newGallery("/overview")
+	tt := ui.NewTester(g.view, 980, 720)
+	side := func() float32 { r, _ := tt.Find("Overview"); return r.X }
+	ltr := side()
+	if err := tt.Click("Right to left"); err != nil {
+		t.Fatal(err)
+	}
+	if rtl := side(); rtl < 490 || ltr > 490 {
+		t.Errorf("the sidebar's Overview at %v, then %v right to left", ltr, rtl)
+	}
+	tt.Click("Right to left")
+	if side() != ltr {
+		t.Errorf("back left to right, at %v", side())
+	}
+	noUntracked(t, tt)
+}
+
+func TestMotionCards(t *testing.T) {
+	g := newGallery("/motion")
+	tt := ui.NewTester(g.view, 980, 1400)
+	// A tile flies into its detail view, and back.
+	if err := tt.Click("Ocean"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if !tt.HasText("Ocean at dusk") {
+		t.Fatal("no detail view")
+	}
+	tt.Click("Close")
+	tt.Advance(time.Second)
+	if tt.HasText("Ocean at dusk") {
+		t.Error("the detail view stays")
+	}
+	// The card turns over: the back takes the click once it faces us.
+	tt.Click("Front")
+	tt.Advance(2 * time.Second)
+	if err := tt.Click("Back"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	// The card thrown lands at the far end.
+	r, ok := tt.Find("Throw me")
+	if !ok {
+		t.Fatal("no card to throw")
+	}
+	c := r.Center()
+	tt.PressButton(c, 0, 1)
+	for x := float32(10); x <= 180; x += 10 {
+		tt.MoveTo(ui.Point{X: c.X + x, Y: c.Y})
+	}
+	tt.ReleaseButton(ui.Point{X: c.X + 180, Y: c.Y}, 0)
+	tt.Advance(2 * time.Second)
+	// It shows, and takes the pointer, where it rests.
+	tt.MoveTo(ui.Point{X: c.X + 200, Y: c.Y})
+	if got := tt.Cursor(); got != s.CursorGrab {
+		t.Errorf("the cursor where the card rests is %v", got)
+	}
+	tt.MoveTo(c)
+	if got := tt.Cursor(); got == s.CursorGrab {
+		t.Error("the card still shows where it was")
+	}
+	noUntracked(t, tt)
+}
+
+// The Card's padding at its start, 12 after a border of 1, is at its
+// right right to left.
 func TestCardPaddingFollowsDirection(t *testing.T) {
 	for _, rtl := range []bool{false, true} {
-		g := &gallery{router: ui.NewRouter("/overlays"), sectionsOpen: [2]bool{true, true}, rtl: rtl}
-		g.router.Transition = ui.TransitionNone
+		g := newGallery("/overlays")
+		g.rtl.Set(rtl)
 		tt := ui.NewTester(g.view, 980, 720)
 		card, ok := tt.Find("Card")
 		text, ok2 := tt.Find("Right-click me")
@@ -225,8 +351,73 @@ func TestCardPaddingFollowsDirection(t *testing.T) {
 		if rtl {
 			start = card.X + card.W - (text.X + text.W)
 		}
-		if start != 13 { // a border of 1 and a padding of 12
+		if start != 13 {
 			t.Errorf("rtl %v: text starts %v from the card's edge, want 13", rtl, start)
 		}
+		noUntracked(t, tt)
 	}
+}
+
+// The donut's legend stays inside its card's padding at the widths the
+// charts' cards take.
+func TestDonutLegendFitsItsCard(t *testing.T) {
+	for _, width := range []float32{320, 350, 372} {
+		g := newGallery("/charts")
+		tt := ui.NewTester(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Start)).Children(func() {
+				card("Users by platform", func() { g.donutChart() }).Style(s.Width(width))
+			})
+		}, 600, 600)
+		for _, share := range []string{"46%", "31%", "14%", "9%"} {
+			r, ok := tt.Find(share)
+			if !ok {
+				t.Fatalf("width %v: missing %q, texts %q", width, share, tt.Texts())
+			}
+			if right := r.X + r.W; right > width-18 {
+				t.Errorf("width %v: %q ends at %v, past the card's padding at %v", width, share, right, width-18)
+			}
+		}
+	}
+}
+
+// A row picked follows clicks, the arrows and the filter, and Enter
+// opens the one picked among the filtered.
+func TestListDerivedSelection(t *testing.T) {
+	g := newGallery("/list")
+	tt := ui.NewTester(g.view, 980, 720)
+	picked := func() string {
+		t.Helper()
+		var got []string
+		for _, n := range []string{"Row 2", "Row 3", "Row 99"} {
+			if a, ok := tt.AccessNamed(n); ok && a.Selected {
+				got = append(got, n)
+			}
+		}
+		return strings.Join(got, ",")
+	}
+	if err := tt.Click("Row 2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := picked(); got != "Row 2" {
+		t.Fatalf("click picked %q", got)
+	}
+	tt.Key(0, ui.KeyDown)
+	if got := picked(); got != "Row 3" {
+		t.Fatalf("Down picked %q", got)
+	}
+	if err := tt.Click("Filter"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("99")
+	if err := tt.Click("Row 99"); err != nil {
+		t.Fatal(err)
+	}
+	if got := picked(); got != "Row 99" {
+		t.Fatalf("filtered row picked %q", got)
+	}
+	tt.Key(0, ui.KeyEnter)
+	if got := g.router.Path(); got != "/list/99" {
+		t.Fatalf("Enter went to %q", got)
+	}
+	noUntracked(t, tt)
 }

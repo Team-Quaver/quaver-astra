@@ -8,6 +8,55 @@ import (
 // voices are the voices playing, or fading out, under mu.
 var voices []*voice
 
+// The rates the output may open at: what the system's devices take.
+const (
+	minRate = 8000
+	maxRate = 192000
+)
+
+// primaryGen counts the players marked primary, so that the last one
+// marked is the one that counts.
+var primaryGen int64
+
+// nextPrimary counts a player marked primary.
+func nextPrimary() int64 {
+	primaryGen++
+	return primaryGen
+}
+
+// primaryRateLocked returns the rate of the voice the app marked primary
+// last, or 0 when none of them plays.
+func primaryRateLocked() int {
+	var last int64
+	rate := 0
+	for _, v := range voices {
+		if v.active && v.primary && v.primaryAt > last {
+			last, rate = v.primaryAt, int(v.rate)
+		}
+	}
+	if rate < minRate || rate > maxRate {
+		return 0
+	}
+	return rate
+}
+
+// wantedRateLocked returns the rate the output should play at: the rate of
+// the voice the app marked primary, or of the voice that started it, or 0
+// when nothing plays.
+func wantedRateLocked() int {
+	if r := primaryRateLocked(); r != 0 {
+		return r
+	}
+	for _, v := range voices {
+		if v.active {
+			if r := int(v.rate); r >= minRate && r <= maxRate {
+				return r
+			}
+		}
+	}
+	return 0
+}
+
 // The output's clock, under mu: the frames mixed so far, how many of the
 // latest the device holds, not heard yet, and how many it holds at most.
 var (
@@ -41,7 +90,7 @@ type source interface {
 	// a stream decodes, where it is false. It goes on from the start when
 	// looping.
 	read(dst []float32) (n int, ended bool)
-	seek(frame int64)
+	seek(frame int64, clearErr bool)
 	// setLoop sets whether the source loops, from frame start to end
 	// (0 for its end).
 	setLoop(loop bool, start, end int64)
@@ -55,6 +104,10 @@ type voice struct {
 	rate   float64
 	mono   bool
 	length int64 // frames, or -1
+
+	// The app marked this voice primary: the output plays at its rate.
+	primary   bool
+	primaryAt int64 // which mark came last: the one that counts
 
 	playing bool // as the API sees it
 	active  bool // in voices, which it stays in while fading out
@@ -99,6 +152,12 @@ type voice struct {
 	gain, target, step [4]float32
 	rampLeft           int
 
+	// The last stereo sample this voice mixed, after its gain. A seek while
+	// playing crossfades from it to the new source position.
+	lastL, lastR         float32
+	seekTailL, seekTailR float32
+	seekRampLeft         int
+
 	// Where the voice was in its source as the output mixed its frames,
 	// oldest first, for Position to say where it is heard.
 	marks []mark
@@ -125,6 +184,8 @@ func (v *voice) reset(f int64) {
 	}
 	// What it mixed before is not where it is any more, even while heard.
 	v.marks = v.marks[:0]
+	v.lastL, v.lastR = 0, 0
+	v.seekRampLeft = 0
 }
 
 // ended reports whether the voice played to the end of its source.
@@ -326,24 +387,37 @@ func (v *voice) retarget(t [4]float32) {
 	v.rampLeft = rampFrames
 }
 
+// advanceGain moves the voice's gain by one sample toward its target.
+func (v *voice) advanceGain() {
+	if v.rampLeft > 0 {
+		for k := range v.gain {
+			v.gain[k] += v.step[k]
+		}
+		v.rampLeft--
+		if v.rampLeft == 0 {
+			v.gain = v.target
+		}
+	}
+}
+
 // mix adds the voice's next frames to out, which the output mixes from
 // its frame at, and reports whether it is still active: false once at its
 // end, or faded out.
-func (v *voice) mix(out []float32, master float64, at, heard int64) bool {
+func (v *voice) mix(out []float32, master float64, at, heard int64, rate int) bool {
 	v.mark(at, heard)
-	n, ok := v.play(out, master)
+	n, ok := v.play(out, master, rate)
 	v.mark(at+int64(n), heard)
 	return ok
 }
 
 // play adds the voice's next frames to out and returns how many it moved
 // through its source for, and whether it is still active.
-func (v *voice) play(out []float32, master float64) (int, bool) {
+func (v *voice) play(out []float32, master float64, rate int) (int, bool) {
 	v.retarget(v.gains(master))
-	step := v.rate / sampleRate * v.speed
+	step := v.rate / float64(rate) * v.speed
 	if v.st != nil && v.st.on {
 		// Stretched to the speed already.
-		step = v.rate / sampleRate
+		step = v.rate / float64(rate)
 	}
 	// The spline reaches 2 frames ahead, the sinc further the faster.
 	reach := 2
@@ -351,31 +425,89 @@ func (v *voice) play(out []float32, master float64) (int, bool) {
 		v.bank.set(step)
 		reach = v.bank.reach
 	}
+	// The last sample mixed, which a seek fades out from, kept in
+	// locals while mixing and in the voice once it stops.
+	lastL, lastR := v.lastL, v.lastR
 	for i := 0; i < len(out); i += 2 {
 		n := int64(v.phase)
 		for v.head <= v.idx+n+int64(reach) {
 			if !v.next() {
+				v.lastL, v.lastR = lastL, lastR
 				// The stream is late: silence until it catches up.
+				if v.seekRampLeft > 0 || !v.playing && v.rampLeft > 0 {
+					// While a seek waits for the stream, the last sample
+					// fades out over what is left of its ramp, as it would
+					// under the new samples, which then crossfade in from
+					// where it is: a stream late by more than the ramp
+					// holds no level, its samples fading in with the gain.
+					if v.playing {
+						for j := i; j < len(out) && v.seekRampLeft > 0; j += 2 {
+							k := float32(v.seekRampLeft-1) / float32(v.seekRampLeft)
+							v.lastL, v.lastR = v.lastL*k, v.lastR*k
+							out[j] += v.lastL
+							out[j+1] += v.lastR
+							v.seekRampLeft--
+						}
+						if v.seekRampLeft == 0 {
+							v.lastL, v.lastR = 0, 0
+							v.fadeIn = true
+							v.retarget(v.target)
+						}
+						return len(out) / 2, true
+					}
+
+					// A paused voice still has to fade the held sample out.
+					heldL, heldR := v.lastL, v.lastR
+					for j := i; j < len(out); j += 2 {
+						if v.rampLeft == 0 {
+							return j / 2, false
+						}
+						v.advanceGain()
+						fade := float32(v.rampLeft) / rampFrames
+						v.lastL, v.lastR = heldL*fade, heldR*fade
+						out[j] += v.lastL
+						out[j+1] += v.lastR
+						if v.seekRampLeft > 0 {
+							v.seekRampLeft--
+						}
+					}
+					if v.rampLeft == 0 {
+						return len(out) / 2, false
+					}
+					return len(out) / 2, true
+				}
 				return i / 2, true
 			}
 		}
 		v.idx += n
 		v.phase -= float64(n)
 		if v.ended() {
+			v.lastL, v.lastR = lastL, lastR
 			v.atEnd = v.atEnd || v.playing
 			v.playing = false
+			if v.seekRampLeft > 0 {
+				// Finish the seek ramp to silence before removing the voice.
+				j := i
+				for ; j < len(out) && v.seekRampLeft > 0; j += 2 {
+					remaining := float32(v.seekRampLeft)
+					v.lastL *= (remaining - 1) / remaining
+					v.lastR *= (remaining - 1) / remaining
+					out[j] += v.lastL
+					out[j+1] += v.lastR
+					v.seekRampLeft--
+				}
+				if v.seekRampLeft > 0 {
+					return len(out) / 2, true
+				}
+				return j / 2, false
+			}
 			return i / 2, false
 		}
 		if v.rampLeft > 0 {
-			for k := range v.gain {
-				v.gain[k] += v.step[k]
-			}
-			v.rampLeft--
-			if v.rampLeft == 0 {
-				v.gain = v.target
-			}
+			v.advanceGain()
 		} else if !v.playing {
 			// Faded out.
+			v.lastL, v.lastR = lastL, lastR
 			return i / 2, false
 		}
 		var l, r float32
@@ -384,10 +516,20 @@ func (v *voice) play(out []float32, master float64) (int, bool) {
 		} else {
 			l, r = v.sample()
 		}
-		out[i] += l*v.gain[0] + r*v.gain[2]
-		out[i+1] += l*v.gain[1] + r*v.gain[3]
+		left := l*v.gain[0] + r*v.gain[2]
+		right := l*v.gain[1] + r*v.gain[3]
+		if v.seekRampLeft > 0 {
+			old := float32(v.seekRampLeft) / rampFrames
+			left = v.seekTailL*old + left*(1-old)
+			right = v.seekTailR*old + right*(1-old)
+			v.seekRampLeft--
+		}
+		lastL, lastR = left, right
+		out[i] += left
+		out[i+1] += right
 		v.phase += step
 	}
+	v.lastL, v.lastR = lastL, lastR
 	return len(out) / 2, true
 }
 
@@ -408,16 +550,16 @@ func (v *voice) sample() (l, r float32) {
 func mix(out []float32) bool {
 	mu.Lock()
 	defer mu.Unlock()
-	return mixLocked(out)
+	return mixLocked(out, sampleRate)
 }
 
-// mixLocked is mix, under mu.
-func mixLocked(out []float32) bool {
+// mixLocked is mix, under mu, at the rate the output plays at.
+func mixLocked(out []float32, rate int) bool {
 	clear(out)
 	at, h := mixed, heard()
 	n := 0
 	for _, v := range voices {
-		if v.closed || !v.mix(out, volume, at, h) {
+		if v.closed || !v.mix(out, volume, at, h, rate) {
 			if v.atEnd {
 				v.atEnd = false
 				for _, l := range v.onEnd {
@@ -425,6 +567,7 @@ func mixLocked(out []float32) bool {
 				}
 			}
 			v.active = false
+			v.seekRampLeft = 0
 			if v.orphan {
 				v.close()
 			}

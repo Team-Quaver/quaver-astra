@@ -52,7 +52,37 @@ func (t Text) Slice(a, b int) string {
 }
 
 // Line returns line i, without its newline.
-func (t Text) Line(i int) string { return t.Slice(t.LineStart(i), t.LineEnd(i)) }
+func (t Text) Line(i int) string { return t.Slice(t.LineRange(i)) }
+
+// LineRange returns the bytes line i holds, from LineStart to LineEnd,
+// finding both with one walk down the tree where the line ends in the
+// chunk it starts in, as most do.
+func (t Text) LineRange(i int) (start, end int) {
+	if i >= 0 && i < t.LineCount() {
+		n, line, offset := t.n, i, 0
+		if n != nil && line <= Sum(n).Lines {
+			for n.left != nil {
+				if line <= n.left.sum.Lines {
+					n = n.left
+				} else {
+					line -= n.left.sum.Lines
+					offset += n.left.sum.Bytes
+					n = n.right
+				}
+			}
+			lines := n.lines().bytes
+			from := 0
+			if line > 0 {
+				from = int(lines[line-1]) + 1
+			}
+			if line < len(lines) {
+				return offset + from, offset + int(lines[line])
+			}
+			return offset + from, t.LineEnd(i)
+		}
+	}
+	return t.LineStart(i), t.LineEnd(i)
+}
 
 func (t Text) String() string { return t.Slice(0, t.Len()) }
 

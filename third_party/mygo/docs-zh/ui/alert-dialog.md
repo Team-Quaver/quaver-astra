@@ -2,42 +2,31 @@
 
 <!-- preview alert-dialog 240 -->
 
-`ui.AlertDialog` 在 `*bool` 为 true 时，在窗口上方显示警告框，用于确认重要操作，类似 AppKit 的警告框：包含标题、消息和多个按钮。最后一个是默认按钮，使用强调色并获得键盘焦点，按 Enter 即可触发。无论按钮的文字和语言是什么，按 Escape 都会关闭警告框，效果相当于取消，不选择任何按钮；单击警告框外部则无效。单击按钮的那一帧会关闭警告框，并返回该按钮的索引；按 Escape 关闭的那一帧返回 `ui.AlertDismissed`，其余情况返回 -1。
+`*ui.Signal[bool]` 为 true 时，`ui.AlertDialog` 在变暗的窗口上方就某件重要的事提问：一个标题、一段可选的消息，以及 `ui.AlertButton` 按钮。最后一个不是 `Destructive` 的按钮是默认按钮，使用强调色并获得焦点，因此按 Enter 会单击它。单击按钮会关闭警告框并运行它的 `OnClick`。按 Escape 会关闭警告框而不选择任何按钮；在警告框外按下则没有任何作用。
 
 ```go
-if ui.Button(c, "Move to Trash").Clicked() {
-	app.asking = true
-}
-switch ui.AlertDialog(c, &app.asking, "Move “Notes” to the Trash?", "You can put it back from the Trash.", "Cancel", "Move to Trash") {
-case 1:
-	app.trash()
-}
+asking := ui.NewSignal(false)
+
+ui.Button("Move to Trash").OnClick(func() { asking.Set(true) })
+ui.AlertDialog(asking, "Move “Notes” to the Trash?", "You can put it back from the Trash.",
+	ui.AlertButton{Label: "Cancel"},
+	ui.AlertButton{Label: "Move to Trash", OnClick: trash},
+)
 ```
 
-必须得到回答的警告框，可以在 Escape 将其关闭时把 `*bool` 设回 true，从而保持打开：
-
-```go
-if ui.AlertDialog(c, &app.updating, "Update required", "Restart to finish updating.", "Restart") == ui.AlertDismissed {
-	app.updating = true
-}
-```
-
-警告框会在窗口允许的范围内超出通常的宽度，让按钮留在同一行，标题和消息也按这个宽度换行。在窄到无法做到这一点的窗口里，按钮会换到更多行；长过警告框的标签则以省略号结尾。
-
-要展示你自己内容的对话框，用[对话框](dialog.md)；对于用户可以撤销的选择，立即执行，并在 [toast](toast.md) 中提供撤销。
+要显示包含自己内容的对话框，请使用[对话框](dialog.md)；对于用户可以撤销的选择，直接执行操作，并在 [toast](toast.md) 中提供“撤销”。
 
 ## 破坏性操作
 
-`ui.AlertDialogWith` 接收 `ui.AlertButton`，其中标为 `Destructive` 的按钮用于删除数据或无法撤销的操作，类似 AppKit 设置了 `hasDestructiveAction` 的警告框：它们的标签使用主题的 `Danger` 颜色，并且永远不会成为默认按钮。默认按钮是最后一个非破坏性按钮，例如“取消”，这样按 Enter 会保留数据。所有按钮都是破坏性按钮的警告框没有默认按钮：焦点停在警告框本身，按 Enter 不会触发任何按钮。与其他按钮一样，只有当用户用 Tab 把焦点移到破坏性按钮上之后，Enter 才会触发它。颜色本身不会告诉使用辅助技术的用户任何信息：让标签说明按钮做什么，例如用“Delete”而不是“OK”。
+对删除数据或无法撤销的操作，在 `AlertButton` 上设置 `Destructive: true`。破坏性按钮的标签以 `s.Palette.Danger` 显示，并且永远不会成为默认按钮：最后一个非破坏性按钮（例如“取消”）采用强调色外观并获得初始焦点，这样按 Enter 会保留数据。仅靠颜色无法向辅助技术传达任何信息：按按钮的作用为它命名，例如用 `"Delete"` 而不是 `"OK"`。
 
 ```go
-switch ui.AlertDialogWith(c, &app.asking, "Delete “Notes”?", "You can't undo this.",
-	ui.AlertButton{Label: "Cancel"}, ui.AlertButton{Label: "Delete", Destructive: true}) {
-case 1:
-	app.delete()
-}
+ui.AlertDialog(asking, "Delete “Notes”?", "You can't undo this.",
+	ui.AlertButton{Label: "Cancel"},
+	ui.AlertButton{Label: "Delete", Destructive: true, OnClick: deleteNote},
+)
 ```
 
 ## 辅助功能
 
-辅助技术看到一个由其标题命名、由其消息描述的警告对话框，焦点在它的默认按钮上；没有默认按钮时，焦点在警告框本身。
+辅助技术将其识别为警告对话框，以标题命名，以消息描述；它显示期间，辅助技术看不到它后面的任何内容。

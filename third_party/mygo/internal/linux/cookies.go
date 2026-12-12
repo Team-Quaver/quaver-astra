@@ -16,7 +16,6 @@ import (
 )
 
 var (
-	soup3                                                                                bool
 	cookieManager                                                                        func(ptr) ptr
 	cookieList                                                                           func(ptr, ptr, ptr, ptr)
 	cookieListFinish                                                                     func(ptr, ptr, *ptr) ptr
@@ -39,7 +38,7 @@ var (
 )
 
 func bindCookies() {
-	bind(libWebKit, &cookieManager, "webkit_web_context_get_cookie_manager")
+	bind(libWebKit, &cookieManager, "webkit_network_session_get_cookie_manager")
 	bind(libWebKit, &cookieList, "webkit_cookie_manager_get_all_cookies")
 	bind(libWebKit, &cookieListFinish, "webkit_cookie_manager_get_all_cookies_finish")
 	bind(libWebKit, &cookieGet, "webkit_cookie_manager_get_cookies")
@@ -65,23 +64,15 @@ func bindCookies() {
 	bind(libSoup, &soupCookieSetSameSite, "soup_cookie_set_same_site_policy")
 	bind(libSoup, &soupCookieSetExpires, "soup_cookie_set_expires")
 	bind(libGLib, &cookieListFree, "g_list_free")
-	// GLib 2.80 gdatetime.h and libsoup 2.74 soup-date.h: Soup3 uses
-	// refcounted GDateTime, Soup2 copied SoupDate; time_t is 64-bit on our
-	// supported Linux amd64/arm64 targets. Never share their pointer types.
-	if soup3 {
-		bind(libGLib, &cookieDateNew, "g_date_time_new_from_unix_utc")
-		bind(libGLib, &cookieDateUnix, "g_date_time_to_unix")
-		bind(libGLib, &cookieDateFree, "g_date_time_unref")
-	} else {
-		bind(libSoup, &cookieDateNew, "soup_date_new_from_time_t")
-		bind(libSoup, &cookieDateUnix, "soup_date_to_time_t")
-		bind(libSoup, &cookieDateFree, "soup_date_free")
-	}
+	// libsoup 3 dates cookies with GDateTime, which it refcounts.
+	bind(libGLib, &cookieDateNew, "g_date_time_new_from_unix_utc")
+	bind(libGLib, &cookieDateUnix, "g_date_time_to_unix")
+	bind(libGLib, &cookieDateFree, "g_date_time_unref")
 }
 
 var cookiesOnce sync.Once
 
-// persistCookies keeps the cookies of the default web context in
+// persistCookies keeps the cookies of the default network session in
 // cookies.sqlite of the app's user data directory, as macOS and Windows
 // keep theirs: WebKitGTK keeps them in memory unless told where to store
 // them. It runs on the main thread, the first time webKit is called there
@@ -101,7 +92,7 @@ func persistCookies() {
 		return
 	}
 	const sqlite = 1 // WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE
-	cookieSetPersistentStorage(cookieManager(webkitWebContextGetDefault()), cs(filepath.Join(dir, "cookies.sqlite")), sqlite)
+	cookieSetPersistentStorage(cookieManager(webkitNetworkSessionGetDefault()), cs(filepath.Join(dir, "cookies.sqlite")), sqlite)
 }
 
 // linuxCookieManager loads WebKitGTK and returns the cookie manager of
@@ -114,7 +105,7 @@ func linuxCookieManager(store platform.DataStore, operation, needs string, avail
 	if !available() || cookieManager == nil || soupCookieNew == nil || soupCookieFree == nil {
 		return 0, fmt.Errorf("mygo: cookies: %s needs %s: %w", operation, needs, platform.ErrUnsupported)
 	}
-	return cookieManager(webContext(store)), nil
+	return cookieManager(networkSession(store)), nil
 }
 
 // allCookies lists the cookies of the web context of store, those a
@@ -278,19 +269,19 @@ func (a appController) DeleteCookie(store platform.DataStore, key platform.Cooki
 			soupCookieFree(match)
 			done(cookieFinishError("Delete", ok, ge))
 		})
-		cookieDelete(cookieManager(webContext(store)), match, 0, cbAsyncReady, request)
+		cookieDelete(cookieManager(networkSession(store)), match, 0, cbAsyncReady, request)
 	})
 }
 
-// ClearCookies clears the cookies of the website data of store's web
-// context, its other data kept.
+// ClearCookies clears the cookies of the website data of store's network
+// session, its other data kept.
 func (a appController) ClearCookies(store platform.DataStore, done func(error)) {
 	if err := webKit(); err != nil {
 		done(fmt.Errorf("mygo: cookies: Clear: %w", err))
 		return
 	}
-	const cookies = 1 << 8 // WEBKIT_WEBSITE_DATA_COOKIES
-	manager := webkitWebContextGetWebsiteDataManager(webContext(store))
+	const cookies = 1 << 6 // WEBKIT_WEBSITE_DATA_COOKIES (WebKitGTK 6.0)
+	manager := webkitNetworkSessionGetWebsiteDataManager(networkSession(store))
 	id := pending.add(func(source, res ptr) {
 		var ge ptr
 		var ok int32

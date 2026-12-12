@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 
 	"github.com/egoist/mygo/transfer"
-	"github.com/egoist/mygo/ui"
 )
 
 // Format is the clipboard's format of attributed text copied from an
@@ -115,7 +114,7 @@ func clipOf(t Text) clipText {
 		cp := clipParagraph{Style: p.Style}
 		for _, r := range p.Runs {
 			a := r.Attributes
-			cr := clipRun{Text: r.Text, Attributes: clipAttributes{
+			cr := clipRun{Text: newlines(r.Text), Attributes: clipAttributes{
 				Font: a.Font, Size: a.Size, Weight: a.Weight, Italic: a.Italic, Underline: a.Underline,
 				Strikethrough: a.Strikethrough, Code: a.Code, Link: a.Link, Tag: a.Tag,
 			}}
@@ -169,7 +168,7 @@ func (c clipText) text() Text {
 			if at := cr.Attachment; at != nil {
 				a.Attachment = &Attachment{Name: at.Name, URL: at.URL, Width: side(at.Width), Height: side(at.Height)}
 			}
-			p.Runs = append(p.Runs, Run{Text: cr.Text, Attributes: a})
+			p.Runs = append(p.Runs, Run{Text: lineBreaks(cr.Text), Attributes: a})
 		}
 		paras = append(paras, p)
 	}
@@ -181,7 +180,23 @@ func (c clipText) text() Text {
 
 // PlainText returns t as plain text, its attachments left out.
 func (t Text) PlainText() string {
-	return strings.ReplaceAll(t.String(), string(ObjectReplacement), "")
+	return newlines(strings.ReplaceAll(t.String(), string(ObjectReplacement), ""))
+}
+
+// newlines writes the line breaks within paragraphs (LineSeparator) of s
+// as newlines.
+func newlines(s string) string {
+	return strings.ReplaceAll(s, string(LineSeparator), "\n")
+}
+
+// lineBreaks reads the newlines of a run of the clipboard's JSON as the
+// line breaks within its paragraph (LineSeparator).
+func lineBreaks(s string) string {
+	if !strings.ContainsAny(s, "\r\n") {
+		return s
+	}
+	s = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(s)
+	return strings.ReplaceAll(s, "\n", string(LineSeparator))
 }
 
 // clipboardData returns t as the clipboard takes it: in the format of
@@ -192,100 +207,4 @@ func clipboardData(t Text) transfer.Data {
 		transfer.Bytes(transfer.HTML, []byte(t.HTML())),
 		transfer.Bytes(transfer.Text, []byte(t.PlainText())),
 	))
-}
-
-// copySelection puts the selection on the clipboard.
-func (v *view) copySelection() {
-	a, z := v.selection()
-	if a == z {
-		return
-	}
-	v.services.WriteClipboardData(clipboardData(v.shown.Slice(a, z)))
-}
-
-// paste replaces the selection with what the clipboard holds: the richest
-// format the editor reads, or its plain text in the typing attributes when
-// matching the style.
-func (v *view) paste(matchStyle bool) {
-	var t Text
-	ok := false
-	if !matchStyle {
-		d := v.services.ReadClipboardData(Format, transfer.HTML, RTF, transfer.Markdown, transfer.Text)
-		// A format with no text in it, as the HTML some apps copy beside
-		// their plain text, gives way to the next one.
-		if b, err := d.Read(Format); err == nil {
-			t, ok = decodeClip(b)
-			ok = ok && t.Len() > 0
-		}
-		if !ok {
-			if b, err := d.Read(transfer.HTML); err == nil && len(b) > 0 {
-				t = ParseHTML(string(b))
-				ok = t.Len() > 0
-			}
-		}
-		if !ok {
-			// TextEdit, Pages and WordPad copy RTF without HTML.
-			if b, err := d.Read(RTF); err == nil && len(b) > 0 {
-				t = ParseRTF(b)
-				ok = t.Len() > 0
-			}
-		}
-		if !ok {
-			// Markdown apps and Markdown views copy it.
-			if b, err := d.Read(transfer.Markdown); err == nil && len(b) > 0 {
-				t = ParseMarkdown(string(b))
-				ok = t.Len() > 0
-			}
-		}
-		if !ok {
-			if b, err := d.Read(transfer.Text); err == nil && len(b) > 0 {
-				v.pasteText(string(b))
-				return
-			}
-		}
-	}
-	if !ok {
-		s := v.services.ReadClipboard()
-		if s != "" {
-			v.pasteText(s)
-		}
-		return
-	}
-	v.record(false)
-	d := v.doc
-	d.lock()
-	v.lockedSync()
-	a, z := v.selection() // as the sync moved it
-	v.lockedPublish()
-	if spans, _, plain, ok := keepCells(d.text, a, z, ""); ok {
-		// Into a table: the cells' text goes and the cells stay, and what's
-		// pasted in a row is the text of its cell.
-		if st := d.text.ParagraphStyleAt(a); st.Row != NoRow && !plain {
-			t = cellOf(t, st)
-		}
-		caret := a + t.Len()
-		v.lockedEdit(func(e *Edit) {
-			for k := len(spans) - 1; k >= 0; k-- {
-				e.ReplaceString(spans[k][0], spans[k][1], "", Attributes{})
-			}
-			if plain {
-				unrow(e, a)
-			}
-			e.Replace(a, a, t)
-			d.anchor, d.caret = caret, caret // where redo puts it
-		})
-	} else {
-		caret := a + t.Len()
-		v.lockedEdit(func(e *Edit) {
-			e.Replace(a, z, t)
-			d.anchor, d.caret = caret, caret // where redo puts it
-		})
-	}
-	caret := a + t.Len()
-	v.selAnchor, v.caret = caret, caret
-	d.mu.Unlock()
-	v.mode, v.coalesce = newStep, false
-	v.affinity = ui.TextDownstream
-	v.hasDesired = false
-	v.reveal = true
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/Team-Quaver/quaver-astra/internal/conf"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	quaverserver "github.com/team-quaver/typhoeus-go/server"
@@ -54,6 +55,8 @@ type localCacheState struct {
 	notice string
 	// moving 表示正在换位置（搬家可能拷几个 GiB，期间不许再点一次）。
 	moving bool
+	// limitSel is the choice of the cache limit, kept between frames.
+	limitSel *ui.Signal[string]
 }
 
 // localCacheSeed 返回缓存前端半种；关闭本地缓存（缺省关闭）时返回空串，
@@ -112,12 +115,12 @@ func (a *App) applyLocalCacheLimit() {
 	go func() { _, _ = a.API.SetMusicCacheLimit(int64(mib) << 20) }()
 }
 
-func (a *App) localCacheStatusRow(c *ui.Context, t *ui.Theme) {
+func (a *App) localCacheStatusRow(t *ui.Theme) {
 	enabled := a.Conf.Bool(localCacheKey, false)
-	a.prefRow(c, "本地音乐缓存", func() bool { return enabled }, a.setLocalCacheEnabled)
+	a.prefRow("本地音乐缓存", func() bool { return enabled }, a.setLocalCacheEnabled)
 
-	ui.Text(c, "缓存按账号隔离并加密保存；关闭后不再命中或写入缓存，已有缓存可手动清理。").
-		FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+	ui.Text("缓存按账号隔离并加密保存；关闭后不再命中或写入缓存，已有缓存可手动清理。").
+		Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 
 	if a.API == nil {
 		return
@@ -136,19 +139,19 @@ func (a *App) localCacheStatusRow(c *ui.Context, t *ui.Theme) {
 		if limitMB <= 0 {
 			limitMB = cacheDefaultLimitMB
 		}
-		ui.Textf(c, "已缓存 %d 首，占用 %.0f MiB（上限 %.0f MiB）。", cur.Items,
+		ui.Textf("已缓存 %d 首，占用 %.0f MiB（上限 %.0f MiB）。", cur.Items,
 			float64(cur.Bytes)/(1<<20), limitMB).
-			FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 	}
 	if st.notice != "" {
-		ui.Text(c, st.notice).FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+		ui.Text(st.notice).Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 	}
 	if enabled {
-		a.localCacheLimitRow(c, t)
+		a.localCacheLimitRow(t)
 	}
-	a.localCacheDirRow(c, t)
+	a.localCacheDirRow(t)
 	if cur.Items > 0 {
-		plainBtn(c, "清理缓存", func() {
+		plainBtn("清理缓存", func() {
 			if res, err := a.API.ClearMusicCache(); err != nil {
 				st.notice = "清理失败：" + err.Error()
 			} else {
@@ -164,7 +167,7 @@ func (a *App) localCacheStatusRow(c *ui.Context, t *ui.Theme) {
 
 // localCacheLimitRow 是缓存上限选择。选项与后端允许的 256 MiB–32 GiB 对齐；
 // 「默认」不写具体上限，由后端按 256 MiB 处理。
-func (a *App) localCacheLimitRow(c *ui.Context, t *ui.Theme) {
+func (a *App) localCacheLimitRow(t *ui.Theme) {
 	limits := []struct {
 		label string
 		mib   float64
@@ -186,31 +189,37 @@ func (a *App) localCacheLimitRow(c *ui.Context, t *ui.Theme) {
 			break
 		}
 	}
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-		ui.Text(c, "缓存上限").FontSize(fz(13)).Grow(1)
-		sel := ui.Select(c, &label, []string{
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+		ui.Text("缓存上限").Style(s.FontSize(fz(13)), s.Grow(1))
+		st := &a.settings.localCache
+		if st.limitSel == nil {
+			st.limitSel = ui.NewSignal(label)
+		}
+		open := a.selectOpen("localCacheLimit")
+		defer a.watchSelectClose(open)
+		sel := ui.SelectOpen(st.limitSel, open, []string{
 			limits[0].label, limits[1].label, limits[2].label, limits[3].label,
 			limits[4].label, limits[5].label, limits[6].label, limits[7].label,
-		}).Width(220)
-		if !sel.Changed() {
-			return
-		}
-		for _, l := range limits {
-			if l.label == label {
-				a.Conf.Set(localCacheLimitKey, l.mib)
-				res, err := a.API.SetMusicCacheLimit(int64(l.mib) << 20)
-				if err != nil {
-					a.settings.localCache.notice = "设置上限失败：" + err.Error()
-				} else {
-					res.LimitBytes = int64(l.mib) << 20
-					a.settings.localCache.status = res
-					a.settings.localCache.notice = ""
+		}).Style(s.Width(220))
+		sel.OnChange(func() {
+			label := st.limitSel.Get()
+			for _, l := range limits {
+				if l.label == label {
+					a.Conf.Set(localCacheLimitKey, l.mib)
+					res, err := a.API.SetMusicCacheLimit(int64(l.mib) << 20)
+					if err != nil {
+						a.settings.localCache.notice = "设置上限失败：" + err.Error()
+					} else {
+						res.LimitBytes = int64(l.mib) << 20
+						a.settings.localCache.status = res
+						a.settings.localCache.notice = ""
+					}
+					a.settings.localCache.at = time.Now()
+					break
 				}
-				a.settings.localCache.at = time.Now()
-				break
 			}
-		}
-		a.invalidate()
+			a.invalidate()
+		})
 	})
 }
 
@@ -218,24 +227,24 @@ func (a *App) localCacheLimitRow(c *ui.Context, t *ui.Theme) {
 //
 // 路径由主进程（本进程）解析后经 POST /cache/music/dir 下传，后端不接受
 // 渲染层来源的路径。搬家在后台跑（可能拷几个 GiB），期间按钮禁用并给出回执。
-func (a *App) localCacheDirRow(c *ui.Context, t *ui.Theme) {
+func (a *App) localCacheDirRow(t *ui.Theme) {
 	st := &a.settings.localCache
 	custom := MusicCacheRoot(a.Conf)
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-		ui.Text(c, "缓存位置").FontSize(fz(13)).Grow(1)
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+		ui.Text("缓存位置").Style(s.FontSize(fz(13)), s.Grow(1))
 		if st.moving {
-			ui.Text(c, "搬家中…").FontSize(fz(12.5)).TextColor(t.TextMuted)
+			ui.Text("搬家中…").Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
 		} else {
-			plainBtn(c, "更改位置…", func() { a.pickLocalCacheDir() })
+			plainBtn("更改位置…", func() { a.pickLocalCacheDir() })
 		}
 		if custom != "" && !st.moving {
-			plainBtn(c, "恢复默认", func() { a.applyLocalCacheDir("") })
+			plainBtn("恢复默认", func() { a.applyLocalCacheDir("") })
 		}
 	})
-	ui.Text(c, localCacheDirLabel(st.status.Dir, custom)).
-		FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
-	ui.Text(c, "缓存是可再生数据，默认放在系统缓存目录（Linux XDG_CACHE_HOME、macOS 用户资源库 Caches），不随配置目录备份；换位置时已有缓存会一起搬过去。").
-		FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(3)
+	ui.Text(localCacheDirLabel(st.status.Dir, custom)).
+		Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
+	ui.Text("缓存是可再生数据，默认放在系统缓存目录（Linux XDG_CACHE_HOME、macOS 用户资源库 Caches），不随配置目录备份；换位置时已有缓存会一起搬过去。").
+		Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(3))
 }
 
 // localCacheDirLabel 是位置行显示的目录。后端状态里的 dir 是实际生效值，

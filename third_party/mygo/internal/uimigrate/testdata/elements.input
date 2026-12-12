@@ -1,0 +1,35 @@
+// Style methods and polls on elements the function does not make: a
+// parameter, a struct's field, a base's parts (#3003), and the old Size,
+// InsetShadow and SegmentedParts.Track (#3001, #3002, #3004).
+
+package app
+
+import "github.com/egoist/mygo/ui"
+
+type holder struct{ el ui.Element }
+
+func elevate(e ui.Element, h holder, parts *ui.SegmentedParts) {
+	if e.Hovered() {
+		e.Padding(4).Gap(2)
+	}
+	e.Shadow(0, 2, 8, -2, ui.RGBA(0, 0, 0, 0.2))
+	e.InsetShadow(0, 1, 2, 0, ui.RGBA(255, 255, 255, 0.4))
+	h.el.Background(ui.RGBA(0, 0, 0, 0.1))
+	parts.Track.Gap(2)
+	parts.Segment(0)
+}
+
+func view(c *ui.Context) {
+	ui.Box(c).Size(20, 10).Children(func() {})
+	e := ui.Box(c)
+	e.Size(4, 4)
+	e.Fill()
+	e.Bold()
+	selected := 0
+	parts := ui.SegmentedBase(c, &selected, 2)
+	parts.Track.Children(func() {
+		parts.Segment(0)
+		parts.Segment(1)
+	})
+	elevate(e, holder{el: e}, &parts)
+}

@@ -6,12 +6,13 @@
 //	import _ "github.com/egoist/mygo/audio/flac"
 //
 // FLAC's frames stand alone, so a seek lands on the very frame of sound
-// asked for, without a seek table.
+// asked for, using a seek table when the file provides a valid one.
 package flac
 
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"math"
@@ -30,14 +31,14 @@ func init() {
 	mp4.RegisterCodec("fLaC", func(config []byte) (mp4.Codec, error) { return NewCodec(config) })
 }
 
-// decoder decodes a FLAC file. A seek finds the frame of FLAC holding the
-// frame of sound asked for by its header, near where the bytes say it is,
-// and decodes from there.
+// decoder decodes a FLAC file. A seek uses validated SEEKTABLE points when
+// available, verifies their frame headers, and decodes from the selected frame.
 type decoder struct {
 	r     io.ReadSeeker
 	info  *meta.StreamInfo
 	start int64 // the first frame's byte, after the metadata
 	size  int64
+	seek  []seekPoint
 	br    *bufio.Reader
 	skip  int64     // frames to drop, after a seek
 	pend  []float32 // decoded, and not yet read: stereo
@@ -55,18 +56,27 @@ func NewDecoder(r io.ReadSeeker) (audio.Decoder, error) {
 	if err != nil {
 		return nil, err
 	}
-	start, err := dataStart(r, from)
+	start, err := dataStart(r, from, size)
 	if err != nil {
 		return nil, err
 	}
-	head := make([]byte, start-from)
+	var head [4 + 4 + 34]byte
 	if _, err := r.Seek(from, io.SeekStart); err != nil {
 		return nil, err
 	}
-	if _, err := io.ReadFull(r, head); err != nil {
+	if _, err := io.ReadFull(r, head[:]); err != nil {
 		return nil, err
 	}
-	st, err := flac.New(bytes.NewReader(head))
+	if string(head[:4]) != "fLaC" {
+		return nil, errors.New("flac: not a FLAC file")
+	}
+	if head[4]&0x7f != 0 || head[5] != 0 || head[6] != 0 || head[7] != 34 {
+		return nil, errors.New("flac: invalid stream info metadata block")
+	}
+	// flac.New only needs STREAMINFO to populate Info. Mark it as the last
+	// metadata block so it does not read the remaining blocks from r.
+	head[4] |= 0x80
+	st, err := flac.New(bytes.NewReader(head[:]))
 	if err != nil {
 		return nil, err
 	}
@@ -74,10 +84,76 @@ func NewDecoder(r io.ReadSeeker) (audio.Decoder, error) {
 		return nil, errors.New("flac: no stream info")
 	}
 	d := &decoder{r: r, info: st.Info, start: start, size: size}
+	d.seek = readSeekTable(r, from, start, size)
 	if err := d.at(start); err != nil {
 		return nil, err
 	}
 	return d, nil
+}
+
+type seekPoint struct {
+	sample uint64
+	offset uint64
+}
+
+const maxSeekTableBytes = 1 << 20
+
+// readSeekTable returns the valid seek points of the SEEKTABLE among the
+// metadata blocks of the FLAC at off, whose frames start at start, reading
+// that block alone. A malformed table, or a second one, is ignored, so it
+// cannot affect decoding or seeking.
+func readSeekTable(r io.ReadSeeker, off, start, size int64) []seekPoint {
+	if size-start <= 0 {
+		return nil
+	}
+	var body []byte
+	var h [4]byte
+	for off += 4; off < start; {
+		if _, err := r.Seek(off, io.SeekStart); err != nil {
+			return nil
+		}
+		if _, err := io.ReadFull(r, h[:]); err != nil {
+			return nil
+		}
+		length := int64(h[1])<<16 | int64(h[2])<<8 | int64(h[3])
+		off += 4
+		if h[0]&0x7f == 3 {
+			if body != nil || length == 0 || length%18 != 0 || length > maxSeekTableBytes || off+length > start {
+				return nil
+			}
+			body = make([]byte, length)
+			if _, err := io.ReadFull(r, body); err != nil {
+				return nil
+			}
+		}
+		off += length
+		if h[0]&0x80 != 0 {
+			break
+		}
+	}
+	return seekPoints(body, uint64(size-start))
+}
+
+// seekPoints returns the points of a SEEKTABLE's body: in order, within
+// the audio, placeholders only after the others; nil when they are not.
+func seekPoints(body []byte, audioSize uint64) []seekPoint {
+	var points []seekPoint
+	var prevSample, prevOffset uint64
+	seenPlaceholder := false
+	for i := 0; i+18 <= len(body); i += 18 {
+		sample := binary.BigEndian.Uint64(body[i:])
+		offset := binary.BigEndian.Uint64(body[i+8:])
+		if sample == math.MaxUint64 {
+			seenPlaceholder = true
+			continue
+		}
+		if seenPlaceholder || offset >= audioSize || (len(points) > 0 && (sample <= prevSample || offset < prevOffset)) {
+			return nil
+		}
+		points = append(points, seekPoint{sample: sample, offset: offset})
+		prevSample, prevOffset = sample, offset
+	}
+	return points
 }
 
 // skipID3 returns where r's FLAC starts: after an ID3 tag, if r starts
@@ -90,12 +166,13 @@ func skipID3(r io.ReadSeeker) (int64, error) {
 	if _, err := io.ReadFull(r, b[:]); err != nil || string(b[:3]) != "ID3" {
 		return 0, nil
 	}
-	return 10 + int64(b[6]&0x7f)<<21 | int64(b[7]&0x7f)<<14 | int64(b[8]&0x7f)<<7 | int64(b[9]&0x7f), nil
+	size := int64(b[6]&0x7f)<<21 | int64(b[7]&0x7f)<<14 | int64(b[8]&0x7f)<<7 | int64(b[9]&0x7f)
+	return 10 + size, nil
 }
 
 // dataStart returns where the first frame starts, after the "fLaC" at off
 // and the metadata blocks.
-func dataStart(r io.ReadSeeker, off int64) (int64, error) {
+func dataStart(r io.ReadSeeker, off, size int64) (int64, error) {
 	var h [4]byte
 	if _, err := r.Seek(off, io.SeekStart); err != nil {
 		return 0, err
@@ -112,6 +189,9 @@ func dataStart(r io.ReadSeeker, off int64) (int64, error) {
 			return 0, io.ErrUnexpectedEOF
 		}
 		off += 4 + (int64(h[1])<<16 | int64(h[2])<<8 | int64(h[3]))
+		if off > size {
+			return 0, io.ErrUnexpectedEOF
+		}
 		if h[0]&0x80 != 0 { // the last
 			return off, nil
 		}
@@ -198,9 +278,8 @@ func stereo(dst []float32, f *frame.Frame, from int) []float32 {
 }
 
 // SetPosition goes to target: to the frame of FLAC holding it, then drops
-// what comes before it there. It finds that frame by the secant method,
-// guessing where in the bytes it is from the frames found on either side,
-// until one is found less than a second before it.
+// what comes before it there. It narrows the secant search with validated
+// SEEKTABLE points when available, and otherwise searches the audio range.
 func (d *decoder) SetPosition(target int64) error {
 	target = max(target, 0)
 	total := int64(d.info.NSamples)
@@ -209,6 +288,47 @@ func (d *decoder) SetPosition(target int64) error {
 	}
 	loOff, lo := d.start, int64(0)
 	hiOff, hi := d.size, total
+	if len(d.seek) > 0 {
+		var loPoint, hiPoint *seekPoint
+		for i := range d.seek {
+			p := &d.seek[i]
+			if p.sample <= uint64(target) {
+				loPoint = p
+				continue
+			}
+			hiPoint = p
+			break
+		}
+		valid := true
+		if loPoint != nil && loPoint.sample == uint64(target) {
+			off := d.start + int64(loPoint.offset)
+			if at, ok := d.frameAt(off); ok && at == target {
+				d.skip, d.pend = 0, d.pend[:0]
+				return d.at(off)
+			}
+			valid = false
+		}
+		if valid && loPoint != nil {
+			off := d.start + int64(loPoint.offset)
+			at, ok := d.frameAt(off)
+			valid = ok && at == int64(loPoint.sample) && at <= target
+			if valid {
+				loOff, lo = off, at
+			}
+		}
+		if valid && hiPoint != nil {
+			off := d.start + int64(hiPoint.offset)
+			at, ok := d.frameAt(off)
+			valid = ok && at >= 0 && uint64(at) == hiPoint.sample && at > target
+			if valid {
+				hiOff, hi = off, at
+			}
+		}
+		if !valid {
+			loOff, lo = d.start, 0
+			hiOff, hi = d.size, total
+		}
+	}
 	for tries := 0; tries < 8 && target-lo > int64(d.info.SampleRate) && hi > lo; tries++ {
 		guess := loOff + int64(float64(hiOff-loOff)*float64(target-lo)/float64(hi-lo))
 		off, at, ok := d.frameAfter(max(guess, loOff+1), hiOff)
@@ -262,7 +382,11 @@ func (d *decoder) frameAt(off int64) (int64, bool) {
 	if err != nil || f.Channels.Count() != int(d.info.NChannels) {
 		return 0, false
 	}
-	return int64(f.SampleNumber()), true
+	sample := f.SampleNumber()
+	if f.HasFixedBlockSize && d.info.BlockSizeMin > 0 {
+		sample = f.Num * uint64(d.info.BlockSizeMin)
+	}
+	return int64(sample), true
 }
 
 // codec decodes FLAC frames, each an MP4's packet.

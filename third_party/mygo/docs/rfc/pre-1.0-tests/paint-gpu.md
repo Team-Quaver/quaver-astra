@@ -1,0 +1,184 @@
+# Pre-1.0 tests: paint-gpu
+
+The tests of painting, frames, repaints, paths, polylines, SVG, groups
+and layers, effects, clips and the window's GPU renderers that the 1.0
+rewrite deleted, and what became of each. Old files are at 53e31139c.
+
+Recorded decisions applied: the immediate mode's handles, builds and
+polls are gone (`ui.Handle`, `Changed()`, `Submitted()`, `c.Services()`;
+docs/ui/migration.md), and so are their tests; an icon centers itself
+and does not stretch (docs/ui/icon.md); anchors are a `Placement`, which
+moves a panel along to stay in the window; the highlighted option of a
+select is the focused one; OnTextKey sees Escape before a shortcut; the
+Tester's Advance makes one frame, and Frame moves its clock by 16 ms; an
+element paints again whole (`Element.Repaint`); a cached subtree drawn at
+its pose's scale is left to do (docs/rfc/porting.md).
+
+- TestDecodeBitmapOfWebPAndBMP (ui/bitmap_test.go): ported → TestDecodeBitmapOfWebPAndBMP (ui/bitmap_formats_test.go), with the decoders imported as docs/ui/image.md says
+- TestImageRegion (ui/bitmap_test.go): regression fixed → TestImageRegion (ui/bitmap_formats_test.go): an empty part drew nothing, not the whole bitmap
+- TestCanvasKeepsMasks (ui/canvas_test.go): ported → TestCanvasKeepsMasks (ui/canvas_test.go)
+- TestNestedCanvas (ui/canvas_test.go): renamed → TestNestedCanvasAndImage (ui/canvas_test.go)
+- TestNestedClipKeepsRoundedCornersGPU (ui/clip_gpu_test.go): ported → TestNestedClipKeepsRoundedCornersGPU (ui/gl_linux_test.go)
+- TestRoundFrame (ui/corner_clip_test.go): regression fixed → TestRoundFrame (ui/frame_corners_test.go): a radius that changed alone did not repaint the frame (no roundFrame of its own: the engine's paint clips)
+- TestRoundedFrameCorners (ui/corner_clip_test.go): regression fixed → TestRoundedFrameCorners (ui/frame_corners_test.go): the frames stayed rounded after the radius went to 0 with nothing else changed
+- TestEffectLayerKept (ui/effect_test.go): ported → TestEffectLayerKept (ui/effect_test.go)
+- TestEffectLayerResized (ui/effect_test.go): renamed → TestLayerKeepsItsCanvasAsItResizes (ui/cache_test.go)
+- TestFrameAhead (ui/frame_ahead_test.go): not ported: a 1.0 regression left for a PR of its own: the 1.0 window host has no display pacing (platform.FrameAheadSurface, which Android's surface still has, is never asked)
+- TestFrameAheadAfterBuild (ui/frame_ahead_test.go): not ported: a 1.0 regression left for a PR of its own: the 1.0 window host has no display pacing (platform.FrameAheadSurface)
+- TestFrameAheadAnimationFrame (ui/frame_ahead_test.go): not ported: a 1.0 regression left for a PR of its own: the 1.0 window host has no display pacing (platform.FrameAheadSurface)
+- TestFrameAheadOccluded (ui/frame_ahead_test.go): not ported: a 1.0 regression left for a PR of its own: the 1.0 window host has no display pacing (platform.FrameAheadSurface)
+- TestValueHandleExpiresBeforeStorageReuse (ui/frame_test.go): dropped: an Element lasts as long as its element, with no builds to expire it (docs/ui/migration.md: "ui.Element lasts as long as the element")
+- TestCapturedContextUsesCurrentParent (ui/frame_test.go): dropped: no Context is passed to capture; elements go in the element whose Children runs (docs/rfc/retained-ui.md)
+- TestActionsRunAfterBuildOnce (ui/frame_test.go): dropped: the view runs once, and handlers run from events (docs/rfc/retained-ui.md)
+- TestDeferredControlIdentityAndConfiguration (ui/frame_test.go): ported → TestDeferredControlIdentityAndConfiguration (ui/frame_test.go), Disabled following a signal
+- TestReferenceFocusWaitsForControl (ui/frame_test.go): dropped: ui.Ref is gone, el.Ref(&el) keeps an Element that exists (docs/ui/migration.md); focus waiting for a later element is FocusBind's, TestFocusBind (ui/focus_test.go)
+- TestDeferredInputOptions (ui/frame_test.go): ported → TestDeferredInputOptions (ui/frame_test.go), ReadOnly following a signal
+- TestValueHandlesDetachClosedWindow (ui/frame_test.go): dropped: c.Valid() is gone (docs/ui/migration.md); an element of a closed window is TestHandleBoundsBetweenBuilds (ui/frame_test.go)
+- TestCustomPartsUseCheckedValuesAndKeys (ui/frame_test.go): renamed → TestSelectBase (ui/bases_test.go)
+- TestPublicRowScopeAndKeyboardActions (ui/frame_test.go): dropped: List's ItemKey, Selection and OnShortcut are replaced (docs/ui/migration.md: el.OnShortcut is el.OnKey); a list's selection by key is TestListSelection (ui/list_test.go)
+- TestWindowServicesOutliveBuild (ui/frame_test.go): dropped: c.Services() is gone, ui.Current() and c.Post replace it (docs/ui/migration.md)
+- TestFramePending (ui/frame_test.go): ported → TestFramePending (ui/frame_test.go), with RepaintNext and FrameRequested
+- TestTesterTime (ui/frame_test.go): ported → TestTesterTime (ui/frame_test.go); a frame moves the 1.0 Tester's clock by 16 ms (Tester.Advance's docs)
+- TestAdvanceRunsAFrameEachRefresh (ui/frame_test.go): ported → TestAdvanceRunsAFrameEachRefresh (ui/frame_test.go); the 1.0 Tester's Advance makes one frame, not one per refresh (Tester.Advance's docs)
+- TestFramePendingAfter (ui/frame_test.go): renamed → TestTesterTimers (ui/tester_find_test.go): c.After(d, fn) (docs/ui/migration.md)
+- TestAdvanceRunsPainterAfter (ui/frame_test.go): ported → TestAdvanceRunsPainterAfter (ui/frame_test.go), with RepaintAfter
+- TestAdvanceRunsAfter (ui/frame_test.go): renamed → TestTesterTimers (ui/tester_find_test.go)
+- TestAdvanceMovesInputTime (ui/frame_test.go): regression fixed → TestAdvanceMovesInputTime (ui/frame_test.go): typing after a pause of a second joined the step of undo before it; double clicks are the platform's count (PointerEvent.Clicks, docs/ui/migration.md)
+- TestExpiredHandleDiagnosticsAndNodePerIdentity (ui/frame_test.go): dropped: no handles expire in 1.0 (docs/ui/migration.md)
+- TestHandleQueriesBeforeBindingAndAcrossWindows (ui/frame_test.go): dropped: ui.Handle is gone (docs/ui/migration.md)
+- TestHandleShortcutBeforeBindingDropsHiddenControl (ui/frame_test.go): dropped: ui.Handle is gone (docs/ui/migration.md); a Shortcut lasts as long as its component (Shortcut's docs)
+- TestFocusBindingDistinguishesRequestedAndActual (ui/frame_test.go): renamed → TestFocusBind (ui/focus_test.go): FocusBind(sig, value), FocusedValue gone (docs/ui/migration.md)
+- TestBoundInputRunsAfterAllConfiguration (ui/frame_test.go): dropped: no build order between configuration and input (docs/rfc/retained-ui.md)
+- TestChangedCommitsLocalValueBeforeReturning (ui/frame_test.go): dropped: Changed() is gone (docs/ui/migration.md)
+- TestResponseQueriesCommitLocalText (ui/frame_test.go): dropped: Changed() and Submitted() are gone (docs/ui/migration.md)
+- TestResponseQueriesProcessLaterControls (ui/frame_test.go): dropped: Changed() is gone (docs/ui/migration.md)
+- TestChangedCommitsLocalCompositeValues (ui/frame_test.go): dropped: Changed() is gone (docs/ui/migration.md)
+- TestChangedAppliesSliderOptionsBeforeInput (ui/frame_test.go): dropped: Changed() is gone (docs/ui/migration.md); a slider's step is TestSliderBaseSettings (ui/primitives_test.go)
+- TestChangeActionsCommitDerivedValuesBeforeRebuild (ui/frame_test.go): dropped: Changed() and OnChange are gone (docs/ui/migration.md)
+- TestNoticeActionsCommitDerivedText (ui/frame_test.go): dropped: Submitted() and OnChange are gone (docs/ui/migration.md)
+- TestGenerationWrapRetiresOwner (ui/frame_test.go): dropped: build epochs and owners of handles are gone (docs/rfc/retained-ui.md)
+- TestHandleBoundsBetweenBuilds (ui/frame_test.go): ported → TestHandleBoundsBetweenBuilds (ui/frame_test.go), with el.Bounds()
+- TestCloseWhileBuilding (ui/frame_test.go): regression fixed → TestCloseWhileBuilding (ui/frame_test.go): a window closed by a click's handler panicked as the click went on
+- TestHandleSelectAllSelectsTextOfFocusedInput (ui/frame_test.go): ported → TestHandleSelectAllSelectsTextOfFocusedInput (ui/frame_test.go), with SetTextSelection; selecting before the input exists is gone with Handle
+- TestMarksDrawWhereShaped (ui/glyph_offset_test.go): ported → TestMarksDrawWhereShaped (ui/glyph_draw_test.go), Painter.TextLine's case through Painter.Text
+- TestBaselineShiftDrawsGlyphs (ui/glyph_offset_test.go): ported → TestBaselineShiftDrawsGlyphs (ui/glyph_draw_test.go)
+- TestShapeVisualOrder (ui/glyphs_test.go): ported → TestShapeVisualOrder (ui/glyph_draw_test.go)
+- TestAccelerated (ui/gpu_test.go): ported → TestAccelerated (ui/gpu_host_test.go)
+- TestClosedWindowKeepsNoFrame (ui/gpu_test.go): ported → TestClosedWindowKeepsNoFrame (ui/gpu_host_test.go)
+- TestEveryFrameOnTheGPU (ui/gpu_test.go): ported → TestEveryFrameOnTheGPU (ui/gpu_host_test.go)
+- TestFirstFrameShowsBeforeTheDevice (ui/gpu_test.go): ported → TestFirstFrameShowsBeforeTheDevice (ui/gpu_host_test.go)
+- TestFrameTimeoutDrawsInMemory (ui/gpu_test.go): ported → TestFrameTimeoutDrawsInMemory (ui/gpu_host_test.go), with the fix of TestGPUComesBack
+- TestFramesInMemoryWaitForTheRefresh (ui/gpu_test.go): not ported: a 1.0 regression left for a PR of its own: the 1.0 window host has no display pacing (frames drawn in memory on Windows do not wait for the display's refresh)
+- TestGPUComesBack (ui/gpu_test.go): regression fixed → TestGPUComesBack (ui/gpu_host_test.go): a failed GPU renderer waited a second before another was tried, and none was tried again after that try failed
+- TestNoGPUFromTheStart (ui/gpu_test.go): ported → TestNoGPUFromTheStart (ui/gpu_host_test.go)
+- TestPacedFrameWaitsForTheDisplay (ui/gpu_test.go): not ported: a 1.0 regression left for a PR of its own: the 1.0 window host has no display pacing (it never asks the GPU renderer whether a frame can draw, Ready, which Metal's and Direct3D's renderers still have)
+- TestRendererKeptAcrossSurfaceRenew (ui/gpu_test.go): regression fixed → TestRendererKeptAcrossSurfaceRenew (ui/gpu_host_test.go): Android's renderer was released as the app went to the background (#2055)
+- TestRendererReleasedOnSurfaceRenew (ui/gpu_test.go): ported → TestRendererReleasedOnSurfaceRenew (ui/gpu_host_test.go)
+- TestSoftwareUntilTheGPUIsBack (ui/gpu_test.go): regression fixed → TestSoftwareUntilTheGPUIsBack (ui/gpu_host_test.go): a window drawing in software since the GPU went away never tried for it again
+- TestTransformedFramesStayOnGPU (ui/gpu_test.go): ported → TestTransformedFramesStayOnGPU (ui/gpu_host_test.go)
+- TestWindowBackground (ui/gpu_test.go): regression fixed → TestWindowBackground (ui/gpu_host_test.go): a root that stopped being opaque kept the background of a frame before
+- TestOpacityGroupCache (ui/group_test.go): ported → TestOpacityGroupCache (ui/group_test.go)
+- TestOpacityGroupDraws (ui/group_test.go): ported → TestOpacityGroupDraws (ui/group_test.go)
+- TestOpacityGroupFadedOut (ui/group_test.go): ported → TestOpacityGroupFadedOut (ui/group_test.go)
+- TestOpacityGroupTurned (ui/group_test.go): ported → TestOpacityGroupTurned (ui/group_test.go)
+- TestOverlapping (ui/group_test.go): ported → TestOverlapping (ui/group_test.go)
+- TestClipInsetAnimates (ui/mask_test.go): renamed → TestClipInsetTransition (ui/transition_shapes_test.go)
+- TestNoShadow (ui/noshadow_test.go): regression fixed → TestNoShadow (ui/drawing_test.go): Shadows: &s.Shadows{} (NoShadow's replacement) left the Shadow of the style under it
+- TestAnimatedPathShowsInEveryFrame (ui/paint_test.go): ported → TestAnimatedPathShowsInEveryFrame (ui/paint_frames_test.go)
+- TestFramesStayWholeWhenTheAtlasFills (ui/paint_test.go): ported → TestFramesStayWholeWhenTheAtlasFills (ui/paint_frames_test.go)
+- TestFramesRedrawOnlyWhatChanged (ui/paint_test.go): ported → TestFramesRedrawOnlyWhatChanged (ui/paint_frames_test.go), a small app in place of the old demo, drawn in parts by raster.Renderer
+- TestOpaqueUnderElements (ui/paint_test.go): regression fixed → TestOpaqueUnderElements, TestCopiedTextFollowsTheBackgroundUnderIt (ui/opaque_test.go): glyphs never drew in subpixels (ClearType, LCD) where text lies on an opaque background (Painter.opaque, a node's lcd bit for what frames copy)
+- TestPaintCullMatches (ui/paintcull_test.go): regression fixed → TestPaintCullMatches (ui/paint_cull_test.go): edges at negative halves of pixels, replayed where they moved (copyMoved), landed a pixel off what painting anew draws; random trees compared with painting all anew, as 1.0 has no switch to paint without culling
+- TestPaintCullsScrolledRows (ui/paintcull_test.go): regression fixed → TestPaintCullsScrolledRows (ui/paint_ink_test.go): only the children of a clipping element were culled, so the rows of a column in a ScrollView all painted, 803 nodes for a window showing 11 rows; painting leaves out what its ink shows nowhere again (paint_ink.go), and TestPaintCullMatches compares it with painting all
+- TestPainterTransformCulls (ui/painter_transform_test.go): regression fixed → TestPainterTransformCulls (ui/painter_transform_test.go): ImageRegion drew parts out of view
+- TestPainterVisibleTransformed (ui/painter_transform_test.go): regression fixed → TestPainterVisibleTransformed (ui/painter_transform_test.go): a posed painter's clip was unbounded, not what the pose shows of the window
+- TestPainterTransform (ui/painter_transform_test.go): ported → TestPainterTransform (ui/painter_transform_test.go)
+- TestPainterOpsCarryTheTransformInPixels (ui/painter_transform_test.go): ported → TestPainterOpsCarryTheTransformInPixels (ui/painter_transform_test.go)
+- TestPainterTransformTurnsFarFromTheOrigin (ui/painter_transform_test.go): ported → TestPainterTransformTurnsFarFromTheOrigin (ui/painter_transform_test.go), the card turned by a Pose (3D is a Pose's: docs/ui/migration.md)
+- TestColdAtlasPathsReturnToOneMask (ui/path_growth_test.go): ported → TestColdAtlasPathsReturnToOneMask (ui/path_atlas_test.go), its Tester with a text system of its own (cold atlases)
+- TestColdAtlasCrowdedPathsRemainVisible (ui/path_growth_test.go): regression fixed → TestColdAtlasCrowdedPathsRemainVisible (ui/path_atlas_test.go): paths whose whole masks crowded the atlas drew nothing (no crowded mode drawing them as tiles)
+- TestAtlasGrowthReleasesCachedMasks (ui/path_growth_test.go): regression fixed → TestAtlasGrowthReleasesCachedMasks (ui/path_atlas_test.go): the crowded atlas kept the large masks drawn before, and new paths found no room
+- TestAtlasGrowthLeavesRoomForTilesAndIcons (ui/path_growth_test.go): regression fixed → TestAtlasGrowthLeavesRoomForTilesAndIcons (ui/path_atlas_test.go): tiles and icons that found no room did not release the large masks on the last paint
+- TestAtlasGrowthKeepsTilesPacked (ui/path_growth_test.go): regression fixed → TestAtlasGrowthKeepsTilesPacked (ui/path_atlas_test.go): crowded paths drew nothing
+- TestAtlasGrowthReusesSharedLastingShelf (ui/path_growth_test.go): regression fixed → TestAtlasGrowthReusesSharedLastingShelf (ui/path_atlas_test.go): crowded paths drew nothing
+- TestPathsNotDrawnAreLogged (ui/path_spill_test.go): regression fixed → TestPathsNotDrawnAreLogged (ui/path_atlas_test.go): a path not drawn was no longer logged
+- TestEveryPathDrawsWhenTheAtlasIsFull (ui/path_spill_test.go): regression fixed → TestEveryPathDrawsWhenTheAtlasIsFull (ui/path_spill_test.go): paths past the atlas spilled into no CPU layer, and 850 of the 960 points along the wires were missing
+- TestSpilledPathsMatchTheAtlas (ui/path_spill_test.go): regression fixed → TestSpilledPathsMatchTheAtlas (ui/path_spill_test.go): no path drew on the CPU (spillEveryPath)
+- TestSpilledPathsRepaintInParts (ui/path_spill_test.go): regression fixed → TestSpilledPathsRepaintInParts (ui/path_spill_test.go): the wires of drawings that paint anew beside a bar the frame copies were missing; what drew into a layer now paints anew in every frame (node.fleeting)
+- TestCrowdedPathsDrawAsTilesForAWhile (ui/path_test.go): regression fixed → TestCrowdedPathsDrawAsTilesForAWhile (ui/path_atlas_test.go): no crowded mode
+- TestLongStrokesDrawWhenTheAtlasIsCrowded (ui/path_test.go): regression fixed → TestLongStrokesDrawWhenTheAtlasIsCrowded (ui/path_atlas_test.go): long strokes left out once the atlas was crowded
+- TestPathsTheAtlasHoldsDrawFromOneMask (ui/path_test.go): ported → TestPathsTheAtlasHoldsDrawFromOneMask (ui/path_atlas_test.go)
+- TestWiresDrawInTheFrameTheAtlasFills (ui/path_test.go): regression fixed → TestWiresDrawInTheFrameTheAtlasFills (ui/path_atlas_test.go): wires left out in the frame the atlas filled
+- TestStrokePolylineGPU (ui/polyline_gpu_test.go): ported → TestStrokePolylineGPU (ui/gl_linux_test.go)
+- TestStrokePolylineScratchOwnership (ui/polyline_regression_test.go): ported → TestStrokePolylineScratchOwnership (ui/polyline_test.go)
+- TestStrokePolylineSpikeGapAndEdit (ui/polyline_regression_test.go): ported → TestStrokePolylineSpikeGapAndEdit (ui/polyline_test.go), partial redraws through raster.Renderer
+- TestStrokePolylineTransformComposition (ui/polyline_transform_test.go): regression fixed → TestStrokePolylineTransformComposition (ui/polyline_test.go): on a GPU the segments ignored the painter's pose and wide colors
+- TestAccessStatesOfYourOwn (ui/primitives_test.go): ported → TestAccessStatesOfYourOwn (ui/primitives_test.go), Mixed through CheckboxStateBase (docs/ui/migration.md)
+- TestBusyAndCurrent (ui/primitives_test.go): regression fixed → TestBusyAndCurrent (ui/primitives_test.go): a region whose Busy went false stayed a group in the accessibility tree
+- TestReadOnlyInput (ui/primitives_test.go): ported → TestReadOnlyInput (ui/primitives_test.go)
+- TestComposing (ui/primitives_test.go): ported → TestComposing (ui/primitives_test.go), without el.Composing (docs/ui/migration.md: gone)
+- TestOpenURLOutcome (ui/primitives_test.go): renamed → TestOpenURLThen (ui/inputmore_test.go)
+- TestAnchorsFlipped (ui/primitives_test.go): dropped: anchors are gone, the side a panel went to is el.AttachedPlacement() (docs/ui/migration.md), tested by TestAttachedPlacement (ui/attach_test.go)
+- TestAttachedAnchors (ui/primitives_test.go): renamed → TestAttachedPlacement (ui/attach_test.go)
+- TestAttachTo (ui/primitives_test.go): ported → TestAttachTo (ui/primitives_test.go), with Placement; near the window's edge the panel moves along to stay in it (Placement's docs) rather than lining up with the anchor's other edge
+- TestAttachToInlineText (ui/primitives_test.go): regression fixed → TestAttachToInlineText (ui/primitives_test.go): a panel attached to a Link of a RichText was never laid out
+- TestEscapeClosesTheInnerPopover (ui/primitives_test.go): ported → TestEscapeClosesTheInnerPopover (ui/primitives_test.go)
+- TestModalOverlayOfYourOwn (ui/primitives_test.go): ported → TestModalOverlayOfYourOwn (ui/primitives_test.go), with el.Modal and OverlayShortcut
+- TestPopoverLightDismiss (ui/primitives_test.go): ported → TestPopoverLightDismiss (ui/primitives_test.go)
+- TestPopoverScrollsWithItsAnchor (ui/primitives_test.go): ported → TestPopoverScrollsWithItsAnchor (ui/primitives_test.go)
+- TestDisabledStepper (ui/primitives_test.go): ported → TestDisabledStepper (ui/primitives_test.go)
+- TestSelectHighlight (ui/primitives_test.go): ported → TestSelectHighlight (ui/primitives_test.go), focusing the option: SelectParts.Highlight is gone, the highlighted option is the focused one (docs/ui/migration.md)
+- TestSelectLongListScrolls (ui/primitives_test.go): ported → TestSelectLongListScrolls (ui/primitives_test.go)
+- TestSliderBaseSettings (ui/primitives_test.go): ported → TestSliderBaseSettings (ui/primitives_test.go), with SliderOptions
+- TestSnapToTheStepsDecimals (ui/primitives_test.go): ported → TestSnapToTheStepsDecimals (ui/primitives_test.go)
+- TestRangeSteps (ui/primitives_test.go): regression fixed → TestRangeSteps (ui/primitives_test.go): Slider, Stepper and Rating told assistive technology no step; a Slider's is now a twentieth of its range, as its keys move it (Slider's docs)
+- TestPathsLookTheSameWhateverDrewBefore (ui/primitives_test.go): ported → TestPathsLookTheSameWhateverDrewBefore (ui/primitives_test.go)
+- TestStrokesAreAsWideAsAsked (ui/primitives_test.go): ported → TestStrokesAreAsWideAsAsked (ui/primitives_test.go)
+- TestPasteDuringFrame (ui/primitives_test.go): ported → TestPasteDuringFrame (ui/primitives_test.go), the Tester's clipboard running a frame as it is read
+- TestOnTextKeyComposer (ui/primitives_test.go): ported → TestOnTextKeyComposer (ui/primitives_test.go)
+- TestOnTextKeySeesKeysThatTypeNoText (ui/primitives_test.go): ported → TestOnTextKeySeesKeysThatTypeNoText (ui/primitives_test.go); fn now sees Escape before a shortcut (OnTextKey's docs: "Escape that cancels"; migration.md: el.Shortcut is el.OnKey)
+- TestOnTextKeySeesModifiersAndHolds (ui/primitives_test.go): ported → TestOnTextKeySeesModifiersAndHolds (ui/primitives_test.go); the hold of a frame without OnTextKey is gone with immediate mode, fn returns false instead
+- TestOnTextKeyTakesEnterByModifier (ui/primitives_test.go): ported → TestOnTextKeyTakesEnterByModifier (ui/primitives_test.go), with OnSubmit
+- TestScaledTextIsAsSharpAsLaidOut (ui/rasterscale_test.go): not ported: a 1.0 regression left for a PR of its own: text under a pose's scale is rasterized at its laid-out size and magnified, 0.43 as sharp at 1.6 times as text laid out that large
+- TestScaledTextResidual (ui/rasterscale_test.go): not ported: the same regression (text under a pose's scale)
+- TestScaleAnimationRasterizesBuckets (ui/rasterscale_test.go): not ported: the same regression (text under a pose's scale)
+- TestScaledInlineTransform (ui/rasterscale_test.go): not ported: the same regression (text under a pose's scale)
+- TestScaledTextGrowsWithScale (ui/rasterscale_test.go): not ported: the same regression (text under a pose's scale)
+- TestTransformScale (ui/rasterscale_test.go): not ported: its helpers (transformScale, scaleBucket) are of the same regression's fix
+- TestCacheScaledLayer (ui/rasterscale_test.go): not ported: "a cached subtree drawn at its pose's scale" is left to do (docs/rfc/porting.md, "What is left")
+- TestScaledGroupLayer (ui/rasterscale_test.go): not ported: the same as TestCacheScaledLayer, a group's layer drawn at its pose's scale (docs/rfc/porting.md)
+- TestRepaintFrames (ui/repaint_test.go): ported → TestRepaintFrames (ui/repaint_test.go); the parts about building the view anew are gone with builds (docs/rfc/retained-ui.md)
+- TestRepaintOnlyInView (ui/repaint_test.go): ported → TestRepaintOnlyInView (ui/repaint_test.go)
+- TestPainterAfter (ui/repaint_test.go): ported → TestPainterAfter (ui/repaint_test.go), with RepaintAfter (docs/ui/migration.md)
+- TestIndicatorsRepaint (ui/repaint_test.go): ported → TestIndicatorsRepaint (ui/repaint_test.go)
+- TestHeldWhileOccluded (ui/repaint_test.go): not ported: a 1.0 regression left for a PR of its own: the 1.0 window host has no display pacing (frames are not held while nothing of the window shows)
+- TestFocusChangeFrames (ui/repaint_test.go): ported → TestFocusChangeFrames (ui/repaint_test.go)
+- TestHeldFrameKeepsNoDisplayTime (ui/repaint_test.go): not ported: a 1.0 regression left for a PR of its own: the 1.0 window host has no display pacing (no frames held for the display or while out of sight)
+- TestOccludedFramesAfterInput (ui/repaint_test.go): not ported: a 1.0 regression left for a PR of its own: the 1.0 window host has no display pacing (no frames held while out of sight)
+- TestAnimationFrameRateInput (ui/repaint_test.go): ported → TestAnimationFrameRateInput (ui/repaint_test.go); the drawing's rate is told again once it paints again, not with the input's frame
+- TestAnimationFrameRateAtOnce (ui/repaint_test.go): dropped: 1.0 paces AnimationFrameRate with timers on every surface (ui/framerate.go), so a surface whose frames come at once is no case of its own; the rates are TestAnimationFrameRate (ui/drawhelpers_test.go)
+- TestRepaintPartsMatchWhole (ui/repaint_test.go): ported → TestRepaintPartsMatchWhole (ui/repaint_test.go); an element paints again whole, its other callbacks with the one that moves (Element.Repaint)
+- TestRepaintPartsWhole (ui/repaint_test.go): dropped: 1.0 has no frames painted in parts or whole, every frame paints what changed (docs/rfc/retained-ui.md); matching a whole paint is TestRepaintPartsMatchWhole (ui/repaint_test.go)
+- TestRepaintPartsAfterAtlasMoved (ui/repaint_test.go): ported → TestRepaintPartsAfterAtlasMoved (ui/repaint_test.go)
+- TestRepaintPartsAfterTransientMasks (ui/repaint_test.go): ported → TestRepaintPartsAfterTransientMasks (ui/repaint_test.go)
+- TestRepaintPartsContentTransition (ui/repaint_test.go): ported → TestRepaintPartsContentTransition (ui/repaint_test.go)
+- TestSVGImage (ui/svg_image_test.go): ported → TestSVGImage (ui/svg_test.go)
+- TestIconTakesTheTextColorAndSize (ui/svg_test.go): ported → TestIconTakesTheTextColorAndSize (ui/svg_test.go), an icon centering itself across its column as docs/ui/icon.md says
+- TestIconDrawsItsShapeOnce (ui/svg_test.go): ported → TestIconDrawsItsShapeOnce (ui/svg_test.go), the mask kept checked by where it is in the atlas
+- TestIconsInAccessibility (ui/svg_test.go): regression fixed → TestIconsInAccessibility (ui/svg_test.go): an icon with a Label read as no role, and images without one as images of no name
+- TestImageOfAnSVG (ui/svg_test.go): regression fixed → TestImageOfAnSVG (ui/svg_test.go): an Image's SVG drew currentColor black, not in its text color
+- TestObjectPosition (ui/svg_test.go): dropped: docs/ui/migration.md, "el.ObjectPosition(…) on an image is gone"
+- TestPainterDrawsSVGs (ui/svg_test.go): ported → TestPainterDrawsSVGs (ui/svg_test.go)
+- TestParseSVGErrors (ui/svg_test.go): ported → TestParseSVGErrors (ui/svg_test.go)
+- TestPictureFollowsTheTextColor (ui/svg_test.go): regression fixed → TestPictureFollowsTheTextColor (ui/svg_test.go): currentColor did not follow the text color
+- TestSVGCustomProperties (ui/svg_test.go): ported → TestSVGCustomProperties (ui/svg_test.go)
+- TestSVGFollowsTheTheme (ui/svg_test.go): renamed → TestSVGWithDark (ui/image_test.go)
+- TestSVGText (ui/svg_test.go): ported → TestSVGText (ui/svg_test.go)
+- TestSVGUnsupported (ui/svg_test.go): regression fixed → TestSVGUnsupported (ui/svg_test.go): a nil SVG's Unsupported panicked
+- TestUncappedFrameRate (ui/uncapped_test.go): not ported: a 1.0 regression left for a PR of its own: the 1.0 window host has no display pacing (MYGO_UNCAPPED: frames asked for at once, FrameNow, which the surfaces still have)
+- TestUncappedFramesComeAtOnce (ui/uncapped_test.go): not ported: a 1.0 regression left for a PR of its own: the 1.0 window host has no display pacing (MYGO_UNCAPPED)
+- TestUncappedFramesInMemoryWaitForNoRefresh (ui/uncapped_test.go): not ported: a 1.0 regression left for a PR of its own: the 1.0 window host has no display pacing (MYGO_UNCAPPED)
+- TestUncappedIdleAsksNoFrame (ui/uncapped_test.go): not ported: a 1.0 regression left for a PR of its own: the 1.0 window host has no display pacing (MYGO_UNCAPPED)
+- TestWideDecorationsDividersAndTextBackground (ui/widecolor_test.go): regression fixed → TestWideDecorationsDividersAndTextBackground (ui/widecolor_test.go): a text's underline drew a color outside sRGB as its nearest sRGB color
+- TestThemeAccentTakesOklch (ui/widecolor_test.go): ported → TestThemeAccentTakesOklch (ui/widecolor_test.go)
+- TestPictureOfAWideColor (ui/widecolor_test.go): ported → TestPictureOfAWideColor (ui/widecolor_test.go)

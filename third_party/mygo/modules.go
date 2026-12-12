@@ -407,7 +407,7 @@ type ThemePreferences struct {
 	// straight alpha, or the zero color (A 0) where the desktop has none,
 	// as Linux desktops whose settings portal has no accent-color and
 	// browsers. Package ui's default theme already follows it; elsewhere
-	// ui.RGB(Accent.R, Accent.G, Accent.B) makes it a ui.Color.
+	// style.RGB(Accent.R, Accent.G, Accent.B) makes it a style.Color.
 	Accent color.NRGBA
 	// ReduceMotion reports that the desktop asks for less motion: macOS's
 	// Reduce Motion, Windows's animation effects and GNOME's animations
@@ -590,11 +590,11 @@ func (t *ThemeModule) apply() {
 }
 
 // SetGTKCSS styles the widgets GTK draws for the app on Linux with css, a
-// GTK 3 style sheet: the decorations GTK draws around windows, the title
-// buttons of hidden title bars (TitleBarStyle), menus and dialogs, for a
-// frame that matches the rest of the desktop, as GTK 4's flat header bars
-// and round title buttons. Pages and native UI, which MyGo draws, never
-// see it. GTK takes the sheet at the user's priority
+// GTK 4 style sheet: the decorations GTK draws around windows, the title
+// buttons of hidden title bars (TitleBarStyle, windowcontrols buttons),
+// menus and dialogs, for a frame that matches the rest of the desktop, as
+// flat header bars and round title buttons. Pages and native UI, which
+// MyGo draws, never see it. GTK takes the sheet at the user's priority
 // (GTK_STYLE_PROVIDER_PRIORITY_USER), above the theme's rules and MyGo's
 // own. A later call replaces the sheet, and "" removes it. A sheet that
 // does not parse returns GTK's error, and the sheet set before stays. On
@@ -698,10 +698,18 @@ type GlobalShortcutModule struct {
 	keyByID map[int]string
 	onKeys  map[int]func(string)
 	keys    map[int]string // what onKeys last heard
+	names   map[int]string // GlobalShortcutOptions.ID
 }
 
 // GlobalShortcutOptions describes a shortcut to GlobalShortcut.RegisterWith.
 type GlobalShortcutOptions struct {
+	// ID names the shortcut to desktops that bind shortcuts for apps (the
+	// GlobalShortcuts portal on Wayland), which keep the keys a user gave
+	// it by it, and which a user's configuration names it by, as
+	// Hyprland's global, "<app>:<ID>". The accelerator when empty: give
+	// one that says what the shortcut does ("toggle-window") and stays the
+	// same as the app changes its keys. IDs of the app's shortcuts differ.
+	ID string
 	// Description says what the shortcut does, such as "Stop all". Desktops
 	// that bind shortcuts for apps, as on Wayland, show it where they ask
 	// the user to confirm the shortcut and in their settings; empty, they
@@ -757,16 +765,30 @@ func (g *GlobalShortcutModule) RegisterWith(acc string, opts GlobalShortcutOptio
 		g.mu.Unlock()
 		return errors.New("mygo: shortcut " + key + " is already registered")
 	}
+	if opts.ID != "" {
+		for _, name := range g.names {
+			if name == opts.ID {
+				g.mu.Unlock()
+				return errors.New("mygo: another shortcut has the ID " + opts.ID)
+			}
+		}
+	}
 	g.next++
 	id := g.next
 	g.byKey[key] = id
+	if opts.ID != "" {
+		if g.names == nil {
+			g.names = map[int]string{}
+		}
+		g.names[id] = opts.ID
+	}
 	if opts.OnKeys != nil {
 		// Before the desktop hears of the shortcut: its answer may come
 		// while this call is on its way back.
 		g.onKeys[id] = opts.OnKeys
 	}
 	g.mu.Unlock()
-	if err := onMainValue(func() error { return backend().RegisterHotkey(id, acc, opts.Description) }); err != nil {
+	if err := onMainValue(func() error { return backend().RegisterHotkey(id, acc, platform.HotkeyOptions{Name: opts.ID, Description: opts.Description}) }); err != nil {
 		g.mu.Lock()
 		if g.byKey[key] == id {
 			delete(g.byKey, key)
@@ -829,7 +851,7 @@ func (g *GlobalShortcutModule) UnregisterAll() {
 		ids = append(ids, id)
 	}
 	g.byKey, g.byID, g.keyByID = map[string]int{}, map[int]func(){}, map[int]string{}
-	g.onKeys, g.keys = map[int]func(string){}, map[int]string{}
+	g.onKeys, g.keys, g.names = map[int]func(string){}, map[int]string{}, nil
 	g.mu.Unlock()
 	onMain(func() {
 		for _, id := range ids {
@@ -852,6 +874,7 @@ func (g *GlobalShortcutModule) pressed(id int) {
 func (g *GlobalShortcutModule) forgetKeys(id int) {
 	delete(g.onKeys, id)
 	delete(g.keys, id)
+	delete(g.names, id)
 }
 
 // bound tells a shortcut the keys the desktop has for it, when it has not
@@ -898,7 +921,12 @@ type TrayOptions struct {
 	// rate whose unit changes ("60K", then "1.3M"). Otherwise only its
 	// digits share a width.
 	MonospacedTitle bool
-	ToolTip         string
+	ToolTip string
+	// Removable allows the user to remove the icon from the menu bar by
+	// dragging it out while holding ⌘ (macOS). Removal hides the icon
+	// without quitting the app (Visible becomes false and OnVisibleChange
+	// fires); SetVisible(true) brings it back. Ignored on other platforms.
+	Removable bool
 	// Menu is shown when the icon is clicked.
 	Menu *Menu
 }
@@ -910,13 +938,15 @@ type Tray struct {
 	onClick      listeners[func()]
 	onRight      listeners[func()]
 	onAppearance listeners[func()]
+	onVisible    listeners[func(bool)]
 }
 
 type trayHandler struct{ t *Tray }
 
-func (h trayHandler) Clicked()           { fire(&h.t.onClick) }
-func (h trayHandler) RightClicked()      { fire(&h.t.onRight) }
-func (h trayHandler) AppearanceChanged() { fire(&h.t.onAppearance) }
+func (h trayHandler) Clicked()                    { fire(&h.t.onClick) }
+func (h trayHandler) RightClicked()               { fire(&h.t.onRight) }
+func (h trayHandler) AppearanceChanged()          { fire(&h.t.onAppearance) }
+func (h trayHandler) VisibleChanged(visible bool) { fire1(&h.t.onVisible, visible) }
 
 // NewTray adds an icon to the menu bar or notification area. It must be
 // called after the application is ready.
@@ -929,12 +959,16 @@ func NewTray(opts TrayOptions) (*Tray, error) {
 	t := &Tray{menu: opts.Menu}
 	var err error
 	onMain(func() {
+		linkTrays()
 		t.native, err = backend().NewTray(opts.ID, trayHandler{t})
 		if err != nil {
 			return
 		}
 		if opts.ID != "" {
 			t.native.SetID(opts.ID)
+		}
+		if opts.Removable {
+			t.native.SetRemovable(true)
 		}
 		if len(opts.Icon) > 0 {
 			if err = t.native.SetImage(opts.Icon, opts.IconIsTemplate); err != nil {
@@ -1037,8 +1071,9 @@ func (t *Tray) Destroy() {
 }
 
 // OnClick is called when the icon is clicked and it has no menu. On Linux
-// it is the panel's activation as well: GNOME's AppIndicator extension
-// sends it for a double click, and opens the menu for a single one after
+// it is the panel's activation (StatusNotifierItem's Activate): KDE
+// Plasma, waybar and quickshell send it for a click, GNOME's AppIndicator
+// extension for a double click, opening the menu for a single one after
 // the double click time. While nothing listens the icon answers no
 // activation, so its menu still opens on the first click.
 func (t *Tray) OnClick(fn func()) func() {
@@ -1065,8 +1100,8 @@ func (t *Tray) OnRightClick(fn func()) (off func()) { return t.onRight.add(fn, f
 // bar, as AppKit tints its items (by the system's appearance, or the
 // wallpaper under a translucent menu bar), or the Windows taskbar, in
 // the system's mode, which may differ from the apps'. On Linux, where
-// AppIndicator tells nothing of the panel, it is the desktop's color
-// scheme (the settings portal's color-scheme), false without a portal.
+// panels tell nothing of their theme, it is the desktop's color scheme
+// (the settings portal's color-scheme), false without a portal.
 //
 // A template icon (TrayOptions.IconIsTemplate) follows the bar by itself:
 // Dark is for an icon in color, as one drawing its measures in theirs,
@@ -1081,6 +1116,24 @@ func (t *Tray) Dark() bool {
 // again.
 func (t *Tray) OnAppearanceChange(fn func()) (off func()) { return t.onAppearance.add(fn, false) }
 
+// Visible reports whether the icon is currently shown. On macOS, it becomes
+// false when the user removes a Removable icon by dragging it out of the
+// menu bar while holding ⌘, or after SetVisible(false).
+func (t *Tray) Visible() bool {
+	return onMainValue(func() bool { return t.native != nil && t.native.Visible() })
+}
+
+// SetVisible shows or hides the icon. Calling SetVisible(true) restores an
+// icon that the user removed from the macOS menu bar with ⌘-drag.
+func (t *Tray) SetVisible(visible bool) { t.do(func(n platform.Tray) { n.SetVisible(visible) }) }
+
+// OnVisibleChange is called on the main thread when the icon's visibility
+// changes, such as when the user removes a Removable icon from the macOS
+// menu bar by dragging it out while holding ⌘.
+func (t *Tray) OnVisibleChange(fn func(visible bool)) (off func()) {
+	return t.onVisible.add(fn, false)
+}
+
 // NotificationOptions configures a desktop notification.
 type NotificationOptions struct {
 	// ID identifies the notification: App.OnNotificationClick receives
@@ -1093,6 +1146,12 @@ type NotificationOptions struct {
 	Body     string
 	// Silent suppresses the notification sound.
 	Silent bool
+	// Level is how much the notification interrupts the user: the default,
+	// NotificationActive, shows a banner and plays the sound;
+	// NotificationPassive puts it straight into the system's notification
+	// history, with no banner and no sound, where the platform has such a
+	// mode. See NotificationLevel for what each platform does.
+	Level NotificationLevel
 	// Group gathers the notifications that share it in one stack of
 	// Notification Center (macOS), such as the messages of a conversation.
 	// Empty leaves them in the app's.
@@ -1112,6 +1171,43 @@ type NotificationOptions struct {
 	// Other platforms ignore Sender. NewNotification copies it and Avatar.
 	Sender *NotificationSender
 }
+
+// NotificationLevel is how much a notification interrupts the user, as
+// macOS's interruption levels.
+//
+// macOS 12+ and iOS 15+ give it to the notification as its
+// interruptionLevel, and older versions ignore it. Android posts a passive
+// notification to a channel of minimum importance, in the notification
+// shade only, with no icon in the status bar, no sound and no pop-up, and
+// a time-sensitive one as an active one. Windows has no history-only mode
+// for its notification-area balloons, which it shows as toasts: a passive
+// notification is shown as an ordinary one without sound (as Silent), its
+// toast still pops up, and a time-sensitive one is shown as an active one.
+// Linux ignores the level.
+type NotificationLevel int
+
+const (
+	// NotificationActive is the default: the notification shows a banner
+	// and plays its sound (unless Silent), and waits in the system's
+	// notification history.
+	NotificationActive NotificationLevel = iota
+	// NotificationPassive puts the notification straight into the
+	// notification history, with no banner and no sound, also while the
+	// app is in the foreground: Notification Center on macOS and iOS, the
+	// notification shade on Android. It suits an app that already alerted
+	// the user in its own window, as a tray app's panel, and keeps the
+	// event for a user who was away. Windows still shows it, silent (see
+	// NotificationLevel).
+	NotificationPassive
+	// NotificationTimeSensitive asks macOS and iOS to show the
+	// notification at once, through a Focus that allows time-sensitive
+	// notifications, and keep it on screen longer. The app needs the
+	// com.apple.developer.usernotifications.time-sensitive entitlement
+	// (Time Sensitive Notifications in Xcode's capabilities); without it
+	// the system does not treat the notification as time-sensitive. Other
+	// platforms show it as an active one.
+	NotificationTimeSensitive
+)
 
 // NotificationSender is the sender of an incoming direct message.
 type NotificationSender struct {
@@ -1142,6 +1238,22 @@ var notifications struct {
 func NotificationsSupported() bool {
 	needsApp("NotificationsSupported")
 	return onMainValue(func() bool { return backend().NotificationsSupported() })
+}
+
+// NotificationSendersSupported reports whether the running app can display
+// sender avatars via NotificationOptions.Sender (macOS communication
+// notifications). It is read-only and never requests permission or shows a
+// notification. On platforms without communication notifications it returns
+// false.
+func NotificationSendersSupported() bool {
+	needsApp("NotificationSendersSupported")
+	return onMainValue(func() bool {
+		b := backend()
+		if sb, ok := b.(interface{ NotificationSendersSupported() bool }); ok {
+			return sb.NotificationSendersSupported()
+		}
+		return notificationSendersSupported(b)
+	})
 }
 
 // WebViewAvailable reports whether the system webview is there, and so
@@ -1248,6 +1360,7 @@ func (n *Notification) ShowContext(ctx context.Context) error {
 			Subtitle: n.opts.Subtitle,
 			Body:     n.opts.Body,
 			Silent:   n.opts.Silent,
+			Level:    platform.NotificationLevel(n.opts.Level),
 			Group:    n.opts.Group,
 			Image:    n.opts.Image,
 		}

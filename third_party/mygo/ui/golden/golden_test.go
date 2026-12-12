@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -30,7 +31,9 @@ func TestDiff(t *testing.T) {
 
 func TestMatch(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "box.png")
-	view := func(c *ui.Context) { ui.Box(c).Fill().Background(ui.RGB(10, 20, 30)) }
+	view := func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(10, 20, 30)))
+	}
 	t.Setenv("MYGO_UPDATE_GOLDEN", "1")
 	Match(t, ui.NewTester(view, 40, 40), path)
 	t.Setenv("MYGO_UPDATE_GOLDEN", "")

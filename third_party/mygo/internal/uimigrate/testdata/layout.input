@@ -1,0 +1,40 @@
+// Package layout has the old ui's layout and fill methods that are
+// fields of 1.0's ui.Style.
+package layout
+
+import (
+	"github.com/egoist/mygo/ui"
+)
+
+var blue = ui.Hex("#00f")
+
+func gallery(c *ui.Context, n int, photos []string) ui.Element {
+	return ui.Grid(c).Columns(3).GridRows(2).GapX(12).GapY(8).Children(func() {
+		for _, p := range photos {
+			ui.Text(c, p).ColumnSpan(2).RowStart(n).Wrap()
+		}
+	})
+}
+
+func sidebar(c *ui.Context) ui.Element {
+	return ui.Box(c).Grid().ColumnTracks(ui.Fixed(220), ui.Fr(1)).RowTracks(ui.FitContent())
+}
+
+func tags(c *ui.Context) ui.Element {
+	return ui.Box(c).Row().Wrap().Start(0).End(0).Radius(8, 8, 0, 0)
+}
+
+func fills(c *ui.Context) ui.Element {
+	return ui.Box(c).Gradient(blue, ui.Hex("#f0f"), 90).Children(func() {
+		ui.Box(c).LinearGradient(ui.LinearGradient{From: blue, To: blue, Angle: 180})
+	})
+}
+
+func shrinking(c *ui.Context) ui.Element {
+	ui.Text(c, "title").Shrink(1).Bold()
+	ui.Text(c, "count").Shrink(0)
+	ui.Text(c, "path").Shrink(2)
+	ui.Box(c).Basis(120).Grow(1)
+	ui.Box(c).BasisPercent(50)
+	return ui.Row(c).Shrink(1)
+}

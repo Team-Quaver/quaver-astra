@@ -4,12 +4,12 @@ package main
 
 import (
 	"flag"
-	"fmt"
 	"log"
 	"math"
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/chart"
 )
@@ -108,48 +108,65 @@ func (s *waveform) viewport(now time.Time) (float32, float32) {
 	return lo, lo + float32(s.samples-1)
 }
 
-var colors = [3]ui.Color{ui.RGB(40, 140, 240), ui.RGB(240, 100, 70), ui.RGB(50, 190, 110)}
+var colors = [3]s.Color{s.RGB(40, 140, 240), s.RGB(240, 100, 70), s.RGB(50, 190, 110)}
 
-func (s *waveform) view(c *ui.Context) {
-	s.update(c.Now())
-	c.AnimationFrame()
-	t := c.Theme()
-	x := chart.NewLinear(-float64(s.samples)/1000, 0)
+// frame is how often the chart takes in new samples and repaints.
+const frame = time.Second / 60
+
+func (w *waveform) view() {
+	c := ui.Current()
+	x := chart.NewLinear(-float64(w.samples)/1000, 0)
 	y := chart.NewLinear(0, 1)
-	chart.Plot(c, chart.Axes{Left: y.Ticks(5), Bottom: x.Ticks(5)}, func(area ui.Element) {
-		area.Label("Three live waveforms").Description(fmt.Sprintf("%d samples at 1000 samples per second per series", s.samples)).Draw(func(p *ui.Painter, r ui.Rect) {
-			for _, tick := range y.Ticks(5) {
-				p.Line(r.X, chart.Y(r, tick.At), r.X+r.W, chart.Y(r, tick.At), 1, t.Border)
+	grid := y.Ticks(5)
+	chart.Plot(chart.Axes{Left: grid, Bottom: x.Ticks(5), Gap: 8}, func(area ui.Element) {
+		area.Label("Three live waveforms")
+		area.Draw(func(p *ui.Painter, r ui.Rect) {
+			for _, tick := range grid {
+				p.Line(r.X, chart.Y(r, tick.At), r.X+r.W, chart.Y(r, tick.At), 1, s.Palette.Border)
 			}
-			p.Clip(r, 0, func() {
-				for k := range 3 {
-					if s.mode == "raw" {
-						p.StrokePath(chart.Line(r, s.xs, s.ys[k], chart.CurveLinear), 2, colors[k])
-						continue
-					}
-					// Keep the extremes of each pixel column, into slices
-					// reused every frame.
-					width := int(math.Ceil(float64(r.W * p.Scale())))
-					if s.mode == "index" {
-						lo, hi := s.viewport(c.Now())
-						s.bucketX[k], s.bucketY[k] = s.index[k].Query(s.bucketX[k], s.bucketY[k], lo, hi, width)
-					} else {
-						s.bucketX[k], s.bucketY[k] = chart.MinMax(s.bucketX[k], s.bucketY[k], s.xs, s.ys[k], width)
-					}
-					xs, ys := s.bucketX[k], s.bucketY[k]
-					if s.mode == "path" {
-						p.StrokePath(chart.LineInto(&s.paths[k], r, xs, ys, chart.CurveLinear), 2, colors[k])
-						continue
-					}
-					s.points[k] = s.points[k][:0]
-					for i, x := range xs {
-						s.points[k] = append(s.points[k], [2]float32{chart.X(r, x), chart.Y(r, ys[i])})
-					}
-					p.StrokePolyline(s.points[k], 2, colors[k])
-				}
-			})
+			p.Clip(r, 0, func() { w.draw(p, r, c.Now()) })
 		})
-	}).Fill().Gap(8).Padding(8)
+		// Each frame takes in the samples that came and repaints the
+		// plot's area alone: the axes and the window around it stay as
+		// they were painted.
+		var tick func()
+		tick = func() {
+			w.update(c.Now())
+			area.Repaint()
+			c.After(frame, tick)
+		}
+		w.update(c.Now())
+		c.After(frame, tick)
+	}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8))
+}
+
+// draw strokes the waveforms in r, as the mode says.
+func (s *waveform) draw(p *ui.Painter, r ui.Rect, now time.Time) {
+	for k := range 3 {
+		if s.mode == "raw" {
+			p.StrokePath(chart.Line(r, s.xs, s.ys[k], chart.CurveLinear), 2, colors[k])
+			continue
+		}
+		// Keep the extremes of each pixel column, into slices reused
+		// every frame.
+		width := int(math.Ceil(float64(r.W * p.Scale())))
+		if s.mode == "index" {
+			lo, hi := s.viewport(now)
+			s.bucketX[k], s.bucketY[k] = s.index[k].Query(s.bucketX[k], s.bucketY[k], lo, hi, width)
+		} else {
+			s.bucketX[k], s.bucketY[k] = chart.MinMax(s.bucketX[k], s.bucketY[k], s.xs, s.ys[k], width)
+		}
+		xs, ys := s.bucketX[k], s.bucketY[k]
+		if s.mode == "path" {
+			p.StrokePath(chart.LineInto(&s.paths[k], r, xs, ys, chart.CurveLinear), 2, colors[k])
+			continue
+		}
+		s.points[k] = s.points[k][:0]
+		for i, x := range xs {
+			s.points[k] = append(s.points[k], [2]float32{chart.X(r, x), chart.Y(r, ys[i])})
+		}
+		p.StrokePolyline(s.points[k], 2, colors[k])
+	}
 }
 
 func main() {

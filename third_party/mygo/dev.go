@@ -2,8 +2,7 @@ package mygo
 
 import (
 	"os"
-
-	"github.com/egoist/mygo/internal/surface"
+	"sync/atomic"
 )
 
 // production is set to "1" by `mygo build` through
@@ -22,8 +21,9 @@ func IsDev() bool {
 
 // devLaunched tells that `mygo dev` launched the app, which it does with
 // MYGO_DEV=1: App.Relaunch then has mygo dev start it again, and the app comes
-// back as it was (KeepState).
-var devLaunched bool
+// back as it was (KeepState). It is atomic: inDevelopment and the crash
+// logger read it off the main thread.
+var devLaunched atomic.Bool
 
 func init() { takeDevMarker() }
 
@@ -39,7 +39,7 @@ func takeDevMarker() {
 	}
 	os.Unsetenv("MYGO_DEV")
 	if v == "1" && production != "1" {
-		devLaunched, surface.DevLaunched = true, true
+		devLaunched.Store(true)
 	}
 }
 
@@ -66,5 +66,5 @@ var devBackground = func() bool {
 // launchedByDev reports whether `mygo dev` launched the app.
 func launchedByDev() bool {
 	takeDevMarker()
-	return devLaunched
+	return devLaunched.Load()
 }

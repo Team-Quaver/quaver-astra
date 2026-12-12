@@ -3,162 +3,129 @@ package ui
 import (
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/egoist/mygo/style"
 )
 
-// drawingMenus builds view in a window that draws its menus.
-func drawingMenus(view func(c *context)) func(c *context) {
-	return func(c *context) {
-		c.SetMenuPresentation(PopoverMenus)
-		view(c)
+// drawingMenus is view in a window that draws its menus (PopoverMenus).
+func drawingMenus(view func()) func() {
+	return func() {
+		Current().SetMenuPresentation(PopoverMenus)
+		view()
 	}
 }
 
-// rightClickField right-clicks the middle of the text input labeled label.
-func rightClickField(t *testing.T, tt *Tester, label string) {
+// wantDrawn fails unless a menu showing item is drawn in the window, and
+// the system's shows none.
+func wantDrawn(t *testing.T, tt *Tester, item string) {
 	t.Helper()
-	r, ok := tt.Find(label)
-	if !ok {
-		t.Fatalf("no text input %q", label)
+	if tt.SystemMenu() != nil || !tt.HasText(item) {
+		t.Fatalf("the system's menu %v; drawn %q: %q", tt.Menu(), item, tt.Texts())
 	}
-	tt.RightClickAt(r.X+r.W/2, r.Y+r.H/2)
 }
 
-// wantDrawn fails unless the menu showing label is drawn in the window and
-// the system shows none.
-func wantDrawn(t *testing.T, tt *Tester, label string) {
+// rightClickField right-clicks the middle of the field labeled s.
+func rightClickField(t *testing.T, tt *Tester, s string) {
 	t.Helper()
-	if tt.h.menu != nil || !tt.HasText(label) {
-		t.Fatalf("%q: the system's menu %v, drawn in the window %v", label, tt.h.menu != nil, tt.HasText(label))
-	}
+	tt.RightClickAt(box(t, tt, s).Center())
 }
 
+// TestMenuPresentationContextMenu: PopoverMenus draws a ContextMenu in
+// the window, which a click chooses from; SystemMenus has the system's
+// show it again.
 func TestMenuPresentationContextMenu(t *testing.T) {
-	p := PopoverMenus
+	drawn := NewSignal(true)
 	var chosen []string
-	view := func(c *context) {
-		c.SetMenuPresentation(p)
-		coreColumn(c).Fill().Padding(20).Children(func() {
-			coreRow(c).Padding(8).Children(func() { coreText(c, "Report.pdf") }).ContextMenu(func(m *Menu) {
-				if m.Item("Open").Chosen() {
-					chosen = append(chosen, "Open")
-				}
+	tt := NewTester(func() {
+		Effect(func() {
+			p := SystemMenus
+			if drawn.Get() {
+				p = PopoverMenus
+			}
+			Current().SetMenuPresentation(p)
+		})
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20)).Children(func() {
+			Row().Style(style.Padding(8)).Children(func() { Text("Report.pdf") }).ContextMenu(func(m *Menu) {
+				m.Item("Open").OnClick(func() { chosen = append(chosen, "Open") })
 				m.Separator()
 				m.Submenu("Move to", func(m *Menu) {
-					if m.Item("Desktop").Chosen() {
-						chosen = append(chosen, "Desktop")
-					}
+					m.Item("Desktop").OnClick(func() { chosen = append(chosen, "Desktop") })
 				})
 			})
 		})
-	}
-	tt := coreNewTester(view, 400, 300)
-	if err := tt.RightClick("Report.pdf"); err != nil {
-		t.Fatal(err)
-	}
-	wantDrawn(t, tt, "Open")
-	if got, want := tt.Menu(), []string{"Open", "-", "Move to"}; !slices.Equal(got, want) {
-		t.Fatalf("Menu() = %q, want %q", got, want)
-	}
-	if err := tt.ChooseMenuItem("Move to", "Desktop"); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(chosen, []string{"Desktop"}) || tt.HasText("Open") || tt.Menu() != nil {
-		t.Fatalf("chose %q; menu still drawn %v, Menu() %q", chosen, tt.HasText("Open"), tt.Menu())
-	}
-	// A click on an item chooses it, as PopoverMenu's.
+	}, 400, 300)
 	tt.RightClick("Report.pdf")
-	if err := tt.Click("Open"); err != nil {
-		t.Fatal(err)
+	wantDrawn(t, tt, "Open")
+	tt.Hover("Move to")
+	tt.Click("Desktop")
+	if !slices.Equal(chosen, []string{"Desktop"}) || tt.HasText("Open") {
+		t.Fatalf("chose %q; menu still drawn %v", chosen, tt.HasText("Open"))
 	}
+	tt.RightClick("Report.pdf")
+	tt.Click("Open")
 	if !slices.Equal(chosen, []string{"Desktop", "Open"}) {
 		t.Fatalf("chose %q", chosen)
 	}
-	// CloseMenu closes it without a choice.
-	tt.RightClick("Report.pdf")
-	tt.CloseMenu()
-	if tt.HasText("Open") || tt.Menu() != nil {
-		t.Fatalf("CloseMenu left the menu: drawn %v, Menu() %q", tt.HasText("Open"), tt.Menu())
-	}
 	// Back to the system's.
-	p = SystemMenus
+	drawn.Set(false)
 	tt.Frame()
 	tt.RightClick("Report.pdf")
-	if tt.h.menu == nil || tt.HasText("Open") {
-		t.Fatalf("SystemMenus: system menu %v, drawn %v", tt.h.menu != nil, tt.HasText("Open"))
+	if tt.SystemMenu() == nil || tt.HasText("Open") {
+		t.Fatalf("SystemMenus: system menu %v, drawn %v", tt.SystemMenu() != nil, tt.HasText("Open"))
 	}
 }
 
+// TestMenuPresentationMenuButton: a menu button's menu is drawn, and a
+// second press closes it.
 func TestMenuPresentationMenuButton(t *testing.T) {
 	var chosen string
-	view := drawingMenus(func(c *context) {
-		coreColumn(c).Fill().Padding(20).AlignItems(Start).Children(func() {
-			coreMenuButton(c, "Actions", func(m *Menu) {
-				if m.Item("Duplicate").Chosen() {
-					chosen = "Duplicate"
-				}
+	tt := NewTester(drawingMenus(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Align(style.Start)).Children(func() {
+			MenuButton("Actions", func(m *Menu) {
+				m.Item("Duplicate").OnClick(func() { chosen = "Duplicate" })
 			})
 		})
-	})
-	tt := coreNewTester(view, 400, 300)
+	}), 400, 300)
 	tt.Click("Actions")
 	wantDrawn(t, tt, "Duplicate")
-	// Pressed again, the button closes its menu.
 	tt.Click("Actions")
 	if tt.HasText("Duplicate") {
 		t.Fatal("a second press left the menu open")
 	}
 	tt.Click("Actions")
-	if err := tt.ChooseMenuItem("Duplicate"); err != nil || chosen != "Duplicate" {
-		t.Fatalf("chose %q: %v", chosen, err)
+	tt.Click("Duplicate")
+	if chosen != "Duplicate" {
+		t.Fatalf("chose %q", chosen)
 	}
 }
 
-// The menus MyGo's widgets build with ContextMenu follow the window too.
-func TestMenuPresentationTableHeaderMenu(t *testing.T) {
-	chosen := -1
-	s := ListState{HeaderMenu: func(m *Menu, col int) {
-		if m.Item("Hide Column").Chosen() {
-			chosen = col
-		}
-	}}
-	cols := []TableColumn{{Title: "Name"}, {Title: "Kind", Width: 100}}
-	tt := coreNewTester(drawingMenus(tableView(&s, cols, []string{"a.txt"})), 500, 300)
-	tt.RightClick("Kind")
-	wantDrawn(t, tt, "Hide Column")
-	if err := tt.ChooseMenuItem("Hide Column"); err != nil || chosen != 1 {
-		t.Fatalf("chose column %d: %v", chosen, err)
-	}
-}
-
+// TestMenuPresentationTextInput: a text input's editing menu is drawn,
+// its commands acting on the field; Shift+F10 opens it, and Escape
+// closes it.
 func TestMenuPresentationTextInput(t *testing.T) {
-	value := "hello"
-	view := drawingMenus(func(c *context) {
-		coreColumn(c).Fill().Padding(20).Children(func() {
-			coreTextInput(c, &value).Width(200).Label("Name")
+	value := NewSignal("hello")
+	tt := NewTester(drawingMenus(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20)).Children(func() {
+			TextInput(value).Label("Name").Style(style.Width(200))
 		})
-	})
-	tt := coreNewTester(view, 400, 300)
+	}), 400, 300)
 	rightClickField(t, tt, "Name")
 	wantDrawn(t, tt, "Select All")
-	if !slices.Contains(tt.Menu(), "Paste") {
-		t.Fatalf("no editing menu drawn: Menu() %q", tt.Menu())
+	if !tt.HasText("Paste") {
+		t.Fatalf("no editing menu drawn: %q", tt.Texts())
 	}
-	if err := tt.ChooseMenuItem("Select All"); err != nil {
-		t.Fatal(err)
-	}
+	tt.Click("Select All")
 	if tt.HasText("Select All") {
 		t.Fatal("the menu stayed open after a choice")
 	}
 	// In the selection, a right-click keeps it.
 	rightClickField(t, tt, "Name")
-	if err := tt.ChooseMenuItem("Cut"); err != nil {
-		t.Fatal(err)
+	tt.Click("Cut")
+	if value.Peek() != "" || tt.Clipboard() != "hello" {
+		t.Fatalf("after Cut: value %q, clipboard %q", value.Peek(), tt.Clipboard())
 	}
-	if value != "" || tt.h.clipboard != "hello" {
-		t.Fatalf("after Cut: value %q, clipboard %q", value, tt.h.clipboard)
-	}
-	// Shift+F10 opens it from the keyboard.
-	value = "again"
+	value.Set("again")
 	tt.Frame()
 	tt.Key(Shift, KeyF10)
 	wantDrawn(t, tt, "Select All")
@@ -168,73 +135,104 @@ func TestMenuPresentationTextInput(t *testing.T) {
 	}
 }
 
+// TestMenuPresentationSelectableText: selectable text's menu is drawn,
+// and copies.
 func TestMenuPresentationSelectableText(t *testing.T) {
-	view := drawingMenus(func(c *context) {
-		coreColumn(c).Fill().Padding(20).Children(func() {
-			coreText(c, "Some words to copy").Selectable()
+	tt := NewTester(drawingMenus(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20)).Children(func() {
+			Text("Some words to copy").Selectable()
 		})
-	})
-	tt := coreNewTester(view, 400, 300)
-	if err := tt.RightClick("Some words to copy"); err != nil {
-		t.Fatal(err)
-	}
-	wantDrawn(t, tt, "Select All")
-	if got := tt.Menu(); !slices.Contains(got, "Copy") || !slices.Contains(got, "Select All") {
-		t.Fatalf("Menu() = %q", got)
-	}
-	if err := tt.ChooseMenuItem("Select All"); err != nil {
-		t.Fatal(err)
-	}
+	}), 400, 300)
 	tt.RightClick("Some words to copy")
-	if err := tt.ChooseMenuItem("Copy"); err != nil {
-		t.Fatal(err)
-	}
-	if tt.h.clipboard != "Some words to copy" {
-		t.Fatalf("copied %q", tt.h.clipboard)
+	wantDrawn(t, tt, "Select All")
+	tt.Click("Select All")
+	tt.RightClick("Some words to copy")
+	tt.Click("Copy")
+	if tt.Clipboard() != "Some words to copy" {
+		t.Fatalf("copied %q", tt.Clipboard())
 	}
 }
 
-// A menu button in a toolbar's overflow menu opens its own menu from it, as
-// with the system's menus (TestMenuButtonInAToolbarsOverflow).
-func TestMenuPresentationToolbarOverflow(t *testing.T) {
-	chosen := ""
-	tt := coreNewTester(drawingMenus(func(c *context) {
-		coreToolbar(c, func() {
-			for _, n := range []string{"Alpha", "Bravo", "Charlie", "Delta"} {
-				coreButton(c, n)
+// TestMenuPresentationSwitchingBackClosesTheEditMenu: the system's menus
+// coming back close the editing menu drawn.
+func TestMenuPresentationSwitchingBackClosesTheEditMenu(t *testing.T) {
+	drawn := NewSignal(true)
+	tt := NewTester(func() {
+		Effect(func() {
+			p := SystemMenus
+			if drawn.Get() {
+				p = PopoverMenus
 			}
-			coreMenuButton(c, "Export", func(m *Menu) {
-				for _, as := range []string{"PDF", "PNG"} {
-					if m.Item("As " + as).Chosen() {
-						chosen = as
-					}
-				}
-			})
-		}).Fill()
-	}), 260, 300)
-	if err := tt.Click("More"); err != nil {
-		t.Fatal(err)
-	}
-	wantDrawn(t, tt, "Export")
-	if err := tt.ChooseMenuItem("Export"); err != nil {
-		t.Fatal(err)
-	}
-	wantDrawn(t, tt, "As PDF")
-	if got, want := tt.Menu(), []string{"As PDF", "As PNG"}; !slices.Equal(got, want) {
-		t.Fatalf("choosing Export shows %q, want %q", got, want)
-	}
-	if err := tt.Click("As PNG"); err != nil || chosen != "PNG" {
-		t.Fatalf("chose As PNG: %v, chosen %q", err, chosen)
+			Current().SetMenuPresentation(p)
+		})
+		TextInput(NewSignal("hello")).Label("Name").Style(style.Width(200))
+	}, 400, 300)
+	rightClickField(t, tt, "Name")
+	wantDrawn(t, tt, "Select All")
+	drawn.Set(false)
+	tt.Frame()
+	if tt.HasText("Select All") || tt.Menu() != nil {
+		t.Fatalf("the drawn editing menu stayed: %q", tt.Texts())
 	}
 }
 
-// A text input in an overlay, as a dialog's, draws its editing menu too.
+// TestMenuPresentationEditMenuTakesTheThemed: the editing menu drawn for
+// a field in a Themed takes its theme.
+func TestMenuPresentationEditMenuTakesTheThemed(t *testing.T) {
+	dark := DarkTheme()
+	tt := NewTester(drawingMenus(func() {
+		Themed(dark).Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20)).Children(func() {
+			TextInput(NewSignal("themed")).Label("Dark field").Style(style.Width(200))
+		})
+	}), 400, 300)
+	rightClickField(t, tt, "Dark field")
+	wantDrawn(t, tt, "Select All")
+	tt.Advance(time.Second)
+	menu, ok := tt.AccessByRole(RoleMenu, "")
+	if !ok {
+		t.Fatal("no menu")
+	}
+	c := pixel(tt, Point{menu.Bounds.X + menu.Bounds.W/2, menu.Bounds.Y + 2})
+	if bg := dark.Background; absDiff(c.R, bg.R) > 3 || absDiff(c.G, bg.G) > 3 || absDiff(c.B, bg.B) > 3 {
+		t.Fatalf("the editing menu's panel is %v, want the Themed's background %v", c, bg)
+	}
+}
+
+// TestMenuPresentationEditMenuOfALeavingPage: the editing menu of a page
+// going away closes as it goes.
+func TestMenuPresentationEditMenuOfALeavingPage(t *testing.T) {
+	r := NewRouter("/")
+	r.Transition = PageMatch
+	tt := NewTester(drawingMenus(func() {
+		r.View(func(rt *Route) {
+			if rt.Match("/") {
+				TextInput(NewSignal("on the first page")).Label("First field").Style(style.Width(200))
+			} else {
+				Text("Second page")
+			}
+		}).Style(style.Width(style.Fill), style.Height(style.Fill))
+	}), 400, 300)
+	rightClickField(t, tt, "First field")
+	wantDrawn(t, tt, "Select All")
+	handle(func() { r.Push("/second") })
+	// The frame the page goes in dismisses the menu, which closes after.
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("Second page") {
+		t.Fatalf("no second page: %q", tt.Texts())
+	}
+	if tt.HasText("Select All") {
+		t.Fatal("the editing menu of the page going away still shows")
+	}
+}
+
+// TestMenuPresentationTextInputInAnOverlay: a field in an overlay has its
+// editing menu drawn.
 func TestMenuPresentationTextInputInAnOverlay(t *testing.T) {
-	value := "in a dialog"
-	tt := coreNewTester(drawingMenus(func(c *context) {
-		coreOverlay(c, func() {
-			coreColumn(c).Absolute().Left(40).Top(40).Padding(10).Children(func() {
-				coreTextInput(c, &value).Width(200).Label("Dialog field")
+	tt := NewTester(drawingMenus(func() {
+		Overlay(func() {
+			Column().Style(style.Position(style.Absolute), style.Left(40), style.Top(40), style.Padding(10)).Children(func() {
+				TextInput(NewSignal("in a dialog")).Label("Dialog field").Style(style.Width(200))
 			})
 		})
 	}), 400, 300)
@@ -242,84 +240,50 @@ func TestMenuPresentationTextInputInAnOverlay(t *testing.T) {
 	wantDrawn(t, tt, "Select All")
 }
 
-// drawnPanel returns the panel of the drawn menu, or nil.
-func drawnPanel(tt *Tester) *node {
-	var found *node
-	var walk func(e *node)
-	walk = func(e *node) {
-		if e.widget == "PopoverMenu" && found == nil {
-			found = e
-		}
-		for ch := e.first; ch != nil; ch = ch.next {
-			walk(ch)
-		}
-	}
-	walk(tt.rt.c.root)
-	return found
-}
-
-// A text input in a Themed opens its editing menu in that theme, as a
-// ContextMenu there does.
-func TestMenuPresentationEditMenuTakesTheThemed(t *testing.T) {
-	dark := DarkTheme()
-	value := "themed"
-	tt := coreNewTester(drawingMenus(func(c *context) {
-		c.SetTheme(LightTheme())
-		coreThemed(c, dark).Fill().Padding(20).Children(func() {
-			coreTextInput(c, &value).Width(200).Label("Dark field")
+// TestMenuPresentationTableHeaderMenu: a table's header menu is drawn.
+func TestMenuPresentationTableHeaderMenu(t *testing.T) {
+	chosen := -1
+	cols := []TableColumn{{Title: "Name"}, {Title: "Kind", Width: 100}}
+	tt := NewTester(drawingMenus(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			Table([]string{"a.txt"}, func(s string) string { return s }, cols, func(s string, col int) { Text(s) }).
+				HeaderMenu(func(m *Menu, col int) {
+					m.Item("Hide Column").OnClick(func() { chosen = col })
+				})
 		})
-	}), 400, 300)
-	rightClickField(t, tt, "Dark field")
-	wantDrawn(t, tt, "Select All")
-	p := drawnPanel(tt)
-	if p == nil || p.bg != dark.Background {
-		t.Fatalf("the editing menu's panel %v, want the Themed's background %v", p, dark.Background)
+	}), 500, 300)
+	tt.RightClick("Kind")
+	wantDrawn(t, tt, "Hide Column")
+	tt.Click("Hide Column")
+	if chosen != 1 {
+		t.Fatalf("chose column %d", chosen)
 	}
 }
 
-// Set back to SystemMenus, the window closes its drawn editing menu, as it
-// does a ContextMenu's.
-func TestMenuPresentationSwitchingBackClosesTheEditMenu(t *testing.T) {
-	p := PopoverMenus
-	value := "hello"
-	tt := coreNewTester(func(c *context) {
-		c.SetMenuPresentation(p)
-		coreTextInput(c, &value).Width(200).Label("Name")
-	}, 400, 300)
-	rightClickField(t, tt, "Name")
-	wantDrawn(t, tt, "Select All")
-	p = SystemMenus
-	tt.Frame()
-	if tt.HasText("Select All") || tt.Menu() != nil {
-		t.Fatalf("the drawn editing menu stayed: Menu() %q", tt.Menu())
-	}
-}
-
-// The editing menu of a text input on a page going away closes, as the page
-// takes no input.
-func TestMenuPresentationEditMenuOfALeavingPage(t *testing.T) {
-	r := NewRouter("/")
-	// The page going away fades out while the other comes: it is built,
-	// inert, until then.
-	r.Transition = TransitionMatch
-	value := "on the first page"
-	tt := coreNewTester(drawingMenus(func(c *context) {
-		r.coreView(c, func(rt *Route) {
-			if rt.Match("/") {
-				coreTextInput(c, &value).Width(200).Label("First field")
-			} else {
-				coreText(c, "Second page")
+// TestMenuPresentationToolbarOverflow: a toolbar's overflow menu is
+// drawn, a menu button's menu in it a submenu.
+func TestMenuPresentationToolbarOverflow(t *testing.T) {
+	chosen := ""
+	tt := NewTester(drawingMenus(func() {
+		Toolbar(func() {
+			for _, n := range []string{"Alpha", "Bravo", "Charlie", "Delta"} {
+				Button(n)
 			}
-		}).Fill()
-	}), 400, 300)
-	rightClickField(t, tt, "First field")
-	wantDrawn(t, tt, "Select All")
-	r.Push("/second")
-	tt.Frame()
-	if !tt.HasText("Second page") {
-		t.Fatalf("no second page: %q", tt.Texts())
+			MenuButton("Export", func(m *Menu) {
+				for _, as := range []string{"PDF", "PNG"} {
+					m.Item("As " + as).OnClick(func() { chosen = as })
+				}
+			})
+		}).Style(style.Width(style.Fill))
+	}), 260, 300)
+	if err := tt.Click("More"); err != nil {
+		t.Fatal(err)
 	}
-	if tt.HasText("Select All") {
-		t.Fatal("the editing menu of the page going away still shows")
+	wantDrawn(t, tt, "Export")
+	tt.Hover("Export")
+	wantDrawn(t, tt, "As PDF")
+	tt.Click("As PNG")
+	if chosen != "PNG" {
+		t.Fatalf("chose %q", chosen)
 	}
 }

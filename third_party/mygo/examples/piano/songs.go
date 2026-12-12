@@ -84,51 +84,26 @@ func noteNumber(name string) int {
 	return (octave+1)*12 + semi
 }
 
-// play plays s, pressing the keys on the main thread, on time: each event
-// is scheduled from the start, not after the last, so the tune keeps its
-// tempo.
+// play plays s, pressing the keys at the times of the window's clock
+// (Context.After): each event is placed from the start, not after the
+// last, so the tune keeps its tempo.
 func (p *piano) play(s *song) {
 	p.stop()
-	if p.win == nil {
-		return
-	}
-	p.song = s
-	go func() {
-		beat := time.Duration(float64(time.Minute) / s.bpm)
-		start := time.Now()
-		at := time.Duration(0)
-		for _, ev := range s.events() {
-			length := time.Duration(ev.beats * float64(beat))
-			if !p.at(s, start.Add(at), func() { p.songNotes(ev.notes, true) }) {
-				return
-			}
+	p.song.Set(s)
+	beat := time.Duration(float64(time.Minute) / s.bpm)
+	at := time.Duration(0)
+	for _, ev := range s.events() {
+		length := time.Duration(ev.beats * float64(beat))
+		p.timers = append(p.timers,
+			p.c.After(at, func() { p.songNotes(ev.notes, true) }),
 			// Held for most of its length, as a pianist would.
-			if !p.at(s, start.Add(at+length*9/10), func() { p.songNotes(ev.notes, false) }) {
-				return
-			}
-			at += length
-		}
-		p.win.Update(func() {
-			if p.song == s {
-				p.song = nil
-			}
-		})
-	}()
-}
-
-// at runs fn on the main thread at t, unless s stopped meanwhile.
-func (p *piano) at(s *song, t time.Time, fn func()) bool {
-	time.Sleep(time.Until(t))
-	done := make(chan bool, 1)
-	p.win.Update(func() {
-		if p.song != s {
-			done <- false
-			return
-		}
-		fn()
-		done <- true
-	})
-	return <-done
+			p.c.After(at+length*9/10, func() { p.songNotes(ev.notes, false) }))
+		at += length
+	}
+	p.timers = append(p.timers, p.c.After(at, func() {
+		p.timers = nil
+		p.song.Set(nil)
+	}))
 }
 
 // songNotes presses or lets go of the notes a song holds.
@@ -151,7 +126,11 @@ func (p *piano) songNotes(notes []int, down bool) {
 
 // stop stops the song playing, and lets go of what it holds.
 func (p *piano) stop() {
-	p.song = nil
+	for _, cancel := range p.timers {
+		cancel()
+	}
+	p.timers = nil
+	p.song.Set(nil)
 	for _, n := range p.songHeld {
 		p.up(n)
 	}

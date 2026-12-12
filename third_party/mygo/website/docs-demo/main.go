@@ -11,22 +11,23 @@
 package main
 
 import (
-	"fmt"
 	"log"
 	"os"
 	"slices"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // demos are the demos by name, the page of docs/ui they preview: "button"
 // is docs/ui/button.md's.
-var demos = map[string]func(c *ui.Context){}
+var demos = map[string]func(){}
 
-// demo adds the demo of a page. Demos keep their state in the variables
-// their function closes over, as an app keeps its state in a value.
-func demo(name string, view func(c *ui.Context)) {
+// demo adds the demo of a page. A demo's function runs once per window,
+// as any view, and keeps its state in signals: those it makes are the
+// window's, those its init function makes are shared by its windows.
+func demo(name string, view func()) {
 	if _, ok := demos[name]; ok {
 		panic("docs-demo: two demos of " + name)
 	}
@@ -40,7 +41,7 @@ func main() {
 	}
 	content := index
 	if view, ok := demos[name]; ok {
-		content = func(c *ui.Context) { preview(c, view) }
+		content = func() { preview(view) }
 	} else if name != "" {
 		log.Fatalf("docs-demo: no demo of %q", name)
 	}
@@ -57,42 +58,41 @@ func main() {
 	}
 }
 
+var (
+	previewStyle = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(20))
+	indexPage    = s.Of(s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(s.Fill))
+	indexPane    = s.Of(s.Grow(1), s.MinWidth(0))
+	indexTitle   = s.Of(s.Padding(12), s.TextColor(s.Palette.TextMuted))
+)
+
 // preview shows a demo in the middle of the window, as a page of the docs
-// frames it. A demo taking the width stretches itself (AlignSelf(Stretch)).
-func preview(c *ui.Context, view func(c *ui.Context)) {
-	ui.Column(c).Fill().Center().Gap(12).Padding(20).Children(func() { view(c) })
+// frames it. A demo taking the width stretches itself (AlignSelf Stretch).
+func preview(view func()) {
+	ui.Column().Style(previewStyle).Children(func() { view() })
 }
 
-// chosen is the demo the index shows.
-var chosen = 0
-
 // index shows every demo, chosen in a sidebar, to try them all at once.
-func index(c *ui.Context) {
+func index() {
 	names := make([]string, 0, len(demos))
 	for name := range demos {
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	t := c.Theme()
-	ui.Row(c).Fill().Children(func() {
-		ui.Scroll(c).Width(200).Background(t.Surface).Children(func() {
-			ui.Column(c).Padding(8).Children(func() {
-				for i, name := range names {
-					b := ui.Button(c.Key(name), name).AlignSelf(ui.Stretch)
-					if i == chosen {
-						b.Background(t.Accent).TextColor(t.AccentText)
-					}
-					if b.Clicked() {
-						chosen = i
-					}
+	chosen := ui.NewSignal(names[0])
+	ui.Row().Style(indexPage).Children(func() {
+		ui.Sidebar(chosen, func() {
+			ui.SidebarSection("Demos", nil, func() {
+				for _, name := range names {
+					ui.SidebarItem(name, nil, name)
 				}
 			})
-		})
-		ui.Column(c).Grow(1).Children(func() {
-			if chosen < len(names) {
-				ui.Text(c, fmt.Sprintf("%s (docs/ui/%s.md)", names[chosen], names[chosen])).Padding(12).TextColor(t.TextMuted)
-				preview(c, demos[names[chosen]])
-			}
+		}).Label("Demos").Style(s.Width(200))
+		ui.Column().Style(indexPane).Children(func() {
+			ui.Text(func() string { return chosen.Get() + " (docs/ui/" + chosen.Get() + ".md)" }).Style(indexTitle)
+			ui.Dynamic(func() {
+				view := demos[chosen.Get()]
+				ui.Untrack(func() struct{} { preview(view); return struct{}{} })
+			})
 		})
 	})
 }

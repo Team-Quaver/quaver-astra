@@ -122,6 +122,7 @@ func hotkeyApp(t *testing.T) (*App, *fakeHotkeyRegistrar, *hotkeyEngine) {
 		singers:       map[string]*singerState{},
 		lastLyricLine: -2,
 	}
+	app.initSignals()
 	app.settings.draftsLoaded = true
 	app.hotkeys.reg = &fakeHotkeyRegistrar{fail: map[string]error{}}
 	return app, app.hotkeys.reg.(*fakeHotkeyRegistrar), eng
@@ -231,14 +232,14 @@ func TestHotkeyToUIRejectsMediaKeys(t *testing.T) {
 	}
 
 	// 录制回来的串要能和解析器对上（round-trip）。
-	name, recErr := hotkeyFromEvent(ui.InputEvent{Kind: ui.InputKeyDown, Mods: ui.Ctrl | ui.Shift, Key: ui.KeyF5})
+	name, recErr := hotkeyFromEvent(ui.KeyEvent{Mods: ui.Ctrl | ui.Shift, Key: ui.KeyF5})
 	if recErr != nil || name != "Ctrl+Shift+F5" {
 		t.Errorf("hotkeyFromEvent = %q / %v，期望 Ctrl+Shift+F5", name, recErr)
 	}
-	if _, err := hotkeyFromEvent(ui.InputEvent{Kind: ui.InputKeyDown, Mods: ui.Ctrl, Key: ui.KeyUnknown}); err == nil {
+	if _, err := hotkeyFromEvent(ui.KeyEvent{Mods: ui.Ctrl, Key: ui.KeyUnknown}); err == nil {
 		t.Error("只按修饰键（KeyUnknown）应当报错，让录制继续等下一个键")
 	}
-	if _, err := hotkeyFromEvent(ui.InputEvent{Kind: ui.InputKeyDown, Mods: 0, Key: ui.KeyA}); err == nil {
+	if _, err := hotkeyFromEvent(ui.KeyEvent{Mods: 0, Key: ui.KeyA}); err == nil {
 		t.Error("不带修饰键的字母不该被录进来")
 	}
 }
@@ -607,7 +608,8 @@ func TestLocalHotkeyFiresAndYieldsToRecorder(t *testing.T) {
 	app, _, eng := hotkeyApp(t)
 	// 这一条测的是窗口内作用域：关掉全局，让默认同键的窗口内绑定真正顶上。
 	app.Conf.Set(hotkeyEnabledKey, false)
-	app.settings.tab = hotkeysTab
+	app.settings.tabSig().Set(hotkeysTab)
+	app.invalidate()
 	app.syncHotkeys()
 	app.PL.EnqueueMany([]player.Song{{Mid: "a", SongID: 1, Interval: 269}})
 
@@ -629,6 +631,7 @@ func TestLocalHotkeyFiresAndYieldsToRecorder(t *testing.T) {
 
 	// 录制中：窗口内快捷键整段让路，否则按键永远进不了录制控件。
 	app.startRecording(scopeLocal, hotkeySpecs[1])
+	app.invalidate()
 	tester.Frame()
 	before := eng.plays
 	playingBefore := app.PL.Playing()
@@ -639,7 +642,8 @@ func TestLocalHotkeyFiresAndYieldsToRecorder(t *testing.T) {
 	}
 
 	// 离开「快捷键」tab 时录制状态自动收尾：不然所有窗口内快捷键都被压住。
-	app.settings.tab = aboutTab
+	app.settings.tabSig().Set(aboutTab)
+	app.invalidate()
 	tester.Frame()
 	if app.hotkeys.record != nil {
 		t.Error("切走 tab 后录制状态应当清空")
@@ -651,7 +655,8 @@ func TestLocalHotkeyFiresAndYieldsToRecorder(t *testing.T) {
 // 录了但没按（用户转头去点别处、焦点跑了）不能把窗口内快捷键永久压住。
 func TestRecordingTimesOut(t *testing.T) {
 	app, _, _ := hotkeyApp(t)
-	app.settings.tab = hotkeysTab
+	app.settings.tabSig().Set(hotkeysTab)
+	app.invalidate()
 	app.Conf.Set(hotkeyEnabledKey, false) // 让默认同键的窗口内绑定生效
 	app.PL.EnqueueMany([]player.Song{{Mid: "a", SongID: 1, Interval: 269}})
 	app.syncHotkeys()
@@ -659,12 +664,14 @@ func TestRecordingTimesOut(t *testing.T) {
 	tester := ui.NewTester(app.View, 1200, 1100)
 	tester.Frame()
 	app.startRecording(scopeLocal, hotkeySpecs[1])
+	app.invalidate()
 	tester.Frame()
 	if app.hotkeys.record == nil {
 		t.Fatal("刚进入录制就被清了")
 	}
 
-	app.hotkeys.recordAt = time.Now().Add(-2 * hotkeyRecordTimeout)
+	app.hotkeys.recordAt = time.Unix(1_000_000, 0).Add(-2 * hotkeyRecordTimeout)
+	app.invalidate()
 	tester.Frame()
 	if app.hotkeys.record != nil {
 		t.Error("超时后录制态应当自动结束")
@@ -676,7 +683,8 @@ func TestRecordingTimesOut(t *testing.T) {
 
 func TestRecorderCapturesAndClearsBinding(t *testing.T) {
 	app, reg, _ := hotkeyApp(t)
-	app.settings.tab = hotkeysTab
+	app.settings.tabSig().Set(hotkeysTab)
+	app.invalidate()
 	app.syncHotkeys()
 
 	// 快捷键页比默认窗口高，用够高的视口，保证「恢复默认」在可视区内可点。
@@ -792,7 +800,8 @@ func TestHotkeyTipPrefersEffectiveBinding(t *testing.T) {
 // 能点；但全局绑定仍会通过门户注册，tooltip 也照常报出生效的那条。
 func TestSettingsPageHidesGlobalColumnOnWayland(t *testing.T) {
 	app, reg, _ := hotkeyApp(t)
-	app.settings.tab = hotkeysTab
+	app.settings.tabSig().Set(hotkeysTab)
+	app.invalidate()
 	app.hotkeys.wayland = true
 	// 全局绑一条媒体键、窗口内解掉：tooltip 应当报出这条仍然生效的全局绑定。
 	app.Conf.Set(hotkeyConfKey(scopeGlobal, "Prev"), "MediaPreviousTrack")

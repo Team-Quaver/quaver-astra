@@ -46,12 +46,28 @@ type Windows struct {
 	TimestampURL string `json:"timestampUrl"`
 	// InstallerInclude is an NSIS script of the app's own that the
 	// installer includes, e.g. "build/installer.nsh". The macros it
-	// defines among customInit, customInstall and customUnInstall run when
-	// the installer starts, at the end of the install, and in the
-	// uninstall before the app's folder is removed; customUnPage,
-	// customUnPageLeave, customUnConfirmShow and customUnConfirmLeave make
-	// and handle the uninstaller's pages (see nsisHooks).
+	// defines among customInit, customInstall, customUnInstallBefore and
+	// customUnInstall run when the installer starts, at the end of the
+	// install, in the uninstall right after un.CloseApp (before deleting
+	// shortcuts and registry keys), and in the uninstall before the app's
+	// folder is removed; customUnPage, customUnPageLeave,
+	// customUnConfirmShow and customUnConfirmLeave make and handle the
+	// uninstaller's pages (see nsisHooks).
 	InstallerInclude string `json:"installerInclude"`
+	// PackageIdentity is an external-location MSIX (sparse) package that
+	// the app registers apart: the executable's manifest names it in an
+	// <msix> element, so that Windows gives the executable its identity, as
+	// widgets and other package-only APIs need.
+	PackageIdentity *WindowsPackageIdentity `json:"packageIdentity"`
+}
+
+// WindowsPackageIdentity is an external-location MSIX package, as its
+// AppxManifest.xml names it: its Identity's Name and Publisher, and the Id
+// of its Application for the executable.
+type WindowsPackageIdentity struct {
+	Name          string `json:"name"`
+	Publisher     string `json:"publisher"`
+	ApplicationID string `json:"applicationId"`
 }
 
 func (w *Windows) signs() bool { return w.Certificate != "" || w.SignCommand != "" }

@@ -12,6 +12,7 @@ import (
 	"log"
 	"math"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -27,6 +28,7 @@ import (
 	"github.com/egoist/mygo/plugins/sensors"
 	"github.com/egoist/mygo/plugins/sqlite"
 	"github.com/egoist/mygo/plugins/videoplayer"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
 	"github.com/egoist/mygo/ui/netimage"
@@ -34,157 +36,184 @@ import (
 
 type app struct {
 	win *mygo.Window
-	tab int
+	tab *ui.Signal[int]
 
 	// Widgets.
-	sheet, actions, drawer, picker, datePicker bool
-	dark, wifi                                 bool
-	size                                       int
-	when                                       time.Time
-	picked                                     string
+	sheet, actions, drawer, picker, datePicker *ui.Signal[bool]
+	wifi, dark                                 *ui.Signal[bool]
+	size                                       *ui.Signal[int]
+	when                                       *ui.Signal[time.Time]
+	picked                                     *ui.Signal[string]
 
 	// Lists.
-	refresh ui.RefreshState
-	rows    []string
-	nextRow int
+	refreshing *ui.Signal[bool]
+	rows       *ui.Signal[[]string]
+	nextRow    int
 
 	// Pages.
-	video    *videoplayer.Player
-	mapOn    bool
-	world    *maps.Map
-	videoNow videoplayer.State
-	web      *mygo.WebView
-	overPage int
-	pages    mobile.PageState
-	zoom     mobile.ZoomState
+	page     *ui.Signal[int]
+	zoom     *ui.Signal[mobile.Zoom]
+	overPage *ui.Signal[int]
+	videoNow *ui.Signal[videoplayer.State]
 
 	// Keyboards.
-	email, password, code, phone, url, amount, search, notes string
-	searched                                                 string
+	username, email, password, code, phone, url, amount, search, notes *ui.Signal[string]
+	searched                                                           *ui.Signal[string]
 
 	// System.
-	link    string
-	bars    bool
-	status  string
-	results map[string]string
-	cam     *camera.Camera
-	camOn   bool
+	link    *ui.Signal[string]
+	bars    *ui.Signal[bool]
+	status  *ui.Signal[string]
+	results *ui.Signal[map[string]string]
+	camOn   *ui.Signal[bool]
+	mapOn   *ui.Signal[bool]
 }
 
-func heading(c *ui.Context, s string) {
-	ui.Text(c, s).FontSize(13).TextColor(c.Theme().TextMuted).PaddingX(16).Padding(16, 16, 4, 16)
+func newApp() *app {
+	a := &app{
+		tab:   ui.NewSignal(0),
+		sheet: ui.NewSignal(false), actions: ui.NewSignal(false), drawer: ui.NewSignal(false),
+		picker: ui.NewSignal(false), datePicker: ui.NewSignal(false),
+		wifi: ui.NewSignal(true), dark: ui.NewSignal(false), size: ui.NewSignal(2),
+		when: ui.NewSignal(time.Now()), picked: ui.NewSignal(""),
+		refreshing: ui.NewSignal(false), rows: ui.NewSignalFunc[[]string](nil, slices.Equal),
+		page: ui.NewSignal(0), zoom: ui.NewSignal(mobile.Zoom{}), overPage: ui.NewSignal(0),
+		videoNow: ui.NewSignal(videoplayer.State{}),
+		username: ui.NewSignal(""), email: ui.NewSignal(""), password: ui.NewSignal(""), code: ui.NewSignal(""), phone: ui.NewSignal(""),
+		url: ui.NewSignal(""), amount: ui.NewSignal(""), search: ui.NewSignal(""), notes: ui.NewSignal(""),
+		searched: ui.NewSignal(""),
+		link:     ui.NewSignal(""), bars: ui.NewSignal(false), status: ui.NewSignal(""),
+		results: ui.NewSignalFunc(map[string]string{}, func(a, b map[string]string) bool { return false }),
+		camOn:   ui.NewSignal(false), mapOn: ui.NewSignal(false),
+	}
+	var rows []string
+	for i := range 30 {
+		rows = append(rows, fmt.Sprintf("Row %d", i+1))
+	}
+	a.rows.Set(rows)
+	return a
 }
 
-func (a *app) widgets(c *ui.Context) {
-	t := c.Theme()
-	ui.Scroll(c).Fill().Children(func() {
-		ui.Column(c).Padding(8, 0, 24, 0).Gap(16).Children(func() {
-			mobile.Section(c, "Presented", func() {
-				if mobile.ListRow(c.Key(1), mobile.RowOptions{Title: "Sheet", Subtitle: "Two detents; drag it", Disclosure: true}).Clicked() {
-					a.sheet = true
-				}
-				if mobile.ListRow(c.Key(2), mobile.RowOptions{Title: "Action sheet", Disclosure: true}).Clicked() {
-					a.actions = true
-				}
-				if mobile.ListRow(c.Key(3), mobile.RowOptions{Title: "Drawer", Disclosure: true}).Clicked() {
-					a.drawer = true
-				}
-				if mobile.ListRow(c.Key(4), mobile.RowOptions{Title: "Wheel", Subtitle: a.pickedSize(), Disclosure: true}).Clicked() {
-					a.picker = true
-				}
-				if mobile.ListRow(c.Key(5), mobile.RowOptions{Title: "Date", Subtitle: a.when.Format("2 Jan 2006, 15:04"), Disclosure: true}).Clicked() {
-					a.datePicker = true
-				}
+// result notes what a row of the system's tab found.
+func (a *app) result(key, s string) {
+	m := a.results.Peek()
+	m[key] = s
+	a.results.Set(m)
+}
+
+var (
+	fill     = s.Of(s.Width(s.Fill), s.Height(s.Fill))
+	page     = s.Of(s.Padding(8, 0, 24, 0), s.Gap(16))
+	muted    = s.Of(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.Padding(0, 16))
+	headline = s.Of(s.FontSize(22), s.FontWeight(s.Bold))
+	white    = s.RGB(255, 255, 255)
+)
+
+func row(o mobile.RowOptions, fn func()) ui.Element {
+	r := mobile.ListRow(o)
+	if fn != nil {
+		r.OnClick(fn)
+	}
+	return r
+}
+
+func (a *app) widgets() {
+	ui.ScrollView().Style(fill).Children(func() {
+		ui.Column().Style(page).Children(func() {
+			mobile.Section("Presented", func() {
+				row(mobile.RowOptions{Title: "Sheet", Subtitle: "Two detents; drag it", Disclosure: true}, func() { a.sheet.Set(true) })
+				row(mobile.RowOptions{Title: "Action sheet", Disclosure: true}, func() { a.actions.Set(true) })
+				row(mobile.RowOptions{Title: "Drawer", Disclosure: true}, func() { a.drawer.Set(true) })
+				row(mobile.RowOptions{Title: "Wheel", Disclosure: true, Trailing: func() {
+					ui.Text(func() string { return sizes[a.size.Get()] }).Style(s.TextColor(s.Palette.TextMuted))
+				}}, func() { a.picker.Set(true) })
+				row(mobile.RowOptions{Title: "Date", Disclosure: true, Trailing: func() {
+					ui.Text(func() string { return a.when.Get().Format("2 Jan 2006, 15:04") }).Style(s.TextColor(s.Palette.TextMuted))
+				}}, func() { a.datePicker.Set(true) })
 			})
-			mobile.Section(c, "Controls", func() {
-				mobile.ListRow(c.Key(6), mobile.RowOptions{Title: "Wi-Fi", Trailing: func() { mobile.Switch(c, &a.wifi) }})
-				mobile.ListRow(c.Key(7), mobile.RowOptions{Title: "Dark", Trailing: func() { mobile.Switch(c, &a.dark) }})
+			mobile.Section("Controls", func() {
+				mobile.ListRow(mobile.RowOptions{Title: "Wi-Fi", Trailing: func() { mobile.Switch(a.wifi, "Wi-Fi") }})
+				mobile.ListRow(mobile.RowOptions{Title: "Dark", Trailing: func() { mobile.Switch(a.dark, "Dark") }})
 			})
-			if a.picked != "" {
-				ui.Textf(c, "Chose %s", a.picked).TextColor(t.TextMuted).PaddingX(16)
-			}
+			ui.Text(func() string {
+				if p := a.picked.Get(); p != "" {
+					return "Chose " + p
+				}
+				return ""
+			}).Style(muted)
 		})
 	})
-	mobile.Sheet(c, &a.sheet, mobile.SheetOptions{Detents: []float32{0.45, 0.9}, Label: "Sheet"}, func() {
-		ui.Scroll(c).Grow(1).Basis(0).Children(func() {
-			ui.Column(c).Padding(8, 16).Gap(12).Children(func() {
-				ui.Text(c, "A sheet").FontSize(22).Bold()
-				ui.Text(c, "Drag the grabber between its two heights, or down and away. What it holds scrolls.").TextColor(t.TextMuted)
+	mobile.Sheet(a.sheet, mobile.SheetOptions{Detents: []float32{0.45, 0.9}, Label: "Sheet"}, func() {
+		ui.ScrollView().Style(s.Grow(1)).Children(func() {
+			ui.Column().Style(s.Padding(8, 16), s.Gap(12)).Children(func() {
+				ui.Text("A sheet").Style(headline)
+				ui.Text("Drag it between its two heights, or down and away. What it holds scrolls.").Style(s.TextColor(s.Palette.TextMuted))
 				for i := range 30 {
-					ui.Textf(c.Key(i), "Row %d", i+1)
+					ui.Textf("Row %d", i+1)
 				}
 			})
 		})
 	})
-	choose := func(s string) func() { return func() { a.picked = s; c.Root() } }
-	mobile.ActionSheet(c, &a.actions, mobile.ActionSheetOptions{Title: "Photo", Message: "What should happen to it?"},
+	choose := func(s string) func() { return func() { a.picked.Set(s) } }
+	mobile.ActionSheet(a.actions, mobile.ActionSheetOptions{Title: "Photo", Message: "What should happen to it?"},
 		mobile.Action{Label: "Share", OnTap: choose("Share")},
 		mobile.Action{Label: "Duplicate", OnTap: choose("Duplicate")},
 		mobile.Action{Label: "Delete", Destructive: true, OnTap: choose("Delete")},
 	)
-	mobile.Drawer(c, &a.drawer, mobile.DrawerOptions{}, func() {
-		ui.Column(c).Padding(16).Gap(12).Children(func() {
-			ui.Text(c, "Navigation").FontSize(22).Bold()
+	mobile.Drawer(a.drawer, mobile.DrawerOptions{}, func() {
+		ui.Column().Style(s.Padding(56, 16, 16, 16), s.Gap(12)).Children(func() {
+			ui.Text("Navigation").Style(headline)
 			for _, s := range []string{"Inbox", "Sent", "Drafts", "Trash"} {
-				mobile.ListRow(c.Key(s), mobile.RowOptions{Title: s})
+				mobile.ListRow(mobile.RowOptions{Title: s})
 			}
 		})
 	})
-	mobile.Sheet(c, &a.picker, mobile.SheetOptions{Detents: []float32{0.38}, Label: "Size"}, func() {
-		ui.Column(c).Padding(8, 16).Children(func() { mobile.Wheel(c, &a.size, sizes) })
+	mobile.Sheet(a.picker, mobile.SheetOptions{Detents: []float32{0.38}, Label: "Size"}, func() {
+		ui.Column().Style(s.Padding(8, 16)).Children(func() { mobile.Wheel(a.size, sizes) })
 	})
-	mobile.Sheet(c, &a.datePicker, mobile.SheetOptions{Detents: []float32{0.6}, Label: "Date"}, func() {
-		ui.Column(c).Padding(8, 16).Gap(8).Children(func() {
-			mobile.DatePicker(c, &a.when)
-			mobile.TimePicker(c, &a.when)
+	mobile.Sheet(a.datePicker, mobile.SheetOptions{Detents: []float32{0.6}, Label: "Date"}, func() {
+		ui.Column().Style(s.Padding(8, 16), s.Gap(8)).Children(func() {
+			mobile.DatePicker(a.when)
+			mobile.TimePicker(a.when)
 		})
 	})
 }
 
 var sizes = []string{"Extra small", "Small", "Medium", "Large", "Extra large", "Huge"}
 
-func (a *app) pickedSize() string { return sizes[a.size] }
-
-func (a *app) lists(c *ui.Context) {
-	t := c.Theme()
-	l := ui.Scroll(c).Fill()
-	if l.PullToRefresh(&a.refresh) {
+func (a *app) lists() {
+	c := ui.Current()
+	ui.ScrollView().Style(fill).PullToRefresh(a.refreshing, func() {
 		go func() {
 			time.Sleep(1200 * time.Millisecond)
-			a.win.Update(func() {
+			c.Post(func() {
 				a.nextRow++
-				a.rows = append([]string{fmt.Sprintf("New row %d", a.nextRow)}, a.rows...)
-				a.refresh.Refreshing = false
+				a.rows.Set(append([]string{fmt.Sprintf("New row %d", a.nextRow)}, a.rows.Peek()...))
+				a.refreshing.Set(false)
 			})
 		}()
-	}
-	l.Children(func() {
-		ui.Column(c).Children(func() {
-			ui.Text(c, "Pull down to refresh. Swipe a row aside. Hold one for its menu.").TextColor(t.TextMuted).Padding(12, 16)
-			ui.ScrollHorizontal(c).FillWidth().Gap(8).PaddingX(16).Children(func() {
-				for i := range 24 {
-					url := fmt.Sprintf("https://picsum.photos/seed/mygo%d/240", i)
-					netimage.Image(c.Key(i), url, netimage.Options{MaxSide: 240}).Size(80, 80).Radius(8).Shrink(0)
-				}
-			})
-			for i, r := range a.rows {
-				i, r := i, r
-				mobile.SwipeRow(c.Key(r), nil, mobile.SwipeOptions{
-					Leading: []mobile.SwipeAction{{Label: "Pin"}},
-					Trailing: []mobile.SwipeAction{{Label: "Delete", Destructive: true, OnTap: func() {
-						a.rows = append(a.rows[:i:i], a.rows[i+1:]...)
-					}}},
-				}, func() {
-					row := mobile.ListRow(c, mobile.RowOptions{Title: r, Subtitle: "Swipe me"})
-					row.ContextMenu(func(m *ui.Menu) {
-						m.Item("Copy")
-						if m.Item("Delete").Chosen() {
-							a.rows = append(a.rows[:i:i], a.rows[i+1:]...)
-						}
-					})
-				})
-				ui.Divider(c)
+	}).Children(func() {
+		ui.Text("Pull down to refresh. Swipe a row aside. Hold one for its menu.").Style(s.TextColor(s.Palette.TextMuted), s.Padding(12, 16))
+		ui.Row().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Width(s.Fill), s.Gap(8), s.Padding(0, 16), s.NoShrink(true)).Children(func() {
+			for i := range 24 {
+				url := fmt.Sprintf("https://picsum.photos/seed/mygo%d/240", i)
+				netimage.Image(url, netimage.Options{MaxSide: 240}).Style(s.Width(80), s.Height(80), s.Radius(8), s.NoShrink(true))
 			}
+		})
+		remove := func(r string) {
+			a.rows.Set(slices.DeleteFunc(slices.Clone(a.rows.Peek()), func(s string) bool { return s == r }))
+		}
+		ui.For(a.rows, func(r string) string { return r }, func(r string) {
+			mobile.SwipeRow(nil, mobile.SwipeOptions{
+				Leading:  []mobile.SwipeAction{{Label: "Pin"}},
+				Trailing: []mobile.SwipeAction{{Label: "Delete", Destructive: true, OnTap: func() { remove(r) }}},
+			}, func() {
+				mobile.ListRow(mobile.RowOptions{Title: r, Subtitle: "Swipe me"}).ContextMenu(func(m *ui.Menu) {
+					m.Item("Copy").OnClick(func() { c.WriteClipboard(r) })
+					m.Item("Delete").OnClick(func() { remove(r) })
+				})
+			})
+			ui.Divider()
 		})
 	})
 }
@@ -194,198 +223,176 @@ const webPage = `<!doctype html><meta name=viewport content="width=device-width,
 <h3 style="margin:0 0 8px">A web page</h3><button onclick="this.textContent='Tapped '+(++n)">Tap the page</button>
 <input placeholder="Type here" style="font-size:16px;margin-left:8px;width:110px"><script>var n=0</script>`
 
-var pageColors = []ui.Color{ui.Hex("#2563eb"), ui.Hex("#16a34a"), ui.Hex("#d97706"), ui.Hex("#db2777")}
+var pageColors = []s.Color{s.Hex("#2563eb"), s.Hex("#16a34a"), s.Hex("#d97706"), s.Hex("#db2777")}
 
-func (a *app) pagesView(c *ui.Context) {
-	ui.Column(c).Fill().Children(func() {
-		if a.web == nil {
-			v, err := a.win.NewWebView(mygo.WebViewOptions{})
-			if err == nil {
-				v.Page().LoadHTML(webPage, "")
-				a.web = v
-			}
-		}
-		if a.web != nil {
+func (a *app) pagesView() {
+	ui.Column().Style(fill).Children(func() {
+		if web, err := a.win.NewWebView(mygo.WebViewOptions{}); err == nil {
+			web.Page().LoadHTML(webPage, "")
 			// A web page among native UI, and native UI over it.
-			ui.Box(c).Height(130).Shrink(0).FillWidth().Children(func() {
-				ui.WebView(c, a.web).Fill()
-				b := ui.Text(c, fmt.Sprintf("Native over the page: %d", a.overPage)).Absolute().Right(8).Bottom(8).Padding(6, 10).Radius(8).
-					Background(c.Theme().Accent).TextColor(c.Theme().AccentText).FontSize(13)
-				if b.Clicked() {
-					a.overPage++
-				}
+			ui.Box().Style(s.Height(130), s.Width(s.Fill), s.NoShrink(true)).Children(func() {
+				ui.WebView(web).Style(fill)
+				ui.Textf("Native over the page: %d", a.overPage).Style(s.Position(s.Absolute), s.Right(8), s.Bottom(8),
+					s.Padding(6, 10), s.Radius(8), s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText), s.FontSize(13)).
+					OnClick(func() { a.overPage.Set(a.overPage.Peek() + 1) })
 			})
 		}
-		mobile.PageView(c, &a.pages, len(pageColors), func(i int) {
-			ui.Box(c).Fill().Background(pageColors[i]).Center().Children(func() {
-				ui.Textf(c, "Page %d", i+1).FontSize(32).Bold().TextColor(ui.RGB(255, 255, 255))
+		mobile.PageView(a.page, len(pageColors), func(i int) {
+			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(pageColors[i]), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Textf("Page %d", i+1).Style(s.FontSize(32), s.FontWeight(s.Bold), s.TextColor(white))
 			})
-		}).Height(110).Shrink(0)
-		mobile.PageDots(c, a.pages.Page, len(pageColors))
-		a.videoView(c)
-		heading(c, "Pinch to zoom, double tap, drag")
-		mobile.Zoomable(c, &a.zoom, mobile.ZoomOptions{}, func() {
-			ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+		}).Style(s.Height(110), s.Width(s.Fill), s.NoShrink(true))
+		mobile.PageDots(a.page, len(pageColors))
+		a.videoView()
+		ui.Text("Pinch to zoom, double tap, drag").Style(muted)
+		mobile.Zoomable(a.zoom, mobile.ZoomOptions{}, func() {
+			ui.Box().Style(fill).Draw(func(p *ui.Painter, r ui.Rect) {
 				const n = 8
 				cw, ch := r.W/n, r.H/n
 				for y := range n {
 					for x := range n {
-						col := ui.Hex("#dbeafe")
+						col := s.Hex("#dbeafe")
 						if (x+y)%2 == 0 {
-							col = ui.Hex("#1e3a8a")
+							col = s.Hex("#1e3a8a")
 						}
 						p.Fill(ui.Rect{X: r.X + float32(x)*cw, Y: r.Y + float32(y)*ch, W: cw, H: ch}, col, 0)
 					}
 				}
 			})
-		}).FillWidth().Grow(1).Basis(0)
+		}).Style(s.Width(s.Fill), s.Grow(1))
 	})
 }
 
 const videoURL = "https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_4x3/bipbop_4x3_variant.m3u8"
 
 // videoView plays a video in the view, with native UI's controls over it.
-func (a *app) videoView(c *ui.Context) {
-	if a.video == nil {
-		p, err := videoplayer.New(a.win, videoURL, videoplayer.Options{AutoPlay: true, Muted: true})
-		if err != nil {
-			ui.Text(c, err.Error()).PaddingX(16)
-			return
-		}
-		p.OnState(func(s videoplayer.State) { a.win.Update(func() { a.videoNow = s }) })
-		a.video = p
+func (a *app) videoView() {
+	c := ui.Current()
+	p, err := videoplayer.New(a.win, videoURL, videoplayer.Options{AutoPlay: true, Muted: true})
+	if err != nil {
+		ui.Text(err.Error()).Style(muted)
+		return
 	}
-	s := a.videoNow
-	ui.Box(c).Height(120).Shrink(0).FillWidth().Background(ui.RGB(0, 0, 0)).Children(func() {
-		ui.WebView(c, a.video).Fill()
-		label := "Pause"
-		if !s.Playing {
-			label = "Play"
-		}
-		b := ui.Text(c, fmt.Sprintf("%s %v / %v", label, s.Position.Truncate(time.Second), s.Duration.Truncate(time.Second))).Absolute().Left(8).Bottom(8).Padding(4, 8).Radius(6).
-			Background(ui.RGBA(0, 0, 0, 0.6)).TextColor(ui.RGB(255, 255, 255)).FontSize(13)
-		if b.Clicked() {
-			if s.Playing {
-				a.video.Pause()
+	p.OnState(func(s videoplayer.State) { c.Post(func() { a.videoNow.Set(s) }) })
+	ui.Box().Style(s.Height(120), s.Width(s.Fill), s.NoShrink(true), s.Background(s.RGB(0, 0, 0))).Children(func() {
+		ui.WebView(p).Style(fill)
+		ui.Text(func() string {
+			sv := a.videoNow.Get()
+			label := "Pause"
+			if !sv.Playing {
+				label = "Play"
+			}
+			return fmt.Sprintf("%s %v / %v", label, sv.Position.Truncate(time.Second), sv.Duration.Truncate(time.Second))
+		}).Style(s.Position(s.Absolute), s.Left(8), s.Bottom(8), s.Padding(4, 8), s.Radius(6),
+			s.Background(s.RGBA(0, 0, 0, 0.6)), s.TextColor(white), s.FontSize(13)).OnClick(func() {
+			if a.videoNow.Peek().Playing {
+				p.Pause()
 			} else {
-				a.video.Play()
+				p.Play()
 			}
-		}
-	})
-}
-
-func field(c *ui.Context, label string, value *string, style func(ui.Element) ui.Element) ui.Element {
-	t := c.Theme()
-	var in ui.Element
-	ui.Column(c).Gap(4).Children(func() {
-		ui.Text(c, label).FontSize(13).TextColor(t.TextMuted)
-		in = style(ui.TextInput(c, value).Label(label))
-	})
-	return in
-}
-
-func (a *app) keyboards(c *ui.Context) {
-	t := c.Theme()
-	ui.Scroll(c).Fill().Children(func() {
-		ui.Column(c).Padding(16).Gap(12).Children(func() {
-			field(c, "Email", &a.email, func(e ui.Element) ui.Element {
-				return e.Keyboard(ui.KeyboardEmail).Autofill(ui.AutofillEmail).ReturnKey(ui.ReturnNext).Capitalize(ui.CapitalizeNone).Autocorrect(false)
-			})
-			field(c, "Password", &a.password, func(e ui.Element) ui.Element {
-				return e.Password().Autofill(ui.AutofillPassword).ReturnKey(ui.ReturnNext)
-			})
-			field(c, "One-time code", &a.code, func(e ui.Element) ui.Element {
-				return e.Keyboard(ui.KeyboardNumber).Autofill(ui.AutofillOneTimeCode)
-			})
-			field(c, "Phone", &a.phone, func(e ui.Element) ui.Element { return e.Keyboard(ui.KeyboardPhone).Autofill(ui.AutofillPhone) })
-			field(c, "Website", &a.url, func(e ui.Element) ui.Element {
-				return e.Keyboard(ui.KeyboardURL).ReturnKey(ui.ReturnGo).Autocorrect(false).Capitalize(ui.CapitalizeNone)
-			})
-			field(c, "Amount", &a.amount, func(e ui.Element) ui.Element { return e.Keyboard(ui.KeyboardDecimal) })
-			s := field(c, "Search", &a.search, func(e ui.Element) ui.Element { return e.Keyboard(ui.KeyboardSearch).ReturnKey(ui.ReturnSearch) })
-			if s.Submitted() {
-				a.searched = a.search
-			}
-			if a.searched != "" {
-				ui.Textf(c, "Searched for %s", a.searched).TextColor(t.TextMuted)
-			}
-			ui.Text(c, "Notes").FontSize(13).TextColor(t.TextMuted)
-			ui.TextArea(c, &a.notes).Label("Notes").Capitalize(ui.CapitalizeSentences).Height(120)
 		})
 	})
 }
 
-func (a *app) system(c *ui.Context) {
-	t := c.Theme()
-	ui.Scroll(c).Fill().Children(func() {
-		ui.Column(c).Padding(8, 0, 24, 0).Gap(16).Children(func() {
-			mobile.Section(c, "Feel", func() {
+func field(label string, value *ui.Signal[string]) *ui.TextInputElement {
+	var in *ui.TextInputElement
+	ui.Column().Style(s.Gap(4)).Children(func() {
+		ui.Text(label).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+		in = ui.TextInput(value)
+		in.Label(label)
+	})
+	return in
+}
+
+func (a *app) keyboards() {
+	ui.ScrollView().Style(fill).Children(func() {
+		ui.Column().Style(s.Padding(16), s.Gap(12)).Children(func() {
+			field("Username", a.username).Keyboard(ui.KeyboardASCII).ReturnKey(ui.ReturnNext)
+			field("Email", a.email).Keyboard(ui.KeyboardEmail).Autofill(ui.AutofillEmail).ReturnKey(ui.ReturnNext).
+				Capitalize(ui.CapitalizeNone).Autocorrect(false)
+			field("Password", a.password).Autofill(ui.AutofillPassword).ReturnKey(ui.ReturnNext)
+			field("One-time code", a.code).Keyboard(ui.KeyboardNumber).Autofill(ui.AutofillOneTimeCode)
+			field("Phone", a.phone).Keyboard(ui.KeyboardPhone).Autofill(ui.AutofillPhone)
+			field("Website", a.url).Keyboard(ui.KeyboardURL).ReturnKey(ui.ReturnGo).Autocorrect(false).Capitalize(ui.CapitalizeNone)
+			field("Amount", a.amount).Keyboard(ui.KeyboardDecimal)
+			field("Search", a.search).Keyboard(ui.KeyboardSearch).ReturnKey(ui.ReturnSearch).
+				OnSubmit(func() { a.searched.Set(a.search.Peek()) })
+			ui.Text(func() string {
+				if s := a.searched.Get(); s != "" {
+					return "Searched for " + s
+				}
+				return ""
+			}).Style(s.TextColor(s.Palette.TextMuted))
+			ui.Text("Notes").Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+			ui.TextArea(a.notes).Capitalize(ui.CapitalizeSentences).Label("Notes").Style(s.Height(120))
+		})
+	})
+}
+
+func (a *app) system() {
+	c := ui.Current()
+	ui.Effect(func() { mygo.SystemBars.SetHidden(a.bars.Get()) })
+	result := func(key string) func() string { return func() string { return a.results.Get()[key] } }
+	ui.ScrollView().Style(fill).Children(func() {
+		ui.Column().Style(page).Children(func() {
+			mobile.Section("Feel", func() {
 				for _, h := range []struct {
 					name string
 					play func()
-				}{{"Selection", mygo.Haptics.Selection}, {"Light", mygo.Haptics.Light}, {"Heavy", mygo.Haptics.Heavy}, {"Success", mygo.Haptics.Success}, {"Error", mygo.Haptics.Error}} {
-					if mobile.ListRow(c.Key(h.name), mobile.RowOptions{Title: h.name}).Clicked() {
-						h.play()
-					}
+				}{{"Selection", mygo.Haptics.Selection}, {"Light", mygo.Haptics.Light}, {"Heavy", mygo.Haptics.Heavy},
+					{"Success", mygo.Haptics.Success}, {"Error", mygo.Haptics.Error}} {
+					row(mobile.RowOptions{Title: h.name}, h.play)
 				}
 			})
-			mobile.Section(c, "The system", func() {
-				if mobile.ListRow(c.Key("share"), mobile.RowOptions{Title: "Share", Subtitle: "Text and a link", Disclosure: true}).Clicked() {
+			mobile.Section("The system", func() {
+				row(mobile.RowOptions{Title: "Share", Subtitle: "Text and a link", Disclosure: true}, func() {
 					go func() {
 						if err := mygo.Share(mygo.ShareOptions{Text: "Made with MyGo", URL: "https://github.com/egoist/mygo"}); err != nil {
 							log.Print(err)
 						}
 					}()
-				}
-				row := mobile.ListRow(c.Key("bars"), mobile.RowOptions{Title: "Hide the system's bars", Trailing: func() { mobile.Switch(c.Key("bs"), &a.bars) }})
-				_ = row
-				if mobile.ListRow(c.Key("window"), mobile.RowOptions{Title: "Another window", Subtitle: "Over this one", Disclosure: true}).Clicked() {
+				})
+				mobile.ListRow(mobile.RowOptions{Title: "Hide the system's bars", Trailing: func() { mobile.Switch(a.bars, "Hide the system's bars") }})
+				row(mobile.RowOptions{Title: "Another window", Subtitle: "Over this one", Disclosure: true}, func() {
 					var w *mygo.Window
-					w = mygo.NewWindow(mygo.WindowOptions{Title: "Another window", OwnScene: true, Content: ui.View(func(c *ui.Context) {
-						ui.Column(c).Fill().Background(c.Theme().Accent).Padding(80, 24, 24, 24).Gap(16).Children(func() {
-							ui.Text(c, "A window of its own").FontSize(24).TextColor(ui.RGB(255, 255, 255))
-							if ui.Button(c, "Close").Clicked() {
-								w.Close()
-							}
+					w = mygo.NewWindow(mygo.WindowOptions{Title: "Another window", OwnScene: true, Content: ui.View(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Accent), s.Padding(80, 24, 24, 24), s.Gap(16)).Children(func() {
+							ui.Text("A window of its own").Style(s.FontSize(24), s.TextColor(white))
+							ui.Button("Close").OnClick(func() { w.Close() })
 						})
 					})})
 					w.Show()
-				}
-				if mobile.ListRow(c.Key("land"), mobile.RowOptions{Title: "Hold on its side"}).Clicked() {
-					mygo.SetOrientations(mygo.OrientationLandscape)
-				}
-				if mobile.ListRow(c.Key("any"), mobile.RowOptions{Title: "Turn freely"}).Clicked() {
-					mygo.SetOrientations(mygo.OrientationAny)
-				}
-				if a.link != "" {
-					mobile.ListRow(c.Key("link"), mobile.RowOptions{Title: "Opened with", Subtitle: a.link})
-				}
-				if mobile.ListRow(c.Key("status"), mobile.RowOptions{Title: "Network and battery", Subtitle: a.status}).Clicked() {
+				})
+				row(mobile.RowOptions{Title: "Hold on its side"}, func() { mygo.SetOrientations(mygo.OrientationLandscape) })
+				row(mobile.RowOptions{Title: "Turn freely"}, func() { mygo.SetOrientations(mygo.OrientationAny) })
+				ui.Show(func() bool { return a.link.Get() != "" }, func() {
+					mobile.ListRow(mobile.RowOptions{Title: "Opened with", Trailing: func() { ui.Text(a.link) }})
+				})
+				row(mobile.RowOptions{Title: "Network and battery", Trailing: func() { ui.Text(a.status).Style(muted) }}, func() {
 					go func() {
 						n, b := mygo.Network.Status(), mygo.Power.Battery()
-						a.win.Update(func() {
-							a.status = fmt.Sprintf("online %v, metered %v; battery %.0f%%, charging %v", n.Online, n.Metered, b.Level*100, b.Charging)
-						})
+						s := fmt.Sprintf("online %v, metered %v; battery %.0f%%, charging %v", n.Online, n.Metered, b.Level*100, b.Charging)
+						c.Post(func() { a.status.Set(s) })
 					}()
-				}
+				})
 			})
-			mobile.Section(c, "Plugins with native code", func() {
-				row := func(title string, run func(ctx context.Context) string) {
-					if mobile.ListRow(c.Key(title), mobile.RowOptions{Title: title, Subtitle: a.results[title]}).Clicked() {
+			mobile.Section("Plugins with native code", func() {
+				run := func(title string, fn func(ctx context.Context) string) {
+					mobile.ListRow(mobile.RowOptions{Title: title, Trailing: func() { ui.Text(result(title)).Style(muted) }}).OnClick(func() {
 						go func() {
-							s := run(context.Background())
-							a.win.Update(func() { a.results[title] = s })
+							s := fn(context.Background())
+							c.Post(func() { a.result(title, s) })
 						}()
-					}
+					})
 				}
-				row("Where am I", func(ctx context.Context) string {
+				run("Where am I", func(ctx context.Context) string {
 					f, err := location.Current(ctx)
 					if err != nil {
 						return err.Error()
 					}
 					return fmt.Sprintf("%.4f, %.4f ±%.0f m", f.Latitude, f.Longitude, f.Accuracy)
 				})
-				row("Is it me", func(ctx context.Context) string {
+				run("Is it me", func(ctx context.Context) string {
 					kind, err := biometrics.Available(ctx)
 					if err != nil {
 						return err.Error()
@@ -398,14 +405,14 @@ func (a *app) system(c *ui.Context) {
 					}
 					return "It's you, by " + string(kind)
 				})
-				row("Choose a photo", func(ctx context.Context) string {
+				run("Choose a photo", func(ctx context.Context) string {
 					paths, err := imagepicker.Pick(ctx, imagepicker.Options{})
 					if err != nil {
 						return err.Error()
 					}
 					return fmt.Sprint(paths)
 				})
-				row("Read the accelerometer", func(ctx context.Context) string {
+				run("Read the accelerometer", func(ctx context.Context) string {
 					done := make(chan sensors.Reading, 1)
 					stop, err := sensors.Watch(ctx, sensors.Accelerometer, 100*time.Millisecond, func(r sensors.Reading) {
 						select {
@@ -424,73 +431,13 @@ func (a *app) system(c *ui.Context) {
 						return "no reading"
 					}
 				})
-				if mobile.ListRow(c.Key("Camera"), mobile.RowOptions{Title: "Camera", Trailing: func() { mobile.Switch(c.Key("cs"), &a.camOn) }}).Clicked() {
-				}
-				if a.camOn {
-					if a.cam == nil {
-						cam, err := camera.New(a.win, camera.Options{OnCode: func(code camera.Code) {
-							a.results["camera"] = "QR code: " + code.Text
-							a.win.Update(func() {})
-						}})
-						if err != nil {
-							a.results["camera"] = err.Error()
-							a.camOn = false
-						} else {
-							a.cam = cam
-						}
-					}
-					if a.cam != nil {
-						ui.Box(c).Height(240).Shrink(0).FillWidth().Children(func() {
-							ui.WebView(c, a.cam).Fill()
-							b := ui.Text(c, "Take a photo").Absolute().Bottom(8).Left(8).Padding(6, 10).Radius(8).
-								Background(ui.RGBA(0, 0, 0, 0.6)).TextColor(ui.RGB(255, 255, 255))
-							if b.Clicked() {
-								go func() {
-									p, err := a.cam.TakePhoto(context.Background())
-									a.win.Update(func() {
-										if err != nil {
-											a.results["camera"] = err.Error()
-										} else {
-											a.results["camera"] = p
-										}
-									})
-								}()
-							}
-						})
-					}
-				}
-				mobile.ListRow(c.Key("mapOn"), mobile.RowOptions{Title: "Map", Trailing: func() { mobile.Switch(c.Key("mapSwitch"), &a.mapOn) }})
-				if a.mapOn {
-					if a.world == nil {
-						paris := maps.LatLng{Lat: 48.8584, Lng: 2.2945}
-						m, err := maps.New(a.win, maps.Options{Center: paris, Zoom: 13})
-						if err != nil {
-							a.results["map"] = err.Error()
-							a.mapOn = false
-						} else {
-							a.world = m
-							go m.AddMarker(context.Background(), maps.Marker{ID: "tower", At: paris, Title: "Eiffel Tower"})
-							m.OnTap(func(at maps.LatLng) {
-								a.results["map"] = fmt.Sprintf("tapped %.3f, %.3f", at.Lat, at.Lng)
-								a.win.Update(func() {})
-							})
-							m.OnMarkerTap(func(id string) {
-								a.results["map"] = "tapped the pin " + id
-								a.win.Update(func() {})
-							})
-						}
-					}
-					if a.world != nil {
-						ui.Box(c).Height(240).Shrink(0).FillWidth().Children(func() { ui.WebView(c, a.world).Fill() })
-					}
-				}
-				if s := a.results["map"]; s != "" {
-					ui.Text(c, s).FontSize(13).Padding(4, 16).TextColor(t.TextMuted)
-				}
-				if s := a.results["camera"]; s != "" {
-					ui.Text(c, s).FontSize(13).Padding(4, 16).TextColor(t.TextMuted)
-				}
-				row("Play a tone", func(ctx context.Context) string {
+				mobile.ListRow(mobile.RowOptions{Title: "Camera", Trailing: func() { mobile.Switch(a.camOn, "Camera") }})
+				ui.Show(a.camOn, func() { a.camera() })
+				mobile.ListRow(mobile.RowOptions{Title: "Map", Trailing: func() { mobile.Switch(a.mapOn, "Map") }})
+				ui.Show(a.mapOn, func() { a.world() })
+				ui.Text(result("map")).Style(muted)
+				ui.Text(result("camera")).Style(muted)
+				run("Play a tone", func(ctx context.Context) string {
 					samples := make([]float32, 48000)
 					for i := range samples {
 						samples[i] = 0.2 * float32(math.Sin(2*math.Pi*440*float64(i)/48000))
@@ -500,7 +447,7 @@ func (a *app) system(c *ui.Context) {
 					time.Sleep(500 * time.Millisecond)
 					return fmt.Sprintf("at %v of a second", p.Position())
 				})
-				row("May it use the camera", func(ctx context.Context) string {
+				run("May it use the camera", func(ctx context.Context) string {
 					st, err := permissionflow.Check(permissionflow.Camera)
 					if err != nil {
 						return err.Error()
@@ -512,7 +459,7 @@ func (a *app) system(c *ui.Context) {
 					}
 					return st.String()
 				})
-				row("Run a task in the background", func(ctx context.Context) string {
+				run("Run a task in the background", func(ctx context.Context) string {
 					if err := background.Schedule(ctx, "count", background.Options{Delay: 30 * time.Second}); err != nil {
 						return err.Error()
 					}
@@ -520,10 +467,8 @@ func (a *app) system(c *ui.Context) {
 					preferences.Get("background runs", &n)
 					return fmt.Sprintf("due in 30 seconds, leave the app; it ran %d times", n)
 				})
-				row("What time is it", func(ctx context.Context) string {
-					return time.Now().Format("15:04 MST, Monday")
-				})
-				row("Keep a note in SQLite", func(ctx context.Context) string {
+				run("What time is it", func(ctx context.Context) string { return time.Now().Format("15:04 MST, Monday") })
+				run("Keep a note in SQLite", func(ctx context.Context) string {
 					dir, err := mygo.App.Path(mygo.PathUserData)
 					if err != nil {
 						return err.Error()
@@ -546,7 +491,7 @@ func (a *app) system(c *ui.Context) {
 					}
 					return fmt.Sprintf("%v notes found, SQLite %v", r.Values[0][0], r.Values[0][1])
 				})
-				row("Count launches", func(ctx context.Context) string {
+				run("Count launches", func(ctx context.Context) string {
 					n := 0
 					preferences.Get("launches", &n)
 					n++
@@ -556,14 +501,59 @@ func (a *app) system(c *ui.Context) {
 					return fmt.Sprintf("%d, kept between runs", n)
 				})
 			})
-			ui.Text(c, "Native UI, drawn by MyGo.").FontSize(13).TextColor(t.TextMuted).PaddingX(16)
+			ui.Text("Native UI, drawn by MyGo.").Style(muted)
 		})
 	})
-	mygo.SystemBars.SetHidden(a.bars)
 }
 
-func icon(path func(p *ui.Path, r ui.Rect)) func(p *ui.Painter, r ui.Rect, color ui.Color) {
-	return func(p *ui.Painter, r ui.Rect, color ui.Color) {
+// camera shows the camera's picture, while its switch is on.
+func (a *app) camera() {
+	c := ui.Current()
+	cam, err := camera.New(a.win, camera.Options{OnCode: func(code camera.Code) {
+		c.Post(func() { a.result("camera", "QR code: "+code.Text) })
+	}})
+	if err != nil {
+		a.result("camera", err.Error())
+		return
+	}
+	ui.OnCleanup(cam.Destroy)
+	ui.Box().Style(s.Height(240), s.Width(s.Fill), s.NoShrink(true)).Children(func() {
+		ui.WebView(cam).Style(fill)
+		ui.Text("Take a photo").Style(s.Position(s.Absolute), s.Bottom(8), s.Left(8), s.Padding(6, 10), s.Radius(8),
+			s.Background(s.RGBA(0, 0, 0, 0.6)), s.TextColor(white)).OnClick(func() {
+			go func() {
+				p, err := cam.TakePhoto(context.Background())
+				c.Post(func() {
+					if err != nil {
+						p = err.Error()
+					}
+					a.result("camera", p)
+				})
+			}()
+		})
+	})
+}
+
+// world shows a map, while its switch is on.
+func (a *app) world() {
+	c := ui.Current()
+	paris := maps.LatLng{Lat: 48.8584, Lng: 2.2945}
+	m, err := maps.New(a.win, maps.Options{Center: paris, Zoom: 13})
+	if err != nil {
+		a.result("map", err.Error())
+		return
+	}
+	ui.OnCleanup(m.Destroy)
+	go m.AddMarker(context.Background(), maps.Marker{ID: "tower", At: paris, Title: "Eiffel Tower"})
+	m.OnTap(func(at maps.LatLng) {
+		c.Post(func() { a.result("map", fmt.Sprintf("tapped %.3f, %.3f", at.Lat, at.Lng)) })
+	})
+	m.OnMarkerTap(func(id string) { c.Post(func() { a.result("map", "tapped the pin "+id) }) })
+	ui.Box().Style(s.Height(240), s.Width(s.Fill), s.NoShrink(true)).Children(func() { ui.WebView(m).Style(fill) })
+}
+
+func icon(path func(p *ui.Path, r ui.Rect)) func(p *ui.Painter, r ui.Rect, color s.Color) {
+	return func(p *ui.Painter, r ui.Rect, color s.Color) {
 		var l ui.Path
 		path(&l, r)
 		p.StrokePath(&l, 2, color)
@@ -577,9 +567,7 @@ var tabs = []mobile.BarButton{
 	{Label: "Lists", Icon: icon(func(p *ui.Path, r ui.Rect) {
 		p.MoveTo(r.X+4, r.Y+4).LineTo(r.X+20, r.Y+4).LineTo(r.X+20, r.Y+20).LineTo(r.X+4, r.Y+20).Close()
 	})},
-	{Label: "Pages", Icon: icon(func(p *ui.Path, r ui.Rect) {
-		p.Circle(r.X+12, r.Y+12, 8)
-	})},
+	{Label: "Pages", Icon: icon(func(p *ui.Path, r ui.Rect) { p.Circle(r.X+12, r.Y+12, 8) })},
 	{Label: "Keyboards", Icon: icon(func(p *ui.Path, r ui.Rect) {
 		p.MoveTo(r.X+2, r.Y+7).LineTo(r.X+22, r.Y+7).LineTo(r.X+22, r.Y+18).LineTo(r.X+2, r.Y+18).Close()
 	})},
@@ -588,25 +576,27 @@ var tabs = []mobile.BarButton{
 	})},
 }
 
-func (a *app) view(c *ui.Context) {
-	ui.Column(c).Fill().Children(func() {
-		mobile.TopBar(c, mobile.TopBarOptions{Title: tabs[a.tab].Label})
-		// Keyed by its tab: each keeps its own scroll.
-		ui.Box(c.Key(a.tab)).Grow(1).Basis(0).FillWidth().Children(func() {
-			switch a.tab {
-			case 0:
-				a.widgets(c)
-			case 1:
-				a.lists(c)
-			case 2:
-				a.pagesView(c)
-			case 3:
-				a.keyboards(c)
-			case 4:
-				a.system(c)
-			}
-		})
-		mobile.BottomBar(c, &a.tab, tabs...)
+func (a *app) view() {
+	c := ui.Current()
+	ui.Effect(func() {
+		if a.dark.Get() {
+			c.SetTheme(ui.DarkTheme())
+		} else {
+			c.SetTheme(nil)
+		}
+	})
+	views := []func(){a.widgets, a.lists, a.pagesView, a.keyboards, a.system}
+	ui.Column().Style(fill).Children(func() {
+		mobile.TopBar(mobile.TopBarOptions{Title: "Mobile"})
+		// Each tab is made as it first shows, and keeps its scroll.
+		for i, v := range views {
+			seen := ui.NewMemo(func() bool { return a.tab.Get() == i })
+			shown := false
+			ui.Box().Style(s.Grow(1), s.Width(s.Fill)).Hidden(func() bool { return a.tab.Get() != i }).Children(func() {
+				ui.Show(func() bool { shown = shown || seen.Get(); return shown }, func() { v() })
+			})
+		}
+		mobile.BottomBar(a.tab, tabs...)
 	})
 }
 
@@ -618,17 +608,13 @@ func main() {
 		log.Printf("a task in the background, run %d", n+1)
 		return preferences.Set("background runs", n+1)
 	})
-	a := &app{wifi: true, when: time.Now(), results: map[string]string{}}
-	// Back as it was after each reload of mygo dev, and when the system ended it.
+	a := newApp()
+	// Back as it was after each reload of mygo dev, and when the system
+	// ended it: what its signals hold.
 	mygo.KeepState(a)
-	for i := range 30 {
-		a.rows = append(a.rows, fmt.Sprintf("Row %d", i+1))
-	}
 	mygo.App.OnOpenURL(func(u string) {
-		a.link, a.tab = u, 4
-		if a.win != nil {
-			a.win.Update(func() {})
-		}
+		a.link.Set(u)
+		a.tab.Set(4)
 	})
 	mygo.App.WhenReady(func() {
 		a.win = mygo.NewWindow(mygo.WindowOptions{Title: "Mobile", Width: 420, Height: 800, Content: ui.View(a.view)})

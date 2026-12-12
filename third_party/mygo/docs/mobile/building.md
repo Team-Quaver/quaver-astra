@@ -10,12 +10,16 @@ mygo build -platform android/arm64   # one ABI: arm64, arm or amd64
 ```
 
 The `.ipa` is signed with the installed provisioning profile that best
-fits the app's identifier and `ios.distribution` (`app-store` by default,
+fits the app's identifier (`ios.identifier` when it is set: the bundle
+identifier of an app settled before it moved to MyGo, which must update the
+app it replaces) and `ios.distribution` (`app-store` by default,
 which is also TestFlight's), whose certificate is in the keychain; it
 carries the privacy manifest App Store Connect asks for, made from what the
 app's code uses, unless the project has its own
 `ios/PrivacyInfo.xcprivacy`. The CLI refuses a build that names Apple's private methods, which App
-Review turns down.
+Review turns down. With `ios.distribution` set to `unsigned`, the `.ipa`
+has no signature or profile and the build needs neither, for one signed
+later, as a sideloading tool signs it.
 
 The `.aab` is what Google Play takes, the `.apk` what other stores and
 devices install. Release builds are signed with `android.keystore`, its
@@ -44,6 +48,51 @@ export default defineConfig({
   android: { permissions: ["CAMERA"], keystore: "upload.jks", keyAlias: "upload" },
 });
 ```
+
+## Downloads behind a slow or closed network
+
+The first Android build downloads Gradle, through the Gradle Wrapper, and
+the libraries the app builds with, from Google's and Maven Central's
+repositories. Where those servers are slow or closed, as on some regional
+or company networks, point both at mirrors.
+
+`android.gradle.mirror` is the URL of a directory serving Gradle's
+distributions as `https://services.gradle.org/distributions` does: the
+wrapper downloads the version MyGo builds with, `gradle-<version>-bin.zip`,
+from there. `android.gradle.networkTimeout` is how long it waits on the
+download, in milliseconds (10000 by default):
+
+```ts
+export default defineConfig({
+  android: {
+    gradle: {
+      mirror: process.env.GRADLE_MIRROR, // e.g. https://mirrors.cloud.tencent.com/gradle
+      networkTimeout: 60000,
+    },
+  },
+});
+```
+
+A mirror that only serves this machine's network is better read from the
+environment, as above, than written in the project for everyone who builds
+it.
+
+The libraries' repositories are Gradle's to configure, on the machine: an
+init script in `~/.gradle/init.d` (`GRADLE_USER_HOME/init.d`) puts a mirror
+before them in every build, MyGo's included:
+
+```kotlin
+// ~/.gradle/init.d/mirror.init.gradle.kts
+val mirror = "https://maven.example.com/repository/public"
+beforeSettings {
+    pluginManagement.repositories { maven(mirror) }
+    dependencyResolutionManagement.repositories { maven(mirror) }
+}
+```
+
+A proxy goes in `~/.gradle/gradle.properties`, which the wrapper reads too
+(`systemProp.https.proxyHost`, `systemProp.https.proxyPort`; see Gradle's
+[networking guide](https://docs.gradle.org/current/userguide/networking.html)).
 
 ## App extensions
 
@@ -132,20 +181,39 @@ export default defineConfig({
 `webcredentials:example.com`, stays as it is); the app ID needs the capability
 Associated Domains, and the host an `apple-app-site-association` file.
 `android.appLinks` adds a verified intent filter per host (`*.example.com`
-takes its subdomains), and each host serves
+takes its subdomains, `example.com/s` only that path), and each host serves
 `/.well-known/assetlinks.json` naming the app and its signing key.
+
+**Plain http**: Android refuses http in web views and requests before
+Android 16, as iOS does without an exception in `infoPlist`.
+`android.cleartextLocalhost` allows it to `localhost`, `127.0.0.1` and `::1`
+only, for a server of the app's own on the loopback, as a sidecar's; every
+other host stays https only. For what the app's Go code serves, a
+[`Protocol.Handle`](../frontend.md#custom-protocols) is the better route: same origin, no
+port. `mygo dev -platform android` builds always allow the loopback and the
+dev server's host, and release builds don't unless the app asks.
 
 **Android's icon**: `android.adaptiveIcon` is the launcher icon of Android 8.0
 and later, a PNG of 432×432 or more over a color. Launchers crop to the middle
 72/108 of it and may move it, so keep what matters there. `icon` stays what
 older systems show.
 
+Set `ios.darkIcon` or `ios.tintedIcon` to add Home Screen appearances
+on iOS and iPadOS 18 or later. Both are optional PNG paths relative to
+the project, alongside the default `icon` (or `resources/icon.png`).
+MyGo scales them to 1024×1024 and keeps their transparency. Use a
+transparent background for the dark icon and grayscale artwork for the
+tinted icon. Older systems show the default icon. `mygo dev` watches
+the files for changes. [Apple’s asset catalog guide](https://developer.apple.com/documentation/xcode/configuring-your-app-icon)
+
 **Launch screens**: `ios.launchScreen` is a color, an image centered on it, or
 both, with no storyboard: the CLI compiles them into the app's asset catalog
 and names them in `UILaunchScreen`. The image is a PNG at the size of a 3×
 screen, so a logo of 600×600 pixels takes 200×200 points. `android.splash` is
 the color of the screen the system shows while the app starts, under the
-app's icon.
+app's icon; `android.splashDark` is its color while the system is in dark
+mode, and `android.hideSplashIcon` leaves the icon off on Android 12 and
+later, for an app whose first screen shows its own logo.
 
 **Background modes**: `ios.backgroundModes` are the app's
 `UIBackgroundModes`, with those its plugins ask for.

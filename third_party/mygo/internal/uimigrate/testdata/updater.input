@@ -1,0 +1,12 @@
+// Package updates uses the updater of native UI, which package updater
+// shows in 1.0.
+package updates
+
+import (
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater/native"
+)
+
+func use() {
+	mygo.Use(native.Plugin)
+}

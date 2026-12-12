@@ -92,7 +92,8 @@ type window struct {
 		live    bool
 	}
 	// taskbarButton is whether Explorer has sent TaskbarButtonCreated for
-	// the window's current taskbar button.
+	// the window: it made the window's taskbar button, which skipTaskbar
+	// takes away (DeleteTab) and brings back (AddTab).
 	taskbarButton bool
 	// badgeShown is whether the shell took the app's badge as the overlay
 	// of the window's taskbar button.
@@ -110,11 +111,16 @@ type window struct {
 	// it while shown: scaled by pageScale from pageAt, in the surface's
 	// pixels, and cut to its corners by corners, a rectangle clip of
 	// webVis. focused tells that it has the keyboard, and
-	// cursor is the cursor its page wants. hidden tells that a host is
-	// hidden, which hides its web views too: WebView2 shows their pages
-	// in windows of its own, which hiding the host alone leaves on the
-	// desktop.
-	webViews         []*window
+	// cursor is the cursor its page wants. hidden tells that the window is
+	// hidden (WM_SHOWWINDOW), which hides its pages (seen), a host's web
+	// views too: WebView2 shows their pages in windows of its own, which
+	// hiding the host alone leaves on the desktop.
+	webViews []*window
+	// foreign is a web view of content the app gives (EmbedView, typically
+	// an IDXGISwapChain1): it has no page, content is the COM object shown
+	// in webVis, and placement scales it to the element.
+	foreign          bool
+	content          uintptr
 	host             *window
 	comp, comp3, uia uintptr
 	clipVis, webVis  uintptr
@@ -127,8 +133,14 @@ type window struct {
 	effect         uintptr
 	shown, focused bool
 	hidden         bool
-	cursor         uintptr
-	saved          struct {
+	// pageShown is what the window last told WebView2 of its page
+	// (putIsVisible), and refocus that an embedded web view had the
+	// keyboard when its host was minimized. capturing counts the
+	// CapturePage calls waiting on WebView2, which shows the page to them.
+	pageShown, refocus bool
+	capturing          int
+	cursor             uintptr
+	saved              struct {
 		style, exStyle uintptr
 		placement      windowPlacement
 	}
@@ -142,9 +154,11 @@ type window struct {
 	ignoreMouse bool
 	// inputRegion is SetInputRegion's (input_region.go), nil for none;
 	// through tells that the window lets the mouse through
-	// (WS_EX_TRANSPARENT), as it or SetIgnoreMouseEvents set it last.
-	inputRegion []platform.Rect
-	through     bool
+	// (WS_EX_TRANSPARENT), as it or SetIgnoreMouseEvents set it last;
+	// regionPolling tracks whether timerInputRegion is currently armed.
+	inputRegion   []platform.Rect
+	through       bool
+	regionPolling bool
 
 	menu    *platform.Menu // menu bar
 	hmenu   uintptr
@@ -155,7 +169,7 @@ type window struct {
 	// the keyboard is in the menu bar.
 	autoHideMenu, revealed bool
 	inMenu                 bool    // in a menu loop, of the bar or a popup
-	menusHaveKeyboard      bool    // the bar's menu loop took the keyboard from the page (takeKeyboardForMenus)
+	menusHaveKeyboard      bool    // a menu loop keeps the keyboard from the page (takeKeyboardForMenus, or a page that came during it)
 	menuKey                menuKey // the letter that opened popupMenuBar
 
 	programmatic bool
@@ -175,6 +189,11 @@ type window struct {
 	// WM_MOUSEACTIVATE ate on a WebView2 page window, held until the
 	// release arrives so it does not land in the page as an orphan mouseup.
 	atePageUp uint32
+
+	// parked tells that Suspend made the controller invisible, as
+	// TrySuspend needs, while the window (or the host of a web view) is
+	// hidden: until it shows, Resume, or the suspension failed.
+	parked bool
 
 	// flyoutLeft tells that the activation left the window's focusable
 	// flyout for another app's window, which draws the window inactive
@@ -485,6 +504,16 @@ func (w *window) placeInitially() {
 // not the window's, WM_DPICHANGED keeps r, rather than the rectangle it
 // suggests, which scales r's size by the change of DPI a second time.
 func (w *window) place(r rect, flags uintptr) {
+	if zoomed, _, _ := procIsZoomed.Call(w.hwnd); zoomed != 0 {
+		// SetWindowPos moves a maximized window without taking it out of
+		// maximized, leaving its client area at the maximized geometry. Clear
+		// the state itself, as macOS takes a window given a frame out of
+		// zoomed: SW_RESTORE would show a hidden window. The frame is
+		// computed again, a maximized one's (frameCalcSize) being another,
+		// also where r keeps the window's size.
+		setWindowLong(w.hwnd, gwlStyle, windowLong(w.hwnd, gwlStyle)&^wsMaximize)
+		flags |= swpFrameChanged
+	}
 	prev := w.placing
 	w.placing = &r
 	procSetWindowPos.Call(w.hwnd, 0, uintptr(r.Left), uintptr(r.Top), uintptr(r.Right-r.Left), uintptr(r.Bottom-r.Top), swpNoZOrder|swpNoActivate|flags)
@@ -643,6 +672,9 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 			return r, true
 		}
 	}
+	if m == wmMouseActivate && !w.focusable() {
+		return maNoActivate, true
+	}
 	if m == wmMouseActivate && (w.ownsFocusableFlyout() || !w.active && w.opts.ConsumeActivationClick && loword(lp) == htClient) {
 		if w.surface != nil {
 			w.surface.eatActivationRelease(hiword(lp))
@@ -717,9 +749,18 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 		return 0, true
 	case wmShowWindow:
 		w.hidden = wp == 0
+		// Showing the window shows the pages that Suspend parked, which
+		// WebView2 resumes as their controllers become visible again.
+		if !w.hidden {
+			w.unpark()
+		}
 		for _, v := range w.webViews {
+			if !w.hidden {
+				v.parked = false
+			}
 			v.placeEmbedded()
 		}
+		w.putIsVisible()
 		if inputRegionShown != nil {
 			inputRegionShown(w, wp != 0)
 		}
@@ -833,6 +874,12 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 				w.surface.uncloak()
 			}
 		}
+	case wmWindowPosChanged:
+		// Shown or hidden, by ShowWindow or SetWindowPos: WM_SHOWWINDOW
+		// comes before the window changes, and not from SetWindowPos.
+		if (*windowPos)(native(lp)).Flags&(swpShowWindow|swpHideWindow) != 0 && w.surface != nil {
+			w.surface.tellOcclusion()
+		}
 	case wmWindowPosChanging:
 		pos := (*windowPos)(native(lp))
 		if pos.Flags&swpShowWindow != 0 && w.surface != nil {
@@ -913,12 +960,18 @@ func (w *window) sized(kind uintptr) {
 	case sizeMinimized:
 		if w.state != sizeMinimized {
 			w.state = sizeMinimized
+			if inputRegionShown != nil {
+				inputRegionShown(w, false)
+			}
 			w.h.Minimized()
 		}
 	case sizeMaximized:
 		w.fitWorkArea()
 		if w.state != sizeMaximized {
 			if w.state == sizeMinimized {
+				if inputRegionShown != nil {
+					inputRegionShown(w, !w.hidden)
+				}
 				w.h.Restored()
 			}
 			w.state = sizeMaximized
@@ -927,19 +980,21 @@ func (w *window) sized(kind uintptr) {
 	case sizeRestored:
 		switch w.state {
 		case sizeMinimized:
+			if inputRegionShown != nil {
+				inputRegionShown(w, !w.hidden)
+			}
 			w.h.Restored()
 		case sizeMaximized:
 			w.h.Unmaximized()
 		}
 		w.state = sizeRestored
 	}
-	// Nothing of a minimized window shows (Surface.Occluded).
-	if s := w.surface; s != nil && (was == sizeMinimized) != (w.state == sizeMinimized) {
-		ev := platform.SurfaceEvent{Kind: platform.SurfaceShown}
-		if w.state == sizeMinimized {
-			ev.Kind = platform.SurfaceHidden
-		}
-		s.send(ev)
+	if (was == sizeMinimized) != (w.state == sizeMinimized) {
+		w.putIsVisible()
+		w.syncEmbeddedShown()
+	}
+	if w.surface != nil {
+		w.surface.tellOcclusion()
 	}
 	w.h.Resized()
 }
@@ -1064,8 +1119,8 @@ func (w *window) plainCaption() {
 // Windows 10 has no snap layouts, and over a window that keeps any of its top
 // it draws its whole title bar, above the page and the controls.
 //
-// A frameless window on Windows 10 takes the visible pixel of its borders
-// too (frameBorder), and keeps only the invisible ones.
+// On Windows 10 the window takes the visible pixel of its borders too
+// (frameBorder), and keeps only the invisible ones.
 func (w *window) frameCalcSize(wp, lp uintptr) uintptr {
 	params := (*ncCalcSizeParams)(native(lp))
 	if w.IsMaximized() {
@@ -1098,18 +1153,19 @@ func (w *window) frameCalcSize(wp, lp uintptr) uintptr {
 }
 
 // frameBorder returns how many pixels of the left, right and bottom
-// borders that DefWindowProc keeps a resizable frameless window are its
-// client area's on Windows 10: the innermost, which DWM draws as the
-// visible line around windows, inside the invisible ones that resize them.
-// Windows 10 draws that line in the non-client area only, white or of the
-// accent color, and it showed as a white frame around the content,
-// whatever its color (#916). Over the client area, the content covers it:
-// the window shows the content to its edges, and DWM's shadow around it.
-// The line is a pixel at any scale. Windows 11 draws a border of its own
-// color around the rounded corners, which is left as it is, and windows
-// with a hidden title bar keep the line of other apps' windows.
+// borders that DefWindowProc keeps a resizable window without a caption
+// (frameless, or with a hidden title bar) are its client area's on Windows
+// 10: the innermost, which DWM draws as the visible line around windows,
+// inside the invisible ones that resize them. Windows 10 draws that line in
+// the non-client area only, white or of the accent color while the window
+// is active, and it showed as a white frame around the content, whatever
+// its color (#916, and along three sides of a hidden title bar, #3197).
+// Over the client area, the content covers it: the window shows the
+// content to its edges, and DWM's shadow around it. The line is a pixel at
+// any scale. Windows 11 draws a border of its own color around the rounded
+// corners, which is left as it is.
 func (w *window) frameBorder() int32 {
-	if !w.frameless || w.opts.Flyout != nil || windows11() || !w.hasStyle(wsThickFrame) {
+	if !w.captionless() || w.opts.Flyout != nil || windows11() || !w.hasStyle(wsThickFrame) {
 		return 0
 	}
 	return 1
@@ -1219,6 +1275,7 @@ func utf16Decode(b []uint16) []rune {
 // SetBounds moves the window to r, in the screen's DIPs (dipSpace), at
 // the scale of the display r is on.
 func (w *window) SetBounds(r platform.Rect) {
+	w.showMaximized = false // given bounds, it is no longer to show maximized
 	p, _ := screenSpace().rectToPixels(r)
 	w.place(rect{int32(p.X), int32(p.Y), int32(p.X + p.Width), int32(p.Y + p.Height)}, 0)
 }
@@ -1234,6 +1291,7 @@ func (w *window) Bounds() platform.Rect {
 // SetContentBounds moves the window so that its client area is r, in the
 // screen's DIPs, at the scale of the display r is on.
 func (w *window) SetContentBounds(r platform.Rect) {
+	w.showMaximized = false
 	s := screenSpace()
 	p, i := s.rectToPixels(r)
 	dpi := s.dpiOf(i)
@@ -1351,14 +1409,23 @@ func (w *window) SetAlwaysOnTop(v bool) {
 
 func (w *window) IsAlwaysOnTop() bool { return windowLong(w.hwnd, gwlExStyle)&wsExTopmost != 0 }
 
-func (w *window) Show() {
-	if w.surface != nil && w.surface.cloaked && w.surface.drawn && !w.IsVisible() {
-		w.surface.uncloak()
-		defer w.surface.fillUnder()
+func (w *window) focusable() bool {
+	if w.opts == nil {
+		return true
 	}
-	if f := w.opts.Flyout; f != nil && !f.Focusable {
-		procShowWindow.Call(w.hwnd, swShowNoActivate)
+	if f := w.opts.Flyout; f != nil {
+		return f.Focusable
+	}
+	return w.opts.Focusable
+}
+
+func (w *window) Show() {
+	if !w.focusable() {
+		w.ShowInactive()
 		return
+	}
+	if w.surface != nil && w.surface.cloaked && w.surface.drawn && !w.IsVisible() {
+		defer w.surface.showDrawn()()
 	}
 	if w.showMaximized {
 		w.showMaximized = false
@@ -1371,8 +1438,7 @@ func (w *window) Show() {
 
 func (w *window) ShowInactive() {
 	if w.surface != nil && w.surface.cloaked && w.surface.drawn && !w.IsVisible() {
-		w.surface.uncloak()
-		defer w.surface.fillUnder()
+		defer w.surface.showDrawn()()
 	}
 	if w.showMaximized {
 		w.showMaximized = false
@@ -1427,6 +1493,9 @@ func (w *window) Focus() {
 		w.Show() // never activated
 		return
 	}
+	if !w.focusable() {
+		return
+	}
 	if w.IsMinimized() {
 		procShowWindow.Call(w.hwnd, swRestore)
 	}
@@ -1443,6 +1512,9 @@ func (w *window) Blur() {
 }
 
 func (w *window) IsFocused() bool {
+	if !w.focusable() {
+		return false
+	}
 	if w.host != nil {
 		return w.focused
 	}
@@ -1645,7 +1717,7 @@ func (w *window) updateLayered() {
 // SetHasShadow casts DWM's shadow around a window without a caption, or
 // none, by extending its frame a pixel into the client area: a window
 // whose client area is all of it, with no borders, has no shadow
-// otherwise. A resizable frameless window on Windows 10 keeps borders,
+// otherwise. A resizable one on Windows 10 keeps borders,
 // invisible ones (frameBorder), which DWM casts the shadow around: it is
 // left unextended, as Windows 10 draws the frame extended as a white line
 // along the top of the client area.
@@ -1663,14 +1735,17 @@ func (w *window) SetHasShadow(v bool) {
 	procDwmExtendFrameIntoClientArea.Call(w.hwnd, uintptr(unsafe.Pointer(&m)))
 }
 
-// Transparent web overlays keep native sizing borders for hit testing, but a
+// Transparent windows keep native sizing borders for hit testing, but a
 // shadowless frameless window must not draw DWM or GDI decorations over them.
+// That is true of a window showing a page and of one showing native UI: on
+// Windows 11 DWM outlines both, and the line it draws along the top of a
+// native-UI window is painted above the content, so the view cannot cover it.
 func (w *window) plainTransparentFrame() bool {
-	return w.frameless && w.opts.Transparent && !w.opts.Surface && w.vibrancy == "" && !w.shadow
+	return w.frameless && w.opts.Transparent && w.vibrancy == "" && !w.shadow
 }
 
 func (w *window) applyTransparentFramePolicy() {
-	if !w.frameless || !w.opts.Transparent || w.opts.Surface {
+	if !w.frameless || !w.opts.Transparent {
 		return
 	}
 	policy := int32(0) // DWMNCRP_USEWINDOWSTYLE

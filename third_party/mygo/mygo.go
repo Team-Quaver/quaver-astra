@@ -61,13 +61,13 @@ package mygo
 
 import (
 	"runtime"
-	"sync"
 
+	"github.com/egoist/mygo/internal/appbackend"
 	"github.com/egoist/mygo/internal/platform"
 )
 
 // Version is the MyGo version.
-const Version = "0.11.1"
+const Version = "1.0.0-beta.12"
 
 func init() {
 	// Cocoa, GTK and Win32 all require the UI to live on the thread that
@@ -75,13 +75,9 @@ func init() {
 	runtime.LockOSThread()
 }
 
-var (
-	backendOnce sync.Once
-	theBackend  platform.Backend
-)
-
-// backend returns the platform backend, creating it on first use.
+// backend returns the platform backend, creating it on first use, unless
+// package apptest made it the fake one before (appbackend).
 func backend() platform.Backend {
-	backendOnce.Do(func() { theBackend = newBackend() })
-	return theBackend
+	appbackend.Once.Do(func() { appbackend.Backend = newBackend() })
+	return appbackend.Backend
 }

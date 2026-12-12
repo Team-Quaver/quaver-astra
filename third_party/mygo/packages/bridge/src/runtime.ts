@@ -334,6 +334,16 @@ export function createRuntime(
     const closedError = () => new Error("mygo: the source is closed");
     // The token as the messages carry it, quoted once.
     const quotedToken = JSON.stringify(token);
+    const end = () => {
+      if (state.id) {
+        try {
+          send({ t: "src-end", c: state.id, k: token });
+        } catch {
+          // The page is being torn down.
+        }
+      }
+      sources.delete(state.id);
+    };
     const flush = () => {
       while (waiters.length > 0 && sent - taken < sourceWindow) {
         const w = waiters.shift()!;
@@ -346,6 +356,7 @@ export function createRuntime(
           w.reject(err);
         }
       }
+      if (closed && waiters.length === 0) end();
     };
 
     const state: SourceState = {
@@ -361,7 +372,7 @@ export function createRuntime(
         flush();
       },
       close() {
-        if (closed) return;
+        // Also after the page's close, whose values may still wait.
         closed = true;
         sources.delete(state.id);
         waiters.splice(0).forEach((w) => w.reject(closedError()));
@@ -400,15 +411,8 @@ export function createRuntime(
       close() {
         if (closed) return;
         closed = true;
-        if (state.id) {
-          try {
-            send({ t: "src-end", c: state.id, k: token });
-          } catch {
-            // The page is being torn down.
-          }
-        }
-        sources.delete(state.id);
-        waiters.splice(0).forEach((w) => w.reject(closedError()));
+        // The values waiting for room go first: flush ends it after them.
+        if (waiters.length === 0) end();
       },
       get closed() {
         return closed;

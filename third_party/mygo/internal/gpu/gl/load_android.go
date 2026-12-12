@@ -2,6 +2,7 @@ package gl
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"unsafe"
@@ -160,9 +161,103 @@ func load() error {
 			errLoad = fmt.Errorf("gl: libGLESv3 lacks %s", strings.Join(missing, ", "))
 			return
 		}
+		direct(lib)
+		if runtime.GOARCH == "arm" {
+			softFloatArgs(gl)
+		}
 		errLoad = loadEGL()
 	})
 	return errLoad
+}
+
+// direct calls the GL functions a frame calls for each batch with
+// purego.SyscallN: a function RegisterFunc made builds its arguments with
+// reflection on every call, which allocates and costs more than the call
+// itself when a frame makes hundreds of them.
+func direct(lib uintptr) {
+	addr := func(name string) uintptr {
+		sym, err := purego.Dlsym(lib, name)
+		if err != nil {
+			return 0
+		}
+		return sym
+	}
+	b := func(v bool) uintptr {
+		if v {
+			return 1
+		}
+		return 0
+	}
+	if p := addr("glVertexAttribPointer"); p != 0 {
+		glVertexAttribPointer = func(index uint32, size int32, typ uint32, normalized bool, stride int32, offset uintptr) {
+			purego.SyscallN(p, uintptr(index), uintptr(size), uintptr(typ), b(normalized), uintptr(stride), offset)
+		}
+	}
+	if p := addr("glScissor"); p != 0 {
+		glScissor = func(x, y, w, h int32) { purego.SyscallN(p, uintptr(x), uintptr(y), uintptr(w), uintptr(h)) }
+	}
+	if p := addr("glDrawArraysInstanced"); p != 0 {
+		glDrawArraysInstanced = func(mode uint32, first, count, instances int32) {
+			purego.SyscallN(p, uintptr(mode), uintptr(first), uintptr(count), uintptr(instances))
+		}
+	}
+	if p := addr("glActiveTexture"); p != 0 {
+		glActiveTexture = func(unit uint32) { purego.SyscallN(p, uintptr(unit)) }
+	}
+	if p := addr("glBindTexture"); p != 0 {
+		glBindTexture = func(target, texture uint32) { purego.SyscallN(p, uintptr(target), uintptr(texture)) }
+	}
+	if p := addr("glUseProgram"); p != 0 {
+		glUseProgram = func(program uint32) { purego.SyscallN(p, uintptr(program)) }
+	}
+	if p := addr("glBindBuffer"); p != 0 {
+		glBindBuffer = func(target, buffer uint32) { purego.SyscallN(p, uintptr(target), uintptr(buffer)) }
+	}
+	if p := addr("glBufferData"); p != 0 {
+		glBufferData = func(target uint32, size int, data unsafe.Pointer, usage uint32) {
+			purego.SyscallN(p, uintptr(target), uintptr(size), uintptr(data), uintptr(usage))
+		}
+	}
+	if p := addr("glBindVertexArray"); p != 0 {
+		glBindVertexArray = func(array uint32) { purego.SyscallN(p, uintptr(array)) }
+	}
+	if p := addr("glBindFramebuffer"); p != 0 {
+		glBindFramebuffer = func(target, fb uint32) { purego.SyscallN(p, uintptr(target), uintptr(fb)) }
+	}
+	if p := addr("glViewport"); p != 0 {
+		glViewport = func(x, y, w, h int32) { purego.SyscallN(p, uintptr(x), uintptr(y), uintptr(w), uintptr(h)) }
+	}
+	if p := addr("glClear"); p != 0 {
+		glClear = func(mask uint32) { purego.SyscallN(p, uintptr(mask)) }
+	}
+	if p := addr("glEnable"); p != 0 {
+		glEnable = func(c uint32) { purego.SyscallN(p, uintptr(c)) }
+	}
+	if p := addr("glDisable"); p != 0 {
+		glDisable = func(c uint32) { purego.SyscallN(p, uintptr(c)) }
+	}
+	if p := addr("glBlendFunc"); p != 0 {
+		glBlendFunc = func(src, dst uint32) { purego.SyscallN(p, uintptr(src), uintptr(dst)) }
+	}
+	if p := addr("glBlendFuncSeparate"); p != 0 {
+		glBlendFuncSeparate = func(srcRGB, dstRGB, srcAlpha, dstAlpha uint32) {
+			purego.SyscallN(p, uintptr(srcRGB), uintptr(dstRGB), uintptr(srcAlpha), uintptr(dstAlpha))
+		}
+	}
+	if p := addr("glGetIntegerv"); p != 0 {
+		glGetIntegerv = func(name uint32, data *int32) { purego.SyscallN(p, uintptr(name), uintptr(unsafe.Pointer(data))) }
+	}
+	if p := addr("glGetError"); p != 0 {
+		glGetError = func() uint32 { r, _, _ := purego.SyscallN(p); return uint32(r) }
+	}
+	if p := addr("glPixelStorei"); p != 0 {
+		glPixelStorei = func(name uint32, v int32) { purego.SyscallN(p, uintptr(name), uintptr(v)) }
+	}
+	if p := addr("glTexSubImage2D"); p != 0 {
+		glTexSubImage2D = func(target uint32, level, x, y, w, h int32, format, typ uint32, pix unsafe.Pointer) {
+			purego.SyscallN(p, uintptr(target), uintptr(level), uintptr(x), uintptr(y), uintptr(w), uintptr(h), uintptr(format), uintptr(typ), uintptr(pix))
+		}
+	}
 }
 
 func currentContext() uintptr {

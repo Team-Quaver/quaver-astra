@@ -2,48 +2,62 @@ package ui
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
-// files is a tree of paths: a directory's children, nil for a file.
-var files = map[string][]string{
+// outlineFiles is a tree of paths: a directory's children, nil for a file.
+var outlineFiles = map[string][]string{
 	"src":       {"src/ui", "src/main.go"},
 	"src/ui":    {"src/ui/list.go", "src/ui/tree.go"},
 	"docs":      {},
 	"README.md": nil,
 }
 
-func children(path string) []string { return files[path] }
+func outlineKids(path string) []string { return outlineFiles[path] }
 
 func baseName(path string) string { return path[strings.LastIndexByte(path, '/')+1:] }
 
-func TestOutline(t *testing.T) {
-	sel := -1
-	var s OutlineState[string]
-	s.List.Selected = &sel
+func pathKey(p string) string { return p }
+
+// arrowOf clicks the arrow of the row showing name, holding mods.
+func arrowOf(t *testing.T, tt *Tester, name string, mods Modifiers) {
+	t.Helper()
+	r := textBox(tt, name)
+	if r.W == 0 {
+		t.Fatalf("no %q among %q", name, shownTexts(tt))
+	}
+	tt.HoldModifiers(mods)
+	tt.ClickAt(Point{r.X - 10, r.Y + r.H/2})
+	tt.HoldModifiers(0)
+}
+
+// TestTreeExpandAll checks the keys and clicks that open and close all
+// inside an item, and that closing an item chooses it from a row inside.
+func TestTreeExpandAll(t *testing.T) {
+	sel := NewSignal("")
+	open := NewSet[string]()
 	roots := []string{"src", "docs", "README.md"}
-	tt := coreNewTester(func(c *context) {
-		coreOutline(c, &s, roots, children, func(path string) {
-			coreText(c, baseName(path))
-		}).Grow(1)
+	tt := NewTester(func() {
+		Tree(roots, pathKey, outlineKids, func(p string, r TreeRow) { Text(baseName(p)) }).
+			Expanded(open).Select(sel).RowLabel(baseName)
 	}, 400, 400)
-	tt.SetPreferences(Preferences{ReduceMotion: true, TextScale: 1})
 	if tt.HasText("main.go") {
 		t.Fatal("a closed item shows its children")
 	}
 	// A click on the arrow opens; the row is not chosen.
-	src, _ := tt.Find("src")
-	tt.ClickAt(src.X-10, src.Y+src.H/2)
-	if !s.Open.Has("src") || !tt.HasText("main.go") || sel != -1 {
-		t.Fatalf("a click on the arrow: open %v, shows %q, chose %d", s.Open.Has("src"), tt.Texts(), sel)
+	arrowOf(t, tt, "src", 0)
+	if !open.PeekHas("src") || !tt.HasText("main.go") || sel.Peek() != "" {
+		t.Fatalf("a click on the arrow: open %v, shows %q, chose %q", open.PeekHas("src"), shownTexts(tt), sel.Peek())
 	}
 	// Right opens the item chosen, then goes to its first child; Left goes
-	// to the parent, then closes it.
+	// to the parent, then closes it; with treeAllMod(), all inside.
 	tt.Click("ui")
-	steps := []struct {
+	for _, step := range []struct {
 		mods   Modifiers
 		key    Key
 		chosen string
@@ -55,32 +69,39 @@ func TestOutline(t *testing.T) {
 		{0, KeyLeft, "src/ui", false},
 		{0, KeyLeft, "src", false},
 		{0, KeyLeft, "src", false},
-		{allMod, KeyRight, "src", true},
-	}
-	for _, step := range steps {
+		{treeAllMod(), KeyRight, "src", true},
+	} {
 		tt.Key(step.mods, step.key)
-		if got := s.Item(sel); got != step.chosen || s.Open.Has("src/ui") != step.open {
-			t.Fatalf("%v %v: chose %q, src/ui open %v", step.mods, step.key, got, s.Open.Has("src/ui"))
+		if got := sel.Peek(); got != step.chosen || open.PeekHas("src/ui") != step.open {
+			t.Fatalf("%v %v: chose %q, src/ui open %v", step.mods, step.key, got, open.PeekHas("src/ui"))
 		}
 	}
-	// Option opened all inside src, which closes with them.
-	tt.Key(allMod, KeyLeft)
-	if s.Open.Has("src") || s.Open.Has("src/ui") {
-		t.Fatalf("Option-Left left open %v %v", s.Open.Has("src"), s.Open.Has("src/ui"))
+	// treeAllMod() opened all inside src, which closes with them.
+	tt.Key(treeAllMod(), KeyLeft)
+	if open.PeekHas("src") || open.PeekHas("src/ui") {
+		t.Fatalf("all-Left left open %v %v", open.PeekHas("src"), open.PeekHas("src/ui"))
+	}
+	// A click on the arrow with treeAllMod() opens all inside too.
+	arrowOf(t, tt, "src", treeAllMod())
+	if !open.PeekHas("src/ui") || !tt.HasText("tree.go") {
+		t.Fatalf("an all-click: src/ui open %v", open.PeekHas("src/ui"))
 	}
 	// Closing an item moves the choice to it from a row inside.
-	tt.Key(allMod, KeyRight)
 	tt.Click("tree.go")
-	src, _ = tt.Find("src")
-	tt.ClickAt(src.X-10, src.Y+src.H/2)
-	if s.Item(sel) != "src" || tt.HasText("tree.go") {
-		t.Errorf("after closing src, chose %q", s.Item(sel))
+	arrowOf(t, tt, "src", 0)
+	if sel.Peek() != "src" || tt.HasText("tree.go") {
+		t.Errorf("after closing src, chose %q", sel.Peek())
+	}
+	// Closing another leaves the choice.
+	arrowOf(t, tt, "src", 0)
+	tt.Click("README.md")
+	arrowOf(t, tt, "src", 0)
+	if sel.Peek() != "README.md" {
+		t.Errorf("closing src chose %q", sel.Peek())
 	}
 	// Assistive technology: a tree of items with their levels, open or not.
-	tt.Key(allMod, KeyRight)
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	tree := tt.h.access
-	accessNode(t, tree, platform.RoleTree, "")
+	arrowOf(t, tt, "src", treeAllMod())
+	tree := accessOn(tt)
 	for _, want := range []struct {
 		name  string
 		level int
@@ -92,247 +113,250 @@ func TestOutline(t *testing.T) {
 		{"docs", 1, platform.AccessExpandable},
 		{"README.md", 1, 0},
 	} {
-		n := accessNode(t, tree, platform.RoleTreeItem, want.name)
+		n := accessNode(t, tree, RoleTreeItem, want.name)
 		if got := n.States & (platform.AccessExpandable | platform.AccessExpanded); n.Level != want.level || got != want.state {
 			t.Errorf("%s: level %d, states %b", want.name, n.Level, got)
 		}
 	}
 }
 
-// Each level of an outline adds Indent before its rows' arrows, the
-// theme's Space(4) when zero.
-func TestOutlineIndent(t *testing.T) {
-	for _, indent := range []float32{0, 6} {
-		s := OutlineState[string]{Indent: indent}
-		s.Open.Add("src")
-		s.Open.Add("src/ui")
-		tt := coreNewTester(func(c *context) {
-			coreOutline(c, &s, []string{"src"}, children, func(path string) {
-				coreText(c, baseName(path))
-			}).Grow(1)
+// Each level of a tree adds Indent before its rows' arrows, 16 DIPs by
+// default.
+func TestTreeIndent(t *testing.T) {
+	for _, indent := range []float32{-1, 6} {
+		tt := NewTester(func() {
+			tr := Tree([]string{"src"}, pathKey, outlineKids, func(p string, r TreeRow) { Text(baseName(p)) }).
+				Expanded(NewSet("src", "src/ui"))
+			if indent >= 0 {
+				tr.Indent(indent)
+			}
 		}, 400, 400)
-		parent, _ := tt.Find("ui")
-		child, ok := tt.Find("list.go")
+		parent, child := textBox(tt, "ui"), textBox(tt, "list.go")
 		want := indent
-		if want == 0 {
-			want = LightTheme().Space(4)
+		if want < 0 {
+			want = treeIndent
 		}
-		if got := child.X - parent.X; !ok || got != want {
+		if got := child.X - parent.X; child.W == 0 || got != want {
 			t.Errorf("Indent %v: the child %v right of its parent, want %v", indent, got, want)
 		}
 	}
-	defer func() {
-		if recover() == nil {
-			t.Error("a negative Indent did not panic")
-		}
-	}()
-	s := OutlineState[string]{Indent: -1}
-	coreNewTester(func(c *context) { coreOutline(c, &s, []string{"src"}, children, func(string) {}) }, 400, 400)
 }
 
+// A Prefix makes the start of the rows, its Arrow opening them.
+func TestTreePrefix(t *testing.T) {
+	open := NewSet[string]()
+	tt := NewTester(func() {
+		Tree([]string{"src", "README.md"}, pathKey, outlineKids, func(p string, r TreeRow) { Text(baseName(p)) }).
+			Expanded(open).Indent(20).RowLabel(baseName).
+			Prefix(func(r TreeRow) {
+				Box().Style(style.Width(10*float32(r.Depth())), style.NoShrink(true))
+				r.Arrow().Style(style.Width(20), style.Height(28), style.NoShrink(true)).Children(func() {
+					if r.HasChildren() {
+						Text(func() string {
+							if r.Expanded() {
+								return "-"
+							}
+							return "+"
+						})
+					}
+				})
+			})
+	}, 400, 400)
+	if got := strings.Join(shownTexts(tt), " "); got != "+ src README.md" {
+		t.Fatalf("shows %q", got)
+	}
+	if err := tt.Click("+"); err != nil {
+		t.Fatal(err)
+	}
+	if !open.PeekHas("src") || !tt.HasText("main.go") || !tt.HasText("-") {
+		t.Fatalf("a click on the prefix's arrow: %q", shownTexts(tt))
+	}
+	// The prefix indents, not Indent.
+	if d := textBox(tt, "main.go").X - textBox(tt, "README.md").X; d != 10 {
+		t.Errorf("main.go %v right of README.md", d)
+	}
+	if n := accessNode(t, accessOn(tt), RoleTreeItem, "src"); n.States&platform.AccessExpanded == 0 {
+		t.Errorf("src: %+v", n)
+	}
+}
+
+func TestOutlineTable(t *testing.T) {
+	sel := NewSignal("")
+	sort := NewSignal(SortOrder{Column: "Name"})
+	open := NewSet[string]()
+	roots := []string{"src", "docs", "README.md"}
+	cols := []TableColumn{{Title: "Name", Sortable: true}, {Title: "Kind", Width: 100}}
+	tt := NewTester(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			OutlineTable(roots, pathKey, outlineKids, cols, func(p string, col int) {
+				switch {
+				case col == 0:
+					Text(baseName(p))
+				case outlineFiles[p] != nil:
+					Text("Folder")
+				default:
+					Text("File")
+				}
+			}).Sort(sort).Select(sel).Expanded(open).RowLabel(baseName)
+		})
+	}, 400, 400)
+	tt.Click("src")
+	tt.Key(0, KeyRight)
+	tt.Key(0, KeyRight)
+	tt.Key(0, KeyRight)
+	if sel.Peek() != "src/ui" || !open.PeekHas("src/ui") || !tt.HasText("list.go") {
+		t.Fatalf("chose %q, shows %q", sel.Peek(), shownTexts(tt))
+	}
+	// The first column is indented as its items are deep.
+	if d := textBox(tt, "ui").X - textBox(tt, "src").X; d != treeIndent {
+		t.Errorf("ui is %v right of src", d)
+	}
+	// The other columns are not.
+	if a, b := textBox(tt, "Folder"), textBox(tt, "File"); a.X != b.X {
+		t.Errorf("Folder at %v, File at %v", a.X, b.X)
+	}
+	tree := accessOn(tt)
+	accessNode(t, tree, RoleColumnHeader, "Name")
+	if n := accessNode(t, tree, RoleTreeItem, "ui"); n.Level != 2 || n.States&platform.AccessChecked == 0 || n.States&platform.AccessExpanded == 0 {
+		t.Errorf("ui: %+v", n)
+	}
+	// Sorting is the app's, the header shows it.
+	tt.Click("Name")
+	if !sort.Peek().Descending {
+		t.Error("a click on Name did not reverse the order")
+	}
+	// The keys of a table's rows close all inside too.
+	tt.Click("ui")
+	tt.Key(treeAllMod(), KeyLeft)
+	tt.Key(0, KeyLeft)
+	tt.Key(treeAllMod(), KeyLeft)
+	if open.PeekLen() != 0 || sel.Peek() != "src" {
+		t.Errorf("closing all: open %v, chose %q", open.PeekKeys(), sel.Peek())
+	}
+}
+
+// TestTreeExpandBudget checks what opening an item costs: the rows it
+// shows, not the others.
+func TestTreeExpandBudget(t *testing.T) {
+	var roots []*tnode
+	for i := range 20 {
+		roots = append(roots, dir(strings.Repeat("d", i+1), dir("a"), dir("b")))
+	}
+	open := NewSet[string]()
+	tt := NewTester(func() {
+		Tree(roots, func(n *tnode) string { return n.name }, func(n *tnode) []*tnode { return n.kids },
+			func(n *tnode, r TreeRow) { Text(n.name) }).Expanded(open).RowHeight(24)
+	}, 400, 2000)
+	tt.Frame()
+	before := tt.Stats()
+	open.Add("ddd")
+	tt.Frame()
+	s := tt.Stats()
+	// Two rows of five nodes: the row, the start, its indentation, the
+	// arrow and the text.
+	if n := s.Made - before.Made; n > 10 {
+		t.Errorf("opening an item made %d nodes", n)
+	}
+	if n := s.Bindings - before.Bindings; n > 20 {
+		t.Errorf("opening an item ran %d bindings", n)
+	}
+}
+
+// Assistive technology opens and closes an item without choosing it.
+func TestTreeExpandsForAssistiveTechnology(t *testing.T) {
+	sel := NewSignal("README.md")
+	open := NewSet[string]()
+	tt := NewTester(func() {
+		Tree([]string{"src", "README.md"}, pathKey, outlineKids, func(p string, r TreeRow) { Text(baseName(p)) }).
+			Expanded(open).Select(sel).RowLabel(baseName)
+	}, 400, 400)
+	tree := accessOn(tt)
+	act := func(a platform.AccessActionKind) {
+		t.Helper()
+		n := accessNode(t, tt.Access(), RoleTreeItem, "src")
+		tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: n.ID, Action: a})
+		tt.Frame()
+	}
+	accessNode(t, tree, RoleTreeItem, "src")
+	act(platform.AccessExpand)
+	if !open.PeekHas("src") || sel.Peek() != "README.md" || !tt.HasText("main.go") {
+		t.Fatalf("expanding src: open %v, chose %q", open.PeekHas("src"), sel.Peek())
+	}
+	act(platform.AccessCollapse)
+	if open.PeekHas("src") || sel.Peek() != "README.md" {
+		t.Fatalf("collapsing src: open %v, chose %q", open.PeekHas("src"), sel.Peek())
+	}
+}
+
+// A tree of a hundred thousand items under one makes the rows in view;
+// End chooses the last, and the choice follows its item.
 func TestOutlineBuildsWhatShows(t *testing.T) {
-	sel := -1
-	var s OutlineState[int]
-	s.List.Selected = &sel
+	sel := NewSignal(-1)
+	open := NewSet[int]()
 	const n = 100000
 	kids := make([]int, n)
 	for i := range kids {
 		kids[i] = i + 1
 	}
-	built := 0
-	tt := coreNewTester(func(c *context) {
-		coreOutline(c, &s, []int{0}, func(item int) []int {
+	made := 0
+	var tr *TreeElement[int, int]
+	tt := NewTester(func() {
+		tr = Tree([]int{0}, self, func(item int) []int {
 			if item == 0 {
 				return kids
 			}
 			return nil
-		}, func(item int) {
-			built++
-			coreTextf(c, "Item %d", item)
-		}).Grow(1)
+		}, func(item int, r TreeRow) {
+			made++
+			Textf("Item %d", item)
+		}).Expanded(open).Select(sel)
 	}, 400, 400)
-	tt.SetPreferences(Preferences{ReduceMotion: true, TextScale: 1})
-	s.Open.Add(0)
+	open.Add(0)
 	tt.Frame()
-	built = 0
-	tt.Frame()
-	if s.Rows() != n+1 || built == 0 || built > 40 {
-		t.Fatalf("%d rows, built %d", s.Rows(), built)
+	if len(tr.items) != n+1 || made == 0 || made > 40 {
+		t.Fatalf("%d rows, made %d", len(tr.items), made)
 	}
 	tt.Click("Item 3")
 	tt.Key(0, KeyEnd)
-	if sel != n || !tt.HasText(fmt.Sprintf("Item %d", n)) {
-		t.Errorf("End chose %d", sel)
+	if sel.Peek() != n || !tt.HasText(fmt.Sprintf("Item %d", n)) {
+		t.Errorf("End chose %d", sel.Peek())
 	}
-	// The choice follows its item as rows close above it.
 	tt.Key(0, KeyHome)
 	tt.Key(0, KeyDown)
 	tt.Key(0, KeyDown)
-	if s.Item(sel) != 2 {
-		t.Fatalf("chose %d", s.Item(sel))
+	if sel.Peek() != 2 {
+		t.Fatalf("Home, Down, Down chose %d", sel.Peek())
 	}
 }
 
-func TestOutlineTable(t *testing.T) {
-	sel := -1
-	sort := SortOrder{Column: "Name"}
-	var s OutlineState[string]
-	s.List.Selected, s.List.Sort = &sel, &sort
-	roots := []string{"src", "docs", "README.md"}
-	cols := []TableColumn{{Title: "Name", Sortable: true}, {Title: "Kind", Width: 100}}
-	tt := coreNewTester(func(c *context) {
-		coreOutlineTable(c, &s, cols, roots, children, func(path string, col int) {
-			if col == 0 {
-				coreText(c, baseName(path)).SingleLine()
-			} else if files[path] != nil {
-				coreText(c, "Folder")
-			} else {
-				coreText(c, "File")
-			}
-		}).Grow(1)
-	}, 400, 400)
-	tt.SetPreferences(Preferences{ReduceMotion: true, TextScale: 1})
-	tt.Click("src")
-	tt.Key(0, KeyRight)
-	tt.Key(0, KeyRight)
-	tt.Key(0, KeyRight)
-	if s.Item(sel) != "src/ui" || !s.Open.Has("src/ui") || !tt.HasText("list.go") {
-		t.Fatalf("chose %q", s.Item(sel))
-	}
-	// The first column is indented as its items are deep.
-	ui, _ := tt.Find("ui")
-	srcText, _ := tt.Find("src")
-	if ui.X-srcText.X != 16 {
-		t.Errorf("ui is %v right of src", ui.X-srcText.X)
-	}
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	tree := tt.h.access
-	accessNode(t, tree, platform.RoleColumnHeader, "Name")
-	if n := accessNode(t, tree, platform.RoleTreeItem, "ui"); n.Level != 2 || n.States&platform.AccessChecked == 0 {
-		t.Errorf("ui: %+v", n)
-	}
-	// Sorting is the app's, the header shows it.
-	tt.Click("Name")
-	if !sort.Descending {
-		t.Error("a click on Name did not reverse the order")
-	}
-}
-
-func TestOutlineExpandsForAssistiveTechnology(t *testing.T) {
-	sel := -1
-	var s OutlineState[string]
-	s.List.Selected = &sel
-	open := false
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Fill().Children(func() {
-			coreOutline(c, &s, []string{"src", "README.md"}, children, func(path string) {
-				coreText(c, baseName(path))
-			}).Grow(1)
-			coreTree(c, func() {
-				coreTreeItem(c, "lib", &open, func() { coreTreeItem(c, "util.go", nil, nil) })
-			})
-		})
-	}, 400, 400)
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	act := func(name string, a platform.AccessActionKind) {
-		t.Helper()
-		n := accessNode(t, tt.h.access, platform.RoleTreeItem, name)
-		if n.Actions&platform.ActionExpand == 0 {
-			t.Fatalf("%s cannot expand: %+v", name, n)
-		}
-		tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: n.ID, Action: a})
-	}
-	if n := accessNode(t, tt.h.access, platform.RoleTreeItem, "README.md"); n.Actions&platform.ActionExpand != 0 {
-		t.Errorf("a file can expand")
-	}
-	// Opening and closing, not choosing, which pressing does.
-	act("src", platform.AccessExpand)
-	if !s.Open.Has("src") || sel != -1 || !tt.HasText("main.go") {
-		t.Fatalf("expanding src: open %v, chose %d", s.Open.Has("src"), sel)
-	}
-	act("src", platform.AccessCollapse)
-	if s.Open.Has("src") {
-		t.Fatal("collapsing src left it open")
-	}
-	act("lib", platform.AccessExpand)
-	if !open || !tt.HasText("util.go") {
-		t.Fatal("expanding a tree's item")
-	}
-}
-
-// An outline's rows build their arrows without closures of their own in
-// every frame: with a Prefix that builds nothing, thirty rows with
-// children allocate as much a frame as ten, and with one that builds the
-// arrow, each row adds its arrow's click handler alone.
-func TestOutlineRowAllocs(t *testing.T) {
-	if testing.Short() {
-		t.Skip("measures")
-	}
-	kids := []int{1000}
-	frame := func(rows int, prefix func(r OutlineRow)) float64 {
-		var s OutlineState[int]
-		s.Prefix = prefix
-		roots := make([]int, rows)
-		for i := range roots {
-			roots[i] = i
-		}
-		tt := coreNewTester(func(c *context) {
-			coreOutline(c, &s, roots, func(int) []int { return kids }, func(int) {
-				coreText(c, "row")
-			}).FillWidth().Height(800)
-		}, 300, 800)
-		defer tt.rt.close()
-		tt.Frame()
-		return allocsPerRun(t, 50, tt.Frame)
-	}
-	for _, tc := range []struct {
-		name   string
-		prefix func(r OutlineRow)
-		perRow float64
-	}{
-		{"nothing", func(OutlineRow) {}, 0},
-		{"its arrow", func(r OutlineRow) { r.Arrow().Size(16, 16) }, 1},
-	} {
-		few, many := frame(10, tc.prefix), frame(30, tc.prefix)
-		if perRow := (many - few) / 20; perRow > tc.perRow {
-			t.Errorf("a Prefix building %s: a row allocates %.1f times a frame, want at most %.0f", tc.name, perRow, tc.perRow)
-		}
-	}
-}
-
-// bigOutline is an outline of folders of files, every folder open, as a
-// change set of a work tree shown whole: folders at the top, items
-// 0 to folders-1, each with files of its own, and a count of the calls of
+// sbBigTree is a tree of folders of files, every folder open, as a
+// change set of a work tree shown whole, with a count of the calls of
 // children.
-type bigOutline struct {
-	s      OutlineState[int]
-	roots  []int
-	kids   []int
-	files  int
-	calls  int
-	tester *Tester
+type sbBigTree struct {
+	roots, kids []int
+	files       int
+	calls       int
+	tester      *Tester
+	tree        *TreeElement[int, int]
 }
 
-func newBigOutline(folders, files int, generation uint64) *bigOutline {
-	o := &bigOutline{roots: make([]int, folders), kids: make([]int, folders*files), files: files}
-	o.s.Generation = generation
+func sbNewBigTree(folders, files int) *sbBigTree {
+	o := &sbBigTree{roots: make([]int, folders), kids: make([]int, folders*files), files: files}
+	open := NewSet[int]()
 	for i := range o.roots {
 		o.roots[i] = i
-		o.s.Open.Add(i)
+		open.Add(i)
 	}
 	for i := range o.kids {
 		o.kids[i] = folders + i
 	}
-	o.tester = coreNewTester(func(c *context) {
-		coreOutline(c, &o.s, o.roots, o.children, func(item int) {
-			coreTextf(c, "Item %d", item)
-		}).Grow(1)
+	o.tester = NewTester(func() {
+		o.tree = Tree(o.roots, self, o.children, func(item int, r TreeRow) { Textf("Item %d", item) }).Expanded(open)
 	}, 400, 800)
-	o.tester.SetPreferences(Preferences{ReduceMotion: true, TextScale: 1})
 	return o
 }
 
-func (o *bigOutline) children(item int) []int {
+func (o *sbBigTree) children(item int) []int {
 	o.calls++
 	if item < len(o.roots) {
 		return o.kids[item*o.files : (item+1)*o.files]
@@ -340,67 +364,60 @@ func (o *bigOutline) children(item int) []int {
 	return nil
 }
 
-// With a Generation, an outline keeps its rows while nothing they come
-// from changes: scrolling a tree of thousands of open items calls children
-// for none, where without one it walks them all in every frame.
+// A tree keeps its rows while nothing they come from changes: scrolling a
+// tree of thousands of open items calls children for none.
 func TestOutlineKeepsRows(t *testing.T) {
-	for _, generation := range []uint64{0, 1} {
-		o := newBigOutline(1000, 20, generation)
-		tt := o.tester
-		o.calls = 0
-		for range 5 {
-			tt.Scroll(200, 400, 0, 60)
-		}
-		rows := 1000 * 21
-		if want := 5 * rows * int(1-generation); o.calls != want || o.s.Rows() != rows {
-			t.Errorf("Generation %d: %d rows, %d calls of children in 5 frames, want %d", generation, o.s.Rows(), o.calls, want)
-		}
-		tt.rt.close()
+	o := sbNewBigTree(1000, 20)
+	tt := o.tester
+	o.calls = 0
+	for range 5 {
+		tt.Scroll(Point{200, 400}, 0, 60)
+	}
+	if rows := 1000 * 21; o.calls != 0 || len(o.tree.items) != rows {
+		t.Errorf("%d rows, %d calls of children in 5 frames, want %d and none", len(o.tree.items), o.calls, rows)
 	}
 }
 
-// Without a Generation, an outline shows what children returns in the
-// next frame, as it always did.
+// A tree shows what children returns as what children reads changes,
+// in the next frame.
 func TestOutlineWithoutGenerationFollowsChildren(t *testing.T) {
-	tree := map[string][]string{"a": {"a/1"}}
-	var s OutlineState[string]
-	s.Open.Add("a")
-	tt := coreNewTester(func(c *context) {
-		coreOutline(c, &s, []string{"a"}, func(k string) []string { return tree[k] }, func(k string) {
-			coreText(c, k)
-		}).Grow(1)
+	tree := NewSignalFunc(map[string][]string{"a": {"a/1"}}, nil)
+	var tr *TreeElement[string, string]
+	tt := NewTester(func() {
+		tr = Tree([]string{"a"}, pathKey, func(k string) []string { return tree.Get()[k] }, func(k string, r TreeRow) { Text(k) }).
+			Expanded(NewSet("a"))
 	}, 400, 400)
-	tree["a"] = append(tree["a"], "a/2")
+	tree.Set(map[string][]string{"a": {"a/1", "a/2"}})
 	tt.Frame()
-	if !tt.HasText("a/2") || s.Rows() != 3 {
-		t.Errorf("a new child: %d rows, shows %q", s.Rows(), tt.Texts())
+	if !tt.HasText("a/2") || len(tr.items) != 3 {
+		t.Errorf("a new child: %d rows, shows %q", len(tr.items), shownTexts(tt))
 	}
 }
 
-// With a Generation, an outline walks its items again when Open, the
-// roots or the Generation change, however they change.
+// A tree walks its items again when what is expanded, the roots or what
+// children reads change, however they change.
 func TestOutlineGeneration(t *testing.T) {
-	tree := map[string][]string{
+	tree := NewSignalFunc(map[string][]string{
 		"a":   {"a/1", "a/b"},
 		"a/b": {"a/b/1"},
 		"c":   {"c/1"},
 		"d":   {},
-	}
-	roots := []string{"a", "c"}
-	sel := -1
-	s := OutlineState[string]{Generation: 1}
-	s.List.Selected = &sel
-	tt := coreNewTester(func(c *context) {
-		coreOutline(c, &s, roots, func(k string) []string { return tree[k] }, func(k string) {
-			coreText(c, k)
-		}).Grow(1)
+	}, nil)
+	roots := NewSignalFunc([]string{"a", "c"}, nil)
+	sel := NewSignal("")
+	open := NewSet[string]()
+	expanded := NewSignalFunc(open, func(a, b *Set[string]) bool { return a == b })
+	var tr *TreeElement[string, string]
+	tt := NewTester(func() {
+		tr = Tree(roots, pathKey, func(k string) []string { return tree.Get()[k] }, func(k string, r TreeRow) { Text(k) }).
+			Select(sel)
+		Effect(func() { tr.Expanded(expanded.Get()) })
 	}, 400, 400)
-	tt.SetPreferences(Preferences{ReduceMotion: true, TextScale: 1})
 	rows := func(step string) {
 		t.Helper()
-		got := make([]string, s.Rows())
-		for i := range got {
-			got[i] = s.Item(i)
+		var got []string
+		for _, en := range tr.items {
+			got = append(got, en.item)
 		}
 		if shown := strings.Join(got, " "); shown != step[strings.IndexByte(step, ':')+2:] {
 			t.Fatalf("%s: rows %s", step[:strings.IndexByte(step, ':')], shown)
@@ -408,192 +425,147 @@ func TestOutlineGeneration(t *testing.T) {
 	}
 	rows("at first: a c")
 	// The arrow, the keys and the app open and close items.
-	a, _ := tt.Find("a")
-	tt.ClickAt(a.X-10, a.Y+a.H/2)
+	arrowOf(t, tt, "a", 0)
 	rows("the arrow: a a/1 a/b c")
 	tt.Click("a/b")
 	tt.Key(0, KeyRight)
 	rows("Right: a a/1 a/b a/b/1 c")
-	s.Open.Add("c")
+	open.Add("c")
 	tt.Frame()
-	rows("Open.Add: a a/1 a/b a/b/1 c c/1")
-	s.Open.Remove("a")
+	rows("Add: a a/1 a/b a/b/1 c c/1")
+	open.Delete("a")
 	tt.Frame()
-	rows("Open.Remove: a c c/1")
-	s.Open.Clear()
+	rows("Delete: a c c/1")
+	open.Clear()
 	tt.Frame()
-	rows("Open.Clear: a c")
-	// Another Selection put in Open's place, even one changed as often.
-	var other Selection[string]
-	other.Add("a")
-	s.Open = other
+	rows("Clear: a c")
+	// Another set in its place.
+	other := NewSet("a")
+	expanded.Set(other)
 	tt.Frame()
-	rows("another Open: a a/1 a/b c")
-	s.Open = Selection[string]{}
+	rows("another set: a a/1 a/b c")
+	expanded.Set(NewSet[string]())
 	tt.Frame()
-	rows("an empty Open: a c")
-	// Other roots, or the same slice changed.
-	roots = []string{"c", "d", "a"}
+	rows("an empty set: a c")
+	// Other roots.
+	roots.Set([]string{"c", "d", "a"})
 	tt.Frame()
 	rows("other roots: c d a")
-	roots[1], roots[2] = roots[2], roots[1]
+	roots.Set([]string{"c", "a", "d"})
 	tt.Frame()
-	rows("roots changed in place: c a d")
-	roots = roots[:2]
+	rows("roots reordered: c a d")
+	roots.Set([]string{"c", "a"})
 	tt.Frame()
 	rows("fewer roots: c a")
-	// children changing shows once Generation does.
-	s.Open.Add("c")
+	// What children reads changing.
+	expanded.Peek().Add("c")
 	tt.Frame()
-	tree["c"] = []string{"c/1", "c/2"}
+	m := tree.Peek()
+	m["c"] = []string{"c/1", "c/2"}
+	tree.Set(maps.Clone(m))
 	tt.Frame()
-	rows("children changed, Generation not: c c/1 a")
-	s.Generation++
-	tt.Frame()
-	rows("Generation changed: c c/1 c/2 a")
-	// Back to zero, it walks in every frame.
-	s.Generation = 0
-	tree["c"] = nil
-	tt.Frame()
-	rows("Generation zero: c a")
+	rows("children changed: c c/1 c/2 a")
 }
 
-// A Selection's stamp changes when its keys do, and only then, to a value
-// no other Selection had.
-func TestSelectionStamp(t *testing.T) {
-	var a, b Selection[int]
-	a.Add(1)
-	b.Add(1)
-	if a.stamp == 0 || a.stamp == b.stamp {
-		t.Fatalf("stamps %d and %d", a.stamp, b.stamp)
-	}
-	st := a.stamp
-	a.Add(1)
-	a.Remove(2)
-	b.Clear()
-	b.Clear()
-	if a.stamp != st {
-		t.Error("adding a key there or removing one not there changed the stamp")
-	}
-	for _, change := range []func(){func() { a.Add(2) }, func() { a.Remove(2) }, func() { a.Clear() }} {
-		change()
-		if a.stamp == st {
-			t.Fatal("a change kept the stamp")
-		}
-		st = a.stamp
-	}
-}
-
-// BenchmarkOutlineOpen scrolls an outline of 16,347 folders open, with
-// 392,328 files, a frame at a time: Generation 0 walks them in every
-// frame, and 1 keeps the rows.
-func BenchmarkOutlineOpen(b *testing.B) {
-	for _, generation := range []uint64{0, 1} {
-		b.Run(fmt.Sprintf("Generation=%d", generation), func(b *testing.B) {
-			o := newBigOutline(16347, 24, generation)
-			defer o.tester.rt.close()
-			o.calls = 0
-			dy := float32(60)
-			for b.Loop() {
-				o.tester.Scroll(200, 400, 0, dy)
-				dy = -dy
-			}
-			b.ReportMetric(float64(o.calls)/float64(b.N), "children/frame")
-		})
-	}
-}
-
-// SelectionColor and SelectionTextColor paint the row chosen in place of the accent
-// and AccentText, with the outline's arrow in SelectionTextColor; SelectionColor alone
-// keeps the theme's Text on the row. SelectionColor stays in a window not
-// drawn as active, where the accent fades, and in an outline without the
-// focus, where the accent goes gray and SelectionTextColor with it.
+// The colors of the row chosen: SelectionColor and SelectionTextColor in
+// place of the accent and AccentText, with the tree's arrow in
+// SelectionTextColor; SelectionColor alone keeps the theme's Text on the
+// row. SelectionColor stays in a window not drawn as active, where the
+// accent fades, and in a tree without the focus, where the accent goes
+// gray and SelectionTextColor with it.
 func TestOutlineSelectionColors(t *testing.T) {
-	gray, light := Hex("#3a3a3c"), Hex("#e5e5ea")
+	gray, light := style.Hex("#3a3a3c"), style.Hex("#e5e5ea")
 	for _, tc := range []struct {
 		name        string
-		color, text Color
-		// bg and fg are the row's colors, nil for the theme's accent
-		// and AccentText, or its Text.
-		bg, fg func(t *Theme) Color
+		color, text style.Color
+		// bg and fg are the row's colors, unset for the accent and
+		// AccentText.
+		bg, fg style.Color
 	}{
-		{"by default", Transparent, Transparent, nil, nil},
-		{"SelectionColor", gray, Transparent, func(*Theme) Color { return gray }, func(t *Theme) Color { return t.Text }},
-		{"SelectionColor and SelectionTextColor", gray, light, func(*Theme) Color { return gray }, func(*Theme) Color { return light }},
-		{"SelectionTextColor", Transparent, light, nil, func(*Theme) Color { return light }},
+		{"by default", style.Color{}, style.Color{}, style.Palette.Accent, style.Palette.AccentText},
+		{"SelectionColor", gray, style.Color{}, gray, style.Palette.Text},
+		{"SelectionColor and SelectionTextColor", gray, light, gray, light},
+		{"SelectionTextColor", style.Color{}, light, style.Palette.Accent, light},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sel := 0
-			var s OutlineState[string]
-			s.List.Selected = &sel
-			s.List.SelectionColor, s.List.SelectionTextColor = tc.color, tc.text
-			var th *Theme
-			focus := true
-			tt := coreNewTesterWith(func(c *context) {
-				th = c.theme
-				coreOutline(c, &s, []string{"src", "docs"}, children, func(path string) {
-					coreText(c, baseName(path))
-				}).Grow(1)
-				coreButton(c, "Elsewhere")
-				if focus {
-					focus = false
-					s.List.coreFocus(c)
-				}
-			}, 300, 200, TesterOptions{Dark: true})
-			tt.Frame()
-			check := func(when string, accent Color) {
-				t.Helper()
-				var row *node
-				for _, r := range s.List.frame.rows {
-					if r.i == 0 {
-						row = r.e
+			sel := NewSignal("src")
+			var tr *TreeElement[string, string]
+			tt := NewTester(func() {
+				Current().SetTheme(DarkTheme())
+				Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					tr = Tree([]string{"src", "docs"}, pathKey, outlineKids, func(p string, r TreeRow) { Text(baseName(p)) }).
+						Select(sel).Label("Files")
+					if tc.color.IsSet() {
+						tr.SelectionColor(tc.color)
 					}
-				}
-				if row == nil {
-					t.Fatalf("%s: the row chosen was not built", when)
-				}
-				bg, fg := accent, th.AccentText
-				if tc.bg != nil {
-					bg = tc.bg(th)
-				}
-				if tc.fg != nil {
-					fg = tc.fg(th)
-				}
-				emph := s.List.frame.emphasized()
-				if row.bg != bg || row.ts.color != fg || arrowColor(th, row, emph) != fg {
-					t.Errorf("%s: the row is %v with text %v and its arrow %v; want %v with text and arrow %v", when, row.bg, row.ts.color, arrowColor(th, row, emph), bg, fg)
+					if tc.text.IsSet() {
+						tr.SelectionTextColor(tc.text)
+					}
+					Button("Elsewhere")
+				})
+			}, 300, 200)
+			th := tt.e.theme
+			tt.Focus("Files")
+			row := nodeOfRow(tr.ListElement, 0)
+			check := func(when string, bg, fg style.Color) {
+				t.Helper()
+				st := tt.e.style(row)
+				ink := sbArrowInk(t, tt, row)
+				if st.Background != bg || st.TextColor != fg || !sbNearer(ink, th.Resolve(fg), th.Resolve(style.Palette.TextMuted)) {
+					t.Errorf("%s: the row is %v with text %v and its arrow %v; want %v with text and arrow %v", when, st.Background, st.TextColor, ink, bg, fg)
 				}
 			}
-			check("in an active window", th.Accent)
+			check("in an active window", tc.bg, tc.fg)
 			tt.SetWindowActive(false)
-			tt.Frame()
-			check("in an inactive window", th.inactiveAccent())
+			r := tt.e.windowRect(tt.e.shownBox(row))
+			want := th.Resolve(tc.bg)
+			if !tc.color.IsSet() {
+				want = th.Resolve(th.InactiveAccent)
+			}
+			if got := themePixel(tt, r.X+r.W-4, r.Y+r.H/2); got != want {
+				t.Errorf("in an inactive window: the row paints %v, want %v", got, want)
+			}
 			tt.SetWindowActive(true)
 			tt.Click("Elsewhere")
-			// Without the focus: SelectionColor stays, with SelectionTextColor or the
-			// theme's Text; the accent goes gray, with the text's own color
-			// and a muted arrow, SelectionTextColor or not.
-			var row *node
-			for _, r := range s.List.frame.rows {
-				if r.i == 0 {
-					row = r.e
-				}
-			}
-			emph := s.List.frame.emphasized()
+			// Without the focus: SelectionColor stays, with SelectionTextColor
+			// or the theme's Text; the accent goes gray, with the text's own
+			// color and a muted arrow, SelectionTextColor or not.
+			st := tt.e.style(row)
+			ink := sbArrowInk(t, tt, row)
 			switch {
-			case tc.color != Transparent:
-				fg := th.Text
-				if tc.text != Transparent {
-					fg = tc.text
-				}
-				if !emph || row.bg != tc.color || row.ts.color != fg || arrowColor(th, row, emph) != fg {
-					t.Errorf("without the focus: the row is %v with text %v and its arrow %v; want %v with text and arrow %v", row.bg, row.ts.color, arrowColor(th, row, emph), tc.color, fg)
+			case tc.color.IsSet():
+				if st.Background != tc.color || st.TextColor != tc.fg || !sbNearer(ink, th.Resolve(tc.fg), th.Resolve(style.Palette.TextMuted)) {
+					t.Errorf("without the focus: the row is %v with text %v and its arrow %v; want %v with text and arrow %v", st.Background, st.TextColor, ink, tc.color, tc.fg)
 				}
 			default:
-				if emph || row.bg != th.SurfacePressed || row.ts.set&setColor != 0 || arrowColor(th, row, emph) != th.TextMuted {
-					t.Errorf("without the focus: the row is %v with text %v (set %v) and its arrow %v; want %v, the text's own color and %v", row.bg, row.ts.color, row.ts.set&setColor != 0, arrowColor(th, row, emph), th.SurfacePressed, th.TextMuted)
+				if st.Background != style.Palette.SurfacePressed || st.TextColor.IsSet() || !sbNearer(ink, th.Resolve(style.Palette.TextMuted), th.Resolve(tc.fg)) {
+					t.Errorf("without the focus: the row is %v with text %v and its arrow %v; want the gray, the text's own color and a muted arrow", st.Background, st.TextColor, ink)
 				}
 			}
 		})
+	}
+}
+
+// A leaf cannot expand for assistive technology, an item with children
+// can, and a tree's item expands and collapses without being chosen.
+func TestOutlineExpandsForAssistiveTechnology(t *testing.T) {
+	sel := NewSignal("")
+	open := NewSet[string]()
+	tt := NewTester(func() {
+		Tree([]string{"src", "README.md"}, pathKey, outlineKids, func(p string, r TreeRow) { Text(baseName(p)) }).
+			Expanded(open).Select(sel).RowLabel(baseName)
+	}, 400, 400)
+	tree := accessOn(tt)
+	if n := accessNode(t, tree, RoleTreeItem, "README.md"); n.Actions&platform.ActionExpand != 0 {
+		t.Errorf("a file can expand: %+v", n)
+	}
+	n := accessNode(t, tree, RoleTreeItem, "src")
+	if n.Actions&platform.ActionExpand == 0 {
+		t.Fatalf("src cannot expand: %+v", n)
+	}
+	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: n.ID, Action: platform.AccessExpand})
+	tt.Frame()
+	if !open.PeekHas("src") || sel.Peek() != "" || !tt.HasText("main.go") {
+		t.Fatalf("expanding src: open %v, chose %q", open.PeekHas("src"), sel.Peek())
 	}
 }

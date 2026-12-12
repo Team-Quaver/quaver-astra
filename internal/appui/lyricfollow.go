@@ -3,6 +3,7 @@ package appui
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -36,16 +37,52 @@ const lyricFollowDur = 320 * time.Millisecond
 // 停手 3 秒后再缓动回当前句。每次滚动都会续期，所以计的是「停手后」。
 const lyricFollowPause = 3 * time.Second
 
-// lyricFollowPaused 报告此刻是否正处于用户滚动的静默期。
+// lyricFollowPaused 报告此刻是否正处于「用户自行滚动」后的静默暂停期：
+// 滚轮或拖动滚动条之后的 lyricFollowPause 内，换行不把列表拽走。
+//
+// 指针悬停【不】算暂停：悬停只撤销模糊（见 lyricLineBlur），自动跟随照常
+// 把当前句滚到中心——鼠标放上去可以不糊，但歌词该自己滚还是自己滚，只有
+// 用户真的动手滚了才打断它。
 func (a *App) lyricFollowPaused(now time.Time) bool {
-	return !a.npFollowPause.IsZero() && now.Before(a.npFollowPause)
+	if !a.npFollowPause.IsZero() && now.Before(a.npFollowPause) {
+		return true
+	}
+	return !a.npFollowPauseWall.IsZero() && time.Now().Before(a.npFollowPauseWall)
+}
+
+// lyricHover 是歌词列表的 OnHover：指针进/出歌词区。
+//
+// 悬停只决定模糊——指针停在歌词上时整片不糊（见 lyricLineBlur），方便
+// 阅读；它【不】暂停换行跟随，列表该自动滚到当前句就自动滚。只有用户
+// 自己滚轮 / 拖滚动条才暂停跟随（见 pauseLyricFollow）。移走指针也立即
+// 恢复模糊目标，不再多等一遍静默期：悬停压根没打断跟随，没有要「等回归」
+// 的东西；若用户真滚过，静默期由滚动那一侧自己计着，与悬停无关。
+//
+// 这里【不】重建视图：模糊量是行上的响应式样式，写 npLyricHoverSig 就够。
+// 重建会把指针下面的节点换掉，tooltip 先收再重新计时弹出、悬停底色从零
+// 重新过渡——歌词滚动时行不断从指针下面经过，悬停进出每帧都在发生，整页
+// 重建因此会把 tooltip 与 hover 搅成一片闪烁。
+//
+// 视图重建会换掉悬停节点，旧节点的 OnHover(false) 收不到；这里不靠
+// 「每趟 build 清标记」，而是在列表没建出来的地方显式清（见 lyricColumn），
+// 否则每次重建都会把指针仍在上面的状态清成「已移走」，模糊会错误恢复。
+func (a *App) lyricHover(in bool) {
+	if a.npLyricHover == in {
+		return
+	}
+	a.npLyricHover = in
+	if a.npLyricHoverSig != nil {
+		a.npLyricHoverSig.Set(in)
+	}
 }
 
 // pauseLyricFollow 记下用户刚滚过列表：停掉还在路上的跟随动画，并把恢复
 // 时间推到 now+lyricFollowPause。偏移保持用户滚到的位置，不在这里改。
 func (a *App) pauseLyricFollow(now time.Time) {
 	a.npFollow = lyricFollow{}
+	a.npFollowSettle = false
 	a.npFollowPause = now.Add(lyricFollowPause)
+	a.npFollowPauseWall = time.Now().Add(lyricFollowPause)
 }
 
 // advanceLyricFollow 每帧建视图前推进跟随动画，并记下本趟 build 开始时的
@@ -64,7 +101,8 @@ func (a *App) pauseLyricFollow(now time.Time) {
 // 跟随动画自己推动偏移时不能这样判断：布局会把写进去的值再校正一点，
 // 差值会被误认成用户滚动，动画刚起步就被取消——表现就是当前句越走越
 // 往下、却不回正中。所以 pending/active 或上一帧刚写过偏移时一律不识别。
-func (a *App) advanceLyricFollow(c *ui.Context) {
+func (a *App) advanceLyricFollow() {
+	c := ui.Current()
 	now := c.Now()
 	f := &a.npFollow
 	f.seen = false
@@ -78,11 +116,11 @@ func (a *App) advanceLyricFollow(c *ui.Context) {
 			a.npScrollAbsorb = false
 		}
 	case !own && a.npScrollSeenOK:
-		if d := a.npScroll.Y - a.npScrollSeen; d > 0.5 || d < -0.5 {
+		if d := a.npScroll.Y() - a.npScrollSeen; d > 0.5 || d < -0.5 {
 			a.pauseLyricFollow(now)
 		}
 	}
-	a.npPassOff = a.npScroll.Y
+	a.npPassOff = a.npScroll.Y()
 
 	// 静默期结束：让本次构建重新跟随当前句。期间 lastLyricLine 照常
 	// 更新，所以换行本身不触发动画；这里清成哨兵才会强制跟一次。
@@ -92,32 +130,83 @@ func (a *App) advanceLyricFollow(c *ui.Context) {
 	if !a.npFollowPause.IsZero() {
 		switch {
 		case !now.Before(a.npFollowPause):
+			// Either clock's end releases the pause: clear both, so the wall
+			// copy cannot keep the page paused after the frame clock did.
 			a.npFollowPause = time.Time{}
+			a.npFollowPauseWall = time.Time{}
 			a.npPauseWake = time.Time{}
 			a.lastLyricLine = -2
 			a.npResume = true
 		case a.npPauseWake != a.npFollowPause:
 			a.npPauseWake = a.npFollowPause
-			c.After(time.Until(a.npFollowPause))
+			c.After(a.npFollowPause.Sub(now), a.invalidate)
+		}
+		// 墙钟副本也可能先到（测试的假时钟不走，time.Now 走）。两者任一
+		// 到期都把静默期清干净，避免一半时钟还停在暂停态。
+		if !a.npFollowPause.IsZero() && !time.Now().Before(a.npFollowPauseWall) {
+			a.npFollowPause = time.Time{}
+			a.npFollowPauseWall = time.Time{}
+			a.npPauseWake = time.Time{}
+			a.lastLyricLine = -2
+			a.npResume = true
 		}
 	}
 
 	if !f.active {
-		a.npScrollSeen, a.npScrollSeenOK = a.npScroll.Y, true
+		a.npScrollSeen, a.npScrollSeenOK = a.npScroll.Y(), true
 		return
 	}
-	m := motion{start: f.start, dur: lyricFollowDur, ease: easePage}
-	k, moving := m.at(now)
-	a.npScroll.Y = f.from + (f.to-f.from)*k
-	a.npScrollSeen, a.npScrollSeenOK = a.npScroll.Y, true
-	// 写偏移的这一帧都算「自己滚的」，包括走完的最后一帧：布局可能把
-	// 这次写入再校正一点，下一帧不能把它当成用户滚动。
+	// 动画由 npFollowStep 按帧推进：它只往 npScroll 写偏移，视图不重建。
+	// 重建会把滚动容器换成新节点、几何清零，跟随目标会被反复修正；这里
+	// 只负责在重建（比如封面加载完）之后把帧链续上。
+	a.npFollowArm(c)
+}
+
+// npFollowArm 起一条只写滚动偏移的帧链（同时只跑一条）。
+func (a *App) npFollowArm(c *ui.Context) {
+	if a.npFollowStepping {
+		return
+	}
+	a.npFollowStepping = true
+	c.After(16*time.Millisecond, a.npFollowStep)
+}
+
+// npFollowStep 推进一帧换行跟随：只往持久 ScrollState 写插值偏移，视图不
+// 重建（与 homeScrollStep 同一写法）。走完才重建一次，让记录的行几何与
+// 实际位置对上。
+func (a *App) npFollowStep() {
+	a.npFollowStepping = false
+	f := &a.npFollow
+	c := ui.Current()
+	if a.npFollowSettle {
+		// 落定：布局已经把偏移夹进可滚动范围，行也摆到了目标位置。帧链
+		// 不重建视图，所以「见过的偏移」要在这里对齐到布局后的值——首句/
+		// 末句的目标本来就越界，夹回来的差值不能被当成用户滚动。
+		a.npFollowSettle = false
+		f.active = false
+		a.npScrollSeen, a.npScrollSeenOK = a.npScroll.Y(), true
+		a.npWrote = true
+		if a.npRowRect.H > 0 {
+			a.npRowRect.Y = a.npLyricFocusY(a.npListRect) - a.npRowRect.H/2
+		}
+		a.invalidate()
+		return
+	}
+	if !f.active {
+		return
+	}
+	k, moving := motion{start: f.start, dur: lyricFollowDur, ease: easePage}.at(c.Now())
+	a.npScroll.ScrollTo(0, f.from+(f.to-f.from)*k)
+	// 写偏移的这一帧都算「自己滚的」：布局可能把这次写入再校正一点，下一
+	// 趟 build 不能把它当成用户滚动。
 	a.npWrote = true
 	if moving {
-		c.AnimationFrame()
+		a.npFollowArm(c)
 		return
 	}
-	f.active = false
+	// 再走一帧收尾：等布局把最后一个偏移落下，再对齐记录并重建一次。
+	a.npFollowSettle = true
+	a.npFollowArm(c)
 }
 
 // resetLyricFollowOnSongChange 换曲时把跟随状态清零：上一首的偏移、
@@ -130,15 +219,18 @@ func (a *App) resetLyricFollowOnSongChange(key string) {
 	}
 	a.npSongKey = key
 	a.npFollow = lyricFollow{}
+	a.npFollowSettle = false
 	a.npFollowPause = time.Time{}
+	a.npFollowPauseWall = time.Time{}
 	a.npPauseWake = time.Time{}
 	a.lastLyricLine = -2
-	a.npShown, a.npScroll.Y = 0, 0
+	a.npShown = 0
+	a.npScroll.ScrollTo(0, 0)
 	a.npScrollSeen, a.npScrollSeenOK = 0, true
 	a.npScrollAbsorb, a.npWrote = false, false
 	a.npResume, a.npSnapAt = false, time.Time{}
 	a.npRowLine, a.npRowRect = -1, ui.Rect{}
-	a.npList.ScrollTo(0, ui.Start)
+	a.npList.ScrollTo(0, s.Start)
 }
 
 // followLyricLine 记下「当前句变了」，目标偏移等这一行建出来再算。
@@ -153,7 +245,14 @@ func (a *App) followLyricLine(line int) {
 // 每帧都重算：当前句被强调后行高会变，目标要跟着修正。重算时用的偏移必须
 // 是行几何布局时的那个（见 advanceLyricFollow），否则同一份几何会被不断
 // 当成别的偏移去换算，目标来回跳，歌词就抽。
-func (a *App) followLyricRow(c *ui.Context, row ui.Element, line int) {
+func (a *App) followLyricRow(row ui.Element, line int) {
+	// 这里的偏移/行几何都是一次快照；若这些读被外层 Dynamic 订阅，
+	// 每帧布局写回的 ScrollState 会再把整页重建一遍。
+	ui.Untrack(func() struct{} { a.followLyricRowAt(row, line); return struct{}{} })
+}
+
+func (a *App) followLyricRowAt(row ui.Element, line int) {
+	c := ui.Current()
 	f := &a.npFollow
 	if f.line != line || !(f.pending || f.active) {
 		return
@@ -161,11 +260,10 @@ func (a *App) followLyricRow(c *ui.Context, row ui.Element, line int) {
 	if f.pending {
 		f.seen = true
 	}
-	a.npResume = false // 当前句建出来了：走正常缓动，不需要淡入兜底
 	rr, lr := row.LayoutBounds(), a.npListRect
 	if rr.H <= 0 || lr.H <= 0 {
-		c.AnimationFrame()
-		return // 这一行上一帧还不在视图里，交给瞬间跳转兜底
+		// 这一行还没布局：等它的 Effect 在布局后重试。
+		return
 	}
 	// 行几何换了，说明中间又布局过：这一份几何对应的偏移就是本趟开始时
 	// 的那个。几何没变时沿用上次记下的偏移，它们仍然是同一份。
@@ -186,24 +284,34 @@ func (a *App) followLyricRow(c *ui.Context, row ui.Element, line int) {
 		if to < 0 {
 			to = 0
 		}
-		if max := a.npScroll.MaxY; to > max {
+		// MaxY 是上一帧布局写回的：视图刚建出来的那一帧它还是 0，
+		// 此时按 0 夹会把目标直接夹成 0，跟随就永远不动。未知时不夹，
+		// 交给布局自己夹回可滚动范围。
+		if max := a.npScroll.MaxY(); max > 0 && to > max {
 			to = max
 		}
 	}
 	if f.pending {
 		f.pending = false
 		f.active = true
-		f.from = a.npScroll.Y
+		f.from = a.npScroll.Y()
 		f.to = to
 		f.start = c.Now()
-		c.AnimationFrame()
+		// 动画期间偏移是我们自己写的，且布局会把它夹来夹去：关掉「见过
+		// 的偏移」比对，用户滚动由 OnScroll / 拖动滚动条的回调认出。
+		a.npScrollSeenOK = false
+		// 静默期结束、用户已经滚得很远时，跟着动画走回去会像被硬拽：
+		// 让这一跳淡入，而不是把整页歌词瞬间换掉。
+		if a.npResume {
+			a.npResume, a.npSnapAt = false, c.Now()
+		}
+		// 下一帧由我们自己排：帧链只写偏移、不重建视图，不排就没人推进
+		// 这条动画（换行后的歌词会停在起点）。
+		a.npFollowArm(c)
 		return
 	}
-	// 行与列表的 LayoutBounds 每趟都随滚动轻微变化，float32 相加的舍入让
-	// 重算出的目标在同一份几何上差个万分之几像素。逐帧照抄就是目标每帧
-	// 抖一下，正好是用户看到的歌词抽搐。只有行高/视口变化这类真正的修正
-	// 才更新目标，舍入噪声直接忽略。
-	if d := to - f.to; d > 0.01 || d < -0.01 {
-		f.to = to
-	}
+	// 动画已经在跑：只更新这一行的几何（测试与模糊判断要读它），不要
+	// 再用「本趟的偏移」去重算目标。每趟 build 时 npPassOff 与布局真正
+	// 使用的偏移可能差一次动画步进，重算会把目标一步步推回 0。
+	a.npRowLine, a.npRowRect = line, rr
 }

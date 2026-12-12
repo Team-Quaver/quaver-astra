@@ -3,72 +3,132 @@
 package ui
 
 import (
+	"fmt"
+
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/surface"
 )
 
-// TestAutomationTreeKeys reads the keys of elements as plugins/automation
-// does: Element.Key's, and Context.Key's for widgets that take theirs
-// before they are made.
-func TestAutomationTreeKeys(t *testing.T) {
-	name, agree := "Ada", false
-	tt := NewTester(func(c *Context) {
-		Column(c).Fill().Children(func() {
-			Button(c, "Add").Key("add")
-			c.Key("name")
-			TextInput(c, &name)
-			c.Key(7)
-			Checkbox(c, &agree, "Agree")
-			Button(c, "Plain")
+// automationFixture is a view with what plugins/automation drives: a
+// keyed button, keyed rows, a text input, a slider and a checkbox.
+func automationFixture() (view func(), count *Signal[int], name *Signal[string], level *Signal[float64], dark *Signal[bool]) {
+	count, name, level, dark = NewSignal(0), NewSignal(""), NewSignal(0.5), NewSignal(false)
+	items := NewSignalFunc([]string{"one", "two"}, nil)
+	view = func() {
+		Column().Children(func() {
+			Button("Add").Key("add").OnClick(func() { count.Update(func(n int) int { return n + 1 }) })
+			For(items, func(s string) string { return s }, func(s string) {
+				Row().Children(func() { Button("Row " + s) })
+			})
+			TextInput(name).Label("Name")
+			Slider(level, 0, 1).Label("Level")
+			Checkbox(dark, "Dark mode")
 		})
-	}, 400, 300)
-	tt.Frame()
-	tree, keys := automated{&windowHost{rt: tt.rt}}.AutomationTree()
-	want := map[platform.AccessRole]any{platform.RoleButton: "add", platform.RoleTextField: "name", platform.RoleCheckBox: 7}
-	seen := 0
+	}
+	return
+}
+
+// TestAutomationKeys: the keys an app gives elements, and those of the
+// rows of a For, name elements assistive technology sees.
+func TestAutomationKeys(t *testing.T) {
+	view, _, _, _, _ := automationFixture()
+	tt := NewTester(view, 400, 300)
+	tree := tt.Access()
+	keys := tt.e.automationKeys(tree)
+	byKey := map[any]string{}
 	for _, n := range tree.Nodes {
-		k, ok := keys[n.ID]
-		switch {
-		case n.Role == platform.RoleButton && n.Label == "Plain":
-			if ok {
-				t.Errorf("a button without a key has %v", k)
-			}
-		case want[n.Role] != nil:
-			seen++
-			if k != want[n.Role] {
-				t.Errorf("%v %q: key %v, want %v", n.Role, n.Label, k, want[n.Role])
-			}
+		if k, ok := keys[n.ID]; ok {
+			byKey[k] = n.Label
 		}
 	}
-	if seen != len(want) {
-		t.Errorf("found %d of the keyed elements in %+v", seen, tree.Nodes)
+	for k, label := range map[any]string{"add": "Add", "one": "Row one", "two": "Row two"} {
+		if byKey[k] != label {
+			t.Errorf("key %v names %q, not %q (keys %v)", k, byKey[k], label, byKey)
+		}
 	}
 }
 
+// TestAutomationActions: plugins/automation's actions, which come as
+// assistive technology's, press, type into, step and check elements.
+func TestAutomationActions(t *testing.T) {
+	view, count, name, level, dark := automationFixture()
+	tt := NewTester(view, 400, 300)
+	id := func(label string) uint64 {
+		for _, n := range tt.Access().Nodes {
+			if n.Label == label {
+				return n.ID
+			}
+		}
+		t.Fatalf("no element %q", label)
+		return 0
+	}
+	act := func(label string, a platform.AccessActionKind, text string, from, to int) {
+		tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: id(label), Action: a, Text: text, From: from, To: to})
+	}
+	act("Add", platform.AccessPress, "", 0, 0)
+	act("Add", platform.AccessPress, "", 0, 0)
+	if count.Peek() != 2 {
+		t.Errorf("two presses counted %d", count.Peek())
+	}
+	act("Name", platform.AccessSetValue, "Ada", 0, 0)
+	if name.Peek() != "Ada" || !tt.Focused("Name") {
+		t.Errorf("set to Ada, the input holds %q, focused %v", name.Peek(), tt.Focused("Name"))
+	}
+	act("Name", platform.AccessSelectText, "", 1, 3)
+	act("Name", platform.AccessInsertText, "l", 0, 0)
+	if name.Peek() != "Al" {
+		t.Errorf("da replaced by l: %q", name.Peek())
+	}
+	act("Name", platform.AccessSetValue, "Grace", 0, 0)
+	if name.Peek() != "Grace" {
+		t.Errorf("set again: %q", name.Peek())
+	}
+	before := level.Peek()
+	act("Level", platform.AccessIncrement, "", 0, 0)
+	if level.Peek() <= before {
+		t.Errorf("incremented, the slider went from %v to %v", before, level.Peek())
+	}
+	act("Level", platform.AccessDecrement, "", 0, 0)
+	if level.Peek() != before {
+		t.Errorf("decremented, the slider is at %v, not %v", level.Peek(), before)
+	}
+	act("Dark mode", platform.AccessPress, "", 0, 0)
+	if !dark.Peek() || !tt.Checked("Dark mode") {
+		t.Error("pressed, the checkbox is not checked")
+	}
+	act("Add", platform.AccessFocus, "", 0, 0)
+	if !tt.Focused("Add") {
+		t.Error("focus did not move to Add")
+	}
+}
+
+// automatedSurface is a surface of a size that tells whether any of it
+// shows and draws what it is given nowhere.
+type automatedSurface struct{ occludableSurface }
+
+func (s *automatedSurface) Size() (float64, float64, float64)   { return 200, 100, 1 }
+func (s *automatedSurface) PresentPixels([]byte, int, int, int) {}
+
 // TestAutomationSettlesOutOfSight presses a button of a window out of
 // sight whose surface draws no frame, as macOS's of a hidden window or
-// behind the locked screen: the view takes the press once Settle builds
-// the frame waiting, which then reads as pending no more, and the tree
-// shows the outcome. In a window that shows, Settle leaves the frame to
-// the surface.
+// behind the locked screen: the frame the press asks for, which Settle
+// builds, then reads as pending no more, and the tree shows the outcome.
+// Settling again builds nothing.
 func TestAutomationSettlesOutOfSight(t *testing.T) {
 	t.Setenv("MYGO_GPU", "0")
-	s := &occludedSurface{}
+	s := &automatedSurface{}
 	h := &windowHost{conn: &surface.Conn{Surface: s, Post: func(f func()) { f() }}}
-	count, builds := 0, 0
-	h.rt = newRuntime(func(c *context) {
-		builds++
-		coreColumn(c).Children(func() {
-			coreTextf(c, "Count: %d", count)
-			if coreButton(c, "Add").Clicked() {
-				count++
-			}
+	h.e = newEngine(h)
+	count, builds := NewSignal(0), 0
+	h.view = func() {
+		Column().Children(func() {
+			Text(func() string { builds++; return fmt.Sprintf("Count: %d", count.Get()) })
+			Button("Add").OnClick(func() { count.Update(func(n int) int { return n + 1 }) })
 		})
-	}, h)
+	}
 	a := automated{h}
-	frame := func() { h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame}) }
 	find := func(label string) uint64 {
 		tree, _ := a.AutomationTree()
 		for _, n := range tree.Nodes {
@@ -78,20 +138,20 @@ func TestAutomationSettlesOutOfSight(t *testing.T) {
 		}
 		return 0
 	}
-	frame()
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
 	add := find("Add")
-	if add == 0 {
-		t.Fatal("no button")
+	if add == 0 || !h.shown {
+		t.Fatalf("no button, or the window never showed (%v)", h.shown)
 	}
 
 	s.occluded = true
 	h.event(platform.SurfaceEvent{Kind: platform.AccessAction, ID: add, Action: platform.AccessPress})
-	if !a.FramePending() || count != 0 {
-		t.Fatalf("after the press: pending %v, count %d", a.FramePending(), count)
+	if !a.FramePending() {
+		t.Fatal("no frame pending after the press")
 	}
 	a.Settle()
-	if count != 1 || a.FramePending() || find("Count: 1") == 0 {
-		t.Fatalf("settled: count %d, pending %v", count, a.FramePending())
+	if count.Peek() != 1 || a.FramePending() || find("Count: 1") == 0 {
+		t.Fatalf("settled: count %d, pending %v", count.Peek(), a.FramePending())
 	}
 	built := builds
 	a.Settle()
@@ -99,15 +159,15 @@ func TestAutomationSettlesOutOfSight(t *testing.T) {
 		t.Errorf("settling again built %d more", builds-built)
 	}
 
-	// A window that shows draws its frames as the surface asks for them.
+	// A window that shows waits for the surface to draw what it built.
 	s.occluded = false
 	h.event(platform.SurfaceEvent{Kind: platform.AccessAction, ID: add, Action: platform.AccessPress})
 	a.Settle()
-	if count != 1 || !a.FramePending() {
-		t.Fatalf("a press in a window that shows, settled: count %d, pending %v", count, a.FramePending())
+	if count.Peek() != 2 || !a.FramePending() {
+		t.Fatalf("a press in a window that shows, settled: count %d, pending %v", count.Peek(), a.FramePending())
 	}
-	frame()
-	if count != 2 || a.FramePending() {
-		t.Errorf("after its frame: count %d, pending %v", count, a.FramePending())
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
+	if a.FramePending() || find("Count: 2") == 0 {
+		t.Errorf("after its frame: pending %v", a.FramePending())
 	}
 }

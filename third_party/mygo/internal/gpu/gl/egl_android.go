@@ -53,6 +53,21 @@ func loadEGL() error {
 		}
 		purego.RegisterFunc(f, sym)
 	}
+	if sym, err := purego.Dlsym(lib, "eglGetCurrentContext"); err == nil && sym != 0 {
+		eglGetCurrentContext = func() uintptr { r, _, _ := purego.SyscallN(sym); return r }
+	}
+	if sym, err := purego.Dlsym(lib, "eglSwapBuffers"); err == nil && sym != 0 {
+		eglSwapBuffers = func(display, surface uintptr) uint32 {
+			r, _, _ := purego.SyscallN(sym, display, surface)
+			return uint32(r)
+		}
+	}
+	if sym, err := purego.Dlsym(lib, "eglMakeCurrent"); err == nil && sym != 0 {
+		eglMakeCurrent = func(display, draw, read, context uintptr) uint32 {
+			r, _, _ := purego.SyscallN(sym, display, draw, read, context)
+			return uint32(r)
+		}
+	}
 	return nil
 }
 

@@ -31,8 +31,9 @@ type diffModel struct {
 	// them, as typing after the final newline adds that line.
 	eol bool
 	// job compares the whole texts off the main thread, nil when none
-	// does: until it is done there are no hunks, and the texts are the
-	// buffers' as they are now.
+	// does: until it is done the texts are the buffers' as they are now,
+	// and the hunks the last ones, moved through the edits since (carry),
+	// of the versions oldVer and newVer.
 	job *diffJob
 }
 
@@ -76,7 +77,7 @@ func (d *diffModel) set(old, new *Buffer, eol bool) {
 }
 
 // comparing reports whether the texts are being compared off the main
-// thread, there being no hunks until they are.
+// thread, the hunks being the last ones, moved, until they are.
 func (d *diffModel) comparing() bool { return d.job != nil }
 
 // update compares the texts again where they changed, and reports
@@ -101,9 +102,20 @@ func (d *diffModel) update() bool {
 			return true
 		}
 		if !j.done.Load() {
-			// The texts show as they are, without changes, until then.
-			d.oldText, d.newText = oldText, newText
-			return false
+			// The texts show as they are, with the last hunks moved
+			// through their edits, until then.
+			if newVer == d.newVer {
+				return false
+			}
+			if len(d.hunks) == 0 {
+				d.oldText, d.newText, d.newVer = oldText, newText, newVer
+				return false
+			}
+			d.hunks = d.carry(oldText, newText, oldVer, newVer)
+			d.oldText, d.newText, d.newVer = oldText, newText, newVer
+			d.version++
+			d.words = nil
+			return true
 		}
 		// The hunks of the versions compared, which the edits of the new
 		// text since move and compare again around them, as any edit.
@@ -150,6 +162,10 @@ func (d *diffModel) update() bool {
 		dirtyFrom, dirtyTo = min(dirtyFrom, a), max(dirtyTo, b)
 	}
 	touched := make([]bool, len(d.hunks))
+	// The hunks before, which a comparison of the whole texts moves while
+	// it runs (carry).
+	prev, prevVer := d.hunks, d.newVer
+	d.hunks = slices.Clone(d.hunks)
 	for _, cs := range changes {
 		for _, c := range cs {
 			// The lines the change replaced, where the changes before it
@@ -187,27 +203,37 @@ func (d *diffModel) update() bool {
 	if dirtyFrom < 0 {
 		return took
 	}
-	d.redo(dirtyFrom, dirtyTo, touched)
+	if !d.redo(dirtyFrom, dirtyTo, touched) {
+		d.hunks, d.newVer = prev, prevVer
+		d.full(oldText, newText, oldVer, newVer)
+	}
 	return true
 }
 
 // full compares the whole texts: on the main thread when they are small,
 // or while no window shows the buffers, as for an app's Hunks with no
 // view; otherwise on a goroutine, whose hunks update takes once done,
-// which draws the windows showing the buffers again. Until then there
-// are no hunks, and its result is dropped if the old text changes, or
-// set is given other buffers, before.
+// which draws the windows showing the buffers again. Until then the
+// hunks are the last ones, moved through the edits since, as a text read
+// again keeps the folds and annotations of its lines that did not
+// change; its result is dropped if the old text changes, or set is given
+// other buffers, before.
 func (d *diffModel) full(oldText, newText rope.Text, oldVer, newVer uint64) {
+	small := oldText.LineCount()+newText.LineCount() <= diffSyncLines && oldText.Len()+newText.Len() <= diffSyncBytes
+	sync := small || !d.old.watched() && !d.new.watched()
+	var kept []diff.Hunk
+	if !sync {
+		kept = d.carry(oldText, newText, oldVer, newVer)
+	}
 	d.oldText, d.newText, d.oldVer, d.newVer = oldText, newText, oldVer, newVer
 	d.version++
 	d.words = nil
 	d.job = nil
-	small := oldText.LineCount()+newText.LineCount() <= diffSyncLines && oldText.Len()+newText.Len() <= diffSyncBytes
-	if small || !d.old.watched() && !d.new.watched() {
+	if sync {
 		d.hunks = d.compare(oldText, newText)
 		return
 	}
-	d.hunks = nil
+	d.hunks = kept
 	j := &diffJob{oldText: oldText, newText: newText, oldVer: oldVer, newVer: newVer}
 	d.job = j
 	cmp := diffModel{eol: d.eol}
@@ -218,6 +244,132 @@ func (d *diffModel) full(oldText, newText rope.Text, oldVer, newVer uint64) {
 		old.invalidate()
 		new.invalidate()
 	})
+}
+
+// carry returns the hunks moved from the versions d.oldVer and d.newVer
+// of the texts to oldText and newText, of the versions oldVer and
+// newVer: the lines an edit touched join a hunk with the hunks they
+// meet, paired with the lines across from them. It returns none when a
+// buffer's log no longer reaches back to the hunks' version, or when the
+// hunks moved do not pair the texts' lines.
+func (d *diffModel) carry(oldText, newText rope.Text, oldVer, newVer uint64) []diff.Hunk {
+	if len(d.hunks) == 0 {
+		return nil
+	}
+	hs := slices.Clone(d.hunks)
+	for _, side := range []struct {
+		b         *Buffer
+		since, to uint64
+		old       bool
+	}{{d.new, d.newVer, newVer, false}, {d.old, d.oldVer, oldVer, true}} {
+		changes, ver, ok := side.b.changesSince(side.since)
+		if !ok || ver != side.to {
+			return nil
+		}
+		if side.old {
+			swapSides(hs)
+		}
+		for _, cs := range changes {
+			for _, c := range cs {
+				// The lines the change replaced and those it put there, where
+				// the changes before it in its version left them.
+				end := 1
+				if c.keepsEndLine {
+					end = 0
+				}
+				hs = moveHunks(hs, c.newLine, c.newLine+c.oldEndLine-c.oldLine+end, c.newEndLine+end)
+			}
+		}
+		if side.old {
+			swapSides(hs)
+		}
+	}
+	// An edit of the last line reaches the line after a final newline,
+	// which is compared only without line feeds.
+	nOld, nNew := d.comparedLines(oldText), d.comparedLines(newText)
+	out := hs[:0]
+	for _, h := range hs {
+		h.A0, h.A1, h.B0, h.B1 = min(h.A0, nOld), min(h.A1, nOld), min(h.B0, nNew), min(h.B1, nNew)
+		if h.A0 != h.A1 || h.B0 != h.B1 {
+			out = append(out, h)
+		}
+	}
+	if !pairsLines(out, nOld, nNew) {
+		return nil
+	}
+	return out
+}
+
+// swapSides swaps the old and new lines of hunks.
+func swapSides(hs []diff.Hunk) {
+	for i, h := range hs {
+		hs[i] = diff.Hunk{A0: h.B0, A1: h.B1, B0: h.A0, B1: h.A1}
+	}
+}
+
+// moveHunks returns hunks moved past an edit of the new text that put
+// lines lo to end, exclusive, where lines lo to hi were: the hunks after
+// it move with it, and the lines it touched make one hunk with those
+// they meet, of the old lines across from them.
+func moveHunks(hs []diff.Hunk, lo, hi, end int) []diff.Hunk {
+	// The hunks the edit meets, i0 to i1.
+	i0 := 0
+	for i0 < len(hs) && hs[i0].B1 < lo {
+		i0++
+	}
+	i1 := i0
+	for i1 < len(hs) && hs[i1].B0 <= hi {
+		i1++
+	}
+	// How far the old lines across an unchanged new line are from it,
+	// after hunk i (before the first when -1).
+	offset := func(i int) int {
+		if i < 0 {
+			return 0
+		}
+		return hs[i].A1 - hs[i].B1
+	}
+	h := diff.Hunk{A0: lo + offset(i0-1), B0: lo, A1: hi + offset(i1-1), B1: hi}
+	if i0 < i1 {
+		if f := hs[i0]; f.B0 <= lo {
+			h.A0, h.B0 = f.A0, f.B0
+		}
+		if l := hs[i1-1]; l.B1 >= hi {
+			h.A1, h.B1 = l.A1, l.B1
+		}
+	}
+	h.B1 += end - hi
+	out := append(slices.Clone(hs[:i0]), h)
+	if h.A0 == h.A1 && h.B0 == h.B1 {
+		out = out[:i0]
+	}
+	for _, x := range hs[i1:] {
+		x.B0, x.B1 = x.B0+end-hi, x.B1+end-hi
+		out = append(out, x)
+	}
+	return out
+}
+
+// comparedLines returns how many lines of r compare reads.
+func (d *diffModel) comparedLines(r rope.Text) int {
+	if r.Len() == 0 {
+		return 0
+	}
+	return d.count(r)
+}
+
+// pairsLines reports whether hunks pair texts of nOld and nNew lines:
+// in order, within the texts, with as many unchanged lines across from
+// each other between and around them.
+func pairsLines(hs []diff.Hunk, nOld, nNew int) bool {
+	pa, pb := 0, 0
+	for _, h := range hs {
+		if h.A0 < pa || h.B0 < pb || h.A1 < h.A0 || h.B1 < h.B0 || h.A0-pa != h.B0-pb {
+			return false
+		}
+		pa, pb = h.A1, h.B1
+	}
+	return pa <= nOld && pb <= nNew && nOld-pa == nNew-pb
 }
 
 // startDiff runs a comparison off the main thread; tests run it when
@@ -279,8 +431,9 @@ func (d *diffModel) sameLine(r rope.Text, a, b int) bool {
 // redo compares again the new lines from to to, inclusive, with a few
 // unchanged lines around them and the hunks they touch: the range grows
 // until no hunk crosses its edges, so that the lines before and after it
-// pair up in both texts.
-func (d *diffModel) redo(from, to int, touched []bool) {
+// pair up in both texts. It reports false, changing nothing, when the
+// whole texts are to be compared instead.
+func (d *diffModel) redo(from, to int, touched []bool) bool {
 	nNew := d.count(d.newText)
 	nOld := d.count(d.oldText)
 	newFrom := max(0, from-diffPad)
@@ -306,8 +459,7 @@ func (d *diffModel) redo(from, to int, touched []bool) {
 		}
 	}
 	if newTo-newFrom > diffMaxRegion {
-		d.full(d.oldText, d.newText, d.oldVer, d.newVer)
-		return
+		return false
 	}
 	// The hunks before and after the range stay; those in it go.
 	var before, after []diff.Hunk
@@ -328,8 +480,7 @@ func (d *diffModel) redo(from, to int, touched []bool) {
 	oldFrom := newFrom + beforeDelta
 	oldTo := nOld - (nNew - newTo) - afterDelta
 	if oldFrom < 0 || oldTo < oldFrom || oldTo > nOld {
-		d.full(d.oldText, d.newText, d.oldVer, d.newVer)
-		return
+		return false
 	}
 	a := d.lines(d.oldText, oldFrom, oldTo)
 	b := d.lines(d.newText, newFrom, newTo)
@@ -373,6 +524,7 @@ func (d *diffModel) redo(from, to int, touched []bool) {
 	d.hunks = pairLastLines(d.oldText, d.newText, mergeHunks(hunks))
 	d.version++
 	d.words = nil
+	return true
 }
 
 // pairLastLines pairs the empty line after the new text's final newline

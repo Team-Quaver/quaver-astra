@@ -1,10 +1,6 @@
 package richtext
 
-import (
-	"strings"
-
-	"github.com/egoist/mygo/ui"
-)
+import "strings"
 
 // FormatState is whether a format holds for a selection: all of it, none,
 // or some of it, as a toolbar's button shows it.
@@ -35,7 +31,8 @@ type Formatting struct {
 // Formatting returns the formats of the selection.
 func (d *Document) Formatting() Formatting {
 	d.lock()
-	defer d.mu.Unlock()
+	d.track()
+	defer d.unlock()
 	return d.formatting()
 }
 
@@ -100,7 +97,7 @@ func (d *Document) formatting() Formatting {
 // undo, or the typing attributes at a caret.
 func (d *Document) Format(fn func(a *Attributes)) {
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	d.format(fn)
 }
 
@@ -122,7 +119,7 @@ func (d *Document) format(fn func(a *Attributes)) {
 // off.
 func (d *Document) toggle(state func(f Formatting) FormatState, set func(a *Attributes, on bool)) {
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	on := state(d.formatting()) != FormatOn
 	d.format(func(a *Attributes) { set(a, on) })
 }
@@ -180,7 +177,7 @@ func (t Text) linkRange(i int) (int, int) {
 // inserts url, linked to itself.
 func (d *Document) SetLink(url string) {
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	a, z := d.span()
 	if a == z {
 		la, lz := d.text.linkRange(a)
@@ -209,7 +206,7 @@ func (d *Document) SetLink(url string) {
 // as one step of undo.
 func (d *Document) FormatParagraphs(fn func(p *ParagraphStyle)) {
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	d.formatParagraphs(fn)
 }
 
@@ -247,7 +244,7 @@ func (d *Document) SetHeading(level int) {
 // takes them out of it when all of them are.
 func (d *Document) ToggleList(kind ListKind) {
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	off := d.paragraphsAll(func(p ParagraphStyle) bool { return p.List == kind })
 	d.formatParagraphs(func(p *ParagraphStyle) {
 		if off {
@@ -265,7 +262,7 @@ func (d *Document) ToggleList(kind ListKind) {
 // or a block of code, or not when all of them are.
 func (d *Document) ToggleQuote() {
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	off := d.paragraphsAll(func(p ParagraphStyle) bool { return p.Quote })
 	d.formatParagraphs(func(p *ParagraphStyle) {
 		if off || !p.Quote {
@@ -277,7 +274,7 @@ func (d *Document) ToggleQuote() {
 
 func (d *Document) ToggleCodeBlock() {
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	off := d.paragraphsAll(func(p ParagraphStyle) bool { return p.CodeBlock })
 	d.formatParagraphs(func(p *ParagraphStyle) {
 		p.CodeBlock = !off
@@ -297,14 +294,14 @@ func (d *Document) Indent(levels int) {
 }
 
 // SetAlign aligns the lines of the paragraphs selected.
-func (d *Document) SetAlign(a ui.Align) {
+func (d *Document) SetAlign(a Alignment) {
 	d.FormatParagraphs(func(p *ParagraphStyle) { p.Align = a })
 }
 
 // ToggleChecked checks the task holding rune i, or unchecks it.
 func (d *Document) ToggleChecked(i int) {
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	anchor, caret, typing := d.anchor, d.caret, d.typing
 	d.edit(false, func(e *Edit) {
 		e.FormatParagraphs(i, i, func(p *ParagraphStyle) {
@@ -321,7 +318,7 @@ func (d *Document) ToggleChecked(i int) {
 func (d *Document) InsertText(s string) {
 	s = normalizeNewlines(s)
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	a, z := d.span()
 	attrs := d.typingAttributes()
 	d.edit(false, func(e *Edit) {
@@ -335,7 +332,7 @@ func (d *Document) InsertText(s string) {
 // Insert replaces the selection with text, as a paste does.
 func (d *Document) Insert(text Text) {
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	a, z := d.span()
 	d.edit(false, func(e *Edit) {
 		e.Replace(a, z, text)
@@ -346,7 +343,7 @@ func (d *Document) Insert(text Text) {
 // InsertAttachment replaces the selection with an attachment.
 func (d *Document) InsertAttachment(a *Attachment) {
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	s, z := d.span()
 	attrs := d.typingAttributes().extending()
 	attrs.Attachment = a

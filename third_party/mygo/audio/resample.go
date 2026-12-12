@@ -6,16 +6,16 @@ import (
 )
 
 // A voice that plays more than one source frame an output frame, a sound
-// of more than 48 kHz or one sped up, would fold what it has above the
-// output's Nyquist frequency, 24 kHz, back below it: a spline does not
+// of more than the output's rate or one sped up, would fold what it has
+// above the output's Nyquist frequency back below it: a spline does not
 // remove it. Such a voice interpolates with a windowed sinc instead, a
 // low-pass at the output's rate: a Kaiser window over sincReach output
-// frames either side, flat to 20 kHz, -6 dB at 22 kHz and at least 80 dB
-// down from 24 kHz. In source frames, the kernel is as much wider as the
-// source is faster, and its cutoff as much lower.
+// frames either side, flat to 20 kHz and 80 dB down from 24 kHz at 48
+// kHz, the same shape at any rate. In source frames, the kernel is as
+// much wider as the source is faster, and its cutoff as much lower.
 const (
 	sincReach  = 32                   // output frames either side
-	sincCutoff = 22000.0 / sampleRate // of the output's rate
+	sincCutoff = 22000.0 / sampleRate // of the output's rate, as a fraction
 	sincBeta   = 7.857                // the Kaiser window's: 80 dB
 	sincRes    = 256                  // entries of sincTable an output frame
 	// The kernels a voice keeps for the phases between two source frames
@@ -27,7 +27,7 @@ const (
 	// kernel up to 8 source frames an output frame. Faster, the window
 	// narrows to these, which widens the band from what it passes to what
 	// it stops as much, and the cutoff comes down for that band to end at
-	// 24 kHz still, as far as half of it.
+	// half the output's rate still, as far as half of it.
 	maxReach = 256
 	// The frames a voice keeps around where it is: enough for the kernel
 	// to grow to maxReach while it holds frames as far ahead.

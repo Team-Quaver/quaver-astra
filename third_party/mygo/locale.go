@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/internal/i18nlink"
 	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/internal/platform"
 )
@@ -71,7 +72,7 @@ var locales localeState
 // LC_MESSAGES, LANG), in a browser navigator.languages. The language the
 // app chose (SetLocale) never changes them.
 func (a *Application) PreferredLanguages() []string {
-	return slices.Clone(a.shownLocale().preferred)
+	return slices.Clone(a.localeNow().preferred)
 }
 
 // SetLanguages sets the languages the app is written in, its own
@@ -85,6 +86,10 @@ func (a *Application) SetLanguages(tags ...string) {
 		if i18n.Normalize(t) == "" {
 			panic("mygo: SetLanguages: " + strings.TrimSpace(t) + " is not a language tag")
 		}
+	}
+	if len(tags) > 1 {
+		// Its language may change: native UI follows it (App.Locale).
+		i18nlink.Translated.Store(true)
 	}
 	locales.mu.Lock()
 	locales.languages = slices.Clone(tags)
@@ -121,9 +126,23 @@ func appLanguages(set []string) []string {
 // The app's own texts, MyGo's controls and menus, the text engine and the
 // pages (mygo.locale) all show it.
 //
+// A binding of native UI (package ui) that reads it, as a memo or effect
+// does, runs again as it changes, as one saying a catalog's messages
+// does (i18n.Locale).
+//
 // Before MyGo 0.5 it was the user's preferred language whatever the app
 // is written in; PreferredLanguages reports those now.
 func (a *Application) Locale() string {
+	i18nlink.LocaleReads.Add(1)
+	if s := locales.shown.Load(); s != nil {
+		return s.locale
+	}
+	if !isMainThread() && !a.isRunning() {
+		// No loop runs yet to work it out on the main thread, as in an
+		// app's tests or a goroutine started before Run: waiting for one
+		// would wait forever.
+		return localeBeforeRun()
+	}
 	return a.shownLocale().locale
 }
 
@@ -232,7 +251,7 @@ func (a *Application) OnLocaleChanged(fn func(locale string)) (off func()) {
 // app runs (OnRegionChanged); Linux reads the environment (LC_TIME,
 // LC_ALL, LANG) once.
 func (a *Application) Region() Region {
-	return a.shownLocale().region
+	return a.localeNow().region
 }
 
 // OnRegionChanged calls fn on the main thread with the user's regional
@@ -254,16 +273,48 @@ func currentLocale() string {
 	if s := locales.shown.Load(); s != nil {
 		return s.locale
 	}
-	App.mu.Lock()
-	running := App.running
-	App.mu.Unlock()
-	if running || isMainThread() {
+	if App.isRunning() || isMainThread() {
 		return App.Locale()
 	}
+	return localeBeforeRun()
+}
+
+// localeBeforeRun is the language the app shows before Run, off the main
+// thread: the one MYGO_LOCALE chooses, else the app's own.
+func localeBeforeRun() string {
 	locales.mu.Lock()
 	langs := appLanguages(locales.languages)
 	locales.mu.Unlock()
 	return resolveLocale(i18n.Normalize(os.Getenv("MYGO_LOCALE")), nil, langs)
+}
+
+// localeNow returns what the app shows, as shownLocale does, but off the
+// main thread before Run, where no loop runs yet to work it out on and
+// waiting for one would wait forever (as in an app's tests or a goroutine
+// started before Run), the user's languages and formats as the system
+// says them now, and the language of localeBeforeRun. The backends read
+// those from any thread, before Init.
+func (a *Application) localeNow() *shownLocale {
+	if s := locales.shown.Load(); s != nil {
+		return s
+	}
+	if isMainThread() || a.isRunning() {
+		return a.shownLocale()
+	}
+	ctl := backend().App()
+	preferred := normalizeTags(ctl.PreferredLanguages())
+	return &shownLocale{
+		locale:    localeBeforeRun(),
+		preferred: preferred,
+		region:    regionOf(ctl.Region(), preferred),
+	}
+}
+
+// isRunning reports whether Run has started the app's loop.
+func (a *Application) isRunning() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.running
 }
 
 // shownLocale returns what the app shows, working it out on the main

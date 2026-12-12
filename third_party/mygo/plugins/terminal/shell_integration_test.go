@@ -59,6 +59,52 @@ func TestShellIntegrationPreservesAlternateScreen(t *testing.T) {
 	}
 }
 
+func TestShellIntegrationConnRestoresMouse(t *testing.T) {
+	loadLib(t)
+	conn := newPipe()
+	term, err := New(Options{Conn: conn, ShellIntegration: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	mouseTracking := func() bool {
+		term.mu.Lock()
+		defer term.mu.Unlock()
+		return term.term.MouseTracking()
+	}
+
+	const mouseOn = "\x1b[?1003h\x1b[?1006h"
+	term.Feed([]byte(mouseOn + "\x1b]133;A\a"))
+	if !mouseTracking() {
+		t.Fatal("the first prompt cleared mouse reporting")
+	}
+
+	term.Feed([]byte("\x1b]133;C\a" + mouseOn + "\x1b]133;D;130\a\x1b]13"))
+	if !mouseTracking() {
+		t.Fatal("mouse reporting stopped before the prompt")
+	}
+	term.Feed([]byte("3;A\x1b\\$ "))
+	if mouseTracking() {
+		t.Fatal("mouse reporting stayed on after the command returned")
+	}
+
+	// The shell can set its own modes in the output after the prompt mark.
+	term.Feed([]byte("\x1b]133;C\a" + mouseOn + "\x1b]133;A\a" + mouseOn))
+	if !mouseTracking() {
+		t.Fatal("the shell's prompt modes were cleared")
+	}
+
+	// A prompt inside a full-screen program does not return the outer PTY.
+	term.Feed([]byte("\x1b]133;C\a\x1b[?1049h" + mouseOn + "\x1b]133;A\a"))
+	if !mouseTracking() {
+		t.Fatal("a prompt inside the alternate screen cleared mouse reporting")
+	}
+	term.Feed([]byte("\x1b[?1049l\x1b]133;A\a"))
+	if mouseTracking() {
+		t.Fatal("mouse reporting stayed on after returning to the main screen")
+	}
+}
+
 func TestShellIntegrationOtherShells(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("runs sleep")
@@ -133,34 +179,34 @@ func TestShellIntegrationUserStartup(t *testing.T) {
 func TestShellIntegrationPromptTracker(t *testing.T) {
 	var p promptTracker
 	for _, part := range []string{"\x1b]13", "3;A;redraw=1\x1b", "\\prompt\x1b]133;B\a"} {
-		p.feed([]byte(part))
+		p.feed([]byte(part), nil)
 	}
 	if !p.atPrompt {
 		t.Fatal("fragmented prompt was missed")
 	}
 	for _, data := range []string{"\x1b]2;title\a", "\x1b]133;Command\a", "\x1bP\x1b]133;C\a\x1b\\"} {
-		p.feed([]byte(data))
+		p.feed([]byte(data), nil)
 		if !p.atPrompt {
 			t.Fatalf("unrelated or opaque control data changed prompt state: %q", data)
 		}
 	}
-	p.feed([]byte("\x1b]133;C\a"))
+	p.feed([]byte("\x1b]133;C\a"), nil)
 	if p.atPrompt {
 		t.Fatal("command output was marked as a prompt")
 	}
-	p.feed([]byte("\x1b]133;A;" + strings.Repeat("x", 1024) + "\a"))
+	p.feed([]byte("\x1b]133;A;"+strings.Repeat("x", 1024)+"\a"), nil)
 	if p.atPrompt || len(p.body) > 64 {
 		t.Fatal("oversized OSC was retained or accepted")
 	}
-	p.feed([]byte("\x1b]133;A\x18ignored\a"))
+	p.feed([]byte("\x1b]133;A\x18ignored\a"), nil)
 	if p.atPrompt {
 		t.Fatal("canceled OSC was accepted")
 	}
-	p.feed([]byte("\x1b]133;A\a\x1bc"))
+	p.feed([]byte("\x1b]133;A\a\x1bc"), nil)
 	if p.atPrompt {
 		t.Fatal("terminal reset retained prompt state")
 	}
-	p.feed([]byte("\x1b]133;N\a"))
+	p.feed([]byte("\x1b]133;N\a"), nil)
 	if !p.atPrompt {
 		t.Fatal("a new command's prompt was missed")
 	}

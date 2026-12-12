@@ -6,7 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Team-Quaver/quaver-astra/internal/conf"
 	"github.com/Team-Quaver/quaver-astra/internal/player"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 // TestPlayerBarProgressSpansWholeBar 是「整个控制条即进度条」的回归保护：
@@ -57,10 +61,20 @@ func TestQualityLabelDefaultsToAuto(t *testing.T) {
 	}
 }
 
+// closeNPBar 收起正在播放页并等开合动画落定：页面打开时播放条左侧是
+// 页面动作排，歌曲信息区的右键菜单要在常驻形态下测。
+func closeNPBar(t *testing.T, app *App, tester *ui.Tester) {
+	t.Helper()
+	app.npOpen.Set(false)
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+}
+
 // TestPlayerBarTrackMenuStructure 钉住播放条歌曲信息区的右键菜单：
 // 跳转歌手（多歌手用子菜单）/ 跳转专辑 / 同名搜索，顺序固定。
 func TestPlayerBarTrackMenuStructure(t *testing.T) {
-	_, _, tester := npMenuApp(t, "")
+	app, _, tester := npMenuApp(t, "")
+	closeNPBar(t, app, tester)
 	if err := tester.RightClick("正在播放"); err != nil {
 		t.Fatalf("右键播放条歌曲信息区失败：%v", err)
 	}
@@ -75,6 +89,7 @@ func TestPlayerBarTrackMenuStructure(t *testing.T) {
 // （它是盖在内容区上的常驻浮层，只换路由仍会盖住目标页）。
 func TestPlayerBarTrackMenuJumps(t *testing.T) {
 	app, _, tester := npMenuApp(t, "")
+	closeNPBar(t, app, tester)
 	seedSinger(app)
 	app.singers["s2"] = &singerState{loaded: true, name: "方文山"}
 	seedAlbum(app)
@@ -93,11 +108,12 @@ func TestPlayerBarTrackMenuJumps(t *testing.T) {
 	if got := app.Router.Query("name"); got != "方文山" {
 		t.Errorf("跳转歌手 name = %q，期望 方文山", got)
 	}
-	if app.npOpen {
+	if app.npOpen.Get() {
 		t.Error("跳转前应收起正在播放页")
 	}
 
 	reopenNP(t, app, tester)
+	closeNPBar(t, app, tester)
 	if err := tester.RightClick("正在播放"); err != nil {
 		t.Fatalf("右键播放条歌曲信息区失败：%v", err)
 	}
@@ -110,6 +126,7 @@ func TestPlayerBarTrackMenuJumps(t *testing.T) {
 	}
 
 	reopenNP(t, app, tester)
+	closeNPBar(t, app, tester)
 	if err := tester.RightClick("正在播放"); err != nil {
 		t.Fatalf("右键播放条歌曲信息区失败：%v", err)
 	}
@@ -128,6 +145,7 @@ func TestPlayerBarTrackMenuJumps(t *testing.T) {
 // TestPlayerBarTrackMenuSingleSinger 单歌手时直接给菜单项，不套子菜单。
 func TestPlayerBarTrackMenuSingleSinger(t *testing.T) {
 	app, p, tester := npMenuApp(t, "")
+	closeNPBar(t, app, tester)
 	seedSinger(app)
 	p.PlayList([]player.Song{{
 		Mid: "m1", Name: "晴天", Artists: "周杰伦", Album: "叶惠美",
@@ -170,20 +188,20 @@ func TestPlayerBarDragPastWindowEdges(t *testing.T) {
 	}
 	y := r.Y + r.H/2
 
-	tester.Press(r.X+r.W*0.30, y)
-	tester.Move(r.X-60, y)
-	tester.Release(r.X-60, y)
+	tester.PressButton(ui.Point{X: r.X + r.W*0.30, Y: y}, 0, 1)
+	tester.MoveTo(ui.Point{X: r.X - 60, Y: y})
+	tester.ReleaseButton(ui.Point{X: r.X - 60, Y: y}, 0)
 	tester.Frame()
-	if app.seekDragging {
+	if app.seekDragging.Load() {
 		t.Fatal("拖出左边界后 seek 没有结束")
 	}
 	if app.seekFrac != 0 {
 		t.Fatalf("拖出左边界 seek fraction = %v，期望 0", app.seekFrac)
 	}
 
-	tester.Press(r.X+r.W*0.70, y)
-	tester.Move(r.X+r.W+60, y)
-	tester.Release(r.X+r.W+60, y)
+	tester.PressButton(ui.Point{X: r.X + r.W*0.70, Y: y}, 0, 1)
+	tester.MoveTo(ui.Point{X: r.X + r.W + 60, Y: y})
+	tester.ReleaseButton(ui.Point{X: r.X + r.W + 60, Y: y}, 0)
 	tester.Frame()
 	if app.seekFrac != 1 {
 		t.Fatalf("拖出右边界 seek fraction = %v，期望 1", app.seekFrac)
@@ -206,25 +224,25 @@ func TestPlayerBarCanDragToZero(t *testing.T) {
 	y := r.Y + r.H/2
 	// Start in the empty part of the centre column, then drag left across
 	// the cover, the favourite button and the transport controls.
-	tester.Press(r.X+r.W*0.30, y)
+	tester.PressButton(ui.Point{X: r.X + r.W*0.30, Y: y}, 0, 1)
 	tester.Frame()
-	tester.Move(r.X+2, y)
+	tester.MoveTo(ui.Point{X: r.X + 2, Y: y})
 	tester.Frame()
-	tester.Release(r.X+2, y)
+	tester.ReleaseButton(ui.Point{X: r.X + 2, Y: y}, 0)
 	tester.Frame()
 
-	if app.seekDragging {
+	if app.seekDragging.Load() {
 		t.Fatal("seek drag did not finish")
 	}
 	if app.seekFrac != 0 {
 		t.Fatalf("seek fraction = %v, want exact 0", app.seekFrac)
 	}
 
-	tester.Press(r.X+r.W*0.70, y)
+	tester.PressButton(ui.Point{X: r.X + r.W*0.70, Y: y}, 0, 1)
 	tester.Frame()
-	tester.Move(r.X+r.W-2, y)
+	tester.MoveTo(ui.Point{X: r.X + r.W - 2, Y: y})
 	tester.Frame()
-	tester.Release(r.X+r.W-2, y)
+	tester.ReleaseButton(ui.Point{X: r.X + r.W - 2, Y: y}, 0)
 	tester.Frame()
 	if app.seekFrac != 1 {
 		t.Fatalf("seek fraction at right edge = %v, want exact 1", app.seekFrac)
@@ -255,7 +273,8 @@ func TestPlayerBarControlsStillWork(t *testing.T) {
 func TestPlayerBarProgressFillUsesFullHeight(t *testing.T) {
 	app, tester := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
 	tester.Advance(450 * time.Millisecond)
-	app.seekDragging, app.seekFrac = true, 0.5
+	app.seekDragging.Store(true)
+	app.seekFrac = 0.5
 	tester.Frame()
 	r, ok := tester.Find("播放进度")
 	if !ok {
@@ -269,5 +288,61 @@ func TestPlayerBarProgressFillUsesFullHeight(t *testing.T) {
 	empty := at(img, int(r.X+r.W-80), int(r.Y+4))
 	if absDiff(int(filled.R), int(empty.R))+absDiff(int(filled.G), int(empty.G))+absDiff(int(filled.B), int(empty.B)) < 15 {
 		t.Fatalf("progress fill not visible across bar height: filled=%v empty=%v", filled, empty)
+	}
+}
+
+// TestVolumePopoverFollowsPlayerVolume：音量浮窗打开时对齐播放器真实
+// 音量；外部（静音/快捷键/系统媒体中心）改动后，百分比文本跟着信号更新，
+// 而不是停在打开时的旧值。
+func TestVolumePopoverFollowsPlayerVolume(t *testing.T) {
+	app, tester := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
+	tester.Advance(450 * time.Millisecond)
+	app.PL.SetVolume(0.42)
+
+	if err := tester.Click("音量"); err != nil {
+		t.Fatalf("点不到音量按钮：%v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("42%") {
+		t.Fatalf("打开音量浮窗后应显示 42%%；当前文本：%v", tester.Texts())
+	}
+
+	app.PL.SetVolume(0.7)
+	app.onTick()
+	tester.Frame()
+	if !tester.HasText("70%") {
+		t.Fatalf("播放器音量变化后浮窗应显示 70%%；当前文本：%v", tester.Texts())
+	}
+}
+
+// TestPlayerBarBackgroundFollowsPureThemes 钉住纯白/纯黑（OLED）模式的
+// 播放条底色：整窗纯色时不能还露出默认的暖纸或近黑色带。
+func TestPlayerBarBackgroundFollowsPureThemes(t *testing.T) {
+	cases := []struct {
+		name        string
+		dark        bool
+		light       string
+		darkVariant string
+		want        style.Color
+	}{
+		{"纯白", false, lightPaletteWhite, "", palWhite.card},
+		{"纯黑 OLED", true, "", darkPaletteOLED, palOLED.card},
+		{"默认浅色", false, "", "", style.Hex("#fbf8f1")},
+		{"默认深色", true, "", "", style.Hex("#171c18")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app := &App{Conf: conf.Open(t.TempDir())}
+			if tc.light != "" {
+				app.Conf.Set(lightPaletteKey, tc.light)
+			}
+			if tc.darkVariant != "" {
+				app.Conf.Set(darkPaletteKey, tc.darkVariant)
+			}
+			got := app.barBg(&ui.Theme{Dark: tc.dark})
+			if got != tc.want {
+				t.Errorf("播放条底色 = %v，期望 %v", got, tc.want)
+			}
+		})
 	}
 }

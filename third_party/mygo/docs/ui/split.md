@@ -2,116 +2,103 @@
 
 <!-- preview split 270 -->
 
-`ui.Split` lays out two panes side by side, with a divider between them that
-the user drags to resize them, or moves with the arrows once it has the
-keyboard focus: a `*float32` is the width of the first, which the divider
-keeps 40 DIPs from either edge. When the window leaves less room than
-that, the first pane gives way so the second keeps its 40 DIPs, and the
-first takes its size back when there is room again; the `*float32` keeps
-the size the user chose. `Changed` reports a move.
+`ui.Split` lays out two panes side by side, with a divider between them
+that the user drags to resize or moves with the arrow keys once it has
+the keyboard focus. Its `*ui.Signal[float32]` holds the width of the
+first pane in DIPs, which the divider keeps at least 40 DIPs from either
+edge. When the container shrinks past that, the first pane gives way so
+the second keeps its 40 DIPs, and the first takes its saved width back
+when there is room again.
 
 ```go
-ui.Split(c, &app.sidebarWidth, func() { app.files(c) }, func() { app.editor(c) }).Fill()
+sidebarWidth := ui.NewSignal[float32](220)
+
+ui.Split(sidebarWidth, filesPane, editorPane).Style(s.Width(s.Fill), s.Height(s.Fill))
 ```
 
-`ui.SplitVertical` puts the first above the second, the `*float32` its
-height:
+`ui.SplitVertical` puts the first pane above the second, with the signal
+holding the first pane's height:
 
 ```go
-ui.SplitVertical(c, &app.consoleHeight, func() { app.editor(c) }, func() { app.console(c) }).Grow(1)
+editorHeight := ui.NewSignal[float32](300)
+
+ui.SplitVertical(editorHeight, editorPane, consolePane).Style(s.Grow(1))
 ```
 
 `ui.SplitPercent` and `ui.SplitVerticalPercent` take the percentage of
-the room the first pane takes instead, from 0 to 100: both panes then grow
-and shrink with the window, in proportion, as a results panel under an
-editor does.
+the room the first pane takes instead, from 0 to 100, so both panes grow
+and shrink in proportion with the window:
 
 ```go
-ui.SplitVerticalPercent(c, &app.editorPercent, func() { app.editor(c) }, func() { app.results(c) }).Grow(1)
+editorPercent := ui.NewSignal[float32](70)
+
+ui.SplitVerticalPercent(editorPercent, editorPane, resultsPane).Style(s.Grow(1))
 ```
 
-`SplitSecond` makes the `*float32` the size of the second pane instead, for
-a panel at the end of the window that keeps its size while the first pane
-takes the rest of the room: a chat's list of members on the right, an
-inspector, or a terminal under an editor. The second pane is on the right
-of `Split` (on the left right to left) and at the bottom of
-`SplitVertical`. The divider moves as before, the arrows the way they
-point, 40 DIPs from either edge; when the window shrinks, the first pane
-gives way down to its 40 DIPs, then the second, which takes its size back
-when there is room again. Of the percent variants, the percentage is the
-second pane's, and `SplitReset` puts the second pane at its value.
+## Options
 
-```go
-ui.Split(c, &app.membersWidth, func() { app.chat(c) }, func() { app.members(c) }).SplitSecond().Fill()
-ui.SplitVertical(c, &app.terminalHeight, func() { app.editor(c) }, func() { app.terminal(c) }).SplitSecond().Grow(1)
-```
+All four constructors return a `*ui.SplitElement` (which embeds
+`ui.Element`, so `Style` and other element methods apply directly) with
+methods to configure how the panes share space:
 
-Keep the size in the app's state, and save it to restore the layout when
-the app starts again. The pointer shows a resize cursor over the divider.
+- `Second()` makes the signal measure the second pane instead of the
+  first, for a panel at the end of a window (such as a members list on
+  the right or a terminal below an editor) that keeps its size while the
+  first pane takes the rest. For percent splits, the percentage is the
+  second pane's, and `Reset` resets the second pane.
 
-`SplitReset` makes a double click on the divider put the first pane back at
-the size the app chooses, in the split's own unit: DIPs for `Split` and
-`SplitVertical`, a percentage for the percent variants. A split without it
-keeps its size on a double click. The size is kept even when the window is
-too small to show it, so the pane takes it back when there is room again,
-as a press on the divider does.
+  ```go
+  ui.Split(membersWidth, chatPane, membersPane).Second().Style(s.Width(s.Fill), s.Height(s.Fill))
+  ui.SplitVertical(terminalHeight, editorPane, terminalPane).Second().Style(s.Grow(1))
+  ```
 
-```go
-ui.Split(c, &app.sidebarWidth, func() { app.files(c) }, func() { app.editor(c) }).SplitReset(220).Fill()
-```
+- `Reset(v)` makes a double click on the divider set the measured pane
+  back to `v`, in the split's own unit (DIPs, or a percentage for
+  percent splits). Without `Reset`, double-clicking leaves the size
+  alone.
 
-`SplitGap` spaces the two panes apart by a number of DIPs without drawing
-the 1 DIP line between them, as two cards side by side or panes that draw
-their own edges: `SplitGap(0)` puts them flush with no line, and a
-positive gap leaves that room between them, where the resize handle sits.
+  ```go
+  ui.Split(sidebarWidth, filesPane, editorPane).Reset(220).Style(s.Width(s.Fill), s.Height(s.Fill))
+  ```
 
-```go
-ui.Split(c, &app.sidebarWidth, func() { app.files(c) }, func() { app.editor(c) }).SplitGap(8).Fill()
-```
+- `Gap(v)` spaces the two panes apart by `v` DIPs without drawing the
+  resting 1 DIP divider line (a centered line shows only while hovered
+  or dragged). `Gap(0)` puts the panes flush with no line.
+
+  ```go
+  ui.Split(sidebarWidth, filesPane, editorPane).Gap(8).Style(s.Width(s.Fill), s.Height(s.Fill))
+  ```
+
+Keep the size signal in your app's state and save it to restore the
+layout on the next launch. The pointer shows a resize cursor over the
+divider, and Left/Right (or Up/Down) move it in 10 DIP steps while it
+has the focus.
 
 ## Limits
 
-`SplitLimits` gives each pane a minimum and a maximum size, in DIPs for
-all four kinds of split (the width side by side, the height one above the
-other). A zero field sets no limit, and a minimum under the 40 DIPs every
-pane keeps changes nothing. The divider stops where a pane would leave its
-limits, as it stops 40 DIPs from either edge: dragged past one, it waits
-there until the pointer comes back over it, and the arrows go no further.
-As the window changes, both panes stay within their limits: the pane
-`*size` measures takes the room the other can't, at its maximum, and gives
-way to the other's minimum. The limits name the panes by place, first and
-second, also with `SplitSecond`. A three-column window keeps its chat
-column at least 360 DIPs wide and its side panel between 280 and 480:
+`Limits` takes a `ui.SplitLimits` giving each pane a minimum and maximum
+size in DIPs, for all four split kinds. Zero fields set no limit, and a
+minimum below the built-in 40 DIP minimum changes nothing. Limits always
+name the panes by position (`FirstMin`/`FirstMax`,
+`SecondMin`/`SecondMax`), even with `Second()`.
 
 ```go
-ui.Split(c, &app.listWidth, func() { app.list(c) }, func() {
-	ui.Split(c, &app.chatWidth, func() { app.chat(c) }, func() { app.panel(c) }).SplitLimits(ui.SplitLimits{
+ui.Split(listWidth, listPane, func() {
+	ui.Split(chatWidth, chatPane, panelPane).Limits(ui.SplitLimits{
 		FirstMin: 360, SecondMin: 280, SecondMax: 480,
-	}).Fill()
-}).SplitLimits(ui.SplitLimits{SecondMin: 360 + 1 + 280}).Fill()
+	}).Style(s.Width(s.Fill), s.Height(s.Fill))
+}).Limits(ui.SplitLimits{SecondMin: 360 + 1 + 280}).Style(s.Width(s.Fill), s.Height(s.Fill))
 ```
 
-The outer split's second pane holds the inner split, so its minimum is the
-inner one's two minimums and its divider.
-
-Where the limits can't all hold, or don't fill the room:
-
-- a pane's minimum wins over its maximum;
-- when the room is smaller than both minimums together, both panes keep
-  them, and the second overflows the end of the split, where the window
-  cuts it: give the window a minimum size (`WindowOptions.MinWidth`) that
-  holds them;
-- when the room is larger than both maximums together, both panes keep
-  them, and the rest of the room, after the second, stays empty.
-
-A size outside the limits is kept, and shows within them, until the user
-moves the divider; `SplitReset`'s size is put within them too. As with
-`SplitReset`, the input applies the limits of the build before, and the
-layout those of the build that sets them.
+The outer split's second pane holds the inner split, so its minimum is
+the sum of the inner minimums plus its 1 DIP divider. Where limits
+conflict, a pane's minimum wins over its maximum; when the container is
+smaller than both minimums together, give the window a minimum size
+(`WindowOptions.MinWidth`) that holds them.
 
 ## Accessibility
 
-Assistive technology sees the divider as a splitter named "Divider",
-which takes the focus and moves with the arrows. Its value is where it
-is from the start of the split, also with `SplitSecond`, so that raising
-it moves it toward the end.
+Assistive technology sees the divider as a splitter (`RoleSplitter`)
+named `"Divider"`, which takes focus and moves with the arrow keys. Its
+value is its position from the start of the split, even with `Second()`,
+so increasing it moves it toward the end.

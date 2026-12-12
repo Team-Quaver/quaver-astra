@@ -1,6 +1,6 @@
 {
   "name": "@egoist/mygo-cli-darwin-arm64",
-  "version": "0.11.1",
+  "version": "1.0.0-beta.12",
   "description": "The macOS arm64 binary of mygo-cli",
   "repository": {
     "type": "git",

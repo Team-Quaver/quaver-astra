@@ -60,6 +60,78 @@ func TestImagePixelsMatchSampling(t *testing.T) {
 	}
 }
 
+// A source rect extending past the left or top of the image (or clear
+// of it) draws edge-clamped, as the GPU samplers do; it must not panic.
+func TestImageSourceOutsideImage(t *testing.T) {
+	img := imagePixelsFixture(16, 16)
+	for name, src := range map[string]scene.Rect{
+		"left partial": {X: -10, W: 20, H: 16},
+		"top partial":  {Y: -10, W: 16, H: 20},
+		"disjoint":     {X: 1000, Y: 1000, W: 4, H: 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &scene.Scene{Width: 20, Height: 20, Clear: scene.Color{R: 255, A: 255}, Ops: []scene.Op{
+				{Kind: scene.OpImage, Rect: scene.Rect{W: 20, H: 20}, Src: src, Image: img},
+			}}
+			dst := NewImage(20, 20)
+			Render(dst, s) // must not panic
+			if name == "disjoint" {
+				texel := img.Pix[4*(15*16+15) : 4*(15*16+15)+4]
+				want := []byte{texel[2], texel[1], texel[0], texel[3]} // dst is BGRA
+				got := dst.Pix[4*(10*20+10) : 4*(10*20+10)+4]
+				if !bytes.Equal(got, want) {
+					t.Errorf("a disjoint source drew %v at the centre, want the edge texel %v smeared", got, want)
+				}
+			}
+		})
+	}
+	// The transformed fast path (linearImage) clamps its source range
+	// the same way: it draws what the general sampler draws for the
+	// same op shifted by the transform.
+	t.Run("transformed matches general", func(t *testing.T) {
+		src := scene.Rect{X: -10, W: 20, H: 16}
+		s := &scene.Scene{Width: 32, Height: 32, Ops: []scene.Op{
+			{Kind: scene.OpImage, Rect: scene.Rect{X: 2, Y: 2, W: 20, H: 20},
+				Src: src, Image: img, Transform: scene.Translation(1.5, 0.5)},
+		}}
+		got, want := NewImage(32, 32), NewImage(32, 32)
+		Render(got, s)
+		s.Ops[0].Transform = scene.Affine{}
+		s.Ops[0].Rect = scene.Rect{X: 3.5, Y: 2.5, W: 20, H: 20}
+		Render(want, s)
+		if !bytes.Equal(got.Pix, want.Pix) {
+			t.Errorf("the transformed image differs from the general sampler")
+		}
+	})
+	// A blurred image re-enters the sampler with its source rect.
+	t.Run("blurred left partial", func(t *testing.T) {
+		s := &scene.Scene{Width: 20, Height: 20, Ops: []scene.Op{
+			{Kind: scene.OpImage, Rect: scene.Rect{W: 20, H: 20}, Src: scene.Rect{X: -10, W: 20, H: 16}, Image: img, Blur: 2},
+		}}
+		dst := NewImage(20, 20)
+		Render(dst, s) // must not panic
+		if dst.Pix[4*(10*20+10)+3] == 0 {
+			t.Errorf("a blurred left-partial source drew nothing")
+		}
+	})
+}
+
+// An NV12 image whose chroma plane is short samples nothing rather
+// than reading past the plane.
+func TestSampleNV12TruncatedPlane(t *testing.T) {
+	img := &scene.Image{W: 4, H: 4}
+	surf := &scene.Surface{
+		Format: scene.SurfaceNV12,
+		Planes: [2]scene.Plane{
+			{Pix: make([]byte, 16), Stride: 4},
+			{Pix: []byte{128, 128}, Stride: 4},
+		},
+	}
+	if c := sampleNV12(img, surf, 2, 2, scene.Rect{W: 4, H: 4}); c != [4]float32{} {
+		t.Errorf("a truncated NV12 plane sampled %v, want nothing", c)
+	}
+}
+
 func TestImagePixelsRejectsFilteredCases(t *testing.T) {
 	img := imagePixelsFixture(23, 17)
 	base := scene.Op{Kind: scene.OpImage, Image: img, Rect: scene.Rect{W: 20, H: 12}, Src: scene.Rect{W: 20, H: 12}}

@@ -423,7 +423,7 @@ func publishSwift(p nativePackage, l *nativelib.Library, targets []string, host,
 	}
 	packed := filepath.Join(out, l.Name+"-packing.tar.gz")
 	defer os.Remove(packed)
-	if err := tarDir(packed, append([]string{b.dylib}, b.frameworks...)); err != nil {
+	if err := tarDir(packed, append(append([]string{b.dylib}, b.frameworks...), b.resources...)); err != nil {
 		return "", err
 	}
 	sum, err := fetch.FileSHA256(packed)

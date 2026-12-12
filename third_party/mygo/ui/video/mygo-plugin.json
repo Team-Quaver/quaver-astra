@@ -1,0 +1,14 @@
+{
+  "linux": {
+    "depends": {
+      "deb": ["gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good"],
+      "rpm": ["gstreamer1-plugins-base", "gstreamer1-plugins-good"],
+      "arch": ["gst-plugins-base", "gst-plugins-good"]
+    },
+    "recommends": {
+      "deb": ["gstreamer1.0-libav", "gstreamer1.0-plugins-bad"],
+      "rpm": ["gstreamer1-plugin-libav", "gstreamer1-plugins-bad-free"],
+      "arch": ["gst-libav: h.264 and aac", "gst-plugins-bad: mpeg-ts, hls and av1"]
+    }
+  }
+}

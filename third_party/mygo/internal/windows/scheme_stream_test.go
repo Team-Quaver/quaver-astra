@@ -8,10 +8,10 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
-	"time"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/schemestream"
+	"github.com/egoist/mygo/internal/wait"
 )
 
 func comInit(t *testing.T) {
@@ -59,7 +59,7 @@ func TestBodyStreamRead(t *testing.T) {
 	<-full // WebView2 gets the stream once the handler filled the pipe
 	s := newBodyStream(pipe, int64(len(want)), func() { canceled.Store(true) })
 	got := readStream(s) // reads until S_FALSE
-	if err := <-wrote; err != nil {
+	if err := wait.For(t, "the handler's writes", wrote); err != nil {
 		t.Fatalf("the handler's writes: %v", err)
 	}
 	if !bytes.Equal(got, want) {
@@ -160,13 +160,8 @@ func TestBodyStreamReleaseStopsHandler(t *testing.T) {
 		t.Fatalf("Read = %#x, %d bytes", hr, n)
 	}
 	release(s)
-	select {
-	case err := <-wrote:
-		if !errors.Is(err, schemestream.ErrReleased) {
-			t.Errorf("the handler's write after the release: %v, want ErrReleased", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the handler still waits after the stream was released")
+	if err := wait.For(t, "the handler's write to end after the stream was released", wrote); !errors.Is(err, schemestream.ErrReleased) {
+		t.Errorf("the handler's write after the release: %v, want ErrReleased", err)
 	}
 	if !canceled.Load() {
 		t.Error("the release did not cancel the context")
@@ -205,11 +200,14 @@ func TestBodyStreamUIThreadRead(t *testing.T) {
 	defer release(s)
 	buf := make([]byte, 10)
 	var n uint32
-	start := time.Now()
-	hr := comCall(s, 3, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&n)))
-	if d := time.Since(start); d > uiReadWait+2*time.Second {
-		t.Errorf("Read on the UI thread waited %v", d)
-	}
+	// The Read gives up after uiReadWait; one that waited for the
+	// handler forever fails wait's guard. No bound on its duration: a
+	// loaded runner fires the timer late.
+	done := make(chan uintptr, 1)
+	go func() {
+		done <- comCall(s, 3, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&n)))
+	}()
+	hr := wait.For(t, "the Read on the UI thread to give up", done)
 	if !failed(hr) || n != 0 {
 		t.Errorf("Read on the UI thread with nothing written = %#x, %d bytes; want a failure", hr, n)
 	}

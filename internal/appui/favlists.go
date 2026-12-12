@@ -3,6 +3,7 @@ package appui
 import (
 	"github.com/Team-Quaver/quaver-astra/internal/backend"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,60 +24,60 @@ type favListsState struct {
 	page        int
 }
 
-func (a *App) favListsView(c *ui.Context) {
+func (a *App) favListsView() {
+	a.initSignals()
 	st := &a.favLists
 	a.ensureFavLists(st)
-	t := c.Theme()
 
-	a.pageEnter(c, ui.Scroll(c).Fill().Padding(20, 24, 28, 24).Gap(18)).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-			ui.Text(c, "收藏的歌单").FontSize(fz(24)).FontWeight(800)
+	a.pageEnter(ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20, 24, 28, 24), s.Gap(18))).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+			ui.Text("收藏的歌单").Style(s.FontSize(fz(24)), s.FontWeight(800))
 			if st.total > 0 {
-				ui.Textf(c, "%d 个", st.total).FontSize(fz(13)).TextColor(t.TextMuted)
+				ui.Textf("%d 个", st.total).Style(s.FontSize(fz(13)), s.TextColor(s.Palette.TextMuted))
 			}
-			ui.Spacer(c)
-			plainBtn(c, "刷新", func() {
+			ui.Spacer()
+			plainBtn("刷新", func() {
 				st.loaded, st.loading, st.page = false, false, 0
 				st.lists = nil
 			})
 		})
 
 		if !a.PL.LoggedIn() {
-			ui.Column(c).FillWidth().Center().Gap(10).Padding(48).Children(func() {
-				ui.Text(c, "登录后查看你收藏的歌单").FontSize(fz(13)).TextColor(t.TextMuted)
-				plainBtn(c, "去登录", func() { a.Router.Push("/login") })
+			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Padding(48)).Children(func() {
+				ui.Text("登录后查看你收藏的歌单").Style(s.FontSize(fz(13)), s.TextColor(s.Palette.TextMuted))
+				plainBtn("去登录", func() { a.Router.Push("/login") })
 			})
 			return
 		}
 		if st.err != "" {
-			ui.Text(c, st.err).FontSize(fz(13)).TextColor(t.TextMuted)
+			ui.Text(st.err).Style(s.FontSize(fz(13)), s.TextColor(s.Palette.TextMuted))
 			return
 		}
 		if len(st.lists) == 0 {
 			if st.loading {
-				ui.Column(c).FillWidth().Center().Padding(48).Children(func() { ui.Spinner(c) })
+				ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(48)).Children(func() { ui.Spinner() })
 			} else {
-				ui.Column(c).FillWidth().Center().Gap(8).Padding(48).Children(func() {
-					ui.Icon(c, Icons["star"]).FontSize(fz(40)).TextColor(t.TextMuted).AlignSelf(ui.Center)
-					ui.Text(c, "还没有收藏任何歌单").FontSize(fz(13)).TextColor(t.TextMuted)
+				ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Padding(48)).Children(func() {
+					ui.Icon(Icons["star"]).Style(s.FontSize(fz(40)), s.TextColor(s.Palette.TextMuted), s.AlignSelf(s.Center))
+					ui.Text("还没有收藏任何歌单").Style(s.FontSize(fz(13)), s.TextColor(s.Palette.TextMuted))
 				})
 			}
 			return
 		}
 
-		a.playlistGrid(c, st.lists, func(m *ui.Menu, pl backend.SonglistSummary) {
-			if m.Item("取消收藏").Chosen() {
+		a.playlistGrid(st.lists, func(m *ui.Menu, pl backend.SonglistSummary) {
+			m.Item("取消收藏").OnClick(func() {
 				a.unfavPlaylist(st, pl)
-			}
+			})
 		})
 
 		if st.loadingMore {
-			ui.Row(c).FillWidth().Center().Padding(14).Children(func() { ui.Spinner(c) })
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(14)).Children(func() { ui.Spinner() })
 			return
 		}
 		if st.hasMore {
-			ui.Row(c).FillWidth().Center().Padding(10, 0, 2, 0).Children(func() {
-				plainBtn(c, "加载更多", func() { a.loadMoreFavLists(st) })
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(10, 0, 2, 0)).Children(func() {
+				plainBtn("加载更多", func() { a.loadMoreFavLists(st) })
 			})
 		}
 	})

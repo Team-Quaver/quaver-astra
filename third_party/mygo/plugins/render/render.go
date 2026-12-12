@@ -6,16 +6,18 @@
 //
 //	comp := render.Composition{
 //		Width: 1920, Height: 1080, FPS: 30, Frames: 90,
-//		View: func(c *ui.Context, f render.Frame) {
-//			ui.Text(c, "Hello").FontSize(96).
-//				Opacity(float32(f.Interpolate([]float64{0, 20}, []float64{0, 1})))
+//		View: func(f render.Frame) {
+//			ui.Text("Hello").Style(s.Dynamic(func() s.Attr {
+//				return s.Of(s.FontSize(96), s.Opacity(float32(f.Interpolate([]float64{0, 20}, []float64{0, 1}))))
+//			}))
 //		},
 //	}
 //	err := render.Video(ctx, comp, "hello.mp4", render.Options{})
 //
-// Frames are built, laid out and painted by package ui, as a window's
-// are, then drawn by its renderers: Metal on macOS, Direct3D 11 on
-// Windows, OpenGL on Linux (through EGL, without a display), or the CPU
+// The view runs once, as a window's does, and follows the frame as it
+// follows signals; each frame lays out and paints what changed, as a
+// window's frames do, then is drawn by its renderers: Metal on macOS, Direct3D 11 on
+// Windows, Vulkan on Linux (without a window), or the CPU
 // renderer, which draws the same pixels, where the GPU's cannot run. No
 // browser is involved: a frame costs what a frame of a window costs.
 //
@@ -34,6 +36,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -56,17 +59,18 @@ type Composition struct {
 	// that a 1920×1080 video at scale 2 is laid out as a 960×540 window
 	// of a Retina display.
 	Scale float32
-	// View builds the frame f. It runs on several goroutines at once, one
-	// a worker (Options.Workers), each building every frame: it must
-	// build the same frame the same way each time, and read what it
-	// shares, never change it.
-	View func(c *ui.Context, f Frame)
+	// View makes the composition's elements, which show the frame f: it
+	// runs once for each worker (Options.Workers), each making every
+	// frame, and its bindings read the frame (Frame.Index, Interpolate…),
+	// running again as it changes. It must show the same frame the same
+	// way each time, and read what it shares, never change it.
+	View func(f Frame)
 
 	// Background fills the frames behind the view; zero is the theme's
 	// background. Transparent leaves what the view does not paint
 	// transparent instead, for the codecs with alpha (ProRes4444) and
 	// PNGs; other codecs show it black.
-	Background  ui.Color
+	Background  style.Color
 	Transparent bool
 	// Dark builds the view in the dark appearance, Preferences with the
 	// desktop's settings that controls follow, and Locale in a language
@@ -333,11 +337,13 @@ type session struct {
 	comp     Composition
 	num, den int64 // frames a second, num/den
 	rec      *ui.Recorder
-	// frame is the frame the view builds.
-	frame Frame
-	// plays are the sounds the view played in the frame it built last.
-	plays []play
-	mix   *mixer
+	// pos is where the render is, which the view's Frame reads.
+	pos *ui.Signal[position]
+	// voices are the sounds the view plays (Frame.Audio), and plays what
+	// they play in the frame made last.
+	voices []*sounding
+	plays  []play
+	mix    *mixer
 	// acc sums the samples of motion blur.
 	acc accumulator
 
@@ -358,24 +364,24 @@ type session struct {
 }
 
 func newSession(comp Composition) *session {
-	s := &session{comp: comp, cur: -1}
+	s := &session{comp: comp, cur: -1, pos: ui.NewSignal(position{})}
 	s.diff.Wide = true
 	s.num, s.den = comp.rate()
 	s.mix = newMixer(s.num, s.den)
 	view := comp.View
 	bg, transparent := comp.Background, comp.Transparent
-	s.rec = ui.NewRecorder(func(c *ui.Context) {
-		// Each pass of a frame plays what it builds: the last one's count.
-		s.plays = s.plays[:0]
-		if transparent || bg != (ui.Color{}) {
+	frame := Frame{Count: comp.Frames, FPS: float64(s.num) / float64(s.den), s: s}
+	s.rec = ui.NewRecorder(func() {
+		c := ui.Current()
+		if transparent || bg != (style.Color{}) {
 			t := *c.Theme()
 			t.Background = bg
 			if transparent {
-				t.Background = ui.Transparent
+				t.Background = style.Transparent
 			}
 			c.SetTheme(&t)
 		}
-		view(c, s.frame)
+		view(frame)
 	}, ui.RecorderOptions{
 		Width: comp.Width, Height: comp.Height, Scale: comp.Scale,
 		Dark: comp.Dark, Preferences: comp.Preferences, Locale: comp.Locale,
@@ -395,12 +401,16 @@ func (s *session) build(i int) *scene.Scene { return s.buildAt(i, 0) }
 // buildAt builds frame i at sub frames from its time, as a sample of
 // motion blur does.
 func (s *session) buildAt(i int, sub float64) *scene.Scene {
-	s.frame = Frame{Index: i, Count: s.comp.Frames, FPS: float64(s.num) / float64(s.den), s: s, at: i, sub: sub}
 	at := s.at(i)
 	if sub != 0 {
 		at = time.Duration(math.Round((float64(i) + sub) * float64(s.den) * float64(time.Second) / float64(s.num)))
 	}
-	sc := s.rec.Frame(at)
+	sc := s.rec.Frame(at, func() { s.pos.Set(position{i, sub}) })
+	if len(s.voices) > 0 {
+		s.rec.Do(s.heard)
+	} else {
+		s.plays = s.plays[:0]
+	}
 	if s.track {
 		s.follow(i, sc)
 	}
@@ -512,7 +522,7 @@ func run(ctx context.Context, comp Composition, o Options, open func(*session, d
 	if n := o.workers(comp, to-from); n > 1 {
 		return runWorkers(ctx, comp, o, from, to, n, open)
 	}
-	// One thread draws: OpenGL's context is current on it.
+	// One thread draws, as drawers may keep state of their thread.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 

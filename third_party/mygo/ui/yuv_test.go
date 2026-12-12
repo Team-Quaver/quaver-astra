@@ -9,6 +9,8 @@ import (
 
 	"github.com/egoist/mygo/internal/gpu/gputest"
 	"github.com/egoist/mygo/internal/scene"
+
+	"github.com/egoist/mygo/style"
 )
 
 // yuvFrames returns a w×h picture of gputest's bars in NV12, and the same
@@ -42,8 +44,8 @@ func TestBitmapUpdateYUV(t *testing.T) {
 	nv12, i420 := yuvFrames(w, h, BT709)
 	want := gputest.NV12Frame(w, h, scene.BT709).Surface.RGBA(nil, w, h)
 	bm := NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
-	tt := coreNewTester(func(c *context) {
-		coreImage(c, bm).Size(w, h)
+	tt := NewTester(func() {
+		Image(bm).Style(style.Width(w), style.Height(h))
 	}, w, h)
 	shows := func(what string) {
 		t.Helper()

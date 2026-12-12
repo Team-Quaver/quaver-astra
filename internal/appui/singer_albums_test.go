@@ -134,7 +134,7 @@ func TestSingerAlbumCardsTitleSingleLineAndTopAligned(t *testing.T) {
 	app.singers = map[string]*singerState{"s1": {
 		loaded: true,
 		name:   "周杰伦",
-		tab:    2,
+		tab:    ui.NewSignal(2),
 		albums: []backend.SingerAlbum{
 			{Mid: "a1", Name: titles[0], AlbumType: "Single", TimePublic: "2026-07-29"},
 			{Mid: "a2", Name: titles[1], AlbumType: "EP", TimePublic: "2026-07-11"},

@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -35,6 +36,9 @@ var docRegistry struct {
 	// code.
 	role func(MenuRole, *Window)
 	open func(path string)
+	// extensions are those of the kinds' types, lower case, which
+	// command lines open (fileArgs).
+	extensions map[string]bool
 }
 
 // registerDocKind adds k, and with the first kind sets documents up.
@@ -42,6 +46,16 @@ func registerDocKind(k *docKind) {
 	docRegistry.Lock()
 	docRegistry.kinds = append(docRegistry.kinds, k)
 	docRegistry.role, docRegistry.open = documentRole, openDocumentPath
+	exts := maps.Clone(docRegistry.extensions)
+	if exts == nil {
+		exts = map[string]bool{}
+	}
+	for _, t := range k.types {
+		for _, e := range t.Extensions {
+			exts[strings.ToLower(e)] = true
+		}
+	}
+	docRegistry.extensions = exts
 	first := len(docRegistry.kinds) == 1
 	launched := docRegistry.launched
 	docRegistry.Unlock()
@@ -93,6 +107,15 @@ func startDocuments() {
 			k.newUntitled()
 		}
 	}()
+}
+
+// documentExtensions are the extensions of the documents of the app, lower
+// case, which command lines open (fileArgs): nil without documents. The
+// map is never changed, but replaced.
+func documentExtensions() map[string]bool {
+	docRegistry.Lock()
+	defer docRegistry.Unlock()
+	return docRegistry.extensions
 }
 
 // openDocumentFile opens a file the system asked the app to open, with
@@ -427,7 +450,7 @@ func (b *docBase) resolveConflict(path string) error {
 		_, err := b.write(path, writeOverwrite)
 		return err
 	case revertAt:
-		return b.reload(path)
+		return b.reload()
 	}
 	return ErrCanceled
 }
@@ -516,8 +539,16 @@ func (b *docBase) rename(name string) error {
 			return fmt.Errorf("mygo: invalid file name %q", name)
 		}
 		target = filepath.Join(filepath.Dir(path), name)
-		if _, err := os.Lstat(target); err == nil {
-			return fmt.Errorf("mygo: %s already exists", target)
+		if target == path {
+			return nil
+		}
+		// A name that differs only in case finds the document's own file
+		// on a disk that ignores case (macOS's, Windows'): renaming to it
+		// changes the case.
+		if st, err := os.Lstat(target); err == nil {
+			if cur, err := os.Lstat(path); err != nil || !os.SameFile(st, cur) {
+				return fmt.Errorf("mygo: %s already exists", target)
+			}
 		}
 	}
 	return b.relocate(target)
@@ -619,7 +650,7 @@ func (b *docBase) revert() error {
 	if err != nil || r.Button != 0 {
 		return ErrCanceled
 	}
-	return b.reload(s.Path)
+	return b.reload()
 }
 
 // showDocumentError tells the user what went wrong.

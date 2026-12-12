@@ -31,6 +31,15 @@ const (
 //   - Covers 不能为 nil（头像按钮要读头像）
 func testApp(t *testing.T) (*App, *ui.Tester) {
 	t.Helper()
+	app := newTestApp(t)
+	return app, ui.NewTester(app.View, testWinW, testWinH)
+}
+
+// newTestApp is the App testApp makes, without a Tester: a test that needs a
+// view wrapper of its own makes its Tester around it once, not around a
+// first view too (signals belong to the window that made them).
+func newTestApp(t *testing.T) *App {
+	t.Helper()
 	p := player.New(nil, nilEngine{}, &nullPrefs{})
 	app := &App{
 		PL:            p,
@@ -41,7 +50,8 @@ func testApp(t *testing.T) (*App, *ui.Tester) {
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
-	return app, ui.NewTester(app.View, testWinW, testWinH)
+	app.initSignals()
+	return app
 }
 
 // nilEngine 是空实现，仅为让 player 构造出来（顶栏渲染不碰播放）。
@@ -124,7 +134,7 @@ func loggedApp(t *testing.T) *App {
 	if !p.LoggedIn() {
 		t.Fatal("假后端登录态未就绪")
 	}
-	return &App{
+	a := &App{
 		PL:            p,
 		Conf:          conf.Open(t.TempDir()),
 		Router:        ui.NewRouter("/settings"),
@@ -132,6 +142,8 @@ func loggedApp(t *testing.T) *App {
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	a.initSignals()
+	return a
 }
 
 // TestHomeHeroNotCrushed 窄窗口（1000 逻辑宽）下，一行放不下「hero 最小
@@ -345,7 +357,7 @@ func coverApp(t *testing.T) *App {
 	covers := NewCoverCache()
 	covers.PutRaw("cover://blog", solidCoverPNG(t, coverBlog))
 	covers.PutRaw("cover://classic", solidCoverPNG(t, coverClassic))
-	return &App{
+	a := &App{
 		PL:            p,
 		Conf:          conf.Open(t.TempDir()),
 		Router:        ui.NewRouter("/settings"),
@@ -353,6 +365,8 @@ func coverApp(t *testing.T) *App {
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	a.initSignals()
+	return a
 }
 
 // colorBox 返回扫描区内与 col 足够接近的像素范围（含抗锯齿边缘）。

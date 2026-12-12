@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -37,6 +38,7 @@ func TestRadioClosedCoverIsThemedGradient(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			app, _ := homeNavApp(t)
 			app.Conf.Set("Style.Theme", tc.mode)
+			app.invalidate()
 			// 电台页进场会自动开台；钉住关闭态就把它按住，让封面分支稳定。
 			app.guess = guessState{autoStarted: true}
 			tester := ui.NewTester(app.View, 1280, 900)
@@ -70,4 +72,39 @@ func TestRadioClosedCoverIsThemedGradient(t *testing.T) {
 	}
 }
 
-func toUIColor(c color.RGBA) ui.Color { return ui.RGB(c.R, c.G, c.B) }
+// TestHomeRadioCardFollowsTheme 钉住首页电台卡的卡面：浅色主题不该再在
+// 纸色首页上压一整块黑，深色主题也不该退回旧 hero 的硬编码颜色。
+func TestHomeRadioCardFollowsTheme(t *testing.T) {
+	cases := []struct {
+		name   string
+		mode   string
+		bright bool
+	}{
+		{"浅色主题卡面是浅色", "light", true},
+		{"深色主题卡面是深色", "dark", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := homeNavApp(t)
+			app.Conf.Set("Style.Theme", tc.mode)
+			app.invalidate()
+			tester.Frame()
+
+			r, ok := tester.Find("无限电台卡片")
+			if !ok {
+				t.Fatalf("没有找到首页无限电台卡片；当前帧文本：%v", tester.Texts())
+			}
+			// 采样信息区右上角：远离封套渐变、按钮光晕与描边。
+			px := tester.Image().RGBAAt(int(r.X+r.W-16), int(r.Y+16))
+			l := relativeLuminance(toUIColor(px))
+			if tc.bright && l < 0.5 {
+				t.Errorf("浅色主题下卡面亮度 %.3f（%v），仍是一块深色", l, px)
+			}
+			if !tc.bright && l > 0.2 {
+				t.Errorf("深色主题下卡面亮度 %.3f（%v），过亮", l, px)
+			}
+		})
+	}
+}
+
+func toUIColor(c color.RGBA) s.Color { return s.RGB(c.R, c.G, c.B) }

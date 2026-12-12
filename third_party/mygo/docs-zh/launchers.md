@@ -103,8 +103,7 @@ go func() {
 		log.Print(err)
 	}
 	panel.Update(func() {
-		app.apps = apps
-		app.filter()
+		app.apps.Set(apps) // a signal: the rows the query filters follow it
 	})
 }()
 ```

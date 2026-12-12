@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/accelerator"
@@ -103,6 +104,14 @@ func TestEnterMenuBar(hwnd uintptr) bool {
 	}
 	procSendMessageW.Call(hwnd, wmSysCommand, scKeyMenu, 0)
 	return true
+}
+
+// TestKeyboardInThread reports whether the keyboard is in a window of the
+// main thread, rather than in a page's, of WebView2's process.
+func TestKeyboardInThread() bool {
+	focus, _, _ := procGetFocus.Call()
+	t, _, _ := procGetWindowThreadProcessId.Call(focus, 0)
+	return focus != 0 && uint32(t) == currentThreadID()
 }
 
 // TestInMenuLoop reports whether a window runs a menu loop, of its bar or
@@ -339,6 +348,27 @@ var testFailWebViews int
 // reports a failure, when it would have created them; 0 lets them be.
 func TestFailWebViews(n int) { testFailWebViews = n }
 
+// TestPageController reports whether the controller of a window's page is
+// visible, and the page's MemoryUsageTargetLevel (ICoreWebView2_19), -1 on
+// runtimes older than it; ok is false until the web view is made.
+func TestPageController(hwnd uintptr) (visible bool, memoryTarget int, ok bool) {
+	w := theBackend.windows[hwnd]
+	if w == nil || w.controller == 0 || w.webview == 0 {
+		return false, 0, false
+	}
+	var v int32
+	comCall(w.controller, ctlGetIsVisible, uintptr(unsafe.Pointer(&v)))
+	memoryTarget = -1
+	if wv19 := queryInterface(w.webview, &iidICoreWebView2_19); wv19 != 0 {
+		var level int32
+		if !failed(comCall(wv19, wv19GetMemoryUsageTargetLevel, uintptr(unsafe.Pointer(&level)))) {
+			memoryTarget = int(level)
+		}
+		release(wv19)
+	}
+	return v != 0, memoryTarget, true
+}
+
 // TestTopNonClient returns how many pixels at the top of a window are not
 // its client area, and how many a hidden title bar keeps there on this
 // version of Windows: one on Windows 11, none on Windows 10.
@@ -409,16 +439,45 @@ func pumpInputMessages(stopMsg uint32) (stopped, gotQuit bool) {
 	}
 }
 
+// awaitShown waits for a window to show before the system's input goes to
+// it, as a user clicks what shows. A window of native UI is cloaked until a
+// frame shows in it (reveal): one shown before its first frame is active,
+// focused and ready to show (OnReadyToShow) before it uncloaks, once DWM
+// composed the frame. And Windows routes a press that comes a millisecond
+// or two after a window uncloaked as though the window were not there yet:
+// to the window under it, on GitHub's runners the desktop, whose
+// activation takes the foreground from the app, while the window gets
+// neither the press nor the release. So awaitShown handles the messages
+// that come until the window uncloaked, then waits for DWM to compose what
+// windows uncloaked since it last waited.
+func awaitShown(w *window) {
+	for deadline := time.Now().Add(10 * time.Second); w.surface != nil && w.surface.cloaked && !w.closed && w.IsVisible() && time.Now().Before(deadline); {
+		procMsgWaitForMultipleObjectsEx.Call(0, 0, 100, qsAllInput, mwmoInputAvailable)
+		if _, gotQuit := pumpInputMessages(0); gotQuit {
+			return
+		}
+	}
+	if w.b.uncloaked {
+		w.b.uncloaked = false
+		awaitComposition()
+	}
+}
+
 // TestInputClick clicks a point of a window with the system's input, as a
-// mouse does: the window it lands on activates as for the user. For native
-// UI, it handles the messages that come until the release reaches a window
-// of the app, so that the app handled the click when it returns; when no
-// release came in 10 seconds, missed describes the window under the point.
-// For a window showing a web page, WebView2 handles the click in its own
-// process, so callers wait on the page after TestInputClick returns.
+// mouse does: the window it lands on activates as for the user. It waits
+// for the window to show first (awaitShown). For native UI, it handles the
+// messages that come until the release reaches a window of the app, so
+// that the app handled the click when it returns; when no release came in
+// 10 seconds, missed describes the window under the point. For a window
+// showing a web page, WebView2 handles the click in its own process, so
+// callers wait on the page after TestInputClick returns.
 func TestInputClick(hwnd uintptr, x, y float64) (ok bool, missed string) {
 	w := theBackend.windows[hwnd]
 	if w == nil {
+		return false, ""
+	}
+	awaitShown(w)
+	if w.closed {
 		return false, ""
 	}
 	pt := screenPointForInput(w, x, y)
@@ -442,12 +501,14 @@ func TestInputClick(hwnd uintptr, x, y float64) (ok bool, missed string) {
 	return true, windowAt(pt)
 }
 
-// TestInputMove moves the system pointer to (x, y) DIPs in hwnd's content.
+// TestInputMove moves the system pointer to (x, y) DIPs in hwnd's content,
+// once the window shows (awaitShown).
 func TestInputMove(hwnd uintptr, x, y float64) bool {
 	w := theBackend.windows[hwnd]
 	if w == nil {
 		return false
 	}
+	awaitShown(w)
 	pt := screenPointForInput(w, x, y)
 	setCursor := user32.NewProc("SetCursorPos")
 	setCursor.Call(uintptr(pt.X-10), uintptr(pt.Y))
@@ -459,12 +520,13 @@ func TestInputMove(hwnd uintptr, x, y float64) bool {
 }
 
 // TestInputWheel turns the mouse wheel a notch down at (x, y) DIPs in
-// hwnd's content using system input.
+// hwnd's content using system input, once the window shows (awaitShown).
 func TestInputWheel(hwnd uintptr, x, y float64) bool {
 	w := theBackend.windows[hwnd]
 	if w == nil {
 		return false
 	}
+	awaitShown(w)
 	pt := screenPointForInput(w, x, y)
 	user32.NewProc("SetCursorPos").Call(uintptr(pt.X), uintptr(pt.Y))
 	const mouseWheel = 0x0800
@@ -816,6 +878,13 @@ func TestMaximizeButton(hwnd uintptr, press bool) uintptr {
 // with the modifiers held, as the thread's keyboard state tells them while
 // it handles the messages: the window needs not be in front.
 func TestSurfaceKey(hwnd uintptr, vk byte, mods ...byte) bool {
+	return TestSurfaceTyping(hwnd, vk, 0, mods...)
+}
+
+// TestSurfaceTyping is TestSurfaceKey with the WM_CHAR of the character
+// char between the key's press and release, as TranslateMessage posts it
+// for a key that types: Ctrl+Space types a space. A char of 0 sends none.
+func TestSurfaceTyping(hwnd uintptr, vk byte, char rune, mods ...byte) bool {
 	w := theBackend.windows[hwnd]
 	if w == nil || w.surface == nil {
 		return false
@@ -829,11 +898,16 @@ func TestSurfaceKey(hwnd uintptr, vk byte, mods ...byte) bool {
 	}
 	setState.Call(uintptr(unsafe.Pointer(&state)))
 	defer setState.Call(uintptr(unsafe.Pointer(&saved)))
-	down, up := uint32(wmKeyDown), uint32(wmKeyUp)
+	down, chr, up := uint32(wmKeyDown), uint32(wmChar), uint32(wmKeyUp)
 	if state[vkMenu] != 0 {
-		down, up = wmSysKeyDown, wmSysKeyUp
+		down, chr, up = wmSysKeyDown, wmSysChar, wmSysKeyUp
 	}
 	procSendMessageW.Call(w.surface.hwnd, uintptr(down), uintptr(vk), 1)
+	if char != 0 {
+		for _, u := range utf16.Encode([]rune{char}) {
+			procSendMessageW.Call(w.surface.hwnd, uintptr(chr), uintptr(u), 1)
+		}
+	}
 	procSendMessageW.Call(w.surface.hwnd, uintptr(up), uintptr(vk), 1|3<<30)
 	return true
 }

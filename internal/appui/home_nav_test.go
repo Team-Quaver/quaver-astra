@@ -53,7 +53,7 @@ func TestHomeQuickNavRevealsAtRightEdgeAndHidesAway(t *testing.T) {
 
 	gripX := float32(testWinW) - 4 - homeGripWidth/2
 	gripY := float32(topBarH + (testWinH-topBarH-barH)/2)
-	tester.Move(gripX, gripY)
+	tester.MoveTo(ui.Point{X: gripX, Y: gripY})
 	tester.Advance(220 * time.Millisecond)
 	if !app.home.navShown {
 		t.Fatal("指针移到右侧把手后快捷跳转没有展开")
@@ -62,11 +62,11 @@ func TestHomeQuickNavRevealsAtRightEdgeAndHidesAway(t *testing.T) {
 		t.Fatalf("展开后没有找到排行榜入口；当前帧文本：%v", tester.Texts())
 	}
 
-	tester.Move(testWinW/2, testWinH/2)
+	tester.MoveTo(ui.Point{X: testWinW / 2, Y: testWinH / 2})
 	tester.Advance(600 * time.Millisecond)
 	if app.home.navShown {
 		t.Fatalf("指针离开后快捷跳转没有自动收起：hideAt=%v now=%v",
-			app.home.navHideAt, tester.Now())
+			app.home.navHideAt, time.Now())
 	}
 }
 
@@ -77,7 +77,7 @@ func TestHomeQuickNavJumpsToSection(t *testing.T) {
 
 	gripX := float32(testWinW) - 4 - homeGripWidth/2
 	gripY := float32(topBarH + (testWinH-topBarH-barH)/2)
-	tester.Move(gripX, gripY)
+	tester.MoveTo(ui.Point{X: gripX, Y: gripY})
 	tester.Advance(220 * time.Millisecond)
 
 	if err := tester.Click("跳转到排行榜"); err != nil {
@@ -85,7 +85,7 @@ func TestHomeQuickNavJumpsToSection(t *testing.T) {
 	}
 	tester.Advance(1500 * time.Millisecond)
 
-	if app.home.scroll.Y <= 0 {
+	if app.home.scroll.Y() <= 0 {
 		t.Fatal("点击排行榜后首页没有滚动")
 	}
 	if app.home.navActive != 4 {
@@ -103,14 +103,14 @@ func TestHomeQuickNavRadioReturnsToTop(t *testing.T) {
 
 	gripX := float32(testWinW) - 4 - homeGripWidth/2
 	gripY := float32(topBarH + (testWinH-topBarH-barH)/2)
-	tester.Move(gripX, gripY)
+	tester.MoveTo(ui.Point{X: gripX, Y: gripY})
 	tester.Advance(220 * time.Millisecond)
 
 	if err := tester.Click("跳转到排行榜"); err != nil {
 		t.Fatalf("点击排行榜入口失败：%v", err)
 	}
 	tester.Advance(1500 * time.Millisecond)
-	if app.home.scroll.Y <= 0 {
+	if app.home.scroll.Y() <= 0 {
 		t.Fatal("点击排行榜后首页没有滚动")
 	}
 
@@ -119,13 +119,30 @@ func TestHomeQuickNavRadioReturnsToTop(t *testing.T) {
 	}
 	tester.Advance(1500 * time.Millisecond)
 
-	if app.home.scroll.Y > 0.5 {
-		t.Fatalf("点击无限电台后滚动位置是 %.1f，想回到 0", app.home.scroll.Y)
+	if app.home.scroll.Y() > 0.5 {
+		t.Fatalf("点击无限电台后滚动位置是 %.1f，想回到 0", app.home.scroll.Y())
 	}
 	if app.home.navActive != 0 {
 		t.Fatalf("点击无限电台后激活项是 %d，想看到 0", app.home.navActive)
 	}
 	if app.Router.Path() != "/" {
 		t.Fatalf("回到顶部时路由被切到了 %q", app.Router.Path())
+	}
+}
+
+// TestHomeQuickNavGripClickOpens：点右侧把手也要打开目录，并且点击给的
+// 停留时间要够指针移进去（不能 420ms 就收）。回归：OnClick 只改普通字段
+// 不 invalidate，真实窗口里点了完全没反应。
+func TestHomeQuickNavGripClickOpens(t *testing.T) {
+	app, tester := homeNavApp(t)
+	grip := mustFind(t, tester, "快捷跳转")
+	tester.ClickAt(ui.Point{X: grip.X + grip.W/2, Y: grip.Y + grip.H/2})
+	tester.MoveTo(ui.Point{X: 200, Y: 200})
+	tester.Advance(1 * time.Second)
+	if !app.home.navShown {
+		t.Fatal("点击把手后目录没有保持展开")
+	}
+	if _, ok := tester.Find("跳转到排行榜"); !ok {
+		t.Fatalf("点击把手后目录没有出现；当前帧文本：%v", tester.Texts())
 	}
 }

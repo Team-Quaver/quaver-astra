@@ -4,40 +4,34 @@
 
 `ui.Collapsible` creates a disclosure, as SwiftUI's `DisclosureGroup`: a
 label beside an arrow, which a click opens and closes, as do Enter and
-Space, showing below it what its function builds while a `*bool` is true.
-The arrow turns and the content grows into view as it opens. `Changed`
-reports a click.
+Space, showing below it what its function makes while a `*ui.Signal[bool]`
+is true. The panel's elements are made as it opens and go as it closes.
 
 ```go
-ui.Collapsible(c, "Advanced", &app.advanced, func() {
-	ui.Checkbox(c, &app.verbose, "Verbose logging")
-	ui.Checkbox(c, &app.experimental, "Experimental features")
+advanced := ui.NewSignal(false)
+verbose := ui.NewSignal(false)
+experimental := ui.NewSignal(false)
+
+ui.Collapsible("Advanced", advanced, func() {
+	ui.Checkbox(verbose, "Verbose logging")
+	ui.Checkbox(experimental, "Experimental features")
 })
 ```
 
-With less motion asked of the desktop, the content shows at once.
-
-For several sections in a box, use an [accordion](accordion.md).
-
-## Without a look
-
-`ui.CollapsibleBase` is a collapsible without a look: a `Trigger` that
-shows and hides what `Panel` builds, growing and shrinking it with
-`Progress`, which goes from 0 closed to 1 open, for a look and a motion of
-your own:
+For several sections stacked in a bordered box, use an
+[accordion](accordion.md). For a disclosure of your own design,
+`ui.CollapsibleBase(open)` gives a `Trigger` and a `Panel` without a look:
 
 ```go
-p := ui.CollapsibleBase(c, &app.open)
-p.Trigger.Gap(6).Children(func() {
-	ui.Icon(c, chevron).Rotate(90 * p.Progress())
-	ui.Text(c, "Details")
-})
-p.Panel(func() {
-	ui.Text(c, app.details)
-})
+co := ui.CollapsibleBase(open)
+co.Trigger.Label("Details").Style(triggerStyle).Children(func() { ui.Text("Details") })
+co.Panel(func(panel ui.Element) { ui.Text("…") })
 ```
 
-See [custom widgets](custom-widgets.md).
+The content opens and closes with motion, growing in and collapsing out
+over 200 ms and moving what is below it (`s.Collapse` in its `Enter`
+and `Exit`); where the desktop asks for less motion, it shows and hides
+at once.
 
 ## Accessibility
 

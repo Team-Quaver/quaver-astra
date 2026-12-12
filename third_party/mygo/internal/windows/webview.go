@@ -158,6 +158,13 @@ func (w *window) createWebView() {
 			}
 			return
 		}
+		if storeOf(w.opts.DataStore).closedProxy() {
+			if controller != 0 {
+				closeController()
+			}
+			w.webViewFailed(errSessionClosed)
+			return
+		}
 		if failed(hr) || controller == 0 {
 			w.creationFailed(hr)
 			return
@@ -202,7 +209,8 @@ func (w *window) creationFailed(hr uintptr) {
 // a web view made after another's creation failed. Asked for twice, it
 // got two controllers, the first never closed.
 func (w *window) asksAgain() bool {
-	return w.controller == 0 && w.webViewErr == nil && !w.creating
+	// A view the app gives (EmbedView) has no WebView2 to make.
+	return !w.foreign && w.controller == 0 && w.webViewErr == nil && !w.creating
 }
 
 func (w *window) setUp(controller uintptr) {
@@ -344,7 +352,8 @@ func (w *window) setUp(controller uintptr) {
 			l.commit()
 		}
 	} else {
-		comCall(controller, ctlPutIsVisible, 1)
+		w.pageShown = w.pageVisible()
+		comCall(controller, ctlPutIsVisible, boolArg(w.pageShown))
 		w.resizeWebView()
 	}
 	w.layoutControls() // above the webview's window
@@ -354,9 +363,25 @@ func (w *window) setUp(controller uintptr) {
 	}
 	w.b.applyWebViewTheme(w)
 	if w.IsFocused() {
-		w.focusWebView()
+		if w.inMenu {
+			// A menu loop reads the keys typed from the window's thread:
+			// the page, of WebView2's process, takes the keyboard once its
+			// menus close (giveKeyboardBack), or it reads some of their
+			// keys.
+			w.menusHaveKeyboard = true
+		} else {
+			w.focusWebView()
+		}
 	}
 
+	if s := storeOf(w.opts.DataStore); s != nil && s.proxied && proxySetupAuthHook != nil {
+		proxySetupAuthHook(s, w, func() {
+			if !w.closed && !w.b.holdForCookies(w) {
+				w.becomeReady()
+			}
+		})
+		return
+	}
 	if !w.b.holdForCookies(w) {
 		w.becomeReady()
 	}
@@ -1113,7 +1138,7 @@ func (w *window) GPUProcessID() int {
 	if w.webview == 0 {
 		return 0
 	}
-	env8 := queryInterface(w.b.env, &iidICoreWebView2Environment8)
+	env8 := queryInterface(w.environment(), &iidICoreWebView2Environment8)
 	if env8 == 0 {
 		return 0
 	}
@@ -1229,6 +1254,153 @@ func (w *window) IsAudioMuted() bool {
 	return w.getBool8(wv8GetIsMuted)
 }
 
+// SetMemoryTarget puts ICoreWebView2_19's MemoryUsageTargetLevel once the
+// web view is made; a runtime older than ICoreWebView2_19 has none.
+func (w *window) SetMemoryTarget(target platform.MemoryTarget) {
+	w.withWebView(func() {
+		if wv19 := queryInterface(w.webview, &iidICoreWebView2_19); wv19 != 0 {
+			comCall(wv19, wv19PutMemoryUsageTargetLevel, uintptr(target))
+			release(wv19)
+		}
+	})
+}
+
+var (
+	errPageShows    = errors.New("mygo: the page shows: only the page of a hidden or minimized window, or a web view not shown, can be suspended")
+	errNotSuspended = errors.New("mygo: WebView2 did not suspend the page, which it keeps awake (as one playing sound)")
+)
+
+// Suspend calls ICoreWebView2_3's TrySuspend, which WebView2 refuses for a
+// web view whose controller is visible. A window made hidden shows its
+// page with a visible controller until it first shows (seen), so the
+// controller of a hidden window, or of a web view in one, is made
+// invisible first (parked) until the window shows, Resume, or a failed
+// suspension; WebView2 resumes the page by itself as it is made visible
+// again. A window hidden after it showed, or minimized, and a web view
+// that its window's content doesn't show, have an invisible controller
+// already (pageVisible). A runtime older than ICoreWebView2_3 can't
+// suspend.
+func (w *window) Suspend(cb func(error)) {
+	w.withWebViewOr(func() {
+		wv3 := queryInterface(w.webview, &iidICoreWebView2_3)
+		if wv3 == 0 {
+			cb(platform.ErrUnsupported)
+			return
+		}
+		defer release(wv3)
+		if !w.parked && !w.top().IsVisible() {
+			w.parked = true
+			w.putIsVisible()
+		}
+		var visible int32
+		if comCall(w.controller, ctlGetIsVisible, uintptr(unsafe.Pointer(&visible))); visible != 0 {
+			cb(errPageShows)
+			return
+		}
+		w.nextCall++
+		id := w.nextCall
+		w.calls[id] = func(string, error) { cb(errDestroyed) }
+		end := func(err error) {
+			delete(w.calls, id)
+			if err != nil {
+				w.unpark()
+			}
+			cb(err)
+		}
+		hr := withHandler(func(hr, suspended uintptr) {
+			switch {
+			case w.calls[id] == nil:
+				// The window closed.
+			case failed(hr):
+				end(hresultError("TrySuspend", hr))
+			case uint32(suspended) == 0: // a BOOL
+				end(errNotSuspended)
+			default:
+				end(nil)
+			}
+		}, func(h uintptr) uintptr { return comCall(wv3, wv3TrySuspend, h) })
+		if failed(hr) {
+			end(hresultError("TrySuspend", hr))
+		}
+	}, cb)
+}
+
+// Resume calls ICoreWebView2_3's Resume, and makes the controller that
+// Suspend made invisible visible again, as it was.
+func (w *window) Resume() {
+	w.withWebView(func() {
+		if wv3 := queryInterface(w.webview, &iidICoreWebView2_3); wv3 != 0 {
+			comCall(wv3, wv3Resume)
+			release(wv3)
+		}
+		w.unpark()
+	})
+}
+
+// IsSuspended returns ICoreWebView2_3's IsSuspended, false before the web
+// view is made and on runtimes older than ICoreWebView2_3.
+func (w *window) IsSuspended() bool {
+	if w.webview == 0 {
+		return false
+	}
+	wv3 := queryInterface(w.webview, &iidICoreWebView2_3)
+	if wv3 == 0 {
+		return false
+	}
+	defer release(wv3)
+	var v int32
+	return !failed(comCall(wv3, wv3GetIsSuspended, uintptr(unsafe.Pointer(&v)))) && v != 0
+}
+
+// unpark makes the controller that Suspend made invisible visible again,
+// which resumes a suspended page.
+func (w *window) unpark() {
+	if w.parked {
+		w.parked = false
+		w.putIsVisible()
+	}
+}
+
+// seen tells that the window's pages can be seen: it is neither hidden
+// nor minimized. A window made hidden that never showed counts as seen,
+// so that its page draws before it first shows, ready to show at once
+// (OnReadyToShow), as Electron's paintWhenInitiallyHidden.
+func (w *window) seen() bool { return !w.hidden && w.state != sizeMinimized }
+
+// pageVisible is what putIsVisible tells WebView2 of the page: a window's
+// is visible while the window can be seen (seen), and a web view's while
+// shown in its host's content and the host can be seen, neither while
+// parked. Microsoft asks hosts to hide the page of a window hidden or
+// minimized, which WebView2 can't tell: the page then draws nothing and
+// goes hidden (document.visibilityState), as on macOS and Linux. It is
+// visible too while CapturePage waits, since WebView2 captures no page it
+// is told is hidden; the window, hidden or minimized, still shows nothing.
+func (w *window) pageVisible() bool {
+	if w.host != nil {
+		return w.shown && (w.capturing > 0 || !w.parked && w.host.seen())
+	}
+	return w.capturing > 0 || !w.parked && w.seen()
+}
+
+// putIsVisible puts the controller's IsVisible (pageVisible). A window's
+// page shown again takes the keyboard back if the window has it: its
+// WM_SETFOCUS may have come while the page was hidden, too early for
+// MoveFocus.
+func (w *window) putIsVisible() {
+	if w.controller == 0 || w.closed {
+		return
+	}
+	visible := w.pageVisible()
+	comCall(w.controller, ctlPutIsVisible, boolArg(visible))
+	if w.host == nil {
+		was := w.pageShown
+		w.pageShown = visible
+		if visible && !was && w.seen() && w.IsFocused() {
+			w.focusWebView()
+		}
+	}
+}
+
 // CaptureState is always CaptureNone: WebView2 tells nothing of a page's
 // capture of the camera, the microphone or the display.
 func (w *window) CaptureState(platform.CaptureKind) platform.CaptureState {
@@ -1290,11 +1462,18 @@ func (w *window) CapturePage(cb func([]byte, error)) {
 		w.nextCall++
 		id := w.nextCall
 		w.calls[id] = func(string, error) { cb(nil, errDestroyed) }
+		w.capturing++
+		w.putIsVisible()
+		captured := func() {
+			w.capturing--
+			w.putIsVisible()
+		}
 		hr := withHandler(func(hr, _ uintptr) {
 			if w.calls[id] == nil {
 				return // the window closed
 			}
 			delete(w.calls, id)
+			captured()
 			defer release(stream)
 			if failed(hr) {
 				cb(nil, hresultError("CapturePreview", hr))
@@ -1306,6 +1485,7 @@ func (w *window) CapturePage(cb func([]byte, error)) {
 		})
 		if failed(hr) {
 			delete(w.calls, id)
+			captured()
 			release(stream)
 			cb(nil, hresultError("CapturePreview", hr))
 		}
@@ -1467,7 +1647,7 @@ func (w *window) respondStream(args, deferral uintptr, status int, header http.H
 		}
 	}
 	var resp uintptr
-	hr := comCall(w.b.env, envCreateWebResourceResponse, stream, uintptr(status),
+	hr := comCall(w.environment(), envCreateWebResourceResponse, stream, uintptr(status),
 		uintptr(unsafe.Pointer(u16(http.StatusText(status)))), uintptr(unsafe.Pointer(u16(raw.String()))), uintptr(unsafe.Pointer(&resp)))
 	release(stream)
 	if !failed(hr) && resp != 0 {

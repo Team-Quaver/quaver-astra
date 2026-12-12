@@ -1,7 +1,7 @@
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/app.go ./app.go
---- /tmp/mygo-v0.11.1/app.go	2026-12-03 13:15:15.933349177 +0800
-+++ ./app.go	2026-12-02 23:26:58.199646144 +0800
-@@ -138,6 +138,7 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/app.go ./app.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/app.go	2026-12-12 17:42:31.000000000 +0800
++++ ./app.go	2026-12-12 20:34:47.572401916 +0800
+@@ -146,6 +146,7 @@
  	b := backend()
  	if err := b.Init(appHandler{}, platform.AppOptions{
  		Name:             a.Name(),
@@ -9,266 +9,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/app.go ./app.go
  		ActivationPolicy: string(a.ActivationPolicy()),
  		DMABUFRenderer:   string(a.dmabuf),
  		Background:       devBackground,
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/docs/plugins/updater.md ./docs/plugins/updater.md
---- /tmp/mygo-v0.11.1/docs/plugins/updater.md	2026-12-03 13:15:15.957262056 +0800
-+++ ./docs/plugins/updater.md	2026-12-02 23:26:58.201042047 +0800
-@@ -10,7 +10,9 @@
- page at all.
- 
- It is built on `mygo.Updater`, so the app must be built with updates: see
--[auto-updates](../updates.md) to sign and publish them.
-+[auto-updates](../updates.md) to sign and publish them. Apps with an
-+update service of their own can provide `Options.Check` and
-+`Options.Enabled` instead.
- 
- ## Set up
- 
-@@ -88,6 +90,13 @@
-   app's resources, the icon that `mygo build` uses, when there is one.
- - `Language` and `Strings` choose and change the window's texts (see
-   [languages](#languages)).
-+- `Enabled` and `Check` replace `mygo.Updater.Enabled` and
-+  `mygo.Updater.Check`, for an app whose signed updates come from another
-+  service. `Check` returns a `updater.Release` with the version, the
-+  Markdown release notes, and an `Install` function that reports download
-+  progress.
-+- `ImageBase` is the URL that relative image paths in release notes are
-+  relative to, such as images committed next to a `CHANGELOG.md`.
- 
- ## Preferences
- 
-@@ -184,8 +193,9 @@
- else is package `updater`'s: `updater.MenuItem()`,
- `updater.CheckForUpdates()` and the preferences work as with
- `updater.Plugin`. Use one of the two plugins only. The window looks the
--same; its release notes are the same Markdown, with text to select and
--links that open in the browser.
-+same; its release notes are the same Markdown, with headings, lists,
-+quotes, code, tables, text to select, links that open in the browser, and
-+images loaded over HTTP or HTTPS.
- 
- ## Your own update UI
- 
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/docs/ui/toast.md ./docs/ui/toast.md
---- /tmp/mygo-v0.11.1/docs/ui/toast.md	2026-12-03 13:15:15.960569340 +0800
-+++ ./docs/ui/toast.md	2026-12-03 13:37:35.300301471 +0800
-@@ -26,7 +26,8 @@
- of the toasts stops while the pointer rests on them or the keyboard focus is
- in them, and runs on while the window is in the background (see
- [below](#in-the-background)). Escape closes the toast the focus is in.
--Toasts fade in and out.
-+Toasts have a slightly translucent fill, which the window shows through, and
-+fade in and out.
- 
- A toast takes the theme's `Inverse` and `InverseText` colors, its text and
- background turned over unless the theme sets them (see
-@@ -53,8 +54,8 @@
- | `ID` | names the toast: adding one with the ID of a toast showing changes that toast, which shows anew; one is made up when empty |
- | `Title`, `Description` | what it says, which screen readers read out as it shows |
- | `Type` | what kind of toast it is, as `"error"`, for the look to tell |
--| `Timeout` | how long it shows: 4 seconds when zero, until closed when negative |
--| `Action`, `OnAction` | a button that runs `OnAction` and closes the toast, unless `OnAction` added one with its ID |
-+| `Timeout` | how long it shows: 2.5 seconds when zero, until closed when negative |
-+| `Action`, `OnAction` | a button that runs `OnAction` and closes the toast |
- | `OnClose` | runs as it closes: its time over, or the user, its action or `CloseToast` closed it |
- | `Data` | what else the look needs |
- 
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/e2e/cursor_after_leave_linux_test.go ./internal/e2e/cursor_after_leave_linux_test.go
---- /tmp/mygo-v0.11.1/internal/e2e/cursor_after_leave_linux_test.go	1970-01-01 08:00:00.000000000 +0800
-+++ ./internal/e2e/cursor_after_leave_linux_test.go	2026-11-28 23:10:15.325038262 +0800
-@@ -0,0 +1,61 @@
-+//go:build linux && (amd64 || arm64)
-+
-+package e2e
-+
-+import (
-+	"fmt"
-+	"sync/atomic"
-+	"testing"
-+
-+	"github.com/egoist/mygo"
-+	"github.com/egoist/mygo/ui"
-+)
-+
-+// TestCursorAfterLeaveThroughResizeEdge drives a frameless window whose
-+// bottom strip sets ew-resize, as a player's seek bar does. While a resize
-+// cursor of the edges shows, the surface puts the page's cursor requests
-+// off, and leaving the window through the edge made it put off the reset
-+// to the default: coming back elsewhere then brought the strip's stale
-+// cursor back, which the view, believing the default set, never corrected.
-+func TestCursorAfterLeaveThroughResizeEdge(t *testing.T) {
-+	var frames atomic.Int32
-+	view := func(c *ui.Context) {
-+		frames.Add(1)
-+		ui.Column(c).Fill().Children(func() {
-+			ui.Box(c).Grow(1)                              // the page
-+			ui.Box(c).Height(60).Cursor(ui.CursorResizeEW) // the seek bar
-+		})
-+	}
-+	w := newWindow(t, mygo.WindowOptions{Frameless: true, X: 60, Y: 60, Width: 320, Height: 240, Content: ui.View(view)})
-+	eventually(t, "a frame", func() bool { return frames.Load() > 0 })
-+	if _, ok := resizeCursor(w); !ok {
-+		t.Skip("frameless windows keep native resize borders on this platform")
-+	}
-+	page := func(want string) {
-+		t.Helper()
-+		eventually(t, fmt.Sprintf("the page's cursor %q", want), func() bool { c, _ := pageCursor(w); return c == want })
-+	}
-+
-+	b := w.Bounds()
-+	if !movePointer(b.X+b.Width/2, b.Y+b.Height-30) {
-+		t.Skip("moving the pointer needs an X server")
-+	}
-+	page("ew-resize") // over the strip, away from the edge
-+
-+	// On the outer pixels of the window, the edge's resize cursor shows,
-+	// and the strip's is saved to come back.
-+	movePointer(b.X+b.Width/2, b.Y+b.Height-2)
-+	eventually(t, "the bottom edge's cursor", func() bool {
-+		c, _ := resizeCursor(w)
-+		return c == "s-resize"
-+	})
-+
-+	// Out of the window: the view sets the default back, which the edge's
-+	// cursor holds off.
-+	movePointer(b.X+b.Width/2, b.Y+b.Height+40)
-+
-+	// Back elsewhere, the page's own cursor comes back: the default here,
-+	// not the strip's ew-resize the edge's cursor replaced.
-+	movePointer(b.X+b.Width/2, b.Y+80)
-+	page("default")
-+}
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/e2e/hooks_darwin_test.go ./internal/e2e/hooks_darwin_test.go
---- /tmp/mygo-v0.11.1/internal/e2e/hooks_darwin_test.go	2026-12-03 13:15:15.990569889 +0800
-+++ ./internal/e2e/hooks_darwin_test.go	2026-12-02 23:26:58.203983577 +0800
-@@ -215,6 +215,7 @@
- func movePointer(int, int) bool                { return false }
- func pressButton(bool) bool                    { return false }
- func resizeCursor(*mygo.Window) (string, bool) { return "", false }
-+func pageCursor(*mygo.Window) (string, bool)   { return "", false }
- 
- // The menu bar belongs to the application on macOS.
- func menuBarShown(*mygo.Window) (bool, bool)                { return false, false }
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/e2e/hooks_linux_test.go ./internal/e2e/hooks_linux_test.go
---- /tmp/mygo-v0.11.1/internal/e2e/hooks_linux_test.go	2026-12-03 13:15:15.990569889 +0800
-+++ ./internal/e2e/hooks_linux_test.go	2026-12-02 23:26:58.205839004 +0800
-@@ -168,6 +168,11 @@
- 	return name, true
- }
- 
-+func pageCursor(w *mygo.Window) (name string, supported bool) {
-+	mygo.RunOnMain(func() { name = linux.TestPageCursor(w.NativeHandle()) })
-+	return name, true
-+}
-+
- func menuBarShown(w *mygo.Window) (shown, supported bool) {
- 	mygo.RunOnMain(func() { shown, _ = linux.TestMenuBarState(w.NativeHandle()) })
- 	return shown, true
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/e2e/hooks_other_test.go ./internal/e2e/hooks_other_test.go
---- /tmp/mygo-v0.11.1/internal/e2e/hooks_other_test.go	2026-12-03 13:15:15.990569889 +0800
-+++ ./internal/e2e/hooks_other_test.go	2026-12-02 23:26:58.207035084 +0800
-@@ -81,6 +81,7 @@
- func movePointer(int, int) bool                { return false }
- func pressButton(bool) bool                    { return false }
- func resizeCursor(*mygo.Window) (string, bool) { return "", false }
-+func pageCursor(*mygo.Window) (string, bool)   { return "", false }
- 
- func menuBarShown(*mygo.Window) (bool, bool)                { return false, false }
- func activateAccelerator(*mygo.Window, string) (bool, bool) { return false, false }
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/e2e/hooks_windows_test.go ./internal/e2e/hooks_windows_test.go
---- /tmp/mygo-v0.11.1/internal/e2e/hooks_windows_test.go	2026-12-03 13:15:15.990569889 +0800
-+++ ./internal/e2e/hooks_windows_test.go	2026-12-02 23:26:58.208851888 +0800
-@@ -138,6 +138,7 @@
- func movePointer(int, int) bool                { return false }
- func pressButton(bool) bool                    { return false }
- func resizeCursor(*mygo.Window) (string, bool) { return "", false }
-+func pageCursor(*mygo.Window) (string, bool)   { return "", false }
- 
- func menuBarShown(w *mygo.Window) (shown, supported bool) {
- 	mygo.RunOnMain(func() { shown = win.TestMenuBarShown(w.NativeHandle()) })
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/gpu/gl/context_guard_test.go ./internal/gpu/gl/context_guard_test.go
---- /tmp/mygo-v0.11.1/internal/gpu/gl/context_guard_test.go	1970-01-01 08:00:00.000000000 +0800
-+++ ./internal/gpu/gl/context_guard_test.go	2026-11-09 15:20:08.979118847 +0800
-@@ -0,0 +1,17 @@
-+package gl
-+
-+import "testing"
-+
-+func TestRejectsMissingGDKContext(t *testing.T) {
-+	old := currentGDKContext
-+	currentGDKContext = func() uintptr { return 0 }
-+	defer func() { currentGDKContext = old }()
-+
-+	if _, err := New(); err == nil {
-+		t.Error("New() with no current GDK context returned nil error")
-+	}
-+	var p Presenter
-+	if err := p.Present(make([]byte, 4), 4, 1, 1); err == nil {
-+		t.Error("Presenter.Present with no current GDK context returned nil error")
-+	}
-+}
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/gpu/gl/gl.go ./internal/gpu/gl/gl.go
---- /tmp/mygo-v0.11.1/internal/gpu/gl/gl.go	2026-12-03 13:15:15.998305816 +0800
-+++ ./internal/gpu/gl/gl.go	2026-12-02 23:26:58.210957726 +0800
-@@ -14,6 +14,7 @@
- 
- import (
- 	_ "embed"
-+	"errors"
- 	"fmt"
- 	"image"
- 	"os"
-@@ -233,6 +234,12 @@
- 	if err := load(); err != nil {
- 		return nil, err
- 	}
-+	// GDK knows which context is current, and GTK's render callbacks may
-+	// arrive after another context, or none, was left current: drawing then
-+	// would call into whatever libepoxy finds, or abort. Refuse instead.
-+	if currentGDKContext != nil && currentContext() == 0 {
-+		return nil, errors.New("gl: no current OpenGL context")
-+	}
- 	r := &Renderer{images: map[uint64]*texture{}, context: currentContext()}
- 	// Quads reach a pixel out of their shapes, glyphs half a pixel more, as
- 	// they draw at whole pixels.
-@@ -673,7 +680,11 @@
- 	if s.Width <= 0 || s.Height <= 0 {
- 		return nil
- 	}
--	if c := currentContext(); c != r.context {
-+	c := currentContext()
-+	if currentGDKContext != nil && c == 0 {
-+		return errors.New("gl: no current OpenGL context")
-+	}
-+	if c != r.context {
- 		// GTK realized the area again, with a new context: the old one
- 		// took the objects with it.
- 		r.forget()
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/gpu/gl/present.go ./internal/gpu/gl/present.go
---- /tmp/mygo-v0.11.1/internal/gpu/gl/present.go	2026-12-03 13:15:15.998305816 +0800
-+++ ./internal/gpu/gl/present.go	2026-12-02 23:26:58.211920265 +0800
-@@ -28,13 +28,17 @@
- 	if err := load(); err != nil {
- 		return err
- 	}
-+	c := currentContext()
-+	if currentGDKContext != nil && c == 0 {
-+		return errors.New("gl: no current OpenGL context")
-+	}
- 	if width <= 0 || height <= 0 || len(pix) < stride*(height-1)+4*width {
- 		return nil
- 	}
- 	if !hasContext() {
- 		return errNoContext
- 	}
--	if c := currentContext(); c != p.context {
-+	if c != p.context {
- 		// A new context: the old one took the texture with it.
- 		p.context, p.tex, p.fb, p.w, p.h = c, 0, 0, 0, 0
- 	}
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/linux/app.go ./internal/linux/app.go
---- /tmp/mygo-v0.11.1/internal/linux/app.go	2026-12-03 13:15:16.003768735 +0800
-+++ ./internal/linux/app.go	2026-12-03 13:33:42.433474695 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/app.go ./internal/linux/app.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/app.go	2026-12-12 17:42:31.000000000 +0800
++++ ./internal/linux/app.go	2026-12-12 20:34:47.390398369 +0800
 @@ -6,7 +6,6 @@
  	"errors"
  	"fmt"
@@ -278,7 +21,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/linux/app.go ./internal/li
  	"sync/atomic"
  	"syscall"
 @@ -19,9 +18,10 @@
- // Backend is the Linux (GTK 3 + WebKitGTK) implementation of
+ // Backend is the Linux (GTK 4 + WebKitGTK 6.0) implementation of
  // platform.Backend.
  type Backend struct {
 -	h       platform.AppHandler
@@ -288,9 +31,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/linux/app.go ./internal/li
 +	name       string
 +	identifier string
 +	running    bool
+ 	// loop is the main loop Run runs.
+ 	loop ptr
  
- 	windows map[int]*window
- 	// flyouts are the flyouts that show on Wayland, in the order they
 @@ -122,6 +122,7 @@
  func (b *Backend) Init(h platform.AppHandler, opts platform.AppOptions) error {
  	b.h = h
@@ -299,10 +42,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/linux/app.go ./internal/li
  	theBackend = b
  	if err := load(); err != nil {
  		return err
-@@ -129,17 +130,10 @@
- 	if disableDMABUF(opts.DMABUFRenderer, os.Getenv, "/") {
+@@ -130,17 +131,10 @@
  		_ = os.Setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
  	}
+ 	chooseRenderer()
 -	// The program is its executable, by whichever name started it, as a
 -	// link in /usr/bin of another name (linux.command): GTK names the class
 -	// of the windows and the app id after the program, which the desktop
@@ -310,7 +53,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/linux/app.go ./internal/li
 -	// the pages' data. An app that named the program itself before Run
 -	// (g_set_prgname), as one does to give its windows the reverse-DNS ID
 -	// of its desktop entry, keeps its name: GLib leaves the name unset until
--	// gtk_init_check takes argv[0], so a name here is the app's own.
+-	// gtk_init_check sets it, so a name here is the app's own.
 -	if exe, err := os.Executable(); err == nil && gGetPrgname() == 0 {
 -		gSetPrgname(cs(filepath.Base(exe)))
 -	}
@@ -318,24 +61,24 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/linux/app.go ./internal/li
 +	// program name or program class the compositor reads for the app id sees
 +	// the identifier (see setProgramIdentity).
 +	b.setProgramIdentity()
- 	if !gtkInitCheck(0, 0) {
+ 	if !gtkInitCheck() {
  		return errors.New("mygo: cannot open display (is DISPLAY or WAYLAND_DISPLAY set?)")
  	}
-@@ -169,6 +163,7 @@
- 		bind(libGDK, &b.announceCSD, "gdk_wayland_window_announce_csd")
- 		bind(libGDK, &b.waylandSurface, "gdk_wayland_window_get_wl_surface")
+@@ -167,6 +161,7 @@
+ 	} else {
+ 		b.hasServerDecoration = b.onWayland
  	}
 +	b.setProgramIdentity()
  	initCallbacks()
  	// Something may have posted while GLib was loading: dispatch it.
  	b.signalable.Store(true)
-@@ -176,6 +171,19 @@
+@@ -174,6 +169,18 @@
  	return nil
  }
  
 +// setProgramIdentity makes the app's Wayland app_id and X11 WM_CLASS the
 +// app's identifier, the id of its desktop entry. Desktops match a window to
-+// a .desktop by that id: the executables name (the default) would leave
++// a .desktop by that id: the executable's name (the default) would leave
 +// windows unattached when the packaged entry is named after the identifier,
 +// and the portals must register under the same id the entry carries.
 +func (b *Backend) setProgramIdentity() {
@@ -343,425 +86,15 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/linux/app.go ./internal/li
 +		return
 +	}
 +	gSetPrgname(cs(b.identifier))
-+	gdkSetProgramClass(cs(b.identifier))
 +}
 +
  func (b *Backend) Run() error {
  	b.running = true
  	gIdleAddFull(0, readyCallback, 0, 0)
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/linux/edge_drag_test.go ./internal/linux/edge_drag_test.go
---- /tmp/mygo-v0.11.1/internal/linux/edge_drag_test.go	1970-01-01 08:00:00.000000000 +0800
-+++ ./internal/linux/edge_drag_test.go	2026-11-24 20:51:17.205718229 +0800
-@@ -0,0 +1,36 @@
-+//go:build linux && (amd64 || arm64)
-+
-+package linux
-+
-+import "testing"
-+
-+// TestEdgeTakesPointerWhileButtonHeld 是「拖到窗口边缘/外面后进度条卡住」
-+// 的回归保护：按住键拖动时，边缘属于页面，不再被缩放区吞掉；没有按键时
-+// 边缘仍然是窗口缩放的。
-+func TestEdgeTakesPointerWhileButtonHeld(t *testing.T) {
-+	const (
-+		noButton   = 0
-+		button1    = 1 << 8
-+		button3    = 1 << 10
-+		noEdge     = -1
-+		bottomEdge = 6
-+		leftEdge   = 3
-+	)
-+	for _, tc := range []struct {
-+		name  string
-+		edge  int32
-+		state uint32
-+		want  bool
-+	}{
-+		{"no edge, no button", noEdge, noButton, false},
-+		{"no edge, dragging", noEdge, button1, false},
-+		{"bottom edge, hovering", bottomEdge, noButton, true},
-+		{"bottom edge, dragging", bottomEdge, button1, false},
-+		{"left edge, dragging", leftEdge, button1, false},
-+		{"left edge, another button", leftEdge, button3, false},
-+	} {
-+		if got := edgeTakesPointer(tc.edge, tc.state); got != tc.want {
-+			t.Errorf("%s: edgeTakesPointer(%d, %#x) = %v, want %v", tc.name, tc.edge, tc.state, got, tc.want)
-+		}
-+	}
-+}
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/linux/ffi.go ./internal/linux/ffi.go
---- /tmp/mygo-v0.11.1/internal/linux/ffi.go	2026-12-03 13:15:16.004069611 +0800
-+++ ./internal/linux/ffi.go	2026-12-03 13:33:21.759279103 +0800
-@@ -188,6 +188,7 @@
- var (
- 	gdkScreenGetRGBAVisual          func(screen ptr) ptr
- 	gdkDisplayGetDefault            func() ptr
-+	gdkSetProgramClass              func(class *byte)
- 	gdkDisplayGetNMonitors          func(d ptr) int32
- 	gdkDisplayGetMonitor            func(d ptr, i int32) ptr
- 	gdkDisplayGetPrimaryMonitor     func(d ptr) ptr
-@@ -302,6 +303,7 @@
- 	gtkWidgetIsSensitive                func(w ptr) bool
- 	gtkWidgetSetTooltipText             func(w ptr, s *byte)
- 	gtkWidgetAddAccelerator             func(w ptr, signal *byte, group ptr, key uint32, mods uint32, flags int32)
-+	gtkWidgetGetParentBase              func(w ptr) ptr
- 	gtkWidgetSetNoShowAll               func(w ptr, v bool)
- 	gtkWidgetSetVisible                 func(w ptr, v bool)
- 	gtkWidgetMnemonicActivate           func(w ptr, groupCycling bool) bool
-@@ -384,6 +386,7 @@
- 	gtkWidgetGetPreferredHeight         func(w ptr, min, natural *int32)
- 	gtkWidgetGetStyleContext            func(w ptr) ptr
- 	gtkStyleContextAddClass             func(c ptr, name *byte)
-+	gtkStyleContextLookupColor          func(c ptr, name *byte, color *gdkRGBA) bool
- 	gtkStyleContextAddProviderForScreen func(screen, provider ptr, priority uint32)
- 	gtkCssProviderNew                   func() ptr
- 	gtkCssProviderLoadFromData          func(p ptr, data *byte, length int, err *ptr) bool
-@@ -645,6 +648,7 @@
- 	d := libGDK
- 	mustBind(d, &gdkScreenGetRGBAVisual, "gdk_screen_get_rgba_visual")
- 	mustBind(d, &gdkDisplayGetDefault, "gdk_display_get_default")
-+	mustBind(d, &gdkSetProgramClass, "gdk_set_program_class")
- 	mustBind(d, &gdkDisplayGetNMonitors, "gdk_display_get_n_monitors")
- 	mustBind(d, &gdkDisplayGetMonitor, "gdk_display_get_monitor")
- 	mustBind(d, &gdkDisplayGetPrimaryMonitor, "gdk_display_get_primary_monitor")
-@@ -748,6 +752,7 @@
- 	mustBind(t, &gtkWidgetIsSensitive, "gtk_widget_is_sensitive")
- 	mustBind(t, &gtkWidgetSetTooltipText, "gtk_widget_set_tooltip_text")
- 	mustBind(t, &gtkWidgetAddAccelerator, "gtk_widget_add_accelerator")
-+	mustBind(t, &gtkWidgetGetParentBase, "gtk_widget_get_parent")
- 	mustBind(t, &gtkWidgetSetNoShowAll, "gtk_widget_set_no_show_all")
- 	mustBind(t, &gtkWidgetSetVisible, "gtk_widget_set_visible")
- 	mustBind(t, &gtkWidgetMnemonicActivate, "gtk_widget_mnemonic_activate")
-@@ -830,6 +835,7 @@
- 	mustBind(t, &gtkWidgetGetPreferredHeight, "gtk_widget_get_preferred_height")
- 	mustBind(t, &gtkWidgetGetStyleContext, "gtk_widget_get_style_context")
- 	mustBind(t, &gtkStyleContextAddClass, "gtk_style_context_add_class")
-+	mustBind(t, &gtkStyleContextLookupColor, "gtk_style_context_lookup_color")
- 	mustBind(t, &gtkStyleContextAddProviderForScreen, "gtk_style_context_add_provider_for_screen")
- 	mustBind(t, &gtkCssProviderNew, "gtk_css_provider_new")
- 	mustBind(t, &gtkCssProviderLoadFromData, "gtk_css_provider_load_from_data")
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/linux/surface.go ./internal/linux/surface.go
---- /tmp/mygo-v0.11.1/internal/linux/surface.go	2026-12-03 13:15:16.004570145 +0800
-+++ ./internal/linux/surface.go	2026-12-02 23:26:58.217218540 +0800
-@@ -7,6 +7,7 @@
- 	"log"
- 	"math"
- 	"os"
-+	"runtime"
- 	"sync"
- 	"unicode/utf8"
- 	"unsafe"
-@@ -180,6 +181,14 @@
- 		stride, width, height int
- 	}
- 
-+	// areaParent holds the container the area came out of when the window
-+	// stopped drawing it (stopDrawing), for willShow to put it back; set
-+	// with the window, so no lock.
-+	areaParent ptr
-+	// areaPacked tells that the area went into a GtkBox (packed) rather
-+	// than a GtkOverlay (added).
-+	areaPacked bool
-+
- 	// held are the keys the content got pressed and not yet released,
- 	// whose releases the input method may take (cbSurfaceKey).
- 	held platform.HeldKeys
-@@ -363,6 +372,21 @@
- 	return gtkWidgetGetWindow(w.web)
- }
- 
-+// startDrawing puts the area back into the widget tree after stopDrawing.
-+func (s *surface) startDrawing() {
-+	if s.areaParent == 0 {
-+		return
-+	}
-+	parent, packed := s.areaParent, s.areaPacked
-+	s.areaParent = 0
-+	if packed {
-+		gtkBoxPackStart(parent, s.area, true, true, 0)
-+	} else {
-+		gtkContainerAdd(parent, s.area)
-+	}
-+	gObjectUnref(s.area)
-+}
-+
- func (s *surface) destroy() {
- 	s.cancelPendingDrop()
- 	s.CancelDataDrag()
-@@ -379,6 +403,29 @@
- 	}
- }
- 
-+// stopDrawing takes the area out of the widget tree so that the paints a
-+// pending frame clock still holds when the window hides or goes draw
-+// without it. With it, GtkGLArea would draw into the framebuffer and then
-+// have gdk_cairo_draw_from_gl ask the window for its EGL surface: on
-+// Wayland the hide or destroy of the window withdraws the wl_surface at
-+// once, and gdk_wayland_window_get_egl_surface dereferences the gone
-+// proxy (wl_proxy_get_version of nil) and dies.
-+func (s *surface) stopDrawing() {
-+	if !s.gl || s.areaParent != 0 || !gtkWidgetGetVisible(s.area) {
-+		return
-+	}
-+	if s.areaParent = gtkWidgetGetParentBase(s.area); s.areaParent == 0 {
-+		return
-+	}
-+	// GTK draws a widget that is in the tree even mapped-off once the
-+	// paint holding it has begun, so hiding does not keep gtk_gl_area_draw
-+	// from running. Out of the tree, the area is in no paint at all; the
-+	// rest of the paint is cairo, which GDK skips for a window whose
-+	// surface is gone.
-+	gObjectRef(s.area)
-+	gtkContainerRemove(s.areaParent, s.area)
-+}
-+
- // popupTrigger returns the last press of a button or, in a surface, of a
- // key in the window's content: the event a context menu shows for, whose
- // time and serial GTK grabs the pointer with.
-@@ -941,20 +988,38 @@
- // delta_y 80.
- func scrollEvent(event ptr, ox, oy float64) platform.SurfaceEvent {
- 	ev := platform.SurfaceEvent{Kind: platform.PointerScroll, X: ox + field[float64](event, 24), Y: oy + field[float64](event, 32), Mods: gdkMods(field[uint32](event, 40))}
-+	source := -1
-+	if d := gdkEventGetSourceDevice(event); d != 0 {
-+		source = int(gdkDeviceGetSource(d))
-+	}
- 	const step = 50
- 	switch field[int32](event, 44) {
- 	case 0:
- 		ev.DY = -step
-+		ev.Wheel = true
- 	case 1:
- 		ev.DY = step
-+		ev.Wheel = true
- 	case 2:
- 		ev.DX = -step
-+		ev.Wheel = true
- 	case 3:
- 		ev.DX = step
-+		ev.Wheel = true
- 	case 4: // smooth
- 		dx, dy := field[float64](event, 72), field[float64](event, 80)
- 		ev.DX, ev.DY = dx*step, dy*step
- 		ev.Precise = dx != float64(int64(dx)) || dy != float64(int64(dy))
-+		switch source {
-+		case sourceMouse, sourcePen, sourceEraser, sourceCursor, sourceTrackpoint:
-+			// A high-resolution wheel scrolls smoothly too, one pixel
-+			// at a time; it is still a wheel.
-+			ev.Wheel = true
-+		case sourceTouchpad:
-+			// Its precise moves follow the fingers.
-+		default:
-+			ev.Wheel = !ev.Precise
-+		}
- 	}
- 	return ev
- }
-@@ -1220,6 +1285,12 @@
- 		if s == nil {
- 			return false
- 		}
-+		// GTK's GL context is current on this native thread. Go callbacks may
-+		// otherwise migrate between threads before GL calls, leaving libepoxy
-+		// without a current GLX/EGL context ("Couldn't find current GLX or
-+		// EGL context"). Keep the whole frame callback on this thread.
-+		runtime.LockOSThread()
-+		defer runtime.UnlockOSThread()
- 		s.rendering, s.rendered, s.inMemory = true, true, false
- 		s.paceFrameClock()
- 		s.send(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/linux/system.go ./internal/linux/system.go
---- /tmp/mygo-v0.11.1/internal/linux/system.go	2026-12-03 13:15:16.005570164 +0800
-+++ ./internal/linux/system.go	2026-12-03 13:33:21.758724725 +0800
-@@ -6,6 +6,7 @@
- 	"errors"
- 	"fmt"
- 	"hash/fnv"
-+	"math"
- 	"os"
- 	"path/filepath"
- 	"strconv"
-@@ -59,7 +60,8 @@
- 
- 	settings := gtkSettingsGetDefault()
- 	connect(settings, "notify::gtk-theme-name", cbThemeChanged, 0)
--	connect(settings, "notify::gtk-font-name", cbThemeChanged, 0) // Theme.UIFont
-+	connect(settings, "notify::gtk-color-scheme", cbThemeChanged, 0) // Theme.Preferences accent
-+	connect(settings, "notify::gtk-font-name", cbThemeChanged, 0)    // Theme.UIFont
- 	connect(settings, "notify::gtk-decoration-layout", cbDecorationLayout, 0)
- 	connect(settings, "notify::gtk-application-prefer-dark-theme", cbThemeChanged, 0)
- 	connect(settings, "notify::gtk-enable-animations", cbThemeChanged, 0) // Theme.Preferences
-@@ -344,25 +346,47 @@
- // settings daemon or settings.ini gives; fontconfig knows only a default
- // sans-serif.
- func (theme) UIFont() string {
-+	family, _ := gtkFont()
-+	return family
-+}
-+
-+// gtkFont reads gtk-font-name, the font GTK apps show their interface in,
-+// and returns its family and size in points, 0 without a size.
-+func gtkFont() (family string, pt float64) {
-+	settings := gtkSettingsGetDefault()
-+	if settings == 0 {
-+		return "", 0
-+	}
- 	var name ptr
--	gObjectGetPtr(gtkSettingsGetDefault(), cs("gtk-font-name"), unsafe.Pointer(&name), 0)
-+	gObjectGetPtr(settings, cs("gtk-font-name"), unsafe.Pointer(&name), 0)
- 	spec := takeStr(name)
- 	if spec == "" {
--		return ""
-+		return "", 0
- 	}
- 	var (
- 		fromString func(s *byte) ptr
- 		getFamily  func(d ptr) ptr
-+		getSize    func(d ptr) int32
-+		isAbsolute func(d ptr) int32
- 		free       func(d ptr)
- 	)
- 	pango, err := open("libpango-1.0.so.0")
- 	if err != nil || !bind(pango, &fromString, "pango_font_description_from_string") ||
--		!bind(pango, &getFamily, "pango_font_description_get_family") || !bind(pango, &free, "pango_font_description_free") {
--		return ""
-+		!bind(pango, &getFamily, "pango_font_description_get_family") ||
-+		!bind(pango, &getSize, "pango_font_description_get_size") ||
-+		!bind(pango, &isAbsolute, "pango_font_description_get_size_is_absolute") ||
-+		!bind(pango, &free, "pango_font_description_free") {
-+		return "", 0
- 	}
- 	desc := fromString(cs(spec))
- 	defer free(desc)
--	return goStr(getFamily(desc))
-+	if n := getSize(desc); n > 0 {
-+		pt = float64(n) / 1024
-+		if isAbsolute(desc) != 0 {
-+			pt = pt * 72 / 96
-+		}
-+	}
-+	return goStr(getFamily(desc)), pt
- }
- 
- // portalColorScheme reads the desktop wide preference (1 = dark, 2 =
-@@ -400,11 +424,62 @@
- 	return platform.DoubleClick{Time: time.Duration(ms) * time.Millisecond, DX: float64(distance), DY: float64(distance)}
- }
- 
--// Preferences reads GTK's animations setting, the reduced motion, accent,
--// contrast and text size the desktop portal gives, as GNOME's and KDE's
--// do, and the seat's pointing devices.
-+// gtkAccentColor reads the symbolic color GTK uses for highlighted controls.
-+// Prefer a native UI surface's style context, then a window, then a temporary
-+// window; this resolves the theme around the app rather than a generic one.
-+func gtkAccentColor() platform.Color {
-+	if gtkWindowNew == nil || gtkWidgetGetStyleContext == nil || gtkStyleContextLookupColor == nil {
-+		return platform.Color{}
-+	}
-+	var widget ptr
-+	if theBackend != nil {
-+		for _, w := range theBackend.windows {
-+			if w == nil || w.closed {
-+				continue
-+			}
-+			widget = w.win
-+			if w.surface != nil && w.surface.area != 0 {
-+				widget = w.surface.area
-+			}
-+			break
-+		}
-+	}
-+	var temporary ptr
-+	if widget == 0 {
-+		temporary = gtkWindowNew(0)
-+		widget = temporary
-+	}
-+	if temporary != 0 {
-+		defer gtkWidgetDestroy(temporary)
-+	}
-+	if widget == 0 {
-+		return platform.Color{}
-+	}
-+	context := gtkWidgetGetStyleContext(widget)
-+	if context == 0 {
-+		return platform.Color{}
-+	}
-+	for _, name := range []string{"accent_bg_color", "theme_selected_bg_color"} {
-+		var rgba gdkRGBA
-+		if !gtkStyleContextLookupColor(context, cs(name), &rgba) || rgba.A <= 0 ||
-+			!unitColor(rgba.R) || !unitColor(rgba.G) || !unitColor(rgba.B) || !unitColor(rgba.A) {
-+			continue
-+		}
-+		toByte := func(v float64) uint8 { return uint8(v*255 + 0.5) }
-+		return platform.Color{R: toByte(rgba.R), G: toByte(rgba.G), B: toByte(rgba.B), A: 255}
-+	}
-+	return platform.Color{}
-+}
-+
-+func unitColor(v float64) bool {
-+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= 1
-+}
-+
-+// Preferences reads GTK's animations and highlighted-control color, and
-+// uses the desktop portal as a fallback/source for accent, contrast and text
-+// size settings exposed by GNOME and KDE.
- func (t theme) Preferences() platform.Preferences {
--	var p platform.Preferences
-+	p := platform.Preferences{Accent: gtkAccentColor()}
- 	p.Pointer, p.AnyPointer, p.NoHover, p.NoAnyHover = pointingDevices()
- 	settings := gtkSettingsGetDefault()
- 	animations := int32(1)
-@@ -413,6 +488,11 @@
- 	var name ptr
- 	gObjectGetPtr(settings, cs("gtk-theme-name"), unsafe.Pointer(&name), 0)
- 	p.HighContrast = strings.Contains(strings.ToLower(takeStr(name)), "highcontrast")
-+	// gtk-font-name carries the desktop's interface font size in points,
-+	// which the settings portal does not expose.
-+	if _, pt := gtkFont(); pt > 0 {
-+		p.UIFontSize = pt
-+	}
- 	all, ok := portalSettings(appearanceSettings, gnomeInterfaceSettings)
- 	if !ok {
- 		return p
-@@ -420,20 +500,23 @@
- 	defer gVariantUnref(all)
- 	// KDE's Instant animation speed reaches the portal, not GTK.
- 	p.ReduceMotion = p.ReduceMotion || portalReducesMotion(all)
--	// The accent: red, green and blue between 0 and 1, others for none.
--	if v := portalSetting(all, appearanceSettings, "accent-color", "(ddd)"); v != 0 {
--		var rgb [3]float64
--		in := true
--		for i := range rgb {
--			c := gVariantGetChildValue(v, uintptr(i))
--			rgb[i] = gVariantGetDouble(c)
--			gVariantUnref(c)
--			in = in && rgb[i] >= 0 && rgb[i] <= 1
--		}
--		gVariantUnref(v)
--		if in {
--			b := func(f float64) uint8 { return uint8(f*255 + 0.5) }
--			p.Accent = platform.Color{R: b(rgb[0]), G: b(rgb[1]), B: b(rgb[2]), A: 255}
-+	// If the GTK theme has no symbolic accent, use the portal's user choice:
-+	// red, green and blue between 0 and 1, other values for none.
-+	if p.Accent.A == 0 {
-+		if v := portalSetting(all, appearanceSettings, "accent-color", "(ddd)"); v != 0 {
-+			var rgb [3]float64
-+			in := true
-+			for i := range rgb {
-+				c := gVariantGetChildValue(v, uintptr(i))
-+				rgb[i] = gVariantGetDouble(c)
-+				gVariantUnref(c)
-+				in = in && rgb[i] >= 0 && rgb[i] <= 1
-+			}
-+			gVariantUnref(v)
-+			if in {
-+				b := func(f float64) uint8 { return uint8(f*255 + 0.5) }
-+				p.Accent = platform.Color{R: b(rgb[0]), G: b(rgb[1]), B: b(rgb[2]), A: 255}
-+			}
- 		}
- 	}
- 	if v := portalSetting(all, appearanceSettings, "contrast", "u"); v != 0 {
-@@ -686,14 +769,18 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/system.go ./internal/linux/system.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/system.go	2026-12-12 17:42:31.000000000 +0800
++++ ./internal/linux/system.go	2026-12-12 20:34:47.587402209 +0800
+@@ -774,14 +774,18 @@
  }
  
  // desktopEntryID is the file name of the app's desktop entry: the one it
@@ -782,72 +115,11 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/linux/system.go ./internal
  	exe, _ := os.Executable()
  	return filepath.Base(exe) + ".desktop"
  }
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/linux/testhooks.go ./internal/linux/testhooks.go
---- /tmp/mygo-v0.11.1/internal/linux/testhooks.go	2026-12-03 13:15:16.005570164 +0800
-+++ ./internal/linux/testhooks.go	2026-12-02 23:26:58.220319004 +0800
-@@ -490,6 +490,24 @@
- 	return ""
- }
- 
-+// TestPageCursor returns the name of the cursor the content window of a
-+// window's page shows, as the surface set it: "default", "ew-resize", or ""
-+// while a resize cursor of the edges, which the surface does not know,
-+// shows over it.
-+func TestPageCursor(handle uintptr) string {
-+	w := windowByHandle(handle)
-+	if w == nil {
-+		return ""
-+	}
-+	cur := gdkWindowGetCursor(w.contentWindow())
-+	for c, h := range surfaceCursors {
-+		if h == cur {
-+			return cursorNames[c]
-+		}
-+	}
-+	return ""
-+}
-+
- // TestUsePortalShortcuts makes global shortcuts bind through the XDG desktop
- // portal, as on Wayland, and reports whether the desktop offers it.
- func TestUsePortalShortcuts(on bool) bool {
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/linux/window.go ./internal/linux/window.go
---- /tmp/mygo-v0.11.1/internal/linux/window.go	2026-12-03 13:15:16.005570164 +0800
-+++ ./internal/linux/window.go	2026-12-03 13:33:21.758362266 +0800
-@@ -267,6 +267,9 @@
- 	} else {
- 		gtkBoxPackStart(w.box, w.contentWidget(), true, true, 0)
- 	}
-+	if w.surface != nil {
-+		w.surface.areaPacked = w.controls == nil
-+	}
- 	w.accel = gtkAccelGroupNew()
- 	gtkWindowAddAccelGroup(w.win, w.accel)
- 	if b.appMenu != nil && w.hasAppMenu() {
-@@ -759,6 +762,10 @@
- // frame where it created that. A window that shows again before a Hide
- // its frame asked for stays shown.
- func (w *window) willShow() {
-+	// Hide takes the GL content out of the tree; put it back with the window.
-+	if w.surface != nil {
-+		w.surface.startDrawing()
-+	}
- 	w.hiding = false
- 	if gtkWidgetGetVisible(w.win) {
- 		return
-@@ -791,6 +798,11 @@
- 		return
- 	}
- 	w.hiding = false
-+	// Out of the widget tree, a pending frame clock cannot have GtkGLArea
-+	// draw into a window whose Wayland surface is gone (stopDrawing).
-+	if w.surface != nil {
-+		w.surface.stopDrawing()
-+	}
- 	gtkWidgetHide(w.win)
- 	w.leaveFlyout()
- }
-@@ -1014,6 +1026,23 @@
- 	return false
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/window.go ./internal/linux/window.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/window.go	2026-12-12 17:42:31.000000000 +0800
++++ ./internal/linux/window.go	2026-12-12 20:34:47.391398388 +0800
+@@ -1490,6 +1490,23 @@
+ 	return edge
  }
  
 +// edgeTakesPointer reports whether a pointer move at a frameless window's
@@ -867,52 +139,40 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/linux/window.go ./internal
 +	return state&buttons == 0
 +}
 +
- // GTK gives windows without decorations no resize edges, so the outer
- // pixels of the page resize frameless windows, as in Electron. Those GTK
- // decorates itself (useCSD) resize at its edges, around the page.
-@@ -1101,6 +1130,17 @@
- 	current := gdkWindowGetCursor(page)
- 	if edge < 0 {
- 		if c.on && current == c.shown {
-+			if s := w.surface; s != nil {
-+				// The surface puts its page's cursor requests off while
-+				// an edge's cursor shows (SetCursor), and in that time the
-+				// page may have asked for another, as when the pointer
-+				// left the window and the view set the default again:
-+				// what the edge's cursor replaced is stale. Show what the
-+				// page asked for last.
-+				w.releaseCursor()
-+				s.SetCursor(s.cursor)
-+				return
-+			}
- 			gdkWindowSetCursor(page, c.saved)
- 		}
- 		w.releaseCursor()
-@@ -1967,10 +2007,17 @@
- 		if w.layerMove != nil && w.moveLayer(event) {
+ // showResizeCursor shows the cursor of a resize edge over the page, or
+ // the page's own cursor again for -1.
+ func (w *window) showResizeCursor(edge int32) {
+@@ -1737,13 +1754,22 @@
+ 		if w.layerMove != nil && w.moveLayer(sx, sy, state) {
  			return true
  		}
-+		if w.checkDragStart(event) {
++		if w.checkDragStart(sx, sy, state) {
 +			return true
 +		}
-+		// GdkEventMotion: state 48.
- 		edge := w.resizeEdge(event)
--		w.showResizeCursor(edge)
--		dragging := w.checkDragStart(event)
++		// The edges resize the window while no button is held; while one
++		// is, the press began on the page and owns the pointer, whose
++		// moves must reach the page even at the very edge (edgeTakesPointer).
+ 		edge := int32(-1)
+ 		if w.undecorated() {
+-			edge = w.resizeEdge(px, py)
+-			w.showResizeCursor(edge)
++			if e := w.resizeEdge(px, py); edgeTakesPointer(e, state) {
++				edge = e
++				w.showResizeCursor(e)
++			} else {
++				w.showResizeCursor(-1)
++			}
+ 		}
+-		dragging := w.checkDragStart(sx, sy, state)
 -		return dragging || edge >= 0
-+		if edgeTakesPointer(edge, field[uint32](event, 48)) {
-+			w.showResizeCursor(edge)
-+			return true
-+		}
-+		w.showResizeCursor(-1)
-+		return false
- 	})
- 	// WebKit asks for the data of a drag while it moves over the page,
- 	// before the drop; the uri-list of files gives their paths.
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/platform/platform.go ./internal/platform/platform.go
---- /tmp/mygo-v0.11.1/internal/platform/platform.go	2026-12-03 13:15:16.012570292 +0800
-+++ ./internal/platform/platform.go	2026-12-02 23:26:58.225304312 +0800
-@@ -242,6 +242,10 @@
++		return edge >= 0
+ 	}
+ 	w.pressed(event, sx, sy)
+ 	if edge := w.resizeEdge(px, py); edge >= 0 {
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/internal/platform/platform.go ./internal/platform/platform.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/internal/platform/platform.go	2026-12-12 17:42:31.000000000 +0800
++++ ./internal/platform/platform.go	2026-12-12 20:34:47.589402248 +0800
+@@ -246,6 +246,10 @@
  // AppOptions configures Backend.Init.
  type AppOptions struct {
  	Name string
@@ -923,47 +183,11 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/platform/platform.go ./int
  	// ActivationPolicy is "regular" (default), "accessory" or "prohibited".
  	// Only meaningful on macOS.
  	ActivationPolicy string
-@@ -1474,6 +1478,9 @@
- 	// TextScale is how many times larger than usual text should be, as
- 	// Windows's and GNOME's text size settings say; 0 or 1 for usual.
- 	TextScale float64
-+	// UIFontSize is the size of the desktop's interface font in points,
-+	// as gtk-font-name's on Linux; 0 where the desktop doesn't say one.
-+	UIFontSize float64
- 	// Pointer is how accurate the primary pointing device is, and
- 	// AnyPointer the most accurate of all, as Media Queries 4's pointer
- 	// and any-pointer: PointerFine, a mouse's, where it is not known.
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/internal/platform/surface.go ./internal/platform/surface.go
---- /tmp/mygo-v0.11.1/internal/platform/surface.go	2026-12-03 13:15:16.012570292 +0800
-+++ ./internal/platform/surface.go	2026-12-03 13:33:21.757547571 +0800
-@@ -613,13 +613,17 @@
- 	Button int
- 	Clicks int
- 	// DX and DY are scroll distances in DIPs; Precise marks touchpads and
--	// other devices that scroll by pixels rather than by lines. Momentum
--	// marks scrolling that continues after the fingers leave a touchpad.
--	// Swipe marks a touchpad's scroll that may be a swipe between pages
--	// (macOS): the content then reports whether it took the scroll
--	// sideways, for the swipe goes on where it did not.
-+	// other devices that scroll by pixels rather than by lines. Wheel marks
-+	// a mouse wheel's, a high-resolution one's smooth events too: a scroll
-+	// container glides them, as it does a wheel's notches, where a touchpad's
-+	// precise ones follow the fingers. Momentum marks scrolling that
-+	// continues after the fingers leave a touchpad. Swipe marks a touchpad's
-+	// scroll that may be a swipe between pages (macOS): the content then
-+	// reports whether it took the scroll sideways, for the swipe goes on
-+	// where it did not.
- 	DX, DY   float64
- 	Precise  bool
-+	Wheel    bool
- 	Momentum bool
- 	Swipe    bool
- 	// Scale is PointerZoom's, and Rotation the radians clockwise two fingers
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/login.go ./login.go
---- /tmp/mygo-v0.11.1/login.go	2026-12-03 13:15:16.031582969 +0800
-+++ ./login.go	2026-12-02 23:26:58.228343692 +0800
-@@ -66,6 +66,16 @@
- 	return App.Name()
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/login.go ./login.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/login.go	2026-12-12 17:42:31.000000000 +0800
++++ ./login.go	2026-12-12 20:34:47.396398486 +0800
+@@ -58,6 +58,16 @@
+ 	return openedAtLogin || onMainValue(func() bool { return backend().App().OpenedAtLogin() })
  }
  
 +// identifier is the app's reverse-DNS id, empty when it has none. Linux
@@ -976,13 +200,13 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/login.go ./login.go
 +	return ""
 +}
 +
- // devRelaunchCode is the exit code with which a development build asks
- // `mygo dev` to start it again (Relaunch).
- const devRelaunchCode = 75
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/internal/frontend/frontend.go ./plugins/updater/internal/frontend/frontend.go
---- /tmp/mygo-v0.11.1/plugins/updater/internal/frontend/frontend.go	2026-12-03 13:15:16.042115628 +0800
-+++ ./plugins/updater/internal/frontend/frontend.go	2026-12-02 23:26:58.228777956 +0800
-@@ -35,6 +35,9 @@
+ // appID identifies the app to the system: its identifier, else its name.
+ func appID() string {
+ 	if info, ok := packageInfo(); ok && info.Identifier != "" {
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/internal/frontend/frontend.go ./plugins/updater/internal/frontend/frontend.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/internal/frontend/frontend.go	2026-12-12 17:42:31.000000000 +0800
++++ ./plugins/updater/internal/frontend/frontend.go	2026-12-12 20:34:47.397398505 +0800
+@@ -34,6 +34,9 @@
  	Texts() Texts
  	// Icon returns the PNG image of the window, or nil.
  	Icon() []byte
@@ -992,19 +216,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/internal/frontend/f
  	// User reports whether the user asked for the check: the window shows
  	// in front.
  	User() bool
-@@ -150,6 +153,9 @@
- 	Detail string `json:"detail,omitzero"`
- 	// Notes are the release notes.
- 	Notes []markdown.Block `json:"-"`
-+	// NotesText is the release notes as Markdown, for windows that render
-+	// Markdown themselves.
-+	NotesText string `json:"-"`
- 	// Bar shows a progress bar with Progress, between 0 and 1, or -1 when
- 	// the progress is unknown.
- 	Bar      bool    `json:"bar,omitzero"`
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/internal/markdown/markdown.go ./plugins/updater/internal/markdown/markdown.go
---- /tmp/mygo-v0.11.1/plugins/updater/internal/markdown/markdown.go	2026-12-03 13:15:16.042146513 +0800
-+++ ./plugins/updater/internal/markdown/markdown.go	2026-12-02 23:26:58.230719273 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/internal/markdown/markdown.go ./plugins/updater/internal/markdown/markdown.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/internal/markdown/markdown.go	2026-12-12 17:42:31.000000000 +0800
++++ ./plugins/updater/internal/markdown/markdown.go	2026-12-12 20:36:21.339448417 +0800
 @@ -49,6 +49,7 @@
  	Emphasis
  	Strong
@@ -1013,7 +227,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/internal/markdown/m
  )
  
  // Inline is a run of text in a paragraph or heading.
-@@ -318,13 +319,15 @@
+@@ -326,13 +327,15 @@
  				start++
  			}
  			if text, href, n, ok := parseLink(s[start:]); ok {
@@ -1026,14 +240,14 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/internal/markdown/m
 +						in.text(text)
 +					}
  				} else {
--					children = parseInline(text)
-+					in.link(href, parseInline(text))
+-					children = parseInline(text, depth+1)
++					in.link(href, parseInline(text, depth+1))
  				}
 -				in.link(href, children)
  				i = start + n
  				continue
  			}
-@@ -529,6 +532,8 @@
+@@ -540,6 +543,8 @@
  			b.WriteString(`<a href="` + html.EscapeString(in.URL) + `">`)
  			writeInlines(b, in.Children)
  			b.WriteString("</a>")
@@ -1042,245 +256,182 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/internal/markdown/m
  		}
  	}
  }
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/internal/markdown/markdown_test.go ./plugins/updater/internal/markdown/markdown_test.go
---- /tmp/mygo-v0.11.1/plugins/updater/internal/markdown/markdown_test.go	2026-12-03 13:15:16.042207813 +0800
-+++ ./plugins/updater/internal/markdown/markdown_test.go	2026-12-02 23:26:58.231701155 +0800
-@@ -36,7 +36,8 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/internal/markdown/markdown_test.go ./plugins/updater/internal/markdown/markdown_test.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/internal/markdown/markdown_test.go	2026-12-12 17:42:31.000000000 +0800
++++ ./plugins/updater/internal/markdown/markdown_test.go	2026-12-12 20:34:47.599402443 +0800
+@@ -37,7 +37,7 @@
  		{"[**bold** link](https://example.com)", `<p><a href="https://example.com"><strong>bold</strong> link</a></p>`},
  		{"[bad](javascript:alert(1))", "<p>bad)</p>"},
  		{"[rel](/path)", "<p>rel</p>"},
 -		{"![logo](https://example.com/logo.png)", `<p><a href="https://example.com/logo.png">logo</a></p>`},
 +		{"![logo](https://example.com/logo.png)", `<p><img src="https://example.com/logo.png" alt="logo"></p>`},
-+		{"![bad](javascript:alert(1))", `<p>bad)</p>`},
  		{"<https://example.com> <b>hi</b>", `<p><a href="https://example.com">https://example.com</a> &lt;b&gt;hi&lt;/b&gt;</p>`},
  		{"See https://example.com/x_(y). Or (https://example.com).", `<p>See <a href="https://example.com/x_(y)">https://example.com/x_(y)</a>. Or (<a href="https://example.com">https://example.com</a>).</p>`},
  		{"<script>alert(1)</script>", "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>"},
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/native/image.go ./plugins/updater/native/image.go
---- /tmp/mygo-v0.11.1/plugins/updater/native/image.go	1970-01-01 08:00:00.000000000 +0800
-+++ ./plugins/updater/native/image.go	2026-11-11 15:16:07.927553512 +0800
-@@ -0,0 +1,63 @@
-+package native
-+
-+import (
-+	"errors"
-+	"fmt"
-+	"io"
-+	"net/http"
-+	"net/url"
-+	"strings"
-+	"time"
-+
-+	"github.com/egoist/mygo/ui"
-+)
-+
-+const maxNoteImage = 16 << 20
-+
-+var noteImageClient = &http.Client{Timeout: 20 * time.Second}
-+
-+// noteImageLoader loads images of release notes over HTTP or HTTPS, with
-+// relative URLs resolved against base.
-+func noteImageLoader(base string) func(string) (ui.ImageSource, error) {
-+	return func(raw string) (ui.ImageSource, error) {
-+		u, err := url.Parse(strings.TrimSpace(raw))
-+		if err != nil {
-+			return nil, err
-+		}
-+		if !u.IsAbs() {
-+			b, err := url.Parse(base)
-+			if err != nil || b.Scheme == "" {
-+				return nil, fmt.Errorf("image %q is not absolute and there is no base URL", raw)
-+			}
-+			u = b.ResolveReference(u)
-+		}
-+		switch strings.ToLower(u.Scheme) {
-+		case "http", "https":
-+		default:
-+			return nil, errors.New("release note images must use HTTP or HTTPS")
-+		}
-+
-+		req, err := http.NewRequest(http.MethodGet, u.String(), nil)
-+		if err != nil {
-+			return nil, err
-+		}
-+		req.Header.Set("User-Agent", "quaver-astra-updater")
-+		req.Header.Set("Accept", "image/*")
-+		resp, err := noteImageClient.Do(req)
-+		if err != nil {
-+			return nil, err
-+		}
-+		defer resp.Body.Close()
-+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-+			return nil, fmt.Errorf("loading image: %s", resp.Status)
-+		}
-+		data, err := io.ReadAll(io.LimitReader(resp.Body, maxNoteImage+1))
-+		if err != nil {
-+			return nil, err
-+		}
-+		if len(data) > maxNoteImage {
-+			return nil, fmt.Errorf("image is larger than %d MiB", maxNoteImage>>20)
-+		}
-+		return ui.DecodeImage(data)
-+	}
-+}
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/native/image_test.go ./plugins/updater/native/image_test.go
---- /tmp/mygo-v0.11.1/plugins/updater/native/image_test.go	1970-01-01 08:00:00.000000000 +0800
-+++ ./plugins/updater/native/image_test.go	2026-11-11 15:16:38.856094449 +0800
-@@ -0,0 +1,57 @@
-+package native
-+
-+import (
-+	"bytes"
-+	"image"
-+	"image/color"
-+	"image/png"
-+	"net/http"
-+	"net/http/httptest"
-+	"testing"
-+
-+	"github.com/egoist/mygo/ui"
-+)
-+
-+func TestNoteImageLoader(t *testing.T) {
-+	var pngData bytes.Buffer
-+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
-+	img.Set(0, 0, color.RGBA{R: 255, A: 255})
-+	if err := png.Encode(&pngData, img); err != nil {
-+		t.Fatal(err)
-+	}
-+
-+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-+		if r.URL.Path != "/assets/logo.png" {
-+			http.NotFound(w, r)
-+			return
-+		}
-+		if got := r.Header.Get("Accept"); got != "image/*" {
-+			t.Errorf("Accept = %q", got)
-+		}
-+		w.Header().Set("Content-Type", "image/png")
-+		w.Write(pngData.Bytes())
-+	}))
-+	defer srv.Close()
-+
-+	src, err := noteImageLoader(srv.URL + "/assets/")("logo.png")
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	bitmap, ok := src.(*ui.Bitmap)
-+	if !ok {
-+		t.Fatalf("loaded %T, want *ui.Bitmap", src)
-+	}
-+	if w, h := bitmap.Size(); w != 2 || h != 2 {
-+		t.Fatalf("image is %dx%d, want 2x2", w, h)
-+	}
-+
-+	if _, err := noteImageLoader(srv.URL + "/assets/")("missing.png"); err == nil {
-+		t.Fatal("a 404 image loaded")
-+	}
-+	if _, err := noteImageLoader("")("logo.png"); err == nil {
-+		t.Fatal("a relative image loaded without a base URL")
-+	}
-+	if _, err := noteImageLoader(srv.URL)("file:///etc/passwd"); err == nil {
-+		t.Fatal("a file URL loaded")
-+	}
-+}
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/native/notes.go ./plugins/updater/native/notes.go
---- /tmp/mygo-v0.11.1/plugins/updater/native/notes.go	2026-12-03 13:15:16.042244382 +0800
-+++ ./plugins/updater/native/notes.go	2026-12-02 23:26:58.232814997 +0800
-@@ -164,6 +164,8 @@
- 			ui.RichText(c).Bold().Children(func() { buildInlines(c, t, in.Children) })
- 		case markdown.Link:
- 			ui.Link(c, "", in.URL).Children(func() { buildInlines(c, t, in.Children) })
-+		case markdown.Image:
-+			ui.Link(c, in.Text, in.URL)
- 		}
- 	}
- }
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/native/window.go ./plugins/updater/native/window.go
---- /tmp/mygo-v0.11.1/plugins/updater/native/window.go	2026-12-03 13:15:16.042244382 +0800
-+++ ./plugins/updater/native/window.go	2026-12-02 23:26:58.234293019 +0800
-@@ -2,9 +2,11 @@
- 
- import (
- 	"math"
-+	"strings"
- 
- 	"github.com/egoist/mygo/plugins/updater/internal/frontend"
- 	"github.com/egoist/mygo/ui"
-+	uimarkdown "github.com/egoist/mygo/ui/markdown"
- )
- 
- // window is the update window of a session.
-@@ -12,6 +14,8 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/nativewindow.go ./plugins/updater/nativewindow.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/nativewindow.go	2026-12-12 17:42:31.000000000 +0800
++++ ./plugins/updater/nativewindow.go	2026-12-12 20:34:47.397398505 +0800
+@@ -15,6 +15,8 @@
  	s     frontend.Session
  	texts frontend.Texts
  	icon  *ui.Bitmap // nil without an icon
-+	// notesOpts keeps the images of release notes between frames.
-+	notesOpts uimarkdown.Options
++	// imageBase resolves relative image URLs in release notes.
++	imageBase string
  
- 	// What the view keeps from frame to frame, on the main thread: the
- 	// prompt of the view it shows, the prompt the user answered, and the
-@@ -58,6 +62,7 @@
- 	if png := s.Icon(); png != nil {
- 		w.icon, _ = ui.DecodeBitmap(png) // no icon when it is not an image
- 	}
-+	w.notesOpts.LoadImage = noteImageLoader(s.ImageBase())
- 	return w
- }
+ 	// The view the window shows, as of the session's last change: cur but
+ 	// for its progress, which progress holds, so that the bar moving makes
+@@ -66,7 +68,7 @@
  
-@@ -132,11 +137,16 @@
- 		// tooltip would cover the title.
- 		ui.Text(c.Key("detail"), v.Detail).FontSize(small).TextColor(t.TextMuted).Selectable()
- 	}
--	if len(v.Notes) > 0 {
-+	if strings.TrimSpace(v.NotesText) != "" || len(v.Notes) > 0 {
- 		ui.Column(c.Key("notes")).Grow(1).Margin(6, 0, 0, 0).Children(func() {
- 			ui.Text(c, w.texts.ReleaseNotes).FontSize(small).Bold().Margin(0, 0, 4, 0)
- 			ui.Scroll(c).Grow(1).Background(panel(t)).Border(1, t.Border).Padding(8, 12).Children(func() {
--				notes(c, t, v.Notes)
-+				if strings.TrimSpace(v.NotesText) != "" {
-+					w.notesOpts.Theme = uimarkdown.DefaultTheme(t)
-+					uimarkdown.View(c, v.NotesText, &w.notesOpts)
-+				} else {
-+					notes(c, t, v.Notes)
-+				}
+ func newWindow(s frontend.Session) *window {
+ 	v, _ := s.Current()
+-	w := &window{s: s, texts: s.Texts(), answered: -1}
++	w := &window{s: s, texts: s.Texts(), answered: -1, imageBase: s.ImageBase()}
+ 	w.fitter = func(width, height int) { go s.Fit(width, height) }
+ 	w.cur = ui.NewSignalFunc(v, sameView)
+ 	w.progress = ui.NewSignal(v.Progress)
+@@ -185,7 +187,7 @@
+ 			ui.Text(w.texts.ReleaseNotes).Style(style.FontSize(small), style.FontWeight(style.Bold), style.Padding(0, 0, 4, 0))
+ 			ui.ScrollView().Style(style.Grow(1), style.Background(panel), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+ 				style.Padding(8, 12)).Children(func() {
+-				notes(c, v.Notes)
++				notes(c, v.Notes, w.imageBase)
  			})
  		})
  	}
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/native/window_test.go ./plugins/updater/native/window_test.go
---- /tmp/mygo-v0.11.1/plugins/updater/native/window_test.go	2026-12-03 13:15:16.042244382 +0800
-+++ ./plugins/updater/native/window_test.go	2026-12-02 23:26:58.235400667 +0800
-@@ -49,6 +49,7 @@
- func (s *session) Done() <-chan struct{}               { return nil }
- func (s *session) Texts() frontend.Texts               { return s.texts }
- func (s *session) Icon() []byte                        { return s.icon }
-+func (s *session) ImageBase() string                   { return "" }
- func (s *session) User() bool                          { return true }
- func (s *session) Fit(width, height int)               { s.fits <- [2]int{width, height} }
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/nativewindow_test.go ./plugins/updater/nativewindow_test.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/nativewindow_test.go	2026-12-12 17:42:31.000000000 +0800
++++ ./plugins/updater/nativewindow_test.go	2026-12-12 20:34:47.397398505 +0800
+@@ -51,6 +51,7 @@
+ func (s *fakeSession) Done() <-chan struct{}               { return nil }
+ func (s *fakeSession) Texts() frontend.Texts               { return s.texts }
+ func (s *fakeSession) Icon() []byte                        { return s.icon }
++func (s *fakeSession) ImageBase() string                   { return "" }
+ func (s *fakeSession) User() bool                          { return true }
+ func (s *fakeSession) Fit(width, height int)               { s.fits <- [2]int{width, height} }
  
-@@ -169,6 +170,20 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/notes.go ./plugins/updater/notes.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/notes.go	2026-12-12 17:42:31.000000000 +0800
++++ ./plugins/updater/notes.go	2026-12-12 20:34:47.397398505 +0800
+@@ -1,18 +1,21 @@
+ package updater
+ 
+ import (
++	"net/url"
+ 	"strconv"
++	"strings"
+ 	"unicode"
+ 
+ 	"github.com/egoist/mygo/plugins/updater/internal/markdown"
+ 	"github.com/egoist/mygo/style"
+ 	"github.com/egoist/mygo/ui"
++	"github.com/egoist/mygo/ui/netimage"
+ )
+ 
+ // notes makes release notes, in the manner of the page of package
+ // updater. Their text is selectable, and links open in the browser.
+-func notes(c *ui.Context, blocks []markdown.Block) {
+-	n := &notesStyle{rtl: notesRightToLeft(blocks), small: rem(c, 12)}
++func notes(c *ui.Context, blocks []markdown.Block, imageBase string) {
++	n := &notesStyle{rtl: notesRightToLeft(blocks), small: rem(c, 12), imageBase: imageBase}
+ 	ui.Column().Children(func() { n.blocks(c, blocks, false, 0) })
+ }
+ 
+@@ -20,8 +23,9 @@
+ // is auto, they are laid out from the right when the language they are
+ // written in is written from right to left, whatever the window's.
+ type notesStyle struct {
+-	rtl   bool
+-	small float32
++	rtl       bool
++	small     float32
++	imageBase string
+ }
+ 
+ // rightToLeft reports whether the first strongly directional letter of
+@@ -116,10 +120,66 @@
+ 	case markdown.Rule:
+ 		ui.Divider()
+ 	default:
+-		n.paragraph(b.Inlines, style.Attr{})
++		if !n.images(b.Inlines) {
++			n.paragraph(b.Inlines, style.Attr{})
++		}
  	}
  }
  
-+func TestMarkdownNotes(t *testing.T) {
-+	v := available(1, "")
-+	v.Notes = nil
-+	v.NotesText = "## Fixed\n\n| Renderer | Images |\n|---|:-:|\n| MyGo | yes |\n\n- **done**"
-+	s := newSession(v)
-+	w := newWindow(s)
-+	tt := ui.NewTester(w.view, frontend.ReleaseWidth, frontend.ReleaseHeight)
-+	for _, want := range []string{"Fixed", "Renderer", "MyGo", "done"} {
-+		if !tt.HasText(want) {
-+			t.Errorf("the Markdown notes lack %q: %q", want, tt.Texts())
++// images makes the pictures of a paragraph that holds only pictures, and
++// reports whether it did: a picture in a line of text stays a link, as a
++// RichText holds text alone.
++func (n *notesStyle) images(inlines []markdown.Inline) bool {
++	var pictures []string
++	for _, in := range inlines {
++		switch in.Kind {
++		case markdown.Image:
++			pictures = append(pictures, in.URL)
++		case markdown.Text:
++			if strings.TrimSpace(in.Text) != "" {
++				return false
++			}
++		default:
++			return false
 +		}
 +	}
++	if len(pictures) == 0 {
++		return false
++	}
++	for _, raw := range pictures {
++		src, ok := noteImageURL(n.imageBase, raw)
++		if !ok {
++			ui.Link(raw, raw)
++			continue
++		}
++		ui.Box().Style(style.Width(style.Fill), style.Height(220), style.Radius(4), style.Overflow(style.Clip)).Children(func() {
++			netimage.Image(src, netimage.Options{Fit: ui.Contain})
++		})
++	}
++	return true
 +}
 +
- func TestKeys(t *testing.T) {
- 	s := newSession(available(1, ""))
- 	tt := ui.NewTester(newWindow(s).view, frontend.StatusWidth, 200)
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/session.go ./plugins/updater/session.go
---- /tmp/mygo-v0.11.1/plugins/updater/session.go	2026-12-03 13:15:16.042244382 +0800
-+++ ./plugins/updater/session.go	2026-12-02 23:26:58.236655022 +0800
++// noteImageURL resolves the URL of an image in release notes against base,
++// and reports whether it is one the window may load: HTTP or HTTPS.
++func noteImageURL(base, raw string) (string, bool) {
++	u, err := url.Parse(strings.TrimSpace(raw))
++	if err != nil {
++		return "", false
++	}
++	if !u.IsAbs() {
++		b, err := url.Parse(base)
++		if err != nil || b.Scheme == "" {
++			return "", false
++		}
++		u = b.ResolveReference(u)
++	}
++	switch strings.ToLower(u.Scheme) {
++	case "http", "https":
++		return u.String(), true
++	}
++	return "", false
++}
++
+ // paragraph makes the text of a paragraph or heading, which the user may
+ // select.
+ func (n *notesStyle) paragraph(inlines []markdown.Inline, st style.Attr) {
+@@ -164,6 +224,12 @@
+ 			n.runs(in.Children, style.Of(st, style.FontWeight(style.Bold)), url)
+ 		case markdown.Link:
+ 			n.runs(in.Children, st, in.URL)
++		case markdown.Image:
++			if u, ok := noteImageURL(n.imageBase, in.URL); ok {
++				ui.Link(in.Text, u).Style(st)
++			} else {
++				ui.Text(in.Text).Style(st)
++			}
+ 		}
+ 	}
+ }
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/session.go ./plugins/updater/session.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/session.go	2026-12-12 17:42:31.000000000 +0800
++++ ./plugins/updater/session.go	2026-12-12 20:34:47.398398525 +0800
 @@ -168,6 +168,10 @@
  // Icon returns the icon of the window, or nil.
  func (s *session) Icon() []byte { return s.u.icon() }
@@ -1292,29 +443,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/session.go ./plugin
  // icon returns the PNG image of the update window: Options.Icon, else
  // icon.png among the app's resources, or nil.
  func (u *updater) icon() []byte {
-@@ -351,12 +355,13 @@
- 	name := mygo.App.Name()
- 	notes := markdown.Parse(r.notes)
- 	return view{
--		Release:  len(notes) > 0,
--		Title:    fmt.Sprintf(t.Available, name),
--		Message:  fmt.Sprintf(t.AvailableMessage, name, r.version, appVersion()),
--		Notes:    notes,
--		Checkbox: true,
--		Checked:  automaticDownloads,
-+		Release:   len(notes) > 0,
-+		Title:     fmt.Sprintf(t.Available, name),
-+		Message:   fmt.Sprintf(t.AvailableMessage, name, r.version, appVersion()),
-+		Notes:     notes,
-+		NotesText: r.notes,
-+		Checkbox:  true,
-+		Checked:   automaticDownloads,
- 		Buttons: []button{
- 			{Action: actionSkip, Label: t.Skip, Aside: true},
- 			{Action: actionLater, Label: t.RemindLater, Cancel: true},
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/updater.go ./plugins/updater/updater.go
---- /tmp/mygo-v0.11.1/plugins/updater/updater.go	2026-12-03 13:15:16.042244382 +0800
-+++ ./plugins/updater/updater.go	2026-12-03 13:37:22.968102062 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/updater.go ./plugins/updater/updater.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/updater.go	2026-12-12 17:42:31.000000000 +0800
++++ ./plugins/updater/updater.go	2026-12-12 20:34:47.398398525 +0800
 @@ -39,6 +39,7 @@
  	"os"
  	"path/filepath"
@@ -1323,10 +454,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/updater.go ./plugin
  	"sync"
  	"sync/atomic"
  	"time"
-@@ -74,6 +75,29 @@
- 	//		"sv": {Title: "Programuppdatering", ...},
- 	//	}
- 	Strings map[string]Strings
+@@ -87,6 +88,29 @@
+ 	// the error itself. It is called on the goroutine of the check, not
+ 	// on the main thread, so it must be safe to call from any goroutine.
+ 	ErrorDetail func(error) string
 +	// Enabled, when set, reports whether the app can update itself. It
 +	// replaces mygo.Updater.Enabled, for an app whose updates do not use
 +	// the signed archives of `mygo build`.
@@ -1353,7 +484,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/updater.go ./plugin
  }
  
  // Plugin is the plugin with the default options.
-@@ -244,6 +268,34 @@
+@@ -256,6 +280,34 @@
  	return &release{version: up.Version, notes: up.Notes, install: up.Install}, nil
  }
  
@@ -1388,7 +519,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/updater.go ./plugin
  // state is what updater.json keeps.
  type state struct {
  	// AutomaticChecks is nil until the app or the user chose.
-@@ -326,7 +378,7 @@
+@@ -348,7 +400,7 @@
  
  // start schedules the automatic checks, once the app is ready.
  func (u *updater) start() {
@@ -1397,18 +528,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/updater.go ./plugin
  		return
  	}
  	u.load()
-@@ -419,6 +471,10 @@
- 	}
- }
- 
-+// onInstalled registers a function for OnInstalled without going through
-+// the active plugin, for the plugin itself and its tests.
-+func (u *updater) onInstalled(fn func()) (off func()) { return u.add(&u.installs, fn) }
-+
- func (u *updater) automaticChecks() bool {
- 	if u.state.AutomaticChecks != nil {
- 		return *u.state.AutomaticChecks
-@@ -524,7 +580,7 @@
+@@ -546,7 +598,7 @@
  func (u *updater) run(s *session) {
  	defer u.end(s)
  	t := s.t
@@ -1417,7 +537,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/updater.go ./plugin
  		u.update(func(*state) { u.available = "" })
  		s.set(t.unavailableView())
  		s.show()
-@@ -543,7 +599,7 @@
+@@ -565,7 +617,7 @@
  	if s.User() {
  		s.show()
  	}
@@ -1426,890 +546,350 @@ diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/updater.go ./plugin
  	if s.ctx.Err() != nil {
  		return // canceled
  	}
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/plugins/updater/updater_test.go ./plugins/updater/updater_test.go
---- /tmp/mygo-v0.11.1/plugins/updater/updater_test.go	2026-12-03 13:15:16.042244382 +0800
-+++ ./plugins/updater/updater_test.go	2026-12-02 23:26:58.239080433 +0800
-@@ -60,6 +60,31 @@
- 	return h
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/engine.go ./ui/engine.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/engine.go	2026-12-12 17:42:31.000000000 +0800
++++ ./ui/engine.go	2026-12-12 20:37:31.469597217 +0800
+@@ -53,9 +53,12 @@
+ 	// the appearance with, when the app set them (SetThemes).
+ 	themeSet bool
+ 	themes   [2]*Theme
+-	// systemDark is the system's dark appearance where the host cannot
+-	// say it itself, as a Tester's (SetDark records it), which
+-	// systemTheme and SetThemes follow as a window follows the desktop's.
++	// systemDark is the system's dark appearance, as the window or a
++	// Tester told it, even while the app set a theme of its own: an app
++	// that paints both looks itself reads it to follow the desktop
++	// (Context.SystemDark). Where the host cannot say it itself, as in a
++	// Tester, systemDarkSet records whether SetDark has, and systemTheme
++	// and SetThemes follow it as a window follows the desktop's.
+ 	systemDark    bool
+ 	systemDarkSet bool
+ 	// lit is the theme the app set or the appearance chose, which theme
+@@ -1405,6 +1408,10 @@
+ 	handle(fn)
  }
  
-+func TestCustomBackend(t *testing.T) {
-+	enabledCalls, checkCalls := 0, 0
-+	h := newHarness(t, Options{
-+		Enabled: func() bool { enabledCalls++; return true },
-+		Check: func(context.Context) (*Release, error) {
-+			checkCalls++
-+			return &Release{
-+				Version: "2.0.0",
-+				Notes:   "![logo](https://example.com/logo.png)",
-+				Install: func(context.Context, func(int64, int64)) error { return nil },
-+			}, nil
-+		},
-+	})
-+	if !h.u.enabled() || enabledCalls != 1 {
-+		t.Fatalf("enabled = %v, calls = %d", h.u.enabled(), enabledCalls)
-+	}
-+	r, err := h.u.check(context.Background())
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	if checkCalls != 1 || r.version != "2.0.0" || r.notes != "![logo](https://example.com/logo.png)" {
-+		t.Fatalf("check = %+v, calls = %d", r, checkCalls)
++// SystemDark reports whether the system shows dark apps. Unlike Theme's
++// Dark, it stays the system's while the app set a theme of its own.
++func (c *Context) SystemDark() bool { return c.e.systemDark }
++
+ // Theme returns the window's theme. A binding, memo or effect reading it
+ // runs again when the theme changes; a view's body reads it as it is now.
+ func (c *Context) Theme() *Theme {
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/layer.go ./ui/layer.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/layer.go	2026-12-12 17:42:31.000000000 +0800
++++ ./ui/layer.go	2026-12-12 20:34:47.604402540 +0800
+@@ -757,6 +757,7 @@
+ 	if e.closed {
+ 		return func() {}
+ 	}
++	noteTimer(d)
+ 	t := &timer{at: e.clock().Add(d), fn: fn}
+ 	e.timers = append(e.timers, t)
+ 	t.stop = e.host.wakeAt(t.at)
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/node.go ./ui/node.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/node.go	2026-12-12 17:42:31.000000000 +0800
++++ ./ui/node.go	2026-12-12 20:34:47.606402579 +0800
+@@ -681,7 +681,7 @@
+ 		e.barOver, e.barOverAxis = 0, 0
+ 	}
+ 	if e.barDrag.id == id {
+-		e.barDrag = barDrag{}
++		e.setBarDrag(barDrag{})
+ 	}
+ 	e.retired = append(e.retired, id)
+ }
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/scrollbar.go ./ui/scrollbar.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/scrollbar.go	2026-12-12 17:42:31.000000000 +0800
++++ ./ui/scrollbar.go	2026-12-12 20:34:47.403398622 +0800
+@@ -462,6 +462,46 @@
+ 	start, from, travel, reach float32
+ }
+ 
++// barDragHook is what OnBarDrag set: it hears of a thumb drag starting
++// and ending.
++var barDragHook func(dragging bool)
++
++// OnBarDrag runs fn with true as the pointer starts dragging the thumb of
++// a scroll bar, and with false as the drag ends: the pointer letting go,
++// the bar hidden, or the container it belongs to going away.
++//
++// An app whose view is rebuilt as its state changes holds its rebuilds
++// back while one is on: a rebuild replaces the scroll container, and the
++// drag of a container that is gone ends at once, which makes a thumb
++// that sticks under the pointer. fn runs as an event handler runs, so it
++// may write signals and ask for a frame.
++//
++//	ui.OnBarDrag(func(dragging bool) {
++//		if dragging {
++//			holdRebuilds()
++//		} else {
++//			releaseRebuilds()
++//		}
++//	})
++//
++// One hook serves every window of the process; a nil fn takes it away.
++func OnBarDrag(fn func(dragging bool)) { barDragHook = fn }
++
++// BarDragging reports whether the pointer is dragging the thumb of a
++// scroll bar of this window now.
++func (c *Context) BarDragging() bool { return c.e.barDrag.id != 0 }
++
++// setBarDrag makes d the drag on its way, and tells the hook of a drag
++// that started or ended.
++func (e *engine) setBarDrag(d barDrag) {
++	was := e.barDrag.id != 0
++	e.barDrag = d
++	if now := d.id != 0; was != now && barDragHook != nil {
++		fn := barDragHook
++		e.handle(func() { fn(now) })
 +	}
 +}
 +
- // begin starts a check and returns a channel closed when it ends.
- func (h *harness) begin(user bool) chan struct{} {
- 	done := make(chan struct{})
-@@ -161,6 +186,9 @@
- 
- func TestInstallAndRelaunch(t *testing.T) {
- 	h := newHarness(t, Options{})
-+	installed := 0
-+	off := h.u.onInstalled(func() { installed++ })
-+	t.Cleanup(off)
- 	proceed := make(chan struct{})
- 	h.result = func(context.Context) (*release, error) {
- 		return newRelease("2.0.0", func(ctx context.Context, progress func(int64, int64)) error {
-@@ -197,6 +225,9 @@
- 	if !strings.Contains(v.Message, "2.0.0 is installed") {
- 		t.Errorf("message %q", v.Message)
+ // scrollGeometry is where the scroll bars of a container go.
+ type scrollGeometry struct {
+ 	vertical, horizontal bool
+@@ -722,8 +762,8 @@
  	}
-+	if installed != 1 {
-+		t.Errorf("OnInstalled called %d times, want 1", installed)
-+	}
- 	s.Respond(v.Prompt, actionRelaunch, false)
- 	waitDone(t, done)
- 	if h.relaunches.Load() != 1 {
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/ui/editor/parts_test.go ./ui/editor/parts_test.go
---- /tmp/mygo-v0.11.1/ui/editor/parts_test.go	2026-12-03 13:15:16.048570951 +0800
-+++ ./ui/editor/parts_test.go	2026-12-03 13:41:57.885124511 +0800
-@@ -459,6 +459,10 @@
- 		tt := ui.NewTester(func(c *ui.Context) {
- 			ui.Scroll(c).Fill().Children(func() { DiffView(c, d).FillWidth() })
- 		}, 800, 600)
-+		// The fork coasts a touchpad's precise scroll (trackpadScroll), and
-+		// its first frame jumps further than this test's single scroll:
-+		// turn motion off so the frame shows exactly the scroll it sent.
-+		tt.SetPreferences(ui.Preferences{ReduceMotion: true})
- 		waitCompared(t, tt, d)
- 		tt.Frame()
- 		tt.Frame()
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/ui/headless.go ./ui/headless.go
---- /tmp/mygo-v0.11.1/ui/headless.go	2026-12-03 13:15:16.052007753 +0800
-+++ ./ui/headless.go	2026-12-02 23:26:58.241263428 +0800
-@@ -584,7 +584,8 @@
- func platformPreferences(p Preferences) platform.Preferences {
- 	return platform.Preferences{Accent: platform.Color{R: p.Accent.R, G: p.Accent.G, B: p.Accent.B, A: p.Accent.A}, ReduceMotion: p.ReduceMotion,
- 		ReduceTransparency: p.ReduceTransparency, HighContrast: p.HighContrast, TextScale: float64(p.TextScale),
--		Pointer: platform.PointerAccuracy(p.Pointer), AnyPointer: platform.PointerAccuracy(p.AnyPointer), NoHover: p.NoHover, NoAnyHover: p.NoAnyHover}
-+		UIFontSize: float64(p.UIFontSize) * 3 / 4,
-+		Pointer:    platform.PointerAccuracy(p.Pointer), AnyPointer: platform.PointerAccuracy(p.AnyPointer), NoHover: p.NoHover, NoAnyHover: p.NoAnyHover}
+ 	switch {
+ 	case along >= tStart && along < tStart+tLen:
+-		e.barDrag = barDrag{id: id, horizontal: !vertical, start: along, from: off,
+-			travel: max(track-2*g.style.inset()-tLen, 0), reach: content - view}
++		e.setBarDrag(barDrag{id: id, horizontal: !vertical, start: along, from: off,
++			travel: max(track-2*g.style.inset()-tLen, 0), reach: content - view})
+ 		if xe.motion != nil && xe.motion.tracks[propScroll] != nil {
+ 			// A scroll on its way stops.
+ 			xe.motion.tracks[propScroll] = nil
+@@ -799,7 +839,7 @@
+ 	d := e.barDrag
+ 	n := e.n(d.id)
+ 	if n.flags&flagRemoved != 0 {
+-		e.barDrag = barDrag{}
++		e.setBarDrag(barDrag{})
+ 		return
+ 	}
+ 	xe := e.ext[d.id]
+@@ -853,7 +893,7 @@
+ // endBarDrag ends a drag of id's thumb, if one is on its way.
+ func (e *engine) endBarDrag(id nodeID) {
+ 	if e.barDrag.id == id && id != 0 {
+-		e.barDrag = barDrag{}
++		e.setBarDrag(barDrag{})
+ 		e.mark(id, dirtyPaint)
+ 		if e.snap != nil {
+ 			// Let go, it rests at the nearest place.
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/select.go ./ui/select.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/select.go	2026-12-12 17:42:31.000000000 +0800
++++ ./ui/select.go	2026-12-12 20:37:02.130024800 +0800
+@@ -47,7 +47,7 @@
+ // scroll when there are more than the window has room for, and give the
+ // focus back to the select as they close.
+ func Select[V ListValue[string]](selected *Signal[string], options V) Element {
+-	return selectNamed(selected, func() []string { return readList[string](options) }, nil)
++	return selectWith(cur(), SelectBase(selected), options, nil)
  }
  
- // SetLocale makes tag the language the app shows, as mygo.App.SetLocale
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/ui/input.go ./ui/input.go
---- /tmp/mygo-v0.11.1/ui/input.go	2026-12-03 13:15:16.052007753 +0800
-+++ ./ui/input.go	2026-12-03 13:41:57.859657348 +0800
-@@ -137,7 +137,7 @@
- 		}
- 	case platform.PointerScroll:
- 		rt.pointerMove(x, y)
--		took, sideways := rt.scroll(float32(ev.DX), float32(ev.DY), Modifiers(ev.Mods), ev.Precise, ev.Momentum)
-+		took, sideways := rt.scroll(float32(ev.DX), float32(ev.DY), Modifiers(ev.Mods), ev.Precise, ev.Wheel, ev.Momentum)
- 		taken = took
- 		if ev.Swipe {
- 			taken = sideways
-@@ -946,7 +946,7 @@
- // whether a handler took it or a container moved, and sideways whether a
- // handler took it or a container moved sideways: a touchpad's swipe
- // between pages goes on where nothing did.
--func (rt *engine) scroll(dx, dy float32, mods Modifiers, precise, momentum bool) (took, sideways bool) {
-+func (rt *engine) scroll(dx, dy float32, mods Modifiers, precise, wheel, momentum bool) (took, sideways bool) {
- 	chain := rt.appendHitChain(rt.chain[:0], rt.pointerX, rt.pointerY)
- 	rt.chain = chain[:0]
- 	// From the innermost element out, the first handling its input to
-@@ -967,9 +967,13 @@
- 	if shifted {
- 		dx, dy = dy, 0
+ // SelectNamed is Select whose options show names of their own rather than
+@@ -65,15 +65,27 @@
+ //		return locales.Kilometers()
+ //	}).Label(locales.Unit())
+ func SelectNamed[V ListValue[string]](selected *Signal[string], options V, name func(value string) string) Element {
+-	return selectNamed(selected, func() []string { return readList[string](options) }, name)
++	return selectWith(cur(), SelectBase(selected), options, name)
+ }
+ 
+-// selectNamed makes a select of the options options gives, each shown as
+-// name says, or as it is where name is nil.
+-func selectNamed(selected *Signal[string], options func() []string, name func(string) string) Element {
+-	c := cur()
++// SelectOpen is Select whose options show while open is true, a signal the
++// caller owns, as SelectBaseOpen's: the app may keep it across the view being
++// made anew, so a rebuild while the options are open does not close them and
++// leave the press that was choosing an option with no node to land on.
++func SelectOpen[V ListValue[string]](selected *Signal[string], open *Signal[bool], options V) Element {
++	return selectWith(cur(), SelectBaseOpen(selected, open), options, nil)
++}
++
++// SelectOpenNamed is SelectNamed whose options show while open is true, a
++// signal the caller owns, as SelectOpen's.
++func SelectOpenNamed[V ListValue[string]](selected *Signal[string], open *Signal[bool], options V, name func(value string) string) Element {
++	return selectWith(cur(), SelectBaseOpen(selected, open), options, name)
++}
++
++// selectWith makes a select of the options options gives, read as the
++// options open, each shown as name says, or as it is where name is nil.
++func selectWith[V ListValue[string]](c *Context, sel *SelectParts[string], options V, name func(string) string) Element {
+ 	e := c.e
+-	sel := SelectBase(selected)
+ 	el := sel.Trigger.baseStyle(selectStyle())
+ 	id := el.id
+ 	shown := func(v string) string {
+@@ -83,7 +95,7 @@
+ 		return name(v)
  	}
--	// A wheel's notches glide, as browsers scroll them; a touchpad's
-+	// A wheel's notches glide, as browsers scroll them, and so does a
-+	// high-resolution wheel's smooth, precise scrolling; a touchpad's
- 	// small moves already follow the fingers.
--	glide := !precise && !rt.preferences().ReduceMotion
-+	glide := (!precise || wheel) && !rt.preferences().ReduceMotion
-+	// A touchpad or a touchscreen coasts after the fingers leave, unless
-+	// the platform sends the momentum itself, as macOS does.
-+	fling := precise && !wheel && !momentum && !rt.preferences().ReduceMotion
- 	for _, id := range chain {
- 		s := rt.states[id]
- 		if s == nil {
-@@ -995,6 +999,7 @@
- 			}
- 			continue
+ 	Effect(func() {
+-		v := shown(selected.Get())
++		v := shown(sel.selected.Get())
+ 		if e.n(id).flags&flagRemoved == 0 {
+ 			e.x(id).value = v
+ 			e.mark(id, dirtyAccess)
+@@ -91,15 +103,15 @@
+ 	})
+ 	el.Children(func() {
+ 		if name == nil {
+-			Text(selected).Style(style.SingleLine(true))
++			Text(sel.selected).Style(style.SingleLine(true))
+ 		} else {
+-			Text(func() string { return name(selected.Get()) }).Style(style.SingleLine(true))
++			Text(func() string { return name(sel.selected.Get()) }).Style(style.SingleLine(true))
  		}
-+		old := s.wheel
- 		s.wheel = nil
- 		x := s.scrollX
- 		if scrollBy(s, sx, sy) {
-@@ -1003,6 +1008,9 @@
- 				// of their fling, settle.
- 				s.snap.scrolled(rt, s, snapSettle)
+ 		dropArrow(c)
+ 	})
+ 	sel.Popup(func(panel Element) {
+ 		panel.baseStyle(menuStyle(), style.MinWidth(e.n(id).w))
+-		for _, o := range options() {
++		for _, o := range readList[string](options) {
+ 			item := sel.Item(o)
+ 			if name == nil {
+ 				item.Label(o)
+@@ -108,7 +120,7 @@
  			}
-+			if fling && s.snap == nil {
-+				rt.trackpadScroll(s, old, sx, sy)
-+			}
- 			rt.requestFrame()
- 			return true, s.scrollX != x
- 		}
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/ui/listoffset.go ./ui/listoffset.go
---- /tmp/mygo-v0.11.1/ui/listoffset.go	1970-01-01 08:00:00.000000000 +0800
-+++ ./ui/listoffset.go	2026-11-25 13:58:12.789461487 +0800
-@@ -0,0 +1,16 @@
+ 			item.baseStyle(optionStyle()).Children(func() {
+ 				Text(func() string {
+-					if selected.Get() == o {
++					if sel.selected.Get() == o {
+ 						return "✓"
+ 					}
+ 					return ""
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/timerstats.go ./ui/timerstats.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/timerstats.go	1970-01-01 08:00:00.000000000 +0800
++++ ./ui/timerstats.go	2026-12-12 20:34:47.404398642 +0800
+@@ -0,0 +1,109 @@
 +package ui
 +
-+// ScrollToOffset scrolls the list to show its content from y DIPs, as a
-+// scroll container's ScrollState holds: for an app animating a scroll of
-+// its own by calling this each frame, since ScrollTo goes to a row at
-+// once. The list keeps the offset within its content, as it does the
-+// offset of a wheel.
-+func (s *ListState) ScrollToOffset(y float64) {
-+	s.req = listRequest{set: true, offset: true, y: max(0, y)}
-+	s.scrolled = true
-+}
-+
-+// Offset returns how far the list shows its content from its start, in
-+// DIPs, as the last layout left it: where ScrollToOffset put it, or the
-+// user scrolled it.
-+func (s *ListState) Offset() float64 { return s.wroteY }
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/ui/motion_api_test.go ./ui/motion_api_test.go
---- /tmp/mygo-v0.11.1/ui/motion_api_test.go	2026-12-03 13:15:16.057192038 +0800
-+++ ./ui/motion_api_test.go	2026-12-03 13:46:04.180431430 +0800
-@@ -417,6 +417,9 @@
- 			halfIn = coreBox(c).Key("half").Size(100, 60).InViewAmount(0.5)
- 		})
- 	}, 200, 200)
-+	// The fork coasts a touchpad's precise scroll; this test counts the
-+	// frames one scroll builds, so turn the coasting off.
-+	tt.SetPreferences(Preferences{ReduceMotion: true})
- 	tt.Frame()
- 	if bottomIn || nearIn || halfIn {
- 		t.Fatalf("at the top, in view: bottom %v, near %v, half %v", bottomIn, nearIn, halfIn)
-@@ -458,6 +461,8 @@
- 			coreBox(c).Key("bottom").Size(100, 60)
- 		})
- 	}, 200, 200)
-+	// As above: no coasting frames around the one scroll.
-+	tt.SetPreferences(Preferences{ReduceMotion: true})
- 	tt.Frame()
- 	before := builds
- 	tt.Scroll(50, 50, 0, 1000)
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/ui/motion.go ./ui/motion.go
---- /tmp/mygo-v0.11.1/ui/motion.go	2026-12-03 13:15:16.057192038 +0800
-+++ ./ui/motion.go	2026-12-02 23:26:58.245724963 +0800
-@@ -227,6 +227,13 @@
- 	ch.pendingTo += d
- }
- 
-+// halt stops the value where it is, dropping where it was going, as a
-+// coast taking over from it does.
-+func (ch *channel) halt() {
-+	ch.target, ch.velocity = ch.value, 0
-+	ch.moving, ch.pending, ch.jumped = false, false, false
-+}
-+
- // scale scales the value, where it goes and how fast, from was to to, as
- // what it is a part of grows or shrinks: it goes on as it went, in
- // proportion. A value at was goes exactly to to.
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/ui/preferences.go ./ui/preferences.go
---- /tmp/mygo-v0.11.1/ui/preferences.go	2026-12-03 13:15:16.057676030 +0800
-+++ ./ui/preferences.go	2026-12-02 23:26:58.246880815 +0800
-@@ -27,6 +27,10 @@
- 	// Windows's and GNOME's text size settings say, 1 for usual: the
- 	// default theme's FontSize is that much larger.
- 	TextScale float32
-+	// UIFontSize is the size of the desktop's interface font in DIPs, as
-+	// gtk-font-name's points on Linux say (a point is 4 over 3 DIPs); 0
-+	// where the desktop doesn't say one.
-+	UIFontSize float32
- 	// Pointer is how accurately the primary pointing device points, and
- 	// AnyPointer the most accurate of all, as Media Queries 4's pointer
- 	// and any-pointer: PointerFine for a mouse, a touchpad or a pen,
-@@ -77,6 +81,7 @@
- 			ReduceTransparency: p.ReduceTransparency,
- 			HighContrast:       p.HighContrast,
- 			TextScale:          float32(p.TextScale),
-+			UIFontSize:         float32(p.UIFontSize) * 4 / 3,
- 			Pointer:            PointerAccuracy(p.Pointer),
- 			AnyPointer:         PointerAccuracy(p.AnyPointer),
- 			NoHover:            p.NoHover,
-@@ -85,6 +90,9 @@
- 		if rt.prefs.TextScale <= 0 {
- 			rt.prefs.TextScale = 1
- 		}
-+		if s := rt.prefs.UIFontSize; s < 6 || s > 96 {
-+			rt.prefs.UIFontSize = 0
-+		}
- 		rt.prefsKnown = true
- 	}
- 	return rt.prefs
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/ui/runtime.go ./ui/runtime.go
---- /tmp/mygo-v0.11.1/ui/runtime.go	2026-12-03 13:15:16.060571171 +0800
-+++ ./ui/runtime.go	2026-12-03 13:33:21.755733886 +0800
-@@ -760,6 +760,11 @@
- 		if rt.dark {
- 			t = DarkTheme()
- 		}
-+		// The default theme's text is the size of the desktop's own, as
-+		// far as it says one.
-+		if s := rt.preferences().UIFontSize; s > 0 {
-+			t.FontSize = s
-+		}
- 		rt.theme, rt.themeOK = *t.WithPreferences(rt.preferences()), true
- 	}
- 	rt.passTheme = rt.theme
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/ui/theme_test.go ./ui/theme_test.go
---- /tmp/mygo-v0.11.1/ui/theme_test.go	2026-12-03 13:15:16.062571207 +0800
-+++ ./ui/theme_test.go	2026-12-02 23:26:58.250101411 +0800
-@@ -130,11 +130,13 @@
- 
- func TestInverseFillsTooltipsAndToasts(t *testing.T) {
- 	th := *DarkTheme()
--	if tooltip, toast := inverseFills(t, &th); tooltip != th.Text || toast != th.Text {
--		t.Errorf("a dark theme fills a tooltip with %v and a toast with %v, not its text color %v", tooltip, toast, th.Text)
-+	wantToast := th.Text.Alpha(toastFillAlpha).Over(th.Background)
-+	if tooltip, toast := inverseFills(t, &th); tooltip != th.Text || toast != wantToast {
-+		t.Errorf("a dark theme fills a tooltip with %v and a toast with %v, not its text color %v", tooltip, toast, wantToast)
- 	}
- 	th.Inverse, th.InverseText = Hex("#3a3a40"), Hex("#f2f2f7")
--	if tooltip, toast := inverseFills(t, &th); tooltip != th.Inverse || toast != th.Inverse {
--		t.Errorf("a theme fills a tooltip with %v and a toast with %v, not its Inverse %v", tooltip, toast, th.Inverse)
-+	wantToast = th.Inverse.Alpha(toastFillAlpha).Over(th.Background)
-+	if tooltip, toast := inverseFills(t, &th); tooltip != th.Inverse || toast != wantToast {
-+		t.Errorf("a theme fills a tooltip with %v and a toast with %v, not its Inverse %v", tooltip, toast, wantToast)
- 	}
- }
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/ui/toast.go ./ui/toast.go
---- /tmp/mygo-v0.11.1/ui/toast.go	2026-12-03 13:15:16.063571226 +0800
-+++ ./ui/toast.go	2026-12-02 23:26:58.251057832 +0800
-@@ -9,8 +9,11 @@
- 	// toastTime is how long a toast shows unless it says, and
- 	// actionToastTime one of ToastAction, which the user needs time to
- 	// reach.
--	toastTime       = 4 * time.Second
-+	toastTime       = 2500 * time.Millisecond
- 	actionToastTime = 8 * time.Second
-+	// toastFillAlpha leaves the toast's fill a little translucent, so the
-+	// window shows through; its text stays opaque.
-+	toastFillAlpha = 0.92
- 	// toastLimit is how many toasts show at once, the newest; older ones
- 	// wait hidden, their time running, as with Base UI's limit.
- 	toastLimit = 3
-@@ -29,7 +32,7 @@
- 	// Type tells what kind of toast it is, as "error" or "success", for
- 	// the look to tell.
- 	Type string
--	// Timeout is how long the toast shows: 4 seconds when zero, until it
-+	// Timeout is how long the toast shows: 2.5 seconds when zero, until it
- 	// is closed when negative. The time stops while the pointer rests on
- 	// the toasts or the keyboard focus is in them, and runs on while the
- 	// window is in the background or hidden: a toast whose time is over by
-@@ -362,7 +365,7 @@
- 		for _, ts := range toasts {
- 			p := coreToastBase(c, ts)
- 			box := p.Root.Row().AlignItems(Center).Gap(t.Space(4)).Padding(t.Space(2.5), t.Space(4)).Radius(t.Space(2)).MaxWidth(c.w - t.Space(12)).
--				Background(fill).TextColor(text)
-+				Background(fill.Alpha(toastFillAlpha)).TextColor(text)
- 			box.Shadow(0, 6, 20, 0, RGBA(0, 0, 0, 0.25))
- 			// It fades in, and out at the end.
- 			const fade = 200 * time.Millisecond
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/ui/ui_test.go ./ui/ui_test.go
---- /tmp/mygo-v0.11.1/ui/ui_test.go	2026-12-03 13:15:16.063571226 +0800
-+++ ./ui/ui_test.go	2026-12-03 13:40:23.743530288 +0800
-@@ -648,7 +648,7 @@
- 	} {
- 		was := int((y + float32(list.scrollY)) / rowH)
- 		for _, dy := range step.dys {
--			tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: x, Y: y, DY: dy, Precise: true})
-+			tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: x, Y: y, DY: dy, Precise: true, Momentum: true})
- 		}
- 		// The one frame that shows the scroll.
- 		tt.h.requested.Store(false)
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/ui/wheel.go ./ui/wheel.go
---- /tmp/mygo-v0.11.1/ui/wheel.go	2026-12-03 13:15:16.065973323 +0800
-+++ ./ui/wheel.go	2026-12-02 23:26:58.252479059 +0800
-@@ -10,16 +10,74 @@
- // ease out, as browsers scroll them, rather than the whole notch at once.
- var wheelAnimation = Animation{Duration: 150 * time.Millisecond, Ease: EaseOut}
- 
--// wheelGlide is the notches of a wheel on their way through a scroll
--// container: x and y go from 0 to as far as all of them scroll, and done
--// is how far the content has scrolled with them so far. It moves the
--// content by what it went since the last frame, so that what moves the
--// content meanwhile, as a List measuring its rows, does not throw it off.
--// reveal tells a ScrollIntoView gliding there instead (glideScroll).
-+const (
-+	// wheelMomentumGap is how still the wheel is before its notches
-+	// coast, and wheelMomentumHold how long after the last notch they
-+	// may still start to: a frame that comes much later, as when the
-+	// window was hidden, does not set the content moving again.
-+	wheelMomentumGap  = 50 * time.Millisecond
-+	wheelMomentumHold = 200 * time.Millisecond
-+	// wheelMomentumWindow is the longest pause between notches that
-+	// counts toward their speed: a slow wheel, one notch at a time, does
-+	// not coast.
-+	wheelMomentumWindow = 100 * time.Millisecond
-+	// wheelMomentumTau is the time constant of the coast: its distance
-+	// is the speed times this, and its speed falls by e every tau.
-+	wheelMomentumTau = 150 * time.Millisecond
-+	// wheelMomentumMax caps the distance the notches coast, and
-+	// wheelMomentumMin the speed below which they do not; what falls
-+	// below wheelMomentumStop is at rest.
-+	wheelMomentumMax  = 600.0
-+	wheelMomentumMin  = 200.0
-+	wheelMomentumStop = 20.0
-+
-+	// A touchpad's or a touchscreen's precise scrolling follows the
-+	// fingers at once, and coasts after they leave: trackpadMomentumGap is
-+	// how still they are before it does, and trackpadMomentumHold how long
-+	// after their last move it may still start. Its coast is gentler and
-+	// goes further than a wheel's.
-+	trackpadMomentumGap    = 30 * time.Millisecond
-+	trackpadMomentumHold   = 250 * time.Millisecond
-+	trackpadMomentumWindow = 100 * time.Millisecond
-+	trackpadMomentumTau    = 220 * time.Millisecond
-+	trackpadMomentumMax    = 1000.0
-+	trackpadMomentumMin    = 350.0
-+	trackpadMomentumStop   = 20.0
++import (
++	"fmt"
++	"os"
++	"runtime"
++	"sort"
++	"strings"
++	"sync"
++	"time"
 +)
 +
-+// wheelGlide is the notches of a wheel, or a touchpad's precise moves
-+// (fling), on their way through a scroll container: x and y go from 0 to
-+// as far as all of them scroll, and done is how far the content has
-+// scrolled with them so far. It moves the content by what it went since
-+// the last frame, so that what moves the content meanwhile, as a List
-+// measuring its rows, does not throw it off. reveal tells a
-+// ScrollIntoView gliding there instead (glideScroll).
- type wheelGlide struct {
- 	x, y         channel
- 	doneX, doneY float64
- 	reveal       bool
-+	// last is when the last notch came, and streak counts the notches
-+	// that came fast enough to build up a speed. coast tells that they
-+	// stopped and the content goes on at that speed, decaying, from where
-+	// they left it: coastVX and coastVY are that speed, coastX and coastY
-+	// how far it has carried the content, and coastDoneX and coastDoneY
-+	// how far of that the content has moved. interval is how long the
-+	// notches took between them, so that a faster wheel coasts sooner. A
-+	// fling's precise moves follow the fingers at once; tvx and tvy are
-+	// the speed they built up, which its coast starts from.
-+	last       time.Time
-+	interval   time.Duration
-+	streak     int
-+	fling      bool
-+	tvx, tvy   float64
-+	coasted    bool
-+	coastAt    time.Time
-+	coastVX    float64
-+	coastVY    float64
-+	coastX     float64
-+	coastY     float64
-+	coastDoneX float64
-+	coastDoneY float64
- }
- 
- // ahead returns how far the notches of the glide have yet to scroll s,
-@@ -28,7 +86,30 @@
- 	if g == nil || g.reveal {
- 		return 0, 0
++// Timers are the view's clock: an animation loop is a timer that schedules
++// the next frame, and a chain that keeps rescheduling itself faster than the
++// window can paint saturates the main thread while looking like a freeze.
++// MYGO_TIMER_STATS=1 prints, once a second, how many timers were scheduled,
++// grouped by delay and by the code that scheduled them, so such a chain can
++// be found by name.
++// 环境在 main 里才设得上，包初始化时读不到：第一次调度时再问一次。
++var timerStatsOn = sync.OnceValue(func() bool { return os.Getenv("MYGO_TIMER_STATS") == "1" })
++
++type timerStatKey struct {
++	delay time.Duration
++	where string
++}
++
++var timerStats struct {
++	sync.Mutex
++	counts map[timerStatKey]int
++	total  int
++	since  time.Time
++}
++
++// noteTimer records a scheduled timer for MYGO_TIMER_STATS.
++func noteTimer(d time.Duration) {
++	if !timerStatsOn() {
++		return
++	}
++	// 0: noteTimer, 1: schedule, 2: After, 3: the code that asked for it.
++	where := "?"
++	pcs := make([]uintptr, 8)
++	if n := runtime.Callers(3, pcs[:]); n > 0 {
++		it := runtime.CallersFrames(pcs[:n])
++		fr, _ := it.Next() // schedule
++		fr, _ = it.Next()
++		fr, more := it.Next() // the caller of After
++		if more || fr.Function != "" {
++			where = shortName(fr.Function) + " " + trimFile(fr.File) + ":" + fmt.Sprint(fr.Line)
++		}
++	}
++
++	timerStats.Lock()
++	defer timerStats.Unlock()
++	if timerStats.counts == nil {
++		timerStats.counts = map[timerStatKey]int{}
++		timerStats.since = time.Now()
++	}
++	timerStats.counts[timerStatKey{bucket(d), where}]++
++	timerStats.total++
++	now := time.Now()
++	if now.Sub(timerStats.since) < time.Second {
++		return
++	}
++	secs := now.Sub(timerStats.since).Seconds()
++	type row struct {
++		k timerStatKey
++		n int
++	}
++	rows := make([]row, 0, len(timerStats.counts))
++	for k, n := range timerStats.counts {
++		rows = append(rows, row{k, n})
++	}
++	sort.Slice(rows, func(i, j int) bool { return rows[i].n > rows[j].n })
++	fmt.Fprintf(os.Stderr, "[timer] %d scheduled in %.1fs (%.0f/s)\n", timerStats.total, secs, float64(timerStats.total)/secs)
++	for i, r := range rows {
++		if i == 8 {
++			break
++		}
++		fmt.Fprintf(os.Stderr, "[timer]   %5.0f/s  %s  %s\n", float64(r.n)/secs, r.k.delay, r.k.where)
++	}
++	timerStats.counts = map[timerStatKey]int{}
++	timerStats.total = 0
++	timerStats.since = now
++}
++
++func bucket(d time.Duration) time.Duration {
++	switch {
++	case d < 20*time.Millisecond:
++		return 16 * time.Millisecond
++	case d < 40*time.Millisecond:
++		return 33 * time.Millisecond
++	default:
++		return d.Round(10 * time.Millisecond)
++	}
++}
++
++func trimFile(p string) string {
++	if i := strings.LastIndex(p, "/"); i >= 0 {
++		return p[i+1:]
++	}
++	return p
++}
++
++func shortName(fn string) string {
++	if i := strings.LastIndex(fn, "/"); i >= 0 {
++		fn = fn[i+1:]
++	}
++	return fn
++}
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/window.go ./ui/window.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/window.go	2026-12-12 17:42:31.000000000 +0800
++++ ./ui/window.go	2026-12-12 20:36:39.506242912 +0800
+@@ -189,10 +189,14 @@
+ // (WithPreferences), or the app's (SetThemes). A window asks the system;
+ // elsewhere, as in a Tester, what SetDark recorded of it.
+ func (e *engine) systemTheme() {
++	h, ok := e.host.(*windowHost)
++	if ok && h.conn.IsDark != nil {
++		e.systemDark = h.conn.IsDark()
++	}
+ 	if e.themeSet {
+ 		return
  	}
--	return g.x.target - g.doneX, g.y.target - g.doneY
-+	dx, dy = g.x.target-g.doneX, g.y.target-g.doneY
-+	if g.coasted {
-+		// What the coast has yet to carry the content.
-+		tau := g.coastTau()
-+		dx += g.coastX - g.coastDoneX + g.coastVX*tau
-+		dy += g.coastY - g.coastDoneY + g.coastVY*tau
-+	}
-+	return dx, dy
-+}
-+
-+// coastTau returns the time constant of g's coast.
-+func (g *wheelGlide) coastTau() float64 {
-+	if g.fling {
-+		return trackpadMomentumTau.Seconds()
-+	}
-+	return wheelMomentumTau.Seconds()
-+}
-+
-+// stopSpeed returns the speed at which g's coast is at rest.
-+func (g *wheelGlide) stopSpeed() float64 {
-+	if g.fling {
-+		return trackpadMomentumStop
-+	}
-+	return wheelMomentumStop
- }
- 
- // wheelMoves reports whether a notch scrolling dx, dy moves container s
-@@ -59,9 +140,10 @@
- func (rt *engine) wheelScroll(s *state, dx, dy float32) {
- 	now := rt.now()
- 	g := s.wheel
--	if g == nil || g.reveal {
--		// The user takes over from ScrollIntoView too.
--		g = &wheelGlide{x: channel{at: now}, y: channel{at: now}}
-+	if g == nil || g.reveal || g.fling {
-+		// The user takes over from ScrollIntoView, or from a trackpad's
-+		// fling, too.
-+		g = &wheelGlide{x: channel{at: now}, y: channel{at: now}, last: now}
- 		s.wheel = g
- 		if !slices.Contains(rt.wheeling, s.id) {
- 			rt.wheeling = append(rt.wheeling, s.id)
-@@ -75,6 +157,8 @@
+-	if h, ok := e.host.(*windowHost); ok && h.conn.IsDark != nil {
++	if ok && h.conn.IsDark != nil {
+ 		e.applySystemTheme(h.conn.IsDark())
+ 		return
  	}
- 	g.x.advance(now)
- 	g.y.advance(now)
-+	g.notch(now)
-+	g.stopCoast()
- 	if dx != 0 {
- 		g.x.retarget(wheelTurn(&g.x, dx, float64(s.scrollX), &g.doneX), wheelAnimation)
- 	}
-@@ -84,6 +168,191 @@
- 	rt.requestFrame()
- }
- 
-+// trackpadScroll follows a precise move of dx, dy, keeping s's fling up to
-+// date with how fast the fingers move: the move itself is already on
-+// screen, and the fling goes on from it once they stop.
-+func (rt *engine) trackpadScroll(s *state, old *wheelGlide, dx, dy float32) {
-+	now := rt.now()
-+	g := old
-+	if g == nil || !g.fling || g.reveal {
-+		g = &wheelGlide{fling: true, x: channel{at: now}, y: channel{at: now}, last: now}
-+	}
-+	g.trackpad(now, dx, dy)
-+	s.wheel = g
-+	if !slices.Contains(rt.wheeling, s.id) {
-+		rt.wheeling = append(rt.wheeling, s.id)
-+	}
-+	rt.requestFrame()
-+}
-+
-+// notch counts a notch at now among those that came fast enough to
-+// build up a speed.
-+func (g *wheelGlide) notch(now time.Time) {
-+	if g.last.IsZero() {
-+		g.last = now
-+		return
-+	}
-+	dt := now.Sub(g.last)
-+	g.last = now
-+	if dt <= 0 {
-+		// Notches of the same moment add up in the glide; there is no
-+		// way to tell how fast they came.
-+		return
-+	}
-+	if dt > wheelMomentumWindow {
-+		// A slow wheel, a notch at a time: it does not coast.
-+		g.streak = 0
-+		g.interval = 0
-+		return
-+	}
-+	g.streak++
-+	g.interval = dt
-+}
-+
-+// coast scrolls g on past the notches as they stop, at the speed they
-+// built up, falling off as wheelMomentumTau says.
-+func (g *wheelGlide) coast(now time.Time) {
-+	if g.reveal || g.fling || g.coasted || g.streak < 2 || g.last.IsZero() {
-+		return
-+	}
-+	// A wheel turned at a steady pace must not coast between its notches:
-+	// wait longer than they took to come.
-+	gap := max(wheelMomentumGap, g.interval*3/2)
-+	switch idle := now.Sub(g.last); {
-+	case idle < gap, idle > wheelMomentumHold:
-+		return
-+	}
-+	g.coasted = true
-+	// The speed of the notches at the moment they stop: the momentum
-+	// starts from it, so that it does not jump.
-+	vx, vy := g.x.velocity, g.y.velocity
-+	if math.Abs(vx) < wheelMomentumMin {
-+		vx = 0
-+	}
-+	if math.Abs(vy) < wheelMomentumMin {
-+		vy = 0
-+	}
-+	if vx == 0 && vy == 0 {
-+		return
-+	}
-+	// The coast goes as far as the speed carries it in a tau; beyond
-+	// that it would throw the content too far.
-+	limit := wheelMomentumMax / wheelMomentumTau.Seconds()
-+	g.coastVX, g.coastVY = max(-limit, min(vx, limit)), max(-limit, min(vy, limit))
-+	g.coastX, g.coastY, g.coastDoneX, g.coastDoneY = 0, 0, 0, 0
-+	g.coastAt = now
-+	// What the notches had still to travel, the coast takes over.
-+	g.x.halt()
-+	g.y.halt()
-+}
-+
-+// trackpad records a precise move of dx, dy at now, taking over where the
-+// last precise move left off: a fling starts from their speed when they
-+// stop.
-+func (g *wheelGlide) trackpad(now time.Time, dx, dy float32) {
-+	g.stopCoast()
-+	dt := now.Sub(g.last)
-+	g.last = now
-+	if dt <= 0 {
-+		return
-+	}
-+	if dt > trackpadMomentumWindow {
-+		g.tvx, g.tvy = 0, 0
-+		g.interval = 0
-+		g.streak = 0
-+		return
-+	}
-+	g.streak++
-+	g.interval = dt
-+	if dx != 0 {
-+		g.tvx = trackpadSpeed(g.tvx, float64(dx)/dt.Seconds())
-+	} else {
-+		g.tvx = 0
-+	}
-+	if dy != 0 {
-+		g.tvy = trackpadSpeed(g.tvy, float64(dy)/dt.Seconds())
-+	} else {
-+		g.tvy = 0
-+	}
-+}
-+
-+// trackpadSpeed smooths a precise move's speed into prev, starting over
-+// as the fingers turn back.
-+func trackpadSpeed(prev, speed float64) float64 {
-+	if prev != 0 && (prev > 0) != (speed > 0) {
-+		return speed
-+	}
-+	return prev + (speed-prev)/2
-+}
-+
-+// startFling starts g's coast from the speed its precise moves built up.
-+func (g *wheelGlide) startFling(now time.Time) {
-+	g.coasted = true
-+	limit := trackpadMomentumMax / trackpadMomentumTau.Seconds()
-+	g.coastVX = max(-limit, min(g.tvx, limit))
-+	g.coastVY = max(-limit, min(g.tvy, limit))
-+	g.coastX, g.coastY, g.coastDoneX, g.coastDoneY = 0, 0, 0, 0
-+	g.coastAt = now
-+	g.x.halt()
-+	g.y.halt()
-+}
-+
-+// flingSpeed returns how fast g's precise moves are going.
-+func (g *wheelGlide) flingSpeed() float64 {
-+	return max(math.Abs(g.tvx), math.Abs(g.tvy))
-+}
-+
-+// stopCoast ends the coast of g, as a notch starting over does.
-+func (g *wheelGlide) stopCoast() {
-+	if !g.coasted {
-+		return
-+	}
-+	g.coasted = false
-+	g.coastVX, g.coastVY = 0, 0
-+	g.coastX, g.coastY, g.coastDoneX, g.coastDoneY = 0, 0, 0, 0
-+}
-+
-+// step moves g's content by what its notches and coast went since the
-+// last step, to now.
-+func (g *wheelGlide) step(now time.Time) (dx, dy float64) {
-+	dx, dy = g.x.value-g.doneX, g.y.value-g.doneY
-+	g.doneX, g.doneY = g.x.value, g.y.value
-+	if !g.coasted {
-+		return dx, dy
-+	}
-+	dt := now.Sub(g.coastAt).Seconds()
-+	g.coastAt = now
-+	if dt > 0 {
-+		tau := g.coastTau()
-+		decay := math.Exp(-dt / tau)
-+		g.coastX += g.coastVX * tau * (1 - decay)
-+		g.coastY += g.coastVY * tau * (1 - decay)
-+		g.coastVX, g.coastVY = g.coastVX*decay, g.coastVY*decay
-+		stop := g.stopSpeed()
-+		if math.Abs(g.coastVX) < stop {
-+			g.coastVX = 0
-+		}
-+		if math.Abs(g.coastVY) < stop {
-+			g.coastVY = 0
-+		}
-+	}
-+	dx += g.coastX - g.coastDoneX
-+	dy += g.coastY - g.coastDoneY
-+	g.coastDoneX, g.coastDoneY = g.coastX, g.coastY
-+	return dx, dy
-+}
-+
-+// idle reports whether g has nowhere left to go.
-+func (g *wheelGlide) idle() bool {
-+	if g.x.moving || g.x.pending || g.y.moving || g.y.pending {
-+		return false
-+	}
-+	if g.coasted {
-+		return g.coastVX == 0 && g.coastVY == 0
-+	}
-+	return true
-+}
-+
- // wheelTurn returns the target for a notch of d on ch, scrolled to actual:
- // when the notch goes the other way than the remaining travel, the
- // remaining travel stops, and the notch starts over from where the content
-@@ -99,8 +368,8 @@
- 	return ch.target + float64(d)
- }
- 
--// glideWheels moves the containers that notches of a wheel scroll, or
--// ScrollIntoView glides, to the frame's time.
-+// glideWheels moves the containers that a wheel's notches or a touchpad's
-+// precise moves scroll, or ScrollIntoView glides, to the frame's time.
- func (rt *engine) glideWheels(now time.Time) {
- 	kept := rt.wheeling[:0]
- 	for _, id := range rt.wheeling {
-@@ -118,10 +387,25 @@
- 		g := s.wheel
- 		g.x.advance(now)
- 		g.y.advance(now)
--		dx, dy := g.x.value-g.doneX, g.y.value-g.doneY
--		g.doneX, g.doneY = g.x.value, g.y.value
-+		if g.fling && !g.coasted {
-+			// The fingers left: wait until they have been still long
-+			// enough to tell a stop from the next move.
-+			idle := now.Sub(g.last)
-+			if idle < trackpadMomentumGap {
-+				rt.animating = true
-+				kept = append(kept, id)
-+				continue
-+			}
-+			if idle > trackpadMomentumHold || g.flingSpeed() < trackpadMomentumMin {
-+				s.wheel = nil
-+				continue
-+			}
-+			g.startFling(now)
-+		}
-+		g.coast(now)
-+		dx, dy := g.step(now)
- 		moved := scrollBy(s, float32(dx), float32(dy))
--		if !moved && (dx != 0 || dy != 0) || !g.x.moving && !g.x.pending && !g.y.moving && !g.y.pending {
-+		if !moved && (dx != 0 || dy != 0) || g.idle() {
- 			// At the end of the content, or there.
- 			s.wheel = nil
- 			if g.reveal && s.snap != nil {
-diff -ruN '--exclude=.git' /tmp/mygo-v0.11.1/ui/wheel_test.go ./ui/wheel_test.go
---- /tmp/mygo-v0.11.1/ui/wheel_test.go	2026-12-03 13:15:16.065973323 +0800
-+++ ./ui/wheel_test.go	2026-12-02 23:26:58.253543588 +0800
-@@ -70,6 +70,202 @@
- 	}
- }
- 
-+// TestWheelHighResGlides guards a high-resolution wheel: its smooth
-+// events are precise, but they are still a wheel, and glide as its
-+// notches do.
-+func TestWheelHighResGlides(t *testing.T) {
-+	var s ScrollState
-+	tt := coreNewTester(func(c *context) {
-+		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-+			coreBox(c).Height(1000).Shrink(0)
-+		})
-+	}, 200, 200)
-+	tt.Move(100, 100)
-+	tt.send(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: 40, Precise: true, Wheel: true})
-+	tt.Frame()
-+	if s.Y != 0 {
-+		t.Errorf("a high-resolution wheel scrolled at once, to %v", s.Y)
-+	}
-+	tt.Advance(50 * time.Millisecond)
-+	if s.Y <= 0 || s.Y >= 40 {
-+		t.Errorf("a high-resolution wheel on its way: at %v", s.Y)
-+	}
-+	tt.Advance(time.Second)
-+	if s.Y != 40 {
-+		t.Errorf("a high-resolution wheel settled at %v, want 40", s.Y)
-+	}
-+}
-+
-+// TestTrackpadFlingCoasts guards the inertia of a touchpad: its precise
-+// moves follow the fingers, and the content coasts on once they leave.
-+func TestTrackpadFlingCoasts(t *testing.T) {
-+	var s ScrollState
-+	tt := coreNewTester(func(c *context) {
-+		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-+			coreBox(c).Height(1000).Shrink(0)
-+		})
-+	}, 200, 200)
-+	tt.Move(100, 100)
-+	// Four quick moves of 20 DIPs follow the fingers at once.
-+	for range 4 {
-+		tt.Scroll(100, 100, 0, 20)
-+		tt.Advance(16 * time.Millisecond)
-+	}
-+	if s.Y != 80 {
-+		t.Fatalf("the moves are at %v, want 80", s.Y)
-+	}
-+	// Once the fingers stop, the content coasts on.
-+	tt.Advance(100 * time.Millisecond)
-+	coasting := s.Y
-+	if coasting <= 80 {
-+		t.Fatalf("after the fingers left: at %v, want past 80", coasting)
-+	}
-+	tt.Advance(100 * time.Millisecond)
-+	if s.Y <= coasting {
-+		t.Errorf("the fling stopped at once: at %v, was %v", s.Y, coasting)
-+	}
-+	// It settles without frames pending.
-+	tt.Advance(3 * time.Second)
-+	if s.Y <= coasting || s.Y >= 800 {
-+		t.Errorf("the fling settled at %v, was %v at its start", s.Y, coasting)
-+	}
-+	if tt.FramePending() {
-+		t.Error("frames are pending after the fling settled")
-+	}
-+}
-+
-+// TestTrackpadMomentumTakesOver keeps MyGo from adding a second inertia to
-+// the momentum that the platform sends itself, as macOS does.
-+func TestTrackpadMomentumTakesOver(t *testing.T) {
-+	var s ScrollState
-+	tt := coreNewTester(func(c *context) {
-+		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-+			coreBox(c).Height(1000).Shrink(0)
-+		})
-+	}, 200, 200)
-+	tt.Move(100, 100)
-+	for range 4 {
-+		tt.Scroll(100, 100, 0, 20)
-+		tt.Advance(16 * time.Millisecond)
-+	}
-+	// The platform's momentum carries on from the fingers: MyGo follows
-+	// its moves rather than flinging on its own.
-+	tt.send(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: 20, Precise: true, Momentum: true})
-+	if s.Y != 100 {
-+		t.Fatalf("the momentum moved to %v, want 100", s.Y)
-+	}
-+	tt.Advance(time.Second)
-+	if s.Y != 100 {
-+		t.Errorf("MyGo flung after the momentum: at %v, want 100", s.Y)
-+	}
-+}
-+
-+// TestTrackpadSlowDoesNotFling keeps a touchpad moved slowly, or a pause
-+// between moves, from drifting on.
-+func TestTrackpadSlowDoesNotFling(t *testing.T) {
-+	var s ScrollState
-+	tt := coreNewTester(func(c *context) {
-+		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-+			coreBox(c).Height(1000).Shrink(0)
-+		})
-+	}, 200, 200)
-+	tt.Move(100, 100)
-+	for i := range 3 {
-+		tt.Scroll(100, 100, 0, 20)
-+		tt.Advance(200 * time.Millisecond)
-+		if want := float32(20 * (i + 1)); s.Y != want {
-+			t.Fatalf("move %d settled at %v, want %v", i, s.Y, want)
-+		}
-+	}
-+}
-+
-+// TestWheelMomentumCoasts guards the inertia of the wheel: notches turned
-+// fast keep the content going once they stop, slowing as they go.
-+func TestWheelMomentumCoasts(t *testing.T) {
-+	var s ScrollState
-+	tt := coreNewTester(func(c *context) {
-+		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-+			coreBox(c).Height(1000).Shrink(0)
-+		})
-+	}, 200, 200)
-+	tt.Move(100, 100)
-+	// Three notches close together build up the speed.
-+	for range 3 {
-+		tt.Wheel(100, 100, 0, 100)
-+		tt.Advance(30 * time.Millisecond)
-+	}
-+	if s.Y >= 300 {
-+		t.Fatalf("the notches already reached %v", s.Y)
-+	}
-+	// Once they stop, the content coasts on past them.
-+	tt.Advance(100 * time.Millisecond)
-+	coasting := s.Y
-+	if coasting <= 300 {
-+		t.Fatalf("after the notches: at %v, want past their 300", coasting)
-+	}
-+	tt.Advance(100 * time.Millisecond)
-+	if s.Y <= coasting {
-+		t.Errorf("the coast stopped at once: at %v, was %v", s.Y, coasting)
-+	}
-+	// It settles before the end of the content, without frames pending.
-+	tt.Advance(time.Second)
-+	if s.Y <= coasting || s.Y >= 800 {
-+		t.Errorf("the coast settled at %v, was %v at its start", s.Y, coasting)
-+	}
-+	if tt.FramePending() {
-+		t.Error("frames are pending after the coast settled")
-+	}
-+}
-+
-+// TestWheelSlowDoesNotCoast keeps a wheel turned a notch at a time from
-+// drifting on, as a touchpad's fling does.
-+func TestWheelSlowDoesNotCoast(t *testing.T) {
-+	var s ScrollState
-+	tt := coreNewTester(func(c *context) {
-+		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-+			coreBox(c).Height(1000).Shrink(0)
-+		})
-+	}, 200, 200)
-+	tt.Move(100, 100)
-+	for i := range 2 {
-+		tt.Wheel(100, 100, 0, 100)
-+		tt.Advance(200 * time.Millisecond)
-+		if want := float32(100 * (i + 1)); s.Y != want {
-+			t.Fatalf("notch %d settled at %v, want %v", i, s.Y, want)
-+		}
-+	}
-+}
-+
-+// TestWheelReverseStopsCoast turns the wheel back while the notches coast:
-+// the content follows at once, rather than finishing the old fling.
-+func TestWheelReverseStopsCoast(t *testing.T) {
-+	var s ScrollState
-+	tt := coreNewTester(func(c *context) {
-+		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
-+			coreBox(c).Height(1000).Shrink(0)
-+		})
-+	}, 200, 200)
-+	tt.Move(100, 100)
-+	for range 3 {
-+		tt.Wheel(100, 100, 0, 100)
-+		tt.Advance(30 * time.Millisecond)
-+	}
-+	tt.Advance(100 * time.Millisecond)
-+	from := s.Y
-+	if from <= 300 {
-+		t.Fatalf("setup: at %v, want the notches coasting", from)
-+	}
-+	tt.Wheel(100, 100, 0, -100)
-+	tt.Advance(40 * time.Millisecond)
-+	if s.Y >= from {
-+		t.Errorf("the wheel turned back at %v, still at %v", from, s.Y)
-+	}
-+	tt.Advance(time.Second)
-+	if s.Y >= from {
-+		t.Errorf("the old coast carried on to %v, was %v when it turned", s.Y, from)
-+	}
-+}
-+
- func TestWheelReducedMotion(t *testing.T) {
- 	var s ScrollState
- 	tt := coreNewTester(func(c *context) {

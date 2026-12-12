@@ -120,6 +120,9 @@ func fakeSystem(t *testing.T, proxy string) (asked *int, clock *time.Time) {
 		if target.Path != "/" || target.RawQuery != "" {
 			t.Errorf("system asked about %s, want scheme and host only", target)
 		}
+		if proxy == "" {
+			return nil
+		}
 		p, _ := url.Parse(proxy)
 		return p
 	}
@@ -212,6 +215,65 @@ func TestProxySystemCached(t *testing.T) {
 	p.Host = "changed"
 	if got := proxyFor(t, "https://example.com/"); got != "http://system:3128" {
 		t.Errorf("Proxy after changing its answer = %q", got)
+	}
+}
+
+func TestSystemWithEnvironment(t *testing.T) {
+	clearEnv(t)
+	asked, clock := fakeSystem(t, "http://system:3128")
+	target, err := url.Parse("https://example.com:8443/path?query=value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NO_PROXY", ".internal.example")
+	saved := envProxy
+	t.Cleanup(func() { envProxy = saved })
+	envLookups := 0
+	envProxy = func(*http.Request) (*url.URL, error) {
+		envLookups++
+		return nil, nil
+	}
+	if got := proxyFor(t, target.String()); got != "" || *asked != 0 {
+		t.Fatalf("Proxy with NO_PROXY = %q after %d system lookups, want direct", got, *asked)
+	}
+	p := System(target)
+	if got := urlString(p); got != "http://system:3128" {
+		t.Fatalf("System with NO_PROXY = %q, want the system's proxy", got)
+	}
+	if envLookups != 1 {
+		t.Errorf("Proxy followed by System got %d environment lookups, want 1", envLookups)
+	}
+	p.Host = "changed"
+	t.Setenv("NO_PROXY", "")
+	if got := proxyFor(t, "https://example.com:8443/other"); got != "http://system:3128" || *asked != 1 {
+		t.Errorf("Proxy = %q after %d system lookups, want the cached system proxy", got, *asked)
+	}
+	*clock = clock.Add(ttl)
+	if got := urlString(System(target)); got != "http://system:3128" || *asked != 2 {
+		t.Errorf("System = %q after %d lookups, want a fresh system lookup", got, *asked)
+	}
+}
+
+func TestSystemDirect(t *testing.T) {
+	asked, _ := fakeSystem(t, "")
+	for _, target := range []*url.URL{
+		nil,
+		{Path: "/relative"},
+		{Host: "example.com"},
+		{Scheme: "https", Host: ":8443"},
+		{Scheme: "http", Host: "app.localhost:8080"},
+		{Scheme: "http", Host: "127.4.5.6"},
+		{Scheme: "http", Host: "[::1]:3000"},
+	} {
+		if got := System(target); got != nil {
+			t.Errorf("System(%#v) = %v, want direct", target, got)
+		}
+	}
+	if *asked != 0 {
+		t.Errorf("system asked %d times for missing and loopback destinations", *asked)
+	}
+	if got := System(&url.URL{Scheme: "https", Host: "example.com"}); got != nil || *asked != 1 {
+		t.Errorf("System = %v after %d lookups, want the system's direct answer", got, *asked)
 	}
 }
 

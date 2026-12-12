@@ -51,3 +51,19 @@ func TestSimulatorEntitlements(t *testing.T) {
 		}
 	}
 }
+
+// An unsigned build (ios.distribution "unsigned") needs no provisioning
+// profile or certificate, for an .ipa signed later, as a sideloading tool
+// signs it; the others still ask for one before building.
+func TestIOSUnsignedNeedsNoProfile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	c := &Config{Identifier: "dev.mygo.x", IOS: IOS{Distribution: "unsigned"}}
+	p, err := signingProfile(c, nil)
+	if err != nil || p != nil {
+		t.Fatalf("an unsigned build: profile %v, %v", p, err)
+	}
+	c.IOS.Distribution = "app-store"
+	if _, err := signingProfile(c, nil); err == nil || !strings.Contains(err.Error(), "no app-store provisioning profile") {
+		t.Fatalf("an App Store build without a profile: %v", err)
+	}
+}

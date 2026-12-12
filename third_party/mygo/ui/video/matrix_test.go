@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -206,7 +207,7 @@ func matrixPlay(t *testing.T, open func() (*ui.VideoPlayer, error), want matrixW
 	}
 	defer p.Close()
 	p.SetMuted(true)
-	tt := ui.NewTester(func(c *ui.Context) { ui.Video(c, p).Size(64, 48) }, 64, 48)
+	tt := ui.NewTester(func() { ui.Video(p).Style(style.Width(64), style.Height(48)) }, 64, 48)
 	shows := func() color.RGBA { return tt.Image().RGBAAt(32, 24) }
 	wait.Until(t, "a picture or an error", func() bool {
 		tt.Frame()

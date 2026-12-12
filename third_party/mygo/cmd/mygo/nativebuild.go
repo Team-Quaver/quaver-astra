@@ -70,8 +70,9 @@ func zigTriple(goos, goarch, minMacOS string) (string, error) {
 // module's .mygo/native/<goos>-<goarch> (nativelib.LocalDir), where
 // programs that are not packaged apps find it too. macOS libraries support
 // macOS minMacOS ("" is 12.0) or the library's minimum, the later, and
-// later ones. cargo and zig build only what
-// changed, so building again is quick.
+// later ones. cargo and zig build only what changed, so building again
+// is quick, and a build of the same sources, made by another run or in
+// another checkout, comes from the cache (native_cache.go).
 func buildNative(dir string, lib nativelib.Library, goos, goarch, minMacOS string) (string, error) {
 	root, err := nativelib.ModuleRoot(dir)
 	if err != nil {
@@ -80,25 +81,79 @@ func buildNative(dir string, lib nativelib.Library, goos, goarch, minMacOS strin
 	tool, src := lib.Build.Tool()
 	src = filepath.Join(dir, filepath.FromSlash(src))
 	minMacOS = lib.Build.MinMacOS(minMacOS)
-	t := con.start(fmt.Sprintf("Building %s for %s/%s with %s", lib.Name, goos, goarch, tool))
+	local := nativelib.LocalDir(root, goos, goarch)
+	out := filepath.Join(local, lib.FileName(goos, goarch))
+	what := fmt.Sprintf("%s for %s/%s", lib.Name, goos, goarch)
+	t := con.start(fmt.Sprintf("Building %s with %s", what, tool))
+	fail := func(err error) (string, error) {
+		t.fail()
+		return "", fmt.Errorf("building %s (%s): %w", lib.Name, filepath.Join(dir, pluginFile), err)
+	}
+	// The hash of the sources has the build's arguments and macOS
+	// version, which minMacOS raises.
+	group := strings.Join([]string{tool, lib.Name, goos, goarch}, " ")
+	var key string
+	if hash, err := nativelib.SourceHash(src, lib.Build); err == nil {
+		if toolchain := nativeToolchain(tool, src, goos, goarch); toolchain != "" {
+			key = nativeCacheKey(group, hash, minMacOS, toolchain)
+		}
+	}
+	if key != "" {
+		if files, e, ok := lookupNativeCache(key, src); ok {
+			if !installed(local, lib.Name, key) || !fileExists(out) {
+				markInstalled(local, lib.Name, "")
+				if err := replaceFile(filepath.Join(files, e.Lib), out); err != nil {
+					return fail(err)
+				}
+				markInstalled(local, lib.Name, key)
+			}
+			t.doneAs(cacheNote(what))
+			return out, nil
+		}
+	}
 	var built string
 	if tool == "cargo" {
-		built, err = buildCargo(root, src, lib, goos, goarch, minMacOS)
+		built, err = buildCargo(root, src, lib, goos, goarch, minMacOS, t)
 	} else {
-		built, err = buildZig(root, src, lib, goos, goarch, minMacOS)
+		built, err = buildZig(root, src, lib, goos, goarch, minMacOS, t)
 	}
-	var out string
 	if err == nil && goos == "linux" {
 		built, err = stripELF(built, filepath.Join(root, ".mygo", "native", "stripped", lib.Name+"-"+goarch+".so"))
 	}
 	if err == nil {
-		out = filepath.Join(nativelib.LocalDir(root, goos, goarch), lib.FileName(goos, goarch))
+		markInstalled(local, lib.Name, "")
 		err = replaceFile(built, out)
 	}
-	if t.end(err, fmt.Sprintf("Built %s for %s/%s", lib.Name, goos, goarch)) != nil {
-		return "", fmt.Errorf("building %s (%s): %w", lib.Name, filepath.Join(dir, pluginFile), err)
+	if err != nil {
+		return fail(err)
 	}
+	if key != "" {
+		t.set("keeping the build")
+		if err := cacheNative(key, group, tool, src, built); err != nil {
+			warnf("Keeping the build of %s in the cache: %v", what, err)
+		} else {
+			markInstalled(local, lib.Name, key)
+		}
+	}
+	t.done("Built " + what)
 	return out, nil
+}
+
+// cacheNative keeps the library built from the sources in src with tool
+// in the cache, as the entry of key.
+func cacheNative(key, group, tool, src, built string) error {
+	var inputs []string
+	var err error
+	if tool == "cargo" {
+		inputs, err = cargoPathDeps(src)
+	} else {
+		inputs, err = zigPathDeps(src)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = storeNativeCache(key, src, nativeCacheEntry{Group: group, Lib: filepath.Base(built)}, []string{built}, inputs)
+	return err
 }
 
 // errMacOSOnly is the error of a Rust library for macOS built elsewhere.
@@ -122,7 +177,7 @@ func zigbuild(goos, goarch string) bool {
 
 // buildCargo builds the cdylib of the crate in src with cargo, or
 // cargo-zigbuild (see zigbuild).
-func buildCargo(root, src string, lib nativelib.Library, goos, goarch, minMacOS string) (string, error) {
+func buildCargo(root, src string, lib nativelib.Library, goos, goarch, minMacOS string, t *task) (string, error) {
 	triple, err := cargoTriple(goos, goarch)
 	if err != nil {
 		return "", err
@@ -154,8 +209,9 @@ func buildCargo(root, src string, lib nativelib.Library, goos, goarch, minMacOS 
 	if goos == "darwin" {
 		c.Env = append(c.Env, "MACOSX_DEPLOYMENT_TARGET="+cmp.Or(minMacOS, "12.0"))
 	}
-	var stdout, stderr bytes.Buffer
-	c.Stdout, c.Stderr = &stdout, &stderr
+	var stdout bytes.Buffer
+	stderr := &progress{t: t}
+	c.Stdout, c.Stderr = &stdout, stderr
 	if err := c.Run(); err != nil {
 		msg := tail(stderr.String(), 40)
 		if strings.Contains(msg, "target may not be installed") {
@@ -201,7 +257,7 @@ func buildCargo(root, src string, lib nativelib.Library, goos, goarch, minMacOS 
 
 // buildZig builds the package in src with zig build, which installs the
 // library into a prefix of its own.
-func buildZig(root, src string, lib nativelib.Library, goos, goarch, minMacOS string) (string, error) {
+func buildZig(root, src string, lib nativelib.Library, goos, goarch, minMacOS string, t *task) (string, error) {
 	triple, err := zigTriple(goos, goarch, minMacOS)
 	if err != nil {
 		return "", err
@@ -222,8 +278,8 @@ func buildZig(root, src string, lib nativelib.Library, goos, goarch, minMacOS st
 	args = append(args, lib.Build.Args...)
 	c := exec.Command("zig", args...)
 	c.Dir = src
-	var out bytes.Buffer
-	c.Stdout, c.Stderr = &out, &out
+	out := &progress{t: t}
+	c.Stdout, c.Stderr = out, out
 	if err := c.Run(); err != nil {
 		return "", fmt.Errorf("zig build: %v\n%s", err, tail(out.String(), 40))
 	}

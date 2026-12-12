@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Team-Quaver/quaver-astra/internal/appid"
 
@@ -77,6 +78,12 @@ type mpris struct {
 
 	mu   sync.Mutex
 	snap Snapshot
+	// snapAt 是 snap.Position 的采样时刻。MPRIS 的 Position 是查询时
+	// 现算的（查询方自己不一定按 Rate 外推），所以播放中要在快照位置上
+	// 叠加这段已播放的时间；暂停/换曲/seek 都会经 Update 重新锚定。
+	snapAt time.Time
+	// now 可被测试替换，用来在不真的等待时钟的情况下验证进度外推。
+	now func() time.Time
 	// lastSig 记录上次已广播的状态签名，避免高频通知重复发 PropertiesChanged。
 	lastSig string
 	closed  bool
@@ -98,6 +105,7 @@ func (m *mpris) Update(s Snapshot) {
 	}
 	old := m.snap
 	m.snap = s
+	m.snapAt = m.clock()
 	sig := m.stateSig()
 	if sig == m.lastSig {
 		m.mu.Unlock()
@@ -152,6 +160,36 @@ func (m *mpris) Close() {
 }
 
 // ===== 状态投影 =====
+
+// clock 返回当前时间；测试可替换 now 来模拟时间流逝。
+func (m *mpris) clock() time.Time {
+	if m.now != nil {
+		return m.now()
+	}
+	return time.Now()
+}
+
+// positionLocked 返回“此刻”的播放位置：快照位置 + 快照以来的播放时间。
+// MPRIS 没有 rate-based 外推机制（不像 MPNowPlayingInfo 的 Rate），
+// 查询方拿到什么就是什么；只回上次 Update 时的旧位置会让进度条停住。
+// 调用方需持有 m.mu。
+func (m *mpris) positionLocked() float64 {
+	s := m.snap
+	if !s.HasTrack {
+		return 0
+	}
+	pos := s.Position
+	if s.Playing && !m.snapAt.IsZero() {
+		pos += m.clock().Sub(m.snapAt).Seconds()
+	}
+	if pos < 0 {
+		pos = 0
+	}
+	if s.Duration > 0 && pos > s.Duration {
+		pos = s.Duration
+	}
+	return pos
+}
 
 func (m *mpris) playbackStatus() string {
 	if m.snap.HasTrack && m.snap.Playing {
@@ -226,9 +264,10 @@ func objectPathElement(id string) string {
 }
 
 func (m *mpris) stateSig() string {
-	return fmt.Sprintf("%s\x00%t\x00%t\x00%s\x00%t\x00%.4f\x00%s\x00%s\x00%s\x00%s",
+	return fmt.Sprintf("%s\x00%t\x00%t\x00%s\x00%t\x00%.4f\x00%.4f\x00%s\x00%s\x00%s\x00%s\x00%s",
 		m.snap.TrackID, m.snap.HasTrack, m.snap.Playing, m.snap.Loop, m.snap.Shuffle,
-		m.snap.Volume, m.snap.Title, m.snap.Artist, m.snap.ArtURL, m.snap.Lyrics)
+		m.snap.Volume, m.snap.Duration, m.snap.Title, m.snap.Artist, m.snap.Album,
+		m.snap.ArtURL, m.snap.Lyrics)
 }
 
 // ===== org.mpris.MediaPlayer2（根接口）=====
@@ -293,13 +332,17 @@ func (m *mpris) Previous() *dbus.Error {
 
 // SeekRel 相对跳转，offset 单位微秒（经 ExportWithMap 映射为 D-Bus 的 Seek）。
 func (m *mpris) SeekRel(offset int64) *dbus.Error {
+	delta := float64(offset) / 1e6
 	m.mu.Lock()
-	pos, dur := m.snap.Position, m.snap.Duration
+	pos, dur := m.positionLocked(), m.snap.Duration
 	m.mu.Unlock()
-	if m.cmds != nil && m.cmds.Seek != nil {
-		m.cmds.Seek(float64(offset) / 1e6)
+	if m.cmds == nil || m.cmds.Seek == nil {
+		return nil
 	}
-	target := pos + float64(offset)/1e6
+	m.cmds.Seek(delta)
+	// 目标位置必须从“此刻”的位置算起：拿上次 Update 的旧位置当基点，
+	// Seeked 报出去的时间和实际跳到的位置会差出整整一段播放时间。
+	target := pos + delta
 	if dur > 0 && target > dur {
 		target = dur
 	}
@@ -312,13 +355,26 @@ func (m *mpris) SeekRel(offset int64) *dbus.Error {
 
 // SetPosition 绝对跳转；trackId 不匹配当前曲目时丢弃（MPRIS 规范要求）。
 func (m *mpris) SetPosition(trackId dbus.ObjectPath, position int64) *dbus.Error {
-	if trackId != m.trackPath() {
+	m.mu.Lock()
+	current := m.trackPath()
+	trackID := m.snap.TrackID
+	dur := m.snap.Duration
+	m.mu.Unlock()
+	if trackId != current {
 		return nil
 	}
-	if m.cmds != nil && m.cmds.SetPosition != nil {
-		m.cmds.SetPosition(float64(position)/1e6, m.snap.TrackID)
+	if m.cmds == nil || m.cmds.SetPosition == nil {
+		return nil
 	}
-	m.emitSeeked(float64(position) / 1e6)
+	pos := float64(position) / 1e6
+	if pos < 0 {
+		pos = 0
+	}
+	if dur > 0 && pos > dur {
+		pos = dur
+	}
+	m.cmds.SetPosition(pos, trackID)
+	m.emitSeeked(pos)
 	return nil
 }
 
@@ -367,7 +423,7 @@ func (m *mpris) GetAll(iface string) (map[string]dbus.Variant, *dbus.Error) {
 			"Shuffle":        dbus.MakeVariant(s.Shuffle),
 			"Metadata":       dbus.MakeVariant(m.metadata()),
 			"Volume":         dbus.MakeVariant(s.Volume),
-			"Position":       dbus.MakeVariant(int64(s.Position * 1e6)),
+			"Position":       dbus.MakeVariant(int64(m.positionLocked() * 1e6)),
 			"MinimumRate":    dbus.MakeVariant(1.0),
 			"MaximumRate":    dbus.MakeVariant(1.0),
 			"CanGoNext":      dbus.MakeVariant(s.HasTrack),

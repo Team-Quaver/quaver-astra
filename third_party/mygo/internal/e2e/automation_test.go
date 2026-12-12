@@ -19,39 +19,38 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/wait"
 	_ "github.com/egoist/mygo/plugins/automation"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // automationApp is the app TestAutomation and TestAutomationCLI drive
 // from another process: a counter, a text field of native UI and a
 // greeting shown while the field has text, and a menu that resets the
-// counter and quits. MYGO_AUTOMATION names its socket; with
+// counter and quits, and how many times the pointer moved over the
+// button, once it did. MYGO_AUTOMATION names its socket; with
 // MYGO_E2E_AUTOMATION_HIDDEN set, the window never shows.
 func automationApp() {
-	count, name := 0, ""
-	var w *mygo.Window
+	count, name, moves := ui.NewSignal(0), ui.NewSignal(""), ui.NewSignal(0)
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{{Label: "Test", Submenu: []*mygo.MenuItem{
-		{Label: "Reset", Click: func(*mygo.MenuItem, *mygo.Window) {
-			count = 0
-			w.Invalidate()
-		}},
+		{Label: "Reset", Click: func(*mygo.MenuItem, *mygo.Window) { count.Set(0) }},
 		{Label: "Quit", Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
 	}}}))
-	view := func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(20).Gap(10).Children(func() {
-			ui.Text(c, fmt.Sprintf("Count: %d", count))
-			if ui.Button(c, "Add").Key("add").Clicked() {
-				count++
-			}
-			c.Key("name")
-			ui.TextInput(c, &name).Label("Name")
-			if name != "" {
-				ui.Text(c, "Hello, "+name)
-			}
+	view := func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(10)).Children(func() {
+			ui.Textf("Count: %d", count)
+			ui.Button("Add").Key("add").OnClick(func() { count.Update(func(n int) int { return n + 1 }) }).
+				OnPointerMove(func(float32, float32) { moves.Update(func(n int) int { return n + 1 }) })
+			ui.TextInput(name).Label("Name").Key("name")
+			ui.Show(func() bool { return name.Get() != "" }, func() {
+				ui.Text(func() string { return "Hello, " + name.Get() })
+			})
+			// Once the pointer moved over the button, which TestAutomation
+			// alone does.
+			ui.Show(func() bool { return moves.Get() > 0 }, func() { ui.Textf("Moves: %d", moves) })
 		})
 	}
 	mygo.App.WhenReady(func() {
-		w = mygo.NewWindow(mygo.WindowOptions{Title: "Automation", Width: 400, Height: 300, Content: ui.View(view),
+		mygo.NewWindow(mygo.WindowOptions{Title: "Automation", Width: 400, Height: 300, Content: ui.View(view),
 			Hidden: os.Getenv("MYGO_E2E_AUTOMATION_HIDDEN") != ""})
 	})
 	if err := mygo.App.Run(); err != nil {
@@ -176,8 +175,9 @@ func (p *automationProc) dial(t *testing.T) net.Conn {
 
 // TestAutomation drives an app of native UI from another process through
 // plugins/automation's socket: it lists the windows, reads the elements,
-// presses a button, clicks a text field and types, chooses menu items,
-// captures the window and waits for it to settle.
+// moves the pointer over a button and presses it, clicks a text field and
+// types, chooses menu items, captures the window and waits for it to
+// settle.
 func TestAutomation(t *testing.T) {
 	app := startAutomationApp(t)
 	path := app.path
@@ -232,8 +232,16 @@ func TestAutomation(t *testing.T) {
 	}
 	field := find("textField", "Name")
 	if field.Key != "name" {
-		t.Errorf("the text field %+v", field)
+		t.Errorf("the field %+v", field)
 	}
+
+	// The pointer moving over the button, as the system's does (#3269).
+	c.must("input", map[string]any{"window": win.ID, "events": []any{
+		map[string]any{"type": "pointerMove", "x": add.Bounds.X + 5, "y": add.Bounds.Y + add.Bounds.Height/2},
+		map[string]any{"type": "pointerMove", "x": add.Bounds.X + 10, "y": add.Bounds.Y + add.Bounds.Height/2},
+	}}, nil)
+	c.must("idle", at, nil)
+	find("text", "Moves: 2")
 
 	// Pressing as assistive technology does, by the key and by the ID.
 	c.must("act", map[string]any{"window": win.ID, "key": "add", "action": "press"}, nil)
@@ -377,7 +385,7 @@ func TestAutomationOutOfSight(t *testing.T) {
 	c.must("idle", idle, nil)
 	find("text", "Count: 2")
 
-	// A change of the app's own, which asks for a frame (Window.Invalidate).
+	// A change of the app's own, a signal set by the menu's item.
 	before = capture()
 	if _, e := c.call("menu", map[string]any{"window": win.ID, "path": []string{"Test", "Reset"}}); e != nil {
 		t.Fatalf("menu: %s: %s", e.Code, e.Message)

@@ -11,8 +11,11 @@ import (
 // lists and task lists, quotations, fenced blocks of code, **bold**,
 // *italic*, ~~strikethrough~~, `code`, links and images; underlines are
 // HTML's <u>, which Markdown keeps. Body paragraphs are apart by a blank
-// line, so that they stay paragraphs; alignment, fonts and colors have no
-// Markdown and are left out.
+// line, so that they stay paragraphs, and a line separator (U+2028) in
+// one is a new line; alignment, fonts and colors have no Markdown and are
+// left out. Text is escaped only where it would read as Markdown, so what
+// ParseMarkdown read comes back as it was written, as far as its marks
+// are written the same way.
 func (t Text) Markdown() string {
 	var b strings.Builder
 	var paras []Paragraph
@@ -73,14 +76,24 @@ func (t Text) Markdown() string {
 			prevList = false
 			continue
 		case st.CodeBlock:
+			// Backticks fence the block, tildes when its info string has
+			// one, which a fence of backticks can't.
+			info := codeInfo(st.CodeInfo)
 			fence := "```"
-			for k := i; k < len(paras) && paras[k].Style.CodeBlock; k++ {
+			if strings.Contains(info, "`") {
+				fence = "~~~"
+			}
+			for k := i; k < len(paras) && sameCodeBlock(st, paras[k].Style); k++ {
 				for strings.Contains(plainOf(paras[k]), fence) {
-					fence += "`"
+					fence += fence[:1]
 				}
 			}
-			b.WriteString(quote + fence + "\n")
-			for ; i < len(paras) && paras[i].Style.CodeBlock; i++ {
+			if strings.HasPrefix(info, fence[:1]) {
+				// Not a longer fence.
+				info = " " + info
+			}
+			b.WriteString(quote + fence + info + "\n")
+			for ; i < len(paras) && sameCodeBlock(st, paras[i].Style); i++ {
 				b.WriteString(quote + plainOf(paras[i]) + "\n")
 			}
 			i--
@@ -123,21 +136,58 @@ func (t Text) Markdown() string {
 			b.WriteString(quote)
 		}
 		if st.Heading > 0 {
-			// A heading's closing #s are not its text: escape them, unless
-			// a backslash already does, as before a heading of #s alone.
-			var h strings.Builder
-			writeMarkdownRuns(&h, p.Runs)
-			s := h.String()
-			if k := len(strings.TrimRight(s, "#")); k < len(s) && (k-len(strings.TrimRight(s[:k], "\\")))%2 == 0 {
-				s = s[:k] + "\\" + s[k:]
-			}
-			b.WriteString(s)
+			writeMarkdownRuns(&b, p.Runs, inHeading)
 			continue
 		}
-		writeMarkdownRuns(&b, p.Runs)
+		// The lines after a line separator go on at the column of the
+		// paragraph's text, in its quotation, an item's past its marker.
+		cont := quote
+		if st.List != NoList {
+			cont = quote + strings.Repeat(" ", cols[len(cols)-1])
+		}
+		var r strings.Builder
+		writeMarkdownRuns(&r, p.Runs, inBody)
+		s := r.String()
+		if cont != "" {
+			s = strings.ReplaceAll(s, "\n", "\n"+cont)
+		}
+		b.WriteString(s)
 	}
 	return b.String()
 }
+
+// codeInfo returns a block of code's info string as its opening fence
+// takes it, on its line, its backslashes and entities escaped, which
+// Markdown reads in it.
+func codeInfo(s string) string {
+	s = strings.Trim(strings.NewReplacer("\r", " ", "\n", " ").Replace(s), " \t")
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\\' && i+1 < len(s) && isASCIIPunct(s[i+1]):
+			b.WriteByte('\\')
+		case c == '&' && i+1 < len(s) && (s[i+1] == '#' || isASCIILetter(s[i+1])):
+			b.WriteByte('\\')
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// sameCodeBlock reports whether paragraphs of styles a and b, next to
+// each other, are in one block of code: both code, of one info string.
+func sameCodeBlock(a, b ParagraphStyle) bool {
+	return a.CodeBlock && b.CodeBlock && a.CodeInfo == b.CodeInfo
+}
+
+func isASCIIPunct(c byte) bool {
+	return c >= '!' && c <= '/' || c >= ':' && c <= '@' || c >= '[' && c <= '`' || c >= '{' && c <= '~'
+}
+
+func isASCIILetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
+// lineSeparator breaks a line within a paragraph (LineSeparator).
+const lineSeparator = LineSeparator
 
 // plainOf returns the text of a paragraph.
 func plainOf(p Paragraph) string {
@@ -224,28 +274,84 @@ func (m mark) close(html bool) string {
 // and those still read otherwise are written in HTML whole. What would
 // start a block at the start of the paragraph is escaped, as the text
 // of an item or a heading too.
-func writeMarkdownRuns(b *strings.Builder, runs []Run) {
-	s, delims := renderRuns(runs, nil)
-	if len(delims) > 0 && !readsAs(s, runs) {
-		html := map[delimKey]bool{}
-		for _, d := range delims {
-			if !d.flanks(s) {
-				html[d.key] = true
-			}
+//
+// Text is first written escaped only where it would read as Markdown, a
+// link whose text is its URL as the URL alone, which is kept if it reads
+// back as runs; otherwise every character that could is escaped. With
+// breaks, line separators are new lines, unless the runs written so
+// don't read back: a line ending in spaces, a paragraph ending in one.
+func writeMarkdownRuns(b *strings.Builder, runs []Run, in runsIn) {
+	breaks := in == inBody && hasLineSeparator(runs)
+	o := renderOpts{breaks: breaks, heading: in == inHeading}
+	full, delims := renderRuns(runs, o)
+	lo := o
+	lo.light = true
+	if light, ld := renderRuns(runs, lo); light != full {
+		if s, ok := markdownOf(runs, lo, light, ld); ok {
+			b.WriteString(s)
+			return
 		}
-		if len(html) > 0 {
-			s2, _ := renderRuns(runs, html)
-			if readsAs(s2, runs) {
-				b.WriteString(s2)
-				return
-			}
-		}
-		for _, d := range delims {
-			html[d.key] = true
-		}
-		s, _ = renderRuns(runs, html)
 	}
-	b.WriteString(s)
+	if s, ok := markdownOf(runs, o, full, delims); ok || !breaks {
+		b.WriteString(s)
+		return
+	}
+	writeMarkdownRuns(b, runs, inLine)
+}
+
+// runsIn is where writeMarkdownRuns writes runs.
+type runsIn uint8
+
+const (
+	// inBody is a paragraph or an item, whose line separators are new
+	// lines.
+	inBody runsIn = iota
+	// inHeading is a heading, whose closing #s are escaped.
+	inHeading
+	// inLine is a line, a cell's: line separators stay as they are.
+	inLine
+)
+
+// markdownOf returns runs as Markdown, s and delims as renderRuns wrote
+// them in o, their marks in HTML where they don't flank, and whether that
+// reads back as runs, which is checked only for what o.light and o.breaks
+// write.
+func markdownOf(runs []Run, o renderOpts, s string, delims []delim) (string, bool) {
+	check := o.light || o.breaks
+	if len(delims) == 0 {
+		return s, !check || readsAs(s, runs)
+	}
+	if readsAs(s, runs) {
+		return s, true
+	}
+	o.html = map[delimKey]bool{}
+	for _, d := range delims {
+		if !d.flanks(s) {
+			o.html[d.key] = true
+		}
+	}
+	if len(o.html) > 0 {
+		s2, _ := renderRuns(runs, o)
+		if readsAs(s2, runs) {
+			return s2, true
+		}
+	}
+	for _, d := range delims {
+		o.html[d.key] = true
+	}
+	s, _ = renderRuns(runs, o)
+	return s, !check || readsAs(s, runs)
+}
+
+// hasLineSeparator reports whether text of runs, outside code, breaks a
+// line.
+func hasLineSeparator(runs []Run) bool {
+	for _, r := range runs {
+		if !r.Attributes.Code && strings.ContainsRune(r.Text, lineSeparator) {
+			return true
+		}
+	}
+	return false
 }
 
 // delimKey names a mark written in Markdown: the run it opens at and its
@@ -294,37 +400,76 @@ func canFlank(s string, at, n int, c byte, left bool) bool {
 
 func isMarkdownPunct(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) }
 
-// renderRuns writes runs, the marks of html in HTML, and returns where
-// the delimiters of the others are.
-func renderRuns(runs []Run, html map[delimKey]bool) (string, []delim) {
+// renderOpts are how renderRuns writes runs.
+type renderOpts struct {
+	// html has the marks written in HTML.
+	html map[delimKey]bool
+	// light escapes only what may read as Markdown where it is, and
+	// writes a link whose text is its URL as the URL alone, which GitHub
+	// links: what it writes is to be read back.
+	light bool
+	// breaks writes line separators outside code as new lines.
+	breaks bool
+	// heading escapes the #s at the end, which would close a heading.
+	heading bool
+}
+
+// spaceEntities writes spaces and tabs as entities, which Markdown keeps
+// where it takes them off: at the start and the end of a line.
+var spaceEntities = strings.NewReplacer(" ", "&#32;", "\t", "&#9;")
+
+// renderRuns writes runs as o says, and returns where the delimiters of
+// the marks not in HTML are.
+func renderRuns(runs []Run, o renderOpts) (string, []delim) {
 	var b strings.Builder
 	type opened struct {
 		mark
-		key delimKey
-		at  int
+		key  delimKey
+		at   int
+		bare bool // a link written as its URL alone
 	}
 	var open []opened
 	var delims []delim
 	pending := ""
-	first := true
+	// lineStart is set at the start of a line, where what would start a
+	// block is escaped.
+	lineStart := true
 	closeTo := func(n int) {
 		for len(open) > n {
-			o := open[len(open)-1]
-			h := html[o.key]
-			if c := o.close(h); !h && (o.kind == 'b' || o.kind == 'i' || o.kind == 's') {
-				delims = append(delims, delim{key: o.key, char: c[0], open: o.at, close: b.Len(), length: len(c)})
-			}
-			b.WriteString(o.close(h))
+			op := open[len(open)-1]
 			open = open[:len(open)-1]
+			if op.bare {
+				continue
+			}
+			h := o.html[op.key]
+			c := op.close(h)
+			if !h && (op.kind == 'b' || op.kind == 'i' || op.kind == 's') {
+				delims = append(delims, delim{key: op.key, char: c[0], open: op.at, close: b.Len(), length: len(c)})
+			}
+			b.WriteString(c)
 		}
+	}
+	// gap writes the whitespace between text: spaces at the start of a
+	// line, which would make a block of code, and by a line break as
+	// entities.
+	gap := func(s string) {
+		brk := o.breaks && strings.ContainsRune(s, lineSeparator)
+		if lineStart || brk {
+			s = spaceEntities.Replace(s)
+		}
+		if brk {
+			s = strings.ReplaceAll(s, string(lineSeparator), "\n")
+			lineStart = true
+		}
+		b.WriteString(s)
 	}
 	for i, r := range runs {
 		if at := r.Attributes.Attachment; at != nil {
 			closeTo(0)
-			b.WriteString(pending)
+			gap(pending)
 			pending = ""
 			b.WriteString("![" + escapeMarkdown(at.Name) + "](" + markdownURL(at.URL) + ")")
-			first = false
+			lineStart = false
 			continue
 		}
 		core := strings.TrimFunc(r.Text, unicode.IsSpace)
@@ -347,36 +492,94 @@ func renderRuns(runs []Run, html map[delimKey]bool) (string, []delim) {
 			k++
 		}
 		closeTo(k)
-		if first {
-			// Spaces at the start would make a block of code.
-			lead = strings.NewReplacer(" ", "&#32;", "\t", "&#9;").Replace(pending + lead)
-			pending = ""
-		}
-		b.WriteString(pending + lead)
+		gap(pending + lead)
+		pending = ""
 		for _, m := range want[k:] {
 			key := delimKey{i, m.kind}
-			open = append(open, opened{m, key, b.Len()})
-			b.WriteString(m.open(html[key]))
+			bare := o.light && m.kind == 'a' && bareLink(runs, i, m.url)
+			open = append(open, opened{m, key, b.Len(), bare})
+			if !bare {
+				b.WriteString(m.open(o.html[key]))
+			}
 		}
 		if r.Attributes.Code {
 			b.WriteString(codeSpan(core))
 		} else {
-			s := escapeMarkdown(core)
-			if first {
-				s = escapeBlockStart(s)
-			}
-			if strings.HasSuffix(s, "!") {
-				// Not an image with a link after it.
-				s = s[:len(s)-1] + "\\!"
-			}
-			b.WriteString(s)
+			b.WriteString(markdownText(core, lineStart, o))
 		}
-		first = false
+		lineStart = false
 		pending = trail
 	}
 	closeTo(0)
+	if o.breaks {
+		pending = strings.ReplaceAll(pending, string(lineSeparator), "\n")
+	}
 	b.WriteString(pending)
-	return b.String(), delims
+	s := b.String()
+	if o.heading {
+		// A heading's closing #s are not its text: escape them, unless a
+		// backslash already does, as before a heading of #s alone.
+		if k := len(strings.TrimRight(s, "#")); k < len(s) && (k-len(strings.TrimRight(s[:k], "\\")))%2 == 0 {
+			s = s[:k] + "\\" + s[k:]
+		}
+	}
+	return s, delims
+}
+
+// markdownText returns text outside code escaped as o says, its line
+// separators new lines when o.breaks, the start of a line escaped where
+// it would start a block, as text's is at the start of a line.
+func markdownText(text string, start bool, o renderOpts) string {
+	esc, blockStart := escapeMarkdown, escapeBlockStart
+	if o.light {
+		esc, blockStart = escapeLight, escapeBlockStartLight
+	}
+	s := esc(text)
+	if o.breaks && strings.ContainsRune(s, lineSeparator) {
+		lines := strings.Split(s, string(lineSeparator))
+		for i, l := range lines {
+			if i > 0 {
+				t := strings.TrimLeft(l, " \t")
+				l = spaceEntities.Replace(l[:len(l)-len(t)]) + blockStart(t)
+			}
+			if i < len(lines)-1 {
+				t := strings.TrimRight(l, " \t")
+				l = t + spaceEntities.Replace(l[len(t):])
+			}
+			lines[i] = l
+		}
+		if start {
+			lines[0] = blockStart(lines[0])
+		}
+		s = strings.Join(lines, "\n")
+	} else if start {
+		s = blockStart(s)
+	}
+	if strings.HasSuffix(s, "!") {
+		// Not an image with a link after it.
+		s = s[:len(s)-1] + "\\!"
+	}
+	return s
+}
+
+// bareLink reports whether the link to url starting at run i has the URL
+// for its text, as GitHub links a URL in text: http and https, www. for
+// http, and mail addresses for mailto.
+func bareLink(runs []Run, i int, url string) bool {
+	var b strings.Builder
+	for ; i < len(runs) && runs[i].Attributes.Link == url && runs[i].Attributes.Attachment == nil; i++ {
+		b.WriteString(runs[i].Text)
+	}
+	t := strings.TrimSpace(b.String())
+	switch {
+	case t == "":
+		return false
+	case t == url:
+		return strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "http://")
+	case strings.HasPrefix(t, "www."):
+		return "http://"+t == url
+	}
+	return "mailto:"+t == url && strings.Contains(t, "@")
 }
 
 // readsAs reports whether s reads back as runs, as far as Markdown keeps
@@ -506,13 +709,18 @@ func codeSpan(s string) string {
 	return fence + s + fence
 }
 
-// escapeMarkdown escapes what Markdown would read as marks.
+// escapeMarkdown escapes what Markdown would read as marks, but an
+// underscore within a word, which can't open or close one.
 func escapeMarkdown(s string) string {
 	var b strings.Builder
 	for i, r := range s {
 		switch r {
-		case '\\', '*', '_', '`', '[', ']', '<', '~':
+		case '\\', '*', '`', '[', ']', '<', '~':
 			b.WriteByte('\\')
+		case '_':
+			if !inWord(s, i) {
+				b.WriteByte('\\')
+			}
 		case '&':
 			// Not the start of an entity, as &amp; or &#38;.
 			if i+1 < len(s) && (s[i+1] == '#' || unicode.IsLetter(rune(s[i+1]))) {
@@ -522,6 +730,74 @@ func escapeMarkdown(s string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// inWord reports whether the byte at i of s is between letters or digits.
+func inWord(s string, i int) bool {
+	before, _ := utf8.DecodeLastRuneInString(s[:i])
+	after, _ := utf8.DecodeRuneInString(s[i+1:])
+	isWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	return i > 0 && i+1 < len(s) && isWord(before) && isWord(after)
+}
+
+// escapeLight escapes only backslashes that would escape what follows and
+// what would start an entity: the rest of Markdown's characters are kept
+// as they are, to be read back to check.
+func escapeLight(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\\' && (i+1 == len(s) || isASCIIPunct(s[i+1])):
+			b.WriteByte('\\')
+		case c == '&' && i+1 < len(s) && (s[i+1] == '#' || isASCIILetter(s[i+1])):
+			b.WriteByte('\\')
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// escapeBlockStartLight escapes the start of a line that would start a
+// block: a heading, a quotation, an item, a rule, a heading's underline,
+// a fence of code. What else would is found reading it back.
+func escapeBlockStartLight(s string) string {
+	if s == "" {
+		return s
+	}
+	ends := func(i int) bool { return i >= len(s) || s[i] == ' ' || s[i] == '\t' }
+	c := s[0]
+	switch {
+	case c == '>':
+		return "\\" + s
+	case c == '[' && len(s) >= 3 && s[2] == ']' && strings.ContainsRune(" xX", rune(s[1])) && ends(3):
+		// A task's check box, at the start of an item's text.
+		return "\\" + s
+	case c == '#':
+		i := strings.IndexFunc(s, func(r rune) bool { return r != '#' })
+		if i < 0 {
+			i = len(s)
+		}
+		if i <= 6 && ends(i) {
+			return "\\" + s
+		}
+	case (c == '-' || c == '+' || c == '*') && ends(1):
+		return "\\" + s
+	case (c == '`' || c == '~') && strings.HasPrefix(s, strings.Repeat(string(c), 3)):
+		return "\\" + s
+	case c == '-' || c == '*' || c == '_' || c == '=':
+		if strings.Trim(s, string(c)+" \t") == "" {
+			return "\\" + s
+		}
+	case c >= '0' && c <= '9':
+		i := 0
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i < len(s) && (s[i] == '.' || s[i] == ')') && ends(i+1) {
+			return s[:i] + "\\" + s[i:]
+		}
+	}
+	return s
 }
 
 // escapeBlockStart escapes the start of a body paragraph that Markdown

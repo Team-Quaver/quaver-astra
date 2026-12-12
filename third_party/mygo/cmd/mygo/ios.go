@@ -84,6 +84,14 @@ func xcrun(args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
+// iosBundlePath is where dc's bundle goes in dir, named from the
+// executable name as updates.go names its bundle: a config name
+// holding separators stays one file name component, never a path
+// out of dir, which buildApp removes and recreates.
+func iosBundlePath(dir string, dc *Config) string {
+	return filepath.Join(dir, dc.executableName()+".app")
+}
+
 // iosApp builds the app bundle for t into dir, with the extensions exts,
 // and returns its path. dc is the configuration to bundle (the development
 // app's in mygo dev).
@@ -132,7 +140,7 @@ func (t *iosToolchain) buildApp(ctx context.Context, c, dc *Config, tk *task, op
 		return "", err
 	}
 	swift, _ := filepath.Glob(filepath.Join(host, "Sources", "MyGoHost", "*.swift"))
-	bundle := filepath.Join(dir, dc.Name+".app")
+	bundle := iosBundlePath(dir, dc)
 	os.RemoveAll(bundle)
 	if err := os.MkdirAll(bundle, 0o755); err != nil {
 		return "", err
@@ -386,26 +394,71 @@ func (t *iosToolchain) compileAssets(c *Config, work, bundle string) (map[string
 	return keys, nil
 }
 
+const assetInfo = `{"author":"mygo","version":1}`
+
 // assetContents is the Contents.json of what holds no assets of its own.
-const assetContents = `{"info":{"author":"mygo","version":1}}`
+const assetContents = `{"info":` + assetInfo + `}`
 
 // writeIconSet writes the app's icon into the asset catalog.
 func writeIconSet(c *Config, catalog string) error {
-	src, err := os.ReadFile(c.path(c.Icon))
-	if err != nil {
-		return err
+	type appearance struct {
+		Appearance string `json:"appearance"`
+		Value      string `json:"value"`
 	}
-	img, err := png.Decode(bytes.NewReader(src))
-	if err != nil {
-		return fmt.Errorf("%s: %v", c.Icon, err)
+	type iconImage struct {
+		Filename    string       `json:"filename"`
+		Idiom       string       `json:"idiom"`
+		Platform    string       `json:"platform"`
+		Size        string       `json:"size"`
+		Appearances []appearance `json:"appearances,omitempty"`
+	}
+	set := struct {
+		Images []iconImage     `json:"images"`
+		Info   json.RawMessage `json:"info"`
+	}{Info: json.RawMessage(assetInfo)}
+	dir := filepath.Join(catalog, "AppIcon.appiconset")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
 	}
 	var b bytes.Buffer
-	// The App Store takes no transparency in an iOS icon.
-	if err := png.Encode(&b, opaqueImage(resize(img, 1024))); err != nil {
+	for _, icon := range []struct{ path, field, filename, style string }{
+		{c.Icon, "icon", "icon.png", ""},
+		{c.IOS.DarkIcon, "ios.darkIcon", "icon-dark.png", "dark"},
+		{c.IOS.TintedIcon, "ios.tintedIcon", "icon-tinted.png", "tinted"},
+	} {
+		if icon.path == "" {
+			continue
+		}
+		src, err := os.ReadFile(c.path(icon.path))
+		if err != nil {
+			return fmt.Errorf("%s: %w", icon.field, err)
+		}
+		img, err := png.Decode(bytes.NewReader(src))
+		if err != nil {
+			return fmt.Errorf("%s %s must be a PNG: %w", icon.field, icon.path, err)
+		}
+		img = resize(img, 1024)
+		entry := iconImage{Filename: icon.filename, Idiom: "universal", Platform: "ios", Size: "1024x1024"}
+		if icon.style == "" {
+			// The App Store requires the default icon to be opaque.
+			img = opaqueImage(img)
+		} else {
+			entry.Appearances = []appearance{{Appearance: "luminosity", Value: icon.style}}
+		}
+		b.Reset()
+		if err := png.Encode(&b, img); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, entry.Filename), b.Bytes(), 0o644); err != nil {
+			return err
+		}
+		set.Images = append(set.Images, entry)
+	}
+	contents, err := json.Marshal(set)
+	if err != nil {
 		return err
 	}
-	contents := `{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"mygo","version":1}}`
-	return writeAssetSet(filepath.Join(catalog, "AppIcon.appiconset"), contents, "icon.png", b.Bytes())
+	return os.WriteFile(filepath.Join(dir, "Contents.json"), contents, 0o644)
 }
 
 // The names in the asset catalog of what the launch screen shows.
@@ -602,6 +655,7 @@ func checkPrivateAPIs(bin string) error {
 // buildIOS builds the app for iOS: a signed .ipa for devices (and the App
 // Store), or with simulator an .app for the simulator.
 func buildIOS(c *Config, opts buildOptions, simulator bool) ([]string, error) {
+	c = c.forIOS()
 	t, err := newIOSToolchain(c, simulator)
 	if err != nil {
 		return nil, err
@@ -613,18 +667,8 @@ func buildIOS(c *Config, opts buildOptions, simulator bool) ([]string, error) {
 	var prof *profile
 	if !simulator {
 		// Before building: no point building for a profile that isn't there.
-		if prof, err = pickProfile(c, c.IOS.Distribution, ""); err != nil {
+		if prof, err = signingProfile(c, exts); err != nil {
 			return nil, err
-		}
-		if _, err := prof.signingEntitlements(c); err != nil {
-			return nil, err
-		}
-		logf("Signing with %q (%s, team %s) as %s", prof.name, prof.kind, prof.team, prof.identityName)
-		if err := pickExtensionProfiles(c, exts, c.IOS.Distribution, "", prof); err != nil {
-			return nil, err
-		}
-		for _, e := range exts {
-			logf("Signing %s with %q (%s)", e.name, e.prof.name, e.prof.kind)
 		}
 	}
 	name := "ios-arm64"
@@ -645,9 +689,10 @@ func buildIOS(c *Config, opts buildOptions, simulator bool) ([]string, error) {
 	}
 	if err == nil {
 		tk.set("signing")
-		if simulator {
+		switch {
+		case simulator:
 			err = signForSimulator(bundle)
-		} else {
+		case prof != nil:
 			err = prof.sign(opts.work, bundle, c, exts)
 		}
 	}
@@ -664,6 +709,30 @@ func buildIOS(c *Config, opts buildOptions, simulator bool) ([]string, error) {
 		return nil, err
 	}
 	return []string{filepath.Join(out, filepath.Base(artifact))}, nil
+}
+
+// signingProfile picks the provisioning profiles that sign the app for
+// devices, and its extensions: none for an unsigned build.
+func signingProfile(c *Config, exts []*iosExtension) (*profile, error) {
+	if c.IOS.Distribution == "unsigned" {
+		logf("Not signing: ios.distribution is unsigned")
+		return nil, nil
+	}
+	prof, err := pickProfile(c, c.IOS.Distribution, "")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := prof.signingEntitlements(c); err != nil {
+		return nil, err
+	}
+	logf("Signing with %q (%s, team %s) as %s", prof.name, prof.kind, prof.team, prof.identityName)
+	if err := pickExtensionProfiles(c, exts, c.IOS.Distribution, "", prof); err != nil {
+		return nil, err
+	}
+	for _, e := range exts {
+		logf("Signing %s with %q (%s)", e.name, e.prof.name, e.prof.kind)
+	}
+	return prof, nil
 }
 
 func runQuiet(name string, args ...string) error {

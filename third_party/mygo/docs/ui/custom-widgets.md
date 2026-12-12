@@ -1,198 +1,249 @@
 # Custom widgets
 
-Every widget is built on a base, the same widget without a look: the base
-handles the pointer, the keyboard and the focus, and tells assistive
-technology what it is, and leaves every color, size and shape to the
-elements it returns, which you style as any other. Build a design of your
-own on them, as headless component libraries do on the web.
-
-| Base | What it does |
-|---|---|
-| `ButtonBase` | a row that takes the focus, and reports `Clicked` for the pointer, Enter and Space |
-| `CheckboxBase`, `SwitchBase`, `ToggleBase` | a row that toggles a `*bool` |
-| `CheckboxStateBase` | a check box that can be mixed, setting a `*ui.CheckState` (`CheckOff`, `CheckOn`, `CheckMixed`), which a press checks, or unchecks once checked ([Checkbox](checkbox.md#without-a-look)) |
-| `RadioBase` | a row that selects its value into a `*T` |
-| `SliderBase` | sets a `*float64` from where the pointer is across its content box, inside its padding, or up it (`Vertical`), and with the arrows, Page Up and Down, Home and End, by its `Step` |
-| `TabsBase` | the tab `List`, whose `Tab`s choose a `*int`, with the arrows moving the choice and the focus past those disabled |
-| `SegmentedBase` | a `Track` of `Segment`s, a radio group choosing a `*int` |
-| `CollapsibleBase` | a `Trigger` that shows and hides what `Panel` builds, growing and shrinking it with `Progress`, which goes from 0 closed to 1 open |
-| `AccordionBase` | a `Root` of sections, each `Item` a `CollapsibleBase` whose triggers the arrows, Home and End move the focus between ([Accordion](accordion.md#without-a-look)) |
-| `TreeBase` | a `Root` of `Item`s, each a `Row` and a `Group` of the items inside it while its `*bool` is true, with the arrows, Home, End and typing moving the focus and opening and closing them ([Tree](tree.md#without-a-look)) |
-| `SelectBase` | a `Trigger` opening a `Popup` of `Item`s choosing a `*T`, which the arrows highlight (`Highlighted`) and Enter chooses; `SetOpen` opens and closes it, and `SelectBaseOpen` takes the open flag from you |
-| `ComboboxBase` | an `Input` whose text filters the `Item`s of a `Popup` below it, which the arrows highlight and Enter or a click chooses (`Chosen`), or shows a row of yours when none match ([Combobox](combobox.md#without-a-look)) |
-| `PopoverBase`, `DialogBase` | a panel beside an anchor, or over a backdrop covering the window, that a press outside or Escape closes |
-| `MenuBase`, `ContextMenuBase` | a menu button's `Trigger`, or an element's context menu, opening a `Popup` of `Item`s, `CheckItem`s, `RadioItem`s and `SubmenuItem`s with their `Submenu`s, which the pointer and the keys highlight (`Highlighted`) and choose (`Clicked`), closing the menu unless `KeepOpen`, and `Group`s of items the keys take as one stop ([Menu button](menu-button.md#without-a-look)) |
-| `TooltipBase` | a tip beside an anchor while the pointer rests on it or the keyboard focus is on it, which a press or Escape hides ([Tooltip](tooltip.md#without-a-look)) |
-| `ToastViewportBase`, `ToastBase` | the window's toasts in a viewport of your own, each a status with an `ActionButton` and a `CloseButton`, their time stopping while the pointer or the focus is on them ([Toast](toast.md#without-a-look)) |
-| `TextInputBase`, `TextAreaBase` | text inputs without padding, background, border or corners, `ReadOnly` or not |
-
-Charts have bases of their own: [package `ui/chart`](chart.md) has scales,
-axes, marks and a selection without a look.
-
-Base constructors return value parts with the same build lifetime as other
-elements. Give stateful bases a key with `Context.Key` before construction.
-
-A segmented control on `SegmentedBase`, and a select on `SelectBase`:
+A custom widget in MyGo is a plain Go function that makes retained
+elements, keeps its own state in signals, styles itself with the attributes
+of package `style` (imported as `s`), and handles input through callbacks.
+It runs once when mounted, so it needs no `Local` store or element key
+juggling.
 
 ```go
-t := c.Theme()
-view := ui.SegmentedBase(c.Key("period"), &app.view, 3)
-view.Track.Padding(3).Radius(999).Background(t.Surface).Children(func() {
-	for i, name := range []string{"Day", "Week", "Month"} {
-		seg := view.Segment(i).Padding(5, 14).Radius(999)
-		if i == app.view {
-			seg.Background(t.Background).Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, 0.15))
-		}
-		seg.Children(func() { ui.Text(c, name) })
-	}
-})
+var spoilerBase = s.Of(
+	s.Padding(2, 6),
+	s.Radius(4),
+	s.Cursor(s.CursorPointer),
+)
 
-sel := ui.SelectBase(c.Key("size"), &app.size)
-sel.Trigger.Gap(6).Padding(6, 10).Radius(8).Border(1, t.Border).Children(func() {
-	ui.Text(c, app.size)
-	ui.Icon(c, chevron)
-})
-sel.Popup(func(panel ui.Element) {
-	panel.Margin(4, 0, 0, 0).Padding(4).Radius(10).Background(t.Background).Border(1, t.Border)
-	for _, size := range sizes {
-		item := sel.Item(size).Padding(6, 10).Radius(6)
-		if item.Highlighted() {
-			item.Background(t.Accent).TextColor(t.AccentText)
-		}
-		item.Children(func() { ui.Text(c, size) })
-	}
-})
-```
-
-Bases ring the element with the keyboard focus, as every element taking
-the focus is, with the theme's ring: `FocusRingWidth` wide,
-`FocusRingOffset` outside the element's edge, in `Focus` (see
-[the focus ring](styling.md#the-focus-ring)). `FocusRingOffset(d)` moves
-an element's ring, inside it for a negative `d`, as for a header in a box
-that clips what goes past it, and `FocusRingColor` colors it.
-`FocusRing(false)` turns the ring off for a widget that draws its own,
-with `Painter.FocusRing` while `FocusVisible`.
-
-A disabled element shows at half its opacity, with what is inside it,
-bases too. `DimDisabled(false)` leaves that to you, for a widget that
-shows being disabled in a look of its own: a card that stays readable
-with the reason it is unavailable, or a select's options grayed your way.
-Style it while `IsDisabled`:
-
-```go
-card := ui.RadioBase(c, &app.plan, p.ID).Disabled(!p.Available).DimDisabled(false)
-card.Column().Gap(4).Padding(12).Radius(8).Border(1, t.Border).Children(func() {
-	name := ui.Text(c, p.Name)
-	if card.IsDisabled() {
-		name.TextColor(t.TextMuted)
-		ui.Text(c, p.DisabledReason).FontSize(12)
-	}
-})
-```
-
-A widget that must stay focusable while it is unavailable, for screen
-readers to reach it, tells them with
-[`AccessDisabled`](accessibility.md#unavailable-still-reachable) instead
-of `Disabled`, and styles itself while it is.
-
-## Widgets of your own
-
-For text controls with their own buffer or selection model, use
-[`HandleTextInput` and retained text geometry](text-input-client.md).
-
-Build your own widgets from elements. An element keeps state of its own
-from frame to frame with `ui.Local`:
-
-```go
-// Spoiler hides text until clicked.
-func Spoiler(c *ui.Context, text string) {
-	t := c.Theme()
-	box := ui.Box(c).Padding(2, 6).Radius(4).Focusable()
-	shown := ui.Local(box, "shown", func() bool { return false })
-	if box.Clicked() {
-		*shown = !*shown
-	}
-	if *shown {
-		box.Background(t.Surface)
-	} else {
-		box.Background(t.Text) // the color of the text, hiding it
-	}
-	box.Children(func() { ui.Text(c, text) })
-}
-```
-
-### Stopping what a widget started
-
-What `Local`'s `init` makes is the element's. When a frame no longer
-builds the element, its state goes, and a value that is an `io.Closer`
-(`T` or `*T` has `Close() error`) is closed, as the web aborts an
-`AbortController` when an element is removed. A widget that starts work
-in the background, a streaming request, a ticker or a subscription,
-stops it in `Close`:
-
-```go
-type stream struct{ cancel context.CancelFunc }
-
-func (s *stream) Close() error { s.cancel(); return nil }
-
-// Feed shows the lines read from url while it is in the view.
-func Feed(c *ui.Context, win *mygo.Window, app *App, url string) {
-	e := ui.Column(c)
-	ui.Local(e, "stream", func() *stream {
-		ctx, cancel := context.WithCancel(context.Background())
-		go read(ctx, url, func(line string) {
-			win.Update(func() { app.lines = append(app.lines, line) })
+// Spoiler hides text until clicked, or pressed with Enter or Space.
+func Spoiler(text string) ui.Element {
+	shown := ui.NewSignal(false)
+	return ui.Box().
+		BaseStyle(spoilerBase).
+		Style(s.Dynamic(func() s.Attr {
+			if shown.Get() {
+				return s.Background(s.Palette.Surface)
+			}
+			return s.Background(s.Palette.Text)
+		})).
+		Focusable().
+		Role(ui.RoleButton).
+		Label("Reveal spoiler").
+		OnClick(func() { shown.Set(!shown.Peek()) }).
+		Children(func() {
+			ui.Text(text)
 		})
-		return &stream{cancel}
+}
+```
+
+Use `Element.BaseStyle` for a widget's default look when callers should be
+able to override its properties with `.Style(...)`. `BaseStyle` sits underneath
+`Style`, just as built-in widgets' styles do; call it before `Style`.
+
+## Effects and cleanup
+
+When a widget starts background work — a goroutine, a ticker, a network
+stream or a subscription — capture `c := ui.Current()` before starting the
+goroutine, publish updates on the main thread with `c.Post`, and register
+teardown with `ui.OnCleanup`:
+
+```go
+// Feed shows lines read from url while it is mounted.
+func Feed(url string) ui.Element {
+	c := ui.Current()
+	lines := ui.NewSignalFunc([]string(nil), nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	ui.OnCleanup(cancel)
+	go readLines(ctx, url, func(line string) {
+		c.Post(func() {
+			lines.Update(func(ls []string) []string { return append(ls, line) })
+		})
 	})
-	e.Children(func() {
-		for _, line := range app.lines {
-			ui.Text(c, line)
-		}
+	return ui.Column().Children(func() {
+		ui.For(lines, func(line string) string { return line }, func(line string) {
+			ui.Text(line)
+		})
 	})
 }
 ```
 
-- `Close` runs once, on the main thread, after the frame that no longer
-  built the element; an element's last `Local` made closes first, as
-  deferred calls run. The window waits for it: cancel the work and return,
-  rather than wait for the work to stop.
-- `Close` may change the app's state, on the main thread; ask for the
-  frame that shows it with `Window.Invalidate`, or `Invalidate` of the
-  `c.Services()` the widget kept.
-- An element leaving with an exit
-  [transition](transitions.md#coming-and-going) closes its values, and its
-  children's, once the exit ended, as its copy is gone: the copy paints
-  what the element had until then. Built again before that, the element
-  starts anew, with `init`, and the values of the copy close.
-- A [list](list.md) builds only the rows in view: a row scrolled out of
-  view closes its values, and makes them anew with `init` as it comes
-  back. Keep what outlives a row in the app's state, by its item.
-- The pages a [router](navigation.md#pages-keep-their-state) keeps in
-  its history keep their elements' values, which close as it lets the
-  pages go.
-- Every element's values close as its window closes, and so as the app
-  quits.
-- A `Close` that panics panics out of the frame, as the view would; the
-  values left close after the next frame.
-- A nil value is not closed, as a `*stream` that `init` left nil to start
-  later, and `Close`'s error is ignored.
-- A value the element must not close, as one the app shares, belongs in
-  the app's state rather than in a `Local`.
-- A widget that only needs to run a function as its element goes, as
-  `cancel`, gives it to the element's `OnUnmount`, which runs it as
-  `Close` would, without a type of its own
-  ([state of an element](views.md#state-of-an-element)).
+- `ui.OnCleanup` runs on the main thread when the owner that mounted the
+  widget is disposed: a `Show` branch hiding, a `For` row leaving, a
+  `Dynamic` rebuilding, an overlay closing, a router dropping an old page,
+  or the window closing.
+- Cleanups registered inside a `ui.Effect` also run before that effect
+  runs again.
+- Cancel background work and return promptly rather than blocking the main
+  thread waiting for a goroutine to exit.
+- Virtual collections (`List`, `Table`, `Tree`, `GridView`) mount only the
+  rows in view, disposing rows as they scroll away and remounting them
+  when they return. Keep state that outlives a row in the app's model.
 
-A widget whose input changes what it edits reports it with `SetChanged`
-on its element, as it builds: `Changed` then returns true for it, as for
-the widgets' own. The [rich text editor](rich-text-editor.md) does so.
+## Custom painting
 
-Give a widget a [role](accessibility.md#roles), a name and its
-[states](accessibility.md#states) for assistive technology, take the keys
-it needs with `Shortcut` on its element, or every key as it comes with
-[`HandleInput`](input.md#every-key-as-it-comes), and paint what elements
-do not with [`Draw`](drawing.md). Overlays of your own, as drawers, hover
-cards and menus, are placed with `AttachTo` and close with
-`PressedOutside` and `OverlayShortcut`; `Modal` keeps the focus in one:
-see [overlays](overlays.md#your-own-overlays).
+Paint directly into an element's box with `Element.Draw(func(p *ui.Painter,
+r ui.Rect))`. Because `Draw` runs during the paint pass rather than a
+reactive tracking scope, it does not subscribe to signals: read signals
+with `Peek` inside `Draw` and call `el.Repaint()` from a `ui.Effect` or
+handler whenever what it paints changes:
+
+```go
+func ProgressRing(progress *ui.Signal[float64]) ui.Element {
+	el := ui.Box().BaseStyle(s.Width(32), s.Height(32)).Role(ui.RoleProgress)
+	el.Draw(func(p *ui.Painter, r ui.Rect) {
+		var ring ui.Path
+		ring.Circle(r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H)/2-2)
+		p.StrokePath(&ring, 3, s.Palette.Border)
+		p.StrokePath(ring.Trim(0, float32(progress.Peek())), 3, s.Palette.Accent)
+	})
+	ui.Effect(func() {
+		progress.Get()
+		el.Repaint()
+	})
+	return el
+}
+```
+
+See [Drawing](drawing.md) for paths, gradients, text shaping, images and
+transforms.
+
+## Custom sizing and virtual layout
+
+For a leaf widget that computes its own intrinsic size (for example, a
+paragraph row in a rich text editor or a chart plot), use
+`Element.Measure`:
+
+```go
+el := ui.Box().Measure(func(maxW, maxH float32) (w, h float32) {
+	return measureContent(maxW, maxH)
+})
+```
+
+`Measure` returns the content size within `maxW` by `maxH` (padding and
+border are added around it). Call `el.Relayout()` when the data affecting
+its size changes.
+
+For a container that creates, positions and removes its own children as
+the user scrolls — such as `ui/editor` managing visible lines of a large
+file — implement `ui.Placer` (`ContentSize() (w, h float32)` and
+`Place(w, h float32)`) and attach it with `Element.Placer(p)`:
+
+- Inside `Place`, size children with `child.MeasureWithin(maxW, maxH)`,
+  place them with `child.Place(x, y, w, h)`, and discard children that
+  left the viewport with `child.Remove()`.
+- Call `el.Relayout()` when the placer needs to place its children again
+  without relaying out ancestors.
+- Call `el.Shown()` inside `Place` if the element is sized to its content
+  inside an outer scroll container; the engine will call `Place` again
+  whenever the visible slice changes. `el.Reveal(rect)` scrolls enclosing
+  scroll containers to bring a sub-rectangle into view.
+
+## Custom text editors
+
+For custom text widgets that manage their own buffer, caret, selection and
+input methods (IME):
+
+- `Element.TextClient(tc)` connects a simpler paragraph-level `ui.TextClient`
+  (`InsertText`, `Compose`, `EndComposition`, `TextInputState`). Optional
+  methods `PointerCursor(x, y float32) s.Cursor`, `Command(name string,
+  run bool) bool` (for Edit/Format menu commands), and
+  `KeyReleased(ui.KeyEvent) bool` are detected automatically.
+- `Element.TextInputClient(client)` connects a full UTF-16 range-based
+  `ui.TextInputClient` (`TextForRange`, `Selection`, `MarkedRange`,
+  `ReplaceText`, `SetMarkedText`, `UnmarkText`, `BoundsForRange`,
+  `IndexForPoint`), with optional `ui.TextInputSelectionSetter`,
+  `ui.TextInputOptions`, `PointerCursor`, and `Command`. Pair with
+  `OnKey`, `OnPointer` and `Draw`.
+
+## Accessibility and input
+
+Give custom widgets a [`Role`](accessibility.md#roles), a `Label`, and
+`Checked`/`Disabled` states, or attach `Element.Access` and
+`Element.AccessChildren` for richer descriptions. Handle input with
+`Focusable`, `OnClick`, `OnPointer`, `OnPointerMove`, `OnKey`, `OnKeyUp`,
+`OnScroll`, `OnHover` and `OnFocus` (see [Input](input.md)).
+
+## Focus rings and disabled looks
+
+A focusable element draws the theme's focus ring around its box while
+the focus came from the keyboard. `FocusRing(false)` turns it off,
+`FocusRingOffset(d)` sets how far outside its edge it goes, in DIPs
+(negative draws it inside), and `FocusRingColor(c)` colors it otherwise
+than `Theme.Focus`. A widget whose ring goes around a part of it turns
+its own off and draws one with `p.FocusRing(r, radius)` while
+`FocusVisible()` reports that the focus came from the keyboard:
+
+```go
+var pos float32 // 0 to 1
+knob := ui.Box().Style(track).Focusable().FocusRing(false)
+knob.Draw(func(p *ui.Painter, r ui.Rect) {
+	thumb := ui.Rect{X: r.X + pos*(r.W-r.H), Y: r.Y, W: r.H, H: r.H}
+	p.Fill(thumb, s.Palette.Accent, r.H/2)
+	if knob.FocusVisible() {
+		p.FocusRing(thumb, r.H/2)
+	}
+})
+```
+
+A widget that shows the keyboard's focus with a look of its own in place
+of a ring, as a border, turns the ring off and gives its style a
+`s.FocusVisible` style: `.FocusRing(false).Style(s.FocusVisible(s.BorderColor(s.Palette.Focus)))`.
+
+A disabled element shows at half its opacity with what is inside it, or
+the share its theme's `DisabledOpacity` gives (0.64, say, for a design
+system's), unless its `Disabled` style sets an opacity of its own (the
+theme's `DisableAutoDimming` turns this off for all); what is inside it is
+disabled too, and its `Disabled` styles apply. `DimDisabled(false)` keeps
+it opaque, for a widget that shows it is
+disabled with a look of its own: its drawing reads `p.Disabled()`, true
+while it, or an element it is inside, is disabled, and paints again as
+that changes.
+
+## Headless bases
+
+The built-in widgets are bases with the theme's look: a base has the
+widget's behavior, keys and what assistive technology reads, and no look
+of its own, as Base UI's components, so a widget of your own design
+behaves as the built-in one does. `ui.Button` is `ui.ButtonBase` with a
+background, a border and a text:
+
+```go
+ui.ButtonBase().Label("Close").OnClick(close).
+	Style(s.Padding(6), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).
+	Children(func() { ui.Icon(xmark) })
+```
+
+A base of one element returns it; a base of several returns its parts
+(`…Parts`), which the app styles and fills:
+
+| Base | Parts |
+|---|---|
+| `ButtonBase()` | the button |
+| `CheckboxBase(checked)`, `CheckboxStateBase(state)`, `SwitchBase(on)` | the box, `Checked` while on; `CheckboxStateBase` can be mixed (`CheckOff`, `CheckOn`, `CheckMixed`) |
+| `SliderBase(value, lo, hi, options)` | the slider, set by the pointer and the keys, across or up (`SliderOptions{Orientation, Step, LargeStep}`); draw it from `value` |
+| `TextInputBase(value)`, `TextAreaBase(value)` | the field, editing as `TextInput` and `TextArea` do |
+| `TabsBase(selected)` | `List`, and `Tab()` for each tab; `Reorder(move)` and `OnClose(close)` let the user drag and close them, with a `CloseButton()` in each |
+| `SegmentedBase(selected)` | `Group`, and `Segment()` for each segment |
+| `CollapsibleBase(open)` | `Trigger`, and `Panel(fn)` |
+| `AccordionBase()` | `Root`, and `Item(open)` for each section's `Trigger` and `Panel` |
+| `TreeBase(roots, key, children, row)` | the tree, whose `row` makes the whole row |
+| `MenuBase(open)`, `ContextMenuBase(target, open)` | `Trigger`, and `Popup(fn)` with `Item()`, `CheckItem(checked)`, `RadioItem(selected, value)`, `Separator()`, `Group(fn)`, `Submenu()`; an item's `KeepOpen()` |
+| `SelectBase(selected)` | `Trigger`, and `Popup(fn)` with `Item(value)` |
+| `ComboboxBase(text)` | `Input`, and `Popup(fn)` with `Item(value)` and `Empty(fn)` (see [combobox](combobox.md#headless)) |
+| `PopoverBase(anchor, open, fn)`, `DialogBase(open, fn)`, `TooltipBase(anchor, text, fn)`, `PreviewCardBase(trigger, fn)`, `ToastViewportBase(viewport, toast)` | see [overlays](overlays.md#headless-overlays) |
+
+`Element.MenuBase(open)` makes an element the app made, as a split
+button's arrow, a menu button with the same parts, keeping its look.
+
+A base that holds a label beside something is a row, as it was before
+1.0: `ButtonBase` (centering what it holds) and so a menu's or a select's
+`Trigger`, `CheckboxBase`, the `Item` of a menu, a select or a combobox,
+and the `List` and `Group` of tabs and segments and each `Tab()` and
+`Segment()`. A `Style` with `s.Direction(s.Vertical)` makes one a column.
+
+States show through the style: `Checked` on a chosen tab, a checked box
+or an option chosen, `Focused` on the highlighted item of a menu or a
+select, `Checked` on the highlighted option of a combobox, whose field
+keeps the focus, `Disabled` on what cannot be used.
+
+`ui.ToggleBase` and `ui.RadioBase` are the toggle and the radio button
+without a look ([toggle](toggle.md#without-a-look),
+[radio](radio.md#without-a-look)).

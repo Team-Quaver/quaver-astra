@@ -122,14 +122,29 @@ func (d *linuxDepends) UnmarshalJSON(b []byte) error {
 // WebKitGTK.
 func (l *Linux) webView() bool { return l.WebView == nil || *l.WebView }
 
-// debDepends returns the Debian packages the app depends on.
+// GTK 4.14 is the earliest GTK MyGo runs on (internal/linux): its package
+// as each packaging names it, with that version. Arch Linux's gtk4 has an
+// epoch, and an RPM depends on Fedora's gtk4 or openSUSE's libgtk-4-1, as
+// a rich dependency, beside the library's SONAME, which has no version.
+const (
+	debGTK  = "libgtk-4-1 (>= 4.14)"
+	archGTK = "gtk4>=1:4.14"
+	rpmGTK  = "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)"
+)
+
+// debDepends returns the Debian packages the app depends on: GTK 4.14 or
+// later, WebKitGTK 6.0 when it shows web pages, and linux.depends.
 func (l *Linux) debDepends() []string {
-	depends := []string{"libgtk-3-0 | libgtk-3-0t64"}
+	depends := []string{debGTK}
 	if l.webView() {
-		depends = append(depends, "libwebkit2gtk-4.1-0")
+		depends = append(depends, "libwebkitgtk-6.0-4")
 	}
 	return append(depends, l.Depends.Deb...)
 }
+
+// debRecommends are the Debian packages every app recommends: the system
+// keyring for its secrets and the tray icon for its indicator.
+var debRecommends = []string{"libsecret-1-0", "libayatana-appindicator3-1"}
 
 // commandRe matches the names linux.command may take.
 var commandRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
@@ -150,8 +165,9 @@ func debVersion(v string) string {
 // writeDeb packages the Linux app in stage, the executable name and the
 // files next to it, as a Debian package: the app in /opt/<name>, a link in
 // /usr/bin for each name of linux.command, its desktop entry and icons. It
-// returns the package's path.
-func writeDeb(c *Config, stage, name, goarch string, app []string) (string, error) {
+// depends on the Linux packages the app's packages name in their manifests,
+// and recommends the ones they recommend. It returns the package's path.
+func writeDeb(c *Config, stage, name, goarch string, app []string, manifests []linuxManifest) (string, error) {
 	arch, ok := debArch[goarch]
 	if !ok {
 		return "", fmt.Errorf("no Debian architecture for %s", goarch)
@@ -233,15 +249,20 @@ func writeDeb(c *Config, stage, name, goarch string, app []string) (string, erro
 		fmt.Fprintf(md5sums, "%x  %s/%s.png\n", md5.Sum(icon.png), dir, name)
 	}
 
-	depends := c.Linux.debDepends()
+	packages := mergeLinuxPackages(formatDeb, c.Linux.debDepends(), manifests, debRecommends)
 	description := c.Linux.Comment
 	if description == "" {
 		description = c.Name
 	}
-	control := fmt.Sprintf("Package: %s\nVersion: %s\nArchitecture: %s\nMaintainer: %s\nInstalled-Size: %d\nDepends: %s\nSection: utils\nPriority: optional\nDescription: %s\n %s is a desktop application.\n",
-		name, debVersion(c.Version), arch, c.Linux.Maintainer, (size+1023)/1024, strings.Join(depends, ", "), description, c.Name)
+	var control strings.Builder
+	fmt.Fprintf(&control, "Package: %s\nVersion: %s\nArchitecture: %s\nMaintainer: %s\nInstalled-Size: %d\nDepends: %s\n",
+		name, debVersion(c.Version), arch, c.Linux.Maintainer, (size+1023)/1024, strings.Join(packages.depends, ", "))
+	if len(packages.recommends) > 0 {
+		fmt.Fprintf(&control, "Recommends: %s\n", strings.Join(packages.recommends, ", "))
+	}
+	fmt.Fprintf(&control, "Section: utils\nPriority: optional\nDescription: %s\n %s is a desktop application.\n", description, c.Name)
 	ctl := newTarGz()
-	ctl.file("control", []byte(control), 0o644)
+	ctl.file("control", []byte(control.String()), 0o644)
 	ctl.file("md5sums", md5sums.Bytes(), 0o644)
 
 	controlTar, err := ctl.bytes()

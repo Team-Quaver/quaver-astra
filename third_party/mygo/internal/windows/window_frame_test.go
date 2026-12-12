@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
@@ -59,7 +60,10 @@ func TestWindowRedirectionBitmap(t *testing.T) {
 	}
 }
 
-func TestTransparentWebWindowSuppressesNativeFramePainting(t *testing.T) {
+// TestTransparentWindowSuppressesNativeFramePainting checks which windows
+// paint no frame of DWM or GDI over their content: transparent, frameless,
+// shadowless ones, showing a page or native UI (#3010).
+func TestTransparentWindowSuppressesNativeFramePainting(t *testing.T) {
 	for _, test := range []struct {
 		name        string
 		transparent bool
@@ -73,7 +77,8 @@ func TestTransparentWebWindowSuppressesNativeFramePainting(t *testing.T) {
 		{"opaque frameless window", false, true, false, false, "", false},
 		{"transparent framed window", true, false, false, false, "", false},
 		{"transparent window with shadow", true, true, true, false, "", false},
-		{"transparent native UI", true, true, false, true, "", false},
+		{"transparent native UI", true, true, false, true, "", true},
+		{"transparent native UI with shadow", true, true, true, true, "", false},
 		{"transparent material window", true, true, false, false, "acrylic", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -133,6 +138,54 @@ func TestFramelessWindowDrawingAll(t *testing.T) {
 			}
 			if rounds := w.roundsCorners(test.opts.Resizable); rounds != test.rounds {
 				t.Errorf("rounds corners %v, want %v", rounds, test.rounds)
+			}
+		})
+	}
+}
+
+// TestFrameBorder checks which windows give the visible pixel of their
+// borders to their client area on Windows 10, where DWM draws it as a
+// white line while the window is active: resizable ones without a
+// caption, frameless (#916) or with a hidden title bar (#3197).
+func TestFrameBorder(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := registerClasses(); err != nil {
+		t.Fatal(err)
+	}
+	build := windowsBuild
+	t.Cleanup(func() { windowsBuild = build })
+	for _, test := range []struct {
+		name      string
+		build     uint32
+		w         window
+		resizable bool
+		want      int32
+	}{
+		{name: "frameless", build: 19045, w: window{frameless: true}, resizable: true, want: 1},
+		{name: "hidden title bar", build: 19045, w: window{hiddenTitleBar: true}, resizable: true, want: 1},
+		{name: "fixed hidden title bar", build: 19045, w: window{hiddenTitleBar: true}},
+		{name: "framed", build: 19045, resizable: true},
+		{name: "flyout", build: 19045, w: window{frameless: true, opts: &platform.WindowOptions{Flyout: &platform.Flyout{}}}, resizable: true},
+		{name: "hidden title bar on Windows 11", build: 22621, w: window{hiddenTitleBar: true}, resizable: true},
+		{name: "frameless on Windows 11", build: 22621, w: window{frameless: true}, resizable: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			windowsBuild = func() uint32 { return test.build }
+			style := uint32(wsOverlappedWindow)
+			if !test.resizable {
+				style &^= wsThickFrame
+			}
+			w := test.w
+			if w.opts == nil {
+				w.opts = &platform.WindowOptions{}
+			}
+			if w.hwnd = createWindow(0, appClass, "", style, 0, 0, 0, 0, 0); w.hwnd == 0 {
+				t.Fatal("cannot create the window")
+			}
+			defer procDestroyWindow.Call(w.hwnd)
+			if got := w.frameBorder(); got != test.want {
+				t.Errorf("frameBorder = %d, want %d", got, test.want)
 			}
 		})
 	}

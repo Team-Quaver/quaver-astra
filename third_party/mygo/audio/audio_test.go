@@ -297,6 +297,217 @@ func TestSeek(t *testing.T) {
 	}
 }
 
+// Seeking while playing ramps the discontinuity instead of stepping from the
+// old signal to the new one in one sample.
+func TestSeekRampsDiscontinuity(t *testing.T) {
+	setup(t)
+	samples := make([]float32, 2*sampleRate)
+	for i := range samples {
+		if i >= sampleRate {
+			samples[i] = -0.8
+		} else {
+			samples[i] = 0.8
+		}
+	}
+	p := NewSound(sampleRate, 1, samples).Play()
+	before := render(1000)
+	p.Seek(time.Second)
+	out := render(rampFrames + 20)
+	wantJump := 2 / float64(rampFrames)
+	if jump := math.Abs(float64(out[0] - before[len(before)-channels])); jump > wantJump+1e-4 {
+		t.Fatalf("seek boundary jump = %v, want <= %v", jump, wantJump)
+	}
+	for i := 1; i < len(out)/channels; i++ {
+		jump := math.Abs(float64(out[i*channels] - out[(i-1)*channels]))
+		if jump > wantJump+1e-4 {
+			t.Fatalf("frame %d jump = %v, want <= %v", i, jump, wantJump)
+		}
+	}
+	if got := out[(rampFrames+10)*channels]; !near(got, -0.8) {
+		t.Fatalf("frame %d after seeking = %v, want -0.8", rampFrames+10, got)
+	}
+}
+
+// A pause during a seek ramp keeps the output step bounded while fading out.
+func TestSeekRampContinuesAfterPause(t *testing.T) {
+	setup(t)
+	samples := make([]float32, 2*sampleRate)
+	for i := range samples {
+		if i >= sampleRate {
+			samples[i] = -0.8
+		} else {
+			samples[i] = 0.8
+		}
+	}
+	p := NewSound(sampleRate, 1, samples).Play()
+	before := render(1000)
+	p.Seek(time.Second)
+	first := render(rampFrames / 2)
+	p.Pause()
+	after := render(rampFrames)
+	maxJump := 2 / float64(rampFrames)
+	if jump := math.Abs(float64(first[0] - before[len(before)-channels])); jump > maxJump+1e-4 {
+		t.Fatalf("seek boundary jump = %v, want <= %v", jump, maxJump)
+	}
+	if jump := math.Abs(float64(after[0] - first[len(first)-channels])); jump > maxJump+1e-4 {
+		t.Fatalf("pause boundary jump = %v, want <= %v", jump, maxJump)
+	}
+	for i := 1; i < len(after)/channels; i++ {
+		jump := math.Abs(float64(after[i*channels] - after[(i-1)*channels]))
+		if jump > maxJump+1e-4 {
+			t.Fatalf("frame %d jump = %v, want <= %v", i, jump, maxJump)
+		}
+	}
+}
+
+// Seeking and resuming before a paused voice becomes inactive keeps its output continuous.
+func TestSeekRampAfterPauseAndPlay(t *testing.T) {
+	setup(t)
+	samples := make([]float32, 2*sampleRate)
+	for i := range samples {
+		if i >= sampleRate {
+			samples[i] = -0.8
+		} else {
+			samples[i] = 0.8
+		}
+	}
+	p := NewSound(sampleRate, 1, samples).Play()
+	before := render(1000)
+	p.Pause()
+	p.Seek(time.Second)
+	p.Play()
+	out := render(rampFrames + 20)
+	maxJump := 2 / float64(rampFrames)
+	if jump := math.Abs(float64(out[0] - before[len(before)-channels])); jump > maxJump+1e-4 {
+		t.Fatalf("pause-seek-play boundary jump = %v, want <= %v", jump, maxJump)
+	}
+	for i := 1; i < len(out)/channels; i++ {
+		jump := math.Abs(float64(out[i*channels] - out[(i-1)*channels]))
+		if jump > maxJump+1e-4 {
+			t.Fatalf("frame %d jump = %v, want <= %v", i, jump, maxJump)
+		}
+	}
+}
+
+// A second seek during an existing seek ramp starts from the current blended output.
+func TestBackToBackSeekRamps(t *testing.T) {
+	setup(t)
+	samples := make([]float32, 2*sampleRate)
+	for i := range samples {
+		if i >= sampleRate {
+			samples[i] = -0.8
+		} else {
+			samples[i] = 0.8
+		}
+	}
+	p := NewSound(sampleRate, 1, samples).Play()
+	before := render(1000)
+	p.Seek(time.Second)
+	first := render(rampFrames / 2)
+	p.Seek(0)
+	second := render(rampFrames)
+	maxJump := 2 / float64(rampFrames)
+	if jump := math.Abs(float64(first[0] - before[len(before)-channels])); jump > maxJump+1e-4 {
+		t.Fatalf("first seek boundary jump = %v, want <= %v", jump, maxJump)
+	}
+	if jump := math.Abs(float64(second[0] - first[len(first)-channels])); jump > maxJump+1e-4 {
+		t.Fatalf("second seek boundary jump = %v, want <= %v", jump, maxJump)
+	}
+	for i := 1; i < len(second)/channels; i++ {
+		jump := math.Abs(float64(second[i*channels] - second[(i-1)*channels]))
+		if jump > maxJump+1e-4 {
+			t.Fatalf("frame %d jump = %v, want <= %v", i, jump, maxJump)
+		}
+	}
+}
+
+// Seeking an active voice to EOF ramps its last sample to silence before it ends.
+func TestSeekToEOFRampsToSilence(t *testing.T) {
+	setup(t)
+	samples := make([]float32, rampFrames*2)
+	for i := range samples {
+		samples[i] = 0.8
+	}
+	p := NewSound(sampleRate, 1, samples).NewPlayer()
+	ended := make(chan struct{}, 1)
+	p.OnEnd(func() { ended <- struct{}{} })
+	p.Play()
+	before := render(10)
+	p.Seek(p.Duration())
+	out := render(rampFrames + 10)
+	maxJump := 0.8 / float64(rampFrames)
+	if jump := math.Abs(float64(out[0] - before[len(before)-channels])); jump > maxJump+1e-4 {
+		t.Fatalf("EOF seek boundary jump = %v, want <= %v", jump, maxJump)
+	}
+	for i := 1; i < len(out)/channels; i++ {
+		jump := math.Abs(float64(out[i*channels] - out[(i-1)*channels]))
+		if jump > maxJump+1e-4 {
+			t.Fatalf("frame %d jump = %v, want <= %v", i, jump, maxJump)
+		}
+	}
+	if out[2*rampFrames] != 0 || p.Playing() || len(voices) != 0 {
+		t.Fatalf("after EOF ramp: sample %v, playing %v, voices %d", out[2*rampFrames], p.Playing(), len(voices))
+	}
+	wait.For(t, "the end", ended)
+}
+
+// A pending streaming seek fades its held sample out when the player pauses.
+func TestPauseWhileSeekWaitingFadesOut(t *testing.T) {
+	setup(t)
+	src := &pendingSeekSource{ready: true}
+	p := newPlayer(src, sampleRate, 1, -1)
+	p.Play()
+	before := render(10)
+	src.ready = false
+	p.Seek(0)
+	p.Pause()
+	out := render(rampFrames + 10)
+	maxJump := float64(before[len(before)-channels]) / rampFrames
+	if jump := math.Abs(float64(out[0] - before[len(before)-channels])); jump > maxJump+1e-4 {
+		t.Fatalf("pause boundary jump = %v, want <= %v", jump, maxJump)
+	}
+	if out[2*(rampFrames+5)] != 0 || len(voices) != 0 {
+		t.Fatalf("after pause fade: sample %v, voices %d", out[2*(rampFrames+5)], len(voices))
+	}
+}
+
+// A stream late after a seek holds no level: the last sample fades out
+// over the ramp, the output is silent while it waits, and its samples
+// then fade in from silence instead of starting at full level.
+func TestSeekWaitingLongFadesOutAndIn(t *testing.T) {
+	setup(t)
+	src := &pendingSeekSource{ready: true}
+	p := newPlayer(src, sampleRate, 1, -1)
+	p.Play()
+	before := render(10)
+	src.ready = false
+	p.Seek(0)
+	out := render(rampFrames * 3)
+	last := float64(before[len(before)-channels])
+	maxStep := last/rampFrames + 1e-4
+	prev := last
+	for f := 0; f < rampFrames; f++ {
+		v := float64(out[f*channels])
+		if math.Abs(v-prev) > maxStep {
+			t.Fatalf("waiting, frame %d steps from %v to %v", f, prev, v)
+		}
+		prev = v
+	}
+	for f := rampFrames; f < rampFrames*3; f++ {
+		if out[f*channels] != 0 {
+			t.Fatalf("still waiting, frame %d is %v, want silence", f, out[f*channels])
+		}
+	}
+	src.ready = true
+	in := render(rampFrames + 10)
+	if first := float64(in[0]); first > 0.5/rampFrames*2+1e-4 {
+		t.Errorf("the stream's first sample comes in at %v, not fading in", first)
+	}
+	if end := in[(rampFrames+5)*channels]; math.Abs(float64(end)-0.5) > 1e-3 {
+		t.Errorf("after the fade, the stream is at %v, want 0.5", end)
+	}
+}
+
 func TestClose(t *testing.T) {
 	setup(t)
 	p := NewSound(sampleRate, 1, ramp(1000)).Play()
@@ -384,6 +595,212 @@ func TestStream(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Error("Close did not close the decoder")
+}
+
+// errorDecoder returns frames up to failAfter, then a decoder error. A
+// successful seek can clear that failure and let it reach a clean EOF.
+type errorDecoder struct {
+	ch            int
+	length        int64
+	failAfter     int64
+	readErr       error
+	seekErr       error
+	recoverOnSeek bool
+	failNextSeek  bool
+	seeked        chan struct{}
+	pos           int64
+}
+
+func (d *errorDecoder) SampleRate() int { return sampleRate }
+func (d *errorDecoder) Channels() int   { return d.ch }
+func (d *errorDecoder) Len() int64      { return d.length }
+func (d *errorDecoder) Close() error    { return nil }
+
+func (d *errorDecoder) Read(buf []float32) (int, error) {
+	if d.readErr != nil && d.failAfter >= 0 && d.pos >= d.failAfter {
+		return 0, d.readErr
+	}
+	frames := min(int64(len(buf)/d.ch), d.length-d.pos)
+	if frames <= 0 {
+		return 0, io.EOF
+	}
+	for i := range frames {
+		for c := range d.ch {
+			buf[i*int64(d.ch)+int64(c)] = float32(d.pos+i) / 1000
+		}
+	}
+	d.pos += frames
+	return int(frames) * d.ch, nil
+}
+
+func (d *errorDecoder) SetPosition(frame int64) error {
+	if d.seeked != nil {
+		d.seeked <- struct{}{}
+	}
+	if d.failNextSeek {
+		d.failNextSeek = false
+		return d.seekErr
+	}
+	d.pos = frame
+	if d.recoverOnSeek {
+		d.failAfter = -1
+	}
+	return nil
+}
+
+// A decoder error reaches OnEnd and is available through Player.Err.
+func TestPlayerErrOnDecodeFailure(t *testing.T) {
+	setup(t)
+	decodeErr := errors.New("connection reset")
+	d := &errorDecoder{ch: 1, length: 64, failAfter: 32, readErr: decodeErr}
+	p := NewPlayer(d)
+	endedErr := make(chan error, 1)
+	p.OnEnd(func() { endedErr <- p.Err() })
+	wait.Until(t, "the decoder error", func() bool { return p.Err() != nil })
+	p.Play()
+	render(128)
+	if got := wait.For(t, "OnEnd after decoder error", endedErr); got != decodeErr {
+		t.Errorf("OnEnd Err = %v, want %v", got, decodeErr)
+	}
+	if got := p.Err(); got != decodeErr {
+		t.Errorf("Err = %v, want %v", got, decodeErr)
+	}
+	p.Close()
+	if got := p.Err(); got != decodeErr {
+		t.Errorf("Err after Close = %v, want %v", got, decodeErr)
+	}
+}
+
+// Internal rewinds preserve a decoder error, while an explicit Seek clears it.
+func TestPlayerErrOnlyExplicitSeekClears(t *testing.T) {
+	setup(t)
+	decodeErr := errors.New("temporary read failure")
+	d := &errorDecoder{
+		ch:            1,
+		length:        64,
+		failAfter:     32,
+		readErr:       decodeErr,
+		recoverOnSeek: true,
+		seeked:        make(chan struct{}, 3),
+	}
+	p := NewPlayer(d)
+	ended := make(chan struct{}, 1)
+	p.OnEnd(func() { ended <- struct{}{} })
+	wait.Until(t, "the decoder error", func() bool { return p.Err() == decodeErr })
+
+	p.Play()
+	render(128)
+	wait.For(t, "the end after the decoder error", ended)
+	p.Play()
+	wait.For(t, "the internal Play rewind", d.seeked)
+	if got := p.Err(); got != decodeErr {
+		t.Errorf("Err after Play rewind = %v, want %v", got, decodeErr)
+	}
+
+	p.Stop()
+	wait.For(t, "the internal Stop rewind", d.seeked)
+	if got := p.Err(); got != decodeErr {
+		t.Errorf("Err after Stop = %v, want %v", got, decodeErr)
+	}
+
+	p.Seek(0)
+	wait.For(t, "the explicit Seek", d.seeked)
+	wait.Until(t, "the explicit Seek to clear the decoder error", func() bool { return p.Err() == nil })
+	p.Close()
+}
+
+// A partial read error at a loop boundary keeps the error through the end
+// instead of clearing it with an internal loop seek.
+func TestPlayerErrOnLoopRangeDecodeFailure(t *testing.T) {
+	setup(t)
+	decodeErr := errors.New("partial loop read failure")
+	d := &loopErrorDecoder{err: decodeErr, ready: make(chan struct{})}
+	p := NewPlayer(d).SetLoopRange(frames(16, sampleRate), frames(32, sampleRate))
+	close(d.ready)
+	endedErr := make(chan error, 1)
+	p.OnEnd(func() { endedErr <- p.Err() })
+	wait.Until(t, "the loop-range decoder error", func() bool { return p.Err() == decodeErr })
+	p.Play()
+	render(128)
+	if got := wait.For(t, "OnEnd after loop-range decoder error", endedErr); got != decodeErr {
+		t.Errorf("OnEnd Err = %v, want %v", got, decodeErr)
+	}
+	if got := p.Err(); got != decodeErr {
+		t.Errorf("Err = %v, want %v", got, decodeErr)
+	}
+	p.Close()
+}
+
+type loopErrorDecoder struct {
+	err   error
+	pos   int64
+	ready chan struct{}
+}
+
+func (d *loopErrorDecoder) SampleRate() int { return sampleRate }
+func (d *loopErrorDecoder) Channels() int   { return 1 }
+func (d *loopErrorDecoder) Len() int64      { return 64 }
+func (d *loopErrorDecoder) Close() error    { return nil }
+
+func (d *loopErrorDecoder) Read(buf []float32) (int, error) {
+	if d.ready != nil {
+		<-d.ready
+		d.ready = nil
+	}
+	if d.err != nil {
+		n := min(int64(len(buf)), int64(40)-d.pos)
+		for i := range n {
+			buf[i] = float32(d.pos + i)
+		}
+		d.pos += n
+		err := d.err
+		d.err = nil
+		return int(n), err
+	}
+	return 0, io.EOF
+}
+
+func (d *loopErrorDecoder) SetPosition(frame int64) error {
+	d.pos = frame
+	return nil
+}
+
+// Seek errors are reported, and a successful seek clears a previous decoder error.
+func TestPlayerErrOnSeekFailureAndRecovery(t *testing.T) {
+	setup(t)
+	seekErr := errors.New("seek failed")
+	d := &errorDecoder{ch: 1, length: 32, failNextSeek: true, seekErr: seekErr}
+	p := NewPlayer(d)
+	p.Seek(time.Second)
+	wait.Until(t, "the seek error", func() bool { return p.Err() != nil })
+	if got := p.Err(); got != seekErr {
+		t.Errorf("Err after Seek = %v, want %v", got, seekErr)
+	}
+	p.Close()
+
+	decodeErr := errors.New("temporary read failure")
+	d = &errorDecoder{ch: 1, length: 64, failAfter: 32, readErr: decodeErr, recoverOnSeek: true}
+	p = NewPlayer(d)
+	wait.Until(t, "the decoder error before recovery", func() bool { return p.Err() == decodeErr })
+	p.Seek(0)
+	wait.Until(t, "Seek to clear the decoder error", func() bool { return p.Err() == nil })
+	if got := p.Err(); got != nil {
+		t.Errorf("Err after successful Seek = %v, want nil", got)
+	}
+	p.Play()
+	ended := make(chan struct{}, 1)
+	p.OnEnd(func() { ended <- struct{}{} })
+	render(128)
+	wait.For(t, "OnEnd after recovered clean EOF", ended)
+	if got := p.Err(); got != nil {
+		t.Errorf("Err after clean EOF = %v, want nil", got)
+	}
+
+	sound := NewSound(sampleRate, 1, ramp(8)).NewPlayer()
+	if got := sound.Err(); got != nil {
+		t.Errorf("sound Err = %v, want nil", got)
+	}
+	p.Close()
 }
 
 func TestStreamLoopsWithoutGap(t *testing.T) {
@@ -590,7 +1007,7 @@ func TestNullOutput(t *testing.T) {
 		mu.Unlock()
 	}()
 	failure := errors.New("no device here")
-	openOutput = func(time.Duration) (device, int, error) { return nil, 0, failure }
+	openOutput = func(time.Duration, int) (device, int, int, error) { return nil, 0, 0, failure }
 	defer func() { openOutput = openDevice }()
 	p := NewSound(sampleRate, 1, make([]float32, sampleRate/10)).Play()
 	// How long it takes is TestNullDeviceKeepsTime's: a minute only
@@ -610,9 +1027,9 @@ func TestNullOutput(t *testing.T) {
 func TestSetLatencyReopens(t *testing.T) {
 	setup(t)
 	opened := make(chan time.Duration, 8)
-	openOutput = func(ahead time.Duration) (device, int, error) {
+	openOutput = func(ahead time.Duration, rate int) (device, int, int, error) {
 		opened <- ahead
-		return pacedDevice{}, nullFrames, nil
+		return pacedDevice{}, nullFrames, rate, nil
 	}
 	defer func() { openOutput = openDevice }()
 	mu.Lock()
@@ -636,11 +1053,155 @@ func TestSetLatencyReopens(t *testing.T) {
 	}
 }
 
+// liveOutput runs the output on open, as apps do, until the test ends,
+// when it waits for the output to close: an output left open would play on
+// into the next test with this one's device.
+func liveOutput(t *testing.T, open openDeviceFunc) {
+	t.Helper()
+	openOutput = open
+	mu.Lock()
+	testMode = false
+	mu.Unlock()
+	t.Cleanup(func() {
+		mu.Lock()
+		testMode = true
+		mu.Unlock()
+		// The output closes and waits for a voice, which with testMode it
+		// will not take: OutputRate alone also reads 0 between opening a
+		// device of this test and storing its rate, after which the
+		// output would play on into this test's device in the next test.
+		wait.Until(t, "the output to park", parked.Load)
+		openOutput = openDevice
+	})
+}
+
 // A pacedDevice takes what it is given a little at a time.
 type pacedDevice struct{}
 
 func (pacedDevice) write([]float32) error { time.Sleep(time.Millisecond); return nil }
 func (pacedDevice) close()                {}
+
+// The output opens at the rate of the voice that starts it, so that a
+// sound of 44.1 kHz is not resampled to 48 kHz first.
+func TestOutputOpensAtTheVoiceRate(t *testing.T) {
+	setup(t)
+	opened := make(chan int, 8)
+	liveOutput(t, func(ahead time.Duration, rate int) (device, int, int, error) {
+		opened <- rate
+		return pacedDevice{}, nullFrames, rate, nil
+	})
+	p := NewSound(44100, 1, make([]float32, 44100)).NewPlayer().SetLoop(true)
+	p.Play()
+	defer p.Close()
+	if got := wait.For(t, "the output to open", opened); got != 44100 {
+		t.Errorf("opened at %d Hz, want 44100", got)
+	}
+	wait.Until(t, "the output's rate", func() bool { return OutputRate() == 44100 })
+}
+
+// A player the app marks primary takes the output's rate, and the output
+// opens again when another player becomes primary at another rate.
+func TestPrimaryTakesTheOutputRate(t *testing.T) {
+	setup(t)
+	opened := make(chan int, 8)
+	liveOutput(t, func(ahead time.Duration, rate int) (device, int, int, error) {
+		opened <- rate
+		return pacedDevice{}, nullFrames, rate, nil
+	})
+	snd := NewSound(48000, 1, make([]float32, 48000)).NewPlayer().SetLoop(true)
+	snd.Play()
+	defer snd.Close()
+	if got := wait.For(t, "the output to open", opened); got != 48000 {
+		t.Errorf("opened at %d Hz, want 48000", got)
+	}
+	// A stream at another rate, marked primary, takes the output over.
+	music := NewSound(44100, 1, make([]float32, 44100)).NewPlayer().SetLoop(true)
+	music.SetPrimary(true)
+	music.Play()
+	defer music.Close()
+	if got := wait.For(t, "the output to open again", opened); got != 44100 {
+		t.Errorf("opened again at %d Hz, want 44100", got)
+	}
+}
+
+// Without a primary voice, the output keeps the rate it opened at while
+// anything plays: a voice of another rate left playing as the first ends
+// is resampled, rather than the output opening again and dropping what it
+// held.
+func TestOutputKeepsItsRateWithoutPrimary(t *testing.T) {
+	setup(t)
+	opened := make(chan int, 8)
+	liveOutput(t, func(ahead time.Duration, rate int) (device, int, int, error) {
+		opened <- rate
+		return pacedDevice{}, nullFrames, rate, nil
+	})
+	first := NewSound(48000, 1, make([]float32, 48000)).NewPlayer().SetLoop(true)
+	first.Play()
+	if got := wait.For(t, "the output to open", opened); got != 48000 {
+		t.Errorf("opened at %d Hz, want 48000", got)
+	}
+	second := NewSound(44100, 1, make([]float32, 44100)).NewPlayer().SetLoop(true)
+	second.Play()
+	defer second.Close()
+	first.Close()
+	wait.Until(t, "the first voice to leave", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(voices) == 1
+	})
+	// Mixes go on at 48 kHz: had the output opened again, it would have
+	// at 44.1 kHz before these.
+	mu.Lock()
+	m := mixed
+	mu.Unlock()
+	wait.Until(t, "the output to mix on", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return mixed > m+4*nullFrames
+	})
+	select {
+	case r := <-opened:
+		t.Errorf("opened again at %d Hz", r)
+	default:
+	}
+	if r := OutputRate(); r != 48000 {
+		t.Errorf("OutputRate %d, want 48000", r)
+	}
+}
+
+// The mixer mixes at the rate the output plays at: a voice of that rate
+// has its frames for the output's frames, and one of another rate is
+// resampled into them.
+func TestMixesAtTheOutputRate(t *testing.T) {
+	setup(t)
+	samples := ramp(1000)
+	p := NewSound(44100, 1, samples).NewPlayer()
+	p.Play()
+	// One frame more than the voice has: it ends with them.
+	out := make([]float32, 1001*channels)
+	mu.Lock()
+	mixLocked(out, 44100)
+	mu.Unlock()
+	for i, s := range samples {
+		if !near(out[2*i], s) {
+			t.Fatalf("at 44100: frame %d = %v, want %v", i, out[2*i], s)
+		}
+	}
+	if p.Playing() {
+		t.Error("at 44100: the voice did not end with its frames")
+	}
+	// At another rate, the same voice takes more of the output's frames.
+	setup(t)
+	p = NewSound(44100, 1, samples).NewPlayer()
+	p.Play()
+	out = make([]float32, 1001*channels)
+	mu.Lock()
+	mixLocked(out, 48000)
+	mu.Unlock()
+	if !p.Playing() {
+		t.Error("at 48000: the voice ended before its frames")
+	}
+}
 
 // A null device takes as long as what it plays would, on a clock of its
 // own here, does not hurry to catch up once behind, and fails after a
@@ -648,7 +1209,7 @@ func (pacedDevice) close()                {}
 func TestNullDeviceKeepsTime(t *testing.T) {
 	start := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 	clock := start
-	d := newNullDevice(true)
+	d := newNullDevice(true, sampleRate)
 	d.next, d.retry = start, start.Add(2*time.Second)
 	d.now = func() time.Time { return clock }
 	d.sleep = func(dt time.Duration) { clock = clock.Add(max(dt, 0)) }
@@ -844,3 +1405,23 @@ func TestOpenStream(t *testing.T) {
 		t.Error("a stream of no known format opened")
 	}
 }
+
+type pendingSeekSource struct {
+	ready bool
+}
+
+func (s *pendingSeekSource) read(dst []float32) (int, bool) {
+	if !s.ready {
+		return 0, false
+	}
+	for i := range dst {
+		dst[i] = 0.5
+	}
+	return len(dst), false
+}
+
+func (s *pendingSeekSource) seek(int64, bool) {
+	s.ready = false
+}
+func (*pendingSeekSource) setLoop(bool, int64, int64) {}
+func (*pendingSeekSource) close()                     {}

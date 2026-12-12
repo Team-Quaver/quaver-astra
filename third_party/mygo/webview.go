@@ -16,9 +16,9 @@ import (
 //	docs, err := win.NewWebView(mygo.WebViewOptions{URL: "/docs"})
 //
 //	// In the view:
-//	ui.Row(c).Fill().Children(func() {
-//		sidebar(c)
-//		ui.WebView(c, docs).Grow(1)
+//	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+//		sidebar()
+//		ui.WebView(docs).Style(s.Grow(1))
 //	})
 //
 // Its page works as a window's does: it loads the app's frontend, calls
@@ -48,8 +48,9 @@ type WebViewOptions struct {
 	// instead of its page. It suits a document that fills its own height in
 	// a native reader, rather than a page that scrolls itself. The wheel
 	// and the touchpad over the web view scroll the native UI as over its
-	// own elements, on macOS, Windows and Linux; a touchpad's pinch still
-	// goes to the page.
+	// own elements, and on iOS and Android so does a finger's vertical
+	// drag; a pinch, a tap, a long press and a horizontal drag still go to
+	// the page.
 	ScrollToContainer bool
 }
 
@@ -58,7 +59,9 @@ var errNoContent = errors.New("mygo: web views go in windows showing native UI (
 
 // NewWebView creates a web view for the window's native UI, which shows it
 // where its view places it with ui.WebView. The window must show Content;
-// the web view closes with it.
+// the web view closes with it. To tie it to an element instead, make
+// the web view in the component that shows it and destroy it in
+// ui.OnCleanup, which runs as the component goes.
 func (w *Window) NewWebView(opts WebViewOptions) (*WebView, error) {
 	bg, err := backgroundOption(opts.BackgroundColor)
 	if err != nil {
@@ -151,6 +154,14 @@ func (v *WebView) CapturePage() ([]byte, error) { return v.w.CapturePage() }
 // Destroy closes the web view and its page. Its window no longer shows it
 // where the view still places it.
 func (v *WebView) Destroy() { onMain(v.w.destroyWebView) }
+
+// Close destroys the web view and its page as Destroy does and returns
+// nil. Closing a destroyed web view has no effect. Close makes a WebView
+// an io.Closer.
+func (v *WebView) Close() error {
+	v.Destroy()
+	return nil
+}
 
 // IsDestroyed reports whether the web view was destroyed, or its window
 // closed.
@@ -336,6 +347,12 @@ func (n *webViewNative) SetCaptureState(kind platform.CaptureKind, state platfor
 func (n *webViewNative) TogglePictureInPicture() {
 	n.web.TogglePictureInPicture()
 }
+func (n *webViewNative) SetMemoryTarget(target platform.MemoryTarget) {
+	n.web.SetMemoryTarget(target)
+}
+func (n *webViewNative) Suspend(cb func(error)) { n.web.Suspend(cb) }
+func (n *webViewNative) Resume()                { n.web.Resume() }
+func (n *webViewNative) IsSuspended() bool      { return n.web.IsSuspended() }
 func (n *webViewNative) PictureInPictureActive(cb func(bool)) {
 	n.web.PictureInPictureActive(cb)
 }

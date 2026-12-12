@@ -2,10 +2,7 @@ package ui
 
 import (
 	"math"
-	"slices"
 	"time"
-
-	"github.com/egoist/mygo/internal/scene"
 )
 
 // Animation says how a value goes to a new target: along an easing curve
@@ -13,8 +10,8 @@ import (
 // value's velocity when the target changes again on the way. The zero
 // Animation is Smooth's spring:
 //
-//	x := card.AnimateTo("x", target, ui.Snappy)
-//	fade := card.AnimateTo("fade", target, ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseInOut})
+//	hover := &ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond}}
+//	lift := &ui.Transition{Animation: ui.Snappy}
 type Animation struct {
 	// Duration and Ease make a curve: Ease, EaseOut when nil, over
 	// Duration.
@@ -22,25 +19,20 @@ type Animation struct {
 	Ease     Easing
 	// Spring is the spring of an Animation without a Duration.
 	Spring SpringOptions
-	// Delay is how long the value keeps going as it was after its target
-	// changes, before it heads for the new one, as a list's rows do one
-	// after another with Delay: time.Duration(i) * 30 * time.Millisecond.
+	// Delay is how long a value keeps going as it was after its target
+	// changes, before it heads for the new one.
 	Delay time.Duration
-	// Oklab mixes the colors it moves (AnimateColor, and a Transition's
-	// colors, those of an element of its Match and a ContentTransition's
-	// text morphing) in the Oklab color space, as a gradient's Oklab
-	// does, instead of in sRGB: between two saturated colors, the way
-	// keeps their lightness and saturation rather than going through a
-	// dull, darker middle.
-	Oklab bool
-	// NonMotion says that the value AnimateTo animates moves nothing on
-	// screen, as an opacity, a blur or a crossfade: it still animates
-	// while the desktop asks for less motion (Preferences.ReduceMotion),
-	// as colors and a Transition's fades do, where other values go to
-	// their targets at once. Leave it off for a position, a size, a
-	// scale or a scroll. What MyGo moves itself (ScrollTo, a pose, a
-	// Transition) knows what moves, and does not read it.
+	// NonMotion says that an animated value (NewAnimated, AnimateTo)
+	// moves nothing on screen, as an opacity or a crossfade: it still
+	// animates while the desktop asks for less motion, where other values
+	// go to their targets at once. Leave it off for a position, a size, a
+	// scale or a scroll. A Transition knows what it moves, and does not
+	// read it.
 	NonMotion bool
+	// Oklab mixes colors on the way in Oklab rather than sRGB: the
+	// midpoints of two saturated colors keep their lightness and
+	// saturation rather than going through a dull, darker middle.
+	Oklab bool
 }
 
 // Springs that settle without bouncing, with a little bounce, and with a
@@ -57,20 +49,29 @@ const defaultSpringDuration = 500 * time.Millisecond
 // SpringOptions describe a spring, as one perceives it or physically.
 //
 // Duration and Bounce describe it as SwiftUI and Motion do: Duration is
-// about how long it takes to arrive (500 ms when zero), and Bounce how much
-// it overshoots, from 0, settling without overshooting, toward 1, bouncing
-// for ever; below 0 it arrives more slowly still.
+// the spring's period (500 ms when zero), the time one swing would take
+// undamped, and not the time it takes to come to rest, nor a curve's
+// duration: with Bounce 0 it covers 95% of its way in about three
+// quarters of Duration and rests after about one and a half
+// (SettleTime). Bounce is how much it overshoots, from 0, settling
+// without overshooting, toward 1, bouncing for ever; below 0 it arrives
+// more slowly still.
 //
 // Mass, Stiffness and Damping describe it physically instead, as react
 // spring does (1, 170 and 26 when zero), when Stiffness or Damping is set;
 // setting them with Duration or Bounce panics.
 //
-// Precision is how close to its target, in the value's units, the spring
-// rests there: 0.001 when zero. Velocity, in value units per second, is the
-// velocity the value takes when its target changes in the call, as that
-// of a pointer letting go of what it dragged (DragEnded); zero keeps the
-// value's own.
+// Precision is how close to its target a value rests there, in the units
+// of what moves (colors and opacity from 0 to 1, lengths in DIPs, angles
+// in degrees): 0.001 when zero.
+//
+// Velocity is how fast an animated value (Animated.Animate) sets off
+// toward a new target, in its units per second, in place of the speed it
+// has: a fling's, as Project tells where it comes to rest. A Transition's
+// spring keeps the speed of what it moves, and does not read it.
 type SpringOptions struct {
+	// Duration is the spring's period, as SwiftUI's duration: not how
+	// long it takes to rest (see SettleTime).
 	Duration                 time.Duration
 	Bounce                   float64
 	Mass, Stiffness, Damping float64
@@ -127,25 +128,23 @@ func (o SpringOptions) physics() (m, k, c, eps float64) {
 
 // Progress returns where a spring of o going from 0 to 1 is after t: 0
 // at its start, past 1 where it overshoots, 1 once it rests. It follows
-// the trajectory of the values Spring and AnimateTo move, for values that
-// time sets rather than a target, as a video's frames do
-// (plugins/render). Velocity is the value's at the start, in units of
-// the distance a second.
+// the path of the values transitions move, for values that time sets
+// rather than a target, as a video's frames do.
 func (o SpringOptions) Progress(t time.Duration) float64 {
 	m, k, c, _ := o.physics()
 	if t <= 0 {
 		return 0
 	}
-	x, _ := solveSpring(-1, float64(o.Velocity), m, k, c, t.Seconds())
+	x, _ := solveSpring(-1, 0, m, k, c, t.Seconds())
 	return 1 + x
 }
 
 // SettleTime returns how long a spring of o going from 0 to 1 takes to
-// come to rest, where the values Spring moves stop: within Precision of 1,
-// and as slow as that, to the millisecond, at most a minute.
+// come to rest: within Precision of 1, and as slow as that, to the
+// millisecond, at most a minute.
 func (o SpringOptions) SettleTime() time.Duration {
 	m, k, c, eps := o.physics()
-	x, v := -1.0, float64(o.Velocity)
+	x, v := -1.0, 0.0
 	const step = time.Millisecond
 	for t := step; t <= time.Minute; t += step {
 		x, v = solveSpring(x, v, m, k, c, step.Seconds())
@@ -165,142 +164,9 @@ func finiteMotion(what string, v ...float64) {
 	}
 }
 
-// channel is a value that animations move, by an element and a key: along
-// a curve or a spring, toward target, from value and velocity at time at.
-type channel struct {
-	value, velocity, target float64
-	at                      time.Time
-	moving                  bool
-	// The spring's mass, stiffness and damping, and its precision.
-	m, k, c, eps float64
-	// The curve's, which went from from at start.
-	curve    bool
-	from     float64
-	start    time.Time
-	duration time.Duration
-	ease     Easing
-	// A target that the value goes to after a Delay, from when, with
-	// pendingAnim.
-	pending     bool
-	pendingTo   float64
-	pendingAt   time.Time
-	pendingAnim Animation
-	// rested is the frame in which the value came to rest at its target
-	// after moving there.
-	rested uint64
-	// jumped tells that Jump set the value at at.
-	jumped bool
-}
-
-// goal returns where the value is headed: the target it goes to after a
-// delay, or its target.
-func (ch *channel) goal() float64 {
-	if ch.pending {
-		return ch.pendingTo
-	}
-	return ch.target
-}
-
-// retarget heads the value, as it is at ch.at, for target as a says.
-func (ch *channel) retarget(target float64, a Animation) {
-	ch.target, ch.moving, ch.jumped = target, true, false
-	if a.Duration > 0 {
-		ch.curve, ch.from, ch.start, ch.duration, ch.ease = true, ch.value, ch.at, a.Duration, a.Ease
-		if ch.ease == nil {
-			ch.ease = EaseOut
-		}
-		return
-	}
-	ch.curve = false
-	ch.m, ch.k, ch.c, ch.eps = a.Spring.physics()
-	if a.Spring.Velocity != 0 {
-		ch.velocity = float64(a.Spring.Velocity)
-	}
-}
-
-// shift moves the value, and where it goes, by d, as what it is relative
-// to moves: it goes on as it went.
-func (ch *channel) shift(d float64) {
-	ch.value += d
-	ch.target += d
-	ch.from += d
-	ch.pendingTo += d
-}
-
-// halt stops the value where it is, dropping where it was going, as a
-// coast taking over from it does.
-func (ch *channel) halt() {
-	ch.target, ch.velocity = ch.value, 0
-	ch.moving, ch.pending, ch.jumped = false, false, false
-}
-
-// scale scales the value, where it goes and how fast, from was to to, as
-// what it is a part of grows or shrinks: it goes on as it went, in
-// proportion. A value at was goes exactly to to.
-func (ch *channel) scale(was, to float64) {
-	ch.value = ch.value * to / was
-	ch.velocity = ch.velocity * to / was
-	ch.target = ch.target * to / was
-	ch.from = ch.from * to / was
-	ch.pendingTo = ch.pendingTo * to / was
-}
-
-// advance moves the value to now, heading for a pending target when its
-// delay is over on the way.
-func (ch *channel) advance(now time.Time) {
-	if ch.pending && !now.Before(ch.pendingAt) {
-		ch.step(ch.pendingAt)
-		ch.pending = false
-		ch.retarget(ch.pendingTo, ch.pendingAnim)
-	}
-	ch.step(now)
-}
-
-// step moves the value along its curve or spring to now.
-func (ch *channel) step(now time.Time) {
-	dt := now.Sub(ch.at).Seconds()
-	if dt <= 0 {
-		// The same time, or a clock set back.
-		ch.at = now
-		return
-	}
-	ch.at = now
-	jumped := ch.jumped
-	ch.jumped = false
-	if !ch.moving {
-		// A value that Jump moved keeps going as it did for a moment, for
-		// an animation to take over.
-		if !jumped || dt > 0.1 {
-			ch.velocity = 0
-		}
-		return
-	}
-	if ch.curve {
-		d := ch.duration.Seconds()
-		t := now.Sub(ch.start).Seconds() / d
-		if t >= 1 {
-			ch.value, ch.velocity, ch.moving = ch.target, 0, false
-			return
-		}
-		t = max(t, 0)
-		span := ch.target - ch.from
-		ch.value = ch.from + span*float64(ch.ease(float32(t)))
-		// The slope of the easing, for a spring taking over.
-		const h = 1e-3
-		lo, hi := max(t-h, 0), min(t+h, 1)
-		ch.velocity = span * float64(ch.ease(float32(hi))-ch.ease(float32(lo))) / (hi - lo) / d
-		return
-	}
-	x, v := solveSpring(ch.value-ch.target, ch.velocity, ch.m, ch.k, ch.c, dt)
-	ch.value, ch.velocity = ch.target+x, v
-	if math.Abs(x) <= ch.eps && math.Abs(v) <= ch.eps*math.Sqrt(ch.k/ch.m) {
-		ch.value, ch.velocity, ch.moving = ch.target, 0, false
-	}
-}
-
 // solveSpring returns where a damped spring at x from its rest, going at
 // v, is after dt, and its velocity there, solved analytically, so that
-// frames, however far apart, follow the same trajectory.
+// frames, however far apart, follow the same path.
 func solveSpring(x, v, m, k, c, dt float64) (float64, float64) {
 	if x == 0 && v == 0 {
 		return 0, 0
@@ -330,594 +196,40 @@ func solveSpring(x, v, m, k, c, dt float64) (float64, float64) {
 	}
 }
 
-// channel returns the element's channel for key, made at value when
-// there is none, and whether it was.
-func (e *node) channel(key any, value float64) (*channel, bool) {
-	st := e.st
-	if st.motions == nil {
-		st.motions = map[any]*channel{}
-	}
-	ch := st.motions[key]
-	if ch == nil {
-		ch = &channel{value: value, target: value, at: e.c.now}
-		st.motions[key] = ch
-		return ch, true
-	}
-	return ch, false
+// Easing maps the time an animation has run, from 0 to 1 of its duration,
+// to how far its value has gone, as CSS's timing functions do.
+type Easing func(t float32) float32
+
+// Linear moves at one speed.
+func Linear(t float32) float32 { return t }
+
+// EaseIn starts slowly (a cubic).
+func EaseIn(t float32) float32 { return t * t * t }
+
+// EaseOut ends slowly (a cubic), as curves without an Ease do.
+func EaseOut(t float32) float32 {
+	u := 1 - t
+	return 1 - u*u*u
 }
 
-// AnimateTo returns a value that goes to target as a says, and keeps
-// frames coming while it moves; key tells apart the animated values of
-// the element, which Animate, AnimateWith and Spring share. The value
-// starts at the first target (Jump sets it elsewhere first). A new target
-// on the way, or a new kind of Animation, takes over from where the value
-// is: a spring keeps its velocity, even that of a curve. When the desktop
-// asks for less motion (Preferences.ReduceMotion), the value goes to its
-// target at once, unless a's NonMotion says it moves nothing, as a fade:
-//
-//	op := e.AnimateTo("fade", target, ui.Animation{Duration: 200 * time.Millisecond, NonMotion: true})
-func (e *node) AnimateTo(key any, target float32, a Animation) float32 {
-	finiteMotion("animation", float64(target))
-	if a.Duration < 0 || a.Delay < 0 {
-		panic("ui: animation durations must not be negative")
+// EaseInOut starts and ends slowly (a cubic).
+func EaseInOut(t float32) float32 {
+	if t < 0.5 {
+		return 4 * t * t * t
 	}
-	if a.Duration == 0 {
-		a.Spring.physics() // panics now for invalid options
-	}
-	if !e.hasState() {
-		return target
-	}
-	to := float64(target)
-	ch, made := e.channel(key, to)
-	if made {
-		return target
-	}
-	rt := e.c.rt
-	now := e.c.now
-	moving := ch.moving || ch.pending
-	ch.advance(now)
-	if rt.preferences().ReduceMotion && !a.NonMotion || rt.instant() {
-		if ch.moving || ch.pending || ch.value != to {
-			ch.rested = rt.frame
+	u := 2 - 2*t
+	return 1 - u*u*u/2
+}
+
+// Bounce returns an easing that goes along ease and comes back, in the
+// same time, as a pulse does.
+func Bounce(ease Easing) Easing {
+	return func(t float32) float32 {
+		if t < 0.5 {
+			return ease(2 * t)
 		}
-		ch.value, ch.velocity, ch.target, ch.moving, ch.pending = to, 0, to, false, false
-		ch.at = now
-		return target
+		return ease(2 - 2*t)
 	}
-	switch {
-	case to != ch.goal() && a.Delay > 0:
-		ch.pending, ch.pendingTo, ch.pendingAt, ch.pendingAnim = true, to, now.Add(a.Delay), a
-		ch.pendingAnim.Delay = 0
-	case to != ch.goal():
-		ch.pending = false
-		ch.retarget(to, a)
-	case ch.moving && !ch.curve && a.Duration == 0 && !ch.pending:
-		// The spring's options may change on the way.
-		ch.m, ch.k, ch.c, ch.eps = a.Spring.physics()
-	}
-	if ch.moving || ch.pending {
-		e.c.AnimationFrame()
-	} else if moving {
-		ch.rested = rt.frame
-	}
-	return float32(ch.value)
-}
-
-// Spring returns a value following target with a spring, as AnimateTo
-// does with Animation{Spring: options}: Smooth's spring without options.
-func (e *node) Spring(key any, target float32, options ...SpringOptions) float32 {
-	if len(options) > 1 {
-		panic("ui: Spring takes at most one SpringOptions")
-	}
-	var o SpringOptions
-	if len(options) > 0 {
-		o = options[0]
-	}
-	return e.AnimateTo(key, target, Animation{Spring: o})
-}
-
-// Jump sets the value animated under key to value at once, as a drag
-// moves it under the pointer, and returns it. The value's velocity
-// follows the jumps from frame to frame, so that a spring taking over
-// from the last (AnimateTo) keeps going the way it went.
-func (e *node) Jump(key any, value float32) float32 {
-	finiteMotion("animation", float64(value))
-	if !e.hasState() {
-		return value
-	}
-	v := float64(value)
-	ch, made := e.channel(key, v)
-	if made {
-		return value
-	}
-	now := e.c.now
-	dt := now.Sub(ch.at).Seconds()
-	switch {
-	case dt > 0 && dt <= 0.1 && ch.jumped:
-		ch.velocity = (v - ch.value) / dt
-	case dt > 0:
-		ch.advance(now)
-		if dt > 0.1 {
-			ch.velocity = 0
-		}
-	}
-	ch.value, ch.target, ch.moving, ch.pending, ch.jumped, ch.at = v, v, false, false, true, now
-	return value
-}
-
-// Velocity returns how fast, in its units per second, the value animated
-// under key goes in this frame: zero for one at rest or unknown.
-func (e *node) Velocity(key any) float32 {
-	if !e.hasState() {
-		return 0
-	}
-	if ch := e.st.motions[key]; ch != nil {
-		return float32(ch.velocity)
-	}
-	return 0
-}
-
-// Settled reports whether the value animated under key, by AnimateTo,
-// Animate, Spring or Keyframes, rests at its target in this frame: true
-// for an unknown key.
-func (e *node) Settled(key any) bool {
-	if !e.hasState() {
-		return true
-	}
-	if ch := e.st.motions[key]; ch != nil {
-		return !ch.moving && !ch.pending
-	}
-	if m := e.st.colorMotions[key]; m != nil {
-		return !m.k.moving && !m.k.pending
-	}
-	if s := e.st.sequences[key]; s != nil {
-		return s.done
-	}
-	return true
-}
-
-// Arrived reports whether the value animated under key came to rest at
-// its target in this frame, after moving there: true in that frame only,
-// for the view to go on, as by removing what faded out.
-func (e *node) Arrived(key any) bool {
-	if !e.hasState() {
-		return false
-	}
-	frame := e.c.rt.frame
-	if ch := e.st.motions[key]; ch != nil {
-		return ch.rested == frame
-	}
-	if m := e.st.colorMotions[key]; m != nil {
-		return m.k.rested == frame
-	}
-	if s := e.st.sequences[key]; s != nil {
-		return s.rested == frame
-	}
-	return false
-}
-
-// viewInputs is what InView, InViewMargin and InViewAmount answer from:
-// the element's box as its transforms place it, what of it the clips
-// around it show, and whether it shows at all.
-type viewInputs struct {
-	world          scene.Affine
-	x, y, w, h     float32
-	vx, vy, vw, vh float32
-	invisible      bool
-}
-
-// viewWatch is what an element that reads whether it is in view keeps:
-// the frame it last read in, and the inputs of that answer as of the last
-// commit. It is allocated once, by the first read.
-type viewWatch struct {
-	read   uint64
-	inputs viewInputs
-}
-
-func (s *state) viewInputs() viewInputs {
-	return viewInputs{s.world, s.x, s.y, s.w, s.h, s.vx, s.vy, s.vw, s.vh, s.invisible}
-}
-
-// watchView notes that the build reads whether the element is in view,
-// which comes from the last commit: commitElement asks for another frame
-// when its inputs changed since, as scrolling does, so that what the view
-// shows follows at once, not at the next input.
-func (e *node) watchView() {
-	s := e.st
-	if s.view == nil {
-		s.view = &viewWatch{inputs: s.viewInputs()}
-	}
-	s.view.read = e.c.rt.frame
-}
-
-// InView reports whether some of the element showed in the window in the
-// frame before, within the scroll containers and clips around it: to
-// animate it in as it scrolls into view, as Motion's whileInView. When
-// what it answers from changes, as a scroll brings the element in, MyGo
-// builds another frame, so that the view reads the new answer.
-func (e *node) InView() bool {
-	if !e.hasState() {
-		return false
-	}
-	s := e.st
-	e.watchView()
-	return s.seen+1 >= e.c.rt.frame && s.vw > 0 && s.vh > 0
-}
-
-// InViewMargin reports whether some of the element showed in the frame
-// before, as InView does, with the window and the scroll containers
-// around it grown by margin, in DIPs, CSS style as Padding: all sides,
-// vertical and horizontal, or top, right, bottom and left. As
-// IntersectionObserver's rootMargin and scrollMargin, a margin of 200
-// has the element in view once it is within 200 DIPs of showing, to load
-// what it shows before it scrolls in, and a negative one only once it is
-// that far inside; other clips around it clip it as they do. As InView
-// does, it has MyGo build another frame when what it answers from changes.
-func (e *node) InViewMargin(margin ...float32) bool {
-	m := edges(margin)
-	in := e.InView()
-	if m == [4]float32{} || in && m[0] >= 0 && m[1] >= 0 && m[2] >= 0 && m[3] >= 0 {
-		return in // grown, what showed shows still
-	}
-	if !e.hasState() {
-		return false
-	}
-	s, rt := e.st, e.c.rt
-	e.watchView()
-	if s.seen+1 < rt.frame || s.invisible {
-		return false
-	}
-	v := rt.visibleWithin(s, m)
-	return v.W > 0 && v.H > 0
-}
-
-// InViewAmount reports whether at least amount of the element's area,
-// from 0 to 1, showed in the frame before, within the window and the
-// scroll containers and clips around it, grown by margin as InViewMargin
-// grows them: as IntersectionObserver's threshold, and Motion's amount
-// for whileInView and useInView, and builds another frame when what it
-// answers from changes, as InView does. An impression counts once half of a
-// card shows with 0.5, an animation starts at a fifth of it with 0.2,
-// and 1 waits for all of it; 0 is InViewMargin. Its area is that of its
-// box as transforms move it, the box holding them as InView's clips do.
-//
-//	card := ui.Column(c).Key(ad.ID)
-//	if card.InViewAmount(0.5) {
-//		app.counted(ad.ID)
-//	}
-func (e *node) InViewAmount(amount float32, margin ...float32) bool {
-	if !(amount > 0) {
-		return e.InViewMargin(margin...)
-	}
-	if !e.hasState() {
-		return false
-	}
-	s, rt := e.st, e.c.rt
-	e.watchView()
-	if s.seen+1 < rt.frame || s.invisible {
-		return false
-	}
-	whole := transformRect(s.world, Rect{s.x, s.y, s.w, s.h})
-	if !(whole.W > 0 && whole.H > 0) {
-		return false
-	}
-	v := Rect{s.vx, s.vy, s.vw, s.vh}
-	if m := edges(margin); m != [4]float32{} {
-		v = rt.visibleWithin(s, m)
-	}
-	if !(v.W > 0 && v.H > 0) {
-		return false
-	}
-	// A shade under the area, which the clips and transforms round.
-	return v.W*v.H >= min(amount, 1)*whole.W*whole.H*(1-1e-5)
-}
-
-// visibleWithin returns the part of the element that showed in the last
-// frame with the window and the scroll containers around it grown by m,
-// top, right, bottom and left, as commitElement clips it otherwise.
-func (rt *engine) visibleWithin(s *state, m [4]float32) Rect {
-	w, h, _ := rt.size()
-	v := intersect(transformRect(s.world, Rect{s.x, s.y, s.w, s.h}), outset(Rect{0, 0, w, h}, m))
-	return rt.clipAncestors(s, v, m)
-}
-
-// clipAncestors intersects v with the clips of the ancestors around s up to
-// a lifted layer, growing scroll containers by m.
-func (rt *engine) clipAncestors(s *state, v Rect, m [4]float32) Rect {
-	// The clips around an element flying stop at it, as it paints out of
-	// them (contains).
-	for p := rt.states[s.parent]; p != nil && !s.lifted && v.W > 0 && v.H > 0; p = rt.states[p.parent] {
-		if p.clips {
-			r := transformRect(p.world, p.clipRect)
-			if p.flags&(flagScrollX|flagScrollY) != 0 {
-				r = outset(r, m)
-			}
-			v = intersect(v, r)
-		}
-		if p.selfClips {
-			v = intersect(v, transformRect(p.world, p.selfClip))
-		}
-		if p.lifted || p.parent == 0 {
-			break
-		}
-	}
-	return v
-}
-
-// outset returns r grown by m, top, right, bottom and left: shrunk where
-// m is negative.
-func outset(r Rect, m [4]float32) Rect {
-	return Rect{r.X - m[3], r.Y - m[0], r.W + m[1] + m[3], r.H + m[0] + m[2]}
-}
-
-// colorMotion is a color that AnimateColor moves from from to to, k of
-// the way.
-type colorMotion struct {
-	from, to, shown Color
-	k               channel
-}
-
-// AnimateColor returns a color that goes to target as a says, mixed with
-// premultiplied alpha as transitions mix colors, so that a color fading
-// from transparent keeps its hue, in sRGB or, with a's Oklab, in Oklab;
-// key tells apart the element's animated colors. It starts at the first target. As changing colors moves
-// nothing, colors still change smoothly while the desktop asks for less
-// motion; DisableAnimations shows them at once.
-func (e *node) AnimateColor(key any, target Color, a Animation) Color {
-	if a.Duration < 0 || a.Delay < 0 {
-		panic("ui: animation durations must not be negative")
-	}
-	if a.Duration == 0 {
-		a.Spring.physics()
-	}
-	if !e.hasState() {
-		return target
-	}
-	st, rt, now := e.st, e.c.rt, e.c.now
-	if st.colorMotions == nil {
-		st.colorMotions = map[any]*colorMotion{}
-	}
-	m := st.colorMotions[key]
-	if m == nil {
-		st.colorMotions[key] = &colorMotion{from: target, to: target, shown: target, k: channel{value: 1, target: 1, at: now}}
-		return target
-	}
-	moving := m.k.moving || m.k.pending
-	m.k.advance(now)
-	switch {
-	case target == m.to:
-	case rt.instant():
-		m.k = channel{value: 1, target: 1, at: now}
-	default:
-		m.from = m.shown
-		m.k = channel{at: now}
-		headFor(&m.k, 1, a, now)
-	}
-	m.to = target
-	if m.k.moving || m.k.pending {
-		m.shown = mixPremultiplied(m.from, target, max(0, min(float32(m.k.value), 1)), a.Oklab)
-		e.c.AnimationFrame()
-	} else {
-		m.shown = target
-		if moving {
-			m.k.rested = rt.frame
-		}
-	}
-	return m.shown
-}
-
-// Rubberband returns value held within lo and hi as iOS holds content
-// dragged past its edges: beyond them, it goes less and less far, as on a
-// rubber band, the less the larger dimension is (the size of what is
-// dragged, along the drag).
-func Rubberband(value, lo, hi, dimension float32) float32 {
-	band := func(over float32) float32 {
-		if dimension <= 0 {
-			return 0
-		}
-		const c = 0.55
-		return (1 - 1/(over*c/dimension+1)) * dimension
-	}
-	switch {
-	case value < lo:
-		return lo - band(lo-value)
-	case value > hi:
-		return hi + band(value-hi)
-	}
-	return value
-}
-
-// Project returns where a value going at velocity, in its units per
-// second, comes to rest as iOS's scroll views slow down (their normal
-// deceleration rate): where a fling would carry it, to choose the
-// target a spring takes it to (SpringOptions.Velocity).
-func Project(value, velocity float32) float32 {
-	const rate = 0.998 // kept of the velocity each millisecond
-	return value + velocity/1000*rate/(1-rate)
-}
-
-// Keyframe is a value at At since a sequence starts. The first At must be
-// zero, subsequent times strictly increase. Ease controls the segment
-// arriving at this frame; nil means Linear.
-type Keyframe struct {
-	At    time.Duration
-	Value float32
-	Ease  Easing
-}
-
-// RepeatForever repeats a sequence of Keyframes, or a Timeline, for as
-// long as the view builds it (KeyframeOptions.Repeat,
-// TimelineOptions.Repeat).
-const RepeatForever = -1
-
-// KeyframeOptions controls playback.
-type KeyframeOptions struct {
-	// Run replays the sequence, or a changed one, when it changes: the
-	// first time through, it starts from the value shown, so that
-	// interrupting it does not jump.
-	Run uint64
-	// Repeat is how many more times the sequence plays after the first,
-	// as Motion's repeat: RepeatForever for ever. Alternate plays every
-	// other time backward.
-	Repeat    int
-	Alternate bool
-	// Delay is how long the sequence holds its first value before it
-	// plays, and RepeatDelay how long it holds where it got to before it
-	// plays again.
-	Delay, RepeatDelay time.Duration
-	// NonMotion says that the sequence moves nothing on screen, as a
-	// pulsing opacity or a blur that settles: it still plays while the
-	// desktop asks for less motion, as Animation's NonMotion does.
-	NonMotion bool
-}
-
-// Keyframes plays a sequence, holding its last value when done. It starts
-// on the first call, with the first frame's value. Keep the element and
-// key stable, and change Run when changing the sequence. Only active
-// playback asks for animation frames. Reduced motion completes playback at
-// its final value, including when the preference changes mid-sequence,
-// unless the options' NonMotion says the sequence moves nothing.
-func (e *node) Keyframes(key any, frames []Keyframe, options ...KeyframeOptions) float32 {
-	if len(frames) < 2 || frames[0].At != 0 {
-		panic("ui: Keyframes needs at least two frames starting at zero")
-	}
-	for i, f := range frames {
-		finiteMotion("keyframe", float64(f.Value))
-		if i > 0 && f.At <= frames[i-1].At {
-			panic("ui: keyframe times must strictly increase")
-		}
-	}
-	if len(options) > 1 {
-		panic("ui: Keyframes takes at most one KeyframeOptions")
-	}
-	var o KeyframeOptions
-	if len(options) > 0 {
-		o = options[0]
-	}
-	if o.Repeat < RepeatForever || o.Delay < 0 || o.RepeatDelay < 0 {
-		panic("ui: keyframe Repeat must be RepeatForever or nonnegative, and Delay nonnegative")
-	}
-	if !e.hasState() {
-		return frames[0].Value
-	}
-	st := e.st
-	if st.sequences == nil {
-		st.sequences = map[any]*sequence{}
-	}
-	s := st.sequences[key]
-	now := e.c.now
-	if s == nil || s.options.Run != o.Run {
-		from := frames[0].Value
-		if s != nil {
-			from, _ = s.sample(now)
-		}
-		s = &sequence{frames: slices.Clone(frames), options: o, start: now.Add(o.Delay), from: from, value: from}
-		st.sequences[key] = s
-	}
-	rt := e.c.rt
-	switch {
-	case s.done:
-	case rt.preferences().ReduceMotion && !o.NonMotion:
-		s.value, s.done, s.rested = s.final(), true, rt.frame
-	default:
-		s.value, s.done = s.sample(now)
-		if s.done {
-			s.rested = rt.frame
-		} else {
-			e.c.AnimationFrame()
-		}
-	}
-	return s.value
-}
-
-// playhead folds how long an animation has played into the time it shows:
-// where it is within its duration, repeating and alternating as asked, and
-// whether it came to rest at its end. iteration is which time through it
-// is, for what starts from a value of its own the first time. A duration of
-// zero plays on, for an animation whose duration is not known yet.
-func playhead(raw, d time.Duration, repeat int, alternate bool, repeatDelay time.Duration) (time.Duration, int64, bool) {
-	if raw <= 0 {
-		return 0, 0, false
-	}
-	if d <= 0 {
-		return raw, 0, false
-	}
-	plays := int64(repeat) + 1 // zero when it plays for ever
-	period := d + repeatDelay
-	if period < d {
-		period = d
-	}
-	iteration, rest := int64(raw/period), raw%period
-	if repeat != RepeatForever && (iteration >= plays || iteration == plays-1 && rest >= d) {
-		if alternate && plays%2 == 0 {
-			return 0, iteration, true // it came back to where it started
-		}
-		return d, iteration, true
-	}
-	at := min(rest, d)
-	if alternate && iteration%2 == 1 {
-		at = d - at
-	}
-	return at, iteration, false
-}
-
-type sequence struct {
-	frames  []Keyframe
-	options KeyframeOptions
-	start   time.Time
-	// from is the first value the first time through, which interrupting
-	// a sequence starts from.
-	from   float32
-	value  float32
-	done   bool
-	rested uint64
-}
-
-// plays returns how many times the sequence plays, 0 for ever.
-func (s *sequence) plays() int64 {
-	if s.options.Repeat == RepeatForever {
-		return 0
-	}
-	return int64(s.options.Repeat) + 1
-}
-
-func (s *sequence) final() float32 {
-	if s.options.Alternate && s.plays()%2 == 0 {
-		return s.frames[0].Value
-	}
-	return s.frames[len(s.frames)-1].Value
-}
-
-func (s *sequence) sample(now time.Time) (float32, bool) {
-	if s.done {
-		return s.value, true
-	}
-	elapsed := now.Sub(s.start)
-	if elapsed < 0 {
-		return s.from, false // delayed
-	}
-	d := s.frames[len(s.frames)-1].At
-	at, iteration, done := playhead(elapsed, d, s.options.Repeat, s.options.Alternate, s.options.RepeatDelay)
-	if done {
-		return s.final(), true
-	}
-	for i := 1; i < len(s.frames); i++ {
-		b := s.frames[i]
-		if at > b.At {
-			continue
-		}
-		a := s.frames[i-1]
-		if i == 1 && iteration == 0 {
-			a.Value = s.from
-		}
-		t := float32(at-a.At) / float32(b.At-a.At)
-		ease := b.Ease
-		if ease == nil {
-			ease = Linear
-		}
-		return lerp(a.Value, b.Value, ease(t)), false
-	}
-	return s.final(), false
 }
 
 // CubicBezier returns the easing of the cubic Bézier curve from (0, 0) to
@@ -969,4 +281,197 @@ func CubicBezier(x1, y1, x2, y2 float32) Easing {
 		}
 		return float32(((ay*t+by)*t + cy) * t)
 	}
+}
+
+// maxChannels is the most numbers one track moves: a pose's.
+const maxChannels = 14
+
+// track moves a few numbers together toward their targets, along one
+// curve or with one spring, as a color's four channels: what a property
+// of an element shows while it animates. It is retained on the node, and
+// stepped by the frames' times, never by the view.
+type track struct {
+	n int
+	// oklab says the channels of colors are Oklab's.
+	oklab                   bool
+	value, velocity, target [maxChannels]float64
+	// at is the time value and velocity are of.
+	at     time.Time
+	moving bool
+	// The spring's mass, stiffness and damping, and its precision.
+	m, k, c, eps float64
+	// The curve's, which went from from at start.
+	curve    bool
+	from     [maxChannels]float64
+	start    time.Time
+	duration time.Duration
+	ease     Easing
+	// A target that the values go to after a Delay, from pendingAt, with
+	// pendingAnim.
+	pending     bool
+	pendingTo   [maxChannels]float64
+	pendingAt   time.Time
+	pendingAnim Animation
+}
+
+// goal returns where the values are headed.
+func (t *track) goal() *[maxChannels]float64 {
+	if t.pending {
+		return &t.pendingTo
+	}
+	return &t.target
+}
+
+// near reports whether the values are within d of where they go, and
+// go there now.
+func (t *track) near(d float64) bool {
+	if t.pending {
+		return false
+	}
+	for i := range t.n {
+		if math.Abs(t.value[i]-t.target[i]) >= d {
+			return false
+		}
+	}
+	return true
+}
+
+// jump sets the values at once, at rest.
+func (t *track) jump(v []float64, now time.Time) {
+	t.n = len(v)
+	copy(t.value[:], v)
+	copy(t.target[:], v)
+	t.velocity = [maxChannels]float64{}
+	t.moving, t.pending, t.at = false, false, now
+}
+
+// shift moves channel i of the values by d, where they are and where they
+// go, along with what they follow, as a scroll's content moving under it.
+func (t *track) shift(i int, d float64) {
+	if d == 0 {
+		return
+	}
+	t.value[i] += d
+	t.target[i] += d
+	t.from[i] += d
+	t.pendingTo[i] += d
+}
+
+// to heads the values, as they are at now, for target as a says, and
+// reports whether they move.
+func (t *track) to(target []float64, a Animation, now time.Time) bool {
+	t.advance(now)
+	var to [maxChannels]float64
+	copy(to[:], target)
+	if to == *t.goal() {
+		return t.moving || t.pending
+	}
+	if a.Delay > 0 {
+		t.pending, t.pendingTo, t.pendingAt, t.pendingAnim = true, to, now.Add(a.Delay), a
+		t.pendingAnim.Delay = 0
+		return true
+	}
+	t.pending = false
+	t.retarget(to, a)
+	return t.moving
+}
+
+// retarget heads the values, as they are at t.at, for to.
+func (t *track) retarget(to [maxChannels]float64, a Animation) {
+	t.target = to
+	if t.value == to {
+		t.velocity, t.moving = [maxChannels]float64{}, false
+		return
+	}
+	t.moving = true
+	if a.Duration > 0 {
+		t.curve, t.from, t.start, t.duration, t.ease = true, t.value, t.at, a.Duration, a.Ease
+		if t.ease == nil {
+			t.ease = EaseOut
+		}
+		return
+	}
+	t.curve = false
+	t.m, t.k, t.c, t.eps = a.Spring.physics()
+}
+
+// advance moves the values to now, heading for a pending target when its
+// delay is over on the way.
+func (t *track) advance(now time.Time) {
+	if t.pending && !now.Before(t.pendingAt) {
+		t.step(t.pendingAt)
+		t.pending = false
+		t.retarget(t.pendingTo, t.pendingAnim)
+	}
+	t.step(now)
+}
+
+// step moves the values along their curve or spring to now.
+func (t *track) step(now time.Time) {
+	dt := now.Sub(t.at).Seconds()
+	if t.at.IsZero() || dt <= 0 {
+		// The first time, the same time, or a clock set back.
+		t.at = now
+		return
+	}
+	t.at = now
+	if !t.moving {
+		return
+	}
+	if t.curve {
+		d := t.duration.Seconds()
+		p := now.Sub(t.start).Seconds() / d
+		if p >= 1 {
+			t.value, t.velocity, t.moving = t.target, [maxChannels]float64{}, false
+			return
+		}
+		p = max(p, 0)
+		e := float64(t.ease(float32(p)))
+		// The slope of the easing, for a spring taking over.
+		const h = 1e-3
+		lo, hi := max(p-h, 0), min(p+h, 1)
+		slope := float64(t.ease(float32(hi))-t.ease(float32(lo))) / (hi - lo) / d
+		for i := range t.n {
+			span := t.target[i] - t.from[i]
+			t.value[i] = t.from[i] + span*e
+			t.velocity[i] = span * slope
+		}
+		return
+	}
+	rest := true
+	limit := t.eps * math.Sqrt(t.k/t.m)
+	for i := range t.n {
+		x, v := solveSpring(t.value[i]-t.target[i], t.velocity[i], t.m, t.k, t.c, dt)
+		t.value[i], t.velocity[i] = t.target[i]+x, v
+		if math.Abs(x) > t.eps || math.Abs(v) > limit {
+			rest = false
+		}
+	}
+	if rest {
+		t.value, t.velocity, t.moving = t.target, [maxChannels]float64{}, false
+	}
+}
+
+// progress returns how far a value going by a has come after t, from 0
+// to 1 (past it where a spring overshoots).
+func (a *Animation) progress(t time.Duration) float64 {
+	if a.Duration > 0 {
+		if t >= a.Duration {
+			return 1
+		}
+		ease := a.Ease
+		if ease == nil {
+			ease = EaseOut
+		}
+		return float64(ease(float32(t) / float32(a.Duration)))
+	}
+	return a.Spring.Progress(t)
+}
+
+// length returns how long a value going by a takes to arrive.
+func (a *Animation) length() time.Duration {
+	if a.Duration > 0 {
+		return a.Duration
+	}
+	return a.Spring.SettleTime()
 }

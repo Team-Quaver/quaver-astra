@@ -1,0 +1,577 @@
+package reactive
+
+// Owner is what memos, effects and other owners belong to: a component, a
+// branch of a Show, a row of a For. Disposing it disposes what it owns,
+// innermost and last made first, and runs its cleanups.
+type Owner struct {
+	parent *Owner
+	depth  int32
+	// up is the owner it was made under, which errors go up to; bound,
+	// if set, takes the failures and waits of what it owns
+	// (SetBoundary).
+	up    *Owner
+	bound *Boundary
+
+	owned    []ownedThing
+	cleanups []func()
+	// dead counts what it owns that went on its own, which owned still
+	// holds until it is compacted.
+	dead      int32
+	disposed  bool
+	disposing bool
+	// root is set on an owner made with NewRoot, which its maker
+	// disposes: an owner it was made under going does not take it.
+	root bool
+}
+
+// ownedThing is a memo or effect, or an owner made with NewOwner.
+type ownedThing struct {
+	n     *node
+	owner *Owner
+}
+
+func (t ownedThing) gone() bool {
+	if t.owner != nil {
+		return t.owner.disposed
+	}
+	return t.n.flags&disposed != 0
+}
+
+// currentOwner returns what new memos, effects and owners belong to:
+// the current owner, or that of the memo or effect running, made now.
+func currentOwner() *Owner {
+	if rt.owner != nil {
+		return rt.owner
+	}
+	n := rt.ownerNode
+	if n == nil {
+		return nil
+	}
+	if n.inner == nil {
+		n.inner = &Owner{depth: n.depth, up: n.owner, disposed: n.flags&disposed != 0}
+	}
+	rt.owner = n.inner
+	return n.inner
+}
+
+// own makes t belong to p.
+func (p *Owner) own(t ownedThing) {
+	if p.dead > 16 && int(p.dead)*2 > len(p.owned) {
+		// More gone than not: drop them, so that a long-lived owner of
+		// short-lived things does not hold them all.
+		live := p.owned[:0]
+		for _, o := range p.owned {
+			if !o.gone() {
+				live = append(live, o)
+			}
+		}
+		clear(p.owned[len(live):])
+		p.owned, p.dead = live, 0
+	}
+	p.owned = append(p.owned, t)
+}
+
+// NewOwner returns an owner belonging to the current one, or a root when
+// there is none.
+func NewOwner() *Owner {
+	o := &Owner{}
+	if p := currentOwner(); p != nil {
+		o.parent, o.up, o.depth = p, p, p.depth+1
+		if p.disposed {
+			o.disposed = true
+			return o
+		}
+		p.own(ownedThing{owner: o})
+	}
+	return o
+}
+
+// NewRoot returns an owner belonging to none: its maker disposes it.
+func NewRoot() *Owner {
+	o := &Owner{root: true}
+	if p := currentOwner(); p != nil {
+		o.up, o.depth = p, p.depth+1
+	}
+	return o
+}
+
+// NewDetached returns an owner made under none, whatever runs as it is
+// made: a window's, whose life is its own. Its maker disposes it; what
+// it makes looks up no boundary outside it, and Root stops at it.
+func NewDetached() *Owner { return &Owner{} }
+
+// OnError has o take the panics of the memos and effects it owns, and of
+// what they own in turn, with fn, rather than letting them unwind: an
+// error boundary shows a fallback in place of what failed. The innermost
+// owner with a handler takes a panic; one no owner takes goes on. fn runs
+// untracked, outside the computation that failed, which stays as it was
+// and runs again when what it read changes. It is SetBoundary with Fail
+// alone.
+func (o *Owner) OnError(fn func(err any)) {
+	o.bound = &Boundary{Fail: func(_ Node, err any) { fn(err) }}
+}
+
+// Boundary is what an owner does with the failures and the waits of the
+// memos and effects it owns, and of what they own in turn: an error
+// boundary takes Fail and Recover, a loading boundary Wait and Ready.
+// The innermost owner with a hook takes what it is for. The hooks run
+// untracked, outside the computation they are about; a boundary changes
+// what it shows through a signal of its own (Signal.OwnedWrite), which a
+// watch outside it follows.
+type Boundary struct {
+	// Fail takes what a computation n under the owner panicked with: an
+	// *AsyncError when it read a source that failed. n is the zero Node
+	// for an error thrown at the owner (Throw). A failure no owner takes
+	// goes on as a panic.
+	Fail func(n Node, err any)
+	// Recover says that n, which failed, ran through, or went.
+	Recover func(n Node)
+	// Wait says that n, an effect, a binding or a watch, read a value not
+	// ready and holds, applying nothing until it lands.
+	Wait func(n Node)
+	// Ready says that n, which waited, ran through, failed, or went.
+	Ready func(n Node)
+}
+
+// SetBoundary has o take the failures and waits of what it owns with b's
+// hooks.
+func (o *Owner) SetBoundary(b Boundary) { o.bound = &b }
+
+// Node is a memo or an effect as a boundary knows it: comparable, to keep
+// in a set.
+type Node struct{ n *node }
+
+// Retry runs n again, and has the sources it read that failed (a memo, an
+// Async) ask again: an error boundary's reset. An Async asks with the same
+// key.
+func (n Node) Retry() { Retry(n) }
+
+// Retry runs nodes again, as Node.Retry does each, in one batch: a source
+// that several of them read, or that one reads through several memos,
+// asks again once, and each node runs once, after all asked.
+func Retry(nodes ...Node) {
+	seen := map[*node]bool{}
+	Batch(func() {
+		for _, n := range nodes {
+			if n.n == nil || n.n.flags&disposed != 0 || seen[n.n] {
+				continue
+			}
+			seen[n.n] = true
+			retrySources(n.n, seen)
+			n.n.flags |= dirty
+			switch n.n.kind {
+			case kindEffect:
+				enqueue(n.n)
+			case kindMemo:
+				if n.n.subs != nil && n.n.flags&queued == 0 {
+					n.n.queuedVersion = n.n.version
+					enqueue(n.n)
+				}
+			}
+		}
+	})
+}
+
+// retrySources has the failed sources of n ask again, each once (seen):
+// memos compute when read next, an Async fetches again.
+func retrySources(n *node, seen map[*node]bool) {
+	for l := n.deps; l != nil; l = l.nextDep {
+		src := l.src
+		if src.status&errored == 0 || seen[src] {
+			continue
+		}
+		seen[src] = true
+		switch src.kind {
+		case kindAsync:
+			src.self.(asyncNode).retry()
+		case kindMemo:
+			retrySources(src, seen)
+			src.flags |= dirty
+		}
+	}
+}
+
+// Throw gives err to the innermost owner from o up that takes errors
+// (OnError), as a panic of a memo or effect o owns, and panics with it
+// when none does: for a panic caught elsewhere, as in the body of a
+// component, that belongs to o's error boundary.
+func (o *Owner) Throw(err any) {
+	if !handleError(o, Node{}, err) {
+		panic(err)
+	}
+}
+
+// handleError gives err to the innermost owner from o up that takes
+// errors, and reports whether one did. A failure under a boundary that is
+// going goes with what failed, untold.
+func handleError(o *Owner, n Node, err any) bool {
+	for ; o != nil; o = o.up {
+		if o.bound != nil && o.bound.Fail != nil {
+			if o.disposed || o.disposing {
+				return true
+			}
+			fn := o.bound.Fail
+			Untrack(func() struct{} { fn(n, err); return struct{}{} })
+			return true
+		}
+	}
+	return false
+}
+
+// boundaryOf returns the innermost owner from o up with a loading
+// boundary's hooks (wait) or an error boundary's, nil when none or when
+// it is disposed or going.
+func boundaryOf(o *Owner, wait bool) *Owner {
+	for ; o != nil; o = o.up {
+		if b := o.bound; b != nil && (wait && b.Wait != nil || !wait && b.Fail != nil) {
+			if o.disposed || o.disposing {
+				return nil
+			}
+			return o
+		}
+	}
+	return nil
+}
+
+// A computation (an effect, a binding, a watch, a memo the flush ran) is
+// in one of three states, which its boundaries follow: ran through (no
+// status), waiting for a value not ready (held, effects only), or failed
+// (failed). Every run ends in one of them, as Solid 2's computations end
+// ready, pending or errored: hold, fail and settled move it, telling the
+// error boundary as it enters and leaves failed. Apart, blocking says its
+// loading boundary was told it waits (Boundary.Wait): while it is held,
+// and while it failed into an error boundary outside the loading one,
+// which shows nothing of the loading boundary's content (Solid 2's
+// loading boundary behind an error fallback has not shown its content).
+
+// hold marks n, which read a value not ready, as waiting: a failure it
+// had is over, and its loading boundary waits for it.
+func hold(n *node) {
+	if n.status&failed != 0 {
+		recovered(n)
+	}
+	n.status |= held
+	block(n)
+}
+
+// fail gives a panic of n's run to its error boundary, and reports
+// whether one took it. n waits no more, an error being an answer, unless
+// the error boundary is outside its loading boundary, which then still
+// waits for n to run through.
+func fail(n *node, err any) bool {
+	var load *Owner
+	for o := n.owner; o != nil; o = o.up {
+		b := o.bound
+		if b == nil {
+			continue
+		}
+		if b.Wait != nil && load == nil {
+			load = o
+		}
+		if b.Fail == nil {
+			continue
+		}
+		n.status &^= held
+		n.status |= failed
+		if load != nil && load != o {
+			block(n)
+		} else {
+			unblock(n)
+		}
+		return handleError(o, Node{n}, err)
+	}
+	return false
+}
+
+// settled says that n, which waited or failed, ran through, or went.
+func settled(n *node) {
+	n.status &^= held
+	if n.status&failed != 0 {
+		recovered(n)
+	}
+	unblock(n)
+}
+
+// recovered says that n failed no more.
+func recovered(n *node) {
+	n.status &^= failed
+	if o := boundaryOf(n.owner, false); o != nil && o.bound.Recover != nil {
+		fn := o.bound.Recover
+		Untrack(func() struct{} { fn(Node{n}); return struct{}{} })
+	}
+}
+
+// block tells n's loading boundary that it waits for n.
+func block(n *node) {
+	if n.status&blocking != 0 {
+		return
+	}
+	n.status |= blocking
+	if o := boundaryOf(n.owner, true); o != nil {
+		fn := o.bound.Wait
+		Untrack(func() struct{} { fn(Node{n}); return struct{}{} })
+	}
+}
+
+// unblock tells n's loading boundary that it waits for n no more.
+func unblock(n *node) {
+	if n.status&blocking == 0 {
+		return
+	}
+	n.status &^= blocking
+	if o := boundaryOf(n.owner, true); o != nil && o.bound.Ready != nil {
+		fn := o.bound.Ready
+		Untrack(func() struct{} { fn(Node{n}); return struct{}{} })
+	}
+}
+
+// Run runs fn with o as the current owner, and without tracking: what fn
+// makes belongs to o, and what it reads subscribes nothing. What fn makes
+// with a disposed o is disposed at once. fn is a component's body, even
+// made by a watch's apply or in Untrack: a read there is reported
+// (UntrackedRead), as it would never update.
+func (o *Owner) Run(fn func()) {
+	prevObs, prevOwner, prevNode, prevUntracked, prevOwned := rt.observer, rt.owner, rt.ownerNode, rt.untracked, rt.owned
+	rt.observer, rt.owner, rt.ownerNode, rt.untracked, rt.owned = nil, o, nil, false, true
+	defer func() {
+		rt.observer, rt.owner, rt.ownerNode, rt.untracked, rt.owned = prevObs, prevOwner, prevNode, prevUntracked, prevOwned
+	}()
+	x := rt.out
+	if x == nil {
+		fn()
+		return
+	}
+	outer := beginBody()
+	ok := false
+	defer func() {
+		if !ok {
+			outBody = outer
+		}
+	}()
+	fn()
+	ok = true
+	endBody(o, outer)
+}
+
+// beginBody begins counting the reads of the outside value of a
+// component's body, and returns what counted the body around it.
+func beginBody() bodyReads {
+	outer := outBody
+	outBody = bodyReads{on: true, start: rt.outReads.Load(), mark: markOutside()}
+	return outer
+}
+
+// endBody ends the body that began counting its reads with beginBody,
+// which made what it made in o: where it read the outside value more
+// than it bound (BindOutside), the outside value hears of it.
+func endBody(o *Owner, outer bodyReads) {
+	b := outBody
+	outBody = outer
+	if ownOutside(b.mark) > b.bound && rt.out != nil && rt.out.body != nil && o != nil {
+		rt.out.body(o)
+	}
+}
+
+// ownerNow returns what what is made now belongs to, without making the
+// owner of the memo or effect running, nil for none.
+func ownerNow() *Owner {
+	if rt.owner != nil {
+		return rt.owner
+	}
+	if n := rt.ownerNode; n != nil {
+		if n.inner != nil {
+			return n.inner
+		}
+		return n.owner
+	}
+	return nil
+}
+
+// Within runs fn with o as the current owner, tracked as the code around
+// it is: what fn makes belongs to o, and what it reads subscribes the
+// memo or effect running. It is for an effect that makes what lasts past
+// its next run, as ui.Dynamic keeps what it showed until a run makes the
+// next.
+func (o *Owner) Within(fn func()) {
+	prev := rt.owner
+	rt.owner = o
+	defer func() { rt.owner = prev }()
+	fn()
+}
+
+// Body is what EnterBody puts aside, for ExitBody: counted says it
+// began counting the body's reads of the outside value, outer what
+// counted before.
+type Body struct {
+	untracked, owned, counted bool
+	outer                     bodyReads
+}
+
+// EnterBody marks what runs from now as a component's body, which makes
+// elements once: a read there is reported (UntrackedRead) even where
+// Untrack or a watch's apply runs it, as a Show's branch is made, and so
+// is a write (WriteInOwnedScope). It returns what ExitBody puts back.
+//
+// A body that runs in no other, nor in a memo or effect, as a Show's
+// branch made as its condition changes, counts its reads of the outside
+// value as Owner.Run's does.
+func EnterBody() Body {
+	prev := Body{untracked: rt.untracked, owned: rt.owned}
+	rt.untracked, rt.owned = false, true
+	if rt.out != nil && !outBody.on && rt.observer == nil {
+		prev.counted, prev.outer = true, beginBody()
+	}
+	return prev
+}
+
+// ExitBody ends what EnterBody began.
+func ExitBody(prev Body) {
+	rt.untracked, rt.owned = prev.untracked, prev.owned
+	if prev.counted {
+		endBody(ownerNow(), prev.outer)
+	}
+}
+
+// Dispose disposes what o owns and runs its cleanups. It is safe to call
+// more than once. A cleanup that panics, of o or of what it owns, keeps
+// nothing else from going: the first panic goes on once all has.
+func (o *Owner) Dispose() {
+	if o.disposed {
+		return
+	}
+	defer func() {
+		o.disposed = true
+		if p := o.parent; p != nil && !p.disposing {
+			p.dead++
+		}
+		if DisposedMemoDiagnostics && gone.exits != nil {
+			delete(gone.exits, o)
+		}
+		if DisposedMemoDiagnostics && (gone.memos != nil || gone.revived != nil) {
+			settleGone()
+		}
+	}()
+	o.disposeOwned()
+}
+
+// disposeOwned disposes what o owns and runs its cleanups, keeping o.
+// They run untracked, belonging to no owner, whatever runs as o goes. A
+// cleanup that panics does not keep the others from running, nor what o
+// owns from going; the first panic goes on once they have.
+func (o *Owner) disposeOwned() {
+	if len(o.owned) == 0 && len(o.cleanups) == 0 {
+		return
+	}
+	o.disposing = true
+	if DisposedMemoDiagnostics {
+		gone.disposals++
+	}
+	prevObs, prevOwner, prevNode, prevUntracked, prevOwned := rt.observer, rt.owner, rt.ownerNode, rt.untracked, rt.owned
+	rt.observer, rt.owner, rt.ownerNode, rt.untracked, rt.owned = nil, nil, nil, true, false
+	defer func() {
+		o.disposing = false
+		if DisposedMemoDiagnostics {
+			gone.disposals--
+		}
+		rt.observer, rt.owner, rt.ownerNode, rt.untracked, rt.owned = prevObs, prevOwner, prevNode, prevUntracked, prevOwned
+	}()
+	var first any
+	for i := len(o.owned) - 1; i >= 0; i-- {
+		o.owned[i].dispose(&first)
+	}
+	clear(o.owned)
+	o.owned, o.dead = o.owned[:0], 0
+	if len(o.cleanups) > 0 {
+		cleanups := o.cleanups
+		o.cleanups = nil
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			runCleanup(cleanups[i], &first)
+		}
+		clear(cleanups)
+		if o.cleanups == nil {
+			o.cleanups = cleanups[:0]
+		}
+	}
+	if first != nil {
+		panic(first)
+	}
+}
+
+// dispose disposes t, keeping in first the first panic of a cleanup.
+func (t ownedThing) dispose(first *any) {
+	defer recoverInto(first)
+	if t.owner != nil {
+		t.owner.Dispose()
+	} else {
+		disposeNode(t.n)
+	}
+}
+
+// runCleanup runs fn, keeping in first the first panic.
+func runCleanup(fn func(), first *any) {
+	defer recoverInto(first)
+	fn()
+}
+
+func recoverInto(first *any) {
+	if r := recover(); r != nil && *first == nil {
+		*first = r
+	}
+}
+
+// adopt makes n, a memo or effect, belong to the current owner, and
+// reports false when that owner is disposed: n is then disposed at once,
+// and does not run.
+func adopt(n *node) bool {
+	p := currentOwner()
+	if p == nil {
+		return true
+	}
+	n.owner, n.depth = p, p.depth+1
+	if p.disposed {
+		n.flags |= disposed
+		return false
+	}
+	p.own(ownedThing{n: n})
+	return true
+}
+
+// disposeNode disposes a memo or effect.
+func disposeNode(n *node) {
+	if n.flags&disposed != 0 {
+		return
+	}
+	n.flags |= disposed
+	n.flags &^= dirty
+	if DisposedMemoDiagnostics && DisposedDepended != nil {
+		keepGone(n)
+	}
+	if n.flags&running == 0 {
+		unlinkDeps(n)
+	}
+	if n.status&(held|failed|blocking) != 0 {
+		// Its boundaries wait for it no more.
+		settled(n)
+	}
+	if n.status&errored != 0 {
+		delete(rt.errs, n)
+	}
+	if p := n.owner; p != nil && !p.disposing {
+		p.dead++
+	}
+	// What it made while running goes with it.
+	if n.inner != nil {
+		n.inner.Dispose()
+	}
+}
+
+// OnCleanup runs fn when the current owner is disposed, or before the
+// effect or memo it is part of runs again.
+func OnCleanup(fn func()) {
+	if o := currentOwner(); o != nil {
+		o.cleanups = append(o.cleanups, fn)
+	}
+}
+
+// CurrentOwner returns the current owner, or nil.
+func CurrentOwner() *Owner { return currentOwner() }

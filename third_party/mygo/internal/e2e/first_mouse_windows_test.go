@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo"
 	win "github.com/egoist/mygo/internal/windows"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -29,9 +30,8 @@ func TestConsumeActivationClickInactiveInput(t *testing.T) {
 		var frames atomic.Int32
 		other := newWindow(t, mygo.WindowOptions{
 			Width: 200, Height: 150, X: 400, Y: 40,
-			Content: ui.View(func(c *ui.Context) {
-				frames.Add(1)
-				ui.Text(c, "Other")
+			Content: ui.View(func() {
+				ui.Text("Other").Draw(countFrames(&frames))
 			}),
 		})
 		eventually(t, "the other native frame built", func() bool { return frames.Load() > 0 })
@@ -46,26 +46,24 @@ func TestConsumeActivationClickInactiveInput(t *testing.T) {
 
 	t.Run("native", func(t *testing.T) {
 		var frames, hovered, dropped atomic.Int32
-		var scroll ui.ScrollState
-		var scrollY atomic.Value
-		scrollY.Store(float32(0))
+		var content ui.Element // main thread only
 		w := newWindow(t, mygo.WindowOptions{
 			Width: 300, Height: 200, X: 40, Y: 40,
 			ConsumeActivationClick: true,
-			Content: ui.View(func(c *ui.Context) {
-				frames.Add(1)
-				ui.Scroll(c).Fill().TrackScroll(&scroll).Children(func() {
-					b := ui.Box(c).Width(300).Height(600)
-					if b.Hovered() {
-						hovered.Store(1)
-					}
-					if files := b.DroppedFiles(); len(files) > 0 {
-						dropped.Store(int32(len(files)))
-					}
+			Content: ui.View(func() {
+				ui.ScrollView().Style(fill).Draw(countFrames(&frames)).Children(func() {
+					content = ui.Box().Style(s.Width(300), s.Height(600)).
+						OnHover(func(in bool) {
+							if in {
+								hovered.Store(1)
+							}
+						}).
+						OnFileDrop(func(files []string) { dropped.Store(int32(len(files))) })
 				})
-				scrollY.Store(scroll.Y)
 			}),
 		})
+		// How far the content scrolled up, read on the main thread.
+		scrolled := func() float32 { return onMain(func() float32 { return -content.Bounds().Y }) }
 		eventually(t, "the native frame built", func() bool { return frames.Load() > 0 })
 		focusOther(t)
 		hovered.Store(0)
@@ -76,7 +74,7 @@ func TestConsumeActivationClickInactiveInput(t *testing.T) {
 		})
 		mygo.RunOnMain(func() { win.TestInputWheel(w.NativeHandle(), 100, 100) })
 		eventually(t, "wheel scroll over inactive native UI", func() bool {
-			return scrollY.Load().(float32) > 0
+			return scrolled() > 0
 		})
 		droppedFile, supported := dragFiles(w, 100, 100, []string{file})
 		if !supported || !droppedFile {
@@ -90,25 +88,19 @@ func TestConsumeActivationClickInactiveInput(t *testing.T) {
 
 	t.Run("embedded", func(t *testing.T) {
 		var frames atomic.Int32
-		var view *mygo.WebView
+		view := ui.NewSignal[*mygo.WebView](nil)
 		w := newWindow(t, mygo.WindowOptions{
 			Width: 300, Height: 200, X: 40, Y: 40,
 			ConsumeActivationClick: true,
-			Content: ui.View(func(c *ui.Context) {
-				frames.Add(1)
-				if view != nil {
-					ui.WebView(c, view).Fill()
-				}
+			Content: ui.View(func() {
+				ui.Box().Style(fill).Draw(countFrames(&frames)).Children(func() { webViewSlot(view, fill) })
 			}),
 		})
 		v, err := w.NewWebView(mygo.WebViewOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		w.Update(func() {
-			frames.Store(0)
-			view = v
-		})
+		mygo.RunOnMain(func() { frames.Store(0); view.Set(v) })
 		eventually(t, "the embedded frame built", func() bool { return frames.Load() > 0 })
 		page := v.Page()
 		page.LoadHTML(`<body style="margin:0;height:200vh" onmousemove="window.hovered=true" onwheel="window.wheeled=true" ondragover="event.preventDefault()" ondrop="event.preventDefault(); window.dropped=event.dataTransfer.files.length"><script>requestAnimationFrame(() => requestAnimationFrame(() => { window.ready = true }))</script></body>`, "")

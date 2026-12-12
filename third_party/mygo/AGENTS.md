@@ -88,18 +88,21 @@ go run ./examples/markdown-chat            # Markdown replies streaming in (ui/m
 go run ./examples/notes                    # the rich text editor (ui/richtext), in a notes app
 go run ./examples/terminal                 # a terminal (downloads libghostty-vt once)
 go run ./examples/loading                  # loading.dev's 29 indicators (plugins/loading)
+go run ./examples/lottie                   # a Lottie animation, played in native UI (plugins/lottie)
 go run ./examples/permissionflow           # the system's permissions, asked for and guided to (plugins/permissionflow)
 go run ./examples/render                   # a video of native UI, drawn on the GPU (plugins/render); -preview plays it in a window
 go run ./plugins/automation/cmd/mygo-automation skills   # the automation CLI's guide, for agents driving an app
+go run ./cmd/mygo skills                  # the guides for agents the CLI serves to apps (cmd/mygo/skills)
 go run ./examples/sf-symbols               # the system's SF Symbols on macOS (plugins/sfsymbols)
 go run ./cmd/mygo native build -target host examples/rust-native  # build a package's Rust/Zig library for go run and go test (cargo)
 go run ./cmd/mygo native build ./pkg       # its libraries for every platform, into mygo-plugin.json, ready to publish
 go generate ./plugins/terminal             # build libghostty-vt for every platform (with Zig), write Ghostty's themes
 go generate ./internal/gpu/d3d11           # recompile the Direct3D shader (on Windows)
 go generate ./internal/gpu/metal           # recompile the Metal shader (on macOS, with Xcode)
+go generate ./internal/gpu/vulkan          # recompile the Vulkan shaders to SPIR-V (with glslangValidator)
 go generate ./cmd/mygo                     # the Mandarin readings of slugs (cmd/mygo/pinyin.bin), from Unicode's Unihan
 go generate ./internal/l10n                # MyGo's own strings: their functions, and the packages of translations in locales/
-go generate ./plugins/glass                # recompile the glass plugin's shaders (on macOS, and on Windows)
+go generate ./plugins/glass                # recompile the glass plugin's shaders (on macOS, on Windows, and on Linux to SPIR-V with glslangValidator)
 bun run --cwd website dev                  # the website, with docs/ at /docs (see website/README.md)
 bun scripts/bench.ts run [--e2e]           # benchmarks and app sizes, medians of 6 runs (CI: bench.yml, /measures)
 go run ./benchmarks/run -out benchmarks/results.json  # MyGo, GPUI, GPUI Fast and egui on the same apps, for /benchmarks (opens windows, on a real Mac)
@@ -140,8 +143,8 @@ Windows GUI tests need Windows with the WebView2 Runtime (a GitHub Actions
   `TestKotlinUpToDate` checks the committed Kotlin.
 - Official plugins live in `plugins/<name>`: the Go package and its npm
   package (`@mygo-plugins/<name>`) side by side, released with
-  mygo-runtime's version. The updater plugin is Go only; its `native`
-  package draws the update window in native UI. The terminal plugin is Go
+  mygo-runtime's version. The updater plugin is Go only, its update
+  window drawn in native UI (no webview). The terminal plugin is Go
   only too, for native UI, with libghostty-vt loaded through purego. Its
   `native/` (a Zig package pinning Ghostty's commit) is a native library
   like any: `mygo-plugin.json` names its published builds (release assets
@@ -156,12 +159,19 @@ Windows GUI tests need Windows with the WebView2 Runtime (a GitHub Actions
   the same SQLite version and options. The glass
   plugin is Go only too, an effect of the renderers (`scene.Effect`): its
   shader in Metal, HLSL and GLSL with a CPU twin that must draw the same
-  pixels, compiled ahead of time by `go generate` on macOS and Windows.
+  pixels, compiled ahead of time by `go generate` on macOS and Windows,
+  and to SPIR-V with glslangValidator for Vulkan on Linux.
   The game plugin is Go only too, what games need beyond what apps do,
   opt-in, kept out of core `ui`: a game loop and a camera for native UI,
   and `plugins/game/gamepad`, which reads controllers. The loading plugin
   is Go only too, loading.dev's indicators drawn with `ui.Painter` on
   ui's public API: keep them as loading-dev draws them in a browser.
+  The lottie plugin is Go only too, a subset of Lottie JSON (shape, solid,
+  null and precomposition layers) that it plays, drawn with `ui.Painter`
+  on ui's public API: keep `Load` refusing what it would draw wrong, its
+  frames matching lottie-ios's snapshots (`TestMatchesReferenceRenders`),
+  and measure what share of real files loads with `TestCorpus`
+  (`LOTTIE_CORPUS`).
   The sfsymbols plugin is Go only too: on macOS it rasterizes the system's
   SF Symbols through purego, and elsewhere it has none (`Image` says so).
   The automation plugin is Go only too, gated with the inspector
@@ -170,7 +180,8 @@ Windows GUI tests need Windows with the WebView2 Runtime (a GitHub Actions
   `surface.Automate`, which it sets. Its command line client for agents,
   `mygo-automation` (`plugins/automation/cmd/mygo-automation`, the code
   in `internal/automationcli`), uses the socket alone and Go's standard
-  library; keep its embedded `SKILL.md` true to its commands.
+  library; keep its embedded `SKILL.md` true to its commands, and its copy
+  that `mygo skills` serves (`cmd/mygo/skills/automation`) the same.
   The location, imagepicker, camera, videoplayer, biometrics, sensors and
   push plugins are for phones, with Swift and Kotlin beside the Go, which
   their `mygo-plugin.json`'s `mobile` names: they reach it with
@@ -185,7 +196,7 @@ Windows GUI tests need Windows with the WebView2 Runtime (a GitHub Actions
   The render plugin is Go only too: videos of native UI, built frame by
   frame by `ui.Recorder` at the video's times, drawn by the GPU
   renderers' frame targets (`metal.Frames`, `d3d11.Frames`,
-  `gl.Offscreen`) or `internal/raster`, and encoded with AVFoundation,
+  `vulkan.Frames`) or `internal/raster`, and encoded with AVFoundation,
   Media Foundation or GStreamer through purego and syscall, or ffmpeg
   when asked. Its tests check frames against the CPU renderer's and the
   files' tracks; Media Foundation and GStreamer run on temp-runner and in

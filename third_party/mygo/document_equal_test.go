@@ -52,7 +52,7 @@ func TestDocumentEqualReadsDocument(t *testing.T) {
 	doc.Set("four")
 	doc.Set("three")
 	close(release)
-	if err := <-done; err != nil {
+	if err := wait.For(t, "the save to end", done); err != nil {
 		t.Fatal(err)
 	}
 	if doc.IsEdited() {

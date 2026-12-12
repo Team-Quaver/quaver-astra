@@ -28,30 +28,36 @@ func TestFlyoutPressKeepsKeyboard(t *testing.T) {
 	}
 	parent := create(0)
 	for _, focusable := range []bool{false, true} {
-		for _, input := range []string{"mouse", "finger"} {
-			fly := create(wsExNoActivate)
-			s := &surface{hwnd: fly, w: &window{h: &touchHandler{}, opts: &platform.WindowOptions{Flyout: &platform.Flyout{Focusable: focusable}}}}
-			procSetFocus.Call(parent)
-			if f, _, _ := procGetFocus.Call(); f != parent {
-				t.Fatalf("the parent did not take the keyboard: %#x has it", f)
-			}
-			if input == "mouse" {
-				lp := uintptr(10)<<16 | 10
-				s.message(fly, wmLButtonDown, 1, lp)
-				s.message(fly, wmLButtonUp, 0, lp)
-			} else {
-				s.sendTouch([]platform.SurfaceEvent{{Kind: platform.PointerDown, X: 10, Y: 10}}, 0.5, 0)
-			}
-			procReleaseCapture.Call()
-			want, who := parent, "the parent"
-			if focusable {
-				want, who = fly, "the flyout"
-			}
-			if f, _, _ := procGetFocus.Call(); f != want {
-				t.Errorf("focusable %v, a press of the %s: %#x has the keyboard, not %s (%#x)", focusable, input, f, who, want)
-			}
-			if h := s.w.h.(*touchHandler); len(h.events) == 0 || h.events[0].Kind != platform.PointerDown {
-				t.Errorf("focusable %v, a press of the %s: the content got %v, not the press", focusable, input, h.events)
+		for _, isFlyout := range []bool{true, false} {
+			for _, input := range []string{"mouse", "finger"} {
+				fly := create(wsExNoActivate)
+				opts := &platform.WindowOptions{Focusable: focusable}
+				if isFlyout {
+					opts = &platform.WindowOptions{Flyout: &platform.Flyout{Focusable: focusable}}
+				}
+				s := &surface{hwnd: fly, w: &window{h: &touchHandler{}, opts: opts}}
+				procSetFocus.Call(parent)
+				if f, _, _ := procGetFocus.Call(); f != parent {
+					t.Fatalf("the parent did not take the keyboard: %#x has it", f)
+				}
+				if input == "mouse" {
+					lp := uintptr(10)<<16 | 10
+					s.message(fly, wmLButtonDown, 1, lp)
+					s.message(fly, wmLButtonUp, 0, lp)
+				} else {
+					s.sendTouch([]platform.SurfaceEvent{{Kind: platform.PointerDown, X: 10, Y: 10}}, 0.5, 0)
+				}
+				procReleaseCapture.Call()
+				want, who := parent, "the parent"
+				if focusable {
+					want, who = fly, "the window"
+				}
+				if f, _, _ := procGetFocus.Call(); f != want {
+					t.Errorf("flyout=%v focusable=%v, a press of the %s: %#x has the keyboard, not %s (%#x)", isFlyout, focusable, input, f, who, want)
+				}
+				if h := s.w.h.(*touchHandler); len(h.events) == 0 || h.events[0].Kind != platform.PointerDown {
+					t.Errorf("flyout=%v focusable=%v, a press of the %s: the content got %v, not the press", isFlyout, focusable, input, h.events)
+				}
 			}
 		}
 	}

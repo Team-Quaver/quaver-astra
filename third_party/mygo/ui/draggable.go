@@ -4,15 +4,16 @@ import (
 	"math"
 	"time"
 
-	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/internal/reactive"
+	"github.com/egoist/mygo/style"
 )
 
 // DraggableOptions are how an element that the pointer drags moves
 // (Element.Draggable), and where it comes to rest once let go.
 type DraggableOptions struct {
-	// Axis is the direction the element moves in: Horizontal, Vertical,
-	// or, when zero, both.
-	Axis Orientation
+	// Axis is the direction the element moves in: s.Horizontal,
+	// s.Vertical, or, when zero, both.
+	Axis style.Axis
 	// Bounds, if set, holds the element's offset within it at rest: from
 	// X to X+W across, and from Y to Y+H down. The pointer drags the
 	// element past them less and less far, as iOS holds content pulled
@@ -23,14 +24,32 @@ type DraggableOptions struct {
 	// Snap, if set, chooses where the element comes to rest once let go,
 	// from where the throw would carry it (Project, held within Bounds):
 	// as the nearest of a sheet's heights or of a pager's pages (Nearest).
-	// A Snap returning its point lets the element glide there. Without
-	// Snap, the element rests where the pointer lets it go. What Snap
-	// returns along an axis the element does not move along is ignored.
+	// Without Snap, the element rests where the pointer lets it go.
 	Snap func(Point) Point
 	// Animation is how the element goes to rest, and to an offset the app
 	// sets: Smooth's spring when zero. A spring starts at the pointer's
 	// velocity as it lets go.
 	Animation Animation
+	// Dragging, if set, follows whether the pointer drags the element,
+	// as to lift it as it does.
+	Dragging *Signal[bool]
+	// OnDragEnd runs as the pointer lets the element go, with the
+	// pointer's velocity then, in DIPs per second along the element's
+	// axes: where the throw goes (Project).
+	OnDragEnd func(velocity Point)
+	// Shown, if set, follows where the element shows from its place:
+	// under the pointer as it drags, then frame by frame as it glides to
+	// rest, where offset is already where it goes, as Framer Motion's x
+	// and y motion values. A cover flow turns its covers by it as a
+	// fling glides. Each frame it moves runs the bindings that read it,
+	// and only those.
+	Shown *Signal[Point]
+	// OnSettle runs as the element comes to rest where it went, once let
+	// go or sent elsewhere by offset, with where it rests, as Framer
+	// Motion's onDragTransitionEnd: a press catching it on the way, or
+	// another place to go, puts it off until it rests. While the desktop
+	// asks for less motion, it runs as the element jumps there.
+	OnSettle func(at Point)
 }
 
 // Nearest returns a Snap (DraggableOptions) that chooses the nearest of
@@ -54,323 +73,359 @@ func Nearest(points ...Point) func(Point) Point {
 	}
 }
 
+// dragSlop is how far the pointer moves before it drags.
+const dragSlop = 3
+
+// maxFling is the fastest a throw goes, in DIPs per second.
+const maxFling = 8000
+
+// dragState is an element that the pointer drags (Draggable).
+type dragState struct {
+	o DraggableOptions
+	// set sets the offset: a func, not the signal, so that apps without
+	// Draggable keep no *Signal[Point] in the engine's types.
+	set func(Point)
+	// x, y is where it shows from its place; rest where it comes to rest.
+	dragOffset
+	rest Point
+	// The press: where it started in the parent's axes, the offset then,
+	// whether it drags or caught the element going to rest, and the
+	// pointer's last moves, for its velocity.
+	pressed, dragging, caught bool
+	from, start               Point
+	samples                   [8]dragSample
+	n                         int
+}
+
+// dragOffset is where a Draggable element shows from its place.
+type dragOffset struct {
+	x, y float32
+	// moved, unless nil, hears that the element moved, and whether it
+	// came to rest, after it was let go or sent elsewhere
+	// (DraggableOptions.Shown and OnSettle): the frames going to rest
+	// (engine.tick) tell it.
+	moved func(rest bool)
+}
+
+type dragSample struct {
+	at time.Time
+	p  Point
+}
+
 // Draggable lets the pointer move the element from its place in the
-// layout, by *offset, and returns the element. As the pointer drags it,
-// the element follows the pointer, along its parent's axes, and *offset
-// with it; once the pointer lets go, *offset is where the element comes to
-// rest, as o says, and it goes there. Setting *offset moves the element
+// layout by offset, and returns the element. As the pointer drags it,
+// the element follows the pointer, along its parent's axes, and offset
+// with it; once the pointer lets go, offset is where the element comes to
+// rest, as o says, and it goes there. Setting offset moves the element
 // there as well, as o.Animation says. A nil offset is kept in the element.
 //
-// The element moves after its own transform (Transform) and its pose
-// (AnimatePose), and goes to rest in frames that only paint, without
-// building the view, as AnimatePose moves it. Dragging reports that the
-// pointer drags it, once the pointer moved a few DIPs, Transitioning that
-// it moves, and DragOffset where it shows. A press dragging it is no
-// click; a press catches it as it moves. A press the system cancels
-// (PressCanceled) throws nothing, and the element goes back to where the
-// press took it. While the desktop asks for less motion
-// (Preferences.ReduceMotion), it goes to rest at once.
+// A drag moves the element by a pose, laying nothing out: each move of the
+// pointer runs the element's own binding of offset and those of the app
+// that read it, and the element goes to rest in frames that only paint. A
+// press that drags it is no click; a press catches it as it moves. While
+// the desktop asks for less motion, it goes to rest at once. An OnPointer
+// of the element still runs, before the drag's.
 //
-//	sheet.Draggable(&app.sheet, ui.DraggableOptions{
-//		Axis:   ui.Vertical,
+//	ui.Box().Style(sheet).Draggable(offset, ui.DraggableOptions{
+//		Axis:   s.Vertical,
 //		Bounds: &ui.Rect{H: 400},
 //		Snap:   ui.Nearest(ui.Point{}, ui.Point{Y: 200}, ui.Point{Y: 400}),
 //	})
-func (e *node) Draggable(offset *Point, o DraggableOptions) *node {
-	scene.FoldTranslations() // renderers draw its moves as untransformed content
-	axes := o.Axis
-	if axes&^(Horizontal|Vertical) != 0 {
-		panic("ui: Draggable's Axis must be Horizontal, Vertical or both")
+func (el Element) Draggable(offset *Signal[Point], o DraggableOptions) Element {
+	id := el.node()
+	if id == 0 {
+		return el
 	}
-	if axes == 0 {
-		axes = Horizontal | Vertical
+	if b := o.Bounds; b != nil && (b.W < 0 || b.H < 0) {
+		panic("ui: Draggable's Bounds must not have a negative size")
 	}
-	if b := o.Bounds; b != nil {
-		finiteMotion("drag bounds", float64(b.X), float64(b.Y), float64(b.W), float64(b.H))
-		if b.W < 0 || b.H < 0 {
-			panic("ui: Draggable's Bounds must not have a negative size")
-		}
+	if o.Animation.Duration == 0 {
+		o.Animation.Spring.physics() // panics now for invalid options
 	}
-	a := o.Animation
-	if a.Duration < 0 || a.Delay < 0 {
-		panic("ui: animation durations must not be negative")
-	}
-	if a.Duration == 0 {
-		a.Spring.physics() // panics now for invalid options
-	}
-	if !e.hasState() {
-		return e
-	}
-	st, rt, now := e.st, e.c.rt, e.c.now
-	r := st.dragRec
-	if r == nil {
-		r = &dragRec{}
-		st.dragRec = r
+	e := el.c.e
+	if e.motion == nil {
+		e.motion = motionCode{}
 	}
 	if offset == nil {
-		offset = &r.own
+		offset = NewSignal(Point{})
 	}
-	finiteMotion("drag offset", float64(offset.X), float64(offset.Y))
-	if r.frame == 0 || r.frame+1 < rt.frame {
-		// Not dragged in the frame before: it shows at its offset at once.
-		*r = dragRec{own: r.own}
-		r.hold(*offset, now)
-	}
-	r.frame, r.axes, r.rigid = rt.frame, axes, o.Rigid
-	r.bounded = o.Bounds != nil
-	if r.bounded {
-		r.bounds = *o.Bounds
-	}
-	e.flags |= flagDraggable
-	e.poseSet = true
-	r.advance(now)
-	shown := r.shown()
-	still := rt.preferences().ReduceMotion || rt.instant()
-	set := func(p Point) {
-		if *offset != p {
-			*offset = p
-			rt.consumed = true
-		}
-	}
-
-	held := st.pressedPrimary() && !e.disabled()
-	// A press that began and ended since the last frame.
-	ended := !st.pressed && st.released
-	if !r.pressing && (held || ended) {
-		// The press holds the element where it shows.
-		r.pressing, r.caught, r.from = true, r.moving(), shown
-		r.hold(shown, now)
-		if r.caught {
-			set(shown)
-		}
-	}
-	space, invertible := e.dragSpace()
-	if r.pressing && st.drag.far && invertible {
-		// It follows the pointer, from where the press took it.
-		d := &st.drag
-		x0, y0 := space.Point(d.ox, d.oy)
-		x1, y1 := space.Point(d.ox+d.wx, d.oy+d.wy)
-		shown = r.band(e, Point{r.from.X + x1 - x0, r.from.Y + y1 - y0})
-		r.hold(shown, now)
-		set(shown)
-	}
-	if r.pressing && !held {
-		r.pressing = false
-		if st.drag.far || r.caught {
-			var v Point
-			to := shown
-			switch {
-			case st.canceled:
-				// The system took the press: no throw, and the element
-				// goes back to where the press took it.
-				to = r.from
-			case st.drag.far && ended && invertible:
-				d := &st.drag
-				v.X, v.Y = space.VectorAt(d.ox+d.wx, d.oy+d.wy, st.releaseWX, st.releaseWY)
-				v = flingVelocity(v)
+	d := &dragState{o: o, set: offset.Set}
+	if o.Shown != nil || o.OnSettle != nil {
+		d.moved = func(rest bool) {
+			at := Point{d.x, d.y}
+			if o.Shown != nil {
+				o.Shown.Set(at)
 			}
-			if o.Snap != nil {
-				to = o.Snap(r.clamp(Point{Project(to.X, v.X), Project(to.Y, v.Y)}, shown))
-				finiteMotion("drag offset", float64(to.X), float64(to.Y))
+			if rest && o.OnSettle != nil {
+				o.OnSettle(at)
 			}
-			to = r.clamp(to, shown)
-			set(to)
-			r.settle(to, v, a, still, now)
-			return e
 		}
 	}
-	if !r.pressing {
-		// It goes where the app moves it, within its bounds.
-		to := r.clamp(*offset, *offset)
-		set(to)
-		r.head(to, a, still, now)
+	m := e.motionOf(id)
+	m.drag = &d.dragOffset
+	n := e.n(id)
+	n.flags |= flagClickable | flagPosed
+	// After an OnPointer given before, as one given after runs first.
+	x := e.x(id)
+	x.onPointer, x.fingerPans = beforePointer(x.onPointer, func(ev PointerEvent) { e.dragPointer(id, d, ev) }), false
+	// A finger moving its way on it, or on what inside it takes presses,
+	// moves it rather than what scrolls around it (DragAxis).
+	switch o.Axis {
+	case style.Horizontal:
+		e.touchOf(id).drags = panX
+	case style.Vertical:
+		e.touchOf(id).drags = panY
+	default:
+		e.touchOf(id).drags = panX | panY
 	}
-	return e
+	reactive.Bind(offset.Get, func(p Point) {
+		if d.dragging || p == d.rest {
+			return
+		}
+		// Where the app sends it, within its bounds: going on at the
+		// speed it has. An offset past them is set within them, as a
+		// handler, once this binding ran.
+		to := d.clamp(p)
+		if e.dragTo(id, d, to, Point{}, true) {
+			d.tell(e, true)
+		}
+		if to != p {
+			e.handle(func() { d.set(to) })
+		}
+	})
+	// Gone as the pointer drags it, it drags no more.
+	reactive.OnCleanup(func() {
+		if d.dragging && d.o.Dragging != nil {
+			d.o.Dragging.Set(false)
+		}
+		d.pressed, d.dragging = false, false
+	})
+	return el
 }
 
-// DragOffset returns where Draggable shows the element in this frame,
-// from its place in the layout: following the pointer, or on its way to
-// rest. Reading it builds the view in every frame the element moves in,
-// as AnimateTo does, which the element otherwise moves in without: for
-// what follows the element, as a backdrop fading as a sheet goes down.
-// Call it after Draggable.
-func (e *node) DragOffset() Point {
-	if !e.hasState() {
-		return Point{}
+// dragPointer follows the pointer's press of id, which d drags.
+func (e *engine) dragPointer(id nodeID, d *dragState, ev PointerEvent) {
+	if ev.Button != 0 {
+		return
 	}
-	r := e.st.dragRec
-	if r == nil || r.frame+1 < e.c.rt.frame {
-		return Point{}
+	p := e.dragSpace(id, ev.Window)
+	now := e.clock()
+	switch ev.Kind {
+	case PointerPress:
+		// A press catches it where it shows.
+		m := e.ext[id].motion
+		caught := m.tracks[propDrag] != nil
+		m.tracks[propDrag] = nil
+		d.pressed, d.dragging, d.caught = true, false, caught
+		d.from, d.start = p, Point{d.x, d.y}
+		d.n = 0
+		d.sample(now, p)
+		if caught {
+			// The offset is where the press holds it.
+			d.rest = d.start
+			d.set(d.start)
+		}
+	case PointerMove:
+		if !d.pressed {
+			return
+		}
+		dx, dy := p.X-d.from.X, p.Y-d.from.Y
+		if !d.dragging {
+			if dx*dx+dy*dy < dragSlop*dragSlop {
+				return
+			}
+			d.dragging = true
+			if d.o.Dragging != nil {
+				d.o.Dragging.Set(true)
+			}
+		}
+		e.pressTaken = true
+		d.sample(now, p)
+		at := d.band(e, id, Point{d.start.X + dx, d.start.Y + dy})
+		d.show(e, id, at)
+		d.rest = at
+		d.set(at)
+	case PointerRelease, PointerCancel:
+		if !d.pressed {
+			return
+		}
+		d.pressed = false
+		dragged, caught := d.dragging, d.caught
+		d.caught = false
+		if !dragged && !caught {
+			return
+		}
+		// A press that caught it going to rest and let go without
+		// dragging it sends it to rest from there, unthrown.
+		var v Point
+		if dragged {
+			d.dragging = false
+			if d.o.Dragging != nil {
+				d.o.Dragging.Set(false)
+			}
+			if ev.Kind == PointerRelease {
+				d.sample(now, p)
+				v = d.velocity(now)
+			}
+		}
+		shown := Point{d.x, d.y}
+		to := d.clamp(shown)
+		if ev.Kind == PointerCancel {
+			to = d.start
+		} else if d.o.Snap != nil {
+			to = d.axes(d.o.Snap(d.clamp(Point{Project(shown.X, v.X), Project(shown.Y, v.Y)})), shown)
+		}
+		arrived := e.dragTo(id, d, to, v, false)
+		d.set(to)
+		// After, so that an offset it sets is where it goes.
+		if dragged && d.o.OnDragEnd != nil {
+			d.o.OnDragEnd(v)
+		}
+		if arrived {
+			d.tell(e, true)
+		}
 	}
-	r.advance(e.c.now)
-	if r.moving() {
-		e.c.AnimationFrame()
-	}
-	return r.shown()
 }
 
-// maxFling is the fastest a throw goes, in DIPs per second, as Flutter's
-// and Android's flings: moves the window delivers at once, after a slow
-// frame, would otherwise throw the element far away.
-const maxFling = 8000
+// dragSpace maps p, a point of the window, into the axes id's offset
+// moves it along: its parent's.
+func (e *engine) dragSpace(id nodeID, p Point) Point {
+	if parent := e.n(id).parent; parent != 0 {
+		return e.unpose(parent, p)
+	}
+	return p
+}
 
-// flingVelocity returns v, no faster than maxFling.
-func flingVelocity(v Point) Point {
-	n := math.Hypot(float64(v.X), float64(v.Y))
-	if math.IsNaN(n) || math.IsInf(n, 0) {
+// sample notes where the pointer is at, unless it is where it was last,
+// as the release's position mostly is: the moves alone tell how fast it
+// went.
+func (d *dragState) sample(at time.Time, p Point) {
+	if d.n > 0 && d.samples[d.n-1].p == p {
+		return
+	}
+	if d.n == len(d.samples) {
+		copy(d.samples[:], d.samples[1:])
+		d.n--
+	}
+	d.samples[d.n] = dragSample{at, p}
+	d.n++
+}
+
+// velocity returns how fast the pointer went over its last moves, in
+// DIPs per second, along the axes the element moves, none if it rested
+// a moment (50 ms) before now, as it lets go.
+func (d *dragState) velocity(now time.Time) Point {
+	if d.n < 2 {
 		return Point{}
 	}
-	if n > maxFling {
-		k := float32(maxFling / n)
+	last := d.samples[d.n-1]
+	if now.Sub(last.at) > 50*time.Millisecond {
+		return Point{}
+	}
+	// From the oldest of the moves of the last 100 ms.
+	first := last
+	for i := d.n - 2; i >= 0; i-- {
+		if last.at.Sub(d.samples[i].at) > 100*time.Millisecond {
+			break
+		}
+		first = d.samples[i]
+	}
+	dt := last.at.Sub(first.at).Seconds()
+	if dt <= 0 {
+		return Point{}
+	}
+	v := Point{float32(float64(last.p.X-first.p.X) / dt), float32(float64(last.p.Y-first.p.Y) / dt)}
+	if s := math.Hypot(float64(v.X), float64(v.Y)); s > maxFling {
+		k := float32(maxFling / s)
 		v = Point{v.X * k, v.Y * k}
 	}
-	return v
+	return d.axes(v, Point{})
 }
 
-// dragSpace returns the map from the window to the axes that the
-// element's offset moves it along, those of its parent, as the last frame
-// showed them, and whether there is one.
-func (e *node) dragSpace() (scene.Affine, bool) {
-	if e.parent == nil || e == e.c.overlay || e.parent.st == nil {
-		return scene.Affine{}, true
-	}
-	return e.parent.st.world.Inverse()
-}
-
-// dragRec is what Draggable keeps of an element from frame to frame: the
-// channels of its offset, the last frame built with it, the axes it
-// moves along, its bounds, and the press holding it, which caught it
-// moving when caught, and took it at from.
-type dragRec struct {
-	ch               [2]channel
-	frame            uint64
-	axes             Orientation
-	bounds           Rect
-	bounded, rigid   bool
-	pressing, caught bool
-	from             Point
-	// own is the offset of a Draggable without one.
-	own Point
-}
-
-// dragged reports whether the press of s dragged the element of r, as
-// Draggable moves it.
-func (r *dragRec) dragged(rt *engine, s *state) bool {
-	return r != nil && r.frame+1 >= rt.frame && s.drag.far && rt.pressButton == 0
-}
-
-// current reports whether the element of r was built with Draggable in
-// the frame rt shows.
-func (r *dragRec) current(rt *engine) bool { return r != nil && r.frame == rt.frame }
-
-func (r *dragRec) at() Point { return Point{float32(r.ch[0].value), float32(r.ch[1].value)} }
-
-// shown returns where the element shows: where its channels are, held
-// within its bounds when they are rigid.
-func (r *dragRec) shown() Point {
-	p := r.at()
-	if r.rigid {
-		p = r.clamp(p, p)
+// axes keeps p along the axes the element moves, and what along the
+// others.
+func (d *dragState) axes(p, other Point) Point {
+	switch d.o.Axis {
+	case style.Horizontal:
+		p.Y = other.Y
+	case style.Vertical:
+		p.X = other.X
 	}
 	return p
 }
 
-func (r *dragRec) moving() bool {
-	return r.ch[0].moving || r.ch[0].pending || r.ch[1].moving || r.ch[1].pending
-}
-
-// advance moves the channels on to now.
-func (r *dragRec) advance(now time.Time) {
-	for i := range r.ch {
-		if ch := &r.ch[i]; ch.moving || ch.pending {
-			ch.advance(now)
-		}
+// band holds p within the bounds, as a rubber band does, or stops it at
+// them.
+func (d *dragState) band(e *engine, id nodeID, p Point) Point {
+	p = d.axes(p, d.start)
+	b := d.o.Bounds
+	if b == nil {
+		return p
 	}
-}
-
-// hold puts the channels at rest at p.
-func (r *dragRec) hold(p Point, now time.Time) {
-	r.ch[0] = channel{value: float64(p.X), target: float64(p.X), at: now}
-	r.ch[1] = channel{value: float64(p.Y), target: float64(p.Y), at: now}
-}
-
-// clamp returns p held within the bounds along the axes the element
-// moves along, and as rest is along the others.
-func (r *dragRec) clamp(p, rest Point) Point {
-	if r.axes&Horizontal == 0 {
-		p.X = rest.X
-	} else if r.bounded {
-		p.X = max(r.bounds.X, min(p.X, r.bounds.X+r.bounds.W))
+	if d.o.Rigid {
+		return d.clamp(p)
 	}
-	if r.axes&Vertical == 0 {
-		p.Y = rest.Y
-	} else if r.bounded {
-		p.Y = max(r.bounds.Y, min(p.Y, r.bounds.Y+r.bounds.H))
+	w, h := e.n(id).w, e.n(id).h
+	if parent := e.n(id).parent; parent != 0 {
+		w, h = e.n(parent).w, e.n(parent).h
+	}
+	return Point{Rubberband(p.X, b.X, b.X+b.W, w), Rubberband(p.Y, b.Y, b.Y+b.H, h)}
+}
+
+// clamp holds p within the bounds.
+func (d *dragState) clamp(p Point) Point {
+	if b := d.o.Bounds; b != nil {
+		p.X = min(max(p.X, b.X), b.X+b.W)
+		p.Y = min(max(p.Y, b.Y), b.Y+b.H)
 	}
 	return p
 }
 
-// band returns where the pointer takes the element to p: as from along
-// the axes it does not move along, and past its bounds less and less far,
-// as on a rubber band as long as its parent, unless they are rigid.
-func (r *dragRec) band(e *node, p Point) Point {
-	if r.axes&Horizontal == 0 {
-		p.X = r.from.X
+// show shows id at p from its place.
+func (d *dragState) show(e *engine, id nodeID, p Point) {
+	if d.x == p.X && d.y == p.Y {
+		return
 	}
-	if r.axes&Vertical == 0 {
-		p.Y = r.from.Y
-	}
-	if !r.bounded || r.rigid {
-		return r.clamp(p, p)
-	}
-	w, h := e.st.w, e.st.h
-	if e.parent != nil && e.parent.st != nil {
-		w, h = e.parent.st.w, e.parent.st.h
-	}
-	b := r.bounds
-	if r.axes&Horizontal != 0 {
-		p.X = Rubberband(p.X, b.X, b.X+b.W, w)
-	}
-	if r.axes&Vertical != 0 {
-		p.Y = Rubberband(p.Y, b.Y, b.Y+b.H, h)
-	}
-	return p
+	d.x, d.y = p.X, p.Y
+	e.moved++
+	e.markTree(id, dirtyPaint)
+	d.tell(e, false)
 }
 
-// settle sends the channels from where the pointer let the element go to
-// to, at velocity v.
-func (r *dragRec) settle(to, v Point, a Animation, still bool, now time.Time) {
-	a.Delay = 0
-	tos, vs := [2]float32{to.X, to.Y}, [2]float32{v.X, v.Y}
-	for i := range r.ch {
-		ch, t := &r.ch[i], float64(tos[i])
-		switch {
-		case t == ch.value:
-			// Already there: a throw along it goes nowhere.
-		case still:
-			*ch = channel{value: t, target: t, at: now}
-		default:
-			b := a
-			b.Spring.Velocity = vs[i]
-			ch.at = now
-			ch.retarget(t, b)
-		}
+// tell tells what follows the element (moved) where it shows, and
+// whether it came to rest, as a handler: what the engine keeps, written
+// from the frames and from the binding of offset.
+func (d *dragOffset) tell(e *engine, rest bool) {
+	if d.moved != nil {
+		e.handle(func() { d.moved(rest) })
 	}
 }
 
-// head sends the channels from where they are to to, as a says, or
-// there at once when still.
-func (r *dragRec) head(to Point, a Animation, still bool, now time.Time) {
-	tos := [2]float32{to.X, to.Y}
-	for i := range r.ch {
-		ch, t := &r.ch[i], float64(tos[i])
-		switch {
-		case still:
-			if ch.moving || ch.pending || ch.value != t {
-				*ch = channel{value: t, target: t, at: now}
-			}
-		case t != ch.goal():
-			headFor(ch, t, a, now)
-		}
+// dragTo sends id to rest at p, going at v, or at the speed it has
+// going elsewhere with keep, as an offset the app sets as it flies. It
+// reports whether id jumped there, laid out, as when the desktop asks for
+// less motion, rather than going.
+func (e *engine) dragTo(id nodeID, d *dragState, p, v Point, keep bool) (arrived bool) {
+	d.rest = p
+	m := e.motionOf(id)
+	n := e.n(id)
+	if e.reduceMotion || e.instant || n.flags&flagRemoved != 0 || !n.laid {
+		m.tracks[propDrag] = nil
+		d.show(e, id, p)
+		return n.flags&flagRemoved == 0 && n.laid
 	}
+	now := e.clock()
+	t := m.tracks[propDrag]
+	if t == nil {
+		t = &track{}
+		t.jump([]float64{float64(d.x), float64(d.y)}, now)
+		m.tracks[propDrag] = t
+	} else if keep {
+		t.advance(now)
+		v = Point{float32(t.velocity[0]), float32(t.velocity[1])}
+	}
+	t.velocity[0], t.velocity[1] = float64(v.X), float64(v.Y)
+	t.to([]float64{float64(p.X), float64(p.Y)}, d.o.Animation, now)
+	e.startMoving(id, m)
+	return false
 }

@@ -1,41 +1,50 @@
 # Web view
 
 `ui.WebView` shows a web page in a window of native UI: a document the web
-engine renders beside native controls, a page per tab, a preview of HTML
-the app makes. The page is the system's web view (WKWebView, WebView2,
-WebKitGTK), made with `Window.NewWebView`, and works as a window's page
-does: it loads the app's frontend, calls bound Go methods with the typed
-client and hears events. What the view paints after the web view shows
-over the page: a menu opening from a button above it, a select's options,
-a dialog and its dimmed backdrop, tooltips, toasts, a badge over a corner.
+engine renders beside native controls, a page per tab, or a preview of
+HTML the app generates. The page is the system's web view (WKWebView on
+macOS, WebView2 on Windows, WebKitGTK on Linux), made with
+`Window.NewWebView`, and works as a window's page does: it loads the
+app's frontend, calls bound Go methods with the typed client and hears
+events. What the view paints after the web view shows over the page:
+menus, selects, dialogs and their dimmed backdrops, tooltips, toasts, or
+badges.
 
 ```go
 type browser struct {
 	win  *mygo.Window
-	docs *mygo.WebView
-	menu bool
+	docs *ui.Signal[*mygo.WebView]
+	menu *ui.Signal[bool]
 }
 
-func (app *browser) view(c *ui.Context) {
-	ui.Column(c).Fill().AlignItems(ui.Stretch).Children(func() {
-		ui.Row(c).Padding(8).Gap(8).Children(func() {
-			menu := ui.Button(c, "Menu ▾")
-			if menu.Clicked() {
-				app.menu = !app.menu
-			}
+func (app *browser) view() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+		ui.Row().Style(s.Padding(8), s.Gap(8)).Children(func() {
+			btn := ui.Button("Menu ▾").OnClick(func() {
+				app.menu.Set(!app.menu.Peek())
+			})
 			// The popover shows over the page.
-			ui.Popover(c, menu, &app.menu, func() { ui.Text(c, "Over the page") })
+			ui.Popover(btn, app.menu, func(ui.Element) {
+				ui.Text("Over the page")
+			})
 		})
-		ui.WebView(c, app.docs).Grow(1).Radius(8)
+		ui.Dynamic(func() {
+			if v := app.docs.Get(); v != nil {
+				ui.WebView(v).Style(s.Grow(1), s.Radius(8))
+			}
+		})
 	})
 }
 
 func main() {
-	app := &browser{}
+	app := &browser{
+		docs: ui.NewSignal[*mygo.WebView](nil),
+		menu: ui.NewSignal(false),
+	}
 	mygo.App.WhenReady(func() {
 		app.win = mygo.NewWindow(mygo.WindowOptions{Title: "Docs", Content: ui.View(app.view)})
-		app.docs, _ = app.win.NewWebView(mygo.WebViewOptions{URL: "/docs"})
-		app.win.Invalidate()
+		v, _ := app.win.NewWebView(mygo.WebViewOptions{URL: "/docs"})
+		app.docs.Set(v)
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
@@ -43,314 +52,197 @@ func main() {
 }
 ```
 
+See the [embed-webview example](../../examples/embed-webview) for a full
+tabbed browser with toolbar controls, dialogs, toasts and Go bindings.
+
 ## Making web views
 
-`Window.NewWebView` makes a web view of a window showing `Content`, which
-it closes with. Its options are the page's (`Page`, as a window's
-`PageOptions`), the `URL` to load, a `BackgroundColor` to fill it with
-until the page paints, `Transparent`, which shows what is behind the
-web view through the transparent parts of its page: the window's
-background or material, as native UI paints nothing under a web view,
-and `ScrollToContainer`, which gives the wheel over the page to the
-native UI around it ([below](#scrolling-the-native-ui-around-it)).
-`WebView.Page` returns its page, whose methods are a window's page's:
-`LoadURL`, `LoadHTML`, `Eval`, `GoBack`, `OnDidNavigate`, `OnWillNavigate`
-and the others. `Focus` gives it the keyboard, `SetBackgroundColor`
-changes the color it fills with, as when the app's own theme changes
-(one given as `light-dark(<light>, <dark>)` follows the appearance by
-itself), `CapturePage` takes a screenshot of its page, and `Destroy`
-closes it.
+`Window.NewWebView` creates a web view for a window showing `Content`,
+which closes with the window. Its `mygo.WebViewOptions` include:
 
-A web view trusts the app's own pages as a window does, pages of custom
-schemes included: show third-party or user-supplied HTML in an
-[untrusted page](../frontend.md#untrusted-pages) (`PageOptions.Untrusted`),
-or from an origin it does not trust, see [trust](../frontend.md#trust).
+- `URL`: initial URL to load (`"/"` and other paths without a scheme load
+  from the app's frontend).
+- `Page`: a `mygo.PageOptions`, as on a window.
+- `BackgroundColor`: color shown until the page paints (`light-dark(...)`
+  follows light and dark appearance).
+- `Transparent`: lets the window's background or material show through
+  transparent parts of the page.
+- `ScrollToContainer`: forwards wheel and touchpad scrolling over the
+  page to the native UI around it ([below](#scrolling-the-native-ui-around-it)).
 
-Make a web view once, as a window, not in the view: the view only shows
-it. One the view does not build hides and keeps its page, so a view of tabs
-builds the web view of the tab shown, and switching back finds the page
-where it was.
+`WebView.Page()` returns its `*mygo.Page` (`LoadURL`, `LoadHTML`, `Eval`,
+`GoBack`, `OnDidNavigate`, `OnWillNavigate`, etc.). `WebView.Focus()`
+gives it the keyboard, `SetBackgroundColor` changes its fill color,
+`CapturePage` takes a screenshot of the page, and `Destroy` closes it.
+
+A web view trusts the app's own pages as a window does; show third-party
+or user-supplied HTML in an [untrusted page](../frontend.md#untrusted-pages)
+(`PageOptions.Untrusted`).
+
+Keep a web view in app state when its page should outlive the element
+showing it. When the element is removed (for example by `ui.Show`) or
+hidden (`Element.Hidden`), the web view hides and keeps its page state so
+switching tabs returns where the user left off:
 
 ```go
-if app.tab == "docs" {
-	ui.WebView(c, app.docs).Grow(1)
-} else {
-	ui.WebView(c, app.changelog).Grow(1)
+ui.For(tabs, func(t *Tab) string { return t.ID }, func(t *Tab) {
+	ui.WebView(t.View).Style(s.Grow(1)).Hidden(func() bool {
+		return activeTab.Get() != t.ID
+	})
+})
+```
+
+To tie a web view's lifetime to a component or `ui.Show` branch, create
+it there and destroy it in `ui.OnCleanup`:
+
+```go
+v, err := win.NewWebView(mygo.WebViewOptions{URL: "/preview"})
+if err == nil {
+	ui.OnCleanup(func() { v.Destroy() })
+	ui.WebView(v).Style(s.Grow(1))
 }
 ```
 
 ## Its box
 
-A web view has no size of its own. The element stretches across its
-container (`AlignSelf(Stretch)`) and takes the room along it with `Grow`,
-or a size. The page shows in the element's content box: inside its border
-and padding, which paint around it with the element's background, rounded
-as its `Radius` makes the border's inner edge. The page itself is cut to
-those corners, so none of it shows outside them, even with nothing painted
-under the web view, as in a transparent window, and the pointer goes to
-the page only inside them. Scroll containers and clips around it cut it
-as they cut any element, and a web view scrolled out of view hides.
-`Opacity` fades the page with the element, as a page of a `Router` fading
-in does: the page blends over what is painted under the element. With
-nothing painted there, as in a transparent window, MyGo fades the page
-itself, so it fades over what is behind the window too. A panel painted
-through, as a flyout's fading over a parent window left live, is painted
-there: the page blends with it, and fades no more.
+A web view has no intrinsic size. `ui.WebView` sets a base style of
+`s.AlignSelf(s.Stretch)`, so give it `s.Grow(1)` or an explicit `s.Width` and
+`s.Height`. The page displays inside the element's content box (inside its
+border and padding, which paint around it), clipped to the element's
+`Radius` and to any ancestor scroll containers or clips. A web view
+scrolled out of view hides. `s.Opacity` fades the page with the
+element. In a panel posed or scaled with `s.Pose`, as a popover
+growing in, the page is laid out at its size and shown scaled with the
+panel.
 
 ```go
-ui.WebView(c, app.preview).Height(320).Radius(12).Border(1, t.Border)
+ui.WebView(preview).Style(
+	s.Height(320),
+	s.Radius(12),
+	s.BorderWidth(1),
+	s.BorderColor(s.Palette.Border),
+)
 ```
 
-### Scaled with the native UI around it
-
-A transform scaling the web view, its own or one around it, shows the page
-scaled as a picture of it: the page keeps the size it lays out at, the
-element's content box before the transform, so its text does not wrap
-again and `innerWidth` stays as it was while a panel zooms in or out. The
-pointer reaches the page where it shows, at the page's own coordinates,
-and inside its rounded corners alone. A peek panel opening over the
-window, its web view and native controls scaling as one surface over a
-dimmed backdrop:
-
-```go
-func (app *browser) peek(c *ui.Context) {
-	scale := c.Root().AnimateTo("peek", app.peekScale(), ui.Animation{Duration: 250 * time.Millisecond})
-	ui.Box(c).Absolute().Fill().Background(ui.RGBA(0, 0, 0, .4)) // the backdrop, unscaled
-	ui.Column(c).Absolute().Left(80).Top(60).Right(80).Bottom(60).Scale(scale, scale).
-		AlignItems(ui.Stretch).Radius(16).Background(t.Surface).Children(func() {
-		toolbar(c)
-		ui.WebView(c, app.peekPage).Grow(1).Radius(16)
-	})
-}
-```
-
-A transform that turns, skews or sees the web view in perspective shows
-the page upright, laid out across the transformed box's bounds.
-
-- **macOS** and **Windows** show the page scaled by the compositor: as a
-  picture, sharp again once the animation ends at full size.
-- **Linux**: GTK 3 cannot scale a widget. The web view is as large as the
-  page shows, and WebKitGTK zooms the page to fit, which lays it out again
-  at the same width in CSS pixels, sharp at every size: `innerWidth`
-  stays the same, but the page hears a `resize` event as its zoom
-  changes, and it scales by its width alone. Its corners are cut on whole
-  pixels, without antialiasing.
+The element paints its hole with `Draw`; setting your own `Draw` on a
+`ui.WebView` element replaces it. Placements update only on frames that
+moved boxes.
 
 ## What shows over it
 
-The web view is under the window's native UI: the element cuts a hole
-through what the window paints, where the page shows. Everything painted
-after the element paints over the page, as it would over any element: its
-children, elements absolutely positioned over it, and the overlay's
-popovers, menus, selects, comboboxes, dialogs, tooltips and toasts.
-Shadows and translucent backgrounds blend over the page.
+The system web view sits underneath the native UI surface, and
+`ui.WebView` cuts a hole where the page shows. Anything painted after it
+renders on top of the page: its children, absolutely positioned elements,
+and overlays (popovers, menus, selects, comboboxes, dialogs, tooltips and
+toasts), with shadows and translucency blending over the page:
 
 ```go
-ui.WebView(c, app.page).Grow(1).Children(func() {
-	// A badge over the page's corner.
-	ui.Text(c, "Draft").Absolute().Top(8).Right(8).Padding(2, 8).Radius(8).Background(t.Accent)
+ui.WebView(page).Style(s.Grow(1)).Children(func() {
+	ui.Text("Draft").Style(
+		s.Position(s.Absolute),
+		s.Top(8),
+		s.Right(8),
+		s.Padding(2, 8),
+		s.Radius(8),
+		s.Background(s.Palette.Accent),
+		s.TextColor(s.Palette.AccentText),
+	)
 })
 ```
 
-The pointer goes to the page where it shows and nothing painted over it
-takes the pointer: a dialog's backdrop or a select's keeps the pointer
-from the page while open, a popover keeps it only over its panel, and an
-element with `PassThrough` lets it through. Files dragged there drop on
-the page. A press on the page closes the popovers it is outside of
-(`PressedOutside`), and gives the page the keyboard: the native UI's focus
-goes to the web view's element, and the native UI gets the keyboard back
-as the user clicks it. The page sets the cursor over it.
+Pointer input reaches the page wherever it shows and nothing painted
+above it takes the pointer (such as a dialog backdrop or a popover
+panel). Clicking the page closes open popovers outside it and focuses the
+web view's element; clicking native UI gives the keyboard back.
 
-Tab stops at the web view among the native UI's controls: its page takes
-the keyboard at its first element, or its last with Shift+Tab, Tab moves
-through its elements, and past its last one goes on to the control after
-the web view. `Focus` gives the page the keyboard where it had it.
+Tab stops at the web view in focus order: Tab moves into the page's
+elements (Shift+Tab from the end) and continues to the next native
+control once Tab leaves the page. Assistive technology (VoiceOver, Orca)
+finds the page inside the web view's element.
 
 ## Keys the page leaves
 
-A mail app shows a message's HTML in a web view beside a list that the
-keyboard drives: J and K move through the messages, and Cmd+K (Ctrl+K on
-Windows and Linux) opens a command palette. The user clicks into the
-message to select text or follow a link, and the page has the keyboard,
-but J, K and Cmd+K keep working: the keys the page leaves unhandled go to
-the native UI as if the web view's element had the focus. The shortcuts
-of the elements around it (`Element.Shortcut`) and the window's
-(`c.Shortcut`) see them, the keys that scroll scroll the container around
-it, and Escape closes a dialog or a flyout of native UI. The keyboard
-stays with the page, which still selects, copies, types and follows its
-links.
+Keys that the web page does not handle bubble back to native UI as if the
+web view's element had focus, so `OnKey` handlers on ancestor elements,
+window `ui.Shortcut`s, scroll containers and Escape (closing dialogs or
+flyouts) keep working while the user reads or selects in the page:
 
 ```go
-func (app *mail) view(c *ui.Context) {
-	if c.Shortcut(ui.Cmd, ui.KeyK) {
-		app.palette = true
-	}
-	reader := ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-		app.list(c)
-		ui.WebView(c, app.message).Grow(1) // an untrusted page
-	})
-	if reader.Shortcut(0, ui.KeyJ) {
-		app.next()
-	}
-	if reader.Shortcut(0, ui.KeyK) {
-		app.previous()
-	}
+func (app *mail) view() {
+	ui.Shortcut(ui.Cmd, ui.KeyK, func() { app.palette.Set(true) })
+	ui.Row().
+		Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).
+		OnKey(func(ev ui.KeyEvent) bool {
+			switch ev.Key {
+			case ui.KeyJ:
+				app.next()
+				return true
+			case ui.KeyK:
+				app.previous()
+				return true
+			}
+			return false
+		}).
+		Children(func() {
+			app.list()
+			ui.WebView(app.message).Style(s.Grow(1))
+		})
 }
 ```
 
-The page keeps a key when it:
-
-- cancels it (`preventDefault` in a `keydown` handler);
-- types or edits with it in a text field, a textarea or editable content,
-  or an input method composes with it, or it types a character with
-  AltGr, as @ on a German keyboard, wherever the focus is;
-- acts with it: Enter or Space on a link or a button, the arrows on a
-  slider, Ctrl+C copying its selection, the arrows, Space and Page Down
-  scrolling it while it can scroll that way;
-- or it is Tab, which moves through the page and out of it, or a modifier
-  key on its own.
-
-The keys of untrusted pages and of the frames in a page come too, and a
-page cannot make up a key: the native UI gets only those the user
-pressed.
-
-- **macOS** and **Linux**: WebKit decides which keys the page handled,
-  and sends the others on to the web view's parent (AppKit's responder
-  chain, GTK's `key-press-event` once WebKit's web process answered),
-  where MyGo takes them. On Linux WebKitGTK keeps the arrow keys, and
-  the shortcuts of the menu items with a role, as Edit › Copy's, go on
-  to the menu.
-- **Windows**: WebView2 tells of no such key. A script in an isolated
-  world of each document, of the page and of its frames, sees the page's
-  keys after its handlers ran and tells MyGo of those it left, by the
-  rules above. The page's own scripts reach neither the script nor its
-  way to MyGo, and the script needs no bridge, so untrusted pages give
-  their keys too. A frame of another site, which WebView2 runs in a
-  process of its own, keeps its keys.
-- **Browsers** (`GOOS=js`) have no web views.
-
-Assistive technology finds the page inside the web view's element, where
-it is among the native UI: VoiceOver and Orca read and move through it as
-through the controls around it.
+The page keeps a key when it calls `preventDefault()`, types or composes
+in an editable field, activates a focused link/button/control, scrolls
+itself, or presses Tab or a modifier key alone. Untrusted pages and
+iframes forward unhandled keys too (on Windows, out-of-process
+cross-origin iframes keep their keys; browsers have no web views).
 
 ## Scrolling the native UI around it
 
-A reader shows a document in a native scroll container: an article
-between a native header and its comments, a message in a mail thread, a
-rendered note among native cards. The web view is as tall as its page,
-which has nothing of its own to scroll, and the wheel over the page should
-scroll the container, as it does over the native elements around it.
-`WebViewOptions.ScrollToContainer` does that: the wheel and the touchpad
-over the web view scroll the native UI under the pointer as over any of
-its elements, by lines for a mouse's wheel and by pixels for a touchpad,
-in the same direction, with the modifier keys held. The page never
-scrolls with them; it still takes the pointer's presses, the keyboard,
-selection and a touchpad's pinch.
+When a web view displays a full-height document inside a native
+`ui.ScrollView`, set `WebViewOptions.ScrollToContainer: true` so mouse
+wheel, touchpad and single-finger vertical touch scrolling over the page
+scrolls the native scroll container instead (clicks, taps, selection,
+horizontal scrolls, keyboard and pinch zoom still go to the page):
 
 ```go
 article, _ := win.NewWebView(mygo.WebViewOptions{URL: "/article", ScrollToContainer: true})
 
-// In the view:
-ui.Scroll(c).Fill().Children(func() {
-	header(c)
-	ui.WebView(c, article).Height(app.articleHeight) // the page's height, which it tells the app
-	comments(c)
+ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+	header()
+	ui.WebView(article).Style(s.Dynamic(func() s.Attr {
+		return s.Height(articleHeight.Get())
+	}))
+	comments()
 })
 ```
 
-Without it, which is the default, the page takes the wheel where it
-shows, as a page that scrolls itself needs: docs, a browser's tab, an
-editor.
+## Its page and typed client
 
-- **macOS**: the web view's scroll events, a touchpad's momentum
-  included, go to the native UI instead of WebKit.
-- **Windows**: the window keeps the wheel messages over the web view
-  instead of sending them on to WebView2. A touchpad's pinch, which
-  Windows sends as the wheel with Ctrl held, still zooms the page.
-- **Linux**: the web view's scroll events go to the native UI before
-  WebKitGTK sees them.
-- **Browsers** (`GOOS=js`) have no web views, so the option does nothing
-  there.
-
-## Its page
-
-The page of a web view works as a window's does (see
-[Bindings](../bindings.md)). `mygo.CallerPage(ctx)` returns the page that
-called a bound method, and `Page.WebView` its web view, while
-`mygo.CallerWindow(ctx)` returns the window the web view is in, which the
-page's window controls (`mygo.window.minimize()`, drag regions) act on.
-`Event.Emit` to the window reaches the pages of its web views,
-`Event.EmitPage` one page, and `Broadcast` every page.
-
-```go
-func (s *Notes) Save(ctx context.Context, text string) error {
-	page := mygo.CallerPage(ctx) // the web view's
-	...
-}
-```
-
-The page's `window.close()` leaves the window open. Content rules block
-what a web view's page loads, as they do a window's
-([blocking content](../windows.md#blocking-content)), from
+The page of a web view works like a window's page (see
+[Bindings](../bindings.md)). `mygo.CallerPage(ctx)` returns the calling
+`*mygo.Page` and `Page.WebView` its `*mygo.WebView`, while
+`mygo.CallerWindow(ctx)` returns the host window. `Event.Emit` reaches
+all web views in that window, `Event.EmitPage` targets one page, and
+`Broadcast` reaches every page. `window.close()` inside a web view leaves
+the host window open. Content rules apply through
 `WebViewOptions.Page.ContentRules` or `Page.SetContentRules`.
 
-### The typed client
-
-The page calls Go with the client `mygo generate` writes, as a window's
-page does: the client knows nothing of web views. A project of native UI
-has no frontend, and so no client: give it one, say a Vite app in a
-`frontend` directory, with the fields of [the
-frontend](../configuration.md#development-and-the-frontend) in its
-mygo.json:
-
-```json
-{
-  "name": "Notes",
-  "devUrl": "http://localhost:5173",
-  "devCommand": "bun run --cwd frontend dev",
-  "buildCommand": "bun run --cwd frontend build",
-  "frontendDist": "frontend/dist"
-}
-```
-
-The client is then `frontend/src/mygo.ts` (`bindings` changes where),
-which `mygo dev` rewrites as the Go code changes and `mygo build` before
-it builds the frontend; the frontend depends on `mygo-runtime`, which the
-client imports. A web view loading `/` shows the frontend, from the dev
-server during `mygo dev` and embedded in builds (see [how pages
-load](../frontend.md#how-pages-load)), and its page calls the services
-bound with `mygo.Bind` and hears the events declared with `mygo.NewEvent`:
+To use the generated TypeScript client (`mygo generate`) from embedded
+web views, configure your frontend fields in `mygo.json`
+([configuration](../configuration.md#development-and-the-frontend)) and
+load `"/"` in the web view. Bound Go methods run on the main thread, so
+they can update signals directly:
 
 ```go
-// Notes is bound for the pages.
-type Notes struct{ likes atomic.Int64 }
+type Notes struct{ likes *ui.Signal[int] }
 
-// Liked tells pages how many likes there are.
 var Liked = mygo.NewEvent[int]("liked")
 
-// Like counts a like and tells every page.
 func (n *Notes) Like() int {
-	likes := int(n.likes.Add(1))
+	likes := n.likes.Peek() + 1
+	n.likes.Set(likes)
 	Liked.Broadcast(likes)
 	return likes
-}
-
-var page *mygo.WebView
-
-func view(c *ui.Context) {
-	if page != nil {
-		ui.WebView(c, page).Fill()
-	}
-}
-
-func main() {
-	mygo.Bind(&Notes{})
-	mygo.App.WhenReady(func() {
-		win := mygo.NewWindow(mygo.WindowOptions{Title: "Notes", Content: ui.View(view)})
-		page, _ = win.NewWebView(mygo.WebViewOptions{URL: "/"})
-		win.Invalidate()
-	})
-	// ...
 }
 ```
 
@@ -363,36 +255,30 @@ likeButton.onclick = async () => {
 events.liked.on((likes) => (count.textContent = String(likes)));
 ```
 
-Calls with a context, errors, [channels](../bindings.md#channels) and
-events work as in a window. A page without a build, such as HTML the app
-loads with `LoadHTML`, calls by name with the runtime the bridge puts in
-every page, `mygo.call("Notes.Like")` and `mygo.on("liked", …)` (see
-[without the generated
-client](../bindings.md#without-the-generated-client)). Pages that are not
-the app's own, as a web view showing `https://example.com`, cannot call Go
-at all: see [who may call](../bindings.md#who-may-call).
+Pages without a frontend build (such as HTML loaded via `LoadHTML`) can
+call `mygo.call("Notes.Like")` and `mygo.on("liked", …)` directly.
+External origins cannot call Go methods.
 
 ## Limits
 
-The page is the system's web view, which the window composites with the
-native UI; MyGo does not draw it. As with SwiftUI's `WebView`:
+Because the page is composited by the OS rather than painted by MyGo:
 
-- Effects reading what is behind them, as the glass plugin's blur, see
-  none of the page: it is not part of the window's frames. The glass
-  plugin's `Glass{Native: true}` is the exception: the system's glass view
-  sits between the page and the content, so a toolbar over a web view gets
-  real Liquid Glass, on macOS 26 and later.
-- `Window.CapturePage` of the window shows a hole where the page is;
-  `WebView.CapturePage` captures the page.
+- Backdrop effects (such as `ui/shader` backdrop reads or non-native
+  glass blur) do not see the web view's pixels. On macOS 26+, the glass
+  plugin's `Native: true` glass sits above the page and shows real Liquid
+  Glass over it.
+- `Window.CapturePage` shows a hole where the web view sits; use
+  `WebView.CapturePage` to capture the page itself.
+- On Windows, WebView2 hosts the page's accessibility elements in its own
+  window rather than nested inside the native UI tree.
+- Browsers (`GOOS=js`) have no embedded web views.
 
-On Windows, WebView2 keeps the elements of a page it shows this way under
-a window of its own: Narrator finds the web view in place, and the page's
-elements in that window, not inside it.
+In tests, `tt.WebViewAt(p)` returns the web view that takes the pointer
+at `p` as the last frame showed it, nil where something paints over it:
 
-## Testing
-
-In a `Tester`, `WebViewAt` returns the web view that takes the pointer at a
-point of the window, as the last frame showed it: the one under it, unless
-what is painted over it takes the pointer there. `ClickAt` and `Press` over
-a web view press the page, which the view hears of as the platform tells
-it.
+```go
+tt := ui.NewTester(view, 400, 300)
+if tt.WebViewAt(ui.Point{X: 200, Y: 200}) != page {
+	t.Error("the menu's panel covers the page")
+}
+```

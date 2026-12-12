@@ -43,6 +43,14 @@ type Effect struct {
 	// shader in GLSL 3.30 and GLSL ES 3.00, which drivers compile.
 	Metal, HLSL EffectCode
 	GLSL        string
+	// SPIRV is the effect's shader for the Vulkan renderer (Linux): its
+	// source in Vulkan GLSL 4.50, and the SPIR-V module compiled ahead of
+	// time from what the renderer makes of it (EffectSource in package
+	// vulkan), whose sum tells whether it still matches. Vulkan compiles
+	// no source at run time: an effect whose module does not match draws
+	// on the CPU's twin. A shader of package ui/shader sets Compiled
+	// alone, the module package shaderir/spirv made at run time.
+	SPIRV EffectCode
 	// Pixels makes what draws the effect on the CPU, one for each
 	// renderer.
 	Pixels func() EffectPixels

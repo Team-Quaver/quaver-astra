@@ -435,8 +435,14 @@ func TestStaleSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.(*net.UnixListener).SetUnlinkOnClose(false)
-	l.Close()
+	// As an app that ended without closing it.
+	switch l := l.(type) {
+	case *net.UnixListener:
+		l.SetUnlinkOnClose(false)
+		l.Close()
+	case *unlinking:
+		l.UnixListener.Close()
+	}
 	if _, err := os.Lstat(path); err != nil {
 		t.Fatal("no socket left: ", err)
 	}

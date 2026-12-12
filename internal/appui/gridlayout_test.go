@@ -138,22 +138,6 @@ func TestPlaylistGridIncompleteRowKeepsCardWidth(t *testing.T) {
 	}
 }
 
-// TestPlaylistGridCardWidthFillsRow：宽窗口不能只按最小卡宽排完就收工，
-// 否则右侧会留下接近一整张卡的空洞。列数不变，余量均分给每张卡。
-func TestPlaylistGridCardWidthFillsRow(t *testing.T) {
-	for _, width := range []float32{932, 1092, 1144, 1452, 2048} {
-		cardWidth := playlistGridCardWidth(width)
-		cols := int((width + playlistGridGapX) / (playlistCardWidth + playlistGridGapX))
-		filled := float32(cols)*cardWidth + float32(cols-1)*playlistGridGapX
-		if math.Abs(float64(filled-width)) > 1e-3 {
-			t.Errorf("宽度 %.1f 下排满后为 %.1f，未铺满整行", width, filled)
-		}
-		if cardWidth < playlistCardWidth-1e-3 {
-			t.Errorf("宽度 %.1f 下卡宽 %.1f 小于最小值 %d", width, cardWidth, playlistCardWidth)
-		}
-	}
-}
-
 // TestPlaylistGridWideWindowFillsRow：整行最后一张卡的右缘要贴到内容区
 // 右缘，而不是停在旧固定卡宽算出的位置。
 func TestPlaylistGridWideWindowFillsRow(t *testing.T) {
@@ -178,19 +162,22 @@ func TestPlaylistGridWideWindowFillsRow(t *testing.T) {
 	}
 }
 
-// TestPlaylistGridWidthExcludesQueueDock：队列停靠栏打开时，右侧内容区少了
-// 一栏宽度，网格必须按收缩后的宽度重新分列。否则卡片仍按整窗宽度算尺寸，
-// 首行最后一张会停在停靠栏左边，留下一条难看的空带。
+// TestPlaylistGridWidthExcludesQueueDock：队列停靠栏打开时，它作为 mainRow
+// 里占空间的 flex 兄弟把路由区压窄，引擎布局期的 auto-fill 网格跟着收缩，
+// 首行末卡右缘贴住收缩后的内容区右缘，而不是停在停靠栏左边留下空带。
+// 必须走完整 app.View：单独渲染某个页面视图时树上没有停靠栏兄弟，无从避让。
 func TestPlaylistGridWidthExcludesQueueDock(t *testing.T) {
 	app := loggedApp(t)
+	app.Router = ui.NewRouter("/favlists")
 	titles := []string{"收藏 01", "收藏 02", "收藏 03", "收藏 04", "收藏 05", "收藏 06"}
 	lists := make([]backend.SonglistSummary, len(titles))
 	for i, title := range titles {
 		lists[i] = backend.SonglistSummary{ID: int64(i + 1), Title: title}
 	}
 	app.favLists = favListsState{loaded: true, lists: lists, total: int64(len(lists))}
-	app.queueOpen = true
-	tester := ui.NewTester(app.favListsView, testWinW, testWinH)
+	app.queueOpen.Set(true)
+	// 取高一点的视口，让网格落在可见范围内（列表外的行不会产出文本盒）。
+	tester := ui.NewTester(app.View, testWinW, 1200)
 
 	// 1000 宽减去 300 停靠栏、减去页面右侧 24 内边距。
 	last := mustFind(t, tester, titles[2])
@@ -210,7 +197,7 @@ func TestHomePlaylistGridWidthExcludesQueueDock(t *testing.T) {
 		recs[i] = backend.SonglistSummary{ID: int64(i + 1), Title: title, Listennum: int64(100 + i)}
 	}
 	app.home = homeState{loaded: true, recs: recs}
-	app.queueOpen = true
+	app.queueOpen.Set(true)
 	// 取高一点的视口，让推荐区落在可见范围内（列表外的行不会产出文本盒）。
 	tester := ui.NewTester(app.View, testWinW, 1200)
 

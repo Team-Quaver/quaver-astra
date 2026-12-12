@@ -41,26 +41,26 @@ import { Greeter } from "./mygo"; // generated
 document.body.textContent = await Greeter.greet("Ada");
 ```
 
-A window with native UI, whose view is a Go function of the app's state:
+A window with native UI, whose view runs once and binds elements to signals:
 
 ```go
-type counter struct{ n int }
-
-func (s *counter) view(c *ui.Context) {
-	ui.Column(c).Fill().Center().Gap(12).Children(func() {
-		ui.Text(c, fmt.Sprint(s.n)).FontSize(40).Bold()
-		if ui.PrimaryButton(c, "Increment").Clicked() {
-			s.n++
-		}
+func counter() {
+	n := ui.NewSignal(0)
+	ui.Column().Style(
+		s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12),
+	).Children(func() {
+		ui.Textf("%d", n).Style(s.FontSize(40), s.FontWeight(s.Bold))
+		ui.PrimaryButton("Increment").OnClick(func() {
+			n.Update(func(v int) int { return v + 1 })
+		})
 	})
 }
 
 func main() {
-	s := &counter{}
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
 			Title:   "Counter",
-			Content: ui.View(s.view),
+			Content: ui.View(counter),
 		})
 	})
 	if err := mygo.App.Run(); err != nil {
@@ -99,7 +99,7 @@ What every app has, whether its windows show native UI or web pages.
   forms, MyGo's own strings, and pseudo locales to test layouts.
 - [Desktop APIs](native.md): dialogs, notifications, the clipboard, the
   shell, displays, dark mode, power, the network status, secrets, watching
-  files and global shortcuts.
+  files and global shortcuts, and testing the app's calls of them.
 - [Native modules](native-modules.md) (experimental): Go interfaces implemented in
   Swift, Kotlin, Rust or Zig, without cgo, for the frameworks and views of
   macOS, iOS and Android, Rust crates and Zig and C libraries, which the
@@ -175,6 +175,8 @@ components, from buttons to tables.
   one standard layout.
 - [Loading](plugins/loading.md): loading.dev's 29 loading indicators for
   native UI.
+- [Lottie](plugins/lottie.md): Lottie animations for native UI, a subset
+  of Lottie JSON that MyGo draws and plays.
 - [SF Symbols](plugins/sfsymbols.md): Apple's SF Symbols for native UI on
   macOS, drawn by the system.
 - [Automation](plugins/automation.md): drive a running app from another
@@ -186,6 +188,8 @@ components, from buttons to tables.
   guide to System Settings with the app to drag into its list.
 - [Render](plugins/render.md): videos of native UI, its frames drawn on
   the GPU and encoded with the system's encoders, with sound.
+- [Audio Capture](plugins/audiocapture.md): zero-cgo microphone and system
+  audio loopback capture, real-time PCM streaming, metering, VAD, and WAV export.
 
 ## Reference
 
@@ -208,12 +212,13 @@ Apps run on:
 
 | Platform | Windows with web pages need | Windows of native UI need |
 |---|---|---|
-| macOS 12 or later | nothing: WKWebView is part of macOS | nothing: they draw with Metal |
-| Linux (x64, arm64) | GTK 3 and WebKitGTK 4.1 (or 4.0): `libwebkit2gtk-4.1-0` on Debian and Ubuntu, `webkit2gtk4.1` on Fedora, `webkit2gtk-4.1` on Arch Linux | GTK 3 alone |
+| macOS 13 or later | nothing: WKWebView is part of macOS | nothing: they draw with Metal |
+| Linux (x64, arm64) | GTK 4.14 or later and WebKitGTK 6.0: `libwebkitgtk-6.0-4` on Debian and Ubuntu, `webkitgtk6.0` on Fedora, `webkitgtk-6.0` on Arch Linux | GTK 4.14 or later alone: they draw with Vulkan, or on the CPU without a Vulkan driver |
 | Windows 10 and 11 (x64, arm64) | the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), which Windows 11 includes | nothing: they draw with Direct3D 11 |
 
 An app whose windows all show native UI needs neither WebKitGTK nor the
-WebView2 Runtime. Tray icons on Linux also need `libayatana-appindicator3`.
+WebView2 Runtime. Tray icons on Linux need a panel that shows
+StatusNotifierItems, which MyGo serves over D-Bus itself.
 On Linux, MyGo turns WebKitGTK's DMA-BUF renderer off unless the app opts
 in, see [drawing web pages on Linux](app.md#drawing-web-pages-on-linux).
 

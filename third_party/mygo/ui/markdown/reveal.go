@@ -6,7 +6,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/internal/text"
-	"github.com/egoist/mygo/ui"
 )
 
 // Reveal is how Stream shows text as it comes: rather than in the bursts
@@ -71,15 +70,15 @@ type revealMark struct {
 }
 
 // step returns how much of src shows this frame, and whether more is to
-// come in.
-func (rs *revealState) step(c *ui.Context, src string, streaming bool, r *Reveal) (int, bool) {
+// come in. edited, computed by the caller from rs, says src does not
+// extend what showed; step trusts it rather than scanning the shown
+// prefix a second time.
+func (rs *revealState) step(now time.Time, src string, streaming bool, r *Reveal, edited bool) (int, bool) {
 	if r == nil {
 		r = &DefaultReveal
 	}
-	now := c.Now()
 	// Text a stream left to reveal still comes in once it is done; other
 	// text a finished view is given shows at once, as does an edit.
-	edited := rs.shown > len(src) || !strings.HasPrefix(src, rs.src[:rs.shown])
 	pending := rs.revealing && rs.shown < len(rs.src) && !edited
 	rs.src = src
 	if !streaming && !pending || r.Unit == AtOnce || edited {
@@ -101,7 +100,7 @@ func (rs *revealState) step(c *ui.Context, src string, streaming bool, r *Reveal
 		}
 	}
 	if rs.shown >= target {
-		// Nothing to show until more text comes, which builds a frame.
+		// Nothing to show until more text comes.
 		rs.last = now
 		return rs.shown, false
 	}
@@ -203,12 +202,6 @@ func unitEnd(src string, i, limit int, u RevealUnit) int {
 		}
 	}
 	return -1
-}
-
-// fader returns the opacity of text at a source offset as it fades in,
-// or nil when nothing fades.
-func (rs *revealState) fader(c *ui.Context, r *Reveal) func(src int) float32 {
-	return rs.fadeAt(c.Now(), c.Preferences().ReduceMotion, r)
 }
 
 func (rs *revealState) fadeAt(now time.Time, reduceMotion bool, r *Reveal) func(src int) float32 {

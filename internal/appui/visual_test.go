@@ -13,6 +13,7 @@ import (
 	"github.com/Team-Quaver/quaver-astra/internal/conf"
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -95,18 +96,24 @@ func TestMotionProgress(t *testing.T) {
 // 3.4:1；播放条用 TextMuted，浅色下只有 4.8:1。
 func TestHeartUnlovedHasTextLevelContrast(t *testing.T) {
 	cases := []struct {
-		name string
-		dark bool
-		mode string
-		bg   func(t *ui.Theme) ui.Color
+		name         string
+		dark         bool
+		mode         string
+		lightVariant string
+		darkVariant  string
+		bg           func(t *ui.Theme) style.Color
 	}{
-		{"浅色·播放条", false, "light", func(*ui.Theme) ui.Color { return palLight.bg }},
-		{"浅色·列表悬停底", false, "light", func(t *ui.Theme) ui.Color { return t.SurfaceHover }},
-		{"深色·播放条", true, "dark", func(t *ui.Theme) ui.Color { return palDark.card }},
-		{"深色·列表悬停底", true, "dark", func(t *ui.Theme) ui.Color { return t.SurfaceHover }},
+		{"浅色·播放条", false, "light", "", "", func(*ui.Theme) style.Color { return palLight.bg }},
+		{"浅色·列表悬停底", false, "light", "", "", func(t *ui.Theme) style.Color { return t.SurfaceHover }},
+		{"深色·播放条", true, "dark", "", "", func(t *ui.Theme) style.Color { return palDark.card }},
+		{"深色·列表悬停底", true, "dark", "", "", func(t *ui.Theme) style.Color { return t.SurfaceHover }},
+		{"纯白·播放条", false, "light", lightPaletteWhite, "", func(t *ui.Theme) style.Color { return t.Background }},
+		{"纯白·列表悬停底", false, "light", lightPaletteWhite, "", func(t *ui.Theme) style.Color { return t.SurfaceHover }},
+		{"纯黑 OLED·播放条", true, "dark", "", darkPaletteOLED, func(t *ui.Theme) style.Color { return t.Background }},
+		{"纯黑 OLED·列表悬停底", true, "dark", "", darkPaletteOLED, func(t *ui.Theme) style.Color { return t.SurfaceHover }},
 	}
 	for _, tc := range cases {
-		th := themeFor(t, tc.dark, tc.mode)
+		th := themeFor(t, tc.dark, tc.mode, lightPaletteKey, tc.lightVariant, darkPaletteKey, tc.darkVariant)
 		_, col := heartStyle(false, false, th)
 		if r := contrastRatio(col, tc.bg(th)); r < 7 {
 			t.Errorf("%s：未收藏红心对比度仅 %.2f:1（要求 ≥7:1）", tc.name, r)
@@ -121,19 +128,26 @@ func TestHeartUnlovedHasTextLevelContrast(t *testing.T) {
 }
 
 // themeFor 用给定外观与 Style.Theme 跑一帧空视图，取回 buildTheme 的结果。
-func themeFor(t *testing.T, dark bool, mode string) *ui.Theme {
+// pairs 可追加配置键值（例如浅色/深色主题变体）。
+func themeFor(t *testing.T, dark bool, mode string, pairs ...string) *ui.Theme {
 	t.Helper()
 	app := &App{Conf: conf.Open(t.TempDir())}
+	app.initSignals()
 	app.Conf.Set("Style.Theme", mode)
+	for i := 0; i+1 < len(pairs); i += 2 {
+		app.Conf.Set(pairs[i], pairs[i+1])
+	}
 	var got *ui.Theme
-	tester := ui.NewTester(func(c *ui.Context) {
-		th := app.buildTheme(c)
-		c.SetTheme(th)
-		got = th
+	tester := ui.NewTester(func() {
+		// A Dynamic follows the window's theme, as View does.
+		ui.Dynamic(func() {
+			c := ui.Current()
+			th := app.buildTheme()
+			c.SetTheme(th)
+			got = th
+		})
 	}, 320, 200)
 	tester.SetDark(dark)
-	got = nil
-	tester.Frame()
 	if got == nil {
 		t.Fatal("视图没有运行")
 	}
@@ -141,7 +155,7 @@ func themeFor(t *testing.T, dark bool, mode string) *ui.Theme {
 }
 
 // contrastRatio 是 WCAG 相对亮度对比度。
-func contrastRatio(a, b ui.Color) float64 {
+func contrastRatio(a, b style.Color) float64 {
 	la, lb := relativeLuminance(a), relativeLuminance(b)
 	if la < lb {
 		la, lb = lb, la
@@ -149,7 +163,7 @@ func contrastRatio(a, b ui.Color) float64 {
 	return (la + 0.05) / (lb + 0.05)
 }
 
-func relativeLuminance(c ui.Color) float64 {
+func relativeLuminance(c style.Color) float64 {
 	ch := func(v uint8) float64 {
 		s := float64(v) / 255
 		if s <= 0.03928 {
@@ -178,19 +192,55 @@ func TestForcedLightThemeOverridesDarkDesktop(t *testing.T) {
 
 	// 强制浅色：桌面仍然报深色，画面必须是浅色。
 	app.Conf.Set("Style.Theme", "light")
+	app.invalidate()
 	tester.Frame()
 	assertWindowBg(t, tester, 850, 20, palLight.bg)
 
 	// 强制深色：桌面报浅色也得是深色。
 	tester.SetDark(false)
 	app.Conf.Set("Style.Theme", "dark")
+	app.invalidate()
 	tester.Frame()
 	assertWindowBg(t, tester, 850, 20, palDark.bg)
 }
 
+// TestThemeVariants 钉住浅色/深色主题变体和跟随系统的切换：纯白与纯黑
+// （OLED）分别作用于浅色、深色外观；桌面明暗变化时，跟随系统要自动在
+// 用户选定的两套变体之间切换。
+func TestThemeVariants(t *testing.T) {
+	app, tester := testApp(t)
+	app.Router = ui.NewRouter("/settings")
+	app.Conf.Set(lightPaletteKey, lightPaletteWhite)
+	app.Conf.Set(darkPaletteKey, darkPaletteOLED)
+
+	// 强制浅色 + 纯白：桌面报深色也用纯白。
+	tester.SetDark(true)
+	app.Conf.Set("Style.Theme", themeLight)
+	app.invalidate()
+	tester.Frame()
+	assertWindowBg(t, tester, 850, 20, palWhite.bg)
+
+	// 强制深色 + 纯黑：桌面报浅色也用纯黑。
+	tester.SetDark(false)
+	app.Conf.Set("Style.Theme", themeDark)
+	app.invalidate()
+	tester.Frame()
+	assertWindowBg(t, tester, 850, 20, palOLED.bg)
+
+	// 跟随系统：浅色桌面用纯白，深色桌面用纯黑。
+	app.Conf.Set("Style.Theme", themeSystem)
+	app.invalidate()
+	tester.Frame() // 先让视图装好明暗两套主题，再模拟桌面切换。
+	tester.SetDark(false)
+	assertWindowBg(t, tester, 850, 20, palWhite.bg)
+
+	tester.SetDark(true)
+	assertWindowBg(t, tester, 850, 20, palOLED.bg)
+}
+
 // assertWindowBg 断言某点的像素是给定的窗口底色（容许 ±2 的取整误差）。
 // 顶栏没有背景，露出来的就是窗口底色（MyGo 用 theme.Background 填窗口）。
-func assertWindowBg(t *testing.T, tester *ui.Tester, x, y int, want ui.Color) {
+func assertWindowBg(t *testing.T, tester *ui.Tester, x, y int, want style.Color) {
 	t.Helper()
 	img := tester.Image()
 	if img == nil {
@@ -308,11 +358,12 @@ func npTestAppEngine(t *testing.T, cover color.RGBA, qrc, trans string, eng play
 		Conf:          conf.Open(t.TempDir()),
 		Router:        ui.NewRouter("/settings"),
 		Covers:        covers,
-		npOpen:        true,
+		npOpen:        ui.NewSignal(true),
 		probedMid:     "m1", // 跳过封面取色：否则会异步拉图并改强调色
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	app.initSignals()
 	return app, ui.NewTester(app.View, testWinW, testWinH)
 }
 
@@ -378,9 +429,9 @@ func TestNowPlayingLyricsHaveBreathingRoom(t *testing.T) {
 		t.Errorf("首行歌词 Y=%v，应在 100~400（上下留白失效）", r.Y)
 	}
 
-	tester.Move(r.X+4, r.Y+4)
+	tester.MoveTo(ui.Point{X: r.X + 4, Y: r.Y + 4})
 	tester.Frame()
-	if got := tester.Cursor(); got != ui.CursorPointer {
+	if got := tester.Cursor(); got != style.CursorPointer {
 		t.Errorf("歌词行上的指针是 %v，期望 pointer（点击跳转提示）", got)
 	}
 }

@@ -2,7 +2,6 @@ package ui
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/binary"
 	"image"
 	"image/color"
@@ -13,11 +12,11 @@ import (
 	"testing"
 	"weak"
 
-	"golang.org/x/image/bmp"
+	"github.com/egoist/mygo/style"
 )
 
-// stripedImage returns a w×h image of vertical stripes, black and white, each
-// n pixels wide, shifted by off pixels.
+// stripedImage returns a w×h image of vertical stripes, black and white,
+// each n pixels wide, shifted by off pixels.
 func stripedImage(w, h, n, off int) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	for y := range h {
@@ -32,125 +31,8 @@ func stripedImage(w, h, n, off int) *image.RGBA {
 	return img
 }
 
-func TestBitmapShowsSmallerSmoothly(t *testing.T) {
-	// Stripes of 4 pixels, whose middles a GPU's samples, one in 8 pixels,
-	// fall on: all white.
-	bm := NewBitmap(stripedImage(512, 512, 4, 2))
-	tt := coreNewTester(func(c *context) {
-		coreImage(c, bm).Size(64, 64).Fit(FillBox)
-	}, 100, 100)
-	// Every pixel shows as many black stripes as white: gray, not stripes
-	// of its own.
-	img := tt.Image()
-	lo, hi := uint8(255), uint8(0)
-	for y := 4; y < 60; y++ {
-		for x := 4; x < 60; x++ {
-			v := img.RGBAAt(x, y).R
-			lo, hi = min(lo, v), max(hi, v)
-		}
-	}
-	if lo < 100 || hi > 160 {
-		t.Errorf("the stripes, 8 times smaller, range from %d to %d", lo, hi)
-	}
-	if len(bm.levels) != 3 {
-		t.Errorf("%d levels made", len(bm.levels))
-	}
-	// At its size, it is itself.
-	if got := bm.smaller(1); got != bm.img {
-		t.Error("a level for the bitmap at its size")
-	}
-}
-
-func TestBitmapPixelated(t *testing.T) {
-	// Stripes of one pixel, 8 times as large: a pixelated bitmap shows
-	// stripes of 8 pixels, black or white, a smooth one ramps between.
-	for _, pixelated := range []bool{false, true} {
-		bm := NewBitmap(stripedImage(4, 4, 1, 0))
-		if pixelated {
-			bm.Pixelated()
-		}
-		tt := coreNewTester(func(c *context) {
-			coreImage(c, bm).Size(32, 32).Fit(FillBox)
-		}, 40, 40)
-		img := tt.Image()
-		grays := 0
-		for x := range 32 {
-			if v := img.RGBAAt(x, 16).R; v > 10 && v < 245 {
-				grays++
-			}
-		}
-		if pixelated && grays != 0 {
-			t.Errorf("a pixelated bitmap shows %d grays between its pixels", grays)
-		}
-		if !pixelated && grays < 8 {
-			t.Errorf("a smooth bitmap shows %d grays between its pixels", grays)
-		}
-		if pixelated && (img.RGBAAt(4, 16).R != 0 || img.RGBAAt(12, 16).R != 255) {
-			t.Errorf("pixels %d and %d", img.RGBAAt(4, 16).R, img.RGBAAt(12, 16).R)
-		}
-	}
-}
-
-func TestImageRegion(t *testing.T) {
-	// A sheet of four 2×2 parts: red, green, blue and white.
-	sheet := image.NewRGBA(image.Rect(0, 0, 4, 4))
-	colors := [4]color.RGBA{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 255, 255}}
-	for y := range 4 {
-		for x := range 4 {
-			sheet.Set(x, y, colors[y/2*2+x/2])
-		}
-	}
-	// The left half of the green part red, to see it flip.
-	sheet.Set(2, 0, colors[0])
-	sheet.Set(2, 1, colors[0])
-	bm := NewBitmap(sheet).Pixelated()
-	green, white := Rect{X: 2, W: 2, H: 2}, Rect{X: 2, Y: 2, W: 2, H: 2}
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Size(80, 20).Draw(func(p *Painter, r Rect) {
-			p.ImageRegion(bm, green, Rect{X: r.X, Y: r.Y, W: 20, H: 20}, ImageOptions{})
-			p.ImageRegion(bm, green, Rect{X: r.X + 30, Y: r.Y, W: 20, H: 20}, ImageOptions{FlipX: true})
-			p.ImageRegion(bm, white, Rect{X: r.X + 60, Y: r.Y, W: 20, H: 20}, ImageOptions{Tint: RGB(255, 0, 0)})
-		})
-	}, 80, 20)
-	img := tt.Image()
-	px := func(x, y int) color.RGBA { return img.RGBAAt(x, y) }
-	for _, c := range []struct {
-		x    int
-		want color.RGBA
-	}{
-		{5, colors[0]}, {15, colors[1]}, // red then green
-		{35, colors[1]}, {45, colors[0]}, // flipped: green then red
-		{65, colors[0]}, {75, colors[0]}, // white tinted red
-	} {
-		if got := px(c.x, 10); got != c.want {
-			t.Errorf("pixel %d = %v, want %v", c.x, got, c.want)
-		}
-	}
-	// Nothing of the blue part below the green one shows at its edge.
-	if got := px(15, 19); got != colors[1] {
-		t.Errorf("the green part's bottom edge = %v", got)
-	}
-}
-
-func TestHalve(t *testing.T) {
-	// 3×3 of values 0, 40, 80 by column: an odd column counts twice.
-	img := image.NewRGBA(image.Rect(0, 0, 3, 3))
-	for y := range 3 {
-		for x := range 3 {
-			img.Set(x, y, color.RGBA{uint8(40 * x), 0, 0, 255})
-		}
-	}
-	h := halve(NewBitmap(img).img)
-	if h.W != 2 || h.H != 2 {
-		t.Fatalf("%d×%d", h.W, h.H)
-	}
-	if r0, r1 := h.Pix[0], h.Pix[4]; r0 != 20 || r1 != 80 {
-		t.Errorf("columns %d and %d", r0, r1)
-	}
-}
-
-// withOrientation returns a JPEG with an EXIF segment giving orientation
-// o, in byte order bo.
+// withOrientation returns img as a JPEG whose EXIF data says it is stored
+// turned as o says.
 func withOrientation(t *testing.T, img image.Image, o uint16, bo binary.ByteOrder) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -217,18 +99,26 @@ func TestDecodeBitmapTurnsPhotosUpright(t *testing.T) {
 	}
 }
 
-func TestDecodeBitmapOfWebPAndBMP(t *testing.T) {
-	webp, _ := base64.StdEncoding.DecodeString("UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=")
-	b, err := DecodeBitmap(webp)
-	if err != nil || b.w != 1 || b.h != 1 {
-		t.Errorf("WebP: %v", err)
+// DecodeBitmapScaled shrinks a picture to its longer side, upright first,
+// and never enlarges one.
+func TestDecodeBitmapScaled(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 64, 32))
+	for i := range img.Pix {
+		img.Pix[i] = 200
 	}
-	var buf bytes.Buffer
-	if err := bmp.Encode(&buf, stripedImage(6, 4, 1, 0)); err != nil {
+	b, err := DecodeBitmapScaled(withOrientation(t, img, 6, binary.BigEndian), 16)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if b, err = DecodeBitmap(buf.Bytes()); err != nil || b.w != 6 || b.h != 4 || b.img.Pix[4] != 255 {
-		t.Errorf("BMP: %v", err)
+	if w, h := b.Size(); w != 8 || h != 16 {
+		t.Errorf("a 64×32 photo turned right, at most 16: %d×%d, want 8×16", w, h)
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, stripedImage(6, 4, 1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := DecodeBitmapScaled(buf.Bytes(), 100); err != nil || b.w != 6 || b.h != 4 {
+		t.Errorf("a small picture, at most 100: %v", err)
 	}
 }
 
@@ -258,32 +148,26 @@ func TestDecodeImageOfBitmapsAndSVGs(t *testing.T) {
 	}
 }
 
+// TestImageSize: the size Image shows a picture at, of a bitmap, an SVG
+// and nothing.
 func TestImageSize(t *testing.T) {
-	if w, h := ImageSize(NewBitmap(image.NewRGBA(image.Rect(0, 0, 6, 4)))); w != 6 || h != 4 {
-		t.Errorf("a bitmap is %v×%v", w, h)
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, stripedImage(6, 4, 1, 0)); err != nil {
+		t.Fatal(err)
 	}
-	if w, h := ImageSize(MustParseSVG([]byte(`<svg viewBox="0 0 30 20"/>`))); w != 30 || h != 20 {
-		t.Errorf("an SVG is %v×%v", w, h)
-	}
-	if w, h := ImageSize(nil); w != 0 || h != 0 {
-		t.Errorf("nil is %v×%v", w, h)
-	}
-	if w, h := ImageSize((*Bitmap)(nil)); w != 0 || h != 0 {
-		t.Errorf("a nil bitmap is %v×%v", w, h)
-	}
-}
-
-// BenchmarkHalvePhoto halves a photo of 4000×3000 pixels, a step of
-// drawing an image smaller than it is.
-func BenchmarkHalvePhoto(b *testing.B) {
-	img := NewBitmap(image.NewRGBA(image.Rect(0, 0, 4000, 3000))).img
-	b.ResetTimer()
-	for range b.N {
-		halve(img)
+	b, _ := DecodeImage(buf.Bytes())
+	s, _ := DecodeImage([]byte(`<svg width="30" height="20"/>`))
+	var none *Bitmap
+	for _, c := range []struct {
+		src  ImageSource
+		w, h float32
+	}{{b, 6, 4}, {s, 30, 20}, {nil, 0, 0}, {none, 0, 0}} {
+		if w, h := ImageSize(c.src); w != c.w || h != c.h {
+			t.Errorf("%T: %v×%v, want %v×%v", c.src, w, h, c.w, c.h)
+		}
 	}
 }
 
-// heapInuse returns the bytes the heap has in use, after collecting.
 func heapInuse() uint64 {
 	runtime.GC()
 	var s runtime.MemStats
@@ -314,35 +198,21 @@ func cloneImage(img *image.RGBA) *image.RGBA {
 	return out
 }
 
-// TestReleasePixelsDropsThePixels checks issue #664: a bitmap whose pixels
-// a GPU renderer uploaded can drop its CPU copies, base and levels, and
-// keeps the source to re-make them from, which the CPU renderer's draw
-// brings back, and a renderer's upload drops again.
+// A bitmap whose pixels a GPU renderer uploaded can drop its CPU copy,
+// and keeps the source to make it again from, which the CPU renderer's
+// draw brings back, and a renderer's upload drops again.
 func TestReleasePixelsDropsThePixels(t *testing.T) {
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, stripedImage(2048, 2048, 64, 0)); err != nil {
-		t.Fatal(err)
-	}
-	b, err := DecodeBitmap(buf.Bytes())
-	if err != nil {
-		t.Fatal(err)
-	}
-	b.smaller(8) // levels for drawing it smaller
-	if b.img.Pix == nil || len(b.levels) != 3 {
-		t.Fatal("the bitmap has no pixels and levels to drop")
+	b := decodedStripes(t, 2048, 2048, 64, 0)
+	if b.img.Pix == nil {
+		t.Fatal("the bitmap has no pixels to drop")
 	}
 	before := heapInuse()
 	b.ReleasePixels()
 	if got := heapInuse(); got > before-12<<20 {
-		t.Fatalf("releasing the pixels of 20 MiB left %d MiB of %d in use", got>>20, before>>20)
+		t.Fatalf("releasing the pixels of 16 MiB left %d MiB of %d in use", got>>20, before>>20)
 	}
 	if b.img.Pix != nil {
-		t.Error("the base kept its pixels")
-	}
-	for i, lvl := range b.levels {
-		if lvl.Pix != nil {
-			t.Errorf("level %d kept its pixels", i)
-		}
+		t.Error("the bitmap kept its pixels")
 	}
 	if w, h := b.Size(); w != 2048 || h != 2048 {
 		t.Errorf("size %d×%d after releasing", w, h)
@@ -357,102 +227,27 @@ func TestReleasePixelsDropsThePixels(t *testing.T) {
 	runtime.KeepAlive(b)
 }
 
-// TestReleasedBitmapDrawsTheSame checks that a released bitmap still
-// draws as itself: the CPU renderer re-creates its pixels from what the
-// bitmap was made of.
+// A released bitmap still draws as itself: the CPU renderer makes its
+// pixels again from what the bitmap was made of.
 func TestReleasedBitmapDrawsTheSame(t *testing.T) {
 	bm := decodedStripes(t, 300, 200, 30, 0)
-	tt := coreNewTester(func(c *context) {
-		coreImage(c, bm).Size(150, 100).Fit(FillBox)
+	tt := NewTester(func() {
+		Image(bm).Fit(FillBox).Style(style.Width(150), style.Height(100))
 	}, 200, 150)
 	want := cloneImage(tt.Image())
 	bm.ReleasePixels()
-	// The CPU renderer redraws what changed since; a size away and back
-	// draws everything, released pixels included.
-	tt.SetSize(220, 170)
-	tt.SetSize(200, 150)
-	got := tt.Image()
-	if !bytes.Equal(want.Pix, got.Pix) {
+	tt.Frame()
+	if got := tt.Image(); !bytes.Equal(want.Pix, got.Pix) {
 		t.Fatal("a released bitmap draws other pixels")
 	}
 }
 
-// TestReleasedBitmapDrawsSmallerFromRebuiltLevels checks that a released
-// bitmap re-makes the level a smaller drawing needs from its source,
-// while the base's pixels stay dropped.
-func TestReleasedBitmapDrawsSmallerFromRebuiltLevels(t *testing.T) {
-	bm := decodedStripes(t, 512, 512, 4, 2)
-	tt := coreNewTester(func(c *context) {
-		coreImage(c, bm).Size(64, 64).Fit(FillBox)
-	}, 100, 100)
-	if len(bm.levels) != 3 {
-		t.Fatalf("%d levels made before releasing", len(bm.levels))
-	}
-	want := cloneImage(tt.Image())
-	bm.ReleasePixels()
-	// A size away and back draws everything again.
-	tt.SetSize(120, 90)
-	tt.SetSize(100, 100)
-	if got := tt.Image(); !bytes.Equal(want.Pix, got.Pix) {
-		t.Fatal("a released bitmap draws other pixels smaller")
-	}
-	if bm.img.Pix != nil {
-		t.Error("the base's pixels came back with the level")
-	}
-	if len(bm.levels) != 3 {
-		t.Errorf("%d levels after releasing", len(bm.levels))
-	}
-}
-
-func TestBitmapUpdate(t *testing.T) {
-	solid := func(w, h int, c color.RGBA) *image.RGBA {
-		img := image.NewRGBA(image.Rect(0, 0, w, h))
-		for i := 0; i < len(img.Pix); i += 4 {
-			img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = c.R, c.G, c.B, c.A
-		}
-		return img
-	}
-	red, blue := color.RGBA{255, 0, 0, 255}, color.RGBA{0, 0, 255, 255}
-	bm := NewBitmap(solid(64, 64, red))
-	tt := coreNewTester(func(c *context) {
-		coreImage(c, bm).Size(16, 16).Fit(FillBox)
-	}, 40, 40)
-	if got := tt.Image().RGBAAt(8, 8); got != red {
-		t.Fatalf("before: %v", got)
-	}
-	level := bm.smaller(4) // a level, which the new picture redoes
-	img, ver, levelVer := bm.img, bm.img.Version(), level.Version()
-	next := solid(64, 64, blue)
-	bm.Update(next)
-	// The same size keeps the image, so the GPU keeps its texture.
-	if bm.img != img || bm.img.Version() == ver || &bm.img.Pix[0] != &next.Pix[0] {
-		t.Error("an update of the same size made another image, or copied")
-	}
-	// Its levels too, made again from the new picture as they show.
-	if got := bm.smaller(4); got != level || got.Version() == levelVer || got.Pix[2] != 255 || got.Pix[0] != 0 {
-		t.Errorf("level after the update: same %v, version %d → %d, pixel %v", got == level, levelVer, got.Version(), got.Pix[:4])
-	}
-	if v := level.Version(); bm.smaller(4) != level || level.Version() != v {
-		t.Error("an unchanged picture's level was made again")
-	}
-	tt.Frame()
-	if got := tt.Image().RGBAAt(8, 8); got != blue {
-		t.Errorf("after: %v", got)
-	}
-	bm.Update(solid(32, 48, red))
-	if w, h := bm.Size(); w != 32 || h != 48 || bm.img == img {
-		t.Errorf("resized to %dx%d", w, h)
-	}
-}
-
-// TestReleasedBitmapUpdates checks that Update shows another picture in a
-// released bitmap, smaller too, from levels whose pixels it dropped, and
-// that the bitmap keeps the new picture's pixels, which nothing else
-// makes again.
+// Update shows another picture in a released bitmap, which keeps the new
+// picture's pixels: nothing else makes them again.
 func TestReleasedBitmapUpdates(t *testing.T) {
 	bm := decodedStripes(t, 512, 512, 4, 2)
-	tt := coreNewTester(func(c *context) {
-		coreImage(c, bm).Size(64, 64).Fit(FillBox)
+	tt := NewTester(func() {
+		Image(bm).Fit(FillBox).Style(style.Width(64), style.Height(64))
 	}, 100, 100)
 	bm.ReleasePixels()
 	next := stripedImage(512, 512, 4, 3)
@@ -460,8 +255,8 @@ func TestReleasedBitmapUpdates(t *testing.T) {
 	tt.Frame()
 	got := cloneImage(tt.Image())
 	ref := NewBitmap(next)
-	want := coreNewTester(func(c *context) {
-		coreImage(c, ref).Size(64, 64).Fit(FillBox)
+	want := NewTester(func() {
+		Image(ref).Fit(FillBox).Style(style.Width(64), style.Height(64))
 	}, 100, 100).Image()
 	if !bytes.Equal(want.Pix, got.Pix) {
 		t.Fatal("an updated released bitmap draws other pixels")
@@ -475,10 +270,9 @@ func TestReleasedBitmapUpdates(t *testing.T) {
 	}
 }
 
-// TestReleasePixelsKeepsWhatCannotComeBack checks that a bitmap NewBitmap
-// made of an image nothing else keeps, or of an image type of the app's,
-// which leave nothing to re-make its pixels from, and a canvas's keep
-// them.
+// A bitmap NewBitmap made of an image nothing else keeps, or of an image
+// type of the app's, has nothing to make its pixels again from, and
+// keeps them.
 func TestReleasePixelsKeepsWhatCannotComeBack(t *testing.T) {
 	src := image.NewNRGBA(image.Rect(0, 0, 8, 8))
 	gone := weak.Make(src)
@@ -498,45 +292,35 @@ func TestReleasePixelsKeepsWhatCannotComeBack(t *testing.T) {
 		t.Error("a bitmap of an image type of the app's dropped its pixels")
 	}
 	runtime.KeepAlive(own)
-	cv := NewCanvas(8, 8)
-	pix := cv.img.Pix
-	cv.Bitmap().ReleasePixels()
-	if cv.img.Restore != nil || len(cv.img.Pix) != len(pix) {
-		t.Error("a canvas's bitmap dropped its pixels")
-	}
 }
 
 // ownImage is an image of a type of the app's.
 type ownImage struct{ *image.RGBA }
 
-// TestReleasePixelsOfAConvertedBitmap checks issue #1281: a bitmap NewBitmap
-// made drops its converted pixels, base and levels, while the app keeps
-// the image it was made of, which the bitmap converts again when it
-// needs them: it draws the same, smaller too, on the CPU, and a
-// renderer's upload drops them again.
+// A bitmap NewBitmap made drops its converted pixels while the app keeps
+// the image it was made of, which the bitmap converts again when it needs
+// them: it draws the same on the CPU, and a renderer's upload drops them
+// again.
 func TestReleasePixelsOfAConvertedBitmap(t *testing.T) {
 	// An NRGBA image, which the bitmap converts into pixels of its own.
 	stripes := stripedImage(512, 512, 4, 2)
 	src := image.NewNRGBA(stripes.Rect)
 	draw.Draw(src, src.Rect, stripes, image.Point{}, draw.Src)
 	bm := NewBitmap(src)
-	tt := coreNewTester(func(c *context) {
-		coreImage(c, bm).Size(64, 64).Fit(FillBox)
-		coreImage(c, bm).Size(100, 100).Absolute().Left(100)
-	}, 200, 100)
-	if len(bm.levels) == 0 {
-		t.Fatal("no levels made")
+	view := func(bm *Bitmap) func() {
+		return func() {
+			Row().Children(func() {
+				Image(bm).Fit(FillBox).Style(style.Width(64), style.Height(64))
+				Image(bm).Style(style.Width(100), style.Height(100))
+			})
+		}
 	}
+	tt := NewTester(view(bm), 200, 100)
 	want := cloneImage(tt.Image())
 	pix := weak.Make(&bm.img.Pix[0])
 	bm.ReleasePixels()
 	if bm.img.Pix != nil {
-		t.Error("the base kept its pixels")
-	}
-	for i, lvl := range bm.levels {
-		if lvl.Pix != nil {
-			t.Errorf("level %d kept its pixels", i)
-		}
+		t.Error("the bitmap kept its pixels")
 	}
 	for range 3 {
 		runtime.GC()
@@ -544,10 +328,6 @@ func TestReleasePixelsOfAConvertedBitmap(t *testing.T) {
 	if pix.Value() != nil {
 		t.Error("the converted pixels are still in memory")
 	}
-	// A size away and back draws everything again, on the CPU, from
-	// pixels converted again.
-	tt.SetSize(220, 120)
-	tt.SetSize(200, 100)
 	if got := tt.Image(); !bytes.Equal(want.Pix, got.Pix) {
 		t.Fatal("a released converted bitmap draws other pixels")
 	}
@@ -566,11 +346,7 @@ func TestReleasePixelsOfAConvertedBitmap(t *testing.T) {
 	bm.Update(next)
 	tt.Frame()
 	got := cloneImage(tt.Image())
-	ref := NewBitmap(next)
-	if want := coreNewTester(func(c *context) {
-		coreImage(c, ref).Size(64, 64).Fit(FillBox)
-		coreImage(c, ref).Size(100, 100).Absolute().Left(100)
-	}, 200, 100).Image(); !bytes.Equal(want.Pix, got.Pix) {
+	if want := NewTester(view(NewBitmap(next)), 200, 100).Image(); !bytes.Equal(want.Pix, got.Pix) {
 		t.Fatal("an updated released bitmap draws other pixels")
 	}
 	bm.ReleasePixels() // nothing to make them from: it keeps them

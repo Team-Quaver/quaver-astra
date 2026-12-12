@@ -206,7 +206,7 @@ type MacOS struct {
 	// in place of the one rendered from icon, for an icon drawn per size.
 	Icon string `json:"icon"`
 	// MinimumSystemVersion is the oldest macOS version supported (default
-	// "12.0").
+	// "13.0", the oldest Go's programs run on).
 	MinimumSystemVersion string `json:"minimumSystemVersion"`
 	// SigningIdentity signs the app and the disk image, e.g.
 	// "Developer ID Application: Jane Doe (TEAMID)". The default "-" signs
@@ -243,6 +243,15 @@ type MacOS struct {
 	InfoPlist map[string]any `json:"infoPlist"`
 	// DMGTitle is the volume name of the disk image (default: name).
 	DMGTitle string `json:"dmgTitle"`
+	// Formats lists what mygo build packages the app in besides its
+	// bundle: "dmg", a disk image to drag it from, and "pkg", an installer
+	// package that installs it in /Applications, which the Mac App Store
+	// takes and device management services install (default: "dmg").
+	Formats []string `json:"formats"`
+	// InstallerIdentity signs the installer package: "Developer ID
+	// Installer: …" outside the Mac App Store, "3rd Party Mac Developer
+	// Installer: …" for it. Without one the package is unsigned.
+	InstallerIdentity string `json:"installerIdentity"`
 	// Notarize submits the app, then the disk image holding it, to Apple's
 	// notary service and staples the tickets to both. It needs a Developer
 	// ID signing identity.
@@ -264,6 +273,12 @@ type MacOSExtension struct {
 
 // IOS configures the iOS app (mygo build -platform ios, ios/simulator).
 type IOS struct {
+	// Identifier is the iOS app's bundle identifier, in place of the
+	// identifier (default: the identifier): for an app whose bundle
+	// identifier was settled before, as one moving to MyGo that must update
+	// the app it replaces. iOS builds and their development app
+	// ("<identifier>.dev") use it; the other platforms the identifier.
+	Identifier string `json:"identifier"`
 	// MinimumSystemVersion is the oldest iOS version supported (default
 	// "17.0").
 	MinimumSystemVersion string `json:"minimumSystemVersion"`
@@ -275,7 +290,9 @@ type IOS struct {
 	// best fits the identifier and the distribution).
 	ProvisioningProfile string `json:"provisioningProfile"`
 	// Distribution is what the build is for: "app-store" (default, and
-	// TestFlight), "ad-hoc", "development" or "enterprise".
+	// TestFlight), "ad-hoc", "development" or "enterprise"; or "unsigned",
+	// an .ipa with no signature or profile, which needs neither, signed
+	// later, as a sideloading tool signs it.
 	Distribution string `json:"distribution"`
 	// MultipleWindows lets WindowOptions.OwnScene open windows of the system's
 	// own on iPad, beside each other (default: the app has one).
@@ -297,6 +314,10 @@ type IOS struct {
 	// needs the capability Associated Domains, and each host an
 	// apple-app-site-association file.
 	AssociatedDomains []string `json:"associatedDomains"`
+	// DarkIcon and TintedIcon are optional PNGs for the iOS 18 and later
+	// Home Screen. They use icon as the default appearance.
+	DarkIcon   string `json:"darkIcon"`
+	TintedIcon string `json:"tintedIcon"`
 	// LaunchScreen is what the system shows while the app starts (default:
 	// the system background).
 	LaunchScreen *IOSLaunchScreen `json:"launchScreen"`
@@ -359,14 +380,33 @@ type Android struct {
 	// AppLinks are the hosts of the app's https deep links, verified by
 	// Android (android:autoVerify), which reach mygo.App.OnOpenURL: each
 	// serves /.well-known/assetlinks.json naming the app. "*.example.com"
-	// takes its subdomains.
+	// takes its subdomains; "example.com/s" only that path, leaving the
+	// host's other pages to the browser.
 	AppLinks []string `json:"appLinks"`
+	// CleartextLocalhost lets the app's web views and requests reach
+	// localhost, 127.0.0.1 and ::1 over plain http, which Android refuses
+	// otherwise before Android 16: for a server of the app's own on the
+	// loopback, as a sidecar's. Every other host stays https only.
+	// Development builds always have it, and the dev server's host too.
+	CleartextLocalhost bool `json:"cleartextLocalhost"`
+
+	// dev is set on development builds' configuration, which reach the dev
+	// server over plain http.
+	dev bool
 	// AdaptiveIcon is the launcher icon of Android 8.0 and later, which the
 	// launcher masks and moves. Without it, launchers show icon as it is.
 	AdaptiveIcon *AndroidAdaptiveIcon `json:"adaptiveIcon"`
 	// Splash is the color of the screen the system shows while the app
 	// starts, as "#102030" (default: the theme's).
 	Splash string `json:"splash"`
+	// SplashDark is Splash's color while the system is in dark mode
+	// (default: Splash).
+	SplashDark string `json:"splashDark"`
+	// HideSplashIcon shows the splash of Android 12 and later without the
+	// app's icon, which it has by default: its color alone, as an iOS launch
+	// screen without an image, for an app whose first screen shows its own
+	// logo.
+	HideSplashIcon bool `json:"hideSplashIcon"`
 	// ExtractNativeLibs has the installer extract the app's native
 	// libraries to nativeLibraryDir, the one place an app may exec its own
 	// files from: for an executable that ships as lib<name>.so in a native
@@ -384,6 +424,33 @@ type Android struct {
 	// it out from minSdk 24, but some phones' installers still refuse an
 	// APK without it.
 	V1Signing bool `json:"v1Signing"`
+	// LauncherAlias is the fully qualified name of the launcher's entry,
+	// for an app moving to MyGo from one whose launcher activity had
+	// another: launchers keep home-screen icons and pinned shortcuts by
+	// that name, and drop them when it vanishes. The entry is then an
+	// activity-alias of MyGoActivity under this name, and MyGoActivity
+	// itself has none, so the launcher shows one icon.
+	LauncherAlias string `json:"launcherAlias"`
+	// TVBanner puts the app on Android TV's launcher: the banner it shows
+	// there, a 320x180dp PNG or vector drawable (.xml). The manifest then
+	// declares LEANBACK_LAUNCHER, and leanback and a touchscreen as not
+	// required, so TVs install it from a store too; phones are unchanged.
+	TVBanner string `json:"tvBanner"`
+	// Gradle configures the Gradle Wrapper the build runs, which downloads
+	// Gradle itself on its first build.
+	Gradle AndroidGradle `json:"gradle"`
+}
+
+// AndroidGradle configures the Gradle Wrapper.
+type AndroidGradle struct {
+	// Mirror is the URL of a directory serving Gradle's distributions as
+	// https://services.gradle.org/distributions does, such as a regional
+	// mirror's or a repository manager's: the wrapper downloads the
+	// version MyGo builds with, gradle-<version>-bin.zip, from there.
+	Mirror string `json:"mirror"`
+	// NetworkTimeout is how long the wrapper waits on that download, in
+	// milliseconds (default 10000).
+	NetworkTimeout int `json:"networkTimeout"`
 }
 
 // AndroidAdaptiveIcon is an icon of two layers.
@@ -468,14 +535,30 @@ func (c *Config) setVersion(v string) error {
 		prefix = c.Updates.TagPrefix
 	}
 	v = strings.TrimPrefix(v, prefix)
-	if v == "" || strings.ContainsFunc(v, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) || r == '/' || r == '\\' }) {
+	if v == "" || versionBad(v) {
 		return fmt.Errorf("-version %q is not a version", v)
 	}
 	c.Version = v
 	return c.validate()
 }
 
+// minMacOS is the oldest macOS Go's programs run on: Go 1.27's linker marks
+// them for macOS 13 and later, which older systems refuse to launch.
+const minMacOS = "13.0"
+
+// versionBad reports whether v cannot be a version: it holds a path
+// separator, whitespace or a control character. Versions name files
+// (delta archives), so a separator in one is a traversal.
+func versionBad(v string) bool {
+	return strings.ContainsFunc(v, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || r == '/' || r == '\\'
+	})
+}
+
 func (c *Config) validate() error {
+	if v := c.MacOS.MinimumSystemVersion; v != "" && olderMacOS(v, minMacOS) {
+		return fmt.Errorf("macos.minimumSystemVersion: %s is older than macOS %s, the oldest the app's Go program runs on", v, minMacOS)
+	}
 	if n := c.MacOS.Notarize; n != nil && n.KeychainProfile == "" {
 		return errors.New("macos.notarize needs a keychainProfile (see xcrun notarytool store-credentials)")
 	}
@@ -529,6 +612,16 @@ func (c *Config) validate() error {
 			return fmt.Errorf("windows.installDirName %q is the name of the app's folder, which %w", n, err)
 		}
 	}
+	if id := c.Windows.PackageIdentity; id != nil {
+		if strings.TrimSpace(id.Name) == "" || strings.TrimSpace(id.Publisher) == "" || strings.TrimSpace(id.ApplicationID) == "" {
+			return errors.New("windows.packageIdentity needs name, publisher and applicationId")
+		}
+		for _, v := range []string{id.Name, id.Publisher, id.ApplicationID} {
+			if strings.ContainsFunc(v, unicode.IsControl) {
+				return fmt.Errorf("windows.packageIdentity %q cannot hold control characters", v)
+			}
+		}
+	}
 	if c.Slug != "" && !slugRe.MatchString(c.Slug) {
 		return fmt.Errorf("slug %q is not a slug (lower-case letters and digits, with single hyphens between them)", c.Slug)
 	}
@@ -538,6 +631,11 @@ func (c *Config) validate() error {
 		}
 		if slices.Contains(c.Linux.Command[:i], cmd) {
 			return fmt.Errorf("linux.command names %q twice", cmd)
+		}
+	}
+	for _, f := range c.MacOS.Formats {
+		if !slices.Contains(macOSFormats, f) {
+			return fmt.Errorf("macos.formats %q is not a macOS package format, which are %s", f, strings.Join(macOSFormats, ", "))
 		}
 	}
 	for _, f := range c.Linux.Formats {
@@ -587,6 +685,9 @@ func (c *Config) validate() error {
 // validateMobile checks the sections of phones, which say what the stores
 // and the systems would refuse only much later.
 func (c *Config) validateMobile() error {
+	if c.Icon == "" && (c.IOS.DarkIcon != "" || c.IOS.TintedIcon != "") {
+		return errors.New("ios.darkIcon and ios.tintedIcon need a default icon (icon or resources/icon.png)")
+	}
 	for _, d := range c.IOS.AssociatedDomains {
 		// A value with a service keeps it; its host may name a mode, as
 		// applinks:example.com?mode=developer.
@@ -624,9 +725,10 @@ func (c *Config) validateMobile() error {
 		}
 		names[name] = true
 	}
-	for _, h := range c.Android.AppLinks {
-		if !hostRe.MatchString(h) {
-			return fmt.Errorf("android.appLinks: %q is not a host, as example.com or *.example.com, without https://", h)
+	for _, l := range c.Android.AppLinks {
+		h, path, ok := strings.Cut(l, "/")
+		if !hostRe.MatchString(h) || ok && !appLinkPathRe.MatchString(path) {
+			return fmt.Errorf("android.appLinks: %q is not a host, as example.com or *.example.com, or a host and a path, as example.com/s, without https://", l)
 		}
 	}
 	if a := c.Android.AdaptiveIcon; a != nil {
@@ -637,18 +739,46 @@ func (c *Config) validateMobile() error {
 			return fmt.Errorf("android.adaptiveIcon.background: %w", err)
 		}
 	}
+	if id := c.IOS.Identifier; id != "" && !bundleIDRe.MatchString(id) {
+		return fmt.Errorf("ios.identifier: %q is not a bundle identifier, as com.example.app (two or more names of letters, digits and -)", id)
+	}
 	if id := c.Android.Identifier; id != "" && !packageRe.MatchString(id) {
 		return fmt.Errorf("android.identifier: %q is not a package, as com.example.app (two or more names of letters, digits and _, each starting with a letter)", id)
+	}
+	if a := c.Android.LauncherAlias; a != "" && !packageRe.MatchString(a) {
+		return fmt.Errorf("android.launcherAlias: %q is not a fully qualified class name, as com.example.app.MainActivity", a)
+	}
+	if b := c.Android.TVBanner; b != "" {
+		if ext := strings.ToLower(filepath.Ext(b)); ext != ".png" && ext != ".xml" {
+			return fmt.Errorf("android.tvBanner: %q is not a PNG or a vector drawable (.xml)", b)
+		}
 	}
 	if c.Android.Splash != "" {
 		if _, err := parseHexColor(c.Android.Splash); err != nil {
 			return fmt.Errorf("android.splash: %w", err)
 		}
 	}
+	if c.Android.SplashDark != "" {
+		if c.Android.Splash == "" {
+			return errors.New("android.splashDark needs android.splash")
+		}
+		if _, err := parseHexColor(c.Android.SplashDark); err != nil {
+			return fmt.Errorf("android.splashDark: %w", err)
+		}
+	}
 	for _, a := range c.Android.ABIs {
 		if androidABI(a) == "" {
 			return fmt.Errorf("android.abis: %q is not an ABI, as arm64, arm or amd64", a)
 		}
+	}
+	if m := c.Android.Gradle.Mirror; m != "" {
+		u, err := url.Parse(m)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http" && u.Scheme != "file") || strings.ContainsAny(m, "\r\n") {
+			return fmt.Errorf("android.gradle.mirror: %q is not an https, http or file URL", m)
+		}
+	}
+	if c.Android.Gradle.NetworkTimeout < 0 {
+		return fmt.Errorf("android.gradle.networkTimeout: %d is negative", c.Android.Gradle.NetworkTimeout)
 	}
 	return nil
 }
@@ -681,6 +811,11 @@ var (
 	extRe    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_+-]*$`)
 	// packageRe matches an Android package, as Android's build takes it.
 	packageRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$`)
+	// appLinkPathRe matches the path of an app link after its host's
+	// slash, as s or open/app.
+	appLinkPathRe = regexp.MustCompile(`^[a-zA-Z0-9._~-]+(/[a-zA-Z0-9._~-]+)*$`)
+	// bundleIDRe matches a bundle identifier, as App Store Connect takes it.
+	bundleIDRe = regexp.MustCompile(`^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$`)
 )
 
 // forAndroid is the configuration of the Android app: its identifier is
@@ -691,6 +826,17 @@ func (c *Config) forAndroid() *Config {
 	}
 	d := *c
 	d.Identifier = c.Android.Identifier
+	return &d
+}
+
+// forIOS is the configuration of the iOS app: its identifier is
+// ios.identifier, when it is set.
+func (c *Config) forIOS() *Config {
+	if c.IOS.Identifier == "" {
+		return c
+	}
+	d := *c
+	d.Identifier = c.IOS.Identifier
 	return &d
 }
 
@@ -718,7 +864,7 @@ func (c *Config) applyDefaults() {
 		c.Icon = filepath.Join(resourcesDir, "icon.png")
 	}
 	if c.MacOS.MinimumSystemVersion == "" {
-		c.MacOS.MinimumSystemVersion = "12.0"
+		c.MacOS.MinimumSystemVersion = minMacOS
 	}
 	if c.MacOS.SigningIdentity == "" {
 		c.MacOS.SigningIdentity = "-"
@@ -916,4 +1062,23 @@ func (c *Config) devIcon() string {
 		return ""
 	}
 	return dev
+}
+
+// olderMacOS reports whether the macOS version a, as "12.0" or "13", is
+// older than b.
+func olderMacOS(a, b string) bool {
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	for i := range max(len(as), len(bs)) {
+		var x, y int
+		if i < len(as) {
+			x, _ = strconv.Atoi(as[i])
+		}
+		if i < len(bs) {
+			y, _ = strconv.Atoi(bs[i])
+		}
+		if x != y {
+			return x < y
+		}
+	}
+	return false
 }

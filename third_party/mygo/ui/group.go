@@ -1,12 +1,6 @@
 package ui
 
-import (
-	"image"
-	"sync"
-	"sync/atomic"
-
-	"github.com/egoist/mygo/internal/scene"
-)
+import "github.com/egoist/mygo/internal/scene"
 
 // Opacity fades an element and what is inside it as one group, as CSS's
 // opacity does (CSS Color 4, Compositing and Blending's group opacity):
@@ -15,219 +9,163 @@ import (
 // background, show as one, not each through the others. A layer costs a
 // pass of the GPU, so an element paints flat, each thing faded on its
 // own, where that looks the same: where nothing it paints overlaps. It
-// paints flat first, and into its layer at once when what it painted
-// overlaps, as from then on while it does, so that the frames before
-// change what it costs, never what shows.
+// paints into its layer first, as what a faded element holds mostly
+// overlaps (a background under its content), and when nothing in the
+// layer does, flat in the same frame, and from then on; painted flat, it
+// checks what it painted, and paints into the layer at once when some of
+// it overlaps. What shows thus depends on what it paints alone, never on
+// the frames before (a layer and flat ops round apart by a level), and a
+// subtree paints twice in a frame only as it comes to overlap or stops.
 
-// groupFunctions are the Painter's group functions, once a view fades an
-// element (Opacity, Transition, AnimatePose: linkGroups), so that apps
-// that fade none do not link them.
-type groupFunctions struct {
-	paint func(p *Painter, e *node) (groupMark, bool)
-	flat  func(p *Painter, e *node, m groupMark)
-}
-
-var (
-	groupFuncs     atomic.Pointer[groupFunctions]
-	linkGroupsOnce sync.Once
-)
-
-// linkGroups has elements faded below full opacity paint as groups.
-func linkGroups() {
-	linkGroupsOnce.Do(func() {
-		groupFuncs.Store(&groupFunctions{
-			paint: (*Painter).paintGroup,
-			flat:  (*Painter).checkFlat,
-		})
-	})
-}
-
-// fade returns how opaque the element is, with what is inside it: its
-// opacity (Opacity, and its transitions'), times what its pose's Fade
-// leaves.
-func (e *node) fade() float32 {
-	a := float32(1)
-	if e.opacitySet {
-		a = e.opacity
-	}
-	if e.poseFade > 0 {
-		a *= 1 - e.poseFade
-	}
-	return a
-}
-
-// groupMark is how much of the scene a group painted flat had when it
-// began, to take back what it painted when that overlaps (checkFlat).
+// groupMark is how much of the scene there was as an element faded as a
+// group began to paint, to take back what it painted.
 type groupMark struct {
-	ops, glyphs, stops, effects, words, wide, canvases, drawn int
+	ops, glyphs, stops, effects, words, wide int
+	canvases, topCanvases                    int
 }
 
-// paintGroup paints e, faded with what is inside it, into its state's
-// canvas when what it painted the last time overlapped, draws the canvas
-// at its fade and reports false. Otherwise, or when nothing it paints
-// overlaps now, it returns where the scene is and true, for e to paint
-// flat, each thing faded on its own, which checkFlat then checks.
-func (p *Painter) paintGroup(e *node) (groupMark, bool) {
-	if e.st.grouped && p.groupLayer(e, nil) {
-		return groupMark{}, false
+// groupMark returns where the scene is.
+func (p *Painter) groupMark() groupMark {
+	s, top := p.s, p.topScene()
+	return groupMark{
+		ops:         len(s.Ops),
+		glyphs:      len(s.Glyphs),
+		stops:       len(s.Stops),
+		effects:     len(s.Effects),
+		words:       len(s.Words),
+		wide:        len(s.Wide),
+		canvases:    len(s.Canvases),
+		topCanvases: len(top.Canvases),
 	}
-	s, top := p.s, &p.rt.scene
-	return groupMark{len(s.Ops), len(s.Glyphs), len(s.Stops), len(s.Effects), len(s.Words), len(s.Wide), len(top.Canvases), len(p.rt.drawn)}, true
 }
 
-// checkFlat checks what e, a group, painted flat since m: when some of it
-// overlaps, it paints e into its layer and takes back what it painted
-// flat, and paints e so from the next frame on. What shows thus depends
-// on what e paints alone, not on the frames before.
-func (p *Painter) checkFlat(e *node, m groupMark) {
-	s, st := p.s, e.st
+// topScene returns the frame's top scene, where Canvas.Draw appends canvases.
+func (p *Painter) topScene() *scene.Scene {
+	if p.e.painter.s != nil {
+		return p.e.painter.s
+	}
+	return p.s
+}
+
+// paintGroup paints id at (x, y), faded with what is inside it, as a
+// group, and reports whether it painted it: through its layer
+// (nodeExt.fading), unless that is too large, holds a web view or an
+// effect reading its backdrop, which no layer shows, or holds nothing
+// overlapping, which shows flat; or, unless false, flat, when what it
+// painted the last time did not overlap, which it then checks
+// (checkGroup).
+func (p *Painter) paintGroup(id nodeID, x, y float32) bool {
+	xe := p.e.x(id)
+	st := xe.fading
+	if st == nil {
+		st = &effectState{group: true}
+		xe.fading = st
+	}
+	st = p.copyLayer(st)
+	if st.apart {
+		// Flat, what is inside it anew, the layer let go of.
+		p.flatten(id, st)
+		return false
+	}
+	m := p.groupMark()
+	if !p.paintLayer(id, st, x, y) {
+		if p.copying {
+			p.flatten(id, st)
+		} else {
+			p.dropGroup(id, xe)
+		}
+		return false
+	}
+	sc := st.img.Scene
+	over, flat := overlapping(sc, sc.Ops, scene.Rect{W: float32(st.bmp.w), H: float32(st.bmp.h)})
+	if flat || !over {
+		// What shows through the layer shows only flat; and apart, it
+		// paints flat now, as it shows faded each on its own.
+		p.takeBack(m, p.groupMark())
+		st.apart = true
+		p.flatten(id, st)
+		return false
+	}
+	return true
+}
+
+// flatten has id, which painted into st, its layer, paint flat: what is
+// inside it paints anew, rather than copy what it painted into the layer,
+// whose texture it lets go of.
+func (p *Painter) flatten(id nodeID, st *effectState) {
+	if st.drawn {
+		st.drawn = false
+		p.e.forgetPaint(id)
+	}
+	st.img, st.bmp = nil, nil
+}
+
+// letGoOfLayers has the layers of x's node, which leaves, transient: its
+// group's (a page fading out as it leaves) and its Cache's or effect's.
+// The renderers then free their textures once frames stop showing them,
+// rather than once Go collects them, which its small heap may put off
+// for minutes while each holds a texture as large as the element.
+func letGoOfLayers(x *nodeExt) {
+	if x.fading != nil && x.fading.img != nil {
+		x.fading.img.Transient = true
+	}
+	if x.fx != nil && layerLetGo != nil {
+		layerLetGo(x.fx)
+	}
+}
+
+// dropGroup lets go of id's layer as a group, as it paints opaque or in
+// a layer of another kind.
+func (p *Painter) dropGroup(id nodeID, xe *nodeExt) {
+	p.flatten(id, xe.fading)
+	xe.fading = nil
+}
+
+// checkGroup checks what id, faded with what is inside it and painted
+// flat at (x, y) since m, painted: when some of it overlaps, it paints id
+// into its layer in place of it, and so from the next frame on.
+func (p *Painter) checkGroup(id nodeID, x, y float32, m groupMark) {
+	s := p.s
 	c, sc := p.clip, p.scale
-	over, flat := overlapping(s, s.Ops[m.ops:], scene.Rect{X: c.X * sc, Y: c.Y * sc, W: c.W * sc, H: c.H * sc})
-	if !over || flat {
-		st.grouped = false
-		e.dropGroupLayer()
+	if over, flat := overlapping(s, s.Ops[m.ops:], scene.Rect{X: c.X * sc, Y: c.Y * sc, W: c.W * sc, H: c.H * sc}); !over || flat {
 		return
 	}
-	// The subtree's Draw callbacks paint again, into the layer.
-	st.grouped = p.groupLayer(e, &m)
+	st := p.copyLayer(p.e.x(id).fading)
+	end := p.groupMark()
+	if !p.paintLayer(id, st, x, y) {
+		return // too large for a layer: as it is
+	}
+	st.apart = false
+	// The layer's op, drawn in place of what it painted flat.
+	op := s.Ops[end.ops]
+	p.takeBack(m, end)
+	s.Ops = append(s.Ops, op)
 }
 
-// takeBack takes what was painted since m out of the scene, but for the
-// canvases drawn since end of them, those of a layer painted after.
-func (p *Painter) takeBack(m *groupMark, end int) {
-	s, top, rt := p.s, &p.rt.scene, p.rt
-	// What is taken back keeps no image alive, as Scene.Reset clears it.
+// takeBack takes what was painted from m up to end out of the scene,
+// keeping canvases appended after end (as checkGroup's layer).
+func (p *Painter) takeBack(m, end groupMark) {
+	s := p.s
+	// What is taken back keeps no image or canvas alive.
 	clear(s.Ops[m.ops:])
 	clear(s.Effects[m.effects:])
 	s.Ops, s.Glyphs, s.Stops = s.Ops[:m.ops], s.Glyphs[:m.glyphs], s.Stops[:m.stops]
 	s.Effects, s.Words, s.Wide = s.Effects[:m.effects], s.Words[:m.words], s.Wide[:m.wide]
-	top.Canvases = append(top.Canvases[:m.canvases], top.Canvases[end:]...)
-	rt.drawn = rt.drawn[:m.drawn]
+	s.Canvases = dropCanvases(s.Canvases, m.canvases, end.canvases)
+	if top := p.topScene(); top != s {
+		top.Canvases = dropCanvases(top.Canvases, m.topCanvases, end.topCanvases)
+	}
 }
 
-// everywhere is an area holding all a window paints, and more.
-var everywhere = Rect{X: -1 << 24, Y: -1 << 24, W: 1 << 25, H: 1 << 25}
-
-// clipIn returns what shows of p's clip in e's own space: everywhere
-// where e's transform, turning in 3D or flattening, tells no area.
-func (p *Painter) clipIn(e *node) Rect {
-	w := e.world
-	if !w.Set {
-		return p.clip
+// dropCanvases removes cs[from:to], keeping entries after to, and clears the
+// vacated tail so discarded canvases are not kept alive.
+func dropCanvases(cs []*scene.Image, from, to int) []*scene.Image {
+	if from >= to {
+		return cs
 	}
-	inv, ok := w.Inverse()
-	if !ok || w.Perspective() {
-		return everywhere
-	}
-	return transformRect(inv, p.clip)
-}
-
-// inkArea returns from, holding what e painted into its layer in the
-// frame before (keepInk).
-func (p *Painter) inkArea(e *node, from Rect) Rect {
-	st := e.st
-	if st.inkFrame == p.rt.frame {
-		return inkUnion(from, st.lastInk)
-	}
-	return inkUnion(from, st.ink)
-}
-
-// keepInk returns what the scene of e's layer, drawn from x0, y0 of its
-// pixels, s a DIP, paints, in e's own space, and keeps it for the layers
-// of the next frames (inkArea). A layer is as large as what its content paints
-// rather than as their boxes: a blur, a shadow or a text's shadow inside
-// it reaching out of them shows whole.
-func (p *Painter) keepInk(e *node, cv *Canvas, x0, y0, s float32) Rect {
-	var r Rect
-	if b := inkBounds(cv.img.Scene); !b.Empty() {
-		r = Rect{(b.X + x0) / s, (b.Y + y0) / s, b.W / s, b.H / s}
-	}
-	st := e.st
-	if st.inkFrame != p.rt.frame {
-		st.lastInk, st.inkFrame = st.ink, p.rt.frame
-	}
-	st.ink = r
-	return r
-}
-
-// layerHolds reports whether the w×h pixels from x0, y0, scale pixels a DIP,
-// hold r, an area in DIPs, within half a pixel.
-func layerHolds(x0, y0 float32, w, h int, scale float32, r Rect) bool {
-	if r.W <= 0 || r.H <= 0 {
-		return true
-	}
-	e := 0.5 / scale
-	return r.X >= x0/scale-e && r.Y >= y0/scale-e &&
-		r.X+r.W <= (x0+float32(w))/scale+e && r.Y+r.H <= (y0+float32(h))/scale+e
-}
-
-// inkUnion returns the area holding a and b, either of which may be empty.
-func inkUnion(a, b Rect) Rect {
-	switch {
-	case b.W <= 0 || b.H <= 0:
-		return a
-	case a.W <= 0 || a.H <= 0:
-		return b
-	}
-	return union(a, b)
-}
-
-// groupLayer paints e into its state's canvas, kept as Cache's while what
-// it holds is the same, and the canvas at e's fade, in place of what e
-// painted flat since flat, unless nil. Unless nothing in it overlaps, or a
-// web view or a backdrop shows through what e paints, which no layer
-// shows: then it reports false, and paints nothing more, for e to paint
-// flat, or keep what it painted so.
-func (p *Painter) groupLayer(e *node, flat *groupMark) bool {
-	// What e and those inside it paint, as Cache keeps it, and as far as
-	// they painted the last time (inkArea), within what shows of the clip.
-	view := p.clipIn(e)
-	from := intersect(p.inkArea(e, keptLayer{}.area(e)), view)
-	end := len(p.rt.scene.Canvases)
-	if from.W <= 0 || from.H <= 0 {
-		if flat != nil {
-			p.takeBack(flat, end)
-		}
-		return true // nothing of it shows
-	}
-	// At the scale its transform shows it at, as Cache's.
-	q, still := p.layerScale(e, from)
-	s := p.scale * q
-	var cv *Canvas
-	var x0, y0 float32
-	var w, h int
-	for again := false; ; again = true {
-		if cv, x0, y0, w, h = p.layer(e, from, s); cv == nil {
-			return false
-		}
-		// Drawn again only when what it holds changed, as Cache's, so
-		// that a group faded still, or fading, costs the GPU one image.
-		keptLayer{}.draw(cv, p, s, w, h, layerPaint(e, -x0/s, -y0/s, p.lifting, view))
-		// What it painted beyond the layer, as a blur inside it, which the
-		// layer cut: drawn again, holding it.
-		more := intersect(inkUnion(from, p.keepInk(e, cv, x0, y0, s)), view)
-		if again || layerHolds(x0, y0, w, h, s, more) {
-			break
-		}
-		from = more
-	}
-	sc := cv.img.Scene
-	if over, keep := overlapping(sc, sc.Ops, scene.Rect{W: float32(w), H: float32(h)}); !over || keep {
-		return false
-	}
-	if flat != nil {
-		p.takeBack(flat, end)
-	}
-	p.layerOp(cv, x0, y0, w, h, p.opacity*e.fade(), 0, q, still)
-	return true
-}
-
-// dropGroupLayer lets go of the layer e painted into as a group, painting
-// flat or opaque now, unless its effect, blur or Cache paints into it.
-func (e *node) dropGroupLayer() {
-	if e.effect == nil && e.blur <= 0 && e.cache == nil {
-		e.st.effectLayer = nil
-	}
+	n := copy(cs[from:], cs[to:])
+	clear(cs[from+n:])
+	return cs[:from+n]
 }
 
 // groupOps is how many operations painting something overlapping checks
@@ -235,11 +173,10 @@ func (e *node) dropGroupLayer() {
 const groupOps = 32
 
 // overlapping reports whether two of ops, of s, paint over one another
-// within clip and the clips they push, as far as their bounds tell, or more
-// than groupOps paint there; and flat, whether one is a hole (a web
+// within clip and the clips they push, as far as their bounds tell, or
+// more than groupOps paint there; and flat, whether one is a hole (a web
 // view's) or an effect reading its backdrop, which would not show through
-// a layer. Within the clips, what painting skips out of them (paintable)
-// counts for nothing either way.
+// a layer.
 func overlapping(s *scene.Scene, ops []scene.Op, clip scene.Rect) (over, flat bool) {
 	var boxes [groupOps]scene.Rect
 	n := 0
@@ -268,11 +205,10 @@ func overlapping(s *scene.Scene, ops []scene.Op, clip scene.Rect) (over, flat bo
 	return over, flat
 }
 
-// eachPainted calls fn with the box each op of ops, of s, paints in, as far
-// as its bounds tell, within clip and the clips the ops push, until fn
-// returns false: empty for what painting skips out of them (paintable),
-// and with hole for a hole (a web view's) or an effect reading its
-// backdrop, which would not show through a layer.
+// eachPainted calls fn with the box each op of ops, of s, paints in, as
+// far as its bounds tell, within clip and the clips the ops push, until fn
+// returns false; and with hole for a hole (a web view's) or an effect
+// reading its backdrop, which would not show through a layer.
 func eachPainted(s *scene.Scene, ops []scene.Op, clip scene.Rect, fn func(b scene.Rect, hole bool) bool) {
 	var clips [8]scene.Rect
 	depth := 0
@@ -319,32 +255,8 @@ func eachPainted(s *scene.Scene, ops []scene.Op, clip scene.Rect, fn func(b scen
 	}
 }
 
-// inkBounds returns what the ops of s, a layer's scene, paint, within the
-// clips they push but for the layer's own edge (Scene.Drawn), which what
-// they paint may cross: as large as the layer has to be (keepInk).
-func inkBounds(s *scene.Scene) scene.Rect {
-	ops := s.Ops
-	if s.Drawn != (image.Point{}) && len(ops) > 0 && ops[0].Kind == scene.OpPushClip {
-		ops = ops[1:] // its pop, unmatched, pops nothing
-	}
-	var ink scene.Rect
-	all := scene.Rect{X: everywhere.X, Y: everywhere.Y, W: everywhere.W, H: everywhere.H}
-	eachPainted(s, ops, all, func(b scene.Rect, _ bool) bool {
-		switch {
-		case b.Empty():
-		case ink.Empty():
-			ink = b
-		default:
-			x0, y0 := min(ink.X, b.X), min(ink.Y, b.Y)
-			ink = scene.Rect{X: x0, Y: y0, W: max(ink.X+ink.W, b.X+b.W) - x0, H: max(ink.Y+ink.H, b.Y+b.H) - y0}
-		}
-		return true
-	})
-	return ink
-}
-
-// glyphBounds returns the box the glyphs of op cover, as the renderers draw
-// them, in the scene's pixels.
+// glyphBounds returns the box the glyphs of op cover, as the renderers
+// draw them, in the scene's pixels.
 func glyphBounds(s *scene.Scene, op *scene.Op) scene.Rect {
 	var b scene.Rect
 	if op.Start < 0 || op.End > int32(len(s.Glyphs)) {

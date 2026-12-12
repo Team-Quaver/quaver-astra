@@ -20,30 +20,35 @@ var shapeInputRegion func(w *window, win ptr)
 func (w *window) SetInputRegion(region []platform.Rect) {
 	shapeInputRegion = (*window).shapeInputRegion
 	w.inputRegion = region
-	w.applyInputShape(true)
+	w.applyInputShape()
 }
 
-// shapeInputRegion gives the window's GdkWindow win the input shape of
-// its region, where the content is in it.
-func (w *window) shapeInputRegion(win ptr) {
+// shapeInputRegion gives the window's GdkSurface surface the input region
+// of its rectangles, where the content is in it.
+func (w *window) shapeInputRegion(surface ptr) {
+	x, y := w.contentInSurface()
 	region := cairoRegionCreateRectangle(&gdkRectangle{})
 	for _, r := range w.inputRegion {
-		cairoRegionUnionRectangle(region, &gdkRectangle{X: int32(r.X), Y: int32(r.Y), Width: int32(r.Width), Height: int32(r.Height)})
+		cairoRegionUnionRectangle(region, &gdkRectangle{X: x + int32(r.X), Y: y + int32(r.Y), Width: int32(r.Width), Height: int32(r.Height)})
 	}
-	x, y := w.contentInWindow()
-	gdkWindowInputShapeCombineRegion(win, region, x, y)
+	gdkSurfaceSetInputRegion(surface, region)
 	cairoRegionDestroy(region)
 }
 
-// contentInWindow returns where the content is in the window's
-// GdkWindow, which holds the menu bar, and the shadow GTK draws around a
-// window it decorates itself, as flyouts are placed from it.
-func (w *window) contentInWindow() (x, y int32) {
-	loadFlyouts() // binds gtk_widget_translate_coordinates
-	if c := w.contentWidget(); c == 0 || !gtkWidgetTranslateCoordinates(c, w.win, 0, 0, &x, &y) {
-		x, y = 0, w.contentInsets().top
+// contentInSurface returns where the content is in the window's
+// GdkSurface, which holds the menu bar, and the shadow GTK draws around a
+// window it decorates itself.
+func (w *window) contentInSurface() (x, y int32) {
+	n := gtkWidgetGetNative(w.win)
+	c := w.contentWidget()
+	if n == 0 || c == 0 {
+		return 0, w.contentInsets().top
 	}
-	var alloc gdkRectangle
-	gtkWidgetGetAllocation(w.win, &alloc)
-	return x + alloc.X, y + alloc.Y
+	var tx, ty float64
+	gtkNativeGetSurfaceTransform(n, &tx, &ty)
+	var p graphenePoint
+	if !gtkWidgetComputePoint(c, n, &graphenePoint{}, &p) {
+		return int32(tx), int32(ty) + w.contentInsets().top
+	}
+	return int32(float64(p.X) + tx), int32(float64(p.Y) + ty)
 }

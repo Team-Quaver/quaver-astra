@@ -1,82 +1,69 @@
 package ui
 
 import (
-	"fmt"
-	"strings"
-
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/style"
 )
 
-// Color is a color with straight (not premultiplied) alpha. R, G, B and A are
-// its sRGB value. A Color from [Oklch] may lie outside the sRGB gamut and
-// then also holds the wide color, which a window that draws a wide gamut
-// (on a Mac whose screen shows one) shows in place of R, G and B; every
-// other one shows them, the nearest sRGB color, found as CSS Color 4 does.
-// Set R, G or B of such a color and the wide color is stale: make a new one
-// instead.
-type Color struct {
-	R, G, B, A uint8
-	wide       wideRGB
+// Resolve returns c as the theme shows it: a color of style.Palette, or one
+// of style.LightDark, as t's, and any other color as it is. For drawing
+// that takes colors whole, as a bitmap tinted in the text's color.
+func (t *Theme) Resolve(c style.Color) style.Color { return t.resolve(c, 0) }
+
+// shown is Resolve inline for colors the theme does not decide, as most
+// are, for what every box paints: a Color goes to a call through memory.
+func (t *Theme) shown(c style.Color) style.Color {
+	if !c.Themed() {
+		return c
+	}
+	return t.resolve(c, 0)
 }
 
-// Transparent is the color of nothing.
-var Transparent = Color{}
-
-// RGB returns an opaque color.
-func RGB(r, g, b uint8) Color { return Color{R: r, G: g, B: b, A: 255} }
-
-// RGBA returns a color with alpha between 0 and 1.
-func RGBA(r, g, b uint8, alpha float32) Color { return Color{R: r, G: g, B: b, A: alphaByte(alpha)} }
-
-// Hex parses "#rgb", "#rgba", "#rrggbb" or "#rrggbbaa". It panics on other
-// input, which is a mistake in the program.
-func Hex(s string) Color {
-	c, err := parseHex(s)
-	if err != nil {
-		panic(err)
+// resolve is Resolve, depth deep in colors of the theme naming others,
+// as a Surface set to a LightDark pair or to Palette.Background: a
+// cycle of them (Surface set to Palette.Surface) is the zero color.
+func (t *Theme) resolve(c style.Color, depth int) style.Color {
+	var r style.Color
+	if tok := c.Token(); tok != 0 {
+		r = t.token(tok)
+	} else if light, dark, ok := c.Pair(); ok {
+		r = light
+		if t.Dark {
+			r = dark
+		}
+	} else {
+		return c
 	}
-	return c
+	if themed(r) {
+		if depth == 8 {
+			return style.Color{}
+		}
+		r = t.resolve(r, depth+1)
+	}
+	if c.A != 255 {
+		r.A = alphaByte(float32(r.A) / 255 * float32(c.A) / 255)
+	}
+	return r
 }
 
-func parseHex(s string) (Color, error) {
-	h := strings.TrimPrefix(strings.TrimSpace(s), "#")
-	var v [8]uint8
-	for i := 0; i < len(h) && i < len(v); i++ {
-		d, ok := hexDigit(h[i])
-		if !ok {
-			return Color{}, fmt.Errorf("ui: invalid color %q", s)
-		}
-		v[i] = d
+// themed reports whether c follows the theme: a color of style.Palette or
+// of style.LightDark.
+func themed(c style.Color) bool {
+	if c.Token() != 0 {
+		return true
 	}
-	switch len(h) {
-	case 3, 4:
-		// #rgb and #rgba double each digit.
-		a := uint8(15)
-		if len(h) == 4 {
-			a = v[3]
-		}
-		return Color{R: v[0] * 17, G: v[1] * 17, B: v[2] * 17, A: a * 17}, nil
-	case 6, 8:
-		a := uint8(255)
-		if len(h) == 8 {
-			a = v[6]<<4 | v[7]
-		}
-		return Color{R: v[0]<<4 | v[1], G: v[2]<<4 | v[3], B: v[4]<<4 | v[5], A: a}, nil
-	}
-	return Color{}, fmt.Errorf("ui: invalid color %q", s)
+	_, _, ok := c.Pair()
+	return ok
 }
 
-// hexDigit returns the value of a hexadecimal digit.
-func hexDigit(c byte) (uint8, bool) {
-	switch {
-	case '0' <= c && c <= '9':
-		return c - '0', true
-	case 'a' <= c && c <= 'f':
-		return c - 'a' + 10, true
-	case 'A' <= c && c <= 'F':
-		return c - 'A' + 10, true
-	}
-	return 0, false
+func sceneColor(c style.Color) scene.Color { return scene.Color{R: c.R, G: c.G, B: c.B, A: c.A} }
+
+// grayColor returns the color in shades of gray of the same luminance.
+func grayColor(c style.Color) style.Color {
+	l := uint8(0.2126*float32(c.R) + 0.7152*float32(c.G) + 0.0722*float32(c.B) + 0.5)
+	g := style.RGB(l, l, l)
+	g.A = c.A
+	return g
 }
 
 func alphaByte(a float32) uint8 {
@@ -88,51 +75,3 @@ func alphaByte(a float32) uint8 {
 	}
 	return uint8(a*255 + 0.5)
 }
-
-// Alpha returns the color with its alpha multiplied by a.
-func (c Color) Alpha(a float32) Color {
-	c.A = alphaByte(float32(c.A) / 255 * a)
-	return c
-}
-
-// gray returns the color in shades of gray, of the same luminance.
-func (c Color) gray() Color {
-	l := uint8(0.2126*float32(c.R) + 0.7152*float32(c.G) + 0.0722*float32(c.B) + 0.5)
-	return Color{R: l, G: l, B: l, A: c.A}
-}
-
-// Mix returns the color t of the way from c to o.
-func (c Color) Mix(o Color, t float32) Color {
-	t = max(0, min(t, 1))
-	m := func(a, b uint8) uint8 { return uint8(float32(a)*(1-t) + float32(b)*t + 0.5) }
-	if c.wide.ok() || o.wide.ok() {
-		// The wide colors mix, so that the mix draws the same on every
-		// renderer when it is inside the sRGB gamut, and wide only when
-		// it is not.
-		r := mixWide(c, o, t)
-		r.A = m(c.A, o.A)
-		return r
-	}
-	return Color{R: m(c.R, o.R), G: m(c.G, o.G), B: m(c.B, o.B), A: m(c.A, o.A)}
-}
-
-// MixOklab returns the color t of the way from c to o, mixed in the Oklab
-// color space, as a gradient's Oklab mixes and CSS's color-mix(in oklab)
-// does: between two saturated colors, the mix keeps their lightness and
-// saturation, where Mix's, in sRGB, is duller and darker. A mix outside
-// the sRGB gamut holds its wide color, as a color from Oklch does. As in
-// CSS, the colors mix with premultiplied alpha: a color mixed with
-// Transparent keeps its hue and fades, rather than darkening.
-func (c Color) MixOklab(o Color, t float32) Color {
-	return mixPremultiplied(c, o, max(0, min(t, 1)), true)
-}
-
-// Over returns c composited over the opaque color base.
-func (c Color) Over(base Color) Color {
-	a := float32(c.A) / 255
-	o := c.Mix(base, 1-a)
-	o.A = base.A
-	return o
-}
-
-func (c Color) scene() scene.Color { return scene.Color{R: c.R, G: c.G, B: c.B, A: c.A} }

@@ -1,11 +1,13 @@
 package appui
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -32,6 +34,10 @@ func qualityLabel(tier string, degraded bool) string {
 
 // barH 是底部播放条的高度。
 const barH = 84.0
+
+// barCoverSize 是播放条封面的边长。换曲滑动按这个宽度把整张封面滑过，
+// 新旧两层各占一格。
+const barCoverSize = 52.0
 
 // barHits 收集这一帧播放条里的交互控件。整条 bar 现在同时是进度条：
 // 按下空白处开始 seek，之后指针越过任何按钮都仍由 bar 捕获；按下按钮
@@ -61,7 +67,7 @@ func (h *barHits) over(x, y float32) bool {
 // playerBar 是底部播放条：整条背景就是进度填充，左边是正在播放的唱片，
 // 中间是传输键与时间，右边是音质、音量与队列。布局借用桌面播放器的三段式
 // 信息层级，但不使用 macOS 的交通灯、玻璃材质或浮动胶囊。
-func (a *App) playerBar(c *ui.Context, t *ui.Theme) {
+func (a *App) playerBar(t *ui.Theme) {
 	cur, hasCur := a.PL.Current()
 
 	// 进度比例（拖拽中用拖拽值预览）
@@ -69,24 +75,34 @@ func (a *App) playerBar(c *ui.Context, t *ui.Theme) {
 	if hasCur && a.PL.Duration() > 0 {
 		frac = float32(a.PL.Position() / a.PL.Duration())
 	}
-	if a.seekDragging {
+	if a.seekDragging.Load() {
 		frac = a.seekFrac
 	}
 
 	// 播放条贴满窗口底部：左右顶到窗口边缘，上边紧接内容区/菜单栏。
 	// 默认 Stretch 会把容器宽度完整交给条子，不额外留浮动卡片式外边距。
-	bar := ui.Row(c).Height(barH).Padding(9, 16).Gap(18).
-		AlignItems(ui.Center).Background(a.barBg(t)).Margin(0).Radius(0).
-		Focusable().FocusRing(false).Role(ui.RoleSlider).Label("播放进度").
-		Cursor(ui.CursorResizeEW)
+	bar := ui.Row().Style(style.Height(barH), style.Padding(9, 16), style.Gap(18), style.Align(style.Center), style.Background(a.barBg(t)), style.Margin(0), style.Radius(0), style.Cursor(style.CursorResizeEW)).Focusable().FocusRing(false).Role(ui.RoleSlider).Label("播放进度")
+	a.barRepaint = bar.Repaint
+
 	// 进度要缓动：位置采样只有 5Hz（player tick 200ms），直接用采样值画
 	// 会一格一格跳。拖拽时不做缓动，要跟手。
 	fill := frac
-	if !a.seekDragging {
-		fill = bar.Animate("seek-fill", frac, 260*time.Millisecond)
+	if !a.seekDragging.Load() {
+		fill = frac
 	}
 	bar.Range(0, 1, float64(fill))
 	bar.Draw(func(p *ui.Painter, r ui.Rect) {
+		// Read the live position here, not the fill captured as the bar was
+		// made: the 200 ms tick repaints this element, so playback moves
+		// without rebuilding the view (which would take hovers, tooltips and
+		// a pressed node with it). While a drag previews, use seekFrac.
+		fill := float32(0)
+		if dur := a.PL.Duration(); dur > 0 {
+			fill = clampF32(float32(a.PL.Position() / dur))
+		}
+		if a.seekDragging.Load() {
+			fill = a.seekFrac
+		}
 		// 整条控制条的底色就是已播放部分：填充铺满高度，边界处加一条
 		// 细信号线，既能一眼看出进度，也不需要在控件下面再藏一条轨道。
 		if fill > 0.001 {
@@ -99,54 +115,53 @@ func (a *App) playerBar(c *ui.Context, t *ui.Theme) {
 		} else if a.PL.Duration() > 0 {
 			// At 0:00 the fill is empty, so keep the playhead visible at
 			// the very start as the "this whole bar is the progress bar" cue.
-			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: 2, H: r.H},
-				a.glowNow.Alpha(0.58), 0)
+			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: 2, H: r.H}, a.glowNow.Alpha(0.58), 0)
 		}
-		p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}, t.Border, 0)
-		p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 1, W: r.W, H: 1}, t.Border.Alpha(0.55), 0)
+		p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}, a.glowNow.Alpha(0.35), 0)
+		if a.seekDragging.Load() {
+			p.Fill(ui.Rect{X: r.X + r.W*fill - 1, Y: r.Y, W: 2, H: r.H}, style.Hex("#ffffff"), 0)
+		}
 	})
 
 	var hits barHits
 	bar.Children(func() {
-		hits.add(a.barTrack(c, t, cur, hasCur)...)
+		hits.add(a.barTrack(t, cur, hasCur)...)
 
-		center := ui.Column(c).Width(440).Shrink(1).MinWidth(300).Gap(3).
-			AlignItems(ui.Stretch)
+		center := ui.Column().Style(style.Width(440), style.Shrink(1), style.MinWidth(300), style.Gap(3), style.Align(style.Stretch))
 		center.Children(func() {
-			hits.add(a.barTransport(c, t)...)
-			a.barTimes(c, t)
+			hits.add(a.barTransport(t)...)
+			a.barTimes(t)
 		})
 
-		hits.add(a.barUtilities(c, t)...)
+		hits.add(a.barUtilities(t)...)
+
+		// 正在播放页打开时，评论/喜欢/更多与关闭键落在播放条最左侧：
+		// 右侧控制簇、走带键与音量不动，只在左侧让出一排页面动作。
+		if a.npOpen.Get() || a.npK > 0 {
+			hits.add(a.barNPActions(t, cur, hasCur)...)
+		}
 	})
-	barRect := bar.Bounds()
-	bar.HandleInput(func(ev ui.InputEvent) bool {
-		return a.barSeekInput(ev, barRect, hits)
-	})
-	a.barSeekKeyboard(c, bar)
+	a.barSeekInput(bar, hits)
+	a.barSeekKeyboard(bar)
 }
 
 // barTrack is the left third: one click target for the cover and metadata,
 // with the favourite control separated so liking a song never opens the
 // now-playing view by accident.
-func (a *App) barTrack(c *ui.Context, t *ui.Theme, cur player.Song, hasCur bool) []ui.Element {
+func (a *App) barTrack(t *ui.Theme, cur player.Song, hasCur bool) []ui.Element {
 	var hits []ui.Element
-	ui.Row(c).Grow(1).Basis(0).MinWidth(150).AlignItems(ui.Center).Gap(10).Children(func() {
-		info := ui.ButtonBase(c).Grow(1).Basis(0).MinWidth(0).Gap(11).
-			AlignItems(ui.Center).Transition(hoverFade).Label("正在播放")
+	ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(150), style.Align(style.Center), style.Gap(10)).Children(func() {
+		info := ui.ButtonBase().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(11), style.Align(style.Center)).Label("正在播放")
+		// 正在播放页打开时左侧让给页面动作：信息区仍然占位（走带键与右侧
+		// 工具簇不重排），但不再接受悬停/点击——那一块的交互归动作排。
+		if !a.npOpen.Get() {
+			info.Style(hoverFade, style.Hover(style.Background(t.SurfaceHover.Alpha(0.5))))
+		}
 		info.Children(func() {
-			cover := ui.Box(c).Size(52, 52).Shrink(0).Radius(8).Clip().
-				Background(t.SurfaceHover)
-			cover.Children(func() {
-				if art := a.Covers.Get(a.songCoverURL(cur, 300), a.invalidate); art != nil {
-					ui.Image(c, art).Fill().Fit(ui.Cover)
-				} else {
-					ui.Box(c).Fill().Center().Children(func() {
-						ui.Icon(c, Icons["note"]).FontSize(fz(20)).
-							TextColor(t.TextMuted).AlignSelf(ui.Center)
-					})
-				}
-			})
+			var art *ui.Bitmap
+			if hasCur {
+				art = a.Covers.Get(a.songCoverURL(cur, 300), a.invalidate)
+			}
 
 			title := "Quaver Astra"
 			sub := "双击歌曲开始播放"
@@ -160,34 +175,319 @@ func (a *App) barTrack(c *ui.Context, t *ui.Theme, cur player.Song, hasCur bool)
 				title = cur.DisplayName()
 				sub = cur.Artists
 			}
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, title).FontSize(fz(13.5)).FontWeight(700).
-					SingleLine().Ellipsis("…")
-				ui.Text(c, sub).FontSize(fz(11.5)).TextColor(t.TextMuted).
-					SingleLine().Ellipsis("…")
+
+			c := ui.Current()
+			now := c.Now()
+			key := ""
+			if hasCur {
+				key = songSwapKey(cur)
+			}
+			prevArt := a.barCoverShown
+			if a.barSwap.note(key, title, sub, now, a.PL.NavDirection()) {
+				// 旧封面留给滑出的那一层；新图还没到时也先由它顶着。
+				a.barSwap.prevArt = prevArt
+				a.armSongSwap(c)
+			}
+			if art != nil {
+				a.barCoverShown = art
+			}
+
+			cover := ui.Box().Style(style.Width(barCoverSize), style.Height(barCoverSize)).Style(style.NoShrink(true), style.Radius(a.barCoverRadius), style.Overflow(style.Clip), style.Background(t.SurfaceHover))
+			// 打开正在播放页时，这一张封面放大上移到页面里的大封面；关闭时
+			// 原路退回。几何取上一帧的布局，绘制期只读，不重建整页。
+			cover.Style(ui.LiveOpacity(func() float32 { return 1 - a.npMorphReveal() }), ui.LivePose(a.barCoverPose))
+			cover.Children(func() {
+				_, swap := a.barSwap.progress(now)
+				// 页面开合/展开中不做换曲滑动：这张封面正在飞去大封面，
+				// 无缝交接优先；此时只画当前曲目的封面。
+				slide := swap && a.npLiveK() <= 0.001 && a.barSwap.prevArt != nil
+				if slide {
+					a.barCoverLayer(a.barSwap.prevArt, t).Style(style.Position(style.Absolute),
+						ui.LivePose(func() style.Transform {
+							k, _ := a.swapProgress(&a.barSwap, ui.Current().Now())
+							return style.Transform{X: -float32(a.barSwap.dir) * barCoverSize * k}
+						}))
+				}
+				curLayer := a.barCoverLayer(art, t)
+				if slide {
+					// 上一首：新封面从左侧滑入；下一首：从右侧滑入。
+					curLayer.Style(style.Position(style.Absolute),
+						ui.LivePose(func() style.Transform {
+							k, _ := a.swapProgress(&a.barSwap, ui.Current().Now())
+							return style.Transform{X: float32(a.barSwap.dir) * barCoverSize * (1 - k)}
+						}))
+				}
+			})
+			csz := cover.Size()
+			ui.Effect(func() {
+				csz.Get()
+				if b := cover.LayoutBounds(); b.H > 0 {
+					a.barCoverRect = b
+				}
+			})
+
+			meta := ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0),
+				style.Overflow(style.Clip), ui.LiveOpacity(a.npBarMetaReveal))
+			meta.Children(func() {
+				_, swap := a.barSwap.progress(now)
+				showOld := swap && a.barSwap.prevTitle != ""
+				if showOld {
+					old := a.barMetaText(a.barSwap.prevTitle, a.barSwap.prevSub, t)
+					old.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0),
+						ui.LiveOpacity(func() float32 {
+							k, _ := a.swapProgress(&a.barSwap, ui.Current().Now())
+							return 1 - k
+						}),
+						ui.LivePose(func() style.Transform {
+							k, _ := a.swapProgress(&a.barSwap, ui.Current().Now())
+							return style.Transform{X: -float32(a.barSwap.dir) * barSwapSlide * k}
+						}))
+				}
+				curEl := a.barMetaText(title, sub, t)
+				if showOld {
+					curEl.Style(
+						ui.LiveOpacity(func() float32 {
+							k, _ := a.swapProgress(&a.barSwap, ui.Current().Now())
+							return k
+						}),
+						ui.LivePose(func() style.Transform {
+							k, _ := a.swapProgress(&a.barSwap, ui.Current().Now())
+							return style.Transform{X: float32(a.barSwap.dir) * barSwapSlide * (1 - k)}
+						}))
+				}
 			})
 		})
-		if info.Hovered() {
-			info.Background(t.SurfaceHover.Alpha(0.5))
-		}
-		if info.Clicked() && hasCur {
-			a.npOpen = !a.npOpen
-			// 重新打开时右栏回到默认的歌词；浮层也一并收起，不然旧菜单还挂着。
-			a.npQueue = false
-			a.npMoreOpen = false
-			a.npQInfoOpen = false
-		}
+		info.OnClick(func() {
+			if hasCur {
+				a.npOpen.Set(!a.npOpen.Get())
+				// 重新打开时右栏回到默认的歌词；浮层也一并收起，不然旧菜单还挂着。
+				a.setNPQueue(false)
+				a.npMoreOpen.Set(false)
+				a.npQInfoOpen.Set(false)
+			}
+		})
+		a.keepPress(info)
 		if hasCur {
 			info.ContextMenu(func(m *ui.Menu) { a.barTrackMenu(m, cur) })
 		}
 		hits = append(hits, info)
 		if hasCur && cur.CloudFileID == "" {
-			hits = append(hits, a.loveBtn(c, cur, hasCur, t))
+			love := a.loveBtn(cur, hasCur, t)
+			// 喜欢是唯一在页面关闭后留下的动作：打开时它随评论/更多一起
+			// 滑到左侧动作排里，关闭时滑回封面信息旁的常驻位置。
+			love.Style(ui.LivePose(a.barLovePose))
+			lsz := love.Size()
+			ui.Effect(func() {
+				lsz.Get()
+				if b := love.LayoutBounds(); b.H > 0 {
+					a.barLoveRect = b
+				}
+			})
+			hits = append(hits, love)
 		} else {
-			ui.Box(c).Size(32, 32)
+			ui.Box().Style(style.Width(32), style.Height(32))
 		}
 	})
 	return hits
+}
+
+// barCoverLayer 是播放条封面槽里的一层：有图时铺满，新图未到时用占位
+// 图标。换曲滑动时新旧两层各用它建一份，再各自平移。
+func (a *App) barCoverLayer(art *ui.Bitmap, t *ui.Theme) ui.Element {
+	layer := ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
+	layer.Children(func() {
+		if art != nil {
+			ui.Image(art).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
+			return
+		}
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Icon(Icons["note"]).Style(style.FontSize(fz(20)), style.TextColor(t.TextMuted), style.AlignSelf(style.Center))
+		})
+	})
+	return layer
+}
+
+// barMetaText 是播放条的一行歌名 + 一行歌手。换曲滑动时旧的一份绝对
+// 定位盖在流式的新一份上，各自平移并交叉淡出。
+func (a *App) barMetaText(title, sub string, t *ui.Theme) ui.Element {
+	col := ui.Column().Style(style.Width(style.Fill), style.Gap(2))
+	col.Children(func() {
+		ui.Text(title).Style(style.FontSize(fz(13.5)), style.FontWeight(700), style.SingleLine(true), style.Ellipsis("…"))
+		ui.Text(sub).Style(style.FontSize(fz(11.5)), style.TextColor(t.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
+	})
+	return col
+}
+
+// npBarActionSlide 是页面动作排从右侧滑入的行程（DIPs）。打开时从右侧
+// 往左进入槽位，关闭时原路往右滑出。
+const npBarActionSlide = 20.0
+
+// npBarAction 把页面动作绑到整页开合进度上：delay 越大，越晚到位（打开时
+// 从右侧往左依次出现，关闭时从右往左依次退出）。只有绘制期绑定，不重建。
+func (a *App) npBarAction(e ui.Element, delay float32) ui.Element {
+	return e.Style(
+		ui.LiveOpacity(func() float32 { return npActionReveal(a.npLiveK(), delay) }),
+		ui.LivePose(func() style.Transform {
+			p := npActionReveal(a.npLiveK(), delay)
+			return style.Transform{X: (1 - p) * npBarActionSlide}
+		}),
+	)
+}
+
+// npActionReveal 是单个动作的到位进度：k 是整页进度，delay 是它开始
+// 入场的相位（0..1）。返回到位程度，未开始为 0，到位为 1。
+func npActionReveal(k, delay float32) float32 {
+	if delay <= 0 {
+		return clampF32(k)
+	}
+	if delay >= 1 {
+		if k >= 1 {
+			return 1
+		}
+		return 0
+	}
+	return clampF32((k - delay) / (1 - delay))
+}
+
+// barNPActions 是正在播放页在播放条最左侧的动作排：
+//
+//	[关闭页面] [评论] [喜欢槽位] [更多]
+//
+// 喜欢不在这一排里另起一份：播放条常驻的红心会滑进中间的槽位（见
+// barLovePose），关闭页面时其余动作向右滑出，只留下红心滑回原位。
+func (a *App) barNPActions(t *ui.Theme, cur player.Song, hasCur bool) []ui.Element {
+	var hits []ui.Element
+	strip := ui.Row().Style(style.Position(style.Absolute), style.Left(16), style.Top((barH-32)/2), style.Width(146), style.Height(32),
+		style.Align(style.Center), style.Justify(style.Start), style.Gap(6), ui.LiveOpacity(func() float32 { return a.npLiveK() }))
+	// 退场动画期间已经不能再点：页面关掉后这一排只是画面残影。
+	strip.IgnoreInput(!a.npOpen.Get())
+	strip.Children(func() {
+		closeBtn := a.iconBtn("clear", "关闭正在播放页", 15, func() {
+			a.npOpen.Set(false)
+			a.npMoreOpen.Set(false)
+			a.npQInfoOpen.Set(false)
+		})
+		closeBtn.Label("关闭正在播放页")
+		closeBtn = a.npBarAction(closeBtn, 0.32)
+		hits = append(hits, closeBtn)
+
+		if hasCur && cur.SongID != 0 {
+			comment := a.npBarAction(a.barCommentBtn(t, cur), 0.16)
+			hits = append(hits, comment)
+		}
+
+		// 喜欢槽位：常驻红心平移到这里，动作排只负责留出准确的位置。
+		slot := ui.Box().Style(style.Width(32), style.Height(32))
+		ssz := slot.Size()
+		ui.Effect(func() {
+			ssz.Get()
+			if b := slot.LayoutBounds(); b.W > 0 {
+				a.barLikeSlot = b
+			}
+		})
+
+		more := a.iconBtn("more", "更多操作", 17, func() {
+			a.npMoreOpen.Set(!a.npMoreOpen.Get())
+			// 同一锚区只开一个（主项目 closeQMenu 的互斥）
+			a.npQInfoOpen.Set(false)
+		})
+		more.Label("更多操作")
+		a.npMoreMenu(more)
+		more = a.npBarAction(more, 0)
+		hits = append(hits, more)
+	})
+	return hits
+}
+
+// barCommentBtn 是播放条上的评论入口：样式跟随明暗主题，角标沿用页面上
+// 那枚（超过 99 只显示 99）。
+func (a *App) barCommentBtn(t *ui.Theme, cur player.Song) ui.Element {
+	n := a.commentCountOf(cur.SongID)
+	b := ui.ButtonBase().Style(style.Width(32), style.Height(32)).Style(style.Radius(16), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade, style.Hover(style.Background(t.SurfaceHover)))
+	b.Children(func() {
+		ui.Icon(Icons["comment"]).Style(style.FontSize(fz(17)), style.TextColor(t.Text), style.AlignSelf(style.Center))
+		if n > 0 {
+			ui.Box().Label("评论数").Style(style.Position(style.Absolute), style.Top(-5), style.Right(-7), style.MinWidth(17), style.Height(17), style.Padding(0, 4),
+				style.Radius(999), style.Background(t.Accent), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Text(commentBadge(n)).Style(style.FontSize(fz(10)), style.FontWeight(700), style.TextColor(t.AccentText), style.NoWrap(true))
+			})
+		}
+	})
+	b.Tooltip("评论")
+	b.Label("评论")
+	b.OnClick(func() {
+		a.openComments(cur, a.playSourceLabel(cur))
+	})
+	return b
+}
+
+// npMorphReveal 是共享元素动效的交接进度：0 时播放条上的封面/信息在，
+// 1 时页面里的封面/信息在。只在最后一段淡入页面版本，避免两张封面叠着走。
+func (a *App) npMorphReveal() float32 {
+	return npMorphRevealAt(a.npLiveK())
+}
+
+// npMorphRevealAt 把整页进度 k 映射成交接进度。
+func npMorphRevealAt(k float32) float32 {
+	return npSmoothStep(0.98, 1, k)
+}
+
+// npSmoothStep 是 0..1 的平滑阶跃：x<=lo 为 0，x>=hi 为 1，中间 smoothstep。
+func npSmoothStep(lo, hi, x float32) float32 {
+	if x <= lo {
+		return 0
+	}
+	if x >= hi {
+		return 1
+	}
+	t := (x - lo) / (hi - lo)
+	return t * t * (3 - 2*t)
+}
+
+// barCoverRadius 让播放条封面的圆角在飞行中从 8 平滑长到 18。元素整体
+// 被缩放，样式半径也会同比缩放，所以要除以当前 scale。
+func (a *App) barCoverRadius() float32 {
+	k := a.npLiveK()
+	if k <= 0 || a.barCoverRect.W <= 0 || a.npCoverTarget.W <= 0 {
+		return 8
+	}
+	scale := 1 + (a.npCoverTarget.W/a.barCoverRect.W-1)*k
+	if scale <= 0.01 {
+		return 8
+	}
+	return (8 + (18-8)*k) / scale
+}
+
+// barCoverPose 把播放条封面从原位放大平移到大封面的位置。进度 k 是页面的
+// 开合进度；目标 Y 还要加上页面自身的上滑位移，飞行中的封面才与页面同步。
+func (a *App) barCoverPose() style.Transform {
+	k := a.npLiveK()
+	if k <= 0 || a.barCoverRect.W <= 0 || a.npCoverTarget.W <= 0 {
+		return style.Transform{}
+	}
+	scx := a.barCoverRect.X + a.barCoverRect.W/2
+	scy := a.barCoverRect.Y + a.barCoverRect.H/2
+	tcx := a.npCoverTarget.X + a.npCoverTarget.W/2
+	tcy := a.npCoverTarget.Y + (1-k)*npSlideFrom + a.npCoverTarget.H/2
+	scale := 1 + (a.npCoverTarget.W/a.barCoverRect.W-1)*k
+	return style.Transform{X: (tcx - scx) * k, Y: (tcy - scy) * k, Scale: scale}
+}
+
+// npBarMetaReveal 是播放条自己的歌名/歌手可见度：打开时立即让位，收起时
+// 等封面完全落回播放条后才在最后一点出现。
+func (a *App) npBarMetaReveal() float32 {
+	return 1 - npSmoothStep(0.0, 0.06, a.npLiveK())
+}
+
+// barLovePose 把常驻红心从封面信息旁滑到左侧动作排的「喜欢」槽位。
+func (a *App) barLovePose() style.Transform {
+	k := a.npLiveK()
+	if k <= 0 || a.barLoveRect.W <= 0 || a.barLikeSlot.W <= 0 {
+		return style.Transform{}
+	}
+	dx := (a.barLikeSlot.X + a.barLikeSlot.W/2) - (a.barLoveRect.X + a.barLoveRect.W/2)
+	dy := (a.barLikeSlot.Y + a.barLikeSlot.H/2) - (a.barLoveRect.Y + a.barLoveRect.H/2)
+	return style.Transform{X: dx * k, Y: dy * k}
 }
 
 // barTrackMenu 是播放条歌曲信息区的右键菜单：跳转歌手 / 跳转专辑 / 同名搜索。
@@ -200,66 +500,75 @@ func (a *App) barTrackMenu(m *ui.Menu, cur player.Song) {
 		m.Item("跳转歌手").Disabled(true)
 	case 1:
 		g := singers[0]
-		if m.Item("跳转歌手").Chosen() {
+		m.Item("跳转歌手").OnClick(func() {
 			a.npJump(singerJumpRoute(g))
-		}
+		})
 	default:
 		m.Submenu("跳转歌手", func(m *ui.Menu) {
 			for _, g := range singers {
 				g := g
-				if m.Item(g.Name).Chosen() {
+				m.Item(g.Name).OnClick(func() {
 					a.npJump(singerJumpRoute(g))
-				}
+				})
 			}
 		})
 	}
 
 	album, hasAlbum := albumJumpRoute(cur)
-	if m.Item("跳转专辑").Disabled(!hasAlbum).Chosen() {
+	m.Item("跳转专辑").Disabled(!hasAlbum).OnClick(func() {
 		a.npJump(album)
-	}
+	})
 
 	search, hasSearch := sameNameSearchRoute(cur)
-	if m.Item("同名搜索").Disabled(!hasSearch).Chosen() {
+	m.Item("同名搜索").Disabled(!hasSearch).OnClick(func() {
 		a.npJump(search)
-	}
+	})
 }
 
 // barTransport keeps the five transport controls together above the time.
 // Radio keeps played history in the queue, so prev stays available there
 // (disabled only at the session head); shuffle and repeat still disappear.
-func (a *App) barTransport(c *ui.Context, t *ui.Theme) []ui.Element {
+func (a *App) barTransport(t *ui.Theme) []ui.Element {
 	var hits []ui.Element
-	ui.Row(c).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Gap(7).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Align(style.Center), style.Gap(7)).Children(func() {
 		radio := a.PL.RadioActive()
 		if !radio {
-			hits = append(hits, a.shuffleBtn(c, t))
+			hits = append(hits, a.shuffleBtn(t))
 		}
 		if radio && !a.PL.CanPrev() {
-			hits = append(hits, a.iconBtnDisabled(c, "prev", "电台开头，没有更早的歌曲", 20))
+			hits = append(hits, a.iconBtnDisabled("prev", "电台开头，没有更早的歌曲", 20))
 		} else {
-			hits = append(hits, a.iconBtn(c, "prev", "上一首"+a.hotkeyTip(hkPrev), 20, func() { a.PL.Prev() }))
+			hits = append(hits, a.iconBtn("prev", "上一首"+a.hotkeyTip(hkPrev), 20, func() { a.PL.Prev() }))
 		}
-		hits = append(hits, a.playBtn(c, t))
-		hits = append(hits, a.iconBtn(c, "next", "下一首"+a.hotkeyTip(hkNext), 20, func() { a.PL.Next(false) }))
+		hits = append(hits, a.playBtn(t))
+		hits = append(hits, a.iconBtn("next", "下一首"+a.hotkeyTip(hkNext), 20, func() { a.PL.Next(false) }))
 		if !radio {
-			hits = append(hits, a.modeBtn(c, t))
+			hits = append(hits, a.modeBtn(t))
 		}
 	})
 	return hits
 }
 
-func (a *App) barTimes(c *ui.Context, t *ui.Theme) {
+func (a *App) barTimes(t *ui.Theme) {
 	pos := a.PL.Position()
-	if a.seekDragging {
+	if a.seekDragging.Load() {
 		pos = float64(a.seekFrac) * a.PL.Duration()
 	}
-	ui.Row(c).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Gap(4).Children(func() {
-		ui.Text(c, fmtTime(pos)).Font("monospace").FontSize(fz(10)).
-			TextColor(t.TextMuted)
-		ui.Text(c, "/").Font("monospace").FontSize(fz(10)).TextColor(t.TextMuted.Alpha(0.55))
-		ui.Text(c, fmtTime(a.PL.Duration())).Font("monospace").FontSize(fz(10)).
-			TextColor(t.TextMuted)
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Align(style.Center), style.Gap(4)).Children(func() {
+		// The position label follows the tick's signal, so it moves without the
+		// whole view being made anew five times a second.
+		ui.Text(func() string {
+			p := pos
+			if a.playhead != nil {
+				p = a.playhead.Get()
+			}
+			if a.seekDragging.Load() {
+				p = float64(a.seekFrac) * a.PL.Duration()
+			}
+			return fmtTime(p)
+		}).Style(style.Font("monospace"), style.FontSize(fz(10)), style.TextColor(t.TextMuted))
+		ui.Text("/").Style(style.Font("monospace"), style.FontSize(fz(10)), style.TextColor(t.TextMuted.Alpha(0.55)))
+		ui.Text(fmtTime(a.PL.Duration())).Style(style.Font("monospace"), style.FontSize(fz(10)), style.TextColor(t.TextMuted))
 	})
 }
 
@@ -267,82 +576,83 @@ func (a *App) barTimes(c *ui.Context, t *ui.Theme) {
 // is left for that control; a press on the bar itself takes the pointer,
 // so the following moves keep arriving here even when they cross the
 // cover, transport or utility buttons. That capture is the Issue 1 guard.
-func (a *App) barSeekInput(ev ui.InputEvent, bar ui.Rect, hits barHits) bool {
-	if ev.Button != 0 {
-		return false
-	}
-	width := bar.W
-	if width <= 0 {
-		return false
-	}
-	switch ev.Kind {
-	case ui.InputPointerDown:
-		if a.PL.Duration() <= 0 {
-			return false
+func (a *App) barSeekInput(bar ui.Element, hits barHits) {
+	bar.OnPointer(func(ev ui.PointerEvent) {
+		width := bar.Bounds().W
+		if width <= 0 {
+			return
 		}
-		if hits.over(bar.X+ev.X, bar.Y+ev.Y) {
-			return false
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button != 0 || a.PL.Duration() <= 0 {
+				return
+			}
+			a.hold.Store(true)
+			a.seekDragging.Store(true)
+			a.seekFrac = seekFracAt(ev.X, width)
+			bar.Repaint()
+		case ui.PointerMove:
+			if !a.seekDragging.Load() {
+				return
+			}
+			a.seekFrac = seekFracAt(ev.X, width)
+			bar.Repaint()
+		case ui.PointerRelease:
+			a.hold.Store(false)
+			a.heldInvalidate.Store(false)
+			if !a.seekDragging.Load() {
+				return
+			}
+			a.seekDragging.Store(false)
+			a.seekFrac = seekFracAt(ev.X, width)
+			if a.PL.Duration() > 0 {
+				a.PL.SeekTo(float64(a.seekFrac))
+			}
+			// 不在事件回调里立刻重建：那会把正在处理本次释放的树换掉。
+			// 下一帧再刷新即可。
+			a.animationFrame()
+		case ui.PointerCancel:
+			a.hold.Store(false)
+			a.heldInvalidate.Store(false)
+			a.seekDragging.Store(false)
+			a.animationFrame()
 		}
-		a.seekDragging = true
-		a.seekFrac = seekFracAt(ev.X, width)
-		return true
-	case ui.InputPointerMove:
-		if !a.seekDragging {
-			return false
-		}
-		a.seekFrac = seekFracAt(ev.X, width)
-		return true
-	case ui.InputPointerUp:
-		if !a.seekDragging {
-			return false
-		}
-		a.seekDragging = false
-		if ev.Canceled {
-			// 系统收走了这次按压（窗口失焦、抓取被打断），这不是一次
-			// 完成的拖动：不提交预览值，进度回到播放器自己的位置。
-			return true
-		}
-		a.seekFrac = seekFracAt(ev.X, width)
-		if a.PL.Duration() > 0 {
-			a.PL.SeekTo(float64(a.seekFrac))
-		}
-		return true
-	}
-	return false
+	})
 }
 
-func (a *App) barSeekKeyboard(c *ui.Context, bar ui.Element) {
-	if !bar.Focused() {
-		return
-	}
-	pos := a.PL.Position()
-	dur := a.PL.Duration()
-	switch {
-	case c.Shortcut(0, ui.KeyHome):
-		a.PL.SeekTo(0)
-	case c.Shortcut(0, ui.KeyEnd):
-		a.PL.SeekTo(1)
-	case dur > 0 && c.Shortcut(0, ui.KeyLeft):
-		a.PL.SeekTo(clampF64(pos/dur-0.01, 0, 1))
-	case dur > 0 && c.Shortcut(0, ui.KeyRight):
-		a.PL.SeekTo(clampF64(pos/dur+0.01, 0, 1))
-	}
+func (a *App) barSeekKeyboard(bar ui.Element) {
+	bar.OnKey(func(ev ui.KeyEvent) bool {
+		pos := a.PL.Position()
+		dur := a.PL.Duration()
+		switch {
+		case ev.Key == ui.KeyHome:
+			a.PL.SeekTo(0)
+		case ev.Key == ui.KeyEnd:
+			a.PL.SeekTo(1)
+		case dur > 0 && ev.Key == ui.KeyLeft:
+			a.PL.SeekTo(clampF64(pos/dur-0.01, 0, 1))
+		case dur > 0 && ev.Key == ui.KeyRight:
+			a.PL.SeekTo(clampF64(pos/dur+0.01, 0, 1))
+		default:
+			return false
+		}
+		a.invalidate()
+		return true
+	})
 }
 
-func (a *App) barUtilities(c *ui.Context, t *ui.Theme) []ui.Element {
+func (a *App) barUtilities(t *ui.Theme) []ui.Element {
 	var hits []ui.Element
-	ui.Row(c).Grow(1).Basis(0).MinWidth(140).Justify(ui.End).
-		AlignItems(ui.Center).Gap(2).Children(func() {
+	ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(140), style.Justify(style.End), style.Align(style.Center), style.Gap(2)).Children(func() {
 		if a.PL.RadioActive() {
-			ui.Row(c).Padding(3, 8).Radius(6).Border(1, t.Accent.Alpha(0.38)).
-				Margin(0, 6, 0, 0).Children(func() {
-				ui.Text(c, "∞ 无限电台").FontSize(fz(10.5)).FontWeight(700).TextColor(t.Accent)
+			ui.Row().Style(style.Padding(3, 8), style.Radius(6), style.BorderWidth(1), style.BorderColor(t.Accent.Alpha(0.38)), style.Margin(0, 6, 0, 0)).Children(func() {
+				ui.Text("∞ 无限电台").Style(style.FontSize(fz(10.5)), style.FontWeight(700), style.TextColor(t.Accent))
 			})
 		}
-		hits = append(hits, a.qualityPill(c, t))
-		hits = append(hits, a.volumeCtl(c, t))
+		hits = append(hits, a.qualityPill(t))
+		hits = append(hits, a.volumeCtl(t))
 		if !a.PL.RadioActive() {
-			hits = append(hits, a.queueBtn(c, t))
+			hits = append(hits, a.queueBtn(t))
 		}
 	})
 	return hits
@@ -383,62 +693,54 @@ func seekFracAt(x, width float32) float32 {
 	return clampF32(x / width)
 }
 
-func (a *App) playBtn(c *ui.Context, t *ui.Theme) ui.Element {
-	btn := ui.ButtonBase(c).Size(40, 40).Radius(20).Center().Background(t.Text)
+func (a *App) playBtn(t *ui.Theme) ui.Element {
+	btn := ui.ButtonBase().Style(style.Width(40), style.Height(40)).Style(style.Radius(20), style.Align(style.Center), style.Justify(style.Center), style.Background(t.Text))
 	// tooltip 里带上快捷键：播放条是纯图标按钮，用户得知道能不能用键盘控制。
 	btn.Tooltip("播放/暂停" + a.hotkeyTip(hkPlayPause))
 	btn.Label("播放/暂停")
 	// 悬停压暗（主项目 .pb-play 是 transform: scale，MyGo 的元素没有缩放，
-	// 用透明度做同一件事），走 Animate 让它是缓动的而不是硬切。
-	o := float32(1)
-	if btn.Hovered() {
-		o = 0.85
-	}
-	btn.Opacity(btn.Animate("hover", o, 120*time.Millisecond))
+	// 用透明度做同一件事），状态样式带过渡，是缓动的而不是硬切。
+	btn.Style(style.Hover(style.Opacity(0.85)), ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}}))
 	btn.Children(func() {
 		if a.PL.Loading() {
-			sp := ui.Spinner(c)
-			sp.TextColor(t.Background).AlignSelf(ui.Center)
+			sp := ui.Spinner()
+			sp.Style(style.TextColor(t.Background), style.AlignSelf(style.Center))
 			return
 		}
 		name := "play"
 		if a.PL.Playing() {
 			name = "pause"
 		}
-		ui.Icon(c, Icons[name]).FontSize(fz(20)).TextColor(t.Background).AlignSelf(ui.Center)
+		ui.Icon(Icons[name]).Style(style.FontSize(fz(20)), style.TextColor(t.Background), style.AlignSelf(style.Center))
 	})
-	if btn.Clicked() {
+	btn.OnClick(func() {
 		a.PL.PlayOrPause()
-	}
-	return btn
+	})
+	return a.keepPress(btn)
 }
 
 // iconBtn 是播放条上的圆形图标按钮。label 用于无障碍 tooltip——
 // 纯图标按钮没有文字说明，键盘/读屏用户无从得知其作用。
-func (a *App) iconBtn(c *ui.Context, icon, label string, size float32, fn func()) ui.Element {
-	t := c.Theme()
-	b := ui.ButtonBase(c).Size(32, 32).Radius(16).Center().Transition(hoverFade)
+func (a *App) iconBtn(icon, label string, size float32, fn func()) ui.Element {
+	b := ui.ButtonBase().Style(style.Width(32), style.Height(32)).Style(style.Radius(16), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade, style.Hover(style.Background(style.Palette.SurfaceHover)))
 	b.Children(func() {
-		ui.Icon(c, Icons[icon]).FontSize(fz(size)).AlignSelf(ui.Center)
+		ui.Icon(Icons[icon]).Style(style.FontSize(fz(size)), style.AlignSelf(style.Center))
 	})
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
 	if label != "" {
 		b.Tooltip(label)
 	}
-	if b.Clicked() {
+	b.OnClick(func() {
 		fn()
-	}
-	return b
+	})
+	return a.keepPress(b)
 }
 
 // iconBtnDisabled 是保持占位但不接受点击的图标按钮。电台的上一首用它，
 // 避免布局在中段塌掉；禁用态压暗，tooltip 说明原因。
-func (a *App) iconBtnDisabled(c *ui.Context, icon, label string, size float32) ui.Element {
-	b := ui.ButtonBase(c).Size(32, 32).Radius(16).Center().Opacity(0.34)
+func (a *App) iconBtnDisabled(icon, label string, size float32) ui.Element {
+	b := ui.ButtonBase().Style(style.Width(32), style.Height(32)).Style(style.Radius(16), style.Align(style.Center), style.Justify(style.Center), style.Opacity(0.34))
 	b.Children(func() {
-		ui.Icon(c, Icons[icon]).FontSize(fz(size)).AlignSelf(ui.Center)
+		ui.Icon(Icons[icon]).Style(style.FontSize(fz(size)), style.AlignSelf(style.Center))
 	})
 	b.Disabled(true)
 	if label != "" {
@@ -449,49 +751,49 @@ func (a *App) iconBtnDisabled(c *ui.Context, icon, label string, size float32) u
 
 // queueBtn 是播放条上的队列开关。正在播放页开着时它切换右栏（歌词 ↔ 队列）；
 // 页面没开时它开关内容区右侧的停靠栏。
-func (a *App) queueBtn(c *ui.Context, t *ui.Theme) ui.Element {
-	onNP := a.npOpen && !a.PL.RadioActive()
-	open := a.queueOpen
+func (a *App) queueBtn(t *ui.Theme) ui.Element {
+	onNP := a.npOpen.Get() && !a.PL.RadioActive()
+	open := a.queueOpen.Get()
 	if onNP {
 		open = a.npQueue
 	}
-	b := ui.ButtonBase(c).Size(32, 32).Radius(16).Center().Transition(hoverFade)
+	b := ui.ButtonBase().Style(style.Width(32), style.Height(32)).Style(style.Radius(16), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade, style.Hover(style.Background(t.Accent.Alpha(0.13))))
 	b.Children(func() {
-		ic := ui.Icon(c, Icons["queue"]).FontSize(fz(18)).AlignSelf(ui.Center)
+		ic := ui.Icon(Icons["queue"]).Style(style.FontSize(fz(18)), style.AlignSelf(style.Center))
 		if open {
-			ic.TextColor(t.Accent)
+			ic.Style(style.TextColor(t.Accent))
 		}
 	})
-	switch {
-	case open:
-		b.Background(t.Accent.Alpha(0.13))
-	case b.Hovered():
-		b.Background(t.SurfaceHover)
+	if open {
+		b.Style(style.Background(t.Accent.Alpha(0.13)))
 	}
 	b.Tooltip("播放队列")
 	b.Label("播放队列")
-	if b.Clicked() {
+	b.OnClick(func() {
 		if onNP {
-			a.npQueue = !a.npQueue
+			a.setNPQueue(!a.npQueue)
 			if a.npQueue {
 				// 正在播放页的 ⋮ 菜单/音质浮窗和右栏抢同一块区域：
 				// 开队列时先收掉，不然它们会被压在队列底下点不到。
-				a.npMoreOpen = false
-				a.npQInfoOpen = false
+				a.npMoreOpen.Set(false)
+				a.npQInfoOpen.Set(false)
 				a.queueJumpPending = true
 			}
 		} else {
-			a.queueOpen = !a.queueOpen
-			if a.queueOpen {
+			a.queueOpen.Set(!a.queueOpen.Get())
+			if a.queueOpen.Get() {
 				a.queueJumpPending = true
 			}
-			a.Conf.Set("Window.QueueOpen", a.queueOpen)
+			a.Conf.Set("Window.QueueOpen", a.queueOpen.Get())
 		}
-	}
-	return b
+		// npQueue is a plain field read as the view is made: rebuild at once
+		// so switching lyrics ↔ queue actually shows.
+		a.invalidateNow()
+	})
+	return a.keepPress(b)
 }
 
-func (a *App) volumeCtl(c *ui.Context, t *ui.Theme) ui.Element {
+func (a *App) volumeCtl(t *ui.Theme) ui.Element {
 	icon := "volHigh"
 	v := a.PL.Volume()
 	switch {
@@ -502,73 +804,76 @@ func (a *App) volumeCtl(c *ui.Context, t *ui.Theme) ui.Element {
 	case v < 0.66:
 		icon = "volMid"
 	}
-	b := ui.ButtonBase(c).Size(32, 32).Radius(16).Center().Transition(hoverFade)
-	b.Children(func() { ui.Icon(c, Icons[icon]).FontSize(fz(17)).AlignSelf(ui.Center) })
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
+	b := ui.ButtonBase().Style(style.Width(32), style.Height(32)).Style(style.Radius(16), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade, style.Hover(style.Background(t.SurfaceHover)))
+	b.Children(func() { ui.Icon(Icons[icon]).Style(style.FontSize(fz(17)), style.AlignSelf(style.Center)) })
 	b.Tooltip("音量")
 	b.Label("音量")
-	if b.Clicked() {
-		a.volOpen = !a.volOpen
-	}
+	b.OnClick(func() {
+		// 打开时把持久信号对齐播放器的真实音量（静音、快捷键、系统
+		// 媒体中心都可能在我们之外改过它）。
+		if a.volSig == nil {
+			a.volSig = ui.NewSignal(a.PL.Volume())
+		} else {
+			a.volSig.Set(a.PL.Volume())
+		}
+		a.volOpen.Set(!a.volOpen.Get())
+	})
 	// 用 PopoverBase 自己画面板：ui.Popover 已经带一层主题边框/内边距，
 	// 再套一个带边框的 Column 就会看到内外两条圆角描边。
-	ui.PopoverBase(c, b, &a.volOpen, func(panel ui.Element) {
-		panel.Width(220).Padding(12).Gap(10).Margin(6, 0, 0, 0).
-			Background(t.Surface).Radius(12).Border(1, t.Border).
-			Shadow(0, 10, 32, 0, ui.RGBA(0, 0, 0, 0.18))
+	ui.PopoverBase(b, a.volOpen, func(panel ui.Element) {
+		panel.Style(style.Width(220), style.Padding(12), style.Gap(10), style.Background(style.Palette.Surface), style.Radius(12),
+			style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 32, Spread: 0, Color: style.RGBA(0, 0, 0, 0.18)}))
 		panel.Children(func() {
-			vol := a.PL.Volume()
-			sl := ui.Slider(c, &vol, 0, 1).FillWidth()
-			if sl.Changed() {
-				a.PL.SetVolume(vol)
+			if a.volSig == nil {
+				a.volSig = ui.NewSignal(a.PL.Volume())
 			}
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				linkButton(c, "静音", func() { a.PL.ToggleMute() })
-				ui.Spacer(c)
-				ui.Textf(c, "%d%%", int(vol*100)).FontSize(fz(12)).TextColor(t.TextMuted)
+			sl := ui.Slider(a.volSig, 0, 1).Style(style.Width(style.Fill))
+			// 拖动期间 SetVolume 会让播放器通知整页重建；把按压交给
+			// setHold，重建推迟到松手，滑块节点不会在指针下被换掉。
+			sl.OnPress(a.setHold)
+			sl.OnChange(func() { a.PL.SetVolume(a.volSig.Get()) })
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+				linkButton("静音", func() { a.PL.ToggleMute() })
+				ui.Spacer()
+				// 百分比是绑定：拖动时逐帧更新，不重跑视图体。
+				ui.Text(func() string {
+					return fmt.Sprintf("%d%%", int(a.volSig.Get()*100+0.5))
+				}).Style(style.FontSize(fz(12)), style.TextColor(t.TextMuted))
 			})
 		})
 	})
-	return b
+	return a.keepPress(b)
 }
 
-func (a *App) modeBtn(c *ui.Context, t *ui.Theme) ui.Element {
+func (a *App) modeBtn(t *ui.Theme) ui.Element {
 	icon := "loopAll"
 	if a.PL.Mode() == "one" {
 		icon = "loopOne"
 	}
-	return a.iconBtn(c, icon, "循环模式", 17, func() { a.PL.CycleMode() })
+	return a.iconBtn(icon, "循环模式", 17, func() { a.PL.CycleMode() })
 }
 
-func (a *App) shuffleBtn(c *ui.Context, t *ui.Theme) ui.Element {
-	shuf := ui.ButtonBase(c).Size(32, 32).Radius(16).Center().Transition(hoverFade)
+func (a *App) shuffleBtn(t *ui.Theme) ui.Element {
+	shuf := ui.ButtonBase().Style(style.Width(32), style.Height(32)).Style(style.Radius(16), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade, style.Hover(style.Background(t.SurfaceHover)))
 	shuf.Children(func() {
-		ic := ui.Icon(c, Icons["shuffle"]).FontSize(fz(16)).AlignSelf(ui.Center)
+		ic := ui.Icon(Icons["shuffle"]).Style(style.FontSize(fz(16)), style.AlignSelf(style.Center))
 		if a.PL.Shuffle() {
-			ic.TextColor(t.Accent)
+			ic.Style(style.TextColor(t.Accent))
 		}
 	})
-	if shuf.Hovered() {
-		shuf.Background(t.SurfaceHover)
-	}
 	shuf.Tooltip("随机播放")
-	if shuf.Clicked() {
+	shuf.OnClick(func() {
 		a.PL.SetShuffle(!a.PL.Shuffle())
-	}
-	return shuf
+	})
+	return a.keepPress(shuf)
 }
 
 // qualityPill 是播放条上的音质胶囊（浅色底，跟随主题）。
-func (a *App) qualityPill(c *ui.Context, t *ui.Theme) ui.Element {
-	pill := ui.ButtonBase(c).Padding(3, 10).Radius(999).Border(1, t.Border).Transition(hoverFade)
+func (a *App) qualityPill(t *ui.Theme) ui.Element {
+	pill := ui.ButtonBase().Style(style.Padding(3, 10), style.Radius(999), style.BorderWidth(1), style.BorderColor(t.Border)).Style(hoverFade, style.Hover(style.Background(t.SurfaceHover)))
 	pill.Children(func() {
-		ui.Text(c, a.qualityText()).FontSize(fz(11)).FontWeight(600)
+		ui.Text(a.qualityText()).Style(style.FontSize(fz(11)), style.FontWeight(600))
 	})
-	if pill.Hovered() {
-		pill.Background(t.SurfaceHover)
-	}
 	pill.Tooltip("音质")
 	pill.Label("音质")
 	// 微云文件没有 QQ 音质档位可切，胶囊只展示来源。
@@ -580,11 +885,11 @@ func (a *App) qualityPill(c *ui.Context, t *ui.Theme) ui.Element {
 	if cur, ok := a.PL.Current(); ok {
 		a.qualTiers.lookup(cur.Mid, a.loadSongTiers, a.invalidate)
 	}
-	if pill.Clicked() {
-		a.qualityOpen = !a.qualityOpen
-	}
-	a.qualityMenu(c, pill, t.Text, t.Accent.Alpha(0.12), t.SurfaceHover)
-	return pill
+	pill.OnClick(func() {
+		a.qualityOpen.Set(!a.qualityOpen.Get())
+	})
+	a.qualityMenu(pill, t.Text, t.Accent.Alpha(0.12), t.SurfaceHover)
+	return a.keepPress(pill)
 }
 
 // qualityText 当前生效音质的展示文本（会话覆盖优先于配置）。
@@ -600,13 +905,11 @@ func (a *App) qualityText() string {
 
 // qualityMenu 是音档选择菜单。播放条与正在播放页共用——两处只有配色不同，
 // 逻辑（选中项高亮、切换后关闭、写回配置）完全一致。
-func (a *App) qualityMenu(c *ui.Context, anchor ui.Element, fg ui.Color, activeBg, hoverBg ui.Color) {
+func (a *App) qualityMenu(anchor ui.Element, fg style.Color, activeBg, hoverBg style.Color) {
 	// 同上：PopoverBase 只画一层，避免内外双边框。
-	ui.PopoverBase(c, anchor, &a.qualityOpen, func(panel ui.Element) {
-		t := c.Theme()
-		panel.Width(210).Padding(6).Margin(6, 0, 0, 0).
-			Background(t.Surface).Radius(12).Border(1, t.Border).
-			Shadow(0, 10, 32, 0, ui.RGBA(0, 0, 0, 0.18))
+	ui.PopoverBase(anchor, a.qualityOpen, func(panel ui.Element) {
+		panel.Style(style.Width(210), style.Padding(6), style.Background(style.Palette.Surface), style.Radius(12),
+			style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 32, Spread: 0, Color: style.RGBA(0, 0, 0, 0.18)}))
 		panel.Children(func() {
 			var available []string
 			if cur, ok := a.PL.Current(); ok {
@@ -619,23 +922,21 @@ func (a *App) qualityMenu(c *ui.Context, anchor ui.Element, fg ui.Color, activeB
 			}
 			ids, labels := tierLabels(a.PL.TierTable(), available)
 			for i, id := range ids {
-				item := ui.ButtonBase(c).FillWidth().Padding(7, 10).Radius(8).Transition(hoverFade)
+				item := ui.ButtonBase().Style(style.Width(style.Fill), style.Padding(7, 10), style.Radius(8)).Style(hoverFade, style.Hover(style.Background(hoverBg)))
 				sel := cur == id
 				item.Children(func() {
-					ui.Text(c, labels[i]).FontSize(fz(13)).Grow(1)
+					ui.Text(labels[i]).Style(style.FontSize(fz(13)), style.Grow(1))
 					if sel {
-						ui.Icon(c, Icons["play"]).FontSize(fz(13)).TextColor(fg).AlignSelf(ui.Center)
+						ui.Icon(Icons["play"]).Style(style.FontSize(fz(13)), style.TextColor(fg), style.AlignSelf(style.Center))
 					}
 				})
 				if sel {
-					item.Background(activeBg)
-				} else if item.Hovered() {
-					item.Background(hoverBg)
+					item.Style(style.Background(activeBg))
 				}
-				if item.Clicked() {
-					a.qualityOpen = false
+				item.OnClick(func() {
+					a.qualityOpen.Set(false)
 					a.PL.SwitchQuality(id)
-				}
+				})
 			}
 		})
 	})
@@ -717,31 +1018,35 @@ func (a *App) loadSongTiers(mid string) []string {
 // 深色底上再降一档亮度就没什么可读性了（用户报的「无红心状态的红心在深色
 // 模式无可读性」）。正文色在浅/深两套主题下都有 10:1 以上的对比度；悬停时
 // 预演红心色（告诉用户点下去会变成什么），收藏后是实心红心。
-func (a *App) loveBtn(c *ui.Context, s player.Song, hasCur bool, t *ui.Theme) ui.Element {
+func (a *App) loveBtn(s player.Song, hasCur bool, t *ui.Theme) ui.Element {
 	if !hasCur {
 		return ui.Element{}
 	}
 	loved := a.PL.IsLoved(s.Mid)
-	b := ui.ButtonBase(c).Size(32, 32).Radius(16).Center().Transition(hoverFade)
-	hover := b.Hovered()
+	b := ui.ButtonBase().Style(style.Width(32), style.Height(32)).Style(style.Radius(16), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade, style.Hover(style.Background(t.SurfaceHover))).Group()
 	b.Children(func() {
-		name, col := heartStyle(loved, hover, t)
-		ui.Icon(c, Icons[name]).FontSize(fz(17)).TextColor(col).AlignSelf(ui.Center).
+		name, col := heartStyle(loved, false, t)
+		ui.Icon(Icons[name]).Style(style.FontSize(fz(17)), style.TextColor(col), style.AlignSelf(style.Center), style.GroupHover(style.TextColor(t.Danger))).
 			Label(loveLabel(loved))
 	})
-	if !loved && hover {
-		b.Background(t.SurfaceHover)
-	}
 	b.Tooltip(loveLabel(loved))
-	if b.Clicked() {
+	b.OnClick(func() {
 		a.PL.ToggleLove(s)
-	}
-	return b
+	})
+	return a.keepPress(b)
 }
 
-func (a *App) barBg(t *ui.Theme) ui.Color {
+func (a *App) barBg(t *ui.Theme) style.Color {
+	// 纯白/纯黑（OLED）是整窗纯色主题，播放条不能还停在暖纸或近黑的
+	// 默认底色上，否则会在底部切出一条不同的色带。
 	if t.Dark {
-		return ui.Hex("#171c18")
+		if a.darkPalette() == darkPaletteOLED {
+			return palOLED.card
+		}
+		return style.Hex("#171c18")
 	}
-	return ui.Hex("#fbf8f1")
+	if a.lightPalette() == lightPaletteWhite {
+		return palWhite.card
+	}
+	return style.Hex("#fbf8f1")
 }

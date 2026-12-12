@@ -90,6 +90,10 @@ func (r *Renderer) whole(s *scene.Scene) bool {
 // Invalidate makes the next Render draw everything.
 func (r *Renderer) Invalidate() { r.diff.Invalidate() }
 
+// ByKept reports whether the last Render compared its scene with the last
+// by the scene's Kept runs (scene.Differ.ByKept).
+func (r *Renderer) ByKept() bool { return r.diff.ByKept() }
+
 // opBounds returns where each operation of s draws, within the clips
 // around it, for a renderer without a last scene.
 func (r *Renderer) opBounds(s *scene.Scene) []image.Rectangle {

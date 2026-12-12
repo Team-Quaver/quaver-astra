@@ -2,136 +2,117 @@ package ui
 
 import "github.com/egoist/mygo/internal/platform"
 
-// AccessInfo is what assistive technology sees of an element of the last
-// frame (Tester.Access): its role, name, value and states, as the
-// accessibility tree gives them to screen readers.
+// AccessInfo is what assistive technology reads of an element of the
+// window (Tester.AccessNamed, AccessByRole, AccessAll): its role, name,
+// value and states, as the accessibility tree gives them to screen
+// readers.
 type AccessInfo struct {
-	// Role is the element's role, as Role set it or as its widget or what
-	// it does gave it: never RoleAuto or RoleNone.
-	Role Role
+	// Role is the element's role as the platforms read it: a list box's
+	// is RoleList, its options RoleListItem, which are Selectable.
+	Role AccessRole
 	// Name is the accessible name: the Label, or the text inside the
-	// element. Value is its value, as a text field's text, the choice a
-	// pop-up button shows, or what a slider reads (aria-valuetext).
-	// Description is read after the name, as a tooltip or a field's
-	// error, and Placeholder is what an empty text field shows.
+	// element. Value is its value, as a text field's text, or what a
+	// slider reads (Element.Value). Description is read after the name,
+	// as a tooltip or a field's error, and Placeholder is what an empty
+	// text field shows.
 	Name, Value, Description, Placeholder string
 	// RoleDescription is what the app calls the role in its place
-	// (aria-roledescription), as a "carousel" group; "" for the
-	// platform's name of Role.
+	// (Element.RoleDescription); "" for the platform's name of Role.
 	RoleDescription string
-	// Bounds is the element's visible box, clipped by the scroll containers
-	// and clips around it, in the window's DIPs as Find's; W or H is 0 when
-	// none of it shows (Offscreen).
+	// Bounds is what shows of the element's box in the window, in DIPs:
+	// Find's, cut as paint cuts it: by the scroll containers and clips
+	// around it, by its ClipInset and theirs, as it or an element around
+	// it collapses, and to none of a face turned away (BackfaceHidden);
+	// its W and H 0 where none of it shows (Offscreen).
 	Bounds Rect
 	// Checked is set on a check box, switch, radio button or menu item
-	// that is on, and on a toggle button pressed (aria-checked,
-	// aria-pressed); Mixed in its place on one partly on.
+	// that is on, and on a toggle button pressed; Mixed in its place on
+	// one partly on.
 	Checked, Mixed bool
 	// Expanded is set while what the element opens shows; Expandable on
 	// an item of a tree with children.
 	Expanded, Expandable bool
-	// Selected is set on the tab chosen, on the items of a tree and the
-	// rows of a list, a table or a grid chosen, and on the cells of a
-	// table or a grid chosen with Checked (aria-selected), which are
-	// Selectable where their list, table or grid chooses them;
-	// Multiselectable is set on a list, a table or a grid choosing
+	// Selected is set on what is chosen among others that are
+	// Selectable; Multiselectable on a list, a table or a grid choosing
 	// several.
 	Selected, Selectable, Multiselectable bool
-	// Busy is set while the element's content is about to change
-	// (aria-busy).
+	// Busy is set while the element's content is about to change.
 	Busy bool
 	// Disabled is set on an element that takes no input, Invalid on one
 	// whose value is not valid, as a field with an error.
 	Disabled, Invalid bool
 	// Focusable is set on an element that takes the keyboard focus, and
 	// Focused on the one assistive technology has the focus on: the
-	// element with it, or the option the arrows are on in a list or a
-	// combobox that keeps it (ActiveDescendant).
+	// element with it, or its active descendant (ActiveDescendant).
 	Focusable, Focused bool
 	// ReadOnly, Multiline, Password and Search tell of a text field.
 	ReadOnly, Multiline, Password, Search bool
 	// Sort is the order a table's rows are sorted in by the column whose
-	// header the element is (aria-sort), SortNone for others.
+	// header the element is, SortNone for others.
 	Sort SortDirection
-	// HasPopup is the kind of popup the element opens (aria-haspopup),
-	// PopupNone for none.
+	// HasPopup is the kind of popup the element opens, PopupNone for
+	// none.
 	HasPopup Popup
 	// Controls are the accessible names of the elements the element
-	// controls (aria-controls), in the last frame, in the order Controls
-	// gave them: Access finds each.
-	Controls []string
-	// DescribedBy are the accessible names of the elements describing the
-	// element (aria-describedby), whose text Description holds, and
-	// ErrorMessage those of the elements holding its error
-	// (aria-errormessage), given while it is Invalid, in the order
-	// DescribedBy and ErrorMessage gave them.
-	DescribedBy, ErrorMessage []string
+	// controls (Controls), DescribedBy those of the elements describing
+	// it, and ErrorMessage those holding its error, in the order given.
+	Controls, DescribedBy, ErrorMessage []string
 	// Vertical is set on a slider going up, a separator running up and
-	// down, and an element told it is vertical (aria-orientation);
-	// Horizontal on one told it runs across (Orientation). Segment is set
-	// on a segment of a segmented control or a group of toggles.
+	// down, and an element told it is vertical (Orientation); Horizontal
+	// on one told it runs across. Segment is set on a segment of a
+	// segmented control or a group of toggles.
 	Vertical, Horizontal, Segment bool
-	// Offscreen is set on an element built out of view, as the rows a
-	// list builds beyond its edges.
+	// Offscreen is set on an element made out of view.
 	Offscreen bool
 	// Current is the item the element is the current one of
-	// (aria-current), CurrentNone for none.
-	Current Current
-	// AutoComplete is what the suggestions of a text field or a combo
-	// box complete as the user types (aria-autocomplete),
-	// AutoCompleteNone for none.
+	// (Element.Current), CurrentNone for none.
+	Current AccessCurrent
+	// AutoComplete is what the suggestions of a text field complete as
+	// the user types, AutoCompleteNone for none.
 	AutoComplete AutoComplete
-	// KeyShortcuts are the keys that press or focus the element
-	// (aria-keyshortcuts), as the platform's menus write them and
-	// separated by spaces: "⌘K" for Cmd+K on macOS, "Ctrl+K" elsewhere.
+	// KeyShortcuts are the keys that press or focus the element, as the
+	// platform's menus write them, separated by spaces.
 	KeyShortcuts string
 	// Level is the rank of a heading, or how deep an item of a tree is,
 	// from 1; 0 for other elements.
 	Level int
 	// PosInSet is the place of an item in its set, from 1, and SetSize
-	// the size of the set, as a list's rows and the list have them; 0
-	// when not given.
+	// the size of the set; 0 when not given.
 	PosInSet, SetSize int
 	// RowCount and ColumnCount are how many rows and columns a table or
-	// a grid has (aria-rowcount, aria-colcount), and RowIndex and
-	// ColumnIndex the place of a row or a cell among them, from 1
-	// (aria-rowindex, aria-colindex), as the app gave them; 0 when not
-	// given.
-	RowCount, ColumnCount, RowIndex, ColumnIndex int
-	// RowSpan and ColumnSpan are how many rows and columns a cell covers
-	// (aria-rowspan, aria-colspan), as its RowSpan and ColumnSpan set
-	// them; 0 for one.
-	RowSpan, ColumnSpan int
+	// a grid has, RowIndex and ColumnIndex the place of a row or a cell
+	// among them, from 1, and RowSpan and ColumnSpan how many a cell
+	// covers; 0 when not given.
+	RowCount, ColumnCount, RowIndex, ColumnIndex, RowSpan, ColumnSpan int
 	// Min, Max and Now are the range and the value of a slider, progress
-	// bar, meter or stepper (aria-valuemin, -valuemax and -valuenow), Now
-	// below Min for progress of unknown length; Step is how far the keys
-	// move the value, 0 for none.
+	// bar, meter or stepper; Step is how far the keys move it, 0 for
+	// none.
 	Min, Max, Now, Step float64
 }
 
-// Access returns what assistive technology sees of the first element of
-// the last frame, in the order screen readers read them, whose accessible
-// name is name: its Label, or the text it shows. The tree is the one
-// screen readers would get, whether or not one reads the window, and
-// reading it changes nothing.
-func (t *Tester) Access(name string) (AccessInfo, bool) {
-	return t.access(func(_ Role, n *platform.AccessNode) bool { return n.Label == name })
+// AccessNamed returns what assistive technology reads of the first
+// element, in the order screen readers read them, whose accessible name
+// is name: its Label, or the text it shows. The tree is the one screen
+// readers would get, whether or not one reads the window, and reading it
+// changes nothing.
+func (t *Tester) AccessNamed(name string) (AccessInfo, bool) {
+	return t.accessFind(func(n *platform.AccessNode) bool { return n.Label == name })
 }
 
-// AccessByRole returns what assistive technology sees of the first
-// element of the last frame with role r and the accessible name name, as
-// Testing Library's getByRole(role, {name}) finds it; "" for name finds
-// the first element of the role whatever its name.
-func (t *Tester) AccessByRole(r Role, name string) (AccessInfo, bool) {
-	return t.access(func(role Role, n *platform.AccessNode) bool {
-		return role == r && (name == "" || n.Label == name)
+// AccessByRole returns what assistive technology reads of the first
+// element with role r and the accessible name name, as Testing Library's
+// getByRole(role, {name}) finds it; "" for name finds the first element
+// of the role whatever its name. r is the role the platforms read (a list
+// box is a RoleList).
+func (t *Tester) AccessByRole(r AccessRole, name string) (AccessInfo, bool) {
+	return t.accessFind(func(n *platform.AccessNode) bool {
+		return n.Role == r && (name == "" || n.Label == name)
 	})
 }
 
-// AccessAll returns what assistive technology sees of every element of
-// the last frame, in the order screen readers read them, as Access gives
-// each: to check what a whole view tells screen readers, as that every
-// control has a name.
+// AccessAll returns what assistive technology reads of every element of
+// the window, in the order screen readers read them: to check what a
+// whole view tells, as that every control has a name.
 //
 //	for _, a := range tt.AccessAll() {
 //		if a.Role == ui.RoleButton && a.Name == "" {
@@ -139,212 +120,94 @@ func (t *Tester) AccessByRole(r Role, name string) (AccessInfo, bool) {
 //		}
 //	}
 func (t *Tester) AccessAll() []AccessInfo {
-	var all []AccessInfo
-	t.accessEach(func(_ Role, _ *platform.AccessNode, info func() AccessInfo) bool {
-		all = append(all, info())
-		return true
-	})
+	tree, shown := t.accessShown()
+	all := make([]AccessInfo, len(tree.Nodes))
+	for i := range tree.Nodes {
+		all[i] = accessInfo(tree, &tree.Nodes[i])
+		all[i].Bounds = shown[i]
+	}
 	return all
 }
 
-// access describes the last frame as it would for assistive technology,
-// and returns the first node that match takes, given its role.
-func (t *Tester) access(match func(r Role, n *platform.AccessNode) bool) (AccessInfo, bool) {
-	var found AccessInfo
-	ok := false
-	t.accessEach(func(r Role, n *platform.AccessNode, info func() AccessInfo) bool {
-		if match(r, n) {
-			found, ok = info(), true
-		}
-		return !ok
-	})
-	return found, ok
-}
-
-// accessEach describes the last frame as it would for assistive
-// technology, and calls fn with each node in reading order, its role and
-// what info returns of it, until fn returns false.
-func (t *Tester) accessEach(fn func(r Role, n *platform.AccessNode, info func() AccessInfo) bool) {
-	// Reading the window's focus would have its next change rebuild the
-	// frame.
-	defer func(read bool) { t.rt.focusRead = read }(t.rt.focusRead)
-	tree := t.rt.windowAccess(t.rt.accessTree())
-	// The roles elements were given, by their IDs: several may share a
-	// node's role, as a list box and a list do.
-	given := map[uint64]Role{}
-	boundsID := map[uint64]uint64{}
-	var walk func(e *node)
-	walk = func(e *node) {
-		if e.role > RoleNone {
-			// But for a List's rows in a table or a grid, which are seen
-			// as its rows. Roles the node's roles do not follow in order,
-			// as RoleListBox and RoleDeletion, stay as they were given.
-			if r, ok := e.accessRole(); ok && !(e.role == RoleListItem && r == platform.RoleRow) {
-				given[e.id] = e.role
-			}
-		}
-		if b := accessBoundsNode(e); b != e {
-			boundsID[e.id] = b.id
-		}
-		for ch := e.first; ch != nil; ch = ch.next {
-			walk(ch)
-		}
-	}
-	if root := t.rt.c.root; root != nil {
-		walk(root)
-	}
+// accessFind returns the info of the first node of the tree that match
+// takes.
+func (t *Tester) accessFind(match func(n *platform.AccessNode) bool) (AccessInfo, bool) {
+	tree, shown := t.accessShown()
 	for i := range tree.Nodes {
-		n := &tree.Nodes[i]
-		r, ok := given[n.ID]
-		if !ok {
-			// One the role of what it does: a text, a button, a group…,
-			// which follow RoleGroup in the order of the node's roles
-			// (accessRole), or a node an element added (AccessChildren).
-			r = roleOfNode(n.Role)
+		if n := &tree.Nodes[i]; match(n) {
+			a := accessInfo(tree, n)
+			a.Bounds = shown[i]
+			return a, true
 		}
-		info := func() AccessInfo {
-			a := accessInfoOf(r, n, tree.Focus)
-			sid := n.ID
-			if mapped, ok := boundsID[sid]; ok {
-				sid = mapped
-			}
-			if s := t.rt.states[sid]; s != nil {
-				a.Bounds = t.rt.windowRect(Rect{s.vx, s.vy, s.vw, s.vh})
-			} else {
-				a.Bounds = t.rt.clippedAccessBounds(tree, n, a.Bounds)
-			}
-			names := func(ids []uint64) []string {
-				var out []string
-				for _, id := range ids {
-					for j := range tree.Nodes {
-						if tree.Nodes[j].ID == id {
-							out = append(out, tree.Nodes[j].Label)
-							break
-						}
-					}
+	}
+	return AccessInfo{}, false
+}
+
+// accessShown returns the tree assistive technology reads, and what
+// shows of each of its nodes.
+func (t *Tester) accessShown() (*platform.AccessTree, []Rect) {
+	var shown []Rect
+	t.e.accessShown = &shown
+	defer func() { t.e.accessShown = nil }()
+	tree := t.e.accessTree()
+	return tree, shown
+}
+
+// accessInfo describes n, a node of tree.
+func accessInfo(tree *platform.AccessTree, n *platform.AccessNode) AccessInfo {
+	s := n.States
+	on := func(st platform.AccessStates) bool { return s&st != 0 }
+	names := func(ids []uint64) []string {
+		var out []string
+		for _, id := range ids {
+			for i := range tree.Nodes {
+				if tree.Nodes[i].ID == id {
+					out = append(out, tree.Nodes[i].Label)
+					break
 				}
-				return out
 			}
-			a.Controls, a.DescribedBy, a.ErrorMessage = names(n.Controls), names(n.DescribedBy), names(n.ErrorMessage)
-			return a
 		}
-		if !fn(r, n, info) {
-			return
-		}
-	}
-}
-
-// clippedAccessBounds clips a synthetic node's bounds (one without element
-// state of its own, such as AccessChildren or a web view's page node) to
-// the visible clip around it in the window's DIPs.
-func (rt *engine) clippedAccessBounds(tree *platform.AccessTree, n *platform.AccessNode, bounds Rect) Rect {
-	if n.WebView != nil {
-		if s := rt.states[n.ID^pageNodeID]; s != nil {
-			return intersect(bounds, rt.windowRect(rt.accessClip(s)))
-		}
-	}
-	for p := n.Parent; p >= 0 && p < len(tree.Nodes); p = tree.Nodes[p].Parent {
-		if s := rt.states[tree.Nodes[p].ID]; s != nil {
-			return intersect(bounds, rt.windowRect(rt.accessClip(s)))
-		}
-	}
-	w, h, _ := rt.size()
-	return intersect(bounds, rt.windowRect(Rect{0, 0, w, h}))
-}
-
-// accessClip returns the visible clip rectangle for s and its children in
-// content DIPs.
-func (rt *engine) accessClip(s *state) Rect {
-	if s.invisible {
-		return Rect{s.vx, s.vy, 0, 0}
-	}
-	w, h, _ := rt.size()
-	clip := Rect{0, 0, w, h}
-	if s.clips {
-		clip = intersect(clip, transformRect(s.world, s.clipRect))
-	}
-	if s.selfClips {
-		clip = intersect(clip, transformRect(s.world, s.selfClip))
-	}
-	return rt.clipAncestors(s, clip, [4]float32{})
-}
-
-// roleOfNode returns the Role of a node's role: those up to RoleTreeGrid
-// follow RoleGroup in the same order, and those after it RoleOption, as
-// the node's roles have no list box nor option of their own.
-func roleOfNode(r platform.AccessRole) Role {
-	if r >= platform.RoleDeletion {
-		return Role(r-platform.RoleDeletion) + RoleDeletion
-	}
-	return Role(r) + RoleGroup
-}
-
-// accessInfoOf returns what n tells of an element of role r, in the tree
-// whose focus is focus.
-func accessInfoOf(r Role, n *platform.AccessNode, focus uint64) AccessInfo {
-	s, b := n.States, n.Bounds
-	// The choice among tabs, a tree's items, the rows of a list and the
-	// cells of a grid is AccessChecked, which screen readers read as
-	// selected.
-	chosen := false
-	switch n.Role {
-	case platform.RoleTab, platform.RoleTreeItem, platform.RoleRow, platform.RoleListItem, platform.RoleCell, platform.RoleColumnHeader, platform.RoleRowHeader:
-		chosen = s&platform.AccessChecked != 0
+		return out
 	}
 	sort := SortNone
 	switch {
-	case s&platform.AccessSortAscending != 0:
+	case on(platform.AccessSortAscending):
 		sort = SortAscending
-	case s&platform.AccessSortDescending != 0:
+	case on(platform.AccessSortDescending):
 		sort = SortDescending
-	case s&platform.AccessSortOther != 0:
+	case on(platform.AccessSortOther):
 		sort = SortOther
 	}
+	// The choice among tabs, a tree's items, the rows of a list and the
+	// cells of a grid is AccessChecked as the platforms read it: it is
+	// Selected, not Checked.
+	chosen := false
+	switch n.Role {
+	case platform.RoleTab, platform.RoleTreeItem, platform.RoleRow, platform.RoleListItem, platform.RoleCell, platform.RoleColumnHeader, platform.RoleRowHeader:
+		chosen = on(platform.AccessChecked)
+	}
+	b := n.Bounds
 	return AccessInfo{
-		Role:            r,
-		Name:            n.Label,
-		Value:           n.Value,
-		Description:     n.Description,
-		Placeholder:     n.Placeholder,
+		Role: n.Role, Name: n.Label, Value: n.Value, Description: n.Description, Placeholder: n.Placeholder,
 		RoleDescription: n.RoleDescription,
 		Bounds:          Rect{float32(b.X), float32(b.Y), float32(b.W), float32(b.H)},
-		Checked:         s&platform.AccessChecked != 0 && !chosen,
-		Mixed:           s&platform.AccessMixed != 0,
-		Expanded:        s&platform.AccessExpanded != 0,
-		Expandable:      s&platform.AccessExpandable != 0,
-		Selected:        s&platform.AccessSelected != 0 || chosen,
-		Selectable:      s&platform.AccessSelectable != 0,
-		Multiselectable: s&platform.AccessMultiselectable != 0,
-		Busy:            s&platform.AccessBusy != 0,
-		Disabled:        s&platform.AccessDisabled != 0,
-		Invalid:         s&platform.AccessInvalid != 0,
-		Focusable:       s&platform.AccessFocusable != 0,
-		Focused:         focus != 0 && n.ID == focus,
-		ReadOnly:        s&platform.AccessReadOnly != 0,
-		Multiline:       s&platform.AccessMultiline != 0,
-		Password:        s&platform.AccessPassword != 0,
-		Search:          s&platform.AccessSearch != 0,
-		Sort:            sort,
-		HasPopup:        Popup(n.HasPopup),
-		Vertical:        s&platform.AccessVertical != 0,
-		Horizontal:      s&platform.AccessHorizontal != 0,
-		Segment:         s&platform.AccessSegment != 0,
-		Offscreen:       s&platform.AccessOffscreen != 0,
-		Current:         Current(n.Current),
-		AutoComplete:    AutoComplete(n.AutoComplete),
-		KeyShortcuts:    n.KeyShortcuts,
-		Level:           n.Level,
-		PosInSet:        n.PosInSet,
-		SetSize:         n.SetSize,
-		RowCount:        n.RowCount,
-		ColumnCount:     n.ColCount,
-		RowIndex:        n.RowIndex,
-		ColumnIndex:     n.ColIndex,
-		RowSpan:         n.RowSpan,
-		ColumnSpan:      n.ColSpan,
-		Min:             n.Min,
-		Max:             n.Max,
-		Now:             n.Now,
-		Step:            n.Step,
+		Checked:         on(platform.AccessChecked) && !chosen, Mixed: on(platform.AccessMixed),
+		Expanded: on(platform.AccessExpanded), Expandable: on(platform.AccessExpandable),
+		Selected: on(platform.AccessSelected) || chosen, Selectable: on(platform.AccessSelectable),
+		Multiselectable: on(platform.AccessMultiselectable),
+		Busy:            on(platform.AccessBusy),
+		Disabled:        on(platform.AccessDisabled), Invalid: on(platform.AccessInvalid),
+		Focusable: on(platform.AccessFocusable), Focused: tree.Focus == n.ID,
+		ReadOnly: on(platform.AccessReadOnly), Multiline: on(platform.AccessMultiline),
+		Password: on(platform.AccessPassword), Search: on(platform.AccessSearch),
+		Sort: sort, HasPopup: n.HasPopup,
+		Controls: names(n.Controls), DescribedBy: names(n.DescribedBy), ErrorMessage: names(n.ErrorMessage),
+		Vertical: on(platform.AccessVertical), Horizontal: on(platform.AccessHorizontal),
+		Segment: on(platform.AccessSegment), Offscreen: on(platform.AccessOffscreen),
+		Current: n.Current, AutoComplete: n.AutoComplete, KeyShortcuts: n.KeyShortcuts,
+		Level: n.Level, PosInSet: n.PosInSet, SetSize: n.SetSize,
+		RowCount: n.RowCount, ColumnCount: n.ColCount, RowIndex: n.RowIndex, ColumnIndex: n.ColIndex,
+		RowSpan: n.RowSpan, ColumnSpan: n.ColSpan,
+		Min: n.Min, Max: n.Max, Now: n.Now, Step: n.Step,
 	}
 }

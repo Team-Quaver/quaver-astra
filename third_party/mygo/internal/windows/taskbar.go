@@ -114,13 +114,18 @@ func (w *window) SetSkipTaskbar(v bool) {
 	}
 	if v {
 		comCall(tl, tbDeleteTab, w.hwnd)
-		// The button is gone, and with it the toolbar: a new one gets
-		// both again on TaskbarButtonCreated.
-		w.taskbarButton, w.thumb.live = false, false
+		// The button goes, and with it the toolbar.
+		w.thumb.live = false
 		return
 	}
 	comCall(tl, tbAddTab, w.hwnd)
-	w.applyProgress(tl)
+	// Explorer handles both calls later. When it had not taken the button
+	// away yet, it may keep it, the toolbar too, and send no
+	// TaskbarButtonCreated (11 in 100 quick toggles on a CI runner); when
+	// it makes a new one, it sends TaskbarButtonCreated, which puts the
+	// state on that. So the state goes on the button now too, as Electron
+	// restores its thumbnail buttons after AddTab.
+	w.applyTaskbar()
 }
 
 func (w *window) FlashFrame(flash bool) {

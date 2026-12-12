@@ -2,8 +2,10 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -15,77 +17,76 @@ var (
 	navTag   = icon(`<path d="M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z"/><circle cx="7.5" cy="7.5" r=".5"/>`)
 )
 
-// navFrame is a bordered box taking the preview's width, which holds a
-// demo's window-like part: a sidebar and its page, a router's pages.
-func navFrame(c *ui.Context, height float32) ui.Element {
-	t := c.Theme()
-	return ui.Column(c).AlignSelf(ui.Stretch).Height(height).Border(1, t.Border).Radius(10).Clip()
-}
+var (
+	// navFrame is a bordered box taking the preview's width, which holds
+	// a demo's window-like part: a sidebar and its page, a router's pages.
+	navFrame   = s.Of(s.AlignSelf(s.Stretch), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(10), s.Overflow(s.Clip))
+	tabsBox    = s.Of(s.AlignSelf(s.Stretch), s.Gap(12))
+	tabPanel   = s.Of(s.Gap(10), s.Padding(0, 4), s.Height(64))
+	mailPage   = s.Of(s.Grow(1), s.Padding(16), s.Gap(8), s.Align(s.Start), s.Background(s.Palette.Background))
+	pageTitle  = s.Of(s.FontSize(16), s.FontWeight(s.Bold))
+	folderRow  = s.Of(s.Direction(s.Horizontal), s.Gap(8), s.Justify(s.Center))
+	routerPage = s.Of(s.Grow(1), s.Padding(16), s.Gap(10), s.Background(s.Palette.Background))
+	navBar     = s.Padding(6, 8)
+)
 
 func init() {
-	tab := 0
-	notify, sounds := true, false
-	dark, compact := false, true
-	logging := false
-	demo("tabs", func(c *ui.Context) {
-		ui.Column(c).AlignSelf(ui.Stretch).Gap(12).Children(func() {
-			ui.Tabs(c, &tab, "General", "Appearance", "Advanced")
-			ui.Column(c).Gap(10).Padding(0, 4).Height(64).Children(func() {
-				switch tab {
-				case 0:
-					ui.Checkbox(c, &notify, "Show notifications")
-					ui.Checkbox(c, &sounds, "Play sounds")
-				case 1:
-					ui.Checkbox(c, &dark, "Dark sidebar")
-					ui.Checkbox(c, &compact, "Compact rows")
-				case 2:
-					ui.Checkbox(c, &logging, "Write a debug log")
-					status(c, "Changes apply after a restart")
-				}
-			})
+	demo("tabs", func() {
+		tab := ui.NewSignal(0)
+		notify, sounds := ui.NewSignal(true), ui.NewSignal(false)
+		dark, compact := ui.NewSignal(false), ui.NewSignal(true)
+		logging := ui.NewSignal(false)
+		ui.Column().Style(tabsBox).Children(func() {
+			ui.Tabs(tab, "General", "Appearance", "Advanced")
+			ui.TabPanels(tab, func() {
+				ui.Checkbox(notify, "Show notifications")
+				ui.Checkbox(sounds, "Play sounds")
+			}, func() {
+				ui.Checkbox(dark, "Dark sidebar")
+				ui.Checkbox(compact, "Compact rows")
+			}, func() {
+				ui.Checkbox(logging, "Write a debug log")
+				status("Changes apply after a restart")
+			}).Style(tabPanel)
 		})
 	})
 
-	mailbox, mailboxesShown, unread := "inbox", true, 3
-	demo("sidebar", func(c *ui.Context) {
-		t := c.Theme()
-		navFrame(c, 240).Row().AlignItems(ui.Stretch).Children(func() {
-			ui.Sidebar(c, &mailbox, func() {
-				ui.SidebarSection(c, "Mailboxes", &mailboxesShown, func() {
-					ui.SidebarItem(c, "inbox", navInbox, "Inbox").Children(func() {
-						if unread > 0 {
-							ui.Badge(c, fmt.Sprint(unread))
-						}
+	names := map[string]string{"inbox": "Inbox", "drafts": "Drafts", "sent": "Sent", "work": "Work", "family": "Family"}
+	demo("sidebar", func() {
+		mailbox, mailboxesShown, unread := ui.NewSignal("inbox"), ui.NewSignal(true), ui.NewSignal(3)
+		ui.Row().Style(navFrame, s.Direction(s.Horizontal), s.Height(240), s.Align(s.Stretch)).Children(func() {
+			ui.Sidebar(mailbox, func() {
+				ui.SidebarSection("Mailboxes", mailboxesShown, func() {
+					ui.SidebarItem("inbox", navInbox, "Inbox").Children(func() {
+						ui.Show(func() bool { return unread.Get() > 0 }, func() {
+							ui.Badge(func() string { return fmt.Sprint(unread.Get()) })
+						})
 					})
-					ui.SidebarItem(c, "drafts", navDraft, "Drafts")
-					ui.SidebarItem(c, "sent", navSent, "Sent")
+					ui.SidebarItem("drafts", navDraft, "Drafts")
+					ui.SidebarItem("sent", navSent, "Sent")
 				})
-				ui.SidebarSection(c, "Tags", nil, func() {
-					ui.SidebarItem(c, "work", navTag, "Work")
-					ui.SidebarItem(c, "family", navTag, "Family")
+				ui.SidebarSection("Tags", nil, func() {
+					ui.SidebarItem("work", navTag, "Work")
+					ui.SidebarItem("family", navTag, "Family")
 				})
-			}).Width(200)
-			ui.Column(c).Grow(1).Padding(16).Gap(8).AlignItems(ui.Start).Background(t.Background).Children(func() {
-				names := map[string]string{"inbox": "Inbox", "drafts": "Drafts", "sent": "Sent", "work": "Work", "family": "Family"}
-				ui.Text(c, names[mailbox]).FontSize(16).Bold()
-				if mailbox == "inbox" {
-					if unread > 0 {
-						status(c, fmt.Sprintf("%d unread messages", unread))
-						if ui.Button(c, "Mark all as read").Clicked() {
-							unread = 0
-						}
-					} else {
-						status(c, "No unread messages")
+			}).Label("Mailboxes").Style(s.Width(200))
+			ui.Column().Style(mailPage).Children(func() {
+				ui.Text(func() string { return names[mailbox.Get()] }).Style(pageTitle)
+				ui.Dynamic(func() {
+					switch {
+					case mailbox.Get() != "inbox":
+						status("No messages")
+					case unread.Get() > 0:
+						status(fmt.Sprintf("%d unread messages", unread.Get()))
+						ui.Button("Mark all as read").OnClick(func() { unread.Set(0) })
+					default:
+						status("No unread messages")
 					}
-				} else {
-					status(c, "No messages")
-				}
+				})
 			})
 		})
 	})
 
-	path := []string{"Macintosh HD", "Users", "ada", "Documents"}
-	chosen := 0
 	folders := map[string][]string{
 		"Macintosh HD": {"Applications", "Library", "Users"},
 		"Users":        {"ada", "Shared"},
@@ -93,58 +94,59 @@ func init() {
 		"Documents":    {"Notes", "Projects"},
 		"Projects":     {"MyGo", "Website"},
 	}
-	demo("breadcrumbs", func(c *ui.Context) {
-		if ui.Breadcrumbs(c, path, &chosen).Label("Path").Changed() {
-			path = path[:chosen+1]
-		}
-		ui.Row(c).Gap(8).Wrap().Justify(ui.Center).Children(func() {
-			subfolders := folders[path[len(path)-1]]
-			for _, name := range subfolders {
-				if ui.Button(c.Key(name), "").Children(func() {
-					ui.Icon(c, iconFolder)
-					ui.Text(c, name).SingleLine()
-				}).Clicked() {
-					path = append(path[:len(path):len(path)], name)
+	demo("breadcrumbs", func() {
+		path := ui.NewSignalFunc([]string{"Macintosh HD", "Users", "ada", "Documents"}, slices.Equal)
+		ui.Breadcrumbs(path, func(i int) { path.Set(slices.Clone(path.Peek()[:i+1])) }).Label("Path")
+		ui.Row().Style(folderRow).Children(func() {
+			ui.Dynamic(func() {
+				p := path.Get()
+				subfolders := folders[p[len(p)-1]]
+				for _, name := range subfolders {
+					ui.Button("").Label(name).OnClick(func() {
+						path.Set(append(slices.Clone(path.Peek()), name))
+					}).Children(func() {
+						ui.Icon(iconFolder)
+						ui.Text(name).Style(noWrap)
+					})
 				}
-			}
-			if len(subfolders) == 0 {
-				status(c, "No folders")
-			}
+				if len(subfolders) == 0 {
+					status("No folders")
+				}
+			})
 		})
-		status(c, "/"+strings.Join(path[1:], "/"))
+		status(func() string { return "/" + strings.Join(path.Get()[1:], "/") })
 	})
 
-	router := ui.NewRouter("/")
-	demo("history-buttons", func(c *ui.Context) {
-		t := c.Theme()
-		navFrame(c, 200).Children(func() {
-			ui.Toolbar(c, func() {
-				ui.BackButton(c, router)
-				ui.ForwardButton(c, router)
-				ui.Text(c, router.Title()).Bold()
-			}).Padding(6, 8)
-			ui.Divider(c)
-			router.View(c, func(r *ui.Route) {
-				ui.Column(c).Grow(1).Padding(16).Gap(10).Background(t.Background).Children(func() {
+	demo("history-buttons", func() {
+		router := ui.NewRouter("/")
+		ui.Column().Style(navFrame, s.Height(200)).Children(func() {
+			ui.Toolbar(func() {
+				ui.BackButton(router)
+				ui.ForwardButton(router)
+				ui.Text(router.Title).Style(bold)
+			}).Style(navBar)
+			ui.Divider()
+			router.View(func(r *ui.Route) {
+				ui.Column().Style(routerPage).Children(func() {
 					switch {
 					case r.Match("/"):
 						r.Title("Home")
-						status(c, "Open a page, then go back and forward")
-						ui.Link(c, "Notes", "/notes")
-						ui.Link(c, "Files", "/files")
+						status("Open a page, then go back and forward")
+						ui.Link("Notes", "/notes")
+						ui.Link("Files", "/files")
 					case r.Match("/notes"):
 						r.Title("Notes")
-						ui.Link(c, "Groceries", "/notes/groceries")
-						ui.Link(c, "Ideas", "/notes/ideas")
+						ui.Link("Groceries", "/notes/groceries")
+						ui.Link("Ideas", "/notes/ideas")
 					case r.Match("/notes/{id}"):
 						r.Title("Note")
-						ui.Text(c, "The note “"+r.Param("id")+"”")
+						ui.Text("The note “" + r.Param("id") + "”")
 					case r.Match("/files"):
 						r.Title("Files")
-						ui.Link(c, "Report.pdf", "/files/report")
+						ui.Link("Report.pdf", "/files/report")
 					default:
 						r.Title("File")
-						ui.Text(c, "A file")
+						ui.Text("A file")
 					}
 				})
 			})

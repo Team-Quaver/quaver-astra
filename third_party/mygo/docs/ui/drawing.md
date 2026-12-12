@@ -1,16 +1,10 @@
-# Drawing and animation
+# Drawing
 
-`Draw` paints on an element after its background, and `DrawOver` after its
-children, with a `*ui.Painter` in DIPs of the window: rectangles with
-`Fill`, `FillGradient`, `FillConicGradient` and `FillRadialGradient`,
-`Stroke` and `StrokeDashed`, `Shadow`, `Line` (horizontal or vertical),
-`Image`, `Clip` and `ClipPath`, paths of lines and curves with `FillPath` and
-`StrokePath`, or in a gradient with `FillPathGradient` and
-`StrokePathGradient`, and text with `Text`, or `RichText` in spans of any
-style, which `MeasureText` measures first, to center or align it:
+`Element.Draw` paints directly into an element's box after its background
+and before its children, with a `*ui.Painter` in DIPs of the window:
 
 ```go
-ui.Box(c).Height(120).Draw(func(p *ui.Painter, r ui.Rect) {
+ui.Box().Style(s.Height(120)).Draw(func(p *ui.Painter, r ui.Rect) {
 	var wave ui.Path
 	for i := 0; i <= 100; i++ {
 		x := r.X + r.W*float32(i)/100
@@ -21,333 +15,410 @@ ui.Box(c).Height(120).Draw(func(p *ui.Painter, r ui.Rect) {
 			wave.LineTo(x, y)
 		}
 	}
-	p.StrokePath(&wave, 2, c.Theme().Accent)
+	p.StrokePath(&wave, 2, s.Palette.Accent)
 })
 ```
 
+A `Draw` function runs during paint, not in a reactive tracking scope, so
+it does not subscribe to signals. Read signals with `Peek` inside `Draw`
+and call `el.Repaint()` when what it draws changes, for example from a
+`ui.Effect` or an event handler:
+
 ```go
-ui.Box(c).Size(200, 40).Draw(func(p *ui.Painter, r ui.Rect) {
-	label := ui.Span{Text: "42%", Weight: 600, Color: c.Theme().TextMuted}
-	w, h := p.MeasureText(0, label)
-	p.RichText(r.X+(r.W-w)/2, r.Y+(r.H-h)/2, 0, label)
+var box ui.Element
+ui.Box().Ref(&box).Style(s.Height(40)).Draw(func(p *ui.Painter, r ui.Rect) {
+	p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * float32(level.Peek()), H: r.H}, s.Palette.Accent, 4)
+})
+ui.Effect(func() {
+	level.Get()
+	box.Repaint()
 })
 ```
 
-Paragraphs a view lays out itself, as the pages of a book reader, are
-shaped once with `ui.ShapeRichTextWith`, justified and indented if need
-be, and drawn with `Painter.TextLayout`; their `Lines` tell where each
-line is, to break pages between them (see [retained text
-geometry](text-input-client.md#retained-text-geometry)).
+Colors passed to `Painter` methods may be `s.Palette` tokens or
+`s.LightDark` pairs; the painter resolves them against the window's theme
+automatically. `p.Theme()` returns the window's `*ui.Theme`, and
+`p.Theme().Resolve(c)` resolves a color to concrete RGBA values when your
+drawing code inspects its channels.
 
-Draw functions only paint: MyGo may call them more than once a frame.
-`Painter.Icon` and `Painter.Image` draw SVGs and bitmaps,
-`Painter.ImageRegion` parts of bitmaps (see [Parts of
-bitmaps](#parts-of-bitmaps)), and
-`Painter.FocusRing` the ring of the keyboard focus, as the theme draws it
-(see [the focus ring](styling.md#the-focus-ring)), for widgets that draw
-their own.
+`Element.DrawOver` paints in the element's box after its children, as a
+frame over a picture or a badge over an icon; `Draw` paints before them.
 
-`Path.Trim(from, to)` keeps the part of a path's length from `from` to
-`to`, as fractions of it, which draws a path in as `to` animates from 0 to
-1, as SwiftUI's `trim` and Motion's `pathLength`:
+## Shapes and fills
+
+- `p.Fill(r, c, radius)` and `p.FillRadii(r, [4]float32{tl, tr, br, bl}, c)`
+  fill rounded rectangles.
+- `p.FillGradient(r, ui.LinearGradient{From: a, To: b, Angle: 135}, radius)`
+  fills a rounded rectangle with a linear gradient, of two colors or of
+  `Stops`, mixed in sRGB or, with `Oklab: true`, in Oklab.
+  `p.FillRadialGradient(r, ui.RadialGradient{…}, radius)` and
+  `p.FillConicGradient(r, ui.ConicGradient{…}, radius)` fill with the
+  other kinds, as an element's `Gradient` does (see
+  [Styling](styling.md#gradients-shadows-and-corners)).
+- `p.Border(r, c, width, radius)` draws an inside border, and
+  `p.StrokeDashed(r, c, radius, width)` a dashed one, as a drop zone's.
+- `p.Shadow(r, radius, x, y, blur, spread, c)` casts a box shadow, and
+  `p.InsetShadow(r, radius, x, y, blur, spread, c)` an inner one, inside
+  the rectangle's edges. `p.ShadowRadii(r, radii, …)` and
+  `p.InsetShadowRadii(r, radii, border, …)` paint those of a rectangle
+  whose corners have radii of their own, as `p.FillRadii` fills one, the
+  inner one within a border `border` DIPs wide, the pixels an element
+  with those radii, that border and shadows paints.
+- `p.Line(x0, y0, x1, y1, width, c)` draws a horizontal or vertical line.
+- `p.Clip(r, radius, fn)` clips everything `fn` paints to a rounded
+  rectangle, and `p.ClipPath(&path, fn)` to the inside of a path, by its
+  `FillRule`, smoothed at its edges. Clips nest, and turn with
+  `p.Transform`; a path's clip is a mask made once for each shape and size
+  it is drawn at:
 
 ```go
-drawn := float32(0)
-if app.done {
-	drawn = 1
+var star ui.Path
+star.MoveTo(50, 0).LineTo(61, 35).LineTo(98, 35).LineTo(68, 57).LineTo(79, 91).
+	LineTo(50, 70).LineTo(21, 91).LineTo(32, 57).LineTo(2, 35).LineTo(39, 35).Close()
+p.ClipPath(&star, func() {
+	p.FillGradient(r, ui.LinearGradient{From: gold, To: orange, Angle: 135}, 0)
+})
+```
+
+## Paths and polylines
+
+Build vector shapes in DIPs with `ui.Path` (`MoveTo`, `LineTo`, `QuadTo`,
+`CubeTo`, `Circle`, `Close`, `Reset`, `Bounds`) and paint them with
+`p.FillPath`, `p.StrokePath`, `p.FillPathGradient`,
+`p.StrokePathGradient`, `p.FillPathConicGradient` or
+`p.FillPathRadialGradient`.
+
+A stroke has round ends and joins by default:
+
+- `Path.Cap` sets `ui.RoundCap`, `ui.ButtCap` or `ui.SquareCap`.
+- `Path.Join` sets `ui.RoundJoin`, `ui.MiterJoin` (beveled past
+  `Path.MiterLimit`, default 4) or `ui.BevelJoin`.
+- `Path.Dash(offset, lengths...)` strokes in dashes, keeping their phase
+  as `Trim` animates.
+- `Path.Trim(from, to)` keeps the fraction of the path's length from
+  `from` to `to`:
+
+```go
+edge := (&ui.Path{}).MoveTo(r.X, r.Y+r.H/2).LineTo(r.X+r.W, r.Y+r.H/2)
+p.StrokePath(edge.Cap(ui.ButtCap).Dash(0, 6, 4), 1.5, s.Palette.TextMuted)
+```
+
+`ui.ParsePath(d)` reads SVG path data (an icon's `d` attribute) into a
+path: absolute and relative commands, smooth curves and arcs, numbers
+run together as SVG writes them. In error, it returns the path up to the
+error, as SVG draws it, and the error; `ui.MustParsePath` panics instead,
+for data the app holds:
+
+```go
+var check = ui.MustParsePath("M4 12l5 5L20 6")
+```
+
+Path gradients take `ui.LinearGradient` (with `From`/`To` or `Stops`,
+`Angle`, `Start`, `End` and `Oklab: true`), `ui.ConicGradient` (with
+`Stops`, `Center`, `Angle` and `Oklab: true`) or `ui.RadialGradient`
+(with `Stops`, `Center`, `Radius` in DIPs, the farthest corner without
+one, and `Oklab: true`), across the path's bounds:
+
+```go
+p.FillPathGradient(&area, ui.LinearGradient{
+	Angle: 180,
+	Oklab: true,
+	Stops: []ui.GradientStop{
+		{Color: s.Palette.Accent.Alpha(0.35), At: 0},
+		{Color: s.Palette.Accent.Alpha(0), At: 1},
+	},
+})
+```
+
+### Fill rules and hit testing
+
+A path fills by the non-zero winding rule (`ui.NonZero`) by default.
+`Path.FillRule(ui.EvenOdd)` fills points enclosed an odd number of times,
+making rings and cutouts regardless of winding direction:
+
+```go
+cx, cy := r.X+r.W/2, r.Y+r.H/2
+donut := (&ui.Path{}).Circle(cx, cy, r.W/2).Circle(cx, cy, r.W/4).FillRule(ui.EvenOdd)
+p.FillPath(donut, s.Palette.Accent)
+```
+
+`Path.Contains(x, y)` reports whether `(x, y)` lies inside the filled path
+by its fill rule, for checking which segment of a pie or region of a map
+an `OnPointer` event hit.
+
+### Polylines
+
+For lines that change every frame, such as streaming charts,
+`p.StrokePolyline(points, width, c)` draws a `[][2]float32` polyline with
+round caps and joins, breaking on NaN or infinite points. On the GPU,
+opaque polylines draw segments directly as rounded capsules instead of
+rasterizing a new path mask each frame.
+
+Each `StrokePath` and `FillPath` is a coverage mask of the path's bounds,
+in an atlas the frame shares. Many large paths that change every frame,
+as the wires of a node editor while it pans and zooms or dashes that
+move, can need more mask than the atlas holds: those paths then draw on
+the CPU into a layer of the frame, and log it once. Only paths draw
+there; text and fills painted after them still draw on the GPU. To keep
+such wires off the CPU, flatten them and stroke them with
+`StrokePolyline`, opaque: for dashed wires, cut the dashes yourself and
+put a NaN point between them, which breaks the line, so that each dash
+draws as round-capped segments without a mask:
+
+```go
+nan := float32(math.NaN())
+var pts [][2]float32
+for _, d := range dashes(wire, phase, 6, 4) { // [][2]float32 per dash
+	pts = append(append(pts, d...), [2]float32{nan, nan})
 }
-drawn = box.AnimateTo("check", drawn, ui.Smooth)
-box.Draw(func(p *ui.Painter, r ui.Rect) {
-	check := (&ui.Path{}).MoveTo(r.X+4, r.Y+12).LineTo(r.X+10, r.Y+18).LineTo(r.X+20, r.Y+6)
-	p.StrokePath(check.Trim(0, drawn), 2, c.Theme().Accent)
+p.StrokePolyline(pts, 2, s.Palette.Accent)
+```
+
+## Text and glyphs
+
+Lay out a paragraph with `p.ShapeText(text, style, width)` (or
+`c.ShapeText` / `ui.ShapeText`, with `width == 0` for no wrap) and paint
+it with `p.Text(layout, x, y, color)`. The style's `s.MaxLines` and
+`s.SingleLine` cut it as they cut a `Text`, ending in `…` (or
+`s.Ellipsis`), and `layout.Truncated` reports the cut; `s.NoWrap` keeps
+each paragraph on one line:
+
+```go
+ui.Box().Style(s.Width(200), s.Height(40)).Draw(func(p *ui.Painter, r ui.Rect) {
+	l := p.ShapeText("42%", s.FontWeight(s.Semibold), 0)
+	p.Text(l, r.X+(r.W-l.Width)/2, r.Y+(r.H-l.Height)/2, s.Palette.TextMuted)
 })
 ```
 
-A stroke has round ends and corners unless its path sets them, as SVG's
-`stroke-linecap`, `stroke-linejoin` and `stroke-miterlimit` do:
-`Path.Cap` ends it flat (`ui.ButtCap`) or square (`ui.SquareCap`), and
-`Path.Join` turns its corners in points (`ui.MiterJoin`, bevelled past
-`Path.MiterLimit`) or cuts them (`ui.BevelJoin`). `Path.Dash` strokes it
-in dashes, as `stroke-dasharray` and `stroke-dashoffset` do, and they stay
-where they are as `Trim` draws the path in:
+`p.TextColored(layout, x, y, baseColor, colorAt)` overrides per-rune
+colors, and `p.Decorate(layout, x, y, from, to, color, underline, strike)`
+draws underlines and strikethroughs over a rune range.
+
+`p.RichText(x, y, width, spans...)` paints `[]ui.Span` as a `RichText`
+shows them, in the theme's font and text color where the spans leave
+them, and returns the size it took: each span's `Background` (padded
+and rounded by its `Padding` and `Radius`), `TextColor`, `Underline`,
+`Strikethrough` (wavy, dotted, in its `DecorationColor`), `TextShadow`
+and `TextStroke`. `p.TextSpans(layout, spans, x, y, color)` paints a
+layout of `ui.ShapeRichText` or `ui.ShapeRichTextWith` so, with its
+spans:
 
 ```go
-box.Draw(func(p *ui.Painter, r ui.Rect) {
-	edge := (&ui.Path{}).MoveTo(r.X, r.Y+r.H/2).LineTo(r.X+r.W, r.Y+r.H/2)
-	p.StrokePath(edge.Cap(ui.ButtCap).Dash(0, 6, 4), 1.5, c.Theme().TextMuted)
+spans := []ui.Span{
+	{Text: "⌘K", Style: s.Of(s.Background(s.Palette.Surface), s.Padding(0, 4), s.Radius(4))},
+	{Text: " to search", Style: s.TextColor(s.Palette.TextMuted)},
+}
+ui.Box().Style(s.Height(24)).Draw(func(p *ui.Painter, r ui.Rect) {
+	l := ui.ShapeRichText(spans, s.FontSize(12), 0)
+	p.TextSpans(l, spans, r.X+(r.W-l.Width)/2, r.Y, s.Palette.Text)
 })
 ```
 
-## Fill rules and hits
+For grid-based text such as a terminal, `ui.Shape(str, font)` shapes a
+single line with `ui.Font` (`Family`, `Size`, `Weight`, `Italic`,
+`Features`, `Lang`, `Thicken`, `Antialiased`) and returns `[]ui.Glyph` in
+visual order (`Cluster`, `Runes`, `X`, `Advance`, `RTL`). Adjust each
+glyph's `X` and paint with `p.Glyphs(glyphs, x, baselineY, color)`.
+`p.GlyphShadow(glyphs, x, baselineY, color, dx, dy, blur, shadow)`,
+painted before them, casts their shadow as `ui.TextShadow` casts text's;
+call it once per shadow, the last first, for several, as CSS's
+`text-shadow`.
+`font.Metrics()` returns `Ascent`, `Descent` and `LineGap`; `p.Scale()`
+returns device pixels per DIP. `ui.Shape` does not cache its output, so
+keep the slice when painting across frames.
 
-A path fills, and clips, the points its subpaths wind around (SVG's
-`nonzero`), so a subpath inside another one leaves a hole only when it
-goes the other way round. `Path.FillRule(ui.EvenOdd)` fills the points
-its subpaths go around an odd number of times instead, as SVG's
-`fill-rule` and `clip-rule: evenodd` do, which makes a ring or a donut of
-two circles, and a shape with a cut-out, whichever way their path data
-draws them:
+## Images and icons
 
-```go
-box.Draw(func(p *ui.Painter, r ui.Rect) {
-	cx, cy := r.X+r.W/2, r.Y+r.H/2
-	donut := (&ui.Path{}).Circle(cx, cy, r.W/2).Circle(cx, cy, r.W/4).FillRule(ui.EvenOdd)
-	p.FillPath(donut, c.Theme().Accent)
-})
-```
-
-`Path.Contains(x, y)` reports whether a point is inside a path as it
-fills, by its rule, as the web's `isPointInPath`: a view's handler can
-tell which segment of a pie a press is in. `HitTest` makes an element
-take the pointer only where a function says, given the pointer in the
-coordinates `Draw` paints in, so a pie's segments, a map's regions or a
-ring take presses, hover and the cursor only where they paint, as SVG's
-`pointer-events: visiblePainted`, and the pointer reaches what is under
-them elsewhere:
+- `p.Icon(svg, r, color)` draws a `*ui.SVG` tinted in `color`.
+- `p.Image(src, r, fit)` draws a `*ui.Bitmap` or `*ui.SVG` fitted with
+  `ui.Contain`, `ui.Cover`, `ui.FillBox`, `ui.ScaleDown` or
+  `ui.NaturalSize`.
+- `p.ImageRegion(bitmap, src, dst, opts...)` draws a sub-rectangle `src`
+  (in bitmap pixels) into `dst` (in DIPs), with optional
+  `ui.ImageOptions{FlipX, FlipY, Tint}`. Regions outside the visible clip
+  are culled automatically.
 
 ```go
-seg := func(r ui.Rect) *ui.Path { return slice(r, from, to) } // a segment's outline
-ui.Box(c).Absolute().Fill().
-	Draw(func(p *ui.Painter, r ui.Rect) { p.FillPath(seg(r), color) }).
-	HitTest(func(x, y float32, r ui.Rect) bool { return seg(r).Contains(x, y) }).
-	OnClick(func() { app.pick(i) })
-```
-
-## Paths from SVG data
-
-`ui.ParsePath(d)` reads the path data of an SVG `<path d="…">` (all of
-its commands, absolute and relative, arcs too) into a `*ui.Path`, so an
-icon's outline copied from an SVG can be filled, stroked, trimmed or
-clipped to like any path. It returns an error that gives the offset of
-the first thing it can't read; `ui.MustParsePath` panics instead, for
-data written into the program:
-
-```go
-var heart = ui.MustParsePath("M12 21 L10.6 19.7 C5.4 15 2 11.9 2 8.1 C2 5 4.4 2.6 7.5 2.6 " +
-	"C9.2 2.6 10.9 3.4 12 4.7 C13.1 3.4 14.8 2.6 16.5 2.6 C19.6 2.6 22 5 22 8.1 " +
-	"C22 11.9 18.6 15 13.4 19.7 Z")
-
-box.Draw(func(p *ui.Painter, r ui.Rect) {
-	p.Transform(ui.Scaling(r.W/24, r.H/24).Then(ui.Translation(r.X, r.Y)), 0, 0, func() {
-		p.StrokePath(heart.Trim(0, drawn), 1.5, c.Theme().Accent)
-	})
-})
-```
-
-The path is in the data's own units; a transform scales it to the box.
-
-## Clipping to a path
-
-`Painter.Clip(r, radius, fn)` clips what `fn` draws to a rounded
-rectangle. `Painter.ClipPath(path, fn)` clips it to the inside of any
-path (by its `FillRule`), with smooth edges, as SVG's and CSS's
-`clip-path`: a chart drawn into a polygon, or a picture cut to a star.
-
-```go
-star := ui.MustParsePath("M50 0 L61 35 L98 35 L68 57 L79 91 L50 70 L21 91 L32 57 L2 35 L39 35 Z")
-ui.Box(c).Size(100, 100).Draw(func(p *ui.Painter, r ui.Rect) {
-	p.Transform(ui.Translation(r.X, r.Y), 0, 0, func() {
-		p.ClipPath(star, func() {
-			p.FillGradient(ui.Rect{W: 100, H: 100}, ui.LinearGradient{From: gold, To: orange, Angle: 135}, 0)
-		})
-	})
-})
-```
-
-Path clips nest with each other and with `Clip`, and turn with a
-transform. The clip is a mask of the path's coverage that every
-renderer samples, made once for each shape and size it is drawn at and
-kept while frames draw it, so a still path costs nothing to clip to
-again. A moving or changing one makes a new mask every frame, sized to
-the path in device pixels (at most 8192 each way).
-
-To clip an element and its children rather than a drawing, see
-`ClipInset` and the gradient masks in [styling](styling.md).
-
-## Parts of bitmaps
-
-A bitmap can hold many pictures: the icons of a sheet, the frames of an
-animation, the cells of a contact sheet. `Painter.ImageRegion` draws one
-part of it, `src` in the bitmap's pixels, into a rectangle; nothing of the
-bitmap around the part shows, smooth or pixelated. Its `ImageOptions`
-mirror the part (`FlipX`, `FlipY`) and tint it (`Tint` multiplies its
-colors and alpha):
-
-```go
-icons, _ := ui.DecodeBitmap(iconsPNG) // 16×16 icons in a row
-icon := func(i int) ui.Rect { return ui.Rect{X: float32(i * 16), W: 16, H: 16} }
+icons, _ := ui.DecodeBitmap(iconsPNG) // 16×16 tiles in a row
+tile := func(i int) ui.Rect { return ui.Rect{X: float32(i * 16), W: 16, H: 16} }
 
 box.Draw(func(p *ui.Painter, r ui.Rect) {
-	p.ImageRegion(icons, icon(3), ui.Rect{X: r.X, Y: r.Y, W: 24, H: 24},
-		ui.ImageOptions{Tint: c.Theme().TextMuted})
+	p.ImageRegion(icons, tile(3), ui.Rect{X: r.X, Y: r.Y, W: 24, H: 24},
+		ui.ImageOptions{Tint: s.Palette.TextMuted})
 })
 ```
 
-A part outside what the painter shows draws nothing, so a view of many
-can draw them all without culling them itself, as games draw their
-sprites and tiles.
+`ui.DecodeBitmap` decodes PNG, JPEG and GIF, turning photos upright as
+their EXIF orientation says. `ui.DecodeBitmapScaled(data, maxSide)` decodes
+to a bitmap no longer than `maxSide` pixels on either side, as a list of
+thumbnails needs, and `ui.DecodeImage(data)` returns a `*ui.SVG` for SVG
+data and a `*ui.Bitmap` for the others. Once a bitmap has shown,
+`b.ReleasePixels()` drops its pixels in memory, which the GPU holds: the
+CPU renderer makes them again from what the bitmap was made of when it
+needs them. A bitmap made of an image the app no longer keeps, or changed
+by `Update`, keeps them.
 
-## Canvases
-
-A `ui.Canvas` is a bitmap a painter draws, on the GPU where the window
-draws there: render to texture, as Skia's `SkSurface` and LÖVE's
-`Canvas`. `Draw` draws it anew during a frame, with a painter in its
-pixels, and it keeps what it holds, showing anywhere a bitmap does through
-`Bitmap`:
-
-```go
-grid := ui.NewCanvas(800, 400)
-drawn := false
-
-box.Draw(func(p *ui.Painter, r ui.Rect) {
-	if !drawn { // once, then every frame for the price of an image
-		drawn = true
-		grid.Draw(p, func(cp *ui.Painter) { drawGrid(cp, 800, 400) })
-	}
-	p.Image(grid.Bitmap(), r, ui.FillBox)
-	drawSeries(p, r)
-})
-```
-
-A canvas drawn with a tint or an opacity fades or colors a whole layer at
-once. Canvases show other canvases, and text. A canvas's pixels are its
-units: draw it at the window's scale (`Painter.Scale`) for one as sharp as
-the window, or smaller and make its bitmap `Pixelated` to scale pixel art
-up crisp (the [game plugin](../plugins/game.md#pixel-perfect-scaling)
-shows one at whole multiples). A [shader](shaders.md) reads canvases as
-images, and draws into them.
+Frames of video in YUV, as decoders give them, show without a conversion
+on the CPU: `b.UpdateYUV(&ui.YUVImage{Format: ui.NV12, Width: w, Height: h,
+Matrix: ui.BT709, Planes: …, Strides: …})` (or `ui.I420`, `ui.BT601`,
+`ui.BT2020`, `FullRange`) has the GPU convert them as it draws.
 
 ## Transforms
 
-`Painter.Transform(t, ox, oy, fn)` transforms what `fn` draws by `t`, a
-`ui.Transform` such as `Translation`, `Scaling` or `Rotation`, around the
-point `(ox, oy)`, which stays where it is. Transforms nest, after the
-painter's own, so a view that pans and zooms, as a map or a diagram,
-draws its content through one, and turns a part of it inside:
+`p.Transform(m, fn)` transforms everything `fn` paints (fills, borders,
+texts, paths, images) by a projective `ui.Matrix` (`A, B, C, D, X, Y, G,
+H`, where `ui.Identity` is the identity and `m.Then(n)` composes `m`
+followed by `n`):
 
 ```go
-ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
-	view := ui.Translation(-doc.panX, -doc.panY).Then(ui.Scaling(doc.zoom, doc.zoom))
-	p.Transform(view, r.X, r.Y, func() {
-		for _, n := range doc.nodes {
-			p.Fill(n.box, n.color, 6) // culled where the view does not look
-		}
-		cx, cy := doc.dial.X, doc.dial.Y
-		p.Transform(ui.Rotation(doc.dial.angle), cx, cy, func() {
-			p.Line(cx, cy, cx, cy-40, 2, c.Theme().Accent)
+p.Transform(ui.Matrix{A: 1, D: 1, X: r.X, Y: r.Y}, func() {
+	p.Fill(ui.Rect{W: 40, H: 40}, s.Palette.Accent, 6)
+})
+```
+
+`ui.Translation(x, y)`, `ui.Scaling(sx, sy)`, `ui.Rotation(degrees)`
+(clockwise, as y goes down) and `ui.Skewing(x, y)` make the usual
+matrices, and `m.Around(x, y)` has `m` turn or scale about a point:
+
+```go
+p.Transform(ui.Rotation(angle).Around(r.X+r.W/2, r.Y+r.H/2), func() {
+	p.FillPath(&needle, s.Palette.Accent)
+})
+```
+
+Transforms nest. Input coordinates are not transformed by `p.Transform`:
+invert your view transform when mapping pointer events in `OnPointer`.
+
+## Canvases
+
+A `*ui.Canvas` is a bitmap that a painter draws into. Where the window
+draws on a GPU, the canvas is drawn there too (render to texture). Draw
+what seldom changes into one once, such as a chart's grid or a map's
+ground, and show it every frame for the price of an image. Shader passes
+can also draw into canvases that the next pass reads, and a canvas can
+draw at a resolution of its own and be shown scaled, such as pixel art
+scaled up crisply:
+
+```go
+grid := ui.NewCanvas(400, 300) // pixels
+drawn := false
+ui.Box().Style(s.Width(400), s.Height(300)).Draw(func(p *ui.Painter, r ui.Rect) {
+	if !drawn {
+		drawn = true
+		grid.Draw(p, func(cp *ui.Painter) {
+			for x := float32(0); x < 400; x += 20 {
+				cp.Line(x, 0, x, 300, 1, s.Palette.Border)
+			}
 		})
-	})
+	}
+	p.Image(grid.Bitmap(), r, ui.FillBox)
 })
 ```
 
-Clips made inside turn with what they clip. Input is not transformed: the
-pointer comes in the element's coordinates, which the app maps to its
-content with the inverse of its view. Under a transform, images and their
-parts are placed where they are rather than on whole pixels, so that one
-moving through a zoomed view glides.
+- `ui.NewCanvas(w, h)` makes a transparent canvas of `w×h` pixels.
+  `Size` returns its size.
+- `cv.Draw(p, fn)` clears the canvas and has `fn` paint into it, in the
+  canvas's pixels, during the frame that `p` (a `Draw` function's
+  painter) paints. `fn`'s painter paints what any painter does: shapes,
+  paths, text, images, other canvases, and shaders, under transforms and
+  clips. The canvas keeps what was drawn last until it is drawn again,
+  and drawing it again lays out and paints nothing else.
+- `cv.Bitmap()` shows it wherever a bitmap shows: an `Image` element,
+  `p.Image` or `p.ImageRegion`, and `ui/shader`'s `Options.Images`. Make
+  the bitmap `Pixelated` to scale pixel art up crisply.
 
-## Shaping text
+`p.Accelerated()` reports whether the frame draws on a GPU. A drawing
+that only a GPU draws fast enough, such as shaders over the whole window
+every frame, draws something plainer where it does not. If the GPU goes
+away or comes back while a frame presents, the window paints again. A
+`ui.Tester` draws on the CPU. `examples/blackhole` draws its scene into
+canvases in three shader passes, and `examples/wind` draws its wind's
+field into a canvas of a pixel per sample that the glyphs' shader reads.
 
-Text that a widget lays out itself, as in the cells of a grid, is shaped
-once with `ui.Shape`, which returns glyphs placed along a line by the
-system's text engine, with ligatures, kerning and fallback fonts, and the
-runes each comes from. The glyphs come in visual order on every platform,
-from the left: through Hebrew or Arabic their `Cluster` descends, and
-`RTL` marks them, so find a range of runes' glyphs by `Cluster` and
-`Runes`. Move their `X` and draw them with `Painter.Glyphs`;
-`Font.Metrics` returns the font's ascent, descent and line gap, and
-`Painter.Scale` the device pixels of a DIP, to line things up with the
-display's pixels. `Shape` caches nothing, unlike the text of elements: keep
-the glyphs of text drawn in many frames. `Font.Features` turns OpenType
-features on and off, and `Font.Thicken` draws text with a thicker stroke on
-macOS, as Ghostty's `font-thicken`, and `Font.Antialiased` a thinner one,
-without font smoothing, as browsers draw text styled
-`-webkit-font-smoothing: antialiased`.
+## Visible area, states and frame-by-frame animation
 
-```go
-font := ui.Font{Family: "monospace", Size: 13}
-glyphs := ui.Shape("grid", font)
-for i := range glyphs {
-	glyphs[i].X = float32(glyphs[i].Cluster) * cellWidth // one per cell
-}
-ui.Box(c).Height(20).Draw(func(p *ui.Painter, r ui.Rect) {
-	p.Glyphs(glyphs, r.X, r.Y+font.Metrics().Ascent, c.Theme().Text)
-})
-```
+Inside `Draw`:
 
-## Animation
-
-For motion, `Element.Animate` returns a value that eases to a target and
-draws frames until it gets there:
-
-```go
-panel := ui.Column(c).Clip()
-width := float32(0)
-if app.sidebar {
-	width = 280
-}
-panel.Width(panel.Animate("width", width, 200*time.Millisecond))
-```
-
-`AnimateWith` takes the easing: `ui.Linear`, `ui.EaseIn`, `ui.EaseOut` (as
-`Animate`), `ui.EaseInOut`, `ui.CubicBezier(x1, y1, x2, y2)`, any
-`func(t float32) float32`, or `ui.Bounce(e)`, which goes along `e` and
-comes back. `AnimateTo` takes springs as well (see [Motion](motion.md)). `Loop` returns the
-progress of an animation that starts over every period, for spinners and
-pulses; `Rotate` turns an element, as an icon:
+- `p.Visible()` returns the visible rectangle in window DIPs inside
+  enclosing scroll containers and clips, so tall custom drawings paint
+  only what shows.
+- `p.Hovered()` and `p.Pressed()` report the pointer state of the element
+  being painted and schedule a repaint automatically when those states
+  change, without any binding.
+- `p.Preferences()` reports `ReduceMotion`, `ReduceTransparency` and
+  `HighContrast`, and `p.Theme()` is the theme the element paints in: a
+  `ui.Themed`'s inside one.
+- `p.FocusRing(r, radius)` draws the theme's focus ring around `r`, for a
+  widget whose ring goes around a part of it (see [Custom
+  widgets](custom-widgets.md#focus-rings-and-disabled-looks)).
+- `p.Now()` returns the frame's timestamp, `p.ReduceMotion()` reports
+  whether the system prefers less motion, and `p.AnimationFrame()` (or
+  `p.RepaintNext()`) schedules the element to repaint on the next display
+  frame:
 
 ```go
-spin := ui.Icon(c, loader)
-spin.Rotate(spin.Loop("spin", time.Second, ui.Linear) * 360)
-
-skeleton := ui.Box(c).Height(14).Radius(7).Background(t.Border)
-skeleton.Opacity(0.4 + 0.6*skeleton.Loop("pulse", 1600*time.Millisecond, ui.Bounce(ui.EaseInOut)))
-```
-
-To animate in other ways, compute from `c.Now()` and call
-`c.AnimationFrame()` in every frame that moves: MyGo draws the next frame
-when the display can show it, and draws nothing while nothing changes.
-
-A drawing that moves while the layout stays, as a spinner or a chart
-scrolling by, animates from its `Draw` instead: compute it from `p.Now()`
-and call `p.AnimationFrame()` while it moves, or `p.After(d)` when it
-changes in steps. Unless something else changed, those frames paint the
-elements of the last frame again without running the view, so they cost
-only the painting; and an element out of view is not painted, so it asks
-for none. While the window is out of sight (hidden, minimized, or covered
-by other windows), MyGo draws no frames at all, from `Draw` or the view,
-until some of it shows again: compute what moves from the time, as here,
-and it shows where the time puts it (see [Motion](motion.md#out-of-sight)):
-
-```go
-ui.Box(c).Height(4).Draw(func(p *ui.Painter, r ui.Rect) {
+ui.Box().Style(s.Height(4)).Draw(func(p *ui.Painter, r ui.Rect) {
+	if p.ReduceMotion() {
+		p.Fill(r, s.Palette.Accent, 2)
+		return
+	}
 	p.AnimationFrame()
 	x := r.X + (r.W-20)*float32(p.Now().UnixMilli()%1000)/1000
-	p.Fill(ui.Rect{X: x, Y: r.Y, W: 20, H: r.H}, c.Theme().Accent, 2)
+	p.Fill(ui.Rect{X: x, Y: r.Y, W: 20, H: r.H}, s.Palette.Accent, 2)
 })
 ```
 
-A drawing that looks as smooth at fewer frames, as a record turning, a
-slow wave or a level meter, can ask for them with
-`p.AnimationFrameRate(fps)` in place of `p.AnimationFrame()`: the window
-paints it again that often, rather than at each of the display's
-refreshes (120 a second on ProMotion displays), and on macOS and iOS has
-the display refresh as often, which saves power. The rate rounds up to one the
-display shows evenly, a whole number of refreshes a frame: 60, 40 or 30
-frames a second on a 120 Hz display, 60 or 30 on a 60 Hz one. The window
-draws at the fastest rate anything in it asks for, so a drawing asking for
-`AnimationFrame` or a view that animates still draws at the display's.
-Pacing with `p.After(time.Second / 60)` instead draws unevenly: a frame
-asked for later than a refresh waits for the next.
+A `Draw` animation paints only that element and its ancestors without
+running bindings or laying out, and stops asking for frames while the
+element is scrolled out of view or the window is out of sight.
 
-Such a `Draw` sees the state as the view last ran: what it reads that
-changes otherwise is the view's to build anew, after `Window.Update`.
+`p.AnimationFrameRate(fps)` is `AnimationFrame` for a drawing that looks
+as smooth at `fps` frames a second as at the display's rate, as a record
+turning, a slow wave or a level meter: the window paints it that often
+rather than at each refresh (120 a second on ProMotion displays), and
+has the display refresh as often where it can (macOS), for less power.
+The rate rounds up to one the display shows evenly: 60, 40 or 30 a
+second of a 120 Hz display's. The window draws at the fastest anything
+in it asks for.
 
-When the desktop asks for less motion (`c.Preferences().ReduceMotion`),
-`Animate` and `AnimateWith` go to their target at once. `Loop` goes on, as
-the system's spinners do: it shows that something is going on. Motion you
-compute yourself should read the preference too.
+`p.RepaintAfter(d)` paints the element again `d` from now, for a drawing
+that changes then and not before, as a clock showing minutes or a
+spinner stepping 8 times a second: that frame paints it alone, without
+running bindings or laying out. Call it each time `Draw` paints, for
+the next change; the earliest time asked for in one painting wins.
+Tests move the time with `tt.Advance(d)`:
 
-[Motion](motion.md) has springs that keep their velocity, delays, values
-following the pointer, keyframes, and how to tell when an animation is
-done; [Transforms](transforms.md) move, scale and rotate any element.
+```go
+ui.Box().Draw(func(p *ui.Painter, r ui.Rect) {
+	now := p.Now()
+	app.drawClock(p, r, now)
+	p.RepaintAfter(now.Truncate(time.Minute).Add(time.Minute).Sub(now))
+})
+```
+
+For
+simulations and drawings that step state every frame, use a frame loop
+(`ui.OnFrame`, see [Motion](motion.md#frame-loops)) that calls
+`Repaint`.
+
+For custom materials and GPU shaders, see [`Element.Material`](styling.md#materials-and-effects),
+[Shaders](shaders.md), and [Liquid Glass](../plugins/glass.md). For
+declarative transitions on styles, see [Motion](motion.md).
+
+## Canvases of layers
+
+Before 1.0, canvases had two parts that `Element.Effect`, `Cache` and
+`Blur` drew their layers with: a region, the canvas's top left part that
+a layer drew into at the element's scale in a canvas made a step larger,
+and a cache, which compared what the subtree painted with what it painted
+last to skip drawing it again. Neither was an API of `Canvas`, and an app
+draws a canvas whole, as it chooses when.
+
+In 1.0 the layers keep regions: a layer's canvas is made in steps of 64
+pixels, its content draws into the top left part, and a layer that grows
+or shrinks by a few pixels, as an animation of its size does, keeps its
+canvas and its texture; only a canvas it outgrows, or two steps too large,
+is made anew in place. The cache went: the retained engine knows from
+what changed (a style, a child, a size, a `Repaint`) whether what a
+subtree paints changed, so a layer draws again only then, with nothing to
+compare.

@@ -1,68 +1,73 @@
 package ui
 
 import (
-	"bytes"
-	"image"
-	"image/color"
-	"image/png"
-	"maps"
-	"runtime"
 	"slices"
-	"strconv"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
-func TestContextMenu(t *testing.T) {
-	var (
-		chosen       []string
-		pinned       bool
-		locked       = true
-		rightClicked int
-	)
-	view := func(c *context) {
-		coreColumn(c).Fill().Padding(20).Gap(10).Children(func() {
-			row := coreRow(c).Padding(8).Children(func() {
-				coreText(c, "Report.pdf")
-			})
-			row.ContextMenu(func(m *Menu) {
-				if m.Item("Open").Shortcut(Cmd, KeyO).Chosen() {
-					chosen = append(chosen, "Open")
-				}
-				if m.Item("Pinned").Checked(pinned).Chosen() {
-					pinned = !pinned
-				}
-				m.Separator()
-				m.Submenu("Move to", func(m *Menu) {
-					for _, folder := range []string{"Desktop", "Documents"} {
-						if m.Item(folder).Chosen() {
-							chosen = append(chosen, "Move to "+folder)
-						}
-					}
-				})
-				if m.Item("Delete").Disabled(locked).Chosen() {
-					chosen = append(chosen, "Delete")
-				}
-			})
-			// Without a context menu, a right-click is the box's.
-			if coreBox(c).Size(60, 30).Label("plain").RightClicked() {
-				rightClicked++
+// menuApp is a row with a context menu, as a file in a list.
+type menuApp struct {
+	chosen []string
+	pinned *Signal[bool]
+	locked *Signal[bool]
+	drawn  bool
+}
+
+func (a *menuApp) view() {
+	if a.pinned == nil {
+		a.pinned, a.locked = NewSignal(false), NewSignal(true)
+	}
+	build := func(m *Menu) {
+		m.Item("Open").Shortcut(Cmd, KeyO).OnClick(func() { a.chosen = append(a.chosen, "Open") })
+		m.Item("Pinned").Checked(a.pinned.Peek()).OnClick(func() { a.pinned.Set(!a.pinned.Peek()) })
+		m.Separator()
+		m.Submenu("Move to", func(m *Menu) {
+			for _, f := range []string{"Desktop", "Documents"} {
+				m.Item(f).OnClick(func() { a.chosen = append(a.chosen, "Move to "+f) })
 			}
-			coreText(c, map[bool]string{false: "loose", true: "pinned"}[pinned])
+		})
+		m.Item("Delete").Disabled(a.locked.Peek()).OnClick(func() { a.chosen = append(a.chosen, "Delete") })
+		m.Submenu("Sort by", func(m *Menu) {
+			m.Item("Name")
+			m.Item("Date")
 		})
 	}
-	tt := coreNewTester(view, 400, 300)
+	Column().Style(style.Padding(20), style.Gap(10), style.Align(style.Start)).Children(func() {
+		row := Row().Style(style.Padding(8)).Focusable().Label("Report.pdf").Children(func() {
+			Text("Report.pdf")
+		})
+		if a.drawn {
+			row.PopoverMenu(build)
+		} else {
+			row.ContextMenu(build)
+		}
+		Text(func() string {
+			if a.pinned.Get() {
+				return "pinned"
+			}
+			return "loose"
+		})
+		Box().Label("plain").Style(style.Width(60), style.Height(30)).OnClick(func() {})
+	})
+}
+
+func TestContextMenu(t *testing.T) {
+	a := &menuApp{}
+	tt := NewTester(a.view, 400, 300)
 	if tt.Menu() != nil {
 		t.Fatalf("a menu shows before any click: %q", tt.Menu())
 	}
 	if err := tt.RightClick("Report.pdf"); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := tt.Menu(), []string{"Open", "Pinned", "-", "Move to", "Delete"}; !slices.Equal(got, want) {
+	if got, want := tt.Menu(), []string{"Open", "Pinned", "-", "Move to", "Delete", "Sort by"}; !slices.Equal(got, want) {
 		t.Fatalf("menu %q, want %q", got, want)
 	}
-	items := tt.h.menu.Items
+	items := tt.SystemMenu().Items
 	if items[0].Accelerator != accelerator(Cmd, KeyO) || items[0].Accelerator == "" {
 		t.Errorf("Open shows the shortcut %q", items[0].Accelerator)
 	}
@@ -81,582 +86,311 @@ func TestContextMenu(t *testing.T) {
 	if tt.Menu() != nil {
 		t.Error("the menu stays after a choice")
 	}
-	if !pinned || !tt.HasText("pinned") {
-		t.Errorf("choosing Pinned left pinned %v, texts %q", pinned, tt.Texts())
+	if !a.pinned.Peek() || !tt.HasText("pinned") {
+		t.Errorf("choosing Pinned left pinned %v, texts %q", a.pinned.Peek(), tt.Texts())
 	}
-
 	tt.RightClick("Report.pdf")
-	if !tt.h.menu.Items[1].Checked {
+	if !tt.SystemMenu().Items[1].Checked {
 		t.Error("Pinned has no check mark once pinned")
 	}
 	if err := tt.ChooseMenuItem("Move to", "Documents"); err != nil {
 		t.Fatal(err)
 	}
-	locked = false
-	tt.Frame()
+	a.locked.Set(false)
 	tt.RightClick("Report.pdf")
 	if err := tt.ChooseMenuItem("Delete"); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"Move to Documents", "Delete"}; !slices.Equal(chosen, want) {
-		t.Errorf("chosen %q, want %q", chosen, want)
+	if want := []string{"Move to Documents", "Delete"}; !slices.Equal(a.chosen, want) {
+		t.Errorf("chosen %q, want %q", a.chosen, want)
 	}
-
-	// A menu closed without a choice reports nothing.
 	tt.RightClick("Report.pdf")
 	tt.CloseMenu()
-	tt.Frame()
-	if len(chosen) != 2 {
-		t.Errorf("closing the menu chose %q", chosen[2:])
+	if len(a.chosen) != 2 {
+		t.Errorf("closing the menu chose %q", a.chosen[2:])
 	}
-
 	tt.RightClick("plain")
-	if tt.Menu() != nil || rightClicked != 1 {
-		t.Errorf("a right-click on an element without a menu: menu %q, RightClicked %d times", tt.Menu(), rightClicked)
+	if tt.Menu() != nil {
+		t.Errorf("a right-click on an element without a menu: menu %q", tt.Menu())
+	}
+	// The menu key opens it for the focus.
+	tt.Focus("Report.pdf")
+	tt.Key(0, KeyContextMenu)
+	if tt.Menu() == nil {
+		t.Error("the menu key opened no menu")
 	}
 }
 
 func TestInnermostContextMenu(t *testing.T) {
 	var got string
-	view := func(c *context) {
-		card := coreColumn(c).Padding(20).Children(func() {
-			coreText(c, "Card")
-			coreButton(c, "Share").ContextMenu(func(m *Menu) {
-				if m.Item("Copy Link").Chosen() {
-					got = "Copy Link"
-				}
-			})
-		})
-		card.ContextMenu(func(m *Menu) {
-			if m.Item("Remove Card").Chosen() {
-				got = "Remove Card"
-			}
-		})
+	tt := NewTester(func() {
+		Column().Style(style.Padding(20)).Children(func() {
+			Text("outer")
+			Box().Style(style.Padding(10)).Children(func() {
+				Text("inner")
+			}).ContextMenu(func(m *Menu) { m.Item("Inner").OnClick(func() { got = "inner" }) })
+		}).ContextMenu(func(m *Menu) { m.Item("Outer").OnClick(func() { got = "outer" }) })
+	}, 300, 300)
+	tt.RightClick("inner")
+	if !slices.Equal(tt.Menu(), []string{"Inner"}) {
+		t.Errorf("menu %q over the inner element", tt.Menu())
 	}
-	tt := coreNewTester(view, 400, 300)
-	tt.RightClick("Share")
-	if m := tt.Menu(); !slices.Equal(m, []string{"Copy Link"}) {
-		t.Fatalf("the button's menu is %q", m)
+	tt.ChooseMenuItem("Inner")
+	tt.RightClick("outer")
+	tt.ChooseMenuItem("Outer")
+	if got != "outer" {
+		t.Errorf("got %q", got)
 	}
-	tt.CloseMenu()
-	tt.RightClick("Card")
-	if err := tt.ChooseMenuItem("Remove Card"); err != nil {
-		t.Fatal(err)
-	}
-	if got != "Remove Card" {
-		t.Errorf("chose %q", got)
-	}
-}
-
-func TestContextMenuFromTheKeyboard(t *testing.T) {
-	var chosen int
-	view := func(c *context) {
-		coreColumn(c).Padding(20).Gap(8).Children(func() {
-			coreButton(c, "First")
-			coreButton(c, "Second").ContextMenu(func(m *Menu) {
-				if m.Item("Duplicate").Chosen() {
-					chosen++
-				}
-			})
-		})
-	}
-	tt := coreNewTester(view, 400, 300)
-	tt.Key(0, KeyTab)
-	tt.Key(0, KeyContextMenu)
-	if tt.Menu() != nil {
-		t.Fatalf("the menu key opened %q over a button without a menu", tt.Menu())
-	}
-	tt.Key(0, KeyTab)
-	tt.Key(0, KeyContextMenu)
-	if !slices.Equal(tt.Menu(), []string{"Duplicate"}) {
-		t.Fatalf("the menu key opened %q", tt.Menu())
-	}
-	tt.CloseMenu()
-	tt.Key(Shift, KeyF10)
-	if err := tt.ChooseMenuItem("Duplicate"); err != nil {
-		t.Fatalf("Shift+F10: %v", err)
-	}
-	if chosen != 1 {
-		t.Errorf("chosen %d times", chosen)
-	}
-}
-
-func TestTextInputContextMenu(t *testing.T) {
-	value := "hello world"
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Padding(20).Children(func() {
-			coreTextInput(c, &value).Label("Name")
-		})
-	}, 400, 200)
-	r, ok := tt.Find("Name")
-	if !ok {
-		t.Fatal("no text input")
-	}
-	// A right-click focuses the input and puts the caret where it is.
-	tt.RightClickAt(r.X+r.W-4, r.Y+r.H/2)
-	if !tt.Focused("Name") {
-		t.Error("the right-click left the input without the focus")
-	}
-	menu := tt.Menu()
-	for _, label := range []string{"Cut", "Copy", "Paste", "Select All"} {
-		if !slices.Contains(menu, label) {
-			t.Fatalf("the menu %q has no %s", menu, label)
-		}
-	}
-	if err := tt.ChooseMenuItem("Copy"); err == nil {
-		t.Error("copied without a selection")
-	}
-	if err := tt.ChooseMenuItem("Select All"); err != nil {
-		t.Fatal(err)
-	}
-	// In the selection, a right-click keeps it.
-	tt.RightClickAt(r.X+r.W/2, r.Y+r.H/2)
-	if err := tt.ChooseMenuItem("Copy"); err != nil {
-		t.Fatal(err)
-	}
-	if tt.Clipboard() != "hello world" {
-		t.Errorf("copied %q", tt.Clipboard())
-	}
-	tt.SetClipboard("bye")
-	tt.Key(0, KeyContextMenu)
-	if err := tt.ChooseMenuItem("Paste"); err != nil {
-		t.Fatal(err)
-	}
-	if value != "bye" {
-		t.Errorf("pasting over the selection left %q", value)
-	}
-}
-
-func TestAccelerator(t *testing.T) {
-	for _, c := range []struct {
-		mods Modifiers
-		key  Key
-		want string
-	}{
-		{Super, KeyC, "Super+c"},
-		{Ctrl | Shift, KeyZ, "Ctrl+Shift+z"},
-		{Alt, KeyF4, "Alt+F4"},
-		{0, KeyDelete, "Delete"},
-		{Ctrl, KeyComma, "Ctrl+,"},
-		{Ctrl, KeyContextMenu, ""},
-	} {
-		if got := accelerator(c.mods, c.key); got != c.want {
-			t.Errorf("accelerator(%v, %v) = %q, want %q", c.mods, c.key, got, c.want)
-		}
-	}
-}
-
-// sortView is a menu button choosing an order, with a button after it.
-type sortView struct {
-	sort     string
-	disabled bool
-}
-
-func (s *sortView) view(c *context) {
-	coreColumn(c).Padding(20).Gap(10).AlignItems(Start).Children(func() {
-		coreMenuButton(c, "Sort by", func(m *Menu) {
-			for _, by := range []string{"Name", "Date", "Size"} {
-				if m.Item(by).Checked(s.sort == by).Chosen() {
-					s.sort = by
-				}
-			}
-		}).Disabled(s.disabled)
-		coreButton(c, "Other")
-	})
 }
 
 func TestMenuButton(t *testing.T) {
-	s := &sortView{sort: "Name"}
-	tt := coreNewTester(s.view, 400, 300)
-	// The menu opens as the button goes down, below it.
-	r, _ := tt.Find("Sort by")
-	tt.Press(r.X+r.W/2, r.Y+r.H/2)
-	if got, want := tt.Menu(), []string{"Name", "Date", "Size"}; !slices.Equal(got, want) {
-		t.Fatalf("menu %q, want %q", got, want)
+	var got []string
+	tt := NewTester(func() {
+		MenuButton("Edit", func(m *Menu) {
+			m.Item("Copy").OnClick(func() { got = append(got, "copy") })
+		})
+	}, 300, 300)
+	tt.Click("Edit")
+	if !slices.Equal(tt.Menu(), []string{"Copy"}) {
+		t.Fatalf("menu %q", tt.Menu())
 	}
-	if at := tt.h.menuAt; at[0] > r.X || at[1] < r.Y+r.H || at[1] > r.Y+r.H+20 {
-		t.Errorf("the menu shows at %v, the label being at %v", at, r)
-	}
-	if !tt.h.menu.Items[0].Checked {
-		t.Error("Name is not checked")
-	}
-	tt.Release(r.X+r.W/2, r.Y+r.H/2)
-	if err := tt.ChooseMenuItem("Date"); err != nil {
-		t.Fatal(err)
-	}
-	if s.sort != "Date" || !tt.Focused("Sort by") {
-		t.Fatalf("chose %q; focused %v", s.sort, tt.Focused("Sort by"))
-	}
-	// The keys open it while it has the focus.
-	for _, k := range []Key{KeyEnter, KeySpace, KeyDown} {
-		tt.CloseMenu()
-		tt.Key(0, k)
-		if tt.Menu() == nil {
-			t.Errorf("%v does not open the menu", k)
-		}
-	}
-	tt.CloseMenu()
-	tt.Key(0, KeyTab)
-	tt.Key(0, KeyEnter)
-	if tt.Menu() != nil {
-		t.Error("Enter on the next button opens the menu")
-	}
-	s.disabled = true
-	tt.Frame()
-	tt.Click("Sort by")
-	if tt.Menu() != nil {
-		t.Error("a disabled menu button opens its menu")
-	}
-}
-
-func TestMenuButtonAccessibility(t *testing.T) {
-	s := &sortView{sort: "Name"}
-	tt := coreNewTester(s.view, 400, 300)
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	n := accessNode(t, tt.h.access, platform.RoleMenuButton, "Sort by")
-	if n.Actions&platform.ActionPress == 0 || n.States&platform.AccessFocusable == 0 {
-		t.Errorf("the menu button: %+v", n)
-	}
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: n.ID, Action: platform.AccessPress})
+	tt.ChooseMenuItem("Copy")
+	tt.Focus("Edit")
+	tt.Key(0, KeyDown)
 	if tt.Menu() == nil {
-		t.Error("pressing it does not open the menu")
+		t.Error("Down opened no menu")
 	}
-}
-
-func TestMenuAndContextMenuOfOneElement(t *testing.T) {
-	var chosen []string
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Size(100, 40).Label("Both").Menu(func(m *Menu) {
-			if m.Item("From the menu").Chosen() {
-				chosen = append(chosen, "menu")
-			}
-		}).ContextMenu(func(m *Menu) {
-			if m.Item("From the context menu").Chosen() {
-				chosen = append(chosen, "context")
-			}
-		})
-	}, 300, 200)
-	tt.Click("Both")
-	if got := tt.Menu(); !slices.Equal(got, []string{"From the menu"}) {
-		t.Fatalf("a click shows %q", got)
-	}
-	tt.ChooseMenuItem("From the menu")
-	tt.RightClick("Both")
-	if got := tt.Menu(); !slices.Equal(got, []string{"From the context menu"}) {
-		t.Fatalf("a right-click shows %q", got)
-	}
-	tt.ChooseMenuItem("From the context menu")
-	if !slices.Equal(chosen, []string{"menu", "context"}) {
-		t.Errorf("chose %q", chosen)
-	}
-}
-
-// TestMenuButtonInAToolbarsOverflow opens the menu of a menu button that
-// does not fit in its toolbar, from the toolbar's overflow menu, below
-// the overflow button.
-func TestMenuButtonInAToolbarsOverflow(t *testing.T) {
-	chosen := ""
-	tt := coreNewTester(func(c *context) {
-		coreToolbar(c, func() {
-			for _, n := range []string{"Alpha", "Bravo", "Charlie", "Delta"} {
-				coreButton(c, n)
-			}
-			coreMenuButton(c, "Export", func(m *Menu) {
-				for _, as := range []string{"PDF", "PNG"} {
-					if m.Item("As " + as).Chosen() {
-						chosen = as
-					}
-				}
-			})
-		}).Fill()
-	}, 260, 300)
-	if tt.HasText("Export") {
-		t.Fatal("the menu button fits")
-	}
-	tt.Click("More")
-	if err := tt.ChooseMenuItem("Export"); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := tt.Menu(), []string{"As PDF", "As PNG"}; !slices.Equal(got, want) {
-		t.Fatalf("choosing Export shows %q, want %q", got, want)
-	}
-	more, _ := tt.Find("More")
-	if at := tt.h.menuAt; at[0] != more.X || at[1] != more.Y+more.H {
-		t.Errorf("the menu shows at %v, not below the overflow button at %+v", at, more)
-	}
-	if err := tt.ChooseMenuItem("As PNG"); err != nil || chosen != "PNG" {
-		t.Errorf("chose As PNG: %v, chosen %q", err, chosen)
-	}
-}
-
-func TestEditMenuEnabled(t *testing.T) {
-	value, notes, pin := "", "read only", "1234"
-	disabled := false
-	tt := NewTester(func(c *Context) {
-		c.OnShortcut(Cmd, KeyV, func() {})
-		TextInput(c, &value).Label("field").Disabled(disabled)
-		TextInput(c, &notes).Label("notes").ReadOnly(true)
-		TextInput(c, &pin).Label("pin").ReadOnly(true).Password()
-		Box(c).Size(100, 20).Focusable().Label("list").OnShortcut(Cmd, KeyC, func() {})
-		Box(c).Size(100, 20).Focusable().Label("terminal").HandleInput(func(InputEvent) bool { return false })
-	}, 300, 200)
-	mac := runtime.GOOS == "darwin"
-	check := func(where string, want map[string]bool) {
-		t.Helper()
-		got := map[string]bool{}
-		tt.rt.focusRead = false
-		for name := range want {
-			got[name] = tt.rt.event(platform.SurfaceEvent{Kind: platform.SurfaceCommandEnabled, Text: name})
-		}
-		if !maps.Equal(got, want) {
-			t.Errorf("%s: enabled %v, want %v", where, got, want)
-		}
-		if tt.rt.focusRead {
-			t.Errorf("%s: asking read the window's focus, so its next change draws a frame", where)
+	for _, n := range tt.Access().Nodes {
+		if n.Label == "Edit" && n.Role != RoleMenuButton {
+			t.Errorf("Edit's role is %v", n.Role)
 		}
 	}
-
-	check("no focus, with the window's Cmd+V", map[string]bool{"copy": false, "paste": mac, "selectAll": false})
-
-	tt.Click("field")
-	check("an empty text input", map[string]bool{"undo": false, "redo": false, "cut": false, "copy": false, "paste": true, "pasteAndMatchStyle": true, "delete": false, "selectAll": false})
-	tt.Type("hi")
-	tt.Key(Cmd, KeyA)
-	check("a text input with its text selected", map[string]bool{"undo": true, "redo": false, "cut": true, "copy": true, "delete": true, "selectAll": true})
-	tt.Command("undo")
-	check("a text input after undo", map[string]bool{"undo": false, "redo": true})
-
-	tt.Click("notes")
-	// A menu asks before the next frame applies the command.
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.SurfaceCommand, Text: "selectAll"})
-	check("a read-only text input with Select All queued", map[string]bool{"copy": true, "cut": false})
-	tt.Click("pin")
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.SurfaceCommand, Text: "selectAll"})
-	check("a read-only password input with Select All queued", map[string]bool{"copy": false, "cut": false})
-	tt.Click("notes")
-	tt.Key(Cmd, KeyA)
-	check("a read-only text input", map[string]bool{"copy": true, "selectAll": true, "cut": false, "paste": mac, "delete": false})
-
-	tt.Click("list")
-	check("a list copying with Cmd+C", map[string]bool{"copy": mac, "paste": mac, "selectAll": false})
-
-	tt.Click("terminal")
-	check("an element taking its input", map[string]bool{"copy": true, "paste": true})
-
-	tt.Click("field")
-	tt.Type("hi")
-	tt.Key(Cmd, KeyA)
-	disabled = true
-	tt.Frame()
-	if !tt.Focused("field") {
-		t.Fatal("the text input lost the focus as it was disabled")
+	// Without the system's menus, it is drawn.
+	tt.CloseMenu()
+	tt.SetSystemMenus(false)
+	tt.Click("Edit")
+	if !tt.HasText("Copy") {
+		t.Errorf("no menu drawn: %q", tt.Texts())
 	}
-	check("a text input disabled with the focus", map[string]bool{"copy": false, "paste": false, "selectAll": false})
-}
-
-func TestEditMenuEnabledSelectable(t *testing.T) {
-	disabled := false
-	tt := NewTester(func(c *Context) {
-		Column(c).Selectable().Gap(8).Children(func() {
-			Text(c, "First").Disabled(disabled)
-			Text(c, "Last")
-			Text(c, "").Width(150).Height(25).Label("empty")
-		})
-		Column(c).Selectable().Children(func() {
-			Text(c, "").Width(150).Height(25).Label("blank")
-			Text(c, "").Width(150).Height(25)
-		})
-		Column(c).Selectable().Children(func() {
-			Text(c, "").Width(150).Height(25).Label("alone")
-		})
-	}, 200, 300)
-	enabled := func() bool {
-		return tt.rt.event(platform.SurfaceEvent{Kind: platform.SurfaceCommandEnabled, Text: "selectAll"})
-	}
-	tt.Click("empty")
-	if !enabled() {
-		t.Error("an empty paragraph: Select All disabled, want enabled for the container's text")
-	}
-	tt.Click("blank")
-	if !enabled() {
-		t.Error("empty paragraphs: Select All disabled, want enabled for the newline between them")
-	}
-	tt.Click("alone")
-	if enabled() {
-		t.Error("a lone empty paragraph: Select All enabled, want disabled as there is nothing to select")
-	}
-	selectBetween(t, tt, "First", 0, "Last", 4)
-	disabled = true
-	tt.Frame()
-	if enabled() {
-		t.Error("the focused paragraph disabled: Select All enabled, want disabled as it takes no command")
+	tt.Click("Copy")
+	if !slices.Equal(got, []string{"copy", "copy"}) || tt.HasText("Copy") {
+		t.Errorf("got %q, texts %q", got, tt.Texts())
 	}
 }
 
-// testMenuIcon is what mygo.NewMenuIcon makes, which this package cannot
-// import.
-type testMenuIcon struct{ p *platform.MenuIcon }
-
-func (i testMenuIcon) PlatformMenuIcon() *platform.MenuIcon { return i.p }
-
-// menuIconPNG returns a PNG image of 32 by 32 pixels in one color.
-func menuIconPNG(t *testing.T, c color.NRGBA) []byte {
+// wantFocus fails unless the element labeled s has the focus.
+func wantFocus(t *testing.T, tt *Tester, s string) {
 	t.Helper()
-	img := image.NewNRGBA(image.Rect(0, 0, 32, 32))
-	for i := 0; i < len(img.Pix); i += 4 {
-		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = c.R, c.G, c.B, c.A
-	}
-	var b bytes.Buffer
-	if err := png.Encode(&b, img); err != nil {
-		t.Fatal(err)
-	}
-	return b.Bytes()
-}
-
-// TestContextMenuIcon gives the system's menu the icons of its items, in
-// submenus too, and leaves the choice to Chosen as for other items.
-func TestContextMenuIcon(t *testing.T) {
-	flag, inner := &platform.MenuIcon{}, &platform.MenuIcon{}
-	var chosen string
-	view := func(c *context) {
-		coreColumn(c).Fill().Children(func() {
-			coreText(c, "Row").ContextMenu(func(m *Menu) {
-				if m.Item("Flag").Icon(testMenuIcon{flag}).Chosen() {
-					chosen = "Flag"
-				}
-				m.Item("Plain").Icon(nil)
-				m.Submenu("More", func(m *Menu) { m.Item("Inner").Icon(testMenuIcon{inner}) })
-			})
-		})
-	}
-	tt := coreNewTester(view, 200, 200)
-	if err := tt.RightClick("Row"); err != nil {
-		t.Fatal(err)
-	}
-	items := tt.h.menu.Items
-	if items[0].Icon != flag || items[1].Icon != nil || items[2].Submenu.Items[0].Icon != inner {
-		t.Errorf("the icons of the items are %p, %p and %p, want %p, nil and %p",
-			items[0].Icon, items[1].Icon, items[2].Submenu.Items[0].Icon, flag, inner)
-	}
-	if err := tt.ChooseMenuItem("Flag"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if chosen != "Flag" {
-		t.Errorf("chosen = %q, want Flag", chosen)
-	}
-}
-
-// TestPopoverMenuIcon draws the icon of an item before its label, and
-// lines up the label of the item without one.
-func TestPopoverMenuIcon(t *testing.T) {
-	red := &platform.MenuIcon{PNG: menuIconPNG(t, color.NRGBA{R: 255, A: 255})}
-	view := func(c *context) {
-		coreColumn(c).Fill().Children(func() {
-			coreText(c, "Row").PopoverMenu(func(m *Menu) {
-				m.Item("Flag").Icon(testMenuIcon{red})
-				m.Item("Plain")
-				m.Separator()
-				m.Submenu("More", func(m *Menu) { m.Item("Inner") })
-			})
-		})
-	}
-	tt := coreNewTester(view, 400, 300)
-	if err := tt.RightClick("Row"); err != nil {
-		t.Fatal(err)
-	}
-	// Find gives the item's row, and text the text inside it.
-	text := func(s string) Rect {
-		var r Rect
-		for _, n := range tt.rt.labels {
-			if n.text == s {
-				r = n.r
-			}
+	if !tt.Focused(s) {
+		var at string
+		if f := tt.e.focused; f != 0 && tt.e.ext[f] != nil {
+			at = tt.e.ext[f].label
 		}
-		return r
-	}
-	if f, p := text("Flag"), text("Plain"); f.X != p.X {
-		t.Errorf("the labels start at %v and %v", f.X, p.X)
-	}
-	// at returns the color at the middle of the box of an item's icon.
-	at := func(s string) (uint32, uint32, uint32) {
-		r := text(s)
-		x := int(r.X) - 8 - platform.MenuIconSize/2
-		cr, cg, cb, _ := tt.Image().At(x, int(r.Y+r.H/2)).RGBA()
-		return cr >> 8, cg >> 8, cb >> 8
-	}
-	if r, g, b := at("Flag"); r < 200 || g > 50 || b > 50 {
-		t.Errorf("the icon is (%d, %d, %d), want red", r, g, b)
-	}
-	if r, g, b := at("Plain"); r > 200 && g < 50 && b < 50 {
-		t.Errorf("the item without an icon shows red: (%d, %d, %d)", r, g, b)
-	}
-	d := tt.rt.menu.drawn
-	tt.Frame()
-	if len(d.icons) != 1 {
-		t.Errorf("%d bitmaps of one icon over two frames", len(d.icons))
+		t.Fatalf("the focus is on %q, not %q", at, s)
 	}
 }
 
-// TestMenuIconBitmapTemplate colors a template image with the text's color
-// and keeps its alpha.
-func TestMenuIconBitmapTemplate(t *testing.T) {
-	ic := &platform.MenuIcon{PNG: menuIconPNG(t, color.NRGBA{A: 128}), Template: true}
-	b := menuIconBitmap(ic, Color{R: 255, A: 255})
-	pix := b.img.Pixels()
-	if pix[0] != 128 || pix[1] != 0 || pix[2] != 0 || pix[3] != 128 {
-		t.Errorf("premultiplied pixel = %v, want [128 0 0 128]", pix[:4])
+func TestPopoverMenuKeyboard(t *testing.T) {
+	reachUnavailable(t, false) // skipping Delete, as macOS's and Linux's menus do
+	a := &menuApp{drawn: true}
+	tt := NewTester(a.view, 400, 400)
+	tt.Click("Report.pdf")
+	wantFocus(t, tt, "Report.pdf")
+	tt.Key(0, KeyContextMenu)
+	if !tt.HasText("Open") {
+		t.Fatal("the menu key opened no menu")
 	}
-	if menuIconBitmap(&platform.MenuIcon{PNG: []byte("not a png")}, Color{}) != nil {
-		t.Error("a bitmap of what is not an image")
+	r, open := box(t, tt, "Report.pdf"), box(t, tt, "Open")
+	if open.Y < r.Y || open.Y > r.Y+r.H+20 {
+		t.Errorf("Open at %+v, not below the row's top at %+v", open, r)
+	}
+	wantFocus(t, tt, "Open")
+	steps := []struct {
+		key  Key
+		want string
+	}{
+		{KeyDown, "Pinned"},
+		{KeyDown, "Move to"}, // past the separator
+		{KeyDown, "Sort by"}, // past Delete, disabled
+		{KeyDown, "Open"},    // round
+		{KeyUp, "Sort by"},
+		{KeyHome, "Open"},
+		{KeyEnd, "Sort by"},
+		{KeyRight, "Name"}, // into the submenu
+		{KeyDown, "Date"},
+		{KeyLeft, "Sort by"}, // out of it
+		{KeyUp, "Move to"},
+		{KeyEnter, "Desktop"}, // into the submenu
+		{KeyEscape, "Move to"},
+	}
+	for i, s := range steps {
+		tt.Key(0, s.key)
+		if !tt.HasText("Open") {
+			t.Fatalf("step %d: the menu closed", i)
+		}
+		wantFocus(t, tt, s.want)
+	}
+	if tt.HasText("Desktop") {
+		t.Error("Escape left the submenu open")
+	}
+	// Typing the first letters of an item goes to it.
+	tt.Key(0, KeyP)
+	wantFocus(t, tt, "Pinned")
+	tt.Advance(2 * time.Second)
+	tt.Key(0, KeyS)
+	wantFocus(t, tt, "Sort by")
+	tt.Advance(2 * time.Second)
+	tt.Key(0, KeyM)
+	tt.Key(0, KeyO)
+	wantFocus(t, tt, "Move to")
+	tt.Advance(2 * time.Second)
+	tt.Key(0, KeyD) // Delete is disabled
+	wantFocus(t, tt, "Move to")
+
+	// Enter in the submenu chooses, and the focus goes back to the row.
+	tt.Key(0, KeyRight)
+	tt.Key(0, KeyDown)
+	wantFocus(t, tt, "Documents")
+	tt.Key(0, KeyEnter)
+	if tt.HasText("Open") {
+		t.Error("the menu stays after a choice")
+	}
+	if !slices.Equal(a.chosen, []string{"Move to Documents"}) {
+		t.Errorf("chose %q", a.chosen)
+	}
+	wantFocus(t, tt, "Report.pdf")
+
+	// Space chooses too, and Shift+F10 opens it.
+	tt.Key(Shift, KeyF10)
+	wantFocus(t, tt, "Open")
+	tt.Key(0, KeySpace)
+	if !slices.Equal(a.chosen, []string{"Move to Documents", "Open"}) || tt.HasText("Pinned") {
+		t.Errorf("Space: chose %q", a.chosen)
+	}
+	// Escape closes the menu, and Tab too.
+	for _, k := range []Key{KeyEscape, KeyTab} {
+		tt.Key(0, KeyContextMenu)
+		tt.Key(0, k)
+		if tt.HasText("Pinned") {
+			t.Errorf("key %d left the menu open", k)
+		}
+		wantFocus(t, tt, "Report.pdf")
 	}
 }
 
-// A context menu, or a menu button's menu, costs no allocation in a frame
-// where it does not show, the system's or drawn in the window: the
-// function filling it stays on the stack of the view that gives it.
-func TestMenuAllocs(t *testing.T) {
-	if testing.Short() {
-		t.Skip("measures")
+func TestPopoverMenuPointer(t *testing.T) {
+	a := &menuApp{drawn: true}
+	tt := NewTester(a.view, 400, 400)
+	r := box(t, tt, "Report.pdf")
+	tt.RightClickAt(Point{r.X + 30, r.Y + 5})
+	if o := box(t, tt, "Open"); o.Y < r.Y+5 || o.X < r.X+30-0.5 {
+		t.Errorf("Open at %v, not at the pointer", o)
 	}
-	const none, contextMenu, menuButton = 0, 1, 2
-	for _, p := range []MenuPresentation{SystemMenus, PopoverMenus} {
-		frame := func(kind int) float64 {
-			chosen := -1
-			tt := coreNewTester(func(c *context) {
-				c.SetMenuPresentation(p)
-				coreColumn(c).Children(func() {
-					for i := range 30 {
-						e := coreText(c, "row "+strconv.Itoa(i)).Key(i)
-						switch kind {
-						case contextMenu:
-							e.ContextMenu(func(m *Menu) {
-								if m.Item("Pick").Chosen() {
-									chosen = i
-								}
-							})
-						case menuButton:
-							e.Menu(func(m *Menu) {
-								if m.Item("Pick").Chosen() {
-									chosen = i
-								}
-							})
-						}
-					}
+	// Hovering a submenu's item opens it, and another closes it.
+	tt.Hover("Move to")
+	if !tt.HasText("Desktop") {
+		t.Fatal("hovering Move to opened no submenu")
+	}
+	mv, d := box(t, tt, "Move to"), box(t, tt, "Desktop")
+	if d.X < mv.X+mv.W-8 {
+		t.Errorf("the submenu at %v is not right of its item at %v", d, mv)
+	}
+	tt.Hover("Open")
+	if tt.HasText("Desktop") {
+		t.Error("the submenu stays as the pointer moved to another item")
+	}
+	tt.Hover("Move to")
+	tt.Click("Desktop")
+	if !slices.Equal(a.chosen, []string{"Move to Desktop"}) || tt.HasText("Open") {
+		t.Errorf("chose %q, menu shows %v", a.chosen, tt.HasText("Open"))
+	}
+	// A press outside closes it, and goes on to what it is on.
+	tt.RightClick("Report.pdf")
+	tt.Click("plain")
+	if tt.HasText("Open") {
+		t.Error("a press outside left the menu open")
+	}
+	// A press on a disabled item does nothing.
+	tt.RightClick("Report.pdf")
+	tt.Click("Delete")
+	if !tt.HasText("Open") || len(a.chosen) != 1 {
+		t.Errorf("a click on a disabled item: chose %q", a.chosen)
+	}
+}
+
+func TestPopoverMenuSameLetterAgain(t *testing.T) {
+	tt := NewTester(func() {
+		PopoverMenuButton("Edit", func(m *Menu) {
+			for _, s := range []string{"Open", "Copy", "Cut", "Close"} {
+				m.Item(s)
+			}
+		})
+	}, 400, 400)
+	tt.Click("Edit")
+	for i, want := range []string{"Copy", "Cut", "Close", "Copy"} {
+		tt.Key(0, KeyC)
+		if !tt.Focused(want) {
+			t.Fatalf("c typed %d times did not go to %q", i+1, want)
+		}
+	}
+	tt.Advance(2 * typePause)
+	for i, s := range []struct {
+		key  Key
+		want string
+	}{{KeyC, "Cut"}, {KeyL, "Close"}} {
+		tt.Key(0, s.key)
+		if !tt.Focused(s.want) {
+			t.Fatalf("letter %d of cl did not go to %q", i+1, s.want)
+		}
+	}
+}
+
+func TestPopoverMenuButtonOpensBelowAndFlips(t *testing.T) {
+	for _, bottom := range []bool{false, true} {
+		tt := NewTester(func() {
+			st := style.Of(style.Height(style.Fill), style.Padding(10))
+			if bottom {
+				st = style.Of(st, style.Justify(style.End))
+			}
+			Column().Style(st).Children(func() {
+				PopoverMenuButton("Edit", func(m *Menu) {
+					m.Item("Copy")
+					m.Item("Paste")
 				})
-			}, 300, 800)
-			defer tt.rt.close()
-			tt.Frame()
-			if chosen != -1 {
-				t.Fatalf("row %d chosen from a menu not shown", chosen)
-			}
-			return allocsPerRun(t, 50, tt.Frame)
+			})
+		}, 300, 300)
+		tt.Click("Edit")
+		b, cp := box(t, tt, "Edit"), box(t, tt, "Copy")
+		if !bottom && cp.Y < b.Y+b.H {
+			t.Errorf("Copy at %v, not below the button at %v", cp, b)
 		}
-		without := frame(none)
-		for kind, name := range map[int]string{contextMenu: "ContextMenu", menuButton: "Menu"} {
-			if with := frame(kind); with > without {
-				t.Errorf("presentation %d: 30 elements with a %s allocate %.0f times a frame, %.0f without", p, name, with, without)
-			}
+		if bottom && cp.Y > b.Y {
+			t.Errorf("Copy at %v, not above the button at %v at the bottom", cp, b)
 		}
+		// The button again closes it.
+		tt.Click("Edit")
+		if tt.HasText("Copy") {
+			t.Error("the button pressed again left its menu open")
+		}
+	}
+}
+
+func TestPopoverMenuMakesOnlyItsNodes(t *testing.T) {
+	tt := NewTester(func() {
+		Column().Children(func() {
+			for i := range 200 {
+				Button("b" + string(rune('a'+i%26)))
+			}
+			PopoverMenuButton("Edit", func(m *Menu) {
+				m.Item("Copy")
+				m.Item("Paste")
+			})
+		})
+	}, 300, 300)
+	before := tt.Stats()
+	tt.Click("Edit")
+	d := diff(tt.Stats(), before)
+	if d.Arranged > 10 || d.Painted > 20 {
+		t.Errorf("opening a menu laid out or painted the view: %+v", d)
 	}
 }

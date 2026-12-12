@@ -1,18 +1,20 @@
 package editor
 
 import (
+	"math"
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // newScrollTest makes an editor of text in a window 600 by 400, with
 // the keyboard, and renders its first frame.
-func newScrollTest(text string) (*State, *ui.Tester) {
+func newScrollTest(text string) (*State, *tester) {
 	st := &State{Buffer: NewBuffer(text)}
-	tt := ui.NewTester(func(c *ui.Context) {
-		View(c, st).Fill().AutoFocus()
+	tt := newTester(func() {
+		focus(View(st).Style(fillStyle))
 	}, 600, 400)
 	tt.Frame()
 	return st, tt
@@ -20,7 +22,7 @@ func newScrollTest(text string) (*State, *ui.Tester) {
 
 // scrolledRight scrolls the editor of st all the way right, failing when
 // it does not scroll sideways.
-func scrolledRight(t *testing.T, st *State, tt *ui.Tester) {
+func scrolledRight(t *testing.T, st *State, tt *tester) {
 	t.Helper()
 	if _, horizontal := st.ed.scrollbars(); !horizontal {
 		t.Fatal("setup: expected a horizontal scrollbar")
@@ -47,8 +49,8 @@ func fits(t *testing.T, st *State) {
 // one takes the horizontal scroll bar and offset away.
 func TestHorizontalScrollbarAfterShortening(t *testing.T) {
 	st := &State{Buffer: NewBuffer(strings.Repeat("x", 500))}
-	tt := ui.NewTester(func(c *ui.Context) {
-		View(c, st).Fill()
+	tt := newTester(func() {
+		View(st).Style(fillStyle)
 	}, 600, 400)
 	tt.Frame()
 
@@ -99,7 +101,7 @@ func TestHorizontalScrollClampsToNarrowerLine(t *testing.T) {
 
 // longOutOfView is a text whose second line is wide and the others
 // short, the wide line scrolled out of view.
-func longOutOfView(t *testing.T) (*State, *ui.Tester) {
+func longOutOfView(t *testing.T) (*State, *tester) {
 	t.Helper()
 	st, tt := newScrollTest("first\n" + strings.Repeat("x", 500) + strings.Repeat("\nshort", 300))
 	st.SetScrollY(st.LineTop(150))
@@ -180,9 +182,11 @@ func TestHorizontalScrollBetweenEditAndFrame(t *testing.T) {
 func TestHorizontalScrollAfterTabSize(t *testing.T) {
 	st, tt := newScrollTest(strings.Repeat("\t", 60) + "x")
 	st.TabSize = 8
+	st.Refresh()
 	tt.Frame()
 	scrolledRight(t, st, tt)
 	st.TabSize = 1
+	st.Refresh()
 	tt.Frame()
 	fits(t, st)
 }
@@ -253,10 +257,11 @@ func TestHorizontalScrollEditCost(t *testing.T) {
 	at := st.Buffer.Offset(Pos{Line: 1010})
 	st.Select(at, at)
 	tt.Frame()
+	laid := st.ed.view.laidOut
 	tt.Type("z")
 	shown := st.ed.shown[1] - st.ed.shown[0] + 1
-	if n := len(st.ed.view.lines.m); n > shown+1 {
-		t.Errorf("%d lines laid out after an edit, with %d in view", n, shown)
+	if n := st.ed.view.laidOut - laid; n > 1 {
+		t.Errorf("%d lines laid out after an edit, with %d in view: want the line edited", n, shown)
 	}
 	if w := st.ed.contentWidth(); w != widest {
 		t.Errorf("content %v wide after an edit of a narrow line, want %v", w, widest)
@@ -329,21 +334,247 @@ func TestShiftWheelScrollsSideways(t *testing.T) {
 	}
 }
 
+func TestScrollXAndSetScrollX(t *testing.T) {
+	st, tt := newScrollTest(strings.Repeat("x", 500))
+	maxX := st.ed.maxScrollX()
+	if maxX <= 0 {
+		t.Fatalf("setup: maxScrollX = %v, want > 0", maxX)
+	}
+	if got := st.ScrollX(); got != 0 {
+		t.Fatalf("initial ScrollX = %v, want 0", got)
+	}
+
+	st.SetScrollX(120)
+	tt.Frame()
+	if got := st.ScrollX(); got != 120 {
+		t.Fatalf("SetScrollX(120) = %v, want 120", got)
+	}
+
+	st.SetScrollX(float32(math.NaN()))
+	if got := st.ScrollX(); got != 120 {
+		t.Fatalf("SetScrollX(NaN) changed ScrollX to %v, want 120", got)
+	}
+
+	st.SetScrollX(-20)
+	if got := st.ScrollX(); got != 0 {
+		t.Fatalf("SetScrollX(-20) = %v, want 0", got)
+	}
+
+	st.SetScrollX(1e9)
+	tt.Frame()
+	if got := st.ScrollX(); got != maxX {
+		t.Fatalf("SetScrollX(1e9) = %v, want %v", got, maxX)
+	}
+
+	// SetScrollX overrides a pending horizontal reveal of the selections.
+	st.Select(0, 0)
+	st.SetScrollX(120)
+	tt.Frame()
+	if got := st.ScrollX(); got != 120 {
+		t.Fatalf("SetScrollX after Select = %v, want 120", got)
+	}
+
+	// A selection change after SetScrollX in the same frame reveals horizontally again.
+	st.Select(0, 0)
+	st.SetScrollX(120)
+	st.Select(0, 0)
+	tt.Frame()
+	if got := st.ScrollX(); got != 0 {
+		t.Fatalf("Select after SetScrollX in same frame = %v, want 0", got)
+	}
+}
+
+func TestSetScrollXSyncWithReplacementSettles(t *testing.T) {
+	dst := &State{Buffer: NewBuffer("prefix [x] " + strings.Repeat("a", 100))}
+	dst.SetReplacements([]Replacement{{
+		Start: 7,
+		End:   10,
+		Width: 20,
+		Content: func(box ui.Element, _ Replacement) {
+			box.Children(func() { ui.Text("X") })
+		},
+	}})
+	builds := 0
+	tt := newTester(func() {
+		builds++
+		dst.SetScrollX(1000)
+		View(dst).Style(fillStyle)
+	}, 600, 400)
+	tt.Frame()
+	if tt.FramePending() {
+		t.Fatalf("synced SetScrollX with visible replacement kept requesting frames (builds=%d)", builds)
+	}
+	if got, want := dst.ScrollX(), dst.ed.maxScrollX(); got != want || want <= 0 || want >= 1000 {
+		t.Fatalf("ScrollX = %v, want maxScrollX %v (in (0, 1000))", got, want)
+	}
+	builds = 0
+	tt.Frame()
+	if tt.FramePending() || builds > 1 {
+		t.Fatalf("subsequent synced frame did not settle in 1 build: builds=%d pending=%v", builds, tt.FramePending())
+	}
+}
+
+func TestSetScrollXOnShrinkInSameFrame(t *testing.T) {
+	for _, withReplacement := range []bool{false, true} {
+		st := &State{Buffer: NewBuffer("prefix [x] " + strings.Repeat("a", 100))}
+		if withReplacement {
+			st.SetReplacements([]Replacement{{
+				Start: 7,
+				End:   10,
+				Width: 20,
+				Content: func(box ui.Element, _ Replacement) {
+					box.Children(func() { ui.Text("X") })
+				},
+			}})
+		}
+		tt := newTester(func() {
+			View(st).Style(fillStyle)
+		}, 1200, 400)
+		tt.Frame()
+		if st.ed.maxScrollX() != 0 {
+			t.Fatalf("withReplacement=%v: setup expected line to fit at 1200 DIP, maxScrollX=%v", withReplacement, st.ed.maxScrollX())
+		}
+
+		st.SetScrollX(120)
+		tt.SetSize(500, 400)
+		if got := st.ScrollX(); got != 120 {
+			t.Errorf("withReplacement=%v: shrink 1200->500 with SetScrollX(120) = %v, want 120", withReplacement, got)
+		}
+		if tt.FramePending() {
+			t.Errorf("withReplacement=%v: frame still pending after shrink", withReplacement)
+		}
+	}
+
+	// Anchored overlays (popups, completions, hovers) rebuild when paint
+	// restores scrollX after a same-frame shrink.
+	st := &State{Buffer: NewBuffer(strings.Repeat("a", 120))}
+	st.ShowPopup(40, func(panel ui.Element) {
+		panel.Children(func() { ui.Text("popup-anchor") })
+	})
+	tt := newTester(func() {
+		View(st).Style(fillStyle)
+	}, 1200, 400)
+	tt.Frame()
+	before, ok := tt.Find("popup-anchor")
+	if !ok {
+		t.Fatal("setup: popup not rendered")
+	}
+
+	st.SetScrollX(120)
+	tt.SetSize(500, 400)
+	after, ok := tt.Find("popup-anchor")
+	if !ok {
+		t.Fatal("popup missing after shrink")
+	}
+	if want := before.X - 120; math.Abs(float64(after.X-want)) > 1 {
+		t.Fatalf("popup X after shrink + SetScrollX(120) = %v, want ~%v (before=%v)", after.X, want, before.X)
+	}
+	if tt.FramePending() {
+		t.Fatal("popup frame still pending after shrink")
+	}
+}
+
+func TestSetScrollXKeepsVerticalReveal(t *testing.T) {
+	for _, wrap := range []bool{false, true} {
+		var b strings.Builder
+		for i := range 120 {
+			if i == 90 {
+				b.WriteString(strings.Repeat("x", 500) + "\n")
+				continue
+			}
+			b.WriteString("short\n")
+		}
+		st := &State{Buffer: NewBuffer(b.String()), SoftWrap: wrap}
+		tt := newTester(func() {
+			View(st).Style(fillStyle)
+		}, 600, 400)
+		tt.Frame()
+
+		st.GoTo(Pos{Line: 90, Col: 400})
+		st.SetScrollX(0)
+		tt.Frame()
+
+		first, last := st.VisibleLines()
+		if first > 90 || last < 90 {
+			t.Errorf("wrap=%v: GoTo(90) then SetScrollX(0) left visible lines [%d,%d]", wrap, first, last)
+		}
+		if got := st.ScrollX(); got != 0 {
+			t.Errorf("wrap=%v: ScrollX = %v, want 0", wrap, got)
+		}
+	}
+}
+
+func TestSetScrollXUnmeasuredAndBufferSwitch(t *testing.T) {
+	// Jump to an unmeasured long line and restore ScrollX in the same frame.
+	var b strings.Builder
+	for i := range 200 {
+		if i == 150 {
+			b.WriteString(strings.Repeat("x", 500) + "\n")
+			continue
+		}
+		b.WriteString("short\n")
+	}
+	st, tt := newScrollTest(b.String())
+	st.SetScrollY(st.LineTop(150))
+	st.SetScrollX(120)
+	tt.Frame()
+	if got := st.ScrollX(); got != 120 {
+		t.Fatalf("SetScrollY(unmeasured long line) + SetScrollX(120) = %v, want 120", got)
+	}
+
+	// Switch buffer and restore ScrollX before the new buffer is painted.
+	st.Buffer = NewBuffer(strings.Repeat("y", 500))
+	st.SetScrollX(120)
+	tt.Frame()
+	if got := st.ScrollX(); got != 120 {
+		t.Fatalf("buffer switch + SetScrollX(120) = %v, want 120", got)
+	}
+}
+
+func TestSetScrollXBeforeFirstFrameAndWrapped(t *testing.T) {
+	st := &State{Buffer: NewBuffer(strings.Repeat("x", 500))}
+	st.SetScrollX(120)
+	tt := newTester(func() {
+		View(st).Style(fillStyle)
+	}, 600, 400)
+	tt.Frame()
+	if got := st.ScrollX(); got != 120 {
+		t.Fatalf("ScrollX set before first frame = %v, want 120", got)
+	}
+
+	short := &State{Buffer: NewBuffer("short")}
+	short.SetScrollX(120)
+	ttShort := newTester(func() {
+		View(short).Style(fillStyle)
+	}, 600, 400)
+	ttShort.Frame()
+	if got := short.ScrollX(); got != 0 {
+		t.Fatalf("short text ScrollX after first frame = %v, want 0", got)
+	}
+
+	wrapped := &State{Buffer: NewBuffer(strings.Repeat("x", 500)), SoftWrap: true}
+	wrapped.SetScrollX(120)
+	if got := wrapped.ScrollX(); got != 0 {
+		t.Fatalf("SoftWrap SetScrollX = %v, want 0", got)
+	}
+}
+
 // With its lines wrapped, an editor has nothing to scroll sideways: Shift
 // and the wheel go on to the containers around it, which may.
 func TestShiftWheelPassesOnWhenWrapped(t *testing.T) {
 	st := &State{Buffer: NewBuffer(strings.Repeat(strings.Repeat("x", 500)+"\n", 100)), SoftWrap: true}
-	outer := &ui.ScrollState{}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.ScrollHorizontal(c).TrackScroll(outer).Size(600, 400).Children(func() {
-			View(c, st).Size(1200, 400)
+	tt := newTester(func() {
+		ui.Box().Style(style.Overflow(style.ScrollX), style.Width(600), style.Height(400)).Children(func() {
+			View(st).Style(style.Width(1200), style.Height(400), style.NoShrink(true))
 		})
 	}, 600, 400)
 	tt.Frame()
+	before := st.ed.root.Bounds().X
 	tt.HoldModifiers(ui.Shift)
 	tt.Scroll(250, 200, 0, 60)
+	tt.HoldModifiers(0)
 	tt.Frame()
-	if st.ed.scrollY != 0 || outer.X == 0 {
-		t.Errorf("Shift and the wheel scrolled the editor to %v and its container to %v, want 0 and more", st.ed.scrollY, outer.X)
+	if x := st.ed.root.Bounds().X; st.ed.scrollY != 0 || x == before {
+		t.Errorf("Shift and the wheel scrolled the editor to %v and its container by %v, want 0 and more", st.ed.scrollY, before-x)
 	}
 }

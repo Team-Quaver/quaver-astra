@@ -2,6 +2,7 @@ package editor
 
 import (
 	"github.com/egoist/mygo/internal/gamut"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -9,45 +10,45 @@ import (
 // those of DefaultTheme for the window's appearance, which follow
 // its Theme.
 type Theme struct {
-	Background ui.Color
-	Text       ui.Color
+	Background style.Color
+	Text       style.Color
 	// LineNumber colors the numbers of the gutter, ActiveLineNumber those
 	// of the lines with a caret.
-	LineNumber       ui.Color
-	ActiveLineNumber ui.Color
+	LineNumber       style.Color
+	ActiveLineNumber style.Color
 	// ActiveLine highlights the lines with a caret.
-	ActiveLine ui.Color
+	ActiveLine style.Color
 	// Selection highlights selected text while the editor has the focus,
 	// InactiveSelection while it does not.
-	Selection         ui.Color
-	InactiveSelection ui.Color
-	Cursor            ui.Color
+	Selection         style.Color
+	InactiveSelection style.Color
+	Cursor            style.Color
 	// MatchingBracket outlines the brackets around the caret.
-	MatchingBracket ui.Color
+	MatchingBracket style.Color
 	// Match highlights the matches of the find bar, CurrentMatch the one
 	// chosen; Occurrence other occurrences of the selected text.
-	Match        ui.Color
-	CurrentMatch ui.Color
-	Occurrence   ui.Color
+	Match        style.Color
+	CurrentMatch style.Color
+	Occurrence   style.Color
 	// IndentGuide draws the indent guides, ActiveIndentGuide the one
 	// around the caret; WrapGuide the guides at the columns the editor
 	// marks; Whitespace the dots and arrows of spaces and tabs shown.
-	IndentGuide       ui.Color
-	ActiveIndentGuide ui.Color
-	WrapGuide         ui.Color
-	Whitespace        ui.Color
+	IndentGuide       style.Color
+	ActiveIndentGuide style.Color
+	WrapGuide         style.Color
+	Whitespace        style.Color
 	// Error, Warning, Info and Hint color diagnostics of each severity.
-	Error, Warning, Info, Hint ui.Color
+	Error, Warning, Info, Hint style.Color
 	// Added, Deleted and Modified are the colors of changes, which tint
 	// the lines of diffs, their gutters and the words changed in them.
-	Added, Deleted, Modified ui.Color
+	Added, Deleted, Modified style.Color
 	// Tokens styles the kinds of tokens; a zero color is Text.
 	Tokens [tokenKinds]TokenStyle
 }
 
 // TokenStyle is how a kind of token shows.
 type TokenStyle struct {
-	Color  ui.Color
+	Color  style.Color
 	Italic bool
 	Bold   bool
 }
@@ -68,15 +69,15 @@ func DefaultTheme(t *ui.Theme) *Theme {
 	ct.ActiveLineNumber = t.Text
 	ct.InactiveSelection = t.Selection.Alpha(0.55)
 	ct.ActiveIndentGuide = t.TextMuted.Alpha(0.6)
-	tok := func(k TokenKind, hex string) { ct.Tokens[k].Color = ui.Hex(hex) }
+	tok := func(k TokenKind, hex string) { ct.Tokens[k].Color = style.Hex(hex) }
 	if t.Dark {
-		ct.ActiveLine = ui.RGBA(255, 255, 255, 0.045)
-		ct.MatchingBracket = ui.RGBA(255, 255, 255, 0.35)
-		ct.Match = ui.RGBA(255, 210, 60, 0.22)
-		ct.CurrentMatch = ui.RGBA(255, 160, 40, 0.5)
-		ct.Occurrence = ui.RGBA(255, 255, 255, 0.1)
-		ct.Error, ct.Warning, ct.Info, ct.Hint = ui.Hex("#f85149"), ui.Hex("#d29922"), ui.Hex("#58a6ff"), ui.Hex("#8b949e")
-		ct.Added, ct.Deleted, ct.Modified = ui.Hex("#5ecc71"), ui.Hex("#ff6762"), ui.Hex("#69b1ff")
+		ct.ActiveLine = style.RGBA(255, 255, 255, 0.045)
+		ct.MatchingBracket = style.RGBA(255, 255, 255, 0.35)
+		ct.Match = style.RGBA(255, 210, 60, 0.22)
+		ct.CurrentMatch = style.RGBA(255, 160, 40, 0.5)
+		ct.Occurrence = style.RGBA(255, 255, 255, 0.1)
+		ct.Error, ct.Warning, ct.Info, ct.Hint = style.Hex("#f85149"), style.Hex("#d29922"), style.Hex("#58a6ff"), style.Hex("#8b949e")
+		ct.Added, ct.Deleted, ct.Modified = style.Hex("#5ecc71"), style.Hex("#ff6762"), style.Hex("#69b1ff")
 		tok(TokenKeyword, "#ff7b72")
 		tok(TokenOperator, "#ff7b72")
 		tok(TokenType, "#ffa657")
@@ -98,13 +99,13 @@ func DefaultTheme(t *ui.Theme) *Theme {
 		tok(TokenDeleted, "#ffa198")
 		tok(TokenInvalid, "#f85149")
 	} else {
-		ct.ActiveLine = ui.RGBA(0, 0, 0, 0.035)
-		ct.MatchingBracket = ui.RGBA(0, 0, 0, 0.3)
-		ct.Match = ui.RGBA(255, 200, 0, 0.3)
-		ct.CurrentMatch = ui.RGBA(255, 140, 0, 0.45)
-		ct.Occurrence = ui.RGBA(0, 0, 0, 0.07)
-		ct.Error, ct.Warning, ct.Info, ct.Hint = ui.Hex("#d1242f"), ui.Hex("#9a6700"), ui.Hex("#0969da"), ui.Hex("#6e7781")
-		ct.Added, ct.Deleted, ct.Modified = ui.Hex("#0dbe4e"), ui.Hex("#ff2e3f"), ui.Hex("#009fff")
+		ct.ActiveLine = style.RGBA(0, 0, 0, 0.035)
+		ct.MatchingBracket = style.RGBA(0, 0, 0, 0.3)
+		ct.Match = style.RGBA(255, 200, 0, 0.3)
+		ct.CurrentMatch = style.RGBA(255, 140, 0, 0.45)
+		ct.Occurrence = style.RGBA(0, 0, 0, 0.07)
+		ct.Error, ct.Warning, ct.Info, ct.Hint = style.Hex("#d1242f"), style.Hex("#9a6700"), style.Hex("#0969da"), style.Hex("#6e7781")
+		ct.Added, ct.Deleted, ct.Modified = style.Hex("#0dbe4e"), style.Hex("#ff2e3f"), style.Hex("#009fff")
 		tok(TokenKeyword, "#cf222e")
 		tok(TokenOperator, "#cf222e")
 		tok(TokenType, "#953800")
@@ -132,17 +133,21 @@ func DefaultTheme(t *ui.Theme) *Theme {
 	return ct
 }
 
-// resolve fills the zero colors of ct from the default theme for t.
+// resolve fills the zero colors of ct from the default theme for t, and
+// resolves the colors of the theme (style.Palette, style.LightDark) for
+// t: the editor mixes and measures them, which needs their R, G and B.
+// It runs again when t changes.
 func (ct *Theme) resolve(t *ui.Theme) *Theme {
 	def := DefaultTheme(t)
 	if ct == nil {
-		return def
+		ct = def
 	}
 	out := *ct
-	fill := func(c *ui.Color, d ui.Color) {
-		if *c == (ui.Color{}) {
+	fill := func(c *style.Color, d style.Color) {
+		if *c == (style.Color{}) {
 			*c = d
 		}
+		*c = t.Resolve(*c)
 	}
 	fill(&out.Background, def.Background)
 	fill(&out.Text, def.Text)
@@ -175,7 +180,7 @@ func (ct *Theme) resolve(t *ui.Theme) *Theme {
 
 // TokenColor returns the color of a kind of token: its style's, else the
 // text's.
-func (ct *Theme) TokenColor(k TokenKind) ui.Color {
+func (ct *Theme) TokenColor(k TokenKind) style.Color {
 	if c := ct.Tokens[k].Color; c.A > 0 {
 		return c
 	}
@@ -184,8 +189,8 @@ func (ct *Theme) TokenColor(k TokenKind) ui.Color {
 
 // mixLab returns the color t of the way from a to b, mixed in Oklab, as
 // CSS's color-mix(in oklab) and Pierre's diffs tint lines.
-func mixLab(a, b ui.Color, t float32) ui.Color {
-	lin := func(c ui.Color) (float64, float64, float64) {
+func mixLab(a, b style.Color, t float32) style.Color {
+	lin := func(c style.Color) (float64, float64, float64) {
 		return gamut.Oklab(gamut.Decode(float64(c.R)/255), gamut.Decode(float64(c.G)/255), gamut.Decode(float64(c.B)/255))
 	}
 	l1, a1, b1 := lin(a)
@@ -196,15 +201,16 @@ func mixLab(a, b ui.Color, t float32) ui.Color {
 		v = gamut.Encode(max(0, min(v, 1)))
 		return uint8(v*255 + 0.5)
 	}
-	return ui.Color{R: enc(r), G: enc(g), B: enc(bb), A: uint8(float32(a.A)*(1-t) + float32(b.A)*t + 0.5)}
+	// A color made with RGBA, which styles take as set.
+	return style.RGBA(enc(r), enc(g), enc(bb), (float32(a.A)*(1-t)+float32(b.A)*t)/255)
 }
 
 // diffColors are the tints of changes over a background.
 type diffColors struct {
-	addedLine, deletedLine     ui.Color // the background of changed lines
-	addedGutter, deletedGutter ui.Color // and of their gutters
-	addedWord, deletedWord     ui.Color // the words changed in them
-	added, deleted, modified   ui.Color // bars and numbers
+	addedLine, deletedLine     style.Color // the background of changed lines
+	addedGutter, deletedGutter style.Color // and of their gutters
+	addedWord, deletedWord     style.Color // the words changed in them
+	added, deleted, modified   style.Color // bars and numbers
 }
 
 func (ct *Theme) diff(dark bool) diffColors {
@@ -214,7 +220,7 @@ func (ct *Theme) diff(dark bool) diffColors {
 	}
 	bg := ct.Background
 	if bg.A == 0 {
-		bg = ui.RGB(255, 255, 255)
+		bg = style.RGB(255, 255, 255)
 	}
 	return diffColors{
 		addedLine: mixLab(bg, ct.Added, line), deletedLine: mixLab(bg, ct.Deleted, line),

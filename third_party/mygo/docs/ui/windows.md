@@ -1,11 +1,11 @@
 # Windows with native UI
 
 A window with `Content` takes the [window options](../windows.md#options)
-of any window, such as its size, `StateKey`, `Frameless` and `Parent`, as
-well as menus, dialogs and the other [desktop APIs](../native.md). It has no
-page: `Page()` is nil, and it ignores `URL` and `WindowOptions.Page`. Its Go
-code needs no bindings: the view calls it directly. `CapturePage` returns a
-PNG of what it shows.
+of any window — size, `StateKey`, `Frameless`, `Parent` — as well as
+menus, dialogs and the other [desktop APIs](../native.md). It has no
+page: `Page()` is nil, and it ignores `URL` and `WindowOptions.Page`.
+Its Go code needs no IPC bindings, and `CapturePage` returns a PNG of
+what it shows.
 
 ```go
 mygo.NewWindow(mygo.WindowOptions{
@@ -17,144 +17,120 @@ mygo.NewWindow(mygo.WindowOptions{
 })
 ```
 
-The view first runs once `NewWindow` returned, so it can use the window
-kept from it, as `app.win.Title()`: called on the main thread, `NewWindow`
-shows the window on the main loop's next turn (see
-[showing windows](../windows.md#show-windows-without-flashing)).
+The view runs once, on the main thread, after `NewWindow` returns, so it
+can safely reference the `*mygo.Window` saved from `NewWindow`.
 
 ## Title bars
 
-With `TitleBarStyle: mygo.TitleBarHidden`, the view draws the title bar
-under the window controls, as a page does with the `--mygo-titlebar-*` CSS
-variables: `c.TitleBar()` returns the room the controls take, zero in full
-screen, and `DragWindow` makes elements drag the window, which
-double-clicking them zooms or minimizes as a title bar would:
+With `TitleBarStyle: mygo.TitleBarHidden` (or `mygo.TitleBarHiddenInset`
+on macOS), the view draws the title bar under the system's window
+controls. `c.TitleBar()` returns a `ui.Reader[ui.TitleBar]` signal with
+the room the controls take (`Height`, `Left`, `Right`, `Bottom` in DIPs —
+all zero in full screen), so styling updates automatically as the window
+enters or leaves full screen. `Element.DragWindow()` makes an element
+drag the window, and double-clicking it zooms or maximizes as a system
+title bar does:
 
 ```go
+c := ui.Current()
 bar := c.TitleBar()
-ui.Row(c).Height(max(bar.Height, 32)).Padding(0, bar.Right+12, 0, bar.Left+12).DragWindow().Children(func() {
-	ui.Text(c, "Inbox").Bold()
+
+ui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
+	b := bar.Get()
+	return s.Of(
+		s.Height(max(b.Height, 32)),
+		s.Padding(0, b.Right+12, 0, b.Left+12),
+		s.Align(s.Center),
+	)
+})).Children(func() {
+	ui.Text("Inbox").Style(s.FontWeight(s.Bold))
 })
 ```
 
-`bar.Bottom` is where the controls end, from the top edge: the bottom of
-the traffic lights on macOS, which `TrafficLightPosition` moves, and
-`bar.Height` on Linux and Windows. A sidebar that runs to the top of the
-window, with the traffic lights over it, starts its items below them:
+`b.Bottom` is where the controls end from the top edge: the bottom of the
+traffic lights on macOS (which `TrafficLightPosition` moves), and
+`b.Height` on Linux and Windows. A sidebar running to the top edge starts
+its content below `b.Bottom`:
 
 ```go
-ui.Column(c).Width(220).Padding(bar.Bottom+8, 8, 8, 8).DragWindow().Children(func() {
-	ui.Text(c, "Inbox")
+ui.Column().DragWindow().Style(s.Dynamic(func() s.Attr {
+	return s.Of(s.Width(220), s.Padding(bar.Get().Bottom+8, 8, 8, 8))
+})).Children(func() {
+	ui.Text("Inbox")
 })
 ```
 
-In a `Frameless` window, `DragWindow` makes an element move the window, and
-a double click on it maximizes the window.
+`b.ControlsLeft` is how far from the left edge the controls on the left
+start (the close button of the traffic lights on macOS), and
+`b.ControlsRight` how far from the right edge those on the right end (0 on
+Windows, where they reach it). On macOS, where `b.Left` ends at the zoom
+button, a sidebar under the traffic lights `b.Left + b.ControlsLeft` wide
+leaves as much room after them as before.
 
-A handle that means something else when double-clicked, as the empty part
-of a sidebar starting something new, takes the double click with
-`WindowDoubleClicked`, and still moves the window:
+In a `Frameless` window, `DragWindow` moves the window and double-clicking
+maximizes it. To handle double-clicks yourself while keeping window
+dragging — for example, creating a new item when double-clicking empty
+sidebar space — add `OnWindowDoubleClick`:
 
 ```go
-side := ui.Scroll(c.Key("sidebar")).Grow(1).DragWindow()
-if side.WindowDoubleClicked() {
+ui.ScrollView().DragWindow().OnWindowDoubleClick(func() {
 	app.newItem()
-}
+}).Children(sidebarItems)
 ```
 
-On Windows a finger on a touchscreen moves the window from a handle too,
-as the mouse does, but scrolls a handle that can scroll, as that sidebar
-once its items overflow it, or one inside a scroll container that can.
+On Windows, a finger on a touchscreen drags from a `DragWindow` handle
+unless it sits inside a scrollable container that can scroll.
 
-To draw the window controls too, where the view wants them, add
-`HideWindowButtons: true` to the hidden title bar: the system's controls go,
-`c.TitleBar()` is zero, and the window keeps its title bar's edges, which
-resize it, the top one included. The view's buttons call `Minimize`,
-`Maximize`, `Unmaximize` and `Close`.
-
-## Zoom
-
-`c.SetZoom(z)` zooms the window's content, as a browser zooms a page: the
-view is laid out in a window `1/z` its size and shown `z` times larger. It
-is not a picture of the window scaled up: frames draw at the screen's
-resolution times `z`, so text, icons, vectors, images and their edges
-stay as sharp as at that size natively, and the window's frames keep
-their size in pixels. A zoom of 2 on a screen of scale 2 draws the frame
-a screen of scale 4 would, glyphs and all; unzoomed, nothing changes. The
-zoom stays until set again, between 0.25 and 5; `c.Zoom()` returns it, 1
-for none.
-
-```go
-c.SetZoom(app.zoom) // 1.25 for 125%, every frame or once
-width, height := c.Size() // the content's: the window's divided by the zoom
-```
-
-What the view sees is zoomed: `c.Size()`, `c.TitleBar()`, `Bounds`
-and every length are in the content's DIPs, `z` of them to the window's.
-A frame that sets another zoom builds again at the new size before it
-shows. What leaves the content goes to the window in its DIPs: the
-pointer hits what the zoom shows under it, input methods compose at the
-caret, assistive technology outlines elements where they show, context
-menus and drags start under the pointer, web views take the box the
-content gives them, and a `MaximizeButton` shows Windows' snap layouts
-where it shows. A touchpad scrolls the content as far as the fingers
-move; a wheel's lines scroll as far as unzoomed. The window controls keep
-their size: `c.TitleBar()` is the room they take, zoomed, so that a title
-bar laid out clear of them stays clear.
-
-The window's own sizes are not zoomed: `WindowOptions.Width` and `Height`,
-`Window.SetContentSize` and `Window.ContentSize` are in the window's DIPs,
-`z` times the size the view sees, as a page's are at its zoom
-(`Page.SetZoomFactor`). A flyout of 320 × 400 zoomed by 1.5 lays its view
-out in about 213 × 267. To give the view a size in its own DIPs, multiply
-it by the zoom:
-
-```go
-z := c.Zoom()
-flyout.SetContentSize(int(math.Ceil(float64(320*z))), int(math.Ceil(float64(400*z))))
-```
-
-A transform's `Scale`, by contrast, scales what is drawn at the content's
-own size: its text is drawn as bitmaps of their untransformed size,
-sampled bilinearly ([Transforms](transforms.md#rendering)), right for
-motion, blurry for zooming a window.
+To draw custom window controls too, set `HideWindowButtons: true` with a
+hidden title bar: `c.TitleBar()` is zero, the window keeps resizable
+edges, and your buttons call `win.Minimize()`, `win.Maximize()`,
+`win.Unmaximize()` and `win.Close()`. Mark your custom maximize button
+with `Element.MaximizeButton()` so Windows 11 shows snap layouts when
+hovering over it.
 
 ## Vibrancy
 
-A window's `Vibrancy` shows wherever its native UI draws no background, on
-macOS and, in a window created with one, on Windows 11 22H2 and later.
-`c.Vibrancy()` tells whether it shows: elsewhere, what the view leaves
-transparent shows no material, so draw a background there instead. The
-root draws the theme's by default: make it transparent and give
-backgrounds to the parts that need one, as a sidebar beside opaque content
-does:
+A window's `Vibrancy` shows wherever native UI draws no background, on
+macOS and (when created with one) on Windows 11 22H2+. `c.Vibrancy()`
+returns a `ui.Reader[bool]` signal that tracks whether the material is
+active (following `win.SetVibrancy`). The root element draws the theme's
+background by default; make `c.Root()` transparent when vibrant, and give
+opaque backgrounds to panes that should not show the material:
 
 ```go
-if c.Vibrancy() {
-	c.Root().Background(ui.Transparent)
-}
-ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-	sidebar := ui.Column(c).Width(240)
-	if !c.Vibrancy() {
-		sidebar.Background(c.Theme().Surface)
+c := ui.Current()
+vibrant := c.Vibrancy()
+
+c.Root().Style(s.Dynamic(func() s.Attr {
+	if vibrant.Get() {
+		return s.Background(s.Transparent)
 	}
-	sidebar.Children(func() { app.sidebar(c) }) // over the material
-	ui.Column(c).Grow(1).Background(c.Theme().Background).Children(func() { app.content(c) })
+	return s.Attr{}
+}))
+
+ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+	ui.Column().Style(s.Dynamic(func() s.Attr {
+		st := s.Width(240)
+		if !vibrant.Get() {
+			st = s.Of(st, s.Background(s.Palette.Surface))
+		}
+		return st
+	})).Children(sidebar) // over the material
+	ui.Column().Style(s.Grow(1), s.Background(s.Palette.Background)).Children(content)
 })
 ```
 
-Text over an opaque background keeps the system's subpixel antialiasing
-(ClearType) under a transparent root; over the material, it is
-antialiased in grayscale. `examples/vibrancy` picks the window's material
-in such a sidebar.
+Text over an opaque pane keeps subpixel antialiasing; over the material
+it renders with grayscale antialiasing. See
+[examples/vibrancy](../../examples/vibrancy) for a full example switching
+materials live.
 
 ### Liquid Glass over other apps
 
-`VibrancyGlass` and `VibrancyGlassClear` fill the window with macOS 26's
-Liquid Glass, which the system draws with what is behind the window:
-other apps' windows, the desktop. A frameless window with a
-`CornerRadius` is then a pane of glass floating over them, as a launcher's,
-a heads-up display or a floating toolbar:
+`mygo.VibrancyGlass` and `mygo.VibrancyGlassClear` fill the window with
+macOS 26's Liquid Glass, showing what lies behind the window (other apps,
+the desktop). Combined with `Frameless: true`, `Transparent: true` and
+`CornerRadius`, the window becomes a floating glass panel:
 
 ```go
 hud := mygo.NewWindow(mygo.WindowOptions{
@@ -165,145 +141,123 @@ hud := mygo.NewWindow(mygo.WindowOptions{
 	CornerRadius: 18,
 	Width:        360,
 	Height:       64,
-	Content:      ui.View(view), // its root transparent where c.Vibrancy()
+	Content:      ui.View(view), // root transparent when c.Vibrancy().Get()
 })
 hud.SetActiveAppearance(true) // stays clear over the app in front (macOS)
 ```
 
-`VibrancyTint` colors that glass, by its alpha, as AppKit's
-`NSGlassEffectView` does:
+`VibrancyTint` (or `hud.SetVibrancyTint(...)`) tints that glass by its
+alpha (`"light-dark(rgba(0, 122, 255, 0.2), rgba(255, 159, 10, 0.2))"`),
+ignored by other materials and platforms. Before macOS 26 these fall back
+to popover/HUD vibrancy; on Windows 11 to Acrylic; on Linux there is no
+material (`c.Vibrancy().Get()` is false). For Liquid Glass over your own
+window's content on every platform, see the
+[glass plugin](../plugins/glass.md).
+
+Note that `SetActiveAppearance(true)` uses a private AppKit API that may
+not be permitted in Mac App Store builds.
+
+## Active, hidden and region
+
+`c.WindowActive()` is a `ui.Reader[bool]` signal true while the window is
+the one taking the keyboard. Native UI draws an inactive window as the
+system does: the theme's accent, its hover and pressed shades, and the
+selection turn to `Theme.InactiveAccent`, gray, so a selected row of a
+window behind others shows gray. Read the signal for a look of your own:
 
 ```go
-hud.SetVibrancyTint("light-dark(rgba(0, 122, 255, 0.2), rgba(255, 159, 10, 0.2))")
+active := c.WindowActive()
+ui.Text("Inbox").Style(s.Dynamic(func() s.Attr {
+	if active.Get() {
+		return s.Attr{}
+	}
+	return s.TextColor(s.Palette.TextMuted)
+}))
 ```
 
-Other materials and platforms ignore it. `VibrancyTint` in
-`WindowOptions` sets it at creation.
+`c.WindowHidden()` is true while the window is out of sight: minimized,
+on another space or desktop, fully covered where the platform tells it,
+or not shown yet. A view can stop work no one sees, as a clock or a feed
+polling:
 
-The [glass plugin](../plugins/glass.md) draws Liquid Glass too, on every
-platform, but with what the window itself draws: a toolbar over content
-scrolling under it. The window's glass shows what no window of the app
-draws, and only where the system has it: before macOS 26 it is the popover
-or HUD material, on Windows 11 Acrylic, and on Linux none, which
-`c.Vibrancy()` tells.
+```go
+hidden := c.WindowHidden()
+ui.Effect(func() {
+	if !hidden.Get() {
+		app.poll()
+	}
+})
+```
 
-The clear glass looks clear only in a window drawn as active, the key
-window of the app in front; otherwise the system frosts it, as it does a
-panel floating over the app the user is in. `SetActiveAppearance` keeps
-the window drawn as active, with a private AppKit call that a later macOS may
-drop, the window then drawn as any other: apps for the Mac App Store
-should leave it off.
+`c.Region()` is the region of the user's formats (`i18n.Region`: its
+locale, first day of the week, hour cycle, measurement system), which
+follows the system's settings as they change.
 
 ## Flyouts that fit their content
 
-A flyout with `FitContent` takes the size its native UI measures and
-follows it as it changes, within `MinWidth`, `MinHeight`, `MaxWidth`,
-`MaxHeight` and the work area: the root's content at its max-content
-width and its height at that width, as a tray panel whose list or error
-line comes and goes. A frame that measures another size resizes the
-flyout, and the next lays the content out at that size. A hidden flyout
-lays out content that changed while it was hidden as it shows, and shows
-at the size that content takes. See
-[Size a flyout to its content](../windows.md#size-a-flyout-to-its-content).
+A flyout created with `FitContent: true` measures its native UI's
+max-content width (clamped to `MinWidth`/`MaxWidth` and the work area)
+and its height at that width, resizing automatically as content changes
+(see [Size a flyout to its content](../windows.md#size-a-flyout-to-its-content)).
 
-## Active and inactive windows
+## Zoom
 
-Native apps draw the window the user's input goes to apart from the
-others, so that users tell at a glance which window has it: macOS fades
-the material of an inactive window's sidebar to an opaque gray and the
-accent of its selections and controls to gray, Windows draws its Mica as
-a solid fill, GTK styles it `:backdrop`. A window is active while it, or
-one of its flyouts, has the keyboard (a menu or popover belongs to its
-window), and always while `SetActiveAppearance` keeps it so; panels and
-flyouts without a parent float over whatever app is in front and are
-always active.
-
-The built-in widgets follow on their own: selected rows, the icons of a
-sidebar, checked check boxes, radio buttons and switches, sliders,
-progress bars and the line of the selected tab fade from the accent to
-the theme's `InactiveAccent`, a gray, and primary buttons look as the
-others ([themes](styling.md#themes) keep the accent with
-`InactiveAccent: Accent`). A view draws its own with `c.WindowActive()`:
+`c.SetZoom(z)` zooms the window's content as a browser zooms a page: the
+view lays out in a window `1/z` its size and shows `z` times larger,
+drawn at the screen's resolution times `z`, so that text, icons and
+images stay sharp. `c.Zoom()` returns it, 1 for none; it is clamped to
+between 0.25 and 5. What the view sees (`c.Size()`, `c.TitleBar()`,
+`c.SafeArea()`, `Bounds`) is in the content's DIPs; the pointer, text
+input, accessibility, context menus, drags and web views follow the zoom,
+and the window's own sizes stay in its DIPs.
 
 ```go
-dot := c.Theme().Accent
-if !c.WindowActive() {
-	dot = c.Theme().TextMuted
-}
+c := ui.Current()
+ui.Shortcut(ui.Cmd, ui.KeyEqual, func() { c.SetZoom(c.Zoom() * 1.25) })
+ui.Shortcut(ui.Cmd, ui.KeyMinus, func() { c.SetZoom(c.Zoom() / 1.25) })
+ui.Shortcut(ui.Cmd, ui.Key0, func() { c.SetZoom(1) })
 ```
 
-A frame that reads it is drawn again as it changes; one that does not
-draws nothing more. `Tester.SetWindowActive` switches it in tests,
-leaving the keyboard focus to `SetFocused`. The window's material follows
-the system (macOS fades it in a window other than a panel or a flyout,
-Windows its Mica); `examples/vibrancy` shows both together.
-
-## Hidden windows
-
-`c.WindowHidden()` reports whether nothing of the window shows on
-screen, as the web's `document.hidden`: a view showing a clock, a price
-or a playback position stops its work while it is hidden, and refreshes
-as it shows again. The frame that asks builds once more as the window
-hides, though no frame draws while it is hidden, and again as it shows:
+`c.Size()` is the size of the content, read as a signal is, which
+changes as the window resizes or zooms:
 
 ```go
-app.ticker.SetPaused(c.WindowHidden()) // a ticker of your own
-```
-
-Frames for what moves, animations and drawings that move, wait anyway
-while it is hidden. macOS tells it as the window is minimized, hidden,
-on another space or covered by other windows; browsers as the tab or
-the window is out of sight; Linux (on X11) and Windows as it is
-minimized. `Tester.SetWindowHidden` hides and shows it in tests.
-
-`Window.IsVisible` answers another question: whether `Show` showed the
-window and `Hide` did not hide it since, so a minimized window is still
-visible. Work outside the view, as a goroutine that polls, learns that
-the window went out of sight from the view, which builds again as it
-does:
-
-```go
-paused.Store(c.WindowHidden()) // an atomic.Bool the goroutine reads
+size := c.Size()
+ui.Show(func() bool { return size.Get().Width >= 700 }, sidebar)
 ```
 
 ## Closing
 
-A view can close its own window, from a button's click or its callback.
-The window goes at once, by `Destroy` or by a `Close` no `OnClose`
-listener prevents, and the rest of the view builds as it would, with a
-`Context` that still has the theme and the window's size. The frame ends
-there: nothing more is laid out or painted, and no other callback runs.
-The closed window keeps nothing of what it showed, the view and what it
-reaches included, though the app keeps the `*mygo.Window`.
-Open the window that takes over first, since an app [quits](../app.md)
-when its last window closes:
+A handler can close its own window directly. Because an app
+[quits](../app.md) when its last window closes, open any replacement
+window first:
 
 ```go
-if ui.Button(c, "Done").Clicked() {
+ui.Button("Done").OnClick(func() {
 	app.showMain()
 	win.Close()
-}
+})
 ```
+
+When the window closes, its view, effects and `ui.OnCleanup` callbacks
+are disposed and its nodes and GPU resources are released.
 
 ## No webview
 
-An app whose windows all show native UI needs no webview: on Linux it needs
-GTK 3 alone, not WebKitGTK, and on Windows no WebView2 Runtime.
+An app whose windows all use native UI needs no webview: MyGo opens the
+web engine only when the first page or web view needs it, so on macOS
+MyGo never opens WebKit, on Linux the app needs only GTK 4 (not
+WebKitGTK), and on Windows no WebView2 Runtime.
 
-On Windows its executable still has the code that would load WebView2,
-and that code's strings: `WebView2Loader.dll`, `msedgewebview2.exe`,
-`CreateCoreWebView2EnvironmentWithOptions`, `WEBVIEW2_USER_DATA_FOLDER`.
-For an unsigned executable, antivirus heuristics may take those for a
-signal. The build tag `mygo_nowebview` leaves WebView2 out of the Windows
-backend, and some 500 KB with it:
+The build tag `mygo_nowebview` says so in the binary, on macOS, Linux
+and Windows: the code that loads the web engine is left out (on Windows,
+WebView2's loader code and strings, ~500 KB smaller):
 
 ```sh
-GOFLAGS=-tags=mygo_nowebview go tool mygo build -platform windows/amd64
+GOFLAGS=-tags=mygo_nowebview go tool mygo build
 GOOS=windows go build -tags mygo_nowebview .
 ```
 
-`mygo build` adds the tags of `GOFLAGS` to its own. Built with the tag, the
-app shows native UI only: `NewWindow` panics for a window that shows a page
-(one without `Content`), `Window.NewWebView` returns an error,
-`WebViewAvailable` reports false, and cookie calls fail. Other platforms
-ignore the tag.
+With `mygo_nowebview`, `NewWindow` panics for webview windows (without
+`Content`), `Window.NewWebView` returns an error, `WebViewAvailable`
+returns false, and cookie and browsing-data calls fail.

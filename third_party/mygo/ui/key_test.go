@@ -2,41 +2,45 @@ package ui
 
 import (
 	"math"
+	"slices"
 	"testing"
+
+	"github.com/egoist/mygo/style"
 )
 
 type keyItem struct{ title string }
 
-// keyedStates builds a box keyed by each key under one parent, and returns
-// the local state of each.
-func keyedStates(c *Context, keys []any) []*int {
-	var states []*int
-	Column(c).Children(func() {
-		for _, k := range keys {
-			e := Box(c.Key(k)).Size(10, 10)
-			states = append(states, Local(e, "n", func() int { return 0 }))
-		}
-	})
-	return states
+// keyedRows makes a row of For for each of items, keyed by key, and
+// counts the rows made.
+func keyedRows[T any, K comparable](items *Signal[[]T], key func(T) K, made *int) func() {
+	return func() {
+		Column().Children(func() {
+			For(items, key, func(T) {
+				*made++
+				Box().Style(style.Width(10), style.Height(10))
+			})
+		})
+	}
 }
 
-// A pointer keys the object it points to: its element keeps its state as
-// the object changes, and two objects alike keep a state each. The Tester
-// panics on two siblings with one key.
+// A pointer keys the object it points to: its row stays as the object
+// changes, and two objects alike keep a row each.
 func TestPointerKeysFollowTheirObjects(t *testing.T) {
 	a, b := &keyItem{"a"}, &keyItem{"b"}
-	var states []*int
-	tt := NewTester(func(c *Context) { states = keyedStates(c, []any{a, b}) }, 50, 50)
-	*states[0], *states[1] = 1, 2
+	items := NewSignalFunc([]*keyItem{a, b}, nil)
+	made := 0
+	tt := NewTester(keyedRows[*keyItem, *keyItem](items, func(p *keyItem) *keyItem { return p }, &made), 50, 50)
 	a.title = "renamed"
+	items.Set([]*keyItem{b, a})
 	tt.Frame()
-	if *states[0] != 1 {
-		t.Fatalf("renaming the object reset its element's state to %d", *states[0])
+	if made != 2 {
+		t.Fatalf("renaming the object and moving it made %d rows, want the 2 first", made)
 	}
 	b.title = "renamed" // alike, and still another object
+	items.Set([]*keyItem{a, b})
 	tt.Frame()
-	if states[0] == states[1] || *states[1] != 2 {
-		t.Fatalf("two objects alike share a state: %d and %d", *states[0], *states[1])
+	if made != 2 || rowsIn(tt) != 2 {
+		t.Fatalf("two objects alike: %d rows made", made)
 	}
 }
 
@@ -44,49 +48,137 @@ func TestPointerKeysFollowTheirObjects(t *testing.T) {
 // map.
 func TestKeysOfDifferentTypesDiffer(t *testing.T) {
 	type id int32
-	var states []*int
-	NewTester(func(c *Context) {
-		states = keyedStates(c, []any{int(1), int64(1), uint64(1), int32(1), uint32(1), id(1), [1]int32{1}, keyItem{"a"}})
-	}, 50, 50)
-	seen := map[*int]bool{}
-	for _, s := range states {
-		if seen[s] {
-			t.Fatal("two keys of different types share a state")
-		}
-		seen[s] = true
+	keys := []any{int(1), int64(1), uint64(1), int32(1), uint32(1), id(1), [1]int32{1}, keyItem{"a"}}
+	made := 0
+	NewTester(keyedRows[any, any](NewSignalFunc(keys, nil), func(k any) any { return k }, &made), 50, 50)
+	if made != len(keys) {
+		t.Fatalf("%d keys of different types made %d rows", len(keys), made)
 	}
 }
 
-// A key Go cannot compare, as a slice, still keys its element by its value.
-func TestUncomparableKeys(t *testing.T) {
-	var states []*int
-	tt := NewTester(func(c *Context) { states = keyedStates(c, []any{[]int{1}, []int{2}}) }, 50, 50)
-	*states[0] = 1
-	tt.Frame()
-	if *states[0] != 1 || states[0] == states[1] {
-		t.Fatalf("slice keys: states %d and %d", *states[0], *states[1])
-	}
-}
-
-// A key not equal to itself, as a NaN, keeps its element's state from
-// frame to frame, though a map would hash it anew each time.
+// A key not equal to itself, as a NaN, keeps its row as the items
+// change, though a map finds no entry by it, and its rows go with their
+// items.
 func TestNaNKeys(t *testing.T) {
-	nan := math.NaN()
-	var states []*int
-	tt := NewTester(func(c *Context) { states = keyedStates(c, []any{nan, [1]float64{nan}}) }, 50, 50)
-	*states[0], *states[1] = 1, 2
+	a, b, c := &keyItem{"a"}, &keyItem{"b"}, &keyItem{"c"}
+	weight := map[*keyItem]float64{a: math.NaN(), b: 1, c: math.NaN()}
+	items := NewSignalFunc([]*keyItem{a, b, c}, nil)
+	made := 0
+	tt := NewTester(keyedRows[*keyItem, float64](items, func(p *keyItem) float64 { return weight[p] }, &made), 50, 50)
+	for range 3 {
+		items.Set([]*keyItem{a, b, c})
+		tt.Frame()
+	}
+	if made != 3 {
+		t.Errorf("NaN keys made %d rows, want the 3 first", made)
+	}
+	if n := rowsIn(tt); n != 3 {
+		t.Errorf("the column holds %d rows, want 3", n)
+	}
+	items.Set([]*keyItem{b})
 	tt.Frame()
-	if *states[0] != 1 || *states[1] != 2 {
-		t.Fatalf("NaN keys lost their states: %d and %d", *states[0], *states[1])
+	if n := rowsIn(tt); n != 1 {
+		t.Errorf("the rows of NaN keys gone, the column holds %d", n)
+	}
+	items.Set([]*keyItem{a, b})
+	tt.Frame()
+	if n := rowsIn(tt); n != 2 || made != 4 {
+		t.Errorf("a NaN key back: %d rows shown, %d made", n, made)
 	}
 }
 
-// Keying by a pointer or a struct allocates nothing, frame after frame.
-func TestKeysAllocateNothing(t *testing.T) {
-	p, v := &keyItem{"a"}, keyItem{"b"}
-	for _, k := range []any{p, v, int32(1), 1, "a"} {
-		if n := allocsPerRun(t, 100, func() { keyedID(1, k) }); n != 0 {
-			t.Errorf("keying by %T allocates %v times", k, n)
+// rowsIn counts the rows of the column of keyedRows, those on their way
+// out left out.
+func rowsIn(tt *Tester) int {
+	n := 0
+	col := tt.e.n(tt.e.root).first
+	var walk func(id nodeID)
+	walk = func(id nodeID) {
+		for c := tt.e.n(id).first; c != 0; c = tt.e.n(c).next {
+			if tt.e.n(c).flags&(flagRemoved|flagExiting) != 0 {
+				continue
+			}
+			if tt.e.n(c).kind == kindGroup {
+				walk(c)
+				continue
+			}
+			n++
 		}
+	}
+	walk(col)
+	return n
+}
+
+// A key Go cannot compare, as a slice in an any, keys its row by its
+// value, as it prints: its row stays as the items change, and keys of
+// other values keep rows of their own. It panicked inside the engine,
+// hashing the key. Lists key their rows the same way, and grids and trees
+// take such keys.
+func TestUncomparableKeys(t *testing.T) {
+	one, two := []int{1}, []int{2}
+	items := NewSignalFunc([]any{one, two}, nil)
+	made, listed := 0, 0
+	key := func(k any) any { return k }
+	tt := NewTester(func() {
+		keyedRows[any, any](items, key, &made)()
+		List(items, key, func(any, ListRow) { listed++; Text("item") }).Style(style.Height(100))
+		GridView(items, key, func(any, ListRow) { Text("cell") }).Style(style.Height(100))
+		Tree(items, key, func(any) []any { return nil }, func(any, TreeRow) { Text("node") }).Style(style.Height(100))
+	}, 300, 600)
+	if made != 2 || rowsIn(tt) != 2 {
+		t.Fatalf("slice keys: %d rows made, %d shown", made, rowsIn(tt))
+	}
+	items.Set([]any{[]int{2}, []int{1}})
+	tt.Frame()
+	if made != 2 || rowsIn(tt) != 2 {
+		t.Errorf("the same keys, moved: %d rows made, %d shown", made, rowsIn(tt))
+	}
+	if listed != 2 {
+		t.Errorf("the same keys, moved: %d items listed, want the 2 first", listed)
+	}
+	for _, s := range []string{"item", "cell", "node"} {
+		if n := len(slices.DeleteFunc(tt.Texts(), func(t string) bool { return t != s })); n != 2 {
+			t.Errorf("%d of %q shown, want 2", n, s)
+		}
+	}
+	items.Set([]any{[]int{2}, []int{3}})
+	tt.Frame()
+	if made != 3 || rowsIn(tt) != 2 {
+		t.Errorf("a key of another value: %d rows made, %d shown", made, rowsIn(tt))
+	}
+}
+
+// DynamicOn keyed by a key Go can't compare, as a slice in an any, or
+// not equal to itself, as a NaN, takes it by its value printed, as
+// pre-1.0's keyed elements did: it makes nothing anew while the key
+// prints the same, and panics on none.
+func TestDynamicOnUncomparableKeys(t *testing.T) {
+	slice := NewSignalFunc[any]([]int{1}, nil)
+	nan := NewSignalFunc(math.NaN(), nil)
+	runs, nanRuns := 0, 0
+	tt := NewTester(func() {
+		DynamicOn(slice.Get, func(k any) {
+			runs++
+			Textf("slice %v", k)
+		})
+		DynamicOn(nan.Get, func(f float64) {
+			nanRuns++
+			Textf("float %v", f)
+		})
+	}, 300, 200)
+	if runs != 1 || nanRuns != 1 {
+		t.Fatalf("%d and %d runs", runs, nanRuns)
+	}
+	slice.Set([]int{1})
+	nan.Set(math.NaN())
+	tt.Frame()
+	if runs != 1 || nanRuns != 1 {
+		t.Errorf("the same keys set again: %d and %d runs, want 1 each", runs, nanRuns)
+	}
+	slice.Set([]int{2})
+	nan.Set(1)
+	tt.Frame()
+	if runs != 2 || nanRuns != 2 || !tt.HasText("slice [2]") || !tt.HasText("float 1") {
+		t.Errorf("other keys: %d and %d runs, texts %q", runs, nanRuns, tt.Texts())
 	}
 }

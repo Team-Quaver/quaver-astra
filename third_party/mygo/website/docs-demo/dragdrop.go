@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -50,41 +51,50 @@ func dragSize(n int) string {
 	return fmt.Sprintf("%.1f MB", float64(n)/1000/1000)
 }
 
+var (
+	dropZone = s.Of(s.Width(440), s.Height(150), s.Padding(12, 16), s.Gap(8), s.Radius(10), s.Justify(s.Center),
+		s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
+	dropOver  = s.Of(dropZone, s.BorderWidth(2), s.BorderColor(s.Palette.Accent))
+	dropEmpty = s.Of(s.AlignSelf(s.Stretch), s.Align(s.Center), s.Gap(6), s.TextColor(s.Palette.TextMuted))
+	dropName  = s.Of(s.NoWrap(true), s.MaxWidth(160))
+	dropLine  = s.Of(s.NoWrap(true), s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+)
+
 func init() {
-	var files []dragFile
-	demo("drag-and-drop", func(c *ui.Context) {
-		t := c.Theme()
-		zone := ui.Column(c).Width(440).Height(150).Padding(12, 16).Gap(8).Radius(10).
-			Background(t.Surface).Border(1, t.Border).Justify(ui.Center)
-		if paths := zone.DroppedFiles(); paths != nil {
-			files = dragRead(paths)
-		}
-		if zone.FileDragOver() {
-			zone.Border(2, t.Accent)
-		}
-		zone.Children(func() {
-			if len(files) == 0 {
-				ui.Column(c).AlignSelf(ui.Stretch).AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Icon(c, iconFile).TextColor(t.TextMuted)
-					ui.Text(c, "Drop files here").TextColor(t.TextMuted)
-				})
-				return
+	demo("drag-and-drop", func() {
+		files := ui.NewSignalFunc[[]dragFile](nil, nil)
+		over := ui.NewSignal(false)
+		ui.Column().Style(s.Dynamic(func() s.Attr {
+			if over.Get() {
+				return dropOver
 			}
-			for i, f := range files {
-				if i == 3 {
-					ui.Text(c, fmt.Sprintf("and %d more", len(files)-i)).FontSize(12).TextColor(t.TextMuted)
-					break
+			return dropZone
+		})).Label("Drop zone").OnFileDragOver(over.Set).OnFileDrop(func(paths []string) { files.Set(dragRead(paths)) }).Children(func() {
+			ui.Dynamic(func() {
+				fs := files.Get()
+				if len(fs) == 0 {
+					ui.Column().Style(dropEmpty).Children(func() {
+						ui.Icon(iconFile)
+						ui.Text("Drop files here")
+					})
+					return
 				}
-				ui.Row(c.Key(i)).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconFile)
-					ui.Text(c, f.name).SingleLine().MaxWidth(160)
-					ui.Text(c, f.size).FontSize(12).TextColor(t.TextMuted).SingleLine()
-					if f.line != "" {
-						ui.Text(c, "“"+f.line+"”").FontSize(12).TextColor(t.TextMuted).SingleLine().Grow(1)
+				for i, f := range fs {
+					if i == 3 {
+						ui.Text(fmt.Sprintf("and %d more", len(fs)-i)).Style(small)
+						break
 					}
-				})
-			}
+					ui.Row().Style(row).Children(func() {
+						ui.Icon(iconFile)
+						ui.Text(f.name).Style(dropName)
+						ui.Text(f.size).Style(small, noWrap)
+						if f.line != "" {
+							ui.Text("“" + f.line + "”").Style(dropLine)
+						}
+					})
+				}
+			})
 		})
-		status(c, "Read with os.ReadFile from the paths of the drop")
+		status("Read with os.ReadFile from the paths of the drop")
 	})
 }

@@ -24,6 +24,8 @@ type diffPrepared struct {
 	nOld     int
 	nNew     int
 	editable bool // which shows the line after a final newline (shownLines)
+	// unaligned lays the sides out each as high as its own lines.
+	unaligned bool
 }
 
 // diffGap is a run of unchanged lines between hunks, from the old line
@@ -52,7 +54,8 @@ func (d *DiffState) prepare() {
 	viewB := &edB.view
 	key := diffPrepared{version: d.model.version, expandV: d.expandV, layout: d.Layout, context: d.context(), anns: annotationsKey(d.Annotations),
 		wrapsA: viewA.heights.wraps.version, wrapsB: viewB.heights.wraps.version, lh: viewB.lineHeight, wrap: d.Wrap,
-		expAll: d.ExpandUnchanged, inline: d.Inline, nOld: viewA.text.LineCount(), nNew: viewB.text.LineCount(), editable: d.Editable}
+		expAll: d.ExpandUnchanged, inline: d.Inline, nOld: viewA.text.LineCount(), nNew: viewB.text.LineCount(), editable: d.Editable,
+		unaligned: d.unaligned()}
 	if d.prepared == key {
 		return
 	}
@@ -105,8 +108,15 @@ func (d *DiffState) prepare() {
 			}
 		}
 	}
-	hideA = hideEnd(hideA, nA, viewA.text.LineCount())
-	hideB = hideEnd(hideB, nB, viewB.text.LineCount())
+	// With connectors, the side of a file added or deleted keeps its one
+	// empty line, unnumbered: the line across it marks where the other
+	// side's lines would go, as the lines across any change a side lacks.
+	if !(d.unaligned() && nA == 0 && len(d.model.hunks) > 0) {
+		hideA = hideEnd(hideA, nA, viewA.text.LineCount())
+	}
+	if !(d.unaligned() && nB == 0 && len(d.model.hunks) > 0) {
+		hideB = hideEnd(hideB, nB, viewB.text.LineCount())
+	}
 	// A patch's hunks under their headers: above their first line, or,
 	// for a hunk with no lines left on a side, below its last line, after
 	// what the hunk before puts there (late).
@@ -221,6 +231,19 @@ func (d *DiffState) prepare() {
 		unchanged(prevA, prevB, h.A0-prevA)
 		prevA, prevB = h.A1, h.B1
 		nA, nB := h.A1-h.A0, h.B1-h.B0
+		if d.unaligned() {
+			// Each side keeps its own lines and the room of their
+			// annotations, with no filler across from the other's: the
+			// band between the sides joins them (paintBridge).
+			for s, n0 := range [2]int{h.A0, h.B0} {
+				for i := range [2]int{nA, nB}[s] {
+					if a := sides[s].ann[n0+i]; a > 0 {
+						*sides[s].blks = append(*sides[s].blks, block{kind: blockAnnotation, line: n0 + i, below: true, height: a, id: n0 + i})
+					}
+				}
+			}
+			continue
+		}
 		off := 0
 		if nA > 0 && nB > 0 && nA != nB {
 			off = d.model.wordsOf(hi, d.Inline).offset

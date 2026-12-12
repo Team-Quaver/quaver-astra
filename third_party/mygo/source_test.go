@@ -79,9 +79,11 @@ func (s *sourceService) CloseEarly(ctx context.Context, src *Source[string]) err
 }
 
 // sourceWindowSetup gives the window a page context and keeps its outbox
-// from flushing, so a test reads what the call queued.
+// from flushing, so a test reads what the call queued. It is a trusted
+// page: its calls and sources are in.
 func sourceWindowSetup(w *Window) {
 	w.resetPage()
+	w.trusted = true
 	w.outMu.Lock()
 	w.flushing = true
 	w.outMu.Unlock()
@@ -289,6 +291,146 @@ func TestSourceFloodFailsTheSource(t *testing.T) {
 	wait.For(t, "the call to end", done)
 	if out := sourceOutbox(w); !strings.Contains(out, "source closed") {
 		t.Errorf("outbox = %q, want the method to see the source closed", out)
+	}
+}
+
+// A page that is not trusted holds no sources: its calls are refused,
+// so its pushes are dropped instead of buffered for calls never made.
+func TestEarlySourceUntrustedDropped(t *testing.T) {
+	sourceServiceFor(t)
+	w := &Window{}
+	sourceWindowSetup(w)
+	w.trusted = false
+	w.handleMessage(`{"t":"src-push","c":7,"k":"tok","p":"x"}`)
+	w.handleMessage(`{"t":"src-end","c":7,"k":"tok"}`)
+	w.mu.Lock()
+	st, _ := w.sourceStates.(*sourceStore)
+	early := 0
+	if st != nil {
+		early = len(st.early)
+	}
+	w.mu.Unlock()
+	if early != 0 {
+		t.Errorf("an untrusted page's pushes held %d early sources, want none", early)
+	}
+}
+
+// One value larger than a source's whole early allowance fails that
+// source at once, holding nothing: the allowance is charged before the
+// value is kept, not after.
+func TestEarlySourceOversizeFirstValueFails(t *testing.T) {
+	sourceServiceFor(t)
+	w := &Window{}
+	sourceWindowSetup(w)
+	w.sourceMessage(7, "tok", make([]byte, maxEarlySourceBytes+1), false)
+	w.mu.Lock()
+	st, _ := w.sourceStates.(*sourceStore)
+	held := st != nil && st.early[7] != nil
+	gone := st != nil && st.gone[7]
+	w.mu.Unlock()
+	if held || !gone {
+		t.Errorf("an oversize first value: held %v, gone %v; want failed and holding nothing", held, gone)
+	}
+}
+
+// Early values across all of a page's waiting sources share one budget:
+// past eight sources' allowance the incoming source fails instead of
+// the page retaining gigabytes for calls that never come.
+func TestEarlySourceAggregateBound(t *testing.T) {
+	sourceServiceFor(t)
+	w := &Window{}
+	sourceWindowSetup(w)
+	raw := make([]byte, 1<<20)
+	for id := int64(1); id <= 40; id++ {
+		w.sourceMessage(id, "tok", raw, false)
+	}
+	w.mu.Lock()
+	st, _ := w.sourceStates.(*sourceStore)
+	retained, gone := 0, 0
+	if st != nil {
+		for _, e := range st.early {
+			retained += e.bytes
+		}
+		gone = len(st.gone)
+	}
+	firstHeld := st != nil && st.early[1] != nil
+	w.mu.Unlock()
+	if retained > 8*maxEarlySourceBytes {
+		t.Errorf("early values retained %d bytes across sources, want at most %d", retained, 8*maxEarlySourceBytes)
+	}
+	if gone == 0 {
+		t.Errorf("no source failed past the aggregate budget")
+	}
+	if !firstHeld {
+		t.Errorf("the first source's early values were not kept")
+	}
+}
+
+// A wrong-token push during a live source waits in early; closing the
+// source releases its entry and budget instead of stranding both.
+func TestEarlySourceCloseReleasesEarlyEntry(t *testing.T) {
+	sourceServiceFor(t)
+	w := &Window{}
+	sourceWindowSetup(w)
+	s := w.newSource(w.pageContext(), context.Background(), 7, "tok")
+	w.sourceMessage(7, "wrong", []byte(`"x"`), false)
+	w.mu.Lock()
+	st, _ := w.sourceStates.(*sourceStore)
+	held := st != nil && st.early[7] != nil
+	w.mu.Unlock()
+	if !held {
+		t.Fatal("a wrong-token push held no early entry to release")
+	}
+	s.close(closedByGo)
+	w.mu.Lock()
+	st, _ = w.sourceStates.(*sourceStore)
+	left := st != nil && (st.early[7] != nil || st.earlyBytes != 0)
+	w.mu.Unlock()
+	if left {
+		t.Errorf("close stranded the early entry or its budget")
+	}
+}
+
+// Repeated ends for one waiting source are held once: the page's end
+// is idempotent, and ends ride outside flow control.
+func TestEarlySourceRepeatedEndsHeldOnce(t *testing.T) {
+	sourceServiceFor(t)
+	w := &Window{}
+	sourceWindowSetup(w)
+	for range 5 {
+		w.sourceMessage(7, "tok", nil, true)
+	}
+	w.mu.Lock()
+	st, _ := w.sourceStates.(*sourceStore)
+	n := 0
+	if st != nil && st.early[7] != nil {
+		n = len(st.early[7].values)
+	}
+	w.mu.Unlock()
+	if n != 1 {
+		t.Errorf("repeated ends held %d values, want 1", n)
+	}
+}
+
+// Draining a waiting source back into its call returns its bytes to
+// the aggregate budget, so a later source fits again.
+func TestEarlySourceDrainReturnsBudget(t *testing.T) {
+	sourceServiceFor(t)
+	w := &Window{}
+	sourceWindowSetup(w)
+	raw := make([]byte, 1<<20)
+	for id := int64(1); id <= 40; id++ {
+		w.sourceMessage(id, "tok", raw, false)
+	}
+	w.newSource(w.pageContext(), context.Background(), 1, "tok")
+	w.sourceMessage(99, "tok", raw, false)
+	w.mu.Lock()
+	st, _ := w.sourceStates.(*sourceStore)
+	held := st != nil && st.early[99] != nil
+	gone := st != nil && st.gone[99]
+	w.mu.Unlock()
+	if !held || gone {
+		t.Errorf("after a drain a new source held %v, gone %v; want it held", held, gone)
 	}
 }
 

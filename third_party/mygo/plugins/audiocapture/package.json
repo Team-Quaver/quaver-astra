@@ -1,0 +1,45 @@
+{
+  "name": "@mygo-plugins/audiocapture",
+  "version": "1.0.0-beta.12",
+  "description": "High-performance native audio recording and system audio capture for MyGo apps",
+  "keywords": [
+    "mygo",
+    "desktop",
+    "webview",
+    "go",
+    "audio",
+    "recording",
+    "microphone",
+    "loopback",
+    "vad"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/egoist/mygo.git",
+    "directory": "plugins/audiocapture"
+  },
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "bun run ../build.ts",
+    "test": "bun test"
+  },
+  "peerDependencies": {
+    "mygo-runtime": "^1.0.0-beta.12"
+  },
+  "devDependencies": {
+    "mygo-runtime": "^1.0.0-beta.12"
+  }
+}

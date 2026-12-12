@@ -1,0 +1,49 @@
+// Package richtext has the old ui's rich text: spans given to RichText,
+// and text elements in its Children.
+package richtext
+
+import (
+	"fmt"
+
+	"github.com/egoist/mygo/ui"
+)
+
+type app struct {
+	name    string
+	port    int
+	spans   []ui.Span
+	formula ui.Span
+	draw    func(p *ui.Painter, at int, r ui.Rect)
+}
+
+func (a *app) view(c *ui.Context) {
+	t := c.Theme()
+	ui.RichText(c,
+		ui.Span{Text: "Saved "},
+		ui.Span{Text: a.name, Weight: 600},
+		ui.Span{Text: " to "},
+		ui.Span{Text: "Documents", Color: t.Accent, Underline: true},
+	)
+	ui.RichText(c, ui.Span{Text: "⌘", Background: t.Surface, Radius: 4, PaddingX: 5, PaddingY: 1},
+		ui.Span{Text: "2", Size: 9, BaselineShift: 6, Shadow: ui.NewTextShadow(0, 1, 2, t.Accent)})
+	ui.RichText(c).Children(func() {
+		ui.Text(c, "Read ")
+		ui.Link(c, "the guide", "https://example.com/guide")
+		ui.Text(c, " to get started.")
+	})
+	ui.RichText(c, ui.Span{Text: "Hello, "}).Bold().Children(func() {
+		ui.Link(c, "world", "https://example.com")
+	})
+	ui.RichText(c, ui.Span{Text: a.name}, ui.Span{Text: fmt.Sprintf(":%d", a.port), Size: 12})
+	ui.RichText(c, a.spans...)
+	ui.RichText(c, ui.Span{Text: "area "}, a.formula).DrawObjects(a.draw)
+	icons := []ui.Span{{Text: "a", PaddingStart: 18, Lang: "ja"}, {Text: "b", Weight: a.weight()}}
+	_ = ui.ShapeRichText(icons, ui.Font{}, 200)
+}
+
+func (a *app) weight() int { return 400 }
+
+func shaped(f ui.Font) {
+	_ = ui.ShapeText("Hi", ui.Font{Size: 13, Weight: 600}, 100)
+	_ = ui.ShapeText("Hi", f, 100)
+}

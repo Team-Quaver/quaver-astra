@@ -9,11 +9,12 @@ import (
 	mpvaudio "github.com/Team-Quaver/quaver-astra/internal/audio/mpv"
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 type settingsState struct {
-	tab int
+	tab *ui.Signal[int]
 
 	// 播放后端自检要 dlopen FFmpeg / 连 PipeWire，不能每帧跑；关于页
 	// 缓存几秒，重新进入或设备变化时再刷新。
@@ -28,18 +29,59 @@ type settingsState struct {
 	localCache localCacheState
 
 	// 自定义字体输入框的草稿；TextInput 需要跨帧稳定地持有可编辑字符串。
-	fontDraft      string
-	lyricFontDraft string
-	accentDraft    ui.Color
-	draftsLoaded   bool
-	scroll         ui.ScrollState
-	scrollTab      int
+	fontDraft         string
+	lyricFontDraft    string
+	accentDraft       s.Color
+	accentSig         *ui.Signal[s.Color]
+	fontDraftSig      *ui.Signal[string]
+	lyricFontDraftSig *ui.Signal[string]
+	draftsLoaded      bool
+	switches          map[string]*ui.Signal[bool]
+	scroll            *ui.ScrollState
+	scrollTab         int
 }
 
-var themeNames = []struct {
+func (st *settingsState) switchSig(label string, v bool) *ui.Signal[bool] {
+	if st.switches == nil {
+		st.switches = map[string]*ui.Signal[bool]{}
+	}
+	sig := st.switches[label]
+	if sig == nil {
+		sig = ui.NewSignal(v)
+		st.switches[label] = sig
+	}
+	return sig
+}
+
+func (st *settingsState) tabSig() *ui.Signal[int] {
+	if st.tab == nil {
+		st.tab = ui.NewSignal(0)
+	}
+	return st.tab
+}
+
+type themeOption struct {
 	key  string
 	name string
-}{{"system", "跟随系统"}, {"light", "浅色"}, {"dark", "深色"}}
+}
+
+var themeNames = []themeOption{
+	{themeSystem, "跟随系统"},
+	{themeLight, "浅色"},
+	{themeDark, "深色"},
+}
+
+// 浅色/深色主题的可选变体，显示在主题按钮下方的两个下拉菜单里。跟随
+// 系统时，桌面切到深色就使用「深色主题」，切回浅色就使用「浅色主题」。
+var lightThemeModes = []themeOption{
+	{lightPalettePaper, "暖灰纸面"},
+	{lightPaletteWhite, "纯白"},
+}
+
+var darkThemeModes = []themeOption{
+	{darkPaletteInk, "深墨"},
+	{darkPaletteOLED, "纯黑（OLED）"},
+}
 
 var accentModeNames = []struct {
 	key  string
@@ -71,9 +113,10 @@ func (a *App) mpvStatus() mpvaudio.MPVInfo {
 	return st.mpvInfo
 }
 
-func (a *App) settingsView(c *ui.Context) {
+func (a *App) settingsView() {
+	c := ui.Current()
 	st := &a.settings
-	t := c.Theme()
+	t := ui.Untrack(func() *ui.Theme { return c.Theme() })
 	if !st.draftsLoaded {
 		st.fontDraft = a.Conf.String("Style.FontCustom", "")
 		st.lyricFontDraft = a.Conf.String("Style.LyricFontCustom", "")
@@ -84,49 +127,56 @@ func (a *App) settingsView(c *ui.Context) {
 		st.draftsLoaded = true
 	}
 
-	a.pageEnter(c, ui.Column(c).Fill().Padding(20, 24, 24, 24).Gap(14)).Children(func() {
-		ui.Text(c, "设置").FontSize(fz(24)).FontWeight(800)
-		ui.Tabs(c, &st.tab, "外观", "播放", "快捷键", "关于")
-		if st.tab != st.scrollTab {
-			st.scroll = ui.ScrollState{}
-			st.scrollTab = st.tab
+	a.pageEnter(ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20, 24, 24, 24), s.Gap(14))).Children(func() {
+		ui.Text("设置").Style(s.FontSize(fz(24)), s.FontWeight(800))
+		ui.Tabs(st.tabSig(), "外观", "播放", "快捷键", "关于")
+		tab := ui.Untrack(func() int { return st.tabSig().Get() })
+		if tab != st.scrollTab {
+			st.scroll = ui.NewScrollState()
+			st.scrollTab = tab
 		}
-		ui.Scroll(c).Grow(1).FillWidth().TrackScroll(&st.scroll).Children(func() {
-			switch st.tab {
+		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).TrackScroll(scrollState(&st.scroll)).Children(func() {
+			switch tab {
 			case appearanceTab:
-				a.settingsAppearance(c, t)
+				a.settingsAppearance(t)
 			case playbackTab:
-				a.settingsPlayback(c, t)
+				a.settingsPlayback(t)
 			case hotkeysTab:
-				a.hotkeysSettings(c, t)
+				a.hotkeysSettings(t)
 			default:
-				a.settingsAbout(c, t)
+				a.settingsAbout(t)
 			}
 		})
 	})
 }
 
-func (a *App) settingsAppearance(c *ui.Context, t *ui.Theme) {
-	ui.Column(c).FillWidth().Gap(16).MaxWidth(560).Children(func() {
-		ui.Text(c, "主题").FontSize(fz(14)).FontWeight(700)
-		cur := a.Conf.String("Style.Theme", "system")
-		ui.Row(c).Gap(8).Children(func() {
+func (a *App) settingsAppearance(t *ui.Theme) {
+	st := &a.settings
+	ui.Column().Style(s.Width(s.Fill), s.Gap(16), s.MaxWidth(560)).Children(func() {
+		ui.Text("主题").Style(s.FontSize(fz(14)), s.FontWeight(700))
+		cur := themeMode(a.Conf.String("Style.Theme", themeSystem))
+		ui.Row().Style(s.Gap(8)).Children(func() {
 			for _, th := range themeNames {
-				btn := ui.ButtonBase(c).Padding(8, 14).Radius(8).Border(1, t.Border).Transition(hoverFade)
-				btn.Children(func() { ui.Text(c, th.name).FontSize(fz(13)) })
+				btn := ui.ButtonBase().Style(s.Padding(8, 14), s.Radius(8), s.BorderWidth(1), s.BorderColor(t.Border)).Style(hoverFade, s.Hover(s.Background(t.SurfaceHover)))
+				btn.Children(func() { ui.Text(th.name).Style(s.FontSize(fz(13))) })
 				if cur == th.key {
-					btn.Background(t.Accent.Alpha(0.14))
-					btn.TextColor(t.Accent)
-				} else if btn.Hovered() {
-					btn.Background(t.SurfaceHover)
+					btn.Style(s.Background(t.Accent.Alpha(0.14)))
+					btn.Style(s.TextColor(t.Accent))
 				}
-				if btn.Clicked() {
-					a.setTheme(c, th.key)
-				}
+				btn.OnClick(func() {
+					a.setTheme(th.key)
+				})
 			}
 		})
 
-		ui.Text(c, "托盘图标").FontSize(fz(14)).FontWeight(700)
+		ui.Row().Style(s.Width(s.Fill), s.Gap(16), s.Align(s.End)).Children(func() {
+			a.themeVariantSetting(t, "浅色主题", lightPaletteKey, lightThemeModes)
+			a.themeVariantSetting(t, "深色主题", darkPaletteKey, darkThemeModes)
+		})
+		ui.Text("跟随系统时，会按桌面明暗在以上两套主题之间自动切换。").
+			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
+
+		ui.Text("托盘图标").Style(s.FontSize(fz(14)), s.FontWeight(700))
 		trayLabels := make([]string, len(trayIconModes))
 		curTrayKey := a.Conf.String(trayIconKey, "auto")
 		curTrayLabel := trayIconModes[0].label
@@ -136,33 +186,42 @@ func (a *App) settingsAppearance(c *ui.Context, t *ui.Theme) {
 				curTrayLabel = mode.label
 			}
 		}
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			sel := ui.Select(c, &curTrayLabel, trayLabels).Width(280)
-			if sel.Changed() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			curTrayLabelSel := ui.NewSignal(curTrayLabel)
+			open := a.selectOpen("trayIcon")
+			defer a.watchSelectClose(open)
+			sel := ui.SelectOpen(curTrayLabelSel, open, trayLabels).Style(s.Width(280))
+			sel.OnChange(func() {
 				for _, mode := range trayIconModes {
-					if mode.label == curTrayLabel {
+					if mode.label == curTrayLabelSel.Get() {
 						a.Conf.Set(trayIconKey, mode.key)
 						a.updateTrayIcon()
 						break
 					}
 				}
-			}
-			ui.Text(c, "自动会跟随桌面明暗；识别不准或图标看不清时，可手动指定。").
-				FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+			})
+			ui.Text("自动会跟随桌面明暗；识别不准或图标看不清时，可手动指定。").
+				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 		})
 
-		ui.Text(c, "高亮配色").FontSize(fz(14)).FontWeight(700)
-		a.accentSetting(c, t)
+		ui.Text("高亮配色").Style(s.FontSize(fz(14)), s.FontWeight(700))
+		a.accentSetting(t)
 
-		ui.Text(c, "字体").FontSize(fz(14)).FontWeight(700)
+		ui.Text("字体").Style(s.FontSize(fz(14)), s.FontWeight(700))
 
 		// 字体模式与自定义 family list。system 映射到 Fontconfig 的默认
 		// sans-serif，避免 MyGo 的 system-ui 展开导致 CJK fallback 错选日文字体。
-		a.fontSettingRow(c, t, "界面字体", "Style.FontMode", "Style.FontCustom", &a.settings.fontDraft)
-		a.fontSettingRow(c, t, "歌词字体", "Style.LyricFontMode", "Style.LyricFontCustom", &a.settings.lyricFontDraft)
+		if st.fontDraftSig == nil {
+			st.fontDraftSig = ui.NewSignal(st.fontDraft)
+		}
+		if st.lyricFontDraftSig == nil {
+			st.lyricFontDraftSig = ui.NewSignal(st.lyricFontDraft)
+		}
+		a.fontSettingRow(t, "界面字体", "Style.FontMode", "Style.FontCustom", st.fontDraftSig)
+		a.fontSettingRow(t, "歌词字体", "Style.LyricFontMode", "Style.LyricFontCustom", st.lyricFontDraftSig)
 
-		ui.Text(c, "自定义字体填写字体 family 名，可用逗号写多个候选，例如「Noto Sans CJK SC, sans-serif」。").
-			FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+		ui.Text("自定义字体填写字体 family 名，可用逗号写多个候选，例如「Noto Sans CJK SC, sans-serif」。").
+			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 
 		// 歌词辅助行三档：翻译优先 / 音译优先 / 关闭。翻译与音译共用歌词下方
 		// 那一行，互斥显示；本行缺首选那一路时自动回落另一路。
@@ -175,19 +234,22 @@ func (a *App) settingsAppearance(c *ui.Context, t *ui.Theme) {
 				curAuxLabel = auxLabels[i]
 			}
 		}
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			ui.Text(c, "歌词辅助行").FontSize(fz(12.5)).TextColor(t.TextMuted)
-			sel := ui.Select(c, &curAuxLabel, auxLabels).Width(280)
-			if sel.Changed() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			ui.Text("歌词辅助行").Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
+			curAuxLabelSel := ui.NewSignal(curAuxLabel)
+			open := a.selectOpen("lyricAux")
+			defer a.watchSelectClose(open)
+			sel := ui.SelectOpen(curAuxLabelSel, open, auxLabels).Style(s.Width(280))
+			sel.OnChange(func() {
 				for i, label := range auxLabels {
-					if label == curAuxLabel {
+					if label == curAuxLabelSel.Get() {
 						a.PL.SetLyricAuxMode(auxIDs[i])
 						break
 					}
 				}
-			}
-			ui.Text(c, "翻译优先时缺翻译回落音译；音译优先时缺音译回落翻译。").
-				FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+			})
+			ui.Text("翻译优先时缺翻译回落音译；音译优先时缺音译回落翻译。").
+				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 		})
 
 		// 正在播放页歌词动效两档：KTV 扫色 / 淡显高亮（整词渐亮）。
@@ -196,16 +258,19 @@ func (a *App) settingsAppearance(c *ui.Context, t *ui.Theme) {
 		if a.Conf.String("Style.LyricMotion", lyricMotionKTV) == lyricMotionFade {
 			curMotionLabel = motionLabels[1]
 		}
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			ui.Text(c, "歌词动效").FontSize(fz(12.5)).TextColor(t.TextMuted)
-			sel := ui.Select(c, &curMotionLabel, motionLabels).Width(280)
-			if sel.Changed() {
-				if curMotionLabel == motionLabels[1] {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			ui.Text("歌词动效").Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
+			curMotionLabelSel := ui.NewSignal(curMotionLabel)
+			open := a.selectOpen("lyricMotion")
+			defer a.watchSelectClose(open)
+			sel := ui.SelectOpen(curMotionLabelSel, open, motionLabels).Style(s.Width(280))
+			sel.OnChange(func() {
+				if curMotionLabelSel.Get() == motionLabels[1] {
 					a.Conf.Set("Style.LyricMotion", lyricMotionFade)
 				} else {
 					a.Conf.Set("Style.LyricMotion", lyricMotionKTV)
 				}
-			}
+			})
 		})
 
 		// 系统媒体控件（MPRIS）的扩展元数据 xesam:asText。QRC/TTML 解析后
@@ -215,19 +280,22 @@ func (a *App) settingsAppearance(c *ui.Context, t *ui.Theme) {
 		if a.PL.MprisLrc() {
 			curMprisLabel = mprisLabels[0]
 		}
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			ui.Text(c, "系统媒体控件歌词").FontSize(fz(12.5)).TextColor(t.TextMuted)
-			sel := ui.Select(c, &curMprisLabel, mprisLabels).Width(280)
-			if sel.Changed() {
-				a.PL.SetMprisLrc(curMprisLabel == mprisLabels[0])
-			}
-			ui.Text(c, "LRC 供会解析时间戳的媒体控件跟随进度；纯文本适合只按原样展示歌词的控件。").
-				FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			ui.Text("系统媒体控件歌词").Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
+			curMprisLabelSel := ui.NewSignal(curMprisLabel)
+			open := a.selectOpen("mprisLrc")
+			defer a.watchSelectClose(open)
+			sel := ui.SelectOpen(curMprisLabelSel, open, mprisLabels).Style(s.Width(280))
+			sel.OnChange(func() {
+				a.PL.SetMprisLrc(curMprisLabelSel.Get() == mprisLabels[0])
+			})
+			ui.Text("LRC 供会解析时间戳的媒体控件跟随进度；纯文本适合只按原样展示歌词的控件。").
+				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 		})
 
-		ui.Divider(c)
+		ui.Divider()
 
-		ui.Text(c, "关闭窗口行为").FontSize(fz(14)).FontWeight(700)
+		ui.Text("关闭窗口行为").Style(s.FontSize(fz(14)), s.FontWeight(700))
 		closeActions := []struct{ key, label string }{
 			{"tray", "关闭窗口"},
 			{"quit", "退出应用"},
@@ -241,69 +309,78 @@ func (a *App) settingsAppearance(c *ui.Context, t *ui.Theme) {
 				break
 			}
 		}
-		cs := ui.Select(c, &closeLabel, closeLabels).Width(280)
-		if cs.Changed() {
+		closeLabelSel := ui.NewSignal(closeLabel)
+		open := a.selectOpen("closeAction")
+		defer a.watchSelectClose(open)
+		cs := ui.SelectOpen(closeLabelSel, open, closeLabels).Style(s.Width(280))
+		cs.OnChange(func() {
 			for _, action := range closeActions {
-				if action.label == closeLabel {
+				if action.label == closeLabelSel.Get() {
 					a.Conf.Set("Window.CloseAction", action.key)
 					break
 				}
 			}
-		}
-		ui.Text(c, "「关闭窗口」收进托盘，音乐继续播放；「退出应用」关闭窗口并退出 Quaver Astra。").
-			FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+		})
+		ui.Text("「关闭窗口」收进托盘，音乐继续播放；「退出应用」关闭窗口并退出 Quaver Astra。").
+			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 	})
 }
 
 // accentSetting 提供默认青色、封面取色、GTK/系统色与自定义色四种来源。
-func (a *App) accentSetting(c *ui.Context, t *ui.Theme) {
+func (a *App) accentSetting(t *ui.Theme) {
+	c := ui.Current()
 	mode := a.accentMode()
-	ui.Row(c).Gap(8).Children(func() {
+	ui.Row().Style(s.Gap(8)).Children(func() {
 		for _, option := range accentModeNames {
-			btn := ui.ButtonBase(c).Padding(8, 12).Radius(8).Border(1, t.Border).Transition(hoverFade)
-			btn.Children(func() { ui.Text(c, option.name).FontSize(fz(12.5)) })
+			btn := ui.ButtonBase().Style(s.Padding(8, 12), s.Radius(8), s.BorderWidth(1), s.BorderColor(t.Border)).Style(hoverFade, s.Hover(s.Background(t.SurfaceHover)))
+			btn.Children(func() { ui.Text(option.name).Style(s.FontSize(fz(12.5))) })
 			if mode == option.key {
-				btn.Background(t.Accent.Alpha(0.14))
-				btn.TextColor(t.Accent)
-			} else if btn.Hovered() {
-				btn.Background(t.SurfaceHover)
+				btn.Style(s.Background(t.Accent.Alpha(0.14)))
+				btn.Style(s.TextColor(t.Accent))
 			}
-			if btn.Clicked() {
+			btn.OnClick(func() {
 				a.Conf.Set(accentModeKey, option.key)
 				a.invalidate()
-			}
+			})
 		}
 	})
 
 	switch mode {
 	case "system":
-		system := c.Preferences().Accent
+		// 系统高亮色只在建这一行时取一次；外观变化会重设主题并重建设置页，
+		// 这里显式 Untrack，避免被报成绑定外的信号读取。
+		system := ui.Untrack(func() s.Color { return c.Preferences().Accent })
 		if system.A == 0 {
-			ui.Text(c, "当前系统/GTK 主题未提供高亮色，已回退到默认青色。").
-				FontSize(fz(11.5)).TextColor(t.TextMuted)
+			ui.Text("当前系统/GTK 主题未提供高亮色，已回退到默认青色。").
+				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted))
 		} else {
 			system.A = 255
-			ui.Text(c, "已读取系统/GTK 高亮色 "+accentHex(system)).
-				FontSize(fz(11.5)).TextColor(t.TextMuted)
+			ui.Text("已读取系统/GTK 高亮色 "+colorHex(system)).
+				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted))
 		}
 	case "custom":
-		ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
-			ui.Text(c, "自定义颜色").FontSize(fz(12.5)).TextColor(t.TextMuted)
-			well := ui.ColorWell(c, &a.settings.accentDraft).Label("自定义高亮颜色")
-			if well.Changed() {
-				a.settings.accentDraft.A = 255
-				a.Conf.Set(accentCustomKey, accentHex(a.settings.accentDraft))
-				a.invalidate()
+		ui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
+			st := &a.settings
+			if st.accentSig == nil {
+				st.accentSig = ui.NewSignal(st.accentDraft)
 			}
-			ui.Text(c, accentHex(a.settings.accentDraft)).FontSize(fz(11.5)).TextColor(t.TextMuted)
+			ui.Text("自定义颜色").Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
+			well := ui.ColorWell(st.accentSig).Label("自定义高亮颜色")
+			well.OnChange(func() {
+				st.accentDraft = st.accentSig.Get()
+				st.accentDraft.A = 255
+				a.Conf.Set(accentCustomKey, colorHex(st.accentDraft))
+				a.invalidate()
+			})
+			ui.Text(colorHex(a.settings.accentDraft)).Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted))
 		})
 	}
 }
 
 // fontSettingRow 是一组字体模式选择；custom 模式展开 family list 输入框。
-func (a *App) fontSettingRow(c *ui.Context, t *ui.Theme, title, modeKey, customKey string, draft *string) {
-	ui.Column(c).FillWidth().Gap(6).Children(func() {
-		ui.Text(c, title).FontSize(fz(12.5)).TextColor(t.TextMuted)
+func (a *App) fontSettingRow(t *ui.Theme, title, modeKey, customKey string, draft *ui.Signal[string]) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+		ui.Text(title).Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
 		mode := a.Conf.String(modeKey, "system")
 		label := "系统"
 		options := make([]string, 0, len(fontModeNames))
@@ -313,105 +390,111 @@ func (a *App) fontSettingRow(c *ui.Context, t *ui.Theme, title, modeKey, customK
 				label = option.label
 			}
 		}
-		sel := ui.Select(c, &label, options).Width(280)
-		if sel.Changed() {
+		labelSel := ui.NewSignal(label)
+		open := a.selectOpen("font:" + modeKey)
+		defer a.watchSelectClose(open)
+		sel := ui.SelectOpen(labelSel, open, options).Style(s.Width(280))
+		sel.OnChange(func() {
 			for _, option := range fontModeNames {
-				if option.label == label {
+				if option.label == labelSel.Get() {
 					a.Conf.Set(modeKey, option.key)
 					a.invalidate()
 					break
 				}
 			}
-		}
+		})
 		if a.Conf.String(modeKey, "system") == "custom" {
-			in := ui.TextInput(c, draft).Label("自定义字体 family").Placeholder("例如：Noto Sans CJK SC").Width(280)
-			if in.Changed() {
-				a.Conf.Set(customKey, *draft)
+			in := ui.TextInput(draft).Placeholder("例如：Noto Sans CJK SC").Label("自定义字体 family").Style(s.Width(280))
+			in.OnChange(func() {
+				a.Conf.Set(customKey, draft.Get())
 				a.invalidate()
-			}
+			})
 		}
 	})
 }
 
-func (a *App) settingsPlayback(c *ui.Context, t *ui.Theme) {
-	ui.Column(c).FillWidth().Gap(16).MaxWidth(560).Children(func() {
+func (a *App) settingsPlayback(t *ui.Theme) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(16), s.MaxWidth(560)).Children(func() {
 		// 播放后端：默认 Liino 进程内原生播放；MPV 作为兼容性兜底，
 		// 切换立即生效（正在播放时从当前进度重新取流）。
-		ui.Text(c, "播放后端").FontSize(fz(14)).FontWeight(700)
-		a.prefRow(c, "使用 MPV 作为播放后端", func() bool {
+		ui.Text("播放后端").Style(s.FontSize(fz(14)), s.FontWeight(700))
+		a.prefRow("使用 MPV 作为播放后端", func() bool {
 			return a.mpvBackendEnabled()
 		}, a.setMPVBackend)
 		if liinoExperimental() {
-			ui.Text(c, "macOS 默认使用 mpv 子进程；Liino 在 macOS 上属于实验性后端，"+
+			ui.Text("macOS 默认使用 mpv 子进程；Liino 在 macOS 上属于实验性后端，"+
 				"关闭开关后会切回 Liino，遇到播放异常可重新打开。").
-				FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 		} else {
-			ui.Text(c, "默认由 Liino 在进程内解码并直连系统音频；打开后改用 mpv 子进程，"+
+			ui.Text("默认由 Liino 在进程内解码并直连系统音频；打开后改用 mpv 子进程，"+
 				"适合系统 FFmpeg/PipeWire 缺失或需要 mpv 缓存与重连能力的场景。").
-				FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 		}
 		if a.mpvBackendEnabled() {
 			info := a.mpvStatus()
 			if info.OK {
-				ui.Text(c, "已检测到 mpv："+info.Path+"（"+info.Detail+"）").
-					FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+				ui.Text("已检测到 mpv："+info.Path+"（"+info.Detail+"）").
+					Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 			} else {
-				ui.Text(c, info.Detail).FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+				ui.Text(info.Detail).Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 			}
 		}
 
 		// 淡入淡出：起播淡入 + 暂停/停止/切歌淡出。mpv 与 Liino 共用同一套
 		// 振幅包络（0s 档位就是真正的硬切）。
-		ui.Text(c, "淡入淡出").FontSize(fz(14)).FontWeight(700)
+		ui.Text("淡入淡出").Style(s.FontSize(fz(14)), s.FontWeight(700))
 		curFade := fade.Lookup(a.Conf.String(fade.ConfigKey, fade.DefaultPreset))
 		fadeLabels := make([]string, 0, len(fade.Presets))
 		for _, preset := range fade.Presets {
 			fadeLabels = append(fadeLabels, preset.Label)
 		}
 		fadeLabel := curFade.Label
-		fs := ui.Select(c, &fadeLabel, fadeLabels).Width(280)
-		if fs.Changed() {
+		fadeLabelSel := ui.NewSignal(fadeLabel)
+		open := a.selectOpen("fade")
+		defer a.watchSelectClose(open)
+		fs := ui.SelectOpen(fadeLabelSel, open, fadeLabels).Style(s.Width(280))
+		fs.OnChange(func() {
 			for _, preset := range fade.Presets {
-				if preset.Label == fadeLabel {
+				if preset.Label == fadeLabelSel.Get() {
 					a.PL.SetFadePreset(preset.Key)
 					a.invalidate()
 					break
 				}
 			}
-		}
-		ui.Text(c, "起播从静音升到当前音量；切歌、暂停与停止时先淡出。MPV 与 Liino 均生效。").
-			FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+		})
+		ui.Text("起播从静音升到当前音量；切歌、暂停与停止时先淡出。MPV 与 Liino 均生效。").
+			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 
-		ui.Divider(c)
+		ui.Divider()
 
 		// PipeWire 自适应采样率只属于 Liino 的 Linux 输出；mpv 走自己的
 		// 重采样配置，不在这里展示互不相干的开关。
 		if runtime.GOOS == "linux" && !a.mpvBackendEnabled() {
-			ui.Text(c, "PipeWire 采样率").FontSize(fz(14)).FontWeight(700)
-			a.prefRow(c, "跟随曲目采样率（自适应）", func() bool {
+			ui.Text("PipeWire 采样率").Style(s.FontSize(fz(14)), s.FontWeight(700))
+			a.prefRow("跟随曲目采样率（自适应）", func() bool {
 				return a.Conf.Bool(adaptiveRateKey, false)
 			}, func(v bool) {
 				a.Conf.Set(adaptiveRateKey, v)
 				a.applyRatePolicy()
 				a.invalidate()
 			})
-			ui.Text(c, "开启后不再固定重采样到 48 kHz，解码、DSP、缓冲与 PipeWire 流都跟随当前曲目"+
+			ui.Text("开启后不再固定重采样到 48 kHz，解码、DSP、缓冲与 PipeWire 流都跟随当前曲目"+
 				"采样率；切换在下一首生效，不会打断正在播放的声音。").
-				FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(3)
+				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(3))
 			if a.Conf.Bool(adaptiveRateKey, false) {
-				a.prefRow(c, "同时切换声卡时钟（node.rate）", func() bool {
+				a.prefRow("同时切换声卡时钟（node.rate）", func() bool {
 					return a.Conf.Bool(switchDeviceRateKey, false)
 				}, func(v bool) {
 					a.Conf.Set(switchDeviceRateKey, v)
 					a.applyRatePolicy()
 					a.invalidate()
 				})
-				ui.Text(c, "让 PipeWire 把硬件时钟切到曲目采样率（需 default.clock.allowed-rates 允许）；"+
+				ui.Text("让 PipeWire 把硬件时钟切到曲目采样率（需 default.clock.allowed-rates 允许）；"+
 					"部分设备切换时会短暂停顿，关闭则由 PipeWire 重采样。").
-					FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(3)
+					Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(3))
 			}
 
-			ui.Divider(c)
+			ui.Divider()
 		}
 
 		// 默认音质：id 与展示标签平行数组
@@ -429,36 +512,39 @@ func (a *App) settingsPlayback(c *ui.Context, t *ui.Theme) {
 				curLabel = labels[i]
 			}
 		}
-		sel := ui.Select(c, &curLabel, labels).Width(280)
-		if sel.Changed() {
+		curLabelSel := ui.NewSignal(curLabel)
+		openQ := a.selectOpen("quality")
+		defer a.watchSelectClose(openQ)
+		sel := ui.SelectOpen(curLabelSel, openQ, labels).Style(s.Width(280))
+		sel.OnChange(func() {
 			for i, l := range labels {
-				if l == curLabel {
+				if l == curLabelSel.Get() {
 					a.Conf.Set("Quality.DefaultQuality", ids[i])
 					break
 				}
 			}
-		}
+		})
 
-		a.prefRow(c, "回退到全景声（含 7.1 / 5.1，不推荐）", func() bool { return a.Conf.Bool("Quality.FallbackToQMAtmos", false) },
+		a.prefRow("回退到全景声（含 7.1 / 5.1，不推荐）", func() bool { return a.Conf.Bool("Quality.FallbackToQMAtmos", false) },
 			func(v bool) { a.Conf.Set("Quality.FallbackToQMAtmos", v) })
-		ui.Text(c, "关闭后自动选档与降档都跳过全景声（7.1 / 5.1），不影响臻品音质 2.0；手动选择仍然生效。").
-			FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+		ui.Text("关闭后自动选档与降档都跳过全景声（7.1 / 5.1），不影响臻品音质 2.0；手动选择仍然生效。").
+			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 
-		a.prefRow(c, "上报每日听歌音响力", func() bool {
+		a.prefRow("上报每日听歌音响力", func() bool {
 			return a.Conf.Bool("Playing.ReportListenTime", true)
 		}, func(v bool) { a.Conf.Set("Playing.ReportListenTime", v) })
-		ui.Text(c, "只统计真实出声时间：整曲累计，切歌/停止/退出时一次提交（分片上报会被记成多条听歌记录）；关闭后立即停止累计。").
-			FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+		ui.Text("只统计真实出声时间：整曲累计，切歌/停止/退出时一次提交（分片上报会被记成多条听歌记录）；关闭后立即停止累计。").
+			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 
 		// 本地音乐缓存：播放过的整曲加密落盘（平台缓存目录下的 music/，
 		// 位置可自定义），弱网重播免回源。密钥拆成磁盘半种 + 前端半种，
 		// 只拿磁盘解不开。
-		a.localCacheStatusRow(c, t)
+		a.localCacheStatusRow(t)
 
-		ui.Divider(c)
+		ui.Divider()
 
 		// 上一首按钮
-		ui.Text(c, "上一首按钮").FontSize(fz(14)).FontWeight(700)
+		ui.Text("上一首按钮").Style(s.FontSize(fz(14)), s.FontWeight(700))
 		prevKeys := []string{"replay", "previous"}
 		prevLabels := []string{"重放当前曲", "跳到上一首"}
 		curPrev := a.Conf.String("Playing.PrevReplay", "replay")
@@ -468,80 +554,83 @@ func (a *App) settingsPlayback(c *ui.Context, t *ui.Theme) {
 				curPrevLabel = prevLabels[i]
 			}
 		}
-		ps := ui.Select(c, &curPrevLabel, prevLabels).Width(280)
-		if ps.Changed() {
+		curPrevLabelSel := ui.NewSignal(curPrevLabel)
+		openPrev := a.selectOpen("previewQuality")
+		defer a.watchSelectClose(openPrev)
+		ps := ui.SelectOpen(curPrevLabelSel, openPrev, prevLabels).Style(s.Width(280))
+		ps.OnChange(func() {
 			for i, l := range prevLabels {
-				if l == curPrevLabel {
+				if l == curPrevLabelSel.Get() {
 					a.Conf.Set("Playing.PrevReplay", prevKeys[i])
 					break
 				}
 			}
-		}
+		})
 
-		ui.Divider(c)
+		ui.Divider()
 
 		// 播放期间阻止系统睡眠；屏幕熄灭与锁屏策略不受影响。
-		ui.Text(c, "播放音频时睡眠禁止").FontSize(fz(14)).FontWeight(700)
-		a.prefRow(c, "播放期间阻止系统睡眠", func() bool {
+		ui.Text("播放音频时睡眠禁止").Style(s.FontSize(fz(14)), s.FontWeight(700))
+		a.prefRow("播放期间阻止系统睡眠", func() bool {
 			return a.Conf.Bool(sleepInhibitKey, true)
 		}, func(v bool) {
 			a.Conf.Set(sleepInhibitKey, v)
 			a.syncSleep()
 		})
-		ui.Text(c, "暂停或停止即恢复正常睡眠策略；屏幕仍会按系统电源计划熄灭。").
-			FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+		ui.Text("暂停或停止即恢复正常睡眠策略；屏幕仍会按系统电源计划熄灭。").
+			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 	})
 }
 
-func (a *App) settingsAbout(c *ui.Context, t *ui.Theme) {
-	ui.Column(c).FillWidth().Gap(10).MaxWidth(560).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(14).Children(func() {
-			ui.Image(c, appIconSVG).Size(56, 56).Fit(ui.Contain)
-			ui.Column(c).Grow(1).Gap(3).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Text(c, "Quaver Astra").FontSize(fz(16)).FontWeight(800)
-					ui.Text(c, "（"+a.versionLabel()+"）").FontSize(fz(12.5)).TextColor(t.TextMuted)
+func (a *App) settingsAbout(t *ui.Theme) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.MaxWidth(560)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(14)).Children(func() {
+			ui.Image(appIconSVG).Fit(ui.Contain).Style(s.Width(56), s.Height(56))
+			ui.Column().Style(s.Grow(1), s.Gap(3)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Text("Quaver Astra").Style(s.FontSize(fz(16)), s.FontWeight(800))
+					ui.Text("（"+a.versionLabel()+"）").Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
 				})
-				ui.Text(c, "现代，流畅的 Q 音第三方客户端，现已轻装上阵")
+				ui.Text("现代，流畅的 Q 音第三方客户端，现已轻装上阵")
 			})
 		})
 
-		ui.Divider(c)
+		ui.Divider()
 
 		// 播放后端：默认 Liino 在进程内解码、直连系统音频；用户在设置 →
 		// 播放里打开 MPV 后，这里改为展示 mpv 子进程的定位结果。
-		ui.Text(c, "播放后端").FontSize(fz(14)).FontWeight(700)
+		ui.Text("播放后端").Style(s.FontSize(fz(14)), s.FontWeight(700))
 		if a.mpvBackendEnabled() {
 			info := a.mpvStatus()
 			label := "mpv"
 			if ver := a.PL.EngineVersion(); ver != "" {
 				label = ver
 			}
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				dot := ui.Box(c).Size(8, 8).Radius(4)
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				dot := ui.Box().Style(s.Width(8), s.Height(8)).Style(s.Radius(4))
 				if info.OK {
-					dot.Background(ui.Hex("#2ea043"))
+					dot.Style(s.Background(s.Hex("#2ea043")))
 				} else {
-					dot.Background(ui.Hex("#e81123"))
+					dot.Style(s.Background(s.Hex("#e81123")))
 				}
-				ui.Text(c, label).FontSize(fz(13))
-				ui.Text(c, "MPV 子进程模式").FontSize(fz(12)).TextColor(t.TextMuted)
-				ui.Spacer(c)
-				ui.Text(c, "mpv 解码 · 独立进程").
-					FontSize(fz(11.5)).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+				ui.Text(label).Style(s.FontSize(fz(13)))
+				ui.Text("MPV 子进程模式").Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted))
+				ui.Spacer()
+				ui.Text("mpv 解码 · 独立进程").
+					Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
 			})
 			if info.OK {
-				ui.Text(c, info.Path).FontSize(fz(12)).TextColor(t.TextMuted).MaxLines(2)
-				ui.Text(c, info.Detail).FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+				ui.Text(info.Path).Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted), s.MaxLines(2))
+				ui.Text(info.Detail).Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 			} else {
-				ui.Text(c, info.Detail).FontSize(fz(12)).TextColor(t.TextMuted).MaxLines(4)
+				ui.Text(info.Detail).Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted), s.MaxLines(4))
 			}
 			if liinoExperimental() {
-				ui.Text(c, "可在设置 → 播放中随时切回 Liino（macOS 上为实验性后端）。").
-					FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+				ui.Text("可在设置 → 播放中随时切回 Liino（macOS 上为实验性后端）。").
+					Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 			} else {
-				ui.Text(c, "可在设置 → 播放中随时切回 Liino。").
-					FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+				ui.Text("可在设置 → 播放中随时切回 Liino。").
+					Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 			}
 		} else {
 			if a.settings.backendStatusAt.IsZero() || time.Since(a.settings.backendStatusAt) > 5*time.Second {
@@ -549,44 +638,73 @@ func (a *App) settingsAbout(c *ui.Context, t *ui.Theme) {
 				a.settings.backendStatusAt = time.Now()
 			}
 			st := a.settings.backendStatus
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				dot := ui.Box(c).Size(8, 8).Radius(4)
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				dot := ui.Box().Style(s.Width(8), s.Height(8)).Style(s.Radius(4))
 				if st.OK {
-					dot.Background(ui.Hex("#2ea043"))
+					dot.Style(s.Background(s.Hex("#2ea043")))
 				} else {
-					dot.Background(ui.Hex("#e81123"))
+					dot.Style(s.Background(s.Hex("#e81123")))
 				}
-				ui.Text(c, "Liino").FontSize(fz(13))
-				ui.Text(c, "Native 原生模式").FontSize(fz(12)).TextColor(t.TextMuted)
+				ui.Text("Liino").Style(s.FontSize(fz(13)))
+				ui.Text("Native 原生模式").Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted))
 				if liinoExperimental() {
-					badge := ui.Badge(c, "实验性")
-					badge.Background(ui.Hex("#d29922").Alpha(0.16)).TextColor(ui.Hex("#d29922"))
+					badge := ui.Badge("实验性")
+					badge.Style(s.Background(s.Hex("#d29922").Alpha(0.16))).Style(s.TextColor(s.Hex("#d29922")))
 				}
-				ui.Spacer(c)
-				ui.Text(c, "进程内解码 · 直连系统音频").
-					FontSize(fz(11.5)).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+				ui.Spacer()
+				ui.Text("进程内解码 · 直连系统音频").
+					Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
 			})
 			if st.OK {
-				ui.Text(c, "解码："+st.Decoder).FontSize(fz(12)).TextColor(t.TextMuted).MaxLines(2)
-				ui.Text(c, "输出："+st.Driver).FontSize(fz(12)).TextColor(t.TextMuted).MaxLines(2)
+				ui.Text("解码："+st.Decoder).Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted), s.MaxLines(2))
+				ui.Text("输出："+st.Driver).Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted), s.MaxLines(2))
 			} else {
-				ui.Text(c, st.Detail).FontSize(fz(12)).TextColor(t.TextMuted).MaxLines(4)
+				ui.Text(st.Detail).Style(s.FontSize(fz(12)), s.TextColor(t.TextMuted), s.MaxLines(4))
 				for _, line := range append(st.DecoderAll, st.DriverAll...) {
-					ui.Text(c, line).FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+					ui.Text(line).Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 				}
 			}
 			if runtime.GOOS == "linux" {
-				ui.Text(c, "Linux 需要系统安装 FFmpeg 运行库与 PipeWire 才能播放。").
-					FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+				ui.Text("Linux 需要系统安装 FFmpeg 运行库与 PipeWire 才能播放。").
+					Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 			}
 		}
 
-		ui.Divider(c)
+		ui.Divider()
 
-		a.settingsUpdate(c, t)
+		a.settingsUpdate(t)
 
 		// 账号相关动作（退出登录、清除凭证）不在这里：它们属于「个人中心」，
 		// 从顶栏头像进去。关于页只讲这个应用本身与更新。
+	})
+}
+
+// themeVariantSetting 是主题按钮下方的下拉菜单：浅色、深色各一套变体，
+// 跟随系统时分别用于桌面的浅色与深色外观。
+func (a *App) themeVariantSetting(t *ui.Theme, title, key string, modes []themeOption) {
+	curKey := a.Conf.String(key, modes[0].key)
+	labels := make([]string, len(modes))
+	curLabel := modes[0].name
+	for i, mode := range modes {
+		labels[i] = mode.name
+		if mode.key == curKey {
+			curLabel = mode.name
+		}
+	}
+	ui.Column().Style(s.Width(220), s.Gap(6)).Children(func() {
+		ui.Text(title).Style(s.FontSize(fz(13)), s.TextColor(t.TextMuted))
+		cur := ui.NewSignal(curLabel)
+		open := a.selectOpen(key)
+		defer a.watchSelectClose(open)
+		sel := ui.SelectOpen(cur, open, labels).Style(s.Width(s.Fill))
+		sel.OnChange(func() {
+			for _, mode := range modes {
+				if mode.name == cur.Get() {
+					a.setThemePalette(key, mode.key)
+					break
+				}
+			}
+		})
 	})
 }
 
@@ -602,15 +720,26 @@ func (a *App) settingsAbout(c *ui.Context, t *ui.Theme) {
 //
 // 所以这里对桌面说的 SetSource 只是「尽力而为」（让原生窗口底色/标题栏
 // 尽量跟上），真正的明暗一律看 a.appearance / a.dark。
-func (a *App) setTheme(c *ui.Context, key string) {
+func (a *App) setTheme(key string) {
 	a.Conf.Set("Style.Theme", key)
+	a.themeChanged()
+}
+
+// setThemePalette 写回浅色或深色主题的变体（纯白 / 纯黑 OLED）。
+func (a *App) setThemePalette(key, value string) {
+	a.Conf.Set(key, value)
+	a.themeChanged()
+}
+
+// themeChanged 在主题模式或变体变化后刷新原生窗口底色、封面取色与界面。
+func (a *App) themeChanged() {
 	a.ApplyThemeSource()
 	// 托盘图标不跟应用主题走，但部分平台的兜底路径会读 MyGo 的明暗；
 	// 切换后重新评估一次，避免图标停在旧外观。
 	a.updateTrayIcon()
 	// 明暗切换后封面取色结果要按新明暗重新映射。
 	if res, ok := a.tint.result(); ok {
-		a.tint.set(res, a.appearance(c))
+		a.tint.set(res, a.appearance())
 	}
 	_ = a.ApplyWindowBackground()
 	a.invalidate()
@@ -653,12 +782,12 @@ func tierLabels(tt *player.TierTable, available []string) ([]string, []string) {
 }
 
 // prefRow 是一行“标签 + 开关”。
-func (a *App) prefRow(c *ui.Context, label string, get func() bool, set func(bool)) {
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-		ui.Text(c, label).FontSize(fz(13)).Grow(1)
-		v := get()
-		if ui.Switch(c, &v).Changed() {
-			set(v)
-		}
+func (a *App) prefRow(label string, get func() bool, set func(bool)) {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+		ui.Text(label).Style(s.FontSize(fz(13)), s.Grow(1))
+		v := a.settings.switchSig(label, get())
+		// 开关自己不再画一遍名字：左边那行文字就是它的名字，重复一遍只是把
+		// 同一句话念两回。Label 只留给读屏与测试的按名查找。
+		ui.Switch(v, "").Label(label).OnChange(func() { set(v.Get()) })
 	})
 }

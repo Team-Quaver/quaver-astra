@@ -81,14 +81,17 @@ precmd_functions+=(_mygo_install_marks)
 // Track only OSC 133, across read boundaries. Other control strings are
 // opaque and OSC payloads are bounded; a TUI's text must not mark a prompt.
 type promptTracker struct {
-	state    byte
-	body     []byte
-	length   int
-	atPrompt bool
+	state     byte
+	body      []byte
+	length    int
+	atPrompt  bool
+	inCommand bool
 }
 
-func (p *promptTracker) feed(data []byte) {
-	for _, b := range data {
+// feed calls resume at the byte after a new prompt following a command.
+// A resume that returns false leaves the command pending.
+func (p *promptTracker) feed(data []byte, resume func(int) bool) {
+	for i, b := range data {
 		if b == 0x18 || b == 0x1a { // CAN / SUB
 			p.state, p.length = 0, 0
 			p.body = p.body[:0]
@@ -105,7 +108,7 @@ func (p *promptTracker) feed(data []byte) {
 			p.length++
 			switch b {
 			case 7:
-				p.finish()
+				p.finish(i+1, resume)
 				p.state = 0
 			case 0x1b:
 				p.state = 3
@@ -116,7 +119,7 @@ func (p *promptTracker) feed(data []byte) {
 			}
 		case 3:
 			if b == '\\' {
-				p.finish()
+				p.finish(i+1, resume)
 				p.state = 0
 			} else {
 				p.escape(b) // ESC aborted the previous OSC.
@@ -144,12 +147,13 @@ func (p *promptTracker) escape(b byte) {
 		p.state = 4
 	case 'c': // RIS
 		p.atPrompt = false
+		p.inCommand = false
 	case 0x1b:
 		p.state = 1
 	}
 }
 
-func (p *promptTracker) finish() {
+func (p *promptTracker) finish(end int, resume func(int) bool) {
 	if p.length > 64 {
 		return
 	}
@@ -158,9 +162,17 @@ func (p *promptTracker) finish() {
 		return
 	}
 	switch mark[0] {
-	case 'A', 'B', 'I', 'N', 'P':
+	case 'A', 'N':
 		p.atPrompt = true
-	case 'C', 'D':
+		if p.inCommand && (resume == nil || resume(end)) {
+			p.inCommand = false
+		}
+	case 'B', 'I', 'P':
+		p.atPrompt = true
+	case 'C':
+		p.atPrompt = false
+		p.inCommand = true
+	case 'D':
 		p.atPrompt = false
 	}
 }

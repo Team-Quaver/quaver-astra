@@ -4,161 +4,175 @@ package wire
 
 // Numbers of calls.
 const (
-	CallAppInfo                = 1
-	CallTimeZone               = 2
-	CallTheme                  = 3
-	CallSetAppearance          = 4
-	CallScreen                 = 5
-	CallLog                    = 6
-	CallCreateWindow           = 7
-	CallFirstFrame             = 8
-	CallPlaceViews             = 9
-	CallShowWindow             = 10
-	CallHideWindow             = 11
-	CallCloseWindow            = 12
-	CallSetBackground          = 13
-	CallFocus                  = 14
-	CallSetTitle               = 15
-	CallCreateTabs             = 16
-	CallAddTab                 = 17
-	CallShowTabs               = 18
-	CallSelectTab              = 19
-	CallSetTabBadge            = 20
-	CallCloseTabs              = 21
-	CallPushWindow             = 22
-	CallPopWindow              = 23
-	CallSetStack               = 24
-	CallStackShown             = 25
-	CallLoadURL                = 26
-	CallLoadHTML               = 27
-	CallReload                 = 28
-	CallStopLoading            = 29
-	CallGoBack                 = 30
-	CallGoForward              = 31
-	CallEval                   = 32
-	CallCallAsync              = 33
-	CallSetZoom                = 34
-	CallSetUserAgent           = 35
-	CallSetUserScripts         = 36
-	CallCapturePage            = 37
-	CallUserAgent              = 38
-	CallSchemeRespond          = 39
-	CallSchemeData             = 40
-	CallSchemeFinish           = 41
-	CallSchemeFail             = 42
-	CallMessageBox             = 43
-	CallOpenFiles              = 44
-	CallShareFile              = 45
-	CallClipboardText          = 46
-	CallSetClipboardText       = 47
-	CallOpenURL                = 48
-	CallSecretGet              = 49
-	CallSecretSet              = 50
-	CallSecretDelete           = 51
-	CallNotify                 = 52
-	CallRemoveNotification     = 53
-	CallRemoveAllNotifications = 54
-	CallKeepAwake              = 55
-	CallNetworkStatus          = 56
-	CallWatchNetwork           = 57
-	CallBattery                = 58
-	CallSetSystemBars          = 59
-	CallSetOrientations        = 60
-	CallShare                  = 61
-	CallSaveFile               = 62
-	CallClipboardImage         = 63
-	CallSetClipboardImage      = 64
-	CallPopupMenu              = 65
-	CallSetBarItems            = 66
-	CallPluginCall             = 67
-	CallAudioOpen              = 68
-	CallAudioWrite             = 69
-	CallAudioClose             = 70
-	CallHaptic                 = 71
-	CallRequestFrame           = 72
-	CallSetTextInput           = 73
-	CallSetCursor              = 74
-	CallAccessibilityChanged   = 75
-	CallAnnounce               = 76
-	CallShowMenu               = 77
-	CallHideMenu               = 78
-	CallSetBackAvailable       = 79
-	CallShowMagnifier          = 80
-	CallHideMagnifier          = 81
-	CallTextMetrics            = 82
-	CallMeasureText            = 83
-	CallTextAdvances           = 84
-	CallMeasureTextRun         = 85
-	CallDrawText               = 86
-	CallRegisterFont           = 87
-	CallSetFrameRate           = 88
-	CallSetTabTitle            = 89
+	CallAppInfo                  = 1
+	CallTimeZone                 = 2
+	CallTheme                    = 3
+	CallSetAppearance            = 4
+	CallScreen                   = 5
+	CallLog                      = 6
+	CallCreateWindow             = 7
+	CallFirstFrame               = 8
+	CallPlaceViews               = 9
+	CallShowWindow               = 10
+	CallHideWindow               = 11
+	CallCloseWindow              = 12
+	CallSetBackground            = 13
+	CallFocus                    = 14
+	CallSetTitle                 = 15
+	CallCreateTabs               = 16
+	CallAddTab                   = 17
+	CallShowTabs                 = 18
+	CallSelectTab                = 19
+	CallSetTabBadge              = 20
+	CallCloseTabs                = 21
+	CallPushWindow               = 22
+	CallPopWindow                = 23
+	CallSetStack                 = 24
+	CallStackShown               = 25
+	CallLoadURL                  = 26
+	CallLoadHTML                 = 27
+	CallReload                   = 28
+	CallStopLoading              = 29
+	CallGoBack                   = 30
+	CallGoForward                = 31
+	CallEval                     = 32
+	CallCallAsync                = 33
+	CallSetZoom                  = 34
+	CallSetUserAgent             = 35
+	CallSetUserScripts           = 36
+	CallCapturePage              = 37
+	CallUserAgent                = 38
+	CallSchemeRespond            = 39
+	CallSchemeData               = 40
+	CallSchemeFinish             = 41
+	CallSchemeFail               = 42
+	CallMessageBox               = 43
+	CallOpenFiles                = 44
+	CallShareFile                = 45
+	CallClipboardText            = 46
+	CallSetClipboardText         = 47
+	CallOpenURL                  = 48
+	CallSecretGet                = 49
+	CallSecretSet                = 50
+	CallSecretDelete             = 51
+	CallNotify                   = 52
+	CallRemoveNotification       = 53
+	CallRemoveAllNotifications   = 54
+	CallKeepAwake                = 55
+	CallKeepRunning              = 56
+	CallNetworkStatus            = 57
+	CallWatchNetwork             = 58
+	CallBattery                  = 59
+	CallSetSystemBars            = 60
+	CallSetOrientations          = 61
+	CallShare                    = 62
+	CallSaveFile                 = 63
+	CallClipboardImage           = 64
+	CallSetClipboardImage        = 65
+	CallPopupMenu                = 66
+	CallSetBarItems              = 67
+	CallPluginCall               = 68
+	CallAudioOpen                = 69
+	CallAudioWrite               = 70
+	CallAudioClose               = 71
+	CallHaptic                   = 72
+	CallRequestFrame             = 73
+	CallSetTextInput             = 74
+	CallSetCursor                = 75
+	CallAccessibilityChanged     = 76
+	CallAnnounce                 = 77
+	CallShowMenu                 = 78
+	CallHideMenu                 = 79
+	CallSetBackAvailable         = 80
+	CallShowMagnifier            = 81
+	CallHideMagnifier            = 82
+	CallTextMetrics              = 83
+	CallMeasureText              = 84
+	CallTextAdvances             = 85
+	CallMeasureTextRun           = 86
+	CallDrawText                 = 87
+	CallRegisterFont             = 88
+	CallSetFrameRate             = 89
+	CallSetTabTitle              = 90
+	CallPresentSheet             = 91
+	CallDismissSheet             = 92
+	CallSetSheetDetent           = 93
+	CallSetTitleScroll           = 94
+	CallPictureInPicture         = 95
+	CallReleasePictureInPicture  = 96
+	CallTogglePictureInPicture   = 97
+	CallPictureInPictureRestored = 98
 )
 
 // Numbers of events.
 const (
-	EventReady               = 1
-	EventActive              = 2
-	EventBackground          = 3
-	EventThemeChanged        = 4
-	EventLocaleChanged       = 5
-	EventTimeZoneChanged     = 6
-	EventOpenURLs            = 7
-	EventMemoryWarning       = 8
-	EventTerminating         = 9
-	EventResized             = 10
-	EventBackGesture         = 11
-	EventStatusBarTapped     = 12
-	EventViewPressed         = 13
-	EventPluginResult        = 14
-	EventPluginEvent         = 15
-	EventNetworkChanged      = 16
-	EventShareResult         = 17
-	EventMenuPicked          = 18
-	EventBarItemClicked      = 19
-	EventTabSelected         = 20
-	EventStackPopped         = 21
-	EventPopped              = 22
-	EventBackPressed         = 23
-	EventMessage             = 24
-	EventWillNavigate        = 25
-	EventNewWindow           = 26
-	EventPageState           = 27
-	EventNavigationStarted   = 28
-	EventNavigationCommitted = 29
-	EventLoadFinished        = 30
-	EventLoadFailed          = 31
-	EventClosedByPage        = 32
-	EventWindowFront         = 33
-	EventProcessGone         = 34
-	EventPermissionRequested = 35
-	EventSchemeRequest       = 36
-	EventSchemeCancel        = 37
-	EventAsyncResult         = 38
-	EventCaptured            = 39
-	EventMessageBoxResult    = 40
-	EventFilesResult         = 41
-	EventNotifyDone          = 42
-	EventNotificationClicked = 43
-	EventFrame               = 44
-	EventSurfaceChanged      = 45
-	EventSurfaceDestroyed    = 46
-	EventTouch               = 47
-	EventScroll              = 48
-	EventKey                 = 49
-	EventTextReplace         = 50
-	EventTextMark            = 51
-	EventTextUnmark          = 52
-	EventTextDelete          = 53
-	EventTextSelect          = 54
-	EventTextCommand         = 55
-	EventTextState           = 56
-	EventTextRange           = 57
-	EventTextBounds          = 58
-	EventTextIndexAt         = 59
-	EventTextInputEnded      = 60
-	EventAccessibilityTree   = 61
-	EventAccessibilityAction = 62
+	EventReady                   = 1
+	EventActive                  = 2
+	EventBackground              = 3
+	EventThemeChanged            = 4
+	EventLocaleChanged           = 5
+	EventTimeZoneChanged         = 6
+	EventOpenURLs                = 7
+	EventMemoryWarning           = 8
+	EventTerminating             = 9
+	EventResized                 = 10
+	EventBackGesture             = 11
+	EventStatusBarTapped         = 12
+	EventViewPressed             = 13
+	EventPluginResult            = 14
+	EventPluginEvent             = 15
+	EventNetworkChanged          = 16
+	EventShareResult             = 17
+	EventMenuPicked              = 18
+	EventBarItemClicked          = 19
+	EventTabSelected             = 20
+	EventStackPopped             = 21
+	EventPopped                  = 22
+	EventBackPressed             = 23
+	EventMessage                 = 24
+	EventWillNavigate            = 25
+	EventNewWindow               = 26
+	EventPageState               = 27
+	EventNavigationStarted       = 28
+	EventNavigationCommitted     = 29
+	EventLoadFinished            = 30
+	EventLoadFailed              = 31
+	EventClosedByPage            = 32
+	EventWindowFront             = 33
+	EventProcessGone             = 34
+	EventPermissionRequested     = 35
+	EventSchemeRequest           = 36
+	EventSchemeCancel            = 37
+	EventAsyncResult             = 38
+	EventCaptured                = 39
+	EventMessageBoxResult        = 40
+	EventFilesResult             = 41
+	EventNotifyDone              = 42
+	EventNotificationClicked     = 43
+	EventFrame                   = 44
+	EventSurfaceChanged          = 45
+	EventSurfaceDestroyed        = 46
+	EventTouch                   = 47
+	EventScroll                  = 48
+	EventKey                     = 49
+	EventTextReplace             = 50
+	EventTextMark                = 51
+	EventTextUnmark              = 52
+	EventTextDelete              = 53
+	EventTextSelect              = 54
+	EventTextCommand             = 55
+	EventTextState               = 56
+	EventTextRange               = 57
+	EventTextBounds              = 58
+	EventTextIndexAt             = 59
+	EventTextInputEnded          = 60
+	EventAccessibilityTree       = 61
+	EventAccessibilityAction     = 62
+	EventSheetDismissed          = 63
+	EventSheetDetent             = 64
+	EventScrollsAt               = 65
+	EventPictureInPictureChanged = 66
+	EventPictureInPictureRestore = 67
 )
 
 // AppInfo is the app's bundle and the system's settings, asked once at start.
@@ -231,7 +245,7 @@ func (m *TimeZoneReply) Decode(r *Reader) {
 	m.ID = r.String()
 }
 
-// Theme is the appearance and the accessibility preferences.
+// Theme is the appearance, the accessibility preferences, and the thresholds of touch gestures where the system has its own (Android's ViewConfiguration), in DIPs, DIPs a second and milliseconds, 0 for MyGo's.
 type Theme struct {
 }
 
@@ -249,6 +263,11 @@ type ThemeReply struct {
 	ReduceTransparency bool
 	IncreaseContrast   bool
 	TextScale          float64
+	TouchSlop          float64
+	PagingTouchSlop    float64
+	LongPressTimeout   int
+	MinimumFling       float64
+	MaximumFling       float64
 }
 
 func (m *ThemeReply) Decode(r *Reader) {
@@ -258,6 +277,11 @@ func (m *ThemeReply) Decode(r *Reader) {
 	m.ReduceTransparency = r.Bool()
 	m.IncreaseContrast = r.Bool()
 	m.TextScale = r.Float()
+	m.TouchSlop = r.Float()
+	m.PagingTouchSlop = r.Float()
+	m.LongPressTimeout = r.Int()
+	m.MinimumFling = r.Float()
+	m.MaximumFling = r.Float()
 }
 
 // SetAppearance is the appearance the app asks for: "light", "dark" or "system".
@@ -328,6 +352,7 @@ type CreateWindow struct {
 	SwipeNavigation        bool
 	PinchZoom              bool
 	NoBackgroundThrottling bool
+	ScrollToContainer      bool
 	Parent                 int
 	ViewType               string
 	ViewArgs               string
@@ -350,6 +375,7 @@ func (m *CreateWindow) Encode(w *Writer) {
 	w.Bool(m.SwipeNavigation)
 	w.Bool(m.PinchZoom)
 	w.Bool(m.NoBackgroundThrottling)
+	w.Bool(m.ScrollToContainer)
 	w.Int(m.Parent)
 	w.String(m.ViewType)
 	w.String(m.ViewArgs)
@@ -566,6 +592,7 @@ type PushWindow struct {
 	Child    int
 	Title    string
 	Animated bool
+	HideTabs bool
 }
 
 func (m *PushWindow) Encode(w *Writer) {
@@ -574,6 +601,7 @@ func (m *PushWindow) Encode(w *Writer) {
 	w.Int(m.Child)
 	w.String(m.Title)
 	w.Bool(m.Animated)
+	w.Bool(m.HideTabs)
 }
 
 // Wait reports whether the caller waits for the host to run it.
@@ -593,11 +621,12 @@ func (m *PopWindow) Encode(w *Writer) {
 // Wait reports whether the caller waits for the host to run it.
 func (*PopWindow) Wait() bool { return false }
 
-// SetStack is a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming.
+// SetStack is a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. HideTabs tells, per screen, that the bar of tabs hides while it shows. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming.
 type SetStack struct {
-	ID     int
-	Titles []string
-	Keys   []string
+	ID       int
+	Titles   []string
+	Keys     []string
+	HideTabs []bool
 }
 
 func (m *SetStack) Encode(w *Writer) {
@@ -605,6 +634,7 @@ func (m *SetStack) Encode(w *Writer) {
 	w.Int(m.ID)
 	w.Strings(m.Titles)
 	w.Strings(m.Keys)
+	w.Bools(m.HideTabs)
 }
 
 // Wait reports whether the caller waits for the host to run it.
@@ -1069,6 +1099,7 @@ type Notify struct {
 	Body           string
 	Group          string
 	Silent         bool
+	Level          int
 }
 
 func (m *Notify) Encode(w *Writer) {
@@ -1080,6 +1111,7 @@ func (m *Notify) Encode(w *Writer) {
 	w.String(m.Body)
 	w.String(m.Group)
 	w.Bool(m.Silent)
+	w.Int(m.Level)
 }
 
 // Wait reports whether the caller waits for the host to run it.
@@ -1119,6 +1151,21 @@ func (m *KeepAwake) Encode(w *Writer) {
 
 // Wait reports whether the caller waits for the host to run it.
 func (*KeepAwake) Wait() bool { return false }
+
+// KeepRunning is keeps the app running a while in the background, for work the user started (Power.KeepRunning): iOS's background task, Android's short foreground service with Reason in its notification; On is false once the last hold is released.
+type KeepRunning struct {
+	On     bool
+	Reason string
+}
+
+func (m *KeepRunning) Encode(w *Writer) {
+	w.Uvarint(CallKeepRunning)
+	w.Bool(m.On)
+	w.String(m.Reason)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*KeepRunning) Wait() bool { return false }
 
 type NetworkStatus struct {
 }
@@ -1834,6 +1881,150 @@ func (m *SetTabTitle) Encode(w *Writer) {
 
 // Wait reports whether the caller waits for the host to run it.
 func (*SetTabTitle) Wait() bool { return false }
+
+// PresentSheet is shows Child modally over Parent as a native sheet, resting at Detents (fractions in (0, 1], opening at Detents[0]).
+type PresentSheet struct {
+	Parent       int
+	Child        int
+	Detents      []float64
+	NoGrabber    bool
+	NoDismiss    bool
+	CornerRadius float64
+	UndimmedUpTo float64
+	Animated     bool
+}
+
+func (m *PresentSheet) Encode(w *Writer) {
+	w.Uvarint(CallPresentSheet)
+	w.Int(m.Parent)
+	w.Int(m.Child)
+	w.Floats(m.Detents)
+	w.Bool(m.NoGrabber)
+	w.Bool(m.NoDismiss)
+	w.Float(m.CornerRadius)
+	w.Float(m.UndimmedUpTo)
+	w.Bool(m.Animated)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*PresentSheet) Wait() bool { return false }
+
+// DismissSheet is takes a window presented as a native sheet away; SheetDismissed answers.
+type DismissSheet struct {
+	ID       int
+	Animated bool
+}
+
+func (m *DismissSheet) Encode(w *Writer) {
+	w.Uvarint(CallDismissSheet)
+	w.Int(m.ID)
+	w.Bool(m.Animated)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*DismissSheet) Wait() bool { return false }
+
+// SetSheetDetent is moves a presented sheet to Detents[Index].
+type SetSheetDetent struct {
+	ID       int
+	Index    int
+	Animated bool
+}
+
+func (m *SetSheetDetent) Encode(w *Writer) {
+	w.Uvarint(CallSetSheetDetent)
+	w.Int(m.ID)
+	w.Int(m.Index)
+	w.Bool(m.Animated)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*SetSheetDetent) Wait() bool { return false }
+
+// SetTitleScroll is updates the host navigation bar's scroll offset for large title collapse.
+type SetTitleScroll struct {
+	ID int
+	Y  float64
+}
+
+func (m *SetTitleScroll) Encode(w *Writer) {
+	w.Uvarint(CallSetTitleScroll)
+	w.Int(m.ID)
+	w.Float(m.Y)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*SetTitleScroll) Wait() bool { return false }
+
+// PictureInPicture is readies picture in picture for Player, the AVPlayer of a video window ID shows at X, Y, Width, Height, auto-starting in the background when Auto.
+type PictureInPicture struct {
+	ID     int
+	Player int
+	X      float64
+	Y      float64
+	Width  float64
+	Height float64
+	Auto   bool
+}
+
+func (m *PictureInPicture) Encode(w *Writer) {
+	w.Uvarint(CallPictureInPicture)
+	w.Int(m.ID)
+	w.Int(m.Player)
+	w.Float(m.X)
+	w.Float(m.Y)
+	w.Float(m.Width)
+	w.Float(m.Height)
+	w.Bool(m.Auto)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*PictureInPicture) Wait() bool { return false }
+
+// ReleasePictureInPicture is stops and forgets Player's picture in picture; Go waits for it before it releases Player, which an earlier PictureInPicture still in the queue takes.
+type ReleasePictureInPicture struct {
+	Player int
+}
+
+func (m *ReleasePictureInPicture) Encode(w *Writer) {
+	w.Uvarint(CallReleasePictureInPicture)
+	w.Int(m.Player)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*ReleasePictureInPicture) Wait() bool { return true }
+
+type ReleasePictureInPictureReply struct {
+}
+
+func (m *ReleasePictureInPictureReply) Decode(r *Reader) {
+}
+
+// TogglePictureInPicture is moves Player's video into or out of picture in picture.
+type TogglePictureInPicture struct {
+	Player int
+}
+
+func (m *TogglePictureInPicture) Encode(w *Writer) {
+	w.Uvarint(CallTogglePictureInPicture)
+	w.Int(m.Player)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*TogglePictureInPicture) Wait() bool { return false }
+
+// PictureInPictureRestored is the app shows Player's video again: the system may finish restoring it.
+type PictureInPictureRestored struct {
+	Player int
+}
+
+func (m *PictureInPictureRestored) Encode(w *Writer) {
+	w.Uvarint(CallPictureInPictureRestored)
+	w.Int(m.Player)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*PictureInPictureRestored) Wait() bool { return false }
 
 // ReadyEvent is the app finished launching.
 type ReadyEvent struct {
@@ -2744,10 +2935,73 @@ func (m *AccessibilityActionReply) Encode(w *Writer) {
 	w.Bool(m.Handled)
 }
 
+// SheetDismissedEvent is the sheet left the screen: dragged away, tapped outside, back, or DismissSheet.
+type SheetDismissedEvent struct {
+	ID int
+}
+
+func (m *SheetDismissedEvent) Decode(r *Reader) {
+	m.ID = r.Int()
+}
+
+// SheetDetentEvent is the user moved a sheet to Detents[Index].
+type SheetDetentEvent struct {
+	ID    int
+	Index int
+}
+
+func (m *SheetDetentEvent) Decode(r *Reader) {
+	m.ID = r.Int()
+	m.Index = r.Int()
+}
+
+// ScrollsAtEvent is whether the content of window ID takes a vertical finger drag at (X, Y) in direction DY (> 0 down, < 0 up).
+type ScrollsAtEvent struct {
+	ID int
+	X  float64
+	Y  float64
+	DY float64
+}
+
+func (m *ScrollsAtEvent) Decode(r *Reader) {
+	m.ID = r.Int()
+	m.X = r.Float()
+	m.Y = r.Float()
+	m.DY = r.Float()
+}
+
+type ScrollsAtReply struct {
+	Taken bool
+}
+
+func (m *ScrollsAtReply) Encode(w *Writer) {
+	w.Bool(m.Taken)
+}
+
+// PictureInPictureChangedEvent is Player's video went into or out of picture in picture.
+type PictureInPictureChangedEvent struct {
+	Player int
+	Active bool
+}
+
+func (m *PictureInPictureChangedEvent) Decode(r *Reader) {
+	m.Player = r.Int()
+	m.Active = r.Bool()
+}
+
+// PictureInPictureRestoreEvent is the user asked for Player's video back from picture in picture; the host completes it on PictureInPictureRestored.
+type PictureInPictureRestoreEvent struct {
+	Player int
+}
+
+func (m *PictureInPictureRestoreEvent) Decode(r *Reader) {
+	m.Player = r.Int()
+}
+
 // EventWaits reports whether the host waits for the reply of event op.
 func EventWaits(op uint64) bool {
 	switch op {
-	case EventBackground, EventTerminating, EventBackPressed, EventWillNavigate, EventNewWindow, EventPermissionRequested, EventSurfaceDestroyed, EventKey, EventTextReplace, EventTextMark, EventTextUnmark, EventTextDelete, EventTextSelect, EventTextCommand, EventTextState, EventTextRange, EventTextBounds, EventTextIndexAt, EventAccessibilityTree, EventAccessibilityAction:
+	case EventBackground, EventTerminating, EventBackPressed, EventWillNavigate, EventNewWindow, EventPermissionRequested, EventSurfaceDestroyed, EventKey, EventTextReplace, EventTextMark, EventTextUnmark, EventTextDelete, EventTextSelect, EventTextCommand, EventTextState, EventTextRange, EventTextBounds, EventTextIndexAt, EventAccessibilityTree, EventAccessibilityAction, EventScrollsAt:
 		return true
 	}
 	return false

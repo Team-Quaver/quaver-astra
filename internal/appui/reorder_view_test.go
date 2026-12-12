@@ -31,12 +31,7 @@ func (b *reorderBackend) LikedPage(page, num int) ([]player.Song, int64, bool, e
 }
 
 func dragRows(tt *ui.Tester, fromX, fromY, toX, toY float32) {
-	tt.Press(fromX, fromY)
-	for k := 1; k <= 4; k++ {
-		f := float32(k) / 4
-		tt.Move(fromX+(toX-fromX)*f, fromY+(toY-fromY)*f)
-	}
-	tt.Release(toX, toY)
+	tt.Drag(ui.Point{X: fromX, Y: fromY}, ui.Point{X: toX, Y: toY})
 }
 
 // TestLikedViewReorderDragsAndPosts 真实拖一行后：本地列表顺序变化，且 POST
@@ -90,6 +85,7 @@ func TestLikedViewReorderDragsAndPosts(t *testing.T) {
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	app.initSignals()
 	tester := ui.NewTester(app.View, testWinW, testWinH)
 	tester.Frame()
 
@@ -139,6 +135,7 @@ func TestPlaylistMetaHidesCreatorForCreated(t *testing.T) {
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	app.initSignals()
 	app.playlist[77] = &playlistState{
 		loaded:  true,
 		info:    backend.SonglistSummary{ID: 77, Title: "自建", Songnum: 3, Nickname: "作者A"},
@@ -231,6 +228,7 @@ func playlistOrderFixture(t *testing.T, total, perPage int) (*App, chan []int64,
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	app.initSignals()
 	app.PL.RefreshUser()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) && len(app.PL.Playlists()) == 0 {
@@ -255,7 +253,7 @@ func playlistOrderFixture(t *testing.T, total, perPage int) (*App, chan []int64,
 func TestPlaylistViewReorderDragsAndPosts(t *testing.T) {
 	app, orders, tester := playlistOrderFixture(t, 3, 100)
 	st := app.playlist[77]
-	if st.list.list.Reorder == nil {
+	if st.list.list.reorder == nil {
 		t.Fatal("自建歌单拉齐后应开启拖拽换序")
 	}
 	first := mustFind(t, tester, "song 1")
@@ -294,7 +292,7 @@ func TestPlaylistViewReorderAfterScroll(t *testing.T) {
 	if len(st.songs) != total {
 		t.Fatalf("应后台拉齐 %d 首，实际 %d", total, len(st.songs))
 	}
-	tester.Scroll(testWinW/2, testWinH/2, 0, 1200)
+	tester.Scroll(ui.Point{X: testWinW / 2, Y: testWinH / 2}, 0, 1200)
 	tester.Frame()
 	tester.Frame()
 
@@ -376,6 +374,7 @@ func TestPlaylistReorderDisabledUntilFullyLoaded(t *testing.T) {
 		{"空列表", func(st *playlistState) { st.songs = nil }, false},
 	}
 	app := &App{PL: player.New(fixtureWithPlaylist{}, loadEngine{}, &nullPrefs{})}
+	app.initSignals()
 	app.PL.RefreshUser()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) && len(app.PL.Playlists()) == 0 {

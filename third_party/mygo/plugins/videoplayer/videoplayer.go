@@ -4,7 +4,7 @@
 //
 //	p, err := videoplayer.New(win, "https://example.com/film.m3u8", videoplayer.Options{AutoPlay: true})
 //	...
-//	ui.WebView(c, p).Fill() // in the window's view; what it draws after shows over the video
+//	ui.WebView(p).Style(s.Width(s.Fill), s.Height(s.Fill)) // in the window's view; what it draws after shows over the video
 //
 // The view shows under the content, as a web view does. On desktops and in
 // browsers New reports errors.ErrUnsupported.

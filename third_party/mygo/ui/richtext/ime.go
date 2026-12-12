@@ -2,261 +2,332 @@ package richtext
 
 import (
 	"strings"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/internal/rope"
+	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/ui"
 )
 
-// The editor is the client of the system's input methods: they read the
-// text around the caret and compose there, in UTF-16 units of the text
-// with the composition, which is a virtual insertion at the caret until it
-// is committed, as one step of undo with its start.
+// The editor is the client of the system's input methods
+// (ui.TextInputClient): they read the whole text, select in it, compose
+// and replace anywhere, and place their candidate windows by the boxes of
+// its ranges, in UTF-16 units of the text with the composition, which is
+// a virtual insertion at the caret until it is committed. An input
+// method's edit, from the selection its first marked text replaces to its
+// commit, is one step of undo.
 
-var _ ui.TextInputClient = (*view)(nil)
+var (
+	_ ui.TextInputClient          = (*editor)(nil)
+	_ ui.TextInputSelectionSetter = (*editor)(nil)
+)
 
-// units returns the UTF-16 offset of rune i of the text shown.
-func (v *view) units(i int) int {
-	return rope.Prefix(v.shown.text, rope.ByteOfRune(v.shown.text, max(0, min(i, v.shown.Len())))).Units
-}
-
-// runeOfUnits returns the rune holding UTF-16 unit u, or after it.
-func (v *view) runeOfUnits(u int) int {
-	return rope.RuneOfUnit(v.shown.text, max(0, u))
-}
-
-func countUnits(s string) int {
-	n := 0
-	for _, r := range s {
-		n += utf16.RuneLen(r)
+// setCompose sets what is composed, and where its caret is in it.
+func (ed *editor) setCompose(s string, caret int) {
+	ed.compose, ed.composeCaret = s, caret
+	ed.composeShown = s
+	if strings.Contains(s, "\n") {
+		// The caret's line shows it whole.
+		ed.composeShown = strings.ReplaceAll(s, "\n", " ")
 	}
-	return n
 }
+
+// dropCompose forgets what is composed, leaving the text as it is.
+func (ed *editor) dropCompose() {
+	ed.setCompose("", 0)
+	ed.composeSelected = ui.TextInputRange{}
+}
+
+// imeReplace replaces the runes from a to z with s as part of the input
+// method's edit: its first change makes a step of undo, which the others
+// join.
+func (ed *editor) imeReplace(a, z int, s string) {
+	d := ed.doc
+	d.join = ed.imeEdit && ed.imeStep
+	ed.replace(a, z, s, false)
+	d.join = false
+	if ed.imeEdit {
+		ed.imeStep = true
+	}
+}
+
+// units returns the UTF-16 offset of rune i of the text.
+func (ed *editor) units(i int) int {
+	t := ed.text.text
+	return rope.Prefix(t, rope.ByteOfRune(t, max(0, min(i, ed.text.Len())))).Units
+}
+
+// runeOfUnits returns the rune holding UTF-16 unit u of the text, or
+// after it.
+func (ed *editor) runeOfUnits(u int) int {
+	return min(rope.RuneOfUnit(ed.text.text, max(0, u)), ed.text.Len())
+}
+
+// composeRunes returns how many runes are composed.
+func (ed *editor) composeRunes() int { return utf8.RuneCountInString(ed.compose) }
 
 // virtualRune returns the rune of the text with the composition at UTF-16
 // unit u of it.
-func (v *view) virtualRune(u int) int {
-	start, n := v.units(v.caret), countUnits(v.compose)
-	if u <= start || v.compose == "" {
-		return v.runeOfUnits(u)
+func (ed *editor) virtualRune(u int) int {
+	start, n := ed.units(ed.caret), ui.UTF16Len(ed.compose)
+	if u <= start || ed.compose == "" {
+		return ed.runeOfUnits(u)
 	}
 	if u <= start+n {
-		return v.caret + utf8.RuneCountInString(v.compose[:ui.UTF16ByteOffset(v.compose, u-start)])
+		return ed.caret + utf8.RuneCountInString(ed.compose[:ui.UTF16ByteOffset(ed.compose, u-start)])
 	}
-	return v.runeOfUnits(u-n) + utf8.RuneCountInString(v.compose)
+	return ed.runeOfUnits(u-n) + ed.composeRunes()
 }
 
 // virtualUnits returns the UTF-16 offset of rune i of the text with the
 // composition.
-func (v *view) virtualUnits(i int) int {
-	n := utf8.RuneCountInString(v.compose)
-	if i <= v.caret || n == 0 {
-		return v.units(i)
+func (ed *editor) virtualUnits(i int) int {
+	n := ed.composeRunes()
+	if i <= ed.caret || n == 0 {
+		return ed.units(i)
 	}
-	if i <= v.caret+n {
-		return v.units(v.caret) + countUnits(string([]rune(v.compose)[:i-v.caret]))
+	if i <= ed.caret+n {
+		return ed.units(ed.caret) + ui.UTF16Len(ed.compose[:runeOffset(ed.compose, i-ed.caret)])
 	}
-	return v.units(i-n) + countUnits(v.compose)
+	return ed.units(i-n) + ui.UTF16Len(ed.compose)
 }
 
-func (v *view) TextForRange(r ui.TextInputRange) (string, ui.TextInputRange) {
-	v.sync()
-	if r.Start > r.End {
-		r.Start, r.End = r.End, r.Start
-	}
-	a, z := v.virtualRune(r.Start), v.virtualRune(r.End)
-	actual := ui.TextInputRange{Start: v.virtualUnits(a), End: v.virtualUnits(z)}
-	n := utf8.RuneCountInString(v.compose)
-	if n == 0 {
-		return v.shown.Slice(a, z).String(), actual
-	}
-	var out strings.Builder
-	if a < v.caret {
-		out.WriteString(v.shown.Slice(a, min(z, v.caret)).String())
-	}
-	if a < v.caret+n && z > v.caret {
-		cr := []rune(v.compose)
-		out.WriteString(string(cr[max(0, a-v.caret):min(n, z-v.caret)]))
-	}
-	if z > v.caret+n {
-		out.WriteString(v.shown.Slice(max(a-n, v.caret), z-n).String())
-	}
-	return out.String(), actual
-}
-
-func (v *view) Selection() ui.TextInputSelection {
-	v.sync()
-	if v.compose != "" {
-		start := v.units(v.caret)
-		return ui.TextInputSelection{Range: ui.TextInputRange{Start: start + v.composeSelected.Start, End: start + v.composeSelected.End}}
-	}
-	a, z := v.selection()
-	return ui.TextInputSelection{Range: ui.TextInputRange{Start: v.units(a), End: v.units(z)}, Reversed: v.caret == a && a != z}
-}
-
-func (v *view) MarkedRange() (ui.TextInputRange, bool) {
-	if v.compose == "" {
-		return ui.TextInputRange{}, false
-	}
-	start := v.units(v.caret)
-	return ui.TextInputRange{Start: start, End: start + countUnits(v.compose)}, true
-}
-
-func (v *view) ReplaceText(r *ui.TextInputRange, s string) {
-	v.sync()
-	if v.opts.ReadOnly {
-		return
-	}
-	// As typed text goes in.
-	s = normalizeNewlines(s)
+// virtualCaret returns the rune of the text at rune i of the text with
+// the composition, and how far into the composition i is.
+func (ed *editor) virtualCaret(i int) (int, int) {
+	n := ed.composeRunes()
 	switch {
-	case r == nil && (v.compose != "" || v.composing):
-		v.compose = ""
-		v.joinStep()
-		v.replace(v.caret, v.caret, s)
-	case r == nil:
-		v.insert(s)
-		v.typed(s)
-	default:
-		a, z := v.virtualRune(r.Start), v.virtualRune(r.End)
-		if a > z {
-			a, z = z, a
-		}
-		transaction := v.composing
-		v.commitCompose()
-		if !transaction {
-			v.record(false)
-		} else {
-			v.joinStep()
-		}
-		v.replace(a, z, s)
-	}
-	v.compose, v.composing = "", false
-	v.composeCaret, v.composeSelected = 0, ui.TextInputRange{}
-	v.reveal = true
-	v.publish()
-}
-
-func (v *view) SetMarkedText(r *ui.TextInputRange, s string, selected ui.TextInputRange) {
-	v.sync()
-	if v.opts.ReadOnly {
-		return
-	}
-	if s == "" && r == nil && v.compose == "" && !v.composing {
-		return
-	}
-	if v.compose == "" || r != nil {
-		a, z := v.selection()
-		if r != nil {
-			a, z = v.virtualRune(r.Start), v.virtualRune(r.End)
-			if a > z {
-				a, z = z, a
-			}
-		}
-		transaction := v.composing && v.compose != ""
-		v.commitCompose()
-		if !transaction {
-			v.record(false)
-		} else {
-			v.joinStep()
-		}
-		v.composing = true
-		if a != z {
-			v.replace(a, z, "")
-		}
-	}
-	if selected.Start > selected.End {
-		selected.Start, selected.End = selected.End, selected.Start
-	}
-	n := countUnits(s)
-	selected.Start, selected.End = min(selected.Start, n), min(selected.End, n)
-	selected.Start = countUnits(s[:ui.UTF16ByteOffset(s, selected.Start)])
-	selected.End = countUnits(s[:ui.UTF16ByteOffset(s, selected.End)])
-	v.compose, v.composeSelected = s, selected
-	v.composeCaret = utf8.RuneCountInString(s[:ui.UTF16ByteOffset(s, selected.End)])
-	v.reveal = true
-	v.publish()
-}
-
-// SetTextSelection moves the selection, as an on-screen keyboard's cursor
-// does (ui.TextInputSelectionSetter).
-func (v *view) SetTextSelection(r ui.TextInputRange) {
-	v.sync()
-	v.commitCompose()
-	v.selAnchor, v.caret = v.runeOfUnits(r.Start), v.runeOfUnits(r.End)
-	v.affinity = ui.TextDownstream
-	v.hasDesired = false
-	v.coalesce = false
-	v.reveal = true
-	v.publish()
-}
-
-func (v *view) UnmarkText() {
-	transaction := v.composing
-	v.commitCompose()
-	// GTK and IMM32 can end the composition before committing their
-	// replacement, which shares its step of undo.
-	v.composing = transaction
-	v.publish()
-}
-
-func (v *view) BoundsForRange(r ui.TextInputRange) (ui.Rect, ui.TextInputRange, bool) {
-	v.sync()
-	if len(v.paras) == 0 || v.width <= 0 {
-		return ui.Rect{}, ui.TextInputRange{}, false
-	}
-	start, end := v.virtualRune(min(r.Start, r.End)), v.virtualRune(max(r.Start, r.End))
-	aff := ui.TextDownstream
-	if end == start && start == v.caret && v.compose == "" {
-		aff = v.affinity
-	}
-	base, extra := v.virtualCaret(start)
-	x, y, h := v.caretAt(base, extra, aff)
-	b := ui.Rect{X: v.padX + x, Y: v.padY + float32(y-v.scroll), W: 1, H: h}
-	u := v.virtualUnits(start)
-	actual := ui.TextInputRange{Start: u, End: u}
-	if end > start {
-		eb, ee := v.virtualCaret(end)
-		if x2, y2, _ := v.caretAt(eb, ee, ui.TextUpstream); y2 == y {
-			b.W = max(1, x2-x)
-			actual.End = v.virtualUnits(end)
-		}
-	}
-	visible := b.Y+b.H > 0 && b.Y < v.rect.H
-	return b, actual, visible
-}
-
-// virtualCaret maps a virtual rune index (including any active composition)
-// to a document rune and an extra rune offset within the composition.
-func (v *view) virtualCaret(i int) (int, int) {
-	n := utf8.RuneCountInString(v.compose)
-	switch {
-	case i <= v.caret || n == 0:
+	case i <= ed.caret || n == 0:
 		return i, 0
-	case i <= v.caret+n:
-		return v.caret, i - v.caret
+	case i <= ed.caret+n:
+		return ed.caret, i - ed.caret
 	default:
 		return i - n, 0
 	}
 }
 
-func (v *view) IndexForPoint(p ui.Point) (int, bool) {
-	v.sync()
-	if v.width <= 0 {
-		return 0, false
+func (ed *editor) TextForRange(r ui.TextInputRange) (string, ui.TextInputRange) {
+	ed.sync()
+	if r.Start > r.End {
+		r.Start, r.End = r.End, r.Start
 	}
-	x, y := v.contentPoint(p.X, p.Y)
-	para, l, _ := v.layoutPositionAt(x, y)
-	n := utf8.RuneCountInString(v.compose)
-	// The rune of the text with the composition: the layout of the
-	// caret's paragraph holds it, those after it are past it.
-	i := v.shown.Len() + n
-	if para >= 0 {
-		i = v.shown.paraStart(para) + l
-		if cp := v.shown.paraAt(v.caret); n > 0 && para > cp {
-			i += n
+	a, z := ed.virtualRune(r.Start), ed.virtualRune(r.End)
+	got := ui.TextInputRange{Start: ed.virtualUnits(a), End: ed.virtualUnits(z)}
+	n := ed.composeRunes()
+	if n == 0 {
+		return ed.text.Slice(a, z).String(), got
+	}
+	var out strings.Builder
+	if a < ed.caret {
+		out.WriteString(ed.text.Slice(a, min(z, ed.caret)).String())
+	}
+	if a < ed.caret+n && z > ed.caret {
+		s := ed.compose
+		out.WriteString(s[runeOffset(s, max(0, a-ed.caret)):runeOffset(s, min(n, z-ed.caret))])
+	}
+	if z > ed.caret+n {
+		out.WriteString(ed.text.Slice(max(a-n, ed.caret), z-n).String())
+	}
+	return out.String(), got
+}
+
+func (ed *editor) Selection() ui.TextInputSelection {
+	ed.sync()
+	if ed.compose != "" {
+		start := ed.units(ed.caret)
+		return ui.TextInputSelection{Range: ui.TextInputRange{Start: start + ed.composeSelected.Start, End: start + ed.composeSelected.End}}
+	}
+	a, z := ed.selection()
+	return ui.TextInputSelection{Range: ui.TextInputRange{Start: ed.units(a), End: ed.units(z)}, Reversed: ed.caret == a && a != z}
+}
+
+func (ed *editor) MarkedRange() (ui.TextInputRange, bool) {
+	if ed.compose == "" {
+		return ui.TextInputRange{}, false
+	}
+	ed.sync()
+	start := ed.units(ed.caret)
+	return ui.TextInputRange{Start: start, End: start + ui.UTF16Len(ed.compose)}, true
+}
+
+// ReplaceText types s: in place of the composition, which it commits, of
+// the selection, or of range r of the text with the composition, as an
+// input method replaces what it read, or an accent the letter before it.
+func (ed *editor) ReplaceText(r *ui.TextInputRange, s string) {
+	if ed.opts.ReadOnly {
+		return
+	}
+	ed.sync()
+	s = normalizeNewlines(s)
+	switch {
+	case r == nil && (ed.compose != "" || ed.imeEdit):
+		ed.setCompose("", 0)
+		ed.imeReplace(ed.caret, ed.caret, s)
+	case r == nil && s == "\n":
+		ed.enter()
+	case r == nil:
+		ed.insert(s)
+		ed.typed(s)
+	default:
+		a, z := ed.virtualRune(r.Start), ed.virtualRune(r.End)
+		if a > z {
+			a, z = z, a
+		}
+		edit := ed.imeEdit || ed.compose != ""
+		ed.commitCompose()
+		// The composition committed, the runes of the range are those of
+		// the text.
+		ed.imeEdit = edit
+		ed.imeReplace(a, z, s)
+	}
+	ed.dropCompose()
+	ed.imeEdit, ed.imeStep = false, false
+	ed.reveal = true
+	ed.refresh()
+}
+
+// ReadOnly keeps input methods out of a read-only editor
+// (ui.TextInputOptions), which still copies and selects.
+func (ed *editor) ReadOnly() bool { return ed.opts.ReadOnly }
+
+// NoInputMethod lets input methods compose in the editor.
+func (ed *editor) NoInputMethod() bool { return false }
+
+// SetMarkedText shows s as what is composed, in place of the composition,
+// or of the selection, or of range r of the text with the composition,
+// its selection selected in it.
+func (ed *editor) SetMarkedText(r *ui.TextInputRange, s string, selected ui.TextInputRange) {
+	if ed.opts.ReadOnly {
+		return
+	}
+	ed.sync()
+	s = normalizeNewlines(s)
+	if s == "" && r == nil && ed.compose == "" && !ed.imeEdit {
+		return
+	}
+	if ed.compose == "" || r != nil {
+		a, z := ed.selection()
+		if r != nil {
+			a, z = ed.virtualRune(r.Start), ed.virtualRune(r.End)
+			if a > z {
+				a, z = z, a
+			}
+		}
+		// A composition replacing what was composed goes on with its
+		// step; else it starts one.
+		edit := ed.imeEdit && ed.compose != ""
+		ed.commitCompose()
+		ed.imeEdit, ed.imeStep = true, edit
+		if a != z {
+			ed.imeReplace(a, z, "")
 		}
 	}
-	return v.virtualUnits(i), true
+	if selected.Start > selected.End {
+		selected.Start, selected.End = selected.End, selected.Start
+	}
+	n := ui.UTF16Len(s)
+	selected.Start = ui.UTF16Len(s[:ui.UTF16ByteOffset(s, max(0, min(selected.Start, n)))])
+	selected.End = ui.UTF16Len(s[:ui.UTF16ByteOffset(s, max(0, min(selected.End, n)))])
+	ed.setCompose(s, utf8.RuneCountInString(s[:ui.UTF16ByteOffset(s, selected.End)]))
+	ed.composeSelected = selected
+	ed.reveal = true
+	ed.refresh()
+}
+
+// UnmarkText leaves what is composed in the text, as it is.
+func (ed *editor) UnmarkText() {
+	ed.sync()
+	edit := ed.imeEdit
+	made := ed.compose != "" || ed.imeStep
+	ed.commitCompose()
+	// GTK and IMM32 can end the composition before committing their
+	// replacement, which shares its step of undo.
+	ed.imeEdit, ed.imeStep = edit, edit && made
+	ed.refresh()
+}
+
+// SetTextSelection selects range r of the text, as an on-screen
+// keyboard's cursor does.
+func (ed *editor) SetTextSelection(r ui.TextInputRange) {
+	ed.sync()
+	ed.commitCompose()
+	ed.hasDesired = false
+	ed.doc.coalesce = false
+	ed.setSel(ed.runeOfUnits(r.Start), ed.runeOfUnits(r.End), text.Downstream)
+}
+
+// BoundsForRange returns the box of range r of the text with the
+// composition, from the top left of the box the layout gave the editor:
+// the caret's at its start, as wide as the range on that line. The text
+// client poses that box itself, so a parent's pose is not in it. It
+// reports false when the range's paragraph is not laid out in view.
+func (ed *editor) BoundsForRange(r ui.TextInputRange) (ui.Rect, ui.TextInputRange, bool) {
+	ed.sync()
+	start, end := ed.virtualRune(min(r.Start, r.End)), ed.virtualRune(max(r.Start, r.End))
+	aff := text.Downstream
+	if end == start && start == ed.caret && ed.compose == "" {
+		aff = ed.affinity
+	}
+	base, extra := ed.virtualCaret(start)
+	b, ok := ed.caretBox(base, extra, aff)
+	if !ok {
+		return ui.Rect{}, ui.TextInputRange{}, false
+	}
+	u := ed.virtualUnits(start)
+	got := ui.TextInputRange{Start: u, End: u}
+	if end > start {
+		eb, ee := ed.virtualCaret(end)
+		if e, ok := ed.caretBox(eb, ee, text.Upstream); ok && e.Y == b.Y && e.X >= b.X {
+			b.W = max(1, e.X-b.X)
+			got.End = ed.virtualUnits(end)
+		}
+	}
+	eb := ed.el.LayoutBounds()
+	b.X, b.Y = b.X-eb.X, b.Y-eb.Y
+	return b, got, b.Y+b.H > 0 && b.Y < eb.H
+}
+
+// caretBox returns the caret's box at rune i of the text, extra runes
+// into the composition, in the window, if its paragraph is laid out in
+// view.
+func (ed *editor) caretBox(i, extra int, aff text.Affinity) (ui.Rect, bool) {
+	p := ed.text.paraAt(i)
+	pv := ed.rows[seqAt(ed.text.seq(), p).id]
+	if pv == nil || !pv.el.Valid() || pv.t == nil && !pv.block {
+		return ui.Rect{}, false
+	}
+	b := pv.el.LayoutBounds()
+	ps := ed.text.paraStart(p)
+	if pv.block {
+		x := b.X
+		if i > ps {
+			x += b.W
+		}
+		return ui.Rect{X: x, Y: b.Y, W: 1, H: b.H}, true
+	}
+	d := ed.display(p, i-ps) + extra
+	x, y, h := pv.t.caretAt(text.CaretPosition{Index: d, Affinity: aff})
+	if h <= 0 {
+		_, _, h = ed.ts.Metrics(ed.look.paraStyle(pv.key.style))
+	}
+	return ui.Rect{X: b.X + pv.left + x, Y: b.Y + pv.above + y, W: 1, H: h}, true
+}
+
+// IndexForPoint returns the UTF-16 offset of the text with the
+// composition at p, from the top left of the editor.
+func (ed *editor) IndexForPoint(p ui.Point) (int, bool) {
+	ed.sync()
+	eb := ed.el.LayoutBounds()
+	i, d, _, ok := ed.hitShown(ui.Point{X: eb.X + p.X, Y: eb.Y + p.Y})
+	if !ok {
+		return 0, false
+	}
+	// The caret's paragraph shows the composition: the runes it shows
+	// are those of the text with it, as are the runes before it; those
+	// of the paragraphs after it are past it.
+	v := ed.text.paraStart(i) + d
+	if cp := ed.caretPara(); ed.compose != "" && i > cp {
+		v += ed.composeRunes()
+	}
+	return ed.virtualUnits(v), true
 }

@@ -66,6 +66,23 @@ func TestDrawnCursors(t *testing.T) {
 			}
 		}
 	}
+	// The zoom glyphs leave room around them, as system cursors do (#2945).
+	for _, c := range []platform.Cursor{platform.CursorZoomIn, platform.CursorZoomOut} {
+		for _, size := range []int{32, 48, 64} {
+			and, xor, _, _ := cursorMasks(c, size)
+			ink := 0
+			for y := 0; y < size; y++ {
+				for x := 0; x < size; x++ {
+					if and[y*size/8+x/8]&(0x80>>(x%8)) == 0 || xor[y*size/8+x/8]&(0x80>>(x%8)) != 0 {
+						ink++
+					}
+				}
+			}
+			if frac := float64(ink) / float64(size*size); frac > 0.33 {
+				t.Errorf("cursor %d at %d: ink covers %.2f of the cell", c, size, frac)
+			}
+		}
+	}
 	// The plus of zooming in crosses the lens, the minus of zooming out
 	// does not.
 	in, inXor, hx, hy := cursorMasks(platform.CursorZoomIn, 32)
@@ -74,5 +91,30 @@ func TestDrawnCursors(t *testing.T) {
 	mask := byte(0x80 >> (hx % 8))
 	if in[above]&mask != 0 || inXor[above]&mask != 0 || out[above]&mask != 0 || outXor[above]&mask == 0 {
 		t.Error("the plus and the minus are not told apart above the lens's center")
+	}
+}
+
+// A touchpad scrolls precisely even when its driver sends whole notches;
+// a mouse wheel's notches do not, while a fraction of one does.
+func TestWheelPrecise(t *testing.T) {
+	if n := unsafe.Sizeof(inputMessageSource{}); n != 8 {
+		t.Errorf("INPUT_MESSAGE_SOURCE is %d bytes, want 8", n)
+	}
+	const imdtMouse = 0x02
+	for _, c := range []struct {
+		delta  int16
+		device uint32
+		want   bool
+	}{
+		{120, 0, false},
+		{-240, imdtMouse, false},
+		{40, 0, true},
+		{-7, imdtMouse, true},
+		{120, imdtTouchpad, true},
+		{-360, imdtTouchpad, true},
+	} {
+		if got := wheelPrecise(c.delta, c.device); got != c.want {
+			t.Errorf("wheelPrecise(%d, %#x) = %v, want %v", c.delta, c.device, got, c.want)
+		}
 	}
 }

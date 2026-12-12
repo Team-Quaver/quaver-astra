@@ -35,13 +35,24 @@ const (
 // wrapFont is what wrapping keeps for a font.
 type wrapFont struct {
 	// space is the advance of a space with nothing after it, which a space
-	// ending a line has; spaceKnown tells that it was measured.
+	// ending a line has; midSpace is its unkerned advance inside a line
+	// (which Pango rounds differently from a line-ending space); spaceKnown
+	// tells that they were measured.
 	space      float32
+	midSpace   float32
 	spaceKnown bool
 	// lines is how many texts were wrapped, checked how many of them the
 	// system agreed with, and disagreed that it did not with one.
 	lines, checked uint64
 	disagreed      bool
+	// alone caches a rune's advance shaped on its own, in DIPs.
+	alone map[rune]float32
+	// hyphenW is the width Pango adds at a mid-word break, where it
+	// inserts a hyphen, measured in hyphenFont; hyphenKnown tells
+	// that it was measured.
+	hyphenW     float32
+	hyphenKnown bool
+	hyphenFont  uintptr
 }
 
 // shapedWhole is a text shaped into one line: for each rune its glyph, its

@@ -6,10 +6,13 @@ symbols the running system has, drawn by AppKit and handed over as an
 image.
 
 ```go
-import "github.com/egoist/mygo/plugins/sfsymbols"
+import (
+	"github.com/egoist/mygo/plugins/sfsymbols"
+	s "github.com/egoist/mygo/style"
+)
 
-sfsymbols.Symbol(c, "gearshape")
-sfsymbols.Symbol(c, "trash").Size(20).Color(t.Accent).Weight(sfsymbols.Semibold).Fill()
+sfsymbols.Symbol("gearshape")
+sfsymbols.Symbol("trash").Size(20).Color(s.Palette.Accent).Weight(sfsymbols.Semibold).Fill()
 ```
 
 See [the documentation](../../docs/plugins/sfsymbols.md), and

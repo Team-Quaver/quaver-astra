@@ -9,103 +9,68 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/linux"
+	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// TestAccessGrid reads, as Orca does through ATK, a spreadsheet of 10,000
-// rows built only where it shows: a table whose xml-roles is grid, with
-// its size in the rowcount and colcount attributes, choosing several rows
-// (multiselectable, AtkSelection), whose rows and cells say their places
-// (rowindex, colindex), a cell covering two columns its span (colspan);
-// a List shown as a grid, whose rows are table rows; and a tree grid, a
-// tree table.
+// TestAccessGrid reads, as Orca does over AT-SPI, a spreadsheet of 10,000
+// rows built only where it shows: a table choosing several rows
+// (multiselectable), its rows table rows, the one chosen selected, and its
+// cells table cells; a List shown as a grid, a table whose rows say which
+// of all they are (posinset, setsize); and a tree grid, a tree table.
+// GTK 4 gives elements that are not widgets no AT-SPI Table nor
+// Selection, nor the attributes of their places and spans (rowindex,
+// colspan and the like), and presents column headers as fillers.
 func TestAccessGrid(t *testing.T) {
 	var frames atomic.Int32
-	cell := func(c *ui.Context, name string) ui.Element {
-		return ui.Box(c).Role(ui.RoleCell).Label(name).Padding(2).Children(func() { ui.Text(c, name) })
+	files := make([]int, 500)
+	for i := range files {
+		files[i] = i
 	}
-	cursor := -1
-	files := ui.ListState{Selected: &cursor}
-	view := func(c *ui.Context) {
-		frames.Add(1)
-		ui.Column(c).Fill().Padding(20).Gap(10).Children(func() {
-			ui.Column(c).Role(ui.RoleGrid).Label("Sheet").RowCount(10001).ColumnCount(3).Multiselectable(true).Children(func() {
-				ui.Row(c).Role(ui.RoleRow).RowIndex(1).Children(func() {
-					for _, col := range []string{"A", "B", "C"} {
-						ui.Box(c).Role(ui.RoleColumnHeader).Label(col).Padding(2).Children(func() { ui.Text(c, col) })
-					}
-				})
-				for r := 4120; r < 4122; r++ {
-					ui.Row(c).Role(ui.RoleRow).RowIndex(r + 1).Selected(r == 4121).Children(func() {
-						cell(c, fmt.Sprintf("A%d", r))
-						cell(c, fmt.Sprintf("C%d", r)).ColumnIndex(3)
-					})
-				}
-				ui.Row(c).Role(ui.RoleRow).RowIndex(10001).Children(func() {
-					cell(c, "Total").ColumnSpan(2)
-					cell(c, "Sum")
-				})
-			})
-			ui.List(c, &files, 500, func(i int) {
-				ui.Row(c).Children(func() { cell(c, fmt.Sprintf("File %d", i)) })
-			}).Role(ui.RoleGrid).Label("Files").Height(100)
-			ui.Column(c).Role(ui.RoleTreeGrid).Label("Outline").Children(func() {
-				ui.Row(c).Role(ui.RoleRow).Level(1).Children(func() { cell(c, "src") })
+	chosen := ui.NewSignal(-1)
+	view := func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(10)).Draw(countFrames(&frames)).Children(func() {
+			spreadsheet()
+			ui.List(files, func(i int) int { return i }, func(i int, _ ui.ListRow) {
+				gridCell(fmt.Sprintf("File %d", i), nil)
+			}).Select(chosen).RowLabel(func(i int) string { return fmt.Sprintf("File %d", i) }).
+				Role(ui.RoleGrid).Label("Files").Style(style.Height(100))
+			ui.Column().Role(platform.RoleTreeGrid).Label("Outline").Children(func() {
+				gridRow("src", func(n *platform.AccessNode) { n.Level = 1 }, func() { gridCell("src", nil) })
 			})
 		})
 	}
 	w := newWindow(t, mygo.WindowOptions{Title: "Grid", Width: 400, Height: 500, Content: ui.View(view)})
 	eventually(t, "a frame", func() bool { return frames.Load() > 0 })
-	// find returns the first element named label, of the role named role
-	// if given.
-	find := func(label string, role ...string) (n linux.TestAccessNode, ok bool) {
-		mygo.RunOnMain(func() {
-			nodes, _ := linux.TestAccessibility(w.NativeHandle())
-			for _, node := range nodes {
-				if node.Label == label && (len(role) == 0 || node.Role == role[0]) && !ok {
-					n, ok = node, true
-				}
-			}
-		})
-		return n, ok
-	}
+	find := func(label string, role ...string) (linux.TestAccessNode, bool) { return accessFind(w, label, role...) }
 	if _, ok := accessibility(w); !ok {
 		t.Skip("accessibility automation not available on this platform")
 	}
 	eventually(t, "the grid", func() bool {
 		n, ok := find("Sheet")
-		return ok && n.Role == "table" && n.Attributes["xml-roles"] == "grid" && n.Attributes["rowcount"] == "10001" &&
-			n.Attributes["colcount"] == "3" && n.Multiselectable && n.Selection
+		return ok && n.Role == "table" && n.Is("multiselectable")
 	})
 	row, _ := find("A4121 C4121")
-	if row.Role != "table row" || row.Attributes["rowindex"] != "4122" || !row.Selectable || !row.Selected {
+	if row.Role != "table row" || !row.Is("selectable") || !row.Is("selected") {
 		t.Errorf("the row chosen: %+v", row)
 	}
-	if row, _ := find("A4120 C4120"); row.Attributes["rowindex"] != "4121" || !row.Selectable || row.Selected {
+	if row, _ := find("A4120 C4120"); !row.Is("selectable") || row.Is("selected") {
 		t.Errorf("the row not chosen: %+v", row)
 	}
-	if c, _ := find("C4121"); c.Role != "table cell" || c.Attributes["colindex"] != "3" || c.Attributes["rowindex"] != "4122" {
+	if c, _ := find("C4121"); c.Role != "table cell" {
 		t.Errorf("C4121: %+v", c)
 	}
-	if c, ok := find("A4121"); !ok || c.Attributes["colindex"] != "" {
-		t.Errorf("A4121 has a column index of its own: %+v", c)
-	}
-	if c, _ := find("Total"); c.Role != "table cell" || c.Attributes["colspan"] != "2" || c.Attributes["rowspan"] != "" || c.Attributes["rowindex"] != "10001" {
+	if c, _ := find("Total"); c.Role != "table cell" {
 		t.Errorf("a cell covering two columns: %+v", c)
 	}
-	if c, ok := find("Sum"); !ok || c.Attributes["colspan"] != "" {
-		t.Errorf("a cell covering one column: %+v", c)
-	}
-	if h, _ := find("B"); h.Role != "column header" && h.Role != "table column header" || h.Attributes["rowindex"] != "1" {
-		t.Errorf("the header B: %+v", h)
-	}
-	if g, _ := find("Files"); g.Role != "table" || g.Attributes["xml-roles"] != "grid" || g.Multiselectable || g.Attributes["setsize"] != "500" {
+	if g, _ := find("Files"); g.Role != "table" || g.Is("multiselectable") {
 		t.Errorf("the list shown as a grid: %+v", g)
 	}
 	if r, ok := find("File 1", "table row"); !ok || r.Attributes["posinset"] != "2" || r.Attributes["setsize"] != "500" {
 		t.Errorf("a row of the list shown as a grid: %+v", r)
 	}
-	if g, _ := find("Outline"); g.Role != "tree table" || g.Attributes["xml-roles"] != "treegrid" {
+	if g, _ := find("Outline"); g.Role != "tree table" {
 		t.Errorf("the tree grid: %+v", g)
 	}
 }

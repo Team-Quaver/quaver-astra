@@ -69,6 +69,9 @@ func toPlayerSong(s backend.Song) player.Song {
 		out.AlbumPmid = s.Album.Pmid
 		out.AlbumMid = s.Album.Mid
 	}
+	if s.File != nil {
+		out.MediaMid = s.File.MediaMid
+	}
 	return out
 }
 

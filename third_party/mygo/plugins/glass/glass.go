@@ -5,7 +5,7 @@
 // MyGo's renderers draw it with shaders of this package, on the GPU or the
 // CPU, so it looks the same everywhere.
 //
-//	ui.Row(c).Padding(8, 16).Radius(22).Material(glass.Glass{})
+//	ui.Row().Style(s.Padding(8, 16), s.Radius(22)).Material(glass.Glass{})
 //
 // ScrollEdge is macOS's scroll edge effect, which content scrolling under
 // a bar fades or frosts under, and Blur blurs what is under an element
@@ -19,27 +19,30 @@ import (
 	"math"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // Glass is Liquid Glass, a ui.Material: Element.Material fills an element
 // with it, in place of a background, shaped by its Radius. What was
 // painted under the element shows through it, as content that scrolls
-// under a bar placed over it with Absolute, and other glass.
+// under a bar placed over it with Position Absolute, and other glass.
 type Glass struct {
 	// Style is the glass's material.
 	Style Style
 	// Tint colors the glass, by its alpha, as for a prominent button: an
 	// opaque tint lets a little of the glass show, as AppKit's does.
-	Tint ui.Color
-	// Interactive makes the glass grow a little while the element is
-	// pressed, as AppKit's interactive glass does.
+	Tint style.Color
+	// Interactive makes the glass grow a little while the element, or
+	// what is inside it, is pressed, and light its rim while the pointer
+	// is over it, as AppKit's interactive glass does. A press reaches an
+	// element that takes it, as one with OnClick.
 	Interactive bool
 	// Native asks for the system's glass where the window has it (macOS
-	// 26 and later), drawn under the content: it samples what is under the
+	// 26 and later), drawn under the content (Element.NativeGlass, which
+	// paints the element with Draw): it samples what is under the
 	// window's surface, as a ui.WebView's page, not the elements the frame
-	// painted. Elsewhere, and with Reduce Transparency, the shader draws
-	// it.
+	// painted. Elsewhere the shader draws it.
 	Native bool
 	// Clarity, from 0 to 1, makes panes as large as sidebars clearer,
 	// the content under them reading through: 0, the default, is
@@ -53,36 +56,21 @@ type Glass struct {
 	hover float32
 }
 
-// pressKey is the key of an interactive glass's animation.
-type pressKey struct{}
-
-// hoverKey is the key of an interactive glass's hover animation.
-type hoverKey struct{}
-
-// pressed is an interactive glass as its element is built: how far it
-// has grown, from 0 to 1, and how far the pointer hovers it.
-type pressed struct {
-	Glass
-	grow, hover float32
-}
-
-// BuildMaterial follows the press and hover of an interactive glass's
-// element: the glass grows as it is pressed, and lights its rim as the
-// pointer enters it, within 150 ms, as AppKit's does.
-func (g Glass) BuildMaterial(e ui.Element) ui.Material {
+// AttachMaterial gives an interactive glass the state it animates for
+// el, and asks for the system's glass for a Native one: Element.Material
+// calls it.
+func (g Glass) AttachMaterial(el ui.Element) ui.Material {
+	if g.Native {
+		style := 0
+		if g.Style == Clear {
+			style = 1
+		}
+		el.NativeGlass(ui.NativeGlassSpec{Style: style, Tint: g.Tint})
+	}
 	if !g.Interactive {
 		return g
 	}
-	target := float32(0)
-	if e.Pressed() {
-		target = 1
-	}
-	hover := float32(0)
-	if e.Hovered() {
-		hover = 1
-	}
-	return pressed{g, e.Animate(pressKey{}, target, 150*time.Millisecond),
-		e.Animate(hoverKey{}, hover, 120*time.Millisecond)}
+	return &interactive{Glass: g}
 }
 
 // Style is the material of Glass.
@@ -98,48 +86,86 @@ const (
 	Clear
 )
 
-// NativeGlass asks for the system's glass, which ui places under the
-// surface, where it has Liquid Glass.
-func (g Glass) NativeGlass() (ui.NativeGlassSpec, bool) {
-	if !g.Native {
-		return ui.NativeGlassSpec{}, false
-	}
-	style := 0
-	if g.Style == Clear {
-		style = 1
-	}
-	return ui.NativeGlassSpec{Style: style, Tint: g.Tint}, true
-}
-
 // PaintMaterial paints the glass over box, rounded by radii.
 func (g Glass) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
-	if g.Native && p.NativeGlassSupported() && !p.Preferences().ReduceTransparency {
-		// The system's glass, under the surface, shows through this hole.
-		p.Hole(box, radii)
+	if g.Native && p.NativeGlassSupported() {
+		// The system's glass, under the surface, shows through the hole
+		// the element paints (Element.NativeGlass).
 		return
 	}
 	paint(p, box, radii, g)
+}
+
+// interactive is an interactive glass on its element: how far it has
+// grown, from 0 to 1, and how far the pointer hovers it, each going to
+// where the element's states put it within 150 and 120 ms, as AppKit's
+// does.
+type interactive struct {
+	Glass
+	grow, hover tween
 }
 
 // PaintMaterial paints the glass grown by how far it is pressed: as
 // macOS 27's, measured from NSGlassEffectView, by about 1.1 DIPs left and
 // right and 0.45 DIPs above and below, whatever its size. AppKit stretches
 // the content too, a pixel or so, which the children here are not.
-func (pressed) NativeGlass() (ui.NativeGlassSpec, bool) {
-	return ui.NativeGlassSpec{}, false
-}
-
-func (g pressed) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
-	dx, dy := 1.1*g.grow, 0.45*g.grow
+func (g *interactive) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
+	press, hover := float32(0), float32(0)
+	if p.Pressed() {
+		press = 1
+	}
+	if p.Hovered() {
+		hover = 1
+	}
+	now, jump := p.Now(), p.Preferences().ReduceMotion
+	grow := g.grow.at(press, 150*time.Millisecond, now, jump)
+	lit := g.hover.at(hover, 120*time.Millisecond, now, jump)
+	if g.grow.moving() || g.hover.moving() {
+		p.RepaintNext()
+	}
+	dx, dy := 1.1*grow, 0.45*grow
 	box = ui.Rect{X: box.X - dx, Y: box.Y - dy, W: box.W + 2*dx, H: box.H + 2*dy}
 	for i := range radii {
 		if radii[i] > 0 {
 			radii[i] += dy
 		}
 	}
-	g.Glass.hover = g.hover
-	paint(p, box, radii, g.Glass)
+	gl := g.Glass
+	gl.hover = lit
+	paint(p, box, radii, gl)
 }
+
+// tween is a value going to its target along ui.EaseOut, from where it
+// was as the target changed.
+type tween struct {
+	from, to, v float32
+	start       time.Time
+	set         bool
+}
+
+// at returns the value at now, going to target within d, or at once with
+// jump.
+func (t *tween) at(target float32, d time.Duration, now time.Time, jump bool) float32 {
+	if !t.set || jump {
+		t.from, t.to, t.v, t.start, t.set = target, target, target, now, true
+		return target
+	}
+	if target != t.to {
+		t.from, t.to, t.start = t.v, target, now
+	}
+	k := float32(1)
+	if d > 0 {
+		k = min(max(float32(now.Sub(t.start))/float32(d), 0), 1)
+	}
+	t.v = t.from + (t.to-t.from)*ui.EaseOut(k)
+	if k >= 1 {
+		t.from, t.v = t.to, t.to
+	}
+	return t.v
+}
+
+// moving reports whether the value is on its way.
+func (t *tween) moving() bool { return t.v != t.to }
 
 // String describes the glass, as the inspector shows it.
 func (g Glass) String() string {
@@ -223,7 +249,7 @@ func paintOpaque(p *ui.Painter, box ui.Rect, radii [4]float32, g Glass) {
 	}
 	p.FillRadii(box, radii, c)
 	if p.Preferences().HighContrast {
-		p.Stroke(box, t.Border, max(radii[0], radii[1], radii[2], radii[3]), 1)
+		p.Border(box, t.Border, 1, max(radii[0], radii[1], radii[2], radii[3]))
 	}
 }
 

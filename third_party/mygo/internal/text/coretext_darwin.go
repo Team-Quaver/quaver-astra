@@ -443,11 +443,12 @@ type coreText struct {
 	oblique map[*Font]*Font
 	// delegates size the inline objects of the text being laid out.
 	delegates delegates
-	// italic names an attribute that marks the runes of italic spans in a
-	// text that is not italic, owned, so that Core Text ends a run where
-	// italics start or stop even when both sides are in one font, as a
-	// CJK font without an italic face. Any value marks them; it is its
-	// own.
+	// italic names an attribute that marks the runes of spans whose
+	// italics are not the text's, italic spans in an upright text and
+	// upright ones in an italic text, owned, so that Core Text ends a run
+	// where italics start or stop even when both sides are in one font,
+	// as a CJK font without an italic face, which is slanted only where
+	// italic. Any value marks them; it is its own.
 	italic uintptr
 	// attrs are the attributes of strings in a font of primary, in each
 	// direction, without tracking or kerning, owned.
@@ -457,8 +458,8 @@ type coreText struct {
 	typesetters map[typesetterKey]*keptTypesetter
 	// textSeed seeds the hashes of their keys.
 	textSeed maphash.Seed
-	// numbers holds what fonts shape numbers into (shapeNumber).
-	numbers map[numberKey]*numberFont
+	// ascii holds what fonts shape short printable ASCII strings into (shapeASCII).
+	ascii map[numberKey]*asciiFont
 	// wrapFonts holds what wrapping keeps for fonts (wrapKept).
 	wrapFonts map[uintptr]*wrapFont
 	frame     uint64
@@ -524,7 +525,7 @@ func newCoreText() (*coreText, error) {
 		attrs:       map[attrsKey]uintptr{},
 		typesetters: map[typesetterKey]*keptTypesetter{},
 		textSeed:    maphash.MakeSeed(),
-		numbers:     map[numberKey]*numberFont{},
+		ascii:       map[numberKey]*asciiFont{},
 		wrapFonts:   map[uintptr]*wrapFont{},
 		tabStyles:   map[tabStyleKey]uintptr{},
 		registered:  map[string][]registeredFace{},
@@ -889,7 +890,7 @@ func (e *coreText) styleSpans(attributed uintptr, style Style, spans []Span, tex
 		if font := e.ctFont(s); font != 0 {
 			ct.attributedSet(styled, r, ct.fontAttributeName, font)
 		}
-		if s.Italic && !style.Italic {
+		if s.Italic != style.Italic {
 			ct.attributedSet(styled, r, e.italic, e.italic)
 		}
 		if s.LetterSpacing != style.LetterSpacing && ct.trackingName != 0 {
@@ -1060,7 +1061,7 @@ func (e *coreText) fontOf(font uintptr) *Font {
 }
 
 func (e *coreText) shape(text []rune, style Style, spans []Span, width float32, rtl, wholeWords bool) []shapedLine {
-	if lines := e.shapeNumber(text, style, spans, width, rtl); lines != nil {
+	if lines := e.shapeASCII(text, style, spans, width, rtl); lines != nil {
 		return lines
 	}
 	return e.shapeText(text, style, spans, width, rtl, wholeWords)
@@ -1587,8 +1588,8 @@ func (e *coreText) tabStyle(rtl bool, interval float32) uintptr {
 	return p
 }
 
-// line reads the runs of a line of a text that italic says is italic, or
-// whose runs styleSpans marked as such.
+// line reads the runs of a line of a text that italic says is italic,
+// but for the runs styleSpans marked as not the text's.
 func (e *coreText) line(line uintptr, index []int, n int, italic bool) shapedLine {
 	at := func(i int) int { return index[max(0, min(i, n))] }
 	r := ct.lineGetStringRange(line)
@@ -1599,7 +1600,7 @@ func (e *coreText) line(line uintptr, index []int, n int, italic bool) shapedLin
 		run := ct.arrayGetValueAtIndex(runs, i)
 		rr := ct.runGetStringRange(run)
 		attrs := ct.runGetAttributes(run)
-		f := e.runFont(ct.dictionaryGetValue(attrs, ct.fontAttributeName), italic || ct.dictionaryGetValue(attrs, e.italic) != 0)
+		f := e.runFont(ct.dictionaryGetValue(attrs, ct.fontAttributeName), italic != (ct.dictionaryGetValue(attrs, e.italic) != 0))
 		sr := shapedRun{font: f, start: at(rr.location), end: at(rr.location + rr.length)}
 		if count := ct.runGetGlyphCount(run); count > 0 {
 			e.runIDs = slices.Grow(e.runIDs[:0], count)[:count]
@@ -2136,7 +2137,7 @@ func (e *coreText) forgetPrimary() {
 	}
 	clear(e.attrs)
 	e.releaseShaping()
-	clear(e.numbers)
+	clear(e.ascii)
 	clear(e.wrapFonts)
 }
 
@@ -2156,7 +2157,7 @@ func (e *coreText) forgetFonts() {
 	clear(e.native)
 	clear(e.oblique)
 	clear(e.bands)
-	clear(e.numbers)
+	clear(e.ascii)
 	clear(e.wrapFonts)
 	e.dropScratch()
 }

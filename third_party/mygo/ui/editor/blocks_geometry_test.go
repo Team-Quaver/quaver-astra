@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -122,30 +123,6 @@ func TestBlocksTextWidth(t *testing.T) {
 	}
 }
 
-// Replacement byte offsets and block indices name different things, even
-// when elements of both kinds share the same overlay.
-func TestPlacedElementIdentities(t *testing.T) {
-	ct := newEditorTest(t, "", "head\nobject\ntail")
-	r := Replacement{Start: ct.st.Buffer.Offset(Pos{Line: 1}), End: ct.st.Buffer.Offset(Pos{Line: 2}), Content: func(c *ui.Context, e ui.Element, r Replacement) {
-		e.Children(func() { ui.Box(c).Fill() })
-	}}
-	ct.st.SetReplacements([]Replacement{r})
-	ct.st.SetBlocks([]Block{tall(0, false, 20, "First"), tall(2, true, 30, "Second")})
-	ct.settle()
-	ps := ct.st.ed.placed
-	if len(ps) != 3 {
-		t.Fatalf("placed %d elements, want 1 replacement and 2 blocks", len(ps))
-	}
-	if ps[0].block || ps[0].start != r.Start || ps[0].blockIndex != 0 {
-		t.Fatalf("the replacement lost its byte offset: %+v", ps[0])
-	}
-	for i, p := range ps[1:] {
-		if !p.block || p.blockIndex != i || p.start != 0 {
-			t.Fatalf("block %d overloads a text offset: %+v", i, p)
-		}
-	}
-}
-
 // IME anchors and painted stand-in carets share one full-height cell.
 // Blocks stay fixed horizontally while the source scrolls sideways.
 func TestBlocksStandInCaretGeometryAndShape(t *testing.T) {
@@ -235,9 +212,11 @@ func TestBlocksStandInOpaqueCaret(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				ct, rep := standing(t, 80)
 				ct.st.Theme, ct.st.NoActiveLine = redTheme, true
-				ct.st.Font, ct.st.LineNumbers, ct.st.CursorShape = ui.Font{Size: 24}, numbers, tc.shape
-				ct.st.SetBlocks([]Block{{Line: 1, Label: "Opaque", Content: func(c *ui.Context, e ui.Element, b Block) {
-					e.Children(func() { ui.Box(c).FillWidth().Height(80).Background(ui.RGB(0, 0, 0)) })
+				ct.st.Font, ct.st.LineNumbers, ct.st.CursorShape = Font{Size: 24}, numbers, tc.shape
+				ct.st.SetBlocks([]Block{{Line: 1, Label: "Opaque", Content: func(e ui.Element, b Block) {
+					e.Children(func() {
+						ui.Box().Style(style.Width(style.Fill), style.Height(80), style.Background(style.RGB(0, 0, 0)))
+					})
 				}}})
 				ct.st.Select(rep.Start, rep.Start)
 				ct.tt.SetFocused(tc.focused)

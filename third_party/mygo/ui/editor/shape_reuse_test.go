@@ -40,15 +40,15 @@ func TestAnEditShapesOnlyTheLinesItChanges(t *testing.T) {
 		lang string
 		text string
 		wrap bool
-		edit func(tt *ui.Tester)
+		edit func(tt *tester)
 	}{
-		{"typed", "", "|" + lines, false, func(tt *ui.Tester) { tt.Type("x") }},
-		{"far down", "", strings.Replace(numberedLines(5000, "of the text"), "line 2500 ", "line 2500 |", 1), false, func(tt *ui.Tester) { tt.Type("x") }},
-		{"new line", "", strings.Replace(lines, "line 1 of", "line 1 of|", 1), false, func(tt *ui.Tester) { tt.Key(0, ui.KeyEnter) }},
-		{"joined lines", "", strings.Replace(lines, "line 1", "|line 1", 1), false, func(tt *ui.Tester) { tt.Key(0, ui.KeyBackspace) }},
-		{"wrapped", "", "|" + numberedLines(30, strings.Repeat("a long line wrapped in rows ", 6)), true, func(tt *ui.Tester) { tt.Type("x") }},
-		{"highlighted", "go", "package p\n\nfunc f() {\n\t|" + strings.Repeat("x := g(1, \"s\") // a call\n\t", 50) + "\n}", false, func(tt *ui.Tester) { tt.Type("y") }},
-		{"composed", "", "|" + lines, false, func(tt *ui.Tester) { tt.Compose("に", 1) }},
+		{"typed", "", "|" + lines, false, func(tt *tester) { tt.Type("x") }},
+		{"far down", "", strings.Replace(numberedLines(5000, "of the text"), "line 2500 ", "line 2500 |", 1), false, func(tt *tester) { tt.Type("x") }},
+		{"new line", "", strings.Replace(lines, "line 1 of", "line 1 of|", 1), false, func(tt *tester) { tt.Key(0, ui.KeyEnter) }},
+		{"joined lines", "", strings.Replace(lines, "line 1", "|line 1", 1), false, func(tt *tester) { tt.Key(0, ui.KeyBackspace) }},
+		{"wrapped", "", "|" + numberedLines(30, strings.Repeat("a long line wrapped in rows ", 6)), true, func(tt *tester) { tt.Type("x") }},
+		{"highlighted", "go", "package p\n\nfunc f() {\n\t|" + strings.Repeat("x := g(1, \"s\") // a call\n\t", 50) + "\n}", false, func(tt *tester) { tt.Type("y") }},
+		{"composed", "", "|" + lines, false, func(tt *tester) { tt.Compose("に", 1) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			shaped := recordShapes(t)
@@ -125,7 +125,7 @@ func TestKeptShapesAreAsShapedAnew(t *testing.T) {
 		func() { ct.st.SetInlays([]Inlay{{Offset: ct.st.Buffer.Offset(Pos{Line: 8, Col: 3}), Text: ": int"}}) },
 		func() { ct.st.Fold(2) },
 		func() { ct.st.Unfold(2) },
-		func() { ct.st.SetLineStyles([]LineStyle{{Line: 6, Font: ui.Font{Size: 20}}}) },
+		func() { ct.st.SetLineStyles([]LineStyle{{Line: 6, Font: Font{Size: 20}}}) },
 		func() { ct.tt.Type("w") },
 		func() { ct.st.Font.Size = 15 },
 		func() { ct.st.Font.Features = "-liga" },

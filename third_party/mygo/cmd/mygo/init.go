@@ -177,9 +177,11 @@ func writeProject(dir, tmpl string, data templateData, local string, tool bool) 
 		return err
 	}
 	if local == "" {
-		get := []string{"get", "github.com/egoist/mygo@latest"}
+		// The version of this CLI rather than @latest, which skips betas,
+		// so the Go module matches the npm packages written above.
+		get := []string{"get", "github.com/egoist/mygo@v" + version}
 		if tool {
-			get = []string{"get", "-tool", cliTool + "@latest"}
+			get = []string{"get", "-tool", cliTool + "@v" + version}
 		}
 		if err := goCommand(dir, nil, get...).Run(); err != nil {
 			warnf("Could not fetch github.com/egoist/mygo: %v", err)

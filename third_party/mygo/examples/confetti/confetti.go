@@ -5,6 +5,8 @@ import (
 	"math/rand/v2"
 	"time"
 
+	layout "github.com/egoist/mygo/internal/text"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -30,7 +32,7 @@ type Options struct {
 	// width and height.
 	X, Y float64
 	// Colors and Shapes are chosen from at random for each piece.
-	Colors []ui.Color
+	Colors []s.Color
 	Shapes []Shape
 	// Scalar scales the pieces.
 	Scalar float64
@@ -62,13 +64,13 @@ var (
 	Heart  = Shape{kind: heart}
 )
 
-// Text is a piece of confetti showing s, as an emoji.
-func Text(s string) Shape { return Shape{kind: text, text: s} }
+// Text is a piece of confetti showing str, as an emoji.
+func Text(str string) Shape { return Shape{kind: text, text: str} }
 
 // defaultColors are canvas-confetti's.
-var defaultColors = []ui.Color{
-	ui.Hex("#26ccff"), ui.Hex("#a25afd"), ui.Hex("#ff5e7e"), ui.Hex("#88ff5a"),
-	ui.Hex("#fcff42"), ui.Hex("#ffa62d"), ui.Hex("#ff36ff"),
+var defaultColors = []s.Color{
+	s.Hex("#26ccff"), s.Hex("#a25afd"), s.Hex("#ff5e7e"), s.Hex("#88ff5a"),
+	s.Hex("#fcff42"), s.Hex("#ffa62d"), s.Hex("#ff36ff"),
 }
 
 // Defaults returns canvas-confetti's options: 50 squares and circles
@@ -96,37 +98,35 @@ const tick = time.Second / 60
 // burst is a burst of confetti in the air. canvas-confetti adds up three
 // motions for each piece: a burst that slows down as its speed decays, a
 // fall at a steady speed under gravity and drift, which fades it, and a
-// spin, seen in a tilted plane, which makes it tumble. Here each is a pose:
-// the fall, the same for every piece of a burst, moves the whole burst,
-// in which each piece bursts out, tilted, and spins.
+// spin, seen in a tilted plane, which makes it tumble. Here each piece is
+// where they put it at the burst's age, worked out as it is drawn.
 type burst struct {
-	id     uint64
-	x, y   float32 // where it starts, in window DIPs
-	life   time.Duration
-	fall   ui.Pose
-	ease   ui.Easing // of the pieces' burst
+	x, y  float32 // where it starts, in window DIPs
+	life  time.Duration
+	fallX float32 // how far it falls, in DIPs, over its life
+	fallY float32
+	ease  ui.Easing // of the pieces' burst
+	// pieces are its pieces, and born when it was thrown.
 	pieces []piece
-	// launched is when it headed for its poses, zero while it still shows
-	// where it starts.
-	launched time.Time
+	born   time.Time
 }
 
 // piece is a piece of confetti in a burst.
 type piece struct {
-	id    int // its place in the burst, which keys it
+	id    int // its place in the burst
 	w, h  float32
-	color ui.Color
+	color s.Color
 	shape Shape
-	// to is where the burst carries it, and spin how many degrees it turns
-	// in its plane, which tilt turns away from the viewer around an axis
-	// turned by turn degrees.
-	to         ui.Pose
+	// toX and toY are where the burst carries it, and spin how many
+	// degrees it turns in its plane, which tilt turns away from the viewer
+	// around an axis turned by turn degrees.
+	toX, toY   float32
 	spin       float32
 	tilt, turn float32
 }
 
-// newBurst makes a burst starting at (x, y) in window DIPs.
-func newBurst(o Options, x, y float32, id uint64) *burst {
+// newBurst makes a burst starting at (x, y) in window DIPs, thrown at now.
+func newBurst(o Options, x, y float32, now time.Time) *burst {
 	shapes, colors := o.Shapes, o.Colors
 	if len(shapes) == 0 {
 		shapes = []Shape{Square, Circle}
@@ -136,13 +136,14 @@ func newBurst(o Options, x, y float32, id uint64) *burst {
 	}
 	ticks := float64(max(o.Ticks, 1))
 	b := &burst{
-		id:     id,
 		x:      x,
 		y:      y,
 		life:   time.Duration(ticks) * tick,
-		fall:   ui.Pose{X: float32(o.Drift * ticks), Y: float32(3 * o.Gravity * ticks), Fade: 1},
+		fallX:  float32(o.Drift * ticks),
+		fallY:  float32(3 * o.Gravity * ticks),
 		ease:   decayEase(o.Decay, ticks),
 		pieces: make([]piece, o.Count),
+		born:   now,
 	}
 	// What the speed adds up to over the ticks, per DIP per tick of the
 	// starting speed.
@@ -159,20 +160,21 @@ func newBurst(o Options, x, y float32, id uint64) *burst {
 			id:    i,
 			color: colors[rand.IntN(len(colors))],
 			shape: shape,
-			to:    ui.Pose{X: float32(math.Cos(dir) * speed * reach), Y: float32(math.Sin(dir) * speed * reach)},
+			toX:   float32(math.Cos(dir) * speed * reach),
+			toY:   float32(math.Sin(dir) * speed * reach),
 		}
-		s := float32(o.Scalar)
+		sc := float32(o.Scalar)
 		switch shape.kind {
 		case square:
-			p.w, p.h = 10*s, 10*s*(0.5+0.4*rand.Float32())
+			p.w, p.h = 10*sc, 10*sc*(0.5+0.4*rand.Float32())
 		case circle:
-			p.w, p.h = 8*s, 8*s
+			p.w, p.h = 8*sc, 8*sc
 		case star:
-			p.w, p.h = 16*s, 16*s
+			p.w, p.h = 16*sc, 16*sc
 		case heart:
-			p.w, p.h = 14*s, 13*s
+			p.w, p.h = 14*sc, 13*sc
 		case text:
-			p.w, p.h = 12*s, 12*s
+			p.w, p.h = 12*sc, 12*sc
 		}
 		if !o.Flat {
 			p.tilt = 45 + 40*rand.Float32()
@@ -208,71 +210,79 @@ func decayEase(decay, ticks float64) ui.Easing {
 	}
 }
 
-// build builds the burst: a box that falls and fades, and in it a box for
-// each piece, tilted, which bursts out, with what it shows spinning in it,
-// or showing on it when it does not spin, as a circle. Every box costs
-// each frame that paints it, but the poses move them in frames that only
-// paint. A pose starts at the first one it gets, so a new burst shows
-// where it starts until a frame showed it there, and then heads off. (A
-// frame can build the view more than once, as after a click, and only the
-// last build is posed.)
-func (b *burst) build(c *ui.Context, now time.Time) {
-	group := ui.Box(c.Key(b.id)).Absolute().Left(b.x).Top(b.y).Size(1, 1).PassThrough()
-	if b.launched.IsZero() && group.Bounds().W > 0 {
-		b.launched = now
-	}
-	launched := !b.launched.IsZero()
-	if !launched {
-		c.AnimationFrame()
-	}
-	linear := ui.Animation{Duration: b.life, Ease: ui.Linear}
-	var fall ui.Pose
-	if launched {
-		fall = b.fall
-	}
-	group.AnimatePose(fall, linear).Children(func() {
-		for i := range b.pieces {
-			p := &b.pieces[i]
-			var to, spin ui.Pose
-			if launched {
-				to, spin = p.to, ui.Pose{Rotate: p.spin}
-			}
-			var e ui.Element
-			if p.spin == 0 {
-				e = p.shapeBox(c.Key(p.id))
-			} else {
-				e = ui.Box(c.Key(p.id))
-			}
-			e.Absolute().Left(-p.w/2).Top(-p.h/2).Size(p.w, p.h).PassThrough()
-			if p.tilt != 0 {
-				// The pose spins the piece in its plane, which this turns
-				// away: seen edge on as it spins, it tumbles. The burst
-				// moves it after.
-				e.Transform(ui.RotationX(p.tilt).Then(ui.Rotation(p.turn)))
-			}
-			e.AnimatePose(to, ui.Animation{Duration: b.life, Ease: b.ease})
-			if p.spin != 0 {
-				e.Children(func() {
-					p.shapeBox(c).Size(p.w, p.h).PassThrough().AnimatePose(spin, linear)
-				})
-			}
+// draw draws the burst's pieces at now. Each piece spins in its plane,
+// which its tilt turns away from the viewer (seen edge on as it spins,
+// it tumbles) around an axis turned by its turn, and goes where the burst
+// carries it and the fall moves the whole burst, fading.
+func (b *burst) draw(p *ui.Painter, now time.Time, shapes *shapeCache) {
+	t := min(max(float32(now.Sub(b.born))/float32(b.life), 0), 1)
+	fade := 1 - t
+	e := b.ease(t)
+	fx, fy := b.x+b.fallX*t, b.y+b.fallY*t
+	for i := range b.pieces {
+		pc := &b.pieces[i]
+		m := rotation(pc.spin * t)
+		if pc.tilt != 0 {
+			// Turned about its horizontal axis, without perspective: it
+			// only looks shorter.
+			m = m.Then(ui.Matrix{A: 1, D: cos(pc.tilt)}).Then(rotation(pc.turn))
 		}
-	})
+		m.X, m.Y = fx+pc.toX*e, fy+pc.toY*e
+		p.Transform(m, func() { pc.paint(p, fade, shapes) })
+	}
 }
 
-// shapeBox builds what the piece looks like.
-func (p *piece) shapeBox(c *ui.Context) ui.Element {
-	switch p.shape.kind {
+// rotation turns clockwise by degrees, in the window's coordinates.
+func rotation(degrees float32) ui.Matrix {
+	sn, cs := math.Sincos(float64(degrees) * math.Pi / 180)
+	return ui.Matrix{A: float32(cs), B: float32(sn), C: -float32(sn), D: float32(cs)}
+}
+
+func cos(degrees float32) float32 { return float32(math.Cos(float64(degrees) * math.Pi / 180)) }
+
+// paint paints what the piece looks like, around (0, 0), its color faded
+// by fade.
+func (pc *piece) paint(p *ui.Painter, fade float32, shapes *shapeCache) {
+	r := ui.Rect{X: -pc.w / 2, Y: -pc.h / 2, W: pc.w, H: pc.h}
+	c := pc.color
+	c.A = uint8(float32(c.A)*fade + 0.5)
+	switch pc.shape.kind {
 	case circle:
-		return ui.Box(c).Radius(p.w / 2).Background(p.color)
+		p.Fill(r, c, pc.w/2)
 	case star:
-		return ui.Box(c).Draw(func(pt *ui.Painter, r ui.Rect) { pt.FillPath(starPath(r), p.color) })
+		p.FillPath(starPath(r), c)
 	case heart:
-		return ui.Box(c).Draw(func(pt *ui.Painter, r ui.Rect) { pt.FillPath(heartPath(r), p.color) })
+		p.FillPath(heartPath(r), c)
 	case text:
-		return ui.Text(c, p.shape.text).FontSize(p.h).LineHeight(1).Center()
+		l := shapes.text(p, pc.shape.text, pc.h)
+		p.Text(l, -l.Width/2, -l.Height/2, s.RGBA(255, 255, 255, fade))
+	default:
+		p.Fill(r, c, 0)
 	}
-	return ui.Box(c).Background(p.color)
+}
+
+// shapeCache keeps the emoji shaped, by text and size: the pieces show
+// the same few.
+type shapeCache struct {
+	m map[shapeKey]*layout.Layout
+}
+
+type shapeKey struct {
+	s    string
+	size float32
+}
+
+func (c *shapeCache) text(p *ui.Painter, str string, size float32) *layout.Layout {
+	k := shapeKey{str, size}
+	if l := c.m[k]; l != nil {
+		return l
+	}
+	if c.m == nil {
+		c.m = map[shapeKey]*layout.Layout{}
+	}
+	l := p.ShapeText(str, s.Of(s.FontSize(size), s.LineHeight(1)), 0)
+	c.m[k] = l
+	return l
 }
 
 // starPath is a five-pointed star filling r.

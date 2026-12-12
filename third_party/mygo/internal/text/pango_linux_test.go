@@ -307,7 +307,7 @@ func TestLCDFilterRule(t *testing.T) {
 		var out []byte
 		for _, r := range e.shape([]rune("Illumination 测试"), Style{Family: "sans-serif", Size: 13}, nil, 0, false, false)[0].runs {
 			for _, g := range r.glyphs {
-				if b := e.draw(r.font, g.ID, 1, 0, true); b.pix != nil {
+				if b := e.draw(r.font, g.ID, 1, 0, true, true); b.pix != nil {
 					if !b.subpixel {
 						t.Fatal("glyph not drawn with subpixel antialiasing")
 					}

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -76,188 +77,159 @@ func collectionsFileIcon(name string) *ui.SVG {
 	return iconFile
 }
 
-// collectionsMove moves the items at rows, in order, before the item at
-// to, as a Reorder asks.
-func collectionsMove[T any](items []T, rows []int, to int) []T {
-	moved := make([]T, 0, len(rows))
-	rest := make([]T, 0, len(items))
-	before := 0
-	for i, it := range items {
-		if slices.Contains(rows, i) {
-			moved = append(moved, it)
-			if i < to {
-				before++
-			}
-			continue
-		}
-		rest = append(rest, it)
-	}
-	at := to - before
-	return slices.Concat(rest[:at], moved, rest[at:])
-}
+var (
+	listBoxStyle = s.Of(framed, s.Height(196))
+	fileRow      = s.Of(s.Direction(s.Horizontal), s.Gap(8), s.Align(s.Center), s.Grow(1))
+	fileSize     = s.Of(s.FontSize(12), s.Opacity(0.7))
+	bar          = s.Of(s.Direction(s.Horizontal), s.Gap(12), s.Align(s.Center), s.AlignSelf(s.Stretch))
+)
 
 func init() {
 	// List: files to choose several of, by their IDs, and delete.
-	files := collectionsFiles()
-	var (
-		chosen ui.Selection[int]
-		state  ui.ListState
-		row    = 2
-		opened string
-	)
-	chosen.Add(files[row].id)
-	demo("list", func(c *ui.Context) {
-		t := c.Theme()
-		state.Key = func(i int) any { return files[i].id }
-		state.Label = func(i int) string { return files[i].name }
-		state.Selected = &row
-		state.Selection = &chosen
-		list := ui.List(c, &state, len(files), func(i int) {
-			f := files[i]
-			ui.Row(c).Gap(8).Padding(6, 10).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, collectionsFileIcon(f.name)).Size(16, 16)
-				ui.Text(c, f.name).SingleLine().Grow(1)
-				muted := t.TextMuted
-				if chosen.Has(f.id) && state.Emphasized(c) {
-					muted = t.AccentText.Alpha(0.75)
-				}
-				ui.Text(c, collectionsSize(f.size)).FontSize(12).TextColor(muted)
+	demo("list", func() {
+		files := ui.NewSignalFunc(collectionsFiles(), nil)
+		chosen := ui.NewSet(files.Peek()[2].id)
+		row := ui.NewSignal(files.Peek()[2].id)
+		opened := ui.NewSignal("")
+		ui.List(files, func(f *collectionsFile) int { return f.id }, func(f *collectionsFile, r ui.ListRow) {
+			ui.Row().Style(fileRow).Children(func() {
+				ui.Icon(collectionsFileIcon(f.name)).Style(icon16)
+				ui.Text(f.name).Style(noWrap, grow)
+				ui.Text(collectionsSize(f.size)).Style(fileSize)
 			})
-		}).AlignSelf(ui.Stretch).Height(196).Padding(4).Border(1, t.Border).Radius(8).Children(func() {
-			if len(files) == 0 {
-				ui.Text(c, "No files").TextColor(t.TextMuted).Padding(12)
-			}
-		})
-		if list.Submitted() && row >= 0 && row < len(files) {
-			opened = files[row].name
-		}
-		ui.Row(c).Gap(12).AlignItems(ui.Center).AlignSelf(ui.Stretch).Children(func() {
-			text := fmt.Sprintf("%d files, %d chosen: Shift-click or Cmd-click to choose several", len(files), chosen.Len())
-			if opened != "" {
-				text = "Opened " + opened
-			}
-			status(c, text)
-			ui.Spacer(c)
-			if ui.Button(c, "Restore").Disabled(len(files) == len(collectionsFiles())).Clicked() {
-				files, opened = collectionsFiles(), ""
+		}).RowStyle(s.Padding(6, 10)).Select(row).SelectMany(chosen).RowLabel(func(f *collectionsFile) string { return f.name }).
+			OnActivate(func(f *collectionsFile) { opened.Set(f.name) }).Label("Files").Style(listBoxStyle)
+		ui.Row().Style(bar).Children(func() {
+			status(func() string {
+				if o := opened.Get(); o != "" {
+					return "Opened " + o
+				}
+				if len(files.Get()) == 0 {
+					return "No files"
+				}
+				return fmt.Sprintf("%d files, %d chosen: Shift-click or Cmd-click to choose several", len(files.Get()), chosen.Len())
+			})
+			ui.Spacer()
+			ui.Button("Restore").Disabled(func() bool { return len(files.Get()) == len(collectionsFiles()) }).OnClick(func() {
+				files.Set(collectionsFiles())
+				opened.Set("")
 				chosen.Clear()
-				row = -1
-			}
-			if ui.Button(c, fmt.Sprintf("Delete %d", chosen.Len())).Disabled(chosen.Len() == 0).Clicked() {
-				files = slices.DeleteFunc(files, func(f *collectionsFile) bool { return chosen.Has(f.id) })
+			})
+			ui.Button(func() string { return fmt.Sprintf("Delete %d", chosen.Len()) }).
+				Disabled(func() bool { return chosen.Len() == 0 }).OnClick(func() {
+				files.Set(slices.DeleteFunc(slices.Clone(files.Peek()), func(f *collectionsFile) bool { return chosen.PeekHas(f.id) }))
 				chosen.Clear()
-				row, opened = -1, ""
-			}
+				opened.Set("")
+			})
 		})
 	})
 }
 
 func init() {
-	// Table: files sorted by a column, chosen, opened and renamed in place.
-	files := collectionsFiles()
-	var (
-		state  ui.ListState
-		chosen ui.Selection[int]
-		sort   = ui.SortOrder{Column: "Name"}
-		row    = 2 // Budget 2026.xlsx, by name
-		opened string
-	)
-	chosen.Add(1)
+	// Table: files sorted by a column, chosen and opened.
 	cols := []ui.TableColumn{
 		{Title: "Name", Sortable: true, MinWidth: 140},
 		{Title: "Kind", Width: 140, Sortable: true},
-		{Title: "Size", Width: 90, Align: ui.End, Sortable: true},
+		{Title: "Size", Width: 90, Align: s.End, Sortable: true},
 	}
-	demo("table", func(c *ui.Context) {
-		sorted := slices.Clone(files)
-		slices.SortStableFunc(sorted, func(a, b *collectionsFile) int {
-			var r int
-			switch sort.Column {
-			case "Kind":
-				r = cmp.Compare(a.kind, b.kind)
-			case "Size":
-				r = cmp.Compare(a.size, b.size)
-			}
-			if r == 0 {
-				r = cmp.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
-			}
-			if sort.Descending {
-				r = -r
-			}
-			return r
-		})
-		state.Key = func(i int) any { return sorted[i].id }
-		state.Label = func(i int) string { return sorted[i].name }
-		state.Selected = &row
-		state.Selection = &chosen
-		state.Sort = &sort
-		table := ui.Table(c, &state, cols, len(sorted), func(r, col int) {
-			f := sorted[r]
+	demo("table", func() {
+		files := collectionsFiles()
+		// The names, renamed in place: F2, or Return on macOS.
+		names := map[int]*ui.Signal[string]{}
+		for _, f := range files {
+			names[f.id] = ui.NewSignal(f.name)
+		}
+		order := ui.NewSignal(ui.SortOrder{Column: "Name"})
+		row := ui.NewSignal(1) // Budget 2026.xlsx
+		chosen := ui.NewSet(1)
+		opened := ui.NewSignal("")
+		sorted := ui.NewMemoFunc(func() []*collectionsFile {
+			sort := order.Get()
+			s := slices.Clone(files)
+			slices.SortStableFunc(s, func(a, b *collectionsFile) int {
+				var r int
+				switch sort.Column {
+				case "Kind":
+					r = cmp.Compare(a.kind, b.kind)
+				case "Size":
+					r = cmp.Compare(a.size, b.size)
+				}
+				if r == 0 {
+					r = cmp.Compare(strings.ToLower(names[a.id].Peek()), strings.ToLower(names[b.id].Peek()))
+				}
+				if sort.Descending {
+					r = -r
+				}
+				return r
+			})
+			return s
+		}, nil)
+		ui.Table(sorted, func(f *collectionsFile) int { return f.id }, cols, func(f *collectionsFile, col int) {
 			switch col {
 			case 0:
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, collectionsFileIcon(f.name)).Size(16, 16)
-					ui.EditableText(c, &f.name)
+				ui.Row().Style(row8).Children(func() {
+					ui.Icon(collectionsFileIcon(f.name)).Style(icon16)
+					ui.EditableText(names[f.id]).Style(noWrap)
 				})
 			case 1:
-				ui.Text(c, f.kind).SingleLine()
+				ui.Text(f.kind).Style(noWrap)
 			case 2:
-				ui.Text(c, collectionsSize(f.size))
+				ui.Text(collectionsSize(f.size))
 			}
-		}).AlignSelf(ui.Stretch).Height(236).Border(1, c.Theme().Border).Radius(8).Clip()
-		if table.Submitted() && row >= 0 {
-			opened = sorted[row].name
-		}
-		text := fmt.Sprintf("%d chosen. Click a header to sort; double-click a row to open it", chosen.Len())
-		if opened != "" {
-			text = "Opened " + opened
-		}
-		status(c, text)
-	})
-}
-
-func init() {
-	// Tree: a project's files, a folder opening with a click on its arrow.
-	open := map[string]bool{"mygo": true, "mygo/ui": true}
-	chosen := "mygo/ui/button.go"
-	demo("tree", func(c *ui.Context) {
-		var item func(p string, kids ...string)
-		item = func(p string, kids ...string) {
-			var o *bool
-			var children func()
-			if kids != nil {
-				v := open[p]
-				o = &v
-				defer func() { open[p] = v }()
-				children = func() {
-					for _, k := range kids {
-						switch k {
-						case "ui":
-							item(p+"/ui", "button.go", "list.go", "table.go")
-						case "docs":
-							item(p+"/docs", "README.md", "architecture.md")
-						default:
-							item(p + "/" + k)
-						}
-					}
-				}
+		}).Sort(order).Select(row).SelectMany(chosen).RowLabel(func(f *collectionsFile) string { return names[f.id].Peek() }).
+			OnActivate(func(f *collectionsFile) { opened.Set(names[f.id].Peek()) }).Label("Files").Style(framed, s.Height(236))
+		status(func() string {
+			if o := opened.Get(); o != "" {
+				return "Opened " + o
 			}
-			if ui.TreeItem(c, path.Base(p), o, children).Selected(chosen == p).Clicked() {
-				chosen = p
-			}
-		}
-		ui.Scroll(c).AlignSelf(ui.Stretch).Height(206).Padding(6).Border(1, c.Theme().Border).Radius(8).Children(func() {
-			ui.Tree(c, func() {
-				item("mygo", "ui", "docs", "app.go", "window.go", "go.mod")
-			})
+			return fmt.Sprintf("%d chosen. Click a header to sort; double-click a row to open it", chosen.Len())
 		})
-		status(c, "Chose "+chosen)
 	})
 }
 
+var row8 = s.Of(s.Direction(s.Horizontal), s.Gap(8), s.Align(s.Center))
+
+// collectionsNode is a file or a folder of the trees' demos.
+type collectionsNode struct {
+	path string
+	kids []*collectionsNode
+}
+
+// collectionsProject is the tree of a project's files.
+// collectionsTree makes the nodes of root from children, the paths
+// inside each folder.
+func collectionsTree(root string, children map[string][]string) []*collectionsNode {
+	var node func(p string) *collectionsNode
+	node = func(p string) *collectionsNode {
+		n := &collectionsNode{path: p}
+		for _, k := range children[p] {
+			n.kids = append(n.kids, node(k))
+		}
+		return n
+	}
+	return []*collectionsNode{node(root)}
+}
+
 func init() {
-	// Outline: the same tree, built only as rows show, alone or in a
-	// table's columns.
+	nodeKey := func(n *collectionsNode) string { return n.path }
+	nodeKids := func(n *collectionsNode) []*collectionsNode { return n.kids }
+	nodeName := func(n *collectionsNode) string { return path.Base(n.path) }
+
+	// Tree: a project's files, a folder opening with a click on its arrow.
+	demo("tree", func() {
+		chosen := ui.NewSignal("mygo/ui/button.go")
+		ui.Tree(collectionsTree("mygo", map[string][]string{
+			"mygo":      {"mygo/ui", "mygo/docs", "mygo/app.go", "mygo/window.go", "mygo/go.mod"},
+			"mygo/ui":   {"mygo/ui/button.go", "mygo/ui/list.go", "mygo/ui/table.go"},
+			"mygo/docs": {"mygo/docs/README.md", "mygo/docs/architecture.md"},
+		}), nodeKey, nodeKids, func(n *collectionsNode, r ui.TreeRow) {
+			ui.Text(nodeName(n)).Style(noWrap)
+		}).Select(chosen).Expanded(ui.NewSet("mygo", "mygo/ui")).RowLabel(nodeName).Label("Files").
+			RowStyle(s.Padding(6, 8)).Style(framed, s.Height(206), s.Padding(6))
+		status(func() string { return "Chose " + chosen.Get() })
+	})
+
+	// Outline: the same tree, deeper, alone or in a table's columns.
 	children := map[string][]string{
 		"mygo":                  {"mygo/ui", "mygo/docs", "mygo/examples", "mygo/app.go", "mygo/window.go", "mygo/go.mod"},
 		"mygo/ui":               {"mygo/ui/button.go", "mygo/ui/list.go", "mygo/ui/outline.go", "mygo/ui/table.go"},
@@ -266,7 +238,6 @@ func init() {
 		"mygo/examples/todo":    {"mygo/examples/todo/main.go"},
 		"mygo/examples/gallery": {"mygo/examples/gallery/main.go"},
 	}
-	kids := func(p string) []string { return children[p] }
 	kind := func(p string) string {
 		switch {
 		case children[p] != nil:
@@ -288,67 +259,52 @@ func init() {
 		}
 		return collectionsSize(n%60_000 + 800)
 	}
-	var (
-		view      int
-		plain     ui.OutlineState[string]
-		columns   ui.OutlineState[string]
-		plainRow  = 1
-		columnRow = 1
-	)
-	plain.Open.Add("mygo")
-	plain.Open.Add("mygo/ui")
-	columns.Open.Add("mygo")
-	columns.Open.Add("mygo/ui")
-	cols := []ui.TableColumn{{Title: "Name"}, {Title: "Kind", Width: 120}, {Title: "Size", Width: 90, Align: ui.End}}
-	demo("outline", func(c *ui.Context) {
-		t := c.Theme()
-		ui.Segmented(c, &view, "Outline", "In columns")
-		roots := []string{"mygo"}
-		s := &plain
-		if view == 0 {
-			plain.List.Selected = &plainRow
-			ui.Outline(c, &plain, roots, kids, func(p string) {
-				ic := iconFile
-				if children[p] != nil {
-					ic = iconFolder
-				}
-				ui.Icon(c, ic).Size(16, 16)
-				ui.Text(c, path.Base(p)).SingleLine()
-			}).AlignSelf(ui.Stretch).Height(206).Padding(4).Border(1, t.Border).Radius(8)
-		} else {
-			s = &columns
-			columns.List.Selected = &columnRow
-			ui.OutlineTable(c, &columns, cols, roots, kids, func(p string, col int) {
+	name := func(n *collectionsNode) {
+		ic := iconFile
+		if n.kids != nil {
+			ic = iconFolder
+		}
+		ui.Icon(ic).Style(icon16)
+		ui.Text(nodeName(n)).Style(noWrap)
+	}
+	cols := []ui.TableColumn{{Title: "Name"}, {Title: "Kind", Width: 120}, {Title: "Size", Width: 90, Align: s.End}}
+	demo("outline", func() {
+		view := ui.NewSignal(0)
+		plain, columns := ui.NewSignal("mygo/ui"), ui.NewSignal("mygo/ui")
+		ui.Segmented(view, "Outline", "In columns").Label("View")
+		ui.Show(func() bool { return view.Get() == 0 }, func() {
+			ui.Tree(collectionsTree("mygo", children), nodeKey, nodeKids, func(n *collectionsNode, r ui.TreeRow) { name(n) }).
+				Select(plain).Expanded(ui.NewSet("mygo", "mygo/ui")).RowLabel(nodeName).Label("Outline").
+				Style(framed, s.Height(206))
+		}, func() {
+			ui.OutlineTable(collectionsTree("mygo", children), nodeKey, nodeKids, cols, func(n *collectionsNode, col int) {
 				switch col {
 				case 0:
-					ic := iconFile
-					if children[p] != nil {
-						ic = iconFolder
-					}
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, ic).Size(16, 16)
-						ui.Text(c, path.Base(p)).SingleLine()
-					})
+					name(n)
 				case 1:
-					ui.Text(c, kind(p)).SingleLine()
+					ui.Text(kind(n.path)).Style(noWrap)
 				case 2:
-					ui.Text(c, size(p))
+					ui.Text(size(n.path))
 				}
-			}).AlignSelf(ui.Stretch).Height(206).Border(1, t.Border).Radius(8).Clip()
-		}
-		text := "Right and Left open and close the item chosen"
-		if r := *s.List.Selected; r >= 0 && r < s.Rows() {
-			text = "Chose " + s.Item(r) + ". " + text
-		}
-		status(c, text)
+			}).Select(columns).Expanded(ui.NewSet("mygo", "mygo/ui")).RowLabel(nodeName).Label("Outline").
+				Style(framed, s.Height(206))
+		})
+		status(func() string {
+			chosen := plain.Get()
+			if view.Get() == 1 {
+				chosen = columns.Get()
+			}
+			return "Chose " + chosen + ". Right and Left open and close the item chosen"
+		})
 	})
+
 }
 
 func init() {
-	// Grid view: photos in as many columns as fit, chosen and dragged.
+	// Grid view: photos in as many columns as fit, chosen.
 	type photo struct {
 		name     string
-		from, to ui.Color
+		from, to s.Color
 	}
 	names := []string{
 		"Beach", "Canyon", "Desert", "Forest", "Glacier", "Harbor", "Island", "Lagoon",
@@ -365,33 +321,45 @@ func init() {
 	}
 	photos := make([]photo, len(names))
 	for i, n := range names {
-		photos[i] = photo{n + ".jpg", ui.Hex(palette[i][0]), ui.Hex(palette[i][1])}
+		photos[i] = photo{n + ".jpg", s.Hex(palette[i][0]), s.Hex(palette[i][1])}
 	}
-	var (
-		state  ui.GridState
-		chosen ui.Selection[string]
-		item   = 3
-		opened string
-	)
-	chosen.Add(photos[item].name)
-	demo("grid-view", func(c *ui.Context) {
-		state.Key = func(i int) any { return photos[i].name }
-		state.Label = func(i int) string { return photos[i].name }
-		state.Selected = &item
-		state.Selection = &chosen
-		state.Reorder = func(items []int, to int) { photos = collectionsMove(photos, items, to) }
-		grid := ui.GridView(c, &state, len(photos), 110, 104, func(i int) {
-			p := photos[i]
-			ui.Box(c).Grow(1).Margin(6, 6, 2).Radius(6).Gradient(p.from, p.to, 135)
-			ui.Text(c, p.name).SingleLine().FontSize(12).AlignSelf(ui.Center).Padding(0, 6, 4)
-		}).AlignSelf(ui.Stretch).Height(236).Gap(4).Padding(4).Border(1, c.Theme().Border).Radius(8)
-		if grid.Submitted() && item >= 0 {
-			opened = photos[item].name
-		}
-		text := fmt.Sprintf("%d of %d chosen. The arrows move in both directions; drag photos to reorder them", chosen.Len(), len(photos))
-		if opened != "" {
-			text = "Opened " + opened
-		}
-		status(c, text)
+	demo("grid-view", func() {
+		chosen := ui.NewSet(photos[3].name)
+		item := ui.NewSignal(photos[3].name)
+		opened := ui.NewSignal("")
+		shown := ui.NewSignalFunc(slices.Clone(photos), nil)
+		ui.GridView(shown, func(p photo) string { return p.name }, func(p photo, _ ui.ListRow) {
+			// The photo, a gradient of its colors.
+			ui.Box().Style(photoStyle).Draw(func(pt *ui.Painter, r ui.Rect) {
+				var path ui.Path
+				roundRect(&path, ui.Rect{X: r.X + 6, Y: r.Y + 6, W: r.W - 12, H: r.H - 8}, 6)
+				pt.FillPathGradient(&path, ui.LinearGradient{From: p.from, To: p.to, Angle: 135})
+			})
+			ui.Text(p.name).Style(photoName)
+		}).CellSize(110, 104).Select(item).SelectMany(chosen).ItemLabel(func(p photo) string { return p.name }).
+			OnActivate(func(p photo) { opened.Set(p.name) }).
+			Reorder(func(items []int, to int) { shown.Set(ui.MoveItems(shown.Peek(), items, to)) }).Label("Photos").
+			Style(framed, s.Height(236), s.Padding(4))
+		status(func() string {
+			if o := opened.Get(); o != "" {
+				return "Opened " + o
+			}
+			return fmt.Sprintf("%d of %d chosen. The arrows move in both directions; drag photos to reorder them", chosen.Len(), len(photos))
+		})
 	})
+}
+
+var (
+	photoStyle = s.Of(s.Grow(1), s.AlignSelf(s.Stretch))
+	photoName  = s.Of(s.NoWrap(true), s.FontSize(12), s.AlignSelf(s.Center), s.Padding(0, 6, 4))
+)
+
+// roundRect adds r with its corners rounded by radius to p.
+func roundRect(p *ui.Path, r ui.Rect, radius float32) {
+	const k = 1 - 0.5522847498
+	x, y, w, h := r.X, r.Y, r.W, r.H
+	p.MoveTo(x+radius, y).LineTo(x+w-radius, y).CubeTo(x+w-radius*k, y, x+w, y+radius*k, x+w, y+radius).
+		LineTo(x+w, y+h-radius).CubeTo(x+w, y+h-radius*k, x+w-radius*k, y+h, x+w-radius, y+h).
+		LineTo(x+radius, y+h).CubeTo(x+radius*k, y+h, x, y+h-radius*k, x, y+h-radius).
+		LineTo(x, y+radius).CubeTo(x, y+radius*k, x+radius*k, y, x+radius, y).Close()
 }

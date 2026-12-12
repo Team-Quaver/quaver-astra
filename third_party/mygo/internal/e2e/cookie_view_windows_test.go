@@ -47,7 +47,7 @@ func cookieViewApp() {
 	report := func(format string, args ...any) { fmt.Printf("cookie view: "+format+"\n", args...) }
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{Title: "Cookie view", Width: 200, Height: 100,
-			Content: ui.View(func(c *ui.Context) { ui.Text(c, "Native UI") })})
+			Content: ui.View(func() { ui.Text("Native UI") })})
 		go func() {
 			defer mygo.App.Quit()
 			if _, err := mygo.Cookies.List(mygo.CookieFilter{URL: "https://example.com/"}); err != nil {

@@ -2,6 +2,7 @@ package markdown
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -37,7 +38,6 @@ func TestHTML(t *testing.T) {
 		{"[bad](javascript:alert(1))", "<p>bad)</p>"},
 		{"[rel](/path)", "<p>rel</p>"},
 		{"![logo](https://example.com/logo.png)", `<p><img src="https://example.com/logo.png" alt="logo"></p>`},
-		{"![bad](javascript:alert(1))", `<p>bad)</p>`},
 		{"<https://example.com> <b>hi</b>", `<p><a href="https://example.com">https://example.com</a> &lt;b&gt;hi&lt;/b&gt;</p>`},
 		{"See https://example.com/x_(y). Or (https://example.com).", `<p>See <a href="https://example.com/x_(y)">https://example.com/x_(y)</a>. Or (<a href="https://example.com">https://example.com</a>).</p>`},
 		{"<script>alert(1)</script>", "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>"},
@@ -51,6 +51,19 @@ func TestHTML(t *testing.T) {
 		if got := HTML(Parse(tc.in)); got != tc.want {
 			t.Errorf("HTML(Parse(%q))\n got %s\nwant %s", tc.in, got, tc.want)
 		}
+	}
+}
+
+// Links nest the same way quotes do, and nested brackets rescan:
+// 5000-deep link nesting and bracket floods flatten and bail
+// instead of recursing and rescanning per level.
+func TestDeepInlineNesting(t *testing.T) {
+	nested := strings.Repeat("[", 5000) + "x" + strings.Repeat("](mailto:a)", 5000)
+	if n := strings.Count(HTML(Parse(nested)), "<a "); n > 32 {
+		t.Errorf("%d nested links kept, want at most 32", n)
+	}
+	if got := HTML(Parse(strings.Repeat("[", 5000) + "x")); !strings.Contains(got, strings.Repeat("[", 100)) {
+		t.Errorf("bracket flood lost its text: %.40q", got)
 	}
 }
 

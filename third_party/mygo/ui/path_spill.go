@@ -31,46 +31,53 @@ import (
 // nearest sRGB ones there, as the CPU renderer draws them.
 //
 // A path spills where the atlas, at its largest, has no room for a mask of
-// it: in the frame's last paint (engine.makeRoom), which no paint makes
+// it: in the frame's last paint (pathState.lastRoom), which no paint makes
 // room for again, and in the paints after one that spilled
 // (pathCrowdedPaints), without asking for room the frame would paint
 // again for (System.TryMask). The fast path, a mask in the atlas drawn by
 // the GPU, is unchanged for the paths that fit; the first spill is
-// logged once, and so is a path that still cannot draw (pathLost).
+// logged once, and so is a path that still cannot draw (pathState.lost).
+//
+// What paints into a layer paints anew in every frame the window paints
+// (node.fleeting), rather than copy what it painted: the layer it drew
+// into is reused by a later paint.
 
 // pathSpills is the engine's layers of spilled paths, and when paths
 // spill.
 type pathSpills struct {
 	layers []*pathSpill
-	// epoch counts the paints of the window, whole or in parts, and run
-	// changes within one where a layer must end, as a part of it starts
-	// or ends (Painter.draw).
-	epoch, run uint64
-	// last tells that the paint is the frame's last (engine.makeRoom), and
-	// until is the last paint (engine.paints) in which masks spill at
+	// epoch counts the paints of the window, each try of a frame's.
+	epoch uint64
+	// last tells that the paint is the frame's last (pathState.lastRoom),
+	// and until is the last paint (engine.paints) in which masks spill at
 	// once, without asking for room.
 	last  bool
 	until uint64
-	// opened counts the layers opened in the window's scene, and inParts
-	// those its parts painted again by themselves opened (paintPart),
-	// which the rest of the scene must open none beside.
-	opened, inParts uint64
-	// logged and lost tell that spilling and a path not drawn were
-	// logged.
-	logged, lost bool
+	// yield is the last paint in which paths larger than a tile spill at
+	// once, without trying the atlas, which glyphs found no room in
+	// (pathState.lastRoom).
+	yield uint64
+	// drawn counts the paths drawn into layers, by which a node tells
+	// that it spilled (node.fleeting).
+	drawn uint64
+	// logged tells that spilling was logged.
+	logged bool
 }
 
 // pathSpill is a layer of spilled paths in a scene.
 type pathSpill struct {
 	// s is the scene it is in, op the index of its OpImage in s.Ops, or -1
 	// until the path that opened it adds it, and img the bitmap it shows.
-	s   *scene.Scene
-	op  int
-	img *scene.Image
-	// epoch and run are those it was opened in, and open tells that the
-	// paint has not finished it (finishSpills).
-	epoch, run uint64
-	open       bool
+	// window tells that s is one of the window's two scenes, which every
+	// paint paints anew.
+	s      *scene.Scene
+	op     int
+	img    *scene.Image
+	window bool
+	// epoch is the paint it was opened in, and open tells that the paint
+	// has not finished it (finishSpills).
+	epoch uint64
+	open  bool
 	// dst is what it drew, the scene's size, with draw, and mini the masks
 	// yet to draw into it, of atlas, within pend; dirty is what of dst it
 	// drew into.
@@ -105,24 +112,24 @@ const spillAtlas = 1024
 // frame's last paint, and, with the atlas at its largest, which room
 // made would not grow, in the paints after one that spilled.
 func (p *Painter) spills() (spill, quiet bool) {
-	sp := &p.rt.paths.spill
-	if a := p.rt.text.MaskAtlas; a.W < scene.MaxAtlasSize || a.H < scene.MaxAtlasSize {
+	sp := &p.e.paths.spill
+	if a := p.e.text.MaskAtlas; a.W < scene.MaxAtlasSize || a.H < scene.MaxAtlasSize {
 		return sp.last, false
 	}
-	quiet = sp.until >= p.rt.paints
+	quiet = sp.until >= p.e.paints
 	return quiet || sp.last, quiet
 }
 
 // spillOnTop returns the layer of spilled paths the painter's scene draws
 // last, after all else, if any: the path drawn next goes into it.
 func (p *Painter) spillOnTop() *pathSpill {
-	sp := &p.rt.paths.spill
+	sp := &p.e.paths.spill
 	n := len(p.s.Ops)
 	if len(sp.layers) == 0 || n == 0 || p.s.Ops[n-1].Kind != scene.OpImage {
 		return nil
 	}
 	for _, l := range sp.layers {
-		if l.open && l.s == p.s && l.run == sp.run && l.op == n-1 && p.s.Ops[n-1].Image == l.img {
+		if l.open && l.s == p.s && l.op == n-1 && p.s.Ops[n-1].Image == l.img {
 			return l
 		}
 	}
@@ -132,7 +139,7 @@ func (p *Painter) spillOnTop() *pathSpill {
 // spillAll has the path being drawn draw into a layer of spilled paths
 // whole, opening one, and reports whether it can.
 func (p *Painter) spillAll() bool {
-	cur := &p.rt.paths.cur
+	cur := &p.e.paths.cur
 	if cur.layer == nil {
 		if cur.layer = p.openSpill(); cur.layer == nil {
 			return false
@@ -146,8 +153,8 @@ func (p *Painter) spillAll() bool {
 // the path being drawn adds once drawn (endSpill), or returns nil for a
 // scene of no pixels.
 func (p *Painter) openSpill() *pathSpill {
-	rt := p.rt
-	sp := &rt.paths.spill
+	e := p.e
+	sp := &e.paths.spill
 	s := p.s
 	if s.Width <= 0 || s.Height <= 0 {
 		return nil
@@ -155,10 +162,10 @@ func (p *Painter) openSpill() *pathSpill {
 	var l *pathSpill
 	for _, c := range sp.layers {
 		// A layer of an earlier paint of the window is free: the window's
-		// scene was painted anew, or in parts, which the rest of the scene
-		// opened no layer beside (engine.paint). One of a canvas or an
-		// effect's layer is, once that was drawn anew without it.
-		if c.epoch != sp.epoch && (c.s == &rt.scene || !c.shown()) {
+		// scene was painted anew, and what painted into a layer painted
+		// anew too (node.fleeting). One of a canvas or an effect's layer
+		// is, once that was drawn anew without it.
+		if c.epoch != sp.epoch && (c.window || !c.shown()) {
 			l = c
 			break
 		}
@@ -168,19 +175,14 @@ func (p *Painter) openSpill() *pathSpill {
 		sp.layers = append(sp.layers, l)
 	}
 	l.reset(s)
-	l.op, l.epoch, l.run, l.open = -1, sp.epoch, sp.run, true
-	if s == &rt.scene {
-		sp.opened++
-	}
+	l.op, l.epoch, l.open, l.window = -1, sp.epoch, true, s == e.cur
 	if sp.last {
-		sp.until = rt.paints + pathCrowdedPaints
+		sp.until = e.paints + pathCrowdedPaints
 	}
 	if !sp.logged {
 		sp.logged = true
-		msg := "mygo: drawing paths on the CPU: the mask atlas has no room for their masks, as for many large paths that change every frame; " +
-			"opaque StrokePolyline lines draw without masks on a GPU"
-		log.Print(msg)
-		rt.warn(msg)
+		log.Print("mygo: drawing paths on the CPU: the mask atlas has no room for their masks, as for many large paths that change every frame; " +
+			"opaque StrokePolyline lines draw without masks on a GPU")
 	}
 	return l
 }
@@ -211,21 +213,21 @@ func (l *pathSpill) reset(s *scene.Scene) {
 // drawn spills into, opening one, from the pixels the job rasterized
 // just now if have, and returns maskSpilled, or maskMissed if it cannot.
 func (p *Painter) spillMask(have bool) int {
-	rt := p.rt
-	cur := &rt.paths.cur
+	ps := p.e.paths
+	cur := &ps.cur
 	if cur.layer == nil {
 		if cur.layer = p.openSpill(); cur.layer == nil {
 			return maskMissed
 		}
 	}
-	l, j := cur.layer, &rt.paths.job
-	w, h, pix := j.w, j.h, rt.paths.pix
+	l, j := cur.layer, &ps.job
+	w, h, pix := j.w, j.h, ps.pix
 	if have && len(pix) >= w*h {
 		pix = pix[:w*h]
 	} else {
-		w, h, pix = rt.rasterizeJob()
+		w, h, pix = j.rasterizeAll()
 	}
-	if j.full || p.transform.Set || w*h <= 4*spillCell*spillCell {
+	if j.full || p.xf.Set || w*h <= 4*spillCell*spillCell {
 		// Under a transform, cells would show where they meet, as tiles
 		// do.
 		if !p.spillPut(l, pix, w, j.x0, j.y0, w, h) {
@@ -293,12 +295,12 @@ func (p *Painter) spillPut(l *pathSpill, pix []byte, stride int, x, y float32, w
 		for (w+1 > a.W || h+1 > a.H) && a.Grow() {
 		}
 		if ax, ay, ok = a.AllocTransient(w, h); !ok {
-			p.rt.pathLost("its mask is larger than the largest atlas")
+			p.e.paths.lost("its mask is larger than the largest atlas")
 			return false
 		}
 	}
 	a.Put(ax, ay, w, h, pix, stride)
-	g := p.rt.paths.cur.tint
+	g := p.e.paths.cur.tint
 	g.X, g.Y, g.W, g.H = x, y, float32(w), float32(h)
 	g.U, g.V, g.UW, g.VH = uint16(ax), uint16(ay), uint16(w), uint16(h)
 	l.mini.Glyphs = append(l.mini.Glyphs, g)
@@ -309,7 +311,7 @@ func (p *Painter) spillPut(l *pathSpill, pix []byte, stride int, x, y float32, w
 // of the masks it put there since the last, in the path's paint and
 // transform.
 func (p *Painter) closeSpillOp() {
-	cur := &p.rt.paths.cur
+	cur := &p.e.paths.cur
 	l := cur.layer
 	if l == nil || int(cur.start) >= len(l.mini.Glyphs) {
 		return
@@ -320,9 +322,6 @@ func (p *Painter) closeSpillOp() {
 		n := int32(len(l.mini.Stops))
 		l.mini.Stops = append(l.mini.Stops, p.s.Stops[op.Stops[0]:op.Stops[1]]...)
 		op.Stops = [2]int32{n, int32(len(l.mini.Stops))}
-	}
-	if p.transform.Set {
-		op.Transform = p.transform.Pixels(p.scale).Mul(op.Transform)
 	}
 	l.mini.Ops = append(l.mini.Ops, op)
 	for _, g := range l.mini.Glyphs[op.Start:op.End] {
@@ -336,7 +335,7 @@ func (p *Painter) closeSpillOp() {
 // flushSpill draws the masks layer l holds into it, with the path being
 // drawn's so far, and empties its atlas.
 func (p *Painter) flushSpill(l *pathSpill) {
-	cur := &p.rt.paths.cur
+	cur := &p.e.paths.cur
 	if cur.layer == l {
 		p.closeSpillOp()
 		cur.start = 0
@@ -359,8 +358,10 @@ func (l *pathSpill) flush() {
 // in an op of their own there, and a layer it opened, after what it drew
 // from the atlas, in the scene.
 func (p *Painter) endSpill() {
-	cur := &p.rt.paths.cur
+	ps := p.e.paths
+	cur := &ps.cur
 	if l := cur.layer; l != nil {
+		ps.spill.drawn++
 		p.closeSpillOp()
 		if l.op < 0 {
 			l.op = len(p.s.Ops)
@@ -370,17 +371,16 @@ func (p *Painter) endSpill() {
 	*cur = spillPath{}
 }
 
-// beginSpills starts a paint of the window, whole or in parts, in which
-// paths spill into layers of their own.
+// beginPaint starts a paint of the window, in which paths spill into
+// layers of their own.
 func (sp *pathSpills) beginPaint() {
 	sp.epoch++
-	sp.run++
 }
 
 // finishSpills draws what the layers the paint opened hold into their
 // bitmaps, which their ops then show, once the paint has painted all.
-func (rt *engine) finishSpills() {
-	sp := &rt.paths.spill
+func (e *engine) finishSpills() {
+	sp := &e.paths.spill
 	keep := sp.layers[:0]
 	for _, l := range sp.layers {
 		if l.open {
@@ -390,7 +390,7 @@ func (rt *engine) finishSpills() {
 		}
 		// Drop the layers no paint opened for a while, unless a canvas
 		// still shows one.
-		if sp.epoch-l.epoch < 2*pathCrowdedPaints || l.s != &rt.scene && l.shown() {
+		if sp.epoch-l.epoch < 2*pathCrowdedPaints || !l.window && l.shown() {
 			keep = append(keep, l)
 		}
 	}
@@ -402,8 +402,6 @@ func (rt *engine) finishSpills() {
 func (l *pathSpill) show() {
 	i := l.op
 	if !l.shown() {
-		// The window's parts painted again went in place of what they
-		// painted before (engine.repaintParts).
 		i = -1
 		for k := range l.s.Ops {
 			if l.s.Ops[k].Kind == scene.OpImage && l.s.Ops[k].Image == l.img {
@@ -438,14 +436,11 @@ func (l *pathSpill) show() {
 	op.Src = scene.Rect{W: float32(r.Dx()), H: float32(r.Dy())}
 }
 
-// pathLost logs, once, that a path could not be drawn, and why.
-func (rt *engine) pathLost(why string) {
-	sp := &rt.paths.spill
-	if sp.lost {
-		return
+// spilled counts the paths drawn into layers of paths drawn on the CPU,
+// by which a node tells that it drew into one.
+func (e *engine) spilled() uint64 {
+	if e.paths == nil {
+		return 0
 	}
-	sp.lost = true
-	msg := "mygo: a path was not drawn: " + why
-	log.Print(msg)
-	rt.warn(msg)
+	return e.paths.spill.drawn
 }

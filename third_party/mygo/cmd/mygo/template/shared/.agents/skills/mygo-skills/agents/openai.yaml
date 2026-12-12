@@ -1,0 +1,3 @@
+interface:
+  display_name: "MyGo Skills"
+  short_description: "Load the MyGo guidance a task needs from the app's own CLI"

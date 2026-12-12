@@ -31,12 +31,16 @@ import (
 	"github.com/egoist/mygo/internal/wait"
 )
 
+// updateKeys are the private keys of the public keys updateServer returns.
+var updateKeys sync.Map
+
 // updateServer serves a signed update whose app holds main with content,
 // and with deltaFrom, a delta of it from that version of installedApp.
 // requests counts the requests of each file.
 func updateServer(t *testing.T, version, content, deltaFrom string) (srv *httptest.Server, key string, m update.Manifest, requests func(string) int) {
 	t.Helper()
 	pub, priv, _ := ed25519.GenerateKey(nil)
+	updateKeys.Store(base64.StdEncoding.EncodeToString(pub), priv)
 	src := t.TempDir()
 	app := "app"
 	if runtime.GOOS == "darwin" {
@@ -65,7 +69,8 @@ func updateServer(t *testing.T, version, content, deltaFrom string) (srv *httpte
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(archive.Bytes())
-	m = update.Manifest{Version: version, Notes: "- Faster", Date: "2026-09-27T10:00:00Z", Size: int64(archive.Len()), Signature: update.Sign(priv, sum[:])}
+	m = update.Manifest{Version: version, Notes: "- Faster", Date: "2026-09-27T10:00:00Z", Size: int64(archive.Len()), Signature: update.Sign(priv, sum[:]),
+		Signature2: update.SignFile(priv, update.File{App: packageIdentifier, Kind: "archive", Target: updateTarget(), Version: version}, sum[:])}
 	var mu sync.Mutex
 	counts := map[string]int{}
 	mux := http.NewServeMux()
@@ -88,7 +93,8 @@ func updateServer(t *testing.T, version, content, deltaFrom string) (srv *httpte
 			t.Fatal(err)
 		}
 		sum := sha256.Sum256(delta.Bytes())
-		m.Deltas = []update.Delta{{From: deltaFrom, URL: srv.URL + "/app.delta", Size: int64(delta.Len()), Signature: update.Sign(priv, sum[:])}}
+		m.Deltas = []update.Delta{{From: deltaFrom, URL: srv.URL + "/app.delta", Size: int64(delta.Len()), Signature: update.Sign(priv, sum[:]),
+			Signature2: update.SignFile(priv, update.File{App: packageIdentifier, Kind: "delta", Target: updateTarget(), Version: version, From: deltaFrom}, sum[:])}}
 		mux.HandleFunc("/app.delta", func(w http.ResponseWriter, r *http.Request) { w.Write(delta.Bytes()) })
 	}
 	mux.HandleFunc("/update.json", func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(m) })
@@ -181,7 +187,7 @@ func TestUpdater(t *testing.T) {
 	if progress != [2]int64{m.Size, m.Size} {
 		t.Errorf("progress = %v, want %d", progress, m.Size)
 	}
-	if leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".*")); runtime.GOOS == "darwin" && len(leftovers) > 0 {
+	if leftovers := leftoversBeside(target); runtime.GOOS == "darwin" && len(leftovers) > 0 {
 		t.Errorf("left behind: %q", leftovers)
 	}
 
@@ -189,9 +195,39 @@ func TestUpdater(t *testing.T) {
 	// changes nothing.
 	target, main = installedApp(t)
 	bad := up.manifest
-	bad.Signature = base64.StdEncoding.EncodeToString(make([]byte, 64))
+	bad.Signature2 = base64.StdEncoding.EncodeToString(make([]byte, 64))
 	if err := installUpdate(ctx, httpGet, bad, key, up.current, target, nil); err == nil || !strings.Contains(err.Error(), "signed") {
 		t.Errorf("bad signature: %v", err)
+	}
+	// So is an archive signed with the app's key for another version,
+	// platform or app, or with the bare signature of its digest alone: a
+	// feed that served an older version's archive as this one's, another
+	// platform's, or that of another app signed with the same key, is not
+	// believed.
+	for _, f := range []update.File{
+		{App: packageIdentifier, Kind: "archive", Target: updateTarget(), Version: "1.1.0"},
+		{App: packageIdentifier, Kind: "archive", Target: "plan9-386", Version: up.Version},
+		{App: packageIdentifier, Kind: "delta", Target: updateTarget(), Version: up.Version},
+		{App: "com.example.other", Kind: "archive", Target: updateTarget(), Version: up.Version},
+	} {
+		priv, _ := updateKeys.Load(key)
+		resp, err := http.Get(up.manifest.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		archive, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		sum := sha256.Sum256(archive)
+		replayed := up.manifest
+		replayed.Signature2 = update.SignFile(priv.(ed25519.PrivateKey), f, sum[:])
+		if err := installUpdate(ctx, httpGet, replayed, key, up.current, target, nil); err == nil || !strings.Contains(err.Error(), "signed") {
+			t.Errorf("signed as %+v: %v", f, err)
+		}
+	}
+	bare := up.manifest
+	bare.Signature2 = bare.Signature
+	if err := installUpdate(ctx, httpGet, bare, key, up.current, target, nil); err == nil || !strings.Contains(err.Error(), "signed") {
+		t.Errorf("the bare signature: %v", err)
 	}
 	otherKey, _, _ := ed25519.GenerateKey(nil)
 	if err := installUpdate(ctx, httpGet, up.manifest, base64.StdEncoding.EncodeToString(otherKey), up.current, target, nil); err == nil {
@@ -235,7 +271,7 @@ func TestUpdaterDelta(t *testing.T) {
 		if b, _ := os.ReadFile(filepath.Join(target, "code")); !bytes.Equal(b, newCode) {
 			t.Error("after the update code is not the new one")
 		}
-		if leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".*")); runtime.GOOS == "darwin" && len(leftovers) > 0 {
+		if leftovers := leftoversBeside(target); runtime.GOOS == "darwin" && len(leftovers) > 0 {
 			t.Errorf("left behind: %q", leftovers)
 		}
 		return progress
@@ -267,10 +303,182 @@ func TestUpdaterDelta(t *testing.T) {
 	}
 	unsigned := up.manifest
 	unsigned.Deltas = []update.Delta{delta}
-	unsigned.Deltas[0].Signature = m.Signature
+	unsigned.Deltas[0].Signature2 = m.Signature2 // the archive's, not signed as a delta
 	install(unsigned, up.current, false)
 	if requests("/app.delta") != 3 || requests("/app.tar.gz") != 3 {
 		t.Errorf("downloaded the delta %d times and the archive %d", requests("/app.delta"), requests("/app.tar.gz"))
+	}
+}
+
+// leftoversBeside returns the hidden entries beside target that an update
+// left, but for the previous version it keeps.
+func leftoversBeside(target string) []string {
+	all, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".*"))
+	return slices.DeleteFunc(all, func(p string) bool { return p == previousDir(target) })
+}
+
+// An update keeps the version it replaced until the new one has started
+// well: a start after a first start that did not prove itself puts it
+// back and starts it, and one that proved itself deletes it.
+func TestUpdaterRollback(t *testing.T) {
+	ctx := context.Background()
+	srv, key, _, _ := updateServer(t, "1.2.0", "v2", "")
+	up, err := checkUpdate(ctx, feedSource(srv.URL+"/update.json"), key, "1.1.9", false)
+	if err != nil || up == nil {
+		t.Fatalf("checkUpdate = %+v, %v", up, err)
+	}
+	var started []string
+	old := startRestored
+	startRestored = func(target string) bool { started = append(started, target); return true }
+	t.Cleanup(func() { startRestored = old })
+	rolledBack := filepath.Join(t.TempDir(), "mygo-rolled-back")
+	oldFile := rolledBackFile
+	rolledBackFile = func() (string, error) { return rolledBack, nil }
+	t.Cleanup(func() { rolledBackFile = oldFile })
+	install := func() (target, main string) {
+		t.Helper()
+		target, main = installedApp(t)
+		quit := runningApp(t)
+		if err := installUpdate(ctx, httpGet, up.manifest, key, up.current, target, nil); err != nil {
+			t.Fatal(err)
+		}
+		quit()
+		if b, _ := os.ReadFile(main); string(b) != "v2" {
+			t.Fatalf("after the update main = %q", b)
+		}
+		return target, main
+	}
+
+	// A first start that dies: the next start puts 1.1.9 back.
+	target, main := install()
+	prev := previousDir(target)
+	if v, from, started, err := readPreviousMark(prev); v != "1.2.0" || started || err != nil || runtime.GOOS != "darwin" && from != "1.1.9" {
+		t.Fatalf("the mark is %q from %q, %v, %v", v, from, started, err)
+	}
+	if checkUpdatedStart(target, "1.1.9") {
+		t.Error("another version judged the update")
+	}
+	if checkUpdatedStart(target, "1.2.0") {
+		t.Fatal("the first start was rolled back")
+	}
+	if v, from, started, _ := readPreviousMark(prev); !started || v != "1.2.0" || runtime.GOOS != "darwin" && from != "1.1.9" {
+		t.Errorf("the mark of the first start is %q from %q, started %v", v, from, started)
+	}
+	// While the first start runs, another start goes on.
+	if checkUpdatedStart(target, "1.2.0") || len(started) != 0 {
+		t.Fatal("a start while the first one ran was rolled back")
+	}
+	firstStart.Lock()
+	firstStart.lock.Close() // the first start ends without proving itself
+	firstStart.lock = nil
+	firstStart.Unlock()
+	if !checkUpdatedStart(target, "1.2.0") || len(started) != 1 || started[0] != target {
+		t.Fatalf("a start after a first one that died started %q", started)
+	}
+	// 1.2.0 is offered no more, only a newer version, and the app is told
+	// once.
+	if !skipsUpdate("1.2.0") || !skipsUpdate("1.1.9") || skipsUpdate("1.2.1") {
+		t.Error("Check skips other versions than those up to the one put back")
+	}
+	if v := Updater.RolledBack(); v != "1.2.0" {
+		t.Errorf("RolledBack = %q", v)
+	}
+	if v := Updater.RolledBack(); v != "" {
+		t.Errorf("RolledBack told again: %q", v)
+	}
+	if !skipsUpdate("1.2.0") {
+		t.Error("telling the app forgot the version")
+	}
+	if b, _ := os.ReadFile(main); string(b) != "v1" {
+		t.Errorf("after the rollback main = %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(target, "code")); !bytes.Equal(b, oldCode) {
+		t.Error("after the rollback code is not the old one")
+	}
+	if _, err := os.Stat(prev); err == nil {
+		t.Error("the previous version is still kept")
+	}
+	if left := leftoversBeside(target); len(left) > 0 {
+		t.Errorf("left behind: %q", left)
+	}
+	if runtime.GOOS != "darwin" {
+		if b, _ := os.ReadFile(filepath.Join(target, update.FileList)); len(b) > 0 {
+			t.Errorf("the list of the files of 1.2.0 stayed: %q", b)
+		}
+	}
+
+	// A first start that proved itself: the previous version goes.
+	target, main = install()
+	prev = previousDir(target)
+	if checkUpdatedStart(target, "1.2.0") {
+		t.Fatal("the first start was rolled back")
+	}
+	Updater.ConfirmStart() // as its first window shows
+	if _, err := os.Stat(prev); err == nil {
+		t.Error("the previous version is kept after the update proved itself")
+	}
+	Updater.ConfirmStart() // and as it quits: nothing left to do
+	confirmUpdate(target, "1.2.0")
+	if _, err := os.Stat(prev); err == nil {
+		t.Error("the previous version is kept after the update proved itself")
+	}
+	deletingPrevious.Wait()
+	if aside, _ := filepath.Glob(prev + ".old-*"); len(aside) > 0 {
+		t.Errorf("the previous version moved aside stayed: %q", aside)
+	}
+	// What an app that quit before it finished deleting left goes at the
+	// next start.
+	aside := prev + ".old-1"
+	if err := os.MkdirAll(filepath.Join(aside, "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	removeConfirmedLeftovers(target)
+	if _, err := os.Stat(aside); err == nil {
+		t.Error("removeConfirmedLeftovers left a previous version moved aside")
+	}
+	if checkUpdatedStart(target, "1.2.0") || len(started) != 1 {
+		t.Error("a start after one that proved itself was rolled back")
+	}
+	if b, _ := os.ReadFile(main); string(b) != "v2" {
+		t.Errorf("main = %q", b)
+	}
+}
+
+// The first start of an update proves itself when a window of the app
+// shows: not as it is made hidden.
+func TestUpdaterProvesOnShow(t *testing.T) {
+	ctx := context.Background()
+	srv, key, _, _ := updateServer(t, "1.2.0", "v2", "")
+	up, err := checkUpdate(ctx, feedSource(srv.URL+"/update.json"), key, "1.1.9", false)
+	if err != nil || up == nil {
+		t.Fatalf("checkUpdate = %+v, %v", up, err)
+	}
+	target, _ := installedApp(t)
+	quit := runningApp(t)
+	if err := installUpdate(ctx, httpGet, up.manifest, key, up.current, target, nil); err != nil {
+		t.Fatal(err)
+	}
+	quit()
+	prev := previousDir(target)
+	if checkUpdatedStart(target, "1.2.0") {
+		t.Fatal("the first start was rolled back")
+	}
+	t.Cleanup(func() { confirmUpdate(target, "1.2.0"); deletingPrevious.Wait() })
+	t.Cleanup(watchFirstStart())
+
+	w, _ := testWindow(t, WindowOptions{Hidden: true})
+	onMain(func() {})
+	if _, err := os.Stat(prev); err != nil {
+		t.Fatalf("a hidden window proved the start: %v", err)
+	}
+	w.Show()
+	onMain(func() {})
+	deletingPrevious.Wait()
+	if _, err := os.Stat(prev); err == nil {
+		t.Error("the previous version is kept after the first window showed")
+	}
+	if aside, _ := filepath.Glob(prev + ".old-*"); len(aside) > 0 {
+		t.Errorf("the previous version moved aside stayed: %q", aside)
 	}
 }
 
@@ -329,7 +537,7 @@ func TestUpdaterWaitsForTheAppToExit(t *testing.T) {
 	if b, _ := os.ReadFile(main); string(b) != "v2" {
 		t.Errorf("after the app exited main = %q", b)
 	}
-	if leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".*")); len(leftovers) > 0 {
+	if leftovers := leftoversBeside(target); len(leftovers) > 0 {
 		t.Errorf("left behind: %q", leftovers)
 	}
 }
@@ -446,11 +654,11 @@ func TestUpdaterSource(t *testing.T) {
 	// A source's updates are checked as the feed's: Check refuses one that
 	// is not signed, and Install one that is signed badly, which changes
 	// nothing.
-	src.m.Signature = ""
+	src.m.Signature2 = ""
 	if up, err := checkUpdate(ctx, src, key, "1.1.9", false); err == nil {
 		t.Errorf("an unsigned update was offered: %+v", up)
 	}
-	src.m.Signature = base64.StdEncoding.EncodeToString(make([]byte, 64))
+	src.m.Signature2 = base64.StdEncoding.EncodeToString(make([]byte, 64))
 	up, err = checkUpdate(ctx, src, key, "1.1.9", false)
 	if err != nil || up == nil {
 		t.Fatalf("checkUpdate = %+v, %v", up, err)

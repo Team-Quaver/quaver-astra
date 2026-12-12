@@ -26,3 +26,7 @@ func linkContextMenus() { win.LinkContextMenus() }
 func linkThumbBars() { win.LinkThumbBars() }
 
 func linkBadges() { win.LinkBadges() }
+
+var openProxyStore = win.NewProxyDataStore
+
+func supportsSessionProxy() bool { return win.SessionProxySupported() }

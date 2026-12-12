@@ -31,12 +31,20 @@ func PrecompileEffect(src string) {
 		sharedEffectCode.Store(&code)
 	})
 	e := effects.entry(src)
+	effects.running.Add(1)
 	go func() {
+		defer effects.running.Done()
 		effects.sem <- struct{}{}
 		defer func() { <-effects.sem }()
 		e.run()
 	}()
 }
+
+// WaitPrecompiles waits for the goroutines PrecompileEffect started,
+// which allocate as they compile and write the cache, for tests counting
+// what the program allocates (testing.AllocsPerRun counts every
+// goroutine's allocations).
+func WaitPrecompiles() { effects.running.Wait() }
 
 // sharedEffectCode returns the code of an effect's pixel shader from the
 // cache, once PrecompileEffect made it, from any goroutine.
@@ -59,6 +67,9 @@ type effectCache struct {
 	byKey map[string]*effectEntry
 	sem   chan struct{} // the compilations on goroutines of their own
 	dir   string        // where the code is kept, "" for nowhere
+
+	// running counts the goroutines PrecompileEffect started.
+	running sync.WaitGroup
 }
 
 // effects is the cache PrecompileEffect and the renderers share.

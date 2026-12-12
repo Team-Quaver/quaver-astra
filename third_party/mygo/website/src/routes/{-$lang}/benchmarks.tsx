@@ -6,7 +6,7 @@ import { translate, useLanguage, useT } from "@/lib/i18n"
 import { langOfMatches, tagOf } from "@/lib/locale"
 
 const title = "Benchmarks · MyGo"
-const description = "MyGo's native UI, GPUI, GPUI Fast and egui on the same apps: startup, memory, scrolling a long list, a live dashboard and wrapping text, measured on the same machine."
+const description = "MyGo's native UI, GPUI, nsh, zgui and Rune on the same apps: startup, memory, scrolling a long list, a live dashboard and wrapping text, measured on the same machine."
 const link = "font-medium underline decoration-gopher/45 underline-offset-[5px] hover:decoration-gopher"
 
 export const Route = createFileRoute("/{-$lang}/benchmarks")({
@@ -30,10 +30,10 @@ function Benchmarks() {
     <main className="flex-1">
       <section className="border-b px-4 pt-16 pb-12 sm:px-10 md:pt-20">
         <p className="label">{t("Benchmarks")}</p>
-        <h1 className="mt-5 text-3xl leading-[1.1] font-semibold tracking-[-0.035em] sm:text-4xl">{t("The same apps, in four frameworks.")}</h1>
+        <h1 className="mt-5 text-3xl leading-[1.1] font-semibold tracking-[-0.035em] sm:text-4xl">{t("The same apps, in five frameworks.")}</h1>
         <p className="mt-5 max-w-2xl text-base leading-7 text-muted-foreground">
           {t(
-            "The same small apps written with MyGo's native UI, GPUI, GPUI Fast and egui, each the usual way of its framework, showing the same text in windows of the same size, and measured on the same Mac."
+            "The same small apps written with MyGo's native UI, GPUI, nsh, zgui and Rune, each the usual way of its framework, showing the same text in windows of the same size, and measured on the same Mac."
           )}
         </p>
         <p className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
@@ -83,17 +83,17 @@ function Benchmarks() {
           </li>
           <li>
             {t(
-              "MyGo's list measures its rows, which may differ in height, where the uniform lists of GPUI and GPUI Fast and egui's rows take one height for all."
+              "MyGo, nsh and Rune measure list rows, which may differ in height, where GPUI's uniform_list and zgui's VirtualList take one fixed height for all rows."
             )}
           </li>
           <li>
             {t(
-              "GPUI Fast is a fork of GPUI that keeps what did not change between frames. Its list scrolls from outside the view, as a wheel does, so that its cached rows apply; the other scenes change every frame."
+              "nsh runs in pure Rust (without QuickJS) on its native macOS AppKit/CoreText backend. MyGo, GPUI, zgui and Rune render into Metal/wgpu surfaces."
             )}
           </li>
           <li>
             {t(
-              "MyGo, GPUI and GPUI Fast draw text with the system's font and egui with its own. The crates of GPUI and GPUI Fast come without widgets, so their buttons are styled elements, and without scroll bars."
+              "MyGo, GPUI, nsh and zgui draw text with system fonts; Rune bundles Inter by default. GPUI and Rune's core crates come without widgets, so their buttons are styled elements, and GPUI's list has no scroll bar."
             )}
           </li>
         </ul>
@@ -217,7 +217,7 @@ function Setup() {
       }),
     ],
     [t("System"), m.os],
-    [t("Frameworks"), `MyGo ${v.mygo}, GPUI ${v.gpui}, GPUI Fast ${v["gpui-fast"]}, egui ${v.egui}`],
+    [t("Frameworks"), `MyGo ${v.mygo}, GPUI ${v.gpui}, nsh ${v.nsh}, zgui ${v.zgui}, Rune ${v.rune}`],
     [t("Compilers"), `Go ${v.go}, Rust ${v.rustc}`],
     [t("Runs"), t("{runs} of each scene, {frames} frames each, frameworks taking turns", { runs: results.runs, frames: results.frames })],
   ]

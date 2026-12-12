@@ -2,6 +2,7 @@ package parser
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -23,6 +24,19 @@ func inlinesAll(d *Document) {
 // BenchmarkParse parses the 50 KB answer whole, inlines included.
 func BenchmarkParse(b *testing.B) {
 	src := llm(b)
+	b.SetBytes(int64(len(src)))
+	b.ReportAllocs()
+	for b.Loop() {
+		inlinesAll(Parse(src))
+	}
+}
+
+// BenchmarkParseTable parses a GFM table with eight columns and a
+// thousand body rows, including their inline content.
+func BenchmarkParseTable(b *testing.B) {
+	src := "|" + strings.Repeat(" Column |", 8) + "\n" +
+		"|" + strings.Repeat(" --- |", 8) + "\n" +
+		strings.Repeat("|"+strings.Repeat(" Cell |", 8)+"\n", 1000)
 	b.SetBytes(int64(len(src)))
 	b.ReportAllocs()
 	for b.Loop() {

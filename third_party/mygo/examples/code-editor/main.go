@@ -19,28 +19,45 @@ import (
 	"unicode"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
 
 // file is a file of the example: its text as it was, and the buffer and
-// editor state editing it, kept across frames.
+// editor state editing it, kept as the view changes.
 type file struct {
 	name     string
 	original *editor.Buffer
 	editor   *editor.State
 	diff     *editor.DiffState
+	// modified follows whether the file has unsaved edits.
+	modified *ui.Memo[bool]
 }
 
 type app struct {
-	win      *mygo.Window
 	files    []*file
-	selected string
-	page     int // 0 the editor, 1 the diff
-	layout   int // the diff's: 0 split, 1 unified
-	inline   string
-	wrap     bool
-	preview  bool // Markdown's live preview
+	selected *ui.Signal[string]
+	page     *ui.Signal[int] // 0 the editor, 1 the diff
+	layout   *ui.Signal[int] // the diff's: 0 split, 1 unified
+	inline   *ui.Signal[string]
+	wrap     *ui.Signal[bool]
+	preview  *ui.Signal[bool] // Markdown's live preview
+}
+
+func newApp() *app {
+	a := &app{
+		selected: ui.NewSignal("server.go"),
+		page:     ui.NewSignal(0),
+		layout:   ui.NewSignal(0),
+		inline:   ui.NewSignal("Words"),
+		wrap:     ui.NewSignal(false),
+		preview:  ui.NewSignal(false),
+	}
+	for _, s := range samples {
+		a.files = append(a.files, newFile(s.name, s.text))
+	}
+	return a
 }
 
 func newFile(name, text string) *file {
@@ -54,58 +71,107 @@ func newFile(name, text string) *file {
 	return f
 }
 
+// current returns the file shown, following the choice.
 func (a *app) current() *file {
+	id := a.selected.Get()
 	for _, f := range a.files {
-		if f.name == a.selected {
+		if f.name == id {
 			return f
 		}
 	}
 	return a.files[0]
 }
 
-func (a *app) view(c *ui.Context) {
-	t := c.Theme()
-	f := a.current()
-	f.editor.SoftWrap = a.wrap
-	f.diff.Wrap = a.wrap
-	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-		ui.Column(c).Width(200).PaddingY(12).Background(t.Surface).Shrink(0).Children(func() {
-			ui.Sidebar(c, &a.selected, func() {
-				for _, f := range a.files {
-					label := f.name
-					if f.editor.Buffer.Modified() {
-						label += " •"
-					}
-					ui.SidebarItem(c, f.name, nil, label)
-				}
-			}).Grow(1).Label("Files")
+var (
+	page    = s.Of(s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch))
+	side    = s.Of(s.Width(200), s.NoShrink(true), s.Padding(12, 0), s.Background(s.Palette.Surface))
+	content = s.Of(s.Grow(1), s.MinWidth(0), s.Height(s.Fill))
+	toolbar = s.Of(s.Direction(s.Horizontal), s.Gap(12), s.Padding(8, 12), s.Align(s.Center),
+		s.BorderWidth(1), s.BorderColor(s.Palette.Border))
+	grow     = s.Grow(1)
+	muted    = s.TextColor(s.Palette.TextMuted)
+	fill     = s.Of(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
+	status   = s.Of(s.Direction(s.Horizontal), s.Gap(16), s.Padding(4, 12), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
+	small    = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+	centered = s.Of(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(6))
+)
+
+func (a *app) view() {
+	for _, f := range a.files {
+		f.modified = ui.NewMemo(func() bool {
+			f.editor.Version()
+			return f.editor.Buffer.Modified()
 		})
-		ui.Column(c).Grow(1).FillHeight().Children(func() {
-			ui.Row(c).Gap(12).Padding(8, 12).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-				ui.Segmented(c, &a.page, "Editor", "Changes")
-				if a.page == 1 {
-					ui.Segmented(c, &a.layout, "Split", "Unified")
-					ui.Select(c, &a.inline, []string{"Words", "Characters", "Off"})
-				}
-				ui.Box(c).Grow(1)
-				if a.page == 0 && isMarkdown(f) {
-					ui.Text(c, "Preview").TextColor(t.TextMuted)
-					ui.Switch(c, &a.preview).Label("Live preview")
-				}
-				ui.Text(c, "Wrap").TextColor(t.TextMuted)
-				ui.Switch(c, &a.wrap).Label("Soft wrap")
-			})
-			if a.page == 0 {
-				a.editorPage(c, f)
-			} else {
-				a.diffPage(c, f)
+	}
+	// The options, on every file's editor and diff.
+	ui.Effect(func() {
+		wrap := a.wrap.Get()
+		var inline editor.DiffInline
+		switch a.inline.Get() {
+		case "Characters":
+			inline = editor.DiffInlineChar
+		case "Off":
+			inline = editor.DiffInlineNone
+		default:
+			inline = editor.DiffInlineWordAlt
+		}
+		ui.Untrack(func() struct{} {
+			for _, f := range a.files {
+				f.editor.SoftWrap = wrap
+				f.editor.Refresh()
+				f.diff.Wrap, f.diff.Inline = wrap, inline
+				f.diff.Refresh()
 			}
+			return struct{}{}
+		})
+	})
+	ui.Row().Style(page).Children(func() {
+		ui.Column().Style(side).Children(func() {
+			ui.Sidebar(a.selected, func() {
+				// A file's item says when it has unsaved edits.
+				ui.Dynamic(func() {
+					for _, f := range a.files {
+						label := f.name
+						if f.modified.Get() {
+							label += " •"
+						}
+						ui.SidebarItem(f.name, nil, label)
+					}
+				})
+			}).Style(grow).Label("Files")
+		})
+		ui.Column().Style(content).Children(func() {
+			ui.Row().Style(toolbar).Children(func() {
+				ui.Segmented(a.page, "Editor", "Changes")
+				ui.Show(func() bool { return a.page.Get() == 1 }, func() {
+					ui.Segmented(a.layout, "Split", "Unified")
+					ui.Select(a.inline, []string{"Words", "Characters", "Off"}).Label("Inline changes")
+				})
+				ui.Box().Style(grow)
+				ui.Show(func() bool { return a.page.Get() == 0 && isMarkdown(a.current()) }, func() {
+					ui.Text("Preview").Style(muted)
+					ui.Switch(a.preview, "Live preview")
+				})
+				ui.Text("Wrap").Style(muted)
+				ui.Switch(a.wrap, "Soft wrap")
+			})
+			// The file's page, made anew for another file or page.
+			ui.Dynamic(func() {
+				f, pg := a.current(), a.page.Get()
+				ui.Untrack(func() struct{} {
+					if pg == 0 {
+						a.editorPage(f)
+					} else {
+						a.diffPage(f)
+					}
+					return struct{}{}
+				})
+			})
 		})
 	})
 }
 
-func (a *app) editorPage(c *ui.Context, f *file) {
-	t := c.Theme()
+func (a *app) editorPage(f *file) {
 	st := f.editor
 	st.OnCompletion = func(r editor.CompletionRequest) {
 		st.ShowCompletions(r.Offset-len(r.Prefix), wordsOf(st.Buffer, r.Prefix))
@@ -118,35 +184,56 @@ func (a *app) editorPage(c *ui.Context, f *file) {
 		n := strings.Count(st.Buffer.String(), word)
 		st.ShowHover(start, end, fmt.Sprintf("%s: %d occurrence%s in %s", word, n, map[bool]string{true: "", false: "s"}[n == 1], f.name), nil)
 	}
-	st.SetDiagnostics(st.Buffer.Version(), todos(st.Buffer))
-	if a.preview && isMarkdown(f) {
-		rs, blocks := livePreview(st)
-		st.SetReplacements(rs)
-		st.SetBlocks(blocks)
-		st.SetLineStyles(headingStyles(st.Buffer))
-	} else {
-		st.SetReplacements(nil)
-		st.SetBlocks(nil)
-		st.SetLineStyles(nil)
-	}
-	editor.View(c, st).Grow(1).FillWidth().AutoFocus()
-	// The status bar.
-	pos := st.CursorPos()
-	sels := len(st.Selections())
-	lang := "Plain Text"
-	if l := st.Buffer.Language(); l != nil {
-		lang = l.Name
-	}
-	status := fmt.Sprintf("Ln %d, Col %d", pos.Line+1, pos.Col+1)
-	if sels > 1 {
-		status += fmt.Sprintf(" · %d selections", sels)
-	}
-	added, deleted := f.diff.Stats()
-	ui.Row(c).Gap(16).Padding(4, 12).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-		ui.Text(c, status).FontSize(12).TextColor(t.TextMuted)
-		ui.Text(c, fmt.Sprintf("+%d −%d", added, deleted)).FontSize(12).TextColor(t.TextMuted)
-		ui.Box(c).Grow(1)
-		ui.Text(c, fmt.Sprintf("%d lines · %s", st.Buffer.LineCount(), lang)).FontSize(12).TextColor(t.TextMuted)
+	// The TODO comments as warnings, as the text changes.
+	ui.Effect(func() {
+		v := st.Version()
+		ui.Untrack(func() struct{} { st.SetDiagnostics(v, todos(st.Buffer)); return struct{}{} })
+	})
+	// Markdown as it reads, but on the lines with a caret.
+	ui.Effect(func() {
+		on := a.preview.Get() && isMarkdown(f)
+		if on {
+			st.Version()
+			st.Selections()
+		}
+		ui.Untrack(func() struct{} {
+			if on {
+				rs, blocks := livePreview(st)
+				st.SetReplacements(rs)
+				st.SetBlocks(blocks)
+				st.SetLineStyles(headingStyles(st.Buffer))
+			} else {
+				st.SetReplacements(nil)
+				st.SetBlocks(nil)
+				st.SetLineStyles(nil)
+			}
+			return struct{}{}
+		})
+	})
+	editor.View(st).Style(fill).Focus()
+	// The status bar, following the carets and the edits.
+	ui.Row().Style(status).Children(func() {
+		ui.Text(func() string {
+			pos := st.CursorPos()
+			s := fmt.Sprintf("Ln %d, Col %d", pos.Line+1, pos.Col+1)
+			if n := len(st.Selections()); n > 1 {
+				s += fmt.Sprintf(" · %d selections", n)
+			}
+			return s
+		}).Style(small)
+		ui.Text(func() string {
+			added, deleted := f.diff.Stats()
+			return fmt.Sprintf("+%d −%d", added, deleted)
+		}).Style(small)
+		ui.Box().Style(grow)
+		ui.Text(func() string {
+			st.Version()
+			lang := "Plain Text"
+			if l := st.Buffer.Language(); l != nil {
+				lang = l.Name
+			}
+			return fmt.Sprintf("%d lines · %s", st.Buffer.LineCount(), lang)
+		}).Style(small)
 	})
 }
 
@@ -155,25 +242,24 @@ func isMarkdown(f *file) bool {
 	return l != nil && l.Name == "Markdown"
 }
 
-func (a *app) diffPage(c *ui.Context, f *file) {
+func (a *app) diffPage(f *file) {
 	d := f.diff
-	d.Layout = editor.DiffLayout(a.layout)
-	switch a.inline {
-	case "Characters":
-		d.Inline = editor.DiffInlineChar
-	case "Off":
-		d.Inline = editor.DiffInlineNone
-	default:
-		d.Inline = editor.DiffInlineWordAlt
-	}
-	if len(d.Hunks()) == 0 && !d.Comparing() {
-		ui.Column(c).Grow(1).Center().Children(func() {
-			ui.Text(c, "No changes").FontSize(18).Bold()
-			ui.Text(c, "Edit "+f.name+" to see its changes here.").TextColor(c.Theme().TextMuted)
+	ui.Show(func() bool { return len(d.Hunks()) == 0 && !d.Comparing() }, func() {
+		ui.Column().Style(centered).Children(func() {
+			ui.Text("No changes").Style(s.FontSize(18), s.FontWeight(s.Bold))
+			ui.Text("Edit " + f.name + " to see its changes here.").Style(muted)
 		})
-		return
-	}
-	editor.DiffView(c, d).Grow(1).FillWidth()
+	}, func() {
+		// Split or unified, made anew as the layout changes.
+		ui.Dynamic(func() {
+			layout := editor.DiffLayout(a.layout.Get())
+			ui.Untrack(func() struct{} {
+				d.Layout = layout
+				editor.DiffView(d).Style(fill)
+				return struct{}{}
+			})
+		})
+	})
 }
 
 // wordsOf completes prefix with the words of the buffer, as editors do
@@ -249,13 +335,10 @@ func todos(b *editor.Buffer) []editor.Diagnostic {
 }
 
 func main() {
-	a := &app{inline: "Words", selected: "server.go"}
-	for _, s := range samples {
-		a.files = append(a.files, newFile(s.name, s.text))
-	}
+	a := newApp()
 	mygo.App.WhenReady(func() {
 		mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{{Role: mygo.RoleAppMenu}, {Role: mygo.RoleEditMenu}, {Role: mygo.RoleWindowMenu}}))
-		a.win = mygo.NewWindow(mygo.WindowOptions{Title: "Code editor", Width: 1200, Height: 800, Content: ui.View(a.view)})
+		mygo.NewWindow(mygo.WindowOptions{Title: "Code editor", Width: 1200, Height: 800, Content: ui.View(a.view)})
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

@@ -11,10 +11,9 @@ import (
 
 	"github.com/egoist/mygo/internal/fake"
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/ui"
 )
 
-// storeOf returns the fake store of a fake window's page, nil for the
-// default one.
 func storeOf(fw *fake.Window) *fake.DataStore {
 	return onMainValue(func() *fake.DataStore {
 		s, _ := fw.Opts.DataStore.(*fake.DataStore)
@@ -170,7 +169,6 @@ func TestSessionStores(t *testing.T) {
 	}
 }
 
-// tPast is a time long gone, for cookies that expired.
 var tPast = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func TestEphemeralSessionStore(t *testing.T) {
@@ -199,8 +197,8 @@ func TestEphemeralSessionStore(t *testing.T) {
 	}
 
 	// A web view in native UI uses the session too.
-	show := true
-	_, v, _, _ := webViewWindowOpts(t, &show, WebViewOptions{Page: PageOptions{Session: private}})
+	show := ui.NewSignal(true)
+	_, v, _, _ := webViewWindowOpts(t, show, WebViewOptions{Page: PageOptions{Session: private}})
 	if onMainValue(func() platform.DataStore { return v.w.native.(*webViewNative).web.(*fake.WebView).Opts.DataStore }) != store {
 		t.Fatal("the web view is not in the session")
 	}

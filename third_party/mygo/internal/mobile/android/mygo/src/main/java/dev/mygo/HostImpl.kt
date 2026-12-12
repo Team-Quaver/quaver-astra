@@ -26,6 +26,7 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.system.Os
@@ -33,6 +34,7 @@ import android.text.format.DateFormat
 import android.util.Log
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import android.widget.FrameLayout
@@ -42,6 +44,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.WindowInsetsCompat
 import java.io.File
+import java.io.IOException
 import java.util.Calendar
 import java.util.Locale
 
@@ -98,10 +101,14 @@ object HostImpl : HostCalls {
         root.setBackgroundColor(themeColor(android.R.attr.colorBackground))
         a.setContentView(root)
         ViewCompat.requestApplyInsets(root)
+        Navigation.attachActivity(a)
     }
 
     fun detach(a: Activity) {
-        if (activity === a) activity = null
+        if (activity === a) {
+            Navigation.detachActivity()
+            activity = null
+        }
     }
 
     /** Starts Go with no window to show, for what runs in the background. */
@@ -116,6 +123,20 @@ object HostImpl : HostCalls {
     fun startGo(a: Context, intent: Intent?) {
         if (started) return
         started = true
+        // The system keeps the night mode an app set from Android 12 on,
+        // past its process and a reboot, but Go starts following the
+        // system, as below 12 and elsewhere: Run applies what the app
+        // sets before it.
+        if (Build.VERSION.SDK_INT >= 31) {
+            (app.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).setApplicationNightMode(UiModeManager.MODE_NIGHT_AUTO)
+        }
+        // The settings Theme reads that are no configuration: the long
+        // press's delay and the animations' scale.
+        val settings = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) { Go.send(Event.themeChanged()) }
+        }
+        app.contentResolver.registerContentObserver(Settings.Secure.getUriFor("long_press_timeout"), false, settings)
+        app.contentResolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, settings)
         val files = a.filesDir.absolutePath
         val cache = a.cacheDir.absolutePath
         // Android sets none of these, which os.UserHomeDir, UserConfigDir,
@@ -166,15 +187,18 @@ object HostImpl : HostCalls {
     val density get() = app.resources.displayMetrics.density
 
     /** The window in front: the visible window highest on screen. */
-    fun front(): HostWindow? = windows.values.filter { it.view.isShown }.maxByOrNull { w ->
-        var depth = 0
-        var v: View? = w.view
-        while (v != null && v !== root) {
-            val parent = v.parent as? android.view.ViewGroup ?: break
-            depth = depth * 64 + parent.indexOfChild(v)
-            v = parent
+    fun front(): HostWindow? {
+        Navigation.topSheetWindow()?.let { return it }
+        return windows.values.filter { it.view.isShown }.maxByOrNull { w ->
+            var depth = 0
+            var v: View? = w.view
+            while (v != null && v !== root) {
+                val parent = v.parent as? android.view.ViewGroup ?: break
+                depth = depth * 64 + parent.indexOfChild(v)
+                v = parent
+            }
+            depth
         }
-        depth
     }
 
     /** Hears the system's back, while something in the app takes it. */
@@ -263,6 +287,15 @@ object HostImpl : HostCalls {
             r.increaseContrast = (app.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).contrast > 0.5f
         }
         r.textScale = c.fontScale.toDouble()
+        // The thresholds of touch gestures, which the device and the
+        // user's settings (the long press's delay, in Accessibility) set.
+        val vc = ViewConfiguration.get(activity ?: app)
+        val density = (activity ?: app).resources.displayMetrics.density.toDouble()
+        r.touchSlop = vc.scaledTouchSlop / density
+        r.pagingTouchSlop = vc.scaledPagingTouchSlop / density
+        r.longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
+        r.minimumFling = vc.scaledMinimumFlingVelocity / density
+        r.maximumFling = vc.scaledMaximumFlingVelocity / density
         return r
     }
 
@@ -372,17 +405,36 @@ object HostImpl : HostCalls {
     override fun pushWindow(c: PushWindowCall) {
         val p = windows[c.parent] ?: return
         val w = windows[c.child] ?: return
-        Navigation.push(w, p, c.title, c.animated)
+        Navigation.push(w, p, c.title, c.animated, c.hideTabs)
         updateBack()
     }
     override fun setStack(c: SetStackCall): SetStackReply {
-        windows[c.id]?.let { Navigation.setStack(it, c.titles) }
+        windows[c.id]?.let { Navigation.setStack(it, c.titles, c.hideTabs) }
         return SetStackReply()
     }
     override fun stackShown(c: StackShownCall) {}
+    override fun setTitleScroll(c: SetTitleScrollCall) {}
+
+    // Android's picture in picture is an activity's, not a player's.
+    override fun pictureInPicture(c: PictureInPictureCall) {}
+    override fun releasePictureInPicture(c: ReleasePictureInPictureCall) = ReleasePictureInPictureReply()
+    override fun togglePictureInPicture(c: TogglePictureInPictureCall) {}
+    override fun pictureInPictureRestored(c: PictureInPictureRestoredCall) {}
     override fun popWindow(c: PopWindowCall) {
         windows[c.id]?.let { Navigation.pop(it, c.animated) }
         updateBack()
+    }
+    override fun presentSheet(c: PresentSheetCall) {
+        val w = windows[c.child] ?: return
+        Navigation.presentSheet(w, c.detents, c.noGrabber, c.noDismiss, c.cornerRadius)
+        updateBack()
+    }
+    override fun dismissSheet(c: DismissSheetCall) {
+        windows[c.id]?.let { Navigation.dismissSheet(it, c.animated) }
+        updateBack()
+    }
+    override fun setSheetDetent(c: SetSheetDetentCall) {
+        windows[c.id]?.let { Navigation.setSheetDetent(it, c.index.toInt()) }
     }
 
     override fun setBackground(c: SetBackgroundCall) {
@@ -487,7 +539,7 @@ object HostImpl : HostCalls {
             return
         }
         val code = nextResultCode()
-        picks[code] = c.req
+        picks[code] = PickRequest(c.req, c.directories)
         val intent = if (c.directories) {
             Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
         } else {
@@ -499,6 +551,7 @@ object HostImpl : HostCalls {
                 putExtra(Intent.EXTRA_ALLOW_MULTIPLE, c.multiple)
             }
         }
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         @Suppress("DEPRECATION")
         a.startActivityForResult(intent, code)
     }
@@ -521,10 +574,10 @@ object HostImpl : HostCalls {
             }.start()
             return
         }
-        val req = picks.remove(requestCode)
-        if (req != null) {
+        val pick = picks.remove(requestCode)
+        if (pick != null) {
             if (resultCode != Activity.RESULT_OK || data == null) {
-                Go.send(Event.filesResult(req, emptyList(), ""))
+                Go.send(Event.filesResult(pick.req, emptyList(), ""))
                 return
             }
             val uris = ArrayList<Uri>()
@@ -535,10 +588,14 @@ object HostImpl : HostCalls {
             Thread {
                 try {
                     val dir = File(app.cacheDir, "picked/${System.nanoTime()}").apply { mkdirs() }
-                    val paths = uris.map { copyToFile(it, dir).absolutePath }
-                    Go.send(Event.filesResult(req, paths, ""))
+                    val paths = if (pick.directories) {
+                        uris.map { copyTree(it, dir).absolutePath }
+                    } else {
+                        uris.map { copyToFile(it, dir).absolutePath }
+                    }
+                    Go.send(Event.filesResult(pick.req, paths, ""))
                 } catch (e: Exception) {
-                    Go.send(Event.filesResult(req, emptyList(), e.toString()))
+                    Go.send(Event.filesResult(pick.req, emptyList(), e.toString()))
                 }
             }.start()
         } else {
@@ -547,13 +604,71 @@ object HostImpl : HostCalls {
     }
 
     fun copyToFile(uri: Uri, dir: File): File {
-        var name = "file"
-        app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) name = it.getString(0) ?: name
-        }
-        val f = File(dir, name.replace('/', '_'))
-        app.contentResolver.openInputStream(uri)!!.use { input -> f.outputStream().use { input.copyTo(it) } }
+        val name = safeName(displayName(uri), "file")
+        val f = uniqueFile(dir, name)
+        val input = app.contentResolver.openInputStream(uri) ?: throw IOException("cannot open $uri")
+        input.use { source -> f.outputStream().use { source.copyTo(it) } }
         return f
+    }
+
+    fun copyTree(tree: Uri, dir: File): File {
+        val rootID = DocumentsContract.getTreeDocumentId(tree)
+        val root = uniqueFile(dir, safeName(displayName(DocumentsContract.buildDocumentUriUsingTree(tree, rootID)), "directory"))
+        if (!root.mkdirs() && !root.isDirectory) throw IOException("cannot create ${root.absolutePath}")
+        copyTree(tree, rootID, root, HashSet())
+        return root
+    }
+
+    private fun copyTree(tree: Uri, documentID: String, dir: File, visited: MutableSet<String>) {
+        if (!visited.add(documentID)) return
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, documentID)
+        val columns = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            OpenableColumns.DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+        )
+        val cursor = app.contentResolver.query(children, columns, null, null, null)
+            ?: throw IOException("cannot list $children")
+        cursor.use {
+            val idColumn = it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameColumn = it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)
+            val mimeColumn = it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            while (it.moveToNext()) {
+                val childID = it.getString(idColumn) ?: continue
+                val name = it.getString(nameColumn)
+                val child = DocumentsContract.buildDocumentUriUsingTree(tree, childID)
+                if (it.getString(mimeColumn) == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    if (visited.contains(childID)) continue
+                    val childDir = uniqueFile(dir, safeName(name, "directory"))
+                    if (!childDir.mkdirs() && !childDir.isDirectory) throw IOException("cannot create ${childDir.absolutePath}")
+                    copyTree(tree, childID, childDir, visited)
+                } else {
+                    copyToFile(child, dir)
+                }
+            }
+        }
+    }
+
+    private fun displayName(uri: Uri): String? {
+        return app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    }
+
+    fun safeName(name: String?, fallback: String = "file"): String {
+        val sanitized = name.orEmpty().replace('\u0000', '_').replace('/', '_').replace('\\', '_').trim()
+        return if (sanitized.isBlank() || sanitized == "." || sanitized == "..") fallback else sanitized
+    }
+
+    private fun uniqueFile(dir: File, name: String): File {
+        dir.mkdirs()
+        var candidate = File(dir, name)
+        var suffix = 2
+        while (candidate.exists()) {
+            candidate = File(dir, "$name ($suffix)")
+            suffix++
+        }
+        return candidate
     }
 
     override fun shareFile(c: ShareFileCall) {
@@ -627,10 +742,21 @@ object HostImpl : HostCalls {
 
     private fun post(c: NotifyCall) {
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channel = if (c.silent) "mygo.silent" else "mygo"
+        // A passive notification (mygo.NotificationPassive, level 1) waits in the
+        // shade alone: minimum importance has no status bar icon, sound or pop-up.
+        val passive = c.level == 1L
+        val channel = when {
+            passive -> "mygo.passive"
+            c.silent -> "mygo.silent"
+            else -> "mygo"
+        }
         if (nm.getNotificationChannel(channel) == null) {
-            val ch = NotificationChannel(channel, appInfo().name, if (c.silent) NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_DEFAULT)
-            nm.createNotificationChannel(ch)
+            val importance = when {
+                passive -> NotificationManager.IMPORTANCE_MIN
+                c.silent -> NotificationManager.IMPORTANCE_LOW
+                else -> NotificationManager.IMPORTANCE_DEFAULT
+            }
+            nm.createNotificationChannel(NotificationChannel(channel, appInfo().name, importance))
         }
         val id = c.notificationID.ifEmpty { System.nanoTime().toString() }
         val open = Intent(app, MyGoActivity::class.java).putExtra("mygo.notification", id).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -653,6 +779,23 @@ object HostImpl : HostCalls {
 
     override fun removeAllNotifications() {
         (app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancelAll()
+    }
+
+    // keepRunning starts the short foreground service of Power.KeepRunning,
+    // which keeps the process running about 3 minutes in the background, or
+    // stops it. Android refuses to start one from the background: the hold
+    // then does nothing.
+    override fun keepRunning(c: KeepRunningCall) {
+        val intent = Intent(app, KeepRunningService::class.java)
+        if (!c.on) {
+            app.stopService(intent)
+            return
+        }
+        try {
+            app.startForegroundService(intent.putExtra(KeepRunningService.REASON, c.reason))
+        } catch (e: Exception) {
+            android.util.Log.w("mygo", "Power.KeepRunning: ${e.message}")
+        }
     }
 
     override fun keepAwake(c: KeepAwakeCall) {
@@ -798,7 +941,8 @@ object HostImpl : HostCalls {
 
     // What the pickers on screen answer, by their request codes: one tapped
     // twice opens two, each answering its own.
-    private val picks = HashMap<Int, Long>()
+    private data class PickRequest(val req: Long, val directories: Boolean)
+    private val picks = HashMap<Int, PickRequest>()
     private val saves = HashMap<Int, Pair<Long, String>>()
     private var lastResultCode = 0
 

@@ -5,16 +5,19 @@ sfsymbols 插件为 macOS 上的原生 UI 绘制 Apple 的 SF Symbols。符号�
 显示一个符号，就像 SwiftUI 的 `Image(systemName:)` 那样：
 
 ```go
-import "github.com/egoist/mygo/plugins/sfsymbols"
+import (
+	"github.com/egoist/mygo/plugins/sfsymbols"
+	s "github.com/egoist/mygo/style"
+)
 
-sfsymbols.Symbol(c, "gearshape")
-sfsymbols.Symbol(c, "trash").Size(20).Color(t.Accent).Weight(sfsymbols.Semibold).Fill()
-sfsymbols.Symbol(c, "sparkles").Fallback(sparklesSVG) // where the system has none
+sfsymbols.Symbol("gearshape")
+sfsymbols.Symbol("trash").Size(20).Color(s.Palette.Accent).Weight(sfsymbols.Semibold).Fill()
+sfsymbols.Symbol("sparkles").Fallback(sparklesSVG) // where the system has none
 ```
 
 ## Symbol
 
-`Symbol(c, name)` 创建一个元素，以主题的字体大小和文本颜色显示该符号，并按显示器的缩放绘制以保持锐利；它的辅助功能名称是 `name`。它的修饰符可以链式调用，与 SwiftUI 的相同：
+`Symbol(name)` 创建一个元素，以主题的字体大小和文本颜色显示该符号，并按显示器的缩放绘制以保持锐利；它的辅助功能名称是 `name`。它的修饰符可以链式调用，与 SwiftUI 的相同：
 
 | sfsymbols | SwiftUI |
 |---|---|
@@ -25,7 +28,7 @@ sfsymbols.Symbol(c, "sparkles").Fallback(sparklesSVG) // where the system has no
 | `.Natural()` | 符号与同字号的其他符号并排时的大小，而不是填满自己的盒子 |
 | `.Fallback(svg)` | 系统没有该符号时使用的 SVG，采用符号的颜色 |
 
-`SymbolElement` 也是 `ui.Element`：`Margin`、`Tooltip` 等对它都有效。系统没有该名称的符号时（在另一个操作系统上，或较旧的 macOS 上），它以相同的大小绘制回退内容，或什么都不画。
+`SymbolElement` 也是 `ui.Element`：`Style`、`Tooltip`、`Label` 等对它都有效（先调用 `.Size` 再调用 `.Style`，因为 `.Size` 会设置元素的基础样式）。系统没有该名称的符号时（在另一个操作系统上，或较旧的 macOS 上），它以相同的大小绘制回退内容，或什么都不画。
 
 与 SwiftUI 不同，它不跟随所在元素的文本颜色（而是使用主题的文本颜色，或 `Color` 指定的颜色），不与旁边的文本按基线对齐，也不支持以多种颜色绘制多色符号和分层符号。
 

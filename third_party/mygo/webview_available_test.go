@@ -8,9 +8,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TestWebViewAvailable: the call reports what the backend says, so an app
-// can ask before it creates its first window showing a page, as NewWindow
-// panics where the platform has no webview.
 func TestWebViewAvailable(t *testing.T) {
 	if !WebViewAvailable() {
 		t.Error("WebViewAvailable = false with a webview the fake has")
@@ -39,7 +36,7 @@ func TestWebViewAvailableChoosesWindowKind(t *testing.T) {
 			if WebViewAvailable() {
 				w = NewWindow(WindowOptions{URL: "https://example.com"})
 			} else {
-				w = NewWindow(WindowOptions{Content: ui.View(func(c *ui.Context) { ui.Box(c) })})
+				w = NewWindow(WindowOptions{Content: ui.View(func() { ui.Box() })})
 			}
 			t.Cleanup(w.Destroy)
 

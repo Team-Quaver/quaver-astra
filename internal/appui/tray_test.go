@@ -187,6 +187,7 @@ func TestTrayIconModesRespectPlatform(t *testing.T) {
 func TestTrayAutoStyleUsesDesktopAppearance(t *testing.T) {
 	t.Setenv("XDG_CURRENT_DESKTOP", "GNOME")
 	a := &App{Conf: conf.Open(t.TempDir())}
+	a.initSignals()
 	a.setTrayDesktopAppearance(true, true)
 	if got := a.trayIconStyle(); got != trayIconWhite {
 		t.Fatalf("深色桌面自动档 = %v, want white", got)
@@ -208,6 +209,7 @@ func TestTrayAutoStyleUsesDesktopAppearance(t *testing.T) {
 func TestTrayMenuMatchesQuaverAstra(t *testing.T) {
 	p := player.New(nil, nilEngine{}, &nullPrefs{})
 	a := &App{PL: p}
+	a.initSignals()
 	root, items := a.buildTrayMenu()
 	got := root.Items()
 	if len(got) != 10 {

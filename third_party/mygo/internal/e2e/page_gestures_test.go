@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,15 +24,16 @@ func TestPageGestures(t *testing.T) {
 	on := newWindow(t, mygo.WindowOptions{Title: "Gestures", Width: 300, Height: 200, Page: both})
 	swipeOnly := newWindow(t, mygo.WindowOptions{Title: "Swipes", Width: 300, Height: 200, Page: mygo.PageOptions{SwipeNavigation: true}})
 
-	var views atomic.Pointer[[2]*mygo.WebView]
+	views := ui.NewSignal[[2]*mygo.WebView]([2]*mygo.WebView{})
 	var frames atomic.Int32
-	host := newWindow(t, mygo.WindowOptions{Title: "Web views' gestures", Width: 400, Height: 300, Content: ui.View(func(c *ui.Context) {
-		frames.Add(1)
-		ui.Column(c).Fill().AlignItems(ui.Stretch).Children(func() {
-			if v := views.Load(); v != nil {
-				ui.WebView(c, v[0]).Grow(1)
-				ui.WebView(c, v[1]).Grow(1)
-			}
+	host := newWindow(t, mygo.WindowOptions{Title: "Web views' gestures", Width: 400, Height: 300, Content: ui.View(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Draw(countFrames(&frames)).Children(func() {
+			ui.Dynamic(func() {
+				if v := views.Get(); v[0] != nil {
+					ui.WebView(v[0]).Style(style.Grow(1))
+					ui.WebView(v[1]).Style(style.Grow(1))
+				}
+			})
 		})
 	})})
 	eventually(t, "a frame", func() bool { return frames.Load() > 0 })
@@ -43,7 +45,7 @@ func TestPageGestures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host.Update(func() { views.Store(&[2]*mygo.WebView{plainView, onView}) })
+	mygo.RunOnMain(func() { views.Set([2]*mygo.WebView{plainView, onView}) })
 
 	// The pages load, so that the web views are made: WebView2 makes its
 	// own after the window.

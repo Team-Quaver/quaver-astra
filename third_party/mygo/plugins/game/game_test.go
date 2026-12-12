@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -47,7 +48,10 @@ func gameTester(t *testing.T, g Game, now *time.Time) *ui.Tester {
 	before := frameTime
 	frameTime = func(*ui.Painter) time.Time { return *now }
 	t.Cleanup(func() { frameTime = before })
-	tt := ui.NewTester(func(c *ui.Context) { View(c, g).Size(200, 100) }, 200, 100)
+	tt := ui.NewTester(func() {
+		View(g).Style(style.Width(200), style.Height(100))
+		ui.Button("Elsewhere")
+	}, 200, 140)
 	tt.Frame()
 	return tt
 }
@@ -75,21 +79,24 @@ func TestView(t *testing.T) {
 	}
 	// W held: down in every step, pressed in the first only.
 	g.wDown, g.wPressed = nil, nil
-	tt.KeyDown(ui.KeyW)
+	tt.KeyPress(0, ui.KeyW)
 	now = now.Add(50 * time.Millisecond)
 	tt.Frame()
 	if len(g.wDown) != 3 || !g.wDown[0] || !g.wDown[2] || !g.wPressed[0] || g.wPressed[1] {
 		t.Errorf("W held: down %v, pressed %v", g.wDown, g.wPressed)
 	}
 	// Space tapped between two steps: pressed in the next.
-	tt.Key(0, ui.KeySpace)
+	tt.KeyPress(0, ui.KeySpace)
+	tt.KeyRelease(0, ui.KeySpace)
 	now = now.Add(20 * time.Millisecond)
 	tt.Frame()
 	if g.spacePressed != 1 {
 		t.Errorf("Space pressed in %d steps", g.spacePressed)
 	}
-	// The window losing the keyboard lets go of W.
-	tt.SetFocused(false)
+	// Another element taking the keyboard lets go of W.
+	if err := tt.Focus("Elsewhere"); err != nil {
+		t.Fatal(err)
+	}
 	now = now.Add(20 * time.Millisecond)
 	tt.Frame()
 	if g.focused {
@@ -98,9 +105,8 @@ func TestView(t *testing.T) {
 	if g.wReleased != 1 || g.wDown[len(g.wDown)-1] {
 		t.Errorf("W after losing the keyboard: released %d, down %v", g.wReleased, g.wDown[len(g.wDown)-1])
 	}
-	tt.SetFocused(true)
-	// A click.
-	tt.ClickAt(10, 10)
+	// A click, which gives it the keyboard back.
+	tt.ClickAt(ui.Point{X: 10, Y: 10})
 	now = now.Add(20 * time.Millisecond)
 	tt.Frame()
 	if g.clicks != 1 {
@@ -159,11 +165,11 @@ func TestAnyFrameRate(t *testing.T) {
 	}
 }
 
-var red = ui.RGB(255, 0, 0)
+var red = style.RGB(255, 0, 0)
 
 // paint renders what draw paints into a 400×300 view.
 func paint(scale float32, draw func(p *ui.Painter, r ui.Rect)) *ui.Tester {
-	tt := ui.NewTester(func(c *ui.Context) { ui.Box(c).Size(400, 300).Draw(draw) }, 400, 300)
+	tt := ui.NewTester(func() { ui.Box().Style(style.Width(400), style.Height(300)).Draw(draw) }, 400, 300)
 	tt.SetScale(scale)
 	tt.Frame()
 	return tt
@@ -188,7 +194,7 @@ func TestCamera(t *testing.T) {
 	// point at the view's top-left corner paints there.
 	img := paint(1, func(p *ui.Painter, r ui.Rect) {
 		wx, wy := cam.ToWorld(r, 0, 0)
-		p.Transform(cam.Transform(r), 0, 0, func() {
+		p.Transform(cam.Transform(r), func() {
 			p.Fill(ui.Rect{X: wx, Y: wy, W: 2, H: 2}, red, 0)
 		})
 	}).Image()
@@ -198,7 +204,7 @@ func TestCamera(t *testing.T) {
 	turned := Camera{Rotation: 90}
 	img = paint(1, func(p *ui.Painter, r ui.Rect) {
 		wx, wy := turned.ToWorld(r, 300, 150)
-		p.Transform(turned.Transform(r), 0, 0, func() {
+		p.Transform(turned.Transform(r), func() {
 			p.Fill(ui.Rect{X: wx - 2, Y: wy - 2, W: 4, H: 4}, red, 0)
 		})
 	}).Image()
@@ -253,16 +259,39 @@ func TestCameraSnaps(t *testing.T) {
 // Alt to the menu bar.
 func TestModifierKeyAlone(t *testing.T) {
 	l := &loop{in: newInput()}
-	for _, ev := range []ui.InputEvent{
-		{Kind: ui.InputKeyDown, Code: ui.CodeShiftLeft, Mods: ui.Shift},
-		{Kind: ui.InputKeyUp, Code: ui.CodeShiftLeft},
-		{Kind: ui.InputKeyUp, Code: ui.CodeAltLeft},
+	for _, ev := range []struct {
+		ev   ui.KeyEvent
+		down bool
+	}{
+		{ui.KeyEvent{Code: ui.CodeShiftLeft, Mods: ui.Shift}, true},
+		{ui.KeyEvent{Code: ui.CodeShiftLeft}, false},
+		{ui.KeyEvent{Code: ui.CodeAltLeft}, false},
 	} {
-		if l.input(ev) {
+		if l.key(ev.ev, ev.down) {
 			t.Errorf("took %+v", ev)
 		}
 	}
 	if l.in.Down(ui.KeyUnknown) || l.in.Pressed(ui.KeyUnknown) || l.in.Released(ui.KeyUnknown) {
 		t.Error("a key of no name is held")
+	}
+}
+
+// A frame of a game runs its steps and draws: no binding runs, nothing
+// lays out or is made.
+func TestBudget(t *testing.T) {
+	g := &stepper{}
+	now := time.Unix(1000, 0)
+	tt := gameTester(t, g, &now)
+	s0 := tt.Stats()
+	for range 10 {
+		now = now.Add(16 * time.Millisecond)
+		tt.Frame()
+	}
+	s1 := tt.Stats()
+	if s1.Frames-s0.Frames != 10 || s1.Bindings != s0.Bindings || s1.Measured != s0.Measured || s1.Made != s0.Made {
+		t.Errorf("10 frames: %+v from %+v", s1, s0)
+	}
+	if g.draws < 10 || g.steps < 9 {
+		t.Errorf("%d draws, %d steps", g.draws, g.steps)
 	}
 }

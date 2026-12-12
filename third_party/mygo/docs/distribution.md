@@ -110,7 +110,7 @@ file, and compiles nothing when `--app-icon` differs.
 ```sh
 mkdir -p icon
 xcrun actool AppIcon.icon --compile icon --platform macosx --target-device mac \
-  --minimum-deployment-target 12.0 --app-icon AppIcon \
+  --minimum-deployment-target 13.0 --app-icon AppIcon \
   --output-partial-info-plist icon/partial.plist
 ```
 
@@ -304,6 +304,28 @@ package has no file for fails.
 `mygo build` makes an app bundle, signs it, and puts it in a disk image
 whose window invites users to drag the app to Applications.
 
+### The installer package
+
+With `"pkg"` in `macos.formats`, `mygo build` also packages the app in an
+installer package, `my-app-1.2.0-arm64.pkg`, named as the disk image is,
+which installs it in /Applications. The Mac App Store takes apps only as
+packages, and device management services (Jamf, Intune) install them.
+`productbuild`, which ships with macOS, makes it, and signs it with
+`macos.installerIdentity`: a Developer ID Installer identity outside the
+Mac App Store, which `macos.notarize` also has notarized, or a 3rd Party
+Mac Developer Installer one for it. Without one the package is unsigned.
+
+```ts
+export default defineConfig({
+  macos: {
+    signingIdentity: "Developer ID Application: Jane Doe (TEAMID)",
+    installerIdentity: "Developer ID Installer: Jane Doe (TEAMID)",
+    formats: ["dmg", "pkg"],
+    notarize: { keychainProfile: "notary" },
+  },
+});
+```
+
 ### Signing and notarization
 
 Apps signed ad hoc, the default, run on the Mac that built them, but
@@ -408,8 +430,8 @@ export default defineConfig({
 
 `entitlements` signs the app with a property list of entitlements, and
 `helperEntitlements` [helper executables](#helper-executables).
-`minimumSystemVersion` is the oldest macOS the app runs on, 12.0 by
-default.
+`minimumSystemVersion` is the oldest macOS the app runs on, 13.0 by
+default and at the least: Go's programs run on macOS 13 and later.
 
 ### Provisioning profiles
 
@@ -596,8 +618,12 @@ that has both.
 an NSIS script, relative to the project's directory, that the installer
 includes after MUI2.nsh and its languages, as electron-builder's `include`
 does. Of the macros it defines, `customInstall` runs at the end of the
-install, once the app's files are in `$INSTDIR`; `customUnInstall` runs in
-the uninstall, before the uninstaller removes `$INSTDIR`; and `customInit`
+install, once the app's files are in `$INSTDIR`; `customUnInstallBefore`
+runs first in the uninstall, once the app is closed and before the
+uninstaller deletes its shortcuts, registry keys and file associations, e.g.
+to unregister a [package identity](configuration.md#windows) while the
+install is still whole; `customUnInstall` runs in the uninstall, before the
+uninstaller removes `$INSTDIR`; and `customInit`
 runs in `.onInit`, when the installer starts, e.g. to check what the app
 needs before anything is installed. A macro the script does not define is left out, and
 `mygo build` stops when the script does not exist.
@@ -723,19 +749,58 @@ export default defineConfig({
     comment: "Take notes",
     categories: ["Office"],
     depends: {
-      deb: ["libayatana-appindicator3-1"],
-      rpm: ["libayatana-appindicator-gtk3"],
-      arch: ["libayatana-appindicator"],
+      deb: ["libnotify4"],
+      rpm: ["libnotify"],
+      arch: ["libnotify"],
     },
     command: "my-app",
   },
 });
 ```
 
-The packages depend on GTK 3 and WebKitGTK; `depends` adds more packages
+The packages depend on GTK 4.14 or later, the earliest MyGo runs on
+(`libgtk-4-1 (>= 4.14)` in the Debian package, `gtk4>=1:4.14` in the
+PKGBUILD, and in the RPM package GTK's library and
+`(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)`, Fedora's package or openSUSE's),
+and WebKitGTK 6.0; `depends` adds more packages
 for each format (`deb`, `rpm` and `arch`), or takes a list of Debian
-packages, as `["libayatana-appindicator3-1"]`, mapped to the Arch Linux and
+packages, as `["libnotify4"]`, mapped to the Arch Linux and
 RPM packages MyGo knows.
+A package the app imports can name the Linux packages it needs itself, in
+the `linux` key of its `mygo-plugin.json`, beside its sources:
+
+```json
+{
+  "linux": {
+    "depends": {
+      "deb": ["gstreamer1.0-plugins-base"],
+      "rpm": ["gstreamer1-plugins-base"],
+      "arch": ["gst-plugins-base"]
+    },
+    "recommends": {
+      "deb": ["gstreamer1.0-libav"],
+      "rpm": ["gstreamer1-plugin-libav"],
+      "arch": ["gst-libav: h.264 and aac"]
+    }
+  }
+}
+```
+
+The packages of each format are named exactly, as `linux.depends` names
+them, and only the object form is taken: a package author knows the names
+of the packages of each format. The app depends on what its packages
+depend on (the `Depends:` of the Debian package, the requirements of the
+RPM, `depends` in the PKGBUILD) and recommends what they recommend (the
+`Recommends:` of the Debian package, the recommendations of the RPM,
+`optdepends` in the PKGBUILD); what the app itself depends on is not
+recommended too. The Arch Linux recommends may carry a reason after a
+colon, as the `optdepends` of a PKGBUILD do.
+
+Every app recommends the system keyring for its secrets (`libsecret-1-0`
+on Debian, `libsecret-1.so.0` on RPM, `libsecret` on Arch Linux) and the
+tray icon for its indicator (`libayatana-appindicator3-1`,
+`libayatana-appindicator3.so.1` and `libayatana-appindicator`), which most
+desktops have already.
 An app that shows no web page, in a window or a `ui.WebView`, as an app of
 [native UI](native.md), needs GTK alone: `webview: false` leaves WebKitGTK
 out of its packages, and out of what `install.sh` and `mygo doctor` (in the
@@ -806,7 +871,8 @@ the archive holds the original. Its fields come from the configuration:
 | `arch` | `x86_64` of amd64, `aarch64` of arm64 |
 | `url` | `homepage` in package.json, else the repository of `updates.github` |
 | `license` | `license` in mygo.json, else in package.json, else `LicenseRef-custom` |
-| `depends` | `gtk3` and, unless `linux.webview` is `false`, `webkit2gtk-4.1`, then `linux.depends.arch`, or when `linux.depends` is a list of Debian packages, the Arch Linux packages of those MyGo knows, as `libnotify` of `libnotify4`; the build warns about a Debian package it knows no Arch Linux package for, and leaves it out |
+| `depends` | `gtk4>=1:4.14` and, unless `linux.webview` is `false`, `webkitgtk-6.0`, then `linux.depends.arch`, or when `linux.depends` is a list of Debian packages, the Arch Linux packages of those MyGo knows, as `libnotify` of `libnotify4`; the build warns about a Debian package it knows no Arch Linux package for, and leaves it out |
+| `optdepends` | the packages the app recommends: those its own packages recommend, with the reason after a colon, and the system keyring and the tray icon |
 
 `-upload` leaves the PKGBUILD out: it packages the archive next to it, and
 every architecture has its own. Copy it, with the icons, next to the
@@ -853,6 +919,10 @@ Running it again installs the version it finds over the installed one; a
 link of a name the app no longer has, other than its slug, stays, as one
 the user made would, until `--uninstall` removes every link to the app in
 `~/.local/bin`.
+The app needs GTK 4.14 or later: where the system's library cache has an
+older GTK 4, or GTK 3 and no GTK 4, `install.sh` installs nothing and says
+which GTK is there and what to do. Where it cannot tell, or there is no
+GTK at all, as on a server, it installs.
 The app needs WebKitGTK, which `install.sh` does not install: when the
 system's library cache has none, it says so after installing, with the
 command that installs it on Debian, Ubuntu, Fedora, Arch and openSUSE,
