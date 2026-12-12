@@ -156,10 +156,11 @@ const (
 // defaultAccent 是不依赖封面、桌面主题或用户配置的 Quaver 默认青色。
 var defaultAccent = style.Hex("#19c2d8")
 
-// npBase 是正在播放页的兜底底色，npScrim* 是它的压暗遮罩（上→下）。
+// npBase 是正在播放页深色模式的兜底底色，npScrim* 是它的压暗遮罩（上→下）。
 //
-// 这一页恒为「模糊封面 + 深色遮罩」，不随明暗主题翻面（同主项目 .np /
-// .np-scrim 的口径）：封面底色任意，深色遮罩 + 白字永远压得住。
+// 深色模式保持「模糊封面 + 深色遮罩」：封面底色任意，深色遮罩 + 白字永远
+// 压得住。浅色模式沿用同一结构，但把遮罩换成覆盖在模糊封面上的浅色蒙版，
+// 文字改走主题墨色（见 npPageFor），歌词与元信息仍然清晰可读。
 // 遮罩只做轻度压暗——底图已经铺满模糊封面，压太狠会把封面氛围色也吃掉。
 var (
 	npBase                = style.Hex("#0b0e19")
@@ -168,8 +169,9 @@ var (
 	npBlurOpacity float32 = 0.55
 )
 
-// npPop* 是正在播放页浮层（⋮ 菜单、音频流信息）的深玻璃口径，对齐主项目
-// .np-menu / .np-qinfo：这一页恒为深色，浮层跟着走白字，不随明暗主题翻面。
+// npPop* 是正在播放页浮层（⋮ 菜单、音频流信息）深色模式的玻璃口径，对齐
+// 主项目 .np-menu / .np-qinfo。浅色模式不沿用恒定深玻璃，浮层跟着主题翻面
+// （见 npPopFor）。
 var (
 	npPopBg     = style.RGBA(0x10, 0x13, 0x1c, 0.85) // #10131cd9
 	npPopBorder = style.RGBA(255, 255, 255, 0.1)     // #ffffff1a
@@ -179,6 +181,124 @@ var (
 	npPopHover  = style.RGBA(255, 255, 255, 0.08)    // #ffffff14 项悬停底
 	npPopLine   = style.RGBA(255, 255, 255, 0.1)     // 头行下的分隔线
 )
+
+// npPageColors 是正在播放页一套外观的全部颜色。浅色模式下底图仍是模糊封面，
+// 但上面盖一层浅色蒙版（scrimTop/Bottom），文字改用主题墨色；深色模式与
+// 原来的深色口径逐项一致。
+type npPageColors struct {
+	base style.Color
+
+	scrimTop, scrimBottom style.Color
+	leftScrim             style.Color
+	mistAlpha             float32
+	blur                  float32
+
+	ink, inkMuted style.Color
+	lyric         style.Color
+	aux, auxDim   style.Color
+	karaokeDim    style.Color
+	karaokeLit    style.Color
+
+	coverBg, coverBorder, coverInk, coverShadow style.Color
+
+	pillBorder, pillHover, pillInk style.Color
+
+	tabBg, tabInk, tabInkActive, tabActiveBg, tabHover style.Color
+
+	lyricRowOpacity float32
+}
+
+// npPageFor 按本帧主题取正在播放页配色。t.Dark 由 buildThemeFor 显式写入，
+// 不依赖 mygo 的 IsDark()（Linux 上会被桌面 portal 覆盖，见 appearance）。
+func npPageFor(t *ui.Theme) npPageColors {
+	if t.Dark {
+		return npPageColors{
+			base:         npBase,
+			scrimTop:     npScrimTop,
+			scrimBottom:  npScrimBottom,
+			leftScrim:    style.RGBA(6, 8, 13, 0.62),
+			mistAlpha:    0.34,
+			blur:         npBlurOpacity * 0.62,
+			ink:          style.Hex("#ffffff"),
+			inkMuted:     style.RGBA(255, 255, 255, 0.62),
+			lyric:        style.Hex("#ffffff"),
+			aux:          style.RGBA(255, 255, 255, 0.72),
+			auxDim:       style.RGBA(255, 255, 255, 0.42),
+			karaokeDim:   karaDim,
+			karaokeLit:   karaLit,
+			coverBg:      style.RGBA(255, 255, 255, 0.07),
+			coverBorder:  style.RGBA(255, 255, 255, 0.10),
+			coverInk:     style.RGBA(255, 255, 255, 0.35),
+			coverShadow:  style.RGBA(0, 0, 0, 0.52),
+			pillBorder:   style.RGBA(255, 255, 255, 0.30),
+			pillHover:    style.RGBA(255, 255, 255, 0.12),
+			pillInk:      style.Hex("#ffffff"),
+			tabBg:        style.RGBA(10, 12, 18, 0.32),
+			tabInk:       style.RGBA(255, 255, 255, 0.58),
+			tabInkActive: style.Hex("#ffffff"),
+			tabActiveBg:  style.RGBA(255, 255, 255, 0.16),
+			tabHover:     style.RGBA(255, 255, 255, 0.10),
+
+			lyricRowOpacity: 0.34,
+		}
+	}
+	return npPageColors{
+		base:         t.Background,
+		scrimTop:     t.Background.Alpha(0.30),
+		scrimBottom:  t.Background.Alpha(0.62),
+		leftScrim:    t.Background.Alpha(0.66),
+		mistAlpha:    0.18,
+		blur:         0.30,
+		ink:          t.Text,
+		inkMuted:     t.TextMuted,
+		lyric:        t.Text,
+		aux:          t.Text.Alpha(0.78),
+		auxDim:       t.Text.Alpha(0.52),
+		karaokeDim:   t.Text.Alpha(0.58),
+		karaokeLit:   t.Text,
+		coverBg:      t.Text.Alpha(0.05),
+		coverBorder:  t.Text.Alpha(0.10),
+		coverInk:     t.Text.Alpha(0.32),
+		coverShadow:  style.RGBA(0, 0, 0, 0.20),
+		pillBorder:   t.Text.Alpha(0.26),
+		pillHover:    t.Text.Alpha(0.08),
+		pillInk:      t.Text,
+		tabBg:        t.Surface.Alpha(0.66),
+		tabInk:       t.TextMuted,
+		tabInkActive: t.Text,
+		tabActiveBg:  t.Text.Alpha(0.10),
+		tabHover:     t.Text.Alpha(0.07),
+
+		// 浅色下墨色与浅底本就比白字/深底对比更弱，非当前句留一点余量，
+		// 保证「正在看的那一句之外」也还能读（用户要求保持歌词可见度）。
+		lyricRowOpacity: 0.55,
+	}
+}
+
+// npPopPalette 是正在播放页浮层的配色；浅色模式跟主题走。
+type npPopPalette struct {
+	dark                                      bool
+	bg, border, text, dim, text2, hover, line style.Color
+}
+
+func npPopFor(t *ui.Theme) npPopPalette {
+	if t.Dark {
+		return npPopPalette{
+			dark: true,
+			bg:   npPopBg, border: npPopBorder, text: npPopText,
+			dim: npPopDim, text2: npPopText2, hover: npPopHover, line: npPopLine,
+		}
+	}
+	return npPopPalette{
+		bg:     t.Surface.Alpha(0.96),
+		border: t.Border,
+		text:   t.Text,
+		dim:    t.Text.Alpha(0.78),
+		text2:  t.TextMuted,
+		hover:  t.SurfaceHover,
+		line:   t.Border,
+	}
+}
 
 // tintState 是封面取色的动态主题色。
 type tintState struct {

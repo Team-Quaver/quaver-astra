@@ -468,7 +468,7 @@ func (a *App) barCoverPose() style.Transform {
 	scx := a.barCoverRect.X + a.barCoverRect.W/2
 	scy := a.barCoverRect.Y + a.barCoverRect.H/2
 	tcx := a.npCoverTarget.X + a.npCoverTarget.W/2
-	tcy := a.npCoverTarget.Y + (1-k)*npSlideFrom + a.npCoverTarget.H/2
+	tcy := a.npCoverTarget.Y + a.npPageOffset() + a.npCoverTarget.H/2
 	scale := 1 + (a.npCoverTarget.W/a.barCoverRect.W-1)*k
 	return style.Transform{X: (tcx - scx) * k, Y: (tcy - scy) * k, Scale: scale}
 }
