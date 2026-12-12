@@ -59,7 +59,8 @@ Off a Mac, macos.signCommand signs the app instead, e.g. with rcodesign,
 before the update files take it.
 
 With updates in mygo.json and the key of mygo keygen in
-MYGO_UPDATER_PRIVATE_KEY, each platform also gets a signed update archive,
+MYGO_UPDATER_PRIVATE_KEY (and those of updates.publicKeys in
+MYGO_UPDATER_PRIVATE_KEY_<ALGORITHM>), each platform also gets a signed update archive,
 delta updates from the last versions published (updates.deltas), and
 update-<platform>.json: publish them where updates point to.
 

@@ -52,11 +52,15 @@ type engine struct {
 	// then does not change; themes are the light and dark ones it follows
 	// the appearance with, when the app set them (SetThemes).
 	themeSet bool
-	// systemDark is the system's appearance, as the window or a Tester
-	// told it, even while the app set a theme of its own: an app that
-	// paints both looks itself reads it to follow the desktop.
-	systemDark bool
-	themes     [2]*Theme
+	themes   [2]*Theme
+	// systemDark is the system's dark appearance, as the window or a
+	// Tester told it, even while the app set a theme of its own: an app
+	// that paints both looks itself reads it to follow the desktop
+	// (Context.SystemDark). Where the host cannot say it itself, as in a
+	// Tester, systemDarkSet records whether SetDark has, and systemTheme
+	// and SetThemes follow it as a window follows the desktop's.
+	systemDark    bool
+	systemDarkSet bool
 	// lit is the theme the app set or the appearance chose, which theme
 	// is unless the window is not drawn active (inactive), when theme is
 	// its copy in its InactiveAccent, dim.
@@ -210,6 +214,15 @@ type engine struct {
 	theme0                             *Theme
 
 	hovered, pressed, focused nodeID
+	// primarySource and primaryText are the selection last offered as
+	// the system's PRIMARY (publishPrimary); primaryKey is what the
+	// focused editor's selection was checked at, which primaryStale says
+	// an event may have changed since: a frame reads the selection's text
+	// only then, not as a large selection scrolls.
+	primarySource Element
+	primaryText   string
+	primaryKey    primaryKey
+	primaryStale  bool
 	// spaceHeld is the button with the focus that Space holds down, which
 	// it clicks as it goes up (spaceDown).
 	spaceHeld nodeID
@@ -360,6 +373,9 @@ type engine struct {
 	// which the next takes up.
 	spareMoving  []movingRef
 	reduceMotion bool
+	// touchCfg is the system's thresholds of touch gestures, zero for
+	// MyGo's own (touch.go).
+	touchCfg platform.TouchConfig
 	// desktopReduce is whether the desktop asks for less motion, which
 	// the app's motion setting (Context.SetMotion) may override into
 	// reduceMotion.
@@ -611,6 +627,9 @@ type engine struct {
 	beforeLayout []func()
 	groupKeys    func(k KeyEvent) bool
 	overlayKeys  func(k KeyEvent) bool
+	// spatial moves the focus with the arrows by where the elements are
+	// (SetSpatialFocus).
+	spatial spatialKeys
 	// madeIn hears a Show, For or Dynamic make its elements anew, in the
 	// group it gives (Toolbar, which styles its buttons): nil until a
 	// widget that needs it is made.
@@ -642,6 +661,11 @@ type pointerGesture interface {
 	release(p Point, canceled bool) bool
 	// escape reports whether the gesture took Escape, giving up.
 	escape() bool
+	// lifts reports whether id is a source of what the gesture drags,
+	// which a finger held on it lifts (touch.go), and dragging whether
+	// the gesture drags now.
+	lifts(id nodeID) bool
+	dragging() bool
 	// paint paints over the frame.
 	paint(p *Painter)
 }
@@ -1089,6 +1113,11 @@ func (e *engine) frame(now time.Time) {
 	}
 	e.tellAccess()
 	e.updateTextInput()
+	if inspectorBuilt {
+		if l := e.remakeLog(); l != nil {
+			l.frameEnd()
+		}
+	}
 	if inspectorBuilt && e.insp != nil {
 		e.insp.frameEnd()
 	}
@@ -1426,7 +1455,12 @@ func (c *Context) SetThemes(light, dark *Theme) {
 		e.systemTheme()
 		return
 	}
-	// Elsewhere, as in a Tester, the appearance is the theme's.
+	// Elsewhere, as in a Tester, the appearance is what SetDark recorded
+	// of the system's, or the current theme's while nothing was recorded.
+	if e.systemDarkSet {
+		e.applySystemTheme(e.systemDark)
+		return
+	}
 	switch {
 	case e.themes[0] == nil:
 	case e.theme.Dark:
@@ -1761,7 +1795,7 @@ func (el Element) OnPress(fn func(down bool)) Element {
 func (el Element) OnPointer(fn func(PointerEvent)) Element {
 	if id := el.node(); id != 0 {
 		x := el.c.e.x(id)
-		x.onPointer = beforePointer(fn, x.onPointer)
+		x.onPointer, x.fingerPans = beforePointer(fn, x.onPointer), false
 		el.c.e.n(id).flags |= flagClickable
 	}
 	return el

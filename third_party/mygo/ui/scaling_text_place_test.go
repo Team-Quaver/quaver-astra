@@ -71,3 +71,36 @@ func TestScalingTextMovesEvenly(t *testing.T) {
 		}
 	}
 }
+
+// One element painting several runs of glyphs in a paint, each under its
+// own transform, one of them only scaling by a whole bucket and moving
+// (drawn where it shows) between two that settle their baselines, as the
+// letters of a karaoke-style sweep: each run keeps its own place to
+// settle from, paint after paint (#3444).
+func TestScalingTextRunsUnderMixedTransforms(t *testing.T) {
+	lift := float32(0)
+	var canvas Element
+	tt := newScaleTester(func() {
+		canvas = Box().Style(style.Position(style.Absolute), style.Width(200), style.Height(200)).
+			Draw(func(p *Painter, r Rect) {
+				gs := Shape("ab", Font{Size: 16})
+				for i, m := range []Matrix{
+					Scaling(1.5, 1).Around(20, 20),               // settles
+					Scaling(2, 2).Then(Translation(10, 40+lift)), // where it shows
+					Scaling(1.25, 1).Around(20, 100),             // settles
+				} {
+					p.Transform(m, func() { p.Glyphs(gs, 10, float32(20+40*i), style.RGB(0, 0, 0)) })
+				}
+			})
+	}, 200, 200, 2)
+	for i := range 12 {
+		if i >= 6 {
+			lift = float32(i-5) * 0.3 // the middle run moves, at rest in scale
+		}
+		canvas.Repaint()
+		tt.Frame()
+	}
+	if tt.FrameRequested() {
+		t.Error("still settling after the runs stopped")
+	}
+}

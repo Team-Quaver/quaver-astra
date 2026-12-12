@@ -139,3 +139,102 @@ func TestOnHoverLink(t *testing.T) {
 		t.Errorf("OnHoverLink saw %q, want %q", links, want)
 	}
 }
+
+// The same cells can open a different link after the program redraws them.
+func TestHoverLinkReplacedInPlace(t *testing.T) {
+	loadLib(t)
+	var links []string
+	var term *Terminal
+	onHover := func(link string, path bool, at ui.Rect) {
+		if l, p, r := term.HoveredLink(); l != link || p != path || r != at {
+			t.Errorf("HoveredLink = %q, %v, %+v in callback for %q, %v, %+v", l, p, r, link, path, at)
+		}
+		links = append(links, link)
+	}
+	term, err := New(Options{Conn: newPipe(), OnHoverLink: onHover})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	write := func(url string) {
+		term.Feed([]byte("\r\x1b]8;;" + url + "\x1b\\edit\x1b]8;;\x1b\\"))
+	}
+	const a, b = "https://example.com/a", "https://example.com/b"
+	write(a)
+	shown := ui.NewSignal(true)
+	tt := newTester(func() {
+		ui.DynamicOn(shown.Get, func(on bool) {
+			if on {
+				show(term)
+			}
+		})
+	}, 400, 200)
+	defer tt.Close()
+	tt.Move(cellCenter(term, 1, 0))
+	tt.HoldModifiers(ui.Cmd)
+	write(b)
+	tt.Frame()
+	write(b)
+	tt.Frame()
+	if link, _, _ := term.HoveredLink(); link != b || !slices.Equal(links, []string{a, b}) {
+		t.Errorf("HoveredLink = %q, OnHoverLink saw %q", link, links)
+	}
+	// The link stays under the pointer, but its preview moves with the font.
+	_, _, before := term.HoveredLink()
+	term.SetFont(Font{Size: 24})
+	tt.Frame()
+	if _, _, after := term.HoveredLink(); after == before || !slices.Equal(links, []string{a, b, b}) {
+		t.Errorf("after zoom: bounds %+v to %+v, links %q", before, after, links)
+	}
+	shown.Set(false)
+	tt.Frame()
+	if link, path, at := term.HoveredLink(); link != "" || path || at != (ui.Rect{}) {
+		t.Errorf("after unmount HoveredLink = %q, %v, %+v", link, path, at)
+	}
+	if !slices.Equal(links, []string{a, b, b, ""}) {
+		t.Errorf("after unmount OnHoverLink saw %q", links)
+	}
+	shown.Set(true)
+	tt.Frame()
+	tt.Move(cellCenter(term, 1, 0))
+	if !slices.Equal(links, []string{a, b, b, "", b}) {
+		t.Errorf("after remount OnHoverLink saw %q", links)
+	}
+}
+
+// A view made again while a link is hovered, as its place in the layout
+// changes, tells the app nothing as its body runs: OnHoverLink may write
+// a signal, which a component's body must not.
+func TestHoverLinkViewMadeAgain(t *testing.T) {
+	loadLib(t)
+	preview := ui.NewSignal("")
+	term, err := New(Options{Conn: newPipe(), OnHoverLink: func(link string, _ bool, _ ui.Rect) { preview.Set(link) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	const a = "https://example.com/a"
+	term.Feed([]byte("\r\x1b]8;;" + a + "\x1b\\edit\x1b]8;;\x1b\\"))
+	boxed := ui.NewSignal(false)
+	tt := newTester(func() {
+		ui.DynamicOn(boxed.Get, func(on bool) {
+			if on {
+				ui.Box().Style(fill).Children(func() { show(term) })
+			} else {
+				show(term)
+			}
+		})
+	}, 400, 200)
+	defer tt.Close()
+	tt.Move(cellCenter(term, 1, 0))
+	tt.HoldModifiers(ui.Cmd)
+	tt.Frame()
+	if preview.Peek() != a {
+		t.Fatalf("preview %q, want %q", preview.Peek(), a)
+	}
+	boxed.Set(true)
+	tt.Frame()
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("OnHoverLink wrote in a component's body: %q", w)
+	}
+}

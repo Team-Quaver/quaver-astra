@@ -4,6 +4,8 @@ import (
 	"math"
 	"sync"
 	"time"
+
+	"github.com/egoist/mygo/internal/platform"
 )
 
 // On Android, flung content slows down along the spline of OverScroller,
@@ -13,7 +15,7 @@ import (
 // OverScroller, each axis follows its own spline, from its own speed.
 
 const (
-	// androidMinFling and androidMaxFling are ViewConfiguration's
+	// androidMinFling and androidMaxFling are ViewConfiguration's default
 	// minimum and maximum fling velocities, in DIPs a second: a scroll
 	// view flings no axis slower than the first, and none faster than
 	// the second.
@@ -43,16 +45,24 @@ type splineAxis struct {
 // flingSpeed returns how fast content a finger lifted from at vx, vy,
 // in DIPs a second, flings on, and whether it does. On Android, as its
 // scroll views do with VelocityTracker's speed, an axis slower than the
-// minimum fling velocity flings not, and one faster goes at the maximum.
-func flingSpeed(vx, vy float32) (float32, float32, bool) {
+// minimum fling velocity flings not, and one faster goes at the maximum:
+// ViewConfiguration's, lo and hi where the system tells them.
+func flingSpeed(vx, vy float32, cfg platform.TouchConfig) (float32, float32, bool) {
 	if overscrollKind != overscrollStretch {
 		return vx, vy, math.Hypot(float64(vx), float64(vy)) > flingStop
 	}
+	lo, hi := float32(androidMinFling), float32(androidMaxFling)
+	if cfg.MinFling > 0 {
+		lo = float32(cfg.MinFling)
+	}
+	if cfg.MaxFling > 0 {
+		hi = float32(cfg.MaxFling)
+	}
 	axis := func(v float32) float32 {
-		if abs32(v) < androidMinFling {
+		if abs32(v) < lo {
 			return 0
 		}
-		return max(-androidMaxFling, min(v, androidMaxFling))
+		return max(-hi, min(v, hi))
 	}
 	vx, vy = axis(vx), axis(vy)
 	return vx, vy, vx != 0 || vy != 0

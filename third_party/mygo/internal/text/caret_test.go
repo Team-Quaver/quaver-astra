@@ -137,11 +137,25 @@ func TestSelectionVisualLineSkipMatchesFullScan(t *testing.T) {
 	bidi.Lines = append(bidi.Lines, Line{Start: len(bidi.Runes) - 1, End: len(bidi.Runes), Y: 40, Width: 20, Height: 20, Glyphs: []Glyph{
 		{Advance: 10, Cluster: len(bidi.Runes) - 1, Runes: 1}, {X: 10, Advance: 10, Cluster: len(bidi.Runes), Runes: 0},
 	}})
+	// Two right-to-left lines run their clusters downward in visual order,
+	// one with a multi-glyph cluster and an ellipsis at its cut, so the
+	// selection seeks from the range's end.
+	rtl := &Layout{Runes: []rune("אבגד הוזח")}
+	for _, span := range [][2]int{{0, 5}, {5, 9}} {
+		line := Line{Start: span[0], End: span[1], Width: float32((span[1] - span[0]) * 10), Height: 20, Y: float32(len(rtl.Lines) * 20), RTL: true}
+		for i := span[1] - 1; i >= span[0]; i-- {
+			line.Glyphs = append(line.Glyphs, Glyph{X: float32((span[1] - 1 - i) * 10), Advance: 10, Cluster: i, Runes: 1, RTL: true})
+		}
+		rtl.Lines = append(rtl.Lines, line)
+	}
+	first := &rtl.Lines[0]
+	first.Glyphs = append([]Glyph{{X: -10, Advance: 10, Cluster: 5, Runes: 0, RTL: true}}, first.Glyphs...)
+	first.Glyphs[2].Cluster, first.Glyphs[2].Runes, first.Glyphs[3].Runes = 2, 2, 2
 	for _, tc := range []struct {
 		name   string
 		layout *Layout
 	}{
-		{"wrapped", wrapped}, {"empty_lines", emptyLines}, {"bidi_ligature", bidi},
+		{"wrapped", wrapped}, {"empty_lines", emptyLines}, {"bidi_ligature", bidi}, {"rtl", rtl},
 		{"empty", &Layout{Lines: []Line{{Height: 20}}}},
 		{"no_lines", &Layout{}},
 	} {

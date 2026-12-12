@@ -1228,6 +1228,16 @@ func (r *bytesBody) Read(p []byte) (int, error) {
 
 func (r *bytesBody) Len() int { return len(r.b) }
 
+// BodyBytes returns the request's body held in memory, if it is one
+// (BytesBody), without copying or consuming it.
+func (r *SchemeRequest) BodyBytes() ([]byte, bool) {
+	bb, ok := r.Body.(*bytesBody)
+	if !ok {
+		return nil, false
+	}
+	return bb.b, true
+}
+
 func (*bytesBody) Close() error { return nil }
 
 // SchemeResponder delivers a custom protocol response to the webview.
@@ -1531,6 +1541,24 @@ type Preferences struct {
 	// touch screen, and NoAnyHover that none can (hover and any-hover:
 	// none).
 	NoHover, NoAnyHover bool
+	// Touch is the system's thresholds of touch gestures, where it has
+	// its own.
+	Touch TouchConfig
+}
+
+// TouchConfig is the system's thresholds of touch gestures, as Android's
+// ViewConfiguration for the device and the user's settings: zero for
+// MyGo's own.
+type TouchConfig struct {
+	// Slop is how far, in DIPs, a finger moves before it scrolls rather
+	// than presses, and PagingSlop before it turns a pager's page.
+	Slop, PagingSlop float64
+	// LongPress is how long, in milliseconds, a finger stays before it
+	// long-presses.
+	LongPress int
+	// MinFling and MaxFling are the slowest a lifted finger flings, in
+	// DIPs a second, and the fastest.
+	MinFling, MaxFling float64
 }
 
 // PointerAccuracy is how accurately a pointing device points.

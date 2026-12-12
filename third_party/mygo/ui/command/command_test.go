@@ -464,3 +464,40 @@ func TestPressesKeepTheField(t *testing.T) {
 		t.Errorf("picked %v", *picked)
 	}
 }
+
+// The rows are as tall as the theme's text needs, following a theme set
+// while the palette is open, and the palette reads the theme tracked.
+func TestRowsFollowTheTheme(t *testing.T) {
+	s := NewState()
+	items := itemsOf(Item{ID: "open", Title: "Open File"}, Item{ID: "save", Title: "Save"})
+	var c *ui.Context
+	tt := ui.NewTester(func() {
+		c = ui.Current()
+		Palette(s, items, func(string) {})
+	}, 800, 600)
+	s.Open.Set(true)
+	tt.Frame()
+	row := func() float32 {
+		t.Helper()
+		r, ok := tt.Find("Open File")
+		r2, ok2 := tt.Find("Save")
+		if !ok || !ok2 {
+			t.Fatalf("rows not shown: %v", tt.Texts())
+		}
+		return r2.Y - r.Y
+	}
+	// The default text is 13 on macOS and 14 elsewhere.
+	if got, want := row(), max(48, c.Theme().FontSize*1.5+28); got != want {
+		t.Errorf("rows %v apart with the default theme's text of %v, want %v", got, c.Theme().FontSize, want)
+	}
+	th := *c.Theme()
+	th.FontSize = 30
+	c.SetTheme(&th)
+	tt.Frame()
+	if got, want := row(), float32(30*1.5+28); got != want {
+		t.Errorf("rows %v apart with text of 30, want %v", got, want)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+}

@@ -125,7 +125,11 @@ triple-clicking a paragraph, or with Shift and the arrows, and copy it
 with Cmd+C (Ctrl+C on Linux and Windows) or the Edit menu's Copy; Cmd+A
 selects all of it. Dragging near the edges of the scroll container it is
 in, or past them, scrolls it, faster nearer, the selection following the
-text coming in. Its context menu has Copy and Select All:
+text coming in. Its context menu has Copy and Select All. On Linux the
+selection is also offered as the PRIMARY selection, which a middle click
+pastes in other apps and in MyGo's editable inputs (unless the desktop
+turned middle-click paste off), as GTK's widgets do; the clipboard stays
+as it was:
 
 ```go
 ui.Text(apiKey).Style(s.Font("monospace")).Selectable()
@@ -262,6 +266,11 @@ A run's `Style` also takes what only a run of words has:
   cap or a mention chip: the left and the right take room in the line,
   the larger of the two at the run's start, and the top and the bottom
   only paint, over the lines around. `Radius` rounds the background.
+- `Margin`'s left and right keep room outside that, between the run and
+  the words beside it on its line, as code within a sentence: none at
+  the start or end of a line, as CJK typesetting drops the spacing
+  between scripts there. `MarginStart` and `MarginEnd` follow the
+  paragraph's direction.
 - `BaselineShift` raises it above the baseline, or lowers it when
   negative, for superscripts and subscripts with a smaller `FontSize`.
   The line makes room for it, and its underline goes with it.

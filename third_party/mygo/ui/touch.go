@@ -53,8 +53,15 @@ var overscrollKind = func() overscroll {
 }()
 
 const (
+	// touchHistory is how many of a finger's last samples tell its speed,
+	// over touchHorizon at most; a finger that went touchStopped without
+	// moving stopped. Android's VelocityTracker's.
+	touchHistory = 20
+	touchHorizon = 100 * time.Millisecond
+	touchStopped = 40 * time.Millisecond
 	// touchSlop is how far a finger moves, in DIPs, before it pans rather
-	// than presses: UIKit's and Android's touch slop, about a millimeter.
+	// than presses: UIKit's and Android's touch slop, about a millimeter,
+	// where the system tells none (fingers.slop).
 	touchSlop = 8
 	// flingDecay is how much of its speed a fling keeps each millisecond,
 	// UIKit's normal deceleration; flingStop the speed, in DIPs a second,
@@ -68,7 +75,8 @@ const (
 	// touches.
 	pressDelay = 100 * time.Millisecond
 	// longPressDelay is how long a finger stays before it long-presses, as
-	// UIKit's long press recognizer and Android's timeout.
+	// UIKit's long press recognizer, where the system tells none
+	// (fingers.longPressDelay).
 	longPressDelay = 500 * time.Millisecond
 	// springOmega is how fast overscrolled content springs back, in
 	// radians a second: critically damped, about half a second, as a
@@ -133,7 +141,9 @@ func (el Element) DragAxis(d style.Axis) Element {
 }
 
 // OnLongPress runs fn when a finger holds the element still for half a
-// second, on a touch screen: the press then clicks nothing as it lifts.
+// second, on a touch screen, or as long as the system's long press takes
+// where the user sets it (Android's): the press then clicks nothing as it
+// lifts.
 func (el Element) OnLongPress(fn func()) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
@@ -216,8 +226,10 @@ type overState struct {
 	// rather than moves (overscrollStretch).
 	shown     [2]float32
 	barsUntil time.Time
-	// fired says a pull refreshed, as the finger lifted.
-	fired bool
+	// fired says a pull refreshed, as the finger lifted; thrown that a
+	// fling took it past its ends, not a finger, which shows no pull to
+	// refresh's indicator.
+	fired, thrown bool
 }
 
 // touchPan is the finger on the screen.
@@ -241,9 +253,12 @@ type touchPan struct {
 	holds nodeID
 	// edge says it swipes back from the screen's edge.
 	edge bool
+	// lifted says it long-pressed what drags a value (Element.Drag): its
+	// moves drag it as the pointer's do.
+	lifted bool
 	// aimX and aimY are how far from the finger what it took is.
 	aimX, aimY float32
-	samples    [6]touchSample
+	samples    [touchHistory]touchSample
 	n          int
 	// hostTimed tells that samples hold the host's times of the events
 	// (SurfaceEvent.TouchTime), not the window clock's.
@@ -298,6 +313,46 @@ func (f *fingers) surface(s platform.Surface) {
 // lowMemory lets go of the text shaped, which the next frames shape again.
 func (f *fingers) lowMemory() { f.e.text.Forget() }
 
+// slop is how far a finger moves, in DIPs, before it pans rather than
+// presses: the system's (Android's ViewConfiguration), else touchSlop.
+func (f *fingers) slop() float32 {
+	if s := f.e.touchCfg.Slop; s > 0 {
+		return float32(s)
+	}
+	return touchSlop
+}
+
+// pagingSlop is how far a finger moves across before what drags across
+// over a list, as a pager, takes it: the system's, else twice the slop, as
+// Android's paging touch slop.
+func (f *fingers) pagingSlop() float32 {
+	if s := f.e.touchCfg.PagingSlop; s > 0 {
+		return float32(s)
+	}
+	return 2 * f.slop()
+}
+
+// pagesOver reports whether a finger at x, y going across by dx is on
+// what drags across (DragAxis), as a pager's pages, inside what scrolls
+// down.
+func (f *fingers) pagesOver(x, y, dx float32) bool {
+	if f.dragAlong(x, y, panX, dx) == 0 {
+		return false
+	}
+	id, _ := f.panTarget(x, y, panY)
+	return id != 0
+}
+
+// longPressDelay is how long a finger stays before it long-presses: the
+// system's, which Android's users set in its accessibility settings,
+// else longPressDelay.
+func (f *fingers) longPressDelay() time.Duration {
+	if ms := f.e.touchCfg.LongPress; ms > 0 {
+		return time.Duration(ms) * time.Millisecond
+	}
+	return longPressDelay
+}
+
 // now is the time of the window's clock.
 func (f *fingers) now() time.Time { return f.e.clock() }
 
@@ -328,7 +383,7 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 			return true
 		}
 		if t.holds = f.longPressTarget(x, y); t.holds != 0 {
-			f.holdTimer = e.schedule(longPressDelay, f.longPress)
+			f.holdTimer = e.schedule(f.longPressDelay(), f.longPress)
 		}
 		if f.overScroller(x, y) {
 			t.waiting, t.clicks = true, max(ev.Clicks, 1)
@@ -350,8 +405,11 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 			f.dragHandle(x, y)
 			return true
 		}
+		if t.lifted {
+			return false
+		}
 		if t.swallow {
-			if !t.caught || math.Hypot(float64(x-t.x0), float64(y-t.y0)) < touchSlop {
+			if !t.caught || math.Hypot(float64(x-t.x0), float64(y-t.y0)) < float64(f.slop()) {
 				return true
 			}
 			t.swallow, t.caught = false, false
@@ -366,7 +424,7 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 		}
 		if !t.panning {
 			dx, dy := x-t.x0, y-t.y0
-			if math.Hypot(float64(dx), float64(dy)) < touchSlop {
+			if math.Hypot(float64(dx), float64(dy)) < float64(f.slop()) {
 				return t.waiting
 			}
 			f.stopHold()
@@ -381,6 +439,15 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 					f.swipeTo(abs32(dx) / e.width)
 				}
 				return true
+			}
+			if axis == panX && f.pagesOver(t.x0, t.y0, dx) && (abs32(dx) <= f.pagingSlop() || abs32(dx) <= 2*abs32(dy)) {
+				// What drags across over a list takes a finger, as
+				// ViewPager does, past the paging slop and going twice as
+				// far across as down: else the list scrolls.
+				if abs32(dy) < f.slop() {
+					return t.waiting
+				}
+				axis = panY
 			}
 			toward := dy
 			if axis == panX {
@@ -432,14 +499,27 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 			return true
 		}
 		was := *t
-		t.down, t.waiting, t.holds = false, false, 0
+		t.down, t.waiting, t.holds, t.lifted = false, false, 0, false
 		f.stopTimers()
 		f.releaseCaught(&was)
+		if was.lifted {
+			if g := e.gesture; g != nil && g.dragging() {
+				// It drops what it drags, as the pointer's release does.
+				return false
+			}
+			// Held and let go where it was: no click, but the menu
+			// of what it held, as iOS's long press shows it.
+			f.cancelPress()
+			if xe := e.ext[was.holds]; xe != nil && xe.onMenu != nil {
+				e.contextMenu(was.holds, Point{x, y}, false)
+			}
+			return true
+		}
 		if was.swallow {
 			return true
 		}
 		if was.edge {
-			t.sample(f.now(), ev.TouchTime, x, y)
+			t.lift(f.now(), ev.TouchTime, x, y)
 			vx, _ := t.velocity()
 			// The finger's speed: velocity is the content's way.
 			f.endEdgeSwipe(was, x, -vx)
@@ -457,7 +537,7 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 			f.e.schedule(0, f.textTapped)
 			return false
 		}
-		t.sample(f.now(), ev.TouchTime, x, y)
+		t.lift(f.now(), ev.TouchTime, x, y)
 		vx, vy := t.velocity()
 		if was.axes&panX == 0 {
 			vx = 0
@@ -480,7 +560,9 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 			}
 			// The content moves slower than the finger, on the band.
 			f.startBounce(was.target, vx*o.bandSlope(0, f.e, was.target), vy*o.bandSlope(1, f.e, was.target))
-		} else if vx, vy, ok := flingSpeed(vx, vy); ok && !e.reduceMotion {
+		} else if vx, vy, ok := flingSpeed(vx, vy, e.touchCfg); ok {
+			// Reduce motion keeps the fling: momentum the user threw is
+			// no decoration, as UIKit's and Android's lists fling on.
 			f.fl = fling{on: true, target: was.target, x: was.x0, y: was.y0, vx: vx, vy: vy, at: f.now()}
 			if overscrollKind == overscrollStretch {
 				f.fl.spline = [2]splineAxis{androidSpline(vx, e.scale), androidSpline(vy, e.scale)}
@@ -579,13 +661,18 @@ func (f *fingers) releaseCaught(was *touchPan) {
 	f.caught = f.caught[:0]
 }
 
+// follows reports whether xe follows a finger itself, as a slider or an
+// element given OnPointer does. A text that only selects does not: a
+// finger pans over it, and held on it chooses a word, as before 1.0.
+func follows(xe *nodeExt) bool { return xe != nil && xe.onPointer != nil && !xe.fingerPans }
+
 // overScroller reports whether a finger at x, y is on what scrolls, whose
 // press waits for pressDelay, rather than on what follows it itself, as a
 // slider, which it presses at once.
 func (f *fingers) overScroller(x, y float32) bool {
 	e := f.e
 	for id := e.deepHit(Point{x, y}); id != 0; id = e.n(id).parent {
-		if xe := e.ext[id]; xe != nil && xe.onPointer != nil && e.n(id).flags&flagDisabled == 0 {
+		if follows(e.ext[id]) && e.n(id).flags&flagDisabled == 0 {
 			return false
 		}
 		if v, h := f.scrollsAlong(id); v || h {
@@ -642,23 +729,101 @@ func (t *touchPan) sample(now time.Time, hostTime float64, x, y float32) {
 	t.n = min(t.n+1, len(t.samples))
 }
 
-// velocity is the finger's speed over the last tenth of a second before
-// its last sample, which its release makes, in DIPs a second the content
-// moves: against the finger.
-func (t *touchPan) velocity() (float32, float32) {
-	last := t.samples[0]
-	first := last
-	for i := 1; i < t.n; i++ {
-		if last.t.Sub(t.samples[i].t) > 100*time.Millisecond {
-			break
-		}
-		first = t.samples[i]
+// lift adds where the finger lifted, as sample does, for velocity: but
+// as Android's VelocityTracker leaves out ACTION_UP, which tells where
+// the last move was, a lift where the finger last was adds no sample. It
+// tells instead that the finger stopped, if it came over touchStopped
+// after the last move by the host's times; by the window's clock, which
+// moves by frames and is too coarse for that, over touchHorizon.
+func (t *touchPan) lift(now time.Time, hostTime float64, x, y float32) {
+	if t.n == 0 || t.samples[0].x != x || t.samples[0].y != y || (hostTime > 0) != t.hostTimed {
+		t.sample(now, hostTime, x, y)
+		return
 	}
-	dt := float32(last.t.Sub(first.t).Seconds())
-	if dt <= 0 {
+	stopped := touchHorizon
+	if hostTime > 0 {
+		now, stopped = time.Unix(0, int64(hostTime*float64(time.Second))), touchStopped
+	}
+	if now.Sub(t.samples[0].t) > stopped {
+		t.n = 0
+	}
+}
+
+// velocity is the finger's speed as its last samples tell, in DIPs a
+// second the content moves: against the finger. As Android's
+// VelocityTracker, it fits a quadratic to the samples of the last
+// touchHorizon by least squares (LSQ2), a line to two, and none before a
+// gap of touchStopped, where the finger stopped.
+func (t *touchPan) velocity() (float32, float32) {
+	if t.n < 2 {
 		return 0, 0
 	}
-	return (first.x - last.x) / dt, (first.y - last.y) / dt
+	var ts [touchHistory]float64
+	var xs, ys [touchHistory]float64
+	last := t.samples[0].t
+	m := 0
+	for i := 0; i < t.n; i++ {
+		s := t.samples[i]
+		if last.Sub(s.t) > touchHorizon {
+			break
+		}
+		ts[m], xs[m], ys[m] = s.t.Sub(last).Seconds(), float64(s.x), float64(s.y)
+		m++
+	}
+	vx, okx := lsqSlope(ts[:m], xs[:m])
+	vy, oky := lsqSlope(ts[:m], ys[:m])
+	if !okx || !oky {
+		return 0, 0
+	}
+	return -float32(vx), -float32(vy)
+}
+
+// lsqSlope is the slope at 0 of the polynomial of degree 2, or 1 for two
+// points, closest to the points t, x by least squares, as Android's
+// LeastSquaresVelocityTrackerStrategy solves it without weights: false
+// for fewer than two points or no single fit.
+func lsqSlope(t, x []float64) (float64, bool) {
+	n := len(t)
+	if n < 2 {
+		return 0, false
+	}
+	if n == 2 {
+		if t[0] == t[1] {
+			return 0, false
+		}
+		return (x[0] - x[1]) / (t[0] - t[1]), true
+	}
+	// The normal equations of x = b0 + b1·t + b2·t², solved by Cramer's
+	// rule: t is in seconds, within a tenth of one, which keeps them well
+	// conditioned in float64.
+	var s [5]float64
+	var r [3]float64
+	for i := range n {
+		p := 1.0
+		for k := range 5 {
+			s[k] += p
+			if k < 3 {
+				r[k] += p * x[i]
+			}
+			p *= t[i]
+		}
+	}
+	det3 := func(a, b, c [3]float64) float64 {
+		return a[0]*(b[1]*c[2]-b[2]*c[1]) - a[1]*(b[0]*c[2]-b[2]*c[0]) + a[2]*(b[0]*c[1]-b[1]*c[0])
+	}
+	r0, r1, r2 := [3]float64{s[0], s[1], s[2]}, [3]float64{s[1], s[2], s[3]}, [3]float64{s[2], s[3], s[4]}
+	d := det3(r0, r1, r2)
+	if math.Abs(d) <= 1e-9*s[0]*s[2]*s[4] {
+		// The points are at too few times for a quadratic: a line.
+		d1 := s[0]*s[2] - s[1]*s[1]
+		if math.Abs(d1) <= 1e-9*s[0]*s[2] {
+			return 0, false
+		}
+		return (s[0]*r[1] - s[1]*r[0]) / d1, true
+	}
+	// b1: the column of t replaced by r.
+	b1 := det3([3]float64{s[0], r[0], s[2]}, [3]float64{s[1], r[1], s[3]}, [3]float64{s[2], r[2], s[4]})
+	return b1 / d, true
 }
 
 // dragsPress reports whether the element pressed takes a finger moving
@@ -672,7 +837,7 @@ func (f *fingers) dragsPress(axis panAxes) bool {
 		return false
 	}
 	xe := e.ext[p]
-	if xe == nil || xe.onPointer == nil {
+	if !follows(xe) {
 		return false
 	}
 	if xe.touch != nil && xe.touch.drags != 0 {
@@ -721,7 +886,7 @@ func (f *fingers) takesVerticalDrag(x, y, dy float32) bool {
 	e := f.e
 	for id := e.deepHit(Point{x, y}); id != 0; id = e.n(id).parent {
 		n := e.n(id)
-		if xe := e.ext[id]; xe != nil && xe.onPointer != nil && n.flags&flagDisabled == 0 {
+		if xe := e.ext[id]; follows(xe) && n.flags&flagDisabled == 0 {
 			if xe.touch != nil && xe.touch.drags != 0 {
 				if xe.touch.drags&panY != 0 {
 					return true
@@ -911,6 +1076,7 @@ func (f *fingers) panAxis(id nodeID, axis int, d float32, momentum bool) bool {
 		return went != 0
 	}
 	o.raw[axis] = left
+	o.thrown = false
 	f.setOver(id, o, axis)
 	return true
 }
@@ -1096,6 +1262,7 @@ func (f *fingers) catchBounces() {
 				o.raw[axis] = f.rawFor(id, axis, o.over[axis])
 			}
 			o.v = [2]float32{}
+			o.thrown = false
 			f.caught = append(f.caught, id)
 		}
 	}
@@ -1232,11 +1399,16 @@ func (f *fingers) flingStep(now time.Time) bool {
 			if f.canOverscroll(fl.target, 0) {
 				vx = fl.vx
 			}
-			if f.canOverscroll(fl.target, 1) {
+			// Only a finger pulls a pull to refresh: on Android momentum
+			// stops at its top, as SwipeRefreshLayout takes no flings; on
+			// iOS it bounces there as any scroll view, its indicator
+			// hidden.
+			if f.canOverscroll(fl.target, 1) && (fl.vy >= 0 || !f.pulls(fl.target) || overscrollKind != overscrollStretch) {
 				vy = fl.vy
 			}
 			if vx != 0 || vy != 0 {
 				f.startBounce(fl.target, vx, vy)
+				f.state(fl.target).thrown = true
 			}
 		}
 		return false
@@ -1249,8 +1421,8 @@ func (f *fingers) flingStep(now time.Time) bool {
 }
 
 // longPressTarget returns the innermost element under x, y that a finger
-// held still does something to: what asked (OnLongPress), a text input,
-// whose word it chooses, a context menu.
+// held still does something to: what asked (OnLongPress), a text input or
+// a text that can be selected, whose word it chooses, a context menu.
 func (f *fingers) longPressTarget(x, y float32) nodeID {
 	e := f.e
 	for id := e.deepHit(Point{x, y}); id != 0; id = e.n(id).parent {
@@ -1259,7 +1431,10 @@ func (f *fingers) longPressTarget(x, y float32) nodeID {
 			continue
 		}
 		xe := e.ext[id]
-		if xe != nil && (xe.touch != nil && xe.touch.onLongPress != nil || xe.onMenu != nil) || n.flags&flagTextInput != 0 {
+		if xe != nil && (xe.touch != nil && xe.touch.onLongPress != nil || xe.onMenu != nil) || n.flags&flagTextInput != 0 || e.selectsWord(id) {
+			return id
+		}
+		if g := e.gesture; g != nil && g.lifts(id) {
 			return id
 		}
 	}
@@ -1278,6 +1453,21 @@ func (f *fingers) longPress() {
 	f.haptic("medium")
 	p := Point{t.lx, t.ly}
 	xe := e.ext[id]
+	if g := e.gesture; g != nil && g.lifts(id) && (xe == nil || xe.touch == nil || xe.touch.onLongPress == nil) {
+		// It lifts what drags a value, as Android's ItemTouchHelper and
+		// Flutter's ReorderableDelayedDragStartListener do: the finger
+		// moving on drags it, which moving before scrolled.
+		if t.waiting {
+			t.waiting = false
+			if f.pressTimer != nil {
+				f.pressTimer()
+				f.pressTimer = nil
+			}
+			f.pressNow()
+		}
+		t.holds, t.lifted = id, true
+		return
+	}
 	t.waiting = false
 	if f.pressTimer != nil {
 		f.pressTimer()
@@ -1294,6 +1484,14 @@ func (f *fingers) longPress() {
 		e.pointerDown(p, 0, 2, e.mods)
 		e.pointerUp(p, 0, false, e.mods)
 		f.wordChosen(id)
+	case e.selectsWord(id):
+		// The same in a text that can be selected, which takes the
+		// focus, with the system's edit menu over it.
+		e.pointerDown(p, 0, 2, e.mods)
+		e.pointerUp(p, 0, false, e.mods)
+		if e.focused != 0 {
+			f.wordChosen(e.focused)
+		}
 	default:
 		// The context menu, as the secondary button does.
 		e.contextMenu(id, p, false)
@@ -1454,6 +1652,9 @@ func (f *fingers) paint(p *Painter, id nodeID, box Rect) {
 	}
 	pulled := -o.over[1]
 	spinning := f.refreshHold(id) != 0
+	if o.thrown && !spinning {
+		return
+	}
 	alpha := min(pulled/refreshPull, 1)
 	cx, cy := box.X+box.W/2, box.Y+pulled/2
 	if overscrollKind == overscrollStretch {

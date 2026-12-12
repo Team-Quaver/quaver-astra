@@ -835,6 +835,66 @@ func TestKilledJobModes(t *testing.T) {
 	}
 }
 
+func TestDirChange(t *testing.T) {
+	loadLib(t)
+	var dirs []string
+	var term *Terminal
+	term, err := New(Options{
+		Conn: newPipe(),
+		OnDirChange: func(dir string) {
+			if got := term.Dir(); got != dir {
+				t.Errorf("Dir() in callback = %q, want %q", got, dir)
+			}
+			dirs = append(dirs, dir)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	check := func(dir string, changes ...string) {
+		t.Helper()
+		if got := term.Dir(); got != dir {
+			t.Errorf("Dir() = %q, want %q", got, dir)
+		}
+		if !slices.Equal(dirs, changes) {
+			t.Errorf("directory callbacks = %q, want %q", dirs, changes)
+		}
+	}
+
+	const first = "/tmp/my project"
+	term.Feed([]byte("\x1b]7;file://host/tmp/my%2"))
+	check("")
+	term.Feed([]byte("0project\x07"))
+	check(first, first)
+
+	// A different URL can report the same decoded path.
+	term.Feed([]byte("\x1b]7;file://other/tmp/my project\x1b\\"))
+	term.Feed([]byte("plain output"))
+	check(first, first)
+
+	const next = "/tmp/other project"
+	term.Feed([]byte("\x1b]7;file://host/tmp/other%20project\x1b\\"))
+	check(next, first, next)
+
+	// A reset, or an empty OSC 7, clears the directory without a call,
+	// and the shell reporting the same one again is no change.
+	term.Feed([]byte("\x1bc"))
+	check("", first, next)
+	term.Feed([]byte("\x1b]7;file://host/tmp/other%20project\x07"))
+	check(next, first, next)
+	term.Feed([]byte("\x1b]7;\x07"))
+	check("", first, next)
+	term.Feed([]byte("\x1b]7;file://host/tmp/other%20project\x07"))
+	check(next, first, next)
+
+	// A directory set and set back within one chunk is no change either.
+	term.Feed([]byte("\x1b]7;file://host/tmp\x07\x1b]7;file://host/tmp/other%20project\x07"))
+	check(next, first, next)
+	term.Feed([]byte("\x1b]7;file://host/tmp/my%20project\x07"))
+	check(first, first, next, first)
+}
+
 func TestExit(t *testing.T) {
 	loadLib(t)
 	exited := make(chan int, 1)

@@ -49,6 +49,51 @@ export default defineConfig({
 });
 ```
 
+## Downloads behind a slow or closed network
+
+The first Android build downloads Gradle, through the Gradle Wrapper, and
+the libraries the app builds with, from Google's and Maven Central's
+repositories. Where those servers are slow or closed, as on some regional
+or company networks, point both at mirrors.
+
+`android.gradle.mirror` is the URL of a directory serving Gradle's
+distributions as `https://services.gradle.org/distributions` does: the
+wrapper downloads the version MyGo builds with, `gradle-<version>-bin.zip`,
+from there. `android.gradle.networkTimeout` is how long it waits on the
+download, in milliseconds (10000 by default):
+
+```ts
+export default defineConfig({
+  android: {
+    gradle: {
+      mirror: process.env.GRADLE_MIRROR, // e.g. https://mirrors.cloud.tencent.com/gradle
+      networkTimeout: 60000,
+    },
+  },
+});
+```
+
+A mirror that only serves this machine's network is better read from the
+environment, as above, than written in the project for everyone who builds
+it.
+
+The libraries' repositories are Gradle's to configure, on the machine: an
+init script in `~/.gradle/init.d` (`GRADLE_USER_HOME/init.d`) puts a mirror
+before them in every build, MyGo's included:
+
+```kotlin
+// ~/.gradle/init.d/mirror.init.gradle.kts
+val mirror = "https://maven.example.com/repository/public"
+beforeSettings {
+    pluginManagement.repositories { maven(mirror) }
+    dependencyResolutionManagement.repositories { maven(mirror) }
+}
+```
+
+A proxy goes in `~/.gradle/gradle.properties`, which the wrapper reads too
+(`systemProp.https.proxyHost`, `systemProp.https.proxyPort`; see Gradle's
+[networking guide](https://docs.gradle.org/current/userguide/networking.html)).
+
 ## App extensions
 
 An app extension, as a VPN client's Network Extension (its packet tunnel

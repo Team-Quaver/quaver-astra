@@ -177,5 +177,22 @@ and paints it and its ancestors. The inspector's own work is left out.
   what a compute returning on a plain Go value before reading a signal
   does (`if !dragging { return }`); read the signal first, or keep the
   value in a signal.
+- A memo used after the component that made it went, kept on the model
+  or an object several views share: read by `Get` or `Peek` (the issue
+  says where, and where the memo was made), or still depended on by a
+  binding, effect or memo once the teardown that disposed it ended. It
+  keeps its last value for good; make the memo in each view that shows
+  it, or keep the state in signals of the model. Windows with developer
+  tools log each once.
+- A `Dynamic` or `DynamicOn` that makes more than 100 nodes anew time
+  after time (three times or more in a row, each within 250 ms of the
+  last), where it was called, with how many it made: what decides what
+  it shows changes on each update. Key it on that alone, and bind the
+  rest. A page switched now and then is not listed, however few frames
+  went between: frames are drawn as something changes.
+- A `DynamicOn` made anew as its key changed though the new key prints
+  the same as the old: equal by identity alone, as a new pointer to the
+  same contents. It is a hint, as a key may follow identity on purpose.
+  Windows with developer tools log each place once.
 - Two elements under one parent given the same `Key`: automation finds
   one of them by it.

@@ -27,13 +27,13 @@ which `go tool mygo` runs at the version it pins.
 The CLI is a Go program, which Go runs too, without installing it:
 
 ```sh
-go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.11 init my-app
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.12 init my-app
 ```
 
 `go install` puts `mygo` on your `PATH`:
 
 ```sh
-go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.11
+go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.12
 ```
 
 Either way, building apps needs Go, which compiles them.
@@ -387,8 +387,13 @@ to the configuration.
 |---|---|
 | `-o` | the directory to write the keys to (default: `mygo/update-keys` in the user's configuration directory) |
 | `-force` | replaces existing keys |
+| `-algorithm` | the algorithm of the keys: `ed25519` (default), or a [post-quantum](updates.md#post-quantum-signatures) one such as `ml-dsa-65` or `slh-dsa-sha2-128s`, whose pair is `mygo-update-<algorithm>.key` and `.pub`, for `updates.publicKeys`; repeat it for several |
 
 ## mygo doctor
+
+```sh
+mygo doctor [--json]
+```
 
 Checks the development machine: Go, Bun and the webview of the platform,
 which projects with a web frontend need (on Linux GTK 4 too, and not
@@ -396,6 +401,23 @@ WebKitGTK in a project whose `linux.webview` is `false`), and the tools of optio
 features: NSIS for Windows installers (which `mygo build` downloads on
 Windows), `signtool` or `osslsigncode` for signing Windows apps, `gh` for
 `-upload`, and Developer ID identities for signing macOS apps.
+
+Use `--json` in CI or editor integrations. It writes one JSON object to
+standard output. The object has `schemaVersion` (currently `1`),
+`platform` (`GOOS`), `arch` (`GOARCH`), `ok` (whether all required checks
+passed), and a `checks` array. Each check has a `name` that matches its
+text report label, a `status` and a human-readable `detail`.
+
+| Status | Meaning |
+|---|---|
+| `pass` | The check passed. |
+| `fail` | A required check failed. |
+| `warn` | A mobile development check reported a problem. |
+| `skip` | The check was inapplicable or an optional tool was missing. |
+
+Use `ok` and `status` for decisions in scripts. A failed required check
+still produces the full report and exits with status 1. The command exits
+with status 0 when all required checks pass, even with warnings or skips.
 
 ## mygo version
 
@@ -410,9 +432,11 @@ Prints the version of the CLI.
 | `GOFLAGS` | Go's flags; `mygo build` adds the tags of its `-tags=…` to its own, such as `-tags=mygo_nowebview` for an app [without a webview](ui/windows.md#no-webview) |
 | `MYGO_INSPECTOR` | `1` keeps the [inspector of native UI](ui/inspector.md) in production builds of `mygo build`, which leave it out |
 | `MYGO_UPDATER_PRIVATE_KEY` | the secret key that signs updates, for `mygo build` |
+| `MYGO_UPDATER_PRIVATE_KEY_<ALGORITHM>` | the secret key of a [post-quantum](updates.md#post-quantum-signatures) algorithm of `updates.publicKeys`, as `MYGO_UPDATER_PRIVATE_KEY_ML_DSA_65` |
 | `MYGO_WINDOWS_CERTIFICATE_PASSWORD` | the password of `windows.certificate`, for `mygo build` |
 | `MYGO_CLI_BINARY` | a build of the CLI for the `mygo-cli` package to run |
 | `MYGO_ENV` | `production` makes an app behave like a production build, e.g. without the web inspector |
+| `MYGO_NATIVE_CACHE` | where the CLI keeps the [builds of native modules and libraries](native-modules.md#build-run-and-test), an absolute directory over the user's cache, or `off` to build them each run |
 | `MYGO_NATIVE_<NAME>` | the file of the [native library](native-modules.md#where-libraries-are-found) `<name>` (in upper case, with `_` for other characters than letters and digits) that package `ffi` loads, over the others |
 | `MYGO_LOCALE` | the language the app runs in, over the one it keeps, which `mygo dev -lang` sets |
 

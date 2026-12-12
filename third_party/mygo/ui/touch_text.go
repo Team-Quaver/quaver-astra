@@ -344,6 +344,19 @@ func (f *fingers) wordChosen(id nodeID) {
 	e.mark(e.root, dirtyPaint)
 }
 
+// selectsWord reports whether id is a text that can be selected, alone
+// (Selectable) or in a Selectable container, whose word a finger held on
+// it chooses.
+func (e *engine) selectsWord(id nodeID) bool {
+	if e.n(id).kind != kindText {
+		return false
+	}
+	if tn, ok := e.ext[id].widgetOf().(*textNode); ok && tn.selectable {
+		return true
+	}
+	return e.scopeOfText(id) != nil
+}
+
 // typed hides the caret's handle and the edit menu as keys type, or a
 // command edits: what they point at moved.
 func (f *fingers) typed() {

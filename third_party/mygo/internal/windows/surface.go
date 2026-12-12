@@ -178,6 +178,13 @@ type surface struct {
 	// menuRan tells that the key down ran a menu item (menuShortcut): its
 	// character goes nowhere.
 	menuRan bool
+	// acted tells that a handler of the content acted on the key down, as
+	// an editor's Ctrl+Space opening its completions (SurfaceEvent's
+	// Handled): the characters TranslateMessage made of it type nothing,
+	// as AppKit's views keep the keys they handle from
+	// interpretKeyEvents: and a browser drops the keypress of a keydown
+	// whose default was prevented.
+	acted bool
 	// held are the keys the content got pressed and not yet released,
 	// whose releases a menu's loop or an input method may take (liftKeys).
 	held platform.HeldKeys
@@ -208,6 +215,9 @@ type surface struct {
 	// (drawHidden). revealing tells that the window, cloaked, waits for
 	// DWM to compose the first frame that showed in it (reveal).
 	drawn, cloaked, hiddenFrame, revealing bool
+	// out is what SurfaceHidden and SurfaceShown last told of the window
+	// (Occluded): out of sight or not (tellOcclusion).
+	out bool
 	// hiddenPix is the last frame drawn in memory while the window was hidden,
 	// which GDI drew nowhere, to paint into the window as it shows
 	// (showDrawn); nil once a frame drew into the window, or the GPU
@@ -321,8 +331,10 @@ func (s *surface) RequestFrame() {
 
 // unpainted reports whether no WM_PAINT draws the window's next frame: a
 // window minimized gets none, nor does one hidden before its first frame.
+// One hidden since gets none either, and draws none until it shows: the
+// content holds its frames meanwhile (Occluded).
 func (s *surface) unpainted() bool {
-	return s.Occluded() || !s.drawn && !s.w.IsVisible()
+	return s.w.state == sizeMinimized || !s.drawn && !s.w.IsVisible()
 }
 
 // The window of native UI is cloaked, which keeps it out of sight though
@@ -492,8 +504,13 @@ type heldFrame struct {
 }
 
 // FirstFrame tells that the content's first frame reached the surface
-// (platform.FirstFrameSurface).
-func (s *surface) FirstFrame() { s.drawn = true }
+// (platform.FirstFrameSurface). The content takes the window to show until
+// then: one that drew its first frame hidden, as an app started into its
+// tray icon, is told it does not, once the frame is done.
+func (s *surface) FirstFrame() {
+	s.drawn = true
+	s.w.b.post(s.tellOcclusion)
+}
 
 var _ platform.FirstFrameSurface = (*surface)(nil)
 
@@ -531,9 +548,29 @@ func (s *surface) drawNow() {
 }
 
 // Occluded reports whether nothing of the window shows on screen: while it
-// is minimized. Windows covered by others, or on another virtual desktop,
-// show.
-func (s *surface) Occluded() bool { return s.w.state == sizeMinimized }
+// is minimized or hidden. Windows covered by others, or on another virtual
+// desktop, show.
+func (s *surface) Occluded() bool { return s.w.state == sizeMinimized || !s.w.IsVisible() }
+
+// tellOcclusion sends SurfaceHidden as nothing of the window shows any
+// more, minimized or hidden, and SurfaceShown as some of it does again.
+func (s *surface) tellOcclusion() {
+	// DestroyWindow hides the window before WM_DESTROY: that tells
+	// nothing to content going away.
+	if s.w.closed || s.w.destroying {
+		return
+	}
+	out := s.Occluded()
+	if out == s.out {
+		return
+	}
+	s.out = out
+	ev := platform.SurfaceEvent{Kind: platform.SurfaceShown}
+	if out {
+		ev.Kind = platform.SurfaceHidden
+	}
+	s.send(ev)
+}
 
 // RefreshRate returns the refresh rate of the monitor showing the window,
 // in its current display mode.
@@ -1213,7 +1250,7 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		return 0, true
 	case wmKeyDown, wmSysKeyDown:
 		s.clientComposition.Reset()
-		s.keyTaken, s.menuRan = false, false
+		s.keyTaken, s.menuRan, s.acted = false, false, false
 		modifiers := mods()
 		if modifierKey(wp) {
 			s.send(platform.SurfaceEvent{Kind: platform.ModifiersChanged, Mods: modifiers})
@@ -1226,7 +1263,7 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		rawTaken := false
 		k, physical, ok := keyAndPosition(wp, lp, false, modifiers)
 		if ok {
-			s.keyTaken = s.send(platform.SurfaceEvent{Kind: platform.KeyPressed, Key: k, PhysicalKey: physical, Code: keyCode(wp, lp), Mods: modifiers, Repeat: lp&(1<<30) != 0})
+			s.keyTaken = s.send(platform.SurfaceEvent{Kind: platform.KeyPressed, Key: k, PhysicalKey: physical, Code: keyCode(wp, lp), Mods: modifiers, Repeat: lp&(1<<30) != 0, Handled: &s.acted})
 		} else {
 			rawTaken = s.rawKey(platform.RawKeyPressed, wp, lp, physical, modifiers)
 			s.keyTaken = rawTaken
@@ -1273,7 +1310,7 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			return 0, true
 		}
 	case wmChar:
-		if s.menuRan {
+		if s.menuRan || s.acted {
 			return 0, true
 		}
 		c := uint16(wp)

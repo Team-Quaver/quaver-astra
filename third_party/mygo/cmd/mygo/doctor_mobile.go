@@ -18,15 +18,6 @@ type doctorLine struct {
 	detail string
 }
 
-// print writes the line in doctor's style.
-func (l doctorLine) print() {
-	mark := "\033[32m✓\033[0m"
-	if !l.good {
-		mark = "\033[33m!\033[0m"
-	}
-	fmt.Printf("%s %-10s %s\n", mark, l.name, l.detail)
-}
-
 // iosFacts is what doctor finds out for iOS apps.
 type iosFacts struct {
 	xcode, xcodeBuild string // of xcodebuild -version, "" without Xcode

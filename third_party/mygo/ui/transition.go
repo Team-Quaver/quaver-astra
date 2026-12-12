@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/internal/scene"
 	sa "github.com/egoist/mygo/internal/styleattr"
 	"github.com/egoist/mygo/style"
@@ -1205,10 +1206,16 @@ func (e *engine) leave(id nodeID) bool {
 		}
 		n = e.n(id)
 		n.flags |= flagExiting
+		if reactive.DisposedMemoDiagnostics {
+			e.noteOwnerExiting(id)
+		}
 		e.mark(n.parent, dirtyLayout|dirtyPaint|dirtyAccess)
 		return true
 	}
 	if e.startExit(id) {
+		if reactive.DisposedMemoDiagnostics {
+			e.noteOwnerExiting(id)
+		}
 		if t, _ := e.matches.(*matchTable); t != nil {
 			// What flies inside it from here goes with what came from it.
 			e.claimLeaving(t, id)
@@ -1216,10 +1223,21 @@ func (e *engine) leave(id nodeID) bool {
 		return true
 	}
 	if e.matches != nil && e.holdForMatch(id) {
+		if reactive.DisposedMemoDiagnostics {
+			e.noteOwnerExiting(id)
+		}
 		return true
 	}
 	e.remove(id)
 	return false
+}
+
+func (e *engine) noteOwnerExiting(id nodeID) {
+	if reactive.DisposedDepended != nil || reactive.DisposedRead != nil {
+		if x := e.ext[id]; x != nil && x.owner != nil {
+			reactive.SetOwnerExiting(x.owner, true)
+		}
+	}
 }
 
 // leaveChildren has the children of id leave, and reports whether one

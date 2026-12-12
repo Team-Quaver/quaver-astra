@@ -96,7 +96,8 @@ WAV（8 到 32 位整数 PCM，32 或 64 位浮点）开箱即支持。要启用
 |---|---|---|
 | `audio` | WAV | 内置 |
 | `audio/vorbis` | Ogg Vorbis | [jfreymuth/oggvorbis](https://github.com/jfreymuth/oggvorbis) |
-| `audio/mp3` | MP3 | [hajimehoshi/go-mp3](https://github.com/hajimehoshi/go-mp3) |
+| `audio/mp3` | MP3 | [tphakala/go-mp3](https://github.com/tphakala/go-mp3) |
+| `audio/aiff` | AIFF 和未压缩 AIFF-C | 内置 |
 | `audio/flac` | FLAC，也支持 MP4 容器中的 FLAC | [mewkiz/flac](https://github.com/mewkiz/flac) |
 | `audio/aac` | AAC-LC：支持 MP4（.m4a）和 ADTS（.aac） | macOS 使用 AudioToolbox，Windows 使用 Media Foundation；其他平台使用 [tphakala/go-aac](https://github.com/tphakala/go-aac) |
 | `audio/mp4` | MP4（.m4a、.mp4、.m4s），含 Apple Lossless（ALAC） | 内置 |

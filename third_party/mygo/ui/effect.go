@@ -446,6 +446,7 @@ func (e *engine) layer(id nodeID) *effectState {
 	}
 	layerDrawn = effectDrawn
 	layerReach = effectReach
+	layerLetGo = effectLetGo
 	st := &effectState{}
 	x.fx = st
 	return st
@@ -612,6 +613,17 @@ var layerDrawn func(fx any) bool
 // reaches, and how much its layer blurs (engine.reach): set with
 // paintEffect, nil before.
 var layerReach func(fx any) (margin, blur float32)
+
+// layerLetGo has the layer of fx, a node's nodeExt.fx, transient, as the
+// node leaves (letGoOfLayers): set with paintEffect, nil before.
+var layerLetGo func(fx any)
+
+// effectLetGo is layerLetGo.
+func effectLetGo(fx any) {
+	if st, ok := fx.(*effectState); ok && st.img != nil {
+		st.img.Transient = true
+	}
+}
 
 // effectReach is layerReach.
 func effectReach(fx any) (margin, blur float32) {

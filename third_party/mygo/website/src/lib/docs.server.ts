@@ -4,14 +4,11 @@
 
 import fs from "node:fs/promises"
 import path from "node:path"
-import type { List, Root } from "mdast"
-import { toString } from "mdast-util-to-string"
-import remarkParse from "remark-parse"
-import { unified } from "unified"
 
 import { bookOf, type Book, type Doc, type Navs, type NavItem, type NavSection, type SearchEntry } from "@/lib/docs"
+import { pageFile, publishedSlugs, readmeSections } from "@/lib/docs-pages"
 import type { Language } from "@/lib/locale"
-import { renderMarkdown, slugOf, type RenderedMarkdown } from "@/lib/markdown.server"
+import { renderMarkdown, type RenderedMarkdown } from "@/lib/markdown.server"
 import { rewriteCliVersion } from "@/lib/markdown-source"
 import { site } from "@/lib/site"
 
@@ -19,18 +16,12 @@ import { site } from "@/lib/site"
 const repoDir = path.resolve(process.cwd(), "..")
 const docsDir = path.join(repoDir, "docs")
 const docsZhDir = path.join(repoDir, "docs-zh")
+const blogDir = path.join(repoDir, "website", "blog")
 
 /** The directory of a language's docs: ../docs, or ../docs-zh, whose pages are the same. */
 const treeOf = (lang: Language) => {
   const dir = lang === "zh" ? docsZhDir : docsDir
   return { dir, name: path.basename(dir), basePath: lang === "zh" ? "/zh/docs" : "/docs" }
-}
-
-/** The files a page may be: x.md, else x/README.md, as ui/README.md is /docs/ui. */
-function filesOf(slug: string) {
-  if (slug === "") return ["README.md"]
-  if (!/^[a-z0-9-]+(\/[a-z0-9-]+)*$/.test(slug)) return []
-  return [`${slug}.md`, `${slug}/README.md`]
 }
 
 /**
@@ -39,13 +30,25 @@ function filesOf(slug: string) {
  */
 async function fileOf(slug: string, lang: Language) {
   const trees = lang === "zh" ? [treeOf("zh"), treeOf("en")] : [treeOf("en")]
-  for (const tree of trees) {
-    for (const file of filesOf(slug)) {
-      if (await fs.stat(path.join(tree.dir, file)).then((s) => s.isFile(), () => false)) return { ...tree, file }
-    }
-  }
-  return undefined
+  const source = await pageFile(trees.map((t) => t.dir), slug)
+  const tree = trees.find((t) => t.dir === source?.dir)
+  return source && tree ? { ...tree, file: source.file } : undefined
 }
+
+// The pages the site publishes, once per build; in development, on every request.
+const published = new Map<Language, Promise<Set<string>>>()
+
+/** The pages the site publishes in a language: those the READMEs list, and those a published page links to. */
+function publishedSlugsOf(lang: Language) {
+  let slugs = published.get(lang)
+  if (!slugs) {
+    slugs = publishedSlugs(lang === "zh" ? [docsZhDir, docsDir] : [docsDir], blogDir)
+    if (!import.meta.env.DEV) published.set(lang, slugs)
+  }
+  return slugs
+}
+
+const isPublished = async (slug: string, lang: Language) => (await publishedSlugsOf(lang)).has(slug)
 
 // Pages are rendered once per build; in development, on every request.
 const cache = new Map<string, Promise<RenderedMarkdown | undefined>>()
@@ -75,8 +78,7 @@ function render(slug: string, lang: Language) {
 
 /**
  * The sidebars: the docs', and native UI's, which has its own. Each takes the
- * lists of its README, in their order, under their headings, and the pages
- * of its directory it leaves out.
+ * lists of its README, in their order, under their headings.
  */
 export async function loadNav(lang: Language = "en"): Promise<Navs> {
   const [docs, ui] = await Promise.all([
@@ -92,57 +94,11 @@ async function bookNav(readmeFile: string, overview: { title: string; item: NavI
   const readme = await fs
     .readFile(path.join(tree.dir, readmeFile), "utf8")
     .catch(() => fs.readFile(path.join(english.dir, readmeFile), "utf8"))
-  const base = path.dirname(readmeFile)
-  const parsed = unified().use(remarkParse).parse(readme) as Root
-  const sections: NavSection[] = [{ title: overview.title, items: [overview.item] }]
-  let heading = ""
-  for (const node of parsed.children) {
-    if (node.type === "heading" && node.depth === 2) heading = toString(node)
-    if (node.type !== "list" || !heading) continue
-    // A list of prose, as the bullets of "The model", links no page.
-    const items = navItems(node, base)
-    if (items.length) sections.push({ title: heading, items })
-  }
-
-  const book = bookOf(overview.item.slug!)
-  const listed = new Set(sections.flatMap((s) => s.items.map((i) => i.slug)))
-  const files = (await fs.readdir(tree.dir, { recursive: true })).filter((f) => f.endsWith(".md")).sort()
-  const rest: NavItem[] = []
-  for (const file of files) {
-    const slug = slugOf(file)
-    if (listed.has(slug) || bookOf(slug) !== book) continue
-    const page = await render(slug, lang)
-    rest.push({ slug, title: page?.title || slug })
-  }
-  if (rest.length) sections.push({ title: "More", items: rest })
-  return sections
-}
-
-function navItems(list: List, base: string): NavItem[] {
-  return list.children.flatMap((item): NavItem[] => {
-    const paragraph = item.children[0]
-    if (paragraph?.type !== "paragraph") return []
-    const [first, ...rest] = paragraph.children
-    const description = sentence(rest.map((n) => toString(n)).join(""))
-    if (first?.type === "link" && first.url.endsWith(".md") && !/^[a-z]+:/.test(first.url)) {
-      return [{ slug: slugOf(path.join(base, first.url)), title: toString(first), description }]
-    }
-    // "The Go API: `go doc -all <package>`, …": the package on pkg.go.dev.
-    const pkg = rest[0]?.type === "inlineCode" ? /^go doc (?:-all )?(\S+)$/.exec(rest[0].value)?.[1] : undefined
-    if (first?.type === "text" && pkg) {
-      return [{ href: `https://pkg.go.dev/${pkg}`, title: first.value.split(":")[0]!.replace(/^The /, "") }]
-    }
-    return []
-  })
-}
-
-/** "`: install the tools, then …`" → "Install the tools, then …", and "：推送…" → "推送…". */
-function sentence(text: string) {
-  const s = text.replace(/^[\s:：]+/, "").replace(/\s+/g, " ").trim()
-  return s.charAt(0).toUpperCase() + s.slice(1)
+  return [{ title: overview.title, items: [overview.item] }, ...readmeSections(readme, path.dirname(readmeFile))]
 }
 
 export async function loadDoc(slug: string, lang: Language = "en"): Promise<Doc | undefined> {
+  if (!(await isPublished(slug, lang))) return undefined
   const [page, nav, source] = await Promise.all([render(slug, lang), loadNav(lang), fileOf(slug, lang)])
   if (!page || !source) return undefined
   const book: Book = bookOf(slug)
@@ -167,16 +123,21 @@ export async function loadDoc(slug: string, lang: Language = "en"): Promise<Doc 
   }
 }
 
-/** Every heading of every page of a language, with its text, for the search of the site. */
+/**
+ * Every heading of every page of a language, with its text, for the search
+ * of the site: the pages of the sidebars, in their order, then those only
+ * linked to.
+ */
 export async function loadSearchIndex(lang: Language = "en"): Promise<SearchEntry[]> {
   const nav = await loadNav(lang)
+  const slugs = new Set([...nav.docs, ...nav.ui].flatMap((s) => s.items.flatMap((i) => (i.slug === undefined ? [] : [i.slug]))))
+  for (const slug of await publishedSlugsOf(lang)) slugs.add(slug)
   const entries: SearchEntry[] = []
-  for (const item of [...nav.docs, ...nav.ui].flatMap((s) => s.items)) {
-    if (item.slug === undefined) continue
-    const page = await render(item.slug, lang)
+  for (const slug of slugs) {
+    const page = await render(slug, lang)
     if (!page) continue
     for (const section of page.sections) {
-      entries.push({ slug: item.slug, page: page.title, id: section.id, heading: section.heading, text: section.text })
+      entries.push({ slug, page: page.title, id: section.id, heading: section.heading, text: section.text })
     }
   }
   return entries

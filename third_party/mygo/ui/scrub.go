@@ -162,6 +162,6 @@ func (el Element) Scrub(value *Signal[float64], lo, hi, step float64, options ..
 		}
 	})
 	// After an OnPointer given before, as one given after runs first.
-	x.onPointer = beforePointer(x.onPointer, scrub)
+	x.onPointer, x.fingerPans = beforePointer(x.onPointer, scrub), false
 	return el
 }

@@ -161,9 +161,11 @@ an independent history of its own.
 
 ## Pages keep their state
 
-A router keeps up to 10 pages on either side of the current entry mounted
-(hidden), so going back restores scroll positions, local signals, typed
-text and focus without rebuilding the page.
+A router keeps the 10 pages nearest the current entry mounted (hidden),
+counting both sides of the history, so going back restores scroll
+positions, local signals, typed text and focus without rebuilding the
+page. A hidden page's bindings keep running; its layout waits until it
+shows again.
 
 Navigating to the same path with a different query string keeps the same
 mounted page in a new history entry. Read query parameters reactively with

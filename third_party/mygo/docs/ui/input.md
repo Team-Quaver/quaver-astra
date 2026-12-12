@@ -147,8 +147,11 @@ scrolls enclosing scroll containers just enough to reveal the element.
 - `el.OnFocus(func(in bool))` runs when `el` gains or loses focus.
 - `el.Disabled(v)` removes the element from focus and input while `v` is
   true.
-- Pressing Escape while an element has focus blurs it (if nothing handled
-  Escape first, such as an overlay closing).
+- An Escape that nothing handles (no overlay closes, no shortcut or
+  `OnKey` takes it) leaves the focus where it is, as in a browser, and
+  the next Tab goes on from it. To let go of the focus on Escape, as an
+  empty search field may, take Escape in its `OnKey` and set its
+  `FocusBind` signal to the zero value.
 - `el.Focus(ui.FocusOptions{PreventScroll: true})` moves the focus without
   scrolling, as the web's `focus({preventScroll: true})`, and
   `ui.FocusOptions{FocusVisible: true}` shows its ring even after a click,
@@ -178,10 +181,12 @@ ui.Shortcut(ui.Cmd, ui.KeyK, func() { search.Focus() })
 
 `FocusGroup(o)` makes the focusable elements inside an element one Tab
 stop, as a toolbar's, a radio group's or a tab list's: Tab enters at the
-one focused last (in a radio group or a tab list, the one checked), the
-arrows of `o` (`ui.Horizontal`, `ui.Vertical`, or both) move among them,
-Home and End to the ends. Elements that take the arrows themselves, as a
-text input or a slider, keep them:
+one focused last, else at the radio button or tab chosen (never at a
+check box or a toggle that is on), else at the first; in a radio group or
+a tab list at the one checked first, and in a toolbar never at the one
+chosen. The arrows of `o` (`ui.Horizontal`, `ui.Vertical`, or both) move
+among them, Home and End to the ends. Elements that take the arrows
+themselves, as a text input or a slider, keep them:
 
 ```go
 ui.Row().Role(ui.RoleToolbar).Label("Format").FocusGroup(ui.Horizontal).Children(func() {
@@ -205,6 +210,28 @@ const (
 focus := ui.NewSignal(name)
 ui.TextInput(nameText).Label("Name").FocusBind(focus, name)
 ui.TextInput(emailText).OnSubmit(func() { focus.Set(none) }).Label("Email").FocusBind(focus, email)
+```
+
+A TV's remote, or a game pad, has arrows and OK but no pointer and no
+Tab. `ui.Current().SetSpatialFocus(true)` has the arrows move the focus
+by where the elements are, as Android TV does: to the nearest element
+that way that takes the focus or clicks (`OnClick`), in the dialog on
+top while one shows, and OK (Enter) clicks it. An arrow an element takes
+itself stays its own, as a slider's along it, those across it moving on;
+one with nothing that way scrolls, and the focus goes on to what comes
+into view. The focus shows, and stays on something: at the top start
+(left, or right in a window read right to left) as the window shows, and
+on the nearest element when the one with it goes away. A card that
+clicks gives way to the buttons in it, and moving into a `FocusGroup`
+lands where Tab would. A text input is one more stop: OK opens it for
+typing, with the on-screen keyboard, and Back (Escape) closes it. Back
+elsewhere keeps the focus where it is: it closes the dialog on top, or
+goes on to the system.
+
+```go
+if tv {
+	ui.Current().SetSpatialFocus(true)
+}
 ```
 
 ## Shortcuts

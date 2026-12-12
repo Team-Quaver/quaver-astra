@@ -413,6 +413,77 @@ func TestCodeEditorScrollbarTrackUnderMarks(t *testing.T) {
 	}
 }
 
+// NoScrollbarCarets removes the caret marks alone, leaving the thumb and
+// diagnostics. The default keeps the carets' overview on the vertical bar.
+func TestCodeEditorNoScrollbarCarets(t *testing.T) {
+	ct := newEditorTest(t, "", "|"+strings.Repeat("line\n", 200))
+	ct.tt.SetScale(1)
+	ct.st.Scrollbar = ScrollbarStyle{TrackWidth: 14, ThumbWidth: 10}
+	ct.st.SetDiagnostics(ct.st.Buffer.Version(), []Diagnostic{{Start: ct.st.Buffer.Offset(Pos{Line: 150}), Severity: SeverityError}})
+	ct.st.KeepScrollbars = true
+	ct.tt.Move(-10, -10)
+	ct.tt.Frame()
+
+	span := float32(ct.st.ed.scrollMax()) + ct.st.ed.viewH
+	y := func(line int) int {
+		return int(float32(ct.st.ed.view.heights.top(line)) / span * 400)
+	}
+	pixel := func(x, y int) style.Color {
+		c := ct.tt.Image().RGBAAt(x, y)
+		return style.RGBA(c.R, c.G, c.B, float32(c.A)/255)
+	}
+	thumbY := int(ct.st.ed.barIn(ui.Rect{W: 600, H: 400}, false).thumbRect().Y) + 10
+	thumb := pixel(595, thumbY)
+	if thumb.A == 0 {
+		t.Fatal("the kept scrollbar has no thumb")
+	}
+	barPixels := func() []uint32 {
+		img := ct.tt.Image()
+		var px []uint32
+		for y := 0; y < 400; y++ {
+			for x := 586; x < 600; x++ {
+				c := img.RGBAAt(x, y)
+				px = append(px, uint32(c.R)<<24|uint32(c.G)<<16|uint32(c.B)<<8|uint32(c.A))
+			}
+		}
+		return px
+	}
+	withCarets := barPixels()
+	ct.st.NoScrollbarCarets = true
+	ct.tt.Frame()
+	withoutCarets := barPixels()
+	if slices.Equal(withCarets, withoutCarets) {
+		t.Fatal("NoScrollbarCarets did not remove the caret mark")
+	}
+	for row, col := 0, 0; row < 400; row++ {
+		if row == y(0) || row == y(0)+1 || row == y(150) || row == y(150)+1 {
+			continue
+		}
+		for col = 0; col < 14; col++ {
+			if got, want := withoutCarets[row*14+col], withCarets[row*14+col]; got != want {
+				t.Fatalf("NoScrollbarCarets changed other scrollbar pixels at %d,%d: %#x, want %#x", row, col+586, got, want)
+			}
+		}
+	}
+	if got := pixel(595, thumbY); got != thumb {
+		t.Fatalf("NoScrollbarCarets changed the thumb: %v, want %v", got, thumb)
+	}
+	if got, want := pixel(599, y(150)+1), ct.st.ed.theme.Error; got != want {
+		t.Errorf("NoScrollbarCarets changed the diagnostic mark: %v, want %v", got, want)
+	}
+}
+
+// The diff viewer's sides, which have no NoScrollbarCarets, keep the
+// carets' marks.
+func TestDiffViewScrollbarCarets(t *testing.T) {
+	d := &DiffState{Old: NewBuffer("a"), New: NewBuffer("b")}
+	for _, old := range []bool{false, true} {
+		if d.sideOptions(old).noScrollbarCarets {
+			t.Errorf("the diff viewer's side (old %v) hides the carets' marks", old)
+		}
+	}
+}
+
 // TestCodeEditorAutoscroll checks that a selection dragged past the
 // text's right or left edge scrolls the editor that way.
 func TestCodeEditorAutoscroll(t *testing.T) {

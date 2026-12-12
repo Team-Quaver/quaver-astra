@@ -27,7 +27,7 @@ const maxCrashLog = 1 << 20
 // error shown, and write no crash log. An app that wants its crashes
 // elsewhere calls debug.SetCrashOutput itself, once the app is ready.
 func logCrashes() {
-	if devLaunched {
+	if devLaunched.Load() {
 		return
 	}
 	if exe, err := os.Executable(); err != nil || goBuildTemp(filepath.Dir(exe)) {

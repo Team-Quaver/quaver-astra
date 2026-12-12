@@ -34,6 +34,7 @@ import android.text.format.DateFormat
 import android.util.Log
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import android.widget.FrameLayout
@@ -129,6 +130,13 @@ object HostImpl : HostCalls {
         if (Build.VERSION.SDK_INT >= 31) {
             (app.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).setApplicationNightMode(UiModeManager.MODE_NIGHT_AUTO)
         }
+        // The settings Theme reads that are no configuration: the long
+        // press's delay and the animations' scale.
+        val settings = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) { Go.send(Event.themeChanged()) }
+        }
+        app.contentResolver.registerContentObserver(Settings.Secure.getUriFor("long_press_timeout"), false, settings)
+        app.contentResolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, settings)
         val files = a.filesDir.absolutePath
         val cache = a.cacheDir.absolutePath
         // Android sets none of these, which os.UserHomeDir, UserConfigDir,
@@ -279,6 +287,15 @@ object HostImpl : HostCalls {
             r.increaseContrast = (app.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).contrast > 0.5f
         }
         r.textScale = c.fontScale.toDouble()
+        // The thresholds of touch gestures, which the device and the
+        // user's settings (the long press's delay, in Accessibility) set.
+        val vc = ViewConfiguration.get(activity ?: app)
+        val density = (activity ?: app).resources.displayMetrics.density.toDouble()
+        r.touchSlop = vc.scaledTouchSlop / density
+        r.pagingTouchSlop = vc.scaledPagingTouchSlop / density
+        r.longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
+        r.minimumFling = vc.scaledMinimumFlingVelocity / density
+        r.maximumFling = vc.scaledMaximumFlingVelocity / density
         return r
     }
 
@@ -397,6 +414,12 @@ object HostImpl : HostCalls {
     }
     override fun stackShown(c: StackShownCall) {}
     override fun setTitleScroll(c: SetTitleScrollCall) {}
+
+    // Android's picture in picture is an activity's, not a player's.
+    override fun pictureInPicture(c: PictureInPictureCall) {}
+    override fun releasePictureInPicture(c: ReleasePictureInPictureCall) = ReleasePictureInPictureReply()
+    override fun togglePictureInPicture(c: TogglePictureInPictureCall) {}
+    override fun pictureInPictureRestored(c: PictureInPictureRestoredCall) {}
     override fun popWindow(c: PopWindowCall) {
         windows[c.id]?.let { Navigation.pop(it, c.animated) }
         updateBack()

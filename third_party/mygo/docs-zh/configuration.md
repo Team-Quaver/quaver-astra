@@ -187,6 +187,7 @@ export default defineConfig({
 | `abis` | 全部三种 | 应用构建的目标 ABI，如 `arm64`、`arm` 或 `amd64`：用于只为部分 ABI 提供预构建库的原生模块，例如可执行文件（见[可执行文件](mobile/building.md#可执行文件)） |
 | `v1Signing` | `false` | 同时用 JAR 签名（v1）为 APK 签名，有些手机的安装程序仍要求这种签名 |
 | `launcherAlias` | | 启动器入口的完整类名，如 `com.example.app.MainActivity`，用于替换一个启动 activity 用这个名字的应用：启动器上的图标和固定的快捷方式得以保留。入口是 MyGo 的 activity 的 activity-alias，启动器只显示它一个 |
+| `tvBanner` | | Android TV 启动器上的横幅，320x180dp 的 PNG 或矢量图（`.xml`）：设了它，应用会出现在电视的启动器上，也不再要求触摸屏 |
 
 见[为手机构建和发布](mobile/building.md)。
 

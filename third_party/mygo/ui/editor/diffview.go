@@ -390,8 +390,10 @@ func (d *DiffState) Stats() (added, deleted int) {
 
 // Comparing reports whether the texts are being compared off the main
 // thread, as large texts a window shows are: until they are, the viewer
-// shows them without changes, and Hunks and Stats have none. The window
-// draws again when the comparison is done.
+// shows the changes found before, moved with the edits of either text
+// since, and Hunks and Stats report those, or none when there were none
+// or they could not be moved. The window draws again when the
+// comparison is done.
 func (d *DiffState) Comparing() bool {
 	d.ensure()
 	d.track()

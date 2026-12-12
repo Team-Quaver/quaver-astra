@@ -3,6 +3,7 @@ package ui
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
@@ -284,6 +285,180 @@ func TestTesterAccessBoundsClippedChildren(t *testing.T) {
 		below := accessOf(t, tt, RoleLink, "InlineBelowLink")
 		if !below.Offscreen || below.Bounds.W != 0 || below.Bounds.H != 0 {
 			t.Errorf("InlineBelowLink Bounds = %v, Offscreen = %v", below.Bounds, below.Offscreen)
+		}
+	})
+}
+
+// TestTesterAccessBoundsWhatShows checks that AccessInfo.Bounds is cut as
+// paint cuts what shows of an element and of what is inside it: to the
+// room it takes as it collapses, by its ClipInset, on the way and at rest,
+// posed with it, to nothing with its back turned (BackfaceHidden), and not
+// by the elements around one flying; what none of shows is offscreen, in
+// the tree told to assistive technology too.
+func TestTesterAccessBoundsWhatShows(t *testing.T) {
+	t.Run("Collapse", func(t *testing.T) {
+		open, folded := NewSignal(false), NewSignal(false)
+		row := style.Of(style.Height(40), Animate(linear), style.Enter(style.Collapse(true)), style.Collapse(folded.Get))
+		tt := NewTester(func() {
+			Column().Children(func() {
+				Show(open, func() {
+					Box().Label("Row").Style(row).Children(func() {
+						Box().Role(RoleButton).Label("Go").OnClick(func() {}).Style(style.Height(40))
+					})
+				})
+				Box().Label("Below").Style(style.Height(40))
+			})
+		}, 200, 200)
+		tt.UseScreenReader()
+		open.Set(true)
+		tt.Frame()
+		tt.Advance(48 * time.Millisecond)
+		below, _ := tt.Find("Below")
+		if below.Y <= 0 || below.Y >= 40 {
+			t.Fatalf("on its way in, the row takes %v of its 40 DIPs", below.Y)
+		}
+		want := Rect{0, 0, 200, below.Y}
+		if r, _ := tt.AccessNamed("Row"); r.Bounds != want {
+			t.Errorf("the row takes %v DIPs, reads %v", below.Y, r.Bounds)
+		}
+		if b := accessOf(t, tt, RoleButton, "Go"); b.Bounds != want {
+			t.Errorf("the row takes %v DIPs, its button reads %v", below.Y, b.Bounds)
+		}
+		tt.Advance(time.Second)
+		// Folded, it shows none of its room.
+		folded.Set(true)
+		tt.Frame()
+		tt.Advance(time.Second)
+		if b := accessOf(t, tt, RoleButton, "Go"); !b.Offscreen || b.Bounds.W != 0 || b.Bounds.H != 0 {
+			t.Errorf("folded, Go Bounds = %v, Offscreen = %v", b.Bounds, b.Offscreen)
+		}
+		if n := accessNode(t, tt.h.access, RoleButton, "Go"); n.States&platform.AccessOffscreen == 0 {
+			t.Error("folded, assistive technology was told Go is in view")
+		}
+	})
+
+	t.Run("ClipInsetOnItsWay", func(t *testing.T) {
+		open := NewSignal(false)
+		red := style.RGB(255, 0, 0)
+		row := style.Of(style.Height(60), style.Background(red), Animate(linear), style.Enter(style.ClipInset(style.Inset{Bottom: 100, Percent: true})))
+		tt := NewTester(func() {
+			Column().Children(func() {
+				Show(open, func() {
+					Box().Label("Row").Style(row).Children(func() {
+						Box().Role(RoleButton).Label("Go").OnClick(func() {}).Style(style.Height(60))
+					})
+				})
+			})
+		}, 200, 200)
+		open.Set(true)
+		tt.Frame()
+		tt.Advance(48 * time.Millisecond)
+		img, painted := tt.Image(), 0
+		for y := range 60 {
+			if p := img.RGBAAt(100, y); p.R > 200 && p.G < 50 {
+				painted++
+			}
+		}
+		if painted == 0 || painted == 60 {
+			t.Fatalf("on its way, the row paints %d of its 60 DIPs", painted)
+		}
+		want := Rect{0, 0, 200, float32(painted)}
+		if r, _ := tt.AccessNamed("Row"); r.Bounds != want {
+			t.Errorf("the row shows %v, reads %v", want, r.Bounds)
+		}
+		if b := accessOf(t, tt, RoleButton, "Go"); b.Bounds != want {
+			t.Errorf("the row shows %v, its button reads %v", want, b.Bounds)
+		}
+	})
+
+	t.Run("ClipInsetAtRest", func(t *testing.T) {
+		clip := func(in style.Inset) style.Attr {
+			return style.Of(style.Width(100), style.Height(60), style.NoShrink(true), style.ClipInset(in))
+		}
+		tt := NewTester(func() {
+			Column().Style(style.Align(style.Start)).Children(func() {
+				Box().Style(clip(style.Inset{Right: 50, Percent: true}), style.X(30)).Children(func() {
+					Box().Role(RoleButton).Label("Half").OnClick(func() {}).Style(style.Width(100), style.Height(60))
+				})
+				// Turned, the empty part it shows bounds some room.
+				Box().Style(clip(style.Inset{Top: 100, Percent: true}), style.Rotate(30)).Children(func() {
+					Box().Role(RoleButton).Label("Hidden").OnClick(func() {}).Style(style.Width(100), style.Height(60))
+				})
+			})
+		}, 300, 200)
+		if half := accessOf(t, tt, RoleButton, "Half"); half.Bounds != (Rect{30, 0, 50, 60}) {
+			t.Errorf("Half Bounds = %v, want {30 0 50 60}", half.Bounds)
+		}
+		if hidden := accessOf(t, tt, RoleButton, "Hidden"); !hidden.Offscreen || hidden.Bounds.W != 0 || hidden.Bounds.H != 0 {
+			t.Errorf("Hidden Bounds = %v, Offscreen = %v", hidden.Bounds, hidden.Offscreen)
+		}
+		if n := accessNode(t, tt.Access(), RoleButton, "Hidden"); n.States&platform.AccessOffscreen == 0 {
+			t.Error("assistive technology reads Hidden as in view")
+		}
+	})
+
+	t.Run("BackfaceHidden", func(t *testing.T) {
+		turned := style.Of(style.Width(100), style.Height(60), style.NoShrink(true), style.RotateY(180), style.BackfaceHidden(true))
+		tt := NewTester(func() {
+			Column().Style(style.Align(style.Start)).Children(func() {
+				Box().Style(turned).Children(func() {
+					Box().Role(RoleButton).Label("Front").OnClick(func() {}).Style(style.Width(100), style.Height(60))
+				})
+				Box().Style(turned, style.ClipInset(style.Inset{Right: 50, Percent: true})).Children(func() {
+					Box().Role(RoleButton).Label("Clipped front").OnClick(func() {}).Style(style.Width(100), style.Height(60))
+				})
+			})
+		}, 300, 200)
+		for _, name := range []string{"Front", "Clipped front"} {
+			if front := accessOf(t, tt, RoleButton, name); !front.Offscreen || front.Bounds.W != 0 {
+				t.Errorf("turned away, %s Bounds = %v, Offscreen = %v", name, front.Bounds, front.Offscreen)
+			}
+		}
+	})
+
+	t.Run("Flying", func(t *testing.T) {
+		for _, holder := range []style.Attr{style.ClipInset(style.Inset{Right: 50, Percent: true}), style.Overflow(style.Clip)} {
+			detail := NewSignal(false)
+			tile := style.Of(style.Background(style.RGB(0, 0, 255)), Animate(flying))
+			tt := NewTester(func() {
+				Box().Style(style.Width(300), style.Height(100)).Children(func() {
+					Box().Style(boxAt(0, 0, 100, 100)).Children(func() {
+						Show(func() bool { return !detail.Get() }, func() { Box().Style(with(boxAt(10, 10, 20, 20), tile)) })
+					})
+					Box().Style(with(boxAt(150, 0, 150, 100), holder)).Children(func() {
+						Show(detail, func() {
+							Box().Role(RoleButton).Label("Hero").OnClick(func() {}).Style(with(boxAt(25, 10, 100, 80), tile))
+						})
+					})
+				})
+			}, 300, 100)
+			detail.Set(true)
+			tt.Frame()
+			tt.Advance(34 * time.Millisecond)
+			// Flying from the tile, it paints out of the clips around it.
+			if find, _ := tt.Find("Hero"); find.X >= 150 || accessOf(t, tt, RoleButton, "Hero").Bounds != find {
+				t.Errorf("flying, Hero shows in %v, reads %v", find, accessOf(t, tt, RoleButton, "Hero").Bounds)
+			}
+		}
+	})
+
+	t.Run("ToldAsMadeWhole", func(t *testing.T) {
+		// An element whose borders leave no room inside clips what is in it
+		// to nothing, as its parent folded at once gives it.
+		folded := NewSignal(false)
+		tt := NewTester(func() {
+			Column().Style(style.Align(style.Start)).Children(func() {
+				Box().Style(style.Width(100), style.Height(40), style.NoShrink(true), style.Collapse(folded.Get)).Children(func() {
+					Box().Role(RoleButton).Label("Go").OnClick(func() {}).
+						Style(style.Width(10), style.Height(10), style.NoShrink(true), style.Overflow(style.Clip), style.BorderWidth(5))
+				})
+			})
+		}, 200, 200)
+		tt.UseScreenReader()
+		folded.Set(true)
+		tt.Frame()
+		if n := accessNode(t, tt.h.access, RoleButton, "Go"); n.States&platform.AccessOffscreen == 0 {
+			t.Error("folded, assistive technology was told Go is in view")
 		}
 	})
 }

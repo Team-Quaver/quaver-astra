@@ -258,9 +258,10 @@ type nativeResult struct {
 	err     error
 }
 
-// nativeCalls are the calls waiting for the backend, of Cookies and
-// CompileContentRules, which it may never complete once the app quits:
-// stopNativeCalls fails them. It is used on the main thread only.
+// nativeCalls are the calls waiting for the backend, of Cookies,
+// CompileContentRules and clearing browsing data, which it may never
+// complete once the app quits: stopNativeCalls fails them. It is used
+// on the main thread only.
 var nativeCalls = struct {
 	stopped bool
 	next    uint64

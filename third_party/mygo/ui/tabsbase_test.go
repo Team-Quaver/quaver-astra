@@ -647,3 +647,35 @@ func TestTabsBaseReorderScrolls(t *testing.T) {
 		t.Errorf("Tab 0 dropped at the end of the list scrolled there: %v, tab %d", got, tab.Peek())
 	}
 }
+
+// TestTabsBaseCentersItems: the row a TabsBase (and a SegmentedBase)
+// makes centers its tabs across, as a Row does, when it is taller than
+// they are: a fixed-height tab in a stretched list sits in the middle,
+// not at the top.
+func TestTabsBaseCentersItems(t *testing.T) {
+	for _, part := range []string{"tabs", "segmented"} {
+		sel := NewSignal(0)
+		var item Element
+		tt := NewTester(func() {
+			ScrollView().Style(style.Direction(style.Horizontal), style.Width(200), style.Height(32), style.Overflow(style.ScrollX)).Children(func() {
+				if part == "tabs" {
+					tabs := TabsBase(sel)
+					tabs.List.Children(func() {
+						item = tabs.Tab().Label("one").Style(style.Width(50), style.Height(22))
+						item.Children(func() { Text("one") })
+					})
+				} else {
+					sg := SegmentedBase(sel)
+					sg.Group.Children(func() {
+						item = sg.Segment().Label("one").Style(style.Width(50), style.Height(22))
+						item.Children(func() { Text("one") })
+					})
+				}
+			})
+		}, 200, 40)
+		tt.Frame()
+		if b := item.Bounds(); b.Y != 5 {
+			t.Errorf("the 22-high %s of a 32-high row is at y %v, not 5", part, b.Y)
+		}
+	}
+}

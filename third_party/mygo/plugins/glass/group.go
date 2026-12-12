@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"sync"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -118,7 +119,7 @@ func (m *groupMaterial) PaintMaterial(p *ui.Painter, box ui.Rect, _ [4]float32) 
 	if merge == 0 {
 		merge = 24
 	}
-	groupShader.Draw(p, box, shader.Options{
+	groupShader().Draw(p, box, shader.Options{
 		Uniforms: map[string]any{
 			"Count":      len(rects),
 			"Rects":      groupRects(rects),
@@ -170,8 +171,15 @@ func groupRadii(n int, radius float32) []float32 {
 const maxGroupPanes = 8
 
 // groupShader draws the union of the panes: one bezel around the whole
-// surface, as the panes merge.
-var groupShader = shader.MustCompile(`package main
+// surface, as the panes merge. It compiles the first time a group draws,
+// not as the package initializes: compiling starts making its Metal
+// library, so a process that links the plugin and never draws a group
+// (one without windows) would make a Metal device for nothing.
+var groupShader = sync.OnceValue(func() *shader.Shader {
+	return shader.MustCompile(groupSource)
+})
+
+const groupSource = `package main
 
 var Count int
 var Rects [32]float
@@ -273,4 +281,4 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	}
 	return vec4(c.x*a, c.y*a, c.z*a, a)
 }
-`)
+`

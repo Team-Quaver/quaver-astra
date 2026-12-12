@@ -62,7 +62,7 @@ func (e *engine) editor() textEditor {
 // nowhere while the window does not have the keyboard.
 func (e *engine) updateTextInput() {
 	ed := e.editor()
-	if ed == nil || e.unfocused {
+	if ed == nil || e.unfocused || e.spatial != nil && e.spatial.held() {
 		if e.textInput != 0 {
 			e.textInput = 0
 			e.tellTextInput(platform.TextInputState{})
@@ -76,7 +76,9 @@ func (e *engine) updateTextInput() {
 			f.focusIn()
 		}
 	}
-	e.tellTextInput(e.windowInput(ed.inputState()))
+	state := ed.inputState()
+	e.tellTextInput(e.windowInput(state))
+	e.updatePrimary(ed, state)
 }
 
 // tellTextInput gives the platform the input method's state when it
@@ -278,6 +280,9 @@ func (t *TextInputElement) Password[V BoolValue](v V) *TextInputElement {
 // copied and read (Password).
 func (ed *textEdit) setPassword[V BoolValue](v V) {
 	bindBool(v, func(on bool) {
+		if !ed.alive() {
+			return
+		}
 		if ed.password == on {
 			return
 		}
@@ -295,6 +300,9 @@ func (ed *textEdit) setPassword[V BoolValue](v V) {
 // ARIA's searchbox, for a field of your own drawn with its own icon and
 // clear button; SearchField is one already.
 func (t *TextInputElement) Search() *TextInputElement {
+	if !t.ed.alive() {
+		return t
+	}
 	t.ed.search = true
 	t.ed.e.mark(t.ed.id, dirtyAccess)
 	return t
@@ -329,6 +337,9 @@ const (
 // tells it: the view shows the suggestions itself. Combobox,
 // Autocomplete and TokenField tell AutoCompleteList themselves.
 func (t *TextInputElement) AutoComplete(kind AutoComplete) *TextInputElement {
+	if !t.ed.alive() {
+		return t
+	}
 	t.ed.complete = kind
 	t.ed.e.mark(t.ed.id, dirtyAccess)
 	return t
@@ -364,6 +375,9 @@ func (ed *textEdit) isReadOnly() bool { return ed.readOnly }
 // setReadOnly binds whether the text can be changed.
 func (ed *textEdit) setReadOnly[V BoolValue](v V) {
 	bindBool(v, func(on bool) {
+		if !ed.alive() {
+			return
+		}
 		if ed.readOnly == on {
 			return
 		}

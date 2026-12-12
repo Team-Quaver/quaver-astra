@@ -152,6 +152,10 @@ func TestMain(m *testing.M) {
 		showInactiveMaximized()
 		return
 	}
+	if kind := os.Getenv("MYGO_E2E_ACCESSORY_FULL_SCREEN"); kind != "" {
+		accessoryFullScreen(kind)
+		return
+	}
 	mygo.Bind(Greeter{}, probe, streams, Bench{})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -1486,6 +1490,35 @@ func TestMinimizedWindowIsVisible(t *testing.T) {
 	eventually(t, "the window shown again", w.IsVisible)
 	w.Restore()
 	eventually(t, "the window restored", func() bool { return !w.IsMinimized() && w.IsVisible() })
+}
+
+// The page of a hidden or minimized window goes hidden and draws nothing,
+// so that its web view gives memory back, as a tray app's hidden window
+// should (#3521). WebView2 can't tell that its window is minimized: MyGo
+// tells it.
+func TestHiddenWindowPageIsHidden(t *testing.T) {
+	w := newWindow(t, mygo.WindowOptions{Width: 400, Height: 300})
+	w.Page().LoadHTML(`<p id="mark">page</p>`, "")
+	waitFor(t, w, `document.getElementById("mark") && document.visibilityState === "visible"`)
+	w.Hide()
+	waitFor(t, w, `document.visibilityState === "hidden"`)
+	// A hidden window's page can still be captured, and stays hidden.
+	png, err := w.CapturePage()
+	if err != nil || !strings.HasPrefix(string(png), "\x89PNG") {
+		t.Errorf("CapturePage of a hidden window: %d bytes, %v", len(png), err)
+	}
+	waitFor(t, w, `document.visibilityState === "hidden"`)
+	w.Show()
+	waitFor(t, w, `document.visibilityState === "visible"`)
+	if runtime.GOOS == "linux" {
+		return // Xvfb has no window manager to minimize windows
+	}
+	w.Minimize()
+	eventually(t, "the window minimized", w.IsMinimized)
+	waitFor(t, w, `document.visibilityState === "hidden"`)
+	w.Restore()
+	eventually(t, "the window restored", func() bool { return !w.IsMinimized() })
+	waitFor(t, w, `document.visibilityState === "visible"`)
 }
 
 func TestWindowGeometryAndState(t *testing.T) {

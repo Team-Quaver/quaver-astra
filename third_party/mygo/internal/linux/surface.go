@@ -228,8 +228,10 @@ type surface struct {
 	cursor            platform.Cursor
 	// texture is the frame the widget shows, width×height device pixels,
 	// and opaque that its pixels have no alpha.
-	texture       ptr
-	width, height int
+	primaryBoard, primaryOffer ptr    // our last PRIMARY provider, held to check ownership
+	primaryText                string // the text offered by primaryOffer
+	texture                    ptr
+	width, height              int
 	// tick is the tick callback drawing frames, while one is asked for
 	// (RequestFrame); again tells that another was asked for while it drew
 	// one, ticking that it draws one, and snapshotting that the snapshot
@@ -339,6 +341,7 @@ func (w *window) contentWidget() ptr {
 }
 
 func (s *surface) destroy() {
+	s.clearPrimarySelection()
 	s.cancelPendingDrop()
 	s.CancelDataDrag()
 	s.setLastPointer(0)

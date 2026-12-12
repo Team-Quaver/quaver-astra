@@ -113,7 +113,6 @@ func palette(c *ui.Context, s *State, items func() []Item, panel ui.Element, cho
 	if height <= 0 {
 		height = 320
 	}
-	rowHeight := max(float32(48), c.Theme().FontSize*1.5+28)
 	panel.Label(label).Style(style.Width(width), style.MaxWidth(style.Percent(100)), style.MaxHeight(style.Percent(100)),
 		style.Padding(8), style.Gap(8), style.Radius(12))
 	// r searches the items; shown are the items matching the query, in
@@ -212,11 +211,14 @@ func palette(c *ui.Context, s *State, items func() []Item, panel ui.Element, cho
 		if it.Shortcut.Key != ui.KeyUnknown {
 			ui.Text(ui.ShortcutText(it.Shortcut.Mods, it.Shortcut.Key)).Style(style.FontSize(12))
 		}
-	}).Select(chosen).RowHeight(rowHeight).RowLabel(func(it Item) string { return it.Title }).
+	}).Select(chosen).RowLabel(func(it Item) string { return it.Title }).
 		RowStyle(style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(12), style.Padding(5, 10), style.Radius(6),
 			style.Hover(style.Background(style.Palette.SurfaceHover)),
 			style.Checked(style.Background(style.Palette.Accent), style.TextColor(style.Palette.AccentText))))
 	in.Controls(list.Element)
+	// A row is as tall as the theme's text needs: it follows the theme as
+	// it changes, as the text in it does.
+	ui.Watch(func() float32 { return max(48, c.Theme().FontSize*1.5+28) }, func(h, _ float32) { list.RowHeight(h) })
 	// The field keeps the focus, as a combo box's: the list chooses its
 	// rows without taking it, from a press or by the field's keys, and Tab
 	// passes it.

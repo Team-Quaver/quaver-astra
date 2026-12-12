@@ -77,6 +77,9 @@ func (t *TextAreaElement) Composing() bool { return t.ed.isComposing() }
 // the bounds away.
 func (t *TextAreaElement) Lines(min, max int) *TextAreaElement {
 	ed := t.ed
+	if !ed.alive() {
+		return t
+	}
 	if max <= 0 {
 		min, max = 0, 0
 	}

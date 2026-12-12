@@ -740,7 +740,12 @@ func (e *engine) tryFastArrange(id nodeID, w, h float32, needSameHeight bool, de
 		return false
 	}
 	cn := e.n(c)
-	if !cn.laid || cn.dirty&dirtyLayout != 0 || cn.dirty&(dirtyLayout<<16) == 0 || cn.flags&(flagHidden|flagExiting|flagMoving|flagEntering|flagCollapsing) != 0 {
+	// c's own layout bit says what is in it changed, as a text's words or
+	// a box's children: what places c among its siblings did not, as a
+	// change of its style has its parent lay out all its children (reslot).
+	// In a row, such a child takes the width its content needs unless
+	// its width is fixed, which it seldom is: the row lays out whole.
+	if !cn.laid || !layoutDirty(cn) || row && cn.dirty&dirtyLayout != 0 || cn.flags&(flagHidden|flagExiting|flagMoving|flagEntering|flagCollapsing) != 0 {
 		return false
 	}
 	cs := e.style(c)
@@ -826,12 +831,15 @@ func (e *engine) tryFastArrange(id nodeID, w, h float32, needSameHeight bool, de
 				arrangedChild = true
 			} else {
 				cn = e.n(c)
-				sameH := !mainFixed && cn.hpass != 0 && cn.hpass != e.pass && cn.hw == cn.w
-				if sameH {
+				var sameH bool
+				if !mainFixed && cn.hpass != 0 && cn.hpass != e.pass && cn.hw == cn.w {
 					oldH := cn.hh
-					if newH := e.naturalHeight(c, cs, cn.w, ch); newH != oldH {
-						sameH = false
-					}
+					sameH = e.naturalHeight(c, cs, cn.w, ch) == oldH
+				} else if cm := e.meta(c); ch >= inf && cm.flags&(lmFixedH|lmPctH|lmHasMinMaxH|lmHasBasis|lmHasAspect|lmHasGrow|lmYieldGrow) == 0 {
+					// Down a column that scrolls, nothing grows or shrinks:
+					// c is as high as its content, as it was when laid out
+					// (streamColumn), whose height marking it forgot.
+					sameH = max(e.naturalHeight(c, cs, cn.w, ch), cm.padT+cm.padB) == cn.h
 				}
 				e.arranging = outer
 				if !sameH {
@@ -858,17 +866,32 @@ func (e *engine) tryFastArrange(id nodeID, w, h float32, needSameHeight bool, de
 			n.hpass = 0
 		}
 	}
-	if !arrangedChild {
-		cn = e.n(c)
+	if cn = e.n(c); !arrangedChild && !cn.deferred {
+		// A box out of the view of the scroll view around it stays
+		// deferred, and one out of the view of id, which scrolls, is
+		// deferred as id's layout would (arrangeClipped): what is in it
+		// lays out as it shows (realize).
 		outer := e.arranging
-		wasClip := e.layClipped
+		wasClip, wasClipped := e.layClip, e.layClipped
 		prevWI, prevHI := e.layWIndep, e.layHIndep
 		e.arranging = id
-		e.layClipped = false
 		e.layWIndep, e.layHIndep = cn.tight, cn.tight
-		e.arrange(c, cn.w, cn.h)
+		if sx, sy := s.scrolls(); (sx || sy) && n.flags&(flagPosed|flagMoving) == 0 {
+			// Its own view, as laid out (arrange), not cut by those
+			// around it: what shows of c arranges, and maybe more.
+			vc := s.clipTo(Rect{0, 0, w, h})
+			if x := e.ext[id]; x != nil {
+				vc.X += x.scrollX
+				vc.Y += x.scrollY
+			}
+			e.layClip, e.layClipped = vc, true
+			e.arrangeClipped(c, cn.x, cn.y, cn.w, cn.h)
+		} else {
+			e.layClipped = false
+			e.arrange(c, cn.w, cn.h)
+		}
 		e.layWIndep, e.layHIndep = prevWI, prevHI
-		e.layClipped = wasClip
+		e.layClip, e.layClipped = wasClip, wasClipped
 		e.arranging = outer
 	}
 	if e.n(c).flags&flagOverflows != 0 {
@@ -1707,6 +1730,11 @@ func (e *engine) layoutTight() {
 		if bn.flags&(flagRemoved|flagHidden|flagExiting) != 0 || !bn.laid || bn.deferred || bn.dirty&(dirtyLayout|dirtyLayout<<16) == 0 {
 			continue
 		}
+		if e.underHidden(id) {
+			// Inside a hidden element, as a page a router keeps: it keeps
+			// its marks and lays out as that shows again.
+			continue
+		}
 		e.layWIndep, e.layHIndep = true, true
 		e.arrange(id, bn.w, bn.h)
 		e.layWIndep, e.layHIndep = false, false
@@ -1716,6 +1744,17 @@ func (e *engine) layoutTight() {
 		}
 	}
 	e.tightDirty = append(e.tightDirty[:0], e.tightDirty[n:]...)
+}
+
+// underHidden reports whether an ancestor of id is hidden, but by its
+// toolbar, which measures what it hides.
+func (e *engine) underHidden(id nodeID) bool {
+	for p := e.n(id).parent; p != 0; p = e.n(p).parent {
+		if e.n(p).flags&flagHidden != 0 && !e.overHidden(p) {
+			return true
+		}
+	}
+	return false
 }
 
 // tryArrangeSingleText arranges a plain box holding a single non-wrapping text

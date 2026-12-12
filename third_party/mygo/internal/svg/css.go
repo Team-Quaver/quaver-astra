@@ -292,23 +292,61 @@ func (c *compound) match(e *elem) bool {
 }
 
 func (s *selector) match(e *elem) bool {
-	n := len(s.parts) - 1
-	return s.parts[n].match(e) && s.matchFrom(n, e)
-}
-
-// matchFrom reports whether the parts before i match the ancestors of e,
-// which parts[i] matches.
-func (s *selector) matchFrom(i int, e *elem) bool {
-	if i == 0 {
+	n := len(s.parts)
+	if !s.parts[n-1].match(e) {
+		return false
+	}
+	if n == 1 {
 		return true
 	}
-	for p := e.parent; p != nil; p = p.parent {
-		if s.parts[i-1].match(p) && s.matchFrom(i-1, p) {
-			return true
+	// The parts before the subject match e's ancestors, each at its own
+	// element. Going up from e, reach[j] is whether the parts from k on
+	// match with parts[k] at chain[j], the j-th element up. Dynamic
+	// programming keeps this parts times depth, where backtracking over
+	// the choices of ancestors is exponential in both; it asks a part
+	// only where the parts below it reach, and stops at the first match.
+	depth := 0
+	for p := e; p != nil; p = p.parent {
+		depth++
+	}
+	if n > depth {
+		return false // every part needs its own element
+	}
+	// Most documents are shallow: their chains fit on the stack.
+	var chainBuf [32]*elem
+	var reachBuf, nextBuf [32]bool
+	chain, reach, next := chainBuf[:0], reachBuf[:0], nextBuf[:0]
+	if depth > len(chainBuf) {
+		chain, reach, next = make([]*elem, 0, depth), make([]bool, 0, depth), make([]bool, 0, depth)
+	}
+	chain, reach, next = chain[:depth], reach[:depth], next[:depth]
+	j := 0
+	for p := e; p != nil; p = p.parent {
+		chain[j] = p
+		j++
+	}
+	reach[0] = true
+	for k := n - 2; k >= 0; k-- {
+		clear(next)
+		found, below := false, false
+		// parts[k] needs an element for each part above it.
+		for j := 1; j < depth-k; j++ {
+			ok := reach[j-1]
+			if !s.child[k] {
+				below = below || ok
+				ok = below
+			}
+			if ok && s.parts[k].match(chain[j]) {
+				if k == 0 {
+					return true
+				}
+				next[j], found = true, true
+			}
 		}
-		if s.child[i-1] {
-			break
+		if !found {
+			return false
 		}
+		reach, next = next, reach
 	}
 	return false
 }

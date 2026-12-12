@@ -121,7 +121,7 @@ bun run dev
 An app of native UI needs Go alone:
 
 ```sh
-go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.11 init -template native my-app
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.12 init -template native my-app
 cd my-app
 go tool mygo dev
 ```

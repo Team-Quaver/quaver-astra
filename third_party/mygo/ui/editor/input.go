@@ -712,6 +712,9 @@ func (ed *editor) TextForRange(r ui.TextInputRange) (string, ui.TextInputRange) 
 	return t.Slice(a, z), ui.TextInputRange{Start: t.UTF16(a), End: t.UTF16(z)}
 }
 
+// PrimarySelectionText includes all selections, in the same order as Copy.
+func (ed *editor) PrimarySelectionText() string { return ed.selectedText() }
+
 func (ed *editor) Selection() ui.TextInputSelection {
 	ed.sync()
 	t := &ed.view.text

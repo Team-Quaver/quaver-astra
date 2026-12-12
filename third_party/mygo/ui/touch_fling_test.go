@@ -186,6 +186,187 @@ func TestFlingAndroidIntoEnd(t *testing.T) {
 	}
 }
 
+// indicatorPixels counts the pixels of the top of a window at scale
+// 2.75, 200 DIPs wide, that a pull to refresh's indicator paints over
+// the background.
+func indicatorPixels(tt *Tester) int {
+	img := tt.Image()
+	bg := img.RGBAAt(2, img.Bounds().Dy()-2)
+	n := 0
+	for y := 0; y < 90*275/100; y++ {
+		for x := 80 * 275 / 100; x < 120*275/100; x++ {
+			if img.RGBAAt(x, y) != bg {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// A fling into a pull to refresh's top brings no indicator down: only a
+// finger pulls it. On Android momentum stops at the top, as
+// SwipeRefreshLayout takes no flings; on iOS it bounces there, as
+// UIKit's scroll views do, with no indicator.
+func TestFlingIntoPullRefreshTop(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		kind overscroll
+	}{
+		{"Android stretch", overscrollStretch},
+		{"bounce", overscrollBounce},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			withOverscroll(t, c.kind)
+			refreshing := NewSignal(false)
+			fired := 0
+			var sv Element
+			tt := NewTester(func() {
+				sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).PullToRefresh(refreshing, func() { fired++ }).Children(func() {
+					Box().Style(style.Height(2100), style.NoShrink(true))
+				})
+			}, 200, 2000)
+			tt.SetScale(2.75)
+			swipe(tt, sv, 60, 5)
+			for range 200 {
+				tt.Advance(16 * time.Millisecond)
+			}
+			if y, _ := scrollOf(tt, sv); y != 100 || tt.FingersMoving() {
+				t.Fatalf("settled at the bottom: at %v, moving %v", y, tt.FingersMoving())
+			}
+			f := tt.e.touch.(*fingers)
+			const v = -3000
+			f.fl = fling{on: true, target: sv.id, x: 100, y: 100, vy: v, at: f.now()}
+			if c.kind == overscrollStretch {
+				f.fl.spline = [2]splineAxis{androidSpline(0, 2.75), androidSpline(v, 2.75)}
+			}
+			f.stepAt = f.now()
+			f.e.fingersMove = true
+			f.e.wake()
+			least := float32(0)
+			shown := -1
+			for range 200 {
+				tt.Advance(16 * time.Millisecond)
+				if o := f.overOf(sv.id); o != nil && o.over[1] < least {
+					least = o.over[1]
+					if least < -30 && shown < 0 {
+						shown = indicatorPixels(tt)
+					}
+				}
+			}
+			if fired != 0 || refreshing.Peek() {
+				t.Errorf("a fling refreshed: fired %d, refreshing %v", fired, refreshing.Peek())
+			}
+			if c.kind == overscrollStretch && least < 0 {
+				t.Errorf("a fling overscrolled past the top by %v, bringing the indicator down", -least)
+			}
+			if c.kind == overscrollBounce && least > -30 {
+				t.Errorf("a fling bounced %v past the top, want it to bounce as UIKit's", -least)
+			}
+			if shown > 0 {
+				t.Errorf("a fling bounced with the indicator showing: %d pixels", shown)
+			}
+			if y, _ := scrollOf(tt, sv); y != 0 || tt.FingersMoving() {
+				t.Errorf("a fling into the top ended at %v, moving %v", y, tt.FingersMoving())
+			}
+			// A finger pulling as far shows it.
+			tt.FingerDown(Point{100, 100})
+			for i := 1; i <= 8; i++ {
+				tt.Advance(16 * time.Millisecond)
+				tt.FingerMove(Point{100, 100 + float32(i)*15})
+			}
+			if n := indicatorPixels(tt); n == 0 {
+				t.Errorf("a finger pulled with no indicator showing")
+			}
+			tt.Advance(16 * time.Millisecond)
+			tt.FingerCancel()
+			for range 100 {
+				tt.Advance(16 * time.Millisecond)
+			}
+			// The bottom end of the same container still bounces.
+			f.fl = fling{on: true, target: sv.id, x: 100, y: 100, vy: -v, at: f.now()}
+			if c.kind == overscrollStretch {
+				f.fl.spline = [2]splineAxis{androidSpline(0, 2.75), androidSpline(-v, 2.75)}
+			}
+			f.stepAt = f.now()
+			f.e.fingersMove = true
+			f.e.wake()
+			most := float32(0)
+			for range 200 {
+				tt.Advance(16 * time.Millisecond)
+				if o := f.overOf(sv.id); o != nil && o.over[1] > most {
+					most = o.over[1]
+				}
+			}
+			if fired != 0 {
+				t.Errorf("a fling into the bottom refreshed: fired %d", fired)
+			}
+			if most <= 0 {
+				t.Errorf("a fling into the bottom of a pull container did not bounce")
+			}
+			if y, _ := scrollOf(tt, sv); y != 100 || tt.FingersMoving() {
+				t.Errorf("a fling into the bottom ended at %v, moving %v", y, tt.FingersMoving())
+			}
+		})
+	}
+}
+
+// A diagonal fling into a pull to refresh's top corner keeps its
+// horizontal way, and on Android never overscrolls past the top.
+func TestFlingDiagonalIntoPullRefreshTop(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		kind overscroll
+	}{
+		{"Android stretch", overscrollStretch},
+		{"bounce", overscrollBounce},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			withOverscroll(t, c.kind)
+			refreshing := NewSignal(false)
+			fired := 0
+			var sv Element
+			tt := NewTester(func() {
+				sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).PullToRefresh(refreshing, func() { fired++ }).Children(func() {
+					Box().Style(style.Width(300), style.Height(2100), style.NoShrink(true))
+				})
+			}, 200, 2000)
+			tt.SetScale(2.75)
+			tt.e.enableTouch()
+			tt.Advance(16 * time.Millisecond)
+			x := tt.e.x(sv.id)
+			x.scrollX, x.scrollY = 100, 100
+			f := tt.e.touch.(*fingers)
+			const v = -3000
+			f.fl = fling{on: true, target: sv.id, x: 100, y: 100, vx: v, vy: v, at: f.now()}
+			if c.kind == overscrollStretch {
+				f.fl.spline = [2]splineAxis{androidSpline(v, 2.75), androidSpline(v, 2.75)}
+			}
+			f.stepAt = f.now()
+			f.e.fingersMove = true
+			f.e.wake()
+			least := float32(0)
+			for range 200 {
+				tt.Advance(16 * time.Millisecond)
+				if o := f.overOf(sv.id); o != nil && o.over[1] < least {
+					least = o.over[1]
+				}
+			}
+			if fired != 0 || refreshing.Peek() {
+				t.Errorf("a diagonal fling refreshed: fired %d, refreshing %v", fired, refreshing.Peek())
+			}
+			if c.kind == overscrollStretch && least < 0 {
+				t.Errorf("a diagonal fling overscrolled past the top by %v, bringing the indicator down", -least)
+			}
+			if c.kind == overscrollBounce && least > -30 {
+				t.Errorf("a diagonal fling bounced %v past the top, want it to bounce as UIKit's", -least)
+			}
+			if y, _ := scrollOf(tt, sv); y != 0 || tt.e.x(sv.id).scrollX != 0 || tt.FingersMoving() {
+				t.Errorf("a diagonal fling into the corner ended at %v, %v, moving %v", tt.e.x(sv.id).scrollX, y, tt.FingersMoving())
+			}
+		})
+	}
+}
+
 // iOS keeps UIKit's deceleration: a speed decaying by flingDecay a
 // millisecond.
 func TestFlingIOSDecays(t *testing.T) {
@@ -200,5 +381,79 @@ func TestFlingIOSDecays(t *testing.T) {
 	want := v * (1 - math.Pow(flingDecay, 100)) / -math.Log(flingDecay) / 1000
 	if math.Abs(went[1]-want) > 1e-3 {
 		t.Errorf("in 100ms it went %v, want %v", went[1], want)
+	}
+}
+
+// With reduce motion on, a lifted finger still flings: momentum the
+// user threw is not decorative motion.
+func TestFlingWithReduceMotion(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		kind overscroll
+	}{
+		{"Android stretch", overscrollStretch},
+		{"bounce", overscrollBounce},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			withOverscroll(t, c.kind)
+			var sv Element
+			tt := NewTesterWith(tallScroller(&sv, 1e5), 200, 2000, TesterOptions{ReduceMotion: true})
+			tt.SetScale(2.75)
+			at := swipe(tt, sv, 80, 20)
+			for range 1000 {
+				tt.Advance(16 * time.Millisecond)
+			}
+			end, _ := scrollOf(tt, sv)
+			var sv2 Element
+			tt2 := NewTester(tallScroller(&sv2, 1e5), 200, 2000)
+			tt2.SetScale(2.75)
+			at2 := swipe(tt2, sv2, 80, 20)
+			for range 1000 {
+				tt2.Advance(16 * time.Millisecond)
+			}
+			end2, _ := scrollOf(tt2, sv2)
+			if abs32(end-at-(end2-at2)) > 0.01 {
+				t.Errorf("with reduce motion a fast swipe flung %v, want %v as without", end-at, end2-at2)
+			}
+			if tt.FingersMoving() {
+				t.Errorf("with reduce motion a fast swipe is still moving")
+			}
+		})
+	}
+}
+
+// With reduce motion on, a fling into the end stops there with no
+// spring: the end handoff stays suppressed, the travel does not.
+func TestFlingIntoEndWithReduceMotion(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		kind overscroll
+	}{
+		{"Android stretch", overscrollStretch},
+		{"bounce", overscrollBounce},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			withOverscroll(t, c.kind)
+			var sv Element
+			tt := NewTesterWith(tallScroller(&sv, 2400), 200, 2000, TesterOptions{ReduceMotion: true})
+			tt.SetScale(2.75)
+			swipe(tt, sv, 60, 5)
+			stretched := false
+			for range 200 {
+				tt.Advance(16 * time.Millisecond)
+				if o := tt.e.touch.(*fingers).overOf(sv.id); o != nil && o.over[1] > 0 {
+					stretched = true
+				}
+			}
+			if y, _ := scrollOf(tt, sv); y != 400 || tt.FingersMoving() {
+				t.Errorf("a reduce-motion fling into the end stopped at %v, moving %v", y, tt.FingersMoving())
+			}
+			if stretched {
+				t.Errorf("a reduce-motion fling into the end sprang past it")
+			}
+			if o := tt.e.touch.(*fingers).overOf(sv.id); o != nil && (o.over != ([2]float32{}) || o.raw != ([2]float32{})) {
+				t.Errorf("settled showing %v of %v", o.over, o.raw)
+			}
+		})
 	}
 }

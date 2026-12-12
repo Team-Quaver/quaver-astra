@@ -108,6 +108,8 @@ Signed [auto-updates](updates.md). `publicKey` and one of `github` and
 | `url` | | instead of `github`, the HTTPS URL of a directory holding the updates |
 | `s3` | | the bucket that serves `url`, which `mygo build -upload` uploads to: `bucket`, and optionally `prefix`, its directory, `region` (default: `AWS_REGION`, else `us-east-1`), `endpoint`, of a compatible service such as Cloudflare R2, and `pathStyle` (see [publishing to S3](updates.md#publishing-to-s3)) |
 | `privateKey` | | the path of `mygo-update.key`, for `mygo build`; the `MYGO_UPDATER_PRIVATE_KEY` environment variable, holding the key, takes precedence |
+| `publicKeys` | | [post-quantum public keys](updates.md#post-quantum-signatures) by algorithm, such as `ml-dsa-65`, from `mygo keygen -algorithm`: updates are signed with each too, and apps install only updates each signed |
+| `privateKeys` | | the paths of their secret keys, by algorithm; `MYGO_UPDATER_PRIVATE_KEY_<ALGORITHM>`, as `MYGO_UPDATER_PRIVATE_KEY_ML_DSA_65`, takes precedence |
 | `changelog` | `CHANGELOG.md` when it exists | a Markdown file whose `## <version>` section becomes the release notes |
 | `deltas` | `3` | how many earlier versions get a [delta update](updates.md#delta-updates); `0` for none |
 
@@ -199,6 +201,8 @@ See [Linux](distribution.md#linux).
 | `abis` | all three | the ABIs the app is built for, as `arm64`, `arm` or `amd64`: for native modules with prebuilt libraries for some only, as an executable (see [Executables](mobile/building.md#executables)) |
 | `v1Signing` | `false` | signs the APK with the JAR signature (v1) too, which some phones' installers still ask for |
 | `launcherAlias` | | the launcher entry's fully qualified name, as `com.example.app.MainActivity`, for an app replacing one whose launcher activity had it: launchers keep its home-screen icons and pinned shortcuts. The entry is an activity-alias of MyGo's activity, the only one the launcher shows |
+| `tvBanner` | | the banner of Android TV's launcher, a 320x180dp PNG or vector drawable (`.xml`): the app then has an entry on a TV's launcher and needs no touchscreen |
+| `gradle` | | the Gradle Wrapper: `mirror`, the URL of a directory serving Gradle's distributions as services.gradle.org does, which the wrapper downloads Gradle from, and `networkTimeout`, how long it waits on that download in milliseconds (default `10000`; see [Downloads behind a slow or closed network](mobile/building.md#downloads-behind-a-slow-or-closed-network)) |
 
 See [Building and publishing for phones](mobile/building.md).
 

@@ -270,7 +270,7 @@ func (t *androidToolchain) clang(c *Config, abi string) string {
 // project writes the host's Gradle project into dir, where Gradle keeps
 // its outputs between builds, and leaves files that did not change as
 // they are.
-func (t *androidToolchain) project(dir string) error {
+func (t *androidToolchain) project(dir string, g AndroidGradle) error {
 	return fs.WalkDir(androidHost.Files, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || path == "." {
 			return err
@@ -283,6 +283,9 @@ func (t *androidToolchain) project(dir string) error {
 		if err != nil {
 			return err
 		}
+		if path == "gradle/wrapper/gradle-wrapper.properties" {
+			data = gradleWrapperProperties(data, g)
+		}
 		if old, err := os.ReadFile(dst); err == nil && bytes.Equal(old, data) {
 			return nil
 		}
@@ -292,6 +295,27 @@ func (t *androidToolchain) project(dir string) error {
 		}
 		return os.WriteFile(dst, data, mode)
 	})
+}
+
+// gradleWrapperProperties returns the wrapper's properties with
+// android.gradle's mirror and timeout in place of the host's.
+func gradleWrapperProperties(data []byte, g AndroidGradle) []byte {
+	lines := strings.Split(string(data), "\n")
+	for i, l := range lines {
+		key, value, _ := strings.Cut(l, "=")
+		switch {
+		case key == "distributionUrl" && g.Mirror != "":
+			value = strings.ReplaceAll(value, `\:`, ":")
+			zip := value[strings.LastIndexByte(value, '/')+1:]
+			u := strings.TrimSuffix(g.Mirror, "/") + "/" + zip
+			// As Gradle writes it: a backslash escapes these in a value.
+			u = strings.NewReplacer(`\`, `\\`, ":", `\:`, "=", `\=`).Replace(u)
+			lines[i] = key + "=" + u
+		case key == "networkTimeout" && g.NetworkTimeout > 0:
+			lines[i] = key + "=" + strconv.Itoa(g.NetworkTimeout)
+		}
+	}
+	return []byte(strings.Join(lines, "\n"))
 }
 
 // manifest is the app's AndroidManifest.xml: its permissions and URL
@@ -311,6 +335,15 @@ func androidManifest(c *Config, plugins mobilePlugins) []byte {
 	for _, p := range perms {
 		fmt.Fprintf(&b, "    <uses-permission android:name=%q />\n", p)
 	}
+	banner, leanback := "", ""
+	if c.Android.TVBanner != "" {
+		// Android TV: an entry on its launcher, and no touchscreen needed.
+		b.WriteString(`    <uses-feature android:name="android.software.leanback" android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+`)
+		banner = "\n        android:banner=\"@drawable/mygo_tv_banner\""
+		leanback = "\n                <category android:name=\"android.intent.category.LEANBACK_LAUNCHER\" />"
+	}
 	theme := "Theme.MyGo"
 	if c.Android.Splash != "" || c.Android.HideSplashIcon {
 		theme = androidSplashTheme
@@ -321,7 +354,7 @@ func androidManifest(c *Config, plugins mobilePlugins) []byte {
 	}
 	b.WriteString(`    <application
         android:label="${mygoAppName}"
-        android:icon="${mygoIcon}"` + security + `
+        android:icon="${mygoIcon}"` + banner + security + `
         android:supportsRtl="true"
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/` + theme + `">
@@ -334,7 +367,7 @@ func androidManifest(c *Config, plugins mobilePlugins) []byte {
 `)
 	launcher := `            <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LAUNCHER" />` + leanback + `
             </intent-filter>
 `
 	// With a launcherAlias the launcher's entry is the alias's alone: one icon.
@@ -520,6 +553,18 @@ func writeAndroidSplash(res string, o Android) error {
 	return writeResFiles(res, files)
 }
 
+// writeTVBanner copies the banner of Android TV's launcher into res as
+// drawable/mygo_tv_banner, a PNG or a vector drawable.
+func writeTVBanner(src, res string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return fmt.Errorf("android.tvBanner: %w", err)
+	}
+	return writeResFiles(res, map[string]string{
+		filepath.Join("drawable", "mygo_tv_banner"+strings.ToLower(filepath.Ext(src))): string(data),
+	})
+}
+
 // androidNetworkSecurity is the network security configuration the
 // manifest names when the app may reach hosts over plain http.
 const androidNetworkSecurity = "mygo_network_security"
@@ -609,6 +654,11 @@ func (t *androidToolchain) gradle(ctx context.Context, c, dc *Config, dir, work,
 	}
 	if dc.Android.Splash != "" || dc.Android.HideSplashIcon {
 		if err := writeAndroidSplash(res, dc.Android); err != nil {
+			return err
+		}
+	}
+	if b := dc.Android.TVBanner; b != "" {
+		if err := writeTVBanner(dc.path(b), res); err != nil {
 			return err
 		}
 	}
@@ -738,7 +788,7 @@ func buildAndroid(c *Config, opts buildOptions, arch string) ([]string, error) {
 		return nil, err
 	}
 	dir := c.path(filepath.Join(".mygo", "android"))
-	if err := t.project(dir); err != nil {
+	if err := t.project(dir, c.Android.Gradle); err != nil {
 		return nil, err
 	}
 	work := filepath.Join(opts.work, "android")
@@ -840,7 +890,7 @@ func (s *devSession) buildAndroidDev(ctx context.Context, c, dc *Config, t *task
 		return "", fmt.Errorf("%s is %s, which android.abis leaves out", s.device.name, abi)
 	}
 	dir := c.path(filepath.Join(".mygo", "android"))
-	if err := tc.project(dir); err != nil {
+	if err := tc.project(dir, dc.Android.Gradle); err != nil {
 		return "", err
 	}
 	jniLibs := filepath.Join(opts.work, "jniLibs")

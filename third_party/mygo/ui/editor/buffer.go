@@ -1,7 +1,7 @@
 package editor
 
 import (
-	"github.com/egoist/mygo/internal/reactive"
+	"cmp"
 	"io"
 	"slices"
 	"strings"
@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/diff"
+	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/internal/rope"
 )
 
@@ -94,6 +95,8 @@ type change struct {
 	oldStart, oldEnd, newStart, newEnd int
 	oldLine, oldEndLine                int
 	newLine, newEndLine                int
+	// endingsOnly has an inverse for undo without a change of text positions.
+	endingsOnly bool
 	// loaded: Reset filled an empty buffer, so offsets stay at its start.
 	loaded bool
 	// keepsEndLine: line oldEndLine is left unchanged, as newEndLine
@@ -264,7 +267,8 @@ func (b *Buffer) Pos(offset int) Pos { r, _ := b.snapshot(); return posOf(r, off
 // Offset returns the byte offset of p, its column clamped to its line.
 func (b *Buffer) Offset(p Pos) int { r, _ := b.snapshot(); return offsetOf(r, p) }
 
-// Version returns a number that changes with every change of the text.
+// Version returns a number that changes with every change of the text
+// or its line endings.
 func (b *Buffer) Version() uint64 { _, v := b.snapshot(); return v }
 
 // Language returns the buffer's language, nil for plain text.
@@ -348,7 +352,8 @@ func (b *Buffer) Reset(text string) {
 	b.record(cs)
 }
 
-// Set replaces the whole text as one edit, which Undo takes back.
+// Set replaces the whole text as one edit, which Undo takes back. It
+// assigns line endings as Edit does.
 func (b *Buffer) Set(text string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -366,15 +371,35 @@ func (b *Buffer) setCount() uint64 {
 
 // Edit applies edits to the text as one step of undo. Their offsets are
 // in the text before any of them; overlapping edits are cut to follow
-// the one before.
+// the one before. New breaks take the endings of the breaks they replace,
+// then the ending of the line they split or its predecessor. In a text
+// without line breaks they take the endings of the edit's Text.
 func (b *Buffer) Edit(edits ...Edit) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.edit(edits, editOther, nil, nil)
 }
 
-// Transact groups the edits fn makes, through Edit and the editors
-// showing the buffer, into one step of undo.
+// EditWithLineEndings applies edits like Edit, taking the line endings
+// of inserted and replaced breaks from each edit's Text. Offsets still
+// count bytes in the text with LF endings, as String and Snapshot read
+// it. Include a line's break in the replaced range to change its ending.
+// If a lone CR meets an empty LF line, that LF becomes CRLF so the two
+// breaks remain distinct when written and read back.
+func (b *Buffer) EditWithLineEndings(edits ...Edit) {
+	edits = slices.Clone(edits)
+	slices.SortStableFunc(edits, compareEdits)
+	codes := make([]string, len(edits))
+	for i := range edits {
+		edits[i].Text, codes[i] = readAllEnds(edits[i].Text)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.editEnds(edits, codes, editOther, nil, nil)
+}
+
+// Transact groups the edits fn makes, through Edit, EditWithLineEndings
+// or the editors showing the buffer, into one step of undo.
 func (b *Buffer) Transact(fn func()) {
 	b.mu.Lock()
 	b.open++
@@ -553,7 +578,7 @@ func (b *Buffer) editEnds(edits []Edit, codes []string, kind editKind, owner, se
 		return nil
 	}
 	b.text, b.ends = text, ends
-	b.record(changes)
+	textChanges := b.record(changes)
 	b.redo = nil
 	back, backEnds := inverse(before, beforeEnds, changes, kept)
 	now := time.Now()
@@ -583,8 +608,10 @@ func (b *Buffer) editEnds(edits []Edit, codes []string, kind editKind, owner, se
 		}
 	}
 	b.lastEdit = now
-	return changes
+	return textChanges
 }
+
+func compareEdits(a, b Edit) int { return cmp.Compare(a.Start, b.Start) }
 
 // replace returns the text edits make of the buffer's, its line endings
 // and their changes, nil when they change nothing, recording nothing;
@@ -601,10 +628,10 @@ func (b *Buffer) replace(edits []Edit, codes []string) (_ rope.Text, _ lineEnds,
 	if len(edits) == 0 {
 		return b.text, b.ends, nil, nil
 	}
-	if !slices.IsSortedFunc(edits, func(x, y Edit) int { return x.Start - y.Start }) {
+	if !slices.IsSortedFunc(edits, compareEdits) {
 		// Undo's edits, which come with codes, are in order.
 		edits = slices.Clone(edits)
-		slices.SortStableFunc(edits, func(x, y Edit) int { return x.Start - y.Start })
+		slices.SortStableFunc(edits, compareEdits)
 		codes = nil
 	}
 	cloned := false
@@ -627,10 +654,15 @@ func (b *Buffer) replace(edits []Edit, codes []string) (_ rope.Text, _ lineEnds,
 		start := max(last, min(e.Start, before.Len()))
 		end := max(start, min(e.End, before.Len()))
 		last = end
-		if start == end && e.Text == "" || end-start == len(e.Text) && before.Slice(start, end) == e.Text {
+		var explicit string
+		if i < len(codes) {
+			explicit = codes[i]
+		}
+		unchanged := end-start == len(e.Text) && (e.Text == "" || before.Slice(start, end) == e.Text)
+		if unchanged && explicit == "" {
 			continue
 		}
-		c := change{oldStart: start, oldEnd: end}
+		c := change{oldStart: start, oldEnd: end, endingsOnly: unchanged}
 		c.oldLine = before.LineOf(start)
 		c.oldEndLine = c.oldLine
 		if end > start {
@@ -640,14 +672,21 @@ func (b *Buffer) replace(edits []Edit, codes []string) (_ rope.Text, _ lineEnds,
 		c.newEnd = c.newStart + len(e.Text)
 		c.newLine = c.oldLine + lineDelta
 		c.newEndLine = c.newLine + strings.Count(e.Text, "\n")
-		text = text.Replace(c.newStart, c.newStart+end-start, e.Text)
+		if unchanged {
+			limit := min(c.oldLine+len(explicit), beforeEnds.codes.Len())
+			if explicit == beforeEnds.codes.Slice(c.oldLine, limit) {
+				continue
+			}
+		} else {
+			text = text.Replace(c.newStart, c.newStart+end-start, e.Text)
+		}
 		// The line breaks the edit takes away are those of its old lines,
 		// and those it puts in end its new ones: the break ending its last
 		// line stays as it is.
 		if m, k := c.oldEndLine-c.oldLine, c.newEndLine-c.newLine; m > 0 || k > 0 {
 			var add string
-			if codes != nil && i < len(codes) && (len(codes[i]) == k || len(codes[i]) == k+1) {
-				add = codes[i][:k]
+			if len(explicit) == k || len(explicit) == k+1 {
+				add = explicit[:k]
 			} else {
 				var o string
 				if own != nil {
@@ -658,8 +697,8 @@ func (b *Buffer) replace(edits []Edit, codes []string) (_ rope.Text, _ lineEnds,
 			ends = ends.replace(c.newLine, c.newLine+m, add)
 		}
 		var more byte
-		if codes != nil && i < len(codes) && len(codes[i]) == c.newEndLine-c.newLine+1 {
-			more = codes[i][len(codes[i])-1]
+		if len(explicit) == c.newEndLine-c.newLine+1 {
+			more = explicit[len(explicit)-1]
 		}
 		after = append(after, more)
 		delta += len(e.Text) - (end - start)
@@ -684,7 +723,13 @@ func (b *Buffer) replace(edits []Edit, codes []string) (_ rope.Text, _ lineEnds,
 	for _, c := range changes {
 		ends = fixCR(text, ends, c.newLine-1, c.newEndLine)
 	}
+	changed := !text.Same(before)
 	for i, c := range changes {
+		if !changed {
+			// fixCR can also change the first two breaks after the edit.
+			end := min(c.newEndLine+2, ends.codes.Len())
+			changed = ends.codes.Slice(c.newLine, end) != beforeEnds.codes.Slice(c.oldLine, end)
+		}
 		if owns(i) {
 			if was := beforeEnds.at(c.oldEndLine); ends.at(c.newEndLine) != was {
 				if kept == nil {
@@ -693,6 +738,9 @@ func (b *Buffer) replace(edits []Edit, codes []string) (_ rope.Text, _ lineEnds,
 				kept[i] = was
 			}
 		}
+	}
+	if !changed {
+		return before, beforeEnds, nil, nil
 	}
 	return text, ends, changes, kept
 }
@@ -740,9 +788,23 @@ func (b *Buffer) setSelectionsAfter(owner, sel any) {
 	}
 }
 
-// record logs the changes of a new version, made of the current text;
-// b.mu is held.
-func (b *Buffer) record(changes []change) {
+// record logs and returns the changes of text positions in the new
+// version. Line endings still travel with the snapshot. b.mu is held.
+func (b *Buffer) record(changes []change) []change {
+	for i, c := range changes {
+		if c.endingsOnly {
+			// Keep the original ranges for inverse.
+			text := make([]change, i, len(changes)-1)
+			copy(text, changes[:i])
+			for _, next := range changes[i+1:] {
+				if !next.endingsOnly {
+					text = append(text, next)
+				}
+			}
+			changes = text
+			break
+		}
+	}
 	b.version++
 	for _, w := range b.wake {
 		w.fn(true)
@@ -755,6 +817,7 @@ func (b *Buffer) record(changes []change) {
 	if len(b.log) > logMax {
 		b.log = slices.Delete(b.log, 0, len(b.log)-logMax/2)
 	}
+	return changes
 }
 
 // changesSince returns the changes of each version after since, the
@@ -1206,6 +1269,15 @@ func (s Snapshot) Restarts() []int { return slices.Clone(s.restarts) }
 
 // Line returns line i, without its newline.
 func (s Snapshot) Line(i int) string { return s.t.Line(i) }
+
+// LineEndingAt returns the line ending of line i, from 0. It returns
+// the empty string for a line without a terminator or outside the text.
+func (s Snapshot) LineEndingAt(i int) string {
+	if i < 0 || i >= s.ends.codes.Len() {
+		return ""
+	}
+	return ending(s.ends.at(i))
+}
 
 // LineStart and LineEnd return the bytes line i starts and ends at,
 // before its newline.

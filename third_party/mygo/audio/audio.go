@@ -317,7 +317,8 @@ func (p *Player) Play() {
 func (p *Player) Pause() {
 	mu.Lock()
 	defer mu.Unlock()
-	p.v.playing = false
+	v := p.v
+	v.playing = false
 }
 
 // Stop pauses the player and moves it to the start.
@@ -329,6 +330,7 @@ func (p *Player) Stop() {
 		return
 	}
 	v.playing = false
+	v.seekRampLeft = 0
 	v.src.seek(0, false)
 	v.reset(0)
 }
@@ -390,8 +392,15 @@ func (p *Player) Seek(t time.Duration) {
 	if v.length >= 0 {
 		f = min(f, v.length)
 	}
+	ramp := v.active
+	tailL, tailR := v.lastL, v.lastR
 	v.src.seek(f, true)
 	v.reset(f)
+	if ramp {
+		v.seekTailL, v.seekTailR = tailL, tailR
+		v.lastL, v.lastR = tailL, tailR
+		v.seekRampLeft = rampFrames
+	}
 }
 
 // Position returns how far the player is from the start, in what is heard:
@@ -573,6 +582,7 @@ func (p *Player) Close() {
 	mu.Lock()
 	defer mu.Unlock()
 	p.v.playing = false
+	p.v.seekRampLeft = 0
 	p.v.close()
 }
 

@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
@@ -546,5 +547,40 @@ func TestRouterSwitchBudget(t *testing.T) {
 	d = diff(tt.Stats(), before)
 	if d.Made > 8 || d.Shaped > 15 || d.Measured > 20 || d.Painted > 21 {
 		t.Errorf("to a new page: %+v, want only the page's nodes", d)
+	}
+}
+
+// TestRouterHiddenPagesWait checks that the pages a router keeps hidden
+// run their bindings but lay out nothing until they show again (#3465).
+func TestRouterHiddenPagesWait(t *testing.T) {
+	for _, tr := range []PageTransition{PageNone, PageAuto} {
+		r := NewRouter("/a")
+		r.Transition = tr
+		word := NewSignal("x")
+		tt := NewTester(func() {
+			r.View(func(rt *Route) {
+				p := rt.Path()
+				for i := range 20 {
+					Text(func() string { return fmt.Sprintf("%s %d %s", p, i, word.Get()) })
+				}
+			})
+		}, 300, 800)
+		r.Push("/b")
+		tt.Advance(2 * time.Second)
+		before := tt.Stats()
+		word.Set("a much longer word")
+		tt.Frame()
+		after := tt.Stats()
+		if m, s := after.Measured-before.Measured, after.Shaped-before.Shaped; m != 20 || s != 20 {
+			t.Errorf("transition %v: measured %d, shaped %d texts, want the 20 shown", tr, m, s)
+		}
+		// Shown again, the page is laid out as its texts are now.
+		r.Back()
+		tt.Advance(2 * time.Second)
+		rect, ok := tt.Find("/a 3 a much longer word")
+		if !ok || rect.W < 100 {
+			t.Errorf("transition %v: back, the text is at %v (%v)", tr, rect, ok)
+		}
+		tt.Close()
 	}
 }

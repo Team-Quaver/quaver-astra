@@ -463,8 +463,26 @@ func hasDriveRoot(path string) bool {
 
 func (shell) OpenPath(path string) error { return shellExecute("open", path, "") }
 
+// ShowItemInFolder selects the item in the File Explorer window showing
+// its folder, or a new one when none does (SHOpenFolderAndSelectItems):
+// explorer.exe /select would open a window on every call, and Documents
+// for a path with forward slashes or one that is gone. A path the shell
+// finds no item for opens its folder. The shell can take its time, as
+// for a folder on a network share, so it is asked on a thread of its own.
 func (shell) ShowItemInFolder(path string) {
-	_ = shellExecute("open", "explorer.exe", `/select,"`+path+`"`)
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	go withCOM(func() error {
+		if pidl, _, _ := procILCreateFromPathW.Call(uintptr(unsafe.Pointer(u16(path)))); pidl != 0 {
+			r, _, _ := procSHOpenFolderAndSelectItems.Call(pidl, 0, 0, 0)
+			procCoTaskMemFree.Call(pidl)
+			if !failed(r) {
+				return nil
+			}
+		}
+		return shellExecute("open", filepath.Dir(path), "")
+	})
 }
 
 func (shell) Beep() { procMessageBeep.Call(0) }

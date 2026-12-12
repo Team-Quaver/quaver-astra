@@ -774,6 +774,7 @@ func (r *Renderer) setLayerWide(on bool) (changed bool) {
 	send(r.layer, "setPixelFormat:", format)
 	send(r.layer, "setColorspace:", space)
 	send(tx, "commit")
+	flushTransactions()
 	r.layerWide = on
 	return true
 }
@@ -789,6 +790,7 @@ func (r *Renderer) setLayerReadable(on bool) bool {
 	send(tx, "setDisableActions:", 1)
 	send(r.layer, "setFramebufferOnly:", 0)
 	send(tx, "commit")
+	flushTransactions()
 	r.layerReadable = true
 	return true
 }
@@ -1900,16 +1902,12 @@ func (r *Renderer) render(s *scene.Scene) error {
 	// show together, as during a live resize. Others, holes that stay
 	// where they were included, present as soon as the GPU has them,
 	// sparing a commit of the transaction for each.
-	sync := changed || movedHoles
-	if runtime.GOOS == "ios" {
-		// The frames draw on Go's thread, apart from UIKit's, which has
-		// no run loop to commit a transaction they would present with.
-		sync = false
-	}
+	sync := (changed || movedHoles) && withTransactions
 	r.holes, r.nextHoles = r.nextHoles, r.holes
-	if sync {
-		// A drawable fetched before the layer changed, or to present
-		// on its own, is not this frame's.
+	if sync || changed {
+		// A drawable fetched before the layer changed, of its old format
+		// or usage, or to present on its own, is not this frame's: on
+		// iOS too, where the frame then presents on its own (#3360).
 		r.pre.drain()
 	}
 	// What changed since the last frame drawn: a frame that changed
@@ -1942,7 +1940,7 @@ func (r *Renderer) render(s *scene.Scene) error {
 			drawable = r.prefetched()
 		}
 		if drawable == 0 {
-			drawable = send(r.layer, "nextDrawable")
+			drawable = frameDrawable(r.layer)
 		}
 		if drawable == 0 {
 			return 0
@@ -1975,6 +1973,16 @@ func (r *Renderer) render(s *scene.Scene) error {
 	r.sweepIfDue()
 	return nil
 }
+
+// withTransactions tells whether a frame changing the layer presents with
+// the Core Animation transaction (render): not on iOS, where frames draw
+// on Go's thread, apart from UIKit's, which has no run loop to commit a
+// transaction they would present with; tests change it.
+var withTransactions = runtime.GOOS != "ios"
+
+// frameDrawable returns the layer's next drawable, autoreleased, for a
+// frame that takes none the presenter fetched (render); tests replace it.
+var frameDrawable = func(layer id) id { return send(layer, "nextDrawable") }
 
 // prefetched returns the drawable the presenter fetched, autoreleased, or
 // 0 when it has none of the layer's size.

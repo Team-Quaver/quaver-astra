@@ -151,25 +151,16 @@ func (t *Tester) KeyUp(mods Modifiers, key Key) {
 
 // SetDark shows the window as the system shows dark apps, or light ones:
 // in the dark or light theme it follows the appearance with
-// (Context.SetThemes), unless the view set its own theme.
+// (Context.SetThemes), unless the view set its own theme. It records the
+// system's appearance either way, so SetTheme(nil) and SetThemes follow
+// it later, as they follow the desktop's in a window.
 func (t *Tester) SetDark(dark bool) {
 	e := t.e
-	e.systemDark = dark
+	e.systemDark, e.systemDarkSet = dark, true
 	if !e.themeSet {
-		light, darkT := lightTheme, darkTheme
-		if e.themes[0] != nil {
-			light, darkT = e.themes[0], e.themes[1]
-		}
-		th := light
-		if dark {
-			th = darkT
-		}
-		if e.themes[0] == nil {
-			// The default themes follow the desktop's settings
-			// (SetPreferences), as a window's do.
-			th = e.followed(th)
-		}
-		e.setTheme(th)
+		// The default themes follow the desktop's settings
+		// (SetPreferences), as a window's do.
+		e.applySystemTheme(dark)
 	}
 	t.Frame()
 }

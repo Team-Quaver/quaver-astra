@@ -458,7 +458,7 @@ func (w *window) decideResponse(decision ptr) bool {
 		return false
 	}
 	scheme, _, _ := strings.Cut(uri, ":")
-	if w.b.schemes[strings.ToLower(scheme)] {
+	if w.schemesFor()[strings.ToLower(scheme)] {
 		webkitPolicyDecisionIgnore(decision)
 		w.h.SchemeDownload(uri)
 		return true

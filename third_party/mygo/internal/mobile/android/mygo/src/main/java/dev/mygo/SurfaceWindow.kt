@@ -563,18 +563,31 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
             val d = density
+            fun kind(i: Int) = when (e.getToolType(i)) {
+                MotionEvent.TOOL_TYPE_MOUSE -> "mouse"
+                MotionEvent.TOOL_TYPE_STYLUS -> "pen"
+                else -> "touch"
+            }
             fun send(i: Int, phase: String) {
-                val kind = when (e.getToolType(i)) {
-                    MotionEvent.TOOL_TYPE_MOUSE -> "mouse"
-                    MotionEvent.TOOL_TYPE_STYLUS -> "pen"
-                    else -> "touch"
-                }
-                Go.send(Event.touch(wid, e.getPointerId(i).toLong(), phase, kind, e.getX(i) / d, e.getY(i) / d,
+                Go.send(Event.touch(wid, e.getPointerId(i).toLong(), phase, kind(i), e.getX(i) / d, e.getY(i) / d,
                     e.getPressure(i).toDouble(), e.buttonState.toLong().coerceAtLeast(1), e.eventTime / 1000.0))
+            }
+            // The moves the system batched into this one since the last
+            // frame, each at its own time, as VelocityTracker takes them:
+            // on a fast screen most of the finger's way.
+            fun sendHistory() {
+                for (h in 0 until e.historySize) for (i in 0 until e.pointerCount) {
+                    Go.send(Event.touch(wid, e.getPointerId(i).toLong(), "move", kind(i), e.getHistoricalX(i, h) / d,
+                        e.getHistoricalY(i, h) / d, e.getHistoricalPressure(i, h).toDouble(),
+                        e.buttonState.toLong().coerceAtLeast(1), e.getHistoricalEventTime(h) / 1000.0))
+                }
             }
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> send(e.actionIndex, "down")
-                MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) send(i, "move")
+                MotionEvent.ACTION_MOVE -> {
+                    sendHistory()
+                    for (i in 0 until e.pointerCount) send(i, "move")
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> send(e.actionIndex, "up")
                 MotionEvent.ACTION_CANCEL -> for (i in 0 until e.pointerCount) send(i, "cancel")
             }
@@ -1011,8 +1024,11 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
          */
         const val FIRST_FRAME_WAIT_MS = 4000L
 
+        // A TV remote's OK is DPAD_CENTER, as a game pad's A is once Go
+        // leaves it (the system's fallback): Enter, as Android's
+        // KeyEvent.isConfirmKey takes them both.
         private val keyNames = mapOf(
-            KeyEvent.KEYCODE_ENTER to "Enter", KeyEvent.KEYCODE_ESCAPE to "Escape", KeyEvent.KEYCODE_DEL to "Backspace",
+            KeyEvent.KEYCODE_ENTER to "Enter", KeyEvent.KEYCODE_DPAD_CENTER to "Enter", KeyEvent.KEYCODE_ESCAPE to "Escape", KeyEvent.KEYCODE_DEL to "Backspace",
             KeyEvent.KEYCODE_TAB to "Tab", KeyEvent.KEYCODE_SPACE to "Space", KeyEvent.KEYCODE_FORWARD_DEL to "Delete",
             KeyEvent.KEYCODE_MOVE_HOME to "Home", KeyEvent.KEYCODE_MOVE_END to "End", KeyEvent.KEYCODE_PAGE_UP to "PageUp",
             KeyEvent.KEYCODE_PAGE_DOWN to "PageDown", KeyEvent.KEYCODE_DPAD_LEFT to "ArrowLeft",

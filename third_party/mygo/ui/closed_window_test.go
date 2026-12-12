@@ -169,3 +169,48 @@ func TestClosedWindowStopsItsTimers(t *testing.T) {
 		t.Fatal("the closed window is kept by its timers")
 	}
 }
+
+// A retained text handle after its window closes does nothing, like an
+// element's methods: a completion landing late, a cleanup path or a
+// signal a bound ReadOnly follows may still call it (#3374: the closed
+// window lets go of what handles hold).
+func TestClosedWindowTextHandles(t *testing.T) {
+	var in *TextInputElement
+	var area *TextAreaElement
+	ro := NewSignal(false)
+	tt := NewTester(func() {
+		Column().Children(func() {
+			in = TextInput(NewSignal("hello"))
+			area = TextArea(NewSignal("world"))
+			TextInput(NewSignal("again")).ReadOnly(ro)
+		})
+	}, 300, 200)
+	tt.Frame()
+	tt.Close()
+	calls := map[string]func(){
+		"SetTextSelection":          func() { in.SetTextSelection(0, 1) },
+		"ReplaceText":               func() { in.ReplaceText(0, 1, "x") },
+		"ReadOnly":                  func() { in.ReadOnly(true) },
+		"Password":                  func() { in.Password(true) },
+		"Search":                    func() { in.Search() },
+		"AutoComplete":              func() { in.AutoComplete(AutoCompleteList) },
+		"ReadOnly signal":           func() { ro.Set(true) },
+		"TextArea.Lines":            func() { area.Lines(1, 8) },
+		"TextArea.SetTextSelection": func() { area.SetTextSelection(0, 1) },
+		"TextArea.ReplaceText":      func() { area.ReplaceText(0, 1, "x") },
+		"TextArea.ReadOnly":         func() { area.ReadOnly(true) },
+		"TextRanges":                func() { in.TextRanges([]TextRange{{Start: 0, End: 2}}) },
+		"TextRanges func":           func() { in.TextRanges(func() []TextRange { return nil }) },
+		"TrackLines":                func() { area.TrackLines() },
+	}
+	for name, fn := range calls {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%s after close panicked: %v", name, r)
+				}
+			}()
+			fn()
+		}()
+	}
+}

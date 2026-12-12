@@ -150,6 +150,7 @@ func TestConfigTypes(t *testing.T) {
 		"IOSLaunchScreen":        reflect.TypeFor[IOSLaunchScreen](),
 		"IOSExtension":           reflect.TypeFor[IOSExtension](),
 		"AndroidAdaptiveIcon":    reflect.TypeFor[AndroidAdaptiveIcon](),
+		"AndroidGradle":          reflect.TypeFor[AndroidGradle](),
 	} {
 		m := regexp.MustCompile(`(?s)export interface ` + name + ` \{\n(.*?)\n\}`).FindSubmatch(src)
 		if m == nil {

@@ -14,7 +14,10 @@ import (
 // take its type (Drag, OnDrop), with a copy of the element following the
 // pointer, or data to other apps and windows (DragData, OnDataDrop),
 // which the system drags with a picture of the element. A press that
-// drags is no click. Escape gives up a drag.
+// drags is no click. Escape gives up a drag. On a touch screen a finger
+// moving on a source scrolls what is around it; held still for a long
+// press, it lifts the source, which then drags as it moves, as Android's
+// lists and Flutter's reorder theirs.
 
 // dragStart is how far the pointer pressing a source moves before it
 // drags.
@@ -188,6 +191,10 @@ func (d *dragger) source(id nodeID) *dragSource {
 	}
 	return s
 }
+
+func (d *dragger) lifts(id nodeID) bool { return d.source(id) != nil }
+
+func (d *dragger) dragging() bool { return d.active != nil }
 
 // press notes the source around what the pointer pressed at p: unless an
 // element inside it follows the pointer's moves itself, as a text input

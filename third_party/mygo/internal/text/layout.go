@@ -237,6 +237,17 @@ type Span struct {
 	// with no padding there: runs of one box that differ in other ways
 	// (a color, a weight) make one box, padded only at its ends.
 	OpenStart, OpenEnd bool
+	// MarginLeft and MarginRight are room in DIPs outside the span's
+	// padding, at its left and right, as the horizontal margins of CSS's
+	// inline boxes, but only between the span and what is beside it on
+	// its line: none at the start or end of a line, as the spacing CJK
+	// typesetting puts between scripts (CSS's text-autospace, JLREQ).
+	// When MarginLogical, MarginLeft is at the start of the paragraph's
+	// lines and MarginRight at their end: swapped when it runs right to
+	// left. Spans that are one box (Span.OpenEnd, Span.OpenStart) have
+	// none between them.
+	MarginLeft, MarginRight float32
+	MarginLogical           bool
 }
 
 // style returns the style of the span's runes in a text of style base.
@@ -280,16 +291,15 @@ func EncodeSpans(spans []Span) string {
 		b = binary.AppendUvarint(b, uint64(max(sp.End, 0)))
 		str(sp.Family)
 		b = binary.LittleEndian.AppendUint32(b, math.Float32bits(sp.Size))
-		// The weight, and whether the span is upright, in its lowest bit:
-		// the flags that follow are full.
+		// The weight, and whether the span is upright, in its lowest bit.
 		up := uint64(0)
 		if sp.Upright {
 			up = 1
 		}
 		b = binary.AppendUvarint(b, uint64(max(sp.Weight, 0))<<1|up)
-		// Italics, a letter spacing set, and whether a baseline shift and
-		// a padding follow: other spans' keys stay short.
-		var flags byte
+		// Italics, a letter spacing set, and whether a baseline shift, a
+		// padding and margins follow: other spans' keys stay short.
+		var flags uint
 		if sp.Italic {
 			flags |= 1
 		}
@@ -314,7 +324,13 @@ func EncodeSpans(spans []Span) string {
 		if sp.OpenEnd {
 			flags |= 128
 		}
-		b = append(b, flags)
+		if sp.MarginLeft != 0 || sp.MarginRight != 0 {
+			flags |= 256
+		}
+		if sp.MarginLogical {
+			flags |= 512
+		}
+		b = binary.AppendUvarint(b, uint64(flags))
 		if sp.BaselineShift != 0 {
 			b = binary.LittleEndian.AppendUint32(b, math.Float32bits(sp.BaselineShift))
 		}
@@ -323,6 +339,10 @@ func EncodeSpans(spans []Span) string {
 		}
 		if sp.PaddingStart != 0 {
 			b = binary.LittleEndian.AppendUint32(b, math.Float32bits(sp.PaddingStart))
+		}
+		if flags&256 != 0 {
+			b = binary.LittleEndian.AppendUint32(b, math.Float32bits(sp.MarginLeft))
+			b = binary.LittleEndian.AppendUint32(b, math.Float32bits(sp.MarginRight))
 		}
 		b = binary.LittleEndian.AppendUint32(b, math.Float32bits(sp.LetterSpacing))
 		str(sp.Features)
@@ -376,14 +396,11 @@ func DecodeSpans(s string) []Span {
 		sp.Size = f32()
 		w := uvarint()
 		sp.Weight, sp.Upright = w>>1, w&1 != 0
-		var flags byte
-		if len(b) > 0 {
-			flags = b[0]
-			b = b[1:]
-		}
+		flags := uvarint()
 		sp.Italic = flags&1 != 0
 		sp.SpacingSet = flags&4 != 0
 		sp.Slice, sp.OpenStart, sp.OpenEnd = flags&32 != 0, flags&64 != 0, flags&128 != 0
+		sp.MarginLogical = flags&512 != 0
 		if flags&2 != 0 {
 			sp.BaselineShift = f32()
 		}
@@ -392,6 +409,10 @@ func DecodeSpans(s string) []Span {
 		}
 		if flags&16 != 0 {
 			sp.PaddingStart = f32()
+		}
+		if flags&256 != 0 {
+			sp.MarginLeft = f32()
+			sp.MarginRight = f32()
 		}
 		sp.LetterSpacing = f32()
 		sp.Features = str()
@@ -494,6 +515,9 @@ type lineCaret struct {
 	carets   []float32
 	stops    []caretStop
 	upstream []float32
+	// up and down hold whether the line's glyph clusters never fall
+	// and never rise in visual order, for AppendSelection's seek.
+	up, down bool
 }
 
 // Glyph is a positioned glyph.
@@ -2269,6 +2293,20 @@ func spanIndex(spans []Span, i int) int {
 	return k
 }
 
+// textSpan returns the last span that styles text rather than an inline
+// object, with its object fields cleared so it can style an ellipsis.
+func textSpan(spans []Span, end int) (Span, bool) {
+	for i := len(spans) - 1; i >= 0; i-- {
+		if spans[i].ObjectWidth == 0 {
+			sp := spans[i]
+			sp.End = end
+			sp.ObjectWidth, sp.ObjectHeight, sp.ObjectDescent = 0, 0, 0
+			return sp, true
+		}
+	}
+	return Span{End: end}, false
+}
+
 // ellipsis ends text cut short, unless Params.Ellipsis gives another.
 var ellipsis = []rune{'…'}
 
@@ -2337,7 +2375,12 @@ func (s *System) ellipsize(text []rune, spans []Span, start int, p Params, width
 		// The ellipsis takes the style of the text it ends.
 		tSpans := spansIn(restSpans, 0, cut)
 		if n := len(tSpans); n > 0 && tSpans[n-1].End == cut {
-			tSpans[n-1].End += len(mark)
+			if tSpans[n-1].ObjectWidth == 0 {
+				tSpans[n-1].End += len(mark)
+			} else {
+				sp, _ := textSpan(tSpans, cut+len(mark))
+				tSpans = append(tSpans, sp)
+			}
 		}
 		for _, l := range e.shape(t, p.Style, tSpans, 0, rtl, false) {
 			for _, run := range l.runs {
@@ -2464,9 +2507,15 @@ func (s *System) ellipsizeInside(text []rune, spans []Span, start int, p Params,
 		tSpans := spansIn(restSpans, 0, cut)
 		after := spansIn(restSpans, resume, len(rest))
 		if k := len(tSpans); k > 0 && tSpans[k-1].End == cut {
-			tSpans[k-1].End = shift
+			if tSpans[k-1].ObjectWidth == 0 {
+				tSpans[k-1].End = shift
+			} else {
+				sp, _ := textSpan(tSpans, shift)
+				tSpans = append(tSpans, sp)
+			}
 		} else if len(after) > 0 && cut > 0 {
-			tSpans = append(tSpans, Span{End: shift})
+			sp, _ := textSpan(tSpans, shift)
+			tSpans = append(tSpans, sp)
 		}
 		for _, sp := range after {
 			sp.End += shift

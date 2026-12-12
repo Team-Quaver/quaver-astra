@@ -47,10 +47,10 @@ import (
 // Route.View shows: the layout stays, keeping its state, as they change
 // inside it.
 //
-// A page keeps its elements while it is near the one shown in the
-// history (ten pages either way), hidden: going back to one finds it
-// scrolled where it was, with what was typed, and the keyboard focus
-// where it was. Going to a page moves the focus into it, unless the focus
+// A page keeps its elements, hidden, while it is among the ten pages
+// nearest the one shown in the history, on both sides: going back to one
+// finds it scrolled where it was, with what was typed, and the keyboard
+// focus where it was. Going to a page moves the focus into it, unless the focus
 // is outside the router, as in a sidebar choosing the pages, where it
 // stays. Showing a page lays out and paints only the router's box.
 //

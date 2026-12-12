@@ -43,6 +43,12 @@ type Theme struct {
 	Code, CodeBackground Color
 	CodeSize             float32
 	InlineCodeSize       float32
+	// InlineCodeMargin is the room between the background of a code span
+	// and the text beside it on its line, in ems: 0.125, as CSS's
+	// text-autospace puts between ideographs and Latin letters, and
+	// negative for none, where the background reaches over what is
+	// beside it. A line starting or ending with code has none there.
+	InlineCodeMargin float32
 
 	// BlockSpacing is the space between blocks, in ems: 0.75. ItemSpacing
 	// is that between the items of a tight list: 0.25.
@@ -178,6 +184,7 @@ func DefaultTheme(t *ui.Theme) *Theme {
 		Code:                p.Text,
 		CodeBackground:      p.Text.Alpha(0.07),
 		CodeSize:            0.875,
+		InlineCodeMargin:    0.125,
 		BlockSpacing:        0.75,
 		ItemSpacing:         0.25,
 		ListIndent:          1.6,
@@ -251,6 +258,7 @@ func resolve(th *Theme, def *Theme) Theme {
 	c(&out.CodeBackground, def.CodeBackground)
 	f(&out.CodeSize, def.CodeSize)
 	f(&out.InlineCodeSize, out.CodeSize)
+	f(&out.InlineCodeMargin, def.InlineCodeMargin)
 	f(&out.BlockSpacing, def.BlockSpacing)
 	f(&out.ItemSpacing, def.ItemSpacing)
 	for i := range out.Headings {

@@ -5,25 +5,31 @@ import path from "node:path"
 import tailwindcss from "@tailwindcss/vite"
 import { tanstackStart } from "@tanstack/react-start/plugin/vite"
 import viteReact from "@vitejs/plugin-react"
+import { fileURLToPath } from "node:url"
 import { defineConfig, type UserConfig } from "vite"
 import { docsDemo } from "./docs-demo.ts"
 import { llmsDocs } from "./llms.ts"
 import { showcase } from "./showcase.ts"
+import { publishedSlugs } from "./src/lib/docs-pages.ts"
 import { fetchLatestMygoVersion, readLocalMygoVersion } from "./version.ts"
 
 const root = path.resolve(import.meta.dirname, "..")
 const repo = (file: string) => new URL(`../${file}`, import.meta.url)
 
-// The pages of the repository's docs, plugins/fetch.md at /docs/plugins/fetch,
-// and a directory's README at the directory, ui/README.md at /docs/ui. /docs
-// itself, like every route without parameters, is found without being
+// The pages of the repository's docs that the site publishes (docs-pages.ts),
+// plugins/fetch.md at /docs/plugins/fetch, and a directory's README at the
+// directory, ui/README.md at /docs/ui, in English and, under /zh, Chinese.
+// /docs itself, like every route without parameters, is found without being
 // listed.
-const docs = fs
-  .readdirSync(repo("docs"), { recursive: true, encoding: "utf8" })
-  .filter((file) => file.endsWith(".md") && file !== "README.md")
-  .map((file) => `/docs/${file.slice(0, -3).split(path.sep).join("/").replace(/\/README$/, "")}`)
-  // The docs in Chinese, under /zh, have the same pages.
-  .flatMap((page) => [page, `/zh${page}`])
+async function docsPages() {
+  const docs = fileURLToPath(repo("docs"))
+  const blog = fileURLToPath(repo("website/blog"))
+  const pages = (prefix: string, slugs: Set<string>) => [...slugs].filter((slug) => slug !== "").map((slug) => `${prefix}/docs/${slug}`)
+  return [
+    ...pages("", await publishedSlugs([docs], blog)),
+    ...pages("/zh", await publishedSlugs([fileURLToPath(repo("docs-zh")), docs], blog)),
+  ]
+}
 
 const fallbackVersion = readLocalMygoVersion(root)
 const goVersion = /^go (\S+)/m.exec(fs.readFileSync(repo("go.mod"), "utf8"))?.[1]
@@ -34,6 +40,7 @@ const versionCacheKey = Symbol.for("mygo.website.latestVersion")
 
 export default defineConfig(async (): Promise<UserConfig> => {
   const version = await (versionCache[versionCacheKey] ??= fetchLatestMygoVersion({ fallback: fallbackVersion }))
+  const docs = await docsPages()
   return {
     define: {
       __MYGO_VERSION__: JSON.stringify(version),

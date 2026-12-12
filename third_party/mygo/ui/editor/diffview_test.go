@@ -1965,10 +1965,15 @@ func TestDiffLargeEditedWhileComparing(t *testing.T) {
 	if len(*jobs) != 3 {
 		t.Fatalf("%d comparisons started, want 3", len(*jobs))
 	}
+	// Meanwhile the last hunks show, moved past the lines added (#3438).
+	kept := d.Hunks()
+	if len(kept) < diffSyncLines/50 {
+		t.Fatalf("hunks while compared again %v, want the last ones moved", kept)
+	}
 	(*jobs)[1]()
 	tt.Frame()
-	if !d.Comparing() || len(d.Hunks()) != 0 {
-		t.Fatalf("a stale comparison was taken: comparing %v, hunks %v", d.Comparing(), d.Hunks())
+	if got := d.Hunks(); !d.Comparing() || !slices.Equal(got, kept) {
+		t.Fatalf("a stale comparison was taken: comparing %v, hunks %v", d.Comparing(), got)
 	}
 	(*jobs)[2]()
 	tt.Frame()

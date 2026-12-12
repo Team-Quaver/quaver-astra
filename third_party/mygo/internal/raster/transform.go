@@ -141,9 +141,11 @@ func newLinearImage(op *scene.Op, inv scene.Affine) linearImage {
 		return linearImage{}
 	}
 	src := unflipped(op.Src)
-	l := linearImage{ok: true, pix: img.Pix, w: img.W, minX: int(src.X), minY: int(src.Y), opacity: opacityOf(op.Opacity)}
-	l.maxX, l.maxY = int(math.Ceil(float64(src.X+src.W)))-1, int(math.Ceil(float64(src.Y+src.H)))-1
-	l.maxX, l.maxY = min(l.maxX, img.W-1), min(l.maxY, img.H-1)
+	l := linearImage{ok: true, pix: img.Pix, w: img.W, minX: min(max(int(src.X), 0), img.W-1), minY: min(max(int(src.Y), 0), img.H-1), opacity: opacityOf(op.Opacity)}
+	l.maxX, l.maxY = min(max(int(math.Ceil(float64(src.X+src.W)))-1, 0), img.W-1), min(max(int(math.Ceil(float64(src.Y+src.H)))-1, 0), img.H-1)
+	if l.minX > l.maxX || l.minY > l.maxY {
+		return linearImage{} // a degenerate range: the general path draws nothing
+	}
 	return l
 }
 
@@ -456,15 +458,27 @@ func (r *renderer) transformedGlyphs(op *scene.Op) {
 		box := scene.Rect{X: float32(math.Round(float64(g.X))), Y: float32(math.Round(float64(g.Y))), W: float32(g.UW), H: float32(g.VH)}
 		shape := newShape(box, [4]float32{})
 		x0, y0, x1, y1 := r.pixelBounds(m.Bounds(box))
+		ink, cols := r.inkCells(atlas, &g, m, inv, box, x0, y0, x1, y1)
 		for y := y0; y < y1; y++ {
 			for x := x0; x < x1; x++ {
+				if ink != nil && !ink[(y-y0)/inkCell*cols+(x-x0)/inkCell] {
+					// No ink reaches the rest of the cell's row.
+					x = x0 + ((x-x0)/inkCell+1)*inkCell - 1
+					continue
+				}
 				wx, wy := float32(x)+0.5, float32(y)+0.5
+				// Where the mask is empty, as most of one of a long thin
+				// path is (a layer of spilled paths draws them here), the
+				// pixel draws nothing: skip working out its coverage.
+				lx, ly := inv.Point(wx, wy)
+				if skipEmptyInk && atlasEmpty(atlas, lx-box.X, ly-box.Y, int(g.U), int(g.V), int(g.UW), int(g.VH)) {
+					continue
+				}
+				a := atlasSample(atlas, lx-box.X, ly-box.Y, int(g.U), int(g.V), int(g.UW), int(g.VH))
 				cov := r.clipCoverage(x, y) * transformedCoverage(&shape, m, inv, wx, wy)
 				if cov <= 0 {
 					continue
 				}
-				lx, ly := inv.Point(wx, wy)
-				a := atlasSample(atlas, lx-box.X, ly-box.Y, int(g.U), int(g.V), int(g.UW), int(g.VH))
 				tint := g.Color.Premul(1)
 				if pt != nil {
 					tint = pt.at(lx, ly)
@@ -490,6 +504,108 @@ func (r *renderer) transformedGlyphs(op *scene.Op) {
 			}
 		}
 	}
+}
+
+// skipEmptyInk has transformed masks skip their pixels that sample none
+// of their ink; tests turn it off to compare.
+var skipEmptyInk = true
+
+// inkCell is the side of the cells, in pixels of dst and of a mask, that
+// inkCells looks for ink in.
+const inkCell = 16
+
+// inkCells returns, for the mask of glyph g drawn at box through m (inv
+// its inverse) into the pixels x0 to x1 and y0 to y1, which cells of
+// those pixels, inkCell a side, cols to a row, its ink may reach, or nil
+// for all. The rest draw nothing: each pixel of them samples only zeros
+// of the mask. A large mask of a long thin path, as a layer of spilled
+// paths draws under a pan and zoom, is mostly empty.
+func (r *renderer) inkCells(a *scene.Atlas, g *scene.Glyph, m, inv scene.Affine, box scene.Rect, x0, y0, x1, y1 int) ([]bool, int) {
+	w, h := int(g.UW), int(g.VH)
+	if !skipEmptyInk || w*h < 4*inkCell*inkCell || m.Perspective() || x1 <= x0 || y1 <= y0 || x1-x0 <= inkCell && y1-y0 <= inkCell {
+		return nil, 0
+	}
+	cols, rows := (x1-x0+inkCell-1)/inkCell, (y1-y0+inkCell-1)/inkCell
+	if cap(r.ink) < cols*rows {
+		r.ink = make([]bool, cols*rows)
+	}
+	ink := r.ink[:cols*rows]
+	clear(ink)
+	// The cells of the mask that the pixels sample, within those of
+	// it that a pixel's corner or a bilinear neighbor reaches.
+	src := inv.Bounds(scene.Rect{X: float32(x0) - 2, Y: float32(y0) - 2, W: float32(x1-x0) + 4, H: float32(y1-y0) + 4})
+	clamp := func(v float32, n int) int { return int(min(max(v, 0), float32(n-1))) }
+	c0, c1 := clamp(src.X-box.X-2, w)/inkCell, clamp(src.X+src.W-box.X+2, w)/inkCell
+	r0, r1 := clamp(src.Y-box.Y-2, h)/inkCell, clamp(src.Y+src.H-box.Y+2, h)/inkCell
+	bpp := a.BPP
+	for cr := r0; cr <= r1; cr++ {
+		for cc := c0; cc <= c1; cc++ {
+			mx, my := cc*inkCell, cr*inkCell
+			mw, mh := min(inkCell, w-mx), min(inkCell, h-my)
+			empty := true
+			for y := my; y < my+mh && empty; y++ {
+				row := ((int(g.V)+y)*a.W + int(g.U) + mx) * bpp
+				for _, v := range a.Pix[row : row+mw*bpp] {
+					if v != 0 {
+						empty = false
+						break
+					}
+				}
+			}
+			if empty {
+				continue
+			}
+			// The pixels that sample it: those whose centers fall within
+			// a pixel of it in the mask, as atlasSample blends two of
+			// them a side, or, past the mask's edge, which it clamps to,
+			// within the pixels the mask's edge antialiases.
+			cell := scene.Rect{X: box.X + float32(mx) - 1, Y: box.Y + float32(my) - 1, W: float32(mw) + 2, H: float32(mh) + 2}
+			if mx == 0 {
+				cell.X, cell.W = cell.X-1e6, cell.W+1e6
+			}
+			if my == 0 {
+				cell.Y, cell.H = cell.Y-1e6, cell.H+1e6
+			}
+			if mx+mw == w {
+				cell.W += 1e6
+			}
+			if my+mh == h {
+				cell.H += 1e6
+			}
+			d := m.Bounds(cell)
+			px0 := max(int(math.Floor(float64(d.X)))-2, x0)
+			py0 := max(int(math.Floor(float64(d.Y)))-2, y0)
+			px1 := min(int(math.Ceil(float64(d.X+d.W)))+2, x1)
+			py1 := min(int(math.Ceil(float64(d.Y+d.H)))+2, y1)
+			for ky := (py0 - y0) / inkCell; py0 < py1 && ky <= (py1-1-y0)/inkCell; ky++ {
+				for kx := (px0 - x0) / inkCell; px0 < px1 && kx <= (px1-1-x0)/inkCell; kx++ {
+					ink[ky*cols+kx] = true
+				}
+			}
+		}
+	}
+	return ink, cols
+}
+
+// atlasEmpty reports whether the pixels atlasSample blends at (u, v) are
+// all zero, so that it returns zero.
+func atlasEmpty(a *scene.Atlas, u, v float32, ax, ay, w, h int) bool {
+	u, v = u-0.5, v-0.5
+	if u != u || v != v {
+		return false // NaN: as atlasSample has it
+	}
+	x, y := int(math.Floor(float64(u)))+ax, int(math.Floor(float64(v)))+ay
+	x0, x1 := min(max(x, ax), ax+w-1), min(max(x+1, ax), ax+w-1)
+	bpp := a.BPP
+	for j := range 2 {
+		row := (min(max(y+j, ay), ay+h-1) * a.W) * bpp
+		for k := range bpp {
+			if a.Pix[row+x0*bpp+k] != 0 || a.Pix[row+x1*bpp+k] != 0 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // atlasSample returns the atlas's pixels at (u, v) of the w×h glyph at

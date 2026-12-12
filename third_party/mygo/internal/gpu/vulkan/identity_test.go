@@ -350,6 +350,42 @@ func TestSplitsDrawTheSamePixels(t *testing.T) {
 	}
 }
 
+// TestSharedClipsDrawTheSamePixels draws every identity case, and the
+// cards of nested clips of #3404, with what the shader cuts by its clip
+// alone within the frame's scissor rectangle (gpu.Builder.NoShareClips)
+// and within its clip's, in BGRA8 and float16, and requires the same
+// bytes.
+func TestSharedClipsDrawTheSamePixels(t *testing.T) {
+	o := offscreen(t)
+	b := &o.r.b
+	defer func() { b.NoShareClips = false }()
+	cases := identityCases()
+	for _, c := range gputest.NestedClipsCases() {
+		cases = append(cases, gputest.CullCase{Name: c.Name, Scene: c.Scene},
+			gputest.CullCase{Name: c.Name + " (transformed scene)", Scene: gputest.Transformed(c.Scene)})
+	}
+	fewer := 0
+	for _, wide := range []bool{false, true} {
+		if wide && !wideOffscreen(t, o) {
+			continue
+		}
+		for _, c := range cases {
+			b.NoShareClips = false
+			shared := renderRaw(t, o, c.Scene, wide)
+			n := len(b.Batches)
+			b.NoShareClips = true
+			kept := renderRaw(t, o, c.Scene, wide)
+			fewer += len(b.Batches) - n
+			if d := differing(shared, kept); d != 0 {
+				t.Errorf("%s wide=%v: %d bytes differ between the frame's scissor rectangle and the clips'", c.Name, wide, d)
+			}
+		}
+	}
+	if fewer <= 0 {
+		t.Errorf("sharing the frame's scissor rectangle saved %d batches", fewer)
+	}
+}
+
 // TestCornerSplitDrawsTheSamePixels draws shapes of continuous corners as
 // nine-patches and whole, and requires the same bytes, and of the cards,
 // the CPU renderer's pixels.

@@ -701,7 +701,7 @@ mygo.NewWindow(mygo.WindowOptions{
 })
 ```
 
-无论在窗口中还是在 [web view](ui/web-view.md) 中，其定时器都保持原有频率，其进程也保持可见页面的优先级。被覆盖的窗口的页面在 macOS 和 Windows 上也保留动画帧，但隐藏或最小化窗口的页面在 macOS 和 Linux 上仍会变为隐藏（`document.visibilityState`），Windows 上隐藏窗口的 web view 也是如此，那时它不绘制任何东西：必须继续的工作就用定时器来运行。
+无论在窗口中还是在 [web view](ui/web-view.md) 中，其定时器都保持原有频率，其进程也保持可见页面的优先级。被覆盖的窗口的页面在 macOS 和 Windows 上也保留动画帧，但隐藏或最小化窗口的页面在所有平台上仍会变为隐藏（`document.visibilityState`），不绘制任何东西：必须继续的工作就用定时器来运行。在 Windows 上，以 `Hidden` 创建的窗口在首次显示之前仍会绘制其页面，以便显示时立即呈现页面。
 
 | | |
 |---|---|
@@ -753,11 +753,11 @@ page.Resume()
 page.SetMemoryTarget(mygo.MemoryNormal)
 ```
 
-内存目标只是一个提示，在页面导航后仍然保留：页面继续运行。`Suspend` 停止页面的脚本、计时器和动画；它的 `done` 在主线程上运行，页面被暂停后（`IsSuspended`）得到 `nil`，否则得到原因：页面正在显示（窗口可见，包括最小化，或者窗口的原生 UI 正显示该 [web view](ui/web-view.md)）、引擎让它保持唤醒（如同浏览器不让正在播放声音的标签页休眠），或平台不支持（`errors.ErrUnsupported`）。被暂停的页面在其窗口显示时、导航时以及调用 `Resume` 时唤醒；应用在再次需要页面之前（包括运行其脚本，`Eval`）调用 `Resume`。web view 的页面也有这些方法。
+内存目标只是一个提示，在页面导航后仍然保留：页面继续运行。`Suspend` 停止页面的脚本、计时器和动画；它的 `done` 在主线程上运行，页面被暂停后（`IsSuspended`）得到 `nil`，否则得到原因：页面正在显示（窗口可见且未最小化，或者窗口的原生 UI 正显示该 [web view](ui/web-view.md)）、引擎让它保持唤醒（如同浏览器不让正在播放声音的标签页休眠），或平台不支持（`errors.ErrUnsupported`）。被暂停的页面在其窗口显示时、导航时以及调用 `Resume` 时唤醒；应用在再次需要页面之前（包括运行其脚本，`Eval`）调用 `Resume`。web view 的页面也有这些方法。
 
 | | 内存目标 | 暂停 |
 |---|---|---|
-| Windows | WebView2 的 `MemoryUsageTargetLevel`（`ICoreWebView2_19`）；在更旧的运行时上什么也不做 | WebView2 的 `TrySuspend`（`ICoreWebView2_3`），它只暂停不可见的 web view：MyGo 先让隐藏窗口的 web view 不可见，直到窗口显示或调用 `Resume`；在更旧的运行时上为 `errors.ErrUnsupported` |
+| Windows | WebView2 的 `MemoryUsageTargetLevel`（`ICoreWebView2_19`）；在更旧的运行时上什么也不做 | WebView2 的 `TrySuspend`（`ICoreWebView2_3`），它只暂停不可见的 web view：隐藏或最小化窗口的页面就是不可见的（[后台页面](#后台页面)），以 `Hidden` 创建的窗口的页面则由 MyGo 先让其不可见，直到窗口显示或调用 `Resume`；在更旧的运行时上为 `errors.ErrUnsupported` |
 | macOS、Linux | 什么也不做：WebKit 没有针对页面的此类提示 | `errors.ErrUnsupported`：WebKit 没有暂停页面的 API，不过它会自行让隐藏窗口的页面变慢（[后台页面](#后台页面)） |
 
 ### 摄像头和麦克风

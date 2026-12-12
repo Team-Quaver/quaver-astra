@@ -63,18 +63,16 @@ func Themed[V ThemeValue](t V) Element {
 		}
 		if old.Space(1) != now.Space(1) || old.Radius != now.Radius {
 			// The widgets' metrics follow its Spacing, and their corners
-			// its Radius (composeStyle):
-			// its own as it is made, before it holds anything, and
-			// later what it holds and the layers opened from it too.
-			if e.n(id).first == 0 {
-				e.setStyle(id, e.composeStyle(id))
-			} else {
-				e.restyleAll()
-			}
+			// its Radius (composeStyle): its own, what it holds (nothing
+			// yet as it is made) and the layers opened from inside it.
+			e.restyleTree(id)
+			e.themedLayers(id, e.restyleTree)
 			bits |= dirtyLayout
 		}
-		// What it holds, and the layers opened from inside it.
-		e.markAll(bits)
+		// What it holds, and the layers opened from inside it: not the
+		// rest of the window, whose theme is not id's (#3301).
+		e.markTree(id, bits)
+		e.themedLayers(id, func(root nodeID) { e.markTree(root, bits) })
 	}
 	switch x := any(t).(type) {
 	case *Theme:
@@ -89,6 +87,45 @@ func Themed[V ThemeValue](t V) Element {
 		bindAsync(x, set)
 	}
 	return el
+}
+
+// themedLayers runs fn for the root of every layer whose theme follows
+// id's: opened from an element inside id, or from one inside such a
+// layer, as a submenu is from its menu (themeOf).
+func (e *engine) themedLayers(id nodeID, fn func(root nodeID)) {
+	for _, l := range e.layers {
+		if e.openedInside(l.root, id) {
+			fn(l.root)
+		}
+	}
+}
+
+// openedInside reports whether the layer whose root is root was opened
+// from an element inside id, directly or through the layers it was
+// opened from, as scopedTheme follows them.
+func (e *engine) openedInside(root, id nodeID) bool {
+	for range 64 { // against layers opened from one another in a cycle
+		from := e.openedFrom(root)
+		if from == 0 {
+			return false
+		}
+		if e.within(from, id) {
+			return true
+		}
+		root = e.topOf(from)
+	}
+	return false
+}
+
+// restyleTree composes the style of id and every element inside it
+// again, as restyleAll does the window's.
+func (e *engine) restyleTree(id nodeID) {
+	if n := e.n(id); n.flags&flagRemoved == 0 && n.base != 0 {
+		e.setStyle(id, e.composeStyle(id))
+	}
+	for c := e.n(id).first; c != 0; c = e.n(c).next {
+		e.restyleTree(c)
+	}
 }
 
 // themeOf returns the theme id shows in: that of the innermost Themed

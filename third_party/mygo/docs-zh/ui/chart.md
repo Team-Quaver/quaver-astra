@@ -60,6 +60,26 @@ bar := changes.Span(0, -100)        // a signed bar around that baseline
 
 定义域必须是有限的。对数定义域不能接触或跨过零，它的非零基数必须有限且大于 1，symlog 标度的非零常数必须有限且为正。无效的标度给出 NaN 位置，也没有刻度；`Nice` 不会改动它们。在 float64 的极限处，如果下一个幂无法表示，对数标度的 `Nice` 会保留一个端点。Gallery 的 Charts 页面比较了线性和对数的延迟，还可以调整 symlog 的线性区域。
 
+### 固定颜色阈值
+
+`chart.NewThreshold(100, 300)` 把有限数值分为三档：小于 100、从 100 到小于 300、300 及以上。延迟热图可用它表示服务目标。在不同筛选条件和时间窗口中复用同一个标度，每种颜色就始终代表同一个区间。`NewThreshold` 将传入的值复制到 `Threshold.Cutoffs`。调用方需保证阈值有限且严格递增。
+
+```go
+latency := chart.NewThreshold(100, 300) // 毫秒
+palette := []s.Color{s.RGB(0, 128, 0), s.RGB(255, 128, 0), s.RGB(255, 0, 0)}
+columns := chart.NewLinear(0, float64(len(samples)))
+chart.Plot(chart.Axes{}, func(area ui.Element) {
+	for i, v := range samples {
+		if bucket, ok := latency.Index(v); ok {
+			chart.Rect(columns.Span(float64(i), float64(i+1)), chart.Span{Lo: 0, Hi: 1}).
+				Style(s.Background(palette[bucket]))
+		}
+	}
+}).Style(s.Height(32))
+```
+
+NaN 或无穷大的样本在 `Index` 中没有对应档位，可以显示为缺失数据。用 `Len` 和 `Bounds(i)` 从同一套阈值生成图例。区间包含下限，排除上限，两端的负无穷和正无穷表示该端没有界限。在仪表盘中给区间添加文字标签，便于用户理解颜色的含义。
+
 ## 绘图区及其坐标轴
 
 `chart.Plot` 布置绘图区，`chart.Axes` 为哪一侧提供刻度，哪一侧就有坐标轴：`Left` 和 `Right` 沿高度排列，`Top` 和 `Bottom` 沿宽度排列。图表是一个三列三行的[网格](grid.md)，绘图区在中间的单元格，坐标轴在它周围，各自与标签一样宽（或一样高）：标签参与布局，因此坐标轴占用所需的空间，剩余空间归绘图区：给图表一个高度（或 `s.Height(s.Fill)` / `s.Grow(1)`），并设置 `Axes.Gap`，在标签与绘图区之间留出空间。`Axes.Label` 创建每个标签，并让它以对应的刻度为中心；默认是普通的单行文本。自定义的标签请用 `NoWrap` 保持在一行：

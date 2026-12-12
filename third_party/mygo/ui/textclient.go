@@ -76,12 +76,15 @@ func UTF16ByteOffset(s string, index int) int { return platform.UTF16ByteOffset(
 // tells the cursor to show there, 0 for the element's own;
 // Context.Modifiers tells the keys held. One with a method Command(name
 // string, run bool) bool takes the commands of the Edit menu while it has
-// the focus, as a TextClient's does.
+// the focus, as a TextClient's does. On systems with PRIMARY selection,
+// the selected range is shared automatically. Implement PrimarySelectionText()
+// string to supply multiple selections or return empty for private text.
 func (el Element) TextInputClient(client TextInputClient) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
 		e.n(id).flags |= flagTextInput | flagFocusable | flagClickable
 		e.x(id).widget = &clientEditor{e: e, id: id, gen: e.n(id).gen, c: client}
+		middlePaste = (*engine).pastePrimary
 		if _, ok := client.(commander); ok {
 			e.takeCommands()
 		}
@@ -115,6 +118,44 @@ func (a *clientEditor) client() TextInputClient {
 func (a *clientEditor) focused() bool {
 	e := a.e
 	return !e.closed && e.focused == a.id && e.n(a.id).gen == a.gen && e.n(a.id).flags&(flagRemoved|flagDisabled) == 0
+}
+
+func (a *clientEditor) canPastePrimary(at Point) bool {
+	e := a.e
+	if e.closed || e.n(a.id).gen != a.gen || e.n(a.id).flags&(flagRemoved|flagDisabled) != 0 {
+		return false
+	}
+	if o, ok := a.c.(TextInputOptions); ok && o.ReadOnly() {
+		return false
+	}
+	// Only where the client shows the text cursor, if it tells one: not
+	// over a code editor's gutter or scroll bars, a link or a check box.
+	switch a.pointerOver(at.X, at.Y) {
+	case 0, style.CursorText, style.CursorVerticalText:
+	default:
+		return false
+	}
+	_, ok := a.c.IndexForPoint(at)
+	return ok
+}
+
+func (a *clientEditor) pastePrimary(at Point, text string) {
+	e := a.e
+	if e.closed || e.n(a.id).gen != a.gen || e.n(a.id).flags&(flagRemoved|flagDisabled) != 0 {
+		return
+	}
+	if o, ok := a.c.(TextInputOptions); ok && o.ReadOnly() {
+		return
+	}
+	if _, marked := a.c.MarkedRange(); marked {
+		a.c.UnmarkText()
+	}
+	idx, ok := a.c.IndexForPoint(at)
+	if !ok {
+		return
+	}
+	r := TextInputRange{Start: idx, End: idx}
+	a.c.ReplaceText(&r, text)
 }
 
 // pointerOver asks the client for the cursor where the pointer is, if it

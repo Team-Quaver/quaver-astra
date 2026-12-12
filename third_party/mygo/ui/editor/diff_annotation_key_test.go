@@ -2,6 +2,7 @@ package editor
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -136,6 +137,89 @@ func TestDiffAnnotationKeySurvivesBufferReset(t *testing.T) {
 	tt.Type("Y")
 	if got := draft.Peek(); got != "XYabc" {
 		t.Fatalf("after resetting the buffers: draft %q, want %q", got, "XYabc")
+	}
+	if made != 1 {
+		t.Fatalf("RenderAnnotation ran %d times, want 1", made)
+	}
+}
+
+// linesChanging returns n lines "line i", line change given text instead
+// (none when -1).
+func linesChanging(n, change int, text string) string {
+	var b strings.Builder
+	for i := range n {
+		if i == change {
+			b.WriteString(text + "\n")
+			continue
+		}
+		fmt.Fprintf(&b, "line %d\n", i)
+	}
+	return b.String()
+}
+
+// Texts too large to compare on the main thread, reset in place: while
+// they are compared again, the last hunks, moved through the resets,
+// keep the folds, so a keyed annotation on a line that did not change
+// keeps its element and its input its caret (#3438).
+func TestDiffAnnotationKeySurvivesLargeBufferReset(t *testing.T) {
+	jobs := holdDiffs(t)
+	n := diffSyncLines/2 + 1000
+	old := linesChanging(n, -1, "")
+	nw := linesChanging(n, n/2, "changed")
+	draft := ui.NewSignal("")
+	made := 0
+	d := &DiffState{
+		Layout:      DiffUnified,
+		Old:         NewBuffer(old),
+		New:         NewBuffer(nw),
+		Annotations: []DiffAnnotation{{Side: DiffNew, Line: n / 2, Height: 40, Key: "comment-1"}},
+	}
+	d.RenderAnnotation = func(DiffAnnotation) {
+		made++
+		ui.TextInput(draft).AutoFocus().Label("Comment")
+	}
+	tt := newTester(func() {
+		DiffView(d).Style(fillStyle)
+	}, 500, 600)
+	if len(*jobs) != 1 {
+		t.Fatalf("%d comparisons started off the main thread, want 1", len(*jobs))
+	}
+	(*jobs)[0]()
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("Comment"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("abc")
+	tt.Key(0, ui.KeyHome)
+	tt.Type("X")
+
+	// The same old text, and a line far below the annotation changed too.
+	nextNew := strings.Replace(nw, fmt.Sprintf("line %d\n", n-10), "also changed\n", 1)
+	d.Old.Reset(old)
+	d.New.Reset(nextNew)
+	d.Refresh()
+	tt.Frame()
+	tt.Frame()
+	if len(*jobs) != 2 || !d.Comparing() {
+		t.Fatalf("%d comparisons started, comparing %v, want 2, true", len(*jobs), d.Comparing())
+	}
+	// Meanwhile the hunks are the last ones moved, which here are already
+	// the texts'.
+	want := syncHunks(old, nextNew, false)
+	if got := d.Hunks(); !slices.Equal(got, want) {
+		t.Errorf("hunks while compared %v, want %v", got, want)
+	}
+	tt.Type("Y")
+	(*jobs)[1]()
+	tt.Frame()
+	tt.Frame()
+	tt.Type("Z")
+	if got := d.Hunks(); d.Comparing() || !slices.Equal(got, want) {
+		t.Fatalf("after the comparison: comparing %v, hunks %v, want %v", d.Comparing(), got, want)
+	}
+	if got := draft.Peek(); got != "XYZabc" {
+		t.Fatalf("after resetting the buffers: draft %q, want %q", got, "XYZabc")
 	}
 	if made != 1 {
 		t.Fatalf("RenderAnnotation ran %d times, want 1", made)

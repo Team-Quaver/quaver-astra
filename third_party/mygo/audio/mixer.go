@@ -152,6 +152,12 @@ type voice struct {
 	gain, target, step [4]float32
 	rampLeft           int
 
+	// The last stereo sample this voice mixed, after its gain. A seek while
+	// playing crossfades from it to the new source position.
+	lastL, lastR         float32
+	seekTailL, seekTailR float32
+	seekRampLeft         int
+
 	// Where the voice was in its source as the output mixed its frames,
 	// oldest first, for Position to say where it is heard.
 	marks []mark
@@ -178,6 +184,8 @@ func (v *voice) reset(f int64) {
 	}
 	// What it mixed before is not where it is any more, even while heard.
 	v.marks = v.marks[:0]
+	v.lastL, v.lastR = 0, 0
+	v.seekRampLeft = 0
 }
 
 // ended reports whether the voice played to the end of its source.
@@ -379,6 +387,19 @@ func (v *voice) retarget(t [4]float32) {
 	v.rampLeft = rampFrames
 }
 
+// advanceGain moves the voice's gain by one sample toward its target.
+func (v *voice) advanceGain() {
+	if v.rampLeft > 0 {
+		for k := range v.gain {
+			v.gain[k] += v.step[k]
+		}
+		v.rampLeft--
+		if v.rampLeft == 0 {
+			v.gain = v.target
+		}
+	}
+}
+
 // mix adds the voice's next frames to out, which the output mixes from
 // its frame at, and reports whether it is still active: false once at its
 // end, or faded out.
@@ -404,31 +425,89 @@ func (v *voice) play(out []float32, master float64, rate int) (int, bool) {
 		v.bank.set(step)
 		reach = v.bank.reach
 	}
+	// The last sample mixed, which a seek fades out from, kept in
+	// locals while mixing and in the voice once it stops.
+	lastL, lastR := v.lastL, v.lastR
 	for i := 0; i < len(out); i += 2 {
 		n := int64(v.phase)
 		for v.head <= v.idx+n+int64(reach) {
 			if !v.next() {
+				v.lastL, v.lastR = lastL, lastR
 				// The stream is late: silence until it catches up.
+				if v.seekRampLeft > 0 || !v.playing && v.rampLeft > 0 {
+					// While a seek waits for the stream, the last sample
+					// fades out over what is left of its ramp, as it would
+					// under the new samples, which then crossfade in from
+					// where it is: a stream late by more than the ramp
+					// holds no level, its samples fading in with the gain.
+					if v.playing {
+						for j := i; j < len(out) && v.seekRampLeft > 0; j += 2 {
+							k := float32(v.seekRampLeft-1) / float32(v.seekRampLeft)
+							v.lastL, v.lastR = v.lastL*k, v.lastR*k
+							out[j] += v.lastL
+							out[j+1] += v.lastR
+							v.seekRampLeft--
+						}
+						if v.seekRampLeft == 0 {
+							v.lastL, v.lastR = 0, 0
+							v.fadeIn = true
+							v.retarget(v.target)
+						}
+						return len(out) / 2, true
+					}
+
+					// A paused voice still has to fade the held sample out.
+					heldL, heldR := v.lastL, v.lastR
+					for j := i; j < len(out); j += 2 {
+						if v.rampLeft == 0 {
+							return j / 2, false
+						}
+						v.advanceGain()
+						fade := float32(v.rampLeft) / rampFrames
+						v.lastL, v.lastR = heldL*fade, heldR*fade
+						out[j] += v.lastL
+						out[j+1] += v.lastR
+						if v.seekRampLeft > 0 {
+							v.seekRampLeft--
+						}
+					}
+					if v.rampLeft == 0 {
+						return len(out) / 2, false
+					}
+					return len(out) / 2, true
+				}
 				return i / 2, true
 			}
 		}
 		v.idx += n
 		v.phase -= float64(n)
 		if v.ended() {
+			v.lastL, v.lastR = lastL, lastR
 			v.atEnd = v.atEnd || v.playing
 			v.playing = false
+			if v.seekRampLeft > 0 {
+				// Finish the seek ramp to silence before removing the voice.
+				j := i
+				for ; j < len(out) && v.seekRampLeft > 0; j += 2 {
+					remaining := float32(v.seekRampLeft)
+					v.lastL *= (remaining - 1) / remaining
+					v.lastR *= (remaining - 1) / remaining
+					out[j] += v.lastL
+					out[j+1] += v.lastR
+					v.seekRampLeft--
+				}
+				if v.seekRampLeft > 0 {
+					return len(out) / 2, true
+				}
+				return j / 2, false
+			}
 			return i / 2, false
 		}
 		if v.rampLeft > 0 {
-			for k := range v.gain {
-				v.gain[k] += v.step[k]
-			}
-			v.rampLeft--
-			if v.rampLeft == 0 {
-				v.gain = v.target
-			}
+			v.advanceGain()
 		} else if !v.playing {
 			// Faded out.
+			v.lastL, v.lastR = lastL, lastR
 			return i / 2, false
 		}
 		var l, r float32
@@ -437,10 +516,20 @@ func (v *voice) play(out []float32, master float64, rate int) (int, bool) {
 		} else {
 			l, r = v.sample()
 		}
-		out[i] += l*v.gain[0] + r*v.gain[2]
-		out[i+1] += l*v.gain[1] + r*v.gain[3]
+		left := l*v.gain[0] + r*v.gain[2]
+		right := l*v.gain[1] + r*v.gain[3]
+		if v.seekRampLeft > 0 {
+			old := float32(v.seekRampLeft) / rampFrames
+			left = v.seekTailL*old + left*(1-old)
+			right = v.seekTailR*old + right*(1-old)
+			v.seekRampLeft--
+		}
+		lastL, lastR = left, right
+		out[i] += left
+		out[i+1] += right
 		v.phase += step
 	}
+	v.lastL, v.lastR = lastL, lastR
 	return len(out) / 2, true
 }
 
@@ -478,6 +567,7 @@ func mixLocked(out []float32, rate int) bool {
 				}
 			}
 			v.active = false
+			v.seekRampLeft = 0
 			if v.orphan {
 				v.close()
 			}

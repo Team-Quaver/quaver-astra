@@ -130,7 +130,12 @@ try {
 - `redirect: "manual"` returns the redirect response itself, with its
   status and `Location`, instead of an opaque response. `"error"` rejects
   on a redirect, and `"follow"`, the default, follows up to 20 redirects
-  and sets `res.redirected` and `res.url`.
+  and sets `res.redirected` and `res.url`. It refuses a redirect from
+  https to http, which would resend credentials and custom headers over
+  plaintext, and one to a URL that is not http(s), whatever the
+  client's `CheckRedirect` and `Allow` decide: the check runs before
+  and after them, so neither can rewrite a redirect into a downgrade.
+  `"manual"` still returns such a response itself, unfollowed.
 - URLs whose scheme is not http or https, such as the app's own pages in
   builds (`mygo://localhost`), `data:` and `blob:` URLs, go to the
   webview's `fetch`. Relative URLs resolve against the page's: during
@@ -165,7 +170,9 @@ mygo.Use(fetch.New(fetch.Options{
   headers, and decides whether pages may make it: a request it refuses
   rejects with an error. It sees each redirect followed too, after the
   client's `CheckRedirect`, so an allowed server can't redirect a page to
-  one it may not reach. A `"manual"` redirect returns its response
+  one it may not reach. It is not asked about a redirect from https to
+  http, or to a non-http(s) URL: those are refused outright, before and
+  after it is asked. A `"manual"` redirect returns its response
   without requesting where it points.
 
 Only the app's own pages may call the plugin, as with every bound method

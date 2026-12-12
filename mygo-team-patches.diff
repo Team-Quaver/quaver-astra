@@ -1,7 +1,7 @@
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/app.go ./app.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/app.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./app.go	2026-12-11 21:15:53.770556636 +0800
-@@ -145,6 +145,7 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/app.go ./app.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/app.go	2026-12-12 17:42:31.000000000 +0800
++++ ./app.go	2026-12-12 20:34:47.572401916 +0800
+@@ -146,6 +146,7 @@
  	b := backend()
  	if err := b.Init(appHandler{}, platform.AppOptions{
  		Name:             a.Name(),
@@ -9,9 +9,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/app.go ./app.go
  		ActivationPolicy: string(a.ActivationPolicy()),
  		DMABUFRenderer:   string(a.dmabuf),
  		Background:       devBackground,
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/internal/linux/app.go ./internal/linux/app.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/internal/linux/app.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./internal/linux/app.go	2026-12-11 21:18:55.658284569 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/app.go ./internal/linux/app.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/app.go	2026-12-12 17:42:31.000000000 +0800
++++ ./internal/linux/app.go	2026-12-12 20:34:47.390398369 +0800
 @@ -6,7 +6,6 @@
  	"errors"
  	"fmt"
@@ -91,10 +91,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/internal/linux/app.go
  func (b *Backend) Run() error {
  	b.running = true
  	gIdleAddFull(0, readyCallback, 0, 0)
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/internal/linux/system.go ./internal/linux/system.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/internal/linux/system.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./internal/linux/system.go	2026-12-11 21:15:53.775524694 +0800
-@@ -755,14 +755,18 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/system.go ./internal/linux/system.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/system.go	2026-12-12 17:42:31.000000000 +0800
++++ ./internal/linux/system.go	2026-12-12 20:34:47.587402209 +0800
+@@ -774,14 +774,18 @@
  }
  
  // desktopEntryID is the file name of the app's desktop entry: the one it
@@ -115,9 +115,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/internal/linux/system
  	exe, _ := os.Executable()
  	return filepath.Base(exe) + ".desktop"
  }
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/internal/linux/window.go ./internal/linux/window.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/internal/linux/window.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./internal/linux/window.go	2026-12-11 21:15:53.778627676 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/window.go ./internal/linux/window.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/window.go	2026-12-12 17:42:31.000000000 +0800
++++ ./internal/linux/window.go	2026-12-12 20:34:47.391398388 +0800
 @@ -1490,6 +1490,23 @@
  	return edge
  }
@@ -169,9 +169,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/internal/linux/window
  	}
  	w.pressed(event, sx, sy)
  	if edge := w.resizeEdge(px, py); edge >= 0 {
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/internal/platform/platform.go ./internal/platform/platform.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/internal/platform/platform.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./internal/platform/platform.go	2026-12-11 21:15:53.781169612 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/internal/platform/platform.go ./internal/platform/platform.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/internal/platform/platform.go	2026-12-12 17:42:31.000000000 +0800
++++ ./internal/platform/platform.go	2026-12-12 20:34:47.589402248 +0800
 @@ -246,6 +246,10 @@
  // AppOptions configures Backend.Init.
  type AppOptions struct {
@@ -183,9 +183,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/internal/platform/pla
  	// ActivationPolicy is "regular" (default), "accessory" or "prohibited".
  	// Only meaningful on macOS.
  	ActivationPolicy string
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/login.go ./login.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/login.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./login.go	2026-12-11 21:15:53.783819442 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/login.go ./login.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/login.go	2026-12-12 17:42:31.000000000 +0800
++++ ./login.go	2026-12-12 20:34:47.396398486 +0800
 @@ -58,6 +58,16 @@
  	return openedAtLogin || onMainValue(func() bool { return backend().App().OpenedAtLogin() })
  }
@@ -203,9 +203,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/login.go ./login.go
  // appID identifies the app to the system: its identifier, else its name.
  func appID() string {
  	if info, ok := packageInfo(); ok && info.Identifier != "" {
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/internal/frontend/frontend.go ./plugins/updater/internal/frontend/frontend.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/internal/frontend/frontend.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./plugins/updater/internal/frontend/frontend.go	2026-12-11 21:15:53.785922560 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/internal/frontend/frontend.go ./plugins/updater/internal/frontend/frontend.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/internal/frontend/frontend.go	2026-12-12 17:42:31.000000000 +0800
++++ ./plugins/updater/internal/frontend/frontend.go	2026-12-12 20:34:47.397398505 +0800
 @@ -34,6 +34,9 @@
  	Texts() Texts
  	// Icon returns the PNG image of the window, or nil.
@@ -216,9 +216,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/inter
  	// User reports whether the user asked for the check: the window shows
  	// in front.
  	User() bool
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/internal/markdown/markdown.go ./plugins/updater/internal/markdown/markdown.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/internal/markdown/markdown.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./plugins/updater/internal/markdown/markdown.go	2026-12-11 21:15:53.788014946 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/internal/markdown/markdown.go ./plugins/updater/internal/markdown/markdown.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/internal/markdown/markdown.go	2026-12-12 17:42:31.000000000 +0800
++++ ./plugins/updater/internal/markdown/markdown.go	2026-12-12 20:36:21.339448417 +0800
 @@ -49,6 +49,7 @@
  	Emphasis
  	Strong
@@ -227,7 +227,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/inter
  )
  
  // Inline is a run of text in a paragraph or heading.
-@@ -318,13 +319,15 @@
+@@ -326,13 +327,15 @@
  				start++
  			}
  			if text, href, n, ok := parseLink(s[start:]); ok {
@@ -240,14 +240,14 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/inter
 +						in.text(text)
 +					}
  				} else {
--					children = parseInline(text)
-+					in.link(href, parseInline(text))
+-					children = parseInline(text, depth+1)
++					in.link(href, parseInline(text, depth+1))
  				}
 -				in.link(href, children)
  				i = start + n
  				continue
  			}
-@@ -529,6 +532,8 @@
+@@ -540,6 +543,8 @@
  			b.WriteString(`<a href="` + html.EscapeString(in.URL) + `">`)
  			writeInlines(b, in.Children)
  			b.WriteString("</a>")
@@ -256,10 +256,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/inter
  		}
  	}
  }
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/internal/markdown/markdown_test.go ./plugins/updater/internal/markdown/markdown_test.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/internal/markdown/markdown_test.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./plugins/updater/internal/markdown/markdown_test.go	2026-12-11 21:15:53.790353295 +0800
-@@ -36,7 +36,7 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/internal/markdown/markdown_test.go ./plugins/updater/internal/markdown/markdown_test.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/internal/markdown/markdown_test.go	2026-12-12 17:42:31.000000000 +0800
++++ ./plugins/updater/internal/markdown/markdown_test.go	2026-12-12 20:34:47.599402443 +0800
+@@ -37,7 +37,7 @@
  		{"[**bold** link](https://example.com)", `<p><a href="https://example.com"><strong>bold</strong> link</a></p>`},
  		{"[bad](javascript:alert(1))", "<p>bad)</p>"},
  		{"[rel](/path)", "<p>rel</p>"},
@@ -268,9 +268,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/inter
  		{"<https://example.com> <b>hi</b>", `<p><a href="https://example.com">https://example.com</a> &lt;b&gt;hi&lt;/b&gt;</p>`},
  		{"See https://example.com/x_(y). Or (https://example.com).", `<p>See <a href="https://example.com/x_(y)">https://example.com/x_(y)</a>. Or (<a href="https://example.com">https://example.com</a>).</p>`},
  		{"<script>alert(1)</script>", "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>"},
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/nativewindow.go ./plugins/updater/nativewindow.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/nativewindow.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./plugins/updater/nativewindow.go	2026-12-11 21:15:53.792403600 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/nativewindow.go ./plugins/updater/nativewindow.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/nativewindow.go	2026-12-12 17:42:31.000000000 +0800
++++ ./plugins/updater/nativewindow.go	2026-12-12 20:34:47.397398505 +0800
 @@ -15,6 +15,8 @@
  	s     frontend.Session
  	texts frontend.Texts
@@ -298,9 +298,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/nativ
  			})
  		})
  	}
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/nativewindow_test.go ./plugins/updater/nativewindow_test.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/nativewindow_test.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./plugins/updater/nativewindow_test.go	2026-12-11 21:15:53.794319170 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/nativewindow_test.go ./plugins/updater/nativewindow_test.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/nativewindow_test.go	2026-12-12 17:42:31.000000000 +0800
++++ ./plugins/updater/nativewindow_test.go	2026-12-12 20:34:47.397398505 +0800
 @@ -51,6 +51,7 @@
  func (s *fakeSession) Done() <-chan struct{}               { return nil }
  func (s *fakeSession) Texts() frontend.Texts               { return s.texts }
@@ -309,9 +309,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/nativ
  func (s *fakeSession) User() bool                          { return true }
  func (s *fakeSession) Fit(width, height int)               { s.fits <- [2]int{width, height} }
  
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/notes.go ./plugins/updater/notes.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/notes.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./plugins/updater/notes.go	2026-12-11 21:15:53.796716841 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/notes.go ./plugins/updater/notes.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/notes.go	2026-12-12 17:42:31.000000000 +0800
++++ ./plugins/updater/notes.go	2026-12-12 20:34:47.397398505 +0800
 @@ -1,18 +1,21 @@
  package updater
  
@@ -429,9 +429,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/notes
  		}
  	}
  }
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/session.go ./plugins/updater/session.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/session.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./plugins/updater/session.go	2026-12-11 21:15:53.798778888 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/session.go ./plugins/updater/session.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/session.go	2026-12-12 17:42:31.000000000 +0800
++++ ./plugins/updater/session.go	2026-12-12 20:34:47.398398525 +0800
 @@ -168,6 +168,10 @@
  // Icon returns the icon of the window, or nil.
  func (s *session) Icon() []byte { return s.u.icon() }
@@ -443,9 +443,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/sessi
  // icon returns the PNG image of the update window: Options.Icon, else
  // icon.png among the app's resources, or nil.
  func (u *updater) icon() []byte {
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/updater.go ./plugins/updater/updater.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/updater.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./plugins/updater/updater.go	2026-12-11 21:19:24.640778824 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/updater.go ./plugins/updater/updater.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/updater.go	2026-12-12 17:42:31.000000000 +0800
++++ ./plugins/updater/updater.go	2026-12-12 20:34:47.398398525 +0800
 @@ -39,6 +39,7 @@
  	"os"
  	"path/filepath"
@@ -546,23 +546,26 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/plugins/updater/updat
  	if s.ctx.Err() != nil {
  		return // canceled
  	}
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/ui/engine.go ./ui/engine.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/ui/engine.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./ui/engine.go	2026-12-11 21:15:53.804167594 +0800
-@@ -52,7 +52,11 @@
- 	// then does not change; themes are the light and dark ones it follows
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/engine.go ./ui/engine.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/engine.go	2026-12-12 17:42:31.000000000 +0800
++++ ./ui/engine.go	2026-12-12 20:37:31.469597217 +0800
+@@ -53,9 +53,12 @@
  	// the appearance with, when the app set them (SetThemes).
  	themeSet bool
--	themes   [2]*Theme
-+	// systemDark is the system's appearance, as the window or a Tester
-+	// told it, even while the app set a theme of its own: an app that
-+	// paints both looks itself reads it to follow the desktop.
-+	systemDark bool
-+	themes     [2]*Theme
+ 	themes   [2]*Theme
+-	// systemDark is the system's dark appearance where the host cannot
+-	// say it itself, as a Tester's (SetDark records it), which
+-	// systemTheme and SetThemes follow as a window follows the desktop's.
++	// systemDark is the system's dark appearance, as the window or a
++	// Tester told it, even while the app set a theme of its own: an app
++	// that paints both looks itself reads it to follow the desktop
++	// (Context.SystemDark). Where the host cannot say it itself, as in a
++	// Tester, systemDarkSet records whether SetDark has, and systemTheme
++	// and SetThemes follow it as a window follows the desktop's.
+ 	systemDark    bool
+ 	systemDarkSet bool
  	// lit is the theme the app set or the appearance chose, which theme
- 	// is unless the window is not drawn active (inactive), when theme is
- 	// its copy in its InactiveAccent, dim.
-@@ -1375,6 +1379,10 @@
+@@ -1405,6 +1408,10 @@
  	handle(fn)
  }
  
@@ -573,10 +576,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/ui/engine.go ./ui/eng
  // Theme returns the window's theme. A binding, memo or effect reading it
  // runs again when the theme changes; a view's body reads it as it is now.
  func (c *Context) Theme() *Theme {
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/ui/layer.go ./ui/layer.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/ui/layer.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./ui/layer.go	2026-12-11 21:18:55.658284569 +0800
-@@ -752,6 +752,7 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/layer.go ./ui/layer.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/layer.go	2026-12-12 17:42:31.000000000 +0800
++++ ./ui/layer.go	2026-12-12 20:34:47.604402540 +0800
+@@ -757,6 +757,7 @@
  	if e.closed {
  		return func() {}
  	}
@@ -584,10 +587,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/ui/layer.go ./ui/laye
  	t := &timer{at: e.clock().Add(d), fn: fn}
  	e.timers = append(e.timers, t)
  	t.stop = e.host.wakeAt(t.at)
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/ui/node.go ./ui/node.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/ui/node.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./ui/node.go	2026-12-11 21:15:53.809544927 +0800
-@@ -675,7 +675,7 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/node.go ./ui/node.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/node.go	2026-12-12 17:42:31.000000000 +0800
++++ ./ui/node.go	2026-12-12 20:34:47.606402579 +0800
+@@ -681,7 +681,7 @@
  		e.barOver, e.barOverAxis = 0, 0
  	}
  	if e.barDrag.id == id {
@@ -596,9 +599,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/ui/node.go ./ui/node.
  	}
  	e.retired = append(e.retired, id)
  }
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/ui/scrollbar.go ./ui/scrollbar.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/ui/scrollbar.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./ui/scrollbar.go	2026-12-11 21:15:53.811786090 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/scrollbar.go ./ui/scrollbar.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/scrollbar.go	2026-12-12 17:42:31.000000000 +0800
++++ ./ui/scrollbar.go	2026-12-12 20:34:47.403398622 +0800
 @@ -462,6 +462,46 @@
  	start, from, travel, reach float32
  }
@@ -675,67 +678,92 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/ui/scrollbar.go ./ui/
  		e.mark(id, dirtyPaint)
  		if e.snap != nil {
  			// Let go, it rests at the nearest place.
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/ui/select.go ./ui/select.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/ui/select.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./ui/select.go	2026-12-11 21:15:53.813711750 +0800
-@@ -47,20 +47,30 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/select.go ./ui/select.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/select.go	2026-12-12 17:42:31.000000000 +0800
++++ ./ui/select.go	2026-12-12 20:37:02.130024800 +0800
+@@ -47,7 +47,7 @@
  // scroll when there are more than the window has room for, and give the
  // focus back to the select as they close.
  func Select[V ListValue[string]](selected *Signal[string], options V) Element {
+-	return selectNamed(selected, func() []string { return readList[string](options) }, nil)
++	return selectWith(cur(), SelectBase(selected), options, nil)
+ }
+ 
+ // SelectNamed is Select whose options show names of their own rather than
+@@ -65,15 +65,27 @@
+ //		return locales.Kilometers()
+ //	}).Label(locales.Unit())
+ func SelectNamed[V ListValue[string]](selected *Signal[string], options V, name func(value string) string) Element {
+-	return selectNamed(selected, func() []string { return readList[string](options) }, name)
++	return selectWith(cur(), SelectBase(selected), options, name)
+ }
+ 
+-// selectNamed makes a select of the options options gives, each shown as
+-// name says, or as it is where name is nil.
+-func selectNamed(selected *Signal[string], options func() []string, name func(string) string) Element {
 -	c := cur()
-+	return selectWith(cur(), SelectBase(selected), options)
-+}
-+
 +// SelectOpen is Select whose options show while open is true, a signal the
 +// caller owns, as SelectBaseOpen's: the app may keep it across the view being
 +// made anew, so a rebuild while the options are open does not close them and
 +// leave the press that was choosing an option with no node to land on.
 +func SelectOpen[V ListValue[string]](selected *Signal[string], open *Signal[bool], options V) Element {
-+	return selectWith(cur(), SelectBaseOpen(selected, open), options)
++	return selectWith(cur(), SelectBaseOpen(selected, open), options, nil)
 +}
 +
-+func selectWith[V ListValue[string]](c *Context, sel *SelectParts[string], options V) Element {
++// SelectOpenNamed is SelectNamed whose options show while open is true, a
++// signal the caller owns, as SelectOpen's.
++func SelectOpenNamed[V ListValue[string]](selected *Signal[string], open *Signal[bool], options V, name func(value string) string) Element {
++	return selectWith(cur(), SelectBaseOpen(selected, open), options, name)
++}
++
++// selectWith makes a select of the options options gives, read as the
++// options open, each shown as name says, or as it is where name is nil.
++func selectWith[V ListValue[string]](c *Context, sel *SelectParts[string], options V, name func(string) string) Element {
  	e := c.e
 -	sel := SelectBase(selected)
  	el := sel.Trigger.baseStyle(selectStyle())
  	id := el.id
+ 	shown := func(v string) string {
+@@ -83,7 +95,7 @@
+ 		return name(v)
+ 	}
  	Effect(func() {
--		v := selected.Get()
-+		v := sel.selected.Get()
+-		v := shown(selected.Get())
++		v := shown(sel.selected.Get())
  		if e.n(id).flags&flagRemoved == 0 {
  			e.x(id).value = v
  			e.mark(id, dirtyAccess)
- 		}
+@@ -91,15 +103,15 @@
  	})
  	el.Children(func() {
--		Text(selected).Style(style.SingleLine(true))
-+		Text(sel.selected).Style(style.SingleLine(true))
+ 		if name == nil {
+-			Text(selected).Style(style.SingleLine(true))
++			Text(sel.selected).Style(style.SingleLine(true))
+ 		} else {
+-			Text(func() string { return name(selected.Get()) }).Style(style.SingleLine(true))
++			Text(func() string { return name(sel.selected.Get()) }).Style(style.SingleLine(true))
+ 		}
  		dropArrow(c)
  	})
  	sel.Popup(func(panel Element) {
-@@ -68,7 +78,7 @@
- 		for _, o := range readList[string](options) {
- 			sel.Item(o).Label(o).baseStyle(optionStyle()).Children(func() {
+ 		panel.baseStyle(menuStyle(), style.MinWidth(e.n(id).w))
+-		for _, o := range options() {
++		for _, o := range readList[string](options) {
+ 			item := sel.Item(o)
+ 			if name == nil {
+ 				item.Label(o)
+@@ -108,7 +120,7 @@
+ 			}
+ 			item.baseStyle(optionStyle()).Children(func() {
  				Text(func() string {
 -					if selected.Get() == o {
 +					if sel.selected.Get() == o {
  						return "✓"
  					}
  					return ""
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/ui/tester_text.go ./ui/tester_text.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/ui/tester_text.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./ui/tester_text.go	2026-12-11 21:15:53.815869231 +0800
-@@ -154,6 +154,7 @@
- // (Context.SetThemes), unless the view set its own theme.
- func (t *Tester) SetDark(dark bool) {
- 	e := t.e
-+	e.systemDark = dark
- 	if !e.themeSet {
- 		light, darkT := lightTheme, darkTheme
- 		if e.themes[0] != nil {
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/ui/timerstats.go ./ui/timerstats.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/ui/timerstats.go	1970-01-01 08:00:00.000000000 +0800
-+++ ./ui/timerstats.go	2026-12-11 21:19:43.968108424 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/timerstats.go ./ui/timerstats.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/timerstats.go	1970-01-01 08:00:00.000000000 +0800
++++ ./ui/timerstats.go	2026-12-12 20:34:47.404398642 +0800
 @@ -0,0 +1,109 @@
 +package ui
 +
@@ -846,12 +874,12 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/ui/timerstats.go ./ui
 +	}
 +	return fn
 +}
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/ui/window.go ./ui/window.go
---- /tmp/mygo-up/mygo-1.0.0-beta.11/ui/window.go	2026-12-11 12:34:52.000000000 +0800
-+++ ./ui/window.go	2026-12-11 21:15:53.818338622 +0800
-@@ -181,10 +181,13 @@
- // the default themes, as the desktop's preferences have them
- // (WithPreferences), or the app's (SetThemes).
+diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/window.go ./ui/window.go
+--- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/window.go	2026-12-12 17:42:31.000000000 +0800
++++ ./ui/window.go	2026-12-12 20:36:39.506242912 +0800
+@@ -189,10 +189,14 @@
+ // (WithPreferences), or the app's (SetThemes). A window asks the system;
+ // elsewhere, as in a Tester, what SetDark recorded of it.
  func (e *engine) systemTheme() {
 +	h, ok := e.host.(*windowHost)
 +	if ok && h.conn.IsDark != nil {
@@ -860,16 +888,8 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.11/ui/window.go ./ui/win
  	if e.themeSet {
  		return
  	}
--	h, ok := e.host.(*windowHost)
- 	if !ok || h.conn.IsDark == nil {
+-	if h, ok := e.host.(*windowHost); ok && h.conn.IsDark != nil {
++	if ok && h.conn.IsDark != nil {
+ 		e.applySystemTheme(h.conn.IsDark())
  		return
  	}
-@@ -193,7 +196,7 @@
- 		light, dark = e.themes[0], e.themes[1]
- 	}
- 	t := light
--	if h.conn.IsDark() {
-+	if e.systemDark {
- 		t = dark
- 	}
- 	if e.themes[0] == nil {

@@ -10,6 +10,7 @@ import { unified } from "unified"
 import { visit } from "unist-util-visit"
 import type { Plugin } from "vite"
 
+import { pageFile, publishedSlugs } from "./src/lib/docs-pages.ts"
 import { omitRepositoryOnly, rewriteCliVersion, rewriteHref, slugOf, type LinkOptions } from "./src/lib/markdown-source.ts"
 import { site } from "./src/lib/site.ts"
 
@@ -24,10 +25,20 @@ export async function docsAssets(repoDir: string, version?: string): Promise<Map
   const assets = new Map<string, string>()
   const books = { docs: [] as string[], ui: [] as string[] }
   const full: string[] = [`# ${site.name} documentation`, site.description]
+  const english = path.join(repoDir, "docs")
   for (const tree of trees(repoDir)) {
     // A tree not translated yet, as in a checkout of the English docs alone.
     if (!(await fs.stat(tree.dir).catch(() => null))) continue
-    await markdownAssets(repoDir, tree.dir, tree.basePath, tree.index, assets, books, full, version)
+    // The pages the site publishes, as docs-pages.ts finds them: other
+    // Markdown of the docs stays on GitHub. A page not translated is in
+    // English, as on the site.
+    const dirs = tree.dir === english ? [english] : [tree.dir, english]
+    const pages = []
+    for (const slug of await publishedSlugs(dirs, path.join(repoDir, "website", "blog"))) {
+      const page = await pageFile(dirs, slug)
+      if (page) pages.push(page)
+    }
+    await markdownAssets(repoDir, pages, tree.basePath, tree.index, assets, books, full, version)
   }
   assets.set("/llms.txt", [
     `# ${site.name}`,
@@ -40,10 +51,10 @@ export async function docsAssets(repoDir: string, version?: string): Promise<Map
   return assets
 }
 
-/** The Markdown of every page of a tree; the English one's pages also make llms.txt and llms-full.txt. */
+/** The Markdown of the pages of a language, each a file of a tree of docs; the English pages also make llms.txt and llms-full.txt. */
 async function markdownAssets(
   repoDir: string,
-  docsDir: string,
+  pages: { dir: string; file: string }[],
   basePath: string,
   listed: boolean,
   assets: Map<string, string>,
@@ -52,16 +63,11 @@ async function markdownAssets(
   version?: string
 ) {
   const processor = unified().use(remarkParse).use(remarkGfm).use(remarkStringify, { fences: true })
-  const links: LinkOptions = { docsDir, repoDir, repoUrl: site.repo, basePath }
-  const files = (await fs.readdir(docsDir, { recursive: true }))
-    .filter((file) => file.endsWith(".md"))
-    .sort((a, b) => {
-      // Each book's introduction comes before its pages.
-      const key = (file: string) => file.replace(/(^|[\\/])README\.md$/, "$1")
-      return key(a).localeCompare(key(b), "en")
-    })
-  for (const file of files) {
-    const abs = path.join(docsDir, file)
+  // Each book's introduction comes before its pages.
+  const key = (file: string) => file.replace(/(^|[\\/])README\.md$/, "$1")
+  for (const { dir, file } of pages.sort((a, b) => key(a.file).localeCompare(key(b.file), "en"))) {
+    const links: LinkOptions = { docsDir: dir, repoDir, repoUrl: site.repo, basePath }
+    const abs = path.join(dir, file)
     const tree = processor.parse(rewriteCliVersion(await fs.readFile(abs, "utf8"), version)) as Root
     omitRepositoryOnly(tree)
     visit(tree, (node) => {

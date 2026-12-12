@@ -3,6 +3,7 @@ package ui
 import (
 	"image"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/style"
@@ -644,4 +645,90 @@ func TestOpacityGroupNestedAndSharedCanvas(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The layers of an element that leaves while it shows in them, as a page
+// fading out or one kept in a Cache, are transient: renderers free their
+// textures once frames stop showing them, not once they are collected.
+func TestLeavingElementLetsGoOfLayers(t *testing.T) {
+	red, white := style.RGB(255, 0, 0), style.RGB(255, 255, 255)
+	for _, kind := range []string{"group", "cache"} {
+		t.Run(kind, func(t *testing.T) {
+			open := NewSignal(true)
+			tt := NewTester(func() {
+				Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(white)).Children(func() {
+					Show(open.Get, func() {
+						b := Box().Style(style.Width(80), style.Height(40), style.Background(red)).Children(func() {
+							Box().Style(style.Width(20), style.Height(20), style.Background(white))
+						})
+						if kind == "group" {
+							b.Style(style.Opacity(0.5))
+						} else {
+							b.Cache()
+						}
+					})
+				})
+			}, 100, 100)
+			var layer *scene.Image
+			for _, op := range tt.scene().Ops {
+				if op.Kind == scene.OpImage && op.Image != nil && op.Image.Scene != nil {
+					layer = op.Image
+				}
+			}
+			if layer == nil {
+				t.Fatal("the element painted no layer")
+			}
+			if layer.Transient {
+				t.Fatal("the layer of an element showing is transient")
+			}
+			open.Set(false)
+			tt.Frame()
+			if !layer.Transient {
+				t.Error("the layer of an element that left is not transient")
+			}
+		})
+	}
+}
+
+// A page that fades out as it leaves keeps its layer while it fades, and
+// lets go of it once it has left.
+func TestExitFadeLetsGoOfLayerOnceItLeft(t *testing.T) {
+	red, white := style.RGB(255, 0, 0), style.RGB(255, 255, 255)
+	open := NewSignal(true)
+	linear := &Transition{Animation: Animation{Duration: 200 * time.Millisecond, Ease: Linear}}
+	tt := NewTester(func() {
+		Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(white)).Children(func() {
+			Show(open.Get, func() {
+				Box().Style(style.Width(80), style.Height(40), style.Background(red), Animate(linear), style.Exit(style.Opacity(0))).Children(func() {
+					Box().Style(style.Width(20), style.Height(20), style.Background(white))
+				})
+			})
+		})
+	}, 100, 100)
+	layer := func() *scene.Image {
+		for _, op := range tt.scene().Ops {
+			if op.Kind == scene.OpImage && op.Image != nil && op.Image.Scene != nil {
+				return op.Image
+			}
+		}
+		return nil
+	}
+	open.Set(false)
+	tt.Frame()
+	tt.Advance(100 * time.Millisecond)
+	l := layer()
+	if l == nil {
+		t.Fatal("the page fading out paints no layer")
+	}
+	if l.Transient {
+		t.Fatal("the layer of a page still fading out is transient")
+	}
+	tt.Advance(150 * time.Millisecond)
+	tt.Frame()
+	if layer() != nil {
+		t.Fatal("the page still paints its layer after its fade")
+	}
+	if !l.Transient {
+		t.Error("the layer of a page that faded out and left is not transient")
+	}
 }

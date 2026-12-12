@@ -235,7 +235,7 @@ func (ic inlineCode) build(st *inlineText) {
 		s, _ := styleAt(k.at)
 		s.End = k.at + 1
 		s.ObjectWidth, s.ObjectHeight, s.ObjectDescent = k.w, k.asc, k.desc
-		s.PaddingX, s.PaddingStart = 0, 0
+		s.PaddingX, s.PaddingStart, s.MarginLeft, s.MarginRight = 0, 0, 0, 0
 		runs = append(runs, s)
 		pos = k.at + 1
 	}

@@ -543,9 +543,19 @@ func TestShaderClipsDrawAsTheClipsTheyReplace(t *testing.T) {
 	// the CPU renderer: the sidebar, the toolbar and the pane in
 	// gputest.ContinuousCornerClipScene keep the curves of the corners
 	// they reach into, continuous corners cut by a pane keeping their
-	// shape (#1511), as gputest.CornerClipScene's circular ones do.
-	for name, s := range map[string]*scene.Scene{"continuous": gputest.ContinuousCornerClipScene(), "circular": gputest.CornerClipScene()} {
+	// shape (#1511), as gputest.CornerClipScene's circular ones do. The
+	// clips of gputest.NestedClipsScene, which leave the scissor rectangle
+	// nothing to cut, draw within the frame's (sharedScissor, #3404): of
+	// those scenes, the ops drawn so are compared (the badge reaching out
+	// of its cell, cut to whole pixels by the cell's, is not).
+	scenes := map[string]*scene.Scene{"continuous": gputest.ContinuousCornerClipScene(), "circular": gputest.CornerClipScene()}
+	shared := map[string]bool{}
+	for _, c := range gputest.NestedClipsCases() {
+		scenes[c.Name], shared[c.Name] = c.Scene, true
+	}
+	for name, s := range scenes {
 		t.Run(name, func(t *testing.T) {
+			frame := Scissor{Right: int32(s.Width), Bottom: int32(s.Height)}
 			b := Builder{NoCull: true}
 			b.contClips = true // as SplitCorners has it, without its nine-patches
 			defer b.Release()
@@ -571,6 +581,9 @@ func TestShaderClipsDrawAsTheClipsTheyReplace(t *testing.T) {
 						sc = bt.Scissor
 					}
 				}
+				if shared[name] && sc != frame {
+					continue
+				}
 				in := ins[0]
 				for _, o := range ins[1:] {
 					if o.Clip != in.Clip || o.ClipRadii != in.ClipRadii || o.Transform1[3] != 0 {
@@ -582,9 +595,9 @@ func TestShaderClipsDrawAsTheClipsTheyReplace(t *testing.T) {
 					radii[k] = abs32(radii[k])
 				}
 				pop := scene.Op{Kind: scene.OpPopClip}
-				nested := &scene.Scene{Width: s.Width, Height: s.Height}
+				nested := &scene.Scene{Width: s.Width, Height: s.Height, MaskAtlas: s.MaskAtlas, Text: s.Text, Glyphs: s.Glyphs}
 				nested.Ops = append(append(append(nested.Ops, clips...), op), slices.Repeat([]scene.Op{pop}, len(clips))...)
-				shader := &scene.Scene{Width: s.Width, Height: s.Height, Ops: []scene.Op{
+				shader := &scene.Scene{Width: s.Width, Height: s.Height, MaskAtlas: s.MaskAtlas, Text: s.Text, Glyphs: s.Glyphs, Ops: []scene.Op{
 					{Kind: scene.OpPushClip, Rect: scene.Rect{X: in.Clip[0], Y: in.Clip[1], W: in.Clip[2], H: in.Clip[3]}, Radii: radii, Continuous: cont},
 					{Kind: scene.OpPushClip, Rect: scene.Rect{X: float32(sc.Left), Y: float32(sc.Top), W: float32(sc.Right - sc.Left), H: float32(sc.Bottom - sc.Top)}},
 					op, pop, pop,
@@ -1007,9 +1020,9 @@ func TestJoinBatches(t *testing.T) {
 	s.Ops = append(s.Ops, scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: 0, Y: 50, W: 300, H: 200}, Color: scene.Color{G: 200, A: 200}},
 		scene.Op{Kind: scene.OpFill, Rect: box(10, 60), Color: red, Border: scene.Uniform(1), BorderColor: red},
 		scene.Op{Kind: scene.OpShadow, Rect: box(40, 60), Color: scene.Color{A: 60}, Blur: 4},
-		// A clip: another scissor rectangle.
-		scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 100, Y: 100, W: 50, H: 50}},
-		scene.Op{Kind: scene.OpFill, Rect: box(110, 110), Color: red},
+		// A clip reaching out of the frame: another scissor rectangle.
+		scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 380, Y: 100, W: 50, H: 50}},
+		scene.Op{Kind: scene.OpFill, Rect: box(385, 110), Color: red},
 		scene.Op{Kind: scene.OpPopClip},
 		// A transformed fill joins as the general class: every path.
 		scene.Op{Kind: scene.OpFill, Rect: box(200, 60), Color: red},
@@ -1492,5 +1505,55 @@ func TestMovedClipStaysInTheShader(t *testing.T) {
 	}
 	if in := b.Instances[0]; in.Transform1[3] != 0 || in.Clip != [4]float32{20, 57.5, 200, 100} {
 		t.Fatalf("clip %v, mask mode %v", in.Clip, in.Transform1[3])
+	}
+}
+
+// TestNestedClipsShareBatches checks that the clips of a card's cells, each
+// with a caption and a value in clips of their own, draw with the frame's
+// scissor rectangle, in a few batches rather than a batch or more each
+// (#3404): as they are, and scaled within the card's rounded clip, which
+// masks it. What reaches out of the clips around it (the badge), and the
+// content of the list, far larger than its clip, keep their clip's.
+func TestNestedClipsShareBatches(t *testing.T) {
+	for _, c := range gputest.NestedClipsCases() {
+		t.Run(c.Name, func(t *testing.T) {
+			// As OpenGL's renderer builds, with a shader for every class
+			// (Metal's and Direct3D's keep large fills of a class apart
+			// from glyphs, joinLast).
+			count := func(keep bool) (int, int) {
+				b := Builder{NoShareClips: keep}
+				defer b.Release()
+				b.Build(c.Scene, func(*scene.Image) uintptr { return 1 })
+				frame := 0
+				for _, bt := range b.Batches {
+					if bt.Scissor == (Scissor{Right: int32(c.Scene.Width), Bottom: int32(c.Scene.Height)}) {
+						frame++
+					}
+				}
+				return len(b.Batches), frame
+			}
+			kept, _ := count(true)
+			shared, frame := count(false)
+			t.Logf("%d batches, %d with their clips' scissor rectangles", shared, kept)
+			if shared*2 > kept || frame == 0 {
+				t.Errorf("%d batches (%d of the frame's), %d with their clips' scissor rectangles", shared, frame, kept)
+			}
+		})
+	}
+	// The badge and the list's content fill keep their clips'.
+	s := gputest.NestedClipsScene(1, false)
+	b := Builder{}
+	defer b.Release()
+	b.Build(s, func(*scene.Image) uintptr { return 1 })
+	frame := Scissor{Right: int32(s.Width), Bottom: int32(s.Height)}
+	for i, op := range s.Ops {
+		if op.Kind != scene.OpFill || (op.Rect.H != 4000 && op.Rect.H != 24) || b.OpStart[i] == b.OpStart[i+1] {
+			continue
+		}
+		for _, bt := range b.Batches {
+			if bt.Start <= int(b.OpStart[i]) && int(b.OpStart[i]) < bt.Start+bt.Count && bt.Scissor == frame {
+				t.Errorf("op %d (%v) drew within the frame's scissor rectangle", i, op.Rect)
+			}
+		}
 	}
 }

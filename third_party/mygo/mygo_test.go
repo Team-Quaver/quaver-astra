@@ -792,6 +792,46 @@ func TestUntrustedOriginsCannotCall(t *testing.T) {
 	}
 }
 
+// A call from a page at an origin the app did not trust is refused on
+// the spot, from its id and token alone: its arguments are never decoded,
+// which would otherwise expand many times over in the decoder before the
+// refusal, and no goroutine is started for it. A trusted page's call of
+// the same size is still decoded and answered.
+func TestCallFromUntrustedOriginAboveLimit(t *testing.T) {
+	bindForTest(t, "Trust", &testService{})
+	_, fw := readyWindow(t, WindowOptions{Page: PageOptions{TrustedOrigins: []string{"https://partner.example"}}})
+	onMain(func() { fw.H.NavigationCommitted("https://evil.example/") })
+	refused := func(id string) bool {
+		for _, s := range fw.Scripts() {
+			if strings.Contains(s, `"id":`+id+`,`) && strings.Contains(s, "not allowed to call Go methods") {
+				return true
+			}
+		}
+		return false
+	}
+	page(fw, `{"t":"call","id":30,"k":"tok","m":"Trust.Hello","a":["x"]}`)
+	onMain(func() {}) // behind the reply's flush in the loop queue
+	onMain(func() {})
+	if !refused("30") {
+		t.Error("a small call from an untrusted origin was not refused on the spot")
+	}
+	// Arguments that are not even JSON: decoding them would fail, so a
+	// refusal shows they were never read.
+	big := strings.Repeat("0,", 100000)
+	page(fw, fmt.Sprintf(`{"t":"call","id":40,"k":"tok","m":"Trust.Hello","a":[%s!]}`, big))
+	onMain(func() {})
+	onMain(func() {})
+	if !refused("40") {
+		t.Error("an oversized call from an untrusted origin was not refused from its id alone")
+	}
+	onMain(func() { fw.H.NavigationCommitted("https://partner.example/page") })
+	page(fw, fmt.Sprintf(`{"t":"call","id":50,"k":"tok","m":"Trust.Hello","a":[%s0]}`, big))
+	m := received(t, fw, func(m map[string]any) bool { return m["t"] == "reply" && m["id"] == float64(50) })
+	if strings.Contains(fmt.Sprint(m["e"]), "not allowed") {
+		t.Errorf("a trusted page's oversized call was refused: %v", m["e"])
+	}
+}
+
 func TestMessagesNeedTheSecret(t *testing.T) {
 	svc := &testService{}
 	bindForTest(t, "Secret", svc)

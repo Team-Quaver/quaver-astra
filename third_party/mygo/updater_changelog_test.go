@@ -13,13 +13,14 @@ import (
 func TestUpdaterChangelog(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/legacy" {
-			io.WriteString(w, `{"version":"1.10.0","url":"app.tar.gz","signature":"fixture","notes":"- Target","changelog":"https://example.com/changes"}`)
+			io.WriteString(w, `{"version":"1.10.0","url":"app.tar.gz","signature":"fixture","signature2":"fixture","notes":"- Target","changelog":"https://example.com/changes"}`)
 			return
 		}
 		io.WriteString(w, `{
 			"version":"1.10.0",
 			"url":"app.tar.gz",
 			"signature":"fixture",
+			"signature2":"fixture",
 			"notes":"- Target",
 			"changelog":[
 				{"version":"1.2.0","notes":"- Earlier"},

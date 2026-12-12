@@ -352,7 +352,8 @@ func (w *window) setUp(controller uintptr) {
 			l.commit()
 		}
 	} else {
-		comCall(controller, ctlPutIsVisible, 1)
+		w.pageShown = w.pageVisible()
+		comCall(controller, ctlPutIsVisible, boolArg(w.pageShown))
 		w.resizeWebView()
 	}
 	w.layoutControls() // above the webview's window
@@ -1265,18 +1266,20 @@ func (w *window) SetMemoryTarget(target platform.MemoryTarget) {
 }
 
 var (
-	errPageShows    = errors.New("mygo: the page shows: only the page of a hidden window, or a web view not shown, can be suspended")
+	errPageShows    = errors.New("mygo: the page shows: only the page of a hidden or minimized window, or a web view not shown, can be suspended")
 	errNotSuspended = errors.New("mygo: WebView2 did not suspend the page, which it keeps awake (as one playing sound)")
 )
 
 // Suspend calls ICoreWebView2_3's TrySuspend, which WebView2 refuses for a
-// web view whose controller is visible. A window shows its page with a
-// visible controller even while hidden, so the controller of a hidden
-// window, or of a web view in one, is made invisible first (parked) until
-// the window shows, Resume, or a failed suspension; WebView2 resumes the
-// page by itself as it is made visible again. A web view that its window's
-// content doesn't show has an invisible controller already. A runtime
-// older than ICoreWebView2_3 can't suspend.
+// web view whose controller is visible. A window made hidden shows its
+// page with a visible controller until it first shows (seen), so the
+// controller of a hidden window, or of a web view in one, is made
+// invisible first (parked) until the window shows, Resume, or a failed
+// suspension; WebView2 resumes the page by itself as it is made visible
+// again. A window hidden after it showed, or minimized, and a web view
+// that its window's content doesn't show, have an invisible controller
+// already (pageVisible). A runtime older than ICoreWebView2_3 can't
+// suspend.
 func (w *window) Suspend(cb func(error)) {
 	w.withWebViewOr(func() {
 		wv3 := queryInterface(w.webview, &iidICoreWebView2_3)
@@ -1358,18 +1361,44 @@ func (w *window) unpark() {
 	}
 }
 
-// putIsVisible puts the controller's IsVisible: a window's is visible but
-// while parked, and a web view's while shown in its host's content, the
-// host not hidden, and not parked.
+// seen tells that the window's pages can be seen: it is neither hidden
+// nor minimized. A window made hidden that never showed counts as seen,
+// so that its page draws before it first shows, ready to show at once
+// (OnReadyToShow), as Electron's paintWhenInitiallyHidden.
+func (w *window) seen() bool { return !w.hidden && w.state != sizeMinimized }
+
+// pageVisible is what putIsVisible tells WebView2 of the page: a window's
+// is visible while the window can be seen (seen), and a web view's while
+// shown in its host's content and the host can be seen, neither while
+// parked. Microsoft asks hosts to hide the page of a window hidden or
+// minimized, which WebView2 can't tell: the page then draws nothing and
+// goes hidden (document.visibilityState), as on macOS and Linux. It is
+// visible too while CapturePage waits, since WebView2 captures no page it
+// is told is hidden; the window, hidden or minimized, still shows nothing.
+func (w *window) pageVisible() bool {
+	if w.host != nil {
+		return w.shown && (w.capturing > 0 || !w.parked && w.host.seen())
+	}
+	return w.capturing > 0 || !w.parked && w.seen()
+}
+
+// putIsVisible puts the controller's IsVisible (pageVisible). A window's
+// page shown again takes the keyboard back if the window has it: its
+// WM_SETFOCUS may have come while the page was hidden, too early for
+// MoveFocus.
 func (w *window) putIsVisible() {
-	if w.controller == 0 {
+	if w.controller == 0 || w.closed {
 		return
 	}
-	visible := !w.parked
-	if w.host != nil {
-		visible = visible && w.shown && !w.host.hidden
-	}
+	visible := w.pageVisible()
 	comCall(w.controller, ctlPutIsVisible, boolArg(visible))
+	if w.host == nil {
+		was := w.pageShown
+		w.pageShown = visible
+		if visible && !was && w.seen() && w.IsFocused() {
+			w.focusWebView()
+		}
+	}
 }
 
 // CaptureState is always CaptureNone: WebView2 tells nothing of a page's
@@ -1433,11 +1462,18 @@ func (w *window) CapturePage(cb func([]byte, error)) {
 		w.nextCall++
 		id := w.nextCall
 		w.calls[id] = func(string, error) { cb(nil, errDestroyed) }
+		w.capturing++
+		w.putIsVisible()
+		captured := func() {
+			w.capturing--
+			w.putIsVisible()
+		}
 		hr := withHandler(func(hr, _ uintptr) {
 			if w.calls[id] == nil {
 				return // the window closed
 			}
 			delete(w.calls, id)
+			captured()
 			defer release(stream)
 			if failed(hr) {
 				cb(nil, hresultError("CapturePreview", hr))
@@ -1449,6 +1485,7 @@ func (w *window) CapturePage(cb func([]byte, error)) {
 		})
 		if failed(hr) {
 			delete(w.calls, id)
+			captured()
 			release(stream)
 			cb(nil, hresultError("CapturePreview", hr))
 		}

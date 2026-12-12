@@ -754,6 +754,12 @@ func TestClickSurface(handle uintptr, x, y float64) bool {
 	return clickSurface(handle, x, y, 1)
 }
 
+// TestMiddleClickSurface clicks (x, y), in DIPs, in a window showing
+// native UI with the middle mouse button, through XTEST.
+func TestMiddleClickSurface(handle uintptr, x, y float64) bool {
+	return clickSurface(handle, x, y, 2)
+}
+
 func clickSurface(handle uintptr, x, y float64, button uint32) bool {
 	w := windowByHandle(handle)
 	if w == nil || w.surface == nil {
@@ -1223,6 +1229,16 @@ func TestTitleButtonBoxes(handle uintptr) [][2]int {
 // reads only the targets that are MIME types. It is called off the main
 // thread, which answers; ok is false off X11.
 func TestX11Selection(target string) (targets []string, value []byte, ok bool) {
+	return testX11Selection("CLIPBOARD", target)
+}
+
+// TestX11Primary reads PRIMARY with a separate X11 connection.
+func TestX11Primary() (value []byte, ok bool) {
+	_, value, ok = testX11Selection("PRIMARY", "UTF8_STRING")
+	return value, ok
+}
+
+func testX11Selection(selection, target string) (targets []string, value []byte, ok bool) {
 	if !xlib.ok {
 		return nil, nil, false
 	}
@@ -1258,12 +1274,12 @@ func TestX11Selection(target string) (targets []string, value []byte, ok bool) {
 	defer closeDisplay(dpy)
 	win := createWindow(dpy, defaultRoot(dpy), 0, 0, 1, 1, 0, 0, 0)
 	defer destroyWindow(dpy, win)
-	clipboard, prop := internAtom(dpy, cs("CLIPBOARD"), false), internAtom(dpy, cs("MYGO_SELECTION"), false)
+	sel, prop := internAtom(dpy, cs(selection), false), internAtom(dpy, cs("MYGO_SELECTION"), false)
 	// get converts the selection to a target and returns the property's
 	// format and items, false where the owner refused.
 	get := func(t uint64) (format int32, data []byte, n uint64, ok bool) {
-		convert(dpy, clipboard, t, prop, win, 0) // CurrentTime
-		var event [24]uint64                     // XEvent
+		convert(dpy, sel, t, prop, win, 0) // CurrentTime
+		var event [24]uint64               // XEvent
 		for {
 			nextEvent(dpy, unsafe.Pointer(&event[0]))
 			if int32(event[0]) == 31 { // SelectionNotify

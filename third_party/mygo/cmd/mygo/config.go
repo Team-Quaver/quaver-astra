@@ -431,6 +431,26 @@ type Android struct {
 	// activity-alias of MyGoActivity under this name, and MyGoActivity
 	// itself has none, so the launcher shows one icon.
 	LauncherAlias string `json:"launcherAlias"`
+	// TVBanner puts the app on Android TV's launcher: the banner it shows
+	// there, a 320x180dp PNG or vector drawable (.xml). The manifest then
+	// declares LEANBACK_LAUNCHER, and leanback and a touchscreen as not
+	// required, so TVs install it from a store too; phones are unchanged.
+	TVBanner string `json:"tvBanner"`
+	// Gradle configures the Gradle Wrapper the build runs, which downloads
+	// Gradle itself on its first build.
+	Gradle AndroidGradle `json:"gradle"`
+}
+
+// AndroidGradle configures the Gradle Wrapper.
+type AndroidGradle struct {
+	// Mirror is the URL of a directory serving Gradle's distributions as
+	// https://services.gradle.org/distributions does, such as a regional
+	// mirror's or a repository manager's: the wrapper downloads the
+	// version MyGo builds with, gradle-<version>-bin.zip, from there.
+	Mirror string `json:"mirror"`
+	// NetworkTimeout is how long the wrapper waits on that download, in
+	// milliseconds (default 10000).
+	NetworkTimeout int `json:"networkTimeout"`
 }
 
 // AndroidAdaptiveIcon is an icon of two layers.
@@ -515,7 +535,7 @@ func (c *Config) setVersion(v string) error {
 		prefix = c.Updates.TagPrefix
 	}
 	v = strings.TrimPrefix(v, prefix)
-	if v == "" || strings.ContainsFunc(v, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) || r == '/' || r == '\\' }) {
+	if v == "" || versionBad(v) {
 		return fmt.Errorf("-version %q is not a version", v)
 	}
 	c.Version = v
@@ -525,6 +545,15 @@ func (c *Config) setVersion(v string) error {
 // minMacOS is the oldest macOS Go's programs run on: Go 1.27's linker marks
 // them for macOS 13 and later, which older systems refuse to launch.
 const minMacOS = "13.0"
+
+// versionBad reports whether v cannot be a version: it holds a path
+// separator, whitespace or a control character. Versions name files
+// (delta archives), so a separator in one is a traversal.
+func versionBad(v string) bool {
+	return strings.ContainsFunc(v, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || r == '/' || r == '\\'
+	})
+}
 
 func (c *Config) validate() error {
 	if v := c.MacOS.MinimumSystemVersion; v != "" && olderMacOS(v, minMacOS) {
@@ -719,6 +748,11 @@ func (c *Config) validateMobile() error {
 	if a := c.Android.LauncherAlias; a != "" && !packageRe.MatchString(a) {
 		return fmt.Errorf("android.launcherAlias: %q is not a fully qualified class name, as com.example.app.MainActivity", a)
 	}
+	if b := c.Android.TVBanner; b != "" {
+		if ext := strings.ToLower(filepath.Ext(b)); ext != ".png" && ext != ".xml" {
+			return fmt.Errorf("android.tvBanner: %q is not a PNG or a vector drawable (.xml)", b)
+		}
+	}
 	if c.Android.Splash != "" {
 		if _, err := parseHexColor(c.Android.Splash); err != nil {
 			return fmt.Errorf("android.splash: %w", err)
@@ -736,6 +770,15 @@ func (c *Config) validateMobile() error {
 		if androidABI(a) == "" {
 			return fmt.Errorf("android.abis: %q is not an ABI, as arm64, arm or amd64", a)
 		}
+	}
+	if m := c.Android.Gradle.Mirror; m != "" {
+		u, err := url.Parse(m)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http" && u.Scheme != "file") || strings.ContainsAny(m, "\r\n") {
+			return fmt.Errorf("android.gradle.mirror: %q is not an https, http or file URL", m)
+		}
+	}
+	if c.Android.Gradle.NetworkTimeout < 0 {
+		return fmt.Errorf("android.gradle.networkTimeout: %d is negative", c.Android.Gradle.NetworkTimeout)
 	}
 	return nil
 }

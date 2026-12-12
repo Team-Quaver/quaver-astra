@@ -596,12 +596,15 @@ func (el Element) menuTriggerWith(build func(m *Menu), drawn, button bool, open 
 	expands(el, t.open.Get)
 	// The pointer opens the menu as it goes down, and the item it is
 	// released on is chosen; a click, Enter and assistive technology's
-	// press toggle it.
+	// press toggle it. A finger taps it instead, as Android's views click
+	// as it lifts within the slop: one that goes on to swipe pans what
+	// scrolls around it and opens nothing.
 	el.OnClick(func() { t.toggle(true) })
 	x := e.x(id)
 	prev := x.onPointer
+	x.fingerPans = prev == nil || x.fingerPans
 	x.onPointer = func(ev PointerEvent) {
-		if ev.Kind == PointerPress && ev.Button == 0 && e.pressed == id {
+		if ev.Kind == PointerPress && ev.Button == 0 && e.pressed == id && !e.byFinger {
 			// The menu takes the press: no click follows its release.
 			e.pressed = 0
 			e.setState(id, statePressed, false)
@@ -683,7 +686,8 @@ func (t *menuTrigger) show(p Point, keys bool) {
 			}
 		}, nil)
 	})
-	if len(m.items) == 0 {
+	// m is nil when build held, reading an async value that has not landed.
+	if m == nil || len(m.items) == 0 {
 		follow.Dispose()
 		// Nothing to show: an Open the app set says so.
 		if t.open.Peek() {

@@ -555,6 +555,52 @@ func TestEngineVideoMutedHolds(t *testing.T) {
 	}
 }
 
+// endedEngine is a system's player at its end, whose picture after a seek
+// comes only on the fifth look for it, with no wake, as Media
+// Foundation's of a paused video may.
+type endedEngine struct {
+	fakeEngine
+	state media.State
+	looks int
+	gave  bool
+}
+
+func (e *endedEngine) State() (media.State, error) { return e.state, nil }
+func (e *endedEngine) Seek(time.Duration) {
+	e.state, e.looks = media.Ready, 0
+}
+func (e *endedEngine) Frame(time.Time) (media.Picture, bool, bool) {
+	pic := media.Picture{W: 4, H: 4}
+	if e.state == media.Ended || e.gave {
+		return pic, false, true
+	}
+	e.looks++
+	e.gave = e.looks == 5
+	return pic, e.gave, true
+}
+
+// TestEngineVideoPlayAgainPaused checks that Play, on a system's video
+// at its end, then Pause at once, shows the picture at its start: the
+// player looks for it as after a Seek, though no wake comes for it.
+func TestEngineVideoPlayAgainPaused(t *testing.T) {
+	e := &endedEngine{state: media.Ended}
+	p := NewEngineVideoPlayer(e)
+	t.Cleanup(p.Close)
+	tt, _, _ := videoTester(p, NewSignal(true))
+	tt.Frame()
+	if !p.Ended() {
+		t.Fatal("the engine at its end, the video has not ended")
+	}
+	p.Play()
+	p.Pause()
+	for i := 0; i < 30 && !e.gave; i++ {
+		tt.Frame()
+	}
+	if !e.gave {
+		t.Fatalf("played again and paused, the player looked for the picture at the start %d times in 30 frames, and stopped", e.looks)
+	}
+}
+
 // recorderDecoder decodes the frames of a view a Recorder makes, which
 // uses the signals' graph as plugins/render's compositions do: a frame
 // for each color, a tenth of a second each.

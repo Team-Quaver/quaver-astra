@@ -136,6 +136,8 @@ func (c textClient) inputState() platform.TextInputState {
 // composes in it, and when it refuses, as a terminal the dead key of a
 // key it sent as Alt, Compose is not called and the input method gives
 // the composition up (macOS) rather than compose the next key with it.
+// A method PrimarySelectionText() string supplies the selected text for the
+// system PRIMARY selection, where available.
 func (el Element) TextClient(tc TextClient) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e

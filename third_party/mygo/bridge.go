@@ -330,9 +330,11 @@ func (w *Window) handleMessage(msg string) {
 	// Calls are decoded and executed off the main thread. The page context
 	// is captured here so a navigation cannot slip in between.
 	if len(msg) > 12 && msg[:12] == `{"t":"call",` {
-		if w.untrusted {
-			// Rejected right away, without a goroutine per message.
-			handleCall(w, nil, msg, false)
+		if !w.trusted {
+			// Refused right away, without a goroutine per message, and
+			// without decoding its arguments, which could expand many
+			// times over in the decoder.
+			refuseCall(w, msg)
 			return
 		}
 		go handleCall(w, w.pageContext(), msg, w.trusted)
@@ -344,6 +346,9 @@ func (w *Window) handleMessage(msg string) {
 	// one written otherwise falls through and is dropped, which only the
 	// page's own bridge could do, and it never does.
 	if len(msg) > 16 && msg[:16] == `{"t":"src-push",` {
+		if !w.trusted {
+			return // a page that may not call holds no sources either
+		}
 		if hooks := sourceHooksPtr.Load(); hooks != nil {
 			var m struct {
 				C int64    `json:"c"`
@@ -438,6 +443,9 @@ func (w *Window) handleMessage(msg string) {
 	case "chan-close":
 		w.pageClosedChannel(m.C, m.K)
 	case "src-end":
+		if !w.trusted {
+			return // a page that may not call holds no sources either
+		}
 		if hooks := sourceHooksPtr.Load(); hooks != nil {
 			hooks.message(w, m.C, m.K, nil, true)
 		}

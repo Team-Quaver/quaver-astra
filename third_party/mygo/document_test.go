@@ -621,6 +621,40 @@ func TestDocumentReplaceAsks(t *testing.T) {
 	}
 }
 
+// TestDocumentRenameCase renames a document to its own name in other
+// case, which a disk that ignores case finds there already; a name
+// another file has is still refused.
+func TestDocumentRenameCase(t *testing.T) {
+	ds := testDocs(t, DocumentsOptions[string]{Autosave: AutosaveOff})
+	path := writeTemp(t, "note.txt", "x")
+	other := filepath.Join(filepath.Dir(path), "other.txt")
+	if err := os.WriteFile(other, []byte("y"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := ds.Open(path)
+	if err := d.Rename("note.txt"); err != nil || d.Path() != path {
+		t.Fatalf("rename to itself: %v, %s", err, d.Path())
+	}
+	if err := d.Rename("other.txt"); err == nil {
+		t.Fatal("renamed over another file")
+	}
+	if err := d.Rename("Note.txt"); err != nil {
+		t.Fatal(err)
+	}
+	renamed := filepath.Join(filepath.Dir(path), "Note.txt")
+	if d.Path() != renamed || readString(t, renamed) != "x" {
+		t.Fatalf("renamed to %s", d.Path())
+	}
+	entries, _ := os.ReadDir(filepath.Dir(path))
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if !slices.Contains(names, "Note.txt") || slices.Contains(names, "note.txt") {
+		t.Fatalf("folder holds %v", names)
+	}
+}
+
 // TestDocumentRenameToItself gives the dialog the document's own name
 // without its extension, which replaces nothing.
 func TestDocumentRenameToItself(t *testing.T) {

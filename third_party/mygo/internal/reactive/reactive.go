@@ -415,6 +415,9 @@ func end(obs *node, s saved, ok bool) {
 		// Writes made while it ran, as an effect made at mount writes.
 		flush()
 	}
+	if DisposedMemoDiagnostics && (gone.memos != nil || gone.revived != nil) {
+		settleGone()
+	}
 }
 
 // enqueue puts n in the queue at its depth.
@@ -523,6 +526,9 @@ func refresh(m *node) {
 		}
 	}
 	old := m.version
+	if DisposedMemoDiagnostics && DisposedDepended != nil {
+		defer DeferDisposedReports()()
+	}
 	if m.self.compute() {
 		m.version++
 	}
@@ -565,6 +571,9 @@ func Batch(fn func()) {
 		if rt.batch == 0 && rt.computing == 0 {
 			flush()
 		}
+		if DisposedMemoDiagnostics && (gone.memos != nil || gone.revived != nil) {
+			settleGone()
+		}
 	}()
 	fn()
 }
@@ -581,6 +590,9 @@ func Handle(fn func()) {
 		rt.batch--
 		if rt.batch == 0 && rt.computing == 0 {
 			flush()
+		}
+		if DisposedMemoDiagnostics && (gone.memos != nil || gone.revived != nil) {
+			settleGone()
 		}
 	}()
 	fn()
@@ -609,7 +621,12 @@ func flush() {
 	}
 	rt.flushing = true
 	rt.flushes++
-	defer func() { rt.flushing = false }()
+	defer func() {
+		rt.flushing = false
+		if DisposedMemoDiagnostics && (gone.memos != nil || gone.revived != nil) {
+			settleGone()
+		}
+	}()
 	for {
 		drain()
 		if len(rt.after) == 0 {

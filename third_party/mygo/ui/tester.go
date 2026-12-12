@@ -28,8 +28,9 @@ type Tester struct {
 	now  time.Time
 	from int
 	// writesFrom is the first of ownedWrites that are this Tester's,
-	// staticFrom of staticEffects, and storeFrom of storeWrites.
-	writesFrom, staticFrom, storeFrom int
+	// staticFrom of staticEffects, storeFrom of storeWrites, and
+	// disposedFrom of disposedMemos.
+	writesFrom, staticFrom, storeFrom, disposedFrom int
 	// held are the modifier keys held for the pointer's events
 	// (HoldModifiers).
 	held Modifiers
@@ -43,6 +44,8 @@ type Tester struct {
 
 // testHost is a Tester's window.
 type testHost struct {
+	// remakes counts what the view's Dynamics make anew (Remakes).
+	remakes *remakeLog
 	// text is the window's text system, set before it starts, or one of
 	// the Testers' (useTesterText).
 	text   *text.System
@@ -212,6 +215,10 @@ func watchGraph() {
 	reactive.UntrackedRead = reportUntracked
 	reactive.WriteInOwnedScope = reportOwnedWrite
 	reactive.StoreWrittenOutside = reportStoreWrite
+	if reactive.DisposedMemoDiagnostics {
+		reactive.DisposedRead = reportDisposedRead
+		reactive.DisposedDepended = reportDisposedDepended
+	}
 	reportStatic = reportStaticEffect
 }
 
@@ -248,7 +255,15 @@ func newTester(setup func(h *testHost), view func(), width, height float32, o Te
 		e.enableTouch()
 	}
 	e.setSize(width, height, e.scale)
+	if inspectorBuilt {
+		h.remakes = newRemakeLog(e)
+		h.remakes.record = true
+	}
 	t := &Tester{e: e, h: h, now: time.Unix(1_000_000, 0), from: len(untrackedReads), writesFrom: len(ownedWrites), staticFrom: len(staticEffects), storeFrom: len(storeWrites)}
+	if reactive.DisposedMemoDiagnostics {
+		t.disposedFrom = len(disposedMemos)
+		disposedFrom = t.disposedFrom
+	}
 	if !o.Now.IsZero() {
 		t.now = o.Now
 	}
@@ -257,6 +272,7 @@ func newTester(setup func(h *testHost), view func(), width, height float32, o Te
 		e.setPreferences(o.Preferences)
 	}
 	if o.Dark {
+		e.systemDark, e.systemDarkSet = true, true
 		e.setTheme(darkTheme)
 	}
 	if o.ReduceMotion {
@@ -352,6 +368,34 @@ func (t *Tester) StoreWrites() []string { return storeWrites[t.storeFrom:] }
 // early on a plain Go value before reading any signal does
 // (if !dragging { return }; x := pos.Get()).
 func (t *Tester) StaticEffects() []string { return staticEffects[t.staticFrom:] }
+
+// Remakes returns what the Dynamics and DynamicOns of the view made since
+// the Tester was made, in order: one Remake for each that ran, each frame
+// that laid out what it made, with where it was called, why it ran, and
+// the nodes made (with a list's rows, mounted as the frame lays out),
+// those of what showed that went at once and those that play their Exit.
+// A remake throws away what showed, its state and sizes with it; one
+// that happens where nothing changed, as for a key equal by identity
+// alone (RemakeSameKey), is what a test budgets:
+//
+//	n := len(tt.Remakes())
+//	settle()
+//	tt.Frame()
+//	for _, r := range tt.Remakes()[n:] {
+//		if r.Remade() {
+//			t.Errorf("%s made %d nodes anew (%s)", r.At, r.Made, r.Cause)
+//		}
+//	}
+//
+// Builds without the inspector (mygo_noinspector) count none: it returns
+// nil.
+func (t *Tester) Remakes() []Remake {
+	l := t.h.remakes
+	if l == nil {
+		return nil
+	}
+	return l.runs[:len(l.runs):len(l.runs)]
+}
 
 // Frame runs what was posted, moves the clock on by 16 ms, runs the
 // timers due by then, and lays out and paints a frame. Every step of a

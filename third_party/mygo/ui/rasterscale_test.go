@@ -546,3 +546,129 @@ func TestScaledTextGrowsWithScale(t *testing.T) {
 		t.Errorf("at %.3f, the stem is %.2f px while scaling and %.2f at rest: want %.2f, as %.2f at 1.02", scale, moving, resting, want, first)
 	}
 }
+
+// Android's elastic overscroll stretch is transient: stretching the glyphs
+// already in the atlas on the GPU avoids re-rasterizing every visible glyph
+// at a scaled bucket when a fling hits the end of a scroll view.
+func TestOverscrollStretchKeepsGlyphScale(t *testing.T) {
+	withOverscroll(t, overscrollStretch)
+	var sv Element
+	tt := NewTester(func() {
+		// Transparent root avoids ClearType/LCD subpixel glyphs on Windows
+		// switching from ColorAtlas to MaskAtlas when the stretch transform
+		// starts (overscrollStretch only runs on Android, where text uses
+		// grayscale masks).
+		cur().Root().Style(style.Background(style.Transparent))
+		sv = ScrollView().Style(style.Width(240), style.Height(300)).Children(func() {
+			Column().Children(func() {
+				for i := range 20 {
+					Textf("Row item %d with sample text", i).Style(style.Height(32), style.FontSize(16))
+				}
+			})
+		})
+	}, 240, 300)
+	defer tt.Close()
+	tt.Frame()
+	maskBefore := tt.e.text.MaskAtlas.Version()
+	colorBefore := tt.e.text.ColorAtlas.Version()
+
+	// Pull past the top edge to trigger overscrollStretch.
+	tt.FingerDown(Point{120, 50})
+	tt.Advance(time.Millisecond)
+	tt.FingerMove(Point{120, 60})
+	tt.Advance(16 * time.Millisecond)
+	tt.FingerMove(Point{120, 180})
+	tt.Frame()
+
+	o := tt.e.touch.(*fingers).overOf(sv.id)
+	if o == nil || o.over[1] >= 0 {
+		t.Fatalf("expected overscroll stretch, got %+v", o)
+	}
+	if ops := glyphOps(tt.scene()); len(ops) == 0 || !ops[0].Transform.Set {
+		t.Fatalf("expected stretched glyph transform, got %+v", ops)
+	}
+	if got := tt.e.text.MaskAtlas.Version(); got != maskBefore {
+		t.Errorf("MaskAtlas version advanced from %d to %d during overscroll stretch (glyphs re-rasterized)", maskBefore, got)
+	}
+	if got := tt.e.text.ColorAtlas.Version(); got != colorBefore {
+		t.Errorf("ColorAtlas version advanced from %d to %d during overscroll stretch", colorBefore, got)
+	}
+}
+
+// A zoom inside content stretched past its end keeps its own raster
+// scale: only the stretch is left to the GPU.
+func TestOverscrollStretchKeepsZoomScale(t *testing.T) {
+	withOverscroll(t, overscrollStretch)
+	var sv Element
+	tt := NewTester(func() {
+		// Transparent root avoids ClearType/LCD subpixel glyphs on Windows
+		// switching from ColorAtlas to MaskAtlas when the stretch transform
+		// starts.
+		cur().Root().Style(style.Background(style.Transparent))
+		sv = ScrollView().Style(style.Width(240), style.Height(300)).Children(func() {
+			Column().Children(func() {
+				Box().Style(style.Width(100), style.Height(40), style.Scale(2), style.Origin(0, 0)).Children(func() {
+					Text("Zoomed").Style(style.FontSize(16))
+				})
+				for i := range 20 {
+					Textf("Row item %d", i).Style(style.Height(32), style.FontSize(16))
+				}
+			})
+		})
+	}, 240, 300)
+	defer tt.Close()
+	tt.Frame()
+	mask := tt.e.text.MaskAtlas.Version()
+
+	tt.FingerDown(Point{120, 150})
+	tt.Advance(time.Millisecond)
+	tt.FingerMove(Point{120, 160})
+	tt.Advance(16 * time.Millisecond)
+	tt.FingerMove(Point{120, 280})
+	tt.Frame()
+	if o := tt.e.touch.(*fingers).overOf(sv.id); o == nil || o.over[1] >= 0 {
+		t.Fatalf("expected overscroll stretch, got %+v", o)
+	}
+	if got := tt.e.text.MaskAtlas.Version(); got != mask {
+		t.Errorf("MaskAtlas version advanced from %d to %d: the zoomed text rasterized again under the stretch", mask, got)
+	}
+	ops := glyphOps(tt.scene())
+	if len(ops) == 0 {
+		t.Fatal("no glyphs")
+	}
+	// The zoomed text's glyphs, rasterized at twice the scale, are drawn
+	// half as large under the stretched zoom: about 1 across.
+	if a := ops[0].Transform.A; abs32(a-1) > 0.05 {
+		t.Errorf("the zoomed text's glyphs are scaled by %.3f across under the stretch, want about 1 (rasterized at 2x)", a)
+	}
+}
+
+func BenchmarkOverscrollStretchText(b *testing.B) {
+	prev := overscrollKind
+	overscrollKind = overscrollStretch
+	b.Cleanup(func() { overscrollKind = prev })
+	tt := NewTester(func() {
+		ScrollView().Style(style.Width(360), style.Height(640)).Children(func() {
+			Column().Children(func() {
+				for i := range 30 {
+					Textf("Row item #%02d — sample list entry text", i).Style(style.Height(28), style.FontSize(15))
+				}
+			})
+		})
+	}, 360, 640)
+	defer tt.Close()
+	tt.Frame()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		tt.FingerDown(Point{180, 100})
+		tt.Advance(time.Millisecond)
+		tt.FingerMove(Point{180, 110})
+		tt.Advance(16 * time.Millisecond)
+		tt.FingerMove(Point{180, 160 + float32(i%40)})
+		tt.Frame()
+		tt.FingerUp(Point{180, 160 + float32(i%40)})
+		tt.Advance(500 * time.Millisecond)
+		tt.Frame()
+	}
+}

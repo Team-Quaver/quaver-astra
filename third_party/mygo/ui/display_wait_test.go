@@ -283,3 +283,130 @@ func TestFramesInMemoryWaitForTheRefresh(t *testing.T) {
 		t.Fatalf("paced by the display: %d frames, waiting %v", ps.pixels, waiting())
 	}
 }
+
+// TestIdleFrameLoopWaitsForTheRefresh checks that, on a surface whose
+// frames come as soon as asked for (Windows'), a frame loop whose frames
+// change nothing, and so present nothing, still runs once a refresh,
+// drawn in memory: the next frame waits for the display's refresh as one
+// following a frame presented does (#3359).
+func TestIdleFrameLoopWaitsForTheRefresh(t *testing.T) {
+	s := &refreshSurface{refresh: make(chan struct{})}
+	t.Cleanup(func() { close(s.refresh) })
+	ticks := 0
+	h, frame, _ := pacedHost(t, s, func() {
+		Text("Hello")
+		OnFrame(func(Frame) bool { ticks++; return true })
+	})
+	s.h = h
+	posted := make(chan func(), 8)
+	h.conn.Post = func(fn func()) { posted <- fn }
+	runPosted := func() { t.Helper(); wait.For(t, "a function posted to the main thread", posted)() }
+	// WM_PAINT follows InvalidateRect as soon as the queue is empty.
+	paint := func() bool {
+		asked := s.asked
+		h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame, Paced: true})
+		return s.asked > asked
+	}
+	frame() // the first frame presents, and the next waits for the refresh
+	paint()
+	s.refresh <- struct{}{}
+	runPosted() // the refresh came
+	runPosted() // the frame waiting draws: the loop runs, nothing changed
+	before := ticks
+	for n := 0; n < 1000 && paint(); n++ { // no refresh comes from here on
+	}
+	if ticks-before > 1 {
+		t.Fatalf("%d frames of the loop ran before the display's next refresh", ticks-before)
+	}
+	// The refresh comes: the frame waiting runs the loop, which changes
+	// nothing again, and the one after waits for the next refresh.
+	s.refresh <- struct{}{}
+	runPosted()
+	runPosted()
+	before = ticks
+	for n := 0; n < 1000 && paint(); n++ {
+	}
+	if ticks-before > 1 {
+		t.Fatalf("after a refresh: %d frames of the loop ran before the next", ticks-before)
+	}
+}
+
+// skippingGPU is a GPU renderer that, as Direct3D's, paces the frames
+// following each other only as it presents one, or as a frame it was not
+// given tells it (SkipFrame): the next frame then waits until wake.
+type skippingGPU struct {
+	waitingGPU
+	skips int
+}
+
+func (g *skippingGPU) Render(s *scene.Scene) error {
+	g.ready = false
+	return g.waitingGPU.Render(s)
+}
+
+func (g *skippingGPU) SkipFrame() {
+	g.skips++
+	g.ready = false
+}
+
+// TestIdleFrameLoopWaitsForTheGPU checks that a frame loop whose frames
+// change nothing has the GPU renderer pace them, as it paces frames it
+// presents (#3359).
+func TestIdleFrameLoopWaitsForTheGPU(t *testing.T) {
+	var g *skippingGPU
+	newGPU = func(platform.SurfaceNative) (gpuRenderer, error) {
+		g = &skippingGPU{}
+		return g, nil
+	}
+	t.Cleanup(func() { newGPU = newGPURenderer })
+	s := &pacedSurface{}
+	ticks := 0
+	h, frame, _ := pacedHost(t, s, func() {
+		Text("Hello")
+		OnFrame(func(Frame) bool { ticks++; return true })
+	})
+	t.Setenv("MYGO_GPU", "")
+	s.h = h
+	var posted []func()
+	h.conn.Post = func(fn func()) { posted = append(posted, fn) }
+	paint := func() bool {
+		asked := s.asked
+		h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame, Paced: true})
+		return s.asked > asked
+	}
+	frame()
+	if g == nil || g.frames != 1 {
+		t.Fatal("the first frame did not render on the GPU")
+	}
+	// The display refreshes: the renderer wakes the frame waiting, in
+	// which the loop changes nothing.
+	refresh := func() {
+		t.Helper()
+		if g.wake == nil {
+			t.Fatal("no frame waits for the renderer")
+		}
+		g.ready = true
+		g.wake()
+		g.wake = nil
+		for len(posted) > 0 {
+			fn := posted[0]
+			posted = posted[1:]
+			fn()
+		}
+	}
+	paint()
+	refresh()
+	before := ticks
+	for n := 0; n < 1000 && paint(); n++ {
+	}
+	if ticks-before > 1 || g.frames != 1 || g.skips == 0 {
+		t.Fatalf("%d frames of the loop ran before the display's next refresh, %d rendered, %d skipped", ticks-before, g.frames, g.skips)
+	}
+	refresh()
+	before = ticks
+	for n := 0; n < 1000 && paint(); n++ {
+	}
+	if ticks-before > 1 {
+		t.Fatalf("after a refresh: %d frames of the loop ran before the next", ticks-before)
+	}
+}

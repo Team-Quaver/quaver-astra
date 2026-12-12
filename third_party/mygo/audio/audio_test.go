@@ -297,6 +297,217 @@ func TestSeek(t *testing.T) {
 	}
 }
 
+// Seeking while playing ramps the discontinuity instead of stepping from the
+// old signal to the new one in one sample.
+func TestSeekRampsDiscontinuity(t *testing.T) {
+	setup(t)
+	samples := make([]float32, 2*sampleRate)
+	for i := range samples {
+		if i >= sampleRate {
+			samples[i] = -0.8
+		} else {
+			samples[i] = 0.8
+		}
+	}
+	p := NewSound(sampleRate, 1, samples).Play()
+	before := render(1000)
+	p.Seek(time.Second)
+	out := render(rampFrames + 20)
+	wantJump := 2 / float64(rampFrames)
+	if jump := math.Abs(float64(out[0] - before[len(before)-channels])); jump > wantJump+1e-4 {
+		t.Fatalf("seek boundary jump = %v, want <= %v", jump, wantJump)
+	}
+	for i := 1; i < len(out)/channels; i++ {
+		jump := math.Abs(float64(out[i*channels] - out[(i-1)*channels]))
+		if jump > wantJump+1e-4 {
+			t.Fatalf("frame %d jump = %v, want <= %v", i, jump, wantJump)
+		}
+	}
+	if got := out[(rampFrames+10)*channels]; !near(got, -0.8) {
+		t.Fatalf("frame %d after seeking = %v, want -0.8", rampFrames+10, got)
+	}
+}
+
+// A pause during a seek ramp keeps the output step bounded while fading out.
+func TestSeekRampContinuesAfterPause(t *testing.T) {
+	setup(t)
+	samples := make([]float32, 2*sampleRate)
+	for i := range samples {
+		if i >= sampleRate {
+			samples[i] = -0.8
+		} else {
+			samples[i] = 0.8
+		}
+	}
+	p := NewSound(sampleRate, 1, samples).Play()
+	before := render(1000)
+	p.Seek(time.Second)
+	first := render(rampFrames / 2)
+	p.Pause()
+	after := render(rampFrames)
+	maxJump := 2 / float64(rampFrames)
+	if jump := math.Abs(float64(first[0] - before[len(before)-channels])); jump > maxJump+1e-4 {
+		t.Fatalf("seek boundary jump = %v, want <= %v", jump, maxJump)
+	}
+	if jump := math.Abs(float64(after[0] - first[len(first)-channels])); jump > maxJump+1e-4 {
+		t.Fatalf("pause boundary jump = %v, want <= %v", jump, maxJump)
+	}
+	for i := 1; i < len(after)/channels; i++ {
+		jump := math.Abs(float64(after[i*channels] - after[(i-1)*channels]))
+		if jump > maxJump+1e-4 {
+			t.Fatalf("frame %d jump = %v, want <= %v", i, jump, maxJump)
+		}
+	}
+}
+
+// Seeking and resuming before a paused voice becomes inactive keeps its output continuous.
+func TestSeekRampAfterPauseAndPlay(t *testing.T) {
+	setup(t)
+	samples := make([]float32, 2*sampleRate)
+	for i := range samples {
+		if i >= sampleRate {
+			samples[i] = -0.8
+		} else {
+			samples[i] = 0.8
+		}
+	}
+	p := NewSound(sampleRate, 1, samples).Play()
+	before := render(1000)
+	p.Pause()
+	p.Seek(time.Second)
+	p.Play()
+	out := render(rampFrames + 20)
+	maxJump := 2 / float64(rampFrames)
+	if jump := math.Abs(float64(out[0] - before[len(before)-channels])); jump > maxJump+1e-4 {
+		t.Fatalf("pause-seek-play boundary jump = %v, want <= %v", jump, maxJump)
+	}
+	for i := 1; i < len(out)/channels; i++ {
+		jump := math.Abs(float64(out[i*channels] - out[(i-1)*channels]))
+		if jump > maxJump+1e-4 {
+			t.Fatalf("frame %d jump = %v, want <= %v", i, jump, maxJump)
+		}
+	}
+}
+
+// A second seek during an existing seek ramp starts from the current blended output.
+func TestBackToBackSeekRamps(t *testing.T) {
+	setup(t)
+	samples := make([]float32, 2*sampleRate)
+	for i := range samples {
+		if i >= sampleRate {
+			samples[i] = -0.8
+		} else {
+			samples[i] = 0.8
+		}
+	}
+	p := NewSound(sampleRate, 1, samples).Play()
+	before := render(1000)
+	p.Seek(time.Second)
+	first := render(rampFrames / 2)
+	p.Seek(0)
+	second := render(rampFrames)
+	maxJump := 2 / float64(rampFrames)
+	if jump := math.Abs(float64(first[0] - before[len(before)-channels])); jump > maxJump+1e-4 {
+		t.Fatalf("first seek boundary jump = %v, want <= %v", jump, maxJump)
+	}
+	if jump := math.Abs(float64(second[0] - first[len(first)-channels])); jump > maxJump+1e-4 {
+		t.Fatalf("second seek boundary jump = %v, want <= %v", jump, maxJump)
+	}
+	for i := 1; i < len(second)/channels; i++ {
+		jump := math.Abs(float64(second[i*channels] - second[(i-1)*channels]))
+		if jump > maxJump+1e-4 {
+			t.Fatalf("frame %d jump = %v, want <= %v", i, jump, maxJump)
+		}
+	}
+}
+
+// Seeking an active voice to EOF ramps its last sample to silence before it ends.
+func TestSeekToEOFRampsToSilence(t *testing.T) {
+	setup(t)
+	samples := make([]float32, rampFrames*2)
+	for i := range samples {
+		samples[i] = 0.8
+	}
+	p := NewSound(sampleRate, 1, samples).NewPlayer()
+	ended := make(chan struct{}, 1)
+	p.OnEnd(func() { ended <- struct{}{} })
+	p.Play()
+	before := render(10)
+	p.Seek(p.Duration())
+	out := render(rampFrames + 10)
+	maxJump := 0.8 / float64(rampFrames)
+	if jump := math.Abs(float64(out[0] - before[len(before)-channels])); jump > maxJump+1e-4 {
+		t.Fatalf("EOF seek boundary jump = %v, want <= %v", jump, maxJump)
+	}
+	for i := 1; i < len(out)/channels; i++ {
+		jump := math.Abs(float64(out[i*channels] - out[(i-1)*channels]))
+		if jump > maxJump+1e-4 {
+			t.Fatalf("frame %d jump = %v, want <= %v", i, jump, maxJump)
+		}
+	}
+	if out[2*rampFrames] != 0 || p.Playing() || len(voices) != 0 {
+		t.Fatalf("after EOF ramp: sample %v, playing %v, voices %d", out[2*rampFrames], p.Playing(), len(voices))
+	}
+	wait.For(t, "the end", ended)
+}
+
+// A pending streaming seek fades its held sample out when the player pauses.
+func TestPauseWhileSeekWaitingFadesOut(t *testing.T) {
+	setup(t)
+	src := &pendingSeekSource{ready: true}
+	p := newPlayer(src, sampleRate, 1, -1)
+	p.Play()
+	before := render(10)
+	src.ready = false
+	p.Seek(0)
+	p.Pause()
+	out := render(rampFrames + 10)
+	maxJump := float64(before[len(before)-channels]) / rampFrames
+	if jump := math.Abs(float64(out[0] - before[len(before)-channels])); jump > maxJump+1e-4 {
+		t.Fatalf("pause boundary jump = %v, want <= %v", jump, maxJump)
+	}
+	if out[2*(rampFrames+5)] != 0 || len(voices) != 0 {
+		t.Fatalf("after pause fade: sample %v, voices %d", out[2*(rampFrames+5)], len(voices))
+	}
+}
+
+// A stream late after a seek holds no level: the last sample fades out
+// over the ramp, the output is silent while it waits, and its samples
+// then fade in from silence instead of starting at full level.
+func TestSeekWaitingLongFadesOutAndIn(t *testing.T) {
+	setup(t)
+	src := &pendingSeekSource{ready: true}
+	p := newPlayer(src, sampleRate, 1, -1)
+	p.Play()
+	before := render(10)
+	src.ready = false
+	p.Seek(0)
+	out := render(rampFrames * 3)
+	last := float64(before[len(before)-channels])
+	maxStep := last/rampFrames + 1e-4
+	prev := last
+	for f := 0; f < rampFrames; f++ {
+		v := float64(out[f*channels])
+		if math.Abs(v-prev) > maxStep {
+			t.Fatalf("waiting, frame %d steps from %v to %v", f, prev, v)
+		}
+		prev = v
+	}
+	for f := rampFrames; f < rampFrames*3; f++ {
+		if out[f*channels] != 0 {
+			t.Fatalf("still waiting, frame %d is %v, want silence", f, out[f*channels])
+		}
+	}
+	src.ready = true
+	in := render(rampFrames + 10)
+	if first := float64(in[0]); first > 0.5/rampFrames*2+1e-4 {
+		t.Errorf("the stream's first sample comes in at %v, not fading in", first)
+	}
+	if end := in[(rampFrames+5)*channels]; math.Abs(float64(end)-0.5) > 1e-3 {
+		t.Errorf("after the fade, the stream is at %v, want 0.5", end)
+	}
+}
+
 func TestClose(t *testing.T) {
 	setup(t)
 	p := NewSound(sampleRate, 1, ramp(1000)).Play()
@@ -855,7 +1066,11 @@ func liveOutput(t *testing.T, open openDeviceFunc) {
 		mu.Lock()
 		testMode = true
 		mu.Unlock()
-		wait.Until(t, "the output to close", func() bool { return OutputRate() == 0 })
+		// The output closes and waits for a voice, which with testMode it
+		// will not take: OutputRate alone also reads 0 between opening a
+		// device of this test and storing its rate, after which the
+		// output would play on into this test's device in the next test.
+		wait.Until(t, "the output to park", parked.Load)
 		openOutput = openDevice
 	})
 }
@@ -1190,3 +1405,23 @@ func TestOpenStream(t *testing.T) {
 		t.Error("a stream of no known format opened")
 	}
 }
+
+type pendingSeekSource struct {
+	ready bool
+}
+
+func (s *pendingSeekSource) read(dst []float32) (int, bool) {
+	if !s.ready {
+		return 0, false
+	}
+	for i := range dst {
+		dst[i] = 0.5
+	}
+	return len(dst), false
+}
+
+func (s *pendingSeekSource) seek(int64, bool) {
+	s.ready = false
+}
+func (*pendingSeekSource) setLoop(bool, int64, int64) {}
+func (*pendingSeekSource) close()                     {}

@@ -4,19 +4,20 @@ go 1.27.3
 
 require (
 	github.com/ebitengine/purego v0.11.1
-	github.com/egoist/mygo v1.0.0-beta.11
+	github.com/egoist/mygo v1.0.0-beta.12
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/jixunmoe-go/qrc v0.0.0-20230917162828-866e996416b0
 	github.com/team-quaver/liino v0.0.0-00010101000000-000000000000
 	github.com/team-quaver/typhoeus-go v0.0.0-00010101000000-000000000000
 	golang.org/x/crypto v0.57.0
 	golang.org/x/image v0.46.0
-	golang.org/x/sys v0.49.0
+	golang.org/x/sys v0.50.0
 )
 
 require (
 	github.com/bnema/purego v0.11.0-bnema.3 // indirect
 	github.com/bnema/purego-pipewire v0.1.6 // indirect
+	github.com/cloudflare/circl v1.6.2 // indirect
 	github.com/deploymenttheory/go-bindings-macosplatform v0.20.1 // indirect
 	github.com/deploymenttheory/go-bindings-win32 v0.5.0 // indirect
 	github.com/go-text/typesetting v0.3.5 // indirect
@@ -50,12 +51,12 @@ replace github.com/bnema/purego => ./third_party/purego-shim
 // MyGo Linux GtkGLArea render callbacks must stay on the native thread that
 // owns the current OpenGL context; see third_party/mygo/internal/linux/surface.go.
 //
-// 固定到 1.0.0-beta.11：commit 391364077e27fa38b3fc1030569aca603e18cd5c。
+// 固定到 1.0.0-beta.12：commit 72c2188ea9563fe1d226d68a096395be4a1d74c9。
 // 第三方源码随仓库分发，团队补丁见 mygo-team-patches.diff。
 //
 // beta.6 时代回移的两个上游 PR 现已随 beta.7/beta.9 上线，补丁里不再保留：
 // PR #3077（Linux 滚轮按 GDK 增量滚动）与 PR #3012（Vulkan 改在 GTK 合成所用的
-// 首个 GPU 上绘制）。beta.11 上游自带懒惰的 compositor 装饰判断
+// 首个 GPU 上绘制）。beta.11 起上游自带懒惰的 compositor 装饰判断
 // （hasServerDecoration / decorationsChecked），补丁不再提前设置
 // b.compositorDecorates。仍在补丁里的团队改动：
 //   - Linux 程序身份：AppOptions.Identifier、setProgramIdentity、desktopEntryID
@@ -63,7 +64,8 @@ replace github.com/bnema/purego => ./third_party/purego-shim
 //   - edgeTakesPointer：按住按键时无边框窗口边缘的指针移动归页面（滑块拖到边不卡）；
 //   - ui.OnBarDrag / Context.BarDragging：拖动滚动条滑块期间应用可暂缓重建视图；
 //   - Context.SystemDark：应用自绘两套外观时仍能读到系统明暗；
-//   - ui.SelectOpen：下拉选项的展开状态由调用方持有，视图重建不会关掉它；
+//   - ui.SelectOpen / SelectOpenNamed：下拉选项的展开状态由调用方持有，视图重建
+//     不会关掉它（与上游 beta.12 的 SelectNamed 合并）；
 //   - MYGO_TIMER_STATS：按延时与调用点统计定时器，定位主线程被定时器链占满的卡顿；
 //   - updater 插件：Options.Enabled / Check / ImageBase 与 Release，Release Notes
 //     里的 Markdown 图片按原格式渲染。

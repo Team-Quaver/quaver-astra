@@ -360,6 +360,14 @@ func TestOtherCode(t *testing.T) {
 			},
 		},
 		{
+			name: "terminal view and unrelated views",
+			src: "package app\n\nimport (\n\t\"github.com/egoist/mygo/ui\"\n\t\"github.com/egoist/mygo/plugins/terminal\"\n\t\"example.org/other\"\n)\n\n" +
+				"func pane(c *ui.Context, t *terminal.Terminal) {\n\te := terminal.View(c, t)\n\te.Fill()\n\tother.View().Fill()\n}\n\n" +
+				"func render(terminal other.Widget) { terminal.View().Fill() }\n",
+			want:  []string{"e := terminal.View(t)", "other.View().Fill()", "terminal.View().Fill()"},
+			notes: []string{".Fill is an attribute now"},
+		},
+		{
 			name: "another ui",
 			src:  "package app\n\nimport ui \"example.org/other/ui\"\n\nfunc render(c *ui.Context) *ui.Element { return ui.Column(c).Padding(4) }\n",
 		},

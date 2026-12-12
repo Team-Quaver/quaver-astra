@@ -31,6 +31,28 @@ signal in a binding, `ui.Watch` or `ui.Effect`.
 For a long list that typing filters, use a [combobox](combobox.md); for a
 few options shown at once, a [segmented control](segmented.md).
 
+## Values with names
+
+`ui.SelectNamed` shows each option by a name of its own, `name(value)`,
+and chooses the value: values that stay the same, as a setting's, shown
+in the app's language. A name a catalog's function says is said again in
+place as the language changes, and the select keeps its value:
+
+```go
+unit := ui.NewSignal("km")
+
+ui.SelectNamed(unit, []string{"km", "mi"}, func(v string) string {
+	if v == "mi" {
+		return locales.Miles()
+	}
+	return locales.Kilometers()
+}).Label(locales.Unit())
+```
+
+Showing localized names through `Select` would put them in its signal,
+which holds them as they were said: a view showing one is made anew as
+the language changes, and the value changes with it.
+
 ## Several choices
 
 `ui.MultiSelect` chooses several of the options into a

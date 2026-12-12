@@ -219,3 +219,24 @@ func paints(tt *Tester, ok func(sceneOp) bool) bool {
 	}
 	return false
 }
+
+// A finger reorders a list's rows once it held one: moving sooner
+// scrolls, as ItemTouchHelper's long press drag.
+func TestListReorderFinger(t *testing.T) {
+	tt, items, moves, _ := reorderTester(t, false, false)
+	tt.e.enableTouch()
+	tt.Frame()
+	b, d := textBox(tt, "b"), textBox(tt, "d")
+	rd := tt.e.absRect(rowNodeOf(tt, "d"))
+	tt.FingerDown(b.Center())
+	tt.Advance(600 * time.Millisecond)
+	to := Point{d.X, rd.Y + rd.H - 2}
+	for i := 1; i <= 4; i++ {
+		tt.Advance(16 * time.Millisecond)
+		tt.FingerMove(Point{b.Center().X, b.Center().Y + (to.Y-b.Center().Y)*float32(i)/4})
+	}
+	tt.FingerUp(Point{b.Center().X, to.Y})
+	if len(*moves) != 1 || !slices.Equal((*moves)[0], []int{1, 4}) || !slices.Equal(items.Peek(), []string{"a", "c", "d", "b", "e", "f"}) {
+		t.Fatalf("moves %v, items %q", *moves, items.Peek())
+	}
+}

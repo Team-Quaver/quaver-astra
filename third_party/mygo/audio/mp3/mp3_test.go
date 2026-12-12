@@ -12,8 +12,60 @@ import (
 	"github.com/egoist/mygo/audio"
 )
 
-// tone.mp3 is 0.5 s of a 440 Hz sine at 44.1 kHz, in mono, which decodes
-// to stereo with the encoder's padding.
+type noEndSeeker struct {
+	*bytes.Reader
+}
+
+func (r noEndSeeker) Seek(offset int64, whence int) (int64, error) {
+	if whence == io.SeekEnd {
+		return 0, io.ErrClosedPipe
+	}
+	return r.Reader.Seek(offset, whence)
+}
+
+func TestStreamingReader(t *testing.T) {
+	data, err := os.ReadFile("testdata/tone.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Start after the Info tag so the length is only available through a
+	// SeekEnd probe, which this reader deliberately rejects.
+	d, err := NewDecoder(noEndSeeker{bytes.NewReader(data[252:])})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Len() != -1 {
+		t.Fatalf("Len = %d, want -1 for an unknown streaming length", d.Len())
+	}
+	buf := make([]float32, 4096)
+	total := 0
+	for {
+		n, err := d.Read(buf)
+		total += n
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if total == 0 {
+		t.Fatal("decoded no samples from a reader that rejects SeekEnd")
+	}
+}
+
+// MPEG-2.5 Layer III uses the ff e3 sync word registered by this package.
+// The frame is a minimal 32 kbps, 8 kHz mono frame with zeroed side data.
+func TestMPEG25(t *testing.T) {
+	data := make([]byte, 288)
+	copy(data, []byte{0xff, 0xe3, 0x48, 0xc0})
+	if _, err := NewDecoder(bytes.NewReader(data)); err != nil {
+		t.Fatalf("MPEG-2.5 frame was rejected: %v", err)
+	}
+}
+
+// tone.mp3 is 0.5 s of a 440 Hz sine at 44.1 kHz, in mono, with a gapless
+// encoder tag.
 func TestDecode(t *testing.T) {
 	data, err := os.ReadFile("testdata/tone.mp3")
 	if err != nil {
@@ -23,11 +75,10 @@ func TestDecode(t *testing.T) {
 	if err != nil || name != "mp3" {
 		t.Fatal(name, err)
 	}
-	if d.SampleRate() != 44100 || d.Channels() != 2 {
+	if d.SampleRate() != 44100 || d.Channels() != 1 {
 		t.Fatalf("%d Hz, %d channels", d.SampleRate(), d.Channels())
 	}
-	// go-mp3 keeps the encoder's delay and padding, a few frames of 1152.
-	if n := d.Len(); n < 22050 || n > 22050+4*1152 {
+	if n := d.Len(); n != 22050 {
 		t.Errorf("Len = %d", n)
 	}
 	s, err := audio.DecodeSound(data)
@@ -40,7 +91,7 @@ func TestDecode(t *testing.T) {
 	if err := d.SetPosition(10000); err != nil {
 		t.Fatal(err)
 	}
-	buf := make([]float32, 2*8820)
+	buf := make([]float32, 8820)
 	n := 0
 	for n < len(buf) {
 		m, err := d.Read(buf[n:])
@@ -50,12 +101,12 @@ func TestDecode(t *testing.T) {
 		}
 	}
 	zc := 0
-	for i := 2; i < n; i += 2 {
-		if (buf[i-2] < 0) != (buf[i] < 0) {
+	for i := 1; i < n; i++ {
+		if (buf[i-1] < 0) != (buf[i] < 0) {
 			zc++
 		}
 	}
-	if f := float64(zc) / 2 / (float64(n/2) / 44100); math.Abs(f-440) > 5 {
+	if f := float64(zc) / 2 / (float64(n) / 44100); math.Abs(f-440) > 5 {
 		t.Errorf("decoded %v Hz from frame 10000", f)
 	}
 }
@@ -65,16 +116,20 @@ func TestDamagedAfterDecodedFrame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A Layer II header after a valid frame makes go-mp3 return a decoding
-	// error after it has already produced samples for the earlier frame.
+	// The first frame at offset 44 is an Info tag, so include the first audio
+	// frame at offset 252 before the damaged header.
 	badFrame := []byte{0xff, 0xfd, 0x90, 0x00}
 	for name, input := range map[string][]byte{
-		"at end":    append(append([]byte{}, data[:252]...), badFrame...),
-		"in middle": append(append(append([]byte{}, data[:252]...), badFrame...), data[252:]...),
+		"at end":    append(append([]byte{}, data[:433]...), badFrame...),
+		"in middle": append(append(append([]byte{}, data[:544]...), badFrame...), data[544:]...),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := audio.DecodeSound(input); err == nil {
-				t.Fatal("decoded damaged audio without reporting the frame error")
+			_, err := audio.DecodeSound(input)
+			if name == "at end" && err == nil {
+				t.Fatal("decoded a truncated damaged frame without reporting an error")
+			}
+			if name == "in middle" && err != nil {
+				t.Fatalf("failed to resync after a damaged frame: %v", err)
 			}
 		})
 	}
@@ -87,10 +142,10 @@ func TestPartialReadKeepsTheError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A Layer II header after a valid frame fails the read that had already
-	// decoded that frame's samples.
+	// A truncated frame after decoded audio fails the read that had already
+	// decoded the earlier samples.
 	badFrame := []byte{0xff, 0xfd, 0x90, 0x00}
-	d, name, err := audio.NewDecoder(bytes.NewReader(append(append([]byte{}, data[:252]...), badFrame...)))
+	d, name, err := audio.NewDecoder(bytes.NewReader(append(append([]byte{}, data[:544]...), badFrame...)))
 	if err != nil || name != "mp3" {
 		t.Fatal(name, err)
 	}
@@ -133,8 +188,7 @@ func TestEndAfterSamplesIsDeferred(t *testing.T) {
 	}
 }
 
-// A damaged frame, on which go-mp3 indexes out of range, is an error, not
-// a panic of the app.
+// A damaged frame is an error, not a panic of the app.
 func TestDamaged(t *testing.T) {
 	data := []byte("\xff\xf30000000000000001\xa0" + strings.Repeat("0", 115))
 	if _, err := audio.DecodeSound(data); err == nil {

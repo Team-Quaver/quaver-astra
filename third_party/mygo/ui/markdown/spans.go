@@ -2,6 +2,7 @@ package markdown
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
@@ -126,6 +127,9 @@ type spanBuilder struct {
 	cur     *parser.Inline
 	curDest string
 	curLink int
+	// codeEnd is the size of the last span when it is code, whose margin
+	// at its end the text after it sets (Theme.InlineCodeMargin), else 0.
+	codeEnd float32
 }
 
 // coloredLink is the color Options.LinkColor gave a link to dest.
@@ -154,6 +158,7 @@ func (sb *spanBuilder) build(p *para, base spanStyle) {
 	sb.html = sb.html[:0]
 	sb.style = base
 	sb.cur, sb.curLink = nil, 0
+	sb.codeEnd = 0
 	sb.inlines(0, len(sb.in), base)
 }
 
@@ -301,6 +306,12 @@ func (sb *spanBuilder) addSpan(text string, src, end int, exact bool, s spanStyl
 		opt(size != 0, style.FontSize(size)), opt(font != "", style.Font(font)),
 		opt(bg.IsSet(), style.Background(bg)), opt(bg.IsSet() && radius > 0, style.Radius(radius)),
 		opt(color.IsSet(), style.TextColor(color)))
+	if s.code {
+		st = sb.codeMargin(st, size)
+	} else {
+		r, _ := utf8.DecodeRuneInString(text)
+		sb.endCode(r)
+	}
 	p := sb.p
 	link := 0
 	if sb.note != "" {
@@ -321,6 +332,60 @@ func (sb *spanBuilder) addSpan(text string, src, end int, exact bool, s spanStyl
 	} else {
 		p.pieces = append(p.pieces, piece{end: len(p.spans), link: link})
 	}
+}
+
+// codeHug is how far, in times its size, the rounded background of code
+// within text reaches past its glyphs: as far as ui paints the
+// background of a run with a Radius and no Padding.
+const codeHug = 0.22
+
+// codeMargin returns st, the style of a span of code of the size, with
+// the margin that keeps the text before it from its background, when it
+// starts the code, and notes its size for the margin at its end, which
+// the text after it, if any, gives it (endCode): the code's spans, as
+// those fading in one by one, are one box.
+func (sb *spanBuilder) codeMargin(st style.Attr, size float32) style.Attr {
+	if sb.th.InlineCodeMargin <= 0 {
+		return st
+	}
+	if sb.codeEnd == 0 {
+		if k := len(sb.p.spans) - 1; k >= 0 {
+			r, _ := utf8.DecodeLastRuneInString(sb.p.spans[k].Text)
+			if m := sb.codeRoom(r, size); m > 0 {
+				st = style.Of(st, style.MarginStart(m))
+			}
+		}
+	}
+	sb.codeEnd = size
+	return st
+}
+
+// endCode gives the last span, of code, its margin at its end, as text
+// starting with r comes after it (codeMargin).
+func (sb *spanBuilder) endCode(r rune) {
+	if sb.codeEnd == 0 {
+		return
+	}
+	if m, k := sb.codeRoom(r, sb.codeEnd), len(sb.p.spans)-1; m > 0 && k >= 0 {
+		sp := &sb.p.spans[k]
+		sp.Style = style.Of(sp.Style, style.MarginEnd(m))
+	}
+	sb.codeEnd = 0
+}
+
+// codeRoom returns the margin of code of the size beside r: room for its
+// background and Theme.InlineCodeMargin past it, as CSS's text-autospace
+// spaces ideographs from Latin letters. A space beside it is room
+// enough, and punctuation, as a parenthesis or a comma, has its own: it
+// keeps only the background from covering it.
+func (sb *spanBuilder) codeRoom(r rune, size float32) float32 {
+	switch {
+	case unicode.IsSpace(r):
+		return 0
+	case unicode.IsPunct(r):
+		return size * codeHug
+	}
+	return size*codeHug + sb.th.em(sb.th.InlineCodeMargin)
 }
 
 // linkOf returns 1 + the index of the paraLink of the link being built,
@@ -544,6 +609,7 @@ func (sb *spanBuilder) addObject(o InlineObject, src, end int, s spanStyle, size
 	}
 	// The object's character, which the element it is takes in the
 	// text.
+	sb.endCode('\uFFFC')
 	p.spans = append(p.spans, ui.Span{Text: "\uFFFC", Style: style.FontSize(size)})
 	p.marks = append(p.marks, runMark{rune: p.runes, src: src, end: end})
 	p.runes++

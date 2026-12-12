@@ -100,6 +100,27 @@ if buf.MixedLineEndings() {
 }
 ```
 
+For tools that reorder complete lines, `Snapshot.LineEndingAt(i)` gives
+each line's terminator, with an empty string for a line without one.
+`EditWithLineEndings` takes the endings in each replacement's `Text`.
+Use the same LF-normalized byte offsets as for `Edit`. Here, two
+replacements swap the first two terminated lines and keep their breaks
+distinct, even next to an empty line.
+
+```go
+s := buf.Snapshot()
+if s.LineEndingAt(1) != "" {
+	buf.EditWithLineEndings(
+		editor.Edit{Start: 0, End: s.LineStart(1), Text: s.Line(1) + s.LineEndingAt(1)},
+		editor.Edit{Start: s.LineStart(1), End: s.LineStart(2), Text: s.Line(0) + s.LineEndingAt(0)},
+	)
+}
+```
+
+The explicit endings are saved and undoable, including edits that only
+change line endings. `Edit` and `Set` use the replaced breaks' endings
+in order, then the local line's ending, as pasting does.
+
 The buffer uses a persistent rope of chunks; a `Snapshot` is an immutable
 version safe to read from any goroutine without locks. Call `c.Post` (or
 `Window.Update`) when editing from another goroutine.
@@ -208,6 +229,8 @@ st.OnInput = func(ev editor.InputEvent) bool {
   }
   ```
 
+- `NoScrollbarCarets` hides the caret marks on the vertical scroll bar while
+  keeping its thumb and the marks of changes, matches, and diagnostics.
 - `Font` (`editor.Font`) and `LineHeight` (13 DIP monospace, 1.5× by default).
 - `CursorShape` (`CursorBar`, `CursorBlock`, `CursorUnderline`, `CursorNone`).
 - `DiffBase` (`*editor.Buffer`) shows added/changed/deleted markers in the

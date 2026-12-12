@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"slices"
 	"sync/atomic"
 
 	"github.com/egoist/mygo/internal/scene"
@@ -364,12 +365,64 @@ func (st *cstyle) lines(d lineDeco) lineDeco {
 	return d
 }
 
-// decoLines draws the underline and strikethrough of a text, or of run k
-// of tn, as d says, in c unless d has a color, where the system's text
-// stack places them.
-func (p *Painter) decoLines(l *text.Layout, x, y float32, tn *textNode, k int, d lineDeco, c style.Color, under, strike bool) {
-	under = under || d.wavy || d.dotted
-	if !under && !strike {
+// spanDeco is how one run's lines are drawn: its decoration as the text's
+// lines resolved it, in its color, with the underline and strikethrough
+// the run and the text ask for, from rune start. fancy runs are drawn
+// where the system's text stack places them, the others by decorate; on
+// is off for the runs a text skips.
+type spanDeco struct {
+	d             lineDeco
+	c             style.Color
+	under, strike bool
+	start         int
+	fancy, on     bool
+}
+
+// decoPiece is the glyphs i to j of line li that run r takes.
+type decoPiece struct{ r, li, i, j int }
+
+// decoLines draws the underline and strikethrough of runs of tn as their
+// decos say, in their colors unless a run has a decoration color. One
+// sweep of each line's glyphs finds the pieces of every fancy run, which
+// are then drawn run after run, as the runs come, so that where lines of
+// runs side by side overlap the later run's shows, in either direction.
+func (p *Painter) decoLines(l *text.Layout, x, y float32, tn *textNode, decos []spanDeco) {
+	var pieces []decoPiece
+	for li := range l.Lines {
+		line := &l.Lines[li]
+		if y+line.Y > p.clip.Y+p.clip.H || y+line.Y+line.Height < p.clip.Y || len(line.Glyphs) == 0 {
+			continue
+		}
+		tn.glyphRuns(line, func(r, i, j int, _, _ float32) {
+			if r >= 0 && r < len(decos) && decos[r].on && decos[r].fancy {
+				pieces = append(pieces, decoPiece{r, li, i, j})
+			}
+		})
+	}
+	slices.SortStableFunc(pieces, func(a, b decoPiece) int { return a.r - b.r })
+	for k := range decos {
+		dc := &decos[k]
+		if !dc.on {
+			continue
+		}
+		if !dc.fancy {
+			p.decorate(l, x, y, dc.start, tn.ends[k], dc.c, dc.under, dc.strike)
+			continue
+		}
+		n := 0
+		for n < len(pieces) && pieces[n].r == k {
+			n++
+		}
+		p.decoPieces(l, x, y, dc, pieces[:n])
+		pieces = pieces[n:]
+	}
+}
+
+// decoPieces draws the lines of one fancy run over its pieces.
+func (p *Painter) decoPieces(l *text.Layout, x, y float32, dc *spanDeco, pieces []decoPiece) {
+	d, c := dc.d, dc.c
+	under, strike := dc.under || d.wavy || d.dotted, dc.strike
+	if len(pieces) == 0 || !under && !strike {
 		return
 	}
 	if d.color.IsSet() {
@@ -380,19 +433,19 @@ func (p *Painter) decoLines(l *text.Layout, x, y float32, tn *textNode, k int, d
 		return
 	}
 	ls := text.LineStyle{Thick: d.thick, Offset: d.offset, HasOffset: d.offset != 0}
-	draw := func(li, i, j int) {
-		for _, dc := range [2]text.Decoration{text.Underline, text.Strikethrough} {
-			if dc == text.Underline && !under || dc == text.Strikethrough && !strike {
+	for _, pc := range pieces {
+		for _, kind := range [2]text.Decoration{text.Underline, text.Strikethrough} {
+			if kind == text.Underline && !under || kind == text.Strikethrough && !strike {
 				continue
 			}
-			for _, st := range p.e.text.Decorate(l, li, i, j, x, y, p.scale, dc, ls) {
+			for _, st := range p.e.text.Decorate(l, pc.li, pc.i, pc.j, x, y, p.scale, kind, ls) {
 				if st.X1 <= st.X0 || st.Bottom <= st.Top {
 					continue
 				}
 				switch {
-				case dc == text.Underline && d.wavy:
+				case kind == text.Underline && d.wavy:
 					p.wave(st.X0, st.X1, (st.Top+st.Bottom)/2, max(st.Bottom-st.Top, 1), c)
-				case dc == text.Underline && d.dotted:
+				case kind == text.Underline && d.dotted:
 					p.dots(st.X0, st.X1, st.Bottom, st.Bottom-st.Top, c)
 				default:
 					p.add(scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: st.X0, Y: st.Top, W: st.X1 - st.X0, H: st.Bottom - st.Top}, Color: sceneColor(c),
@@ -400,21 +453,6 @@ func (p *Painter) decoLines(l *text.Layout, x, y float32, tn *textNode, k int, d
 				}
 			}
 		}
-	}
-	for li := range l.Lines {
-		line := &l.Lines[li]
-		if y+line.Y > p.clip.Y+p.clip.H || y+line.Y+line.Height < p.clip.Y || len(line.Glyphs) == 0 {
-			continue
-		}
-		if tn == nil {
-			draw(li, 0, len(line.Glyphs))
-			continue
-		}
-		tn.glyphRuns(line, func(r, i, j int, _, _ float32) {
-			if r == k {
-				draw(li, i, j)
-			}
-		})
 	}
 }
 

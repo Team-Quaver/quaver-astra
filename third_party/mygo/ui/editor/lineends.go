@@ -85,14 +85,20 @@ func lf(s string) string {
 
 // newLineEnds returns text as the buffer keeps it, and its line endings.
 func newLineEnds(text string) (string, lineEnds) {
-	t, codes := readEnds(text)
-	if codes == "" {
-		codes = strings.Repeat(string(endLF), strings.Count(t, "\n"))
-	}
+	t, codes := readAllEnds(text)
 	var e lineEnds
 	e.codes = rope.New(codes)
 	e.count(codes, 1)
 	return t, e
+}
+
+// readAllEnds is readEnds with an explicit code for every break.
+func readAllEnds(text string) (string, string) {
+	t, codes := readEnds(text)
+	if codes == "" {
+		codes = strings.Repeat(string(endLF), strings.Count(t, "\n"))
+	}
+	return t, codes
 }
 
 // count adds codes to the counts, or takes them off with sign -1.

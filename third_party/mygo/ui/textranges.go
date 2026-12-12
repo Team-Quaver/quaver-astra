@@ -92,6 +92,9 @@ type textRanges struct {
 // bindRanges styles runs of the text with the ranges v gives, after
 // those of the calls before.
 func (ed *textEdit) bindRanges[V ListValue[TextRange]](v V) {
+	if !ed.alive() {
+		return
+	}
 	if ed.tr == nil {
 		ed.tr = &textRanges{}
 		// Apps that never style ranges link none of it.
@@ -109,6 +112,9 @@ func (ed *textEdit) bindRanges[V ListValue[TextRange]](v V) {
 // setRanges makes the ranges of the calls the ranges, laying out anew the
 // paragraphs whose weights or padding they change.
 func (ed *textEdit) setRanges() {
+	if !ed.alive() {
+		return
+	}
 	tr := ed.tr
 	tr.ranges = tr.ranges[:0]
 	for _, list := range tr.calls {

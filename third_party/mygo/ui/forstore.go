@@ -335,6 +335,9 @@ func (f *forStoreList[T, K]) update(list []T) {
 				// Back, from where it is.
 				e.ext[r.group].owner = nil
 				e.motion.revive(e, r.group)
+				if reactive.DisposedMemoDiagnostics && (reactive.DisposedDepended != nil || reactive.DisposedRead != nil) {
+					reactive.SetOwnerExiting(r.owner, false)
+				}
 				if r.at != nil {
 					reactive.Attach(r.node, r.at)
 				}

@@ -3,6 +3,7 @@
 package metal
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/egoist/mygo/internal/scene"
@@ -445,5 +446,75 @@ func TestStalePost(t *testing.T) {
 	finish()
 	if r.pending.cb != 0 {
 		t.Fatal("the frame pending was not drawn once its drawable came")
+	}
+}
+
+// TestPrefetchedFramesAfterLayerChanges checks that, where frames never
+// present with the transaction (iOS), the frame that changes the layer's
+// pixel format takes no drawable the presenter fetched before the change,
+// of the old format, but one of the new (#3360).
+func TestPrefetchedFramesAfterLayerChanges(t *testing.T) {
+	if err := load(); err != nil {
+		t.Skip("no Metal:", err)
+	}
+	var layer id
+	pool(func() { layer = send(class("CALayer"), "new") })
+	if layer == 0 {
+		t.Skip("no Core Animation")
+	}
+	defer pool(func() { release(&layer) })
+	defer func(on bool) { withTransactions = on }(withTransactions)
+	withTransactions = false
+	r, err := New(uintptr(layer))
+	if err != nil {
+		unavailable(t, err)
+	}
+	defer r.Release()
+	// The formats of the drawables fetched, by the frames and by the
+	// presenter, in order.
+	var formats []uintptr
+	var mu sync.Mutex
+	record := func(fetch func(id) id) func(id) id {
+		return func(l id) id {
+			d := fetch(l)
+			if d != 0 {
+				mu.Lock()
+				formats = append(formats, send(send(d, "texture"), "pixelFormat"))
+				mu.Unlock()
+			}
+			return d
+		}
+	}
+	next, own := nextDrawable, frameDrawable
+	nextDrawable, frameDrawable = record(next), record(own)
+	defer func() { nextDrawable, frameDrawable = next, own }()
+	frame := func(i int) {
+		t.Helper()
+		s := &scene.Scene{}
+		s.Reset(64, 32, scene.Color{A: 255})
+		s.Ops = append(s.Ops, scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: float32(i), W: 8, H: 8}, Color: scene.Color{R: 255, A: 255}})
+		if err := r.Render(s); err != nil {
+			t.Fatal(err)
+		}
+		r.pre.wait()
+	}
+	for i := range 3 {
+		frame(i)
+	}
+	if r.pre.drawable == 0 {
+		t.Fatal("no drawable fetched for the next frame")
+	}
+	if !r.SetWide(true) {
+		t.Skip("no wide colors:", r.wideErr)
+	}
+	mu.Lock()
+	before := len(formats)
+	mu.Unlock()
+	frame(3)
+	mu.Lock()
+	defer mu.Unlock()
+	// The frame fetched its own drawable, then the presenter the next.
+	if got := formats[before:]; len(got) != 2 || got[0] != pixelFormatRGBA16Float || got[1] != pixelFormatRGBA16Float {
+		t.Fatalf("the frame turning wide colors on drew into a drawable fetched before: formats fetched since %v, want two of %d", got, pixelFormatRGBA16Float)
 	}
 }

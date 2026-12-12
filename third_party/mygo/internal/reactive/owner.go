@@ -19,6 +19,9 @@ type Owner struct {
 	dead      int32
 	disposed  bool
 	disposing bool
+	// root is set on an owner made with NewRoot, which its maker
+	// disposes: an owner it was made under going does not take it.
+	root bool
 }
 
 // ownedThing is a memo or effect, or an owner made with NewOwner.
@@ -85,7 +88,7 @@ func NewOwner() *Owner {
 
 // NewRoot returns an owner belonging to none: its maker disposes it.
 func NewRoot() *Owner {
-	o := &Owner{}
+	o := &Owner{root: true}
 	if p := currentOwner(); p != nil {
 		o.up, o.depth = p, p.depth+1
 	}
@@ -441,6 +444,12 @@ func (o *Owner) Dispose() {
 		if p := o.parent; p != nil && !p.disposing {
 			p.dead++
 		}
+		if DisposedMemoDiagnostics && gone.exits != nil {
+			delete(gone.exits, o)
+		}
+		if DisposedMemoDiagnostics && (gone.memos != nil || gone.revived != nil) {
+			settleGone()
+		}
 	}()
 	o.disposeOwned()
 }
@@ -454,10 +463,16 @@ func (o *Owner) disposeOwned() {
 		return
 	}
 	o.disposing = true
+	if DisposedMemoDiagnostics {
+		gone.disposals++
+	}
 	prevObs, prevOwner, prevNode, prevUntracked, prevOwned := rt.observer, rt.owner, rt.ownerNode, rt.untracked, rt.owned
 	rt.observer, rt.owner, rt.ownerNode, rt.untracked, rt.owned = nil, nil, nil, true, false
 	defer func() {
 		o.disposing = false
+		if DisposedMemoDiagnostics {
+			gone.disposals--
+		}
 		rt.observer, rt.owner, rt.ownerNode, rt.untracked, rt.owned = prevObs, prevOwner, prevNode, prevUntracked, prevOwned
 	}()
 	var first any
@@ -528,6 +543,9 @@ func disposeNode(n *node) {
 	}
 	n.flags |= disposed
 	n.flags &^= dirty
+	if DisposedMemoDiagnostics && DisposedDepended != nil {
+		keepGone(n)
+	}
 	if n.flags&running == 0 {
 		unlinkDeps(n)
 	}

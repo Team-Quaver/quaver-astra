@@ -47,7 +47,25 @@ func selectStyle() style.Attr {
 // scroll when there are more than the window has room for, and give the
 // focus back to the select as they close.
 func Select[V ListValue[string]](selected *Signal[string], options V) Element {
-	return selectWith(cur(), SelectBase(selected), options)
+	return selectWith(cur(), SelectBase(selected), options, nil)
+}
+
+// SelectNamed is Select whose options show names of their own rather than
+// their values: name(value), which may say a message in the app's
+// language, as a setting's values, fixed, show localized names. The
+// select shows the name of the value chosen; a name said by a catalog's
+// function is said again in place as the language changes, without the
+// view being made anew. selected holds a value, as with Select.
+//
+//	unit := ui.NewSignal("km")
+//	ui.SelectNamed(unit, []string{"km", "mi"}, func(v string) string {
+//		if v == "mi" {
+//			return locales.Miles()
+//		}
+//		return locales.Kilometers()
+//	}).Label(locales.Unit())
+func SelectNamed[V ListValue[string]](selected *Signal[string], options V, name func(value string) string) Element {
+	return selectWith(cur(), SelectBase(selected), options, name)
 }
 
 // SelectOpen is Select whose options show while open is true, a signal the
@@ -55,35 +73,63 @@ func Select[V ListValue[string]](selected *Signal[string], options V) Element {
 // made anew, so a rebuild while the options are open does not close them and
 // leave the press that was choosing an option with no node to land on.
 func SelectOpen[V ListValue[string]](selected *Signal[string], open *Signal[bool], options V) Element {
-	return selectWith(cur(), SelectBaseOpen(selected, open), options)
+	return selectWith(cur(), SelectBaseOpen(selected, open), options, nil)
 }
 
-func selectWith[V ListValue[string]](c *Context, sel *SelectParts[string], options V) Element {
+// SelectOpenNamed is SelectNamed whose options show while open is true, a
+// signal the caller owns, as SelectOpen's.
+func SelectOpenNamed[V ListValue[string]](selected *Signal[string], open *Signal[bool], options V, name func(value string) string) Element {
+	return selectWith(cur(), SelectBaseOpen(selected, open), options, name)
+}
+
+// selectWith makes a select of the options options gives, read as the
+// options open, each shown as name says, or as it is where name is nil.
+func selectWith[V ListValue[string]](c *Context, sel *SelectParts[string], options V, name func(string) string) Element {
 	e := c.e
 	el := sel.Trigger.baseStyle(selectStyle())
 	id := el.id
+	shown := func(v string) string {
+		if name == nil {
+			return v
+		}
+		return name(v)
+	}
 	Effect(func() {
-		v := sel.selected.Get()
+		v := shown(sel.selected.Get())
 		if e.n(id).flags&flagRemoved == 0 {
 			e.x(id).value = v
 			e.mark(id, dirtyAccess)
 		}
 	})
 	el.Children(func() {
-		Text(sel.selected).Style(style.SingleLine(true))
+		if name == nil {
+			Text(sel.selected).Style(style.SingleLine(true))
+		} else {
+			Text(func() string { return name(sel.selected.Get()) }).Style(style.SingleLine(true))
+		}
 		dropArrow(c)
 	})
 	sel.Popup(func(panel Element) {
 		panel.baseStyle(menuStyle(), style.MinWidth(e.n(id).w))
 		for _, o := range readList[string](options) {
-			sel.Item(o).Label(o).baseStyle(optionStyle()).Children(func() {
+			item := sel.Item(o)
+			if name == nil {
+				item.Label(o)
+			} else {
+				item.Label(func() string { return name(o) })
+			}
+			item.baseStyle(optionStyle()).Children(func() {
 				Text(func() string {
 					if sel.selected.Get() == o {
 						return "✓"
 					}
 					return ""
 				}).Style(style.Width(12), style.NoShrink(true))
-				Text(o)
+				if name == nil {
+					Text(o)
+				} else {
+					Text(func() string { return name(o) })
+				}
 			})
 		}
 	})

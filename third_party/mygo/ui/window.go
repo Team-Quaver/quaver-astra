@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/raster"
+	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/surface"
 	"github.com/egoist/mygo/internal/text"
@@ -84,6 +85,12 @@ type invalidator interface{ Invalidate() }
 // reports whether the last did, and the renderer asks the surface for a
 // frame as one is let go, in which the scene renders again.
 type deferringRenderer interface{ Deferred() bool }
+
+// skippingRenderer is a GPU renderer that paces the frames following each
+// other only as it presents one (Direct3D's): a frame that renders
+// nothing, as one in which a frame loop changed nothing, tells it
+// (SkipFrame) for the next to wait for the display's refresh all the same.
+type skippingRenderer interface{ SkipFrame() }
 
 // renewableRenderer is a GPU renderer that outlives the surface's native
 // objects (Android's).
@@ -179,7 +186,8 @@ func (v *Content) AttachContent(conn *surface.Conn) {
 
 // systemTheme follows the system's appearance, unless the app set a theme:
 // the default themes, as the desktop's preferences have them
-// (WithPreferences), or the app's (SetThemes).
+// (WithPreferences), or the app's (SetThemes). A window asks the system;
+// elsewhere, as in a Tester, what SetDark recorded of it.
 func (e *engine) systemTheme() {
 	h, ok := e.host.(*windowHost)
 	if ok && h.conn.IsDark != nil {
@@ -188,16 +196,26 @@ func (e *engine) systemTheme() {
 	if e.themeSet {
 		return
 	}
-	if !ok || h.conn.IsDark == nil {
+	if ok && h.conn.IsDark != nil {
+		e.applySystemTheme(h.conn.IsDark())
 		return
 	}
-	light, dark := lightTheme, darkTheme
+	if e.systemDarkSet {
+		e.applySystemTheme(e.systemDark)
+	}
+}
+
+// applySystemTheme sets the theme the desktop's dark preference dark
+// asks for: the default themes, as the desktop's preferences have them
+// (WithPreferences), or the app's (SetThemes).
+func (e *engine) applySystemTheme(dark bool) {
+	light, darkT := lightTheme, darkTheme
 	if e.themes[0] != nil {
-		light, dark = e.themes[0], e.themes[1]
+		light, darkT = e.themes[0], e.themes[1]
 	}
 	t := light
-	if e.systemDark {
-		t = dark
+	if dark {
+		t = darkT
 	}
 	if e.themes[0] == nil {
 		t = e.followed(t)
@@ -324,6 +342,7 @@ func (h *windowHost) locale() string {
 func (h *windowHost) preferences() {
 	if h.conn.Preferences != nil {
 		pr := h.conn.Preferences()
+		h.e.touchCfg = pr.Touch
 		h.e.setPreferences(platformPreferences(pr))
 	}
 }
@@ -362,6 +381,11 @@ func (h *windowHost) post(fn func()) {
 	if h.conn.Post != nil {
 		h.conn.Post(fn)
 	}
+}
+
+func (h *windowHost) primarySelection() primarySelectionSurface {
+	s, _ := h.conn.Surface.(primarySelectionSurface)
+	return s
 }
 
 func (h *windowHost) clipboard() clipboard {
@@ -510,6 +534,8 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 		e.frame(at)
 		if (h.unshown || again && h.presents == n) && h.last != nil {
 			h.present(h.last)
+		} else if h.presents == n && e.asked && h.last != nil {
+			h.skipped()
 		}
 		return false
 	}
@@ -603,6 +629,21 @@ func (h *windowHost) present(s *scene.Scene) {
 		d.PresentDamage(m.Pix, m.Stride, m.W, m.H, damage)
 	} else {
 		h.conn.Surface.PresentPixels(m.Pix, m.Stride, m.W, m.H)
+	}
+	h.refreshPresented()
+}
+
+// skipped paces the frame following one that changed nothing and so
+// presented nothing, as a frame loop's that changes nothing it shows, as
+// one presented is paced: on a surface whose frames come as soon as asked
+// for (platform.ImmediateFrameSurface), as Windows', they would otherwise
+// follow each other as fast as the main thread runs them (#3359).
+func (h *windowHost) skipped() {
+	if h.gpu != nil {
+		if r, ok := h.gpu.(skippingRenderer); ok {
+			r.SkipFrame()
+		}
+		return
 	}
 	h.refreshPresented()
 }
@@ -890,6 +931,9 @@ func (e *engine) close() {
 	}
 	e.closing = false
 	e.closed = true
+	if reactive.DisposedMemoDiagnostics && reactive.DisposedDepended != nil {
+		defer reactive.DeferDisposedReports()()
+	}
 	if d, ok := e.gesture.(*dragger); ok {
 		// A drag the window started is given up with it.
 		d.escape()

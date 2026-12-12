@@ -168,3 +168,50 @@ func TestUnchangedFrameWaitsForRefresh(t *testing.T) {
 		t.Fatal("woken twice")
 	}
 }
+
+// TestSkippedFrameWaitsForRefresh checks that a frame the toolkit did not
+// render, as it changed nothing, has the next wait for the display's
+// refresh (SkipFrame) as a frame rendered that changed nothing does
+// (#3359).
+func TestSkippedFrameWaitsForRefresh(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	refresh := make(chan struct{})
+	defer func(f func(_, _ time.Duration)) { awaitRefresh = f }(awaitRefresh)
+	awaitRefresh = func(_, _ time.Duration) { <-refresh }
+
+	s := gputest.NewChanging(1).Scene()
+	r, err := New(hiddenWindow(t, s.Width, s.Height))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+	posted := make(chan func(), 4)
+	r.SetPost(func(f func()) { posted <- f })
+	r.cost.estimate = time.Hour // frames that go through the frame latency object
+	if err := r.Render(s); err != nil {
+		t.Fatal(err)
+	}
+	for r.pending {
+		wait.For(t, "the first frame's present", posted)() // once the screen has room
+	}
+	if !r.Ready(func() {}) {
+		t.Fatal("not ready after a frame presented")
+	}
+	r.SkipFrame()
+	woke := make(chan struct{}, 2)
+	if r.Ready(func() { woke <- struct{}{} }) {
+		t.Fatal("ready at once after a frame skipped")
+	}
+	// The next frame skipped waits for the same refresh.
+	r.SkipFrame()
+	refresh <- struct{}{}
+	wait.For(t, "the refresh's end", posted)()
+	wait.For(t, "the wake", woke)
+	if !r.Ready(func() { woke <- struct{}{} }) {
+		t.Fatal("not ready after the refresh")
+	}
+	if len(woke) != 0 || len(posted) != 0 {
+		t.Fatal("woken twice")
+	}
+}

@@ -282,3 +282,38 @@ func TestTransformedSelectionShowsOverSpanBackground(t *testing.T) {
 		t.Fatal("the run's background covers the moved selection")
 	}
 }
+
+// TestSpanLinesPaintInRunOrder draws the fancy lines of runs run after
+// run, whichever way the line runs: where the lines of runs side by side
+// overlap, the later run's shows, in right-to-left text as in
+// left-to-right, and plain lines keep their place among them.
+func TestSpanLinesPaintInRunOrder(t *testing.T) {
+	red, blue, green := style.RGB(255, 0, 0), style.RGB(0, 0, 255), style.RGB(0, 160, 0)
+	for _, words := range [][3]string{{"one ", "two ", "three"}, {"שלום ", "עולם ", "אבג"}} {
+		tt := NewTester(func() {
+			Spans([]Span{
+				{Text: words[0], Style: style.Of(style.WavyUnderline(true), style.DecorationColor(red))},
+				{Text: words[1], Style: style.Of(style.Underline(true), style.DecorationColor(green))},
+				{Text: words[2], Style: style.Of(style.DottedUnderline(true), style.DecorationColor(blue))},
+			}).Style(style.FontSize(20))
+		}, 300, 60)
+		last := map[style.Color]int{}
+		first := map[style.Color]int{}
+		for i, op := range tt.scene().Ops {
+			for _, c := range []style.Color{red, green, blue} {
+				if op.Kind == scene.OpFill && op.Color == sceneColor(c) {
+					if _, ok := first[c]; !ok {
+						first[c] = i
+					}
+					last[c] = i
+				}
+			}
+		}
+		if len(first) != 3 {
+			t.Fatalf("%s: lines in %d colors, want 3", words[0], len(first))
+		}
+		if last[red] > first[green] || last[green] > first[blue] {
+			t.Errorf("%s: red %d..%d, green %d..%d, blue %d..%d: not in run order", words[0], first[red], last[red], first[green], last[green], first[blue], last[blue])
+		}
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/accelerator"
@@ -877,6 +878,13 @@ func TestMaximizeButton(hwnd uintptr, press bool) uintptr {
 // with the modifiers held, as the thread's keyboard state tells them while
 // it handles the messages: the window needs not be in front.
 func TestSurfaceKey(hwnd uintptr, vk byte, mods ...byte) bool {
+	return TestSurfaceTyping(hwnd, vk, 0, mods...)
+}
+
+// TestSurfaceTyping is TestSurfaceKey with the WM_CHAR of the character
+// char between the key's press and release, as TranslateMessage posts it
+// for a key that types: Ctrl+Space types a space. A char of 0 sends none.
+func TestSurfaceTyping(hwnd uintptr, vk byte, char rune, mods ...byte) bool {
 	w := theBackend.windows[hwnd]
 	if w == nil || w.surface == nil {
 		return false
@@ -890,11 +898,16 @@ func TestSurfaceKey(hwnd uintptr, vk byte, mods ...byte) bool {
 	}
 	setState.Call(uintptr(unsafe.Pointer(&state)))
 	defer setState.Call(uintptr(unsafe.Pointer(&saved)))
-	down, up := uint32(wmKeyDown), uint32(wmKeyUp)
+	down, chr, up := uint32(wmKeyDown), uint32(wmChar), uint32(wmKeyUp)
 	if state[vkMenu] != 0 {
-		down, up = wmSysKeyDown, wmSysKeyUp
+		down, chr, up = wmSysKeyDown, wmSysChar, wmSysKeyUp
 	}
 	procSendMessageW.Call(w.surface.hwnd, uintptr(down), uintptr(vk), 1)
+	if char != 0 {
+		for _, u := range utf16.Encode([]rune{char}) {
+			procSendMessageW.Call(w.surface.hwnd, uintptr(chr), uintptr(u), 1)
+		}
+	}
 	procSendMessageW.Call(w.surface.hwnd, uintptr(up), uintptr(vk), 1|3<<30)
 	return true
 }

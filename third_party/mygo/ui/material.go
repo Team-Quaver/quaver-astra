@@ -160,8 +160,18 @@ func (e *engine) setPreferences(pr Preferences) {
 // change of the system's does: the default themes follow them, and the
 // next frame paints with them.
 func (t *Tester) SetPreferences(pr Preferences) {
-	t.e.setPreferences(pr)
-	t.SetDark(t.e.theme.Dark)
+	e := t.e
+	e.setPreferences(pr)
+	switch {
+	case e.systemDarkSet:
+		t.SetDark(e.systemDark)
+	case e.themeSet:
+		// The view shows its own theme, and nothing recorded the
+		// system's appearance, which the view's theme does not say.
+		t.Frame()
+	default:
+		t.SetDark(e.theme.Dark)
+	}
 }
 
 // Material is what Element.Material fills an element with in place of a

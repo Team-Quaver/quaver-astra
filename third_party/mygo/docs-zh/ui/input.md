@@ -75,7 +75,7 @@ ui.Box().Style(s.Grow(1)).OnPointer(func(ev ui.PointerEvent) {
 - `el.Focused()` 报告 `el` 当前是否具有焦点；`el.FocusWithin()` 报告 `el` 或其后代是否具有焦点，`el.FocusVisible()` 报告 `el` 的焦点是否来自键盘。在绑定、memo 或 effect 中读取时，它们会跟踪焦点：焦点到来或离开时它会重新运行。只为焦点设置样式时，使用属性 `s.Focused` 和 `s.FocusVisible`。
 - `el.OnFocus(func(in bool))` 在 `el` 获得或失去焦点时运行。
 - `el.Disabled(v)` 在 `v` 为 true 时让元素不再接收焦点和输入。
-- 元素具有焦点时按 Escape 会让它失去焦点（如果没有其他东西先处理 Escape，例如关闭浮层）。
+- 没有任何东西处理的 Escape（没有浮层关闭，也没有快捷键或 `OnKey` 接收它）会让焦点留在原处，与浏览器相同，下一次 Tab 从那里继续。要在按 Escape 时移走焦点（例如空的搜索框），在它的 `OnKey` 中接收 Escape，并把它的 `FocusBind` 信号设为零值。
 - `el.Focus(ui.FocusOptions{PreventScroll: true})` 移动焦点但不滚动，与 Web 的 `focus({preventScroll: true})` 相同。
 - `el.AutoFocus()` 在元素显示时把焦点交给它，与 HTML 的 `autofocus` 相同：表单的第一个字段、对话框的按钮。
 - `el.TabStop(false)` 让元素可以通过单击或 `Focus` 获得焦点，而 Tab 会跳过它，与 HTML 的 `tabindex="-1"` 相同。
@@ -88,7 +88,7 @@ ui.TextInput(query).Ref(&search).Placeholder("Search")
 ui.Shortcut(ui.Cmd, ui.KeyK, func() { search.Focus() })
 ```
 
-`FocusGroup(o)` 把元素内可获得焦点的元素变成 Tab 的一站，就像工具栏、单选组或标签列表那样：Tab 进入最后获得焦点的那个（在单选组或标签列表中是选中的那个），`o` 指定的方向键（`ui.Horizontal`、`ui.Vertical` 或两者）在它们之间移动，Home 和 End 移到两端。自己处理方向键的元素，如文本输入框或滑块，保留这些键：
+`FocusGroup(o)` 把元素内可获得焦点的元素变成 Tab 的一站，就像工具栏、单选组或标签列表那样：Tab 进入最后获得焦点的那个，否则进入选中的单选按钮或标签（从不进入已打开的复选框或开关），否则进入第一个；在单选组或标签列表中先进入选中的那个，在工具栏中从不进入选中的那个。`o` 指定的方向键（`ui.Horizontal`、`ui.Vertical` 或两者）在它们之间移动，Home 和 End 移到两端。自己处理方向键的元素，如文本输入框或滑块，保留这些键：
 
 ```go
 ui.Row().Role(ui.RoleToolbar).Label("Format").FocusGroup(ui.Horizontal).Children(func() {

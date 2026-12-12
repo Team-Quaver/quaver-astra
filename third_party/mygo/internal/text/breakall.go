@@ -2,6 +2,7 @@ package text
 
 import (
 	"slices"
+	"sort"
 	"unicode"
 )
 
@@ -141,7 +142,21 @@ type allBreaker struct {
 	// pens holds the advances of the glyphs of the runes before each
 	// rune, from the start of the line measured last.
 	pens []float32
-	out  []shapedLine
+	// lineRTL holds whether the glyphs of the line measured last run in
+	// falling cluster order.
+	lineRTL bool
+	// ordCluster, advPrefix and runOrd index the glyphs of the line
+	// measured last, in the order the runs hold them: each glyph's
+	// cluster, the advances before it, and where each run's glyphs start.
+	// sliceLine binary-searches them for its slice.
+	ordCluster []int32
+	advPrefix  []float32
+	runOrd     []int32
+	// indexOK holds whether those glyphs run in one cluster order (never
+	// rising and falling both), as the search needs; where they do not,
+	// sliceLine scans every glyph instead.
+	indexOK bool
+	out     []shapedLine
 }
 
 // measure takes the advances of the glyphs of whole, a line shaped
@@ -154,8 +169,34 @@ func (b *allBreaker) measure(whole shapedLine) (mixedBiDi bool) {
 	clear(b.pens[whole.start : whole.end+1])
 	clear(b.starts[whole.start : whole.end+1])
 	hasLTR, hasRTL := false, false
+	b.ordCluster = b.ordCluster[:0]
+	if cap(b.advPrefix) == 0 {
+		b.advPrefix = make([]float32, 1)
+	} else {
+		b.advPrefix = b.advPrefix[:1]
+	}
+	b.advPrefix[0] = 0
+	b.runOrd = b.runOrd[:0]
+	up, down, first := true, true, true
+	prev := 0
+	ord := int32(0)
 	for _, r := range whole.runs {
+		b.runOrd = append(b.runOrd, ord)
 		for _, g := range r.glyphs {
+			if !first {
+				if g.Cluster < prev {
+					up = false
+				}
+				if g.Cluster > prev {
+					down = false
+				}
+			}
+			first, prev = false, g.Cluster
+			// The index counts every glyph, in whole's range or not:
+			// sliceLine's ordinals and shifts read it whole.
+			b.ordCluster = append(b.ordCluster, int32(g.Cluster))
+			b.advPrefix = append(b.advPrefix, b.advPrefix[len(b.advPrefix)-1]+g.Advance)
+			ord++
 			if g.Cluster < whole.start || g.Cluster >= whole.end {
 				continue
 			}
@@ -175,6 +216,7 @@ func (b *allBreaker) measure(whole shapedLine) (mixedBiDi bool) {
 			b.pens[g.Cluster+1] += adv
 		}
 	}
+	b.runOrd = append(b.runOrd, ord)
 	// Format characters and line separators that an engine gives no glyph to
 	// (such as U+00AD soft hyphen or U+200B ZWSP) do not merge adjacent glyphs.
 	for i := whole.start; i < whole.end; i++ {
@@ -186,6 +228,8 @@ func (b *allBreaker) measure(whole shapedLine) (mixedBiDi bool) {
 	for i := whole.start; i < whole.end; i++ {
 		b.pens[i+1] += b.pens[i]
 	}
+	b.lineRTL = down && !up
+	b.indexOK = up || down
 	return hasLTR && hasRTL
 }
 
@@ -338,7 +382,7 @@ func (b *allBreaker) splitMultiGlyph(start, prevStart, hi, wholeEnd int, limit f
 // possible or shaping the slice directly otherwise.
 func (b *allBreaker) lineOf(whole shapedLine, start, end int, reshape bool) shapedLine {
 	if !reshape && b.starts[start] && b.starts[end] {
-		return sliceLine(whole, start, end)
+		return b.sliceLine(whole, start, end)
 	}
 	return b.shapeSlice(start, end)
 }
@@ -384,8 +428,57 @@ func (b *allBreaker) fitWidth(l shapedLine, end int) float32 {
 
 // sliceLine returns the line of runes start to end of whole, a line shaped
 // unbroken, with the glyphs of those runes in their visual order, moved
-// together from the start of the line.
-func sliceLine(whole shapedLine, start, end int) shapedLine {
+// together from the start of the line. Where measure indexed the glyphs
+// by cluster it binary-searches that index: a slice's glyphs are one
+// range in cluster order (one direction, not joining, the only cases
+// that slice), shifted left by the advances before the range, which is
+// where the scan this replaces found its first kept glyph. Where the
+// glyphs run in no one cluster order it scans instead.
+func (b *allBreaker) sliceLine(whole shapedLine, start, end int) shapedLine {
+	if !b.indexOK {
+		return scanLine(whole, start, end)
+	}
+	lo, hi := b.glyphRange(start, end)
+	room := make([]Glyph, 0, hi-lo)
+	line := shapedLine{start: start, end: end}
+	shift := b.advPrefix[lo]
+	run := sort.Search(len(b.runOrd)-1, func(i int) bool { return b.runOrd[i+1] > int32(lo) })
+	for ; run < len(b.runOrd)-1; run++ {
+		if int(b.runOrd[run]) >= hi {
+			break
+		}
+		rlo, rhi := max(lo, int(b.runOrd[run])), min(hi, int(b.runOrd[run+1]))
+		if rlo >= rhi {
+			continue
+		}
+		r := whole.runs[run]
+		from := len(room)
+		for _, g := range r.glyphs[rlo-int(b.runOrd[run]) : rhi-int(b.runOrd[run])] {
+			g.X -= shift
+			room = append(room, g)
+		}
+		line.runs = append(line.runs, shapedRun{font: r.font, start: max(r.start, start), end: min(r.end, end), glyphs: room[from:len(room):len(room)]})
+	}
+	return line
+}
+
+// glyphRange returns the glyph ordinals of runes [start, end) in the line
+// measured last.
+func (b *allBreaker) glyphRange(start, end int) (lo, hi int) {
+	oc := b.ordCluster
+	if b.lineRTL {
+		lo = sort.Search(len(oc), func(i int) bool { return oc[i] < int32(end) })
+		hi = sort.Search(len(oc), func(i int) bool { return oc[i] < int32(start) })
+	} else {
+		lo = sort.Search(len(oc), func(i int) bool { return oc[i] >= int32(start) })
+		hi = sort.Search(len(oc), func(i int) bool { return oc[i] >= int32(end) })
+	}
+	return lo, hi
+}
+
+// scanLine is sliceLine by scanning every glyph, for a whole whose glyphs
+// run in no one cluster order.
+func scanLine(whole shapedLine, start, end int) shapedLine {
 	n := 0
 	for _, r := range whole.runs {
 		for _, g := range r.glyphs {

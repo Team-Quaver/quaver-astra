@@ -1213,6 +1213,12 @@ func fillInto(z *vec.Rasterizer, f *flatPath, x0, y0 float32) {
 type strokeBufs struct {
 	line, dash, head [][2]float32
 	cuts             int
+	// reach is how far the stroke reaches from its center line, and a
+	// pixel of antialiasing: a dash farther than that from the mask
+	// draws nothing in it (strokeDash), which counts in stroked those it
+	// strokes.
+	reach   float32
+	stroked int
 }
 
 // strokeCutsMax is how many dashes and gaps strokeInto cuts a path into,
@@ -1232,6 +1238,9 @@ var strokeCutsMax = 1 << 16
 // coverage would add up and thicken the stroke.
 func strokeInto(z *vec.Rasterizer, b *strokeBufs, f *flatPath, hw, x0, y0 float32) {
 	b.cuts = 0
+	if len(f.dash) > 0 {
+		b.reach = f.reach(hw) + 1
+	}
 	for i := range f.polys() {
 		// The polyline without repeated points, moved to the mask.
 		pts := b.line[:0]
@@ -1302,7 +1311,7 @@ func strokeDashes(z *vec.Rasterizer, b *strokeBufs, pts [][2]float32, closed boo
 					b.head, dash = dash, b.head[:0]
 					waiting = true
 				} else {
-					dash = strokeLine(z, dash, false, f, hw, dir)[:0]
+					dash = strokeDash(z, b, dash, f, hw, dir)[:0]
 				}
 			} else {
 				dash = append(dash, pt)
@@ -1314,9 +1323,9 @@ func strokeDashes(z *vec.Rasterizer, b *strokeBufs, pts [][2]float32, closed boo
 				for j := s + 1; j <= segs; j++ {
 					dash = appendApart(dash, pts[j%n])
 				}
-				dash = strokeLine(z, dash, false, f, hw, dir)[:0]
+				dash = strokeDash(z, b, dash, f, hw, dir)[:0]
 				if waiting {
-					b.head = strokeLine(z, b.head, false, f, hw, dir)
+					b.head = strokeDash(z, b, b.head, f, hw, dir)
 				}
 				b.dash = dash
 				return
@@ -1335,16 +1344,37 @@ func strokeDashes(z *vec.Rasterizer, b *strokeBufs, pts [][2]float32, closed boo
 		b.line = strokeLine(z, pts, true, f, hw, dir)
 	case on && waiting:
 		// The last dash ends on the first point, where the first starts.
-		dash = strokeLine(z, append(dash, b.head[1:]...), false, f, hw, dir)
+		dash = strokeDash(z, b, append(dash, b.head[1:]...), f, hw, dir)
 	default:
 		if on {
-			dash = strokeLine(z, dash, false, f, hw, dir)
+			dash = strokeDash(z, b, dash, f, hw, dir)
 		}
 		if waiting {
-			b.head = strokeLine(z, b.head, false, f, hw, dir)
+			b.head = strokeDash(z, b, b.head, f, hw, dir)
 		}
 	}
 	b.dash = dash[:0]
+}
+
+// strokeDash draws the stroke of a dash, an open polyline, as strokeLine
+// does, unless it lies farther than b.reach from the mask, where it would
+// draw nothing: the tiles of a long dashed stroke (pathTiles) each stroke
+// only the dashes near them, rather than every dash of the path.
+func strokeDash(z *vec.Rasterizer, b *strokeBufs, dash [][2]float32, f *flatPath, hw float32, dir [2]float32) [][2]float32 {
+	if len(dash) == 0 {
+		return dash
+	}
+	minX, minY, maxX, maxY := dash[0][0], dash[0][1], dash[0][0], dash[0][1]
+	for _, pt := range dash[1:] {
+		minX, maxX = min(minX, pt[0]), max(maxX, pt[0])
+		minY, maxY = min(minY, pt[1]), max(maxY, pt[1])
+	}
+	w, h := z.Size()
+	if r := b.reach; maxX+r < 0 || maxY+r < 0 || minX-r > float32(w) || minY-r > float32(h) {
+		return dash
+	}
+	b.stroked++
+	return strokeLine(z, dash, false, f, hw, dir)
 }
 
 // appendApart appends pt to a dash unless it lies within a 64th of a

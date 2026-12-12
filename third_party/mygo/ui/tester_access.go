@@ -20,8 +20,10 @@ type AccessInfo struct {
 	// (Element.RoleDescription); "" for the platform's name of Role.
 	RoleDescription string
 	// Bounds is what shows of the element's box in the window, in DIPs:
-	// Find's, clipped by the scroll containers and clips around it, its W
-	// and H 0 where none of it shows (Offscreen).
+	// Find's, cut as paint cuts it: by the scroll containers and clips
+	// around it, by its ClipInset and theirs, as it or an element around
+	// it collapses, and to none of a face turned away (BackfaceHidden);
+	// its W and H 0 where none of it shows (Offscreen).
 	Bounds Rect
 	// Checked is set on a check box, switch, radio button or menu item
 	// that is on, and on a toggle button pressed; Mixed in its place on

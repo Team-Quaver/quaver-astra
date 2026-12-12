@@ -113,3 +113,35 @@ func TestHiddenWindowDrawsNoFrame(t *testing.T) {
 	w.Show()
 	eventually(t, "the change painted as the window shows", func() bool { return painted.Load() == 1 })
 }
+
+// TestShownInactiveAfterHideDraws shows a hidden window with
+// ShowInactive, as a status panel that keeps the user's app in front
+// does: orderFrontRegardless does not come through orderWindow:relativeTo:,
+// and the window, still told out of sight since Hide, drew no frame, so
+// what changed as it showed again never painted.
+func TestShownInactiveAfterHideDraws(t *testing.T) {
+	var painted atomic.Int32
+	var root ui.Element // main thread only
+	count := ui.NewSignal(0)
+	w := newWindow(t, mygo.WindowOptions{Title: "Shown inactive", Width: 320, Height: 240, Content: ui.View(func() {
+		root = ui.Box().Style(style.Of(style.Width(style.Fill), style.Height(style.Fill))).Draw(func(*ui.Painter, ui.Rect) {
+			painted.Store(int32(count.Peek()))
+		})
+		ui.Effect(func() {
+			count.Get()
+			root.Repaint()
+		})
+	})})
+	waitOnScreen(w)
+	eventually(t, "the first frame", func() bool { return painted.Load() == 0 && w.IsVisible() })
+	w.Hide()
+	eventually(t, "the window out of sight, as AppKit tells", func() (off bool) {
+		mygo.RunOnMain(func() { off = !darwin.TestOnScreen(w.NativeHandle()) })
+		return off
+	})
+	w.ShowInactive()
+	w.Update(func() { count.Set(1) })
+	eventually(t, "a change painted as the window shows inactive", func() bool { return painted.Load() == 1 })
+	w.Update(func() { count.Set(2) })
+	eventually(t, "the next change painted too", func() bool { return painted.Load() == 2 })
+}

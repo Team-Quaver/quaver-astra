@@ -27,6 +27,210 @@ func varied(i int) float32 { return float32(20 + (i*7)%23) }
 // textRow makes a row showing "Row i".
 func textRow(i int, r ListRow) { Textf("Row %d", i) }
 
+// Scrolling to the end of a list whose rows are all zero high mounts
+// a bounded number of rows in the frame, not one per row above the
+// target: the walk up measures past a cap with estimates instead of
+// mounting. The bound is the walk cap plus the placement cap
+// (4096 rows each, plus overscan slack) for that first frame.
+func TestListScrollToZeroHeightRowsMountsBounded(t *testing.T) {
+	const n = 16000
+	made := 0
+	var l *ListElement[int, int]
+	tt := NewTester(func() {
+		l = List(ints(n), self, func(i int, r ListRow) {
+			made++
+			Box().Style(style.Height(0))
+		}).Style(style.Padding(0), style.Gap(0))
+	}, 300, 400)
+	made = 0
+	l.ScrollTo(n-1, style.End)
+	tt.Frame()
+	if made > 9000 {
+		t.Errorf("ScrollTo the end of %d zero-height rows mounted %d rows in one frame, want bounded by the row cap", n, made)
+	}
+}
+
+// Scrolling to the end of a mixed list (tall rows, then a bulk of
+// zero-height ones) lands the tall rows in view even though the walk
+// up passes its mount cap and re-aims over the next frames.
+func TestListScrollToMixedHeightsLands(t *testing.T) {
+	const n = 16000
+	var l *ListElement[int, int]
+	tt := NewTester(func() {
+		l = List(ints(n), self, func(i int, r ListRow) {
+			h := float32(0)
+			if i < 100 {
+				h = 30
+			}
+			Box().Style(style.Height(h))
+		}).Style(style.Padding(0), style.Gap(0))
+	}, 300, 400)
+	l.ScrollTo(n-1, style.End)
+	for range 20 {
+		tt.Frame()
+	}
+	r, ok := rowBox(l, 99)
+	if !ok || r.Y < 0 || r.Y+r.H > 400 {
+		t.Errorf("row 99 box=%v ok=%v, want it in the view at the end", r, ok)
+	}
+}
+
+// Wheel-up into the tall rows from deep in the zero bulk lands them
+// in view, re-aiming past the mount cap over frames.
+func TestListWheelUpMixedHeightsLands(t *testing.T) {
+	const n = 16000
+	var l *ListElement[int, int]
+	tt := NewTester(func() {
+		l = List(ints(n), self, func(i int, r ListRow) {
+			h := float32(0)
+			if i < 100 {
+				h = 30
+			}
+			Box().Style(style.Height(h))
+		}).Style(style.Padding(0), style.Gap(0))
+	}, 300, 400)
+	l.v.anchor = 12000
+	tt.Scroll(Point{X: 150, Y: 200}, 0, -100)
+	for range 20 {
+		tt.Frame()
+	}
+	r, ok := rowBox(l, 99)
+	if !ok || r.Y < 0 || r.Y >= 400 {
+		t.Errorf("row 99 box=%v ok=%v after wheel-up, want it in the view", r, ok)
+	}
+}
+
+func mixedZeroList(n int) (*ListElement[int, int], *Tester) {
+	var l *ListElement[int, int]
+	tt := NewTester(func() {
+		l = List(ints(n), self, func(i int, r ListRow) {
+			h := float32(0)
+			if i < 100 {
+				h = 30
+			}
+			Box().Style(style.Height(h))
+		}).Style(style.Padding(0), style.Gap(0))
+	}, 300, 400)
+	return l, tt
+}
+
+// The mixed landing at a larger scale: re-aims keep converging past
+// sixteen frames until the tall rows fill the view.
+func TestListScrollToMixedHeightsLandsLarge(t *testing.T) {
+	l, tt := mixedZeroList(60000)
+	l.ScrollTo(59999, style.End)
+	for range 40 {
+		tt.Frame()
+	}
+	r, ok := rowBox(l, 99)
+	if !ok || r.Y < 0 || r.Y+r.H > 400 {
+		t.Errorf("row 99 box=%v ok=%v at 60000 rows, want it in the view at the end", r, ok)
+	}
+}
+
+// A user scroll during a retained want wins: the re-aim must not
+// fight the wheel for frames afterward.
+func TestListScrollToRetentionUserScrollWins(t *testing.T) {
+	l, tt := mixedZeroList(16000)
+	l.ScrollTo(15999, style.End)
+	tt.Frame()
+	tt.Scroll(Point{X: 150, Y: 200}, 0, -100)
+	for range 20 {
+		tt.Frame()
+	}
+	// The wheel-up landing itself, not the retained End landing.
+	if l.v.anchor != 96 {
+		t.Errorf("anchor=%d after a user scroll during retention, want the user's 96", l.v.anchor)
+	}
+}
+
+// Wheel-up then wheel-down netting to zero returns near the start,
+// residual travel included.
+func TestListWheelReversalDuringRetention(t *testing.T) {
+	l, tt := mixedZeroList(16000)
+	l.v.anchor = 12000
+	tt.Scroll(Point{X: 150, Y: 200}, 0, -100)
+	tt.Frame()
+	if l.v.upLeft <= 0 {
+		t.Fatalf("no wheel travel retained past the cap: upLeft=%v", l.v.upLeft)
+	}
+	l.ScrollBy(100)
+	if l.v.upLeft != 0 || l.v.off != 0 {
+		t.Errorf("reversal netting: off=%v upLeft=%v, want the residual consumed", l.v.off, l.v.upLeft)
+	}
+}
+
+// A tall cluster in the middle of zero rows: ScrollTo the end lands
+// it in view by coverage, not by an estimate that reads the bulk as
+// the cluster's height.
+func TestListScrollToMidClusterLands(t *testing.T) {
+	const n = 16000
+	var l *ListElement[int, int]
+	tt := NewTester(func() {
+		l = List(ints(n), self, func(i int, r ListRow) {
+			h := float32(0)
+			if i >= 5000 && i < 5100 {
+				h = 30
+			}
+			Box().Style(style.Height(h))
+		}).Style(style.Padding(0), style.Gap(0))
+	}, 300, 400)
+	l.ScrollTo(n-1, style.End)
+	for range 40 {
+		tt.Frame()
+	}
+	r, ok := rowBox(l, 5099)
+	if !ok || r.Y+r.H < 390 || r.Y+r.H > 400 {
+		t.Errorf("row 5099 box=%v ok=%v, want it ending at the view's bottom", r, ok)
+	}
+}
+
+// Recorded heights from another epoch (a wider window left these
+// rows 3 high; they are 30) are not trusted as measured: the walk
+// mounts them fresh and lands the tall rows.
+func TestListScrollToStaleHeightsLands(t *testing.T) {
+	l, tt := mixedZeroList(16000)
+	for i := 0; i < 100; i++ {
+		l.v.hs.set(i, 3)
+	}
+	l.ScrollTo(15999, style.End)
+	for range 40 {
+		tt.Frame()
+	}
+	r, ok := rowBox(l, 99)
+	if !ok || r.Y < 0 || r.Y+r.H > 400 {
+		t.Errorf("row 99 box=%v ok=%v with planted stale heights, want it in view", r, ok)
+	}
+}
+
+// Rows that grew by a signal while they were not made: ScrollTo at
+// the end of one measures them as they are now, not as recorded when
+// they last showed, and lands it at the view's bottom.
+func TestListScrollToRemeasuresRowsGrownAway(t *testing.T) {
+	tall := NewSignal(false)
+	var l *ListElement[int, int]
+	tt := NewTester(func() {
+		l = List(ints(500), self, func(i int, r ListRow) {
+			h := float32(20)
+			if tall.Get() {
+				h = 40
+			}
+			Box().Style(style.Height(h))
+		}).Style(style.Padding(0), style.Gap(0))
+	}, 300, 400)
+	l.ScrollTo(300, style.End)
+	tt.Frame()
+	l.ScrollTo(0, style.Start)
+	tt.Frame()
+	tall.Set(true)
+	tt.Frame()
+	l.ScrollTo(300, style.End)
+	tt.Frame()
+	if r, ok := rowBox(l, 300); !ok || r.Y+r.H != 400 {
+		t.Errorf("row 300 box=%v ok=%v, want it ending at the view's bottom", r, ok)
+	}
+}
+
 // placed returns the rows of a list made, in the order of their indexes,
 // with their boxes in the window.
 func placed[T any, K comparable](l *ListElement[T, K]) (idx []int, boxes []Rect) {

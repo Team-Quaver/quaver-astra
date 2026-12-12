@@ -32,8 +32,9 @@ follows the anchor as the window lays out and scrolls. If the anchor is
 hidden or removed while open, the popover closes.
 
 Tab moves from the anchor into the popover's elements and then on to what
-follows the anchor. If the popover closes while focus is inside it, focus
-returns to the element that had it when it opened. See
+follows the anchor; anchored on a link of a `ui.RichText`, it comes after
+all of the paragraph's links. If the popover closes while focus is inside
+it, focus returns to the element that had it when it opened. See
 [overlays](overlays.md).
 
 ## Placement and style

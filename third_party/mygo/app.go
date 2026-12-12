@@ -87,6 +87,7 @@ type Application struct {
 	onQuitCanceled    listeners[func()]
 	onQuit            listeners[func()]
 	onMemoryWarning   listeners[func()]
+	// saveState and keepingState are guarded by mu.
 	saveState         func() []byte
 	keepingState      bool
 	onActivate        listeners[func(bool)]
@@ -629,7 +630,9 @@ func (a *Application) OnQuit(fn func()) (off func()) { return a.onQuit.add(fn, f
 // but under mygo dev, which restarts the app as the code changes: it is called
 // every second there, for the app to come back as it was on every platform.
 func (a *Application) OnSaveState(fn func() []byte) {
+	a.mu.Lock()
 	a.saveState = fn
+	a.mu.Unlock()
 	a.keepStateInDevelopment()
 }
 
@@ -708,11 +711,9 @@ func (a *Application) OnWindowCreated(fn func(w *Window)) (off func()) {
 // other sessions, or some kinds of data.
 func (a *Application) ClearBrowsingData() error {
 	needsApp("App.ClearBrowsingData")
-	ch := make(chan error, 1)
-	onMain(func() {
-		backend().App().ClearBrowsingData(nil, platform.SiteDataAll, func(err error) { deliver(ch, err) })
-	})
-	return await(ch)
+	return nativeCall(func(done func(nativeResult)) {
+		backend().App().ClearBrowsingData(nil, platform.SiteDataAll, func(err error) { done(nativeResult{err: err}) })
+	}).err
 }
 
 // Dock controls the application's Dock icon (macOS). Its methods do

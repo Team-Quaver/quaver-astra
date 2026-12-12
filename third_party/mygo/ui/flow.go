@@ -160,11 +160,18 @@ func Dynamic(fn func()) {
 func DynamicOn[K comparable](key func() K, fn func(K)) {
 	d := newDynamic(false)
 	m := reactive.NewMemoFunc(key, sameDynamicKey[K]())
+	var last K
 	d.effect = reactive.NewEffect(func() {
 		if d.stopped() {
 			return
 		}
 		k := m.Get()
+		if inspectorBuilt && d.rk != nil {
+			if d.shown != nil {
+				d.rk.log.keyed(d, last, k)
+			}
+			last = k
+		}
 		d.run(func() { fn(k) })
 	})
 }
@@ -172,11 +179,15 @@ func DynamicOn[K comparable](key func() K, fn func(K)) {
 // dynamic is what Dynamic and DynamicOn make into: their group, and the
 // owner of what shows.
 type dynamic struct {
-	c       *Context
-	id      nodeID
-	group   Element
-	shown   *reactive.Owner
-	effect  *reactive.Effect
+	c      *Context
+	id     nodeID
+	group  Element
+	shown  *reactive.Owner
+	effect *reactive.Effect
+	// rk is its record where the engine counts remakes (remakes.go), in
+	// Testers and windows with developer tools: nil elsewhere, and
+	// always in builds without the inspector (mygo_noinspector).
+	rk      *remakeDyn
 	tracked bool
 }
 
@@ -186,6 +197,11 @@ func newDynamic(tracked bool) *dynamic {
 	c := here()
 	g := c.group()
 	d := &dynamic{c: c, id: g.id, group: g, tracked: tracked}
+	if inspectorBuilt {
+		if l := c.e.remakeLog(); l != nil {
+			d.rk = l.track(d)
+		}
+	}
 	reactive.OnCleanup(func() {
 		if d.shown != nil {
 			d.shown.Dispose()
@@ -222,14 +238,22 @@ func (d *dynamic) enter(o *reactive.Owner, fn func()) {
 func (d *dynamic) run(fn func()) {
 	c, id := d.c, d.id
 	e := c.e
+	mount := d.shown == nil
+	if inspectorBuilt && d.rk != nil {
+		d.rk.log.starting(d)
+	}
 	// The focus in what showed stays in the element in the same place of
 	// what fn makes, as a view made anew keeps it (mount): a control whose
 	// change remakes what holds it, as a disclosure expanding a pane, keeps
 	// the keyboard.
 	var focus focusPath
+	var from any // the focused element's widget, as a text input's editor
 	refocus, visible := false, e.focusVisible
 	if d.shown != nil && e.focused != 0 && e.focused != id && e.within(e.focused, id) {
 		focus, refocus = e.pathOf(e.focused)
+		if x := e.ext[e.focused]; x != nil {
+			from = x.widget
+		}
 	}
 	// Made in an owner of its own, kept only once fn ran through: the
 	// first run in place, the next aside, in a group of their own,
@@ -282,6 +306,9 @@ func (d *dynamic) run(fn func()) {
 		for k := e.n(id).first; k != 0; {
 			next := e.n(k).next
 			if k != g && e.n(k).flags&flagExiting == 0 {
+				if inspectorBuilt && d.rk != nil {
+					d.rk.log.leaving(d, k)
+				}
 				e.depart(k)
 			}
 			k = next
@@ -294,6 +321,9 @@ func (d *dynamic) run(fn func()) {
 		}
 		e.remove(g)
 	})
+	if inspectorBuilt && d.rk != nil {
+		d.rk.log.ran(d, mount)
+	}
 	if refocus && (e.focused == 0 || e.n(e.focused).flags&flagExiting != 0) {
 		// Once the frame laid out what fn made, as a list mounts its rows
 		// then, the element in the focus's place takes the keyboard.
@@ -303,10 +333,23 @@ func (d *dynamic) run(fn func()) {
 			}
 			if n := e.at(focus); n != 0 && e.n(n).flags&(flagFocusable|flagTextInput) != 0 {
 				e.setFocus(n, visible)
+				// A text input editing the same text goes on where the
+				// one before left it: its caret, its selection and its
+				// history of edits.
+				if x := e.ext[n]; x != nil && from != nil {
+					if c, ok := x.widget.(editCarrier); ok {
+						c.carry(from)
+					}
+				}
 			}
 		})
 	}
 }
+
+// editCarrier is the editor of a text input, which takes the caret, the
+// selection and the history of edits of the one a Dynamic remade it in
+// place of.
+type editCarrier interface{ carry(from any) }
 
 // kept returns the element that keeps what is made in id: the Dynamic's
 // own group for the group it builds a later run in aside, which goes once
@@ -602,6 +645,9 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 					// Back, from where it is.
 					e.ext[r.group].owner = nil
 					e.motion.revive(e, r.group)
+					if reactive.DisposedMemoDiagnostics && (reactive.DisposedDepended != nil || reactive.DisposedRead != nil) {
+						reactive.SetOwnerExiting(r.owner, false)
+					}
 					rows[k] = r
 				} else {
 					r = nil

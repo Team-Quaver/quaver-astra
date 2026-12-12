@@ -284,6 +284,29 @@ type TouchSurface interface {
 	SetBackAvailable(on bool)
 }
 
+// PictureInPictureSurface shows system players in picture in picture.
+type PictureInPictureSurface interface {
+	// SetPictureInPicture readies player, whose video shows at frame,
+	// starting it in the background if auto; h hears it on the main thread.
+	SetPictureInPicture(player uintptr, frame RectF, auto bool, h PictureInPictureHandler)
+	// ReleasePictureInPicture lets go of player, stopping it.
+	ReleasePictureInPicture(player uintptr)
+	// TogglePictureInPicture moves player's video in or out.
+	TogglePictureInPicture(player uintptr)
+	// PictureInPictureRestored lets the system finish a restore, once the
+	// window shows the video again.
+	PictureInPictureRestored(player uintptr)
+}
+
+// PictureInPictureHandler hears a video's picture in picture.
+type PictureInPictureHandler interface {
+	// PictureInPictureChanged reports that it started or stopped.
+	PictureInPictureChanged(active bool)
+	// PictureInPictureRestore asks the app to show the video again, after
+	// which it calls PictureInPictureRestored.
+	PictureInPictureRestore()
+}
+
 // StackSurface is a Surface whose window can show the pages of a Router as
 // the system's own stack of screens, as phones have: a navigation bar at
 // the top with the title of the page shown and a back button, and on iOS

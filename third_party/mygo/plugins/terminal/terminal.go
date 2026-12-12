@@ -89,7 +89,8 @@ type Options struct {
 	// old layout before zsh redraws it, including right and multiline prompts.
 	// User startup files are sourced normally and are never modified. Other
 	// local shells are unchanged. With Conn, the source must supply OSC 133
-	// prompt markers and redraw its prompt on resize.
+	// markers and redraw its prompt on resize. A command start followed by
+	// a fresh prompt on the main screen also clears any modes the job left on.
 	ShellIntegration bool
 	// Conn connects the terminal to something other than a program, such
 	// as a remote shell: what the terminal reads from it shows, and what
@@ -150,9 +151,9 @@ type Options struct {
 	OptionAsAlt bool
 	// CopyOnSelect copies what the pointer selects as the selection
 	// ends, and what Select All selects: CopyOnSelectClipboard to the
-	// clipboard, as Ghostty's copy-on-select = clipboard. Ghostty's
-	// primary, the selection clipboard of Linux, is not there: ui has
-	// none. SetCopyOnSelect changes it.
+	// clipboard, as Ghostty's copy-on-select = clipboard. On Linux the
+	// selection is always offered as PRIMARY too, as Ghostty's default
+	// copy-on-select = true. SetCopyOnSelect changes it.
 	CopyOnSelect CopyOnSelect
 	// Keybinds bind keys to actions over DefaultKeybinds, as Ghostty's
 	// keybind option: a binding replaces the defaults of its key and
@@ -219,6 +220,13 @@ type Options struct {
 	OnExit   func(code int)
 	OnBell   func()
 	OnNotify func(title, body string)
+	// OnDirChange reports the first working directory set by OSC 7 and
+	// subsequent changes, with the same decoded path as Terminal.Dir. A
+	// reset (RIS) or an empty OSC 7 clears Dir without a call, and the
+	// directory reported again after it is no change. It runs after
+	// parsing, on the terminal's reader goroutine or within Feed. Calls to
+	// the terminal are safe in it.
+	OnDirChange func(dir string)
 	// OnPasteStatus tells how a paste goes that a program reads itself
 	// (mode 5522, see PasteData), on a goroutine of the terminal: offered,
 	// then sending as the program reads, then sent; or not taken when the
@@ -541,6 +549,7 @@ type Terminal struct {
 	events  events
 	closed  bool
 	clipOut []string // what programs copied, for the view to write
+	lastDir string   // the directory OnDirChange last reported
 
 	// input follows ConPTY's win32-input-mode (DEC private mode 9001),
 	// which keys are sent in while it is on (encodeWin32Key).
@@ -605,6 +614,9 @@ type Terminal struct {
 
 	// find is the search, while one goes (Search).
 	find search
+
+	// hovered is the link shown by the view, guarded by mu.
+	hovered hoveredLink
 
 	// curTheme is the view's theme, for the program's questions; t.mu
 	// guards it. v is the view's state, on the main thread.
@@ -870,15 +882,40 @@ func (t *Terminal) write(p []byte) {
 	t.mu.Lock()
 	var ev events
 	var title string
+	var dir string
+	onDirChange := t.opts.OnDirChange
 	if t.term != nil {
-		if t.opts.ShellIntegration {
-			t.prompt.feed(p)
-		}
 		t.resetLeftModes()
 		if runtime.GOOS == "windows" {
 			t.input.track(p)
 		}
+		if t.opts.ShellIntegration {
+			var resume func(int) bool
+			written := 0
+			if t.opts.Conn != nil {
+				resume = func(end int) bool {
+					// Apply the reset at the mark in the stream. The output
+					// after it can set modes of its own in the same read.
+					t.term.Write(p[written:end])
+					written = end
+					if t.term.AltScreen() {
+						return false
+					}
+					t.term.Write([]byte(leftModes))
+					return true
+				}
+			}
+			t.prompt.feed(p, resume)
+			p = p[written:]
+		}
 		t.term.Write(p)
+		if onDirChange != nil {
+			// Compared with the last one reported, not the one before this
+			// chunk, so that a directory cleared and set again is no change.
+			if d := fileURLPath(t.term.Pwd()); d != "" && d != t.lastDir {
+				t.lastDir, dir = d, d
+			}
+		}
 		ev, t.events = t.events, events{}
 		if ev.title {
 			title = t.term.Title()
@@ -886,6 +923,9 @@ func (t *Terminal) write(p []byte) {
 	}
 	t.mu.Unlock()
 	t.fire(ev, title)
+	if dir != "" {
+		onDirChange(dir)
+	}
 	t.redraw()
 }
 

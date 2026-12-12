@@ -300,6 +300,9 @@ func (sc *selScope) sync() {
 		sc.hooked = true
 		e.afterFrame(sc.check)
 	}
+	if primary := e.primarySelection(); primary != nil {
+		e.publishPrimary(primary, sc.el, sc.plainText(sc.shown))
+	}
 	if sc.sig != nil {
 		sc.sig.Set(sc.sig.Peek() + 1)
 	}
@@ -606,6 +609,12 @@ func (sc *selScope) copy() {
 			return
 		}
 	}
+	if cb := sc.e.host.clipboard(); cb != nil {
+		cb.WriteText(sc.plainText(parts))
+	}
+}
+
+func (sc *selScope) plainText(parts []SelectedText) string {
 	var out strings.Builder
 	for i, p := range parts {
 		if i > 0 {
@@ -618,9 +627,7 @@ func (sc *selScope) copy() {
 		}
 		out.WriteString(string([]rune(p.Text)[p.Start:p.End]))
 	}
-	if cb := sc.e.host.clipboard(); cb != nil {
-		cb.WriteText(out.String())
-	}
+	return out.String()
 }
 
 // key copies, selects all, and moves the selection's caret with Shift
@@ -770,14 +777,14 @@ func (e *engine) selectableBox(el Element, id nodeID) {
 	sc.made = true
 	if x.scope == sc {
 		// The widget's own handlers hear the pointer and the focus too.
-		x.onPointer = beforePointer(sc.pointer, x.onPointer)
+		x.onPointer, x.fingerPans = beforePointer(sc.pointer, x.onPointer), x.onPointer == nil || x.fingerPans
 		if own := x.onFocus; own != nil {
 			x.onFocus = func(on bool) { sc.focus(on); own(on) }
 		} else {
 			x.onFocus = sc.focus
 		}
 	} else {
-		x.onPointer = sc.pointer
+		x.onPointer, x.fingerPans = sc.pointer, true
 		x.onFocus = sc.focus
 	}
 	// Keys the selection does not take go to the container's own.

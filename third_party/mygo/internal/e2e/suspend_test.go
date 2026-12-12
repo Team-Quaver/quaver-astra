@@ -87,7 +87,8 @@ func TestPageSuspend(t *testing.T) {
 		t.Errorf("after Suspend: controller visible %v, suspended %v", visible, p.IsSuspended())
 	}
 	p.Resume()
-	if visible, _ := pageController(t, w); !visible || p.IsSuspended() {
+	// Awake, and still invisible to WebView2 while its window is hidden.
+	if visible, _ := pageController(t, w); visible || p.IsSuspended() {
 		t.Errorf("after Resume: controller visible %v, suspended %v", visible, p.IsSuspended())
 	}
 	ticking(t, w)
@@ -100,6 +101,20 @@ func TestPageSuspend(t *testing.T) {
 	eventually(t, "the page awake as its window shows", func() bool { return !p.IsSuspended() })
 	if visible, _ := pageController(t, w); !visible {
 		t.Error("the shown window's page has an invisible controller")
+	}
+	ticking(t, w)
+
+	// A minimized window's page can be suspended too, and wakes as the
+	// window is restored.
+	w.Minimize()
+	eventually(t, "the window minimized", w.IsMinimized)
+	if err := suspendPage(t, p); err != nil {
+		t.Fatalf("Suspend of a minimized window's page: %v", err)
+	}
+	w.Restore()
+	eventually(t, "the page awake as its window is restored", func() bool { return !p.IsSuspended() })
+	if visible, _ := pageController(t, w); !visible {
+		t.Error("the restored window's page has an invisible controller")
 	}
 	ticking(t, w)
 

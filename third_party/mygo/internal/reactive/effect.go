@@ -35,6 +35,9 @@ func newPreEffect(fn func()) *Effect {
 }
 
 func (e *Effect) compute() bool {
+	if DisposedMemoDiagnostics && DisposedDepended != nil {
+		defer DeferDisposedReports()()
+	}
 	defer catch(&e.n)
 	rt.stats.Effects++
 	if e.n.inner != nil {
@@ -118,6 +121,9 @@ func Bind[T comparable](read func() T, write func(T)) *Binding[T] {
 }
 
 func (b *Binding[T]) compute() bool {
+	if DisposedMemoDiagnostics && DisposedDepended != nil {
+		defer DeferDisposedReports()()
+	}
 	defer catch(&b.n)
 	rt.stats.Effects++
 	if b.n.inner != nil {

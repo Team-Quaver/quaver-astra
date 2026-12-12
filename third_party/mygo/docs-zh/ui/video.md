@@ -167,6 +167,35 @@ func (f *frames) Rewind() error { f.next = 0; return nil }
 
 Windows on Arm 的 MPEG-4 读取器会忽略编辑列表，因此带 B 帧的 H.264 可能比音频落后几帧；需要精确同步时，编码时不使用 B 帧（`-x264-params bframes=0`）。在 macOS 上，带 `sdtp` box 的 AV1 MP4 文件在 `Seek` 之后可能一直空白到下一个关键帧；需要跳转时使用分片 MP4（`-movflags +frag_keyframe+empty_moov+default_base_moof`）。在浏览器中，带声音的视频在用户与页面交互之前可能以静音开始。
 
+## 画中画
+
+在 iOS 上，系统视频可以进入画中画，即 iOS 显示在其他应用之上的小窗口。
+
+```go
+p.SetPictureInPictureAutomatically(true). // 应用转到后台时
+	OnPictureInPictureRestore(func() {
+		app.showPlayer() // 视频回来之前，重新显示播放器
+	})
+
+ui.Button("画中画").OnClick(p.TogglePictureInPicture)
+ui.Text(func() string {
+	if p.IsPictureInPictureActive().Get() {
+		return "正在画中画中播放"
+	}
+	return ""
+})
+```
+
+`TogglePictureInPicture` 把 `Video` 显示的视频放进画中画，或者放回应用。`SetPictureInPictureAutomatically` 让 iOS 在视频播放时、应用转到后台的那一刻启动画中画。这个时机由 iOS 决定，应用自己的后台处理函数运行得太晚，无法启动它。`IsPictureInPictureActive` 在绑定中报告这个状态，不论是应用、iOS 还是用户改变了它。
+
+iOS 自己播放或暂停视频时，`Playing` 和 `IsPlaying` 会随之变化，比如按了画中画窗口上的按钮、来电，或者耳机断开。系统的播放按钮按播放器的 `Rate` 播放。用户点击把视频带回应用的按钮时，`OnPictureInPictureRestore` 运行，等下一帧显示出视频后，iOS 才把视频移回去。静音视频在画中画中会在应用转到后台后继续播放。
+
+画中画从 `Video` 显示视频的位置开始，也回到那里。
+
+应用需要 `audio` 后台模式，在 `mygo.json` 的 `ios.backgroundModes` 中设置。MyGo 准备画中画时把音频会话类别设为 `playback`。
+
+在其他系统上，这些方法什么也不做。页面有自己的画中画，即 `Page.TogglePictureInPicture`。Android 把整个 activity 放进画中画，而不是单个播放器。
+
 ## 辅助功能
 
 和图像一样，视频被当作装饰，辅助技术会忽略它们，除非用 `Label` 为它们命名。

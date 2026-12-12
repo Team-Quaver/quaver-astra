@@ -161,6 +161,12 @@ func TestOnActiveSpace(handle uintptr) bool {
 	return sendBool(id(handle), "isOnActiveSpace")
 }
 
+// TestAccessoryApp reports whether the app's activation policy is the
+// accessory one, without a Dock icon.
+func TestAccessoryApp() bool {
+	return send(theBackend.app, "activationPolicy") == nsApplicationActivationPolicyAccessory
+}
+
 // TestWindowLevel returns a window's level.
 func TestWindowLevel(handle uintptr) int {
 	return sendInt(id(handle), "level")

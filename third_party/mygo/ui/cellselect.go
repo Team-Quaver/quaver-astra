@@ -162,6 +162,7 @@ func (tb *TableElement[T, K]) cellRow(r *vrow[T, K], s *tableStrip) {
 	// menu to act on it; on one in the block, it keeps the block.
 	x := e.x(r.node)
 	press := x.onPointer
+	x.fingerPans = false
 	x.onPointer = func(ev PointerEvent) {
 		if press != nil {
 			press(ev)

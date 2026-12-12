@@ -75,6 +75,31 @@ func TestUnhandledEscape(t *testing.T) {
 	}
 }
 
+// An Escape nothing took leaves the focus where it is, its ring showing,
+// as in a browser: the next Tab goes on from there. The window still
+// hears of it.
+func TestUnhandledEscapeKeepsTheFocus(t *testing.T) {
+	d := newDialogView()
+	tt := NewTester(d.view, 500, 400)
+	escapes := 0
+	tt.e.escape = func() bool { escapes++; return false }
+	tt.Key(0, KeyTab)
+	tt.Key(0, KeyTab)
+	if !tt.Focused("Open") {
+		t.Fatal("two Tabs did not reach Open")
+	}
+	tt.Key(0, KeyEscape)
+	if !tt.Focused("Open") || !tt.e.focusVisible || escapes != 1 {
+		t.Fatalf("Escape on Open: Open focused %v, its ring %v, Escapes for the window %d; want the focus and its ring kept, one Escape",
+			tt.Focused("Open"), tt.e.focusVisible, escapes)
+	}
+	tt.Key(0, KeyTab)
+	if !tt.Focused("After") {
+		t.Errorf("Tab after Escape: Before focused %v, Open %v, After %v; want After",
+			tt.Focused("Before"), tt.Focused("Open"), tt.Focused("After"))
+	}
+}
+
 // A shortcut for Escape made as the view changes takes it at once, and
 // the window hears of the Escape once it is gone.
 func TestEscapeBeforeTheFrame(t *testing.T) {

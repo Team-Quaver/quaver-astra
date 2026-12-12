@@ -100,6 +100,20 @@ func (p *Painter) flatten(id nodeID, st *effectState) {
 	st.img, st.bmp = nil, nil
 }
 
+// letGoOfLayers has the layers of x's node, which leaves, transient: its
+// group's (a page fading out as it leaves) and its Cache's or effect's.
+// The renderers then free their textures once frames stop showing them,
+// rather than once Go collects them, which its small heap may put off
+// for minutes while each holds a texture as large as the element.
+func letGoOfLayers(x *nodeExt) {
+	if x.fading != nil && x.fading.img != nil {
+		x.fading.img.Transient = true
+	}
+	if x.fx != nil && layerLetGo != nil {
+		layerLetGo(x.fx)
+	}
+}
+
 // dropGroup lets go of id's layer as a group, as it paints opaque or in
 // a layer of another kind.
 func (p *Painter) dropGroup(id nodeID, xe *nodeExt) {

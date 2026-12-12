@@ -1917,6 +1917,20 @@ func (r *Renderer) waitRefresh() {
 	r.awaitDisplay(minRefresh, maxRefresh)
 }
 
+// SkipFrame tells that a frame the display paces changed nothing, and was
+// not rendered, as the toolkit's frames are when a frame loop changes
+// nothing it shows: the next frame waits for the display's next refresh,
+// as one following a frame rendered that changed nothing does (Render),
+// rather than follow at once (#3359).
+func (r *Renderer) SkipFrame() {
+	if r.pending || r.aside != "" || r.presentsUncapped() {
+		// The next frame waits for this one's present or the call made
+		// aside, or, uncapped, follows at once.
+		return
+	}
+	r.waitRefresh()
+}
+
 // waitComposed has the frame following one presented with sync interval 0 wait
 // for the composition that shows it (Ready): at least half a refresh, in case
 // DWM has nothing to compose and returns at once, whatever the display's rate,

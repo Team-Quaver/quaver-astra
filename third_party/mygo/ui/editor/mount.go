@@ -610,6 +610,7 @@ func (ed *editor) optionsKey() uint64 {
 	h.bool(o.keepScrollbars)
 	h.bool(o.hideScrollbars)
 	h.bool(o.noScrollbar)
+	h.bool(o.noScrollbarCarets)
 	bs := ed.barStyle
 	h.f32(bs.TrackWidth)
 	h.f32(bs.ThumbWidth)

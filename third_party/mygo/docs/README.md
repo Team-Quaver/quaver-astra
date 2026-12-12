@@ -188,6 +188,8 @@ components, from buttons to tables.
   guide to System Settings with the app to drag into its list.
 - [Render](plugins/render.md): videos of native UI, its frames drawn on
   the GPU and encoded with the system's encoders, with sound.
+- [Audio Capture](plugins/audiocapture.md): zero-cgo microphone and system
+  audio loopback capture, real-time PCM streaming, metering, VAD, and WAV export.
 
 ## Reference
 

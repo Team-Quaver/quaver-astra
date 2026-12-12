@@ -2,6 +2,7 @@ package markdown
 
 import (
 	"image"
+	"math"
 	"testing"
 
 	"github.com/egoist/mygo/style"
@@ -126,5 +127,54 @@ func TestTableCellMeasuresObjects(t *testing.T) {
 	}
 	if head.W < 150 {
 		t.Errorf("the column of the math is %.1f DIPs wide, narrower than its 150 DIPs object", head.W)
+	}
+}
+
+// Code within text keeps room between its ground and the text beside it
+// (#3429), as CSS's text-autospace spaces ideographs from Latin letters:
+// its ground's reach and Theme.InlineCodeMargin past it beside letters
+// and ideographs, the ground's reach alone beside punctuation, none
+// beside a space, and only at the ends of code split into spans.
+func TestCodeSpanMargin(t *testing.T) {
+	margins := func(src string, th *Theme) map[string][2]float32 {
+		t.Helper()
+		var v *ViewElement
+		tt := ui.NewTester(func() { v = View(src, &Options{Theme: th}) }, 700, 200)
+		tt.Frame()
+		out := map[string][2]float32{}
+		for _, sp := range rvRow(t, v.st, 1).para.spans {
+			m := style.Resolve(sp.Style).Margin()
+			out[sp.Text] = [2]float32{m.Left, m.Right}
+		}
+		return out
+	}
+	th := &Theme{FontSize: 16}
+	size := 16 * float32(0.875) // CodeSize
+	hug, gap := size*codeHug, float32(16*0.125)
+	check := func(src, span string, want [2]float32) {
+		t.Helper()
+		got := margins(src, th)[span]
+		if math.Abs(float64(got[0]-want[0])) > 1e-3 || math.Abs(float64(got[1]-want[1])) > 1e-3 {
+			t.Errorf("%q: %q has margins %v, want %v", src, span, got, want)
+		}
+	}
+	check("工作区只多了`package.json`和`package-lock.json`两个版本文件", "package.json", [2]float32{hug + gap, hug + gap})
+	check("工作区只多了`package.json`和`package-lock.json`两个版本文件", "package-lock.json", [2]float32{hug + gap, hug + gap})
+	check("The files `session.go` and more", "session.go", [2]float32{})
+	check("Call (`f`), then", "f", [2]float32{hug, hug})
+	check("请看`a`", "a", [2]float32{hug + gap, 0})
+	check("`a`就好", "a", [2]float32{0, hug + gap})
+	// Code split into spans, by HTML within it: one ground, with margins
+	// at its ends alone.
+	split := margins("看<code>ab<b>cd</b></code>吧", th)
+	if got := split["ab"]; got != [2]float32{hug + gap, 0} {
+		t.Errorf("the code's first span has margins %v", got)
+	}
+	if got := split["cd"]; got != [2]float32{0, hug + gap} {
+		t.Errorf("the code's last span has margins %v", got)
+	}
+	// None, as before.
+	if got := margins("请看`a`吧", &Theme{FontSize: 16, InlineCodeMargin: -1})["a"]; got != [2]float32{} {
+		t.Errorf("with InlineCodeMargin -1, margins %v", got)
 	}
 }

@@ -475,7 +475,9 @@ A `Theme` configures fonts and line heights (`Font`, `FontSize`, `LineHeight`,
 `CodeFont`, `CodeLineHeight`), colors (`Text`, `Muted`, `Link`, `Strong`,
 `Code`, `CodeBackground`, `Rule`, `Mark`, `Checkbox`), weights
 (`StrongWeight`, `LinkWeight`), code sizes (`CodeSize`, `InlineCodeSize`),
-spacing (`BlockSpacing`, `ItemSpacing`, `ListIndent`), headings (`Headings`),
+the room between a code span's background and the text beside it
+(`InlineCodeMargin`, 0.125em by default, none beside a space or at a
+line's ends, negative for none at all), spacing (`BlockSpacing`, `ItemSpacing`, `ListIndent`), headings (`Headings`),
 block quotes and GitHub alerts (`QuoteBar`, `QuoteText`, `QuoteBarWidth`,
 `Alerts`), code blocks (`CodeBlockBackground`, `CodeBlockBorder`,
 `CodeBlockRadius`, `CodeBlockPadding`, `CodeColors` /

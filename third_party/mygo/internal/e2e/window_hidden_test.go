@@ -15,8 +15,8 @@ import (
 // Context.WindowHidden: a view following it runs as its window hides, out
 // of sight, and again as it shows. A frame waiting for the display would
 // never come: a minimized or hidden window's display link stops on macOS,
-// and Windows sends a minimized window no WM_PAINT. Linux and Windows
-// tell only that a window is minimized, and Xvfb has no window manager to
+// and Windows sends a minimized or hidden window no WM_PAINT. Linux tells
+// only that a window is minimized, and Xvfb has no window manager to
 // minimize one.
 func TestWindowHiddenBuildsAsItHides(t *testing.T) {
 	type state struct {
@@ -25,7 +25,7 @@ func TestWindowHiddenBuildsAsItHides(t *testing.T) {
 		do func(w *mygo.Window) (undo func())
 	}
 	var states []state
-	if runtime.GOOS == "darwin" {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 		states = append(states, state{"hidden", func(w *mygo.Window) func() {
 			w.Hide()
 			return w.Show

@@ -194,3 +194,30 @@ func TestExtractArchiveLimit(t *testing.T) {
 		t.Fatal("over the limit, unpacked")
 	}
 }
+
+// A file's signature holds for what it is, and for nothing that differs
+// in a field: another app signed with the same key, another target or
+// version, or a delta from another version.
+func TestVerifyFile(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	sum := sha256.Sum256([]byte("archive"))
+	f := File{App: "com.example.app", Kind: "delta", Target: "darwin-arm64", Version: "1.1.0", From: "1.0.0"}
+	sig := SignFile(priv, f, sum[:])
+	if err := VerifyFile(pub, f, sum[:], sig); err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []File{
+		{App: "com.example.other", Kind: f.Kind, Target: f.Target, Version: f.Version, From: f.From},
+		{App: f.App, Kind: "archive", Target: f.Target, Version: f.Version, From: f.From},
+		{App: f.App, Kind: f.Kind, Target: "darwin-amd64", Version: f.Version, From: f.From},
+		{App: f.App, Kind: f.Kind, Target: f.Target, Version: "1.2.0", From: f.From},
+		{App: f.App, Kind: f.Kind, Target: f.Target, Version: f.Version, From: "0.9.0"},
+	} {
+		if VerifyFile(pub, other, sum[:], sig) == nil {
+			t.Errorf("signed as %+v, verified as %+v", f, other)
+		}
+	}
+	if VerifyFile(pub, f, sum[:], Sign(priv, sum[:])) == nil {
+		t.Error("the bare signature of the digest verified as the file's")
+	}
+}

@@ -7,12 +7,15 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/linux"
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/ui"
 )
 
 // x11Clipboard reads the clipboard as an X client apart from GTK does: its
@@ -68,5 +71,78 @@ func TestClipboardReadEndsWithQuit(t *testing.T) {
 	mygo.RunOnMain(linux.TestEndModals)
 	if png := wait.For(t, "the read ended", read); png != nil {
 		t.Errorf("read %d bytes from an owner that sends none", len(png))
+	}
+}
+
+func TestPrimarySelectionX11(t *testing.T) {
+	var frames atomic.Int32
+	w := newWindow(t, mygo.WindowOptions{
+		Width: 400, Height: 200,
+		Content: ui.View(func() {
+			ui.Column().Selectable().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(20)).Draw(countFrames(&frames)).Children(func() {
+				ui.Text("MyGo PRIMARY").Style(style.Width(style.Fill), style.Height(30))
+				ui.Text("Unicode 世🙂").Style(style.Width(style.Fill), style.Height(30))
+			})
+		}),
+	})
+	preserveClipboard(t)
+	const clip = "ordinary clipboard"
+	mygo.Clipboard.WriteText(clip)
+	w.Focus()
+	eventually(t, "a frame", func() bool { return frames.Load() > 0 })
+	if !click(w, 24, 28) || !pressKeys("Control_L", "a") {
+		t.Skip("X11 input automation unavailable")
+	}
+	eventually(t, "the selected text offered through X11 PRIMARY", func() bool {
+		text, ok := linux.TestX11Primary()
+		return ok && string(text) == "MyGo PRIMARY\nUnicode 世🙂"
+	})
+	if got := mygo.Clipboard.ReadText(); got != clip {
+		t.Fatalf("selection changed CLIPBOARD to %q", got)
+	}
+}
+
+func TestPrimarySelectionMiddleClickPasteX11(t *testing.T) {
+	xclip, err := exec.LookPath("xclip")
+	if err != nil {
+		t.Skip("xclip is needed to publish a non-MyGo PRIMARY selection")
+	}
+	var frames atomic.Int32
+	val := ui.NewSignal("")
+	w := newWindow(t, mygo.WindowOptions{
+		Width: 400, Height: 160,
+		Content: ui.View(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20)).Draw(countFrames(&frames)).Children(func() {
+				ui.TextInput(val).Style(style.Width(320), style.Height(36))
+			})
+		}),
+	})
+	preserveClipboard(t)
+	const clip = "ordinary clipboard"
+	const primary = "from xclip 世🙂"
+	mygo.Clipboard.WriteText(clip)
+	cmd := exec.Command(xclip, "-selection", "primary")
+	cmd.Stdin = strings.NewReader(primary)
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "foreign PRIMARY selection", func() bool {
+		text, ok := linux.TestX11Primary()
+		return ok && string(text) == primary
+	})
+	w.Focus()
+	eventually(t, "a frame", func() bool { return frames.Load() > 0 })
+	var ok bool
+	mygo.RunOnMain(func() { ok = linux.TestMiddleClickSurface(w.NativeHandle(), 60, 38) })
+	if !ok {
+		t.Skip("X11 input automation unavailable")
+	}
+	eventually(t, "middle click pasted PRIMARY into the input", func() bool {
+		var got string
+		mygo.RunOnMain(func() { got = val.Peek() })
+		return got == primary
+	})
+	if got := mygo.Clipboard.ReadText(); got != clip {
+		t.Fatalf("middle-click paste changed CLIPBOARD to %q", got)
 	}
 }

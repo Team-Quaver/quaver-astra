@@ -114,6 +114,62 @@ func TestDynamicKeepsFocusThroughExit(t *testing.T) {
 	}
 }
 
+// A text input made anew in the focus's place goes on where the one
+// before left it, when it edits the same value: its caret, its selection
+// and its history of edits (#3466).
+func TestDynamicKeepsTextInputState(t *testing.T) {
+	for _, exit := range []bool{false, true} {
+		key := NewSignal(0)
+		q, other := NewSignal(""), NewSignal("hello world")
+		var in *TextInputElement
+		leaving := style.Of()
+		if exit {
+			leaving = style.Of(Animate(linear), style.Exit(style.Opacity(0)))
+		}
+		tt := NewTester(func() {
+			DynamicOn(key.Get, func(k int) {
+				Column().Style(leaving).Children(func() {
+					v := q
+					if k == 2 {
+						v = other
+					}
+					in = TextInput(v)
+					in.Label("Search")
+				})
+			})
+		}, 300, 200)
+		tt.Focus("Search")
+		tt.Type("hello world")
+		for range 3 {
+			tt.Key(0, KeyLeft)
+		}
+		tt.Key(Shift, KeyLeft)
+		key.Set(1)
+		tt.Frame()
+		if a, b := in.TextSelection(); !tt.Focused("Search") || a != 7 || b != 8 {
+			t.Fatalf("exit %v: remade, focused %v, selection %d..%d, want 7..8", exit, tt.Focused("Search"), a, b)
+		}
+		tt.Type("X")
+		if q.Peek() != "hello wXrld" {
+			t.Fatalf("exit %v: typed over the selection: %q", exit, q.Peek())
+		}
+		tt.Key(Cmd, KeyZ)
+		tt.Key(Cmd, KeyZ)
+		if q.Peek() != "" {
+			t.Fatalf("exit %v: undo took back the typing before the remake to %q", exit, q.Peek())
+		}
+		// An input of another value starts anew, its caret at the end.
+		tt.Type("hello world")
+		tt.Key(0, KeyLeft)
+		key.Set(2)
+		tt.Advance(time.Second)
+		if a, b := in.TextSelection(); a != 11 || b != 11 {
+			t.Errorf("exit %v: another value took the selection %d..%d", exit, a, b)
+		}
+		tt.Close()
+	}
+}
+
 func TestAccordion(t *testing.T) {
 	general, privacy, advanced := NewSignal(true), NewSignal(false), NewSignal(false)
 	tt := NewTester(func() {

@@ -13,18 +13,50 @@ type Rasterizer struct {
 	penX, penY     float32
 	firstX, firstY float32
 	open           bool
+	// span holds, for each row, the first and last cells of acc that
+	// edges added to, or an empty span: the rest of the row adds
+	// nothing to its running sum. A long thin path's mask is mostly such
+	// cells, which Mask then fills without summing, and Reset need not
+	// clear.
+	span [][2]int32
 }
 
 // Reset prepares the rasterizer for a w×h mask.
 func (z *Rasterizer) Reset(w, h int) {
+	// Only the spans edges added to hold anything but zeros.
+	for y, s := range z.span[:z.h] {
+		if s[0] <= s[1] {
+			clear(z.acc[y*z.w+int(s[0]) : y*z.w+int(s[1])+1])
+		}
+	}
 	z.w, z.h = w, h
 	if cap(z.acc) < w*h {
 		z.acc = make([]float32, w*h)
 	} else {
 		z.acc = z.acc[:w*h]
-		clear(z.acc)
+	}
+	if cap(z.span) < h {
+		z.span = make([][2]int32, h)
+	}
+	z.span = z.span[:h]
+	for y := range z.span {
+		z.span[y] = [2]int32{math.MaxInt32, -1}
 	}
 	z.open = false
+}
+
+// Size returns the size of the mask the rasterizer draws.
+func (z *Rasterizer) Size() (w, h int) { return z.w, z.h }
+
+// touch notes that edges add to cells x0 to x1 of row y: add moves those
+// left of the row to its first cell, and leaves out those right of it.
+func (z *Rasterizer) touch(y, x0, x1 int) {
+	if x0 >= z.w {
+		return
+	}
+	s := &z.span[y]
+	s[0] = min(s[0], int32(max(x0, 0)))
+	s[1] = max(s[1], int32(min(max(x1, 0), z.w-1)))
 }
 
 // MoveTo starts a contour, closing the previous one.
@@ -110,6 +142,7 @@ func (z *Rasterizer) LineTo(bx, by float32) {
 		x0f := float32(x0i)
 		x1i := int(math.Ceil(float64(x1)))
 		x1c := float32(x1i)
+		z.touch(y, x0i, max(x1i, x0i+1))
 		if x1i <= x0i+1 {
 			xmf := 0.5*(x+xNext) - x0f
 			add(row, x0i, d-d*xmf)
@@ -155,20 +188,53 @@ func add(row []float32, x int, v float32) {
 func (z *Rasterizer) Mask(dst []byte, stride int) {
 	z.ClosePath()
 	for y := 0; y < z.h; y++ {
+		out := dst[y*stride : y*stride+z.w]
+		row, from := z.row(y, out)
 		var acc float32
-		row := z.acc[y*z.w : (y+1)*z.w]
-		out := dst[y*stride:]
 		for x, v := range row {
 			acc += v
-			a := acc
-			if a < 0 {
-				a = -a
-			}
-			if a > 1 {
-				a = 1
-			}
-			out[x] = uint8(a*255 + 0.5)
+			out[from+x] = nonZero(acc)
 		}
+		z.fillPast(y, out, nonZero(acc))
+	}
+}
+
+// nonZero returns the coverage of a running sum by the non-zero rule.
+func nonZero(a float32) uint8 {
+	if a < 0 {
+		a = -a
+	}
+	if a > 1 {
+		a = 1
+	}
+	return uint8(a*255 + 0.5)
+}
+
+// row returns the cells of row y of acc that edges added to, and the
+// first's index, and zeroes out before it.
+func (z *Rasterizer) row(y int, out []byte) ([]float32, int) {
+	s := z.span[y]
+	if s[0] > s[1] {
+		return nil, 0
+	}
+	clear(out[:s[0]])
+	return z.acc[y*z.w+int(s[0]) : y*z.w+int(s[1])+1], int(s[0])
+}
+
+// fillPast sets the cells of out past row y's span to v, the coverage of
+// the running sum there: all of them for a row edges added nothing to.
+func (z *Rasterizer) fillPast(y int, out []byte, v uint8) {
+	from := 0
+	if s := z.span[y]; s[0] <= s[1] {
+		from = int(s[1]) + 1
+	}
+	rest := out[from:]
+	if v == 0 {
+		clear(rest)
+		return
+	}
+	for i := range rest {
+		rest[i] = v
 	}
 }
 
@@ -177,22 +243,27 @@ func (z *Rasterizer) Mask(dst []byte, stride int) {
 func (z *Rasterizer) MaskEvenOdd(dst []byte, stride int) {
 	z.ClosePath()
 	for y := 0; y < z.h; y++ {
+		out := dst[y*stride : y*stride+z.w]
+		row, from := z.row(y, out)
 		var acc float32
-		row := z.acc[y*z.w : (y+1)*z.w]
-		out := dst[y*stride:]
 		for x, v := range row {
 			acc += v
-			a := acc
-			if a < 0 {
-				a = -a
-			}
-			// Fold the winding number: 0, 2, 4… are outside, 1, 3, 5…
-			// inside, and coverage in between ramps.
-			a -= 2 * float32(int(a/2))
-			if a > 1 {
-				a = 2 - a
-			}
-			out[x] = uint8(a*255 + 0.5)
+			out[from+x] = evenOdd(acc)
 		}
+		z.fillPast(y, out, evenOdd(acc))
 	}
+}
+
+// evenOdd returns the coverage of a running sum by the even-odd rule.
+func evenOdd(a float32) uint8 {
+	if a < 0 {
+		a = -a
+	}
+	// Fold the winding number: 0, 2, 4… are outside, 1, 3, 5… inside,
+	// and coverage in between ramps.
+	a -= 2 * float32(int(a/2))
+	if a > 1 {
+		a = 2 - a
+	}
+	return uint8(a*255 + 0.5)
 }

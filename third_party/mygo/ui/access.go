@@ -183,7 +183,9 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 		return v.Empty() && !box.Empty()
 	}
 	// clip is what the window shows of the content around the node: the
-	// boxes, inside their borders, of the ancestors that clip.
+	// boxes, inside their borders, of the ancestors that clip, and the
+	// parts of the ancestors that paint (paintedPart), which the node
+	// cuts by its own.
 	// walk describes id and what is inside it, under the node at parent,
 	// and reports whether what it described depends on more than the
 	// nodes marked (volatile, accessReuse). rolesSame tells that the
@@ -209,7 +211,18 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 			}
 			off = off || x.accessDisabled
 		}
-		entry := accessEntry(off, gone, scrolled, inText)
+		if n.kind != kindGroup {
+			if n.lifted {
+				// Flying, it paints in the window's clip (paintLifted).
+				clip = Rect{0, 0, e.width, e.height}
+			}
+			if part, ok := e.paintedPart(id); ok {
+				clip = clip.Intersect(part)
+			}
+		}
+		// The clip it is entered under, as accessReuse compares it: not
+		// yet cut by its own overflow.
+		entry, entered := accessEntry(off, gone, scrolled, inText), clip
 		if reuse && rolesSame && e.accessReuse(t, id, n, parent, entry, clip) {
 			return false
 		}
@@ -390,7 +403,7 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 		}
 		if leaf {
 			if record {
-				e.recordAccess(id, n, start, len(t.Nodes), entry, clip, volatile)
+				e.recordAccess(id, n, start, len(t.Nodes), entry, entered, volatile)
 			}
 			return volatile
 		}
@@ -404,7 +417,7 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 			}
 		}
 		if record {
-			e.recordAccess(id, n, start, len(t.Nodes), entry, clip, volatile)
+			e.recordAccess(id, n, start, len(t.Nodes), entry, entered, volatile)
 		}
 		return volatile
 	}
@@ -429,6 +442,36 @@ func (e *engine) innerBox(id nodeID) Rect {
 	r := e.shownBox(id)
 	t, rr, b, l := e.style(id).borders()
 	return Rect{r.X + l, r.Y + t, max(r.W-l-rr, 0), max(r.H-t-b, 0)}
+}
+
+// paintedPart returns the part of id's box that paints, of it and of
+// what is inside it, as the box bounding it in the window, posed, and
+// whether it is not all of it: what its ClipInset leaves of the part
+// visiblePart says shows.
+func (e *engine) paintedPart(id nodeID) (Rect, bool) {
+	st := e.paintStyle(id)
+	collapsing := e.n(id).flags&flagMoving != 0 && e.ext[id].motion.collapse < 1
+	if !collapsing && !st.Collapse && !st.BackfaceHidden && !st.ClipInset.IsSet() {
+		return Rect{}, false
+	}
+	box := e.absRect(id)
+	part, cut := e.visiblePart(id, box)
+	if st.ClipInset.IsSet() {
+		in := st.ClipInset.Edges(box.W, box.H)
+		inset := Rect{box.X + in[3], box.Y + in[0], box.W - in[1] - in[3], box.H - in[0] - in[2]}
+		if cut {
+			inset = inset.Intersect(part)
+		}
+		part, cut = inset, true
+	}
+	if !cut {
+		return Rect{}, false
+	}
+	if part.Empty() {
+		// Posed, an empty part may bound some room.
+		return Rect{}, true
+	}
+	return e.posedRect(id, part), true
 }
 
 // setPositions gives the options of a list box, the items of a menu and

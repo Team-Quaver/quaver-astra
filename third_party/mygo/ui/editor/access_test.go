@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -383,6 +384,77 @@ func TestDiffLineBoxes(t *testing.T) {
 			if got == n.Bounds {
 				t.Errorf("layout %d, %s: line 6 is the whole side", layout, side.name)
 			}
+		}
+	}
+}
+
+// An editor that moves without changing size, as the room around it
+// grows or its page scrolls, tells where its lines show now: its line
+// boxes, a diff's of the lines a separator collapses among them, and a
+// diff's line nodes, the deleted lines' too, move with it.
+func TestAccessLinesFollowAMovedEditor(t *testing.T) {
+	var sb strings.Builder
+	for i := range 100 {
+		fmt.Fprintf(&sb, "line %d\n", i)
+	}
+	old, nw := accessDiff()
+	st := &State{Buffer: NewBuffer(sb.String())}
+	d := &DiffState{Old: NewBuffer(old), New: NewBuffer(nw), Layout: DiffUnified}
+	pad := ui.NewSignal(float32(0))
+	tt := newTester(func() {
+		ui.ScrollView().Style(fillStyle).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Align(style.Start), style.PaddingTop(pad), style.PaddingLeft(pad)).Children(func() {
+				View(st).Style(style.Width(600), style.Height(200))
+				DiffView(d).Style(style.Width(700), style.Height(300))
+				ui.Box().Style(style.Width(style.Fill), style.Height(2000))
+			})
+		})
+	}, 900, 800)
+	// ui.Tester's frames: this package's Frame refreshes the States, which
+	// places the editors again wherever they are.
+	tt.Tester.Frame()
+	// places returns where the editor's first line box, the diff's first
+	// (its separator's) and the diff's lines of its change are from the
+	// tops of their text fields, and where those are.
+	places := func() (out []string, fields string) {
+		field, _ := accessNamed(tt, "Code editor")
+		if len(field.LineBoxes) > 0 {
+			b := field.LineBoxes[0]
+			out = append(out, fmt.Sprintf("line %d at %v, %v", b.Line, b.Bounds.X-field.Bounds.X, b.Bounds.Y-field.Bounds.Y))
+		}
+		side, _ := accessNamed(tt, "New text")
+		if len(side.LineBoxes) > 0 {
+			b := side.LineBoxes[0]
+			out = append(out, fmt.Sprintf("%d lines from %d at %v, %v", max(b.Count, 1), b.Line, b.Bounds.X-side.Bounds.X, b.Bounds.Y-side.Bounds.Y))
+		}
+		lines, boxes := sideLines(tt, "New text")
+		for i, l := range lines {
+			if l.text == "line 20" || l.text == "changed 20" {
+				out = append(out, fmt.Sprintf("%s %q at %v, %v", l.line, l.text, float64(boxes[i].X)-side.Bounds.X, float64(boxes[i].Y)-side.Bounds.Y))
+			}
+		}
+		return out, fmt.Sprint(field.Bounds, side.Bounds)
+	}
+	want, fields := places()
+	if len(want) != 4 {
+		t.Fatalf("not the lines in view: %q", want)
+	}
+	for _, move := range []struct {
+		name string
+		fn   func()
+	}{
+		{"the room around it grown", func() { pad.Set(150) }},
+		{"the page scrolled", func() { tt.Tester.Scroll(ui.Point{X: 450, Y: 10}, 0, 60) }},
+	} {
+		move.fn()
+		tt.Tester.Frame()
+		got, moved := places()
+		if moved == fields {
+			t.Fatalf("%s: the fields are where they were, %s", move.name, fields)
+		}
+		fields = moved
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: from their fields' tops, %q, want %q", move.name, got, want)
 		}
 	}
 }

@@ -142,6 +142,69 @@ func TestPopoverTabAndFocusReturn(t *testing.T) {
 	}
 }
 
+// TestPopoverOnARichTextLinkTab: Tab reaches a popover anchored on a link
+// of a RichText, after the paragraph's links, as one anchored on a button
+// after the button, and goes on inside it, though every run is a hidden
+// node.
+func TestPopoverOnARichTextLinkTab(t *testing.T) {
+	labels := []string{"Before", "the guide", "undo", "Rename", "Duplicate", "After"}
+	tt := NewTester(func() {
+		Column().Children(func() {
+			Button("Before")
+			var guide Element
+			RichText(func() {
+				Text("Read ")
+				guide = Link("the guide", "https://example.com/guide")
+				Text(" or ")
+				Text("undo").OnClick(func() {})
+			})
+			Popover(guide, NewSignal(true), func(panel Element) {
+				Button("Rename")
+				Button("Duplicate")
+			})
+			Button("After")
+		})
+	}, 400, 300)
+	tt.Focus("Before")
+	if got := tabs(tt, 0, 5, labels...); !slices.Equal(got, labels[1:]) {
+		t.Fatalf("Tab went %q", got)
+	}
+	if got := tabs(tt, Shift, 5, labels...); !slices.Equal(got, []string{"Duplicate", "Rename", "undo", "the guide", "Before"}) {
+		t.Errorf("Shift+Tab went %q", got)
+	}
+}
+
+// TestPopoverOnANestedRichTextLinkTab: Tab reaches a popover anchored on a
+// link of a RichText inside another too, and an element in that one, which
+// takes no focus as it is in a run, does not hold Tab where it is.
+func TestPopoverOnANestedRichTextLinkTab(t *testing.T) {
+	labels := []string{"Before", "Inline", "the notes", "Copy", "After"}
+	tt := NewTester(func() {
+		Column().Children(func() {
+			Button("Before")
+			var notes Element
+			RichText(func() {
+				Text("See ")
+				RichText(func() {
+					Button("Inline")
+					notes = Link("the notes", "https://example.com/notes")
+				})
+			})
+			Popover(notes, NewSignal(true), func(panel Element) {
+				Button("Copy")
+			})
+			Button("After")
+		})
+	}, 400, 300)
+	tt.Focus("Before")
+	if got := tabs(tt, 0, 3, labels...); !slices.Equal(got, []string{"the notes", "Copy", "After"}) {
+		t.Fatalf("Tab went %q", got)
+	}
+	if got := tabs(tt, Shift, 3, labels...); !slices.Equal(got, []string{"Copy", "the notes", "Before"}) {
+		t.Errorf("Shift+Tab went %q", got)
+	}
+}
+
 func TestDialog(t *testing.T) {
 	open := NewSignal(false)
 	var got []string

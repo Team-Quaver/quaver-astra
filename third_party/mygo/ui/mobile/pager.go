@@ -36,10 +36,18 @@ func PageView(page *ui.Signal[int], count int, build func(i int)) ui.Element {
 				return
 			}
 			p := ui.Untrack(at)
-			switch to := pos + throw(velocity); {
-			case to < -w/2:
+			switch {
+			case abs(pos) > pageFlingDistance && abs(velocity) > pageFlingSpeed:
+				// Thrown, as ViewPager's: the way it went, if it went
+				// far enough.
+				if velocity < 0 && pos < 0 {
+					p++
+				} else if velocity > 0 && pos > 0 {
+					p--
+				}
+			case pos < -w/2:
 				p++
-			case to > w/2:
+			case pos > w/2:
 				p--
 			}
 			page.Set(max(0, min(p, count-1)))
@@ -54,6 +62,14 @@ func PageView(page *ui.Signal[int], count int, build func(i int)) ui.Element {
 	})
 	return box
 }
+
+// pageFlingDistance is how far, in DIPs, and pageFlingSpeed how fast, in
+// DIPs a second, a finger goes before it throws a page on, ViewPager's:
+// slower, a page turns once it is half way.
+const (
+	pageFlingDistance = 25
+	pageFlingSpeed    = 400
+)
 
 // PageDots shows which of count pages is chosen, as UIPageControl does.
 func PageDots(page *ui.Signal[int], count int) ui.Element {

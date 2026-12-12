@@ -1,5 +1,5 @@
 // Package mp3 decodes MP3 files for package audio, with
-// github.com/hajimehoshi/go-mp3. Import it for its side effect:
+// github.com/tphakala/go-mp3. Import it for its side effect:
 //
 //	import _ "github.com/egoist/mygo/audio/mp3"
 package mp3
@@ -8,9 +8,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 
 	"github.com/egoist/mygo/audio"
-	gomp3 "github.com/hajimehoshi/go-mp3"
+	gomp3 "github.com/tphakala/go-mp3/pcm"
 )
 
 func init() {
@@ -22,44 +23,45 @@ func init() {
 	}
 }
 
-// NewDecoder returns a decoder of the MP3 file r, which decodes to stereo.
+// NewDecoder returns a decoder of the MP3 file r.
 func NewDecoder(r io.ReadSeeker) (_ audio.Decoder, err error) {
 	defer bad(&err)
-	d, err := gomp3.NewDecoder(r)
+	d, err := gomp3.NewDecoder(r, gomp3.WithF32())
 	if err != nil {
 		return nil, err
 	}
-	return &decoder{d: d}, nil
+	return &decoder{d: d, channels: d.Info().Channels}, nil
 }
 
-// go-mp3 decodes to 16-bit stereo: 4 bytes a frame.
-const frameBytes = 4
+// go-mp3's float32 output uses 4 bytes per sample.
+const sampleBytes = 4
 
 type decoder struct {
-	d   *gomp3.Decoder
-	buf []byte
+	d        *gomp3.Decoder
+	channels int
+	buf      []byte
 }
 
-func (d *decoder) SampleRate() int { return d.d.SampleRate() }
-func (d *decoder) Channels() int   { return 2 }
+func (d *decoder) SampleRate() int { return d.d.Info().SampleRate }
+func (d *decoder) Channels() int   { return d.channels }
 
 func (d *decoder) Len() int64 {
-	if n := d.d.Length(); n > 0 {
-		return n / frameBytes
+	if n := d.d.Info().TotalSamples; n > 0 && n <= uint64(math.MaxInt64) {
+		return int64(n)
 	}
 	return -1
 }
 
 func (d *decoder) Read(dst []float32) (int, error) {
-	n := len(dst) / 2 * frameBytes
+	n := len(dst) / d.channels * sampleBytes
 	if cap(d.buf) < n {
 		d.buf = make([]byte, n)
 	}
 	b := d.buf[:n]
 	got, err := d.read(b)
-	got -= got % frameBytes
-	for i := 0; i < got/2; i++ {
-		dst[i] = float32(int16(binary.LittleEndian.Uint16(b[2*i:]))) / (1 << 15)
+	got -= got % sampleBytes
+	for i := 0; i < got/sampleBytes; i++ {
+		dst[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[sampleBytes*i:]))
 	}
 	if got > 0 {
 		// A read can decode frames and then fail on a corrupt frame or on
@@ -67,9 +69,9 @@ func (d *decoder) Read(dst []float32) (int, error) {
 		// failure with them. An ordinary end of the file stays deferred,
 		// so that the next read reports it.
 		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-			return got / 2, err
+			return got / sampleBytes, err
 		}
-		return got / 2, nil
+		return got / sampleBytes, nil
 	}
 	if err == io.ErrUnexpectedEOF {
 		err = io.EOF
@@ -79,7 +81,7 @@ func (d *decoder) Read(dst []float32) (int, error) {
 
 func (d *decoder) SetPosition(frame int64) (err error) {
 	defer bad(&err)
-	_, err = d.d.Seek(frame*frameBytes, io.SeekStart)
+	_, err = d.d.SeekToSample(frame)
 	return err
 }
 

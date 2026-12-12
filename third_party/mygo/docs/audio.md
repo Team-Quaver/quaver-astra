@@ -142,7 +142,8 @@ box. Import a format's package for its side effect, as with package
 |---|---|---|
 | `audio` | WAV | built in |
 | `audio/vorbis` | Ogg Vorbis | [jfreymuth/oggvorbis](https://github.com/jfreymuth/oggvorbis) |
-| `audio/mp3` | MP3 | [hajimehoshi/go-mp3](https://github.com/hajimehoshi/go-mp3) |
+| `audio/mp3` | MP3 | [tphakala/go-mp3](https://github.com/tphakala/go-mp3) |
+| `audio/aiff` | AIFF and uncompressed AIFF-C | built in |
 | `audio/flac` | FLAC, in MP4 too | [mewkiz/flac](https://github.com/mewkiz/flac) |
 | `audio/aac` | AAC-LC: in MP4 (.m4a), and ADTS (.aac) | AudioToolbox on macOS and Media Foundation on Windows; [tphakala/go-aac](https://github.com/tphakala/go-aac), under the LGPL, elsewhere |
 | `audio/mp4` | MP4 (.m4a, .mp4, .m4s), with Apple Lossless (ALAC) | built in |

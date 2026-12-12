@@ -287,6 +287,10 @@ type Builder struct {
 	GeneralFill, NoClipSkip bool
 	// ClipSkip enables the clip-coverage flag understood by the Metal shader.
 	ClipSkip bool
+	// NoShareClips keeps each clip's scissor rectangle for the batches of
+	// what it holds, where sharedScissor would give them the frame's, for
+	// tests and measurements that compare the two.
+	NoShareClips bool
 	// NoJoin keeps the batches of each class apart, however small (see
 	// joinLast), for tests and measurements that compare the two.
 	NoJoin bool
@@ -672,7 +676,7 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 				in.Clip, in.ClipRadii = plain.Clip, plain.ClipRadii
 				b.preparedMask = plainMask
 				class, continuous := b.classOf(in)
-				b.batchLast(0, plainScissor, class, continuous)
+				b.batchLast(0, b.sharedScissor(in, op.Transform, plainScissor), class, continuous)
 			}
 		case scene.OpEffect:
 			if !op.Rect.Empty() && int(op.Start) < len(s.Effects) && s.Effects[op.Start].Effect != nil {
@@ -917,8 +921,9 @@ func (b *Builder) add(in Instance, image uintptr, m scene.Affine) {
 		b.markFill(&in, m, cur)
 	}
 	class, continuous := b.classOf(&in)
+	sc := b.sharedScissor(&in, m, b.batchScissor(cur))
 	b.Instances = append(b.Instances, in)
-	b.batchLast(image, b.batchScissor(cur), class, continuous)
+	b.batchLast(image, sc, class, continuous)
 }
 
 // batchLast puts the last instance of b.Instances, prepared within the
@@ -1099,6 +1104,61 @@ func (b *Builder) batchScissor(cur *clip) Scissor {
 		return b.splitScissor
 	}
 	return cur.scissor
+}
+
+// shareMax is the most pixels, in the frame, that an instance's quad may
+// reach beyond its clip's scissor rectangle for sharedScissor to draw it
+// with the frame's: as shadowSplitMin, about what a draw call costs.
+const shareMax = shadowSplitMin
+
+// sharedScissor returns the scissor rectangle of the batch of in, an
+// instance prepared within the current clip under m: sc, its clip's, or
+// the frame's, when sc would cut nothing that the shader doesn't. A batch
+// ends where its scissor rectangle changes,
+// and each clip's is its own, so nested clips (a cell, its caption and its
+// value, in each of the cells of a card) would draw a call each, and
+// interleaved with what lies between them, a call per op (#3404). The
+// shaders cut the clip they are given, in.Clip, and the scissor rectangle
+// the clips around it; a clip that is not masked and lies within those
+// around it, as an inner clip usually does, leaves its scissor rectangle
+// nothing to cut. In the frame's scissor rectangle the pixels are then the
+// same: a square or circular corner (as a rectangle, sdRoundRect) covers
+// nothing of a pixel beyond its rectangle's, which the clip's scissor
+// rectangle holds, while continuous ones (contCoverage) antialias by a
+// gradient that reaches a little farther. A mask (Transform1.w 1 or 2) cuts
+// by its texture, within its area. The frame's rectangle has the GPU
+// shade the fragments of the quad beyond the clip's too, at no coverage:
+// only where they are few (shareMax), as a label's within its row, not a
+// list's content scrolled in its viewport.
+func (b *Builder) sharedScissor(in *Instance, m scene.Affine, sc Scissor) Scissor {
+	frame := b.stack[0].scissor
+	if sc == frame || b.split || b.NoShareClips || b.preparedMask != 0 || in.Transform1[3] == 1 || in.Transform1[3] == 2 ||
+		continuous(in.ClipRadii) {
+		return sc
+	}
+	c := in.Clip
+	if c[2] <= 0 || c[3] <= 0 || float64(c[0]) < float64(sc.Left) || float64(c[1]) < float64(sc.Top) ||
+		float64(c[0])+float64(c[2]) > float64(sc.Right) || float64(c[1])+float64(c[3]) > float64(sc.Bottom) {
+		return sc
+	}
+	// The pixels of the quad, as the vertex shader grows it, and those a
+	// transform's pixel of reach adds.
+	e := float32(0)
+	if k := in.Params[0]; k < 0.5 || k > 5.5 {
+		e = 1
+	} else if k < 1.5 {
+		e = 3*in.Params[2] + 1
+	}
+	r := m.Bounds(scene.Rect{X: in.Rect[0] - e, Y: in.Rect[1] - e, W: in.Rect[2] + 2*e, H: in.Rect[3] + 2*e})
+	if m.Set {
+		r = scene.Rect{X: r.X - 2, Y: r.Y - 2, W: r.W + 4, H: r.H + 4}
+	}
+	quad := Scissor{int32(math.Floor(float64(max(r.X, -1e6)))), int32(math.Floor(float64(max(r.Y, -1e6)))),
+		int32(math.Ceil(float64(min(r.X+r.W, 1e6)))), int32(math.Ceil(float64(min(r.Y+r.H, 1e6))))}.intersect(frame)
+	if quad.area()-quad.intersect(sc).area() > shareMax {
+		return sc
+	}
+	return frame
 }
 
 // opaqueMin is the area, in pixels, below which a fill is not drawn as an

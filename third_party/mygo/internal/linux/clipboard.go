@@ -76,6 +76,12 @@ func initClipboardCallbacks() { initContentCallbacks() }
 
 type clipboard struct{}
 
+func bindClipboardSetContent() {
+	if gdkClipboardSetContent == nil {
+		mustBind(libGTK, &gdkClipboardSetContent, "gdk_clipboard_set_content")
+	}
+}
+
 // clip returns the display's clipboard, which tells of its changes.
 func clip() ptr {
 	cb := gdkDisplayGetClipboard(gdkDisplayGetDefault())
@@ -83,7 +89,7 @@ func clip() ptr {
 		clipboardConnected = true
 		loadContent()
 		t := libGTK
-		mustBind(t, &gdkClipboardSetContent, "gdk_clipboard_set_content")
+		bindClipboardSetContent()
 		mustBind(t, &gdkClipboardGetFormats, "gdk_clipboard_get_formats")
 		mustBind(t, &gdkClipboardIsLocal, "gdk_clipboard_is_local")
 		mustBind(t, &gdkClipboardStoreAsync, "gdk_clipboard_store_async")
@@ -109,10 +115,14 @@ func (clipboard) WatchChanges(changed func()) (func(), error) {
 	return func() { clipboardChanged = nil }, nil
 }
 
-func (clipboard) ReadText() string {
-	b := readClipboardSync(string(mimeTypes([]transfer.Format{transfer.Text})[0]))
+func (clipboard) ReadText() string { return readBoardText(clip()) }
+
+// readBoardText reads board's text, "" for none. The clipboard's
+// functions must be bound (clip).
+func readBoardText(board ptr) string {
+	b := readBoardSync(board, string(mimeTypes([]transfer.Format{transfer.Text})[0]))
 	if b == nil {
-		b = readClipboardSync("text/plain")
+		b = readBoardSync(board, "text/plain")
 	}
 	return string(b)
 }
@@ -167,8 +177,10 @@ func (clipboard) AvailableFormats() []string {
 
 // readClipboardSync reads the clipboard's data of a MIME type, nil for
 // none.
-func readClipboardSync(mime string) []byte {
-	board := clip()
+func readClipboardSync(mime string) []byte { return readBoardSync(clip(), mime) }
+
+// readBoardSync reads board's data of a MIME type, nil for none.
+func readBoardSync(board ptr, mime string) []byte {
 	if !slices.Contains(contentFormats(gdkClipboardGetFormats(board)), mime) {
 		return nil
 	}

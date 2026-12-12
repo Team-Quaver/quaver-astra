@@ -15,23 +15,62 @@ type blurredImage struct {
 	src scene.Rect
 }
 
+// blurKey identifies a blurred image: the image and the version of its
+// pixels (its PixVersion too, for a scene it draws itself), the source
+// rectangle and the blur. Texture caches key images the same way
+// (scene.Image).
+type blurKey struct {
+	img        *scene.Image
+	version    uint64
+	pixVersion uint64
+	src        scene.Rect
+	blur       float32
+}
+
 // blurImages returns, for each OpImage of s that blurs its image and
 // whose bounds meet area, the image blurred, as the GPU renderers compute
-// it; nil when none does. Those missing the area are not drawn.
+// it; nil when none does. Those missing the area are not drawn. Blurred
+// images are kept in the drawer while scenes drawn here blur them, so a
+// frame that only overlaps one again does not blur it again.
 func (d *drawer) blurImages(s *scene.Scene, area image.Rectangle, bounds []image.Rectangle) []*blurredImage {
 	var out []*blurredImage
+	var used map[blurKey]bool
 	for i := range s.Ops {
 		op := &s.Ops[i]
-		if op.Kind != scene.OpImage || op.Blur <= 0 || op.Image == nil || op.Image.W == 0 || op.Image.H == 0 || !bounds[i].Overlaps(area) {
+		if op.Kind != scene.OpImage || !(op.Blur > 0) || op.Image == nil || op.Image.W == 0 || op.Image.H == 0 {
 			continue
 		}
 		if s := op.Image.Surface; s != nil && s.Format == scene.SurfaceNV12 {
 			continue // drawn unblurred, as the GPU renderers sample its planes
 		}
+		key := blurKey{img: op.Image, version: op.Image.Version(), pixVersion: op.Image.PixVersion, src: op.Src, blur: op.Blur}
+		if used == nil {
+			used = map[blurKey]bool{}
+		}
+		used[key] = true
+		if !bounds[i].Overlaps(area) {
+			continue
+		}
 		if out == nil {
 			out = make([]*blurredImage, len(s.Ops))
 		}
-		out[i] = blurImage(op.Image, op.Src, op.Blur)
+		if bimg, ok := d.blurCache[key]; ok {
+			out[i] = bimg
+			continue
+		}
+		bimg := blurImage(op.Image, op.Src, op.Blur)
+		if d.blurCache == nil {
+			d.blurCache = map[blurKey]*blurredImage{}
+		}
+		if bimg.img.W > 0 {
+			d.blurCache[key] = bimg
+		}
+		out[i] = bimg
+	}
+	for k := range d.blurCache {
+		if !used[k] {
+			delete(d.blurCache, k)
+		}
 	}
 	return out
 }

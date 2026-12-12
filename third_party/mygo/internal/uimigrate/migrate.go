@@ -410,9 +410,8 @@ type migration struct {
 	// transforms are the selectors ui.Transform renamed ui.Matrix, whose
 	// empty literal was the identity.
 	transforms map[*ast.SelectorExpr]bool
-	// richtext and glass are the names the file imports those packages
-	// with, or "".
-	richtext, glass string
+	// Names the file imports these packages with, or "".
+	richtext, glass, terminal string
 	// mygo is the name the file imports package mygo with, or "".
 	mygo string
 }
@@ -432,6 +431,7 @@ func newMigration(fs *token.FileSet, f *ast.File, alias string, facts *packageFa
 	}
 	m.richtext = importName(f, uiPath+"/richtext")
 	m.glass = importName(f, "github.com/egoist/mygo/plugins/glass")
+	m.terminal = importName(f, "github.com/egoist/mygo/plugins/terminal")
 	m.mygo = importName(f, "github.com/egoist/mygo")
 	m.style = importName(f, stylePath)
 	m.usedBefore = importUses(f)
@@ -643,6 +643,15 @@ func (m *migration) isUI(e ast.Expr, name string) bool {
 	}
 	id, ok := sel.X.(*ast.Ident)
 	return ok && id.Name == m.ui && id.Obj == nil && (name == "" || sel.Sel.Name == name)
+}
+
+func (m *migration) isTerminalView(e ast.Expr) bool {
+	sel, ok := e.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "View" {
+		return false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	return ok && id.Obj == nil && id.Name == m.terminal
 }
 
 // isContext reports whether e is a removed context parameter.
@@ -1244,7 +1253,7 @@ func (m *migration) isElementMaker(name string) bool {
 		return true
 	}
 	switch name {
-	case "ScrollBoth", "ScrollHorizontal", "Outline", "Modal", "ToastBase":
+	case "ScrollBoth", "ScrollHorizontal", "Outline", "Modal", "ToastBase", "terminal.View":
 		return true
 	}
 	return false
@@ -1559,8 +1568,9 @@ func (m *migration) rewriteCall(call *ast.CallExpr) (out ast.Expr) {
 	if ix, ok := fun.(*ast.IndexExpr); ok {
 		fun = ix.X
 	}
-	// A function of ui: drop the context argument.
-	if m.isUI(fun, "") && len(call.Args) > 0 {
+	// Drop the context, keeping its key on the element.
+	ui := m.isUI(fun, "")
+	if len(call.Args) > 0 && (ui || m.isTerminalView(fun)) {
 		first := call.Args[0]
 		switch {
 		case m.isContext(first):
@@ -1575,6 +1585,9 @@ func (m *migration) rewriteCall(call *ast.CallExpr) (out ast.Expr) {
 					Lparen: key.Lparen, Args: key.Args, Rparen: key.Rparen,
 				}
 			}()
+		}
+		if !ui {
+			return call
 		}
 		name := fun.(*ast.SelectorExpr).Sel.Name
 		if name == "RichText" {

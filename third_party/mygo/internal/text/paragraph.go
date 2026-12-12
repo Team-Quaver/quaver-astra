@@ -83,14 +83,47 @@ func (s *System) breakLines(text []rune, style Style, spans []Span, width, inden
 }
 
 // padded reports whether a span pads its pieces of lines (Span.PaddingX,
-// Span.PaddingStart).
+// Span.PaddingStart) or has margins (Span.MarginLeft, Span.MarginRight).
 func padded(spans []Span) bool {
 	for _, sp := range spans {
-		if sp.PaddingX > 0 || sp.PaddingStart > 0 {
+		if sp.PaddingX > 0 || sp.PaddingStart > 0 || sp.MarginLeft > 0 || sp.MarginRight > 0 {
 			return true
 		}
 	}
 	return false
+}
+
+// margin returns the margin of span k at the visual left (left true) or
+// right of its pieces, on a line of a paragraph running right to left
+// when rtl, 0 past the spans.
+func (b lineBox) margin(k int, left bool) float32 {
+	if k < 0 || k >= len(b.spans) {
+		return 0
+	}
+	sp := &b.spans[k]
+	if sp.MarginLogical && b.rtl {
+		left = !left
+	}
+	if left {
+		return max(sp.MarginLeft, 0)
+	}
+	return max(sp.MarginRight, 0)
+}
+
+// between returns the room between span k's piece and span j's, at its
+// visual right on a line, after j's glyph running right to left when
+// rtl: k's padding there and j's, and their margins, but where they are
+// one box (Span.OpenEnd, Span.OpenStart). k < 0 is the start of the
+// line, where margins take no room.
+func (b lineBox) between(k, j int, kRTL, rtl bool) float32 {
+	if joined(b.spans, k, j) {
+		return 0
+	}
+	pad := b.pad(k, false, kRTL) + b.pad(j, true, rtl)
+	if k >= 0 {
+		pad += b.margin(k, false) + b.margin(j, true)
+	}
+	return pad
 }
 
 // padEnd returns the padding of span k at the logical end of its pieces
@@ -231,9 +264,7 @@ func linePaddedWidth(l shapedLine, text []rune, spans []Span, keepSpaces bool) (
 				continue // the ellipsis, with the glyphs before it
 			}
 			if j := spanIndex(spans, g.Cluster); j != k {
-				if !joined(spans, k, j) {
-					pad += b.pad(k, false, rtl) + b.pad(j, true, g.RTL)
-				}
+				pad += b.between(k, j, rtl, g.RTL)
 				k, rtl = j, g.RTL
 			}
 		}
@@ -256,9 +287,7 @@ func padLine(line *Line, spans []Span, offset int) {
 		// The ellipsis goes with the glyphs before it.
 		if g.Runes > 0 {
 			if j := spanIndex(spans, g.Cluster-offset); j != k {
-				if !joined(spans, k, j) {
-					dx += b.pad(k, false, rtl) + b.pad(j, true, g.RTL)
-				}
+				dx += b.between(k, j, rtl, g.RTL)
 				k, rtl = j, g.RTL
 			}
 		}

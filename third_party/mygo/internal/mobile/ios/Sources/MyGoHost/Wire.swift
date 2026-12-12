@@ -127,6 +127,11 @@ public struct ThemeReply {
     public var reduceTransparency: Bool = false
     public var increaseContrast: Bool = false
     public var textScale: Double = 0
+    public var touchSlop: Double = 0
+    public var pagingTouchSlop: Double = 0
+    public var longPressTimeout: Int = 0
+    public var minimumFling: Double = 0
+    public var maximumFling: Double = 0
     public init() {}
     func encode(_ w: inout WireWriter) {
         w.bool(dark)
@@ -135,6 +140,11 @@ public struct ThemeReply {
         w.bool(reduceTransparency)
         w.bool(increaseContrast)
         w.float(textScale)
+        w.float(touchSlop)
+        w.float(pagingTouchSlop)
+        w.int(longPressTimeout)
+        w.float(minimumFling)
+        w.float(maximumFling)
     }
 }
 
@@ -1346,13 +1356,63 @@ public struct SetTitleScrollCall {
     }
 }
 
+public struct PictureInPictureCall {
+    public var id: Int = 0
+    public var player: Int = 0
+    public var x: Double = 0
+    public var y: Double = 0
+    public var width: Double = 0
+    public var height: Double = 0
+    public var auto: Bool = false
+    public init() {}
+    init(_ r: inout WireReader) {
+        id = r.int()
+        player = r.int()
+        x = r.float()
+        y = r.float()
+        width = r.float()
+        height = r.float()
+        auto = r.bool()
+    }
+}
+
+public struct ReleasePictureInPictureCall {
+    public var player: Int = 0
+    public init() {}
+    init(_ r: inout WireReader) {
+        player = r.int()
+    }
+}
+
+public struct ReleasePictureInPictureReply {
+    public init() {}
+    func encode(_ w: inout WireWriter) {
+    }
+}
+
+public struct TogglePictureInPictureCall {
+    public var player: Int = 0
+    public init() {}
+    init(_ r: inout WireReader) {
+        player = r.int()
+    }
+}
+
+public struct PictureInPictureRestoredCall {
+    public var player: Int = 0
+    public init() {}
+    init(_ r: inout WireReader) {
+        player = r.int()
+    }
+}
+
 /// The calls Go makes of the host, on the main thread.
 public protocol HostCalls: AnyObject {
     /// the app's bundle and the system's settings, asked once at start
     func appInfo() -> AppInfoReply
     /// the name of the system's time zone; any thread
     func timeZone() -> TimeZoneReply
-    /// the appearance and the accessibility preferences
+    /// the appearance, the accessibility preferences, and the thresholds of touch gestures where the system has its own (Android's ViewConfiguration), in DIPs, DIPs a second and milliseconds, 0 for MyGo's
     func theme() -> ThemeReply
     /// the appearance the app asks for: "light", "dark" or "system"
     func setAppearance(_ c: SetAppearanceCall)
@@ -1497,6 +1557,14 @@ public protocol HostCalls: AnyObject {
     func setSheetDetent(_ c: SetSheetDetentCall)
     /// updates the host navigation bar's scroll offset for large title collapse
     func setTitleScroll(_ c: SetTitleScrollCall)
+    /// readies picture in picture for Player, the AVPlayer of a video window ID shows at X, Y, Width, Height, auto-starting in the background when Auto
+    func pictureInPicture(_ c: PictureInPictureCall)
+    /// stops and forgets Player's picture in picture; Go waits for it before it releases Player, which an earlier PictureInPicture still in the queue takes
+    func releasePictureInPicture(_ c: ReleasePictureInPictureCall) -> ReleasePictureInPictureReply
+    /// moves Player's video into or out of picture in picture
+    func togglePictureInPicture(_ c: TogglePictureInPictureCall)
+    /// the app shows Player's video again: the system may finish restoring it
+    func pictureInPictureRestored(_ c: PictureInPictureRestoredCall)
 }
 
 /// Runs a call on h and encodes its reply, nil for a call not waited for.
@@ -1785,6 +1853,18 @@ public func dispatchCall(_ h: HostCalls, _ buf: UnsafeRawBufferPointer) -> [UInt
         return nil
     case 94:
         h.setTitleScroll(SetTitleScrollCall(&r))
+        return nil
+    case 95:
+        h.pictureInPicture(PictureInPictureCall(&r))
+        return nil
+    case 96:
+        h.releasePictureInPicture(ReleasePictureInPictureCall(&r)).encode(&w)
+        return w.buf
+    case 97:
+        h.togglePictureInPicture(TogglePictureInPictureCall(&r))
+        return nil
+    case 98:
+        h.pictureInPictureRestored(PictureInPictureRestoredCall(&r))
         return nil
     default:
         return nil
@@ -2324,6 +2404,21 @@ public enum Event {
         w.float(x)
         w.float(y)
         w.float(dy)
+        return w.buf
+    }
+    /// Player's video went into or out of picture in picture
+    public static func pictureInPictureChanged(player: Int, active: Bool) -> [UInt8] {
+        var w = WireWriter()
+        w.uvarint(66)
+        w.int(player)
+        w.bool(active)
+        return w.buf
+    }
+    /// the user asked for Player's video back from picture in picture; the host completes it on PictureInPictureRestored
+    public static func pictureInPictureRestore(player: Int) -> [UInt8] {
+        var w = WireWriter()
+        w.uvarint(67)
+        w.int(player)
         return w.buf
     }
 }

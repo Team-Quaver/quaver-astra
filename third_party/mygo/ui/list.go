@@ -698,8 +698,8 @@ func (l *ListElement[T, K]) Reveal(i int, y, h float32) {
 	if l.Valid() {
 		v := l.v
 		v.held = nil
-		v.want, v.wantPart, v.wantY, v.wantH = i, true, y, h
 		v.takeOver()
+		v.want, v.wantPart, v.wantY, v.wantH, v.wantFrames = i, true, y, h, 0
 		v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
 	}
 }

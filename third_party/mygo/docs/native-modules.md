@@ -1136,6 +1136,22 @@ each architecture, among the app's resources. cargo and Zig keep their
 files in `.mygo/native` of the Go module, not in the module's directories:
 keep `.mygo/` in your `.gitignore`, as the projects `mygo init` makes do.
 
+The CLI keeps what it builds in the user's cache (`mygo/native-builds`
+under `~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on
+Linux, `%LocalAppData%` on Windows), under the hash of what it was built
+from: the module's sources (with `Package.resolved`, `Cargo.lock` or
+`build.zig.zon`), those of the modules it uses and of the packages it uses
+by path, the platform, debug or release, and the version of the compiler
+and SDK. A later run, or another checkout of the same sources such as a git
+worktree, takes the build from there instead of running `swift build`,
+cargo or `zig build`, and says `cached`. Commit the lock files, so that
+checkouts that resolve their dependencies anew build the same. The cache
+keeps the three builds of each module and platform used last, and none
+unused for 30 days; `MYGO_NATIVE_CACHE=off` turns it off, and
+`MYGO_NATIVE_CACHE=<directory>` puts it elsewhere, as a CI cache. While a
+module builds, its step shows what the compiler is doing, as `[87/100]
+Compiling Language`.
+
 `go test` and `go run` run the implementation of the platform they run on
 once `mygo dev`, or `mygo native build -target host`, has built it;
 they say to run it when the build is missing or older than the sources.

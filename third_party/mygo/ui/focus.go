@@ -56,13 +56,15 @@ func (el Element) TabStop(stop bool) Element {
 // FocusGroup makes the elements inside the element that take the focus
 // one stop of Tab, as the controls of a toolbar, a radio group or a tab
 // list are: Tab moves the focus into the group, to the element of it that
-// had it last (else, in a group of role RoleRadioGroup or RoleTabList,
-// the one Checked, else the first), and on out of it; the arrows that o
-// names move it among them, round from the last to the first, and Home
-// and End to the first and the last. Horizontal is Left and Right (which
-// swap right to left), Vertical Up and Down, Horizontal|Vertical all
-// four. An element inside that takes those keys itself, as a slider or a
-// text input does, keeps them. Groups inside a group are part of it.
+// had it last, else the radio button or tab chosen, else the first (in a
+// group of role RoleRadioGroup or RoleTabList, to the one Checked first;
+// in a toolbar, never to the one chosen), and on out of it; the arrows
+// that o names move it among them, round from the last to the first,
+// and Home and End to the first and the last. Horizontal is Left and
+// Right (which swap right to left), Vertical Up and Down,
+// Horizontal|Vertical all four. An element inside that takes those keys
+// itself, as a slider or a text input does, keeps them. Groups inside a
+// group are part of it.
 //
 //	ui.Row().Role(ui.RoleToolbar).Label("Format").FocusGroup(ui.Horizontal).Children(func() {
 //		ui.Button("Bold").OnClick(bold)
@@ -121,10 +123,11 @@ func (e *engine) groupMembers(g nodeID) []nodeID {
 }
 
 // groupEntry returns the element of the focus group g Tab moves the focus
-// to: the one that had it last, the one checked, or the first; in a radio
-// group or a tab list, the one checked first; in a toolbar, the one that
-// had it last or the first. One Tab does not stop at (TabStop(false)) is
-// never it.
+// to: in a radio group or a tab list, the one checked first; in a
+// toolbar, the one that had it last or the first; in another group, the
+// one that had it last, the radio button or tab chosen (not a check box
+// or a toggle that is on), or the first. One Tab does not stop at
+// (TabStop(false)) is never it.
 func (e *engine) groupEntry(g nodeID) nodeID {
 	members := e.groupMembers(g)
 	members = slices.DeleteFunc(members, func(id nodeID) bool { return e.ext[id] != nil && e.ext[id].noTab })
@@ -132,14 +135,14 @@ func (e *engine) groupEntry(g nodeID) nodeID {
 		return 0
 	}
 	x := e.ext[g]
+	chooses := x.role == platform.RoleRadioGroup || x.role == platform.RoleTabList
 	checked := nodeID(0)
 	for _, m := range members {
-		if e.n(m).state&stateChecked != 0 {
+		if e.n(m).state&stateChecked != 0 && (chooses || e.chosen(m)) {
 			checked = m
 			break
 		}
 	}
-	chooses := x.role == platform.RoleRadioGroup || x.role == platform.RoleTabList
 	if x.stop != 0 && slices.Contains(members, x.stop) && (checked == 0 || !chooses) {
 		return x.stop
 	}
@@ -147,6 +150,13 @@ func (e *engine) groupEntry(g nodeID) nodeID {
 		return checked
 	}
 	return members[0]
+}
+
+// chosen reports whether id is a radio button or a tab, whose being
+// checked makes it where Tab enters its group.
+func (e *engine) chosen(id nodeID) bool {
+	x := e.ext[id]
+	return x != nil && (x.role == platform.RoleRadio || x.role == platform.RoleTab)
 }
 
 // focusGroupKey moves the focus among the elements of the focused one's

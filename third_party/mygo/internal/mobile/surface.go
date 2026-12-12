@@ -285,6 +285,30 @@ func (s *surface) UpdateAccessibility(tree *platform.AccessTree) {
 
 func (s *surface) Haptic(kind string) { s.w.b.Haptic(kind) }
 
+func (s *surface) SetPictureInPicture(player uintptr, frame platform.RectF, auto bool, h platform.PictureInPictureHandler) {
+	b := s.w.b
+	if b.pips == nil {
+		b.pips = map[uintptr]platform.PictureInPictureHandler{}
+	}
+	b.pips[player] = h
+	b.call(&wire.PictureInPicture{ID: s.w.id, Player: int(player), X: frame.X, Y: frame.Y, Width: frame.W, Height: frame.H, Auto: auto}, nil)
+}
+
+func (s *surface) ReleasePictureInPicture(player uintptr) {
+	delete(s.w.b.pips, player)
+	// It waits: the engine releases player next, and the host may not
+	// have taken it yet from a PictureInPicture before this in the queue.
+	s.w.b.call(&wire.ReleasePictureInPicture{Player: int(player)}, nil)
+}
+
+func (s *surface) TogglePictureInPicture(player uintptr) {
+	s.w.b.call(&wire.TogglePictureInPicture{Player: int(player)}, nil)
+}
+
+func (s *surface) PictureInPictureRestored(player uintptr) {
+	s.w.b.call(&wire.PictureInPictureRestored{Player: int(player)}, nil)
+}
+
 func (s *surface) ShowEditMenu(x, y float64, actions []string) {
 	s.w.b.call(&wire.ShowMenu{ID: s.w.id, X: x, Y: y, Actions: actions}, nil)
 }
@@ -605,7 +629,9 @@ func (s *surface) accessTree() []byte {
 		w.Int(int(n.Role))
 		w.String(n.Label)
 		value := n.Value
-		if n.Role.Ranged() && value == "" && n.Max > n.Min {
+		// Now below Min is an unknown length (a Spinner, an indeterminate
+		// progress): there is no percentage to read.
+		if n.Role.Ranged() && value == "" && n.Max > n.Min && n.Now >= n.Min {
 			value = strconv.Itoa(int(math.Round(100*(n.Now-n.Min)/(n.Max-n.Min)))) + "%"
 		}
 		w.String(value)
@@ -646,6 +672,18 @@ func (b *Backend) handleSurface(op uint64, r *wire.Reader, w *wire.Writer) bool 
 		return nil
 	}
 	switch op {
+	case wire.EventPictureInPictureChanged:
+		var e wire.PictureInPictureChangedEvent
+		e.Decode(r)
+		if h := b.pips[uintptr(e.Player)]; h != nil {
+			h.PictureInPictureChanged(e.Active)
+		}
+	case wire.EventPictureInPictureRestore:
+		var e wire.PictureInPictureRestoreEvent
+		e.Decode(r)
+		if h := b.pips[uintptr(e.Player)]; h != nil {
+			h.PictureInPictureRestore()
+		}
 	case wire.EventFrame:
 		var e wire.FrameEvent
 		e.Decode(r)

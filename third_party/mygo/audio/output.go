@@ -32,6 +32,11 @@ var (
 	wake     = make(chan struct{}, 1)
 	runOnce  sync.Once
 	testMode bool // tests mix by hand
+
+	// parked is true while the output waits for a voice to play, its
+	// device closed: tests that open the output wait for it before
+	// replacing openOutput.
+	parked atomic.Bool
 )
 
 // outputRate is the rate the output plays at, 0 while it is closed.
@@ -92,7 +97,9 @@ func mixFor(buf []float32, lat Latency, at int) (busy, ok bool) {
 func run() {
 	for {
 		for !active() {
+			parked.Store(true)
 			<-wake
+			parked.Store(false)
 		}
 		lat := outputLatency()
 		want := wantedRate()

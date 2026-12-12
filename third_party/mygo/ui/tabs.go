@@ -167,7 +167,7 @@ func newChoiceBase(c *Context, selected *Signal[int], role, itemRole AccessRole)
 	cb.places = reactive.NewSignal(0).OwnedWrite()
 	// One stop of Tab, on the choice, as WAI-ARIA's tabs and radio
 	// groups are: the arrows move among them.
-	cb.row = c.add(kindBox).baseStyle(style.Direction(style.Horizontal), style.NoShrink(true)).Role(role).FocusGroup(Horizontal | Vertical)
+	cb.row = c.add(kindBox).baseStyle(style.Direction(style.Horizontal), style.Align(style.Center), style.NoShrink(true)).Role(role).FocusGroup(Horizontal | Vertical)
 	e := c.e
 	// A For inside the row tells it of its rows (rowsPlaced).
 	e.x(cb.row.id).widget = cb

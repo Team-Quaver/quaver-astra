@@ -19,8 +19,11 @@ type drawer struct {
 	// blurred holds, by op, the images of the scene drawn that blur theirs
 	// (blurImages).
 	blurred []*blurredImage
-	fold    scene.TranslationFolder
-	inst    instancer
+	// blurCache keeps blurred images between scenes, by their key,
+	// only while a scene drawn here blurs them (blurImages).
+	blurCache map[blurKey]*blurredImage
+	fold      scene.TranslationFolder
+	inst      instancer
 	// over draws over what the image holds (Layer.Over).
 	over bool
 }

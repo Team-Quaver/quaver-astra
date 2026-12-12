@@ -86,6 +86,7 @@ func View(t *Terminal) ui.Element {
 	ui.OnCleanup(func() {
 		if v.root == root {
 			v.resetPointer()
+			v.reportHover(hoveredLink{})
 		}
 		if t.draw.CompareAndSwap(draw, nil) {
 			v.stopTimers()
@@ -306,6 +307,7 @@ type view struct {
 	shownCursor  cursorLook
 	shownMatches []matchSpan
 	shownHover   linkSpan
+	reportedLink hoveredLink
 	shownImages  []shownImage
 	shownVirtual int
 	shownOverlay overlayLook
@@ -346,13 +348,9 @@ type view struct {
 	// inView that the pointer is over the terminal, which shows the bar.
 	barHeld, overBar, barHover, inView bool
 	barGrab                            float32
-	// hover is the link Command is held over, which a click opens and
-	// which shows underlined, hoverLink what it opens and hoverPath
-	// whether that is a file path (HoveredLink); linkPress: the primary
-	// button pressed one, and the press is the link's until the release.
+	// hover is the span to underline. linkPress keeps the press that
+	// opened a link until its release.
 	hover     linkSpan
-	hoverLink string
-	hoverPath bool
 	linkPress bool
 	// pointerAt is the pointer over the grid (pointerShape); tracking whether
 	// the program took the mouse as of the last refresh, and modeShape the
@@ -419,10 +417,17 @@ func (v *view) invalidate() {
 
 // resetPointer drops pointer and hover state tied to a single mounted view,
 // whose release or leave event never arrives once its element is removed.
+// It does not tell the app (reportHover): a view made again resets as its
+// component's body runs, where OnHoverLink must not, and its first update
+// reports what is hovered then.
 func (v *view) resetPointer() {
 	v.selecting, v.extending, v.ticking, v.barHeld, v.linkPress = false, false, false, false, false
 	v.reporting = false
 	v.inView, v.overBar, v.barHover = false, false, false
+	v.shownHover = linkSpan{}
+	v.t.mu.Lock()
+	v.setHover("", false, linkSpan{})
+	v.t.mu.Unlock()
 }
 
 // stopTimers stops what the view waits on.
@@ -557,12 +562,6 @@ func (v *view) refresh() {
 		}
 		t.schemeChanged(t.curTheme, theme)
 		t.curTheme = theme
-		// The hand over a link follows Command as it is pressed and let
-		// go of, with the pointer still.
-		v.hover, v.hoverLink, v.hoverPath = linkSpan{}, "", false
-		if v.inView && v.cellW > 0 {
-			v.hoverLink, v.hoverPath, v.hover = v.linkUnder(c.Modifiers(), v.pointer[0], v.pointer[1])
-		}
 		v.pointerAt = v.pointerShape(t.term, c.Modifiers())
 		v.barHover = v.inView && v.cellW > 0 && v.overScrollbar(v.pointer[0], v.pointer[1])
 		if v.barHover || v.barHeld {
@@ -642,6 +641,8 @@ func (v *view) update(now time.Time, all bool) {
 	t.mu.Lock()
 	if t.term == nil {
 		t.mu.Unlock()
+		v.resetPointer()
+		v.reportHover(hoveredLink{})
 		v.lines = v.lines[:0]
 		v.root.Repaint()
 		v.rows0.Set(0)
@@ -651,6 +652,14 @@ func (v *view) update(now time.Time, all bool) {
 	if v.ticking && v.gesture != nil {
 		v.autoscroll()
 	}
+	// Output can change the target without moving its cells. Use the
+	// new grid for both the hit test and the preview's rectangle.
+	if v.inView {
+		v.setHover(v.linkUnder(v.c.Modifiers(), v.pointer[0], v.pointer[1]))
+	} else {
+		v.setHover("", false, linkSpan{})
+	}
+	hovered := t.hovered
 	// Input methods compose where the cursor is now.
 	v.caretCell = [2]int{v.cursor.X, v.cursor.Y}
 	if t.term.AtBottom() {
@@ -758,11 +767,8 @@ func (v *view) update(now time.Time, all bool) {
 		}
 	}
 	v.shownMatches = oldMatches[:0]
+	v.reportHover(hovered)
 	if v.hover != v.shownHover {
-		if on := t.opts.OnHoverLink; on != nil {
-			link, path, at := t.HoveredLink()
-			on(link, path, at)
-		}
 		for _, h := range [2]linkSpan{v.shownHover, v.hover} {
 			if h.on() {
 				for y := h.row; y <= h.last; y++ {
@@ -1143,6 +1149,17 @@ func (v *view) TextInputState() ui.TextInputState {
 	return ui.TextInputState{Caret: r}
 }
 
+// PrimarySelectionText returns the terminal's selection for the system PRIMARY.
+func (v *view) PrimarySelectionText() string {
+	v.t.mu.Lock()
+	defer v.t.mu.Unlock()
+	if v.t.term == nil {
+		return ""
+	}
+	text, _ := v.t.term.SelectionText()
+	return text
+}
+
 // PointerCursor is the pointer's shape over the view at (x, y): the hand
 // over a link Command is held over, the bar's over the scroll bar, else
 // the program's (pointerShape).
@@ -1158,9 +1175,10 @@ func (v *view) PointerCursor(x, y float32) style.CursorShape {
 	link, path, hover := v.linkUnder(mods, x, y)
 	v.pointerAt = v.pointerShape(t.term, mods)
 	over := v.overScrollbar(x, y)
+	changed := v.setHover(link, path, hover)
 	t.mu.Unlock()
-	if hover != v.hover || over != v.barHover {
-		v.hover, v.hoverLink, v.hoverPath, v.barHover = hover, link, path, over
+	if changed || over != v.barHover {
+		v.barHover = over
 		v.invalidate()
 	}
 	switch {
@@ -1730,8 +1748,7 @@ func (v *view) pointerEvent(ev ptrEvent) bool {
 	// Command over a link: a hand, and a click opens it, before a
 	// program that takes the mouse sees it.
 	link, path, hover := v.linkUnder(ev.mods, ev.x, ev.y)
-	if hover != v.hover {
-		v.hover, v.hoverLink, v.hoverPath = hover, link, path
+	if v.setHover(link, path, hover) {
 		v.invalidate()
 	}
 	if link != "" && ev.kind == ui.PointerPress && ev.button == 0 {
@@ -1865,17 +1882,42 @@ func (v *view) wraps(r int) bool {
 func (t *Terminal) HoveredLink() (link string, path bool, at ui.Rect) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	v := t.v
-	if v == nil || !v.hover.on() || v.scale == 0 {
-		return "", false, ui.Rect{}
+	return t.hovered.link, t.hovered.path, t.hovered.at
+}
+
+type hoveredLink struct {
+	link string
+	path bool
+	at   ui.Rect
+}
+
+// setHover keeps the underline's cells and a snapshot for callers of
+// HoveredLink, which can run off the main thread. t.mu is held.
+func (v *view) setHover(link string, path bool, span linkSpan) bool {
+	h := hoveredLink{link, path, v.linkRect(span)}
+	changed := v.hover != span || v.t.hovered != h
+	v.hover, v.t.hovered = span, h
+	return changed
+}
+
+// reportHover calls the app after releasing the terminal's locks.
+func (v *view) reportHover(h hoveredLink) {
+	if on := v.t.opts.OnHoverLink; on != nil && h != v.reportedLink {
+		v.reportedLink = h
+		on(h.link, h.path, h.at)
+	}
+}
+
+func (v *view) linkRect(h linkSpan) ui.Rect {
+	if !h.on() {
+		return ui.Rect{}
 	}
 	cw, ch := float32(v.cellW)/v.scale, float32(v.cellH)/v.scale
-	h := v.hover
 	x0, x1 := h.x0, h.x1
 	if h.last > h.row {
 		x0, x1 = 0, v.cols // around the rows it wraps over
 	}
-	return v.hoverLink, v.hoverPath, ui.Rect{
+	return ui.Rect{
 		X: float32(v.ox)/v.scale + float32(x0)*cw,
 		Y: float32(v.oy)/v.scale + float32(h.row)*ch,
 		W: float32(x1-x0) * cw,

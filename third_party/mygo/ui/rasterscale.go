@@ -77,6 +77,19 @@ func transformScale(m scene.Affine, x, y float32) float32 {
 	return float32(k)
 }
 
+// poseScale is transformScale of the painter's transform m at (x, y)
+// without the stretches of content past its end it is inside
+// (Painter.stretch): one scrolled past its end stretches what is
+// rasterized already, rather than rasterizing it again at each step of
+// the stretch, while a zoom inside keeps its own scale.
+func (p *Painter) poseScale(m scene.Affine, x, y float32) float32 {
+	k := transformScale(m, x, y)
+	if p.stretch > 1 {
+		k /= p.stretch
+	}
+	return k
+}
+
 // scaleBucket returns the bucket of scale k: the step of scaleSteps an
 // octave at or just below it, within scaleSlack.
 func scaleBucket(k float32) float32 {
@@ -105,11 +118,13 @@ type scaleWatch struct {
 	k, last    float32
 	at, lastAt [2]float32
 	// For a text's scale (glyphSpace.settle): offs holds, for each text
-	// the element paints, in order, how far its first baseline is from
-	// where its scale puts it, in the frame's pixels; calls counts them in
-	// a paint. rest tells that the scale rested in the last paint, calm
-	// that it did in the two before with every baseline settled, and
-	// unsettled that one wasn't in this paint.
+	// the element paints, in order (glyphSpace.slot), how far its first
+	// baseline is from where its scale puts it, in the frame's pixels, or
+	// NaN for one that didn't settle in its last paint, which starts again
+	// from where it shows; calls counts them in a paint. rest tells that
+	// the scale rested in the last paint, calm that it did in the two
+	// before with every baseline settled, and unsettled that one wasn't in
+	// this paint.
 	offs                  []float32
 	calls                 int
 	rest, calm, unsettled bool
@@ -192,9 +207,11 @@ type glyphSpace struct {
 	// Their baselines snap to their own pixels, which fall elsewhere in
 	// the frame as the scale changes: shift, in the frame's pixels, moves
 	// them where settle puts the first (#2752). w is the scale's watch,
-	// and moving tells that the scale changed.
+	// and moving tells that the scale changed; slot is the text's place
+	// in w.offs.
 	ya, yc, shift float32
 	w             *scaleWatch
+	slot          int
 	moving        bool
 }
 
@@ -217,14 +234,12 @@ func (gs *glyphSpace) settle(sys *text.System, y float32) {
 		if gs.moving {
 			target = 0
 		}
-		i := w.calls
-		w.calls++
-		if i == len(w.offs) {
-			w.offs = append(w.offs, snapped) // from where it showed at rest
+		off := w.offs[gs.slot]
+		if off != off {
+			off = snapped // from where it showed at rest
 		}
-		off := w.offs[i]
 		off += max(min(target-off, settleStep), -settleStep)
-		w.offs[i] = off
+		w.offs[gs.slot] = off
 		if off != target {
 			w.unsettled = true
 		}
@@ -251,7 +266,7 @@ func (p *Painter) glyphSpaceAt(x, y, size float32) glyphSpace {
 	if !m.Set {
 		return gs
 	}
-	k := transformScale(m, x*p.scale, y*p.scale)
+	k := p.poseScale(m, x*p.scale, y*p.scale)
 	id := p.id
 	if unscaled(k) && (id == 0 || p.e.ext[id] == nil || p.e.ext[id].scales == nil) {
 		return gs // turned or moved, as ever: nothing to watch
@@ -286,12 +301,21 @@ func (p *Painter) glyphSpaceAt(x, y, size float32) glyphSpace {
 		// Only scaled by q and moved: the glyphs lie where they show.
 		gs.screen = true
 		gs.dx, gs.dy = m.X, m.Y
-		if w != nil {
-			w.offs = w.offs[:0] // settled where they show
-		}
 	} else if aligned && (m.D != q || !calm) {
 		// Drawn q times smaller under m (op), their baselines settling.
 		gs.ya, gs.yc, gs.w, gs.moving = m.D/q, m.Y, w, !exact
+	}
+	if w != nil {
+		// Each text the element paints has its own place in offs, in the
+		// order it paints them, whichever way each lies (#3444).
+		gs.slot = w.calls
+		w.calls++
+		if gs.slot == len(w.offs) {
+			w.offs = append(w.offs, float32(math.NaN())) // new: as it shows
+		}
+		if gs.ya == 0 {
+			w.offs[gs.slot] = float32(math.NaN()) // settled where it shows
+		}
 	}
 	return gs
 }
@@ -336,7 +360,7 @@ func (p *Painter) layerScale(id nodeID, box Rect, side float32) (q float32, stil
 		return 1, false
 	}
 	s := p.scale
-	k := transformScale(m, (box.X+box.W/2)*s, (box.Y+box.H/2)*s)
+	k := p.poseScale(m, (box.X+box.W/2)*s, (box.Y+box.H/2)*s)
 	if unscaled(k) && (p.e.ext[id] == nil || p.e.ext[id].scales == nil) {
 		return 1, false
 	}

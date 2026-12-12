@@ -37,7 +37,10 @@ reactively.
 
 Texts totaling more than 10,000 lines or 1 MB are diffed off the main thread
 so opening large files never stalls the UI: `Comparing()` reports true until
-the diff finishes, while edits to `New` keep working.
+the diff finishes, while edits to `New` keep working. Meanwhile the viewer
+keeps the changes it found before, moved with the edits since, so resetting
+both buffers to a file read again keeps the folds, and the annotations on
+lines that did not change keep their elements.
 
 An empty non-editable side shows no lines (as `git diff` counts them), and
 lines are compared with their final newlines, marking a missing final newline

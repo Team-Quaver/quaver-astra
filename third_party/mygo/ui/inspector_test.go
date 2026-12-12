@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/internal/reactive"
+	"github.com/egoist/mygo/internal/surface"
 	"github.com/egoist/mygo/style"
 )
 
@@ -16,7 +18,7 @@ import (
 func inspected(view func()) (*Tester, *inspector) {
 	tt := NewTester(view, 1000, 600)
 	in := newInspector(tt.e)
-	in.untrackedFrom = tt.from
+	in.untrackedFrom, in.disposedFrom = tt.from, tt.disposedFrom
 	return tt, in
 }
 
@@ -541,6 +543,50 @@ func TestInspectorIssues(t *testing.T) {
 	tt.Click("Issues")
 	if !tt.HasText(issues[0]) {
 		t.Errorf("the Issues tab: %q", shownTexts(tt))
+	}
+}
+
+// Issues lists a memo used after the component that made it went.
+func TestInspectorIssuesDisposedMemo(t *testing.T) {
+	sh := &sharedView{rows: NewSignal(1)}
+	focus := NewSignal(false)
+	tt := NewTester(func() {
+		DynamicOn(focus.Get, func(bool) {
+			if sh.items == nil {
+				sh.items = NewMemo(func() int { return sh.rows.Get() * 10 })
+			}
+			Textf("items %d", sh.items)
+		})
+	}, 1000, 600)
+	defer tt.Close()
+	saved := inspDisposed
+	inspDisposed.seen, inspDisposed.order = nil, nil
+	read, depended := reactive.DisposedRead, reactive.DisposedDepended
+	reactive.DisposedRead, reactive.DisposedDepended = nil, nil
+	t.Cleanup(func() {
+		reactive.DisposedRead, reactive.DisposedDepended = read, depended
+		inspDisposed = saved
+	})
+	attachInspector(&windowHost{e: tt.e, conn: &surface.Conn{DevTools: true}})
+	in := tt.e.insp.(*inspector)
+	focus.Set(true)
+	tt.Frame()
+	sh.items.Peek()
+	openInspector(tt, in)
+	var found []string
+	for _, s := range in.issues.Peek() {
+		if strings.Contains(s, "A memo was used after the component that made it went") && strings.Contains(s, "inspector_test.go") {
+			found = append(found, s)
+		}
+	}
+	if len(found) != 2 || !strings.Contains(found[0], "still depended on") || !strings.Contains(found[1], "Peek at") {
+		t.Fatalf("want one live dependent and one stale Peek, got %q", in.issues.Peek())
+	}
+	tt.Click("Issues")
+	for _, issue := range found {
+		if !tt.HasText(issue) {
+			t.Errorf("the Issues tab is missing %q: %q", issue, shownTexts(tt))
+		}
 	}
 }
 

@@ -180,3 +180,46 @@ func TestTasksWithoutOnTaskAreReadOnly(t *testing.T) {
 		}
 	}
 }
+
+// A sync that changes only the last item does not rebuild every
+// check box's label: labels are the plain text of unchanged first
+// paragraphs, so they are kept until their paragraph changes.
+func TestTaskLabelsKeptWhenUnchanged(t *testing.T) {
+	build := func(task bool) (*ui.Tester, func()) {
+		var b strings.Builder
+		for range 200 {
+			if task {
+				b.WriteString("- [ ] item xxxxxxxx")
+			} else {
+				b.WriteString("- item xxxxxxxx")
+			}
+			b.WriteString("\n")
+		}
+		a, c := b.String()+"- [ ] tail a\n", b.String()+"- [ ] tail b\n"
+		if !task {
+			a, c = b.String()+"- tail a\n", b.String()+"- tail b\n"
+		}
+		src := ui.NewSignal(a)
+		tt := ui.NewTester(func() { View(src, &Options{}) }, 800, 600)
+		tt.Frame()
+		on := false
+		return tt, func() {
+			on = !on
+			if on {
+				src.Set(c)
+			} else {
+				src.Set(a)
+			}
+			tt.Frame()
+		}
+	}
+	_, toggleTaskColl := build(true)
+	_, togglePlain := build(false)
+	toggleTaskColl()
+	togglePlain()
+	taskAllocs := testing.AllocsPerRun(20, toggleTaskColl)
+	plainAllocs := testing.AllocsPerRun(20, togglePlain)
+	if taskAllocs > plainAllocs+4 {
+		t.Errorf("syncing a task list allocated %v per run, plain list %v: labels rebuilt per sync", taskAllocs, plainAllocs)
+	}
+}

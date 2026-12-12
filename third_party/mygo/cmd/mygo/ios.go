@@ -84,6 +84,14 @@ func xcrun(args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
+// iosBundlePath is where dc's bundle goes in dir, named from the
+// executable name as updates.go names its bundle: a config name
+// holding separators stays one file name component, never a path
+// out of dir, which buildApp removes and recreates.
+func iosBundlePath(dir string, dc *Config) string {
+	return filepath.Join(dir, dc.executableName()+".app")
+}
+
 // iosApp builds the app bundle for t into dir, with the extensions exts,
 // and returns its path. dc is the configuration to bundle (the development
 // app's in mygo dev).
@@ -132,7 +140,7 @@ func (t *iosToolchain) buildApp(ctx context.Context, c, dc *Config, tk *task, op
 		return "", err
 	}
 	swift, _ := filepath.Glob(filepath.Join(host, "Sources", "MyGoHost", "*.swift"))
-	bundle := filepath.Join(dir, dc.Name+".app")
+	bundle := iosBundlePath(dir, dc)
 	os.RemoveAll(bundle)
 	if err := os.MkdirAll(bundle, 0o755); err != nil {
 		return "", err

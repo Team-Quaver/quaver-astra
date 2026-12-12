@@ -1,6 +1,7 @@
 package text
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -460,6 +461,9 @@ func TestBreakAllLayout(t *testing.T) {
 	}
 	checkLines(t, l)
 	for i, line := range l.Lines {
+		if len(line.Glyphs) == 0 {
+			t.Errorf("line %d has no glyphs", i)
+		}
 		if !line.RTL || line.Width > plain.Width/3+0.5 {
 			t.Errorf("line %d: RTL %v, %v wide in %v", i, line.RTL, line.Width, plain.Width/3)
 		}
@@ -495,6 +499,35 @@ func TestBreakAllLayout(t *testing.T) {
 	for i, line := range l.Lines {
 		if !line.RTL || line.Width > plainAr.Width/3+1.0 {
 			t.Errorf("Arabic line %d: RTL %v, %v wide in %v", i, line.RTL, line.Width, plainAr.Width/3)
+		}
+	}
+}
+
+// A whole whose glyphs run in falling cluster order, as a single RTL
+// line shapes, slices from its index: every slice keeps its glyphs, in
+// visual order moved to the line's start, exactly as scanning finds
+// them, even though successive slices lie earlier in the glyphs.
+func TestBreakAllDescendingSlice(t *testing.T) {
+	text := []rune("abcdefghij")
+	glyphs := make([]Glyph, 0, len(text))
+	for c := len(text) - 1; c >= 0; c-- {
+		glyphs = append(glyphs, Glyph{Cluster: c, Runes: 1, X: float32(len(text)-1-c) * 10, Advance: 10, RTL: true})
+	}
+	whole := shapedLine{start: 0, end: len(text), runs: []shapedRun{{start: 0, end: len(text), glyphs: glyphs}}}
+	b := &allBreaker{text: text, graphemes: make([]bool, len(text))}
+	for i := range b.graphemes {
+		b.graphemes[i] = true
+	}
+	if b.measure(whole) {
+		t.Fatal("a single RTL direction measured mixed")
+	}
+	if !b.lineRTL || !b.indexOK {
+		t.Fatalf("lineRTL %v, indexOK %v, want both", b.lineRTL, b.indexOK)
+	}
+	for _, tc := range []struct{ start, end int }{{0, 4}, {4, 7}, {7, 10}, {0, 10}} {
+		got, want := b.sliceLine(whole, tc.start, tc.end), scanLine(whole, tc.start, tc.end)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("slice [%d,%d): got %+v, want %+v", tc.start, tc.end, got, want)
 		}
 	}
 }

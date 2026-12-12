@@ -255,3 +255,85 @@ func TestSpilledPathsRepaintInParts(t *testing.T) {
 		}
 	}
 }
+
+// TestSpilledDashesStrokeOnlyNearEachTile strokes a long dashed wire,
+// 2000 pixels of 200 dashes, as a layer of spilled paths draws it, in
+// tiles of spillTile pixels (#3433): each tile strokes the dashes that
+// reach it, not every dash of the wire, so that a frame of such wires
+// whose dashes move costs what their ink does.
+func TestSpilledDashesStrokeOnlyNearEachTile(t *testing.T) {
+	defer func(was bool) { spillEveryPath = was }(spillEveryPath)
+	spillEveryPath = true
+	phase := float32(0)
+	tt, el := drawing(2100, 200, func(p *Painter, r Rect) {
+		var wire Path
+		wire.MoveTo(50, 100).LineTo(2050, 100).Cap(ButtCap).Dash(phase, 6, 4)
+		p.StrokePath(&wire, 2, style.RGB(20, 60, 230))
+	})
+	for frame := 1; frame <= 3; frame++ {
+		phase += 1.5
+		before := tt.e.paths.stroke.stroked
+		el.Repaint()
+		tt.Frame()
+		stroked := tt.e.paths.stroke.stroked - before
+		// The tiles along it are 16; the dashes of one straddle two.
+		if stroked == 0 || stroked > 240 {
+			t.Errorf("frame %d: the wire's 200 dashes were stroked %d times", frame, stroked)
+		}
+		img := tt.Image()
+		for _, x := range []int{60, 1000, 2040} {
+			ink := false
+			for dx := range 10 {
+				if c := img.RGBAAt(x+dx, 100); c.B > 150 && c.R < 120 {
+					ink = true
+				}
+			}
+			if !ink {
+				t.Errorf("frame %d: no dash shows from x=%d", frame, x)
+			}
+		}
+	}
+}
+
+// TestTextAfterSpilledPathsDrawsFromTheAtlas paints text after paths that
+// spill (#3433): only paths draw into a layer of spilled paths, and text
+// painted after it draws from the glyph atlas, in ops of the scene after
+// the layer's, as it does on a GPU.
+func TestTextAfterSpilledPathsDrawsFromTheAtlas(t *testing.T) {
+	defer func(was bool) { spillEveryPath = was }(spillEveryPath)
+	spillEveryPath = true
+	tt, _ := drawing(400, 200, func(p *Painter, r Rect) {
+		for i := range 5 {
+			var wire Path
+			wire.MoveTo(10, float32(20+30*i)).CubeTo(200, float32(20+30*i), 200, 180, 390, 180).Dash(0, 6, 4)
+			p.StrokePath(&wire, 2, style.RGB(20, 60, 230))
+		}
+		p.Text(p.ShapeText("node 1", style.FontSize(14), 0), 20, 160, style.RGB(0, 0, 0))
+	})
+	s := tt.scene()
+	layer, text := -1, -1
+	for i, op := range s.Ops {
+		switch op.Kind {
+		case scene.OpImage:
+			if layer < 0 {
+				layer = i
+			}
+		case scene.OpGlyphs:
+			text = i
+		}
+	}
+	if layer < 0 {
+		t.Fatal("the paths did not spill")
+	}
+	if text < layer {
+		t.Fatalf("the text's glyphs are op %d, not after the layer's, op %d", text, layer)
+	}
+	if op := s.Ops[text]; op.End <= op.Start {
+		t.Fatal("the text draws no glyphs from the atlas")
+	}
+	for _, l := range tt.e.paths.spill.layers {
+		if l.s == s && len(l.mini.Ops) > 0 {
+			t.Errorf("the layer still holds %d ops", len(l.mini.Ops))
+		}
+	}
+}

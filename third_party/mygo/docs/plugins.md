@@ -45,6 +45,10 @@ JavaScript package whose functions call them. The app uses the Go half with
 - [Render](plugins/render.md): videos of native UI, as Remotion makes
   them of pages: a view follows the number of each frame, drawn on the
   GPU and encoded with the system's encoders, with sound. It is all Go.
+- [Audio Capture](plugins/audiocapture.md): zero-cgo microphone and system
+  audio loopback recording with real-time PCM streaming, anti-aliased
+  resampling, live VU metering, waveform peaks, VAD, and streaming WAV export,
+  for Go, native UI, and web pages (`@mygo-plugins/audiocapture`).
 
 ## Using plugins
 

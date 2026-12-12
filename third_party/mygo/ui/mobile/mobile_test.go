@@ -638,3 +638,127 @@ func TestSwipeRowRounded(t *testing.T) {
 		t.Errorf("the tile %v: %v from the face, %v from the row's edge", tile, gap, edge)
 	}
 }
+
+// flick moves a finger from one point to another in a few frames and
+// lifts it at once, throwing what it moved.
+func flick(tt *ui.Tester, from, to ui.Point) {
+	tt.FingerDown(from)
+	const n = 3
+	for i := 1; i <= n; i++ {
+		f := float32(i) / n
+		tt.Advance(16 * time.Millisecond)
+		tt.FingerMove(ui.Point{X: from.X + (to.X-from.X)*f, Y: from.Y + (to.Y-from.Y)*f})
+	}
+	tt.FingerUp(to)
+	advance(tt, 2*time.Second)
+}
+
+// A page turns thrown as ViewPager's does: past 25 DIPs at 400 DIPs a
+// second or more, the way it was thrown; a quick throw shorter than that
+// turns none.
+func TestPageViewThrow(t *testing.T) {
+	page := ui.NewSignal(1)
+	tt := ui.NewTester(func() {
+		PageView(page, 5, func(i int) {
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
+		}).Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 400, 400)
+	// A quarter of the way, quickly.
+	flick(tt, ui.Point{X: 300, Y: 200}, ui.Point{X: 200, Y: 200})
+	if page.Peek() != 2 {
+		t.Fatalf("thrown 100 DIPs left: page %d, want 2", page.Peek())
+	}
+	flick(tt, ui.Point{X: 200, Y: 200}, ui.Point{X: 300, Y: 200})
+	if page.Peek() != 1 {
+		t.Fatalf("thrown 100 DIPs right: page %d, want 1", page.Peek())
+	}
+	// Short of the fling distance, however quick.
+	tt.FingerDown(ui.Point{X: 300, Y: 200})
+	tt.FingerMove(ui.Point{X: 290, Y: 200})
+	tt.Advance(time.Millisecond)
+	tt.FingerMove(ui.Point{X: 278, Y: 200})
+	tt.FingerUp(ui.Point{X: 278, Y: 200})
+	advance(tt, 2*time.Second)
+	if page.Peek() != 1 {
+		t.Errorf("thrown 22 DIPs: page %d, want 1", page.Peek())
+	}
+}
+
+// A slightly diagonal drag on a page's list scrolls the list: the
+// pager claims only a horizontal drag past the paging slop, two to one.
+func TestPageViewDiagonalScrollsList(t *testing.T) {
+	page := ui.NewSignal(0)
+	tt := ui.NewTester(func() {
+		PageView(page, 3, func(i int) {
+			ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				ui.Box().Style(style.Width(style.Fill), style.Height(2000), style.NoShrink(true)).Label("list")
+			})
+		}).Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 400, 400)
+	at := func() (float32, float32) {
+		r, ok := tt.Find("list")
+		if !ok {
+			t.Fatal("no list")
+		}
+		return r.X, r.Y
+	}
+	x0, y0 := at()
+	// 12 DIPs straight left: short of the 16 DIP paging slop (twice the
+	// 8 DIP touch slop), the pager does not claim it.
+	tt.FingerDown(ui.Point{X: 350, Y: 350})
+	tt.FingerMove(ui.Point{X: 338, Y: 350})
+	tt.Advance(16 * time.Millisecond)
+	if x, _ := at(); x != x0 {
+		t.Errorf("a 12 DIP move claimed the pager: list at %v, want %v", x, x0)
+	}
+	tt.FingerUp(ui.Point{X: 338, Y: 350})
+	advance(tt, time.Second)
+	// 60 left and 30 up: horizontal-ish, but not two to one, so the
+	// list scrolls and the page stays.
+	tt.FingerDown(ui.Point{X: 350, Y: 350})
+	for i := 1; i <= 8; i++ {
+		f := float32(i) / 8
+		tt.FingerMove(ui.Point{X: 350 - 60*f, Y: 350 - 30*f})
+		tt.Advance(16 * time.Millisecond)
+	}
+	advance(tt, 200*time.Millisecond)
+	if _, y := at(); y >= y0 {
+		t.Errorf("a diagonal drag left the list at %v, want it scrolled from %v", y, y0)
+	}
+	tt.FingerUp(ui.Point{X: 290, Y: 320})
+	advance(tt, time.Second)
+	if page.Peek() != 0 {
+		t.Errorf("a diagonal drag flipped to page %d", page.Peek())
+	}
+}
+
+// A flick flips a page only past 25 DIPs of travel at over 400 DIPs a
+// second, as ViewPager's minimum fling distance and velocity say: a
+// fast flick that barely travelled stays.
+func TestPageViewFlickNeedsTravel(t *testing.T) {
+	page := ui.NewSignal(0)
+	tt := ui.NewTester(func() {
+		PageView(page, 3, func(i int) {
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
+		}).Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 100, 200)
+	flick := func(to float32) {
+		tt.FingerDown(ui.Point{X: 90, Y: 100})
+		for range 3 {
+			tt.Advance(16 * time.Millisecond)
+			tt.FingerMove(ui.Point{X: 90, Y: 100})
+		}
+		tt.Advance(16 * time.Millisecond)
+		tt.FingerMove(ui.Point{X: to, Y: 100})
+		tt.FingerUp(ui.Point{X: to, Y: 100})
+		advance(tt, time.Second)
+	}
+	flick(70) // 20 DIPs of travel, over 400 DIPs a second
+	if page.Peek() != 0 {
+		t.Fatalf("a flick of 20 DIPs flipped to page %d", page.Peek())
+	}
+	flick(60) // 30 DIPs of travel, over 400 DIPs a second
+	if page.Peek() != 1 {
+		t.Errorf("a flick of 30 DIPs stayed on page %d", page.Peek())
+	}
+}

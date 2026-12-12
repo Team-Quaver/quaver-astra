@@ -2,6 +2,7 @@ package ui
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,5 +183,84 @@ func TestTouchTextZoom(t *testing.T) {
 	}
 	if a.index != 6 || b.index != 6 {
 		t.Errorf("the client's index at the bounds: %d zoomed, %d unzoomed", b.index, a.index)
+	}
+}
+
+// TestTouchPansSelectableText: a finger dragging over a text that can be
+// selected, alone or in a Selectable container, pans what scrolls around
+// it rather than selecting, also once it rested past the press delay, as
+// before 1.0 (#3450); what the app gave OnPointer still follows it.
+func TestTouchPansSelectableText(t *testing.T) {
+	long := strings.Repeat("A line of text to drag a finger over. ", 200)
+	cases := []struct {
+		name  string
+		body  func()
+		still bool
+	}{
+		{"text", func() { Text(long).Selectable() }, false},
+		{"column", func() { Column().Children(func() { Text(long) }).Selectable() }, false},
+		{"rich text", func() {
+			RichText(func() { Text(long); Link("a link", "https://example.com") }).Selectable()
+		}, false},
+		{"rich text in a column", func() {
+			Column().Children(func() { RichText(func() { Text(long) }) }).Selectable()
+		}, false},
+		{"OnPointer", func() { Text(long).Selectable().OnPointer(func(PointerEvent) {}) }, true},
+	}
+	for _, c := range cases {
+		for _, rest := range []time.Duration{0, 150 * time.Millisecond} {
+			var sv Element
+			tt := NewTester(func() {
+				sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(c.body)
+			}, 390, 760)
+			tt.Frame()
+			tt.FingerDown(Point{200, 500})
+			tt.Advance(rest)
+			for i := 1; i <= 20; i++ {
+				tt.FingerMove(Point{200, 500 - float32(i)*15})
+				tt.Advance(16 * time.Millisecond)
+			}
+			tt.FingerUp(Point{200, 200})
+			tt.Advance(16 * time.Millisecond)
+			y, _ := scrollOf(tt, sv)
+			if c.still && y != 0 {
+				t.Errorf("%s, rested %v: scrolled %v, not following the finger", c.name, rest, y)
+			} else if !c.still && y < 250 {
+				t.Errorf("%s, rested %v: scrolled %v", c.name, rest, y)
+			}
+			tt.Close()
+		}
+	}
+}
+
+// TestTouchHoldSelectsWord: a finger held on a text that can be selected
+// chooses the word under it, with the system's edit menu, as before 1.0.
+func TestTouchHoldSelectsWord(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	for _, name := range []string{"text", "column"} {
+		tt := NewTester(func() {
+			ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Start)).Children(func() {
+				if name == "text" {
+					Text("alpha beta gamma").Selectable()
+				} else {
+					Column().Children(func() { Text("alpha beta gamma") }).Selectable()
+				}
+				Box().Style(style.Height(2000), style.NoShrink(true))
+			})
+		}, 390, 760)
+		tt.Frame()
+		r := box(t, tt, "alpha beta gamma")
+		at := Point{r.X + r.W/2, r.Y + r.H/2} // on "beta"
+		tt.FingerDown(at)
+		tt.Advance(600 * time.Millisecond)
+		tt.FingerUp(at)
+		tt.Frame()
+		if menu, _ := tt.EditMenu(); !slices.Contains(menu, "copy") {
+			t.Errorf("%s: the edit menu shows %q", name, menu)
+		}
+		if !tt.Command("copy") || tt.Clipboard() != "beta" {
+			t.Errorf("%s: held on beta, copied %q", name, tt.Clipboard())
+		}
+		tt.Close()
 	}
 }

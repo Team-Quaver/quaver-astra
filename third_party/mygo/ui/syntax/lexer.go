@@ -46,6 +46,8 @@ type lexer struct {
 	regexps bool
 	// variables makes $name a variable, as in shells and PHP.
 	variables bool
+	// lifetimes distinguishes 'ident lifetimes/labels from 'c' char literals, as in Rust.
+	lifetimes bool
 	operators string
 }
 
@@ -268,6 +270,11 @@ func (lx *lexer) code(st *lexState, i int) int {
 			return n
 		}
 	}
+	if lx.lifetimes && c == '\'' {
+		if j, ok := lx.lifetimeOrChar(st, i); ok {
+			return j
+		}
+	}
 	if j, ok := lx.stringStart(st, i, ""); ok {
 		return j
 	}
@@ -325,15 +332,7 @@ func (lx *lexer) code(st *lexState, i int) int {
 		return j
 	}
 	if identStart(line[i:], lx.identChars) {
-		j := i
-		for j < n && identPart(line[j:], lx.identChars) {
-			if line[j] < utf8.RuneSelf {
-				j++
-			} else {
-				_, k := utf8.DecodeRuneInString(line[j:])
-				j += k
-			}
-		}
+		j := lx.scanIdent(line, i)
 		word := line[i:j]
 		// A string's prefix, as Python's f"…" or Rust's b"…".
 		if j < n && lx.prefixes() {
@@ -482,6 +481,46 @@ func (lx *lexer) startsComment(s string) bool {
 		}
 	}
 	return false
+}
+
+// lifetimeOrChar scans a Rust-style lifetime or loop label ('a, 'static,
+// 'outer, '_, 'r#async) as TokenType while leaving single-rune and escaped
+// char literals ('a', '\n', '🦀') to stringStart.
+func (lx *lexer) lifetimeOrChar(st *lexState, i int) (int, bool) {
+	line := st.line
+	n := len(line)
+	if i+1 >= n || line[i+1] == '\\' || line[i+1] == '\'' {
+		return 0, false
+	}
+	_, size := utf8.DecodeRuneInString(line[i+1:])
+	if i+1+size < n && line[i+1+size] == '\'' {
+		return 0, false
+	}
+	start := i + 1
+	// A raw lifetime, as 'r#async.
+	if strings.HasPrefix(line[start:], "r#") && start+2 < n && identStart(line[start+2:], lx.identChars) {
+		start += 2
+	}
+	if !identStart(line[start:], lx.identChars) {
+		return 0, false
+	}
+	j := lx.scanIdent(line, start)
+	st.out.add(j, TokenType)
+	st.prevDot, st.regexOK = false, false
+	return j, true
+}
+
+func (lx *lexer) scanIdent(line string, i int) int {
+	n := len(line)
+	for i < n && identPart(line[i:], lx.identChars) {
+		if line[i] < utf8.RuneSelf {
+			i++
+		} else {
+			_, k := utf8.DecodeRuneInString(line[i:])
+			i += k
+		}
+	}
+	return i
 }
 
 // stringStart starts a string at i, after prefix, which it colors as the

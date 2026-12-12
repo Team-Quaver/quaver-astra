@@ -31,7 +31,7 @@ const cliDocs = [
 const cliDocVersion = /(github\.com\/egoist\/mygo\/cmd\/mygo@)(latest|v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]*[0-9A-Za-z])?)/g;
 
 /** The official plugins' JavaScript packages, whose peer mygo-runtime is. */
-export const pluginPackages = ["plugins/fetch", "plugins/websocket", "plugins/sqlite", "plugins/watch"];
+export const pluginPackages = ["plugins/fetch", "plugins/websocket", "plugins/sqlite", "plugins/watch", "plugins/audiocapture"];
 
 /** package.json files of the npm packages. */
 const packages = [

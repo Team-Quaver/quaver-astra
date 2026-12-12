@@ -95,6 +95,74 @@ func TestPangoWrapKept(t *testing.T) {
 	}
 }
 
+// A word longer than the line breaks mid-word from the one line, as
+// Pango breaks it, instead of leaving the paragraph to Pango's
+// quadratic wrap of the overlong word.
+func TestPangoWrapOverlongWord(t *testing.T) {
+	s := newSystem()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.engine().(*pangoEngine)
+	style := Style{Size: 13}
+	for ci, tc := range []struct {
+		text  string
+		width float32
+	}{
+		{strings.Repeat("x", 5000), 100},
+		{strings.Repeat("x", 5000), 40},
+		{"the " + strings.Repeat("y", 500), 100},
+		{strings.Repeat("don't", 800), 41},
+		{strings.Repeat("12345abcde", 400), 50},
+		{strings.Repeat("café", 1000), 60},
+	} {
+		text := []rune(tc.text)
+		e.resetScratch()
+		got := e.wrapWhole(text, style, tc.width)
+		if got == nil {
+			t.Fatalf("case %d width %v: overlong word left to Pango", ci, tc.width)
+		}
+		want := e.layoutLines(text, style, nil, tc.width, false, false, nil)
+		if !sameLines(got, want) {
+			reportPango(t, text, style, tc.width, got, want)
+			return
+		}
+	}
+	if f := e.wrapFonts[styleKey(style)]; f != nil && f.disagreed {
+		t.Error("overlong wrapping disagreed with Pango")
+	}
+}
+
+// Counting an overlong apostrophe token's lines at a new width must
+// not rest on mid-word break predictions alone: a break landing
+// before an apostrophe carries no hyphen, which text shaped at other
+// widths never checked. Declining is the safe answer.
+func TestPangoMeasureOverlongWord(t *testing.T) {
+	s := newSystem()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.engine().(*pangoEngine)
+	style := Style{Size: 13}
+	text := []rune(strings.Repeat("don't", 60))
+	e.resetScratch()
+	e.wrapWhole(text, style, 100)
+	f := e.wrapFonts[styleKey(style)]
+	if f == nil {
+		t.Fatal("no wrap font for the style")
+	}
+	f.checked = wrapCheckedFirst
+	f.lines = 1
+	f.disagreed = false
+	e.resetScratch()
+	lines, _, ok := e.measureWrappedLines(text, style, 41, false, false)
+	if !ok {
+		return
+	}
+	want := len(e.layoutLines(text, style, nil, 41, false, false, nil))
+	if lines != want {
+		t.Fatalf("counted %d lines, Pango wraps %d", lines, want)
+	}
+}
+
 // reportPango tells the first line where wrapped text differs from Pango's.
 func reportPango(t *testing.T, text []rune, style Style, width float32, got, want []shapedLine) {
 	t.Helper()

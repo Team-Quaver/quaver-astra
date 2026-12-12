@@ -48,6 +48,9 @@ func (t *TextAreaElement) TrackLines() Reader[TextLines] {
 	if ed.tracked != nil {
 		return ed.tracked
 	}
+	if !ed.alive() {
+		return NewSignal(TextLines{})
+	}
 	e := ed.e
 	ed.tracked = NewSignal(ed.textLines())
 	v, _ := e.lineTracks.(*lineTracks)

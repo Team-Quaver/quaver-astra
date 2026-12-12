@@ -100,10 +100,17 @@ func systemTerm(mode string) {
 	App.OnQuit(func() { fmt.Println("quit") })
 	App.WhenReady(func() {
 		NewWindow(WindowOptions{})
-		fmt.Println("ready")
 		if mode == "stuck" {
-			postMain(func() { time.Sleep(time.Hour) })
+			// "ready" only once the main thread is stuck: printed before,
+			// SIGTERM could post the session's end ahead of the sleep, and
+			// a free main thread run it before the process was killed.
+			postMain(func() {
+				fmt.Println("ready")
+				time.Sleep(time.Hour)
+			})
+			return
 		}
+		fmt.Println("ready")
 	})
 	App.Run()
 	fmt.Println("the loop stopped")

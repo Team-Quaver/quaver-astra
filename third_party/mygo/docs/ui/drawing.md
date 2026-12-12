@@ -154,6 +154,26 @@ round caps and joins, breaking on NaN or infinite points. On the GPU,
 opaque polylines draw segments directly as rounded capsules instead of
 rasterizing a new path mask each frame.
 
+Each `StrokePath` and `FillPath` is a coverage mask of the path's bounds,
+in an atlas the frame shares. Many large paths that change every frame,
+as the wires of a node editor while it pans and zooms or dashes that
+move, can need more mask than the atlas holds: those paths then draw on
+the CPU into a layer of the frame, and log it once. Only paths draw
+there; text and fills painted after them still draw on the GPU. To keep
+such wires off the CPU, flatten them and stroke them with
+`StrokePolyline`, opaque: for dashed wires, cut the dashes yourself and
+put a NaN point between them, which breaks the line, so that each dash
+draws as round-capped segments without a mask:
+
+```go
+nan := float32(math.NaN())
+var pts [][2]float32
+for _, d := range dashes(wire, phase, 6, 4) { // [][2]float32 per dash
+	pts = append(append(pts, d...), [2]float32{nan, nan})
+}
+p.StrokePolyline(pts, 2, s.Palette.Accent)
+```
+
 ## Text and glyphs
 
 Lay out a paragraph with `p.ShapeText(text, style, width)` (or

@@ -262,7 +262,9 @@ func (t theme) Preferences() platform.Preferences {
 	var r wire.ThemeReply
 	t.b.call(&wire.Theme{}, &r)
 	return platform.Preferences{Accent: colorOf(r.Accent), ReduceMotion: r.ReduceMotion,
-		ReduceTransparency: r.ReduceTransparency, HighContrast: r.IncreaseContrast, TextScale: r.TextScale}
+		ReduceTransparency: r.ReduceTransparency, HighContrast: r.IncreaseContrast, TextScale: r.TextScale,
+		Touch: platform.TouchConfig{Slop: r.TouchSlop, PagingSlop: r.PagingTouchSlop, LongPress: int(r.LongPressTimeout),
+			MinFling: r.MinimumFling, MaxFling: r.MaximumFling}}
 }
 
 type power struct {

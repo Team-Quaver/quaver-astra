@@ -2,6 +2,7 @@ package vec
 
 import (
 	"bytes"
+	"math/rand/v2"
 	"testing"
 )
 
@@ -421,4 +422,61 @@ func coverage(b []byte) int {
 		n += int(v)
 	}
 	return n
+}
+
+// TestRasterizerSumsOnlyWhatEdgesReach rasterizes thin strokes and dots
+// across masks much larger than them, as of long thin paths, with edges
+// past every side of the mask, by both rules, reusing one rasterizer at
+// sizes that grow and shrink: each mask, which sums each row only where
+// edges reached it, is the running sum of its whole rows, and each Reset
+// leaves nothing of the path before.
+func TestRasterizerSumsOnlyWhatEdgesReach(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(3433, 2))
+	var z Rasterizer
+	for i := range 40 {
+		w, h := 1+rnd.IntN(300), 1+rnd.IntN(200)
+		z.Reset(w, h)
+		for range 1 + rnd.IntN(6) {
+			// A quadrilateral, often thin, its points reaching past the mask.
+			x, y := rnd.Float32()*float32(w+80)-40, rnd.Float32()*float32(h+80)-40
+			dx, dy := rnd.Float32()*400-200, rnd.Float32()*400-200
+			k := 0.2 + rnd.Float32()*3
+			z.MoveTo(x, y)
+			z.LineTo(x+dx, y+dy)
+			z.LineTo(x+dx-dy/(dx*dx+dy*dy+1)*k*20, y+dy+dx/(dx*dx+dy*dy+1)*k*20+k)
+			z.LineTo(x+k, y+k/2)
+			z.ClosePath()
+		}
+		z.ClosePath()
+		// The masks of the whole rows' running sums.
+		nonZeroWant, evenOddWant := make([]byte, w*h), make([]byte, w*h)
+		for y := range h {
+			var acc float32
+			for x := range w {
+				acc += z.acc[y*w+x]
+				nonZeroWant[y*w+x], evenOddWant[y*w+x] = nonZero(acc), evenOdd(acc)
+			}
+		}
+		got := make([]byte, w*h)
+		for i := range got {
+			got[i] = 7 // what Mask must write over
+		}
+		z.Mask(got, w)
+		if !bytes.Equal(got, nonZeroWant) {
+			t.Fatalf("mask %d (%d×%d) differs from its rows' running sums", i, w, h)
+		}
+		z.MaskEvenOdd(got, w)
+		if !bytes.Equal(got, evenOddWant) {
+			t.Fatalf("even-odd mask %d (%d×%d) differs from its rows' running sums", i, w, h)
+		}
+		if i%2 == 1 {
+			// Emptied, it draws nothing.
+			z.Reset(w, h)
+			for _, v := range z.acc {
+				if v != 0 {
+					t.Fatalf("mask %d keeps %v after Reset", i, v)
+				}
+			}
+		}
+	}
 }
