@@ -112,6 +112,17 @@ type App struct {
 	npCoverWipeDir int
 	npCoverWipeAt  time.Time
 
+	// 换曲时标题/歌手与播放条封面的横向滑动。npSwap 管正在播放页的
+	// 歌名与专辑/歌手，barSwap 管播放条的封面与歌名；两者共用同一段
+	// 绘制期进度曲线（见 songswap.go），但各自记住上一首的内容。
+	npSwap  songSwap
+	barSwap songSwap
+
+	// barCoverShown 是播放条封面上一帧实际显示的图：换曲时留作旧层，
+	// 新封面从另一侧滑入。npLiveK 不为 0 时（页面开合/展开中）不做
+	// 滑动——那时这张封面正在飞去大封面，只画当前曲目。
+	barCoverShown *ui.Bitmap
+
 	// splashAt/splashDone 是启动画面的时钟：Attach 时起算，淡出结束置
 	// Done，此后不再建层。splashAt 零值（测试直构 App）= 不播，见 splash.go。
 	splashAt   time.Time
@@ -189,6 +200,25 @@ type App struct {
 	npK        float32 // 最近一帧的展开进度：视图体用它决定页面要不要留在树上
 	npKSig     *ui.Signal[float32]
 	npStepping bool
+	// npDirty 是动画期间被压后的重建：封面/模糊底/取色/评论数这类异步数据
+	// 在开合途中到达时不立刻重建整页，等动画落定后再统一重建一次。
+	npDirty atomic.Bool
+	// npAnimating 是页面开合或标题滑入正在跑（原子量：异步回填也会读它）。
+	npAnimating atomic.Bool
+	// npRemovePending 表示已经为「动画落定后的那次重建」排了帧。
+	npRemovePending bool
+
+	// 播放条 ⇄ 正在播放页的「共享元素」几何：打开时只有封面从播放条的
+	// 位置放大上移到页面里，关闭时原路退回；评论/喜欢/更多与关闭键则落到
+	// 播放条最左侧。这些矩形都在上一帧布局后量得，绘制期只读（见 barCoverPose
+	// 等），因此动画期间整页不重建。
+	barCoverRect  ui.Rect
+	barLoveRect   ui.Rect
+	barLikeSlot   ui.Rect
+	npCoverTarget ui.Rect
+	// npTextAt 是页面标题/歌手入场动画的起算时刻：封面落定后才开始，
+	// 播放条自己的歌名/歌手则等封面完全收回后再出现。
+	npTextAt time.Time
 
 	// 首页右侧快捷跳转的展开态：navShown 是普通字段（视图与测试读它），
 	// navProg/navKSig 是淡入 + 右滑的进度，navTimer 是已排过的到期检查。
@@ -567,6 +597,11 @@ func (a *App) initSignals() {
 	}
 	if a.npKSig == nil {
 		a.npKSig = ui.NewSignal(float32(0))
+	}
+	if a.paintSig == nil {
+		// 绘制期动画的节拍（模糊底/封面擦入/标题入场）：先建好，标题的
+		// Live 绑定才能在挂载时就订阅到它。
+		a.paintSig = ui.NewSignal(0)
 	}
 	if a.npLyricHoverSig == nil {
 		a.npLyricHoverSig = ui.NewSignal(a.npLyricHover)
@@ -1434,6 +1469,12 @@ func (a *App) invalidate() {
 		return
 	}
 	a.dirty.Store(true)
+	// 正在播放页开合/标题滑入期间把重建压后：异步封面/模糊底/取色/评论数
+	// 在运动中间到达时重建整页，会闪一下。动画落定后会补一次重建。
+	if a.npAnimating.Load() {
+		a.npDirty.Store(true)
+		return
+	}
 	// A pointer press owns the element it went down on. Rebuilding the tree
 	// while it is held replaces that element, and the release that should
 	// click it or finish a drag never reaches the handler. The dirty flag

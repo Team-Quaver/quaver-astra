@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Team-Quaver/quaver-astra/internal/player"
+
 	"github.com/egoist/mygo/ui"
 )
 
@@ -100,13 +102,140 @@ func TestNowPlayingOpensWithAnimation(t *testing.T) {
 	// 收起：页面要留到退场播完。
 	app.npOpen.Set(false)
 	tester.Frame()
-	if _, ok := tester.Find("关闭正在播放页"); !ok {
+	if _, ok := tester.Find("显示歌词"); !ok {
 		t.Fatal("退场还没播完页面就被摘掉了")
 	}
 	tester.Advance(500 * time.Millisecond)
 	tester.Frame()
-	if _, ok := tester.Find("关闭正在播放页"); ok {
+	if _, ok := tester.Find("显示歌词"); ok {
 		t.Fatal("退场播完后页面还在树上")
+	}
+}
+
+// TestNowPlayingActionsMoveToPlayerBar 钉住 NP 的动作排：打开后评论/喜欢/
+// 更多与关闭键都在播放条最左侧，关闭键最左；收起后只剩常驻的喜欢。
+func TestNowPlayingActionsMoveToPlayerBar(t *testing.T) {
+	app, p, tester := npMenuApp(t, "")
+	p.PlayList([]player.Song{{
+		Mid: "m1", Name: "晴天", Title: "晴天", Artists: "周杰伦",
+		Album: "叶惠美", SongID: 228908, Interval: 269,
+	}}, 0)
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+
+	closeBtn, ok := tester.Find("关闭正在播放页")
+	if !ok {
+		t.Fatalf("找不到播放条上的关闭键；当前帧文本：%v", tester.Texts())
+	}
+	comment, ok := tester.Find("评论")
+	if !ok {
+		t.Fatalf("找不到播放条上的评论键；当前帧文本：%v", tester.Texts())
+	}
+	heart, ok := tester.Find("收藏")
+	if !ok {
+		t.Fatalf("找不到播放条上的喜欢键；当前帧文本：%v", tester.Texts())
+	}
+	more, ok := tester.Find("更多操作")
+	if !ok {
+		t.Fatalf("找不到播放条上的更多键；当前帧文本：%v", tester.Texts())
+	}
+
+	barTop := float32(testWinH) - barH
+	for name, r := range map[string]ui.Rect{
+		"关闭": closeBtn, "评论": comment, "喜欢": heart, "更多": more,
+	} {
+		if r.Y < barTop {
+			t.Errorf("%s 键不在播放条上：y=%.0f，条顶 %.0f", name, r.Y, barTop)
+		}
+	}
+	if !(closeBtn.X < comment.X && comment.X < heart.X && heart.X < more.X) {
+		t.Errorf("动作排顺序不对：关闭 %.0f / 评论 %.0f / 喜欢 %.0f / 更多 %.0f",
+			closeBtn.X, comment.X, heart.X, more.X)
+	}
+	if closeBtn.X > 60 {
+		t.Errorf("关闭键不在最左边：x=%.0f", closeBtn.X)
+	}
+
+	// 收起：页面动作退场，只留下播放条常驻的喜欢。
+	app.npOpen.Set(false)
+	tester.Advance(500 * time.Millisecond)
+	tester.Frame()
+	for _, label := range []string{"关闭正在播放页", "评论", "更多操作"} {
+		if _, ok := tester.Find(label); ok {
+			t.Errorf("收起后 %q 还在树上", label)
+		}
+	}
+	if _, ok := tester.Find("收藏"); !ok {
+		t.Fatal("收起后常驻的喜欢键不该消失")
+	}
+}
+
+// TestNPTitleSlidesInAfterCover 守标题/歌手的入场时机：封面落定后，页面
+// 标题才从左侧非线性滑到最终位置；它不再从播放条 morph，也不和封面抢时间。
+func TestNPTitleSlidesInAfterCover(t *testing.T) {
+	app, tester := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
+	tester.Advance(450 * time.Millisecond)
+	app.npOpen.Set(false)
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+
+	app.npOpen.Set(true)
+	tester.Frame()
+	for i := 0; i < 120 && app.npK < 1; i++ {
+		tester.Advance(8 * time.Millisecond)
+	}
+	tester.Frame()
+	if app.npK < 1 {
+		t.Fatalf("封面动画没有落定：k=%v", app.npK)
+	}
+	start, ok := tester.Find("晴天")
+	if !ok {
+		t.Fatalf("找不到页面标题；当前帧文本：%v", tester.Texts())
+	}
+	// 页面标题的最终 x 是 60；封面落定那一刻它应仍在左侧偏移处。
+	if start.X >= 50 {
+		t.Fatalf("封面刚落定标题就已经在终点：x=%.0f", start.X)
+	}
+	tester.Advance(400 * time.Millisecond)
+	tester.Frame()
+	end, ok := tester.Find("晴天")
+	if !ok {
+		t.Fatalf("标题滑入后消失了；当前帧文本：%v", tester.Texts())
+	}
+	if end.X < 55 {
+		t.Fatalf("标题没有滑到最终位置：x=%.0f", end.X)
+	}
+}
+
+// TestNPAnimationDefersAsyncRebuild 守住动画期间的重建压制：封面/模糊底/
+// 取色/评论数这类异步数据在开合途中到达时，不能立刻重建整页（会在运动里
+// 闪一下）；动画落定后要补一次重建。
+func TestNPAnimationDefersAsyncRebuild(t *testing.T) {
+	app, tester := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+	windowMode(app)
+
+	// 开始收起，走到动画中段。
+	app.npOpen.Set(false)
+	tester.Frame()
+	tester.Advance(100 * time.Millisecond)
+	tester.Frame()
+	if app.npK <= 0 || app.npK >= 1 {
+		t.Fatalf("没有停在动画中段：k=%v", app.npK)
+	}
+	before := app.frame.Peek()
+	app.invalidate() // 模拟异步封面/取色回填
+	tester.Frame()
+	if got := app.frame.Peek(); got != before {
+		t.Fatalf("动画中异步数据触发了立刻重建：frame %d→%d", before, got)
+	}
+
+	// 落定后补一次重建。
+	tester.Advance(600 * time.Millisecond)
+	tester.Frame()
+	if got := app.frame.Peek(); got == before {
+		t.Fatal("动画落定后没有补重建")
 	}
 }
 

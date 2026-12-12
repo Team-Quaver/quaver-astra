@@ -61,10 +61,20 @@ func TestQualityLabelDefaultsToAuto(t *testing.T) {
 	}
 }
 
+// closeNPBar 收起正在播放页并等开合动画落定：页面打开时播放条左侧是
+// 页面动作排，歌曲信息区的右键菜单要在常驻形态下测。
+func closeNPBar(t *testing.T, app *App, tester *ui.Tester) {
+	t.Helper()
+	app.npOpen.Set(false)
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+}
+
 // TestPlayerBarTrackMenuStructure 钉住播放条歌曲信息区的右键菜单：
 // 跳转歌手（多歌手用子菜单）/ 跳转专辑 / 同名搜索，顺序固定。
 func TestPlayerBarTrackMenuStructure(t *testing.T) {
-	_, _, tester := npMenuApp(t, "")
+	app, _, tester := npMenuApp(t, "")
+	closeNPBar(t, app, tester)
 	if err := tester.RightClick("正在播放"); err != nil {
 		t.Fatalf("右键播放条歌曲信息区失败：%v", err)
 	}
@@ -79,6 +89,7 @@ func TestPlayerBarTrackMenuStructure(t *testing.T) {
 // （它是盖在内容区上的常驻浮层，只换路由仍会盖住目标页）。
 func TestPlayerBarTrackMenuJumps(t *testing.T) {
 	app, _, tester := npMenuApp(t, "")
+	closeNPBar(t, app, tester)
 	seedSinger(app)
 	app.singers["s2"] = &singerState{loaded: true, name: "方文山"}
 	seedAlbum(app)
@@ -102,6 +113,7 @@ func TestPlayerBarTrackMenuJumps(t *testing.T) {
 	}
 
 	reopenNP(t, app, tester)
+	closeNPBar(t, app, tester)
 	if err := tester.RightClick("正在播放"); err != nil {
 		t.Fatalf("右键播放条歌曲信息区失败：%v", err)
 	}
@@ -114,6 +126,7 @@ func TestPlayerBarTrackMenuJumps(t *testing.T) {
 	}
 
 	reopenNP(t, app, tester)
+	closeNPBar(t, app, tester)
 	if err := tester.RightClick("正在播放"); err != nil {
 		t.Fatalf("右键播放条歌曲信息区失败：%v", err)
 	}
@@ -132,6 +145,7 @@ func TestPlayerBarTrackMenuJumps(t *testing.T) {
 // TestPlayerBarTrackMenuSingleSinger 单歌手时直接给菜单项，不套子菜单。
 func TestPlayerBarTrackMenuSingleSinger(t *testing.T) {
 	app, p, tester := npMenuApp(t, "")
+	closeNPBar(t, app, tester)
 	seedSinger(app)
 	p.PlayList([]player.Song{{
 		Mid: "m1", Name: "晴天", Artists: "周杰伦", Album: "叶惠美",

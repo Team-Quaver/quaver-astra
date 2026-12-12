@@ -36,10 +36,13 @@ const (
 	npCoverWipeDur     = 640 * time.Millisecond
 	npCoverWipeFeather = 0.16
 
-	// 整页开合的位移起点（主项目 .np 的 translateY(56px)）与时长
-	// （.34s cubic-bezier(.32,.72,.24,1)）。
+	// 整页开合的位移起点与时长。
 	npSlideFrom = 56.0
 	npOpenDur   = 340 * time.Millisecond
+
+	// 页面标题/歌手在封面落定后的入场动画：一起从左侧非线性滑入。
+	npTextDur   = 240 * time.Millisecond
+	npTextSlide = 32.0
 )
 
 var debugBlurHook func(index int, isCur bool, v float32)
@@ -142,19 +145,110 @@ func (a *App) npStep() {
 	if a.npOpen.Peek() {
 		to = 1
 	}
-	k, moving := a.npProg.to(to, c.Now(), npOpenDur, easePanel)
+	// 新的一次打开：标题/歌手要等封面落定后重新滑入。
+	if to == 1 && a.npProg.goal != 1 {
+		a.npTextAt = time.Time{}
+		a.npAnimating.Store(false)
+	}
+	k, moving := a.npProg.to(to, c.Now(), npOpenDur, easeNPMorph)
 	a.npK = k
 	if a.npKSig != nil {
 		a.npKSig.Set(k)
 	}
 	if moving {
+		a.npAnimating.Store(true)
 		c.After(16*time.Millisecond, a.npStep)
 		return
 	}
-	a.npStepping = false
-	if !a.npOpen.Peek() && k == 0 {
-		a.invalidate()
+	// 封面已经落定：标题/歌手这时才开始从左往右滑入，和整页开合分开。
+	if k >= 1 && a.npOpen.Peek() && a.npTextAt.IsZero() {
+		a.npTextAt = c.Now()
+		if a.paintSig == nil {
+			a.paintSig = ui.NewSignal(0)
+		}
+		a.paintArm(c)
+		a.npAnimating.Store(true)
 	}
+	a.npStepping = false
+	// 标题还在滑入：继续压后异步重建，等 npTextTick 收尾后再补。
+	if a.npOpen.Peek() && a.npTextRunning(c.Now()) {
+		return
+	}
+	a.npAnimating.Store(false)
+	// 落定后的重建晚一帧：让 k=0/k=1 的稳定帧先上屏，再把动画期间压后的
+	// 异步数据补上（或在收起后把退场页面摘掉）。立刻重建会把最后这一帧
+	// 换掉，运动结束时看起来就闪一下。
+	if a.npDirty.Swap(false) || (!a.npOpen.Peek() && k == 0) {
+		if !a.npRemovePending {
+			a.npRemovePending = true
+			c.After(16*time.Millisecond, a.npFinish)
+		}
+	}
+}
+
+// npFinish 是动画落定后的那次重建：应用动画期间压后的数据，或在收起后
+// 把已经透明的页面从树上摘掉。它晚一帧执行，避免换掉最后一帧。
+func (a *App) npFinish() {
+	a.npRemovePending = false
+	a.npDirty.Store(false)
+	a.invalidate()
+}
+
+// npMetaReveal 是页面标题/歌手的入场进度：等封面完全落定（npTextAt 起算）
+// 后才从头滑入；收起时跟着页面进度先退场，给封面让路。
+func (a *App) npMetaReveal() float32 {
+	if sig := a.paintSig; sig != nil {
+		sig.Get() // 文字动画靠 paintTick 逐帧重算
+	}
+	k := a.npLiveK()
+	// 页面还在开合时，上一次的 npTextAt 不能拿来提前显示标题：等封面
+	// 落定（k==1）后，npStep 才会重新起算这次入场。
+	if a.npOpen.Peek() && k < 1 {
+		return 0
+	}
+	page := npSmoothStep(0.86, 1, k)
+	if a.npTextAt.IsZero() {
+		if a.npOpen.Peek() {
+			// 页面还在开合，标题动画尚未开始。
+			return 0
+		}
+		return page
+	}
+	m, _ := motion{start: a.npTextAt, dur: npTextDur, ease: easeNPMorph}.at(ui.Current().Now())
+	if a.npOpen.Peek() {
+		return m
+	}
+	return min(m, page)
+}
+
+// npMetaPose 是标题/歌手一起从左往右的非线性滑入：入场从左侧 -32 起步，
+// 收起时反向滑回左侧并淡出。
+func (a *App) npMetaPose() style.Transform {
+	return style.Transform{X: (1 - a.npMetaReveal()) * -npTextSlide}
+}
+
+// npTextRunning 报告标题/歌手入场是否还在跑。
+func (a *App) npTextRunning(now time.Time) bool {
+	if a.npTextAt.IsZero() {
+		return false
+	}
+	_, moving := motion{start: a.npTextAt, dur: npTextDur, ease: easeNPMorph}.at(now)
+	return moving
+}
+
+// npTextTick 推进封面落定后的标题/歌手入场，返回是否还在动。
+func (a *App) npTextTick(c *ui.Context) bool {
+	if a.npTextAt.IsZero() {
+		return false
+	}
+	moving := a.npTextRunning(c.Now())
+	if !moving && !a.npStepping {
+		a.npAnimating.Store(false)
+		if a.npDirty.Swap(false) {
+			a.invalidate()
+		}
+	}
+	return moving
 }
 
 // nowPlaying 是正在播放页：绝对定位覆盖内容区（播放条仍在其下方可见）。
@@ -164,8 +258,9 @@ func (a *App) npStep() {
 // 播放控制不在这里重复一份，仍由页面下方的播放条负责。
 // 背景由封面取色驱动，而不是纯粹压黑一张模糊图。
 //
-// 动效（对齐主项目 .np）：整体上滑 + 淡入，.34s cubic-bezier(.32,.72,.24,1)；
-// 关闭时同样滑回下方。
+// 动效：整页上滑 + 淡入；只有封面与播放条做共享元素交接，落定后歌名/
+// 歌手从左侧非线性滑入；关闭时标题先退场、封面收回后播放条才显示自己的
+// 歌名/歌手。
 //
 // 动效必须是绘制期的：视图每帧重建，元素级的 Enter/Exit 需要「父元素上一帧
 // 就在」，而重建后父元素也是新的，引擎直接判成「不播入场」，退场还会每帧
@@ -278,9 +373,10 @@ func (a *App) npQueuePane(t *ui.Theme) {
 	})
 }
 
-// npTopControls keeps the pane tabs and the close button above the layout.
-// Lyrics are the default surface; the 队列 tab slides the queue in from the
-// right, and 歌词 fades the lyrics back in.
+// npTopControls keeps the pane tabs above the layout. Lyrics are the default
+// surface; the 队列 tab slides the queue in from the right, and 歌词 fades the
+// lyrics back in. The close control now lives on the player bar's far left
+// (see barNPActions), beside the page's other actions.
 func (a *App) npTopControls() {
 	queue := a.npQueue && !a.PL.RadioActive()
 	tabs := ui.Row().Style(style.Position(style.Absolute), style.Top(16), style.Left(npPadX), style.Gap(6), style.Align(style.Center), style.Padding(3, 3), style.Radius(999), style.Background(style.RGBA(10, 12, 18, 0.32)))
@@ -297,18 +393,6 @@ func (a *App) npTopControls() {
 				a.npQInfoOpen.Set(false)
 			})
 		}
-	})
-
-	closeBtn := ui.Box().Style(style.Position(style.Absolute), style.Top(14), style.Right(14), style.Radius(999), style.Background(style.RGBA(255, 255, 255, 0.10)), style.Align(style.Center), style.Justify(style.Center), style.Width(32), style.Height(32), hoverFade, style.Hover(style.Background(style.RGBA(255, 255, 255, 0.20))))
-	closeBtn.Children(func() {
-		ui.Icon(Icons["clear"]).Style(style.FontSize(fz(15)), style.TextColor(style.Hex("#ffffff")), style.AlignSelf(style.Center))
-	})
-	closeBtn.Tooltip("关闭正在播放页")
-	closeBtn.Label("关闭正在播放页")
-	closeBtn.OnClick(func() {
-		a.npOpen.Set(false)
-		a.npMoreOpen.Set(false)
-		a.npQInfoOpen.Set(false)
 	})
 }
 
@@ -413,50 +497,95 @@ func (a *App) npLeft(t *ui.Theme, cur player.Song, hasCur bool) {
 	size := npCoverSize()
 	ui.Column().Style(style.Width(npSideW), style.Gap(18), style.Align(style.Start), style.Justify(style.Center)).
 		Children(func() {
-			a.npCover(cur, hasCur, size)
+			// 淡入放在父容器上：封面的 BoxShadow 不会被同一元素上的
+			// LiveOpacity 一起压暗，直接放在 frame 上会让大阴影先露出来，
+			// 交接时像多了一层错位的大圆角封面。
+			coverWrap := ui.Box().Style(style.Width(size), style.Height(size), ui.LiveOpacity(a.npMorphReveal))
+			coverWrap.Children(func() {
+				a.npCover(cur, hasCur, size)
+			})
 
 			title := "未在播放"
-			artist := "选一首歌，让封面先亮起来"
-			album := ""
+			sub := "选一首歌，让封面先亮起来"
 			if hasCur {
 				title = cur.DisplayName()
-				artist = cur.Artists
-				album = cur.Album
+				sub = cur.Artists
+				if cur.Album != "" {
+					sub += " · " + cur.Album
+				}
 			}
-			ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-				ui.Text(title).Style(style.FontSize(fz(26)), style.FontWeight(800), style.LetterSpacing(-0.4), style.TextColor(style.Hex("#ffffff")), style.SingleLine(true), style.Ellipsis("…"))
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-					sub := artist
-					if album != "" && hasCur {
-						sub += " · " + album
-					}
-					ui.Text(sub).Style(style.FontSize(fz(13)), style.TextColor(style.RGBA(255, 255, 255, 0.62)), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1))
-				})
+
+			c := ui.Current()
+			now := c.Now()
+			key := ""
+			if hasCur {
+				key = songSwapKey(cur)
+			}
+			// 页面完全展开后才接换曲滑动：展开/收起时文字由 npMetaReveal
+			// 统一从左侧带入，两套位移动画不能同时抢同一个元素。页面关着/
+			// 正在开合时只同步当前曲目，重新打开不会补播。
+			if a.npOpen.Peek() && a.npLiveK() >= 1 {
+				if a.npSwap.note(key, title, sub, now, a.PL.NavDirection()) {
+					a.armSongSwap(c)
+				}
+			} else {
+				a.npSwap.sync(key, title, sub)
+			}
+
+			meta := ui.Column().Style(style.Width(style.Fill), style.Overflow(style.Clip),
+				ui.LiveOpacity(a.npMetaReveal), ui.LivePose(a.npMetaPose))
+			meta.Children(func() {
+				_, swap := a.npSwap.progress(now)
+				showOld := swap && a.npSwap.prevTitle != ""
+				if showOld {
+					// 上一首的歌名/专辑从反方向退场：下一首时往左，上一首
+					// 时往右。旧层绝对定位，不参与布局，新层仍是流式的。
+					old := a.npMetaText(a.npSwap.prevTitle, a.npSwap.prevSub)
+					old.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0),
+						ui.LiveOpacity(func() float32 {
+							k, _ := a.swapProgress(&a.npSwap, ui.Current().Now())
+							return 1 - k
+						}),
+						ui.LivePose(func() style.Transform {
+							k, _ := a.swapProgress(&a.npSwap, ui.Current().Now())
+							return style.Transform{X: -float32(a.npSwap.dir) * npSwapSlide * k}
+						}))
+				}
+				curEl := a.npMetaText(title, sub)
+				if showOld {
+					// 新内容：上一首从左到右进入（X 从负到 0），下一首
+					// 从右到左进入（X 从正到 0）。
+					curEl.Style(
+						ui.LiveOpacity(func() float32 {
+							k, _ := a.swapProgress(&a.npSwap, ui.Current().Now())
+							return k
+						}),
+						ui.LivePose(func() style.Transform {
+							k, _ := a.swapProgress(&a.npSwap, ui.Current().Now())
+							return style.Transform{X: float32(a.npSwap.dir) * npSwapSlide * (1 - k)}
+						}))
+				}
 			})
 
-			// 音质 + 评论 + 收藏 + 更多。浮层锚点跟按钮走，所以这一行必须常驻
-			//（无在播曲时两个浮层显示各自的空态文案）。
+			// 音质留在页面上；评论/喜欢/更多已经搬到播放条最左侧（见
+			// barNPActions）。这一行必须常驻，音质浮窗的锚点跟它走。
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 				a.qualityPillNP()
-				ui.Spacer()
-				if hasCur {
-					// 评论气泡在红心左边；没有数字 id 的条目（网盘等）给不出评论。
-					if cur.SongID != 0 {
-						a.npComment(t, cur)
-					}
-					if cur.CloudFileID == "" {
-						a.npLove(cur)
-					}
-				}
-				more := a.npIconButton("more", "更多操作", 17)
-				more.OnClick(func() {
-					a.npMoreOpen.Set(!a.npMoreOpen.Get())
-					// 同一锚区只开一个（主项目 closeQMenu 的互斥）
-					a.npQInfoOpen.Set(false)
-				})
-				a.npMoreMenu(more)
 			})
 		})
+}
+
+// npMetaText 是左侧的一行歌名 + 一行「歌手 · 专辑」。换曲滑动时新旧两份
+// 同时存在：旧的一份绝对定位盖在流式的新一份上，各自平移并交叉淡出。
+func (a *App) npMetaText(title, sub string) ui.Element {
+	col := ui.Column().Style(style.Width(style.Fill), style.Gap(4))
+	col.Children(func() {
+		ui.Text(title).Style(style.FontSize(fz(26)), style.FontWeight(800), style.LetterSpacing(-0.4), style.TextColor(style.Hex("#ffffff")), style.SingleLine(true), style.Ellipsis("…"))
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+			ui.Text(sub).Style(style.FontSize(fz(13)), style.TextColor(style.RGBA(255, 255, 255, 0.62)), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1))
+		})
+	})
+	return col
 }
 
 // npCover is the sleeve: a rounded square over the tinted backdrop, with a
@@ -485,13 +614,21 @@ func (a *App) npCover(cur player.Song, hasCur bool, size float32) {
 			if b := box.Bounds(); b.H > 0 {
 				a.npCoverRect = b
 			}
+			if b := box.LayoutBounds(); b.H > 0 {
+				a.npCoverTarget = b
+			}
 		})
 		return
 	}
 
 	// 两张图必须叠在同一个圆角框里：阴影只画一次，蒙版只作用在新图上，
 	// 旧图才不会被一起擦掉。
-	frame := ui.Box().Style(style.Width(size), style.Height(size)).Style(style.Radius(18), style.Overflow(style.Clip), style.Shadow(style.BoxShadow{X: 0, Y: 24, Blur: 70, Spread: 0, Color: style.RGBA(0, 0, 0, 0.52)}))
+	frame := ui.Box().Style(style.Width(size), style.Height(size)).Style(style.Radius(18), style.Overflow(style.Clip),
+		// 阴影要跟着封面一起淡入：BoxShadow 不参与祖先的 LiveOpacity，
+		// 单独把透明度绑到交接进度上，否则封面还没出现，大阴影先露出来。
+		style.Shadow(func() style.BoxShadow {
+			return style.BoxShadow{X: 0, Y: 24, Blur: 70, Spread: 0, Color: style.RGBA(0, 0, 0, 0.52*a.npMorphReveal())}
+		}))
 	// 封面盒子同样在布局之后才有：Effect 首跑要读信号才会重跑，跟着封面
 	// 自己的尺寸重跑，窗口缩放后歌词就能重新对齐到封面正中。
 	fsz := frame.Size()
@@ -499,6 +636,9 @@ func (a *App) npCover(cur player.Song, hasCur bool, size float32) {
 		fsz.Get()
 		if b := frame.Bounds(); b.H > 0 {
 			a.npCoverRect = b
+		}
+		if b := frame.LayoutBounds(); b.H > 0 {
+			a.npCoverTarget = b
 		}
 	})
 	frame.Children(func() {
@@ -527,7 +667,6 @@ func (a *App) npCover(cur player.Song, hasCur bool, size float32) {
 
 // npCoverMask 是对角擦入的蒙版。dir 为 +1 时角度 45°（左下 → 右上），
 // -1 时 225°（右上 → 左下）；k 是缓动后的进度。
-//
 // 进度把软边也算进来：k=0 时整张透明，k=1 时整张不透明，所以两端都
 // 不会在动画首尾留下半格渐变。MyGo 的渐变会把第一个 stop 之前铺成第一个
 // 颜色、最后一个之后铺成最后一个颜色，因此这里可以把 stops 放到 0..1 外。
@@ -605,47 +744,6 @@ func (a *App) npCoverIdle() {
 	a.npCoverWipeAt = time.Time{}
 }
 
-// npLove is the sleeve's favourite control, drawn for the dark page rather
-// than the light player bar.
-func (a *App) npLove(cur player.Song) {
-	loved := a.PL.IsLoved(cur.Mid)
-	b := ui.ButtonBase().Style(style.Width(32), style.Height(32)).Style(style.Radius(16), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade, style.Hover(style.Background(style.RGBA(255, 255, 255, 0.10)))).Group()
-	b.Children(func() {
-		name := "heart"
-		col := style.RGBA(255, 255, 255, 0.72)
-		if loved {
-			name, col = "heartFill", style.Hex("#ef666f")
-		}
-		ui.Icon(Icons[name]).Style(style.FontSize(fz(17)), style.TextColor(col), style.AlignSelf(style.Center), style.GroupHover(style.TextColor(style.Hex("#ef666f")))).
-			Label(loveLabel(loved))
-	})
-	b.Tooltip(loveLabel(loved))
-	b.OnClick(func() {
-		a.PL.ToggleLove(cur)
-	})
-}
-
-// npComment 是红心左边的评论气泡：点开这首歌的评论浮窗（非模态）。
-// 评论数是贴在图标右上角的角标，超过 99 只显示 99。
-func (a *App) npComment(t *ui.Theme, cur player.Song) {
-	n := a.commentCountOf(cur.SongID)
-	b := ui.ButtonBase().Style(style.Width(32), style.Height(32)).Style(style.Radius(16), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade, style.Hover(style.Background(style.RGBA(255, 255, 255, 0.10))))
-	b.Children(func() {
-		ui.Icon(Icons["comment"]).Style(style.FontSize(fz(17)), style.TextColor(style.RGBA(255, 255, 255, 0.78)), style.AlignSelf(style.Center))
-		if n > 0 {
-			ui.Box().Label("评论数").Style(style.Position(style.Absolute), style.Top(-5), style.Right(-7), style.MinWidth(17), style.Height(17), style.Padding(0, 4),
-				style.Radius(999), style.Background(t.Accent), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-				ui.Text(commentBadge(n)).Style(style.FontSize(fz(10)), style.FontWeight(700), style.TextColor(t.AccentText), style.NoWrap(true))
-			})
-		}
-	})
-	b.Tooltip("评论")
-	b.Label("评论")
-	b.OnClick(func() {
-		a.openComments(cur, a.playSourceLabel(cur))
-	})
-}
-
 // qualityPillNP 在深色背景上的音质胶囊。它是【只读】的音频流参数入口：
 // 点开的是流信息浮窗（编码/采样率/采样精度/码率/声道 + 档位徽标），不是
 // 音质切换菜单——切档在播放条胶囊上（qualityMenu），两者状态互相独立。
@@ -661,18 +759,6 @@ func (a *App) qualityPillNP() {
 		a.npMoreOpen.Set(false)
 	})
 	a.npQualityInfo(pill)
-}
-
-// npIconButton is the dark-page counterpart of iconBtn, with a label and a
-// tooltip so pure icons stay addressable by screen readers and tests.
-func (a *App) npIconButton(icon, label string, size float32) ui.Element {
-	b := ui.ButtonBase().Style(style.Width(32), style.Height(32)).Style(style.Radius(16), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade, style.Hover(style.Background(style.RGBA(255, 255, 255, 0.10))))
-	b.Children(func() {
-		ui.Icon(Icons[icon]).Style(style.FontSize(fz(size)), style.TextColor(style.RGBA(255, 255, 255, 0.78)), style.AlignSelf(style.Center))
-	})
-	b.Tooltip(label)
-	b.Label(label)
-	return b
 }
 
 // lyricColumn 左侧歌词列（行级歌词 + 翻译 + 跟随滚动）。
@@ -824,6 +910,12 @@ func (a *App) paintTick() {
 		moving = true
 	}
 	if a.npWipeTick(c) {
+		moving = true
+	}
+	if a.npTextTick(c) {
+		moving = true
+	}
+	if a.songSwapTick(c) {
 		moving = true
 	}
 	if a.splashFadeTick(c) {

@@ -34,6 +34,10 @@ var (
 	easePage = bezier(0.22, 0.61, 0.36, 1)
 	// easePanel 对应正在播放页的开合：更强调尾巴，像面板「弹」到位。
 	easePanel = bezier(0.32, 0.72, 0.24, 1)
+	// easeNPMorph 是正在播放页共享元素动效的曲线：起步有加速、中段可见、
+	// 收尾平滑。easePanel 太偏「先冲到位再等」，飞到一半就停住，反而像
+	// 顿了一下；这里用标准缓入缓出，让整段行程都看得见。
+	easeNPMorph = bezier(0.4, 0, 0.2, 1)
 )
 
 // hoverFade 是悬停/选中底色的过渡（主项目 transition: background .14s）。
