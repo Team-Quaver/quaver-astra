@@ -741,8 +741,16 @@ func (a *App) loveBtn(s player.Song, hasCur bool, t *ui.Theme) ui.Element {
 }
 
 func (a *App) barBg(t *ui.Theme) style.Color {
+	// 纯白/纯黑（OLED）是整窗纯色主题，播放条不能还停在暖纸或近黑的
+	// 默认底色上，否则会在底部切出一条不同的色带。
 	if t.Dark {
+		if a.darkPalette() == darkPaletteOLED {
+			return palOLED.card
+		}
 		return style.Hex("#171c18")
+	}
+	if a.lightPalette() == lightPaletteWhite {
+		return palWhite.card
 	}
 	return style.Hex("#fbf8f1")
 }

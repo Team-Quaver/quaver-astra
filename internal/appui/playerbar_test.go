@@ -6,8 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Team-Quaver/quaver-astra/internal/conf"
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -296,5 +298,37 @@ func TestVolumePopoverFollowsPlayerVolume(t *testing.T) {
 	tester.Frame()
 	if !tester.HasText("70%") {
 		t.Fatalf("播放器音量变化后浮窗应显示 70%%；当前文本：%v", tester.Texts())
+	}
+}
+
+// TestPlayerBarBackgroundFollowsPureThemes 钉住纯白/纯黑（OLED）模式的
+// 播放条底色：整窗纯色时不能还露出默认的暖纸或近黑色带。
+func TestPlayerBarBackgroundFollowsPureThemes(t *testing.T) {
+	cases := []struct {
+		name        string
+		dark        bool
+		light       string
+		darkVariant string
+		want        style.Color
+	}{
+		{"纯白", false, lightPaletteWhite, "", palWhite.card},
+		{"纯黑 OLED", true, "", darkPaletteOLED, palOLED.card},
+		{"默认浅色", false, "", "", style.Hex("#fbf8f1")},
+		{"默认深色", true, "", "", style.Hex("#171c18")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app := &App{Conf: conf.Open(t.TempDir())}
+			if tc.light != "" {
+				app.Conf.Set(lightPaletteKey, tc.light)
+			}
+			if tc.darkVariant != "" {
+				app.Conf.Set(darkPaletteKey, tc.darkVariant)
+			}
+			got := app.barBg(&ui.Theme{Dark: tc.dark})
+			if got != tc.want {
+				t.Errorf("播放条底色 = %v，期望 %v", got, tc.want)
+			}
+		})
 	}
 }

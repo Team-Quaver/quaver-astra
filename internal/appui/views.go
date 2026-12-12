@@ -161,10 +161,10 @@ func homeGreeting(h int) string {
 	}
 }
 
-// homeRadioCard 是首页的无限电台入口，整张卡就是封面本身：未开播时
-// 强调色从卡心晕开，开播后当前曲封面铺满整卡并压暗。徽章钉在左上，
-// 播放控制悬在卡心，标题落在左下；详情页走顶栏的「猜你喜欢」，只恢复
-// 主舞台，不会打断队列——这正是电台的「退出页面保留」语义。
+// homeRadioCard 是首页的无限电台入口：左侧深色封套承载强调色渐变或
+// 当前曲封面，右侧信息区跟随主题表面；徽章钉在封套左上，播放控制悬在
+// 信息区中部，标题落在左下。详情页走顶栏的「猜你喜欢」，只恢复主舞台，
+// 不会打断队列——这正是电台的「退出页面保留」语义。
 func (a *App) homeRadioCard() ui.Element {
 	c := ui.Current()
 	t := ui.Untrack(func() *ui.Theme { return c.Theme() })
@@ -177,18 +177,20 @@ func (a *App) homeRadioCard() ui.Element {
 	}
 	art := a.Covers.Get(artURL, a.invalidate)
 
-	heroBg := style.Hex("#151b18")
-	heroInk := style.Hex("#f7f1e4")
-	heroMuted := style.RGBA(247, 241, 228, 0.64)
-	ghostLine := style.RGBA(247, 241, 228, 0.22)
+	heroInk := t.Text
+	heroMuted := t.TextMuted
+	ghostLine := t.Border
 
-	// 舞台恒为暗色（沿用原 heroBg 的约定）：明暗两种主题下墨色都成立。
-	ground := style.Hex("#080b09")
+	// 卡面跟随当前主题：浅色/纯白首页上不再突然出现一整块黑色。
+	// 左侧封面仍保留深色套封，让强调色渐变有足够的明暗层次；右侧信息区
+	// 用主题表面，控制键与标题都按当前主题取色。
+	ground := style.Hex("#0b0e19")
 
 	// 卡高即方形封面的边长：专辑画保持原比例，不再被拉成全景条。
 	// 与新歌速递永久五五开：两者 Basis 归零、等权 Grow，任何窗宽都等分。
 	const heroH = 248
-	card := ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(480), style.Height(heroH), style.Radius(16), style.Overflow(style.Clip), style.Background(heroBg))
+	card := ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(480), style.Height(heroH), style.Radius(16), style.Overflow(style.Clip), style.Background(t.Surface),
+		style.BorderWidth(1), style.BorderColor(t.Border)).Label("无限电台卡片")
 	card.Children(func() {
 		// 左侧方形封面位：开播铺当前曲封面；未开播（或封面未就绪）时是
 		// 强调色从套心晕开落到近黑的封套，与电台页主舞台同一套渐变。
@@ -214,10 +216,30 @@ func (a *App) homeRadioCard() ui.Element {
 			}
 		})
 
-		// 右侧信息区：控制悬在卡心，标题落在左下。
-		ui.Column().Style(style.Position(style.Absolute), style.Left(heroH), style.Right(0), style.Top(0), style.Bottom(0), style.Padding(18, 20)).Children(func() {
-			// 控制三键等大：白色主圆键播放/暂停，幽灵圆键下一首与收藏。
-			ui.Box().Style(style.Width(style.Fill), style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+		// 右侧信息区：控制悬在卡心，标题落在左下。信息区铺一层极淡的强调色，
+		// 从封套边缘向内过渡到主题表面，消掉左右两半的硬切边。
+		panelBg := ui.LinearGradient{
+			Stops: []ui.GradientStop{
+				{Color: t.Accent.Mix(t.Surface, 0.90), At: 0},
+				{Color: t.Surface, At: 0.34},
+				{Color: t.Surface, At: 1},
+			},
+			Angle: 0,
+			Oklab: true,
+		}
+		ui.Column().Style(style.Position(style.Absolute), style.Left(heroH), style.Right(0), style.Top(0), style.Bottom(0), style.Padding(18, 20)).Style(ui.GradientFill(panelBg)).Children(func() {
+			// 封套与信息区之间的窄阴影，让左侧封面像一张压在卡片上的实体
+			// 封套，而不是两块颜色硬拼在一起。宽度落在信息区的左内边距里，
+			// 不压标题。
+			ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Bottom(0), style.Width(18)).
+				Style(ui.GradientFill(ui.LinearGradient{
+					From:  style.RGBA(0, 0, 0, 0.26),
+					To:    style.RGBA(0, 0, 0, 0),
+					Angle: 90,
+				}))
+			// 控制三键等大：强调色主圆键播放/暂停，幽灵圆键下一首与收藏。
+			controls := ui.Box().Style(style.Width(style.Fill), style.Grow(1), style.Align(style.Center), style.Justify(style.Center))
+			controls.Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(12)).Children(func() {
 					play := ui.ButtonBase().Style(style.Width(52), style.Height(52)).Style(style.Radius(26), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade)
 					play.Children(func() {
@@ -225,9 +247,9 @@ func (a *App) homeRadioCard() ui.Element {
 						if active && a.PL.Playing() {
 							icon = "pause"
 						}
-						ui.Icon(Icons[icon]).Style(style.FontSize(fz(20)), style.TextColor(heroBg))
+						ui.Icon(Icons[icon]).Style(style.FontSize(fz(20)), style.TextColor(t.AccentText))
 					})
-					play.Style(style.Background(heroInk))
+					play.Style(style.Background(t.Accent), style.Hover(style.Background(t.AccentHover)))
 					play.Tooltip("播放/暂停")
 					play.OnClick(func() {
 						if active {
@@ -241,7 +263,7 @@ func (a *App) homeRadioCard() ui.Element {
 					next.Children(func() {
 						ui.Icon(Icons["next"]).Style(style.FontSize(fz(20)), style.TextColor(heroInk))
 					})
-					next.Style(style.Background(style.RGBA(247, 241, 228, 0.1))).Style(style.BorderWidth(1), style.BorderColor(ghostLine), style.Hover(style.Background(style.RGBA(247, 241, 228, 0.2))))
+					next.Style(style.Background(t.SurfaceHover.Alpha(0.55))).Style(style.BorderWidth(1), style.BorderColor(ghostLine), style.Hover(style.Background(t.SurfaceHover)))
 					next.Tooltip("下一首")
 					next.OnClick(func() {
 						if active {
@@ -257,7 +279,7 @@ func (a *App) homeRadioCard() ui.Element {
 						}
 						ui.Icon(Icons[icon]).Style(style.FontSize(fz(20)), style.TextColor(heroInk))
 					})
-					love.Style(style.Background(style.RGBA(247, 241, 228, 0.1))).Style(style.BorderWidth(1), style.BorderColor(ghostLine), style.Hover(style.Background(style.RGBA(247, 241, 228, 0.2))))
+					love.Style(style.Background(t.SurfaceHover.Alpha(0.55))).Style(style.BorderWidth(1), style.BorderColor(ghostLine), style.Hover(style.Background(t.SurfaceHover)))
 					love.Tooltip("收藏")
 					love.OnClick(func() {
 						if hasCur {
@@ -281,7 +303,8 @@ func (a *App) homeRadioCard() ui.Element {
 			} else if e := a.PL.RadioError(); e != "" {
 				sub = e
 			}
-			ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+				ui.Box().Style(style.Width(26), style.Height(3), style.Radius(2), style.Background(t.Accent.Alpha(0.72)))
 				ui.Text(title).Style(style.FontSize(fz(24)), style.FontWeight(800), style.TextColor(heroInk), style.SingleLine(true), style.Ellipsis("…"))
 				ui.Text(sub).Style(style.FontSize(fz(12)), style.TextColor(heroMuted), style.SingleLine(true), style.Ellipsis("…"))
 			})
@@ -291,10 +314,10 @@ func (a *App) homeRadioCard() ui.Element {
 		pill := ui.Row().Style(style.Position(style.Absolute), style.Left(14), style.Top(14), style.Align(style.Center), style.Gap(6), style.Padding(4, 11), style.Radius(999), style.Background(style.RGBA(8, 10, 9, 0.55)), style.BorderWidth(1), style.BorderColor(style.Palette.
 			Accent.Alpha(0.38)))
 		pill.Children(func() {
-			ui.Text("∞").Style(style.FontSize(fz(12)), style.FontWeight(800), style.TextColor(style.Palette.Accent))
-			ui.Text("无限电台").Style(style.FontSize(fz(11)), style.FontWeight(700), style.TextColor(style.Palette.Accent))
+			ui.Text("∞").Style(style.FontSize(fz(12)), style.FontWeight(800), style.TextColor(style.RGBA(247, 241, 228, 0.95)))
+			ui.Text("无限电台").Style(style.FontSize(fz(11)), style.FontWeight(700), style.TextColor(style.RGBA(247, 241, 228, 0.92)))
 			if active && busy {
-				ui.Text("正在续歌…").Style(style.FontSize(fz(10.5)), style.TextColor(heroMuted))
+				ui.Text("正在续歌…").Style(style.FontSize(fz(10.5)), style.TextColor(style.RGBA(247, 241, 228, 0.64)))
 			}
 		})
 	})
