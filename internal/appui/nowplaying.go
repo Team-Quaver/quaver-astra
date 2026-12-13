@@ -36,6 +36,9 @@ const (
 	npCoverWipeDur     = 640 * time.Millisecond
 	npCoverWipeFeather = 0.16
 
+	// 播放/暂停时封套投影的收放时长。播放中封套浮在页面上，暂停时落到页面上。
+	npCoverLiftDur = 400 * time.Millisecond
+
 	// 整页开合的位移起点与时长。
 	npSlideFrom = 56.0
 	npOpenDur   = 340 * time.Millisecond
@@ -575,7 +578,9 @@ func (a *App) npLeft(t *ui.Theme, nc npPageColors, cur player.Song, hasCur bool)
 			// 页面完全展开后才接换曲滑动：展开/收起时文字由 npMetaReveal
 			// 统一从左侧带入，两套位移动画不能同时抢同一个元素。页面关着/
 			// 正在开合时只同步当前曲目，重新打开不会补播。
-			if a.npOpen.Peek() && a.npLiveK() >= 1 {
+			// npK 是普通字段（最近一帧的进度）。这里不能读 npLiveK()：
+			// 建视图时读信号会把整棵视图订阅到开合进度上，动画期间每帧重建。
+			if a.npOpen.Peek() && a.npK >= 1 {
 				if a.npSwap.note(key, title, sub, now, a.PL.NavDirection()) {
 					a.armSongSwap(c)
 				}
@@ -639,8 +644,58 @@ func (a *App) npMetaText(nc npPageColors, title, sub string) ui.Element {
 	return col
 }
 
-// npCover is the sleeve: a rounded square over the tinted backdrop, with a
-// floating shadow. A missing cover keeps the layout stable with a note.
+// npCoverShadow 返回封套在给定悬浮强度下的投影：lift 为 1 时是原来的
+// 大软影，0 时没有投影（封套平贴页面），中间值用于收放过渡。
+func npCoverShadow(lift float32, nc npPageColors) style.BoxShadow {
+	lift = clampF32(lift)
+	if lift <= 0 {
+		return style.BoxShadow{}
+	}
+	return style.BoxShadow{X: 0, Y: 24 * lift, Blur: 70 * lift, Spread: 0, Color: nc.coverShadow.Alpha(lift)}
+}
+
+// npCoverLiftTo 在播放状态变化时改封套投影的目标：播放 → 悬浮，暂停 →
+// 平贴。从当前强度起算，交给 paintTick 逐帧推进。
+//
+// 不能靠元素上的 ui.Transition：整页是每次重建的，节点换新后引擎不接前后
+// 两份样式，投影会直接跳变。绘制期的写法与歌词模糊、封面擦入一致。
+func (a *App) npCoverLiftTo(goal float32, c *ui.Context) {
+	if goal == a.npLiftGoal {
+		return
+	}
+	a.npLiftFrom = a.npCoverLiftValue(c.Now())
+	a.npLiftGoal = goal
+	a.npLiftAt = c.Now()
+	if a.paintSig == nil {
+		a.paintSig = ui.NewSignal(0)
+	}
+	a.paintArm(c)
+}
+
+// npCoverLiftValue 是当前投影强度：过渡中按时间插值，落定后就是目标值。
+func (a *App) npCoverLiftValue(now time.Time) float32 {
+	if a.npLiftAt.IsZero() {
+		return a.npLiftGoal
+	}
+	k, _ := motion{start: a.npLiftAt, dur: npCoverLiftDur, ease: ui.EaseInOut}.at(now)
+	return a.npLiftFrom + (a.npLiftGoal-a.npLiftFrom)*k
+}
+
+// npLiftTick 推进封套投影的收放，返回是否还在动。
+func (a *App) npLiftTick(c *ui.Context) bool {
+	if a.npLiftAt.IsZero() {
+		return false
+	}
+	_, moving := motion{start: a.npLiftAt, dur: npCoverLiftDur, ease: ui.EaseInOut}.at(c.Now())
+	if !moving {
+		a.npLiftAt = time.Time{}
+	}
+	return moving
+}
+
+// npCover is the sleeve: a rounded square over the tinted backdrop. It floats
+// on a shadow while the track plays and lies flat on the page while paused.
+// A missing cover keeps the layout stable with a note.
 //
 // Changing songs wipes the incoming sleeve over the outgoing one with a
 // diagonal gradient mask: 下一首从左下擦到右上，上一首从右上擦回左下。
@@ -648,6 +703,19 @@ func (a *App) npMetaText(nc npPageColors, title, sub string) ui.Element {
 // wipe begins, so a slow CDN never flashes the background through.
 func (a *App) npCover(nc npPageColors, cur player.Song, hasCur bool, size float32) {
 	c := ui.Current()
+	// 投影跟着播放状态走：播放中悬浮，暂停后平贴。页面刚打开时直接落位；
+	// 之后播放状态再变才起一条绘制期的收放（重建不会把动画打断）。
+	goal := float32(0)
+	if a.PL.Playing() {
+		goal = 1
+	}
+	if !a.npLiftReady {
+		a.npLiftReady = true
+		a.npLiftFrom, a.npLiftGoal = goal, goal
+		a.npLiftAt = time.Time{}
+	} else {
+		a.npCoverLiftTo(goal, c)
+	}
 	var urls []string
 	var art *ui.Bitmap
 	if hasCur {
@@ -674,8 +742,17 @@ func (a *App) npCover(nc npPageColors, cur player.Song, hasCur bool, size float3
 
 	// 两张图必须叠在同一个圆角框里：阴影只画一次，蒙版只作用在新图上，
 	// 旧图才不会被一起擦掉。
+	//
+	// 投影只属于「播放中」：暂停后封套平落在页面上，不再有悬浮感。强度由
+	// npCoverLiftTo 起表，响应式样式订阅 paintSig 逐帧重算，按暂停/继续时
+	// 投影是收放而不是硬切。
 	frame := ui.Box().Style(style.Width(size), style.Height(size)).Style(style.Radius(18), style.Overflow(style.Clip),
-		style.Shadow(style.BoxShadow{X: 0, Y: 24, Blur: 70, Spread: 0, Color: nc.coverShadow}))
+		style.Shadow(func() style.BoxShadow {
+			if sig := a.paintSig; sig != nil {
+				sig.Get() // 订阅绘制期时钟：投影每帧收放
+			}
+			return npCoverShadow(a.npCoverLiftValue(c.Now()), nc)
+		}))
 	// 封面盒子同样在布局之后才有：Effect 首跑要读信号才会重跑，跟着封面
 	// 自己的尺寸重跑，窗口缩放后歌词就能重新对齐到封面正中。
 	fsz := frame.Size()
@@ -783,12 +860,16 @@ func (a *App) npCoverTransition(cur player.Song, art *ui.Bitmap, hasURL bool) (*
 }
 
 // npCoverIdle 在正在播放页收起时清掉换曲状态：期间切过的歌不该在下次
-// 打开时补播一次蒙版动画。
+// 打开时补播一次蒙版动画。封套投影同理——收起期间播放状态可能已经变了，
+// 下次打开直接落位。
 func (a *App) npCoverIdle() {
 	a.npCoverKey = ""
 	a.npCoverPrev = nil
 	a.npCoverWipeDir = 0
 	a.npCoverWipeAt = time.Time{}
+	a.npLiftReady = false
+	a.npLiftAt = time.Time{}
+	a.npLiftFrom, a.npLiftGoal = 0, 0
 }
 
 // qualityPillNP 在深色背景上的音质胶囊。它是【只读】的音频流参数入口：
@@ -957,6 +1038,9 @@ func (a *App) paintTick() {
 		moving = true
 	}
 	if a.npWipeTick(c) {
+		moving = true
+	}
+	if a.npLiftTick(c) {
 		moving = true
 	}
 	if a.npTextTick(c) {

@@ -84,6 +84,35 @@ func TestNowPlayingPaletteFollowsTheme(t *testing.T) {
 	}
 }
 
+// TestNowPlayingCoverShadowFollowsPlayback 守住封套的两种状态：播放中带投影
+// （浮在页面上），暂停时没有投影（平贴页面）；中间的强度用于收放过渡，投影
+// 会跟着一起变小变淡，不会硬切。
+func TestNowPlayingCoverShadowFollowsPlayback(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		nc   npPageColors
+	}{
+		{"深色", npPageFor(npThemeFor(true))},
+		{"浅色", npPageFor(npThemeFor(false))},
+	} {
+		playing := npCoverShadow(1, tc.nc)
+		if playing == (style.BoxShadow{}) {
+			t.Errorf("%s：播放中的封套没有投影，悬浮感丢失", tc.name)
+		}
+		if playing.Color != tc.nc.coverShadow || playing.Y <= 0 || playing.Blur <= 0 {
+			t.Errorf("%s：播放中的投影 %+v，应是向下的大软影并取 coverShadow", tc.name, playing)
+		}
+		if got := npCoverShadow(0, tc.nc); got != (style.BoxShadow{}) {
+			t.Errorf("%s：暂停的封套仍有投影 %+v，应平贴在页面上", tc.name, got)
+		}
+		// 过渡中间：投影更小、更淡，而不是两个离散状态。
+		mid := npCoverShadow(0.5, tc.nc)
+		if mid.Y >= playing.Y || mid.Blur >= playing.Blur || mid.Color.A >= playing.Color.A {
+			t.Errorf("%s：过渡中的投影 %+v 没有随强度收小收淡", tc.name, mid)
+		}
+	}
+}
+
 // TestNowPlayingPopoverFollowsTheme 守住 ⋮ 菜单/音频流信息浮层在浅色页上
 // 翻成浅底墨字；深色仍走深玻璃白字。
 func TestNowPlayingPopoverFollowsTheme(t *testing.T) {

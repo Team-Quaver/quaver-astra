@@ -239,6 +239,41 @@ func TestNPAnimationDefersAsyncRebuild(t *testing.T) {
 	}
 }
 
+// TestNPAnimationDoesNotRebuildView 守住正在播放页开合的绘制期口径：开合
+// 进度只写 npKSig，由 LiveOpacity/LivePose/响应式样式读它，整个视图不能
+// 因此重建。回归：播放条封面圆角、换曲判定与标题换曲判定在建视图时直接读
+// 了 npLiveK()，让 Dynamic 订阅到 npKSig，340ms 动画里每帧重挂整页——
+// 表现就是封面飞上来、评论/关闭/红心/更多滑向播放条时掉帧。
+func TestNPAnimationDoesNotRebuildView(t *testing.T) {
+	app, tester := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+	windowMode(app)
+
+	// 先合上，让收起动画也走完（结束时会有一次落定后的重建）。
+	app.npOpen.Set(false)
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+
+	// 打开这一帧本身要重建：npOpen 是视图的依赖。
+	app.npOpen.Set(true)
+	opened := app.buildSeq
+	tester.Advance(120 * time.Millisecond)
+	if app.buildSeq != opened {
+		t.Fatalf("开合动画中视图被重建了 %d 次：build %d→%d",
+			app.buildSeq-opened, opened, app.buildSeq)
+	}
+	// 封面落定、标题滑入也走绘制期，不应再重建。
+	tester.Advance(400 * time.Millisecond)
+	if app.buildSeq != opened {
+		t.Fatalf("动画收尾时视图被重建了 %d 次：build %d→%d",
+			app.buildSeq-opened, opened, app.buildSeq)
+	}
+	if app.npK != 1 {
+		t.Fatalf("开合动画没有落定：k=%v", app.npK)
+	}
+}
+
 // TestHomeQuickNavScrollsSmoothly 点目录项要平滑滚过去，而不是瞬间跳到位：
 // 滚动中途的偏移必须落在起点与终点之间。回归：ScrollTo 不带 Animation 时
 // 引擎立刻滚到位（带 Animation 又绑在每帧重建的容器节点上，下一帧就丢）。

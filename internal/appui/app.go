@@ -115,6 +115,15 @@ type App struct {
 	npCoverWipeDir int
 	npCoverWipeAt  time.Time
 
+	// 封套投影的播放/暂停过渡。npLiftGoal 是目标强度（1 悬浮 / 0 平贴），
+	// npLiftAt 非零时表示正从 npLiftFrom 过渡到它；和页面其它动效一样走
+	// 绘制期，由 paintTick 推进，不重建视图。npLiftReady 表示页面这次已经
+	// 建过：刚打开时直接落位，不补播过渡。
+	npLiftGoal  float32
+	npLiftFrom  float32
+	npLiftAt    time.Time
+	npLiftReady bool
+
 	// 换曲时标题/歌手与播放条封面的横向滑动。npSwap 管正在播放页的
 	// 歌名与专辑/歌手，barSwap 管播放条的封面与歌名；两者共用同一段
 	// 绘制期进度曲线（见 songswap.go），但各自记住上一首的内容。

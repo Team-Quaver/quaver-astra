@@ -192,7 +192,10 @@ func (a *App) barTrack(t *ui.Theme, cur player.Song, hasCur bool) []ui.Element {
 				a.barCoverShown = art
 			}
 
-			cover := ui.Box().Style(style.Width(barCoverSize), style.Height(barCoverSize)).Style(style.NoShrink(true), style.Radius(a.barCoverRadius), style.Overflow(style.Clip), style.Background(t.SurfaceHover))
+			// 圆角按绘制期进度收缩（见 barCoverRadius）。必须传函数：在
+			// 建视图时直接调用会把 npKSig 变成整个 viewBody 的依赖，整页
+			// 开合的每一帧都会重挂整棵视图，正是「封面上移时掉帧」的来源。
+			cover := ui.Box().Style(style.Width(barCoverSize), style.Height(barCoverSize)).Style(style.NoShrink(true), style.Radius(func() float32 { return a.barCoverRadius() }), style.Overflow(style.Clip), style.Background(t.SurfaceHover))
 			// 打开正在播放页时，这一张封面放大上移到页面里的大封面；关闭时
 			// 原路退回。几何取上一帧的布局，绘制期只读，不重建整页。
 			cover.Style(ui.LiveOpacity(func() float32 { return 1 - a.npMorphReveal() }), ui.LivePose(a.barCoverPose))
@@ -200,7 +203,9 @@ func (a *App) barTrack(t *ui.Theme, cur player.Song, hasCur bool) []ui.Element {
 				_, swap := a.barSwap.progress(now)
 				// 页面开合/展开中不做换曲滑动：这张封面正在飞去大封面，
 				// 无缝交接优先；此时只画当前曲目的封面。
-				slide := swap && a.npLiveK() <= 0.001 && a.barSwap.prevArt != nil
+				// 读普通字段而不是 npLiveK()：后者是信号，建视图时读它
+				// 会让整个 viewBody 订阅开合进度，动画期间每帧重建。
+				slide := swap && a.npK <= 0.001 && a.barSwap.prevArt != nil
 				if slide {
 					a.barCoverLayer(a.barSwap.prevArt, t).Style(style.Position(style.Absolute),
 						ui.LivePose(func() style.Transform {
