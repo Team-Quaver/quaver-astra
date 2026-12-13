@@ -117,15 +117,13 @@ func (a *App) toplistView(id int64) {
 			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(48)).Children(func() { ui.Spinner() })
 			return
 		}
-		art := a.Covers.Get(st.info.Picurl, a.invalidate)
 		ui.Row().Style(s.Width(s.Fill), s.Gap(20), s.Align(s.Center)).Children(func() {
-			if art != nil {
-				ui.Image(art).Fit(ui.Cover).Style(s.Width(168), s.Height(168)).Style(s.Radius(14))
-			} else {
-				ui.Box().Style(s.Width(168), s.Height(168)).Style(s.Radius(14), s.Background(s.Palette.SurfaceHover), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					ui.Icon(Icons["note"]).Style(s.FontSize(fz(48)), s.TextColor(s.Palette.TextMuted), s.AlignSelf(s.Center))
-				})
-			}
+			ui.Box().Style(s.Width(168), s.Height(168)).Style(s.Radius(14), s.Overflow(s.Clip), s.Background(s.Palette.SurfaceHover), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Icon(Icons["note"]).Style(s.FontSize(fz(48)), s.TextColor(s.Palette.TextMuted), s.AlignSelf(s.Center))
+				if st.info.Picurl != "" {
+					a.coverImage(st.info.Picurl)
+				}
+			})
 			ui.Column().Style(s.Grow(1), s.Gap(8)).Children(func() {
 				ui.Text("排行榜").Style(s.FontSize(fz(10.5)), s.FontWeight(700), s.TextColor(s.Palette.Accent))
 				ui.Text(st.info.Title).Style(s.FontSize(fz(26)), s.FontWeight(800), s.MaxLines(2), s.Ellipsis("…"))
@@ -224,17 +222,15 @@ func (a *App) toplistGrid(lists []backend.ToplistSummary) {
 }
 
 func (a *App) toplistCard(pl backend.ToplistSummary) {
-	art := a.Covers.Get(pl.Picurl, a.invalidate)
 	card := ui.Column().Style(s.NoShrink(true), s.Gap(7)).Label(pl.Title).Group()
 	card.Children(func() {
 		box := ui.Box().Style(s.Width(s.Fill), s.AspectRatio(1), s.Overflow(s.Clip), s.Radius(10), s.Background(s.Palette.SurfaceHover), s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.9))), hoverFade)
 		box.Children(func() {
-			if art != nil {
-				ui.Image(art).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
-			} else {
-				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					ui.Icon(Icons["note"]).Style(s.FontSize(fz(34)), s.TextColor(s.Palette.TextMuted), s.AlignSelf(s.Center))
-				})
+			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Icon(Icons["note"]).Style(s.FontSize(fz(34)), s.TextColor(s.Palette.TextMuted), s.AlignSelf(s.Center))
+			})
+			if pl.Picurl != "" {
+				a.coverImage(pl.Picurl)
 			}
 			badge := ui.Box().Style(s.Position(s.Absolute), s.Top(8), s.Left(8), s.Padding(2, 7), s.Radius(999), s.Background(s.RGBA(0, 0, 0, 0.58)), s.Align(s.Center), s.Justify(s.Center))
 			badge.Children(func() { ui.Text("榜").Style(s.FontSize(fz(10)), s.TextColor(s.Hex("#fff")), s.FontWeight(700)) })

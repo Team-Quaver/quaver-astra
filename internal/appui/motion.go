@@ -167,19 +167,35 @@ func (m motion) at(now time.Time) (float32, bool) {
 
 // styleEnter 把元素摆成「从下方 dy 处淡入」的入场姿态。动画结束后不再碰
 // 元素——不留残留的透明度与位移。
+//
+// 进度是绘制期的：LiveOpacity/LivePose 的绑定读 paintSig，只有 paintTick
+// 推进它，所以入场期间不会每帧把整棵路由页拆了重挂（那正是根 Dynamic
+// 在切页时反复超过重做预算的来源）。
 func (a *App) styleEnter(m motion, e ui.Element, dy float32) {
 	c := ui.Current()
-	k, moving := m.at(c.Now())
-	if moving {
-		a.animationFrame()
-	}
-	if k >= 1 {
+	if k, moving := m.at(c.Now()); !moving || k >= 1 {
 		return
 	}
-	e.Style(ui.LiveOpacity(k))
-	if dy != 0 {
-		e.Style(style.Top(dy * (1 - k)))
+	if a.paintSig == nil {
+		a.paintSig = ui.NewSignal(0)
 	}
+	sig := a.paintSig
+	start, delay, dur, ease := m.start, m.delay, m.dur, m.ease
+	progress := func() float32 {
+		sig.Get()
+		k, _ := (motion{start: start, delay: delay, dur: dur, ease: ease}).at(c.Now())
+		return k
+	}
+	e.Style(ui.LiveOpacity(progress))
+	if dy != 0 {
+		e.Style(ui.LivePose(func() style.Transform {
+			return style.Transform{Y: dy * (1 - progress())}
+		}))
+	}
+	if end := start.Add(delay + dur); end.After(a.enterUntil) {
+		a.enterUntil = end
+	}
+	a.paintArm(c)
 }
 
 // newAppRouter 建路由，并把页面替换统一成淡入：Router 默认的 Auto 会按

@@ -42,3 +42,23 @@ func TestToPlayerSongCarriesMediaMid(t *testing.T) {
 		t.Fatalf("无 file 时 MediaMid 应为空，实得 %q", empty.MediaMid)
 	}
 }
+
+// TestToPlayerSongFallsBackToTopLevelMediaMid 锁住顶层 media_mid 这条兜底：
+// 部分接口把它平铺在歌曲上而不是 file 下，搬运层必须照样交给播放器，
+// 否则这类来源的歌会静默丢掉无损。
+func TestToPlayerSongFallsBackToTopLevelMediaMid(t *testing.T) {
+	top := toPlayerSong(backend.Song{Mid: "004GecVY3pnHa3", MediaMid: "003WHNKV1CpO4Y"})
+	if top.MediaMid != "003WHNKV1CpO4Y" {
+		t.Fatalf("顶层 media_mid 未搬运：%q", top.MediaMid)
+	}
+
+	// 两处都有时以 file 为准（上游取链的第一顺位）。
+	both := toPlayerSong(backend.Song{
+		Mid:      "004GecVY3pnHa3",
+		MediaMid: "顶层",
+		File:     &backend.SongFile{MediaMid: "003WHNKV1CpO4Y"},
+	})
+	if both.MediaMid != "003WHNKV1CpO4Y" {
+		t.Fatalf("file.media_mid 应优先，实得 %q", both.MediaMid)
+	}
+}

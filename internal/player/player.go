@@ -146,6 +146,9 @@ type StreamInfo struct {
 	Degraded  bool
 	Size      int64
 	Token     string
+	// Mime 是后端声明的容器/编码（"audio/flac" 等）。只作解码器的容器提示，
+	// 不参与播放；缺失或被 CDN 写成 application/octet-stream 时由档位 id 兜底。
+	Mime string
 }
 
 type Tier struct {
@@ -274,6 +277,13 @@ type fadeSetter interface {
 // versionReporter 是引擎的可选版本自报；设置页用它展示引擎版本。
 type versionReporter interface {
 	Version() string
+}
+
+// formatHinter 是音频引擎的可选能力：起播前把这条流的容器提示交给引擎。
+// 中继 URL（/stream/<token>）没有文件后缀，部分平台的解码器选择只能靠它；
+// mpv 那条链自己会探测，不实现也没关系（引擎不支持时静默忽略）。
+type formatHinter interface {
+	SetFormatHint(mime, tier string)
 }
 
 // EngineVersion 返回播放引擎的版本串（不可用时为空）。
@@ -2006,6 +2016,11 @@ func (p *Player) startCurrent(resumeTo float64, autoplay bool, overrideTier stri
 			p.mu.Unlock()
 			if stale {
 				return
+			}
+			// 容器提示必须在 OpenURL 之前落地：引擎拿到的是没有后缀的中继
+			// URL，解码器选择只能靠它（见 audio.Engine.SetFormatHint）。
+			if fh, ok := p.eng.(formatHinter); ok {
+				fh.SetFormatHint(i.Mime, i.Tier)
 			}
 			if lerr := p.eng.OpenURL(i.URL, resume/dur, dur, autoplay); lerr != nil {
 				// 引擎压根没收下这次载入（引擎不可用等）：与档位无关，

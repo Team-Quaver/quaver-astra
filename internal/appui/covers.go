@@ -16,6 +16,7 @@ import (
 	"github.com/Team-Quaver/quaver-astra/internal/colorprobe"
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -519,4 +520,46 @@ func coverURL(pmid, mid string, size int) string {
 		return ""
 	}
 	return "https://y.gtimg.cn/music/photo_new/T002R" + strconv.Itoa(size) + "x" + strconv.Itoa(size) + "M000" + id + ".jpg"
+}
+
+// coverRedraw 是显示用封面加载完成后的重绘回调：只推 coverSig，让绑定它的
+// 图片元素自己重绘。以前这里直接 invalidate，一张卡片的封面落地就重做整棵
+// 视图——首页十几张卡片同时加载时，根 Dynamic 每秒被重做十几次。
+func (a *App) coverRedraw() {
+	if a.coverSig == nil || a.Win == nil {
+		// Tester 没有主线程，每帧本来就会重建；窗口还没建时也没人要看。
+		return
+	}
+	// 一批封面同时落地只推一次：绑定会重算所有图片，但不会重建视图。
+	if a.coverAsked.Swap(true) {
+		return
+	}
+	a.Win.Update(func() {
+		a.coverAsked.Store(false)
+		a.coverSig.Update(func(n int) int { return n + 1 })
+	})
+}
+
+// coverImage 是 url 的图片元素，填满父元素。它绑定 coverSig：封面落地只
+// 重绘这张图，不重建显示它的视图。父元素要裁圆角时自己设 Overflow。
+func (a *App) coverImage(url string) ui.Element {
+	return ui.Image(func() ui.ImageSource {
+		if a.coverSig != nil {
+			a.coverSig.Get()
+		}
+		return a.Covers.Get(url, a.coverRedraw)
+	}).Fit(ui.Cover).Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(style.Fill), style.Height(style.Fill))
+}
+
+// avatarImage 是 name 的头像：首字垫底，图片到了盖上去。调用方设尺寸；
+// 图片同样走绑定，头像落地不重建视图。
+func (a *App) avatarImage(name, url string) ui.Element {
+	z := ui.ZStack().Style(style.Radius(999), style.Overflow(style.Clip))
+	z.Children(func() {
+		ui.Avatar(name, nil).Style(style.Width(style.Fill), style.Height(style.Fill))
+		if url != "" {
+			a.coverImage(url)
+		}
+	})
+	return z
 }

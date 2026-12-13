@@ -26,6 +26,9 @@ const (
 	commentMaxRunes = 500
 	// commentLoadMargin 是离列表底部多远就提前翻下一页（DIP）。
 	commentLoadMargin = 240
+	// commentReplyPageSize 是展开一条评论的回复后每次拉的条数。上游对回复
+	// PageSize 有上限（实测 50 会直接空），20 能一次装下绝大多数回复串。
+	commentReplyPageSize = 20
 )
 
 // commentSort 是评论排序：最热 / 最新。
@@ -166,7 +169,14 @@ type commentPanel struct {
 	song   player.Song
 	source string
 
-	frame *ui.Signal[int]
+	// rev 只在「整块正文该重做」时自增（加载态、错误、排序、第一页）：
+	// 它是正文 DynamicOn 的键。翻页追加、点赞改一行都不动它。
+	rev *ui.Signal[int]
+	// items 是评论列表 ui.For 跟随的数据：追加一页只挂新行，已有行原地保留。
+	items *ui.Signal[[]backend.Comment]
+	// more / total 驱动列表尾部的加载指示与顶部条数，不随翻页重建正文。
+	more  *ui.Signal[bool]
+	total *ui.Signal[int]
 	// scroll 跨重建保留列表位置：封面/头像一张张加载完会重建列表，没有它
 	// 每次都弹回顶部。
 	scroll *ui.ScrollState
@@ -179,18 +189,43 @@ type commentPanel struct {
 
 	sort commentSort
 	// gen 每次重拉自增：切排序/重拉时在途的旧请求回来后按代号作废。
-	gen         int
-	loading     bool
-	loaded      bool
-	err         string
-	page        int
-	total       int
-	hasMore     bool
-	loadingMore bool
-	comments    []backend.Comment
+	gen      int
+	loading  bool
+	loaded   bool
+	err      string
+	page     int
+	hasMore  bool
+	comments []backend.Comment
 	// praising 记下正在提交的点赞，避免同一条被连点。
 	praising map[string]bool
+	// threads 按顶层评论 CmId 保存展开后的回复线程。行由 ui.For 按键保留，
+	// 回复的展开/加载状态因此放在每行自己的信号里，只重做那一条下面的回复块，
+	// 不重建整张列表。
+	threads map[string]*commentThread
+	// replyTo 是输入区当前回复的对象；cmID 为空表示普通评论。
+	replyTo *ui.Signal[commentReplyTarget]
 }
+
+// commentReplyTarget 是输入区正在回复的对象。
+type commentReplyTarget struct {
+	cmID string
+	nick string
+}
+
+// commentThread 是一条顶层评论的回复线程。rev 一改，只有这条评论下面的
+// 回复块重做；列表本身、其它评论与输入区都不动。
+type commentThread struct {
+	rev      *ui.Signal[int]
+	items    []backend.Comment
+	expanded bool
+	loading  bool
+	loaded   bool
+	hasMore  bool
+	page     int
+	err      string
+}
+
+func (t *commentThread) touch() { t.rev.Update(func(n int) int { return n + 1 }) }
 
 // newCommentPanel 造一份浮窗状态（窗口由 openComments 另建）。
 func newCommentPanel(a *App, s player.Song, source string) *commentPanel {
@@ -198,12 +233,44 @@ func newCommentPanel(a *App, s player.Song, source string) *commentPanel {
 		app:      a,
 		song:     s,
 		source:   source,
-		frame:    ui.NewSignal(0),
+		rev:      ui.NewSignal(0),
+		items:    ui.NewSignalFunc[[]backend.Comment](nil, nil),
+		more:     ui.NewSignal(false),
+		total:    ui.NewSignal(0),
 		scroll:   ui.NewScrollState(),
 		draft:    ui.NewSignal(""),
 		sending:  ui.NewSignal(false),
 		praising: map[string]bool{},
+		threads:  map[string]*commentThread{},
+		replyTo:  ui.NewSignal(commentReplyTarget{}),
 	}
+}
+
+// thread 取一条顶层评论的回复线程状态（没有就造一个）。只在主线程调用：
+// 视图构建、按钮回调与后台结果切回主线程之后。
+func (p *commentPanel) thread(cmID string) *commentThread {
+	if p.threads == nil {
+		p.threads = map[string]*commentThread{}
+	}
+	if t := p.threads[cmID]; t != nil {
+		return t
+	}
+	t := &commentThread{rev: ui.NewSignal(0)}
+	p.threads[cmID] = t
+	return t
+}
+
+// updateUI 把后台 goroutine 的结果切回浮窗所在的主线程。
+func (p *commentPanel) updateUI(fn func()) {
+	if p.win == nil || p.closed {
+		return
+	}
+	p.win.Update(func() {
+		if p.closed {
+			return
+		}
+		fn()
+	})
 }
 
 // openComments 打开歌曲的评论浮窗。同一时刻只开一个：再开别的歌会先关掉
@@ -243,8 +310,10 @@ func (a *App) openComments(s player.Song, source string) {
 	p.load()
 }
 
-// post 把后台 goroutine 的结果切回浮窗所在的主线程，并让浮窗重建一次。
-func (p *commentPanel) post(fn func()) {
+// data 把后台 goroutine 的结果切回浮窗所在的主线程，并让视图跟上它：
+// body 为真时整块正文重做（加载态、错误、排序、第一页），否则只更新
+// 列表数据，已有行由 ui.For 按键保留，翻页/点赞不会把整列表拆了重挂。
+func (p *commentPanel) data(fn func(), body bool) {
 	if p.win == nil || p.closed {
 		return
 	}
@@ -253,12 +322,12 @@ func (p *commentPanel) post(fn func()) {
 			return
 		}
 		fn()
-		p.frame.Update(func(n int) int { return n + 1 })
+		p.items.Set(p.comments)
+		if body {
+			p.rev.Update(func(n int) int { return n + 1 })
+		}
 	})
 }
-
-// redraw 是封面/头像加载完成后的重绘回调（封面缓存从 goroutine 里调它）。
-func (p *commentPanel) redraw() { p.post(func() {}) }
 
 // fetch 按当前排序取一页。
 func (p *commentPanel) fetch(sort commentSort, songID int64, page int, lastSeq string) (backend.CommentPage, error) {
@@ -266,6 +335,70 @@ func (p *commentPanel) fetch(sort commentSort, songID int64, page int, lastSeq s
 		return p.app.API.NewComments(songID, page, commentPageSize, lastSeq)
 	}
 	return p.app.API.HotComments(songID, page, commentPageSize, lastSeq)
+}
+
+// expandReplies 展开 / 收起一条评论的回复。第一次展开拉第一页；收起只改
+// 本地状态，已经拉到的回复留着，再点开不再请求。
+func (p *commentPanel) expandReplies(rootCmID string, th *commentThread) {
+	if th.expanded {
+		th.expanded = false
+		th.touch()
+		return
+	}
+	th.expanded = true
+	if th.loaded || th.loading {
+		th.touch()
+		return
+	}
+	th.touch()
+	p.loadReplies(rootCmID, th, 1)
+}
+
+// loadReplies 拉一页回复。page=1 替换预览为完整回复；之后追加。
+func (p *commentPanel) loadReplies(rootCmID string, th *commentThread, page int) {
+	if th == nil {
+		th = p.thread(rootCmID)
+	}
+	if th.loading {
+		return
+	}
+	th.loading, th.err = true, ""
+	th.touch()
+	// 翻页带上上一页最后一条的 SeqNo（上游同时按页号与游标翻）。
+	lastSeq := ""
+	if page > 1 && len(th.items) > 0 {
+		lastSeq = th.items[len(th.items)-1].SeqNo
+	}
+	go func() {
+		var out backend.CommentPage
+		var err error
+		p.app.withAPILimit(func() { out, err = p.app.API.CommentReplies(rootCmID, page, commentReplyPageSize, lastSeq) })
+		p.updateUI(func() {
+			th.loading = false
+			if err != nil {
+				// 保留展开态，回复区里给失败原因与「重试」；收起会把它藏起来。
+				th.err = err.Error()
+				th.touch()
+				if p.ctx != nil {
+					p.ctx.Toast("回复加载失败：" + err.Error())
+				}
+				return
+			}
+			if page <= 1 {
+				th.items = out.CommentList.Comments
+			} else {
+				th.items = append(th.items, out.CommentList.Comments...)
+			}
+			th.loaded = true
+			th.page = page
+			th.hasMore = out.HasMore() && len(out.CommentList.Comments) > 0
+			// 上游回复的 HasMore 偶有不实时；有 Total 时以「已拿到的页数」为准。
+			if total := out.CommentList.Total; total > 0 {
+				th.hasMore = page*commentReplyPageSize < total
+			}
+			th.touch()
+		})
+	}()
 }
 
 // load 重拉第一页（打开浮窗、换排序、发表成功后走这里）。
@@ -276,11 +409,15 @@ func (p *commentPanel) load() {
 	songID := p.song.SongID
 	p.loading, p.loaded, p.err, p.page = true, false, "", 1
 	p.hasMore = false
+	// 重拉第一页（换歌/换排序/发表成功）后旧回复线程作废：行会被新数据替换，
+	// 留着只会让在途请求把结果写进没人看的信号。
+	p.threads = map[string]*commentThread{}
+	p.replyTo.Set(commentReplyTarget{})
 	go func() {
 		var out backend.CommentPage
 		var err error
 		p.app.withAPILimit(func() { out, err = p.fetch(sort, songID, 1, "") })
-		p.post(func() {
+		p.data(func() {
 			if gen != p.gen {
 				return // 期间又切了排序/重拉：这次结果作废
 			}
@@ -292,18 +429,18 @@ func (p *commentPanel) load() {
 			p.comments = out.CommentList.Comments
 			// 上游说还有下一页却一条没给时收手，否则会原地反复请求。
 			p.hasMore = out.HasMore() && len(p.comments) > 0
-			p.total = out.TotalCmNum
+			p.total.Set(out.TotalCmNum)
 			p.app.rememberCommentCount(songID, out.TotalCmNum)
-		})
+		}, true)
 	}()
 }
 
 // loadMore 翻下一页（滚到尾部附近时自动触发）。
 func (p *commentPanel) loadMore() {
-	if p.loadingMore || !p.hasMore || p.loading {
+	if p.more.Peek() || !p.hasMore || p.loading {
 		return
 	}
-	p.loadingMore = true
+	p.more.Set(true)
 	gen := p.gen
 	sort := p.sort
 	page := p.page + 1
@@ -316,11 +453,11 @@ func (p *commentPanel) loadMore() {
 		var out backend.CommentPage
 		var err error
 		p.app.withAPILimit(func() { out, err = p.fetch(sort, songID, page, last) })
-		p.post(func() {
+		p.data(func() {
+			p.more.Set(false)
 			if gen != p.gen {
 				return
 			}
-			p.loadingMore = false
 			if err != nil {
 				p.err = err.Error()
 				return
@@ -329,9 +466,9 @@ func (p *commentPanel) loadMore() {
 			p.comments = append(p.comments, out.CommentList.Comments...)
 			p.hasMore = out.HasMore() && len(out.CommentList.Comments) > 0
 			if out.TotalCmNum > 0 {
-				p.total = out.TotalCmNum
+				p.total.Set(out.TotalCmNum)
 			}
-		})
+		}, false)
 	}()
 }
 
@@ -342,7 +479,57 @@ func (p *commentPanel) setSort(s commentSort) {
 	}
 	p.sort = s
 	p.load()
-	p.post(func() {}) // 排序按钮的选中态立刻跟上
+	p.data(func() {}, true) // 排序按钮的选中态立刻跟上
+}
+
+// findComment 在顶层评论、预览回复与已展开的回复里找一条。
+func (p *commentPanel) findComment(id string) (backend.Comment, bool) {
+	for i := range p.comments {
+		cm := p.comments[i]
+		if cm.CmID == id {
+			return cm, true
+		}
+		for j := range cm.SubComments {
+			if cm.SubComments[j].CmID == id {
+				return cm.SubComments[j], true
+			}
+		}
+	}
+	for _, th := range p.threads {
+		for j := range th.items {
+			if th.items[j].CmID == id {
+				return th.items[j], true
+			}
+		}
+	}
+	return backend.Comment{}, false
+}
+
+// patchComment 把一条评论的改动写回它所在的位置：顶层/预览回复改 p.comments，
+// 已展开的回复改线程并返回该线程（调用方据此重做回复块）。
+func (p *commentPanel) patchComment(id string, fn func(*backend.Comment)) *commentThread {
+	for i := range p.comments {
+		cm := &p.comments[i]
+		if cm.CmID == id {
+			fn(cm)
+			return nil
+		}
+		for j := range cm.SubComments {
+			if cm.SubComments[j].CmID == id {
+				fn(&cm.SubComments[j])
+				return nil
+			}
+		}
+	}
+	for _, th := range p.threads {
+		for j := range th.items {
+			if th.items[j].CmID == id {
+				fn(&th.items[j])
+				return th
+			}
+		}
+	}
+	return nil
 }
 
 // togglePraise 点赞 / 取消点赞一条评论（需要登录；未登录时上游回 401）。
@@ -350,23 +537,16 @@ func (p *commentPanel) togglePraise(id string) {
 	if p.praising[id] {
 		return
 	}
-	want := true
-	found := false
-	for i := range p.comments {
-		if p.comments[i].CmID == id {
-			want = p.comments[i].IsPraised == 0
-			found = true
-			break
-		}
-	}
-	if !found {
+	cm, ok := p.findComment(id)
+	if !ok {
 		return
 	}
+	want := cm.IsPraised == 0
 	p.praising[id] = true
 	go func() {
 		var err error
 		p.app.withAPILimit(func() { err = p.app.API.CommentPraise(id, want) })
-		p.post(func() {
+		p.data(func() {
 			delete(p.praising, id)
 			if err != nil {
 				if p.ctx != nil {
@@ -374,21 +554,21 @@ func (p *commentPanel) togglePraise(id string) {
 				}
 				return
 			}
-			for i := range p.comments {
-				if p.comments[i].CmID != id {
-					continue
-				}
+			th := p.patchComment(id, func(c *backend.Comment) {
 				if want {
-					p.comments[i].IsPraised = 1
-					p.comments[i].PraiseNum++
+					c.IsPraised = 1
+					c.PraiseNum++
 				} else {
-					p.comments[i].IsPraised = 0
-					if p.comments[i].PraiseNum > 0 {
-						p.comments[i].PraiseNum--
+					c.IsPraised = 0
+					if c.PraiseNum > 0 {
+						c.PraiseNum--
 					}
 				}
+			})
+			if th != nil {
+				th.touch()
 			}
-		})
+		}, false)
 	}()
 }
 
@@ -410,10 +590,11 @@ func (p *commentPanel) send() {
 	}
 	p.sending.Set(true)
 	songID := p.song.SongID
+	target := p.replyTo.Peek()
 	go func() {
 		var err error
-		p.app.withAPILimit(func() { _, err = p.app.API.CommentAdd(songID, text, "") })
-		p.post(func() {
+		p.app.withAPILimit(func() { _, err = p.app.API.CommentAdd(songID, text, target.cmID) })
+		p.data(func() {
 			p.sending.Set(false)
 			if err != nil {
 				if p.ctx != nil {
@@ -423,11 +604,15 @@ func (p *commentPanel) send() {
 			}
 			p.draft.Set("")
 			if p.ctx != nil {
-				p.ctx.Toast("已发表")
+				if target.cmID != "" {
+					p.ctx.Toast("回复已发送")
+				} else {
+					p.ctx.Toast("已发表")
+				}
 			}
 			p.sort = commentSortNew
 			p.load()
-		})
+		}, true)
 	}()
 }
 
@@ -464,14 +649,14 @@ func (p *commentPanel) view() {
 	p.ctx = c
 	// 主题写在 Effect 里：视图读主题，写主题不能放在会读它的视图体里。
 	ui.Effect(func() {
-		p.frame.Get()
+		p.rev.Get()
 		_ = c.Preferences()
 		p.applyTheme(c)
 	})
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Surface)).Children(func() {
-		// 头 + 排序 + 列表：数据变了才重建。
-		ui.Dynamic(func() {
-			p.frame.Get()
+		// 头 + 排序 + 列表：只由 p.rev 决定要不要整块重做。翻页与点赞改的是
+		// p.items，列表里的 For 按键保留行；图片走绑定，图到了只重绘图片。
+		ui.DynamicOn(func() int { return p.rev.Get() }, func(int) {
 			p.body()
 		})
 		// 输入区只建一次，不随列表重建：否则打字时输入框会被换掉、丢焦点。
@@ -496,14 +681,7 @@ func (p *commentPanel) header() {
 		// 左半边拖着走：浮窗没有系统标题栏，整条头部就是它的拖拽区。
 		// 双击不最大化（浮窗不是主窗口，OnWindowDoubleClick 接管掉系统的行为）。
 		ui.Row().DragWindow().OnWindowDoubleClick(func() {}).Style(style.Grow(1), style.Gap(12), style.Align(style.Center)).Children(func() {
-			art := p.app.Covers.Get(p.app.songCoverURL(s, 300), p.redraw)
-			if art != nil {
-				ui.Image(art).Fit(ui.Cover).Style(style.Width(64), style.Height(64), style.Radius(10))
-			} else {
-				ui.Box().Style(style.Width(64), style.Height(64), style.Radius(10), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-					ui.Icon(Icons["note"]).Style(style.FontSize(fz(26)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
-				})
-			}
+			p.coverTile(p.app.songCoverURL(s, 300), 64, 10)
 			ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
 				ui.Text(s.DisplayName()).Style(style.FontSize(fz(15)), style.FontWeight(700), style.SingleLine(true), style.Ellipsis("…"))
 				commentInfoRow("歌手", s.Artists)
@@ -538,15 +716,51 @@ func commentInfoRow(label, value string) {
 	})
 }
 
+// coverTile 是浮窗里的一块封面：音符占位垫底，图片绑定 p.images。图下载
+// 完成只重绘这一块，不重建整个列表（以前一张封面就重挂一次整页）。
+func (p *commentPanel) coverTile(url string, size, radius float32) {
+	ui.ZStack().Style(style.Width(size), style.Height(size), style.Radius(radius), style.Overflow(style.Clip)).Children(func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Icon(Icons["note"]).Style(style.FontSize(fz(26)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+		})
+		if url != "" {
+			p.app.coverImage(url)
+		}
+	})
+}
+
+// avatar 是评论头像：昵称首字垫底，头像绑在应用的封面信号上，图到了只重绘
+// 这一枚，不重建列表。
+func (p *commentPanel) avatar(name, raw string, size float32) {
+	p.app.avatarImage(name, commentAvatarURL(raw)).Style(style.Width(size), style.Height(size))
+}
+
+// commentNick 是评论的展示昵称：上游偶尔给空，兜底「匿名用户」。
+func commentNick(cm backend.Comment) string {
+	nick := strings.TrimSpace(cm.Nick)
+	if nick == "" {
+		return "匿名用户"
+	}
+	return nick
+}
+
+// repliedNick 是回复指向的人：回复列表里的 RepliedComments[0] 是目标评论预览。
+func repliedNick(cm backend.Comment) string {
+	if len(cm.RepliedComments) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(cm.RepliedComments[0].Nick)
+}
+
 // sortRow 是排序切换（最热 / 最新）+ 评论总数。
 func (p *commentPanel) sortRow() {
 	ui.Row().Style(style.Width(style.Fill), style.Padding(8, 12), style.Gap(6), style.Align(style.Center)).Children(func() {
 		p.sortPill("最热", "按热度排序", commentSortHot)
 		p.sortPill("最新", "按发布时间排序", commentSortNew)
 		ui.Spacer()
-		if p.total > 0 {
+		ui.Show(func() bool { return p.total.Get() > 0 }, func() {
 			ui.Textf("共 %d 条", p.total).Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted))
-		}
+		})
 	})
 }
 
@@ -577,46 +791,158 @@ func (p *commentPanel) list() {
 				ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(40)).Children(func() { ui.Spinner() })
 			case len(p.comments) == 0 && p.err != "":
 				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Padding(32)).Children(func() {
-					ui.Text("评论加载失败：" + p.err).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
+					ui.Text("评论加载失败："+p.err).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
 					plainBtn("重试", func() { p.load() })
 				})
 			case len(p.comments) == 0:
 				ui.Text("还没有评论").Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted), style.Padding(32))
 			default:
-				for i := range p.comments {
-					p.row(p.comments[i])
-				}
-				if p.loadingMore {
+				// 行按键保留：追加一页只挂新行，点赞只重做被改的那一行。
+				ui.For(p.items, func(cm backend.Comment) string {
+					if cm.CmID != "" {
+						return cm.CmID
+					}
+					return cm.SeqNo
+				}, func(cm backend.Comment) {
+					p.row(cm, 0)
+				})
+				ui.Show(p.more, func() {
 					ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(6)).Children(func() { ui.Spinner() })
-				}
+				})
 			}
 		})
 	})
-	// 接近尾部就翻下一页：读滚动状态是响应式的，用户一滚这里就重跑。
-	ui.Effect(func() {
+	// 接近尾部就翻下一页：读滚动状态是响应式的，用户一滚这里就重算。
+	// apply 里可以写信号（loadMore 推 more），所以用 Watch 而不是 Effect。
+	ui.Watch(func() bool {
 		y, max := p.scroll.Y(), p.scroll.MaxY()
-		if p.hasMore && !p.loadingMore && !p.loading && y >= max-commentLoadMargin {
+		return p.hasMore && !p.more.Peek() && !p.loading && y >= max-commentLoadMargin
+	}, func(near, _ bool) {
+		if near {
 			p.loadMore()
 		}
 	})
 }
 
-// row 是一条评论：圆形头像 + 昵称 / 评论内容 /（靠右）点赞。
-func (p *commentPanel) row(cm backend.Comment) {
-	ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Start)).Children(func() {
-		ui.Avatar(cm.Nick, p.app.Covers.Get(commentAvatarURL(cm.Avatar), p.redraw)).Style(style.Width(34), style.Height(34))
+// row 是一条评论：圆形头像 + 昵称 / 评论内容 / 回复与点赞。depth>0 是
+// 子评论（回复），头像与字号都小一号，且自己下面不再展开回复。
+func (p *commentPanel) row(cm backend.Comment, depth int) {
+	avatarSize := float32(34)
+	nickSize := float32(12.5)
+	contentSize := float32(13.5)
+	gap := float32(10)
+	if depth > 0 {
+		avatarSize, nickSize, contentSize, gap = 22, 11.5, 12.5, 8
+	}
+	ui.Row().Style(style.Width(style.Fill), style.Gap(gap), style.Align(style.Start)).Children(func() {
+		p.avatar(cm.Nick, cm.Avatar, avatarSize)
 		ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
-			nick := strings.TrimSpace(cm.Nick)
-			if nick == "" {
-				nick = "匿名用户"
+			ui.Text(commentNick(cm)).Style(style.FontSize(fz(nickSize)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
+			if target := repliedNick(cm); target != "" {
+				ui.Text("回复 @"+target).Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.Accent), style.SingleLine(true), style.Ellipsis("…"))
 			}
-			ui.Text(nick).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
-			ui.Text(cm.Content).Style(style.FontSize(fz(13.5)), style.TextColor(style.Palette.Text))
-			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+			ui.Text(cm.Content).Style(style.FontSize(fz(contentSize)), style.TextColor(style.Palette.Text))
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
+				p.replyButton(cm)
 				p.likeButton(cm)
 			})
+			if depth == 0 {
+				p.replyBlock(cm)
+			}
 		})
 	})
+}
+
+// replyButton 是评论下方的「回复」：点一下把输入区切到回复这条评论。
+func (p *commentPanel) replyButton(cm backend.Comment) {
+	b := ui.ButtonBase().Style(style.Padding(1, 6), style.Radius(999)).
+		Style(hoverFade, style.Hover(style.Background(style.Palette.SurfaceHover)))
+	b.Children(func() {
+		ui.Text("回复").Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted))
+	})
+	b.Tooltip("回复 " + commentNick(cm))
+	b.Label("回复 " + commentNick(cm))
+	b.OnClick(func() {
+		p.setReply(cm.CmID, commentNick(cm))
+	})
+}
+
+// setReply / clearReply 维护输入区的回复对象。
+func (p *commentPanel) setReply(cmID, nick string) {
+	if cmID == "" {
+		return
+	}
+	p.replyTo.Set(commentReplyTarget{cmID: cmID, nick: nick})
+}
+
+func (p *commentPanel) clearReply() {
+	p.replyTo.Set(commentReplyTarget{})
+}
+
+// replyBlock 是一条顶层评论下面的回复区：默认先摆上游附带的预览（通常一条），
+// 有更多回复时给入口，点开展开完整列表；展开后的状态放在线程信号里，只有
+// 这一块重做，列表其它行与输入区不动。
+func (p *commentPanel) replyBlock(cm backend.Comment) {
+	total := cm.ReplyCnt
+	if total < len(cm.SubComments) {
+		total = len(cm.SubComments)
+	}
+	if total == 0 {
+		return
+	}
+	th := p.thread(cm.CmID)
+	ui.DynamicOn(func() int { return th.rev.Get() }, func(int) {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.Padding(10), style.Radius(10), style.Background(style.Palette.SurfaceHover)).Children(func() {
+			switch {
+			case !th.expanded:
+				for _, sub := range cm.SubComments {
+					p.row(sub, 1)
+				}
+				if total > len(cm.SubComments) {
+					p.replyLink("共 "+strconv.Itoa(total)+" 条回复", func() {
+						p.expandReplies(cm.CmID, th)
+					})
+				}
+			case th.loading && !th.loaded:
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(4)).Children(func() { ui.Spinner() })
+			case th.err != "" && !th.loaded:
+				ui.Text("回复加载失败："+th.err).Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted))
+				p.replyLink("重试", func() { p.loadReplies(cm.CmID, th, 1) })
+			default:
+				for _, sub := range th.items {
+					p.row(sub, 1)
+				}
+				if th.loaded && len(th.items) == 0 && th.err == "" {
+					ui.Text("还没有回复").Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted))
+				}
+				if th.err != "" {
+					ui.Text("回复加载失败："+th.err).Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted))
+					p.replyLink("重试", func() { p.loadReplies(cm.CmID, th, th.page+1) })
+				}
+				if th.loading {
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(4)).Children(func() { ui.Spinner() })
+				}
+				if th.hasMore && !th.loading && th.err == "" {
+					p.replyLink("加载更多回复", func() { p.loadReplies(cm.CmID, th, th.page+1) })
+				}
+				p.replyLink("收起回复", func() {
+					th.expanded = false
+					th.touch()
+				})
+			}
+		})
+	})
+}
+
+// replyLink 是回复区里的文字按钮（共 N 条回复 / 加载更多 / 收起 / 重试）。
+func (p *commentPanel) replyLink(label string, onClick func()) {
+	b := ui.ButtonBase().Style(style.Padding(1, 4), style.Radius(999)).
+		Style(hoverFade, style.Hover(style.Background(style.Palette.Selection)))
+	b.Children(func() {
+		ui.Text(label).Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.Accent), style.FontWeight(600))
+	})
+	b.OnClick(onClick)
+	b.Label(label)
 }
 
 // likeButton 是一条评论的点赞：已赞用实心图标与强调色。
@@ -653,6 +979,23 @@ func (p *commentPanel) composer() {
 	if !loggedIn {
 		placeholder = "登录后可以发表评论"
 	}
+	// 回复对象：点任意一条评论的「回复」后贴在输入区上方，可取消。
+	ui.DynamicOn(func() commentReplyTarget { return p.replyTo.Get() }, func(target commentReplyTarget) {
+		if target.cmID == "" {
+			return
+		}
+		ui.Row().Style(style.Width(style.Fill), style.Padding(8, 12, 0, 12), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Text("回复 @"+target.nick).Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.Accent), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1))
+			cancel := ui.ButtonBase().Style(style.Padding(1, 6), style.Radius(999)).
+				Style(hoverFade, style.Hover(style.Background(style.Palette.SurfaceHover)))
+			cancel.Children(func() {
+				ui.Text("取消").Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted))
+			})
+			cancel.Label("取消回复")
+			cancel.Tooltip("取消回复")
+			cancel.OnClick(func() { p.clearReply() })
+		})
+	})
 	ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(style.Palette.Border))
 	ui.Row().Style(style.Width(style.Fill), style.Padding(10, 12, 12, 12), style.Gap(8), style.Align(style.End)).Children(func() {
 		area := ui.TextArea(p.draft).Lines(1, 4).Placeholder(placeholder).OnSubmit(func() { p.send() })

@@ -429,3 +429,29 @@ func TestSongParsesFileMediaMid(t *testing.T) {
 		t.Fatalf("缺少 file 时应为 nil，实得 %+v", noFile.File)
 	}
 }
+
+// TestSongMediaMidOf 锁住取流 media_mid 的优先级：file.media_mid 优先，顶层
+// media_mid 兜底（上游 Quaver Music 的取链也是这个三级顺序），都没有时留空
+// 交给后端退回歌曲 mid。取流路径只认这个方法，不直接读字段。
+func TestSongMediaMidOf(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"file 优先", `{"mid":"m","media_mid":"top","file":{"media_mid":"003WHNKV1CpO4Y"}}`, "003WHNKV1CpO4Y"},
+		{"顶层兜底", `{"mid":"m","media_mid":"003WHNKV1CpO4Y"}`, "003WHNKV1CpO4Y"},
+		{"file 为空串时回落顶层", `{"mid":"m","media_mid":"003WHNKV1CpO4Y","file":{"media_mid":""}}`, "003WHNKV1CpO4Y"},
+		{"都没有", `{"mid":"m"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var s Song
+			if err := json.Unmarshal([]byte(tc.raw), &s); err != nil {
+				t.Fatal(err)
+			}
+			if got := s.MediaMidOf(); got != tc.want {
+				t.Fatalf("MediaMidOf() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

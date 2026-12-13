@@ -108,6 +108,44 @@ func TestNewCommentsHitsNewEndpoint(t *testing.T) {
 	}
 }
 
+func TestCommentRepliesSendsCmIDAndDecodesTarget(t *testing.T) {
+	var path string
+	var query map[string][]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, query = r.URL.Path, r.URL.Query()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"CommentList":{"Comments":[{"CmId":"1!r","Nick":"乙","Content":"回复内容","ReplyCnt":0,"RepliedComments":[{"CmId":"1!root","Nick":"甲","Content":"顶层"}]}],"HasMore":1,"Total":15}}}`))
+	}))
+	defer srv.Close()
+
+	out, err := NewClient(srv.URL).CommentReplies("1!root", 2, 10, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != "/comment/replies" {
+		t.Fatalf("path = %q", path)
+	}
+	if got := query["cm_id"]; len(got) != 1 || got[0] != "1!root" {
+		t.Fatalf("cm_id = %#v", got)
+	}
+	if got := query["page"]; len(got) != 1 || got[0] != "2" {
+		t.Fatalf("page = %#v", got)
+	}
+	if got := query["num"]; len(got) != 1 || got[0] != "10" {
+		t.Fatalf("num = %#v", got)
+	}
+	if _, ok := query["last_seq"]; ok {
+		t.Fatalf("首页不该带 last_seq：%#v", query)
+	}
+	if !out.HasMore() || out.CommentList.Total != 15 || len(out.CommentList.Comments) != 1 {
+		t.Fatalf("page = %+v", out)
+	}
+	cm := out.CommentList.Comments[0]
+	if len(cm.RepliedComments) != 1 || cm.RepliedComments[0].Nick != "甲" {
+		t.Fatalf("replied target = %+v", cm.RepliedComments)
+	}
+}
+
 func TestCommentAddSendsBodyAndRejectsSubCode(t *testing.T) {
 	var got map[string]any
 	subCode := 0

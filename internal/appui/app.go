@@ -94,9 +94,12 @@ type App struct {
 	// enter 是路由页错峰入场的时钟；pos 把低频采样位置外推成每帧连续值；
 	// karaBuf 是逐字进度的复用缓冲。歌词 spans 不能跨行复用：列表的绘制
 	// 回调到帧末才执行，后建的行会覆盖先建行的缓冲区。
-	enter   enterState
-	pos     posSmoother
-	karaBuf []float32
+	enter enterState
+	// enterUntil 是本轮路由入场的最后时刻：paintTick 只要还在它之前就继续
+	// 推进 paintSig（入场是绘制期的，不重建视图）。
+	enterUntil time.Time
+	pos        posSmoother
+	karaBuf    []float32
 
 	// npBlurKey/npBlurAt 是正在播放页模糊底图的换曲淡入时钟。
 	npBlurKey string
@@ -284,6 +287,12 @@ type App struct {
 	// 在跑的标记。
 	paintSig     *ui.Signal[int]
 	paintTicking bool
+	// coverSig bumps when a displayed cover lands: coverImage/avatarImage
+	// follow it and repaint only the picture, so loading covers never remake
+	// the view that shows them. coverAsked coalesces a burst of downloads
+	// into one repaint pass.
+	coverSig   *ui.Signal[int]
+	coverAsked atomic.Bool
 	// npLyricHover：指针正停在歌词列表上。只用来撤销非当前句的模糊（方便
 	// 阅读）；不暂停换行自动跟随——跟随只在用户自行滚动后的静默期暂停。
 	// 见 lyricfollow.go。
@@ -603,6 +612,9 @@ func (a *App) initSignals() {
 		// Live 绑定才能在挂载时就订阅到它。
 		a.paintSig = ui.NewSignal(0)
 	}
+	if a.coverSig == nil {
+		a.coverSig = ui.NewSignal(0)
+	}
 	if a.npLyricHoverSig == nil {
 		a.npLyricHoverSig = ui.NewSignal(a.npLyricHover)
 	}
@@ -824,6 +836,10 @@ func (a *App) View() {
 		// the top: these reads name the root's dependencies. Reads made
 		// while building the subtree are followed too, through Children
 		// callbacks, which run in this Dynamic's effect.
+		//
+		// a.frame 只在数据/结构真的变了时自增（invalidate 与 update 合并到
+		// 同一个 handler 里），绘制期动画——路由入场、正在播放页开合、
+		// 滚动跟随——走 Live* 绑定，不再逐帧把整页重挂。
 		a.frame.Get()
 		a.npOpen.Get()
 		a.searchOpen.Get()
@@ -1193,9 +1209,8 @@ func (a *App) avatarButton(t *ui.Theme) {
 		})
 		return
 	}
-	ava := a.Covers.Get(me.Avatar, a.invalidate)
 	b.Children(func() {
-		ui.Avatar(me.Name, ava).Style(s.Width(topAvatarSize), s.Height(topAvatarSize))
+		a.avatarImage(me.Name, me.Avatar).Style(s.Width(topAvatarSize), s.Height(topAvatarSize))
 	})
 	b.Tooltip("个人中心")
 	b.Label("个人中心")
@@ -1468,6 +1483,22 @@ func (a *App) invalidate() {
 	if a.frame == nil {
 		return
 	}
+	if a.Win != nil {
+		// The guards below ask the tree (a drawn drop-down), so they run with
+		// the view thread; the caller may be any goroutine.
+		a.Win.Update(a.invalidateOnView)
+		return
+	}
+	a.invalidateOnView()
+}
+
+// invalidateOnView applies the reasons to hold a rebuild back, then bumps the
+// frame signal. It runs on the view thread, inside a handler, effect or frame,
+// so what it writes flushes once with the state writes around it.
+func (a *App) invalidateOnView() {
+	if a.frame == nil {
+		return
+	}
 	a.dirty.Store(true)
 	// 正在播放页开合/标题滑入期间把重建压后：异步封面/模糊底/取色/评论数
 	// 在运动中间到达时重建整页，会闪一下。动画落定后会补一次重建。
@@ -1493,7 +1524,21 @@ func (a *App) invalidate() {
 		a.deferred.Store(true)
 		return
 	}
-	a.invalidateNow()
+	a.rebuildOnView()
+}
+
+// rebuildOnView bumps the frame signal in the current handler, effect or
+// frame, where the reactive flush happens once at its end: a plain state
+// write and the signals it changed then wake the Dynamic once, not twice.
+// A Tester has no main loop of its own: it only marks the view for the next
+// frame it drives, and rebuilding outside one would leave the new tree
+// unlaid until then (see invalidateNow).
+func (a *App) rebuildOnView() {
+	if a.frame == nil || (a.Win == nil && !a.frameLoopOff) {
+		return
+	}
+	a.dirty.Store(false)
+	a.frame.Update(func(n int) int { return n + 1 })
 }
 
 // invalidateNow rebuilds without the drawn drop-down deferral, for a change
@@ -1505,22 +1550,15 @@ func (a *App) invalidateNow() {
 	}
 	a.heldInvalidate.Store(false)
 	a.dirty.Store(true)
-	bump := func() { a.frame.Update(func(n int) int { return n + 1 }) }
 	if a.Win != nil {
-		a.Win.Update(func() { a.dirty.Store(false); bump() })
+		a.Win.Update(func() {
+			a.heldInvalidate.Store(false)
+			a.rebuildOnView()
+		})
 		return
 	}
-	if a.frameLoopOff {
-		// 测试的窗口口径：没有窗口线程，也没有每帧重建的帧循环，这里直接
-		// 把重建排上（相当于 a.Win.Update）。
-		a.dirty.Store(false)
-		bump()
-		return
-	}
-	// A Tester has no main loop of its own: only mark the view for the next
-	// frame it drives. Rebuilding here, as timers may call this outside a
-	// frame, leaves the new tree unlaid until the next one, and events that
-	// arrive before it (a press after a drag) hit nothing.
+	// 测试的窗口口径没有帧循环，直接重建；Tester 只标脏，等它自己的下一帧。
+	a.rebuildOnView()
 }
 
 // onViewThread reports whether the caller can write signals: inside a

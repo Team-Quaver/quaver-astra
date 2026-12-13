@@ -968,6 +968,15 @@ func (a *App) paintTick() {
 	if a.splashFadeTick(c) {
 		moving = true
 	}
+	if !a.enterUntil.IsZero() {
+		// 入场绑定读 paintSig；结束后再多推一帧，让进度落到 1。
+		if c.Now().Before(a.enterUntil) {
+			moving = true
+		} else {
+			moving = true
+			a.enterUntil = time.Time{}
+		}
+	}
 	if a.paintSig != nil {
 		a.paintSig.Update(func(n int) int { return n + 1 })
 	}
@@ -1330,11 +1339,11 @@ func (a *App) queueRow(s queuePalette, r player.QueueRowView, i int, curMid stri
 				ui.Textf("%d", i+1).Style(style.FontSize(fz(11)), style.TextColor(s.sub), style.AlignSelf(style.Center))
 			}
 		})
-		if art := a.Covers.Get(a.queueRowCoverURL(r, 300), a.invalidate); art != nil {
-			ui.Image(art).Fit(ui.Cover).Style(style.Width(34), style.Height(34)).Style(style.Radius(5))
-		} else {
-			ui.Box().Style(style.Width(34), style.Height(34)).Style(style.Radius(5), style.Background(s.hover))
-		}
+		ui.Box().Style(style.Width(34), style.Height(34), style.Radius(5), style.Overflow(style.Clip), style.Background(s.hover)).Children(func() {
+			if url := a.queueRowCoverURL(r, 300); url != "" {
+				a.coverImage(url)
+			}
+		})
 		ui.Column().Style(style.Grow(1), style.Gap(0)).Children(func() {
 			ui.Text(r.DisplayName()).Style(style.FontSize(fz(12.5)), style.TextColor(s.title), style.SingleLine(true), style.Ellipsis("…"))
 			ui.Text(r.Artists).Style(style.FontSize(fz(11)), style.TextColor(s.sub), style.SingleLine(true), style.Ellipsis("…"))

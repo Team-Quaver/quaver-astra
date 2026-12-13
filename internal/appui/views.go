@@ -20,10 +20,16 @@ func (a *App) update(fn func()) {
 	if a.Win != nil {
 		// fn 改的是普通 Go 字段：回填后必须让视图重建，否则异步
 		// 加载的数据不会出现（要等下一次无关的重绘才刷新）。
-		// Win.Update 只把 fn 放回主线程并重绘，不会重跑视图；真正的
-		// 重建仍要靠 invalidate 推 frame 信号。
-		a.Win.Update(fn)
-		a.invalidate()
+		// 把 fn 和这次重建放在同一个 handler 里：fn 若同时写了视图读取的
+		// 信号，二者在 handler 结束时只触发一次重做，而不是重建两遍。
+		a.invalidateN.Add(1)
+		if diagEnabled {
+			diagNoteInvalidate()
+		}
+		a.Win.Update(func() {
+			fn()
+			a.invalidateOnView()
+		})
 		return
 	}
 	// A Tester has no main thread: serialize the state a goroutine fills
@@ -175,7 +181,6 @@ func (a *App) homeRadioCard() ui.Element {
 	if active && hasCur {
 		artURL = a.songCoverURL(cur, 500)
 	}
-	art := a.Covers.Get(artURL, a.invalidate)
 
 	heroInk := t.Text
 	heroMuted := t.TextMuted
@@ -196,23 +201,23 @@ func (a *App) homeRadioCard() ui.Element {
 		// 强调色从套心晕开落到近黑的封套，与电台页主舞台同一套渐变。
 		sleeve := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0)).Style(style.Width(heroH), style.Height(heroH))
 		sleeve.Children(func() {
-			if art != nil {
-				ui.Image(art).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
-			} else {
-				glow := ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
-				glow.Style(ui.GradientFill(ui.RadialGradient{
-					Stops: []ui.GradientStop{
-						{Color: style.Palette.Accent, At: 0},
-						{Color: t.Accent.Mix(ground, 0.55), At: 0.5},
-						{Color: ground, At: 1},
-					},
-					Oklab: true,
-				}))
-				glow.Children(func() {
-					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-						ui.Icon(Icons["guess"]).Style(style.FontSize(fz(56)), style.TextColor(style.Palette.AccentText))
-					})
+			// 底图常驻：封面没到（或没有封面）时就是强调色晕开的封套。
+			glow := ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
+			glow.Style(ui.GradientFill(ui.RadialGradient{
+				Stops: []ui.GradientStop{
+					{Color: style.Palette.Accent, At: 0},
+					{Color: t.Accent.Mix(ground, 0.55), At: 0.5},
+					{Color: ground, At: 1},
+				},
+				Oklab: true,
+			}))
+			glow.Children(func() {
+				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					ui.Icon(Icons["guess"]).Style(style.FontSize(fz(56)), style.TextColor(style.Palette.AccentText))
 				})
+			})
+			if artURL != "" {
+				a.coverImage(artURL)
 			}
 		})
 
@@ -698,17 +703,15 @@ const (
 // 文字区仍用固定高度，保证同排卡片的后续内容不会被长标题顶歪。
 // cardMenu 让调用方给卡片追加右键菜单（如收藏页的「取消收藏」）。
 func (a *App) playlistCard(pl backend.SonglistSummary, cardMenu ...func(m *ui.Menu, pl backend.SonglistSummary)) {
-	art := a.Covers.Get(pl.Picurl, a.invalidate)
 	card := ui.Column().Style(style.NoShrink(true), style.Gap(5)).Label(pl.Title)
 	card.Children(func() {
 		box := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Overflow(style.Clip), style.Radius(10), style.Background(style.Palette.SurfaceHover), hoverFade)
 		box.Children(func() {
-			if art != nil {
-				ui.Image(art).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
-			} else {
-				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-					ui.Icon(Icons["note"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
-				})
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Icon(Icons["note"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+			})
+			if pl.Picurl != "" {
+				a.coverImage(pl.Picurl)
 			}
 			// 悬停播放按钮
 			play := ui.Box().Style(style.Position(style.Absolute), style.Bottom(8), style.Right(8), style.Radius(17), style.Background(style.RGBA(0, 0, 0, 0.55)), style.Align(style.Center), style.Justify(style.Center)).Style(style.Width(34), style.Height(34))
@@ -862,7 +865,6 @@ func (a *App) guessView() {
 	if active && hasCur {
 		artURL = a.songCoverURL(cur, 500)
 	}
-	art := a.Covers.Get(artURL, a.invalidate)
 
 	a.pageEnter(ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(28, 32, 32, 32), style.Gap(18), style.Align(style.Center))).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.MaxWidth(680), style.Align(style.Center), style.Gap(8)).Children(func() {
@@ -881,14 +883,15 @@ func (a *App) guessView() {
 		stage.Children(func() {
 			cover := ui.Box().Style(style.Width(252), style.Height(252)).Style(style.Radius(20), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.22)}))
 			cover.Children(func() {
-				if art != nil {
-					ui.Image(art).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
-				} else if !active {
+				if !active {
 					a.radioIdleCover(fz(92))
 				} else {
 					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 						ui.Text("∞").Style(style.FontSize(fz(92)), style.FontWeight(800), style.TextColor(style.Palette.Accent))
 					})
+				}
+				if artURL != "" {
+					a.coverImage(artURL)
 				}
 			})
 
@@ -1035,15 +1038,13 @@ func (a *App) playlistView(id int64) {
 				return
 			}
 			// 头部
-			art := a.Covers.Get(st.info.Picurl, a.invalidate)
 			ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Center)).Children(func() {
-				if art != nil {
-					ui.Image(art).Fit(ui.Cover).Style(style.Width(168), style.Height(168)).Style(style.Radius(14))
-				} else {
-					ui.Box().Style(style.Width(168), style.Height(168)).Style(style.Radius(14), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-						ui.Icon(Icons["note"]).Style(style.FontSize(fz(48)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
-					})
-				}
+				ui.Box().Style(style.Width(168), style.Height(168)).Style(style.Radius(14), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					ui.Icon(Icons["note"]).Style(style.FontSize(fz(48)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+					if st.info.Picurl != "" {
+						a.coverImage(st.info.Picurl)
+					}
+				})
 				ui.Column().Style(style.Grow(1), style.Gap(8)).Children(func() {
 					ui.Text(st.info.Title).Style(style.FontSize(fz(26)), style.FontWeight(800), style.MaxLines(2), style.Ellipsis("…"))
 					created := a.isCreatedPlaylist(id)
@@ -1546,19 +1547,17 @@ func (a *App) searchSingerCard(g backend.SearchSinger) {
 	if name == "" {
 		name = "歌手"
 	}
-	art := a.Covers.Get(singerPicURL(g.Mid, g.Pic), a.invalidate)
 	card := ui.Column().Style(style.NoShrink(true), style.Gap(6))
 	card.Children(func() {
 		// 卡宽由 grid 轨道在布局期决定；正方形头像给一个足够大的圆角，
 		// 引擎按边长一半 clamp，视觉仍是正圆。
 		box := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Overflow(style.Clip), style.Radius(999), style.Background(style.Palette.SurfaceHover), hoverFade)
 		box.Children(func() {
-			if art != nil {
-				ui.Image(art).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
-			} else {
-				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-					ui.Icon(Icons["user"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
-				})
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Icon(Icons["user"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+			})
+			if url := singerPicURL(g.Mid, g.Pic); url != "" {
+				a.coverImage(url)
 			}
 		})
 		ui.Text(name).Style(style.FontSize(fz(12.5)), style.SingleLine(true), style.Ellipsis("…"))
@@ -1588,17 +1587,15 @@ func (a *App) searchAlbumCard(al backend.SearchAlbum) {
 	if pic == "" {
 		pic = coverURL("", al.Mid, 300)
 	}
-	art := a.Covers.Get(pic, a.invalidate)
 	card := ui.Column().Style(style.NoShrink(true), style.Gap(6))
 	card.Children(func() {
 		box := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Overflow(style.Clip), style.Radius(10), style.Background(style.Palette.SurfaceHover), hoverFade)
 		box.Children(func() {
-			if art != nil {
-				ui.Image(art).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
-			} else {
-				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-					ui.Icon(Icons["note"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
-				})
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Icon(Icons["note"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+			})
+			if pic != "" {
+				a.coverImage(pic)
 			}
 		})
 		ui.Text(name).Style(style.FontSize(fz(12.5)), style.SingleLine(true), style.Ellipsis("…"), style.LineHeight(1.35))

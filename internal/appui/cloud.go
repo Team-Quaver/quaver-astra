@@ -462,13 +462,12 @@ func (a *App) cloudList(st *cloudState) {
 						ui.Textf("%02d", i+1).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
 					}
 				})
-				if art := a.Covers.Get(a.cloudCoverURL(it, 300), a.invalidate); art != nil {
-					ui.Image(art).Fit(ui.Cover).Style(style.Width(44), style.Height(44), style.Radius(6))
-				} else {
-					ui.Box().Style(style.Width(44), style.Height(44), style.Radius(6), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-						ui.Icon(Icons["note"]).Style(style.FontSize(fz(18)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
-					})
-				}
+				ui.Box().Style(style.Width(44), style.Height(44), style.Radius(6), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					ui.Icon(Icons["note"]).Style(style.FontSize(fz(18)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+					if url := a.cloudCoverURL(it, 300); url != "" {
+						a.coverImage(url)
+					}
+				})
 				ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(1)).Children(func() {
 					ui.Text(cloudDisplayTitle(it)).Style(style.FontSize(fz(14)), style.SingleLine(true), style.Ellipsis("…"))
 					sub := it.Artist

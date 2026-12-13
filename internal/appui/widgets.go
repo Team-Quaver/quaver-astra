@@ -252,14 +252,12 @@ func (a *App) songRow(st *songListState, i int, doubleClick func(i int), extraMe
 			}
 		})
 		// 封面
-		art := a.Covers.Get(a.songCoverURL(s, 300), a.invalidate)
-		if art != nil {
-			ui.Image(art).Fit(ui.Cover).Style(style.Width(44), style.Height(44)).Style(style.Radius(6))
-		} else {
-			ui.Box().Style(style.Width(44), style.Height(44)).Style(style.Radius(6), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-				ui.Icon(Icons["note"]).Style(style.FontSize(fz(18)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
-			})
-		}
+		ui.Box().Style(style.Width(44), style.Height(44)).Style(style.Radius(6), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Icon(Icons["note"]).Style(style.FontSize(fz(18)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+			if url := a.songCoverURL(s, 300); url != "" {
+				a.coverImage(url)
+			}
+		})
 		// 标题 + 歌手
 		ui.Column().Style(style.Grow(1), style.Gap(1)).Children(func() {
 			ui.Text(s.DisplayName()).Style(style.FontSize(fz(14)), style.SingleLine(true), style.Ellipsis("…"))

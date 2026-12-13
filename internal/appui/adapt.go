@@ -69,9 +69,7 @@ func toPlayerSong(s backend.Song) player.Song {
 		out.AlbumPmid = s.Album.Pmid
 		out.AlbumMid = s.Album.Mid
 	}
-	if s.File != nil {
-		out.MediaMid = s.File.MediaMid
-	}
+	out.MediaMid = s.MediaMidOf()
 	return out
 }
 
@@ -130,6 +128,7 @@ func (a apiAdapter) Resolve(mid, mediaMid string, songType int64, tier string, d
 		Degraded:  r.Degraded,
 		Size:      r.Size,
 		Token:     r.Token,
+		Mime:      r.Mime,
 	}, nil
 }
 
@@ -147,6 +146,7 @@ func (a apiAdapter) ResolveCloud(mid, fileID, name string, durationMs int64) (*p
 		Degraded:  r.Degraded,
 		Size:      r.Size,
 		Token:     r.Token,
+		Mime:      r.Mime,
 	}, nil
 }
 

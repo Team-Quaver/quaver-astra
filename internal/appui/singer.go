@@ -166,16 +166,15 @@ func (a *App) singerHead(st *singerState, mid string) {
 	if pic == "" {
 		pic = st.profile.Pic
 	}
-	art := a.Covers.Get(singerPicURL(mid, pic), a.invalidate)
+	headURL := singerPicURL(mid, pic)
 
 	ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Center)).Children(func() {
-		if art != nil {
-			ui.Image(art).Fit(ui.Cover).Style(style.Width(168), style.Height(168)).Style(style.Radius(84))
-		} else {
-			ui.Box().Style(style.Width(168), style.Height(168)).Style(style.Radius(84), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-				ui.Icon(Icons["user"]).Style(style.FontSize(fz(56)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
-			})
-		}
+		ui.Box().Style(style.Width(168), style.Height(168)).Style(style.Radius(84), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Icon(Icons["user"]).Style(style.FontSize(fz(56)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+			if headURL != "" {
+				a.coverImage(headURL)
+			}
+		})
 		ui.Column().Style(style.Grow(1), style.Gap(8)).Children(func() {
 			ui.Text(st.displayName()).Style(style.FontSize(fz(26)), style.FontWeight(800), style.MaxLines(2), style.Ellipsis("…"))
 
@@ -280,17 +279,15 @@ const (
 // 因此缩放窗口只重排不重建。标题必须单行省略：两行标题会把同排卡片撑高，
 // 垂直对齐后封面就高低不齐。
 func (a *App) albumCard(al backend.SingerAlbum) {
-	art := a.Covers.Get(coverURL(al.Pmid, al.Mid, 300), a.invalidate)
 	card := ui.Column().Style(style.NoShrink(true), style.Gap(6))
 	card.Children(func() {
 		box := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Overflow(style.Clip), style.Radius(10), style.Background(style.Palette.SurfaceHover), hoverFade)
 		box.Children(func() {
-			if art != nil {
-				ui.Image(art).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
-			} else {
-				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-					ui.Icon(Icons["note"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
-				})
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Icon(Icons["note"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+			})
+			if url := coverURL(al.Pmid, al.Mid, 300); url != "" {
+				a.coverImage(url)
 			}
 		})
 		ui.Text(al.Name).Style(style.FontSize(fz(12.5)), style.SingleLine(true), style.Ellipsis("…"), style.LineHeight(1.35))
@@ -558,15 +555,13 @@ func (a *App) albumView(mid, name string) {
 		st.list.source = pageSource("专辑", st.displayName())
 
 		// 信息头（同歌单页骨架）
-		art := a.Covers.Get(coverURL(st.info.Pmid, mid, 300), a.invalidate)
 		ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Center)).Children(func() {
-			if art != nil {
-				ui.Image(art).Fit(ui.Cover).Style(style.Width(168), style.Height(168)).Style(style.Radius(14))
-			} else {
-				ui.Box().Style(style.Width(168), style.Height(168)).Style(style.Radius(14), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-					ui.Icon(Icons["note"]).Style(style.FontSize(fz(48)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
-				})
-			}
+			ui.Box().Style(style.Width(168), style.Height(168)).Style(style.Radius(14), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Icon(Icons["note"]).Style(style.FontSize(fz(48)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+				if url := coverURL(st.info.Pmid, mid, 300); url != "" {
+					a.coverImage(url)
+				}
+			})
 			ui.Column().Style(style.Grow(1), style.Gap(8)).Children(func() {
 				ui.Text(st.displayName()).Style(style.FontSize(fz(26)), style.FontWeight(800), style.MaxLines(2), style.Ellipsis("…"))
 				ui.Text(joinParts(

@@ -119,7 +119,7 @@ func (a *App) quickLoginCard(st *loginState) {
 	// 身份卡对齐主项目 .quick-card：整卡可点，居中栅格，64px 圆头像。
 	card := ui.ButtonBase().Style(s.Width(s.Fill), s.MaxWidth(460), s.Align(s.Center), s.Gap(14), s.Padding(14, 16), s.Radius(12)).Style(hoverFade, s.Hover(s.Background(s.Palette.SurfaceHover)))
 	card.Children(func() {
-		ui.Avatar(name, a.Covers.Get(st.quick.Avatar, a.invalidate)).Style(s.Width(64), s.Height(64))
+		a.avatarImage(name, st.quick.Avatar).Style(s.Width(64), s.Height(64))
 		ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
 			ui.Text(name).Style(s.FontSize(fz(14)), s.FontWeight(700), s.SingleLine(true), s.Ellipsis("…"))
 			uin := "本机已登录 QQ"

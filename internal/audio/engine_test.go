@@ -419,3 +419,100 @@ func TestStopClearsLoaded(t *testing.T) {
 		t.Fatalf("Stop left a load error: %s", e.LoadError())
 	}
 }
+
+// formatSpyBackend 记录每次 Open 收到的容器提示（decode.Source.Format）。
+type formatSpyBackend struct {
+	mu     sync.Mutex
+	opened []string
+}
+
+const formatSpyName = "astrafmtspy"
+
+func (b *formatSpyBackend) Name() string          { return formatSpyName }
+func (b *formatSpyBackend) Priority() int         { return -1 }
+func (b *formatSpyBackend) Probe() (bool, string) { return true, "records the format hint" }
+
+func (b *formatSpyBackend) Open(_ context.Context, src decode.Source, _ decode.Options) (decode.Stream, error) {
+	b.mu.Lock()
+	b.opened = append(b.opened, src.Format)
+	b.mu.Unlock()
+	return &fakeStream{total: pcm.DefaultSampleRate * 2, seekable: true}, nil
+}
+
+func (b *formatSpyBackend) formats() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.opened...)
+}
+
+// TestDecodeFormatHint 锁住 mime → 容器提示的收口：mime 是第一依据，档位 id
+// 兜底，认不出来就留空——宁可让解码器自己探测，也不要给一个错的容器名把
+// 本来能播的流钉死。
+func TestDecodeFormatHint(t *testing.T) {
+	for _, tc := range []struct {
+		mime, tier, want string
+	}{
+		{"audio/flac", "flac", "flac"},
+		{"audio/ogg", "320ogg", "ogg"},
+		{"audio/opus", "atmos71", "ogg"},
+		{"audio/mpeg", "320", "mp3"},
+		{"audio/mp4", "128", "aac"},
+		{"audio/x-wav", "flac", "wav"},
+		// mime 缺失或被 CDN 写成通用二进制：按档位猜。
+		{"", "flac", "flac"},
+		{"", "master", "flac"},
+		{"", "atmos2", "flac"},
+		{"", "atmos51", "flac"},
+		{"", "atmos71", "ogg"}, // 7.1.4 = 12ch Opus
+		{"", "640ogg", "ogg"},
+		{"", "320", "mp3"},
+		{"application/octet-stream", "128", "mp3"},
+		// 认不出来就别给。
+		{"", "weiyun", ""},
+		{"", "", ""},
+	} {
+		if got := decodeFormatHint(tc.mime, tc.tier); got != tc.want {
+			t.Errorf("decodeFormatHint(%q, %q) = %q, want %q", tc.mime, tc.tier, got, tc.want)
+		}
+	}
+}
+
+// TestFormatHintAppliesToNextOpenOnly 提示只服务下一次 Open：第二次没给就必须
+// 空着，不能拿上一首的容器名去套下一首（错误的容器提示会把能探测出来的流
+// 钉死成打不开）。
+func TestFormatHintAppliesToNextOpenOnly(t *testing.T) {
+	spy := &formatSpyBackend{}
+	decode.Register(spy)
+	t.Cleanup(func() { decode.Unregister(formatSpyName) })
+
+	e := newEngine(liino.Config{
+		Decoder:         formatSpyName,
+		Driver:          "null",
+		RingFrames:      pcm.DefaultSampleRate,
+		PrerollFrames:   pcm.ChunkFrames,
+		PeriodFrames:    pcm.ChunkFrames / 2,
+		MonitorInterval: 5 * time.Millisecond,
+		DevicePolling:   time.Hour,
+		FadeOut:         0,
+	})
+	t.Cleanup(e.Close)
+
+	e.SetFormatHint("audio/flac", "flac")
+	if err := e.OpenURL("fake://tone", 0, 2, true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "first open", 2*time.Second, func() bool { return len(spy.formats()) >= 1 })
+
+	if err := e.OpenURL("fake://tone", 0, 2, true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "second open", 2*time.Second, func() bool { return len(spy.formats()) >= 2 })
+
+	got := spy.formats()
+	if got[0] != "flac" {
+		t.Fatalf("首次载入应带上容器提示，实得 %q", got[0])
+	}
+	if last := got[len(got)-1]; last != "" {
+		t.Fatalf("提示只该服务下一次 Open，第二次载入实得 %q", last)
+	}
+}

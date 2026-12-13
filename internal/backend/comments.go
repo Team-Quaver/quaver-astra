@@ -11,22 +11,24 @@ import (
 // 读接口（计数 / 热评）匿名可用；写接口（点赞）需要登录，未登录时服务端
 // 返回 401，用 Unauthorized(err) 判定。
 
-// Comment 是上游的一条评论。SubComments 是上游附带的回复预览（头像与时间
-// 常为空），目前不展开。
+// Comment 是上游的一条评论。SubComments 是上游附带的回复预览（通常只有一条，
+// 头像与时间常为空）；完整回复用 ReplyComments 按 ReplyCnt 分页拉取。
+// RepliedComments 只在回复列表里出现，是「回复了谁」的目标评论预览。
 type Comment struct {
-	CmID        string    `json:"CmId"`
-	SeqNo       string    `json:"SeqNo"`
-	Nick        string    `json:"Nick"`
-	Avatar      string    `json:"Avatar"`
-	Content     string    `json:"Content"`
-	PraiseNum   int       `json:"PraiseNum"`
-	IsPraised   int       `json:"IsPraised"`
-	PubTime     int64     `json:"PubTime"`
-	Location    string    `json:"Location"`
-	ReplyCnt    int       `json:"ReplyCnt"`
-	IsSelf      int       `json:"IsSelf"`
-	Pic         string    `json:"Pic"`
-	SubComments []Comment `json:"SubComments"`
+	CmID            string    `json:"CmId"`
+	SeqNo           string    `json:"SeqNo"`
+	Nick            string    `json:"Nick"`
+	Avatar          string    `json:"Avatar"`
+	Content         string    `json:"Content"`
+	PraiseNum       int       `json:"PraiseNum"`
+	IsPraised       int       `json:"IsPraised"`
+	PubTime         int64     `json:"PubTime"`
+	Location        string    `json:"Location"`
+	ReplyCnt        int       `json:"ReplyCnt"`
+	IsSelf          int       `json:"IsSelf"`
+	Pic             string    `json:"Pic"`
+	SubComments     []Comment `json:"SubComments"`
+	RepliedComments []Comment `json:"RepliedComments"`
 }
 
 // CommentList 是上游的一页评论。HasMore / Total 是上游的 0/1 口径。
@@ -78,6 +80,15 @@ func (c *Client) HotComments(songID int64, page, num int, lastSeq string) (Comme
 func (c *Client) NewComments(songID int64, page, num int, lastSeq string) (CommentPage, error) {
 	var out CommentPage
 	err := c.getJSON(commentSongPath(songID, "/new"), q("page", page, "num", num, "last_seq", lastSeq), &out)
+	return out, err
+}
+
+// CommentReplies 取某条评论下的回复一页。rootCmID 是顶层评论的 CmId（也是
+// 回复里 RepliedCmId 指向的目标）；lastSeq 是上一页最后一条的 SeqNo，首页传空。
+// 上游回复的 HasMore 偶有不实时，调用方可以结合 CommentList.Total 判断。
+func (c *Client) CommentReplies(rootCmID string, page, num int, lastSeq string) (CommentPage, error) {
+	var out CommentPage
+	err := c.getJSON("/comment/replies", q("cm_id", rootCmID, "page", page, "num", num, "last_seq", lastSeq), &out)
 	return out, err
 }
 

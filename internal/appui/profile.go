@@ -112,7 +112,7 @@ func (a *App) profileWho(st *profileState, loggedIn bool) (name, avatar, uid, ti
 // profileIdentity 是身份卡：头像、昵称、档位徽标与 UID。
 func (a *App) profileIdentity(t *ui.Theme, name, avatar, uid, tier string, loggedIn bool, avatarSize, nameSize float32) {
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(14)).Children(func() {
-		ui.Avatar(name, a.Covers.Get(avatar, a.invalidate)).Style(s.Width(avatarSize), s.Height(avatarSize))
+		a.avatarImage(name, avatar).Style(s.Width(avatarSize), s.Height(avatarSize))
 		ui.Column().Style(s.Grow(1), s.Gap(5)).Children(func() {
 			ui.Text(displayName(name, loggedIn)).Style(s.FontSize(fz(nameSize)), s.FontWeight(800), s.SingleLine(true), s.Ellipsis("…"))
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {

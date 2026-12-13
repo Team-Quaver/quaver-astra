@@ -159,6 +159,10 @@ type AlbumRef struct {
 // Song 对齐上游扁平 Song 结构（mid/name/title/subtitle/singer/album/interval/type）。
 // File 只取取流必需的字段：media_mid 与歌曲 mid 未必同源，高档位文件名必须
 // 用它拼，否则上游会按「没有这个文件」回退到低档位。
+//
+// MediaMid 是同一份数据的另一种落点：部分接口把它平铺在歌曲顶层而不是
+// file 下（上游 Quaver Music 的取链也是 `song.file?.media_mid ?? song.media_mid
+// ?? song.mid` 三级兜底）。取流一律走 MediaMidOf()，别直接读字段。
 type Song struct {
 	Mid      string      `json:"mid"`
 	ID       json.Number `json:"id"`
@@ -170,6 +174,17 @@ type Song struct {
 	Album    *AlbumRef   `json:"album"`
 	Interval int         `json:"interval"`
 	File     *SongFile   `json:"file"`
+	MediaMid string      `json:"media_mid"`
+}
+
+// MediaMidOf 返回取流该用的 media_mid：file.media_mid 优先，顶层 media_mid
+// 兜底；两者都没有时留空，由后端退回歌曲 mid（拼出来的文件名上游多半不存在，
+// 但那已经是「这首歌确实没有 media_mid」的情形，不该在这里替后端猜）。
+func (s Song) MediaMidOf() string {
+	if s.File != nil && s.File.MediaMid != "" {
+		return s.File.MediaMid
+	}
+	return s.MediaMid
 }
 
 // SongFile 是歌曲详情里的可用文件大小表。某个档位大小为 0 表示该曲没有
