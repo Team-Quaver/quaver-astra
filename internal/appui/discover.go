@@ -36,6 +36,7 @@ func (a *App) playlistsView() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 			sectionHeader("我创建的歌单", func() {
 				ui.Textf("%d 个", len(created)).Style(s.FontSize(fz(11.5)), s.TextColor(s.Palette.TextMuted))
+				linkButton("新建歌单", func() { a.openNewPlaylist(nil) })
 			})
 			if len(created) == 0 {
 				ui.Text("还没有创建歌单").Style(s.FontSize(fz(12.5)), s.TextColor(s.Palette.TextMuted), s.Padding(12))
@@ -45,7 +46,9 @@ func (a *App) playlistsView() {
 			for _, pl := range created {
 				lists = append(lists, backend.SonglistSummary{ID: pl.ID, DirID: pl.DirID, Title: pl.Title, Picurl: pl.Cover})
 			}
-			a.playlistGrid(lists)
+			a.playlistGrid(lists, func(m *ui.Menu, pl backend.SonglistSummary) {
+				m.Item("删除歌单").OnClick(func() { a.openDeletePlaylist(pl) })
+			})
 		})
 
 		st := &a.favLists

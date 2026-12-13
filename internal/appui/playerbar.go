@@ -523,6 +523,16 @@ func (a *App) barTrackMenu(m *ui.Menu, cur player.Song) {
 	m.Item("同名搜索").Disabled(!hasSearch).OnClick(func() {
 		a.npJump(search)
 	})
+
+	m.Separator()
+	m.Item("打开评论").Disabled(cur.SongID == 0).OnClick(func() {
+		a.openComments(cur, a.playSourceLabel(cur))
+	})
+	// 与歌单/歌手/我喜欢/每日 30 首里的歌曲右键菜单同款：列出自建歌单，
+	// 末尾提供「加入至新建歌单」。
+	m.Submenu("添加到歌单", func(m *ui.Menu) {
+		a.addToPlaylistItems(m, cur)
+	})
 }
 
 // barTransport keeps the five transport controls together above the time.

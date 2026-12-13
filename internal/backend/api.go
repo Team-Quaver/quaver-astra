@@ -1099,6 +1099,46 @@ func (c *Client) SonglistFav(id int64, fav bool) error {
 	return err
 }
 
+// SonglistCreated 是新建歌单的结果。后端把上游 result.tid / result.dirId /
+// result.dirName 归一成 ok/id/dirid/name。
+type SonglistCreated struct {
+	OK    bool   `json:"ok"`
+	ID    int64  `json:"id"`
+	DirID int64  `json:"dirid"`
+	Title string `json:"name"`
+}
+
+// SonglistCreate 新建自建歌单，返回新歌单的 tid / dirid（后续加歌要用 dirid）。
+func (c *Client) SonglistCreate(name string) (SonglistCreated, error) {
+	var out SonglistCreated
+	err := c.postJSONInto("/songlist/create", map[string]any{"name": name}, &out)
+	if err != nil {
+		return out, err
+	}
+	if !out.OK {
+		return out, fmt.Errorf("新建歌单失败：后端未接受")
+	}
+	return out, nil
+}
+
+// SonglistDelete 删除自建歌单。dirid 不是 tid：传歌单列表里的目录 ID。
+func (c *Client) SonglistDelete(dirid int64) error {
+	raw, err := c.do(http.MethodDelete, "/songlist/"+strconv.FormatInt(dirid, 10), nil)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		OK bool `json:"ok"`
+	}
+	if err := decode(raw, &out); err != nil {
+		return err
+	}
+	if !out.OK {
+		return fmt.Errorf("删除歌单失败：后端未接受")
+	}
+	return nil
+}
+
 // SonglistAddSong 加歌到自建歌单。songType 是写侧枚举（读侧 type - 1）。
 func (c *Client) SonglistAddSong(dirid, tid, songID, songType int64) error {
 	body := map[string]any{"song_id": songID, "song_type": songType, "tid": tid}

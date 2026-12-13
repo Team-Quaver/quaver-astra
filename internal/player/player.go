@@ -452,6 +452,12 @@ func (p *Player) Playlists() []PlaylistRef {
 	return p.playlists
 }
 
+// ReloadPlaylists 重新拉取自建歌单。新建/删除歌单后由界面调用：歌单页与
+// 「添加到歌单」菜单都读这份缓存，不刷新就会拿旧列表。
+func (p *Player) ReloadPlaylists() {
+	p.loadPlaylists()
+}
+
 // likedRetryDelay 是「我喜欢」第 1 页失败后的重试间隔：只为跨过冷启动时后端
 // 未就绪、网络抖一下这一小段，不做无限重试。（var 而非 const：测试要压缩等待。）
 var likedRetryDelay = 2 * time.Second

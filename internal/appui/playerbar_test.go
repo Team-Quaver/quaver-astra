@@ -71,14 +71,15 @@ func closeNPBar(t *testing.T, app *App, tester *ui.Tester) {
 }
 
 // TestPlayerBarTrackMenuStructure 钉住播放条歌曲信息区的右键菜单：
-// 跳转歌手（多歌手用子菜单）/ 跳转专辑 / 同名搜索，顺序固定。
+// 跳转歌手（多歌手用子菜单）/ 跳转专辑 / 同名搜索，末尾再接打开评论与
+// 与歌曲行同款的「添加到歌单」。
 func TestPlayerBarTrackMenuStructure(t *testing.T) {
 	app, _, tester := npMenuApp(t, "")
 	closeNPBar(t, app, tester)
 	if err := tester.RightClick("正在播放"); err != nil {
 		t.Fatalf("右键播放条歌曲信息区失败：%v", err)
 	}
-	want := []string{"跳转歌手", "跳转专辑", "同名搜索"}
+	want := []string{"跳转歌手", "跳转专辑", "同名搜索", "-", "打开评论", "添加到歌单"}
 	if got := tester.Menu(); !slices.Equal(got, want) {
 		t.Fatalf("右键菜单 = %v，期望 %v", got, want)
 	}

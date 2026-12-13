@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Team-Quaver/quaver-astra/internal/backend"
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 
 	"github.com/egoist/mygo/style"
@@ -355,30 +354,9 @@ func (a *App) songContextMenu(m *ui.Menu, s player.Song, loved bool, row int, so
 	m.Item(label).OnClick(func() {
 		a.PL.ToggleLove(s)
 	})
-	// 添加到歌单：列出用户自建歌单。
+	// 添加到歌单：列出用户自建歌单，末尾固定一个「加入至新建歌单」。
 	m.Submenu("添加到歌单", func(m *ui.Menu) {
-		pls := a.PL.Playlists()
-		if len(pls) == 0 {
-			m.Item("没有创建的歌单").Disabled(true)
-		}
-		for _, pl := range pls {
-			pl := pl
-			m.Item(pl.Title).OnClick(func() {
-				go func() {
-					var err error
-					a.withAPILimit(func() {
-						err = a.API.SonglistAddSong(pl.DirID, pl.ID, s.SongID, backend.SonglistWriteType(s.SongType))
-					})
-					a.update(func() {
-						if err != nil {
-							a.pendingToast = "添加失败：" + err.Error()
-						} else {
-							a.pendingToast = "已添加到：" + pl.Title
-						}
-					})
-				}()
-			})
-		}
+		a.addToPlaylistItems(m, s)
 	})
 	// 调用方追加的菜单项（歌单详情页的「从歌单删除」等）。
 	if len(extraMenu) > 0 && extraMenu[0] != nil {

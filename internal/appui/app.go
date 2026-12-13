@@ -335,25 +335,26 @@ type App struct {
 	closeOnce           sync.Once
 
 	// 各页面的数据态（历史上往返保留数据本身）
-	home        homeState
-	cloud       cloudState
-	liked       songListState
-	favLists    favListsState
-	daily       songListState
-	guess       guessState
-	playlist    map[int64]*playlistState
-	playlistRec []int64
-	search      searchState
-	searchHint  searchHintState
-	login       loginState
-	profile     profileState
-	settings    settingsState
-	singers     map[string]*singerState // 歌手页（按 mid 缓存）
-	singerRec   []string
-	albums      map[string]*albumState // 专辑页（按 mid 缓存）
-	albumRec    []string
-	toplists    map[int64]*toplistState // 排行榜页（按 top id 缓存）
-	toplistRec  []int64
+	home              homeState
+	cloud             cloudState
+	liked             songListState
+	favLists          favListsState
+	daily             songListState
+	guess             guessState
+	playlistEditState playlistEditState
+	playlist          map[int64]*playlistState
+	playlistRec       []int64
+	search            searchState
+	searchHint        searchHintState
+	login             loginState
+	profile           profileState
+	settings          settingsState
+	singers           map[string]*singerState // 歌手页（按 mid 缓存）
+	singerRec         []string
+	albums            map[string]*albumState // 专辑页（按 mid 缓存）
+	albumRec          []string
+	toplists          map[int64]*toplistState // 排行榜页（按 top id 缓存）
+	toplistRec        []int64
 
 	// cloudCoverFresh 记下刚导入封面的网盘条目（key → true）。库列表
 	// 重新拉取前，当前播放曲目也要立刻改用新封面。
@@ -985,6 +986,9 @@ func (a *App) mainView(t *ui.Theme) {
 		})
 		a.playerBar(t)
 	})
+	// 歌单新建/删除对话框挂在根上：歌曲右键、歌单卡片右键、正在播放页右键
+	// 都从这里打开，不随路由页销毁。
+	a.playlistDialogs()
 
 	if a.pendingToast != "" {
 		c.Toast(a.pendingToast)
