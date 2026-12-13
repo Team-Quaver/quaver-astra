@@ -22,12 +22,17 @@ func (a *App) update(fn func()) {
 		// 加载的数据不会出现（要等下一次无关的重绘才刷新）。
 		// 把 fn 和这次重建放在同一个 handler 里：fn 若同时写了视图读取的
 		// 信号，二者在 handler 结束时只触发一次重做，而不是重建两遍。
+		// 换曲过渡期间只回填、不重建：数据等过渡收尾的重建一起显示。
 		a.invalidateN.Add(1)
 		if diagEnabled {
 			diagNoteInvalidate()
 		}
 		a.Win.Update(func() {
 			fn()
+			if a.npTransitioning() {
+				a.npDirty.Store(true)
+				return
+			}
 			a.invalidateOnView()
 		})
 		return
@@ -37,6 +42,10 @@ func (a *App) update(fn func()) {
 	a.testMu.Lock()
 	fn()
 	a.testMu.Unlock()
+	if a.npTransitioning() {
+		a.npDirty.Store(true)
+		return
+	}
 	a.invalidate()
 }
 

@@ -132,7 +132,20 @@ func (a *App) songSwapTick(c *ui.Context) bool {
 		finished = true
 	}
 	if finished {
-		a.invalidate()
+		a.finishSongSwap()
 	}
 	return moving
+}
+
+// finishSongSwap 收尾换曲滑动：旧的一层文字要从树上摘掉。摘层的重建不能
+// 落在别的动画中间——封面擦入（640ms）比滑动（240ms）长，滑动结束时擦入
+// 通常还在跑，这时只记一笔，交给擦入收尾的那次重建一起做。否则一段 640ms
+// 的蒙版动画中间会整页重挂一次，滑到最后会明显顿一下。
+func (a *App) finishSongSwap() {
+	if a.npAnimating.Load() || !a.npCoverWipeAt.IsZero() {
+		a.npDirty.Store(true)
+		return
+	}
+	a.npDirty.Store(false)
+	a.invalidate()
 }

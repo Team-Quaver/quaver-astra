@@ -786,6 +786,19 @@ func (a *App) View() {
 		}
 		return 300
 	}, anim)
+	// 停靠队列收起后仍留在树上把退场动画播完（见 mainRow）：动画落定时
+	// 重建一次，把这个已经淡出、滑到右缘外的面板摘掉。第一次运行是在建
+	// 视图时（值本来就落定），跳过，免得开局就多一次重建。
+	queueSettleFirst := true
+	ui.Watch(func() bool { return a.queueFade.Settled() }, func(settled, prev bool) {
+		if queueSettleFirst {
+			queueSettleFirst = false
+			return
+		}
+		if settled && !prev && !a.queueOpen.Peek() {
+			a.invalidate()
+		}
+	})
 	// The theme is applied outside the Dynamic below: the view reads the
 	// theme, so writing it from inside the view it wakes would wake itself.
 	ui.Effect(func() {
@@ -1008,11 +1021,18 @@ func (a *App) mainView(t *ui.Theme) {
 func (a *App) mainRow() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
 		a.topBar()
-		ui.Row().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Stretch)).Children(func() {
+		row := ui.Row().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Stretch))
+		row.Children(func() {
 			a.routeArea()
+			// 占位槽的宽度跟着队列滑入/滑出同步走：内容区像窗口变窄/变宽
+			// 一样平滑收放，而不是面板一出现就瞬间被挤掉 300px。停靠栏
+			// 本身绝对定位在右侧、随同一段动画滑入滑出，不参与排布。
+			ui.Box().Style(s.Width(func() float32 { return queueDockW - a.queueSlide.Get() }))
 			// 正在播放页会把内容区整页盖住，队列这时走页面右栏；
 			// 停靠栏建了也看不见，只会白占一次列表状态。
-			if a.queueOpen.Get() && !a.npOpen.Get() {
+			// 收起时还要多留 340ms 让退场动画播完，等 queueFade 落定
+			// 再把它从树上摘掉。
+			if !a.npOpen.Get() && (a.queueOpen.Get() || a.queueFade.Peek() > 0.001) {
 				a.queuePanel()
 			}
 		})
@@ -1274,12 +1294,11 @@ func (a *App) macTrafficLight(tip, fill, ring, glyph string, fn func()) {
 	})
 }
 
-// panelBg 是侧边面板/队列停靠栏的底色（与窗口底色区分开）。
-func panelBg(t *ui.Theme) s.Color {
-	if t.Dark {
-		return s.Hex("#151a16")
-	}
-	return s.Hex("#e9e3d7")
+// panelBg 是侧边面板/队列停靠栏的底色（与窗口底色区分开）。它取当前
+// 主题变体的 side 色，纯白/纯黑（OLED）变体因此也能同步，而不是停在
+// 暖灰纸面/深墨那两套固定值上。
+func (a *App) panelBg(t *ui.Theme) s.Color {
+	return a.paletteFor(t.Dark).side
 }
 
 // ===== 顶栏 =====
@@ -1505,6 +1524,35 @@ func (a *App) invalidate() {
 	a.invalidateOnView()
 }
 
+// invalidateAsync 是后台数据回填专用的重建入口：封面位图、模糊底、取色、
+// 评论数、探针结果到达时走这里。正在播放页的换曲过渡（文字滑动 + 封面
+// 擦入）期间先压后，等过渡收尾的那次重建一起补上——否则新封面或评论数在
+// 动画中间落地，整页被重挂一次，滑动/蒙版就顿一下。用户操作仍走
+// invalidate，暂停、拖动、切歌都是即时的。
+func (a *App) invalidateAsync() {
+	if a.frame == nil {
+		return
+	}
+	a.invalidateN.Add(1)
+	if diagEnabled {
+		diagNoteInvalidate()
+	}
+	if a.Win != nil {
+		a.Win.Update(a.invalidateAsyncOnView)
+		return
+	}
+	a.invalidateAsyncOnView()
+}
+
+// invalidateAsyncOnView 在视图线程上决定是压后还是立刻重建。
+func (a *App) invalidateAsyncOnView() {
+	if a.npTransitioning() {
+		a.npDirty.Store(true)
+		return
+	}
+	a.invalidateOnView()
+}
+
 // invalidateOnView applies the reasons to hold a rebuild back, then bumps the
 // frame signal. It runs on the view thread, inside a handler, effect or frame,
 // so what it writes flushes once with the state writes around it.
@@ -1515,6 +1563,8 @@ func (a *App) invalidateOnView() {
 	a.dirty.Store(true)
 	// 正在播放页开合/标题滑入期间把重建压后：异步封面/模糊底/取色/评论数
 	// 在运动中间到达时重建整页，会闪一下。动画落定后会补一次重建。
+	// 换曲滑动/封面擦入期间只压后后台数据（见 invalidateAsync），用户操作
+	// 仍然即时——暂停、拖动、切歌不能等蒙版播完。
 	if a.npAnimating.Load() {
 		a.npDirty.Store(true)
 		return
@@ -1617,7 +1667,7 @@ func (a *App) probeCover(url string) {
 		// mygo.Theme.IsDark()——Linux 上后者会被桌面的 portal 覆盖，
 		// 强制浅色时取色映射也会跟着错。
 		a.tint.set(r, a.dark.Load())
-		a.invalidate()
+		a.invalidateAsync()
 	}()
 }
 

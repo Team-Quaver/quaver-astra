@@ -77,6 +77,61 @@ func TestSongSwapSyncDoesNotAnimate(t *testing.T) {
 	}
 }
 
+// TestNowPlayingSongChangeDefersRebuildDuringSlide 守住换曲滑动的平滑：
+// 滑动期间到达的异步数据（新封面、模糊底、取色、评论数）不能立刻整页重建。
+// 回归：这些回调一落地就 invalidate，滑动那 240ms 里整页被重挂，两层文字
+// 正要交叉淡出时被换掉，看起来就是滑动掉帧。
+func TestNowPlayingSongChangeDefersRebuildDuringSlide(t *testing.T) {
+	app, tester := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+	windowMode(app)
+	tester.Advance(300 * time.Millisecond)
+	tester.Frame()
+
+	app.PL.PlayList([]player.Song{
+		{Mid: "m1", Title: "晴天", Artists: "周杰伦", Album: "叶惠美", AlbumPmid: "001Qu4I30VtaFH", Interval: 269},
+		{Mid: "m2", Title: "七里香", Artists: "周杰伦", Album: "七里香", AlbumPmid: "001Qu4I30VtaFH", Interval: 299},
+	}, 1)
+	app.invalidate()
+	tester.Frame()
+	if app.npSwap.at.IsZero() {
+		t.Fatal("换曲没有起滑动")
+	}
+
+	// 滑动途中模拟异步封面/取色回填。
+	before := app.buildSeq
+	app.invalidateAsync()
+	tester.Advance(songSwapDur / 2)
+	if app.buildSeq != before {
+		t.Fatalf("滑动途中异步数据触发了整页重建：build %d→%d", before, app.buildSeq)
+	}
+	if !tester.HasText("晴天") {
+		t.Fatal("滑动中段旧歌名已经被摘掉了")
+	}
+	// update 也走同一条压后路径：异步字段回填只改状态，不重建。
+	app.update(func() {})
+	tester.Advance(16 * time.Millisecond)
+	if app.buildSeq != before {
+		t.Fatalf("滑动途中 update 回填触发了整页重建：build %d→%d", before, app.buildSeq)
+	}
+
+	// 滑动落定、封面擦入还在跑：这次也不该立刻重建，等擦入收尾一起做。
+	tester.Advance(songSwapDur)
+	if app.npCoverWipeDir != 0 && app.buildSeq != before {
+		t.Fatalf("封面擦入途中重建了：build %d→%d", before, app.buildSeq)
+	}
+
+	// 擦入结束后补上重建，旧层从树上摘掉。
+	tester.Advance(npCoverWipeDur)
+	if tester.HasText("晴天") {
+		t.Fatal("动画收尾后旧歌名还挂在树上")
+	}
+	if !tester.HasText("七里香") {
+		t.Fatalf("收尾后应只剩新歌名；当前文本：%v", tester.Texts())
+	}
+}
+
 // TestNowPlayingSongChangeSlidesText 确认换曲滑动真的接在页面元信息上：
 // 换曲瞬间旧的歌名还在（滑出层），动画结束后旧层被摘掉、只剩新歌名。
 func TestNowPlayingSongChangeSlidesText(t *testing.T) {

@@ -189,7 +189,7 @@ func (a *App) npFollowStep() {
 		if a.npRowRect.H > 0 {
 			a.npRowRect.Y = a.npLyricFocusY(a.npListRect) - a.npRowRect.H/2
 		}
-		a.invalidate()
+		a.invalidateAsync()
 		return
 	}
 	if !f.active {

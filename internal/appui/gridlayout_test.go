@@ -162,10 +162,10 @@ func TestPlaylistGridWideWindowFillsRow(t *testing.T) {
 	}
 }
 
-// TestPlaylistGridWidthExcludesQueueDock：队列停靠栏打开时，它作为 mainRow
-// 里占空间的 flex 兄弟把路由区压窄，引擎布局期的 auto-fill 网格跟着收缩，
-// 首行末卡右缘贴住收缩后的内容区右缘，而不是停在停靠栏左边留下空带。
-// 必须走完整 app.View：单独渲染某个页面视图时树上没有停靠栏兄弟，无从避让。
+// TestPlaylistGridWidthExcludesQueueDock：队列停靠栏打开时，mainRow 里
+// 跟着开合动画走宽的占位槽把路由区压窄，引擎布局期的 auto-fill 网格跟着
+// 收缩，首行末卡右缘贴住收缩后的内容区右缘，而不是停在停靠栏左边留下空带。
+// 必须走完整 app.View：单独渲染某个页面视图时树上没有占位槽，无从避让。
 func TestPlaylistGridWidthExcludesQueueDock(t *testing.T) {
 	app := loggedApp(t)
 	app.Router = ui.NewRouter("/favlists")

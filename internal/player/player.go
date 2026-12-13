@@ -584,6 +584,17 @@ func (p *Player) QueueRow(i int) (QueueRowView, bool) {
 	}, true
 }
 
+// QueueSong 返回第 i 首的完整歌曲信息。右键菜单需要歌手/专辑/歌曲 id
+// 这些 QueueRowView 不带的字段；只在菜单打开时取一次，不随虚拟行复制。
+func (p *Player) QueueSong(i int) (Song, bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if i < 0 || i >= len(p.queue) {
+		return Song{}, false
+	}
+	return p.queue[i], true
+}
+
 func (p *Player) Queue() []Song {
 	p.mu.RLock()
 	defer p.mu.RUnlock()

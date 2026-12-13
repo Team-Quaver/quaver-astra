@@ -135,6 +135,22 @@ func (a *App) npLiveK() float32 {
 	return a.npKSig.Get()
 }
 
+// npTransitioning 报告正在播放页是否处在换曲过渡里：文字滑动，或封面擦入
+// 已经起表（新封面的位图已到、蒙版正在走）。后台数据在这个窗口里先压后
+// 重建，等过渡收尾一起补（见 invalidateAsync）。
+//
+// 擦入尚未起表时不算：那时正等新封面位图，压后重建会让位图永远送不进树，
+// 蒙版也就永远不会开始。
+func (a *App) npTransitioning() bool {
+	if a.npAnimating.Load() {
+		return true
+	}
+	if a.npOpen == nil || !a.npOpen.Peek() {
+		return false
+	}
+	return !a.npSwap.at.IsZero() || !a.npCoverWipeAt.IsZero()
+}
+
 // npPageIn 是整页落位进度：打开时在前半段就完成淡入 + 上滑，之后整页
 // 保持静止，只让封面继续飞；收起时页面保持不动到最后一段再一起下滑淡出。
 // 这样中间大部分帧不再整页参与透明度/位移动画，只重绘封面与标题。
@@ -222,6 +238,12 @@ func (a *App) npStep() {
 // 把已经透明的页面从树上摘掉。它晚一帧执行，避免换掉最后一帧。
 func (a *App) npFinish() {
 	a.npRemovePending = false
+	// 换曲过渡还在跑：这笔重建留到过渡收尾（擦入结束/滑动收尾）再做，
+	// 否则它会落在滑动或蒙版中间，把正在动的那一帧换掉。
+	if a.npTransitioning() {
+		a.npDirty.Store(true)
+		return
+	}
 	a.npDirty.Store(false)
 	a.invalidate()
 }
@@ -276,7 +298,10 @@ func (a *App) npTextTick(c *ui.Context) bool {
 	moving := a.npTextRunning(c.Now())
 	if !moving && !a.npStepping {
 		a.npAnimating.Store(false)
-		if a.npDirty.Swap(false) {
+		// 还有换曲滑动/封面擦入在跑：压后的数据要等它们收尾的那次重建，
+		// 不能在这里提前整页重挂（滑动/蒙版中途的重建就是那一下掉帧）。
+		if a.npDirty.Load() && !a.npTransitioning() {
+			a.npDirty.Store(false)
 			a.invalidate()
 		}
 	}
@@ -474,7 +499,7 @@ func (a *App) npBackdrop(t *ui.Theme, nc npPageColors, covers, blurCovers []stri
 	if len(blurCovers) > 0 {
 		coverKey = blurCovers[0]
 	}
-	if blur := a.Covers.GetBestBlur(blurCovers, a.invalidate); blur != nil {
+	if blur := a.Covers.GetBestBlur(blurCovers, a.invalidateAsync); blur != nil {
 		to := nc.blur
 		if a.npBlurKey != coverKey {
 			a.npBlurKey = coverKey
@@ -720,7 +745,7 @@ func (a *App) npCover(nc npPageColors, cur player.Song, hasCur bool, size float3
 	var art *ui.Bitmap
 	if hasCur {
 		urls = a.songCoverURLs(cur, npCoverSizes)
-		art = a.Covers.GetBest(urls, a.invalidate)
+		art = a.Covers.GetBest(urls, a.invalidateAsync)
 	}
 	old, dir := a.npCoverTransition(cur, art, len(urls) > 0)
 	if art == nil && old == nil {
@@ -1106,6 +1131,10 @@ func (a *App) npWipeTick(c *ui.Context) bool {
 	a.npCoverPrev = nil
 	a.npCoverWipeDir = 0
 	a.npCoverWipeAt = time.Time{}
+	// 滑动收尾时压后的那笔重建就是等这一次：擦入结束的重建把它一起做掉。
+	if !a.npAnimating.Load() {
+		a.npDirty.Store(false)
+	}
 	a.invalidate()
 	return false
 }
@@ -1289,7 +1318,7 @@ func (a *App) queuePalette(t *ui.Theme, glass bool) queuePalette {
 	}
 	return queuePalette{
 		title: t.Text, sub: t.TextMuted, hover: t.SurfaceHover,
-		bg: panelBg(t), border: t.Border, tint: a.rowTint(t),
+		bg: a.panelBg(t), border: t.Border, tint: a.rowTint(t),
 		accent: t.Accent, icon: t.Text,
 	}
 }
@@ -1308,10 +1337,15 @@ const queueDockW = 300
 // queuePanel 是内容区右侧的停靠队列栏（正在播放页未打开时的形态）。
 // 开关时从右缘外侧滑入/滑出：它是从内容区边上「抽出来」的一栏，位移要
 // 和正在播放页右栏的队列一致，不能生硬地闪现。
+//
+// 它绝对定位在 mainRow 右侧，不参与排布；mainRow 另有一个宽度与它的
+// queueSlide 严格互补的占位槽，内容区因此像窗口缩窄一样平滑让出/收回
+// 300px，面板左缘始终贴着内容区右缘滑入滑出。
 func (a *App) queuePanel() {
 	c := ui.Current()
 	s := a.queuePalette(c.Theme(), false)
-	panel := ui.Column().Key("queue-dock").Style(style.Width(queueDockW), style.Background(s.bg), style.BorderColor(s.border), style.BorderWidth(1, 0, 0, 1),
+	panel := ui.Column().Key("queue-dock").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Right(0), style.Width(queueDockW), style.ZIndex(1),
+		style.Background(s.bg), style.BorderColor(s.border), style.BorderWidth(1, 0, 0, 1),
 		ui.LivePose(ui.AnimatedPose{X: a.queueSlide}), ui.LiveOpacity(a.queueFade),
 		ui.Animate(&ui.Transition{Colors: true, Opacity: true, Position: true, Size: true, Shadow: true, Pose: true, Animation: ui.Animation{Duration: 340 * time.Millisecond, Ease: easePanel}}))
 	panel.Children(func() {
@@ -1447,5 +1481,23 @@ func (a *App) queueRow(s queuePalette, r player.QueueRowView, i int, curMid stri
 	row.OnClick(func() {
 		a.PL.Jump(i)
 	})
+	row.ContextMenu(func(m *ui.Menu) {
+		a.queueRowMenu(m, i)
+	})
 	a.keepPress(row)
+}
+
+// queueRowMenu 是播放队列行的右键菜单：内容与播放条歌曲信息区一致
+// （跳转歌手/专辑/同名搜索、打开评论、添加到歌单），末尾多一项把这首
+// 从队列里删掉。停靠栏与正在播放页右栏共用 queueRow，两处都有。
+func (a *App) queueRowMenu(m *ui.Menu, i int) {
+	song, ok := a.PL.QueueSong(i)
+	if !ok {
+		return
+	}
+	a.trackMenuItems(m, song)
+	m.Separator()
+	m.Item("从播放队列删除").OnClick(func() {
+		a.PL.RemoveAt(i)
+	})
 }

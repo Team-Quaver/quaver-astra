@@ -3,6 +3,7 @@ package appui
 import (
 	"fmt"
 	"image/color"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -283,5 +284,160 @@ func TestLongQueueOpensVirtualized(t *testing.T) {
 	}
 	if n := len(tester.Texts()); n > 200 {
 		t.Fatalf("长队列打开了 %d 段文本，说明整队行都被建了出来，应只建可见行", n)
+	}
+}
+
+// queueMenuLabels 是与播放条歌曲信息区一致的菜单，末尾加一项从队列删除。
+var queueMenuLabels = []string{
+	"跳转歌手", "跳转专辑", "同名搜索", "-",
+	"打开评论", "添加到歌单", "-", "从播放队列删除",
+}
+
+// TestQueueDockContentReflowsWithAnimation：打开/收起停靠队列时，主内容区
+// 的可用宽度要跟着 340ms 的动画平滑收放（像把窗口慢慢缩窄），而不是面板
+// 一出现就瞬间被挤掉 300px。用歌单页头行右端的「刷新」按钮量内容区右缘。
+func TestQueueDockContentReflowsWithAnimation(t *testing.T) {
+	app := loggedApp(t)
+	app.Router = ui.NewRouter("/favlists")
+	app.favLists = favListsState{loaded: true}
+	tester := ui.NewTester(app.View, testWinW, 900)
+	tester.Frame()
+
+	right := func() float32 {
+		t.Helper()
+		r := mustFind(t, tester, "刷新")
+		return r.X + r.W
+	}
+
+	full := right()
+	app.queueOpen.Set(true)
+	tester.Frame()
+	tester.Advance(170 * time.Millisecond)
+	tester.Frame()
+	mid := right()
+	if mid >= full-1 {
+		t.Fatalf("打开队列 170ms 后内容区右缘仍为 %.1f（全宽 %.1f）：内容区没有跟着动画收窄", mid, full)
+	}
+
+	tester.Advance(300 * time.Millisecond)
+	tester.Frame()
+	end := right()
+	if got := full - end; got < queueDockW-1 || got > queueDockW+1 {
+		t.Fatalf("队列展开后内容区应让出 %vpx，实测 %.1f（右缘 %.1f→%.1f）", queueDockW, got, full, end)
+	}
+	if mid <= end {
+		t.Fatalf("动画中段右缘 %.1f 已不大于落定的 %.1f：退化成瞬间收窄", mid, end)
+	}
+
+	// 收起时同样要平滑收回。
+	app.queueOpen.Set(false)
+	tester.Frame()
+	tester.Advance(170 * time.Millisecond)
+	tester.Frame()
+	closing := right()
+	if closing <= end+1 {
+		t.Fatalf("收起 170ms 后内容区右缘仍为 %.1f（展开时 %.1f）：没有跟着退场动画变宽", closing, end)
+	}
+	tester.Advance(300 * time.Millisecond)
+	tester.Frame()
+	if got := right(); got < full-1 || got > full+1 {
+		t.Fatalf("队列收起后内容区应恢复全宽 %.1f，实测右缘 %.1f", full, got)
+	}
+}
+
+// TestNowPlayingQueueRowContextMenu：正在播放页右栏的队列行有右键菜单，
+// 内容与播放条歌曲信息区一致，最后一项把这首从播放队列删掉。
+func TestNowPlayingQueueRowContextMenu(t *testing.T) {
+	app, tester := queueNPApp(t)
+
+	if err := tester.RightClick("七里香"); err != nil {
+		t.Fatalf("右键队列行失败：%v", err)
+	}
+	if got := tester.Menu(); !slices.Equal(got, queueMenuLabels) {
+		t.Fatalf("队列行右键菜单 = %v，期望 %v", got, queueMenuLabels)
+	}
+	if err := tester.ChooseMenuItem("从播放队列删除"); err != nil {
+		t.Fatalf("选择「从播放队列删除」失败：%v", err)
+	}
+	tester.Frame()
+	for _, s := range app.PL.Queue() {
+		if s.Mid == "m2" {
+			t.Fatalf("从播放队列删除后 m2 仍在队列：%v", app.PL.Queue())
+		}
+	}
+	if app.PL.QueueLen() != 2 {
+		t.Fatalf("删除后队列应为 2 首，实测 %d", app.PL.QueueLen())
+	}
+}
+
+// TestQueueDockRowContextMenu：主界面右侧停靠队列的行走同一套右键菜单，
+// 不是只有正在播放页才有。
+func TestQueueDockRowContextMenu(t *testing.T) {
+	app, tester := npTestApp(t, color.RGBA{R: 255, A: 255})
+	app.PL.EnqueueMany([]player.Song{
+		{Mid: "m2", Title: "七里香", Artists: "周杰伦", Interval: 269},
+	})
+	app.npOpen.Set(false)
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+
+	app.queueOpen.Set(true)
+	tester.Frame()
+	tester.Advance(400 * time.Millisecond)
+	tester.Frame()
+
+	if err := tester.RightClick("七里香"); err != nil {
+		t.Fatalf("右键停靠队列行失败：%v", err)
+	}
+	if got := tester.Menu(); !slices.Equal(got, queueMenuLabels) {
+		t.Fatalf("停靠队列行右键菜单 = %v，期望 %v", got, queueMenuLabels)
+	}
+	if err := tester.ChooseMenuItem("从播放队列删除"); err != nil {
+		t.Fatalf("选择「从播放队列删除」失败：%v", err)
+	}
+	tester.Frame()
+	for _, s := range app.PL.Queue() {
+		if s.Mid == "m2" {
+			t.Fatalf("从播放队列删除后 m2 仍在队列：%v", app.PL.Queue())
+		}
+	}
+}
+
+// TestQueueDockSlidesOutOnClose：收起停靠队列时不能瞬间从树上消失，
+// 先滑向右缘、淡出，退场落定后再移除。
+func TestQueueDockSlidesOutOnClose(t *testing.T) {
+	app, tester := npTestApp(t, color.RGBA{R: 255, A: 255})
+	app.PL.EnqueueMany([]player.Song{
+		{Mid: "m2", Title: "七里香", Artists: "周杰伦", Interval: 269},
+	})
+	app.npOpen.Set(false)
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+
+	app.queueOpen.Set(true)
+	tester.Frame()
+	tester.Advance(400 * time.Millisecond)
+	tester.Frame()
+	open, ok := tester.Find("播放列表 · 2 首")
+	if !ok {
+		t.Fatalf("停靠队列没有打开；当前帧文本：%v", tester.Texts())
+	}
+
+	app.queueOpen.Set(false)
+	tester.Frame()
+	tester.Advance(100 * time.Millisecond)
+	tester.Frame()
+	mid, ok := tester.Find("播放列表 · 2 首")
+	if !ok {
+		t.Fatal("收起停靠队列时面板立刻从树上消失，退场动画没有机会播放")
+	}
+	if mid.X <= open.X {
+		t.Errorf("退场中标题 X=%v，不应小于/等于展开时的 %v——没有向右滑出", mid.X, open.X)
+	}
+
+	tester.Advance(400 * time.Millisecond)
+	tester.Frame()
+	if tester.HasText("播放列表 · 2 首") {
+		t.Error("退场动画落定后停靠队列应已从树上移除")
 	}
 }

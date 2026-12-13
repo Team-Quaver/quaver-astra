@@ -160,7 +160,7 @@ func (a *App) barTrack(t *ui.Theme, cur player.Song, hasCur bool) []ui.Element {
 		info.Children(func() {
 			var art *ui.Bitmap
 			if hasCur {
-				art = a.Covers.Get(a.songCoverURL(cur, 300), a.invalidate)
+				art = a.Covers.Get(a.songCoverURL(cur, 300), a.invalidateAsync)
 			}
 
 			title := "Quaver Astra"
@@ -499,6 +499,12 @@ func (a *App) barLovePose() style.Transform {
 // 跳转前走 npJump，正在播放页开着时先收起，否则换了路由仍被整页浮层盖住。
 // 多歌手时「跳转歌手」收进子菜单，避免菜单被三四个歌手名撑长。
 func (a *App) barTrackMenu(m *ui.Menu, cur player.Song) {
+	a.trackMenuItems(m, cur)
+}
+
+// trackMenuItems 填充「播放条歌曲信息区」那一套菜单项。播放队列的行
+// 右键也用它，两处能力不会各自漂移：队列只是多一项「从播放队列删除」。
+func (a *App) trackMenuItems(m *ui.Menu, cur player.Song) {
 	singers := singersWithMid(cur)
 	switch len(singers) {
 	case 0:
@@ -898,7 +904,7 @@ func (a *App) qualityPill(t *ui.Theme) ui.Element {
 	// 提前按当前曲目取一次可播档位；点开菜单时通常已经就位，未就位则先退回
 	// 完整档位表，探测回来后再重绘。
 	if cur, ok := a.PL.Current(); ok {
-		a.qualTiers.lookup(cur.Mid, a.loadSongTiers, a.invalidate)
+		a.qualTiers.lookup(cur.Mid, a.loadSongTiers, a.invalidateAsync)
 	}
 	pill.OnClick(func() {
 		a.qualityOpen.Set(!a.qualityOpen.Get())
@@ -928,7 +934,7 @@ func (a *App) qualityMenu(anchor ui.Element, fg style.Color, activeBg, hoverBg s
 		panel.Children(func() {
 			var available []string
 			if cur, ok := a.PL.Current(); ok {
-				available = a.qualTiers.lookup(cur.Mid, a.loadSongTiers, a.invalidate)
+				available = a.qualTiers.lookup(cur.Mid, a.loadSongTiers, a.invalidateAsync)
 			}
 			cur := playingQualityTier(a.PL.Quality(), a.PL.Stream())
 			if available != nil && cur != "" && cur != "auto" && !tierAllowed(available, cur) {
