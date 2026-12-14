@@ -1332,7 +1332,7 @@ func (a *App) deleteFromPlaylist(st *playlistState, idx int, s player.Song) {
 	go func() {
 		var err error
 		a.withAPILimit(func() {
-			err = a.API.SonglistDelSong(st.info.DirID, st.info.ID, s.SongID, backend.SonglistWriteType(s.SongType))
+			err = a.API.SonglistDelSong(st.info.DirID, st.info.ID, s.SongID, s.SongType)
 		})
 		a.update(func() {
 			if err != nil {

@@ -202,6 +202,6 @@ func (a apiAdapter) GuessSongs(rounds int) ([]player.Song, error) {
 	return toPlayerSongs(res.Songs), nil
 }
 
-func (a apiAdapter) LikeSong(songID, writeType int64, like bool) error {
-	return a.c.SongLike(songID, writeType, like)
+func (a apiAdapter) LikeSong(songID, songType int64, like bool) error {
+	return a.c.SongLike(songID, songType, like)
 }

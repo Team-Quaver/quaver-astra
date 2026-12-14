@@ -53,7 +53,7 @@ func (a *App) addToPlaylistItems(m *ui.Menu, song player.Song) {
 			go func() {
 				var err error
 				a.withAPILimit(func() {
-					err = a.API.SonglistAddSong(pl.DirID, pl.ID, song.SongID, backend.SonglistWriteType(song.SongType))
+					err = a.API.SonglistAddSong(pl.DirID, pl.ID, song.SongID, song.SongType)
 				})
 				a.update(func() {
 					if err != nil {
@@ -127,7 +127,7 @@ func (a *App) submitNewPlaylist() {
 		if hasSong && created.DirID != 0 && song.SongID != 0 {
 			var addErr error
 			a.withAPILimit(func() {
-				addErr = a.API.SonglistAddSong(created.DirID, created.ID, song.SongID, backend.SonglistWriteType(song.SongType))
+				addErr = a.API.SonglistAddSong(created.DirID, created.ID, song.SongID, song.SongType)
 			})
 			a.update(func() {
 				if addErr != nil {

@@ -814,3 +814,37 @@ func TestSetEngineSwitchesBackend(t *testing.T) {
 		t.Fatalf("新引擎音量 = %v，期望继承 0.8", newEng.vol)
 	}
 }
+
+// likeCaptureBackend 记录 ToggleLove 下发的 song_type。
+type likeCaptureBackend struct {
+	stubBackend
+	calls chan likeCall
+}
+
+type likeCall struct {
+	songID, songType int64
+	like             bool
+}
+
+func (b *likeCaptureBackend) LikeSong(songID, songType int64, like bool) error {
+	b.calls <- likeCall{songID: songID, songType: songType, like: like}
+	return nil
+}
+
+// TestToggleLoveSendsReadSongType 锁住收藏写接口的 song_type 契约：发读侧
+// Song.type 原值，写侧映射由 Typhoeus-go 的 SDK 统一完成。客户端再 -1 会让
+// 特殊类型（2/5/111…）静默失败。
+func TestToggleLoveSendsReadSongType(t *testing.T) {
+	be := &likeCaptureBackend{calls: make(chan likeCall, 1)}
+	p := New(be, &fakeEngine{}, fakePrefs{})
+	p.ToggleLove(Song{Mid: "m", SongID: 100, SongType: 113})
+
+	select {
+	case got := <-be.calls:
+		if got.songID != 100 || got.songType != 113 || !got.like {
+			t.Fatalf("LikeSong call = %+v，song_type 必须是读侧原值 113", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ToggleLove 没有调用 LikeSong")
+	}
+}

@@ -342,19 +342,6 @@ func TestWeiyunAuthPending(t *testing.T) {
 	}
 }
 
-// TestSonglistWriteTypeMapping 锁住读侧 song_type → 写侧 songType 的映射，
-// 特殊类型必须原样透传，不能简单 -1（上游会静默空操作）。
-func TestSonglistWriteTypeMapping(t *testing.T) {
-	cases := []struct{ read, write int64 }{
-		{0, 0}, {1, 0}, {2, 1}, {5, 5}, {111, 111}, {112, 112}, {113, 113}, {-1, 1},
-	}
-	for _, c := range cases {
-		if got := SonglistWriteType(c.read); got != c.write {
-			t.Errorf("SonglistWriteType(%d) = %d, want %d", c.read, got, c.write)
-		}
-	}
-}
-
 // TestSonglistReorderRequest 锁住重排接口契约：POST /songlist/{dirid}/order，
 // body 带 tid 与全量 songs（song_type 原样上行，写侧映射交给后端）。
 func TestSonglistReorderRequest(t *testing.T) {
@@ -401,6 +388,80 @@ func TestSonglistReorderBackendRejects(t *testing.T) {
 
 	if err := NewClient(srv.URL).SonglistReorder(9, 77, []SonglistReorderSong{{SongID: 1}}); err == nil {
 		t.Fatal("want error when backend returns ok=false")
+	}
+}
+
+// TestSonglistAddDelSongsSendReadType 锁住增删歌曲的 song_type 契约：
+// 请求体必须带读侧 Song.type 原值，写侧枚举转换由 Typhoeus-go 的 SDK 统一完成。
+// 在客户端再做一次映射（读侧 -1）会让特殊类型静默失败。
+func TestSonglistAddDelSongsSendReadType(t *testing.T) {
+	type body struct {
+		SongID   int64 `json:"song_id"`
+		SongType int64 `json:"song_type"`
+		Tid      int64 `json:"tid"`
+	}
+	var method, path string
+	var got body
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method, path = r.Method, r.URL.Path
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"ok":true}}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL)
+	if err := c.SonglistAddSong(77, 88, 100, 113); err != nil {
+		t.Fatal(err)
+	}
+	if method != http.MethodPost || path != "/songlist/77/songs" {
+		t.Fatalf("add request = %s %s", method, path)
+	}
+	if got.SongID != 100 || got.SongType != 113 || got.Tid != 88 {
+		t.Fatalf("add body = %+v，song_type 必须原样上行", got)
+	}
+
+	got = body{}
+	if err := c.SonglistDelSong(77, 88, 100, 5); err != nil {
+		t.Fatal(err)
+	}
+	if method != http.MethodDelete || path != "/songlist/77/songs" {
+		t.Fatalf("del request = %s %s", method, path)
+	}
+	if got.SongID != 100 || got.SongType != 5 || got.Tid != 88 {
+		t.Fatalf("del body = %+v，song_type 必须原样上行", got)
+	}
+}
+
+// TestSongLikeSendsReadType 锁住收藏接口的 song_type 契约：同样发读侧原值，
+// 不再由客户端做 -1。
+func TestSongLikeSendsReadType(t *testing.T) {
+	var path string
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"ok":true}}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL)
+	if err := c.SongLike(100, 113, true); err != nil {
+		t.Fatal(err)
+	}
+	if path != "/song/like" || got["song_id"] != float64(100) || got["song_type"] != float64(113) {
+		t.Fatalf("like request = %s %+v", path, got)
+	}
+
+	got = nil
+	if err := c.SongLike(100, 2, false); err != nil {
+		t.Fatal(err)
+	}
+	if path != "/song/unlike" || got["song_type"] != float64(2) {
+		t.Fatalf("unlike request = %s %+v", path, got)
 	}
 }
 

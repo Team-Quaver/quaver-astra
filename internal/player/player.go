@@ -178,7 +178,7 @@ type Backend interface {
 	ReportListenTime(report ListenReport) (ListenReportResult, error)
 	FetchLyric(mid string, trans, roma bool) (lrc, translation, romanization string, err error)
 	GuessSongs(rounds int) ([]Song, error)
-	LikeSong(songID int64, writeType int64, like bool) error
+	LikeSong(songID int64, songType int64, like bool) error
 }
 
 // ListenReport 一段归属明确的真实听歌时间。整曲累计、切歌时一次交给后端。
@@ -2566,12 +2566,9 @@ func (p *Player) ToggleLove(song Song) {
 	}
 	p.mu.Unlock()
 	p.notifyChange()
-	writeType := song.SongType - 1
-	if writeType < 0 {
-		writeType = 0
-	}
+	// 写接口收读侧 Song.type 原值；写侧枚举转换由 Typhoeus-go 的 SDK 统一完成。
 	go func() {
-		if err := p.api.LikeSong(song.SongID, writeType, !was); err != nil {
+		if err := p.api.LikeSong(song.SongID, song.SongType, !was); err != nil {
 			p.mu.Lock()
 			if was {
 				p.loved[song.Mid] = struct{}{}

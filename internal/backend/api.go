@@ -1139,14 +1139,16 @@ func (c *Client) SonglistDelete(dirid int64) error {
 	return nil
 }
 
-// SonglistAddSong 加歌到自建歌单。songType 是写侧枚举（读侧 type - 1）。
+// SonglistAddSong 加歌到自建歌单。songType 是读侧 Song.type 原值；
+// 写侧枚举转换由 Typhoeus-go 的 SDK 统一完成，调用方不做偏移。
 func (c *Client) SonglistAddSong(dirid, tid, songID, songType int64) error {
 	body := map[string]any{"song_id": songID, "song_type": songType, "tid": tid}
 	_, err := c.postJSON("/songlist/"+strconv.FormatInt(dirid, 10)+"/songs", body)
 	return err
 }
 
-// SonglistDelSong 从自建歌单移除歌曲。songType 是写侧枚举（读侧 type - 1）。
+// SonglistDelSong 从自建歌单移除歌曲。songType 是读侧 Song.type 原值；
+// 写侧枚举转换由 Typhoeus-go 的 SDK 统一完成，调用方不做偏移。
 func (c *Client) SonglistDelSong(dirid, tid, songID, songType int64) error {
 	b, err := json.Marshal(map[string]any{"song_id": songID, "song_type": songType, "tid": tid})
 	if err != nil {
@@ -1157,24 +1159,10 @@ func (c *Client) SonglistDelSong(dirid, tid, songID, songType int64) error {
 }
 
 // SonglistReorderSong 是重排请求中的一首歌。SongType 用读侧 Song.SongType 原值；
-// 写侧映射由 SonglistWriteType 统一完成。
+// 写侧映射由 Typhoeus-go 的 SDK（modules.ToSonglistWriteType）统一完成。
 type SonglistReorderSong struct {
 	SongID   int64 `json:"song_id"`
 	SongType int64 `json:"song_type"`
-}
-
-// SonglistWriteType 把读侧 Song.type 映射成歌单写接口的 songType。
-// 依据上游 QQ 音乐客户端的两阶段映射：0/1 → 0；5/111/112/113 原样透传；
-// 其余 → 1。不能用简单的 -1：特殊类型按偏移发出去时上游会静默空操作。
-func SonglistWriteType(songType int64) int64 {
-	switch songType {
-	case 0, 1:
-		return 0
-	case 5, 111, 112, 113:
-		return songType
-	default:
-		return 1
-	}
 }
 
 // SonglistReorder 按给定顺序全量重排歌单（我喜欢 dirid=201，自建歌单传自己的 dirid）。
@@ -1206,9 +1194,10 @@ func (c *Client) SonglistFavCheck() ([]int64, error) {
 	return out.IDs, err
 }
 
-// SongLike 收藏/取消收藏。songType 是读侧枚举，写侧要减一（这里由调用方换算）。
-func (c *Client) SongLike(songID int64, writeType int64, like bool) error {
-	body := map[string]any{"song_id": songID, "song_type": writeType}
+// SongLike 收藏/取消收藏。songType 是读侧 Song.type 原值；
+// 写侧枚举转换由 Typhoeus-go 的 SDK 统一完成，调用方不做偏移。
+func (c *Client) SongLike(songID int64, songType int64, like bool) error {
+	body := map[string]any{"song_id": songID, "song_type": songType}
 	path := "/song/unlike"
 	if like {
 		path = "/song/like"
