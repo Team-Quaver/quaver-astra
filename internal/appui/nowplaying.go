@@ -341,7 +341,12 @@ func (a *App) nowPlaying(t *ui.Theme) {
 	np := ui.Box().Key("nowplaying").Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Background(nc.base),
 		ui.LiveOpacity(a.npPageFade), ui.LivePose(a.npPagePose)).
 		// 退场期间页面还在树上，但不能再吃掉下面页面的点击。
-		IgnoreInput(!a.npOpen.Peek())
+		IgnoreInput(!a.npOpen.Peek()).
+		// 展开时整页吃掉落在空白处（封套、内边距、歌词留白）的按压。
+		// MyGo 的命中测试只回报会响应指针的节点；根节点不带处理器时，
+		// 空白处的点击会一路落到被盖住的路由页，双击就成了「播下一层的
+		// 歌 / 打开下一层的歌单」。子控件有各自的处理器，仍先于这里命中。
+		OnPress(func(bool) {})
 	np.Children(func() {
 		a.npBackdrop(t, nc, coverURLs, blurURLs)
 
