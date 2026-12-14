@@ -43,10 +43,18 @@ func installCrashLog() string {
 		_ = f.Close()
 		return ""
 	}
-	if err := syscall.Dup2(int(f.Fd()), 2); err != nil {
-		_ = f.Close()
-		_ = syscall.Close(termFd)
-		return ""
+	// 用 dup3 而不是 dup2：arm64/loong64/riscv64 的内核没有 dup2 系统调用，
+	// Go 的 syscall 包在这些架构上也不导出 Dup2，CI 交叉编译 linux/arm64、
+	// loong64 会直接报 undefined: syscall.Dup2。flags=0 时两者等价，唯一
+	// 区别是 dup3 在 oldfd == newfd 时返回 EINVAL，所以先挡掉日志文件刚好
+	// 落在 fd 2 上的退化情况（启动时 stderr 已关闭）。
+	logFd := int(f.Fd())
+	if logFd != 2 {
+		if err := syscall.Dup3(logFd, 2, 0); err != nil {
+			_ = f.Close()
+			_ = syscall.Close(termFd)
+			return ""
+		}
 	}
 	term := os.NewFile(uintptr(termFd), "stderr")
 
@@ -54,18 +62,21 @@ func installCrashLog() string {
 	fmt.Fprintf(os.Stderr, "quaver-astra: 日志写入 %s\n", path)
 
 	// 终端镜像：尽力而为。崩溃时这个 goroutine 可能来不及跑，但文件是
-	// 同步写的，不会被它拖累。
-	go func() {
-		var off int64
-		buf := make([]byte, 32*1024)
-		for {
-			n, _ := f.ReadAt(buf, off)
-			if n > 0 {
-				off += int64(n)
-				_, _ = term.Write(buf[:n])
+	// 同步写的，不会被它拖累。fd 2 本来就是日志文件时没有终端可镜像，
+	// 继续读回自己只会把日志写花。
+	if logFd != 2 {
+		go func() {
+			var off int64
+			buf := make([]byte, 32*1024)
+			for {
+				n, _ := f.ReadAt(buf, off)
+				if n > 0 {
+					off += int64(n)
+					_, _ = term.Write(buf[:n])
+				}
+				time.Sleep(80 * time.Millisecond)
 			}
-			time.Sleep(80 * time.Millisecond)
-		}
-	}()
+		}()
+	}
 	return path
 }
