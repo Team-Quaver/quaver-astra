@@ -188,6 +188,13 @@ type Backend interface {
 	LikeSong(songID int64, songType int64, like bool) error
 }
 
+// ReportListenTimeKey 是「上报每日听歌音响力」开关的配置键。默认开启，
+// 设置页与播放器必须共用同一份默认值，否则界面显示开着却不累计。
+const ReportListenTimeKey = "Playing.ReportListenTime"
+
+// ReportListenTimeDefault 与主项目（config.ts / verify-config）保持一致：默认开。
+const ReportListenTimeDefault = true
+
 // ListenReport 一段归属明确的真实听歌时间。整曲累计、切歌时一次交给后端。
 type ListenReport struct {
 	StreamToken string
@@ -678,7 +685,7 @@ func (p *Player) listenSwitchLocked(song Song, info *StreamInfo) {
 
 // listenEnabled 是音响力开关的唯一读取入口；nil 配置只在测试直构 App 时出现。
 func (p *Player) listenEnabled() bool {
-	return p.conf != nil && p.conf.Bool("Playing.ReportListenTime", true)
+	return p.conf != nil && p.conf.Bool(ReportListenTimeKey, ReportListenTimeDefault)
 }
 
 // listenTargetReadyLocked 表示当前有可归属的上报目标。加载间隙与恢复会话

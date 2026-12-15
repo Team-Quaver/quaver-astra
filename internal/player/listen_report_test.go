@@ -162,6 +162,24 @@ func TestListenReportQualitySwitchKeepsRecord(t *testing.T) {
 	}
 }
 
+// TestListenReportDefaultEnabled 未写过配置时音响力上报必须默认开启；
+// 用户显式关掉才停止，显式打开后恢复。
+func TestListenReportDefaultEnabled(t *testing.T) {
+	prefs := newMapPrefs()
+	p := New(&liveBackend{}, &fakeEngine{}, prefs)
+	if !p.listenEnabled() {
+		t.Fatal("缺省配置下音响力上报应默认开启")
+	}
+	prefs.Set(ReportListenTimeKey, false)
+	if p.listenEnabled() {
+		t.Fatal("显式关闭后不应继续上报")
+	}
+	prefs.Set(ReportListenTimeKey, true)
+	if !p.listenEnabled() {
+		t.Fatal("重新打开后应恢复上报")
+	}
+}
+
 // TestListenReportDisabledDropsQueue 关闭开关立即清空累计与待发队列，
 // 已累计的时间不补发，符合主项目的隐私语义。
 func TestListenReportDisabledDropsQueue(t *testing.T) {

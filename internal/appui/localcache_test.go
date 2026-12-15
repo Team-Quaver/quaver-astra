@@ -33,6 +33,10 @@ func TestSettingsMiscSection(t *testing.T) {
 			t.Fatalf("播放设置缺少 %q；文本：%v", label, tester.Texts())
 		}
 	}
+	// 没有写过配置时开关本身应显示为开。
+	if sig := app.settings.switches["上报每日听歌音响力"]; sig == nil || !sig.Get() {
+		t.Fatal("上报每日听歌音响力默认应显示为开启")
+	}
 }
 
 // TestLocalCacheSeedRespectsToggle 锁住「关掉缓存后不能再落盘」：

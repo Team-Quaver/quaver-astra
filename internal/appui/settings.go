@@ -522,8 +522,8 @@ func (a *App) settingsPlayback(t *ui.Theme) {
 		// 杂项：上报听歌时长与本地缓存，和音质/回退策略分开。
 		ui.Text("杂项").Style(s.FontSize(fz(14)), s.FontWeight(700))
 		a.prefRow("上报每日听歌音响力", func() bool {
-			return a.Conf.Bool("Playing.ReportListenTime", true)
-		}, func(v bool) { a.Conf.Set("Playing.ReportListenTime", v) })
+			return a.Conf.Bool(player.ReportListenTimeKey, player.ReportListenTimeDefault)
+		}, func(v bool) { a.Conf.Set(player.ReportListenTimeKey, v) })
 		// 本地音乐缓存：播放过的整曲加密落盘（平台缓存目录下的 music/，
 		// 位置可自定义），弱网重播免回源。密钥拆成磁盘半种 + 前端半种，
 		// 只拿磁盘解不开。
