@@ -957,6 +957,15 @@ func (a *App) lyricColumn(t *ui.Theme, nc npPageColors) {
 		}
 	}
 
+	// 间奏点行的展开/收回收成动画：正常进入时从当前帧起把后续歌词平滑推下去，
+	// 再淡入圆点；离开窗口就清掉状态，下一次进入重新计时。
+	showDots := state == "ok" && len(lines) > 0 && hasInterlude && interludeDotsShow(interlude)
+	if showDots {
+		a.ensureInterludeShift(interlude, clock)
+	} else {
+		a.interludeShift = interludeShiftState{}
+	}
+
 	ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Gap(8)).Children(func() {
 		switch state {
 		case "loading":
@@ -978,7 +987,6 @@ func (a *App) lyricColumn(t *ui.Theme, nc npPageColors) {
 			// 首尾 padding 负责留白；不再叠加 Absolute 渐变——渐变只要横跨
 			// 内容层就会在右侧模糊底上切出硬边（用户反馈过这条异常分界）。
 			// 列表自身负责裁切滚动内容，背景保持原本连续的模糊渐变。
-			showDots := hasInterlude && interludeDotsShow(interlude)
 			a.lyricList(len(lines), cur, func(i int) {
 				// 前奏间奏点排在第一句之前；句间间奏点紧跟锚定的上一句，
 				// 后续行据此下移，和 AMLL 把间奏点算进流式排版一致。
@@ -1115,6 +1123,9 @@ func (a *App) paintTick() {
 		moving = true
 	}
 	if a.splashFadeTick(c) {
+		moving = true
+	}
+	if a.interludeShiftTick(c) {
 		moving = true
 	}
 	if !a.enterUntil.IsZero() {

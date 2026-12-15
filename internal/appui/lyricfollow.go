@@ -232,6 +232,7 @@ func (a *App) resetLyricFollowOnSongChange(key string) {
 	a.npPauseWake = time.Time{}
 	a.lastLyricLine = -2
 	a.lastInterludeOK, a.lastInterludeAnchor = false, 0
+	a.interludeShift = interludeShiftState{}
 	a.npShown = 0
 	// 换一个全新的 ScrollState 而不是对旧的 ScrollTo(0)：旧状态要等下一次
 	// 布局才落位，期间只要跟随动画或用户滚动把它写成非零，旧偏移就会被误判

@@ -93,6 +93,9 @@ type App struct {
 	lastLyricLine       int
 	lastInterludeOK     bool
 	lastInterludeAnchor int
+	// interludeShift 记着当前间奏点行的「下移一行」动画从哪一刻开始，
+	// 由 ensureInterludeShift/interludeShiftFactor 推进（见 lyricinterlude.go）。
+	interludeShift interludeShiftState
 
 	// dark 是本帧的明暗外观（buildTheme 每帧刷新）。取色 goroutine 要读它，
 	// 所以走原子量而不是裸 bool。

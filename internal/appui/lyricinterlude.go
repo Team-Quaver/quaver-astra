@@ -20,12 +20,20 @@ import (
 // 推出，暂停/继续天然冻结与恢复；绘制期每帧重算，只重绘不重建整页。
 
 const (
-	interludeDot3TrailingMs      = 750.0
-	interludeExitPhase1Ms        = 750.0
-	interludeExitPhase2Ms        = 250.0
-	interludeExitTotalMs         = interludeExitPhase1Ms + interludeExitPhase2Ms
-	interludeExitFadeMs          = 250.0
-	interludeEnterHoldMs         = 500.0
+	interludeDot3TrailingMs = 750.0
+	interludeExitPhase1Ms   = 750.0
+	interludeExitPhase2Ms   = 250.0
+	interludeExitTotalMs    = interludeExitPhase1Ms + interludeExitPhase2Ms
+	interludeExitFadeMs     = 250.0
+	interludeEnterHoldMs    = 500.0
+	// interludeShiftInMs 是「歌词下移一行」的展开时长：先让行高从 0 长到
+	// 满高（把后续歌词平滑推下去），等它落定后圆点才开始淡入，避免突然
+	// 多出一整行、或者圆点跟着行高一起从上方滑下来。
+	interludeShiftInMs = 300.0
+	// interludeShiftOutMs 与退场淡出对齐：圆点淡出的同时把预留的行高收回去，
+	// 下一句开始时行已被摘掉，歌词不会在那一刻硬生生往上跳一行。
+	interludeShiftOutMs          = interludeExitFadeMs
+	interludeShiftEntryWindow    = 0.5 // 秒：首次建行距间奏起点不超过它才播入场移位（区分正常进入与跳转）
 	interludeEnterFadeMs         = 180.0
 	interludeDotEnterFadeMs      = 750.0
 	interludeDotEnterStaggerMs   = 80.0
@@ -75,7 +83,9 @@ func planInterludeDots(gapMs float64, anchor int) (interludeDotsPlan, bool) {
 	}
 	delay := interludeEnterHoldMs
 	if anchor == -1 {
-		delay = 0
+		// 前奏没有上一行要等，但同样要先完成行高展开、把首句推下去，
+		// 再淡入圆点：否则圆点会跟着正在变高的行一起从上往下滑。
+		delay = interludeShiftInMs
 	}
 	bodyMs := gapMs - delay - interludeExitTotalMs
 	if bodyMs < interludeDotEnterTotalMs {
@@ -248,14 +258,92 @@ func interludeDotsShow(il player.LyricInterlude) bool {
 	return ok
 }
 
+// interludeShiftState 是一段间奏的「下移一行」过程：from 是这一行真正被
+// 建出来时的歌词时钟，而不是写死的 il.Start——播放位置每 200ms 才由心跳
+// 同步一次，跨过间奏起点的首个帧可能已经晚了近 0.2s；若按 il.Start 起算，
+// 行会一出现就跳过小半段展开，看起来仍是突然多了一行。pause 期间歌词时钟
+// 冻结，展开也自然跟着冻结；离开间奏/换曲时清掉，重新进入再从头记。
+type interludeShiftState struct {
+	valid      bool
+	start, end float64
+	anchor     int
+	from       float64
+}
+
+func (a *App) ensureInterludeShift(il player.LyricInterlude, clock float64) {
+	s := &a.interludeShift
+	if s.valid && s.start == il.Start && s.end == il.End && s.anchor == il.Anchor {
+		// 同一段间奏往回拖到建行起点之前：重新从当前位置展开，别卡在 0 等时钟追上来。
+		if clock < s.from {
+			s.from = clock
+		}
+		return
+	}
+	*s = interludeShiftState{valid: true, start: il.Start, end: il.End, anchor: il.Anchor, from: il.Start}
+	// 正常进入/前奏：从这一帧的时钟起播。跳转直接落进间奏中段时（距起点
+	// 已超过入场窗口）不补播展开，直接以满高出现。
+	if elapsed := clock - il.Start; elapsed >= 0 && elapsed <= interludeShiftEntryWindow {
+		s.from = clock
+	}
+}
+
+// interludeShiftFactor 返回行高相对满高的系数（0..1）：入场先以 easePage
+// 展开到满高，退场在最后 interludeShiftOutMs 里按圆点的淡出曲线收回。
+func interludeShiftFactor(s interludeShiftState, clock float64) float32 {
+	if !s.valid {
+		return 1
+	}
+	if elapsed := (clock - s.from) * 1000; elapsed < interludeShiftInMs {
+		if elapsed <= 0 {
+			return 0
+		}
+		return easePage(float32(elapsed / interludeShiftInMs))
+	}
+	if remaining := (s.end - clock) * 1000; remaining < interludeShiftOutMs {
+		if remaining <= 0 {
+			return 0
+		}
+		return 1 - interludeEaseExitFade(float32(1-remaining/interludeShiftOutMs))
+	}
+	return 1
+}
+
+// interludeShiftMoving 报告此刻是否还在移位窗口内（需要逐帧推进 layout）。
+func interludeShiftMoving(s interludeShiftState, clock float64) bool {
+	if !s.valid {
+		return false
+	}
+	if elapsed := (clock - s.from) * 1000; elapsed < interludeShiftInMs {
+		return true
+	}
+	remaining := (s.end - clock) * 1000
+	return remaining > 0 && remaining < interludeShiftOutMs
+}
+
+// interludeShiftTick 由 paintTick 调用：移位期间保持帧链不断，让 Height 的
+// 响应式绑定随 paintSig 每帧重算、引擎重新布局。暂停时返回 false：歌词时钟
+// 不动，行高也不用推进；恢复播放会经 OnNotify 重建并重新 arm。
+func (a *App) interludeShiftTick(c *ui.Context) bool {
+	if a.PL == nil || !a.PL.Playing() {
+		return false
+	}
+	return interludeShiftMoving(a.interludeShift, a.lyricPosAt(c.Now()))
+}
+
 // lyricInterludeDots 在歌词列表里插入一行间奏点。行高按歌词字号缩放，
 // 位置紧跟锚定行（前奏则是首句之前），左缘与歌词正文对齐。
 func (a *App) lyricInterludeDots(nc npPageColors, il player.LyricInterlude) {
+	c := ui.Current()
+	if a.paintSig == nil {
+		a.paintSig = ui.NewSignal(0)
+	}
 	scale := a.lyricScale()
 	em := 18 * scale
 	if em <= 0 {
 		em = 18
 	}
+	fullH := interludeRowHeight(scale)
+	shift := a.interludeShift
 	// AMLL 的 .interludeDots 原比例是 0.3em 点径 / 0.18em 间距；Astra 的歌词
 	// 基准字号比 AMLL 小一档，直接用原比例显得偏小，这里放大到 0.4em / 0.22em
 	// （仍保持三颗圆点与间距的 0.6:1 观感）。行高留一点余量装下呼吸放大 1.25×。
@@ -264,8 +352,21 @@ func (a *App) lyricInterludeDots(nc npPageColors, il player.LyricInterlude) {
 	clusterW := dot*interludeDotCount + gap*(interludeDotCount-1)
 	const insetX = 4.0 // 与 lyricColumnLine 的横向 padding 一致，圆点左缘对齐歌词
 
-	row := ui.Box().Style(style.Width(style.Fill), style.Height(interludeRowHeight(scale)), style.Padding(0, insetX)).
+	row := ui.Box().Style(style.Width(style.Fill), style.Height(func() float32 {
+		// 读到 paintSig 才会在 paintTick 推进时重新求值；样式绑定只让这一行
+		// 重新布局，不重建整棵歌词视图。
+		if sig := a.paintSig; sig != nil {
+			sig.Get()
+		}
+		if a.PL == nil {
+			return fullH
+		}
+		return fullH * interludeShiftFactor(shift, a.lyricPosAt(c.Now()))
+	}), style.Padding(0, insetX)).
 		Label("间奏倒计时").IgnoreInput(true)
+	if a.PL != nil && a.PL.Playing() && interludeShiftMoving(shift, a.lyricPosAt(c.Now())) {
+		a.paintArm(c)
+	}
 	plan, planOK := planInterludeDots((il.End-il.Start)*1000, il.Anchor)
 	row.Draw(func(p *ui.Painter, r ui.Rect) {
 		if a.PL == nil || !planOK {

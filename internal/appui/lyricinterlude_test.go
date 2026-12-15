@@ -90,10 +90,117 @@ func TestInterludeDotsFallbackHoldAndIntro(t *testing.T) {
 	}
 
 	intro := player.LyricInterlude{Start: 0, End: 7.8, Anchor: -1}
-	// 前奏延迟为 0：100ms 时容器已经开始淡入（非前奏此时仍是 0）。
+	// 前奏没有 500ms 的上一行缓冲，但仍先让行高展开把首句推下去，再淡入圆点。
 	s := interludeDotsAt(intro, 0.1)
+	if !s.Active || s.Opacity != 0 {
+		t.Errorf("前奏移位期间圆点应保持透明：%+v", s)
+	}
+	s = interludeDotsAt(intro, (interludeShiftInMs+interludeEnterFadeMs*0.5)/1000)
 	if !s.Active || s.Opacity <= 0 {
-		t.Errorf("前奏间奏点应在 0.1s 时已开始淡入：%+v", s)
+		t.Errorf("前奏移位完成后圆点应已开始淡入：%+v", s)
+	}
+}
+
+// TestInterludeShiftProgressAndCollapse 守住行高动画的两段曲线：入场从 0
+// 缓动到满高，退场在最后一段随圆点淡出收回，间奏结束后系数为 0。
+func TestInterludeShiftProgressAndCollapse(t *testing.T) {
+	shift := interludeShiftState{valid: true, start: 1.8, end: 9.8, anchor: 0, from: 1.8}
+	if got := interludeShiftFactor(shift, 1.8); got != 0 {
+		t.Errorf("入场起点行高系数 = %v，期望 0", got)
+	}
+	mid := interludeShiftFactor(shift, 1.8+interludeShiftInMs/2000)
+	if mid <= 0 || mid >= 1 {
+		t.Errorf("入场中途行高系数 = %v，期望在 (0,1)", mid)
+	}
+	if got := interludeShiftFactor(shift, 1.8+0.5); got != 1 {
+		t.Errorf("入场落定后行高系数 = %v，期望 1", got)
+	}
+	// 离结束还剩超过收起时长时保持满高。
+	if got := interludeShiftFactor(shift, 9.8-0.3); got != 1 {
+		t.Errorf("退场前段行高系数 = %v，期望 1", got)
+	}
+	exitMid := interludeShiftFactor(shift, 9.8-0.125)
+	if exitMid <= 0 || exitMid >= 1 {
+		t.Errorf("退场中途行高系数 = %v，期望在 (0,1)", exitMid)
+	}
+	if got := interludeShiftFactor(shift, 9.8); got != 0 {
+		t.Errorf("间奏结束时行高系数 = %v，期望 0", got)
+	}
+	if !interludeShiftMoving(shift, 1.8+0.05) || !interludeShiftMoving(shift, 9.7) {
+		t.Error("入场/退场窗口内应报告仍在移位")
+	}
+	if interludeShiftMoving(shift, 4.0) {
+		t.Error("间奏中段不应继续逐帧布局")
+	}
+}
+
+// TestLyricInterludeDotsShiftDownThenFadeIn 守住用户反馈的进入观感：
+// 间奏点不再是瞬间多出一整行把歌词硬推下去，而是先平滑展开一行（后续
+// 歌词逐步下移），圆点随后才淡入；退场也同步把行高收回，下一句开始时不跳。
+func TestLyricInterludeDotsShiftDownThenFadeIn(t *testing.T) {
+	qrc := "[0,2000]第一句\n[10000,2000]第二句"
+	eng := &seekEngine{pos: 0.5}
+	app, tester := npTestAppEngine(t, color.RGBA{R: 240, G: 240, B: 240, A: 255}, qrc, "", eng)
+	tester.Advance(450 * time.Millisecond)
+
+	app.PL.SeekTo(0.5 / 269)
+	tester.Frame()
+	tester.Frame()
+	if _, ok := tester.Find("间奏倒计时"); ok {
+		t.Fatal("间奏开始前不应出现间奏点")
+	}
+	secondBefore := mustFind(t, tester, "第二句")
+
+	// 刚跨进 1.8s 开始的间奏：行高应处在展开途中，而不是第一帧就占满一行。
+	app.PL.SeekTo(1.85 / 269)
+	tester.Frame()
+	tester.Frame()
+	row, ok := tester.Find("间奏倒计时")
+	if !ok {
+		t.Fatal("刚进入间奏时应已插入间奏点行")
+	}
+	fullH := interludeRowHeight(1)
+	if row.H <= 0 || row.H >= fullH {
+		t.Fatalf("入场途中行高 = %.1f，期望在 (0, %.1f)", row.H, fullH)
+	}
+	secondEarly := mustFind(t, tester, "第二句")
+	earlyShift := secondEarly.Y - secondBefore.Y
+	if earlyShift <= 0 || earlyShift >= fullH {
+		t.Fatalf("入场途中后续歌词下移 %.1f，期望在 (0, %.1f)", earlyShift, fullH)
+	}
+
+	// 移位落定（300ms）：行高到满高，圆点此时才开始淡入；后续歌词落到最终位置。
+	tester.Advance(450 * time.Millisecond)
+	row, ok = tester.Find("间奏倒计时")
+	if !ok || !approxF32(row.H, fullH) {
+		t.Fatalf("移位落定后行高 = %.1f（ok=%v），期望 %.1f", row.H, ok, fullH)
+	}
+	secondFull := mustFind(t, tester, "第二句")
+	if secondFull.Y <= secondEarly.Y+5 {
+		t.Fatalf("移位完成后后续歌词应继续下移：%.1f → %.1f", secondEarly.Y, secondFull.Y)
+	}
+
+	// 临近下一句（9.8s 结束）：行高随圆点淡出同步收回，不是到点才整行消失。
+	app.PL.SeekTo(9.7 / 269)
+	tester.Frame()
+	tester.Frame()
+	row, ok = tester.Find("间奏倒计时")
+	if !ok {
+		t.Fatal("退场收行途中间奏点行不应提前消失")
+	}
+	if row.H <= 0 || row.H >= fullH {
+		t.Fatalf("退场途中行高 = %.1f，期望在 (0, %.1f)", row.H, fullH)
+	}
+	secondExit := mustFind(t, tester, "第二句")
+	if secondExit.Y >= secondFull.Y {
+		t.Fatalf("退场收行时后续歌词应向上收回：%.1f → %.1f", secondFull.Y, secondExit.Y)
+	}
+
+	app.PL.SeekTo(9.9 / 269)
+	tester.Frame()
+	tester.Frame()
+	if _, ok := tester.Find("间奏倒计时"); ok {
+		t.Fatal("间奏结束后间奏点行应被摘掉")
 	}
 }
 
