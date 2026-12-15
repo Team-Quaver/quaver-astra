@@ -761,7 +761,7 @@ func waitLyricFollowCurrent(t *testing.T, app *App, tester *ui.Tester, text stri
 	for {
 		cur, ok := app.PL.Current()
 		lines, st := app.PL.LyricLines()
-		if ok && cur.Mid == "m2" && st == "ok" && len(lines) == 40 {
+		if ok && cur.Mid == "m2" && st == "ok" && len(lines) == 30 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -797,8 +797,8 @@ func TestLyricFollowSyncsAfterSongSwitchInNPQueue(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		cur, ok := app.PL.Current()
-		_, st := app.PL.LyricLines()
-		if ok && cur.Mid == "m2" && st == "ok" {
+		lines, st := app.PL.LyricLines()
+		if ok && cur.Mid == "m2" && st == "ok" && len(lines) == 30 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -831,8 +831,8 @@ func TestLyricFollowSyncsAfterSongSwitchOutsideNP(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		cur, ok := app.PL.Current()
-		_, st := app.PL.LyricLines()
-		if ok && cur.Mid == "m2" && st == "ok" {
+		lines, st := app.PL.LyricLines()
+		if ok && cur.Mid == "m2" && st == "ok" && len(lines) == 30 {
 			break
 		}
 		if time.Now().After(deadline) {
