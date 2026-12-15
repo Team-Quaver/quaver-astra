@@ -593,7 +593,6 @@ func npBackdropColors(a *App, t *ui.Theme) (top, foot style.Color, ok bool) {
 // already owns progress, transport and volume, and two sets of the same
 // controls only compete for the eye (and for tests' labels).
 func (a *App) npLeft(t *ui.Theme, nc npPageColors, cur player.Song, hasCur bool) {
-	_ = t
 	size := npCoverSize()
 	ui.Column().Style(style.Width(npSideW), style.Gap(18), style.Align(style.Start), style.Justify(style.Center)).
 		Children(func() {
@@ -642,7 +641,7 @@ func (a *App) npLeft(t *ui.Theme, nc npPageColors, cur player.Song, hasCur bool)
 				if showOld {
 					// 上一首的歌名/专辑从反方向退场：下一首时往左，上一首
 					// 时往右。旧层绝对定位，不参与布局，新层仍是流式的。
-					old := a.npMetaText(nc, a.npSwap.prevTitle, a.npSwap.prevSub)
+					old := a.npMetaText(t, nc, "np-old", a.npSwap.prevTitle, a.npSwap.prevSub)
 					old.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0),
 						ui.LiveOpacity(func() float32 {
 							k, _ := a.swapProgress(&a.npSwap, ui.Current().Now())
@@ -653,7 +652,7 @@ func (a *App) npLeft(t *ui.Theme, nc npPageColors, cur player.Song, hasCur bool)
 							return style.Transform{X: -float32(a.npSwap.dir) * npSwapSlide * k}
 						}))
 				}
-				curEl := a.npMetaText(nc, title, sub)
+				curEl := a.npMetaText(t, nc, "np", title, sub)
 				if showOld {
 					// 新内容：上一首从左到右进入（X 从负到 0），下一首
 					// 从右到左进入（X 从正到 0）。
@@ -679,13 +678,14 @@ func (a *App) npLeft(t *ui.Theme, nc npPageColors, cur player.Song, hasCur bool)
 
 // npMetaText 是左侧的一行歌名 + 一行「歌手 · 专辑」。换曲滑动时新旧两份
 // 同时存在：旧的一份绝对定位盖在流式的新一份上，各自平移并交叉淡出。
-func (a *App) npMetaText(nc npPageColors, title, sub string) ui.Element {
+//
+// 两行都走 marqueeLine：放得下就静止，超长就在这一行内滚动，而不是截断
+// 成「…」。key 区分新旧两层（见 marqueeLine）。
+func (a *App) npMetaText(t *ui.Theme, nc npPageColors, key, title, sub string) ui.Element {
 	col := ui.Column().Style(style.Width(style.Fill), style.Gap(4))
 	col.Children(func() {
-		ui.Text(title).Style(style.FontSize(fz(26)), style.FontWeight(800), style.LetterSpacing(-0.4), style.TextColor(nc.ink), style.SingleLine(true), style.Ellipsis("…"))
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-			ui.Text(sub).Style(style.FontSize(fz(13)), style.TextColor(nc.inkMuted), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1))
-		})
+		a.marqueeLine(key+"-title", title, t, style.Of(style.FontSize(fz(26)), style.FontWeight(800), style.LetterSpacing(-0.4)), nc.ink)
+		a.marqueeLine(key+"-sub", sub, t, style.Of(style.FontSize(fz(13))), nc.inkMuted)
 	})
 	return col
 }

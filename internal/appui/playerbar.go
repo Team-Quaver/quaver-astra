@@ -237,7 +237,7 @@ func (a *App) barTrack(t *ui.Theme, cur player.Song, hasCur bool) []ui.Element {
 				_, swap := a.barSwap.progress(now)
 				showOld := swap && a.barSwap.prevTitle != ""
 				if showOld {
-					old := a.barMetaText(a.barSwap.prevTitle, a.barSwap.prevSub, t)
+					old := a.barMetaText("bar-old", a.barSwap.prevTitle, a.barSwap.prevSub, t)
 					old.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0),
 						ui.LiveOpacity(func() float32 {
 							k, _ := a.swapProgress(&a.barSwap, ui.Current().Now())
@@ -248,7 +248,7 @@ func (a *App) barTrack(t *ui.Theme, cur player.Song, hasCur bool) []ui.Element {
 							return style.Transform{X: -float32(a.barSwap.dir) * barSwapSlide * k}
 						}))
 				}
-				curEl := a.barMetaText(title, sub, t)
+				curEl := a.barMetaText("bar", title, sub, t)
 				if showOld {
 					curEl.Style(
 						ui.LiveOpacity(func() float32 {
@@ -314,11 +314,14 @@ func (a *App) barCoverLayer(art *ui.Bitmap, t *ui.Theme) ui.Element {
 
 // barMetaText 是播放条的一行歌名 + 一行歌手。换曲滑动时旧的一份绝对
 // 定位盖在流式的新一份上，各自平移并交叉淡出。
-func (a *App) barMetaText(title, sub string, t *ui.Theme) ui.Element {
+//
+// 两行都走 marqueeLine：放得下就静止，超长就在这一行内滚动，而不是截断
+// 成「…」。key 区分新旧两层（见 marqueeLine）。
+func (a *App) barMetaText(key, title, sub string, t *ui.Theme) ui.Element {
 	col := ui.Column().Style(style.Width(style.Fill), style.Gap(2))
 	col.Children(func() {
-		ui.Text(title).Style(style.FontSize(fz(13.5)), style.FontWeight(700), style.SingleLine(true), style.Ellipsis("…"))
-		ui.Text(sub).Style(style.FontSize(fz(11.5)), style.TextColor(t.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
+		a.marqueeLine(key+"-title", title, t, style.Of(style.FontSize(fz(13.5)), style.FontWeight(700)), t.Text)
+		a.marqueeLine(key+"-sub", sub, t, style.Of(style.FontSize(fz(11.5))), t.TextMuted)
 	})
 	return col
 }

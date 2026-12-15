@@ -331,6 +331,11 @@ type App struct {
 	// 动画，新歌从第一句重新开始。
 	npSongKey string
 
+	// marquee 记着走带控制条与正在播放页那几行歌名/歌手/专辑的滚动时钟
+	// （见 marquee.go）：视图每帧重建，滚动相位必须跨重建保持，否则每来
+	// 一次重建文字就跳回行首。
+	marquee marqueeState
+
 	// media 是系统媒体控制中心会话（Linux MPRIS / Windows SMTC），
 	// 在 New 建立会话，Attach 时补窗口句柄，Close 时注销。
 	media smedia.Controller
