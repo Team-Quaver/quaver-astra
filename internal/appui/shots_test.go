@@ -67,6 +67,14 @@ func TestUIShots(t *testing.T) {
 	about.settings.tabSig().Set(aboutTab)
 	shot(aboutTester, "settings-about.png")
 
+	// 播放历史：本机记录按最近播放排序，右侧是最近播放时间。
+	_, _, historyTester := historyTestApp(t)
+	historyTester.Frame()
+	if err := historyTester.Click("播放历史"); err != nil {
+		t.Fatal(err)
+	}
+	shot(historyTester, "history.png")
+
 	// 个人中心浮窗（头像下拉：身份、权益、退出登录）。
 	_, popTester, _ := profileApp(t, `{"svip":1,"svip_start":"2024-06-01","svip_end":"2027-01-01",`+
 		`"identity":{"vip":1,"vip_end":"2026-10-24","huge_vip":0,"level":12}}`)

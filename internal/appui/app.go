@@ -347,6 +347,7 @@ type App struct {
 	home              homeState
 	cloud             cloudState
 	liked             songListState
+	history           songListState
 	favLists          favListsState
 	daily             songListState
 	guess             guessState
@@ -1067,6 +1068,9 @@ func (a *App) routeArea() {
 		case r.Match("/liked"):
 			r.Title("我喜欢")
 			a.likedView()
+		case r.Match("/history"):
+			r.Title("播放历史")
+			a.historyView()
 		case r.Match("/playlists"):
 			r.Title("歌单")
 			a.playlistsView()
@@ -1118,6 +1122,7 @@ var navItems = []navItem{
 	{"/guess", "guess", "猜你喜欢"},
 	{"/daily", "daily", "每日 30 首"},
 	{"/liked", "heart", "我喜欢"},
+	{"/history", "history", "播放历史"},
 	{"/cloud", "cloud", "音乐网盘"},
 	{"/playlists", "list", "歌单"},
 }

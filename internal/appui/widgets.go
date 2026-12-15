@@ -143,6 +143,9 @@ type songListState struct {
 	// 右键菜单里出不出「评论」）。只有歌单/歌手/我喜欢/专辑/每日 30 首
 	// 这些页面会填，其余页面留空。
 	source string
+	// rowRight 与 songs 平行：某一行有值时右边显示这段文字（播放历史显示
+	// 最近播放时间），留空/缺项时退回歌曲时长。
+	rowRight []string
 	// scrollAnim 是本页自己驱动的平滑滚动：ListState.ScrollTo 按行瞬跳，
 	// 定位/回顶要按像素缓动，见 listactions.go。
 	scrollAnim listScrollAnim
@@ -168,6 +171,9 @@ func (a *App) songList(st *songListState, loadMore func(page int), doubleClick f
 		return
 	}
 	key := func(s player.Song) string {
+		if s.CloudFileID != "" {
+			return "cloud:" + s.CloudFileID
+		}
 		if s.Mid != "" {
 			return s.Mid
 		}
@@ -285,8 +291,14 @@ func (a *App) songRow(st *songListState, i int, doubleClick func(i int), extraMe
 		hb.OnClick(func() {
 			a.PL.ToggleLove(s)
 		})
-		// 时长
-		ui.Text(fmtTime(s.Interval)).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted), style.Width(44), style.TextAlign(style.End))
+		// 时长（播放历史页在右边显示最近播放时间）
+		right := fmtTime(s.Interval)
+		rightW := float32(44)
+		if i >= 0 && i < len(st.rowRight) && st.rowRight[i] != "" {
+			right = st.rowRight[i]
+			rightW = 108
+		}
+		ui.Text(right).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted), style.Width(rightW), style.TextAlign(style.End))
 	})
 
 	if !isCur {

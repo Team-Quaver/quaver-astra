@@ -102,6 +102,12 @@ type Player struct {
 	// listenKeep 标记下一次起播是同一首歌带进度重新取流（换音质、换后端、
 	// 断流重连），不是新的一次收听；累计要保留，不能拆成两条记录。
 	listenKeep bool
+
+	// 本地播放历史（history.go）。historyMarked 表示当前这轮连续播放已经
+	// 记过；换音质/换后端/带进度重取流用 historyKeep 保住它，不重复记一条。
+	history       *playHistory
+	historyMarked bool
+	historyKeep   bool
 }
 
 // Song / StreamInfo / TierTable / UserInfo 是 player 与外界解耦的最小形状，
@@ -318,6 +324,7 @@ func New(b Backend, e Engine, prefs Preferences) *Player {
 		loved:      map[string]struct{}{},
 		lyricAux:   readLyricAux(prefs),
 		mprisLrc:   readMprisLrc(prefs),
+		history:    newPlayHistory(prefs),
 	}
 	p.applyFadePolicy(e)
 	return p
@@ -1423,6 +1430,10 @@ func (p *Player) SetEngine(e Engine) {
 	// 换后端不是换曲：之后的重新取流/续播要接着累计。这里只打标记，
 	// 真正是否同一首由 listenRestartLocked 按 SongID+Mid 再确认一次。
 	p.listenKeep = p.listenTargetReadyLocked()
+	if has {
+		// 换后端也不是新的一次播放：历史记录保持原样，不重复记一条。
+		p.historyKeep = true
+	}
 	p.listenPauseLocked()
 	p.mu.Unlock()
 
@@ -1475,6 +1486,8 @@ func (p *Player) PlayOrPause() {
 		p.mu.Unlock()
 		return
 	}
+	var played Song
+	recordPlayed := false
 	if p.eng.Paused() || !p.playing {
 		if p.stream == nil && !p.loading {
 			// 待命/停止态引擎里没有装载对象，eng.Play 会空转——走完整
@@ -1486,11 +1499,17 @@ func (p *Player) PlayOrPause() {
 		}
 		p.eng.Play()
 		p.playing = true
+		if p.takeHistoryMarkLocked() {
+			played, recordPlayed = p.currentLocked()
+		}
 	} else {
 		p.eng.Pause()
 		p.playing = false
 	}
 	p.mu.Unlock()
+	if recordPlayed {
+		p.recordPlayed(played)
+	}
 	p.listenSetPlaying()
 	p.sessionSaveSoon(true)
 	p.notifyChange()
@@ -1524,7 +1543,15 @@ func (p *Player) Play() {
 		}
 		p.eng.Play()
 		p.playing = true
+		var played Song
+		recordPlayed := false
+		if p.takeHistoryMarkLocked() {
+			played, recordPlayed = p.currentLocked()
+		}
 		p.mu.Unlock()
+		if recordPlayed {
+			p.recordPlayed(played)
+		}
 		p.listenSetPlaying()
 		p.sessionSaveSoon(true)
 		p.notifyChange()
@@ -1875,6 +1902,10 @@ func (p *Player) RestartAtPosition() {
 	p.mu.RUnlock()
 	p.mu.Lock()
 	p.listenKeep = true
+	if p.index >= 0 && p.index < len(p.queue) {
+		// 换音质不改变「这首歌已经播过」的事实，不再重复记历史。
+		p.historyKeep = true
+	}
 	p.mu.Unlock()
 	p.playFrom(pos, true, "")
 }
@@ -1946,6 +1977,8 @@ func (p *Player) stopLocked() {
 	p.loading = false
 	p.stream = nil
 	p.pos, p.dur = 0, 0
+	p.historyMarked = false
+	p.historyKeep = false
 	p.listenResetLocked()
 }
 
@@ -1968,6 +2001,12 @@ func (p *Player) startCurrent(resumeTo float64, autoplay bool, overrideTier stri
 	// 同一首重新取流（换音质、换后端、单曲循环）只是换 token，累计要带过去，
 	// 否则一次连续收听会被拆成两条听歌记录。
 	p.listenRestartLocked(song, ok)
+	// 播放历史同口径：换音质/换后端/断流重取流算同一轮播放，不重复记；
+	// 真正换曲或从头重播则在新流成形后重新记一条。
+	if !p.historyKeep {
+		p.historyMarked = false
+	}
+	p.historyKeep = false
 	if !ok {
 		p.loading = false
 		p.mu.Unlock()
@@ -2075,18 +2114,23 @@ func (p *Player) startCurrent(resumeTo float64, autoplay bool, overrideTier stri
 			p.mu.Unlock()
 			return
 		}
+		p.loading = false
+		p.stream = info
+		p.failStreak = 0
+		p.listenSwitchLocked(song, info)
+		recordPlayed := false
 		if !autoplay {
 			p.eng.Pause()
 			p.playing = false
 		} else {
 			p.eng.Play()
 			p.playing = true
+			recordPlayed = p.takeHistoryMarkLocked()
 		}
-		p.loading = false
-		p.stream = info
-		p.failStreak = 0
-		p.listenSwitchLocked(song, info)
 		p.mu.Unlock()
+		if recordPlayed {
+			p.recordPlayed(song)
+		}
 		p.listenSetPlaying()
 		p.notifyChange()
 		p.fetchLyric(song, seq)
@@ -2266,6 +2310,8 @@ func (p *Player) failWithErr(seq uint64, err error) {
 		// 在空引擎上假装有在播。位置留着，界面还能看出卡在哪。
 		p.playing = false
 		p.stream = nil
+		p.historyMarked = false
+		p.historyKeep = false
 		p.eng.Stop()
 		p.listenResetLocked()
 	}
