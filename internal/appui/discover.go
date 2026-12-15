@@ -47,6 +47,7 @@ func (a *App) playlistsView() {
 				lists = append(lists, backend.SonglistSummary{ID: pl.ID, DirID: pl.DirID, Title: pl.Title, Picurl: pl.Cover})
 			}
 			a.playlistGrid(lists, func(m *ui.Menu, pl backend.SonglistSummary) {
+				m.Item("重命名歌单").OnClick(func() { a.openRenamePlaylist(pl) })
 				m.Item("删除歌单").OnClick(func() { a.openDeletePlaylist(pl) })
 			})
 		})

@@ -1121,6 +1121,33 @@ func (c *Client) SonglistCreate(name string) (SonglistCreated, error) {
 	return out, nil
 }
 
+// SonglistRenamed 是重命名自建歌单的结果。后端归一成 ok/tid/dirid/name/verified；
+// verified 表示写后已从编辑页读回并校验名称与其他字段未被改动。
+type SonglistRenamed struct {
+	OK       bool   `json:"ok"`
+	ID       int64  `json:"tid"`
+	DirID    int64  `json:"dirid"`
+	Title    string `json:"name"`
+	Verified bool   `json:"verified"`
+}
+
+// SonglistRename 重命名自建歌单。tid 是歌单 ID（不是 dirid）；后端只改名称，
+// 其余编辑页字段由 Typhoeus-go 读回后原样回送。写后无法确认时后端会报错且不重试。
+func (c *Client) SonglistRename(tid int64, name string) (SonglistRenamed, error) {
+	var out SonglistRenamed
+	err := c.postJSONInto("/songlist/rename", map[string]any{"tid": tid, "name": name}, &out)
+	if err != nil {
+		return out, err
+	}
+	if !out.OK {
+		return out, fmt.Errorf("重命名歌单失败：后端未接受")
+	}
+	if !out.Verified {
+		return out, fmt.Errorf("重命名歌单失败：结果未被确认")
+	}
+	return out, nil
+}
+
 // SonglistDelete 删除自建歌单。dirid 不是 tid：传歌单列表里的目录 ID。
 func (c *Client) SonglistDelete(dirid int64) error {
 	raw, err := c.do(http.MethodDelete, "/songlist/"+strconv.FormatInt(dirid, 10), nil)

@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// playlistEditState 是歌单相关的两个模态框：新建歌单与删除确认。
+// playlistEditState 是歌单相关的三个模态框：新建歌单、重命名与删除确认。
 //
 // 菜单从任意页面都能打开它（歌曲右键、歌单卡片右键、正在播放页右键），
 // 所以对话框挂在主界面根视图上，而不是某个页面的 Children 里——换页时
@@ -20,6 +20,10 @@ type playlistEditState struct {
 	name       *ui.Signal[string]
 	song       player.Song
 	hasSong    bool
+
+	renameOpen   *ui.Signal[bool]
+	renameName   *ui.Signal[string]
+	renameTarget backend.SonglistSummary
 
 	deleteOpen   *ui.Signal[bool]
 	deleteTarget backend.SonglistSummary
@@ -33,6 +37,12 @@ func (a *App) playlistEdit() *playlistEditState {
 	}
 	if st.name == nil {
 		st.name = ui.NewSignal("")
+	}
+	if st.renameOpen == nil {
+		st.renameOpen = ui.NewSignal(false)
+	}
+	if st.renameName == nil {
+		st.renameName = ui.NewSignal("")
 	}
 	if st.deleteOpen == nil {
 		st.deleteOpen = ui.NewSignal(false)
@@ -142,6 +152,55 @@ func (a *App) submitNewPlaylist() {
 	}()
 }
 
+// openRenamePlaylist 打开重命名歌单对话框，输入框预填当前名称。
+func (a *App) openRenamePlaylist(pl backend.SonglistSummary) {
+	st := a.playlistEdit()
+	st.renameTarget = pl
+	st.renameName.Set(pl.Title)
+	st.renameOpen.Set(true)
+}
+
+// submitRenamePlaylist 提交重命名。对话框先收起，失败用 toast 回执。
+func (a *App) submitRenamePlaylist() {
+	st := a.playlistEdit()
+	name := strings.TrimSpace(st.renameName.Get())
+	target := st.renameTarget
+	if name == "" || target.ID == 0 {
+		return
+	}
+	if name == target.Title {
+		st.renameOpen.Set(false)
+		return
+	}
+	st.renameOpen.Set(false)
+	if a.API == nil {
+		return
+	}
+	go func() {
+		var renamed backend.SonglistRenamed
+		var err error
+		a.withAPILimit(func() { renamed, err = a.API.SonglistRename(target.ID, name) })
+		// 写后校验失败时上游可能已经改名；无论成败都拉一次列表，避免页面继续
+		// 展示旧标题。失败时再丢掉详情缓存，下次进入会重新取。
+		a.PL.ReloadPlaylists()
+		a.update(func() {
+			if err != nil {
+				delete(a.playlist, target.ID)
+				a.pendingToast = "重命名歌单失败：" + err.Error()
+				return
+			}
+			title := strings.TrimSpace(renamed.Title)
+			if title == "" {
+				title = name
+			}
+			if page := a.playlist[target.ID]; page != nil {
+				page.info.Title = title
+			}
+			a.pendingToast = "已重命名歌单：" + title
+		})
+	}()
+}
+
 // openDeletePlaylist 打开删除歌单的确认框（自建歌单才可删）。
 func (a *App) openDeletePlaylist(pl backend.SonglistSummary) {
 	st := a.playlistEdit()
@@ -175,7 +234,7 @@ func (a *App) confirmDeletePlaylist() {
 	}()
 }
 
-// playlistDialogs 建两个全局模态框。新建框沿用网盘编辑框的样式
+// playlistDialogs 建三个全局模态框。新建/重命名框沿用网盘编辑框的样式
 // （Surface + 圆角 + 柔和阴影）；删除是可撤销不了的确认，交给 AlertDialog
 // 统一处理默认按钮与 Escape。
 func (a *App) playlistDialogs() {
@@ -196,6 +255,22 @@ func (a *App) playlistDialogs() {
 			ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
 				plainBtn("取消", func() { st.createOpen.Set(false) })
 				primaryBtn("创建", func() { a.submitNewPlaylist() })
+			})
+		})
+	})
+
+	ui.DialogBase(st.renameOpen, func(backdrop, panel ui.Element) {
+		backdrop.Style(s.Background(s.RGBA(0, 0, 0, 0.45)))
+		panel.Style(s.Width(400), s.Padding(18), s.Gap(12), s.Background(s.Palette.Surface), s.Radius(14),
+			s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Shadow(s.BoxShadow{Y: 12, Blur: 36, Color: s.RGBA(0, 0, 0, 0.28)}))
+		panel.Children(func() {
+			ui.Text("重命名歌单").Style(s.FontSize(fz(15)), s.FontWeight(800))
+			input := ui.TextInput(st.renameName)
+			input.Placeholder("歌单名称").Label("歌单名称").Style(s.Width(s.Fill))
+			input.OnSubmit(func() { a.submitRenamePlaylist() })
+			ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
+				plainBtn("取消", func() { st.renameOpen.Set(false) })
+				primaryBtn("保存", func() { a.submitRenamePlaylist() })
 			})
 		})
 	})

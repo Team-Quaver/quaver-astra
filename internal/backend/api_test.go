@@ -342,6 +342,48 @@ func TestWeiyunAuthPending(t *testing.T) {
 	}
 }
 
+// TestSonglistRenameRequest 锁住重命名接口契约：POST /songlist/rename，body 只有
+// tid 与 name；响应带回 tid/dirid/name/verified，未确认的结果必须当失败。
+func TestSonglistRenameRequest(t *testing.T) {
+	var method, path string
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method, path = r.Method, r.URL.Path
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"ok":true,"tid":88,"dirid":77,"name":"新名字","verified":true}}`))
+	}))
+	defer srv.Close()
+
+	res, err := NewClient(srv.URL).SonglistRename(88, "新名字")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if method != http.MethodPost || path != "/songlist/rename" {
+		t.Fatalf("rename request = %s %s", method, path)
+	}
+	if len(got) != 2 || got["tid"] != float64(88) || got["name"] != "新名字" {
+		t.Fatalf("rename body = %#v，应只带 tid/name", got)
+	}
+	if !res.OK || res.ID != 88 || res.DirID != 77 || res.Title != "新名字" || !res.Verified {
+		t.Fatalf("rename result = %+v", res)
+	}
+
+	for name, resp := range map[string]string{
+		"ok=false":       `{"code":0,"msg":"ok","data":{"ok":false,"verified":false}}`,
+		"verified=false": `{"code":0,"msg":"ok","data":{"ok":true,"tid":88,"name":"新名字","verified":false}}`,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(resp))
+		}))
+		if _, err := NewClient(srv.URL).SonglistRename(88, "新名字"); err == nil {
+			t.Fatalf("%s: want error", name)
+		}
+		srv.Close()
+	}
+}
+
 // TestSonglistReorderRequest 锁住重排接口契约：POST /songlist/{dirid}/order，
 // body 带 tid 与全量 songs（song_type 原样上行，写侧映射交给后端）。
 func TestSonglistReorderRequest(t *testing.T) {
