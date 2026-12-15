@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Team-Quaver/quaver-astra/internal/player"
+
 	"github.com/egoist/mygo/ui"
 )
 
@@ -163,10 +165,17 @@ func TestLyricFollowTargetIsStable(t *testing.T) {
 
 // lyricFollowQRC 生成 n 句、每句一秒的 QRC，测试滚动/换行用。
 func lyricFollowQRC(n int) string {
+	return lyricFollowQRCFrom(n, 1)
+}
+
+// lyricFollowQRCFrom 生成 n 句、每句一秒的 QRC，首句从第 first 秒开始。
+// 首句从 0 开始对应真实歌词里无前奏的曲子：换曲后第一帧就已经有当前句，
+// 跟随动画会在下一次页面重建前起步。
+func lyricFollowQRCFrom(n, first int) string {
 	var qrc strings.Builder
 	qrc.WriteString(`<?xml version="1.0" encoding="utf-8"?><QrcInfos><LyricInfo LyricCount="1"><Lyric_1 LyricType="1" Lyrics="`)
 	for i := 0; i < n; i++ {
-		fmt.Fprintf(&qrc, "&#10;[%d,1000]第%d句", (i+1)*1000, i+1)
+		fmt.Fprintf(&qrc, "&#10;[%d,1000]第%d句", (first+i)*1000, i+1)
 	}
 	qrc.WriteString(`" /></LyricInfo></QrcInfos>`)
 	return qrc.String()
@@ -651,5 +660,99 @@ func TestLyricHoverDoesNotRebuild(t *testing.T) {
 	}
 	if got := app.lyricLineBlur(false, time.Now()); got != npLyricBlur {
 		t.Fatalf("移走指针后模糊量 = %v，期望立即恢复 %v", got, npLyricBlur)
+	}
+}
+
+// TestLyricFollowSongSwitchResetThenSeekStaysAligned 守住真实窗口里的
+// 「切歌后跳转时间，歌词跑回顶部、当前句对不上、模糊还在」。
+//
+// 病根：换曲时把列表重置到顶部若只对旧 ScrollState 调 ScrollTo(0)（或等
+// 下一次整页重建才清「回到顶部」标记），真实窗口不会每帧重建：换曲后的第一
+// 帧若已有一句歌词（首句时间戳为 0），跟随动画会在下一次重建之前通过 Timer
+// 把 Y 写成非零；旧偏移/标记因此被误判，npPassOff 继续拿 0 当基准，下一次
+// 换句算出的目标少掉整段已滚距离，列表于是向上跳到接近顶部；用户滚动也会
+// 被当成自己滚的，静默期不触发，歌词模糊一直挂着。
+//
+// 修法：换曲直接换一个新的 ScrollState，从 Y=0 起步、不需要跨帧等待清零。
+func TestLyricFollowSongSwitchResetThenSeekStaysAligned(t *testing.T) {
+	eng := &seekEngine{pos: 12.5}
+	qrc := lyricFollowQRCFrom(40, 0)
+	app, tester := npTestAppEngine(t, color.RGBA{R: 96, G: 148, B: 210, A: 255}, qrc, "", eng)
+	app.PL.EnqueueNext(player.Song{Mid: "m2", Title: "七里香", Artists: "周杰伦", Album: "叶惠美", AlbumPmid: "001Qu4I30VtaFH", Interval: 299})
+	app.PL.StartTicker()
+	waitLyricIndex(t, app, 12)
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+	settleLyricFollow(t, app, tester)
+	if app.npScroll.Y() <= 0 {
+		t.Fatalf("首曲当前句没有产生非零滚动偏移（Y=%.1f）", app.npScroll.Y())
+	}
+	// 让整页开合/标题/跟随的收尾一起落定，再切窗口口径。
+	tester.Advance(700 * time.Millisecond)
+	tester.Frame()
+
+	// 窗口口径：只有应用自己请求重建时才重挂视图（Tester 默认每帧重建会把
+	// 重置问题掩盖掉）。
+	windowMode(app)
+
+	// 切到首句时间为 0 的新歌：重建后的第一帧就会开始跟随。
+	app.PL.Jump(1)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		cur, ok := app.PL.Current()
+		lines, st := app.PL.LyricLines()
+		if ok && cur.Mid == "m2" && st == "ok" && len(lines) == 40 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("切到第二首后歌词未就绪")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	app.invalidate()
+	tester.Frame()
+
+	// 不重建视图，让跟随动画通过帧链把偏移写成非零。
+	tester.Advance(96 * time.Millisecond)
+	if app.npScroll.Y() <= 0.5 {
+		t.Fatalf("新歌首句跟随动画没有推进偏移（Y=%.1f）", app.npScroll.Y())
+	}
+
+	// 跳转时间到第 21 句。
+	eng.set(20.5)
+	app.PL.SeekTo(20.5 / 299)
+	app.invalidate()
+	tester.Frame()
+	for i := 0; i < 80 && (app.npFollow.active || app.npFollow.pending); i++ {
+		tester.Advance(16 * time.Millisecond)
+	}
+	tester.Advance(16 * time.Millisecond)
+	tester.Frame()
+	atLine := func(text string) float32 {
+		t.Helper()
+		r := mustFind(t, tester, text)
+		focus := app.npLyricFocusY(app.npListRect)
+		return (r.Y + r.H/2) - focus
+	}
+	if d := atLine("第21句"); d < -8 || d > 8 {
+		t.Fatalf("跳转后当前句中心偏差 %.1f（scrollY=%.1f）", d, app.npScroll.Y())
+	}
+
+	// 再前进到下一句：旧实现会在这一步拿着过期的 0 基准偏移，把列表
+	// 从当前位置猛地拉回接近顶部。
+	eng.set(21.5)
+	app.PL.SeekTo(21.5 / 299)
+	app.invalidate()
+	tester.Frame()
+	for i := 0; i < 80 && (app.npFollow.active || app.npFollow.pending); i++ {
+		tester.Advance(16 * time.Millisecond)
+	}
+	tester.Advance(16 * time.Millisecond)
+	tester.Frame()
+	if d := atLine("第22句"); d < -8 || d > 8 {
+		t.Fatalf("下一句没有对齐封面中心，偏差 %.1f（scrollY=%.1f）", d, app.npScroll.Y())
+	}
+	if app.npScroll.Y() < 300 {
+		t.Fatalf("歌词被拉回顶部：第 22 句时 scrollY=%.1f", app.npScroll.Y())
 	}
 }

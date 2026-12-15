@@ -225,7 +225,12 @@ func (a *App) resetLyricFollowOnSongChange(key string) {
 	a.npPauseWake = time.Time{}
 	a.lastLyricLine = -2
 	a.npShown = 0
-	a.npScroll.ScrollTo(0, 0)
+	// 换一个全新的 ScrollState 而不是对旧的 ScrollTo(0)：旧状态要等下一次
+	// 布局才落位，期间只要跟随动画或用户滚动把它写成非零，旧偏移就会被误判
+	// 成用户滚动，或者让跟随目标继续拿过期的 0 当基准、一换句就跳回顶部。
+	// 新状态从 Y=0 起步，列表重新绑定它的那一帧就在顶部，不需要跨帧等待；
+	// 队列占着右栏/正在播放页关着时同样成立，新列表绑定时直接是 0。
+	a.npScroll = ui.NewScrollState()
 	a.npScrollSeen, a.npScrollSeenOK = 0, true
 	a.npScrollAbsorb, a.npWrote = false, false
 	a.npResume, a.npSnapAt = false, time.Time{}
