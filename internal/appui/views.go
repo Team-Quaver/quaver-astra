@@ -498,15 +498,27 @@ func (a *App) homeToplists(st *homeState) ui.Element {
 						label = "分类"
 					}
 					b := ui.ButtonBase().Style(style.Padding(4, 10), style.Radius(999), style.Hover(style.Background(style.Palette.SurfaceHover)))
+					b.Label(label)
 					b.Children(func() {
 						ui.Text(label).Style(style.FontSize(fz(11.5)))
 					})
 					if i == st.topGroup {
 						b.Style(style.Background(style.Palette.Accent.Alpha(0.14)))
 					}
+					// 分类只是普通字段（st.topGroup），不是信号：MyGo 1.0 的视图是
+					// 保留式的，写普通字段不会唤醒根 Dynamic。不 invalidate 的话，
+					// 真实窗口里点分类「没反应」，要等下一次无关的重建（切路由、
+					// 后台回填）碰巧带上它才生效。
 					b.OnClick(func() {
+						if st.topGroup == idx {
+							return
+						}
 						st.topGroup = idx
+						a.invalidate()
 					})
+					// 按下期间首页若被后台回填重建，按下的节点会被换掉、松手落空，
+					// 点击被吞；keepPress 把重建压后到松开。
+					a.keepPress(b)
 				}
 			})
 		})

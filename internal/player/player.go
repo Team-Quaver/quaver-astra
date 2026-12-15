@@ -49,13 +49,14 @@ type Player struct {
 	likedSeq   uint64
 
 	lyrics      []LyricLine
-	qrc         []QrcLine // 逐字时间轴，与 lyrics 同源同序；无逐字歌词时为空
-	lyricState  string    // idle|loading|ok|none
-	lyricAux    string    // off|translation|romanization
-	lyricAsText string    // MPRIS xesam:asText 载荷（LRC 或纯文本）
-	mprisLrc    bool      // true = asText 带行级时间戳；false = 纯文本
-	lyricSeq    uint64    // 歌词请求代号：后发起的覆盖先发起的
-	lyricFormat string    // 逐字来源：qrc|ttml；行级歌词为空
+	qrc         []QrcLine        // 逐字时间轴，与 lyrics 同源同序；无逐字歌词时为空
+	interludes  []LyricInterlude // 由行时间轴预计算的间奏区间（按 Start 升序）
+	lyricState  string           // idle|loading|ok|none
+	lyricAux    string           // off|translation|romanization
+	lyricAsText string           // MPRIS xesam:asText 载荷（LRC 或纯文本）
+	mprisLrc    bool             // true = asText 带行级时间戳；false = 纯文本
+	lyricSeq    uint64           // 歌词请求代号：后发起的覆盖先发起的
+	lyricFormat string           // 逐字来源：qrc|ttml；行级歌词为空
 
 	// 猜你喜欢无限电台。Queue/Index 仍是唯一播放队列；radioEnd 是本轮
 	// 最后一首的下标，刚进入它时预取下一轮。已播历史保留在队列里供
@@ -2373,7 +2374,7 @@ func (p *Player) fetchLyricMode(song Song, seq uint64, keepCurrent bool) {
 		return
 	}
 	if err != nil || strings.TrimSpace(src) == "" {
-		p.lyrics, p.qrc = nil, nil
+		p.lyrics, p.qrc, p.interludes = nil, nil, nil
 		p.lyricFormat = ""
 		p.lyricAsText = ""
 		p.lyricState = "none"
@@ -2403,11 +2404,12 @@ func (p *Player) fetchLyricMode(song Song, seq uint64, keepCurrent bool) {
 		p.lyrics = ParseLrc(src, trans, roma)
 	}
 	if len(p.lyrics) == 0 {
-		p.lyrics, p.qrc = nil, nil
+		p.lyrics, p.qrc, p.interludes = nil, nil, nil
 		p.lyricFormat = ""
 		p.lyricAsText = ""
 		p.lyricState = "none"
 	} else {
+		p.interludes = computeLyricInterludes(p.lyrics, p.qrc)
 		p.lyricAsText = mprisLyricText(p.lyrics, p.mprisLrc)
 		p.lyricState = "ok"
 	}
@@ -2518,6 +2520,32 @@ func (p *Player) LyricIndex(t float64) int {
 	lines := p.lyrics
 	p.mu.RUnlock()
 	return LyricIndexAt(lines, t)
+}
+
+// LyricInterludeAt 返回 t 时刻命中的间奏区间（t 与 LyricIndex 同一歌词时钟
+// 口径）。没有间奏命中时返回 false。
+func (p *Player) LyricInterludeAt(t float64) (LyricInterlude, bool) {
+	p.mu.RLock()
+	list := p.interludes
+	p.mu.RUnlock()
+	// 区间按 Start 升序且互不重叠，二分找最后一个 Start <= t。
+	lo, hi := 0, len(list)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if list[mid].Start <= t {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo == 0 {
+		return LyricInterlude{}, false
+	}
+	il := list[lo-1]
+	if t < il.End {
+		return il, true
+	}
+	return LyricInterlude{}, false
 }
 
 // SetLyricAuxMode 切换歌词辅助行：关闭 / 翻译优先 / 音译优先。

@@ -132,3 +132,35 @@ func TestNowPlayingPopoverFollowsTheme(t *testing.T) {
 		t.Errorf("浮层明暗标记不对：light.dark=%v dark.dark=%v", light.dark, dark.dark)
 	}
 }
+
+// TestNowPlayingLightKaraokeContrast 浅色模式下逐字未唱词和注音（Ruby）不能再
+// 写死白字：白/白灰压在浅底上几乎看不见。这里钉住浅色（暖灰纸面与纯白）
+// 两套的未唱/已唱配色对页面底色的对比度。
+func TestNowPlayingLightKaraokeContrast(t *testing.T) {
+	cases := []struct {
+		name string
+		dark bool
+		pal  palette
+	}{
+		{"浅色纸面", false, palLight},
+		{"纯白", false, palWhite},
+	}
+	for _, tc := range cases {
+		th := &ui.Theme{
+			Dark:         tc.dark,
+			Background:   tc.pal.bg,
+			Surface:      tc.pal.card,
+			SurfaceHover: tc.pal.hover,
+			Border:       tc.pal.line,
+			Text:         tc.pal.ink,
+			TextMuted:    tc.pal.ink2,
+		}
+		nc := npPageFor(th)
+		if got := npContrast(nc.karaokeDim, nc.base); got < 6.5 {
+			t.Errorf("%s：逐字未唱/注音暗态对比度 %.1f:1，低于 6.5:1", tc.name, got)
+		}
+		if got := npContrast(nc.karaokeLit, nc.base); got < 7 {
+			t.Errorf("%s：逐字已唱/注音亮态对比度 %.1f:1，低于 7:1", tc.name, got)
+		}
+	}
+}

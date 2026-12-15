@@ -13,8 +13,8 @@ import (
 
 // 正在播放页的两个浮层（形态对齐主项目 components/NowPlaying.ts）：
 //
-//	⋮ 菜单（.np-menu）      —— 同名搜索 / 跳转歌手（多歌手逐项）/ 跳转专辑 /
-//	                           翻译开关 / 歌词大小步进。跳转前先收起正在播放页。
+//	⋮ 菜单（.np-menu）      —— 同名搜索 / 跳转歌手（多歌手进次级菜单）/ 跳转专辑 /
+//	                           翻译开关 / 歌词大小步进 / 歌词延迟。跳转前先收起正在播放页。
 //	音质胶囊浮窗（.np-qinfo）—— 只读展示音频流参数（编码/采样率/采样精度/码率/
 //	                           声道）+ 档位徽标。它【不是】音质切换器：切档只在
 //	                           播放条胶囊上做，两个浮层状态各自独立。
@@ -42,6 +42,7 @@ func (a *App) npJump(target string) {
 	a.npOpen.Set(false)
 	a.setNPQueue(false)
 	a.npMoreOpen.Set(false)
+	a.npSingerOpen.Set(false)
 	a.npQInfoOpen.Set(false)
 	a.Router.Push(target)
 }
@@ -63,11 +64,15 @@ func (a *App) npMoreMenu(anchor ui.Element) {
 			}
 			a.npMenuAuxRow(p)
 			a.npMenuSizeRow(p)
+			a.npMenuDelayRow(p)
 		})
 	}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 8})
 }
 
-// npMenuJumps 是三组跳转项：同名搜索、跳转歌手（多歌手逐项）、跳转专辑。
+// npMenuJumps 是三组跳转项：同名搜索、跳转歌手、跳转专辑。
+//
+// 多歌手不再平铺成「跳转歌手：xxx」把一级菜单撑长：一级只留一条「跳转歌手」，
+// 点开次级菜单再选具体歌手（与播放条右键菜单同款）。单歌手仍直接点即跳。
 func (a *App) npMenuJumps(p npPopPalette, cur player.Song) {
 	search, hasSearch := sameNameSearchRoute(cur)
 	npMenuItem(p, "同名搜索", !hasSearch, func() {
@@ -75,19 +80,29 @@ func (a *App) npMenuJumps(p npPopPalette, cur player.Song) {
 	})
 
 	singers := singersWithMid(cur)
-	if len(singers) == 0 {
+	switch len(singers) {
+	case 0:
 		npMenuItem(p, "跳转歌手", true, nil)
-	}
-	for _, g := range singers {
-		label := "跳转歌手"
-		if len(singers) > 1 {
-			// 多歌手逐项列出，名字区分（主项目跳转歌手：xxx 的形态）。
-			label = "跳转歌手：" + g.Name
-		}
-		g := g
-		npMenuItem(p, label, false, func() {
+	case 1:
+		g := singers[0]
+		npMenuItem(p, "跳转歌手", false, func() {
 			a.npJump(singerJumpRoute(g))
 		})
+	default:
+		item := npMenuItemArrow(p, "跳转歌手", false, func() {
+			a.npSingerOpen.Set(!a.npSingerOpen.Get())
+		})
+		ui.PopoverBase(item, a.npSingerOpen, func(panel ui.Element) {
+			npAttachAbove(panel, item)
+			npPopPanel(p, ui.Column().Style(s.MinWidth(148))).Children(func() {
+				for _, g := range singers {
+					g := g
+					npMenuItem(p, g.Name, false, func() {
+						a.npJump(singerJumpRoute(g))
+					})
+				}
+			})
+		}, ui.Placement{Side: ui.SideRight, Align: s.Start, Offset: 4})
 	}
 
 	album, hasAlbum := albumJumpRoute(cur)
@@ -137,24 +152,91 @@ func (a *App) npMenuSizeRow(p npPopPalette) {
 		return
 	}
 	val := a.Conf.Float("Style.LyricScale", 100) / 100
+	if a.lyricScaleSig == nil {
+		a.lyricScaleSig = ui.NewSignal(val)
+	}
 	row := ui.Row().Style(s.Width(s.Fill), s.Padding(5, 10), s.Radius(8), s.Align(s.Center), s.Gap(10)).Style(hoverFade, s.Hover(s.Background(p.hover)))
 	row.Children(func() {
 		ui.Text("歌词大小").Style(s.FontSize(fz(13)), s.TextColor(p.dim), s.Grow(1))
-		ui.Textf("%.0f%%", math.Round(val*100)).
-			Style(s.FontSize(fz(11.5)), s.TextColor(p.dim), s.SingleLine(true))
-		if a.lyricScaleSig == nil {
-			a.lyricScaleSig = ui.NewSignal(val)
-		}
+		// 读数跟着步进信号走：步进器一按下就改值，读数不能等整页重建。
+		ui.Dynamic(func() {
+			ui.Textf("%.0f%%", math.Round(a.lyricScaleSig.Get()*100)).
+				Style(s.FontSize(fz(11.5)), s.TextColor(p.dim), s.SingleLine(true))
+		})
 		st := ui.Stepper(a.lyricScaleSig, 0.7, 1.5, 0.1).Label("歌词大小调节")
 		st.OnChange(func() {
-			v := a.lyricScaleSig.Get()
-			a.Conf.Set("Style.LyricScale", math.Round(v*100))
+			// 只写配置：信号这一步已经由步进器写过了，歌词列的局部 Dynamic
+			// 跟着它重建（见 npLyricPane）。这里【不】能 invalidate——整页
+			// 重建会把按住的步进器换掉，连发当场断掉。
+			a.Conf.Set("Style.LyricScale", math.Round(a.lyricScaleSig.Get()*100))
 		})
 	})
 }
 
+// npMenuDelayRow 是歌词延迟行：− / 读数（点击归零）/ +，0.1s 一档、±10s，
+// 按歌曲记录（见 lyricdelay.go）。正数歌词更晚出现，负数更早出现。
+//
+// 无歌词或没有当前曲时不出现（调了也没东西可调）；与歌词大小行同一版式。
+func (a *App) npMenuDelayRow(p npPopPalette) {
+	cur, hasCur := a.PL.Current()
+	if !hasCur || lyricDelaySongKey(cur) == "" {
+		return
+	}
+	lines, state := a.PL.LyricLines()
+	if state != "ok" || len(lines) == 0 {
+		return
+	}
+	ms := a.lyricDelayMs(cur)
+	row := ui.Row().Style(s.Width(s.Fill), s.Padding(5, 10), s.Radius(8), s.Align(s.Center), s.Gap(10)).Style(hoverFade, s.Hover(s.Background(p.hover)))
+	row.Children(func() {
+		ui.Text("歌词延迟").Style(s.FontSize(fz(13)), s.TextColor(p.dim), s.Grow(1), s.SingleLine(true))
+		a.npDelayButton(p, "−", "歌词提前 0.1 秒", ms <= -lyricDelayLimit, func() {
+			a.stepLyricDelay(cur, -1)
+		})
+		val := ui.ButtonBase().Style(s.MinWidth(46), s.Height(22), s.Padding(0, 4), s.Radius(7), s.Align(s.Center), s.Justify(s.Center)).Style(hoverFade, s.Hover(s.Background(p.hover), s.TextColor(p.text)))
+		val.Tooltip("点击归零（本曲）")
+		val.Label("重置歌词延迟")
+		val.Children(func() {
+			ui.Text(fmtLyricDelay(ms)).Style(s.FontSize(fz(11.5)), s.TextColor(p.dim), s.SingleLine(true))
+		})
+		val.OnClick(func() {
+			a.setLyricDelayMs(cur, 0)
+		})
+		a.npDelayButton(p, "+", "歌词延后 0.1 秒", ms >= lyricDelayLimit, func() {
+			a.stepLyricDelay(cur, 1)
+		})
+	})
+}
+
+// npDelayButton 是延迟行两侧的圆钮。Label/Tooltip 用完整动作文案，读屏与
+// 测试（也是按钮的可访问名）都能找到，可见字符只留 − / +。
+func (a *App) npDelayButton(p npPopPalette, glyph, label string, disabled bool, run func()) {
+	b := ui.ButtonBase().Style(s.Width(22), s.Height(22), s.Radius(11), s.Align(s.Center), s.Justify(s.Center)).Style(hoverFade, s.Hover(s.Background(p.hover), s.TextColor(p.text)))
+	b.Label(label)
+	b.Tooltip(label)
+	b.Children(func() {
+		ui.Text(glyph).Style(s.FontSize(fz(14)), s.TextColor(p.dim), s.SingleLine(true))
+	})
+	if disabled {
+		b.Disabled(true).Style(ui.LiveOpacity(0.35))
+		return
+	}
+	b.OnClick(func() {
+		run()
+	})
+}
+
 // npMenuItem 是菜单里的一条跳转项。禁用项不响应点击（对齐主项目 disabled 按钮）。
-func npMenuItem(p npPopPalette, label string, disabled bool, run func()) {
+func npMenuItem(p npPopPalette, label string, disabled bool, run func()) ui.Element {
+	return npMenuItemWithArrow(p, label, false, disabled, run)
+}
+
+// npMenuItemArrow 是带「›」提示的菜单项：点开次级菜单（如多歌手时的跳转歌手）。
+func npMenuItemArrow(p npPopPalette, label string, disabled bool, run func()) ui.Element {
+	return npMenuItemWithArrow(p, label, true, disabled, run)
+}
+
+func npMenuItemWithArrow(p npPopPalette, label string, arrow, disabled bool, run func()) ui.Element {
 	item := ui.ButtonBase().Style(s.Width(s.Fill), s.Padding(7, 10), s.Radius(8)).Style(hoverFade, s.Hover(s.Background(p.hover), s.TextColor(p.text)))
 	// 文字必须包进 item.Children：MyGo 的元素挂给当前构建栈的父节点，
 	// 不包就是按钮的兄弟，点文字命不中按钮。
@@ -162,14 +244,18 @@ func npMenuItem(p npPopPalette, label string, disabled bool, run func()) {
 		// Grow(1) 把文字撑满行宽：ButtonBase 自带 .Style(s.Align(s.Center), s.Justify(s.Center))，不撑的话
 		// 标签会在行里居中，跟主项目 .np-menu-item 的左对齐不符。
 		ui.Text(label).Style(s.FontSize(fz(13)), s.TextColor(p.dim), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
+		if arrow {
+			ui.Text("›").Style(s.FontSize(fz(13)), s.TextColor(p.dim), s.SingleLine(true))
+		}
 	})
 	if disabled {
 		item.Disabled(true).Style(ui.LiveOpacity(0.45))
-		return
+		return item
 	}
 	item.OnClick(func() {
 		run()
 	})
+	return item
 }
 
 // npMenuEmpty 是菜单的空态行（主项目 .np-menu-empty）。

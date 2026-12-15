@@ -243,18 +243,20 @@ func npPageFor(t *ui.Theme) npPageColors {
 		}
 	}
 	return npPageColors{
-		base:         t.Background,
-		scrimTop:     t.Background.Alpha(0.30),
-		scrimBottom:  t.Background.Alpha(0.62),
-		leftScrim:    t.Background.Alpha(0.66),
-		mistAlpha:    0.18,
-		blur:         0.30,
-		ink:          t.Text,
-		inkMuted:     t.TextMuted,
-		lyric:        t.Text,
-		aux:          t.Text.Alpha(0.78),
-		auxDim:       t.Text.Alpha(0.52),
-		karaokeDim:   t.Text.Alpha(0.58),
+		base:        t.Background,
+		scrimTop:    t.Background.Alpha(0.30),
+		scrimBottom: t.Background.Alpha(0.62),
+		leftScrim:   t.Background.Alpha(0.66),
+		mistAlpha:   0.18,
+		blur:        0.30,
+		ink:         t.Text,
+		inkMuted:    t.TextMuted,
+		lyric:       t.Text,
+		aux:         t.Text.Alpha(0.78),
+		auxDim:      t.Text.Alpha(0.52),
+		// 浅色下小字注音与未唱词都要看得清：0.58 的墨色在浅底上只有约 4:1，
+		// 提高到 0.76（对暖灰纸面约 7:1）后再配合主题墨色。
+		karaokeDim:   t.Text.Alpha(0.76),
 		karaokeLit:   t.Text,
 		coverBg:      t.Text.Alpha(0.05),
 		coverBorder:  t.Text.Alpha(0.10),

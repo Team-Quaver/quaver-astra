@@ -1,7 +1,10 @@
 package appui
 
 import (
+	"strconv"
 	"time"
+
+	"github.com/Team-Quaver/quaver-astra/internal/player"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -139,7 +142,9 @@ func (a *App) advanceLyricFollow() {
 			a.npResume = true
 		case a.npPauseWake != a.npFollowPause:
 			a.npPauseWake = a.npFollowPause
-			c.After(a.npFollowPause.Sub(now), a.invalidate)
+			// 到期唤醒只跟歌词有关（恢复模糊 + 把列表带回当前句）：浮层开着
+			// 时不能为它把浮层拆掉重建（见 invalidateLyric）。
+			c.After(a.npFollowPause.Sub(now), a.invalidateLyric)
 		}
 		// 墙钟副本也可能先到（测试的假时钟不走，time.Now 走）。两者任一
 		// 到期都把静默期清干净，避免一半时钟还停在暂停态。
@@ -189,7 +194,9 @@ func (a *App) npFollowStep() {
 		if a.npRowRect.H > 0 {
 			a.npRowRect.Y = a.npLyricFocusY(a.npListRect) - a.npRowRect.H/2
 		}
-		a.invalidateAsync()
+		// 落定重建只跟歌词有关：⋮ 菜单/音质浮窗开着时不能把它拆掉重建
+		// （见 invalidateLyric）。
+		a.invalidateLyricAsync()
 		return
 	}
 	if !f.active {
@@ -224,6 +231,7 @@ func (a *App) resetLyricFollowOnSongChange(key string) {
 	a.npFollowPauseWall = time.Time{}
 	a.npPauseWake = time.Time{}
 	a.lastLyricLine = -2
+	a.lastInterludeOK, a.lastInterludeAnchor = false, 0
 	a.npShown = 0
 	// 换一个全新的 ScrollState 而不是对旧的 ScrollTo(0)：旧状态要等下一次
 	// 布局才落位，期间只要跟随动画或用户滚动把它写成非零，旧偏移就会被误判
@@ -236,6 +244,24 @@ func (a *App) resetLyricFollowOnSongChange(key string) {
 	a.npResume, a.npSnapAt = false, time.Time{}
 	a.npRowLine, a.npRowRect = -1, ui.Rect{}
 	a.npList.ScrollTo(0, s.Start)
+}
+
+// lyricFollowKey 是歌词跟随所属曲目的稳定标识：曲库用 Mid，网盘用 CloudKey，
+// 再退回 SongID/歌名，避免没有 Mid 的曲目切歌时被当成同一首而不重置跟随状态。
+func lyricFollowKey(s player.Song) string {
+	if s.CloudKey != "" {
+		return "cloud:" + s.CloudKey
+	}
+	if s.CloudFileID != "" {
+		return "cloudfile:" + s.CloudFileID
+	}
+	if s.Mid != "" {
+		return s.Mid
+	}
+	if s.SongID > 0 {
+		return strconv.FormatInt(s.SongID, 10) + "/" + s.DisplayName()
+	}
+	return s.DisplayName() + "\x00" + s.Artists
 }
 
 // followLyricLine 记下「当前句变了」，目标偏移等这一行建出来再算。

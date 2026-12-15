@@ -693,7 +693,7 @@ type QRCode struct {
 	Img        string `json:"img"` // data URL
 }
 
-// QRStatus /login/qrcode/{channel}/status：event 1=已扫 2=待确认 3=过期 4=拒绝，done=完成。
+// QRStatus /login/qrcode/{channel}/status：event 1=等待扫码 2=已扫码待确认 3=过期 4=拒绝，done=完成。
 type QRStatus struct {
 	Event int    `json:"event"`
 	Done  bool   `json:"done"`

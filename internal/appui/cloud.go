@@ -770,6 +770,7 @@ func (a *App) reloadCloudLyric(key string) {
 	}
 	// 新歌词的行数/时间轴可能变了，强制下一次构建重新跟一次当前句。
 	a.lastLyricLine = -2
+	a.lastInterludeOK, a.lastInterludeAnchor = false, 0
 	a.PL.ReloadLyric()
 }
 

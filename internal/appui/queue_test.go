@@ -3,6 +3,7 @@ package appui
 import (
 	"fmt"
 	"image/color"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -206,6 +207,92 @@ func TestQueueReopensAtCurrentSong(t *testing.T) {
 	tester.Advance(400 * time.Millisecond)
 	tester.Frame()
 	openQueue()
+}
+
+// TestQueueFirstOpenCentersCurrentSongWithoutClipping：启动后第一次打开队列
+// （包括配置里本来就记着展开）的第一帧就要把当前曲目居中显示。
+//
+// 回归：旧实现用缓存的 queueList.viewport 算居中偏移，而首次建列表时
+// 视口还没量过（0），算出的偏移是 row*行高 + 半行，当前曲目顶在最上边被
+// 列表裁掉一半。
+func TestQueueFirstOpenCentersCurrentSongWithoutClipping(t *testing.T) {
+	app, tester := npTestApp(t, color.RGBA{R: 255, A: 255})
+	songs := make([]player.Song, 40)
+	for i := range songs {
+		songs[i] = player.Song{
+			Mid:     fmt.Sprintf("f%02d", i),
+			Title:   fmt.Sprintf("首开队列歌曲 %02d", i),
+			Artists: "测试歌手",
+		}
+	}
+	const current = 25
+	app.PL.PlayList(songs, current)
+	app.invalidate()
+	app.npOpen.Set(false)
+	// 模拟启动时配置 Window.QueueOpen 就已经是展开状态：首帧直接建停靠栏。
+	app.queueOpen.Set(true)
+	app.queueJumpPending = true
+	tester.Frame()
+
+	if app.queueList.viewport <= 0 {
+		t.Fatalf("首帧后列表视口仍未量到：%v", app.queueList.viewport)
+	}
+	off := app.queueList.Offset()
+	want := float64(current)*queueRowH - (float64(app.queueList.viewport)-queueRowH)/2
+	if math.Abs(off-want) > 1 {
+		t.Fatalf("首开后滚动偏移 = %.1f，期望 %.1f（当前曲目应居中，而不是顶在列表顶部被削半）", off, want)
+	}
+
+	row, ok := tester.Find("首开队列歌曲 25")
+	if !ok {
+		t.Fatalf("首帧看不到当前曲目；当前文本：%v", tester.Texts())
+	}
+	head, ok := tester.Find("播放列表 · 40 首")
+	if !ok {
+		t.Fatalf("首帧看不到播放列表头行；当前文本：%v", tester.Texts())
+	}
+	if row.Y < head.Y+head.H {
+		t.Errorf("当前曲目行 Y=%.1f 压在头行（%.1f~%.1f）下/被列表裁切", row.Y, head.Y, head.Y+head.H)
+	}
+	if row.Y+row.H > float32(testWinH-barH) {
+		t.Errorf("当前曲目行底 %.1f 超出内容区底部 %.1f", row.Y+row.H, float32(testWinH)-barH)
+	}
+}
+
+// TestNowPlayingQueueFirstOpenCentersCurrentSong：正在播放页右栏第一次切到
+// 队列（npQueue 不落盘，每次都是首开）也要按右栏自己的视口高度居中，不能
+// 拿停靠栏的旧测量值或 0 来算偏移。
+func TestNowPlayingQueueFirstOpenCentersCurrentSong(t *testing.T) {
+	app, tester := npTestApp(t, color.RGBA{R: 255, A: 255})
+	songs := make([]player.Song, 40)
+	for i := range songs {
+		songs[i] = player.Song{
+			Mid:     fmt.Sprintf("n%02d", i),
+			Title:   fmt.Sprintf("右栏队列歌曲 %02d", i),
+			Artists: "测试歌手",
+		}
+	}
+	const current = 25
+	app.PL.PlayList(songs, current)
+	app.invalidate()
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+
+	if err := tester.Click("显示播放队列"); err != nil {
+		t.Fatalf("点不到队列标签：%v", err)
+	}
+	tester.Frame()
+	if app.queueList.viewport <= 0 {
+		t.Fatalf("右栏队列视口未量到：%v", app.queueList.viewport)
+	}
+	off := app.queueList.Offset()
+	want := float64(current)*queueRowH - (float64(app.queueList.viewport)-queueRowH)/2
+	if math.Abs(off-want) > 1 {
+		t.Fatalf("右栏队列首开滚动偏移 = %.1f，期望 %.1f（应按右栏视口居中）", off, want)
+	}
+	if _, ok := tester.Find("右栏队列歌曲 25"); !ok {
+		t.Fatalf("右栏队列首开看不到当前曲目；当前文本：%v", tester.Texts())
+	}
 }
 
 // TestQueueFallsBackToDockWhenNowPlayingCloses：收起正在播放页，队列还在，

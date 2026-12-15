@@ -288,10 +288,14 @@ func (s *posSmoother) smooth(now time.Time, pos float64, playing bool, key strin
 // 调用它，逐字进度随重绘推进，不必每帧重建视图。
 func (a *App) lyricPosAt(now time.Time) float64 {
 	key := ""
+	pos := a.PL.Position()
 	if cur, ok := a.PL.Current(); ok {
-		key = cur.Mid
+		key = songSwapKey(cur)
+		// 歌词延迟（按歌曲）：正数让歌词更晚出现，负数提前。播放本身的位置
+		// 不参与这个调整，只有歌词渲染时钟扣减。
+		pos -= float64(a.lyricDelayMs(cur)) / 1000
 	}
-	return a.pos.smooth(now, a.PL.Position(), a.PL.Playing(), key)
+	return a.pos.smooth(now, pos, a.PL.Playing(), key)
 }
 
 // lyricPos 是逐字高亮用的连续播放位置。
@@ -493,9 +497,11 @@ func (a *App) karaokeRubyLine(ql player.QrcLine, current bool, size float32, wid
 		}
 
 		for _, g := range rubies {
+			// 注音走调用方的配色（与正文同一套主题色），不能写死白色：浅色
+			// 模式下白字压在浅底上几乎看不见（用户反馈过注音可读性很差）。
 			rubySpan := ui.Span{
 				Text:  g.text,
-				Style: style.Of(rubyStyle, style.TextColor(style.RGBA(255, 255, 255, 0.52))),
+				Style: style.Of(rubyStyle, style.TextColor(colorAt(0))),
 			}
 			if !current {
 				p.RichText(boxX+g.x-g.w/2, r.Y+g.y, 0, rubySpan)
@@ -504,17 +510,17 @@ func (a *App) karaokeRubyLine(ql player.QrcLine, current bool, size float32, wid
 			rx, ry := boxX+g.x-g.w/2, r.Y+g.y
 			if !ktv {
 				// 淡显高亮：注音整段按自己的时间轴在暗亮两色间渐变。
-				rubySpan.Style = style.Of(rubySpan.Style, style.TextColor(karaokeColor(rubyFill(g.ruby, pos)).Alpha(0.78)))
+				rubySpan.Style = style.Of(rubySpan.Style, style.TextColor(colorAt(rubyFill(g.ruby, pos))))
 				p.RichText(rx, ry, 0, rubySpan)
 				continue
 			}
 			// 注音跟着扫色：底色停在暗态，亮色按注音自己的时间轴从左到右
 			// 裁上去。注音太小，不再叠羽化带。
-			rubySpan.Style = style.Of(rubySpan.Style, style.TextColor(karaokeColor(0).Alpha(0.78)))
+			rubySpan.Style = style.Of(rubySpan.Style, style.TextColor(colorAt(0)))
 			p.RichText(rx, ry, 0, rubySpan)
 			if rf := rubyFill(g.ruby, pos); rf > 0 {
 				litRuby := rubySpan
-				litRuby.Style = style.Of(litRuby.Style, style.TextColor(karaokeColor(1).Alpha(0.78)))
+				litRuby.Style = style.Of(litRuby.Style, style.TextColor(colorAt(1)))
 				p.Clip(ui.Rect{X: rx, Y: ry, W: g.w * min(rf, 1), H: g.h}, 0, func() {
 					p.RichText(rx, ry, 0, litRuby)
 				})

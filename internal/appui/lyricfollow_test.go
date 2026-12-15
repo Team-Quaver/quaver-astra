@@ -663,6 +663,194 @@ func TestLyricHoverDoesNotRebuild(t *testing.T) {
 	}
 }
 
+// TestLyricFollowSyncsImmediatelyOnSongSwitch 守住「切歌时不等 3 秒才同步
+// 当前歌词」。
+//
+// 病根：换曲时 reset 把列表滚回顶部，但 ScrollState.ScrollTo 要等下一次布局
+// 才真正改 Y；紧接着 advanceLyricFollow 读到上一首的旧偏移、以为用户滚了
+// 歌词，于是误开 3s 静默期，新歌开头 3 秒歌词不跟随也不居中。修法是换曲
+// 那一帧把旧偏移按「自己滚的」吸收掉并清零基准。
+func TestLyricFollowSyncsImmediatelyOnSongSwitch(t *testing.T) {
+	b := midLyricBackend{
+		npBackend: npBackend{qrc: testQRCXML},
+		byMid:     map[string]string{"m1": testQRCXML, "m2": "[0,1000]换了一首"},
+	}
+	app, tester := npTestAppEngineBackend(t, color.RGBA{R: 96, G: 148, B: 210, A: 255}, testQRCXML, "", loadEngine{}, b)
+	app.PL.EnqueueNext(player.Song{Mid: "m2", Title: "第二首", Artists: "周杰伦", Album: "叶惠美", AlbumPmid: "001Qu4I30VtaFH", Interval: 200})
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+	if app.npSongKey != "m1" {
+		t.Fatalf("首曲 npSongKey = %q，期望 m1", app.npSongKey)
+	}
+
+	// 先滚歌词，制造非零偏移并进入 3s 静默期。
+	tester.Scroll(ui.Point{X: 700, Y: 350}, 0, 180)
+	tester.Frame()
+	if app.npScroll.Y() == 0 {
+		t.Fatal("滚动没有产生非零偏移，测不到换曲时的旧偏移")
+	}
+	if !app.lyricFollowPaused(time.Now()) {
+		t.Fatal("滚动后没有进入静默期")
+	}
+
+	// 换曲：reset 应清掉静默期，并且不能把旧偏移误判成用户滚动。
+	app.PL.Jump(1)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		cur, ok := app.PL.Current()
+		lines, st := app.PL.LyricLines()
+		if ok && cur.Mid == "m2" && st == "ok" && len(lines) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("换曲后新歌词未就绪")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	tester.Frame()
+
+	if app.lyricFollowPaused(time.Now()) {
+		t.Fatal("切歌后仍被 3s 静默期挡住，歌词没有立即同步")
+	}
+	if !app.npFollow.pending && !app.npFollow.active {
+		t.Fatal("切歌后没有立即把当前句纳入跟随")
+	}
+	if app.npSongKey != "m2" {
+		t.Errorf("换曲后 npSongKey = %q，期望 m2", app.npSongKey)
+	}
+}
+
+type midLyricBackend struct {
+	npBackend
+	byMid map[string]string
+}
+
+func (b midLyricBackend) FetchLyric(mid string, trans, roma bool) (string, string, string, error) {
+	if q, ok := b.byMid[mid]; ok {
+		return q, "", "", nil
+	}
+	return b.npBackend.FetchLyric(mid, trans, roma)
+}
+
+// lyricFollowMultiApp 用 40 句歌词 + 两首歌的队列，位置停在 4.5s（第 4 句），
+// 用来测在 NP 队列里/页外切歌再回到歌词时是否还对齐当前句。
+func lyricFollowMultiApp(t *testing.T) (*App, *seekEngine, *ui.Tester) {
+	t.Helper()
+	eng := &seekEngine{pos: 4.5}
+	qrc := lyricFollowQRC(40)
+	b := midLyricBackend{
+		npBackend: npBackend{qrc: qrc},
+		byMid:     map[string]string{"m1": qrc, "m2": lyricFollowQRC(30)},
+	}
+	app, tester := npTestAppEngineBackend(t, color.RGBA{R: 96, G: 148, B: 210, A: 255}, qrc, "", eng, b)
+	app.PL.EnqueueNext(player.Song{Mid: "m2", Title: "七里香", Artists: "周杰伦", Album: "叶惠美", AlbumPmid: "001Qu4I30VtaFH", Interval: 299})
+	app.PL.StartTicker()
+	waitLyricIndex(t, app, 3)
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+	settleLyricFollow(t, app, tester)
+	if app.npScroll.Y() <= 0 {
+		t.Fatalf("首曲当前句没有产生非零滚动偏移（Y=%.1f）", app.npScroll.Y())
+	}
+	return app, eng, tester
+}
+
+func waitLyricFollowCurrent(t *testing.T, app *App, tester *ui.Tester, text string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		cur, ok := app.PL.Current()
+		lines, st := app.PL.LyricLines()
+		if ok && cur.Mid == "m2" && st == "ok" && len(lines) == 40 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("切到第二首后歌词未就绪")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	for i := 0; i < 80 && (app.npFollow.active || app.npFollow.pending); i++ {
+		tester.Advance(16 * time.Millisecond)
+	}
+	tester.Frame()
+	// 再多走一点，让刚起步的动画/布局也落定。
+	tester.Advance(400 * time.Millisecond)
+	tester.Frame()
+	r := mustFind(t, tester, text)
+	focus := app.npLyricFocusY(app.npListRect)
+	if d := (r.Y + r.H/2) - focus; d > 8 || d < -8 {
+		t.Fatalf("当前句 %q 中心 %.1f 没对齐封面中心 %.1f（偏差 %.1f，scrollY=%.1f）",
+			text, r.Y+r.H/2, focus, d, app.npScroll.Y())
+	}
+}
+
+// TestLyricFollowSyncsAfterSongSwitchInNPQueue 守住「在正在播放页队列里切歌，
+// 再切回歌词位置不对」。
+func TestLyricFollowSyncsAfterSongSwitchInNPQueue(t *testing.T) {
+	app, _, tester := lyricFollowMultiApp(t)
+
+	if err := tester.Click("显示播放队列"); err != nil {
+		t.Fatalf("切不到队列：%v", err)
+	}
+	tester.Frame()
+	app.PL.Jump(1)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		cur, ok := app.PL.Current()
+		_, st := app.PL.LyricLines()
+		if ok && cur.Mid == "m2" && st == "ok" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("队列里切到第二首后歌词未就绪")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	waitLyricIndex(t, app, 3)
+	tester.Frame()
+	if err := tester.Click("显示歌词"); err != nil {
+		t.Fatalf("切不回歌词：%v", err)
+	}
+	tester.Frame()
+	if app.lyricFollowPaused(time.Now()) {
+		t.Fatal("队列里切歌后回歌词仍被 3s 静默期挡住")
+	}
+	waitLyricFollowCurrent(t, app, tester, "第4句")
+}
+
+// TestLyricFollowSyncsAfterSongSwitchOutsideNP 守住「在正在播放页外切歌，
+// 再打开正在播放页歌词位置不对」。
+func TestLyricFollowSyncsAfterSongSwitchOutsideNP(t *testing.T) {
+	app, _, tester := lyricFollowMultiApp(t)
+
+	app.npOpen.Set(false)
+	tester.Frame()
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+	app.PL.Jump(1)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		cur, ok := app.PL.Current()
+		_, st := app.PL.LyricLines()
+		if ok && cur.Mid == "m2" && st == "ok" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("页外切到第二首后歌词未就绪")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	waitLyricIndex(t, app, 3)
+	app.npOpen.Set(true)
+	tester.Frame()
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+	if app.lyricFollowPaused(time.Now()) {
+		t.Fatal("页外切歌后打开正在播放页仍被 3s 静默期挡住")
+	}
+	waitLyricFollowCurrent(t, app, tester, "第4句")
+}
+
 // TestLyricFollowSongSwitchResetThenSeekStaysAligned 守住真实窗口里的
 // 「切歌后跳转时间，歌词跑回顶部、当前句对不上、模糊还在」。
 //

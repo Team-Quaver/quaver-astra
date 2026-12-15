@@ -17,6 +17,7 @@ var reLrcTS = regexp.MustCompile(`\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]`)
 // 本行缺哪一路就回落另一路。振假名不在这里——它挂在 QrcWord.Ruby 上。
 type LyricLine struct {
 	Time  float64 // 秒
+	End   float64 // 秒；行结束时间（逐字/带时长来源才有，0 表示未知）
 	Text  string
 	Trans string
 	Roma  string
@@ -293,13 +294,83 @@ func abs(v float64) float64 {
 	return v
 }
 
+// lyricLead 是歌词时间轴相对播放时钟的整体提前量（秒）：解析出来的歌词
+// 时间戳通常比人耳听到该句早约 0.2s，行高亮与间奏点统一按这个口径补偿。
+const lyricLead = 0.2
+
+// minLyricInterludeGap 是判定「间奏」的最小空隙（秒），对齐 AMLL 的 7s：
+// 短于它的句间停顿不插间奏点，否则普通换气也会被当成间奏闪烁。
+const minLyricInterludeGap = 7.0
+
+// LyricInterlude 是一段歌词之间的间奏区间（秒，已按歌词渲染时钟补偿
+// lyricLead）。Anchor 是间奏前的最后一行，-1 表示第一句之前的前奏。
+type LyricInterlude struct {
+	Start  float64
+	End    float64
+	Anchor int
+}
+
+// computeLyricInterludes 从歌词行时间轴推导互不重叠的间奏区间。
+//
+// 扫描方式与 AMLL 一致：按前缀最大结束时间求并集，保证产出的间奏不与任何
+// 歌词行重叠（多行重叠/对唱时前一行结束时间不一定就是最晚结束）。
+// 行结束时间优先取 LyricLine.End（QRC/TTML 的显式时长），缺失时用后继行的
+// 起始时间兜底——纯行级 LRC 没有行尾时长，因此不会凭空生出间奏。
+func computeLyricInterludes(lines []LyricLine, qrc []QrcLine) []LyricInterlude {
+	if len(lines) == 0 {
+		return nil
+	}
+	ends := make([]float64, len(lines))
+	for i := range lines {
+		start := lines[i].Time
+		end := lines[i].End
+		if end <= start && i < len(qrc) {
+			if e := qrc[i].End(); e > start {
+				end = e
+			}
+		}
+		if end <= start && i+1 < len(lines) {
+			end = lines[i+1].Time
+		}
+		if end < start {
+			end = start
+		}
+		ends[i] = end
+	}
+
+	var out []LyricInterlude
+	maxEnd := 0.0
+	for i := -1; i < len(lines)-1; i++ {
+		if i >= 0 && ends[i] > maxEnd {
+			maxEnd = ends[i]
+		}
+		gapEnd := maxEnd
+		if next := lines[i+1].Time; next > gapEnd {
+			gapEnd = next
+		}
+		if gapEnd-maxEnd < minLyricInterludeGap {
+			continue
+		}
+		start := maxEnd - lyricLead
+		if start < 0 {
+			start = 0
+		}
+		end := gapEnd - lyricLead
+		if end <= start {
+			continue
+		}
+		out = append(out, LyricInterlude{Start: start, End: end, Anchor: i})
+	}
+	return out
+}
+
 // LyricIndexAt 返回 t 时刻正在唱的行号（-1 表示前奏）。
 func LyricIndexAt(lines []LyricLine, t float64) int {
 	if len(lines) == 0 {
 		return -1
 	}
 	// 歌词时间轴整体比实际播放早 ~0.2s，与主项目一致做补偿
-	t += 0.2
+	t += lyricLead
 	idx := -1
 	for i := range lines {
 		if lines[i].Time <= t {

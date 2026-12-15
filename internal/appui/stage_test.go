@@ -170,3 +170,54 @@ func TestKTVSweepSurvivesFollowingRows(t *testing.T) {
 		t.Errorf("当前词左/右最亮 %d/%d：边界没有落在词内，像是整词直接翻亮", left, right)
 	}
 }
+
+// TestQRCKanaRubyUsesLightThemeInk 守住浅色模式下 Ruby/注音的可读性：
+// 注音必须跟正文走主题墨色，而不是写死白色。这里在浅色底上用浅色页的
+// karaokeDim/karaokeLit 配色画一行带注音的歌词，注音带里必须有明显的深色
+// 落墨；旧实现写死白色（alpha .52/.78）时这片区域与浅底几乎同色。
+func TestQRCKanaRubyUsesLightThemeInk(t *testing.T) {
+	app, _ := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
+	family := registerTestLyricFont(t)
+	app.Conf.Set("Style.LyricFontMode", "custom")
+	app.Conf.Set("Style.LyricFontCustom", family)
+	light := npPageFor(npThemeFor(false))
+
+	ql := player.ParseQRC("[0,2000]震(0,1000)えて(1000,1000)\n[kana:1AB]")[0]
+	if !ql.HasRuby() {
+		t.Fatal("测试 QRC 没有解析出注音")
+	}
+	tester := ui.NewTester(func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(light.base)).Children(func() {
+			app.karaokeRubyLine(ql, true, 40, 360, style.Start, func(fill float32) style.Color {
+				if fill >= 1 {
+					return light.karaokeLit
+				}
+				return light.karaokeDim
+			}, false)
+		})
+	}, 420, 180)
+	tester.Frame()
+
+	r, ok := tester.Find(ql.Text + " AB")
+	if !ok {
+		t.Fatalf("找不到 ruby 行；当前文本：%v", tester.Texts())
+	}
+	img := tester.Image()
+	if img == nil {
+		t.Fatal("无法取得渲染结果")
+	}
+	dark := 0
+	// 注音占行顶那一窄条（正文从 r.Y + rubyH 开始）；只数这一条里的深色像素。
+	bandBottom := int(r.Y + r.H*0.42)
+	for y := int(r.Y) + 1; y < bandBottom; y++ {
+		for x := int(r.X); x < int(r.X+r.W); x++ {
+			px := at(img, x, y)
+			if colorLuminance(style.RGB(px.R, px.G, px.B)) < 0.4 {
+				dark++
+			}
+		}
+	}
+	if dark < 8 {
+		t.Errorf("浅色模式下注音带深色像素只有 %d 个：注音很可能仍是白字压在浅底上", dark)
+	}
+}

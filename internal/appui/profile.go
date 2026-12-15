@@ -259,6 +259,12 @@ func (a *App) profileLogout(st *profileState) {
 			}
 			st.logoutPending = true
 			a.pendingToast = "已退出登录"
+			// 登录页的「登录成功」与快速登录账号属于刚退出的这一次登录，
+			// 立刻清掉，别等下一次打开登录页时还挂着上一轮的文案。
+			a.resetLogin()
+			// 退出登录后清空播放队列：队列里的歌属于刚退出的账号，留在列表里既
+			// 无法继续播（取流要登录），继续播上一首也像是账号还没退干净。
+			a.PL.ClearQueue()
 			a.PL.RefreshUser()
 		})
 	}()

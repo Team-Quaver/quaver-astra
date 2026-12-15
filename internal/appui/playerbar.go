@@ -392,6 +392,7 @@ func (a *App) barNPActions(t *ui.Theme, cur player.Song, hasCur bool) []ui.Eleme
 		})
 
 		more := a.iconBtn("more", "更多操作", 17, func() {
+			a.npSingerOpen.Set(false)
 			a.npMoreOpen.Set(!a.npMoreOpen.Get())
 			// 同一锚区只开一个（主项目 closeQMenu 的互斥）
 			a.npQInfoOpen.Set(false)

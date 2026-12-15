@@ -325,7 +325,7 @@ func (a *App) npTextTick(c *ui.Context) bool {
 // 用 LiveOpacity/LivePose 读它：动画期间只重绘、不重建整页。
 func (a *App) nowPlaying(t *ui.Theme) {
 	cur, hasCur := a.PL.Current()
-	a.resetLyricFollowOnSongChange(cur.Mid)
+	a.resetLyricFollowOnSongChange(lyricFollowKey(cur))
 	// 跟随动画只读一次当前偏移并把下一帧排在自己的时钟上；不要让
 	// 整个视图订阅 npScroll——布局写完 ScrollState 会在帧尾再触发一次
 	// 整页重建，新树没量过几何，之后的点击/拖动全落空。
@@ -416,7 +416,19 @@ func (a *App) npLyricPane(t *ui.Theme, nc npPageColors) {
 		// 	}
 		// })
 		// ui.Box(c).Style(style.Width(style.Fill)).Height(1).Style(style.Background(ui.RGBA(255, 255, 255, 0.08)))
-		a.lyricColumn(t, nc)
+		//
+		// 歌词字号是建行时按 Style.LyricScale 算死的（lyricColumnLine），改字号
+		// 只有重建这一块才生效。整页重建会把 ⋮ 菜单里按住的步进器换掉：它一按
+		// 下就改值、按住还会连发，重建当场把连发打断（AGENTS.md「按压期间不
+		// 重建」）。所以字号改动只让歌词这一块重建——局部 Dynamic 订阅缩放
+		// 信号，浮层与步进器原样留着。面板内部用 Untrack 构建，免得列表滚动、
+		// 窗口尺寸这类读取把整块拖进这次重建（同歌手页的标签面板）。
+		ui.Dynamic(func() {
+			if sig := a.lyricScaleSig; sig != nil {
+				sig.Get()
+			}
+			ui.Untrack(func() struct{} { a.lyricColumn(t, nc); return struct{}{} })
+		})
 	})
 }
 
@@ -431,7 +443,7 @@ func (a *App) npQueuePane(t *ui.Theme) {
 	pane.Children(func() {
 		// 播放页上用顶部标签切回歌词，头行不再重复一个「收起」。
 		a.queueHead(s, nil)
-		a.queueBody(s)
+		a.queueBody(s, true)
 	})
 }
 
@@ -760,10 +772,8 @@ func (a *App) npCover(nc npPageColors, cur player.Song, hasCur bool, size float3
 		bsz := box.Size()
 		ui.Effect(func() {
 			bsz.Get()
-			if b := box.Bounds(); b.H > 0 {
-				a.npCoverRect = b
-			}
 			if b := box.LayoutBounds(); b.H > 0 {
+				a.npCoverRect = b
 				a.npCoverTarget = b
 			}
 		})
@@ -788,10 +798,11 @@ func (a *App) npCover(nc npPageColors, cur player.Song, hasCur bool, size float3
 	fsz := frame.Size()
 	ui.Effect(func() {
 		fsz.Get()
-		if b := frame.Bounds(); b.H > 0 {
-			a.npCoverRect = b
-		}
+		// LayoutBounds 不是 Bounds：后者带页面开合/换曲位移的变换，动画中间
+		// 量到的坐标会和歌词行的 LayoutBounds 差一个位移（56px 偏移），跟随
+		// 目标因此把当前句算偏。对齐几何统一用布局坐标。
 		if b := frame.LayoutBounds(); b.H > 0 {
+			a.npCoverRect = b
 			a.npCoverTarget = b
 		}
 	})
@@ -923,13 +934,22 @@ func (a *App) qualityPillNP(nc npPageColors) {
 func (a *App) lyricColumn(t *ui.Theme, nc npPageColors) {
 	c := ui.Current()
 	lines, state := a.PL.LyricLines()
-	cur := a.PL.LyricIndex(a.PL.Position())
+	clock := a.lyricClockAt(a.PL.Position())
+	cur := a.PL.LyricIndex(clock)
+	interlude, hasInterlude := a.PL.LyricInterludeAt(clock)
 
-	if state == "ok" && cur >= 0 && cur != a.lastLyricLine {
+	if state == "ok" {
+		// 记下这一帧的歌词状态：心跳的 lyricLineMoved 靠它判断「当前句或
+		// 间奏状态变了」。间奏没有换行（cur 仍是锚定行），所以必须单独记，
+		// 否则圆点行的插入/摘除要等下一次别的重建才会发生。
+		moved := cur != a.lastLyricLine
 		a.lastLyricLine = cur
-		// 用户滚动后的静默期里只记当前句，不把列表拽回去。
-		if !a.lyricFollowPaused(c.Now()) {
-			a.followLyricLine(cur)
+		a.lastInterludeOK, a.lastInterludeAnchor = hasInterlude, interlude.Anchor
+		if moved && cur >= 0 {
+			// 用户滚动后的静默期里只记当前句，不把列表拽回去。
+			if !a.lyricFollowPaused(c.Now()) {
+				a.followLyricLine(cur)
+			}
 		}
 	}
 
@@ -954,8 +974,17 @@ func (a *App) lyricColumn(t *ui.Theme, nc npPageColors) {
 			// 首尾 padding 负责留白；不再叠加 Absolute 渐变——渐变只要横跨
 			// 内容层就会在右侧模糊底上切出硬边（用户反馈过这条异常分界）。
 			// 列表自身负责裁切滚动内容，背景保持原本连续的模糊渐变。
+			showDots := hasInterlude && interludeDotsShow(interlude)
 			a.lyricList(len(lines), cur, func(i int) {
+				// 前奏间奏点排在第一句之前；句间间奏点紧跟锚定的上一句，
+				// 后续行据此下移，和 AMLL 把间奏点算进流式排版一致。
+				if showDots && interlude.Anchor == -1 && i == 0 {
+					a.lyricInterludeDots(nc, interlude)
+				}
 				a.lyricColumnLine(nc, lines[i], i)
+				if showDots && interlude.Anchor == i {
+					a.lyricInterludeDots(nc, interlude)
+				}
 			})
 		}
 	})
@@ -1000,9 +1029,11 @@ func (a *App) lyricList(n, cur int, row func(int)) ui.Element {
 	ui.Effect(func() {
 		ws.Get()
 		sz.Get()
-		// 每趟 build 都是新节点：布局前的 Bounds 是 0，不能拿它覆盖
+		// 每趟 build 都是新节点：布局前的 LayoutBounds 是 0，不能拿它覆盖
 		// 上一帧量到的视口，否则紧随其后的行 Effect 会以为列表不存在。
-		if b := el.Bounds(); b.H > 0 {
+		// 用 LayoutBounds 而不是 Bounds：页面开合/换曲时 Bounds 带位移变换，
+		// 列表与歌词行（LayoutBounds）不在同一坐标系，跟随目标会偏。
+		if b := el.LayoutBounds(); b.H > 0 {
 			a.npListRect = b
 			a.npList.viewport = b.H
 		}
@@ -1155,15 +1186,30 @@ func (a *App) lyricLineBlur(isCur bool, now time.Time) float32 {
 	return npLyricBlur
 }
 
+// lyricScale 是歌词字号的缩放倍数（Style.LyricScale 存的是百分数）。
+//
+// 读信号而不是配置：⋮ 菜单的步进器一按下就先写信号，配置在同一个处理器里
+// 随后才落盘，而歌词列的重建是在这批写完之后才跑的——读信号保证重建拿到的
+// 一定是新值。信号在 initSignals 里按配置建好，两边始终一致。
+func (a *App) lyricScale() float32 {
+	if a.lyricScaleSig != nil {
+		return float32(a.lyricScaleSig.Peek())
+	}
+	if a.Conf == nil {
+		return 1
+	}
+	return float32(a.Conf.Float("Style.LyricScale", 100) / 100)
+}
+
 // lyricColumnLine 是歌词列表的一行（与列表容器分开命名，便于单独维护行样式）。
 func (a *App) lyricColumnLine(nc npPageColors, line player.LyricLine, index int) {
 	c := ui.Current()
-	cur := a.PL.LyricIndex(a.PL.Position())
+	cur := a.PL.LyricIndex(a.lyricClockAt(a.PL.Position()))
 	isCur := index == cur
-	scale := a.Conf.Float("Style.LyricScale", 100) / 100
-	size := 18 * float32(scale)
+	scale := a.lyricScale()
+	size := 18 * scale
 	if isCur {
-		size = 29 * float32(scale)
+		size = 29 * scale
 	}
 	row := ui.Column().Style(style.Width(style.Fill), style.Padding(8, 4), style.Gap(5), style.Radius(10), style.Cursor(style.CursorPointer), hoverFade).Label(line.Text)
 	if isCur {
@@ -1254,8 +1300,14 @@ func (a *App) lyricColumnLine(nc npPageColors, line player.LyricLine, index int)
 	}
 	// 点击行跳转
 	row.OnClick(func() {
+		// 屏幕上的行是被延迟挪出来的一行，落点要回到真实播放位：行时间 + 延迟。
+		// （正数延迟让歌词更晚出现，所以播放位置要到 line.Time + delay 才唱到该行。）
+		at := line.Time
+		if curSong, ok := a.PL.Current(); ok {
+			at += float64(a.lyricDelayMs(curSong)) / 1000
+		}
 		if d := a.PL.Duration(); d > 0 {
-			a.PL.SeekTo(line.Time / d)
+			a.PL.SeekTo(at / d)
 		}
 	})
 	// 播放中每 200ms 就有一次重绘请求：按住行的这段时间里不让视图
@@ -1358,7 +1410,7 @@ func (a *App) queuePanel() {
 			a.queueOpen.Set(false)
 			a.Conf.Set("Window.QueueOpen", false)
 		})
-		a.queueBody(s)
+		a.queueBody(s, false)
 	})
 }
 
@@ -1397,10 +1449,17 @@ func (a *App) queueIconBtn(s queuePalette, icon, label string, run func()) {
 //
 // 行可以拖着换序：Reorder 把被拖动的下标交给播放器，由 MoveInQueue 移动
 // 队列并让当前曲跟着走。不开启时整行只响应点击，队列顺序没法改。
-func (a *App) queueBody(s queuePalette) {
+func (a *App) queueBody(s queuePalette, inNP bool) {
 	n := a.PL.QueueLen()
 	a.queueList.rowH = queueRowH
-	a.scrollQueueToCurrent(n)
+	jump, jumpOK := a.queueJumpIndex(n)
+	if jumpOK {
+		// 首次打开（包括启动时配置里就记着展开）视口还没量过，不能拿
+		// 0 去算居中偏移：那会得出 row*行高 + 半行，正在播放那首的最上边
+		// 被削掉一半。先按当前形态的已知几何估一个视口，列表布局时用
+		// ScrollState 的待滚动偏移定位；随后 Effect 量到真实高度再覆盖它。
+		a.queueList.viewport = a.queueListHeight(inNP)
+	}
 	cur, _ := a.PL.Current()
 	at := make([]int, n)
 	for i := range at {
@@ -1416,6 +1475,9 @@ func (a *App) queueBody(s queuePalette) {
 		a.PL.MoveInQueue(rows, to)
 	})
 	el.TrackScroll(a.queueList.state())
+	if jumpOK {
+		a.queueList.ScrollTo(jump, style.Center)
+	}
 	ui.Effect(func() {
 		el.Size().Get()
 		if b := el.Bounds(); b.H > 0 && b.H != a.queueList.viewport {
@@ -1427,27 +1489,38 @@ func (a *App) queueBody(s queuePalette) {
 	})
 }
 
-// scrollQueueToCurrent 把队列滚到当前曲目。只在刚打开时发一次请求：
-// 展开后用户自己滚动的位置不能被后续重绘拽回去。请求由列表在布局时
-// 消费，所以面板滑入的第一帧就已经落在当前曲上。
-func (a *App) scrollQueueToCurrent(n int) {
+// queueListHeight 估算当前形态下队列列表的视口高度。只在打开队列、列表
+// 还没布局过时用来算首帧的居中偏移；实际高度随后由 Effect 量到并写回。
+// 停靠栏与正在播放页右栏的容器高度不同，不能共用上一次的测量值。
+func (a *App) queueListHeight(inNP bool) float32 {
+	h := ui.Current().Size().Get().Height
+	if inNP {
+		// 播放条上方的内容区，扣掉正在播放页上下内边距、头行与分隔线。
+		return max(h-barH-npPadY-24-queueHeadH-1, 1)
+	}
+	// 停靠栏填满主行：扣掉顶栏、播放条、头行与上边框。
+	return max(h-barH-topBarH-queueHeadH-1, 1)
+}
+
+// queueJumpIndex 找刚打开队列时要定位的当前曲目下标。只在刚打开时发一次
+// 请求：展开后用户自己滚动的位置不能被后续重绘拽回去。找不到/当前曲不在
+// 队列里时也消费掉请求，避免每帧重新扫一遍长队列。
+func (a *App) queueJumpIndex(n int) (int, bool) {
 	if !a.queueJumpPending || n == 0 {
-		return
+		return 0, false
 	}
 	cur, ok := a.PL.Current()
 	if !ok || cur.Mid == "" {
-		return
+		return 0, false
 	}
 	for i := 0; i < n; i++ {
 		if row, ok := a.PL.QueueRow(i); ok && row.Mid == cur.Mid {
-			a.queueList.ScrollTo(i, style.Center)
 			a.queueJumpPending = false
-			return
+			return i, true
 		}
 	}
-	// 当前曲不在队列里（理论上只在队列刚被整体替换的瞬间出现）：放弃这次
-	// 定位，避免每帧重新扫一遍长队列。
 	a.queueJumpPending = false
+	return 0, false
 }
 
 func (a *App) queueRow(s queuePalette, r player.QueueRowView, i int, curMid string) {

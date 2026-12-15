@@ -310,8 +310,15 @@ func npTestAppLyrics(t *testing.T, cover color.RGBA, qrc, trans string) (*App, *
 // 播放位置的用例（如歌词跟随）用可写 Position 的假引擎。
 func npTestAppEngine(t *testing.T, cover color.RGBA, qrc, trans string, eng player.Engine) (*App, *ui.Tester) {
 	t.Helper()
+	return npTestAppEngineBackend(t, cover, qrc, trans, eng, npBackend{qrc: qrc, trans: trans})
+}
+
+// npTestAppEngineBackend 同 npTestAppEngine，但可注入自定义假后端（例如按
+// mid 返回不同歌词，验证切歌后确实换到了新歌词）。
+func npTestAppEngineBackend(t *testing.T, cover color.RGBA, qrc, trans string, eng player.Engine, b player.Backend) (*App, *ui.Tester) {
+	t.Helper()
 	const pmid = "001Qu4I30VtaFH"
-	p := player.New(npBackend{qrc: qrc, trans: trans}, eng, &nullPrefs{})
+	p := player.New(b, eng, &nullPrefs{})
 	p.PlayList([]player.Song{{
 		Mid: "m1", Title: "晴天", Artists: "周杰伦", Album: "叶惠美",
 		AlbumPmid: pmid, Interval: 269,

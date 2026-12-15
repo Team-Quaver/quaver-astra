@@ -89,6 +89,14 @@ func TestUIShots(t *testing.T) {
 	baseTester.Advance(450 * time.Millisecond)
 	shot(baseTester, "np-lyrics.png")
 
+	// 间奏点（AMLL 的呼吸 Count-in 倒计时指示器）：长间奏中锚定行下方三颗圆点。
+	interlude, interludeTester := npTestAppLyrics(t, color.RGBA{R: 96, G: 148, B: 210, A: 255},
+		"[0,2000]願い この手を伸ばすように叫んで\n[12000,2000]次のフレーズ", "[00:00.00]心有所愿 只为竭力伸出手而发出呐喊")
+	interlude.PL.SetShowTranslation(true)
+	interlude.PL.SeekTo(6.0 / 269)
+	interludeTester.Advance(450 * time.Millisecond)
+	shot(interludeTester, "np-interlude.png")
+
 	// 整个控制条即进度条：拖拽预览时已播放底色铺满条高，时间同步预览。
 	progressApp, progressTester := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
 	progressApp.seekDragging.Store(true)

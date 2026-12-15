@@ -69,6 +69,11 @@ type App struct {
 	//（只读），切档仍只发生在播放条胶囊上，两个浮层互不联动。
 	npMoreOpen  *ui.Signal[bool]
 	npQInfoOpen *ui.Signal[bool]
+	// npSingerOpen 是「跳转歌手」次级菜单的开合；跟主菜单一起关（见 View 的
+	// Watch 与 npJump），否则下次打开 ⋮ 会带着上次没关干净的子菜单。
+	npSingerOpen *ui.Signal[bool]
+	// lyricDelay 是按歌曲记录的歌词延迟（毫秒，正=歌词延后），独立 JSON 落盘。
+	lyricDelay lyricDelayState
 	// npQInfo 是音质胶囊浮窗的流参数探测缓存（后台探测、回填重绘）。
 	npQInfo qinfoProbe
 	// commentWin 是当前打开的评论浮窗（同一时刻只开一个）；commentCount
@@ -83,9 +88,11 @@ type App struct {
 	seekFrac     float32
 	// barRepaint repaints the player bar without rebuilding the view, for
 	// the seek preview a drag shows while the pressed node must stay.
-	barRepaint    func()
-	probedMid     string
-	lastLyricLine int
+	barRepaint          func()
+	probedMid           string
+	lastLyricLine       int
+	lastInterludeOK     bool
+	lastInterludeAnchor int
 
 	// dark 是本帧的明暗外观（buildTheme 每帧刷新）。取色 goroutine 要读它，
 	// 所以走原子量而不是裸 bool。
@@ -170,6 +177,12 @@ type App struct {
 	// open: rebuilding then would remake the pop-up under the pointer, and
 	// the press choosing an option would go to a node that is gone.
 	deferred atomic.Bool
+	// lyricPending marks a lyric-driven rebuild (line highlight, follow
+	// settle, scroll-pause expiry) that was held back because a popover
+	// anchored to the player bar or the now-playing page was open: the
+	// rebuild would tear that popover down and make it again under the
+	// pointer. It is applied when the popover closes (see flushLyricPending).
+	lyricPending atomic.Bool
 	// playhead is the playback position shown by bindings (the bar's time
 	// labels): the 200 ms tick updates it and repaints, without rebuilding
 	// the whole view, which would take tooltips, hovers and presses with it.
@@ -403,6 +416,7 @@ func New(base string, store *conf.Store, v *vault.Vault, version string) *App {
 		qualityOpen:      ui.NewSignal(false),
 		npMoreOpen:       ui.NewSignal(false),
 		npQInfoOpen:      ui.NewSignal(false),
+		npSingerOpen:     ui.NewSignal(false),
 		queueJumpPending: store.Bool("Window.QueueOpen", false),
 		playlist:         map[int64]*playlistState{},
 		lastLyricLine:    -2,
@@ -434,6 +448,9 @@ func New(base string, store *conf.Store, v *vault.Vault, version string) *App {
 			a.profile = profileState{}
 			// 网盘条目按 QQ 账号隔离，换账号/登出都要重拉。
 			a.cloud = cloudState{}
+			// 登录页的「登录成功」文案、快速登录账号与二维码都属于上一次
+			// 登录：不整块作废，退出后再进登录页会顶着上一轮的「登录成功」。
+			a.resetLogin()
 		}
 		if diagEnabled {
 			diagNoteNotify()
@@ -600,6 +617,9 @@ func (a *App) initSignals() {
 	if a.npQInfoOpen == nil {
 		a.npQInfoOpen = ui.NewSignal(false)
 	}
+	if a.npSingerOpen == nil {
+		a.npSingerOpen = ui.NewSignal(false)
+	}
 	if a.npScroll == nil {
 		a.npScroll = ui.NewScrollState()
 	}
@@ -632,6 +652,23 @@ func (a *App) initSignals() {
 	if a.navKSig == nil {
 		a.navKSig = ui.NewSignal(float32(0))
 	}
+	if a.lyricScaleSig == nil {
+		// 歌词字号缩放的信号镜像（配置里存的是百分数）：⋮ 菜单的步进器写它，
+		// 歌词列的局部 Dynamic 订阅它（见 npLyricPane）。
+		v := 1.0
+		if a.Conf != nil {
+			v = a.Conf.Float("Style.LyricScale", 100) / 100
+		}
+		a.lyricScaleSig = ui.NewSignal(v)
+	}
+	// 设置页与搜索页的标签信号必须在这里就建好，不能等页面自己懒建：
+	// 根 ui.Dynamic 只在自己的顶层读它们（见 View），而页面正文是经
+	// Router.View 的 Untrack 边界建的——页面里第一次懒建信号时，根 Dynamic
+	// 那一轮已经跑完、订阅不到它。冷启动后第一次进设置页时，标签点击只写
+	// 信号、内容不换（要等下一次别的重建才碰巧订阅上），用户看到的就是
+	// 「刚启动时设置页的标签点不动」。
+	a.settings.tabSig()
+	a.search.tabSig()
 }
 
 // setNPQueue switches the now-playing page's right pane and mirrors the
@@ -798,6 +835,20 @@ func (a *App) View() {
 		}
 		if settled && !prev && !a.queueOpen.Peek() {
 			a.invalidate()
+		}
+	})
+	// 主浮层被点外面或 Escape 关掉时，次级「跳转歌手」菜单没有回调可用：
+	// 由 Watch 把开合信号一起收回，下次打开不会自动弹出旧子菜单。
+	ui.Watch(func() bool { return a.npMoreOpen.Get() && a.npSingerOpen.Get() }, func(open, _ bool) {
+		if !open && a.npSingerOpen.Peek() {
+			a.npSingerOpen.Set(false)
+		}
+	})
+	// 浮层开着时歌词换行/跟随落定的重建被压后（见 invalidateLyric）：浮层
+	// 一关就补上，歌词高亮不会永远停在旧的那一句。
+	ui.Watch(a.overlayOpenTracked, func(open, _ bool) {
+		if !open {
+			a.flushLyricPending()
 		}
 	})
 	// The theme is applied outside the Dynamic below: the view reads the
@@ -1409,6 +1460,12 @@ func (a *App) animationFrame() {
 // when the current lyric line changed. Rebuilding on every tick remade the
 // whole tree five times a second, which is what lost hovers, tooltips,
 // presses over a click's press and release, and a drawn drop-down's pop-up.
+//
+// 换行那一次重建走 invalidateLyric：它与 invalidate 一样尊重「按住/拖滚动
+// 条/页面开合/下拉框」这些压后条件，并且额外把「锚在播放条上的浮层开着」
+// 算进去。窗口口径下这里【不能】再直接 bump frame——那会绕过全部压后条件，
+// 歌词一滚就把 ⋮ 菜单与走带控制条的节点换掉：菜单闪一下、正在按的按钮和
+// 菜单项点击落空（用户报的就是这条）。
 func (a *App) onTick() {
 	pos := a.PL.Position()
 	// 媒体中心的 Position 需要定期锚定：Update 只在状态变化时由
@@ -1426,7 +1483,7 @@ func (a *App) onTick() {
 		a.syncVolumeSignal()
 		a.testMu.Unlock()
 		if a.lyricLineMoved(pos) {
-			a.invalidate()
+			a.invalidateLyric()
 		}
 		return
 	}
@@ -1440,14 +1497,8 @@ func (a *App) onTick() {
 			a.barRepaint()
 		}
 		if a.lyricLineMoved(pos) {
-			if a.barDrag.Load() {
-				// 正在拖滚动条：重建会把滚动容器换掉，拖动当场结束。
-				// 等松手再补（见 setBarDrag）。
-				a.heldInvalidate.Store(true)
-				return
-			}
-			a.dirty.Store(false)
-			a.frame.Update(func(n int) int { return n + 1 })
+			// 已经在视图线程上：直接走视图线程的入口，不再套一层 Win.Update。
+			a.invalidateLyricOnView()
 		}
 	})
 }
@@ -1464,7 +1515,16 @@ func (a *App) lyricLineMoved(pos float64) bool {
 	if state != "ok" || len(lines) == 0 {
 		return false
 	}
-	return a.PL.LyricIndex(pos) != a.lastLyricLine
+	clock := a.lyricClockAt(pos)
+	if a.PL.LyricIndex(clock) != a.lastLyricLine {
+		return true
+	}
+	// 间奏点的插入/摘除不伴随换行，也要在心跳里认出来并重建一次。
+	il, ok := a.PL.LyricInterludeAt(clock)
+	if ok != a.lastInterludeOK {
+		return true
+	}
+	return ok && il.Anchor != a.lastInterludeAnchor
 }
 
 // applyTheme gives the window this frame's theme. Only a change writes it:
@@ -1556,6 +1616,111 @@ func (a *App) invalidateAsyncOnView() {
 		return
 	}
 	a.invalidateOnView()
+}
+
+// invalidateLyric 是「只跟歌词有关」的重建入口：换行高亮、跟随落定、静默期
+// 到期。它与 invalidate 的区别只有一条——锚在播放条/正在播放页节点上的浮层
+// 开着时（⋮ 菜单、跳转歌手次级菜单、音频流信息浮窗、切档菜单、音量浮窗），
+// 重建必须压后。
+//
+// 病根（用户报的「歌词滚动时 ⋮ 菜单与走带控制条闪烁、点不中」）：歌词一换行
+// 就要整页重建，而浮层是 showLayer 挂在建它的那一趟构建上的——重建会把浮层
+// 连同锚点一起拆掉重建：菜单闪一下，落在菜单项/播放条按钮上的按压跟着节点
+// 一起没了，松手的点击落空。这类重建的内容与浮层无关，压后到浮层关掉再补
+// 一次没有任何损失；反过来，浮层自己的数据（流参数探测、切档列表）仍走
+// invalidate，照旧即时刷新。
+func (a *App) invalidateLyric() {
+	if a.frame == nil {
+		return
+	}
+	a.invalidateN.Add(1)
+	if diagEnabled {
+		diagNoteInvalidate()
+	}
+	if a.Win != nil {
+		a.Win.Update(a.invalidateLyricOnView)
+		return
+	}
+	a.invalidateLyricOnView()
+}
+
+// invalidateLyricAsync 与 invalidateLyric 同一口径，只是换曲过渡（文字滑动 +
+// 封面擦入）期间也压后：跟随落定的那次重建不能落在蒙版中间。
+func (a *App) invalidateLyricAsync() {
+	if a.frame == nil {
+		return
+	}
+	a.invalidateN.Add(1)
+	if diagEnabled {
+		diagNoteInvalidate()
+	}
+	if a.Win != nil {
+		a.Win.Update(a.invalidateLyricAsyncOnView)
+		return
+	}
+	a.invalidateLyricAsyncOnView()
+}
+
+// invalidateLyricOnView 在视图线程上决定歌词重建是压后还是立刻做。
+func (a *App) invalidateLyricOnView() {
+	if a.frame == nil {
+		return
+	}
+	a.dirty.Store(true)
+	if a.overlayOpen() {
+		a.lyricPending.Store(true)
+		return
+	}
+	a.invalidateOnView()
+}
+
+func (a *App) invalidateLyricAsyncOnView() {
+	if a.frame == nil {
+		return
+	}
+	a.dirty.Store(true)
+	if a.overlayOpen() {
+		a.lyricPending.Store(true)
+		return
+	}
+	a.invalidateAsyncOnView()
+}
+
+// flushLyricPending 补上被浮层压后的那次歌词重建。浮层关掉时由 View 里的
+// Watch 调用；仍有别的压后条件（按住、拖滚动条、页面开合）时什么也不做，
+// 那些条件自己会在解除时补重建。
+func (a *App) flushLyricPending() {
+	if !a.lyricPending.Load() || a.overlayOpen() {
+		return
+	}
+	a.lyricPending.Store(false)
+	a.invalidate()
+}
+
+// overlayOpen 报告是否有锚在「会被整页重建换掉」的节点上的浮层开着。读的是
+// Peek：调用点（心跳、跟随落定）在处理器里，不该为此订阅信号。
+func (a *App) overlayOpen() bool {
+	for _, sig := range []*ui.Signal[bool]{
+		a.npMoreOpen, a.npSingerOpen, a.npQInfoOpen, a.qualityOpen, a.volOpen,
+	} {
+		if sig != nil && sig.Peek() {
+			return true
+		}
+	}
+	return false
+}
+
+// overlayOpenTracked 与 overlayOpen 同一口径，但用 Get 读：ui.Watch 的计算
+// 函数要靠它订阅，Peek 订阅不到，Watch 就永远不会触发。
+func (a *App) overlayOpenTracked() bool {
+	for _, sig := range []*ui.Signal[bool]{
+		a.npMoreOpen, a.npSingerOpen, a.npQInfoOpen, a.qualityOpen, a.volOpen,
+	} {
+		if sig != nil && sig.Get() {
+			return true
+		}
+	}
+	return false
 }
 
 // invalidateOnView applies the reasons to hold a rebuild back, then bumps the
