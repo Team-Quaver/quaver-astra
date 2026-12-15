@@ -245,7 +245,9 @@ func (a *App) npFinish() {
 		return
 	}
 	a.npDirty.Store(false)
-	a.invalidate()
+	// 落定重建只把动画期间压后的后台数据补上：浮层开着时不能为它把浮层拆掉
+	// 重建（见 invalidateAsyncOnView）。
+	a.invalidateAsync()
 }
 
 // npMetaReveal 是页面标题/歌手的入场进度：等封面完全落定（npTextAt 起算）
@@ -302,7 +304,9 @@ func (a *App) npTextTick(c *ui.Context) bool {
 		// 不能在这里提前整页重挂（滑动/蒙版中途的重建就是那一下掉帧）。
 		if a.npDirty.Load() && !a.npTransitioning() {
 			a.npDirty.Store(false)
-			a.invalidate()
+			// 同样是补压后的后台数据：浮层开着时压后到它关掉（见
+			// invalidateAsyncOnView）。
+			a.invalidateAsync()
 		}
 	}
 	return moving
@@ -1171,7 +1175,9 @@ func (a *App) npWipeTick(c *ui.Context) bool {
 	if !a.npAnimating.Load() {
 		a.npDirty.Store(false)
 	}
-	a.invalidate()
+	// 旧封面此时已被新图完全盖住，这笔重建只是把它从树上摘掉：浮层开着时
+	// 压后到浮层关掉，不为它把菜单拆掉（见 invalidateAsyncOnView）。
+	a.invalidateAsync()
 	return false
 }
 

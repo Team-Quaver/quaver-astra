@@ -305,7 +305,7 @@ func (a *App) npQInfoBody(p npPopPalette) {
 	case st == nil || st.URL == "":
 		npQIEmpty(p, "等待播放流…")
 	default:
-		state, info := a.npQInfo.lookup(st.URL, st.Size, a.PL.Duration(), a.invalidate)
+		state, info := a.npQInfo.lookup(st.URL, st.Size, a.PL.Duration(), a.qinfoRedraw)
 		if state != qinfoDone {
 			npQIEmpty(p, "探测中…")
 			return
@@ -346,6 +346,11 @@ const (
 
 // streamFetch 是流参数探测入口，测试可替换。
 var streamFetch = streaminfo.Fetch
+
+// qinfoRedraw 是流参数探测回来后的重绘入口：这份数据只服务音频流信息浮窗，
+// 所以浮窗开着时必须照常重建，否则它会一直停在「探测中…」；浮窗没开时按普通
+// 后台回填处理，不为它把此刻开着的另一个浮层拆掉（见 invalidateOverlayData）。
+func (a *App) qinfoRedraw() { a.invalidateOverlayData(a.npQInfoOpen) }
 
 // qinfoProbe 缓存一条流的探测结果：探测在后台跑（HTTP Range 取文件头），
 // 回来后 invalidate 重绘。UI 线程只在锁内读写元数据，探测结果一次落定。

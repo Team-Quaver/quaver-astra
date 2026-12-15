@@ -905,7 +905,7 @@ func (a *App) qualityPill(t *ui.Theme) ui.Element {
 	// 提前按当前曲目取一次可播档位；点开菜单时通常已经就位，未就位则先退回
 	// 完整档位表，探测回来后再重绘。
 	if cur, ok := a.PL.Current(); ok {
-		a.qualTiers.lookup(cur.Mid, a.loadSongTiers, a.invalidateAsync)
+		a.qualTiers.lookup(cur.Mid, a.loadSongTiers, a.tiersRedraw)
 	}
 	pill.OnClick(func() {
 		a.qualityOpen.Set(!a.qualityOpen.Get())
@@ -935,7 +935,7 @@ func (a *App) qualityMenu(anchor ui.Element, fg style.Color, activeBg, hoverBg s
 		panel.Children(func() {
 			var available []string
 			if cur, ok := a.PL.Current(); ok {
-				available = a.qualTiers.lookup(cur.Mid, a.loadSongTiers, a.invalidateAsync)
+				available = a.qualTiers.lookup(cur.Mid, a.loadSongTiers, a.tiersRedraw)
 			}
 			cur := playingQualityTier(a.PL.Quality(), a.PL.Stream())
 			if available != nil && cur != "" && cur != "auto" && !tierAllowed(available, cur) {
@@ -989,6 +989,11 @@ type songTierProbe struct {
 	mid   string
 	tiers []string
 }
+
+// tiersRedraw 是档位详情回来后的重绘入口：这份数据只服务切档菜单，菜单开着
+// 时必须照常重建，否则它会一直停在完整档位表；菜单没开时按普通后台回填处理，
+// 不为它把此刻开着的另一个浮层拆掉（见 invalidateOverlayData）。
+func (a *App) tiersRedraw() { a.invalidateOverlayData(a.qualityOpen) }
 
 // lookup 返回 mid 对应曲目的档位；首次遇到该 mid 时在后台拉一次详情。
 func (q *songTierProbe) lookup(mid string, load func(string) []string, redraw func()) []string {

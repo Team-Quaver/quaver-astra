@@ -183,6 +183,10 @@ type App struct {
 	// rebuild would tear that popover down and make it again under the
 	// pointer. It is applied when the popover closes (see flushLyricPending).
 	lyricPending atomic.Bool
+	// asyncPending marks a background backfill (cover, blurred backdrop,
+	// tint, comment count) held back for the same reason; a popover's own
+	// data goes through invalidateOverlayData and is not held back.
+	asyncPending atomic.Bool
 	// playhead is the playback position shown by bindings (the bar's time
 	// labels): the 200 ms tick updates it and repaints, without rebuilding
 	// the whole view, which would take tooltips, hovers and presses with it.
@@ -844,11 +848,12 @@ func (a *App) View() {
 			a.npSingerOpen.Set(false)
 		}
 	})
-	// 浮层开着时歌词换行/跟随落定的重建被压后（见 invalidateLyric）：浮层
-	// 一关就补上，歌词高亮不会永远停在旧的那一句。
+	// 浮层开着时歌词换行/跟随落定/后台回填的重建被压后（见 invalidateLyric、
+	// invalidateAsyncOnView）：浮层一关就补上，歌词高亮与封面不会永远停旧。
 	ui.Watch(a.overlayOpenTracked, func(open, _ bool) {
 		if !open {
 			a.flushLyricPending()
+			a.flushAsyncPending()
 		}
 	})
 	// The theme is applied outside the Dynamic below: the view reads the
@@ -1615,7 +1620,52 @@ func (a *App) invalidateAsyncOnView() {
 		a.npDirty.Store(true)
 		return
 	}
+	// 浮层开着：后台回填（封面、模糊底、取色、评论数、档位/流参数探测）的整页
+	// 重建会把浮层连同锚点一起拆掉重建——菜单闪一下，按住的菜单项/步进器跟着
+	// 节点一起没了（npmenu 的「按住连发」就是这么断的）。压后到浮层关掉再补
+	// 一次；浮层自己要的数据走 invalidateOverlayData，照常刷新。
+	if a.overlayOpen() {
+		a.asyncPending.Store(true)
+		return
+	}
 	a.invalidateOnView()
+}
+
+// invalidateOverlayData 是「浮层自己要的数据回来了」的重建入口：流参数探测、
+// 可播档位探测这类回填只服务那个浮层。它不能和普通后台回填一起被压后——
+// 压后会让开着的浮层一直停在「探测中…」。
+//
+// open 是这份数据服务的那个浮层的开合信号：它正开着就放行（照常重建），没开
+// 则按普通后台回填处理——否则这份回填会把此刻开着的【另一个】浮层拆掉。
+func (a *App) invalidateOverlayData(open *ui.Signal[bool]) {
+	if a.frame == nil {
+		return
+	}
+	a.invalidateN.Add(1)
+	if diagEnabled {
+		diagNoteInvalidate()
+	}
+	if a.Win != nil {
+		a.Win.Update(func() { a.invalidateOverlayDataOnView(open) })
+		return
+	}
+	a.invalidateOverlayDataOnView(open)
+}
+
+func (a *App) invalidateOverlayDataOnView(open *ui.Signal[bool]) {
+	if a.frame == nil {
+		return
+	}
+	a.dirty.Store(true)
+	if a.npTransitioning() {
+		a.npDirty.Store(true)
+		return
+	}
+	if open != nil && open.Peek() {
+		a.invalidateOnView()
+		return
+	}
+	a.invalidateAsyncOnView()
 }
 
 // invalidateLyric 是「只跟歌词有关」的重建入口：换行高亮、跟随落定、静默期
@@ -1694,6 +1744,16 @@ func (a *App) flushLyricPending() {
 		return
 	}
 	a.lyricPending.Store(false)
+	a.invalidate()
+}
+
+// flushAsyncPending 补上被浮层压后的后台回填重建（封面、模糊底、取色、评论
+// 数）。与 flushLyricPending 同一时机：浮层一关就补。
+func (a *App) flushAsyncPending() {
+	if !a.asyncPending.Load() || a.overlayOpen() {
+		return
+	}
+	a.asyncPending.Store(false)
 	a.invalidate()
 }
 

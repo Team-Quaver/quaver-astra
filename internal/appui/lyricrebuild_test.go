@@ -161,3 +161,106 @@ func TestLyricScrollCatchesUpAfterMenuCloses(t *testing.T) {
 			app.lastLyricLine, want)
 	}
 }
+
+// ===== 后台回填同样不得拆掉开着的浮层 =====
+//
+// 病根与歌词那条同源，只是走的是另一条入口：封面落地、模糊底、取色、评论数、
+// 页面动画落定这些【后台回填】到达时也会整页重建。浮层开着时它们会把菜单拆
+// 掉重建——按住 ⋮ 菜单里的步进器连发时，封面一张加载完就断一次
+// （TestNowPlayingMoreMenuLyricSizeHoldKeepsRepeating 的偶发失败就是这条）。
+//
+// 例外只有一个：浮层自己要的数据（流参数探测、可播档位探测）必须照常重建，
+// 否则开着的浮层会一直停在「探测中…」/完整档位表。
+//
+// 这两条直接对重建入口做断言，不渲染窗口：窗口口径的 Tester 里，后台协程
+// （封面挑档、档位探测）会与测试主协程并发 bump frame，那是另一码事，不该由
+// 这两条测试去碰。
+
+// backfillApp 是一个只有信号、没有窗口的 App：重建入口只看信号与压后条件，
+// 置 frameLoopOff 让 rebuildOnView 真的 bump frame（窗口口径）。
+func backfillApp() *App {
+	app := &App{}
+	app.initSignals()
+	app.frameLoopOff = true
+	return app
+}
+
+// TestBackfillHeldWhileOverlayOpen 逐个浮层守住：浮层开着时后台回填不整页重建，
+// 关掉之后补上。
+func TestBackfillHeldWhileOverlayOpen(t *testing.T) {
+	app := backfillApp()
+
+	cases := []struct {
+		name string
+		sig  *ui.Signal[bool]
+	}{
+		{"⋮ 菜单", app.npMoreOpen},
+		{"跳转歌手次级菜单", app.npSingerOpen},
+		{"音频流信息浮窗", app.npQInfoOpen},
+		{"切档菜单", app.qualityOpen},
+		{"音量浮窗", app.volOpen},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app.asyncPending.Store(false)
+			tc.sig.Set(true)
+			frame := app.frame.Peek()
+
+			app.invalidateAsync() // 封面 / 模糊底 / 取色 / 评论数回填
+			if got := app.frame.Peek(); got != frame {
+				t.Fatalf("浮层开着时后台回填重建了整页（frame %d → %d）：浮层会被拆掉重建", frame, got)
+			}
+			if !app.asyncPending.Load() {
+				t.Fatal("被压后的后台回填没有记下来")
+			}
+
+			// 浮层关掉（View 里的 Watch 就是这么调 flushAsyncPending 的）。
+			tc.sig.Set(false)
+			app.flushAsyncPending()
+			if app.asyncPending.Load() {
+				t.Fatal("浮层关掉后没有补上被压后的后台回填")
+			}
+			if app.frame.Peek() == frame {
+				t.Fatal("浮层关掉后补的重建没有真的发生")
+			}
+		})
+	}
+}
+
+// TestOverlayOwnDataStillRefreshes 守住例外：浮层自己要的数据回来时必须照常
+// 重建（不然它一直停在「探测中…」）；而同一份数据在【别的】浮层开着时仍然
+// 压后，不为它把那个浮层拆掉。
+func TestOverlayOwnDataStillRefreshes(t *testing.T) {
+	app := backfillApp()
+
+	// 流信息浮窗开着：探测回来要立刻重建。
+	app.npQInfoOpen.Set(true)
+	frame := app.frame.Peek()
+	app.qinfoRedraw()
+	if got := app.frame.Peek(); got == frame {
+		t.Fatal("流信息浮窗开着，探测回来却没有重建：它会一直停在「探测中…」")
+	}
+
+	// 切档菜单开着：档位详情回来同样要立刻重建。
+	app.npQInfoOpen.Set(false)
+	app.qualityOpen.Set(true)
+	frame = app.frame.Peek()
+	app.tiersRedraw()
+	if got := app.frame.Peek(); got == frame {
+		t.Fatal("切档菜单开着，档位详情回来却没有重建：菜单会一直停在完整档位表")
+	}
+
+	// 换成 ⋮ 菜单开着：这两份数据都不是它要的，按后台回填压后。
+	app.qualityOpen.Set(false)
+	app.npMoreOpen.Set(true)
+	app.asyncPending.Store(false)
+	frame = app.frame.Peek()
+	app.qinfoRedraw()
+	app.tiersRedraw()
+	if got := app.frame.Peek(); got != frame {
+		t.Fatalf("⋮ 菜单开着时别的浮层的数据重建了整页（frame %d → %d）：菜单会被拆掉重建", frame, got)
+	}
+	if !app.asyncPending.Load() {
+		t.Fatal("被压后的后台回填没有记下来")
+	}
+}
