@@ -18,6 +18,23 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// TestSettingsMiscSection 上报听歌音响力与缓存独立归到「杂项」，
+// 缓存位置与路径合在同一行块里展示。
+func TestSettingsMiscSection(t *testing.T) {
+	app := localCacheApp(t, &localCacheDirStub{})
+	tester := ui.NewTester(app.View, testWinW, testWinH)
+	tester.Frame()
+	if err := tester.Click("播放"); err != nil {
+		t.Fatalf("点不到「播放」标签：%v", err)
+	}
+	tester.Frame()
+	for _, label := range []string{"杂项", "上报每日听歌音响力", "本地音乐缓存", "缓存位置", "更改位置…"} {
+		if !tester.HasText(label) {
+			t.Fatalf("播放设置缺少 %q；文本：%v", label, tester.Texts())
+		}
+	}
+}
+
 // TestLocalCacheSeedRespectsToggle 锁住「关掉缓存后不能再落盘」：
 // 种子只解析一次，若 getter 不看开关，关闭后仍会把内存里的种子送给后端。
 func TestLocalCacheSeedRespectsToggle(t *testing.T) {

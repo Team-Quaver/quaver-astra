@@ -43,14 +43,10 @@ func (a *App) historyView() {
 				})
 			}
 		})
-		ui.Text("仅在本机成功播放过的曲目会记入历史，最近播放的排在最前；记录只保存在本地，不会同步到账号。").
-			Style(style.FontSize(fz(11.5)), style.TextColor(style.Palette.TextMuted))
-
 		if len(records) == 0 {
 			ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(48)).Children(func() {
 				ui.Icon(Icons["history"]).Style(style.FontSize(fz(42)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
 				ui.Text("还没有播放历史").Style(style.FontSize(fz(14)), style.TextColor(style.Palette.TextMuted))
-				ui.Text("在本地播放过的歌曲会出现在这里").Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted))
 			})
 			return
 		}

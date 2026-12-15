@@ -173,9 +173,6 @@ func (a *App) settingsAppearance(t *ui.Theme) {
 			a.themeVariantSetting(t, "浅色主题", lightPaletteKey, lightThemeModes)
 			a.themeVariantSetting(t, "深色主题", darkPaletteKey, darkThemeModes)
 		})
-		ui.Text("跟随系统时，会按桌面明暗在以上两套主题之间自动切换。").
-			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
-
 		ui.Text("托盘图标").Style(s.FontSize(fz(14)), s.FontWeight(700))
 		trayLabels := make([]string, len(trayIconModes))
 		curTrayKey := a.Conf.String(trayIconKey, "auto")
@@ -426,8 +423,7 @@ func (a *App) settingsPlayback(t *ui.Theme) {
 				"关闭开关后会切回 Liino，遇到播放异常可重新打开。").
 				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 		} else {
-			ui.Text("默认由 Liino 在进程内解码并直连系统音频；打开后改用 mpv 子进程，"+
-				"适合系统 FFmpeg/PipeWire 缺失或需要 mpv 缓存与重连能力的场景。").
+			ui.Text("默认为 Quaver Liino 播放后端，以提供良好的集成，打开后使用 MPV 子进程作为播放后端（兼容模式）。").
 				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 		}
 		if a.mpvBackendEnabled() {
@@ -462,9 +458,6 @@ func (a *App) settingsPlayback(t *ui.Theme) {
 				}
 			}
 		})
-		ui.Text("起播从静音升到当前音量；切歌、暂停与停止时先淡出。MPV 与 Liino 均生效。").
-			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
-
 		ui.Divider()
 
 		// PipeWire 自适应采样率只属于 Liino 的 Linux 输出；mpv 走自己的
@@ -497,31 +490,25 @@ func (a *App) settingsPlayback(t *ui.Theme) {
 			ui.Divider()
 		}
 
-		// 默认音质：id 与展示标签平行数组
+		// 默认音质：id 与展示标签平行数组，平铺成按钮组而不是下拉菜单。
+		ui.Text("音质").Style(s.FontSize(fz(14)), s.FontWeight(700))
 		ids, labels := tierLabels(a.PL.TierTable(), nil)
 		cur := a.Conf.String("Quality.DefaultQuality", "")
 		if cur == "" || cur == "auto" {
 			cur = a.PL.HighestAllowedQuality()
 		}
-		curLabel := ""
-		if len(labels) > 0 {
-			curLabel = labels[0]
-		}
-		for i, id := range ids {
-			if id == cur {
-				curLabel = labels[i]
-			}
-		}
-		curLabelSel := ui.NewSignal(curLabel)
-		openQ := a.selectOpen("quality")
-		defer a.watchSelectClose(openQ)
-		sel := ui.SelectOpen(curLabelSel, openQ, labels).Style(s.Width(280))
-		sel.OnChange(func() {
-			for i, l := range labels {
-				if l == curLabelSel.Get() {
-					a.Conf.Set("Quality.DefaultQuality", ids[i])
-					break
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
+			for i, id := range ids {
+				btn := ui.ButtonBase().Style(s.Padding(8, 12), s.Radius(8), s.BorderWidth(1), s.BorderColor(t.Border)).Style(hoverFade, s.Hover(s.Background(t.SurfaceHover)))
+				btn.Children(func() { ui.Text(labels[i]).Style(s.FontSize(fz(12.5))) })
+				if id == cur {
+					btn.Style(s.Background(t.Accent.Alpha(0.14)))
+					btn.Style(s.TextColor(t.Accent))
 				}
+				btn.OnClick(func() {
+					a.Conf.Set("Quality.DefaultQuality", id)
+					a.invalidate()
+				})
 			}
 		})
 
@@ -530,12 +517,13 @@ func (a *App) settingsPlayback(t *ui.Theme) {
 		ui.Text("关闭后自动选档与降档都跳过全景声（7.1 / 5.1），不影响臻品音质 2.0；手动选择仍然生效。").
 			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 
+		ui.Divider()
+
+		// 杂项：上报听歌时长与本地缓存，和音质/回退策略分开。
+		ui.Text("杂项").Style(s.FontSize(fz(14)), s.FontWeight(700))
 		a.prefRow("上报每日听歌音响力", func() bool {
 			return a.Conf.Bool("Playing.ReportListenTime", true)
 		}, func(v bool) { a.Conf.Set("Playing.ReportListenTime", v) })
-		ui.Text("只统计真实出声时间：整曲累计，切歌/停止/退出时一次提交（分片上报会被记成多条听歌记录）；关闭后立即停止累计。").
-			Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
-
 		// 本地音乐缓存：播放过的整曲加密落盘（平台缓存目录下的 music/，
 		// 位置可自定义），弱网重播免回源。密钥拆成磁盘半种 + 前端半种，
 		// 只拿磁盘解不开。

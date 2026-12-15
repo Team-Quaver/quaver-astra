@@ -132,8 +132,8 @@ func TestHistoryEmptyState(t *testing.T) {
 	app.initSignals()
 	tester := ui.NewTester(app.View, testWinW, testWinH)
 	tester.Frame()
-	if !tester.HasText("还没有播放历史") || !tester.HasText("在本地播放过的歌曲会出现在这里") {
-		t.Fatalf("空历史页缺少引导文案；当前文本：%v", tester.Texts())
+	if !tester.HasText("还没有播放历史") {
+		t.Fatalf("空历史页缺少空状态文案；当前文本：%v", tester.Texts())
 	}
 }
 

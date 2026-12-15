@@ -119,9 +119,6 @@ func (a *App) localCacheStatusRow(t *ui.Theme) {
 	enabled := a.Conf.Bool(localCacheKey, false)
 	a.prefRow("本地音乐缓存", func() bool { return enabled }, a.setLocalCacheEnabled)
 
-	ui.Text("缓存按账号隔离并加密保存；关闭后不再命中或写入缓存，已有缓存可手动清理。").
-		Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
-
 	if a.API == nil {
 		return
 	}
@@ -231,7 +228,11 @@ func (a *App) localCacheDirRow(t *ui.Theme) {
 	st := &a.settings.localCache
 	custom := MusicCacheRoot(a.Conf)
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
-		ui.Text("缓存位置").Style(s.FontSize(fz(13)), s.Grow(1))
+		ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+			ui.Text("缓存位置").Style(s.FontSize(fz(13)))
+			ui.Text(localCacheDirLabel(st.status.Dir, custom)).
+				Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
+		})
 		if st.moving {
 			ui.Text("搬家中…").Style(s.FontSize(fz(12.5)), s.TextColor(t.TextMuted))
 		} else {
@@ -241,10 +242,6 @@ func (a *App) localCacheDirRow(t *ui.Theme) {
 			plainBtn("恢复默认", func() { a.applyLocalCacheDir("") })
 		}
 	})
-	ui.Text(localCacheDirLabel(st.status.Dir, custom)).
-		Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
-	ui.Text("缓存是可再生数据，默认放在系统缓存目录（Linux XDG_CACHE_HOME、macOS 用户资源库 Caches），不随配置目录备份；换位置时已有缓存会一起搬过去。").
-		Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(3))
 }
 
 // localCacheDirLabel 是位置行显示的目录。后端状态里的 dir 是实际生效值，
