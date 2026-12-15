@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build Debian, RPM and Pacman packages using the system mpv runtime.
+# Build Debian, RPM and Pacman packages using the system mpv runtime when
+# installed. mpv is an optional/weak dependency (Liino is the default backend).
 #
 # Usage: package-linux-system.sh <binary> <amd64|arm64|loong64> <version> <output-dir>
 set -euo pipefail
@@ -94,19 +95,23 @@ build_deb() {
     echo "Version: $version"
     echo "Architecture: $arch"
     echo "Maintainer: $maintainer"
-    echo "Depends: mpv"
+    echo "Recommends: mpv"
     echo "Section: sound"
     echo "Priority: optional"
     echo "Homepage: $url"
     echo "Installed-Size: $(du -sk "$payload" | awk '{print $1}')"
     echo "Description: $description"
-    echo " Native UI client. Playback uses the system mpv."
+    echo " Native UI client. mpv is an optional playback backend."
   } > "$root/DEBIAN/control"
   dpkg-deb --root-owner-group --build "$root" "$output"
   [ "$(dpkg-deb -f "$output" Package)" = "$name" ]
   [ "$(dpkg-deb -f "$output" Version)" = "$version" ]
   [ "$(dpkg-deb -f "$output" Architecture)" = "$arch" ]
-  [ "$(dpkg-deb -f "$output" Depends)" = "mpv" ]
+  [ "$(dpkg-deb -f "$output" Recommends)" = "mpv" ]
+  if dpkg-deb -f "$output" Depends | grep -Fw 'mpv'; then
+    echo "mpv must be a weak dependency, not Depends" >&2
+    exit 1
+  fi
   echo "Created $output"
 }
 
@@ -132,10 +137,10 @@ Source1: red.0w0.quaver-astra.desktop
 Source2: quaver-astra.png
 Source3: LICENSE
 AutoReqProv: no
-Requires: mpv
+Recommends: mpv
 
 %description
-Native UI client for Quaver Astra. Playback uses the system mpv.
+Native UI client for Quaver Astra. mpv is an optional playback backend.
 
 %global debug_package %{nil}
 %global __os_install_post %{nil}
@@ -164,7 +169,11 @@ SPEC
   [ "$(rpm -qp --qf '%{NAME}' "$output")" = "$name" ]
   [ "$(rpm -qp --qf '%{ARCH}' "$output")" = "$rpm_arch" ]
   [ "$(rpm -qp --qf '%{LICENSE}' "$output")" = "AGPL-3.0-only" ]
-  rpm -qp --requires "$output" | grep -Fx 'mpv'
+  rpm -qp --recommends "$output" | grep -Fx 'mpv'
+  if rpm -qp --requires "$output" | grep -Fx 'mpv'; then
+    echo "mpv must be a weak dependency, not Requires" >&2
+    exit 1
+  fi
   echo "Created $output"
 }
 
@@ -178,7 +187,7 @@ build_pacman() {
     --desc "$description" \
     --url "$url" \
     --license "AGPL-3.0-only" \
-    --depend "mpv" \
+    --optdepend "mpv: optional MPV playback backend" \
     --payload "$payload" \
     --output "$stage/package.tar"
   zstd -q -f -T0 "$stage/package.tar" -o "$output"
@@ -187,7 +196,11 @@ build_pacman() {
   tar --zstd -xOf "$output" .PKGINFO | grep -Fx "pkgver = ${pacman_version}-${pacman_pkgrel}"
   tar --zstd -xOf "$output" .PKGINFO | grep -Fx "arch = $pacman_arch"
   tar --zstd -xOf "$output" .PKGINFO | grep -Fx 'license = AGPL-3.0-only'
-  tar --zstd -xOf "$output" .PKGINFO | grep -Fx 'depend = mpv'
+  tar --zstd -xOf "$output" .PKGINFO | grep -Fx 'optdepend = mpv: optional MPV playback backend'
+  if tar --zstd -xOf "$output" .PKGINFO | grep -Fx 'depend = mpv'; then
+    echo "mpv must be an optional dependency, not depend" >&2
+    exit 1
+  fi
   tar --zstd -tf "$output" | grep -Fx 'usr/bin/quaver-astra'
   echo "Created $output"
 }

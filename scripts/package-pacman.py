@@ -89,7 +89,8 @@ def main() -> None:
     parser.add_argument("--desc", required=True)
     parser.add_argument("--url", required=True)
     parser.add_argument("--license", required=True)
-    parser.add_argument("--depend", action="append", default=[], required=True)
+    parser.add_argument("--depend", action="append", default=[])
+    parser.add_argument("--optdepend", action="append", default=[])
     parser.add_argument("--payload", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
@@ -117,6 +118,7 @@ def main() -> None:
         "arch = " + args.arch,
         "license = " + args.license,
         *(f"depend = {value}" for value in args.depend),
+        *(f"optdepend = {value}" for value in args.optdepend),
         "xdata = pkgtype=pkg",
     ]) + "\n"
 
