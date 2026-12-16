@@ -117,15 +117,17 @@ func TestNowPlayingMetaScrollsWhenOverflowing(t *testing.T) {
 
 	// 左侧封面/信息列：封面落定后这里只有那两行文字会动。
 	region := ui.Rect{X: npPadX, Y: npPadY, W: npSideW, H: testWinH - barH - npPadY - 24}
-	prev := tester.Image()
+	base := tester.Image()
 	moved := false
+	// 与滚动开始前的基线比，而不是只比相邻两次采样：整段采样窗口可能正好
+	// 落在行首/行尾停留或缓动起点，每 400ms 的相邻位移可能小到不足一像素
+	// （字体度量不同时滑程更长），但相对基线的累计位移仍能证明文字在动。
+	// 完全没滚动时每一帧都会与基线一致，断言仍然有效。
 	for i := 0; i < 8 && !moved; i++ {
 		tester.Advance(400 * time.Millisecond)
-		cur := tester.Image()
-		if marqueeRegionDiff(prev, cur, region) > 0 {
+		if marqueeRegionDiff(base, tester.Image(), region) > 0 {
 			moved = true
 		}
-		prev = cur
 	}
 	if !moved {
 		t.Error("正在播放页的歌名/歌手区域在滚动周期内没有变化：超长内容没有滚动")
@@ -177,15 +179,13 @@ func TestPlayerBarMetaScrollsWhenOverflowing(t *testing.T) {
 	if !ok {
 		t.Fatalf("播放条歌曲信息区没找到；当前帧文本：%v", tester.Texts())
 	}
-	prev := tester.Image()
+	base := tester.Image()
 	moved := false
 	for i := 0; i < 8 && !moved; i++ {
 		tester.Advance(400 * time.Millisecond)
-		cur := tester.Image()
-		if marqueeRegionDiff(prev, cur, r) > 0 {
+		if marqueeRegionDiff(base, tester.Image(), r) > 0 {
 			moved = true
 		}
-		prev = cur
 	}
 	if !moved {
 		t.Error("走带控制条的歌名/歌手区域在滚动周期内没有变化：超长内容没有滚动")
