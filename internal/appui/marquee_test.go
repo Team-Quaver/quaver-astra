@@ -86,10 +86,16 @@ func marqueeRegionDiff(a, b *image.RGBA, r ui.Rect) int {
 
 // longSong 用同一 mid 换内容：换曲滑动、封面擦入与取色探测都不会被触发，
 // 画面里唯一会动的就是这两行文字，滚动才测得准。
+//
+// 溢出量刻意只留几十到几百 DIP：测试的时间窗（约 3.3s）扣掉行首停留 1.6s
+// 后只够滑一小段；若把文字堆到几千 DIP 宽，整条滑程要几十秒，采样点上的
+// 位移落在缓动曲线起始的零点几 DIP 上，像素差会被字体度量与取整带走。
+// 保持足够溢出才能让这段时间窗里真的看得出位移，又不至于把滑程拖到
+// 测试等不起。
 func longSong() player.Song {
 	return player.Song{
-		Mid: "m1", Title: strings.Repeat("晴天 ", 40),
-		Artists: strings.Repeat("周杰伦 ", 30), Album: strings.Repeat("叶惠美 ", 30),
+		Mid: "m1", Title: strings.Repeat("晴天 ", 10),
+		Artists: strings.Repeat("周杰伦 ", 10), Album: strings.Repeat("叶惠美 ", 10),
 		AlbumPmid: "001Qu4I30VtaFH", Interval: 269,
 	}
 }
