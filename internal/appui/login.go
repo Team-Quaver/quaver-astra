@@ -310,7 +310,7 @@ func (a *App) loginBmp(st *loginState) *ui.Bitmap {
 		return nil
 	}
 	// genQR 已把解码后的位图写进 Covers 缓存
-	return a.Covers.Get("login-qr-"+st.qr.Identifier, a.invalidate)
+	return a.Covers.Get("login-qr-"+st.qr.Identifier, a.coverRedrawAsync(a.invalidate))
 }
 
 // genQR 请求二维码并启动轮询。

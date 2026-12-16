@@ -205,7 +205,10 @@ type App struct {
 	// where it was, instead of closing and losing the pointer.
 	// testMu serializes state filled by goroutines with the frames a
 	// Tester drives: a window has one main thread, a Tester has none.
-	testMu        sync.Mutex
+	testMu sync.Mutex
+	// viewCtx 是 View 所在窗口的上下文；后台封面回调在无窗口的 Tester 里要
+	// 用它的 Post 排回下一帧（见 coverRedrawAsync）。窗口里走 Win.Update。
+	viewCtx       atomic.Pointer[ui.Context]
 	selectMu      sync.Mutex
 	selectOpens   map[string]*ui.Signal[bool]
 	selectSeen    map[string]int
@@ -780,6 +783,7 @@ func (a *App) watchSelectClose(open *ui.Signal[bool]) {
 func (a *App) View() {
 	a.initSignals()
 	c := ui.Current()
+	a.viewCtx.Store(c)
 	// 窗口尺寸变化。主界面的网格是引擎布局期的 auto-fill Grid，分栏、封面、
 	// 虚拟列表也都是弹性布局：缩放窗口时引擎直接重排，不必重建整棵保留树——
 	// 拖拽边缘时高频 invalidate 把整页节点销毁重建，正是卡顿/闪烁、点击被抢的
@@ -1893,7 +1897,7 @@ func (a *App) probeCover(url string) {
 	raw := a.Covers.FetchRaw(url)
 	if raw == nil {
 		// 还没加载：挂一个加载完成回调再试
-		a.Covers.Get(url, func() { a.probeCover(url) })
+		a.Covers.Get(url, a.coverRedrawAsync(func() { a.probeCover(url) }))
 		return
 	}
 	go func() {
@@ -1905,7 +1909,7 @@ func (a *App) probeCover(url string) {
 		// mygo.Theme.IsDark()——Linux 上后者会被桌面的 portal 覆盖，
 		// 强制浅色时取色映射也会跟着错。
 		a.tint.set(r, a.dark.Load())
-		a.invalidateAsync()
+		a.coverRedrawAsync(a.invalidateAsync)()
 	}()
 }
 

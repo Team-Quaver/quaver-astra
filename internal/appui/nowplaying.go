@@ -520,7 +520,7 @@ func (a *App) npBackdrop(t *ui.Theme, nc npPageColors, covers, blurCovers []stri
 	if len(blurCovers) > 0 {
 		coverKey = blurCovers[0]
 	}
-	if blur := a.Covers.GetBestBlur(blurCovers, a.invalidateAsync); blur != nil {
+	if blur := a.Covers.GetBestBlur(blurCovers, a.coverRedrawAsync(a.invalidateAsync)); blur != nil {
 		to := nc.blur
 		if a.npBlurKey != coverKey {
 			a.npBlurKey = coverKey
@@ -766,7 +766,7 @@ func (a *App) npCover(nc npPageColors, cur player.Song, hasCur bool, size float3
 	var art *ui.Bitmap
 	if hasCur {
 		urls = a.songCoverURLs(cur, npCoverSizes)
-		art = a.Covers.GetBest(urls, a.invalidateAsync)
+		art = a.Covers.GetBest(urls, a.coverRedrawAsync(a.invalidateAsync))
 	}
 	old, dir := a.npCoverTransition(cur, art, len(urls) > 0)
 	if art == nil && old == nil {

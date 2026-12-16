@@ -160,7 +160,7 @@ func (a *App) barTrack(t *ui.Theme, cur player.Song, hasCur bool) []ui.Element {
 		info.Children(func() {
 			var art *ui.Bitmap
 			if hasCur {
-				art = a.Covers.Get(a.songCoverURL(cur, 300), a.invalidateAsync)
+				art = a.Covers.Get(a.songCoverURL(cur, 300), a.coverRedrawAsync(a.invalidateAsync))
 			}
 
 			title := "Quaver Astra"

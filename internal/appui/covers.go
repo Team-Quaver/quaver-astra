@@ -522,6 +522,22 @@ func coverURL(pmid, mid string, size int) string {
 	return "https://y.gtimg.cn/music/photo_new/T002R" + strconv.Itoa(size) + "x" + strconv.Itoa(size) + "M000" + id + ".jpg"
 }
 
+// coverRedrawAsync 把封面加载协程里的重建回调排回视图线程。窗口里
+// invalidate/update 自己会用 Win.Update 切主线程；无窗口的 Tester 没有
+// 主线程，加载协程直接写 frame 信号会在视图上下文外触发整棵 Dynamic 重建
+// （panic: ui.Column made outside a View），也会和测试帧并发。交给 View 的
+// Context.Post，等 Tester 下一帧在 handler 里执行。
+func (a *App) coverRedrawAsync(redraw func()) func() {
+	if redraw == nil || a.Win != nil {
+		return redraw
+	}
+	c := a.viewCtx.Load()
+	if c == nil {
+		return redraw
+	}
+	return func() { c.Post(redraw) }
+}
+
 // coverRedraw 是显示用封面加载完成后的重绘回调：只推 coverSig，让绑定它的
 // 图片元素自己重绘。以前这里直接 invalidate，一张卡片的封面落地就重做整棵
 // 视图——首页十几张卡片同时加载时，根 Dynamic 每秒被重做十几次。
