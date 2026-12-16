@@ -75,6 +75,7 @@ type singerState struct {
 	albumN   int64
 	tab      *ui.Signal[int] // 0 热歌 1 新歌 2 专辑
 	expand   bool
+	scroll   *ui.ScrollState // 跨重建保留滚动位置（标签切换、展开收起、后台回填）
 	hotList  songListState
 	newList  songListState
 }
@@ -106,7 +107,7 @@ func (a *App) singerView(mid, name string) {
 	st := a.singerStateAt(mid, name)
 	a.ensureSinger(st, mid)
 
-	a.pageEnter(ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(16))).Children(func() {
+	a.pageEnter(ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(16)).TrackScroll(scrollState(&st.scroll))).Children(func() {
 		if st.err != "" {
 			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(48)).Children(func() {
 				ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
@@ -168,8 +169,8 @@ func (a *App) singerHead(st *singerState, mid string) {
 	}
 	headURL := singerPicURL(mid, pic)
 
-	ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Center)).Children(func() {
-		ui.Box().Style(style.Width(168), style.Height(168)).Style(style.Radius(84), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start)).Children(func() {
+		ui.Box().Style(style.Width(168), style.Height(168)).Style(style.NoShrink(true), style.Radius(84), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Label("歌手头像").Children(func() {
 			ui.Icon(Icons["user"]).Style(style.FontSize(fz(56)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
 			if headURL != "" {
 				a.coverImage(headURL)
@@ -535,6 +536,8 @@ func (st *albumState) artistName() string {
 func (a *App) albumView(mid, name string) {
 	st := a.albumStateAt(mid, name)
 	a.ensureAlbum(st, mid)
+	// 专辑页信息头已经有专辑封面，歌曲行再重复同一张封面只会显得冗杂。
+	st.list.hideCover = true
 
 	a.pageEnter(ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(16)).TrackScroll(scrollState(&st.scroll))).Children(func() {
 		if st.err != "" {
@@ -555,8 +558,8 @@ func (a *App) albumView(mid, name string) {
 		st.list.source = pageSource("专辑", st.displayName())
 
 		// 信息头（同歌单页骨架）
-		ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Center)).Children(func() {
-			ui.Box().Style(style.Width(168), style.Height(168)).Style(style.Radius(14), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start)).Children(func() {
+			ui.Box().Style(style.Width(168), style.Height(168)).Style(style.NoShrink(true), style.Radius(14), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Label("专辑封面").Children(func() {
 				ui.Icon(Icons["note"]).Style(style.FontSize(fz(48)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
 				if url := coverURL(st.info.Pmid, mid, 300); url != "" {
 					a.coverImage(url)

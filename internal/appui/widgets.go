@@ -146,6 +146,8 @@ type songListState struct {
 	// rowRight 与 songs 平行：某一行有值时右边显示这段文字（播放历史显示
 	// 最近播放时间），留空/缺项时退回歌曲时长。
 	rowRight []string
+	// hideCover 为真时行内不画封面（专辑页顶部已有大封面，行内重复只是噪声）。
+	hideCover bool
 	// scrollAnim 是本页自己驱动的平滑滚动：ListState.ScrollTo 按行瞬跳，
 	// 定位/回顶要按像素缓动，见 listactions.go。
 	scrollAnim listScrollAnim
@@ -257,12 +259,14 @@ func (a *App) songRow(st *songListState, i int, doubleClick func(i int), extraMe
 			}
 		})
 		// 封面
-		ui.Box().Style(style.Width(44), style.Height(44)).Style(style.Radius(6), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-			ui.Icon(Icons["note"]).Style(style.FontSize(fz(18)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
-			if url := a.songCoverURL(s, 300); url != "" {
-				a.coverImage(url)
-			}
-		})
+		if !st.hideCover {
+			ui.Box().Style(style.Width(44), style.Height(44)).Style(style.Radius(6), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Label("歌曲封面").Children(func() {
+				ui.Icon(Icons["note"]).Style(style.FontSize(fz(18)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+				if url := a.songCoverURL(s, 300); url != "" {
+					a.coverImage(url)
+				}
+			})
+		}
 		// 标题 + 歌手
 		ui.Column().Style(style.Grow(1), style.Gap(1)).Children(func() {
 			ui.Text(s.DisplayName()).Style(style.FontSize(fz(14)), style.SingleLine(true), style.Ellipsis("…"))
