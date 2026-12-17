@@ -516,3 +516,54 @@ func TestFormatHintAppliesToNextOpenOnly(t *testing.T) {
 		t.Fatalf("提示只该服务下一次 Open，第二次载入实得 %q", last)
 	}
 }
+
+// TestRealOutputRapidSwitch 走默认输出驱动（Linux 是 PipeWire）连续切歌，
+// 且开启自适应采样率让输出会话在 44.1/48 kHz 之间反复重建。旧
+// purego-pipewire 用 pw_loop_lock 包住 pw_stream_set_active，在 PipeWire 1.6
+// 上会和内部 data loop 锁互相等待，表现就是切歌后卡在加载/无声。
+// 默认跳过；本地自检：
+//
+//	QAA_TEST_AUDIO=1 go test -run TestRealOutputRapidSwitch -v ./internal/audio/
+func TestRealOutputRapidSwitch(t *testing.T) {
+	if os.Getenv("QAA_TEST_AUDIO") != "1" {
+		t.Skip("设置 QAA_TEST_AUDIO=1 才跑真实音频设备")
+	}
+	files := []string{
+		"../../third_party/Liino/testdata/tone-44100-stereo.mp3",
+		"../../third_party/Liino/testdata/tone-48000-stereo.ogg",
+		"../../third_party/Liino/testdata/tone-48000-51.flac",
+	}
+	for _, f := range files {
+		if _, err := os.Stat(f); err != nil {
+			t.Skipf("缺少测试音频 %s", f)
+		}
+	}
+	cfg := defaultConfig(Options{AdaptiveRate: true, SwitchDeviceRate: true})
+	// 明确走真实解码后端；测试包里注册的合成 fake 优先级更高，不能让它遮住
+	// PipeWire 输出链路。
+	cfg.Decoder = "ffgo"
+	e := newEngine(cfg)
+	t.Cleanup(e.Close)
+	e.SetVolume(0)
+	e.SetFade(0, 0)
+	for i := 0; i < 18; i++ {
+		if err := e.OpenURL(files[i%len(files)], 0, 2, true); err != nil {
+			t.Fatal(err)
+		}
+		switch i % 3 {
+		case 0:
+			time.Sleep(time.Millisecond)
+		case 1:
+			time.Sleep(25 * time.Millisecond)
+		default:
+			time.Sleep(80 * time.Millisecond)
+		}
+	}
+	waitFor(t, "rapid switch load", 5*time.Second, func() bool { return e.Loaded() || e.LoadError() != "" })
+	if msg := e.LoadError(); msg != "" {
+		t.Fatalf("load failed after rapid switch: %s", msg)
+	}
+	waitFor(t, "rapid switch playing", 8*time.Second, e.IsPlaying)
+	start := e.Position()
+	waitFor(t, "rapid switch clock", 5*time.Second, func() bool { return e.Position() > start+0.1 })
+}
