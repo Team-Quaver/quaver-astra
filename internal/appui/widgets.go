@@ -155,6 +155,27 @@ type songListState struct {
 
 // songList 渲染歌曲列表（虚拟化 + 滚到尾部自动翻页）。
 // loadMore(page) 由调用方实现（在 goroutine 里拉数据后回填）。
+// songListKey 是列表行/激活回查共用的曲目身份键，与 player 的本地历史
+// 同口径：网盘条目用 CloudFileID，曲库用 Mid，缺退回 SongID/SongType 与
+// 名称歌手。网盘条目过去因 Mid 为空、SongID=0 被 ""==0 匹配到第一条网盘行，
+// 对某一行回车会播错行；身份为空时返回 "" 并由调用方跳过。
+func songListKey(s player.Song) string {
+	if s.CloudFileID != "" {
+		return "cloud:" + s.CloudFileID
+	}
+	if s.Mid != "" {
+		return "mid:" + s.Mid
+	}
+	if s.SongID > 0 {
+		return fmt.Sprintf("id:%d/%d", s.SongID, s.SongType)
+	}
+	name, artists := s.DisplayName(), s.Artists
+	if name == "" && artists == "" {
+		return ""
+	}
+	return "name:" + name + "\x00" + artists
+}
+
 func (a *App) songList(st *songListState, loadMore func(page int), doubleClick func(i int)) {
 	a.advanceSongListScroll(st)
 	if len(st.songs) == 0 {
@@ -172,15 +193,7 @@ func (a *App) songList(st *songListState, loadMore func(page int), doubleClick f
 		})
 		return
 	}
-	key := func(s player.Song) string {
-		if s.CloudFileID != "" {
-			return "cloud:" + s.CloudFileID
-		}
-		if s.Mid != "" {
-			return s.Mid
-		}
-		return fmt.Sprint(s.SongID, "/", s.SongType)
-	}
+	key := songListKey
 	lst := ui.List(st.songs, key, func(s player.Song, r ui.ListRow) {
 		// 行里的状态（当前曲、是否在播、是否收藏）是建行时读一次的普通
 		// 值：外层 ui.Dynamic 每帧会整页重建，这里不需要绑定，Untrack
@@ -197,14 +210,22 @@ func (a *App) songList(st *songListState, loadMore func(page int), doubleClick f
 		})
 		a.keepPress(el)
 	})
+	// MadeWhileShown 让放在外层整页 ScrollView 里的 songList 也只创建/挂
+	// 当前视口附近的行（虚拟列表本身仍保留全部高度），避免大列表在保留式
+	// 视图里一次建出上千节点。在自带滚动区的页面里行为不变。
+	lst.MadeWhileShown(func(player.Song) bool { return true })
 	lst.Style(style.Grow(1)).RowHeight(songRowHeight).TrackScroll(st.list.state())
 	if doubleClick != nil {
 		lst.OnActivate(func(s player.Song) {
 			if a.rowActivatedRecently() {
 				return
 			}
+			key := songListKey(s)
+			if key == "" {
+				return
+			}
 			for i := range st.songs {
-				if st.songs[i].Mid == s.Mid && st.songs[i].SongID == s.SongID {
+				if songListKey(st.songs[i]) == key {
 					doubleClick(i)
 					return
 				}
@@ -528,9 +549,11 @@ func (a *App) keepPress(el ui.Element) ui.Element {
 // release only when an invalidation waited for it.
 func (a *App) setHold(down bool) {
 	if down {
+		a.holdAt.Store(time.Now().UnixNano())
 		a.hold.Store(true)
 		return
 	}
+	a.holdAt.Store(0)
 	a.hold.Store(false)
 	if a.heldInvalidate.Swap(false) {
 		a.invalidateNow()

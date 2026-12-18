@@ -3,6 +3,8 @@ package appui
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -55,6 +57,10 @@ type localCacheState struct {
 	notice string
 	// moving 表示正在换位置（搬家可能拷几个 GiB，期间不许再点一次）。
 	moving bool
+	// statusBusy/clearing 标记各自的后台请求在途：视图每帧重建，不能因为
+	// HTTP 还没回来就重复起 goroutine；同时不让清理/改上限在 UI 线程同步阻塞。
+	statusBusy bool
+	clearing   bool
 	// limitSel is the choice of the cache limit, kept between frames.
 	limitSel *ui.Signal[string]
 }
@@ -112,7 +118,11 @@ func (a *App) applyLocalCacheLimit() {
 	// 0 表示后端默认上限，照样推一次：这条请求会让后端首次打开缓存目录，
 	// 顺手清掉上次进程崩溃/强退留下的 .tmp 残片（缓存开关关着也一样清）。
 	mib := a.localCacheLimitMiB()
-	go func() { _, _ = a.API.SetMusicCacheLimit(int64(mib) << 20) }()
+	go func() {
+		if _, err := a.API.SetMusicCacheLimit(int64(mib) << 20); err != nil {
+			fmt.Fprintf(os.Stderr, "appui: 推送缓存上限失败（%v）\n", err)
+		}
+	}()
 }
 
 func (a *App) localCacheStatusRow(t *ui.Theme) {
@@ -123,12 +133,20 @@ func (a *App) localCacheStatusRow(t *ui.Theme) {
 		return
 	}
 	st := &a.settings.localCache
-	if st.at.IsZero() || time.Since(st.at) > 3*time.Second {
-		// 失败也要记时间，否则后端短暂不可用会让每帧都发一次请求。
-		if v, err := a.API.MusicCacheStatus(); err == nil {
-			st.status = v
-		}
-		st.at = time.Now()
+	if !st.statusBusy && (st.at.IsZero() || time.Since(st.at) > 3*time.Second) {
+		// 查询走后台 goroutine：这是每 3 秒刷新的状态行，同步 HTTP 会卡住
+		// 整帧。失败也记时间，否则后端短暂不可用会让每帧都重发一次请求。
+		st.statusBusy = true
+		go func() {
+			v, err := a.API.MusicCacheStatus()
+			a.update(func() {
+				st.statusBusy = false
+				if err == nil {
+					st.status = v
+				}
+				st.at = time.Now()
+			})
+		}()
 	}
 	cur := st.status
 	if enabled || cur.Items > 0 {
@@ -147,18 +165,33 @@ func (a *App) localCacheStatusRow(t *ui.Theme) {
 		a.localCacheLimitRow(t)
 	}
 	a.localCacheDirRow(t)
-	if cur.Items > 0 {
+	if cur.Items > 0 && !st.clearing {
 		plainBtn("清理缓存", func() {
-			if res, err := a.API.ClearMusicCache(); err != nil {
-				st.notice = "清理失败：" + err.Error()
-			} else {
-				res.LimitBytes = cur.LimitBytes
-				st.notice = "缓存已清理"
-				st.status = res
-				st.at = time.Now()
+			if st.clearing {
+				return
 			}
+			st.clearing = true
+			st.notice = "正在清理缓存…"
 			a.invalidate()
+			go func() {
+				res, err := a.API.ClearMusicCache()
+				a.update(func() {
+					st.clearing = false
+					if err != nil {
+						st.notice = "清理失败：" + err.Error()
+					} else {
+						if res.LimitBytes == 0 {
+							res.LimitBytes = cur.LimitBytes
+						}
+						st.notice = "缓存已清理"
+						st.status = res
+						st.at = time.Now()
+					}
+				})
+			}()
 		})
+	} else if st.clearing {
+		ui.Text("正在清理缓存…").Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted))
 	}
 }
 
@@ -203,19 +236,26 @@ func (a *App) localCacheLimitRow(t *ui.Theme) {
 			for _, l := range limits {
 				if l.label == label {
 					a.Conf.Set(localCacheLimitKey, l.mib)
-					res, err := a.API.SetMusicCacheLimit(int64(l.mib) << 20)
-					if err != nil {
-						a.settings.localCache.notice = "设置上限失败：" + err.Error()
-					} else {
-						res.LimitBytes = int64(l.mib) << 20
-						a.settings.localCache.status = res
-						a.settings.localCache.notice = ""
-					}
-					a.settings.localCache.at = time.Now()
+					mib := l.mib
+					curAt := st
+					curAt.notice = "正在更新缓存上限…"
+					a.invalidate()
+					go func() {
+						res, err := a.API.SetMusicCacheLimit(int64(mib) << 20)
+						a.update(func() {
+							if err != nil {
+								curAt.notice = "设置上限失败：" + err.Error()
+							} else {
+								res.LimitBytes = int64(mib) << 20
+								curAt.status = res
+								curAt.notice = ""
+							}
+							curAt.at = time.Now()
+						})
+					}()
 					break
 				}
 			}
-			a.invalidate()
 		})
 	})
 }

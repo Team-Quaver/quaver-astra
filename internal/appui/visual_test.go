@@ -273,7 +273,12 @@ type npBackend struct {
 // 与时长一直是 0，歌词那一步之后的时间轴也无从对齐。
 type loadEngine struct{ nilEngine }
 
-func (loadEngine) Duration(float64) float64 { return 269 }
+func (loadEngine) Duration(fallback float64) float64 {
+	if fallback > 0 {
+		return fallback
+	}
+	return 269
+}
 
 func (npBackend) LoginStatus() (bool, error)         { return false, nil }
 func (npBackend) UserInfo() (player.UserInfo, error) { return player.UserInfo{}, nil }

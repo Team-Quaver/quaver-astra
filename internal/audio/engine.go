@@ -101,7 +101,8 @@ func defaultConfig(opts Options) liino.Config {
 		FadeOut: 0,
 	}
 	if os.Getenv("QAA_AUDIO_LOG") != "" {
-		// 排障开关：把 Liino/FFmpeg 的诊断原样打到 stderr。
+		// 排障开关：把 Liino/FFmpeg 的诊断原样写到 stderr（Linux 发布版
+		// 的 stderr 由 crashlog 同步落到 run.log 并镜像到终端）。
 		cfg.Log = func(msg string) { fmt.Fprintln(os.Stderr, "audio:", msg) }
 		return cfg
 	}
@@ -233,7 +234,13 @@ func decodeFormatHint(mime, tier string) string {
 		return "flac"
 	case strings.Contains(m, "mpeg"), strings.Contains(m, "mp3"):
 		return "mp3"
-	case strings.Contains(m, "mp4"), strings.Contains(m, "m4a"), strings.Contains(m, "aac"):
+	// mp4/m4a 是容器，不能映射成 "aac"（FFmpeg 的 aac demuxer 只认
+	// ADTS 裸流；把它强制给 MP4/M4A 容器会直接 av_find_input_format 失败，
+	// 把本来能探测出来的流钉死）。用 mov demuxer 的完整短名，WinRT 只把
+	// 它当元数据上报，不受影响。裸 AAC 才给 "aac"。
+	case strings.Contains(m, "mp4"), strings.Contains(m, "m4a"):
+		return "mov,mp4,m4a,3gp,3g2,mj2"
+	case strings.Contains(m, "aac"):
 		return "aac"
 	case strings.Contains(m, "wav"):
 		return "wav"
@@ -260,6 +267,10 @@ func (e *Engine) OpenURL(url string, startFrac, dur float64, autoplay bool) erro
 	defer e.openMu.Unlock()
 
 	e.mu.Lock()
+	// 取走即清空：哪怕这次 Open 因引擎已关闭/初始化失败提前返回，也不能
+	// 把提示留给下一次载入（错误的容器提示会把能探测出来的流钉死）。
+	hint := e.formatHint
+	e.formatHint = ""
 	if e.closed {
 		e.mu.Unlock()
 		return errors.New("音频引擎已关闭")
@@ -270,8 +281,6 @@ func (e *Engine) OpenURL(url string, startFrac, dur float64, autoplay bool) erro
 		return err
 	}
 	p := e.p
-	hint := e.formatHint
-	e.formatHint = "" // 只服务这一次 Open（见 SetFormatHint）
 	e.mu.Unlock()
 
 	// Open 会做一次 nextLoad()，所以本次载入的代数就是当前代数 + 1。

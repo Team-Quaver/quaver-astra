@@ -134,7 +134,15 @@ func (a *App) submitNewPlaylist() {
 		if title == "" {
 			title = name
 		}
-		if hasSong && created.DirID != 0 && song.SongID != 0 {
+		if hasSong && song.SongID != 0 {
+			if created.DirID == 0 {
+				// 新建成功但 ReloadPlaylists 没拿到新歌单的 dirid（列表刷新失败/
+				// 上游没回 ID）：不能报「已新建歌单」假装歌曲也加进去了。
+				a.update(func() {
+					a.pendingToast = "已新建歌单《" + title + "》，但未能加入歌曲，请手动添加"
+				})
+				return
+			}
 			var addErr error
 			a.withAPILimit(func() {
 				addErr = a.API.SonglistAddSong(created.DirID, created.ID, song.SongID, song.SongType)

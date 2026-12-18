@@ -164,11 +164,10 @@ type App struct {
 	// one Dynamic reading it, so that the app's plain Go state drives
 	// elements as the immediate-mode view did.
 	frame          *ui.Signal[int]
-	frameStop      chan struct{}
-	frameLoop      *ui.FrameLoop
 	dirty          atomic.Bool
 	frameAsked     atomic.Bool
 	hold           atomic.Bool
+	holdAt         atomic.Int64 // 最近一次按住时刻（unix nano）：丢 release 时让守卫自动过期
 	heldInvalidate atomic.Bool
 	// barDrag：指针正在拖某条滚动条的滑块。拖动期间引擎把偏移写在滚动
 	// 容器自己的节点上，而视图重建会把那个节点换掉——拖动随之被打断
@@ -280,6 +279,11 @@ type App struct {
 	// invalidateN 统计应用自己发起的重建请求（Tester 的每帧重建不计）：
 	// 排查「帧率不高」时用它看是哪条动画还在整页重建。
 	invalidateN atomic.Int64
+	// tickSyncPending / tickLyricPending 是 Tester 无窗口模式下心跳记下的
+	// 待办：ticker goroutine 只置标记，OnFrame 在测试驱动的那一帧上应用，
+	// 避免从心跳协程直接写 reactive 信号或 bump frame。
+	tickSyncPending  atomic.Bool
+	tickLyricPending atomic.Bool
 	// winW/winH/winSeen 是上次看到的窗口内容尺寸：尺寸一变就要重建视图
 	// （见 View 里的窗口订阅），页面里按窗口算的几何才会跟着变。
 	winW, winH float32
@@ -437,7 +441,6 @@ func New(base string, store *conf.Store, v *vault.Vault, version string) *App {
 		lastLyricLine:    -2,
 		frame:            ui.NewSignal(0),
 		npScroll:         ui.NewScrollState(),
-		frameStop:        make(chan struct{}),
 		playhead:         ui.NewSignal(0.0),
 		selectOpens:      map[string]*ui.Signal[bool]{},
 		selectSeen:       map[string]int{},
@@ -454,26 +457,35 @@ func New(base string, store *conf.Store, v *vault.Vault, version string) *App {
 	a.initUpdate()
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.quitStarted.Store(true) })
 	pl.OnNotify(func() {
-		// 登录态变化时，收藏的歌单与个人中心都依赖登录态，缓存要作废重来。
-		// 尤其后者：换账号后若还挂着上一位账号的档位和到期时间，等于把别人的
-		// 会员信息展示在你面前。（player 不知道 appui 的页面状态，所以在 App 层做。）
-		if a.PL.LoggedIn() != a.wasLoggedIn {
-			a.wasLoggedIn = a.PL.LoggedIn()
-			a.favLists = favListsState{}
-			a.profile = profileState{}
-			// 网盘条目按 QQ 账号隔离，换账号/登出都要重拉。
-			a.cloud = cloudState{}
-			// 登录页的「登录成功」文案、快速登录账号与二维码都属于上一次
-			// 登录：不整块作废，退出后再进登录页会顶着上一轮的「登录成功」。
-			a.resetLogin()
-		}
+		// player 的 OnNotify 可能来自任意 goroutine：所有普通 Go 字段的
+		// 读取/重置和重建都切到视图线程（窗口走 Win.Update，Tester 用 testMu），
+		// 避免与正在画的那一帧并发改 favLists/profile/cloud/login 造成撕裂读。
 		if diagEnabled {
 			diagNoteNotify()
 		}
-		a.syncSleep()
+		a.update(func() {
+			// 登录态变化时，收藏的歌单与个人中心都依赖登录态，缓存要作废重来。
+			// 尤其后者：换账号后若还挂着上一位账号的档位和到期时间，等于把别人的
+			// 会员信息展示在你面前。（player 不知道 appui 的页面状态，所以在 App 层做。）
+			if a.PL.LoggedIn() != a.wasLoggedIn {
+				a.wasLoggedIn = a.PL.LoggedIn()
+				a.favLists = favListsState{}
+				a.profile = profileState{}
+				// 网盘条目按 QQ 账号隔离，换账号/登出都要重拉。
+				a.cloud = cloudState{}
+				// 登录页的「登录成功」文案、快速登录账号与二维码都属于上一次
+				// 登录：不整块作废，退出后再进登录页会顶着上一轮的「登录成功」。
+				a.resetLogin()
+			}
+			a.syncSleep()
+			a.syncMedia()
+			// 当前歌变化时后台取色（不在视图体里探测：视图体只读状态）。
+			if cur, ok := a.PL.Current(); ok && cur.Mid != a.probedMid {
+				a.probedMid = cur.Mid
+				a.probeCover(a.songCoverURL(cur, 300))
+			}
+		})
 		a.syncTray()
-		a.syncMedia()
-		a.invalidate()
 	})
 	return a
 }
@@ -482,14 +494,15 @@ func New(base string, store *conf.Store, v *vault.Vault, version string) *App {
 func (a *App) Close() {
 	a.closeOnce.Do(func() {
 		a.quitStarted.Store(true)
-		if a.frameStop != nil {
-			close(a.frameStop)
-		}
 		if a.media != nil {
 			a.media.Close()
 		}
 		a.closeHotkeys()
 		a.sleep.close()
+		if a.commentWin != nil {
+			a.commentWin.Close()
+			a.commentWin = nil
+		}
 		a.PL.Close()
 		if a.Covers != nil {
 			a.Covers.Close()
@@ -552,6 +565,10 @@ func (a *App) Attach(win *mygo.Window) {
 	// rebuild now so the splash layer exists and its clock starts.
 	a.invalidate()
 	a.PL.Boot()
+	if cur, ok := a.PL.Current(); ok && cur.Mid != a.probedMid {
+		a.probedMid = cur.Mid
+		a.probeCover(a.songCoverURL(cur, 300))
+	}
 	a.PL.RefreshUser()
 	// 启动画面还盖着时就把首页数据拉起来：撤层后直接是内容，而不是先露出
 	// 一屏 spinner 再等一轮网络。首页是默认路由，其他页面由各自视图首次
@@ -768,6 +785,55 @@ func (a *App) watchSelectClose(open *ui.Signal[bool]) {
 	})
 }
 
+// rootSignalState 是根 Dynamic 需要感知、但又必须经过压后守卫的 UI 开关
+// 集合。根 Dynamic 不再直接订阅它们（那会绕过 hold/拖动/浮层守卫），而是
+// 由一个 Watch 观察变化后走 signalChangedOnView 的统一守卫。
+type rootSignalState struct {
+	npOpen, searchOpen, profileOpen, queueOpen, volOpen, qualityOpen, npMoreOpen, npQInfoOpen bool
+	settingsTab, searchTab                                                                    int
+}
+
+func (a *App) rootSignals() rootSignalState {
+	st := rootSignalState{
+		npOpen:      a.npOpen.Get(),
+		searchOpen:  a.searchOpen.Get(),
+		profileOpen: a.profileOpen.Get(),
+		queueOpen:   a.queueOpen.Get(),
+		volOpen:     a.volOpen.Get(),
+		qualityOpen: a.qualityOpen.Get(),
+		npMoreOpen:  a.npMoreOpen.Get(),
+		npQInfoOpen: a.npQInfoOpen.Get(),
+		settingsTab: -1,
+		searchTab:   -1,
+	}
+	if a.settings.tab != nil {
+		st.settingsTab = a.settings.tab.Get()
+	}
+	if a.search.tab != nil {
+		st.searchTab = a.search.tab.Get()
+	}
+	return st
+}
+
+// signalChangedOnView 是根开关信号变化时的重建入口：与 invalidateOnView
+// 同一套「按住/拖动滚动条/下拉框」压后守卫，用户点开或关闭面板不会被
+// 后台回填抢走；等松手/关菜单后通过 heldInvalidate/deferred 补一次。
+func (a *App) signalChangedOnView() {
+	if a.frame == nil {
+		return
+	}
+	a.dirty.Store(true)
+	if a.hold.Load() || a.seekDragging.Load() || a.barDrag.Load() {
+		a.heldInvalidate.Store(true)
+		return
+	}
+	if a.drawnMenuOpen() {
+		a.deferred.Store(true)
+		return
+	}
+	a.rebuildOnView()
+}
+
 // View 是窗口根视图，MyGo 1.0 的保留式视图：它只建一次，长期存在的
 // 交互状态（打开/关闭的浮层、搜索词、播放位置、队列动画）都是信号，
 // 绑定直接跟随信号更新，不必重建整棵树。应用里大量页面状态仍是普通
@@ -898,6 +964,9 @@ func (a *App) View() {
 		// itself. Keeping this loop running in a window made it ask for a
 		// frame every display refresh even while nothing moved, which kept
 		// the CPU (and the GPU) busy at 60 fps on an idle player.
+		// Tester：应用心跳在 ticker 上记下的待办（音量/队列信号同步、歌词
+		// 换行压后的重建）——必须在帧线程上写信号，不能在心跳协程上做。
+		a.applyTesterTickPending()
 		if a.Win != nil || a.frameLoopOff {
 			return false
 		}
@@ -923,36 +992,28 @@ func (a *App) View() {
 		}
 		a.resetSearch(kw)
 	})
+	// 根开关信号统一经过守卫：直接把它们喂给根 Dynamic 会让任何一次 Set
+	// 立刻重建整棵树，绕过按住/拖动滚动条/下拉菜单的压后（例如心跳里的
+	// syncRadioQueue 每 200ms 关队列面板）。这里 Watch 到变化只走统一入口。
+	ui.Watch(func() rootSignalState { return a.rootSignals() }, func(cur, prev rootSignalState) {
+		if cur != prev {
+			a.signalChangedOnView()
+		}
+	})
+	// 离开登录路由时停止二维码轮询，别让 2 秒一次的请求一直打到进程退出；
+	// 多轮失败登录也不会叠一堆泄漏 goroutine。（不能放在 loginView 里用
+	// OnCleanup：根 Dynamic 每帧重挂页面，cleanup 每帧都会触发。）
+	ui.Watch(func() string { return a.Router.Path() }, func(path, prev string) {
+		if prev == "/login" && path != "/login" {
+			a.login.pollStop = true
+			a.login.gen++
+		}
+	})
 	ui.Dynamic(func() {
-		// Read the state that means the whole view must be made again at
-		// the top: these reads name the root's dependencies. Reads made
-		// while building the subtree are followed too, through Children
-		// callbacks, which run in this Dynamic's effect.
-		//
-		// a.frame 只在数据/结构真的变了时自增（invalidate 与 update 合并到
-		// 同一个 handler 里），绘制期动画——路由入场、正在播放页开合、
-		// 滚动跟随——走 Live* 绑定，不再逐帧把整页重挂。
+		// 根 Dynamic 只订阅 frame；导航/开关类变化由上面的 Watch 路由到
+		// signalChangedOnView 的统一守卫后再在此重建。页面正文里的信号读取
+		// 走局部 Dynamic/Memo 或 Untrack（根树重建由 frame 驱动）。
 		a.frame.Get()
-		a.npOpen.Get()
-		a.searchOpen.Get()
-		a.profileOpen.Get()
-		a.queueOpen.Get()
-		a.volOpen.Get()
-		a.qualityOpen.Get()
-		a.npMoreOpen.Get()
-		a.npQInfoOpen.Get()
-		if a.settings.tab != nil {
-			a.settings.tab.Get()
-		}
-		if a.search.tab != nil {
-			a.search.tab.Get()
-		}
-		if a.npScroll != nil {
-			// 滚动由 ScrollView 自己跟进，跟随动画由 lyricfollow 驱动；
-			// 不要让整个视图订阅滚动位置——那会在布局后再次重建视图，
-			// 留下没有量过几何的一帧（点击/拖动全落空）。
-			ui.Untrack(func() struct{} { a.npScroll.Y(); return struct{}{} })
-		}
 		if a.Win == nil {
 			a.testMu.Lock()
 			defer a.testMu.Unlock()
@@ -981,7 +1042,7 @@ func (a *App) viewBody() {
 		a.localHotkeys()
 	}
 
-	if a.npOpen.Get() {
+	if a.npOpen.Peek() {
 		ui.Shortcut(0, ui.KeyEscape, func() {
 			// 从后往前收：先收起队列、回到歌词，再按一次才关整页。电台没有队列，
 			// 右栏恒为歌词，直接关页。
@@ -997,11 +1058,6 @@ func (a *App) viewBody() {
 	// 电台没有可编辑队列：状态一旦生效就收起队列停靠（见 syncRadioQueue，
 	// 在那里改信号而不是在视图体里写）。
 
-	// 当前歌变化时重取色
-	if cur, ok := a.PL.Current(); ok && cur.Mid != a.probedMid {
-		a.probedMid = cur.Mid
-		a.probeCover(a.songCoverURL(cur, 300))
-	}
 	// 启动画面的前半段不建后面的主界面：它被整层盖住，每帧重建只会让设置页的
 	// Tabs 反复重新 realize，GTK 无障碍层因此反复打印 gtk_widget_get_parent
 	// 断言，也白白花掉启动时的布局/绘制。
@@ -1052,11 +1108,21 @@ func (a *App) viewBody() {
 func (a *App) mainView(t *ui.Theme) {
 	c := ui.Current()
 	root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))
+	// 根 Column 的 OnPointer 收不到子控件上的按压（引擎只派发给命中的节点）；
+	// ObserveInput 在捕获阶段看见窗口内任意位置的按下/抬起/cancel，节点被
+	// 重建掉也不会漏掉 release，保证 a.hold 不会永久卡住。
 	root.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:
 			a.setHold(true)
 		case ui.PointerRelease, ui.PointerCancel:
+			a.setHold(false)
+		}
+	}).ObserveInput(func(ev ui.InputEvent) {
+		switch ev.Kind {
+		case ui.InputPointerDown:
+			a.setHold(true)
+		case ui.InputPointerUp:
 			a.setHold(false)
 		}
 	})
@@ -1066,7 +1132,7 @@ func (a *App) mainView(t *ui.Theme) {
 			a.mainRow()
 			// 正在播放页的整页动效是绘制期的（见 npStep）：收起后页面要
 			// 多留到进度落回 0，把退场播完再从树上摘掉。
-			if a.npOpen.Get() || a.npK > 0 {
+			if a.npOpen.Peek() || a.npK > 0 {
 				a.nowPlaying(t)
 				a.npStepArm(c)
 			} else {
@@ -1101,7 +1167,7 @@ func (a *App) mainRow() {
 			// 停靠栏建了也看不见，只会白占一次列表状态。
 			// 收起时还要多留 340ms 让退场动画播完，等 queueFade 落定
 			// 再把它从树上摘掉。
-			if !a.npOpen.Get() && (a.queueOpen.Get() || a.queueFade.Peek() > 0.001) {
+			if !a.npOpen.Peek() && (a.queueOpen.Peek() || a.queueFade.Peek() > 0.001) {
 				a.queuePanel()
 			}
 		})
@@ -1273,7 +1339,7 @@ func (a *App) topIconBtn(icon, tip string, onClick func()) ui.Element {
 // searchButton 是搜索入口：按钮 + 下拉浮窗，浮窗里才放输入框。
 func (a *App) searchButton(t *ui.Theme) {
 	b := a.topIconBtn("search", "搜索", func() { a.searchOpen.Set(!a.searchOpen.Get()) })
-	if a.searchOpen.Get() {
+	if a.searchOpen.Peek() {
 		b.Style(s.Background(t.Accent.Alpha(0.13)))
 		b.Style(s.TextColor(t.Accent))
 		a.syncSearchHints()
@@ -1321,7 +1387,7 @@ func (a *App) avatarButton(t *ui.Theme) {
 	b.Tooltip("个人中心")
 	b.Label("个人中心")
 	b.Style(s.Hover(s.Background(t.SurfaceHover)))
-	if a.profileOpen.Get() {
+	if a.profileOpen.Peek() {
 		b.Style(s.Background(t.Accent.Alpha(0.13)))
 	}
 	b.OnClick(func() {
@@ -1488,36 +1554,66 @@ func (a *App) onTick() {
 	// 媒体中心的 Position 需要定期锚定：Update 只在状态变化时由
 	// OnNotify 推送，光靠它的话整首歌的进度都会停在起播那一刻。
 	// 整秒去重后每秒最多补一次，mpris.Update 内部会吞掉无变化的广播。
+	// 这一步只碰播放器/媒体控制器（有锁），不碰 UI 信号，可直接在 ticker 上做。
 	if a.media != nil && int(pos) != a.mediaPosSec {
 		a.mediaPosSec = int(pos)
 		a.syncMedia()
 	}
-	if a.Win == nil {
-		// A Tester has no window thread: only note a line change for the
-		// next frame it drives, as invalidate does outside a view.
-		a.testMu.Lock()
-		a.syncRadioQueue()
-		a.syncVolumeSignal()
-		a.testMu.Unlock()
-		if a.lyricLineMoved(pos) {
-			a.invalidateLyric()
-		}
+	if a.Win != nil {
+		a.Win.Update(func() { a.applyTickOnView(pos) })
 		return
 	}
-	a.Win.Update(func() {
+	// Tester 没有窗口线程：ticker goroutine 只记意图（待办原子标记），
+	// 实际的信号写入与重建统一由 OnFrame 在测试帧线程上应用（见 OnFrame），
+	// 避免从心跳协程直接写 val/信号 / 与视图线程抢包级 reactive 运行时。
+	a.tickSyncPending.Store(true)
+	if a.lyricTickMoved(pos) {
+		a.dirty.Store(true)
+		if a.overlayOpen() {
+			a.lyricPending.Store(true)
+		} else {
+			a.tickLyricPending.Store(true)
+		}
+	}
+}
+
+// applyTesterTickPending 在 Tester 的帧线程上应用心跳待办。
+func (a *App) applyTesterTickPending() {
+	if a.Win != nil {
+		return
+	}
+	if a.tickSyncPending.Swap(false) {
 		a.syncRadioQueue()
 		a.syncVolumeSignal()
-		if a.playhead != nil {
-			a.playhead.Set(pos)
-		}
-		if a.barRepaint != nil {
-			a.barRepaint()
-		}
-		if a.lyricLineMoved(pos) {
-			// 已经在视图线程上：直接走视图线程的入口，不再套一层 Win.Update。
-			a.invalidateLyricOnView()
-		}
-	})
+	}
+	if a.tickLyricPending.Swap(false) {
+		a.invalidateLyricOnView()
+	}
+}
+
+// lyricTickMoved 在 testMu 下检查当前句/间奏变化，保护 lastLyricLine 与
+// lastInterlude* 不被视图线程同时改写。
+func (a *App) lyricTickMoved(pos float64) bool {
+	a.testMu.Lock()
+	moved := a.lyricLineMoved(pos)
+	a.testMu.Unlock()
+	return moved
+}
+
+// applyTickOnView 在视图线程（窗口主线程）应用一次播放心跳。
+func (a *App) applyTickOnView(pos float64) {
+	a.syncRadioQueue()
+	a.syncVolumeSignal()
+	if a.playhead != nil {
+		a.playhead.Set(pos)
+	}
+	if a.barRepaint != nil {
+		a.barRepaint()
+	}
+	if a.lyricLineMoved(pos) {
+		// 已经在视图线程上：直接走视图线程的入口，不再套一层 Win.Update。
+		a.invalidateLyricOnView()
+	}
 }
 
 // lyricLineMoved reports whether the lyric line at pos differs from the one
@@ -1674,7 +1770,12 @@ func (a *App) invalidateOverlayDataOnView(open *ui.Signal[bool]) {
 		return
 	}
 	if open != nil && open.Peek() {
-		a.invalidateOnView()
+		// 浮层自己的数据回来：允许立即重建开着的菜单，但仍尊重按住/拖动/
+		// 下拉菜单这些保留节点的守卫（blockPressOrMenu 会记待补）。
+		if a.blockPressOrMenu() {
+			return
+		}
+		a.rebuildOnView()
 		return
 	}
 	a.invalidateAsyncOnView()
@@ -1811,25 +1912,42 @@ func (a *App) invalidateOnView() {
 		a.npDirty.Store(true)
 		return
 	}
-	// A pointer press owns the element it went down on. Rebuilding the tree
-	// while it is held replaces that element, and the release that should
-	// click it or finish a drag never reaches the handler. The dirty flag
-	// stays set, and the release calls invalidate again. A scroll bar's
-	// thumb belongs to its container's node the same way: rebuilding while
-	// it is dragged ends the drag, so a drag holds rebuilds back too.
-	if a.hold.Load() || a.seekDragging.Load() || a.barDrag.Load() {
-		a.heldInvalidate.Store(true)
+	if a.blockPressOrMenu() {
 		return
 	}
-	// A drawn drop-down is a layer anchored to the element that opened it.
-	// Remaking the view would replace both, and the press that was choosing
-	// an option would land on a node that no longer exists: defer the
-	// rebuild until it closes.
-	if a.drawnMenuOpen() {
-		a.deferred.Store(true)
+	// 与 invalidateLyric/invalidateAsync 同一口径：锚在播放条/正在播放页
+	// 上的浮层开着时整页重建会把浮层与锚点拆掉（歌词延迟步进器每点一次
+	// 菜单就闪一下）；压后到浮层关掉统一补，overlay 自己的数据回填走
+	// invalidateOverlayData，即时刷新。
+	if a.overlayOpen() {
+		a.asyncPending.Store(true)
 		return
 	}
 	a.rebuildOnView()
+}
+
+// blockPressOrMenu 检查「按住/拖滚动条/拖着下拉菜单」三类必须保留节点的
+// 状态；命中时记下待补重建并返回 true。按住超过 10 秒视为 release 丢失
+// （节点被别的路径换掉时旧节点收不到 release）自动放行，避免界面永久锁死。
+func (a *App) blockPressOrMenu() bool {
+	if a.hold.Load() {
+		if at := a.holdAt.Load(); at != 0 && time.Since(time.Unix(0, at)) > 10*time.Second {
+			a.hold.Store(false)
+			a.holdAt.Store(0)
+		} else {
+			a.heldInvalidate.Store(true)
+			return true
+		}
+	}
+	if a.seekDragging.Load() || a.barDrag.Load() {
+		a.heldInvalidate.Store(true)
+		return true
+	}
+	if a.drawnMenuOpen() {
+		a.deferred.Store(true)
+		return true
+	}
+	return false
 }
 
 // rebuildOnView bumps the frame signal in the current handler, effect or

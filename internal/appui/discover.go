@@ -62,6 +62,8 @@ func (a *App) playlistsView() {
 				linkButton("刷新", func() {
 					st.loaded, st.loading, st.page = false, false, 0
 					st.lists = nil
+					st.err = ""
+					a.invalidate()
 				})
 			})
 			switch {

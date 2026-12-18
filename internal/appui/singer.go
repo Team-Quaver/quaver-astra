@@ -113,6 +113,7 @@ func (a *App) singerView(mid, name string) {
 				ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
 				plainBtn("重试", func() {
 					st.loaded, st.loading, st.err = false, false, ""
+					a.invalidate()
 				})
 			})
 			return
@@ -545,6 +546,7 @@ func (a *App) albumView(mid, name string) {
 				ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
 				plainBtn("重试", func() {
 					st.loaded, st.loading, st.err = false, false, ""
+					a.invalidate()
 				})
 			})
 			return
@@ -597,21 +599,18 @@ func (a *App) albumView(mid, name string) {
 			})
 		})
 
-		// 歌曲行：整页滚动，触底翻页
-		ui.Column().Style(style.Width(style.Fill)).Children(func() {
-			st.list.songs = st.songs
-			for i := range st.songs {
-				a.songRow(&st.list, i, func(i int) { a.playFrom(st.songs, i, st.list.source) })
-			}
-			if st.loadingMore {
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(14)).Children(func() { ui.Spinner() })
-			}
-		})
-
-		if st.hasMore && !st.loadingMore && st.scroll.MaxY() > 0 && st.scroll.Y() >= st.scroll.MaxY()-300 {
+		// 歌曲行：整页滚动，虚拟列表按视口只建可见行，触底翻页由 songList
+		// 统一驱动（不再在视图体里直接读 ScrollState 决定是否起请求）。
+		st.list.songs = st.songs
+		st.list.hasMore = st.hasMore
+		st.list.loading = st.loading
+		a.songList(&st.list, func(page int) {
 			st.loadingMore = true
-			st.page++
-			go a.loadAlbumPage(st, mid, st.page)
+			st.page = page
+			go a.loadAlbumPage(st, mid, page)
+		}, func(i int) { a.playFrom(st.songs, i, st.list.source) })
+		if st.loadingMore {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(14)).Children(func() { ui.Spinner() })
 		}
 	})
 }
@@ -656,6 +655,8 @@ func (a *App) ensureAlbum(st *albumState, mid string) {
 			st.total = songs.TotalNum
 			st.hasMore = int64(len(st.songs)) < st.total
 			st.list.songs = st.songs
+			st.list.hasMore = st.hasMore
+			st.list.fetching = false
 		})
 	}()
 }
@@ -667,12 +668,14 @@ func (a *App) loadAlbumPage(st *albumState, mid string, page int) {
 		a.withAPILimit(func() { d, err = a.API.AlbumSongs(mid, page, 100) })
 		a.update(func() {
 			st.loadingMore = false
+			st.list.fetching = false
 			if err != nil {
 				return
 			}
 			st.songs = append(st.songs, toPlayerSongs(d.SongList)...)
 			st.hasMore = int64(len(st.songs)) < st.total
 			st.list.songs = st.songs
+			st.list.hasMore = st.hasMore
 		})
 	}()
 }

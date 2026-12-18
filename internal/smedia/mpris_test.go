@@ -168,3 +168,23 @@ func TestMPRISTrackPathEscapesCloudMid(t *testing.T) {
 		}
 	}
 }
+
+// TestMPRISPositionStaleFreezesExtrapolation 回归 T6.5：传输态是播放但
+// 引擎尚未确认真实出声（缓冲/卡顿）时，Position 不能用墙钟外推，Rate 也报 0。
+func TestMPRISPositionStaleFreezesExtrapolation(t *testing.T) {
+	base := time.Date(2026, 12, 10, 16, 0, 0, 0, time.UTC)
+	m := &mpris{
+		snap: Snapshot{
+			HasTrack: true, TrackID: "t1", Playing: true, PositionStale: true,
+			Position: 120.25, Duration: 269.3,
+		},
+		snapAt: base,
+		now:    func() time.Time { return base.Add(2500 * time.Millisecond) },
+	}
+	if got, want := mprisPosition(t, m), int64(120.25e6); got != want {
+		t.Fatalf("Position = %dµs，期望冻结在 %dµs", got, want)
+	}
+	if rate := m.playbackRate(); rate != 0 {
+		t.Fatalf("缓冲中 Rate = %v，期望 0", rate)
+	}
+}

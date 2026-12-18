@@ -41,6 +41,13 @@ type playHistory struct {
 	mu      sync.Mutex
 	path    string
 	entries []PlayRecord // 最近播放在前
+	// 落盘在独立 goroutine 里合并串行执行：add 会在 Play/PlayOrPause 的
+	// UI 线程上调用，整份 JSON marshal + 写文件会让点击/暂停卡一下。dirty
+	// 在写入期间再次 add 会合并到下一轮；waiters 让 Clear 这类必须立即生效
+	// 的路径能等当前批写完。
+	saving  bool
+	dirty   bool
+	waiters []chan struct{}
 }
 
 // newPlayHistory 从配置目录读取历史文件。Preferences 没有目录（测试里的
@@ -117,13 +124,15 @@ func (h *playHistory) add(song Song, at time.Time) {
 		out = out[:maxPlayHistory]
 	}
 	h.entries = out
-	h.persistLocked()
+	h.schedulePersistLocked()
 }
 
 func (h *playHistory) list() []PlayRecord {
 	if h == nil {
 		return nil
 	}
+	// 读快照前把在途批次落完：调用方（历史页/测试）拿到的列表与磁盘一致。
+	h.flush()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.entries) == 0 {
@@ -137,15 +146,66 @@ func (h *playHistory) clear() {
 		return
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.entries = nil
-	h.persistLocked()
+	h.schedulePersistLocked()
+	h.mu.Unlock()
+	h.flush()
 }
 
-func (h *playHistory) persistLocked() {
+// schedulePersistLocked 安排一次合并落盘，调用方持有 h.mu。
+func (h *playHistory) schedulePersistLocked() {
 	if h.path == "" {
 		return
 	}
+	h.dirty = true
+	if h.saving {
+		return
+	}
+	h.saving = true
+	go h.persistLoop()
+}
+
+func (h *playHistory) persistLoop() {
+	for {
+		h.mu.Lock()
+		if !h.dirty {
+			h.saving = false
+			for _, ch := range h.waiters {
+				close(ch)
+			}
+			h.waiters = nil
+			h.mu.Unlock()
+			return
+		}
+		h.dirty = false
+		b, err := h.encodeLocked()
+		h.mu.Unlock()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "player: 编码播放历史失败（%v）\n", err)
+			continue
+		}
+		h.writeBytes(b)
+	}
+}
+
+// flush 等正在排队的批次写完；Clear 用它保证紧接着新建的 Player 能读到
+// 空历史，不把旧快照写回去。
+func (h *playHistory) flush() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	if !h.saving {
+		h.mu.Unlock()
+		return
+	}
+	ch := make(chan struct{})
+	h.waiters = append(h.waiters, ch)
+	h.mu.Unlock()
+	<-ch
+}
+
+func (h *playHistory) encodeLocked() ([]byte, error) {
 	f := struct {
 		Entries []historyEntry `json:"entries"`
 	}{Entries: make([]historyEntry, 0, len(h.entries))}
@@ -155,18 +215,35 @@ func (h *playHistory) persistLocked() {
 			PlayedAt: r.PlayedAt,
 		})
 	}
-	b, err := json.Marshal(f)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "player: 编码播放历史失败（%v）\n", err)
-		return
-	}
+	return json.Marshal(f)
+}
+
+func (h *playHistory) writeBytes(b []byte) {
 	dir := filepath.Dir(h.path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		fmt.Fprintf(os.Stderr, "player: 创建播放历史目录失败（%v）\n", err)
 		return
 	}
-	tmp := h.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.CreateTemp(dir, playHistoryFile+".*.tmp")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "player: 保存播放历史失败（%v）\n", err)
+		return
+	}
+	tmp := f.Name()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		fmt.Fprintf(os.Stderr, "player: 保存播放历史失败（%v）\n", err)
+		return
+	}
+	if _, err := f.Write(b); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		fmt.Fprintf(os.Stderr, "player: 保存播放历史失败（%v）\n", err)
+		return
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
 		fmt.Fprintf(os.Stderr, "player: 保存播放历史失败（%v）\n", err)
 		return
 	}

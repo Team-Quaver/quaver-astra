@@ -182,8 +182,13 @@ func contains(s, sub string) bool {
 func playlistOrderFixture(t *testing.T, total, perPage int) (*App, chan []int64, *ui.Tester) {
 	t.Helper()
 	orders := make(chan []int64, 4)
+	// 首帧构建时 viewBody 会启动后台加载；Tester 的首帧布局在另一条生命周期里
+	// 不经 testMu，若假后端立刻回包，a.update 的写入会与列表布局并发读 st.songs。
+	// 用闸门把 detail 请求挡到首帧结束，模拟真实窗口 update 只能在主线程事件后执行。
+	start := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/detail") {
+			<-start
 			page := 1
 			_, _ = fmt.Sscanf(r.URL.Query().Get("page"), "%d", &page)
 			from := (page-1)*perPage + 1
@@ -235,15 +240,22 @@ func playlistOrderFixture(t *testing.T, total, perPage int) (*App, chan []int64,
 		time.Sleep(10 * time.Millisecond)
 	}
 	tester := ui.NewTester(app.View, testWinW, testWinH)
-	waitText(t, tester, "song 1")
+	close(start)
+	// 后台补齐期间不要并发驱动 Frame：Tester 的虚拟列表在布局期直接读
+	// st.songs，而 update 在独立 goroutine 里追加它，-race 下会报数据竞争。
+	// 先在 testMu 下等后台补齐结束，再让 Tester 渲染最终树。
 	for time.Now().Before(deadline) {
-		tester.Frame()
+		app.testMu.Lock()
 		st := app.playlist[77]
-		if st != nil && !st.prefetching && !st.loading && !st.hasMore {
+		done := st != nil && !st.prefetching && !st.loading && !st.hasMore
+		app.testMu.Unlock()
+		if done {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	tester.Frame()
+	waitText(t, tester, "song 1")
 	return app, orders, tester
 }
 

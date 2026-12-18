@@ -1,10 +1,13 @@
 package appui
 
 import (
+	"fmt"
 	"image/color"
 	"math"
 	"testing"
 	"time"
+
+	"github.com/Team-Quaver/quaver-astra/internal/conf"
 
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 )
@@ -74,5 +77,25 @@ func TestLyricDelayFollowsSongSwitch(t *testing.T) {
 	}
 	if got := app.lyricClockAt(2.0); math.Abs(got-2.0) > 1e-6 {
 		t.Errorf("m2 时钟 = %.2f，期望 2.00", got)
+	}
+}
+
+// TestLyricDelayPersistedEntriesAreBounded：一歌一项的歌词延迟不能无上限
+// 落盘；超过上限时按最久未调整淘汰，当前曲始终保留。
+func TestLyricDelayPersistedEntriesAreBounded(t *testing.T) {
+	dir := t.TempDir()
+	app := &App{Conf: conf.Open(dir)}
+	for i := 0; i < lyricDelayMaxEntries+25; i++ {
+		app.setLyricDelayMs(player.Song{Mid: fmt.Sprintf("m%d", i)}, 100)
+	}
+	if got := len(app.lyricDelay.values); got > lyricDelayMaxEntries {
+		t.Fatalf("歌词延迟条目 = %d，超过上限 %d", got, lyricDelayMaxEntries)
+	}
+	// 新写入的歌必须保留，最旧的应被淘汰。
+	if got := app.lyricDelayMs(player.Song{Mid: fmt.Sprintf("m%d", lyricDelayMaxEntries+24)}); got != 100 {
+		t.Fatalf("最新曲目延迟 = %d，期望 100", got)
+	}
+	if got := app.lyricDelayMs(player.Song{Mid: "m0"}); got != 0 {
+		t.Fatalf("最旧曲目延迟 = %d，应已被淘汰为 0", got)
 	}
 }

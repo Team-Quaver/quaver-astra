@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/Team-Quaver/quaver-astra/internal/backend"
 	"github.com/Team-Quaver/quaver-astra/internal/player"
@@ -106,6 +108,10 @@ type commentCountCache struct {
 	mu    sync.Mutex
 	n     map[int64]int
 	asked map[int64]bool
+	// retry 记录失败后的短重试窗口：失败不能写成「已知 0」+ asked，
+	// 否则启动时后端未就绪/一次 401 会让这首歌整个会话都静默显示 0 条；
+	// 也不能每帧重发，所以冷却几秒后再试。
+	retry map[int64]time.Time
 }
 
 // commentCountOf 返回已知的评论总数（未知时返回 0），并在后台拉一次。
@@ -118,24 +124,30 @@ func (a *App) commentCountOf(songID int64) int {
 	if c.n == nil {
 		c.n = map[int64]int{}
 		c.asked = map[int64]bool{}
+		c.retry = map[int64]time.Time{}
 	}
 	n, known := c.n[songID]
 	asked := c.asked[songID]
-	c.asked[songID] = true
-	c.mu.Unlock()
-	if known || asked {
+	retryAt := c.retry[songID]
+	if known || asked || (!retryAt.IsZero() && time.Now().Before(retryAt)) {
+		c.mu.Unlock()
 		return n
 	}
+	c.asked[songID] = true
+	c.mu.Unlock()
 	go func() {
 		var out backend.CommentCount
 		var err error
 		a.withAPILimit(func() { out, err = a.API.CommentCountOf(songID) })
 		a.update(func() {
 			c.mu.Lock()
+			delete(c.asked, songID)
 			if err == nil {
 				c.n[songID] = out.Response.Count
+				delete(c.retry, songID)
 			} else {
-				c.n[songID] = 0
+				// 不写 n：角标保持未知，等短冷却后再试，而不是永久显示 0。
+				c.retry[songID] = time.Now().Add(5 * time.Second)
 			}
 			c.mu.Unlock()
 		})
@@ -153,9 +165,11 @@ func (a *App) rememberCommentCount(songID int64, n int) {
 	if c.n == nil {
 		c.n = map[int64]int{}
 		c.asked = map[int64]bool{}
+		c.retry = map[int64]time.Time{}
 	}
 	c.n[songID] = n
 	c.asked[songID] = true
+	delete(c.retry, songID)
 	c.mu.Unlock()
 }
 
@@ -164,7 +178,7 @@ func (a *App) rememberCommentCount(songID int64, n int) {
 // commentPanel 是一个评论浮窗的状态。
 type commentPanel struct {
 	app    *App
-	win    *mygo.Window
+	win    atomic.Pointer[mygo.Window]
 	ctx    *ui.Context
 	song   player.Song
 	source string
@@ -185,17 +199,18 @@ type commentPanel struct {
 	sending *ui.Signal[bool]
 
 	themeKey string
-	closed   bool
+	closed   atomic.Bool
 
 	sort commentSort
 	// gen 每次重拉自增：切排序/重拉时在途的旧请求回来后按代号作废。
-	gen      int
-	loading  bool
-	loaded   bool
-	err      string
-	page     int
-	hasMore  bool
-	comments []backend.Comment
+	gen        int
+	loading    bool
+	loaded     bool
+	err        string
+	page       int
+	hasMore    bool
+	moreFailed bool // 翻页失败后停掉 Watch 自动重试，等用户点重试/重新 load
+	comments   []backend.Comment
 	// praising 记下正在提交的点赞，避免同一条被连点。
 	praising map[string]bool
 	// threads 按顶层评论 CmId 保存展开后的回复线程。行由 ui.For 按键保留，
@@ -260,13 +275,15 @@ func (p *commentPanel) thread(cmID string) *commentThread {
 	return t
 }
 
-// updateUI 把后台 goroutine 的结果切回浮窗所在的主线程。
+// updateUI 把后台 goroutine 的结果切回浮窗所在的主线程。win/closed 用原子
+// 读写：后台 goroutine 读、主线程 openComments/OnClosed 写，不能裸字段并发。
 func (p *commentPanel) updateUI(fn func()) {
-	if p.win == nil || p.closed {
+	win := p.win.Load()
+	if win == nil || p.closed.Load() {
 		return
 	}
-	p.win.Update(func() {
-		if p.closed {
+	win.Update(func() {
+		if p.closed.Load() {
 			return
 		}
 		fn()
@@ -299,10 +316,10 @@ func (a *App) openComments(s player.Song, source string) {
 		BackgroundColor: WindowBackground(a.Conf),
 		Content:         ui.View(p.view),
 	})
-	p.win = win
+	p.win.Store(win)
 	a.commentWin = win
 	win.OnClosed(func() {
-		p.closed = true
+		p.closed.Store(true)
 		if a.commentWin == win {
 			a.commentWin = nil
 		}
@@ -314,11 +331,12 @@ func (a *App) openComments(s player.Song, source string) {
 // body 为真时整块正文重做（加载态、错误、排序、第一页），否则只更新
 // 列表数据，已有行由 ui.For 按键保留，翻页/点赞不会把整列表拆了重挂。
 func (p *commentPanel) data(fn func(), body bool) {
-	if p.win == nil || p.closed {
+	win := p.win.Load()
+	if win == nil || p.closed.Load() {
 		return
 	}
-	p.win.Update(func() {
-		if p.closed {
+	win.Update(func() {
+		if p.closed.Load() {
 			return
 		}
 		fn()
@@ -409,6 +427,7 @@ func (p *commentPanel) load() {
 	songID := p.song.SongID
 	p.loading, p.loaded, p.err, p.page = true, false, "", 1
 	p.hasMore = false
+	p.moreFailed = false
 	// 重拉第一页（换歌/换排序/发表成功）后旧回复线程作废：行会被新数据替换，
 	// 留着只会让在途请求把结果写进没人看的信号。
 	p.threads = map[string]*commentThread{}
@@ -437,10 +456,11 @@ func (p *commentPanel) load() {
 
 // loadMore 翻下一页（滚到尾部附近时自动触发）。
 func (p *commentPanel) loadMore() {
-	if p.more.Peek() || !p.hasMore || p.loading {
+	if p.more.Peek() || p.moreFailed || !p.hasMore || p.loading {
 		return
 	}
 	p.more.Set(true)
+	p.err = ""
 	gen := p.gen
 	sort := p.sort
 	page := p.page + 1
@@ -459,9 +479,19 @@ func (p *commentPanel) loadMore() {
 				return
 			}
 			if err != nil {
+				// 失败时必须停掉 Watch 的自动翻页：spinner 在 ScrollView
+				// 里，more 一翻回 false 内容高度/MaxY 变化会让谓词再次成立，
+				// 断网/401 时就变成无上限的请求流，把 withAPILimit 配额挤光。
 				p.err = err.Error()
+				p.moreFailed = true
+				if p.ctx != nil {
+					p.ctx.Toast("加载更多失败：" + err.Error())
+				}
+				// 重做正文显示失败提示与重试入口（失败极端，不动成功路径的增量列表）。
+				p.rev.Update(func(n int) int { return n + 1 })
 				return
 			}
+			p.moreFailed = false
 			p.page = page
 			p.comments = append(p.comments, out.CommentList.Comments...)
 			p.hasMore = out.HasMore() && len(out.CommentList.Comments) > 0
@@ -697,8 +727,8 @@ func (p *commentPanel) header() {
 		closeBtn.Tooltip("关闭评论")
 		closeBtn.Label("关闭评论")
 		closeBtn.OnClick(func() {
-			if p.win != nil {
-				p.win.Close()
+			if win := p.win.Load(); win != nil {
+				win.Close()
 			}
 		})
 	})
@@ -809,14 +839,26 @@ func (p *commentPanel) list() {
 				ui.Show(p.more, func() {
 					ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(6)).Children(func() { ui.Spinner() })
 				})
+				if p.moreFailed {
+					ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(12)).Children(func() {
+						ui.Text("加载更多失败："+p.err).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted))
+						plainBtn("重试加载更多", func() {
+							p.moreFailed = false
+							p.err = ""
+							p.loadMore()
+							p.rev.Update(func(n int) int { return n + 1 })
+						})
+					})
+				}
 			}
 		})
 	})
 	// 接近尾部就翻下一页：读滚动状态是响应式的，用户一滚这里就重算。
 	// apply 里可以写信号（loadMore 推 more），所以用 Watch 而不是 Effect。
+	// moreFailed 也进谓词：失败后不得因为 spinner 消失、MaxY 变化又自动重试。
 	ui.Watch(func() bool {
 		y, max := p.scroll.Y(), p.scroll.MaxY()
-		return p.hasMore && !p.more.Peek() && !p.loading && y >= max-commentLoadMargin
+		return p.hasMore && !p.moreFailed && !p.more.Peek() && !p.loading && y >= max-commentLoadMargin
 	}, func(near, _ bool) {
 		if near {
 			p.loadMore()

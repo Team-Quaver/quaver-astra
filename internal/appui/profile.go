@@ -54,7 +54,7 @@ type profileState struct {
 func (a *App) profilePopover(t *ui.Theme, anchor ui.Element) {
 	st := &a.profile
 	loggedIn := a.PL.LoggedIn()
-	if a.profileOpen.Get() {
+	if a.profileOpen.Peek() {
 		a.profileEnsure(st, loggedIn)
 	}
 	ui.PopoverBase(anchor, a.profileOpen, func(panel ui.Element) {

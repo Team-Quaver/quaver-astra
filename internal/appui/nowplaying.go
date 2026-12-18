@@ -886,8 +886,10 @@ func (a *App) npCoverTransition(cur player.Song, art *ui.Bitmap, hasURL bool) (*
 	}
 
 	if a.npCoverWipeDir != 0 && !hasURL {
-		// 新曲根本没有封面，别把上一首的图一直挂在这里。
+		// 新曲根本没有封面，别把上一首的图一直挂在这里；npCoverShown 也要清，
+		// 否则 A(有封面)→B(无封面)→C(有封面) 时新曲会把 A 的旧图当擦入底图。
 		a.npCoverPrev = nil
+		a.npCoverShown = nil
 		a.npCoverWipeDir = 0
 		a.npCoverWipeAt = time.Time{}
 	}
@@ -910,6 +912,7 @@ func (a *App) npCoverTransition(cur player.Song, art *ui.Bitmap, hasURL bool) (*
 func (a *App) npCoverIdle() {
 	a.npCoverKey = ""
 	a.npCoverPrev = nil
+	a.npCoverShown = nil
 	a.npCoverWipeDir = 0
 	a.npCoverWipeAt = time.Time{}
 	a.npLiftReady = false
@@ -1500,8 +1503,9 @@ func (a *App) queueBody(s queuePalette, inNP bool) {
 		if b := el.Bounds(); b.H > 0 && b.H != a.queueList.viewport {
 			a.queueList.viewport = b.H
 			// The visible range, which the jump and the tests read, is
-			// measured after layout: rebuild once with it.
-			a.invalidate()
+			// measured after layout: 排到 Effect 外再重建（在 Effect 里直接
+			// 写 frame 信号会自唤醒/违反 owned-write 约定）。
+			ui.Current().After(0, a.invalidate)
 		}
 	})
 }

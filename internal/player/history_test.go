@@ -122,6 +122,27 @@ func TestPlayHistoryWaitsForActualPlayback(t *testing.T) {
 	}
 }
 
+// TestPlayHistoryPausedSetEngineDoesNotPoisonNext 回归：暂停态切后端后
+// historyKeep 曾经被无条件置位且没有身份校验，Next() 起播新歌时永远不会
+// 重置 historyMarked → 下一首整个丢失在本地播放历史里。
+func TestPlayHistoryPausedSetEngineDoesNotPoisonNext(t *testing.T) {
+	p := New(&liveBackend{loggedIn: true}, &fakeEngine{}, conf.Open(t.TempDir()))
+	p.PlayList([]Song{
+		{Mid: "a", Title: "稻香", SongID: 1, SongType: 1, Interval: 100},
+		{Mid: "b", Title: "七里香", SongID: 2, SongType: 1, Interval: 100},
+	}, 0)
+	wait(t, func() bool { return !p.Loading() && len(p.PlayHistory()) == 1 })
+
+	p.Pause()
+	p.SetEngine(&fakeEngine{})
+	p.Next(false)
+	wait(t, func() bool { return !p.Loading() && len(p.PlayHistory()) == 2 })
+	got := p.PlayHistory()
+	if len(got) != 2 || got[0].Song.Mid != "b" || got[1].Song.Mid != "a" {
+		t.Fatalf("暂停态切后端后下一首历史 = %+v，期望 [b a]", got)
+	}
+}
+
 // TestPlayHistoryIgnoresFailedLoads 加载失败/自动跳过的坏档不算播放历史。
 func TestPlayHistoryIgnoresFailedLoads(t *testing.T) {
 	eng := &fakeEngine{openErr: func(string, float64) (string, bool) {

@@ -185,13 +185,19 @@ func localCacheAppAt(t *testing.T, base string) *App {
 func waitCacheNotice(t *testing.T, app *App, substr string) {
 	t.Helper()
 	for i := 0; i < 300; i++ {
-		if !app.settings.localCache.moving && strings.Contains(app.settings.localCache.notice, substr) {
+		app.testMu.Lock()
+		ok := !app.settings.localCache.moving && strings.Contains(app.settings.localCache.notice, substr)
+		notice, moving := app.settings.localCache.notice, app.settings.localCache.moving
+		app.testMu.Unlock()
+		if ok {
+			// 锁建立的 happens-before 让调用方后续读状态字段在 -race 下安全。
 			return
+		}
+		if i == 299 {
+			t.Fatalf("等不到回执 %q；当前 notice=%q moving=%v", substr, notice, moving)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("等不到回执 %q；当前 notice=%q moving=%v", substr,
-		app.settings.localCache.notice, app.settings.localCache.moving)
 }
 
 // TestApplyLocalCacheDirPersistsAfterMove 换位置：目录下传给后端，配置只在

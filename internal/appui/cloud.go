@@ -188,6 +188,7 @@ func (a *App) refreshCloud(st *cloudState) {
 		return
 	}
 	a.ensureCloud()
+	a.invalidate()
 }
 
 // cloudAuthPanel 显示微云授权状态；未授权时展开授权入口。
@@ -274,66 +275,71 @@ func (a *App) cloudAuthPanel(st *cloudState) {
 }
 
 func (a *App) startWeiyunAuth(st *cloudState) {
+	if st.authPolling {
+		return
+	}
+	// 先把按钮切进「等待网页确认…」再去请求：和同文件其它网络动作一样
+	// 把 HTTP 放到后台 goroutine，同步 WeiyunAuthStart 会让按钮看起来像死了。
 	c := ui.Current()
-	if st.authPolling {
-		return
-	}
-	var start backend.WeiyunAuthStart
-	var err error
-	a.withAPILimit(func() { start, err = a.API.WeiyunAuthStart() })
-	if err != nil {
-		st.authMsg = "发起授权失败：" + err.Error()
-		return
-	}
-	st.authURL = start.URL
-	st.authExpires = time.Now().Add(time.Duration(start.ExpiresInSec) * time.Second)
-	st.authMsg = ""
-	if c != nil && start.URL != "" {
-		c.OpenURL(start.URL)
-	}
-	a.pollWeiyunAuth(st, start.ExpiresInSec)
-}
-
-// pollWeiyunAuth 每 2 秒询问一次后端授权是否完成；409 是「网页上还没点」。
-func (a *App) pollWeiyunAuth(st *cloudState, expiresInSec int) {
-	if st.authPolling {
-		return
-	}
 	st.authPolling = true
+	st.authMsg = ""
 	a.invalidate()
 	go func() {
-		deadline := time.Now().Add(time.Duration(expiresInSec) * time.Second)
-		for {
-			time.Sleep(2 * time.Second)
-			err := a.API.WeiyunAuthPoll()
-			if err == nil {
-				a.update(func() {
-					st.authPolling = false
-					st.authMsg = "微云授权完成"
-					st.status.Configured = true
-					st.statusAt = time.Now()
-					st.items = nil
-					a.refreshCloud(st)
-				})
-				return
-			}
-			if backend.WeiyunAuthPending(err) {
-				if time.Now().After(deadline) {
-					a.update(func() {
-						st.authPolling = false
-						st.authMsg = "授权码已过期，请重新发起授权。"
-					})
-					return
-				}
-				continue
-			}
+		var start backend.WeiyunAuthStart
+		var err error
+		a.withAPILimit(func() { start, err = a.API.WeiyunAuthStart() })
+		if err != nil {
 			a.update(func() {
 				st.authPolling = false
-				st.authMsg = "授权失败：" + err.Error()
+				st.authMsg = "发起授权失败：" + err.Error()
 			})
 			return
 		}
+		a.update(func() {
+			st.authURL = start.URL
+			st.authExpires = time.Now().Add(time.Duration(start.ExpiresInSec) * time.Second)
+			if c != nil && start.URL != "" {
+				c.Post(func() { c.OpenURL(start.URL) })
+			}
+		})
+		a.pollWeiyunAuth(st, start.ExpiresInSec)
 	}()
+}
+
+// pollWeiyunAuth 每 2 秒询问一次后端授权是否完成；409 是「网页上还没点」。
+// 调用方已把 st.authPolling 置位，在请求授权的同一个后台协程里接着跑。
+func (a *App) pollWeiyunAuth(st *cloudState, expiresInSec int) {
+	deadline := time.Now().Add(time.Duration(expiresInSec) * time.Second)
+	for {
+		time.Sleep(2 * time.Second)
+		err := a.API.WeiyunAuthPoll()
+		if err == nil {
+			a.update(func() {
+				st.authPolling = false
+				st.authMsg = "微云授权完成"
+				st.status.Configured = true
+				st.statusAt = time.Now()
+				st.items = nil
+				a.refreshCloud(st)
+			})
+			return
+		}
+		if backend.WeiyunAuthPending(err) {
+			if time.Now().After(deadline) {
+				a.update(func() {
+					st.authPolling = false
+					st.authMsg = "授权码已过期，请重新发起授权。"
+				})
+				return
+			}
+			continue
+		}
+		a.update(func() {
+			st.authPolling = false
+			st.authMsg = "授权失败：" + err.Error()
+		})
+		return
+	}
 }
 
 func (a *App) saveWeiyunToken(st *cloudState) {
@@ -517,6 +523,7 @@ func (a *App) cloudList(st *cloudState) {
 				m.Separator()
 				m.Item("编辑曲目信息").OnClick(func() {
 					st.edit = newCloudEditState(it.Key, it.Title, it.Artist, it.Album)
+					a.invalidate()
 				})
 				m.Item("重新刮削此条").OnClick(func() {
 					a.startCloudScrape(st, []string{it.Key}, false)

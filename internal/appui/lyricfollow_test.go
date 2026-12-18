@@ -923,7 +923,7 @@ func TestLyricFollowSongSwitchResetThenSeekStaysAligned(t *testing.T) {
 		return (r.Y + r.H/2) - focus
 	}
 	if d := atLine("第21句"); d < -8 || d > 8 {
-		t.Fatalf("跳转后当前句中心偏差 %.1f（scrollY=%.1f）", d, app.npScroll.Y())
+		t.Fatalf("跳转后当前句中心偏差 %.1f（scrollY=%.1f，follow=%+v，row=%d/%+v，off=%.1f）", d, app.npScroll.Y(), app.npFollow, app.npRowLine, app.npRowRect, app.npPassOff)
 	}
 
 	// 再前进到下一句：旧实现会在这一步拿着过期的 0 基准偏移，把列表
@@ -938,7 +938,7 @@ func TestLyricFollowSongSwitchResetThenSeekStaysAligned(t *testing.T) {
 	tester.Advance(16 * time.Millisecond)
 	tester.Frame()
 	if d := atLine("第22句"); d < -8 || d > 8 {
-		t.Fatalf("下一句没有对齐封面中心，偏差 %.1f（scrollY=%.1f）", d, app.npScroll.Y())
+		t.Fatalf("下一句没有对齐封面中心，偏差 %.1f（scrollY=%.1f，follow=%+v，row=%d/%+v，off=%.1f）", d, app.npScroll.Y(), app.npFollow, app.npRowLine, app.npRowRect, app.npPassOff)
 	}
 	if app.npScroll.Y() < 300 {
 		t.Fatalf("歌词被拉回顶部：第 22 句时 scrollY=%.1f", app.npScroll.Y())

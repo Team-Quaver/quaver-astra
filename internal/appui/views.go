@@ -1,7 +1,6 @@
 package appui
 
 import (
-	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -41,8 +40,9 @@ func (a *App) update(fn func()) {
 	// with the frames the test drives.
 	a.testMu.Lock()
 	fn()
+	transitioning := a.npTransitioning()
 	a.testMu.Unlock()
-	if a.npTransitioning() {
+	if transitioning {
 		a.npDirty.Store(true)
 		return
 	}
@@ -412,7 +412,10 @@ func (a *App) homeRecommendations(st *homeState) ui.Element {
 				sectionHeader("推荐歌单", nil)
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
 					ui.Text(st.err).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted), style.Grow(1))
-					plainBtn("重试", func() { st.loaded, st.loading = false, false })
+					plainBtn("重试", func() {
+						st.loaded, st.loading = false, false
+						a.invalidate()
+					})
 				})
 			})
 		}
@@ -471,6 +474,7 @@ func (a *App) homeToplists(st *homeState) ui.Element {
 				linkButton("重试", func() {
 					st.topErr = ""
 					st.loaded, st.loading = false, false
+					a.invalidate()
 				})
 			})
 			ui.Text(st.topErr).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
@@ -619,6 +623,7 @@ func (a *App) loadHomeAI(page int) {
 	}
 	st.aiBusy = true
 	st.aiErr = ""
+	a.invalidate()
 	go func() {
 		var res backend.AISonglists
 		var err error
@@ -1149,12 +1154,7 @@ func (a *App) playlistView(id int64) {
 				st.prefetching, st.prefetchTried = true, true
 				go a.prefetchPlaylistPages(st, id, st.page+1)
 			}
-			songsKey := func(s player.Song) string {
-				if s.Mid != "" {
-					return s.Mid
-				}
-				return fmt.Sprint(s.SongID, "/", s.SongType)
-			}
+			songsKey := songListKey
 			lst := ui.List(st.songs, songsKey, func(s player.Song, r ui.ListRow) {
 				// 行函数构造时只读一次行号：列表本身负责行的复用，这里
 				// 不需要订阅索引信号，用 Untrack 标明是故意的。
@@ -1178,8 +1178,12 @@ func (a *App) playlistView(id int64) {
 				if a.rowActivatedRecently() {
 					return
 				}
+				key := songListKey(s)
+				if key == "" {
+					return
+				}
 				for i := range st.songs {
-					if st.songs[i].Mid == s.Mid && st.songs[i].SongID == s.SongID {
+					if songListKey(st.songs[i]) == key {
 						a.playFrom(st.songs, i, st.list.source)
 						return
 					}
@@ -1470,6 +1474,7 @@ func (a *App) searchView(kw string) {
 				linkButton("重试", func() {
 					sd.err = ""
 					st.loadedTab = -1
+					a.invalidate()
 				})
 			})
 			return

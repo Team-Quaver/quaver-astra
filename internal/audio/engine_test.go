@@ -456,7 +456,9 @@ func TestDecodeFormatHint(t *testing.T) {
 		{"audio/ogg", "320ogg", "ogg"},
 		{"audio/opus", "atmos71", "ogg"},
 		{"audio/mpeg", "320", "mp3"},
-		{"audio/mp4", "128", "aac"},
+		{"audio/mp4", "128", "mov,mp4,m4a,3gp,3g2,mj2"},
+		{"audio/x-m4a", "128", "mov,mp4,m4a,3gp,3g2,mj2"},
+		{"audio/aac", "128", "aac"},
 		{"audio/x-wav", "flac", "wav"},
 		// mime 缺失或被 CDN 写成通用二进制：按档位猜。
 		{"", "flac", "flac"},
@@ -514,6 +516,22 @@ func TestFormatHintAppliesToNextOpenOnly(t *testing.T) {
 	}
 	if last := got[len(got)-1]; last != "" {
 		t.Fatalf("提示只该服务下一次 Open，第二次载入实得 %q", last)
+	}
+}
+
+// TestFormatHintConsumedOnRejectedOpen：引擎关闭/初始化失败提前返回时也必须
+// 消耗掉容器提示，否则下一首会带着上一首的错提示被钉死。
+func TestFormatHintConsumedOnRejectedOpen(t *testing.T) {
+	e := &Engine{closed: true}
+	e.SetFormatHint("audio/flac", "flac")
+	if err := e.OpenURL("fake://tone", 0, 2, true); err == nil {
+		t.Fatal("closed engine should reject OpenURL")
+	}
+	e.mu.Lock()
+	hint := e.formatHint
+	e.mu.Unlock()
+	if hint != "" {
+		t.Fatalf("OpenURL 提前返回后仍留着容器提示 %q", hint)
 	}
 }
 

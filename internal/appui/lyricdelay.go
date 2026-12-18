@@ -26,6 +26,9 @@ const (
 	lyricDelayFile  = "lyric-delay.json"
 	lyricDelayStep  = 100 // ms，0.1s 一档
 	lyricDelayLimit = 10_000
+	// lyricDelayMaxEntries 与播放历史同一取舍：按歌记录不能无上限增长；
+	// 超限淘汰最久未调整的条目（只影响本地微调，不阻断当前曲）。
+	lyricDelayMaxEntries = 500
 )
 
 type lyricDelayState struct {
@@ -33,6 +36,7 @@ type lyricDelayState struct {
 	loaded bool
 	path   string
 	values map[string]int
+	order  []string // 最近调整在末尾，用于超限淘汰
 }
 
 func (d *lyricDelayState) loadLocked(store *conf.Store) {
@@ -70,7 +74,13 @@ func (d *lyricDelayState) loadLocked(store *conf.Store) {
 		ms := normalizeLyricDelay(int(math.Round(f)))
 		if ms != 0 {
 			d.values[k] = ms
+			d.order = append(d.order, k)
 		}
+	}
+	for len(d.order) > lyricDelayMaxEntries {
+		oldest := d.order[0]
+		d.order = d.order[1:]
+		delete(d.values, oldest)
 	}
 }
 
@@ -124,6 +134,19 @@ func (d *lyricDelayState) set(store *conf.Store, key string, ms int) bool {
 		delete(d.values, key)
 	} else {
 		d.values[key] = ms
+		// 移到末尾；超上限时淘汰最久未调整的条目。
+		for i, k := range d.order {
+			if k == key {
+				d.order = append(d.order[:i], d.order[i+1:]...)
+				break
+			}
+		}
+		d.order = append(d.order, key)
+		for len(d.order) > lyricDelayMaxEntries {
+			oldest := d.order[0]
+			d.order = d.order[1:]
+			delete(d.values, oldest)
+		}
 	}
 	d.persistLocked()
 	return true
@@ -187,7 +210,8 @@ func (a *App) setLyricDelayMs(s player.Song, ms int) {
 		return
 	}
 	if a.lyricDelay.set(a.Conf, lyricDelaySongKey(s), ms) {
-		a.invalidate()
+		// 只走歌词口径：浮层开着时压后到关掉再补，不拆菜单。
+		a.invalidateLyric()
 	}
 }
 

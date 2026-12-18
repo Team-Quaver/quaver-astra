@@ -164,11 +164,20 @@ func TestEnsurePlaylistPrefetchesAllPagesForCreated(t *testing.T) {
 
 	st := &playlistState{}
 	app.ensurePlaylist(st, 77)
-	for time.Now().Before(deadline) && (st.loading || st.prefetching || len(st.songs) < 4) {
+	for time.Now().Before(deadline) {
+		app.testMu.Lock()
+		done := !st.loading && !st.prefetching && len(st.songs) >= 4
+		app.testMu.Unlock()
+		if done {
+			break
+		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if st.hasMore || st.prefetching || st.loadingMore {
-		t.Fatalf("自建歌单应拉齐全部页：hasMore=%v prefetching=%v loadingMore=%v songs=%d", st.hasMore, st.prefetching, st.loadingMore, len(st.songs))
+	app.testMu.Lock()
+	hasMore, prefetching, loadingMore, nsongs := st.hasMore, st.prefetching, st.loadingMore, len(st.songs)
+	app.testMu.Unlock()
+	if hasMore || prefetching || loadingMore {
+		t.Fatalf("自建歌单应拉齐全部页：hasMore=%v prefetching=%v loadingMore=%v songs=%d", hasMore, prefetching, loadingMore, nsongs)
 	}
 	seen := map[int]bool{}
 	for len(requests) > 0 {

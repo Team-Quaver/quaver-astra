@@ -50,7 +50,13 @@ func (a *App) lyricFollowPaused(now time.Time) bool {
 	if !a.npFollowPause.IsZero() && now.Before(a.npFollowPause) {
 		return true
 	}
-	return !a.npFollowPauseWall.IsZero() && time.Now().Before(a.npFollowPauseWall)
+	// Tester 的假时钟从 1970 开始；只有真实墙钟（窗口或测试显式传 time.Now）
+	// 才看墙钟副本，否则跑得慢的测试会因现实时间超过 3 秒而提前解除假时钟
+	// 上的静默期。
+	if now.Year() >= 2000 && !a.npFollowPauseWall.IsZero() && time.Now().Before(a.npFollowPauseWall) {
+		return true
+	}
+	return false
 }
 
 // lyricHover 是歌词列表的 OnHover：指针进/出歌词区。
@@ -146,9 +152,10 @@ func (a *App) advanceLyricFollow() {
 			// 时不能为它把浮层拆掉重建（见 invalidateLyric）。
 			c.After(a.npFollowPause.Sub(now), a.invalidateLyric)
 		}
-		// 墙钟副本也可能先到（测试的假时钟不走，time.Now 走）。两者任一
-		// 到期都把静默期清干净，避免一半时钟还停在暂停态。
-		if !a.npFollowPause.IsZero() && !time.Now().Before(a.npFollowPauseWall) {
+		// 墙钟副本只服务真实墙钟（生产窗口 now 与 time.Now 同期；测试传
+		// time.Now 查暂停）。Tester 的假时钟（1970）不能因测试跑得慢被墙钟
+		// 提前唤醒，否则 Advance(3s) 里淡入会提前播完、断言落空。
+		if now.Year() >= 2000 && !a.npFollowPause.IsZero() && !time.Now().Before(a.npFollowPauseWall) {
 			a.npFollowPause = time.Time{}
 			a.npFollowPauseWall = time.Time{}
 			a.npPauseWake = time.Time{}

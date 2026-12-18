@@ -24,8 +24,12 @@ func installCrashLog() string {
 	if dir == "" {
 		if base, err := os.UserCacheDir(); err == nil {
 			dir = filepath.Join(base, "quaver-astra", "logs")
+		} else if tmp, err := os.MkdirTemp("", "quaver-astra-logs-"); err == nil {
+			// 不用固定可预测的 os.TempDir()：全局可写目录里预先放同位
+			// 路径会截断/污染日志；随机 0700 目录至少不让别人预置。
+			dir = tmp
 		} else {
-			dir = os.TempDir()
+			return ""
 		}
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -37,34 +41,37 @@ func installCrashLog() string {
 		return ""
 	}
 
-	// 记住真正的终端，然后把 fd 2 换成日志文件。
-	termFd, err := syscall.Dup(2)
-	if err != nil {
-		_ = f.Close()
-		return ""
-	}
-	// 用 dup3 而不是 dup2：arm64/loong64/riscv64 的内核没有 dup2 系统调用，
-	// Go 的 syscall 包在这些架构上也不导出 Dup2，CI 交叉编译 linux/arm64、
-	// loong64 会直接报 undefined: syscall.Dup2。flags=0 时两者等价，唯一
-	// 区别是 dup3 在 oldfd == newfd 时返回 EINVAL，所以先挡掉日志文件刚好
-	// 落在 fd 2 上的退化情况（启动时 stderr 已关闭）。
 	logFd := int(f.Fd())
+	var term *os.File
 	if logFd != 2 {
+		// 记住真正的终端（如果有），然后把 fd 2 换成日志文件。
+		// 启动时 stderr 可能已经关闭：此时 OpenFile 往往直接拿到 fd 2，
+		// 上面 logFd == 2 的分支有处理；这里只镜像仍然存在的老 stderr。
+		if termFd, derr := syscall.Dup(2); derr == nil {
+			term = os.NewFile(uintptr(termFd), "stderr")
+		}
+		// 用 dup3 而不是 dup2：arm64/loong64/riscv64 的内核没有 dup2 系统调用，
+		// Go 的 syscall 包在这些架构上也不导出 Dup2，CI 交叉编译 linux/arm64、
+		// loong64 会直接报 undefined: syscall.Dup2。flags=0 时两者等价，唯一
+		// 区别是 dup3 在 oldfd == newfd 时返回 EINVAL，所以只在 logFd != 2
+		// 时调用。
 		if err := syscall.Dup3(logFd, 2, 0); err != nil {
+			if term != nil {
+				_ = term.Close()
+			}
 			_ = f.Close()
-			_ = syscall.Close(termFd)
 			return ""
 		}
 	}
-	term := os.NewFile(uintptr(termFd), "stderr")
 
 	// 打印路径走已经换过的 fd 2，所以终端和文件里都有。
 	fmt.Fprintf(os.Stderr, "quaver-astra: 日志写入 %s\n", path)
 
 	// 终端镜像：尽力而为。崩溃时这个 goroutine 可能来不及跑，但文件是
-	// 同步写的，不会被它拖累。fd 2 本来就是日志文件时没有终端可镜像，
-	// 继续读回自己只会把日志写花。
-	if logFd != 2 {
+	// 同步写的，不会被它拖累。logFd == 2 说明启动时 stderr 本来就关闭，
+	// 日志文件直接落到 fd 2，没有终端可镜像；之前这里先 Dup(2) 会把日志
+	// 自己再 dup 一份且永远不关，泄漏一个 fd。
+	if term != nil {
 		go func() {
 			var off int64
 			buf := make([]byte, 32*1024)

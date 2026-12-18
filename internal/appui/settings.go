@@ -16,14 +16,17 @@ import (
 type settingsState struct {
 	tab *ui.Signal[int]
 
-	// 播放后端自检要 dlopen FFmpeg / 连 PipeWire，不能每帧跑；关于页
-	// 缓存几秒，重新进入或设备变化时再刷新。
-	backendStatus   audio.Status
-	backendStatusAt time.Time
+	// 播放后端自检要 dlopen FFmpeg / 连 PipeWire，不能每帧跑也不能在视图
+	// 线程同步跑；关于页按缓存展示，过期后在后台探测、回来 update 回填。
+	backendStatus     audio.Status
+	backendStatusAt   time.Time
+	backendStatusBusy bool
 
-	// mpv 定位结果也走同一套节流：ProbeMPV 会碰文件系统，不能每帧跑。
-	mpvInfo   mpvaudio.MPVInfo
-	mpvInfoAt time.Time
+	// mpv 定位结果也走同一套后台探测缓存：ProbeMPV 会碰文件系统，不能让
+	// 每帧构建阻塞在磁盘/环境探测上。
+	mpvInfo     mpvaudio.MPVInfo
+	mpvInfoAt   time.Time
+	mpvInfoBusy bool
 
 	// 本地音乐缓存面板的状态（占用/上限/回执），见 localcache.go。
 	localCache localCacheState
@@ -103,14 +106,41 @@ const (
 	aboutTab
 )
 
-// mpvStatus 缓存 mpv 定位结果（5 秒），设置页两个 tab 共用。
+// mpvStatus 缓存 mpv 定位结果（5 秒），设置页两个 tab 共用。探测在后台
+// goroutine 里跑，视图只读缓存值，回来再 update 重建。
 func (a *App) mpvStatus() mpvaudio.MPVInfo {
 	st := &a.settings
-	if st.mpvInfoAt.IsZero() || time.Since(st.mpvInfoAt) > 5*time.Second {
-		st.mpvInfo = mpvaudio.MPVInfoFor()
-		st.mpvInfoAt = time.Now()
+	if !st.mpvInfoBusy && (st.mpvInfoAt.IsZero() || time.Since(st.mpvInfoAt) > 5*time.Second) {
+		st.mpvInfoBusy = true
+		go func() {
+			info := mpvaudio.MPVInfoFor()
+			a.update(func() {
+				st.mpvInfo = info
+				st.mpvInfoAt = time.Now()
+				st.mpvInfoBusy = false
+			})
+		}()
 	}
 	return st.mpvInfo
+}
+
+// ensureBackendStatus 在后台刷新 Liino 能力自检（dlopen FFmpeg + 枚举输出
+// 驱动），缓存 5 秒。视图体不能同步调用 audio.NewStatus()：冷缓存下整帧都会
+// 被 dlopen/设备枚举卡住。
+func (a *App) ensureBackendStatus() audio.Status {
+	st := &a.settings
+	if !st.backendStatusBusy && (st.backendStatusAt.IsZero() || time.Since(st.backendStatusAt) > 5*time.Second) {
+		st.backendStatusBusy = true
+		go func() {
+			status := audio.NewStatus()
+			a.update(func() {
+				st.backendStatus = status
+				st.backendStatusAt = time.Now()
+				st.backendStatusBusy = false
+			})
+		}()
+	}
+	return st.backendStatus
 }
 
 func (a *App) settingsView() {
@@ -543,7 +573,7 @@ func (a *App) settingsPlayback(t *ui.Theme) {
 			}
 		}
 		curPrevLabelSel := ui.NewSignal(curPrevLabel)
-		openPrev := a.selectOpen("previewQuality")
+		openPrev := a.selectOpen("prevReplay")
 		defer a.watchSelectClose(openPrev)
 		ps := ui.SelectOpen(curPrevLabelSel, openPrev, prevLabels).Style(s.Width(280))
 		ps.OnChange(func() {
@@ -621,11 +651,7 @@ func (a *App) settingsAbout(t *ui.Theme) {
 					Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(2))
 			}
 		} else {
-			if a.settings.backendStatusAt.IsZero() || time.Since(a.settings.backendStatusAt) > 5*time.Second {
-				a.settings.backendStatus = audio.NewStatus()
-				a.settings.backendStatusAt = time.Now()
-			}
-			st := a.settings.backendStatus
+			st := a.ensureBackendStatus()
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 				dot := ui.Box().Style(s.Width(8), s.Height(8)).Style(s.Radius(4))
 				if st.OK {

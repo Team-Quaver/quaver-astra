@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -134,8 +133,23 @@ func (a *App) installUpdate(ctx context.Context, rel *update.Release, asset upda
 	if a.Upd == nil {
 		return errors.New("更新客户端未初始化")
 	}
-	dst := filepath.Join(os.TempDir(), "quaver-astra-update-"+filepath.Base(asset.Name))
-	_ = os.Remove(dst)
+	// 用 CreateTemp 拿不可预测的 0600 路径：旧的固定
+	// "quaver-astra-update-<asset>" 落在全局可写 /tmp，别的本地用户可以
+	// 预置 ".part" 符号链接截断/替换下载产物，随后又交给提权安装器。
+	f, err := os.CreateTemp("", "quaver-astra-update-*")
+	if err != nil {
+		return err
+	}
+	dst := f.Name()
+	if cerr := f.Close(); cerr != nil {
+		_ = os.Remove(dst)
+		return cerr
+	}
+	// os.Rename 在 Windows 上不覆盖已存在文件；删掉占位文件，让 Download
+	// 自己在同目录用随机 .part 再原子改名到该路径。
+	if err := os.Remove(dst); err != nil {
+		return err
+	}
 	defer os.Remove(dst)
 	if err := a.Upd.Download(ctx, asset, dst, progress); err != nil {
 		return err

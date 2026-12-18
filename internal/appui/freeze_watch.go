@@ -9,8 +9,6 @@ import (
 	"sort"
 	"sync"
 	"time"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // diagEnabled 打开诊断：播放中长时间没有新帧时，把 goroutine 栈写进日志
@@ -32,7 +30,9 @@ func (a *App) startFreezeWatchdog() {
 		idle := 0
 		var lastDump time.Time
 		for range tick.C {
-			frames := ui.Untrack(func() int { return a.frame.Get() })
+			// Watchdog runs off the main goroutine: Peek reads the frame count
+			// without touching the package-global reactive runtime.
+			frames := a.frame.Peek()
 			playing := a.PL != nil && a.PL.Playing()
 			fmt.Fprintf(os.Stderr, "[diag] tick frames=%d playing=%v\n", frames, playing)
 			if frames != last {
@@ -51,14 +51,23 @@ func (a *App) startFreezeWatchdog() {
 				continue
 			}
 			lastDump = time.Now()
-			// 窗口被别的窗口盖住时 MyGo 会主动停止出帧，这是正常行为；
-			// 记下可见性/最小化状态，日志才能区分“被遮住”和“真卡死”。
-			visible, minimized := true, false
-			if a.Win != nil {
-				visible, minimized = a.Win.IsVisible(), a.Win.IsMinimized()
-			}
-			fmt.Fprintf(os.Stderr, "[diag] 播放中连续 5 秒没有新帧：frames=%d visible=%v minimized=%v，转储 goroutine 栈\n", frames, visible, minimized)
+			// 先写栈再查窗口状态：窗口状态走 onMain 阻塞等主线程，主线程
+			// 真卡死时（正是看门狗要抓的场景）在这里先查会永远走不到 dump。
+			fmt.Fprintf(os.Stderr, "[diag] 播放中连续 5 秒没有新帧：frames=%d，转储 goroutine 栈\n", frames)
 			_ = pprof.Lookup("goroutine").WriteTo(os.Stderr, 2)
+			// 转储之后再尽力记录可见性/最小化（被别窗遮住时停止出帧是正常
+			// 行为）；查询放 goroutine 限时等待，别把看门狗本身卡死。
+			if a.Win != nil {
+				done := make(chan [2]bool, 1)
+				w := a.Win
+				go func() { done <- [2]bool{w.IsVisible(), w.IsMinimized()} }()
+				select {
+				case st := <-done:
+					fmt.Fprintf(os.Stderr, "[diag] 窗口状态 visible=%v minimized=%v\n", st[0], st[1])
+				case <-time.After(500 * time.Millisecond):
+					fmt.Fprintf(os.Stderr, "[diag] 主线程未响应，窗口可见性未知（已转储栈）\n")
+				}
+			}
 		}
 	}()
 }
@@ -131,35 +140,5 @@ func diagNoteNotify() {
 	if time.Since(diagNotifyLas) >= time.Second {
 		fmt.Fprintf(os.Stderr, "[diag] notify %d 次/秒\n", diagNotifyN)
 		diagNotifyN, diagNotifyLas = 0, time.Now()
-	}
-}
-
-var (
-	diagBuildMu   sync.Mutex
-	diagBuildN    int
-	diagBuildSum  time.Duration
-	diagBuildMax  time.Duration
-	diagBuildLast = time.Now()
-)
-
-// diagNoteBuild 统计整棵视图重建的次数与耗时（诊断用）。
-func diagNoteBuild(d time.Duration) {
-	if !diagEnabled {
-		return
-	}
-	diagBuildMu.Lock()
-	defer diagBuildMu.Unlock()
-	diagBuildN++
-	diagBuildSum += d
-	if d > diagBuildMax {
-		diagBuildMax = d
-	}
-	if time.Since(diagBuildLast) >= time.Second {
-		fmt.Fprintf(os.Stderr, "[diag] rebuild %d 次/秒  平均 %.1fms  最慢 %.1fms  占用 %.0f%%\n",
-			diagBuildN,
-			float64(diagBuildSum.Microseconds())/1000/float64(diagBuildN),
-			float64(diagBuildMax.Microseconds())/1000,
-			100*float64(diagBuildSum)/float64(time.Since(diagBuildLast)))
-		diagBuildN, diagBuildSum, diagBuildMax, diagBuildLast = 0, 0, 0, time.Now()
 	}
 }

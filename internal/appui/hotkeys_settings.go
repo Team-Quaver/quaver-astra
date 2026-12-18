@@ -59,6 +59,7 @@ func (a *App) hotkeyGlobalSwitch(t *ui.Theme) {
 					a.Conf.Set(hotkeyEnabledKey, v)
 				}
 				a.syncHotkeys()
+				a.invalidate()
 			})
 		}
 		ui.Text(hotkeyPlatformNote(a.hotkeys.wayland)).Style(s.FontSize(fz(11.5)), s.TextColor(t.TextMuted), s.MaxLines(6))

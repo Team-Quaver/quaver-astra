@@ -798,10 +798,10 @@ func TestSetEngineSwitchesBackend(t *testing.T) {
 	p.SetEngine(newEng)
 
 	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) && !oldEng.closed {
+	for time.Now().Before(deadline) && !oldEng.isClosed() {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if !oldEng.closed {
+	if !oldEng.isClosed() {
 		t.Error("旧引擎应被关闭")
 	}
 	if got := p.Position(); got != 42 {

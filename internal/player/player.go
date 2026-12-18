@@ -109,6 +109,13 @@ type Player struct {
 	history       *playHistory
 	historyMarked bool
 	historyKeep   bool
+	// historyKeepKey 是 historyKeep 对应的曲目身份键。startCurrent 只有
+	// 在当前曲与它一致时才把 historyMarked 带过去；否则一律按新歌重置，
+	// 避免暂停态换后端/重取流后 historyKeep 泄漏到下一首。
+	historyKeepKey string
+	// closeWG 追踪后台关闭的旧引擎：快速连切后端或退出时不让旧 Close
+	// 与新的 Close 叠着跑，测试也能等它结束。
+	closeWG sync.WaitGroup
 }
 
 // Song / StreamInfo / TierTable / UserInfo 是 player 与外界解耦的最小形状，
@@ -1438,9 +1445,13 @@ func (p *Player) SetEngine(e Engine) {
 	// 换后端不是换曲：之后的重新取流/续播要接着累计。这里只打标记，
 	// 真正是否同一首由 listenRestartLocked 按 SongID+Mid 再确认一次。
 	p.listenKeep = p.listenTargetReadyLocked()
-	if has {
-		// 换后端也不是新的一次播放：历史记录保持原样，不重复记一条。
-		p.historyKeep = true
+	if has && wasPlaying {
+		// 只有播放态换后端才会用同一进度续播，历史记录保持原样；
+		// 暂停态没有续播，置位会泄漏到下一首，让新歌永远进不了历史。
+		if song, ok := p.currentLocked(); ok {
+			p.historyKeep = true
+			p.historyKeepKey = playHistoryKey(song)
+		}
 	}
 	p.listenPauseLocked()
 	p.mu.Unlock()
@@ -1449,7 +1460,11 @@ func (p *Player) SetEngine(e Engine) {
 		old.Stop()
 		// Close 可能等待解码线程/子进程收尾（最长 2s）；它已经不再服务
 		// 播放器，放到后台收，切换开关时不冻结 UI。
-		go old.Close()
+		p.closeWG.Add(1)
+		go func() {
+			defer p.closeWG.Done()
+			old.Close()
+		}()
 	}
 	if sv, ok := e.(startVolumeSetter); ok {
 		sv.SetStartVolume(vol)
@@ -1910,9 +1925,10 @@ func (p *Player) RestartAtPosition() {
 	p.mu.RUnlock()
 	p.mu.Lock()
 	p.listenKeep = true
-	if p.index >= 0 && p.index < len(p.queue) {
+	if song, ok := p.currentLocked(); ok {
 		// 换音质不改变「这首歌已经播过」的事实，不再重复记历史。
 		p.historyKeep = true
+		p.historyKeepKey = playHistoryKey(song)
 	}
 	p.mu.Unlock()
 	p.playFrom(pos, true, "")
@@ -1987,6 +2003,7 @@ func (p *Player) stopLocked() {
 	p.pos, p.dur = 0, 0
 	p.historyMarked = false
 	p.historyKeep = false
+	p.historyKeepKey = ""
 	p.listenResetLocked()
 }
 
@@ -2010,11 +2027,14 @@ func (p *Player) startCurrent(resumeTo float64, autoplay bool, overrideTier stri
 	// 否则一次连续收听会被拆成两条听歌记录。
 	p.listenRestartLocked(song, ok)
 	// 播放历史同口径：换音质/换后端/断流重取流算同一轮播放，不重复记；
-	// 真正换曲或从头重播则在新流成形后重新记一条。
-	if !p.historyKeep {
+	// 真正换曲或从头重播则在新流成形后重新记一条。标记必须按曲目身份
+	// 二次确认：暂停态换后端等路径不能把上一首的 historyMarked 带到下一首。
+	keepHistory := p.historyKeep && ok && p.historyKeepKey != "" && playHistoryKey(song) == p.historyKeepKey
+	if !keepHistory {
 		p.historyMarked = false
 	}
 	p.historyKeep = false
+	p.historyKeepKey = ""
 	if !ok {
 		p.loading = false
 		p.mu.Unlock()
@@ -2320,6 +2340,7 @@ func (p *Player) failWithErr(seq uint64, err error) {
 		p.stream = nil
 		p.historyMarked = false
 		p.historyKeep = false
+		p.historyKeepKey = ""
 		p.eng.Stop()
 		p.listenResetLocked()
 	}
@@ -2808,6 +2829,8 @@ func (p *Player) Close() {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	// 旧引擎后台 Close 可能还在收尾（最长 2s），等完再关当前引擎。
+	p.closeWG.Wait()
 	if eng != nil {
 		eng.Close()
 	}

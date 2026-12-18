@@ -27,6 +27,9 @@ type CoverCache struct {
 	raw      map[string][]byte // 原始字节，供派生模糊底图
 	blur     map[string]*ui.Bitmap
 	inflight map[string]bool
+	// blurBusy 标记正在后台派生模糊底图的 URL，避免原始字节已缓存时视图
+	// 每次查询都同步解码大图（会卡住一帧）或并发派生多次。
+	blurBusy map[string]bool
 	// epoch 让 Invalidate 后仍在路上的旧请求作废：旧图不能在失效之后
 	// 又被写回缓存，否则刚导入的封面会被上一张盖住。
 	epoch map[string]uint64
@@ -75,6 +78,7 @@ func NewCoverCache() *CoverCache {
 		raw:       map[string][]byte{},
 		blur:      map[string]*ui.Bitmap{},
 		inflight:  map[string]bool{},
+		blurBusy:  map[string]bool{},
 		epoch:     map[string]uint64{},
 		pick:      map[string]string{},
 		pickRetry: map[string]time.Time{},
@@ -397,27 +401,43 @@ func (cc *CoverCache) GetBlur(url string, redraw func()) *ui.Bitmap {
 		cc.Get(url, func() { cc.deriveBlur(url, redraw) })
 		return nil
 	}
-	cc.deriveBlur(url, redraw)
 	cc.mu.Lock()
-	bmp := cc.blur[url]
+	done := cc.blur[url] != nil
+	// 原始字节已在缓存里：大图解码/模糊必须放到后台，视图线程直接
+	// 同步 image.Decode + Blurred 会卡住一帧（文件注释自己就写了）。
+	if !done && !cc.blurBusy[url] {
+		cc.blurBusy[url] = true
+		go func() {
+			defer func() {
+				cc.mu.Lock()
+				delete(cc.blurBusy, url)
+				cc.mu.Unlock()
+			}()
+			cc.deriveBlur(url, redraw)
+		}()
+	}
 	cc.mu.Unlock()
-	return bmp
+	return nil
 }
 
 func (cc *CoverCache) deriveBlur(url string, redraw func()) {
 	cc.mu.Lock()
+	if cc.blur[url] != nil {
+		cc.mu.Unlock()
+		return
+	}
 	raw := cc.raw[url]
-	_, done := cc.blur[url]
 	cc.mu.Unlock()
-	if raw == nil || done {
+	if raw == nil {
 		return
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return
 	}
+	bmp := ui.NewBitmap(colorprobe.Blurred(img))
 	cc.mu.Lock()
-	cc.blur[url] = ui.NewBitmap(colorprobe.Blurred(img))
+	cc.blur[url] = bmp
 	cc.mu.Unlock()
 	if redraw != nil {
 		redraw()
@@ -528,14 +548,22 @@ func coverURL(pmid, mid string, size int) string {
 // （panic: ui.Column made outside a View），也会和测试帧并发。交给 View 的
 // Context.Post，等 Tester 下一帧在 handler 里执行。
 func (a *App) coverRedrawAsync(redraw func()) func() {
-	if redraw == nil || a.Win != nil {
-		return redraw
+	return a.viewCallback(redraw)
+}
+
+// viewCallback 把后台协程里要碰视图状态的回调排回视图线程。窗口里
+// invalidate* 自己会用 Win.Update 切主线程，原样返回；无窗口的 Tester 没有
+// 主线程，直接调用会与测试帧并发读写普通字段/信号，交给 View 的
+// Context.Post 等下一帧在 handler 里执行。
+func (a *App) viewCallback(fn func()) func() {
+	if fn == nil || a.Win != nil {
+		return fn
 	}
 	c := a.viewCtx.Load()
 	if c == nil {
-		return redraw
+		return fn
 	}
-	return func() { c.Post(redraw) }
+	return func() { c.Post(fn) }
 }
 
 // coverRedraw 是显示用封面加载完成后的重绘回调：只推 coverSig，让绑定它的

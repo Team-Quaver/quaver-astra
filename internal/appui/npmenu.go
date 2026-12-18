@@ -186,24 +186,35 @@ func (a *App) npMenuDelayRow(p npPopPalette) {
 	if state != "ok" || len(lines) == 0 {
 		return
 	}
-	ms := a.lyricDelayMs(cur)
 	row := ui.Row().Style(s.Width(s.Fill), s.Padding(5, 10), s.Radius(8), s.Align(s.Center), s.Gap(10)).Style(hoverFade, s.Hover(s.Background(p.hover)))
+	// 读数与按钮禁用态绑定在局部信号上：调延迟只更新菜单这一行，不触发
+	// 整页重建（浮层开着时整页重建会把菜单连同锚点拆掉；这里也不需要等
+	// 压后的重建才看到新读数）。
+	delaySig := ui.NewSignal(a.lyricDelayMs(cur))
+	apply := func(next int) {
+		next = normalizeLyricDelay(next)
+		a.setLyricDelayMs(cur, next)
+		delaySig.Set(a.lyricDelayMs(cur))
+	}
 	row.Children(func() {
 		ui.Text("歌词延迟").Style(s.FontSize(fz(13)), s.TextColor(p.dim), s.Grow(1), s.SingleLine(true))
-		a.npDelayButton(p, "−", "歌词提前 0.1 秒", ms <= -lyricDelayLimit, func() {
-			a.stepLyricDelay(cur, -1)
-		})
-		val := ui.ButtonBase().Style(s.MinWidth(46), s.Height(22), s.Padding(0, 4), s.Radius(7), s.Align(s.Center), s.Justify(s.Center)).Style(hoverFade, s.Hover(s.Background(p.hover), s.TextColor(p.text)))
-		val.Tooltip("点击归零（本曲）")
-		val.Label("重置歌词延迟")
-		val.Children(func() {
-			ui.Text(fmtLyricDelay(ms)).Style(s.FontSize(fz(11.5)), s.TextColor(p.dim), s.SingleLine(true))
-		})
-		val.OnClick(func() {
-			a.setLyricDelayMs(cur, 0)
-		})
-		a.npDelayButton(p, "+", "歌词延后 0.1 秒", ms >= lyricDelayLimit, func() {
-			a.stepLyricDelay(cur, 1)
+		ui.Dynamic(func() {
+			ms := delaySig.Get()
+			a.npDelayButton(p, "−", "歌词提前 0.1 秒", ms <= -lyricDelayLimit, func() {
+				apply(ms - lyricDelayStep)
+			})
+			val := ui.ButtonBase().Style(s.MinWidth(46), s.Height(22), s.Padding(0, 4), s.Radius(7), s.Align(s.Center), s.Justify(s.Center)).Style(hoverFade, s.Hover(s.Background(p.hover), s.TextColor(p.text)))
+			val.Tooltip("点击归零（本曲）")
+			val.Label("重置歌词延迟")
+			val.Children(func() {
+				ui.Text(fmtLyricDelay(ms)).Style(s.FontSize(fz(11.5)), s.TextColor(p.dim), s.SingleLine(true))
+			})
+			val.OnClick(func() {
+				apply(0)
+			})
+			a.npDelayButton(p, "+", "歌词延后 0.1 秒", ms >= lyricDelayLimit, func() {
+				apply(ms + lyricDelayStep)
+			})
 		})
 	})
 }
@@ -305,7 +316,7 @@ func (a *App) npQInfoBody(p npPopPalette) {
 	case st == nil || st.URL == "":
 		npQIEmpty(p, "等待播放流…")
 	default:
-		state, info := a.npQInfo.lookup(st.URL, st.Size, a.PL.Duration(), a.qinfoRedraw)
+		state, info := a.npQInfo.lookup(st.URL, st.Size, a.PL.Duration(), a.viewCallback(a.qinfoRedraw))
 		if state != qinfoDone {
 			npQIEmpty(p, "探测中…")
 			return

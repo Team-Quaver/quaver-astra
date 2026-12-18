@@ -39,6 +39,8 @@ func (a *App) favListsView() {
 			plainBtn("刷新", func() {
 				st.loaded, st.loading, st.page = false, false, 0
 				st.lists = nil
+				st.err = ""
+				a.invalidate()
 			})
 		})
 

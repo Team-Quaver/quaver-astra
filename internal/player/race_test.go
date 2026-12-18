@@ -68,6 +68,11 @@ func (e *fakeEngine) Close() {
 	e.closed = true
 	e.mu.Unlock()
 }
+func (e *fakeEngine) isClosed() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.closed
+}
 func (e *fakeEngine) IsPlaying() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()

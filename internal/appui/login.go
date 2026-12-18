@@ -42,7 +42,6 @@ var loginChannels = []string{"mobile", "qq", "wx"}
 
 func (a *App) loginView() {
 	st := &a.login
-
 	if !st.auto {
 		st.auto = true
 		st.mode = loginDetecting
@@ -366,10 +365,14 @@ func applyQRStatus(st *loginState, status backend.QRStatus) {
 	case 2:
 		st.status = "已扫码，请在手机上确认"
 	case 3:
+		// 过期/拒绝后二维码已经作废：停掉轮询，不再每 2 秒打一次
+		// /login/qr/status，用户点「重新生成」由 genQR 复位。
 		st.expired = true
+		st.pollStop = true
 		st.status = ""
 	case 4:
 		st.expired = true
+		st.pollStop = true
 		st.status = "已拒绝登录，请重新生成"
 	}
 }
@@ -386,8 +389,10 @@ func (a *App) pollQR(st *loginState, ch, identifier string, gen uint64) {
 		var status backend.QRStatus
 		var err error
 		a.withAPILimit(func() { status, err = a.API.LoginQRStatus(ch, identifier) })
+		stopped := false
 		a.update(func() {
 			if gen != st.gen || st.pollStop {
+				stopped = true
 				return
 			}
 			if err != nil {
@@ -405,7 +410,7 @@ func (a *App) pollQR(st *loginState, ch, identifier string, gen uint64) {
 				}
 			}
 		})
-		if err == nil && status.Done {
+		if stopped || (err == nil && status.Done) {
 			return
 		}
 	}

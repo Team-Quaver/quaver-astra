@@ -137,7 +137,7 @@ func (a *App) playerBar(t *ui.Theme) {
 
 		// 正在播放页打开时，评论/喜欢/更多与关闭键落在播放条最左侧：
 		// 右侧控制簇、走带键与音量不动，只在左侧让出一排页面动作。
-		if a.npOpen.Get() || a.npK > 0 {
+		if a.npOpen.Peek() || a.npK > 0 {
 			hits.add(a.barNPActions(t, cur, hasCur)...)
 		}
 	})
@@ -154,7 +154,7 @@ func (a *App) barTrack(t *ui.Theme, cur player.Song, hasCur bool) []ui.Element {
 		info := ui.ButtonBase().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(11), style.Align(style.Center)).Label("正在播放")
 		// 正在播放页打开时左侧让给页面动作：信息区仍然占位（走带键与右侧
 		// 工具簇不重排），但不再接受悬停/点击——那一块的交互归动作排。
-		if !a.npOpen.Get() {
+		if !a.npOpen.Peek() {
 			info.Style(hoverFade, style.Hover(style.Background(t.SurfaceHover.Alpha(0.5))))
 		}
 		info.Children(func() {
@@ -368,7 +368,7 @@ func (a *App) barNPActions(t *ui.Theme, cur player.Song, hasCur bool) []ui.Eleme
 	strip := ui.Row().Style(style.Position(style.Absolute), style.Left(16), style.Top((barH-32)/2), style.Width(146), style.Height(32),
 		style.Align(style.Center), style.Justify(style.Start), style.Gap(6), ui.LiveOpacity(func() float32 { return a.npLiveK() }))
 	// 退场动画期间已经不能再点：页面关掉后这一排只是画面残影。
-	strip.IgnoreInput(!a.npOpen.Get())
+	strip.IgnoreInput(!a.npOpen.Peek())
 	strip.Children(func() {
 		closeBtn := a.iconBtn("clear", "关闭正在播放页", 15, func() {
 			a.npOpen.Set(false)
@@ -777,8 +777,8 @@ func (a *App) iconBtnDisabled(icon, label string, size float32) ui.Element {
 // queueBtn 是播放条上的队列开关。正在播放页开着时它切换右栏（歌词 ↔ 队列）；
 // 页面没开时它开关内容区右侧的停靠栏。
 func (a *App) queueBtn(t *ui.Theme) ui.Element {
-	onNP := a.npOpen.Get() && !a.PL.RadioActive()
-	open := a.queueOpen.Get()
+	onNP := a.npOpen.Peek() && !a.PL.RadioActive()
+	open := a.queueOpen.Peek()
 	if onNP {
 		open = a.npQueue
 	}
@@ -908,7 +908,7 @@ func (a *App) qualityPill(t *ui.Theme) ui.Element {
 	// 提前按当前曲目取一次可播档位；点开菜单时通常已经就位，未就位则先退回
 	// 完整档位表，探测回来后再重绘。
 	if cur, ok := a.PL.Current(); ok {
-		a.qualTiers.lookup(cur.Mid, a.loadSongTiers, a.tiersRedraw)
+		a.qualTiers.lookup(cur.Mid, a.loadSongTiers, a.viewCallback(a.tiersRedraw))
 	}
 	pill.OnClick(func() {
 		a.qualityOpen.Set(!a.qualityOpen.Get())
@@ -938,7 +938,7 @@ func (a *App) qualityMenu(anchor ui.Element, fg style.Color, activeBg, hoverBg s
 		panel.Children(func() {
 			var available []string
 			if cur, ok := a.PL.Current(); ok {
-				available = a.qualTiers.lookup(cur.Mid, a.loadSongTiers, a.tiersRedraw)
+				available = a.qualTiers.lookup(cur.Mid, a.loadSongTiers, a.viewCallback(a.tiersRedraw))
 			}
 			cur := playingQualityTier(a.PL.Quality(), a.PL.Stream())
 			if available != nil && cur != "" && cur != "auto" && !tierAllowed(available, cur) {

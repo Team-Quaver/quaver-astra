@@ -66,20 +66,26 @@ git -C third_party/Liino rev-list --left-right --count HEAD...origin/main
   `mygo-team-patches.diff`。升级 MyGo 的流程是：换上游版本 → 重新合并
   `mygo-team-patches.diff` → 更新 `go.mod` 里的版本/commit 注释 → 跑全量测试。
   不要 `go get -u`，也不要删补丁。`third_party/purego-shim` 同理，是 vendored
-  源码。
+  源码。`third_party/mygo/benchmarks/dashboard/mygo-old/` 是已知的本地保留
+  例外：它不在上游 beta.12/beta.13，也不在 `mygo-team-patches.diff` 里，属于
+  独立 go module 的 benchmark，不参与主构建；升级时保留原样即可，不要误以为
+  上游有此目录。
 
 ## 1. 项目形态
 
 - **全 Go**：Go 1.27+，`CGO_ENABLED=0` 必须能构建（CI 全部交叉编译都这么来）。
 - **UI**：MyGo 1.0 原生 UI（`github.com/egoist/mygo/ui`），由 GPU 直接绘制；
-  Linux 走 GTK4 + OpenGL。**没有 WebView、没有 HTML/CSS/JS、没有 renderer 进程。**
+  Linux 走 GTK4 + GSK（有 GPU 时 MyGo 检测到后设 `GSK_RENDERER=vulkan`，
+  无 GPU 回退 Cairo，见 `third_party/mygo/internal/linux/gpu.go`）。
+  **没有 WebView、没有 HTML/CSS/JS、没有 renderer 进程。**
 - **后端**：Typhoeus-go 进程内嵌。`backend.Start` 在 `127.0.0.1` 的**随机端口**
   上起 `quaver-server` 的完整路由表，不 spawn sidecar。
 - **音频**：Liino 进程内嵌（Linux/Windows 默认）或 mpv 子进程（回落/macOS 默认）。
 - **入口**：`main.go`。窗口是 `mygo.NewWindow`，内容是一个
   `ui.View(app.View)`；应用状态在 `internal/appui`。
-- **Astra 明确没有**：本地音乐/NAS、Sparkle 插件、桌面歌词窗、歌词延迟/繁简
-  转换/TTML 在线库、CSP、系统密钥环 keyring。不要从主项目搬这些条目。
+- **Astra 明确没有**：本地音乐/NAS、Sparkle 插件、桌面歌词窗、繁简转换/TTML
+  在线库、CSP、系统密钥环 keyring。不要从主项目搬这些条目（歌词延迟是本仓库
+  已有的独立小功能，见 `internal/appui/lyricdelay.go`）。
 
 包地图：
 
@@ -135,7 +141,7 @@ go vet ./...               # 必须 0 输出
 | `QUAVER_CONFIG_DIR=<dir>` | 隔离配置目录（登录态/会话/设置；音乐缓存在平台缓存目录，见 6.3） |
 | `QUAVER_LOG_DIR=<dir>` | 改崩溃日志目录（默认 `os.UserCacheDir()/quaver-astra/logs/run.log`） |
 | `QUAVER_DIAG=1` | 帧/定时器统计 + 卡死时 dump goroutine 栈 |
-| `QUAVER_CRASH_TEST=1` | 主动触发一次崩溃，验证崩溃日志能抓到栈 |
+| `QUAVER_CRASH_TEST=1` | 需先 `go build -tags quaver_crashtest .`，启动主动触发崩溃验证崩溃日志 |
 | `QAA_AUDIO_LOG=1` | 把 Liino/FFmpeg 诊断原样打到 stderr |
 | `QAA_MPV=<path>` / `QAA_MPV_DIR=<dir>` | 显式指定 mpv 载荷 |
 | `QUAVER_SHOTS_DIR=<dir>` | 让 `TestUIShots` 导出界面定妆照 |
@@ -346,6 +352,12 @@ MyGo 1.0 的 `ui` 是保留式视图：长期状态放信号，绑定直接跟�
 - 现有键分组：`Style.*`（主题/字体/歌词/托盘）、`Playing.*`（后端/音量/缓存/
   淡入淡出/采样率/睡眠抑制）、`Quality.*`、`Window.*`、`Hotkeys.*`、`Update.*`、
   `Session.*`。
+- 除 `quaver-astra.json` 外，本机还有两份一歌一项的**有限集合**落盘文件（都
+  放在配置目录、原子写且 0600，不塞回 conf）：`play-history.json`（本地播放
+  历史，`internal/player/history.go`，上限 500，后台合并落盘）与
+  `lyric-delay.json`（按歌歌词延迟，`internal/appui/lyricdelay.go`，±10s、
+  0.1s 粒度，上限 500 条 LRU）。新增这类本地数据必须设上限/淘汰并异步落盘，
+  不要每帧同步重写；它们在配置目录下属于本地状态，不能进音乐缓存目录。
 
 ### 6.2 凭证
 
@@ -411,8 +423,9 @@ MyGo 1.0 的 `ui` 是保留式视图：长期状态放信号，绑定直接跟�
 
 ### Linux
 
-- GTK4 + OpenGL；`configureGPUEnvironment` 在 GTK/OpenGL 首次加载前检测 NVIDIA
-  PCI 设备并设 `__GL_THREADED_OPTIMIZATIONS=0`，不要挪到后面。
+- GTK4 + GSK；`configureGPUEnvironment` 在 GTK/首次加载图形栈前检测 NVIDIA
+  PCI 设备并设 `__GL_THREADED_OPTIMIZATIONS=0`，不要挪到后面。MyGo 在有 GPU
+  时用 GSK Vulkan，无 GPU 回退 Cairo（见 `third_party/mygo/internal/linux/gpu.go`）。
 - 无边框窗口在 Linux 设 `DisableShadow`，避免 Wayland 下 CSD 给窗口套一圈透明
   阴影/边框。
 - Wayland：全局快捷键改走 XDG GlobalShortcuts 门户（桌面代持），设置页不展示
@@ -421,8 +434,10 @@ MyGo 1.0 的 `ui` 是保留式视图：长期状态放信号，绑定直接跟�
   Gdk 重复 presentation warning）在 `gtklog_linux.go` 里按**精确子串**过滤；
   不要按日志级别一刀切，也不要把别的 GTK 错误一起吞掉。
 - 崩溃日志：`crashlog_linux.go` 把 fd 2 同步指向
-  `os.UserCacheDir()/quaver-astra/logs/run.log`（`QUAVER_LOG_DIR` 可改），终端
-  镜像只是尽力而为。GTK/GSK 的段错误因此能留栈。
+  `os.UserCacheDir()/quaver-astra/logs/run.log`（`QUAVER_LOG_DIR` 可改；用户缓存
+  目录不可用时回退随机 0700 临时目录，不用可预测的 `os.TempDir()`）。安装必须
+  在 `RequestSingleInstanceLock()` 之后：第二实例会以 `O_TRUNC` 打开同一日志，
+  提前安装会把首实例日志清空。GTK/GSK 的段错误因此能留栈。
 - 托盘用 AppIndicator；缺失时只告警，不影响主窗。MPRIS 以 identity 派生的
   名字注册 `org.mpris.MediaPlayer2.*`，无 D-Bus 时退化为 no-op。
 - PipeWire 自适应采样率见 7.1；系统混音器里的名字固定为 `Quaver Astra`。

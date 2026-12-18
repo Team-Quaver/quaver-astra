@@ -179,7 +179,7 @@ func (m *mpris) positionLocked() float64 {
 		return 0
 	}
 	pos := s.Position
-	if s.Playing && !m.snapAt.IsZero() {
+	if s.Playing && !s.PositionStale && !m.snapAt.IsZero() {
 		pos += m.clock().Sub(m.snapAt).Seconds()
 	}
 	if pos < 0 {
@@ -199,6 +199,13 @@ func (m *mpris) playbackStatus() string {
 		return "Paused"
 	}
 	return "Stopped"
+}
+
+func (m *mpris) playbackRate() float64 {
+	if m.snap.HasTrack && m.snap.Playing && !m.snap.PositionStale {
+		return 1.0
+	}
+	return 0.0
 }
 
 func (m *mpris) loopStatus() string {
@@ -419,7 +426,7 @@ func (m *mpris) GetAll(iface string) (map[string]dbus.Variant, *dbus.Error) {
 		return map[string]dbus.Variant{
 			"PlaybackStatus": dbus.MakeVariant(m.playbackStatus()),
 			"LoopStatus":     dbus.MakeVariant(m.loopStatus()),
-			"Rate":           dbus.MakeVariant(1.0),
+			"Rate":           dbus.MakeVariant(m.playbackRate()),
 			"Shuffle":        dbus.MakeVariant(s.Shuffle),
 			"Metadata":       dbus.MakeVariant(m.metadata()),
 			"Volume":         dbus.MakeVariant(s.Volume),
