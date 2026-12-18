@@ -345,7 +345,9 @@ func TestInstalledHandlerDropsGdkDuplicatePresented(t *testing.T) {
 		gLogLevelWarning = 1 << 4
 		duplicateMsg     = "Duplicate call to gdk_frame_timings_presented() with different values: " +
 			"presentation time is 12.165ms off from expected"
-		controlMsg = "Gdk 域普通 warning"
+		// 用 ASCII：GLib 默认 writer 会按 locale 字符集转码 stderr，C locale 下
+		// 中文会被替换成 '?'，断言就会随环境误报。
+		controlMsg = "Gdk domain plain warning"
 	)
 	domain := append([]byte("Gdk"), 0)
 	format := append([]byte("%s"), 0)
