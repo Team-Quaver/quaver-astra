@@ -192,6 +192,26 @@ func TestTransparent(t *testing.T) {
 	}
 }
 
+// A composition's background is set without reading the theme outside
+// a binding: the read is the render's, not the app's.
+func TestBackgroundReadsNoSignal(t *testing.T) {
+	tt := ui.NewTester(func() {}, 1, 1)
+	defer tt.Close()
+	from := len(tt.Untracked())
+	comp := boxes(40, 30, 1)
+	comp.Background = style.RGB(10, 20, 30)
+	if _, err := Still(comp, 0, Options{Renderer: CPU}); err != nil {
+		t.Fatal(err)
+	}
+	comp.Transparent = true
+	if _, err := Still(comp, 0, Options{Renderer: CPU}); err != nil {
+		t.Fatal(err)
+	}
+	if u := tt.Untracked()[from:]; len(u) > 0 {
+		t.Errorf("signals read outside any binding at %v", u)
+	}
+}
+
 // TestGPU draws the same frames on the GPU as on the CPU.
 func TestGPU(t *testing.T) {
 	comp := Composition{
@@ -228,6 +248,100 @@ func TestGPU(t *testing.T) {
 		t.Errorf("%d frames on the GPU, %d on the CPU", i, len(cpu))
 	}
 	t.Log(name)
+}
+
+// TestGPUBlursRuns draws a title whose letters, each a run of a
+// RichText, rise, fade and come into focus one by one on the GPU as on
+// the CPU: each letter's words blurred in a layer of their own, under its
+// pose.
+func TestGPUBlursRuns(t *testing.T) {
+	comp := Composition{
+		Width: 200, Height: 90, Frames: 10, Background: style.RGB(250, 250, 250),
+		View: func(f Frame) {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(10)).Children(func() {
+				ui.RichText(func() {
+					for i, r := range "Title" {
+						in := func() float64 { return min(max(f.Progress()*5-float64(i), 0), 1) }
+						ui.Text(string(r)).Style(style.Dynamic(func() style.Attr {
+							return style.Of(style.Translate(0, float32(20*(1-in()))), style.Opacity(float32(in())))
+						})).Blur(func() float64 { return 8 * (1 - in()) })
+					}
+				}).Style(style.FontSize(40))
+			})
+		},
+	}
+	var cpu []*image.RGBA
+	if err := Frames(context.Background(), comp, Options{Renderer: CPU}, func(_ int, img *image.RGBA) error {
+		cpu = append(cpu, img)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	i := 0
+	err := Frames(context.Background(), comp, Options{Renderer: GPU}, func(_ int, img *image.RGBA) error {
+		if d := maxDiff(img, cpu[i]); d > 64 {
+			t.Errorf("frame %d differs by %d from the CPU's", i, d)
+		}
+		i++
+		return nil
+	})
+	if err != nil {
+		t.Skip("no GPU renderer:", err)
+	}
+	if i != len(cpu) {
+		t.Errorf("%d frames on the GPU, %d on the CPU", i, len(cpu))
+	}
+}
+
+// TestGPUTurnsRuns draws the letters of a title turned in 3D, run by run,
+// as the CPU renderer does: flipping in about their horizontal axis in
+// perspective, fading and coming into focus, and turning about their
+// vertical one with their backs hidden, as on a rolling drum.
+func TestGPUTurnsRuns(t *testing.T) {
+	comp := Composition{
+		Width: 240, Height: 140, Frames: 10, Background: style.RGB(250, 250, 250),
+		View: func(f Frame) {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(10), style.Gap(10)).Children(func() {
+				ui.RichText(func() {
+					for i, r := range "Title" {
+						in := func() float64 { return min(max(f.Progress()*5-float64(i), 0), 1) }
+						ui.Text(string(r)).Style(style.Dynamic(func() style.Attr {
+							return style.Of(style.Pose(style.Transform{RotateX: float32(-90 * (1 - in())), Perspective: 200}), style.Opacity(float32(in())))
+						})).Blur(func() float64 { return 4 * (1 - in()) })
+					}
+				}).Style(style.FontSize(40))
+				ui.RichText(func() {
+					for i, r := range "Rolling" {
+						turn := func() float32 { return float32(f.Progress()*180) + float32(i-3)*40 }
+						ui.Text(string(r)).Style(style.BackfaceHidden(true), style.Dynamic(func() style.Attr {
+							return style.Pose(style.Transform{RotateY: turn(), Perspective: 120})
+						}))
+					}
+				}).Style(style.FontSize(40))
+			})
+		},
+	}
+	var cpu []*image.RGBA
+	if err := Frames(context.Background(), comp, Options{Renderer: CPU}, func(_ int, img *image.RGBA) error {
+		cpu = append(cpu, img)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	i := 0
+	err := Frames(context.Background(), comp, Options{Renderer: GPU}, func(_ int, img *image.RGBA) error {
+		if d := maxDiff(img, cpu[i]); d > 64 {
+			t.Errorf("frame %d differs by %d from the CPU's", i, d)
+		}
+		i++
+		return nil
+	})
+	if err != nil {
+		t.Skip("no GPU renderer:", err)
+	}
+	if i != len(cpu) {
+		t.Errorf("%d frames on the GPU, %d on the CPU", i, len(cpu))
+	}
 }
 
 func maxDiff(a, b *image.RGBA) int {
@@ -482,6 +596,44 @@ func TestSoundtrack(t *testing.T) {
 	part, _ := soundtrack(context.Background(), beeping(32, 32, 60, beep), 20, 40)
 	if len(part) != 2*2*sampleRate/3 || part[0] == 0 && part[2] == 0 {
 		t.Errorf("a range's track: %d samples, starting %v", len(part), part[:4])
+	}
+}
+
+func TestSoundtrackMemory(t *testing.T) {
+	// A long silent composition must not allocate a 48 kHz PCM track.
+	silent := Composition{Width: 16, Height: 16, FPS: 30, Frames: 30 * 30, View: func(Frame) {}}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	track, err := soundtrack(context.Background(), silent, 0, silent.Frames)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if track != nil {
+		t.Fatalf("silent composition returned %d samples, want nil", len(track))
+	}
+	// 30 s of stereo int16 PCM would be ~5.76 MB; skipping mixing allocates far less.
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 2<<20 {
+		t.Errorf("silent soundtrack allocated %d bytes, want < 2 MiB", alloc)
+	}
+
+	// Preallocated track when sound starts late should have exact capacity.
+	beep := tone(440, sampleRate)
+	late := beeping(16, 16, 60, beep)
+	track, err = soundtrack(context.Background(), late, 0, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := 2 * 2 * sampleRate; len(track) != want || cap(track) != want {
+		t.Errorf("late soundtrack len=%d cap=%d, want %d", len(track), cap(track), want)
+	}
+
+	// mixer.frame reuses its output slice without per-frame allocations.
+	m := newMixer(30, 1)
+	m.frame(0, nil)
+	if allocs := testing.AllocsPerRun(20, func() { m.frame(1, nil) }); allocs != 0 {
+		t.Errorf("mixer.frame allocated %.1f times per call, want 0", allocs)
 	}
 }
 
@@ -751,6 +903,7 @@ func TestCodecs(t *testing.T) {
 		comp := beeping(160, 90, 20, tone(440, sampleRate))
 		comp.Transparent = c.codec == ProRes4444
 		path := filepath.Join(dir, c.name)
+		t.Logf("encoding %s", c.name) // which one, should it hang
 		err := Video(context.Background(), comp, path, Options{Codec: c.codec})
 		if errors.Is(err, errors.ErrUnsupported) {
 			t.Logf("%s: %v", c.name, err)

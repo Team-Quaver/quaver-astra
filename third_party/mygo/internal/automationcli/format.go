@@ -126,11 +126,26 @@ func keyText(k json.RawMessage) string {
 	if json.Unmarshal(k, &s) == nil && bareKey.MatchString(s) && s != "true" && s != "false" && s != "null" {
 		return s
 	}
-	var b bytes.Buffer
-	if json.Compact(&b, k) != nil {
-		return string(k)
+	return string(plainKey(k))
+}
+
+// plainKey writes a key's JSON the one way keys are shown and compared:
+// the app, a session's file and a selector each escape characters their
+// own way, as & or \u0026.
+func plainKey(k []byte) []byte {
+	dec := json.NewDecoder(bytes.NewReader(k))
+	dec.UseNumber()
+	var v any
+	if dec.Decode(&v) != nil {
+		return k
 	}
-	return b.String()
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(v) != nil {
+		return k
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
 }
 
 // keyJSON is the JSON a key selector names: JSON as itself, as key=5,
@@ -140,13 +155,11 @@ func keyJSON(s string) []byte {
 	if json.Unmarshal([]byte(s), &v) == nil {
 		switch v.(type) {
 		case string, float64, bool:
-			var b bytes.Buffer
-			json.Compact(&b, []byte(s))
-			return b.Bytes()
+			return plainKey([]byte(s))
 		}
 	}
 	b, _ := json.Marshal(s)
-	return b
+	return plainKey(b)
 }
 
 // controls are the roles snapshot -i keeps even when they have no action

@@ -3,6 +3,8 @@
 package mygo
 
 import (
+	"fmt"
+	"sync"
 	"testing"
 )
 
@@ -63,6 +65,38 @@ func TestAppMenuSetWhileRunning(t *testing.T) {
 	}
 	if got := onMainValue(fb.AppMenu); got != nil {
 		t.Errorf("the backend kept the menu: %+v", got)
+	}
+}
+
+// Concurrent SetMenu calls converge: the backend ends with the menu
+// App.Menu reports. Calls reach the main thread in post order, not
+// assignment order, so the apply must read the menu set last.
+func TestAppMenuConcurrentSetMenuConverges(t *testing.T) {
+	defer App.SetMenu(App.Menu())
+	for round := range 300 {
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for g := range 4 {
+			wg.Go(func() {
+				<-start
+				label := fmt.Sprintf("round%d-g%d", round, g)
+				App.SetMenu(NewMenu([]*MenuItem{{Label: label}}))
+			})
+		}
+		close(start)
+		wg.Wait()
+		want := App.Menu()
+		if want == nil || len(want.items) != 1 {
+			t.Fatalf("round %d: App.Menu = %+v", round, want)
+		}
+		got := onMainValue(fb.AppMenu)
+		if got == nil || len(got.Items) != 1 || got.Items[0].Label != want.items[0].Label {
+			gotLabel := ""
+			if got != nil && len(got.Items) == 1 {
+				gotLabel = got.Items[0].Label
+			}
+			t.Fatalf("round %d: divergence: App.Menu=%q backend=%q", round, want.items[0].Label, gotLabel)
+		}
 	}
 }
 

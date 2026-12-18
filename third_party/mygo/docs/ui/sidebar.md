@@ -27,13 +27,14 @@ ui.Sidebar(mailbox, func() {
 }).Label("Mailboxes").Style(s.Width(220))
 ```
 
-- `ui.SidebarItem(id, icon, label)` chooses `id`, showing `label` after
-  `icon` (`nil` for none). Add trailing elements, such as a
+- `ui.SidebarItem(id, icon, label)` chooses `id`, showing `label` (a
+  string, or a signal, a memo or a function giving one) after `icon`
+  (`nil` for none). Add trailing elements, such as a
   [badge](badge.md), with `Children`.
 - `ui.SidebarSection(title, open, fn)` shows the items `fn` makes under
-  `title` while `open` is true. Clicking the title toggles `open`, and a
-  chevron appears on hover. Pass `nil` for `open` to keep the section
-  always open.
+  `title` (a string, or a signal, a memo or a function giving one) while
+  `open` is true. Clicking the title toggles `open`, and a chevron appears
+  on hover. Pass `nil` for `open` to keep the section always open.
 - `ui.SidebarSectionWith(title, open, opts, fn)` is `SidebarSection` with
   options: `opts.Action` puts a small button beside the title, as the `+`
   by which Mail adds a mailbox. Its click runs `OnClick` and leaves the

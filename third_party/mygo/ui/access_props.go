@@ -74,6 +74,7 @@ type accessProps struct {
 	// has says which of the fields below were given.
 	has                 uint16
 	value               string
+	placeholder         string
 	min, max, now, step float64
 	level               int
 	current             AccessCurrent
@@ -89,6 +90,7 @@ type accessProps struct {
 // What an accessProps gives.
 const (
 	propValue uint16 = 1 << iota
+	propPlaceholder
 	propRange
 	propStep
 	propLevel
@@ -107,6 +109,9 @@ func (a *accessProps) describe(n *platform.AccessNode) {
 	n.States = n.States&^a.set | a.on
 	if a.has&propValue != 0 {
 		n.Value = a.value
+	}
+	if a.has&propPlaceholder != 0 {
+		n.Placeholder = a.placeholder
 	}
 	if a.has&propRange != 0 {
 		n.Min, n.Max, n.Now = a.min, a.max, a.now
@@ -267,6 +272,35 @@ func (el Element) Multiselectable[V BoolValue](v V) Element {
 // it itself.
 func (el Element) Multiline(on bool) Element {
 	return el.state(platform.AccessMultiline, on)
+}
+
+// Placeholder tells assistive technology what an empty text field of your
+// own shows, one with a TextInputClient or RoleTextField, as ARIA's
+// aria-placeholder: the field draws it itself. It takes a string, or a
+// function, signal or memo giving one, which it follows. On MyGo's own
+// fields, as a TextInput or a TokenField, it shows in the field, as their
+// own Placeholder does.
+func (el Element) Placeholder[V StringValue](v V) Element {
+	id := el.node()
+	if id == 0 {
+		return el
+	}
+	x := el.c.e.x(id)
+	set := x.setPlaceholder
+	if ed, ok := x.widget.(*textEdit); ok {
+		set = ed.setPlaceholder
+	}
+	if set == nil {
+		set = func(s string) {
+			el.prop(func(a *accessProps) { a.placeholder, a.has = s, a.has|propPlaceholder })
+		}
+	}
+	bindString(v, func(s string) {
+		if el.node() != 0 {
+			set(s)
+		}
+	})
+	return el
 }
 
 // Orientation tells assistive technology which way the element runs, as

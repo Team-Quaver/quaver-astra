@@ -364,7 +364,7 @@ func (raw *rawPlacement) parse() (layer, error) {
 	if err != nil {
 		return layer{}, err
 	}
-	return layer{shapes: shapes{group: group{transform: tr}}, parent: root, inPoint: -math.MaxFloat32, outPoint: math.MaxFloat32}, nil
+	return layer{transform: tr, parent: root, inPoint: -math.MaxFloat32, outPoint: math.MaxFloat32}, nil
 }
 
 // parseSolid makes sh a solid layer's rectangle, from (0,0) to its size

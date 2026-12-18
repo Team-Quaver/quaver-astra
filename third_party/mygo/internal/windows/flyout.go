@@ -17,7 +17,9 @@ import (
 // follow their owner: the core places flyouts again as their parent moves.
 // A window modal to a flyout disables it, as it disables any owner, and
 // keeps it open: the flyout is inactive until the window closes, which
-// gives it the activation back.
+// gives it the activation back. One with a material (Vibrancy) is framed
+// active, whether it is or not, as menus' windows are: DWM draws the
+// system backdrop of a window framed inactive as its solid fallback.
 
 const (
 	wmMouseActivate  = 0x0021
@@ -145,6 +147,22 @@ func (w *window) flyoutMessage(m uint32, wp, lp uintptr) (uintptr, bool) {
 	case wmNCCalcSize:
 		if wp != 0 {
 			return 0, true // all of the window is client area
+		}
+	case wmNCActivate:
+		if w.vibrancy != "" {
+			// Framed active, whatever the window is told, without painting
+			// the frame, as menus' windows are (activateMenuFrame): DWM
+			// draws the material of a popup framed inactive as a solid
+			// fill, even once it is activated, and one that is not
+			// focusable never is.
+			r, _, _ := procDefWindowProcW.Call(w.hwnd, uintptr(m), 1, ^uintptr(0))
+			return r, true
+		}
+	case wmWindowPosChanged:
+		// Shown: framed active, as it is told nothing when it is not
+		// activated.
+		if w.vibrancy != "" && (*windowPos)(native(lp)).Flags&swpShowWindow != 0 {
+			activateMenuFrame(w.hwnd, true)
 		}
 	}
 	return 0, false

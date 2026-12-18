@@ -37,9 +37,12 @@ func (ed *editor) layout(w, h, scale float32) {
 	v := &ed.view
 	v.setStyle(ed.o.font, ed.o.lineHeight, scale, ed.tabSize())
 	ed.gutterW = ed.gutterWidth()
-	pad := float32(4)
-	if ed.gutterW == 0 {
-		pad = 8
+	pad := max(ed.o.gutterPad, 0)
+	if ed.o.gutterPad == 0 {
+		pad = 4
+		if ed.gutterW == 0 {
+			pad = 8
+		}
 	}
 	ed.textX = ed.gutterW + pad
 	if ed.o.signs {
@@ -47,7 +50,13 @@ func (ed *editor) layout(w, h, scale float32) {
 	}
 	ed.viewH, ed.laidW = h, w
 	wrap := ed.o.wrap != ed.toggledWrap
-	v.setWrap(wrap, ed.textWidth())
+	v.setWrapIndent(ed.o.wrapIndent)
+
+	if _, ok := ed.o.decor.(*diffSide); ok && wrap && v.wrap {
+		v.resizeDiffWrap(ed.textWidth())
+	} else {
+		v.setWrap(wrap, ed.textWidth())
+	}
 	if wrap {
 		// Wrapped lines fit: nothing is sideways.
 		ed.scrollX, ed.unclampedX = 0, 0
@@ -193,14 +202,41 @@ func (ed *editor) paintText(p *ui.Painter, l *lineLayout, row *rowLayout, x, y f
 	ed.view.paintRow(p, l, row, x, y, ed.rowX+ed.gutterW, ed.rowX+ed.r.W, cc, override)
 }
 
-// paintOverlay paints what is over the lines: the carets, and the scroll
-// bars with their marks.
+// paintGutterBorder draws the separator under the lines so marks stay visible
+// even when a narrow gutter and its separator share a device pixel.
+func (ed *editor) paintGutterBorder(p *ui.Painter, r ui.Rect) {
+	if ed.hasGutterBorder() {
+		x, width := ed.gutterBorder(r.X, p.Scale())
+		p.Fill(ui.Rect{X: x, Y: r.Y, W: width, H: r.H}, ed.theme.GutterBorder, 0)
+	}
+}
+
+// gutterBorder sizes the separator in pixels inside the snapped text clip.
+func (ed *editor) gutterBorder(boxX, scale float32) (x, width float32) {
+	edge := float32(math.Floor(float64((boxX+ed.gutterW)*scale) + 0.5))
+	pixels := max(1, float32(math.Round(float64(scale))))
+	return (edge - pixels) / scale, pixels / scale
+}
+
+// fillGutter fills a gutter background up to the separator.
+func (ed *editor) fillGutter(p *ui.Painter, r ui.Rect, color style.Color) {
+	if ed.hasGutterBorder() {
+		x, _ := ed.gutterBorder(r.X, p.Scale())
+		r.W = x - r.X
+	}
+	if r.W > 0 {
+		p.Fill(r, color, 0)
+	}
+}
+
+// paintOverlay paints the carets and the scroll bars with their marks.
 func (ed *editor) paintOverlay(p *ui.Painter, r ui.Rect) {
 	ed.followTheme(p)
 	if ed.caretsOn && ed.focused || ed.o.cursorShape == CursorBlock && !ed.focused {
 		text := ui.Rect{X: r.X + ed.gutterW, Y: r.Y, W: r.W - ed.gutterW, H: r.H}
 		p.Clip(text, 0, func() { ed.paintCarets(p, r) })
 	}
+	ed.paintSticky(p, r)
 	ed.paintScrollbars(p, r, &ed.frame)
 }
 
@@ -291,6 +327,10 @@ func (ed *editor) activeGuide(f *frame, line int) {
 		return
 	}
 	level := (in - 1) / tab
+	// A scoped theme may resolve a themed border differently at paint time.
+	if level == 0 && ed.hasGutterBorder() && ed.o.theme != nil && !ed.o.theme.GutterBorder.Themed() {
+		return
+	}
 	from, to := line, line
 	for from > 0 && line-from < 2000 {
 		if ed.lineIndent(from-1) <= level*tab {
@@ -312,20 +352,35 @@ func (ed *editor) activeGuide(f *frame, line int) {
 func (ed *editor) lineIndent(line int) int {
 	t := &ed.view.text
 	tab := ed.tabSize()
-	s := t.Line(line)
-	if strings.TrimSpace(s) != "" {
-		return indentWidth(s, tab)
+	// Read only through the first nonblank chunk. A line of compact JSON
+	// can span thousands of chunks even when it has no indentation.
+	indent := func(i int) (width int, nonblank bool) {
+		start, end := t.LineRange(i)
+		leading := true
+		t.Chunks(start, end, func(s string) bool {
+			if leading {
+				width = indentWidthFrom(s, tab, width)
+				// Other whitespace ends indentation but can still be blank.
+				leading = len(indentOf(s)) == len(s)
+			}
+			nonblank = strings.TrimSpace(s) != ""
+			return !nonblank
+		})
+		return width, nonblank
+	}
+	if width, ok := indent(line); ok {
+		return width
 	}
 	before, after := 0, 0
 	for i := line - 1; i >= 0 && line-i < 50; i-- {
-		if s := t.Line(i); strings.TrimSpace(s) != "" {
-			before = indentWidth(s, tab)
+		if width, ok := indent(i); ok {
+			before = width
 			break
 		}
 	}
 	for i := line + 1; i < t.LineCount() && i-line < 50; i++ {
-		if s := t.Line(i); strings.TrimSpace(s) != "" {
-			after = indentWidth(s, tab)
+		if width, ok := indent(i); ok {
+			after = width
 			break
 		}
 	}
@@ -403,6 +458,35 @@ func (ed *editor) paintBlock(p *ui.Painter, r ui.Rect, b *block, top float64) {
 	ed.o.decor.paintBlock(p, ed, b, br, top)
 }
 
+// occurrences visits the non-overlapping matches that meet this row and
+// returns where the next row should resume. A match straddling a wrap is
+// visited on both rows. Start at zero even when earlier rows are offscreen:
+// starting at the visible byte could change which overlapping match wins.
+func (l *lineLayout) occurrences(word string, at int, row *rowLayout, visit func(int, int)) int {
+	from, to := row.from, row.to
+	if len(l.segs) != 0 {
+		// Display bytes need not be source bytes. Keep scanning the whole
+		// line and let the painter clip the mapped spans as before.
+		at, from, to = 0, 0, len(l.text)
+	}
+	limit := min(len(l.text), to+len(word)-1)
+	for at < to {
+		i := strings.Index(l.text[at:limit], word)
+		if i < 0 {
+			return to
+		}
+		a := at + i
+		at = a + len(word)
+		if at > from && (isWholeWord(l.text, a, at, "") || !isWordRune(firstRune(word))) {
+			visit(l.dispSpan(a, at))
+		}
+		if at > to {
+			return a
+		}
+	}
+	return at
+}
+
 // paintLine paints the rows of a line.
 func (ed *editor) paintLine(p *ui.Painter, r ui.Rect, f *frame, line int, g lineGeometry) {
 	v := &ed.view
@@ -427,6 +511,7 @@ func (ed *editor) paintLine(p *ui.Painter, r ui.Rect, f *frame, line int, g line
 	// wrapped in thousands of rows, are left out: the row then paints
 	// again as the editor scrolls, rather than replaying what it painted.
 	culled := false
+	nextOccurrence := 0
 	for ri := range l.rows {
 		row := &l.rows[ri]
 		y := r.Y + float32(g.rows-ed.scrollY) + float32(ri)*lh
@@ -456,12 +541,14 @@ func (ed *editor) paintLine(p *ui.Painter, r ui.Rect, f *frame, line int, g line
 				continue
 			}
 			a, z := runeAt(l.text, max(b.Start-l.start, 0)), runeAt(l.text, min(b.End-l.start, len(l.text)))
-			ed.fillRange(p, f, l, row, ox, y, l.toDisp(a, false), l.toDisp(z, false), b.Color, 0)
+			da, dz := l.dispSpan(a, z)
+			ed.fillRange(p, f, l, row, ox, y, da, dz, b.Color, 0)
 		}
 		// Words a diff changed.
 		if ed.o.decor != nil {
 			for _, w := range ed.o.decor.words(line) {
-				ed.fillRange(p, f, l, row, ox, y, l.toDisp(w.start, false), l.toDisp(w.end, false), st.word(ct, ed), 3)
+				da, db := l.dispSpan(w.start, w.end)
+				ed.fillRange(p, f, l, row, ox, y, da, db, st.word(ct, ed), 3)
 			}
 		}
 		// Matches of the find bar, and occurrences of the selection.
@@ -474,20 +561,13 @@ func (ed *editor) paintLine(p *ui.Painter, r ui.Rect, f *frame, line int, g line
 				c = ct.CurrentMatch
 			}
 			a, b := max(m.start-l.start, 0), min(m.end-l.start, len(l.text))
-			ed.fillRange(p, f, l, row, ox, y, l.toDisp(a, false), l.toDisp(b, false), c, 2)
+			da, db := l.dispSpan(a, b)
+			ed.fillRange(p, f, l, row, ox, y, da, db, c, 2)
 		}
 		if f.occurrence != "" {
-			for at := 0; ; {
-				i := strings.Index(l.text[at:], f.occurrence)
-				if i < 0 {
-					break
-				}
-				a := at + i
-				at = a + len(f.occurrence)
-				if isWholeWord(l.text, a, at, "") || !isWordRune(firstRune(f.occurrence)) {
-					ed.fillRange(p, f, l, row, ox, y, l.toDisp(a, false), l.toDisp(at, false), ct.Occurrence, 2)
-				}
-			}
+			nextOccurrence = l.occurrences(f.occurrence, nextOccurrence, row, func(a, b int) {
+				ed.fillRange(p, f, l, row, ox, y, a, b, ct.Occurrence, 2)
+			})
 		}
 		// The selections, with the convex corners of each rounded.
 		selColor := ct.Selection
@@ -536,7 +616,8 @@ func (ed *editor) paintLine(p *ui.Painter, r ui.Rect, f *frame, line int, g line
 		if f.bracketsOK {
 			for _, b := range f.brackets {
 				if b.Start >= l.start && b.Start < l.start+len(l.text) {
-					f.rects = v.rangeRects(l, row, l.toDisp(b.Start-l.start, false), l.toDisp(min(b.End, l.start+len(l.text))-l.start, false), f.rects[:0])
+					da, db := l.dispSpan(b.Start-l.start, min(b.End, l.start+len(l.text))-l.start)
+					f.rects = v.rangeRects(l, row, da, db, f.rects[:0])
 					for _, rc := range f.rects {
 						p.Border(ui.Rect{X: ox + rc.X, Y: y + 1, W: rc.W, H: lh - 2}, ct.MatchingBracket, 1, 2)
 					}
@@ -554,7 +635,7 @@ func (ed *editor) paintLine(p *ui.Painter, r ui.Rect, f *frame, line int, g line
 		// The word Cmd+click goes from, as a link.
 		var link func(int, style.Color) style.Color
 		if a, z := ed.link[0], ed.link[1]; z > a && a >= l.start && z <= l.start+len(l.text) {
-			da, dz := l.toDisp(a-l.start, false), l.toDisp(z-l.start, false)
+			da, dz := l.dispSpan(a-l.start, z-l.start)
 			c := ct.TokenColor(TokenLink)
 			link = func(d int, cc style.Color) style.Color {
 				if d >= da && d < dz {
@@ -565,6 +646,7 @@ func (ed *editor) paintLine(p *ui.Painter, r ui.Rect, f *frame, line int, g line
 			ed.ruleRange(p, f, l, row, ox, y, da, dz, c)
 		}
 		ed.paintText(p, l, row, ox, y, &f.colors, link)
+		ed.paintTokenDecorations(p, f, l, row, ox, y)
 		ed.paintWhitespace(p, f, l, row, ox, y)
 		ed.paintMarked(p, f, l, row, ox, y)
 		// Diagnostics under the text.
@@ -573,7 +655,8 @@ func (ed *editor) paintLine(p *ui.Painter, r ui.Rect, f *frame, line int, g line
 				continue
 			}
 			a, b := max(d.Start-l.start, 0), min(max(d.End, d.Start+1)-l.start, len(l.text))
-			f.rects = v.rangeRects(l, row, l.toDisp(a, false), l.toDisp(max(b, a), false), f.rects[:0])
+			da, db := l.dispSpan(a, max(b, a))
+			f.rects = v.rangeRects(l, row, da, db, f.rects[:0])
 			if a == b && len(l.text) == 0 {
 				f.rects = append(f.rects, ui.Rect{X: row.indent, W: v.charWidth})
 			}
@@ -627,11 +710,11 @@ func (ed *editor) caretWidth(l *lineLayout, row *rowLayout, at int, x float32) f
 	if end <= at {
 		return v.charWidth
 	}
-	d := l.toDisp(end-l.start, false)
-	if d > row.to {
+	da, db := l.dispSpan(at-l.start, end-l.start)
+	if da != l.toDisp(at-l.start, true) || db > row.to {
 		return v.charWidth
 	}
-	if w := v.xOf(l, row, d) - x; w > 0 {
+	if w := v.xOf(l, row, db) - x; w > 0 {
 		return w
 	}
 	return v.charWidth
@@ -671,10 +754,18 @@ func (ed *editor) selectionRects(l *lineLayout, ri int, s sel, scratch []ui.Rect
 	}
 	row := &l.rows[ri]
 	a, b := max(s.start()-l.start, 0), min(s.end()-l.start, len(l.text))
-	da, db := l.toDisp(a, false), l.toDisp(b, true)
+	past := s.end() > l.start+len(l.text)
+	da, db := l.dispSpan(a, b)
+	if s.start() < l.start && (b > 0 || past) {
+		da = 0
+	}
+	if past && s.start() < l.start+len(l.text) {
+		// The hints at the end of the line are inside the selection.
+		db = max(db, ed.view.endHints(l))
+	}
 	out := ed.view.rangeRects(l, row, da, db, scratch[:0])
 	// Past the end of the line, the newline, on its last row.
-	if s.end() > l.start+len(l.text) && ri == len(l.rows)-1 {
+	if past && ri == len(l.rows)-1 {
 		out = append(out, ui.Rect{X: row.indent + row.width, W: ed.view.charWidth * 0.6, H: l.rowHeight})
 	}
 	return mergeRects(out)
@@ -791,7 +882,121 @@ func (ed *editor) paintMarked(p *ui.Painter, f *frame, l *lineLayout, row *rowLa
 			continue
 		}
 		a, b := max(m.Start-l.start, 0), min(m.End-l.start, len(l.text))
-		ed.ruleRange(p, f, l, row, ox, y, l.toDisp(a, false), l.toDisp(b, true), ed.theme.Text)
+		da, db := l.dispSpan(a, b)
+		ed.ruleRange(p, f, l, row, ox, y, da, db, ed.theme.Text)
+	}
+}
+
+// paintTokenDecorations draws Underline and Strikethrough rules for tokens
+// whose TokenStyle enables them, skipping inlays and inline-object replacements
+// and following SizeScale and BaselineShift.
+func (ed *editor) paintTokenDecorations(p *ui.Painter, f *frame, l *lineLayout, row *rowLayout, ox, y float32) {
+	v := &ed.view
+	if !v.hasDecorations || len(l.toks) == 0 {
+		return
+	}
+	ct := ed.theme
+	rowHeight, ascent, descent := l.rowHeight, l.ascent, l.descent
+	if rowHeight <= 0 {
+		rowHeight, ascent, descent = v.lineHeight, v.ascent, v.descent
+	}
+	baseline := y + (rowHeight-(ascent+descent))/2 + ascent
+
+	// Track Cmd+click link underline range in displayed bytes so underline is not doubled.
+	linkA, linkB := 0, 0
+	if a, z := ed.link[0], ed.link[1]; z > a && a >= l.start && z <= l.start+len(l.text) {
+		linkA, linkB = l.dispSpan(a-l.start, z-l.start)
+	}
+
+	// The token's displayed bytes, less inlays and widgets: on the stack
+	// unless a token runs past many of them.
+	type dispSpan struct{ a, b int }
+	var buf, nbuf [8]dispSpan
+	spans := buf[:0]
+
+	prev := 0
+	for _, tok := range l.toks {
+		tokStart, tokEnd := prev, tok.End
+		prev = tok.End
+		ts := ct.Tokens[tok.Kind]
+		if !ts.Underline && !ts.Strikethrough || tokEnd <= tokStart {
+			continue
+		}
+		da := max(l.toDisp(tokStart, false), row.from)
+		db := min(l.toDisp(tokEnd, false), row.to)
+		if da >= db {
+			continue
+		}
+		spans = append(spans[:0], dispSpan{da, db})
+		// Carve out inlays and element replacements (inline objects) so rules
+		// never cross widgets or ghost text.
+		for i, sg := range l.segs {
+			if sg.kind != segInlay && !(sg.kind == segReplace && l.reps[sg.rep].Content != nil) {
+				continue
+			}
+			sa, sb := sg.disp, sg.disp+segLen(l, i)
+			if sb <= da || sa >= db {
+				continue
+			}
+			next := nbuf[:0]
+			for _, sp := range spans {
+				if sb <= sp.a || sa >= sp.b {
+					next = append(next, sp)
+					continue
+				}
+				if sp.a < sa {
+					next = append(next, dispSpan{sp.a, sa})
+				}
+				if sb < sp.b {
+					next = append(next, dispSpan{sb, sp.b})
+				}
+			}
+			spans = append(buf[:0], next...)
+			if len(spans) == 0 {
+				break
+			}
+		}
+		if len(spans) == 0 {
+			continue
+		}
+
+		// Placed and as thick as ui's text decorations (ui/decorate.go),
+		// for the token's font size, snapped to device pixels.
+		tf := normalizeTokenFace(ts)
+		size := v.style.Size
+		if l.owner != nil {
+			size = l.owner.style.Size
+		}
+		if tf.sizeScale > 0 {
+			size *= tf.sizeScale
+		}
+		ds := p.Scale()
+		if ds <= 0 {
+			ds = 1
+		}
+		snap := func(v float32) float32 { return float32(math.Round(float64(v*ds))) / ds }
+		thick := float32(math.Max(1, math.Round(float64(size/14*ds)))) / ds
+		base := baseline - tf.baselineShift
+		underY := max(y, min(y+rowHeight-thick, snap(base+max(1, size*0.09))))
+		strikeY := max(y, min(y+rowHeight-thick, snap(base-size*0.28)-thick/2))
+		col := ct.TokenColor(tok.Kind)
+
+		for _, sp := range spans {
+			f.rects = mergeRects(v.rangeRects(l, row, sp.a, sp.b, f.rects[:0]))
+			if ts.Strikethrough {
+				for _, rc := range f.rects {
+					p.Fill(ui.Rect{X: ox + rc.X, Y: strikeY, W: rc.W, H: thick}, col, 0)
+				}
+			}
+			if ts.Underline {
+				if linkB > linkA && sp.a >= linkA && sp.b <= linkB {
+					continue
+				}
+				for _, rc := range f.rects {
+					p.Fill(ui.Rect{X: ox + rc.X, Y: underY, W: rc.W, H: thick}, col, 0)
+				}
+			}
+		}
 	}
 }
 
@@ -803,15 +1008,25 @@ func (ed *editor) ruleRange(p *ui.Painter, f *frame, l *lineLayout, row *rowLayo
 	}
 }
 
+// columnX places a guide column from the scrolled text origin ox.
+func (ed *editor) columnX(ox float32, col int) float32 {
+	return ox + float32(col)*ed.view.charWidth
+}
+
+func (ed *editor) hasGutterBorder() bool { return ed.gutterW > 0 && ed.theme.GutterBorder.A > 0 }
+
 // paintGuides draws the indent guides of a line, down its rows.
 func (ed *editor) paintGuides(p *ui.Painter, f *frame, line int, ox, y float32, rows int) {
-	v := &ed.view
 	ct := ed.theme
 	tab := ed.tabSize()
 	in := ed.lineIndent(line)
-	h := v.rowHeight(line) * float32(rows)
-	for level := 0; level*tab < in; level++ {
-		x := float32(math.Round(float64(ox + float32(level*tab)*v.charWidth)))
+	h := ed.view.rowHeight(line) * float32(rows)
+	first := 0
+	if ed.hasGutterBorder() {
+		first = 1
+	}
+	for level := first; level*tab < in; level++ {
+		x := float32(math.Round(float64(ed.columnX(ox, level*tab))))
 		c := ct.IndentGuide
 		if level == f.activeGuide.level && line >= f.activeGuide.from && line <= f.activeGuide.to {
 			c = ct.ActiveIndentGuide
@@ -819,7 +1034,7 @@ func (ed *editor) paintGuides(p *ui.Painter, f *frame, line int, ox, y float32, 
 		p.Fill(ui.Rect{X: x, Y: y, W: 1, H: h}, c, 0)
 	}
 	for _, col := range ed.o.wrapGuides {
-		x := float32(math.Round(float64(ox + float32(col)*v.charWidth)))
+		x := float32(math.Round(float64(ed.columnX(ox, col))))
 		p.Fill(ui.Rect{X: x, Y: y, W: 1, H: h}, ct.WrapGuide, 0)
 	}
 }
@@ -872,12 +1087,12 @@ func (ed *editor) paintWhitespace(p *ui.Painter, f *frame, l *lineLayout, row *r
 		if !show {
 			continue
 		}
-		d := l.toDisp(i, false)
-		if d < row.from || d >= row.to {
+		da, db := l.dispSpan(i, i+1)
+		if da < row.from || da >= row.to {
 			continue
 		}
-		x0 := ox + v.xOf(l, row, d)
-		x1 := ox + v.xOf(l, row, l.toDisp(i+1, false))
+		x0 := ox + v.xOf(l, row, da)
+		x1 := ox + v.xOf(l, row, db)
 		cy := y + l.rowHeight/2
 		if c == ' ' {
 			dot := float32(2)
@@ -930,6 +1145,18 @@ func fillTriangle(p *ui.Painter, a, b, c ui.Point, col style.Color) {
 	p.FillPath(&path, col)
 }
 
+// foldMarker reports whether the line is folded and whether to show its marker.
+func (ed *editor) foldMarker(line int) (folded, visible bool) {
+	if !ed.o.folding || ed.o.decor != nil {
+		return false, false
+	}
+	if ed.isFolded(line) {
+		return true, true
+	}
+	hovered := ed.pointerIn && ed.pointer.X < ed.gutterW
+	return false, (ed.o.keepFoldMarkers || hovered) && ed.foldable(line)
+}
+
 // paintGutterLine paints the gutter of a line: its number, fold marker,
 // the marks of changes and the app's. r is the editor's box as
 // paintLine takes it.
@@ -946,11 +1173,15 @@ func (ed *editor) paintGutterLine(p *ui.Painter, r ui.Rect, f *frame, line int, 
 	rowsH := float32(g.below - g.rows)
 	gutter := ui.Rect{X: r.X, Y: y, W: ed.gutterW, H: rowsH}
 	p.Clip(gutter, 0, func() {
+		active := f.activeLines[line] && ed.o.decor == nil
+		if active && ct.ActiveLineGutter.A > 0 {
+			ed.fillGutter(p, gutter, ct.ActiveLineGutter)
+		}
 		numRight := r.X + ed.gutterW - 4 - v.charWidth*0.5
 		if ed.o.folding && ed.o.decor == nil {
 			numRight -= lh * 0.8
 		}
-		if ed.gitDiff != nil {
+		if ed.gitDiff != nil || ed.o.changeColumn {
 			numRight -= 6
 		}
 		var cc runColors
@@ -966,13 +1197,12 @@ func (ed *editor) paintGutterLine(p *ui.Painter, r ui.Rect, f *frame, line int, 
 		if ed.o.decor != nil {
 			st = ed.o.decor.lineStyle(line)
 			if st.gutter.A > 0 {
-				p.Fill(ui.Rect{X: r.X, Y: y, W: ed.gutterW, H: rowsH}, st.gutter, 0)
+				ed.fillGutter(p, gutter, st.gutter)
 			}
 			// The lines across a change the side lacks go over its gutter
 			// too.
 			paintEdges(p, &st, r.X, ed.gutterW, y, rowsH, true, true)
 		}
-		active := f.activeLines[line]
 		if numbersOn {
 			n := line + 1
 			if ed.o.decor != nil {
@@ -986,7 +1216,7 @@ func (ed *editor) paintGutterLine(p *ui.Painter, r ui.Rect, f *frame, line int, 
 				lay := v.shaped.get(s, v.style)
 				row := rowLayout{pieces: []rowPiece{{to: len(s), l: lay, ascii: true, width: lay.Width}}, to: len(s)}
 				col := ct.LineNumber
-				if active && ed.o.decor == nil {
+				if active {
 					col = ct.ActiveLineNumber
 				}
 				if st.number.A > 0 {
@@ -1007,38 +1237,38 @@ func (ed *editor) paintGutterLine(p *ui.Painter, r ui.Rect, f *frame, line int, 
 			barX -= lh * 0.8
 		}
 		if ed.gitDiff != nil {
-			switch ed.gitDiff.status(line) {
+			switch s := ed.gitDiff.status(line); s {
 			case 1:
 				p.Fill(ui.Rect{X: barX, Y: y, W: 3, H: rowsH}, ct.Added, 0)
 			case 2:
 				p.Fill(ui.Rect{X: barX, Y: y, W: 3, H: rowsH}, ct.Modified, 0)
-			case 3:
-				fillTriangle(p, ui.Point{X: barX - 1, Y: y - 3}, ui.Point{X: barX + 5, Y: y}, ui.Point{X: barX - 1, Y: y + 3}, ct.Deleted)
+			case 3, 4, 5:
+				if s != 4 {
+					fillTriangle(p, ui.Point{X: barX - 1, Y: y - 3}, ui.Point{X: barX + 5, Y: y}, ui.Point{X: barX - 1, Y: y + 3}, ct.Deleted)
+				}
+				if s != 3 {
+					wy := y + rowsH
+					fillTriangle(p, ui.Point{X: barX - 1, Y: wy - 3}, ui.Point{X: barX + 5, Y: wy}, ui.Point{X: barX - 1, Y: wy + 3}, ct.Deleted)
+				}
 			}
 		}
 		if st.bar.A > 0 {
 			ed.paintBar(p, ui.Rect{X: r.X, Y: y, W: 4, H: rowsH}, g.rows, st)
 		}
-		// Fold markers: always on folded lines, on the others while the
-		// pointer is over the gutter.
-		if ed.o.folding && ed.o.decor == nil {
-			folded := ed.isFolded(line)
-			hovered := ed.pointerIn && ed.pointer.X < ed.gutterW
-			if folded || hovered && ed.foldable(line) {
-				cx, cy := r.X+ed.gutterW-4-lh*0.4, ny+lh/2
-				d := lh * 0.16
-				var pts []ui.Point
-				if folded {
-					pts = []ui.Point{{X: cx - d/2, Y: cy - d}, {X: cx + d/2, Y: cy}, {X: cx - d/2, Y: cy + d}}
-				} else {
-					pts = []ui.Point{{X: cx - d, Y: cy - d/2}, {X: cx, Y: cy + d/2}, {X: cx + d, Y: cy - d/2}}
-				}
-				col := ct.LineNumber
-				if line == ed.hoverLine {
-					col = ct.ActiveLineNumber
-				}
-				polyline(p, pts, 1.5, col)
+		if folded, visible := ed.foldMarker(line); visible {
+			cx, cy := r.X+ed.gutterW-4-lh*0.4, ny+lh/2
+			d := lh * 0.16
+			var pts []ui.Point
+			if folded {
+				pts = []ui.Point{{X: cx - d/2, Y: cy - d}, {X: cx + d/2, Y: cy}, {X: cx - d/2, Y: cy + d}}
+			} else {
+				pts = []ui.Point{{X: cx - d, Y: cy - d/2}, {X: cx, Y: cy + d/2}, {X: cx + d, Y: cy - d/2}}
 			}
+			col := ct.LineNumber
+			if line == ed.hoverLine {
+				col = ct.ActiveLineNumber
+			}
+			polyline(p, pts, 1.5, col)
 		}
 	})
 }
@@ -1089,7 +1319,7 @@ func (ed *editor) paintScrollbars(p *ui.Painter, r ui.Rect, f *frame) {
 	// editor, or drags a thumb, as a scroll container's do, or always
 	// when kept (KeepScrollbars), looking the same; the marks of changes,
 	// matches and diagnostics always. NoScrollbarCarets draws no carets'.
-	shown := ed.pointerIn || ed.scrollbar.active || ed.o.keepScrollbars
+	shown := ed.pointerIn || ed.scrollbar.active || ed.o.keepScrollbars || p.Preferences().AlwaysShowScrollbars
 	if vertical {
 		width := ed.barWidth()
 		x := r.X + r.W - width

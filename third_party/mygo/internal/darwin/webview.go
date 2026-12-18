@@ -428,6 +428,7 @@ func (w *window) closeWebView() {
 		delete(b.byWebView, w.web)
 		release(w.lastMouseDown)
 		w.lastMouseDown = 0
+		w.mouseOrder.close()
 		release(w.ucc)
 		release(w.web)
 		release(w.mask)
@@ -464,7 +465,7 @@ func (w *window) leave(ev id) {
 	const typeMouseExited = 9 // NSEventTypeMouseExited
 	exit := msgExitEvent(class("NSEvent"), sel("enterExitEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:trackingNumber:userData:"),
 		typeMouseExited, NSPoint{X: -1e5, Y: -1e5}, 0, msgFloat(ev, sel("timestamp")), sendInt(w.win, "windowNumber"), 0, 0, 0, 0)
-	sendSuper(w.web, "MyGoWebView", sel("mouseExited:"), uintptr(exit))
+	mouseEventSuper(w.web, sel("mouseExited:"), exit)
 }
 
 // webViewMethods are the overrides of MyGoWebView for web views in a
@@ -478,27 +479,33 @@ func webViewMethods() []objc.MethodDef {
 			if w := theBackend.byWebView[self]; w != nil && w.host != nil {
 				w.pressed(ev, button)
 			}
-			sendSuper(self, "MyGoWebView", cmd, uintptr(ev))
+			mouseEventSuper(self, cmd, ev)
 		}
 	}
-	moved := func(self id, cmd objc.SEL, ev id) {
-		if w := theBackend.byWebView[self]; w != nil && w.host != nil {
-			if w.covered(ev) {
-				if w.pointerIn {
-					w.pointerIn = false
-					w.leave(ev)
+	moved := func(order bool) func(id, objc.SEL, id) {
+		return func(self id, cmd objc.SEL, ev id) {
+			if w := theBackend.byWebView[self]; w != nil && w.host != nil {
+				if w.covered(ev) {
+					if w.pointerIn {
+						w.pointerIn = false
+						w.leave(ev)
+					}
+					return
 				}
+				w.pointerIn = true
+			}
+			if order {
+				mouseEventSuper(self, cmd, ev)
 				return
 			}
-			w.pointerIn = true
+			sendSuper(self, "MyGoWebView", cmd, uintptr(ev))
 		}
-		sendSuper(self, "MyGoWebView", cmd, uintptr(ev))
 	}
 	exited := func(self id, cmd objc.SEL, ev id) {
 		if w := theBackend.byWebView[self]; w != nil {
 			w.pointerIn = false
 		}
-		sendSuper(self, "MyGoWebView", cmd, uintptr(ev))
+		mouseEventSuper(self, cmd, ev)
 	}
 	return []objc.MethodDef{
 		// An embedded page follows its host window's activation policy.
@@ -522,10 +529,10 @@ func webViewMethods() []objc.MethodDef {
 		}),
 		method("rightMouseDown:", press(1)),
 		method("otherMouseDown:", press(2)),
-		method("mouseMoved:", moved),
-		method("mouseEntered:", moved),
+		method("mouseMoved:", moved(true)),
+		method("mouseEntered:", moved(true)),
 		method("mouseExited:", exited),
-		method("cursorUpdate:", moved),
+		method("cursorUpdate:", moved(false)),
 		// The content resizes a web view as its window resizes, frame by
 		// frame: told of the window's live resize, WebKit would show the
 		// page's scrollers throughout it, at the page's last width.

@@ -23,4 +23,8 @@ func view() {
 		}
 		ui.Split(ui.NewSignal[float32](0.5), func() {}, func() {}).Gap(4)
 	})
+	// What Element has too may come after Style, as the app wrote it.
+	name := ui.NewSignal("")
+	ui.TextInput(name).OnChange(func() {}).Password(true)
+	ui.TextInput(name).Style(s.Grow(1)).Placeholder("Name").OnChange(func() {})
 }

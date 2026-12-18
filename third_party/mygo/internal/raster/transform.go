@@ -3,6 +3,7 @@ package raster
 import (
 	"github.com/egoist/mygo/internal/scene"
 	"math"
+	"runtime"
 )
 
 // Contains tests the interior of a rounded clip, using the same continuous
@@ -78,6 +79,9 @@ type transformedCover struct {
 	s      *shape
 	m, inv scene.Affine
 	inner  scene.Rect
+	// axisReach is nonzero when edge samples of a square-corner box
+	// can be split into independent horizontal and vertical tests.
+	axisReach float32
 }
 
 func newTransformedCover(s *shape, m, inv scene.Affine) transformedCover {
@@ -88,6 +92,9 @@ func newTransformedCover(s *shape, m, inv scene.Affine) transformedCover {
 	rx, ry := inv.VectorAt(0, 0, 0.5, 0.5)
 	sx, sy := inv.VectorAt(0, 0, 0.5, -0.5)
 	reach := max(abs(rx)+abs(ry), abs(sx)+abs(sy)) * 2
+	if axisRectSamples(s, inv, reach) {
+		c.axisReach = reach
+	}
 	var corner float32
 	for i, rad := range s.radii {
 		if s.continuous {
@@ -110,6 +117,9 @@ func newTransformedCover(s *shape, m, inv scene.Affine) transformedCover {
 func (c *transformedCover) at(x, y, lx, ly float32) float32 {
 	if c.covers(lx, ly) {
 		return 1
+	}
+	if c.axisReach != 0 {
+		return c.axisRectCoverage(x, y, lx, ly)
 	}
 	return transformedCoverage(c.s, c.m, c.inv, x, y)
 }
@@ -166,7 +176,7 @@ func (l *linearImage) blend(p []byte, op *scene.Op, lx, ly, sx, sy float32) bool
 	j := i + 4*l.w
 	p01, p11 := l.pix[j:j+8:j+8], l.pix[j+4:j+8:j+8]
 	var c [4]float32
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		top := float32(p00[i])*(1-tx) + float32(p10[i])*tx
 		bot := float32(p01[i])*(1-tx) + float32(p11[i])*tx
 		c[i] = (top*(1-ty) + bot*ty) / 255
@@ -456,6 +466,12 @@ func (r *renderer) transformedGlyphs(op *scene.Op) {
 			continue
 		}
 		box := scene.Rect{X: float32(math.Round(float64(g.X))), Y: float32(math.Round(float64(g.Y))), W: float32(g.UW), H: float32(g.VH)}
+		// An animation reuses a mask at a nearby scale. Average the
+		// part of that mask covered by each display pixel, so strokes
+		// don't grow in steps as their edges cross the sampling grid.
+		dx, dy := abs(inv.A), abs(inv.D)
+		area := runtime.GOOS == "windows" && !g.Colored && m.B == 0 && m.C == 0 && !m.Perspective() &&
+			(dx != 1 || dy != 1) && dx >= 0.995 && dx <= 1.1 && dy >= 0.995 && dy <= 1.1
 		shape := newShape(box, [4]float32{})
 		x0, y0, x1, y1 := r.pixelBounds(m.Bounds(box))
 		ink, cols := r.inkCells(atlas, &g, m, inv, box, x0, y0, x1, y1)
@@ -471,14 +487,25 @@ func (r *renderer) transformedGlyphs(op *scene.Op) {
 				// path is (a layer of spilled paths draws them here), the
 				// pixel draws nothing: skip working out its coverage.
 				lx, ly := inv.Point(wx, wy)
-				if skipEmptyInk && atlasEmpty(atlas, lx-box.X, ly-box.Y, int(g.U), int(g.V), int(g.UW), int(g.VH)) {
+				if !area && skipEmptyInk && atlasEmpty(atlas, lx-box.X, ly-box.Y, int(g.U), int(g.V), int(g.UW), int(g.VH)) {
 					continue
 				}
-				a := atlasSample(atlas, lx-box.X, ly-box.Y, int(g.U), int(g.V), int(g.UW), int(g.VH))
-				cov := r.clipCoverage(x, y) * transformedCoverage(&shape, m, inv, wx, wy)
+				cov := r.clipCoverage(x, y)
+				if !area {
+					cov *= transformedCoverage(&shape, m, inv, wx, wy)
+				}
 				if cov <= 0 {
 					continue
 				}
+
+				var a [4]float32
+				u, v := lx-box.X, ly-box.Y
+				if area {
+					a = atlasArea(atlas, u, v, dx, dy, int(g.U), int(g.V), int(g.UW), int(g.VH))
+				} else {
+					a = atlasSample(atlas, u, v, int(g.U), int(g.V), int(g.UW), int(g.VH))
+				}
+
 				tint := g.Color.Premul(1)
 				if pt != nil {
 					tint = pt.at(lx, ly)
@@ -491,15 +518,16 @@ func (r *renderer) transformedGlyphs(op *scene.Op) {
 					blend(p, a, cov)
 					continue
 				}
-				contrast, boost := r.s.Text.Contrast, float32(0)
-				if g.Thin {
+				text := r.s.Text.Of(&g)
+				contrast, boost := text.Contrast, float32(0)
+				if g.Thin && !g.Shape {
 					boost = scene.ThinBoost
 				}
 				if g.Subpixel {
 					a[0] = (a[0] + a[1] + a[2]) / 3
-					contrast = r.s.Text.SubpixelContrast
+					contrast = text.SubpixelContrast
 				}
-				coverage := scene.TextCoverage(a[0], unpremul(tint), contrast, boost, r.s.Text.GammaRatios)
+				coverage := scene.TextCoverage(a[0], unpremul(tint), contrast, boost, text.GammaRatios)
 				blend(p, tint, cov*coverage)
 			}
 		}
@@ -633,6 +661,21 @@ func atlasSample(a *scene.Atlas, u, v float32, ax, ay, w, h int) [4]float32 {
 			}
 			for k := range a.BPP {
 				c[k] += float32(a.Pix[(sy*a.W+sx)*a.BPP+k]) / 255 * weight
+			}
+		}
+	}
+	return c
+}
+
+func atlasArea(a *scene.Atlas, u, v, du, dv float32, ax, ay, w, h int) (c [4]float32) {
+	x0, y0, x1, y1 := u-du/2, v-dv/2, u+du/2, v+dv/2
+	for y := max(0, int(math.Floor(float64(y0)))); y < min(h, int(math.Ceil(float64(y1)))); y++ {
+		wy := min(float32(y+1), y1) - max(float32(y), y0)
+		for x := max(0, int(math.Floor(float64(x0)))); x < min(w, int(math.Ceil(float64(x1)))); x++ {
+			wx := min(float32(x+1), x1) - max(float32(x), x0)
+			weight := (wx * wy) / (du * dv * 255)
+			for k := range a.BPP {
+				c[k] += float32(a.Pix[((ay+y)*a.W+ax+x)*a.BPP+k]) * weight
 			}
 		}
 	}

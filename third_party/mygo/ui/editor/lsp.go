@@ -95,6 +95,10 @@ type Inlay struct {
 	// a blame: the caret stays before it and a selection to the end of
 	// the line does not cover it, as for a suggestion.
 	Trailing bool
+	// Suffix marks a hint on the text before it, as an inferred type: the
+	// caret at Offset stays before it. Without it the caret is after, as
+	// for a parameter's name, which leads the text that follows.
+	Suffix bool
 	// Ellipsis shortens trailing text to the room left on its last display
 	// row rather than wrapping it onto another row. Empty disables elision.
 	Ellipsis string
@@ -513,7 +517,7 @@ func (ed *editor) setInlays(hints []Inlay) {
 		if h.Trailing {
 			kind = inlayTrailing
 		}
-		ed.view.inlays = append(ed.view.inlays, inlay{at: h.Offset, text: h.Text, kind: kind, ellipsis: h.Ellipsis})
+		ed.view.inlays = append(ed.view.inlays, inlay{at: h.Offset, text: h.Text, kind: kind, suffix: h.Suffix, ellipsis: h.Ellipsis})
 	}
 	sortInlays(ed.view.inlays)
 	ed.view.inlaysChanged(old)

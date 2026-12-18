@@ -116,7 +116,7 @@ func featureList(features []string) string {
 // could cost the font its default ones, as DirectWrite's typography
 // might.
 func unkerned(list string) string {
-	for _, f := range strings.Split(list, ",") {
+	for f := range strings.SplitSeq(list, ",") {
 		tag, _, _ := strings.Cut(f, "=")
 		if strings.TrimSpace(tag) == "kern" {
 			return list

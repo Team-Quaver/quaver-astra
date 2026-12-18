@@ -59,19 +59,15 @@ func TestNativeDataRepresentations(t *testing.T) {
 	if calls.Load() != 2 {
 		t.Fatalf("provider requests %d; native snapshot and original each read once", calls.Load())
 	}
-	before := frames.Load()
 	opts.Operations = transfer.Move
-	mygo.RunOnMain(func() { options.Set(opts) })
-	eventually(t, "move-only destination frame", func() bool { return frames.Load() > before })
+	afterChange(t, "move-only destination frame", &frames, func() { options.Set(opts) })
 	if op, dropped, _ := dropNativeData(w, 50, 50, transfer.TextData("move"), transfer.Copy|transfer.Move); op != transfer.Move || !dropped {
 		t.Fatalf("move negotiation: %v, %v", op, dropped)
 	}
 	if op, dropped, _ := dropNativeData(w, 50, 50, transfer.TextData("copy only"), transfer.Copy); op != transfer.None || dropped {
 		t.Fatalf("incompatible effects: %v, %v", op, dropped)
 	}
-	before = frames.Load()
-	mygo.RunOnMain(func() { options.Set(transfer.DropOptions{Formats: []transfer.Format{custom}}) })
-	eventually(t, "custom-only destination", func() bool { return frames.Load() > before })
+	afterChange(t, "custom-only destination", &frames, func() { options.Set(transfer.DropOptions{Formats: []transfer.Format{custom}}) })
 	broken := transfer.New(transfer.NewItem(transfer.Lazy(custom, func() ([]byte, error) { return nil, errors.New("cannot serialize") })))
 	if _, dropped, _ := dropNativeData(w, 50, 50, broken, transfer.Copy); dropped {
 		t.Fatal("failed native provider acknowledged a drop")

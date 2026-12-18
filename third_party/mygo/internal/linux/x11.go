@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -35,6 +35,7 @@ var xlib struct {
 	defaultRoot          func(dpy ptr) uint64
 	flush                func(dpy ptr) int32
 	moveWindow           func(dpy ptr, w uint64, x, y int32) int32
+	nextRequest          func(dpy ptr) uint64
 	translateCoordinates func(dpy ptr, src, dst uint64, x, y int32, dx, dy *int32, child *uint64) bool
 	getGeometry          func(dpy ptr, d uint64, root *uint64, x, y *int32, width, height, border, depth *uint32) int32
 	getWindowProperty    func(dpy ptr, w, prop uint64, offset, length int64, del bool, reqType uint64, actualType *uint64, actualFormat *int32, nitems, after *uint64, data *ptr) int32
@@ -83,6 +84,7 @@ func loadXlib(display ptr) bool {
 		bind(lib, &x.defaultRoot, "XDefaultRootWindow") &&
 		bind(lib, &x.flush, "XFlush") &&
 		bind(lib, &x.moveWindow, "XMoveWindow") &&
+		bind(lib, &x.nextRequest, "XNextRequest") &&
 		bind(lib, &x.translateCoordinates, "XTranslateCoordinates") &&
 		bind(lib, &x.getGeometry, "XGetGeometry") &&
 		bind(lib, &x.getWindowProperty, "XGetWindowProperty") &&
@@ -185,6 +187,7 @@ const (
 	xSelectionNotify    = 31
 	xClientMessageEvent = 33
 
+	xeSerial    = 8
 	xeSendEvent = 16
 	xeWindow    = 32 // XAnyEvent's window; XConfigureEvent's event
 )
@@ -210,7 +213,7 @@ func xevent(display, ev, data ptr) bool {
 		// XConfigureEvent: event 32, window 40, x 48, y 52, width 56,
 		// height 60.
 		if w := b.windowOfXID(field[uint64](ev, 40)); w != nil {
-			w.xConfigured(field[int32](ev, xeSendEvent) != 0)
+			w.xConfigured(field[int32](ev, xeSendEvent) != 0, field[uint64](ev, xeSerial))
 		}
 	case xPropertyNotify:
 		// XPropertyEvent: window 32, atom 40.
@@ -222,7 +225,7 @@ func xevent(display, ev, data ptr) bool {
 		switch {
 		case w == nil:
 		case atom == xatom("_NET_FRAME_EXTENTS"):
-			w.xConfigured(true)
+			w.xConfigured(true, 0)
 		case atom == xatom("WM_NORMAL_HINTS"):
 			w.keepX11SizeHints() // GDK set them anew
 		default:
@@ -336,11 +339,14 @@ func xFrameExtents(id uint64) (extents, bool) {
 
 // xMove moves an X window to (x, y), in GDK's pixels: the window manager
 // puts its frame there (NorthWest gravity), or the window itself without
-// one.
-func xMove(id uint64, x, y int32) {
+// one. It returns the serial of the request: the events X sends after it
+// took the request carry that serial or a later one.
+func xMove(id uint64, x, y int32) (serial uint64) {
 	s := xScale()
+	serial = xlib.nextRequest(xlib.dpy)
 	xlib.moveWindow(xlib.dpy, id, x*s, y*s)
 	xlib.flush(xlib.dpy)
+	return serial
 }
 
 // xClientMessage sends the root window a client message about a window,

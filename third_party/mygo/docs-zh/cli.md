@@ -19,13 +19,13 @@ bunx mygo doctor       # any command, in the project
 CLI 是一个 Go 程序，Go 也能直接运行它，无需安装：
 
 ```sh
-go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.12 init my-app
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.14 init my-app
 ```
 
 `go install` 会把 `mygo` 放进你的 `PATH`：
 
 ```sh
-go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.12
+go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.14
 ```
 
 无论用哪种方式，构建应用都需要 Go，因为应用由 Go 编译。
@@ -42,7 +42,7 @@ mygo init [flags] <dir>
 
 使用 `-template native` 时，项目就是一个 Go 模块，其窗口显示[原生 UI](ui/README.md)：`main.go`、视图的测试、`mygo.json` 和图标。该模块把 CLI 作为[工具](https://go.dev/doc/modules/managing-dependencies#tools)，所以 `go tool mygo dev` 和 `go tool mygo build` 会运行它固定的 CLI 版本，不需要 Bun。见[原生 UI](getting-started.md#原生-ui)。
 
-两个模板都在 `.agents/skills/mygo-skills/` 中包含 `mygo-skills` 智能体技能，它让智能体从项目固定版本的 CLI 加载 MyGo 的指导（[mygo skills](#mygo-skills)）：维护应用（元素生命周期、稳定标识、线程、测试、升级）、原生模块，以及驱动运行中的应用。
+两个模板都包含 `mygo-skills` 智能体技能：`.agents/skills/mygo-skills/` 供 Codex 及从该位置读取技能的智能体使用，`.claude/skills/mygo-skills/` 供 Claude Code 使用。它让智能体从项目固定版本的 CLI 加载 MyGo 的指导（[mygo skills](#mygo-skills)）：维护应用（元素生命周期、稳定标识、线程、测试、升级）、原生模块，以及驱动运行中的应用。
 
 | 标志 | |
 |---|---|
@@ -66,7 +66,7 @@ mygo skills get <name>
 mygo install-skills [dir]
 ```
 
-在现有项目的 `.agents/skills/` 中安装或更新 `mygo-skills` 技能，并删除早期版本安装的 `mygo-maintenance` 和 `mygo-native-modules` 指南副本，它们现在由 `mygo skills` 提供。目录默认为当前目录；不需要项目配置、Go 构建环境或前端工具。新项目也会通过 `mygo init` 获得这个技能。其他技能和额外的自定义文件会被保留。
+在现有项目的 `.agents/skills/` 和 `.claude/skills/` 中安装或更新 `mygo-skills` 技能，并删除早期版本安装的 `mygo-maintenance` 和 `mygo-native-modules` 指南副本，它们现在由 `mygo skills` 提供。目录默认为当前目录；不需要项目配置、Go 构建环境或前端工具。新项目也会通过 `mygo init` 获得这个技能。其他技能和额外的自定义文件会被保留。
 
 ## mygo vet
 

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/style"
@@ -76,12 +77,7 @@ func paintedTexts(tt *Tester) []string {
 }
 
 func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, s)
 }
 
 // An element with an Exit, holding one with a key that a click inside it

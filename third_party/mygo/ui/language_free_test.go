@@ -46,6 +46,9 @@ func TestTestersGoWithCatalogs(t *testing.T) {
 		Text(say("hello"))
 		Text(say("items", 3))
 	}
+	if live := liveTesters(10, false, messages); live != 0 {
+		t.Errorf("%d of 10 Testers never closed, showing messages, stay", live)
+	}
 	if live := liveTesters(10, true, messages); live != 0 {
 		t.Errorf("%d of 10 Testers closed, showing messages, stay", live)
 	}

@@ -117,6 +117,26 @@ func TestWakesForFirstPicture(t *testing.T) {
 	}
 }
 
+// TestNativePlayer checks that the system's player is there until the
+// video closes, and that asking for it as it plays is harmless.
+func TestNativePlayer(t *testing.T) {
+	if runtime.GOOS == "js" {
+		t.Skip("browsers have none")
+	}
+	p, _, _ := played(t, func() (*ui.VideoPlayer, error) { return OpenData(rgbMP4) })
+	np := p.NativePlayer()
+	if np == 0 {
+		t.Fatal("no native player while the video plays")
+	}
+	if again := p.NativePlayer(); again != np {
+		t.Errorf("another native player: %#x, then %#x", np, again)
+	}
+	p.Close()
+	if got := p.NativePlayer(); got != 0 {
+		t.Errorf("closed, the native player is %#x, want 0", got)
+	}
+}
+
 // near reports whether c is the color want, give or take what H.264 and
 // the conversion to RGB change.
 func near(c, want color.RGBA) bool {

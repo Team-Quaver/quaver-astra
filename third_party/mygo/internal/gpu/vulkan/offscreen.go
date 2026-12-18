@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package vulkan
 
@@ -124,7 +124,7 @@ func (o *Offscreen) Draw(s *scene.Scene) error {
 // the CPU once the frame is done.
 func (r *Renderer) readBack(im *vkImage, buf uintptr, off uint64) {
 	r.barrier(im, layoutTransferSrc)
-	r.scratch.copy = bufferImageCopy{offset: off, subresourceLayers: subresourceLayers{aspect: aspectColor, layers: 1},
+	r.scratch.copy = bufferImageCopy{offset: off, aspect: aspectColor, layers: 1,
 		imageExtent: extent3D{uint32(im.w), uint32(im.h), 1}}
 	call(r.d.vk.cmdCopyImageToBuffer, r.cb, im.img, layoutTransferSrc, buf, 1, uintptr(unsafe.Pointer(&r.scratch.copy)))
 	mb := memoryBarrier{sType: stMemoryBarrier, src: accessTransferWrite, dst: accessHostRead}

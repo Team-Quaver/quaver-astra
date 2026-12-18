@@ -98,6 +98,9 @@ func (a *Async[T]) Peek() T { return a.value }
 // Ready reports, untracked, whether a value or an error landed.
 func (a *Async[T]) Ready() bool { return a.n.status&notReady == 0 }
 
+// Disposed reports whether the Async went with its owner.
+func (a *Async[T]) Disposed() bool { return a.n.flags&disposed != 0 }
+
 // Err returns, untracked, the error it holds, nil when none.
 func (a *Async[T]) Err() error {
 	if e := rt.errs[&a.n]; e != nil {
@@ -110,6 +113,9 @@ func (a *Async[T]) Err() error {
 // is on its way. What reads it runs again, even when v equals the value
 // before.
 func (a *Async[T]) Resolve(v T) {
+	if a.Disposed() {
+		return
+	}
 	a.value = v
 	a.settle(0, nil)
 }
@@ -117,13 +123,13 @@ func (a *Async[T]) Resolve(v T) {
 // Reject lands err in place of a value: what reads it fails with it until
 // a value lands. The value before stays, for Peek.
 func (a *Async[T]) Reject(err error) {
+	if a.Disposed() {
+		return
+	}
 	a.settle(errored, &AsyncError{Err: err})
 }
 
 func (a *Async[T]) settle(st status, err *AsyncError) {
-	if a.n.flags&disposed != 0 {
-		return
-	}
 	rt.batch++
 	defer func() {
 		rt.batch--
@@ -162,7 +168,7 @@ func (a *Async[T]) Retrying() {
 // SetPending says whether a newer value is on its way: IsPending reports
 // it, and wakes what asked as it changes.
 func (a *Async[T]) SetPending(on bool) {
-	if a.waiting != on {
+	if !a.Disposed() && a.waiting != on {
 		a.waiting = on
 		changed(&a.pend)
 	}

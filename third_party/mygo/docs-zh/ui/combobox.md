@@ -47,3 +47,20 @@ cb.Popup(func(panel ui.Element) {
 ```
 
 `Open`、`SetOpen`、`Close`、`Filtering` 和 `Highlighted` 读取和改变它的状态。其他在用户于选项间移动时把焦点留在文本框中的控件，例如命令面板，用 `Element.ActiveDescendant` 告诉辅助技术高亮的选项。
+
+### 内联选项
+
+在对话框的搜索框下方等位置，可以用 `cb.Inline` 代替 `cb.Popup`，让选项面板常驻布局中。`Item`、`Filter` 和 `Empty` 的用法与上例相同。即使没有匹配项，面板也会保留。给面板设置固定高度并允许滚动，就能让对话框的大小保持稳定。
+
+```go
+cb.Inline(func(panel ui.Element) {
+	panel.Style(s.Height(240), s.Overflow(s.Scroll))
+	ui.For(func() []string { return match(fonts, cb.Filter()) },
+		func(f string) string { return f }, func(f string) {
+			cb.Item(f).Label(f).Style(optionStyle).Children(func() { ui.Text(f) })
+		})
+	cb.Empty(func() { ui.Text("No fonts match") })
+})
+```
+
+面板初次显示和每次输入后都会高亮第一个可选项。选定一项会结束筛选。选定后、输入框失去焦点或调用 `Close` 时，面板都会保持打开。即使焦点留在输入框中，外层对话框也能收到 Escape。

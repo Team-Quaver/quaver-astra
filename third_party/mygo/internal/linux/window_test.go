@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -95,4 +95,124 @@ func TestShownElsewhereMovesBackOnceThenTakesTheUsersPlace(t *testing.T) {
 	if shown.requested != nil || shown.placeAgain {
 		t.Fatalf("the user's place kept the request %v", *shown.requested)
 	}
+}
+
+type movedHandler struct {
+	platform.WindowHandler
+	moved int
+}
+
+func (*movedHandler) Resized() {}
+func (h *movedHandler) Moved() { h.moved++ }
+
+// A window manager that places windows itself (Sway centers floating X11
+// windows, #3582) answers SetBounds elsewhere than asked: once it answered
+// the move, X's origin is the window's, rather than the request's forever.
+func TestSetBoundsTakesTheWindowManagersPlace(t *testing.T) {
+	saved := []any{gtkWidgetGetVisible, gtkWidgetGetMapped, gtkWindowGetResizable, gtkWidgetGetWidth, gtkWidgetGetHeight,
+		gtkWidgetGetNative, gtkNativeGetSurface, gdkDisplayGetDefault}
+	savedXlib := xlib
+	t.Cleanup(func() {
+		gtkWidgetGetVisible = saved[0].(func(ptr) bool)
+		gtkWidgetGetMapped = saved[1].(func(ptr) bool)
+		gtkWindowGetResizable = saved[2].(func(ptr) bool)
+		gtkWidgetGetWidth = saved[3].(func(ptr) int32)
+		gtkWidgetGetHeight = saved[4].(func(ptr) int32)
+		gtkWidgetGetNative = saved[5].(func(ptr) ptr)
+		gtkNativeGetSurface = saved[6].(func(ptr) ptr)
+		gdkDisplayGetDefault = saved[7].(func() ptr)
+		xlib = savedXlib
+	})
+	var width, height, originX, originY int32
+	gtkWidgetGetVisible = func(ptr) bool { return true }
+	gtkWidgetGetMapped = func(ptr) bool { return true }
+	gtkWindowGetResizable = func(ptr) bool { return false }
+	gtkWidgetGetWidth = func(ptr) int32 { return width }
+	gtkWidgetGetHeight = func(ptr) int32 { return height }
+	gtkWidgetGetNative = func(ptr) ptr { return 1 }
+	gtkNativeGetSurface = func(ptr) ptr { return 1 }
+	gdkDisplayGetDefault = func() ptr { return 0 } // X's scale 1
+	xlib.ok = true
+	// No window manager's frame: _NET_FRAME_EXTENTS is not there.
+	savedAtoms := xatoms
+	xatoms = map[string]uint64{}
+	t.Cleanup(func() { xatoms = savedAtoms })
+	xlib.atom = func(ptr, *byte) uint64 { return 1 }
+	xlib.errorTrapPush = func(ptr) {}
+	xlib.errorTrapPop = func(ptr) int32 { return 0 }
+	xlib.getWindowProperty = func(ptr, uint64, uint64, int64, int64, bool, uint64, *uint64, *int32, *uint64, *uint64, *ptr) int32 {
+		return 1
+	}
+	xlib.translateCoordinates = func(_ ptr, _, _ uint64, _, _ int32, x, y *int32, _ *uint64) bool {
+		*x, *y = originX, originY
+		return true
+	}
+
+	// newWindow is a frameless 400x300 window at (520, 300), asked for r
+	// with the move of serial 100.
+	newWindow := func(r platform.Rect) (*window, *movedHandler) {
+		h := &movedHandler{}
+		b := &Backend{onX11: true}
+		b.x11ID = func(ptr) ptr { return 7 }
+		width, height, originX, originY = 400, 300, 520, 300
+		w := &window{b: b, h: h, win: 1, opts: &platform.WindowOptions{Frameless: true},
+			x: int32(r.X), y: int32(r.Y), width: 400, height: 300, previous: [2]int32{400, 300},
+			requested: &r, moveSerial: 100}
+		return w, h
+	}
+
+	t.Run("moved and resized elsewhere", func(t *testing.T) {
+		w, h := newWindow(platform.Rect{X: 245, Y: 624, Width: 949, Height: 280})
+		w.asked = [][2]int32{{949, 280}}
+		originX, originY = 245, 310
+		w.xConfigured(true, 99) // from before the window manager took the move
+		w.xConfigured(false, 100)
+		if w.requested == nil {
+			t.Fatal("the request ended before the window had its size")
+		}
+		width, height = 949, 280
+		w.laidOut()
+		if w.requested != nil || h.moved != 1 {
+			t.Fatalf("laid out at the size asked for: requested=%v, moved=%d", w.requested, h.moved)
+		}
+		if got, want := w.Bounds(), (platform.Rect{X: 245, Y: 310, Width: 949, Height: 280}); got != want {
+			t.Errorf("Bounds() = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("moved alone, not there", func(t *testing.T) {
+		w, h := newWindow(platform.Rect{X: 245, Y: 624, Width: 400, Height: 300})
+		w.xConfigured(true, 99)
+		if w.requested == nil {
+			t.Fatal("a notify from before the move ended the request")
+		}
+		w.xConfigured(true, 101)
+		if w.requested != nil || h.moved != 1 {
+			t.Fatalf("after the window manager's answer: requested=%v, moved=%d", w.requested, h.moved)
+		}
+		if got, want := w.Bounds(), (platform.Rect{X: 520, Y: 300, Width: 400, Height: 300}); got != want {
+			t.Errorf("Bounds() = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("moved where asked", func(t *testing.T) {
+		w, h := newWindow(platform.Rect{X: 245, Y: 624, Width: 400, Height: 300})
+		originX, originY = 245, 624
+		w.xConfigured(true, 100)
+		if w.requested != nil || h.moved != 0 {
+			t.Fatalf("requested=%v, moved=%d", w.requested, h.moved)
+		}
+	})
+
+	t.Run("shown again", func(t *testing.T) {
+		// A window shown again is placed by shownElsewhere, not taken
+		// where the window manager put it.
+		w, _ := newWindow(platform.Rect{X: 245, Y: 624, Width: 400, Height: 300})
+		w.placeAgain, w.movedAgain = true, true
+		w.placedAt = [][2]int32{{520, 300}}
+		w.xConfigured(false, 101)
+		if w.requested == nil {
+			t.Fatal("a window shown again took the window manager's place")
+		}
+	})
 }

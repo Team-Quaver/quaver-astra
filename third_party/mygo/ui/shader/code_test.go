@@ -30,6 +30,7 @@ func TestCodeForRenderer(t *testing.T) {
 		{"windows", "arm64", []string{"code_windows.go"}},
 		{"linux", "amd64", []string{"code_linux.go", "glsl.go"}},
 		{"linux", "arm64", []string{"code_linux.go", "glsl.go"}},
+		{"linux", "loong64", []string{"code_linux.go", "glsl.go"}},
 		{"android", "arm64", []string{"code_other.go", "glsl.go"}},
 		{"android", "arm", []string{"code_other.go", "glsl.go"}},
 		{"js", "wasm", []string{"code_other.go", "glsl.go"}},

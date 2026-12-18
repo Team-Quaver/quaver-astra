@@ -12,7 +12,8 @@ func TestServiceExportNames(t *testing.T) {
 		events, valid bool
 	}{
 		{"await", false, false}, {"default", false, false}, {"class", false, false},
-		{"call", false, false}, {"event", true, false}, {"events", true, false},
+		{"call", false, false}, {"bind", false, false}, {"bind", true, false},
+		{"event", true, false}, {"events", true, false},
 		{"event", false, true}, {"events", false, true}, {"Tasks", true, true},
 	} {
 		name := tc.name

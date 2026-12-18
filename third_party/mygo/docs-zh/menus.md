@@ -296,6 +296,12 @@ tray.OnAppearanceChange(draw)
 draw()
 ```
 
+在 macOS 上，`SetIcon` 把图像画成 18 点高。要别的尺寸，或者宽度随应用运行而变化（例如速率的迷你折线图），用 `Tray.SetIconSize(png, template, width, height)` 按这么多点来画，不论 PNG 的像素密度；空 `png` 移除图像，保留标题。Windows 和 Linux 自己决定托盘图标的尺寸，在那里它就是 `SetIcon`。
+
+没有标题的图标需要给旁白（VoiceOver）的文字：用 `Tray.SetAccessibilityLabel` 设置（macOS；Windows 读的是工具提示）。
+
+`Tray.SetFileDropEnabled(true)` 让用户把访达中的文件拖放到图标上（macOS），用于文件暂存架或快速上传。`OnFileDragOver` 告知文件拖到图标上或移开，期间图标高亮；`OnFileDrop` 收到这些文件的路径。文件是复制而不是移动：应用在原处读取它们。
+
 `Tray.PopUpMenu` 以编程方式打开用 `SetMenu` 设置的菜单。在 macOS 上，AppKit 把它放在状态项下方，并在菜单打开时高亮其按钮。在 Windows 11 上，它像系统托盘菜单那样打开，以图标为中心，位于任务栏上方一点（如果任务栏在另一条边上，则位于它旁边）；在 Windows 10 上，以及对于任务栏溢出区域中的图标，在指针处打开。要只在右键单击时显示菜单而保留主单击可用，在 `OnRightClick` 中设置菜单，调用 `PopUpMenu`，然后在调用返回后用 `SetMenu(nil)` 清除它。
 
 `Tray.Bounds` 是图标在屏幕上的位置。在 macOS 上它是状态项的框架；在 Linux 上它总是空的，因为面板从不报告图标的位置；在 Windows 上，被用户收进通知区域溢出区的图标，在那个浮出区关闭时 `Bounds` 为空。`Bounds` 为空并不表示图标没了：Explorer 重启时，MyGo 会重新添加每个图标，所以应用从不需要重建托盘。

@@ -283,6 +283,24 @@ On other systems these methods do nothing. Pages have their own picture in
 picture, `Page.TogglePictureInPicture`. Android puts a whole activity into
 picture in picture, not a single player.
 
+## The system's player
+
+`NativePlayer` returns the object of the system's media framework that
+plays the video, for what MyGo does not wrap. An app can give it to
+AVKit's AirPlay picker (`AVRoutePickerView.player`), for example, to send
+the video to a TV.
+
+| System        | `NativePlayer` returns               | To keep it, call |
+| ------------- | ------------------------------------ | ---------------- |
+| macOS and iOS | the `AVPlayer`                       | `retain`         |
+| Windows       | the `IMFMediaEngine`                 | `AddRef`         |
+| Linux         | GStreamer's `playbin` (`GstElement`) | `gst_object_ref` |
+
+It returns 0 in browsers, for a decoder's video, and once the player is
+closed. The object is borrowed: `Close` releases it. Route and observe the
+video with it, but play, pause and seek with the `VideoPlayer`, which
+keeps its own state. Call it on the main thread.
+
 ## Reading frames
 
 `video.NewReader` decodes a file's pictures at the times asked for,
@@ -332,6 +350,21 @@ an M-series Mac, where `Frame` every 3 s takes 6 s. On macOS and iOS the
 samples are read as stored and VideoToolbox decodes the keyframes; on
 Windows and Linux, `Keyframes` gives `Frame`'s pictures every
 `KeyframeSpacing` (2 s) instead.
+
+`ReaderOptions{Software: true}` decodes on the CPU rather than the GPU,
+for pictures that must come out right more than fast, such as thumbnails
+kept for later, or to read a file again after hardware decoding failed:
+some GPUs under heavy load give corrupt pictures without an error. It
+takes effect on Windows (no Direct3D device, no hardware transforms) and
+Linux (software decoders only, GStreamer 1.18 and later); AVFoundation
+chooses its decoder itself, so on macOS and iOS it changes nothing.
+
+On Windows each reader decodes in hardware on its own Direct3D 11 device.
+If the GPU is reset or removed while a picture decodes (as Windows does
+to a GPU that stops responding), `Frame` and `Keyframes` return an error
+wrapping `ErrDeviceLost` rather than a picture that may be noise; the next
+`Frame` decodes on a new device. Reading again with `Software` set avoids
+the GPU altogether.
 
 Readers decode with the system's framework, as players do, and read the
 formats its players play: AVFoundation's `AVAssetReader` on macOS and

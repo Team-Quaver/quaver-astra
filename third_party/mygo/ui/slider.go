@@ -41,6 +41,7 @@ func slider(c *Context, value *Signal[float64], lo, hi, step float64) Element {
 	}
 	el := c.add(kindBox).baseStyle(height, style.MinWidth(80), style.Justify(style.Center)).Focusable().Role(RoleSlider).control()
 	id := el.id
+	e.touchOf(id).drags = panX
 	// Held, the knob grows into a lens of glass that the track shows
 	// through, as AppKit's does.
 	held := newTween(0)
@@ -271,6 +272,7 @@ func RangeSlider(low, high *Signal[float64], lo, hi, step float64) Element {
 	}
 	el := c.add(kindBox).baseStyle(style.Height(h), style.MinWidth(100), style.NoShrink(true)).Role(RoleGroup)
 	id := el.id
+	e.touchOf(id).drags = panX
 	keyStep := step
 	if keyStep <= 0 {
 		keyStep = (hi - lo) / 100
@@ -298,14 +300,14 @@ func RangeSlider(low, high *Signal[float64], lo, hi, step float64) Element {
 	var knobs [2]Element
 	// drag follows the pointer at window x pressing the slider (k -1),
 	// knob k, or the knobs where they meet (-2).
-	drag := func(kind PointerEventKind, k int, wx float32) {
+	drag := func(kind PointerEventKind, k int, at Point) {
 		if e.n(id).flags&flagDisabled != 0 {
 			return
 		}
 		r := e.absRect(id)
-		// How far along the slider the pointer is from its start: right
-		// to left, from its right.
-		wx -= r.X
+		// How far along the slider the pointer is from its start, as it is
+		// laid out: right to left, from its right.
+		wx := e.unpose(id, at).X - r.X
 		if e.rtlAt(id) {
 			wx = r.W - wx
 		}
@@ -355,7 +357,7 @@ func RangeSlider(low, high *Signal[float64], lo, hi, step float64) Element {
 		if ev.Button != 0 && (ev.Kind == PointerPress || ev.Kind == PointerMove) {
 			return
 		}
-		drag(ev.Kind, -1, ev.Window.X)
+		drag(ev.Kind, -1, ev.Window)
 	})
 	el.Children(func() {
 		// The knobs move across a rail as wide as the slider but a knob,
@@ -370,6 +372,7 @@ func RangeSlider(low, high *Signal[float64], lo, hi, step float64) Element {
 					return style.InsetStart(style.Percent(fraction(v.Get(), lo, hi) * 100))
 				}))
 				kid := knob.id
+				e.touchOf(kid).drags = panX
 				e.x(kid).widget = rangeKnob{e: e, group: id, step: keyStep}
 				knob.OnPointer(func(ev PointerEvent) {
 					if ev.Button != 0 && (ev.Kind == PointerPress || ev.Kind == PointerMove) {
@@ -379,7 +382,7 @@ func RangeSlider(low, high *Signal[float64], lo, hi, step float64) Element {
 					if low.Peek() == high.Peek() {
 						which = -2
 					}
-					drag(ev.Kind, which, ev.Window.X)
+					drag(ev.Kind, which, ev.Window)
 				})
 				knob.OnKey(func(ke KeyEvent) bool {
 					if ke.Mods != 0 {

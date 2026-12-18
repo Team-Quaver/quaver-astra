@@ -45,6 +45,8 @@ type NativeWebView = surface.WebView
 //	v, _ := win.NewWebView(mygo.WebViewOptions{})
 //	ui.OnCleanup(func() { v.Destroy() })
 //	ui.WebView(v)
+//
+// A Tester, having no window, shows a TestWebView in its place.
 func WebView(v NativeWebView) Element {
 	c := here()
 	el := c.add(kindBox).baseStyle(style.AlignSelf(style.Stretch))

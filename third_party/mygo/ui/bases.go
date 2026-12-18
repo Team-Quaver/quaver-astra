@@ -139,9 +139,14 @@ func SliderBase[L, H FloatValue](value *Signal[float64], lo L, hi H, options ...
 	e := c.e
 	id := el.id
 	vertical := o.Orientation == Vertical
+	axis := panX
 	if vertical {
 		el.Orientation(Vertical)
+		axis = panY
 	}
+	// A finger moving along the slider drags it rather than a draggable
+	// ancestor, and one moving across it scrolls or drags what is around.
+	e.touchOf(id).drags = axis
 	if o.Step > 0 {
 		el.Step(o.Step)
 	}

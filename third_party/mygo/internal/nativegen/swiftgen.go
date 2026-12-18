@@ -438,9 +438,10 @@ func (g *swiftGen) entry(it *Interface, m *Method) {
 	g.p("\n@_cdecl(%q)\npublic func _mygo_%s(_ obj: UInt64, _ args: UnsafeRawPointer?, _ n: Int, _ call: UInt64) -> UnsafeMutableRawPointer? {\n", g.sym(name), name)
 	stmts, vals := g.readArgs(m)
 	callExpr := "_o." + methodName(m) + "(" + strings.Join(vals, ", ") + ")"
-	prelude := fmt.Sprintf("        let _o: any %s = _mygoObject(obj)\n", it.Name)
+	var prelude strings.Builder
+	fmt.Fprintf(&prelude, "        let _o: any %s = _mygoObject(obj)\n", it.Name)
 	for _, s := range stmts {
-		prelude += "        " + s + "\n"
+		prelude.WriteString("        " + s + "\n")
 	}
 	switch {
 	case m.Stream != 0:
@@ -449,7 +450,7 @@ func (g *swiftGen) entry(it *Interface, m *Method) {
 		if m.MainThread {
 			fn = "_mygoStreamMain"
 		}
-		g.p("    _mygoStart {\n%s        %s(call, { %s }, %s)\n    }\n}\n", prelude, fn, callExpr, enc)
+		g.p("    _mygoStart {\n%s        %s(call, { %s }, %s)\n    }\n}\n", prelude.String(), fn, callExpr, enc)
 		return
 	case m.Async():
 		tryAwait := "await "
@@ -466,7 +467,7 @@ func (g *swiftGen) entry(it *Interface, m *Method) {
 		if m.MainThread {
 			fn = "_mygoTaskMain"
 		}
-		g.p("    _mygoStart {\n%s        %s(call) { %s in\n            %s\n        }\n    }\n}\n", prelude, fn, w, body)
+		g.p("    _mygoStart {\n%s        %s(call) { %s in\n            %s\n        }\n    }\n}\n", prelude.String(), fn, w, body)
 		return
 	}
 	run := "_mygoRun"
@@ -481,7 +482,7 @@ func (g *swiftGen) entry(it *Interface, m *Method) {
 	if m.Result == nil && !m.Closer {
 		w = "_"
 	}
-	g.p("    %s { %s in\n%s", run, w, prelude)
+	g.p("    %s { %s in\n%s", run, w, prelude.String())
 	switch {
 	case m.Closer:
 		g.p("        let _r = %s\n        _w.u64(_mygoRetain(_r))\n", callExpr)

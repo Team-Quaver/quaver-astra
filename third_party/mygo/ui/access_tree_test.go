@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
@@ -359,5 +360,59 @@ func TestAccessSelectTextForgetsColumn(t *testing.T) {
 	tt.Key(0, KeyDown)
 	if start, end := in.TextSelection(); start != 19 || end != 19 {
 		t.Fatalf("Down after selecting 12 = %d–%d, want 19", start, end)
+	}
+}
+
+// TestTooltipAccessName checks that a RoleTooltip node is named by its
+// contained text unless given an explicit Label, while keeping its
+// children in the tree (#3259): for Element.Tooltip (including reactive
+// updates), TooltipBase, and custom RoleTooltip elements.
+func TestTooltipAccessName(t *testing.T) {
+	tipText := NewSignal("Save the file")
+	explicit := NewSignal("")
+	tt := NewTester(func() {
+		Column().Style(style.Padding(60, 20), style.Gap(12), style.Align(style.Start)).Children(func() {
+			Button("Save").Tooltip(tipText)
+			TooltipBase(Button("Custom"), "Save shortcut", func(tip Element) {
+				tip.Label(explicit)
+				Row().Children(func() {
+					Text("Save")
+					Text("⌘S")
+				})
+			})
+			Box().Role(RoleTooltip).Children(func() { Text("Hover card") })
+		})
+	}, 400, 300)
+	tt.UseScreenReader()
+	if n, ok := tt.AccessByRole(RoleTooltip, "Hover card"); !ok || n.Name != "Hover card" {
+		t.Fatalf("custom RoleTooltip: %+v (%v), want Hover card", n, ok)
+	}
+	if err := tt.Hover("Save"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if n, ok := tt.AccessByRole(RoleTooltip, "Save the file"); !ok || n.Name != "Save the file" {
+		t.Fatalf("Element.Tooltip: %+v (%v), want Save the file", n, ok)
+	}
+	tip := accessNode(t, tt.h.access, RoleTooltip, "Save the file")
+	if text := accessNode(t, tt.h.access, RoleText, "Save the file"); !inside(tt.h.access, text, tip.ID) {
+		t.Errorf("tooltip text is not inside the tooltip node: %+v", text)
+	}
+	tipText.Set("Saved")
+	tt.Frame()
+	if n, ok := tt.AccessByRole(RoleTooltip, "Saved"); !ok || n.Name != "Saved" {
+		t.Fatalf("updated Element.Tooltip: %+v (%v), want Saved", n, ok)
+	}
+	if err := tt.Hover("Custom"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if n, ok := tt.AccessByRole(RoleTooltip, "Save ⌘S"); !ok || n.Name != "Save ⌘S" {
+		t.Fatalf("TooltipBase from content: %+v (%v), want Save ⌘S", n, ok)
+	}
+	explicit.Set("Explicit tip")
+	tt.Frame()
+	if n, ok := tt.AccessByRole(RoleTooltip, "Explicit tip"); !ok || n.Name != "Explicit tip" {
+		t.Fatalf("TooltipBase explicit label: %+v (%v), want Explicit tip", n, ok)
 	}
 }

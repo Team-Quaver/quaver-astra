@@ -94,10 +94,7 @@ func (r *RingBuffer) WriteAligned(src []float32, stride int) int {
 		take = free
 	}
 	pos := int(w & r.mask)
-	first := len(r.buf) - pos
-	if first > take {
-		first = take
-	}
+	first := min(len(r.buf)-pos, take)
 	copy(r.buf[pos:pos+first], src[:first])
 	if take > first {
 		copy(r.buf[0:take-first], src[first:take])
@@ -119,15 +116,9 @@ func (r *RingBuffer) Read(dst []float32) int {
 	if avail <= 0 {
 		return 0
 	}
-	take := len(dst)
-	if take > avail {
-		take = avail
-	}
+	take := min(len(dst), avail)
 	pos := int(rd & r.mask)
-	first := len(r.buf) - pos
-	if first > take {
-		first = take
-	}
+	first := min(len(r.buf)-pos, take)
 	copy(dst[:first], r.buf[pos:pos+first])
 	if take > first {
 		copy(dst[first:take], r.buf[0:take-first])

@@ -50,6 +50,28 @@ func (t *Tester) SetInsets(top, right, bottom, left float32) {
 	t.Frame()
 }
 
+// SetReserved has the window report what the system keeps of it
+// (Context.Reserved), as a phone's: in the window's DIPs.
+func (t *Tester) SetReserved(r Reserved) {
+	t.e.enableTouch()
+	rects := func(v []Rect) []platform.RectF {
+		var f []platform.RectF
+		for _, r := range v {
+			f = append(f, platform.RectF{X: float64(r.X), Y: float64(r.Y), W: float64(r.W), H: float64(r.H)})
+		}
+		return f
+	}
+	in := platform.Reserved{Divisions: rects(r.Divisions), Occlusions: rects(r.Occlusions)}
+	switch r.VerticalBar {
+	case SideLeft:
+		in.VerticalBar = "left"
+	case SideRight:
+		in.VerticalBar = "right"
+	}
+	t.e.setReserved(in)
+	t.Frame()
+}
+
 // Animating reports whether fingers left something moving, or anything
 // else animates: the window asks for frames until it stops.
 func (t *Tester) FingersMoving() bool { return t.e.fingersMove }

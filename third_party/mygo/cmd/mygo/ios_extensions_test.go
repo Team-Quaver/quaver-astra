@@ -97,6 +97,9 @@ func extensionBundle(t *testing.T) (dir, bundle string, exts []*iosExtension) {
 	writeBytes(t, filepath.Join(src, "PacketTunnel"), []byte("binary"))
 	os.Chmod(filepath.Join(src, "PacketTunnel"), 0o755)
 	writeBytes(t, filepath.Join(src, "Frameworks", "Core.framework", "Core"), []byte("framework"))
+	// An Xcode build leaves its own signature and profile in the .appex.
+	writeBytes(t, filepath.Join(src, "embedded.mobileprovision"), []byte("Xcode's profile"))
+	writeBytes(t, filepath.Join(src, "_CodeSignature", "CodeResources"), []byte("Xcode's seal"))
 	bundle = filepath.Join(dir, "App.app")
 	writeBytes(t, filepath.Join(bundle, "App"), []byte("app"))
 	writeBytes(t, filepath.Join(bundle, "Frameworks", "Module.framework", "Module"), []byte("module"))
@@ -109,22 +112,85 @@ func extensionBundle(t *testing.T) (dir, bundle string, exts []*iosExtension) {
 
 func TestEmbedExtensions(t *testing.T) {
 	_, bundle, exts := extensionBundle(t)
-	exe := filepath.Join(bundle, "PlugIns", "PacketTunnel.appex", "PacketTunnel")
+	ext := filepath.Join(bundle, "PlugIns", "PacketTunnel.appex")
+	exe := filepath.Join(ext, "PacketTunnel")
+	// iOS bundles are flat: no Contents/, unlike a macOS extension's.
+	if _, err := os.Stat(filepath.Join(ext, "Info.plist")); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(ext, "Contents")); !os.IsNotExist(err) {
+		t.Errorf("the extension has a Contents/: %v", err)
+	}
 	// Windows keeps no executable bit, which only a Mac's build needs kept.
 	if info, err := os.Stat(exe); err != nil || runtime.GOOS != "windows" && info.Mode().Perm()&0o100 == 0 {
 		t.Errorf("the extension's executable: %v, %v", info, err)
 	}
-	if _, err := os.Stat(filepath.Join(bundle, "PlugIns", "PacketTunnel.appex", "Frameworks", "Core.framework", "Core")); err != nil {
+	if _, err := os.Stat(filepath.Join(ext, "Frameworks", "Core.framework", "Core")); err != nil {
 		t.Error(err)
 	}
+	for _, stale := range []string{"embedded.mobileprovision", "_CodeSignature"} {
+		if _, err := os.Stat(filepath.Join(ext, stale)); !os.IsNotExist(err) {
+			t.Errorf("the extension keeps Xcode's %s: %v", stale, err)
+		}
+	}
 	// A new build replaces what was there.
-	stale := filepath.Join(bundle, "PlugIns", "PacketTunnel.appex", "stale")
+	stale := filepath.Join(ext, "stale")
 	writeBytes(t, stale, nil)
 	if err := embedExtensions(bundle, exts); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(stale); err == nil {
 		t.Error("the old extension's files stay")
+	}
+}
+
+// An unsigned build embeds the extensions without signing them or giving
+// them a profile, for a sideloading tool to sign the .ipa later.
+func TestUnsignedExtensions(t *testing.T) {
+	dir, bundle, exts := extensionBundle(t)
+	calls := recordIOSCodesign(t, dir)
+	c := &Config{root: dir, Identifier: "com.example.vpn", IOS: IOS{Distribution: "unsigned"}}
+	prof, err := signingProfile(c, exts)
+	if err != nil || prof != nil {
+		t.Fatalf("an unsigned build: profile %v, %v", prof, err)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("an unsigned build signs: %v", *calls)
+	}
+	for _, ext := range exts {
+		if ext.prof != nil {
+			t.Errorf("%s has a profile: %v", ext.name, ext.prof)
+		}
+		if _, err := os.Stat(filepath.Join(bundle, "PlugIns", ext.name, "embedded.mobileprovision")); !os.IsNotExist(err) {
+			t.Errorf("%s embeds a profile: %v", ext.name, err)
+		}
+	}
+}
+
+// Every extension needs a profile of its own identifier and kind, with the
+// app's certificate; a missing one names the setting that can pick it.
+func TestPickExtensionProfilesRefuses(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // Windows' home
+	c := &Config{root: home, Identifier: "com.example.vpn", IOS: IOS{Team: "TEAM", Distribution: "app-store"}}
+	app := &profile{identity: "CERT", identityName: "Apple Distribution"}
+	exts := []*iosExtension{{
+		name: "PacketTunnel.appex", id: "com.example.vpn.tunnel",
+		config: IOSExtension{ProvisioningProfile: "PacketTunnel App Store"},
+	}}
+	for _, tc := range []struct{ dist, want string }{
+		{"app-store", "no app-store provisioning profile for com.example.vpn.tunnel"},
+		{"development", "no development provisioning profile for com.example.vpn.tunnel"},
+	} {
+		err := pickExtensionProfiles(c, exts, tc.dist, "", app)
+		if err == nil || !strings.Contains(err.Error(), "PacketTunnel.appex: "+tc.want) ||
+			!strings.Contains(err.Error(), "ios.extensions[0].provisioningProfile") {
+			t.Errorf("%s: %v", tc.dist, err)
+		}
+		if exts[0].prof != nil {
+			t.Errorf("%s picked %v", tc.dist, exts[0].prof)
+		}
 	}
 }
 
@@ -189,6 +255,9 @@ func TestSignForSimulatorWithExtensions(t *testing.T) {
 	if strings.Join(*calls, "\n") != strings.Join(want, "\n") {
 		t.Errorf("codesign:\n%s\nwant:\n%s", strings.Join(*calls, "\n"), strings.Join(want, "\n"))
 	}
+	if _, err := os.Stat(filepath.Join(bundle, "PlugIns", "PacketTunnel.appex", "embedded.mobileprovision")); !os.IsNotExist(err) {
+		t.Errorf("the simulator's extension embeds a profile: %v", err)
+	}
 }
 
 // iosExtensions reads the identifier from the extension's Info.plist, with
@@ -225,6 +294,96 @@ func TestIOSExtensionsRead(t *testing.T) {
 	c.IOS.Extensions = []IOSExtension{{Path: "build/Missing.appex"}}
 	if _, err := iosExtensions(c, c); err == nil || !strings.Contains(err.Error(), "not a built app extension") {
 		t.Errorf("missing: %v", err)
+	}
+
+	// ios.identifier is the app's identifier an extension's starts with.
+	writeBytes(t, filepath.Join(dir, "build", "Legacy.appex", "Info.plist"), plist("com.example.old.tunnel"))
+	c.IOS.Identifier = "com.example.old"
+	c.IOS.Extensions = []IOSExtension{{Path: "build/Legacy.appex"}}
+	ios := c.forIOS()
+	legacy, err := iosExtensions(ios, devConfig(ios))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(legacy) != 1 || legacy[0].id != "com.example.old.dev.tunnel" {
+		t.Errorf("ios.identifier: %+v", legacy)
+	}
+	if err := embedExtensions(bundle, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(mustRead(t, filepath.Join(bundle, "PlugIns", "Legacy.appex", "Info.plist"))); !strings.Contains(got, "com.example.old.dev.tunnel") {
+		t.Errorf("the development app's extension: %s", got)
+	}
+}
+
+// A real signature of an app with an extension verifies from the inside
+// out: the app's frameworks, those of the extension and the extension with
+// its own entitlements, then the app with its own.
+func TestSignWithExtensionsVerifies(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("needs codesign")
+	}
+	if _, err := exec.LookPath("codesign"); err != nil {
+		t.Skip("needs codesign")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	bundle := filepath.Join(dir, "App.app")
+	writeFiles(t, bundle, map[string]string{
+		"Info.plist": string(plistBytes(map[string]any{"CFBundleIdentifier": "com.example.vpn", "CFBundleExecutable": "App"})),
+		"PlugIns/PacketTunnel.appex/Info.plist": string(plistBytes(map[string]any{
+			"CFBundleIdentifier": "com.example.vpn.tunnel", "CFBundleExecutable": "PacketTunnel", "CFBundlePackageType": "XPC!",
+		})),
+	})
+	for _, p := range []string{
+		"App",
+		"PlugIns/PacketTunnel.appex/PacketTunnel",
+		"PlugIns/PacketTunnel.appex/Frameworks/Core.framework/Core",
+		"Frameworks/Module.framework/Module",
+	} {
+		dst := filepath.Join(bundle, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := copyFile(exe, dst, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	work := t.TempDir()
+	appProfile, extProfile := filepath.Join(dir, "app.mobileprovision"), filepath.Join(dir, "tunnel.mobileprovision")
+	writeBytes(t, appProfile, []byte("app profile"))
+	writeBytes(t, extProfile, []byte("tunnel profile"))
+	app := &profile{path: appProfile, identity: "-", appID: "TEAM.com.example.vpn",
+		entitlements: map[string]any{"application-identifier": "TEAM.com.example.vpn"}}
+	exts := []*iosExtension{{name: "PacketTunnel.appex", id: "com.example.vpn.tunnel", prof: &profile{
+		path: extProfile, identity: "-", appID: "TEAM.com.example.vpn.tunnel",
+		entitlements: map[string]any{
+			"application-identifier":                          "TEAM.com.example.vpn.tunnel",
+			"com.apple.developer.networking.networkextension": []any{"packet-tunnel-provider"},
+		},
+	}}}
+	c := &Config{root: dir, Identifier: "com.example.vpn"}
+	if err := app.sign(work, bundle, c, exts); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("codesign", "--verify", "--deep", "--strict", bundle).CombinedOutput(); err != nil {
+		t.Errorf("the app does not verify: %v\n%s", err, out)
+	}
+	entitlements := func(path string) string {
+		out, err := exec.Command("codesign", "--display", "--entitlements", "-", "--xml", path).CombinedOutput()
+		if err != nil {
+			t.Errorf("codesign --display %s: %v\n%s", path, err, out)
+		}
+		return string(out)
+	}
+	if out := entitlements(filepath.Join(bundle, "PlugIns", "PacketTunnel.appex")); !strings.Contains(out, "packet-tunnel-provider") {
+		t.Errorf("the extension lacks its entitlements:\n%s", out)
+	}
+	if out := entitlements(bundle); strings.Contains(out, "packet-tunnel-provider") || !strings.Contains(out, "TEAM.com.example.vpn") {
+		t.Errorf("the app's entitlements are not its own:\n%s", out)
 	}
 }
 

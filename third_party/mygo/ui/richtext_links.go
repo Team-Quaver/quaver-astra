@@ -1,6 +1,10 @@
 package ui
 
 import (
+	"slices"
+	"strings"
+	"unicode"
+
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/style"
@@ -48,14 +52,15 @@ func (tn *textNode) active(k int) bool {
 }
 
 // nextLink returns the link after run k, or before it (back), -1 for
-// none.
+// none: the first span of a link's element, as the spans of one element
+// are one link.
 func (tn *textNode) nextLink(k int, back bool) int {
 	step := 1
 	if back {
 		step = -1
 	}
 	for k += step; k >= 0 && k < len(tn.spans); k += step {
-		if tn.isLink(k) {
+		if tn.isLink(k) && (k == 0 || tn.runs[k-1] != tn.runs[k]) {
 			return k
 		}
 	}
@@ -155,18 +160,52 @@ func (tn *textNode) paintRing(p *Painter, x, y float32) {
 		return
 	}
 	l, _, _ := tn.layout()
-	start := 0
-	if tn.fl > 0 {
-		start = tn.ends[tn.fl-1]
-	}
+	start, end := tn.linkRange(tn.fl)
 	const w, off = 2, 1
-	for _, r := range l.Selection(start, tn.ends[tn.fl]) {
+	for _, r := range l.Selection(start, end) {
 		p.fill(Rect{x + r.X - off - w, y + r.Y - off - w, r.W + 2*(off+w), r.H + 2*(off+w)}, 3, style.Transparent, w, e.theme.Focus)
 	}
 }
 
+// linkRange returns the runes of the link that span k is of: those of
+// its element's spans, with the objects before them that show only for
+// the link, which assistive technology does not read (AccessHidden), as
+// a link's icon.
+func (tn *textNode) linkRange(k int) (start, end int) {
+	run := tn.runs[k]
+	for k > 0 && tn.runs[k-1] == run {
+		k--
+	}
+	start = 0
+	if k > 0 {
+		start = tn.ends[k-1]
+	}
+	end = tn.ends[k]
+	for ; k+1 < len(tn.runs) && tn.runs[k+1] == run; k++ {
+		end = tn.ends[k+1]
+	}
+	if st := tn.e.x(tn.id).inline; st != nil {
+		for i := slices.Index(st.slots, start-1); i >= 0; i = slices.Index(st.slots, start-1) {
+			// slots are of the composed children, ids of the ones
+			// found this frame; the two can disagree for a frame,
+			// and then no object tells whether it is hidden: keep
+			// the range as it is.
+			if i >= len(st.ids) {
+				break
+			}
+			if x := tn.e.ext[st.ids[i]]; x == nil || !x.accessHidden {
+				break
+			}
+			start--
+		}
+	}
+	return start, end
+}
+
 // accessLinks tells assistive technology of the text's links, under the
-// text's node at parent.
+// text's node at parent: a node for each link element, from the first of
+// its spans, which covers them all and the objects that show only for
+// it, as a link's icon (linkRange).
 func (tn *textNode) accessLinks(t *platform.AccessTree, parent int) {
 	e := tn.e
 	if parent < 0 || !tn.links {
@@ -174,33 +213,47 @@ func (tn *textNode) accessLinks(t *platform.AccessTree, parent int) {
 	}
 	lay, l, top := tn.layout()
 	box := e.absRect(tn.id)
-	start := 0
-	for k, sp := range tn.spans {
-		end := tn.ends[k]
-		if !tn.isLink(k) {
-			start = end
+	for k := range tn.spans {
+		if !tn.isLink(k) || k > 0 && tn.runs[k-1] == tn.runs[k] {
 			continue
 		}
+		start, end := tn.linkRange(k)
 		b := tn.shownLinkBox(k, linkBox(lay, box, l, top, start, end, false))
 		id := linkNodeID | uint64(k)<<32 | uint64(tn.id)
-		label, value := sp.Text, ""
+		var label strings.Builder
+		for i := k; i < len(tn.spans) && tn.ends[i] <= end; i++ {
+			label.WriteString(tn.spans[i].Text)
+		}
+		// What its words read, without the format characters at its
+		// edges, as the joiner after a link's icon, which read as nothing.
+		name := strings.TrimFunc(label.String(), func(r rune) bool { return unicode.Is(unicode.Cf, r) })
+		value, role := "", platform.RoleLink
 		if x := e.ext[tn.runs[k]]; x != nil {
 			if x.label != "" {
-				label = x.label
+				name = x.label
 			}
 			value = x.value
+			if x.role == platform.RoleButton {
+				// An action among the words, told it is a button, reads as
+				// one; a role with states of its own stays a link's.
+				role = x.role
+			}
 		}
-		an := platform.AccessNode{ID: id, Parent: parent, Role: platform.RoleLink, Label: label, Value: value,
+		an := platform.AccessNode{ID: id, Parent: parent, Role: role, Label: name, Value: value,
 			Bounds: rectF(b), States: platform.AccessFocusable, Actions: platform.ActionFocus | platform.ActionPress | platform.ActionScrollIntoView}
+		if tn.runPosed(tn.runs[k]) && tn.runAway(tn.runs[k]) {
+			// Its back turned and hidden, none of it shows, as of an
+			// element's (paintedPart).
+			an.Bounds, an.States = rectF(Rect{b.X, b.Y, 0, 0}), an.States|platform.AccessOffscreen
+		}
 		if x := e.ext[tn.runs[k]]; x != nil && x.desc != "" {
 			// What its tip says describes it.
 			an.Description = x.desc
 		}
 		t.Nodes = append(t.Nodes, an)
-		if e.focused == tn.id && tn.fl == k {
+		if e.focused == tn.id && tn.fl >= 0 && tn.fl < len(tn.runs) && tn.runs[tn.fl] == tn.runs[k] {
 			t.Focus = id
 		}
-		start = end
 	}
 }
 

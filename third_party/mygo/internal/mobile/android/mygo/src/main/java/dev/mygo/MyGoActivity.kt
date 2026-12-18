@@ -84,8 +84,7 @@ class MyGoActivity : ComponentActivity() {
             intent.removeExtra("mygo.notification")
             Go.send(Event.notificationClicked(it))
         }
-        val data = intent.data ?: return
-        if (openURL && intent.action == Intent.ACTION_VIEW) Go.send(Event.openURLs(listOf(data.toString())))
+        if (openURL) HostImpl.openIntent(intent)
     }
 
     override fun onResume() {

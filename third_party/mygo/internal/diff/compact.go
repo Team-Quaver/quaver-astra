@@ -14,14 +14,14 @@ func compact(r, ro []bool, ids []int32, lines []string) {
 			for {
 				size = g.end - g.start
 				endMatchingOther = -1
-				for g.slideUp(r, ids) {
+				for g.slideUp(r, ids, lines) {
 					gOther.previous(ro)
 				}
 				earliestEnd = g.end
 				if gOther.end > gOther.start {
 					endMatchingOther = g.end
 				}
-				for g.slideDown(r, ids) {
+				for g.slideDown(r, ids, lines) {
 					gOther.next(ro)
 					if gOther.end > gOther.start {
 						endMatchingOther = g.end
@@ -37,7 +37,7 @@ func compact(r, ro []bool, ids []int32, lines []string) {
 			case endMatchingOther != -1:
 				// Back to the last place matching a group of the other side.
 				for gOther.end == gOther.start {
-					if !g.slideUp(r, ids) || !gOther.previous(ro) {
+					if !g.slideUp(r, ids, lines) || !gOther.previous(ro) {
 						break
 					}
 				}
@@ -54,7 +54,7 @@ func compact(r, ro []bool, ids []int32, lines []string) {
 					}
 				}
 				for g.end > best {
-					if !g.slideUp(r, ids) || !gOther.previous(ro) {
+					if !g.slideUp(r, ids, lines) || !gOther.previous(ro) {
 						break
 					}
 				}
@@ -97,8 +97,8 @@ func (g *group) previous(r []bool) bool {
 	return true
 }
 
-func (g *group) slideDown(r []bool, ids []int32) bool {
-	if g.start < g.end && g.end < len(r) && ids[g.start] == ids[g.end] {
+func (g *group) slideDown(r []bool, ids []int32, lines []string) bool {
+	if g.start < g.end && g.end < len(r) && sameLine(ids, lines, g.start, g.end) {
 		r[g.start] = false
 		g.start++
 		r[g.end] = true
@@ -111,8 +111,8 @@ func (g *group) slideDown(r []bool, ids []int32) bool {
 	return false
 }
 
-func (g *group) slideUp(r []bool, ids []int32) bool {
-	if g.start < g.end && g.start > 0 && ids[g.start-1] == ids[g.end-1] {
+func (g *group) slideUp(r []bool, ids []int32, lines []string) bool {
+	if g.start < g.end && g.start > 0 && sameLine(ids, lines, g.start-1, g.end-1) {
 		g.start--
 		r[g.start] = true
 		g.end--
@@ -123,6 +123,13 @@ func (g *group) slideUp(r []bool, ids []int32) bool {
 		return true
 	}
 	return false
+}
+
+func sameLine(ids []int32, lines []string, i, j int) bool {
+	if ids != nil {
+		return ids[i] == ids[j]
+	}
+	return lines[i] == lines[j]
 }
 
 // The weights of git's indent heuristic (xdiffi.c), tuned on a corpus

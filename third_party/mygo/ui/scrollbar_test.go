@@ -447,7 +447,7 @@ func TestScrollbarsStayAsRowsGo(t *testing.T) {
 	bar := func() int {
 		img := tt.Image()
 		n := 0
-		for y := 0; y < 300; y++ {
+		for y := range 300 {
 			for x := 388; x < 400; x++ {
 				if img.Pix[img.PixOffset(x, y)] < 200 {
 					n++

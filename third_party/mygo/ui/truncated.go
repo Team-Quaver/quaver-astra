@@ -38,7 +38,9 @@ type truncation struct {
 //	})
 //
 // Asked again, as a binding asks each time it runs, it returns the same
-// reader, which tells what the last frame cut.
+// reader, which tells what the last frame cut. Asked first after the
+// element was laid out, it starts as that frame cut it; a text changed
+// since reads false until the frame after has laid it out.
 func (el Element) Truncated() Reader[bool] {
 	id := el.node()
 	if id == 0 {
@@ -55,7 +57,10 @@ func (el Element) Truncated() Reader[bool] {
 	if w := v.of[id]; w != nil && w.gen == gen {
 		return w.cut
 	}
-	w := &truncation{id: id, gen: gen, cut: NewSignal(false)}
+	// What the last frame cut, for an element laid out before it was
+	// asked: the frames after tell only what changes. A text changed
+	// since starts as not cut, as the check after the next frame tells.
+	w := &truncation{id: id, gen: gen, cut: NewSignal(e.truncatedDrawn(id))}
 	v.list = append(v.list, w)
 	if v.of == nil {
 		v.of = map[nodeID]*truncation{}

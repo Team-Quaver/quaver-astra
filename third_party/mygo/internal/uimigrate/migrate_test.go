@@ -145,7 +145,7 @@ func TestCounterBuilds(t *testing.T) {
 		t.Fatal(err)
 	}
 	gomod := "module example.com/counter\n\nrequire github.com/egoist/mygo v0.0.0\n\nreplace github.com/egoist/mygo => " + repo + "\n"
-	for _, line := range strings.Split(string(mod), "\n") {
+	for line := range strings.SplitSeq(string(mod), "\n") {
 		if strings.HasPrefix(line, "go ") {
 			gomod += line + "\n"
 		}
@@ -241,6 +241,31 @@ func TestStylesElsewhere(t *testing.T) {
 	}
 	out := string(got.Source)
 	for _, want := range []string{"s.SelectionColor(red)", "ui.SplitButton(\"Save\").Style(s.Gap(4))", "func() {}).Gap(4)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+}
+
+// TestOwnMethodsFirst puts what an element does itself before what gives
+// a plain ui.Element, also where Element has a method of that name:
+// after Style, ReadOnly would tell assistive technology alone, and the
+// input would take typing.
+func TestOwnMethodsFirst(t *testing.T) {
+	src := "package p\n\nimport \"github.com/egoist/mygo/ui\"\n\nfunc v(c *ui.Context, t *ui.Signal[string], l *ui.Signal[[]string]) {\n" +
+		"\tui.TextInput(c, t).Bold().ReadOnly(true)\n" +
+		"\tui.TextInput(c, t).Bold().Placeholder(\"Name\")\n" +
+		"\tui.TokenField(c, l, nil).Width(3).Label(\"To\")\n}\n"
+	got, err := File("p.go", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(got.Source)
+	for _, want := range []string{
+		"ui.TextInput(t).ReadOnly(true).Style(",
+		"ui.TextInput(t).Placeholder(\"Name\").Style(",
+		"ui.TokenField(l, nil).Label(\"To\").Style(",
+	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s", want, out)
 		}
@@ -360,6 +385,13 @@ func TestOtherCode(t *testing.T) {
 			},
 		},
 		{
+			name: "imported function with a local element constructor's name",
+			src: "package app\n\nimport (\n\t\"github.com/egoist/mygo/ui\"\n\tother \"example.org/reports\"\n)\n\n" +
+				"func Label(c *ui.Context) ui.Element { return ui.Text(c, \"title\") }\n" +
+				"func pane(c *ui.Context) {\n\tLabel(c).Fill()\n\tother.Label().Fill()\n}\n",
+			want: []string{"Label().Style(s.Width(s.Fill), s.Height(s.Fill))", "other.Label().Fill()"},
+		},
+		{
 			name: "terminal view and unrelated views",
 			src: "package app\n\nimport (\n\t\"github.com/egoist/mygo/ui\"\n\t\"github.com/egoist/mygo/plugins/terminal\"\n\t\"example.org/other\"\n)\n\n" +
 				"func pane(c *ui.Context, t *terminal.Terminal) {\n\te := terminal.View(c, t)\n\te.Fill()\n\tother.View().Fill()\n}\n\n" +
@@ -420,6 +452,21 @@ func TestOtherCode(t *testing.T) {
 			src: "package app\n\nimport (\n\ts \"github.com/egoist/mygo/style\"\n\t\"github.com/egoist/mygo/ui\"\n)\n\n" +
 				"func font() s.Attr { return s.Of(s.FontSize(14)) }\n\n" +
 				"func shape(spans []ui.Span) int {\n\treturn len(ui.ShapeRichTextWith(spans, font(), ui.TextShape{}).Runes)\n}\n",
+		},
+		{
+			// 1.0 code keeps a layout in a field, with no TODO.
+			name: "1.0 text layout",
+			src: "package app\n\nimport (\n\ts \"github.com/egoist/mygo/style\"\n\t\"github.com/egoist/mygo/ui\"\n)\n\n" +
+				"type label struct{ layout *ui.TextLayout }\n\n" +
+				"func (l *label) shape() { l.layout = ui.ShapeText(\"hi\", s.FontSize(14), 0) }\n",
+			not: []string{"TODO"},
+		},
+		{
+			name: "0.11 text layout",
+			src: "package app\n\nimport \"github.com/egoist/mygo/ui\"\n\ntype label struct{ layout *ui.TextLayout }\n\n" +
+				"func (l *label) body(c *ui.Context) { ui.Text(c, \"hi\") }\n",
+			want:  []string{"func (l *label) body() {"},
+			notes: []string{"Caret and CaretAt return (x, y, h)"},
 		},
 		{
 			name: "a With of another type",
@@ -926,5 +973,60 @@ func view(c *ui.Context, tab *ui.Signal[int], active *bool) {
 	}
 	if again.Changed {
 		t.Errorf("second pass changed output:\n%s", again.Source)
+	}
+}
+
+// TestModuleFiles checks cross-package component lookup with a relative
+// module root, a package main file in the same directory, multi-param
+// generics, and a component that keeps two context parameters.
+func TestModuleFiles(t *testing.T) {
+	sources := map[string][]byte{
+		"mod/widgets/a.go": []byte(`package widgets
+
+import "github.com/egoist/mygo/ui"
+
+func Muted(c *ui.Context, text string) ui.Element { return ui.Text(c, text) }
+func Pair[A, B any](c *ui.Context, a A, b B) ui.Element { return ui.Box(c) }
+func Two(c, d *ui.Context) ui.Element { return ui.Box(c) }
+`),
+		"mod/widgets/z_gen.go": []byte(`//go:build ignore
+
+package main
+
+import "github.com/egoist/mygo/ui"
+
+func main() { _ = ui.Box(nil) }
+`),
+		"mod/app/view.go": []byte(`package app
+
+import (
+	w "example.com/app/widgets"
+	"github.com/egoist/mygo/ui"
+)
+
+func view(c *ui.Context) {
+	w.Muted(c, "Offline").FontSize(12)
+	w.Pair[int, string](c.Key("p"), 1, "a").Fill()
+	w.Two(c.Key("two"), c).Fill()
+}
+`),
+	}
+	results, err := ModuleFiles(sources, "mod", "example.com/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(results["mod/app/view.go"].Source)
+	for _, want := range []string{
+		`w.Muted("Offline").Style(s.FontSize(12))`,
+		`w.Pair[int, string](1, "a").Key("p").Style(s.Width(s.Fill), s.Height(s.Fill))`,
+		`w.Two(c.Key("two")).Style(s.Width(s.Fill), s.Height(s.Fill))`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	// Empty root with non-empty module falls back cleanly without error.
+	if _, err := ModuleFiles(sources, "", "example.com/app"); err != nil {
+		t.Fatalf("empty root: %v", err)
 	}
 }

@@ -45,7 +45,18 @@ func winresSyso(c *Config, goarch string) ([]byte, error) {
 		rtVersion:  {1: versionInfo(c, langs)},
 		rtManifest: {1: []byte(windowsManifest(c))},
 	}
-	if c.Icon != "" {
+	if icon := c.Windows.Icon; icon != "" {
+		src, err := os.ReadFile(c.path(icon))
+		if err != nil {
+			return nil, fmt.Errorf("windows.icon: %w", err)
+		}
+		group, images, err := icoResources(src)
+		if err != nil {
+			return nil, fmt.Errorf("windows.icon %s: %w", icon, err)
+		}
+		res[rtIcon] = images
+		res[rtGroupIcon] = map[uint16][]byte{1: group}
+	} else if c.Icon != "" {
 		src, err := os.ReadFile(c.path(c.Icon))
 		if err != nil {
 			return nil, err

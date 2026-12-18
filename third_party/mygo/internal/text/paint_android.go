@@ -101,10 +101,7 @@ func (e *paintEngine) pens(f *Font, text []rune, bounds []int, noKern bool) []fl
 	runeAdv := make([]float32, len(text))
 	u := 0
 	for i, r := range text {
-		n := utf16.RuneLen(r)
-		if n < 1 {
-			n = 1
-		}
+		n := max(utf16.RuneLen(r), 1)
 		for k := 0; k < n && u < len(adv); k++ {
 			runeAdv[i] += float32(adv[u])
 			u++

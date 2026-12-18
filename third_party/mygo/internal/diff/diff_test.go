@@ -192,3 +192,129 @@ func TestHistogramRarity(t *testing.T) {
 		t.Errorf("hunks %v, want git's %v", got, want)
 	}
 }
+
+func TestLinesBy(t *testing.T) {
+	trim := strings.TrimSpace
+	a := lines("func a() {\n\tx()\n}\n\nfunc c() {\n\tx()\n}")
+	b := lines("  func a() {\n    x()\n  }\n\n  func b() {\n    x()\n  }\n\n  func c() {\n    x()\n  }")
+	got := LinesBy(a, b, trim)
+	want := []Hunk{{4, 4, 4, 8}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("LinesBy = %v, want %v", got, want)
+	}
+	if gotNil := LinesBy(a, b, nil); !slices.Equal(gotNil, Lines(a, b)) {
+		t.Fatalf("LinesBy(nil) = %v, want %v", gotNil, Lines(a, b))
+	}
+}
+
+func TestDenseMatchesMap(t *testing.T) {
+	// Sparse and negative IDs must still work via the map fallback.
+	if got, want := Ints([]int32{-5, 1 << 25, 3}, []int32{-5, 4, 3}), []Hunk{{1, 2, 1, 2}}; !slices.Equal(got, want) {
+		t.Fatalf("sparse Ints = %v, want %v", got, want)
+	}
+	rng := rand.New(rand.NewPCG(42, 99))
+	for iter := range 200 {
+		vocab := 2 + rng.IntN(40)
+		na, nb := rng.IntN(200), rng.IntN(200)
+		a, b := make([]int32, na), make([]int32, nb)
+		for i := range a {
+			a[i] = int32(rng.IntN(vocab))
+		}
+		for i := range b {
+			b[i] = int32(rng.IntN(vocab))
+		}
+		gotDense := intsWithDense(a, b, vocab)
+		gotMap := intsWithDense(a, b, 0)
+		if !slices.Equal(gotDense, gotMap) {
+			t.Fatalf("iter %d: dense %v != map %v", iter, gotDense, gotMap)
+		}
+	}
+}
+
+func TestLinesTrimMatchesFull(t *testing.T) {
+	// Edge cases where compact slides hunks across the common prefix/suffix boundary.
+	cases := [][2][]string{
+		{nil, nil},
+		{{"a", "b", "c"}, {"a", "b", "c"}},
+		{{"x", "y"}, {"x", "x", "y"}},
+		{{"x", "x", "y"}, {"x", "y"}},
+		{{"a", "b", "b", "c"}, {"a", "b", "c"}},
+		{{"a", "b", "c"}, {"a", "b", "b", "c"}},
+		{{"a", "", "b", "", "c"}, {"a", "", "x", "", "b", "", "c"}},
+	}
+	for i, c := range cases {
+		got := Lines(c[0], c[1])
+		want := LinesBy(c[0], c[1], nil)
+		if !slices.Equal(got, want) {
+			t.Fatalf("case %d: Lines %v != LinesBy(nil) %v", i, got, want)
+		}
+		apply(t, c[0], c[1], got)
+	}
+	rng := rand.New(rand.NewPCG(7, 13))
+	pool := []string{"", "a", "b", "c", "  x", "  y", "}", "{"}
+	for iter := range 200 {
+		na, nb := rng.IntN(120), rng.IntN(120)
+		a, b := make([]string, na), make([]string, nb)
+		for i := range a {
+			a[i] = pool[rng.IntN(len(pool))]
+		}
+		for i := range b {
+			b[i] = pool[rng.IntN(len(pool))]
+		}
+		got := Lines(a, b)
+		want := LinesBy(a, b, nil)
+		if !slices.Equal(got, want) {
+			t.Fatalf("iter %d: Lines %v != LinesBy(nil) %v", iter, got, want)
+		}
+		apply(t, a, b, got)
+	}
+}
+
+func TestInternSliceCapIsolation(t *testing.T) {
+	ia, ib := Intern([]string{"a", "b"}, []string{"c", "d"})
+	wantB := slices.Clone(ib)
+	_ = append(ia, 99)
+	if !slices.Equal(ib, wantB) {
+		t.Fatalf("appending to ia corrupted ib: got %v, want %v", ib, wantB)
+	}
+}
+
+func TestLCSGrowScratch(t *testing.T) {
+	a := []int32{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+	b := []int32{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+	d := differ{a: a, b: b, numIDs: 10}
+	// Grow into (n, 2*n], where an uncapped d.next would skip reallocation and panic on d.cnt[:n].
+	d.lcs(0, 5, 0, 5)
+	la0, la1, lb0, lb1, ok := d.lcs(0, 8, 0, 8)
+	if !ok || la0 != 0 || la1 != 8 || lb0 != 0 || lb1 != 8 {
+		t.Fatalf("lcs after growth = (%d,%d,%d,%d,%v), want (0,8,0,8,true)", la0, la1, lb0, lb1, ok)
+	}
+}
+
+func TestLinesMyersSubregion(t *testing.T) {
+	// Common prefix/suffix around a region where every common line repeats > maxChain times,
+	// forcing Myers fallback on a sub-region.
+	prefix := []string{"p0", "p1", "p2", "p3"}
+	suffix := []string{"s0", "s1", "s2", "s3"}
+	a := append(slices.Clone(prefix), slices.Repeat([]string{"x", "y"}, 70)...)
+	a = append(a, suffix...)
+	b := append(slices.Clone(prefix), slices.Repeat([]string{"y", "x"}, 70)...)
+	b = append(b, suffix...)
+	got := Lines(a, b)
+	want := LinesBy(a, b, nil)
+	if !slices.Equal(got, want) {
+		t.Fatalf("Lines Myers subregion %v != LinesBy(nil) %v", got, want)
+	}
+	apply(t, a, b, got)
+}
+
+func TestWordsEqualFastPath(t *testing.T) {
+	for _, s := range []string{"", "return foo(bar, baz)"} {
+		if ra, rb, same := Words(s, s); ra != nil || rb != nil || same != 1 {
+			t.Fatalf("Words(%q, %q) = (%v, %v, %v), want (nil, nil, 1)", s, s, ra, rb, same)
+		}
+		if ra, rb, same := Chars(s, s); ra != nil || rb != nil || same != 1 {
+			t.Fatalf("Chars(%q, %q) = (%v, %v, %v), want (nil, nil, 1)", s, s, ra, rb, same)
+		}
+	}
+}

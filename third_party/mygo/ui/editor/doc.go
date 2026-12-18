@@ -20,7 +20,8 @@
 // fields as it is made and as its methods are called; after setting
 // fields, call Refresh. A binding reading State.Version, CursorPos or
 // Selections, or a DiffState's Hunks or Stats, follows them, as a
-// status bar does.
+// status bar does; one reading ScrollY, ScrollX, MaxScrollX or
+// VisibleLines follows scrolling and resizes, and only those.
 //
 // DiffView shows the changes between two buffers, as Pierre's diffs:
 // side by side or unified, with the words changed highlighted, unchanged

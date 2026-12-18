@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -105,9 +106,7 @@ func get(ctx context.Context, f File, path string) error {
 	if err != nil {
 		return err
 	}
-	for k, v := range f.Header {
-		req.Header[k] = v
-	}
+	maps.Copy(req.Header, f.Header)
 	client := f.Client
 	if client == nil {
 		client = http.DefaultClient

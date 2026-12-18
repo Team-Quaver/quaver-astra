@@ -41,7 +41,8 @@ whole picture would show only some of its pixels, which shimmer. For a
 list of thumbnails, `ui.DecodeBitmapScaled(data, maxSide)` keeps no more
 than the thumbnails' pixels. Once a bitmap has shown, `ReleasePixels`
 drops its pixels in memory, which the GPU holds, and makes them again
-when something needs them (see [Drawing](drawing.md)).
+when something needs them; `ReleasePixelsWith(restore)` does so for a
+bitmap the app decodes again itself (see [Drawing](drawing.md)).
 
 `Update` shows another picture in a bitmap, for one that changes as video
 does. Of the same size, it reuses the bitmap's texture and repaints every
@@ -164,11 +165,14 @@ across frames. MyGo draws:
   stack as the rest of the window;
 - style sheets and `style` attributes, custom properties (`var(...)`), and
   `@media (prefers-color-scheme: dark)` queries, which follow the window's
-  theme (`Theme.Dark`).
+  theme (`Theme.Dark`);
+- `<image>` with a Base64 or URL-encoded `data:image/svg+xml` source,
+  such as a logo inside a badge. The embedded SVG has its own styles
+  and needs a `viewBox` or positive `width` and `height`.
 
-MyGo leaves out embedded images, patterns, filters, blend modes, text on
-a path, SMIL animation and `@font-face`. `Unsupported` lists what an SVG
-has that MyGo leaves out, empty when it draws all of it:
+`Unsupported` lists external images, raster images, image references
+inside embedded SVGs, patterns, filters, blend modes, text on a path,
+SMIL animation, and `@font-face` when present.
 
 ```go
 svg, err := ui.ParseSVG(data)

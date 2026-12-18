@@ -10,6 +10,11 @@ import (
 // blinks: AppKit's, as ui's text inputs blink.
 const blinkInterval = 530 * time.Millisecond
 
+// blinkFor is how long the caret blinks after a key typed, a move of the
+// caret or the focus coming, as ui's text inputs: then it stays shown, and
+// the window sleeps.
+const blinkFor = 30 * time.Second
+
 // restartBlink shows the caret for a whole blink from now, as after a key
 // typed or a move of the caret, and blinks it on the window's clock while
 // the editor has the focus in a window drawn active: the timer sleeps
@@ -18,6 +23,7 @@ const blinkInterval = 530 * time.Millisecond
 func (ed *editor) restartBlink() {
 	ed.stopBlink()
 	ed.blinkOn = true
+	ed.blinkSince = ed.c.Now()
 	if ed.blinks() {
 		ed.blinkCancel = ed.c.After(blinkInterval, ed.blinkTurn)
 	}
@@ -36,15 +42,19 @@ func (ed *editor) blinkTurn() {
 		ed.blinkOn = true
 		return
 	}
-	// A drag selecting shows the caret where it goes.
-	on := !ed.blinkOn || ed.dragging
+	// A drag selecting shows the caret where it goes; after blinkFor it
+	// stays shown, asking for no frames until a key or a move.
+	done := ed.c.Now().Sub(ed.blinkSince) >= blinkFor
+	on := !ed.blinkOn || ed.dragging || done
 	if on != ed.blinkOn {
 		ed.blinkOn = on
 		if pv := ed.rows[seqAt(ed.text.seq(), ed.caretPara()).id]; pv != nil && pv.el.Valid() {
 			pv.el.Repaint()
 		}
 	}
-	ed.blinkCancel = ed.c.After(blinkInterval, ed.blinkTurn)
+	if !done {
+		ed.blinkCancel = ed.c.After(blinkInterval, ed.blinkTurn)
+	}
 }
 
 // stopBlink stops the caret's timer.

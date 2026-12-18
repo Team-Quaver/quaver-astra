@@ -68,6 +68,10 @@ func (e *engine) ink(id nodeID) (Rect, bool) {
 			fm, fb := layerReach(xe.fx)
 			reach, blur = max(reach, fm), max(blur, fb)
 		}
+		if runsBlur != nil && n.kind == kindText {
+			// Its blurred runs' (richtext_blur.go).
+			blur = max(blur, runsBlur(e, id))
+		}
 		m := reach + 3*blur + 4 // and the theme's focus ring
 		if e.focused == id {
 			m = max(m, e.ringOutset(id)+1)

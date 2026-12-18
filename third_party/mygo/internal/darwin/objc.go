@@ -45,6 +45,7 @@ var (
 	msgSize            func(obj id, sel objc.SEL) NSSize
 	msgSetSize         func(obj id, sel objc.SEL, s NSSize)
 	msgSuperSetSize    func(sup uintptr, sel objc.SEL, s NSSize)
+	msgSuperFloat      func(sup uintptr, sel objc.SEL) float64
 	msgSuperPoint      func(sup uintptr, sel objc.SEL, p NSPoint) id
 	msgPoint           func(obj id, sel objc.SEL) NSPoint
 	msgSetPoint        func(obj id, sel objc.SEL, p NSPoint)
@@ -334,8 +335,11 @@ func sendSuperPoint(self id, className string, s objc.SEL, p NSPoint) id {
 	return msgSuperPoint(superOf(self, className, &pin), s, p)
 }
 
+// respondsTo reports whether obj answers selector. It answers false for
+// "", which is what a private selector of spi.go is in a build for the Mac
+// App Store (spi_appstore.go).
 func respondsTo(obj id, selector string) bool {
-	return obj != 0 && sendBool(obj, "respondsToSelector:", uintptr(sel(selector)))
+	return obj != 0 && selector != "" && sendBool(obj, "respondsToSelector:", uintptr(sel(selector)))
 }
 
 func boolArg(b bool) uintptr {

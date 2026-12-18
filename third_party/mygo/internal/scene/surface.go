@@ -103,10 +103,25 @@ func clamp01(v float32) float32 { return min(max(v, 0), 1) }
 // 4×W×H bytes, into dst when it has room, as the shaders sample them:
 // each pixel's chroma bilinear between the chroma samples around it
 // (centered between luma's, as MPEG-1 and JPEG place them). It returns
-// nil without planes.
+// nil without planes, or with planes too short for their size and
+// stride: draw nothing, as sampleNV12 does for short ones.
 func (s *Surface) RGBA(dst []byte, w, h int) []byte {
 	if s.Planes[0].Pix == nil || w <= 0 || h <= 0 {
 		return nil
+	}
+	switch s.Format {
+	case SurfaceBGRA:
+		p := s.Planes[0]
+		if p.Stride < 4*w || len(p.Pix) < (h-1)*p.Stride+4*w {
+			return nil
+		}
+	case SurfaceNV12:
+		lp, cp := s.Planes[0], s.Planes[1]
+		cw, ch := (w+1)/2, (h+1)/2
+		if lp.Stride < w || cp.Stride < 2*cw ||
+			len(lp.Pix) < (h-1)*lp.Stride+w || len(cp.Pix) < (ch-1)*cp.Stride+2*cw {
+			return nil
+		}
 	}
 	n := 4 * w * h
 	if cap(dst) < n {

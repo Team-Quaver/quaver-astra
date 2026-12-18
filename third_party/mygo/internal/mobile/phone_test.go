@@ -633,9 +633,9 @@ func TestPenIsAPen(t *testing.T) {
 	w, wh := surfaceWindow(t, b, h)
 	onMain(b, func() {
 		for _, e := range []wire.TouchEvent{
-			{Phase: "down", Kind: "pen", X: 10, Y: 20, Pressure: 0.25, Buttons: 1},
-			{Phase: "move", Kind: "pen", X: 12, Y: 22, Pressure: 0.75, Buttons: 1},
-			{Phase: "up", Kind: "pen", X: 12, Y: 22, Pressure: 0, Buttons: 1},
+			{Phase: "down", Kind: "pen", X: 10, Y: 20, Pressure: 0.25, Buttons: 1, Time: 10.25, TiltX: -20, TiltY: 15, Twist: 90},
+			{Phase: "move", Kind: "pen", X: 12, Y: 22, Pressure: 0.75, Buttons: 1, Time: 10.5, TiltX: -30, TiltY: 20, Twist: 180},
+			{Phase: "up", Kind: "pen", X: 12, Y: 22, Pressure: 0, Buttons: 1, Time: 10.75, TiltX: -40, TiltY: 25, Twist: 270},
 			{Phase: "move", Kind: "mouse", X: 30, Y: 40, Pressure: 0.5},
 		} {
 			e.ID, e.Pointer = w.id, 1
@@ -655,18 +655,24 @@ func TestPenIsAPen(t *testing.T) {
 		kind     platform.SurfaceEventKind
 		pointer  platform.PointerKind
 		pressure float64
+		time     float64
+		tiltX    int
+		tiltY    int
+		twist    int
 	}{
-		{platform.PointerDown, platform.PointerPen, 0.25},
-		{platform.PointerMove, platform.PointerPen, 0.75},
-		{platform.PointerUp, platform.PointerPen, 0},
-		{platform.PointerMove, platform.PointerMouse, 0},
+		{platform.PointerDown, platform.PointerPen, 0.25, 10250, -20, 15, 90},
+		{platform.PointerMove, platform.PointerPen, 0.75, 10500, -30, 20, 180},
+		{platform.PointerUp, platform.PointerPen, 0, 10750, -40, 25, 270},
+		{platform.PointerMove, platform.PointerMouse, 0, 0, 0, 0, 0},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("%d pointer events, want %d: %+v", len(got), len(want), got)
 	}
 	for i, e := range got {
-		if w := want[i]; e.Kind != w.kind || e.Pointer != w.pointer || e.Pressure != w.pressure {
-			t.Errorf("event %d: %v %v %v, want %v %v %v", i, e.Kind, e.Pointer, e.Pressure, w.kind, w.pointer, w.pressure)
+		if w := want[i]; e.Kind != w.kind || e.Pointer != w.pointer || e.Pressure != w.pressure || e.Time != w.time ||
+			e.TiltX != w.tiltX || e.TiltY != w.tiltY || e.Twist != w.twist {
+			t.Errorf("event %d: %+v, want kind %v pointer %v pressure %v time %v tilt %v/%v twist %v", i, e,
+				w.kind, w.pointer, w.pressure, w.time, w.tiltX, w.tiltY, w.twist)
 		}
 	}
 }

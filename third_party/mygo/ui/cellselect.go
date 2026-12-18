@@ -205,7 +205,7 @@ func (tb *TableElement[T, K]) styleRow(r *vrow[T, K], s *tableStrip) {
 	case r.i%2 == 1:
 		bg = tb.look.Stripe
 	}
-	look := tb.Rows.styles[0]
+	look := tb.Rows.v.chosen[0]
 	if bg.IsSet() {
 		look = e.styles.with(look, style.Background(bg))
 	}

@@ -84,9 +84,7 @@ func TestRingBufferConcurrentSPSC(t *testing.T) {
 	const total = 200_000
 	rb := NewRingBuffer(4096)
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		chunk := make([]float32, 256)
 		sent := 0
 		for sent < total {
@@ -100,7 +98,7 @@ func TestRingBufferConcurrentSPSC(t *testing.T) {
 				runtime.Gosched()
 			}
 		}
-	}()
+	})
 
 	got := 0
 	buf := make([]float32, 313)
@@ -414,6 +412,42 @@ func TestRecorderVADSpeechOnsetAdaptiveFloorAndTimeout(t *testing.T) {
 	}
 	if vad.NoiseFloorDB() < -35 {
 		t.Fatalf("NoiseFloorDB = %.1f, expected adaptation near -30 dB", vad.NoiseFloorDB())
+	}
+}
+
+// A recording that ends in the middle of speech detects none anymore,
+// however it ends.
+func TestRecorderNotSpeakingOnceEnded(t *testing.T) {
+	for name, end := range map[string]func(*Recorder) error{
+		"Stop":  (*Recorder).Stop,
+		"Close": (*Recorder).Close,
+	} {
+		t.Run(name, func(t *testing.T) {
+			speech := make(chan struct{})
+			rec, err := Open(Options{
+				Format:        PresetSpeech,
+				Backend:       NewToneBackend(440, 0.5, PresetSpeech, 0, false),
+				VAD:           &VADOptions{},
+				OnSpeechStart: func(time.Duration) { close(speech) },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rec.Close()
+			if err := rec.Start(); err != nil {
+				t.Fatal(err)
+			}
+			wait.For(t, "speech", speech)
+			if !rec.Speaking() {
+				t.Fatal("not speaking once speech started")
+			}
+			if err := end(rec); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Speaking() {
+				t.Fatal("still speaking once the recording ended")
+			}
+		})
 	}
 }
 

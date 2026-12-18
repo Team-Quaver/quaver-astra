@@ -70,6 +70,76 @@ func TestListReorder(t *testing.T) {
 	}
 }
 
+func TestListReorderDragMissed(t *testing.T) {
+	for _, at := range []Point{{50, -20}, {50, 400}, {50, 450}, {-20, 60}, {320, 60}, {50, 300}, {50, 5}} {
+		for _, handler := range []bool{true, false} {
+			t.Run(fmt.Sprint(at, handler), func(t *testing.T) {
+				items := NewSignalFunc([]string{"a", "b", "c"}, nil)
+				var moved []int
+				var missed []Point
+				tt := NewTester(func() {
+					List(items, func(s string) string { return s }, func(s string, r ListRow) {
+						if handler {
+							r.Element().OnDragMissed(func(p Point) { missed = append(missed, p) })
+						}
+						Text(s)
+					}).RowHeight(30).Style(style.Width(200), style.Height(180)).Reorder(func(rows []int, to int) { moved = append(moved, to) })
+				}, 300, 400)
+				tt.Press(textBox(tt, "b").Center(), 0)
+				tt.MoveTo(Point{50, 55})
+				tt.MoveTo(at)
+				tt.Release(at)
+				t.Logf("to=%v missed=%v", moved, missed)
+				if handler && (at.X < 0 || at.X >= 300 || at.Y < 0 || at.Y >= 400) && (len(moved) != 0 || len(missed) != 1 || missed[0] != at) {
+					t.Error("expected one outside miss")
+				}
+				if at.X == 50 && (!handler || (at.Y >= 0 && at.Y < 400)) {
+					want := 3
+					if at.Y < 15 {
+						want = 0
+					}
+					if len(moved) != 1 || moved[0] != want || len(missed) != 0 {
+						t.Error("expected edge reorder")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestListReorderDragMissedAfterScroll(t *testing.T) {
+	for _, side := range []bool{true, false} {
+		var moved []int
+		var missed []int
+		var list *ListElement[int, int]
+		tt := NewTester(func() {
+			list = List(ints(100), self, func(i int, r ListRow) {
+				r.Element().OnDragMissed(func(p Point) { missed = append(missed, i) })
+				Text(fmt.Sprint("row ", i))
+			}).RowHeight(30).Style(style.Width(200), style.Height(180)).Reorder(func(rows []int, to int) { moved = append(moved, to) })
+		}, 300, 400)
+		tt.Press(textBox(tt, "row 1").Center(), 0)
+		tt.MoveTo(Point{50, 179})
+		for range 90 {
+			tt.Frame()
+		}
+		first, last := list.Visible()
+		if first <= 1 {
+			t.Fatal("source row did not scroll away")
+		}
+		at := Point{50, 450}
+		if side {
+			at = Point{-20, 90}
+		}
+		tt.MoveTo(at)
+		tt.Release(at)
+		t.Logf("at=%v visible=%d..%d moved=%v missed=%v", at, first, last, moved, missed)
+		if len(missed) != 1 || missed[0] != 1 || len(moved) != 0 {
+			t.Error("lost tear off")
+		}
+	}
+}
+
 func TestListReorderChosenRows(t *testing.T) {
 	tt, items, moves, set := reorderTester(t, true, false)
 	tt.Click("c")

@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 )
@@ -150,12 +151,7 @@ type field struct {
 type tagOptions []string
 
 func (o tagOptions) has(opt string) bool {
-	for _, x := range o {
-		if x == opt {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(o, opt)
 }
 
 func parseTag(tag string) (string, tagOptions) {

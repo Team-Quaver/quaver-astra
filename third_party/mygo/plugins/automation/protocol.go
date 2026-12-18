@@ -355,8 +355,16 @@ func act(d driver, p actParams) (any, error) {
 	}
 	id := uint64(p.ID)
 	if hasKey {
-		var want bytes.Buffer
-		if err := json.Compact(&want, p.Key); err != nil {
+		// Decoded and written anew, for keys to compare equal however the
+		// client escapes their characters, as & or \u0026.
+		var v any
+		dec := json.NewDecoder(bytes.NewReader(p.Key))
+		dec.UseNumber()
+		if err := dec.Decode(&v); err != nil {
+			return nil, errorf(codeInvalid, "key: %v", err)
+		}
+		want, err := json.Marshal(v)
+		if err != nil {
 			return nil, errorf(codeInvalid, "key: %v", err)
 		}
 		_, t, keys, err := d.tree(p.Window)
@@ -369,16 +377,16 @@ func act(d driver, p actParams) (any, error) {
 			if !ok {
 				continue
 			}
-			if b, err := json.Marshal(keyJSON(k)); err == nil && bytes.Equal(b, want.Bytes()) {
+			if b, err := json.Marshal(keyJSON(k)); err == nil && bytes.Equal(b, want) {
 				id = node.ID
 				n++
 			}
 		}
 		switch {
 		case n == 0:
-			return nil, errorf(codeNoElement, "no element has the key %s", want.Bytes())
+			return nil, errorf(codeNoElement, "no element has the key %s", p.Key)
 		case n > 1:
-			return nil, errorf(codeInvalid, "%d elements have the key %s: act on one by its id", n, want.Bytes())
+			return nil, errorf(codeInvalid, "%d elements have the key %s: act on one by its id", n, p.Key)
 		}
 	}
 	ev := platform.SurfaceEvent{Kind: platform.AccessAction, ID: id, Action: kind, Text: p.Text, From: p.From, To: p.To}

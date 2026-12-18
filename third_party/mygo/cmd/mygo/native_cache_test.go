@@ -156,7 +156,7 @@ func TestCargoPathDeps(t *testing.T) {
 	writeTestFile(t, filepath.Join(src, "src", "lib.rs"), "")
 	writeTestFile(t, filepath.Join(root, "b", "Cargo.toml"), "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
 	writeTestFile(t, filepath.Join(root, "b", "src", "lib.rs"), "")
-	deps, err := cargoPathDeps(src)
+	deps, err := cargoPathDeps(src, "")
 	if err != nil {
 		t.Fatal(err)
 	}

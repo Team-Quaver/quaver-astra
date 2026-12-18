@@ -459,7 +459,7 @@ func parsePeriodRules(text string) *dayPeriodRules {
 			r.byHour[h] = 1
 		}
 	}
-	for _, rule := range strings.Fields(text) {
+	for rule := range strings.FieldsSeq(text) {
 		if p, at, ok := strings.Cut(rule, "@"); ok {
 			if pi, _ := strconv.Atoi(p); pi == 3 && at == "720" {
 				r.noon = true

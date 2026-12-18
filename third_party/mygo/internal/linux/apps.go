@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/ebitengine/purego"
 
@@ -102,6 +104,19 @@ func (shell) OpenApplication(path string) error {
 		return gErr(gerr)
 	}
 	return nil
+}
+
+// LaunchExecutable starts a program in its own session. A desktop entry
+// may activate an existing app over D-Bus and has its own Exec syntax.
+func LaunchExecutable(path string, options platform.LaunchOptions) error {
+	if strings.EqualFold(filepath.Ext(filepath.Clean(path)), ".desktop") {
+		return platform.Unsupported("mygo: a desktop entry cannot take launch options, use the executable path")
+	}
+	return options.Start(path, &syscall.SysProcAttr{Setsid: true}, func(pid int) {
+		if theBackend != nil {
+			moveToScope(pid, filepath.Base(path))
+		}
+	})
 }
 
 // DefaultApp returns the application that opens url: the default handler

@@ -374,3 +374,116 @@ func TestSignals(t *testing.T) {
 		t.Errorf("read back %s as tab %v, rows %v, in %+v, none %v, count %v", data, dst.tab.Peek(), dst.rows.Peek(), dst.in.Peek(), dst.none, dst.count)
 	}
 }
+
+type mutualUnkeepableA struct {
+	b  *mutualUnkeepableB
+	fn func() int
+}
+
+type mutualUnkeepableB struct {
+	a *mutualUnkeepableA
+}
+
+func TestRecursiveUnkeepableCollectionStaysWhole(t *testing.T) {
+	t.Run("self-recursive", func(t *testing.T) {
+		type node struct {
+			next *node
+			fn   func() int
+		}
+		type state struct {
+			head *node
+			rows []node
+			ptrs []*node
+		}
+		fn := func() int { return 7 }
+		src := &state{
+			rows: []node{{fn: fn}},
+			ptrs: []*node{{fn: fn}},
+		}
+		data, err := Encode(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := &state{
+			head: &node{fn: fn},
+			rows: []node{{fn: fn}},
+			ptrs: []*node{{fn: fn}},
+		}
+		if err := Decode(data, dst); err != nil {
+			t.Fatal(err)
+		}
+		if len(dst.ptrs) != 1 || dst.ptrs[0] == nil || dst.ptrs[0].fn == nil || dst.ptrs[0].fn() != 7 {
+			t.Fatalf("ptrs corrupted by recursive unkeepable memo: %+v", dst.ptrs)
+		}
+	})
+
+	t.Run("mutually-recursive", func(t *testing.T) {
+		// Mutual recursion: mutualUnkeepableA -> *mutualUnkeepableB -> *mutualUnkeepableA
+		// with an unkeepable func in mutualUnkeepableA. Evaluating head/as first must not
+		// poison the keepable cache for mutualUnkeepableB.
+		type mutualState struct {
+			head *mutualUnkeepableA
+			as   []mutualUnkeepableA
+			bs   []mutualUnkeepableB
+		}
+		fn := func() int { return 7 }
+		mSrc := &mutualState{
+			as: []mutualUnkeepableA{{fn: fn}},
+			bs: []mutualUnkeepableB{{a: &mutualUnkeepableA{fn: fn}}},
+		}
+		mData, err := Encode(mSrc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(mData) != `{"head":null}` {
+			t.Fatalf("mutually recursive unkeepable slice encoded: %s", mData)
+		}
+		mDst := &mutualState{
+			head: &mutualUnkeepableA{fn: fn},
+			as:   []mutualUnkeepableA{{fn: fn}},
+			bs:   []mutualUnkeepableB{{a: &mutualUnkeepableA{fn: fn}}, {a: &mutualUnkeepableA{fn: fn}}},
+		}
+		if err := Decode(mData, mDst); err != nil {
+			t.Fatal(err)
+		}
+		if len(mDst.bs) != 2 || mDst.bs[0].a == nil || mDst.bs[0].a.fn == nil || mDst.bs[0].a.fn() != 7 {
+			t.Fatalf("mutually recursive unkeepable slice overwritten: %+v", mDst.bs)
+		}
+		// Also verify Decode refuses an externally-encoded bs when head poisoned mutualUnkeepableB.
+		if err := Decode([]byte(`{"head":null,"bs":[{"a":{}}]}`), mDst); err != nil {
+			t.Fatal(err)
+		}
+		if len(mDst.bs) != 2 || mDst.bs[0].a == nil || mDst.bs[0].a.fn == nil || mDst.bs[0].a.fn() != 7 {
+			t.Fatalf("mutually recursive unkeepable slice overwritten on decode: %+v", mDst.bs)
+		}
+	})
+
+	t.Run("keepable-recursive", func(t *testing.T) {
+		type node struct {
+			next *node
+			n    int
+		}
+		type state struct {
+			rows []node
+			ptrs []*node
+		}
+		src := &state{
+			rows: []node{{n: 1, next: &node{n: 2}}},
+			ptrs: []*node{{n: 3}},
+		}
+		data, err := Encode(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dst state
+		if err := Decode(data, &dst); err != nil {
+			t.Fatal(err)
+		}
+		if len(dst.rows) != 1 || dst.rows[0].n != 1 || dst.rows[0].next == nil || dst.rows[0].next.n != 2 {
+			t.Fatalf("keepable recursive rows not restored: %+v", dst.rows)
+		}
+		if len(dst.ptrs) != 1 || dst.ptrs[0] == nil || dst.ptrs[0].n != 3 {
+			t.Fatalf("keepable recursive ptrs not restored: %+v", dst.ptrs)
+		}
+	})
+}

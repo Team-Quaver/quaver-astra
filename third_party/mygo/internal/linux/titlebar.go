@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -112,6 +112,13 @@ func (w *window) newControlsBar(side int) (bar, controls ptr) {
 	controls = gtkWindowControlsNew(int32(side)) // GTK_PACK_START, GTK_PACK_END
 	gtkHeaderBarSetTitleWidget(bar, controls)
 	gtkWidgetAddCSSClass(bar, cs("mygo-window-controls"))
+	// The class of the window's title bar, which gtk_window_set_titlebar
+	// gives GTK's own: themes style their buttons under it. Breeze's
+	// pictures of hovered and pressed buttons outrank its rule that clears
+	// the backgrounds of hovered buttons in header bars only there, and
+	// without it the button under the pointer showed nothing (#3713).
+	// MyGo's sheet, at the application's priority, still clears the bar.
+	gtkWidgetAddCSSClass(bar, cs("titlebar"))
 	if h := w.opts.TitleBarHeight; h > 0 {
 		gtkWidgetAddCSSClass(bar, cs("mygo-sized"))
 		gtkWidgetSetSizeRequest(bar, -1, int32(h))

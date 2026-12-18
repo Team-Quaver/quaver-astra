@@ -125,6 +125,8 @@ func (m *Memo[T]) compute() bool {
 // or that ran through after one did: off the path of a memo that never
 // waits.
 func (m *Memo[T]) computed(v T, st status, first bool) bool {
+	again := m.n.status&threw != 0
+	m.n.status &^= threw
 	if st != 0 {
 		// It read a value not ready, or failed: that is its value now,
 		// which its readers take, and a failure of its own is over.
@@ -133,9 +135,9 @@ func (m *Memo[T]) computed(v T, st status, first bool) bool {
 		if m.n.status&failed != 0 {
 			settled(&m.n)
 		}
-		return setStatus(&m.n, st, err)
+		return setStatus(&m.n, st, err) || again
 	}
-	had := m.n.status&(notReady|errored) != 0
+	had := again || m.n.status&(notReady|errored) != 0
 	if had {
 		setStatus(&m.n, 0, nil)
 	}
@@ -184,6 +186,7 @@ func stopped(n *node, s saved, r any) status {
 	case *AsyncError:
 		st, rt.caught = errored, p
 	default:
+		n.status |= threw
 		panic(r)
 	}
 	if n.flags&queued == 0 {
@@ -283,7 +286,7 @@ func (m *Memo[T]) Set(v T) {
 	// Made at least once, so that it follows its sources; a computation
 	// that panics follows what it read up to there, and v stands.
 	refreshQuiet(&m.n)
-	had := m.n.status&(notReady|errored) != 0
+	had := m.n.status&(notReady|errored|threw) != 0
 	if !had && m.equal != nil && m.equal(m.value, v) {
 		return
 	}
@@ -292,6 +295,7 @@ func (m *Memo[T]) Set(v T) {
 		return
 	}
 	if had {
+		m.n.status &^= threw
 		setStatus(&m.n, 0, nil)
 	}
 	m.n.flags &^= dirty
@@ -300,6 +304,9 @@ func (m *Memo[T]) Set(v T) {
 	m.n.checked = rt.epoch
 	for l := m.n.subs; l != nil; l = l.nextSub {
 		mark(l.obs)
+	}
+	if m.n.status&failed != 0 {
+		settled(&m.n)
 	}
 	if rt.batch == 0 && rt.computing == 0 && !rt.flushing {
 		flush()

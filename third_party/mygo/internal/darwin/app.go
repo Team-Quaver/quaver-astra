@@ -165,9 +165,11 @@ func (b *Backend) Init(h platform.AppHandler, opts platform.AppOptions) error {
 	center := send(class("NSNotificationCenter"), "defaultCenter")
 	send(center, "addObserver:selector:name:object:", uintptr(b.delegate), uintptr(sel("screensChanged:")),
 		uintptr(nsString("NSApplicationDidChangeScreenParametersNotification")), 0)
-	// The accent color, and the display settings of accessibility.
+	// The accent color, scroll bar visibility and the display settings of accessibility.
 	send(center, "addObserver:selector:name:object:", uintptr(b.delegate), uintptr(sel("preferencesChanged:")),
 		uintptr(nsString("NSSystemColorsDidChangeNotification")), 0)
+	send(center, "addObserver:selector:name:object:", uintptr(b.delegate), uintptr(sel("preferencesChanged:")),
+		uintptr(nsString("NSPreferredScrollerStyleDidChangeNotification")), 0)
 	send(send(workspace(), "notificationCenter"), "addObserver:selector:name:object:", uintptr(b.delegate), uintptr(sel("preferencesChanged:")),
 		uintptr(nsString("NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification")), 0)
 	// The languages and regional formats of the user: Foundation tells of
@@ -291,7 +293,55 @@ const (
 	kAEQuitApplication = 0x71756974 // 'quit'
 	keyErrorNumber     = 0x6572726E // 'errn'
 	userCanceledErr    = -128
+	keyAEQuitReason    = 0x7768793f // 'why?'
 )
+
+// endsSession reports whether loginwindow sent the quit Apple Event
+// for a logout, restart or shutdown. loginwindow puts the reason in the
+// event's 'why?' attribute (AERegistry.h calls it a parameter: read
+// both); a quit from the Dock, the user or AppleScript has none, and
+// Quit All (kAEQuitAll) stays cancelable.
+func endsSession(event id) bool {
+	why := send(event, "attributeDescriptorForKeyword:", keyAEQuitReason)
+	if why == 0 {
+		why = send(event, "paramDescriptorForKeyword:", keyAEQuitReason)
+	}
+	if why == 0 {
+		return false
+	}
+	switch uint32(send(why, "enumCodeValue")) {
+	case 'l'<<24 | 'o'<<16 | 'g'<<8 | 'o', // kAELogOut
+		'r'<<24 | 'l'<<16 | 'g'<<8 | 'o', // kAEReallyLogOut
+		'r'<<24 | 'r'<<16 | 's'<<8 | 't', // kAEShowRestartDialog
+		'r'<<24 | 'e'<<16 | 's'<<8 | 't', // kAERestart
+		'r'<<24 | 's'<<16 | 'd'<<8 | 'n', // kAEShowShutdownDialog
+		's'<<24 | 'h'<<16 | 'u'<<8 | 't': // kAEShutDown
+		return true
+	}
+	return false
+}
+
+// handleQuitEvent answers the quit Apple Event (Dock > Quit, AppleScript,
+// loginwindow). When the session ends it runs the session-end sequence,
+// which cannot be canceled; otherwise the app's listeners may cancel the
+// quit, answered with userCanceledErr.
+func (b *Backend) handleQuitEvent(event, reply id) {
+	if endsSession(event) {
+		// Replying with userCanceledErr would cancel the logout.
+		b.h.Terminating()
+		b.Quit()
+		return
+	}
+	if b.h.QuitRequested() {
+		b.Quit()
+		return
+	}
+	if reply != 0 {
+		canceled := int32(userCanceledErr)
+		code := send(class("NSAppleEventDescriptor"), "descriptorWithInt32:", uintptr(uint32(canceled)))
+		send(reply, "setParamDescriptor:forKeyword:", uintptr(code), keyErrorNumber)
+	}
+}
 
 func registerAppDelegate() {
 	classDef("MyGoAppDelegate", "NSObject", []string{"NSApplicationDelegate"}, []objc.MethodDef{
@@ -344,16 +394,7 @@ func registerAppDelegate() {
 			}
 		}),
 		method("mygoHandleQuitEvent:withReplyEvent:", func(self id, _ objc.SEL, event, reply id) {
-			b := theBackend
-			if b.h.QuitRequested() {
-				b.Quit()
-				return
-			}
-			if reply != 0 {
-				canceled := int32(userCanceledErr)
-				code := send(class("NSAppleEventDescriptor"), "descriptorWithInt32:", uintptr(uint32(canceled)))
-				send(reply, "setParamDescriptor:forKeyword:", uintptr(code), keyErrorNumber)
-			}
+			theBackend.handleQuitEvent(event, reply)
 		}),
 		method("applicationWillTerminate:", func(self id, _ objc.SEL, n id) {
 			theBackend.h.Terminating()

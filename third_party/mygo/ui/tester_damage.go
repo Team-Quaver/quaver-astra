@@ -60,7 +60,7 @@ func (c *damageCheck) present(s *scene.Scene) {
 	}
 	for y := range want.H {
 		a, b := got.Pix[y*got.Stride:][:4*want.W], want.Pix[y*want.Stride:][:4*want.W]
-		for x := 0; x < len(a); x++ {
+		for x := range a {
 			if a[x] != b[x] {
 				panic(fmt.Sprintf("MYGO_CHECK_DAMAGE: frame %d (%d ops, %d kept runs) drawn in part differs from it drawn whole at (%d, %d): %v, want %v",
 					c.frames, len(s.Ops), len(s.Kept), x/4, y, a[x&^3:x&^3+4], b[x&^3:x&^3+4]))

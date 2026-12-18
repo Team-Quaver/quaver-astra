@@ -55,6 +55,8 @@ ui.Row().PopoverMenu(menu).Children(func() {
 
 要在窗口中绘制该窗口的每个 `Menu` 和 `ContextMenu`，而不逐个修改调用处，调用 `c.SetMenuPresentation(ui.PopoverMenus)`（见[窗口的每个菜单](context-menu.md#窗口的每个菜单)）。
 
+`c.PopoverMenuOpen()` 报告窗口中是否显示着绘制的菜单，无论它属于哪个元素：在指针下的行上显示控件的应用，可以让这些控件一直显示到从该行打开的菜单关闭。读取它的绑定、memo 或 effect 在它改变时重新运行。系统显示的菜单不计算在内。只需知道某一个按钮的菜单时，给它 `Open`（见[下文](#位置打开和样式)）。
+
 绘制的菜单在按钮下方打开（窗口空间不足时在上方），再次单击按钮时关闭，键盘导航与 `PopoverMenu` 相同：Up、Down、Home、End、Page Up、Page Down 和键入字符在菜单项之间移动；Right 和 Left 打开和关闭子菜单；Enter 和 Space 选择；Escape、Tab 和在外部按下会关闭菜单，并把焦点还给按钮。
 
 按下按钮、移到某个菜单项再松开，可以一个手势选择该项，与系统的菜单按钮一样。

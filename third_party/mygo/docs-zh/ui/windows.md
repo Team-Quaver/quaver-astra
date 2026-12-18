@@ -158,6 +158,15 @@ size := c.Size()
 ui.Show(func() bool { return size.Get().Width >= 700 }, sidebar)
 ```
 
+`c.Scale()` 返回一个 `ui.Reader[float32]`，表示窗口的每个 DIP 对应多少设备像素。窗口移到缩放比例不同的显示器时，它会更新。`c.SetZoom` 不改变这个值。为 24 DIP 的图标选择位图时，在绑定里乘上内容缩放比例，就能同时跟随这两种变化。
+
+```go
+scale := c.Scale()
+ui.Image(func() ui.ImageSource {
+	return iconForPixels(24 * scale.Get() * c.Zoom())
+}).Style(style.Width(24), style.Height(24))
+```
+
 ## 关闭
 
 处理器可以直接关闭自己的窗口。由于应用会在最后一个窗口关闭时[退出](../app.md)，要先打开替代的窗口：

@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/plugins/updater/internal/frontend"
 	"github.com/egoist/mygo/plugins/updater/internal/markdown"
+	"github.com/egoist/mygo/ui"
 )
 
 // harness runs the updater without windows: its open function records the sessions
@@ -425,6 +427,147 @@ func TestAutomaticDownloads(t *testing.T) {
 	}
 }
 
+// A background install failure retries after the failure backoff (at most an
+// hour) instead of waiting a full interval, even though the check itself
+// updated LastCheck.
+func TestAutomaticDownloadFailureRetries(t *testing.T) {
+	base := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	cur := base
+	t.Cleanup(func(n func() time.Time) func() { return func() { now = n } }(now))
+	t.Cleanup(func(a func(time.Duration, func()) *time.Timer) func() { return func() { afterFunc = a } }(afterFunc))
+	now = func() time.Time { return cur }
+
+	var scheduled []time.Duration
+	afterFunc = func(d time.Duration, _ func()) *time.Timer {
+		scheduled = append(scheduled, d)
+		tm := time.NewTimer(time.Hour)
+		tm.Stop()
+		return tm
+	}
+
+	h := newHarness(t, Options{})
+	h.u.running = true
+	h.u.update(func(s *state) { s.AutomaticDownloads = true })
+	h.result = func(context.Context) (*release, error) {
+		return newRelease("2.0.0", func(context.Context, func(int64, int64)) error {
+			return errors.New("network timeout")
+		}), nil
+	}
+	waitDone(t, h.begin(false))
+	h.noWindow()
+	if len(scheduled) != 1 || scheduled[0] != time.Hour {
+		t.Fatalf("scheduled after background install failure = %v, want [1h]", scheduled)
+	}
+	if got := h.saved().LastCheck; !got.Equal(base) {
+		t.Errorf("last check = %v, want %v", got, base)
+	}
+	if h.u.available != "2.0.0" {
+		t.Errorf("available = %q, want 2.0.0", h.u.available)
+	}
+
+	// If the retry check an hour later fails offline, it still retries in an
+	// hour rather than falling back to the 24h interval from LastCheck.
+	cur = base.Add(time.Hour)
+	h.result = func(context.Context) (*release, error) { return nil, errors.New("offline") }
+	waitDone(t, h.begin(false))
+	h.noWindow()
+	if len(scheduled) != 2 || scheduled[1] != time.Hour {
+		t.Fatalf("scheduled after failed retry check = %v, want [1h 1h]", scheduled)
+	}
+
+	// Turning automatic downloads off clears the pending install retry and
+	// reschedules for the remaining normal interval (23h).
+	h.u.setAutomaticDownloads(false)
+	if len(scheduled) != 3 || scheduled[2] != 23*time.Hour {
+		t.Fatalf("scheduled after disabling automatic downloads = %v, want [1h 1h 23h]", scheduled)
+	}
+}
+
+func TestCloseWindowKeepsAutomaticDownloads(t *testing.T) {
+	base := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	cur := base
+	t.Cleanup(func(n func() time.Time) func() { return func() { now = n } }(now))
+	now = func() time.Time { return cur }
+
+	h := newHarness(t, Options{})
+	active.Store(h.u)
+	t.Cleanup(func() { active.Store(nil) })
+	changes := make(chan struct{}, 10)
+	off := OnChange(func() { changes <- struct{}{} })
+	defer off()
+
+	h.result = func(context.Context) (*release, error) { return newRelease("2.0.0", nil), nil }
+	done := h.begin(true)
+	s := h.shown()
+	waitView(t, s, "A new version of")
+	wait.For(t, "initial check change", changes)
+
+	w := newWindow(s)
+	w.fitter = func(int, int) {}
+	tt := ui.NewTester(w.view, frontend.ReleaseWidth, frontend.ReleaseHeight)
+	tt.Frame()
+	if err := tt.Click(s.Texts().AutomaticDownloads); err != nil {
+		t.Fatal(err)
+	}
+	wait.For(t, "checkbox OnChange", changes)
+	// Closing the window via its titlebar close button runs win.OnClosed(s.cancel).
+	s.cancel()
+	waitDone(t, done)
+
+	if !h.saved().AutomaticDownloads {
+		t.Fatal("AutomaticDownloads was discarded on window close")
+	}
+
+	// Opening again shows the checkbox checked; unchecking and closing saves false.
+	cur = base.Add(time.Minute)
+	done = h.begin(true)
+	s = h.shown()
+	v := waitView(t, s, "A new version of")
+	wait.For(t, "second check change", changes)
+	if !v.Checked {
+		t.Fatal("checkbox did not start checked on reopening")
+	}
+	w = newWindow(s)
+	w.fitter = func(int, int) {}
+	tt = ui.NewTester(w.view, frontend.ReleaseWidth, frontend.ReleaseHeight)
+	tt.Frame()
+	if err := tt.Click(s.Texts().AutomaticDownloads); err != nil {
+		t.Fatal(err)
+	}
+	wait.For(t, "uncheck OnChange", changes)
+	s.cancel()
+	waitDone(t, done)
+
+	if h.saved().AutomaticDownloads {
+		t.Fatal("unchecking AutomaticDownloads was discarded on window close")
+	}
+}
+
+func TestCheckboxPreservedAcrossRecheck(t *testing.T) {
+	h := newHarness(t, Options{})
+	h.result = func(context.Context) (*release, error) { return newRelease("2.0.0", nil), nil }
+	done := h.begin(false)
+	s := h.shown()
+	waitView(t, s, "A new version of")
+	s.SetAutomaticDownloads(true)
+
+	h.result = func(context.Context) (*release, error) { return newRelease("2.1.0", nil), nil }
+	waitDone(t, h.begin(true))
+	wait.Until(t, "window offers 2.1.0", func() bool {
+		v, _ := s.Current()
+		return strings.Contains(v.Message, "2.1.0 is now available")
+	})
+	v, _ := s.Current()
+	if !v.Checked {
+		t.Errorf("checkbox was reset across recheck")
+	}
+	s.cancel()
+	waitDone(t, done)
+	if !h.saved().AutomaticDownloads {
+		t.Errorf("AutomaticDownloads was not kept")
+	}
+}
+
 // With OfferRelaunch, an update installed in the background shows the
 // window offering to relaunch, as one the user installed does.
 func TestAutomaticDownloadsOfferRelaunch(t *testing.T) {
@@ -809,19 +952,23 @@ func TestNextCheck(t *testing.T) {
 	now := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
 	day := 24 * time.Hour
 	for _, tc := range []struct {
-		name         string
-		last, failed time.Time
-		interval     time.Duration
-		want         time.Time
+		name                        string
+		last, failed, installFailed time.Time
+		interval                    time.Duration
+		want                        time.Time
 	}{
-		{"never checked", time.Time{}, time.Time{}, day, time.Time{}.Add(day)},
-		{"checked an hour ago", now.Add(-time.Hour), time.Time{}, day, now.Add(23 * time.Hour)},
-		{"due check failed", now.Add(-2 * day), now.Add(-time.Minute), day, now.Add(59 * time.Minute)},
-		{"a check of the user failed", now.Add(-time.Hour), now.Add(-time.Minute), day, now.Add(23 * time.Hour)},
-		{"short interval", now.Add(-time.Hour), now, 10 * time.Minute, now.Add(10 * time.Minute)},
-		{"clock set back", now.Add(time.Hour), time.Time{}, day, now.Add(day)},
+		{"never checked", time.Time{}, time.Time{}, time.Time{}, day, time.Time{}.Add(day)},
+		{"checked an hour ago", now.Add(-time.Hour), time.Time{}, time.Time{}, day, now.Add(23 * time.Hour)},
+		{"due check failed", now.Add(-2 * day), now.Add(-time.Minute), time.Time{}, day, now.Add(59 * time.Minute)},
+		{"a check of the user failed", now.Add(-time.Hour), now.Add(-time.Minute), time.Time{}, day, now.Add(23 * time.Hour)},
+		{"short interval", now.Add(-time.Hour), now, time.Time{}, 10 * time.Minute, now.Add(10 * time.Minute)},
+		{"clock set back", now.Add(time.Hour), time.Time{}, time.Time{}, day, now.Add(day)},
+		{"background install failed", now, time.Time{}, now, day, now.Add(time.Hour)},
+		{"background install failed short interval", now, time.Time{}, now, 10 * time.Minute, now.Add(10 * time.Minute)},
+		{"retry check failed after background install failed", now.Add(-time.Hour), now, now.Add(-time.Hour), day, now.Add(time.Hour)},
+		{"clock set back after background install failed", now.Add(time.Hour), time.Time{}, now.Add(time.Hour), day, now.Add(time.Hour)},
 	} {
-		if got := nextCheck(tc.last, tc.failed, tc.interval, now); !got.Equal(tc.want) {
+		if got := nextCheck(tc.last, tc.failed, tc.installFailed, tc.interval, now); !got.Equal(tc.want) {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 	}
@@ -847,5 +994,60 @@ func TestUnreadableStateIsKept(t *testing.T) {
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != string(kept) {
 		t.Fatalf("state file %q, %v; want it kept as %q", got, err, kept)
+	}
+}
+
+// Answering a prompt must keep Prompt unchanged until the view transitions
+// to different buttons, and must not allow a second response before then,
+// even if a caller re-reads Current() or a view with the same buttons is set.
+func TestPromptCannotBeAnsweredTwiceBeforeViewChanges(t *testing.T) {
+	h := newHarness(t, Options{})
+	s := newSession(h.u, h.u.text(), false)
+	defer s.close()
+
+	s.set(h.u.text().availableView(newRelease("2.0.0", nil), false))
+	v, _ := s.Current()
+	s.Respond(v.Prompt, actionInstall, false)
+	if got := s.wait(); got.action != actionInstall {
+		t.Fatalf("first response = %+v, want actionInstall", got)
+	}
+
+	// Before the next view is set, Prompt must stay unchanged (so a window
+	// reading Current() still sees the prompt as answered) and a second
+	// response must be rejected.
+	fresh, _ := s.Current()
+	if fresh.Prompt != v.Prompt {
+		t.Fatalf("Prompt changed on Respond: got %d, want %d", fresh.Prompt, v.Prompt)
+	}
+	s.Respond(fresh.Prompt, actionInstall, false)
+	if len(s.responses) != 0 {
+		t.Fatalf("second response to unchanged prompt was accepted (%d queued)", len(s.responses))
+	}
+
+	// A view with the same buttons (e.g. a concurrent recheck) keeps the
+	// prompt answered and its Prompt counter unchanged.
+	s.set(h.u.text().availableView(newRelease("2.1.0", nil), false))
+	sameButtons, _ := s.Current()
+	if sameButtons.Prompt != v.Prompt {
+		t.Fatalf("Prompt changed with same buttons: got %d, want %d", sameButtons.Prompt, v.Prompt)
+	}
+	s.Respond(sameButtons.Prompt, actionSkip, false)
+	if len(s.responses) != 0 {
+		t.Fatalf("second response after same-button view was accepted (%d queued)", len(s.responses))
+	}
+
+	// Transitioning to different buttons advances Prompt and accepts an answer.
+	s.set(h.u.text().readyView(newRelease("2.1.0", nil)))
+	next, _ := s.Current()
+	if next.Prompt == v.Prompt {
+		t.Fatalf("Prompt did not advance on new buttons: still %d", next.Prompt)
+	}
+	s.Respond(v.Prompt, actionRelaunch, false)
+	if len(s.responses) != 0 {
+		t.Fatalf("stale prompt response was accepted (%d queued)", len(s.responses))
+	}
+	s.Respond(next.Prompt, actionRelaunch, false)
+	if got := s.wait(); got.action != actionRelaunch {
+		t.Fatalf("next prompt response = %+v, want actionRelaunch", got)
 	}
 }

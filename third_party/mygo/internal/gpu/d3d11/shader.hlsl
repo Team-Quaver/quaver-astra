@@ -229,6 +229,28 @@ float4 sampleLocal(Texture2D t, float2 uv, float4 src, float affine) {
 	return t.Sample(samp, uv);
 }
 
+// sampleGlyphArea averages the mask over the frame pixel for an
+// axis-aligned scale. Outside the glyph's atlas rectangle is transparent.
+float4 sampleGlyphArea(Texture2D t, float2 uv, float4 src, float2 dtex) {
+	uint w, h;
+	t.GetDimensions(w, h);
+	float2 size = float2(w, h);
+	float2 span = dtex * size;
+	float2 lo = uv * size - span * 0.5;
+	float2 hi = lo + span;
+	int2 start = int2(floor(lo));
+	int2 first = int2(round(src.xy * size));
+	int2 last = int2(round(src.zw * size)) - 1;
+	float4 sum = 0;
+	[unroll] for (int y = 0; y < 3; y++) [unroll] for (int x = 0; x < 3; x++) {
+		int2 q = start + int2(x, y);
+		float2 overlap = max(0, min(hi, float2(q) + 1) - max(lo, float2(q)));
+		if (all(q >= first) && all(q <= last))
+			sum += t.Load(int3(q, 0)) * overlap.x * overlap.y;
+	}
+	return sum / (span.x * span.y);
+}
+
 // sampleImage samples an image held inside src, which is reversed along
 // an axis it flips, so that a part of a sheet shows none of its
 // neighbors; where pixelated is set, as pixel art draws, each texel a
@@ -511,6 +533,9 @@ PSOut ps(VSOut i) {
 	float kind = i.params.x;
 	float4 res;
 	float glyphCov = i.transform0.w > 0.5 ? localCoverage(i.pt.xy, i.rect, float4(0, 0, 0, 0), 1, fr) : 1;
+	float2 scale = abs(float2(i.transform0.x, i.transform1.y));
+	bool glyphArea = i.transform0.w > 0.5 && !fr.persp && i.transform0.y == 0 && i.transform1.x == 0 &&
+					 any(scale != 1) && all(scale >= 1.0 / 1.1) && all(scale <= 1.0 / 0.995);
 	if (kind < 0.5) {
 		float outer = localCoverage(i.pt.xy, i.rect, i.radii, i.transform0.w, fr);
 		// params.y: 1 dashes the border, 2 paints it with the gradient (the
@@ -551,10 +576,9 @@ PSOut ps(VSOut i) {
 		res = premul(i.color) * s;
 	} else if (kind < 2.5) {
 		float4 c = paint(i.pt.xy, i.params.z, i.rect, i.color, i.color2, i.grad);
-		res = c *
-			  textCoverage(sampleLocal(maskTex, i.pt.zw, i.widths, i.transform0.w).r, unpremul(c), i.inner.x,
-						   i.inner.y, i.radii) *
-			  glyphCov;
+		float cov = glyphArea ? sampleGlyphArea(maskTex, i.pt.zw, i.widths, dtex).r
+							  : sampleLocal(maskTex, i.pt.zw, i.widths, i.transform0.w).r;
+		res = c * textCoverage(cov, unpremul(c), i.inner.x, i.inner.y, i.radii) * (glyphArea ? 1 : glyphCov);
 	} else if (kind < 3.5) {
 		res = sampleLocal(colorTex, i.pt.zw, i.widths, i.transform0.w) * i.color.a * glyphCov;
 	} else if (kind < 4.5) {
@@ -581,9 +605,10 @@ PSOut ps(VSOut i) {
 		float4 c = paint(i.pt.xy, i.params.z, i.rect, i.color, i.color2, i.grad);
 		float3 straight = unpremul(c);
 		if (i.transform0.w > 0.5) {
-			float3 rgb = sampleLocal(colorTex, i.pt.zw, i.widths, 1).rgb;
+			float3 rgb = glyphArea ? sampleGlyphArea(colorTex, i.pt.zw, i.widths, dtex).rgb
+								   : sampleLocal(colorTex, i.pt.zw, i.widths, 1).rgb;
 			res = c * textCoverage((rgb.r + rgb.g + rgb.b) / 3, straight, i.inner.x, i.inner.y, i.radii) *
-				  glyphCov;
+				  (glyphArea ? 1 : glyphCov);
 			PSOut gray;
 			gray.color = res * clipCoverage(i) * i.params.w;
 			gray.alpha = gray.color.aaaa;

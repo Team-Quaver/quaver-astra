@@ -32,14 +32,11 @@ func (tn *textNode) tipLook(k int) func(tip Element) {
 }
 
 // linkTip returns what the tip of run k says, how it looks (nil for the
-// theme's look), and the box of the run's first line in the window.
+// theme's look), and the box of the link's first line in the window.
 func (tn *textNode) linkTip(k int) (string, func(tip Element), Rect) {
 	s := tn.e.ext[tn.runs[k]].desc
-	start := 0
-	if k > 0 && k-1 < len(tn.ends) {
-		start = tn.ends[k-1]
-	}
+	start, end := tn.linkRange(k)
 	lay, l, top := tn.layout()
-	box := tn.shownLinkBox(k, linkBox(lay, tn.e.absRect(tn.id), l, top, start, tn.ends[k], true))
+	box := tn.shownLinkBox(k, linkBox(lay, tn.e.absRect(tn.id), l, top, start, end, true))
 	return s, tn.tipLook(k), box
 }

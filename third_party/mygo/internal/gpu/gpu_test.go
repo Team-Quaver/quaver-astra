@@ -1557,3 +1557,27 @@ func TestNestedClipsShareBatches(t *testing.T) {
 		}
 	}
 }
+
+// TestShapeGlyphsTakeNoTextCorrection: the instances of a shape's mask
+// (scene.Glyph.Shape) carry none of the gamma and contrast that correct
+// text, which the instances of a glyph beside it carry (#3692).
+func TestShapeGlyphsTakeNoTextCorrection(t *testing.T) {
+	text := scene.TextParams{GammaRatios: scene.GammaRatios(1.8), Contrast: 1, SubpixelContrast: 0.5}
+	g := scene.Glyph{X: 2, Y: 2, W: 8, H: 8, UW: 8, VH: 8, Color: scene.Color{R: 30, G: 100, B: 220, A: 255}, Thin: true}
+	shape := g
+	shape.X, shape.Shape = 20, true
+	s := &scene.Scene{Width: 40, Height: 20, MaskAtlas: scene.NewAtlas(1, 16, 16), Text: text,
+		Glyphs: []scene.Glyph{g, shape}, Ops: []scene.Op{{Kind: scene.OpGlyphs, Start: 0, End: 2}}}
+	var b Builder
+	defer b.Release()
+	b.Build(s, func(*scene.Image) uintptr { return 1 })
+	if len(b.Instances) != 2 {
+		t.Fatalf("%d instances, want 2", len(b.Instances))
+	}
+	if in := b.Instances[0]; in.Radii != text.GammaRatios || in.Inner[0] != text.Contrast || in.Inner[1] != scene.ThinBoost {
+		t.Errorf("the glyph's correction is %v %v", in.Radii, in.Inner)
+	}
+	if in := b.Instances[1]; in.Radii != [4]float32{} || in.Inner != [4]float32{} {
+		t.Errorf("the shape's correction is %v %v, want none", in.Radii, in.Inner)
+	}
+}

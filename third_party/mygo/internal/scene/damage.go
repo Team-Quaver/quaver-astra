@@ -3,6 +3,7 @@ package scene
 import (
 	"image"
 	"math"
+	"slices"
 )
 
 // A Differ finds where the successive scenes of a window differ, so that a
@@ -289,48 +290,127 @@ func (d *Differ) AddBackdrops(s *Scene, damage []image.Rectangle) []image.Rectan
 // same reports whether operation i of the last scene draws what operation
 // j of s does.
 func (d *Differ) same(i int, s *Scene, j int, maskRects, colorRects []image.Rectangle) bool {
-	a, b := d.ops[i], s.Ops[j]
-	// Glyphs and effects are compared by what Start and End point at.
-	sa, sb := a.Start, b.Start
-	ga, gb := d.glyphs[:0], s.Glyphs[:0]
-	if a.Kind == OpGlyphs && b.Kind == OpGlyphs {
-		ga, gb = d.glyphs[a.Start:a.End], s.Glyphs[b.Start:b.End]
-	} else if a.Kind == OpEffect && b.Kind == OpEffect && int(sa) < len(d.effects) && int(sb) < len(s.Effects) {
-		// A shader's effect filling mask glyphs.
-		x, y := d.effects[sa].Glyphs, s.Effects[sb].Glyphs
-		ga, gb = d.glyphs[x[0]:x[1]], s.Glyphs[y[0]:y[1]]
-	}
-	a.Start, a.End, b.Start, b.End = 0, 0, 0, 0
-	if a.Kind == OpPushClip && d.encloses[i] != d.encloses2[j] {
+	a, b := &d.ops[i], &s.Ops[j]
+	if a.Kind != b.Kind {
 		return false
 	}
-	// Gradients' stops are compared by what Stops point at.
-	if !sameStops(d.stops, a.Stops, s.Stops, b.Stops) {
-		return false
-	}
-	a.Stops, b.Stops = [2]int32{}, [2]int32{}
-	// The colors outside the sRGB gamut are compared by what Wide points
-	// at in each scene's own table.
-	wa, wb := a.Wide, b.Wide
-	a.Wide, b.Wide = 0, 0
-	if a != b || !d.sameWide(wa, s, wb) {
-		return false
-	}
-	if !d.sameGlyphs(ga, s, gb, maskRects, colorRects) {
-		return false
-	}
-	switch b.Kind {
-	case OpImage, OpPushClip:
-		// A clip's image masks it.
+	switch a.Kind {
+	case OpPopClip:
+		return true
+	case OpFill:
+		if a.Rect != b.Rect || a.Color != b.Color || a.Paint != b.Paint ||
+			a.Radii != b.Radii || a.Continuous != b.Continuous ||
+			a.Border != b.Border || a.BorderPaint != b.BorderPaint || a.Opacity != b.Opacity ||
+			!sameAffine(&a.Transform, &b.Transform) {
+			return false
+		}
+		if a.Paint != PaintSolid {
+			if a.Color2 != b.Color2 || a.Gradient != b.Gradient || !sameStops(d.stops, a.Stops, s.Stops, b.Stops) {
+				return false
+			}
+		}
+		if a.Border != ([4]float32{}) {
+			if a.BorderColor != b.BorderColor || a.Dashed != b.Dashed {
+				return false
+			}
+		}
+		return d.sameWide(a.Wide, s, b.Wide)
+	case OpGlyphs:
+		if a.Paint != b.Paint || a.Opacity != b.Opacity || !sameAffine(&a.Transform, &b.Transform) {
+			return false
+		}
+		if a.Paint != PaintSolid {
+			if a.Rect != b.Rect || a.Color != b.Color || a.Color2 != b.Color2 || a.Gradient != b.Gradient ||
+				!sameStops(d.stops, a.Stops, s.Stops, b.Stops) || !d.sameWide(a.Wide, s, b.Wide) {
+				return false
+			}
+		}
+		return d.sameGlyphs(d.glyphs[a.Start:a.End], s, s.Glyphs[b.Start:b.End], maskRects, colorRects)
+	case OpPushClip:
+		if d.encloses[i] != d.encloses2[j] ||
+			a.Rect != b.Rect || a.Radii != b.Radii || a.Continuous != b.Continuous ||
+			a.Paint != b.Paint || a.Image != b.Image || a.Src != b.Src || a.Opacity != b.Opacity ||
+			!sameAffine(&a.Transform, &b.Transform) {
+			return false
+		}
+		if a.Paint != PaintSolid {
+			if a.Color != b.Color || a.Color2 != b.Color2 || a.Gradient != b.Gradient ||
+				!sameStops(d.stops, a.Stops, s.Stops, b.Stops) || !d.sameWide(a.Wide, s, b.Wide) {
+				return false
+			}
+		}
 		if b.Image != nil && b.Image.Version() != d.versions[i] {
 			return false
 		}
-	case OpEffect:
-		if int(sa) >= len(d.effects) || int(sb) >= len(s.Effects) || !d.effects[sa].Same(&s.Effects[sb]) {
+		return true
+	case OpShadow:
+		if a.Rect != b.Rect || a.Radii != b.Radii || a.Continuous != b.Continuous ||
+			a.Color != b.Color || a.Inset != b.Inset || a.Blur != b.Blur ||
+			a.Cast != b.Cast || a.CastRadii != b.CastRadii || a.Opacity != b.Opacity ||
+			!sameAffine(&a.Transform, &b.Transform) {
 			return false
 		}
+		return d.sameWide(a.Wide, s, b.Wide)
+	case OpImage:
+		if a.Rect != b.Rect || a.Radii != b.Radii || a.Continuous != b.Continuous ||
+			a.Color != b.Color || a.Image != b.Image || a.Src != b.Src ||
+			a.Blur != b.Blur || a.Grayscale != b.Grayscale || a.Pixelated != b.Pixelated ||
+			a.Opacity != b.Opacity || !sameAffine(&a.Transform, &b.Transform) {
+			return false
+		}
+		if !d.sameWide(a.Wide, s, b.Wide) {
+			return false
+		}
+		if b.Image != nil && b.Image.Version() != d.versions[i] {
+			return false
+		}
+		return true
+	case OpEffect:
+		if a.Rect != b.Rect || a.Radii != b.Radii || a.Continuous != b.Continuous ||
+			a.Opacity != b.Opacity || !sameAffine(&a.Transform, &b.Transform) {
+			return false
+		}
+		sa, sb := a.Start, b.Start
+		if sa < 0 || sb < 0 || int(sa) >= len(d.effects) || int(sb) >= len(s.Effects) || !d.effects[sa].Same(&s.Effects[sb]) {
+			return false
+		}
+		x, y := d.effects[sa].Glyphs, s.Effects[sb].Glyphs
+		return d.sameGlyphs(d.glyphs[x[0]:x[1]], s, s.Glyphs[y[0]:y[1]], maskRects, colorRects)
+	case OpHole:
+		return a.Rect == b.Rect && a.Radii == b.Radii && a.Continuous == b.Continuous &&
+			a.Opacity == b.Opacity && sameAffine(&a.Transform, &b.Transform)
+	default:
+		// Fallback for any future Op kind.
+		av, bv := *a, *b
+		av.Start, av.End, bv.Start, bv.End = 0, 0, 0, 0
+		if !sameStops(d.stops, av.Stops, s.Stops, bv.Stops) {
+			return false
+		}
+		av.Stops, bv.Stops = [2]int32{}, [2]int32{}
+		wa, wb := av.Wide, bv.Wide
+		av.Wide, bv.Wide = 0, 0
+		return av == bv && d.sameWide(wa, s, wb)
 	}
-	return true
+}
+
+func sameAffine(a, b *Affine) bool {
+	if a.Set != b.Set {
+		return false
+	}
+	return !a.Set || *a == *b
+}
+
+func sameGlyph(a, b *Glyph) bool {
+	if a.X != b.X || a.Y != b.Y || a.W != b.W || a.H != b.H ||
+		a.U != b.U || a.V != b.V || a.UW != b.UW || a.VH != b.VH ||
+		a.Color != b.Color ||
+		a.Colored != b.Colored || a.Subpixel != b.Subpixel || a.Thin != b.Thin || a.Shape != b.Shape {
+		return false
+	}
+	if a.Transform.Set != b.Transform.Set {
+		return false
+	}
+	return !a.Transform.Set || a.Transform == b.Transform
 }
 
 // sameWide reports whether the colors outside the sRGB gamut that wa
@@ -371,25 +451,40 @@ func (d *Differ) sameGlyphs(ga []Glyph, s *Scene, gb []Glyph, maskRects, colorRe
 	if len(ga) != len(gb) {
 		return false
 	}
-	for k := range gb {
-		g := &gb[k]
-		if x := ga[k]; x != *g {
-			wa := x.Wide
-			x.Wide = g.Wide
-			if x != *g || !d.sameWide(wa, s, g.Wide) {
+	if len(gb) == 0 {
+		return true
+	}
+	if len(maskRects) == 0 && len(colorRects) == 0 && !d.Wide {
+		_ = ga[len(gb)-1]
+		for k := range gb {
+			if !sameGlyph(&ga[k], &gb[k]) {
 				return false
 			}
-		} else if d.Wide && g.Wide != 0 && !d.sameWide(g.Wide, s, g.Wide) {
+		}
+		return true
+	}
+	checkAtlas := len(maskRects) > 0 || len(colorRects) > 0
+	for k := range gb {
+		a, g := &ga[k], &gb[k]
+		if !sameGlyph(a, g) {
 			return false
 		}
-		rects := maskRects
-		if g.Colored {
-			rects = colorRects
+		if d.Wide && !d.sameWide(a.Wide, s, g.Wide) {
+			return false
 		}
-		at := image.Rect(int(g.U), int(g.V), int(g.U)+int(g.UW), int(g.V)+int(g.VH))
-		for _, c := range rects {
-			if c.Overlaps(at) {
-				return false
+		if checkAtlas {
+			rects := maskRects
+			if g.Colored {
+				rects = colorRects
+			}
+			if len(rects) > 0 && g.UW > 0 && g.VH > 0 {
+				x0, y0 := int(g.U), int(g.V)
+				x1, y1 := x0+int(g.UW), y0+int(g.VH)
+				for _, c := range rects {
+					if !c.Empty() && x0 < c.Max.X && c.Min.X < x1 && y0 < c.Max.Y && c.Min.Y < y1 {
+						return false
+					}
+				}
 			}
 		}
 	}
@@ -424,28 +519,44 @@ func (d *Differ) opBounds(s *Scene, out []image.Rectangle) []image.Rectangle {
 	clip := image.Rect(0, 0, s.Width, s.Height)
 	d.clips, d.pushes = d.clips[:0], d.pushes[:0]
 	d.corners.Reset()
-	d.encloses2 = append(d.encloses2[:0], make([]bool, len(s.Ops))...)
+	nOps := len(s.Ops)
+	d.encloses2 = slices.Grow(d.encloses2[:0], nOps)[:nOps]
+	clear(d.encloses2)
+	d.rawNext = slices.Grow(d.rawNext[:0], nOps)
+	out = slices.Grow(out, nOps)
+	dReach := d.Reach
 	reach := func(m Affine) float32 {
 		if m.Set {
-			return d.Reach + 3
+			return dReach + 3
 		}
-		return d.Reach
+		return dReach
 	}
-	d.rawNext = d.rawNext[:0]
 	for i := range s.Ops {
 		op := &s.Ops[i]
 		var b image.Rectangle
 		corners := false
 		switch op.Kind {
 		case OpFill, OpImage, OpEffect, OpHole:
-			b = outset(op.Transform.Bounds(op.Rect), reach(op.Transform))
+			if !op.Transform.Set {
+				b = outset(op.Rect, dReach)
+			} else {
+				b = outset(op.Transform.Bounds(op.Rect), dReach+3)
+			}
 		case OpShadow:
 			if op.Inset {
-				b = outset(op.Transform.Bounds(op.Cast), reach(op.Transform))
+				if !op.Transform.Set {
+					b = outset(op.Cast, dReach)
+				} else {
+					b = outset(op.Transform.Bounds(op.Cast), dReach+3)
+				}
 			} else {
 				e := 1.5*op.Blur + 1
 				box := Rect{X: op.Rect.X - e, Y: op.Rect.Y - e, W: op.Rect.W + 2*e, H: op.Rect.H + 2*e}
-				b = outset(op.Transform.Bounds(box), reach(op.Transform))
+				if !op.Transform.Set {
+					b = outset(box, dReach)
+				} else {
+					b = outset(op.Transform.Bounds(box), dReach+3)
+				}
 			}
 		case OpGlyphs:
 			if d.keptMode && d.from[i] >= 0 {
@@ -456,29 +567,55 @@ func (d *Differ) opBounds(s *Scene, out []image.Rectangle) []image.Rectangle {
 			}
 			// The glyphs without transforms of their own as one box, which
 			// the op's transform maps, the others each.
-			x0, y0, x1, y1 := float32(math.MaxFloat32), float32(math.MaxFloat32), float32(-math.MaxFloat32), float32(-math.MaxFloat32)
-			for gi := op.Start; gi < op.End; gi++ {
-				g := &s.Glyphs[gi]
-				// The GPU's renderers draw the bitmap's own size, at a
-				// whole pixel.
-				w, h := max(g.W, float32(g.UW)), max(g.H, float32(g.VH))
-				if !g.Transform.Set {
-					x0, y0, x1, y1 = min(x0, g.X), min(y0, g.Y), max(x1, g.X+w), max(y1, g.Y+h)
-					continue
+			gs := s.Glyphs[op.Start:op.End]
+			if len(gs) > 0 {
+				x0, y0, x1, y1 := float32(math.MaxFloat32), float32(math.MaxFloat32), float32(-math.MaxFloat32), float32(-math.MaxFloat32)
+				hasTransformed := false
+				for gi := range gs {
+					g := &gs[gi]
+					// The GPU's renderers draw the bitmap's own size, at a
+					// whole pixel.
+					w, h := max(g.W, float32(g.UW)), max(g.H, float32(g.VH))
+					if !g.Transform.Set {
+						if g.X < x0 {
+							x0 = g.X
+						}
+						if g.Y < y0 {
+							y0 = g.Y
+						}
+						if gx1 := g.X + w; gx1 > x1 {
+							x1 = gx1
+						}
+						if gy1 := g.Y + h; gy1 > y1 {
+							y1 = gy1
+						}
+						continue
+					}
+					hasTransformed = true
+					m := op.Transform.Mul(g.Transform)
+					b = b.Union(outset(m.Bounds(Rect{X: g.X, Y: g.Y, W: w, H: h}), reach(m)))
 				}
-				m := op.Transform.Mul(g.Transform)
-				b = b.Union(outset(m.Bounds(Rect{X: g.X, Y: g.Y, W: w, H: h}), reach(m)))
-			}
-			switch {
-			case x0 > x1:
-			case op.Transform.Set:
-				b = b.Union(outset(op.Transform.Bounds(Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}), reach(op.Transform)))
-			default:
-				b = b.Union(outsetEdges(x0, y0, x1, y1, d.Reach))
+				if x0 <= x1 {
+					var gb image.Rectangle
+					if op.Transform.Set {
+						gb = outset(op.Transform.Bounds(Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}), dReach+3)
+					} else {
+						gb = outsetEdges(x0, y0, x1, y1, dReach)
+					}
+					if hasTransformed {
+						b = b.Union(gb)
+					} else {
+						b = gb
+					}
+				}
 			}
 		case OpPushClip:
 			// A clip that changes changes everything it cuts.
-			b = outset(op.Transform.Bounds(op.Rect), reach(op.Transform))
+			if !op.Transform.Set {
+				b = outset(op.Rect, dReach)
+			} else {
+				b = outset(op.Transform.Bounds(op.Rect), dReach+3)
+			}
 			d.clips = append(d.clips, clip)
 			d.pushes = append(d.pushes, i)
 			clip = clip.Intersect(b)
@@ -490,6 +627,9 @@ func (d *Differ) opBounds(s *Scene, out []image.Rectangle) []image.Rectangle {
 				d.pushes = d.pushes[:len(d.pushes)-1]
 				d.corners.Pop()
 			}
+			d.rawNext = append(d.rawNext, image.Rectangle{})
+			out = append(out, image.Rectangle{})
+			continue
 		}
 		// The GPU's renderers cut what a clip holds with a mask once an op
 		// in it is drawn under a transform that does more than move it
@@ -501,13 +641,15 @@ func (d *Differ) opBounds(s *Scene, out []image.Rectangle) []image.Rectangle {
 		// So does a clip that starts or stops holding one that reaches
 		// into its rounded corners, or those of a clip it is in
 		// (ClipCorners).
-		j := len(d.pushes) - 1
-		if op.Kind == OpPushClip {
-			j--
-		}
-		if j >= 0 && !d.encloses2[d.pushes[j]] && (corners || op.Kind != OpPopClip && Reshaped(s, op)) {
-			for ; j >= 0 && !d.encloses2[d.pushes[j]]; j-- {
-				d.encloses2[d.pushes[j]] = true
+		if len(d.pushes) > 0 {
+			j := len(d.pushes) - 1
+			if op.Kind == OpPushClip {
+				j--
+			}
+			if j >= 0 && !d.encloses2[d.pushes[j]] && (corners || Reshaped(s, op)) {
+				for ; j >= 0 && !d.encloses2[d.pushes[j]]; j-- {
+					d.encloses2[d.pushes[j]] = true
+				}
 			}
 		}
 		d.rawNext = append(d.rawNext, b)

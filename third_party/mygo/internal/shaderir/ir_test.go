@@ -1301,3 +1301,26 @@ func TestTypeFromBinaryOpUntypedIntConsts(t *testing.T) {
 		}
 	}
 }
+
+func TestTypeFromBinaryOpUntypedBoolOrderedComparison(t *testing.T) {
+	lhs := constant.MakeBool(true)
+	rhs := constant.MakeBool(false)
+
+	for _, op := range []shaderir.Op{
+		shaderir.LessThanOp,
+		shaderir.LessThanEqualOp,
+		shaderir.GreaterThanOp,
+		shaderir.GreaterThanEqualOp,
+	} {
+		if got, ok := shaderir.TypeFromBinaryOp(op, shaderir.Type{}, shaderir.Type{}, lhs, rhs); ok {
+			t.Errorf("op %d on untyped bools accepted with type %s, want rejected", op, got.String())
+		}
+	}
+
+	for _, op := range []shaderir.Op{shaderir.EqualOp, shaderir.NotEqualOp} {
+		got, ok := shaderir.TypeFromBinaryOp(op, shaderir.Type{}, shaderir.Type{}, lhs, rhs)
+		if !ok || !got.Equal(&shaderir.Type{Main: shaderir.Bool}) {
+			t.Errorf("op %d on untyped bools = (%s, %v), want (bool, true)", op, got.String(), ok)
+		}
+	}
+}

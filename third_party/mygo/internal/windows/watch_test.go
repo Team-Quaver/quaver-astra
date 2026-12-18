@@ -46,7 +46,7 @@ func TestWatchDirectoryParser(t *testing.T) {
 			t.Fatalf("accepted malformed %v", b)
 		}
 	}
-	for i := 0; i < 14; i++ {
+	for i := range 14 {
 		if _, err := parseDirectoryChanges(record[:i], 42); err == nil {
 			t.Fatalf("accepted length %d", i)
 		}

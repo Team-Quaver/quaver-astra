@@ -289,7 +289,7 @@ onFileDrop(({ paths, x, y }) => {
 });
 ```
 
-Go 侧则用 `win.OnFileDrop`。页面自己的拖放仍然可用：它的 drop 监听器仍会收到 `File` 对象，而把文件拖放到页面不处理的地方，不会再让页面被该文件替换。
+Go 侧则用 `win.OnFileDrop`。页面自己的拖放仍然可用：它的 drop 监听器仍会收到 `File` 对象，而把文件拖放到页面不处理的地方，不会再让页面被该文件替换。在 Linux 上，WebKitGTK 2.50.3 及以后的版本不把 `File` 对象交给页面（[WebKit bug 323277](https://bugs.webkit.org/show_bug.cgi?id=323277)），所以在那里要用 `onFileDrop` 取得文件。
 
 ## 深色模式
 

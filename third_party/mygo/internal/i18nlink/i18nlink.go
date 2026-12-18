@@ -39,3 +39,13 @@ var Said atomic.Pointer[func(s string, at uint64, say func(locale string) string
 // the functions of an app's catalogs say their messages in it as a
 // window's do in the language the app shows.
 var TesterLocale atomic.Pointer[string]
+
+// CatalogVersion counts changes to catalogs (Register, Add, Set, Remove),
+// so caches and native UI know when a catalog's languages or messages
+// changed even if the resolved locale tag did not.
+var CatalogVersion atomic.Uint64
+
+// OnCatalogChanged, set by package mygo, is called when a registered or
+// library catalog changes (Register, Add, Set, Remove), so the app updates
+// its resolved language and refreshes windows, menus, and listeners.
+var OnCatalogChanged atomic.Pointer[func()]

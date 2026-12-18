@@ -81,9 +81,13 @@ recognized by the engine:
 
 Keyboard navigation, pointer selection, clipboard policy and rendering
 belong to your element's `OnKey`, `OnPointer`, `OnScroll` and `Draw`
-handlers. To expose the text and selection to assistive technology,
-attach `Element.Access` (and `Element.AccessChildren` for per-line
-nodes).
+handlers. While assistive technology is reading the window, the engine
+lazily reads the element's accessible value from `TextForRange`,
+converts `Selection()` from UTF-16 code units to runes, and reflects
+`TextInputOptions.ReadOnly()`; pair `TextInputClient` with
+`Element.Role(ui.RoleTextField)`, `Element.Label`, `Element.Placeholder`,
+`Element.Multiline`, and `Element.ReadOnly` as needed, and call
+`Element.Repaint` when the client's text or selection changes.
 
 ## `TextClient`
 

@@ -15,6 +15,7 @@
 package markdown
 
 import (
+	"hash/maphash"
 	"reflect"
 	"slices"
 	"strings"
@@ -57,6 +58,11 @@ type Options struct {
 	// A link it leaves empty keeps the view's menu, as do links to
 	// #a-heading and a link whose destination is still coming.
 	LinkMenu func(m *ui.Menu, url string)
+	// Menu adds items after the view's Copy as Markdown. It receives the
+	// selected Markdown, or an empty string when nothing is selected.
+	// With ShareSelection the surrounding container owns the menu and
+	// Menu is not called.
+	Menu func(m *ui.Menu, selection string)
 	// Preview, when set, returns what shows while the pointer rests on a
 	// link to dest, a mention's or a reference's included: a function
 	// filling the tip, as ui.TooltipBase's does, or nil for the theme's
@@ -307,6 +313,11 @@ type viewState struct {
 	cur    *blockRow
 	// anchor is an anchor to scroll to once the document has it.
 	anchor string
+	// headings and syncHeadings follow the top-level headings once an app
+	// asks for them, kept as functions so views that don't use Headings
+	// link none of it.
+	headings     func() []Heading
+	syncHeadings func()
 	// fmOpen says the block of front matter is open (EnableFrontmatter).
 	fmOpen *ui.Signal[bool]
 	// fmShown says Block made the front matter, which without
@@ -353,7 +364,7 @@ func build(c *ui.Context, src func() string, streaming func() bool, o *Options) 
 	if o == nil {
 		o = &defaultOptions
 	}
-	st := &viewState{c: c, o: o, revealed: ui.NewSignal(false), tick: ui.NewSignal(0)}
+	st := &viewState{c: c, o: o, revealed: ui.NewSignal(false), tick: ui.NewSignal(0).OwnedWrite()}
 	// The theme as the view is made: its colors are the palette's, which
 	// follow the window's theme.
 	st.th = resolve(o.Theme, DefaultTheme(ui.Untrack(c.Theme)))
@@ -402,6 +413,13 @@ func build(c *ui.Context, src func() string, streaming func() bool, o *Options) 
 		root.ContextMenu(func(m *ui.Menu) {
 			m.EditItems()
 			m.Item(l10n.In(c.Locale()).CopyAsMarkdown()).OnClick(copyMarkdown)
+			if o.Menu != nil {
+				var selection string
+				if parts := root.SelectedTexts(); len(parts) > 0 {
+					selection = st.copyMarkdown(parts)
+				}
+				o.Menu(m, selection)
+			}
 		})
 		root.Selectable().CopyData(st.copyData)
 	}
@@ -454,6 +472,7 @@ func (st *viewState) update(text string, streaming bool) {
 	// comparison scans the shown prefix.
 	edited := st.reveal.shown > len(text) || !strings.HasPrefix(text, st.reveal.src[:st.reveal.shown])
 	shown, revealing := st.reveal.step(now, text, streaming, st.o.Reveal, edited)
+	wasStreaming := st.doc.Streaming()
 	st.doc.SetStreaming(streaming || revealing)
 	old := st.doc.Source()
 	extended := !edited || strings.HasPrefix(text, old)
@@ -480,6 +499,9 @@ func (st *viewState) update(text string, streaming bool) {
 	st.texts = st.texts[:0]
 	st.syncKids(st.root, 0, false, spanStyle{})
 	st.syncFootnotes()
+	if st.syncHeadings != nil && (!extended || shown != len(old) || wasStreaming != st.doc.Streaming()) {
+		st.syncHeadings()
+	}
 	if st.synced != nil {
 		st.synced.Set(st.pass)
 	}
@@ -562,8 +584,19 @@ type blockRow struct {
 	// ver changes as the block does, for Options.Block to be asked
 	// again, and seen is what the block was as ver last changed.
 	ver  *ui.Signal[int]
-	seen [3]int
+	seen blockSeen
 }
+
+// blockSeen is what tells that a block changed: the hash of its source
+// too, as text may change for as much other text, and only a paragraph, a
+// heading and a cell have a revision.
+type blockSeen struct {
+	end, next int
+	rev       uint32
+	src       uint64
+}
+
+var seenSeed = maphash.MakeSeed()
 
 func newRow(k blockKey) *blockRow {
 	return &blockRow{key: k, top: ui.NewSignal(float32(0)), alpha: ui.NewSignal(float32(1)),
@@ -712,7 +745,8 @@ func (st *viewState) syncRow(r *blockRow, j int, tight bool, base spanStyle) {
 	b := d.Block(j)
 	if st.o.Block != nil {
 		// Asked again as the block changes.
-		now := [3]int{b.End, int(b.Revision()), b.Next}
+		d.Inlines(j) // their revision
+		now := blockSeen{b.End, b.Next, b.Revision(), maphash.String(seenSeed, d.Source()[b.Start:b.End])}
 		if r.ver == nil {
 			r.ver, r.seen = ui.NewSignal(0), now
 		} else if now != r.seen {
@@ -1503,31 +1537,6 @@ func (st *viewState) anchorNamed(name string) int {
 		}
 	}
 	return st.headingNamed(name)
-}
-
-// headingNamed returns the heading whose anchor, as GitHub makes it, is
-// name, or -1: headings of the same slug after the first take -1, -2 and
-// on, in document order, skipping one another heading already has.
-func (st *viewState) headingNamed(name string) int {
-	d := st.doc
-	name = strings.ToLower(name)
-	seen := map[string]int{}
-	for i := 1; i < d.Len(); i++ {
-		if d.Block(i).Kind != parser.Heading {
-			continue
-		}
-		slug := Slug(parser.PlainText(d.Inlines(i)))
-		anchor := slug
-		for _, taken := seen[anchor]; taken; _, taken = seen[anchor] {
-			seen[slug]++
-			anchor = slug + "-" + itoa(seen[slug])
-		}
-		seen[anchor] = 0
-		if anchor == name {
-			return i
-		}
-	}
-	return -1
 }
 
 // scrollToBlock scrolls the containers around the view to show block i:

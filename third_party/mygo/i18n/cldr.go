@@ -74,7 +74,7 @@ func unpack(packed string, lens ...int) []string {
 // the strings.
 func newPool(entries, lens, strs string, count int) pool {
 	p := pool{entries: entries, strings: strs, starts: make([]uint32, count+1)}
-	for i := 0; i < count; i++ {
+	for i := range count {
 		p.starts[i+1] = p.starts[i] + uint32(lens[i])
 	}
 	return p

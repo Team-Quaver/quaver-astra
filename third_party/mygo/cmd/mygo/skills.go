@@ -59,7 +59,7 @@ func frontMatter(text []byte, key string) string {
 }
 
 func runSkills(args []string) error {
-	flags := newFlags("skills", "[get <name>]", "Lists the guides for agents this version of the CLI carries, or prints one:\nmygo skills get maintenance. A project's .agents/skills/mygo-skills tells\nagents to run it.")
+	flags := newFlags("skills", "[get <name>]", "Lists the guides for agents this version of the CLI carries, or prints one:\nmygo skills get maintenance. A project's mygo-skills skill tells agents\nto run it.")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -101,7 +101,7 @@ func runSkills(args []string) error {
 }
 
 func runInstallSkills(args []string) error {
-	flags := newFlags("install-skills", "[dir]", "Installs or updates the mygo-skills skill in .agents/skills, which has agents\nload MyGo's guidance from the CLI the project pins (mygo skills), and\nremoves the copies of guides that earlier versions installed. Other skills\nand files are kept.")
+	flags := newFlags("install-skills", "[dir]", "Installs or updates the mygo-skills skill in .agents/skills and\n.claude/skills, which has agents load MyGo's guidance from the CLI the\nproject pins (mygo skills), and removes the copies of guides that earlier\nversions installed. Other skills and files are kept.")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -120,7 +120,7 @@ func runInstallSkills(args []string) error {
 	if err := installSkills(dir); err != nil {
 		return err
 	}
-	logf("Installed skills in %s", filepath.Join(dir, ".agents", "skills"))
+	logf("Installed skills in %s and %s", filepath.Join(dir, ".agents", "skills"), filepath.Join(dir, ".claude", "skills"))
 	return nil
 }
 
@@ -131,8 +131,16 @@ var copiedSkills = []string{
 	"mygo-native-modules/SKILL.md", "mygo-native-modules/agents/openai.yaml",
 }
 
-// installSkills writes the mygo-skills stub, and removes the files of the
-// guides earlier versions copied, and their directories once empty,
+// claudeSkill is where Claude Code finds the mygo-skills stub: it reads
+// a project's skills from .claude/skills, not .agents/skills. It gets the
+// same SKILL.md, from the one embedded file, without Codex's
+// agents/openai.yaml. A copy rather than a symlink, which a Windows
+// checkout without core.symlinks turns into a text file.
+const claudeSkill = ".claude/skills/mygo-skills/SKILL.md"
+
+// installSkills writes the mygo-skills stub, for Codex and the agents
+// that read .agents/skills and for Claude Code, and removes the files of
+// the guides earlier versions copied, and their directories once empty,
 // without touching other skills or extra files.
 func installSkills(dir string) error {
 	root := filepath.Join(dir, ".agents", "skills")
@@ -148,5 +156,16 @@ func installSkills(dir string) error {
 			}
 		}
 	}
-	return writeTemplateDir(root, "shared/.agents/skills", templateData{})
+	if err := writeTemplateDir(root, "shared/.agents/skills", templateData{}); err != nil {
+		return err
+	}
+	content, err := templateFS.ReadFile("template/shared/.agents/skills/mygo-skills/SKILL.md")
+	if err != nil {
+		return err
+	}
+	target := filepath.Join(dir, filepath.FromSlash(claudeSkill))
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(target, content, 0o644)
 }

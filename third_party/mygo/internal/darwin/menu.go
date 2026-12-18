@@ -280,7 +280,9 @@ func highlightMenuItem(menu id, delta int) {
 	for step := 1; step <= len(items); step++ {
 		i := ((start+delta*step)%len(items) + len(items)) % len(items)
 		if menuItemEnabled(items[i]) {
-			send(menu, "highlightItem:", uintptr(items[i]))
+			if respondsTo(menu, spiHighlightItem) {
+				send(menu, spiHighlightItem, uintptr(items[i]))
+			}
 			break
 		}
 	}
@@ -1568,12 +1570,19 @@ type tray struct {
 	visible bool
 	// mono draws the title in the monospaced font (SetTitleMonospaced).
 	mono bool
-	// image, title and tip are what the button shows, the setters doing
-	// nothing when given them again: apps refresh them on a timer.
+	// image, title, tip and a11y are what the button shows, the setters
+	// doing nothing when given them again: apps refresh them on a timer.
 	image             []byte
 	template, imageOK bool
+	imageW, imageH    int
 	title, tip        string
 	titleOK, tipOK    bool
+	a11yLabel         string
+	a11yOK            bool
+	// dropView is the NSView subview accepting file drops while enabled.
+	dropView  id
+	fileDrop  bool
+	fileHover bool
 	// clicked is where on screen the copy of the item that the user last
 	// clicked is, and of the frame the item's window had then. macOS 26
 	// shows a menu bar item on each display from one window, which is on
@@ -1721,26 +1730,58 @@ func (t *tray) SetVisible(visible bool) {
 }
 
 func (t *tray) SetImage(png []byte, template bool) error {
-	if t.imageOK && t.template == template && bytes.Equal(t.image, png) {
+	return t.setImage(png, template, 0, 0)
+}
+
+func (t *tray) SetImageSize(png []byte, template bool, width, height int) error {
+	return t.setImage(png, template, width, height)
+}
+
+func (t *tray) setImage(png []byte, template bool, width, height int) error {
+	if t.imageOK && t.template == template && t.imageW == width && t.imageH == height && bytes.Equal(t.image, png) {
 		return nil
 	}
 	var err error
 	withPool(func() {
+		if len(png) == 0 && width > 0 && height > 0 {
+			send(t.button, "setImage:", 0)
+			return
+		}
 		img := autorelease(send(send(class("NSImage"), "alloc"), "initWithData:", uintptr(nsData(png))))
 		if img == 0 {
 			err = errInvalidImage
 			return
 		}
-		// Menu bar icons are 18 points tall.
-		size := msgSize(img, sel("size"))
-		if size.Height > 0 {
-			msgSetSize(img, sel("setSize:"), NSSize{size.Width * 18 / size.Height, 18})
+		if width > 0 && height > 0 {
+			msgSetSize(img, sel("setSize:"), NSSize{float64(width), float64(height)})
+		} else {
+			// Menu bar icons are 18 points tall.
+			size := msgSize(img, sel("size"))
+			if size.Height > 0 {
+				msgSetSize(img, sel("setSize:"), NSSize{size.Width * 18 / size.Height, 18})
+			}
 		}
 		send(img, "setTemplate:", boolArg(template))
 		send(t.button, "setImage:", uintptr(img))
 	})
-	t.image, t.template, t.imageOK = bytes.Clone(png), template, err == nil
+	t.image, t.template, t.imageW, t.imageH, t.imageOK = bytes.Clone(png), template, width, height, err == nil
 	return err
+}
+
+func (t *tray) SetAccessibilityLabel(label string) {
+	if t.a11yOK && t.a11yLabel == label {
+		return
+	}
+	t.a11yLabel, t.a11yOK = label, true
+	withPool(func() { send(t.button, "setAccessibilityLabel:", uintptr(nsString(label))) })
+}
+
+// SetFileDropEnabled delegates to tray_drop.go once LinkTrayFileDrop links it,
+// keeping file drop code out of apps that never enable tray drops.
+func (t *tray) SetFileDropEnabled(enabled bool) {
+	if setTrayFileDrop != nil {
+		setTrayFileDrop(t, enabled)
+	}
 }
 
 func (t *tray) SetTitle(title string) {
@@ -1927,6 +1968,9 @@ func (t *tray) Destroy() {
 	if t.item == 0 {
 		return
 	}
+	if t.dropView != 0 && destroyTrayFileDrop != nil {
+		destroyTrayFileDrop(t)
+	}
 	delete(t.b.trays, t.button)
 	delete(t.b.trayItems, t.item)
 	// Removing a status item deletes the place the user dragged it to with
@@ -1960,6 +2004,7 @@ func (t *tray) Destroy() {
 		release(t.item)
 	})
 	t.item = 0
+	t.button = 0
 	if len(saved) > 0 {
 		withPool(func() {
 			defaults := send(class("NSUserDefaults"), "standardUserDefaults")

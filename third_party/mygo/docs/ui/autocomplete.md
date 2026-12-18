@@ -19,6 +19,23 @@ autocomplete keeps what the user typed. It returns the
 `*ui.TextInputElement` of its text, for `Placeholder`, `OnSubmit` and the
 rest of a [text input's](text-input.md) methods.
 
+## Listing all on a click
+
+By default nothing shows until the user types. With
+`ui.AutocompleteOptions{OpenOnClick: true}`, a click in the field, or Down
+or Up, lists all the suggestions, as does an empty field, while typing
+still filters them; what was typed is still the value. This suits a field
+whose user picks among values they may not know, as a filter or an ID the
+list may not hold:
+
+```go
+ui.Autocomplete(app.city, app.cities, ui.AutocompleteOptions{OpenOnClick: true}).
+	Label("City")
+```
+
+Suggestions that arrive later, as from a signal an app fills once it has
+loaded them, show as they come while the field is open.
+
 ## Accessibility
 
 Assistive technology sees a combo box named by its `Label`, editable as a

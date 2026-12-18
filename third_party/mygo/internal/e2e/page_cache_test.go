@@ -93,9 +93,7 @@ func TestEvalAsPageIsCached(t *testing.T) {
 		if committed.Load() {
 			after++
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			// An engine may fail an eval of a page it destroys: it must
 			// not wait for good.
 			if _, err := p.EvalContext(ctx, "location.pathname"); errors.Is(err, context.DeadlineExceeded) {
@@ -103,7 +101,7 @@ func TestEvalAsPageIsCached(t *testing.T) {
 				failed = append(failed, fmt.Sprintf("eval %d never answered", i))
 				mu.Unlock()
 			}
-		}()
+		})
 		time.Sleep(time.Millisecond) // spreads them over the navigation
 	}
 	wg.Wait()

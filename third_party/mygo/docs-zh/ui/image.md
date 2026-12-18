@@ -26,7 +26,7 @@ import (
 )
 ```
 
-位图显示得比其像素小很多时（例如缩略图中的照片），会从它一再减半的副本绘制，这些副本在它第一次显示得那么小时生成：和原尺寸时一样平滑；如果 GPU 直接对整幅图片采样，只会取到部分像素，画面会闪烁。对于缩略图列表，`ui.DecodeBitmapScaled(data, maxSide)` 只保留缩略图那么多的像素。位图显示过一次后，`ReleasePixels` 会释放它在内存中的像素（GPU 仍保留着它们），需要时再重新生成（见[绘制](drawing.md)）。
+位图显示得比其像素小很多时（例如缩略图中的照片），会从它一再减半的副本绘制，这些副本在它第一次显示得那么小时生成：和原尺寸时一样平滑；如果 GPU 直接对整幅图片采样，只会取到部分像素，画面会闪烁。对于缩略图列表，`ui.DecodeBitmapScaled(data, maxSide)` 只保留缩略图那么多的像素。位图显示过一次后，`ReleasePixels` 会释放它在内存中的像素（GPU 仍保留着它们），需要时再重新生成；对于应用自己重新解码的位图，用 `ReleasePixelsWith(restore)`（见[绘制](drawing.md)）。
 
 `Update` 在位图中显示另一幅图片，用于像视频那样变化的位图。尺寸相同时，它复用位图的纹理，并在下一帧重绘每个显示它的 `Image`，不运行绑定，也不重新布局。由 `image.NewRGBA` 创建的 `*image.RGBA` 会被直接采用而不复制：在下一次 `Update` 之前不要改动它的像素。在主线程上调用 `Update`；在 goroutine 中，通过 `Context.Post`（或 `Window.Update`）投递它：
 
@@ -106,9 +106,10 @@ ui.Image(illustration).Style(s.Width(240), s.Height(160))
 - 颜色、`currentColor`、线性和径向渐变的填充和描边（及其连接、端点和虚线）、不透明度、裁剪路径和蒙版；
 - 路径、线段、折线和多边形上的标记（`marker-start`、`marker-mid`、`marker-end` 和 `marker`）；
 - 文本（`text`、`tspan` 和 `a`），由与窗口其他部分相同的文本栈排版和光栅化；
-- 样式表和 `style` 属性、自定义属性（`var(...)`），以及跟随窗口主题（`Theme.Dark`）的 `@media (prefers-color-scheme: dark)` 查询。
+- 样式表和 `style` 属性、自定义属性（`var(...)`），以及跟随窗口主题（`Theme.Dark`）的 `@media (prefers-color-scheme: dark)` 查询；
+- `<image>` 可以显示采用 Base64 或 URL 编码的 `data:image/svg+xml`，例如徽章里的标志。内嵌 SVG 使用自己的样式，需要提供 `viewBox` 或正数的 `width` 和 `height`。
 
-MyGo 不绘制嵌入图像、图案、滤镜、混合模式、沿路径的文本、SMIL 动画和 `@font-face`。`Unsupported` 列出 SVG 中 MyGo 不绘制的内容，全部都能绘制时为空：
+`Unsupported` 会列出文档中存在的外部图像、位图、内嵌 SVG 里的图像引用、图案、滤镜、混合模式、沿路径的文本、SMIL 动画和 `@font-face`。
 
 ```go
 svg, err := ui.ParseSVG(data)

@@ -120,6 +120,31 @@ config := ui.NewAsync[struct{}, Config](nil, func(ctx context.Context, _ struct{
 An async value is made in a view, a `Show` branch, a `For` row or a
 `Dynamic`, as signals are; made outside a window, `NewAsync` panics.
 
+### Values from a cache or subscription
+
+When a cache already manages the work, `ui.NewAsyncSource` gives you an
+async value to read and a source to update it. Resolve a cache hit before
+the first read and `Loading` shows the content on the first frame.
+
+```go
+name, source := ui.NewAsyncSource[string]()
+if v, ok := cache.Lookup(id); ok {
+	source.Resolve(v)
+}
+source.OnRetry(func() { cache.Refresh(id) })
+ui.OnCleanup(cache.Subscribe(id, source.Resolve, source.Reject))
+ui.Loading(func() { ui.Text("Loading…") }, func() { ui.Text(name) })
+```
+
+Here `Subscribe` delivers updates on the main thread and returns a function
+to unsubscribe. From another goroutine, use `Context.Post`. The cache is
+responsible for discarding superseded results.
+
+`source.SetPending()` keeps the last value visible and makes `IsPending`
+true until `Resolve` or `Reject`. Before the first value or after an error,
+readers wait instead. `ui.Refresh(name)` and `Errored`'s reset both call
+the function set with `OnRetry`.
+
 ## Loading
 
 `ui.Loading(fallback, content)` makes `content`, and shows `fallback` in its

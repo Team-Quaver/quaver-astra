@@ -4,7 +4,6 @@ package darwin
 
 import (
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -97,7 +96,8 @@ func (a appController) SetCookie(s platform.DataStore, c platform.Cookie, done f
 			header += "; Domain=" + c.Domain
 		}
 		if !c.Expires.IsZero() {
-			header += "; Expires=" + c.Expires.Format(http.TimeFormat)
+			// http.TimeFormat, without importing net/http.
+			header += "; Expires=" + c.Expires.Format("Mon, 02 Jan 2006 15:04:05 GMT")
 		}
 		if c.Secure {
 			header += "; Secure"

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"time"
 
 	"github.com/egoist/mygo/internal/platform"
@@ -42,6 +43,10 @@ func (p *Painter) AnimationFrameRate(fps float32) {
 	if p.at == 0 || p.copying {
 		return
 	}
+	if fps <= 0 || math.IsNaN(float64(fps)) || math.IsInf(float64(fps), 0) {
+		p.AnimationFrame()
+		return
+	}
 	e := p.e
 	hz := float32(0)
 	rh, _ := e.host.(refreshHost)
@@ -49,11 +54,11 @@ func (p *Painter) AnimationFrameRate(fps float32) {
 		hz = rh.refreshRate()
 	}
 	every := 1
-	if hz > 0 && fps > 0 {
+	if hz > 0 {
 		// A display of 59.94 Hz draws 30 frames a second every 2.
 		every = max(1, int(hz/fps+0.05))
 	}
-	if fps <= 0 || hz > 0 && every == 1 {
+	if hz > 0 && every == 1 {
 		p.AnimationFrame()
 		return
 	}
@@ -115,6 +120,17 @@ func (e *engine) tellRate(pc *pacer, rate float32) {
 	if rh, ok := e.host.(refreshHost); ok {
 		rh.setFrameRate(rate)
 	}
+}
+
+// frameInterval returns one refresh period of the window's display, or
+// 1/60 s when the host does not report its refresh rate.
+func (e *engine) frameInterval() time.Duration {
+	if rh, ok := e.host.(refreshHost); ok {
+		if hz := rh.refreshRate(); hz > 0 {
+			return time.Duration(float64(time.Second) / float64(hz))
+		}
+	}
+	return time.Second / 60
 }
 
 // refreshRate returns how often the window's display refreshes, 0 when it

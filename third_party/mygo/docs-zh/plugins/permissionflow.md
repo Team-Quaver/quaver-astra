@@ -34,6 +34,27 @@ if err == nil && st != permissionflow.Granted {
 
 macOS 27 将辅助功能分别命名为“设备控制”和“数据访问”，`Title` 会跟随这一命名。
 
+## 手机上
+
+在 iOS 和 Android 上，插件维护 `Camera`、`Microphone`、`Photos`、`Contacts` 和 `Notifications`，在 Android 上还有 `Location`、`Bluetooth`、`Calendars` 和 `FullDiskAccess`，通过系统的提示请求。应用要声明它请求的每个权限：iOS 上在 Info.plist 中，Android 上在 `android.permissions` 中，否则 `Request` 返回 `ErrUsageDescription`。
+
+在 Android 上，`FullDiskAccess` 是“所有文件访问权限”，让应用按路径读写共享存储中的任何文件，例如 `os.ReadFile("/sdcard/Download/notes.txt")`。从 Android 11 起，它是设置中的一个开关，没有提示：`Guide` 打开应用的开关页面，并在用户打开开关后返回。Android 10 及更早版本通过 `Request` 显示存储权限的提示。应用要声明这三个权限；声明了 `MANAGE_EXTERNAL_STORAGE` 时，`mygo build` 还会保留 Android 10 按路径访问的能力（`requestLegacyExternalStorage`）：
+
+```json
+"android": {
+  "permissions": ["MANAGE_EXTERNAL_STORAGE", "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE"]
+}
+```
+
+```go
+st, err := permissionflow.Request(ctx, permissionflow.FullDiskAccess) // Android 11 之前显示提示
+if err == nil && st != permissionflow.Granted {
+	st, err = permissionflow.Guide(ctx, permissionflow.FullDiskAccess, permissionflow.GuideOptions{})
+}
+```
+
+Google Play 只允许部分类型的应用（如文件管理器和备份应用）声明 `MANAGE_EXTERNAL_STORAGE`。要读取用户选择的文件，`Dialog.Open` 不需要任何权限：它显示系统的选择器，并给出文件的副本。
+
 ## 检查与请求
 
 `Check` 返回权限状态 `Status`，不会询问用户：结果为 `Granted`、`Denied`、`NotDetermined`（尚未询问），或系统无法判断时的 `Unknown`。macOS 不提供辅助功能、屏幕录制和输入监控权限是否已请求过的信息，因此这些权限在获准前都返回 `Denied`；屏幕录制权限的变化还需重启应用后才能检测到。

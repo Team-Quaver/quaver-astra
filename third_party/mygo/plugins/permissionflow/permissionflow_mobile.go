@@ -21,17 +21,7 @@ func call(ctx context.Context, method string, p Permission) (Status, error) {
 	var r struct {
 		Status string `json:"status"`
 	}
-	err := mygo.Native("permissionflow").Call(ctx, method, map[string]string{"permission": string(p)}, &r)
-	var n *mygo.NativeError
-	if errors.As(err, &n) {
-		switch n.Code {
-		case "Unsupported":
-			return Unknown, errors.ErrUnsupported
-		case "NoUsageDescription":
-			return Unknown, ErrUsageDescription
-		}
-		return Unknown, err
-	}
+	err := nativeErr(mygo.Native("permissionflow").Call(ctx, method, map[string]string{"permission": string(p)}, &r))
 	if err != nil {
 		return Unknown, err
 	}
@@ -51,7 +41,20 @@ func check(p Permission) (Status, error) { return call(context.Background(), "ch
 func request(ctx context.Context, p Permission) (Status, error) { return call(ctx, "request", p) }
 
 func openSettings(p Permission) error {
-	return mygo.Native("permissionflow").Call(context.Background(), "openSettings", map[string]string{"permission": string(p)}, nil)
+	return nativeErr(mygo.Native("permissionflow").Call(context.Background(), "openSettings", map[string]string{"permission": string(p)}, nil))
+}
+
+// nativeErr turns the native code's failures into the package's errors.
+func nativeErr(err error) error {
+	if n, ok := errors.AsType[*mygo.NativeError](err); ok {
+		switch n.Code {
+		case "Unsupported":
+			return errors.ErrUnsupported
+		case "NoUsageDescription":
+			return ErrUsageDescription
+		}
+	}
+	return err
 }
 
 func guide(ctx context.Context, p Permission, _ GuideOptions) (Status, error) {

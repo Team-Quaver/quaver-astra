@@ -19,7 +19,10 @@ type diffSide struct {
 	blks    []block
 	// hideV counts how often the side's hidden lines changed (setSide):
 	// what the diff's find keys its matches on, for the shown lines only.
-	hideV int
+	hideV        int
+	palette      diffColors
+	background   style.Color
+	paletteReady bool
 }
 
 func (s *diffSide) hidden() []lineSpan { return s.hide }
@@ -53,7 +56,16 @@ func (s *diffSide) empty() bool {
 	return s.d.noLines(s.d.eds[1].view.text, false)
 }
 
-func (s *diffSide) colors(ed *editor) diffColors { return ed.theme.diff(isDark(ed.theme.Background)) }
+func (s *diffSide) colors(ed *editor) diffColors {
+	t := ed.theme
+	p := &s.palette
+	if !s.paletteReady || s.background != t.Background || p.added != t.Added || p.deleted != t.Deleted || p.modified != t.Modified {
+		s.background = t.Background
+		*p = t.diff(isDark(t.Background))
+		s.paletteReady = true
+	}
+	return *p
+}
 
 func (s *diffSide) lineStyle(line int) lineLook {
 	d := s.d
@@ -94,7 +106,50 @@ func (s *diffSide) lineStyle(line int) lineLook {
 	if s.old {
 		side = DiffOld
 	}
+	flagged := d.flagged(side, line)
+	if s.unified && !flagged && len(d.Flagged) > 0 {
+		// An unchanged line is the old side's too.
+		if old, ok := d.model.oldLineOf(line); ok {
+			flagged = d.flagged(DiffOld, old)
+		}
+	}
+	if flagged {
+		st = s.flaggedLook(ed, st)
+	}
 	return s.selectedLook(ed, side, line, st)
+}
+
+// flaggedLook returns st as a line of Flagged has it.
+func (s *diffSide) flaggedLook(ed *editor, st lineLook) lineLook {
+	w := ed.theme.Warning
+	st.bg, st.gutter, st.number, st.sign = w.Alpha(0.16), w.Alpha(0.3), w, "!"
+	if s.d.Indicators == DiffBars && !s.d.unaligned() {
+		st.bar, st.stripes = w, false
+	}
+	return st
+}
+
+// hashDeleted hashes which of the deleted lines of b are flagged or
+// selected by their numbers: the row they are painted with paints again as
+// that changes.
+func (s *diffSide) hashDeleted(h *hasher, b *block) {
+	d := s.d
+	add := func(kind int, side DiffSide, first, last int) {
+		if first, last = max(first, b.from), min(last, b.to-1); side == DiffOld && first <= last {
+			h.int(kind)
+			h.int(first - b.from)
+			h.int(last - b.from)
+		}
+	}
+	if d.hasSel {
+		add(1, d.selected.Side, d.selected.Start, d.selected.End)
+	}
+	for _, r := range d.extraSel {
+		add(1, r.Side, r.Start, r.End)
+	}
+	for _, f := range d.Flagged {
+		add(2, f.Side, f.First, f.Last)
+	}
 }
 
 // selectedLook returns st tinted as a line selected by its number
@@ -176,7 +231,7 @@ func (s *diffSide) paintBlock(p *ui.Painter, ed *editor, b *block, r ui.Rect, to
 			if st := s.lineStyle(b.line); st.bg.A != 0 {
 				p.Fill(ui.Rect{X: r.X + ed.gutterW, Y: r.Y, W: r.W - ed.gutterW, H: r.H}, st.bg, 0)
 				if st.gutter.A != 0 {
-					p.Fill(ui.Rect{X: r.X, Y: r.Y, W: ed.gutterW, H: r.H}, st.gutter, 0)
+					ed.fillGutter(p, ui.Rect{X: r.X, Y: r.Y, W: ed.gutterW, H: r.H}, st.gutter)
 				}
 			}
 		}
@@ -216,6 +271,7 @@ func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect, 
 	d := s.d
 	ov := &d.oldView
 	ov.setTheme(ed.theme)
+	ov.bracketColors = d.BracketColors
 	dc := s.colors(ed)
 	lh := ed.view.lineHeight
 	ox := r.X + ed.textX - ed.scrollX
@@ -251,16 +307,19 @@ func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect, 
 		}
 	}
 	for _, pl := range lines {
-		look := lineLook{number: dc.deleted}
+		look := lineLook{number: dc.deleted, bar: dc.deleted, stripes: true}
 		if !d.NoBackground {
 			look.bg, look.gutter = dc.deletedLine, dc.deletedGutter
+		}
+		if d.flagged(DiffOld, pl.line) {
+			look = s.flaggedLook(ed, look)
 		}
 		look = s.selectedLook(ed, DiffOld, pl.line, look)
 		if look.bg.A != 0 {
 			p.Fill(ui.Rect{X: text.X, Y: pl.y, W: text.W, H: pl.h}, look.bg, 0)
 		}
 		if look.gutter.A != 0 {
-			p.Fill(ui.Rect{X: r.X, Y: pl.y, W: ed.gutterW, H: pl.h}, look.gutter, 0)
+			ed.fillGutter(p, ui.Rect{X: r.X, Y: pl.y, W: ed.gutterW, H: pl.h}, look.gutter)
 		}
 		if !d.NoLineNumbers {
 			n := pl.line + 1
@@ -275,7 +334,7 @@ func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect, 
 			ed.view.paintRow(p, &lineLayout{disp: num}, &nr, r.X+ed.gutterW-4-ed.view.charWidth*0.5-lay.Width, pl.y, -1e9, 2e9, &nc, func(int, style.Color) style.Color { return col })
 		}
 		if d.Indicators == DiffBars {
-			ed.paintBar(p, ui.Rect{X: r.X, Y: pl.y, W: 4, H: pl.h}, float64(pl.y-r.Y)+top, lineLook{bar: dc.deleted, stripes: true})
+			ed.paintBar(p, ui.Rect{X: r.X, Y: pl.y, W: 4, H: pl.h}, float64(pl.y-r.Y)+top, look)
 		}
 	}
 	p.Clip(text, 0, func() {
@@ -283,7 +342,11 @@ func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect, 
 			l := pl.l
 			ov.colorsOf(l, &cc)
 			if d.Indicators == DiffClassic {
-				s.paintSign(p, ed, "-", r.X+ed.textX-ed.view.charWidth*1.5, pl.y, dc.deleted)
+				sign, col := "-", dc.deleted
+				if d.flagged(DiffOld, pl.line) {
+					sign, col = "!", ed.theme.Warning
+				}
+				s.paintSign(p, ed, sign, r.X+ed.textX-ed.view.charWidth*1.5, pl.y, col)
 			}
 			for ri := range l.rows {
 				row := &l.rows[ri]
@@ -295,7 +358,8 @@ func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect, 
 				}
 				if d.Inline != DiffInlineNone {
 					for _, w := range words.oldWords[pl.line] {
-						rects = mergeRects(ov.rangeRects(l, row, l.toDisp(w.start, false), l.toDisp(w.end, false), rects[:0]))
+						da, db := l.dispSpan(w.start, w.end)
+						rects = mergeRects(ov.rangeRects(l, row, da, db, rects[:0]))
 						for _, rc := range rects {
 							p.Fill(ui.Rect{X: ox + rc.X, Y: ry, W: rc.W, H: lh}, dc.deletedWord, 3)
 						}

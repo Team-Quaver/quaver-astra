@@ -13,7 +13,10 @@ import (
 // number of items for the end; move the items there. As they are dragged,
 // a copy of the row follows the pointer, a line shows where they would
 // go, and the list scrolls while the pointer is near its top or bottom.
-// Dropped where they are, nothing moves. With MoveAnimation, the rows
+// Let go above or below the list, they go to its first or last place;
+// let go past the window's edge, they go to a row's OnDragMissed when it
+// has one, as to tear them out into a window of their own. Dropped where
+// they are, nothing moves. With MoveAnimation, the rows
 // glide to their new places.
 //
 // A press on a row chosen among several chooses it alone as it is
@@ -107,7 +110,7 @@ func (l *ListElement[T, K]) dropAt(p Point) int {
 	if v.n == 0 {
 		return 0
 	}
-	y := l.contentY(p.Y)
+	y := l.contentY(v.e.unpose(v.id, p).Y)
 	i := v.rowAt(y)
 	if y >= v.top(i)+v.height(i)/2 {
 		i++
@@ -115,7 +118,8 @@ func (l *ListElement[T, K]) dropAt(p Point) int {
 	return i
 }
 
-// contentY returns where y, in the window, is in the list's content.
+// contentY returns where y, in the window as the list is laid out, is in
+// the list's content.
 func (l *ListElement[T, K]) contentY(y float32) float64 {
 	v := l.v
 	_, t, _, _ := v.e.style(v.id).edges()
@@ -123,8 +127,9 @@ func (l *ListElement[T, K]) contentY(y float32) float64 {
 	return float64(y-r.Y-t) + v.top(v.anchor) + v.off
 }
 
-// lineAt returns the line that shows where rows dropped at p go, in the
-// window, and the list's box, which it is clipped to.
+// lineAt returns the line that shows where rows dropped at p, in the
+// window, go, and the list's box, which it is clipped to, both as the list
+// is laid out.
 func (l *ListElement[T, K]) lineAt(p Point) (line, box Rect) {
 	v := l.v
 	e := v.e
@@ -178,6 +183,7 @@ func (d *rowDrag) dragMove(p Point) {
 			r.Y += b.inset.Top
 			r.H -= b.inset.Top + b.inset.Bottom
 		}
+		p := e.unpose(d.list, p)
 		switch {
 		case p.Y < r.Y+reorderEdge:
 			d.speed = -reorderSpeed * min((r.Y+reorderEdge-p.Y)/reorderEdge, 1)
@@ -205,6 +211,7 @@ func (d *rowDrag) step() {
 // keeps keeps the list the rows' target off it, above or below it or over
 // a bar covering its end, while the pointer is between its sides.
 func (d *rowDrag) keeps(p Point) nodeID {
+	p = d.e.unpose(d.list, p)
 	if r := d.e.absRect(d.list); p.X >= r.X && p.X < r.X+r.W {
 		return d.list
 	}
@@ -239,10 +246,12 @@ func (d *rowDrag) dragPaint(p *Painter) {
 		return
 	}
 	line, box := d.line(d.p)
+	dot := d.e.posedRect(d.list, Rect{line.X, line.Y - 3, 8, 8})
+	line, box = d.e.posedRect(d.list, line), d.e.posedRect(d.list, box)
 	p.clip = box
 	p.Clip(box, 0, func() {
 		p.Fill(line, style.Palette.Accent, 1)
-		p.Fill(Rect{line.X, line.Y - 3, 8, 8}, style.Palette.Accent, 4)
+		p.Fill(dot, style.Palette.Accent, min(dot.W, dot.H)/2)
 	})
 }
 

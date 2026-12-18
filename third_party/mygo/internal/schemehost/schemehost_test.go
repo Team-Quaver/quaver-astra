@@ -1,15 +1,13 @@
 package schemehost
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func schemes(names ...string) func(string) bool {
 	return func(s string) bool {
-		for _, n := range names {
-			if n == s {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(names, s)
 	}
 }
 

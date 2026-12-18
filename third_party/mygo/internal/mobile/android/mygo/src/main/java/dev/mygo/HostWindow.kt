@@ -56,7 +56,7 @@ abstract class HostWindow(val context: Context, val id: Long) {
         val size = doubleArrayOf(w / d, h / d, d, c[0] / d, c[1] / d, c[2] / d, c[3] / d, c[4] / d)
         if (last?.contentEquals(size) == true) return
         last = size
-        Go.send(Event.resized(id, size[0], size[1], size[2], size[3], size[4], size[5], size[6], size[7]))
+        Go.send(Event.resized(id, size[0], size[1], size[2], size[3], size[4], size[5], size[6], size[7], DoubleArray(0), DoubleArray(0), ""))
     }
 
     /** The insets changed: lays the window out again and tells Go. */

@@ -96,7 +96,10 @@ type ShortcutRecorderElement struct {
 
 // shortcutRecorder is the state of a ShortcutRecorder.
 type shortcutRecorder struct {
-	c     *Context
+	c *Context
+	// row is the element the app is given, whose OnChange runs as the
+	// user records or clears a shortcut.
+	row   nodeID
 	field Element
 	value *Signal[KeyShortcut]
 	// recording says it records the keys pressed; held are the modifiers
@@ -147,8 +150,8 @@ func recorderLooksOf() *recorderLooks {
 // menus nor its shortcuts. A shortcut an item of the window's menus has
 // is refused, saying which, as are those Validate refuses. It shows
 // Record Shortcut while value holds none, until Placeholder says
-// otherwise, and a button clearing it while it holds one. Name it with
-// Label.
+// otherwise, and a button clearing it while it holds one. OnChange runs
+// as the user records a shortcut or clears one. Name it with Label.
 //
 //	toggle := ui.NewSignal(ui.KeyShortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeySpace})
 //	ui.ShortcutRecorder(toggle).Label("Show launcher")
@@ -157,7 +160,7 @@ func ShortcutRecorder(value *Signal[KeyShortcut]) *ShortcutRecorderElement {
 	e := c.e
 	lk := recorderLooksOf()
 	r := &shortcutRecorder{c: c, value: value, recording: NewSignal(false), held: NewSignal(Modifiers(0)),
-		refused: NewSignal(""), empty: NewSignal(l10n.RecordShortcut())}
+		refused: NewSignal(""), empty: NewSignal(l10n.RecordShortcut()).OwnedWrite()} // Placeholder sets it in the view
 	w, _ := e.recorder.(*recorderWindow)
 	if w == nil {
 		w = &recorderWindow{}
@@ -178,7 +181,9 @@ func ShortcutRecorder(value *Signal[KeyShortcut]) *ShortcutRecorderElement {
 		})
 	}
 	row := c.add(kindBox).baseStyle(lk.row)
+	r.row = row.id
 	el := &ShortcutRecorderElement{Element: row, r: r}
+	e.x(row.id).setPlaceholder = r.empty.Set
 	shown := func() string {
 		if r.recording.Get() {
 			if s := r.refused.Get(); s != "" {
@@ -246,7 +251,7 @@ func ShortcutRecorder(value *Signal[KeyShortcut]) *ShortcutRecorderElement {
 							r.stop()
 							return
 						}
-						value.Set(KeyShortcut{})
+						setByUser(e, row.id, value, KeyShortcut{})
 					})
 				x.Draw(func(p *Painter, rect Rect) { paintCross(p, rect, 1.5, style.Palette.Background) })
 			})
@@ -316,7 +321,7 @@ func (r *shortcutRecorder) key(k KeyEvent) bool {
 		r.stop()
 		return true
 	case (k.Key == KeyBackspace || k.Key == KeyDelete) && k.Mods == 0:
-		r.value.Set(KeyShortcut{})
+		setByUser(r.c.e, r.row, r.value, KeyShortcut{})
 		r.stop()
 		return true
 	}
@@ -332,7 +337,7 @@ func (r *shortcutRecorder) key(k KeyEvent) bool {
 			r.c.Announce(why)
 			return true
 		}
-		r.value.Set(s)
+		setByUser(r.c.e, r.row, r.value, s)
 	}
 	r.stop()
 	r.c.Announce(s.String())

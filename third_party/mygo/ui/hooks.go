@@ -124,7 +124,8 @@ func (c textClient) inputState() platform.TextInputState {
 // it has it (OnKey hears the keys). A tc with a method PointerCursor(x, y
 // float32) Cursor tells the cursor where the pointer is over the element
 // or what is in it, at (x, y) in the element's box, 0 for the element's
-// own: a hand over a link. One with a method Command(name string, run
+// own: a hand over a link. Over an element inside it that sets a cursor,
+// that one shows. One with a method Command(name string, run
 // bool) bool takes the commands of the Edit and Format menus while it has
 // the focus ("copy", "paste", "bold", "alignCenter"…, as
 // platform.SurfaceCommand names them), which on macOS take their keys
@@ -407,13 +408,13 @@ func (c *Context) OpenURL(url string) { c.e.openURL(url) }
 // TextColored paints a text laid out with ShapeText at (x, y), each glyph
 // in the color colorAt gives the rune it shows (its first, in a cluster),
 // or in c where it gives none.
-func (p *Painter) TextColored(l *text.Layout, x, y float32, c style.Color, colorAt func(rune int) (style.Color, bool)) {
+func (p *Painter) TextColored(l *TextLayout, x, y float32, c style.Color, colorAt func(rune int) (style.Color, bool)) {
 	p.glyphs(l, x, y, c, colorAt)
 }
 
 // Decorate paints the underline (under) and the strikethrough (strike) of
 // the runes from from to to of l, laid out at (x, y), in c.
-func (p *Painter) Decorate(l *text.Layout, x, y float32, from, to int, c style.Color, under, strike bool) {
+func (p *Painter) Decorate(l *TextLayout, x, y float32, from, to int, c style.Color, under, strike bool) {
 	p.decorate(l, x, y, from, to, c, under, strike)
 }
 
@@ -422,7 +423,7 @@ func (p *Painter) Decorate(l *text.Layout, x, y float32, from, to int, c style.C
 // for what an app sizes before it shows, as a chip drawn in a rich text.
 // The style's MaxLines or SingleLine cut it with "…", as a text's.
 // Paint it with Painter.Text.
-func ShapeText(s string, attrs style.Attr, width float32) *text.Layout {
+func ShapeText(s string, attrs style.Attr, width float32) *TextLayout {
 	st := resolved(attrs)
 	size := st.FontSize
 	if size == 0 {
@@ -441,8 +442,38 @@ type ScrollEvent struct {
 	// scrolling a touchpad keeps on with after the fingers left it.
 	DX, DY            float32
 	Precise, Momentum bool
-	Mods              Modifiers
+	// Phase is where the scroll is in the gesture of the fingers on a
+	// touchpad, from ScrollBegan to ScrollEnded or ScrollCanceled, for a
+	// view that follows the fingers and settles as they lift, as a
+	// reader turning its pages. The momentum after the lift has none.
+	Phase ScrollPhase
+	Mods  Modifiers
 }
+
+// ScrollPhase is where a scroll is in the gesture of the fingers on a
+// touchpad (ScrollEvent.Phase). macOS tells it, Windows of a precision
+// touchpad, and Linux on Wayland; a wheel's scrolls have none, nor the
+// momentum after the fingers left, nor what other platforms send, where
+// a view tells the lift by the scrolls stopping.
+type ScrollPhase uint8
+
+const (
+	// ScrollNoPhase is a scroll outside a touchpad's gesture: a wheel's,
+	// the momentum after it, or one of a platform that does not tell.
+	ScrollNoPhase = ScrollPhase(platform.ScrollNoPhase)
+	// ScrollBegan is a gesture's first scroll, which may move nothing:
+	// the fingers touched the touchpad (macOS), or began to scroll.
+	ScrollBegan = ScrollPhase(platform.ScrollBegan)
+	// ScrollMoved is the fingers moving.
+	ScrollMoved = ScrollPhase(platform.ScrollMoved)
+	// ScrollEnded is the fingers lifting, which moves nothing; Momentum
+	// scrolls may follow.
+	ScrollEnded = ScrollPhase(platform.ScrollEnded)
+	// ScrollCanceled ends a gesture that did not complete, which moves
+	// nothing: the fingers rested and lifted without scrolling (macOS),
+	// or the system took them.
+	ScrollCanceled = ScrollPhase(platform.ScrollCanceled)
+)
 
 // Distance returns how far the scroll goes in DIPs, as scroll containers
 // move: DX and DY.

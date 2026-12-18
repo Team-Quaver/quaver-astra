@@ -23,11 +23,12 @@ import (
 // none.
 
 // languageChanged tells what read the app's language that it changed,
-// once a window of an app with catalogs mounted; lastLanguage is the
-// language it last told of, "" for the first.
+// once a window of an app with catalogs mounted; lastLanguage and
+// lastCatalog are the language and catalog version it last told of.
 var (
 	languageChanged func()
 	lastLanguage    string
+	lastCatalog     uint64
 	// views are the windows following the language. They hold them
 	// weakly: a Tester, which no one closes, goes once unreachable
 	// (#2979).
@@ -48,6 +49,7 @@ func followLanguage(e *engine) {
 		said := func(s string, at uint64, say func(string) string) { remember(s, at, say) }
 		i18nlink.Said.Store(&said)
 		sayAgain = again
+		lastCatalog = i18nlink.CatalogVersion.Load()
 	}
 	views = append(slices.DeleteFunc(views, viewGone), weak.Make(e))
 }
@@ -140,8 +142,9 @@ func bodyReadLanguage(o *reactive.Owner) {
 // window hears its language is tag: the app's, which every window hears
 // of in turn.
 func (e *engine) tellLanguage(tag string) {
-	if languageChanged != nil && tag != lastLanguage {
-		lastLanguage = tag
+	ver := i18nlink.CatalogVersion.Load()
+	if languageChanged != nil && (tag != lastLanguage || ver != lastCatalog) {
+		lastLanguage, lastCatalog = tag, ver
 		e.handle(languageChanged)
 	}
 }

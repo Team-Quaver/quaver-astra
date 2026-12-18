@@ -721,3 +721,63 @@ func countBlue(img *image.RGBA) int {
 	}
 	return n
 }
+
+// TestShapesTakeNoTextCorrection draws paths, filled in colors and a
+// gradient, stroked and rotated, and an icon, under the gamma and contrast
+// Windows corrects text with (scene.TextParams, #3692): their edges are
+// geometric, the same as without them, while text beside them is
+// corrected.
+func TestShapesTakeNoTextCorrection(t *testing.T) {
+	blue := style.RGB(30, 100, 220)
+	tt := NewTester(func() {
+		Box().Style(style.Width(200), style.Height(80)).Draw(func(p *Painter, r Rect) {
+			p.Fill(r, style.RGB(255, 255, 255), 0)
+			var wedge Path
+			wedge.MoveTo(2, 2).LineTo(12, 30).LineTo(2, 30).Close()
+			p.FillPath(&wedge, blue)
+			var faint Path
+			faint.MoveTo(20, 2).LineTo(30, 30).LineTo(20, 30).Close()
+			p.FillPath(&faint, style.RGBA(30, 100, 220, 0.28))
+			var area Path
+			area.MoveTo(40, 30).LineTo(55, 4).LineTo(70, 22).LineTo(70, 30).Close()
+			p.FillPathGradient(&area, LinearGradient{From: blue, To: style.RGB(220, 40, 60), Angle: 90})
+			var line Path
+			line.MoveTo(80, 28).LineTo(110, 3)
+			p.StrokePath(&line, 1.5, blue)
+			p.Transform(Rotation(17).Then(Translation(130, 16)), func() {
+				var tilted Path
+				tilted.MoveTo(-10, -10).LineTo(10, -6).LineTo(0, 12).Close()
+				p.FillPath(&tilted, blue)
+			})
+			p.Icon(circleSVG, Rect{X: 160, Y: 4, W: 25, H: 25}, blue)
+			p.Text(p.ShapeText("Hello", style.FontSize(14), 0), 4, 40, blue)
+		})
+	}, 200, 80)
+	s := *tt.scene()
+	render := func(text scene.TextParams) *image.RGBA {
+		s := s
+		s.Text = text
+		var r raster.Renderer
+		r.Render(&s)
+		return &image.RGBA{Pix: r.Image.RGBA(), Stride: 4 * r.Image.W, Rect: image.Rect(0, 0, r.Image.W, r.Image.H)}
+	}
+	plain := render(scene.TextParams{})
+	windows := render(scene.TextParams{GammaRatios: scene.GammaRatios(1.8), Contrast: 1, SubpixelContrast: 0.5})
+	differ := func(y0, y1 int) (n int) {
+		for y := y0; y < y1; y++ {
+			for x := range plain.Rect.Dx() {
+				i := plain.PixOffset(x, y)
+				if !bytes.Equal(plain.Pix[i:i+4], windows.Pix[i:i+4]) {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	if n := differ(0, 36); n != 0 {
+		t.Errorf("%d pixels of shapes take the text's correction", n)
+	}
+	if n := differ(38, 80); n == 0 {
+		t.Error("the text took no correction: the test checks nothing")
+	}
+}

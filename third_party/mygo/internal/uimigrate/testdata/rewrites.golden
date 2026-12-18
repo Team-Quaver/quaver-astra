@@ -29,6 +29,7 @@ func (a *app) view(query *ui.Signal[string], tab *ui.Signal[int], gain *ui.Signa
 	ui.ScrollView().Style(s.Overflow(s.ScrollBoth), s.Padding(8)).Children(func() {})
 	ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX)).Children(func() {})
 	ui.TextInput(query).Placeholder("Search").Password(true).Style(s.FontWeight(s.Bold))
+	ui.TextInput(query).ReadOnly(true).Style(s.FontWeight(s.Bold))
 	ui.Image((*ui.Bitmap)(nil)).Fit(ui.Cover).Style(s.Width(40))
 	tabs := ui.TabsBase(tab)
 	tabs.List.Children(func() {})

@@ -129,10 +129,26 @@ func (shell) OpenPath(path string) error {
 	return err
 }
 
-func (shell) ShowItemInFolder(path string) {
+// FileManager selects items in Finder.
+type FileManager struct{}
+
+func (FileManager) ShowItemInFolder(path string) {
 	withPool(func() {
 		send(workspace(), "activateFileViewerSelectingURLs:", uintptr(nsArray(fileURL(path))))
 	})
+}
+
+// Unlike activateFileViewerSelectingURLs:, selectFile: reports failure.
+// An empty root asks Finder to use its main viewer.
+func (FileManager) RevealItem(path string, done func(error)) {
+	var err error
+	withPool(func() {
+		file := nsString(path)
+		if file == 0 || !sendBool(workspace(), "selectFile:inFileViewerRootedAtPath:", uintptr(file), uintptr(nsString(""))) {
+			err = fmt.Errorf("mygo: cannot reveal %q in Finder", path)
+		}
+	})
+	done(err)
 }
 
 func (shell) TrashItem(path string) error {
@@ -352,6 +368,9 @@ func (t theme) Preferences() platform.Preferences {
 		p.ReduceMotion = sendBool(ws, "accessibilityDisplayShouldReduceMotion")
 		p.ReduceTransparency = sendBool(ws, "accessibilityDisplayShouldReduceTransparency")
 		p.HighContrast = sendBool(ws, "accessibilityDisplayShouldIncreaseContrast")
+		// NSScrollerStyleLegacy (0) keeps scroll bars visible;
+		// NSScrollerStyleOverlay (1) shows them while scrolling.
+		p.AlwaysShowScrollbars = sendInt(class("NSScroller"), "preferredScrollerStyle") == 0
 		// The accent, as the app's appearance draws it.
 		var c id
 		appearance := class("NSAppearance")

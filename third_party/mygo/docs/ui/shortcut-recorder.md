@@ -70,22 +70,29 @@ it, and `ui.Shortcut` its `Mods` and `Key`:
 ```go
 saved, _ := ui.ParseKeyShortcut(settings.Launcher) // "" for none
 launcher := ui.NewSignal(saved)
-ui.ShortcutRecorder(launcher).
-	OnRecording(func(on bool) {
-		// The system runs a global shortcut before the window sees the
-		// keys: pause it, so that the user can record it again.
-		if on {
-			mygo.GlobalShortcut.Unregister(settings.Launcher)
-		} else {
-			settings.Launcher = launcher.Peek().Accelerator()
-			mygo.GlobalShortcut.Register(settings.Launcher, showLauncher)
-		}
-	}).
-	Label("Show launcher")
+rec := ui.ShortcutRecorder(launcher).Label("Show launcher")
+rec.OnRecording(func(on bool) {
+	// The system runs a global shortcut before the window sees the keys:
+	// pause it, so that the user can record it again.
+	if on {
+		mygo.GlobalShortcut.Unregister(settings.Launcher)
+	} else if settings.Launcher != "" {
+		mygo.GlobalShortcut.Register(settings.Launcher, showLauncher)
+	}
+})
+rec.OnChange(func() {
+	if !rec.Recording() {
+		// The clear button, outside recording.
+		mygo.GlobalShortcut.Unregister(settings.Launcher)
+	}
+	settings.Launcher = launcher.Peek().Accelerator()
+})
 ```
 
-`OnRecording` runs as recording starts and stops; `Record` starts it from
-code, as a Change button beside the field does.
+`OnChange` runs as the user records a shortcut or clears one, by
+Backspace, Delete or the clear button, before recording stops; not as the
+app sets the signal. `OnRecording` runs as recording starts and stops;
+`Record` starts it from code, as a Change button beside the field does.
 
 ## Accessibility
 

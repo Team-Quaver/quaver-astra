@@ -41,8 +41,8 @@ func TestParsePath(t *testing.T) {
 			}
 		}
 	}
-	if p, err := ParsePath(""); err != nil || len(p.cmds) != 0 {
-		t.Errorf("empty data: %d commands, %v", len(p.cmds), err)
+	if p, err := ParsePath(""); err != nil || len(p.ops) != 0 {
+		t.Errorf("empty data: %d commands, %v", len(p.ops), err)
 	}
 	// In error, the path up to the error, as SVG draws it.
 	for _, d := range []string{"M0 0 L10 10 L20", "M0 0 L10 10 x", "L10 10", "M0 0 L10 10 Z 5"} {
@@ -51,8 +51,8 @@ func TestParsePath(t *testing.T) {
 			t.Errorf("%q: error %v", d, err)
 			continue
 		}
-		if want := map[bool]int{true: 0, false: 2}[d[0] == 'L']; len(p.cmds) < want {
-			t.Errorf("%q: %d commands before the error", d, len(p.cmds))
+		if want := map[bool]int{true: 0, false: 2}[d[0] == 'L']; len(p.ops) < want {
+			t.Errorf("%q: %d commands before the error", d, len(p.ops))
 		}
 	}
 	defer func() {
@@ -214,6 +214,38 @@ func TestAnimationFrameRate(t *testing.T) {
 	paints(120, 8)
 	if tt.h.frameRate != 0 || tt.FrameRequested() {
 		t.Errorf("at rest: told %v, frame asked %v", tt.h.frameRate, tt.FrameRequested())
+	}
+}
+
+func TestAnimationFrameRateNonFinite(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fps  float32
+	}{
+		{"NaN", float32(math.NaN())},
+		{"+Inf", float32(math.Inf(1))},
+		{"-Inf", float32(math.Inf(-1))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			draws := 0
+			tt := NewTester(func() {
+				Box().Style(style.Width(20), style.Height(20)).Draw(func(p *Painter, r Rect) {
+					draws++
+					p.AnimationFrameRate(tc.fps)
+				})
+			}, 100, 100)
+			defer tt.Close()
+			if !tt.FrameRequested() {
+				t.Error("drawing did not request the next animation frame")
+			}
+			if tt.e.pacing != nil {
+				t.Error("non-finite rate enabled frame pacing")
+			}
+			tt.Frame()
+			if draws != 2 {
+				t.Errorf("painted %d times after two frames, want 2", draws)
+			}
+		})
 	}
 }
 

@@ -88,6 +88,42 @@ func clickNotification(t *testing.T, n *Notification) {
 	onMain(func() { fb.ClickNotification(n.id) })
 }
 
+// A replaced notification's Close removes neither its replacement
+// nor its backend entry: showing a second notification with the
+// same ID replaces the first, and the first closing afterwards (or
+// a never-shown notification with that ID) must leave the shown one
+// and its clicks alone.
+func TestNotificationStaleClose(t *testing.T) {
+	first := showNotification(t, NotificationOptions{ID: "stale-close", Body: "first"})
+	second := showNotification(t, NotificationOptions{ID: "stale-close", Body: "second"})
+	clicked := 0
+	second.OnClick(func() { clicked++ })
+	// A never-shown notification with the shown ID closes nothing.
+	NewNotification(NotificationOptions{ID: "stale-close", Body: "ghost"}).Close()
+	first.Close()
+	if got := fb.Notification("stale-close"); got == nil || got.Body != "second" {
+		t.Fatalf("after the replaced notification closed, shown = %v, want the replacement", got)
+	}
+	clickNotification(t, second)
+	if clicked != 1 {
+		t.Errorf("replacement clicks after stale Close: %d", clicked)
+	}
+}
+
+// A notification of an earlier run, which outlives it, is closed by a
+// new notification with its ID: nothing of this run holds that ID.
+func TestNotificationCloseEarlierRun(t *testing.T) {
+	earlier := showNotification(t, NotificationOptions{ID: "earlier-run", Body: "earlier"})
+	// The run that showed it has ended.
+	notifications.Lock()
+	delete(notifications.byID, earlier.id)
+	notifications.Unlock()
+	NewNotification(NotificationOptions{ID: "earlier-run"}).Close()
+	if got := fb.Notification("earlier-run"); got != nil {
+		t.Fatalf("the earlier run's notification is still shown: %v", got)
+	}
+}
+
 // TestNotificationCloseOnClick: a click reaches the notification's
 // listeners, which may Close it, as macOS keeps it otherwise, and show
 // another, as answering a message does, which stays.

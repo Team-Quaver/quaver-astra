@@ -120,6 +120,7 @@ var prepareGPU func(s platform.Surface, ready func()) bool
 
 // AttachContent connects the content to a window; package mygo calls it.
 func (v *Content) AttachContent(conn *surface.Conn) {
+	surface.Current = currentConn
 	h := &windowHost{conn: conn}
 	e := newEngine(h)
 	e.accessPace, e.accessLater = accessPace, h.later
@@ -242,7 +243,8 @@ func (e *engine) followed(t *Theme) *Theme {
 func platformPreferences(p platform.Preferences) Preferences {
 	pr := Preferences{
 		ReduceMotion: p.ReduceMotion, ReduceTransparency: p.ReduceTransparency, HighContrast: p.HighContrast,
-		TextScale: float32(p.TextScale), Pointer: PointerAccuracy(p.Pointer), AnyPointer: PointerAccuracy(p.AnyPointer),
+		AlwaysShowScrollbars: p.AlwaysShowScrollbars,
+		TextScale:            float32(p.TextScale), Pointer: PointerAccuracy(p.Pointer), AnyPointer: PointerAccuracy(p.AnyPointer),
 		NoHover: p.NoHover, NoAnyHover: p.NoAnyHover,
 	}
 	if p.Accent.A > 0 {
@@ -257,12 +259,27 @@ func platformPreferences(p platform.Preferences) Preferences {
 // The themes a window follows the system's appearance with.
 var lightTheme, darkTheme = LightTheme(), DarkTheme()
 
+// currentConn returns the connection of the window whose view is being
+// made or whose handlers run, and nil outside them, or in a Tester
+// (surface.Current, for mygo.CurrentWindow).
+func currentConn() *surface.Conn {
+	if top == &outside {
+		return nil
+	}
+	if h, ok := top.e.host.(*windowHost); ok {
+		return h.conn
+	}
+	return nil
+}
+
 // windowHost presents frames on a window's surface, with a GPU renderer
 // when the platform has one and in memory otherwise.
 type windowHost struct {
 	conn *surface.Conn
 	e    *engine
-	gpu  gpuRenderer
+	// clock is a test's time, time.Now when nil.
+	clock func() time.Time
+	gpu   gpuRenderer
 	// gpuTried tells that a frame tried to make the GPU renderer, and
 	// gpuSince when the renderer was made; after a failure, retryAt is when
 	// one tries again, and backoff how long the next failure waits.
@@ -320,6 +337,76 @@ type windowHost struct {
 	// could take it.
 	wait    *displayWait
 	frameAt time.Time
+	// frameClock0 is the host's time of the frame that anchored its
+	// display's clock to Go's at frameOrigin, and lastFrameAt the time of
+	// the last frame mapped (frameTime).
+	frameClock0              float64
+	frameOrigin, lastFrameAt time.Time
+	// lastPresent is when the last frame was presented, and idleTimer
+	// runs idle once frames stop, at idleAt when idleArmed.
+	lastPresent time.Time
+	idleTimer   *time.Timer
+	idleAt      time.Time
+	idleArmed   bool
+}
+
+// frameIdle is how long after the last frame the host frees the frame
+// drawn in memory, as large as the window, the GPU renderer what its
+// frames took (TrimIdle), and the surface gives back what its frames took
+// (platform.IdleSurface). The next frame draws whole.
+const frameIdle = 2 * time.Second
+
+// idleTrimmer is a GPU renderer that gives back what its frames took, its
+// textures and buffers, once the window is idle (Direct3D 11's): Metal's
+// and Vulkan's trim themselves.
+type idleTrimmer interface{ TrimIdle() }
+
+// armIdle has idle run d from now, unless it runs sooner already.
+func (h *windowHost) armIdle(d time.Duration) {
+	if h.conn.Post == nil {
+		return
+	}
+	at := time.Now().Add(d)
+	if h.idleArmed && !h.idleAt.After(at) {
+		return
+	}
+	h.idleAt, h.idleArmed = at, true
+	if h.idleTimer == nil {
+		h.idleTimer = time.AfterFunc(d, func() { h.conn.Post(h.idle) })
+	} else {
+		h.idleTimer.Reset(d)
+	}
+}
+
+// tidyLater has the engine tidy what it let go of out of sight (tidy)
+// once the window is idle.
+func (h *windowHost) tidyLater() { h.armIdle(frameIdle) }
+
+// idle runs on the main thread after frames stop: it frees the frame drawn
+// in memory, what text shaped lately keeps and what the GPU renderer's
+// frames took, and has the surface give back memory, once the window is idle for
+// frameIdle. A frame since rearms it.
+func (h *windowHost) idle() {
+	h.idleArmed = false
+	if h.detached {
+		return
+	}
+	if since := time.Since(h.lastPresent); since < frameIdle {
+		h.armIdle(frameIdle - since)
+		return
+	}
+	h.e.tidy()
+	h.e.restStyles()
+	h.soft.Release()
+	if h.e.text != nil {
+		h.e.text.ReleaseShaping()
+	}
+	if r, ok := h.gpu.(idleTrimmer); ok {
+		r.TrimIdle()
+	}
+	if s, ok := h.conn.Surface.(platform.IdleSurface); ok {
+		s.Idle()
+	}
 }
 
 // direction lays the window out in the direction of the app's language,
@@ -395,7 +482,12 @@ func (h *windowHost) clipboard() clipboard {
 	return h.conn.Clipboard
 }
 
-func (h *windowHost) now() time.Time { return time.Now() }
+func (h *windowHost) now() time.Time {
+	if h.clock != nil {
+		return h.clock()
+	}
+	return time.Now()
+}
 
 // wakeAt runs the engine's timers due at t, on the main thread.
 func (h *windowHost) wakeAt(t time.Time) (stop func()) {
@@ -498,6 +590,11 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 			h.inputDue = false
 		}
 		h.tellOccluded()
+		if ev.Kind == platform.SurfaceHidden {
+			// What was removed while it showed, which no frame freed
+			// yet, is freed once idle.
+			h.e.askTidy()
+		}
 		if ev.Kind == platform.SurfaceShown && h.held && !h.occluded() {
 			// What changed out of sight draws now.
 			h.held = false
@@ -511,11 +608,16 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 		e.wake()
 		return false
 	case platform.SurfaceFrame:
-		if ev.Paced && h.waitDisplay(time.Now()) {
+		// At the display's time for the frame, where the host gives one;
+		// a frame that waits for the display draws at it too (frameAt).
+		at := time.Now()
+		if ev.FrameTime > 0 {
+			at = h.frameTime(ev.FrameTime, at)
+		}
+		if ev.Paced && h.waitDisplay(at) {
 			return true
 		}
 		h.drawsNow()
-		at := time.Now()
 		if !h.frameAt.IsZero() {
 			// Drawn once the display could take it (waitDisplay): at the
 			// time it asked for the frame. One held as well draws at the
@@ -563,6 +665,24 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 	return took
 }
 
+// frameTime maps hostTime, the time the host's display shows a frame at
+// (SurfaceEvent.FrameTime), in seconds of its monotonic clock, to Go's
+// clock, so that flings and animations step by the display's refreshes
+// rather than by when Go happens to wake up: anchored at now on the first
+// frame, and again whenever the two drift more than 50 ms apart, as after
+// a frame that ran late. Frames never go back in time.
+func (h *windowHost) frameTime(hostTime float64, now time.Time) time.Time {
+	t := h.frameOrigin.Add(time.Duration((hostTime - h.frameClock0) * float64(time.Second)))
+	if d := t.Sub(now); h.frameClock0 == 0 || hostTime < h.frameClock0 || d > 50*time.Millisecond || d < -50*time.Millisecond {
+		h.frameClock0, h.frameOrigin, t = hostTime, now, now
+	}
+	if t.Before(h.lastFrameAt) {
+		t = h.lastFrameAt
+	}
+	h.lastFrameAt = t
+	return t
+}
+
 // holds reports whether the frame the surface asks for waits until some
 // of the window shows: nothing of it does, as browsers draw nothing for
 // windows out of sight and as Apple asks of Mac apps, rather than frames
@@ -596,6 +716,8 @@ func (h *windowHost) present(s *scene.Scene) {
 		return
 	}
 	h.unshown = false
+	h.lastPresent = time.Now()
+	h.armIdle(frameIdle)
 	due := !h.retryAt.IsZero() && !time.Now().Before(h.retryAt)
 	switch {
 	case h.waitGPU():
@@ -910,6 +1032,9 @@ func (h *windowHost) detach() {
 		rt.Stop()
 	}
 	h.timers = nil
+	if h.idleTimer != nil {
+		h.idleTimer.Stop()
+	}
 	h.soft.Release()
 	if h.gpu != nil {
 		h.gpu.Release()

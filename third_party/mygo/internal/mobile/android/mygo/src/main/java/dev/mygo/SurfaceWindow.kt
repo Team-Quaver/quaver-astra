@@ -18,6 +18,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
@@ -25,6 +26,24 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.roundToLong
+import kotlin.math.sin
+
+private fun stylusTilt(e: MotionEvent, pointer: Int, history: Int = -1): Pair<Long, Long> {
+    val tilt = if (history < 0) e.getAxisValue(MotionEvent.AXIS_TILT, pointer)
+        else e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, pointer, history)
+    val orientation = if (history < 0) e.getAxisValue(MotionEvent.AXIS_ORIENTATION, pointer)
+        else e.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, pointer, history)
+    // Android's tilt is the angle off the screen's normal, and orientation
+    // where the tip points, clockwise from up: the pen leans the other way,
+    // which is what Pointer Events' angles tell, as Chromium converts them.
+    val lean = sin(tilt)
+    val x = atan2(-sin(orientation) * lean, cos(tilt))
+    val y = atan2(cos(orientation) * lean, cos(tilt))
+    return Math.toDegrees(x.toDouble()).roundToLong() to Math.toDegrees(y.toDouble()).roundToLong()
+}
 
 /**
  * A window showing native UI, which Go draws with OpenGL ES into the
@@ -69,9 +88,9 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
     override val view: View get() = box
     private var native = 0L
     private var framePending = false
-    private val frame = Choreographer.FrameCallback {
+    private val frame = Choreographer.FrameCallback { frameTimeNanos ->
         framePending = false
-        Go.send(Event.frame(wid))
+        Go.send(Event.frame(wid, frameTimeNanos / 1e9))
     }
 
     /** Whether Go presented a frame on the surface since it was made or resized (FirstFrame). */
@@ -461,8 +480,14 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
     }
 
     fun accessibilityChanged(focus: Long) {
+        val next = if (focus > 0L) focus.toInt() else View.NO_ID
+        val focusChanged = next != inputFocus
+        inputFocus = next
         nodes = null
         surface.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+        if (focusChanged && inputFocus != View.NO_ID) {
+            sendVirtual(inputFocus, AccessibilityEvent.TYPE_VIEW_FOCUSED)
+        }
     }
 
     private fun tree(): List<Node> {
@@ -470,6 +495,8 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
         val r = Go.ask(Event.accessibilityTree(wid)) ?: return emptyList()
         val n = Node.decode(AccessibilityTreeReply(r).nodes)
         nodes = n
+        if (accessFocus != View.NO_ID && n.none { it.id.toInt() == accessFocus }) accessFocus = View.NO_ID
+        if (hoveredNode != View.NO_ID && n.none { it.id.toInt() == hoveredNode }) hoveredNode = View.NO_ID
         return n
     }
 
@@ -478,6 +505,7 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             holder.addCallback(this)
             isFocusable = true
             isFocusableInTouchMode = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
 
         override fun surfaceCreated(h: SurfaceHolder) {
@@ -540,11 +568,25 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             }
         }
 
+        // Touch exploration hovers virtual nodes, as ExploreByTouchHelper does;
+        // a mouse or stylus hovers Go's pointer.
+        override fun dispatchHoverEvent(e: MotionEvent): Boolean {
+            if (exploreByTouch(e)) return true
+            return super.dispatchHoverEvent(e)
+        }
+
         // A mouse's pointer hovers.
         override fun onHoverEvent(e: MotionEvent): Boolean {
+            if (e.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER) return false
             val d = density
             val phase = if (e.actionMasked == MotionEvent.ACTION_HOVER_EXIT) "cancel" else "move"
-            Go.send(Event.touch(wid, 0, phase, "mouse", e.x / d, e.y / d, 0.0, 0, e.eventTime / 1000.0))
+            val kind = when (e.getToolType(0)) {
+                MotionEvent.TOOL_TYPE_STYLUS -> "pen"
+                else -> "mouse"
+            }
+            val (tiltX, tiltY) = if (kind == "pen") stylusTilt(e, 0) else 0L to 0L
+            val pressure = if (kind == "pen") e.getPressure(0).toDouble() else 0.0
+            Go.send(Event.touch(wid, 0, phase, kind, e.x / d, e.y / d, pressure, 0, e.eventTime / 1000.0, tiltX, tiltY, 0))
             return true
         }
 
@@ -568,18 +610,18 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
                 MotionEvent.TOOL_TYPE_STYLUS -> "pen"
                 else -> "touch"
             }
-            fun send(i: Int, phase: String) {
+            fun send(i: Int, phase: String, history: Int = -1) {
+                val (tiltX, tiltY) = if (kind(i) == "pen") stylusTilt(e, i, history) else 0L to 0L
+                val time = if (history < 0) e.eventTime else e.getHistoricalEventTime(history)
                 Go.send(Event.touch(wid, e.getPointerId(i).toLong(), phase, kind(i), e.getX(i) / d, e.getY(i) / d,
-                    e.getPressure(i).toDouble(), e.buttonState.toLong().coerceAtLeast(1), e.eventTime / 1000.0))
+                    e.getPressure(i).toDouble(), e.buttonState.toLong().coerceAtLeast(1), time / 1000.0, tiltX, tiltY, 0))
             }
             // The moves the system batched into this one since the last
             // frame, each at its own time, as VelocityTracker takes them:
             // on a fast screen most of the finger's way.
             fun sendHistory() {
                 for (h in 0 until e.historySize) for (i in 0 until e.pointerCount) {
-                    Go.send(Event.touch(wid, e.getPointerId(i).toLong(), "move", kind(i), e.getHistoricalX(i, h) / d,
-                        e.getHistoricalY(i, h) / d, e.getHistoricalPressure(i, h).toDouble(),
-                        e.buttonState.toLong().coerceAtLeast(1), e.getHistoricalEventTime(h) / 1000.0))
+                    send(i, "move", h)
                 }
             }
             when (e.actionMasked) {
@@ -660,7 +702,7 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             return Connection(this)
         }
 
-        override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider = Provider()
+        override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider = accessProvider
 
         // Autofill: to the system, the input in focus is the one field of a
         // form of its own. The window's surface draws it: only this says what
@@ -921,12 +963,58 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
 
     /** The element TalkBack's cursor is on. */
     private var accessFocus = View.NO_ID
+    /** The element with Go's keyboard focus. */
+    private var inputFocus = View.NO_ID
+    /** The element under a finger exploring the screen by touch. */
+    private var hoveredNode = View.NO_ID
+    private val accessProvider = Provider()
+
+    private fun accessibilityManager(): AccessibilityManager? =
+        context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+
+    private fun exploreByTouch(e: MotionEvent): Boolean {
+        val am = accessibilityManager() ?: return false
+        if (!am.isEnabled || !am.isTouchExplorationEnabled) return false
+        return when (e.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                val id = Node.hitTest(tree(), e.x / density, e.y / density)
+                updateHovered(id)
+                id != View.NO_ID
+            }
+            MotionEvent.ACTION_HOVER_EXIT -> {
+                if (hoveredNode != View.NO_ID) {
+                    updateHovered(View.NO_ID)
+                    true
+                } else {
+                    false
+                }
+            }
+            else -> false
+        }
+    }
+
+    private fun updateHovered(id: Int) {
+        if (hoveredNode == id) return
+        val prev = hoveredNode
+        hoveredNode = id
+        // Enter before exit, as ExploreByTouchHelper does, so TalkBack moves
+        // straight to the new item without announcing a gap.
+        if (id != View.NO_ID) sendVirtual(id, AccessibilityEvent.TYPE_VIEW_HOVER_ENTER)
+        if (prev != View.NO_ID) sendVirtual(prev, AccessibilityEvent.TYPE_VIEW_HOVER_EXIT)
+    }
 
     private fun sendVirtual(id: Int, type: Int) {
+        if (accessibilityManager()?.isEnabled != true) return
         // The constructor with a type is API 30, obtain what came before.
         @Suppress("DEPRECATION")
         val e = if (android.os.Build.VERSION.SDK_INT >= 30) AccessibilityEvent(type) else AccessibilityEvent.obtain(type)
         e.packageName = context.packageName
+        val n = nodes?.firstOrNull { it.id.toInt() == id }
+        e.className = n?.className ?: surface.javaClass.name
+        if (n != null) {
+            val label = if (n.role == 9L) n.value.ifEmpty { n.label } else n.label
+            if (label.isNotEmpty()) e.text.add(label)
+        }
         e.setSource(surface, id)
         (surface.parent as? android.view.ViewGroup)?.requestSendAccessibilityEvent(surface, e)
     }
@@ -964,40 +1052,68 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             }
             if (n.hint.isNotEmpty()) compat.tooltipText = n.hint
             val d = density
-            val box = Rect((n.x * d).toInt(), (n.y * d).toInt(), ((n.x + n.w) * d).toInt(), ((n.y + n.h) * d).toInt())
+            val parentBox = Rect((n.x * d).toInt(), (n.y * d).toInt(), ((n.x + n.w) * d).toInt(), ((n.y + n.h) * d).toInt())
+            @Suppress("DEPRECATION")
+            info.setBoundsInParent(parentBox)
+            val screenBox = Rect(parentBox)
             val loc = IntArray(2)
             surface.getLocationOnScreen(loc)
-            box.offset(loc[0], loc[1])
-            info.setBoundsInScreen(box)
+            screenBox.offset(loc[0], loc[1])
+            info.setBoundsInScreen(screenBox)
             info.isEnabled = n.states and 2 == 0L
             info.isChecked = n.states and 4 != 0L
-            info.isCheckable = n.role in longArrayOf(4, 5, 6, 31)
+            info.isCheckable = n.role in longArrayOf(4, 5, 6, 31, 41, 42)
             info.isSelected = n.states and 16 != 0L
             compat.isHeading = n.role == 43L
-            info.isVisibleToUser = true
-            info.isFocusable = true
+            info.isVisibleToUser = n.states and 1024 == 0L && !parentBox.isEmpty
+            val focusable = n.states and 1 != 0L
+            info.isFocusable = focusable
+            info.isFocused = inputFocus == virtualId
+            compat.isScreenReaderFocusable = true
             info.isAccessibilityFocused = accessFocus == virtualId
-            info.addAction(if (accessFocus == virtualId) AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_ACCESSIBILITY_FOCUS
-                else AccessibilityNodeInfo.AccessibilityAction.ACTION_ACCESSIBILITY_FOCUS)
+            info.addAction(
+                if (accessFocus == virtualId) AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_ACCESSIBILITY_FOCUS
+                else AccessibilityNodeInfo.AccessibilityAction.ACTION_ACCESSIBILITY_FOCUS,
+            )
+            if (focusable && n.actions and 2 != 0L && inputFocus != virtualId) {
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_FOCUS)
+            }
             if (n.actions and 1 != 0L) {
                 info.isClickable = true
                 info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
             }
             if (n.actions and 4 != 0L) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
             if (n.actions and 8 != 0L) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
+            if (n.actions and 32 != 0L) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN)
+            if (n.actions and 64 != 0L) {
+                info.addAction(
+                    if (n.states and 32 != 0L) AccessibilityNodeInfo.AccessibilityAction.ACTION_COLLAPSE
+                    else AccessibilityNodeInfo.AccessibilityAction.ACTION_EXPAND,
+                )
+            }
             return info
         }
 
+        override fun findFocus(focus: Int): AccessibilityNodeInfo? {
+            val id = when (focus) {
+                AccessibilityNodeInfo.FOCUS_ACCESSIBILITY -> accessFocus
+                AccessibilityNodeInfo.FOCUS_INPUT -> inputFocus
+                else -> View.NO_ID
+            }
+            return if (id == View.NO_ID) null else createAccessibilityNodeInfo(id)
+        }
+
         override fun performAction(virtualId: Int, action: Int, args: Bundle?): Boolean {
-            val name = when (action) {
-                AccessibilityNodeInfo.ACTION_CLICK -> "press"
-                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> "increment"
-                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> "decrement"
+            if (virtualId == View.NO_ID) {
+                return surface.performAccessibilityAction(action, args)
+            }
+            when (action) {
                 AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS -> {
                     if (accessFocus != virtualId) {
                         val old = accessFocus
                         accessFocus = virtualId
                         if (old != View.NO_ID) sendVirtual(old, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED)
+                        surface.invalidate()
                         sendVirtual(virtualId, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED)
                     }
                     return true
@@ -1005,14 +1121,35 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
                 AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS -> {
                     if (accessFocus == virtualId) {
                         accessFocus = View.NO_ID
+                        surface.invalidate()
                         sendVirtual(virtualId, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED)
                     }
                     return true
                 }
-                else -> return false
+            }
+            val name = Node.actionName(action) ?: return false
+            val node = tree().firstOrNull { it.id.toInt() == virtualId } ?: return false
+            if (action == AccessibilityNodeInfo.ACTION_CLICK && (node.states and 2L != 0L || node.actions and 1L == 0L)) {
+                return false
+            }
+            if (action == AccessibilityNodeInfo.ACTION_FOCUS && (node.states and 1L == 0L || node.actions and 2L == 0L)) {
+                return false
             }
             val r = Go.ask(Event.accessibilityAction(wid, virtualId.toLong(), name)) ?: return false
-            return AccessibilityActionReply(r).handled
+            val handled = AccessibilityActionReply(r).handled
+            if (handled) {
+                when (action) {
+                    AccessibilityNodeInfo.ACTION_CLICK -> sendVirtual(virtualId, AccessibilityEvent.TYPE_VIEW_CLICKED)
+                    AccessibilityNodeInfo.ACTION_FOCUS -> {
+                        surface.requestFocus()
+                        if (inputFocus != virtualId) {
+                            inputFocus = virtualId
+                            sendVirtual(virtualId, AccessibilityEvent.TYPE_VIEW_FOCUSED)
+                        }
+                    }
+                }
+            }
+            return handled
         }
     }
 
@@ -1046,9 +1183,10 @@ class Node(
 ) {
     val className: String
         get() = when (role) {
-            2L, 31L, 40L, 18L -> "android.widget.Button"
-            4L -> "android.widget.CheckBox"
-            5L -> "android.widget.RadioButton"
+            1L -> "android.widget.TextView"
+            2L, 16L, 18L, 28L, 31L, 33L, 36L, 40L -> "android.widget.Button"
+            4L, 41L -> "android.widget.CheckBox"
+            5L, 42L -> "android.widget.RadioButton"
             6L -> "android.widget.Switch"
             7L -> "android.widget.SeekBar"
             8L -> "android.widget.ProgressBar"
@@ -1058,6 +1196,34 @@ class Node(
         }
 
     companion object {
+        // Android's AccessibilityNodeInfo action IDs, as constants so unit tests
+        // can check the mapping without Android's framework stubs.
+        internal const val ACTION_SHOW_ON_SCREEN_ID = 0x01020036
+
+        fun actionName(action: Int): String? = when (action) {
+            AccessibilityNodeInfo.ACTION_CLICK -> "press"
+            AccessibilityNodeInfo.ACTION_FOCUS -> "focus"
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> "increment"
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> "decrement"
+            ACTION_SHOW_ON_SCREEN_ID -> "scrollIntoView"
+            AccessibilityNodeInfo.ACTION_EXPAND -> "expand"
+            AccessibilityNodeInfo.ACTION_COLLAPSE -> "collapse"
+            else -> null
+        }
+
+        /** The innermost visible node containing (x, y) in DIPs, or View.NO_ID (-1). */
+        fun hitTest(nodes: List<Node>, x: Double, y: Double): Int {
+            for (i in nodes.lastIndex downTo 0) {
+                val n = nodes[i]
+                if (n.states and 1024L != 0L) continue
+                if (n.w <= 0.0 || n.h <= 0.0) continue
+                if (x >= n.x && x < n.x + n.w && y >= n.y && y < n.y + n.h) {
+                    return n.id.toInt()
+                }
+            }
+            return View.NO_ID
+        }
+
         fun decode(b: ByteArray): List<Node> {
             val r = WireReader(b)
             val out = ArrayList<Node>()

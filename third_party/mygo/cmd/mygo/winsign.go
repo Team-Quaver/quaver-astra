@@ -17,6 +17,10 @@ import (
 
 // Windows configures Windows packaging.
 type Windows struct {
+	// Icon is an .ico for the executable and installer in place of the one
+	// rendered from icon. The development app uses its -dev sibling, e.g.
+	// app-dev.ico beside app.ico, when it exists.
+	Icon string `json:"icon"`
 	// DisplayName is the name Windows shows the app by when it is not
 	// name: its Start menu and desktop shortcuts, its entry in Settings >
 	// Apps, the installer's title and messages, and the product name of

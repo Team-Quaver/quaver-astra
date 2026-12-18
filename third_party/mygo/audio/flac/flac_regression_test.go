@@ -107,21 +107,16 @@ func fixedBlockFixture(t *testing.T) []byte {
 	}
 	enc.EnablePredictionAnalysis(false)
 	for offset := 0; offset < nsamples; offset += blockSize {
-		n := blockSize
-		if nsamples-offset < n {
-			n = nsamples - offset
-		}
+		n := min(nsamples-offset, blockSize)
 		f := &frame.Frame{
-			Header: frame.Header{
-				HasFixedBlockSize: true,
-				BlockSize:         uint16(n),
-				SampleRate:        sampleRate,
-				Channels:          frame.ChannelsLR,
-				BitsPerSample:     16,
-			},
+			HasFixedBlockSize: true,
+			BlockSize:         uint16(n),
+			SampleRate:        sampleRate,
+			Channels:          frame.ChannelsLR,
+			BitsPerSample:     16,
 			Subframes: []*frame.Subframe{
-				{SubHeader: frame.SubHeader{Pred: frame.PredVerbatim}, Samples: make([]int32, n), NSamples: n},
-				{SubHeader: frame.SubHeader{Pred: frame.PredVerbatim}, Samples: make([]int32, n), NSamples: n},
+				{Pred: frame.PredVerbatim, Samples: make([]int32, n), NSamples: n},
+				{Pred: frame.PredVerbatim, Samples: make([]int32, n), NSamples: n},
 			},
 		}
 		for i := range f.Subframes {

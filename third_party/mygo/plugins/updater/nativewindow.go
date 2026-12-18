@@ -192,8 +192,13 @@ func (w *window) content(c *ui.Context, v frontend.View) {
 		})
 	}
 	if v.Checkbox {
+		prompt := v.Prompt
 		w.row(style.Padding(10, 0, 0, 0)).Children(func() {
-			ui.Checkbox(w.checked, w.texts.AutomaticDownloads)
+			ui.Checkbox(w.checked, w.texts.AutomaticDownloads).OnChange(func() {
+				if w.answered != prompt && prompt == w.cur.Peek().Prompt {
+					w.s.SetAutomaticDownloads(w.checked.Peek())
+				}
+			})
 		})
 	}
 }

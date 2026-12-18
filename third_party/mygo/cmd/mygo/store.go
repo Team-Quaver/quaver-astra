@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -341,9 +342,7 @@ func (p *playClient) call(ctx context.Context, action, method, path string, head
 	}
 	req.ContentLength = size
 	req.Header.Set("Authorization", "Bearer "+p.token)
-	for k, v := range header {
-		req.Header[k] = v
-	}
+	maps.Copy(req.Header, header)
 	resp, err := p.http.Do(req)
 	if err != nil {
 		return err

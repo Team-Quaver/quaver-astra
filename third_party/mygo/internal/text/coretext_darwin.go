@@ -1449,37 +1449,42 @@ func (e *coreText) newTypesetter(font uintptr, u16 []uint16, text []rune, style 
 	}
 	key := attrsKey{font, rtl, lang}
 	attrs, cached := e.attrs[key]
-	keys, values := append(e.keys[:0], ct.fontAttributeName, ct.paragraphStyleName), append(e.values[:0], font, paragraph)
-	base := 2
-	if lang != "" {
-		// The language picks the glyphs of a font that has several, as
-		// Han characters in Chinese and Japanese, and the fonts Core Text
-		// falls back to.
-		tag := cfString(lang)
-		defer ct.release(tag)
-		keys, values = append(keys, ct.languageName), append(values, tag)
-		base++
-	}
-	if style.LetterSpacing != 0 && ct.trackingName != 0 {
-		// Tracking, in points as DIPs, keeps the font's kerning.
-		tracking := cfFloat(float64(style.LetterSpacing))
-		defer ct.release(tracking)
-		keys, values = append(keys, ct.trackingName), append(values, tracking)
-	}
-	if noKerning(style.Features) && ct.kernName != 0 {
-		zero := cfFloat(0)
-		defer ct.release(zero)
-		keys, values = append(keys, ct.kernName), append(values, zero)
-	}
-	e.keys, e.values = keys, values
-	switch {
-	case len(keys) > base || tabbed:
+	tracking := style.LetterSpacing != 0 && ct.trackingName != 0
+	kern := noKerning(style.Features) && ct.kernName != 0
+	// Tracking, kerning and a tab stop make a dictionary for this call only.
+	// Otherwise the dictionary retains its language and paragraph style, and
+	// a cache hit needs neither new attribute values nor temporary native
+	// objects.
+	if temporary := tracking || kern || tabbed; !cached || temporary {
+		keys := append(e.keys[:0], ct.fontAttributeName, ct.paragraphStyleName)
+		values := append(e.values[:0], font, paragraph)
+		if lang != "" {
+			// The language picks the glyphs of a font that has several, as
+			// Han characters in Chinese and Japanese, and the fonts Core Text
+			// falls back to.
+			tag := cfString(lang)
+			defer ct.release(tag)
+			keys, values = append(keys, ct.languageName), append(values, tag)
+		}
+		if tracking {
+			// Tracking, in points as DIPs, keeps the font's kerning.
+			value := cfFloat(float64(style.LetterSpacing))
+			defer ct.release(value)
+			keys, values = append(keys, ct.trackingName), append(values, value)
+		}
+		if kern {
+			zero := cfFloat(0)
+			defer ct.release(zero)
+			keys, values = append(keys, ct.kernName), append(values, zero)
+		}
+		e.keys, e.values = keys, values
 		attrs = cfDictionary(keys, values)
-		defer ct.release(attrs)
-	case !cached:
-		// The font of a style lives in primary, with its attributes.
-		attrs = cfDictionary(keys, values)
-		e.attrs[key] = attrs
+		if temporary {
+			defer ct.release(attrs)
+		} else {
+			// The font of a style lives in primary, with its attributes.
+			e.attrs[key] = attrs
+		}
 	}
 	attributed := ct.attributedString(0, str, attrs)
 	defer ct.release(attributed)

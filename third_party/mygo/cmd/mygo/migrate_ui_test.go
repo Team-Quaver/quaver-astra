@@ -100,3 +100,86 @@ func quit() {}
 		t.Fatalf("the second run said:\n%s", out.String())
 	}
 }
+
+// A package's component is known by its import path and result type.
+// Other packages and a variable shadowing the import keep their methods.
+func TestMigrateUIImportedComponent(t *testing.T) {
+	dir := testModule(t, map[string]string{
+		"internal/components/text.go": `package widgets
+
+import native "github.com/egoist/mygo/ui"
+
+func Muted(c *native.Context, text string) native.Element { return native.Text(c, text) }
+type Report struct{}
+func (Report) FontSize(int) Report { return Report{} }
+func (Report) Title(c *native.Context) native.Element { return native.Text(c, "title") }
+func Title() Report { return Report{} }
+`,
+		"internal/report/report.go": `package report
+
+type Report struct{}
+func Muted(string) Report { return Report{} }
+func (Report) FontSize(int) Report { return Report{} }
+`,
+		"internal/pane.go": `package app
+
+import (
+	w "example.com/app/internal/components"
+	"example.com/app/internal/report"
+	"github.com/egoist/mygo/ui"
+)
+
+func pane(c *ui.Context) {
+	w.Muted(c, "Offline").FontSize(12)
+	w.Muted(c.Key("id"), "Busy").Fill()
+	w.Title().FontSize(12)
+	report.Muted("title").FontSize(12)
+}
+func other(w interface{ Muted(string) report.Report }) {
+	w.Muted("other").FontSize(12)
+}
+`,
+		"internal/status.go": `package app
+
+import (
+	"example.com/app/internal/components"
+	"github.com/egoist/mygo/ui"
+)
+
+func status(c *ui.Context) {
+	widgets.Muted(c, "Ready").FontSize(11)
+	b := widgets.Muted(c, "Click")
+	if b.Clicked() {
+		println("clicked")
+	}
+}
+`,
+	})
+	var out bytes.Buffer
+	sub := filepath.Join(dir, "internal")
+	if err := migrateUI([]string{"-write", sub}, &out); err != nil {
+		t.Fatal(err)
+	}
+	for file, wants := range map[string][]string{
+		"pane.go": {
+			`w.Muted("Offline").Style(s.FontSize(12))`,
+			`w.Muted("Busy").Key("id").Style(s.Width(s.Fill), s.Height(s.Fill))`,
+			`w.Title().FontSize(12)`, `report.Muted("title").FontSize(12)`, `w.Muted("other").FontSize(12)`,
+		},
+		"status.go": {`widgets.Muted("Ready").Style(s.FontSize(11))`, "b.OnClick(func() {"},
+	} {
+		got, err := os.ReadFile(filepath.Join(sub, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range wants {
+			if !strings.Contains(string(got), want) {
+				t.Errorf("missing %s in:\n%s", want, got)
+			}
+		}
+	}
+	out.Reset()
+	if err := migrateUI([]string{sub}, &out); err != nil || strings.TrimSpace(out.String()) != "nothing to migrate" {
+		t.Fatalf("second pass: %v, %s", err, out.String())
+	}
+}

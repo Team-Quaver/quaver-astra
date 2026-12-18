@@ -53,13 +53,17 @@ func (d *decoder) Len() int64 {
 }
 
 func (d *decoder) Read(dst []float32) (int, error) {
-	n := len(dst) / d.channels * sampleBytes
+	frameBytes := d.channels * sampleBytes
+	n := (len(dst) / d.channels) * frameBytes
+	if n == 0 {
+		return 0, nil
+	}
 	if cap(d.buf) < n {
 		d.buf = make([]byte, n)
 	}
 	b := d.buf[:n]
 	got, err := d.read(b)
-	got -= got % sampleBytes
+	got -= got % frameBytes
 	for i := 0; i < got/sampleBytes; i++ {
 		dst[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[sampleBytes*i:]))
 	}

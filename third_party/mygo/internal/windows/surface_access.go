@@ -494,6 +494,18 @@ func (e *uiaElement) disconnect() {
 	if has(procUiaDisconnectProvider) {
 		procUiaDisconnectProvider.Call(e.ptr(ifaceSimple))
 	}
+	// Clear n (including WebView) before tree so onPage stops reaching e.tree,
+	// and clear links so any COM reference kept past disconnect or
+	// destroyAccess cannot pin the unmounted subtree or uiaTree -> surface -> window.
+	e.n = platform.AccessNode{}
+	e.textRunes = nil
+	e.runesOf = ""
+	e.tree = nil
+	e.parent = nil
+	clear(e.children)
+	e.children = nil
+	clear(e.oldChildren)
+	e.oldChildren = nil
 	e.release()
 }
 
@@ -501,20 +513,40 @@ func (e *uiaElement) disconnect() {
 // those of old no longer in now, appended to added and removed emptied.
 func childChanges(old, now, added, removed []*uiaElement) ([]*uiaElement, []*uiaElement) {
 	added, removed = added[:0], removed[:0]
-	if slices.Equal(old, now) {
-		return added, removed // as on most frames, without comparing each with all
+	// A child occurs only once under a parent. Skip the siblings on either
+	// side of the change before comparing membership in the middle.
+	for len(old) > 0 && len(now) > 0 && old[0] == now[0] {
+		old, now = old[1:], now[1:]
 	}
-	for _, k := range old {
-		if !slices.Contains(now, k) {
-			removed = append(removed, k)
-		}
+	for len(old) > 0 && len(now) > 0 && old[len(old)-1] == now[len(now)-1] {
+		old, now = old[:len(old)-1], now[:len(now)-1]
 	}
-	for _, k := range now {
-		if !slices.Contains(old, k) {
-			added = append(added, k)
-		}
-	}
+	removed = appendMissing(removed, old, now)
+	added = appendMissing(added, now, old)
 	return added, removed
+}
+
+// appendMissing preserves event order. Small edits need no map, but a
+// large reorder must not scan all the siblings for every child.
+func appendMissing(dst, children, other []*uiaElement) []*uiaElement {
+	if min(len(children), len(other)) <= 16 {
+		for _, c := range children {
+			if !slices.Contains(other, c) {
+				dst = append(dst, c)
+			}
+		}
+		return dst
+	}
+	present := make(map[*uiaElement]bool, len(other))
+	for _, c := range other {
+		present[c] = true
+	}
+	for _, c := range children {
+		if !present[c] {
+			dst = append(dst, c)
+		}
+	}
+	return dst
 }
 
 // clearSlice empties s, letting go of what it held, and returns it to
@@ -897,7 +929,7 @@ func initUIA() {
 	// identifier of its own.
 	uiaVtbls[ifaceSimple] = vtbl(
 		cb(func(this, p uintptr) uintptr { // get_ProviderOptions
-			if e := uiaOf(this); e.onPage() {
+			if e := uiaOf(this); !e.dead && e.onPage() {
 				if hr, ok := e.pageCall(uiaGetProviderOptions, p); ok {
 					return hr
 				}
@@ -941,7 +973,7 @@ func initUIA() {
 				r, _, _ := procUiaHostProviderFromHwnd.Call(e.tree.s.hwnd, p)
 				return r
 			}
-			if e.onPage() {
+			if !e.dead && e.onPage() {
 				if hr, ok := e.pageCall(uiaGetHostRawElementProvider, p); ok {
 					return hr
 				}

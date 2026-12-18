@@ -511,6 +511,21 @@ tray.OnAppearanceChange(draw)
 draw()
 ```
 
+`SetIcon` draws the image 18 points tall on macOS. For another size, or a
+width that changes as the app runs, such as a sparkline of a rate,
+`Tray.SetIconSize(png, template, width, height)` draws it at that many points,
+whatever the PNG's pixel density; an empty `png` removes the image and leaves
+the title. Windows and Linux size tray icons themselves: there it is `SetIcon`.
+
+An icon with no title needs words for VoiceOver: `Tray.SetAccessibilityLabel`
+gives them (macOS; Windows reads the tooltip).
+
+`Tray.SetFileDropEnabled(true)` lets users drop files from Finder onto the icon
+(macOS), for a file shelf or a quick upload. `OnFileDragOver` tells when files
+are dragged over it or away, and the icon highlights meanwhile; `OnFileDrop`
+gets the files' paths. The files are copied, never moved: the app reads them
+where they are.
+
 `Tray.PopUpMenu` opens the menu set with `SetMenu` programmatically. On
 macOS, AppKit places it below the status item and highlights its button
 while the menu is open. On Windows 11 it opens as the system's tray menus
@@ -530,15 +545,12 @@ every icon again, so an app never needs to rebuild its tray.
 A tray icon does not keep the app running: the app quits when its last
 window closes ([Quitting](app.md#quitting)). To close a window to the
 tray, hide it instead, which keeps the window and the app. A quit, as the
-tray menu's `RoleQuit`, starts before the windows close, so `OnClose` can
-tell the closes it makes from the user's:
+tray menu's `RoleQuit`, closes the windows too, and one kept open cancels
+it: `CloseEvent.Quitting` tells those closes from the user's:
 
 ```go
-var quitting bool // OnBeforeQuit and OnClose run on the main thread
-mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { quitting = true })
-
 win.OnClose(func(e *mygo.CloseEvent) {
-	if !quitting {
+	if !e.Quitting {
 		e.PreventDefault()
 		win.Hide()
 	}

@@ -7,8 +7,8 @@ import (
 	"github.com/egoist/mygo/internal/reactive"
 )
 
-// Async is a value fetched off the main thread, as from a server, a
-// database or a file, read as a memo is: Get, tracked, and Peek.
+// Async is a value fetched off the main thread (NewAsync) or supplied by
+// an AsyncSource, read as a memo is: Get, tracked, and Peek.
 //
 // Before its first value lands it is not ready. A memo reading it then is
 // not ready either, and an element's binding, a Watch, an Effect, or the
@@ -31,6 +31,70 @@ import (
 type Async[T any] struct {
 	a     *reactive.Async[T]
 	again func()
+}
+
+// AsyncSource supplies the values of an Async. Call its methods on the
+// main thread, through Context.Post from another goroutine. Updates are
+// ignored once the component that made it goes.
+type AsyncSource[T any] struct{ value *Async[T] }
+
+// NewAsyncSource returns an Async and the source that supplies it, for
+// work a cache or subscription already manages. Make it in a component.
+// It starts with no value. Resolve a cache hit before the first read to
+// show it at once, without making Loading's fallback.
+func NewAsyncSource[T any]() (*Async[T], *AsyncSource[T]) {
+	if top == &outside || reactive.CurrentOwner() == nil {
+		panic("ui.NewAsyncSource called outside a component: make it in a view, Show, For or Dynamic")
+	}
+	a := &Async[T]{a: reactive.NewAsync[T]()}
+	s := &AsyncSource[T]{a}
+	OnCleanup(func() { s.OnRetry(nil) })
+	return a, s
+}
+
+// Resolve supplies a value, clearing any error and pending update.
+func (s *AsyncSource[T]) Resolve(v T) { s.value.a.Resolve(v) }
+
+// Reject gives readers err, which the nearest Errored shows. Peek keeps
+// the last value. Reject panics if err is nil.
+func (s *AsyncSource[T]) Reject(err error) {
+	if err == nil {
+		panic("ui.AsyncSource.Reject called with a nil error")
+	}
+	s.value.a.Reject(err)
+}
+
+// SetPending says a newer value is on its way. A value already shown
+// stays, and IsPending reports the update. After an error, readers wait
+// as for a first value.
+func (s *AsyncSource[T]) SetPending() { s.value.start(true) }
+
+// OnRetry sets what Refresh and an Errored's reset call to ask again.
+// Pass nil to stop taking requests.
+func (s *AsyncSource[T]) OnRetry(fn func()) {
+	a := s.value
+	if fn != nil && !a.a.Disposed() {
+		a.again = func() {
+			if a.a.Disposed() {
+				return
+			}
+			reactive.Batch(func() {
+				a.a.Retrying()
+				fn()
+			})
+		}
+	} else {
+		a.again = nil
+	}
+	a.a.OnRetry(a.again)
+}
+
+func (a *Async[T]) start(question bool) {
+	if a.a.Err() != nil {
+		a.a.Retrying()
+	} else if question && a.a.Ready() {
+		a.a.SetPending(true)
+	}
 }
 
 // NewAsync fetches a value off the main thread now, and again whenever
@@ -81,15 +145,7 @@ func newAsync[K, T any](source func() K, fetch func(ctx context.Context, key K) 
 		mine := seq
 		ctx, stop := context.WithCancel(context.Background())
 		cancel = stop
-		if a.a.Err() != nil {
-			// Asked again after a failure: what reads it waits for the
-			// answer, as for a first value.
-			a.a.Retrying()
-		} else if question && a.a.Ready() {
-			// A new question, after an answer: the answer stays until
-			// the next lands.
-			a.a.SetPending(true)
-		}
+		a.start(question)
 		go func() {
 			v, err := fetchCaught(ctx, fetch, k)
 			stop()
@@ -197,8 +253,8 @@ func (a *Async[T]) Format(f fmt.State, verb rune) {
 // effect it is reported as a write would be.
 //
 // Before the Async's source gave a key, as while it reads another Async
-// not ready, Refresh does nothing: its first key fetches. A nil Async, or
-// one not made with NewAsync, has nothing to fetch.
+// not ready, Refresh does nothing: its first key fetches. For an Async
+// made with NewAsyncSource, Refresh calls its OnRetry function, if set.
 func Refresh[T any](a *Async[T]) {
 	reactive.CheckWrite()
 	if a != nil && a.again != nil {
@@ -208,7 +264,7 @@ func Refresh[T any](a *Async[T]) {
 
 // IsPending runs fn, tracked as the code around it is, and reports
 // whether an Async it reads, itself or through memos, is fetching a value
-// for a new key: the value it gives is still the last one. It is the
+// for a new key or marked pending by AsyncSource.SetPending. It is the
 // "updating…" of a view that keeps showing what it has, while a Loading
 // shows the first load. A Refresh is not pending, and neither is a first
 // load: a read of an Async not ready in fn holds the binding as any read

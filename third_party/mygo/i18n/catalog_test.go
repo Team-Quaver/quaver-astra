@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
+
+	"github.com/egoist/mygo/internal/i18nlink"
 )
 
 // resetRegistry forgets the catalogs a test registered.
@@ -17,11 +19,8 @@ func resetRegistry(t *testing.T) {
 	t.Cleanup(func() {
 		registry.mu.Lock()
 		registry.catalogs = nil
-		registry.version.Add(1)
+		i18nlink.CatalogVersion.Add(1)
 		registry.mu.Unlock()
-		languages.mu.Lock()
-		languages.list = nil
-		languages.mu.Unlock()
 	})
 }
 
@@ -358,5 +357,251 @@ func TestCatalogAdd(t *testing.T) {
 	}
 	if err := c.Add(files(map[string]string{"german.json": `{}`})); err == nil {
 		t.Error("a file not named after a language was added")
+	}
+}
+
+func TestCatalogSetAndRemove(t *testing.T) {
+	resetRegistry(t)
+	lib, err := NewLibraryCatalog(files(libFiles), "en", "mygo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := NewCatalog(files(map[string]string{
+		"en.json":      `{"title": "Title", "only": "English only", "mygo.cancel": "Stop"}`,
+		"zh-Hans.json": `{"title": "旧标题", "mygo.cancel": "旧取消"}`,
+	}), "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var notifications atomic.Int32
+	prevHook := i18nlink.OnCatalogChanged.Load()
+	hook := func() { notifications.Add(1) }
+	i18nlink.OnCatalogChanged.Store(&hook)
+	t.Cleanup(func() { i18nlink.OnCatalogChanged.Store(prevHook) })
+
+	Register(app)
+	if notifications.Load() != 1 {
+		t.Fatalf("Register notifications = %d, want 1", notifications.Load())
+	}
+
+	// Warm caches for both app and library catalogs.
+	if got := app.Format("zh-Hans", "title", nil); got != "旧标题" {
+		t.Fatalf("before Set: app title = %q", got)
+	}
+	if got := lib.Format("zh-Hans", "cancel", nil); got != "旧取消" {
+		t.Fatalf("before Set: lib cancel = %q", got)
+	}
+
+	// Set replaces an existing language and adds a new one at the same time.
+	if err := app.Set(files(map[string]string{
+		"zh-Hans.json": `{"title": "新标题", "mygo.cancel": "新取消"}`,
+		"de.json":      `{"title": "Titel", "mygo.cancel": "Abbrechen"}`,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if notifications.Load() != 2 {
+		t.Errorf("Set notifications = %d, want 2", notifications.Load())
+	}
+	if got, want := app.Languages(), []string{"en", "de", "zh-Hans"}; !slices.Equal(got, want) {
+		t.Errorf("app.Languages() = %v, want %v", got, want)
+	}
+	if got, want := Languages(), []string{"en", "de", "zh-Hans"}; !slices.Equal(got, want) {
+		t.Errorf("Languages() = %v, want %v", got, want)
+	}
+	if got := app.Format("zh-Hans", "title", nil); got != "新标题" {
+		t.Errorf("after Set: app title = %q, want 新标题", got)
+	}
+	if got := lib.Format("zh-Hans", "cancel", nil); got != "新取消" {
+		t.Errorf("after Set: lib cancel = %q, want 新取消", got)
+	}
+	if got := lib.Format("de", "cancel", nil); got != "Abbrechen" {
+		t.Errorf("after Set: lib de cancel = %q, want Abbrechen", got)
+	}
+
+	// Set can also replace the source language while keeping it first.
+	if err := app.Set(files(map[string]string{
+		"en.json": `{"title": "Updated Title", "only": "New English only", "mygo.cancel": "Abort"}`,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.Languages()[0]; got != "en" {
+		t.Errorf("source language moved to %q", got)
+	}
+	if got := app.Format("en", "title", nil); got != "Updated Title" {
+		t.Errorf("updated source title = %q", got)
+	}
+	if got := app.Format("de", "only", nil); got != "New English only" {
+		t.Errorf("fallback to updated source = %q", got)
+	}
+
+	// Empty Set and invalid Set leave catalog unchanged and do not notify.
+	before := notifications.Load()
+	if err := app.Set(files(map[string]string{})); err != nil {
+		t.Errorf("empty Set: %v", err)
+	}
+	if err := app.Set(files(map[string]string{"not_a_tag.json": `{}`})); err == nil {
+		t.Error("invalid Set did not fail")
+	}
+	if notifications.Load() != before {
+		t.Errorf("no-op/failed Set notified: %d -> %d", before, notifications.Load())
+	}
+
+	// Remove rejects source language and invalid tags atomically.
+	if err := app.Remove("en"); err == nil {
+		t.Error("Remove(source) did not fail")
+	}
+	if err := app.Remove("de", "en"); err == nil {
+		t.Error("Remove(de, source) did not fail")
+	}
+	if err := app.Remove("de", "not a tag"); err == nil {
+		t.Error("Remove(de, invalid) did not fail")
+	}
+	if got, want := app.Languages(), []string{"en", "de", "zh-Hans"}; !slices.Equal(got, want) {
+		t.Errorf("failed Remove mutated catalog: %v", got)
+	}
+
+	// Removing absent tags or no tags is a no-op.
+	if err := app.Remove(); err != nil {
+		t.Errorf("Remove() = %v", err)
+	}
+	if err := app.Remove("fr"); err != nil {
+		t.Errorf("Remove(absent) = %v", err)
+	}
+	if notifications.Load() != before {
+		t.Errorf("no-op Remove notified: %d -> %d", before, notifications.Load())
+	}
+
+	// Remove normalizes tags and removes overrides from library lookups.
+	if err := app.Remove("zh_hans"); err != nil {
+		t.Fatal(err)
+	}
+	if notifications.Load() != before+1 {
+		t.Errorf("Remove notifications = %d, want %d", notifications.Load(), before+1)
+	}
+	if got, want := app.Languages(), []string{"en", "de"}; !slices.Equal(got, want) {
+		t.Errorf("after Remove(zh-Hans): app.Languages() = %v, want %v", got, want)
+	}
+	if got, want := Languages(), []string{"en", "de"}; !slices.Equal(got, want) {
+		t.Errorf("after Remove(zh-Hans): Languages() = %v, want %v", got, want)
+	}
+	if got := app.Format("zh-Hans", "title", nil); got != "Updated Title" {
+		t.Errorf("after Remove(zh-Hans): app title = %q, want fallback to source", got)
+	}
+	if got := lib.Format("zh-Hans", "cancel", nil); got != "取消" {
+		t.Errorf("after Remove(zh-Hans): lib cancel = %q, want library's own 取消", got)
+	}
+
+	// Unregister drops the catalog's languages and overrides.
+	Unregister(app)
+	Unregister(app) // idempotent
+	if got := Languages(); got != nil {
+		t.Errorf("after Unregister: Languages() = %v, want nil", got)
+	}
+	if got := lib.Format("de", "cancel", nil); got != "Cancel" {
+		t.Errorf("after Unregister: lib de cancel = %q, want Cancel", got)
+	}
+}
+
+func TestCatalogSetRemoveConcurrent(t *testing.T) {
+	c, err := NewCatalog(files(map[string]string{
+		"en.json": `{"hello": "Hello"}`,
+		"de.json": `{"hello": "Hallo 0"}`,
+	}), "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := range 50 {
+			_ = c.Set(files(map[string]string{"de.json": fmt.Sprintf(`{"hello": "Hallo %d"}`, i)}))
+			if i%5 == 0 {
+				_ = c.Remove("de")
+			}
+		}
+	})
+	for range 8 {
+		wg.Go(func() {
+			for range 200 {
+				got := c.Format("de", "hello", nil)
+				if got != "Hello" && !strings.HasPrefix(got, "Hallo ") {
+					t.Errorf("unexpected Format = %q", got)
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestCatalogSay(t *testing.T) {
+	c, err := NewCatalog(files(appFiles), "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lang atomic.Value
+	lang.Store("en")
+	SetLocaleFunc(func() string { return lang.Load().(string) })
+	t.Cleanup(func() {
+		SetLocaleFunc(nil)
+		i18nlink.Said.Store(nil)
+	})
+
+	readsBefore := i18nlink.LocaleReads.Load()
+	if got := c.Say("color", nil); got != "Color" {
+		t.Errorf("Say(en, color) = %q, want %q", got, "Color")
+	}
+	if got := c.Say("hello", map[string]any{"name": "Ada"}); got != "Hello, Ada!" {
+		t.Errorf("Say(en, hello) = %q, want %q", got, "Hello, Ada!")
+	}
+	if got := i18nlink.LocaleReads.Load(); got != readsBefore+2 {
+		t.Errorf("LocaleReads advanced by %d, want 2", got-readsBefore)
+	}
+
+	lang.Store("de")
+	if got := c.Say("hello", map[string]any{"name": "Ada"}); got != "Hallo, Ada!" {
+		t.Errorf("Say(de, hello) = %q, want %q", got, "Hallo, Ada!")
+	}
+
+	// Without a Said hook, a kept message without arguments allocates nothing.
+	if allocs := testing.AllocsPerRun(100, func() {
+		if c.Say("color", nil) != "Color" {
+			t.Fatal("the message changed")
+		}
+	}); allocs != 0 {
+		t.Errorf("Say without hook allocates %v times", allocs)
+	}
+
+	var gotText string
+	var gotAt uint64
+	var gotResay func(string) string
+	said := func(s string, at uint64, say func(string) string) {
+		gotText, gotAt, gotResay = s, at, say
+	}
+	i18nlink.Said.Store(&said)
+
+	lang.Store("en")
+	before := i18nlink.LocaleReads.Load()
+	if got := c.Say("color", nil); got != "Color" {
+		t.Errorf("Say with hook (color) = %q, want %q", got, "Color")
+	}
+	if gotText != "Color" || gotAt != before+1 || gotResay == nil {
+		t.Fatalf("hook got (%q, %d, %v), want (%q, %d, non-nil)", gotText, gotAt, gotResay != nil, "Color", before+1)
+	}
+	if got := gotResay("en-AU"); got != "Colour" {
+		t.Errorf("resay(en-AU, color) = %q, want %q", got, "Colour")
+	}
+	if got := gotResay("zh-TW"); got != "顏色" {
+		t.Errorf("resay(zh-TW, color) = %q, want %q", got, "顏色")
+	}
+
+	before = i18nlink.LocaleReads.Load()
+	if got := c.Say("files", map[string]any{"n": 1}); got != "1 file" {
+		t.Errorf("Say with hook (files) = %q, want %q", got, "1 file")
+	}
+	if gotText != "1 file" || gotAt != before+1 || gotResay == nil {
+		t.Fatalf("hook got (%q, %d, %v), want (%q, %d, non-nil)", gotText, gotAt, gotResay != nil, "1 file", before+1)
+	}
+	if got := gotResay("de"); got != "1 Datei" {
+		t.Errorf("resay(de, files) = %q, want %q", got, "1 Datei")
 	}
 }

@@ -307,7 +307,7 @@ func (l *remakeLog) keyed(d *dynamic, prev, k any) {
 func (l *remakeLog) keyedPointer(r *remakeDyn, prev, k any) {
 	r.changes++
 	n := r.changes
-	from, to := reflect.ValueOf(prev).Pointer(), reflect.ValueOf(k).Pointer()
+	from, to := keyPointer(prev), keyPointer(k)
 	fresh := to != 0 && from != 0 && !slices.Contains(r.keys[:], to)
 	r.remember(from)
 	r.remember(to)
@@ -324,6 +324,16 @@ func (l *remakeLog) keyedPointer(r *remakeDyn, prev, k any) {
 	if r.sameRun >= sameKeyRun {
 		l.sameKey(r)
 	}
+}
+
+// keyPointer returns the pointer key k is, or 0 for a key of another
+// kind: a key of an interface type may be nil, or a value, before or
+// after it is a pointer.
+func keyPointer(k any) uintptr {
+	if v := reflect.ValueOf(k); v.Kind() == reflect.Pointer {
+		return v.Pointer()
+	}
+	return 0
 }
 
 // sameKeyRun is how many changes in a row a pointer key goes to a new

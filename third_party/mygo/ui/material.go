@@ -19,6 +19,12 @@ type Preferences struct {
 	// HighContrast asks for more contrast: the default themes then draw
 	// borders and secondary text stronger, and the focus ring opaque.
 	HighContrast bool
+	// AlwaysShowScrollbars reports that the desktop prefers scroll bars to
+	// stay visible rather than hide until scrolling: macOS's "Show scroll
+	// bars: Always" (or an external mouse under "Automatically based on
+	// mouse or trackpad"), Windows's "Always show scrollbars", and Linux's
+	// gtk-overlay-scrolling or GNOME's overlay-scrolling turned off.
+	AlwaysShowScrollbars bool
 	// Accent is the accent color the user chose, which the default themes
 	// take (Theme.WithAccent); unset where the desktop has none.
 	Accent style.Color
@@ -147,6 +153,9 @@ func (e *engine) setPreferences(pr Preferences) {
 	}
 	if pr != e.prefs {
 		e.prefs = pr
+		if pr.AlwaysShowScrollbars && len(e.barFlashes) > 0 {
+			e.clearBarFlash(0)
+		}
 		e.markAll(dirtyPaint)
 		e.systemTheme()
 	}

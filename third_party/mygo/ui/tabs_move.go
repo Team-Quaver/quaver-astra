@@ -100,6 +100,7 @@ func (d *tabDrag) dragPaint(p *Painter) {
 	if st := e.style(cb.row.id); st.clips() {
 		clip = clip.Intersect(st.clipTo(e.absRect(cb.row.id)))
 	}
+	line, clip = e.posedRect(cb.row.id, line), e.posedRect(cb.row.id, clip)
 	p.Clip(clip, 0, func() { p.Fill(line, style.Palette.Accent, 1) })
 }
 
@@ -156,6 +157,7 @@ func (cb *choiceBase) axis() (row, back bool) {
 // tab laid out.
 func (cb *choiceBase) dropAt(p Point) (to int, at Rect, after, ok bool) {
 	row, back := cb.axis()
+	p = cb.c.e.unpose(cb.row.id, p)
 	to, after = len(cb.items), true
 	cb.shownTabs(func(i int, r Rect) bool {
 		pos, mid := p.Y, r.Y+r.H/2

@@ -367,8 +367,9 @@ page extends under them and draws the rest of the title bar: set
 the window:
 
 - On macOS, the traffic lights. `mygo.TitleBarHiddenInset` leaves more
-  room around them, and `TrafficLightPosition` moves them: the position of
-  the close button's top-left corner in the window.
+  room around them, `TitleBarHeight` centers them in a title bar that
+  tall, and `TrafficLightPosition` moves them: the position of the close
+  button's top-left corner in the window.
 - On Windows, minimize, maximize or restore, and close at the top-right
   corner, drawn as Windows 11 draws its own. They fill the height of the
   title bar, `TitleBarHeight` (32 by default), and hovering maximize opens
@@ -460,6 +461,9 @@ onFileDrop(({ paths, x, y }) => {
 and Go, with `win.OnFileDrop`. The page's own drag and drop keeps working:
 its drop listeners still get the `File` objects, and dropping files where
 the page does not handle them no longer replaces the page with the file.
+On Linux, WebKitGTK 2.50.3 and later keep the `File` objects from pages
+([WebKit bug 323277](https://bugs.webkit.org/show_bug.cgi?id=323277)), so
+there `onFileDrop` is the way to the files.
 
 ## Dark mode
 

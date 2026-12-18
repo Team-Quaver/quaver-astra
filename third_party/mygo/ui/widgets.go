@@ -77,6 +77,9 @@ func Checkbox(checked *Signal[bool], label string) Element {
 		Label(label)
 	// What a CheckboxGroup around it checks.
 	c.e.x(el.id).widget = checked
+	if checkboxMade != nil {
+		checkboxMade(c.e, el.id)
+	}
 	checkboxLook(c, el, func() CheckState {
 		if checked.Get() {
 			return CheckOn

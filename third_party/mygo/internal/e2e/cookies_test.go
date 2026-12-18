@@ -92,8 +92,8 @@ func TestCookies(t *testing.T) {
 	}
 	var names []string
 	for _, c := range sent {
-		if strings.HasPrefix(c.Name, prefix) {
-			names = append(names, strings.TrimPrefix(c.Name, prefix))
+		if after, ok := strings.CutPrefix(c.Name, prefix); ok {
+			names = append(names, after)
 		}
 	}
 	if strings.Join(names, " ") != "hidden persistent plain server" {
@@ -186,7 +186,7 @@ func TestCookieCallbackStress(t *testing.T) {
 	w := newWindow(t, mygo.WindowOptions{Title: "Cookie callback stress", Width: 200, Height: 100})
 	w.Page().LoadHTML("<title>cookie stress</title>", "")
 	waitFor(t, w, "document.title === 'cookie stress'")
-	for i := 0; i < 2100; i++ {
+	for i := range 2100 {
 		if _, err := mygo.Cookies.List(mygo.CookieFilter{}); err != nil {
 			t.Fatalf("List %d: %v", i, err)
 		}
@@ -245,7 +245,7 @@ func cookiesWhileOpening() {
 			defer mygo.App.Quit()
 			w := mygo.NewWindow(mygo.WindowOptions{Title: "Cookies while opening", Width: 200, Height: 100, URL: server.URL})
 			defer w.Destroy()
-			for i := 0; i < 16; i++ {
+			for i := range 16 {
 				if _, err := mygo.Cookies.List(mygo.CookieFilter{}); err != nil {
 					fmt.Printf("cookies: List %d: %v\n", i, err)
 					return

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	"github.com/egoist/mygo/internal/media"
 	"github.com/egoist/mygo/internal/reactive"
@@ -98,9 +99,12 @@ type VideoPlayer struct {
 
 	// eng, unless nil, plays the video with the system's framework; the
 	// fields after it are a decoder's.
-	eng  media.Engine
-	loop bool
-	held bool
+	eng        media.Engine
+	engCleanup runtime.Cleanup
+	wakeMu     sync.Mutex
+	wake       func()
+	loop       bool
+	held       bool
 	// seen says a Video showed it, which lets it play.
 	seen  bool
 	ready bool
@@ -234,7 +238,13 @@ func NewVideoPlayer(d VideoDecoder) (*VideoPlayer, error) {
 func NewEngineVideoPlayer(e media.Engine) *VideoPlayer {
 	p := newVideoPlayer(&Bitmap{img: scene.NewImageRGBA(0, 0, nil)})
 	p.eng, p.held = e, true
-	e.SetWake(p.wakeEngine)
+	w := weak.Make(p)
+	e.SetWake(func() {
+		if p := w.Value(); p != nil {
+			p.wakeEngine()
+		}
+	})
+	p.engCleanup = runtime.AddCleanup(p, func(e media.Engine) { go e.Close() }, e)
 	p.publish()
 	return p
 }
@@ -256,20 +266,13 @@ func (p *VideoPlayer) wakeFn() {
 		wake = p.dec.wake
 		p.dec.mu.Unlock()
 	} else {
-		videoWakes.Lock()
-		wake = videoWakes.m[p]
-		videoWakes.Unlock()
+		p.wakeMu.Lock()
+		wake = p.wake
+		p.wakeMu.Unlock()
 	}
 	if wake != nil {
 		wake()
 	}
-}
-
-// videoWakes are the wakes of the system's players shown, by player,
-// which engines call from their goroutines.
-var videoWakes struct {
-	sync.Mutex
-	m map[*VideoPlayer]func()
 }
 
 // setWake sets what wakes the window showing the video, nil for none.
@@ -280,16 +283,9 @@ func (p *VideoPlayer) setWake(fn func()) {
 		p.dec.mu.Unlock()
 		return
 	}
-	videoWakes.Lock()
-	defer videoWakes.Unlock()
-	if fn == nil {
-		delete(videoWakes.m, p)
-		return
-	}
-	if videoWakes.m == nil {
-		videoWakes.m = map[*VideoPlayer]func(){}
-	}
-	videoWakes.m[p] = fn
+	p.wakeMu.Lock()
+	p.wake = fn
+	p.wakeMu.Unlock()
 }
 
 // Video returns an element showing a player's video, as Image shows a
@@ -745,6 +741,26 @@ func (p *VideoPlayer) Position() time.Duration {
 	return p.position()
 }
 
+// NativePlayer returns the object of the system's media framework that
+// plays the video, for what MyGo does not wrap, as AVKit's AirPlay picker
+// (AVRoutePickerView), which routes an AVPlayer:
+//
+//   - macOS and iOS: the AVPlayer
+//   - Windows: the IMFMediaEngine
+//   - Linux: GStreamer's playbin, a GstElement
+//
+// It returns 0 in browsers, for a decoder's video, and once the player is
+// closed. The object is borrowed: Close releases it, so retain it (AddRef,
+// gst_object_ref) to keep it longer. Route and observe the video with it,
+// but play, pause and seek with the VideoPlayer, which keeps its own state.
+// Call it on the main thread.
+func (p *VideoPlayer) NativePlayer() uintptr {
+	if np, ok := p.eng.(media.NativePlayer); ok && !p.closed {
+		return np.NativePlayer()
+	}
+	return 0
+}
+
 func (p *VideoPlayer) position() time.Duration {
 	if p.eng != nil {
 		if p.closed {
@@ -847,6 +863,7 @@ func (p *VideoPlayer) Close() {
 	p.cancelTick()
 	p.setWake(nil)
 	if p.eng != nil {
+		p.engCleanup.Stop()
 		p.releasePiP()
 		p.eng.SetWake(nil)
 		p.eng.Close()

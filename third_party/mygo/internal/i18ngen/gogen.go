@@ -138,10 +138,9 @@ func goSource(c *Catalog, pkg string, zipped bool) ([]byte, error) {
 	w("// \"zh-Hant\", or of the catalog's language that suits it best, \"\" for the\n// source language.\n")
 	w("func In(locale string) Messages { return Messages{locale} }\n")
 	for _, k := range c.Keys {
-		var params, names, values []string
+		var params, values []string
 		for _, p := range k.Params {
 			params = append(params, p.Go+" "+types[p.Type][0])
-			names = append(names, p.Go)
 			values = append(values, strconv.Quote(p.Name)+": "+p.Go)
 		}
 		args := "nil"
@@ -149,7 +148,7 @@ func goSource(c *Catalog, pkg string, zipped bool) ([]byte, error) {
 			args = "map[string]any{" + strings.Join(values, ", ") + "}"
 		}
 		w("\n%s", goDoc(k, "the language the app shows"))
-		w("func %s(%s) string {\n\treturn i18n.Say(func(l string) string { return In(l).%s(%s) })\n}\n", k.GoName, strings.Join(params, ", "), k.GoName, strings.Join(names, ", "))
+		w("func %s(%s) string {\n\treturn Catalog.Say(%q, %s)\n}\n", k.GoName, strings.Join(params, ", "), k.Name, args)
 		w("\n%s", goDoc(k, "the language of msgs"))
 		w("func (msgs Messages) %s(%s) string {\n\treturn Catalog.Format(msgs.locale, %q, %s)\n}\n", k.GoName, strings.Join(params, ", "), k.Name, args)
 	}
@@ -179,7 +178,7 @@ func goDoc(k *Key, where string) string {
 func comment(text string) string {
 	var b strings.Builder
 	line := "//"
-	for _, word := range strings.Fields(text) {
+	for word := range strings.FieldsSeq(text) {
 		if len(line) > 2 && len(line)+1+len(word) > 76 {
 			b.WriteString(line + "\n")
 			line = "//"

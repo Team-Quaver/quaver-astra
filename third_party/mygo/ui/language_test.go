@@ -15,7 +15,7 @@ import (
 // translatedApp has the Testers of the test follow the app's language as
 // an app with catalogs does, saying messages of a catalog in English and
 // German. It returns the function saying a message as the functions
-// `mygo generate` writes do (i18n.Say), the one saying it as they did
+// `mygo generate` writes do (Catalog.Say), the one saying it as they did
 // before them, reading the language and formatting (In(i18n.Locale())),
 // and the one changing the app's language, which tells tt's window as an
 // app does.
@@ -35,22 +35,19 @@ func translatedApp(t *testing.T) (say, sayRead func(key string, args ...any) str
 	t.Cleanup(func() {
 		i18n.SetLocaleFunc(nil)
 		translated = i18nlink.Translated.Load
-		languageChanged, views, lastLanguage = nil, nil, ""
+		languageChanged, views, lastLanguage, lastCatalog = nil, nil, "", 0
 		i18nlink.Said.Store(nil)
 		sayAgain, said, saidNext = nil, [len(said)]saidMessage{}, 0
 		reactive.Outside(nil, nil)
 	})
-	format := func(l, key string, args []any) string {
-		var m map[string]any
-		if len(args) > 0 {
-			m = map[string]any{"n": args[0]}
+	named := func(args []any) map[string]any {
+		if len(args) == 0 {
+			return nil
 		}
-		return cat.Format(l, key, m)
+		return map[string]any{"n": args[0]}
 	}
-	say = func(key string, args ...any) string {
-		return i18n.Say(func(l string) string { return format(l, key, args) })
-	}
-	sayRead = func(key string, args ...any) string { return format(i18n.Locale(), key, args) }
+	say = func(key string, args ...any) string { return cat.Say(key, named(args)) }
+	sayRead = func(key string, args ...any) string { return cat.Format(i18n.Locale(), key, named(args)) }
 	setLang = func(tt *Tester, tag string) {
 		lang.Store(tag)
 		tt.SetLocale(tag)
@@ -364,5 +361,86 @@ func TestTesterLocaleSaysCatalogs(t *testing.T) {
 	tt = NewTester(view, 300, 200)
 	if !tt.HasExactText("Hello") || i18n.Locale() != "en" {
 		t.Errorf("the next Tester: %q in %q", tt.Texts(), i18n.Locale())
+	}
+}
+
+// Replacing messages of the active language in a catalog refreshes both
+// in-place bindings / i18n.Say texts (without remaking the view) and views
+// whose body read the language directly (remaking the view), even though
+// the locale tag itself did not change.
+func TestCatalogUpdateRefreshesSameLanguage(t *testing.T) {
+	cat, err := i18n.NewCatalog(fstest.MapFS{
+		"en.json":      {Data: []byte(`{"hello": "Hello", "more": "More"}`)},
+		"zh-Hans.json": {Data: []byte(`{"hello": "你好 v1", "more": "更多 v1"}`)},
+	}, "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lang atomic.Value
+	lang.Store("zh-Hans")
+	i18n.SetLocaleFunc(func() string { return lang.Load().(string) })
+	translated = func() bool { return true }
+	t.Cleanup(func() {
+		i18n.SetLocaleFunc(nil)
+		translated = i18nlink.Translated.Load
+		languageChanged, views, lastLanguage, lastCatalog = nil, nil, "", 0
+		i18nlink.Said.Store(nil)
+		sayAgain, said, saidNext = nil, [len(said)]saidMessage{}, 0
+		reactive.Outside(nil, nil)
+	})
+
+	// 1. In-place bindings and i18n.Say update without remaking the view.
+	made := 0
+	var count *Signal[int]
+	tt := NewTester(func() {
+		made++
+		count = NewSignal(0)
+		Column().Children(func() {
+			Text(cat.Say("hello", nil))
+			Text(func() string { return cat.Say("more", nil) })
+		})
+	}, 300, 200)
+	count.Set(7)
+	tt.SetLocale("zh-Hans")
+	if !tt.HasExactText("你好 v1") || !tt.HasExactText("更多 v1") {
+		t.Fatalf("before update: %q", tt.Texts())
+	}
+	if err := cat.Set(fstest.MapFS{
+		"zh-Hans.json": {Data: []byte(`{"hello": "你好 v2", "more": "更多 v2"}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tt.SetLocale("zh-Hans")
+	if !tt.HasExactText("你好 v2") || !tt.HasExactText("更多 v2") || tt.HasExactText("你好 v1") {
+		t.Errorf("after in-place update: %q", tt.Texts())
+	}
+	if made != 1 || count.Peek() != 7 {
+		t.Errorf("view remade %d times (count=%d), want 1 (count=7)", made, count.Peek())
+	}
+
+	// 2. A view whose body formatted the message directly remakes when the catalog changes,
+	// and does not remake again when SetLocale is called with the same language and no change.
+	remade := 0
+	tt2 := NewTester(func() {
+		remade++
+		Text(cat.Format(i18n.Locale(), "hello", nil) + "!")
+	}, 300, 100)
+	tt2.SetLocale("zh-Hans")
+	if !tt2.HasExactText("你好 v2!") {
+		t.Fatalf("before remake: %q", tt2.Texts())
+	}
+	before := remade
+	if err := cat.Set(fstest.MapFS{
+		"zh-Hans.json": {Data: []byte(`{"hello": "你好 v3", "more": "更多 v3"}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tt2.SetLocale("zh-Hans")
+	if remade != before+1 || !tt2.HasExactText("你好 v3!") {
+		t.Errorf("after catalog update: remade=%d (was %d), texts=%q", remade, before, tt2.Texts())
+	}
+	tt2.SetLocale("zh-Hans")
+	if remade != before+1 {
+		t.Errorf("same language without catalog change remade view: %d -> %d", before+1, remade)
 	}
 }

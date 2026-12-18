@@ -2,15 +2,58 @@
 
 package darwin
 
-import "math"
+import (
+	"math"
+
+	"github.com/egoist/mygo/internal/platform"
+)
 
 // The phases of a touchpad's scrolling gesture (NSEventPhase).
 const (
-	phaseBegan     = 1 << 0
-	phaseChanged   = 1 << 2
-	phaseEnded     = 1 << 3
-	phaseCancelled = 1 << 4
+	phaseBegan      = 1 << 0
+	phaseStationary = 1 << 1
+	phaseChanged    = 1 << 2
+	phaseEnded      = 1 << 3
+	phaseCancelled  = 1 << 4
+	phaseMayBegin   = 1 << 5
 )
+
+// scrollGesture follows a touchpad's scrolling gesture for the content's
+// ScrollPhase. As Flutter reads AppKit's phases, the gesture begins as
+// the fingers touch the touchpad (may begin), which a view following
+// them hears to stop what it animates, and the began that follows once
+// they move is a move; fingers lifted without moving cancel it. An end
+// outside a gesture, which AppKit sends at times, has no phase: each
+// ScrollBegan has one ScrollEnded or ScrollCanceled.
+type scrollGesture struct{ on bool }
+
+// phase returns the ScrollPhase of a scroll of NSEventPhase phase, 0 for
+// a mouse's wheel and the momentum after a gesture.
+func (g *scrollGesture) phase(phase int) platform.ScrollPhase {
+	switch {
+	case phase&(phaseMayBegin|phaseBegan) != 0:
+		if g.on {
+			return platform.ScrollMoved
+		}
+		g.on = true
+		return platform.ScrollBegan
+	case phase&(phaseChanged|phaseStationary) != 0:
+		if !g.on {
+			// A gesture whose start went elsewhere, as to a window
+			// that was not key.
+			g.on = true
+			return platform.ScrollBegan
+		}
+		return platform.ScrollMoved
+	case phase&(phaseEnded|phaseCancelled) != 0 && g.on:
+		g.on = false
+		if phase&phaseEnded != 0 {
+			return platform.ScrollEnded
+		}
+		return platform.ScrollCanceled
+	}
+	return platform.ScrollNoPhase
+}
 
 // A two-finger swipe between pages goes back or forward once the fingers
 // went swipeDistance DIPs sideways, and less than swipeSlope as far up

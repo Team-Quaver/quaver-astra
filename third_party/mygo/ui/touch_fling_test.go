@@ -193,7 +193,7 @@ func indicatorPixels(tt *Tester) int {
 	img := tt.Image()
 	bg := img.RGBAAt(2, img.Bounds().Dy()-2)
 	n := 0
-	for y := 0; y < 90*275/100; y++ {
+	for y := range 90 * 275 / 100 {
 		for x := 80 * 275 / 100; x < 120*275/100; x++ {
 			if img.RGBAAt(x, y) != bg {
 				n++

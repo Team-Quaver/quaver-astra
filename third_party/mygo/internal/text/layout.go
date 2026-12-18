@@ -30,9 +30,9 @@ type Style struct {
 	// LineHeight is the height of a line as a multiple of Size; 0 takes
 	// the font's own line spacing.
 	LineHeight float32
-	// ExactLineHeight keeps every line LineHeight high, or as high as the
-	// style's font's ascent and descent when that is more, with its
-	// baseline where that font puts it: a run in a taller font, as a
+	// ExactLineHeight keeps every line LineHeight high, even under the
+	// style's font's ascent and descent, as CSS's line-height does, with
+	// the font's box centred on the line: a run in a taller font, as a
 	// fallback's or a larger span's, doesn't grow the line, and its ink
 	// may reach past it. Inline objects and spans shifted off the
 	// baseline still grow it. Without it a run in a taller font grows the
@@ -1335,7 +1335,7 @@ func (s *System) MeasureHeight(l *Layout, p Params) (float32, bool) {
 	}
 	lh := max(m.lineHeight, ascent+descent)
 	if p.Style.ExactLineHeight && p.Style.LineHeight > 0 {
-		lh = max(m.lineHeight, m.ascent+m.descent)
+		lh = m.lineHeight
 	}
 	var y float32
 	for range lines {
@@ -2157,6 +2157,15 @@ func line(p Params, text []rune, sl shapedLine, offset int, rtl bool, m lineMetr
 	}
 	size := p.Style.FontSize()
 	exact := p.Style.ExactLineHeight && p.Style.LineHeight > 0
+	// An exact line under its font's ascent and descent centres the font's
+	// box on it, as CSS's line-height does: lead is the room it takes away
+	// above and below, and up and down what an exact line holds of the
+	// font, which objects and shifts grow.
+	var lead float32
+	if exact {
+		lead = min((m.lineHeight-m.ascent-m.descent)/2, 0)
+	}
+	up, down := m.ascent+lead, m.descent+lead
 	x0 := float32(math.MaxFloat32)
 	starts := *buf
 	for _, run := range sl.runs {
@@ -2213,9 +2222,11 @@ func line(p Params, text []rune, sl shapedLine, offset int, rtl bool, m lineMetr
 						g.Object, g.Advance, g.ID = true, sp.ObjectWidth, 0
 						line.Ascent = max(line.Ascent, sp.ObjectHeight+shift)
 						line.Descent = max(line.Descent, sp.ObjectDescent-shift)
+						up, down = max(up, sp.ObjectHeight+shift), max(down, sp.ObjectDescent-shift)
 					case shift != 0 && exact:
 						line.Ascent = max(line.Ascent, m.ascent+shift)
 						line.Descent = max(line.Descent, m.descent-shift)
+						up, down = max(up, m.ascent+lead+shift), max(down, m.descent+lead-shift)
 					case shift != 0 && g.Font != nil:
 						line.Ascent = max(line.Ascent, g.Font.Ascent+shift)
 						line.Descent = max(line.Descent, g.Font.Descent-shift)
@@ -2237,15 +2248,16 @@ func line(p Params, text []rune, sl shapedLine, offset int, rtl bool, m lineMetr
 		x0 = 0
 	}
 	line.Width = max(line.Width, 0)
+	line.Y = *y
 	if exact {
 		// Only what an object or a shift adds to the style's own font
 		// grows an exact line.
-		line.Height = max(m.lineHeight, m.ascent+m.descent) + max(line.Ascent+line.Descent-m.ascent-m.descent, 0)
+		line.Height = m.lineHeight + max(up+down-m.ascent-m.descent-2*lead, 0)
+		line.Baseline = *y + (line.Height-up-down)/2 + up
 	} else {
 		line.Height = max(m.lineHeight, line.Ascent+line.Descent)
+		line.Baseline = *y + (line.Height-line.Ascent-line.Descent)/2 + line.Ascent
 	}
-	line.Y = *y
-	line.Baseline = *y + (line.Height-line.Ascent-line.Descent)/2 + line.Ascent
 	for i := range line.Glyphs {
 		line.Glyphs[i].X -= x0
 		line.Glyphs[i].Y += line.Baseline

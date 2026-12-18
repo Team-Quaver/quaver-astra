@@ -83,3 +83,81 @@ func TestTextFieldsLeaveModifiedPageKeysToShortcuts(t *testing.T) {
 		}
 	}
 }
+
+// Ctrl+Up and Ctrl+Down, Option's on macOS, move by paragraphs, as the
+// rich text editor: up to the start of the caret's paragraph, or the one
+// before's when it is there already; down to the end of it or the one
+// after's on macOS, and to the next one's start elsewhere. An input's
+// are its start and its end.
+func TestTextFieldsMoveByParagraphs(t *testing.T) {
+	para := Ctrl
+	if platform.MacKeys {
+		para = Alt
+	}
+	value := NewSignal("one two")
+	tt := NewTester(func() {
+		TextInput(value).Label("field").Style(style.Width(250))
+	}, 300, 200)
+	tt.Focus("field")
+	ed := editOf(t, tt, "field")
+	tt.Key(0, KeyEnd)
+	tt.Key(0, KeyLeft)
+	tt.Key(para, KeyUp)
+	if ed.caret != 0 || ed.anchor != 0 {
+		t.Errorf("%v+Up in an input went to %d..%d, want its start", para, ed.anchor, ed.caret)
+	}
+	tt.Key(para, KeyDown)
+	if ed.caret != 7 || ed.anchor != 7 {
+		t.Errorf("%v+Down in an input went to %d..%d, want its end, 7", para, ed.anchor, ed.caret)
+	}
+	tt.Key(para|Shift, KeyUp)
+	if ed.caret != 0 || ed.anchor != 7 {
+		t.Errorf("%v+Shift+Up in an input selected %d..%d, want 7..0", para, ed.anchor, ed.caret)
+	}
+
+	text := NewSignal("first\nsecond line\nthird")
+	tt = NewTester(func() {
+		TextArea(text).Label("notes").Style(style.Width(300))
+	}, 400, 400)
+	tt.Focus("notes")
+	ed = editOf(t, tt, "notes")
+	at := func(want int, what string) {
+		t.Helper()
+		if ed.caret != want {
+			t.Errorf("%s went to %d, want %d", what, ed.caret, want)
+		}
+	}
+	tt.Key(Ctrl, KeyEnd)
+	tt.Key(0, KeyLeft)
+	tt.Key(para, KeyUp)
+	at(18, "Up from inside the last paragraph")
+	tt.Key(para, KeyUp)
+	at(6, "Up from a paragraph's start")
+	tt.Key(para, KeyUp)
+	at(0, "Up from the second paragraph's start")
+	tt.Key(para, KeyUp)
+	at(0, "Up at the start")
+	down := []int{6, 18}
+	if platform.MacKeys {
+		down = []int{5, 17}
+	}
+	tt.Key(para, KeyDown)
+	at(down[0], "Down from the first paragraph's start")
+	tt.Key(para, KeyDown)
+	at(down[1], "Down again")
+	tt.Key(para, KeyDown)
+	at(23, "Down from the second paragraph")
+	tt.Key(para, KeyDown)
+	at(23, "Down at the end")
+	// Shift extends from the caret, and without it a selection collapses
+	// to the edge of the paragraph on the arrow's side.
+	tt.Key(para|Shift, KeyUp)
+	tt.Key(para|Shift, KeyUp)
+	if ed.anchor != 23 || ed.caret != 6 {
+		t.Errorf("Shift twice up selected %d..%d, want 23..6", ed.anchor, ed.caret)
+	}
+	tt.Key(para, KeyDown)
+	if ed.anchor != 23 || ed.caret != 23 {
+		t.Errorf("Down from a selection went to %d..%d, want the end of its last paragraph", ed.anchor, ed.caret)
+	}
+}

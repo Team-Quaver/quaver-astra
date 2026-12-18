@@ -44,6 +44,7 @@ func generateTypedAPI(t *testing.T) []byte {
 		elementMethods[ems.At(i).Obj().Name()] = true
 	}
 	typed := map[string][]string{}
+	over := map[string]bool{}
 	for _, name := range ui.Scope().Names() {
 		fn, ok := ui.Scope().Lookup(name).(*types.Func)
 		if !ok || !fn.Exported() {
@@ -68,9 +69,20 @@ func generateTypedAPI(t *testing.T) []byte {
 		}
 		for j := range own.Len() {
 			m := own.At(j)
-			if len(m.Index()) == 1 && m.Obj().Exported() && !elementMethods[m.Obj().Name()] {
-				typed[m.Obj().Name()] = append(typed[m.Obj().Name()], name)
+			if len(m.Index()) != 1 || !m.Obj().Exported() {
+				continue
 			}
+			if elementMethods[m.Obj().Name()] {
+				// One of Element's too, as Placeholder: the element's own
+				// counts as it keeps the element's type, where Focus, which
+				// returns nothing, ends the chain.
+				res := m.Obj().Type().(*types.Signature).Results()
+				if res.Len() != 1 || !types.Identical(res.At(0).Type(), p) {
+					continue
+				}
+				over[m.Obj().Name()] = true
+			}
+			typed[m.Obj().Name()] = append(typed[m.Obj().Name()], name)
 		}
 	}
 	// The functions returning the parts of a base, as *SelectParts[T],
@@ -124,6 +136,7 @@ func generateTypedAPI(t *testing.T) []byte {
 		b.WriteString("),\n")
 	}
 	b.WriteString("}\n\n")
+	writeSet(&b, "typedOverElement are the typedMethods ui.Element has too, under the same name.", "typedOverElement", slices.Sorted(maps.Keys(over)))
 	writeSet(&b, "partsMethods are the methods of the parts of 1.0's bases (TabsParts, MenuParts…).", "partsMethods", slices.Sorted(maps.Keys(parts)))
 	b.WriteString("\n// partsFuncs are the functions of ui returning the parts of a base, with\n// the type of those parts: ui.SelectBaseOpen returns a *SelectParts.\nvar partsFuncs = map[string]string{\n")
 	for _, f := range slices.Sorted(maps.Keys(bases)) {

@@ -199,6 +199,15 @@ var (
 	bordersLogicalOp = sa.Op{Name: "BorderWidth", Unit: sa.UBordersTop, Decode: func(d unsafe.Pointer, x Attr) { decodeEdges(&borders, d, x, true) }}
 )
 
+var hitslop = edgeUnits{off: sa.OffHitSlopTop, flagsOff: sa.OffHitSlopFlags, top: sa.UHitSlopTop, right: sa.UHitSlopRight,
+	bottom: sa.UHitSlopBottom, left: sa.UHitSlopLeft, flags: sa.UHitSlopFlags}
+
+var (
+	hitslopOp        = sa.Op{Name: "HitSlop", Unit: sa.UHitSlopTop, Decode: func(d unsafe.Pointer, x Attr) { decodeEdges(&hitslop, d, x, false) }}
+	hitslopLogicalOp = sa.Op{Name: "HitSlop", Unit: sa.UHitSlopTop, Decode: func(d unsafe.Pointer, x Attr) { decodeEdges(&hitslop, d, x, true) }}
+	hitslopEval      = sa.Op{Name: "HitSlop", Kind: sa.KindReactive, Bind: sa.BindEval, Unit: sa.UHitSlopTop, Eval: func(d unsafe.Pointer, x Attr) { evalEdges(&hitslop, d, x) }}
+)
+
 // Padding is the room inside the element's edges, around its children,
 // in DIPs, as CSS's padding takes it: one value for all four sides; two
 // for the top and bottom, then the sides; three for the top, the sides,
@@ -214,6 +223,28 @@ func Padding[V EdgesValue](v V, more ...float32) Attr {
 	case func() float32, func() float64, func() Edges, *reactive.Signal[float32], *reactive.Signal[float64],
 		*reactive.Signal[Edges], *reactive.Memo[float32], *reactive.Memo[float64], *reactive.Memo[Edges]:
 		return edgesReactive(&paddingEval, x, more)
+	}
+	panic("unreachable")
+}
+
+// HitSlop is how far past its box the element takes the pointer, in DIPs,
+// as Padding takes its values, so that a small control is easy to hit: an
+// icon of 18 DIPs with s.HitSlop(6) hovers, shows its cursor and takes
+// presses and clicks over 30. It lays out and paints as without one.
+//
+// The slop gives way to what else is there: a neighbour takes the pointer
+// in its own box, and between two slops the nearer element does. Over the
+// element's own ancestors, as a clickable row it is in, the slop is the
+// element's. It stops where an ancestor clips (Overflow), an element's
+// HitTest decides in it too, and a negative value is as 0.
+func HitSlop[V EdgesValue](v V, more ...float32) Attr {
+	if x, ok := edgesOf(&hitslopOp, &hitslopLogicalOp, any((*V)(nil)), unsafe.Pointer(&v), more); ok {
+		return x
+	}
+	switch x := any(v).(type) {
+	case func() float32, func() float64, func() Edges, *reactive.Signal[float32], *reactive.Signal[float64],
+		*reactive.Signal[Edges], *reactive.Memo[float32], *reactive.Memo[float64], *reactive.Memo[Edges]:
+		return edgesReactive(&hitslopEval, x, more)
 	}
 	panic("unreachable")
 }
@@ -276,6 +307,16 @@ var (
 	marginLeft   = sideOp{units: [2]uint8{sa.UMarginLeft, 0xff}, offs: [2]uintptr{sa.OffMarginLeft}, flags: sa.UMarginFlags, flagsOff: sa.OffMarginFlags}
 	marginStart  = sideOp{units: [2]uint8{sa.UMarginLeft, 0xff}, offs: [2]uintptr{sa.OffMarginLeft}, flags: sa.UMarginFlags, flagsOff: sa.OffMarginFlags, logical: true}
 	marginEnd    = sideOp{units: [2]uint8{sa.UMarginRight, 0xff}, offs: [2]uintptr{sa.OffMarginRight}, flags: sa.UMarginFlags, flagsOff: sa.OffMarginFlags, logical: true}
+	hitslopX     = sideOp{units: [2]uint8{sa.UHitSlopLeft, sa.UHitSlopRight}, offs: [2]uintptr{sa.OffHitSlopLeft, sa.OffHitSlopRight},
+		flags: sa.UHitSlopFlags, flagsOff: sa.OffHitSlopFlags}
+	hitslopY = sideOp{units: [2]uint8{sa.UHitSlopTop, sa.UHitSlopBottom}, offs: [2]uintptr{sa.OffHitSlopTop, sa.OffHitSlopBottom},
+		flags: sa.UHitSlopFlags, flagsOff: sa.OffHitSlopFlags}
+	hitslopTop    = sideOp{units: [2]uint8{sa.UHitSlopTop, 0xff}, offs: [2]uintptr{sa.OffHitSlopTop}, flags: sa.UHitSlopFlags, flagsOff: sa.OffHitSlopFlags}
+	hitslopRight  = sideOp{units: [2]uint8{sa.UHitSlopRight, 0xff}, offs: [2]uintptr{sa.OffHitSlopRight}, flags: sa.UHitSlopFlags, flagsOff: sa.OffHitSlopFlags}
+	hitslopBottom = sideOp{units: [2]uint8{sa.UHitSlopBottom, 0xff}, offs: [2]uintptr{sa.OffHitSlopBottom}, flags: sa.UHitSlopFlags, flagsOff: sa.OffHitSlopFlags}
+	hitslopLeft   = sideOp{units: [2]uint8{sa.UHitSlopLeft, 0xff}, offs: [2]uintptr{sa.OffHitSlopLeft}, flags: sa.UHitSlopFlags, flagsOff: sa.OffHitSlopFlags}
+	hitslopStart  = sideOp{units: [2]uint8{sa.UHitSlopLeft, 0xff}, offs: [2]uintptr{sa.OffHitSlopLeft}, flags: sa.UHitSlopFlags, flagsOff: sa.OffHitSlopFlags, logical: true}
+	hitslopEnd    = sideOp{units: [2]uint8{sa.UHitSlopRight, 0xff}, offs: [2]uintptr{sa.OffHitSlopRight}, flags: sa.UHitSlopFlags, flagsOff: sa.OffHitSlopFlags, logical: true}
 )
 
 // reactiveOf returns the attribute of op, reactive, for x, a function,

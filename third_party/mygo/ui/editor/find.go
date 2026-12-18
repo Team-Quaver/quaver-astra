@@ -157,7 +157,7 @@ func (f *finder) show(ed *editor, replace bool) {
 	p := ed.primary()
 	if !p.empty() && ed.view.text.LineOf(p.start()) == ed.view.text.LineOf(p.end()) {
 		f.query = ed.slice(p.start(), p.end())
-	} else if p.empty() {
+	} else if p.empty() && !ed.o.noCaretFind {
 		if a, z := wordAt(ed.view.text, p.head, ed.wordChars()); z > a && f.query == "" {
 			f.query = ed.slice(a, z)
 		}
@@ -220,6 +220,13 @@ func (f *finder) search(ed *editor) {
 		}
 		return
 	}
+	if ed.o.decor == nil && opts == [4]bool{} && f.options == opts &&
+		f.version == ed.view.version && f.lowerVer == ed.view.version && f.lower != "" &&
+		len(f.dirty) == 0 && f.narrowASCIIQuery() {
+		f.searched, f.stale = f.query, false
+		f.current = min(f.current, max(0, len(f.matches)-1))
+		return
+	}
 	if opts[3] != f.options[3] {
 		// Finding in the selection takes the selections there are now.
 		f.scope = nil
@@ -238,9 +245,15 @@ func (f *finder) search(ed *editor) {
 			}
 		}
 	}
-	text := ed.view.text.String()
-	if !f.regex && !f.caseSens && isASCII(f.query) {
-		if f.lowerVer != ed.view.version || f.lower == "" && text != "" {
+	foldASCII := !f.regex && !f.caseSens && isASCII(f.query)
+	hasLower := f.lowerVer == ed.view.version && f.lower != ""
+	var text string
+	if foldASCII && hasLower && !f.wholeWord {
+		// Plain ASCII matching only needs the folded bytes and their offsets.
+		text = f.lower
+	} else {
+		text = ed.view.text.String()
+		if foldASCII && !hasLower {
 			f.lower, f.lowerVer = asciiLower(text), ed.view.version
 		}
 	}
@@ -256,6 +269,42 @@ func (f *finder) search(ed *editor) {
 	} else {
 		f.current = min(f.current, max(0, len(f.matches)-1))
 	}
+}
+
+// narrowASCIIQuery checks old match positions when the query grows. The
+// prior search must have seen every match, including those the non-overlap
+// rule could hide if the old query could overlap itself.
+func (f *finder) narrowASCIIQuery() bool {
+	// Keep the overlap check bounded for queries pasted from large selections.
+	const maxPrefixLength = 64
+	if len(f.searched) == 0 || len(f.searched) >= len(f.query) || len(f.query) > maxPrefixLength ||
+		len(f.matches) >= maxMatches || !isASCII(f.searched) || !isASCII(f.query) {
+		return false
+	}
+	// When candidates are dense, a full strings.Index scan can be faster
+	// than checking each position separately.
+	const minBytesPerMatch = 128
+	if len(f.matches) > max(1, len(f.lower)/minBytesPerMatch) {
+		return false
+	}
+	old, query := asciiLower(f.searched), asciiLower(f.query)
+	if !strings.HasPrefix(query, old) {
+		return false
+	}
+	for i := 1; i < len(old); i++ {
+		if strings.HasSuffix(old, old[:i]) {
+			return false
+		}
+	}
+	matches, next := f.matches[:0], 0
+	for _, m := range f.matches {
+		if m.start >= next && strings.HasPrefix(f.lower[m.start:], query) {
+			next = m.start + len(query)
+			matches = append(matches, diffRange{m.start, next})
+		}
+	}
+	f.matches = matches
+	return true
 }
 
 // scan finds the query in text, which starts at byte base of the editor's
@@ -511,10 +560,10 @@ func (f *finder) replaceOne(ed *editor) {
 	}
 	f.search(ed)
 	p := ed.primary()
-	text := f.textForReplacing(ed)
+	replace := f.replacer(ed)
 	for i, m := range f.matches {
 		if m.start == p.start() && m.end == p.end() {
-			with := lf(f.replacement(text, i))
+			with := lf(replace(i))
 			ed.apply([]Edit{{Start: m.start, End: m.end, Text: with}}, editOther, func(move func(int, bias) int) []sel {
 				at := move(m.start, biasLeft) + len(with)
 				return []sel{ed.newSel(at, at)}
@@ -535,38 +584,32 @@ func (f *finder) replaceAll(ed *editor) {
 		return
 	}
 	edits := make([]Edit, len(f.matches))
-	text := f.textForReplacing(ed)
+	replace := f.replacer(ed)
 	for i, m := range f.matches {
-		edits[i] = Edit{Start: m.start, End: m.end, Text: f.replacement(text, i)}
+		edits[i] = Edit{Start: m.start, End: m.end, Text: replace(i)}
 	}
 	ed.apply(edits, editOther, nil)
 }
 
-// textForReplacing returns the text a regular expression's replacements
-// expand their submatches from, nothing else needing it.
-func (f *finder) textForReplacing(ed *editor) string {
-	if !f.regex || len(f.subs) == 0 {
-		return ""
+// replacer expands all matches of one command with the same expression.
+// Submatch offsets refer to the whole text, including context for \b and ^.
+func (f *finder) replacer(ed *editor) func(int) string {
+	if f.regex && len(f.subs) != 0 {
+		pat := f.query
+		if !f.caseSens {
+			pat = "(?i)" + pat
+		}
+		if re, err := regexp.Compile("(?m)" + pat); err == nil {
+			text := ed.view.text.String()
+			return func(i int) string {
+				if i >= len(f.subs) {
+					return f.replace
+				}
+				return string(re.ExpandString(nil, f.replace, text, f.subs[i]))
+			}
+		}
 	}
-	return ed.view.text.String()
-}
-
-// replacement returns the replacement of match i: the replace text, with
-// $1 and ${name} expanded for a regular expression, from the submatches
-// found in the whole text, as \b and ^ need the text around a match.
-func (f *finder) replacement(text string, i int) string {
-	if !f.regex || i >= len(f.subs) {
-		return f.replace
-	}
-	pat := f.query
-	if !f.caseSens {
-		pat = "(?i)" + pat
-	}
-	re, err := regexp.Compile("(?m)" + pat)
-	if err != nil {
-		return f.replace
-	}
-	return string(re.ExpandString(nil, f.replace, text, f.subs[i]))
+	return func(int) string { return f.replace }
 }
 
 // status is what the bar says of the matches, in the language of tx.

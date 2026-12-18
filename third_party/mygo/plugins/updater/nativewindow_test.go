@@ -26,6 +26,7 @@ type fakeSession struct {
 	view      frontend.View
 	changed   chan struct{}
 	responses []fakeResponse
+	automatic []bool
 	fits      chan [2]int
 	// onSet tells the window of a view set.
 	onSet func(frontend.View)
@@ -76,6 +77,18 @@ func (s *fakeSession) Respond(prompt int, a frontend.Action, automatic bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.responses = append(s.responses, fakeResponse{prompt, a, automatic})
+}
+
+func (s *fakeSession) SetAutomaticDownloads(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.automatic = append(s.automatic, on)
+}
+
+func (s *fakeSession) automaticChanges() []bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.automatic)
 }
 
 func (s *fakeSession) answers() []fakeResponse {
@@ -135,6 +148,26 @@ func status(prompt int, title, message string) frontend.View {
 	}}
 }
 
+// GitHub uploads images in release notes as raw HTML <img> tags. The
+// notes parser turns those into Image inlines, but the netimage element
+// had no size of its own inside the 220-DIP box, so its placeholder and
+// picture were never drawn and the area stayed blank. The picture box
+// must paint over the background.
+func TestRawHTMLImageNotes(t *testing.T) {
+	blocks := markdown.Parse(`<img width="3840" height="2160" alt="shot" src="http://127.0.0.1:1/a.png" />`)
+	const bg = "#ff00ff"
+	tt := ui.NewTester(func() {
+		ui.Box().Style(style.Background(style.Hex(bg)), style.Width(400), style.Height(300)).Children(func() {
+			notes(ui.Current(), blocks, "")
+		})
+	}, 400, 300)
+	tt.Frame()
+	p := tt.Image().RGBAAt(200, 110)
+	if p.R == 0xff && p.G == 0x00 && p.B == 0xff {
+		t.Errorf("the raw HTML image box is blank: pixel %v is still the background", p)
+	}
+}
+
 func TestAvailable(t *testing.T) {
 	s := newFakeSession(available(1, "### Fixed\n\n- [The editor](https://example.com/editor) lost a **bug**\n  - nested\n\n```\ncode\n```"))
 	_, tt := show(s, frontend.ReleaseWidth, frontend.ReleaseHeight)
@@ -180,6 +213,41 @@ func TestAvailable(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	if got := s.answers(); !slices.Equal(got[1:], []fakeResponse{{2, frontend.Later, false}}) {
 		t.Fatalf("responses %v", got)
+	}
+	if got := s.automaticChanges(); !slices.Equal(got, []bool{true}) {
+		t.Fatalf("automatic changes %v, want [true]", got)
+	}
+}
+
+func TestCheckboxSavesOnToggle(t *testing.T) {
+	s := newFakeSession(available(1, "Notes"))
+	_, tt := show(s, frontend.ReleaseWidth, frontend.ReleaseHeight)
+	if err := tt.Click(s.texts.AutomaticDownloads); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click(s.texts.AutomaticDownloads); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.automaticChanges(); !slices.Equal(got, []bool{true, false}) {
+		t.Fatalf("automatic changes %v, want [true false]", got)
+	}
+	// Programmatic view changes reset the checkbox without calling SetAutomaticDownloads.
+	v := available(2, "Notes")
+	v.Checked = true
+	s.set(v)
+	tt.Frame()
+	if got := s.automaticChanges(); !slices.Equal(got, []bool{true, false}) {
+		t.Fatalf("programmatic update called SetAutomaticDownloads: %v", got)
+	}
+	// After answering a prompt, clicking the checkbox does not save again.
+	if err := tt.Click("Remind Me Later"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click(s.texts.AutomaticDownloads); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.automaticChanges(); !slices.Equal(got, []bool{true, false}) {
+		t.Fatalf("toggle after answer called SetAutomaticDownloads: %v", got)
 	}
 }
 

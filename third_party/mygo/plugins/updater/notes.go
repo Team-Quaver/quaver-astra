@@ -153,7 +153,7 @@ func (n *notesStyle) images(inlines []markdown.Inline) bool {
 			continue
 		}
 		ui.Box().Style(style.Width(style.Fill), style.Height(220), style.Radius(4), style.Overflow(style.Clip)).Children(func() {
-			netimage.Image(src, netimage.Options{Fit: ui.Contain})
+			netimage.Image(src, netimage.Options{Fit: ui.Contain}).Style(style.Width(style.Fill), style.Height(style.Fill))
 		})
 	}
 	return true

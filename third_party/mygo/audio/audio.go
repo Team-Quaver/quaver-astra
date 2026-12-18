@@ -76,7 +76,8 @@ var (
 // byte, and open returns a decoder reading r from its start. A file that
 // starts with an ID3 tag is of the format its bytes after the tag match,
 // and its decoder reads it from the tag. A package for a format calls it
-// in its init function.
+// in its init function. OpenStream wraps a closable r to share Close with
+// the decoder, preserving io.ReaderAt if r implements it.
 func RegisterFormat(name, magic string, open func(r io.ReadSeeker) (Decoder, error)) {
 	formatsMu.Lock()
 	defer formatsMu.Unlock()
@@ -224,22 +225,54 @@ func (s *Sound) Play() *Player {
 }
 
 // OpenStream returns a paused player decoding r as it plays, for music and
-// other long audio: it decodes about a second ahead. Closing the player
-// closes r if r is an io.Closer.
+// other long audio: it decodes about a second ahead. On success the player
+// owns r. Closing the player lets decoding finish, then closes the decoder
+// and r, in that order, if they implement io.Closer. If the decoder closes
+// its input, the player does not close r again.
 func OpenStream(r io.ReadSeeker) (*Player, error) {
+	var reader *streamReader
+	if c, ok := r.(io.ReadSeekCloser); ok {
+		reader = &streamReader{ReadSeekCloser: c}
+		r = reader
+		if at, ok := c.(io.ReaderAt); ok {
+			// MP4 reads packets at offsets without seeking.
+			r = struct {
+				*streamReader
+				io.ReaderAt
+			}{reader, at}
+		}
+	}
 	d, _, err := NewDecoder(r)
 	if err != nil {
 		return nil, err
 	}
-	if c, ok := r.(io.Closer); ok {
-		d = closingDecoder{d, c}
+	if reader != nil {
+		d = closingDecoder{d, reader}
 	}
 	return NewPlayer(d), nil
 }
 
+// The decoder may itself close the reader the player owns.
+type streamReader struct {
+	io.ReadSeekCloser
+	once sync.Once
+}
+
+func (r *streamReader) Close() (err error) {
+	r.once.Do(func() { err = r.ReadSeekCloser.Close() })
+	return err
+}
+
 type closingDecoder struct {
 	Decoder
-	io.Closer
+	reader io.Closer
+}
+
+func (d closingDecoder) Close() error {
+	if c, ok := d.Decoder.(io.Closer); ok {
+		return errors.Join(c.Close(), d.reader.Close())
+	}
+	return d.reader.Close()
 }
 
 // NewPlayer returns a paused player decoding d as it plays, about a second

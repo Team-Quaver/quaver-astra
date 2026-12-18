@@ -154,6 +154,23 @@ func TestStoreReconcileKeyed(t *testing.T) {
 	}
 }
 
+// A memo of a list of values, comparing it with the one it had, wakes as
+// Reconcile changes a value in it, the keys staying.
+func TestStoreReconcileWakesSliceMemo(t *testing.T) {
+	st := NewStore([]storeTodo{{ID: 1, Title: "one"}, {ID: 2, Title: "two"}})
+	tt := NewTester(func() {
+		list := st.SelectFunc(func(l *[]storeTodo) []storeTodo { return *l }, slices.Equal[[]storeTodo])
+		For(list.Get, todoID, func(t storeTodo) { Text(t.Title) })
+	}, 400, 300)
+	st.Update(func(l *[]storeTodo) {
+		Reconcile(l, []storeTodo{{ID: 1, Title: "One"}, {ID: 2, Title: "two"}}, todoID)
+	})
+	tt.Frame()
+	if got := tt.Texts(); !slices.Equal(got, []string{"One", "two"}) {
+		t.Errorf("texts %q, want the changed title", got)
+	}
+}
+
 type dashRow struct {
 	Name  string
 	Value int

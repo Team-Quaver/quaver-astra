@@ -7,6 +7,7 @@ final class AudioCapturePlugin: MyGoPlugin {
     private var engine: AVAudioEngine?
     private var _activeID: String?
     private var starting = false
+    private var interruption: NSObjectProtocol?
 
     private var activeID: String? {
         get {
@@ -96,6 +97,7 @@ final class AudioCapturePlugin: MyGoPlugin {
             }
             try session.setActive(true)
         } catch {
+            releaseSession()
             reply(.failure(PluginFailure("AudioSession", error.localizedDescription)))
             return
         }
@@ -104,7 +106,7 @@ final class AudioCapturePlugin: MyGoPlugin {
         let input = engine.inputNode
         let hwFormat = input.outputFormat(forBus: 0)
         if hwFormat.sampleRate <= 0 || hwFormat.channelCount == 0 {
-            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            releaseSession()
             reply(.failure(PluginFailure("NoDevice", "no audio input available")))
             return
         }
@@ -120,13 +122,13 @@ final class AudioCapturePlugin: MyGoPlugin {
             channels: reqChannels,
             interleaved: true
         ) else {
-            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            releaseSession()
             reply(.failure(PluginFailure("Format", "unsupported audio format")))
             return
         }
 
         guard let converter = AVAudioConverter(from: hwFormat, to: targetFmt) else {
-            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            releaseSession()
             reply(.failure(PluginFailure("Format", "failed to create AVAudioConverter")))
             return
         }
@@ -162,6 +164,17 @@ final class AudioCapturePlugin: MyGoPlugin {
 
         do {
             try engine.start()
+            interruption = NotificationCenter.default.addObserver(
+                forName: AVAudioSession.interruptionNotification, object: session, queue: nil
+            ) { [weak self] note in
+                guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+                self?.queue.async { [weak self] in
+                    guard let self, self.activeID == id else { return }
+                    self.stop(id, emitEnded: false)
+                    PluginHost.emit("audiocapture", "ended", ["id": id, "error": "Recording interrupted"])
+                }
+            }
             reply(.success([
                 "id": id,
                 "sampleRate": Int(targetFmt.sampleRate),
@@ -173,15 +186,23 @@ final class AudioCapturePlugin: MyGoPlugin {
         }
     }
 
+    private func releaseSession() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
     private func stop(_ id: String?, emitEnded: Bool) {
         let cur = activeID
         if let id, !id.isEmpty, let cur, id != cur { return }
         activeID = nil
+        if let interruption {
+            NotificationCenter.default.removeObserver(interruption)
+            self.interruption = nil
+        }
         if let engine {
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
             self.engine = nil
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            releaseSession()
         }
         if emitEnded, let cur {
             PluginHost.emit("audiocapture", "ended", ["id": cur])

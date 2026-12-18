@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"slices"
 	"time"
 
@@ -38,6 +39,11 @@ type layer struct {
 	anchorGen uint32
 	at        Rect
 	place     Placement
+	// follow narrows the anchor's box to the pointer at pt, as a tip
+	// following it (Element.TooltipFollowsPointer) is placed: across (1),
+	// down (2) or both (3).
+	follow uint8
+	pt     Point
 	// side is the side of its anchor it went to, flipped or not, and
 	// placed what the view reads of it (Element.AttachedPlacement), made
 	// as it first does.
@@ -146,7 +152,8 @@ func (p Placement) margin() float32 {
 	return p.EdgeMargin
 }
 
-// Side is a side of an overlay's anchor.
+// Side is a side of an overlay's anchor (Placement), or of the window
+// (Reserved).
 type Side uint8
 
 const (
@@ -222,24 +229,37 @@ func (e *engine) popLayer(l *layer) {
 	}
 	had := e.focused != 0 && e.within(e.focused, l.root)
 	visible := e.focusVisible
+	owner, root := l.owner, l.root
+	// Its elements leave before the layer's cleanups run, so blur and
+	// hover handlers run while what they are made of still works.
+	var leaving bool
+	func() {
+		defer owner.Dispose()
+		if slices.Index(e.layers, l) >= 0 && e.motion != nil {
+			leaving = e.motion.leaveLayer(e, l)
+		}
+	}()
 	i := slices.Index(e.layers, l)
-	l.owner.Dispose()
-	if i >= 0 && e.motion != nil && e.motion.leaveLayer(e, l) {
+	if leaving {
 		// Its elements go to their Exit in a layer of their own, in its
 		// place, which takes no input; l can open again meanwhile.
 		// It keeps the side it was on, which its pose grows from, and
 		// the theme it showed in.
 		if e.themed {
-			if t := e.scopedTheme(l.root); t != nil {
-				e.x(l.root).theme = t
+			if t := e.scopedTheme(root); t != nil {
+				e.x(root).theme = t
 			}
 		}
-		e.layers[i] = &layer{root: l.root, flags: layerNoInput, ghost: true, at: l.at, side: l.side}
+		if !l.open && i >= 0 {
+			e.layers[i] = &layer{root: root, flags: layerNoInput, ghost: true, at: l.at, side: l.side}
+		} else {
+			e.retire(root)
+		}
 	} else {
-		if i >= 0 {
+		if !l.open && i >= 0 {
 			e.layers = slices.Delete(e.layers, i, i+1)
 		}
-		e.retire(l.root)
+		e.retire(root)
 	}
 	e.restack = true
 	e.wake()
@@ -250,7 +270,9 @@ func (e *engine) popLayer(l *layer) {
 			e.setFocus(0, false)
 		}
 	}
-	l.root, l.panel = 0, 0
+	if !l.open {
+		l.root, l.panel = 0, 0
+	}
 }
 
 // showLayer opens l while show is true, for as long as the component
@@ -548,7 +570,14 @@ func (e *engine) anchorRect(l *layer) (Rect, bool) {
 		return l.at, e.n(l.root).laid
 	}
 	l.at = e.shownBox(a)
-	return l.at, true
+	r := l.at
+	if l.follow&1 != 0 {
+		r.X, r.W = min(max(l.pt.X, r.X), r.X+r.W), 0
+	}
+	if l.follow&2 != 0 {
+		r.Y, r.H = min(max(l.pt.Y, r.Y), r.Y+r.H), 0
+	}
+	return r, true
 }
 
 // anchorShown reports whether an anchor, or what a layer was opened
@@ -597,7 +626,7 @@ func (e *engine) hitLayers(p Point) (nodeID, bool) {
 			return h, true
 		}
 		if l.flags&layerModal != 0 || e.inPanel(l, p) {
-			return 0, true
+			return e.slopHit, true
 		}
 	}
 	return 0, false
@@ -623,6 +652,10 @@ func (e *engine) deepHit(p Point) nodeID {
 	return e.hitAny(e.root, p, 0, 0, false)
 }
 
+// pressHit returns the innermost node a press at p goes to, whatever it
+// takes: deepHit's, or the element whose hit slop p is in (slopAt).
+func (e *engine) pressHit(p Point) nodeID { return cmp.Or(e.slopAt(p), e.deepHit(p)) }
+
 // pressOutside dismisses the layers a press at p is outside of, from the
 // top, and reports whether one of them took the press.
 func (e *engine) pressOutside(p Point) bool {
@@ -630,19 +663,53 @@ func (e *engine) pressOutside(p Point) bool {
 		return false
 	}
 	layers := slices.Clone(e.layers)
+	dismissed := false
+	// What p is in the hit slop of is pressed as in its box: the layer
+	// holding it, or anchored to it, stays.
+	slop := e.slopAt(p)
 	for i := len(layers) - 1; i >= 0; i-- {
 		l := layers[i]
 		if !l.open || l.flags&layerNoInput != 0 {
 			continue
 		}
 		if e.inPanel(l, p) || e.hitIn(l.root, p, 0, 0) != 0 ||
-			l.anchor != 0 && e.alive(l.anchor, l.anchorGen) && e.shownBox(l.anchor).Contains(p) {
-			return false
+			l.anchor != 0 && e.alive(l.anchor, l.anchorGen) && (e.shownBox(l.anchor).Contains(p) || e.within(slop, l.anchor)) ||
+			e.within(slop, l.root) || e.onBarIn(l, p) {
+			break
 		}
 		if l.flags&layerOutside != 0 && l.dismiss != nil {
+			dismissed = true
 			e.handle(l.dismiss)
 		}
 		if l.flags&(layerModal|layerSwallow) != 0 {
+			return true
+		}
+	}
+	// If dismissing a non-modal layer dirtied layout (for example a Dynamic or
+	// custom Placer rebuilding elements in response to open becoming false),
+	// settle layout before the caller hit-tests this press so newly created
+	// elements have valid bounds.
+	if dismissed && !e.closed && !e.closing && e.laidW > 0 && e.laidH > 0 && e.needsLayout() {
+		e.layout()
+	}
+	return false
+}
+
+// onBarIn reports whether p is on a scroll bar in l. A bar takes its
+// presses though nothing there takes a click, as the bare parts of a
+// modal layer's panel do not.
+func (e *engine) onBarIn(l *layer, p Point) bool {
+	_, under := e.hitUnder(p)
+	id, _, _ := e.barAt(under, p)
+	return id != 0 && e.within(id, l.root)
+}
+
+func (e *engine) needsLayout() bool {
+	if layoutDirty(e.n(e.root)) || len(e.tightDirty) > 0 {
+		return true
+	}
+	for _, l := range e.layers {
+		if l.open && l.root != 0 && layoutDirty(e.n(l.root)) {
 			return true
 		}
 	}
@@ -723,10 +790,13 @@ func (e *engine) focusOrder() []nodeID {
 	return order
 }
 
-// shortcutHeld reports whether the shortcut made in the element at waits:
-// a modal layer holds it, as it is below the layer, or a Router, as it is
-// in a page the Router keeps out of sight or one going away (pageHolds).
+// shortcutHeld reports whether a window shortcut must wait because its
+// element is in an inert subtree, below a modal layer or on a hidden or
+// outgoing page of a Router (pageHolds).
 func (e *engine) shortcutHeld(at nodeID) bool {
+	if e.inertTree(at) {
+		return true
+	}
 	if m := e.topModal(); m >= 0 && e.layerIndex(at) < m {
 		return true
 	}
@@ -783,6 +853,9 @@ func (e *engine) stopTimers() {
 		t.halt()
 	}
 	e.timers = nil
+	e.barFlashes = nil
+	e.barFlashStop = nil
+	e.barFading = false
 }
 
 // runTimers runs the timers due at now.

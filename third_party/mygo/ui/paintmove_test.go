@@ -117,3 +117,40 @@ func TestMovedChildrenStayPut(t *testing.T) {
 	tt.Frame()
 	check("scrolled back and repainted", gWhite, 20, -20, 20, -20)
 }
+
+// A native event loop can deliver a frame while DynamicOn builds its
+// replacement. Paint recorded under the temporary group then has a
+// different parent from the one the replacement will be shown under.
+func TestDynamicOnReentrantPaint(t *testing.T) {
+	page := NewSignal(0)
+	var tt *Tester
+	tt = NewTester(func() {
+		Column().Style(style.Width(160), style.Height(160), style.Background(style.RGB(255, 255, 255))).Children(func() {
+			DynamicOn(page.Get, func(i int) {
+				color := style.RGB(200, 10, 10)
+				if i%2 != 0 {
+					color = style.RGB(10, 20, 200)
+				}
+				Column().Style(style.Width(100), style.Height(40)).Children(func() {
+					Box().Style(style.Width(100), style.Height(40), style.Background(color))
+				})
+				if i != 0 {
+					tt.Frame()
+				}
+			})
+		})
+	}, 160, 160)
+	defer tt.Close()
+
+	for i := 1; i <= 3; i++ {
+		page.Set(i)
+		tt.Frame()
+		got := tt.Image()
+		tt.e.markAll(dirtyPaint)
+		tt.Frame()
+		want := tt.Image()
+		if !bytes.Equal(got.Pix, want.Pix) {
+			t.Fatalf("page %d differs from a fresh paint: at (12,12) got %v, want %v", i, got.RGBAAt(12, 12), want.RGBAAt(12, 12))
+		}
+	}
+}

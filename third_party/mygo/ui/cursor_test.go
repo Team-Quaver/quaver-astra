@@ -65,3 +65,31 @@ func TestCursorDefaultOverridesAncestor(t *testing.T) {
 		t.Fatalf("over the child setting none: %v", tt.Cursor())
 	}
 }
+
+// Over an element inside a text input client that sets a cursor, as an
+// editor's find bar sets the arrow, that cursor shows, not the one the
+// client's PointerCursor tells, and so over what is inside that element.
+func TestCursorOwnInsideTextInputClient(t *testing.T) {
+	c := &primaryPasteClient{cursor: style.CursorText}
+	tt := NewTester(func() {
+		Box().Style(style.Width(s(200)), style.Height(s(100)), style.Direction(style.Horizontal)).TextInputClient(c).Children(func() {
+			Box().Style(style.Width(s(100)), style.Height(s(100)), style.Background(style.RGB(0, 0, 0)), style.Cursor(style.CursorDefault)).Children(func() {
+				Box().Style(style.Width(s(50)), style.Height(s(50)), style.Background(style.RGB(0, 0, 0)))
+			})
+			Box().Style(style.Width(s(100)), style.Height(s(100)), style.Background(style.RGB(0, 0, 0)))
+		})
+	}, 200, 100)
+	for _, want := range []struct {
+		name   string
+		at     Point
+		cursor style.CursorShape
+	}{
+		{"the child setting the arrow", Point{X: 75, Y: 75}, style.CursorDefault},
+		{"what is inside it", Point{X: 25, Y: 25}, style.CursorDefault},
+		{"the child setting none", Point{X: 150, Y: 50}, style.CursorText},
+	} {
+		if tt.MoveTo(want.at); tt.Cursor() != want.cursor {
+			t.Errorf("over %s: %v, want %v", want.name, tt.Cursor(), want.cursor)
+		}
+	}
+}

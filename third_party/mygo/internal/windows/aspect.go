@@ -26,21 +26,21 @@ func (w *window) sizingAspect(r *rect, edge uint32) {
 	var wr, cr rect
 	procGetWindowRect.Call(w.hwnd, uintptr(unsafe.Pointer(&wr)))
 	procGetClientRect.Call(w.hwnd, uintptr(unsafe.Pointer(&cr)))
-	dpi := dpiOf(w.hwnd)
 	frameW := (wr.Right - wr.Left) - (cr.Right - cr.Left)
 	frameH := (wr.Bottom - wr.Top) - (cr.Bottom - cr.Top)
-	// MinimumSize and MaximumSize are window sizes (WM_GETMINMAXINFO
-	// tracks them with the frame in), and the ratio's limits are content
-	// sizes: take the frame out, so a drag stops with the ratio holding
-	// at the size the app set. 0 is no limit.
-	lim := func(v int, frame int32) int32 {
+	// limitsPx gives window sizes (WM_GETMINMAXINFO tracks them with the
+	// frame in), and the ratio's limits are content sizes: take the frame
+	// out, so a drag stops with the ratio holding at the size the app set.
+	// 0 is no limit.
+	minW, minH, maxW, maxH := w.limitsPx(dpiOf(w.hwnd))
+	lim := func(v, frame int32) int32 {
 		if v == 0 {
 			return 0
 		}
-		return max(toPx(v, dpi)-frame, 1)
+		return max(v-frame, 1)
 	}
 	aspectRect(r, edge, w.aspect, frameW, frameH,
-		lim(w.minW, frameW), lim(w.minH, frameH), lim(w.maxW, frameW), lim(w.maxH, frameH))
+		lim(minW, frameW), lim(minH, frameH), lim(maxW, frameW), lim(maxH, frameH))
 }
 
 // aspectRect adjusts r, the window rectangle the user is dragging by the

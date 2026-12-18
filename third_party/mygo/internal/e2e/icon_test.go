@@ -83,8 +83,8 @@ func checkIcon(t *testing.T, call string, data []byte, err error, size int) {
 		t.Errorf("%s is %dx%d", call, b.Dx(), b.Dy())
 	}
 	opaque := 0
-	for y := 0; y < size; y++ {
-		for x := 0; x < size; x++ {
+	for y := range size {
+		for x := range size {
 			if _, _, _, a := img.At(x, y).RGBA(); a > 0 {
 				opaque++
 			}

@@ -280,11 +280,16 @@ func checkUpdate(ctx context.Context, src UpdateSource, key, current string, pre
 	if err := json.UnmarshalRead(io.LimitReader(body, update.MaxManifestSize), &m); err != nil {
 		return nil, fmt.Errorf("mygo: checking for updates: %w", err)
 	}
-	if m.Version == "" || m.URL == "" || m.Signature2 == "" {
+	if m.Version == "" || m.URL == "" {
 		return nil, errors.New("mygo: checking for updates: incomplete manifest")
 	}
-	if update.Compare(m.Version, current) <= 0 {
+	if CompareUpdateVersions(m.Version, current) <= 0 {
+		// Nothing newer, as the feed still has the release of an earlier
+		// MyGo, signed without signature2, which offers nothing to check.
 		return nil, nil
+	}
+	if m.Signature2 == "" {
+		return nil, fmt.Errorf("mygo: checking for updates: the manifest of %s has no signature2: build it with this MyGo", m.Version)
 	}
 	// Not offered when Install would refuse it for want of a signature.
 	if name := update.MissingSignature(packageUpdateKeys, m.Signatures); name != "" {

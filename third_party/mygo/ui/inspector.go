@@ -723,7 +723,7 @@ func (in *inspector) flowKids(id nodeID) int {
 func (in *inspector) attrs(id nodeID) string {
 	e := in.e
 	var b strings.Builder
-	if k := e.nodeKey(id); k != nil {
+	if k := e.namedKey(id); k != nil {
 		fmt.Fprintf(&b, " key=%q", fmt.Sprint(k))
 	}
 	if x := e.ext[id]; x != nil {
@@ -900,13 +900,17 @@ func (in *inspector) styled(id nodeID, s uint32) uint32 {
 
 // keepStyles keeps the styles the edits hold: those under them, and
 // those they made.
-func (in *inspector) keepStyles(keep func(uint32)) {
+func (in *inspector) keepStyles(t *styleTable) {
 	for _, ed := range in.edits {
-		keep(ed.orig)
-		keep(ed.made)
-		keep(ed.madeOf)
+		t.keep(&ed.orig)
+		t.keep(&ed.made)
+		t.keep(&ed.madeOf)
 	}
 }
+
+// keepsStyles reports whether the inspector keeps ids of styles: those
+// of its edits.
+func (in *inspector) keepsStyles() bool { return len(in.edits) != 0 }
 
 // setEdits sets the changes of the Styles tab to id's style, and applies
 // them.

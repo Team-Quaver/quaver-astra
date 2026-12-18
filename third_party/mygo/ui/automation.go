@@ -3,7 +3,8 @@
 package ui
 
 import (
-	"time"
+	"fmt"
+	"reflect"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/surface"
@@ -50,7 +51,7 @@ func (e *engine) automationKeys(t *platform.AccessTree) map[uint64]any {
 			if e.n(c).flags&(flagHidden|flagExiting|flagRemoved) != 0 {
 				continue
 			}
-			if e.nodeKey(c) != nil {
+			if e.namedKey(c) != nil {
 				continue
 			}
 			if seen[uint64(c)] {
@@ -62,7 +63,8 @@ func (e *engine) automationKeys(t *platform.AccessTree) map[uint64]any {
 		}
 		return 0
 	}
-	for id, k := range e.keys {
+	for id := range e.keys {
+		k := e.namedKey(id)
 		if k == nil || e.nodes[id].flags&flagRemoved != 0 {
 			continue
 		}
@@ -79,30 +81,54 @@ func (e *engine) automationKeys(t *platform.AccessTree) map[uint64]any {
 	return keys
 }
 
+// namedKey returns id's key as automation and the inspector show it, or
+// nil for none and for one that names nothing outside the app: a pointer,
+// as of rows keyed by their items, which is another in each run, and
+// whose printed form is all of what it points to as that changes. Those
+// that print themselves (fmt.Stringer) name what they do.
+func (e *engine) namedKey(id nodeID) any {
+	k := e.nodeKey(id)
+	if k == nil {
+		return nil
+	}
+	switch reflect.TypeOf(k).Kind() {
+	case reflect.Pointer, reflect.Chan, reflect.UnsafePointer:
+		if _, ok := k.(fmt.Stringer); !ok {
+			return nil
+		}
+	}
+	return k
+}
+
 // FramePending reports whether the content asked for a frame that has not
 // come, as after input and while something changes. In a window none of
 // which shows, whose surface may draw no frame until it shows, only a
-// frame that waits to be built is pending: once Settle built it, the
-// window has settled, though no surface drew it.
+// frame that waits to be built is pending, as is the next of something
+// that moves, as an animation, which the window holds until it shows:
+// once Settle built them, the window has settled, though no surface drew
+// them.
 func (a automated) FramePending() bool {
 	h := a.h
 	switch {
 	case h.detached:
 		return false
 	case h.occluded():
-		return h.e.asked
+		return h.e.asked || h.e.held
 	}
-	return h.e.asked || h.unshown || h.deferred
+	return h.e.asked || h.e.held || h.unshown || h.deferred
 }
 
 // Settle builds at once the frame the content waits to build, whose
 // surface may draw none before the window shows: the view takes the input
 // plugins/automation gave it, and the plugin reads and captures what the
-// window shows now. The surface presents the frame when it next draws.
+// window shows now. In a window out of sight, what moves, as an
+// animation, moves on to where the time puts it, as it would in frames
+// the window drew. The surface presents the frame when it next draws.
 func (a automated) Settle() {
 	h := a.h
-	if !h.detached && !h.e.inFrame && h.e.asked {
+	if !h.detached && !h.e.inFrame && (h.e.asked || h.e.held) {
+		h.e.held = false
 		h.size()
-		h.e.frame(time.Now())
+		h.e.frame(h.now())
 	}
 }

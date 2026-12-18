@@ -99,6 +99,30 @@ func TestErroredLaterHealsAndReset(t *testing.T) {
 	}
 }
 
+// Content shows again once nothing in it reads the memo that panicked, as
+// when a click closes the part that showed it, and not only as the memo
+// computes again.
+func TestErroredMemoNoLongerRead(t *testing.T) {
+	total, open := NewSignal(4), NewSignal(true)
+	tt := NewTester(func() {
+		Errored(func(err error, _ func()) { Text("failed") }, func() {
+			share := NewMemo(func() int { return 100 / total.Get() })
+			Show(open, func() { Text(func() string { return strconv.Itoa(share.Get()) }) })
+			Text("list")
+		})
+	}, 200, 200)
+	total.Set(0)
+	tt.Frame()
+	if want := []string{"failed"}; !slices.Equal(tt.Texts(), want) {
+		t.Fatalf("texts %q after the panic, want %q", tt.Texts(), want)
+	}
+	open.Set(false)
+	tt.Frame()
+	if want := []string{"list"}; !slices.Equal(tt.Texts(), want) {
+		t.Errorf("texts %q with the memo's reader closed, want %q", tt.Texts(), want)
+	}
+}
+
 // reset after a panic making the content makes it anew.
 func TestErroredBodyReset(t *testing.T) {
 	fail := true

@@ -36,14 +36,12 @@ func PrecompileShader(src string) {
 	e := &shaderEntry{done: make(chan struct{})}
 	shaders.byKey[src] = e
 	shaders.mu.Unlock()
-	shaders.running.Add(1)
-	go func() {
-		defer shaders.running.Done()
+	shaders.running.Go(func() {
 		shaders.sem <- struct{}{}
 		defer func() { <-shaders.sem }()
 		defer close(e.done)
 		pool(func() { e.make(src) })
-	}()
+	})
 }
 
 // WaitPrecompiles waits for the goroutines PrecompileShader started,

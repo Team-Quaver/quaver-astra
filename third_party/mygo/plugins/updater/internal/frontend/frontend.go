@@ -26,6 +26,9 @@ type Session interface {
 	// whether updates may be installed automatically from now on. Only
 	// the first response to a prompt counts.
 	Respond(prompt int, a Action, automaticDownloads bool)
+	// SetAutomaticDownloads saves the user's choice of the checkbox as
+	// soon as they toggle it, so closing the window keeps it.
+	SetAutomaticDownloads(on bool)
 	// Fit gives the window the width its buttons need, when they need
 	// more than the usual width, and a status view the height of its
 	// content, in DIPs.

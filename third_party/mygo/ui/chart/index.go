@@ -6,7 +6,8 @@ import (
 	"sort"
 )
 
-// MinMaxIndex keeps extrema of completed blocks for repeated MinMax queries.
+// MinMaxIndex keeps extrema of completed blocks for repeated MinMax and
+// YExtent queries.
 // The zero value is empty. Update borrows the input; keep indexed samples
 // unchanged, and call Reset before replacing or dropping history. Do not
 // copy a populated index or access it concurrently. Raw samples remain available to
@@ -74,6 +75,61 @@ func (s *MinMaxIndex) merge(a, b [2]int) [2]int {
 		a[1] = b[1]
 	}
 	return a
+}
+
+// YExtent returns the smallest and largest Y of the finite samples whose
+// X is in [lo, hi]. It includes both endpoints and all samples sharing an
+// X. It reports false when no sample qualifies or the bounds are
+// non-finite or reversed.
+// The result covers samples in the range. Query can also return neighbors
+// outside it to draw a line up to the edges of the viewport.
+func (s *MinMaxIndex) YExtent(lo, hi float32) (minY, maxY float32, ok bool) {
+	if !indexFinite(lo) || !indexFinite(hi) || lo > hi {
+		return 0, 0, false
+	}
+	minY, maxY = float32(math.Inf(1)), float32(math.Inf(-1))
+	for _, run := range s.runs {
+		from, to := run[0], run[1]
+		if s.xs[from] > hi || s.xs[to-1] < lo {
+			continue
+		}
+		if s.xs[from] < lo {
+			from += sort.Search(to-from, func(i int) bool { return s.xs[from+i] >= lo })
+		}
+		if s.xs[to-1] > hi {
+			to = from + sort.Search(to-from, func(i int) bool { return s.xs[from+i] > hi })
+		}
+		for i := from; i < to; {
+			extrema, size := [2]int{i, i}, 1
+			if i%minMaxBlock == 0 && to-i >= minMaxBlock {
+				level := blockLevel(i, to)
+				size = minMaxBlock << level
+				extrema = s.levels[level][i/size]
+			}
+			// Keep the first sample when extrema tie, as in merge.
+			if y := s.ys[extrema[0]]; y < minY {
+				minY = y
+			}
+			if y := s.ys[extrema[1]]; y > maxY {
+				maxY = y
+			}
+			i += size
+		}
+	}
+	if minY > maxY {
+		return 0, 0, false
+	}
+	return minY, maxY, true
+}
+
+// blockLevel is the largest complete block at the aligned sample from
+// that ends at or before to. At least one minMaxBlock must fit.
+func blockLevel(from, to int) int {
+	level := bits.Len(uint((to-from)/minMaxBlock)) - 1
+	if block := from / minMaxBlock; block != 0 {
+		level = min(level, bits.TrailingZeros(uint(block)))
+	}
+	return level
 }
 
 // Query returns MinMax of the fractions (x-lo)/(hi-lo), without transforming
@@ -180,11 +236,7 @@ func (s *MinMaxIndex) Query(dstX, dstY []float32, lo, hi float32, pixelWidth int
 				i++
 				continue
 			}
-			block := i / minMaxBlock
-			level := bits.Len(uint((b-i)/minMaxBlock)) - 1
-			if block != 0 {
-				level = min(level, bits.TrailingZeros(uint(block)))
-			}
+			level := blockLevel(i, b)
 			visit(i, level)
 			i += minMaxBlock << level
 		}

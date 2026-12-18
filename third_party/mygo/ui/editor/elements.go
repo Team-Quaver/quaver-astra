@@ -6,11 +6,12 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// elemKey names an element of the app's in the text: a block by its id,
-// or a replacement by where it starts.
+// elemKey names an element of the app's in the text: a block by its Key,
+// or its id without one, or a replacement by where it starts.
 type elemKey struct {
 	block bool
 	id    int
+	key   any
 }
 
 // elemNode is an element of the app's the editor placed: made as it came
@@ -67,7 +68,13 @@ func (ed *editor) placeElements(w, h float32) {
 					continue
 				}
 				b := &v.blocks[p.blockIndex]
-				n := ed.elem(elemKey{true, b.id}, b.Label, b.Interactive, func(e ui.Element) { b.Content(e, b.Block) })
+				ek := elemKey{block: true, id: b.id}
+				if b.keyed() {
+					// The Key names the element wherever SetBlocks moves
+					// the block.
+					ek = elemKey{block: true, key: b.Key}
+				}
+				n := ed.elem(ek, b.Label, b.Interactive, func(e ui.Element) { b.Content(e, b.Block) })
 				x := ed.textX - ed.gutterW
 				_, bh := n.el.MeasureWithin(p.rect.W, 1e30)
 				if bh > 0 && b.rowHeight(v.lineHeight) != bh {
@@ -82,7 +89,7 @@ func (ed *editor) placeElements(w, h float32) {
 			if !ok || r.Content == nil {
 				continue
 			}
-			n := ed.elem(elemKey{false, r.Start}, r.Label, r.Interactive, func(e ui.Element) { r.Content(e, r) })
+			n := ed.elem(elemKey{block: false, id: r.Start}, r.Label, r.Interactive, func(e ui.Element) { r.Content(e, r) })
 			n.el.Place(ed.textX+p.rect.X-ed.scrollX, float32(float64(p.rect.Y)-ed.scrollY), p.rect.W, p.rect.H)
 		}
 		if remeasure {
@@ -141,5 +148,28 @@ func (ed *editor) dropElems(blocks bool) {
 			n.drop()
 			delete(ed.elems, k)
 		}
+	}
+}
+
+// dropBlockElems removes the elements of the blocks, for those set anew
+// to make theirs with their Content, but those of the keyed blocks still
+// shown, which keep theirs.
+func (ed *editor) dropBlockElems() {
+	if len(ed.elems) == 0 {
+		return
+	}
+	v := &ed.view
+	live := v.blockKeysOf(v.blocks)
+	for k, n := range ed.elems {
+		if !k.block {
+			continue
+		}
+		if k.key != nil {
+			if _, ok := live[k.key]; ok {
+				continue
+			}
+		}
+		n.drop()
+		delete(ed.elems, k)
 	}
 }

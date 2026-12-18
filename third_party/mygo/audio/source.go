@@ -99,12 +99,13 @@ func (s *stream) decode() {
 		kept = make([]float32, decodeFrames*s.keep)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for {
 		for !s.closed && s.seekTo < 0 && !s.wrap && (s.atEOF && !s.loop || s.full) {
 			s.cond.Wait()
 		}
 		if s.closed {
+			// Close can call back into the player, as Read and SetPosition can.
+			s.mu.Unlock()
 			if c, ok := s.d.(io.Closer); ok {
 				c.Close()
 			}

@@ -64,11 +64,17 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 	if !bg.IsSet() {
 		bg = style.Palette.Background
 	}
+	// A clear panel, as iOS's action sheet's, casts no shadow.
+	var shadow style.Attr
+	if bg != style.Transparent {
+		shadow = style.Shadow(style.BoxShadow{Y: -2, Blur: 16, Color: style.RGBA(0, 0, 0, 0.18)})
+	}
 	// detent is the detent it rests at, closed for none; shown
 	// says it is in the window, which it stays in as it goes down.
 	const closed = -1
 	detent := ui.NewSignal(closed)
 	shown := ui.NewSignal(false)
+	d := newDrag(c, style.Vertical)
 	stop := func() {} // cancels the timer set, as the sheet goes
 	ui.OnCleanup(func() { stop() })
 	ui.Watch(open.Get, func(o, _ bool) {
@@ -83,6 +89,7 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 			})
 		} else if shown.Peek() {
 			detent.Set(closed)
+			d.stop()
 			stop()
 			stop = c.After(closing, func() {
 				if !open.Peek() {
@@ -105,7 +112,6 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 			open.Set(false)
 		}
 	}
-	d := newDrag(c, style.Vertical)
 	safe := c.SafeArea()
 	ui.Show(shown, func() {
 		ui.Overlay(func() {
@@ -121,7 +127,7 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 			back.Children(func() {
 				panel = ui.Column().Style(style.Dynamic(func() style.Attr {
 					return style.Of(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(style.Percent(tall()*100)),
-						style.Background(bg), style.Radius(overlayRadius()), style.Shadow(style.BoxShadow{Y: -2, Blur: 16, Color: style.RGBA(0, 0, 0, 0.18)}),
+						style.Background(bg), style.Radius(overlayRadius()), shadow,
 						style.Y(d.at.Get()), style.TranslatePercent(0, rest(detent.Get())), style.Scale(1), ui.Animate(d.transition()))
 				})).Role(ui.RoleDialog).Label(o.Label).OnClick(func() {}) // clicks in it stay in it
 				d.on(panel)
@@ -201,16 +207,19 @@ type ActionSheetOptions struct {
 
 // ActionSheet shows a list of choices coming up from the bottom of the
 // window while open is true: iOS's action sheet on Cupertino, a bottom
-// sheet's list on Material. Choosing one, or going back, sets open to
-// false.
+// sheet's list on Material, which scrolls where there are more than it has
+// the room for. Choosing one, or going back, sets open to false.
 func ActionSheet(open *ui.Signal[bool], o ActionSheetOptions, actions ...Action) {
 	if o.Cancel == "" {
 		o.Cancel = "Cancel"
 	}
 	if Current() == Cupertino {
 		Sheet(open, SheetOptions{Detents: []float32{0.6}, NoGrabber: true, Background: style.Transparent, Label: o.Title}, func() {
-			ui.Column().Style(style.Padding(0, 8, 8, 8), style.Gap(8), style.Grow(1), style.Justify(style.End)).Children(func() {
-				ui.Column().Style(style.Background(style.Palette.Surface), style.Radius(14), style.Overflow(style.Clip)).Children(func() {
+			// Around its groups the sheet is clear: a tap there is outside it.
+			ui.Column().Style(style.Padding(0, 8, 8, 8), style.Gap(8), style.Grow(1), style.Justify(style.End)).
+				Role(ui.RoleNone).OnClick(func() { open.Set(false) }).Children(func() {
+				ui.Column().Style(style.Background(style.Palette.Surface), style.Radius(14), style.Overflow(style.Clip)).
+					Role(ui.RoleNone).OnClick(func() {}).Children(func() {
 					if o.Title != "" || o.Message != "" {
 						ui.Column().Style(style.Padding(14, 16), style.Align(style.Center), style.Gap(2)).Children(func() {
 							if o.Title != "" {
@@ -222,14 +231,16 @@ func ActionSheet(open *ui.Signal[bool], o ActionSheetOptions, actions ...Action)
 						})
 						ui.Divider()
 					}
-					for i, a := range actions {
-						if i > 0 {
-							ui.Divider()
+					ui.ScrollView().Children(func() {
+						for i, a := range actions {
+							if i > 0 {
+								ui.Divider()
+							}
+							actionRow(a, open, 57, true)
 						}
-						actionRow(a, open, 57, true)
-					}
+					})
 				})
-				cancel := ui.Row().BaseStyle(style.Direction(style.Horizontal), style.Height(57), style.Align(style.Center), style.Justify(style.Center),
+				cancel := ui.Row().BaseStyle(style.Direction(style.Horizontal), style.Height(57), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center),
 					style.Background(style.Palette.Surface), style.Radius(14), pressStyle()).Role(ui.RoleButton).Label(o.Cancel).
 					OnClick(func() { open.Set(false) })
 				cancel.Children(func() {
@@ -244,9 +255,11 @@ func ActionSheet(open *ui.Signal[bool], o ActionSheetOptions, actions ...Action)
 			if o.Title != "" {
 				ui.Text(o.Title).Style(style.TextColor(style.Palette.TextMuted), style.Padding(12, 24))
 			}
-			for _, a := range actions {
-				actionRow(a, open, 52, false)
-			}
+			ui.ScrollView().Style(style.Grow(1)).Children(func() {
+				for _, a := range actions {
+					actionRow(a, open, 52, false)
+				}
+			})
 		})
 	})
 }

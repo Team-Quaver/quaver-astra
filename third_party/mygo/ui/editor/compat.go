@@ -71,6 +71,10 @@ type ScrollbarStyle struct {
 	Flush bool
 	// MinLength is the shortest the thumb gets, 24 when 0.
 	MinLength float32
+	// MaxLengthRatio caps the thumb's length to that fraction of the track's
+	// inner length, in (0, 1]; 0 leaves it uncapped, and 1 overrides a
+	// theme's cap to uncapped.
+	MaxLengthRatio float32
 	// Track fills the bar behind the thumb, none when zero; Thumb colors
 	// the thumb, Hover while the pointer is over the bar and Active while
 	// it is dragged.

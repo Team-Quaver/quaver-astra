@@ -178,35 +178,36 @@ func TestShellIntegrationUserStartup(t *testing.T) {
 
 func TestShellIntegrationPromptTracker(t *testing.T) {
 	var p promptTracker
+	feed := func(data string) { p.feed([]byte(data), nil, nil) }
 	for _, part := range []string{"\x1b]13", "3;A;redraw=1\x1b", "\\prompt\x1b]133;B\a"} {
-		p.feed([]byte(part), nil)
+		feed(part)
 	}
 	if !p.atPrompt {
 		t.Fatal("fragmented prompt was missed")
 	}
 	for _, data := range []string{"\x1b]2;title\a", "\x1b]133;Command\a", "\x1bP\x1b]133;C\a\x1b\\"} {
-		p.feed([]byte(data), nil)
+		feed(data)
 		if !p.atPrompt {
 			t.Fatalf("unrelated or opaque control data changed prompt state: %q", data)
 		}
 	}
-	p.feed([]byte("\x1b]133;C\a"), nil)
+	feed("\x1b]133;C\a")
 	if p.atPrompt {
 		t.Fatal("command output was marked as a prompt")
 	}
-	p.feed([]byte("\x1b]133;A;"+strings.Repeat("x", 1024)+"\a"), nil)
+	feed("\x1b]133;A;" + strings.Repeat("x", 1024) + "\a")
 	if p.atPrompt || len(p.body) > 64 {
 		t.Fatal("oversized OSC was retained or accepted")
 	}
-	p.feed([]byte("\x1b]133;A\x18ignored\a"), nil)
+	feed("\x1b]133;A\x18ignored\a")
 	if p.atPrompt {
 		t.Fatal("canceled OSC was accepted")
 	}
-	p.feed([]byte("\x1b]133;A\a\x1bc"), nil)
+	feed("\x1b]133;A\a\x1bc")
 	if p.atPrompt {
 		t.Fatal("terminal reset retained prompt state")
 	}
-	p.feed([]byte("\x1b]133;N\a"), nil)
+	feed("\x1b]133;N\a")
 	if !p.atPrompt {
 		t.Fatal("a new command's prompt was missed")
 	}
@@ -294,5 +295,72 @@ func TestShellIntegrationCloseBeforeStart(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("temporary configuration leaked before start: %v", err)
+	}
+}
+
+func TestShellIntegrationZshReportsDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a Unix zsh PTY")
+	}
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("zsh is not installed")
+	}
+	loadLib(t)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(root, "odd dir", "中文 %#?")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", zsh)
+	t.Setenv("HOME", t.TempDir()) // no user configuration that reports it
+	changes := make(chan string, 16)
+	term, err := New(Options{Dir: root, ShellIntegration: true, OnDirChange: func(dir string) { changes <- dir }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		term.Close()
+		wait.For(t, "zsh exit", term.Done()) // it writes its history first
+	}()
+	term.Resize(100, 24)
+	next := func(what string) string {
+		select {
+		case dir := <-changes:
+			return dir
+		case <-wait.Context(t).Done():
+			t.Fatalf("%s: no directory change (Dir %q): %q", what, term.Dir(), term.Text())
+			return ""
+		}
+	}
+	if got := next("the first prompt"); got != root {
+		t.Fatalf("the first prompt reported %q, want %q", got, root)
+	}
+	// Reported on chpwd, while the command after cd still runs. A glob
+	// names the directory: a line editor without a UTF-8 locale would
+	// mangle typed text.
+	term.Send([]byte("cd odd\\ dir/* && read -r\r"))
+	if got := next("cd"); got != sub {
+		t.Fatalf("cd reported %q, want %q", got, sub)
+	}
+	if got := term.Dir(); got != sub {
+		t.Fatalf("Dir is %q, want %q", got, sub)
+	}
+	term.Send([]byte("\r"))
+	// A subshell, a command substitution and redirected output change
+	// nothing; the marker shows they ran.
+	term.Send([]byte("(cd /); x=$(cd / && pwd); cd / >/dev/null; cd - >/dev/null; print -r -- done-$x\r"))
+	wait.Until(t, "the commands", func() bool { return strings.Contains(term.Text(), "done-/") })
+	term.Send([]byte("cd ..\r"))
+	if got := next("cd .."); got != filepath.Dir(sub) {
+		t.Fatalf("cd .. reported %q, want %q", got, filepath.Dir(sub))
+	}
+	select {
+	case dir := <-changes:
+		t.Fatalf("an extra directory change was reported: %q", dir)
+	default:
 	}
 }

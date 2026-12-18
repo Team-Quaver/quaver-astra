@@ -84,7 +84,7 @@ func TestInspectorDarkPalette(t *testing.T) {
 func TestInspectorInsetShadow(t *testing.T) {
 	s := style.Shadow(style.BoxShadow{Y: 2, Blur: 4, Color: style.RGB(0, 0, 0)}, style.BoxShadow{Blur: 1, Color: style.RGB(255, 255, 255), Inset: true})
 	var got []string
-	for _, d := range declarations(ptr(resolved(s))) {
+	for _, d := range declarations(new(resolved(s))) {
 		got = append(got, d.name+": "+d.value)
 	}
 	want := []string{`Shadow: s.BoxShadow{Y: 2, Blur: 4, Color: s.Hex("#000000")}`,
@@ -221,7 +221,7 @@ func TestInspectorTransition(t *testing.T) {
 	} {
 		s := Animate(tc.tr)
 		var got string
-		for _, d := range declarations(ptr(resolved(s))) {
+		for _, d := range declarations(new(resolved(s))) {
 			if d.name == "Transition" {
 				got = d.value
 			}

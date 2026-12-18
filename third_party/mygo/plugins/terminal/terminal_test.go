@@ -334,6 +334,39 @@ func TestScrollbarDrag(t *testing.T) {
 	}
 }
 
+// Where the desktop keeps scroll bars showing, the terminal's shows with
+// the pointer away, follows the output, and goes once the desktop hides
+// them again; a screen with no scrollback has none.
+func TestScrollbarFollowsPreference(t *testing.T) {
+	loadLib(t)
+	term, err := New(Options{Conn: newPipe()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	tt := newTester(func() { show(term) }, 400, 200)
+	shows := func(y int) bool {
+		img := tt.Image()
+		s := img.Bounds().Dx() / 400
+		return img.RGBAAt(395*s, y*s) != img.RGBAAt(380*s, y*s)
+	}
+	tt.SetPreferences(ui.Preferences{AlwaysShowScrollbars: true})
+	tt.Frame()
+	if shows(12) || shows(188) {
+		t.Error("the bar shows with no scrollback")
+	}
+	term.Feed([]byte(lines(0, 100, "line ")))
+	tt.Frame()
+	if !shows(188) || shows(12) {
+		t.Errorf("after output, the bar shows at the bottom %v and the top %v, want the bottom alone", shows(188), shows(12))
+	}
+	tt.SetPreferences(ui.Preferences{})
+	tt.Frame()
+	if shows(188) {
+		t.Error("the bar stayed once the desktop hides scroll bars")
+	}
+}
+
 // A match that wraps from a row above the viewport shows on the rows of it
 // that the viewport shows.
 func TestSearchWrappedMatch(t *testing.T) {
@@ -364,6 +397,35 @@ func TestSearchWrappedMatch(t *testing.T) {
 	want := matchSpan{y: 0, x0: 0, x1: 2, selected: true}
 	if len(term.v.matches) != 1 || term.v.matches[0] != want {
 		t.Errorf("matches show at %+v, want %+v", term.v.matches, want)
+	}
+}
+
+// A match ending in a wide character highlights both its cells, even at
+// the right edge or after wrapping to the next row.
+func TestSearchWideCharacter(t *testing.T) {
+	loadLib(t)
+	term, err := New(Options{Conn: newPipe()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	tt := newTester(func() { View(term).Style(fill) }, 400, 200)
+	cols, _ := term.Size()
+	term.Feed([]byte("x中z\r\n" + strings.Repeat("x", cols-2) + "文🙂!"))
+	for _, tc := range []struct {
+		query string
+		want  []matchSpan
+	}{
+		{"中", []matchSpan{{0, 1, 2, true}}},
+		{"中z", []matchSpan{{0, 1, 3, true}}},
+		{"文", []matchSpan{{1, cols - 2, cols - 1, true}}},
+		{"文🙂", []matchSpan{{1, cols - 2, cols - 1, true}, {2, 0, 1, true}}},
+	} {
+		term.Search(tc.query)
+		waitFor(t, tt, "search to finish", func() bool { return !term.SearchStatus().Searching })
+		if got := term.v.matches; !slices.Equal(got, tc.want) {
+			t.Errorf("search for %q shows at %+v, want %+v", tc.query, got, tc.want)
+		}
 	}
 }
 
@@ -1002,6 +1064,65 @@ func TestMenus(t *testing.T) {
 	}
 }
 
+func TestExternalEditMenu(t *testing.T) {
+	loadLib(t)
+	conn := newPipe()
+	term, err := New(Options{Conn: conn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Feed([]byte("some text"))
+	tt := newTester(func() {
+		ui.Column().Style(fill).Children(func() {
+			ui.Button("Edit terminal").Menu(term.EditMenu)
+			View(term).Style(style.Of(style.Width(style.Fill), style.Grow(1)))
+		})
+	}, 400, 200)
+	t.Cleanup(tt.Close)
+	choose := func(item string) {
+		t.Helper()
+		if err := tt.Click("Edit terminal"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tt.ChooseMenuItem(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Copy is disabled while nothing is selected.
+	if err := tt.Click("Edit terminal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("Copy"); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Errorf("Copy with nothing selected: %v, want disabled", err)
+	}
+	before := tt.Image()
+	choose("Select All")
+	// The terminal shows the selection, though its view was not the
+	// menu's.
+	if bytes.Equal(tt.Image().Pix, before.Pix) {
+		t.Error("Select All from another menu left the terminal unpainted")
+	}
+	choose("Copy")
+	if got := tt.Clipboard(); got != "some text" {
+		t.Errorf("Copy copied %q", got)
+	}
+	tt.SetClipboard("pasted")
+	choose("Paste")
+	if got := conn.take(term); got != "pasted" {
+		t.Errorf("Paste sent %q", got)
+	}
+	// Once the program ended, Paste is disabled.
+	conn.Close()
+	wait.For(t, "Done", term.Done())
+	if err := tt.Click("Edit terminal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("Paste"); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Errorf("Paste after the program ended: %v, want disabled", err)
+	}
+}
+
 func TestCopyOnSelect(t *testing.T) {
 	loadLib(t)
 	for _, on := range []CopyOnSelect{CopyOnSelectNone, CopyOnSelectClipboard} {
@@ -1096,6 +1217,228 @@ func TestSetCopyOnSelect(t *testing.T) {
 	sel(6, 10)
 	if got := tt.Clipboard(); got != "hello" {
 		t.Errorf("turned off, selecting left %q on the clipboard, want %q", got, "hello")
+	}
+}
+
+func TestTerminalContextMenu(t *testing.T) {
+	loadLib(t)
+	conn := newPipe()
+	var builds, splits int
+	term, err := New(Options{Conn: conn, ContextMenu: func(m *ui.Menu) {
+		builds++
+		if splits == 0 {
+			m.Separator()
+			m.Item("Split Right").OnClick(func() { splits++ })
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	tt := newTester(func() { show(term) }, 400, 200)
+	defer tt.Close()
+	x, y := cellCenter(term, 1, 0)
+	for _, action := range []RightClickAction{RightClickIgnore, RightClickCopy, RightClickPaste, RightClickCopyOrPaste} {
+		term.SetRightClick(action)
+		tt.RightClickAt(x, y)
+		if got := tt.Menu(); got != nil || builds != 0 {
+			t.Fatalf("right-click action %d built the menu %d times, menu = %q", action, builds, got)
+		}
+	}
+
+	term.SetRightClick(RightClickContextMenu)
+	tt.RightClickAt(x, y)
+	builtins := []string{"Copy", "Paste", "Select All", "-", "Clear"}
+	if got, want := tt.Menu(), append(builtins, "-", "Split Right"); !slices.Equal(got, want) {
+		t.Fatalf("context menu = %q, want %q", got, want)
+	}
+	if splits != 0 {
+		t.Fatal("building the menu ran Split Right")
+	}
+	if err := tt.ChooseMenuItem("Split Right"); err != nil {
+		t.Fatal(err)
+	}
+	if splits != 1 {
+		t.Fatalf("Split Right ran %d times, want 1", splits)
+	}
+
+	// A program taking the mouse gets the click. Shift opens the menu
+	// again, now with no extra items or trailing separator.
+	term.Feed([]byte("\x1b[?1000h\x1b[?1006h"))
+	tt.Frame()
+	p := pt(x, y)
+	before := builds
+	tt.PressButton(p, 1, 1)
+	tt.ReleaseButton(p, 1)
+	if got := tt.Menu(); got != nil || builds != before {
+		t.Fatalf("built a menu during mouse reporting: %q", got)
+	}
+	if got := conn.take(term); got != "\x1b[<2;2;1M\x1b[<2;2;1m" {
+		t.Fatalf("a secondary click sent %q, want a press and a release", got)
+	}
+	tt.HoldModifiers(ui.Shift)
+	tt.PressButton(p, 1, 1)
+	tt.ReleaseButton(p, 1)
+	if got := tt.Menu(); !slices.Equal(got, builtins) || builds == before {
+		t.Fatalf("Shift and a secondary click built the menu %d times, got %q, want %q", builds-before, got, builtins)
+	}
+	tt.SetClipboard("again")
+	if err := tt.ChooseMenuItem("Paste"); err != nil {
+		t.Fatal(err)
+	}
+	if got := conn.take(term); got != "again" {
+		t.Errorf("the menu's Paste sent %q, want again", got)
+	}
+}
+
+func TestTerminalContextMenuRefresh(t *testing.T) {
+	loadLib(t)
+	conn := newPipe()
+	canSplit := ui.NewSignal(false)
+	splits := 0
+	term, err := New(Options{Conn: conn, ContextMenu: func(m *ui.Menu) {
+		if canSplit.Get() {
+			m.Item("Split Right").OnClick(func() { splits++ })
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	tt := newTester(func() { show(term) }, 400, 200)
+	defer tt.Close()
+	tt.SetSystemMenus(false)
+	tt.RightClickAt(cellCenter(term, 1, 0))
+	if !tt.HasText("Clear") || tt.HasText("Split Right") {
+		t.Fatalf("initial menu %q", tt.Texts())
+	}
+
+	// The program starts taking the mouse while the menu is open.
+	term.Feed([]byte("\x1b[?1000h\x1b[?1006h"))
+	tt.Frame()
+	canSplit.Set(true)
+	tt.Frame()
+	if got := conn.take(term); got != "" {
+		t.Errorf("updating the menu sent %q", got)
+	}
+	if err := tt.Click("Split Right"); err != nil {
+		t.Fatal(err)
+	}
+	if splits != 1 {
+		t.Errorf("Split Right ran %d times, want 1", splits)
+	}
+}
+
+func TestSetRightClick(t *testing.T) {
+	loadLib(t)
+	conn := newPipe()
+	term, err := New(Options{Conn: conn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Feed([]byte("hello"))
+	tt := newTester(func() { show(term) }, 400, 200)
+	x, y := cellCenter(term, 1, 0)
+	tt.Command("selectAll")
+	tt.SetClipboard("before")
+	term.SetRightClick(RightClickIgnore)
+	tt.RightClickAt(x, y)
+	if tt.Menu() != nil || tt.Clipboard() != "before" || conn.take(term) != "" {
+		t.Error("a secondary click was not ignored")
+	}
+	term.SetRightClick(RightClickCopy)
+	tt.RightClickAt(x, y)
+	if got := tt.Clipboard(); got != "hello" {
+		t.Errorf("Copy copied %q, want hello", got)
+	}
+	term.SetRightClick(RightClickPaste)
+	tt.RightClickAt(x, y)
+	if got := conn.take(term); got != "hello" {
+		t.Errorf("Paste sent %q, want hello", got)
+	}
+	term.SetRightClick(RightClickContextMenu)
+	tt.SetClipboard("")
+	tt.Command("selectAll")
+	tt.RightClickAt(x, y)
+	if err := tt.ChooseMenuItem("Copy"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tt.Clipboard(); got != "hello" {
+		t.Errorf("the menu's Copy copied %q, want hello", got)
+	}
+}
+
+// A drawn menu follows the window's language. Rebuilding it must not
+// send another click to the program or run a newly chosen action.
+func TestRightClickMenuRefresh(t *testing.T) {
+	loadLib(t)
+	conn := newPipe()
+	term, err := New(Options{Conn: conn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	tt := newTester(func() { show(term) }, 400, 200)
+	defer tt.Close()
+	tt.SetSystemMenus(false)
+	x, y := cellCenter(term, 1, 0)
+	tt.SetClipboard("paste")
+	tt.RightClickAt(x, y)
+	if !tt.HasText("Paste") {
+		t.Fatal("the secondary click opened no menu")
+	}
+	term.SetRightClick(RightClickPaste)
+	tt.SetLocale("zh-Hant")
+	defer tt.SetLocale("")
+	if got := conn.take(term); got != "" || !tt.HasText("貼上") {
+		t.Errorf("changing language sent %q, menu %q", got, tt.Texts())
+	}
+	if tt.HasText("貼上") {
+		tt.Key(0, ui.KeyEscape)
+	}
+	tt.RightClickAt(x, y)
+	if got := conn.take(term); got != "paste" {
+		t.Errorf("the next click sent %q, want paste", got)
+	}
+
+	term.SetRightClick(RightClickContextMenu)
+	term.Feed([]byte("\x1b[?1000h\x1b[?1006h"))
+	tt.Frame()
+	tt.HoldModifiers(ui.Shift)
+	tt.PressButton(pt(x, y), 1, 1)
+	tt.ReleaseButton(pt(x, y), 1)
+	tt.HoldModifiers(0)
+	if got := conn.take(term); got != "" || !tt.HasText("貼上") {
+		t.Errorf("releasing Shift sent %q, menu %q", got, tt.Texts())
+	}
+}
+
+// A program taking the mouse receives the secondary click even when
+// the terminal would paste. Shift gives the click to the terminal.
+func TestRightClickMouseTracking(t *testing.T) {
+	loadLib(t)
+	conn := newPipe()
+	term, err := New(Options{Conn: conn, RightClick: RightClickPaste})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	tt := newTester(func() { show(term) }, 400, 200)
+	term.Feed([]byte("\x1b[?1000h\x1b[?1006h"))
+	tt.Frame()
+	tt.SetClipboard("paste")
+	p := pt(cellCenter(term, 1, 0))
+	tt.PressButton(p, 1, 1)
+	tt.ReleaseButton(p, 1)
+	if got := conn.take(term); got != "\x1b[<2;2;1M\x1b[<2;2;1m" {
+		t.Errorf("a secondary click sent %q, want a press and a release", got)
+	}
+	tt.HoldModifiers(ui.Shift)
+	tt.PressButton(p, 1, 1)
+	tt.ReleaseButton(p, 1)
+	if got := conn.take(term); got != "paste" {
+		t.Errorf("Shift and a secondary click sent %q, want paste", got)
 	}
 }
 
@@ -2262,7 +2605,7 @@ func TestPasteImage(t *testing.T) {
 	term.Feed([]byte(read))
 	reply := conn.take(term)
 	var got []byte
-	for _, pkt := range strings.Split(reply, "\x1b\\") {
+	for pkt := range strings.SplitSeq(reply, "\x1b\\") {
 		if _, data, ok := strings.Cut(pkt, "status=DATA:mime="+mime+";"); ok {
 			b, err := base64.StdEncoding.DecodeString(data)
 			if err != nil {
@@ -3114,6 +3457,114 @@ func TestPointerShape(t *testing.T) {
 	step("\x1b]22;\x07", 0, style.CursorText, "OSC 22 reset, to the I-beam")
 }
 
+func TestOnResize(t *testing.T) {
+	loadLib(t)
+	var sizes [][2]int
+	var term *Terminal
+	onResize := func(cols, rows int) {
+		if c, r := term.Size(); c != cols || r != rows {
+			t.Errorf("Size = %dx%d in callback for %dx%d", c, r, cols, rows)
+		}
+		sizes = append(sizes, [2]int{cols, rows})
+		if cols == 90 && rows == 24 {
+			term.Resize(cols, rows)
+			term.ResizePixels(cols, 25, 0, 0)
+		}
+	}
+	term, err := New(Options{Conn: newPipe(), OnResize: onResize})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Resize(80, 24)
+	term.ResizePixels(80, 24, 12, 20)
+	term.Resize(90, 24)
+	term.ResizePixels(90, 25, 15, 30)
+	term.Resize(0, -1)
+	term.Resize(1, 1)
+	if want := [][2]int{{90, 24}, {90, 25}, {1, 1}}; !slices.Equal(sizes, want) {
+		t.Errorf("OnResize saw %v, want %v", sizes, want)
+	}
+}
+
+// A callback still running leaves the terminal free to resize and close.
+func TestOnResizeConcurrent(t *testing.T) {
+	loadLib(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan struct{})
+	term, err := New(Options{Conn: newPipe(), OnResize: func(cols, rows int) {
+		if cols == 90 {
+			close(entered)
+			<-release
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		term.Resize(90, 24)
+		close(done)
+	}()
+	wait.For(t, "first resize callback", entered)
+	go func() {
+		term.Resize(100, 24)
+		term.Close()
+		close(release)
+	}()
+	wait.For(t, "first resize returned", done)
+	if c, r := term.Size(); c != 100 || r != 24 {
+		t.Errorf("Size = %dx%d, want 100x24", c, r)
+	}
+}
+
+func TestOnResizeView(t *testing.T) {
+	loadLib(t)
+	var sizes [][2]int
+	var term *Terminal
+	onResize := func(cols, rows int) {
+		sizes = append(sizes, [2]int{cols, rows})
+		if cols == 81 {
+			term.Close()
+		}
+	}
+	// Measure the cells with the same font the next view will use.
+	term, err := New(Options{Conn: newPipe(), OnResize: onResize})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newTester(func() { show(term) }, 1, 1)
+	v := term.v
+	w, h := float32(80*v.cellW+2*v.ox)/v.scale, float32(24*v.cellH+2*v.oy)/v.scale
+	term.Close()
+	if want := [][2]int{{1, 1}}; !slices.Equal(sizes, want) {
+		t.Fatalf("first view reported %v, want %v", sizes, want)
+	}
+
+	// Fitting the initial 80×24 changes only the cell metrics.
+	sizes = nil
+	term, err = New(Options{Conn: newPipe(), OnResize: onResize})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	tt := newTester(func() { show(term) }, w, h)
+	tt.Frame()
+	if len(sizes) != 0 {
+		t.Fatalf("unchanged grid reported %v", sizes)
+	}
+	tt.Resize(w+float32(v.cellW)/v.scale, h)
+	tt.Frame()
+	term.Resize(100, 40)
+	tt.Frame()
+	if want := [][2]int{{81, 24}}; !slices.Equal(sizes, want) {
+		t.Errorf("OnResize saw %v, want %v", sizes, want)
+	}
+	if len(term.v.lines) != 0 {
+		t.Error("the view kept rows after Close in OnResize")
+	}
+}
+
 // sizedPipe is a pipe told the size, as a server's connection is.
 type sizedPipe struct {
 	*pipe
@@ -3130,7 +3581,10 @@ func (p sizedPipe) Resize(cols, rows int) error {
 func TestResizeByConn(t *testing.T) {
 	loadLib(t)
 	conn := sizedPipe{newPipe(), make(chan [2]int, 16)}
-	term, err := New(Options{Conn: conn, ResizeByConn: true})
+	var sizes [][2]int
+	term, err := New(Options{Conn: conn, ResizeByConn: true, OnResize: func(cols, rows int) {
+		sizes = append(sizes, [2]int{cols, rows})
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3151,8 +3605,14 @@ func TestResizeByConn(t *testing.T) {
 	if c, r := term.Size(); c != 30 || r != 10 {
 		t.Errorf("the screen took the view's size, %dx%d, before Resize", c, r)
 	}
+	if want := [][2]int{{30, 10}}; !slices.Equal(sizes, want) {
+		t.Errorf("before confirmation OnResize saw %v, want %v", sizes, want)
+	}
 	term.Resize(asked[0], asked[1])
 	tt.Frame()
+	if want := [][2]int{{30, 10}, asked}; !slices.Equal(sizes, want) {
+		t.Errorf("after confirmation OnResize saw %v, want %v", sizes, want)
+	}
 	if c, r := term.Size(); c != asked[0] || r != asked[1] {
 		t.Errorf("after Resize the screen is %dx%d, want %v", c, r, asked)
 	}
@@ -3409,6 +3869,12 @@ func TestQuotePaths(t *testing.T) {
 		{quotePowerShell, `C:\dl\it's ‘q’.txt`, `'C:\dl\it''s ‘‘q’’.txt'`},
 		{quoteCmd, `C:\tmp\ab.txt`, `C:\tmp\ab.txt`},
 		{quoteCmd, `C:\a b\c&d.txt`, `"C:\a b\c&d.txt"`},
+		{quoteCmd, "C:\\tmp\\a\ncalc.exe", ""},
+		{quoteCmd, "C:\\tmp\\a\rcalc.exe", ""},
+		{quoteCmd, `C:\tmp\%PATH%\x.txt`, ""},
+		{quoteCmd, `C:\tmp\a"b.txt`, ""},
+		{quoteCmd, `C:\tmp\100% done.txt`, `"C:\tmp\100% done.txt"`},
+		{quoteCmd, `C:\tmp\50%.txt`, `C:\tmp\50%.txt`},
 	}
 	for _, c := range cases {
 		if got := c.q.quote(c.path); got != c.want {

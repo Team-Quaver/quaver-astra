@@ -62,6 +62,8 @@ func sameError(a, b error) (same bool) {
 func (c *Context) contentGroups() (content, fallback Element) {
 	c.in(c.group().id, 0, func() {
 		content, fallback = c.group(), c.group()
+		c.e.n(content.id).grp |= groupBoundary
+		c.e.n(fallback.id).grp |= groupBoundary
 	})
 	return content, fallback
 }
@@ -302,8 +304,10 @@ func Errored(fallback func(err error, reset func()), content func()) {
 		})
 		if thrown != nil {
 			// Made in vain: nothing runs a body again by itself.
-			owner.Dispose()
-			e.clearGroup(cg)
+			func() {
+				defer owner.Dispose()
+				e.clearGroup(cg)
+			}()
 		}
 		update()
 	}
@@ -325,9 +329,11 @@ func Errored(fallback func(err error, reset func()), content func()) {
 			return
 		}
 		thrown = nil
-		owner.Dispose() // its failures go with it
 		failures = nil
-		e.clearGroup(cg)
+		func() {
+			defer owner.Dispose() // its failures go with it
+			e.clearGroup(cg)
+		}()
 		mount()
 	}
 	mount()

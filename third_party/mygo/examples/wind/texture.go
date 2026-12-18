@@ -3,6 +3,7 @@ package main
 import (
 	_ "embed"
 	"math"
+	"slices"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -173,12 +174,7 @@ func pickLook(seed uint32, recent []string) string {
 }
 
 func contains(s []string, v string) bool {
-	for _, x := range s {
-		if x == v {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(s, v)
 }
 
 // clock returns the seconds since the texture started, as the hand counts

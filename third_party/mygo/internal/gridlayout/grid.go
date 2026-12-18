@@ -329,7 +329,7 @@ func lay(h Host, s *Scratch, g *Grid, items []Item, base int, cw, ch float32, co
 			cs[i].max = max(mx, mn)
 		}
 	}
-	sizeTracks(g.Cols, g.AutoCols, nc, cw, g.GapX, cs, g.Justify == 0, colUsed, cols, climits)
+	sizeTracks(g.Cols, g.AutoCols, nc, cw, g.GapX, cs, g.Justify == 0, colUsed, cols, climits, colAt)
 
 	// The rows, from the heights of the items at the widths their columns
 	// give them. Skip measuring item heights when no row track depends on content
@@ -380,7 +380,7 @@ func lay(h Host, s *Scratch, g *Grid, items []Item, base int, cw, ch float32, co
 			}
 		}
 	}
-	sizeTracks(g.Rows, g.AutoRows, nr, ch, g.GapY, cs, g.AlignContent == 0, rowUsed, rows, rlimits)
+	sizeTracks(g.Rows, g.AutoRows, nr, ch, g.GapY, cs, g.AlignContent == 0, rowUsed, rows, rlimits, rowAt)
 
 	r := Result{Cols: cols, Rows: rows, ColAt: colAt, RowAt: rowAt}
 	activeCols := placeTracks(cols, colUsed, g.GapX, cw, g.Justify, colAt, &r.UsedW)
@@ -974,12 +974,136 @@ func sizeFr(tracks, auto []Track, n int, space float32, sizes, frozen []float32,
 	}
 }
 
+// growSpanned grows the Fit tracks, sizes and limits, to what the items
+// spanning several tracks ask, as CSS does: those spanning fewer first, and
+// of those spanning as many, what asks most of each track, so that the
+// items' order does not count. Those spanning an Fr track ask nothing here.
+// grow is scratch of len n.
+func growSpanned(n int, gap float32, cs []contrib, kind func(i int) Kind, used []bool, sizes, limits, grow []float32) {
+	fit := func(i int) bool { return (used == nil || used[i]) && kind(i) == Fit }
+	// asked returns how many Fit tracks c grows, 0 for none.
+	asked := func(c contrib) (fits int) {
+		for i := c.start; i < c.start+c.span; i++ {
+			if fit(i) {
+				fits++
+			} else if (used == nil || used[i]) && kind(i) == Fr {
+				return 0
+			}
+		}
+		return fits
+	}
+	// A track that no item is in alone has no limit yet: it grows before
+	// those that have one.
+	for _, c := range cs {
+		if c.span == 1 {
+			grow[c.start] = 1
+		}
+	}
+	for i := range n {
+		if fit(i) {
+			if limits[i] = max(limits[i], sizes[i]); grow[i] == 0 {
+				limits[i] = Unbounded
+			}
+		}
+		grow[i] = 0
+	}
+	for span := 2; span > 0; {
+		next := 0
+		// What they need at least: the tracks grow equally, each to its
+		// limit, then all past it.
+		for _, c := range cs {
+			if c.span > span && (next == 0 || c.span < next) {
+				next = c.span
+			}
+			if c.span != span {
+				continue
+			}
+			left := c.min - trackSpanSize(sizes, used, c.start, c.span, gap)
+			if left <= 0 {
+				continue
+			}
+			fits := asked(c)
+			var share, past float32
+			for range fits + 1 {
+				growing, step := 0, left
+				for i := c.start; i < c.start+c.span; i++ {
+					if room := limits[i] - sizes[i] - share; fit(i) && room > 0 {
+						growing++
+						step = min(step, room)
+					}
+				}
+				if growing == 0 {
+					past = left / float32(fits)
+					break
+				}
+				step = min(step, left/float32(growing))
+				share += step
+				left -= step * float32(growing)
+			}
+			for i := c.start; fits > 0 && i < c.start+c.span; i++ {
+				if fit(i) {
+					grow[i] = max(grow[i], min(share, limits[i]-sizes[i])+past)
+				}
+			}
+		}
+		for i := range n {
+			if grow[i] > 0 {
+				sizes[i] += grow[i]
+				limits[i] = max(limits[i], sizes[i])
+			}
+			grow[i] = -1 // not asked
+		}
+		// Then what they ask at most: the limits grow equally, only those
+		// of the tracks without one where there are some.
+		for _, c := range cs {
+			if c.span != span {
+				continue
+			}
+			fits := asked(c)
+			if fits == 0 {
+				continue
+			}
+			left, free := c.max-trackSpanSize(sizes, used, c.start, c.span, gap), 0
+			for i := c.start; i < c.start+c.span; i++ {
+				if finite(limits[i]) {
+					left -= limits[i] - sizes[i]
+				} else {
+					free++
+				}
+			}
+			if free > 0 {
+				fits = free
+			}
+			for i := c.start; i < c.start+c.span; i++ {
+				if fit(i) && (free == 0 || !finite(limits[i])) {
+					grow[i] = max(grow[i], left/float32(fits), 0)
+				}
+			}
+		}
+		for i := range n {
+			if grow[i] >= 0 {
+				if !finite(limits[i]) {
+					limits[i] = sizes[i]
+				}
+				limits[i] += grow[i]
+			}
+			grow[i] = 0
+		}
+		span = next
+	}
+	for i := range n {
+		if !finite(limits[i]) {
+			limits[i] = sizes[i]
+		}
+	}
+}
+
 // sizeTracks sizes n tracks along an axis, of which tracks are explicit and
 // auto are implicit, with room avail (Unbounded when unknown) and gap between
 // them, from what the items ask. Stretch spreads room left over FitContent
 // tracks, when there are no Fr ones. used, if non-nil (auto-fit), marks active
 // tracks; unused tracks collapse to 0.
-func sizeTracks(tracks, auto []Track, n int, avail, gap float32, cs []contrib, stretch bool, used []bool, sizes, limits []float32) {
+func sizeTracks(tracks, auto []Track, n int, avail, gap float32, cs []contrib, stretch bool, used []bool, sizes, limits, grow []float32) {
 	autoFr := false
 	hasCaps := false
 	activeCount := 0
@@ -1018,18 +1142,6 @@ func sizeTracks(tracks, auto []Track, n int, avail, gap float32, cs []contrib, s
 			return Fit
 		}
 		return t.Kind
-	}
-	spans := func(c contrib, kind Kind) int {
-		k := 0
-		for i := c.start; i < c.start+c.span; i++ {
-			if used != nil && !used[i] {
-				continue
-			}
-			if effKind(trackAt(tracks, auto, i)) == kind {
-				k++
-			}
-		}
-		return k
 	}
 	// What items ask of the FitContent tracks they span, and of the
 	// MinContent Fr ones, those spanning one first.
@@ -1085,42 +1197,7 @@ func sizeTracks(tracks, auto []Track, n int, avail, gap float32, cs []contrib, s
 		}
 	}
 	if hasMultiSpan {
-		for _, c := range cs {
-			if c.span == 1 || spans(c, Fr) > 0 {
-				continue
-			}
-			fits := spans(c, Fit)
-			if fits == 0 {
-				continue
-			}
-			var sum, lim float32
-			active := 0
-			for i := c.start; i < c.start+c.span; i++ {
-				if used != nil && !used[i] {
-					continue
-				}
-				sum += sizes[i]
-				lim += max(limits[i], sizes[i])
-				active++
-			}
-			spanGap := gap * float32(max(active-1, 0))
-			sum += spanGap
-			lim += spanGap
-			for i := c.start; i < c.start+c.span; i++ {
-				if used != nil && !used[i] {
-					continue
-				}
-				if effKind(trackAt(tracks, auto, i)) != Fit {
-					continue
-				}
-				if c.min > sum {
-					sizes[i] += (c.min - sum) / float32(fits)
-				}
-				if c.max > lim {
-					limits[i] = max(limits[i], sizes[i]) + (c.max-lim)/float32(fits)
-				}
-			}
-		}
+		growSpanned(n, gap, cs, func(i int) Kind { return effKind(trackAt(tracks, auto, i)) }, used, sizes, limits, grow)
 	}
 	// Then what items spanning MinContent Fr tracks ask of them, in
 	// proportion to their factors.

@@ -230,10 +230,7 @@ func (c *codec) Decode(dst []float32, packet []byte) ([]float32, error) {
 	if packets == 0 {
 		return dst, fmt.Errorf("aac: decoder produced no frames")
 	}
-	frames := int(packets)
-	if frames > len(pcm) {
-		frames = len(pcm)
-	}
+	frames := min(int(packets), len(pcm))
 	copy(unsafe.Slice((*byte)(unsafe.Pointer(&pcm[0])), len(pcm)*4), unsafe.Slice((*byte)(outData), len(pcm)*4))
 	dst = append(dst, pcm[:frames*2]...)
 	runtime.KeepAlive(in)

@@ -5,6 +5,31 @@ import (
 	"testing"
 )
 
+func TestTouchEventPointerSamples(t *testing.T) {
+	var encoded Writer
+	encoded.Int(7)
+	encoded.Int(3)
+	encoded.String("move")
+	encoded.String("pen")
+	encoded.Float(10.5)
+	encoded.Float(20.25)
+	encoded.Float(0.75)
+	encoded.Int(1)
+	encoded.Float(12.125)
+	encoded.Int(-20)
+	encoded.Int(15)
+	encoded.Int(270)
+
+	reader := Reader{Buf: encoded.Buf}
+	var got TouchEvent
+	got.Decode(&reader)
+	want := TouchEvent{ID: 7, Pointer: 3, Phase: "move", Kind: "pen", X: 10.5, Y: 20.25,
+		Pressure: 0.75, Buttons: 1, Time: 12.125, TiltX: -20, TiltY: 15, Twist: 270}
+	if reader.Err != nil || got != want {
+		t.Errorf("decoded touch = %+v (err %v), want %+v", got, reader.Err, want)
+	}
+}
+
 func TestRoundTrip(t *testing.T) {
 	m := CreateWindow{ID: 3, Surface: true, Background: 0xff8000ff, Schemes: []string{"mygo", "app"},
 		UserAgent: "ünïcode", Inspectable: true}

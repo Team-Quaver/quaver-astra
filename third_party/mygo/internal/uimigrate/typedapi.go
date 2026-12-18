@@ -9,10 +9,12 @@ var typedMethods = map[string]map[string]bool{
 	"Accept":           set("OneTimeCodeInput"),
 	"Alphanumeric":     set("OneTimeCodeInput"),
 	"AutoComplete":     set("Autocomplete", "Combobox", "SearchField", "TextInput", "TextInputBase", "TextInputBuffer", "TextInputBufferBase"),
+	"AutoFocus":        set("TokenField"),
 	"Autocorrect":      set("Autocomplete", "Combobox", "SearchField", "TextArea", "TextAreaBase", "TextAreaBuffer", "TextAreaBufferBase", "TextInput", "TextInputBase", "TextInputBuffer", "TextInputBufferBase"),
 	"Autofill":         set("Autocomplete", "Combobox", "SearchField", "TextArea", "TextAreaBase", "TextAreaBuffer", "TextAreaBufferBase", "TextInput", "TextInputBase", "TextInputBuffer", "TextInputBufferBase"),
 	"Capitalize":       set("Autocomplete", "Combobox", "SearchField", "TextArea", "TextAreaBase", "TextAreaBuffer", "TextAreaBufferBase", "TextInput", "TextInputBase", "TextInputBuffer", "TextInputBufferBase"),
 	"Choice":           set("Segmented", "Tabs", "ToggleGroup"),
+	"Collapsed":        set("Split", "SplitPercent", "SplitVertical", "SplitVerticalPercent"),
 	"Composing":        set("Autocomplete", "Combobox", "SearchField", "TextArea", "TextAreaBase", "TextAreaBuffer", "TextAreaBufferBase", "TextInput", "TextInputBase", "TextInputBuffer", "TextInputBufferBase"),
 	"FillEqually":      set("Segmented", "Tabs", "ToggleGroup"),
 	"Fit":              set("Image", "Video"),
@@ -20,12 +22,15 @@ var typedMethods = map[string]map[string]bool{
 	"Grayscale":        set("Image", "Video"),
 	"Groups":           set("OneTimeCodeInput"),
 	"Keyboard":         set("Autocomplete", "Combobox", "SearchField", "TextArea", "TextAreaBase", "TextAreaBuffer", "TextAreaBufferBase", "TextInput", "TextInputBase", "TextInputBuffer", "TextInputBufferBase"),
+	"Label":            set("MultiSelect", "ShortcutRecorder", "TokenField"),
 	"Length":           set("OneTimeCodeInput"),
 	"Limits":           set("Split", "SplitPercent", "SplitVertical", "SplitVerticalPercent"),
+	"LimitsFunc":       set("Split", "SplitPercent", "SplitVertical", "SplitVerticalPercent"),
 	"Lines":            set("TextArea", "TextAreaBase", "TextAreaBuffer", "TextAreaBufferBase"),
 	"Masked":           set("OneTimeCodeInput"),
 	"MaxLength":        set("Autocomplete", "Combobox", "SearchField", "TextArea", "TextAreaBase", "TextAreaBuffer", "TextAreaBufferBase", "TextInput", "TextInputBase", "TextInputBuffer", "TextInputBufferBase"),
 	"ObjectPosition":   set("Image", "Video"),
+	"OnChange":         set("Autocomplete", "Combobox", "SearchField", "TextArea", "TextAreaBase", "TextAreaBuffer", "TextAreaBufferBase", "TextInput", "TextInputBase", "TextInputBuffer", "TextInputBufferBase"),
 	"OnComplete":       set("OneTimeCodeInput"),
 	"OnPaste":          set("Autocomplete", "Combobox", "SearchField", "TextArea", "TextAreaBase", "TextAreaBuffer", "TextAreaBufferBase", "TextInput", "TextInputBase", "TextInputBuffer", "TextInputBufferBase"),
 	"OnRecording":      set("ShortcutRecorder"),
@@ -34,6 +39,7 @@ var typedMethods = map[string]map[string]bool{
 	"Password":         set("Autocomplete", "Combobox", "SearchField", "TextInput", "TextInputBase", "TextInputBuffer", "TextInputBufferBase"),
 	"Placeholder":      set("Autocomplete", "Combobox", "MultiSelect", "SearchField", "ShortcutRecorder", "TextArea", "TextAreaBase", "TextAreaBuffer", "TextAreaBufferBase", "TextInput", "TextInputBase", "TextInputBuffer", "TextInputBufferBase", "TokenField"),
 	"Query":            set("TokenField"),
+	"ReadOnly":         set("Autocomplete", "Combobox", "SearchField", "TextArea", "TextAreaBase", "TextAreaBuffer", "TextAreaBufferBase", "TextInput", "TextInputBase", "TextInputBuffer", "TextInputBufferBase"),
 	"Record":           set("ShortcutRecorder"),
 	"Recording":        set("ShortcutRecorder"),
 	"ReplaceText":      set("Autocomplete", "Combobox", "SearchField", "TextArea", "TextAreaBase", "TextAreaBuffer", "TextAreaBufferBase", "TextInput", "TextInputBase", "TextInputBuffer", "TextInputBufferBase"),
@@ -44,15 +50,22 @@ var typedMethods = map[string]map[string]bool{
 	"SetTextSelection": set("Autocomplete", "Combobox", "SearchField", "TextArea", "TextAreaBase", "TextAreaBuffer", "TextAreaBufferBase", "TextInput", "TextInputBase", "TextInputBuffer", "TextInputBufferBase"),
 	"TextRanges":       set("Autocomplete", "Combobox", "SearchField", "TextArea", "TextAreaBase", "TextAreaBuffer", "TextAreaBufferBase", "TextInput", "TextInputBase", "TextInputBuffer", "TextInputBufferBase"),
 	"TextSelection":    set("Autocomplete", "Combobox", "SearchField", "TextArea", "TextAreaBase", "TextAreaBuffer", "TextAreaBufferBase", "TextInput", "TextInputBase", "TextInputBuffer", "TextInputBufferBase"),
+	"Tooltip":          set("TokenField"),
 	"TrackLines":       set("TextArea", "TextAreaBase", "TextAreaBuffer", "TextAreaBufferBase"),
 	"Validate":         set("ShortcutRecorder"),
 }
 
+// typedOverElement are the typedMethods ui.Element has too, under the same name.
+var typedOverElement = set(
+	"AutoFocus", "Label", "OnChange", "Placeholder", "ReadOnly", "Tooltip",
+)
+
 // partsMethods are the methods of the parts of 1.0's bases (TabsParts, MenuParts…).
 var partsMethods = set(
 	"ActionButton", "CheckItem", "Close", "CloseButton", "Dismiss", "Empty", "Filter",
-	"Filtering", "Group", "Highlighted", "Item", "OnClose", "Open", "Panel", "Popup",
-	"RadioItem", "Reorder", "Segment", "Separator", "SetOpen", "Submenu", "Suggest", "Tab",
+	"Filtering", "Group", "Highlighted", "Inline", "Item", "OnClose", "Open", "Panel",
+	"Popup", "RadioItem", "Reorder", "Segment", "Separator", "SetOpen", "Submenu", "Suggest",
+	"Tab",
 )
 
 // partsFuncs are the functions of ui returning the parts of a base, with

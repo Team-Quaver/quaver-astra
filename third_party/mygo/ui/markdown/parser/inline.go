@@ -2,6 +2,7 @@ package parser
 
 import (
 	"slices"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -87,11 +88,22 @@ func (d *Document) Inlines(i int) []Inline {
 		return nil
 	}
 	b.inlOK = true
-	text, _ := d.contentOf(i)
-	if b.segB > b.segA && i != d.tail {
+	if len(d.oldInl) != 0 && b.segB > b.segA && i != d.tail {
+		text, _ := d.contentOf(i)
 		at := int(d.segs[b.segA].start)
-		for _, o := range d.oldInl {
-			if o.at == at && o.text == text && !o.healed && slices.Equal(o.segs, d.segsOf(b)) {
+		// A table edit can leave thousands of cells in source order.
+		// Keep the simple scan for paragraphs and headings.
+		old := d.oldInl
+		if b.Kind == TableCell && len(old) > 1 {
+			k := sort.Search(len(old), func(k int) bool { return old[k].at >= at })
+			old = old[k:]
+		}
+		for k := range old {
+			o := &old[k]
+			if o.at > at {
+				break
+			}
+			if o.at == at && o.text == text && !o.healed && slices.Equal(d.oldInlSegs[o.segA:o.segB], d.segsOf(b)) {
 				b.inl, b.labels, b.rev = o.inl, o.labels, o.rev
 				return b.inl
 			}
@@ -203,7 +215,7 @@ func (ip *inlineParser) parse(d *Document, i int, heal bool) ([]Inline, []string
 	if !built {
 		ip.run(s)
 	}
-	out := ip.flatten(d, i, a, healFrom)
+	out := ip.flatten(d, i, a, healFrom, heal)
 	labels := ip.labels
 	ip.labels = nil
 	return out, labels
@@ -1344,33 +1356,52 @@ func (ip *inlineParser) parseReference(d *Document, s string, at int) int {
 // flatten turns the tree into the block's inlines, in source offsets:
 // content offsets from base, those past healFrom (text healing added)
 // at healFrom.
-func (ip *inlineParser) flatten(d *Document, block, base, healFrom int) []Inline {
+func (ip *inlineParser) flatten(d *Document, block, base, healFrom int, heal bool) []Inline {
 	if ip.nodes[0].first < 0 {
 		return nil
 	}
-	out := make([]Inline, 0, len(ip.nodes)-1)
 	m := d.sourceMap(block)
-	srcOf := func(off int) int {
-		return m.source(base + min(off, healFrom))
+	maxNodes := len(ip.nodes) - 1
+	if heal || maxNodes > inlSlabMax {
+		out := make([]Inline, 0, maxNodes)
+		return ip.flattenInto(d, &m, base, healFrom, 0, out)
 	}
-	var walk func(n int32)
-	walk = func(n int32) {
-		for c := ip.nodes[n].first; c >= 0; c = ip.nodes[c].next {
-			nd := &ip.nodes[c]
-			if nd.kind == Text && nd.text == "" {
-				continue
-			}
-			d.steps++
-			i := len(out)
-			out = append(out, Inline{Kind: nd.kind, Text: nd.text, Dest: nd.dest, Title: nd.title, Start: srcOf(nd.start), End: srcOf(nd.end), Auto: nd.auto, Display: nd.display})
-			if nd.end > healFrom && (nd.kind == Link || nd.kind == Image) {
-				out[i].Pending = true
-			}
-			walk(c)
-			out[i].Next = len(out)
+	ip.out = ip.flattenInto(d, &m, base, healFrom, 0, ip.out[:0])
+	n := len(ip.out)
+	if n == 0 {
+		return nil
+	}
+	out := d.allocInlines(n)
+	copy(out, ip.out)
+	clear(ip.out)
+	ip.out = ip.out[:0]
+	return out
+}
+
+func (ip *inlineParser) flattenInto(d *Document, m *sourceMap, base, healFrom int, n int32, out []Inline) []Inline {
+	for c := ip.nodes[n].first; c >= 0; c = ip.nodes[c].next {
+		nd := &ip.nodes[c]
+		if nd.kind == Text && nd.text == "" {
+			continue
 		}
+		d.steps++
+		i := len(out)
+		out = append(out, Inline{
+			Kind:    nd.kind,
+			Text:    nd.text,
+			Dest:    nd.dest,
+			Title:   nd.title,
+			Start:   m.source(base + min(nd.start, healFrom)),
+			End:     m.source(base + min(nd.end, healFrom)),
+			Auto:    nd.auto,
+			Display: nd.display,
+		})
+		if nd.end > healFrom && (nd.kind == Link || nd.kind == Image) {
+			out[i].Pending = true
+		}
+		out = ip.flattenInto(d, m, base, healFrom, c, out)
+		out[i].Next = len(out)
 	}
-	walk(0)
 	return out
 }
 

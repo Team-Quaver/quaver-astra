@@ -173,6 +173,160 @@ func TestTouchDraggableAxisInScroll(t *testing.T) {
 	tt.FingerUp(Point{40, 51})
 }
 
+// A finger moving along a slider drags the slider even when the row
+// around it drags the same way. Moving up over it still scrolls a list.
+func TestTouchSliderInDraggableRow(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		inList, up bool
+	}{
+		{"across", false, false},
+		{"across in list", true, false},
+		{"up in list", true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			value := NewSignal(0.0)
+			off := NewSignal(Point{})
+			scroll := NewScrollState()
+			row := func() {
+				Row().Draggable(off, DraggableOptions{Axis: style.Horizontal}).Children(func() {
+					SliderBase(value, 0, 100).Style(style.Width(200), style.Height(80))
+				})
+			}
+			tt := NewTester(func() {
+				if !test.inList {
+					row()
+					return
+				}
+				ScrollView().TrackScroll(scroll).Style(style.Height(200)).Children(func() {
+					row()
+					Box().Style(tall)
+				})
+			}, 200, 200)
+			tt.FingerDown(Point{50, 60})
+			if test.up {
+				tt.FingerMove(Point{48, 40})
+				tt.FingerMove(Point{40, 20})
+				tt.FingerUp(Point{40, 20})
+				if value.Peek() != 25 || off.Peek().X != 0 || scroll.Y() <= 0 {
+					t.Errorf("slider %v, row %v, scroll %v, want only the list to scroll after the press", value.Peek(), off.Peek().X, scroll.Y())
+				}
+			} else {
+				tt.FingerMove(Point{150, 60})
+				tt.FingerUp(Point{150, 60})
+				if value.Peek() != 75 || off.Peek().X != 0 || scroll.Y() != 0 {
+					t.Errorf("slider %v, row %v, scroll %v, want 75, 0, 0", value.Peek(), off.Peek().X, scroll.Y())
+				}
+			}
+		})
+	}
+}
+
+// A slider keeps drags along its own axis and lets a cross-axis Draggable
+// or list take drags across it, for Slider, RangeSlider knobs, and vertical
+// SliderBase alike.
+func TestTouchSlidersRespectDragAxis(t *testing.T) {
+	t.Run("horizontal slider in vertical draggable", func(t *testing.T) {
+		value := NewSignal(0.0)
+		off := NewSignal(Point{})
+		tt := NewTester(func() {
+			Box().Style(style.Width(200), style.Height(200)).Draggable(off, DraggableOptions{Axis: style.Vertical}).Children(func() {
+				SliderBase(value, 0, 100).Style(style.Width(200), style.Height(80))
+			})
+		}, 200, 200)
+		tt.FingerDown(Point{50, 40})
+		tt.FingerMove(Point{50, 120})
+		tt.FingerUp(Point{50, 120})
+		if off.Peek().Y <= 0 || value.Peek() != 25 {
+			t.Errorf("vertical drag over horizontal slider: off %v, slider %v", off.Peek(), value.Peek())
+		}
+		off.Set(Point{})
+		value.Set(0)
+		for range 120 {
+			tt.Advance(16 * time.Millisecond)
+		}
+		tt.FingerDown(Point{50, 40})
+		tt.FingerMove(Point{150, 40})
+		tt.FingerUp(Point{150, 40})
+		if off.Peek().Y != 0 || value.Peek() != 75 {
+			t.Errorf("horizontal drag over horizontal slider: off %v, slider %v", off.Peek(), value.Peek())
+		}
+	})
+
+	t.Run("Slider in horizontal draggable", func(t *testing.T) {
+		value := NewSignal(0.0)
+		off := NewSignal(Point{})
+		tt := NewTester(func() {
+			Row().Draggable(off, DraggableOptions{Axis: style.Horizontal}).Children(func() {
+				Slider(value, 0, 100).Style(style.Width(200))
+			})
+		}, 200, 100)
+		tt.FingerDown(Point{50, 10})
+		tt.FingerMove(Point{150, 10})
+		tt.FingerUp(Point{150, 10})
+		if value.Peek() <= 50 || off.Peek().X != 0 {
+			t.Errorf("slider %v, row %v, want slider > 50 and row 0", value.Peek(), off.Peek().X)
+		}
+	})
+
+	t.Run("vertical SliderBase in horizontal draggable", func(t *testing.T) {
+		value := NewSignal(0.0)
+		off := NewSignal(Point{})
+		tt := NewTester(func() {
+			Row().Style(style.Width(200), style.Height(200)).Draggable(off, DraggableOptions{Axis: style.Horizontal}).Children(func() {
+				SliderBase(value, 0, 100, SliderOptions{Orientation: Vertical}).Style(style.Width(80), style.Height(200))
+			})
+		}, 200, 200)
+		tt.FingerDown(Point{40, 150})
+		tt.FingerMove(Point{40, 50})
+		tt.FingerUp(Point{40, 50})
+		if value.Peek() != 75 || off.Peek().X != 0 {
+			t.Errorf("vertical drag: slider %v, row %v, want 75, 0", value.Peek(), off.Peek().X)
+		}
+		tt.FingerDown(Point{40, 100})
+		tt.FingerMove(Point{140, 100})
+		tt.FingerUp(Point{140, 100})
+		if off.Peek().X <= 0 || value.Peek() != 50 {
+			t.Errorf("horizontal drag: slider %v, row %v, want row > 0 and slider 50", value.Peek(), off.Peek().X)
+		}
+	})
+
+	t.Run("RangeSlider knob in draggable row and list", func(t *testing.T) {
+		lo, hi := NewSignal(20.0), NewSignal(80.0)
+		off := NewSignal(Point{})
+		scroll := NewScrollState()
+		tt := NewTester(func() {
+			ScrollView().TrackScroll(scroll).Style(style.Width(200), style.Height(200)).Children(func() {
+				Box().Style(style.Height(80), style.NoShrink(true))
+				Row().Draggable(off, DraggableOptions{Axis: style.Horizontal}).Children(func() {
+					RangeSlider(lo, hi, 0, 100, 0).Style(style.Width(200))
+				})
+				Box().Style(tall)
+			})
+		}, 200, 200)
+		r, ok := tt.Find("minimum")
+		if !ok {
+			t.Fatal("minimum knob not found")
+		}
+		cx, cy := r.X+r.W/2, r.Y+r.H/2
+		tt.FingerDown(Point{cx, cy})
+		tt.FingerMove(Point{cx + 60, cy})
+		tt.FingerUp(Point{cx + 60, cy})
+		if lo.Peek() <= 40 || off.Peek().X != 0 || scroll.Y() != 0 {
+			t.Errorf("across on knob: lo %v, row %v, scroll %v", lo.Peek(), off.Peek().X, scroll.Y())
+		}
+		r, _ = tt.Find("minimum")
+		cx, cy = r.X+r.W/2, r.Y+r.H/2
+		tt.FingerDown(Point{cx, cy})
+		tt.FingerMove(Point{cx, cy - 30})
+		tt.FingerMove(Point{cx, cy - 60})
+		tt.FingerUp(Point{cx, cy - 60})
+		if scroll.Y() <= 0 || off.Peek().X != 0 {
+			t.Errorf("up on knob: scroll %v, row %v", scroll.Y(), off.Peek().X)
+		}
+	})
+}
+
 // A finger drags a Draggable around what clicks inside it, which it then
 // does not click.
 func TestTouchDraggableAroundClickable(t *testing.T) {
@@ -307,5 +461,46 @@ func TestTouchEditMenuGoesWithDialog(t *testing.T) {
 	tt.Frame()
 	if menu, _ := tt.EditMenu(); menu != nil {
 		t.Errorf("the dialog closed: the menu stays: %q", menu)
+	}
+}
+
+// A scrolled ScrollView inside a clickable container inside a Draggable
+// still scrolls back toward its top when a finger pauses past pressDelay
+// (pressing the clickable ancestor) before dragging down.
+func TestTouchScrollInClickableInDraggable(t *testing.T) {
+	off := NewSignal(Point{})
+	scroll := NewScrollState()
+	tt := NewTester(func() {
+		Box().Style(style.Width(200), style.Height(200)).Draggable(off, DraggableOptions{Axis: style.Vertical}).Children(func() {
+			Box().Style(style.Width(style.Fill), style.Height(style.Fill)).OnClick(func() {}).Children(func() {
+				ScrollView().TrackScroll(scroll).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					Box().Style(style.Width(200), style.Height(1000), style.NoShrink(true))
+				})
+			})
+		})
+	}, 200, 200)
+	tt.Frame()
+	tt.FingerDown(Point{100, 150})
+	tt.FingerMove(Point{100, 50})
+	tt.FingerUp(Point{100, 50})
+	for range 30 {
+		tt.Advance(50 * time.Millisecond)
+	}
+	yBefore := scroll.Y()
+	if yBefore <= 20 {
+		t.Fatalf("setup scroll Y = %v, want > 20", yBefore)
+	}
+	off.Set(Point{})
+	tt.Frame()
+
+	tt.FingerDown(Point{100, 50})
+	tt.Advance(150 * time.Millisecond)
+	tt.FingerMove(Point{100, 54})
+	tt.FingerMove(Point{100, 100})
+	tt.FingerMove(Point{100, 160})
+	tt.FingerUp(Point{100, 160})
+	tt.Frame()
+	if off.Peek().Y != 0 || scroll.Y() >= yBefore {
+		t.Errorf("after pause+drag down: draggable %v, scroll %v (was %v)", off.Peek(), scroll.Y(), yBefore)
 	}
 }

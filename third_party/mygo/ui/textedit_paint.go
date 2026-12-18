@@ -53,6 +53,8 @@ func (ed *textEdit) scrollXY(dx, dy float32) bool {
 	if !ed.multi {
 		return false
 	}
+	// The wheel, the bars or a drag take over from a ScrollTo on its way.
+	ed.e.stopScroll(ed.id)
 	moved := false
 	if ed.noWrap {
 		lo, hi := ed.extentX(ed.viewW)
@@ -164,6 +166,12 @@ func (ed *textEdit) place(w, h, cw float32) {
 		ed.reveal = false
 		return
 	}
+	// Where ScrollTo goes, unless the caret moved since: it shows then.
+	scroll := ed.scrollPending && !reveal
+	ed.scrollPending = false
+	if scroll {
+		ed.setScroll(max(0, min(ed.scrollToY, ed.height()-h)))
+	}
 	ed.layVisible(h)
 	if ed.reveal {
 		_, cy, ch = ed.caretXY(ed.caret)
@@ -188,7 +196,11 @@ func (ed *textEdit) place(w, h, cw float32) {
 	// Within the text, as its heights are known now: what comes into
 	// view at its end is measured, which may move the end again.
 	for range 3 {
-		y := max(0, min(ed.scrollY, ed.height()-h))
+		y := ed.scrollY
+		if scroll {
+			y = ed.scrollToY
+		}
+		y = max(0, min(y, ed.height()-h))
 		if y == ed.scrollY {
 			break
 		}
@@ -200,8 +212,10 @@ func (ed *textEdit) place(w, h, cw float32) {
 		return
 	}
 	// Sideways, a NoWrap area's: the caret comes into view as it moves,
-	// and the view stays within the lines.
-	if reveal {
+	// ScrollTo goes where it says, and the view stays within the lines.
+	if scroll {
+		ed.scrollX = ed.scrollToX
+	} else if reveal {
 		cx, _, _ = ed.caretXY(ed.caret)
 		if cx < ed.scrollX {
 			ed.scrollX = cx
@@ -240,7 +254,32 @@ func (ed *textEdit) draw(p *Painter, r Rect) {
 		placeholder = ts.placeholder
 	}
 	last := ed.top
-	p.Clip(Rect{r.X + bw, r.Y + bw, max(r.W-2*bw, 0), max(r.H-2*bw, 0)}, max(st.Radius-bw, 0), func() {
+	inner := Rect{r.X + bw, r.Y + bw, max(r.W-2*bw, 0), max(r.H-2*bw, 0)}
+	// cut clips a single line laid out as pl, painted at px, to the
+	// content box at the sides it runs past, as browsers and AppKit's
+	// fields do: the padding may hold icons, as SearchField's does. A
+	// side it ends within keeps the padding, for what a glyph's ink
+	// reaches past its box. It reports whether it pushed a clip.
+	cut := func(pl *text.Layout, px float32) bool {
+		if ed.multi || len(pl.Lines) == 0 {
+			return false
+		}
+		const slack = 1e-3 // what rounding adds to a line that fits
+		ln := &pl.Lines[0]
+		left, right := inner.X, inner.X+inner.W
+		past := false
+		if px+ln.X < x0-slack {
+			left, past = x0, true
+		}
+		if px+ln.X+ln.Width > x0+w+slack {
+			right, past = x0+w, true
+		}
+		if past {
+			p.pushClip(Rect{left, inner.Y, max(right-left, 0), inner.H}, 0)
+		}
+		return past
+	}
+	p.Clip(inner, max(st.Radius-bw, 0), func() {
 		ox, oy := x0-ed.scrollX, y0-ed.scrollY
 		if ed.n() == 0 && ed.composing == "" && ed.placeholder != "" {
 			pp, px, py := ed.params(ed.placeholder), ox, oy
@@ -253,7 +292,11 @@ func (ed *textEdit) draw(p *Painter, r Rect) {
 			if !ed.multi {
 				py = y0 + max((h-pl.Height)/2, 0)
 			}
+			clipped := cut(pl, px)
 			p.Text(pl, px, py, placeholder)
+			if clipped {
+				p.popClip()
+			}
 		}
 		a, b := ed.sel()
 		rs := ed.ranges()
@@ -275,6 +318,7 @@ func (ed *textEdit) draw(p *Painter, r Rect) {
 			pl := ed.layoutOf(k)
 			pa, pb := ed.edges(k)
 			y := oy + py
+			clipped := cut(pl, ox)
 			_, rp := ed.rangeSpans(pa, pb, true)
 			if rp != nil {
 				// The ranges' boxes, under the selection.
@@ -305,9 +349,13 @@ func (ed *textEdit) draw(p *Painter, r Rect) {
 					p.Fill(Rect{ox + s.X, y + s.Y + s.H - 1.5, s.W, 1}, color, 0)
 				}
 			}
+			if clipped {
+				p.popClip()
+			}
 		}
 		if caret && caretW > 0 && (a == b || ed.composing != "") {
-			// On whole device pixels, as the system's fields draw it: a
+			// Not cut with the text: rounded, it may end a pixel past the
+			// content box. On whole device pixels, as the system's fields draw it: a
 			// width rounded, of one pixel at least, at a pixel's edge.
 			sc := p.scale
 			x := round((ox+cx)*sc) / sc
@@ -348,7 +396,7 @@ func (ed *textEdit) ownBarGeometry(box Rect) scrollGeometry {
 		g.viewH, g.contentH, g.offY = h, total, ed.scrollY
 		x := box.X + box.W - sw - inset
 		g.vTrack = Rect{x - inset, box.Y + t, sw + 2*inset, h}
-		at, length := scrollThumb(box.Y+t, h, h, total, ed.scrollY, 24, 0)
+		at, length := scrollThumb(box.Y+t, h, h, total, ed.scrollY, 24, 0, 0)
 		g.v = Rect{x, at, sw, length}
 	}
 	if ed.noWrap {
@@ -358,7 +406,7 @@ func (ed *textEdit) ownBarGeometry(box Rect) scrollGeometry {
 			g.viewW, g.contentW, g.offX = w, hi-lo, ed.scrollX-lo
 			y := box.Y + box.H - sw - inset
 			g.hTrack = Rect{box.X + l, y - inset, w, sw + 2*inset}
-			at, length := scrollThumb(box.X+l, w, w, hi-lo, ed.scrollX-lo, 24, 0)
+			at, length := scrollThumb(box.X+l, w, w, hi-lo, ed.scrollX-lo, 24, 0, 0)
 			g.h = Rect{at, y, length, sw}
 		}
 	}

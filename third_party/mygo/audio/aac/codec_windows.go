@@ -333,7 +333,7 @@ func configureOutput(transform uintptr, config aacConfig) (int, bool, error) {
 	var floatType, pcmType uintptr
 	defer releaseCOM(&floatType)
 	defer releaseCOM(&pcmType)
-	for index := uint32(0); index < 32; index++ {
+	for index := range uint32(32) {
 		var available uintptr
 		hr := comMethod(transform, transformGetOutputAvailableType, 0, uintptr(index), uintptr(unsafe.Pointer(&available)))
 		if uint32(hr) == mfENoMoreTypes {
@@ -568,7 +568,7 @@ func appendOutputSample(dst []float32, sample uintptr, channels int, outFloat bo
 }
 
 func (c *codec) drainOutput(decoded *[]float32) error {
-	for iteration := 0; iteration < 64; iteration++ {
+	for range 64 {
 		info, err := outputStreamInfo(c.transform)
 		if err != nil {
 			return err
@@ -653,7 +653,7 @@ func (c *codec) Decode(dst []float32, packet []byte) ([]float32, error) {
 			return err
 		}
 		defer releaseCOM(&sample)
-		for attempt := 0; attempt < 64; attempt++ {
+		for range 64 {
 			hr := comMethod(c.transform, transformProcessInput, 0, sample, 0)
 			if uint32(hr) != mfENotAccepting {
 				if failedHR(hr) {

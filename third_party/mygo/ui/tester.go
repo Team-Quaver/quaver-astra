@@ -756,6 +756,19 @@ func (t *Tester) Scroll(p Point, dx, dy float32) {
 	t.Frame()
 }
 
+// SendScroll scrolls at p as the platform tells ev: by ev.DX and ev.DY,
+// with its Precise, Momentum, Phase and Mods (its X and Y are p's), the
+// pointer moved there first. A test plays a touchpad's gesture with it,
+// ScrollBegan to ScrollEnded, and the momentum after.
+func (t *Tester) SendScroll(p Point, ev ScrollEvent) {
+	if e := t.e; !e.pointerIn || e.pointer != p {
+		t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(p.X), Y: float64(p.Y), Mods: platform.Modifiers(ev.Mods)})
+	}
+	t.e.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: float64(p.X), Y: float64(p.Y), DX: float64(ev.DX), DY: float64(ev.DY),
+		Precise: ev.Precise, Momentum: ev.Momentum, Phase: platform.ScrollPhase(ev.Phase), Mods: platform.Modifiers(ev.Mods)})
+	t.Frame()
+}
+
 // Key presses key with mods and lets go of it. While an input method
 // composes in the focus, a key without Ctrl or Super is the input
 // method's, as each platform's filter has it (Compose).
@@ -1067,7 +1080,10 @@ func (t *Tester) SetZoom(z float32) {
 	t.Frame()
 }
 
-// Image renders the last frame on the CPU, as the GPU's renderers draw it.
+// Image renders the last frame on the CPU, as the GPU's renderers draw it,
+// over the pages of the TestWebViews it shows (TestWebView.Page) as the
+// window shows pages under its content. The page of any other web view is
+// not in it: its element's hole shows what is behind the window.
 func (t *Tester) Image() *image.RGBA {
 	s := t.h.last
 	if s == nil {
@@ -1076,7 +1092,9 @@ func (t *Tester) Image() *image.RGBA {
 	var img raster.Image
 	img.Resize(s.Width, s.Height)
 	raster.Render(&img, s)
-	return &image.RGBA{Pix: img.RGBA(), Stride: 4 * img.W, Rect: image.Rect(0, 0, img.W, img.H)}
+	out := &image.RGBA{Pix: img.RGBA(), Stride: 4 * img.W, Rect: image.Rect(0, 0, img.W, img.H)}
+	t.drawPages(out, s)
+	return out
 }
 
 // SetFocused gives the window the keyboard or takes it away, as when the

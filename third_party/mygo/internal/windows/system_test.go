@@ -4,8 +4,68 @@ package windows
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/egoist/mygo/internal/wait"
 )
+
+// The worker returns even a conversion failure through the UI queue.
+func TestRevealItemCompletion(t *testing.T) {
+	queue := make(chan func(), 1)
+	manager := FileManager{Post: func(f func()) bool { queue <- f; return true }}
+	var result error
+	manager.RevealItem("bad\x00path", func(err error) { result = err })
+	wait.For(t, "the shell's reply", queue)()
+	if !errors.Is(result, syscall.EINVAL) {
+		t.Errorf("RevealItem = %v, want EINVAL", result)
+	}
+}
+
+// Parse real files and folders in a COM apartment, stopping before the
+// call that opens Explorer.
+func TestSelectItem(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "报告 #1, 50%.txt")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := withCOM(func() error {
+		var calls int
+		open := func(pidl uintptr) uintptr {
+			calls++
+			if pidl == 0 {
+				t.Error("empty PIDL")
+			}
+			return 0
+		}
+		for _, path := range []string{dir, file} {
+			if err := selectItem(path, open); err != nil {
+				return err
+			}
+		}
+		if err := selectItem(file+"\x00", open); !errors.Is(err, syscall.EINVAL) {
+			t.Errorf("embedded NUL: %v", err)
+		}
+		if err := selectItem(filepath.Join(dir, "missing"), open); err == nil || !strings.Contains(err.Error(), "SHParseDisplayName") {
+			t.Errorf("missing file: %v", err)
+		}
+		if calls != 2 {
+			t.Errorf("got %d selections, want two", calls)
+		}
+		err := selectItem(file, func(uintptr) uintptr { return 0x80070005 }) // E_ACCESSDENIED
+		if err == nil || !strings.Contains(err.Error(), "SHOpenFolderAndSelectItems") || !strings.Contains(err.Error(), "0x80070005") {
+			t.Errorf("selection failure: %v", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestExternalShellTarget(t *testing.T) {
 	for _, tt := range []struct {

@@ -51,8 +51,13 @@ const (
 	// other apps are in front. macOS only.
 	InputMonitoring Permission = "input-monitoring"
 	// FullDiskAccess lets the app read the files that macOS protects, such
-	// as Mail's and Safari's. macOS only. macOS has no API for it: Check
-	// tries to read a protected file.
+	// as Mail's and Safari's: macOS and Android. macOS has no API for it:
+	// Check tries to read a protected file. On Android it is All files
+	// access, to read and write any file of the shared storage
+	// (/sdcard) by its path: from Android 11 a switch in Settings, with no
+	// prompt (Guide opens it), which needs MANAGE_EXTERNAL_STORAGE among
+	// android.permissions; before, the prompt of READ_EXTERNAL_STORAGE and
+	// WRITE_EXTERNAL_STORAGE, which it needs too.
 	FullDiskAccess Permission = "full-disk-access"
 	// AppManagement lets the app update and delete other apps. macOS only,
 	// and Check can't tell.
@@ -223,7 +228,9 @@ func (s Status) String() string {
 
 // ErrUsageDescription is returned by Request on macOS when the app's
 // Info.plist lacks the description of why it asks, without which macOS
-// would end the app.
+// would end the app. On phones Request returns it when the app doesn't
+// declare the permission (its Info.plist on iOS, android.permissions on
+// Android), and OpenSettings for All files access on Android.
 var ErrUsageDescription = errors.New("permissionflow: the Info.plist lacks the usage description")
 
 // Check reports whether the app has p, without asking the user. It

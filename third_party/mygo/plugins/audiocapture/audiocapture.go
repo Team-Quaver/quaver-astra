@@ -150,10 +150,7 @@ func (f Format) FramesForDuration(d time.Duration) int {
 	if d <= 0 || f.SampleRate <= 0 {
 		return 0
 	}
-	n := int((int64(d)*int64(f.SampleRate) + int64(time.Second)/2) / int64(time.Second))
-	if n < 1 {
-		n = 1
-	}
+	n := max(int((int64(d)*int64(f.SampleRate)+int64(time.Second)/2)/int64(time.Second)), 1)
 	return n
 }
 

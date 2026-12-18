@@ -2,6 +2,8 @@ package markdown
 
 import (
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/style"
@@ -50,5 +52,37 @@ func BenchmarkViewStream(b *testing.B) {
 		}
 		text.Set(src[:n])
 		tt.Frame()
+	}
+}
+
+// BenchmarkViewStreamTable appends one row per frame. The table grows
+// by 40 rows before starting over, keeping the workload bounded.
+func BenchmarkViewStreamTable(b *testing.B) {
+	const head = "| ID | Service | Status | Latency | Region |\n|---|---|---|---|---|\n"
+	const row = "| 1234 | orders-api | healthy | 24 ms | east |\n"
+	const batch = 40
+	for _, n := range []int{10, 500, 700} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			src := head + strings.Repeat(row, n+batch)
+			start := len(head) + n*len(row)
+			text := ui.NewSignal(src[:start])
+			o := &Options{Reveal: &Reveal{Unit: AtOnce}}
+			tt := ui.NewTester(func() {
+				ui.Column().Style(scroller).Children(func() { Stream(text, false, o) })
+			}, 800, 650)
+			tt.Frame()
+			b.ReportAllocs()
+			for i := 0; b.Loop(); i++ {
+				if i == batch {
+					b.StopTimer()
+					text.Set(src[:start])
+					tt.Frame()
+					i = 0
+					b.StartTimer()
+				}
+				text.Set(src[:start+(i+1)*len(row)])
+				tt.Frame()
+			}
+		})
 	}
 }

@@ -353,10 +353,12 @@ func (d *Document) InsertAttachment(a *Attachment) {
 	})
 }
 
+var normalizeNewlinesReplacer = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2029", "\n")
+
 // normalizeNewlines turns the newlines of other systems into "\n".
 func normalizeNewlines(s string) string {
 	if !strings.ContainsAny(s, "\r\u2029") {
 		return s
 	}
-	return strings.NewReplacer("\r\n", "\n", "\r", "\n", " ", "\n").Replace(s)
+	return normalizeNewlinesReplacer.Replace(s)
 }

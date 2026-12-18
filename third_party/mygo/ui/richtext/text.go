@@ -340,34 +340,64 @@ func TextOf(paragraphs ...Paragraph) Text {
 	if len(paragraphs) == 0 {
 		return Text{}
 	}
-	var lines []string
-	var paras []richPara
-	for _, p := range paragraphs {
-		var line strings.Builder
-		var runs []attrRun
+	// Build the rope's input once. A run's newlines are already
+	// in its text, but also need entries in the paragraph sequence.
+	n, size := len(paragraphs), len(paragraphs)-1
+	for i := range paragraphs {
+		for j := range paragraphs[i].Runs {
+			s := paragraphs[i].Runs[j].Text
+			size += len(s)
+			n += strings.Count(s, "\n")
+		}
+	}
+	var content strings.Builder
+	// A single run is already contiguous. The rope copies its leaves.
+	single := len(paragraphs) == 1 && len(paragraphs[0].Runs) == 1
+	if !single {
+		content.Grow(size)
+	}
+	paras := make([]richPara, 0, n)
+	// Reuse the scratch space for merging adjacent styles. Each paragraph
+	// owns just its finished runs, independent of the next paragraph.
+	var runs []attrRun
+	finish := func(style ParagraphStyle, last Attributes) {
+		runs = appendRun(runs, attrRun{1, last.extending()})
+		owned := runs
+		if n > 1 {
+			owned = slices.Clone(runs)
+		}
+		paras = append(paras, newPara(style, owned))
+		runs = runs[:0]
+	}
+	for i, p := range paragraphs {
+		if i != 0 {
+			content.WriteByte('\n')
+		}
 		var last Attributes
 		for _, r := range p.Runs {
 			last = r.Attributes
+			if !single {
+				content.WriteString(r.Text)
+			}
 			rest := r.Text
 			for {
 				part, after, more := strings.Cut(rest, "\n")
-				line.WriteString(part)
 				runs = appendRuns(runs, part, r.Attributes)
 				if !more {
 					break
 				}
-				lines = append(lines, line.String())
-				paras = append(paras, newPara(p.Style, appendRun(runs, attrRun{1, r.Attributes.extending()})))
-				line.Reset()
-				runs = nil
+				finish(p.Style, r.Attributes)
 				rest = after
 				p.Style.ID = ""
 			}
 		}
-		lines = append(lines, line.String())
-		paras = append(paras, newPara(p.Style, appendRun(runs, attrRun{1, last.extending()})))
+		finish(p.Style, last)
 	}
-	return Text{text: rope.Build(strings.Join(lines, "\n")), paras: seqBuild(paras), blocks: countBlocks(paras)}
+	body := content.String()
+	if single {
+		body = paragraphs[0].Runs[0].Text
+	}
+	return Text{text: rope.Build(body), paras: seqBuild(paras), blocks: countBlocks(paras)}
 }
 
 // appendRuns appends the runs of s with attributes a: an object
@@ -517,6 +547,9 @@ func (t Text) Paragraphs() iter.Seq2[int, Paragraph] {
 			line := tx.Slice(lineAt, lineEnd)
 			lineAt = lineEnd + 1
 			par := Paragraph{Style: p.style}
+			if p.n > 0 {
+				par.Runs = make([]Run, 0, len(p.runs))
+			}
 			off := 0
 			for _, r := range p.runs {
 				if off >= len(line) {
@@ -590,6 +623,9 @@ func (t Text) Slice(start, end int) Text {
 	if start >= end {
 		return Text{}
 	}
+	if start == 0 && end == n {
+		return t
+	}
 	pa, pz := t.paraAt(start), t.paraAt(end)
 	sa, sz := t.paraStart(pa), t.paraStart(pz)
 	paras := make([]richPara, 0, pz-pa+1)
@@ -601,6 +637,12 @@ func (t Text) Slice(start, end int) Text {
 		last := i == pz
 		if last {
 			to = end - sz
+		}
+		// A whole paragraph already has the runs and end attributes
+		// the slice needs. Text versions share these immutable runs.
+		if from == 0 && (!last || to == p.n) {
+			paras = append(paras, *p)
+			return !last
 		}
 		runs := cutRuns(nil, p.runs, from, to)
 		n := to - from - 1
@@ -628,6 +670,19 @@ func (t Text) Slice(start, end int) Text {
 // Enter there moves the paragraph down; the new paragraphs have none; and
 // paragraphs joined keep the first's, unless nothing of it is left.
 func (t Text) Replace(start, end int, with Text) Text {
+	// Copy the paragraph headers once so changing their IDs cannot
+	// affect the source document. The runs remain immutable.
+	src := with.seq()
+	frag := make([]richPara, seqLen(src))
+	seqEach(src, 0, func(i int, p *richPara) bool {
+		frag[i] = *p
+		return true
+	})
+	return t.replaceFragment(start, end, with.text, frag)
+}
+
+// replaceFragment takes ownership of the nonempty paragraph slice.
+func (t Text) replaceFragment(start, end int, text *rope.Node, frag []richPara) Text {
 	n := t.Len()
 	start, end = max(0, min(start, end, n)), max(0, min(max(start, end), n))
 	pa, pz := t.paraAt(start), t.paraAt(end)
@@ -638,12 +693,6 @@ func (t Text) Replace(start, end int, with Text) Text {
 	tail := cutRuns(nil, last.runs, end-sz, last.n+1)
 	headN, tailN := start-sa, last.n-(end-sz)
 
-	var frag []richPara
-	seqEach(with.seq(), 0, func(_ int, p *richPara) bool {
-		frag = append(frag, *p)
-		return true
-	})
-	out := make([]richPara, 0, len(frag))
 	if len(frag) == 1 {
 		f := frag[0]
 		runs := cutRuns(head, f.runs, 0, f.n)
@@ -660,7 +709,7 @@ func (t Text) Replace(start, end int, with Text) Text {
 		if headN > 0 || f.n > 0 {
 			style.ID, id = first.style.ID, first.id
 		}
-		out = append(out, richPara{id: id, style: style, n: headN + f.n + tailN, runs: runs})
+		frag[0] = richPara{id: id, style: style, n: headN + f.n + tailN, runs: runs}
 	} else {
 		// Split at its start, the paragraph's text goes to the last part,
 		// with its ID.
@@ -678,11 +727,10 @@ func (t Text) Replace(start, end int, with Text) Text {
 		if moved {
 			firstID = paraIDs.Add(1)
 		}
-		out = append(out, richPara{id: firstID, style: style, n: headN + f.n, runs: cutRuns(head, f.runs, 0, f.n+1)})
-		for _, f := range frag[1 : len(frag)-1] {
-			f.id = paraIDs.Add(1)
-			f.style.ID = ""
-			out = append(out, f)
+		frag[0] = richPara{id: firstID, style: style, n: headN + f.n, runs: cutRuns(head, f.runs, 0, f.n+1)}
+		for i := 1; i < len(frag)-1; i++ {
+			frag[i].id = paraIDs.Add(1)
+			frag[i].style.ID = ""
 		}
 		f = frag[len(frag)-1]
 		style, id := last.style, paraIDs.Add(1)
@@ -700,14 +748,14 @@ func (t Text) Replace(start, end int, with Text) Text {
 		}
 		runs := cutRuns(nil, f.runs, 0, f.n)
 		runs = cutRuns(runs, tail, 0, tailN+1)
-		out = append(out, richPara{id: id, style: style, n: f.n + tailN, runs: runs})
+		frag[len(frag)-1] = richPara{id: id, style: style, n: f.n + tailN, runs: runs}
 	}
 	left, rest := rope.Split(t.text, rope.ByteOfRune(t.text, start))
 	_, right := rope.Split(rest, rope.ByteOfRune(rest, end-start))
 	return Text{
-		text:   rope.Join(rope.Join(left, with.text), right),
-		paras:  seqReplace(s, pa, pz+1, out),
-		blocks: t.blocks - countBlocksIn(s, pa, pz) + countBlocks(out),
+		text:   rope.Join(rope.Join(left, text), right),
+		paras:  seqReplace(s, pa, pz+1, frag),
+		blocks: t.blocks - countBlocksIn(s, pa, pz) + countBlocks(frag),
 	}
 }
 
@@ -716,7 +764,7 @@ func (t Text) Replace(start, end int, with Text) Text {
 // of the paragraph holding start.
 func (t Text) ReplaceString(start, end int, s string, a Attributes) Text {
 	style := t.ParagraphStyleAt(start)
-	var frag []richPara
+	frag := make([]richPara, 0, 1+strings.Count(s, "\n"))
 	for rest := s; ; {
 		line, after, more := strings.Cut(rest, "\n")
 		runs := appendRuns(nil, line, a)
@@ -726,7 +774,7 @@ func (t Text) ReplaceString(start, end int, s string, a Attributes) Text {
 		}
 		rest = after
 	}
-	return t.Replace(start, end, Text{text: rope.Build(s), paras: seqBuild(frag), blocks: countBlocks(frag)})
+	return t.replaceFragment(start, end, rope.Build(s), frag)
 }
 
 // Insert returns the text with with inserted at rune i.

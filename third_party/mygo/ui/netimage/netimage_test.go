@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -146,9 +147,7 @@ func TestCacheHeaders(t *testing.T) {
 			var hits atomic.Int32
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				hits.Add(1)
-				for k, v := range c.header {
-					w.Header()[k] = v
-				}
+				maps.Copy(w.Header(), c.header)
 				w.Write(data)
 			}))
 			defer s.Close()
@@ -195,9 +194,7 @@ func TestNotModifiedKeepsHeaders(t *testing.T) {
 				if same {
 					header = c.not
 				}
-				for k, v := range header {
-					w.Header()[k] = v
-				}
+				maps.Copy(w.Header(), header)
 				if same {
 					w.WriteHeader(http.StatusNotModified)
 					return

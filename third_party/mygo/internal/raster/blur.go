@@ -156,13 +156,11 @@ func blurLines(dst, src, weights []float32, sum float32, step, next, n, lines in
 	per := (lines + workers - 1) / workers
 	for w := range workers {
 		lo, hi := w*per, min((w+1)*per, lines)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for line := lo; line < hi; line++ {
 				blurLine(dst, src, weights, sum, step, line*next, n)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }

@@ -343,6 +343,9 @@ func TestScrollXAndSetScrollX(t *testing.T) {
 	if got := st.ScrollX(); got != 0 {
 		t.Fatalf("initial ScrollX = %v, want 0", got)
 	}
+	if got := st.MaxScrollX(); got != maxX {
+		t.Fatalf("MaxScrollX = %v, want %v", got, maxX)
+	}
 
 	st.SetScrollX(120)
 	tt.Frame()
@@ -576,5 +579,25 @@ func TestShiftWheelPassesOnWhenWrapped(t *testing.T) {
 	tt.Frame()
 	if x := st.ed.root.Bounds().X; st.ed.scrollY != 0 || x == before {
 		t.Errorf("Shift and the wheel scrolled the editor to %v and its container by %v, want 0 and more", st.ed.scrollY, before-x)
+	}
+}
+
+// MaxScrollX is 0 for lines that fit, for lines that wrap, and before
+// the editor is laid out.
+func TestMaxScrollXFitsAndWraps(t *testing.T) {
+	if got := (&State{Buffer: NewBuffer(strings.Repeat("x", 500))}).MaxScrollX(); got != 0 {
+		t.Fatalf("before a frame, MaxScrollX = %v, want 0", got)
+	}
+	if st, _ := newScrollTest("short"); st.MaxScrollX() != 0 {
+		t.Fatalf("a short line: MaxScrollX = %v, want 0", st.MaxScrollX())
+	}
+	st, tt := newScrollTest(strings.Repeat("x ", 500))
+	if st.MaxScrollX() <= 0 {
+		t.Fatalf("setup: a long line's MaxScrollX = %v", st.MaxScrollX())
+	}
+	st.SoftWrap = true
+	tt.Frame()
+	if got := st.MaxScrollX(); got != 0 {
+		t.Fatalf("wrapped: MaxScrollX = %v, want 0", got)
 	}
 }

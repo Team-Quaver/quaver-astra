@@ -1,9 +1,12 @@
 package ui
 
 import (
+	"context"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/egoist/mygo/internal/reactive"
+	"github.com/egoist/mygo/internal/wait"
 	"github.com/egoist/mygo/style"
 )
 
@@ -253,5 +256,311 @@ func TestStylePropertiesRestyleOnce(t *testing.T) {
 	tt.Frame()
 	if bg := tt.e.style(other.node()).Background; bg != red {
 		t.Fatalf("the other box's background %v after the box's changed, want red", bg)
+	}
+}
+
+// Multi-layer reactive property updates ping-pong their merged app style slots
+// without growing the style table across frames, including past generation
+// wraparound (1024+ frames), sweeps, unchanged values, Auto/zero transitions,
+// states, and logical edges.
+func TestLayeredStylePingPongAndReuse(t *testing.T) {
+	frame := NewSignal(0)
+	same := NewSignal(0)
+	on := NewSignal(false)
+	var propBox, dynBox, whenBox, zeroBox, overridden Element
+	base := style.Of(style.Position(style.Absolute), style.Width(24), style.Height(24), style.Radius(6))
+	red, blue := style.RGB(200, 40, 40), style.RGB(40, 80, 200)
+	picked := style.Of(style.Background(red), style.Hover(style.Opacity(0.8)))
+
+	tt := NewTester(func() {
+		Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			propBox = Box().Style(base,
+				style.Left(func() float32 { return float32(frame.Get() % 200) }),
+				style.Top(func() float32 { return float32((frame.Get() * 3) % 150) }),
+				style.Background(func() style.Color {
+					f := frame.Get()
+					return style.RGB(uint8(40+f%180), uint8(80+f%120), uint8(120+f%100))
+				}),
+				style.Pose(func() style.Transform {
+					return style.Transform{X: float32(frame.Get() % 10)}
+				}),
+			)
+			dynBox = Box().Style(base).Style(style.Dynamic(func() style.Attr {
+				if frame.Get()%2 == 0 {
+					return style.Background(red)
+				}
+				return style.Background(blue)
+			}))
+			whenBox = Box().Style(base, style.When(on, picked))
+			zeroBox = Box().Style(style.Height(10),
+				style.Width(func() style.Length {
+					if frame.Get()%2 == 0 {
+						return style.Auto
+					}
+					return style.Px(40)
+				}),
+			)
+			overridden = Box().Style(style.Width(10), style.Height(10),
+				style.Opacity(func() float32 {
+					_ = same.Get()
+					return 0.25
+				}),
+				style.Opacity(0.5),
+			)
+		})
+	}, 400, 300)
+
+	// Warm up both ping-pong slots and cached pairs.
+	for i := 1; i <= 4; i++ {
+		frame.Set(i)
+		tt.Frame()
+	}
+	slotsBefore := len(tt.e.styles.list)
+	grownBefore := tt.e.styles.grown
+
+	// Steady-state updates over 50 frames must allocate 0 new style slots.
+	for i := 5; i < 55; i++ {
+		frame.Set(i)
+		tt.Frame()
+		if st := tt.e.style(propBox.node()); st.Left != style.Px(float32(i%200)) || st.Top != style.Px(float32((i*3)%150)) || st.Pose.X != float32(i%10) {
+			t.Fatalf("frame %d: propBox style left=%v top=%v poseX=%v", i, st.Left, st.Top, st.Pose.X)
+		}
+		wantDyn := blue
+		if i%2 == 0 {
+			wantDyn = red
+		}
+		if bg := tt.e.style(dynBox.node()).Background; bg != wantDyn {
+			t.Fatalf("frame %d: dynBox bg=%v, want %v", i, bg, wantDyn)
+		}
+		wantW := style.Px(40)
+		if i%2 == 0 {
+			wantW = style.Auto
+		}
+		if w := tt.e.style(zeroBox.node()).Width; w != wantW {
+			t.Fatalf("frame %d: zeroBox width=%v, want %v", i, w, wantW)
+		}
+	}
+	if len(tt.e.styles.list) != slotsBefore || tt.e.styles.grown != grownBefore {
+		t.Fatalf("steady-state layered updates grew styleTable: slots %d->%d, grown %d->%d",
+			slotsBefore, len(tt.e.styles.list), grownBefore, tt.e.styles.grown)
+	}
+
+	// Generation wraparound (> 1024 frames) and interleaved sweeps keep working cleanly.
+	for i := 55; i < 1100; i++ {
+		frame.Set(i)
+		tt.Frame()
+		if i == 500 || i == 1050 {
+			tt.e.sweepStyles()
+		}
+	}
+	if st := tt.e.style(propBox.node()); st.Left != style.Px(float32(1099%200)) || st.Pose.X != float32(1099%10) {
+		t.Fatalf("after wraparound: propBox left=%v poseX=%v", st.Left, st.Pose.X)
+	}
+	if n := len(tt.e.styles.list); n > slotsBefore+16 {
+		t.Fatalf("after 1100 frames styleTable grew to %d slots (started %d)", n, slotsBefore)
+	}
+
+	// Shared When layer toggling off reuses the single static layer without copying,
+	// and toggling on shares the merged pair.
+	on.Set(true)
+	tt.Frame()
+	if bg := tt.e.style(whenBox.node()).Background; bg != red {
+		t.Fatalf("whenBox on: bg=%v, want red", bg)
+	}
+	on.Set(false)
+	tt.Frame()
+	if st := tt.e.style(whenBox.node()); st.Background != (style.Color{}) || st.Width != 24 {
+		t.Fatalf("whenBox off: bg=%v width=%v", st.Background, st.Width)
+	}
+
+	// Re-evaluating a bound property with an unchanged value triggers 0 restyles.
+	before := tt.Stats()
+	same.Set(1)
+	tt.Frame()
+	if d := diff(tt.Stats(), before); d.Restyled != 0 {
+		t.Fatalf("unchanged reactive property restyled %d times, want 0", d.Restyled)
+	}
+	if o, _ := tt.e.style(overridden.node()).Opacity.Value(); o != 0.5 {
+		t.Fatalf("overridden opacity=%v, want 0.5", o)
+	}
+
+	// Hover + logical edges on a ping-ponged layered box resolve accurately and keep
+	// styleTable.resolved bounded across sweeps.
+	t.Run("states_and_logical", func(t *testing.T) {
+		tick := NewSignal(0)
+		var hoverBox Element
+		tt2 := NewTester(func() {
+			hoverBox = Box().Style(base,
+				style.Hover(style.Background(blue)),
+				style.InsetStart(func() float32 { return float32(tick.Get() % 30) }),
+			)
+		}, 200, 100)
+		tt2.e.setHover(hoverBox.node())
+		for i := 1; i <= 50; i++ {
+			tick.Set(i)
+			tt2.Frame()
+			st := tt2.e.style(hoverBox.node())
+			if st.Background != blue || st.Left != style.Px(float32(i%30)) {
+				t.Fatalf("hovered frame %d: bg=%v left=%v", i, st.Background, st.Left)
+			}
+		}
+		tt2.e.sweepStyles()
+		if len(tt2.e.styles.resolved) > 2 {
+			t.Fatalf("resolved map retained %d stale entries after sweep", len(tt2.e.styles.resolved))
+		}
+	})
+}
+
+// Two-layer Dynamic returning the same plain attribute across many elements shares
+// both the decoded attribute and the merged style ID.
+func TestLayeredDynamicSharesMergedStyle(t *testing.T) {
+	v := NewSignal(0)
+	card := style.Of(style.Padding(8), style.Radius(6), style.Background(style.RGB(10, 20, 30)))
+	colors := [2]style.Color{style.RGB(200, 40, 40), style.RGB(40, 200, 40)}
+	var boxes [20]Element
+	tt := NewTester(func() {
+		Column().Children(func() {
+			for i := range boxes {
+				boxes[i] = Box().Style(card).Style(style.Dynamic(func() style.Attr {
+					return style.Background(colors[v.Get()%2])
+				}))
+			}
+		})
+	}, 400, 300)
+
+	for step := 1; step <= 4; step++ {
+		v.Set(step)
+		tt.Frame()
+		first := tt.e.n(boxes[0].node()).style
+		for i := 1; i < len(boxes); i++ {
+			if got := tt.e.n(boxes[i].node()).style; got != first {
+				t.Fatalf("step %d: box[%d] style ID %d != box[0] %d", step, i, got, first)
+			}
+		}
+	}
+}
+
+// A BindEval reading a pending Async recovers cleanly without leaking evalScratch.
+func TestBindEvalAsyncCleanup(t *testing.T) {
+	gate := make(chan float32, 1)
+	var box Element
+	tt := NewTester(func() {
+		Loading(func() { Text("loading") }, func() {
+			w := NewAsync(func() int { return 1 }, func(ctx context.Context, _ int) (float32, error) {
+				select {
+				case v := <-gate:
+					return v, nil
+				case <-ctx.Done():
+					return 0, ctx.Err()
+				}
+			})
+			box = Box().Style(style.Height(10), style.Width(w.Get))
+		})
+	}, 200, 100)
+	if tt.e.styles.evalTaken != 0 {
+		t.Fatalf("evalTaken=%d while Async pending, want 0", tt.e.styles.evalTaken)
+	}
+	gate <- 75
+	wait.Until(t, "async width resolved", func() bool {
+		tt.Frame()
+		return box.node() != 0 && box.LayoutBounds().W == 75
+	})
+	if tt.e.styles.evalTaken != 0 {
+		t.Fatalf("evalTaken=%d after Async settled, want 0", tt.e.styles.evalTaken)
+	}
+}
+
+// Randomized multi-layer updates (static, BindEval, When, Dynamic plain and
+// bundle, states, Auto/zero, and sweeps) always produce the exact same resolved
+// cstyle as evaluating the active attributes fresh.
+func TestLayeredStyleMatchesFreshMerge(t *testing.T) {
+	rng := rand.New(rand.NewPCG(42, 99))
+	palette := []style.Color{
+		style.RGB(200, 40, 40),
+		style.RGB(40, 180, 60),
+		style.RGB(50, 90, 220),
+		style.RGBA(120, 40, 180, 0.5),
+	}
+	wSig := NewSignal[style.Length](style.Px(20))
+	bgSig := NewSignal(palette[0])
+	onSig := NewSignal(false)
+	dynMode := NewSignal(0)
+	dynVal := NewSignal(float32(4))
+
+	base := style.Of(style.Padding(6), style.Radius(4), style.Background(palette[3]))
+	whenAttr := style.Of(style.Gap(10), style.Hover(style.Opacity(0.6)))
+	tail := style.Of(style.Height(30))
+
+	dynAttr := func(mode int, v float32) style.Attr {
+		switch mode {
+		case 0:
+			return style.Attr{}
+		case 1:
+			return style.Radius(v)
+		case 2:
+			return style.Of(style.Radius(v), style.BorderWidth(1), style.BorderColor(palette[int(v)%len(palette)]))
+		default:
+			return style.Of(style.Background(palette[int(v)%len(palette)]), style.Hover(style.Radius(v+2)))
+		}
+	}
+
+	var box Element
+	tt := NewTester(func() {
+		box = Box().Style(
+			base,
+			style.Width(wSig),
+			style.Background(bgSig),
+			style.When(onSig, whenAttr),
+			style.Dynamic(func() style.Attr { return dynAttr(dynMode.Get(), dynVal.Get()) }),
+			tail,
+		)
+	}, 300, 200)
+
+	for step := range 400 {
+		reactive.Batch(func() {
+			if rng.IntN(2) == 0 {
+				if rng.IntN(4) == 0 {
+					wSig.Set(style.Auto)
+				} else {
+					wSig.Set(style.Px(float32(10 + rng.IntN(100))))
+				}
+			}
+			if rng.IntN(2) == 0 {
+				bgSig.Set(palette[rng.IntN(len(palette))])
+			}
+			if rng.IntN(3) == 0 {
+				onSig.Set(rng.IntN(2) == 0)
+			}
+			if rng.IntN(2) == 0 {
+				dynMode.Set(rng.IntN(4))
+			}
+			if rng.IntN(2) == 0 {
+				dynVal.Set(float32(rng.IntN(16)))
+			}
+		})
+		if step%37 == 0 {
+			tt.e.sweepStyles()
+		}
+		tt.Frame()
+
+		attrs := []style.Attr{base}
+		if w := wSig.Peek(); w != 0 {
+			attrs = append(attrs, style.Width(w))
+		}
+		attrs = append(attrs, style.Background(bgSig.Peek()))
+		if onSig.Peek() {
+			attrs = append(attrs, whenAttr)
+		}
+		attrs = append(attrs, dynAttr(dynMode.Peek(), dynVal.Peek()), tail)
+
+		want := resolved(attrs...)
+		want.canon()
+		tt.e.styles.canonStates(&want)
+		got := *tt.e.styles.get(tt.e.n(box.node()).style)
+		got.canon()
+		if !got.equal(&want) {
+			t.Fatalf("step %d: merged style differs from fresh resolved style (w=%v bg=%v on=%v mode=%d val=%v)",
+				step, wSig.Peek(), bgSig.Peek(), onSig.Peek(), dynMode.Peek(), dynVal.Peek())
+		}
 	}
 }

@@ -73,7 +73,31 @@ CommonMark 把段落中的单个换行读作空格，因此逐行写成短句的
 
 视图中的文本是一个跨所有块的选区，如在浏览器中那样。复制会把选中的文本放到剪贴板，段落之间有空行，列表项各占一行，表格单元格以制表符分隔；它会以 HTML 格式复制，以便连同格式粘贴到[富文本编辑器](rich-text-editor.md)、邮件或文字处理软件中；也会以 Markdown 格式复制（`transfer.Markdown`）。上下文菜单中的 Copy as Markdown，以及 Shift+Cmd+C（Linux 和 Windows 上为 Shift+Ctrl+C），会复制选区的源文本，补全它截断的强调、代码和链接；没有选区时则复制整个文稿。回复流入时，文本会保持选区。
 
+用 `Options.Menu` 在 Copy as Markdown 后追加操作。打开菜单时，回调会收到选区的 Markdown，没有选区时收到空字符串。例如，聊天应用可以在回复中引用选中的文字，同时保留剪贴板内容。启用 `ShareSelection` 时，菜单由外层容器提供，视图不会调用这个回调。
+
+```go
+opts.Menu = func(m *ui.Menu, selection string) {
+	if selection != "" {
+		m.Separator()
+		m.Item("Quote").OnClick(func() { quote(selection) })
+	}
+}
+```
+
 `ShareSelection` 把选区交给视图周围的 `Selectable` 容器，例如跨越聊天各条消息的一个选区。在另一个视图中共享选区的视图（例如 `Code` 钩子由一段 Markdown 代码块生成的视图）共享那个视图的选区，那个视图的 Copy as Markdown 会把它的文本复制为它自己源文本的 Markdown。
+
+### 在视图中查找
+
+`HighlightText` 在视图显示的内容中（而不是在其源码中）标记 [`ui.TextHighlight`](find-bar.md#在文本中查找) 找到的内容：段落、标题、列表、引用、表格和代码块都一样，标记绘制在字形之下，源码以及“拷贝”和“拷贝为 Markdown”拷贝的内容保持不变。它会跟随流式输入的回复。配合 `ui.FindBar`，就是文档中的查找：
+
+```go
+found := &ui.TextHighlight{
+	Terms:   func() []string { return []string{query.Get()} },
+	Current: func() int { return match.Get() },
+}
+ui.FindBar(finding, query, found.Count, match)
+markdown.View(doc, nil).HighlightText(found)
+```
 
 ## 链接、提及和图像
 
@@ -145,6 +169,19 @@ opts.AnchorBlock = func(d *parser.Document, name string) int {
 ```
 
 表格的行或单元格会把整个表格滚动到可见处。文档属于视图：只读取它，不要修改它。
+
+### 目录
+
+`md.Headings()` 按文档顺序返回当前展示的顶层 Markdown 标题，每项包含 `Text`、`Level` 和 `Anchor`。重名锚点沿用视图的内置编号规则，引用块或列表中的标题也会占用名称。侧栏可以把锚点交给 `md.ScrollToAnchor` 来跳转。
+
+```go
+ui.For(md.Headings, func(h markdown.Heading) string { return h.Anchor }, func(h markdown.Heading) {
+	ui.Button(h.Text).Style(s.Margin(0, 0, 0, float32(h.Level-1)*12)).
+		OnClick(func() { md.ScrollToAnchor(h.Anchor) })
+})
+```
+
+目录会跟随源文档的编辑，以及流式视图逐步展示的标题。视图从已有的解析结果中读取标题，标题变化时才更新目录。
 
 ### 链接图标
 

@@ -229,6 +229,60 @@ func TestCodeEditorDefinitionLink(t *testing.T) {
 	}
 }
 
+// The find bar over the text shows the arrow, its buttons too, not the
+// text's I-beam, while its query input keeps the I-beam.
+func TestCodeEditorFindBarCursor(t *testing.T) {
+	st := &State{Buffer: NewBuffer("first line\nsecond line\n")}
+	tt := newTester(func() { View(st).Style(fillStyle) }, 600, 300)
+	tt.Frame()
+	st.Find("line")
+	tt.Frame()
+	for _, label := range []string{st.ed.texts.NextMatch(), st.ed.texts.Close()} {
+		if err := tt.Hover(label); err != nil {
+			t.Fatal(err)
+		}
+		if tt.Cursor() != style.CursorDefault {
+			t.Errorf("cursor %v over %q, want the arrow", tt.Cursor(), label)
+		}
+	}
+	qr := st.ed.parts.queryIn.Element.Bounds()
+	if tt.Move(qr.X+qr.W/2, qr.Y+qr.H/2); tt.Cursor() != style.CursorText {
+		t.Errorf("cursor %v over the find input, want the I-beam", tt.Cursor())
+	}
+}
+
+// A fold's placeholder, which unfolds when clicked, shows the pointing
+// hand, and only on its own row.
+func TestCodeEditorFoldPlaceholderCursor(t *testing.T) {
+	ct := newEditorTest(t, "", "func a() {\n\tone()\n}\ntail")
+	ct.st.Fold(0)
+	ct.tt.Frame()
+	r, _ := ct.st.Rect(len("func a() {"))
+	x, y := r.X+12, r.Y+r.H/2
+	if ct.tt.Move(x, y); ct.tt.Cursor() != style.CursorPointer {
+		t.Errorf("cursor %v over the placeholder, want the pointing hand", ct.tt.Cursor())
+	}
+	if ct.tt.Move(r.X-12, y); ct.tt.Cursor() != style.CursorText {
+		t.Errorf("cursor %v over the folded line's text, want the I-beam", ct.tt.Cursor())
+	}
+	if ct.tt.ClickAt(x, y); len(ct.st.Folded()) != 0 {
+		t.Fatalf("clicking where the hand showed left folds %v", ct.st.Folded())
+	}
+
+	// Below an end-of-file fold, empty space is not the placeholder.
+	eof := newEditorTest(t, "", "a:\n\tb\n\tc")
+	eof.st.Fold(0)
+	eof.tt.Frame()
+	er, _ := eof.st.Rect(len("a:"))
+	ex, belowY := er.X+12, er.Y+er.H*3
+	if eof.tt.Move(ex, belowY); eof.tt.Cursor() != style.CursorText {
+		t.Errorf("cursor %v below an end-of-file fold placeholder, want the I-beam", eof.tt.Cursor())
+	}
+	if eof.tt.ClickAt(ex, belowY); len(eof.st.Folded()) != 1 {
+		t.Fatalf("clicking below an end-of-file fold placeholder left folds %v, want [0]", eof.st.Folded())
+	}
+}
+
 // TestCodeEditorNoDefinitionClick checks that NoDefinitionClick leaves
 // Cmd+click to the other clicks, with no link, while F12 still goes to
 // the definition, and that NoDefinitionLink keeps the click but not the

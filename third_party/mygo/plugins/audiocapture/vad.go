@@ -203,10 +203,7 @@ func (v *VAD) Process(lvl Level, dur time.Duration) VADEvent {
 	v.belowDur += dur
 	if v.belowDur >= v.opts.MinSilence {
 		v.speaking = false
-		v.lastSpeechDur = v.speechDur - v.belowDur
-		if v.lastSpeechDur < 0 {
-			v.lastSpeechDur = 0
-		}
+		v.lastSpeechDur = max(v.speechDur-v.belowDur, 0)
 		v.silenceTotal = v.belowDur
 		v.speechDur = 0
 		v.belowDur = 0

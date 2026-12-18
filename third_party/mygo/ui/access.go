@@ -231,9 +231,14 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 		}
 		start := len(t.Nodes)
 		// What reads more than its node's state: the app's Access
-		// function, nodes it names (relations, Controls), nodes added
-		// (accessIn), and its parent's node standing for it (fold).
-		volatile = x != nil && (x.access != nil || x.rel != nil || len(x.controls) > 0 || x.accessIn != nil || x.accessFold)
+		// function, a TextInputClient whose text and selection live
+		// outside the node, nodes it names (relations, Controls), nodes
+		// added (accessIn), and its parent's node standing for it (fold).
+		isClient := false
+		if x != nil {
+			_, isClient = x.widget.(*clientEditor)
+		}
+		volatile = x != nil && (x.access != nil || x.rel != nil || len(x.controls) > 0 || x.accessIn != nil || x.accessFold || isClient)
 		childRoles := rolesSame
 		at := parent
 		leaf := false
@@ -306,17 +311,21 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 					x.rel.describe(an)
 				}
 				if x.props != nil {
-					// What the app told of it (access_props.go), of a read
-					// only or multiline value only where it has one.
+					// What the app told of it (access_props.go), keeping read-only,
+					// multiline and placeholder only on roles that have them.
 					before := an.States
+					beforePlaceholder := an.Placeholder
 					x.props.describe(an)
 					const own = platform.AccessReadOnly | platform.AccessMultiline
 					keep := platform.AccessStates(0)
-					if !e.toldReadOnly(t, x, an) {
+					if !e.toldReadOnly(t, x, an) || isClient && before&platform.AccessReadOnly != 0 {
 						keep |= platform.AccessReadOnly
 					}
 					if an.Role != platform.RoleTextField || editsText(x) {
 						keep |= platform.AccessMultiline
+						if an.Role != platform.RoleComboBox || editsText(x) {
+							an.Placeholder = beforePlaceholder
+						}
 					}
 					an.States = an.States&^(own&keep) | before&own&keep
 				}
@@ -715,12 +724,12 @@ func platformChoice(t *platform.AccessTree) {
 
 // namedByContent reports whether an element of role r without a Label is
 // named by the texts inside it, as ARIA names rows, list items, headers,
-// headings, links and statuses from their content, while it shows what
-// is inside it too.
+// headings, links, statuses and tooltips from their content, while it
+// shows what is inside it too.
 func namedByContent(r platform.AccessRole) bool {
 	switch r {
 	case platform.RoleListItem, platform.RoleRow, platform.RoleTreeItem,
-		platform.RoleColumnHeader, platform.RoleRowHeader, platform.RoleHeading, platform.RoleLink, platform.RoleStatus:
+		platform.RoleColumnHeader, platform.RoleRowHeader, platform.RoleHeading, platform.RoleLink, platform.RoleStatus, platform.RoleTooltip:
 		return true
 	}
 	return false

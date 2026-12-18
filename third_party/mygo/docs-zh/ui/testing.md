@@ -127,6 +127,8 @@ func TestCounter(t *testing.T) {
 
 `tt.SetWindowActive(false)` 把窗口绘制为位于其他窗口后面的样子，`tt.SetWindowHidden(true)` 隐藏它，`tt.SetRegion(r)` 更改用户的区域格式，`tt.SetPreferences(p)` 更改桌面的设置，每一项都和系统所做的一样，作用于 `c.WindowActive()`、`c.WindowHidden()`、`c.Region()` 和 `c.Preferences()` 的信号。`tt.SetZoom(z)` 像 `c.SetZoom` 一样缩放内容；测试器的坐标仍是窗口的：`Find`、`ClickAt`、`MoveTo`、`Scroll`、`Access` 和 `TextInputState` 以窗口的 DIP 为单位，是视图的 `z` 倍。
 
+`tt.SetScale(s)` 模拟显示器缩放比例变化，更新 `c.Scale()`，窗口以 DIP 计的尺寸保持不变。
+
 ## 测试应用的接线代码
 
 测试器运行的是视图，而不是应用向周围桌面提出的请求：把应用接起来的代码所用到的对话框、通知、角标和窗口。`apptest` 包在应用自己的测试中、在一个假的桌面上运行这些代码，回答它的对话框并记录其余的一切（[桌面 API](../native.md#测试)）。

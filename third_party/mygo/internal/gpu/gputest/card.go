@@ -65,13 +65,7 @@ func CompareStraightEdges(t testing.TB, name string, got []byte, stride int, s *
 	for y := range s.Height {
 		for x := range s.Width {
 			p := image.Pt(x, y)
-			loose := false
-			for _, c := range corners {
-				if p.In(c) {
-					loose = true
-					break
-				}
-			}
+			loose := slices.ContainsFunc(corners, p.In)
 			if loose {
 				continue
 			}

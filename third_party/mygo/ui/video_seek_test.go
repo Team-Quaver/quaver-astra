@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"compress/zlib"
 	"encoding/binary"
 	"image"
 	"image/color"
@@ -239,6 +240,57 @@ func TestAPNGDecoderDimensions(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A second IHDR is not a PNG: it must not shrink the picture under
+// frames already read, whose disposal would slice outside it.
+func TestAPNGDuplicateIHDR(t *testing.T) {
+	data := testAPNG(t, 4, 4, false,
+		apngFrameSpec{w: 4, h: 4, dispose: apngDisposeBackground},
+		apngFrameSpec{x: 0, y: 0, w: 1, h: 1},
+	)
+	var b bytes.Buffer
+	b.Write(data[:8])
+	small := append([]byte(nil), data[16:29]...)
+	binary.BigEndian.PutUint32(small, 1)
+	binary.BigEndian.PutUint32(small[4:], 1)
+	rest, seen := data[8:], 0
+	for len(rest) >= 12 {
+		n := binary.BigEndian.Uint32(rest)
+		if string(rest[4:8]) == "fcTL" {
+			seen++
+			if seen == 2 {
+				writeChunk(&b, "IHDR", small)
+			}
+		}
+		b.Write(rest[:12+n])
+		rest = rest[12+n:]
+	}
+	if _, err := NewAPNGDecoder(b.Bytes()); err == nil {
+		t.Fatal("a PNG of a second header decoded")
+	}
+}
+
+// A header claiming a huge picture holds no canvas: the decoder
+// retains an RGBA of the claimed size from construction, before any
+// frame's pixel data is validated, so the claim itself is capped.
+func TestAPNGHugeIHDRRefused(t *testing.T) {
+	var idat bytes.Buffer
+	zw := zlib.NewWriter(&idat)
+	zw.Write([]byte{0, 0, 0, 0, 255})
+	zw.Close()
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr, 16384)
+	binary.BigEndian.PutUint32(ihdr[4:], 16384)
+	ihdr[8], ihdr[9] = 8, 6
+	var b bytes.Buffer
+	b.Write(pngSignature)
+	writeChunk(&b, "IHDR", ihdr)
+	writeChunk(&b, "IDAT", idat.Bytes())
+	writeChunk(&b, "IEND", nil)
+	if _, err := NewAPNGDecoder(b.Bytes()); err == nil {
+		t.Fatal("a PNG claiming 16384x16384 on 75 bytes decoded")
 	}
 }
 

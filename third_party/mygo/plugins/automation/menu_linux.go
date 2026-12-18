@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64) && !mygo_noinspector && !android
+//go:build linux && !android && (amd64 || arm64 || loong64) && !mygo_noinspector && !android
 
 package automation
 

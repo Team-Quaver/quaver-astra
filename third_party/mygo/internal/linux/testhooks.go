@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -647,6 +647,21 @@ func TestResizeCursor(handle uintptr) string {
 		}
 	}
 	return ""
+}
+
+// TestNotifyActive has GTK tell again that the window is active or not
+// (notify::is-active), as GDK does on X11 when a popover's grab takes X's
+// focus from the window and gives it back.
+func TestNotifyActive(handle uintptr) {
+	var notify func(obj ptr, name *byte)
+	if !bind(libGObject, &notify, "g_object_notify") {
+		return
+	}
+	for _, w := range theBackend.windows {
+		if w.win == handle && !w.popover && !w.closed {
+			notify(w.win, cs("is-active"))
+		}
+	}
 }
 
 // TestUsePortalShortcuts makes global shortcuts bind through the XDG desktop
@@ -1538,4 +1553,65 @@ func TestHoldClipboardRead() (stop func()) {
 		stopped = true
 		testReadHeld, testSurfaceEvent = nil, nil
 	}
+}
+
+// TestAddUserCSS loads css at the user's priority, as GTK does the user's
+// gtk.css, and returns a function that removes it.
+func TestAddUserCSS(css string) (remove func()) {
+	display := gdkDisplayGetDefault()
+	provider := gtkCSSProviderNew()
+	gtkCSSProviderLoadFromString(provider, cs(css))
+	gtkStyleContextAddProviderForDisplay(display, provider, priorityUser)
+	return func() {
+		gtkStyleContextRemoveProviderForDisplay(display, provider)
+		gObjectUnref(provider)
+	}
+}
+
+// TestResolvedDark reports whether the window background GTK resolves is
+// dark, and whether it resolves one.
+func TestResolvedDark() (dark, ok bool) {
+	if !bindThemeColors() {
+		return false, false
+	}
+	return resolvedDark()
+}
+
+// hoverHooks are GTK's functions TestHoveredTitleButtonColor needs, which
+// nothing else does.
+var hoverHooks struct {
+	setState   func(w ptr, flags int32, clear bool)
+	unsetState func(w ptr, flags int32)
+	color      func(w ptr, rgba *[4]float32)
+}
+
+// TestHoveredTitleButtonColor returns the color, as 8-bit RGBA, that the
+// title button name over the page of a window with a hidden title bar
+// takes while the pointer is over it, and false without that button.
+func TestHoveredTitleButtonColor(handle uintptr, name string) ([4]uint8, bool) {
+	if hoverHooks.color == nil {
+		if !bind(libGTK, &hoverHooks.setState, "gtk_widget_set_state_flags") ||
+			!bind(libGTK, &hoverHooks.unsetState, "gtk_widget_unset_state_flags") ||
+			!bind(libGTK, &hoverHooks.color, "gtk_widget_get_color") {
+			hoverHooks.color = nil
+			return [4]uint8{}, false
+		}
+	}
+	const prelight = 1 << 1 // GTK_STATE_FLAG_PRELIGHT, as under the pointer
+	names, buttons := titleButtons(windowByHandle(handle))
+	for i, n := range names {
+		if n != name {
+			continue
+		}
+		var c [4]float32
+		hoverHooks.setState(buttons[i], prelight, false)
+		hoverHooks.color(buttons[i], &c)
+		hoverHooks.unsetState(buttons[i], prelight)
+		var rgba [4]uint8
+		for j, v := range c {
+			rgba[j] = uint8(math.Round(float64(v) * 255))
+		}
+		return rgba, true
+	}
+	return [4]uint8{}, false
 }

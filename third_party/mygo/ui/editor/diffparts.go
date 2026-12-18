@@ -85,7 +85,8 @@ func DefaultSeparator(sep ui.Element, s *DiffSeparator) {
 		expand := func(fn func()) func() {
 			return func() {
 				if c.Modifiers()&ui.Shift != 0 {
-					fn = s.ExpandAll
+					s.ExpandAll()
+					return
 				}
 				fn()
 			}

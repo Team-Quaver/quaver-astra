@@ -83,11 +83,23 @@ func (t Text) Markdown() string {
 			if strings.Contains(info, "`") {
 				fence = "~~~"
 			}
+			// One pass over the block for its longest run of the
+			// fence character: the fence is one longer, as codeSpan
+			// fences a span. Rescanning per added backtick made
+			// exporting a block quadratic in its longest run.
+			longest, run := 0, 0
 			for k := i; k < len(paras) && sameCodeBlock(st, paras[k].Style); k++ {
-				for strings.Contains(plainOf(paras[k]), fence) {
-					fence += fence[:1]
+				for _, r := range plainOf(paras[k]) {
+					if r == rune(fence[0]) {
+						run++
+						longest = max(longest, run)
+					} else {
+						run = 0
+					}
 				}
+				run = 0
 			}
+			fence = strings.Repeat(fence[:1], max(3, longest+1))
 			if strings.HasPrefix(info, fence[:1]) {
 				// Not a longer fence.
 				info = " " + info
@@ -159,8 +171,13 @@ func (t Text) Markdown() string {
 // codeInfo returns a block of code's info string as its opening fence
 // takes it, on its line, its backslashes and entities escaped, which
 // Markdown reads in it.
+var codeInfoReplacer = strings.NewReplacer("\r", " ", "\n", " ")
+
 func codeInfo(s string) string {
-	s = strings.Trim(strings.NewReplacer("\r", " ", "\n", " ").Replace(s), " \t")
+	if strings.ContainsAny(s, "\r\n") {
+		s = codeInfoReplacer.Replace(s)
+	}
+	s = strings.Trim(s, " \t")
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; {
@@ -818,9 +835,11 @@ func escapeBlockStart(s string) string {
 }
 
 // markdownURL returns a URL as the destination of a link.
+var markdownURLReplacer = strings.NewReplacer("<", "%3C", ">", "%3E")
+
 func markdownURL(u string) string {
 	if strings.ContainsAny(u, " ()<>") {
-		return "<" + strings.NewReplacer("<", "%3C", ">", "%3E").Replace(u) + ">"
+		return "<" + markdownURLReplacer.Replace(u) + ">"
 	}
 	return u
 }

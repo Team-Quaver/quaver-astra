@@ -106,38 +106,42 @@ func height(n *Node) int {
 
 // Summarize counts s.
 func Summarize(s string) Summary {
-	n := CountRunes(s)
-	return Summary{len(s), n, unitsForRunes(s, n), strings.Count(s, "\n")}
+	n, extra := len(s), 0
+	if !isASCII(s) {
+		// Count runes and supplementary characters in the same pass.
+		n = 0
+		for _, r := range s {
+			n++
+			if r > 0xffff {
+				extra++
+			}
+		}
+	}
+	return Summary{len(s), n, n + extra, strings.Count(s, "\n")}
 }
 
 // CountRunes counts the runes of s, ASCII eight bytes at a time, as most
 // code and logs are.
 func CountRunes(s string) int {
-	all := s
+	if isASCII(s) {
+		return len(s)
+	}
+	return utf8.RuneCountInString(s)
+}
+
+func isASCII(s string) bool {
 	for len(s) >= 8 {
 		if binary.LittleEndian.Uint64([]byte(s))&0x8080808080808080 != 0 {
-			return utf8.RuneCountInString(all)
+			return false
 		}
 		s = s[8:]
 	}
 	for i := range len(s) {
 		if s[i] >= utf8.RuneSelf {
-			return utf8.RuneCountInString(all)
+			return false
 		}
 	}
-	return len(all)
-}
-
-func unitsForRunes(s string, n int) int {
-	if n == len(s) {
-		return n
-	}
-	for _, r := range s {
-		if r > 0xffff {
-			n++
-		}
-	}
-	return n
+	return true
 }
 
 func leaf(s string) *Node {
@@ -202,10 +206,16 @@ func Join(a, b *Node) *Node {
 func Build(s string) *Node {
 	var leaves []*Node
 	for start := 0; start < len(s); {
-		end := start
-		for end < len(s) && end-start < ChunkBytes {
-			_, n := utf8.DecodeRuneInString(s[end:])
-			end += n
+		end := start + min(ChunkBytes, len(s)-start)
+		if end < len(s) && !utf8.RuneStart(s[end]) {
+			// Only a rune starting in the preceding three bytes can cross
+			// the cut. Decode forward to keep malformed bytes one byte each.
+			cut := end
+			end -= utf8.UTFMax - 1
+			for end < cut {
+				_, n := utf8.DecodeRuneInString(s[end:])
+				end += n
+			}
 		}
 		leaves = append(leaves, leaf(s[start:end]))
 		start = end

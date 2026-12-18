@@ -143,6 +143,40 @@ func TestShortcutRecorderKeys(t *testing.T) {
 	}
 }
 
+// TestShortcutRecorderOnChange checks that OnChange runs as the user
+// records a shortcut or clears one, by a key or by the clear button, and
+// not as the app sets the value or a refused shortcut leaves it.
+func TestShortcutRecorderOnChange(t *testing.T) {
+	value := NewSignal(KeyShortcut{})
+	var heard []KeyShortcut
+	tt, _ := recorderTester(value, func(r *ShortcutRecorderElement) {
+		r.OnChange(func() { heard = append(heard, value.Peek()) })
+		r.Validate(func(k KeyShortcut) error {
+			if k.Key == KeyL {
+				return errors.New("Used by Lock")
+			}
+			return nil
+		})
+	})
+	cmdN := KeyShortcut{Mods: Cmd, Key: KeyN}
+	tt.Click("Show launcher")
+	tt.Key(Cmd, KeyN)
+	tt.Click("Show launcher")
+	tt.Key(Cmd, KeyL) // refused
+	tt.Key(Cmd, KeyN) // the one it holds
+	tt.Click("Show launcher")
+	tt.Key(0, KeyBackspace)
+	value.Set(cmdN)
+	tt.Frame()
+	if err := tt.Click(l10n.Clear()); err != nil {
+		t.Fatal(err)
+	}
+	want := []KeyShortcut{cmdN, {}, {}}
+	if len(heard) != len(want) || heard[0] != want[0] || heard[1] != want[1] || heard[2] != want[2] {
+		t.Errorf("OnChange heard %v, want %v", heard, want)
+	}
+}
+
 // TestShortcutRecorderRefuses checks that a shortcut of the window's menus,
 // or one Validate refuses, is not taken: the field says why and goes on
 // recording.
@@ -323,7 +357,7 @@ func TestKeyShortcutText(t *testing.T) {
 	if got, err := ParseKeyShortcut("CmdOrCtrl+Shift+P"); err != nil || got != (KeyShortcut{Mods: Cmd | Shift, Key: KeyP}) {
 		t.Errorf("CmdOrCtrl+Shift+P reads %v, %v", got, err)
 	}
-	if got := (KeyShortcut{Mods: Super | Shift, Key: KeyK}).Accelerator(); got != "Super+Shift+k" && got != "Super+Shift+K" {
+	if got := (KeyShortcut{Mods: Super | Shift, Key: KeyK}).Accelerator(); got != "Super+Shift+K" {
 		t.Errorf("Super+Shift+K writes %q", got)
 	}
 	for _, bad := range []string{"Ctrl+", "Ctrl+Nope", "Ctrl+VolumeUp"} {

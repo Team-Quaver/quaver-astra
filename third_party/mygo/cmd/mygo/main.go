@@ -42,7 +42,7 @@ Commands:
 Run "mygo <command> -h" for the flags of a command.
 `
 
-const version = "1.0.0-beta.12"
+const version = "1.0.0-beta.14"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -125,7 +125,7 @@ func newFlags(name, args, summary string) *flag.FlagSet {
 
 func splitList(s string) []string {
 	var out []string
-	for _, p := range strings.Split(s, ",") {
+	for p := range strings.SplitSeq(s, ",") {
 		if p = strings.TrimSpace(p); p != "" {
 			out = append(out, p)
 		}

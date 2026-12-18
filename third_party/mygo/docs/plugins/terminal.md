@@ -167,6 +167,9 @@ term, err := terminal.New(terminal.Options{
   `.zshenv` restores the original `ZDOTDIR` before sourcing the user's startup
   files and installs OSC 133 prompt markers after the user's prompt theme.
   Powerlevel10k is asked to emit its own markers for asynchronous redraws.
+  zsh also reports its working directory (OSC 7) for `Dir()` and
+  `OnDirChange`, at each prompt and on `cd`, but not from subshells, command
+  substitutions or redirected output.
   When columns change, the marked prompt is cleared at its old width before
   reflow, and zsh redraws it after `SIGWINCH`; right and multiline prompts
   therefore do not accumulate in the scrollback. Command output and alternate
@@ -243,6 +246,22 @@ term, err := terminal.New(terminal.Options{
   selection, or paste when there is none, as Windows Terminal) or
   `RightClickIgnore`. Copying lets go of the selection. A program that
   takes the mouse still gets the click, unless Shift is held.
+  `SetRightClick` changes the action in a running terminal.
+  `EditMenu` adds the context menu's Copy, Paste and Select All to a
+  menu of the app's outside the terminal, as a tab's menu:
+  `tab.Menu(term.EditMenu)`. Paste is disabled once the program ended.
+- `ContextMenu` lets the app add items after Clear. It runs on the main
+  thread when the terminal builds its own menu. Other right-click actions
+  and clicks sent to a program skip it. A menu drawn in the window calls
+  it again when signals it reads with `Get` change. Add a separator if
+  needed and put the action in `OnClick`.
+
+  ```go
+  ContextMenu: func(m *ui.Menu) {
+      m.Separator()
+      m.Item("Split Right").OnClick(splitRight)
+  },
+  ```
 - `MiddleClickPaste` pastes the clipboard on a middle-button press and
   clears the selection. It follows the same path as the paste keys, with
   `OnPaste` first and bracketed paste when the program requests it.
@@ -322,6 +341,16 @@ term, err := terminal.New(terminal.Options{
 - `NoExitMessage` leaves that line out, for an app that tells of the end
   in its own way, or closes the view: `OnExit`, `Done` and `ExitCode` are
   the same either way.
+- `OnResize(cols, rows)` reports each change to the grid's columns or rows.
+  Read `Size()` for the initial size (80×24). The first view reports a
+  change only if it fits a different grid. Changes to cell pixels alone
+  are silent. With `ResizeByConn` the view's request is silent too, until
+  the app applies a new size with `Resize` or `ResizePixels`.
+  The callback runs synchronously on the main thread for a view or in
+  the caller of either method. Keep it brief. It can call the terminal's
+  methods, including `Close`. Calls can nest, overlap or arrive out of
+  order, so `Size()` may already differ from the arguments. `Close` does
+  not wait for callbacks from earlier changes.
 - `OnDirChange` receives the decoded path as `Dir()` returns it when OSC 7
   first reports a working directory and when the path changes. A reset
   (RIS) or an empty OSC 7 clears `Dir()` without a call, and the same
@@ -329,6 +358,40 @@ term, err := terminal.New(terminal.Options{
   on the terminal's reader goroutine or within `Feed`, and holds up the
   output that follows while it runs. When one chunk contains several
   reports, it observes the final directory.
+- `ShellStatus()` reports the shell's most recent activity and command
+  result from OSC 133. Set `OnShellStatus` to observe the markers of any
+  shell that writes them, as fish does by itself; `ShellIntegration`
+  makes a local zsh write them, and alone observes only that zsh or a
+  `Conn`. `ShellUnknown` is the initial phase,
+  `ShellIdle` indicates a prompt or a completed command, and
+  `ShellRunning` indicates a command start. `HasExitCode` tells whether
+  the result includes a code, including zero for success. A terminal
+  tab can use the status to show activity and failures. `OnShellStatus`
+  reports the final status of each chunk if it changed. It runs after
+  parsing on the reader goroutine or within `Feed`. Use `Done` or
+  `OnExit` to tell when the whole session ends. A terminal that a
+  [mirror](#a-servers-terminal-shown-elsewhere) draws gets the markers of the
+  drawing, not the shell's: send it the status of the server's terminal.
+- Set `OnProgramStatus` to follow jobs a program reports through the
+  [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)
+  (OSC 7501). The terminal then answers detection queries, with either
+  `Command` or `Conn`. A tab can show that a job needs approval when its
+  `State` is `ProgramBlocked` and its `Kind` is `"permission"`, even while
+  the shell still reports `ShellRunning`. `HasProgress` tells whether
+  `Progress` is a percentage, including zero.
+  `ProgramStatuses()` and the callback each give a copy of all records
+  sorted by `ID`. The root has an empty ID. Each report replaces one
+  record. Children inherit `App` from the nearest ancestor that sets it.
+  Treat the decoded `Title` and `Message` as untrusted plain text.
+  Clearing a record clears its descendants too. A new prompt (OSC 133 A)
+  or session end removes working and blocked jobs, keeping idle, done and
+  error records. A full reset clears all records. The callback runs
+  unlocked after a chunk of output or at session end if the final set
+  changed, including when it becomes empty. If another callback calls
+  `Feed` and reports a newer snapshot first, the older one is skipped.
+  Calls can nest or overlap. Read `ProgramStatuses()` for the current
+  records. Without the callback the terminal keeps no records and leaves
+  queries unanswered.
 - `OpenLink` takes the links Command+click opens, on the main thread,
   and with it file paths printed as text too (`/abs/path`, `~/notes.md`,
   `./a.go`, `src/app.go:12:3`, `main.go:250`, `app.ts(12,3)`,

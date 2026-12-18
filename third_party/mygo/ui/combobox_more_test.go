@@ -292,6 +292,74 @@ func TestComboboxClickSelectsChoice(t *testing.T) {
 	}
 }
 
+// A read-only combobox keeps its choice: neither a click nor the keys show
+// its options, and one that was open as it became read-only chooses none.
+// What the app selects still shows in it.
+func TestComboboxReadOnly(t *testing.T) {
+	font := NewSignal("Paris")
+	readOnly := NewSignal(true)
+	tt := NewTester(func() {
+		Combobox(font, []string{"Berlin", "Bern", "Paris"}).ReadOnly(readOnly).Label("City").Style(style.Width(200))
+	}, 400, 400)
+	ed := editOf(t, tt, "City")
+	holds := func(want, what string) {
+		t.Helper()
+		if got := ed.doc.String(); font.Peek() != want || got != want {
+			t.Errorf("%s: the choice is %q and the field shows %q, want %q", what, font.Peek(), got, want)
+		}
+	}
+	tt.Click("City")
+	if tt.HasText("Berlin") {
+		t.Error("a click shows the options")
+		tt.Click("Berlin")
+	}
+	holds("Paris", "a click")
+	tt.Key(0, KeyEscape)
+	for _, k := range []Key{KeyDown, KeyUp} {
+		tt.Key(0, k)
+		if tt.HasText("Berlin") {
+			t.Errorf("%v shows the options", k)
+		}
+		tt.Key(0, KeyEscape)
+	}
+	font.Set("Bern")
+	tt.Frame()
+	holds("Bern", "the app's choice")
+
+	readOnly.Set(false)
+	tt.Click("City")
+	if !tt.HasText("Berlin") {
+		t.Fatal("editable again, a click shows no options")
+	}
+	readOnly.Set(true)
+	tt.Frame()
+	tt.Click("Berlin")
+	holds("Bern", "an option clicked once read-only")
+	readOnly.Set(false)
+	tt.Click("City")
+	tt.Click("Berlin")
+	holds("Berlin", "editable again")
+}
+
+// A read-only autocomplete shows no suggestions, not even for a value the
+// app sets while it has the focus.
+func TestAutocompleteReadOnly(t *testing.T) {
+	city := NewSignal("")
+	tt := NewTester(func() {
+		Autocomplete(city, []string{"Berlin", "Bern"}, AutocompleteOptions{OpenOnClick: true}).ReadOnly(true).Label("City").Style(style.Width(200))
+	}, 400, 400)
+	tt.Click("City")
+	if tt.HasText("Berlin") {
+		t.Error("a click shows the suggestions")
+		tt.Key(0, KeyEscape)
+	}
+	city.Set("Ber")
+	tt.Frame()
+	if !tt.Focused("City") || tt.HasText("Berlin") {
+		t.Errorf("the app's value: focused %v, showing %q", tt.Focused("City"), tt.Texts())
+	}
+}
+
 // TestComboboxScrollsPastHighlight: options scrolled by the wheel scroll
 // back to the one the keys move the highlight to. (The wheel moves the
 // highlight with the option under the pointer, which the old test held

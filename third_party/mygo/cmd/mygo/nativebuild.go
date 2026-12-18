@@ -129,7 +129,7 @@ func buildNative(dir string, lib nativelib.Library, goos, goarch, minMacOS strin
 	}
 	if key != "" {
 		t.set("keeping the build")
-		if err := cacheNative(key, group, tool, src, built); err != nil {
+		if err := cacheNative(key, group, tool, src, built, goos, goarch); err != nil {
 			warnf("Keeping the build of %s in the cache: %v", what, err)
 		} else {
 			markInstalled(local, lib.Name, key)
@@ -141,11 +141,12 @@ func buildNative(dir string, lib nativelib.Library, goos, goarch, minMacOS strin
 
 // cacheNative keeps the library built from the sources in src with tool
 // in the cache, as the entry of key.
-func cacheNative(key, group, tool, src, built string) error {
+func cacheNative(key, group, tool, src, built, goos, goarch string) error {
 	var inputs []string
 	var err error
 	if tool == "cargo" {
-		inputs, err = cargoPathDeps(src)
+		triple, _ := cargoTriple(goos, goarch)
+		inputs, err = cargoPathDeps(src, triple)
 	} else {
 		inputs, err = zigPathDeps(src)
 	}

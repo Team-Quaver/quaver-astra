@@ -16,7 +16,7 @@ const pkgbuildName = "PKGBUILD"
 
 // archArch maps GOARCH to the architectures of Arch Linux, and of Arch
 // Linux 32 and Arch Linux ARM for those it has not.
-var archArch = map[string]string{"amd64": "x86_64", "arm64": "aarch64", "386": "i686", "arm": "armv7h", "riscv64": "riscv64"}
+var archArch = map[string]string{"amd64": "x86_64", "arm64": "aarch64", "386": "i686", "arm": "armv7h", "loong64": "loong64", "riscv64": "riscv64"}
 
 // archPackages maps the Debian packages that apps commonly depend on to
 // those of Arch Linux, by the Debian name without its "t64" suffix.
@@ -87,11 +87,9 @@ func (l *Linux) archDepends() (depends, unknown []string) {
 }
 
 // archRecommends are the packages every app recommends: the system keyring
-// for its secrets and the tray icon for its indicator, with the reason the
-// optdepends of a PKGBUILD carry.
+// for its secrets, with the reason the optdepends of a PKGBUILD carry.
 var archRecommends = []string{
 	"libsecret: store secrets in the system keyring",
-	"libayatana-appindicator: show a tray icon",
 }
 
 // pkgnameRe matches what an Arch Linux package name cannot hold.

@@ -133,6 +133,23 @@ ui.Effect(func() { lines.Get(); gutter.Repaint() })
 The area lays out the lines in view and those around them; the heights
 of the others are estimated until they show, as the scroll bar's are.
 
+## Scrolling the text
+
+`area.ScrollTo(x, y)` scrolls the text to `y` DIPs from its start, as
+`TrackLines().Get().ScrollY` reports it, to restore a reading position or
+to follow a preview beside a source pane. Given an animation, as
+`area.ScrollTo(0, y, ui.Smooth)`, it glides there. The next paint clamps
+the offset to the text, laying out only the lines that come into view.
+The caret, the selection and an input method's composition stay where
+they are; typing or moving the caret then brings the caret into view as
+usual. A `NoWrap` area scrolls sideways to `x` too. When the two panes
+wrap differently, map a source line to its offset with `TextLines.Top`:
+
+```go
+lines := area.TrackLines()
+area.ScrollTo(0, lines.Get().Top(line))
+```
+
 ## Long texts: TextBuffer
 
 A `*ui.TextBuffer` holds a text in a persistent tree of chunks: an edit
@@ -169,7 +186,8 @@ Text inputs follow platform editing conventions:
   afterward to extend by words or paragraphs.
 - Keyboard navigation: arrows by grapheme cluster, Option+arrows on macOS
   (Ctrl+arrows elsewhere) by word, Home/End (and Cmd+Left/Right on macOS)
-  to the ends of the line, and Cmd+Up/Down (Ctrl+Home/End elsewhere) to
+  to the ends of the line, Option+Up/Down on macOS (Ctrl+Up/Down
+  elsewhere) by paragraph, and Cmd+Up/Down (Ctrl+Home/End elsewhere) to
   the ends of the text. Add Shift to select. In a `TextArea`, Up, Down,
   Page Up and Page Down move by wrapped lines and pages. On macOS the
   Control keys of Emacs work as in the system's text fields: Control-A

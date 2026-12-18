@@ -69,7 +69,7 @@ func isURLScheme(s string) bool {
 // handlesScheme reports whether URLs of scheme reach OnOpenURL.
 func handlesScheme(scheme string) bool {
 	scheme = strings.ToLower(scheme)
-	for _, s := range strings.Split(packageURLSchemes, ",") {
+	for s := range strings.SplitSeq(packageURLSchemes, ",") {
 		if s != "" && strings.EqualFold(s, scheme) {
 			return true
 		}

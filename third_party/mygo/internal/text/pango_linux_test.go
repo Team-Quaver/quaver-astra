@@ -1,10 +1,11 @@
-//go:build linux && !android && (amd64 || arm64) && !android
+//go:build linux && !android && (amd64 || arm64 || loong64) && !android
 
 package text
 
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -147,9 +148,7 @@ func TestWriteCacheFileConcurrent(t *testing.T) {
 		var wg sync.WaitGroup
 		errs := make([]error, 16)
 		for i := range errs {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				if err := writeCacheFile(dir, path, data); err != nil {
 					errs[i] = err
 					return
@@ -159,7 +158,7 @@ func TestWriteCacheFileConcurrent(t *testing.T) {
 					err = fmt.Errorf("read %d bytes, not the font's %d", len(got), len(data))
 				}
 				errs[i] = err
-			}()
+			})
 		}
 		wg.Wait()
 		for i, err := range errs {
@@ -426,5 +425,50 @@ func TestGrayscaleFontPreservesColorGlyphs(t *testing.T) {
 	}
 	if drawn == 0 {
 		t.Fatal("no emoji glyphs drawn")
+	}
+}
+
+// A bitmap emoji font's glyphs are as big as the text's: fontconfig
+// scales its one strike (109 pixels in Noto Color Emoji) with a matrix,
+// and the Font's size is the em the glyphs are drawn at, not the strike's
+// (#3729).
+func TestBitmapEmojiFontSize(t *testing.T) {
+	e, err := newPango()
+	if err != nil {
+		t.Skip(err)
+	}
+	found := false
+	for _, f := range e.fontMapFamilies() {
+		if f.Name == "Noto Color Emoji" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Skip("needs Noto Color Emoji")
+	}
+	for _, style := range []Style{
+		{Family: "Noto Color Emoji", Size: 16},
+		{Family: "monospace", Size: 14},  // the emoji a fallback
+		{Family: "sans-serif", Size: 31}, // a size no strike has
+	} {
+		emoji := false
+		for _, run := range e.shape([]rune("(✅ Done)"), style, nil, 0, false, false)[0].runs {
+			if run.font == nil {
+				continue
+			}
+			if got := run.font.Size; math.Abs(float64(got-style.Size)) > 0.01 {
+				t.Errorf("%s %g: run at %d has font size %g", style.Family, style.Size, run.start, got)
+			}
+			if len(run.glyphs) > 0 && run.glyphs[0].Cluster == 1 {
+				emoji = true
+				if f := run.font; f.Ascent > style.Size*1.5 {
+					t.Errorf("%s %g: emoji ascent %g", style.Family, style.Size, f.Ascent)
+				}
+			}
+		}
+		if !emoji {
+			t.Errorf("%s: no run starts at the emoji", style.Family)
+		}
 	}
 }

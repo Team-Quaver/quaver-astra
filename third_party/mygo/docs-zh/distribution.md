@@ -53,6 +53,8 @@ export default defineConfig({
 
 图标是 `resources/icon.png`，或配置里的 `icon`：一个正方形 PNG，最好是 1024×1024。`mygo build` 把它做成 macOS 的 `.icns`、Windows 可执行文件的图标资源，以及 Linux 桌面条目的图标。在同一目录下，同名但带 `-dev` 的文件（`resources/icon-dev.png`）如果存在，就是 `mygo dev` 构建的开发版应用的图标，用来在 Dock 或任务栏中与正式应用区分开；它不会随应用发布。
 
+在 Windows 上，可将 `windows.icon` 设为 `.ico` 文件（如 `art/app.ico`），为任务栏单独绘制小尺寸图标。可执行文件、安装器和卸载器会使用其中的图像，替代从 PNG 生成的图标。如果同目录下有 `art/app-dev.ico`，`mygo dev` 会使用它。
+
 在 macOS 上，`macos.icon` 会添加一个资源目录，macOS 会优先使用它而不是 `.icns`：一个是 `actool` 编译出的 `Assets.car`，其中应用图标名为 `AppIcon`（或 `macos.infoPlist` 设置的 `CFBundleIconName`）；另一个是 Icon Composer `.icon`，即 macOS 26 的分层图标，由 `mygo build` 用 Xcode 26 或更高版本的 `actool` 编译，并用 `actool` 从中渲染出的 `.icns` 替代 PNG 生成的那份。在其他系统上构建，或者编译失败时，构建会跳过 `.icon` 并给出提示，应用仍使用 PNG 生成的 `.icns`。`mygo dev` 显示 `.icns`。
 
 `macos.icon` 也可以指定自备的 `.icns`，替代从 PNG 生成的图标。适合为不同尺寸单独绘制图标的情况，例如在 16 点和 32 点尺寸下采用更紧凑的裁剪，再用 `iconutil` 从 `.iconset` 生成图标文件。`mygo dev` 仍使用 PNG 生成的图标。
@@ -326,6 +328,8 @@ export default defineConfig({
 
 `mygo dev` 不带上扩展，所以开发应用不会在“共享”菜单中再添一份。构建出的应用运行过一次后，`pluginkit -m -i com.example.app.share` 可以查看 macOS 是否找到了扩展。
 
+iOS 上的应用扩展——WidgetKit 小组件、ActivityKit 实时活动的 widget 或 Network Extension 的 packet tunnel——是应用 `PlugIns/` 中扁平的包，每个都有自己的描述文件。它们在 [`ios.extensions`](mobile/building.md#应用扩展) 中配置。
+
 ### Mac App Store
 
 App Review 可能会拒绝使用私有 API 的应用。MyGo 只在应用设置了某些选项时才会调用 AppKit 的少数私有方法，所以面向 Mac App Store 的应用不要使用这些选项：
@@ -491,7 +495,7 @@ export default defineConfig({
 
 每种格式的包都按确切的名字写出，与 `linux.depends` 一样，而且只接受对象形式：包的作者知道每种格式的包名。应用依赖它的包所依赖的包（Debian 包的 `Depends:`、RPM 的 requires、PKGBUILD 的 `depends`），也推荐它们推荐的包（Debian 包的 `Recommends:`、RPM 的 recommends、PKGBUILD 的 `optdepends`）；应用自己已经依赖的包不会再次被推荐。Arch Linux 的推荐项可以在冒号后带上原因，就像 PKGBUILD 的 `optdepends` 那样。
 
-每个应用都会推荐存放密钥的系统密钥环（Debian 的 `libsecret-1-0`、RPM 的 `libsecret-1.so.0`、Arch Linux 的 `libsecret`）和托盘图标（`libayatana-appindicator3-1`、`libayatana-appindicator3.so.1` 和 `libayatana-appindicator`），大多数桌面系统上已经有了。
+每个应用都会推荐存放密钥的系统密钥环（Debian 的 `libsecret-1-0`、RPM 的 `libsecret-1.so.0`、Arch Linux 的 `libsecret`），大多数桌面系统上已经有了。托盘图标不需要任何库：应用直接在会话总线上以 StatusNotifierItem 提供它，由桌面的面板显示（KDE Plasma 和大多数面板都支持；GNOME 需要 AppIndicator 扩展，Ubuntu 自带）。
 完全不显示网页的应用（窗口和 `ui.WebView` 中都没有网页），例如[原生 UI](native.md) 应用，只需要 GTK。设置 `webview: false` 后，包依赖不再包含 WebKitGTK，`install.sh` 和在项目中运行的 `mygo doctor` 也不再检查它，因为应用不会加载它。
 `maintainer` 默认取 package.json 的 `author`，否则取应用名称。
 `comment` 在桌面条目和包中描述应用，`categories` 把它放进应用程序菜单（默认 `Utility`）。
@@ -529,7 +533,7 @@ makepkg -si
 | `url` | package.json 的 `homepage`，否则为 `updates.github` 的仓库 |
 | `license` | mygo.json 中的 `license`，否则 package.json 中的，否则 `LicenseRef-custom` |
 | `depends` | `gtk4>=1:4.14`；除非 `linux.webview` 为 `false`，否则还有 `webkitgtk-6.0`；然后是 `linux.depends.arch`。当 `linux.depends` 是 Debian 包列表时，则是其中每个 Debian 包对应的、MyGo 知道的 Arch Linux 包，如 `libnotify4` 对应 `libnotify`；对于找不到对应 Arch Linux 包的 Debian 包，构建会发出警告并将其省略 |
-| `optdepends` | 应用推荐的包：它的包所推荐的包（冒号后带原因），以及系统密钥环和托盘图标 |
+| `optdepends` | 应用推荐的包：它的包所推荐的包（冒号后带原因），以及系统密钥环 |
 
 `-upload` 不会带上 PKGBUILD：PKGBUILD 打包的是它旁边的归档，而每个架构都有自己的 PKGBUILD。把它连同图标复制到从发布版本中下载的归档旁边，就能为该发布版本打包。
 

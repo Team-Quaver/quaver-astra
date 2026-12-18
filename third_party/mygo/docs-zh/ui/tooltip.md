@@ -27,15 +27,16 @@ ui.Button("Commit").
 ## 行为
 
 - **时机。** 指针在元素上停留 `0.6` 秒（`Theme.TooltipDelay`）后出现提示；键盘焦点落到元素上时则立即出现。一条提示隐藏后，在延迟的三分之二时间内（默认 `0.4` 秒），下一条提示会立即出现，因此在工具栏上移动时感觉不到等待。
-- **位置。** 提示位于元素上方居中（`SideTop`，偏移 `6`），上方没有空间时翻到下方。
+- **位置。** 提示位于元素上方居中（`SideTop`，偏移 `6`），上方没有空间时翻到下方。[`TooltipPlacement` 和 `TooltipFollowsPointer`](#位置) 可以把它放到别处。
 - **消失。** 指针离开元素时提示隐藏。按下元素或按 Escape 会隐藏提示，直到指针（或焦点）离开后再回来。
+- **滚动。** 滚轮或触控板滚动提示所在的元素时提示隐藏，指针再次移动后经过延迟重新显示。滚动带到指针下的元素，在滚动停止并经过延迟后显示自己的提示。
 - **嵌套和禁用的元素。** 在嵌套的元素上，显示最内层元素的提示，且同一时间只显示一条。禁用的元素在指针下仍会显示提示，以便说明它为何不可用；它仍然不接受单击和键盘焦点。
 
 提示以 `s.Palette.Text` 为背景，以 `s.Palette.Background` 为文字颜色。
 
 ## 延迟
 
-`Theme.TooltipDelay` 控制指针停留多久后出现提示：`0` 表示 `0.6` 秒，负值表示立即显示。下一条提示立即出现的预热时间随之缩放（延迟的三分之二）：
+`Theme.TooltipDelay` 控制指针停留多久后出现提示：`0` 表示 `0.6` 秒，负值表示立即显示：
 
 ```go
 c := ui.Current()
@@ -43,6 +44,42 @@ t := *c.Theme()
 t.TooltipDelay = 300 * time.Millisecond
 c.SetTheme(&t)
 ```
+
+`Theme.TooltipWarm` 控制一条提示隐藏后多久之内下一条会立即出现：`0` 表示延迟的三分之二。为负时，指针在每个元素上都要停留完整的延迟，即使它直接来自一个正在显示提示的元素。这适合密集的列表，否则提示会跟着指针走，盖住下面的行。[`ui.Themed`](styling.md#视图局部的主题) 可以只为列表设置它，上方的工具栏仍保持默认值：
+
+```go
+c := ui.Current()
+ui.Themed(func() *ui.Theme {
+	t := *c.Theme()
+	t.TooltipWarm = -1
+	return &t
+}).Style(s.Background(s.Transparent)).Children(func() {
+	ui.For(files, key, func(f File) {
+		ui.Text(f.Name).Tooltip(f.Path)
+	})
+})
+```
+
+起作用的是指针所到元素所在的主题；为键盘焦点显示的提示始终立即出现。
+
+## 位置
+
+`TooltipPlacement` 把元素的提示放到另一侧、以另一种方式对齐或离它更远，与任何浮层的 [`ui.Placement`](overlays.md) 相同；没有空间时它仍会翻转，并留在窗口内：
+
+```go
+ui.Button("Back").Tooltip("Go back").TooltipPlacement(ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 4})
+```
+
+`TooltipFollowsPointer` 让提示在指针位于元素上时跟随指针。不指定轴时，提示位于指针本身旁边，因此宽行的预览出现在指针所在处，而不是行的中间。只沿 `s.Horizontal` 时，提示留在元素旁边并跟随指针的 x，就像图表在绘图区上方显示的数值；沿 `s.Vertical` 时则跟随它的 y。为键盘焦点显示的提示位于元素旁边：
+
+```go
+ui.For(results, key, func(r Result) {
+	ui.Row().Style(s.Width(s.Fill)).Tooltip(r.Snippet).TooltipFollowsPointer()
+})
+chart.Tooltip(value).TooltipFollowsPointer(s.Horizontal)
+```
+
+两者同样适用于 `ui.TooltipBase` 的提示。
 
 ## 自定义提示
 

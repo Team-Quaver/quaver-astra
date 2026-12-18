@@ -298,6 +298,11 @@ type track struct {
 	// at is the time value and velocity are of.
 	at     time.Time
 	moving bool
+	// latch caps the first frame's elapsed step to maxFirst for tracks
+	// created outside a frame, preventing a multi-frame jump when the
+	// display link wakes from idle or page setup delays Frame 1.
+	latch    bool
+	maxFirst time.Duration
 	// The spring's mass, stiffness and damping, and its precision.
 	m, k, c, eps float64
 	// The curve's, which went from from at start.
@@ -342,7 +347,7 @@ func (t *track) jump(v []float64, now time.Time) {
 	copy(t.value[:], v)
 	copy(t.target[:], v)
 	t.velocity = [maxChannels]float64{}
-	t.moving, t.pending, t.at = false, false, now
+	t.moving, t.pending, t.latch, t.at = false, false, false, now
 }
 
 // shift moves channel i of the values by d, where they are and where they
@@ -372,8 +377,16 @@ func (t *track) to(target []float64, a Animation, now time.Time) bool {
 		return true
 	}
 	t.pending = false
+	t.latch = false
 	t.retarget(to, a)
 	return t.moving
+}
+
+// latchStart caps the track's first frame advance to maxFirst.
+func (t *track) latchStart(maxFirst time.Duration) {
+	if (t.moving || t.pending) && maxFirst > 0 {
+		t.latch, t.maxFirst = true, maxFirst
+	}
 }
 
 // retarget heads the values, as they are at t.at, for to.
@@ -398,6 +411,20 @@ func (t *track) retarget(to [maxChannels]float64, a Animation) {
 // advance moves the values to now, heading for a pending target when its
 // delay is over on the way.
 func (t *track) advance(now time.Time) {
+	if t.latch {
+		t.latch = false
+		if t.maxFirst > 0 {
+			if excess := now.Sub(t.at) - t.maxFirst; excess > 0 {
+				t.at = t.at.Add(excess)
+				if t.curve {
+					t.start = t.start.Add(excess)
+				}
+				if t.pending {
+					t.pendingAt = t.pendingAt.Add(excess)
+				}
+			}
+		}
+	}
 	if t.pending && !now.Before(t.pendingAt) {
 		t.step(t.pendingAt)
 		t.pending = false

@@ -52,7 +52,7 @@ type event struct {
 
 func (s *song) events() []event {
 	var evs []event
-	for _, tok := range strings.Fields(s.notes) {
+	for tok := range strings.FieldsSeq(s.notes) {
 		name, length, _ := strings.Cut(tok, ":")
 		beats, err := strconv.ParseFloat(length, 64)
 		if err != nil {
@@ -60,7 +60,7 @@ func (s *song) events() []event {
 		}
 		var notes []int
 		if name != "r" {
-			for _, n := range strings.Split(name, "+") {
+			for n := range strings.SplitSeq(name, "+") {
 				notes = append(notes, noteNumber(n))
 			}
 		}

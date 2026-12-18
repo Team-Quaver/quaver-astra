@@ -134,7 +134,9 @@ panics, and `mygo vet` reports it.
 - **Pose:** `s.Pose(s.Transform{X, Y, XPercent, YPercent, Scale, Rotate, OriginX, OriginY})`,
   or a part of it (`s.X`, `s.Y`, `s.Translate`, `s.Scale`, `s.Rotate`,
   `s.Origin`, …), moves, scales and turns the element at paint time
-  without affecting layout (see [Motion](motion.md#poses)).
+  without affecting layout (see [Motion](motion.md#poses)); on a run of
+  a [`RichText`](text.md#rich-text) it poses that run's words alone,
+  in 3D too, the words beside them where they were.
 - **Cursor:** `s.Cursor` takes any `s.Cursor...` value (`s.CursorPointer`,
   `s.CursorText`, `s.CursorGrab`, `s.CursorGrabbing`, `s.CursorMove`,
   `s.CursorResizeEW`, `s.CursorResizeNS`, `s.CursorResizeColumn`,
@@ -213,11 +215,17 @@ ui.ScrollView().Mask(ui.Mask{Image: fadeOut})
   something that changes. Its pose and opacity move the bitmap; it renders
   again only as what is inside it changes, or as its pose scales it, at
   the size it shows at (in steps while an animation scales it), so that
-  it stays sharp.
+  it stays sharp. Its text keeps its subpixels (ClearType on Windows)
+  only over an opaque background painted inside it, its own
+  (`s.Background`) or a child's, not over what lies under it in the
+  window: give a cached element over an opaque background that
+  background too, or its text is smoothed in grayscale.
 - `Element.Blur(sigma)` blurs the element and its children by `sigma`
   DIPs, as CSS's `filter: blur()`, from a bitmap of them as `Cache` keeps:
   a blur a signal or a transition moves blurs that bitmap again, without
-  painting what is inside.
+  painting what is inside. On a run of a
+  [`RichText`](text.md#rich-text) it blurs that run's words alone,
+  under its pose, the words beside them crisp.
 
 ## Interactive states
 
@@ -445,8 +453,9 @@ c.SetTheme(&t)
   your own pair of themes (`c.SetThemes(nil, nil)` resets to defaults).
 - `ui.Theme` holds `Dark`, the 20 palette colors, `Radius`, `FontSize`,
   `Font`, `Spacing`, `FocusRingWidth`, `FocusRingOffset`,
-  `ScrollbarWidth`, `ScrollbarStyle` and `TooltipDelay` (default `0.6s`;
-  negative shows immediately).
+  `ScrollbarWidth`, `ScrollbarStyle`, `TooltipDelay` (default `0.6s`;
+  negative shows immediately) and `TooltipWarm` (how long after a tip the
+  next shows immediately; negative never).
 - `Theme.Space(n)` returns `n` units of the theme's `Spacing` (4 DIPs by
   default), and `Theme.Rem(n)` `n` times its `FontSize`, as CSS's `rem`,
   to size an app's own elements in step: a theme with a larger

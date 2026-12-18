@@ -52,7 +52,7 @@ func TestScrollbarsStillFollowPointerInAndOut(t *testing.T) {
 	tt := NewTester(func() {
 		Row().Children(func() {
 			ScrollView().Style(style.Width(300), style.Height(380)).Children(func() {
-				for i := 0; i < 20; i++ {
+				for range 20 {
 					ButtonBase().Label("Run").OnClick(func() {}).Style(style.Width(style.Fill), style.Height(28), style.MarginTop(20))
 				}
 			})
@@ -62,7 +62,7 @@ func TestScrollbarsStillFollowPointerInAndOut(t *testing.T) {
 	bar := func() int {
 		img := tt.Image()
 		n := 0
-		for y := 0; y < 380; y++ {
+		for y := range 380 {
 			for x := 288; x < 300; x++ {
 				if img.Pix[img.PixOffset(x, y)] < 200 {
 					n++

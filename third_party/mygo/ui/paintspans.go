@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/style"
 )
 
@@ -59,7 +58,7 @@ func smallestSpan(spans []Span) (font string, size float32, allFonts, ok bool) {
 // strokes of its glyphs, the glyphs in its TextColor, or in c where it
 // sets none, and its underline and strikethrough, wavy or dotted, in its
 // DecorationColor.
-func (p *Painter) TextSpans(l *text.Layout, spans []Span, x, y float32, c style.Color) {
+func (p *Painter) TextSpans(l *TextLayout, spans []Span, x, y float32, c style.Color) {
 	tn, _ := p.e.spanPaint.(*textNode)
 	if tn == nil {
 		tn = &textNode{e: p.e, hover: -1, press: -1, fl: -1}

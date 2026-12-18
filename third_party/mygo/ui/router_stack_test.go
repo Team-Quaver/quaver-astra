@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"context"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -151,6 +153,58 @@ func TestRouterSystemStack(t *testing.T) {
 	}
 }
 
+func TestRouterSystemStackWithoutKeepAlive(t *testing.T) {
+	s := &stackHost{can: true, moves: true}
+	r := NewRouter("/")
+	r.SystemStack = true
+	r.MaxKeepAlive = -1
+	tt := stackTester(s, r, nil)
+	defer tt.Close()
+	home := s.last()[0]
+	r.Push("/notes")
+	tt.Frame()
+	if got := s.last(); len(got) != 2 || got[0] != home {
+		t.Fatalf("after leaving home: %+v", got)
+	}
+	tt.send(platform.SurfaceEvent{Kind: platform.SurfaceStackPopped, To: 1})
+	if got := s.last(); len(got) != 1 || got[0] != home || !tt.HasExactText("/") {
+		t.Errorf("popped to %+v, showing %q", got, tt.Texts())
+	}
+}
+
+func TestRouterSystemStackLayoutTitle(t *testing.T) {
+	s := &stackHost{can: true, moves: true}
+	r := NewRouter("/settings/edit")
+	r.SystemStack = true
+	title := NewSignal("Edit")
+	tt := phoneTester(s, func() {
+		r.View(func(rt *Route) {
+			if rt.Match("/settings/{section...}") {
+				rt.Title("Settings")
+				rt.View(func(in *Route) {
+					in.KeepAlive(false)
+					in.Title(title)
+				})
+			} else {
+				rt.Title("About")
+			}
+		})
+	}, 400, 600)
+	defer tt.Close()
+	edit := s.last()[0]
+	r.Push("/about")
+	tt.Frame()
+	if got := s.last(); len(got) != 2 || edit.Title != "Edit" || got[0] != edit {
+		t.Fatalf("after leaving the editor: %+v", got)
+	}
+	r.Back()
+	title.Set("New title")
+	tt.Frame()
+	if got := s.last(); len(got) != 1 || got[0].Title != "New title" {
+		t.Errorf("after returning to the editor: %+v", got)
+	}
+}
+
 // A title changing changes the screen's title.
 func TestRouterSystemStackTitle(t *testing.T) {
 	s := &stackHost{can: true, moves: true}
@@ -164,6 +218,31 @@ func TestRouterSystemStackTitle(t *testing.T) {
 	tt.Frame()
 	if got, n := s.titles(); !slices.Equal(got, []string{"Inbox (3)"}) || n != 2 || s.shown != 2 {
 		t.Errorf("stack %q (%d sets), shown %d times", got, n, s.shown)
+	}
+}
+
+func TestRouterSystemStackPreventPopWithTitle(t *testing.T) {
+	s := &stackHost{can: true, moves: true}
+	r := NewRouter("/")
+	r.SystemStack = true
+	title := NewSignal("Editor")
+	tt := phoneTester(s, func() {
+		r.View(func(rt *Route) {
+			if rt.Match("/edit") {
+				rt.Title(title)
+				Dynamic(func() {
+					Text(r.Title())
+					rt.PreventPop(true)
+				})
+			}
+		})
+	}, 400, 600)
+	r.Push("/edit")
+	tt.Frame()
+	title.Set("Draft")
+	tt.Frame()
+	if !tt.HasText("Draft") || !s.last()[1].PreventPop {
+		t.Errorf("after renaming the editor: %q, stack %+v", tt.Texts(), s.last())
 	}
 }
 
@@ -236,6 +315,310 @@ func TestRouterSystemStackHideTabs(t *testing.T) {
 	tt.Frame()
 	if last = s.last(); len(last) != 2 || last[1].HideTabs {
 		t.Errorf("pushed again, not asking: stack %+v", last)
+	}
+}
+
+func TestRouterSystemStackPreventPop(t *testing.T) {
+	s := &stackHost{can: true, moves: true}
+	r := NewRouter("/")
+	r.SystemStack = true
+	dirty := NewSignal(false)
+	tt := phoneTester(s, func() {
+		r.View(func(rt *Route) {
+			if rt.Match("/edit") {
+				rt.PreventPop(dirty)
+			} else {
+				rt.PreventPop(true)
+			}
+		})
+	}, 400, 600)
+	r.Push("/edit")
+	tt.Frame()
+	if s.last()[0].PreventPop || s.last()[1].PreventPop {
+		t.Fatalf("root and clean editor: %+v", s.last())
+	}
+	key := s.last()[1].Key
+	dirty.Set(true)
+	tt.Frame()
+	if sc := s.last()[1]; !sc.PreventPop || sc.Key != key {
+		t.Fatalf("dirty editor: %+v", sc)
+	}
+	dirty.Set(false)
+	tt.Frame()
+	if sc := s.last()[1]; sc.PreventPop || sc.Key != key {
+		t.Errorf("saved editor: %+v", sc)
+	}
+}
+
+func TestRouterSystemStackPendingPreventPop(t *testing.T) {
+	s := &stackHost{can: true, moves: true}
+	r := NewRouter("/")
+	r.SystemStack = true
+	f := newFetcher()
+	tt := phoneTester(s, func() {
+		r.View(func(rt *Route) {
+			if rt.Match("/edit") {
+				rt.PreventPop(NewAsync(nil, func(ctx context.Context, _ struct{}) (bool, error) {
+					v, err := f.fetch(ctx, "")
+					return v == "dirty", err
+				}))
+			}
+		})
+	}, 400, 600)
+	defer tt.Close()
+	r.Push("/edit")
+	tt.Frame()
+	r.Push("/picker")
+	tt.Frame()
+	if got := s.last(); len(got) != 3 || got[1].PreventPop {
+		t.Fatalf("pending editor: %+v", got)
+	}
+	land(t, tt, f.next(t), fetchReply{v: "dirty"})
+	if got := s.last(); !got[1].PreventPop || got[2].PreventPop {
+		t.Errorf("loaded editor: %+v", got)
+	}
+}
+
+func TestRouterSystemStackPreventPopLifetime(t *testing.T) {
+	s := &stackHost{can: true, moves: true}
+	r := NewRouter("/")
+	r.SystemStack = true
+	show := NewSignal(false)
+	dirty := NewSignal(true)
+	tt := phoneTester(s, func() {
+		r.View(func(rt *Route) {
+			if rt.Match("/edit") {
+				Show(show, func() { rt.PreventPop(NewMemo(dirty.Get)) })
+			} else {
+				rt.PreventPop(func() bool { return dirty.Get() })
+			}
+		})
+	}, 400, 600)
+	r.Push("/edit")
+	tt.Frame()
+	show.Set(true)
+	tt.Frame()
+	if !s.last()[1].PreventPop {
+		t.Error("showing the editor did not protect it")
+	}
+	show.Set(false)
+	tt.Frame()
+	if s.last()[1].PreventPop {
+		t.Error("the hidden editor still prevents going back")
+	}
+	for i := range keptPages + 2 {
+		r.Push("/" + strconv.Itoa(i))
+		tt.Frame()
+	}
+	if got := tt.DisposedMemos(); len(got) != 0 {
+		t.Errorf("stack still reads a disposed binding: %v", got)
+	}
+}
+
+func TestRouterSystemStackDropProtectedView(t *testing.T) {
+	s := &stackHost{can: true, moves: true}
+	r := NewRouter("/")
+	r.SystemStack = true
+	show := NewSignal(true)
+	tt := phoneTester(s, func() {
+		r.View(func(rt *Route) {
+			if rt.Match("/edit/{rest...}") {
+				Show(show, func() { rt.View(func(inner *Route) { inner.PreventPop(true) }) })
+			}
+		})
+	}, 400, 600)
+	r.Push("/edit/note")
+	tt.Frame()
+	if !s.last()[1].PreventPop {
+		t.Fatal("the nested editor did not prevent going back")
+	}
+	show.Set(false)
+	tt.Frame()
+	if s.last()[1].PreventPop {
+		t.Error("the removed view still prevents going back")
+	}
+}
+
+func TestRouterSystemStackBackgroundLayout(t *testing.T) {
+	s := &stackHost{can: true, moves: true}
+	r := NewRouter("/")
+	r.SystemStack = true
+	show, dirty := NewSignal(true), NewSignal(false)
+	tt := phoneTester(s, func() {
+		r.View(func(rt *Route) {
+			if rt.Match("/edit/{rest...}") {
+				rt.PreventPop(dirty)
+				Show(show, func() { rt.View(func(*Route) { Text("Note") }) })
+			}
+		})
+	}, 400, 600)
+	r.Push("/edit/note")
+	tt.Frame()
+	r.Push("/picker")
+	tt.Frame()
+	show.Set(false)
+	tt.Frame()
+	dirty.Set(true)
+	tt.Frame()
+	if got := s.last(); !got[1].PreventPop || got[2].PreventPop {
+		t.Errorf("dirty layout beneath the picker: %+v", got)
+	}
+}
+
+func TestRouterSystemStackReplacedRouter(t *testing.T) {
+	s := &stackHost{can: true, moves: true}
+	first := NewSignal(true)
+	var attempts int
+	view := func() {
+		r := NewRouter("/")
+		r.SystemStack = true
+		r.Push("/edit")
+		r.View(func(rt *Route) {
+			rt.PreventPop(true)
+			rt.OnPopAttempt(func() { attempts++ })
+		})
+	}
+	tt := phoneTester(s, func() { Show(first, view, view) }, 400, 600)
+	tap := platform.SurfaceEvent{Kind: platform.SurfaceStackPopAttempt, ID: s.last()[1].Key}
+	first.Set(false)
+	tt.Frame()
+	tt.send(tap)
+	if attempts != 0 {
+		t.Error("the new editor received a tap from the previous router")
+	}
+	tap.ID = s.last()[1].Key
+	tt.send(tap)
+	if attempts != 1 {
+		t.Errorf("got %d attempts, want one from the current editor", attempts)
+	}
+}
+
+func TestRouterSystemStackDynamicEditor(t *testing.T) {
+	s := &stackHost{can: true, moves: true}
+	r := NewRouter("/")
+	r.SystemStack = true
+	editor := NewSignal(1)
+	var attempted int
+	tt := phoneTester(s, func() {
+		r.View(func(rt *Route) {
+			DynamicOn(editor.Get, func(id int) {
+				rt.PreventPop(true)
+				rt.OnPopAttempt(func() { attempted = id })
+			})
+		})
+	}, 400, 600)
+	r.Push("/edit")
+	tt.Frame()
+	editor.Set(2)
+	tt.Frame()
+	screen := s.last()[1]
+	tt.send(platform.SurfaceEvent{Kind: platform.SurfaceStackPopAttempt, ID: screen.Key})
+	if !screen.PreventPop || attempted != 2 {
+		t.Errorf("after replacing the editor: screen %+v, attempt handled by editor %d", screen, attempted)
+	}
+}
+
+func TestRouterSystemStackPendingEditor(t *testing.T) {
+	s := &stackHost{can: true, moves: true}
+	r := NewRouter("/")
+	r.SystemStack = true
+	f := newFetcher()
+	editor := NewSignal(1)
+	var attempted int
+	tt := phoneTester(s, func() {
+		r.View(func(rt *Route) {
+			if !rt.Match("/edit") {
+				return
+			}
+			name := NewAsync(nil, f.fetch)
+			Dynamic(func() {
+				id := editor.Get()
+				rt.PreventPop(true)
+				rt.OnPopAttempt(func() { attempted = id })
+				if id == 2 {
+					Text(name.Get())
+				} else {
+					Text("First")
+				}
+			})
+		})
+	}, 400, 600)
+	defer tt.Close()
+	r.Push("/edit")
+	tt.Frame()
+	editor.Set(2)
+	tt.Frame()
+	tap := platform.SurfaceEvent{Kind: platform.SurfaceStackPopAttempt, ID: s.last()[1].Key}
+	tt.send(tap)
+	if !tt.HasText("First") || !s.last()[1].PreventPop || attempted != 1 {
+		t.Errorf("pending replacement: %q, stack %+v, attempt handled by %d", tt.Texts(), s.last(), attempted)
+	}
+	land(t, tt, f.next(t), fetchReply{v: "Second"})
+	tt.send(tap)
+	if !tt.HasText("Second") || attempted != 2 {
+		t.Errorf("loaded replacement: %q, attempt handled by %d", tt.Texts(), attempted)
+	}
+}
+
+func TestRouterSystemStackRemountOverEditor(t *testing.T) {
+	s := &stackHost{can: true, moves: true}
+	r := NewRouter("/")
+	r.SystemStack = true
+	show := NewSignal(true)
+	tt := phoneTester(s, func() {
+		Show(show, func() {
+			r.View(func(rt *Route) {
+				if rt.Match("/edit") {
+					rt.HideTabs(true)
+					rt.PreventPop(true)
+				}
+			})
+		})
+	}, 400, 600)
+	r.Push("/edit")
+	tt.Frame()
+	r.Push("/picker")
+	tt.Frame()
+	show.Set(false)
+	tt.Frame()
+	show.Set(true)
+	tt.Frame()
+	if sc := s.last()[1]; !sc.HideTabs || !sc.PreventPop {
+		t.Errorf("editor beneath the picker after remount: %+v", sc)
+	}
+	r.Back()
+	tt.Frame()
+	if sc := s.last()[1]; !sc.HideTabs || !sc.PreventPop {
+		t.Errorf("editor after going back: %+v", sc)
+	}
+}
+
+func TestRouterSystemStackPopAttempt(t *testing.T) {
+	s := &stackHost{can: true, moves: true}
+	r := NewRouter("/")
+	r.SystemStack = true
+	var attempts []string
+	tt := phoneTester(s, func() {
+		r.View(func(rt *Route) {
+			rt.PreventPop(true)
+			rt.OnPopAttempt(func() { attempts = append(attempts, rt.Path()) })
+		})
+	}, 400, 600)
+	r.Push("/one")
+	tt.Frame()
+	r.Push("/two")
+	tt.Frame()
+	tap := platform.SurfaceEvent{Kind: platform.SurfaceStackPopAttempt, ID: s.last()[2].Key}
+	tt.send(tap)
+	if r.Path() != "/two" || !slices.Equal(attempts, []string{"/two"}) {
+		t.Fatalf("back button: at %s, attempts %v", r.Path(), attempts)
+	}
+	// The app confirms. A second tap already on its way belongs to /two.
+	r.Back()
+	tt.Frame()
+	tt.send(tap)
+	if r.Path() != "/one" || !s.last()[1].PreventPop || len(attempts) != 1 {
+		t.Errorf("after confirmation: at %s, stack %+v, attempts %v", r.Path(), s.last(), attempts)
 	}
 }
 
@@ -319,5 +702,293 @@ func TestRouterSystemStackFirst(t *testing.T) {
 	}
 	if got, _ := s.titles(); !slices.Equal(got, []string{"A"}) {
 		t.Errorf("stack %q", got)
+	}
+}
+
+// Where the router takes the pages back itself, as on Android, every way
+// the user goes back asks the page first.
+func TestRouterPreventPop(t *testing.T) {
+	for _, stacked := range []bool{false, true} {
+		s := &stackHost{can: true}
+		r := NewRouter("/")
+		r.SystemStack = stacked
+		dirty := NewSignal(true)
+		attempts := 0
+		tt := phoneTester(s, func() {
+			BackButton(r)
+			r.View(func(rt *Route) {
+				if rt.Match("/edit") {
+					rt.PreventPop(dirty)
+					rt.OnPopAttempt(func() { attempts++ })
+				}
+			})
+		}, 400, 600)
+		r.Push("/list")
+		tt.Frame()
+		r.Push("/edit")
+		tt.Frame()
+		tt.Advance(time.Second)
+		tries := []struct {
+			name string
+			try  func()
+		}{
+			{"the Back key", func() { tt.Key(0, KeyBack) }},
+			{"BackButton", func() { tt.Click("Back") }},
+			{"the app's gesture", func() { g := r.BeginBack(); g.Update(0.5); g.Finish() }},
+		}
+		if stacked {
+			tries = append(tries, struct {
+				name string
+				try  func()
+			}{"the toolbar's arrow", func() {
+				tt.send(platform.SurfaceEvent{Kind: platform.SurfaceStackPopped, To: len(s.last()) - 1})
+			}})
+		}
+		for i, c := range tries {
+			c.try()
+			tt.Frame()
+			if r.Path() != "/edit" || attempts != i+1 {
+				t.Fatalf("stacked %v: after %s: at %s, %d attempts, want %d", stacked, c.name, r.Path(), attempts, i+1)
+			}
+		}
+		// Android's predictive back does not move the page that stays.
+		tt.send(platform.SurfaceEvent{Kind: platform.SurfaceBackGesture, Text: "started"})
+		if r.views[0].peek != nil {
+			t.Errorf("stacked %v: the back gesture moves the page", stacked)
+		}
+		tt.send(platform.SurfaceEvent{Kind: platform.SurfaceBackGesture, Text: "cancelled"})
+		// A page pushed over it goes back to it, but not past it.
+		r.Push("/picker")
+		tt.Frame()
+		r.userBack(2)
+		if r.Path() != "/picker" {
+			t.Errorf("stacked %v: went back past the editor to %s", stacked, r.Path())
+		}
+		tt.Key(0, KeyBack)
+		tt.Frame()
+		if r.Path() != "/edit" || attempts != len(tries) {
+			t.Errorf("stacked %v: back from the picker: at %s, %d attempts", stacked, r.Path(), attempts)
+		}
+		dirty.Set(false)
+		tt.Frame()
+		for _, c := range tries {
+			c.try()
+			tt.Frame()
+			if r.Path() != "/list" {
+				t.Errorf("stacked %v: %s once saved: at %s", stacked, c.name, r.Path())
+			}
+			r.Push("/edit")
+			tt.Frame()
+			tt.Advance(time.Second)
+		}
+		if attempts != len(tries) {
+			t.Errorf("stacked %v: %d attempts once saved", stacked, attempts-len(tries))
+		}
+		dirty.Set(true)
+		tt.Frame()
+		r.Back()
+		if r.Path() != "/list" {
+			t.Errorf("stacked %v: Router.Back stayed at %s", stacked, r.Path())
+		}
+	}
+}
+
+func TestRouterSystemStackBeforeNavigate(t *testing.T) {
+	// Android (!moves): blocking SurfaceStackPopped keeps router and stack untouched.
+	sa := &stackHost{can: true, moves: false}
+	ra := NewRouter("/")
+	ra.SystemStack = true
+	allowA := true
+	ra.BeforeNavigate = func(NavigationEvent) bool { return allowA }
+	tta := stackTester(sa, ra, nil)
+	defer tta.Close()
+	ra.Push("/notes")
+	tta.Frame()
+	stacksBefore := len(sa.stacks)
+	allowA = false
+	tta.send(platform.SurfaceEvent{Kind: platform.SurfaceStackPopped, To: 1})
+	if ra.Path() != "/notes" || len(sa.stacks) != stacksBefore {
+		t.Fatalf("Android blocked pop: path=%q stacks %d->%d", ra.Path(), stacksBefore, len(sa.stacks))
+	}
+
+	// Android (!moves): redirecting inside BeforeNavigate updates the native stack.
+	ra.BeforeNavigate = func(ev NavigationEvent) bool {
+		if ev.Kind == NavigateBack {
+			ra.Replace("/notes/9")
+			return false
+		}
+		return true
+	}
+	tta.send(platform.SurfaceEvent{Kind: platform.SurfaceStackPopped, To: 1})
+	if got, _ := sa.titles(); ra.Path() != "/notes/9" || !slices.Equal(got, []string{"Home", "Note 9"}) {
+		t.Fatalf("Android redirected pop: path=%q stack=%q", ra.Path(), got)
+	}
+
+	// iOS (moves): UIKit already popped before sending SurfaceStackPopped, so
+	// blocking re-syncs SetStack with the retained stack.
+	si := &stackHost{can: true, moves: true}
+	ri := NewRouter("/")
+	ri.SystemStack = true
+	allowI := true
+	ri.BeforeNavigate = func(NavigationEvent) bool { return allowI }
+	tti := stackTester(si, ri, nil)
+	defer tti.Close()
+	ri.Push("/notes")
+	tti.Frame()
+	ri.Push("/notes/7")
+	tti.Frame()
+	stacksBefore = len(si.stacks)
+	shownBefore := si.shown
+	allowI = false
+	tti.send(platform.SurfaceEvent{Kind: platform.SurfaceStackPopped, To: 2})
+	if ri.Path() != "/notes/7" || len(si.stacks) != stacksBefore+1 {
+		t.Fatalf("iOS blocked pop: path=%q stacks %d->%d", ri.Path(), stacksBefore, len(si.stacks))
+	}
+	if got, _ := si.titles(); !slices.Equal(got, []string{"Home", "Notes", "Note 7"}) {
+		t.Fatalf("iOS blocked pop re-synced wrong stack: %q", got)
+	}
+	if si.shown != shownBefore+1 {
+		t.Errorf("iOS blocked pop shown=%d, want %d", si.shown, shownBefore+1)
+	}
+
+	// iOS (moves): redirecting inside BeforeNavigate updates SetStack once with the new screen.
+	stacksBefore = len(si.stacks)
+	ri.BeforeNavigate = func(ev NavigationEvent) bool {
+		if ev.Kind == NavigateBack {
+			ri.Replace("/notes/9")
+			return false
+		}
+		return true
+	}
+	tti.send(platform.SurfaceEvent{Kind: platform.SurfaceStackPopped, To: 2})
+	if got, _ := si.titles(); ri.Path() != "/notes/9" || len(si.stacks) != stacksBefore+1 || !slices.Equal(got, []string{"Home", "Notes", "Note 9"}) {
+		t.Fatalf("iOS redirected pop: path=%q stacks %d->%d titles=%q", ri.Path(), stacksBefore, len(si.stacks), got)
+	}
+
+	// iOS (moves): blocked pop resets titleScrollTold so the rebuilt native
+	// controller receives the scroll offset again.
+	st := &stackHost{can: true, moves: true}
+	rt := NewRouter("/a")
+	rt.SystemStack = true
+	ttt := phoneTester(st, func() {
+		rt.View(func(*Route) {
+			ScrollView().Label("content").Style(fillStyle).Children(func() {
+				Box().Style(style.Height(2000), style.NoShrink(true))
+			})
+		})
+	}, 400, 600)
+	defer ttt.Close()
+	th := &titleScrollHost{testHost: ttt.h}
+	ttt.e.host = th
+	rt.Push("/a/b")
+	ttt.Frame()
+	ttt.Scroll(Point{X: 200, Y: 300}, 0, 120)
+	ttt.Frame()
+	scrollCount := len(th.scrolls)
+	rt.BeforeNavigate = func(NavigationEvent) bool { return false }
+	ttt.send(platform.SurfaceEvent{Kind: platform.SurfaceStackPopped, To: 1})
+	ttt.Frame()
+	if len(th.scrolls) <= scrollCount || th.scrolls[len(th.scrolls)-1] != 120 {
+		t.Fatalf("iOS blocked pop did not resend title scroll: %v (count before=%d)", th.scrolls, scrollCount)
+	}
+
+	// PreventPop runs before BeforeNavigate on user back attempts, then
+	// BeforeNavigate guards the pop once PreventPop is cleared.
+	for _, moves := range []bool{false, true} {
+		sh := &stackHost{can: true, moves: moves}
+		r := NewRouter("/")
+		r.SystemStack = true
+		dirty := NewSignal(true)
+		var attempts, guardCalls int
+		allow := true
+		r.BeforeNavigate = func(NavigationEvent) bool {
+			guardCalls++
+			return allow
+		}
+		tt := phoneTester(sh, func() {
+			r.View(func(rt *Route) {
+				switch {
+				case rt.Match("/"):
+					rt.Title("Home")
+				case rt.Match("/edit"):
+					rt.Title("Edit")
+					rt.PreventPop(dirty)
+					rt.OnPopAttempt(func() { attempts++ })
+				}
+			})
+		}, 400, 600)
+		r.Push("/edit")
+		tt.Frame()
+		guardCalls = 0
+		allow = false
+		if moves {
+			tt.send(platform.SurfaceEvent{Kind: platform.SurfaceStackPopAttempt, ID: r.current().key})
+		} else {
+			tt.send(platform.SurfaceEvent{Kind: platform.SurfaceStackPopped, To: 1})
+		}
+		if attempts != 1 || guardCalls != 0 || r.Path() != "/edit" {
+			tt.Close()
+			t.Fatalf("moves=%v with PreventPop: attempts=%d guardCalls=%d path=%q", moves, attempts, guardCalls, r.Path())
+		}
+		dirty.Set(false)
+		tt.Frame()
+		tt.send(platform.SurfaceEvent{Kind: platform.SurfaceStackPopped, To: 1})
+		if guardCalls != 1 || r.Path() != "/edit" {
+			tt.Close()
+			t.Fatalf("moves=%v blocked by BeforeNavigate: guardCalls=%d path=%q", moves, guardCalls, r.Path())
+		}
+		allow = true
+		tt.send(platform.SurfaceEvent{Kind: platform.SurfaceStackPopped, To: 1})
+		tt.Close()
+		if guardCalls != 2 || r.Path() != "/" {
+			t.Fatalf("moves=%v allowed after PreventPop cleared: guardCalls=%d path=%q", moves, guardCalls, r.Path())
+		}
+	}
+}
+
+func TestRouterSystemStackReset(t *testing.T) {
+	s := &stackHost{can: true, moves: true}
+	r := NewRouter("/")
+	r.SystemStack = true
+	tt := phoneTester(s, func() {
+		r.View(func(rt *Route) {
+			switch {
+			case rt.Match("/"):
+				rt.Title("Home")
+			case rt.Match("/notes"):
+				rt.Title("Notes")
+			case rt.Match("/notes/{id}"):
+				rt.Title("Note " + rt.Param("id"))
+				rt.HideTabs(true)
+				rt.PreventPop(true)
+			}
+			Text(rt.Path())
+		})
+	}, 400, 600)
+	defer tt.Close()
+
+	r.Push("/notes")
+	tt.Frame()
+	r.Push("/notes/7")
+	tt.Frame()
+	if last := s.last(); len(last) != 3 || !last[2].HideTabs || !last[2].PreventPop {
+		t.Fatalf("before reset: %+v", last)
+	}
+
+	// Resetting to the current page makes it the sole root screen without HideTabs or PreventPop.
+	noteKey := s.last()[2].Key
+	r.Reset("/notes/7")
+	tt.Frame()
+	if last := s.last(); len(last) != 1 || last[0].Key != noteKey || last[0].Title != "Note 7" || last[0].HideTabs || last[0].PreventPop || r.CanGoBack() {
+		t.Fatalf("reset current in stack: %+v, back=%v", last, r.CanGoBack())
+	}
+
+	// Resetting to another page replaces the stack with a fresh root screen.
+	r.Push("/notes")
+	tt.Frame()
+	r.Reset("/")
+	tt.Frame()
+	if last := s.last(); len(last) != 1 || last[0].Key == noteKey || last[0].Title != "Home" || r.CanGoBack() {
+		t.Fatalf("reset to home in stack: %+v, back=%v", last, r.CanGoBack())
 	}
 }

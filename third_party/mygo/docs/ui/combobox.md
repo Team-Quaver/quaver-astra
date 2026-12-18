@@ -83,3 +83,27 @@ cb.Popup(func(panel ui.Element) {
 change its state. Other widgets that keep the focus in a field while
 the user moves among options, as a command palette, tell assistive
 technology the option highlighted with `Element.ActiveDescendant`.
+
+### Inline options
+
+Use `cb.Inline` in place of `cb.Popup` to keep the options in the layout,
+for example below a search field in a dialog. Use the same `Item`, `Filter`
+and `Empty` calls as above. The panel stays in the layout even when
+there are no matches. Give it a height and let it scroll to keep the
+dialog steady.
+
+```go
+cb.Inline(func(panel ui.Element) {
+	panel.Style(s.Height(240), s.Overflow(s.Scroll))
+	ui.For(func() []string { return match(fonts, cb.Filter()) },
+		func(f string) string { return f }, func(f string) {
+			cb.Item(f).Label(f).Style(optionStyle).Children(func() { ui.Text(f) })
+		})
+	cb.Empty(func() { ui.Text("No fonts match") })
+})
+```
+
+The first available option is highlighted initially and after typing.
+Choosing an option ends filtering. The panel stays open after a choice,
+when the input loses focus and on `Close`. Escape reaches the enclosing
+dialog even while the input has focus.

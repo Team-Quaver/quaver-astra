@@ -73,7 +73,8 @@ func UTF16ByteOffset(s string, index int) int { return platform.UTF16ByteOffset(
 // keys, OnPointer for the pointer and Draw to paint, as a code editor
 // does. A client with a method PointerCursor(x, y float32) Cursor hears
 // the pointer move over the element unpressed, at (x, y) in its box, and
-// tells the cursor to show there, 0 for the element's own;
+// tells the cursor to show there, 0 for the element's own; over an
+// element inside it that sets a cursor, that one shows.
 // Context.Modifiers tells the keys held. One with a method Command(name
 // string, run bool) bool takes the commands of the Edit menu while it has
 // the focus, as a TextClient's does. On systems with PRIMARY selection,
@@ -177,6 +178,7 @@ func (a *clientEditor) insert(s string, replace bool, from, to int) {
 	if c == nil {
 		return
 	}
+	a.e.mark(a.id, dirtyAccess)
 	if replace {
 		r := TextInputRange{Start: from, End: to}
 		c.ReplaceText(&r, s)
@@ -190,6 +192,7 @@ func (a *clientEditor) compose(s string, caret int, replace bool, from, to int) 
 	if c == nil {
 		return
 	}
+	a.e.mark(a.id, dirtyAccess)
 	n := UTF16Len(s)
 	sel := TextInputRange{Start: max(0, min(caret, n)), End: max(0, min(caret, n))}
 	if replace {
@@ -227,8 +230,48 @@ func (a *clientEditor) inputState() platform.TextInputState {
 
 // changed shows what the client changed: the text input's state follows.
 func (a *clientEditor) changed() {
+	a.e.mark(a.id, dirtyAccess)
 	a.e.wake()
 	a.e.updateTextInput()
+}
+
+// describe tells assistive technology the client's text, selection (in
+// runes, converted from the client's UTF-16 code units) and read-only
+// state while assistive technology is reading the window. An element
+// with an Element.Access callback opts out completely and describes its
+// own text (for example, ui/editor slices very large buffers to visible
+// lines).
+func (a *clientEditor) describe(an *platform.AccessNode) {
+	if a.c == nil || a.e.n(a.id).gen != a.gen {
+		return
+	}
+	if x := a.e.ext[a.id]; x != nil && x.access != nil {
+		return
+	}
+	const maxInt = int(^uint(0) >> 1)
+	var (
+		text     string
+		got      TextInputRange
+		sel      TextInputSelection
+		readOnly bool
+	)
+	a.e.handle(func() {
+		text, got = a.c.TextForRange(TextInputRange{Start: 0, End: maxInt})
+		sel = a.c.Selection()
+		if o, ok := a.c.(TextInputOptions); ok {
+			readOnly = o.ReadOnly()
+		}
+	})
+	an.Value = text
+	got = platform.NormalizeTextRange(got)
+	r := platform.NormalizeTextRange(sel.Range)
+	startOff := UTF16ByteOffset(text, r.Start-got.Start)
+	endOff := UTF16ByteOffset(text, r.End-got.Start)
+	an.SelStart = utf8.RuneCountInString(text[:startOff])
+	an.SelEnd = an.SelStart + utf8.RuneCountInString(text[startOff:endOff])
+	if readOnly {
+		an.States |= platform.AccessReadOnly
+	}
 }
 
 // The platform's client methods, in window DIPs.

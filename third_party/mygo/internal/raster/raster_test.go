@@ -124,7 +124,7 @@ func TestOpaqueMaskCoverage(t *testing.T) {
 // tall rounded boxes on the CPU.
 func BenchmarkRenderFullFrame(b *testing.B) {
 	s := &scene.Scene{Width: 1600, Height: 1000, Clear: scene.Color{R: 250, G: 250, B: 250, A: 255}}
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		s.Ops = append(s.Ops, scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: float32(40 + i*60), Y: 40, W: 50, H: 900}, Radii: [4]float32{8, 8, 8, 8}, Color: scene.Color{R: 37, G: 99, B: 235, A: 255}, Border: scene.Uniform(1), BorderColor: scene.Color{R: 0, G: 0, B: 0, A: 40}})
 	}
 	dst := NewImage(s.Width, s.Height)
@@ -367,8 +367,8 @@ func TestGlyphsTextCoverageParity(t *testing.T) {
 func BenchmarkGlyphsTextCoverage(b *testing.B) {
 	const w, h = 1280, 720
 	atlas := &scene.Atlas{W: w, H: h, Pix: make([]byte, w*h)}
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
+	for y := range h {
+		for x := range w {
 			if (x+y)%17 == 0 {
 				atlas.Pix[y*w+x] = byte((x*7 + y*13) % 256)
 			}

@@ -175,9 +175,15 @@ const maxGroupPanes = 8
 // not as the package initializes: compiling starts making its Metal
 // library, so a process that links the plugin and never draws a group
 // (one without windows) would make a Metal device for nothing.
-var groupShader = sync.OnceValue(func() *shader.Shader {
-	return shader.MustCompile(groupSource)
-})
+var (
+	groupShaderOnce sync.Once
+	groupShaderVal  *shader.Shader
+)
+
+func groupShader() *shader.Shader {
+	groupShaderOnce.Do(func() { groupShaderVal = shader.MustCompile(groupSource) })
+	return groupShaderVal
+}
 
 const groupSource = `package main
 

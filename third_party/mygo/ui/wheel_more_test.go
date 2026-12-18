@@ -439,3 +439,71 @@ func TestScrollbarPressStopsWheelGlide(t *testing.T) {
 		tt.Release(thumb)
 	})
 }
+
+// Turned back at the end before the first notch's frame, the wheel's
+// notches the other way take the glide back there: they are not left to
+// an ancestor because the content has not moved yet (#3619).
+func TestWheelReversedAtEnd(t *testing.T) {
+	s := NewScrollState()
+	tt := wheelView(s)
+	tt.SetReduceMotion(false)
+	p := Point{100, 100}
+	tt.Scroll(p, 0, 800)
+	if s.Y() != 800 {
+		t.Fatalf("scrolled to %v, want 800", s.Y())
+	}
+	wheelNotch(tt, p, -99)
+	if !wheelNotch(tt, p, 99) {
+		t.Error("the notch back down was not taken")
+	}
+	for range 5 {
+		wheelNotch(tt, p, 99)
+	}
+	tt.Advance(time.Second)
+	if s.Y() != s.MaxY() {
+		t.Errorf("rests at %v, want %v", s.Y(), s.MaxY())
+	}
+
+	// Same after a slow frame where wheelDuration elapsed before the first
+	// glide frame ran: reversing still cancels the glide instead of jumping
+	// to its target.
+	wheelNotch(tt, p, -99)
+	tt.h.clock = tt.h.clock.Add(wheelDuration + time.Millisecond)
+	if !wheelNotch(tt, p, 30) {
+		t.Error("delayed reversal notch was not taken")
+	}
+	tt.Frame()
+	if s.Y() != s.MaxY() {
+		t.Errorf("first frame after delayed reversal at %v, want %v", s.Y(), s.MaxY())
+	}
+	tt.Advance(time.Second)
+	if s.Y() != s.MaxY() {
+		t.Errorf("after delayed reversal rests at %v, want %v", s.Y(), s.MaxY())
+	}
+
+	// Nested scroll views: the first opposing notch cancels the inner
+	// glide, and the next notch past the end still passes on to the outer.
+	outer, inner := NewScrollState(), NewScrollState()
+	nt := NewTester(func() {
+		ScrollView().TrackScroll(outer).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ScrollView().TrackScroll(inner).Style(style.Height(100), style.NoShrink(true)).Children(func() {
+				Box().Style(style.Height(150), style.NoShrink(true))
+			})
+			Box().Style(style.Height(1000), style.NoShrink(true))
+		})
+	}, 200, 200)
+	nt.SetReduceMotion(false)
+	np := Point{100, 50}
+	nt.MoveTo(np)
+	nt.Scroll(np, 0, 50)
+	if inner.Y() != 50 || outer.Y() != 0 {
+		t.Fatalf("nested start: inner=%v outer=%v", inner.Y(), outer.Y())
+	}
+	wheelNotch(nt, np, -40)
+	wheelNotch(nt, np, 40)
+	wheelNotch(nt, np, 40)
+	nt.Advance(time.Second)
+	if inner.Y() != 50 || outer.Y() != 40 {
+		t.Errorf("nested reversal: inner=%v outer=%v, want 50 and 40", inner.Y(), outer.Y())
+	}
+}

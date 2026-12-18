@@ -164,6 +164,7 @@ func Drawer(open *ui.Signal[bool], o DrawerOptions, content func()) {
 	}
 	in := ui.NewSignal(false)
 	shown := ui.NewSignal(false)
+	d := newDrag(c, style.Horizontal)
 	stop := func() {} // cancels the timer set, as the drawer goes
 	ui.OnCleanup(func() { stop() })
 	ui.Watch(open.Get, func(o, _ bool) {
@@ -173,6 +174,7 @@ func Drawer(open *ui.Signal[bool], o DrawerOptions, content func()) {
 			stop = c.After(0, func() { in.Set(open.Peek()) })
 		} else if shown.Peek() {
 			in.Set(false)
+			d.stop()
 			stop()
 			stop = c.After(closing, func() {
 				if !open.Peek() {
@@ -181,7 +183,6 @@ func Drawer(open *ui.Signal[bool], o DrawerOptions, content func()) {
 			})
 		}
 	})
-	d := newDrag(c, style.Horizontal)
 	ui.Show(shown, func() {
 		ui.Overlay(func() {
 			back := ui.Box().Style(style.Dynamic(func() style.Attr {

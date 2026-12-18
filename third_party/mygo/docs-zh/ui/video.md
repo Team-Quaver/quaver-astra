@@ -196,6 +196,18 @@ iOS 自己播放或暂停视频时，`Playing` 和 `IsPlaying` 会随之变化�
 
 在其他系统上，这些方法什么也不做。页面有自己的画中画，即 `Page.TogglePictureInPicture`。Android 把整个 activity 放进画中画，而不是单个播放器。
 
+## 系统的播放器
+
+`NativePlayer` 返回播放视频的系统媒体框架对象，用于 MyGo 没有封装的功能。例如，应用可以把它交给 AVKit 的 AirPlay 选择器（`AVRoutePickerView.player`），将视频发送到电视。
+
+| 系统 | `NativePlayer` 返回 | 要保留它，调用 |
+| --- | --- | --- |
+| macOS 和 iOS | `AVPlayer` | `retain` |
+| Windows | `IMFMediaEngine` | `AddRef` |
+| Linux | GStreamer 的 `playbin`（`GstElement`） | `gst_object_ref` |
+
+在浏览器中、对于解码器的视频，以及播放器关闭之后，它返回 0。该对象是借用的：`Close` 会释放它。可以用它切换输出和观察视频，但播放、暂停和跳转请使用 `VideoPlayer`，它保存着自己的状态。请在主线程上调用。
+
 ## 辅助功能
 
 和图像一样，视频被当作装饰，辅助技术会忽略它们，除非用 `Label` 为它们命名。

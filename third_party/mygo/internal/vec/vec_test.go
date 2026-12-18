@@ -2,6 +2,8 @@ package vec
 
 import (
 	"bytes"
+	"fmt"
+	"math"
 	"math/rand/v2"
 	"testing"
 )
@@ -170,7 +172,7 @@ func TestRasterizerCurves(t *testing.T) {
 		z.ClosePath()
 	})
 	for y := 2; y < 4; y++ {
-		for x := 0; x < 4; x++ {
+		for x := range 4 {
 			if bulge[y*4+x] != 255 {
 				t.Errorf("pixel (%d,%d) below the bow = %d, want 255", x, y, bulge[y*4+x])
 			}
@@ -198,7 +200,7 @@ func TestRasterizerCurves(t *testing.T) {
 		z.ClosePath()
 	})
 	for y := 2; y < 4; y++ {
-		for x := 0; x < 4; x++ {
+		for x := range 4 {
 			if cubic[y*4+x] != 255 {
 				t.Errorf("pixel (%d,%d) below the cubic bow = %d, want 255", x, y, cubic[y*4+x])
 			}
@@ -235,6 +237,23 @@ func TestRasterizerWideEdge(t *testing.T) {
 	}
 	if coverage(got[10:]) != 0 {
 		t.Errorf("the row below the shape is covered: %v", got[10:])
+	}
+}
+
+// An edge millions of pixels wide covers half of the row it crosses: what
+// is left of the mask counts at once, as adding up its cells, each too
+// little for float32, would not come to half.
+func TestRasterizerEdgeFarWider(t *testing.T) {
+	const far = 11.25e6
+	got := maskOf(4, 1, func(z *Rasterizer) {
+		z.MoveTo(-far, 0)
+		z.LineTo(far, 1)
+		z.LineTo(-far, 1)
+	})
+	for x, v := range got {
+		if v < 127 || v > 128 {
+			t.Errorf("pixel %d covers %d of 255, want half", x, v)
+		}
 	}
 }
 
@@ -399,8 +418,8 @@ func TestRasterizerStride(t *testing.T) {
 	z.ClosePath()
 	dst := bytes.Repeat([]byte{0xAB}, 6*2)
 	z.Mask(dst, 6)
-	for y := 0; y < 2; y++ {
-		for x := 0; x < 4; x++ {
+	for y := range 2 {
+		for x := range 4 {
 			want := byte(0)
 			if x < 2 {
 				want = 255
@@ -479,4 +498,158 @@ func TestRasterizerSumsOnlyWhatEdgesReach(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestLineToInteriorMatchesGeneral verifies that the interior scanline fast
+// path in LineTo accumulates what the general floor/ceil path does across
+// steep, shallow, horizontal, vertical, and subpixel edges, and random
+// polygons, and that Mask reads it as a plain running sum would. The two
+// paths agree to a few ulps, not bit for bit: Go may fuse their multiplies
+// and adds differently (FMA on arm64 and amd64 v3).
+func TestLineToInteriorMatchesGeneral(t *testing.T) {
+	const w, h = 64, 48
+	refLineTo := func(acc []float32, ax, ay, bx, by float32) {
+		dir := float32(1)
+		if ay > by {
+			dir = -1
+			ax, ay, bx, by = bx, by, ax, ay
+		}
+		if by-ay <= 0 || by <= 0 || ay >= float32(h) {
+			return
+		}
+		dxdy := (bx - ax) / (by - ay)
+		x := ax
+		y0 := int(math.Floor(float64(ay)))
+		y1 := int(math.Ceil(float64(by)))
+		if y0 < 0 {
+			x += dxdy * (0 - ay)
+			ay = 0
+			y0 = 0
+		}
+		y1 = min(y1, h)
+		for y := y0; y < y1; y++ {
+			fy := float32(y)
+			dy := min(fy+1, by) - max(fy, ay)
+			xNext := x + dy*dxdy
+			d := dy * dir
+			row := acc[y*w : (y+1)*w]
+			x0, x1 := x, xNext
+			if x0 > x1 {
+				x0, x1 = x1, x0
+			}
+			x0i := int(math.Floor(float64(x0)))
+			x0f := float32(x0i)
+			x1i := int(math.Ceil(float64(x1)))
+			x1c := float32(x1i)
+			if x1i <= x0i+1 {
+				xmf := 0.5*(x+xNext) - x0f
+				add(row, x0i, d-d*xmf)
+				add(row, x0i+1, d*xmf)
+			} else {
+				s := 1 / (x1 - x0)
+				x0fr := x0 - x0f
+				omx := 1 - x0fr
+				a0 := 0.5 * s * omx * omx
+				x1fr := x1 - x1c + 1
+				am := 0.5 * s * x1fr * x1fr
+				add(row, x0i, d*a0)
+				if x1i == x0i+2 {
+					add(row, x0i+1, d*(1-a0-am))
+				} else {
+					a1 := s * (1.5 - x0fr)
+					add(row, x0i+1, d*(a1-a0))
+					for xi := x0i + 2; xi < x1i-1; xi++ {
+						add(row, xi, d*s)
+					}
+					a2 := a1 + s*float32(x1i-x0i-3)
+					add(row, x1i-1, d*(1-a2-am))
+				}
+				add(row, x1i, d*am)
+			}
+			x = xNext
+		}
+	}
+
+	var z Rasterizer
+	ref := make([]float32, w*h)
+	mask, want := make([]byte, w*h), make([]byte, w*h)
+	draw := func(name string, pts [][2]float32) {
+		t.Helper()
+		z.Reset(w, h)
+		clear(ref)
+		z.MoveTo(pts[0][0], pts[0][1])
+		for i := 1; i < len(pts); i++ {
+			z.LineTo(pts[i][0], pts[i][1])
+			refLineTo(ref, pts[i-1][0], pts[i-1][1], pts[i][0], pts[i][1])
+		}
+		refLineTo(ref, pts[len(pts)-1][0], pts[len(pts)-1][1], pts[0][0], pts[0][1])
+		z.ClosePath()
+		for i := range ref {
+			if d := z.acc[i] - ref[i]; d > 1e-5 || d < -1e-5 {
+				t.Fatalf("%s: acc[%d] (x=%d,y=%d) = %v, want %v", name, i, i%w, i/w, z.acc[i], ref[i])
+			}
+		}
+		// Mask, which sums only the spans edges reached, as a running
+		// sum of every cell would.
+		for y := range h {
+			var a float32
+			for x := range w {
+				a += z.acc[y*w+x]
+				want[y*w+x] = nonZero(a)
+			}
+		}
+		z.Mask(mask, w)
+		for i := range mask {
+			if mask[i] != want[i] {
+				t.Fatalf("%s: mask[%d] (x=%d,y=%d) = %d, want %d", name, i, i%w, i/w, mask[i], want[i])
+			}
+		}
+	}
+
+	// Mix interior edges ([1, w-2)), border-adjacent edges, and out-of-bounds edges.
+	draw("fixed", [][2]float32{
+		{2.25, 1.1}, {58.75, 42.9}, {3.5, 41.2}, {61.9, 3.3},
+		{1.0, 10.0}, {61.999, 10.5}, {30.0, 2.0}, {30.0, 46.0},
+		{-4.5, -2.0}, {68.5, 50.0}, {12.3, 24.7}, {12.31, 24.72},
+		{55.1, 15.0}, {4.9, 15.0}, {1.01, 0.25}, {61.95, 47.75},
+	})
+	r := rand.New(rand.NewPCG(7, 11))
+	for n := range 500 {
+		pts := make([][2]float32, 3+r.IntN(6))
+		for i := range pts {
+			// Mostly inside, some across the edges and beyond.
+			pts[i] = [2]float32{r.Float32()*(w+16) - 8, r.Float32()*(h+16) - 8}
+			if r.IntN(4) == 0 {
+				pts[i][0] = 1 + r.Float32()*(w-3)
+			}
+		}
+		draw(fmt.Sprintf("random %d", n), pts)
+	}
+
+	// Edges to the mask's sides from millions of pixels away, whose x
+	// float32 rounds by pixels: they may stray out of the mask, though it
+	// holds where they enter it and where they end.
+	for n := range 4000 {
+		x, y := float32(1), h*(0.5+r.Float32()/2)
+		if n%2 == 0 {
+			x = w - 2.25
+		}
+		k := (0.5 + r.Float32()/2) * (1 << 24) / w
+		from := [2]float32{x + (1+r.Float32()*(w-4)-x)*k, y - y*k}
+		draw(fmt.Sprintf("far %d", n), [][2]float32{from, {x, y}, {x, from[1]}})
+	}
+
+	// NaN coordinates must be ignored without panicking.
+	nan := float32(math.NaN())
+	z.Reset(w, h)
+	z.MoveTo(nan, nan)
+	z.LineTo(10, 10)
+	z.MoveTo(10, 10)
+	z.LineTo(nan, 20)
+	z.MoveTo(10, nan)
+	z.LineTo(20, 30)
+	z.MoveTo(10, 10)
+	z.LineTo(20, nan)
+	dst := make([]byte, w*h)
+	z.Mask(dst, w)
 }

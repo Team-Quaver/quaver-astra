@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64) && !android
+//go:build linux && !android && (amd64 || arm64 || loong64) && !android
 
 package text
 
@@ -107,7 +107,9 @@ type (
 		attr                    uint32
 	}
 	cairoMatrix struct{ xx, yx, xy, yy, x0, y0 float64 }
-	cairoGlyph  struct {
+	// fcMatrix is fontconfig's FcMatrix.
+	fcMatrix   struct{ xx, xy, yx, yy float64 }
+	cairoGlyph struct {
 		index uint64
 		x, y  float64
 	}
@@ -227,6 +229,7 @@ var pangoLib struct {
 	fcPatternDel              func(pattern uintptr, object string) int32
 	fcFontSetAdd              func(set *fcFontSet, pattern uintptr) int32
 	fcPatternGetLangSet       func(pattern uintptr, object string, n int32, out *uintptr) int32
+	fcPatternGetMatrix        func(pattern uintptr, object string, n int32, out **fcMatrix) int32
 	fcLangSetHasLang          func(langs uintptr, lang string) int32
 	fcConfigSubstitute        func(config, pattern uintptr, kind int32) int32
 	fcDefaultSubstitute       func(pattern uintptr)
@@ -396,6 +399,7 @@ func loadPango() error {
 		bind(fc, &l.fcPatternDel, "FcPatternDel")
 		bind(fc, &l.fcFontSetAdd, "FcFontSetAdd")
 		bind(fc, &l.fcPatternGetLangSet, "FcPatternGetLangSet")
+		bind(fc, &l.fcPatternGetMatrix, "FcPatternGetMatrix")
 		bind(fc, &l.fcLangSetHasLang, "FcLangSetHasLang")
 		bind(fc, &l.fcConfigSubstitute, "FcConfigSubstitute")
 		bind(fc, &l.fcDefaultSubstitute, "FcDefaultSubstitute")
@@ -756,6 +760,19 @@ func (e *pangoEngine) fontOf(font uintptr) *Font {
 	if d := l.fontDescribeAbsolute(font); d != 0 {
 		f.Size = float32(l.descGetSize(d)) / pangoScale
 		l.descFree(d)
+		// A bitmap font's pixel size is its strike's, which fontconfig
+		// scales to the size asked for with the pattern's matrix (its
+		// 10-scale-bitmap-fonts.conf): Noto Color Emoji's 109 pixels at
+		// 16/109 for 16. The glyphs are drawn at the product, and so are
+		// the Font's of the other engines (#3729).
+		if l.fcPatternGetMatrix != nil {
+			var pattern uintptr
+			l.gObjectGetPointer(font, "pattern", &pattern, 0)
+			var m *fcMatrix
+			if pattern != 0 && l.fcPatternGetMatrix(pattern, "matrix", 0, &m) == fcResultMatch && m != nil && m.yy > 0 {
+				f.Size *= float32(m.yy)
+			}
+		}
 	}
 	if m := l.fontGetMetrics(font, 0); m != 0 {
 		f.Ascent = float32(l.metricsGetAscent(m)) / pangoScale

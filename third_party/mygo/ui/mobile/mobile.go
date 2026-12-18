@@ -170,6 +170,13 @@ func (d *drag) pointer(ev ui.PointerEvent) {
 	}
 }
 
+// stop lets go of what the finger holds, where it rests: as the app closes
+// it, whose element goes before the finger lifts and hears no release.
+func (d *drag) stop() {
+	d.dragging.Set(false)
+	d.at.Set(0)
+}
+
 func (d *drag) sample(t time.Time, v float32) {
 	copy(d.samples[1:], d.samples[:len(d.samples)-1])
 	d.samples[0] = sample{t, v}

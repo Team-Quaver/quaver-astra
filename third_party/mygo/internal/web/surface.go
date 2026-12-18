@@ -195,14 +195,20 @@ func (s *surface) listen() {
 		if !primary(e) {
 			return
 		}
+		if samples := coalescedPointerEvents(e); samples.Truthy() {
+			for i := range samples.Length() {
+				s.sendPointerSample(platform.PointerMove, samples.Index(i))
+			}
+		} else {
+			s.sendPointerSample(platform.PointerMove, e)
+		}
 		x, y := s.point(e)
-		pointer, pressure := device(e)
-		s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: x, Y: y, Mods: s.mods(e), Pointer: pointer, Pressure: pressure})
 		// A button pressed or released while another is held comes as a
 		// move, which pointerdown and pointerup leave out; the desktop's
 		// windows hear each button.
 		if kind, b, ok := chord(e.Get("button").Int(), e.Get("buttons").Int()); ok {
-			ev := platform.SurfaceEvent{Kind: kind, X: x, Y: y, Button: b, Mods: s.mods(e), Pointer: pointer, Pressure: pressure}
+			ev := pointerSample(kind, e)
+			ev.X, ev.Y, ev.Button, ev.Mods = x, y, b, s.mods(e)
 			if kind == platform.PointerDown {
 				s.downX, s.downY = x, y
 				ev.Clicks = s.clicks.Press(b, x, y, uint32(e.Get("timeStamp").Float()), platform.DefaultDoubleClick)
@@ -233,8 +239,9 @@ func (s *surface) listen() {
 		b := buttonOf(button)
 		s.downX, s.downY = x, y
 		clicks := s.clicks.Press(b, x, y, uint32(e.Get("timeStamp").Float()), platform.DefaultDoubleClick) // browsers tell no double-click settings
-		pointer, pressure := device(e)
-		s.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: x, Y: y, Button: b, Clicks: clicks, Mods: s.mods(e), Pointer: pointer, Pressure: pressure})
+		ev := pointerSample(platform.PointerDown, e)
+		ev.X, ev.Y, ev.Button, ev.Clicks, ev.Mods = x, y, b, clicks, s.mods(e)
+		s.send(ev)
 	})
 	s.on(c, "pointerup", true, func(e js.Value) {
 		s.touch(e, platform.TouchUp)
@@ -246,8 +253,9 @@ func (s *surface) listen() {
 			return
 		}
 		x, y := s.point(e)
-		pointer, _ := device(e)
-		s.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: x, Y: y, Button: buttonOf(button), Mods: s.mods(e), Pointer: pointer})
+		ev := pointerSample(platform.PointerUp, e)
+		ev.X, ev.Y, ev.Button, ev.Mods = x, y, buttonOf(button), s.mods(e)
+		s.send(ev)
 	})
 	// The browser took the pointer, as a touch it scrolls or zooms the
 	// page with, or one the system took: its buttons go up with no
@@ -526,6 +534,48 @@ func primary(e js.Value) bool {
 	return p.Type() != js.TypeBoolean || p.Bool()
 }
 
+// coalescedPointerEvents returns the moves the browser merged into a
+// pointermove since the last frame, oldest first, its own the last, or
+// undefined where the browser tells none.
+func coalescedPointerEvents(e js.Value) js.Value {
+	if e.Get("getCoalescedEvents").Type() != js.TypeFunction {
+		return js.Undefined()
+	}
+	samples := e.Call("getCoalescedEvents")
+	if samples.Type() != js.TypeObject || samples.Length() == 0 {
+		return js.Undefined()
+	}
+	return samples
+}
+
+// sendPointerSample sends the pointer event e as one of kind.
+func (s *surface) sendPointerSample(kind platform.SurfaceEventKind, e js.Value) {
+	x, y := s.point(e)
+	ev := pointerSample(kind, e)
+	ev.X, ev.Y, ev.Mods = x, y, s.mods(e)
+	s.send(ev)
+}
+
+// pointerSample returns an event of kind with the device, pressure, time
+// and pen angles of the pointer event e.
+func pointerSample(kind platform.SurfaceEventKind, e js.Value) platform.SurfaceEvent {
+	pointer, pressure := device(e)
+	time, tiltX, tiltY, twist := 0.0, 0, 0, 0
+	if v := e.Get("timeStamp"); v.Type() == js.TypeNumber {
+		time = v.Float()
+	}
+	if v := e.Get("tiltX"); v.Type() == js.TypeNumber {
+		tiltX = v.Int()
+	}
+	if v := e.Get("tiltY"); v.Type() == js.TypeNumber {
+		tiltY = v.Int()
+	}
+	if v := e.Get("twist"); v.Type() == js.TypeNumber {
+		twist = v.Int()
+	}
+	return platform.SurfaceEvent{Kind: kind, Pointer: pointer, Pressure: pressure, Time: time, TiltX: tiltX, TiltY: tiltY, Twist: twist}
+}
+
 // touch sends a finger's pointer event as a touch of kind, by its
 // pointerId, with the size of its contact, for the views that follow each
 // finger (platform.TouchDown): the primary finger is the pointer as well.
@@ -536,7 +586,12 @@ func (s *surface) touch(e js.Value, kind platform.SurfaceEventKind) {
 	x, y := s.point(e)
 	_, pressure := device(e)
 	w, h := contact(e)
-	s.send(platform.SurfaceEvent{Kind: kind, ID: uint64(e.Get("pointerId").Int()), X: x, Y: y, Mods: s.mods(e), Pressure: pressure, Width: w, Height: h})
+	time := 0.0
+	if v := e.Get("timeStamp"); v.Type() == js.TypeNumber {
+		time = v.Float()
+	}
+	s.send(platform.SurfaceEvent{Kind: kind, ID: uint64(e.Get("pointerId").Int()), X: x, Y: y, Mods: s.mods(e), Pressure: pressure,
+		Width: w, Height: h, Time: time})
 }
 
 // cancelEvent returns the event of a pointer the browser took (pointercancel)

@@ -521,13 +521,13 @@ func (s *edgeScroll) drag(e *engine, from nodeID, at Point, on func() bool, foll
 		if !sx && !sy {
 			continue
 		}
-		b := e.absRect(id)
+		b, p := e.absRect(id), e.unpose(id, at)
 		var dx, dy float32
 		if sx {
-			dx = dragScrollSpeed(s.at.X-b.X, b.W)
+			dx = dragScrollSpeed(p.X-b.X, b.W)
 		}
 		if sy {
-			dy = dragScrollSpeed(s.at.Y-b.Y, b.H)
+			dy = dragScrollSpeed(p.Y-b.Y, b.H)
 		}
 		x := e.x(id)
 		ox, oy := x.scrollX, x.scrollY

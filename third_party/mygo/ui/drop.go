@@ -61,7 +61,9 @@ func (el Element) OnDataDrop(options transfer.DropOptions, fn func(transfer.Drop
 
 // OnDataDragOver runs fn with the formats and operations offered while
 // data the element takes (OnDataDrop) is dragged over it, and with over
-// false as it leaves, or is dropped. Hovering reads none of the data.
+// false as it leaves, or is dropped. Hovering reads none of the data: the
+// paths of files dragged from other apps are in the offer's Files where
+// the system gives them before the drop.
 func (el Element) OnDataDragOver(fn func(offer transfer.Offer, over bool)) Element {
 	if t := el.dropTarget(); t != nil {
 		t.dataOver = fn
@@ -115,6 +117,21 @@ func (el Element) OnDragMove[T any](fn func(v T, at Point)) Element {
 	return el
 }
 
+// OnDropOperation chooses the drag operation the element accepts for a
+// value of type T dragged over it, or transfer.None to refuse the drop.
+// Without it, OnDrop takes values of type T with copy semantics. Returning
+// transfer.None refuses the drop without falling through to ancestor
+// targets, OnDataDrop, or OnFileDrop.
+func (el Element) OnDropOperation[T any](fn func(v T, offer transfer.Offer) transfer.Operation) Element {
+	if t := el.dropTarget(); t != nil {
+		t.values = append(t.values, valueTaker{
+			takes:     func(v any) bool { _, ok := v.(T); return ok },
+			operation: func(v any, offer transfer.Offer) transfer.Operation { return fn(v.(T), offer) },
+		})
+	}
+	return el
+}
+
 // drops are a window's drop targets.
 type drops struct {
 	e       *engine
@@ -156,10 +173,11 @@ type dropRecord struct {
 
 // valueTaker takes values of a type: a drop, its hover, or both.
 type valueTaker struct {
-	takes func(any) bool
-	drop  func(any, Point)
-	over  func(any, bool)
-	move  func(any, Point)
+	takes     func(any) bool
+	drop      func(any, Point)
+	over      func(any, bool)
+	move      func(any, Point)
+	operation func(any, transfer.Offer) transfer.Operation
 }
 
 // moved tells the takers of r that v is dragged at p, as it entered their
@@ -238,7 +256,14 @@ func (e *engine) drops() *drops {
 		d.edge(evPoint(ev), false)
 		return d.dataDrag(ev)
 	})
-	e.on(platform.DataDragLeave, func(platform.SurfaceEvent) bool { d.stopEdge(); d.clearData(); return false })
+	e.on(platform.DataDragLeave, func(platform.SurfaceEvent) bool {
+		d.stopEdge()
+		d.clearData()
+		if e.unfocused {
+			e.setMods(0)
+		}
+		return false
+	})
 	e.on(platform.DataDrop, func(ev platform.SurfaceEvent) bool { d.stopEdge(); return d.dataDrop(ev) })
 	e.afterFrame(d.frame)
 	return d
@@ -272,6 +297,7 @@ func (d *drops) edgeStep() {
 	} else if in := d.incoming; in != nil {
 		dd := *in
 		dd.Offer.Formats = slices.Clone(in.Offer.Formats)
+		dd.Offer.Files = slices.Clone(in.Offer.Files)
 		id, _ := d.dataTarget(d.inAt, &dd)
 		d.setDataOver(id, &dd)
 	}
@@ -305,7 +331,7 @@ func (d *drops) record(id nodeID) *dropRecord {
 		delete(d.targets, id)
 		return nil
 	}
-	if n.flags&flagDisabled != 0 {
+	if d.e.disabledIn(id, 0) {
 		return nil
 	}
 	return r
@@ -319,6 +345,9 @@ func (d *drops) at(p Point, ok func(*dropRecord) bool) (nodeID, *dropRecord) {
 		return 0, nil
 	}
 	for id := e.deepHit(p); id != 0; id = e.n(id).parent {
+		if e.n(id).flags&flagDisabled != 0 {
+			return 0, nil
+		}
 		if r := d.record(id); r != nil && ok(r) {
 			return id, r
 		}
@@ -366,15 +395,101 @@ func (d *drops) fileDrop(ev platform.SurfaceEvent) bool {
 	return true
 }
 
+// valueOperation returns the operation r accepts for v with offer, and
+// whether an OnDropOperation handler explicitly refused it.
+func (d *drops) valueOperation(r *dropRecord, v any, offer transfer.Offer) (transfer.Operation, bool) {
+	var fn func(any, transfer.Offer) transfer.Operation
+	for _, t := range r.values {
+		if t.operation != nil && t.takes(v) {
+			fn = t.operation
+		}
+	}
+	if fn == nil {
+		return transfer.Negotiate(offer.Operations, transfer.Copy, offer.Suggested), false
+	}
+	cloned := offer
+	cloned.Formats = slices.Clone(offer.Formats)
+	cloned.Files = slices.Clone(offer.Files)
+	var chosen transfer.Operation
+	d.e.handle(func() { chosen = fn(v, cloned) })
+	chosen &= transfer.Copy | transfer.Move
+	if chosen == transfer.None {
+		return transfer.None, true
+	}
+	op := transfer.Negotiate(offer.Operations, chosen, offer.Suggested)
+	return op, op == transfer.None
+}
+
+// valueTarget returns the innermost element at p taking v with offer, or
+// refused=true when an element taking v's type explicitly refused it.
+func (d *drops) valueTarget(p Point, v any, offer transfer.Offer) (nodeID, *dropRecord, bool) {
+	e := d.e
+	if p.X < 0 || p.Y < 0 {
+		return 0, nil, false
+	}
+	for id := e.deepHit(p); id != 0; id = e.n(id).parent {
+		if e.n(id).flags&flagDisabled != 0 {
+			return 0, nil, false
+		}
+		r := d.record(id)
+		if r == nil || !r.takesValue(v) {
+			continue
+		}
+		op, refused := d.valueOperation(r, v, offer)
+		if op != transfer.None {
+			return id, r, false
+		}
+		if refused {
+			return 0, nil, true
+		}
+	}
+	return 0, nil, false
+}
+
+func suggestedOperation(mods Modifiers) transfer.Operation {
+	if macOS {
+		if mods&Alt != 0 {
+			return transfer.Copy
+		}
+		if mods&Super != 0 {
+			return transfer.Move
+		}
+		return transfer.None
+	}
+	if mods&Ctrl != 0 {
+		return transfer.Copy
+	}
+	if mods&Shift != 0 {
+		return transfer.Move
+	}
+	return transfer.None
+}
+
 // dataTarget returns the innermost element at p taking the data of dd,
 // setting the operation and formats it takes them in.
 func (d *drops) dataTarget(p Point, dd *platform.DataDragEvent) (nodeID, *dropRecord) {
-	dd.Operation, dd.Formats = transfer.None, nil
-	return d.at(p, func(r *dropRecord) bool {
+	dd.Operation, dd.Formats, dd.Refused = transfer.None, nil, false
+	if p.X < 0 || p.Y < 0 {
+		return 0, nil
+	}
+	e := d.e
+	for id := e.deepHit(p); id != 0; id = e.n(id).parent {
+		if e.n(id).flags&flagDisabled != 0 {
+			return 0, nil
+		}
+		r := d.record(id)
+		if r == nil {
+			continue
+		}
 		if dd.Local != nil && r.takesValue(dd.Local) {
-			dd.Operation = transfer.Negotiate(dd.Offer.Operations, transfer.Copy, dd.Offer.Suggested)
-			if dd.Operation != transfer.None {
-				return true
+			op, refused := d.valueOperation(r, dd.Local, dd.Offer)
+			if op != transfer.None {
+				dd.Operation = op
+				return id, r
+			}
+			if refused {
+				dd.Refused = true
+				return 0, nil
 			}
 		}
 		if o := r.data; o != nil && r.dataDrop != nil {
@@ -385,13 +500,13 @@ func (d *drops) dataTarget(p Point, dd *platform.DataDragEvent) (nodeID, *dropRe
 			}
 			dd.Operation = transfer.Negotiate(dd.Offer.Operations, o.Operations, dd.Offer.Suggested)
 			if len(dd.Formats) > 0 && dd.Operation != transfer.None {
-				return true
+				return id, r
 			}
 			dd.Formats = nil
 		}
 		dd.Operation = transfer.None
-		return false
-	})
+	}
+	return 0, nil
 }
 
 // dataDrag follows data dragged over the event's point, and reports
@@ -401,13 +516,15 @@ func (d *drops) dataDrag(ev platform.SurfaceEvent) bool {
 	if dd == nil {
 		return false
 	}
+	d.e.setMods(Modifiers(ev.Mods))
 	p := evPoint(ev)
 	id, r := d.dataTarget(p, dd)
 	entered := id != d.dataOver
 	in := *dd
 	in.Offer.Formats = slices.Clone(dd.Offer.Formats)
+	in.Offer.Files = slices.Clone(dd.Offer.Files)
 	d.setDataOver(id, &in)
-	if dd.Local != nil && r != nil && r.takesValue(dd.Local) {
+	if len(dd.Formats) == 0 && dd.Local != nil && r != nil && r.takesValue(dd.Local) {
 		d.moved(r, dd.Local, p, entered)
 	}
 	return id != 0
@@ -425,7 +542,7 @@ func (d *drops) setDataOver(id nodeID, in *platform.DataDragEvent) {
 		if r == nil || dd == nil {
 			return
 		}
-		if dd.Local != nil && r.takesValue(dd.Local) {
+		if len(dd.Formats) == 0 && dd.Local != nil && r.takesValue(dd.Local) {
 			for _, t := range r.values {
 				if t.over != nil && t.takes(dd.Local) {
 					d.e.handle(func() { t.over(dd.Local, over) })
@@ -436,6 +553,7 @@ func (d *drops) setDataOver(id nodeID, in *platform.DataDragEvent) {
 		if r.dataOver != nil {
 			offer := dd.Offer
 			offer.Formats = slices.Clone(offer.Formats)
+			offer.Files = slices.Clone(offer.Files)
 			d.e.handle(func() { r.dataOver(offer, over) })
 		}
 	}
@@ -456,12 +574,18 @@ func (d *drops) dataDrop(ev platform.SurfaceEvent) bool {
 	if dd == nil {
 		return false
 	}
+	d.e.setMods(Modifiers(ev.Mods))
+	defer func() {
+		if d.e.unfocused {
+			d.e.setMods(0)
+		}
+	}()
 	p := evPoint(ev)
 	_, r := d.dataTarget(p, dd)
 	if r == nil {
 		return false
 	}
-	if dd.Local != nil && r.takesValue(dd.Local) {
+	if len(dd.Formats) == 0 && dd.Local != nil && r.takesValue(dd.Local) {
 		v := dd.Local
 		for _, t := range r.values {
 			if t.drop != nil && t.takes(v) {

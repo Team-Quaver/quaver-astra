@@ -81,7 +81,7 @@ var (
 		polygon(r, u, 2.5, 11.15, 21.5, 11.15, 21.5, 12.85, 2.5, 12.85)
 	})
 	gearIcon = iconPNG(func(r *vector.Rasterizer, u float32) {
-		for k := 0; k < 8; k++ {
+		for k := range 8 {
 			a := float64(k) * math.Pi / 4
 			c, s := float32(math.Cos(a)), float32(math.Sin(a))
 			// A tooth: a box along the ray at angle a.

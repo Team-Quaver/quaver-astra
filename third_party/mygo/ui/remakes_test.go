@@ -329,3 +329,30 @@ func TestRemakesLookalikePointerKeys(t *testing.T) {
 		}
 	}
 }
+
+// valueErr is an error that is not a pointer.
+type valueErr struct{ s string }
+
+func (e valueErr) Error() string { return e.s }
+
+// A key of an interface type goes from nil, or a value, to a pointer and
+// back: the inspector tells it as any other change (it once panicked
+// reading nil as a pointer).
+func TestRemakesInterfaceKeyKinds(t *testing.T) {
+	problem := NewSignal[error](nil)
+	tt := NewTester(func() {
+		DynamicOn(problem.Get, func(err error) {
+			if err != nil {
+				Text(err.Error())
+			}
+		})
+	}, 240, 80)
+	defer tt.Close()
+	for _, err := range []error{fmt.Errorf("offline"), nil, valueErr{"value"}, fmt.Errorf("pointer"), valueErr{"again"}} {
+		problem.Set(err)
+		tt.Frame()
+		if err != nil && !tt.HasText(err.Error()) {
+			t.Fatalf("%v: shows %q", err, tt.Texts())
+		}
+	}
+}

@@ -524,8 +524,8 @@ func TestTransitionExitKeepsItsSpans(t *testing.T) {
 	// The one leaving paints its red run, behind its own words.
 	img := tt.Image()
 	red2 := 0
-	for x := 0; x < 200; x++ {
-		for y := 0; y < 40; y++ {
+	for x := range 200 {
+		for y := range 40 {
 			if p := img.RGBAAt(x, y); p.R > 200 && p.G < 120 {
 				red2++
 			}

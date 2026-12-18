@@ -169,8 +169,8 @@ func (d *DeferredClipboardRead) setRefusal(p []byte) bool {
 			d.terminator = append([]byte(nil), "\x1b\\"...)
 		}
 		d.id = ""
-		if i := bytes.Index(p, []byte(":id=")); i >= 0 {
-			rest := p[i+len(":id="):]
+		if _, after, ok := bytes.Cut(p, []byte(":id=")); ok {
+			rest := after
 			if j := bytes.IndexAny(rest, ":\x1b\x07"); j >= 0 {
 				rest = rest[:j]
 			}

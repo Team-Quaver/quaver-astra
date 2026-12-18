@@ -21,12 +21,11 @@ import (
 // All state is read and changed on the main thread, by tray callbacks and
 // the view. Hiding the window keeps its editor, selection, and undo history.
 type notes struct {
-	win      *mygo.Window
-	tray     *mygo.Tray
-	editor   ui.Element
-	text     *ui.Signal[string]
-	status   *ui.Signal[string]
-	quitting bool
+	win    *mygo.Window
+	tray   *mygo.Tray
+	editor ui.Element
+	text   *ui.Signal[string]
+	status *ui.Signal[string]
 	// hide hides the window, copy puts text on the clipboard: the
 	// window's and the system's, but in tests.
 	hide func()
@@ -155,8 +154,8 @@ func (s *notes) ready() {
 	s.win.OnBlur(s.win.Hide)
 	s.win.OnClose(func(e *mygo.CloseEvent) {
 		// Cmd+W/Alt+F4 dismiss the panel. App.Quit must still be able to
-		// close it, so OnBeforeQuit lets that close pass through.
-		if !s.quitting {
+		// close it: a panel kept open would cancel the quit.
+		if !e.Quitting {
 			e.PreventDefault()
 			s.win.Hide()
 		}
@@ -215,7 +214,6 @@ func main() {
 	s := newNotes()
 	mygo.App.SetName("Quick Notes")
 	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
-	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { s.quitting = true })
 	mygo.App.WhenReady(s.ready)
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

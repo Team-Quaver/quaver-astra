@@ -64,10 +64,10 @@ func (e *engine) wheelScroll(id nodeID, dx, dy float32) {
 		g.shifted(ax, ay)
 		rest := 1 - g.eased(now)
 		fx, fy := g.toX-g.dx*rest, g.toY-g.dy*rest
-		if (g.toX-fx)*dx < 0 {
+		if (g.toX-fx)*dx < 0 || (g.toX-ax)*dx < 0 {
 			fx, g.toX = ax, ax
 		}
-		if (g.toY-fy)*dy < 0 {
+		if (g.toY-fy)*dy < 0 || (g.toY-ay)*dy < 0 {
 			fy, g.toY = ay, ay
 		}
 		g.start = now
@@ -78,6 +78,25 @@ func (e *engine) wheelScroll(id nodeID, dx, dy float32) {
 	}
 	e.wheels = append(e.wheels, e.newWheelGlide(id, now, dx, dy))
 	e.wake()
+}
+
+// wheelTurning returns the parts of dx, dy that go against notches on
+// their way through container id: turned back before they moved it, the
+// wheel can scroll it that way though it is still at the end.
+func (e *engine) wheelTurning(id nodeID, dx, dy float32) (tx, ty float32) {
+	for _, g := range e.wheels {
+		if g.id != id || g.gen != e.n(id).gen {
+			continue
+		}
+		if (g.toX-g.lastX)*dx < 0 {
+			tx = dx
+		}
+		if (g.toY-g.lastY)*dy < 0 {
+			ty = dy
+		}
+		return tx, ty
+	}
+	return 0, 0
 }
 
 // newWheelGlide starts a glide of container id by dx, dy from where it

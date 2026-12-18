@@ -94,7 +94,8 @@ func (h *windowHost) titleBarDoubleClicked() {
 // it holds that takes no press of its own, moves the window, and a double
 // click does what one on the system's title bar does, as maximizing the
 // window (OnWindowDoubleClick changes that). A finger landing on it moves
-// the window too, unless what it is in scrolls.
+// the window too, unless what it is in scrolls. The keyboard focus stays
+// where it is, as with a press on the system's title bar.
 func (el Element) DragWindow() Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
@@ -164,7 +165,7 @@ func (e *engine) windowControls() *windowControls {
 // finger scrolls instead.
 func (e *engine) dragRegionAt(p Point) bool {
 	drag := false
-	for id := e.deepHit(p); id != 0; id = e.n(id).parent {
+	for id := e.pressHit(p); id != 0; id = e.n(id).parent {
 		n := e.n(id)
 		if x := e.ext[id]; x != nil {
 			sx, sy := e.style(id).scrolls()

@@ -118,7 +118,7 @@ func TestReaderKeyframes(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []int{0}
-	if runtime.GOOS == "darwin" || runtime.GOOS == "ios" {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "ios" || runtime.GOOS == "windows" || runtime.GOOS == "linux" {
 		want = []int{0, 15, 30, 45}
 	}
 	if !slices.Equal(frames, want) {
@@ -136,6 +136,56 @@ func TestReaderKeyframes(t *testing.T) {
 	}
 	if img, _, err := r.Frame(time.Second + time.Millisecond); err != nil || frameOf(img) != 30 {
 		t.Errorf("Frame after Keyframes: %v", err)
+	}
+}
+
+func TestReaderKeyframesRotated(t *testing.T) {
+	r := openReader(t, "frames-rotated.mov", framesRotatedMOV, ReaderOptions{MaxWidth: 12})
+	var times []time.Duration
+	err := r.Keyframes(func(img *ui.YUVImage, at time.Duration) bool {
+		if img.Width != 12 || img.Height != 16 {
+			t.Errorf("a rotated keyframe of %d×%d, want 12×16", img.Width, img.Height)
+		}
+		times = append(times, at)
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCount := 1
+	if runtime.GOOS == "darwin" || runtime.GOOS == "ios" || runtime.GOOS == "windows" || runtime.GOOS == "linux" {
+		wantCount = 5
+	}
+	if len(times) != wantCount {
+		t.Errorf("got %d rotated keyframes (%v), want %d", len(times), times, wantCount)
+	}
+}
+
+func TestReaderKeyframesFragmented(t *testing.T) {
+	path := filepath.Join("testdata", "matrix", "fmp4_h264_aac.mp4")
+	if _, err := os.Stat(path); err != nil {
+		t.Skip("fragmented fixture not available:", err)
+	}
+	r, err := NewReader(path, ReaderOptions{MaxHeight: 48})
+	if errors.Is(err, ErrUnsupported) {
+		t.Skip(err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	n := 0
+	if err := r.Keyframes(func(img *ui.YUVImage, at time.Duration) bool {
+		if img == nil || img.Width <= 0 || img.Height <= 0 {
+			t.Errorf("bad keyframe picture at %v", at)
+		}
+		n++
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n == 0 {
+		t.Error("got 0 keyframes from fragmented MP4")
 	}
 }
 
@@ -245,5 +295,38 @@ func TestFitRotateScale(t *testing.T) {
 	s := scaleNV12(src, 2, 2)
 	if got := s.Planes[0]; string(got) != string([]byte{2, 4, 6, 8}) {
 		t.Errorf("luma scaled: %v", got) // means of 1,2 / 3,4 / 5,6 / 7,8, rounded half up
+	}
+}
+
+// Software decodes the same pictures as the default decoding, on the CPU
+// where the system lets the caller choose (Windows, Linux), and frames
+// and keyframes alike.
+func TestReaderSoftware(t *testing.T) {
+	r := openReader(t, "frames.mp4", framesMP4, ReaderOptions{MaxWidth: 32, Software: true})
+	if w, h := r.Size(); w != 32 || h != 24 {
+		t.Fatalf("size %d×%d, want 32×24", w, h)
+	}
+	at := func(n int) time.Duration { return time.Duration(n) * time.Second / 30 }
+	for _, n := range []int{0, 1, 16, 45, 3} {
+		img, _, err := r.Frame(at(n) + time.Millisecond)
+		if err != nil {
+			t.Fatalf("frame %d: %v", n, err)
+		}
+		if got := frameOf(img); got != n {
+			t.Errorf("at frame %d's time: got frame %d (luma %d)", n, got, luma(img))
+		}
+	}
+	n := 0
+	if err := r.Keyframes(func(img *ui.YUVImage, at time.Duration) bool {
+		if img.Width != 32 || img.Height != 24 {
+			t.Errorf("a keyframe of %d×%d, want 32×24", img.Width, img.Height)
+		}
+		n++
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n == 0 {
+		t.Error("no keyframes")
 	}
 }

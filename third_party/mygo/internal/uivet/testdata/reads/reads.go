@@ -87,7 +87,8 @@ func view() {
 		ui.Text("dark")
 	}
 	c := ui.Current()
-	_ = c.Zoom() // want `c.Zoom\(\) reads a value of the window`
+	_ = c.Zoom()            // want `c.Zoom\(\) reads a value of the window`
+	_ = c.PopoverMenuOpen() // want `c.PopoverMenuOpen\(\) reads a value of the window`
 	ui.Text(func() string {
 		if c.Theme().Dark {
 			return "dark"

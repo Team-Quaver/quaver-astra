@@ -510,6 +510,18 @@ func (m *markupLexer) Tokenize(line string, state uint64, tokens []Token) ([]Tok
 	for i := 0; i < n; {
 		switch mode {
 		case mlExpr:
+			if lx, ok := m.script.(*lexer); ok {
+				end, next, nextDepth := lx.tokenizeUntilBrace(line[i:], i, inner, &out, depth)
+				if end < 0 {
+					inner, depth = next, nextDepth
+					i = n
+					continue
+				}
+				out.add(i+end+1, TokenPunctuation)
+				i += end + 1
+				mode, depth, back, inner = mlExprBack[back], 0, 0, 0
+				continue
+			}
 			// Lexed into the room after the line's tokens, and each
 			// written back behind where it is read.
 			toks, next := m.script.Tokenize(line[i:], inner, out.toks[len(out.toks):])
@@ -561,8 +573,8 @@ func (m *markupLexer) Tokenize(line string, state uint64, tokens []Token) ([]Tok
 				stop = i + end
 			}
 			if t != nil && stop > i {
-				var toks []Token
-				toks, inner = t.Tokenize(line[i:stop], inner, nil)
+				toks, next := t.Tokenize(line[i:stop], inner, out.toks[len(out.toks):])
+				inner = next
 				for _, tk := range toks {
 					out.add(i+tk.End, tk.Kind)
 				}
@@ -652,7 +664,7 @@ func (m *markupLexer) Tokenize(line string, state uint64, tokens []Token) ([]Tok
 				i = expr(i, 1)
 			default:
 				j := i
-				for j < n && strings.IndexByte(" \t\r=>/\"'{", line[j]) < 0 {
+				for j < n && !isMarkupAttrStop(line[j]) {
 					j++
 				}
 				if j == i {
@@ -700,13 +712,12 @@ func (m *markupLexer) Tokenize(line string, state uint64, tokens []Token) ([]Tok
 					k++
 				}
 				out.add(k, TokenTag)
-				name := strings.ToLower(line[j:k])
 				embed, ts = 0, 0
 				if m.html && line[i+1] != '/' {
-					switch name {
-					case "script":
+					tag := line[j:k]
+					if len(tag) == 6 && asciiEqualFold(tag, "script") {
 						embed = 1
-					case "style":
+					} else if len(tag) == 5 && asciiEqualFold(tag, "style") {
 						embed = 2
 					}
 				}
@@ -739,11 +750,57 @@ func (m *markupLexer) Tokenize(line string, state uint64, tokens []Token) ([]Tok
 	return out.toks, uint64(mode) | uint64(embed)<<4 | ts<<6 | uint64(depth)<<8 | uint64(back)<<14 | inner<<16
 }
 
+func isMarkupAttrStop(c byte) bool {
+	switch c {
+	case ' ', '\t', '\r', '=', '>', '/', '"', '\'', '{':
+		return true
+	}
+	return false
+}
+
+// asciiEqualFold reports whether a equals lower, where lower is ASCII lowercase.
+func asciiEqualFold(a, lower string) bool {
+	if len(a) != len(lower) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		c := a[i]
+		if c != lower[i] {
+			if c >= 'A' && c <= 'Z' && c+('a'-'A') == lower[i] {
+				continue
+			}
+			return false
+		}
+	}
+	return true
+}
+
 // indexFold returns where sub, in lower case, first is in s, ignoring
 // the case of s's ASCII letters, or -1.
 func indexFold(s, sub string) int {
+	if len(sub) == 0 {
+		return 0
+	}
+	first := sub[0]
+	if first < 'a' || first > 'z' {
+		for i := 0; i+len(sub) <= len(s); {
+			k := strings.IndexByte(s[i:], first)
+			if k < 0 {
+				return -1
+			}
+			i += k
+			if i+len(sub) > len(s) {
+				return -1
+			}
+			if asciiEqualFold(s[i:i+len(sub)], sub) {
+				return i
+			}
+			i++
+		}
+		return -1
+	}
 	for i := 0; i+len(sub) <= len(s); i++ {
-		if strings.EqualFold(s[i:i+len(sub)], sub) {
+		if asciiEqualFold(s[i:i+len(sub)], sub) {
 			return i
 		}
 	}

@@ -146,27 +146,48 @@ func (w *walk) keepable(t reflect.Type) bool {
 	if ok, seen := w.fits[t]; seen {
 		return ok
 	}
-	w.fits[t] = true // a type that holds itself rests on the rest of it
+	seen := make(map[reflect.Type]bool)
+	ok := w.keepableOf(t, seen)
+	if ok {
+		for u := range seen {
+			w.fits[u] = true
+		}
+	} else {
+		w.fits[t] = false
+	}
+	return ok
+}
+
+func (w *walk) keepableOf(t reflect.Type, seen map[reflect.Type]bool) bool {
+	if ok, cached := w.fits[t]; cached {
+		return ok
+	}
+	if seen[t] {
+		return true // a type that holds itself rests on the rest of it
+	}
+	seen[t] = true
 	ok := true
 	switch t.Kind() {
 	case reflect.Func, reflect.Chan, reflect.UnsafePointer, reflect.Interface:
 		ok = false
 	case reflect.Pointer:
-		ok = w.followed(t.Elem()) && w.keepable(t.Elem())
+		ok = w.followed(t.Elem()) && w.keepableOf(t.Elem(), seen)
 	case reflect.Slice, reflect.Array:
-		ok = w.keepable(t.Elem())
+		ok = w.keepableOf(t.Elem(), seen)
 	case reflect.Map:
-		ok = validKey(t.Key()) && w.keepable(t.Elem())
+		ok = validKey(t.Key()) && w.keepableOf(t.Elem(), seen)
 	case reflect.Struct:
 		if t == timeType {
 			break
 		}
 		ok = w.walkable(t)
 		for i := 0; ok && i < t.NumField(); i++ {
-			ok = w.keepable(t.Field(i).Type)
+			ok = w.keepableOf(t.Field(i).Type, seen)
 		}
 	}
-	w.fits[t] = ok
+	if !ok {
+		w.fits[t] = false
+	}
 	return ok
 }
 

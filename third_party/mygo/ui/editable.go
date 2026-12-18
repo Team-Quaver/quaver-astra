@@ -121,7 +121,7 @@ func EditableText(value *Signal[string]) Element {
 				return
 			}
 			e.pointerTo(card, ev.Kind, ev.Window, ev.Button, ev.Clicks)
-			if ev.Kind == PointerRelease && ev.Button == 0 && e.absRect(id).Contains(ev.Window) {
+			if ev.Kind == PointerRelease && ev.Button == 0 && e.absRect(id).Contains(e.unpose(id, ev.Window)) {
 				if x := e.ext[card]; x != nil && x.onClick != nil {
 					x.onClick()
 				}

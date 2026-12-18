@@ -109,6 +109,11 @@ type textEdit struct {
 	topOff       float32
 	viewW, viewH float32
 	reveal       bool
+	// scrollToX and scrollToY are where ScrollTo scrolls a text area's
+	// text, while scrollPending: the next paint goes there, its width
+	// and view known then.
+	scrollToX, scrollToY float32
+	scrollPending        bool
 
 	// unit is what the press selects by (1 runes, 2 words, 3
 	// paragraphs with their newlines), and from and to what it selected
@@ -973,6 +978,8 @@ func (ed *textEdit) appChanged() {
 
 // moved repaints the input after the caret moved.
 func (ed *textEdit) moved() {
+	// The caret takes over from a ScrollTo on its way.
+	ed.e.stopScroll(ed.id)
 	ed.reveal = true
 	ed.revealAround()
 	ed.hist.last = editOther
@@ -1008,4 +1015,28 @@ func (ed *textEdit) alive() bool {
 	}
 	n := ed.e.n(ed.id)
 	return n.gen == ed.gen && n.flags&flagRemoved == 0
+}
+
+// ownScroll returns where a text area's text is scrolled to, or where a
+// ScrollTo the next paint makes takes it: Element.ScrollTo's offset.
+func (ed *textEdit) ownScroll() (x, y float32) {
+	if ed.scrollPending {
+		return ed.scrollToX, ed.scrollToY
+	}
+	return ed.scrollX, ed.scrollY
+}
+
+// ownScrollTo scrolls a text area's text to (x, y), at the next paint,
+// as Element.ScrollTo does, without moving the caret or the selection:
+// a NoWrap area's sideways too. A single-line input does not scroll.
+func (ed *textEdit) ownScrollTo(x, y float32) {
+	if !ed.multi || !ed.alive() {
+		return
+	}
+	if x != x || y != y {
+		panic("ui: ScrollTo to NaN")
+	}
+	ed.scrollToX, ed.scrollToY, ed.scrollPending = x, y, true
+	ed.reveal = false
+	ed.e.mark(ed.id, dirtyPaint|dirtyAccess)
 }

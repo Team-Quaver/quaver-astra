@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 // Package vktest draws a triangle with a vertex and a fragment shader of
 // SPIR-V with Vulkan, through purego, and reads its pixels back: what the

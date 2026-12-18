@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -58,6 +59,9 @@ type Config struct {
 	Main string `json:"main"`
 	// Out is where builds are written (default "dist").
 	Out string `json:"out"`
+	// WebBasePath is where the browser app is served, as "/" or "/app/".
+	// Without it the page loads its files by relative URL.
+	WebBasePath string `json:"webBasePath"`
 	// Bindings is the path of the generated TypeScript client (default:
 	// frontend/src/mygo.ts when frontend/package.json depends on
 	// mygo-runtime, src/mygo.ts when package.json at the root does, else
@@ -106,7 +110,8 @@ type Config struct {
 	// mygo.App.RegisterURLScheme where there is no installer.
 	URLSchemes []string `json:"urlSchemes"`
 	// FileAssociations are the types of files the app opens, which reach
-	// mygo.App.OnOpenFile.
+	// mygo.App.OnOpenFile. On Android they also make the app a target of
+	// the Share sheet for one or many files of their MIME types.
 	FileAssociations []FileAssociation `json:"fileAssociations"`
 	// I18n configures the catalogs of the app's messages, which make the
 	// languages it ships. Without it, the app ships English only.
@@ -164,11 +169,11 @@ type FileAssociation struct {
 	Ext []string `json:"ext"`
 	// Name describes the files, e.g. "Markdown Document".
 	Name string `json:"name"`
-	// MimeType of the files. Linux identifies files by it; the app defines
+	// MimeType of the files. Linux and Android identify files by it; the app defines
 	// an unregistered one (x-), and without one
 	// application/x-<name>-<first extension>.
 	MimeType string `json:"mimeType"`
-	// Role is "Editor" (default) or "Viewer" (macOS).
+	// Role is "Editor" (default) or "Viewer" (macOS and iOS).
 	Role string `json:"role"`
 }
 
@@ -204,6 +209,8 @@ type MacOS struct {
 	// which builds compile on a Mac with Xcode 26 or later and skip
 	// elsewhere. The .icns from icon remains the fallback. Or it is an .icns
 	// in place of the one rendered from icon, for an icon drawn per size.
+	// Beside it, the same name with -dev, as AppIcon-dev.icon, is the
+	// development app's, when it exists.
 	Icon string `json:"icon"`
 	// MinimumSystemVersion is the oldest macOS version supported (default
 	// "13.0", the oldest Go's programs run on).
@@ -324,16 +331,17 @@ type IOS struct {
 	// BackgroundModes are the app's UIBackgroundModes, as "audio", "fetch"
 	// or "remote-notification", with those its plugins ask for.
 	BackgroundModes []string `json:"backgroundModes"`
-	// Extensions are app extensions built apart, as a Network Extension's
-	// packet tunnel built with Xcode, which the app carries in PlugIns/,
-	// each signed with its own provisioning profile before the app.
+	// Extensions are app extensions built apart, as a WidgetKit widget,
+	// a Live Activity's widget or a Network Extension's packet tunnel
+	// built with Xcode, which the app carries in PlugIns/, each signed
+	// with its own provisioning profile before the app.
 	Extensions []IOSExtension `json:"extensions"`
 }
 
 // IOSExtension is a prebuilt app extension of the iOS app.
 type IOSExtension struct {
 	// Path is the .appex, whose identifier starts with the app's and a
-	// dot, as com.example.app.tunnel.
+	// dot, as com.example.app.tunnel or com.example.app.widget.
 	Path string `json:"path"`
 	// ProvisioningProfile is the profile to sign it with for
 	// ios.distribution: its name, UUID or the path of a .mobileprovision
@@ -368,7 +376,9 @@ type Android struct {
 	// (default: from the version, major×10000 + minor×100 + patch).
 	VersionCode int `json:"versionCode"`
 	// Permissions are those the manifest declares, in addition to INTERNET,
-	// as "android.permission.CAMERA" or just "CAMERA".
+	// as "android.permission.CAMERA" or just "CAMERA". With
+	// MANAGE_EXTERNAL_STORAGE the app also asks for the legacy storage of
+	// Android 10 (requestLegacyExternalStorage).
 	Permissions []string `json:"permissions"`
 	// Keystore is the keystore of the upload key that signs release
 	// builds, KeyAlias the key's alias in it; their passwords come from
@@ -383,6 +393,9 @@ type Android struct {
 	// takes its subdomains; "example.com/s" only that path, leaving the
 	// host's other pages to the browser.
 	AppLinks []string `json:"appLinks"`
+	// ReceiveSharedText lists the app in Android's Share sheet for plain
+	// text and links (ACTION_SEND, text/plain). See mygo.App.OnOpenShare.
+	ReceiveSharedText bool `json:"receiveSharedText"`
 	// CleartextLocalhost lets the app's web views and requests reach
 	// localhost, 127.0.0.1 and ::1 over plain http, which Android refuses
 	// otherwise before Android 16: for a server of the app's own on the
@@ -431,6 +444,9 @@ type Android struct {
 	// activity-alias of MyGoActivity under this name, and MyGoActivity
 	// itself has none, so the launcher shows one icon.
 	LauncherAlias string `json:"launcherAlias"`
+	// DisableNavigationBarContrast lets app content supply the background
+	// for the three-button navigation bar on Android 10 and later.
+	DisableNavigationBarContrast bool `json:"disableNavigationBarContrast"`
 	// TVBanner puts the app on Android TV's launcher: the banner it shows
 	// there, a 320x180dp PNG or vector drawable (.xml). The manifest then
 	// declares LEANBACK_LAUNCHER, and leanback and a touchscreen as not
@@ -582,6 +598,9 @@ func (c *Config) validate() error {
 			return fmt.Errorf("fileAssociations[%d].role is Editor or Viewer", i)
 		}
 	}
+	if icon := c.Windows.Icon; icon != "" && !strings.EqualFold(filepath.Ext(icon), ".ico") {
+		return fmt.Errorf("windows.icon %s must be an .ico file", icon)
+	}
 	if ext := strings.ToLower(filepath.Ext(c.MacOS.Icon)); c.MacOS.Icon != "" && ext != ".car" && ext != ".icon" && ext != ".icns" {
 		return fmt.Errorf("macos.icon %s is an Assets.car, an Icon Composer .icon or an .icns", c.MacOS.Icon)
 	}
@@ -633,6 +652,24 @@ func (c *Config) validate() error {
 			return fmt.Errorf("linux.command names %q twice", cmd)
 		}
 	}
+	// Name, comment, maintainer and categories land raw on lines of
+	// the .desktop entry and the deb control file, as the catalog
+	// strings in languages.go are already held to: a break in any of
+	// them would forge whole extra fields there.
+	for _, f := range []struct{ what, v string }{
+		{"name", c.Name},
+		{"linux.comment", c.Linux.Comment},
+		{"linux.maintainer", c.Linux.Maintainer},
+	} {
+		if strings.ContainsFunc(f.v, unicode.IsControl) {
+			return fmt.Errorf("%s %q cannot hold control characters, such as line breaks", f.what, f.v)
+		}
+	}
+	for _, cat := range c.Linux.Categories {
+		if strings.ContainsFunc(cat, unicode.IsControl) {
+			return fmt.Errorf("linux.categories %q cannot hold control characters, such as line breaks", cat)
+		}
+	}
 	for _, f := range c.MacOS.Formats {
 		if !slices.Contains(macOSFormats, f) {
 			return fmt.Errorf("macos.formats %q is not a macOS package format, which are %s", f, strings.Join(macOSFormats, ", "))
@@ -657,6 +694,9 @@ func (c *Config) validate() error {
 		if !schemeRe.MatchString(scheme) {
 			return fmt.Errorf("urlSchemes: %q is not a URL scheme (a letter, then letters, digits, +, - or .)", scheme)
 		}
+	}
+	if versionBad(c.Version) {
+		return fmt.Errorf("version %q is not a version", c.Version)
 	}
 	for _, v := range []string{c.Name, c.Version, c.Identifier} {
 		if strings.Contains(v, "'") && strings.Contains(v, `"`) {
@@ -860,6 +900,9 @@ func (c *Config) applyDefaults() {
 	if c.Out == "" {
 		c.Out = "dist"
 	}
+	if c.WebBasePath != "" {
+		c.WebBasePath = strings.TrimSuffix(path.Clean("/"+c.WebBasePath), "/") + "/"
+	}
 	if c.Icon == "" && fileExists(filepath.Join(c.root, resourcesDir, "icon.png")) {
 		c.Icon = filepath.Join(resourcesDir, "icon.png")
 	}
@@ -1056,8 +1099,7 @@ func (c *Config) devIcon() string {
 	if c.Icon == "" {
 		return ""
 	}
-	ext := filepath.Ext(c.Icon)
-	dev := strings.TrimSuffix(c.Icon, ext) + "-dev" + ext
+	dev := devIconPath(c.Icon)
 	if !fileExists(c.path(dev)) {
 		return ""
 	}
@@ -1081,4 +1123,10 @@ func olderMacOS(a, b string) bool {
 		}
 	}
 	return false
+}
+
+// devIconPath names the -dev sibling of icon, preserving its extension.
+func devIconPath(icon string) string {
+	ext := filepath.Ext(icon)
+	return strings.TrimSuffix(icon, ext) + "-dev" + ext
 }

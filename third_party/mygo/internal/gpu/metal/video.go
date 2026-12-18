@@ -62,6 +62,8 @@ func loadCoreVideo() error {
 // released once the frame of their slot completed.
 type videoState struct {
 	cache uintptr
+	// Only images backed by native video frames need a sweep each frame.
+	images []uint64
 	// held are the CVMetalTextures given up while the frame of a slot was
 	// built, which frames in flight may read still: released once that
 	// slot's frame completed (waitSlot), which the queue finishes after
@@ -145,15 +147,21 @@ func (r *Renderer) wrapSurface(img *scene.Image, s *scene.Surface) bool {
 		}
 		return false
 	}
-	if old := r.images[img.ID()]; old != nil {
-		r.dropTexture(old)
+	t := r.images[img.ID()]
+	if t == nil || t.cv == [2]uintptr{} {
+		v.images = append(v.images, img.ID())
 	}
-	t := &texture{w: img.W, h: img.H, ver: img.Version(), cv: cv}
+	if t == nil {
+		t = &texture{}
+		r.images[img.ID()] = t
+	} else {
+		r.dropTexture(t)
+	}
+	*t = texture{w: img.W, h: img.H, ver: img.Version(), cv: cv}
 	t.tex = cvMetalTextureGetTexture(cv[0])
 	if cv[1] != 0 {
 		t.chroma = cvMetalTextureGetTexture(cv[1])
 	}
-	r.images[img.ID()] = t
 	return true
 }
 
@@ -183,6 +191,35 @@ func (r *Renderer) dropTexture(t *texture) {
 	release(&t.chroma)
 }
 
+// sweepVideo retires native frames as soon as a submitted frame no longer
+// uses them. Even one 4K BGRA buffer costs about 32 MiB. Keep the normal
+// slot lifetime so the GPU can finish reading the previous picture.
+func (r *Renderer) sweepVideo() {
+	keep := r.video.images[:0]
+	for _, key := range r.video.images {
+		t := r.images[key]
+		if t == nil || t.cv == [2]uintptr{} {
+			continue
+		}
+		if t.lastFrame == r.frame {
+			keep = append(keep, key)
+			continue
+		}
+		r.dropTexture(t)
+		delete(r.images, key)
+	}
+	r.video.images = keep
+}
+
+// Synchronous offscreen draws have no in-flight slot to wait on later.
+// Their command buffer has already completed.
+func (r *Renderer) finishOffscreenVideo() {
+	if len(r.video.images) != 0 {
+		r.sweepVideo()
+	}
+	r.releaseHeld(r.inUse)
+}
+
 // releaseHeld releases the CVMetalTextures given up while the frame of a
 // slot was built, once it completed.
 func (r *Renderer) releaseHeld(slot int) {
@@ -199,6 +236,7 @@ func (r *Renderer) releaseHeld(slot int) {
 // releaseVideo frees what frames of video left, the frames in flight
 // done.
 func (r *Renderer) releaseVideo() {
+	r.video.images = nil
 	for i := range r.video.held {
 		r.releaseHeld(i)
 	}

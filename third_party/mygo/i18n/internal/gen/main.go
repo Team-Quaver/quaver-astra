@@ -365,10 +365,10 @@ func writeInts(b *bytes.Buffer, list []int) {
 // range, only when it is an integer: when its fraction F is 0.
 func compileCondition(cond string) (string, error) {
 	var ors []string
-	for _, and := range strings.Split(cond, " or ") {
+	for and := range strings.SplitSeq(cond, " or ") {
 		var rels []relation
 		integral := false // a relation needs n to be an integer
-		for _, r := range strings.Split(and, " and ") {
+		for r := range strings.SplitSeq(and, " and ") {
 			rel, err := parseRelation(strings.TrimSpace(r))
 			if err != nil {
 				return "", err
@@ -450,7 +450,7 @@ func parseRelation(rel string) (relation, error) {
 		}
 		x = fmt.Sprintf("%s%%%d", x, m)
 	}
-	for _, v := range strings.Split(right, ",") {
+	for v := range strings.SplitSeq(right, ",") {
 		lo, hi, isRange := strings.Cut(strings.TrimSpace(v), "..")
 		a, err := strconv.ParseUint(lo, 10, 64)
 		if err != nil {

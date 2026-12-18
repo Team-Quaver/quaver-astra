@@ -232,7 +232,12 @@ func (m *mixer) sampleAt(i int) int64 { return int64(i) * sampleRate * m.den / m
 // the next call.
 func (m *mixer) frame(i int, plays []play) []float32 {
 	n := int(m.sampleAt(i+1) - m.sampleAt(i))
-	m.out = append(m.out[:0], make([]float32, 2*n)...)
+	if cap(m.out) < 2*n {
+		m.out = make([]float32, 2*n)
+	} else {
+		m.out = m.out[:2*n]
+		clear(m.out)
+	}
 	out := m.out
 	clear(m.next)
 	for _, p := range plays {

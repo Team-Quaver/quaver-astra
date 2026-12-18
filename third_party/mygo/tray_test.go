@@ -4,6 +4,8 @@ package mygo
 
 import (
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 )
 
@@ -85,6 +87,35 @@ func TestTraySetters(t *testing.T) {
 	}
 }
 
+// Concurrent SetMenu calls converge: the icon ends with the menu the
+// tray keeps, which PopUpMenu shows. Calls reach the main thread in post
+// order, so the menu is kept there, in the order the icon is told.
+func TestTraySetMenuConcurrentConverges(t *testing.T) {
+	rate, err := NewTray(TrayOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rate.Destroy()
+	i := len(fb.TrayStates()) - 1
+	for round := range 300 {
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for g := range 4 {
+			wg.Go(func() {
+				<-start
+				rate.SetMenu(NewMenu([]*MenuItem{{Label: fmt.Sprintf("round%d-g%d", round, g)}}))
+			})
+		}
+		close(start)
+		wg.Wait()
+		want := onMainValue(func() string { return rate.menu.items[0].Label })
+		got := fb.TrayStates()[i].Menu
+		if got == nil || len(got.Items) != 1 || got.Items[0].Label != want {
+			t.Fatalf("round %d: the tray keeps %q, the icon was told %+v", round, want, got)
+		}
+	}
+}
+
 // Bounds is where the icon sits, clicks reach the listeners while they
 // are on, and Destroy takes the icon away for good.
 func TestTrayClicksAndBounds(t *testing.T) {
@@ -137,6 +168,88 @@ func TestTrayClicksAndBounds(t *testing.T) {
 	rate.SetTitle("1.3M")
 	if got := fb.TrayStates()[i].Title; got != "" {
 		t.Fatalf("the destroyed icon was told of %q", got)
+	}
+}
+
+func TestTrayAccessibilitySizeAndFileDrop(t *testing.T) {
+	tray, err := NewTray(TrayOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tray.Destroy()
+	i := len(fb.TrayStates()) - 1
+
+	tray.SetAccessibilityLabel("Upload shelf")
+	if got := fb.TrayStates()[i].AccessibilityLabel; got != "Upload shelf" {
+		t.Fatalf("AccessibilityLabel = %q, want %q", got, "Upload shelf")
+	}
+
+	// Sizes that aren't positive are rejected without reaching the backend.
+	for _, dims := range [][2]int{{0, 18}, {-1, 18}, {18, 0}, {18, -22}} {
+		if err := tray.SetIconSize([]byte("png"), true, dims[0], dims[1]); err == nil {
+			t.Errorf("SetIconSize(%d, %d) = nil, want error", dims[0], dims[1])
+		}
+	}
+	if err := tray.SetIconSize([]byte("spark"), false, 64, 22); err != nil {
+		t.Fatalf("SetIconSize valid: %v", err)
+	}
+	st := fb.TrayStates()[i]
+	if string(st.Image) != "spark" || st.ImageIsTemplate || st.ImageWidth != 64 || st.ImageHeight != 22 {
+		t.Fatalf("SetIconSize state = %+v", st)
+	}
+	// Empty png clears the image while preserving explicit dimensions.
+	if err := tray.SetIconSize(nil, false, 18, 18); err != nil {
+		t.Fatalf("SetIconSize clear: %v", err)
+	}
+	if got := fb.TrayStates()[i].Image; len(got) != 0 {
+		t.Fatalf("cleared image = %q, want empty", got)
+	}
+
+	tray.SetFileDropEnabled(true)
+	if !fb.TrayStates()[i].FileDropEnabled {
+		t.Fatal("FileDropEnabled = false, want true")
+	}
+	var hovers []bool
+	var drops [][]string
+	offHover := tray.OnFileDragOver(func(over bool) { hovers = append(hovers, over) })
+	offDrop := tray.OnFileDrop(func(paths []string) { drops = append(drops, paths) })
+
+	onMain(func() {
+		fb.DragFilesOverTray(i, true)
+		fb.DropFilesOnTray(i, []string{"/tmp/a.png", "/tmp/b.txt"})
+		fb.DragFilesOverTray(i, false)
+	})
+	if len(hovers) != 2 || !hovers[0] || hovers[1] {
+		t.Fatalf("hovers = %v, want [true false]", hovers)
+	}
+	if len(drops) != 1 || len(drops[0]) != 2 || drops[0][0] != "/tmp/a.png" || drops[0][1] != "/tmp/b.txt" {
+		t.Fatalf("drops = %v", drops)
+	}
+
+	// While listeners are still registered, disabling file drops suppresses
+	// drag/drop delivery just like the real backend.
+	tray.SetFileDropEnabled(false)
+	if fb.TrayStates()[i].FileDropEnabled {
+		t.Fatal("FileDropEnabled = true after disable")
+	}
+	onMain(func() {
+		fb.DragFilesOverTray(i, true)
+		fb.DropFilesOnTray(i, []string{"/tmp/c.txt"})
+	})
+	if len(hovers) != 2 || len(drops) != 1 {
+		t.Fatalf("disabled tray still delivered drag/drop: hovers=%v drops=%v", hovers, drops)
+	}
+
+	// Re-enabling after unsubscribing delivers nothing to removed listeners.
+	offHover()
+	offDrop()
+	tray.SetFileDropEnabled(true)
+	onMain(func() {
+		fb.DragFilesOverTray(i, true)
+		fb.DropFilesOnTray(i, []string{"/tmp/d.txt"})
+	})
+	if len(hovers) != 2 || len(drops) != 1 {
+		t.Fatalf("unsubscribed listeners still fired: hovers=%v drops=%v", hovers, drops)
 	}
 }
 

@@ -17,7 +17,8 @@ import (
 // Path is a vector shape, in DIPs, for Painter.FillPath and StrokePath:
 // icons, check marks, charts.
 type Path struct {
-	cmds []pathCmd
+	ops []uint8 // 0 move, 1 line, 2 quad, 3 cubic, 4 close
+	pts [][2]float32
 	// trim is the part of the path's length it keeps (Trim), when trimmed.
 	trim    [2]float32
 	trimmed bool
@@ -77,15 +78,11 @@ const (
 	BevelJoin
 )
 
-type pathCmd struct {
-	op  uint8 // 0 move, 1 line, 2 quad, 3 cubic, 4 close
-	pts [3][2]float32
-}
-
 // Reset empties the path and removes Trim, its FillRule and the stroke's
 // caps, joins and dashes, retaining its storage.
 func (p *Path) Reset() *Path {
-	p.cmds = p.cmds[:0]
+	p.ops = p.ops[:0]
+	p.pts = p.pts[:0]
 	p.trim, p.trimmed, p.rule = [2]float32{}, false, NonZero
 	p.cap, p.join, p.miter, p.dash, p.dashOffset = RoundCap, RoundJoin, 0, p.dash[:0], 0
 	return p
@@ -93,33 +90,37 @@ func (p *Path) Reset() *Path {
 
 // MoveTo starts a new subpath at (x, y).
 func (p *Path) MoveTo(x, y float32) *Path {
-	p.cmds = append(p.cmds, pathCmd{op: 0, pts: [3][2]float32{{x, y}}})
+	p.ops = append(p.ops, 0)
+	p.pts = append(p.pts, [2]float32{x, y})
 	return p
 }
 
 // LineTo draws a line to (x, y).
 func (p *Path) LineTo(x, y float32) *Path {
-	p.cmds = append(p.cmds, pathCmd{op: 1, pts: [3][2]float32{{x, y}}})
+	p.ops = append(p.ops, 1)
+	p.pts = append(p.pts, [2]float32{x, y})
 	return p
 }
 
 // QuadTo draws a quadratic Bézier curve to (x, y) with control point
 // (cx, cy).
 func (p *Path) QuadTo(cx, cy, x, y float32) *Path {
-	p.cmds = append(p.cmds, pathCmd{op: 2, pts: [3][2]float32{{cx, cy}, {x, y}}})
+	p.ops = append(p.ops, 2)
+	p.pts = append(p.pts, [2]float32{cx, cy}, [2]float32{x, y})
 	return p
 }
 
 // CubeTo draws a cubic Bézier curve to (x, y) with control points (c1x,
 // c1y) and (c2x, c2y).
 func (p *Path) CubeTo(c1x, c1y, c2x, c2y, x, y float32) *Path {
-	p.cmds = append(p.cmds, pathCmd{op: 3, pts: [3][2]float32{{c1x, c1y}, {c2x, c2y}, {x, y}}})
+	p.ops = append(p.ops, 3)
+	p.pts = append(p.pts, [2]float32{c1x, c1y}, [2]float32{c2x, c2y}, [2]float32{x, y})
 	return p
 }
 
 // Close closes the subpath.
 func (p *Path) Close() *Path {
-	p.cmds = append(p.cmds, pathCmd{op: 4})
+	p.ops = append(p.ops, 4)
 	return p
 }
 
@@ -204,7 +205,7 @@ func (p *Path) FillRule(r FillRule) *Path {
 // map's regions or a ring's band a press is in, in its own handler or in
 // an element's HitTest.
 func (p *Path) Contains(x, y float32) bool {
-	if len(p.cmds) == 0 {
+	if len(p.ops) == 0 {
 		return false
 	}
 	f := containsFlat.Get().(*flatPath)
@@ -267,17 +268,13 @@ func (p *Path) Trim(from, to float32) *Path {
 // lines, and of curves whose control points lie on it; others may fit in
 // less. Empty paths have an empty box.
 func (p *Path) Bounds() Rect {
-	first := true
-	var x0, y0, x1, y1 float32
-	for _, c := range p.cmds {
-		n := [5]int{1, 1, 2, 3, 0}[c.op]
-		for _, pt := range c.pts[:n] {
-			if first {
-				x0, y0, x1, y1, first = pt[0], pt[1], pt[0], pt[1], false
-				continue
-			}
-			x0, y0, x1, y1 = min(x0, pt[0]), min(y0, pt[1]), max(x1, pt[0]), max(y1, pt[1])
-		}
+	if len(p.pts) == 0 {
+		return Rect{}
+	}
+	x0, y0 := p.pts[0][0], p.pts[0][1]
+	x1, y1 := x0, y0
+	for _, pt := range p.pts[1:] {
+		x0, y0, x1, y1 = min(x0, pt[0]), min(y0, pt[1]), max(x1, pt[0]), max(y1, pt[1])
 	}
 	return Rect{x0, y0, x1 - x0, y1 - y0}
 }
@@ -365,37 +362,43 @@ func (p *Path) flatten(f *flatPath, scale float32) {
 		}
 		begin, isClosed = len(f.pts), false
 	}
-	for _, c := range p.cmds {
-		pts := c.pts
-		for i := range pts {
-			pts[i][0] *= scale
-			pts[i][1] *= scale
-		}
-		switch c.op {
+	pi := 0
+	for _, op := range p.ops {
+		switch op {
 		case 0:
+			pt := [2]float32{p.pts[pi][0] * scale, p.pts[pi][1] * scale}
+			pi++
 			flush()
-			origin, pen = pts[0], pts[0]
+			origin, pen = pt, pt
 			f.pts = append(f.pts, pen)
 		case 1:
-			pen = pts[0]
+			pen = [2]float32{p.pts[pi][0] * scale, p.pts[pi][1] * scale}
+			pi++
 			f.pts = append(f.pts, pen)
 		case 2:
-			n := curveSteps(pen, pts[0], pts[1], pts[1])
+			c1 := [2]float32{p.pts[pi][0] * scale, p.pts[pi][1] * scale}
+			to := [2]float32{p.pts[pi+1][0] * scale, p.pts[pi+1][1] * scale}
+			pi += 2
+			n := curveSteps(pen, c1, to, to)
 			for i := 1; i <= n; i++ {
 				t := float32(i) / float32(n)
 				u := 1 - t
-				f.pts = append(f.pts, [2]float32{u*u*pen[0] + 2*u*t*pts[0][0] + t*t*pts[1][0], u*u*pen[1] + 2*u*t*pts[0][1] + t*t*pts[1][1]})
+				f.pts = append(f.pts, [2]float32{u*u*pen[0] + 2*u*t*c1[0] + t*t*to[0], u*u*pen[1] + 2*u*t*c1[1] + t*t*to[1]})
 			}
-			pen = pts[1]
+			pen = to
 		case 3:
-			n := curveSteps(pen, pts[0], pts[1], pts[2])
+			c1 := [2]float32{p.pts[pi][0] * scale, p.pts[pi][1] * scale}
+			c2 := [2]float32{p.pts[pi+1][0] * scale, p.pts[pi+1][1] * scale}
+			to := [2]float32{p.pts[pi+2][0] * scale, p.pts[pi+2][1] * scale}
+			pi += 3
+			n := curveSteps(pen, c1, c2, to)
 			for i := 1; i <= n; i++ {
 				t := float32(i) / float32(n)
 				u := 1 - t
 				a, b, cc, d := u*u*u, 3*u*u*t, 3*u*t*t, t*t*t
-				f.pts = append(f.pts, [2]float32{a*pen[0] + b*pts[0][0] + cc*pts[1][0] + d*pts[2][0], a*pen[1] + b*pts[0][1] + cc*pts[1][1] + d*pts[2][1]})
+				f.pts = append(f.pts, [2]float32{a*pen[0] + b*c1[0] + cc*c2[0] + d*to[0], a*pen[1] + b*c1[1] + cc*c2[1] + d*to[1]})
 			}
-			pen = pts[2]
+			pen = to
 		case 4:
 			if len(f.pts) > begin {
 				isClosed = true
@@ -448,22 +451,33 @@ func (f *flatPath) trim(from, to, offset float32) {
 		for j := range segments(i) {
 			a, b := poly[j], poly[(j+1)%len(poly)]
 			l := dist(a, b)
-			s, e := max(lo, at), min(hi, at+l)
+			prev := at
 			at += l
+			s, e := max(lo, prev), min(hi, at)
 			if l == 0 || s >= e {
 				open = open && l == 0
 				continue
 			}
-			k0, k1 := (s-(at-l))/l, (e-(at-l))/l
+			span := at - prev
 			if !open {
 				starts, closed = append(starts, len(pts)), append(closed, false)
-				pts = append(pts, [2]float32{a[0] + (b[0]-a[0])*k0, a[1] + (b[1]-a[1])*k0})
+				p0 := a
+				if s > prev {
+					k0 := (s - prev) / span
+					p0 = [2]float32{a[0] + (b[0]-a[0])*k0, a[1] + (b[1]-a[1])*k0}
+				}
+				pts = append(pts, p0)
 				if len(f.dash) > 0 {
 					f.phase = append(f.phase, offset+s-sub)
 				}
 			}
-			pts = append(pts, [2]float32{a[0] + (b[0]-a[0])*k1, a[1] + (b[1]-a[1])*k1})
-			open = k1 >= 1
+			p1 := b
+			if e < at {
+				k1 := (e - prev) / span
+				p1 = [2]float32{a[0] + (b[0]-a[0])*k1, a[1] + (b[1]-a[1])*k1}
+			}
+			pts = append(pts, p1)
+			open = e >= at
 		}
 	}
 	f.keptPts, f.pts = f.pts, pts
@@ -510,7 +524,9 @@ type pathState struct {
 	// clips are the masks of clips and of masks' layers made lately
 	// (Painter.ClipPath, Element.Mask), by their shapes; maskScene is
 	// where masks' layers are drawn.
-	clips     map[uint64]*pathClip
+	clips map[uint64]*pathClip
+	// swept is the last paint whose keptMask miss swept stale clips.
+	swept     uint64
 	maskScene *scene.Scene
 	// What draws the paths the atlas has no room for on the CPU (see
 	// pathSpill).
@@ -708,7 +724,7 @@ func (p *Painter) drawPath(f *flatPath, width float32, c style.Color) {
 		hs.WriteByte(end)
 	}
 	start := int32(len(p.s.Glyphs))
-	tint := scene.Glyph{Color: sceneColor(c.Alpha(p.opacity))}
+	tint := scene.Glyph{Color: sceneColor(c.Alpha(p.opacity)), Shape: true}
 	op := scene.Op{Kind: scene.OpGlyphs, Transform: p.xf}
 	stops := len(p.s.Stops)
 	if p.pathPaint != nil {
@@ -1450,10 +1466,14 @@ func strokeLine(z *vec.Rasterizer, pts [][2]float32, closed bool, f *flatPath, h
 // at its points 0 and end, the open one's ends, as f's caps do.
 func offsetLoop(z *vec.Rasterizer, pts [][2]float32, hw float32, f *flatPath, end int) {
 	n := len(pts)
+	invArcStep := 0.0
+	if f.join == RoundJoin || (end >= 0 && f.cap == RoundCap) {
+		invArcStep = 1 / (2 * math.Acos(max(1-0.02/float64(hw), -1)))
+	}
 	normal := func(k int) (float32, float32, float32, float32) {
 		a, b := pts[k], pts[(k+1)%n]
 		dx, dy := b[0]-a[0], b[1]-a[1]
-		l := float32(math.Hypot(float64(dx), float64(dy)))
+		l := float32(math.Sqrt(float64(dx)*float64(dx) + float64(dy)*float64(dy)))
 		dx, dy = dx/l, dy/l
 		return dx, dy, -dy * hw, dx * hw
 	}
@@ -1472,7 +1492,7 @@ func offsetLoop(z *vec.Rasterizer, pts [][2]float32, hw float32, f *flatPath, en
 			// An end, where the loop turns straight back: its cap.
 			switch f.cap {
 			case RoundCap:
-				arc(z, b, hw, nx, ny, -math.Pi)
+				arc(z, b, nx, ny, mx, my, -math.Pi, invArcStep)
 			case SquareCap:
 				z.LineTo(b[0]+nx+dx*hw, b[1]+ny+dy*hw)
 				z.LineTo(b[0]+mx+dx*hw, b[1]+my+dy*hw)
@@ -1495,7 +1515,7 @@ func offsetLoop(z *vec.Rasterizer, pts [][2]float32, hw float32, f *flatPath, en
 				if cross == 0 {
 					turn = -math.Pi
 				}
-				arc(z, b, hw, nx, ny, turn)
+				arc(z, b, nx, ny, mx, my, turn, invArcStep)
 			case f.join == MiterJoin && 1+dot >= 2/(f.miter*f.miter):
 				// The point where the sides meet, (n+m)/(1+dot) from the
 				// corner for its normals n and m, 1/cos of half the turn
@@ -1513,16 +1533,21 @@ func offsetLoop(z *vec.Rasterizer, pts [][2]float32, hw float32, f *flatPath, en
 	z.ClosePath()
 }
 
-// arc draws an arc of radius r around c, from (c[0]+x, c[1]+y) turning
-// turn radians, in lines that stray from it by no more than 0.02 pixels.
-func arc(z *vec.Rasterizer, c [2]float32, r, x, y float32, turn float64) {
-	from := math.Atan2(float64(y), float64(x))
-	steps := int(math.Ceil(math.Abs(turn) / (2 * math.Acos(max(1-0.02/float64(r), -1)))))
-	for s := 1; s <= steps; s++ {
-		a := from + turn*float64(s)/float64(steps)
-		sin, cos := math.Sincos(a)
-		z.LineTo(c[0]+r*float32(cos), c[1]+r*float32(sin))
+// arc draws an arc around c from (c[0]+x, c[1]+y) to (c[0]+mx, c[1]+my)
+// turning turn radians, in lines that stray from it by no more than 0.02 pixels.
+func arc(z *vec.Rasterizer, c [2]float32, x, y, mx, my float32, turn, invArcStep float64) {
+	steps := int(math.Ceil(math.Abs(turn) * invArcStep))
+	if steps <= 1 {
+		z.LineTo(c[0]+mx, c[1]+my)
+		return
 	}
+	sinD, cosD := math.Sincos(turn / float64(steps))
+	px, py := float64(x), float64(y)
+	for s := 1; s < steps; s++ {
+		px, py = px*cosD-py*sinD, px*sinD+py*cosD
+		z.LineTo(c[0]+float32(px), c[1]+float32(py))
+	}
+	z.LineTo(c[0]+mx, c[1]+my)
 }
 
 // disc draws a circle of radius r, in four cubic curves, around it the

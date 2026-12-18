@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -182,7 +182,16 @@ func (s *secretAPI) gErr(e ptr) error {
 	return err
 }
 
-func (secrets) SetSecret(service, account string, secret []byte) error {
+// errNoPresence is what storing a secret with a presence fails with: the
+// Secret Service asks no one before it gives a secret out.
+var errNoPresence = platform.Unsupported("secret service: no secret is kept for the user's presence")
+
+// SetSecret keeps a secret of this device only as any: the Secret Service
+// syncs nothing.
+func (secrets) SetSecret(service, account string, secret []byte, options platform.SecretOptions) error {
+	if options.Presence != platform.SecretPresenceNone {
+		return errNoPresence
+	}
 	s, err := libsecret().ready()
 	if err != nil {
 		return err
@@ -206,7 +215,7 @@ func (secrets) SetSecret(service, account string, secret []byte) error {
 	return nil
 }
 
-func (secrets) Secret(service, account string) ([]byte, error) {
+func (secrets) Secret(service, account, _ string) ([]byte, error) {
 	s, err := libsecret().ready()
 	if err != nil {
 		return nil, err

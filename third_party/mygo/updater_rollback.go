@@ -192,11 +192,9 @@ func confirmUpdate(target, version string) {
 		if err := os.Rename(prev, aside); err != nil {
 			_ = os.RemoveAll(prev)
 		} else {
-			deletingPrevious.Add(1)
-			go func() {
-				defer deletingPrevious.Done()
+			deletingPrevious.Go(func() {
 				_ = os.RemoveAll(aside)
-			}()
+			})
 		}
 	}
 	if firstStart.target == target {

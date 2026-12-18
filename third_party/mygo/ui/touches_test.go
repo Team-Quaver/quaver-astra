@@ -87,6 +87,26 @@ func TestTouchesDisabled(t *testing.T) {
 	}
 }
 
+// A disabled ancestor turns its inside off for fingers as it does
+// for presses: no touch reaches a handler inside it, and none
+// passes through it to a handler around it.
+func TestTouchesDisabledAncestor(t *testing.T) {
+	var inner, outer []Touch
+	tt := NewTester(func() {
+		Box().Style(style.Width(300), style.Height(300)).OnTouch(func(f Touch) { outer = append(outer, f) }).Children(func() {
+			Box().Style(style.Width(200), style.Height(200)).Disabled(true).Children(func() {
+				Box().Style(style.Width(100), style.Height(100)).OnTouch(func(f Touch) { inner = append(inner, f) })
+			})
+		})
+	}, 300, 300)
+	tt.Touch(1, TouchBegan, Point{50, 50})
+	tt.Touch(1, TouchMoved, Point{60, 50})
+	tt.Frame()
+	if len(inner) != 0 || len(outer) != 0 {
+		t.Errorf("inside a disabled ancestor: inner %+v, outer %+v", inner, outer)
+	}
+}
+
 // Fingers landing and lifting quickly, as Windows sends a two-finger
 // tap once it decided it is no gesture of its own, and one landing with
 // the ID of one that lifted, are heard as they come, each from its

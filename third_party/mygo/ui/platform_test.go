@@ -136,6 +136,22 @@ func TestWindowDoubleClick(t *testing.T) {
 	}
 }
 
+func TestWindowDragKeepsFocus(t *testing.T) {
+	tt := NewTester(func() {
+		Column().Children(func() {
+			Box().Style(style.Width(200), style.Height(30)).DragWindow()
+			TextInput(NewSignal("")).Label("Command").Focus()
+		})
+	}, 200, 100)
+	t.Cleanup(tt.Close)
+	tt.SetFocused(false)
+	tt.SetFocused(true)
+	tt.ClickAt(Point{X: 50, Y: 15})
+	if tt.WindowDrags() != 1 || !tt.Focused("Command") {
+		t.Fatal("title-bar press should start a window drag and keep input focus")
+	}
+}
+
 // The room the window controls take is a signal the view's title bar
 // follows.
 func TestTitleBar(t *testing.T) {

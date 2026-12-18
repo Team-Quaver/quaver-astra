@@ -199,7 +199,8 @@ func (ed *textEdit) SetMarkedText(r *TextInputRange, s string, selected TextInpu
 	selected.Start, selected.End = min(selected.Start, n), min(selected.End, n)
 	selected.Start = UTF16Len(s[:UTF16ByteOffset(s, selected.Start)])
 	selected.End = UTF16Len(s[:UTF16ByteOffset(s, selected.End)])
-	ed.composing, ed.composeSel = s, selected
+	ed.setComposing(s)
+	ed.composeSel = selected
 	ed.composeAt = utf8.RuneCountInString(s[:UTF16ByteOffset(s, selected.End)])
 	ed.goal = false
 	ed.changed()

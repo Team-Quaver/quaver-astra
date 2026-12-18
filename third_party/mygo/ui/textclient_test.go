@@ -462,7 +462,7 @@ func (c *commandClient) Command(name string, run bool) bool {
 // menu's commands, as a text input has, with items of its own; choosing
 // one comes to the client as the Edit menu's command does.
 func TestTextInputClientEditMenu(t *testing.T) {
-	c := &commandClient{primitiveClient: primitiveClient{text: "some text", selection: TextInputSelection{Range: TextInputRange{Start: 0, End: 4}}}}
+	c := &commandClient{text: "some text", selection: TextInputSelection{Range: TextInputRange{Start: 0, End: 4}}}
 	view := func(menu func(m *Menu)) func() {
 		return func() {
 			Box().Style(style.Width(250), style.Height(80)).TextInputClient(c).ContextMenu(menu)

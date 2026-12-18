@@ -975,6 +975,7 @@ func TestPlatformResourceErrors(t *testing.T) {
 		{files: map[string]string{"resources/Linux-ARM64/x": ""}, want: []string{"as in p:resources/linux-arm64"}},
 		{files: map[string]string{"resources/win32-x64/x": ""}, want: []string{"as in p:resources/windows-amd64"}},
 		{files: map[string]string{"resources/linux-x86_64/x": ""}, want: []string{"as in p:resources/linux-amd64"}},
+		{files: map[string]string{"resources/linux-loongarch64/x": ""}, want: []string{"as in p:resources/linux-loong64"}},
 	} {
 		dir := t.TempDir()
 		files := map[string]string{"mygo.json": `{"name": "App"}`}

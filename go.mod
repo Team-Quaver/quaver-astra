@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/ebitengine/purego v0.11.1
-	github.com/egoist/mygo v1.0.0-beta.12
+	github.com/egoist/mygo v1.0.0-beta.14
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/jixunmoe-go/qrc v0.0.0-20230917162828-866e996416b0
 	github.com/team-quaver/liino v0.0.0-00010101000000-000000000000
@@ -51,7 +51,7 @@ replace github.com/bnema/purego => ./third_party/purego-shim
 // MyGo Linux GtkGLArea render callbacks must stay on the native thread that
 // owns the current OpenGL context; see third_party/mygo/internal/linux/surface.go.
 //
-// 固定到 1.0.0-beta.12：commit 72c2188ea9563fe1d226d68a096395be4a1d74c9。
+// 固定到 1.0.0-beta.14：commit de401c21db371f73ddabc8e84c596c78105f31ac。
 // 第三方源码随仓库分发，团队补丁见 mygo-team-patches.diff。
 //
 // beta.6 时代回移的两个上游 PR 现已随 beta.7/beta.9 上线，补丁里不再保留：

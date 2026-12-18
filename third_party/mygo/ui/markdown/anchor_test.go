@@ -469,7 +469,7 @@ func TestCodeBlockSourceLine(t *testing.T) {
 			if b.Info != "" {
 				first++
 			}
-			if code := strings.SplitN(ui.Untrack(b.Code), "\n", 2)[0]; !strings.HasSuffix(doc[first-1], code) {
+			if code, _, _ := strings.Cut(ui.Untrack(b.Code), "\n"); !strings.HasSuffix(doc[first-1], code) {
 				t.Errorf("%q: the code of %q starts with %q, not line %d, %q", sep, b.Info, code, first, doc[first-1])
 			}
 			DefaultCodeBlock(b)

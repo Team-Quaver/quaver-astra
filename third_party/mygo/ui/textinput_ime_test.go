@@ -184,3 +184,64 @@ func TestInputCompositionReplacesASelectionAcrossLines(t *testing.T) {
 		}
 	}
 }
+
+// TestComposingFollowsClientComposition checks that a binding reading
+// Composing reruns as a composition the system's input method makes
+// through the TextInputClient (IMM32/TSF, NSTextInputClient, GTK, phones)
+// starts and ends, not only one made through Tester.Compose (#3761).
+func TestComposingFollowsClientComposition(t *testing.T) {
+	for _, kind := range []string{"TextInput", "TextArea"} {
+		t.Run(kind, func(t *testing.T) {
+			draft := NewSignal("")
+			var composing func() bool
+			tt := NewTester(func() {
+				if kind == "TextArea" {
+					area := TextArea(draft)
+					area.Label("field")
+					composing = area.Composing
+				} else {
+					in := TextInput(draft)
+					in.Label("field")
+					composing = in.Composing
+				}
+				Text(func() string {
+					if composing() {
+						return "composing"
+					}
+					return "idle"
+				})
+			}, 400, 200)
+			if err := tt.Focus("field"); err != nil {
+				t.Fatal(err)
+			}
+			client := tt.TextInputState().Client
+			if client == nil {
+				t.Fatal("no text input client")
+			}
+
+			client.SetMarkedText(nil, "ni", platform.TextRange{Start: 2, End: 2})
+			tt.Frame()
+			if !tt.HasExactText("composing") {
+				t.Fatalf("starting a composition: texts %q, want composing", tt.Texts())
+			}
+			client.ReplaceText(nil, "你")
+			tt.Frame()
+			if !tt.HasExactText("idle") || draft.Peek() != "你" {
+				t.Fatalf("after commit: texts %q, draft %q", tt.Texts(), draft.Peek())
+			}
+
+			// An input method that clears its marked text ends the
+			// composition, as cancelling it does.
+			client.SetMarkedText(nil, "hao", platform.TextRange{Start: 3, End: 3})
+			tt.Frame()
+			if !tt.HasExactText("composing") {
+				t.Fatalf("second composition: texts %q, want composing", tt.Texts())
+			}
+			client.SetMarkedText(nil, "", platform.TextRange{})
+			tt.Frame()
+			if !tt.HasExactText("idle") || draft.Peek() != "你" {
+				t.Fatalf("after clearing: texts %q, draft %q", tt.Texts(), draft.Peek())
+			}
+		})
+	}
+}

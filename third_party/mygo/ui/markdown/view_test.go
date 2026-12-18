@@ -875,3 +875,45 @@ func TestImagesKeepTheirAspectRatio(t *testing.T) {
 		t.Errorf("the small image is %+v (%v), want 40×30", s.Bounds, ok)
 	}
 }
+
+func TestStreamTableCellEdit(t *testing.T) {
+	// The cell keys stay the same across a replacement of the same length.
+	const head = "| Name | Status |\n| --- | --- |\n"
+	text := ui.NewSignal(head + "| api | slow |\n")
+	tt := ui.NewTester(func() { Stream(text, false, &Options{Reveal: &Reveal{Unit: AtOnce}}) }, 600, 240)
+	tt.Frame()
+	text.Set(head + "| api | fast |\n")
+	tt.Frame()
+	if !tt.HasText("fast") || tt.HasText("slow") {
+		t.Fatalf("after editing the cell: %q", tt.Texts())
+	}
+	if _, ok := accessNamed(tt, ui.RoleCell, "fast"); !ok {
+		t.Error("updated cell missing from the accessibility tree")
+	}
+}
+
+func TestStreamTableOffscreenRows(t *testing.T) {
+	// Widening a column resizes all the rows. Rows outside the scroll
+	// view still paint their horizontal rules, but their cells and text
+	// should not all paint. Allow a row and its group per row, plus
+	// one more per row as headroom for the visible cells and view.
+	const rows = 300
+	src := "| Name | Status |\n| --- | --- |\n" + strings.Repeat("| api | up |\n", rows)
+	text := ui.NewSignal(src)
+	opts := &Options{Reveal: &Reveal{Unit: AtOnce}}
+	tt := ui.NewTester(func() {
+		ui.Column().Style(scroller).Children(func() { Stream(text, false, opts) })
+	}, 600, 240)
+	tt.Frame()
+	before := tt.Stats()
+	text.Set(src + "| new service with a longer name | ready |\n")
+	tt.Frame()
+	if got := tt.Stats().Painted - before.Painted; got >= 3*rows {
+		t.Errorf("painted %d nodes for %d rows in a short viewport", got, rows)
+	}
+	tt.Scroll(ui.Point{X: 100, Y: 100}, 0, 30000)
+	tt.Frame()
+	if r, ok := tt.Find("ready"); !ok || r.Y < 0 || r.Y >= 240 {
+		t.Errorf("last cell after scrolling: %v, found %v", r, ok)
+	}
+}

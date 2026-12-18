@@ -152,3 +152,74 @@ func TestTraySettersSkipSameValues(t *testing.T) {
 		t.Fatalf("toolTip = %q", got)
 	}
 }
+
+func TestTrayImageSizeAccessibilityAndFileDropView(t *testing.T) {
+	_, tr := testTray(t)
+	red := testPNG(t, color.NRGBA{R: 255, A: 255})
+
+	// Explicit logical sizing sets exact NSImage point dimensions and caches
+	// identical calls, while differing dimensions replace the image.
+	if err := tr.SetImageSize(red, false, 64, 22); err != nil {
+		t.Fatalf("SetImageSize: %v", err)
+	}
+	img := send(tr.button, "image")
+	if img == 0 {
+		t.Fatal("button has no NSImage after SetImageSize")
+	}
+	if sz := msgSize(img, sel("size")); sz.Width != 64 || sz.Height != 22 {
+		t.Fatalf("NSImage size = %+v, want {64 22}", sz)
+	}
+	if err := tr.SetImageSize(bytes.Clone(red), false, 64, 22); err != nil || send(tr.button, "image") != img {
+		t.Fatal("same sized image replaced NSImage")
+	}
+	if err := tr.SetImageSize(red, false, 32, 20); err != nil || send(tr.button, "image") == img {
+		t.Fatal("changed logical size kept old NSImage")
+	}
+	if sz := msgSize(send(tr.button, "image"), sel("size")); sz.Width != 32 || sz.Height != 20 {
+		t.Fatalf("resized NSImage size = %+v, want {32 20}", sz)
+	}
+	if err := tr.SetImageSize(nil, false, 18, 18); err != nil {
+		t.Fatalf("SetImageSize clear: %v", err)
+	}
+	if send(tr.button, "image") != 0 {
+		t.Fatal("empty png did not clear NSImage")
+	}
+
+	// Accessibility label applies to the button.
+	tr.SetAccessibilityLabel("Upload shelf")
+	if got := goString(send(tr.button, "accessibilityLabel")); got != "Upload shelf" {
+		t.Fatalf("accessibilityLabel = %q, want %q", got, "Upload shelf")
+	}
+
+	// File drop adds an NSView subview only when enabled, preserves the
+	// button's own ObjC class, tracks button resizing, and cleans up on disable.
+	LinkTrayFileDrop()
+	origClass := tr.button.Class()
+	if tr.dropView != 0 {
+		t.Fatal("dropView created before SetFileDropEnabled(true)")
+	}
+	tr.SetFileDropEnabled(true)
+	t.Cleanup(func() { tr.SetFileDropEnabled(false) })
+	if tr.button.Class() != origClass {
+		t.Fatalf("button class changed from %v to %v", origClass, tr.button.Class())
+	}
+	if tr.dropView == 0 {
+		t.Fatal("dropView not created on SetFileDropEnabled(true)")
+	}
+	if send(tr.dropView, "superview") != tr.button {
+		t.Fatal("dropView is not a subview of tray button")
+	}
+	// Resizing the button resizes the drop subview via autoresizing mask.
+	msgSetSize(tr.button, sel("setFrameSize:"), NSSize{Width: 88, Height: 22})
+	if frame := msgRect(tr.dropView, sel("frame")); frame.Size.Width != 88 || frame.Size.Height != 22 {
+		t.Fatalf("dropView frame after button resize = %+v, want 88x22", frame)
+	}
+	if !sendBool(tr.dropView, "acceptsFirstMouse:", 0) {
+		t.Fatal("dropView acceptsFirstMouse: = false, want true")
+	}
+
+	tr.SetFileDropEnabled(false)
+	if tr.dropView != 0 || len(trayDropViews) != 0 {
+		t.Fatalf("dropView not cleaned up on disable: dropView=%v map=%d", tr.dropView, len(trayDropViews))
+	}
+}

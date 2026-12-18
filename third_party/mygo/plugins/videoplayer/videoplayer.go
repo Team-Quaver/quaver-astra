@@ -67,6 +67,8 @@ type Player struct {
 	state   State
 	onState []func(State)
 	off     func()
+
+	calls queue
 }
 
 // New makes a player of a file's path or a URL, in a window showing native UI.
@@ -121,7 +123,29 @@ func (p *Player) call(method string, args map[string]any) {
 		args = map[string]any{}
 	}
 	args["id"] = p.view.ID
-	go mygo.Native(pluginID).Call(context.Background(), method, args, nil)
+	p.calls.add(func() { mygo.Native(pluginID).Call(context.Background(), method, args, nil) })
+}
+
+// queue runs functions off the caller's goroutine, in the order they came in,
+// which a goroutine each would not keep.
+type queue struct {
+	mu   sync.Mutex
+	last chan struct{} // closed as the last function added returns
+}
+
+func (q *queue) add(fn func()) {
+	done := make(chan struct{})
+	q.mu.Lock()
+	before := q.last
+	q.last = done
+	q.mu.Unlock()
+	go func() {
+		defer close(done)
+		if before != nil {
+			<-before
+		}
+		fn()
+	}()
 }
 
 // Play plays it from where it is.
@@ -136,7 +160,8 @@ func (p *Player) Seek(to time.Duration) { p.call("seek", map[string]any{"ms": to
 // SetVolume sets how loud it plays, from 0 to 1.
 func (p *Player) SetVolume(v float64) { p.call("volume", map[string]any{"volume": v}) }
 
-// SetRate sets how fast it plays: 1 is normal speed.
+// SetRate sets how fast it plays: 1 is normal speed. A video that stands still
+// keeps still, and plays that fast from the next Play on.
 func (p *Player) SetRate(r float64) { p.call("rate", map[string]any{"rate": r}) }
 
 // Destroy stops it and takes its view away.

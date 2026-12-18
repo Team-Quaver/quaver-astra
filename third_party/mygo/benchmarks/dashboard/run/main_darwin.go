@@ -170,13 +170,13 @@ func main() {
 		}
 	}
 	m := &matrix{dylib: dylib, paths: paths, refresh: refresh, hoverN: *hoverN, opN: *opN, launches: *launches, shots: *shots}
-	for _, sc := range strings.Split(*scenarios, ",") {
+	for sc := range strings.SplitSeq(*scenarios, ",") {
 		sizes := *appRows
 		if sc == "list" {
 			sizes = *listRows
 		}
 		over := map[string]bool{}
-		for _, s := range strings.Split(sizes, ",") {
+		for s := range strings.SplitSeq(sizes, ",") {
 			rows, err := strconv.Atoi(s)
 			if err != nil {
 				log.Fatal(err)
@@ -556,7 +556,7 @@ func output(dir, name string, args ...string) string {
 func machine() Machine {
 	mem, _ := strconv.ParseUint(output("", "sysctl", "-n", "hw.memsize"), 10, 64)
 	display := ""
-	for _, line := range strings.Split(output("", "system_profiler", "SPDisplaysDataType"), "\n") {
+	for line := range strings.SplitSeq(output("", "system_profiler", "SPDisplaysDataType"), "\n") {
 		if s := strings.TrimSpace(line); strings.HasPrefix(s, "Resolution:") {
 			display = strings.TrimSpace(strings.TrimPrefix(s, "Resolution:"))
 			break

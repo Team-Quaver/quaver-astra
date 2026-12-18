@@ -83,7 +83,7 @@ func TestNSISCloseApp(t *testing.T) {
 	// shorter than an NSIS string.
 	var written strings.Builder
 	first, _, _ := strings.Cut(script, "FunctionEnd")
-	for _, line := range strings.Split(first, "\n") {
+	for line := range strings.SplitSeq(first, "\n") {
 		if text, ok := strings.CutPrefix(line, "  FileWrite $2 "); ok {
 			if len(text) > 1000 {
 				t.Errorf("line of %d characters: %s", len(text), text)
@@ -128,7 +128,7 @@ func TestWindowsInstaller(t *testing.T) {
 	// installer.
 	listed, _ := os.ReadFile(filepath.Join(dir, "signed.txt"))
 	var signed []string
-	for _, line := range strings.Split(strings.TrimSpace(string(listed)), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(string(listed)), "\n") {
 		signed = append(signed, filepath.Base(strings.Trim(line, "\r \"")))
 	}
 	if len(signed) != 3 || signed[0] != "Setup Test.exe" || signed[1] == signed[0] || signed[1] == signed[2] || signed[2] != "setup-test-setup-2.0.0-amd64.exe" {

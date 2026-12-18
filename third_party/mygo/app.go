@@ -315,7 +315,7 @@ func (a *Application) endSession() {
 	fire1(&a.onBeforeQuit, &QuitEvent{SessionEnding: true})
 	for _, w := range Windows() {
 		if w.native != nil {
-			fire1(&w.onClose, &CloseEvent{Window: w})
+			fire1(&w.onClose, &CloseEvent{Window: w, Quitting: true})
 			w.destroy()
 		}
 	}
@@ -466,7 +466,9 @@ func (a *Application) SetMenu(m *Menu) {
 	ready := a.ready
 	a.mu.Unlock()
 	if ready {
-		onMain(func() { backend().SetApplicationMenu(m.snapshot()) })
+		// The menu set last: calls may reach the main thread in
+		// another order than they assigned.
+		onMain(func() { backend().SetApplicationMenu(a.Menu().snapshot()) })
 	}
 }
 
@@ -495,7 +497,9 @@ func (a *Application) SetActivationPolicy(p ActivationPolicy) {
 	running := a.running
 	a.mu.Unlock()
 	if running {
-		onMain(func() { backend().App().SetActivationPolicy(string(p)) })
+		// The policy set last: calls may reach the main thread in
+		// another order than they assigned.
+		onMain(func() { backend().App().SetActivationPolicy(string(a.ActivationPolicy())) })
 	}
 }
 
@@ -586,7 +590,7 @@ func (a *Application) OnWindowAllClosed(fn func()) (off func()) {
 // e.PreventDefault cancels the quit.
 //
 // When the OS ends the session (logout, restart, shutdown), on Windows
-// (WM_ENDSESSION) and macOS (applicationWillTerminate:), OnBeforeQuit,
+// (WM_ENDSESSION) and macOS (the quit Apple Event's reason), OnBeforeQuit,
 // the windows' OnClose and OnWillQuit listeners are called too, with
 // e.SessionEnding set: the quit cannot be canceled, and the process may
 // be ended as soon as the listeners and OnQuit return, so they must do

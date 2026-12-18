@@ -1,6 +1,6 @@
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/app.go ./app.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/app.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./app.go	2026-12-12 20:34:47.572401916 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/app.go ./app.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/app.go	2026-12-18 03:22:16.000000000 +0800
++++ ./app.go	2026-12-18 17:14:02.291060701 +0800
 @@ -146,6 +146,7 @@
  	b := backend()
  	if err := b.Init(appHandler{}, platform.AppOptions{
@@ -9,9 +9,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/app.go ./app.go
  		ActivationPolicy: string(a.ActivationPolicy()),
  		DMABUFRenderer:   string(a.dmabuf),
  		Background:       devBackground,
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/app.go ./internal/linux/app.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/app.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./internal/linux/app.go	2026-12-12 20:34:47.390398369 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/internal/linux/app.go ./internal/linux/app.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/internal/linux/app.go	2026-12-18 03:22:16.000000000 +0800
++++ ./internal/linux/app.go	2026-12-18 17:14:02.291167595 +0800
 @@ -6,7 +6,6 @@
  	"errors"
  	"fmt"
@@ -91,10 +91,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/app.go
  func (b *Backend) Run() error {
  	b.running = true
  	gIdleAddFull(0, readyCallback, 0, 0)
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/system.go ./internal/linux/system.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/system.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./internal/linux/system.go	2026-12-12 20:34:47.587402209 +0800
-@@ -774,14 +774,18 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/internal/linux/system.go ./internal/linux/system.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/internal/linux/system.go	2026-12-18 03:22:16.000000000 +0800
++++ ./internal/linux/system.go	2026-12-18 17:14:02.291271822 +0800
+@@ -879,14 +879,18 @@
  }
  
  // desktopEntryID is the file name of the app's desktop entry: the one it
@@ -115,10 +115,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/system
  	exe, _ := os.Executable()
  	return filepath.Base(exe) + ".desktop"
  }
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/window.go ./internal/linux/window.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/window.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./internal/linux/window.go	2026-12-12 20:34:47.391398388 +0800
-@@ -1490,6 +1490,23 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/internal/linux/window.go ./internal/linux/window.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/internal/linux/window.go	2026-12-18 03:22:16.000000000 +0800
++++ ./internal/linux/window.go	2026-12-18 17:14:02.291426470 +0800
+@@ -1542,6 +1542,23 @@
  	return edge
  }
  
@@ -142,7 +142,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/window
  // showResizeCursor shows the cursor of a resize edge over the page, or
  // the page's own cursor again for -1.
  func (w *window) showResizeCursor(edge int32) {
-@@ -1737,13 +1754,22 @@
+@@ -1789,13 +1806,22 @@
  		if w.layerMove != nil && w.moveLayer(sx, sy, state) {
  			return true
  		}
@@ -169,9 +169,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/internal/linux/window
  	}
  	w.pressed(event, sx, sy)
  	if edge := w.resizeEdge(px, py); edge >= 0 {
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/internal/platform/platform.go ./internal/platform/platform.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/internal/platform/platform.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./internal/platform/platform.go	2026-12-12 20:34:47.589402248 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/internal/platform/platform.go ./internal/platform/platform.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/internal/platform/platform.go	2026-12-18 03:22:16.000000000 +0800
++++ ./internal/platform/platform.go	2026-12-18 17:14:02.291611322 +0800
 @@ -246,6 +246,10 @@
  // AppOptions configures Backend.Init.
  type AppOptions struct {
@@ -183,9 +183,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/internal/platform/pla
  	// ActivationPolicy is "regular" (default), "accessory" or "prohibited".
  	// Only meaningful on macOS.
  	ActivationPolicy string
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/login.go ./login.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/login.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./login.go	2026-12-12 20:34:47.396398486 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/login.go ./login.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/login.go	2026-12-18 03:22:16.000000000 +0800
++++ ./login.go	2026-12-18 17:14:02.291703184 +0800
 @@ -58,6 +58,16 @@
  	return openedAtLogin || onMainValue(func() bool { return backend().App().OpenedAtLogin() })
  }
@@ -203,10 +203,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/login.go ./login.go
  // appID identifies the app to the system: its identifier, else its name.
  func appID() string {
  	if info, ok := packageInfo(); ok && info.Identifier != "" {
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/internal/frontend/frontend.go ./plugins/updater/internal/frontend/frontend.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/internal/frontend/frontend.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./plugins/updater/internal/frontend/frontend.go	2026-12-12 20:34:47.397398505 +0800
-@@ -34,6 +34,9 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/plugins/updater/internal/frontend/frontend.go ./plugins/updater/internal/frontend/frontend.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/plugins/updater/internal/frontend/frontend.go	2026-12-18 03:22:16.000000000 +0800
++++ ./plugins/updater/internal/frontend/frontend.go	2026-12-18 17:14:02.291775341 +0800
+@@ -37,6 +37,9 @@
  	Texts() Texts
  	// Icon returns the PNG image of the window, or nil.
  	Icon() []byte
@@ -216,10 +216,24 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/inter
  	// User reports whether the user asked for the check: the window shows
  	// in front.
  	User() bool
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/internal/markdown/markdown.go ./plugins/updater/internal/markdown/markdown.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/internal/markdown/markdown.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./plugins/updater/internal/markdown/markdown.go	2026-12-12 20:36:21.339448417 +0800
-@@ -49,6 +49,7 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/plugins/updater/internal/markdown/markdown.go ./plugins/updater/internal/markdown/markdown.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/plugins/updater/internal/markdown/markdown.go
++++ ./plugins/updater/internal/markdown/markdown.go
+@@ -1,8 +1,10 @@
+ // Package markdown parses the release notes of the update window. It
+ // knows what changelogs use: headings, paragraphs, nested lists, block
+-// quotes, fenced code, rules, emphasis, code spans and links. Everything
+-// else is text: raw HTML stays text, and links only go to http, https and
+-// mailto URLs, so notes cannot run code in the window.
++// quotes, fenced code, rules, emphasis, code spans, links and images.
++// GitHub writes uploaded images as raw <img> tags, so those become
++// images too, reading only src and alt; everything else HTML stays text,
++// and links and images only go to http, https and mailto URLs, so notes
++// cannot run code in the window.
+ package markdown
+ 
+ import (
+@@ -49,6 +51,7 @@
  	Emphasis
  	Strong
  	Link
@@ -227,7 +241,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/inter
  )
  
  // Inline is a run of text in a paragraph or heading.
-@@ -326,13 +327,15 @@
+@@ -353,17 +356,28 @@
  				start++
  			}
  			if text, href, n, ok := parseLink(s[start:]); ok {
@@ -235,7 +249,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/inter
  				if image {
 -					children = []Inline{{Kind: Text, Text: text}}
 +					if SafeURL(href) {
-+						in = append(in, Inline{Kind: Image, Text: text, URL: href})
++						in.add(Inline{Kind: Image, Text: text, URL: href})
 +					} else {
 +						in.text(text)
 +					}
@@ -247,18 +261,160 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/inter
  				i = start + n
  				continue
  			}
-@@ -540,6 +543,8 @@
+ 		case c == '<':
++			if img, n, ok := parseHTMLImage(s[i:]); n > 0 {
++				if ok {
++					in.add(img)
++				} else {
++					in.text(s[i : i+n])
++				}
++				i += n
++				continue
++			}
+ 			if end := strings.IndexByte(s[i:], '>'); end > 0 {
+ 				if u := s[i+1 : i+end]; !strings.ContainsAny(u, " <") && SafeURL(u) {
+ 					in.link(u, []Inline{{Kind: Text, Text: u}})
+@@ -445,6 +459,125 @@
+ 	}
+ 	dest = strings.TrimSuffix(strings.TrimPrefix(dest, "<"), ">")
+ 	return s[1:end], dest, end + 2 + close + 1, true
++}
++
++// maxHTMLTag bounds the scan of a raw <img> tag. Notes come from the
++// update feed: a flood of "<img" that never closes must not rescan the
++// rest of the document from every position.
++const maxHTMLTag = 4096
++
++// parseHTMLImage parses a raw <img ...> tag at the start of s, as GitHub
++// writes uploaded images in release notes. It reads only src and alt,
++// requires src to be a URL the window may open, and returns the length
++// consumed. When s starts with a candidate <img tag that is malformed or
++// has an unsafe src, n is still non-zero so the tag stays literal text.
++func parseHTMLImage(s string) (Inline, int, bool) {
++	var zero Inline
++	if len(s) < 5 || !strings.EqualFold(s[1:4], "img") {
++		return zero, 0, false
++	}
++	switch s[4] {
++	case ' ', '\t', '\n', '\r', '/', '>':
++	default:
++		return zero, 0, false
++	}
++	limit := min(len(s), maxHTMLTag)
++	quote := byte(0)
++	end := -1
++	for i := 4; i < limit; i++ {
++		c := s[i]
++		if quote != 0 {
++			if c == quote {
++				quote = 0
++			}
++			continue
++		}
++		switch c {
++		case '"', '\'':
++			quote = c
++		case '<':
++			return zero, limit, false
++		case '>':
++			end = i
++		}
++		if end >= 0 {
++			break
++		}
++	}
++	if end < 0 {
++		return zero, limit, false
++	}
++	var src, alt string
++	hasSrc := false
++	for p := 5; p < end; {
++		for p < end && isHTMLSpace(s[p]) {
++			p++
++		}
++		if p >= end {
++			break
++		}
++		if s[p] == '/' {
++			p++
++			continue
++		}
++		start := p
++		for p < end && !isHTMLSpace(s[p]) && s[p] != '=' && s[p] != '/' {
++			p++
++		}
++		if p == start {
++			p++
++			continue
++		}
++		name := strings.ToLower(s[start:p])
++		for p < end && isHTMLSpace(s[p]) {
++			p++
++		}
++		value := ""
++		if p < end && s[p] == '=' {
++			p++
++			for p < end && isHTMLSpace(s[p]) {
++				p++
++			}
++			if p < end && (s[p] == '"' || s[p] == '\'') {
++				q := s[p]
++				p++
++				start = p
++				for p < end && s[p] != q {
++					p++
++				}
++				value = s[start:p]
++				if p < end {
++					p++
++				}
++			} else {
++				start = p
++				for p < end && !isHTMLSpace(s[p]) {
++					p++
++				}
++				value = s[start:p]
++			}
++		}
++		switch name {
++		case "src":
++			if !hasSrc {
++				src = html.UnescapeString(value)
++				hasSrc = true
++			}
++		case "alt":
++			if alt == "" {
++				alt = html.UnescapeString(value)
++			}
++		}
++	}
++	src = strings.TrimSpace(src)
++	if !SafeURL(src) {
++		return zero, end + 1, false
++	}
++	return Inline{Kind: Image, Text: alt, URL: src}, end + 1, true
++}
++
++func isHTMLSpace(c byte) bool {
++	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
+ }
+ 
+ // SafeURL reports whether u is a URL the window opens: http, https or
+@@ -567,6 +700,8 @@
  			b.WriteString(`<a href="` + html.EscapeString(in.URL) + `">`)
  			writeInlines(b, in.Children)
  			b.WriteString("</a>")
+-		}
+-	}
+-}
 +		case Image:
 +			b.WriteString(`<img src="` + html.EscapeString(in.URL) + `" alt="` + html.EscapeString(in.Text) + `">`)
- 		}
- 	}
- }
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/internal/markdown/markdown_test.go ./plugins/updater/internal/markdown/markdown_test.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/internal/markdown/markdown_test.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./plugins/updater/internal/markdown/markdown_test.go	2026-12-12 20:34:47.599402443 +0800
++		}
++	}
++}
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/plugins/updater/internal/markdown/markdown_test.go ./plugins/updater/internal/markdown/markdown_test.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/plugins/updater/internal/markdown/markdown_test.go
++++ ./plugins/updater/internal/markdown/markdown_test.go
 @@ -37,7 +37,7 @@
  		{"[**bold** link](https://example.com)", `<p><a href="https://example.com"><strong>bold</strong> link</a></p>`},
  		{"[bad](javascript:alert(1))", "<p>bad)</p>"},
@@ -268,9 +424,77 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/inter
  		{"<https://example.com> <b>hi</b>", `<p><a href="https://example.com">https://example.com</a> &lt;b&gt;hi&lt;/b&gt;</p>`},
  		{"See https://example.com/x_(y). Or (https://example.com).", `<p>See <a href="https://example.com/x_(y)">https://example.com/x_(y)</a>. Or (<a href="https://example.com">https://example.com</a>).</p>`},
  		{"<script>alert(1)</script>", "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>"},
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/nativewindow.go ./plugins/updater/nativewindow.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/nativewindow.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./plugins/updater/nativewindow.go	2026-12-12 20:34:47.397398505 +0800
+@@ -51,6 +51,67 @@
+ 		if got := HTML(Parse(tc.in)); got != tc.want {
+ 			t.Errorf("HTML(Parse(%q))\n got %s\nwant %s", tc.in, got, tc.want)
+ 		}
++	}
++}
++
++// GitHub's release editor saves uploaded images as raw HTML <img> tags
++// rather than Markdown. The parser used to escape the whole tag, so the
++// update window showed markup where the screenshot should be. Only src
++// and alt are read; other attributes are dropped and unsafe tags stay
++// literal text.
++func TestHTMLImage(t *testing.T) {
++	for _, tc := range []struct{ name, in, want string }{
++		{
++			"github upload",
++			`<img width="1234" height="567" alt="screenshot" src="https://github.com/user-attachments/assets/abc" />`,
++			`<p><img src="https://github.com/user-attachments/assets/abc" alt="screenshot"></p>`,
++		},
++		{
++			"attributes across lines and entities",
++			"<img\n width=\"100\"\n alt=\"a &amp; b\"\n src=\"https://example.com/a.png?x=1&amp;y=2\">",
++			`<p><img src="https://example.com/a.png?x=1&amp;y=2" alt="a &amp; b"></p>`,
++		},
++		{
++			"uppercase and single quotes",
++			"<IMG SRC='https://example.com/a.png' ALT='logo'>",
++			`<p><img src="https://example.com/a.png" alt="logo"></p>`,
++		},
++		{
++			"alt with a closing bracket",
++			`<img alt="a > b" src="https://example.com/a.png">`,
++			`<p><img src="https://example.com/a.png" alt="a &gt; b"></p>`,
++		},
++		{
++			"unknown attributes are dropped",
++			`<img src="https://example.com/a.png" onerror="alert(1)">`,
++			`<p><img src="https://example.com/a.png" alt=""></p>`,
++		},
++		{
++			"two images",
++			"<img src=\"https://example.com/a.png\">\n<img src=\"https://example.com/b.png\">",
++			`<p><img src="https://example.com/a.png" alt=""> <img src="https://example.com/b.png" alt=""></p>`,
++		},
++		{
++			"unsafe src stays text",
++			`<img src="javascript:alert(1)" alt="x">`,
++			"<p>&lt;img src=&#34;javascript:alert(1)&#34; alt=&#34;x&#34;&gt;</p>",
++		},
++		{
++			"missing src stays text",
++			`<img alt="x">`,
++			"<p>&lt;img alt=&#34;x&#34;&gt;</p>",
++		},
++		{
++			"unterminated stays text",
++			`<img src="https://example.com/a.png`,
++			"<p>&lt;img src=&#34;https://example.com/a.png</p>",
++		},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			if got := HTML(Parse(tc.in)); got != tc.want {
++				t.Errorf("HTML(Parse(%q))\n got %s\nwant %s", tc.in, got, tc.want)
++			}
++		})
+ 	}
+ }
+ 
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/plugins/updater/nativewindow.go ./plugins/updater/nativewindow.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/plugins/updater/nativewindow.go	2026-12-18 03:22:16.000000000 +0800
++++ ./plugins/updater/nativewindow.go	2026-12-18 17:14:02.292061474 +0800
 @@ -15,6 +15,8 @@
  	s     frontend.Session
  	texts frontend.Texts
@@ -298,10 +522,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/nativ
  			})
  		})
  	}
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/nativewindow_test.go ./plugins/updater/nativewindow_test.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/nativewindow_test.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./plugins/updater/nativewindow_test.go	2026-12-12 20:34:47.397398505 +0800
-@@ -51,6 +51,7 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/plugins/updater/nativewindow_test.go ./plugins/updater/nativewindow_test.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/plugins/updater/nativewindow_test.go
++++ ./plugins/updater/nativewindow_test.go
+@@ -52,6 +52,7 @@
  func (s *fakeSession) Done() <-chan struct{}               { return nil }
  func (s *fakeSession) Texts() frontend.Texts               { return s.texts }
  func (s *fakeSession) Icon() []byte                        { return s.icon }
@@ -309,9 +533,36 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/nativ
  func (s *fakeSession) User() bool                          { return true }
  func (s *fakeSession) Fit(width, height int)               { s.fits <- [2]int{width, height} }
  
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/notes.go ./plugins/updater/notes.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/notes.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./plugins/updater/notes.go	2026-12-12 20:34:47.397398505 +0800
+@@ -147,6 +148,26 @@
+ 	}}
+ }
+ 
++// GitHub uploads images in release notes as raw HTML <img> tags. The
++// notes parser turns those into Image inlines, but the netimage element
++// had no size of its own inside the 220-DIP box, so its placeholder and
++// picture were never drawn and the area stayed blank. The picture box
++// must paint over the background.
++func TestRawHTMLImageNotes(t *testing.T) {
++	blocks := markdown.Parse(`<img width="3840" height="2160" alt="shot" src="http://127.0.0.1:1/a.png" />`)
++	const bg = "#ff00ff"
++	tt := ui.NewTester(func() {
++		ui.Box().Style(style.Background(style.Hex(bg)), style.Width(400), style.Height(300)).Children(func() {
++			notes(ui.Current(), blocks, "")
++		})
++	}, 400, 300)
++	tt.Frame()
++	p := tt.Image().RGBAAt(200, 110)
++	if p.R == 0xff && p.G == 0x00 && p.B == 0xff {
++		t.Errorf("the raw HTML image box is blank: pixel %v is still the background", p)
++	}
++}
++
+ func TestAvailable(t *testing.T) {
+ 	s := newFakeSession(available(1, "### Fixed\n\n- [The editor](https://example.com/editor) lost a **bug**\n  - nested\n\n```\ncode\n```"))
+ 	_, tt := show(s, frontend.ReleaseWidth, frontend.ReleaseHeight)
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/plugins/updater/notes.go ./plugins/updater/notes.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/plugins/updater/notes.go
++++ ./plugins/updater/notes.go
 @@ -1,18 +1,21 @@
  package updater
  
@@ -348,17 +599,18 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/notes
  }
  
  // rightToLeft reports whether the first strongly directional letter of
-@@ -116,10 +120,66 @@
+@@ -116,8 +120,64 @@
  	case markdown.Rule:
  		ui.Divider()
  	default:
 -		n.paragraph(b.Inlines, style.Attr{})
+-	}
 +		if !n.images(b.Inlines) {
 +			n.paragraph(b.Inlines, style.Attr{})
 +		}
- 	}
- }
- 
++	}
++}
++
 +// images makes the pictures of a paragraph that holds only pictures, and
 +// reports whether it did: a picture in a line of text stays a link, as a
 +// RichText holds text alone.
@@ -386,7 +638,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/notes
 +			continue
 +		}
 +		ui.Box().Style(style.Width(style.Fill), style.Height(220), style.Radius(4), style.Overflow(style.Clip)).Children(func() {
-+			netimage.Image(src, netimage.Options{Fit: ui.Contain})
++			netimage.Image(src, netimage.Options{Fit: ui.Contain}).Style(style.Width(style.Fill), style.Height(style.Fill))
 +		})
 +	}
 +	return true
@@ -411,28 +663,29 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/notes
 +		return u.String(), true
 +	}
 +	return "", false
-+}
-+
+ }
+ 
  // paragraph makes the text of a paragraph or heading, which the user may
- // select.
- func (n *notesStyle) paragraph(inlines []markdown.Inline, st style.Attr) {
 @@ -164,6 +224,12 @@
  			n.runs(in.Children, style.Of(st, style.FontWeight(style.Bold)), url)
  		case markdown.Link:
  			n.runs(in.Children, st, in.URL)
+-		}
+-	}
+-}
 +		case markdown.Image:
 +			if u, ok := noteImageURL(n.imageBase, in.URL); ok {
 +				ui.Link(in.Text, u).Style(st)
 +			} else {
 +				ui.Text(in.Text).Style(st)
 +			}
- 		}
- 	}
- }
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/session.go ./plugins/updater/session.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/session.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./plugins/updater/session.go	2026-12-12 20:34:47.398398525 +0800
-@@ -168,6 +168,10 @@
++		}
++	}
++}
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/plugins/updater/session.go ./plugins/updater/session.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/plugins/updater/session.go	2026-12-18 03:22:16.000000000 +0800
++++ ./plugins/updater/session.go	2026-12-18 17:14:02.292213725 +0800
+@@ -170,6 +170,10 @@
  // Icon returns the icon of the window, or nil.
  func (s *session) Icon() []byte { return s.u.icon() }
  
@@ -443,9 +696,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/sessi
  // icon returns the PNG image of the update window: Options.Icon, else
  // icon.png among the app's resources, or nil.
  func (u *updater) icon() []byte {
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/updater.go ./plugins/updater/updater.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/updater.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./plugins/updater/updater.go	2026-12-12 20:34:47.398398525 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/plugins/updater/updater.go ./plugins/updater/updater.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/plugins/updater/updater.go	2026-12-18 03:22:16.000000000 +0800
++++ ./plugins/updater/updater.go	2026-12-18 17:14:02.292271837 +0800
 @@ -39,6 +39,7 @@
  	"os"
  	"path/filepath"
@@ -454,7 +707,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/updat
  	"sync"
  	"sync/atomic"
  	"time"
-@@ -87,6 +88,29 @@
+@@ -86,6 +87,29 @@
  	// the error itself. It is called on the goroutine of the check, not
  	// on the main thread, so it must be safe to call from any goroutine.
  	ErrorDetail func(error) string
@@ -519,7 +772,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/updat
  // state is what updater.json keeps.
  type state struct {
  	// AutomaticChecks is nil until the app or the user chose.
-@@ -348,7 +400,7 @@
+@@ -350,7 +402,7 @@
  
  // start schedules the automatic checks, once the app is ready.
  func (u *updater) start() {
@@ -528,7 +781,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/updat
  		return
  	}
  	u.load()
-@@ -546,7 +598,7 @@
+@@ -583,7 +635,7 @@
  func (u *updater) run(s *session) {
  	defer u.end(s)
  	t := s.t
@@ -537,7 +790,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/updat
  		u.update(func(*state) { u.available = "" })
  		s.set(t.unavailableView())
  		s.show()
-@@ -565,7 +617,7 @@
+@@ -602,7 +654,7 @@
  	if s.User() {
  		s.show()
  	}
@@ -546,10 +799,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/plugins/updater/updat
  	if s.ctx.Err() != nil {
  		return // canceled
  	}
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/engine.go ./ui/engine.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/engine.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./ui/engine.go	2026-12-12 20:37:31.469597217 +0800
-@@ -53,9 +53,12 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/ui/engine.go ./ui/engine.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/ui/engine.go	2026-12-18 03:22:16.000000000 +0800
++++ ./ui/engine.go	2026-12-18 17:14:02.292394669 +0800
+@@ -58,9 +58,12 @@
  	// the appearance with, when the app set them (SetThemes).
  	themeSet bool
  	themes   [2]*Theme
@@ -565,7 +818,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/engine.go ./ui/eng
  	systemDark    bool
  	systemDarkSet bool
  	// lit is the theme the app set or the appearance chose, which theme
-@@ -1405,6 +1408,10 @@
+@@ -1503,6 +1506,10 @@
  	handle(fn)
  }
  
@@ -576,10 +829,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/engine.go ./ui/eng
  // Theme returns the window's theme. A binding, memo or effect reading it
  // runs again when the theme changes; a view's body reads it as it is now.
  func (c *Context) Theme() *Theme {
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/layer.go ./ui/layer.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/layer.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./ui/layer.go	2026-12-12 20:34:47.604402540 +0800
-@@ -757,6 +757,7 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/ui/layer.go ./ui/layer.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/ui/layer.go	2026-12-18 03:22:16.000000000 +0800
++++ ./ui/layer.go	2026-12-18 17:14:02.292679315 +0800
+@@ -827,6 +827,7 @@
  	if e.closed {
  		return func() {}
  	}
@@ -587,10 +840,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/layer.go ./ui/laye
  	t := &timer{at: e.clock().Add(d), fn: fn}
  	e.timers = append(e.timers, t)
  	t.stop = e.host.wakeAt(t.at)
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/node.go ./ui/node.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/node.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./ui/node.go	2026-12-12 20:34:47.606402579 +0800
-@@ -681,7 +681,7 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/ui/node.go ./ui/node.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/ui/node.go	2026-12-18 03:22:16.000000000 +0800
++++ ./ui/node.go	2026-12-18 17:14:02.292849740 +0800
+@@ -698,7 +698,7 @@
  		e.barOver, e.barOverAxis = 0, 0
  	}
  	if e.barDrag.id == id {
@@ -598,11 +851,11 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/node.go ./ui/node.
 +		e.setBarDrag(barDrag{})
  	}
  	e.retired = append(e.retired, id)
- }
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/scrollbar.go ./ui/scrollbar.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/scrollbar.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./ui/scrollbar.go	2026-12-12 20:34:47.403398622 +0800
-@@ -462,6 +462,46 @@
+ 	if !e.inFrame && !e.tidyChecked {
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/ui/scrollbar.go ./ui/scrollbar.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/ui/scrollbar.go	2026-12-18 03:22:16.000000000 +0800
++++ ./ui/scrollbar.go	2026-12-18 17:14:02.292997847 +0800
+@@ -488,6 +488,46 @@
  	start, from, travel, reach float32
  }
  
@@ -649,7 +902,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/scrollbar.go ./ui/
  // scrollGeometry is where the scroll bars of a container go.
  type scrollGeometry struct {
  	vertical, horizontal bool
-@@ -722,8 +762,8 @@
+@@ -817,8 +857,8 @@
  	}
  	switch {
  	case along >= tStart && along < tStart+tLen:
@@ -660,7 +913,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/scrollbar.go ./ui/
  		if xe.motion != nil && xe.motion.tracks[propScroll] != nil {
  			// A scroll on its way stops.
  			xe.motion.tracks[propScroll] = nil
-@@ -799,7 +839,7 @@
+@@ -894,7 +934,7 @@
  	d := e.barDrag
  	n := e.n(d.id)
  	if n.flags&flagRemoved != 0 {
@@ -668,8 +921,8 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/scrollbar.go ./ui/
 +		e.setBarDrag(barDrag{})
  		return
  	}
- 	xe := e.ext[d.id]
-@@ -853,7 +893,7 @@
+ 	p = e.unpose(d.id, p)
+@@ -949,7 +989,7 @@
  // endBarDrag ends a drag of id's thumb, if one is on its way.
  func (e *engine) endBarDrag(id nodeID) {
  	if e.barDrag.id == id && id != 0 {
@@ -678,9 +931,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/scrollbar.go ./ui/
  		e.mark(id, dirtyPaint)
  		if e.snap != nil {
  			// Let go, it rests at the nearest place.
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/select.go ./ui/select.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/select.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./ui/select.go	2026-12-12 20:37:02.130024800 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/ui/select.go ./ui/select.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/ui/select.go	2026-12-18 03:22:16.000000000 +0800
++++ ./ui/select.go	2026-12-18 17:14:02.293137240 +0800
 @@ -47,7 +47,7 @@
  // scroll when there are more than the window has room for, and give the
  // focus back to the select as they close.
@@ -761,9 +1014,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/select.go ./ui/sel
  						return "✓"
  					}
  					return ""
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/timerstats.go ./ui/timerstats.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/timerstats.go	1970-01-01 08:00:00.000000000 +0800
-+++ ./ui/timerstats.go	2026-12-12 20:34:47.404398642 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/ui/timerstats.go ./ui/timerstats.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/ui/timerstats.go	1970-01-01 08:00:00.000000000 +0800
++++ ./ui/timerstats.go	2026-12-18 17:14:02.293171775 +0800
 @@ -0,0 +1,109 @@
 +package ui
 +
@@ -874,10 +1127,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/timerstats.go ./ui
 +	}
 +	return fn
 +}
-diff -ruN '--exclude=.git' /tmp/mygo-up/mygo-1.0.0-beta.12/ui/window.go ./ui/window.go
---- /tmp/mygo-up/mygo-1.0.0-beta.12/ui/window.go	2026-12-12 17:42:31.000000000 +0800
-+++ ./ui/window.go	2026-12-12 20:36:39.506242912 +0800
-@@ -189,10 +189,14 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.14/ui/window.go ./ui/window.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.14/ui/window.go	2026-12-18 03:22:16.000000000 +0800
++++ ./ui/window.go	2026-12-18 17:14:02.293241574 +0800
+@@ -190,10 +190,14 @@
  // (WithPreferences), or the app's (SetThemes). A window asks the system;
  // elsewhere, as in a Tester, what SetDark recorded of it.
  func (e *engine) systemTheme() {

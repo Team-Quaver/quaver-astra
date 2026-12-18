@@ -415,7 +415,11 @@ func scanDelimiterRow(line string) ([]Align, bool) {
 // optional pipe, then cells between pipes. A pipe immediately after a
 // backslash does not split, whatever precedes the backslash.
 func splitRow(line string) [][2]int {
-	var cells [][2]int
+	return splitRowAppend(line, nil)
+}
+
+func splitRowAppend(line string, cells [][2]int) [][2]int {
+	cells = cells[:0]
 	i := 0
 	if i < len(line) && line[i] == '|' {
 		i++

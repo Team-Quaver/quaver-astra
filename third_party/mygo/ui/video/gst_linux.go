@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package video
 
@@ -41,6 +41,7 @@ var (
 	gstElementSetState       func(el uintptr, state int32) int32
 	gstElementGetBus         func(el uintptr) uintptr
 	gstBusTimedPopFiltered   func(bus uintptr, timeout uint64, types uint32) uintptr
+	gstBusSetFlushing        func(bus uintptr, flushing bool)
 	gstMessageParseError     func(msg uintptr, err, debug *uintptr)
 	gstMessageParseBuffering func(msg uintptr, percent *int32)
 	gstMiniObjectUnref       func(obj uintptr)
@@ -181,6 +182,7 @@ func loadGStreamer() error {
 		purego.RegisterLibFunc(&gstElementSetState, gst, "gst_element_set_state")
 		purego.RegisterLibFunc(&gstElementGetBus, gst, "gst_element_get_bus")
 		purego.RegisterLibFunc(&gstBusTimedPopFiltered, gst, "gst_bus_timed_pop_filtered")
+		purego.RegisterLibFunc(&gstBusSetFlushing, gst, "gst_bus_set_flushing")
 		purego.RegisterLibFunc(&gstMessageParseError, gst, "gst_message_parse_error")
 		purego.RegisterLibFunc(&gstMessageParseBuffering, gst, "gst_message_parse_buffering")
 		purego.RegisterLibFunc(&gstMessageParseBufferingStats, gst, "gst_message_parse_buffering_stats")
@@ -281,9 +283,10 @@ type gstEngine struct {
 	pipe, sink, bus uintptr
 	// memfd holds the bytes of OpenData, which the playbin reads as a
 	// file of /proc/self/fd; -1 for none.
-	memfd int
-	quit  chan struct{}
-	done  sync.WaitGroup
+	memfd    int
+	quit     chan struct{}
+	msgDone  chan struct{}
+	pullDone chan struct{}
 
 	mu sync.Mutex
 	// ring are the frames copied out of the samples: shown is the one
@@ -336,7 +339,15 @@ func newEngine(s source) (media.Engine, error) {
 	if err := loadGStreamer(); err != nil {
 		return nil, err
 	}
-	e := &gstEngine{memfd: -1, shown: -1, latest: -1, quit: make(chan struct{}), rate: 1}
+	e := &gstEngine{
+		memfd:    -1,
+		shown:    -1,
+		latest:   -1,
+		quit:     make(chan struct{}),
+		msgDone:  make(chan struct{}),
+		pullDone: make(chan struct{}),
+		rate:     1,
+	}
 	uri := s.url
 	if s.data != nil {
 		fd, err := memfd(s.data)
@@ -368,7 +379,6 @@ func newEngine(s source) (media.Engine, error) {
 	}
 	e.bus = gstElementGetBus(e.pipe)
 	gstElementSetState(e.pipe, gstStatePaused)
-	e.done.Add(2)
 	go e.pull()
 	go e.messages()
 	return e, nil
@@ -401,7 +411,7 @@ func memfd(data []byte) (int, error) {
 // while none comes, the frame the sink holds last, which is the one a
 // paused pipeline prerolled after loading or a seek: taken once each.
 func (e *gstEngine) pull() {
-	defer e.done.Done()
+	defer close(e.pullDone)
 	var lastBuf uintptr
 	lastPTS := ^uint64(0)
 	for {
@@ -411,6 +421,14 @@ func (e *gstEngine) pull() {
 		default:
 		}
 		s := gstAppSinkTryPullSample(e.sink, uint64(20*time.Millisecond))
+		select {
+		case <-e.quit:
+			if s != 0 {
+				gstMiniObjectUnref(s)
+			}
+			return
+		default:
+		}
 		if s == 0 && gstAppSinkIsEOS(e.sink) {
 			// Which returns at once: nothing comes until a seek.
 			select {
@@ -562,7 +580,7 @@ func le64(b []byte) uint64 { return uint64(le32(b)) | uint64(le32(b[4:]))<<32 }
 // messages reads what the pipeline reports: that it prerolled, its end,
 // an error, a stream's buffering.
 func (e *gstEngine) messages() {
-	defer e.done.Done()
+	defer close(e.msgDone)
 	const types = gstMessageEOS | gstMessageError | gstMessageBuffering | gstMessageDurationChanged | gstMessageAsyncDone | gstMessageElement
 	for {
 		select {
@@ -583,6 +601,9 @@ func (e *gstEngine) messages() {
 func (e *gstEngine) handle(msg uintptr, kind uint32) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.closed {
+		return
+	}
 	switch kind {
 	case gstMessageElement:
 		t := missingDecoder(msg)
@@ -905,7 +926,7 @@ func (e *gstEngine) SetMuted(m bool) {
 	setProperty(e.pipe, "mute", gTypeBoolean, func(g *gValue) { gValueSetBoolean(g, m) })
 }
 
-// Close stops the goroutines, then the pipeline, which may take a moment.
+// Close stops the goroutines and pipeline.
 func (e *gstEngine) Close() error {
 	e.mu.Lock()
 	if e.closed {
@@ -916,10 +937,22 @@ func (e *gstEngine) Close() error {
 	e.wake = nil
 	e.mu.Unlock()
 	close(e.quit)
-	e.done.Wait()
+	gstBusSetFlushing(e.bus, true)
+	<-e.msgDone
 	gstElementSetState(e.pipe, gstStateNull)
+	<-e.pullDone
 	e.free()
 	return nil
+}
+
+// NativePlayer returns the playbin's GstElement, or 0 once it is closed.
+func (e *gstEngine) NativePlayer() uintptr {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return 0
+	}
+	return e.pipe
 }
 
 func (e *gstEngine) free() {
@@ -939,3 +972,5 @@ func (e *gstEngine) free() {
 		e.memfd = -1
 	}
 }
+
+var _ media.NativePlayer = (*gstEngine)(nil)

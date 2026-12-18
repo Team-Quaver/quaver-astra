@@ -156,7 +156,7 @@ func splitButton(c *Context, label string, primary bool) SplitButtonParts {
 			icon.baseStyle(splitArrowStyle.get(), ink)
 		})
 	}
-	e.roveIn(id)
+	e.roveIn(id, roveStop)
 	arrow := p.Arrow.id
 	// Alt+Down opens the menu from Button, as on a menu button.
 	p.Button.OnKey(func(k KeyEvent) bool {

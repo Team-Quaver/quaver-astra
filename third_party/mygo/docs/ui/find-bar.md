@@ -19,6 +19,38 @@ The app finds: the function counts the matches of the query, and the bar
 follows it, keeping the current match, from 0, below the count; the app
 shows the current match, following its signal.
 
+## Finding in texts
+
+`ui.TextHighlight` finds and marks for you in the texts an element shows,
+as a browser's find in page does: texts, rich texts, a
+[Markdown view](markdown.md#finding-in-a-view), a `Selectable` document.
+It marks every match of its terms, case-insensitively, the current one in
+another color, scrolls the current match into view as it changes, and
+counts the matches for the bar:
+
+```go
+finding, query, match := ui.NewSignal(false), ui.NewSignal(""), ui.NewSignal(0)
+found := &ui.TextHighlight{
+	Terms:   func() []string { return []string{query.Get()} },
+	Current: func() int { return match.Get() },
+}
+ui.FindBar(finding, query, found.Count, match)
+ui.Column().Children(func() {
+	for _, p := range paragraphs {
+		ui.Text(p)
+	}
+}).HighlightText(found)
+```
+
+The marks are painted under the glyphs, over the texts as they are laid
+out: the texts, their runs and what Copy copies stay as they are, and the
+marks follow the texts as they change. Hidden and `Unselectable` texts,
+the labels of controls and the texts of text inputs are left out (text
+inputs style ranges with `TextRanges`). Several terms mark a search's
+keywords at once; without `Current`, no match is the current one. `Color`
+and `CurrentColor` set the marks' colors, a light yellow and an orange by
+default.
+
 ## Keyboard
 
 Enter in the field goes to the next match, Shift+Enter to the previous, as

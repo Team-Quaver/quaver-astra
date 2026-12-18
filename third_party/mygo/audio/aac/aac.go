@@ -1,7 +1,7 @@
 // Package aac decodes AAC-LC for package audio, using AudioToolbox on macOS,
-// Media Foundation on Windows, and github.com/tphakala/go-aac elsewhere. It
-// decodes MP4 (.m4a, and fragmented .m4s as DASH streams it), through package
-// audio/mp4, and ADTS (.aac). Import it for its side effect:
+// Media Foundation on Windows, GStreamer on Linux, and github.com/tphakala/go-aac
+// elsewhere. It decodes MP4 (.m4a, and fragmented .m4s as DASH streams it),
+// through package audio/mp4, and ADTS (.aac). Import it for its side effect:
 //
 //	import _ "github.com/egoist/mygo/audio/aac"
 //
@@ -9,7 +9,7 @@
 // fail to open, and mp4.Track's Decodable says so of them.
 //
 // The desktop native backends use only the operating system's decoder and
-// have no LGPL dependency. Linux, iOS, and other targets use go-aac, which is
+// have no LGPL dependency. iOS, Android, and other targets use go-aac, which is
 // under the LGPL 2.1 or later.
 package aac
 

@@ -1,4 +1,4 @@
-//go:build !(darwin && !ios) && !(windows && (amd64 || arm64)) && !(linux && !android && (amd64 || arm64)) && !(js && wasm) && !ios && !android
+//go:build !(darwin && !ios) && !(windows && (amd64 || arm64)) && !(linux && !android && (amd64 || arm64 || loong64)) && !(js && wasm) && !ios && !android
 
 package audiocapture
 

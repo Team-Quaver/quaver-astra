@@ -3,6 +3,7 @@ package ui
 import (
 	"time"
 
+	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/style"
 )
 
@@ -12,9 +13,11 @@ import (
 type tipper interface {
 	update()
 	pressed()
+	scrolled(id nodeID)
 	opened(id nodeID)
 	layerOpened(l *layer)
 	keyed(id nodeID)
+	pointerMoved()
 }
 
 // tooltipDelay is how long the pointer rests on an element before its tip
@@ -29,12 +32,14 @@ const tooltipDelay = 600 * time.Millisecond
 // The tip shows after the theme's TooltipDelay (0.6 seconds by default),
 // and at once as the keyboard focus comes; within two thirds of the delay
 // after a tip went, the next one shows at once, as the pointer moves
-// along a toolbar. It goes above the element, centered, or below it where
-// there is no room above. It goes as the pointer leaves, and a press on
-// the element or Escape hides it until the pointer leaves and comes
-// back. Over elements inside one another, the innermost one's tip shows;
-// a disabled element shows its tip too, so that it can say why it is
-// disabled.
+// along a toolbar, unless the theme's TooltipWarm says otherwise. It goes
+// above the element, centered, or below it where there is no room above,
+// unless TooltipPlacement or TooltipFollowsPointer place it otherwise. It
+// goes as the pointer leaves, and as the wheel or a touchpad scrolls the
+// element, until the pointer moves again; a press on the element or Escape
+// hides it until the pointer leaves and comes back. Over elements inside
+// one another, the innermost one's tip shows; a disabled element shows its
+// tip too, so that it can say why it is disabled.
 func (el Element) Tooltip[V StringValue](v V) Element {
 	id := el.node()
 	if id == 0 {
@@ -81,9 +86,94 @@ func (el Element) TooltipTruncated() Element {
 	return el
 }
 
+// tipPlacement is where a tip goes by its element, unless
+// TooltipPlacement says otherwise.
+var tipPlacement = Placement{Side: SideTop, Align: style.Center, Offset: 6}
+
+// TooltipPlacement places the element's tip, that of Tooltip or
+// TooltipBase, as p says, beside the element: above it, centered, 6 DIPs
+// from it, by default. As any overlay's, it goes to the other side where
+// there is no room, and stays in the window:
+//
+//	row.Tooltip(file.Path).TooltipPlacement(ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 4})
+func (el Element) TooltipPlacement(p Placement) Element {
+	return el.tipPlace(func(tp *tipPlace) { tp.place, tp.set = p, true })
+}
+
+// TooltipFollowsPointer has the element's tip, that of Tooltip or
+// TooltipBase, follow the pointer while it is on the element: along
+// s.Horizontal, its x, beside the element as TooltipPlacement places it;
+// along s.Vertical, its y; or with no axis, along both, by the pointer
+// itself. A wide row's tip so shows where the pointer is, and a chart's
+// follows it along its axis. A tip shown for the keyboard focus goes by
+// the element as it would:
+//
+//	row.Tooltip(preview).TooltipFollowsPointer()
+//	chart.Tooltip(value).TooltipFollowsPointer(s.Horizontal)
+func (el Element) TooltipFollowsPointer(axes ...style.Axis) Element {
+	var f uint8
+	for _, a := range axes {
+		switch a {
+		case style.Horizontal:
+			f |= 1
+		case style.Vertical:
+			f |= 2
+		}
+	}
+	if f == 0 {
+		f = 3
+	}
+	return el.tipPlace(func(tp *tipPlace) { tp.follow = f })
+}
+
+// tipPlace is how TooltipPlacement and TooltipFollowsPointer place the
+// tip of an element made gen.
+type tipPlace struct {
+	gen    uint32
+	place  Placement
+	set    bool
+	follow uint8
+}
+
+// tipPlace changes how the element's tip is placed with fn.
+func (el Element) tipPlace(fn func(tp *tipPlace)) Element {
+	id := el.node()
+	if id == 0 {
+		return el
+	}
+	e := el.c.e
+	t, _ := e.tips.(*tipState)
+	if t == nil {
+		t = newTips(el.c)
+	}
+	if t.places == nil {
+		t.places = map[nodeID]tipPlace{}
+	}
+	gen := e.n(id).gen
+	tp, ok := t.places[id]
+	if !ok || tp.gen != gen {
+		tp = tipPlace{gen: gen}
+		OnCleanup(func() {
+			if p, ok := t.places[id]; ok && p.gen == gen {
+				delete(t.places, id)
+			}
+		})
+	}
+	fn(&tp)
+	t.places[id] = tp
+	return el
+}
+
 // truncated reports whether the last layout cut the text of id, or of the
 // texts shown inside it.
-func (e *engine) truncated(id nodeID) bool {
+func (e *engine) truncated(id nodeID) bool { return e.cutText(id, false) }
+
+// truncatedDrawn is truncated from what the last frame shaped alone,
+// between frames: a text changed since, which the frame after shapes,
+// counts as not cut, rather than shaped now, at its old width.
+func (e *engine) truncatedDrawn(id nodeID) bool { return e.cutText(id, true) }
+
+func (e *engine) cutText(id nodeID, drawn bool) bool {
 	n := e.n(id)
 	if !n.laid || n.flags&(flagHidden|flagRemoved|flagExiting) != 0 {
 		return false
@@ -92,7 +182,12 @@ func (e *engine) truncated(id nodeID) bool {
 		s := e.style(id)
 		l, _, r, _ := s.edges()
 		w := max(n.w-l-r, 0)
-		tl := e.shape(id, w)
+		var tl *text.Layout
+		if !drawn {
+			tl = e.shape(id, w)
+		} else if tc := &e.tcache[id]; tc.fits(w) {
+			tl = tc.l
+		}
 		if tl == nil || tl.Truncated {
 			return tl != nil
 		}
@@ -119,7 +214,7 @@ func (e *engine) truncated(id nodeID) bool {
 		return false
 	}
 	for c := n.first; c != 0; c = e.n(c).next {
-		if e.truncated(c) {
+		if e.cutText(c, drawn) {
 			return true
 		}
 	}
@@ -181,7 +276,7 @@ func TooltipBase[V StringValue](anchor Element, text V, fn func(tip Element)) {
 // newTips has the window show tooltips.
 func newTips(c *Context) *tipState {
 	t := &tipState{e: c.e, c: c, link: -1, waitLink: -1}
-	t.l = layer{flags: layerNoInput | layerEscape, place: Placement{Side: SideTop, Align: style.Center, Offset: 6}}
+	t.l = layer{flags: layerNoInput | layerEscape, place: tipPlacement}
 	t.l.dismiss = func() {
 		t.dismissed = t.shown
 		t.hide()
@@ -202,6 +297,9 @@ type tipState struct {
 	// shows once the delay is over, and dismissed one whose tip a press
 	// or Escape hid, until the pointer and the focus leave it.
 	shown, waiting, dismissed nodeID
+	// away is the element whose tip went as the wheel scrolled it, until
+	// the pointer moves on it, or the pointer and the focus leave it.
+	away nodeID
 	// link and waitLink are the runs of a RichText whose tips show and
 	// wait (a run's Tooltip), -1 for the element's own.
 	link, waitLink int
@@ -214,20 +312,28 @@ type tipState struct {
 	// app's look of the others' (SetTooltipStyle).
 	looks map[nodeID]func(tip Element)
 	style style.Attr
+	// places place the tips of TooltipPlacement and
+	// TooltipFollowsPointer, by their elements.
+	places map[nodeID]tipPlace
 }
 
 // delay returns how long the pointer rests on id before its tip shows,
-// and for how long after a tip went the next shows at once: the
-// TooltipDelay of id's theme, a Themed's around it too.
-func (t *tipState) delay(id nodeID) (time.Duration, time.Duration) {
-	d := t.e.themeOf(id).TooltipDelay
+// and for how long after a tip went id's shows at once, negative for
+// never: the TooltipDelay and the TooltipWarm of id's theme, a Themed's
+// around it too.
+func (t *tipState) delay(id nodeID) (delay, warm time.Duration) {
+	th := t.e.themeOf(id)
+	delay, warm = th.TooltipDelay, th.TooltipWarm
 	switch {
-	case d < 0:
-		return 0, 0
-	case d == 0:
-		d = tooltipDelay
+	case delay < 0:
+		delay = 0
+	case delay == 0:
+		delay = tooltipDelay
 	}
-	return d, d * 2 / 3
+	if warm == 0 {
+		warm = delay * 2 / 3
+	}
+	return delay, warm
 }
 
 // tipped reports whether id has a tooltip, and which of its links' it
@@ -274,6 +380,9 @@ func (t *tipState) update() {
 	if t.dismissed != 0 && t.dismissed != hover && t.dismissed != focus && !t.opens(t.dismissed) {
 		t.dismissed = 0
 	}
+	if t.away != hover && t.away != focus {
+		t.away = 0
+	}
 	// An element whose menu or popover shows hides its tip, until the
 	// pointer and the focus leave it once that closed.
 	for _, id := range [2]nodeID{hover, focus} {
@@ -281,10 +390,10 @@ func (t *tipState) update() {
 			t.dismissed = id
 		}
 	}
-	if hover == t.dismissed {
+	if hover == t.dismissed || hover == t.away {
 		hover = 0
 	}
-	if focus == t.dismissed {
+	if focus == t.dismissed || focus == t.away {
 		focus = 0
 	}
 	var want nodeID
@@ -296,6 +405,7 @@ func (t *tipState) update() {
 	case hover != 0:
 		want, link = hover, hoverLink
 	}
+	pointer := !now0
 	// Nothing changed, unless a tip waits that is no longer wanted, as
 	// the pointer left its element before the delay was over.
 	if want == t.shown && link == t.link && t.waiting == 0 || want != 0 && want == t.waiting && link == t.waitLink {
@@ -307,9 +417,9 @@ func (t *tipState) update() {
 		return
 	}
 	delay, warmFor := t.delay(want)
-	warm := shown != 0 || !t.hidden.IsZero() && now.Sub(t.hidden) <= warmFor
+	warm := warmFor >= 0 && (shown != 0 || !t.hidden.IsZero() && now.Sub(t.hidden) <= warmFor)
 	if now0 || warm || delay == 0 {
-		t.show(want, link)
+		t.show(want, link, pointer)
 		return
 	}
 	t.waiting, t.waitLink = want, link
@@ -321,7 +431,7 @@ func (t *tipState) update() {
 			// The element it waited for may have gone, and its node made
 			// another since.
 			if e.alive(want, gen) {
-				t.show(want, link)
+				t.show(want, link, true)
 			}
 		}
 	})
@@ -387,14 +497,24 @@ func (t *tipState) keyed(id nodeID) {
 	}
 }
 
-// show shows the tip of id, or of its link run link.
-func (t *tipState) show(id nodeID, link int) {
+// show shows the tip of id, or of its link run link, for the pointer or
+// the focus.
+func (t *tipState) show(id nodeID, link int, pointer bool) {
 	e := t.e
 	if id == 0 || e.n(id).flags&flagRemoved != 0 || e.ext[id] == nil {
 		return
 	}
 	t.shown, t.link = id, link
 	t.l.anchor = id
+	t.l.place, t.l.follow = tipPlacement, 0
+	if tp, ok := t.places[id]; ok && tp.gen == e.n(id).gen && link < 0 {
+		if tp.set {
+			t.l.place = tp.place
+		}
+		if pointer {
+			t.l.follow, t.l.pt = tp.follow, e.pointer
+		}
+	}
 	if t.text == nil {
 		t.text = NewSignal("")
 	}
@@ -432,6 +552,37 @@ func (t *tipState) show(id nodeID, link int) {
 		).Role(RoleTooltip)
 		Text(t.text)
 	})
+}
+
+// scrolled hides the tip of an element in container id, which the wheel or
+// a touchpad scrolls away from under the pointer, until the pointer moves
+// again. What the scroll brings under the pointer shows its tip after the
+// whole delay, over once the scrolling is, so that the tips of a list's
+// rows do not flash by.
+func (t *tipState) scrolled(id nodeID) {
+	waits := t.waiting != 0 && t.e.within(t.waiting, id)
+	if t.shown != 0 && t.e.within(t.shown, id) {
+		t.away = t.shown
+		t.hide()
+	}
+	t.hidden = time.Time{}
+	if waits {
+		t.hide()
+		t.update()
+	}
+}
+
+// pointerMoved moves the tip that follows the pointer with it, and waits
+// to show the one that went as its element scrolled.
+func (t *tipState) pointerMoved() {
+	if t.away != 0 && t.away == t.hover {
+		t.away = 0
+		t.update()
+	}
+	if t.shown != 0 && t.l.follow != 0 && t.l.pt != t.e.pointer {
+		t.l.pt = t.e.pointer
+		t.e.mark(t.l.root, dirtyLayout)
+	}
 }
 
 // hide hides the tip showing, and stops waiting to show one.

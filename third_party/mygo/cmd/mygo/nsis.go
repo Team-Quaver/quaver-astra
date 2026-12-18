@@ -133,7 +133,10 @@ func writeInstaller(c *Config, stage, work, exe, goarch string, installed []stri
 		}
 	}
 	icon := ""
-	if c.Icon != "" {
+	var iconPath string
+	if c.Windows.Icon != "" {
+		iconPath = c.path(c.Windows.Icon)
+	} else if c.Icon != "" {
 		src, err := os.ReadFile(c.path(c.Icon))
 		if err != nil {
 			return "", err
@@ -142,11 +145,13 @@ func writeInstaller(c *Config, stage, work, exe, goarch string, installed []stri
 		if err != nil {
 			return "", err
 		}
-		path := filepath.Join(work, "installer.ico")
-		if err := os.WriteFile(path, ico, 0o644); err != nil {
+		iconPath = filepath.Join(work, "installer.ico")
+		if err := os.WriteFile(iconPath, ico, 0o644); err != nil {
 			return "", err
 		}
-		icon = "!define MUI_ICON " + nsisString(path) + "\n!define MUI_UNICON " + nsisString(path) + "\n"
+	}
+	if iconPath != "" {
+		icon = "!define MUI_ICON " + nsisString(iconPath) + "\n!define MUI_UNICON " + nsisString(iconPath) + "\n"
 	}
 	signing, env, err := uninstallerSigning(c, tool)
 	if err != nil {

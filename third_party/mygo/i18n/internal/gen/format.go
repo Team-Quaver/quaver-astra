@@ -1034,7 +1034,7 @@ func currencySlots(r *localeRecord, i int, formats map[string]json.RawMessage, s
 			v = symbols[key]
 		default:
 			v = str(key)
-			for _, sub := range strings.Split(v, ";") {
+			for sub := range strings.SplitSeq(v, ";") {
 				if strings.Count(sub, "¤") != 1 {
 					return fmt.Errorf("the currency pattern %q", v)
 				}

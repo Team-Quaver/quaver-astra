@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 // Package vulkan draws scenes with Vulkan, on Linux's GPUs, as package
 // metal does on macOS and d3d11 on Windows: every op an instanced quad

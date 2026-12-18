@@ -48,7 +48,8 @@ func Zoomable(z *ui.Signal[Zoom], o ZoomOptions, content func()) ui.Element {
 			v.Scale = 1
 		}
 		v.Scale = max(o.Min, min(v.Scale, o.Max))
-		mx, my := b.W*(v.Scale-1)/2, b.H*(v.Scale-1)/2
+		// Smaller than its box, it stays in the middle.
+		mx, my := max(0, b.W*(v.Scale-1)/2), max(0, b.H*(v.Scale-1)/2)
 		v.X = max(-mx, min(v.X, mx))
 		v.Y = max(-my, min(v.Y, my))
 		return v

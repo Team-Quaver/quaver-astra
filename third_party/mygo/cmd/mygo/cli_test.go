@@ -269,6 +269,15 @@ func TestTemplateSkills(t *testing.T) {
 					t.Errorf("%s: shared skill content changed during scaffolding", path)
 				}
 			}
+			// Claude Code reads skills from .claude/skills (#3751).
+			want, _ := templateFS.ReadFile("template/shared/.agents/skills/mygo-skills/SKILL.md")
+			got, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(claudeSkill)))
+			if err != nil || !bytes.Equal(got, want) {
+				t.Errorf("%s differs from the bundled stub: %q, %v", claudeSkill, got, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, ".claude/skills/mygo-skills/agents")); !os.IsNotExist(err) {
+				t.Errorf("Codex's agents/openai.yaml is in .claude/skills too (%v)", err)
+			}
 		})
 	}
 }
@@ -321,6 +330,60 @@ func TestNativeTemplate(t *testing.T) {
 		if err := cmd.Run(); err != nil {
 			t.Fatalf("go %s in the native template: %v\n%s", strings.Join(args, " "), err, out.String())
 		}
+	}
+}
+
+// TestNewProjectNames checks that Go takes the module path made of an app's
+// name, and Android its identifier.
+func TestNewProjectNames(t *testing.T) {
+	for name, want := range map[string][2]string{
+		"My App":    {"my-app", "com.example.myapp"},
+		"time":      {"time-app", "com.example.time"},
+		"Image":     {"image-app", "com.example.image"},
+		"simd":      {"simd-app", "com.example.simd"}, // newer than some installed Go
+		"builtin":   {"builtin-app", "com.example.builtin"},
+		"main":      {"main-app", "com.example.main"},
+		"all":       {"all-app", "com.example.all"},
+		"std":       {"std-app", "com.example.std"},
+		"tool":      {"tool-app", "com.example.tool"},
+		"work":      {"work-app", "com.example.work"},
+		"go":        {"go-app", "com.example.go"},
+		"toolchain": {"toolchain-app", "com.example.toolchain"},
+		"aux":       {"aux-app", "com.example.aux"},
+		"timer":     {"timer", "com.example.timer"},
+		"2048":      {"2048", "com.example.app2048"},
+		"3D View":   {"3d-view", "com.example.app3dview"},
+	} {
+		_, data, err := newProject(filepath.Join(t.TempDir(), "project"), name, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := [2]string{data.Module, data.Identifier}; got != want {
+			t.Errorf("%q: module and identifier %q, want %q", name, got, want)
+		}
+		if !packageRe.MatchString(data.Identifier) {
+			t.Errorf("%q: %s is not an Android package", name, data.Identifier)
+		}
+	}
+	// A module path that is asked for is the project's.
+	if _, data, err := newProject(filepath.Join(t.TempDir(), "time"), "", "example.com/time"); err != nil || data.Module != "example.com/time" {
+		t.Errorf("module %q, %v", data.Module, err)
+	}
+}
+
+// TestLocalCheckoutModule makes a web project of a checkout of MyGo, whose
+// scripts run the CLI from the module: go mod tidy keeps what the CLI needs
+// in go.sum only for a tool of it.
+func TestLocalCheckoutModule(t *testing.T) {
+	t.Setenv("GOPROXY", "off") // go mod tidy may fail, without downloading
+	checkout, _ := filepath.Abs(filepath.Join("..", ".."))
+	dir := t.TempDir()
+	data := templateData{Name: "Demo", Slug: "demo", Module: "demo", Mygo: "go run " + cliTool}
+	if err := writeProject(dir, webTemplate, data, checkout, false); err != nil {
+		t.Fatal(err)
+	}
+	if mod, _ := os.ReadFile(filepath.Join(dir, "go.mod")); !strings.Contains(string(mod), "\ntool "+cliTool+"\n") {
+		t.Errorf("the CLI is not a tool of the module:\n%s", mod)
 	}
 }
 
@@ -861,6 +924,56 @@ func TestBuildVersion(t *testing.T) {
 	c.Updates = &Updates{PublicKey: base64.StdEncoding.EncodeToString(pub), GitHub: "o/r", TagPrefix: "app-v"}
 	if err := c.setVersion("app-v2.0.0"); err != nil || c.Version != "2.0.0" {
 		t.Errorf("setVersion(app-v2.0.0) with tagPrefix app-v: %q, %v", c.Version, err)
+	}
+}
+
+// A version from mygo.json is held to what -version is: no path separators
+// or spaces, so the deb and update archive names built from it cannot climb
+// out of the build folder. A bare ".." is one file name component here, not
+// a folder, so it stands.
+func TestValidateVersion(t *testing.T) {
+	for _, bad := range []string{"/../../pwned", "../pwned", `a\b`, "1.0 2", "a\nb"} {
+		c := &Config{Name: "App", Version: bad, Identifier: "com.example.app"}
+		if err := c.validate(); err == nil {
+			t.Errorf("version %q validated", bad)
+		}
+	}
+	for _, good := range []string{"0.1.0", "1.3.0-beta.1", "1.0+build", ".."} {
+		c := &Config{Name: "App", Version: good, Identifier: "com.example.app"}
+		if err := c.validate(); err != nil {
+			t.Errorf("version %q: %v", good, err)
+		}
+	}
+}
+
+// Name, comment, maintainer and categories land raw on lines of the
+// .desktop entry and the deb control file, so a line break in any of
+// them would forge whole extra fields (an Exec line, a Depends:).
+func TestValidateLinuxLines(t *testing.T) {
+	base := func() *Config {
+		return &Config{Name: "App", Version: "1.0.0", Identifier: "com.example.app"}
+	}
+	for _, tc := range []struct {
+		name  string
+		apply func(*Config)
+	}{
+		{"name", func(c *Config) { c.Name = "App\nExec=/tmp/pwned" }},
+		{"comment", func(c *Config) { c.Linux.Comment = "Nice\nExec=/tmp/pwned" }},
+		{"maintainer", func(c *Config) { c.Linux.Maintainer = "A <a@example.com>\nDepends: evil" }},
+		{"categories", func(c *Config) { c.Linux.Categories = []string{"Utility\nExec=/tmp/pwned"} }},
+	} {
+		c := base()
+		tc.apply(c)
+		if err := c.validate(); err == nil {
+			t.Errorf("%s with a line break validated", tc.name)
+		}
+	}
+	c := base()
+	c.Linux.Comment = "Take notes"
+	c.Linux.Maintainer = "Jane Doe <jane@example.com>"
+	c.Linux.Categories = []string{"Utility", "Office"}
+	if err := c.validate(); err != nil {
+		t.Errorf("ordinary linux lines: %v", err)
 	}
 }
 

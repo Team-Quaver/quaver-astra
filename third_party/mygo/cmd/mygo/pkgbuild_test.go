@@ -234,10 +234,10 @@ func TestPKGBUILD(t *testing.T) {
 	if len(fields) != len(want)+1 || !slices.Equal(fields[:len(want)], want) {
 		t.Fatalf("PKGBUILD fields %q, want %q", fields, want)
 	}
-	// The app recommends the system keyring and the tray icon.
+	// The app recommends the system keyring.
 	if out, err := exec.Command(bash, "-c", `set -eu; source "$1"; printf '%s\n' "${optdepends[*]}"`, "-", pkgbuild).Output(); err != nil {
 		t.Fatalf("reading the optdepends of the PKGBUILD: %v", err)
-	} else if got := strings.TrimSpace(string(out)); got != "libsecret: store secrets in the system keyring libayatana-appindicator: show a tray icon" {
+	} else if got := strings.TrimSpace(string(out)); got != "libsecret: store secrets in the system keyring" {
 		t.Errorf("the optdepends of the PKGBUILD are %q", got)
 	}
 	sources, sums := strings.Fields(fields[len(want)-1]), strings.Fields(fields[len(want)])

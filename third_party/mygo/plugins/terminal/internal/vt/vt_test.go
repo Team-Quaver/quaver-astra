@@ -483,7 +483,7 @@ func TestPasteEvent(t *testing.T) {
 		t.Fatalf("reply = %.80q…", reply)
 	}
 	var got []byte
-	for _, pkt := range strings.Split(reply, "\x1b\\") {
+	for pkt := range strings.SplitSeq(reply, "\x1b\\") {
 		if _, data, ok := strings.Cut(pkt, "status=DATA:mime="+mime+";"); ok {
 			b, err := base64.StdEncoding.DecodeString(data)
 			if err != nil {

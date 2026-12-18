@@ -116,7 +116,9 @@ type avReader struct {
 	ended bool
 }
 
-func newFrameReader(path string) (frameReader, error) {
+// newFrameReader opens path with AVFoundation, which chooses the decoder
+// itself: ReaderOptions.Software changes nothing.
+func newFrameReader(path string, _ ReaderOptions) (frameReader, error) {
 	if err := loadReader(); err != nil {
 		return nil, err
 	}

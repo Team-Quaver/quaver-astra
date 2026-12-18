@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -311,13 +312,11 @@ func infoPlist(c *Config, executable, icon, iconName string) []byte {
 		d["CFBundleURLTypes"] = []any{map[string]any{"CFBundleURLName": c.Identifier, "CFBundleURLSchemes": schemes}}
 	}
 	if c.native != nil {
-		for k, v := range c.native.info {
-			d[k] = v // the native modules' keys
-		}
+		// the native modules' keys
+		maps.Copy(d, c.native.info)
 	}
-	for k, v := range c.MacOS.InfoPlist {
-		d[k] = v // the app's own keys win
-	}
+	// the app's own keys win
+	maps.Copy(d, c.MacOS.InfoPlist)
 	var b bytes.Buffer
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -167,7 +167,7 @@ func userChoseGPU() bool {
 // "SwapEffectUpgradeEnable=1;GpuPreference=2;", names a GPU preference other
 // than 0.
 func gpuPreferenceSet(v string) bool {
-	for _, setting := range strings.Split(v, ";") {
+	for setting := range strings.SplitSeq(v, ";") {
 		if p, ok := strings.CutPrefix(strings.TrimSpace(setting), "GpuPreference="); ok {
 			return p != "" && p != "0"
 		}

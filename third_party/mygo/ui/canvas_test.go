@@ -81,7 +81,7 @@ func TestNestedCanvasAndImage(t *testing.T) {
 		t.Errorf("the Image of the outer canvas: %v", got)
 	}
 	dark := 0
-	for y := 0; y < 20; y++ {
+	for y := range 20 {
 		for x := 10; x < 70; x++ {
 			if c := img.RGBAAt(x, y); c.R < 100 && c.G < 100 && c.B < 100 {
 				dark++

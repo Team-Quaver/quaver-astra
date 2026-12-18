@@ -83,6 +83,24 @@ config := ui.NewAsync[struct{}, Config](nil, func(ctx context.Context, _ struct{
 
 异步值与信号一样，在视图、`Show` 分支、`For` 行或 `Dynamic` 中创建；在窗口之外创建时，`NewAsync` 会 panic。
 
+### 来自缓存或订阅的值
+
+当缓存已经负责获取数据时，`ui.NewAsyncSource` 返回一个供读取的异步值和一个用来更新它的数据源。命中缓存时，在首次读取前调用 `Resolve`，`Loading` 就会在第一帧显示内容。
+
+```go
+name, source := ui.NewAsyncSource[string]()
+if v, ok := cache.Lookup(id); ok {
+	source.Resolve(v)
+}
+source.OnRetry(func() { cache.Refresh(id) })
+ui.OnCleanup(cache.Subscribe(id, source.Resolve, source.Reject))
+ui.Loading(func() { ui.Text("Loading…") }, func() { ui.Text(name) })
+```
+
+这里的 `Subscribe` 在主线程上送来更新，并返回一个取消订阅的函数。从其他 goroutine 更新时，请使用 `Context.Post`。缓存负责丢弃已被新请求取代的结果。
+
+`source.SetPending()` 保留上一个值，并让 `IsPending` 返回 true，直到调用 `Resolve` 或 `Reject`。首次获得值之前或出错后，读取者会等待结果。`ui.Refresh(name)` 和 `Errored` 的 `reset` 都会调用 `OnRetry` 设置的函数。
+
 ## Loading
 
 `ui.Loading(fallback, content)` 创建 `content`，在内容就绪之前在原处显示 `fallback`：直到其中每个在异步值的第一个值之前读取了它的绑定、监视、副作用和条件都有了值。内容只创建一次，并在后备内容后面保持存活、隐藏；它等待的最后一个值到来时显示出来。

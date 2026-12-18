@@ -141,8 +141,13 @@ type surface struct {
 	now      bool
 	tracking bool
 	buttons  int
-	// pressure is the last WM_POINTER message's (mouseDevice).
-	pressure   float64
+	// sample is the last WM_POINTER input the content heard of, which the
+	// mouse messages Windows makes of it carry (mouseSample), and pen the
+	// pen's to send (penMessage). penHistory is the memory
+	// readPenHistory reads into.
+	sample     pointerSample
+	pen        []penStep
+	penHistory []pointerPenInfo
 	clicks     platform.ClickCounter
 	cursor     platform.Cursor
 	high       uint16 // a high surrogate of WM_CHAR waiting for its pair
@@ -157,9 +162,6 @@ type surface struct {
 	imeConversion uint32
 	imeASCII      bool
 
-	// pointerAt is where on the screen the last WM_POINTER message's
-	// pointer was, in pixels (pointerMessage).
-	pointerAt point
 	// touch follows the fingers on the surface (fingerMessage).
 	touch platform.TouchGesture
 	// canceledUp tells that the system took the press of the pen or the
@@ -220,9 +222,12 @@ type surface struct {
 	out bool
 	// hiddenPix is the last frame drawn in memory while the window was hidden,
 	// which GDI drew nowhere, to paint into the window as it shows
-	// (showDrawn); nil once a frame drew into the window, or the GPU
+	// (paintHidden); nil once a frame drew into the window, or the GPU
 	// renderer draws.
 	hiddenPix *heldFrame
+	// showedCloaked tells that the window was cloaked as it last showed,
+	// which keeps DWM from playing its open animation (tests read it).
+	showedCloaked bool
 
 	// bg is the content's background (SetBackground), and bgBrush a brush
 	// of it while it is opaque, which fills what the window shows beyond
@@ -385,6 +390,7 @@ func (s *surface) uncloak() {
 // showing tells that Windows is about to show the window: while it is
 // cloaked, the timer that shows it should no frame show in it starts.
 func (s *surface) showing() {
+	s.showedCloaked = s.cloaked
 	if s.cloaked {
 		procSetTimer.Call(s.hwnd, timerUncloak, uintptr(uncloakAfter/time.Millisecond), 0)
 	}
@@ -392,27 +398,21 @@ func (s *surface) showing() {
 
 // reveal shows the window, cloaked until a frame of the content showed in
 // it, after the WM_PAINT that drew one, or, for a window that drew its
-// first frame while hidden, the first since it is visible. Should DWM show
-// the window a refresh before the frame presented, it shows the window's
-// own pixels under the surface, which hold the content's background
-// (fillUnder): drawn nowhere while the window was hidden, they are drawn
-// now. A window whose frames show through DirectComposition has no such
-// pixels: there DWM would show nothing, black, for a refresh or more, as
-// the frame reaches it after the window (#1591), so it stays cloaked until
-// DWM composed what was presented (awaitComposition), waited for on
-// another goroutine, as DwmFlush may wait on the main thread until
-// something else on the screen changes.
+// first frame while hidden, the first since it is visible. A frame reaches
+// DWM a refresh or more after the window, whether it was presented (#1591)
+// or painted with GDI (#3746), and DWM would show the window's own pixels
+// until then, its background, or black where it has none. So the window
+// stays cloaked until DWM composed what was drawn (awaitComposition),
+// waited for on another goroutine, as DwmFlush may wait on the main thread
+// until something else on the screen changes. The window's pixels under
+// the surface, drawn nowhere while it was hidden, are drawn now
+// (fillUnder).
 func (s *surface) reveal() {
-	if !s.viaComposition() {
-		s.fillUnder()
-		procGdiFlush.Call()
-		s.uncloak()
-		return
-	}
 	if s.revealing {
 		return
 	}
 	s.revealing = true
+	s.fillUnder()
 	b, wait := s.w.b, awaitComposition
 	go func() {
 		wait()
@@ -463,37 +463,82 @@ var awaitComposition = func() {
 
 // showDrawn readies the window, cloaked and hidden though its first frame
 // was drawn, to show that frame as Windows shows it, and returns what to do
-// once it is shown. A frame of the GPU renderer is in the swap chain,
-// which shows as the window does: uncloaked now, the window shows at once,
-// over its own pixels, which hold the content's background once it shows
-// (fillUnder). A frame drawn in memory, as the first may be while the GPU
-// renderer's device is made off the main thread (ui's prepareGPU), went
-// nowhere, as GDI draws nothing in a hidden window: the window would show
-// its pixels as Windows made them, white, until the next WM_PAINT drew a
-// frame (#3232). That window stays cloaked as it shows, the frame is
-// painted into it (hiddenPix), and it shows once it holds the frame.
+// once it is shown. The window uncloaks before it shows, as DWM plays its
+// open animation only for a window that is not cloaked as it shows: one
+// uncloaked later pops in (#3634). The animation fades the window in, and
+// by the time anything of it can be seen its frame reached DWM. Where the
+// user turned the system's window animations off, there is none to keep,
+// and the window would show without its frame for a refresh or more: it
+// shows cloaked, and uncloaks once DWM composed the frame (reveal). A frame of the GPU renderer is in the
+// swap chain, which shows as the window does, over its own pixels, which
+// hold the content's background once it shows (fillUnder). A frame drawn
+// in memory, as the first may be while the GPU renderer's device is made
+// off the main thread (ui's prepareGPU), went nowhere, as GDI draws
+// nothing in a hidden window: the window would show its pixels as Windows
+// made them, white, until the next WM_PAINT drew a frame (#3232). That
+// frame (hiddenPix) is painted into the window as it becomes visible,
+// within ShowWindow (paintHidden).
 func (s *surface) showDrawn() (shown func()) {
-	if !s.pixels {
-		s.uncloak()
-		return s.fillUnder
+	if !windowsAnimate() {
+		return func() {
+			s.paintHidden()
+			if s.cloaked && s.w.IsVisible() {
+				s.reveal()
+			}
+		}
 	}
-	return func() {
-		f := s.hiddenPix
-		if f == nil {
-			// A frame drew into the window as it showed (a maximized
-			// one's, at its new size), which revealed it, or WM_PAINT
-			// draws one, which reveals it.
-			return
-		}
-		s.hiddenPix = nil
-		dc, _, _ := procGetDC.Call(s.hwnd)
-		if dc == 0 {
-			return
-		}
-		s.setDIBits(dc, f.pix, f.stride, f.width, f.height)
-		procReleaseDC.Call(s.hwnd, dc)
-		procGdiFlush.Call()
-		s.uncloak()
+	s.uncloak()
+	if s.pixels {
+		return s.paintHidden
+	}
+	return s.fillUnder
+}
+
+// windowsAnimate reports whether DWM animates windows as they open: the
+// system's setting "Animate windows when minimizing and maximizing". Tests
+// replace it.
+var windowsAnimate = func() bool {
+	const spiGetAnimation = 0x0048
+	info := struct {
+		size    uint32
+		animate int32
+	}{size: 8} // ANIMATIONINFO
+	r, _, _ := procSystemParametersInfoW.Call(spiGetAnimation, uintptr(info.size), uintptr(unsafe.Pointer(&info)), 0)
+	return r == 0 || info.animate != 0
+}
+
+// paintHidden paints into the window, now visible, the last frame drawn in
+// memory while it was hidden (hiddenPix), which GDI drew nowhere. The
+// window calls it on WM_WINDOWPOSCHANGED as it shows, before DWM composes
+// it, and Show once ShowWindow returned, in case it did not.
+func (s *surface) paintHidden() {
+	f := s.hiddenPix
+	if f == nil || !s.w.IsVisible() {
+		// None held: a frame drew into the window as it showed (a
+		// maximized one's, at its new size), or WM_PAINT draws one.
+		return
+	}
+	s.hiddenPix = nil
+	dc, _, _ := procGetDC.Call(s.hwnd)
+	if dc == 0 {
+		return
+	}
+	s.setDIBits(dc, f.pix, f.stride, f.width, f.height)
+	procReleaseDC.Call(s.hwnd, dc)
+	procGdiFlush.Call()
+}
+
+// drawFirst draws the content's first frame now, in a window about to
+// show, should it have asked for it (drawHidden) and not drawn it yet, as
+// when the window shows on the turn it was made. Shown before, the window
+// would show cloaked and uncloak once WM_PAINT drew the frame, which DWM
+// does not animate (#3634). Within that frame, as when its view shows the
+// window, hiddenFrame is false already, so it is not drawn twice. A window
+// whose frames show through DirectComposition is left to show cloaked: its
+// frame, presented now, would reach DWM after the window (reveal).
+func (s *surface) drawFirst() {
+	if !s.drawn && s.hiddenFrame && !s.viaComposition() {
+		s.drawHidden()
 	}
 }
 
@@ -701,7 +746,7 @@ func (s *surface) PresentPixels(pix []byte, stride, width, height int) {
 	s.pixels = true
 	if !s.w.IsVisible() {
 		// GDI draws nothing in a hidden window: the frame is painted as
-		// it shows (showDrawn).
+		// it shows (paintHidden).
 		f := s.hiddenPix
 		if f == nil {
 			f = &heldFrame{}
@@ -721,15 +766,40 @@ func (s *surface) PresentPixels(pix []byte, stride, width, height int) {
 }
 
 // setDIBits copies a frame drawn in memory into the surface's DC dc.
+//
+// GDI takes no pixels from memory reserved in more than one piece: it draws
+// no lines, without an error. Go's heap is, every 4 MB on Windows, so a
+// frame there, as one held while the window was hidden (hiddenPix), may
+// cross two pieces, the more likely the larger it is, and the window showed
+// blank until the GPU renderer's first frame (#3746). The rasterizer's own
+// are not in the heap. A frame GDI refuses is drawn from a DIB section.
 func (s *surface) setDIBits(dc uintptr, pix []byte, stride, width, height int) {
-	bi := bitmapInfoHeader{Width: int32(stride / 4), Height: -int32(height), Planes: 1, BitCount: 32}
-	bi.Size = uint32(unsafe.Sizeof(bi))
-	lines, _, _ := procSetDIBitsToDevice.Call(dc, 0, 0, uintptr(width), uintptr(height), 0, 0, 0, uintptr(height),
-		uintptr(unsafe.Pointer(&pix[0])), uintptr(unsafe.Pointer(&bi)), 0)
-	if lines == 0 && !s.gdiFailed {
+	if setDIBitsToDevice(dc, unsafe.Pointer(&pix[0]), stride, width, height) {
+		return
+	}
+	if b := newBitmap(dc, int32(width), int32(height)); b != nil {
+		defer b.free()
+		for y := range height {
+			copy(b.px[y*width:(y+1)*width], unsafe.Slice((*uint32)(unsafe.Pointer(&pix[y*stride])), width))
+		}
+		if setDIBitsToDevice(dc, unsafe.Pointer(&b.px[0]), 4*width, width, height) {
+			return
+		}
+	}
+	if !s.gdiFailed {
 		s.gdiFailed = true
 		log.Printf("mygo: native UI shows nothing: SetDIBitsToDevice drew no lines of a %dx%d frame", width, height)
 	}
+}
+
+// setDIBitsToDevice draws the pixels at pix into dc, and reports whether GDI
+// did.
+func setDIBitsToDevice(dc uintptr, pix unsafe.Pointer, stride, width, height int) bool {
+	bi := bitmapInfoHeader{Width: int32(stride / 4), Height: -int32(height), Planes: 1, BitCount: 32}
+	bi.Size = uint32(unsafe.Sizeof(bi))
+	lines, _, _ := procSetDIBitsToDevice.Call(dc, 0, 0, uintptr(width), uintptr(height), 0, 0, 0, uintptr(height),
+		uintptr(pix), uintptr(unsafe.Pointer(&bi)), 0)
+	return lines != 0
 }
 
 // CaptureKeys gives the content every key pressed first: the shortcuts of
@@ -952,20 +1022,32 @@ func systemMetric(metric, hwnd uintptr) uintptr {
 	return n
 }
 
+// mouseMoved handles a WM_MOUSEMOVE.
+func (s *surface) mouseMoved(lp uintptr) {
+	if s.promotedPen() {
+		s.penMoved(int32(int16(loword(lp))), int32(int16(hiword(lp))))
+		return
+	}
+	s.pointer(platform.PointerMove, lp, 0)
+}
+
 func (s *surface) pointer(kind platform.SurfaceEventKind, lp uintptr, button int) {
 	x, y := int16(loword(lp)), int16(hiword(lp))
+	at, _, _ := procGetMessageTime.Call()
 	clicks := 0
 	if kind == platform.PointerDown {
 		// A press carries no count: it follows the double-click time and
 		// the rectangle centered on the last press, in the window's pixels,
 		// as set.
 		ms, _, _ := procGetDoubleClickTime.Call()
-		at, _, _ := procGetMessageTime.Call()
 		w, h := systemMetric(smCxDoubleClk, s.hwnd), systemMetric(smCyDoubleClk, s.hwnd)
 		clicks = s.clicks.Press(button, float64(x), float64(y), uint32(at), platform.DoubleClick{Time: time.Duration(ms) * time.Millisecond, DX: float64(w) / 2, DY: float64(h) / 2})
 	}
-	pointer, pressure := s.mouseDevice()
-	s.send(platform.SurfaceEvent{Kind: kind, X: s.toDIP(int32(x)), Y: s.toDIP(int32(y)), Button: button, Clicks: clicks, Mods: mods(), Pointer: pointer, Pressure: pressure})
+	extra, _, _ := procGetMessageExtraInfo.Call()
+	p := s.mouseSample(uint32(extra), uint32(at))
+	ev := p.event(kind, s.toDIP(int32(x)), s.toDIP(int32(y)))
+	ev.Button, ev.Clicks, ev.Mods = button, clicks, mods()
+	s.send(ev)
 }
 
 // takeKeyboard gives the surface the keyboard as a press lands on it,
@@ -1093,6 +1175,13 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			s.canceledUp = true
 			procReleaseCapture.Call()
 		}
+		if len(s.pen) > 0 && !s.w.closed {
+			// The pen's moves, once DefWindowProc had the message: a
+			// handler may run a modal loop, as of a drag.
+			r, _, _ := procDefWindowProcW.Call(hwnd, uintptr(m), wp, lp)
+			s.sendPenMoves()
+			return r, true
+		}
 		return 0, false
 	case wmPointerCaptureChanged:
 		// A finger another window took: its touch ends there, and the
@@ -1109,7 +1198,7 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
 			s.tracking = true
 		}
-		s.pointer(platform.PointerMove, lp, 0)
+		s.mouseMoved(lp)
 		return 0, true
 	case wmMouseLeave:
 		s.tracking = false

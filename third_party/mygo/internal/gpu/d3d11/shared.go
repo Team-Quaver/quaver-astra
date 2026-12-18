@@ -45,8 +45,10 @@ type sharedDevice struct {
 	device, ctx, ctx1, factory uintptr
 	warp                       bool
 	lease                      *device.Lease // nil for Frames, which own the native objects
-	// refs counts the renderers holding the device.
-	refs int
+	// refs counts the renderers holding the device, and idle those of
+	// them that trimmed and drew nothing since (Renderer.TrimIdle), under
+	// devices' lock.
+	refs, idle int
 
 	vs, ps, layout                             uintptr
 	blend, holeBlend, overBlend, overHoleBlend uintptr
@@ -260,6 +262,35 @@ func releaseDevice(d *sharedDevice) {
 	d.free()
 }
 
+// idled counts a renderer of d as idle, and reports whether all are.
+func (d *sharedDevice) idled() bool {
+	devices.Lock()
+	defer devices.Unlock()
+	d.idle++
+	return d.idle >= d.refs
+}
+
+// busy counts a renderer of d that was idle as drawing again.
+func (d *sharedDevice) busy() {
+	devices.Lock()
+	defer devices.Unlock()
+	d.idle--
+}
+
+// trim has the driver free what it keeps for drawing on d, its own memory
+// of the frames drawn, which it would keep for those to come: what
+// Microsoft asks of apps no longer drawing (IDXGIDevice3::Trim, Windows
+// 8.1 and later). The context must have let go of what it bound first
+// (ClearState).
+func (d *sharedDevice) trim() {
+	var dxgiDev3 uintptr
+	if failed(call(d.device, 0, uintptr(unsafe.Pointer(&iidIDXGIDevice3)), uintptr(unsafe.Pointer(&dxgiDev3)))) {
+		return
+	}
+	call(dxgiDev3, dxgiDevTrim)
+	free(&dxgiDev3)
+}
+
 // replaced reports whether renderers made now share another device than d.
 func (d *sharedDevice) replaced() bool {
 	devices.Lock()
@@ -422,6 +453,10 @@ func (r *Renderer) dropDevice() {
 		return
 	}
 	d := r.dev
+	if r.idle {
+		r.idle = false
+		d.busy()
+	}
 	r.useDevice(&sharedDevice{})
 	r.dev, r.classes = nil, nil
 	releaseDevice(d)

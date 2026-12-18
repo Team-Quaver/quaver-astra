@@ -80,8 +80,13 @@ func splitRuns(runs []Run, sep rune) [][]Run {
 
 // cellText returns s as a cell's text: no tabs, its lines broken by line
 // separators.
+var cellTextReplacer = strings.NewReplacer("\t", " ", "\r\n", string(CellLineBreak), "\n", string(CellLineBreak))
+
 func cellText(s string) string {
-	return strings.NewReplacer("\t", " ", "\r\n", string(CellLineBreak), "\n", string(CellLineBreak)).Replace(s)
+	if !strings.ContainsAny(s, "\t\r\n") {
+		return s
+	}
+	return cellTextReplacer.Replace(s)
 }
 
 // sameTable reports whether a body row of style b, right after a row of

@@ -114,9 +114,7 @@ func TestTextBufferConcurrentSnapshots(t *testing.T) {
 	b := NewTextBuffer(strings.Repeat("a", 10000))
 	var workers sync.WaitGroup
 	for worker := range 5 {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
+		workers.Go(func() {
 			for range 100 {
 				if worker == 0 {
 					b.Replace(0, 1, "b")
@@ -127,7 +125,7 @@ func TestTextBufferConcurrentSnapshots(t *testing.T) {
 					}
 				}
 			}
-		}()
+		})
 	}
 	workers.Wait()
 }

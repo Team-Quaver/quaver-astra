@@ -102,7 +102,7 @@ const noDay = -1 << 62
 //	ui.RangeCalendar(stay).Months(2).Label("Stay")
 func RangeCalendar(r *Signal[DateRange]) *RangeCalendarElement {
 	c := cur()
-	rc := &rangeCal{months: NewSignal(1)}
+	rc := &rangeCal{months: NewSignal(1).OwnedWrite()} // Months sets it in the view
 	el := rangeCalendarView(c, r, rc)
 	rc.changed = func() { c.e.userChanged(el.id) }
 	return &RangeCalendarElement{Element: el, rc: rc}

@@ -108,6 +108,9 @@ func (t *styleTable) updateMeta(slot uint32) {
 	if s.ColumnStart != 0 || s.RowStart != 0 || s.ColumnSpan != 0 || s.RowSpan != 0 || s.JustifySelf != 0 || s.AlignSelf != 0 {
 		ex |= lmeGridItem
 	}
+	if h := &s.HitSlop; h.IsSet() {
+		t.slop = max(t.slop, h.Top, h.Right, h.Bottom, h.Left)
+	}
 	var absL, absT float32
 	if s.outOfFlow() {
 		f |= lmOutOfFlow

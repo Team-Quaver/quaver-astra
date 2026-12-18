@@ -248,7 +248,7 @@ func str(s string) []uint32 {
 func decodeStr(w []uint32) string {
 	var sb strings.Builder
 	for _, x := range w {
-		for k := 0; k < 4; k++ {
+		for k := range 4 {
 			c := byte(x >> (8 * k))
 			if c == 0 {
 				return sb.String()

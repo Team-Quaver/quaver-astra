@@ -11,7 +11,7 @@ func TestSetTextInputCalledOnlyOnChange(t *testing.T) {
 	}, 300, 100)
 	tt.Frame()
 	idle := tt.h.inputCalls
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		tt.Frame()
 	}
 	if got := tt.h.inputCalls - idle; got > 0 {
@@ -23,7 +23,7 @@ func TestSetTextInputCalledOnlyOnChange(t *testing.T) {
 		t.Fatal("typing did not reach the platform's text input state")
 	}
 	idle = tt.h.inputCalls
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		tt.Frame()
 	}
 	if got := tt.h.inputCalls - idle; got > 0 {

@@ -38,6 +38,10 @@ type State struct {
 	// columns when narrower.
 	SoftWrap   bool
 	WrapColumn int
+	// WrapIndent is where the rows after the first of a wrapped line
+	// start: as far in as the line by default, at the text's left edge
+	// with WrapIndentNone, or a level deeper with WrapIndentDeeper.
+	WrapIndent WrapIndent
 	// LineNumbers shows the numbers of lines in the gutter, absolute by
 	// default.
 	LineNumbers LineNumbers
@@ -46,6 +50,11 @@ type State struct {
 	// and 1 or 2 make a narrower gutter. The gutter still grows when line
 	// numbers need more digits.
 	GutterDigits int
+	// GutterPadding is the space between the gutter and the text, in DIPs.
+	// Zero uses the default of 4 with a gutter and 8 without one, and a
+	// negative value removes the space. It moves the text, not the line
+	// numbers or other gutter marks.
+	GutterPadding float32
 	// ReadOnly makes the text selectable and copyable, not editable.
 	ReadOnly bool
 	// Whitespace says where spaces and tabs show as dots and arrows:
@@ -55,6 +64,9 @@ type State struct {
 	WrapGuides []int
 	// NoIndentGuides hides the lines that show indentation levels.
 	NoIndentGuides bool
+	// NoStickyScroll stops the header lines of the scopes around the
+	// view's top from staying there as it scrolls.
+	NoStickyScroll bool
 	// NoScrollPastEnd stops scrolling at the last line rather than
 	// letting it scroll up to the top.
 	NoScrollPastEnd bool
@@ -73,7 +85,13 @@ type State struct {
 	// NoFolding hides the fold markers of the gutter and turns folding
 	// off.
 	NoFolding bool
-	// NoActiveLine stops highlighting the lines with a caret.
+	// KeepFoldMarkers keeps the markers on unfolded lines visible when
+	// the pointer leaves the gutter. NoFolding hides all markers.
+	KeepFoldMarkers bool
+	// BracketColors colors the brackets of nested pairs by their depth
+	// (Theme.Brackets), as VS Code's bracket pair colorization.
+	BracketColors bool
+	// NoActiveLine stops highlighting the text area of lines with a caret.
 	NoActiveLine bool
 	// CursorShape is the shape of the carets: bars by default, blocks
 	// over the character after them, as Vim's normal mode has,
@@ -124,6 +142,10 @@ type State struct {
 	// against in the gutter, as the version of a file in Git: bars mark
 	// lines added and changed, and a mark where lines were deleted.
 	DiffBase *Buffer
+	// ChangeColumn keeps the gutter's room for the DiffBase's marks while
+	// there is none, so the text does not move when one that is read after
+	// the file, from Git say, arrives.
+	ChangeColumn bool
 
 	// OnCompletion asks the app for completions where the caret is, as
 	// a word is typed or Ctrl+Space pressed: answer with ShowCompletions,
@@ -172,6 +194,14 @@ type State struct {
 	// where they are as the text is edited: compute them again when the
 	// buffer's Version changes.
 	TextBackgrounds []TextBackground
+	// SemanticTokens optionally override syntax colors for byte ranges,
+	// using the editor's existing token palette, as what a language
+	// server knows. Where they overlap, the one starting later shows. Set
+	// another slice to change them: one changed in place is not read
+	// again. They stay where they are as the text is edited: set them
+	// again when the buffer's Version changes.
+	SemanticTokens []SemanticToken
+	minimapDrag    minimapDragState
 	// OnInput sees each input event before the editor, as keys for a
 	// mode of the app's such as Vim's: returning true takes it, and the
 	// editor leaves it. Text typed at the carets comes as InputText;
@@ -215,6 +245,21 @@ const (
 	// text only leans to spaces. The text is read when the buffer is set,
 	// not on every edit.
 	IndentDetect
+)
+
+// WrapIndent is where the rows after the first of a wrapped line start,
+// as Monaco's wrappingIndent. Rows never start further in than half the
+// wrap width.
+type WrapIndent uint8
+
+const (
+	// WrapIndentSame indents them as far as the line's own indentation.
+	WrapIndentSame WrapIndent = iota
+	// WrapIndentNone starts them at the left edge of the text.
+	WrapIndentNone
+	// WrapIndentDeeper indents them one level (TabSize columns) more than
+	// the line.
+	WrapIndentDeeper
 )
 
 // LineNumbers is how the gutter numbers lines.
@@ -290,17 +335,18 @@ func (st *State) options() options {
 	}
 	return options{
 		readOnly: st.ReadOnly, font: st.Font, lineHeight: st.LineHeight, tabSize: st.TabSize, indent: st.Indent,
-		wrap: st.SoftWrap, wrapColumn: st.WrapColumn, lineNumbers: st.LineNumbers, whitespace: st.Whitespace,
-		wrapGuides: st.WrapGuides, indentGuides: !st.NoIndentGuides,
+		wrap: st.SoftWrap, wrapColumn: st.WrapColumn, wrapIndent: st.WrapIndent, lineNumbers: st.LineNumbers, whitespace: st.Whitespace,
+		wrapGuides: st.WrapGuides, indentGuides: !st.NoIndentGuides, stickyScroll: !st.NoStickyScroll,
 		scrollPastEnd: !st.NoScrollPastEnd && !st.FitContent, scrollMargin: scrollMargin,
 		keepScrollbars: st.KeepScrollbars, hideScrollbars: st.NoScrollbars, noScrollbarCarets: st.NoScrollbarCarets, scrollbar: st.Scrollbar,
 		autoClose: !st.NoAutoClose, noCommentAtEnd: st.NoExtendCommentsAtEnd,
-		folding: !st.NoFolding, activeLine: !st.NoActiveLine, cursorShape: st.CursorShape, fitContent: st.FitContent,
+		folding: !st.NoFolding, keepFoldMarkers: st.KeepFoldMarkers,
+		bracketColors: st.BracketColors, activeLine: !st.NoActiveLine, cursorShape: st.CursorShape, fitContent: st.FitContent,
 		placeholder: st.Placeholder, label: st.Label, theme: st.Theme, bindings: st.Bindings, multiCursorModifier: st.MultiCursorModifier, gutterMarks: st.GutterMarks,
-		backgrounds: st.LineBackgrounds, textBgs: st.TextBackgrounds, diffBase: st.DiffBase, onCompletion: st.OnCompletion, onHover: st.OnHover, onDefinition: st.OnDefinition,
+		backgrounds: st.LineBackgrounds, textBgs: st.TextBackgrounds, semantic: st.SemanticTokens, diffBase: st.DiffBase, changeColumn: st.ChangeColumn, onCompletion: st.OnCompletion, onHover: st.OnHover, onDefinition: st.OnDefinition,
 		hoverDelay: st.HoverDelay, noPointerHover: st.NoPointerHover,
 		noDefinitionClick: st.NoDefinitionClick, noDefinitionLink: st.NoDefinitionLink,
-		onGutterClick: st.OnGutterClick, contextMenu: st.ContextMenu, onInput: st.OnInput, noInputMethod: st.NoInputMethod, minDigits: gutterDigits(st.GutterDigits),
+		onGutterClick: st.OnGutterClick, contextMenu: st.ContextMenu, onInput: st.OnInput, noInputMethod: st.NoInputMethod, minDigits: gutterDigits(st.GutterDigits), gutterPad: st.GutterPadding,
 		renderFindBar: st.RenderFindBar, renderGoToLine: st.RenderGoToLine,
 		renderCompletions: st.RenderCompletions, renderHover: st.RenderHover,
 	}
@@ -340,6 +386,7 @@ func (st *State) SetSelections(sels ...Selection) {
 		out[i] = st.ed.newSel(max(0, min(s.Anchor, n)), max(0, min(s.Head, n)))
 	}
 	st.ed.setSels(out, revealFit)
+	st.ed.update()
 }
 
 // Select selects the text from start to end, a caret alone at end when
@@ -363,17 +410,43 @@ func (st *State) SelectedText() string {
 	return st.ed.selectedText()
 }
 
+// Composing reports whether an input method is composing text in the
+// editor, its marked text not yet committed or cancelled: a live preview
+// can keep its markers as they are until it ends. Like Selection, a
+// binding reading it follows the composition.
+func (st *State) Composing() bool {
+	st.ed.track()
+	return st.ed.markedActive && len(st.ed.marked) > 0
+}
+
+// MarkedRange returns the bytes an input method composes at the newest
+// selection, as Selection's offsets count them, and false when none
+// does. A binding reading it follows the composition.
+func (st *State) MarkedRange() (start, end int, ok bool) {
+	st.ed.track()
+	if !st.ed.markedActive || len(st.ed.marked) == 0 {
+		return 0, 0, false
+	}
+	m := st.ed.marked[min(newest(st.ed.sels), len(st.ed.marked)-1)]
+	return m.Start, m.End, true
+}
+
 // Insert replaces each selection with text, as typing or pasting it.
 func (st *State) Insert(text string) {
 	st.ensure()
 	st.ed.retry(func() bool { st.ed.paste(text, false); return true })
+	st.ed.update()
 }
 
 // Run runs a command as its key would, and reports whether it did
 // something.
 func (st *State) Run(cmd Command) bool {
 	st.ensure()
-	return st.ed.retry(func() bool { return st.ed.run(cmd) })
+	ok := st.ed.retry(func() bool { return st.ed.run(cmd) })
+	if ok {
+		st.ed.update()
+	}
+	return ok
 }
 
 // GoTo puts the caret at a line and column, from 0, and scrolls it to
@@ -384,6 +457,7 @@ func (st *State) GoTo(p Pos) {
 	off := offsetOf(st.ed.view.text, p)
 	st.ed.setSels([]sel{st.ed.newSel(off, off)}, revealCenter)
 	st.ed.askRevealNow(off)
+	st.ed.update()
 }
 
 // ScrollTo scrolls a line to the top of the editor. The position asked
@@ -393,31 +467,49 @@ func (st *State) ScrollTo(line int) {
 	st.ensure()
 	st.ed.reveal, st.ed.keepScrollX = revealNone, false
 	st.ed.setScroll(st.ed.view.heights.top(line))
+	st.ed.notifyScroll()
 }
 
 // ScrollY returns how far the editor's lines are scrolled up, in DIPs, 0
 // for an editor as high as its lines (FitContent); SetScrollY scrolls
 // them, as far as they scroll, as editors side by side scroll together.
-func (st *State) ScrollY() float64 { return st.ed.scrollY }
+// A binding reading ScrollY follows vertical scrolling.
+func (st *State) ScrollY() float64 {
+	st.ed.trackScroll()
+	return st.ed.scrollY
+}
 
 func (st *State) SetScrollY(y float64) {
 	st.ensure()
 	st.ed.reveal, st.ed.keepScrollX = revealNone, false
 	st.ed.setScroll(y)
+	st.ed.notifyScroll()
 }
 
 // ScrollX returns how far the editor's lines are scrolled sideways, in
-// DIPs, 0 when SoftWrap is on; SetScrollX scrolls them, clamped to how
-// far they scroll once the visible lines are laid out. It overrides a
-// pending horizontal reveal of the selections without cancelling vertical
-// scrolling.
-func (st *State) ScrollX() float32 { return st.ed.scrollX }
+// DIPs, 0 when SoftWrap is on; MaxScrollX returns how far they scroll, as
+// the last frame laid them out, 0 when they fit or wrap, as an OnScroll
+// around the editor reads whether a sideways swipe is the editor's.
+// SetScrollX scrolls them, clamped to how far they scroll once the
+// visible lines are laid out. It overrides a pending horizontal reveal of
+// the selections without cancelling vertical scrolling. Bindings reading
+// ScrollX or MaxScrollX follow horizontal scrolling and viewport changes.
+func (st *State) ScrollX() float32 {
+	st.ed.trackScroll()
+	return st.ed.scrollX
+}
+
+func (st *State) MaxScrollX() float32 {
+	st.ed.trackScroll()
+	return st.ed.laidScrollX()
+}
 
 func (st *State) SetScrollX(x float32) {
 	if math.IsNaN(float64(x)) {
 		return
 	}
 	st.ensure()
+	defer st.ed.notifyScroll()
 	st.ed.unclampedX = 0
 	if st.SoftWrap != st.ed.toggledWrap {
 		st.ed.scrollX = 0
@@ -450,17 +542,31 @@ func (st *State) LineTop(line int) float64 {
 	return st.ed.view.heights.top(line)
 }
 
-// TextX returns where the text starts in the editor's box, right of the
-// gutter, in DIPs, as the last frame laid it out. Unlike a Rect, it stays
+// TextX returns where the text starts in the editor's content box, right
+// of the gutter, in DIPs, as the last frame laid it out. Unlike a Rect, it stays
 // as the text scrolls sideways: what belongs to a line rather than to a
 // place in it, as a mark beside its number, is drawn left of TextX at the
 // Y of the line's Rect.
 func (st *State) TextX() float32 { return st.ed.textX }
 
+// GutterWidth returns the gutter's width in DIPs as the last frame laid
+// it out. The gutter starts at the left edge of the editor's content box,
+// inside its border and padding. It stays fixed during horizontal
+// scrolling. The width is zero without a gutter.
+func (st *State) GutterWidth() float32 { return st.ed.gutterW }
+
+// ColumnX returns the x coordinate of a zero-based guide column, in DIPs
+// from the left edge of the editor's content box, inside its border and
+// padding. It gives the scrolled position before pixel rounding. Use
+// Rect for the position of a byte offset.
+func (st *State) ColumnX(col int) float32 {
+	return st.ed.columnX(st.TextX()-st.ScrollX(), col)
+}
+
 // Rect returns where the caret at byte offset off shows, in DIPs from the
-// top left of the editor's box, as the last frame laid it out, and whether
-// its line shows: a line a fold hides doesn't. It is as high as a row; the
-// row of off, with SoftWrap. A hosted frame around text draws its edges
+// top left of the editor's content box, as the last frame laid it out, and
+// whether its line shows: a line a fold hides doesn't. It is as high as
+// the row containing off. A hosted frame around text draws its edges
 // from the Rect of its first and last offsets, in an element's DrawOver.
 // For a line far from the view with SoftWrap, Y may be an estimate for a
 // few frames, as LineTop's is.
@@ -476,9 +582,10 @@ func (st *State) Rect(off int) (ui.Rect, bool) {
 	return r, true
 }
 
-// OffsetAt returns the offset of the text at p, in the coordinates of
-// Rect and of OnInput's events, and whether p is over the text: Rect's
-// inverse, for gestures of the app's own in OnInput.
+// OffsetAt returns the byte offset at p and whether p is over the text.
+// Like Rect, it uses DIPs from the top left of the editor's content box.
+// OnInput pointer events use the outer box. Subtract the editor's left
+// border and padding from X and its top border and padding from Y.
 func (st *State) OffsetAt(p ui.Point) (int, bool) {
 	st.ensure()
 	ed := &st.ed
@@ -574,6 +681,7 @@ func (st *State) Find(query string) {
 	f := &st.ed.find
 	f.open, f.query, f.stale = true, query, true
 	f.step(&st.ed, 1)
+	st.ed.update()
 }
 
 // FindQuery returns the editor's current find query and options.
@@ -597,11 +705,12 @@ func (st *State) FindMatches() (count, current int) {
 
 // Fold folds the lines indented under line, up to its closing bracket,
 // or the run of imports it starts, as the gutter's marker does; Unfold
-// unfolds them.
+// unfolds them. NoFolding stops the folding commands, not these.
 func (st *State) Fold(line int) {
 	st.ensure()
 	if !st.ed.isFolded(line) {
 		st.ed.toggleFoldLine(line)
+		st.ed.update()
 	}
 }
 
@@ -629,6 +738,7 @@ func (st *State) FoldImports() {
 		}
 		if !ed.isFolded(line) {
 			ed.toggleFoldLine(line)
+			ed.update()
 		}
 		return
 	}
@@ -733,7 +843,9 @@ func (st *State) Replacements() []Replacement { return slices.Clone(st.ed.view.r
 // block going with its line's text. Deleting that line attaches the block
 // to the surviving line at that position, with Above unchanged.
 // Set them again as the text changes: those at the place of one shown
-// keep their elements and heights, so this is cheap in every frame.
+// keep its height, so this is cheap in every frame, and their elements
+// are made anew with their Content. Those with the Key of one shown keep
+// its element and height wherever they go (Block.Key).
 // Blocks of lines that don't exist are left out.
 //
 // A block on a line a replacement hides shows in place of the lines the
@@ -742,7 +854,7 @@ func (st *State) Replacements() []Replacement { return slices.Clone(st.ed.view.r
 func (st *State) SetBlocks(blocks []Block) {
 	st.ensure()
 	st.ed.setBlocks(blocks)
-	st.ed.dropElems(true)
+	st.ed.dropBlockElems()
 }
 
 // Blocks returns the blocks shown, where the edits since moved them.
@@ -795,8 +907,12 @@ func (st *State) SetSuggestion(offset int, text string) {
 func (st *State) Focused() bool { return st.ed.focused }
 
 // VisibleLines returns the first and the last line, from 0, that the
-// last frame showed, those hidden by folds among them.
-func (st *State) VisibleLines() (first, last int) { return st.ed.shown[0], st.ed.shown[1] }
+// last frame showed, those hidden by folds among them. A binding reading
+// VisibleLines follows scrolling and viewport changes.
+func (st *State) VisibleLines() (first, last int) {
+	st.ed.trackScroll()
+	return st.ed.shown[0], st.ed.shown[1]
+}
 
 // ensure readies the state for methods called before the editor is
 // built.
@@ -813,7 +929,7 @@ func (st *State) ensure() {
 		if ed.unwatch != nil && ed.view.buf != st.Buffer {
 			// Another buffer: the editor follows its edits now.
 			ed.unwatch()
-			ed.unwatch = st.Buffer.watch(ed.watchBuffer)
+			ed.unwatch = st.Buffer.watch(ed.watchBuffer(ed.c))
 		}
 		ed.init(st.Buffer, st.options(), t)
 	} else if ed.opts != nil {

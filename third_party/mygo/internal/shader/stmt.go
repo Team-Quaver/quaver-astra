@@ -416,6 +416,7 @@ func (cs *compileState) parseStmt(block *block, fname string, stmt ast.Stmt, inP
 		var exprs []shaderir.Expr
 		var types []shaderir.Type
 		var positions []token.Pos
+		var results []shaderir.Stmt
 		for _, r := range stmt.Results {
 			es, ts, ss, ok := cs.parseExpr(block, fname, r, true)
 			if !ok {
@@ -501,7 +502,14 @@ func (cs *compileState) parseStmt(block *block, fname string, stmt ast.Stmt, inP
 			}
 
 			if len(outParams) > 0 {
-				stmts = append(stmts, shaderir.Stmt{
+				// A result reading a named one that is assigned before it is
+				// computed first, as Go computes them all (MyGo's).
+				if readsLocal(&expr, len(inParams), len(inParams)+i) {
+					var ss shaderir.Stmt
+					expr, ss = block.hold(expr, outT)
+					stmts = append(stmts, ss)
+				}
+				results = append(results, shaderir.Stmt{
 					Type: shaderir.Assign,
 					Exprs: []shaderir.Expr{
 						{
@@ -522,6 +530,7 @@ func (cs *compileState) parseStmt(block *block, fname string, stmt ast.Stmt, inP
 		}
 
 		if len(outParams) > 0 {
+			stmts = append(stmts, results...)
 			stmts = append(stmts, shaderir.Stmt{
 				Type: shaderir.Return,
 			})
@@ -752,10 +761,7 @@ func (cs *compileState) assign(block *block, fname string, pos token.Pos, lhs, r
 				})
 			} else {
 				// For variable swapping, use temporary variables.
-				t := rts[0]
-				if t.Main == shaderir.None {
-					t = toDefaultType(r[0].Const)
-				}
+				t := lts[0]
 				block.vars = append(block.vars, variable{
 					typ: t,
 				})
@@ -775,6 +781,7 @@ func (cs *compileState) assign(block *block, fname string, pos token.Pos, lhs, r
 				leftExprsToAssignLater = append(leftExprsToAssignLater, l[0])
 			}
 		}
+		stmts = append(stmts, cs.holdIndices(block, leftExprsToAssignLater)...)
 		for i, idx := range localVariablIndicesToAssignLater {
 			stmts = append(stmts, shaderir.Stmt{
 				Type: shaderir.Assign,
@@ -800,6 +807,7 @@ func (cs *compileState) assign(block *block, fname string, pos token.Pos, lhs, r
 		}
 		stmts = append(stmts, ss...)
 
+		var left, right []shaderir.Expr
 		for i, e := range lhs {
 			if define {
 				if _, ok := e.(*ast.Ident); !ok {
@@ -860,9 +868,14 @@ func (cs *compileState) assign(block *block, fname string, pos token.Pos, lhs, r
 				return nil, false
 			}
 
+			left = append(left, l[0])
+			right = append(right, rhsExprs[i])
+		}
+		stmts = append(stmts, cs.holdIndices(block, left)...)
+		for i := range left {
 			stmts = append(stmts, shaderir.Stmt{
 				Type:  shaderir.Assign,
-				Exprs: []shaderir.Expr{l[0], rhsExprs[i]},
+				Exprs: []shaderir.Expr{left[i], right[i]},
 			})
 		}
 	}
@@ -873,6 +886,98 @@ func (cs *compileState) assign(block *block, fname string, pos token.Pos, lhs, r
 	}
 
 	return stmts, true
+}
+
+// hold returns a new local of type t, which holds e's value, and the
+// statement that computes it.
+func (b *block) hold(e shaderir.Expr, t shaderir.Type) (shaderir.Expr, shaderir.Stmt) {
+	local := shaderir.Expr{Type: shaderir.LocalVariable, Index: b.totalLocalVariableCount()}
+	b.vars = append(b.vars, variable{typ: t})
+	return local, shaderir.Stmt{Type: shaderir.Assign, Exprs: []shaderir.Expr{local, e}}
+}
+
+// holdIndices returns the statements computing the indices in left, what
+// an assignment assigns in order, that read a variable assigned before
+// them, and has left read their values: Go computes every index before it
+// assigns anything.
+func (cs *compileState) holdIndices(block *block, left []shaderir.Expr) []shaderir.Stmt {
+	var stmts []shaderir.Stmt
+	for i := range left {
+		for e := &left[i]; e.Type == shaderir.Index || e.Type == shaderir.FieldSelector; e = &e.Exprs[0] {
+			if e.Type != shaderir.Index {
+				continue
+			}
+			idx := &e.Exprs[1]
+			for j := range left[:i] {
+				if v := assignedLocal(&left[j]); readsLocal(idx, v, v+1) {
+					held, ss := block.hold(*idx, shaderir.Type{Main: shaderir.TypeOf(idx, blockEnv{cs, block}).Scalar()})
+					*idx = held
+					stmts = append(stmts, ss)
+					break
+				}
+			}
+		}
+	}
+	return stmts
+}
+
+// assignedLocal returns the index of the local that assigning e, which
+// checkAssignmentTarget allows, changes.
+func assignedLocal(e *shaderir.Expr) int {
+	for e.Type != shaderir.LocalVariable {
+		e = &e.Exprs[0]
+	}
+	return e.Index
+}
+
+// readsLocal reports whether e reads a local from index from to before to.
+func readsLocal(e *shaderir.Expr, from, to int) bool {
+	if e.Type == shaderir.LocalVariable {
+		return from <= e.Index && e.Index < to
+	}
+	for i := range e.Exprs {
+		if readsLocal(&e.Exprs[i], from, to) {
+			return true
+		}
+	}
+	return false
+}
+
+// assigns reports whether body may assign the variable named name, or a
+// part of it: a variable of the same name declared in body counts too.
+func assigns(body *ast.BlockStmt, name string) bool {
+	found := false
+	target := func(e ast.Expr) {
+		for {
+			switch x := e.(type) {
+			case *ast.ParenExpr:
+				e = x.X
+			case *ast.IndexExpr:
+				e = x.X
+			case *ast.SelectorExpr:
+				e = x.X
+			case *ast.Ident:
+				found = found || x.Name == name
+				return
+			default:
+				return
+			}
+		}
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			if n.Tok != token.DEFINE {
+				for _, e := range n.Lhs {
+					target(e)
+				}
+			}
+		case *ast.IncDecStmt:
+			target(n.X)
+		}
+		return !found
+	})
+	return found
 }
 
 // checkLocalVariableType reports whether a local variable can have the type t, and adds an error if not.
@@ -1130,7 +1235,7 @@ func (cs *compileState) parseFor(block *block, fname string, stmt *ast.ForStmt, 
 		return nil, false
 	}
 	bodyir := b.ir
-	for len(bodyir.Stmts) == 1 && bodyir.Stmts[0].Type == shaderir.BlockStmt {
+	for len(bodyir.Stmts) == 1 && bodyir.Stmts[0].Type == shaderir.BlockStmt && len(bodyir.LocalVars) == 0 {
 		bodyir = bodyir.Stmts[0].Blocks[0]
 	}
 
@@ -1251,13 +1356,18 @@ func (cs *compileState) parseForRange(block *block, fname string, stmt *ast.Rang
 
 	// A count that is not a constant is read once, before the loop, as Go reads it: into a local of
 	// its own, which the body cannot reach (MyGo's).
-	var count []shaderir.Stmt
+	var before []shaderir.Stmt
 	if end == nil {
-		idx := block.totalLocalVariableCount()
-		block.vars = append(block.vars, variable{typ: vartype})
-		local := shaderir.Expr{Type: shaderir.LocalVariable, Index: idx}
-		count = append(count, shaderir.Stmt{Type: shaderir.Assign, Exprs: []shaderir.Expr{local, endExpr}})
+		local, ss := block.hold(endExpr, vartype)
+		before = append(before, ss)
 		endExpr = local
+	}
+	// So is an array whose elements the body reads as it changes them.
+	array := exprs[0]
+	if x, ok := ast.Unparen(stmt.X).(*ast.Ident); ok && stmt.Value != nil && array.Type == shaderir.LocalVariable && assigns(stmt.Body, x.Name) {
+		local, ss := block.hold(array, t)
+		before = append(before, ss)
+		array = local
 	}
 
 	// Create a new pseudo block for the iteration variables, so that the variables belong to the new
@@ -1269,6 +1379,14 @@ func (cs *compileState) parseForRange(block *block, fname string, stmt *ast.Rang
 	}
 	pseudoBlock.loop = true
 	varidx := pseudoBlock.totalLocalVariableCount()
+	keyidx := varidx
+	if keyname != "_" && assigns(stmt.Body, keyname) {
+		// The loop counts on a variable the body cannot reach, as in Go,
+		// where each iteration starts with the next key whatever the body
+		// did to the last one.
+		pseudoBlock.vars = append(pseudoBlock.vars, variable{typ: vartype})
+		keyidx++
+	}
 	pseudoBlock.addNamedLocalVariable(keyname, vartype, keypos)
 	validx := pseudoBlock.totalLocalVariableCount()
 	if stmt.Value != nil {
@@ -1287,32 +1405,47 @@ func (cs *compileState) parseForRange(block *block, fname string, stmt *ast.Rang
 	}
 
 	bodyir := b.ir
-	for len(bodyir.Stmts) == 1 && bodyir.Stmts[0].Type == shaderir.BlockStmt {
+	for len(bodyir.Stmts) == 1 && bodyir.Stmts[0].Type == shaderir.BlockStmt && len(bodyir.LocalVars) == 0 {
 		bodyir = bodyir.Stmts[0].Blocks[0]
 	}
+	var first []shaderir.Stmt
+	if keyidx != varidx {
+		first = append(first, shaderir.Stmt{
+			Type: shaderir.Assign,
+			Exprs: []shaderir.Expr{
+				{
+					Type:  shaderir.LocalVariable,
+					Index: keyidx,
+				},
+				{
+					Type:  shaderir.LocalVariable,
+					Index: varidx,
+				},
+			},
+		})
+	}
 	if stmt.Value != nil {
-		bodyir.Stmts = append([]shaderir.Stmt{
-			{
-				Type: shaderir.Assign,
-				Exprs: []shaderir.Expr{
-					{
-						Type:  shaderir.LocalVariable,
-						Index: validx,
-					},
-					{
-						Type: shaderir.Index,
-						Exprs: []shaderir.Expr{
-							exprs[0],
-							{
-								Type:  shaderir.LocalVariable,
-								Index: varidx,
-							},
+		first = append(first, shaderir.Stmt{
+			Type: shaderir.Assign,
+			Exprs: []shaderir.Expr{
+				{
+					Type:  shaderir.LocalVariable,
+					Index: validx,
+				},
+				{
+					Type: shaderir.Index,
+					Exprs: []shaderir.Expr{
+						array,
+						{
+							Type:  shaderir.LocalVariable,
+							Index: varidx,
 						},
 					},
 				},
 			},
-		}, bodyir.Stmts...)
+		})
 	}
+	bodyir.Stmts = append(first, bodyir.Stmts...)
 
 	// As the pseudo block is not actually used, copy the variable part to the actual block.
 	// This must be done after parsing the for-loop is done, or the duplicated variables confuse the
@@ -1320,20 +1453,16 @@ func (cs *compileState) parseForRange(block *block, fname string, stmt *ast.Rang
 	// The scopes of the iteration variables end with this for-loop. Clear their names so that the
 	// variables are neither found nor checked by their names anymore. The variables themselves are
 	// still kept for the local-variable indices.
-	counter := pseudoBlock.vars[0]
-	counter.forLoopCounter = true
-	counter.name = ""
-	block.vars = append(block.vars, counter)
-	if stmt.Value != nil {
-		value := pseudoBlock.vars[1]
-		value.name = ""
-		block.vars = append(block.vars, value)
+	for i, v := range pseudoBlock.vars {
+		v.forLoopCounter = i == 0
+		v.name = ""
+		block.vars = append(block.vars, v)
 	}
 
 	if end != nil {
 		endExpr = shaderir.Expr{Type: shaderir.NumberExpr, Const: end}
 	}
-	return append(count, shaderir.Stmt{
+	return append(before, shaderir.Stmt{
 		Type:        shaderir.For,
 		Exprs:       []shaderir.Expr{{Type: shaderir.NumberExpr, Const: gconstant.MakeInt64(0)}, endExpr},
 		Blocks:      []*shaderir.Block{bodyir},

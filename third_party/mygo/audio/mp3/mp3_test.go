@@ -195,3 +195,65 @@ func TestDamaged(t *testing.T) {
 		t.Fatal("decoded a damaged file")
 	}
 }
+
+// stereo.mp3 is 0.25 s at 44.1 kHz, stereo: 440 Hz on left, 880 Hz on right.
+// Regression test for Read computing byte length as len(dst)/channels*4 instead
+// of (len(dst)/channels)*channels*4, which returned half-sized/odd-sample reads
+// and stalled callers looping for a full buffer once 1 sample remained.
+func TestDecodeStereo(t *testing.T) {
+	data, err := os.ReadFile("testdata/stereo.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, name, err := audio.NewDecoder(bytes.NewReader(data))
+	if err != nil || name != "mp3" {
+		t.Fatal(name, err)
+	}
+	if d.SampleRate() != 44100 || d.Channels() != 2 {
+		t.Fatalf("%d Hz, %d channels", d.SampleRate(), d.Channels())
+	}
+
+	// Reading fewer samples than one frame returns (0, nil) without advancing.
+	if n, err := d.Read(make([]float32, 1)); n != 0 || err != nil {
+		t.Fatalf("short dst read = (%d, %v), want (0, nil)", n, err)
+	}
+
+	// Odd frame counts and single-frame reads must fill the full slice in whole
+	// stereo frames without returning odd sample counts or stalling.
+	const wantFrames = 8821 // ~0.2 s, odd frame count, shorter than 0.25 s file
+	buf := make([]float32, wantFrames*2)
+	steps := []int{2, 6, 10, 14, 1002, 2002, 4096}
+	got := 0
+	for i := 0; got < len(buf); i++ {
+		end := min(len(buf), got+steps[i%len(steps)])
+		n, err := d.Read(buf[got:end])
+		if err != nil {
+			t.Fatalf("read %d (want %d): %v", i, end-got, err)
+		}
+		if n != end-got {
+			t.Fatalf("read %d returned %d samples, want %d", i, n, end-got)
+		}
+		if n%2 != 0 {
+			t.Fatalf("read %d returned odd sample count %d", i, n)
+		}
+		got += n
+	}
+
+	// Verify channel separation is preserved across all odd-sized reads:
+	// left channel ~440 Hz, right channel ~880 Hz.
+	var zcL, zcR int
+	for f := 1; f < wantFrames; f++ {
+		if (buf[2*(f-1)] < 0) != (buf[2*f] < 0) {
+			zcL++
+		}
+		if (buf[2*(f-1)+1] < 0) != (buf[2*f+1] < 0) {
+			zcR++
+		}
+	}
+	dur := float64(wantFrames) / 44100
+	freqL := float64(zcL) / 2 / dur
+	freqR := float64(zcR) / 2 / dur
+	if math.Abs(freqL-440) > 10 || math.Abs(freqR-880) > 10 {
+		t.Errorf("decoded L=%.1f Hz R=%.1f Hz, want ~440 Hz and ~880 Hz", freqL, freqR)
+	}
+}

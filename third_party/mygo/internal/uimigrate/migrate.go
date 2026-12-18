@@ -24,6 +24,7 @@ import (
 	"go/parser"
 	"go/printer"
 	"go/token"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -69,8 +70,22 @@ func File(filename string, source []byte) (Result, error) {
 // Files migrates files, sharing what the files of a package declare: the
 // functions and methods taking a *ui.Context, whose callers drop it.
 func Files(sources map[string][]byte) (map[string]Result, error) {
+	return ModuleFiles(sources, "", "")
+}
+
+// ModuleFiles also knows the exported components of packages in sources
+// by their import paths. root is the directory of the module's go.mod.
+func ModuleFiles(sources map[string][]byte, root, module string) (map[string]Result, error) {
+	if root != "" && module != "" {
+		var err error
+		root, err = filepath.Abs(root)
+		if err != nil {
+			return nil, err
+		}
+	}
 	fs := token.NewFileSet()
 	files := map[string]*ast.File{}
+	components := map[string]*packageFacts{}
 	var names []string
 	for name := range sources {
 		names = append(names, name)
@@ -96,18 +111,39 @@ func Files(sources map[string][]byte) (map[string]Result, error) {
 		if alias == "" {
 			continue
 		}
+		export := root != "" && module != "" && f.Name.Name != "main" && !strings.HasSuffix(name, "_test.go")
+		if export && facts.components == nil {
+			dir, err := filepath.Abs(filepath.Dir(name))
+			if err != nil {
+				return nil, err
+			}
+			rel, err := filepath.Rel(root, dir)
+			if err != nil {
+				return nil, err
+			}
+			if filepath.IsLocal(rel) {
+				facts.name = f.Name.Name
+				facts.components = map[string]int{}
+				components[path.Join(module, filepath.ToSlash(rel))] = facts
+			}
+		}
 		for _, decl := range f.Decls {
 			d, ok := decl.(*ast.FuncDecl)
 			if !ok {
 				continue
 			}
+			ctxIdx := -1
 			if i := contextParam(d.Type, alias); i >= 0 {
 				if cf, ok := newContextFunc(d.Type, i, alias); ok {
 					facts.funcs[d.Name.Name] = cf
+					ctxIdx = i
 				}
 			}
 			if r := d.Type.Results; r != nil && len(r.List) == 1 && len(r.List[0].Names) <= 1 && isElementType(r.List[0].Type, alias) {
 				facts.elements[d.Name.Name] = true
+				if export && facts.components != nil && d.Recv == nil && d.Name.IsExported() && isPlainElement(r.List[0].Type, alias) {
+					facts.components[d.Name.Name] = ctxIdx
+				}
 			}
 		}
 	}
@@ -135,6 +171,18 @@ func Files(sources map[string][]byte) (map[string]Result, error) {
 		}
 		facts := takes[filepath.Dir(name)+"\x00"+f.Name.Name]
 		m := newMigration(fs, f, alias, facts)
+		for _, im := range f.Imports {
+			p, _ := strconv.Unquote(im.Path.Value)
+			if pkg := components[p]; pkg != nil && len(pkg.components) != 0 {
+				local := pkg.name
+				if im.Name != nil {
+					local = im.Name.Name
+				}
+				if local != "_" && local != "." {
+					m.components[local] = pkg.components
+				}
+			}
+		}
 		m.run()
 		src, notes, err := m.print()
 		if err != nil {
@@ -223,6 +271,10 @@ func nativeUpdater(f *ast.File) bool {
 
 // packageFacts are what a package's files share.
 type packageFacts struct {
+	name string
+	// components gives the context parameter index (-1 for none) of
+	// exported functions returning ui.Element, excluding methods.
+	components map[string]int
 	// funcs are the package's functions and methods taking a
 	// *ui.Context, by name.
 	funcs map[string]contextFunc
@@ -362,6 +414,8 @@ type migration struct {
 	f     *ast.File
 	ui    string
 	facts *packageFacts
+	// components are indexed by local import name, then function.
+	components map[string]map[string]int
 	// style is the name the file imports package style with, chosen as
 	// it is first needed.
 	style     string
@@ -422,7 +476,7 @@ func newMigration(fs *token.FileSet, f *ast.File, alias string, facts *packageFa
 		facts.addFields(f, alias)
 	}
 	m := &migration{
-		fs: fs, f: f, ui: alias, facts: facts,
+		fs: fs, f: f, ui: alias, facts: facts, components: map[string]map[string]int{},
 		ctx: map[*ast.Object]bool{}, current: map[*ast.BlockStmt]string{}, given: map[*ast.Object]bool{},
 		todos: map[ast.Stmt][]string{}, declTodos: map[ast.Decl][]string{}, parents: map[ast.Node]ast.Node{},
 		elements: map[*ast.Object]bool{}, themes: map[*ast.Object]bool{},
@@ -608,10 +662,8 @@ func (m *migration) declTODO(n ast.Node, text string) {
 	if decl == nil {
 		return
 	}
-	for _, t := range m.declTodos[decl] {
-		if t == text {
-			return
-		}
+	if slices.Contains(m.declTodos[decl], text) {
+		return
 	}
 	m.declTodos[decl] = append(m.declTodos[decl], text)
 }
@@ -643,6 +695,17 @@ func (m *migration) isUI(e ast.Expr, name string) bool {
 	}
 	id, ok := sel.X.(*ast.Ident)
 	return ok && id.Name == m.ui && id.Obj == nil && (name == "" || sel.Sel.Name == name)
+}
+
+// component looks up an imported component unless a local shadows the import.
+func (m *migration) component(e ast.Expr) (int, bool) {
+	if sel, ok := e.(*ast.SelectorExpr); ok {
+		if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil {
+			i, found := m.components[id.Name][sel.Sel.Name]
+			return i, found
+		}
+	}
+	return 0, false
 }
 
 func (m *migration) isTerminalView(e ast.Expr) bool {
@@ -1076,7 +1139,6 @@ var goneHints = map[string]string{
 	"FocusedValue":        "ui.FocusedValue is gone: el.FocusBind(sig, value) sets the signal as the element takes the focus; read the signal",
 	"Drop":                "ui.Drop is gone: use el.OnDrop(func(v T, at ui.Point) { … })",
 	"DragOver":            "ui.DragOver is gone: use el.OnDragOver(func(v T, over bool) { … })",
-	"TextLayout":          "ui.TextLayout is gone: lay text out with ui.ShapeText(s, style, width) (p.ShapeText in a Draw) and paint it with p.Text(l, x, y, color)",
 	"TextLine":            "ui.TextLine is gone: lay text out with ui.ShapeText and read its Lines",
 	"MaskImage":           "ui.MaskImage is gone: a Mask's Image is a Gradient (ui.LinearGradient{…})",
 	"NewTextShadow":       "ui.NewTextShadow(x, y, blur, color) is the attribute ui.TextShadow(x, y, blur, color) in 1.0, given to Style",
@@ -1125,6 +1187,7 @@ var readerMethods = map[string]string{
 
 // changedHints say how names of the old ui that 1.0 has work now.
 var changedHints = map[string]string{
+	"TextLayout":  "a *ui.TextLayout is made by ui.ShapeText(s, style, width) (p.ShapeText in a Draw) and painted with p.Text(l, x, y, color); its Width, Height and Lines are fields, Caret and CaretAt return (x, y, h), IndexAt and PositionAt take (x, y), and its offsets count runes, not UTF-16 units",
 	"ScrollState": "a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)",
 }
 
@@ -1253,7 +1316,7 @@ func (m *migration) isElementMaker(name string) bool {
 		return true
 	}
 	switch name {
-	case "ScrollBoth", "ScrollHorizontal", "Outline", "Modal", "ToastBase", "terminal.View":
+	case "ScrollBoth", "ScrollHorizontal", "Outline", "Modal", "ToastBase", "terminal.View", "ui.Element":
 		return true
 	}
 	return false
@@ -1565,12 +1628,16 @@ func (m *migration) rewriteSelector(sel *ast.SelectorExpr) ast.Expr {
 
 func (m *migration) rewriteCall(call *ast.CallExpr) (out ast.Expr) {
 	fun := call.Fun
-	if ix, ok := fun.(*ast.IndexExpr); ok {
+	switch ix := fun.(type) {
+	case *ast.IndexExpr:
+		fun = ix.X
+	case *ast.IndexListExpr:
 		fun = ix.X
 	}
 	// Drop the context, keeping its key on the element.
 	ui := m.isUI(fun, "")
-	if len(call.Args) > 0 && (ui || m.isTerminalView(fun)) {
+	index, component := m.component(fun)
+	if len(call.Args) > 0 && (ui || m.isTerminalView(fun) || component && index == 0) {
 		first := call.Args[0]
 		switch {
 		case m.isContext(first):
@@ -1844,8 +1911,8 @@ func (m *migration) partsType(e ast.Expr) string {
 	if t := partsFuncs[name]; t != "" {
 		return t
 	}
-	if strings.HasSuffix(name, "Base") {
-		return strings.TrimSuffix(name, "Base") + "Parts"
+	if before, ok := strings.CutSuffix(name, "Base"); ok {
+		return before + "Parts"
 	}
 	return ""
 }

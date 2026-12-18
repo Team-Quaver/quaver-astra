@@ -54,6 +54,18 @@ func (e *dwrite) wrapWhole(text []rune, style Style, width float32) []shapedLine
 	kept := e.wholes[key]
 	// Texts of one hash are rare: one takes the other's place.
 	if kept == nil || !slices.Equal(kept.text, text) {
+		// A long paragraph starting with a long non-plain word, as compact
+		// JSON, usually falls back to DirectWrite. Estimate in ems to skip
+		// the speculative layout without losing reuse on a cache hit.
+		if float32(len(text))*style.FontSize() > 4*width {
+			i := 0
+			for i < len(text) && text[i] != ' ' {
+				i++
+			}
+			if float32(i)*style.FontSize() >= width && !plainWord(text[:i]) {
+				return nil
+			}
+		}
 		kept = &keptWhole{text: slices.Clone(text), whole: e.shapeWhole(text, style)}
 		e.wholes[key] = kept
 	}

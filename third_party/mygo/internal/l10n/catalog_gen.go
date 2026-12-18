@@ -47,7 +47,7 @@ func In(locale string) Messages { return Messages{locale} }
 //
 // Labels the button of a calendar that shows the previous month.
 func PreviousMonth() string {
-	return i18n.Say(func(l string) string { return In(l).PreviousMonth() })
+	return Catalog.Say("previousMonth", nil)
 }
 
 // PreviousMonth says "Previous month"
@@ -63,7 +63,7 @@ func (msgs Messages) PreviousMonth() string {
 //
 // Labels the button of a calendar that shows the next month.
 func NextMonth() string {
-	return i18n.Say(func(l string) string { return In(l).NextMonth() })
+	return Catalog.Say("nextMonth", nil)
 }
 
 // NextMonth says "Next month"
@@ -80,7 +80,7 @@ func (msgs Messages) NextMonth() string {
 // What screen readers read as the user picks a range of days in a calendar,
 // as in "Selected range: Oct 3 – 10, 2026".
 func SelectedRange(range_ string) string {
-	return i18n.Say(func(l string) string { return In(l).SelectedRange(range_) })
+	return Catalog.Say("selectedRange", map[string]any{"range": range_})
 }
 
 // SelectedRange says "Selected range: {range}"
@@ -98,7 +98,7 @@ func (msgs Messages) SelectedRange(range_ string) string {
 // Describes the days of a range calendar to screen readers before a range
 // is begun.
 func RangeStartPrompt() string {
-	return i18n.Say(func(l string) string { return In(l).RangeStartPrompt() })
+	return Catalog.Say("rangeStartPrompt", nil)
 }
 
 // RangeStartPrompt says "Choose the first day of the range"
@@ -116,7 +116,7 @@ func (msgs Messages) RangeStartPrompt() string {
 // Describes the days of a range calendar to screen readers once the first
 // day of a range is picked.
 func RangeEndPrompt() string {
-	return i18n.Say(func(l string) string { return In(l).RangeEndPrompt() })
+	return Catalog.Say("rangeEndPrompt", nil)
 }
 
 // RangeEndPrompt says "Choose the last day of the range"
@@ -133,7 +133,7 @@ func (msgs Messages) RangeEndPrompt() string {
 //
 // What a date range field shows while it has no range.
 func ChooseDates() string {
-	return i18n.Say(func(l string) string { return In(l).ChooseDates() })
+	return Catalog.Say("chooseDates", nil)
 }
 
 // ChooseDates says "Choose dates"
@@ -149,7 +149,7 @@ func (msgs Messages) ChooseDates() string {
 //
 // An item of the menu of a text field.
 func Undo() string {
-	return i18n.Say(func(l string) string { return In(l).Undo() })
+	return Catalog.Say("undo", nil)
 }
 
 // Undo says "Undo"
@@ -165,7 +165,7 @@ func (msgs Messages) Undo() string {
 //
 // An item of the menu of a text field.
 func Cut() string {
-	return i18n.Say(func(l string) string { return In(l).Cut() })
+	return Catalog.Say("cut", nil)
 }
 
 // Cut says "Cut"
@@ -181,7 +181,7 @@ func (msgs Messages) Cut() string {
 //
 // An item of the menu of a text field.
 func Copy() string {
-	return i18n.Say(func(l string) string { return In(l).Copy() })
+	return Catalog.Say("copy", nil)
 }
 
 // Copy says "Copy"
@@ -197,7 +197,7 @@ func (msgs Messages) Copy() string {
 //
 // An item of the menu of a text field.
 func Paste() string {
-	return i18n.Say(func(l string) string { return In(l).Paste() })
+	return Catalog.Say("paste", nil)
 }
 
 // Paste says "Paste"
@@ -213,7 +213,7 @@ func (msgs Messages) Paste() string {
 //
 // An item of the menu of a text field.
 func Delete() string {
-	return i18n.Say(func(l string) string { return In(l).Delete() })
+	return Catalog.Say("delete", nil)
 }
 
 // Delete says "Delete"
@@ -229,7 +229,7 @@ func (msgs Messages) Delete() string {
 //
 // An item of the menu of a text field.
 func SelectAll() string {
-	return i18n.Say(func(l string) string { return In(l).SelectAll() })
+	return Catalog.Say("selectAll", nil)
 }
 
 // SelectAll says "Select All"
@@ -245,7 +245,7 @@ func (msgs Messages) SelectAll() string {
 //
 // Labels the bar that searches text, and is what its empty field shows.
 func Find() string {
-	return i18n.Say(func(l string) string { return In(l).Find() })
+	return Catalog.Say("find", nil)
 }
 
 // Find says "Find"
@@ -261,7 +261,7 @@ func (msgs Messages) Find() string {
 //
 // What an empty search field shows.
 func Search() string {
-	return i18n.Say(func(l string) string { return In(l).Search() })
+	return Catalog.Say("search", nil)
 }
 
 // Search says "Search"
@@ -277,7 +277,7 @@ func (msgs Messages) Search() string {
 //
 // Labels the button that clears a search field.
 func Clear() string {
-	return i18n.Say(func(l string) string { return In(l).Clear() })
+	return Catalog.Say("clear", nil)
 }
 
 // Clear says "Clear"
@@ -294,7 +294,7 @@ func (msgs Messages) Clear() string {
 // What a shortcut recorder, the field where the user sets a keyboard
 // shortcut, shows while it holds none.
 func RecordShortcut() string {
-	return i18n.Say(func(l string) string { return In(l).RecordShortcut() })
+	return Catalog.Say("recordShortcut", nil)
 }
 
 // RecordShortcut says "Record Shortcut"
@@ -312,7 +312,7 @@ func (msgs Messages) RecordShortcut() string {
 // What a shortcut recorder shows, and screen readers say, while it waits
 // for the user to press the keys of a shortcut.
 func PressShortcut() string {
-	return i18n.Say(func(l string) string { return In(l).PressShortcut() })
+	return Catalog.Say("pressShortcut", nil)
 }
 
 // PressShortcut says "Press Shortcut"
@@ -331,7 +331,7 @@ func (msgs Messages) PressShortcut() string {
 // of an item of the app's menus, which it refuses, as in "Used by
 // “Quit”". Short: it shows in the field.
 func ShortcutUsedByMenu(item string) string {
-	return i18n.Say(func(l string) string { return In(l).ShortcutUsedByMenu(item) })
+	return Catalog.Say("shortcutUsedByMenu", map[string]any{"item": item})
 }
 
 // ShortcutUsedByMenu says "Used by “{item}”"
@@ -350,7 +350,7 @@ func (msgs Messages) ShortcutUsedByMenu(item string) string {
 // Labels the button that removes a token of a token field, as in "Remove
 // Ada".
 func RemoveToken(token string) string {
-	return i18n.Say(func(l string) string { return In(l).RemoveToken(token) })
+	return Catalog.Say("removeToken", map[string]any{"token": token})
 }
 
 // RemoveToken says "Remove {token}"
@@ -368,7 +368,7 @@ func (msgs Messages) RemoveToken(token string) string {
 // Labels the area of a color picker that sets the saturation and the
 // brightness.
 func Saturation() string {
-	return i18n.Say(func(l string) string { return In(l).Saturation() })
+	return Catalog.Say("saturation", nil)
 }
 
 // Saturation says "Saturation and brightness"
@@ -385,7 +385,7 @@ func (msgs Messages) Saturation() string {
 //
 // Labels the field of a color picker that holds the color as hexadecimal.
 func Hex() string {
-	return i18n.Say(func(l string) string { return In(l).Hex() })
+	return Catalog.Say("hex", nil)
 }
 
 // Hex says "Hex"
@@ -401,7 +401,7 @@ func (msgs Messages) Hex() string {
 //
 // Labels the line between the panes of a split view.
 func Divider() string {
-	return i18n.Say(func(l string) string { return In(l).Divider() })
+	return Catalog.Say("divider", nil)
 }
 
 // Divider says "Divider"
@@ -417,7 +417,7 @@ func (msgs Messages) Divider() string {
 //
 // Labels the inspector of native UI.
 func DeveloperTools() string {
-	return i18n.Say(func(l string) string { return In(l).DeveloperTools() })
+	return Catalog.Say("developerTools", nil)
 }
 
 // DeveloperTools says "Developer tools"
@@ -433,7 +433,7 @@ func (msgs Messages) DeveloperTools() string {
 //
 // Labels the inspector's list of the elements of the window.
 func Elements() string {
-	return i18n.Say(func(l string) string { return In(l).Elements() })
+	return Catalog.Say("elements", nil)
 }
 
 // Elements says "Elements"
@@ -449,7 +449,7 @@ func (msgs Messages) Elements() string {
 //
 // Labels the button of a toolbar that opens what the toolbar hides.
 func More() string {
-	return i18n.Say(func(l string) string { return In(l).More() })
+	return Catalog.Say("more", nil)
 }
 
 // More says "More"
@@ -466,7 +466,7 @@ func (msgs Messages) More() string {
 // Labels the arrow of a split button, which opens a menu of actions related
 // to the button's.
 func MoreOptions() string {
-	return i18n.Say(func(l string) string { return In(l).MoreOptions() })
+	return Catalog.Say("moreOptions", nil)
 }
 
 // MoreOptions says "More options"
@@ -484,7 +484,7 @@ func (msgs Messages) MoreOptions() string {
 // Names the code editor to assistive technology when the app gives it no
 // label.
 func CodeEditor() string {
-	return i18n.Say(func(l string) string { return In(l).CodeEditor() })
+	return Catalog.Say("codeEditor", nil)
 }
 
 // CodeEditor says "Code editor"
@@ -501,7 +501,7 @@ func (msgs Messages) CodeEditor() string {
 //
 // An item of the code editor's menu.
 func GoToDefinition() string {
-	return i18n.Say(func(l string) string { return In(l).GoToDefinition() })
+	return Catalog.Say("goToDefinition", nil)
 }
 
 // GoToDefinition says "Go to Definition"
@@ -518,7 +518,7 @@ func (msgs Messages) GoToDefinition() string {
 // An item of the code editor's menu, which comments out the selection or
 // its lines.
 func ToggleComment() string {
-	return i18n.Say(func(l string) string { return In(l).ToggleComment() })
+	return Catalog.Say("toggleComment", nil)
 }
 
 // ToggleComment says "Toggle Comment"
@@ -535,7 +535,7 @@ func (msgs Messages) ToggleComment() string {
 //
 // A submenu of the code editor's menu.
 func Selection() string {
-	return i18n.Say(func(l string) string { return In(l).Selection() })
+	return Catalog.Say("selection", nil)
 }
 
 // Selection says "Selection"
@@ -551,7 +551,7 @@ func (msgs Messages) Selection() string {
 //
 // A submenu of the code editor's menu.
 func Transform() string {
-	return i18n.Say(func(l string) string { return In(l).Transform() })
+	return Catalog.Say("transform", nil)
 }
 
 // Transform says "Transform"
@@ -567,7 +567,7 @@ func (msgs Messages) Transform() string {
 //
 // A submenu of the code editor's menu.
 func Folding() string {
-	return i18n.Say(func(l string) string { return In(l).Folding() })
+	return Catalog.Say("folding", nil)
 }
 
 // Folding says "Folding"
@@ -583,7 +583,7 @@ func (msgs Messages) Folding() string {
 //
 // An item of the code editor's Selection menu.
 func SelectNextOccurrence() string {
-	return i18n.Say(func(l string) string { return In(l).SelectNextOccurrence() })
+	return Catalog.Say("selectNextOccurrence", nil)
 }
 
 // SelectNextOccurrence says "Select Next Occurrence"
@@ -599,7 +599,7 @@ func (msgs Messages) SelectNextOccurrence() string {
 //
 // An item of the code editor's Selection menu.
 func SelectAllOccurrences() string {
-	return i18n.Say(func(l string) string { return In(l).SelectAllOccurrences() })
+	return Catalog.Say("selectAllOccurrences", nil)
 }
 
 // SelectAllOccurrences says "Select All Occurrences"
@@ -615,7 +615,7 @@ func (msgs Messages) SelectAllOccurrences() string {
 //
 // An item of the code editor's Selection menu.
 func ExpandSelection() string {
-	return i18n.Say(func(l string) string { return In(l).ExpandSelection() })
+	return Catalog.Say("expandSelection", nil)
 }
 
 // ExpandSelection says "Expand Selection"
@@ -632,7 +632,7 @@ func (msgs Messages) ExpandSelection() string {
 // An item of the code editor's Selection menu, which splits a selection of
 // several lines into one selection a line.
 func SplitIntoLines() string {
-	return i18n.Say(func(l string) string { return In(l).SplitIntoLines() })
+	return Catalog.Say("splitIntoLines", nil)
 }
 
 // SplitIntoLines says "Split into Lines"
@@ -649,7 +649,7 @@ func (msgs Messages) SplitIntoLines() string {
 //
 // An item of the code editor's Transform menu.
 func UpperCase() string {
-	return i18n.Say(func(l string) string { return In(l).UpperCase() })
+	return Catalog.Say("upperCase", nil)
 }
 
 // UpperCase says "Upper Case"
@@ -665,7 +665,7 @@ func (msgs Messages) UpperCase() string {
 //
 // An item of the code editor's Transform menu.
 func LowerCase() string {
-	return i18n.Say(func(l string) string { return In(l).LowerCase() })
+	return Catalog.Say("lowerCase", nil)
 }
 
 // LowerCase says "Lower Case"
@@ -681,7 +681,7 @@ func (msgs Messages) LowerCase() string {
 //
 // An item of the code editor's Transform menu.
 func TitleCase() string {
-	return i18n.Say(func(l string) string { return In(l).TitleCase() })
+	return Catalog.Say("titleCase", nil)
 }
 
 // TitleCase says "Title Case"
@@ -697,7 +697,7 @@ func (msgs Messages) TitleCase() string {
 //
 // An item of the code editor's Transform menu.
 func SnakeCase() string {
-	return i18n.Say(func(l string) string { return In(l).SnakeCase() })
+	return Catalog.Say("snakeCase", nil)
 }
 
 // SnakeCase says "Snake Case"
@@ -713,7 +713,7 @@ func (msgs Messages) SnakeCase() string {
 //
 // An item of the code editor's Transform menu.
 func KebabCase() string {
-	return i18n.Say(func(l string) string { return In(l).KebabCase() })
+	return Catalog.Say("kebabCase", nil)
 }
 
 // KebabCase says "Kebab Case"
@@ -729,7 +729,7 @@ func (msgs Messages) KebabCase() string {
 //
 // An item of the code editor's Transform menu.
 func CamelCase() string {
-	return i18n.Say(func(l string) string { return In(l).CamelCase() })
+	return Catalog.Say("camelCase", nil)
 }
 
 // CamelCase says "Camel Case"
@@ -745,7 +745,7 @@ func (msgs Messages) CamelCase() string {
 //
 // An item of the code editor's Transform menu.
 func PascalCase() string {
-	return i18n.Say(func(l string) string { return In(l).PascalCase() })
+	return Catalog.Say("pascalCase", nil)
 }
 
 // PascalCase says "Pascal Case"
@@ -761,7 +761,7 @@ func (msgs Messages) PascalCase() string {
 //
 // An item of the code editor's Transform menu.
 func SortLines() string {
-	return i18n.Say(func(l string) string { return In(l).SortLines() })
+	return Catalog.Say("sortLines", nil)
 }
 
 // SortLines says "Sort Lines"
@@ -777,7 +777,7 @@ func (msgs Messages) SortLines() string {
 //
 // An item of the code editor's Transform menu.
 func ReverseLines() string {
-	return i18n.Say(func(l string) string { return In(l).ReverseLines() })
+	return Catalog.Say("reverseLines", nil)
 }
 
 // ReverseLines says "Reverse Lines"
@@ -794,7 +794,7 @@ func (msgs Messages) ReverseLines() string {
 // An item of the code editor's Transform menu, which removes repeated
 // lines.
 func UniqueLines() string {
-	return i18n.Say(func(l string) string { return In(l).UniqueLines() })
+	return Catalog.Say("uniqueLines", nil)
 }
 
 // UniqueLines says "Unique Lines"
@@ -811,7 +811,7 @@ func (msgs Messages) UniqueLines() string {
 //
 // An item of the code editor's Transform menu.
 func JoinLines() string {
-	return i18n.Say(func(l string) string { return In(l).JoinLines() })
+	return Catalog.Say("joinLines", nil)
 }
 
 // JoinLines says "Join Lines"
@@ -827,7 +827,7 @@ func (msgs Messages) JoinLines() string {
 //
 // An item of the code editor's Transform menu.
 func TrimTrailingWhitespace() string {
-	return i18n.Say(func(l string) string { return In(l).TrimTrailingWhitespace() })
+	return Catalog.Say("trimTrailingWhitespace", nil)
 }
 
 // TrimTrailingWhitespace says "Trim Trailing Whitespace"
@@ -843,7 +843,7 @@ func (msgs Messages) TrimTrailingWhitespace() string {
 //
 // An item of the code editor's Folding menu.
 func Fold() string {
-	return i18n.Say(func(l string) string { return In(l).Fold() })
+	return Catalog.Say("fold", nil)
 }
 
 // Fold says "Fold"
@@ -859,7 +859,7 @@ func (msgs Messages) Fold() string {
 //
 // An item of the code editor's Folding menu.
 func Unfold() string {
-	return i18n.Say(func(l string) string { return In(l).Unfold() })
+	return Catalog.Say("unfold", nil)
 }
 
 // Unfold says "Unfold"
@@ -875,7 +875,7 @@ func (msgs Messages) Unfold() string {
 //
 // An item of the code editor's Folding menu.
 func FoldAll() string {
-	return i18n.Say(func(l string) string { return In(l).FoldAll() })
+	return Catalog.Say("foldAll", nil)
 }
 
 // FoldAll says "Fold All"
@@ -891,7 +891,7 @@ func (msgs Messages) FoldAll() string {
 //
 // An item of the code editor's Folding menu.
 func UnfoldAll() string {
-	return i18n.Say(func(l string) string { return In(l).UnfoldAll() })
+	return Catalog.Say("unfoldAll", nil)
 }
 
 // UnfoldAll says "Unfold All"
@@ -908,7 +908,7 @@ func (msgs Messages) UnfoldAll() string {
 // Labels the button of a diff viewer that shows the unchanged lines above a
 // change.
 func ExpandUp() string {
-	return i18n.Say(func(l string) string { return In(l).ExpandUp() })
+	return Catalog.Say("expandUp", nil)
 }
 
 // ExpandUp says "Expand up"
@@ -926,7 +926,7 @@ func (msgs Messages) ExpandUp() string {
 // Labels the button of a diff viewer that shows the unchanged lines below a
 // change.
 func ExpandDown() string {
-	return i18n.Say(func(l string) string { return In(l).ExpandDown() })
+	return Catalog.Say("expandDown", nil)
 }
 
 // ExpandDown says "Expand down"
@@ -943,7 +943,7 @@ func (msgs Messages) ExpandDown() string {
 //
 // Labels the button of a diff viewer that shows all the unchanged lines.
 func ExpandAll() string {
-	return i18n.Say(func(l string) string { return In(l).ExpandAll() })
+	return Catalog.Say("expandAll", nil)
 }
 
 // ExpandAll says "Expand all"
@@ -960,7 +960,7 @@ func (msgs Messages) ExpandAll() string {
 // What assistive technology calls a button of a diff viewer that shows
 // unchanged lines, as in "Expand 4 unmodified lines".
 func Expand(what string) string {
-	return i18n.Say(func(l string) string { return In(l).Expand(what) })
+	return Catalog.Say("expand", map[string]any{"what": what})
 }
 
 // Expand says "Expand {what}"
@@ -977,7 +977,7 @@ func (msgs Messages) Expand(what string) string {
 //
 // The unchanged lines a separator of a diff viewer collapses.
 func UnmodifiedLines(n int) string {
-	return i18n.Say(func(l string) string { return In(l).UnmodifiedLines(n) })
+	return Catalog.Say("unmodifiedLines", map[string]any{"n": n})
 }
 
 // UnmodifiedLines says "{n, plural, one {# unmodified line} other {# unmodified lines}}"
@@ -995,7 +995,7 @@ func (msgs Messages) UnmodifiedLines(n int) string {
 // technology reads it after "12 unmodified lines", when they have the same
 // numbers in the old and the new text.
 func UnmodifiedLineNumbers(from int, to int) string {
-	return i18n.Say(func(l string) string { return In(l).UnmodifiedLineNumbers(from, to) })
+	return Catalog.Say("unmodifiedLineNumbers", map[string]any{"from": from, "to": to})
 }
 
 // UnmodifiedLineNumbers says "Lines {from, number, ::group-off} to {to, number, ::group-off}"
@@ -1015,7 +1015,7 @@ func (msgs Messages) UnmodifiedLineNumbers(from int, to int) string {
 // technology reads it after "12 unmodified lines", when their numbers
 // differ in the old and the new text.
 func UnmodifiedLineNumbersOldNew(oldFrom int, oldTo int, newFrom int, newTo int) string {
-	return i18n.Say(func(l string) string { return In(l).UnmodifiedLineNumbersOldNew(oldFrom, oldTo, newFrom, newTo) })
+	return Catalog.Say("unmodifiedLineNumbersOldNew", map[string]any{"oldFrom": oldFrom, "oldTo": oldTo, "newFrom": newFrom, "newTo": newTo})
 }
 
 // UnmodifiedLineNumbersOldNew says "Old lines {oldFrom, number, ::group-off} to {oldTo, number, ::group-off}, new lines {newFrom, number, ::group-off} to…"
@@ -1034,7 +1034,7 @@ func (msgs Messages) UnmodifiedLineNumbersOldNew(oldFrom int, oldTo int, newFrom
 // Marks the last line of a text in a diff viewer when the text does not end
 // with a newline, as git diff's "\ No newline at end of file" line.
 func NoNewlineAtEnd() string {
-	return i18n.Say(func(l string) string { return In(l).NoNewlineAtEnd() })
+	return Catalog.Say("noNewlineAtEnd", nil)
 }
 
 // NoNewlineAtEnd says "No newline at end of file"
@@ -1051,7 +1051,7 @@ func (msgs Messages) NoNewlineAtEnd() string {
 //
 // An action of a diff viewer on a change.
 func Revert() string {
-	return i18n.Say(func(l string) string { return In(l).Revert() })
+	return Catalog.Say("revert", nil)
 }
 
 // Revert says "Revert"
@@ -1067,7 +1067,7 @@ func (msgs Messages) Revert() string {
 //
 // An action of a diff viewer on a change.
 func Keep() string {
-	return i18n.Say(func(l string) string { return In(l).Keep() })
+	return Catalog.Say("keep", nil)
 }
 
 // Keep says "Keep"
@@ -1084,7 +1084,7 @@ func (msgs Messages) Keep() string {
 // What assistive technology calls a button that takes an action on a
 // change, as in "Revert change".
 func HunkAction(action string) string {
-	return i18n.Say(func(l string) string { return In(l).HunkAction(action) })
+	return Catalog.Say("hunkAction", map[string]any{"action": action})
 }
 
 // HunkAction says "{action} change"
@@ -1102,7 +1102,7 @@ func (msgs Messages) HunkAction(action string) string {
 // A line of a diff viewer, as assistive technology reads it: the line a
 // gutter button adds a line at, and the number of each line it shows.
 func Line(n int) string {
-	return i18n.Say(func(l string) string { return In(l).Line(n) })
+	return Catalog.Say("line", map[string]any{"n": n})
 }
 
 // Line says "Line {n, number, ::group-off}"
@@ -1120,7 +1120,7 @@ func (msgs Messages) Line(n int) string {
 // A deleted line a unified diff viewer shows among the new text's, as
 // assistive technology reads its number, which is the old text's.
 func OldLine(n int) string {
-	return i18n.Say(func(l string) string { return In(l).OldLine(n) })
+	return Catalog.Say("oldLine", map[string]any{"n": n})
 }
 
 // OldLine says "Old line {n, number, ::group-off}"
@@ -1137,7 +1137,7 @@ func (msgs Messages) OldLine(n int) string {
 //
 // Names the side of a diff viewer with the text as it is.
 func NewText() string {
-	return i18n.Say(func(l string) string { return In(l).NewText() })
+	return Catalog.Say("newText", nil)
 }
 
 // NewText says "New text"
@@ -1153,7 +1153,7 @@ func (msgs Messages) NewText() string {
 //
 // Names the side of a diff viewer with the text as it was.
 func OldText() string {
-	return i18n.Say(func(l string) string { return In(l).OldText() })
+	return Catalog.Say("oldText", nil)
 }
 
 // OldText says "Old text"
@@ -1169,7 +1169,7 @@ func (msgs Messages) OldText() string {
 //
 // What a find bar says of a query that is not a valid regular expression.
 func Invalid() string {
-	return i18n.Say(func(l string) string { return In(l).Invalid() })
+	return Catalog.Say("invalid", nil)
 }
 
 // Invalid says "Invalid"
@@ -1185,7 +1185,7 @@ func (msgs Messages) Invalid() string {
 //
 // What a find bar says of a query that matches nothing.
 func NoResults() string {
-	return i18n.Say(func(l string) string { return In(l).NoResults() })
+	return Catalog.Say("noResults", nil)
 }
 
 // NoResults says "No results"
@@ -1201,7 +1201,7 @@ func (msgs Messages) NoResults() string {
 //
 // Which of the matches a find bar is at, as "3 of 12".
 func Matches(current int, total int) string {
-	return i18n.Say(func(l string) string { return In(l).Matches(current, total) })
+	return Catalog.Say("matches", map[string]any{"current": current, "total": total})
 }
 
 // Matches says "{current} of {total}"
@@ -1218,7 +1218,7 @@ func (msgs Messages) Matches(current int, total int) string {
 // Which of the matches a find bar is at, when it stopped counting them, as
 // "3 of 1000+".
 func MatchesMore(current int, total int) string {
-	return i18n.Say(func(l string) string { return In(l).MatchesMore(current, total) })
+	return Catalog.Say("matchesMore", map[string]any{"current": current, "total": total})
 }
 
 // MatchesMore says "{current} of {total}+"
@@ -1235,7 +1235,7 @@ func (msgs Messages) MatchesMore(current int, total int) string {
 //
 // An option of a find bar.
 func MatchCase() string {
-	return i18n.Say(func(l string) string { return In(l).MatchCase() })
+	return Catalog.Say("matchCase", nil)
 }
 
 // MatchCase says "Match case"
@@ -1251,7 +1251,7 @@ func (msgs Messages) MatchCase() string {
 //
 // An option of a find bar.
 func MatchWholeWord() string {
-	return i18n.Say(func(l string) string { return In(l).MatchWholeWord() })
+	return Catalog.Say("matchWholeWord", nil)
 }
 
 // MatchWholeWord says "Match whole word"
@@ -1267,7 +1267,7 @@ func (msgs Messages) MatchWholeWord() string {
 //
 // An option of a find bar.
 func UseRegularExpression() string {
-	return i18n.Say(func(l string) string { return In(l).UseRegularExpression() })
+	return Catalog.Say("useRegularExpression", nil)
 }
 
 // UseRegularExpression says "Use regular expression"
@@ -1283,7 +1283,7 @@ func (msgs Messages) UseRegularExpression() string {
 //
 // An option of a find bar.
 func FindInSelection() string {
-	return i18n.Say(func(l string) string { return In(l).FindInSelection() })
+	return Catalog.Say("findInSelection", nil)
 }
 
 // FindInSelection says "Find in selection"
@@ -1299,7 +1299,7 @@ func (msgs Messages) FindInSelection() string {
 //
 // Labels the button of a find bar that goes to the previous match.
 func PreviousMatch() string {
-	return i18n.Say(func(l string) string { return In(l).PreviousMatch() })
+	return Catalog.Say("previousMatch", nil)
 }
 
 // PreviousMatch says "Previous match"
@@ -1315,7 +1315,7 @@ func (msgs Messages) PreviousMatch() string {
 //
 // Labels the button of a find bar that goes to the next match.
 func NextMatch() string {
-	return i18n.Say(func(l string) string { return In(l).NextMatch() })
+	return Catalog.Say("nextMatch", nil)
 }
 
 // NextMatch says "Next match"
@@ -1332,7 +1332,7 @@ func (msgs Messages) NextMatch() string {
 // Labels the button of a find bar that replaces the match it is at, and is
 // what the empty replacement field shows.
 func Replace() string {
-	return i18n.Say(func(l string) string { return In(l).Replace() })
+	return Catalog.Say("replace", nil)
 }
 
 // Replace says "Replace"
@@ -1349,7 +1349,7 @@ func (msgs Messages) Replace() string {
 //
 // Labels the button of a find bar that replaces every match.
 func ReplaceAll() string {
-	return i18n.Say(func(l string) string { return In(l).ReplaceAll() })
+	return Catalog.Say("replaceAll", nil)
 }
 
 // ReplaceAll says "Replace All"
@@ -1365,7 +1365,7 @@ func (msgs Messages) ReplaceAll() string {
 //
 // Labels the button that closes a find bar.
 func Close() string {
-	return i18n.Say(func(l string) string { return In(l).Close() })
+	return Catalog.Say("close", nil)
 }
 
 // Close says "Close"
@@ -1381,7 +1381,7 @@ func (msgs Messages) Close() string {
 //
 // Labels the bar that goes to a line.
 func GoToLine() string {
-	return i18n.Say(func(l string) string { return In(l).GoToLine() })
+	return Catalog.Say("goToLine", nil)
 }
 
 // GoToLine says "Go to line"
@@ -1397,7 +1397,7 @@ func (msgs Messages) GoToLine() string {
 //
 // What the empty field of the go to line bar shows.
 func LineRange(lines int) string {
-	return i18n.Say(func(l string) string { return In(l).LineRange(lines) })
+	return Catalog.Say("lineRange", map[string]any{"lines": lines})
 }
 
 // LineRange says "Line 1 to {lines, number, ::group-off}, then :column"
@@ -1413,7 +1413,7 @@ func (msgs Messages) LineRange(lines int) string {
 //
 // Where the caret is, which the go to line bar says.
 func CurrentLine(line int, lines int, column int) string {
-	return i18n.Say(func(l string) string { return In(l).CurrentLine(line, lines, column) })
+	return Catalog.Say("currentLine", map[string]any{"line": line, "lines": lines, "column": column})
 }
 
 // CurrentLine says "Current line {line, number, ::group-off} of {lines, number, ::group-off}, column {column, number, ::group-off}"
@@ -1429,7 +1429,7 @@ func (msgs Messages) CurrentLine(line int, lines int, column int) string {
 //
 // Labels the code editor's list of completions.
 func Completions() string {
-	return i18n.Say(func(l string) string { return In(l).Completions() })
+	return Catalog.Say("completions", nil)
 }
 
 // Completions says "Completions"
@@ -1445,7 +1445,7 @@ func (msgs Messages) Completions() string {
 //
 // The label of the menu items of the role undo (MenuItem.Role).
 func MenuUndo() string {
-	return i18n.Say(func(l string) string { return In(l).MenuUndo() })
+	return Catalog.Say("menuUndo", nil)
 }
 
 // MenuUndo says "Undo"
@@ -1461,7 +1461,7 @@ func (msgs Messages) MenuUndo() string {
 //
 // The label of the menu items of the role redo (MenuItem.Role).
 func MenuRedo() string {
-	return i18n.Say(func(l string) string { return In(l).MenuRedo() })
+	return Catalog.Say("menuRedo", nil)
 }
 
 // MenuRedo says "Redo"
@@ -1477,7 +1477,7 @@ func (msgs Messages) MenuRedo() string {
 //
 // The label of the menu items of the role cut (MenuItem.Role).
 func MenuCut() string {
-	return i18n.Say(func(l string) string { return In(l).MenuCut() })
+	return Catalog.Say("menuCut", nil)
 }
 
 // MenuCut says "Cut"
@@ -1493,7 +1493,7 @@ func (msgs Messages) MenuCut() string {
 //
 // The label of the menu items of the role copy (MenuItem.Role).
 func MenuCopy() string {
-	return i18n.Say(func(l string) string { return In(l).MenuCopy() })
+	return Catalog.Say("menuCopy", nil)
 }
 
 // MenuCopy says "Copy"
@@ -1509,7 +1509,7 @@ func (msgs Messages) MenuCopy() string {
 //
 // The label of the menu items of the role paste (MenuItem.Role).
 func MenuPaste() string {
-	return i18n.Say(func(l string) string { return In(l).MenuPaste() })
+	return Catalog.Say("menuPaste", nil)
 }
 
 // MenuPaste says "Paste"
@@ -1526,7 +1526,7 @@ func (msgs Messages) MenuPaste() string {
 // The label of the menu items of the role pasteAndMatchStyle
 // (MenuItem.Role).
 func MenuPasteAndMatchStyle() string {
-	return i18n.Say(func(l string) string { return In(l).MenuPasteAndMatchStyle() })
+	return Catalog.Say("menuPasteAndMatchStyle", nil)
 }
 
 // MenuPasteAndMatchStyle says "Paste and Match Style"
@@ -1543,7 +1543,7 @@ func (msgs Messages) MenuPasteAndMatchStyle() string {
 //
 // The label of the menu items of the role delete (MenuItem.Role).
 func MenuDelete() string {
-	return i18n.Say(func(l string) string { return In(l).MenuDelete() })
+	return Catalog.Say("menuDelete", nil)
 }
 
 // MenuDelete says "Delete"
@@ -1559,7 +1559,7 @@ func (msgs Messages) MenuDelete() string {
 //
 // The label of the menu items of the role selectAll (MenuItem.Role).
 func MenuSelectAll() string {
-	return i18n.Say(func(l string) string { return In(l).MenuSelectAll() })
+	return Catalog.Say("menuSelectAll", nil)
 }
 
 // MenuSelectAll says "Select All"
@@ -1575,7 +1575,7 @@ func (msgs Messages) MenuSelectAll() string {
 //
 // The label of the menu items of the role reload (MenuItem.Role).
 func MenuReload() string {
-	return i18n.Say(func(l string) string { return In(l).MenuReload() })
+	return Catalog.Say("menuReload", nil)
 }
 
 // MenuReload says "Reload"
@@ -1591,7 +1591,7 @@ func (msgs Messages) MenuReload() string {
 //
 // The label of the menu items of the role forceReload (MenuItem.Role).
 func MenuForceReload() string {
-	return i18n.Say(func(l string) string { return In(l).MenuForceReload() })
+	return Catalog.Say("menuForceReload", nil)
 }
 
 // MenuForceReload says "Force Reload"
@@ -1607,7 +1607,7 @@ func (msgs Messages) MenuForceReload() string {
 //
 // The label of the menu items of the role toggleDevTools (MenuItem.Role).
 func MenuToggleDevTools() string {
-	return i18n.Say(func(l string) string { return In(l).MenuToggleDevTools() })
+	return Catalog.Say("menuToggleDevTools", nil)
 }
 
 // MenuToggleDevTools says "Toggle Developer Tools"
@@ -1623,7 +1623,7 @@ func (msgs Messages) MenuToggleDevTools() string {
 //
 // The label of the menu items of the role resetZoom (MenuItem.Role).
 func MenuActualSize() string {
-	return i18n.Say(func(l string) string { return In(l).MenuActualSize() })
+	return Catalog.Say("menuActualSize", nil)
 }
 
 // MenuActualSize says "Actual Size"
@@ -1639,7 +1639,7 @@ func (msgs Messages) MenuActualSize() string {
 //
 // The label of the menu items of the role zoomIn (MenuItem.Role).
 func MenuZoomIn() string {
-	return i18n.Say(func(l string) string { return In(l).MenuZoomIn() })
+	return Catalog.Say("menuZoomIn", nil)
 }
 
 // MenuZoomIn says "Zoom In"
@@ -1655,7 +1655,7 @@ func (msgs Messages) MenuZoomIn() string {
 //
 // The label of the menu items of the role zoomOut (MenuItem.Role).
 func MenuZoomOut() string {
-	return i18n.Say(func(l string) string { return In(l).MenuZoomOut() })
+	return Catalog.Say("menuZoomOut", nil)
 }
 
 // MenuZoomOut says "Zoom Out"
@@ -1671,7 +1671,7 @@ func (msgs Messages) MenuZoomOut() string {
 //
 // The label of the menu items of the role togglefullscreen (MenuItem.Role).
 func MenuToggleFullScreen() string {
-	return i18n.Say(func(l string) string { return In(l).MenuToggleFullScreen() })
+	return Catalog.Say("menuToggleFullScreen", nil)
 }
 
 // MenuToggleFullScreen says "Toggle Full Screen"
@@ -1687,7 +1687,7 @@ func (msgs Messages) MenuToggleFullScreen() string {
 //
 // The label of the menu items of the role minimize (MenuItem.Role).
 func MenuMinimize() string {
-	return i18n.Say(func(l string) string { return In(l).MenuMinimize() })
+	return Catalog.Say("menuMinimize", nil)
 }
 
 // MenuMinimize says "Minimize"
@@ -1703,7 +1703,7 @@ func (msgs Messages) MenuMinimize() string {
 //
 // The label of the menu items of the role zoom (MenuItem.Role).
 func MenuZoom() string {
-	return i18n.Say(func(l string) string { return In(l).MenuZoom() })
+	return Catalog.Say("menuZoom", nil)
 }
 
 // MenuZoom says "Zoom"
@@ -1719,7 +1719,7 @@ func (msgs Messages) MenuZoom() string {
 //
 // The label of the menu items of the role front (MenuItem.Role).
 func MenuBringAllToFront() string {
-	return i18n.Say(func(l string) string { return In(l).MenuBringAllToFront() })
+	return Catalog.Say("menuBringAllToFront", nil)
 }
 
 // MenuBringAllToFront says "Bring All to Front"
@@ -1735,7 +1735,7 @@ func (msgs Messages) MenuBringAllToFront() string {
 //
 // The item that closes a document's window.
 func MenuClose() string {
-	return i18n.Say(func(l string) string { return In(l).MenuClose() })
+	return Catalog.Say("menuClose", nil)
 }
 
 // MenuClose says "Close"
@@ -1751,7 +1751,7 @@ func (msgs Messages) MenuClose() string {
 //
 // The item that closes a window.
 func MenuCloseWindow() string {
-	return i18n.Say(func(l string) string { return In(l).MenuCloseWindow() })
+	return Catalog.Say("menuCloseWindow", nil)
 }
 
 // MenuCloseWindow says "Close Window"
@@ -1767,7 +1767,7 @@ func (msgs Messages) MenuCloseWindow() string {
 //
 // The label of the menu items of the role new (MenuItem.Role).
 func MenuNew() string {
-	return i18n.Say(func(l string) string { return In(l).MenuNew() })
+	return Catalog.Say("menuNew", nil)
 }
 
 // MenuNew says "New"
@@ -1783,7 +1783,7 @@ func (msgs Messages) MenuNew() string {
 //
 // The label of the menu items of the role open (MenuItem.Role).
 func MenuOpen() string {
-	return i18n.Say(func(l string) string { return In(l).MenuOpen() })
+	return Catalog.Say("menuOpen", nil)
 }
 
 // MenuOpen says "Open…"
@@ -1799,7 +1799,7 @@ func (msgs Messages) MenuOpen() string {
 //
 // The label of the menu items of the role openRecent (MenuItem.Role).
 func MenuOpenRecent() string {
-	return i18n.Say(func(l string) string { return In(l).MenuOpenRecent() })
+	return Catalog.Say("menuOpenRecent", nil)
 }
 
 // MenuOpenRecent says "Open Recent"
@@ -1815,7 +1815,7 @@ func (msgs Messages) MenuOpenRecent() string {
 //
 // The label of the menu items of the role save (MenuItem.Role).
 func MenuSave() string {
-	return i18n.Say(func(l string) string { return In(l).MenuSave() })
+	return Catalog.Say("menuSave", nil)
 }
 
 // MenuSave says "Save"
@@ -1831,7 +1831,7 @@ func (msgs Messages) MenuSave() string {
 //
 // The label of the menu items of the role saveAs (MenuItem.Role).
 func MenuSaveAs() string {
-	return i18n.Say(func(l string) string { return In(l).MenuSaveAs() })
+	return Catalog.Say("menuSaveAs", nil)
 }
 
 // MenuSaveAs says "Save As…"
@@ -1847,7 +1847,7 @@ func (msgs Messages) MenuSaveAs() string {
 //
 // The label of the menu items of the role duplicate (MenuItem.Role).
 func MenuDuplicate() string {
-	return i18n.Say(func(l string) string { return In(l).MenuDuplicate() })
+	return Catalog.Say("menuDuplicate", nil)
 }
 
 // MenuDuplicate says "Duplicate"
@@ -1863,7 +1863,7 @@ func (msgs Messages) MenuDuplicate() string {
 //
 // The label of the menu items of the role rename (MenuItem.Role).
 func MenuRename() string {
-	return i18n.Say(func(l string) string { return In(l).MenuRename() })
+	return Catalog.Say("menuRename", nil)
 }
 
 // MenuRename says "Rename…"
@@ -1879,7 +1879,7 @@ func (msgs Messages) MenuRename() string {
 //
 // The label of the menu items of the role moveTo (MenuItem.Role).
 func MenuMoveTo() string {
-	return i18n.Say(func(l string) string { return In(l).MenuMoveTo() })
+	return Catalog.Say("menuMoveTo", nil)
 }
 
 // MenuMoveTo says "Move To…"
@@ -1895,7 +1895,7 @@ func (msgs Messages) MenuMoveTo() string {
 //
 // The item that reverts a document to its saved version.
 func MenuRevert() string {
-	return i18n.Say(func(l string) string { return In(l).MenuRevert() })
+	return Catalog.Say("menuRevert", nil)
 }
 
 // MenuRevert says "Revert"
@@ -1911,7 +1911,7 @@ func (msgs Messages) MenuRevert() string {
 //
 // macOS's item that reverts a document to its saved version.
 func MenuRevertToSaved() string {
-	return i18n.Say(func(l string) string { return In(l).MenuRevertToSaved() })
+	return Catalog.Say("menuRevertToSaved", nil)
 }
 
 // MenuRevertToSaved says "Revert to Saved"
@@ -1927,7 +1927,7 @@ func (msgs Messages) MenuRevertToSaved() string {
 //
 // The item of macOS's app menu that quits the app, with the app's name.
 func MenuQuitApp(app string) string {
-	return i18n.Say(func(l string) string { return In(l).MenuQuitApp(app) })
+	return Catalog.Say("menuQuitApp", map[string]any{"app": app})
 }
 
 // MenuQuitApp says "Quit {app}"
@@ -1944,7 +1944,7 @@ func (msgs Messages) MenuQuitApp(app string) string {
 // The item of macOS's app menu that shows the app's about panel, with the
 // app's name.
 func MenuAbout(app string) string {
-	return i18n.Say(func(l string) string { return In(l).MenuAbout(app) })
+	return Catalog.Say("menuAbout", map[string]any{"app": app})
 }
 
 // MenuAbout says "About {app}"
@@ -1961,7 +1961,7 @@ func (msgs Messages) MenuAbout(app string) string {
 //
 // The item of macOS's app menu that hides the app, with the app's name.
 func MenuHide(app string) string {
-	return i18n.Say(func(l string) string { return In(l).MenuHide(app) })
+	return Catalog.Say("menuHide", map[string]any{"app": app})
 }
 
 // MenuHide says "Hide {app}"
@@ -1977,7 +1977,7 @@ func (msgs Messages) MenuHide(app string) string {
 //
 // The item that quits the app on Linux.
 func MenuQuit() string {
-	return i18n.Say(func(l string) string { return In(l).MenuQuit() })
+	return Catalog.Say("menuQuit", nil)
 }
 
 // MenuQuit says "Quit"
@@ -1993,7 +1993,7 @@ func (msgs Messages) MenuQuit() string {
 //
 // The item that quits the app on Windows.
 func MenuExit() string {
-	return i18n.Say(func(l string) string { return In(l).MenuExit() })
+	return Catalog.Say("menuExit", nil)
 }
 
 // MenuExit says "Exit"
@@ -2009,7 +2009,7 @@ func (msgs Messages) MenuExit() string {
 //
 // The label of the menu items of the role hideOthers (MenuItem.Role).
 func MenuHideOthers() string {
-	return i18n.Say(func(l string) string { return In(l).MenuHideOthers() })
+	return Catalog.Say("menuHideOthers", nil)
 }
 
 // MenuHideOthers says "Hide Others"
@@ -2025,7 +2025,7 @@ func (msgs Messages) MenuHideOthers() string {
 //
 // The label of the menu items of the role unhide (MenuItem.Role).
 func MenuShowAll() string {
-	return i18n.Say(func(l string) string { return In(l).MenuShowAll() })
+	return Catalog.Say("menuShowAll", nil)
 }
 
 // MenuShowAll says "Show All"
@@ -2041,7 +2041,7 @@ func (msgs Messages) MenuShowAll() string {
 //
 // The label of the menu items of the role services (MenuItem.Role).
 func MenuServices() string {
-	return i18n.Say(func(l string) string { return In(l).MenuServices() })
+	return Catalog.Say("menuServices", nil)
 }
 
 // MenuServices says "Services"
@@ -2057,7 +2057,7 @@ func (msgs Messages) MenuServices() string {
 //
 // The label of the menu items of the role startSpeaking (MenuItem.Role).
 func MenuStartSpeaking() string {
-	return i18n.Say(func(l string) string { return In(l).MenuStartSpeaking() })
+	return Catalog.Say("menuStartSpeaking", nil)
 }
 
 // MenuStartSpeaking says "Start Speaking"
@@ -2073,7 +2073,7 @@ func (msgs Messages) MenuStartSpeaking() string {
 //
 // The label of the menu items of the role stopSpeaking (MenuItem.Role).
 func MenuStopSpeaking() string {
-	return i18n.Say(func(l string) string { return In(l).MenuStopSpeaking() })
+	return Catalog.Say("menuStopSpeaking", nil)
 }
 
 // MenuStopSpeaking says "Stop Speaking"
@@ -2089,7 +2089,7 @@ func (msgs Messages) MenuStopSpeaking() string {
 //
 // A menu of the menu bar.
 func MenuFile() string {
-	return i18n.Say(func(l string) string { return In(l).MenuFile() })
+	return Catalog.Say("menuFile", nil)
 }
 
 // MenuFile says "File"
@@ -2105,7 +2105,7 @@ func (msgs Messages) MenuFile() string {
 //
 // A menu of the menu bar.
 func MenuEdit() string {
-	return i18n.Say(func(l string) string { return In(l).MenuEdit() })
+	return Catalog.Say("menuEdit", nil)
 }
 
 // MenuEdit says "Edit"
@@ -2121,7 +2121,7 @@ func (msgs Messages) MenuEdit() string {
 //
 // A menu of the menu bar.
 func MenuView() string {
-	return i18n.Say(func(l string) string { return In(l).MenuView() })
+	return Catalog.Say("menuView", nil)
 }
 
 // MenuView says "View"
@@ -2137,7 +2137,7 @@ func (msgs Messages) MenuView() string {
 //
 // A menu of the menu bar.
 func MenuFormat() string {
-	return i18n.Say(func(l string) string { return In(l).MenuFormat() })
+	return Catalog.Say("menuFormat", nil)
 }
 
 // MenuFormat says "Format"
@@ -2153,7 +2153,7 @@ func (msgs Messages) MenuFormat() string {
 //
 // A menu of the menu bar.
 func MenuWindow() string {
-	return i18n.Say(func(l string) string { return In(l).MenuWindow() })
+	return Catalog.Say("menuWindow", nil)
 }
 
 // MenuWindow says "Window"
@@ -2169,7 +2169,7 @@ func (msgs Messages) MenuWindow() string {
 //
 // A menu of the menu bar.
 func MenuHelp() string {
-	return i18n.Say(func(l string) string { return In(l).MenuHelp() })
+	return Catalog.Say("menuHelp", nil)
 }
 
 // MenuHelp says "Help"
@@ -2185,7 +2185,7 @@ func (msgs Messages) MenuHelp() string {
 //
 // The label of the menu items of the role bold (MenuItem.Role).
 func MenuBold() string {
-	return i18n.Say(func(l string) string { return In(l).MenuBold() })
+	return Catalog.Say("menuBold", nil)
 }
 
 // MenuBold says "Bold"
@@ -2201,7 +2201,7 @@ func (msgs Messages) MenuBold() string {
 //
 // The label of the menu items of the role italic (MenuItem.Role).
 func MenuItalic() string {
-	return i18n.Say(func(l string) string { return In(l).MenuItalic() })
+	return Catalog.Say("menuItalic", nil)
 }
 
 // MenuItalic says "Italic"
@@ -2217,7 +2217,7 @@ func (msgs Messages) MenuItalic() string {
 //
 // The label of the menu items of the role underline (MenuItem.Role).
 func MenuUnderline() string {
-	return i18n.Say(func(l string) string { return In(l).MenuUnderline() })
+	return Catalog.Say("menuUnderline", nil)
 }
 
 // MenuUnderline says "Underline"
@@ -2233,7 +2233,7 @@ func (msgs Messages) MenuUnderline() string {
 //
 // The label of the menu items of the role strikethrough (MenuItem.Role).
 func MenuStrikethrough() string {
-	return i18n.Say(func(l string) string { return In(l).MenuStrikethrough() })
+	return Catalog.Say("menuStrikethrough", nil)
 }
 
 // MenuStrikethrough says "Strikethrough"
@@ -2249,7 +2249,7 @@ func (msgs Messages) MenuStrikethrough() string {
 //
 // The label of the menu items of the role alignLeft (MenuItem.Role).
 func MenuAlignLeft() string {
-	return i18n.Say(func(l string) string { return In(l).MenuAlignLeft() })
+	return Catalog.Say("menuAlignLeft", nil)
 }
 
 // MenuAlignLeft says "Align Left"
@@ -2265,7 +2265,7 @@ func (msgs Messages) MenuAlignLeft() string {
 //
 // The label of the menu items of the role alignCenter (MenuItem.Role).
 func MenuCenter() string {
-	return i18n.Say(func(l string) string { return In(l).MenuCenter() })
+	return Catalog.Say("menuCenter", nil)
 }
 
 // MenuCenter says "Center"
@@ -2281,7 +2281,7 @@ func (msgs Messages) MenuCenter() string {
 //
 // The label of the menu items of the role alignRight (MenuItem.Role).
 func MenuAlignRight() string {
-	return i18n.Say(func(l string) string { return In(l).MenuAlignRight() })
+	return Catalog.Say("menuAlignRight", nil)
 }
 
 // MenuAlignRight says "Align Right"
@@ -2297,7 +2297,7 @@ func (msgs Messages) MenuAlignRight() string {
 //
 // What a find bar says of a query that matches nothing.
 func NoMatches() string {
-	return i18n.Say(func(l string) string { return In(l).NoMatches() })
+	return Catalog.Say("noMatches", nil)
 }
 
 // NoMatches says "No matches"
@@ -2313,7 +2313,7 @@ func (msgs Messages) NoMatches() string {
 //
 // Labels the button of a find bar that goes to the previous match.
 func Previous() string {
-	return i18n.Say(func(l string) string { return In(l).Previous() })
+	return Catalog.Say("previous", nil)
 }
 
 // Previous says "Previous"
@@ -2329,7 +2329,7 @@ func (msgs Messages) Previous() string {
 //
 // Labels the button of a find bar that goes to the next match.
 func Next() string {
-	return i18n.Say(func(l string) string { return In(l).Next() })
+	return Catalog.Say("next", nil)
 }
 
 // Next says "Next"
@@ -2345,7 +2345,7 @@ func (msgs Messages) Next() string {
 //
 // The button that closes a find bar.
 func Done() string {
-	return i18n.Say(func(l string) string { return In(l).Done() })
+	return Catalog.Say("done", nil)
 }
 
 // Done says "Done"
@@ -2362,7 +2362,7 @@ func (msgs Messages) Done() string {
 // What assistive technology reads of the area of a color picker that sets
 // the saturation and the brightness, as "40% saturation, 75% brightness".
 func ColorValue(saturation float64, brightness float64) string {
-	return i18n.Say(func(l string) string { return In(l).ColorValue(saturation, brightness) })
+	return Catalog.Say("colorValue", map[string]any{"saturation": saturation, "brightness": brightness})
 }
 
 // ColorValue says "{saturation, number, percent} saturation, {brightness, number, percent} brightness"
@@ -2380,7 +2380,7 @@ func (msgs Messages) ColorValue(saturation float64, brightness float64) string {
 // Names the hours of a time field to assistive technology, after the
 // field's label.
 func Hours() string {
-	return i18n.Say(func(l string) string { return In(l).Hours() })
+	return Catalog.Say("hours", nil)
 }
 
 // Hours says "hours"
@@ -2398,7 +2398,7 @@ func (msgs Messages) Hours() string {
 // Names the minutes of a time field to assistive technology, after the
 // field's label.
 func Minutes() string {
-	return i18n.Say(func(l string) string { return In(l).Minutes() })
+	return Catalog.Say("minutes", nil)
 }
 
 // Minutes says "minutes"
@@ -2416,7 +2416,7 @@ func (msgs Messages) Minutes() string {
 // Names the part of a time field that says AM or PM to assistive
 // technology, after the field's label.
 func DayPeriod() string {
-	return i18n.Say(func(l string) string { return In(l).DayPeriod() })
+	return Catalog.Say("dayPeriod", nil)
 }
 
 // DayPeriod says "AM/PM"
@@ -2434,7 +2434,7 @@ func (msgs Messages) DayPeriod() string {
 // Names the wheel of a phone's date or time picker that chooses the hour,
 // to assistive technology.
 func Hour() string {
-	return i18n.Say(func(l string) string { return In(l).Hour() })
+	return Catalog.Say("hour", nil)
 }
 
 // Hour says "Hour"
@@ -2452,7 +2452,7 @@ func (msgs Messages) Hour() string {
 // Names the wheel of a phone's date or time picker that chooses the minute,
 // to assistive technology.
 func Minute() string {
-	return i18n.Say(func(l string) string { return In(l).Minute() })
+	return Catalog.Say("minute", nil)
 }
 
 // Minute says "Minute"
@@ -2470,7 +2470,7 @@ func (msgs Messages) Minute() string {
 // Names the wheel of a phone's date or time picker that chooses the month,
 // to assistive technology.
 func Month() string {
-	return i18n.Say(func(l string) string { return In(l).Month() })
+	return Catalog.Say("month", nil)
 }
 
 // Month says "Month"
@@ -2488,7 +2488,7 @@ func (msgs Messages) Month() string {
 // Names the wheel of a phone's date or time picker that chooses the day of
 // the month, to assistive technology.
 func Day() string {
-	return i18n.Say(func(l string) string { return In(l).Day() })
+	return Catalog.Say("day", nil)
 }
 
 // Day says "Day"
@@ -2506,7 +2506,7 @@ func (msgs Messages) Day() string {
 // Names the wheel of a phone's date or time picker that chooses the year,
 // to assistive technology.
 func Year() string {
-	return i18n.Say(func(l string) string { return In(l).Year() })
+	return Catalog.Say("year", nil)
 }
 
 // Year says "Year"
@@ -2524,7 +2524,7 @@ func (msgs Messages) Year() string {
 // Names a rich text editor to assistive technology when the app gives it no
 // label.
 func RichText() string {
-	return i18n.Say(func(l string) string { return In(l).RichText() })
+	return Catalog.Say("richText", nil)
 }
 
 // RichText says "Rich text"
@@ -2541,7 +2541,7 @@ func (msgs Messages) RichText() string {
 //
 // Labels the button of a code block of Markdown that copies its code.
 func CopyCode() string {
-	return i18n.Say(func(l string) string { return In(l).CopyCode() })
+	return Catalog.Say("copyCode", nil)
 }
 
 // CopyCode says "Copy code"
@@ -2558,7 +2558,7 @@ func (msgs Messages) CopyCode() string {
 // What the copy button of a code block of Markdown says once it copied the
 // code.
 func Copied() string {
-	return i18n.Say(func(l string) string { return In(l).Copied() })
+	return Catalog.Say("copied", nil)
 }
 
 // Copied says "Copied"
@@ -2576,7 +2576,7 @@ func (msgs Messages) Copied() string {
 // Names the collapsible block of a view of Markdown that holds a document's
 // front matter, the metadata at its start.
 func FrontMatter() string {
-	return i18n.Say(func(l string) string { return In(l).FrontMatter() })
+	return Catalog.Say("frontMatter", nil)
 }
 
 // FrontMatter says "Front matter"
@@ -2593,7 +2593,7 @@ func (msgs Messages) FrontMatter() string {
 //
 // An item of the menu of a view of Markdown.
 func CopyAsMarkdown() string {
-	return i18n.Say(func(l string) string { return In(l).CopyAsMarkdown() })
+	return Catalog.Say("copyAsMarkdown", nil)
 }
 
 // CopyAsMarkdown says "Copy as Markdown"
@@ -2609,7 +2609,7 @@ func (msgs Messages) CopyAsMarkdown() string {
 //
 // Names an image of Markdown without a description to assistive technology.
 func Image() string {
-	return i18n.Say(func(l string) string { return In(l).Image() })
+	return Catalog.Say("image", nil)
 }
 
 // Image says "Image"
@@ -2625,7 +2625,7 @@ func (msgs Messages) Image() string {
 //
 // The submenu of macOS's Edit menu with the items that speak the selection.
 func MenuSpeech() string {
-	return i18n.Say(func(l string) string { return In(l).MenuSpeech() })
+	return Catalog.Say("menuSpeech", nil)
 }
 
 // MenuSpeech says "Speech"
@@ -2641,7 +2641,7 @@ func (msgs Messages) MenuSpeech() string {
 //
 // The last item of the menu of recent documents, which empties it.
 func MenuClearRecent() string {
-	return i18n.Say(func(l string) string { return In(l).MenuClearRecent() })
+	return Catalog.Say("menuClearRecent", nil)
 }
 
 // MenuClearRecent says "Clear Menu"
@@ -2657,7 +2657,7 @@ func (msgs Messages) MenuClearRecent() string {
 //
 // The name of a new document before it is saved.
 func Untitled() string {
-	return i18n.Say(func(l string) string { return In(l).Untitled() })
+	return Catalog.Say("untitled", nil)
 }
 
 // Untitled says "Untitled"
@@ -2674,7 +2674,7 @@ func (msgs Messages) Untitled() string {
 // The name of the second and later new documents before they are saved, as
 // "Untitled 2".
 func UntitledNumbered(n int) string {
-	return i18n.Say(func(l string) string { return In(l).UntitledNumbered(n) })
+	return Catalog.Say("untitledNumbered", map[string]any{"n": n})
 }
 
 // UntitledNumbered says "Untitled {n, number, ::group-off}"
@@ -2691,7 +2691,7 @@ func (msgs Messages) UntitledNumbered(n int) string {
 //
 // A button of a dialog that cancels what it asks about.
 func Cancel() string {
-	return i18n.Say(func(l string) string { return In(l).Cancel() })
+	return Catalog.Say("cancel", nil)
 }
 
 // Cancel says "Cancel"
@@ -2707,7 +2707,7 @@ func (msgs Messages) Cancel() string {
 //
 // A button of a dialog that saves a document.
 func Save() string {
-	return i18n.Say(func(l string) string { return In(l).Save() })
+	return Catalog.Say("save", nil)
 }
 
 // Save says "Save"
@@ -2723,7 +2723,7 @@ func (msgs Messages) Save() string {
 //
 // A button of a dialog that saves a new document, after asking where.
 func SaveEllipsis() string {
-	return i18n.Say(func(l string) string { return In(l).SaveEllipsis() })
+	return Catalog.Say("saveEllipsis", nil)
 }
 
 // SaveEllipsis says "Save…"
@@ -2739,7 +2739,7 @@ func (msgs Messages) SaveEllipsis() string {
 //
 // A button of a dialog that saves a document as another file.
 func SaveAs() string {
-	return i18n.Say(func(l string) string { return In(l).SaveAs() })
+	return Catalog.Say("saveAs", nil)
 }
 
 // SaveAs says "Save As…"
@@ -2756,7 +2756,7 @@ func (msgs Messages) SaveAs() string {
 // A button of a dialog that saves a document whose file another app
 // changed.
 func SaveAnyway() string {
-	return i18n.Say(func(l string) string { return In(l).SaveAnyway() })
+	return Catalog.Say("saveAnyway", nil)
 }
 
 // SaveAnyway says "Save Anyway"
@@ -2773,7 +2773,7 @@ func (msgs Messages) SaveAnyway() string {
 //
 // A button of a dialog that saves every document with changes.
 func SaveAll() string {
-	return i18n.Say(func(l string) string { return In(l).SaveAll() })
+	return Catalog.Say("saveAll", nil)
 }
 
 // SaveAll says "Save All"
@@ -2789,7 +2789,7 @@ func (msgs Messages) SaveAll() string {
 //
 // A button of a dialog that closes a document without saving its changes.
 func DontSave() string {
-	return i18n.Say(func(l string) string { return In(l).DontSave() })
+	return Catalog.Say("dontSave", nil)
 }
 
 // DontSave says "Don’t Save"
@@ -2805,7 +2805,7 @@ func (msgs Messages) DontSave() string {
 //
 // A button of a dialog that deletes a new document instead of saving it.
 func DeleteDocument() string {
-	return i18n.Say(func(l string) string { return In(l).DeleteDocument() })
+	return Catalog.Say("deleteDocument", nil)
 }
 
 // DeleteDocument says "Delete"
@@ -2821,7 +2821,7 @@ func (msgs Messages) DeleteDocument() string {
 //
 // A button of a dialog that reverts a document to its file.
 func RevertDocument() string {
-	return i18n.Say(func(l string) string { return In(l).RevertDocument() })
+	return Catalog.Say("revertDocument", nil)
 }
 
 // RevertDocument says "Revert"
@@ -2837,7 +2837,7 @@ func (msgs Messages) RevertDocument() string {
 //
 // A button of a dialog that replaces a file with a document.
 func ReplaceFile() string {
-	return i18n.Say(func(l string) string { return In(l).ReplaceFile() })
+	return Catalog.Say("replaceFile", nil)
 }
 
 // ReplaceFile says "Replace"
@@ -2853,7 +2853,7 @@ func (msgs Messages) ReplaceFile() string {
 //
 // The title and the button of the dialog that renames a document.
 func Rename() string {
-	return i18n.Say(func(l string) string { return In(l).Rename() })
+	return Catalog.Say("rename", nil)
 }
 
 // Rename says "Rename"
@@ -2869,7 +2869,7 @@ func (msgs Messages) Rename() string {
 //
 // Labels the field of the name of the dialog that renames a document.
 func RenameTo() string {
-	return i18n.Say(func(l string) string { return In(l).RenameTo() })
+	return Catalog.Say("renameTo", nil)
 }
 
 // RenameTo says "Rename To:"
@@ -2885,7 +2885,7 @@ func (msgs Messages) RenameTo() string {
 //
 // The title of the dialog that moves a document to another folder.
 func MoveTo() string {
-	return i18n.Say(func(l string) string { return In(l).MoveTo() })
+	return Catalog.Say("moveTo", nil)
 }
 
 // MoveTo says "Move To"
@@ -2901,7 +2901,7 @@ func (msgs Messages) MoveTo() string {
 //
 // The button of the dialog that moves a document to another folder.
 func Move() string {
-	return i18n.Say(func(l string) string { return In(l).Move() })
+	return Catalog.Say("move", nil)
 }
 
 // Move says "Move"
@@ -2918,7 +2918,7 @@ func (msgs Messages) Move() string {
 // A button of the dialog asking about the documents with changes as the app
 // quits.
 func ReviewChanges() string {
-	return i18n.Say(func(l string) string { return In(l).ReviewChanges() })
+	return Catalog.Say("reviewChanges", nil)
 }
 
 // ReviewChanges says "Review Changes…"
@@ -2936,7 +2936,7 @@ func (msgs Messages) ReviewChanges() string {
 // A button of the dialog asking about the documents with changes as the app
 // quits.
 func DiscardChanges() string {
-	return i18n.Say(func(l string) string { return In(l).DiscardChanges() })
+	return Catalog.Say("discardChanges", nil)
 }
 
 // DiscardChanges says "Discard Changes"
@@ -2953,7 +2953,7 @@ func (msgs Messages) DiscardChanges() string {
 //
 // Asks, as a new document closes, whether to keep it.
 func KeepNewDocument(name string) string {
-	return i18n.Say(func(l string) string { return In(l).KeepNewDocument(name) })
+	return Catalog.Say("keepNewDocument", map[string]any{"name": name})
 }
 
 // KeepNewDocument says "Do you want to keep this new document “{name}”?"
@@ -2969,7 +2969,7 @@ func (msgs Messages) KeepNewDocument(name string) string {
 //
 // Explains the question of keepNewDocument.
 func KeepNewDocumentDetail() string {
-	return i18n.Say(func(l string) string { return In(l).KeepNewDocumentDetail() })
+	return Catalog.Say("keepNewDocumentDetail", nil)
 }
 
 // KeepNewDocumentDetail says "You can choose to save your changes, or delete this document immediately. You can’t undo this action."
@@ -2985,7 +2985,7 @@ func (msgs Messages) KeepNewDocumentDetail() string {
 //
 // Asks, as a document with changes closes, whether to save them.
 func SaveChanges(name string) string {
-	return i18n.Say(func(l string) string { return In(l).SaveChanges(name) })
+	return Catalog.Say("saveChanges", map[string]any{"name": name})
 }
 
 // SaveChanges says "Do you want to save the changes made to the document “{name}”?"
@@ -3001,7 +3001,7 @@ func (msgs Messages) SaveChanges(name string) string {
 //
 // Explains the question of saveChanges.
 func ChangesLost() string {
-	return i18n.Say(func(l string) string { return In(l).ChangesLost() })
+	return Catalog.Say("changesLost", nil)
 }
 
 // ChangesLost says "Your changes will be lost if you don’t save them."
@@ -3017,7 +3017,7 @@ func (msgs Messages) ChangesLost() string {
 //
 // Says a document cannot be saved in its file.
 func ReadOnly(name string) string {
-	return i18n.Say(func(l string) string { return In(l).ReadOnly(name) })
+	return Catalog.Say("readOnly", map[string]any{"name": name})
 }
 
 // ReadOnly says "The document “{name}” can’t be saved because its file is read-only."
@@ -3033,7 +3033,7 @@ func (msgs Messages) ReadOnly(name string) string {
 //
 // Explains readOnly.
 func ReadOnlyDetail() string {
-	return i18n.Say(func(l string) string { return In(l).ReadOnlyDetail() })
+	return Catalog.Say("readOnlyDetail", nil)
 }
 
 // ReadOnlyDetail says "Save it as another file to keep your changes."
@@ -3049,7 +3049,7 @@ func (msgs Messages) ReadOnlyDetail() string {
 //
 // Says another app changed the file of a document being saved.
 func ChangedOnDisk(name string) string {
-	return i18n.Say(func(l string) string { return In(l).ChangedOnDisk(name) })
+	return Catalog.Say("changedOnDisk", map[string]any{"name": name})
 }
 
 // ChangedOnDisk says "The file “{name}” has been changed by another application."
@@ -3065,7 +3065,7 @@ func (msgs Messages) ChangedOnDisk(name string) string {
 //
 // Explains the buttons saveAnyway and revertDocument.
 func ChangedOnDiskDetail() string {
-	return i18n.Say(func(l string) string { return In(l).ChangedOnDiskDetail() })
+	return Catalog.Say("changedOnDiskDetail", nil)
 }
 
 // ChangedOnDiskDetail says "Save Anyway replaces it with your version. Revert discards your changes and shows the version on disk."
@@ -3081,7 +3081,7 @@ func (msgs Messages) ChangedOnDiskDetail() string {
 //
 // Asks whether to replace a file as a document moves.
 func AlreadyExists(name string) string {
-	return i18n.Say(func(l string) string { return In(l).AlreadyExists(name) })
+	return Catalog.Say("alreadyExists", map[string]any{"name": name})
 }
 
 // AlreadyExists says "An item named “{name}” already exists in this location. Do you want to replace it?"
@@ -3097,7 +3097,7 @@ func (msgs Messages) AlreadyExists(name string) string {
 //
 // Explains alreadyExists.
 func AlreadyExistsDetail() string {
-	return i18n.Say(func(l string) string { return In(l).AlreadyExistsDetail() })
+	return Catalog.Say("alreadyExistsDetail", nil)
 }
 
 // AlreadyExistsDetail says "Replacing it overwrites its current contents."
@@ -3113,7 +3113,7 @@ func (msgs Messages) AlreadyExistsDetail() string {
 //
 // Asks whether to revert a document to its file.
 func RevertQuestion(name string) string {
-	return i18n.Say(func(l string) string { return In(l).RevertQuestion(name) })
+	return Catalog.Say("revertQuestion", map[string]any{"name": name})
 }
 
 // RevertQuestion says "Do you want to revert “{name}” to the last saved version?"
@@ -3129,7 +3129,7 @@ func (msgs Messages) RevertQuestion(name string) string {
 //
 // Explains revertQuestion.
 func RevertDetail() string {
-	return i18n.Say(func(l string) string { return In(l).RevertDetail() })
+	return Catalog.Say("revertDetail", nil)
 }
 
 // RevertDetail says "Your current changes will be lost."
@@ -3146,7 +3146,7 @@ func (msgs Messages) RevertDetail() string {
 // Asks on macOS, as the app quits, about its documents with changes, two or
 // more.
 func ReviewBeforeQuitting(n int, app string) string {
-	return i18n.Say(func(l string) string { return In(l).ReviewBeforeQuitting(n, app) })
+	return Catalog.Say("reviewBeforeQuitting", map[string]any{"n": n, "app": app})
 }
 
 // ReviewBeforeQuitting says "You have {n} {app} documents with unsaved changes. Do you want to review these changes before quitting?"
@@ -3163,7 +3163,7 @@ func (msgs Messages) ReviewBeforeQuitting(n int, app string) string {
 //
 // Explains reviewBeforeQuitting.
 func ReviewBeforeQuittingDetail() string {
-	return i18n.Say(func(l string) string { return In(l).ReviewBeforeQuittingDetail() })
+	return Catalog.Say("reviewBeforeQuittingDetail", nil)
 }
 
 // ReviewBeforeQuittingDetail says "If you don’t review your documents, all your changes will be lost."
@@ -3180,7 +3180,7 @@ func (msgs Messages) ReviewBeforeQuittingDetail() string {
 // Asks, as the app quits, about its documents with changes, two or more,
 // which the dialog lists.
 func SaveManyChanges(n int) string {
-	return i18n.Say(func(l string) string { return In(l).SaveManyChanges(n) })
+	return Catalog.Say("saveManyChanges", map[string]any{"n": n})
 }
 
 // SaveManyChanges says "Do you want to save the changes to the following {n} documents?"
@@ -3198,7 +3198,7 @@ func (msgs Messages) SaveManyChanges(n int) string {
 // Says what failed of a document: opened, renamed, moved, reverted, or
 // saved (other).
 func DocumentFailed(action string, name string) string {
-	return i18n.Say(func(l string) string { return In(l).DocumentFailed(action, name) })
+	return Catalog.Say("documentFailed", map[string]any{"action": action, "name": name})
 }
 
 // DocumentFailed says "{action, select, opened {The document “{name}” could not be opened.} renamed {The document “{name}” could not…"
@@ -3216,7 +3216,7 @@ func (msgs Messages) DocumentFailed(action string, name string) string {
 // The name of a swatch of a color picker, by its color: red, orange,
 // yellow, green, teal, blue, indigo, purple, pink, brown, gray or black.
 func ColorName(color string) string {
-	return i18n.Say(func(l string) string { return In(l).ColorName(color) })
+	return Catalog.Say("colorName", map[string]any{"color": color})
 }
 
 // ColorName says "{color, select, red {Red} orange {Orange} yellow {Yellow} green {Green} teal {Teal} blue {Blue} indigo {Indigo} purpl…"
@@ -3234,7 +3234,7 @@ func (msgs Messages) ColorName(color string) string {
 // The button of a dialog that only tells something, and of a page's alert,
 // confirm and prompt.
 func Ok() string {
-	return i18n.Say(func(l string) string { return In(l).Ok() })
+	return Catalog.Say("ok", nil)
 }
 
 // Ok says "OK"
@@ -3251,7 +3251,7 @@ func (msgs Messages) Ok() string {
 //
 // The title and the button of the dialog that opens files.
 func Open() string {
-	return i18n.Say(func(l string) string { return In(l).Open() })
+	return Catalog.Say("open", nil)
 }
 
 // Open says "Open"
@@ -3267,7 +3267,7 @@ func (msgs Messages) Open() string {
 //
 // The title of the dialog that chooses a folder.
 func SelectFolder() string {
-	return i18n.Say(func(l string) string { return In(l).SelectFolder() })
+	return Catalog.Say("selectFolder", nil)
 }
 
 // SelectFolder says "Select Folder"
@@ -3285,7 +3285,7 @@ func (msgs Messages) SelectFolder() string {
 // the user chooses a place that is not a folder of a disk or a network
 // share, as This PC.
 func NotAFolder() string {
-	return i18n.Say(func(l string) string { return In(l).NotAFolder() })
+	return Catalog.Say("notAFolder", nil)
 }
 
 // NotAFolder says "This location can’t be chosen. Choose a folder instead."
@@ -3304,7 +3304,7 @@ func (msgs Messages) NotAFolder() string {
 // An item of a terminal's menu, which clears the lines scrolled out of view
 // and the screen above the prompt, as Command-K does.
 func ClearTerminal() string {
-	return i18n.Say(func(l string) string { return In(l).ClearTerminal() })
+	return Catalog.Say("clearTerminal", nil)
 }
 
 // ClearTerminal says "Clear"
@@ -3322,7 +3322,7 @@ func (msgs Messages) ClearTerminal() string {
 // The title of the terminal's prompt about a program's read of the
 // clipboard.
 func ClipboardRead() string {
-	return i18n.Say(func(l string) string { return In(l).ClipboardRead() })
+	return Catalog.Say("clipboardRead", nil)
 }
 
 // ClipboardRead says "A program wants to read the clipboard"
@@ -3339,7 +3339,7 @@ func (msgs Messages) ClipboardRead() string {
 //
 // The button of the terminal's clipboard prompt that lets the program read.
 func ClipboardReadAllow() string {
-	return i18n.Say(func(l string) string { return In(l).ClipboardReadAllow() })
+	return Catalog.Say("clipboardReadAllow", nil)
 }
 
 // ClipboardReadAllow says "Allow"
@@ -3355,7 +3355,7 @@ func (msgs Messages) ClipboardReadAllow() string {
 //
 // The button of the terminal's clipboard prompt that refuses the program.
 func ClipboardReadDeny() string {
-	return i18n.Say(func(l string) string { return In(l).ClipboardReadDeny() })
+	return Catalog.Say("clipboardReadDeny", nil)
 }
 
 // ClipboardReadDeny says "Deny"
@@ -3372,7 +3372,7 @@ func (msgs Messages) ClipboardReadDeny() string {
 // What the terminal's clipboard prompt shows when the clipboard holds no
 // text.
 func ClipboardReadEmpty() string {
-	return i18n.Say(func(l string) string { return In(l).ClipboardReadEmpty() })
+	return Catalog.Say("clipboardReadEmpty", nil)
 }
 
 // ClipboardReadEmpty says "The clipboard is empty."
@@ -3389,7 +3389,7 @@ func (msgs Messages) ClipboardReadEmpty() string {
 //
 // What a decimal input says of text that is not a number, as "1,2x".
 func DecimalInvalid() string {
-	return i18n.Say(func(l string) string { return In(l).DecimalInvalid() })
+	return Catalog.Say("decimalInvalid", nil)
 }
 
 // DecimalInvalid says "Enter a number"
@@ -3406,7 +3406,7 @@ func (msgs Messages) DecimalInvalid() string {
 // What a decimal input whose step has no decimals says of a number with
 // some.
 func DecimalWhole() string {
-	return i18n.Say(func(l string) string { return In(l).DecimalWhole() })
+	return Catalog.Say("decimalWhole", nil)
 }
 
 // DecimalWhole says "Enter a whole number"
@@ -3424,7 +3424,7 @@ func (msgs Messages) DecimalWhole() string {
 // What a decimal input says of a number with more decimals than its step
 // has, which it does not round.
 func DecimalPlaces(n int) string {
-	return i18n.Say(func(l string) string { return In(l).DecimalPlaces(n) })
+	return Catalog.Say("decimalPlaces", map[string]any{"n": n})
 }
 
 // DecimalPlaces says "{n, plural, one {Use at most # decimal place} other {Use at most # decimal places}}"
@@ -3442,7 +3442,7 @@ func (msgs Messages) DecimalPlaces(n int) string {
 // What a decimal input says of a number below its lowest, as "Enter 0.00 or
 // more".
 func DecimalAtLeast(min string) string {
-	return i18n.Say(func(l string) string { return In(l).DecimalAtLeast(min) })
+	return Catalog.Say("decimalAtLeast", map[string]any{"min": min})
 }
 
 // DecimalAtLeast says "Enter {min} or more"
@@ -3460,7 +3460,7 @@ func (msgs Messages) DecimalAtLeast(min string) string {
 // What a decimal input says of a number above its highest, as "Enter 100.00
 // or less".
 func DecimalAtMost(max string) string {
-	return i18n.Say(func(l string) string { return In(l).DecimalAtMost(max) })
+	return Catalog.Say("decimalAtMost", map[string]any{"max": max})
 }
 
 // DecimalAtMost says "Enter {max} or less"
@@ -3478,7 +3478,7 @@ func (msgs Messages) DecimalAtMost(max string) string {
 // What a one-time code input of n boxes taking digits says while empty, and
 // its name when the app gives none, as "6-digit code".
 func CodeDigits(n int) string {
-	return i18n.Say(func(l string) string { return In(l).CodeDigits(n) })
+	return Catalog.Say("codeDigits", map[string]any{"n": n})
 }
 
 // CodeDigits says "{n}-digit code"
@@ -3496,7 +3496,7 @@ func (msgs Messages) CodeDigits(n int) string {
 // What a one-time code input of n boxes taking letters and digits says
 // while empty, and its name when the app gives none, as "8-character code".
 func CodeCharacters(n int) string {
-	return i18n.Say(func(l string) string { return In(l).CodeCharacters(n) })
+	return Catalog.Say("codeCharacters", map[string]any{"n": n})
 }
 
 // CodeCharacters says "{n}-character code"
@@ -3514,7 +3514,7 @@ func (msgs Messages) CodeCharacters(n int) string {
 // Labels the check box on the finish page of an app's Windows installer,
 // which puts a shortcut to the app on the desktop.
 func DesktopShortcut() string {
-	return i18n.Say(func(l string) string { return In(l).DesktopShortcut() })
+	return Catalog.Say("desktopShortcut", nil)
 }
 
 // DesktopShortcut says "Create a desktop shortcut"
@@ -3533,7 +3533,7 @@ func (msgs Messages) DesktopShortcut() string {
 // as a calendar's day picked, where it reads no chosen state of cells
 // itself.
 func Selected() string {
-	return i18n.Say(func(l string) string { return In(l).Selected() })
+	return Catalog.Say("selected", nil)
 }
 
 // Selected says "selected"
@@ -3552,7 +3552,7 @@ func (msgs Messages) Selected() string {
 // Joins the items of a list shown on one line, as the choices of a select
 // that takes several: "Bug, Docs, Feature". Keep its spaces.
 func ListSeparator() string {
-	return i18n.Say(func(l string) string { return In(l).ListSeparator() })
+	return Catalog.Say("listSeparator", nil)
 }
 
 // ListSeparator says ", "
@@ -3569,7 +3569,7 @@ func (msgs Messages) ListSeparator() string {
 //
 // The name of the Accessibility permission in System Settings.
 func PermissionAccessibility() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionAccessibility() })
+	return Catalog.Say("permissionAccessibility", nil)
 }
 
 // PermissionAccessibility says "Accessibility"
@@ -3585,7 +3585,7 @@ func (msgs Messages) PermissionAccessibility() string {
 //
 // The macOS 27 name of the Accessibility permission in System Settings.
 func PermissionDeviceControlAndDataAccess() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionDeviceControlAndDataAccess() })
+	return Catalog.Say("permissionDeviceControlAndDataAccess", nil)
 }
 
 // PermissionDeviceControlAndDataAccess says "Device Control and Data Access"
@@ -3601,7 +3601,7 @@ func (msgs Messages) PermissionDeviceControlAndDataAccess() string {
 //
 // The name of the Screen Recording permission in System Settings.
 func PermissionScreenRecording() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionScreenRecording() })
+	return Catalog.Say("permissionScreenRecording", nil)
 }
 
 // PermissionScreenRecording says "Screen Recording"
@@ -3617,7 +3617,7 @@ func (msgs Messages) PermissionScreenRecording() string {
 //
 // The name of the Input Monitoring permission in System Settings.
 func PermissionInputMonitoring() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionInputMonitoring() })
+	return Catalog.Say("permissionInputMonitoring", nil)
 }
 
 // PermissionInputMonitoring says "Input Monitoring"
@@ -3633,7 +3633,7 @@ func (msgs Messages) PermissionInputMonitoring() string {
 //
 // The name of the Full Disk Access permission in System Settings.
 func PermissionFullDiskAccess() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionFullDiskAccess() })
+	return Catalog.Say("permissionFullDiskAccess", nil)
 }
 
 // PermissionFullDiskAccess says "Full Disk Access"
@@ -3649,7 +3649,7 @@ func (msgs Messages) PermissionFullDiskAccess() string {
 //
 // The name of the App Management permission in System Settings.
 func PermissionAppManagement() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionAppManagement() })
+	return Catalog.Say("permissionAppManagement", nil)
 }
 
 // PermissionAppManagement says "App Management"
@@ -3665,7 +3665,7 @@ func (msgs Messages) PermissionAppManagement() string {
 //
 // The name of the Developer Tools permission in System Settings.
 func PermissionDeveloperTools() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionDeveloperTools() })
+	return Catalog.Say("permissionDeveloperTools", nil)
 }
 
 // PermissionDeveloperTools says "Developer Tools"
@@ -3681,7 +3681,7 @@ func (msgs Messages) PermissionDeveloperTools() string {
 //
 // The name of the Microphone permission in System Settings.
 func PermissionMicrophone() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionMicrophone() })
+	return Catalog.Say("permissionMicrophone", nil)
 }
 
 // PermissionMicrophone says "Microphone"
@@ -3697,7 +3697,7 @@ func (msgs Messages) PermissionMicrophone() string {
 //
 // The name of the Camera permission in System Settings.
 func PermissionCamera() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionCamera() })
+	return Catalog.Say("permissionCamera", nil)
 }
 
 // PermissionCamera says "Camera"
@@ -3713,7 +3713,7 @@ func (msgs Messages) PermissionCamera() string {
 //
 // The name of the Calendars permission in System Settings.
 func PermissionCalendars() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionCalendars() })
+	return Catalog.Say("permissionCalendars", nil)
 }
 
 // PermissionCalendars says "Calendars"
@@ -3729,7 +3729,7 @@ func (msgs Messages) PermissionCalendars() string {
 //
 // The name of the Reminders permission in System Settings.
 func PermissionReminders() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionReminders() })
+	return Catalog.Say("permissionReminders", nil)
 }
 
 // PermissionReminders says "Reminders"
@@ -3745,7 +3745,7 @@ func (msgs Messages) PermissionReminders() string {
 //
 // The name of the Bluetooth permission in System Settings.
 func PermissionBluetooth() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionBluetooth() })
+	return Catalog.Say("permissionBluetooth", nil)
 }
 
 // PermissionBluetooth says "Bluetooth"
@@ -3761,7 +3761,7 @@ func (msgs Messages) PermissionBluetooth() string {
 //
 // The name of the Media & Apple Music permission in System Settings.
 func PermissionMediaAppleMusic() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionMediaAppleMusic() })
+	return Catalog.Say("permissionMediaAppleMusic", nil)
 }
 
 // PermissionMediaAppleMusic says "Media & Apple Music"
@@ -3779,7 +3779,7 @@ func (msgs Messages) PermissionMediaAppleMusic() string {
 // 'app' is the name of the app to drag, 'permission' is the name of the
 // permission, as 'Accessibility'.
 func GuideDrag(app string, permission string) string {
-	return i18n.Say(func(l string) string { return In(l).GuideDrag(app, permission) })
+	return Catalog.Say("guideDrag", map[string]any{"app": app, "permission": permission})
 }
 
 // GuideDrag says "Drag {app} to the list above to allow {permission}."
@@ -3798,7 +3798,7 @@ func (msgs Messages) GuideDrag(app string, permission string) string {
 // The small hint label on the app card of the permissionflow Guide panel,
 // next to the hand icon, telling the user to drag the app.
 func GuideDragHint() string {
-	return i18n.Say(func(l string) string { return In(l).GuideDragHint() })
+	return Catalog.Say("guideDragHint", nil)
 }
 
 // GuideDragHint says "Drag"

@@ -12,6 +12,7 @@ const DragSessionFormat transfer.Format = "application/x-mygo-drag-session"
 type DragRequest struct {
 	Data                      transfer.Data
 	Operations                transfer.Operation
+	LocalOperations           transfer.Operation
 	Session                   string
 	X, Y                      float64
 	Preview                   []byte // premultiplied BGRA, one pixel per DIP
@@ -24,12 +25,14 @@ type DragRequest struct {
 // Content sets Operation and Formats to accept. Backends read those
 // formats on drop, never while hovering, and copy the bytes into Data.
 type DataDragEvent struct {
-	Offer     transfer.Offer
-	Session   string
-	Local     any
-	Data      transfer.Data
-	Operation transfer.Operation
-	Formats   []transfer.Format
-	HasFiles  bool
-	Resolved  bool // the core substituted its process-local data
+	Offer                 transfer.Offer
+	Session               string
+	Local                 any
+	Data                  transfer.Data
+	Operation             transfer.Operation
+	Formats               []transfer.Format
+	HasFiles              bool
+	Resolved              bool // the core substituted its process-local data
+	Refused               bool // a typed target explicitly refused Local; skip file-drop fallback
+	NativeLocalOperations bool // Offer.Operations already reflects LocalOperations (macOS)
 }

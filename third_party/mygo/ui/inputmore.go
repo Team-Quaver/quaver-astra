@@ -134,7 +134,14 @@ func (el Element) PassThrough[V BoolValue](v V) Element {
 				return
 			}
 			e.inputOf(id).pass = on
-			e.rehover()
+			if e.n(id).laid {
+				e.rehover()
+			} else {
+				// One just made is under the pointer once it laid out,
+				// as the frame rehovers: not in the body making it, where
+				// a tooltip showing at once would write in an owned scope.
+				e.moved++
+			}
 		})
 	}
 	return el
@@ -217,7 +224,7 @@ func (e *engine) watchPresses(id nodeID) {
 		if ev.Kind != platform.PointerDown || len(e.more().pressers) == 0 {
 			return
 		}
-		at := e.deepHit(Point{float32(ev.X), float32(ev.Y)})
+		at := e.pressHit(Point{float32(ev.X), float32(ev.Y)})
 		var run []func()
 		for _, id := range e.more().pressers {
 			x := e.inputExtOf(id)
@@ -366,7 +373,7 @@ func (e *engine) observeEvent(ev *platform.SurfaceEvent) {
 		in.Kind, in.Canceled = InputPointerUp, true
 		in.Button, in.Clicks, in.Mods = e.pressButton, 1, e.mods
 		p = e.pointer
-		at = e.deepHit(p)
+		at = e.pressHit(p)
 	case platform.PointerDown, platform.PointerUp:
 		in.Kind = InputPointerDown
 		if ev.Kind == platform.PointerUp {
@@ -376,7 +383,7 @@ func (e *engine) observeEvent(ev *platform.SurfaceEvent) {
 		// A press and a release are seen over where the pointer is, as
 		// the elements under it are, not those around the element
 		// pressed.
-		at = e.deepHit(p)
+		at = e.pressHit(p)
 	default:
 		return
 	}

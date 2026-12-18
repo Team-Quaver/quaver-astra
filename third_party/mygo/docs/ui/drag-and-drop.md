@@ -137,6 +137,22 @@ operation. Hovering advertises formats without reading bytes. Accepted
 representations are copied on drop; the resulting `transfer.Data` is safe
 to keep and read from a goroutine after the native session ends.
 
+Files dragged from other apps also offer their paths before the drop, in
+the `Files` of the offer `OnDataDragOver` hears, so a drop zone can show
+what it will do with them by their names or extensions, without reading
+them. macOS and Windows give the paths of files on disk; `Files` is nil
+on Linux, in browsers, for files promised but not written yet, and for
+drags from this app, whose data stays unread until it drops:
+
+```go
+ui.Box().
+	OnDataDragOver(func(offer transfer.Offer, in bool) {
+		images := in && len(offer.Files) > 0 && allImages(offer.Files)
+		hint.Set(images)
+	}).
+	OnDataDrop(transfer.DropOptions{Formats: []transfer.Format{transfer.FileList}}, importFiles)
+```
+
 ### Representations and lazy providers
 
 An item can offer alternative representations of the same content. Custom
@@ -172,17 +188,31 @@ paths; it does not create promised files or stream file contents.
 `Drag(value)` alone stays within its window. Combining `Drag(value)` with
 `DragData` or `DragDataFrom` also offers the Go value to `OnDrop[T]` and
 `OnDragOver[T]` targets in other windows of the same process (with copy
-semantics). A temporary random session token identifies the value; native
-representations hold no Go pointer, and the token stops resolving when the
-source ends. Other processes use the serialized representations.
+semantics by default). A temporary random session token identifies the value;
+native representations hold no Go pointer, and the token stops resolving when
+the source ends. Other processes use the serialized representations.
 
 ### Copy, move, completion and cancellation
 
 Sources and destinations default to copy. To allow moves, pass
-`Operations: transfer.Copy | transfer.Move` on both ends. The modifier key
-wins when both ends allow it; otherwise copy is preferred, then move. An
-incompatible offer is rejected. Option requests copy on macOS and Ctrl
-elsewhere; Cmd requests move on macOS and Shift elsewhere.
+`Operations: transfer.Copy | transfer.Move` on both ends. To allow different
+operations inside this application than to other applications—for example
+copying files dragged to Finder or a browser while moving them within a file
+tree—set `DragOptions.LocalOperations` (zero falls back to `Operations`). On
+macOS, AppKit negotiates `LocalOperations` within the app and `Operations`
+outside it; on Windows and Linux, the OS drag source exposes only `Operations`
+so external apps never move source files, while in-process targets still
+negotiate `LocalOperations` and `Done` receives the chosen local operation
+(the OS cursor on Windows and Linux reflects `Operations`).
+
+To choose the operation a typed `OnDrop[T]` target accepts—or refuse invalid
+targets dynamically during hover without falling through to ancestor targets,
+`OnDataDrop`, or `OnFileDrop`—add `Element.OnDropOperation[T]`. `Context.Modifiers()`
+stays updated while native drags hover and drop over the window.
+
+The modifier key wins when both ends allow it; otherwise copy is preferred,
+then move. An incompatible offer is rejected. Option requests copy on macOS
+and Ctrl elsewhere; Cmd requests move on macOS and Shift elsewhere.
 
 ```go
 row.DragData(data, transfer.DragOptions{

@@ -28,6 +28,7 @@ func (a *app) view(c *ui.Context, query *ui.Signal[string], tab *ui.Signal[int],
 	ui.ScrollBoth(c).Padding(8).Children(func() {})
 	ui.ScrollHorizontal(c).Children(func() {})
 	ui.TextInput(c, query).Bold().Placeholder("Search").Password(true)
+	ui.TextInput(c, query).Bold().ReadOnly(true)
 	ui.Image(c, (*ui.Bitmap)(nil)).Width(40).Fit(ui.Cover)
 	tabs := ui.TabsBase(c, tab, 2)
 	tabs.List.Children(func() {})

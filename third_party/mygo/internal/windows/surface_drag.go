@@ -367,7 +367,6 @@ func setTransferProviders(d *dragDataObject, data transfer.Data, session string)
 		d.providers[f] = provider
 	}
 	for _, f := range data.Formats() {
-		f := f
 		add(uint16(registerClipboardFormat(string(f))), func() ([]byte, error) { return data.Read(f) })
 		if d.clipboard {
 			// HGLOBAL allocations can include padding after OleFlushClipboard.
@@ -508,8 +507,8 @@ func (s *surface) dragImage(r platform.DragRequest, data uintptr) {
 	}
 	defer procDeleteObject.Call(bmp)
 	pix := unsafe.Slice((*byte)(native(bits)), w*h*4)
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
+	for y := range h {
+		for x := range w {
 			i := (min(int(float64(y)/scale), r.Height-1)*r.Width + min(int(float64(x)/scale), r.Width-1)) * 4
 			copy(pix[(y*w+x)*4:][:4], r.Preview[i:i+4])
 		}
@@ -623,6 +622,7 @@ func oleOffer(data uintptr, allowed uint32, keys uintptr) (*platform.DataDragEve
 	} else if keys&4 != 0 {
 		d.Offer.Suggested = transfer.Move
 	}
+	inProcess := dragObjects[data] != nil
 	formats := map[transfer.Format]uint16{}
 	add := func(f uint16) {
 		canonical := oleFormat(f)
@@ -630,6 +630,7 @@ func oleOffer(data uintptr, allowed uint32, keys uintptr) (*platform.DataDragEve
 			return
 		}
 		if canonical == platform.DragSessionFormat {
+			inProcess = true
 			if b, err := oleDataBytes(data, f); err == nil {
 				d.Session = strings.TrimRight(string(b), "\x00")
 			}
@@ -653,7 +654,7 @@ func oleOffer(data uintptr, allowed uint32, keys uintptr) (*platform.DataDragEve
 	var enum uintptr
 	if comCall(data, dataEnumFormatEtc, 1, uintptr(unsafe.Pointer(&enum))) == sOK && enum != 0 {
 		defer release(enum)
-		for n := 0; n < 1024; n++ {
+		for range 1024 {
 			var f formatEtc
 			if comCall(enum, 3, 1, uintptr(unsafe.Pointer(&f)), 0) != sOK {
 				break
@@ -671,6 +672,11 @@ func oleOffer(data uintptr, allowed uint32, keys uintptr) (*platform.DataDragEve
 		format := nativeFormat(f)
 		if comCall(data, dataQueryGetData, uintptr(unsafe.Pointer(&format))) == sOK {
 			add(f)
+		}
+	}
+	if d.HasFiles && !inProcess {
+		if paths := droppedPaths(data); len(paths) > 0 {
+			d.Offer.Files = paths
 		}
 	}
 	return d, formats

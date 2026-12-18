@@ -24,6 +24,13 @@ type zoomState struct {
 // Size is the size of a window's content, in DIPs (Context.Size).
 type Size struct{ Width, Height float32 }
 
+// windowSignal keeps the concrete signals and their setters out of apps
+// that never read the window's size or scale.
+type windowSignal[T any] interface {
+	Reader[T]
+	Set(T)
+}
+
 // Size returns the size of the window's content, in its DIPs. It is read
 // as a signal is, and changes as the window resizes or the content zooms:
 //
@@ -40,6 +47,19 @@ func (c *Context) Size() Reader[Size] {
 		e.sizeSig = reactive.NewSignal(Size{e.width, e.height})
 	}
 	return e.sizeSig
+}
+
+// Scale returns the number of device pixels per DIP of the window. It
+// changes when the window moves to a display of a different scale.
+// SetZoom leaves it unchanged. For the pixels per DIP of the content,
+// multiply Scale().Get() by Zoom() in a binding, memo or effect.
+func (c *Context) Scale() Reader[float32] {
+	e := c.e
+	if e.scaleSig == nil {
+		_, _, scale := e.windowSize()
+		e.scaleSig = reactive.NewSignal(scale)
+	}
+	return e.scaleSig
 }
 
 // SetZoom zooms the window's content by z, as a browser zooms a page: the
@@ -97,6 +117,7 @@ func (e *engine) setZoom(z float32) {
 	e.changed(e.zoomSig)
 	e.setSize(zs.w, zs.h, zs.scale)
 	e.setInsets(zs.insets)
+	e.setReserved(e.reserved)
 	if bar, ok := e.bar.(*reactive.Signal[TitleBar]); ok {
 		if h, ok := e.host.(titleBarHost); ok {
 			e.handle(func() { bar.Set(e.titleBar(h)) })
@@ -112,6 +133,7 @@ func (e *engine) setZoom(z float32) {
 // setSize sets the size of the window, in its DIPs, and how many device
 // pixels one is: the content's, zoomed.
 func (e *engine) setSize(w, h, scale float32) {
+	windowScale := scale
 	if zs := e.zoom; zs != nil {
 		zs.w, zs.h, zs.scale = w, h, scale
 		if z := zs.z; z != 1 {
@@ -122,12 +144,20 @@ func (e *engine) setSize(w, h, scale float32) {
 		e.scale = scale
 		e.markAll(dirtyPaint)
 	}
-	if w == e.width && h == e.height {
+	if w == e.width && h == e.height && (e.scaleSig == nil || e.scaleSig.Peek() == windowScale) {
 		return
 	}
 	e.width, e.height = w, h
-	if e.sizeSig != nil {
-		e.handle(func() { e.sizeSig.Set(Size{w, h}) })
+	// A move between displays can change both values. Publish them together.
+	if e.sizeSig != nil || e.scaleSig != nil {
+		e.handle(func() {
+			if e.sizeSig != nil {
+				e.sizeSig.Set(Size{w, h})
+			}
+			if e.scaleSig != nil {
+				e.scaleSig.Set(windowScale)
+			}
+		})
 	}
 }
 

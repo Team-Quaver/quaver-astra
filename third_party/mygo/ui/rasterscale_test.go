@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"image"
 	"math"
-	"runtime"
 	"testing"
 	"time"
 
@@ -474,12 +473,11 @@ func TestScaledInlineTransform(t *testing.T) {
 // it rests at each, by a fraction of a pixel a step: not by whole pixels
 // at a few of them, as glyphs fitted to the pixel grid at each size grow
 // where the system's text stack hints them, as on Linux (#2708).
-// DirectWrite draws glyphs at whole pixels per em, even unhinted and
-// under a transform, for fonts that ask for it (Segoe UI's head table):
-// there the stem grows by about 0.75 px each time the size reaches the
-// next whole pixel, so only its final height is checked.
 func TestScaledTextGrowsWithScale(t *testing.T) {
-	steps := runtime.GOOS != "windows"
+	testScaledTextGrowsWithScale(t, func(tt *Tester) *image.RGBA { return tt.Image() })
+}
+
+func testScaledTextGrowsWithScale(t *testing.T, frame func(*Tester) *image.RGBA) {
 	scale := float32(1.02)
 	var canvas Element
 	tt := newScaleTester(func() {
@@ -493,7 +491,7 @@ func TestScaledTextGrowsWithScale(t *testing.T) {
 	}, 200, 200, 1)
 	// The most ink in a column: the stem's height, in pixels.
 	stem := func() float64 {
-		img := tt.Image()
+		img := frame(tt)
 		best := 0.0
 		for x := range img.Bounds().Dx() {
 			sum := 0.0
@@ -521,7 +519,7 @@ func TestScaledTextGrowsWithScale(t *testing.T) {
 		canvas.Repaint()
 		tt.Frame() // changed: at its bucket
 		h := stem()
-		if d := math.Abs(h - moving); steps && d > 0.4 {
+		if d := math.Abs(h - moving); d > 0.4 {
 			t.Errorf("at %.3f, while scaling, the stem grew %.2f px in a step, from %.2f to %.2f", scale, d, moving, h)
 		}
 		if r := left(); r > float32(math.Exp2(scaleSlack/scaleSteps))*1.0001 || r < float32(math.Exp2(-1.0/scaleSteps))*0.999 {
@@ -536,7 +534,7 @@ func TestScaledTextGrowsWithScale(t *testing.T) {
 			t.Errorf("at %.3f, at rest, glyphs drawn as %+v, want them on the frame's pixels", scale, ops)
 		}
 		h = stem()
-		if d := math.Abs(h - resting); steps && d > 0.4 {
+		if d := math.Abs(h - resting); d > 0.4 {
 			t.Errorf("at %.3f, at rest, the stem grew %.2f px in a step, from %.2f to %.2f", scale, d, resting, h)
 		}
 		resting = h
@@ -584,8 +582,18 @@ func TestOverscrollStretchKeepsGlyphScale(t *testing.T) {
 	if o == nil || o.over[1] >= 0 {
 		t.Fatalf("expected overscroll stretch, got %+v", o)
 	}
-	if ops := glyphOps(tt.scene()); len(ops) == 0 || !ops[0].Transform.Set {
-		t.Fatalf("expected stretched glyph transform, got %+v", ops)
+	var layerOp *scene.Op
+	for i := range tt.scene().Ops {
+		if op := &tt.scene().Ops[i]; op.Kind == scene.OpImage && op.Image != nil && op.Image.Scene != nil {
+			layerOp = op
+			break
+		}
+	}
+	if layerOp == nil || !layerOp.Transform.Set || layerOp.Transform.D <= 1 {
+		t.Fatalf("expected stretched layer op, got %+v", layerOp)
+	}
+	if ops := glyphOps(layerOp.Image.Scene); len(ops) == 0 {
+		t.Fatalf("expected glyphs inside stretch layer")
 	}
 	if got := tt.e.text.MaskAtlas.Version(); got != maskBefore {
 		t.Errorf("MaskAtlas version advanced from %d to %d during overscroll stretch (glyphs re-rasterized)", maskBefore, got)
@@ -634,11 +642,24 @@ func TestOverscrollStretchKeepsZoomScale(t *testing.T) {
 	}
 	ops := glyphOps(tt.scene())
 	if len(ops) == 0 {
+		for _, op := range tt.scene().Ops {
+			if op.Kind == scene.OpImage && op.Image != nil && op.Image.Scene != nil {
+				ops = glyphOps(op.Image.Scene)
+				break
+			}
+		}
+	}
+	if len(ops) == 0 {
 		t.Fatal("no glyphs")
 	}
 	// The zoomed text's glyphs, rasterized at twice the scale, are drawn
-	// half as large under the stretched zoom: about 1 across.
-	if a := ops[0].Transform.A; abs32(a-1) > 0.05 {
+	// at 1:1 across (identity inside the unstretched layer, or A ≈ 1 under
+	// a direct stretch transform).
+	a := float32(1)
+	if ops[0].Transform.Set {
+		a = ops[0].Transform.A
+	}
+	if abs32(a-1) > 0.05 {
 		t.Errorf("the zoomed text's glyphs are scaled by %.3f across under the stretch, want about 1 (rasterized at 2x)", a)
 	}
 }

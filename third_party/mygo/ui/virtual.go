@@ -129,8 +129,11 @@ type virtual[T any, K comparable] struct {
 	// move, when set, glides rows to their places as the items change
 	// (ListElement.MoveAnimation).
 	move *Animation
-	// rowStyle is the base style of a row's node, and role its role.
+	// rowStyle is the base style of a row's node, and role its role;
+	// chosen are a list's or a grid's rows' or cells' styles, chosen or
+	// not (bindChosen). The window keeps them (eachStyleID).
 	rowStyle uint32
+	chosen   chosenStyles
 	role     AccessRole
 
 	// fixed is every row's height, 0 for rows measured; hs holds the
@@ -276,6 +279,7 @@ func newVirtual[T any, K comparable](c *Context, keyOf func(T) K, style style.At
 	x := e.x(el.id)
 	x.virt = v
 	x.onScroll = v.scroll
+	e.n(el.id).grp |= groupManaged
 	reactive.OnCleanup(func() {
 		for _, r := range v.rows {
 			r.owner.Dispose()
@@ -407,6 +411,7 @@ func (v *virtual[T, K]) scrollBy(dy float64) bool {
 			v.lagFrom = 0
 		}
 		v.frameAt = time.Time{}
+		v.e.flashBars(v.id)
 		v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
 		return true
 	}
@@ -451,6 +456,7 @@ func (v *virtual[T, K]) scrollBy(dy float64) bool {
 		v.keyed = false
 	}
 	v.userMoved = true
+	v.e.flashBars(v.id)
 	v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
 	return true
 }
@@ -679,6 +685,7 @@ func (v *virtual[T, K]) rowsEnter() bool { return v.entering }
 func (v *virtual[T, K]) make(i int, k K, it T) *vrow[T, K] {
 	e := v.e
 	id := e.alloc(kindBox)
+	e.n(id).grp |= groupBoundary
 	// In the list before its style, which tells by its parent whether
 	// it comes in (s.Enter).
 	e.link(v.id, id, 0)
@@ -1024,6 +1031,10 @@ func (v *virtual[T, K]) layout(full bool) {
 	saved := e.windowing
 	e.windowing = v.id
 	defer func() { e.windowing = saved }()
+	// Cleared first: a nested virtual container whose measured height changes
+	// during this layout marks v.id dirtyWindow for another round of the
+	// frame's layout.
+	e.n(v.id).dirty &^= dirtyWindow
 	x0 := l
 	if v.side != nil {
 		x0 -= v.side.left(v.w, e.rtlAt(v.id))
@@ -1305,7 +1316,6 @@ func (v *virtual[T, K]) layout(full bool) {
 		e.wake()
 	}
 	n = e.n(v.id)
-	n.dirty &^= dirtyWindow
 	if v.gliding {
 		// Gliding to the end: the rows are placed again in the next
 		// frame, which repainting the list asks for.
@@ -1331,8 +1341,10 @@ func (v *virtual[T, K]) layout(full bool) {
 // follows it, and returns how far below their places the rows show,
 // gliding there (glide): as much as the content that changed moved the
 // rows that stay, they show where they were, and go on to their places.
-// What changed is what is below the row last at the end, whose height
-// it measures: rows that came and rows that grew or shrank.
+// What changed is what is below the first of the rows at the end, which
+// measures it: rows that came and rows that grew or shrank. Rows above
+// it are above the view, and what changes there moves the content and
+// that row alike, so it does not glide.
 func (v *virtual[T, K]) followEnd(justify style.Alignment) float64 {
 	if !v.following || v.userMoved || v.want >= 0 || v.n == 0 {
 		v.ends.seen = false
@@ -1353,20 +1365,34 @@ func (v *virtual[T, K]) followEnd(justify style.Alignment) float64 {
 		v.lagFrom, v.ends.seen = 0, false
 		return 0
 	}
+	// ref is the row to measure from: the first of the rows last at the
+	// end, or the last of them where that one went (a log dropping its
+	// oldest rows as more come), while the last is still there.
 	p := v.endsWas
-	prev, ok := 0, false
+	ref, below, ok := 0, 0.0, false
 	if p.seen {
-		prev, ok = v.find(p.key, p.row, false)
+		if ref, ok = v.find(p.key, p.row, false); ok {
+			below = p.lastBelow
+			if i, found := v.find(p.from, p.fromRow, false); found && i <= ref {
+				ref, below = i, p.below
+			}
+		}
 	}
-	// The rows at the end, measured: as high as the view, and down from
-	// the row last at the end. A pass of their own, so that a row the
-	// last layout placed at another index is not taken for a second row
-	// of its key.
+	// The rows at the end, measured: as high as the view, and down to the
+	// row the end was measured from. A pass of their own, so that a row
+	// the last layout placed at another index is not taken for a second
+	// row of its key. The next layout measures from the first of those as
+	// high as the view alone (from), or the rows measured would grow with
+	// each row that comes.
 	v.pass++
 	H, gap := float64(v.h), float64(v.gap)
 	acc := 0.0
-	v.endsFrom = v.n
-	for i := v.n - 1; i >= 0 && (acc < H || ok && i >= prev) && v.n-i <= virtualMaxRows; i-- {
+	v.endsFrom = v.n - 1
+	from := v.n - 1
+	for i := v.n - 1; i >= 0 && (acc < H || ok && i >= ref) && v.n-i <= virtualMaxRows; i-- {
+		if acc < H {
+			from = i
+		}
 		if r := v.row(i); r != nil {
 			acc += float64(v.size(r)) + gap
 		}
@@ -1376,10 +1402,10 @@ func (v *virtual[T, K]) followEnd(justify style.Alignment) float64 {
 	hugs := math.Abs(H-C) < 0.5
 	if p.seen && p.width == v.w {
 		if !ok {
-			// The row it measured from went: the rows show at their places.
+			// The last row went: the rows show at their places.
 			v.lagFrom = 0
 		} else {
-			d := C - v.top(prev) - p.below
+			d := C - v.top(ref) - below
 			if math.Abs(d) < 0.5 {
 				d = 0
 			}
@@ -1401,7 +1427,7 @@ func (v *virtual[T, K]) followEnd(justify style.Alignment) float64 {
 			hugs = hugs || p.hugs && (d != 0 || follows)
 		}
 	}
-	v.ends = followMark[K]{seen: true, key: v.keyOf(v.at(v.n - 1)), row: v.n - 1, below: C - v.top(v.n-1), height: H, width: v.w, hugs: hugs}
+	v.ends = followMark[K]{seen: true, key: v.keyOf(v.at(v.n - 1)), row: v.n - 1, from: v.keyOf(v.at(from)), fromRow: from, below: C - v.top(from), lastBelow: C - v.top(v.n-1), height: H, width: v.w, hugs: hugs}
 	lag := v.lag(e.now)
 	if math.Abs(lag) <= 0.5 {
 		v.lagFrom = 0
@@ -1413,16 +1439,21 @@ func (v *virtual[T, K]) followEnd(justify style.Alignment) float64 {
 }
 
 // followMark is the end of a list following it, as a layout left it: the
-// key of the last row, at index row, how high the content is from its
-// top down, how high the view is, how wide, and whether the list is as
-// high as its content.
+// key of the last row, at index row, the key of the first row at the end,
+// at index fromRow, how high the content is from the top of that row
+// down and from the last row's, how high the view is, how wide, and
+// whether the list is as high as its content.
 type followMark[K comparable] struct {
-	seen          bool
-	key           K
-	row           int
-	below, height float64
-	width         float32
-	hugs          bool
+	seen      bool
+	key       K
+	row       int
+	from      K
+	fromRow   int
+	below     float64
+	lastBelow float64
+	height    float64
+	width     float32
+	hugs      bool
 }
 
 // followPlace returns where the content of a list following its end
@@ -1692,6 +1723,8 @@ type choice[K comparable] struct {
 	// a table typing into its cells does (TypeToEdit).
 	label       func(i int) string
 	noTypeAhead bool
+	// skip reports items that cannot be chosen, as section headers (List.Header).
+	skip func(i int) bool
 	// show scrolls to item i; activate does what Enter or a double click
 	// does to it, when set.
 	show     func(i int)
@@ -1724,6 +1757,12 @@ type choice[K comparable] struct {
 	pivot, span int
 	pivotKey    K
 	pivoted     bool
+	// rangeSet holds the exact contiguous selection of the last plain extension.
+	rangeSet             *reactive.Set[K]
+	rangeRevision        uint64
+	rangeGen             uint32
+	rangePivot, rangeEnd int
+	rangeTracked         bool
 	// keepOnMenu leaves the items chosen as they are for a right-click
 	// (MenuKeepsSelection).
 	keepOnMenu bool
@@ -1763,7 +1802,7 @@ func (ch *choice[K]) cursor() (int, bool) {
 	// Look for it, near where it was first.
 	from := max(0, min(ch.at, n-1))
 	ch.ok = false
-	for d := 0; d < n; d++ {
+	for d := range n {
 		if j := from + d; j < n && ch.key(j) == k {
 			ch.at, ch.atKey, ch.ok = j, k, true
 			break
@@ -1816,6 +1855,7 @@ func (ch *choice[K]) notify() {
 // setPivot makes item i the one Shift chooses from.
 func (ch *choice[K]) setPivot(i int) {
 	ch.pivot, ch.pivotKey, ch.pivoted, ch.span = i, ch.key(i), true, 0
+	ch.rangeSet = nil
 }
 
 // pivotAt returns where the item Shift chooses from is now, looking for
@@ -1867,6 +1907,8 @@ func (ch *choice[K]) toggle(i int) {
 	ch.lead(i, true)
 }
 
+func (ch *choice[K]) skipped(i int) bool { return ch.skip != nil && ch.skip(i) }
+
 // extend chooses the items from the pivot to i, as Shift does: on macOS
 // in place of those it last chose, elsewhere in place of all others
 // unless keep.
@@ -1878,7 +1920,18 @@ func (ch *choice[K]) extend(i int, keep bool) {
 		return
 	}
 	lo, hi := min(p, i), max(p, i)
+	trackRange := !macKeys && !keep && ch.rangeTracked
 	reactive.Batch(func() {
+		if trackRange {
+			gen := ch.gen()
+			if p == ch.rangePivot && ch.rangeSet == s && ch.rangeGen == gen && ch.rangeRevision == reactive.SetRevision(s) {
+				ch.updateRangeEdges(p, ch.rangeEnd, i)
+				ch.rangeRevision, ch.rangeEnd = reactive.SetRevision(s), i
+				return
+			}
+			ch.rangeGen = gen
+		}
+		ch.rangeSet = nil
 		switch {
 		case macKeys:
 			last := max(0, min(p+ch.span, n-1))
@@ -1890,7 +1943,7 @@ func (ch *choice[K]) extend(i int, keep bool) {
 		case !keep:
 			in := 0
 			for j := lo; j <= hi; j++ {
-				if s.PeekHas(ch.key(j)) {
+				if !ch.skipped(j) && s.PeekHas(ch.key(j)) {
 					in++
 				}
 			}
@@ -1900,24 +1953,51 @@ func (ch *choice[K]) extend(i int, keep bool) {
 			}
 		}
 		for j := lo; j <= hi; j++ {
-			if s.Set(ch.key(j), true) {
+			if !ch.skipped(j) && s.Set(ch.key(j), true) {
 				ch.dirty = true
 			}
+		}
+		if trackRange && s.PeekLen() == hi-lo+1 {
+			ch.rangeSet, ch.rangeRevision = s, reactive.SetRevision(s)
+			ch.rangePivot, ch.rangeEnd = p, i
 		}
 	})
 	ch.span = i - p
 	ch.lead(i, false)
 }
 
+// updateRangeEdges changes only the rows that crossed the old range's edges.
+// Both ranges contain their common pivot.
+func (ch *choice[K]) updateRangeEdges(pivot, previous, next int) {
+	oldLo, oldHi := min(pivot, previous), max(pivot, previous)
+	lo, hi := min(pivot, next), max(pivot, next)
+	set := func(from, to int, in bool) {
+		for j := from; j < to; j++ {
+			if !ch.skipped(j) && ch.set.Set(ch.key(j), in) {
+				ch.dirty = true
+			}
+		}
+	}
+	set(oldLo, lo, false)
+	set(hi+1, oldHi+1, false)
+	set(lo, oldLo, true)
+	set(oldHi+1, hi+1, true)
+}
+
 // all chooses every item.
 func (ch *choice[K]) all() {
 	n := ch.count()
-	keys := make([]K, n)
-	same := ch.set.PeekLen() == n
+	keys := make([]K, 0, n)
+	same := true
 	for j := range n {
-		keys[j] = ch.key(j)
-		same = same && ch.set.PeekHas(keys[j])
+		if ch.skipped(j) {
+			continue
+		}
+		k := ch.key(j)
+		keys = append(keys, k)
+		same = same && ch.set.PeekHas(k)
 	}
+	same = same && ch.set.PeekLen() == len(keys)
 	ch.set.Replace(keys...)
 	ch.dirty = ch.dirty || !same
 	ch.notify()
@@ -2066,6 +2146,9 @@ func (ch *choice[K]) find(text string, cur int, in bool) int {
 	}
 	for d := range n {
 		i := (from + d) % n
+		if ch.skipped(i) {
+			continue
+		}
 		if l := ch.label(i); len(l) >= len(text) && equalFold(l[:len(text)], text) {
 			return i
 		}
@@ -2144,13 +2227,37 @@ func (v *virtual[T, K]) page(i, d int) int {
 	if v.n == 0 {
 		return 0
 	}
+	first, h := v.first, v.pageHeight()
+	if pin := float64(v.h) - h; pin > 0 {
+		// The first below the pinned header, half a DIP in for rounding.
+		first = v.rowAt(v.top(v.anchor) + v.off + pin + 0.5)
+		for first < v.last-1 && v.header(first) {
+			first++
+		}
+	}
 	switch {
 	case d > 0 && i >= v.first && i < v.last-1:
 		return v.last - 1
-	case d < 0 && i > v.first && i < v.last:
-		return v.first
+	case d < 0 && i > first && i < v.last:
+		return first
 	}
-	return v.rowAt(max(0, v.top(i)+float64(d)*float64(v.h)))
+	if d > 0 {
+		// Past a row taller than that, too.
+		return max(v.rowAt(v.top(i)+h), min(i+1, v.n-1))
+	}
+	return v.rowAt(max(0, v.top(i)-h))
+}
+
+// pageHeight is how much of the view a page moves by: what the header
+// pinned at its top (Header) leaves of it, unless that is less than half.
+func (v *virtual[T, K]) pageHeight() float64 {
+	h := float64(v.h)
+	if v.stuck != nil && v.stuck.i < v.n {
+		if pin := v.height(v.stuck.i); pin < h/2 {
+			h -= pin
+		}
+	}
+	return h
 }
 
 // pageKeys scrolls a list a page, as Page Up and Page Down do on macOS,
@@ -2161,9 +2268,9 @@ func (v *virtual[T, K]) pageKeys(k KeyEvent) bool {
 	}
 	switch k.Key {
 	case KeyPageDown:
-		v.scrollBy(float64(v.h))
+		v.scrollBy(v.pageHeight())
 	case KeyPageUp:
-		v.scrollBy(-float64(v.h))
+		v.scrollBy(-v.pageHeight())
 	default:
 		return false
 	}
@@ -2174,6 +2281,15 @@ func (v *virtual[T, K]) pageKeys(k KeyEvent) bool {
 // chosenStyles are the styles of a row or cell: not chosen, chosen in a
 // collection without the focus, and chosen in one with it.
 type chosenStyles [3]uint32
+
+// eachStyleID passes keep the ids of the styles the view keeps for rows
+// it makes later, which no element may hold meanwhile.
+func (v *virtual[T, K]) eachStyleID(t *styleTable) {
+	t.keep(&v.rowStyle)
+	for i := range v.chosen {
+		t.keep(&v.chosen[i])
+	}
+}
 
 // bindChosen shows on node id whether the item of key k is chosen, in
 // the accent while the collection has the focus and in gray otherwise:

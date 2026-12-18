@@ -174,7 +174,7 @@ func (m *Module) published() []byte {
 // inModuleCache reports whether dir is in Go's module cache, whose
 // directories are named module@version.
 func inModuleCache(dir string) bool {
-	for _, e := range strings.Split(filepath.ToSlash(dir), "/") {
+	for e := range strings.SplitSeq(filepath.ToSlash(dir), "/") {
 		if i := strings.LastIndex(e, "@v"); i > 0 && i+2 < len(e) && e[i+2] >= '0' && e[i+2] <= '9' {
 			return true
 		}

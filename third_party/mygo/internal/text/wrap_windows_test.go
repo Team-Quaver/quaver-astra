@@ -207,3 +207,26 @@ func TestDWriteMeasureHeight(t *testing.T) {
 	}
 	t.Logf("%d heights measured", measured)
 }
+
+func TestDWriteWrapCompactText(t *testing.T) {
+	s := newSystem()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.engine().(*dwrite)
+	style := Style{Size: 14}
+	text := []rune("[" + strings.Repeat(`{"name":"office","value":123},`, 100) + "0]")
+	const width = 320
+	got := e.shape(text, style, nil, width, false, false)
+	if len(e.wholes) != 0 {
+		t.Fatal("kept a speculative single line for compact JSON")
+	}
+	want := e.shapeText(text, style, nil, width, false, false)
+	if len(got) < 2 || !sameLines(got, want) {
+		t.Fatal("compact JSON did not wrap as DirectWrite wrapped it")
+	}
+	e.resetScratch()
+	prose := []rune(strings.Repeat("The window layout wraps again. ", 32))
+	if e.wrapWhole(prose, style, width) == nil || len(e.wholes) != 1 {
+		t.Fatal("ordinary prose lost its reusable line")
+	}
+}

@@ -53,8 +53,8 @@ func (el Element) ScrollSnap(mode style.Snap) Element {
 	if id == 0 {
 		return el
 	}
-	if mode > style.SnapProximity {
-		panic("ui: ScrollSnap takes 0, SnapMandatory or SnapProximity")
+	if mode > style.SnapPaged {
+		panic("ui: ScrollSnap takes 0, SnapMandatory, SnapProximity or SnapPaged")
 	}
 	e := el.c.e
 	xe := e.x(id)
@@ -74,7 +74,8 @@ func (el Element) ScrollSnap(mode style.Snap) Element {
 		}
 		sn.ids = append(sn.ids, movingRef{id, e.n(id).gen})
 	}
-	xe.snap.mandatory = mode == style.SnapMandatory
+	xe.snap.mandatory = mode != style.SnapProximity
+	xe.snap.paged = mode == style.SnapPaged
 	e.mark(id, dirtyLayout|dirtyPaint)
 	return el
 }
@@ -92,6 +93,11 @@ type snapEngine interface {
 	// scrolled tells that the user scrolled container id freely: it
 	// glides to the nearest place once that settled.
 	scrolled(id nodeID)
+	// lifted tells that a finger lifted from container id at (vx, vy)
+	// DIPs a second, the way its offsets go, and reports whether it took
+	// it: one that snaps paged glides to its next place itself, with no
+	// fling.
+	lifted(id nodeID, vx, vy float32) bool
 	// halt stops container id where it is: the app scrolled it.
 	halt(id nodeID)
 	// reveal scrolls container id, which scrolling to (x, y) shows
@@ -116,7 +122,7 @@ type snapper struct {
 // snapState is where a container that snaps rests: the places on each
 // axis, from its last layout, and how it goes to one.
 type snapState struct {
-	mandatory, fresh bool
+	mandatory, fresh, paged bool
 	// x and y are the places, as offsets of the container (scrollOffset).
 	x, y []snapArea
 	view [2]float32
@@ -268,6 +274,50 @@ func (s *snapper) settled(id nodeID) {
 		return
 	}
 	s.glideTo(id, sn, tx, ty, [2]snapRef{rx, ry})
+}
+
+// lifted has a container that snaps paged go to the place the finger
+// threw it toward, as Android's PagerSnapHelper and Flutter's PageView
+// do: a finger lifted faster than a fling's least speed goes on to the
+// next place its way, and a slower one settles at the nearest.
+func (s *snapper) lifted(id nodeID, vx, vy float32) bool {
+	sn := s.of(id)
+	if sn == nil || !sn.paged {
+		return false
+	}
+	e := s.e
+	sn.places(e, id)
+	sn.stopSettling()
+	flick := float32(androidMinFling)
+	if e.touchCfg.MinFling > 0 {
+		flick = float32(e.touchCfg.MinFling)
+	}
+	x, y := e.scrollPlace(id)
+	tx, rx := pagedPlace(sn.x, x, vx, flick)
+	ty, ry := pagedPlace(sn.y, y, vy, flick)
+	if abs32(tx-x) < snapEps && abs32(ty-y) < snapEps {
+		sn.rest = [2]snapRef{rx, ry}
+		return true
+	}
+	s.glideTo(id, sn, tx, ty, [2]snapRef{rx, ry})
+	return true
+}
+
+// pagedPlace returns where on an axis with places areas a finger lifted
+// at offset at, going v DIPs a second, rests: the first place past at on
+// its way when it goes faster than flick, else the nearest.
+func pagedPlace(areas []snapArea, at, v, flick float32) (float32, snapRef) {
+	if len(areas) == 0 {
+		return at, snapRef{}
+	}
+	if abs32(v) > flick {
+		dir := float32(math.Copysign(1, float64(v)))
+		if p, ref, ok := nearestSnap(areas, at, at+2*snapEps*dir, true); ok {
+			return p, ref
+		}
+	}
+	p, ref, _ := nearestSnap(areas, at, at, false)
+	return p, ref
 }
 
 func (s *snapper) halt(id nodeID) {

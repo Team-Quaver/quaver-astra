@@ -48,6 +48,42 @@ ask, and is false in browsers.
 macOS 27 names Accessibility Device Control and Data Access, which
 `Title` follows.
 
+## On phones
+
+On iOS and Android the plugin keeps `Camera`, `Microphone`, `Photos`,
+`Contacts` and `Notifications`, and on Android also `Location`,
+`Bluetooth`, `Calendars` and `FullDiskAccess`, asked for with the
+system's prompt. The app declares each one it asks for, in its Info.plist
+on iOS and among `android.permissions` on Android, without which
+`Request` returns `ErrUsageDescription`.
+
+On Android `FullDiskAccess` is All files access, which lets the app read
+and write any file of the shared storage by its path, such as
+`os.ReadFile("/sdcard/Download/notes.txt")`. From Android 11 it is a
+switch in Settings, with no prompt: `Guide` opens the app's switch and
+returns when the user turns it on. Android 10 and earlier ask with the
+storage prompt, through `Request`. The app declares all three
+permissions; with `MANAGE_EXTERNAL_STORAGE`, `mygo build` also keeps
+Android 10's access by path (`requestLegacyExternalStorage`):
+
+```json
+"android": {
+  "permissions": ["MANAGE_EXTERNAL_STORAGE", "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE"]
+}
+```
+
+```go
+st, err := permissionflow.Request(ctx, permissionflow.FullDiskAccess) // the prompt, before Android 11
+if err == nil && st != permissionflow.Granted {
+	st, err = permissionflow.Guide(ctx, permissionflow.FullDiskAccess, permissionflow.GuideOptions{})
+}
+```
+
+Google Play lets only some kinds of apps, such as file managers and
+backup apps, declare `MANAGE_EXTERNAL_STORAGE`. To read files the user
+chooses, `Dialog.Open` needs no permission: it shows the system's picker
+and gives copies of the files.
+
 ## Checking and asking
 
 `Check` reports a `Status` without asking the user: `Granted`, `Denied`,

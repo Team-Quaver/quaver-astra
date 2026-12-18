@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"html"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -544,7 +545,7 @@ func (sb *spanBuilder) inlines(from, to int, s spanStyle) {
 			}
 			sb.add("["+alt+"]", n.Start, n.End, false, cs)
 		case parser.HTML:
-			if !sb.inlineHTML(n) {
+			if !sb.inlineHTML(n, s) {
 				sb.add(n.Text, n.Start, n.End, true, s)
 			}
 		case parser.Math:
@@ -687,8 +688,9 @@ func itoa(n int) string {
 
 // inlineHTML applies the inline HTML tags of formatting language models
 // write, <b>, <i>, <code>, <br> and the like, and reports whether n's tag
-// was one: others show as text.
-func (sb *spanBuilder) inlineHTML(n *parser.Inline) bool {
+// was one: others show as text. An <img> shows its description, as a
+// Markdown image within text does, in style s.
+func (sb *spanBuilder) inlineHTML(n *parser.Inline, s spanStyle) bool {
 	tag := n.Text
 	t := strings.ToLower(strings.Trim(tag, "<>/ \t\n"))
 	if i := strings.IndexAny(t, " \t\n"); i >= 0 {
@@ -698,6 +700,19 @@ func (sb *spanBuilder) inlineHTML(n *parser.Inline) bool {
 	switch t {
 	case "br":
 		sb.addSpan("\n", n.Start, n.End, false, sb.style, 1)
+		return true
+	case "img":
+		if !closing {
+			cs := s
+			cs.color = sb.th.Muted
+			alt := htmlAttr(tag, "alt")
+			if alt == "" {
+				alt = "image"
+			}
+			sb.add("["+alt+"]", n.Start, n.End, false, cs)
+		}
+		return true
+	case "picture", "source":
 		return true
 	case "b", "strong", "i", "em", "u", "ins", "s", "del", "strike", "code", "kbd", "samp", "mark", "sub", "sup", "small":
 	default:
@@ -714,6 +729,51 @@ func (sb *spanBuilder) inlineHTML(n *parser.Inline) bool {
 		sb.html = append(sb.html, t)
 	}
 	return true
+}
+
+// htmlAttr returns the value of attribute name of HTML tag, entities
+// resolved, or "" when it has none.
+func htmlAttr(tag, name string) string {
+	i := strings.IndexAny(tag, " \t\n")
+	for i >= 0 && i < len(tag) {
+		i += len(tag[i:]) - len(strings.TrimLeft(tag[i:], " \t\n/"))
+		a := i
+		for i < len(tag) && !strings.ContainsRune(" \t\n=/>", rune(tag[i])) {
+			i++
+		}
+		key := tag[a:i]
+		if key == "" {
+			return ""
+		}
+		for i < len(tag) && strings.ContainsRune(" \t\n", rune(tag[i])) {
+			i++
+		}
+		val := ""
+		if i < len(tag) && tag[i] == '=' {
+			i++
+			for i < len(tag) && strings.ContainsRune(" \t\n", rune(tag[i])) {
+				i++
+			}
+			if i < len(tag) && (tag[i] == '"' || tag[i] == '\'') {
+				q := tag[i]
+				e := strings.IndexByte(tag[i+1:], q)
+				if e < 0 {
+					return ""
+				}
+				val, i = tag[i+1:i+1+e], i+2+e
+			} else {
+				a := i
+				for i < len(tag) && !strings.ContainsRune(" \t\n>", rune(tag[i])) {
+					i++
+				}
+				val = tag[a:i]
+			}
+		}
+		if strings.EqualFold(key, name) {
+			return html.UnescapeString(val)
+		}
+	}
+	return ""
 }
 
 // htmlStyle returns s with the inline HTML tags open applied.

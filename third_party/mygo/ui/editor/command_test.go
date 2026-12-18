@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/internal/l10n"
@@ -72,5 +73,43 @@ func TestCodeEditorLocale(t *testing.T) {
 	tt.Frame()
 	if got, want := st.ed.texts.CodeEditor(), l10n.In("zh-Hans").CodeEditor(); got != want || got == l10n.In("").CodeEditor() {
 		t.Fatalf("the editor says %q, not %q", got, want)
+	}
+}
+
+// The frame after an Edit menu's command shows what it did, as the frame
+// after a key does, with no other event after it: on macOS the keys of
+// Select All, Undo, Redo, Cut and Paste come as the menu bar's commands.
+func TestCodeEditorEditMenuShows(t *testing.T) {
+	for _, name := range []string{"selectAll", "undo", "redo", "cut", "paste", "delete"} {
+		ct := newEditorTest(t, "", "one [two] three")
+		ct.tt.Type("x")
+		if name == "redo" {
+			ct.tt.Command("undo")
+		}
+		if name == "cut" || name == "delete" {
+			ct.st.SetSelections(Selection{Anchor: 0, Head: 3})
+		}
+		ct.tt.SetClipboard("pasted")
+		for range 4 {
+			ct.tt.Frame()
+		}
+		if ct.tt.FrameRequested() {
+			t.Fatalf("%s: the editor is not at rest before the command", name)
+		}
+		before := slices.Clone(ct.tt.Image().Pix)
+		// The menu bar's command and the frame after it, which shows the
+		// editor as it asked to be shown, not as a test's Frame has it
+		// catch up (tester.Frame).
+		if !ct.tt.Command(name) {
+			t.Fatalf("%s was not taken", name)
+		}
+		after := slices.Clone(ct.tt.Image().Pix)
+		if slices.Equal(before, after) {
+			t.Errorf("the frame after %s shows nothing new", name)
+		}
+		ct.tt.Frame()
+		if !slices.Equal(after, ct.tt.Image().Pix) {
+			t.Errorf("the frame after %s does not show what it did", name)
+		}
 	}
 }

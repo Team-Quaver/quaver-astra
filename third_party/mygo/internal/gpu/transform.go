@@ -96,6 +96,9 @@ func (b *Builder) prepare(in *Instance, m scene.Affine, c *clip) bool {
 			return true
 		}
 	}
+	if c.masks && b.prepareLinearClip(in, m, c) {
+		return true
+	}
 	b.preparedMask = b.clipTexture(c, b.clipShapes)
 	if b.preparedMask == 0 {
 		return false
@@ -250,25 +253,124 @@ func intersectAnalyticClip(c clip, hard scene.Rect) (clip, bool) {
 	return c, true
 }
 
+// isScissorClip reports whether sh is an axis-aligned integer rectangle clip
+// with no rounding or masking, which the hardware scissor already implements
+// exactly for every pixel inside the clip's scissor rectangle.
+func isScissorClip(sh *scene.ClipShape) bool {
+	return sh.Radii == [4]float32{} && !sh.Transform.Set && !sh.Masks() && integerClip(sh.Rect)
+}
+
+// shiftedShapes reports whether cur are cached, or cached moved by a whole
+// number of frame pixels, (dx, dy): a mask of cached then holds cur's
+// coverage, moved as much. Only shapes no transform maps and no gradient
+// or image masks move so: a transformed shape's coverage, rasterized where
+// it moved to, differs from its moved coverage in the last bits.
+func shiftedShapes(cached, cur []scene.ClipShape) (dx, dy int, ok bool) {
+	if len(cached) != len(cur) || len(cached) == 0 {
+		return 0, 0, false
+	}
+	if slices.EqualFunc(cached, cur, func(a, b scene.ClipShape) bool { return a.Same(&b) }) {
+		return 0, 0, true
+	}
+	fdx, fdy := cur[0].Rect.X-cached[0].Rect.X, cur[0].Rect.Y-cached[0].Rect.Y
+	if float64(fdx) != math.Trunc(float64(fdx)) || float64(fdy) != math.Trunc(float64(fdy)) ||
+		math.Abs(float64(fdx)) > 1<<20 || math.Abs(float64(fdy)) > 1<<20 {
+		return 0, 0, false
+	}
+	for i := range cur {
+		a, b := &cached[i], &cur[i]
+		if a.Transform.Set || b.Transform.Set || a.Masks() || b.Masks() ||
+			a.Radii != b.Radii || a.Continuous != b.Continuous ||
+			b.Rect != (scene.Rect{X: a.Rect.X + fdx, Y: a.Rect.Y + fdy, W: a.Rect.W, H: a.Rect.H}) {
+			return 0, 0, false
+		}
+	}
+	return int(fdx), int(fdy), true
+}
+
+// naturalMaskArea returns the integer pixel intersection of shapes' own bounds
+// when it fits within a frame's dimensions, so a scrolling card entering the
+// viewport rasterizes its full mask once and reuses it across every frame as
+// it scrolls into and out of view.
+func naturalMaskArea(shapes []scene.ClipShape, fallback image.Rectangle, frame Scissor) image.Rectangle {
+	var b scene.Rect
+	have := false
+	for i := range shapes {
+		sh := &shapes[i]
+		if sh.Transform.Perspective() {
+			return fallback
+		}
+		r := sh.Rect
+		if sh.Transform.Set {
+			r = sh.Transform.Bounds(r)
+		}
+		if !have {
+			b, have = r, true
+		} else {
+			b = b.Intersect(r)
+		}
+	}
+	if !have || b.Empty() {
+		return fallback
+	}
+	nat := image.Rect(
+		int(math.Floor(float64(b.X))),
+		int(math.Floor(float64(b.Y))),
+		int(math.Ceil(float64(b.X+b.W))),
+		int(math.Ceil(float64(b.Y+b.H))),
+	)
+	fw, fh := int(frame.Right-frame.Left), int(frame.Bottom-frame.Top)
+	if nat.Dx() > 0 && nat.Dy() > 0 && nat.Dx() <= fw && nat.Dy() <= fh && fallback.In(nat) {
+		return nat
+	}
+	return fallback
+}
+
 func (b *Builder) clipTexture(c *clip, shapes []scene.ClipShape) uintptr {
 	if c.maskTexture != 0 {
 		return c.maskTexture
 	}
 	area := image.Rect(int(c.scissor.Left), int(c.scissor.Top), int(c.scissor.Right), int(c.scissor.Bottom))
-	// The mask of the same clip, in this frame or an earlier one; else
-	// the one the clip in its place had last frame, which it most likely
-	// is, changed; else a new one.
+	// Pure integer rectangle clips are already enforced by the hardware
+	// scissor; omitting them lets masks survive scrolling across the viewport.
+	eff := b.maskShapes[:0]
+	for i := range shapes {
+		if !isScissorClip(&shapes[i]) {
+			eff = append(eff, shapes[i])
+		}
+	}
+	b.maskShapes = eff
+	if len(eff) == 0 {
+		// Not kept in maskShapes, which would then alias the clip stack's
+		// shapes the next call appends over.
+		eff = shapes
+	}
+
+	// The mask of the same clip (exact or shifted by an integer pixel offset),
+	// in this frame or an earlier one; else the one the clip in its place had
+	// last frame, which it most likely is, changed; else a new one.
 	found, reuse := -1, -1
+	shift := image.Point{}
 	for i := range b.maskSlots {
 		m := &b.maskSlots[i]
 		// A mask of more of the frame than the clip's scissor rectangle
-		// holds the same coverage there.
-		if area.In(m.area) && slices.EqualFunc(m.shapes, shapes, func(a, b scene.ClipShape) bool { return a.Same(&b) }) {
-			found = i
-			break
+		// holds the same coverage there, shifted by (dx, dy) when the clip
+		// stack translated without changing shape.
+		if dx, dy, ok := shiftedShapes(m.shapes, eff); ok {
+			pt := image.Pt(dx, dy)
+			if area.Sub(pt).In(m.area) {
+				found, shift = i, pt
+				break
+			}
 		}
-		if reuse < 0 && m.frame == b.frame-1 && m.slot == c.maskSlot {
-			reuse = i
+		if reuse < 0 {
+			if b.sharedMasks {
+				if m.frame+1 < b.frame {
+					reuse = i
+				}
+			} else if m.frame == b.frame-1 && m.slot == c.maskSlot {
+				reuse = i
+			}
 		}
 	}
 	if found < 0 {
@@ -278,13 +380,15 @@ func (b *Builder) clipTexture(c *clip, shapes []scene.ClipShape) uintptr {
 			b.maskSlots = append(b.maskSlots, clipMaskSlot{})
 		}
 		m := &b.maskSlots[found]
-		m.area = maskArea(area, m.image, b.stack[0].scissor)
-		m.image = raster.ClipMask(m.image, shapes, m.area)
-		m.keep(shapes)
+		target := naturalMaskArea(eff, area, b.stack[0].scissor)
+		m.area = maskArea(target, m.image, b.stack[0].scissor)
+		m.image = raster.ClipMask(m.image, eff, m.area)
+		m.keep(eff)
+		shift = image.Point{}
 	}
 	m := &b.maskSlots[found]
 	m.frame, m.slot = b.frame, c.maskSlot
-	c.maskArea = m.area
+	c.maskArea = m.area.Add(shift)
 	c.maskTexture = b.imageTexture(m.image)
 	return c.maskTexture
 }
@@ -298,13 +402,15 @@ func (b *Builder) clipTexture(c *clip, shapes []scene.ClipShape) uintptr {
 // out of a cover to fill the window allocated 190 MB in 40 frames
 // (egoist/mygo-music#55). A side that outgrows it doubles, up to the
 // frame's size, and a clip that shrinks to less than a quarter of it
-// takes its own size.
+// takes its own size, as one a pixel across does where had is wider: a
+// gradient's strip (linearClipTexture) covers nothing past that pixel,
+// and the shader samples the mask's whole width.
 func maskArea(area image.Rectangle, had *scene.Image, frame Scissor) image.Rectangle {
 	if had == nil || had.W <= 0 || had.H <= 0 {
 		return area
 	}
 	w, h := area.Dx(), area.Dy()
-	if 4*w*h < had.W*had.H {
+	if 4*w*h < had.W*had.H || w == 1 && had.W > 1 || h == 1 && had.H > 1 {
 		return area
 	}
 	grow := func(n, was, most int) int {

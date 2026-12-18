@@ -19,6 +19,7 @@
 - [PermissionFlow](plugins/permissionflow.md)：检查和请求必须由用户授予的系统权限，例如辅助功能、屏幕录制和麦克风，并引导用户前往系统设置，将应用拖入权限列表，做法参照 PermissionFlow。完全用 Go 实现。
 - [Render](plugins/render.md)：把原生 UI 做成视频，就像 Remotion 把页面做成视频：视图跟随每一帧的帧号，在 GPU 上绘制，用系统的编码器编码，并带有声音。完全用 Go 实现。
 - [音频录制采集](plugins/audiocapture.md)：零 cgo 麦克风与系统内录（Loopback）插件，提供实时 PCM 流、抗混叠重采样、无锁电平表与波形峰值、VAD 语音活动检测及流式 WAV 录制，支持 Go、原生 UI 与 WebView 页面（`@mygo-plugins/audiocapture`）。
+- 偏好设置（`plugins/preferences`）：应用在多次运行之间保留的少量值，做法同 UserDefaults 和 SharedPreferences，存在应用数据目录中的一个 JSON 文件里。`Set` 或 `Delete` 无法写入文件时返回错误，不做任何改动。完全用 Go 实现。
 
 ## 使用插件
 

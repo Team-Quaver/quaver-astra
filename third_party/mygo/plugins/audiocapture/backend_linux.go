@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package audiocapture
 
@@ -502,8 +502,8 @@ func (b linuxBackend) Open(req StreamRequest) (Stream, error) {
 	}
 
 	wantSystem := req.SystemAudio || req.DeviceID == "system" || req.DeviceID == linuxDefaultMonitorID
-	if strings.HasPrefix(req.DeviceID, "alsa:") {
-		return openALSACapture(strings.TrimPrefix(req.DeviceID, "alsa:"), req)
+	if after, ok := strings.CutPrefix(req.DeviceID, "alsa:"); ok {
+		return openALSACapture(after, req)
 	}
 	dev := req.DeviceID
 	if wantSystem {

@@ -113,27 +113,108 @@ func (z *Rasterizer) LineTo(bx, by float32) {
 		dir = -1
 		ax, ay, bx, by = bx, by, ax, ay
 	}
-	if by-ay <= 0 || by <= 0 || ay >= float32(z.h) {
+	if !(by-ay > 0) || by <= 0 || ay >= float32(z.h) {
 		return
 	}
 	dxdy := (bx - ax) / (by - ay)
 	x := ax
-	y0 := int(math.Floor(float64(ay)))
-	y1 := int(math.Ceil(float64(by)))
-	if y0 < 0 {
+	var y0 int
+	if ay < 0 {
 		// Skip the rows above the mask.
 		x += dxdy * (0 - ay)
 		ay = 0
 		y0 = 0
+	} else {
+		y0 = int(ay)
 	}
-	y1 = min(y1, z.h)
+	var y1 int
+	if by >= float32(z.h) {
+		y1 = z.h
+	} else {
+		y1 = int(by)
+		if float32(y1) < by {
+			y1++
+		}
+	}
 	w := z.w
-	for y := y0; y < y1; y++ {
+	wLimit := float32(w - 2)
+	acc := z.acc
+	span := z.span
+	y := y0
+	if x >= 1 && bx >= 1 && x < wLimit && bx < wLimit {
+		for ; y < y1; y++ {
+			var dy float32
+			if y > y0 && y < y1-1 {
+				dy = 1
+			} else {
+				fy := float32(y)
+				dy = min(fy+1, by) - max(fy, ay)
+			}
+			xNext := x + dy*dxdy
+			d := dy * dir
+			x0, x1 := x, xNext
+			if dxdy < 0 {
+				x0, x1 = xNext, x
+			}
+			x0i := int(x0)
+			x0f := float32(x0i)
+			x1i := int(x1)
+			if float32(x1i) < x1 {
+				x1i++
+			}
+			hi := max(x1i, x0i+1)
+			if x0 < 0 || hi >= w {
+				// An edge from far away strays past bx, by the rounding
+				// of its x, and out of the row: the loop below takes the
+				// rest of it.
+				break
+			}
+			row := acc[y*w : y*w+w]
+			sp := &span[y]
+			if int32(x0i) < sp[0] {
+				sp[0] = int32(x0i)
+			}
+			if int32(hi) > sp[1] {
+				sp[1] = int32(hi)
+			}
+			_ = row[hi]
+			if x1i <= x0i+1 {
+				xmf := 0.5*(x+xNext) - x0f
+				dm := d * xmf
+				row[x0i] += d - dm
+				row[x0i+1] += dm
+			} else {
+				x1c := float32(x1i)
+				s := 1 / (x1 - x0)
+				x0fr := x0 - x0f
+				omx := 1 - x0fr
+				a0 := 0.5 * s * omx * omx
+				x1fr := x1 - x1c + 1
+				am := 0.5 * s * x1fr * x1fr
+				row[x0i] += d * a0
+				if x1i == x0i+2 {
+					row[x0i+1] += d * (1 - a0 - am)
+				} else {
+					a1 := s * (1.5 - x0fr)
+					row[x0i+1] += d * (a1 - a0)
+					ds := d * s
+					for xi := x0i + 2; xi < x1i-1; xi++ {
+						row[xi] += ds
+					}
+					a2 := a1 + s*float32(x1i-x0i-3)
+					row[x1i-1] += d * (1 - a2 - am)
+				}
+				row[x1i] += d * am
+			}
+			x = xNext
+		}
+	}
+	for ; y < y1; y++ {
 		fy := float32(y)
 		dy := min(fy+1, by) - max(fy, ay)
 		xNext := x + dy*dxdy
 		d := dy * dir
-		row := z.acc[y*w : (y+1)*w]
+		row := acc[y*w : y*w+w]
 		x0, x1 := x, xNext
 		if x0 > x1 {
 			x0, x1 = x1, x0
@@ -160,8 +241,16 @@ func (z *Rasterizer) LineTo(bx, by float32) {
 			} else {
 				a1 := s * (1.5 - x0fr)
 				add(row, x0i+1, d*(a1-a0))
-				for xi := x0i + 2; xi < x1i-1; xi++ {
-					add(row, xi, d*s)
+				ds := d * s
+				// The cells between, as add counts them, without a step
+				// for each of the millions there may be past the sides.
+				from, to := x0i+2, x1i-1
+				if from < 0 {
+					row[0] += ds * float32(min(to, 0)-from)
+					from = 0
+				}
+				for xi := from; xi < min(to, w); xi++ {
+					row[xi] += ds
 				}
 				a2 := a1 + s*float32(x1i-x0i-3)
 				add(row, x1i-1, d*(1-a2-am))
@@ -191,11 +280,18 @@ func (z *Rasterizer) Mask(dst []byte, stride int) {
 		out := dst[y*stride : y*stride+z.w]
 		row, from := z.row(y, out)
 		var acc float32
-		for x, v := range row {
-			acc += v
-			out[from+x] = nonZero(acc)
+		var cur uint8
+		if len(row) > 0 {
+			outSpan := out[from : from+len(row)]
+			for x, v := range row {
+				if v != 0 {
+					acc += v
+					cur = nonZero(acc)
+				}
+				outSpan[x] = cur
+			}
 		}
-		z.fillPast(y, out, nonZero(acc))
+		z.fillPast(y, out, cur)
 	}
 }
 
@@ -246,11 +342,18 @@ func (z *Rasterizer) MaskEvenOdd(dst []byte, stride int) {
 		out := dst[y*stride : y*stride+z.w]
 		row, from := z.row(y, out)
 		var acc float32
-		for x, v := range row {
-			acc += v
-			out[from+x] = evenOdd(acc)
+		var cur uint8
+		if len(row) > 0 {
+			outSpan := out[from : from+len(row)]
+			for x, v := range row {
+				if v != 0 {
+					acc += v
+					cur = evenOdd(acc)
+				}
+				outSpan[x] = cur
+			}
 		}
-		z.fillPast(y, out, evenOdd(acc))
+		z.fillPast(y, out, cur)
 	}
 }
 

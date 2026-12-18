@@ -68,12 +68,18 @@ func TypeOf(e *Expr, env TypeEnv) Type {
 	return Type{}
 }
 
-// operandType returns the type of the first of es that is not a
-// constant, or of the first when all are: the type that the operands of
-// an operation or a built-in function share.
+// untyped reports whether e takes the type of its context: a constant not
+// yet marked as a uint, or an untyped shift.
+func untyped(e *Expr) bool {
+	return e.Type == NumberExpr && !e.Unsigned || e.Untyped
+}
+
+// operandType returns the type of the first of es that is not an untyped
+// constant or shift, or of the first when all are: the type that the
+// operands of an operation or a built-in function share.
 func operandType(es []Expr, env TypeEnv) Type {
 	for i := range es {
-		if es[i].Type != NumberExpr {
+		if !untyped(&es[i]) {
 			return TypeOf(&es[i], env)
 		}
 	}
@@ -113,7 +119,7 @@ func binaryType(e *Expr, env TypeEnv) Type {
 		return r
 	case rscalar && !lscalar:
 		return l
-	case e.Exprs[0].Type == NumberExpr && e.Exprs[1].Type != NumberExpr:
+	case untyped(&e.Exprs[0]) && !untyped(&e.Exprs[1]):
 		return r
 	}
 	return l

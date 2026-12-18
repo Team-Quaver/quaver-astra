@@ -45,11 +45,15 @@ type Bitmap struct {
 	chroma   []byte
 	// remake makes the pixels again after ReleasePixels: it decodes again
 	// the data DecodeBitmap decoded, or converts again the image a bitmap
-	// NewBitmap made was made of, once ReleasePixels took it (source). It
+	// NewBitmap made was made of, once ReleasePixels took it (source), or
+	// calls the restore of ReleasePixelsWith. It
 	// is nil for canvases' bitmaps and ones Update changed, which keep
 	// their pixels. A function, so that apps that decode no bitmap do not
 	// link decoding.
 	remake func() (*scene.Image, error)
+	// kept says Update or a frame of video gave the bitmap a picture of
+	// its own, whose pixels it keeps: ReleasePixelsWith leaves them.
+	kept bool
 	// source returns the image NewBitmap converted while the app keeps
 	// it, and nil once it no longer does: a weak reference, which keeps
 	// nothing, for ReleasePixels to convert it again from. nil for an
@@ -458,10 +462,8 @@ func (st *imageState) resize(src ImageSource) {
 // view has Bitmap.Update paint the image again, while it shows src.
 func (st *imageState) view(src ImageSource) {
 	if b, ok := src.(*Bitmap); ok && b != nil {
-		for _, v := range b.views {
-			if v == st.el {
-				return
-			}
+		if slices.Contains(b.views, st.el) {
+			return
 		}
 		b.views = append(b.views, st.el)
 	}
@@ -881,7 +883,7 @@ func (p *Painter) Icon(s *SVG, r Rect, c style.Color) {
 	}
 	start := int32(len(p.s.Glyphs))
 	c = c.Alpha(p.opacity)
-	p.s.Glyphs = append(p.s.Glyphs, scene.Glyph{X: d.X, Y: d.Y, W: float32(gi.W), H: float32(gi.H), U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H, Color: sceneColor(c)})
+	p.s.Glyphs = append(p.s.Glyphs, scene.Glyph{X: d.X, Y: d.Y, W: float32(gi.W), H: float32(gi.H), U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H, Color: sceneColor(c), Shape: true})
 	p.s.Ops = append(p.s.Ops, scene.Op{Kind: scene.OpGlyphs, Start: start, End: start + 1, Transform: p.xf})
 }
 

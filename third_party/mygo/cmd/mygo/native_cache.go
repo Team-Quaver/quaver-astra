@@ -351,8 +351,13 @@ func swiftPathDeps(src string, args []string) ([]string, error) {
 // cargoPathDeps returns what the crate in src builds from outside it: the
 // crates it uses by path, and its workspace's manifest and lock file when
 // the workspace is not the crate's own.
-func cargoPathDeps(src string) ([]string, error) {
-	out, err := exec.Command("cargo", "metadata", "--format-version", "1", "--offline", "--manifest-path", filepath.Join(src, "Cargo.toml")).Output()
+func cargoPathDeps(src, triple string) ([]string, error) {
+	args := []string{"metadata", "--format-version", "1", "--offline"}
+	if triple != "" {
+		args = append(args, "--filter-platform", triple)
+	}
+	args = append(args, "--manifest-path", filepath.Join(src, "Cargo.toml"))
+	out, err := exec.Command("cargo", args...).Output()
 	if err != nil {
 		return nil, fmt.Errorf("cargo metadata: %v", err)
 	}

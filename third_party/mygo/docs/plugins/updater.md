@@ -184,5 +184,9 @@ they are written in.
 ## Your own update UI
 
 The window is one way to offer updates. For an interface of your own, such
-as a banner in the app's page, use `mygo.Updater` instead of the plugin:
-see [your own update UI](../updates.md#your-own-update-ui).
+as a banner in the app's page or a mobile settings view, use `mygo.Updater`
+instead of the plugin: see
+[your own update UI](../updates.md#your-own-update-ui).
+`updater.LocalizedStrings(locale)` returns the plugin's built-in `Strings`
+matching `locale` (falling back to English), without registering the plugin,
+so custom views can reuse the same translations.

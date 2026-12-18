@@ -255,6 +255,7 @@ linux() {
 	case "$(uname -m)" in
 	x86_64 | amd64) target=linux-amd64 ;;
 	aarch64 | arm64) target=linux-arm64 ;;
+	loongarch64 | loong64) target=linux-loong64 ;;
 	*) fail "$app_name is not made for $(uname -m)" ;;
 	esac
 

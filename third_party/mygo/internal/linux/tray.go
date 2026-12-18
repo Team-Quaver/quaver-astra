@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -660,6 +660,17 @@ func (t *tray) SetTitle(title string) {
 // SetTitleMonospaced does nothing: a panel draws the label in the font
 // it chooses.
 func (t *tray) SetTitleMonospaced(bool) {}
+
+// SetImageSize falls back to SetImage: panels size tray icons themselves.
+func (t *tray) SetImageSize(png []byte, template bool, _, _ int) error {
+	return t.SetImage(png, template)
+}
+
+// SetAccessibilityLabel does nothing: StatusNotifierItem has no separate label.
+func (t *tray) SetAccessibilityLabel(string) {}
+
+// SetFileDropEnabled does nothing: tray file drops are macOS-only.
+func (t *tray) SetFileDropEnabled(bool) {}
 
 // SetToolTip sets the hover text, the ToolTip property and the Title,
 // which panels without tooltips show. Both are announced: a host that

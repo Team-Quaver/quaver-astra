@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package vulkan
 
@@ -335,7 +335,7 @@ func TestDMABUFsHeldStayOpen(t *testing.T) {
 // refuses shows its frames in memory from then on.
 func TestDMABUFRefused(t *testing.T) {
 	compileTestEffects(t)
-	surf := &damageSurface{presenter: presenter{t: t, formats: deviceFormats(t), keep: 2, fds: map[int]bool{}}}
+	surf := &damageSurface{t: t, formats: deviceFormats(t), keep: 2, fds: map[int]bool{}}
 	r, err := New(surf)
 	if err != nil {
 		t.Skip(err)
@@ -386,7 +386,7 @@ func (s *damageSurface) PresentDamage(pix []byte, stride, w, h int, damage []ima
 // and requires the frames drawn whole.
 func TestMemoryFallback(t *testing.T) {
 	compileTestEffects(t)
-	surf := &damageSurface{presenter: presenter{t: t, formats: []platform.DMABUFFormat{{Fourcc: 0x20203852, Modifier: 0}}}}
+	surf := &damageSurface{t: t, formats: []platform.DMABUFFormat{{Fourcc: 0x20203852, Modifier: 0}}}
 	r, err := New(surf)
 	if errors.Is(err, ErrNoGPU) {
 		t.Skip(err)

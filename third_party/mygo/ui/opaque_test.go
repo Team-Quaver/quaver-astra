@@ -158,3 +158,40 @@ func TestTransitionPinKeepsTextOpaque(t *testing.T) {
 		t.Error("text at rest paints without its opaque background")
 	}
 }
+
+// TestCachedTextOnItsOwnBackground checks where text in a Cache lands on
+// an opaque background, which subpixel glyphs need (Painter.opaque): not
+// over the opaque background under the element in the window, which its
+// bitmap does not hold, but over the element's own (#3693).
+func TestCachedTextOnItsOwnBackground(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		cache, ownBg bool
+		want         bool
+	}{
+		{"uncached", false, false, true},
+		{"cached over the parent's background", true, false, false},
+		{"cached on its own background", true, true, true},
+	} {
+		var opaque, painted bool
+		tt := NewTester(func() {
+			Box().Style(style.Width(200), style.Height(40), style.Background(style.RGB(255, 255, 255))).Children(func() {
+				st := style.Of(style.Width(200), style.Height(40))
+				if c.ownBg {
+					st = style.Of(st, style.Background(style.RGB(255, 255, 255)))
+				}
+				b := Box().Style(st).Children(func() {
+					Box().Style(style.Width(100), style.Height(20)).Draw(func(p *Painter, r Rect) { opaque, painted = p.opaque, true })
+				})
+				if c.cache {
+					b.Cache()
+				}
+			})
+		}, 200, 40)
+		tt.Frame()
+		tt.Close()
+		if !painted || opaque != c.want {
+			t.Errorf("%s: opaque %v (painted %v), want %v", c.name, opaque, painted, c.want)
+		}
+	}
+}

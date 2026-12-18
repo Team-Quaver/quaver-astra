@@ -563,3 +563,40 @@ func (c *Context) FocusTakesText() bool {
 	e.handle(func() { active = ed.inputState().Active })
 	return active
 }
+
+// FocusSelectsText reports whether the element with the keyboard focus is
+// text the user can select but not edit: a Selectable text or container,
+// or a text input or an editor that is read only. A press on it leaves the
+// focus there, and Copy and Select All are its own: an app that moves the
+// focus after a click, as to the control nearest to it, leaves it where
+// this is true. Unlike FocusTakesText, it does not ask whether the window
+// has the keyboard.
+func (c *Context) FocusSelectsText() bool {
+	e := c.e
+	if e.focused == 0 || e.disabledIn(e.focused, 0) {
+		return false
+	}
+	if e.scopeOfText(e.focused) != nil {
+		return true // a text of a Selectable container
+	}
+	switch cm := e.commanderOf(e.focused).(type) {
+	case *selScope:
+		return cm.made && !cm.off
+	case *textNode:
+		return cm.selectable
+	case *textEdit:
+		return cm.readOnly
+	case TextInputOptions:
+		return cm.ReadOnly()
+	}
+	return false
+}
+
+// FocusInOverlay reports whether the element with the keyboard focus is in
+// an open overlay: a menu, a popover or a dialog, which gives the focus
+// back as it closes. An app that moves the focus after a click, as to the
+// control nearest to it, leaves it where this is true: the click may have
+// opened what has it.
+func (c *Context) FocusInOverlay() bool {
+	return c.e.focused != 0 && c.e.layerIndex(c.e.focused) >= 0
+}

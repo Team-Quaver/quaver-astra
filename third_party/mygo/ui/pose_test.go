@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"math"
 	"testing"
 	"time"
@@ -58,6 +59,48 @@ func TestPoseMovesInFramesThatOnlyPaint(t *testing.T) {
 	}
 	if b := card.Bounds(); b.X != 100 {
 		t.Errorf("in place, the card shows at %+v", b)
+	}
+}
+
+// A pose coming to rest in frames that only paint tells Transitioning
+// so in the frame it settles, without a layout to see it.
+func TestPoseSettlesInFramesThatOnlyPaint(t *testing.T) {
+	moved := NewSignal(false)
+	var card Element
+	tt := NewTester(func() {
+		card = Box().Style(style.Dynamic(func() style.Attr {
+			st := style.Of(style.Width(40), style.Height(40), Animate(poseLinear))
+			if moved.Get() {
+				st = style.Of(st, style.X(100))
+			}
+			return st
+		}))
+	}, 200, 100)
+	moving := card.Transitioning()
+	var seen []bool
+	Watch(moving.Get, func(on, _ bool) { seen = append(seen, on) })
+	moved.Set(true)
+	tt.Frame()
+	before := tt.Stats()
+	tt.Advance(16 * time.Millisecond)
+	if !moving.Get() {
+		t.Fatal("on its way, the card is not transitioning")
+	}
+	for range 10 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	// Only the Watch runs, for Transitioning: nothing lays out again.
+	if d := diff(tt.Stats(), before); d.Measured != 0 || d.Arranged != 0 {
+		t.Fatalf("moving, the frames measured %d and arranged %d nodes", d.Measured, d.Arranged)
+	}
+	if b := card.Bounds(); b.X != 100 {
+		t.Fatalf("at rest, the card shows at %v", b.X)
+	}
+	if moving.Get() {
+		t.Error("the card at rest is transitioning")
+	}
+	if len(seen) != 3 || !seen[1] || seen[2] {
+		t.Errorf("Transitioning went %v, not false, true, false", seen)
 	}
 }
 
@@ -242,5 +285,40 @@ func TestOnPointerMoveUnposesTransforms(t *testing.T) {
 	}
 	if math.Abs(float64(moved.X-pressed.X)) > 0.01 || math.Abs(float64(moved.Y-pressed.Y)) > 0.01 {
 		t.Fatalf("OnPointerMove reported %+v, OnPointer reported %+v", moved, pressed)
+	}
+}
+
+// TestPosedMoves moves a posed element up as what it holds moves down as
+// far: the text inside it is where it was but for the pose, which turns
+// around a middle that moved.
+func TestPosedMoves(t *testing.T) {
+	for _, pose := range []struct {
+		name string
+		st   style.Attr
+	}{
+		{"rotated", style.Rotate(10)},
+		{"scaled", style.Scale(0.5)},
+	} {
+		t.Run(pose.name, func(t *testing.T) {
+			show := func(inside *Signal[bool]) *Tester {
+				return NewTester(func() {
+					Column().Style(style.Padding(40)).Children(func() {
+						Box().Style(style.Height(20)).Hidden(inside)
+						Column().Style(style.Size(200, style.Px(80)), pose.st).Children(func() {
+							Box().Style(style.Height(20)).Hidden(func() bool { return !inside.Get() })
+							Row().Children(func() { Text("Some text") })
+						})
+					})
+				}, 320, 200)
+			}
+			inside := NewSignal(false)
+			tt, want := show(inside), show(NewSignal(true))
+			tt.Image()
+			inside.Set(true)
+			tt.Frame()
+			if !bytes.Equal(tt.Image().Pix, want.Image().Pix) {
+				t.Error("the text paints where the element's pose had it before it moved")
+			}
+		})
 	}
 }

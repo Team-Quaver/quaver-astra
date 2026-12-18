@@ -180,7 +180,7 @@ func fseEvents(stream, info, numEvents, paths, flags, ids uintptr) uintptr {
 	// The addresses come from FSEvents, not from Go: keep them out of
 	// uintptr conversions the compiler and the GC don't understand.
 	eventPaths, eventFlags := ptrOf(paths), ptrOf(flags)
-	for i := uintptr(0); i < numEvents; i++ {
+	for i := range numEvents {
 		p := *(*uintptr)(unsafe.Add(eventPaths, i*unsafe.Sizeof(uintptr(0))))
 		if p == 0 {
 			continue

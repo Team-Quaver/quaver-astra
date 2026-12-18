@@ -143,7 +143,7 @@ func machine() Machine {
 
 // display returns the resolution of the display, as System Profiler says it.
 func display() string {
-	for _, line := range strings.Split(output("", "system_profiler", "SPDisplaysDataType"), "\n") {
+	for line := range strings.SplitSeq(output("", "system_profiler", "SPDisplaysDataType"), "\n") {
 		if s := strings.TrimSpace(line); strings.HasPrefix(s, "Resolution:") {
 			return strings.TrimSpace(strings.TrimPrefix(s, "Resolution:"))
 		}

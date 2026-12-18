@@ -603,3 +603,36 @@ func TestUIARelationsOrientationSearch(t *testing.T) {
 		}
 	}
 }
+
+func TestChildChangesLarge(t *testing.T) {
+	old := make([]*uiaElement, 100)
+	for i := range old {
+		old[i] = new(uiaElement)
+	}
+	now := slices.Clone(old)
+	now[2] = new(uiaElement)
+	added, removed := childChanges(old, now, nil, nil)
+	if !slices.Equal(added, now[2:3]) || !slices.Equal(removed, old[2:3]) {
+		t.Fatal("single replacement")
+	}
+	slices.Reverse(now)
+	now[1] = new(uiaElement)
+	added, removed = childChanges(old, now, added, removed)
+	if !slices.Equal(added, []*uiaElement{now[1], now[97]}) || !slices.Equal(removed, []*uiaElement{old[2], old[98]}) {
+		t.Fatal("changes out of order")
+	}
+}
+
+func BenchmarkChildReplacement(b *testing.B) {
+	old := make([]*uiaElement, 10000)
+	for i := range old {
+		old[i] = new(uiaElement)
+	}
+	now := slices.Clone(old)
+	now[2] = new(uiaElement)
+	var added, removed []*uiaElement
+	b.ReportAllocs()
+	for b.Loop() {
+		added, removed = childChanges(old, now, added, removed)
+	}
+}

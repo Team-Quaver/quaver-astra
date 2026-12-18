@@ -354,7 +354,7 @@ func (in *inspector) describe(id nodeID) inspDetails {
 	}
 	d.flow = in.flowKids(id) >= 2
 	d.layout = in.layoutOn[id]
-	if k := e.nodeKey(id); k != nil {
+	if k := e.namedKey(id); k != nil {
 		d.props = append(d.props, "key: "+fmt.Sprint(k))
 	}
 	if x := e.ext[id]; x != nil {

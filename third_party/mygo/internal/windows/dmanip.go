@@ -105,9 +105,15 @@ const (
 // dmTracker turns the transforms of a viewport's content into scrolling
 // and zoom, as Chromium's DirectManipulationEventHandler does: a gesture
 // whose scale stays 1 scrolls, and goes on as momentum once the fingers
-// leave; one that scales is a pinch to its end.
+// leave; one that scales is a pinch to its end. A scroll of the fingers
+// has its phases as Chromium gives them: it begins with the first move
+// and ends as the fingers leave, into the inertia or not, or as it turns
+// into a pinch.
 type dmTracker struct {
 	gesture dmGesture
+	// held tells that a scroll of the fingers began (ScrollBegan) and
+	// has not ended.
+	held bool
 	// scale, x and y are the content's last transform, in pixels; a
 	// gesture's end puts the content back where it was.
 	scale, x, y float32
@@ -116,10 +122,11 @@ type dmTracker struct {
 func newDMTracker() dmTracker { return dmTracker{scale: 1} }
 
 // status takes a change of the viewport's status, and reports whether the
-// content moved and goes back to where it was.
-func (t *dmTracker) status(current, previous int32) (reset bool) {
+// content moved and goes back to where it was, and whether a scroll of
+// the fingers ended (ScrollEnded) as they left.
+func (t *dmTracker) status(current, previous int32) (reset, ended bool) {
 	if current == previous {
-		return false
+		return false, false
 	}
 	switch current {
 	case dmInertia:
@@ -137,15 +144,20 @@ func (t *dmTracker) status(current, previous int32) (reset bool) {
 		t.scale, t.x, t.y = 1, 0, 0
 		t.gesture = dmIdle
 	}
-	return reset
+	if current != dmRunning && t.held {
+		t.held, ended = false, true
+	}
+	return reset, ended
 }
 
 // content takes the content's transform (its scale and its offset in
 // pixels), and returns the gesture it makes, with how far the content
-// moved since the last and by what it scaled.
-func (t *dmTracker) content(scale, x, y float32) (g dmGesture, dx, dy, ratio float32) {
+// moved since the last and by what it scaled. phase is a scroll's
+// (ScrollBegan or ScrollMoved; none for its inertia), or ScrollEnded for
+// a pinch that a scroll turned into: the scroll ends before it.
+func (t *dmTracker) content(scale, x, y float32) (g dmGesture, phase platform.ScrollPhase, dx, dy, ratio float32) {
 	if scale == 0 || dmSame(scale, t.scale) && x == t.x && y == t.y {
-		return dmIdle, 0, 0, 1
+		return dmIdle, platform.ScrollNoPhase, 0, 0, 1
 	}
 	// DirectManipulation may take a slow pinch for a scroll at first: a
 	// scroll may turn into a pinch, never the other way.
@@ -156,9 +168,17 @@ func (t *dmTracker) content(scale, x, y float32) (g dmGesture, dx, dy, ratio flo
 	} else {
 		t.gesture = dmPinch
 	}
+	switch {
+	case t.gesture == dmScroll && t.held:
+		phase = platform.ScrollMoved
+	case t.gesture == dmScroll:
+		t.held, phase = true, platform.ScrollBegan
+	case t.gesture == dmPinch && t.held:
+		t.held, phase = false, platform.ScrollEnded
+	}
 	g, dx, dy, ratio = t.gesture, x-t.x, y-t.y, scale/t.scale
 	t.scale, t.x, t.y = scale, x, y
-	return g, dx, dy, ratio
+	return g, phase, dx, dy, ratio
 }
 
 // dmSame tells whether two scales differ by no more than rounding.
@@ -389,10 +409,21 @@ func (d *dmViewport) hitTest(wp uintptr) {
 
 func (d *dmViewport) statusChanged(current, previous int32) {
 	d.moving = current == dmRunning || current == dmInertia
-	if d.tracker.status(current, previous) {
+	reset, ended := d.tracker.status(current, previous)
+	if ended {
+		d.scrollEnded()
+	}
+	if reset {
 		d.zoomToRect(0, 0, false)
 	}
 	d.tick()
+}
+
+// scrollEnded tells the content that the fingers of a scroll left the
+// touchpad, before the inertia if one follows.
+func (d *dmViewport) scrollEnded() {
+	s := d.s
+	s.send(platform.SurfaceEvent{Kind: platform.PointerScroll, X: s.toDIP(d.at.X), Y: s.toDIP(d.at.Y), Precise: true, Phase: platform.ScrollEnded, Mods: mods()})
 }
 
 // zoomToRect moves the content so that the viewport shows it from (x, y),
@@ -414,7 +445,7 @@ func (d *dmViewport) contentUpdated(content uintptr) {
 	if failed(comCall(content, dmContentGetContentTransform, uintptr(unsafe.Pointer(&m[0])), 6)) {
 		return
 	}
-	g, dx, dy, ratio := d.tracker.content(m[0], m[4], m[5])
+	g, phase, dx, dy, ratio := d.tracker.content(m[0], m[4], m[5])
 	if g == dmIdle {
 		return
 	}
@@ -426,8 +457,11 @@ func (d *dmViewport) contentUpdated(content uintptr) {
 		// The content follows the fingers: moving it down scrolls up.
 		scale := 96 / float64(s.dpi())
 		s.send(platform.SurfaceEvent{Kind: platform.PointerScroll, X: x, Y: y, DX: -float64(dx) * scale, DY: -float64(dy) * scale,
-			Precise: true, Momentum: g == dmFling, Mods: mods()})
+			Precise: true, Momentum: g == dmFling, Phase: phase, Mods: mods()})
 	case dmPinch:
+		if phase == platform.ScrollEnded {
+			d.scrollEnded()
+		}
 		s.send(platform.SurfaceEvent{Kind: platform.PointerZoom, X: x, Y: y, Scale: float64(ratio), Mods: mods()})
 	}
 }

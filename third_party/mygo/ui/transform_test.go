@@ -209,6 +209,7 @@ type gridClient struct {
 }
 
 func (c *gridClient) TextForRange(r TextInputRange) (string, TextInputRange) {
+	r.Start, r.End = min(r.Start, len(c.text)), min(r.End, len(c.text))
 	return c.text[r.Start:r.End], r
 }
 func (c *gridClient) Selection() TextInputSelection                         { return c.sel }

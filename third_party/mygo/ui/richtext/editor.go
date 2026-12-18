@@ -187,9 +187,11 @@ type editor struct {
 	rowsGen *ui.Signal[int]
 
 	// The caret's blink: blinkOn says it shows, blinkCancel stops the
-	// timer of the next turn; active says the window is drawn active.
+	// timer of the next turn, blinkSince is when it started blinking, for
+	// blinkFor; active says the window is drawn active.
 	blinkOn     bool
 	blinkCancel func()
+	blinkSince  time.Time
 	active      ui.Reader[bool]
 
 	// While a drag selecting holds the pointer past the editor's top or

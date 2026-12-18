@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"sync"
 )
 
@@ -80,6 +81,37 @@ func iconImages(src []byte) ([][]byte, error) {
 	return images, nil
 }
 
+// icoResources splits an ICO into RT_GROUP_ICON and RT_ICON resources.
+// The group has the file's directory with each image offset replaced by
+// a 16-bit resource ID. Keep the images (PNG or DIB) and their metadata.
+func icoResources(src []byte) ([]byte, map[uint16][]byte, error) {
+	le := binary.LittleEndian
+	if len(src) < 6 || le.Uint16(src) != 0 || le.Uint16(src[2:]) != 1 {
+		return nil, nil, fmt.Errorf("invalid ICO header")
+	}
+	count := int(le.Uint16(src[4:]))
+	end := 6 + 16*count
+	if count == 0 || end > len(src) {
+		return nil, nil, fmt.Errorf("invalid ICO directory")
+	}
+	group := make([]byte, 6, 6+14*count)
+	copy(group, src[:6])
+	images := make(map[uint16][]byte, count)
+	for i := range count {
+		entry := src[6+16*i:]
+		size := int64(le.Uint32(entry[8:]))
+		off := int64(le.Uint32(entry[12:]))
+		if size == 0 || off < int64(end) || off+size > int64(len(src)) {
+			return nil, nil, fmt.Errorf("invalid ICO image %d offset or size", i+1)
+		}
+		id := uint16(i + 1)
+		images[id] = src[off : off+size]
+		group = append(group, entry[:12]...)
+		group = le.AppendUint16(group, id)
+	}
+	return group, images, nil
+}
+
 // pngToICO renders a Windows .ico with PNG payloads.
 func pngToICO(src []byte) ([]byte, error) {
 	images, err := iconImages(src)
@@ -136,7 +168,7 @@ func resize(img image.Image, size int) *image.NRGBA {
 				}
 			} else {
 				fx, fy := (float64(x)+0.5)*sx-0.5, (float64(y)+0.5)*sy-0.5
-				x0, y0 := int(fx), int(fy)
+				x0, y0 := int(math.Floor(fx)), int(math.Floor(fy))
 				dx, dy := fx-float64(x0), fy-float64(y0)
 				for _, s := range [4]struct {
 					x, y int

@@ -96,34 +96,49 @@ A proxy goes in `~/.gradle/gradle.properties`, which the wrapper reads too
 
 ## App extensions
 
-An app extension, as a VPN client's Network Extension (its packet tunnel
-provider), is a bundle of its own in the app's `PlugIns/`, with its own
-provisioning profile and entitlements. Build it apart, with Xcode, and name
-it in `ios.extensions`:
+An app extension is a bundle of its own in the app's `PlugIns/`, with its own
+provisioning profile and entitlements: a WidgetKit widget, an ActivityKit
+Live Activity's widget, or a VPN client's Network Extension (its packet
+tunnel provider). Build it apart, with Xcode, and name it in
+`ios.extensions`:
 
 ```json
 {
   "identifier": "com.example.vpn",
   "ios": {
     "extensions": [
-      { "path": "build/PacketTunnel.appex", "provisioningProfile": "PacketTunnel App Store" }
+      { "path": "build/PacketTunnel.appex", "provisioningProfile": "PacketTunnel App Store" },
+      { "path": "build/ScoreWidget.appex" }
     ]
   }
 }
 ```
 
-The CLI copies each into `PlugIns/` and signs it before the app, with the
-app's certificate: its profile goes in it as `embedded.mobileprovision`, and
-it is signed with that profile's entitlements. `provisioningProfile` is its
-name, UUID or the path of a `.mobileprovision`; without one, the installed
-profile that best fits the extension's identifier and `ios.distribution`.
-The identifier must start with the app's and a dot, as
-`com.example.vpn.tunnel`, or iOS refuses to install it, and its version and
-build number should be the app's, which App Store Connect checks. The
-simulator's build signs extensions ad hoc. `mygo dev` on a device signs them
-with development profiles, and the development app, `com.example.vpn.dev`,
-carries the extension as `com.example.vpn.dev.tunnel`: derive the extension's
-identifier in the app's code from `Bundle.main.bundleIdentifier`.
+iOS bundles are flat: the extension's `Info.plist` is at
+`PlugIns/ScoreWidget.appex/Info.plist`, unlike macOS's `Contents/PlugIns`.
+The CLI copies each into `PlugIns/`, leaving out the signature and profile
+Xcode built it with, and signs it before the app, with the app's certificate:
+its profile goes in it as `embedded.mobileprovision`, and it is signed with
+that profile's entitlements. The app's frameworks are signed first, then
+those inside each extension and the extension itself, and last the app,
+which `codesign --verify --deep --strict` verifies from the inside out.
+
+`provisioningProfile` is its name, UUID or the path of a `.mobileprovision`;
+without one, the installed profile that best fits the extension's identifier
+and `ios.distribution`. Each extension needs a profile of its own identifier
+and kind, with the app's certificate; a build that can pick none stops before
+compiling. The identifier must start with the app's and a dot, as
+`com.example.vpn.tunnel`, or iOS refuses to install it; with
+`ios.identifier`, the app's identifier is that setting. The extension's
+version and build number should be the app's, which App Store Connect checks.
+
+The simulator's build signs extensions ad hoc, with no profile, and
+`ios.distribution: "unsigned"` embeds them without signing them or giving
+them a profile, for a sideloading tool to sign the `.ipa` later. `mygo dev`
+on a device signs them with development profiles, and the development app,
+`com.example.vpn.dev`, carries the extension as
+`com.example.vpn.dev.tunnel`: derive the extension's identifier in the app's
+code from `Bundle.main.bundleIdentifier`.
 
 ## Publishing
 

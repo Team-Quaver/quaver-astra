@@ -172,4 +172,7 @@ func TestLinkColorFollows(t *testing.T) {
 			}
 		}
 	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("the view's own writes are reported: %v", w)
+	}
 }

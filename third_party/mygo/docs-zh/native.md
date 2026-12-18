@@ -179,6 +179,16 @@ mygo.Shell.PreviewItem(path)                   // Quick Look, as the space bar d
 mygo.Shell.Beep()
 ```
 
+要在文件管理器中选中文件或目录，并在失败时提示用户，可以使用 `RevealItem`。相对路径以当前工作目录为准。路径为空或目标不存在时，调用会在请求发给文件管理器之前返回错误。
+
+```go
+if err := mygo.Shell.RevealItem(path); err != nil {
+	log.Printf("Cannot show %q in its folder: %v", path, err)
+}
+```
+
+返回 `nil` 表示系统已接受请求，此时 Finder 或资源管理器可能还在打开窗口。Linux 桌面不支持 `org.freedesktop.FileManager1.ShowItems` 时，只要成功打开父目录，即使没有选中目标也会返回 `nil`。文件管理器拒绝请求或打开父目录失败时会返回错误。在手机和浏览器中，返回的错误与 `errors.ErrUnsupported` 匹配。
+
 某项无法移入废纸篓时，`TrashItem` 会失败，并把该项留在原处。在 Windows 上，这指的是大到回收站放不下的项，或位于没有回收站的驱动器上的项（网络共享和许多可移动驱动器就是如此），否则 Windows 会不经询问就删除它。少数情况下 Windows 仍会把它永久删除，这时 `TrashItem` 会失败，并说明该项已被删除。
 
 `PreviewItem` 在 Quick Look 面板中显示文件，即 Finder 用空格键打开的预览：面板会一直打开，直到用户关闭它；再次请求会替换它当前显示的项。它只在 macOS 上可用；其他平台返回 `ErrUnsupported`。面板不是模态的：应用继续运行，调用在项设置好后返回。
@@ -222,6 +232,29 @@ go func() {
 | Linux | 菜单显示的桌面条目（不是 `NoDisplay`、`Hidden` 或为其他桌面准备的） | 桌面文件 ID，如 `org.gnome.Nautilus.desktop` | 该桌面条目 |
 
 从其他 goroutine 调用 `InstalledApps` 不会阻塞主线程，通常几十毫秒即可返回。每个图标的绘制需要占用主线程几毫秒，因此只应绘制可见项的图标，并缓存结果。
+
+### 启动新进程
+
+当 `Args` 和 `Dir` 为空且 `Env` 为 nil 时，`Shell.LaunchAppWithOptions(app, opts)` 的行为与 `LaunchApp` 相同。指定其中任一选项，即使只设置 `Env: []string{}`，也会请求启动新进程。要直接按路径启动，无需列出已安装的应用，可以使用 `LaunchExecutable`。即使所有选项都为零值，它也会启动新进程。
+
+```go
+opts := mygo.LaunchOptions{
+	Args: []string{"--open", "meeting notes.txt"},
+	Env:  append(os.Environ(), "EDITOR_MODE=review"),
+	Dir:  projectDir,
+}
+err := mygo.Shell.LaunchExecutable(editorPath, opts)
+```
+
+可执行文件的相对路径以调用方的工作目录为基准。MyGo 不搜索 `PATH`。每个参数都作为单独的值传给程序，不经过 shell 展开。省略程序名，也无需像在终端中那样给参数加引号。
+
+`Env` 遵循 Go 的 `os/exec` 规则。nil 切片继承当前环境，此时设置 `Dir` 还会在 macOS 和 Linux 上更新 `PWD`。非 nil 切片用给定的 `KEY=value` 列表替换环境，每个键以最后一个值为准。空切片不继承任何变量。Windows 会补上缺失的 `SYSTEMROOT`。请在可信的 Go 代码中选择可执行文件和传给它的变量。
+
+- **macOS** 支持可执行文件和 `.app` 包。`.app` 包经 LaunchServices 作为新实例启动（同 `open -n`），以自己的身份申请隐私权限。它从 `/` 启动，所以设置 `Dir` 会返回匹配 `errors.ErrUnsupported` 的错误，需要工作目录时请启动 `Contents/MacOS` 中的可执行文件。它的 `Env` 会加到环境中，而不是替换环境。调用在应用向 LaunchServices 报到后返回，期间不占用主线程。可执行文件直接运行，不会请求焦点。激活正在运行的应用无法更改其参数、环境或工作目录。
+- **Windows** 需要 `.exe` 文件的路径。Go 按常见的 `CommandLineToArgvW` 规则为参数加引号。开始菜单项、快捷方式和批处理文件无法使用这些选项。
+- **Linux** 需要可执行文件本身。对于 `.desktop` 条目，请使用 `LaunchApp`。MyGo 将其 `Exec` 行和 D-Bus 激活交给 GIO 处理。
+
+不支持的目标会返回匹配 `errors.ErrUnsupported` 的错误。调用会报告启动错误，返回时无需等待进程退出。程序自身可能将请求转发给已运行的实例后退出。
 
 ## 显示器
 
@@ -431,6 +464,24 @@ token, err := mygo.Secrets.Service("MyApp").Get("refresh-token")
 
 机密能防的是其他用户和被盗磁盘，而不是同一用户的其他应用：macOS 在另一个应用读取它们之前会询问用户，重新构建的应用没有用相同身份签名时也会询问；Linux 和 Windows 则允许它们读取。`mygo dev` 用用户的 Apple Development 身份为每次构建签名，因此“始终允许”在多次重新构建后依然有效；以 ad hoc 方式签名的应用，例如没有可用身份时，或使用 `-sign -`、`go run` 时，在每次构建后都会被再次询问。
 
+### 只属于本设备及其用户的机密
+
+`Set` 接受 `mygo.SecretOptions`：`ThisDeviceOnly` 让机密不会同步到用户的其他设备，在 iOS、macOS 和 Android 上也不会通过备份或迁移恢复到另一台设备上（在 Linux 和 Windows 上机密留在这台电脑上，但可能随用户配置文件的备份一起被恢复到另一台电脑）；`Presence`（`SecretPresenceUser`：生物识别或设备密码；`SecretPresenceBiometry`：保存时已登记的生物识别）让系统只在它自己的提示通过后才交出机密，有 presence 时也隐含 `ThisDeviceOnly`。读取时的理由由 `Secrets.Prompt` 给出：
+
+```go
+err := mygo.Secrets.Set("signing-key", key, mygo.SecretOptions{Presence: mygo.SecretPresenceBiometry})
+
+key, err := mygo.Secrets.Prompt("Sign the release").Get("signing-key")
+switch {
+case errors.Is(err, mygo.ErrSecretCanceled):
+	// The user dismissed the prompt: offer to try again.
+case errors.Is(err, mygo.ErrSecretInvalidated):
+	// Fingers or faces changed since it was stored: no one can read it.
+}
+```
+
+`Set` 从不显示 presence 的提示（在 macOS 上，修改另一个应用或签名不同的构建保存在登录钥匙串中的项时，它可能像 `Get` 一样询问用户）。设备无法确认用户时（没有设备密码，Android 上没有屏幕锁，或者 `SecretPresenceBiometry` 没有登记生物识别），带 presence 的 `Set` 会失败，错误信息说明“can't confirm the user”，不是 `ErrSecretCanceled`、`ErrSecretInvalidated` 或 `errors.ErrUnsupported`，之前保存的机密保持不变。iOS 和 macOS 用钥匙串的访问控制（macOS 上是数据保护钥匙串，需要用其描述文件授予的钥匙串访问组签名的应用：`macos.entitlements` 和 `macos.provisioningProfile`；未签名或 ad hoc 签名的构建，例如 `go run`，会得到 `errors.ErrUnsupported`），Android 11 及以上用一个只有在 `BiometricPrompt` 通过后才能解密的 Android 密钥库密钥（需要在 `android.permissions` 中声明 `USE_BIOMETRIC`；iOS 使用 Face ID 需要 `ios.infoPlist` 中的 `NSFaceIDUsageDescription`）。Windows 上 `ThisDeviceOnly` 让凭据只留在这台电脑上；Linux 和 Windows 没有 presence，返回 `errors.ErrUnsupported`。详见英文文档。
+
 在没有凭据存储的地方，这些方法会失败，并返回满足 `errors.Is(err, errors.ErrUnsupported)` 的错误：在浏览器中，以及在 Linux 上没有 libsecret（Debian 和 Ubuntu 上的 `libsecret-1-0` 包）、没有会话总线或会话总线上没有 Secret Service 时都是如此——服务器和精简桌面就是这种情况。应用可以退而求其次，例如每次都向用户询问机密：
 
 ```go
@@ -562,6 +613,8 @@ func TestArchive(t *testing.T) {
 
 - **对话框。** `AnswerOpen`、`AnswerSave` 和 `AnswerMessage` 回答下一个同类对话框，每个对话框调用一次，按顺序使用；没有回答的对话框会被取消，消息对话框则如同按下 Escape，选择它的 `CancelButton`。`Dialogs` 返回显示过的对话框，每个都带有它显示时的选项（`Open`、`Save` 或 `Message`，包括其 `Parent`），以及是否得到了回答。
 - **通知。** `Notifications` 按顺序返回已显示且未关闭的通知及其 ID；`ClickNotification(id)` 像用户一样单击其中一个，并在应用的 `OnClick` 和 `App.OnNotificationClick` 监听器运行后返回；应用没有显示过的 ID 视为之前某次运行留下的通知。`FailNotifications(mygo.ErrNotificationsDenied)` 让通知被拒绝。
+- **文件管理器。** `Revealed` 记录 `Shell.RevealItem` 请求定位的绝对路径和 `Shell.ShowItemInFolder` 收到的原始路径。`FailReveals(err)` 让 `RevealItem` 返回指定错误，调用 `FailReveals(nil)` 可恢复正常响应。
+- **应用启动。** `Launches` 记录路径和选项，不会真的启动应用。`NewProcess` 表示是否请求了新进程。
 - **其余部分。** `Badge` 是 `App.SetBadgeCount` 和 `App.Dock.SetBadge` 显示在图标上的文本，`OpenedURLs` 是 `Shell.OpenExternal` 打开的 URL，`Trashed` 是 `Shell.TrashItem` 的路径（文件留在原处），`Windows` 是应用创建过的窗口，包括已关闭的。
 
-测试共用同一个应用，就像它们共用同一个进程：`Reset` 会忘掉对话框、剩下的回答、URL、移到废纸篓的路径和窗口，让每个测试只读到自己的部分。应用的状态保持不变：它的窗口、通知和角标。最后一个窗口关闭时应用会继续运行，如同注册了 `App.OnWindowAllClosed` 监听器的应用；退出应用的测试会让之后的测试无应用可用。原生 UI 的视图用 [`Tester`](ui/testing.md) 测试。
+测试共用同一个应用，就像它们共用同一个进程：`Reset` 会忘掉对话框、剩下的回答、URL、启动请求、请求定位或移到废纸篓的路径和窗口，让每个测试只读到自己的部分。应用的状态保持不变：它的窗口、通知和角标。最后一个窗口关闭时应用会继续运行，如同注册了 `App.OnWindowAllClosed` 监听器的应用；退出应用的测试会让之后的测试无应用可用。原生 UI 的视图用 [`Tester`](ui/testing.md) 测试。

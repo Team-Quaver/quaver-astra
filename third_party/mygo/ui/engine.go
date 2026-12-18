@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/internal/i18nlink"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/internal/scene"
@@ -35,7 +36,11 @@ type engine struct {
 	paints  uint64
 	free    []nodeID
 	retired []nodeID
-	styles  styleTable
+	// tidyAsked tells that the host was asked to tidy (engine.tidy);
+	// tidyChecked, that a node was retired outside a frame since the
+	// last recycle, which asked whether the window shows.
+	tidyAsked, tidyChecked bool
+	styles                 styleTable
 	// replacing is the group of a Dynamic making its elements anew, in
 	// building, a group aside: the elements it holds besides building
 	// leave once the run went through, which an element made meanwhile
@@ -92,6 +97,8 @@ type engine struct {
 	lastTouch bool
 	// insetsSig is Context.SafeArea's signal, nil until a view reads it.
 	insetsSig *reactive.Signal[Insets]
+	// reservedSig is Context.Reserved's, nil until a view reads it.
+	reservedSig *reactive.Signal[Reserved]
 	// regionChanged reads the user's regional formats again, once a view
 	// asked for them (Region).
 	regionChanged func()
@@ -152,6 +159,12 @@ type engine struct {
 	barDrag     barDrag
 	barOver     nodeID
 	barOverAxis uint8
+	// barFlashes are overlay scroll bars held visible briefly after
+	// scrolling; barFlashStop cancels their shared hold timer, and
+	// barFading tells whether any is actively fading out.
+	barFlashes   []barFlash
+	barFlashStop func()
+	barFading    bool
 	// under is the innermost node under the pointer within the scroll
 	// containers it is over, which show their bars, hitScroller where
 	// hitIn finds it.
@@ -161,6 +174,10 @@ type engine struct {
 	// no press, as a label out of its clickable row's box: the press goes
 	// to the row.
 	hitOver bool
+	// slopHit is the element hitIn found in whose hit slop (s.HitSlop)
+	// the pointer is, the nearest, and slopDist how far its box is, squared.
+	slopHit  nodeID
+	slopDist float32
 	// arranging is the innermost node arranging its children, which
 	// measuring them may lay out (relaid).
 	arranging nodeID
@@ -341,6 +358,9 @@ type engine struct {
 	// (previewcard.go): both hear the hover move.
 	tips  tipper
 	cards hoverer
+	// marks marks the matches of TextHighlights, once an element has one
+	// (texthighlight.go).
+	marks textMarker
 	// fmts are the regional formats of the controls showing dates and
 	// times, once one shows (formats.go), which localeChanged tells of a
 	// change of the language or the formats.
@@ -360,6 +380,8 @@ type engine struct {
 	// one at a time. An any, so that apps without menus do not link the
 	// trigger's type through the engine's.
 	menuOpen any
+	// menuSig tells those that read PopoverMenuOpen, nil until one does.
+	menuSig changeSig
 
 	// motion is the code that animates, once an element has a transition
 	// (transition.go): nil in apps without, which do not link it. moving
@@ -477,9 +499,10 @@ type engine struct {
 	// pacing the drawings asking for a rate, a *pacer (framerate.go),
 	// repaints those asking to paint again later, a *repaintTimers
 	// (animate.go), and inMotion those telling whether they move, a
-	// *transitionings (transitioning.go), and sizes those telling their
-	// size, a *sizeWatches (elsize.go).
-	matches, inViews, truncs, pacing, repaints, inMotion, sizes any
+	// *transitionings (transitioning.go), sizes those telling their size,
+	// a *sizeWatches (elsize.go), and hooks the functions the app runs
+	// after each frame, a *frameHooks (afterframe.go).
+	matches, inViews, truncs, pacing, repaints, inMotion, sizes, hooks any
 	// unpace has the display refresh at its own rate again, for a frame
 	// asked for while the drawings asking for a rate had it refresh less
 	// often (framerate.go); nil until one asks.
@@ -512,14 +535,17 @@ type engine struct {
 	// the input with the focus into view for.
 	insets      platform.Insets
 	revealFocus bool
+	// reserved is what the system keeps of the window, in its DIPs
+	// (Context.Reserved).
+	reserved platform.Reserved
 	// focusAfter is the focus given to an element held back (AfterExits),
 	// which it takes once it shows, unless the focus moved meanwhile.
 	focusAfter *heldFocus
 	// zoom is the content's zoom and the window's own size (zoom.go), nil
-	// until the view zooms; sizeSig is Context.Size's signal, nil until a
-	// view reads it.
-	zoom    *zoomState
-	sizeSig *reactive.Signal[Size]
+	// until the view zooms. Size and Scale make their signals on first read.
+	zoom     *zoomState
+	sizeSig  windowSignal[Size]
+	scaleSig windowSignal[float32]
 	// themeSig, prefsSig, zoomSig, localeSig, modsSig and dirSig are what
 	// the Context's getters of them read, so that a binding reading one
 	// follows its changes (tracked.go): nil until one is read.
@@ -637,10 +663,12 @@ type engine struct {
 	// repeat says the key the shortcut running took came as the
 	// auto-repeat of a key held (ShortcutRepeated).
 	repeat bool
-	// ptr is the device of the last pointer event and pressure how hard
-	// it pressed (PointerEvent.Pointer, Pressure).
-	ptr      PointerType
-	pressure float32
+	// The last pointer sample, for PointerEvent's device, pressure,
+	// timestamp and pen angles.
+	ptr                 PointerType
+	pressure            float32
+	pointerTime         float64
+	tiltX, tiltY, twist int
 	// inputs is the state of those features, an *inputState made on
 	// first use (inputmore.go).
 	inputs any
@@ -684,8 +712,13 @@ type toucher interface {
 	paint(p *Painter, id nodeID, box Rect)
 	bars(id nodeID) float32
 	// stretch returns the transform of what id holds as Android's
-	// stretch shows it.
+	// stretch shows it. paintStretched paints what id holds stretched by
+	// m from a temporary GPU layer of it unstretched
+	// (Painter.paintStretchLayer), or reports false for the painter to
+	// paint it stretched itself: here, for apps of desktops, which have
+	// no touch, not to link it.
 	stretch(id nodeID, box Rect) (scene.Affine, bool)
+	paintStretched(p *Painter, id nodeID, st *cstyle, box, inner Rect, ox, oy, sx, sy float32, m scene.Affine, clips bool) bool
 	// paintTop paints over all the window shows: a text's handles.
 	// typed hears keys typed and commands, which hide them.
 	paintTop(p *Painter)
@@ -699,14 +732,27 @@ type toucher interface {
 	// its insets. lowMemory lets go of what the next frames make again.
 	surface(s platform.Surface)
 	lowMemory()
-	// router follows a Router's View being made, which shows its pages
-	// as the system's stack where it asks and the window can
-	// (router_stack.go); canStack reports whether one made now would. r
-	// is a *Router: a method of *Router's type here would have every app
-	// link the Router's methods, as it does any type an interface's
-	// method names.
-	router(r any)
-	canStack() bool
+	// setBackSwiper connects Router's back-swipe handler to fingers once
+	// per window, returning true the first time (router_swipe.go).
+	// clearBackSwipe drops any active finger swipe when Router.BeginBack
+	// takes over, and resetTitleScroll clears the last title-scroll value
+	// sent to the host when a system stack changes screens (router_stack.go).
+	setBackSwiper(s backSwiper) bool
+	clearBackSwipe()
+	resetTitleScroll()
+}
+
+// backSwiper is what fingers ask of Router's back-swipe gesture
+// (router_swipe.go), registered by Router.View so apps without a Router do
+// not link it.
+type backSwiper interface {
+	edgeRTL() (rtl, ok bool)
+	skipEdgeSwipe() bool
+	start()
+	to(x float32)
+	giveUp()
+	moving() bool
+	clear()
 }
 
 // newTouch makes what fingers do in a window, where the platform has
@@ -753,6 +799,9 @@ type Stats struct {
 	Painted, Reused, Moved int
 	// Bindings is how many times bindings and effects ran.
 	Bindings int
+	// Hovers is how many times the engine found what is under the
+	// pointer anew: a hit test over the window's nodes.
+	Hovers int
 	// Restyled is how many times an element's resolved style changed: a
 	// style set, or a state of its own or of its group's that it has a
 	// style for.
@@ -814,6 +863,7 @@ func (e *engine) mount(view func()) {
 	// the event loop, and another window's first frame in it (#3239).
 	// The window disposes it as it closes (detach).
 	e.owner = reactive.NewDetached()
+	e.owner.SetScope(e.ctx)
 	followLanguage(e)
 	e.owner.Run(func() {
 		e.ctx.in(e.root, 0, func() {
@@ -827,7 +877,13 @@ func (e *engine) mount(view func()) {
 					shown.Dispose()
 				}
 			})
-			lang := reactive.NewMemo(c.Locale)
+			type langState struct {
+				locale  string
+				catalog uint64
+			}
+			lang := reactive.NewMemo(func() langState {
+				return langState{c.Locale(), i18nlink.CatalogVersion.Load()}
+			})
 			reactive.NewEffect(func() {
 				lang.Get()
 				if shown != nil && !e.langInBody {
@@ -896,7 +952,7 @@ func (e *engine) wake() {
 // moves reports whether something moves from frame to frame: tracks,
 // fingers, a wheel's glide or a frame loop.
 func (e *engine) moves() bool {
-	return len(e.moving) > 0 || e.fingersMove || len(e.wheels) > 0 || e.loops != nil && e.loops.running()
+	return len(e.moving) > 0 || e.fingersMove || len(e.wheels) > 0 || e.barFading || e.loops != nil && e.loops.running()
 }
 
 // aheadHost is a host that may have frames asked for as the last starts
@@ -935,7 +991,7 @@ const workBits = (dirtyLayout|dirtyWindow|dirtyPaint)*(1|1<<16) | dirtyRedraw
 // needsFrame reports whether something changed that the last frame did
 // not lay out or paint, or moves.
 func (e *engine) needsFrame() bool {
-	if len(e.moving) > 0 || len(e.beforeLayout) > 0 || len(e.tightDirty) > 0 || e.fingersMove || len(e.wheels) > 0 || len(e.again) > 0 || e.restack || e.n(e.root).dirty&workBits != 0 || e.width != e.laidW || e.height != e.laidH {
+	if len(e.moving) > 0 || len(e.beforeLayout) > 0 || len(e.tightDirty) > 0 || e.fingersMove || len(e.wheels) > 0 || e.barFading || len(e.again) > 0 || e.restack || e.n(e.root).dirty&workBits != 0 || e.width != e.laidW || e.height != e.laidH {
 		return true
 	}
 	if e.access && e.accessDirty {
@@ -1013,6 +1069,9 @@ func (e *engine) frame(now time.Time) {
 	if len(e.wheels) > 0 {
 		e.glideWheels(now)
 	}
+	if len(e.barFlashes) > 0 {
+		e.tickBarFlashes(now)
+	}
 	if e.moves() {
 		e.frameAhead()
 	}
@@ -1078,12 +1137,20 @@ func (e *engine) frame(now time.Time) {
 			e.layout()
 		}
 	}
+	if e.marks != nil && e.marks.laid() {
+		// It scrolled to the current match.
+		e.layout()
+	}
 	e.instant = false
 	e.themeFades = e.themeFades[:0]
+	// Whether the frame found what is under the pointer before painting,
+	// and how many bindings had run by then.
+	hovered, effects := false, 0
 	if e.moved != e.hoverMoved {
 		// What moved, as a list scrolling, brought another element under
 		// the pointer: the frame paints it hovering, not the one it left.
 		// What that changes, as a button showing on the row, lays out.
+		hovered, effects = true, reactive.ReadStats().Effects
 		e.rehover()
 		e.layout()
 	}
@@ -1105,9 +1172,20 @@ func (e *engine) frame(now time.Time) {
 		// several of them runs once, seeing them all as shown.
 		e.handle(e.afterPresent)
 	}
+	// The frame frees what was retired, a tidy asked out of sight too:
+	// the window idles as a window that showed all along.
+	e.tidyAsked = false
 	e.recycle()
 	e.trimKidsBuf()
-	e.rehover()
+	if !hovered || e.moved != e.hoverMoved || e.hoverLost || reactive.ReadStats().Effects != effects {
+		// What the frame changed may take the pointer anew where nothing
+		// moved, as an element turning invisible or taking clicks; or
+		// what ran after the hit test above, as the hover's handlers or
+		// afterPresent's, moved or changed something; or the hovered
+		// element went. A frame that found it before painting, with
+		// nothing since, does not look again (#3302).
+		e.rehover()
+	}
 	if d, ok := e.gesture.(*dragger); ok {
 		d.reover()
 	}
@@ -1280,8 +1358,9 @@ type devTools interface {
 	// made notes where the app makes element id, for the Styles tab.
 	made(id nodeID)
 	// keepStyles keeps the ids of the styles it holds through a sweep
-	// (engine.sweepStyles).
-	keepStyles(keep func(uint32))
+	// (engine.sweepStyles), and keepsStyles reports whether it holds any.
+	keepStyles(t *styleTable)
+	keepsStyles() bool
 }
 
 // setTheme changes the theme the window shows: t, or in a window not
@@ -1350,10 +1429,29 @@ var (
 // outside is the context of no window, which has no parent.
 var outside Context
 
+func init() {
+	reactive.CurrentScope = func() any {
+		if top == &outside {
+			return nil
+		}
+		return top
+	}
+	reactive.EnterScope = func(scope any) int {
+		c := scope.(*Context)
+		if top == c {
+			return -1
+		}
+		return push(c)
+	}
+	reactive.ExitScope = func(n int) {
+		pop(n)
+	}
+}
+
 // Current returns the context of the window whose view is being made, or
-// whose event handler, effect, timer, posted function or frame is running.
-// Outside those it panics: a goroutine takes the context before it starts,
-// and posts what it does with it (Context.Post).
+// whose event handler, binding, memo, effect, timer, posted function or
+// frame is running. Outside those it panics: a goroutine takes the context
+// before it starts, and posts what it does with it (Context.Post).
 func Current() *Context {
 	if top == &outside {
 		panic("ui.Current called outside a window: call it while a view is made or while the window's handlers and effects run, and give goroutines the context they need")
@@ -1628,11 +1726,12 @@ func (el Element) Label[V StringValue](v V) Element {
 }
 
 // Disabled turns the element off while v is true, with what is inside
-// it: they take no input and no focus, assistive technology reads them
-// as disabled, and their Disabled styles apply. The element shows at half
-// its opacity (the theme's DisabledOpacity) with what is inside it,
-// unless its Disabled style sets an opacity, DimDisabled(false) keeps it,
-// or the theme's DisableAutoDimming.
+// it: they take no input and no focus, a press held on them ends without
+// a click, assistive technology reads them as disabled, and their
+// Disabled styles apply. The element shows at half its opacity (the
+// theme's DisabledOpacity) with what is inside it, unless its Disabled
+// style sets an opacity, DimDisabled(false) keeps it, or the theme's
+// DisableAutoDimming.
 func (el Element) Disabled[V BoolValue](v V) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
@@ -1645,6 +1744,9 @@ func (el Element) Disabled[V BoolValue](v V) Element {
 				n.flags |= flagDisabled
 				if e.within(e.focused, id) {
 					e.setFocus(e.focusOutside(id), false)
+				}
+				if e.within(e.pressed, id) {
+					e.cancelPress(e.pointer)
 				}
 			} else {
 				n.flags &^= flagDisabled
@@ -2046,8 +2148,12 @@ func (el Element) Focus(options ...FocusOptions) {
 		moved := e.focused != id
 		// The ring shows as the last input left it, as the web's focus()
 		// shows it: after Tab or a key pressing a button, not after a
-		// press of the pointer, unless options say FocusVisible.
-		e.setFocus(id, e.focusVisible || len(options) > 0 && options[0].FocusVisible)
+		// press of the pointer, unless options say otherwise.
+		visible := e.focusVisible
+		if len(options) > 0 {
+			visible = (visible || options[0].FocusVisible) && !options[0].NoRing
+		}
+		e.setFocus(id, visible)
 		if moved && e.focused == id && e.pressed == 0 && (len(options) == 0 || !options[0].PreventScroll) {
 			e.revealFocus = true
 			e.wake()
@@ -2061,9 +2167,18 @@ func (el Element) Focus(options ...FocusOptions) {
 // would, also when the last input was the pointer: a focus moved by a
 // gamepad or a remote, which the app handles itself. The next press of
 // the pointer that moves the focus hides it.
+//
+// NoRing gives the focus with no ring, no FocusVisible style and no
+// tooltip, also when the last input was the keyboard's, as focusVisible:
+// false does on the web: for a pointer that chooses where the keyboard
+// goes on from without moving the focus itself, as it enters a row,
+// presses its secondary button on it or presses one that keeps the focus
+// where it is (KeepFocus). The next Tab shows the ring again. It wins over
+// FocusVisible.
 type FocusOptions struct {
 	PreventScroll bool
 	FocusVisible  bool
+	NoRing        bool
 }
 
 // Ref keeps the element in r, to reach it from elsewhere.

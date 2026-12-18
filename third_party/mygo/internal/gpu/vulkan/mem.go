@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package vulkan
 
@@ -227,7 +227,7 @@ func (r *Renderer) newImage(w, h int, format, usage uint32) (*vkImage, error) {
 func (r *Renderer) makeView(im *vkImage) error {
 	d := r.d
 	vci := imageViewCreateInfo{sType: stImageViewCreateInfo, image: im.img, viewType: imageViewType2D, format: im.format,
-		subresourceRange: subresourceRange{aspect: aspectColor, levels: 1, layers: 1}}
+		aspect: aspectColor, levels: 1, layers: 1}
 	return check("vkCreateImageView", call(d.vk.createImageView, d.dev, uintptr(unsafe.Pointer(&vci)), 0, uintptr(unsafe.Pointer(&im.view))))
 }
 
@@ -276,7 +276,7 @@ func (r *Renderer) barrier(im *vkImage, layout uint32) {
 	b := &r.scratch.barrier
 	*b = imageMemoryBarrier{sType: stImageMemoryBarrier, src: accessMemoryWrite, dst: accessMemoryRead | accessMemoryWrite,
 		oldLayout: im.layout, newLayout: layout, srcFamily: queueFamilyIgnored, dstFamily: queueFamilyIgnored, image: im.img,
-		subresourceRange: subresourceRange{aspect: aspectColor, levels: 1, layers: 1}}
+		aspect: aspectColor, levels: 1, layers: 1}
 	src := uintptr(stageAll)
 	if im.layout == layoutUndefined {
 		b.src, src = 0, stageTop
@@ -393,7 +393,7 @@ func (r *Renderer) uploadImage(im *vkImage, pix []byte, stride, bpp int, rects [
 			at := (rc.y+y)*stride + rc.x*bpp
 			copy(dst[y*row:(y+1)*row], pix[at:at+row])
 		}
-		r.scratch.copy = bufferImageCopy{offset: off, subresourceLayers: subresourceLayers{aspect: aspectColor, layers: 1},
+		r.scratch.copy = bufferImageCopy{offset: off, aspect: aspectColor, layers: 1,
 			imageOffset: offset3D{int32(rc.dx), int32(rc.dy), 0}, imageExtent: extent3D{uint32(rc.w), uint32(rc.h), 1}}
 		call(r.d.vk.cmdCopyBufferToImage, r.cb, buf, im.img, layoutTransferDst, 1, uintptr(unsafe.Pointer(&r.scratch.copy)))
 	}

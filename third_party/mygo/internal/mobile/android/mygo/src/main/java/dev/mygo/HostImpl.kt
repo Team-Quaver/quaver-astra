@@ -244,6 +244,100 @@ object HostImpl : HostCalls {
         drew = shown.isNotEmpty() && shown.all { it is WebWindow && it.pageShown }
     }
 
+    /** Opens a launch or share intent, copying provider-backed files first. */
+    fun openIntent(intent: Intent) {
+        when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                val uri = intent.data ?: return
+                when (uri.scheme?.lowercase(Locale.ROOT)) {
+                    "content", "file" -> openFilesFromUris(listOf(uri))
+                    else -> Go.send(Event.openURLs(listOf(uri.toString())))
+                }
+            }
+            Intent.ACTION_SEND -> {
+                openSharedText(intent)
+                val uri = if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+                val uris = if (uri != null) listOf(uri) else clipDataUris(intent)
+                if (uris.isNotEmpty()) openFilesFromUris(uris)
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                openSharedText(intent)
+                val uris = if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+                val files = uris?.let(::uniqueUris)?.takeIf { it.isNotEmpty() } ?: clipDataUris(intent)
+                if (files.isNotEmpty()) openFilesFromUris(files)
+            }
+        }
+    }
+
+    // A caption can accompany files. Send it once, independently of the
+    // copies, even if none of the provider's files can be read.
+    private fun openSharedText(intent: Intent) {
+        // EXTRA_TEXT can be a CharSequence or a list for SEND_MULTIPLE.
+        @Suppress("DEPRECATION")
+        val share = SharedText(intent.extras?.get(Intent.EXTRA_TEXT), intent.data?.toString())
+        intent.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                val item = clip.getItemAt(i)
+                share.add(item.text, item.uri?.toString())
+            }
+        }
+        share.send { text, link -> Go.send(Event.openShare(text, link)) }
+    }
+
+    private fun clipDataUris(intent: Intent): List<Uri> {
+        val clip = intent.clipData ?: return emptyList()
+        val uris = ArrayList<Uri>()
+        val seen = HashSet<Uri>()
+        for (i in 0 until clip.itemCount) {
+            val uri = clip.getItemAt(i).uri ?: continue
+            if (seen.add(uri)) uris.add(uri)
+        }
+        return uris
+    }
+
+    private fun uniqueUris(uris: List<Uri>): List<Uri> {
+        val unique = ArrayList<Uri>(uris.size)
+        val seen = HashSet<Uri>()
+        for (uri in uris) {
+            if (seen.add(uri)) unique.add(uri)
+        }
+        return unique
+    }
+
+    /**
+     * Opens files shared with the app or opened with it: provider documents
+     * are copied first, as Dialog.Open copies them, since phones give apps
+     * no paths of other apps' documents. A share gets a directory of its
+     * own, so files keep their names.
+     */
+    private fun openFilesFromUris(uris: List<Uri>) {
+        Thread {
+            val dir = File(app.cacheDir, "shared/${System.nanoTime()}")
+            val paths = uris.mapNotNull { uri ->
+                when (uri.scheme?.lowercase(Locale.ROOT)) {
+                    "file" -> uri.path
+                    "content" -> try {
+                        copyToFile(uri, dir).absolutePath
+                    } catch (_: Exception) {
+                        null
+                    }
+                    else -> null
+                }
+            }
+            if (paths.isNotEmpty()) Go.send(Event.openURLs(paths.map { Uri.fromFile(File(it)).toString() }))
+        }.start()
+    }
+
     /** Go presented its first frame on a window's surface, as it was made or made anew. */
     override fun firstFrame(c: FirstFrameCall) {
         drew = true
@@ -710,7 +804,7 @@ object HostImpl : HostCalls {
         return r
     }
 
-    override fun secretGet(c: SecretGetCall): SecretGetReply = Secrets.get(app, c)
+    override fun secretGet(c: SecretGetCall): SecretGetReply = Secrets.get(app, activity, c)
     override fun secretSet(c: SecretSetCall): SecretSetReply = Secrets.set(app, c)
     override fun secretDelete(c: SecretDeleteCall): SecretDeleteReply = Secrets.delete(app, c)
 
@@ -1067,6 +1161,10 @@ object HostImpl : HostCalls {
         }
         v.performHapticFeedback(k)
     }
+
+    // Launchers draw a badge from the app's notifications, and Android has no
+    // call that sets a count: the badge leaves with the notifications.
+    override fun setAppBadge(c: SetAppBadgeCall) {}
 
     // Native UI.
 

@@ -642,7 +642,9 @@ ui.Box().Draw(func(p *ui.Painter, r ui.Rect) {
 
 ### `ui` 之外的包
 
-`mygo migrate-ui` 会去掉每个包的调用中的 `c` 参数，并把 `ui.Color` 和各种对齐方式移到 `style` 包，但它对其他包的变化所知不多：链在它们元素上的样式方法（`editor.View(st).Fill()`）、传给它们控件的指针，以及 `.Changed()` 这样的轮询，都留给你处理。
+`mygo migrate-ui` 会去掉跨包调用中的 `c` 参数，并把 `ui.Color` 和各种对齐方式移到 `style` 包。如果迁移目录同时包含组件和调用方，且两者属于同一个 Go 模块，迁移器还能识别返回 `ui.Element` 的导出函数。例如，`widgets.Muted(c, msg).FontSize(12)` 会变成 `widgets.Muted(msg).Style(s.FontSize(12))`。
+
+请手动检查其他模块的元素上的样式调用（如 `editor.View(st).Fill()`）、传给控件的指针和 `.Changed()` 等轮询调用。
 
 #### Markdown（`ui/markdown`）
 

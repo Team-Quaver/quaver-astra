@@ -1,9 +1,10 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
 import (
 	"net/url"
+	"strings"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -157,10 +158,7 @@ func initAuthCallbacks() {
 			return false
 		}
 		webkitNetworkSessionAllowTLSCertificateForHost(webkitWebViewGetNetworkSession(web), cert, cs(e.Host))
-		// WebKit finishes the failed load after the signal: load the page
-		// again after that.
-		w.tlsRetry = failing
-		gIdleAddFull(0, cbTLSRetry, data, 0)
+		w.loadAgain(failing)
 		return true
 	})
 	cbTLSRetry = purego.NewCallback(func(data ptr) int32 {
@@ -171,6 +169,35 @@ func initAuthCallbacks() {
 		}
 		return 0 // G_SOURCE_REMOVE
 	})
+}
+
+// loadAgain loads a page whose load failed again, once WebKit has finished
+// that load, which it does after the signal of its failure.
+func (w *window) loadAgain(uri string) {
+	w.tlsRetry = uri
+	gIdleAddFull(0, cbTLSRetry, ptr(w.id), 0)
+}
+
+// maxCanceledLoads bounds how often a load canceled with the connection
+// made ahead of it is tried again. About one in seven is canceled, and so
+// is one in seven of those tried again.
+const maxCanceledLoads = 10
+
+// canceledWithPreconnect reports whether a load failed with the
+// cancellation of another, and is to be tried again. WebKit connects to a
+// page's server ahead of the page's request, which it holds until then.
+// When that connection refuses the server's certificate it cancels itself
+// and lets the request go, which libsoup may still give the connection: the
+// load then ends canceled (G_IO_ERROR_CANCELLED) instead of with the
+// certificate's error, which load-failed-with-tls-errors tells. Loads
+// stopped by the app or the page end with an error of WebKit's own.
+func (w *window) canceledWithPreconnect(uri string, domain uint32, code int32) bool {
+	const ioErrorCancelled = 19
+	if code != ioErrorCancelled || !strings.HasPrefix(uri, "https:") || domain != gQuarkFromString(cs("g-io-error-quark")) {
+		return false
+	}
+	w.canceledLoads++
+	return w.canceledLoads <= maxCanceledLoads
 }
 
 // clientCertificate asks the app about a server that asks for a client

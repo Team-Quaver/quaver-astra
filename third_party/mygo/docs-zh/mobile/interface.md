@@ -112,6 +112,8 @@ ui.TextInput(app.email).
 
 窗口把原生 UI 保持在遮挡其边缘的部分（状态栏、刘海、主屏幕指示条、键盘）之内；止于窗口底部的滚动容器则延伸到主屏幕指示条下方，内容在它下面滚进滚出，和 UIKit 及 Android 的做法一样。`Context.SafeArea` 以信号的形式读取这些边距，供绘制在视图之上或沿边缘绘制的内容使用：`Sheet` 和 `Drawer` 会为它们给内容加上内边距，`BottomBar` 把背景一直画到主屏幕指示条下方，键盘显示时隐藏。
 
+`Context.Reserved` 同样以信号的形式读取系统另外为自己保留的部分（iOS 27.1 起）：iPhone Duo 半开时的折痕（`Divisions`），对话框或栏应留在它的一侧；内屏里的摄像头（`Occlusions`），供沿着边距为它让出的那一边绘制的内容避开；以及系统把栏竖着放在哪一边（`VerticalBar`，`ui.SideLeft` 或 `ui.SideRight`），即外屏和横放的内屏，App 自己画的标签栏也应立在那里。其他系统和设备不报告。
+
 `mobile.SetLook` 可以不论系统，选择一种设计。`examples/mobile` 演示了所有控件。
 
 来自网络的图片用 `ui/netimage` 代替 `ui.Image`：

@@ -965,15 +965,8 @@ func (e *engine) collapseBox(id nodeID, row bool, main float32) {
 // hit testing share it.
 func (e *engine) visiblePart(id nodeID, box Rect) (Rect, bool) {
 	st := e.paintStyle(id)
-	if p := &st.Pose; st.BackfaceHidden && (p.RotateX != 0 || p.RotateY != 0 || st.Transforms != nil) {
-		// Its front faces away from the viewer: its normal, turned by
-		// RotateX and RotateY, points away; or its Transforms turn it
-		// away, which the Pose may turn back.
-		_, cx := math.Sincos(float64(p.RotateX) * math.Pi / 180)
-		_, cy := math.Sincos(float64(p.RotateY) * math.Pi / 180)
-		if (cx*cy < -1e-9) != transformsFaceAway(st) {
-			return Rect{box.X, box.Y, 0, 0}, true
-		}
+	if backTurned(st) {
+		return Rect{box.X, box.Y, 0, 0}, true
 	}
 	if e.n(id).flags&flagMoving != 0 {
 		m := e.ext[id].motion
@@ -986,6 +979,20 @@ func (e *engine) visiblePart(id nodeID, box Rect) (Rect, bool) {
 		return Rect{box.X, box.Y, 0, 0}, true
 	}
 	return box, false
+}
+
+// backTurned reports whether st hides its back (s.BackfaceHidden) and
+// its pose turns it to the viewer: its normal, turned by RotateX and
+// RotateY, points away; or its Transforms turn it away, which the Pose
+// may turn back.
+func backTurned(st *cstyle) bool {
+	p := &st.Pose
+	if !st.BackfaceHidden || p.RotateX == 0 && p.RotateY == 0 && st.Transforms == nil {
+		return false
+	}
+	_, cx := math.Sincos(float64(p.RotateX) * math.Pi / 180)
+	_, cy := math.Sincos(float64(p.RotateY) * math.Pi / 180)
+	return (cx*cy < -1e-9) != transformsFaceAway(st)
 }
 
 // place moves id to (x, y) in its flow parent, marking it to paint where

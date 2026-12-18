@@ -62,9 +62,8 @@ func TestPushWindowSendsHideTabs(t *testing.T) {
 	t.Fatal("no PushWindow call")
 }
 
-// TestSetStackSendsHideTabs verifies that the screens' tab-bar flags reach
-// the native host, one flag per screen.
-func TestSetStackSendsHideTabs(t *testing.T) {
+// The host gets each screen's flags in stack order.
+func TestSetStackSendsScreenFlags(t *testing.T) {
 	b, h := startBackend(t)
 	h.answer = func(op uint64, r *wire.Reader) []byte {
 		if op == wire.CallCreateWindow {
@@ -91,7 +90,7 @@ func TestSetStackSendsHideTabs(t *testing.T) {
 			err = errors.New("mygo: the window has no stack surface")
 			return
 		}
-		s.SetStack([]platform.StackScreen{{Key: 1, Title: "one"}, {Key: 2, Title: "two", HideTabs: true}})
+		s.SetStack([]platform.StackScreen{{Key: 1, Title: "one"}, {Key: 2, Title: "two", HideTabs: true}, {Key: 3, Title: "three", PreventPop: true}})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -108,8 +107,10 @@ func TestSetStackSendsHideTabs(t *testing.T) {
 		r.Uvarint()
 		gotID := r.Int()
 		titles, keys, hide := r.Strings(), r.Strings(), r.Bools()
-		if gotID != win.id || !slices.Equal(titles, []string{"one", "two"}) || !slices.Equal(keys, []string{"1", "2"}) || !slices.Equal(hide, []bool{false, true}) {
-			t.Errorf("SetStack = id %d titles %q keys %q hide %v, want %d, [one two], [1 2], [false true]", gotID, titles, keys, hide, win.id)
+		prevent := r.Bools()
+		if gotID != win.id || !slices.Equal(titles, []string{"one", "two", "three"}) || !slices.Equal(keys, []string{"1", "2", "3"}) ||
+			!slices.Equal(hide, []bool{false, true, false}) || !slices.Equal(prevent, []bool{false, false, true}) {
+			t.Errorf("SetStack = id %d titles %q keys %q hide %v prevent %v", gotID, titles, keys, hide, prevent)
 		}
 		return
 	}
@@ -131,7 +132,7 @@ func TestSetTabTitle(t *testing.T) {
 	}
 	var tb *tabBar
 	onMain(b, func() {
-		for i := 0; i < 2; i++ {
+		for range 2 {
 			if _, err := b.newWindow(&platform.WindowOptions{Title: "t"}, quietWindow{}); err != nil {
 				t.Fatal(err)
 			}

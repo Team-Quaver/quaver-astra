@@ -698,7 +698,7 @@ func uiArgRole(fn *types.Func, param *types.Var) role {
 		return roleTracked
 	case name == "MaterialFunc":
 		return roleTracked
-	case recv == "" && (name == "OnCleanup" || name == "Shortcut" || name == "OnFrame"):
+	case recv == "" && (name == "OnCleanup" || name == "Shortcut" || name == "OnFrame" || name == "AfterFrame"):
 		return roleHandler
 	case recv == "Context":
 		return roleHandler // Post, After, ToastAction
@@ -886,6 +886,21 @@ func ownedWrites(fn *types.Func) bool {
 	return tn != nil && tn.Pkg() != nil && tn.Pkg().Path() == uiPath && tn.Name() == "Animated"
 }
 
+// asyncSourceWrite reports whether fn is a method of *ui.AsyncSource that
+// changes what its Async gives. A view's body may call it, to show a
+// cache hit at once.
+func asyncSourceWrite(fn *types.Func) bool {
+	tn := recvNamed(fn)
+	if tn == nil || tn.Pkg() == nil || tn.Pkg().Path() != uiPath || tn.Name() != "AsyncSource" {
+		return false
+	}
+	switch fn.Name() {
+	case "Resolve", "Reject", "SetPending":
+		return true
+	}
+	return false
+}
+
 // windowValue reports whether fn is a method of *ui.Context returning a
 // value of the window that is read as a signal is: followed in a
 // binding, a memo or an effect, read once in a view's body. The language
@@ -896,7 +911,7 @@ func windowValue(fn *types.Func) bool {
 		return false
 	}
 	switch fn.Name() {
-	case "Theme", "Preferences", "Zoom", "Modifiers", "Direction":
+	case "Theme", "Preferences", "Zoom", "Modifiers", "Direction", "PopoverMenuOpen":
 		return true
 	}
 	return false
@@ -967,6 +982,15 @@ func (a *analysis) checkCall(call *ast.CallExpr) {
 		}
 		return
 	}
+	if asyncSourceWrite(fn) {
+		switch r := a.context(call, false); r {
+		case roleTracked:
+			a.report(call.Pos(), "%s supplies an async value while %s runs: a binding only reads; supply it as the view is made, in a handler or in a Watch's apply", a.src(call), r)
+		case roleGoroutine:
+			a.report(call.Pos(), "%s supplies an async value in a goroutine: async values belong to the main thread; take c := ui.Current() before the goroutine starts and supply it in c.Post", a.src(call))
+		}
+		return
+	}
 	if windowValue(fn) {
 		if a.context(call, true) == roleBuild {
 			a.report(call.Pos(), "%s reads a value of the window in a view's body, which runs once: it is what it was as the view was made and is never followed; read it in a function given to the element, a memo or an effect (for colors, style with s.Palette), or once on purpose in ui.Untrack", a.src(call))
@@ -1008,6 +1032,13 @@ func (a *analysis) checkCall(call *ast.CallExpr) {
 		case "NewSignal", "NewSignalFunc", "NewMemo", "NewMemoFunc":
 			if a.context(call, false) == roleTracked {
 				a.report(call.Pos(), "ui.%s in a binding makes a new one each time the binding runs, losing its value: make it in the component's body", fn.Name())
+			}
+		case "NewAsyncSource":
+			switch r := a.context(call, false); r {
+			case roleTracked, roleEffect:
+				a.report(call.Pos(), "ui.%s in %s makes a new one each time it runs, losing its value: make it in the component's body", fn.Name(), r)
+			case roleHandler, roleGoroutine, roleInit, roleDraw, roleUntrackedDraw:
+				a.report(call.Pos(), "ui.%s made in %s panics: make it in a view, Show, For or Dynamic", fn.Name(), r)
 			}
 		case "NewAsync", "NewAsyncFunc":
 			switch r := a.context(call, false); r {

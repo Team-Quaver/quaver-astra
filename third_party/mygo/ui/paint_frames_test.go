@@ -53,7 +53,7 @@ func TestFramesStayWholeWhenTheAtlasFills(t *testing.T) {
 	var discs Element
 	tt := NewTester(func() {
 		discs = Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Draw(func(p *Painter, r Rect) {
-			for i := 0; i < 48; i++ {
+			for i := range 48 {
 				var path Path
 				cx := r.X + 60 + float32(i%8)*110
 				cy := r.Y + 60 + float32(i/8)*110
@@ -67,7 +67,7 @@ func TestFramesStayWholeWhenTheAtlasFills(t *testing.T) {
 	if n := countBlue(tt.Image()); n < 48*3000 {
 		t.Fatalf("the first frame shows %d pixels of discs", n)
 	}
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		discs.Repaint()
 		tt.Frame()
 		if !bytes.Equal(tt.Image().Pix, want) {

@@ -253,6 +253,7 @@ func (f *forStoreList[T, K]) newRow(k K, item T, i int) *forStoreRow[T, K] {
 	e, c := f.e, f.c
 	r := &forStoreRow[T, K]{owner: reactive.NewRoot(), item: item, key: k, index: i}
 	r.group = e.alloc(kindGroup)
+	e.n(r.group).grp |= groupBoundary
 	r.gen = e.n(r.group).gen
 	e.insert(f.id, r.group, 0)
 	e.setNodeKey(r.group, k)

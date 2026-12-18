@@ -132,10 +132,50 @@ func newProject(path, name, module string) (string, templateData, error) {
 	}
 	data.Slug = slugify(data.Name)
 	if data.Module == "" {
-		data.Module = data.Slug
+		data.Module = moduleName(data.Slug)
 	}
-	data.Identifier = "com.example." + strings.ReplaceAll(data.Slug, "-", "")
+	id := strings.ReplaceAll(data.Slug, "-", "")
+	if id[0] <= '9' {
+		id = "app" + id // the names of an Android package start with a letter
+	}
+	data.Identifier = "com.example." + id
 	return dir, data, nil
+}
+
+// moduleName returns the module path of an app: its slug, with -app after
+// it where Go has the name taken, by the standard library (time, image), a
+// pattern of packages (all, tool), a line of go.mod (go, toolchain) or main,
+// which tests cannot import, or refuses it, as the devices of Windows.
+func moduleName(slug string) string {
+	switch slug {
+	case "all", "cmd", "go", "main", "std", "tool", "toolchain", "work":
+		return slug + "-app"
+	}
+	root := projectGOROOT()
+	if reservedFileName.MatchString(slug) || root != "" && isDir(filepath.Join(root, "src", slug)) {
+		return slug + "-app"
+	}
+	return slug
+}
+
+// projectGOROOT returns the GOROOT of new projects, or "": their go.mod may
+// have Go switch to a newer toolchain, whose standard library has more.
+func projectGOROOT() string {
+	dir, err := os.MkdirTemp("", "mygo-init-")
+	if err != nil {
+		return ""
+	}
+	defer os.RemoveAll(dir)
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), fmt.Appendf(nil, "module app\n\ngo %s\n", goVersion()), 0o644); err != nil {
+		return ""
+	}
+	var out bytes.Buffer
+	cmd := goCommand(dir, nil, "env", "GOROOT")
+	cmd.Stdout = &out
+	if cmd.Run() != nil {
+		return ""
+	}
+	return strings.TrimSpace(out.String())
 }
 
 // initNative creates a project of native UI in dir: a Go module, without
@@ -150,8 +190,9 @@ func initNative(dir string, data templateData, local string) error {
 }
 
 // writeProject writes a template into dir with the app's icon and its Go
-// module, which depends on MyGo, from local when it is a checkout, and,
-// with tool, has the CLI as a tool.
+// module, which depends on MyGo, from local when it is a checkout. With
+// tool, or local, whose CLI the scripts of package.json run with go run, the
+// module has the CLI as a tool, which keeps what it needs in go.sum.
 func writeProject(dir, tmpl string, data templateData, local string, tool bool) error {
 	if err := writeTemplate(dir, tmpl, data); err != nil {
 		return err
@@ -168,10 +209,7 @@ func writeProject(dir, tmpl string, data templateData, local string, tool bool) 
 		if err != nil {
 			return err
 		}
-		if tool {
-			gomod += "\ntool " + cliTool + "\n"
-		}
-		gomod += fmt.Sprintf("\nrequire github.com/egoist/mygo v0.0.0\n\nreplace github.com/egoist/mygo => %s\n", abs)
+		gomod += fmt.Sprintf("\ntool %s\n\nrequire github.com/egoist/mygo v0.0.0\n\nreplace github.com/egoist/mygo => %s\n", cliTool, abs)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(gomod), 0o644); err != nil {
 		return err
@@ -262,8 +300,8 @@ func writeTemplateDir(dir, tmpl string, data templateData) error {
 		if err != nil {
 			return err
 		}
-		if strings.HasSuffix(target, ".tmpl") {
-			target = strings.TrimSuffix(target, ".tmpl")
+		if before, ok := strings.CutSuffix(target, ".tmpl"); ok {
+			target = before
 			t, err := template.New(rel).Funcs(templateFuncs).Parse(string(content))
 			if err != nil {
 				return err

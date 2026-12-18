@@ -332,6 +332,137 @@ func TestMemoSetAfterPanic(t *testing.T) {
 	}
 }
 
+// failures counts what fails under a new owner with an error boundary,
+// which fn makes its content in.
+func failures(fn func()) map[Node]bool {
+	failed := map[Node]bool{}
+	b := NewOwner()
+	b.SetBoundary(Boundary{
+		Fail:    func(n Node, _ any) { failed[n] = true },
+		Recover: func(n Node) { delete(failed, n) },
+	})
+	b.Run(fn)
+	return failed
+}
+
+// A memo that failed in its turn and that no effect reads any more, itself
+// or through other memos, fails no more: nothing would compute it again.
+func TestFailedMemoNoLongerRead(t *testing.T) {
+	for _, through := range []bool{false, true} {
+		div, on := NewSignal(1), NewSignal(true)
+		var failed map[Node]bool
+		root(t, func() {
+			failed = failures(func() {
+				m := NewMemo(func() int { return 100 / div.Get() })
+				read := m
+				if through {
+					read = NewMemo(func() int { return m.Get() + 1 })
+				}
+				NewEffect(func() {
+					if on.Get() {
+						read.Get()
+					}
+				})
+			})
+		})
+		div.Set(0)
+		if len(failed) == 0 {
+			t.Fatalf("through a memo %v: the boundary heard of no failure", through)
+		}
+		on.Set(false)
+		if len(failed) != 0 {
+			t.Errorf("through a memo %v: the boundary still has a failure of a memo nothing reads", through)
+		}
+		on.Set(true)
+		if len(failed) == 0 {
+			t.Errorf("through a memo %v: the effect reads the memo that panics again, untold", through)
+		}
+		div.Set(1)
+		if len(failed) != 0 {
+			t.Errorf("through a memo %v: the boundary still has a failure after all ran through", through)
+		}
+	}
+}
+
+// A memo read only by a memo that no effect reads fails nothing as what it
+// read changes: it panics in what reads them.
+func TestMemoReadByUnreadMemo(t *testing.T) {
+	div := NewSignal(1)
+	var m *Memo[int]
+	root(t, func() {
+		inner := NewMemo(func() int { return 100 / div.Get() })
+		m = NewMemo(func() int { return inner.Get() + 1 })
+	})
+	m.Peek()
+	div.Set(0) // with no boundary, a failure would go on as a panic
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("reading the memo did not panic")
+			}
+		}()
+		m.Peek()
+	}()
+	div.Set(2)
+	if got := m.Peek(); got != 51 {
+		t.Errorf("Peek %d, want 51", got)
+	}
+}
+
+// An effect that failed reading a memo runs again as the memo computes
+// without panicking, though its value is the one before it panicked, and
+// though the panic came through memos that did not run.
+func TestFailedReaderOfUnchangedMemo(t *testing.T) {
+	for through := range 3 {
+		a, b := NewSignal(1), NewSignal(0)
+		var failed map[Node]bool
+		got := -1
+		root(t, func() {
+			failed = failures(func() {
+				m := NewMemo(func() int { return 4 / a.Get() / 4 })
+				for range through {
+					from := m
+					m = NewMemo(func() int { return from.Get() })
+				}
+				NewEffect(func() { got = b.Get() + m.Get() })
+			})
+		})
+		// Both at once: the effect runs first, and reads the memo.
+		Batch(func() { b.Set(10); a.Set(0) })
+		if len(failed) == 0 {
+			t.Fatalf("through %d memos: the boundary heard of no failure", through)
+		}
+		a.Set(1)
+		if len(failed) != 0 || got != 11 {
+			t.Errorf("through %d memos: %d failures left, the effect saw %d, want none and 11", through, len(failed), got)
+		}
+	}
+}
+
+// Memo.Set ends the failure of a memo that panicked, and runs what failed
+// reading it, though the value is the one before.
+func TestMemoSetEndsFailure(t *testing.T) {
+	a, b := NewSignal(1), NewSignal(0)
+	var failed map[Node]bool
+	var m *Memo[int]
+	got := -1
+	root(t, func() {
+		failed = failures(func() {
+			m = NewMemo(func() int { return 1 / a.Get() })
+			NewEffect(func() { got = b.Get() + m.Get() })
+		})
+	})
+	a.Set(0)  // the memo fails in its turn
+	b.Set(10) // and the effect reading it
+	if len(failed) != 2 {
+		t.Fatalf("%d failures, want the memo's and the effect's", len(failed))
+	}
+	m.Set(1)
+	if len(failed) != 0 || got != 11 {
+		t.Errorf("%d failures left, the effect saw %d, want none and 11", len(failed), got)
+	}
+}
+
 // Writes of a Set in an owned scope are reported, those that change
 // nothing too.
 func TestSetWritesReported(t *testing.T) {

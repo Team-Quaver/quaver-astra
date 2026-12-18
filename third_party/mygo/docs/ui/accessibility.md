@@ -176,8 +176,10 @@ widget tells of itself:
 - `KeyShortcuts(mods, key)` names a key that presses or focuses the
   element (`aria-keyshortcuts`), written as the platform's menus write
   it; handle the key with `Shortcut`. Call it once for each key.
-- `Multiselectable(v)`, `ReadOnly(v)` and `Multiline(on)` tell of a list
-  choosing several items and of a field of your own.
+- `Multiselectable(v)`, `ReadOnly(v)`, `Multiline(on)` and
+  `Placeholder(v)` tell of a list choosing several items and of a text
+  field of your own (`Multiline` and `Placeholder` apply to
+  `RoleTextField`).
 - `RowCount(n)`, `ColumnCount(n)`, `RowIndex(i)` and `ColumnIndex(i)`
   place the rows and cells of a table or grid of your own that makes only
   those in view among all of them, from 1; a count of -1 is not known.
@@ -189,9 +191,9 @@ widget tells of itself:
   elements inside it stay, as a box that only lays them out; one that
   takes the focus is read as a group.
 
-`Expanded`, `Busy`, `Value`, `Range`, `Multiselectable`, `ReadOnly` and
-`Error` take a value, or a signal, memo or function giving one, which
-they follow:
+`Expanded`, `Busy`, `Value`, `Placeholder`, `Range`, `Multiselectable`,
+`ReadOnly` and `Error` take a value, or a signal, memo or function giving
+one, which they follow:
 
 ```go
 ui.Button("Details").Expanded(open).OnClick(func() { open.Set(!open.Peek()) })

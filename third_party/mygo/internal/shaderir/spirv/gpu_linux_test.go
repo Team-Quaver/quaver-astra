@@ -1,10 +1,11 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package spirv
 
 import (
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -103,9 +104,7 @@ func uniformWords(p *shaderir.Program, values map[string][]uint32, images [4]*te
 		inst = append(inst, params[4][3], params[4][0], params[4][1], 1)
 		v[shader.InstanceUniform] = fs(inst...)
 	}
-	for k, w := range values {
-		v[k] = w
-	}
+	maps.Copy(v, values)
 	var out []uint32
 	for i, n := range interp.UniformWords(p) {
 		w := v[p.UniformNames[i]]

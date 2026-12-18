@@ -149,13 +149,18 @@ let rootStyle: HTMLStyleElement | null = null;
   let inPage = false; // a drag started in this page: none of our business
   w.addEventListener("dragstart", () => (inPage = true), true);
   w.addEventListener("dragend", () => (inPage = false), true);
-  const external = (e: DragEvent) =>
-    !inPage && !!e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files");
+  const types = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []);
+  // WebKitGTK since 2.50.3 hides the files dragged from pages, "Files" and
+  // all (https://bugs.webkit.org/show_bug.cgi?id=323277): a URI list is
+  // left, without the plain text that links come with.
+  const hidden = (e: DragEvent) =>
+    __MYGO_CONFIG__.platform === "linux" && types(e).includes("text/uri-list") && !types(e).includes("text/plain");
+  const external = (e: DragEvent) => !inPage && (types(e).includes("Files") || hidden(e));
   w.addEventListener(
     "drop",
     (e: DragEvent) => {
       const files = e.dataTransfer?.files;
-      if (inPage || !files?.length) return;
+      if (inPage || !files || !(files.length || hidden(e))) return;
       const m = __MYGO_CONFIG__.secret + JSON.stringify({ t: "drop", x: Math.round(e.clientX), y: Math.round(e.clientY) });
       try {
         raw.postWithFiles ? raw.postWithFiles(m, files) : raw.post(m, true);

@@ -44,7 +44,7 @@ on the screen. Sizes and positions are in device-independent pixels.
 | `Width`, `Height` | the size of the window, or of what it shows with `UseContentSize` |
 | `X`, `Y` | the top-left corner; the window is centered when both are 0 |
 | `Position` | the top-left corner, taken as given even at 0, 0: the window is never centered, and `X`, `Y` are ignored |
-| `MinWidth`, `MinHeight`, `MaxWidth`, `MaxHeight` | limits of resizing; 0 means none |
+| `MinWidth`, `MinHeight`, `MaxWidth`, `MaxHeight` | limits of resizing, of what the window shows with `UseContentSize`; 0 means none |
 | `FitContent` | sizes the page area to its page's content, and follows it, within the limits above, as a [flyout's](#size-a-flyout-to-its-content) |
 | `StateKey` | remembers the window's bounds and state under this key, see [below](#remember-where-windows-were) |
 | `Hidden` | creates the window without showing it |
@@ -53,7 +53,7 @@ on the screen. Sizes and positions are in device-independent pixels.
 | `Frameless` | no title bar and borders: the page draws them, see [custom title bars](frontend.md#custom-title-bars), or the [native UI](ui/windows.md) |
 | `TitleBarStyle` | hides the title bar but keeps the window buttons over the page, see [custom title bars](frontend.md#custom-title-bars), or over [native UI](ui/windows.md) |
 | `TrafficLightPosition` | moves the window buttons of a hidden title bar (macOS) |
-| `TitleBarHeight` | the height of the title bar the page draws under the window buttons (Linux, Windows) |
+| `TitleBarHeight` | the height of the title bar the page draws under the window buttons, centered in it on macOS and Linux |
 | `HideWindowButtons` | hides the window buttons of a hidden title bar, which keeps its resizing top edge, shadow and corners: the page draws its own and calls `Minimize`, `Maximize`, `Unmaximize` and `Close` |
 | `Transparent`, `Vibrancy` | a transparent window, and the material behind a transparent page or [native UI](ui/windows.md) (macOS, Windows 11 22H2): `VibrancyGlass` and `VibrancyGlassClear` are macOS 26's Liquid Glass. On Windows, a transparent window of native UI shows what is behind it where it draws nothing, and a window with a material has no menu bar: Alt and F10 open its menus in a popup |
 | `VibrancyTint` | tints Liquid Glass, in CSS syntax such as `"rgba(0, 122, 255, 0.3)"` or `"light-dark(...)"`; other materials and platforms ignore it (macOS 26). `SetVibrancyTint` changes it later |
@@ -61,6 +61,7 @@ on the screen. Sizes and positions are in device-independent pixels.
 | `BackgroundColor` | fills the window until the page paints, in CSS syntax such as `"#1e1e1e"`, or `"light-dark(#f5f5f7, #1e1e1e)"` to follow the appearance |
 | `Opacity` | between 0 and 1 |
 | `IgnoreMouseEvents` | creates the window letting the mouse through to what is behind it, as `SetIgnoreMouseEvents(true)` does later (see [click-through windows](#click-through-windows)) |
+| `ContentProtection` | creates the window excluded from screenshots and screen recordings, as `SetContentProtection(true)` does later, so it never flashes into a capture before it shows (macOS, Windows) |
 | `DisableResize`, `DisableMove`, `DisableMinimize`, `DisableMaximize`, `DisableClose`, `DisableFocus`, `DisableFullScreen`, `DisableShadow` | take abilities away. `DisableFocus` keeps the window from taking focus or activating the app when shown or clicked — useful for HUDs and edge sensors; because it never takes keyboard focus, it cannot receive text input (desktop only; flyouts use `FlyoutOptions.Focusable`). On Linux under Wayland, `DisableShadow` keeps a frameless window or a hidden title bar without the shadow and border GTK draws around them. On Windows, a frameless window with `DisableShadow` and `DisableResize`, and no `CornerRadius`, shows nothing of the system's: it takes any size, below the 136 by 39 pixels Windows keeps windows with a caption at, and a panel keeps square corners |
 | `AlwaysOnTop` | keeps the window above others; under Wayland only a frameless one out of the taskbar, see [click-through windows](#click-through-windows) |
 | `SkipTaskbar` | leaves the window out of the taskbar (Linux, Windows) |
@@ -104,7 +105,9 @@ such as `IsVisible` or `Maximize`, which finds it shown. `OnShow` added
 right after `NewWindow` hears that show, and `Hide` keeps it from
 happening. Called from another goroutine, `NewWindow` shows the window and
 returns while the main thread goes on drawing it: guard the variable
-there, or set it with `Window.Update`.
+there, or set it with `Window.Update`. A view that has no such variable at
+hand finds its window with `mygo.CurrentWindow()`
+([Finding windows](#finding-windows)).
 
 ## Remember where windows were
 
@@ -278,7 +281,9 @@ Other properties:
   `SetVibrancy` change what the options set. On Windows, `SetVibrancy`
   changes the material of a window created with one, and shows none in
   other windows. On Linux, a window keeps the shadow it was created with
-  (`DisableShadow`).
+  (`DisableShadow`). A window outside the limits `SetMinimumSize` or
+  `SetMaximumSize` gives grows or shrinks to them, its top-left corner
+  staying put, unless it is minimized, maximized or in full screen.
 - `SetIcon(png)` gives the window its own icon in its title bar and taskbar
   button (Linux, Windows).
 - `SetSkipTaskbar` hides the window from the taskbar (Linux, Windows).
@@ -664,8 +669,6 @@ hides. Clicks in the panel leave it active too.
 ```go
 mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory) // no Dock icon (macOS)
 mygo.App.OnWindowAllClosed(func() {})                     // keep running with no window
-var quitting bool // a quit closes the panel
-mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { quitting = true })
 
 mygo.App.WhenReady(func() {
 	panel := mygo.NewWindow(mygo.WindowOptions{
@@ -682,7 +685,7 @@ mygo.App.WhenReady(func() {
 	// on Escape, Cmd-W or Alt-F4, and as the user goes elsewhere. A quit
 	// closes it: a window kept open cancels the quit.
 	panel.OnClose(func(e *mygo.CloseEvent) {
-		if !quitting {
+		if !e.Quitting {
 			e.PreventDefault()
 			panel.Hide()
 		}
@@ -804,7 +807,7 @@ slow work. Each `On…` method returns a function that removes the listener.
 
 | Event | When |
 |---|---|
-| `OnClose(func(e *mygo.CloseEvent))` | the window is about to close, by the user or `Close`; `e.PreventDefault()` keeps it open |
+| `OnClose(func(e *mygo.CloseEvent))` | the window is about to close, by the user or `Close`; `e.PreventDefault()` keeps it open, and `e.Quitting` says that the app is quitting, which closes it |
 | `OnClosed` | the window closed |
 | `OnFocus`, `OnBlur` | it gained or lost the keyboard focus |
 | `OnShow`, `OnHide` | it was shown or hidden |
@@ -1566,6 +1569,12 @@ than keep the ID.
 - `mygo.Windows()` lists the open windows, `mygo.FocusedWindow()` returns
   the focused one and `mygo.WindowByID(id)` the one with an `ID()`, which
   pages know as `runtime().windowId`.
+- `mygo.CurrentWindow()` returns the window whose native UI runs: the one
+  whose view is being made, or whose event handler, effect or timer runs
+  (a flyout's own window in a flyout), focused or not. A component deep in
+  a view finds its window with it, to parent a dialog to it or close it:
+  `ui.Button("Close").OnClick(func() { mygo.CurrentWindow().Close() })`.
+  Outside native UI, and on other goroutines, it returns nil.
 - `mygo.CallerWindow(ctx)` returns the window whose page called a bound
   method, and `mygo.CallerPage(ctx)` the page: the window's, or that of a
   web view in a window of native UI ([Web view](ui/web-view.md)). Given
@@ -1601,6 +1610,12 @@ if err := mygo.Theme.SetGTKCSS(flatFrame); err != nil {
 - GTK takes the sheet at the user's priority
   (`GTK_STYLE_PROVIDER_PRIORITY_USER`): its rules win over the theme's,
   MyGo's own and those of the user's `~/.config/gtk-4.0/gtk.css`.
+- While the app sets light or dark (`Theme.SetSource`) and the colors of
+  the user's `gtk.css` are the other appearance's, as KDE's `colors.css`
+  names Breeze's for the desktop's scheme, the colors the theme names for
+  the app's appearance come above them. Where the appearances match, the
+  desktop's colors stay. The user's other rules stay too, and the app's
+  sheet still wins.
 - Another call replaces the sheet, as a switch of the app's theme does, and
   `""` removes it. A sheet that does not parse returns GTK's error, with
   where it is, and the sheet set before stays.

@@ -77,16 +77,16 @@ func TestStyleHashThemedColors(t *testing.T) {
 	}
 }
 
-// A sweep frees the styles nothing holds, and keeps the held and the
-// pinned; a slot made again has a new id, which the old one never names.
+// A sweep frees the styles nothing holds, and keeps the held; a slot made
+// again has a new id, which the old one never names.
 func TestStyleTableSweep(t *testing.T) {
 	tb := newStyleTable()
 	held := tb.styleID(style.Of(style.Width(1), style.Hover(style.Opacity(0.5))))
-	pinned := tb.pin(tb.styleID(style.Width(2)))
+	pinned := tb.styleID(style.Width(2))
 	gone := tb.styleID(style.Width(3))
 	hovered := tb.resolve(held, uint16(stateHover), false)
 	goneHovered := tb.resolve(tb.styleID(style.Of(style.Width(4), style.Hover(style.Width(5)))), uint16(stateHover), false)
-	tb.sweep(func(keep func(uint32)) { keep(held); keep(hovered) })
+	tb.sweep(func(t *styleTable) { t.keep(&held); t.keep(&hovered); t.keep(&pinned) })
 	if len(tb.free) != 3 {
 		t.Fatalf("%d slots freed, not 3 (Width 3 and 4, and 4 hovered)", len(tb.free))
 	}
@@ -253,11 +253,11 @@ func TestStyleTableSweepShortcuts(t *testing.T) {
 	a, b := tb.styleID(style.Width(1)), tb.styleID(style.Height(2))
 	m := tb.merged(a, b)
 	gone := tb.styleID(style.Gap(3))
-	tb.sweep(func(keep func(uint32)) { keep(a); keep(b) })
+	tb.sweep(func(t *styleTable) { t.keep(&a); t.keep(&b) })
 	if again := tb.styleID(style.Gap(3)); again == gone || tb.get(again).Gap != 3 {
 		t.Fatalf("a swept style interned again is id %d (was %d), holding %+v", again, gone, *tb.get(again))
 	}
-	if again := tb.merged(a, b); again == m || !tb.get(again).equal(ptr(resolved(style.Width(1), style.Height(2)))) {
+	if again := tb.merged(a, b); again == m || !tb.get(again).equal(new(resolved(style.Width(1), style.Height(2)))) {
 		t.Fatalf("a swept merge made again is id %d (was %d), holding %+v", again, m, *tb.get(again))
 	}
 	if tb.styleID(style.Width(1)) != a || tb.styleID(style.Height(2)) != b {
@@ -275,9 +275,6 @@ func stylePadding(off uintptr) bool {
 	}
 	return false
 }
-
-// ptr returns a pointer to a copy of v.
-func ptr[T any](v T) *T { return &v }
 
 // TestComposeOverNothing: an app's style over no style of an element's
 // own, at the default spacing, is the app's, as composeStyle takes it

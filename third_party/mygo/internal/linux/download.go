@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -83,11 +83,11 @@ func hookDownloads() {
 	}
 }
 
-// downloadFor returns the WebKitDownload of url saved at path, or 0 when
-// none is running.
-func downloadFor(url, path string) ptr {
+// downloadFor returns w's WebKitDownload of url saved at path, or 0
+// when none is running.
+func downloadFor(w *window, url, path string) ptr {
 	for d, dl := range downloads {
-		if dl.url == url && dl.path == path {
+		if dl.w == w && dl.url == url && dl.path == path {
 			return d
 		}
 	}
@@ -105,20 +105,21 @@ var downloadProgress platform.DownloadProgress
 func LinkDownloadControls(progress platform.DownloadProgress) func(p platform.Page, url, path string, action platform.DownloadAction) error {
 	downloadProgress = progress
 	return func(p platform.Page, url, path string, action platform.DownloadAction) error {
-		if _, ok := p.(*window); !ok {
+		w, ok := p.(*window)
+		if !ok {
 			return platform.ErrUnsupported
 		}
-		return controlDownload(url, path, action)
+		return controlDownload(w, url, path, action)
 	}
 }
 
 // controlDownload cancels or watches a download; WebKitGTK cannot pause
 // one.
-func controlDownload(url, path string, action platform.DownloadAction) error {
+func controlDownload(w *window, url, path string, action platform.DownloadAction) error {
 	if action == platform.DownloadPause || action == platform.DownloadResume {
 		return platform.ErrUnsupported
 	}
-	d := downloadFor(url, path)
+	d := downloadFor(w, url, path)
 	if d == 0 {
 		return platform.ErrNoDownload
 	}

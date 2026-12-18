@@ -18,7 +18,7 @@ func TestThemedMarksOnlyItsSubtree(t *testing.T) {
 	view := func(show *Signal[bool], th *Signal[*Theme]) func() {
 		return func() {
 			Column().Children(func() {
-				for i := 0; i < 40; i++ {
+				for i := range 40 {
 					Textf("sibling %02d", i)
 				}
 				Show(show, func() {
@@ -27,7 +27,7 @@ func TestThemedMarksOnlyItsSubtree(t *testing.T) {
 						Text("inside words")
 					})
 				})
-				for i := 0; i < 5; i++ {
+				for i := range 5 {
 					Textf("after %d", i)
 				}
 			})
@@ -71,7 +71,7 @@ func TestThemedChangeReachesItsLayers(t *testing.T) {
 		return func() {
 			Current().SetTheme(LightTheme())
 			Column().Style(style.Padding(20), style.Gap(8)).Children(func() {
-				for i := 0; i < 5; i++ {
+				for i := range 5 {
 					Textf("sibling %d", i)
 				}
 				Themed(th).Children(func() {

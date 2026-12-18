@@ -360,9 +360,13 @@ func (e *engine) animateTransforms(id nodeID, mp **motionState, a, b *cstyle, an
 		m.transforms = &transformMix{}
 	}
 	m.transforms.from, m.transforms.to = from, slices.Clone(to)
+	fresh := t == nil
 	t = &track{}
 	t.jump([]float64{0}, now)
 	m.tracks[propTransforms] = t
 	t.to([]float64{1}, anim, now)
+	if fresh && !e.inFrame {
+		t.latchStart(e.frameInterval())
+	}
 	return true
 }

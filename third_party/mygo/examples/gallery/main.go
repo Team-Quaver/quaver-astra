@@ -339,7 +339,7 @@ func (g *gallery) toolbar() {
 			p := g.router.Path()
 			page := pageOf(p)
 			path := []string{page}
-			if row := strings.TrimPrefix(p, pagePath(page)+"/"); row != p {
+			if row, ok := strings.CutPrefix(p, pagePath(page)+"/"); ok {
 				path = append(path, "Row "+row)
 			}
 			return path

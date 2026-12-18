@@ -911,3 +911,37 @@ func TestEscapePassesInertOverlays(t *testing.T) {
 		t.Errorf("Escape over an inert overlay: the sheet %v, the element inside it took %d", sheet.Peek(), inner)
 	}
 }
+
+// A closing overlay stays mounted, but its window shortcut yields to the
+// one underneath while the overlay is inert.
+func TestShortcutPassesInertOverlay(t *testing.T) {
+	ignores, hidden := NewSignal(false), NewSignal(false)
+	var got string
+	tt := NewTester(func() {
+		Shortcut(Cmd, KeyK, func() { got += "window" })
+		Overlay(func() {
+			Box().IgnoreInput(ignores).AccessHidden(hidden).Children(func() {
+				Shortcut(Cmd, KeyK, func() { got += "overlay" })
+			})
+		})
+	}, 300, 200)
+	defer tt.Close()
+	for _, tc := range []struct {
+		ignore, hide bool
+		want         string
+	}{
+		{false, false, "overlay"},
+		{true, false, "overlay"},
+		{true, true, "window"},
+		{false, true, "overlay"},
+	} {
+		ignores.Set(tc.ignore)
+		hidden.Set(tc.hide)
+		tt.Frame()
+		got = ""
+		tt.Key(Cmd, KeyK)
+		if got != tc.want {
+			t.Errorf("IgnoreInput(%v) AccessHidden(%v): got %q, want %q", tc.ignore, tc.hide, got, tc.want)
+		}
+	}
+}

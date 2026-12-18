@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -171,3 +172,21 @@ func shortcutTarget(path string) string {
 // OpenApplication starts an app of the Applications folder by its shell
 // item, with its default verb, or any program by its path.
 func (shell) OpenApplication(path string) error { return shellExecute("", path, "") }
+
+// LaunchExecutable uses CreateProcess through os/exec. Only accept an
+// explicit .exe so neither shortcuts nor batch files go through a shell.
+func LaunchExecutable(path string, options platform.LaunchOptions) error {
+	if strings.HasPrefix(strings.ToLower(path), "shell:") || !strings.EqualFold(filepath.Ext(path), ".exe") {
+		return platform.Unsupported("mygo: launch options require a path to an .exe file")
+	}
+	// Even with a custom PATHEXT, never search for another extension.
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return &os.PathError{Op: "launch", Path: path, Err: os.ErrPermission}
+	}
+	const createNoWindow = 0x08000000
+	return options.Start(path, &syscall.SysProcAttr{CreationFlags: createNoWindow, NoInheritHandles: true}, nil)
+}

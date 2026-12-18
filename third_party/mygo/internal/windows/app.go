@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -103,9 +104,9 @@ type Backend struct {
 	// captions are the windows of the controls of windows with a hidden
 	// title bar (titlebar.go), captionFonts their glyphs by DPI.
 	captions map[uintptr]*captionBar
-	// topEdges are the windows over the top resize borders of windows
-	// without a caption (topedge.go), and their windows.
-	topEdges     map[uintptr]*window
+	// edges are the windows over the resize borders of windows without a
+	// caption (topedge.go), and their windows.
+	edges        map[uintptr]*window
 	captionFonts map[int]captionFont
 	// menuFonts are the fonts of the menu items MyGo draws by DPI,
 	// menuExtra how much Windows widens them by DPI, and menuBrushes the
@@ -152,7 +153,7 @@ func New() *Backend {
 		menus:         newMenuTable(),
 		themeSource:   "system",
 		captions:      map[uintptr]*captionBar{},
-		topEdges:      map[uintptr]*window{},
+		edges:         map[uintptr]*window{},
 		captionFonts:  map[int]captionFont{},
 		surfaces:      map[uintptr]*surface{},
 	}
@@ -351,12 +352,12 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 			if r, ok := c.message(hwnd, uint32(m), wp, lp); ok {
 				return r
 			}
-		} else if w := b.topEdges[hwnd]; w != nil {
-			if r, ok := w.topEdgeMessage(uint32(m), wp, lp); ok {
+		} else if w := b.edges[hwnd]; w != nil {
+			if r, ok := w.edgeMessage(hwnd, uint32(m), wp, lp); ok {
 				return r
 			}
 		} else if s := b.surfaces[hwnd]; s != nil {
-			if r, ok := s.message(hwnd, uint32(m), wp, lp); ok {
+			if r, ok := s.penOrMessage(hwnd, uint32(m), wp, lp); ok {
 				return r
 			}
 		}
@@ -403,12 +404,7 @@ func ownClass(hwnd uintptr) bool {
 	var buf [64]uint16
 	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 	name := syscall.UTF16ToString(buf[:n])
-	for _, c := range []string{appClass, windowClass, captionClass, flyoutShadowClass} {
-		if name == c {
-			return true
-		}
-	}
-	return false
+	return slices.Contains([]string{appClass, windowClass, captionClass, flyoutShadowClass}, name)
 }
 
 // appMessage handles the messages of the application window.
@@ -460,6 +456,7 @@ func (b *Backend) appMessage(m uint32, wp, lp uintptr) (uintptr, bool) {
 			b.traysAppearance()
 		case lp != 0 && wstr(lp) == settingIntl:
 			// The display languages or the regional formats.
+			b.dropMenuFonts()
 			b.h.LocaleChanged()
 		case preferencesChanged(wp, lp):
 			b.h.ThemeChanged()
@@ -673,18 +670,19 @@ func (a appController) SetDockIcon(png []byte) error {
 }
 
 func (a appController) ShowAboutPanel(o platform.AboutPanelOptions) {
-	detail := o.ApplicationVersion
+	var detail strings.Builder
+	detail.WriteString(o.ApplicationVersion)
 	if o.Version != "" {
-		detail += " (" + o.Version + ")"
+		detail.WriteString(" (" + o.Version + ")")
 	}
 	for _, s := range []string{o.Copyright, o.Credits} {
 		if s != "" {
-			detail += "\n" + s
+			detail.WriteString("\n" + s)
 		}
 	}
 	tx := platform.CurrentTexts()
 	title := strings.Replace(tx.About, "\x00", o.ApplicationName, 1)
-	a.b.messageBox(0, &platform.MessageBoxOptions{Type: "info", Title: title, Message: o.ApplicationName, Detail: detail, Buttons: []string{tx.OK}})
+	a.b.messageBox(0, &platform.MessageBoxOptions{Type: "info", Title: title, Message: o.ApplicationName, Detail: detail.String(), Buttons: []string{tx.OK}})
 }
 
 // Package reads the version resource `mygo build` embeds in the

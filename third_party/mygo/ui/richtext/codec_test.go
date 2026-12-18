@@ -1,10 +1,15 @@
 package richtext
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
@@ -264,7 +269,7 @@ func TestCodecsSanitize(t *testing.T) {
 		t.Error(err)
 	}
 	// Another app's copy with the name of this one's is its own text.
-	encodeClip(NewText("my old copy"))
+	clipboardData(NewText("my old copy"))
 	if got, _ := decodeClip([]byte(`{"copy":"1","paragraphs":[{"runs":[{"text":"theirs"}]}]}`)); got.String() != "theirs" {
 		t.Errorf("pasted %q", got.String())
 	}
@@ -420,6 +425,202 @@ func TestHTMLUnderItem(t *testing.T) {
 	} {
 		if got := ParseHTML(html); dump(got) != dump(want) {
 			t.Errorf("%s reads\n%s want\n%s", html, dump(got), dump(want))
+		}
+	}
+}
+
+// Clipboard JSON omits paragraph IDs, while saving the same document
+// keeps them. Encoding one representation must not change the others.
+func TestCopySelectionFormats(t *testing.T) {
+	att := &Attachment{Name: "icon", Width: 12, Height: 8}
+	src := TextOf(Paragraph{Style: ParagraphStyle{ID: "keep"}, Runs: []Run{
+		{Text: "中文\u2028next", Attributes: Attributes{Italic: true}},
+		{Text: "\uFFFC", Attributes: Attributes{Attachment: att}},
+	}}, Paragraph{})
+	before, err := src.MarshalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := clipboardData(src)
+	for format, want := range map[transfer.Format]string{transfer.HTML: src.HTML(), transfer.Text: src.PlainText()} {
+		got, err := data.Read(format)
+		if err != nil || string(got) != want {
+			t.Errorf("%s: got %q, %v, want %q", format, got, err, want)
+		}
+	}
+	raw, err := data.Read(Format)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var other Text
+	if err := other.UnmarshalJSON(raw); err != nil {
+		t.Fatal(err)
+	}
+	if other.ParagraphStyleAt(0).ID != "" || other.String() != src.String() {
+		t.Fatal("unexpected clipboard text or paragraph ID")
+	}
+	if same, ok := decodeClip(raw); !ok || same.AttributesAt(7).Attachment != att {
+		t.Fatal("lost the original attachment")
+	}
+	after, err := src.MarshalJSON()
+	if err != nil || string(after) != string(before) || src.ParagraphStyleAt(0).ID != "keep" {
+		t.Fatal("copy changed the source")
+	}
+}
+
+// Cutting across paragraph boundaries must preserve the clipboard
+// snapshot through undo, redo and subsequent changes to the source.
+func TestCutSelectionSnapshot(t *testing.T) {
+	src := TextOf(
+		Paragraph{Runs: []Run{{Text: "abc"}}},
+		Paragraph{Runs: []Run{{Text: "中\u2028文", Attributes: Attributes{Italic: true}}}},
+		Paragraph{Runs: []Run{{Text: "xyz"}}},
+	)
+	doc := NewDocument(src)
+	tt, _ := richTester(t, doc)
+	doc.SetSelection(1, src.Len()-1)
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyX)
+	if doc.Text().String() != "az" {
+		t.Fatal("unexpected cut result")
+	}
+	data := tt.ClipboardData()
+	doc.Undo()
+	if !doc.Text().Equal(src) {
+		t.Fatal("undo did not restore source")
+	}
+	doc.Redo()
+	if doc.Text().String() != "az" {
+		t.Fatal("redo did not restore cut")
+	}
+	doc.SetText(src.Format(0, src.Len(), func(a *Attributes) { a.Italic = false }))
+	raw, err := data.Read(Format)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := decodeClip(raw)
+	if !ok || got.String() != "bc\n中\u2028文\nxy" || !got.AttributesAt(3).Italic {
+		t.Fatalf("clipboard changed: %q", got.String())
+	}
+	if text, err := data.Read(transfer.Text); err != nil || string(text) != "bc\n中\n文\nxy" {
+		t.Fatalf("plain text %q: %v", text, err)
+	}
+}
+
+func TestMarshalClipJSONMatchesStdlib(t *testing.T) {
+	// Guard against new fields being added to clip structs without updating marshalClipJSON.
+	if got := reflect.TypeFor[clipText]().NumField(); got != 2 {
+		t.Fatalf("clipText has %d fields, update marshalClipJSON", got)
+	}
+	if got := reflect.TypeFor[clipParagraph]().NumField(); got != 2 {
+		t.Fatalf("clipParagraph has %d fields, update marshalClipJSON", got)
+	}
+	if got := reflect.TypeFor[clipRun]().NumField(); got != 3 {
+		t.Fatalf("clipRun has %d fields, update appendClipRunJSON", got)
+	}
+	if got := reflect.TypeFor[ParagraphStyle]().NumField(); got != 12 {
+		t.Fatalf("ParagraphStyle has %d fields, update appendParagraphStyleJSON", got)
+	}
+	if got := reflect.TypeFor[clipAttributes]().NumField(); got != 11 {
+		t.Fatalf("clipAttributes has %d fields, update appendClipRunJSON", got)
+	}
+	if got := reflect.TypeFor[clipAttachment]().NumField(); got != 4 {
+		t.Fatalf("clipAttachment has %d fields, update appendClipRunJSON", got)
+	}
+
+	paras := []Paragraph{
+		{
+			Style: ParagraphStyle{
+				Heading: 2, List: Tasks, Checked: true, Indent: 3, Align: AlignCenter,
+				Quote: true, QuoteDepth: 2, CodeBlock: true, CodeInfo: "go <main> & \"test\"",
+				Row: HeaderRow, Columns: "lcr-", ID: "p-1",
+			},
+			Runs: []Run{
+				{
+					Text: "a\"b\\c<d>&e\bf\fg\th\x01i\u2028j\u2029\xff中文",
+					Attributes: Attributes{
+						Font: "Inter", Size: 1e-7, Weight: 700, Italic: true, Underline: true,
+						Strikethrough: true, Code: true,
+						Color:      style.RGBA(12, 34, 56, 0.5),
+						Background: style.RGB(200, 210, 220),
+						Link:       "https://example.com/?a=1&b=<2>",
+						Tag:        "tag<1>",
+					},
+				},
+				{
+					Text: "\uFFFC",
+					Attributes: Attributes{
+						Attachment: &Attachment{Name: "pic\"1", URL: "https://x.test/a&b", Width: 12.25, Height: 1e21},
+					},
+				},
+				{
+					Text:       "cutoff",
+					Attributes: Attributes{Size: 1e-6},
+				},
+			},
+		},
+		{Style: ParagraphStyle{ID: "empty"}},
+	}
+
+	buildRef := func(copyName string, dropID bool) []byte {
+		c := clipText{Copy: copyName, Paragraphs: make([]clipParagraph, 0, len(paras))}
+		for _, p := range paras {
+			st := p.Style
+			if dropID {
+				st.ID = ""
+			}
+			cp := clipParagraph{Style: st, Runs: make([]clipRun, 0, len(p.Runs))}
+			for _, r := range p.Runs {
+				a := r.Attributes
+				cr := clipRun{Text: newlines(r.Text), Attributes: clipAttributes{
+					Font: a.Font, Size: a.Size, Weight: a.Weight, Italic: a.Italic, Underline: a.Underline,
+					Strikethrough: a.Strikethrough, Code: a.Code, Link: a.Link, Tag: a.Tag,
+				}}
+				if a.Color.A > 0 {
+					cr.Attributes.Color = cssColor(a.Color)
+				}
+				if a.Background.A > 0 {
+					cr.Attributes.Background = cssColor(a.Background)
+				}
+				if at := a.Attachment; at != nil {
+					w, h := at.size()
+					cr.Attachment = &clipAttachment{Name: at.Name, URL: at.URL, Width: w, Height: h}
+				}
+				cp.Runs = append(cp.Runs, cr)
+			}
+			c.Paragraphs = append(c.Paragraphs, cp)
+		}
+		b, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	for _, tc := range []struct {
+		name     string
+		copyName string
+		dropID   bool
+	}{
+		{"save", "", false},
+		{"clipboard", "proc-1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := marshalClipJSON(tc.copyName, slices.All(paras), len(paras), tc.dropID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := buildRef(tc.copyName, tc.dropID)
+			if string(got) != string(want) {
+				t.Fatalf("mismatch:\ngot:  %s\nwant: %s", got, want)
+			}
+		})
+	}
+
+	for _, bad := range []float32{float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1))} {
+		badParas := []Paragraph{{Runs: []Run{{Text: "x", Attributes: Attributes{Size: bad}}}}}
+		if _, err := marshalClipJSON("", slices.All(badParas), len(badParas), false); err == nil {
+			t.Fatalf("marshalClipJSON(Size=%v) succeeded, want error", bad)
 		}
 	}
 }

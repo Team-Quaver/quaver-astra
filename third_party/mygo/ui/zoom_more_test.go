@@ -158,6 +158,25 @@ func TestScrollHandlerAroundContainer(t *testing.T) {
 	}
 }
 
+// A pinch over a disabled subtree reaches no handler inside it, and
+// goes to the one around it, as scrolls do (a map zooms under a
+// disabled button over it).
+func TestZoomDisabledAncestor(t *testing.T) {
+	outer, inner := 0, 0
+	tt := NewTester(func() {
+		Box().Style(style.Width(300), style.Height(300)).OnPinch(func(Pinch) { outer++ }).Children(func() {
+			Box().Style(style.Width(200), style.Height(200)).Disabled(true).Children(func() {
+				Box().Style(style.Width(100), style.Height(100)).OnPinch(func(Pinch) { inner++ })
+			})
+		})
+	}, 300, 300)
+	tt.Pinch(Point{50, 50}, 1.5)
+	tt.Frame()
+	if outer != 1 || inner != 0 {
+		t.Errorf("a pinch over a disabled subtree: outer heard %d, inner %d; want 1, 0", outer, inner)
+	}
+}
+
 // Pinching over an element that hears no pinches goes on to the one
 // around it, as scrolling does; one that hears them takes them. (Before
 // 1.0 a handler could leave a pinch it heard; OnPinch takes them all.)

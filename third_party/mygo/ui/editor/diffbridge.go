@@ -135,7 +135,8 @@ func (s *diffSide) edges(st *lineLook, line int, ed *editor) {
 	hs := s.d.model.hunks
 	dc := s.colors(ed)
 	color, start, end := dc.added, func(h *diff.Hunk) int { return h.A0 }, func(h *diff.Hunk) int { return h.A1 }
-	n := ed.view.text.LineCount()
+	// The lines shown: a text with a final newline has no line after it.
+	n := s.d.shownLines(ed.view.text, s.old)
 	if !s.old {
 		color, start, end = dc.deleted, func(h *diff.Hunk) int { return h.B0 }, func(h *diff.Hunk) int { return h.B1 }
 	}

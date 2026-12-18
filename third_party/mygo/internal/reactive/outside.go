@@ -1,6 +1,10 @@
 package reactive
 
-import "sync/atomic"
+import (
+	"slices"
+	"sync/atomic"
+	"weak"
+)
 
 // outside is a value kept outside the graph and read from any goroutine,
 // as the language a catalog's messages are said in (i18n.Locale), which
@@ -9,9 +13,11 @@ import "sync/atomic"
 // took as theirs, a run owning the reads made while it ran but for those
 // of the runs and bodies inside it.
 type outside struct {
-	// changes is the source of the memos and effects that read the
-	// value, which the value's changes bump.
-	changes *Signal[int]
+	// global is the source for unowned memos and effects that read the
+	// value; roots holds per-root-Owner signals weakly so an unclosed
+	// root (as a Tester's) is not kept alive by its outside reads.
+	global *Signal[int]
+	roots  []weak.Pointer[Signal[int]]
 	// body hears of a component's body that read the value, which a
 	// change will not make again (Outside).
 	body func(o *Owner)
@@ -57,9 +63,23 @@ func Outside(reads *atomic.Uint64, body func(o *Owner)) (changed func()) {
 		rt.out, rt.outReads = nil, &noReads
 		return nil
 	}
-	x := &outside{changes: NewSignal(0), body: body}
+	x := &outside{global: NewSignal(0), body: body}
 	rt.out, rt.outReads = x, reads
-	return func() { x.changes.Set(x.changes.Peek() + 1) }
+	return func() {
+		Batch(func() {
+			x.global.Set(x.global.Peek() + 1)
+			n := 0
+			for _, w := range x.roots {
+				if s := w.Value(); s != nil {
+					s.Set(s.Peek() + 1)
+					x.roots[n] = w
+					n++
+				}
+			}
+			clear(x.roots[n:])
+			x.roots = x.roots[:n]
+		})
+	}
 }
 
 // BindOutside tells that the component's body running bound what it
@@ -82,11 +102,28 @@ func BindOutside(at uint64) bool {
 	return true
 }
 
+// signalFor returns the outside-value signal for obs: its root owner's
+// own signal when owned (held weakly by x), or global when unowned.
+func (x *outside) signalFor(obs *node) *Signal[int] {
+	if obs.owner == nil {
+		return x.global
+	}
+	root := obs.owner.Root()
+	if root.out != x || root.outSig == nil {
+		root.out = x
+		root.outSig = NewSignal(0)
+		x.roots = append(slices.DeleteFunc(x.roots, func(w weak.Pointer[Signal[int]]) bool {
+			return w.Value() == nil
+		}), weak.Make(root.outSig))
+	}
+	return root.outSig
+}
+
 // endOutside makes obs, whose run began at m and ends, depend on the
 // outside value where it read it.
 func (x *outside) end(obs *node, m outsideMark) {
 	if ownOutside(m) > 0 && obs.flags&disposed == 0 {
-		x.changes.Get()
+		x.signalFor(obs).Get()
 	}
 }
 

@@ -688,6 +688,50 @@ func TestBufferEditRemoteSelections(t *testing.T) {
 	})
 }
 
+// An editor undoes and redoes its step while another goroutine makes
+// remote edits, which move the selections the step keeps: the editor
+// selects what it had selected, wherever the edits put it.
+func TestCodeEditorUndoDuringEditRemote(t *testing.T) {
+	// The remote edits are on a line of their own, as an editor more
+	// edits behind than the log keeps follows by the lines changed.
+	ct := newEditorTest(t, "", "top\none [two] three")
+	ed, b := &ct.st.ed, ct.st.Buffer
+	ct.tt.Type("X")
+	stop, done := make(chan bool), make(chan bool)
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			b.EditRemote(Edit{Start: 0, End: 0, Text: "z"})
+			b.EditRemote(Edit{Start: 0, End: 1})
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-done
+	}()
+	for i := range 2000 {
+		if !ed.undo(false) {
+			t.Fatal("nothing to undo")
+		}
+		s, text := ed.primary(), &ed.view.text
+		if got := text.Slice(s.start(), s.end()); got != "two" {
+			t.Fatalf("undo %d selects %q of %q, want \"two\"", i, got, text.String())
+		}
+		if !ed.undo(true) {
+			t.Fatal("nothing to redo")
+		}
+		s, text = ed.primary(), &ed.view.text
+		if got := text.Slice(0, s.head); !s.empty() || !strings.HasSuffix(got, "X") {
+			t.Fatalf("redo %d puts the caret after %q of %q, want after X", i, got, text.String())
+		}
+	}
+}
+
 // The step a Transact is making stays open when a step under it leaves.
 func TestBufferEditRemoteOpenStep(t *testing.T) {
 	b := NewBuffer("abc")

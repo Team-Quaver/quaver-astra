@@ -186,7 +186,7 @@ func (d *dragger) source(id nodeID) *dragSource {
 		delete(d.sources, id)
 		return nil
 	}
-	if n.flags&flagDisabled != 0 {
+	if d.e.disabledIn(id, 0) {
 		return nil
 	}
 	return s
@@ -205,7 +205,10 @@ func (d *dragger) press(p Point, button int) {
 		return
 	}
 	e := d.e
-	for id := e.deepHit(p); id != 0; id = e.n(id).parent {
+	for id := e.pressHit(p); id != 0; id = e.n(id).parent {
+		if e.n(id).flags&flagDisabled != 0 {
+			return
+		}
 		if d.source(id) != nil {
 			d.src, d.gen, d.from = id, e.n(id).gen, p
 			return
@@ -260,8 +263,13 @@ func (d *dragger) move(p Point) bool {
 	}
 	// The press drags: the element pressed has no click.
 	e.cancelPress(p)
-	r := e.absRect(id)
-	a := &valueDrag{src: id, gen: d.gen, value: value, shower: shower, off: Point{d.from.X - r.X, d.from.Y - r.Y}, scope: e.scopedTheme(id)}
+	// paint applies id's own pose to the copy, not its ancestors': undo only
+	// those so the point pressed stays under the pointer.
+	r, from := e.absRect(id), d.from
+	if !e.n(id).lifted {
+		from = e.unpose(e.n(id).parent, d.from)
+	}
+	a := &valueDrag{src: id, gen: d.gen, value: value, shower: shower, off: Point{from.X - r.X, from.Y - r.Y}, scope: e.scopedTheme(id)}
 	d.active = a
 	if s.dragging != nil {
 		e.handle(func() { s.dragging(true) })
@@ -338,12 +346,24 @@ func (d *dragger) over(p Point) {
 // record: the innermost under p, or else the one its shower keeps.
 func (d *dragger) target(dr *drops, p Point) (nodeID, *dropRecord) {
 	a := d.active
-	takes := func(r *dropRecord) bool { return r.takesValue(a.value) }
-	id, r := dr.at(p, takes)
+	offer := transfer.Offer{Operations: transfer.Copy | transfer.Move, Suggested: suggestedOperation(d.e.mods)}
+	id, r, refused := dr.valueTarget(p, a.value, offer)
+	if refused {
+		return 0, nil
+	}
 	if k, ok := a.shower.(targetKeeper); ok && id == 0 {
+		// Past the window's edge, a source that hears of a miss gets it
+		// (OnDragMissed), as a row torn out into a window of its own.
+		if !(Rect{0, 0, d.e.width, d.e.height}).Contains(p) {
+			if src := d.source(a.src); src != nil && src.missed != nil {
+				return 0, nil
+			}
+		}
 		if t := k.keeps(p); t != 0 {
-			if r = dr.record(t); r != nil && takes(r) {
-				return t, r
+			if r = dr.record(t); r != nil && r.takesValue(a.value) {
+				if op, _ := dr.valueOperation(r, a.value, offer); op != transfer.None {
+					return t, r
+				}
 			}
 		}
 	}
@@ -542,7 +562,7 @@ func (e *engine) taint(id nodeID) {
 }
 
 // cancelPress ends the press of the element pressed without a click, as
-// a drag takes it.
+// a drag takes it or it is disabled.
 func (e *engine) cancelPress(p Point) {
 	id := e.pressed
 	if id == 0 {
@@ -551,7 +571,7 @@ func (e *engine) cancelPress(p Point) {
 	e.pressed = 0
 	e.setState(id, statePressed, false)
 	if e.n(id).flags&flagRemoved == 0 {
-		e.pointerTo(id, PointerCancel, p, 0, 0)
+		e.pointerTo(id, PointerCancel, p, e.pressButton, 0)
 	}
 }
 
@@ -570,8 +590,8 @@ func (e *engine) preview(id nodeID, at Point) (image.Image, image.Point) {
 	m := &rr.Image
 	s := e.scale
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
+	for y := range h {
+		for x := range w {
 			px, py := int((r.X+float32(x))*s), int((r.Y+float32(y))*s)
 			if px < 0 || py < 0 || px >= m.W || py >= m.H {
 				continue
@@ -638,17 +658,17 @@ func (e *engine) edgeStep(id nodeID, dx, dy float32) bool {
 	return moved
 }
 
-// edgeScroll returns the innermost scroll container under p that p is
+// edgeScroll returns the innermost scroll container under at that at is
 // near an edge of, which it can scroll toward, and how far a frame
 // scrolls it.
-func (e *engine) edgeScroll(p Point) (nodeID, float32, float32) {
-	for id := e.deepHit(p); id != 0; id = e.n(id).parent {
+func (e *engine) edgeScroll(at Point) (nodeID, float32, float32) {
+	for id := e.deepHit(at); id != 0; id = e.n(id).parent {
 		x := e.ext[id]
 		if x == nil {
 			continue
 		}
 		n := e.n(id)
-		box := e.absRect(id)
+		box, p := e.absRect(id), e.unpose(id, at)
 		var dx, dy float32
 		if x.virt != nil {
 			if x.onScroll == nil {

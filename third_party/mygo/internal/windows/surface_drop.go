@@ -153,7 +153,7 @@ func initDropTarget() {
 			} else {
 				t.leavePage()
 				t.over(keys, pt, effect)
-				t.drop(data, pt, effect)
+				t.drop(data, keys, pt, effect)
 			}
 			if t.helper != 0 {
 				p := point{int32(uint32(pt)), int32(uint32(pt >> 32))}
@@ -250,9 +250,9 @@ func (t *dropTarget) over(keys, pt, effect uintptr) {
 	} else if keys&4 != 0 {
 		d.Offer.Suggested = transfer.Move
 	}
-	if x, y := t.s.screenDIP(pt); t.s.send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: x, Y: y, Drag: d}) {
-		*(*uint32)(native(effect)) = uint32(d.Operation)
-	} else if d.HasFiles && allowed&dropEffectLink != 0 && allowed&(dropEffectCopy|dropEffectMove) == 0 && t.s.fileDragOver(x, y) {
+	if x, y := t.s.screenDIP(pt); t.s.send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: x, Y: y, Mods: oleMods(keys), Drag: d}) {
+		*(*uint32)(native(effect)) = oleEffect(allowed, d.Operation, d.Resolved)
+	} else if !d.Refused && d.HasFiles && allowed&dropEffectLink != 0 && allowed&(dropEffectCopy|dropEffectMove) == 0 && t.s.fileDragOver(x, y) {
 		// Preserve the pre-existing file-only link fallback. Serialized
 		// destinations and new sources continue to negotiate copy/move.
 		t.legacyLink = true
@@ -278,7 +278,7 @@ func (t *dropTarget) helperEnter(data, pt, effect uintptr) {
 	p := point{int32(uint32(pt)), int32(uint32(pt >> 32))}
 	comCall(t.helper, 3, t.s.hwnd, data, uintptr(unsafe.Pointer(&p)), uintptr(*(*uint32)(native(effect))))
 }
-func (t *dropTarget) drop(data, pt, effect uintptr) {
+func (t *dropTarget) drop(data, keys, pt, effect uintptr) {
 	if t.legacyLink {
 		*(*uint32)(native(effect)) = 0
 		x, y := t.s.screenDIP(pt)
@@ -288,7 +288,8 @@ func (t *dropTarget) drop(data, pt, effect uintptr) {
 		return
 	}
 	d := t.drag
-	if d == nil || *(*uint32)(native(effect)) == 0 {
+	allowed := *(*uint32)(native(effect))
+	if d == nil || allowed == 0 {
 		return
 	}
 	*(*uint32)(native(effect)) = 0
@@ -348,9 +349,48 @@ func (t *dropTarget) drop(data, pt, effect uintptr) {
 		d.Data = transfer.New(transfer.NewItem(reps...))
 	}
 	x, y := t.s.screenDIP(pt)
-	if t.s.send(platform.SurfaceEvent{Kind: platform.DataDrop, X: x, Y: y, Drag: d, Files: nativeFiles}) {
-		*(*uint32)(native(effect)) = uint32(d.Operation)
+	if t.s.send(platform.SurfaceEvent{Kind: platform.DataDrop, X: x, Y: y, Mods: oleMods(keys), Drag: d, Files: nativeFiles}) {
+		*(*uint32)(native(effect)) = oleEffect(allowed, d.Operation, d.Resolved)
 	}
+}
+
+func oleMods(keys uintptr) platform.Modifiers {
+	var m platform.Modifiers
+	if keys&4 != 0 {
+		m |= platform.ModShift
+	}
+	if keys&8 != 0 {
+		m |= platform.ModCtrl
+	}
+	if keys&32 != 0 {
+		m |= platform.ModAlt
+	}
+	return m
+}
+
+// oleEffect maps a negotiated operation back to an effect OLE allows. For an
+// in-process drag whose LocalOperations exceed Operations, fall back to an
+// allowed effect so OLE completes the drop instead of cancelling it.
+func oleEffect(allowed uint32, op transfer.Operation, resolved bool) uint32 {
+	eff := uint32(op)
+	if eff == dropEffectNone {
+		return dropEffectNone
+	}
+	if eff&allowed != 0 {
+		return eff & allowed
+	}
+	if resolved {
+		if allowed&dropEffectCopy != 0 {
+			return dropEffectCopy
+		}
+		if allowed&dropEffectMove != 0 {
+			return dropEffectMove
+		}
+		if allowed&dropEffectLink != 0 {
+			return dropEffectLink
+		}
+	}
+	return dropEffectNone
 }
 
 // acceptEffect returns the effect of a drop the content takes, of those
@@ -392,6 +432,9 @@ func droppedPaths(data uintptr) []string {
 		return nil
 	}
 	defer procReleaseStgMedium.Call(uintptr(unsafe.Pointer(&m)))
+	if m.Tymed != tymedHGlobal || m.Handle == 0 {
+		return nil
+	}
 	return droppedHDropPaths(m.Handle)
 }
 

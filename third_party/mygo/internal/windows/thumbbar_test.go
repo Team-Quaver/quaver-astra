@@ -57,6 +57,22 @@ func TestThumbButtonTipAndFlags(t *testing.T) {
 	}
 }
 
+// TestThumbButtonCommand checks both forms of THBN_CLICKED. Ignoring a
+// nonzero lParam dropped thumbnail toolbar clicks on Windows 10.
+func TestThumbButtonCommand(t *testing.T) {
+	old := thumbClicked
+	defer func() { thumbClicked = old }()
+	w := &window{b: &Backend{}, opts: &platform.WindowOptions{}, hwnd: 0x1234}
+	for _, lp := range []uintptr{0, w.hwnd} {
+		var clicks []uint16
+		thumbClicked = func(_ *window, id uint16) { clicks = append(clicks, id) }
+		w.message(wmCommand, thbnClicked<<16|2, lp)
+		if len(clicks) != 1 || clicks[0] != 2 {
+			t.Errorf("lParam = %#x: got clicks %v, want [2]", lp, clicks)
+		}
+	}
+}
+
 // TestThumbBarState checks PNG validation with skipTaskbar, nil updates
 // keeping icons, replacements, and atomic rollback on a bad PNG.
 func TestThumbBarState(t *testing.T) {

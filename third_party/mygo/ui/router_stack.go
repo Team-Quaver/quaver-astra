@@ -2,6 +2,7 @@ package ui
 
 import (
 	"slices"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/reactive"
@@ -16,8 +17,12 @@ import (
 // a snapshot of the page it showed in the screen going out of sight, as
 // Hotwire Native does with its one web view. The router then shows each
 // page at once. On Android, whose apps move their pages themselves, the
-// router slides them as anywhere, under the system's toolbar. Only
-// fingers (touch.go) reach this, which desktops do not link.
+// router slides them as anywhere, under the system's toolbar. Router.View
+// attaches it when engine.touch != nil, so touch apps without a Router do
+// not link it, and desktops link no fingers.
+
+// A delayed back tap must not reach a new router in the same window.
+var nextScreenKey atomic.Uint64
 
 // routerStack is a window's stack (engine.stack).
 type routerStack struct {
@@ -43,8 +48,8 @@ func (h *windowHost) stackSurface() platform.StackSurface {
 
 // stackSurface returns the window's surface where it can show a stack,
 // nil elsewhere.
-func (f *fingers) stackSurface() platform.StackSurface {
-	if h, ok := f.e.host.(stackSurfaceHost); ok {
+func stackSurface(e *engine) platform.StackSurface {
+	if h, ok := e.host.(stackSurfaceHost); ok {
 		if s := h.stackSurface(); s != nil && s.CanStack() {
 			return s
 		}
@@ -54,22 +59,27 @@ func (f *fingers) stackSurface() platform.StackSurface {
 
 // canStack reports whether a Router's View made now would show its pages
 // as the window's stack: no other does, and the window can show one.
-func (f *fingers) canStack() bool { return f.e.stack == nil && f.stackSurface() != nil }
+func canStack(e *engine) bool { return e.stack == nil && stackSurface(e) != nil }
 
-// router follows a Router's View being made in the window: one with
-// SystemStack shows its pages as the window's stack, if it can.
-func (f *fingers) router(v any) {
-	r := v.(*Router)
-	if !r.SystemStack || !f.canStack() {
+// attachRouterStack follows a Router's View being made in the window: one
+// with SystemStack shows its pages as the window's stack, if it can.
+func attachRouterStack(e *engine, r *Router) {
+	if !r.SystemStack || !canStack(e) {
 		return
 	}
-	e := f.e
-	st := &routerStack{e: e, router: r, surface: f.stackSurface()}
+	st := &routerStack{e: e, router: r, surface: stackSurface(e)}
 	e.stack = st
 	r.stacked, r.stackMoves = true, st.surface.StackMoves()
 	e.on(platform.SurfaceStackPopped, func(ev platform.SurfaceEvent) bool {
 		if !st.gone {
 			e.handle(func() { st.popped(ev.To) })
+		}
+		return true
+	})
+	e.on(platform.SurfaceStackPopAttempt, func(ev platform.SurfaceEvent) bool {
+		// A second tap can reach us after the first took the page away.
+		if !st.gone && r.at > 0 && r.current().key == ev.ID {
+			e.handle(r.popAttempt)
 		}
 		return true
 	})
@@ -85,6 +95,13 @@ func (f *fingers) router(v any) {
 			e.stack = nil
 		}
 		delete(e.events, platform.SurfaceStackPopped)
+		delete(e.events, platform.SurfaceStackPopAttempt)
+		// Renew the keys for the next mount, keeping each push's HideTabs.
+		for _, en := range r.entries {
+			if en.key != 0 {
+				en.key = nextScreenKey.Add(1)
+			}
+		}
 		if !e.closed && len(st.sent) > 0 {
 			// No screens take the stack away.
 			st.sent = nil
@@ -100,6 +117,7 @@ func (f *fingers) router(v any) {
 func (st *routerStack) screens() []platform.StackScreen {
 	r := st.router
 	r.track()
+	r.popSignal().Get()
 	r.current()
 	screens := make([]platform.StackScreen, 0, r.at+1)
 	for i, en := range r.entries[:r.at+1] {
@@ -107,13 +125,21 @@ func (st *routerStack) screens() []platform.StackScreen {
 			en.title = t
 		}
 		if en.key == 0 {
-			r.keyed++
-			en.key = r.keyed
+			en.key = nextScreenKey.Add(1)
 			en.hideTabs = r.hidesTabs(en)
+		}
+		// Keep the last protection of an unmounted entry until a page is live again.
+		if i > 0 && r.stackMoves {
+			if pg, live := r.preventingPop(en, (*reactive.Signal[bool]).Get); live {
+				en.preventPop = pg != nil
+			}
 		}
 		// The first screen is the window's own page, which the bar of
 		// tabs belongs to: it does not hide it.
-		screens = append(screens, platform.StackScreen{Key: en.key, Title: en.title, HideTabs: i > 0 && en.hideTabs})
+		screens = append(screens, platform.StackScreen{
+			Key: en.key, Title: en.title, HideTabs: i > 0 && en.hideTabs,
+			PreventPop: i > 0 && r.stackMoves && en.preventPop,
+		})
 	}
 	return screens
 }
@@ -138,8 +164,8 @@ func (st *routerStack) sync(screens []platform.StackScreen) {
 	}
 	st.sent = screens
 	st.surface.SetStack(screens)
-	if f, ok := st.e.touch.(*fingers); ok {
-		f.titleScrollTold = false
+	if st.e.touch != nil {
+		st.e.touch.resetTitleScroll()
 	}
 	st.due = true
 	st.e.mark(st.e.root, dirtyPaint)
@@ -165,11 +191,21 @@ func (st *routerStack) popped(n int) {
 		return
 	}
 	st.due = true
-	if f, ok := st.e.touch.(*fingers); ok {
-		f.titleScrollTold = false
+	if st.e.touch != nil {
+		st.e.touch.resetTitleScroll()
 	}
-	if r := st.router; r.at >= n-1 {
-		r.Go(n - 1 - r.at)
+	if r := st.router; r.stackMoves {
+		// Its screens are gone, whatever the page wants: the surface hears
+		// of those the router keeps.
+		st.sent = nil
+		rev := r.signal().Peek()
+		r.Go(min(0, n-1-r.at))
+		if r.signal().Peek() == rev {
+			// BeforeNavigate stays on the page: its screens come back.
+			reactive.Untrack(func() struct{} { st.sync(st.screens()); return struct{}{} })
+		}
+	} else if r.at >= n {
+		r.userBack(r.at - n + 1)
 	}
 	st.e.mark(st.e.root, dirtyPaint)
 	st.e.wake()

@@ -72,6 +72,10 @@ const (
 	// blocking says a computation's loading boundary was told it waits
 	// for it (see hold).
 	blocking
+	// threw says a memo's last computation panicked, or that of a memo it
+	// read did as it was made sure up to date: what read it then failed
+	// with it, and hears of its next value though it is the one before.
+	threw
 )
 
 // unsettled are the statuses of a computation that waited or failed,
@@ -353,6 +357,9 @@ func (r *runtime) unsubscribe(l *link) {
 	if src.subs == nil && src.unwatched != nil {
 		src.unwatched()
 	}
+	if len(failedMemos) > 0 && src.kind == kindMemo {
+		settleUnread()
+	}
 }
 
 // saved is what a run of a node puts back as it ends.
@@ -361,12 +368,16 @@ type saved struct {
 	owner     *Owner
 	ownerNode *node
 	out       outsideMark
+	scope     int
 }
 
 // begin starts a run of obs: the reads that follow are tracked to it, and
 // what it makes belongs to it.
 func begin(obs *node) saved {
-	s := saved{observer: rt.observer, owner: rt.owner, ownerNode: rt.ownerNode}
+	s := saved{observer: rt.observer, owner: rt.owner, ownerNode: rt.ownerNode, scope: -1}
+	if EnterScope != nil && obs.owner != nil && obs.owner.scope != nil {
+		s.scope = EnterScope(obs.owner.scope)
+	}
 	if rt.out != nil {
 		s.out = markOutside()
 	}
@@ -407,6 +418,9 @@ func end(obs *node, s saved, ok bool) {
 	obs.flags &^= running
 	rt.computing--
 	rt.observer, rt.owner, rt.ownerNode = s.observer, s.owner, s.ownerNode
+	if s.scope >= 0 {
+		ExitScope(s.scope)
+	}
 	if obs.flags&disposed != 0 {
 		// Disposed as it ran: what it read since holds it no longer.
 		unlinkDeps(obs)
@@ -426,10 +440,7 @@ func enqueue(n *node) {
 		return
 	}
 	n.flags |= queued
-	i := int(n.depth) + 1
-	if i < 0 {
-		i = 0
-	}
+	i := max(int(n.depth)+1, 0)
 	for len(rt.heads) <= i {
 		rt.heads = append(rt.heads, nil)
 		rt.tails = append(rt.tails, nil)
@@ -513,7 +524,11 @@ func refresh(m *node) {
 		changed := false
 		for l := m.deps; l != nil; l = l.nextDep {
 			if l.src.kind == kindMemo {
+				// threw stays if this panics, as m's readers then fail.
+				was := m.status & threw
+				m.status |= threw
 				refresh(l.src)
+				m.status = m.status&^threw | was
 			}
 			if l.version != l.src.version {
 				changed = true

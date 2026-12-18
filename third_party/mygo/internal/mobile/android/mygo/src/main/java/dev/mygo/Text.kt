@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PorterDuff
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.fonts.FontStyle
@@ -30,6 +31,8 @@ object Text {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private val bounds = Rect()
     private var bitmap: Bitmap? = null
+    private var canvas: Canvas? = null
+    private var pixelBuf: ByteBuffer? = null
 
     private val systemMono: Typeface by lazy {
         if (isMonospaced(Typeface.MONOSPACE)) return@lazy Typeface.MONOSPACE
@@ -239,13 +242,21 @@ object Text {
             bm?.recycle()
             bm = Bitmap.createBitmap(maxOf(w, bm?.width ?: 0, 64), maxOf(h, bm?.height ?: 0, 64), Bitmap.Config.ARGB_8888)
             bitmap = bm
+            canvas = Canvas(bm)
+            if (pixelBuf == null || pixelBuf!!.capacity() < bm.byteCount) {
+                pixelBuf = ByteBuffer.allocate(bm.byteCount)
+            }
         }
-        bm!!.eraseColor(Color.TRANSPARENT)
-        val canvas = Canvas(bm)
-        canvas.translate((c.dx - left).toFloat(), (-top).toFloat())
-        canvas.scale(s.toFloat(), s.toFloat())
-        if (run) canvas.drawTextRun(t, start, end, 0, t.length, 0f, 0f, c.rtl, p) else canvas.drawText(t, 0f, 0f, p)
-        val buf = ByteBuffer.allocate(bm.byteCount)
+        val cv = canvas!!
+        cv.save()
+        cv.clipRect(0, 0, w, h)
+        cv.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        cv.translate((c.dx - left).toFloat(), (-top).toFloat())
+        cv.scale(s.toFloat(), s.toFloat())
+        if (run) cv.drawTextRun(t, start, end, 0, t.length, 0f, 0f, c.rtl, p) else cv.drawText(t, 0f, 0f, p)
+        cv.restore()
+        val buf = pixelBuf!!
+        buf.clear()
         bm.copyPixelsToBuffer(buf)
         val px = buf.array()
         val stride = bm.width * 4
@@ -273,8 +284,8 @@ object Text {
             val i = y * stride + (x0 + x) * 4
             val a = px[i + 3].toInt() and 0xff
             if (a > 32) {
-                val far = { v: Int -> v < a - 24 }
-                if (far(px[i].toInt() and 0xff) || far(px[i + 1].toInt() and 0xff) || far(px[i + 2].toInt() and 0xff)) {
+                val lim = a - 24
+                if ((px[i].toInt() and 0xff) < lim || (px[i + 1].toInt() and 0xff) < lim || (px[i + 2].toInt() and 0xff) < lim) {
                     color = true
                     break@loop
                 }

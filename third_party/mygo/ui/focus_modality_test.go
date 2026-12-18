@@ -1,6 +1,11 @@
 package ui
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/style"
+)
 
 // focusFromCode is a heading a button focuses, as a drawer opening does,
 // and a dialog's button AutoFocus focuses as it shows.
@@ -97,5 +102,95 @@ func TestFocusVisibleOption(t *testing.T) {
 	tt.Frame()
 	if ok := dialog(); !ok.Focused() || !ok.FocusVisible() {
 		t.Errorf("AutoFocus with FocusVisible: focused %v, visible %v", ok.Focused(), ok.FocusVisible())
+	}
+}
+
+// NoRing gives the focus with no ring and no tooltip though the keyboard
+// was the last to move it, where the pointer left it alone: entering a
+// row, pressing its secondary button on it, or pressing a row that keeps
+// the focus. Tab shows the ring again.
+func TestFocusNoRing(t *testing.T) {
+	for _, how := range []string{"enter", "secondary", "keep"} {
+		for _, noRing := range []bool{false, true} {
+			var row, action, next Element
+			tt := NewTester(func() {
+				focus := func() { action.Focus(FocusOptions{NoRing: noRing}) }
+				Column().Style(style.Gap(10)).Children(func() {
+					Button("First")
+					row = Box().Style(style.Width(200), style.Height(30))
+					switch how {
+					case "enter":
+						row.OnHover(func(on bool) {
+							if on {
+								focus()
+							}
+						})
+					case "secondary":
+						row.OnPointer(func(ev PointerEvent) {
+							if ev.Kind == PointerPress && ev.Button == 1 {
+								focus()
+							}
+						})
+					case "keep":
+						row.KeepFocus().OnClick(focus)
+					}
+					action = Button("Copy").Tooltip("Copies the hash")
+					next = Button("Next")
+				})
+			}, 400, 300)
+			tt.Frame()
+			tt.Key(0, KeyTab)
+			b := row.Bounds()
+			p := Point{b.X + 5, b.Y + 5}
+			tt.MoveTo(p)
+			switch how {
+			case "secondary":
+				tt.PressButton(p, 1, 1)
+				tt.ReleaseButton(p, 1)
+			case "keep":
+				tt.ClickAt(p)
+			}
+			tt.Advance(time.Second)
+			if !action.Focused() {
+				t.Fatalf("%s: the focus did not move", how)
+			}
+			if got := action.FocusVisible(); got == noRing {
+				t.Errorf("%s, NoRing %v: the ring shows: %v", how, noRing, got)
+			}
+			if got := tt.HasText("Copies the hash"); got == noRing {
+				t.Errorf("%s, NoRing %v: the tooltip shows: %v", how, noRing, got)
+			}
+			tt.Key(0, KeyTab)
+			if !next.Focused() || !next.FocusVisible() {
+				t.Errorf("%s, NoRing %v: after Tab: focused %v, visible %v; want both", how, noRing, next.Focused(), next.FocusVisible())
+			}
+		}
+	}
+}
+
+// NoRing wins over FocusVisible, and takes the ring off an element that
+// has the focus already; AutoFocus takes it too.
+func TestFocusNoRingOptions(t *testing.T) {
+	tt, heading, open, dialog := focusFromCode(t, FocusOptions{NoRing: true, FocusVisible: true})
+	tt.Key(0, KeyTab)
+	tt.Key(0, KeyTab)
+	tt.Key(0, KeyEnter)
+	tt.Frame()
+	if !heading.Focused() || heading.FocusVisible() {
+		t.Errorf("focused %v, visible %v; want focused, hidden", heading.Focused(), heading.FocusVisible())
+	}
+	tt.Key(0, KeyTab)
+	if !open.Focused() || !open.FocusVisible() {
+		t.Fatalf("after Tab: focused %v, visible %v; want both", open.Focused(), open.FocusVisible())
+	}
+	open.Focus(FocusOptions{NoRing: true})
+	if !open.Focused() || open.FocusVisible() {
+		t.Errorf("given again: focused %v, visible %v; want focused, hidden", open.Focused(), open.FocusVisible())
+	}
+	tt.Key(0, KeyTab)
+	tt.Key(0, KeyEnter)
+	tt.Frame()
+	if ok := dialog(); !ok.Focused() || ok.FocusVisible() {
+		t.Errorf("AutoFocus: focused %v, visible %v; want focused, hidden", ok.Focused(), ok.FocusVisible())
 	}
 }

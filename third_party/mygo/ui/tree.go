@@ -129,9 +129,13 @@ func newTreeModel[T any, K comparable](c *Context, l *ListElement[treeEntry[T], 
 		}
 		e.mark(r.node, dirtyAccess)
 	}
+	// The list reads the current snapshot while the next one is built.
+	// Alternate buffers so only the snapshot it no longer uses is reused.
+	var spare []treeEntry[T]
 	WatchFunc(func() []treeEntry[T] {
 		open := t.expanded.Get()
-		var out []treeEntry[T]
+		out := spare
+		spare = nil
 		var walk func(items []T, depth int32)
 		walk = func(items []T, depth int32) {
 			for p, it := range items {
@@ -143,8 +147,18 @@ func newTreeModel[T any, K comparable](c *Context, l *ListElement[treeEntry[T], 
 			}
 		}
 		walk(roots(), 0)
+		if cap(out) > 2*len(out) {
+			// A collapse can leave far fewer rows than the reused buffer held.
+			out = append([]treeEntry[T](nil), out...)
+		}
 		return out
-	}, func(out, _ []treeEntry[T]) { l.setItems(out) }, nil)
+	}, func(out, previous []treeEntry[T]) {
+		l.setItems(out)
+		if cap(previous) <= 2*len(out) {
+			clear(previous) // spare holds no references to the old items
+			spare = previous[:0]
+		}
+	}, nil)
 	keys := e.x(l.id).onKey
 	l.OnKey(func(k KeyEvent) bool { return t.keyDown(k) || keys(k) })
 	return t

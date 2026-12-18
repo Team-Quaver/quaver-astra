@@ -58,7 +58,17 @@ type (
 	// (syntax.Language). A Tokenizer that is a HighlighterFunc highlights
 	// with a Highlighter of its own, as a parser's.
 	Language = syntax.Language
+	// LexerRules are the rules of a language for NewLexer
+	// (syntax.LexerRules).
+	LexerRules = syntax.LexerRules
+	// StringRule is a kind of string literal of LexerRules
+	// (syntax.StringRule).
+	StringRule = syntax.StringRule
 )
+
+// NewLexer returns a Tokenizer of a language from its rules, or an error
+// for rules it can't follow (syntax.NewLexer).
+func NewLexer(r LexerRules) (Tokenizer, error) { return syntax.NewLexer(r) }
 
 // LanguageFor returns the language of a file by its name, or nil
 // (syntax.LanguageFor).
@@ -385,7 +395,7 @@ func (b *Buffer) highlighter() Highlighter {
 	}
 	b.mu.Unlock()
 	if s.h == nil {
-		s.h = newHighlighter(lang, s.text, b.invalidate)
+		s.h = newHighlighter(lang, s.text, b.invalidateHighlighter)
 	}
 	entries, version, ok := b.entriesSince(s.text.version)
 	if !ok {
@@ -393,7 +403,7 @@ func (b *Buffer) highlighter() Highlighter {
 		b.mu.Lock()
 		s.text = b.snapshotLocked()
 		b.mu.Unlock()
-		s.h = newHighlighter(lang, s.text, b.invalidate)
+		s.h = newHighlighter(lang, s.text, b.invalidateHighlighter)
 		return s.h
 	}
 	for _, e := range entries {

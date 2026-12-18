@@ -22,6 +22,9 @@ func NewSet[K comparable](keys ...K) *Set[K] {
 	return s
 }
 
+// SetRevision returns the revision of s without subscribing to changes.
+func SetRevision[K comparable](s *Set[K]) uint64 { return s.all.n.version }
+
 // Has reports whether k is in the set, and subscribes the running memo or
 // effect to that answer alone.
 func (s *Set[K]) Has(k K) bool {

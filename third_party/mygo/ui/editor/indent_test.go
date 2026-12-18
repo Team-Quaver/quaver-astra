@@ -4,8 +4,31 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/internal/rope"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestGuideIndentAcrossChunks(t *testing.T) {
+	var ed editor
+	ed.o.tabSize = 5
+	spaces := strings.Repeat(" ", 32768)
+	ed.view.text = rope.New("  a\n\u2003\n" + spaces + "\tb\n \u2003" + spaces + "c\n\n")
+	for i, want := range []int{2, 32770, 32770, 1, 1, 1} {
+		if got := ed.lineIndent(i); got != want {
+			t.Errorf("line %d: got %d columns, want %d", i, got, want)
+		}
+	}
+}
+
+func BenchmarkGuideIndentLongLine(b *testing.B) {
+	var ed editor
+	ed.o.tabSize = 4
+	ed.view.text = rope.New("  " + strings.Repeat("x", 1<<20))
+	b.ReportAllocs()
+	for b.Loop() {
+		ed.lineIndent(0)
+	}
+}
 
 func TestDetectIndent(t *testing.T) {
 	cases := []struct {

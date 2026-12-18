@@ -38,8 +38,8 @@ import (
 type Catalog struct {
 	source    string
 	namespace string // of a library's catalog
-	// set holds the languages, replaced whole as Add adds some, so that
-	// formatting reads it without a lock.
+	// set holds the languages, replaced whole as Add, Set or Remove change
+	// them, so that formatting reads it without a lock.
 	set   atomic.Pointer[langSet]
 	addMu sync.Mutex
 
@@ -108,16 +108,20 @@ func newCatalog(fsys fs.FS, source string) (*Catalog, error) {
 		return nil, fmt.Errorf("i18n: the catalog has no %s.json, the messages of its source language", src)
 	}
 	c := &Catalog{source: src}
-	set := &langSet{data: files}
-	for tag := range files {
-		if tag != src {
-			set.langs = append(set.langs, tag)
+	c.set.Store(&langSet{langs: setLangs(src, files), data: files})
+	return c, nil
+}
+
+// setLangs returns the tags of data with source first and the others sorted.
+func setLangs(source string, data map[string]*langMsgs) []string {
+	langs := make([]string, 0, len(data))
+	for tag := range data {
+		if tag != source {
+			langs = append(langs, tag)
 		}
 	}
-	slices.Sort(set.langs)
-	set.langs = append([]string{src}, set.langs...)
-	c.set.Store(set)
-	return c, nil
+	slices.Sort(langs)
+	return append([]string{source}, langs...)
 }
 
 // catalogFiles returns the languages of the JSON files at the root of
@@ -154,33 +158,117 @@ func (c *Catalog) Add(fsys fs.FS) error {
 	if err != nil {
 		return err
 	}
+	if len(files) == 0 {
+		return nil
+	}
 	c.addMu.Lock()
 	old := c.set.Load()
 	set := &langSet{data: maps.Clone(old.data)}
-	var added []string
 	for tag, f := range files {
 		if old.data[tag] != nil {
 			c.addMu.Unlock()
 			return fmt.Errorf("i18n: the catalog has %s already", tag)
 		}
 		set.data[tag] = f
-		added = append(added, tag)
 	}
-	set.langs = append(slices.Clone(old.langs[1:]), added...)
-	slices.Sort(set.langs)
-	set.langs = append([]string{c.source}, set.langs...)
+	set.langs = setLangs(c.source, set.data)
 	c.set.Store(set)
 	c.addMu.Unlock()
 
+	c.changed()
+	return nil
+}
+
+// Set adds or replaces the languages of the JSON files at the root of fsys,
+// named as NewCatalog's, in the catalog, for language packs installed or
+// updated while the app runs. Unlike Add, it replaces a language the
+// catalog already has (including its source language), reading the new
+// file on next use. It fails on files not named after a language. If c is
+// registered, the app updates its languages and refreshes what shows the
+// active language. Set is safe for concurrent use with formatting.
+func (c *Catalog) Set(fsys fs.FS) error {
+	files, err := catalogFiles(fsys)
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	c.addMu.Lock()
+	old := c.set.Load()
+	set := &langSet{data: maps.Clone(old.data)}
+	maps.Copy(set.data, files)
+	set.langs = setLangs(c.source, set.data)
+	c.set.Store(set)
+	c.addMu.Unlock()
+
+	c.changed()
+	return nil
+}
+
+// Remove removes the languages of tags from the catalog, for language packs
+// uninstalled while the app runs. Tags are normalized as Normalize does; a
+// tag not in the catalog is ignored. It fails if any tag is not a language
+// or is the catalog's source language, leaving the catalog unchanged. If c
+// is registered and any language was removed, the app updates its languages
+// and refreshes what shows the active language. Remove is safe for
+// concurrent use with formatting.
+func (c *Catalog) Remove(tags ...string) error {
+	if len(tags) == 0 {
+		return nil
+	}
+	norms := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		norm := Normalize(tag)
+		if norm == "" {
+			return fmt.Errorf("i18n: %q is not a language", tag)
+		}
+		if norm == c.source {
+			return fmt.Errorf("i18n: cannot remove the source language %s", c.source)
+		}
+		norms = append(norms, norm)
+	}
+	c.addMu.Lock()
+	old := c.set.Load()
+	removed := false
+	for _, norm := range norms {
+		if old.data[norm] != nil {
+			removed = true
+			break
+		}
+	}
+	if !removed {
+		c.addMu.Unlock()
+		return nil
+	}
+	set := &langSet{data: maps.Clone(old.data)}
+	for _, norm := range norms {
+		delete(set.data, norm)
+	}
+	set.langs = setLangs(c.source, set.data)
+	c.set.Store(set)
+	c.addMu.Unlock()
+
+	c.changed()
+	return nil
+}
+
+// changed invalidates caches after c's languages changed and notifies
+// package mygo when c is registered or is a library catalog.
+func (c *Catalog) changed() {
 	registry.mu.Lock()
 	isRegistered := slices.Contains(registry.catalogs, c)
-	registry.version.Add(1) // the languages to look messages up in changed
+	i18nlink.CatalogVersion.Add(1)
 	registry.mu.Unlock()
-	if isRegistered {
-		slices.Sort(added)
-		declare(c.source, added)
+	if isRegistered || c.namespace != "" {
+		notifyCatalogChanged()
 	}
-	return nil
+}
+
+func notifyCatalogChanged() {
+	if fn := i18nlink.OnCatalogChanged.Load(); fn != nil {
+		(*fn)()
+	}
 }
 
 // NewLibraryCatalog returns the catalog of a library, as NewCatalog does,
@@ -243,7 +331,7 @@ func (c *Catalog) Namespace() string { return c.namespace }
 // in the same locale costs a map lookup and allocates nothing.
 func (c *Catalog) Format(locale, key string, args map[string]any) string {
 	if len(args) == 0 {
-		version := registry.version.Load()
+		version := i18nlink.CatalogVersion.Load()
 		c.textMu.RLock()
 		s, ok := c.texts[textKey{locale, key}]
 		ok = ok && c.textsVersion == version
@@ -253,10 +341,12 @@ func (c *Catalog) Format(locale, key string, args map[string]any) string {
 		}
 		s = c.format(locale, key, nil)
 		c.textMu.Lock()
-		if c.texts == nil || c.textsVersion != version || len(c.texts) >= 4096 {
-			c.texts, c.textsVersion = map[textKey]string{}, version
+		if version >= c.textsVersion {
+			if c.texts == nil || c.textsVersion != version || len(c.texts) >= 4096 {
+				c.texts, c.textsVersion = map[textKey]string{}, version
+			}
+			c.texts[textKey{locale, key}] = s
 		}
-		c.texts[textKey{locale, key}] = s
 		c.textMu.Unlock()
 		return s
 	}
@@ -274,6 +364,20 @@ func (c *Catalog) format(locale, key string, args map[string]any) string {
 	return m.format(locale, lang, args)
 }
 
+// Say formats the message of key in the language the app shows (Locale)
+// with args, as Format does, and reports it as Say does so that in native
+// UI (package ui), a message a view's body says this way and shows as it
+// is, as ui.Text(locales.Title()), is said again in place as the language
+// changes. The functions `mygo generate` writes say their messages with
+// it. args must not be modified after Say returns.
+func (c *Catalog) Say(key string, args map[string]any) string {
+	s := c.Format(Locale(), key, args)
+	if h := i18nlink.Said.Load(); h != nil {
+		(*h)(s, i18nlink.LocaleReads.Load(), func(locale string) string { return c.Format(locale, key, args) })
+	}
+	return s
+}
+
 // Message returns the message of key that Format formats in locale, and
 // the language it is in.
 func (c *Catalog) Message(locale, key string) (m *Message, lang string, ok bool) {
@@ -283,8 +387,9 @@ func (c *Catalog) Message(locale, key string) (m *Message, lang string, ok bool)
 // lookup finds the message of key for locale among the catalog's and,
 // for a library's, the overrides of the registered catalogs.
 func (c *Catalog) lookup(locale, key string) (*Message, string, bool) {
+	version := i18nlink.CatalogVersion.Load()
 	sources := c.sources()
-	for _, tag := range c.candidates(locale, sources) {
+	for _, tag := range c.candidates(locale, sources, version) {
 		for _, s := range sources {
 			if m := s.catalog.message(tag, s.prefix+key); m != nil {
 				return m, tag, true
@@ -315,8 +420,7 @@ func (c *Catalog) sources() []lookupSource {
 }
 
 // candidates returns the tags to look a key up in for locale, in order.
-func (c *Catalog) candidates(locale string, sources []lookupSource) []string {
-	version := registry.version.Load()
+func (c *Catalog) candidates(locale string, sources []lookupSource, version uint64) []string {
 	c.candMu.Lock()
 	if cached, ok := c.cands[locale]; ok && cached.version == version {
 		c.candMu.Unlock()
@@ -360,7 +464,9 @@ func (c *Catalog) candidates(locale string, sources []lookupSource) []string {
 	if len(c.cands) > 64 {
 		clear(c.cands) // locales are few; keep the cache from growing
 	}
-	c.cands[locale] = candidates{version, tags}
+	if existing, ok := c.cands[locale]; !ok || version >= existing.version {
+		c.cands[locale] = candidates{version, tags}
+	}
 	c.candMu.Unlock()
 	return tags
 }
@@ -407,7 +513,6 @@ func (l *langMsgs) load() map[string]*Message {
 var registry struct {
 	mu       sync.Mutex
 	catalogs []*Catalog
-	version  atomic.Uint64 // counts registrations, for caches
 }
 
 // Register adds an app's catalog to those the app ships, which the
@@ -425,9 +530,26 @@ func Register(c *Catalog) {
 		return
 	}
 	registry.catalogs = append(registry.catalogs, c)
-	registry.version.Add(1)
+	i18nlink.CatalogVersion.Add(1)
 	registry.mu.Unlock()
-	declare(c.source, c.langs()[1:])
+	i18nlink.Translated.Store(true)
+	notifyCatalogChanged()
+}
+
+// Unregister removes a catalog previously registered with Register, so its
+// languages and library overrides no longer apply. If c is not registered,
+// Unregister does nothing.
+func Unregister(c *Catalog) {
+	registry.mu.Lock()
+	i := slices.Index(registry.catalogs, c)
+	if i < 0 {
+		registry.mu.Unlock()
+		return
+	}
+	registry.catalogs = slices.Delete(registry.catalogs, i, i+1)
+	i18nlink.CatalogVersion.Add(1)
+	registry.mu.Unlock()
+	notifyCatalogChanged()
 }
 
 // registered returns the registered catalogs, the first first.
@@ -470,12 +592,12 @@ func Locale() string {
 	return ""
 }
 
-// Say returns what say says in the language the app shows (Locale): the
-// functions `mygo generate` writes say their messages with it. In native
-// UI (package ui), a message a view's body says this way and shows as it
-// is, as ui.Text(locales.Title()), is said again in place as the language
-// changes, as a binding saying it is. say must be safe to call from any
-// goroutine, and say the same message again given another language.
+// Say returns what say says in the language the app shows (Locale). In
+// native UI (package ui), a message a view's body says this way and shows
+// as it is, as ui.Text(locales.Title()), is said again in place as the
+// language changes, as a binding saying it is. say must be safe to call
+// from any goroutine, and say the same message again given another
+// language.
 func Say(say func(locale string) string) string {
 	s := say(Locale())
 	if h := i18nlink.Said.Load(); h != nil {

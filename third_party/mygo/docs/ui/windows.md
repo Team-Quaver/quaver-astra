@@ -48,7 +48,7 @@ ui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
 ```
 
 `b.Bottom` is where the controls end from the top edge: the bottom of the
-traffic lights on macOS (which `TrafficLightPosition` moves), and
+traffic lights on macOS (which `TitleBarHeight` centers and `TrafficLightPosition` moves), and
 `b.Height` on Linux and Windows. A sidebar running to the top edge starts
 its content below `b.Bottom`:
 
@@ -224,6 +224,18 @@ changes as the window resizes or zooms:
 ```go
 size := c.Size()
 ui.Show(func() bool { return size.Get().Width >= 700 }, sidebar)
+```
+
+`c.Scale()` returns a `ui.Reader[float32]` for the number of device pixels
+per window DIP. Moving to a display with a different scale updates it.
+`c.SetZoom` leaves it unchanged. To pick a bitmap for a 24 DIP icon,
+include the content zoom in the binding so it follows both changes:
+
+```go
+scale := c.Scale()
+ui.Image(func() ui.ImageSource {
+	return iconForPixels(24 * scale.Get() * c.Zoom())
+}).Style(style.Width(24), style.Height(24))
 ```
 
 ## Closing

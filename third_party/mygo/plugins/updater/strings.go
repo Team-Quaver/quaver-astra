@@ -70,6 +70,11 @@ type Strings struct {
 	Relaunch     string // "Relaunch Now"
 }
 
+// LocalizedStrings returns the plugin's built-in translations matching
+// locale (a language tag such as "fr" or "zh-Hant", or a POSIX locale),
+// falling back to English, for apps presenting updates in their own view.
+func LocalizedStrings(locale string) Strings { return newText(locale, nil).Strings }
+
 // formats lists the Strings that are formats, with the number of their
 // arguments.
 var formats = map[string]int{

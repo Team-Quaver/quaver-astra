@@ -34,10 +34,11 @@ func (e *engine) changed(s changeSig) {
 }
 
 // readWindowValue is readChanges for a value of the window that the app
-// reads as a signal (Theme, Preferences, Zoom, Modifiers, Direction): read
-// by the app in a view's body, it is read once and never followed, and is
-// reported as a signal read there is (UntrackedRead). Package ui's own
-// reads, as its widgets are made, are not the app's.
+// reads as a signal (Theme, Preferences, Zoom, Modifiers, Direction,
+// PopoverMenuOpen): read by the app in a view's body, it is read once and
+// never followed, and is reported as a signal read there is
+// (UntrackedRead). Package ui's own reads, as its widgets are made, are
+// not the app's.
 func readWindowValue(s *changeSig) {
 	if reactive.Tracking() {
 		readChanges(s)

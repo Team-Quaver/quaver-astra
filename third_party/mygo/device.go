@@ -2,7 +2,12 @@ package mygo
 
 import (
 	"errors"
+	"net/url"
+	"strings"
+	"sync"
+	"unicode"
 
+	"github.com/egoist/mygo/internal/mobile/share"
 	"github.com/egoist/mygo/internal/platform"
 )
 
@@ -146,6 +151,57 @@ func Share(o ShareOptions) error {
 		return errLoopStopped
 	}
 	return await(ch)
+}
+
+// IncomingShare is the text or link Android sent to [Application.OnOpenShare].
+type IncomingShare struct {
+	// Text is the original text, including any link in it.
+	Text string
+	// URL is the shared HTTP or HTTPS link, or Text trimmed of surrounding
+	// space if the whole text is such a link.
+	URL string
+}
+
+var openShares struct {
+	once sync.Once
+	listeners[func(IncomingShare)]
+}
+
+// OnOpenShare receives text and links shared with the app on Android.
+// Set android.receiveSharedText to appear in the Share sheet for text/plain.
+// Register before Run to receive a share that launched the app, even
+// while a ready callback runs a dialog. Each distinct nonblank text in
+// a share arrives once, followed by any remaining links. Attached files
+// reach [Application.OnOpenFile] separately.
+func (a *Application) OnOpenShare(fn func(IncomingShare)) (off func()) {
+	off = openShares.add(fn, false)
+	openShares.once.Do(func() {
+		share.Listen(openShare)
+	})
+	return off
+}
+
+func openShare(text, rawURL string) {
+	link := sharedLink(rawURL)
+	if link == "" {
+		link = sharedLink(text)
+	}
+	if link != "" || strings.TrimSpace(text) != "" {
+		fire1(&openShares.listeners, IncomingShare{Text: text, URL: link})
+	}
+}
+
+// A link in a sentence stays text. Only a complete web URL is also a link.
+func sharedLink(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.IndexFunc(s, unicode.IsSpace) >= 0 {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return ""
+	}
+	return s
 }
 
 // BatteryStatus is the state of a device's battery.

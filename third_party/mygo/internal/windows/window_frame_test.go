@@ -5,6 +5,7 @@ package windows
 import (
 	"runtime"
 	"testing"
+	"unsafe"
 
 	"github.com/egoist/mygo/internal/platform"
 )
@@ -147,7 +148,14 @@ func TestFramelessWindowDrawingAll(t *testing.T) {
 // borders to their client area on Windows 10, where DWM draws it as a
 // white line while the window is active: resizable ones without a
 // caption, frameless (#916) or with a hidden title bar (#3197).
-func TestFrameBorder(t *testing.T) {
+// TestFrameCalcSize checks the client area frameCalcSize gives a window
+// without a caption: on Windows 10 all of a resizable one, borders
+// included, whose line DWM draws along their inner edge otherwise (#3528),
+// with their width kept for the side edges; on Windows 11 all but the
+// borders, which resize it outside, and a pixel at the top of a hidden
+// title bar. Flyouts keep their borders, and windows that do not resize
+// have none.
+func TestFrameCalcSize(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := registerClasses(); err != nil {
@@ -155,20 +163,22 @@ func TestFrameBorder(t *testing.T) {
 	}
 	build := windowsBuild
 	t.Cleanup(func() { windowsBuild = build })
+	frame := rect{100, 100, 500, 400}
 	for _, test := range []struct {
 		name      string
 		build     uint32
 		w         window
 		resizable bool
-		want      int32
+		whole     bool  // the client area is the whole window
+		top       int32 // with sideBorders, how far below the window's top it starts
+		inset     bool  // frameInset is set
 	}{
-		{name: "frameless", build: 19045, w: window{frameless: true}, resizable: true, want: 1},
-		{name: "hidden title bar", build: 19045, w: window{hiddenTitleBar: true}, resizable: true, want: 1},
-		{name: "fixed hidden title bar", build: 19045, w: window{hiddenTitleBar: true}},
-		{name: "framed", build: 19045, resizable: true},
+		{name: "frameless", build: 19045, w: window{frameless: true}, resizable: true, whole: true, inset: true},
+		{name: "hidden title bar", build: 19045, w: window{hiddenTitleBar: true}, resizable: true, whole: true, inset: true},
+		{name: "fixed hidden title bar", build: 19045, w: window{hiddenTitleBar: true}, whole: true},
 		{name: "flyout", build: 19045, w: window{frameless: true, opts: &platform.WindowOptions{Flyout: &platform.Flyout{}}}, resizable: true},
-		{name: "hidden title bar on Windows 11", build: 22621, w: window{hiddenTitleBar: true}, resizable: true},
 		{name: "frameless on Windows 11", build: 22621, w: window{frameless: true}, resizable: true},
+		{name: "hidden title bar on Windows 11", build: 22621, w: window{hiddenTitleBar: true}, resizable: true, top: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			windowsBuild = func() uint32 { return test.build }
@@ -180,12 +190,25 @@ func TestFrameBorder(t *testing.T) {
 			if w.opts == nil {
 				w.opts = &platform.WindowOptions{}
 			}
-			if w.hwnd = createWindow(0, appClass, "", style, 0, 0, 0, 0, 0); w.hwnd == 0 {
+			if w.hwnd = createWindow(0, appClass, "", style, frame.Left, frame.Top, frame.Right-frame.Left, frame.Bottom-frame.Top, 0); w.hwnd == 0 {
 				t.Fatal("cannot create the window")
 			}
 			defer procDestroyWindow.Call(w.hwnd)
-			if got := w.frameBorder(); got != test.want {
-				t.Errorf("frameBorder = %d, want %d", got, test.want)
+			// As Windows sends it: DefWindowProc leaves the rectangle as it
+			// is without the window's position.
+			params := ncCalcSizeParams{Pos: &windowPos{}}
+			params.Rgrc[0] = frame
+			w.frameCalcSize(1, uintptr(unsafe.Pointer(&params)))
+			got := params.Rgrc[0]
+			if test.whole {
+				if got != frame {
+					t.Errorf("client area %v, want the whole window %v", got, frame)
+				}
+			} else if b := got.Left - frame.Left; b <= 0 || got.Right != frame.Right-b || got.Bottom != frame.Bottom-b || got.Top != frame.Top+test.top {
+				t.Errorf("client area %v in the window %v, want its borders at the left, right and bottom, and %d pixels at the top", got, frame, test.top)
+			}
+			if (w.frameInset > 0) != test.inset {
+				t.Errorf("frameInset = %d, want it set: %v", w.frameInset, test.inset)
 			}
 		})
 	}

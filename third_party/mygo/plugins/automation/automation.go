@@ -232,8 +232,7 @@ func (a *app) menu(id int, path []string) error {
 		return err
 	}
 	if merr != nil {
-		var e *Error
-		if !errors.As(merr, &e) {
+		if _, ok := errors.AsType[*Error](merr); !ok {
 			merr = errorf(codeFailed, "%v", merr)
 		}
 	}

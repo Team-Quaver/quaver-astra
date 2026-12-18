@@ -37,7 +37,28 @@ func (t Text) LineEnd(line int) int {
 }
 
 // LineOf returns the line holding byte off.
-func (t Text) LineOf(off int) int { return Prefix(t.n, off).Lines }
+func (t Text) LineOf(off int) int {
+	n := t.n
+	if n == nil || off <= 0 {
+		return 0
+	}
+	if off >= n.sum.Bytes {
+		return n.sum.Lines
+	}
+	// Only count newlines in the partial leaf. Prefix would also count
+	// runes and UTF-16 units, which can cost a full scan of its text.
+	line := 0
+	for n.left != nil {
+		if off < n.left.sum.Bytes {
+			n = n.left
+			continue
+		}
+		off -= n.left.sum.Bytes
+		line += n.left.sum.Lines
+		n = n.right
+	}
+	return line + strings.Count(n.text[:off], "\n")
+}
 
 // Slice returns bytes a to b.
 func (t Text) Slice(a, b int) string {

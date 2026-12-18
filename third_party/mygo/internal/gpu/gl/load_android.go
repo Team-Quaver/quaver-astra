@@ -292,7 +292,7 @@ func contextVersion() (version int32, es bool) {
 
 // hasExtension reports whether the current context has an extension.
 func hasExtension(name string) bool {
-	for _, e := range strings.Fields(goString(glGetString(glExtensions))) {
+	for e := range strings.FieldsSeq(goString(glGetString(glExtensions))) {
 		if e == name {
 			return true
 		}

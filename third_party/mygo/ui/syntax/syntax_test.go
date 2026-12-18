@@ -3,6 +3,7 @@ package syntax
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -170,9 +171,47 @@ func TestInterpolatedStringsFit(t *testing.T) {
 // A line whose expressions all close leaves the state of plain text.
 func TestSvelteClosedExpressionsLeaveNoState(t *testing.T) {
 	tok := LanguageNamed("svelte").Tokenizer
-	for _, line := range []string{`<p class="a {b}">`, `<p class='a {b}'>`, `<p {c}>`, `{x}`, `<p>{#if a}{b}{/if}</p>`} {
+	for _, line := range []string{`<p class="a {b}">`, `<p class='a {b}'>`, `<p {c}>`, `{x}`, `<p>{#if a}{b}{/if}</p>`,
+		`<div class="{}" on:click={() => { return { a: 1 } }}>{` + "`" + `a${{x: 1}}b` + "`" + `}</div>`} {
 		if _, state := tok.Tokenize(line, 0, nil); state != 0 {
 			t.Errorf("%q leaves state %#x", line, state)
+		}
+	}
+}
+
+type tokenizerFunc func(line string, state uint64, tokens []Token) ([]Token, uint64)
+
+func (f tokenizerFunc) Tokenize(line string, state uint64, tokens []Token) ([]Token, uint64) {
+	return f(line, state, tokens)
+}
+
+func TestSvelteTokenizeUntilBraceMatchesFallback(t *testing.T) {
+	svelte := LanguageNamed("svelte").Tokenizer.(*markupLexer)
+	fallback := &markupLexer{
+		html:   svelte.html,
+		script: tokenizerFunc(svelte.script.Tokenize),
+		style:  svelte.style,
+		braces: svelte.braces,
+		ts:     svelte.ts,
+	}
+	lines := []string{
+		`<div class="card {cls}" empty="{}" on:click={() => { return { a: 1 } }}>`,
+		"\t{#each items as item (item.id)}",
+		"\t\t<a href=\"/p/{item.id}\">{`a${{x: 1}}b`} &amp; {count + 1}</a>",
+		"\t\t{multiline(",
+		"\t\t\t{ nested: 'x}y' })}",
+		"\t{/each}",
+		"<SCRIPT lang=\"ts\">const x: number = 1;</SCRIPT>",
+		"<STYLE>.a { color: red; }</STYLE>",
+		"</div>",
+	}
+	var sFast, sRef uint64
+	var tFast, tRef []Token
+	for i, line := range lines {
+		tFast, sFast = svelte.Tokenize(line, sFast, tFast[:0])
+		tRef, sRef = fallback.Tokenize(line, sRef, tRef[:0])
+		if sFast != sRef || !slices.Equal(tFast, tRef) {
+			t.Fatalf("line %d %q:\n fast state=%#x toks=%v\n  ref state=%#x toks=%v", i, line, sFast, tFast, sRef, tRef)
 		}
 	}
 }

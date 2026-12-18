@@ -211,12 +211,37 @@ func (hs *rowHeights) resize(n int) {
 // or went above them, forgetting those that go past the ends.
 func (hs *rowHeights) shift(d int) {
 	ids, blocks := hs.ids, hs.blocks
-	hs.ids, hs.blocks = nil, nil
-	for k, blk := range blocks {
-		for at := range heightBlock {
-			if blk.known&(1<<at) != 0 {
-				hs.setE(ids[k]*heightBlock+at+d, blk.h[at], ^uint32(0), 0)
+	hs.ids = make([]int, 0, len(ids)+1)
+	hs.blocks = make([]*heights, 0, len(ids)+1)
+	// A uniform shift preserves order. Append blocks as we reach them,
+	// accumulating each total in row order, just as total does.
+	var dst *heights
+	free := blocks[:0]
+	for k, src := range blocks {
+		values, mask := src.h, src.known
+		// Only reuse blocks whose heights we have already read.
+		free = append(free, src)
+		for ; mask != 0; mask &= mask - 1 {
+			at := bits.TrailingZeros64(mask)
+			i := ids[k]*heightBlock + at + d
+			if i < 0 || i >= hs.n {
+				continue
 			}
+			b, j := i/heightBlock, i%heightBlock
+			if dst == nil || hs.ids[len(hs.ids)-1] != b {
+				if n := len(free); n > 0 {
+					dst, free = free[n-1], free[:n-1]
+					*dst = heights{}
+				} else {
+					dst = new(heights)
+				}
+				hs.ids = append(hs.ids, b)
+				hs.blocks = append(hs.blocks, dst)
+			}
+			dst.known |= 1 << j
+			dst.h[j] = values[at]
+			dst.gen[j] = ^uint32(0) // estimate only, as in set
+			dst.sum += float64(values[at])
 		}
 	}
 	hs.dirty = true

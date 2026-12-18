@@ -26,6 +26,8 @@ ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.ScrollBoth)).Chil
 
 滚动容器响应鼠标滚轮（每格 40 DIP；按住 Shift 横向滚动）、触控板（精确的 DIP 增量）和触摸屏（锁定轴向的平移、甩动减速，以及 iOS 上的越界回弹和 Android 上的越界退让）。滚动期间按整设备像素移动的未变化子元素会平移并重放已绘制的操作，而不重新绘制。
 
+对滚动容器（纵向、横向或双向）或虚拟[列表](list.md)调用 `AlwaysBounce()` 后，即使内容没填满容器，手指也能沿其滚动方向把内容拖出边界。内容在 iOS 上回弹，在 Android 上拉伸。在不支持越界滚动的平台上，这个选项没有效果，内容较短的内层容器仍把拖动交给父容器。
+
 键盘像浏览器滚动页面那样滚动它们：方向键每次一行（40 DIP），Page Up、Page Down、空格和 Shift+空格每次一页减去一行，Home 和 End（macOS 上还有 Cmd+上和 Cmd+下）滚到顶部和底部。焦点和快捷键都没有处理的按键交给焦点外层能朝那个方向滚动的最内层容器；没有容器包含焦点时，交给指针下方的容器。文本输入框把这些按键留给自己的光标；链接只响应 Enter，空格用来滚动。
 
 给滚动容器一个有界的尺寸，或设置 `s.Grow(1)`（`ui.ScrollView` 的默认值）。对于很长的行或条目集合，使用虚拟化的[列表](list.md)、[表格](table.md)、[树](tree.md)或[网格视图](grid-view.md)，它们只为视口中的条目创建元素。
@@ -74,7 +76,7 @@ ui.ScrollView().Ref(&feed).Children(posts)
 ui.Button("Back to top").OnClick(func() { feed.ScrollTo(0, 0, ui.Smooth) })
 ```
 
-在 [List](list.md) 或 [GridView](grid-view.md) 上，`y` 是已知的行高算出的向下距离，同样可以平滑滚动。
+在 [List](list.md) 或 [GridView](grid-view.md) 上，`y` 是已知的行高算出的向下距离，同样可以平滑滚动。在 [TextArea](text-input.md#滚动文本) 上，它滚动文本，不移动光标。
 
 ## 保持位置
 
@@ -122,6 +124,7 @@ ui.ScrollView().FollowEnd().Children(func() {
 
 - `s.SnapMandatory` 总是停在某个位置：滚轮的一格、滚动按键和在滚动条轨道上的按下会前进到那个方向的下一个位置；触控板、手指和拖动的滑块在停稳或松开后滑到最近的位置。
 - `s.SnapProximity` 只在滚动停在离某个位置不到视图三分之一的地方时才停到那里。
+- `s.SnapPaged` 像 `s.SnapMandatory` 一样总是停在某个位置，而手指一次只前进一个位置，如同分页器（UIScrollView 的 `isPagingEnabled`、Android 的 `PagerSnapHelper`）：无论多快，一次轻扫都前进到那个方向的下一个位置，静止后松开的手指则停到最近的位置。适合一次滑动一张的照片或故事轮播。滚轮和触控板的滚动与 `s.SnapMandatory` 相同。
 
 ```go
 ui.Row().ScrollSnap(s.SnapMandatory).Style(s.Overflow(s.ScrollX), s.Gap(12), s.Padding(16)).Children(func() {
@@ -174,9 +177,9 @@ ui.Box().Style(s.Grow(1)).OnScroll(func(ev ui.ScrollEvent) bool {
 
 ## 滚动条
 
-内容溢出的滚动容器在指针位于其上或拖动滑块时显示滚动条：12 DIP 宽的滚动条中一个 6 DIP 宽的圆角滑块，两端各留 2 DIP，颜色为 `Theme.Scrollbar`（`s.Palette.Scrollbar`），拖动时朝视图方向变宽。拖动滑块会滚动内容，在轨道上按下会朝按下的方向翻页；指针在滚动条上时光标是箭头，滚动条以外的地方不接收点击。在触摸屏上，细的指示器在滚动时出现，空闲时淡出。
+内容溢出的滚动容器在指针位于其上、拖动滑块或滚动期间短暂显示滚动条（停止滚动后淡出，启用 `ReduceMotion` 时立即隐藏）；当桌面偏好始终显示滚动条（`Preferences.AlwaysShowScrollbars`）时，滚动条在静止状态下也会保持可见：12 DIP 宽的滚动条中一个 6 DIP 宽的圆角滑块，两端各留 2 DIP，颜色为 `Theme.Scrollbar`（`s.Palette.Scrollbar`），拖动时朝视图方向变宽。拖动滑块会滚动内容，在轨道上按下会朝按下的方向翻页；指针在滚动条上时光标是箭头，滚动条以外的地方不接收点击。在触摸屏上，细的指示器在滚动时出现，空闲时淡出。
 
-`ui.ScrollbarStyle` 设置它们的样式：滚动条（`TrackWidth`）和滑块（`ThumbWidth`）的宽度、`Radius` 或 `Square` 的角、`Flush` 的两端、滑块的最短长度（`MinLength`），以及 `Track` 的颜色和滑块静止（`Thumb`）、悬停（`Hover`）和拖动（`Active`）时的颜色。为零的字段跟随主题。在主题中设置它，作用于应用的每个滚动条（`Theme.ScrollbarStyle`，`Theme.ScrollbarWidth` 是滑块的宽度），或者设置在某个容器上：
+`ui.ScrollbarStyle` 设置它们的样式：滚动条（`TrackWidth`）和滑块（`ThumbWidth`）的宽度、`Radius` 或 `Square` 的角、`Flush` 的两端、滑块的最短长度（`MinLength`）、滑块占轨道内长的最大比例（`MaxLengthRatio`，取值 `(0, 1]`，`0` 表示不限制，`1` 可覆盖主题上限恢复不限制），以及 `Track` 的颜色和滑块静止（`Thumb`）、悬停（`Hover`）和拖动（`Active`）时的颜色。为零的字段跟随主题。在主题中设置它，作用于应用的每个滚动条（`Theme.ScrollbarStyle`，`Theme.ScrollbarWidth` 是滑块的宽度），或者设置在某个容器上：
 
 ```go
 // As VS Code's editor: a 14 DIP square thumb in a 14 DIP bar, flush with
@@ -196,7 +199,7 @@ t.ScrollbarStyle = ui.ScrollbarStyle{
 - `Element.Scrollbars(false)` 隐藏它们，`Element.ScrollbarAxes(horizontal, vertical)` 只显示其中一个；容器仍可滚动。
 - `Element.KeepScrollbars(true)` 在内容溢出时一直显示它们，不论指针在哪里。
 
-从右到左时，垂直滚动条沿左边缘。
+从右到左时，垂直滚动条沿左边缘。容器被裁剪得比自身盒子更矮时（例如高出视口的宽表格或代码块），横向滚动条停在可见部分的底部，拖动时仍映射整条轨道。
 
 自己滚动的视图，如代码编辑器或终端，用 `ui.Scrollbar` 和 `Painter.Scrollbar` 画出同样的滚动条：给出滚动条的盒子、视图和内容的长度以及偏移，单位不限。`Scrollbar.Thumb` 和 `OffsetAt` 把对滑块的拖动换算成偏移：
 

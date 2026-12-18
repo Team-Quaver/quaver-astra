@@ -385,7 +385,7 @@ func TestCodeEditorScrollbarStyle(t *testing.T) {
 // paints the track, then the marks, then the thumb.
 func TestCodeEditorScrollbarTrackUnderMarks(t *testing.T) {
 	var old, nw strings.Builder
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		line := fmt.Sprintf("line %d\n", i)
 		old.WriteString(line)
 		if i == 150 {
@@ -440,7 +440,7 @@ func TestCodeEditorNoScrollbarCarets(t *testing.T) {
 	barPixels := func() []uint32 {
 		img := ct.tt.Image()
 		var px []uint32
-		for y := 0; y < 400; y++ {
+		for y := range 400 {
 			for x := 586; x < 600; x++ {
 				c := img.RGBAAt(x, y)
 				px = append(px, uint32(c.R)<<24|uint32(c.G)<<16|uint32(c.B)<<8|uint32(c.A))
@@ -459,7 +459,7 @@ func TestCodeEditorNoScrollbarCarets(t *testing.T) {
 		if row == y(0) || row == y(0)+1 || row == y(150) || row == y(150)+1 {
 			continue
 		}
-		for col = 0; col < 14; col++ {
+		for col = range 14 {
 			if got, want := withoutCarets[row*14+col], withCarets[row*14+col]; got != want {
 				t.Fatalf("NoScrollbarCarets changed other scrollbar pixels at %d,%d: %#x, want %#x", row, col+586, got, want)
 			}
@@ -602,6 +602,52 @@ func TestCodeEditorKeepScrollbars(t *testing.T) {
 	}
 	if ct.st.ViewportHeight() != 400 {
 		t.Fatalf("ViewportHeight %v, want 400", ct.st.ViewportHeight())
+	}
+}
+
+// TestCodeEditorScrollbarMaxLengthRatioAndPreference verifies that
+// MaxLengthRatio caps the editor's scrollbar thumb with accurate drag
+// roundtrip, and that AlwaysShowScrollbars shows the thumb with the pointer
+// away unless NoScrollbars hides it.
+func TestCodeEditorScrollbarMaxLengthRatioAndPreference(t *testing.T) {
+	b := scrollbar{
+		Box: ui.Rect{W: 100, H: 204}, View: 200, Content: 210,
+		Style: ScrollbarStyle{MinLength: 24, MaxLengthRatio: 0.4},
+	}
+	if start, length := b.Thumb(); start != 2 || length != 80 {
+		t.Fatalf("capped editor thumb: start=%v length=%v, want 2, 80", start, length)
+	}
+	b.Offset = 5
+	start, _ := b.Thumb()
+	if got := b.OffsetAt(start); got < 4.99 || got > 5.01 {
+		t.Errorf("editor capped OffsetAt(Thumb()) = %v, want 5", got)
+	}
+
+	ct := newEditorTest(t, "go", "|package main\n\nfunc main() {}\n")
+	bar := func() []uint32 {
+		img := ct.tt.Image()
+		s := img.Bounds().Dx() / 600
+		var px []uint32
+		for y := 0; y < 400*s; y++ {
+			for x := (600 - scrollbarWidth) * s; x < 600*s; x++ {
+				c := img.RGBAAt(x, y)
+				px = append(px, uint32(c.R)<<24|uint32(c.G)<<16|uint32(c.B)<<8|uint32(c.A))
+			}
+		}
+		return px
+	}
+	ct.tt.Move(-10, -10)
+	ct.tt.Frame()
+	none := bar()
+	ct.tt.SetPreferences(ui.Preferences{AlwaysShowScrollbars: true})
+	ct.tt.Frame()
+	if slices.Equal(bar(), none) {
+		t.Fatal("AlwaysShowScrollbars did not show the editor's thumb with pointer away")
+	}
+	ct.st.NoScrollbars = true
+	ct.tt.Frame()
+	if !slices.Equal(bar(), none) {
+		t.Fatal("NoScrollbars painted a bar under AlwaysShowScrollbars")
 	}
 }
 
@@ -950,6 +996,60 @@ func TestCodeEditorComposingEnter(t *testing.T) {
 	ct.want("aに\n|b")
 }
 
+func TestCodeEditorComposingState(t *testing.T) {
+	var zero State
+	if zero.Composing() {
+		t.Fatal("zero State must not report Composing")
+	}
+	if s, e, ok := zero.MarkedRange(); ok || s != 0 || e != 0 {
+		t.Fatalf("zero State MarkedRange = (%d, %d, %v), want (0, 0, false)", s, e, ok)
+	}
+
+	ct := newEditorTest(t, "", "中文|!")
+	if ct.st.Composing() {
+		t.Fatal("expected Composing false before IME composition")
+	}
+	if _, _, ok := ct.st.MarkedRange(); ok {
+		t.Fatal("expected MarkedRange ok=false before IME composition")
+	}
+
+	ct.tt.Compose("nihao", 5)
+	if !ct.st.Composing() {
+		t.Fatal("expected Composing true while composing")
+	}
+	wantStart := len("中文")
+	wantEnd := wantStart + len("nihao")
+	if s, e, ok := ct.st.MarkedRange(); !ok || s != wantStart || e != wantEnd {
+		t.Fatalf("MarkedRange = (%d, %d, %v), want (%d, %d, true)", s, e, ok, wantStart, wantEnd)
+	}
+
+	// Updating preedit updates the byte range.
+	ct.tt.Compose("你好", 2)
+	wantEnd = wantStart + len("你好")
+	if s, e, ok := ct.st.MarkedRange(); !ok || s != wantStart || e != wantEnd {
+		t.Fatalf("updated MarkedRange = (%d, %d, %v), want (%d, %d, true)", s, e, ok, wantStart, wantEnd)
+	}
+
+	// Committing clears composing state.
+	ct.tt.Type("你好")
+	if ct.st.Composing() {
+		t.Fatal("expected Composing false after commit")
+	}
+	if _, _, ok := ct.st.MarkedRange(); ok {
+		t.Fatal("expected MarkedRange ok=false after commit")
+	}
+
+	// Cancelling composition (empty marked text) also clears composing state.
+	ct.tt.Compose("abc", 3)
+	if !ct.st.Composing() {
+		t.Fatal("expected Composing true for second composition")
+	}
+	ct.tt.Compose("", 0)
+	if ct.st.Composing() {
+		t.Fatal("expected Composing false after cancel")
+	}
+}
+
 func TestCodeEditorFind(t *testing.T) {
 	ct := newEditorTest(t, "", "|cat Cat cat dog")
 	ct.st.Find("cat")
@@ -1066,6 +1166,50 @@ func TestCodeEditorFold(t *testing.T) {
 	ct.run(UnfoldAll)
 	if h.total() != before {
 		t.Fatalf("unfolded height %v of %v", h.total(), before)
+	}
+}
+
+func TestCodeEditorNoFolding(t *testing.T) {
+	ct := newEditorTest(t, "", "|one\n  two\nthree")
+	ct.st.Bindings = []Binding{{Key: ui.KeyF2, Command: Fold}}
+	ct.st.NoFolding = true
+	ct.tt.Frame()
+	ct.key(0, ui.KeyF2)
+	if got := ct.st.Folded(); len(got) != 0 {
+		t.Fatalf("Fold with NoFolding folded %v", got)
+	}
+	ct.key(ui.Cmd, ui.KeyK)
+	ct.key(ui.Cmd, ui.Key0)
+	if got := ct.st.Folded(); len(got) != 0 {
+		t.Fatalf("Fold All with NoFolding folded %v", got)
+	}
+	if ct.st.Run(Fold) {
+		t.Fatal("Fold ran with NoFolding")
+	}
+	// Every command that folds, but none that unfolds.
+	for cmd := Fold; cmd <= FoldLevel9; cmd++ {
+		ct.st.Run(SelectAll)
+		ct.st.Run(cmd)
+		if got := ct.st.Folded(); len(got) != 0 {
+			t.Fatalf("%v with NoFolding folded %v", cmd, got)
+		}
+	}
+	ct.st.SetSelections(Selection{})
+	for _, cmd := range []Command{Unfold, ToggleFold, UnfoldAll, UnfoldRecursive} {
+		ct.st.Fold(0)
+		if got := ct.st.Folded(); !slices.Equal(got, []int{0}) {
+			t.Fatalf("State.Fold with NoFolding folded %v, want [0]", got)
+		}
+		if !ct.st.Run(cmd) || len(ct.st.Folded()) != 0 {
+			t.Fatalf("%v with NoFolding left %v folded", cmd, ct.st.Folded())
+		}
+	}
+	ct.st.NoFolding = false
+	ct.tt.Frame()
+	ct.key(ui.Cmd, ui.KeyK)
+	ct.key(ui.Cmd, ui.Key0)
+	if got := ct.st.Folded(); !slices.Equal(got, []int{0}) {
+		t.Fatalf("Fold All folded %v, want [0]", got)
 	}
 }
 
@@ -1317,6 +1461,53 @@ func TestCodeEditorGutterDigits(t *testing.T) {
 	}
 	if got := origin(1, 10); got != two {
 		t.Errorf("with one gutter digit, text origin at 10 lines = %v, want two digits' %v", got, two)
+	}
+}
+
+// GutterPadding moves the text's origin without widening the gutter itself.
+func TestCodeEditorGutterPadding(t *testing.T) {
+	ct := newEditorTest(t, "", "first\nsecond\nthird")
+	st, ed := ct.st, &ct.st.ed
+	if got := st.TextX() - ed.gutterW; got != 4 {
+		t.Fatalf("default gutter padding = %v, want 4", got)
+	}
+	gutterWidth := ed.gutterW
+	clickedLine := -1
+	st.OnGutterClick = func(line int) { clickedLine = line }
+	st.GutterPadding = 16
+	ct.tt.Frame()
+	if got := st.TextX() - ed.gutterW; got != 16 {
+		t.Fatalf("configured gutter padding = %v, want 16", got)
+	}
+	if ed.gutterW != gutterWidth {
+		t.Fatalf("gutter width = %v, want unchanged %v", ed.gutterW, gutterWidth)
+	}
+	caret, ok := st.Rect(st.Buffer.Offset(Pos{Line: 1}))
+	if !ok || caret.X != st.TextX() {
+		t.Fatalf("line starts at %+v, want text origin %v", caret, st.TextX())
+	}
+
+	ct.tt.ClickAt(ed.gutterW-4, ed.r.Y+st.ed.view.lineHeight*1.5)
+	if clickedLine != 1 {
+		t.Fatalf("gutter click line = %d, want 1", clickedLine)
+	}
+	ct.tt.ClickAt(st.TextX()+1, ed.r.Y+st.ed.view.lineHeight*1.5)
+	if got := st.CursorPos(); got.Line != 1 || got.Col != 0 {
+		t.Fatalf("text click caret = %+v, want line 1 column 0", got)
+	}
+
+	st.GutterPadding = -1
+	ct.tt.Frame()
+	if st.TextX() != ed.gutterW {
+		t.Fatalf("negative gutter padding: origin = %v, want the gutter's edge %v", st.TextX(), ed.gutterW)
+	}
+
+	st.GutterPadding = 0
+	st.LineNumbers = LineNumbersOff
+	st.NoFolding = true
+	ct.tt.Frame()
+	if ed.gutterW != 0 || st.TextX() != 8 {
+		t.Fatalf("without a gutter, origin = %v and gutter = %v, want 8 and 0", st.TextX(), ed.gutterW)
 	}
 }
 

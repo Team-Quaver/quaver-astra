@@ -49,6 +49,10 @@ JavaScript package whose functions call them. The app uses the Go half with
   audio loopback recording with real-time PCM streaming, anti-aliased
   resampling, live VU metering, waveform peaks, VAD, and streaming WAV export,
   for Go, native UI, and web pages (`@mygo-plugins/audiocapture`).
+- Preferences (`plugins/preferences`): small values an app keeps between
+  its runs, as UserDefaults and SharedPreferences do, in a JSON file in
+  the app's data directory. A `Set` or `Delete` that can't write the file
+  returns its error and changes nothing. It is all Go.
 
 ## Using plugins
 

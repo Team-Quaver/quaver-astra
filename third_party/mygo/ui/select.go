@@ -179,6 +179,7 @@ func MultiSelect[V ListValue[string]](selected *Signal[[]string], options V) *Mu
 	id := el.id
 	// The placeholder is the select's own, set as it is made.
 	m := &MultiSelectElement{Element: el, placeholder: NewSignal("").OwnedWrite()}
+	e.x(id).setPlaceholder = m.placeholder.Set
 	shown := func() string {
 		if v := selected.Get(); len(v) > 0 {
 			return strings.Join(v, l10n.In(c.Locale()).ListSeparator())

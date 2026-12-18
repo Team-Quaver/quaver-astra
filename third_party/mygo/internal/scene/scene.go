@@ -274,6 +274,11 @@ type Glyph struct {
 	// take half more contrast whatever their color (see TextCoverage), as
 	// Direct2D gives them.
 	Thin bool
+	// Shape glyphs are masks of shapes, such as filled or stroked paths
+	// and SVG icons: their coverage is geometric, the same on every
+	// platform, and takes no text correction (TextParams), as Direct2D
+	// fills geometry.
+	Shape bool
 }
 
 // TextParams corrects the coverage of mask and subpixel glyphs for the
@@ -287,6 +292,15 @@ type TextParams struct {
 	// that of subpixel glyphs, the more the darker their color: DirectWrite's
 	// grayscale enhanced contrast and enhanced contrast.
 	Contrast, SubpixelContrast float32
+}
+
+// Of returns the parameters that correct g's coverage: t, or none for a
+// shape (Glyph.Shape).
+func (t TextParams) Of(g *Glyph) TextParams {
+	if g.Shape {
+		return TextParams{}
+	}
+	return t
 }
 
 // GammaRatios returns Direct2D's alpha correction ratios for text blended

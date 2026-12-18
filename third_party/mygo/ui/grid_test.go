@@ -522,3 +522,48 @@ func TestGridMargins(t *testing.T) {
 		"end":       {140 + 20, 60, 40, 20},
 	})
 }
+
+// Items spanning several tracks that fit their content: the tracks are as
+// large together as the item asks, shared as CSS shares it (the boxes are
+// those of the same grids in Chrome).
+func TestGridSpanningItems(t *testing.T) {
+	fit := func(n int) sty.Attr { return sty.Columns(sty.Repeat(n, sty.FitContent())) }
+	size := func(w, h float32) sty.Attr { return sty.Of(sty.Width(w), sty.Height(h)) }
+	for _, c := range []struct {
+		name string
+		grid sty.Attr
+		kids func()
+		want map[string]Rect
+	}{
+		{"alone", fit(2), func() {
+			cellBox("a", sty.Of(size(100, 80), sty.ColumnSpan(2), sty.RowSpan(2)))
+		}, map[string]Rect{"grid": {0, 0, 100, 80}, "a": {0, 0, 100, 80}}},
+		{"a picture beside two lines", sty.Of(fit(2), sty.GapX(10)), func() {
+			cellBox("picture", sty.Of(size(80, 80), sty.RowSpan(2)))
+			cellBox("title", size(120, 20))
+			cellBox("subtitle", size(60, 14))
+		}, map[string]Rect{"grid": {0, 0, 210, 80}, "title": {90, 0, 120, 20}, "subtitle": {90, 43, 60, 14}}},
+		{"a track with no item of its own takes the rest", sty.Of(fit(2), sty.GapY(5)), func() {
+			cellBox("tall", sty.Of(size(50, 115), sty.RowSpan(2)))
+			cellBox("line", sty.Of(sty.Width(30), sty.MinHeight(10)))
+		}, map[string]Rect{"grid": {0, 0, 80, 115}, "line": {50, 0, 30, 10}}},
+		{"fewer tracks first, in any order", fit(4), func() {
+			cellBox("three", sty.Of(size(150, 10), sty.ColumnSpan(3)))
+			cellBox("two", sty.Of(size(190, 10), sty.ColumnSpan(2)))
+			cellBox("last", sty.Of(size(20, 10), sty.ColumnStart(4)))
+		}, map[string]Rect{"grid": {0, 0, 210, 20}, "two": {0, 10, 190, 10}, "last": {190, 10, 20, 10}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			names := []string{"grid"}
+			for n := range c.want {
+				names = append(names, n)
+			}
+			b, _ := boxesOf(t, func() {
+				Row().Style(sty.Align(sty.Start)).Children(func() {
+					Box().Label("grid").Style(c.grid).Children(c.kids)
+				})
+			}, 600, 400, names...)
+			checkBoxes(t, b, c.want)
+		})
+	}
+}

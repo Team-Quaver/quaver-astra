@@ -34,7 +34,6 @@ type GridElement[T any, K comparable] struct {
 	label    func(T) string
 	activate func(T)
 	focus    *Signal[bool]
-	styles   chosenStyles
 	// cols is how many items a row takes, minW and cellH the size of the
 	// cells, and gen the generation of the items.
 	cols        int
@@ -97,9 +96,9 @@ func GridView[T any, K comparable, V ListValue[T]](items V, key func(T) K, cell 
 	v.role = 0
 	v.same = func(a, b gridChunk) bool { return a == b }
 	v.at = func(i int) gridChunk { return gridChunk{i * g.cols, g.cols, g.gen} }
-	v.rowStyle = e.styles.pin(e.styles.styleID(style.Direction(style.Horizontal), style.Align(style.Stretch)))
+	v.rowStyle = e.styles.styleID(style.Direction(style.Horizontal), style.Align(style.Stretch))
 	t := &e.styles
-	g.styles = chosenStyles{t.pin(t.styleID(gridCellStyle.get())), t.pin(t.styleID(gridCellStyle.get(), chosenDim.get())), t.pin(t.styleID(gridCellStyle.get(), chosenFocus.get()))}
+	v.chosen = chosenStyles{t.styleID(gridCellStyle.get()), t.styleID(gridCellStyle.get(), chosenDim.get()), t.styleID(gridCellStyle.get(), chosenFocus.get())}
 	v.sized = func(w float32) {
 		gap := e.style(el.id).Gap
 		cols := max(1, int(math.Floor(float64((w+gap)/(g.minW+gap)))))
@@ -270,6 +269,7 @@ func (g *GridElement[T, K]) mountCell(c *Context, cr *gridCellRow[T], cell func(
 	el := c.add(kindBox).baseStyle(gridCellStyle.get()).Role(RoleListItem)
 	id := el.id
 	cr.node, cr.gen = id, e.n(id).gen
+	e.n(id).grp |= groupBoundary
 	x := e.x(id)
 	x.posInSet, x.setSize = cr.i+1, len(g.items)
 	if g.label != nil {
@@ -327,7 +327,7 @@ func (g *GridElement[T, K]) mountCell(c *Context, cr *gridCellRow[T], cell func(
 		}
 	}
 	if g.ch.sel != nil || g.ch.set != nil {
-		bindChosen(e, id, k, g.ch.chosen, g.focus, &g.styles)
+		bindChosen(e, id, k, g.ch.chosen, g.focus, &g.v.chosen)
 	}
 	el.Children(func() { cell(item, ListRow{gridCell[T, K]{g.ch, cr, k, el}}) })
 }

@@ -162,3 +162,10 @@ type MenuShortcuts interface {
 	// where it has none, as the backends get them.
 	Menus() (window, app *platform.Menu)
 }
+
+// Current returns the connection of the window whose view is being made,
+// or whose handler, effect, timer, posted function or frame is running (as
+// ui.Current finds its context), and nil outside them. Package ui sets it
+// as the first content attaches, so that apps without native UI leave it
+// nil. Main thread only: mygo.CurrentWindow reads it.
+var Current func() *Conn

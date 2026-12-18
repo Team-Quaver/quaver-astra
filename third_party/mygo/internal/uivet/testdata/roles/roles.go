@@ -52,6 +52,10 @@ func view() {
 	_ = fmt.Sprintf("%v", x) // want `fmt.Sprintf formats signal x`
 	var player *ui.VideoPlayer
 	_ = player.Position() // want `player.Position\(\) reads a signal in a view's body`
+	ui.AfterFrame(func() {
+		count.Set(count.Get() + 1) // a handler reads what it likes
+		ui.Box()                   // want `ui.Box made in an event handler panics`
+	})
 	ui.Show(func() bool { return count.Get() > 0 }, part[int])
 }
 

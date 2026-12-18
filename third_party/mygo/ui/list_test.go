@@ -190,7 +190,7 @@ func TestListScrollToMidClusterLands(t *testing.T) {
 // mounts them fresh and lands the tall rows.
 func TestListScrollToStaleHeightsLands(t *testing.T) {
 	l, tt := mixedZeroList(16000)
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		l.v.hs.set(i, 3)
 	}
 	l.ScrollTo(15999, style.End)

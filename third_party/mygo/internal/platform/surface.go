@@ -263,6 +263,23 @@ type InsetSurface interface {
 	Insets() Insets
 }
 
+// ReservedSurface is an InsetSurface parts of whose screen the system
+// keeps, and whose bars may stand in a column at a side, as iOS's do on
+// the iPhone Duo.
+type ReservedSurface interface {
+	// Reserved is what the system keeps of the content, in DIPs.
+	Reserved() Reserved
+}
+
+// Reserved is what the system keeps of a surface, whatever its insets: where
+// the screen divides in two, as a foldable's fold half-open, which the
+// content should not cross; what it occludes, as a camera in the screen;
+// and the edge its bars stand on in a column, "left" or "right", or "".
+type Reserved struct {
+	Divisions, Occlusions []RectF
+	VerticalBar           string
+}
+
 // TouchSurface is a Surface of a touch screen, whose system has more to say
 // to fingers than pixels.
 type TouchSurface interface {
@@ -353,6 +370,9 @@ type StackScreen struct {
 	Title string
 	// HideTabs tells that the bar of tabs hides while the screen shows.
 	HideTabs bool
+	// PreventPop disables swipe-back on iOS and makes the back button
+	// report SurfaceStackPopAttempt while this screen is on top.
+	PreventPop bool
 }
 
 // PluginViewSurface is a Surface that holds native views of plugins' native
@@ -688,6 +708,9 @@ const (
 	// of StackSurface.SetStack, with its back button or a swipe: To is how
 	// many screens stay.
 	SurfaceStackPopped
+	// SurfaceStackPopAttempt reports a tap on the back button of a screen
+	// with PreventPop on iOS. ID is the screen's Key.
+	SurfaceStackPopAttempt
 	// WebViewKey reports Key with Mods, pressed in the page of WebView,
 	// which has the keyboard, and which the page left unhandled: it did
 	// not cancel it, type it into an editable element or compose with it,
@@ -748,11 +771,14 @@ type SurfaceEvent struct {
 	// marks scrolling that continues after the fingers leave a touchpad.
 	// Swipe marks a touchpad's scroll that may be a swipe between pages
 	// (macOS): the content then reports whether it took the scroll
-	// sideways, for the swipe goes on where it did not.
+	// sideways, for the swipe goes on where it did not. Phase is where in
+	// a touchpad's scrolling gesture PointerScroll is, where the platform
+	// tells it.
 	DX, DY   float64
 	Precise  bool
 	Momentum bool
 	Swipe    bool
+	Phase    ScrollPhase
 	// Scale is PointerZoom's, and Rotation the radians clockwise two fingers
 	// turned since the last, on touch screens.
 	Scale, Rotation float64
@@ -762,6 +788,15 @@ type SurfaceEvent struct {
 	// as a mouse, which the content takes for Pointer Events' default.
 	Pointer  PointerKind
 	Pressure float64
+	// Time is the pointer sample's timestamp in milliseconds of the
+	// platform's monotonic clock, including fractional milliseconds,
+	// or 0 where unavailable. It is not a wall-clock timestamp.
+	Time float64
+	// TiltX and TiltY are pen angles in degrees, from -90 to 90,
+	// positive toward the right and bottom of the surface. Twist is
+	// clockwise rotation around the pen's axis, from 0 to 359 degrees.
+	// Each is 0 where the device or backend does not report it.
+	TiltX, TiltY, Twist int
 	// Width and Height are the size of a finger's contact with the
 	// touchscreen in DIPs, of TouchDown and TouchMove, where the device
 	// tells it: 0 where it does not.
@@ -812,12 +847,36 @@ type SurfaceEvent struct {
 	// of the host's monotonic clock (iOS's and Android's event times), or 0
 	// where the host gives none.
 	TouchTime float64
+	// FrameTime is the target presentation timestamp of a SurfaceFrame in
+	// seconds of the host's monotonic clock (CADisplayLink.targetTimestamp
+	// on iOS, Choreographer frameTimeNanos on Android), or 0 where the host
+	// gives none.
+	FrameTime float64
 	// Paced marks a SurfaceFrame of frames following each other at the
 	// display's refreshes (PacedSurface): the content may draw it later,
 	// once the display can take it, which it tells by returning true from
 	// SurfaceEvent; the refreshes go on meanwhile.
 	Paced bool
 }
+
+// ScrollPhase is where a PointerScroll is in the gesture of the fingers
+// on a touchpad: ScrollNoPhase for a wheel, the momentum after the
+// fingers left, and where the platform does not tell.
+type ScrollPhase uint8
+
+const (
+	ScrollNoPhase ScrollPhase = iota
+	// ScrollBegan is the gesture's first event: the fingers touched the
+	// touchpad, or began to scroll.
+	ScrollBegan
+	// ScrollMoved is the fingers moving.
+	ScrollMoved
+	// ScrollEnded is the fingers lifting, the momentum to follow.
+	ScrollEnded
+	// ScrollCanceled ends a gesture that did not complete: the fingers
+	// lifted without scrolling, or the system took them.
+	ScrollCanceled
+)
 
 // PointerKind is the kind of device of a pointer event.
 type PointerKind uint8

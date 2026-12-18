@@ -376,6 +376,30 @@ func TestRichTextCaretBlinks(t *testing.T) {
 	}
 }
 
+// The caret stops blinking after blinkFor with no key or move, as a text
+// input's does: it stays shown and the window sleeps, until a move starts
+// the blink again.
+func TestRichTextCaretStopsBlinkingWhenIdle(t *testing.T) {
+	tt, _ := richTester(t, NewDocument(Text{}))
+	tt.Type("hello")
+	shown := bytes.Clone(tt.Image().Pix)
+	tt.Advance(blinkFor + blinkInterval)
+	if !bytes.Equal(tt.Image().Pix, shown) {
+		t.Fatal("the caret does not stay shown once it stopped blinking")
+	}
+	from := tt.Stats().Frames
+	tt.Advance(10 * time.Second)
+	if n := tt.Stats().Frames - from; n != 0 {
+		t.Fatalf("%d frames in 10 s of an idle editor: the caret still blinks", n)
+	}
+	tt.Key(0, ui.KeyLeft)
+	tt.Key(0, ui.KeyRight)
+	tt.Advance(blinkInterval)
+	if bytes.Equal(tt.Image().Pix, shown) {
+		t.Fatal("the caret does not blink again after it moved")
+	}
+}
+
 // Between blinks no frame is asked for, and in a window drawn inactive,
 // none at all: the caret hides and stays hidden.
 func TestRichTextCaretSleeps(t *testing.T) {

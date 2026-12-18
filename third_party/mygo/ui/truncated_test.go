@@ -111,3 +111,104 @@ func TestTooltipTruncated(t *testing.T) {
 		t.Errorf("fitting, the text shows %d times, want once: %q", n, tt.Texts())
 	}
 }
+
+// Truncated asked of an element laid out already, as a test holding it
+// asks after the view is built, reports what the last frame cut at once,
+// and what the frames after change.
+func TestTruncatedAskedLate(t *testing.T) {
+	long := strings.Repeat("A long name that does not fit ", 4)
+	width := NewSignal(float32(120))
+	var cut, fits Element
+	tt := NewTester(func() {
+		Column().Style(style.Align(style.Start), style.Overflow(style.Clip)).Children(func() {
+			w := func() style.Attr { return style.Of(style.MaxLines(1), style.Width(width.Get())) }
+			cut = Text(long).Style(style.Dynamic(w))
+			fits = Text("Short").Style(style.Dynamic(w))
+		})
+	}, 400, 300)
+	tt.Frame()
+	c, f := cut.Truncated(), fits.Truncated()
+	if !c.Peek() || f.Peek() {
+		t.Fatalf("asked after the frame: cut %v, fits %v; want true and false", c.Peek(), f.Peek())
+	}
+	width.Set(2000)
+	tt.Frame()
+	if c.Peek() {
+		t.Fatal("text that fits at its new width is still Truncated")
+	}
+}
+
+// Truncated asked between a change and the frame after it tells what
+// the last frame cut, not the new text shaped at its old width: a text
+// that grows as its box widens, asked by a view the same change shows,
+// is cut in neither frame, and the view shows it whole at once.
+func TestTruncatedAskedAfterAChange(t *testing.T) {
+	long := strings.Repeat("A long name that does not fit ", 4)
+	txt := NewSignal("Short")
+	width := NewSignal(float32(120))
+	show := NewSignal(false)
+	var el Element
+	var seen []bool
+	tt := NewTester(func() {
+		Column().Style(style.Align(style.Start), style.Overflow(style.Clip)).Children(func() {
+			el = Text(func() string { return txt.Get() }).Style(style.Dynamic(func() style.Attr {
+				return style.Of(style.MaxLines(1), style.Width(width.Get()))
+			}))
+			Show(func() bool { return show.Get() }, func() {
+				c := el.Truncated()
+				Text(func() string {
+					seen = append(seen, c.Get())
+					if c.Get() {
+						return "cut"
+					}
+					return "whole"
+				})
+			})
+		})
+	}, 4000, 300)
+	tt.Frame()
+	txt.Set(long)
+	width.Set(2000)
+	show.Set(true)
+	tt.Frame()
+	if tt.HasText("cut") {
+		t.Errorf("the frame after the change shows a cut neither frame made: %v", seen)
+	}
+	tt.Frame()
+	if len(seen) != 1 || seen[0] {
+		t.Errorf("the view read %v, want [false] once", seen)
+	}
+}
+
+// Truncated asked late of an element with no text of its own tells
+// whether a text inside it was cut, and a view reading it runs once.
+func TestTruncatedAskedLateInside(t *testing.T) {
+	long := strings.Repeat("A long name that does not fit ", 4)
+	show := NewSignal(false)
+	var box Element
+	runs := 0
+	tt := NewTester(func() {
+		Column().Style(style.Align(style.Start), style.Overflow(style.Clip)).Children(func() {
+			box = Row().Style(style.Width(120)).Children(func() {
+				Text(long).Style(style.NoWrap(true))
+			})
+			Show(func() bool { return show.Get() }, func() {
+				c := box.Truncated()
+				Text(func() string {
+					runs++
+					if c.Get() {
+						return "cut"
+					}
+					return "whole"
+				})
+			})
+		})
+	}, 400, 300)
+	tt.Frame()
+	show.Set(true)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("cut") || runs != 1 {
+		t.Errorf("shows %q after %d runs, want cut after one", tt.Texts(), runs)
+	}
+}

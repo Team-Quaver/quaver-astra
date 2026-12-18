@@ -76,6 +76,7 @@ func (g *GridElement[T, K]) dropAt(p Point) (to, at int, after bool) {
 		return 0, -1, false
 	}
 	v := g.v
+	p = v.e.unpose(g.id, p)
 	box, l, t, cellW, gap := g.geometry()
 	y := float64(p.Y-box.Y-t) + v.top(v.anchor) + v.off
 	if y >= v.total() {
@@ -96,8 +97,9 @@ func (g *GridElement[T, K]) dropAt(p Point) (to, at int, after bool) {
 	return i, i, false
 }
 
-// lineAt returns the line that shows where items dropped at p go, in the
-// window, and the grid's box, which it is clipped to.
+// lineAt returns the line that shows where items dropped at p, in the
+// window, go, and the grid's box, which it is clipped to, both as the grid
+// is laid out.
 func (g *GridElement[T, K]) lineAt(p Point) (line, box Rect) {
 	_, at, after := g.dropAt(p)
 	box, l, t, cellW, gap := g.geometry()
@@ -140,5 +142,6 @@ func (d *itemDrag) dragPaint(p *Painter) {
 	if line.W == 0 {
 		return
 	}
+	line, box = d.e.posedRect(d.grid, line), d.e.posedRect(d.grid, box)
 	p.Clip(box, 0, func() { p.Fill(line, style.Palette.Accent, 1) })
 }

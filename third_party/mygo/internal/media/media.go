@@ -56,9 +56,10 @@ type Engine interface {
 // A NativePlayer is an Engine that plays with a player object of the
 // system's media framework.
 type NativePlayer interface {
-	// NativePlayer returns the player object, the AVPlayer on Apple's
-	// systems, or 0 once the engine is closed. The engine owns it and
-	// releases it in Close.
+	// NativePlayer returns the player object, or 0 once the engine is
+	// closed: the AVPlayer on Apple's systems, the IMFMediaEngine on
+	// Windows, the playbin on Linux. The engine owns it and releases it
+	// in Close.
 	NativePlayer() uintptr
 }
 

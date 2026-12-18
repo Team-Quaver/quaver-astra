@@ -428,17 +428,27 @@ func (ed *editor) undo(redo bool) bool {
 	} else {
 		tx, ok = b.undoStep()
 	}
+	saved := tx.selBefore
+	if redo {
+		saved = tx.selAfter
+	}
+	var sels []sel
+	if s, ok := saved.([]sel); ok && tx.owner == ed {
+		// Copied with the buffer locked: the step keeps s on the other
+		// stack, where EditRemote moves it in place.
+		sels = slices.Clone(s)
+	}
+	made, madeText := b.version, b.text
 	b.mu.Unlock()
 	if !ok {
 		return false
 	}
 	ed.sync()
-	saved := tx.selBefore
-	if redo {
-		saved = tx.selAfter
-	}
-	if s, ok := saved.([]sel); ok && tx.owner == ed && s != nil {
-		ed.sels = mergeSels(ed.clampSels(s))
+	if sels != nil {
+		// Of the text the step made, and moved through the edits made
+		// after it before the editor followed.
+		sels = followSels(b, sels, made, madeText, ed.view.version, ed.view.text)
+		ed.sels = mergeSels(ed.clampSels(sels))
 	}
 	ed.reveal, ed.keepScrollX = revealFit, false
 	ed.needsBuild = true

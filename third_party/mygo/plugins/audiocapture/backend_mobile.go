@@ -96,8 +96,7 @@ type mobileBackend struct{}
 func defaultBackend() Backend { return mobileBackend{} }
 
 func mapNativeError(err error) error {
-	var n *mygo.NativeError
-	if errors.As(err, &n) {
+	if n, ok := errors.AsType[*mygo.NativeError](err); ok {
 		switch n.Code {
 		case "PermissionDenied":
 			return ErrPermissionDenied
@@ -193,10 +192,7 @@ func (mobileBackend) Open(req StreamRequest) (Stream, error) {
 		}
 		floats := decodeScratch[:n]
 		PCM16ToFloat32(floats, raw)
-		ch := int(s.channels.Load())
-		if ch < 1 {
-			ch = 1
-		}
+		ch := max(int(s.channels.Load()), 1)
 		s.ring.WriteAligned(floats, ch)
 		select {
 		case s.readyCh <- struct{}{}:

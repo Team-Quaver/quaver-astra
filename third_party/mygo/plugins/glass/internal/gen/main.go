@@ -34,7 +34,7 @@ func main() {
 		shaders = []shader{{"glass.hlsl", "hlslBytecode", "hlslSum"}, {"blur.hlsl", "blurBytecode", "blurHLSLSum"}}
 	case "linux":
 		// The Vulkan renderer's systems: no other app carries the modules.
-		file, tag = "shaders_linux.go", "linux && !android && (amd64 || arm64)"
+		file, tag = "shaders_linux.go", "linux && !android && (amd64 || arm64 || loong64)"
 		shaders = []shader{{"glass.glsl", "spirvModule", "spirvSum"}, {"blur.glsl", "blurSPIRVModule", "blurSPIRVSum"}}
 	}
 	var names []string

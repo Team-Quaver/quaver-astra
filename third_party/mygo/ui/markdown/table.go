@@ -113,6 +113,21 @@ func (st *viewState) measure(p *para, s spanStyle) float32 {
 	return l.Width
 }
 
+// A column rule paints only inside its cell. A Draw has unknown bounds
+// after a resize, forcing offscreen cells and their text to paint too.
+type columnRule struct {
+	color  Color
+	column *ui.Signal[int]
+}
+
+func (r columnRule) PaintMaterial(p *ui.Painter, b ui.Rect, _ [4]float32) {
+	if r.column.Peek() == 0 {
+		return
+	}
+	b.W = 1
+	p.Fill(b, r.color, 0)
+}
+
 // table makes a table: rows of cells as wide as their columns, scrolling
 // sideways when wider than the view.
 func (st *viewState) table(r *blockRow) {
@@ -155,11 +170,7 @@ func (st *viewState) table(r *blockRow) {
 							return s
 						}))
 						box.Label(cell.plain)
-						box.Draw(func(p *ui.Painter, b ui.Rect) {
-							if cell.number.Peek() > 0 {
-								p.Fill(ui.Rect{X: b.X, Y: b.Y, W: 1, H: b.H}, border, 0)
-							}
-						})
+						box.Material(columnRule{border, cell.number})
 						box.Children(func() {
 							align := style.Start
 							if k := cell.number.Peek(); k < len(ts.aligns) {

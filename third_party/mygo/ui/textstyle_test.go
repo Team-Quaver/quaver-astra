@@ -406,9 +406,11 @@ func TestFixedLineHeight(t *testing.T) {
 		Column().Style(style.LineHeight(3), style.Align(style.Start)).Children(func() {
 			Text("a\nb").Label("small").Style(style.FontSize(10), style.FixedLineHeight(30))
 			Text("a\nb").Label("large").Style(style.FontSize(20), style.FixedLineHeight(30))
+			// Under the font's ascent and descent, as display titles set tight: still 30 a line.
+			Text("a\nb").Label("tight").Style(style.FontSize(32), style.FixedLineHeight(30))
 		})
-	}, 300, 200)
-	for _, s := range []string{"small", "large"} {
+	}, 300, 300)
+	for _, s := range []string{"small", "large", "tight"} {
 		r, _ := tt.Find(s)
 		if r.H < 59.5 || r.H > 60.5 {
 			t.Errorf("%s: two lines of 30 DIPs are %v high", s, r.H)

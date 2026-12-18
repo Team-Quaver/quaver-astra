@@ -15,10 +15,17 @@ func TestKeepFocusInside(t *testing.T) {
 	tt := NewTester(func() {
 		Box().Style(style.Gap(8)).Children(func() {
 			TextInput(text).Label("Body").Style(style.Width(200))
-			Box().KeepFocus().Style(style.Direction(style.Horizontal)).Children(func() {
+			Row().KeepFocus().Label("Toolbar").Style(style.Width(280)).Children(func() {
 				Button("Bold").OnClick(func() { bolds++ })
+				Text("Size")
 			})
-			Button("Elsewhere")
+			Box().Focusable().Children(func() {
+				Text("Zoom").KeepFocus()
+			})
+			Box().Children(func() {
+				Button("Elsewhere")
+				Box().KeepFocus().Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill))
+			})
 		})
 	}, 300, 200)
 	if err := tt.Focus("Body"); err != nil {
@@ -32,6 +39,15 @@ func TestKeepFocusInside(t *testing.T) {
 	}
 	if !tt.Focused("Body") || tt.Focused("Bold") {
 		t.Fatalf("after clicking Bold in a KeepFocus toolbar, the focus left the field")
+	}
+	// The toolbar's center is empty, beyond both the button and the text.
+	for _, label := range []string{"Size", "Toolbar", "Zoom"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		if !tt.Focused("Body") {
+			t.Fatalf("clicking %s moved the focus", label)
+		}
 	}
 	if err := tt.Click("Elsewhere"); err != nil {
 		t.Fatal(err)

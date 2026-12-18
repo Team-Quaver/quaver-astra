@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -92,6 +92,31 @@ func TestScrollEventSmooth(t *testing.T) {
 		got := sendScroll(c.ev)
 		if got.DX != c.DX || got.DY != c.DY || got.Precise != c.precise {
 			t.Errorf("%s: got %+v, want DX %v DY %v Precise %v", c.name, got, c.DX, c.DY, c.precise)
+		}
+	}
+}
+
+// The fingers' scrolling on a touchpad, on Wayland, begins with its first
+// scroll and ends with the one that stops, as GTK's scroll controller
+// has it; a wheel's has no phase, nor a stop outside a gesture.
+func TestScrollGesture(t *testing.T) {
+	var g scrollGesture
+	type step struct {
+		touchpad, stop bool
+		want           platform.ScrollPhase
+	}
+	for i, st := range []step{
+		{true, false, platform.ScrollBegan},
+		{true, false, platform.ScrollMoved},
+		{false, false, platform.ScrollNoPhase}, // a wheel meanwhile
+		{true, false, platform.ScrollMoved},
+		{true, true, platform.ScrollEnded},
+		{true, true, platform.ScrollNoPhase}, // a stop outside a gesture
+		{true, false, platform.ScrollBegan},
+		{true, true, platform.ScrollEnded},
+	} {
+		if got := g.phase(st.touchpad, st.stop); got != st.want {
+			t.Errorf("step %d: phase(%v, %v) = %v, want %v", i, st.touchpad, st.stop, got, st.want)
 		}
 	}
 }

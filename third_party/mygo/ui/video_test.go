@@ -3,12 +3,15 @@ package ui
 import (
 	"bytes"
 	"compress/lzw"
+	"encoding/binary"
 	"image"
 	"image/color"
 	"image/gif"
 	"io"
+	"runtime"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/egoist/mygo/internal/media"
 	"github.com/egoist/mygo/internal/wait"
@@ -144,6 +147,18 @@ func TestGIFDecoderFrames(t *testing.T) {
 
 	if _, err := NewGIFDecoder([]byte("GIF89a, not quite")); err == nil {
 		t.Error("data that is no GIF decoded")
+	}
+}
+
+// A logical screen claiming a huge picture holds no canvas: the
+// decoder retains an RGBA of the logical size, so the claim itself
+// is capped before it is allocated.
+func TestGIFHugeScreenRefused(t *testing.T) {
+	data := solidGIF(t, 10, videoRed)
+	binary.LittleEndian.PutUint16(data[6:], 16384)
+	binary.LittleEndian.PutUint16(data[8:], 16384)
+	if _, err := NewGIFDecoder(data); err == nil {
+		t.Fatal("a GIF claiming a 16384x16384 screen decoded")
 	}
 }
 
@@ -671,4 +686,47 @@ func TestVideoOfRecorderInTester(t *testing.T) {
 		t.Error("the decoder is not closed as the player is")
 	}
 	tt.Frame()
+}
+
+type closeTrackEngine struct {
+	endedEngine
+	closed chan struct{}
+	wake   func()
+}
+
+func (e *closeTrackEngine) SetWake(fn func()) { e.wake = fn }
+func (e *closeTrackEngine) Close() error {
+	select {
+	case <-e.closed:
+	default:
+		close(e.closed)
+	}
+	return nil
+}
+
+// TestEngineVideoPlayerClosedOnGC checks that an unclosed system video player
+// mounted in an unclosed Tester is collected once unreachable and closes its
+// underlying media.Engine.
+func TestEngineVideoPlayerClosedOnGC(t *testing.T) {
+	closed := make(chan struct{})
+	wp := func() weak.Pointer[VideoPlayer] {
+		e := &closeTrackEngine{state: media.Ready, closed: closed}
+		p := NewEngineVideoPlayer(e)
+		tt := NewTester(func() { Video(p) }, 160, 90)
+		tt.Frame()
+		return weak.Make(p)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		runtime.GC()
+		select {
+		case <-closed:
+			if wp.Value() != nil {
+				runtime.GC()
+			}
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	t.Fatalf("dropped VideoPlayer did not close its engine (player still live: %v)", wp.Value() != nil)
 }

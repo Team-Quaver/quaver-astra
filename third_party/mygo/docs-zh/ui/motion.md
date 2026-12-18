@@ -312,6 +312,25 @@ ui.Button("Stop").OnClick(spin.Stop)
 
 对于随时间运动的单个绘制，`Element.Draw` 也可以用 `p.Now()`、`p.AnimationFrame()` 和 `p.ReduceMotion()` 自己控制节奏（见[绘制](drawing.md#可见区域状态和逐帧动画)）。对于节奏较慢的工作，窗口的定时器（`c.After`，见[视图](views.md#窗口的服务)）只在到期时重绘。`examples/blackhole` 和 `examples/confetti` 靠帧循环运动；`examples/wind` 用定时器控制节奏。
 
+## 在一帧之后
+
+`ui.AfterFrame(fn)` 在窗口每次布局并呈现一帧之后运行 `fn`，只要调用它的组件还在。它用于那些位置取决于这一帧把其他东西放在哪里、又没有元素可以附着（`ui.AttachTo`，见[浮层](overlays.md)）的内容，例如 `Draw` 绘制的光标旁边的菜单：
+
+```go
+at := ui.NewSignal(ui.Point{})
+ui.AfterFrame(func() {
+	r := canvas.Bounds()
+	at.Set(ui.Point{X: r.X + caretX, Y: r.Y + caretY})
+})
+ui.Overlay(func() {
+	ui.Text("Suggestions").Style(s.Position(s.Absolute), s.Dynamic(func() s.Attr {
+		return s.Of(s.Left(at.Get().X), s.Top(at.Get().Y))
+	}))
+})
+```
+
+`fn` 设置的内容在下一帧中显示，把信号设为它已有的值则不请求帧。`AfterFrame` 自己不请求帧：静止的窗口什么也不运行。只需跟随元素的大小时，读取 `el.Size()`。
+
 ## 减少动效、不可见的窗口和测试
 
 桌面要求减少动效时（`c.Preferences().ReduceMotion`），移动东西的属性（`Pose`、`Position`、`Size`）立即跳到目标，而 `Colors`、`Opacity`、`Radius`、`Shadow` 和文本交叉淡化仍会平滑过渡。

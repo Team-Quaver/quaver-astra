@@ -129,6 +129,7 @@ func (v *view) styledView(s LineStyle) *view {
 	child.repls, child.inlays = v.repls, v.inlays
 	child.setStyle(f, height, v.scale, v.tabSize)
 	child.setTheme(v.theme)
+	child.setWrapIndent(v.wrapIndentMode)
 	child.setWrap(v.wrap, v.wrapWidth)
 	return child
 }

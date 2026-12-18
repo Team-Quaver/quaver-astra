@@ -254,13 +254,13 @@ func (r *renderer) maskedEffect(op *scene.Op, fx *scene.EffectOp, px scene.Effec
 		return
 	}
 	opacity := opacityOf(op.Opacity)
-	text := r.s.Text
 	for _, g := range r.s.Glyphs[fx.Glyphs[0]:fx.Glyphs[1]] {
 		if g.Colored || g.Subpixel {
 			continue
 		}
+		text := r.s.Text.Of(&g)
 		boost := float32(0)
-		if g.Thin {
+		if g.Thin && !g.Shape {
 			boost = scene.ThinBoost
 		}
 		box := scene.Rect{X: float32(math.Round(float64(g.X))), Y: float32(math.Round(float64(g.Y))), W: float32(g.UW), H: float32(g.VH)}

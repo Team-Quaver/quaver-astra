@@ -22,6 +22,21 @@ func inkOf(img *image.RGBA) int {
 	return n
 }
 
+func TestEditorFirstFrameScale(t *testing.T) {
+	st := &State{Buffer: NewBuffer("one\ntwo")}
+	show := ui.NewSignal(false)
+	tt := ui.NewTester(func() {
+		ui.Show(show, func() { View(st).Style(fillStyle) })
+	}, 400, 200)
+	defer tt.Close()
+	tt.SetScale(2)
+	show.Set(true)
+	tt.Frame()
+	if top := st.LineTop(1); top != 19.5 {
+		t.Fatalf("second line at %v on the first frame at scale 2, want 19.5", top)
+	}
+}
+
 // An editor a Dynamic makes again of the same State paints its lines: the
 // old one's cleanup, run after the new one is made, leaves it (#3081).
 func TestViewMadeAgainByDynamic(t *testing.T) {

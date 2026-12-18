@@ -213,6 +213,18 @@ func (t *tray) SetTitle(string) {}
 
 func (t *tray) SetTitleMonospaced(bool) {}
 
+// SetImageSize falls back to SetImage: the notification area sizes icons
+// itself.
+func (t *tray) SetImageSize(data []byte, template bool, _, _ int) error {
+	return t.SetImage(data, template)
+}
+
+// SetAccessibilityLabel does nothing: the notification area uses the tooltip.
+func (t *tray) SetAccessibilityLabel(string) {}
+
+// SetFileDropEnabled does nothing: tray file drops are macOS-only.
+func (t *tray) SetFileDropEnabled(bool) {}
+
 // Dark reports whether the taskbar is dark: Windows draws it in the
 // system's mode, which may differ from the apps'.
 func (t *tray) Dark() bool {

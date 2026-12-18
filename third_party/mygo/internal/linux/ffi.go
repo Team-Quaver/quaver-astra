@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 // Package linux implements the Linux backend (GTK 4 + WebKitGTK 6.0) in pure Go:
 // the libraries are loaded at run time with purego, no cgo.
@@ -275,13 +275,14 @@ var (
 	gdkPixbufNewFromData            func(data unsafe.Pointer, colorspace int32, alpha bool, bits, width, height, stride int32, destroy, destroyData ptr) ptr
 	gdkPixbufCopy                   func(p ptr) ptr
 
-	gListModelGetNItems func(m ptr) uint32
-	gListModelGetItem   func(m ptr, i uint32) ptr
-	gBytesNew           func(data unsafe.Pointer, size uintptr) ptr
-	gBytesNewTake       func(data unsafe.Pointer, size uintptr) ptr
-	gBytesUnref         func(b ptr)
-	gBytesGetData       func(b ptr, size *uintptr) unsafe.Pointer
-	gMalloc             func(size uintptr) unsafe.Pointer
+	gListModelGetNItems   func(m ptr) uint32
+	gListModelGetItem     func(m ptr, i uint32) ptr
+	gBytesNew             func(data unsafe.Pointer, size uintptr) ptr
+	gBytesNewTake         func(data unsafe.Pointer, size uintptr) ptr
+	gBytesNewWithFreeFunc func(data unsafe.Pointer, size uintptr, free, user ptr) ptr
+	gBytesUnref           func(b ptr)
+	gBytesGetData         func(b ptr, size *uintptr) unsafe.Pointer
+	gMalloc               func(size uintptr) unsafe.Pointer
 )
 
 type gdkRectangle struct{ X, Y, Width, Height int32 }
@@ -470,6 +471,7 @@ var (
 	gtkWidgetGetCursor                      func(w ptr) ptr
 	gdkDNDEventGetDrop                      func(e ptr) ptr
 	gdkDropGetFormats                       func(d ptr) ptr
+	gdkDropGetDrag                          func(d ptr) ptr
 	gdkContentFormatsContainMimeType        func(f ptr, mime *byte) bool
 	gtkAboutDialogNew                       func() ptr
 	gtkAboutDialogSetProgramName            func(d ptr, s *byte)
@@ -817,6 +819,7 @@ func load() error {
 	mustBind(i, &gListModelGetItem, "g_list_model_get_item")
 	mustBind(g, &gBytesNew, "g_bytes_new")
 	mustBind(g, &gBytesNewTake, "g_bytes_new_take")
+	mustBind(g, &gBytesNewWithFreeFunc, "g_bytes_new_with_free_func")
 	mustBind(g, &gBytesUnref, "g_bytes_unref")
 	mustBind(g, &gBytesGetData, "g_bytes_get_data")
 	mustBind(g, &gMalloc, "g_malloc")
@@ -981,6 +984,7 @@ func load() error {
 	mustBind(t, &gtkWidgetGetCursor, "gtk_widget_get_cursor")
 	mustBind(t, &gdkDNDEventGetDrop, "gdk_dnd_event_get_drop")
 	mustBind(t, &gdkDropGetFormats, "gdk_drop_get_formats")
+	mustBind(t, &gdkDropGetDrag, "gdk_drop_get_drag")
 	mustBind(t, &gdkContentFormatsContainMimeType, "gdk_content_formats_contain_mime_type")
 	mustBind(t, &gtkAboutDialogNew, "gtk_about_dialog_new")
 	mustBind(t, &gtkAboutDialogSetProgramName, "gtk_about_dialog_set_program_name")

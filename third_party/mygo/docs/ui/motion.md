@@ -509,6 +509,31 @@ For work at a slower pace, the window's timers (`c.After`, see
 `examples/blackhole` and `examples/confetti` move on frame loops;
 `examples/wind` paces itself with timers.
 
+## After a frame
+
+`ui.AfterFrame(fn)` runs `fn` after each frame the window lays out and
+presents, for as long as the component calling it lasts. It is for what is
+placed by where the frame put other things, where no element is there to
+attach to (`ui.AttachTo`, see [Overlays](overlays.md)), such as a menu
+beside a caret that a `Draw` paints:
+
+```go
+at := ui.NewSignal(ui.Point{})
+ui.AfterFrame(func() {
+	r := canvas.Bounds()
+	at.Set(ui.Point{X: r.X + caretX, Y: r.Y + caretY})
+})
+ui.Overlay(func() {
+	ui.Text("Suggestions").Style(s.Position(s.Absolute), s.Dynamic(func() s.Attr {
+		return s.Of(s.Left(at.Get().X), s.Top(at.Get().Y))
+	}))
+})
+```
+
+What `fn` sets shows in the next frame, and a signal set to the value it
+has asks for none. `AfterFrame` asks for no frames itself: a window at
+rest runs nothing. To follow an element's size alone, read `el.Size()`.
+
 ## Less motion, out-of-sight windows and testing
 
 When the desktop asks for less motion (`c.Preferences().ReduceMotion`),

@@ -166,3 +166,68 @@ func TestSplitAccessRangeFollowsRoom(t *testing.T) {
 		t.Errorf("narrow: %+v", n)
 	}
 }
+
+// A finger dragging a divider along its axis moves the divider, not a row
+// around it that drags the same way, though the divider leaves the point
+// the finger went down on as it moves.
+func TestSplitTouchInDraggable(t *testing.T) {
+	for _, vertical := range []bool{false, true} {
+		t.Run(map[bool]string{false: "side by side", true: "stacked"}[vertical], func(t *testing.T) {
+			size := NewSignal[float32](100)
+			off := NewSignal(Point{})
+			axis := style.Horizontal
+			if vertical {
+				axis = style.Vertical
+			}
+			tt := NewTester(func() {
+				Box().Style(style.Width(300), style.Height(300)).Draggable(off, DraggableOptions{Axis: axis}).Children(func() {
+					pane := func() { Box().Style(style.Width(style.Fill), style.Height(style.Fill)) }
+					sp := Split(size, pane, pane)
+					if vertical {
+						sp = SplitVertical(size, pane, pane)
+					}
+					sp.Style(style.Width(style.Fill), style.Height(style.Fill))
+				})
+			}, 300, 300)
+			tt.Frame()
+			// In steps of 3 DIPs: those within the slop move the divider
+			// before the finger is known to drag it.
+			at := func(d float32) Point {
+				if vertical {
+					return Point{150, 100.5 + d}
+				}
+				return Point{100.5 + d, 150}
+			}
+			tt.FingerDown(at(0))
+			for d := float32(3); d <= 60; d += 3 {
+				tt.FingerMove(at(d))
+			}
+			to := at(60)
+			tt.FingerUp(to)
+			tt.Frame()
+			if size.Peek() != 160 || off.Peek() != (Point{}) {
+				t.Errorf("divider %v, row %v, want 160 and the row still", size.Peek(), off.Peek())
+			}
+		})
+	}
+	t.Run("cross axis hands off to draggable", func(t *testing.T) {
+		size := NewSignal[float32](100)
+		off := NewSignal(Point{})
+		tt := NewTester(func() {
+			Box().Style(style.Width(300), style.Height(300)).Draggable(off, DraggableOptions{Axis: style.Vertical}).Children(func() {
+				pane := func() { Box().Style(style.Width(style.Fill), style.Height(style.Fill)) }
+				Split(size, pane, pane).Style(style.Width(style.Fill), style.Height(style.Fill))
+			})
+		}, 300, 300)
+		tt.Frame()
+		tt.FingerDown(Point{100.5, 100})
+		for d := float32(3); d <= 60; d += 3 {
+			tt.FingerMove(Point{100.5, 100 + d})
+		}
+		tt.FingerUp(Point{100.5, 160})
+		tt.Frame()
+		if size.Peek() != 100 || off.Peek().Y <= 0 {
+			t.Errorf("divider %v, draggable %v, want divider 100 and draggable moved down", size.Peek(), off.Peek())
+		}
+	})
+}

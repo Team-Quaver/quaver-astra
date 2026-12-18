@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -118,6 +119,62 @@ func TestLinkIconWraps(t *testing.T) {
 		if clicked != "x.md" {
 			t.Fatalf("n=%d: a click on the icon opened %q", n, clicked)
 		}
+	}
+}
+
+// TestLinkIconAccess gives a link's node to assistive technology the
+// box of its words and its icon: the icon draws inside the link, which
+// the node's box then covers, and the icon's joiner is no node of its
+// own.
+func TestLinkIconAccess(t *testing.T) {
+	var icon ui.Rect
+	tt, _ := rvView(t, "See [docs](a.md) now\n", linkIcons(&icon))
+	if icon.W == 0 {
+		t.Fatalf("no icon drawn")
+	}
+	var links []ui.AccessInfo
+	for _, a := range tt.AccessAll() {
+		if a.Role == ui.RoleLink {
+			links = append(links, a)
+		}
+	}
+	if len(links) != 1 {
+		t.Fatalf("%d link nodes, want 1: %v", len(links), links)
+	}
+	b := links[0].Bounds
+	if b.W == 0 || b.X > icon.X || b.X+b.W < icon.X+icon.W {
+		t.Errorf("the link's box %v leaves out its icon at %v", b, icon)
+	}
+	if links[0].Name != "docs" {
+		t.Errorf("the link is named %q, want %q", links[0].Name, "docs")
+	}
+}
+
+// TestLinkSpansOneNode makes a link of several runs, as one with a
+// strong word, one node to assistive technology, named by all its
+// words, and one stop of Tab.
+func TestLinkSpansOneNode(t *testing.T) {
+	tt, _ := rvView(t, "See [**bold** words](a.md) and [docs](b.md)\n", nil)
+	var names []string
+	for _, a := range tt.AccessAll() {
+		if a.Role == ui.RoleLink {
+			names = append(names, a.Name)
+		}
+	}
+	if want := []string{"bold words", "docs"}; !slices.Equal(names, want) {
+		t.Fatalf("link nodes %q, want %q", names, want)
+	}
+	var stops []string
+	for range 3 {
+		tt.Key(0, ui.KeyTab)
+		for _, a := range tt.AccessAll() {
+			if a.Focused && a.Role == ui.RoleLink {
+				stops = append(stops, a.Name)
+			}
+		}
+	}
+	if want := []string{"bold words", "docs", "bold words"}; !slices.Equal(stops, want) {
+		t.Fatalf("Tab stops at %q, want %q", stops, want)
 	}
 }
 

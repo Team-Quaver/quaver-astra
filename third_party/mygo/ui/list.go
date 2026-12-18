@@ -91,7 +91,6 @@ type ListElement[T any, K comparable] struct {
 	// keep shows the chosen rows in the accent without the focus too
 	// (KeepAccent).
 	keep     bool
-	styles   chosenStyles
 	rowStyle style.Attr
 	// selBg and selText color the rows chosen in place of the accent
 	// (SelectionColor, SelectionTextColor).
@@ -197,7 +196,7 @@ func (l *ListElement[T, K]) pressEdit(r *vrow[T, K], ev PointerEvent, chosen boo
 	}
 	var ed *rowEditor
 	for _, x := range l.editors[r.node] {
-		if e.absRect(x.text).Contains(ev.Window) {
+		if e.absRect(x.text).Contains(e.unpose(x.text, ev.Window)) {
 			ed = x
 		}
 	}
@@ -250,6 +249,7 @@ func List[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(
 		row(r.item, ListRow{r})
 	}
 	l.Role(RoleList)
+	l.ch.rangeTracked = itemsHaveRevision[T](items)
 	bindItems(l.Valid, items, l.setItems)
 	return l
 }
@@ -304,7 +304,7 @@ func newList[T any, K comparable](c *Context, key func(T) K, style, rowStyle sty
 		// The list takes the keyboard focus, as Finder's and Explorer's
 		// do, so the keys act on the rows the menu acts on, as the paste
 		// key on what the menu cut.
-		if e := c.e; !e.within(e.focused, el.id) {
+		if e := c.e; !e.x(el.id).keepFocusIn && !e.within(e.focused, el.id) {
 			e.setFocus(el.id, false)
 		}
 		if rx := c.e.ext[r.node]; rx != nil && rx.menuPress != nil {
@@ -395,8 +395,8 @@ func chosenRowMenu(e *engine, focused nodeID) (nodeID, Point) {
 func (l *ListElement[T, K]) setRowStyle(s style.Attr) {
 	t := &l.c.e.styles
 	dim, focus := selectionStyles(l.selBg, l.selText)
-	l.styles = chosenStyles{t.pin(t.styleID(s)), t.pin(t.styleID(s, dim)), t.pin(t.styleID(s, focus))}
-	l.v.rowStyle = l.styles[0]
+	l.v.chosen = chosenStyles{t.styleID(s), t.styleID(s, dim), t.styleID(s, focus)}
+	l.v.rowStyle = l.v.chosen[0]
 }
 
 // takesPresses reports whether the list's rows do something with a press:
@@ -467,7 +467,7 @@ func (l *ListElement[T, K]) mountRow(r *vrow[T, K]) {
 		}
 	}
 	if (l.ch.sel != nil || l.ch.set != nil) && !l.ownLook {
-		bindChosen(e, id, r.key, l.ch.chosen, l.focus, &l.styles)
+		bindChosen(e, id, r.key, l.ch.chosen, l.focus, &l.v.chosen)
 	}
 	switch {
 	case l.reorder != nil:
@@ -483,6 +483,18 @@ func (l *ListElement[T, K]) setItems(list []T) {
 	l.v.setItems(len(list))
 	x := l.c.e.x(l.id)
 	x.setSize = len(list)
+}
+
+// itemsHaveRevision reports whether the collection's items are supplied
+// through a reactive value. A plain slice or an arbitrary callback may
+// expose edits the collection has not observed.
+func itemsHaveRevision[T any, V ListValue[T]](items V) bool {
+	switch any(items).(type) {
+	case *Signal[[]T], *Memo[[]T]:
+		return true
+	default:
+		return false
+	}
 }
 
 // bindItems calls set with items now and as they change: every time
@@ -847,6 +859,7 @@ func (l *ListElement[T, K]) ScrollToEnd() {
 func (l *ListElement[T, K]) Header(fn func(item T) bool) *ListElement[T, K] {
 	isHeader := func(i int) bool { return fn(l.items[i]) }
 	l.v.header = isHeader
+	l.ch.skip = isHeader
 	step := l.ch.step
 	l.ch.step = func(i int, k Key) int {
 		j := step(i, k)
@@ -857,6 +870,16 @@ func (l *ListElement[T, K]) Header(fn func(item T) bool) *ListElement[T, K] {
 		d := 1
 		if k == KeyEnd || j < i && k != KeyHome {
 			d = -1
+		}
+		if i >= 0 && (k == KeyPageUp || k == KeyPageDown) {
+			// A page ends before the header, if that moves at all.
+			to := j
+			for to != i && isHeader(to) {
+				to -= d
+			}
+			if to != i {
+				return to
+			}
 		}
 		for j >= 0 && j < n && isHeader(j) {
 			j += d

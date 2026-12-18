@@ -358,6 +358,38 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	return vec4(a/4096, b, c/8192, k/1500)
 }
 `, uniforms: map[string][]uint32{"S": is(1), "B": {0xfffffff0}}},
+	// Results, indices and ranges computed before what they read changes,
+	// and a loop's local around a block that is all its body holds.
+	{name: "evaluation", src: `package main
+
+func swap(x int) (a, b int) {
+	a = x
+	b = 10
+	return b, a
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	x := int(pos.x / 8)
+	p, q := swap(x)
+	var a [4]int
+	i := 0
+	i, a[i] = 2, x
+	s := 0
+	for k, v := range a {
+		a[3] = 50
+		k += v
+		s += k
+	}
+	for j := 0; j < 3; j++ {
+		var n int
+		{
+			n += j + x
+			s += n
+		}
+	}
+	return vec4(float(p*3+q)/64, float(a[0]+i)/32, float(s)/256, 1)
+}
+`},
 	{name: "glyph", p4z: 1, src: `package main
 
 func Fragment(dst vec4, pos vec2) vec4 {

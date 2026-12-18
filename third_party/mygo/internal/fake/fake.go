@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/internal/platform"
@@ -28,7 +29,7 @@ var ErrNoReply = errors.New("fake: no reply")
 // Backend is a fake platform backend.
 type Backend struct {
 	h      platform.AppHandler
-	mainID uint64
+	mainID atomic.Uint64 // set by Init, read from any goroutine
 	signal chan struct{}
 	wake   chan struct{}
 	quit   chan struct{}
@@ -193,7 +194,16 @@ type Backend struct {
 	// secretError, when set, is what every Secrets call fails with.
 	secretError error
 	// secrets holds the stored secrets by service and account.
-	secrets map[[2]string][]byte
+	secrets map[[2]string]storedSecret
+	// secretPrompt answers the prompts of secrets stored with a presence
+	// (OnSecretPrompt).
+	secretPrompt func(service, account, prompt string) error
+}
+
+// storedSecret is a secret and how it was stored.
+type storedSecret struct {
+	value   []byte
+	options platform.SecretOptions
 }
 
 // New creates a fake backend.
@@ -219,7 +229,7 @@ func (b *Backend) Name() string { return "fake" }
 
 func (b *Backend) Init(h platform.AppHandler, _ platform.AppOptions) error {
 	b.h = h
-	b.mainID = goroutineID()
+	b.mainID.Store(goroutineID())
 	return nil
 }
 
@@ -252,9 +262,12 @@ func (b *Backend) Quit() {
 // does, as a real backend knows its main thread from the start: until
 // then every goroutine passes for it, and a call made off it before Run
 // can't be told from one made on it.
-func (b *Backend) ClaimMainThread() { b.mainID = goroutineID() }
+func (b *Backend) ClaimMainThread() { b.mainID.Store(goroutineID()) }
 
-func (b *Backend) IsMainThread() bool { return b.mainID == 0 || goroutineID() == b.mainID }
+func (b *Backend) IsMainThread() bool {
+	id := b.mainID.Load()
+	return id == 0 || goroutineID() == id
+}
 
 func (b *Backend) Signal() {
 	select {
@@ -648,6 +661,8 @@ type Window struct {
 	pip     bool // TogglePictureInPicture
 	// ignoreMouse is what SetIgnoreMouseEvents was given last.
 	ignoreMouse bool
+	// contentProtection is what SetContentProtection was given last.
+	contentProtection bool
 	// Restored is the last state RestoreSessionState put back.
 	Restored []byte
 	// Dropped is what DroppedFiles returns, once.
@@ -920,7 +935,8 @@ func (w *Window) SetHasShadow(bool)               {}
 func (w *Window) HasShadow() bool                 { return true }
 func (w *Window) SetIgnoreMouseEvents(v bool)     { w.mu.Lock(); w.ignoreMouse = v; w.mu.Unlock() }
 func (w *Window) IgnoresMouseEvents() bool        { w.mu.Lock(); defer w.mu.Unlock(); return w.ignoreMouse }
-func (w *Window) SetContentProtection(bool)       {}
+func (w *Window) SetContentProtection(v bool)     { w.mu.Lock(); w.contentProtection = v; w.mu.Unlock() }
+func (w *Window) ContentProtected() bool          { w.mu.Lock(); defer w.mu.Unlock(); return w.contentProtection }
 func (w *Window) SetVibrancy(string)              {}
 func (w *Window) SetVibrancyTint(*platform.Color) {}
 func (w *Window) SetActiveAppearance(v bool)      { w.mu.Lock(); w.active = v; w.mu.Unlock() }
@@ -1439,9 +1455,22 @@ func (shell) OpenExternal(url string) error {
 	OpenedExternal = append(OpenedExternal, url)
 	return nil
 }
-func (shell) OpenPath(string) error   { return nil }
-func (shell) ShowItemInFolder(string) {}
-func (shell) Beep()                   {}
+func (shell) OpenPath(string) error { return nil }
+func (shell) Beep()                 {}
+
+// Revealed records requests to select an item in the file manager.
+// RevealError is the error the file manager reports. Main thread only.
+var Revealed []string
+var RevealError error
+
+func (shell) ShowItemInFolder(path string) {
+	Revealed = append(Revealed, path)
+}
+
+func (s shell) RevealItem(path string, done func(error)) {
+	s.ShowItemInFolder(path)
+	done(RevealError)
+}
 
 // Trashed are the paths TrashItem was given.
 var Trashed []string
@@ -1465,11 +1494,25 @@ func (shell) PreviewItem(path string) error {
 	return nil
 }
 
-// Opened are the paths OpenApplication was given.
-var Opened []string
+// Launches records both desktop activation and requests for a new process.
+// Main thread only.
+var Launches []Launch
+
+type Launch struct {
+	Path       string
+	Options    platform.LaunchOptions
+	NewProcess bool
+}
 
 func (shell) OpenApplication(path string) error {
-	Opened = append(Opened, path)
+	Launches = append(Launches, Launch{Path: path})
+	return nil
+}
+
+func (shell) LaunchExecutable(path string, options platform.LaunchOptions) error {
+	options.Args = slices.Clone(options.Args)
+	options.Env = slices.Clone(options.Env)
+	Launches = append(Launches, Launch{Path: path, Options: options, NewProcess: true})
 	return nil
 }
 
@@ -1683,17 +1726,21 @@ type tray struct {
 	b *Backend
 	h platform.TrayHandler
 	// What the icon was told, in the order of the calls.
-	id              string
-	image           []byte
-	imageIsTemplate bool
-	title           string
-	toolTip         string
-	menu            *platform.Menu
-	activatable     bool
-	removable       bool
-	visible         bool
-	popUps          int
-	destroyed       bool
+	id                 string
+	image              []byte
+	imageIsTemplate    bool
+	imageWidth         int
+	imageHeight        int
+	accessibilityLabel string
+	fileDropEnabled    bool
+	title              string
+	toolTip            string
+	menu               *platform.Menu
+	activatable        bool
+	removable          bool
+	visible            bool
+	popUps             int
+	destroyed          bool
 }
 
 func (t *tray) Dark() bool {
@@ -1744,8 +1791,27 @@ func (t *tray) SetImage(png []byte, template bool) error {
 	if t.b.TrayImageError != nil {
 		return t.b.TrayImageError
 	}
-	t.image, t.imageIsTemplate = png, template
+	t.image, t.imageIsTemplate, t.imageWidth, t.imageHeight = png, template, 0, 0
 	return nil
+}
+func (t *tray) SetImageSize(png []byte, template bool, width, height int) error {
+	t.b.mu.Lock()
+	defer t.b.mu.Unlock()
+	if t.b.TrayImageError != nil {
+		return t.b.TrayImageError
+	}
+	t.image, t.imageIsTemplate, t.imageWidth, t.imageHeight = png, template, width, height
+	return nil
+}
+func (t *tray) SetAccessibilityLabel(label string) {
+	t.b.mu.Lock()
+	defer t.b.mu.Unlock()
+	t.accessibilityLabel = label
+}
+func (t *tray) SetFileDropEnabled(enabled bool) {
+	t.b.mu.Lock()
+	defer t.b.mu.Unlock()
+	t.fileDropEnabled = enabled
 }
 func (t *tray) SetTitle(title string) {
 	t.b.mu.Lock()
@@ -1784,17 +1850,21 @@ func (t *tray) Destroy() {
 
 // TrayState is what a fake tray icon was told.
 type TrayState struct {
-	ID              string
-	Image           []byte
-	ImageIsTemplate bool
-	Title           string
-	ToolTip         string
-	Menu            *platform.Menu
-	Activatable     bool
-	Removable       bool
-	Visible         bool
-	PopUps          int
-	Destroyed       bool
+	ID                 string
+	Image              []byte
+	ImageIsTemplate    bool
+	ImageWidth         int
+	ImageHeight        int
+	AccessibilityLabel string
+	FileDropEnabled    bool
+	Title              string
+	ToolTip            string
+	Menu               *platform.Menu
+	Activatable        bool
+	Removable          bool
+	Visible            bool
+	PopUps             int
+	Destroyed          bool
 }
 
 // TrayStates returns what each tray icon was told, in the order they
@@ -1806,6 +1876,8 @@ func (b *Backend) TrayStates() []TrayState {
 	for i, t := range b.trayOrder {
 		states[i] = TrayState{
 			ID: t.id, Image: t.image, ImageIsTemplate: t.imageIsTemplate,
+			ImageWidth: t.imageWidth, ImageHeight: t.imageHeight,
+			AccessibilityLabel: t.accessibilityLabel, FileDropEnabled: t.fileDropEnabled,
 			Title: t.title, ToolTip: t.toolTip, Menu: t.menu,
 			Activatable: t.activatable, Removable: t.removable,
 			Visible: t.visible && !t.destroyed, PopUps: t.popUps, Destroyed: t.destroyed,
@@ -1852,6 +1924,30 @@ func (b *Backend) RightClickTray(i int) {
 	b.mu.Unlock()
 	if h != nil {
 		h.RightClicked()
+	}
+}
+
+func (b *Backend) DragFilesOverTray(i int, over bool) {
+	b.mu.Lock()
+	var h platform.TrayHandler
+	if i >= 0 && i < len(b.trayOrder) && b.trayOrder[i].fileDropEnabled {
+		h = b.trayOrder[i].h
+	}
+	b.mu.Unlock()
+	if h != nil {
+		h.FileDragOver(over)
+	}
+}
+
+func (b *Backend) DropFilesOnTray(i int, paths []string) {
+	b.mu.Lock()
+	var h platform.TrayHandler
+	if i >= 0 && i < len(b.trayOrder) && b.trayOrder[i].fileDropEnabled {
+		h = b.trayOrder[i].h
+	}
+	b.mu.Unlock()
+	if h != nil {
+		h.FilesDropped(paths)
 	}
 }
 
@@ -1962,7 +2058,7 @@ func (s *Surface) PresentPixels(pix []byte, stride, width, height int) {
 	s.frames++
 	s.pixW, s.pixH = width, height
 	s.pixels = make([]byte, 4*width*height)
-	for y := 0; y < height; y++ {
+	for y := range height {
 		copy(s.pixels[y*4*width:(y+1)*4*width], pix[y*stride:])
 	}
 }
@@ -2071,30 +2167,39 @@ func (s *Surface) Accessibility() (*platform.AccessTree, int) {
 // from any goroutine.
 type secrets struct{ b *Backend }
 
-func (s secrets) SetSecret(service, account string, secret []byte) error {
+func (s secrets) SetSecret(service, account string, secret []byte, options platform.SecretOptions) error {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
 	if s.b.secretError != nil {
 		return s.b.secretError
 	}
 	if s.b.secrets == nil {
-		s.b.secrets = map[[2]string][]byte{}
+		s.b.secrets = map[[2]string]storedSecret{}
 	}
-	s.b.secrets[[2]string{service, account}] = bytes.Clone(secret)
+	s.b.secrets[[2]string{service, account}] = storedSecret{bytes.Clone(secret), options}
 	return nil
 }
 
-func (s secrets) Secret(service, account string) ([]byte, error) {
+func (s secrets) Secret(service, account, prompt string) ([]byte, error) {
 	s.b.mu.Lock()
-	defer s.b.mu.Unlock()
-	if s.b.secretError != nil {
-		return nil, s.b.secretError
-	}
+	failure := s.b.secretError
 	v, ok := s.b.secrets[[2]string{service, account}]
+	answer := s.b.secretPrompt
+	s.b.mu.Unlock()
+	if failure != nil {
+		return nil, failure
+	}
 	if !ok {
 		return nil, platform.ErrSecretNotFound
 	}
-	return bytes.Clone(v), nil
+	// The user answers the prompt, as the system waits for them, outside
+	// the lock.
+	if v.options.Presence != platform.SecretPresenceNone && answer != nil {
+		if err := answer(service, account, prompt); err != nil {
+			return nil, err
+		}
+	}
+	return bytes.Clone(v.value), nil
 }
 
 func (s secrets) DeleteSecret(service, account string) error {
@@ -2113,7 +2218,27 @@ func (b *Backend) StoredSecret(service, account string) ([]byte, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	v, ok := b.secrets[[2]string{service, account}]
-	return bytes.Clone(v), ok
+	return bytes.Clone(v.value), ok
+}
+
+// StoredSecretOptions returns how the secret of service and account was
+// stored.
+func (b *Backend) StoredSecretOptions(service, account string) (platform.SecretOptions, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	v, ok := b.secrets[[2]string{service, account}]
+	return v.options, ok
+}
+
+// OnSecretPrompt answers the system's prompt that reading a secret stored
+// with a presence shows, with prompt, the app's reason: nil as the user
+// passes it, or what Secret fails with, as ErrSecretCanceled. Without fn
+// the user always passes. It may be called from any goroutine, and fn
+// runs on the goroutine reading the secret.
+func (b *Backend) OnSecretPrompt(fn func(service, account, prompt string) error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.secretPrompt = fn
 }
 
 // SetSecretError makes every Secrets call fail with err, or work again

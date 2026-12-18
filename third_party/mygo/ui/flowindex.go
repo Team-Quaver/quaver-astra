@@ -271,3 +271,34 @@ func flowRange(spans []flowSpan, lo, hi float32) (a, b int) {
 	}
 	return a, l
 }
+
+// reuseForSlot keeps the old slot for a replacement text at the same
+// position. Its content is still dirty: tryFastArrange checks the height
+// at the old width and falls back to flex if the text now wraps.
+func (e *engine) reuseForSlot(id nodeID, fi *flowIndex, order []nodeID, at int) {
+	group := e.n(id)
+	if group.parent == 0 || group.dirtyKid != order[at] {
+		return
+	}
+	parent := e.n(group.parent)
+	if parent.first != id || parent.last != id || parent.dirtyKid != id || parent.dirty&dirtyLayout != 0 {
+		return
+	}
+	if sx, sy := e.style(group.parent).scrolls(); sx || !sy {
+		return
+	}
+	old, row := e.n(fi.spans[at].id), e.n(order[at])
+	if old.first == 0 || old.first != old.last || row.first == 0 || row.first != row.last || row.flags != 0 {
+		return
+	}
+	a, b := e.n(old.first), e.n(row.first)
+	if a.kind != kindText || b.kind != kindText || a.first != 0 || b.first != 0 || !a.laid || a.deferred || a.rstyle != b.rstyle || a.flags != flagRemoved || b.flags != 0 || e.ext[old.first] != nil || e.ext[row.first] != nil {
+		return
+	}
+	b.x, b.y, b.w, b.h, b.laid = a.x, a.y, a.w, a.h, true
+	group.dirty &^= dirtyLayout
+	row.dirty = row.dirty&^dirtyLayout | dirtyLayout<<16
+	row.dirtyKid = row.first
+	fi.spans[at].id = order[at]
+	fi.valid = true
+}

@@ -64,7 +64,10 @@ type sideView interface {
 
 func (v *virtual[T, K]) sideView() (float32, bool) { return v.w, v.e.rtlAt(v.id) }
 
-func (v *virtual[T, K]) sideMoved() { v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess) }
+func (v *virtual[T, K]) sideMoved() {
+	v.e.flashBars(v.id)
+	v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
+}
 
 func (s *sideScroll) scrollBy(v sideView, dx float32) bool { return s.by(v, dx) }
 

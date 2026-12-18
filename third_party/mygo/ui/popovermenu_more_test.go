@@ -654,7 +654,7 @@ func TestPopoverMenuButtonPointer(t *testing.T) {
 // button, which pressing opens, drawn, on its first item, the button
 // expanded, the items in the menu with their places and states.
 func TestPopoverMenuButtonAccessibility(t *testing.T) {
-	a := &buttonMenuApp{drawnMenuApp: drawnMenuApp{sort: "Date", pinned: true}}
+	a := &buttonMenuApp{sort: "Date", pinned: true}
 	tt := NewTester(a.view, 400, 400)
 	n := accessNode(t, tt.Access(), platform.RoleMenuButton, "Actions")
 	if n.Actions&platform.ActionPress == 0 || n.States&platform.AccessFocusable == 0 || n.States&platform.AccessExpanded != 0 {

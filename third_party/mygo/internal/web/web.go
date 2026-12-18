@@ -136,7 +136,20 @@ func (b *Backend) Quit() {
 	}
 }
 
-func (b *Backend) IsMainThread() bool { return b.mainID == 0 || goroutineID() == b.mainID }
+// mainGoroutine is the goroutine that initializes packages, which then
+// runs the app's main function.
+var mainGoroutine = goroutineID()
+
+// IsMainThread reports whether the caller runs on the main goroutine. Before
+// Init that is the one main runs on, so that a goroutine main starts before
+// App.Run is told apart from main.
+func (b *Backend) IsMainThread() bool {
+	id := b.mainID
+	if id == 0 {
+		id = mainGoroutine
+	}
+	return goroutineID() == id
+}
 
 func (b *Backend) Signal() {
 	select {
@@ -519,6 +532,7 @@ func (shell) OpenExternal(url string) error {
 }
 func (shell) OpenPath(string) error                  { return errUnsupported }
 func (shell) ShowItemInFolder(string)                {}
+func (shell) RevealItem(_ string, done func(error))  { done(platform.ErrUnsupported) }
 func (shell) TrashItem(string) error                 { return errUnsupported }
 func (shell) TrashItemResult(string) (string, error) { return "", platform.ErrUnsupported }
 func (shell) PreviewItem(string) error               { return errUnsupported }

@@ -92,9 +92,15 @@ type Theme struct {
 	Spacing float32
 	// TooltipDelay is how long the pointer rests on an element before its
 	// tooltip shows: 0 is 0.6 seconds, and a negative delay shows it at
-	// once. Within two thirds of it after a tip went, the next one shows
-	// at once.
+	// once.
 	TooltipDelay time.Duration
+	// TooltipWarm is for how long after a tooltip went the next one shows
+	// at once, without the delay, as it does when the pointer comes
+	// straight from an element whose tooltip shows: 0 is two thirds of
+	// the delay. With a negative one the pointer rests on every element
+	// for the whole delay, as suits the rows of a list, where Themed sets
+	// it for them alone.
+	TooltipWarm time.Duration
 
 	// followed is what WithPreferences changed, nil where it has not.
 	followed *followedTheme

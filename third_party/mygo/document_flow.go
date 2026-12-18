@@ -656,8 +656,7 @@ func (b *docBase) revert() error {
 // showDocumentError tells the user what went wrong.
 func showDocumentError(parent *Window, message string, err error) {
 	detail := err.Error()
-	var pe *fs.PathError
-	if errors.As(err, &pe) {
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
 		detail = pe.Err.Error()
 	}
 	if _, derr := Dialog.Message(MessageOptions{Parent: parent, Type: MessageError, Message: message, Detail: detail}); derr != nil {

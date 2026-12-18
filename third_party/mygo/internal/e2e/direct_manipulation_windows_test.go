@@ -20,6 +20,7 @@ import (
 // touchpad's scrolling goes through, which no test can make (#3201).
 func TestContentWindowDirectManipulationScroll(t *testing.T) {
 	var frames, precise, notches atomic.Int32
+	var began, ends, unbalanced atomic.Int32 // the phases of the touchpad's gestures
 	var content ui.Element // main thread only
 	w := newWindow(t, mygo.WindowOptions{
 		Title: "DirectManipulation", Width: 400, Height: 400,
@@ -30,6 +31,22 @@ func TestContentWindowDirectManipulationScroll(t *testing.T) {
 						precise.Add(1)
 					} else {
 						notches.Add(1)
+					}
+					switch ev.Phase {
+					case ui.ScrollBegan:
+						if began.Load() != ends.Load() {
+							unbalanced.Add(1)
+						}
+						began.Add(1)
+					case ui.ScrollMoved:
+						if began.Load() == ends.Load() {
+							unbalanced.Add(1)
+						}
+					case ui.ScrollEnded, ui.ScrollCanceled:
+						ends.Add(1)
+						if ev.DX != 0 || ev.DY != 0 || began.Load() != ends.Load() {
+							unbalanced.Add(1)
+						}
 					}
 					return false
 				}).
@@ -58,5 +75,11 @@ func TestContentWindowDirectManipulationScroll(t *testing.T) {
 	}
 	if notches.Load() != 0 || precise.Load() == 0 {
 		t.Errorf("%d precise and %d notched scroll events, want only precise ones", precise.Load(), notches.Load())
+	}
+	// The animation moves the content as inertia does, or as fingers
+	// would: either way each gesture that began ended, once.
+	t.Logf("%d gestures began, %d ended", began.Load(), ends.Load())
+	if began.Load() != ends.Load() || unbalanced.Load() != 0 {
+		t.Errorf("%d gestures began and %d ended, %d phases out of order", began.Load(), ends.Load(), unbalanced.Load())
 	}
 }

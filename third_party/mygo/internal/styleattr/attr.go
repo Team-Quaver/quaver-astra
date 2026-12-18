@@ -313,26 +313,36 @@ func MergeOwn(dst, src unsafe.Pointer) {
 	m := Mask(src)
 	d := Mask(dst)
 	for w := range m {
-		for set := m[w] &^ stateUnits[w]; set != 0; set &= set - 1 {
+		set := m[w] &^ stateUnits[w]
+		if set == 0 {
+			continue
+		}
+		d[w] |= set
+		for ; set != 0; set &= set - 1 {
 			copyUnit(dst, src, &Units[w*64+bits.TrailingZeros64(set)])
 		}
-		d[w] |= m[w] &^ stateUnits[w]
 	}
 }
 
 // Merge copies the units src sets over dst, joining the styles of its
 // states into those of dst with j.
 func Merge(dst, src unsafe.Pointer, j Joiner) {
-	MergeOwn(dst, src)
 	m := Mask(src)
 	d := Mask(dst)
 	for w := range m {
-		for set := m[w] & stateUnits[w]; set != 0; set &= set - 1 {
+		mw := m[w]
+		if mw == 0 {
+			continue
+		}
+		for set := mw &^ stateUnits[w]; set != 0; set &= set - 1 {
+			copyUnit(dst, src, &Units[w*64+bits.TrailingZeros64(set)])
+		}
+		for set := mw & stateUnits[w]; set != 0; set &= set - 1 {
 			u := &Units[w*64+bits.TrailingZeros64(set)]
 			at := (*unsafe.Pointer)(unsafe.Add(dst, uintptr(u.Off)))
 			*at = j.Join(*at, *(*unsafe.Pointer)(unsafe.Add(src, uintptr(u.Off))))
 		}
-		d[w] |= m[w] & stateUnits[w]
+		d[w] |= mw
 	}
 }
 
@@ -363,6 +373,8 @@ func copyUnit(dst, src unsafe.Pointer, u *Unit) {
 			*(*uint32)(d) = *(*uint32)(s)
 		case 8:
 			*(*uint64)(d) = *(*uint64)(s)
+		case 12:
+			*(*[12]byte)(d) = *(*[12]byte)(s)
 		default:
 			copy(unsafe.Slice((*byte)(d), u.Size), unsafe.Slice((*byte)(s), u.Size))
 		}
@@ -392,11 +404,44 @@ func CopyChanged(dst, src unsafe.Pointer, u uint) bool {
 // an attribute does that takes away what another set (BorderWidth taking
 // away the sides Borders set).
 func Clear(p unsafe.Pointer, u uint) {
-	un := &Units[u]
+	clearUnit(p, &Units[u])
+	Mark(p, u)
+}
+
+// ClearSet zeroes every unit marked set in the resolved style at p and clears
+// its set mask. Valid for a style that started zero and was only written
+// through styleattr ops.
+func ClearSet(p unsafe.Pointer) {
+	m := Mask(p)
+	for w, bitsOf := range m {
+		if bitsOf == 0 {
+			continue
+		}
+		for ; bitsOf != 0; bitsOf &= bitsOf - 1 {
+			clearUnit(p, &Units[w*64+bits.TrailingZeros64(bitsOf)])
+		}
+		m[w] = 0
+	}
+}
+
+func clearUnit(p unsafe.Pointer, un *Unit) {
 	d := unsafe.Add(p, uintptr(un.Off))
 	switch un.Kind {
 	case UnitBytes:
-		clear(unsafe.Slice((*byte)(d), un.Size))
+		switch un.Size {
+		case 1:
+			*(*uint8)(d) = 0
+		case 2:
+			*(*uint16)(d) = 0
+		case 4:
+			*(*uint32)(d) = 0
+		case 8:
+			*(*uint64)(d) = 0
+		case 12:
+			*(*[12]byte)(d) = [12]byte{}
+		default:
+			clear(unsafe.Slice((*byte)(d), un.Size))
+		}
 	case UnitPointer, UnitState:
 		*(*unsafe.Pointer)(d) = nil
 	case UnitString:
@@ -404,7 +449,6 @@ func Clear(p unsafe.Pointer, u uint) {
 	case UnitInterface:
 		*(*[2]unsafe.Pointer)(d) = [2]unsafe.Pointer{}
 	}
-	Mark(p, u)
 }
 
 // A UnitKind is how a unit holds its value.

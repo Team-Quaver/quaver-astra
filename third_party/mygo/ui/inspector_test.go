@@ -708,12 +708,12 @@ func TestInspectorValues(t *testing.T) {
 			t.Errorf("%s: %s reads", tc.field, tc.typed)
 		}
 	}
-	lit := styleAttrs(ptr(resolved(style.Width(style.Fill), style.Gap(8), style.Hover(style.Background(style.Palette.SurfaceHover)))))
+	lit := styleAttrs(new(resolved(style.Width(style.Fill), style.Gap(8), style.Hover(style.Background(style.Palette.SurfaceHover)))))
 	if want := "s.Width(s.Fill), s.Gap(8), s.Hover(s.Background(s.Palette.SurfaceHover))"; lit != want {
 		t.Errorf("styleAttrs: %s", lit)
 	}
 	// Explicit zeros are attributes too.
-	if lit := styleAttrs(ptr(resolved(style.Width(0), style.Italic(false), style.Opacity(0)))); lit != "s.Width(s.Px(0)), s.Opacity(0), s.Italic(false)" {
+	if lit := styleAttrs(new(resolved(style.Width(0), style.Italic(false), style.Opacity(0)))); lit != "s.Width(s.Px(0)), s.Opacity(0), s.Italic(false)" {
 		t.Errorf("styleAttrs of zeros: %s", lit)
 	}
 	if v, ok := stepNumber("s.Pad(8, 16)", 1); !ok || v != "s.Pad(9, 16)" {

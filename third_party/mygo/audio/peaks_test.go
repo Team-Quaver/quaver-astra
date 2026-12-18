@@ -59,7 +59,7 @@ func TestReadPeaksAcrossReads(t *testing.T) {
 		{0.25, -1.25, 1.25, 0.25, -0.25, -0.5},
 		{float32(math.NaN()), float32(math.NaN())},
 	}
-	d := &peakTestDecoder{genDecoder: genDecoder{ch: 2, length: -1}}
+	d := &peakTestDecoder{ch: 2, length: -1}
 	d.read = func(buf []float32) (int, error) {
 		n := copy(buf, chunks[0])
 		chunks = chunks[1:]
@@ -81,7 +81,7 @@ func TestReadPeaksAcrossReads(t *testing.T) {
 func TestReadPeaksPlayedChannels(t *testing.T) {
 	// Four channels: players play the first two, so the others don't count.
 	samples := []float32{0.25, -0.5, 1, -1, 0.125, 0.5, -1, 1}
-	d := &peakTestDecoder{genDecoder: genDecoder{ch: 4, length: -1}}
+	d := &peakTestDecoder{ch: 4, length: -1}
 	d.read = func(buf []float32) (int, error) {
 		n := copy(buf, samples)
 		samples = samples[n:]
@@ -110,7 +110,7 @@ func TestReadPeaksErrors(t *testing.T) {
 		{"read failure", 1, 1, func([]float32) (int, error) { return 1, failure }, failure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := &peakTestDecoder{genDecoder: genDecoder{ch: tc.channels, length: -1}, read: tc.read}
+			d := &peakTestDecoder{ch: tc.channels, length: -1, read: tc.read}
 			peaks, frames, err := ReadPeaks(d, tc.group)
 			if peaks != nil || frames != 0 || err == nil || tc.want != nil && !errors.Is(err, tc.want) {
 				t.Fatalf("ReadPeaks = %v, %d, %v, want no data and error %v", peaks, frames, err, tc.want)

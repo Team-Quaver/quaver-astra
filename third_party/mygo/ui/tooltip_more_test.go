@@ -541,3 +541,156 @@ func TestTooltipTakesNoWheel(t *testing.T) {
 		t.Error("the wheel over the tip did not scroll the content under it")
 	}
 }
+
+// TestTooltipHidesWithContextMenuBase: the tip of ContextMenuBase's
+// target does not show while its menu does, as a drawn context menu's
+// target's does not, though the pointer went onto the menu and came back
+// to the target beside it.
+func TestTooltipHidesWithContextMenuBase(t *testing.T) {
+	open := NewSignal(false)
+	tt := NewTester(func() {
+		Column().Style(style.Padding(60), style.Align(style.Start)).Children(func() {
+			m := ContextMenuBase(Box().Label("Target").Tooltip("Target's tip").Style(style.Width(200), style.Height(40)), open)
+			m.Popup(func(Element) { m.Item().Children(func() { Text("Duplicate") }) })
+		})
+	}, 400, 400)
+	target := box(t, tt, "Target")
+	at := Point{target.X + 100, target.Y + 20}
+	tt.MoveTo(at)
+	tt.Advance(time.Second)
+	if !tt.HasText("Target's tip") {
+		t.Fatal("no tip over the target")
+	}
+	tt.RightClickAt(at)
+	tt.Advance(16 * time.Millisecond)
+	if !tt.HasText("Duplicate") || tt.HasText("Target's tip") {
+		t.Fatalf("the menu shows %v; the tip shows with it %v", tt.HasText("Duplicate"), tt.HasText("Target's tip"))
+	}
+	tt.MoveTo(box(t, tt, "Duplicate").Center())
+	tt.Advance(100 * time.Millisecond)
+	tt.MoveTo(Point{target.X + 20, target.Y + 20}) // on the target, left of the menu
+	tt.Advance(time.Second)
+	if !tt.HasText("Duplicate") || tt.HasText("Target's tip") {
+		t.Errorf("back on the target: the menu shows %v, the target's tip %v; want the menu alone", tt.HasText("Duplicate"),
+			tt.HasText("Target's tip"))
+	}
+}
+
+// TestContextMenuBaseOpenedByTheAppAfterARightClickIsNotItsTargets: once
+// a right-click's menu closed, the app opening the menu itself opens it
+// as before, though its target has gone out of view meanwhile.
+func TestContextMenuBaseOpenedByTheAppAfterARightClickIsNotItsTargets(t *testing.T) {
+	open, hide := NewSignal(false), NewSignal(false)
+	tt := NewTester(func() {
+		Column().Style(style.Padding(60), style.Align(style.Start)).Children(func() {
+			m := ContextMenuBase(Box().Label("Target").Hidden(hide.Get).Style(style.Width(200), style.Height(40)), open)
+			m.Popup(func(Element) { m.Item().Children(func() { Text("Duplicate") }) })
+		})
+	}, 400, 400)
+	target := box(t, tt, "Target")
+	tt.RightClickAt(Point{target.X + 100, target.Y + 20})
+	tt.Advance(16 * time.Millisecond)
+	if !tt.HasText("Duplicate") {
+		t.Fatal("no menu at the right-click")
+	}
+	tt.Key(0, KeyEscape)
+	tt.Advance(time.Second)
+	hide.Set(true)
+	tt.Advance(16 * time.Millisecond)
+	open.Set(true)
+	tt.Advance(time.Second)
+	if !tt.HasText("Duplicate") {
+		t.Error("the menu the app opened does not show")
+	}
+}
+
+// TestTooltipWarm: with a negative TooltipWarm, a Themed's around a list,
+// the pointer rests on each row for the whole delay, coming from a row
+// whose tip shows too, while the toolbar outside chains its tips; a
+// positive one is how long after a tip the next shows at once; and the
+// keyboard focus shows a tip at once whatever it is (#3780).
+func TestTooltipWarm(t *testing.T) {
+	warm := NewSignal(time.Duration(-1))
+	tt := NewTester(func() {
+		c := cur()
+		Column().Style(style.Padding(80, 40), style.Gap(20), style.Align(style.Start)).Children(func() {
+			Button("Back").Tooltip("Goes back")
+			Button("Next").Tooltip("Goes on")
+			Themed(func() *Theme {
+				th := *c.Theme()
+				th.TooltipWarm = warm.Get()
+				return &th
+			}).Style(style.Gap(20), style.Align(style.Start)).Children(func() {
+				Button("One").Tooltip("Tip one")
+				Button("Two").Tooltip("Tip two")
+			})
+		})
+	}, 400, 400)
+	tt.Frame()
+	hover := func(name string) {
+		t.Helper()
+		if err := tt.Hover(name); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(16 * time.Millisecond)
+	}
+	shows := func(tip string, want bool, when string) {
+		t.Helper()
+		if tt.HasText(tip) != want {
+			t.Errorf("%s: %q shows: %v, want %v; texts %q", when, tip, !want, want, tt.Texts())
+		}
+	}
+	away := func(d time.Duration) {
+		tt.MoveTo(Point{390, 390})
+		tt.Advance(16 * time.Millisecond)
+		tt.Advance(d)
+	}
+
+	// From row to row, each waits for the whole delay.
+	hover("One")
+	tt.Advance(600 * time.Millisecond)
+	shows("Tip one", true, "One, after the delay")
+	hover("Two")
+	shows("Tip one", false, "from One to Two")
+	shows("Tip two", false, "from One to Two")
+	tt.Advance(500 * time.Millisecond)
+	shows("Tip two", false, "Two, before the delay")
+	tt.Advance(100 * time.Millisecond)
+	shows("Tip two", true, "Two, after the delay")
+	// The same right after a tip went, and coming from the toolbar.
+	away(50 * time.Millisecond)
+	hover("One")
+	shows("Tip one", false, "One, just after a tip went")
+	away(time.Second)
+	hover("Back")
+	tt.Advance(600 * time.Millisecond)
+	shows("Goes back", true, "Back, after the delay")
+	// The toolbar keeps its chain.
+	hover("Next")
+	shows("Goes on", true, "from Back to Next")
+	hover("One")
+	shows("Tip one", false, "from the toolbar to One")
+	// A positive one is the time itself.
+	away(10 * time.Second)
+	warm.Set(2 * time.Second)
+	tt.Frame()
+	hover("One")
+	tt.Advance(600 * time.Millisecond)
+	away(1900 * time.Millisecond)
+	hover("Two")
+	shows("Tip two", true, "Two, 1.9 seconds after a tip went")
+	away(2100 * time.Millisecond)
+	hover("One")
+	shows("Tip one", false, "One, 2.1 seconds after a tip went")
+
+	// The keyboard focus shows a tip at once.
+	away(10 * time.Second)
+	warm.Set(-1)
+	tt.Frame()
+	for range 3 {
+		tt.Key(0, KeyTab)
+	}
+	shows("Tip one", true, "One, focused")
+	tt.Key(0, KeyTab)
+	shows("Tip two", true, "Two, focused")
+}

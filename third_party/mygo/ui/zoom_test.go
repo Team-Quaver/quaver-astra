@@ -3,11 +3,77 @@ package ui
 import (
 	"image"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 )
+
+// Only a change of the window's scale wakes the binding, even when the
+// content zooms or the window moves between displays of the same scale.
+func TestContextScale(t *testing.T) {
+	var made int
+	var seen []float32
+	tt := NewTester(func() {
+		made++
+		scale := Current().Scale()
+		Effect(func() { seen = append(seen, scale.Get()) })
+	}, 200, 100)
+	tt.SetScale(1.25)
+	tt.SetScale(1.25)
+	tt.Resize(300, 200)
+	tt.SetZoom(2)
+	tt.SetScale(1.5)
+	tt.SetZoom(1)
+	tt.SetScale(1.75)
+	tt.SetScale(2)
+	tt.SetScale(1)
+	if made != 1 || !slices.Equal(seen, []float32{1, 1.25, 1.5, 1.75, 2, 1}) {
+		t.Fatalf("view ran %d times, scales %v", made, seen)
+	}
+	if u := tt.Untracked(); len(u) != 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+}
+
+// The first read after zooming sees the window's own scale. A change
+// that cancels the zoom still changes that scale.
+func TestContextScaleAfterZoom(t *testing.T) {
+	read := NewSignal(false)
+	var seen []float32
+	tt := NewTester(func() {
+		c := Current()
+		Effect(func() {
+			if read.Get() {
+				seen = append(seen, c.Scale().Get())
+			}
+		})
+	}, 200, 100)
+	tt.SetScale(1.5)
+	tt.SetZoom(2)
+	if tt.e.scaleSig != nil {
+		t.Fatal("scale signal made before the first read")
+	}
+	read.Set(true)
+	tt.e.handle(func() {
+		tt.e.setZoom(1.5)
+		tt.e.setSize(200, 100, 2)
+	})
+	if !slices.Equal(seen, []float32{1.5, 2}) || tt.e.scale != 3 {
+		t.Fatalf("window scales %v, drawing scale %v, want [1.5 2] and 3", seen, tt.e.scale)
+	}
+
+	// At this zoom two adjacent window scales round to the same drawing scale.
+	tt.SetZoom(1.7)
+	tt.SetScale(1.5)
+	before := tt.e.scale
+	next := math.Nextafter32(1.5, 2)
+	tt.SetScale(next)
+	if tt.e.scale != before || !slices.Equal(seen, []float32{1.5, 2, 1.5, next}) {
+		t.Fatalf("window scales %v, drawing scale %v (was %v)", seen, tt.e.scale, before)
+	}
+}
 
 // zoomText is a line of text, laid out in a box of fixed size.
 func zoomText() {

@@ -207,7 +207,7 @@ func (ed *editor) markdownFenced(line int) bool {
 	}
 	r := &ed.view.text
 	var state uint64
-	for i := 0; i < line; i++ {
+	for i := range line {
 		_, state = l.Tokenizer.Tokenize(r.Line(i), state, nil)
 	}
 	return syntax.MarkdownFenced(state)

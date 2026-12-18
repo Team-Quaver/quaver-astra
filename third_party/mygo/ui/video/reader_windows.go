@@ -16,11 +16,14 @@ import (
 
 // On Windows, a Media Foundation Source Reader decodes the pictures of
 // the file's first video stream, synchronously, into NV12 by its advanced
-// video processing, at the stream's size, which Reader scales; their
-// planes are copied out. A frame asked for after the last reads on from it; one
-// before it, or far after, sets the reader's position there, which goes to
-// the keyframe before, and reads on to it. The stream's MF_MT_VIDEO_ROTATION
-// says how Reader turns them upright.
+// video processing (using DXVA hardware transforms on the Reader's own
+// D3D11 video device, unless ReaderOptions.Software), at the stream's
+// size; copySample scales directly
+// out of the locked buffer when smaller pictures are asked for. A frame
+// asked for after the last reads on from it; one before it, or far after,
+// sets the reader's position there, which goes to the keyframe before,
+// and reads on to it. The stream's MF_MT_VIDEO_ROTATION says how Reader
+// turns them upright.
 
 var (
 	mfreadwrite = syscall.NewLazyDLL(device.SystemDir() + `\mfreadwrite.dll`)
@@ -32,6 +35,10 @@ var (
 
 var (
 	mfSourceReaderEnableAdvancedVideoProcessing = guid{0x0f81da2c, 0xb537, 0x4672, [8]byte{0xa8, 0xb2, 0xa6, 0x81, 0xb1, 0x73, 0x07, 0xa3}}
+	mfReadWriteEnableHardwareTransforms         = guid{0xa634a91c, 0x822b, 0x41b9, [8]byte{0xa4, 0x94, 0x4d, 0xe4, 0x64, 0x36, 0x12, 0xb0}}
+	mfLowLatency                                = guid{0x9c27891a, 0xed7a, 0x40e1, [8]byte{0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}}
+	mfSourceReaderD3DManager                    = guid{0xec822da2, 0xe1e9, 0x4b29, [8]byte{0xa0, 0xd8, 0x56, 0x3c, 0x71, 0x9f, 0x52, 0x69}}
+	mfSampleExtensionCleanPoint                 = guid{0x9cdf01d8, 0xa0f0, 0x43ba, [8]byte{0xb0, 0x77, 0xea, 0xa0, 0x6c, 0xbd, 0x72, 0x8a}}
 	mfMTMajorType                               = guid{0x48eba18e, 0xf8c9, 0x4687, [8]byte{0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f}}
 	mfMTSubtype                                 = guid{0xf7e34c9a, 0x42e8, 0x4714, [8]byte{0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5}}
 	mfMTFrameSize                               = guid{0x1652c33d, 0xd6b2, 0x4012, [8]byte{0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d}}
@@ -81,8 +88,9 @@ const (
 	mfAllStreams       = 0xfffffffe // MF_SOURCE_READER_ALL_STREAMS
 	mfMediaSource      = 0xffffffff // MF_SOURCE_READER_MEDIASOURCE
 
-	mfReaderError       = 0x1 // MF_SOURCE_READERF_ERROR
-	mfReaderEndOfStream = 0x2 // MF_SOURCE_READERF_ENDOFSTREAM
+	mfReaderError                   = 0x1  // MF_SOURCE_READERF_ERROR
+	mfReaderEndOfStream             = 0x2  // MF_SOURCE_READERF_ENDOFSTREAM
+	mfReaderCurrentMediaTypeChanged = 0x10 // MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED
 
 	vtI8  = 20
 	vtUI8 = 21
@@ -98,10 +106,28 @@ type propVariant struct {
 
 // mfReader reads a video stream with an IMFSourceReader.
 type mfReader struct {
+	path   string
 	reader uintptr
 	inf    readerInfo
-	// w and h are the size the reader decodes at.
-	w, h int
+	// software decodes without a Direct3D device or hardware transforms.
+	// d3d is the device the reader decodes on otherwise, its own, made
+	// when it first decodes; parent is the reader whose device a reader
+	// for keyframes borrows.
+	software bool
+	d3d      *d3dDevice
+	parent   *mfReader
+	// w and h are the aperture size of the pictures; codedH is the buffer's
+	// luma row count (macroblock-padded, e.g. 1088 for 1080) where chroma
+	// begins.
+	w, h, codedH int
+	// videoProc says MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING is on;
+	// decoding says r.reader has been opened with a decoder (lazy on first Frame).
+	videoProc, decoding bool
+	// matrix, fullRange and defaultStride are cached from the current
+	// output media type so copySample avoids a COM query every frame.
+	matrix        ui.YUVMatrix
+	fullRange     bool
+	defaultStride int32
 	// cur is the sample frame returned last, held, curPTS when it starts;
 	// next the one read after it, held back as it starts after the time
 	// asked for. ended says the stream ended.
@@ -114,6 +140,196 @@ type mfReader struct {
 	// they reorder (two frames, as x264 writes them).
 	origin       time.Duration
 	given, ended bool
+	// keyPTS holds the presentation times of the stream's keyframes
+	// (relative to origin), populated lazily on the first forward jump
+	// so frame never seeks backwards into a GOP it already decoded.
+	keyScanned bool
+	keyPTS     []time.Duration
+}
+
+// d3dDevice is a Direct3D 11 video device and the multithread-protected
+// IMFDXGIDeviceManager that hands it to Media Foundation, for a Source
+// Reader to decode in hardware through DXVA.
+//
+// Each Reader has its own, as each player's media engine has (mf_windows.go):
+// a device one process shares makes the readers of every goroutine take
+// turns on it, and when the GPU resets, which removes the device, every
+// one of them reads from a removed device at once; a Reader's own device
+// it finds removed alone, and replaces. Making one takes milliseconds,
+// next to the decoder Media Foundation starts for each Reader anyway.
+type d3dDevice struct {
+	dev, ctx, mt, mgr uintptr
+}
+
+// newD3DDevice makes a device for decoding video, or returns nil where
+// Direct3D 11 cannot make one, to decode without.
+func newD3DDevice() *d3dDevice {
+	if err := procMFCreateDXGIDeviceManager.Find(); err != nil {
+		return nil
+	}
+	d := &d3dDevice{}
+	var err error
+	if d.dev, d.ctx, _, err = device.NewForVideo(); err != nil {
+		return nil
+	}
+	if !failed(call(d.dev, comQueryInterface, uintptr(unsafe.Pointer(&iidID3D10Multithread)), uintptr(unsafe.Pointer(&d.mt)))) && d.mt != 0 {
+		call(d.mt, multithreadSetProtected, 1)
+	}
+	var token uint32
+	if hr, _, _ := procMFCreateDXGIDeviceManager.Call(uintptr(unsafe.Pointer(&token)), uintptr(unsafe.Pointer(&d.mgr))); failed(hr) || d.mgr == 0 {
+		d.release()
+		return nil
+	}
+	if hr := call(d.mgr, managerResetDevice, d.dev, uintptr(token)); failed(hr) {
+		d.release()
+		return nil
+	}
+	return d
+}
+
+// removed is the device's GetDeviceRemovedReason: S_OK while it works, a
+// failure (DXGI_ERROR_DEVICE_REMOVED, _RESET, _HUNG and others) once the
+// GPU was reset or removed, after which it decodes nothing right again.
+func (d *d3dDevice) removed() uintptr {
+	const getDeviceRemovedReason = 39 // ID3D11Device
+	return call(d.dev, getDeviceRemovedReason)
+}
+
+// release lets go of the device; the Source Readers made on it hold it
+// until they are freed.
+func (d *d3dDevice) release() {
+	free(&d.mgr)
+	free(&d.mt)
+	free(&d.ctx)
+	free(&d.dev)
+}
+
+// deviceLostHR reports the failures a call gives when the GPU it decodes
+// on was reset or removed.
+func deviceLostHR(hr uintptr) bool {
+	switch uint32(hr) {
+	case 0x887a0005, // DXGI_ERROR_DEVICE_REMOVED
+		0x887a0006, // DXGI_ERROR_DEVICE_HUNG
+		0x887a0007, // DXGI_ERROR_DEVICE_RESET
+		0x887a0020, // DXGI_ERROR_DRIVER_INTERNAL_ERROR
+		0x88760870: // D3DDDIERR_DEVICEREMOVED
+		return true
+	}
+	return false
+}
+
+// owner is the reader whose device r decodes on: its parent's, for a
+// reader of keyframes.
+func (r *mfReader) owner() *mfReader {
+	if r.parent != nil {
+		return r.parent
+	}
+	return r
+}
+
+// manager is the IMFDXGIDeviceManager of the device r decodes on, made
+// now if there is none, or replacing one removed; 0 to decode without
+// one, in software or where Direct3D 11 makes no device.
+func (r *mfReader) manager() uintptr {
+	o := r.owner()
+	if o.software {
+		return 0
+	}
+	if o.d3d != nil && failed(o.d3d.removed()) {
+		o.lose()
+	}
+	if o.d3d == nil {
+		o.d3d = newD3DDevice()
+	}
+	if o.d3d == nil {
+		return 0
+	}
+	return o.d3d.mgr
+}
+
+// lostDevice returns an error wrapping ErrDeviceLost if the device r
+// decodes on was removed, or hr is a failure that says it was, having
+// let go of the device and the decoder on it, which the next frame makes
+// again; nil otherwise.
+func (r *mfReader) lostDevice(hr uintptr) error {
+	o := r.owner()
+	if o.d3d == nil {
+		return nil
+	}
+	reason := o.d3d.removed()
+	if !failed(reason) {
+		if !deviceLostHR(hr) {
+			return nil
+		}
+		reason = hr
+	}
+	o.lose()
+	return fmt.Errorf("%w: %#x", ErrDeviceLost, uint32(reason))
+}
+
+// lose lets go of r's device, removed, and of its decoder on it, for
+// frame to open a decoder again, on a new device, and seek.
+func (r *mfReader) lose() {
+	r.drop()
+	if r.decoding {
+		free(&r.reader)
+		r.decoding = false
+	}
+	r.w, r.h = 0, 0
+	r.positioned, r.given, r.ended = false, false, false
+	if r.d3d != nil {
+		r.d3d.release()
+		r.d3d = nil
+	}
+}
+
+// openSourceReader opens an IMFSourceReader on path. When videoProc is true,
+// MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING is enabled for formats
+// whose decoder does not output NV12 directly (such as 10-bit P010 or YUY2).
+// Unless r decodes in software, hardware transforms are enabled and its
+// D3D11 DXGI device manager is attached so Media Foundation can use DXVA
+// hardware decoding.
+func (r *mfReader) openSourceReader(lowLatency, videoProc bool) (uintptr, error) {
+	path := r.path
+	software := r.owner().software
+	url, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, err
+	}
+	tryOpen := func(mgr uintptr) (uintptr, uintptr) {
+		var attrs uintptr
+		if hr, _, _ := procMFCreateAttributes.Call(uintptr(unsafe.Pointer(&attrs)), 4); failed(hr) {
+			return 0, hr
+		}
+		defer free(&attrs)
+		if videoProc {
+			call(attrs, attrSetUINT32, uintptr(unsafe.Pointer(&mfSourceReaderEnableAdvancedVideoProcessing)), 1)
+		}
+		if !software {
+			call(attrs, attrSetUINT32, uintptr(unsafe.Pointer(&mfReadWriteEnableHardwareTransforms)), 1)
+		}
+		if lowLatency {
+			call(attrs, attrSetUINT32, uintptr(unsafe.Pointer(&mfLowLatency)), 1)
+		}
+		if mgr != 0 {
+			call(attrs, attrSetUnknown, uintptr(unsafe.Pointer(&mfSourceReaderD3DManager)), mgr)
+		}
+		var sr uintptr
+		hr, _, _ := procMFCreateSourceReaderFromURL.Call(uintptr(unsafe.Pointer(url)), attrs, uintptr(unsafe.Pointer(&sr)))
+		return sr, hr
+	}
+	if !software {
+		if mgr := r.manager(); mgr != 0 {
+			if sr, hr := tryOpen(mgr); !failed(hr) && sr != 0 {
+				return sr, nil
+			}
+		}
+	}
+	sr, hr := tryOpen(0)
+	if failed(hr) {
+		return 0, hrError("cannot open "+path, hr)
+	}
+	return sr, nil
 }
 
 // comThread runs the calling goroutine on its thread, in COM's
@@ -128,7 +344,7 @@ func hrError(what string, hr uintptr) error {
 	return fmt.Errorf("video: %s: %#x", what, uint32(hr))
 }
 
-func newFrameReader(path string) (frameReader, error) {
+func newFrameReader(path string, o ReaderOptions) (frameReader, error) {
 	if err := loadMediaFoundation(); err != nil {
 		return nil, err
 	}
@@ -138,20 +354,18 @@ func newFrameReader(path string) (frameReader, error) {
 		}
 	}
 	defer comThread()()
-	var attrs uintptr
-	if hr, _, _ := procMFCreateAttributes.Call(uintptr(unsafe.Pointer(&attrs)), 1); failed(hr) {
-		return nil, hrError("MFCreateAttributes", hr)
-	}
-	defer free(&attrs)
-	call(attrs, attrSetUINT32, uintptr(unsafe.Pointer(&mfSourceReaderEnableAdvancedVideoProcessing)), 1)
 	url, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
 	}
-	r := &mfReader{}
-	if hr, _, _ := procMFCreateSourceReaderFromURL.Call(uintptr(unsafe.Pointer(url)), attrs, uintptr(unsafe.Pointer(&r.reader))); failed(hr) {
+	// Open a lightweight demuxer-only reader for probing metadata and
+	// firstPTS so NewReader + Size/Duration/Keyframes never pays decoder
+	// startup cost and firstPTS reads the stored first sample cleanly.
+	var sr uintptr
+	if hr, _, _ := procMFCreateSourceReaderFromURL.Call(uintptr(unsafe.Pointer(url)), 0, uintptr(unsafe.Pointer(&sr))); failed(hr) {
 		return nil, hrError("cannot open "+path, hr)
 	}
+	r := &mfReader{path: path, reader: sr, software: o.Software}
 	call(r.reader, readerSetStreamSelection, mfAllStreams, 0)
 	if hr := call(r.reader, readerSetStreamSelection, mfFirstVideoStream, 1); failed(hr) {
 		r.close()
@@ -222,29 +436,114 @@ func (r *mfReader) firstPTS() time.Duration {
 	return 0
 }
 
-// output has the reader decode NV12 at w×h.
+// output configures the reader to decode NV12. The first call upgrades
+// the probe-only reader to a hardware-accelerated decoder; without video
+// processing the decoder outputs NV12 directly with zero extra copy, and
+// if the format needs color conversion (e.g. 10-bit P010 or YUY2), the
+// reader reopens with advanced video processing enabled.
 func (r *mfReader) output(w, h int) error {
-	var mt uintptr
-	if hr, _, _ := procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&mt))); failed(hr) {
-		return hrError("MFCreateMediaType", hr)
+	reopen := func(videoProc bool) error {
+		sr, err := r.openSourceReader(false, videoProc)
+		if err != nil {
+			return err
+		}
+		call(sr, readerSetStreamSelection, mfAllStreams, 0)
+		if hr := call(sr, readerSetStreamSelection, mfFirstVideoStream, 1); failed(hr) {
+			free(&sr)
+			return hrError("no video track in "+r.path, hr)
+		}
+		r.drop()
+		free(&r.reader)
+		r.reader = sr
+		r.videoProc = videoProc
+		r.decoding = true
+		return nil
 	}
-	defer free(&mt)
-	call(mt, attrSetGUID, uintptr(unsafe.Pointer(&mfMTMajorType)), uintptr(unsafe.Pointer(&mfMediaTypeVideo)))
-	call(mt, attrSetGUID, uintptr(unsafe.Pointer(&mfMTSubtype)), uintptr(unsafe.Pointer(&mfVideoFormatNV12)))
-	call(mt, attrSetUINT64, uintptr(unsafe.Pointer(&mfMTFrameSize)), uintptr(uint64(w)<<32|uint64(h)))
-	call(mt, attrSetUINT64, uintptr(unsafe.Pointer(&mfMTPixelAspectRatio)), uintptr(uint64(1)<<32|1))
-	if hr := call(r.reader, readerSetCurrentMediaType, mfFirstVideoStream, 0, mt); failed(hr) {
+	if !r.decoding {
+		if err := reopen(false); err != nil {
+			return err
+		}
+	}
+	setNV12 := func(withSize bool) uintptr {
+		var mt uintptr
+		if hr, _, _ := procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&mt))); failed(hr) {
+			return hr
+		}
+		defer free(&mt)
+		call(mt, attrSetGUID, uintptr(unsafe.Pointer(&mfMTMajorType)), uintptr(unsafe.Pointer(&mfMediaTypeVideo)))
+		call(mt, attrSetGUID, uintptr(unsafe.Pointer(&mfMTSubtype)), uintptr(unsafe.Pointer(&mfVideoFormatNV12)))
+		if withSize {
+			call(mt, attrSetUINT64, uintptr(unsafe.Pointer(&mfMTFrameSize)), uintptr(uint64(w)<<32|uint64(h)))
+			call(mt, attrSetUINT64, uintptr(unsafe.Pointer(&mfMTPixelAspectRatio)), uintptr(uint64(1)<<32|1))
+		}
+		return call(r.reader, readerSetCurrentMediaType, mfFirstVideoStream, 0, mt)
+	}
+	hr := setNV12(r.videoProc)
+	if failed(hr) && !r.videoProc {
+		if err := reopen(true); err != nil {
+			return err
+		}
+		hr = setNV12(true)
+	}
+	if failed(hr) {
 		return hrError("the system cannot decode the video to NV12", hr)
 	}
 	r.w, r.h = w, h
+	r.readOutputInfo()
 	return nil
 }
 
-func (r *mfReader) frame(t time.Duration, w, h int) (*ui.YUVImage, time.Duration, error) {
+// readOutputInfo caches coded height, color matrix, nominal range and
+// default stride from the reader's current output media type.
+func (r *mfReader) readOutputInfo() {
+	r.codedH = r.h
+	r.matrix = ui.BT709
+	r.fullRange = false
+	r.defaultStride = int32(r.w)
+	mt := r.currentType()
+	if mt == 0 {
+		if r.h < 720 {
+			r.matrix = ui.BT601
+		}
+		return
+	}
+	defer free(&mt)
+	var size uint64
+	if hr := call(mt, attrGetUINT64, uintptr(unsafe.Pointer(&mfMTFrameSize)), uintptr(unsafe.Pointer(&size))); !failed(hr) {
+		if ch := int(uint32(size)); ch >= r.h {
+			r.codedH = ch
+		}
+	}
+	var m, nr, s uint32
+	if hr := call(mt, attrGetUINT32, uintptr(unsafe.Pointer(&mfMTYUVMatrix)), uintptr(unsafe.Pointer(&m))); !failed(hr) {
+		switch m {
+		case 2: // MFVideoTransferMatrix_BT601
+			r.matrix = ui.BT601
+		case 4, 5: // BT2020
+			r.matrix = ui.BT2020
+		}
+	} else if r.h < 720 {
+		r.matrix = ui.BT601
+	}
+	if hr := call(mt, attrGetUINT32, uintptr(unsafe.Pointer(&mfMTVideoNominalRange)), uintptr(unsafe.Pointer(&nr))); !failed(hr) {
+		r.fullRange = nr == 1 // MFNominalRange_0_255
+	}
+	if hr := call(mt, attrGetUINT32, uintptr(unsafe.Pointer(&mfMTDefaultStride)), uintptr(unsafe.Pointer(&s))); !failed(hr) && int32(s) > 0 {
+		r.defaultStride = int32(s)
+	}
+}
+
+func (r *mfReader) frame(t time.Duration, dw, dh int) (*ui.YUVImage, time.Duration, error) {
 	defer comThread()()
-	// Decoded at the stream's size, which Reader scales: the video
-	// processor's resizing gave black pictures, scaling a turned stream.
-	w, h = r.inf.w, r.inf.h
+	// A device removed since the last picture, decoding none: decode on a
+	// new one.
+	if o := r.owner(); o.d3d != nil && failed(o.d3d.removed()) {
+		r.lose()
+	}
+	// Decoded at the stream's size and downsampled directly in copySample:
+	// the video processor's resizing gave black pictures scaling a turned
+	// stream, and decoding at native size avoids scaling skipped frames.
+	w, h := r.inf.w, r.inf.h
 	if w != r.w || h != r.h {
 		r.drop()
 		if err := r.output(w, h); err != nil {
@@ -252,7 +551,7 @@ func (r *mfReader) frame(t time.Duration, w, h int) (*ui.YUVImage, time.Duration
 		}
 		r.positioned = false
 	}
-	if !r.positioned || (r.cur != 0 && (t < r.curPTS || t > r.curPTS+farAhead)) || (r.cur == 0 && r.given) {
+	if r.shouldSeek(t) {
 		if err := r.seek(t); err != nil {
 			return nil, 0, err
 		}
@@ -263,7 +562,13 @@ func (r *mfReader) frame(t time.Duration, w, h int) (*ui.YUVImage, time.Duration
 			var stream, flags uint32
 			var ts int64
 			if hr := call(r.reader, readerReadSample, mfFirstVideoStream, 0, uintptr(unsafe.Pointer(&stream)), uintptr(unsafe.Pointer(&flags)), uintptr(unsafe.Pointer(&ts)), uintptr(unsafe.Pointer(&r.next))); failed(hr) || flags&mfReaderError != 0 {
+				if err := r.lostDevice(hr); err != nil {
+					return nil, 0, err
+				}
 				return nil, 0, hrError("the system cannot decode the video", hr)
+			}
+			if flags&mfReaderCurrentMediaTypeChanged != 0 {
+				r.readOutputInfo()
 			}
 			if flags&mfReaderEndOfStream != 0 && r.next == 0 {
 				r.ended = true
@@ -287,12 +592,95 @@ func (r *mfReader) frame(t time.Duration, w, h int) (*ui.YUVImage, time.Duration
 	if !moved && r.given {
 		return nil, r.curPTS, nil
 	}
-	img, err := r.copySample(r.cur)
+	img, err := r.copySample(r.cur, dw, dh)
+	// A device removed while it decoded or copied the picture may have
+	// given one of noise or zeros: it is not given.
+	if lost := r.lostDevice(0); lost != nil {
+		return nil, 0, lost
+	}
 	if err != nil {
 		return nil, 0, err
 	}
 	r.given = true
 	return img, r.curPTS, nil
+}
+
+// shouldSeek reports whether reaching t is faster by seeking than by
+// decoding forward from r.curPTS. It avoids seeking backwards into the
+// same GOP when keyframes are farther apart than farAhead.
+func (r *mfReader) shouldSeek(t time.Duration) bool {
+	if !r.positioned || (r.cur == 0 && r.given) {
+		return true
+	}
+	if r.cur == 0 {
+		return false
+	}
+	if t < r.curPTS {
+		return true
+	}
+	const minJumpToCheck = 300 * time.Millisecond
+	if t <= r.curPTS+minJumpToCheck {
+		return false
+	}
+	r.ensureKeyIndex()
+	if len(r.keyPTS) == 0 {
+		return t > r.curPTS+farAhead
+	}
+	kf := lastKeyAtOrBefore(r.keyPTS, t)
+	// Seek only when the keyframe for t is far enough ahead of curPTS
+	// that skipping intermediate frames beats the cost of a seek.
+	return kf > r.curPTS+250*time.Millisecond
+}
+
+// ensureKeyIndex records the presentation timestamps of all keyframes once,
+// reading MP4/MOV moov/stss directly in under a millisecond and falling
+// back to a compressed IMFSourceReader scan for other containers.
+func (r *mfReader) ensureKeyIndex() {
+	if r.keyScanned {
+		return
+	}
+	r.keyScanned = true
+	if keys, ok := mp4Keyframes(r.path); ok && len(keys) > 0 {
+		r.keyPTS = keys
+		return
+	}
+	url, err := syscall.UTF16PtrFromString(r.path)
+	if err != nil {
+		return
+	}
+	var src uintptr
+	if hr, _, _ := procMFCreateSourceReaderFromURL.Call(uintptr(unsafe.Pointer(url)), 0, uintptr(unsafe.Pointer(&src))); failed(hr) || src == 0 {
+		return
+	}
+	defer free(&src)
+	call(src, readerSetStreamSelection, mfAllStreams, 0)
+	if hr := call(src, readerSetStreamSelection, mfFirstVideoStream, 1); failed(hr) {
+		return
+	}
+	for {
+		var stream, flags uint32
+		var ts int64
+		var pkt uintptr
+		if hr := call(src, readerReadSample, mfFirstVideoStream, 0, uintptr(unsafe.Pointer(&stream)), uintptr(unsafe.Pointer(&flags)), uintptr(unsafe.Pointer(&ts)), uintptr(unsafe.Pointer(&pkt))); failed(hr) || flags&mfReaderError != 0 {
+			break
+		}
+		if flags&mfReaderEndOfStream != 0 && pkt == 0 {
+			break
+		}
+		if pkt == 0 {
+			continue
+		}
+		var clean uint32
+		hrClean := call(pkt, attrGetUINT32, uintptr(unsafe.Pointer(&mfSampleExtensionCleanPoint)), uintptr(unsafe.Pointer(&clean)))
+		free(&pkt)
+		if failed(hrClean) || clean == 0 {
+			continue
+		}
+		at := max(0, time.Duration(ts)*100-r.origin)
+		if n := len(r.keyPTS); n == 0 || at > r.keyPTS[n-1] {
+			r.keyPTS = append(r.keyPTS, at)
+		}
+	}
 }
 
 // seek has the reader read from the keyframe before t.
@@ -311,8 +699,10 @@ func (r *mfReader) seek(t time.Duration) error {
 	return nil
 }
 
-// copySample copies the NV12 planes of a sample into memory.
-func (r *mfReader) copySample(sample uintptr) (*ui.YUVImage, error) {
+// copySample copies the NV12 planes of a sample into memory, downsampling
+// directly to dw×dh when smaller than the decoded picture to avoid
+// allocating and copying full-resolution planes for thumbnails.
+func (r *mfReader) copySample(sample uintptr, dw, dh int) (*ui.YUVImage, error) {
 	var buf uintptr
 	if hr := call(sample, sampleConvertToContiguousBuffer, uintptr(unsafe.Pointer(&buf))); failed(hr) {
 		return nil, hrError("cannot read the picture", hr)
@@ -351,14 +741,9 @@ func (r *mfReader) copySample(sample uintptr) (*ui.YUVImage, error) {
 			return nil, hrError("cannot read the picture", hr)
 		}
 		defer call(buf, bufferUnlock)
-		pitch = int32(r.w)
-		var mt uintptr
-		if hr := call(r.reader, readerGetCurrentMediaType, mfFirstVideoStream, uintptr(unsafe.Pointer(&mt))); !failed(hr) {
-			var s uint32
-			if hr := call(mt, attrGetUINT32, uintptr(unsafe.Pointer(&mfMTDefaultStride)), uintptr(unsafe.Pointer(&s))); !failed(hr) && int32(s) > 0 {
-				pitch = int32(s)
-			}
-			free(&mt)
+		pitch = r.defaultStride
+		if pitch <= 0 {
+			pitch = int32(r.w)
 		}
 	}
 	w, h := r.w, r.h
@@ -366,43 +751,36 @@ func (r *mfReader) copySample(sample uintptr) (*ui.YUVImage, error) {
 		return nil, errors.New("video: a picture of a layout not known")
 	}
 	// The chroma follows the luma's rows, as many as the buffer holds:
-	// decoders may pad them to a multiple of 16.
-	rows := h
+	// decoders may pad them to a multiple of 16 (e.g. 1088 for 1080).
+	rows := max(h, r.codedH)
 	if length > 0 {
-		rows = max(h, int(int64(length)*2/3/int64(pitch)))
+		rows = max(rows, int(int64(length)*2/3/int64(pitch)))
 	}
 	cw, ch := (w+1)/2, (h+1)/2
 	need := int(pitch)*rows + int(pitch)*(ch-1) + 2*cw
 	if length > 0 && need > int(length) {
-		rows = h // a tight buffer
+		rows = max(h, r.codedH)
 		need = int(pitch)*rows + int(pitch)*(ch-1) + 2*cw
 		if need > int(length) {
-			return nil, errors.New("video: a picture smaller than its size")
+			rows = h // a tight buffer
+			need = int(pitch)*rows + int(pitch)*(ch-1) + 2*cw
+			if need > int(length) {
+				return nil, errors.New("video: a picture smaller than its size")
+			}
 		}
 	}
 	src := unsafe.Slice((*byte)(cptr(data)), need)
-	img := newNV12(w, h, ui.BT709, false)
-	if mt := r.currentType(); mt != 0 {
-		var m, nr uint32
-		if hr := call(mt, attrGetUINT32, uintptr(unsafe.Pointer(&mfMTYUVMatrix)), uintptr(unsafe.Pointer(&m))); !failed(hr) {
-			switch m {
-			case 2: // MFVideoTransferMatrix_BT601
-				img.Matrix = ui.BT601
-			case 4, 5: // BT2020
-				img.Matrix = ui.BT2020
-			}
-		} else if h < 720 {
-			img.Matrix = ui.BT601
-		}
-		if hr := call(mt, attrGetUINT32, uintptr(unsafe.Pointer(&mfMTVideoNominalRange)), uintptr(unsafe.Pointer(&nr))); !failed(hr) {
-			img.FullRange = nr == 1 // MFNominalRange_0_255
-		}
-		free(&mt)
+	chroma := int(pitch) * rows
+	if dw > 0 && dh > 0 && dw <= w && dh <= h && (dw < w || dh < h) {
+		img := newNV12(dw, dh, r.matrix, r.fullRange)
+		boxLuma(img.Planes[0], img.Strides[0], dw, dh, src, int(pitch), w, h)
+		boxChroma(img.Planes[1], img.Strides[1], (dw+1)/2, (dh+1)/2, src[chroma:], int(pitch), cw, ch)
+		return img, nil
 	}
+	img := newNV12(w, h, r.matrix, r.fullRange)
 	for y := range h {
 		copy(img.Planes[0][y*img.Strides[0]:][:w], src[y*int(pitch):][:w])
 	}
-	chroma := int(pitch) * rows
 	for y := range ch {
 		copy(img.Planes[1][y*img.Strides[1]:][:2*cw], src[chroma+y*int(pitch):][:2*cw])
 	}
@@ -428,5 +806,9 @@ func (r *mfReader) close() error {
 	defer comThread()()
 	r.drop()
 	free(&r.reader)
+	if r.d3d != nil {
+		r.d3d.release()
+		r.d3d = nil
+	}
 	return nil
 }

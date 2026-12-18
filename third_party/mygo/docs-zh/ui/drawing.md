@@ -148,7 +148,20 @@ box.Draw(func(p *ui.Painter, r ui.Rect) {
 })
 ```
 
-`ui.DecodeBitmap` 解码 PNG、JPEG 和 GIF，并按照片的 EXIF 方向把它们摆正。`ui.DecodeBitmapScaled(data, maxSide)` 解码为任一边都不超过 `maxSide` 像素的位图，正是缩略图列表所需要的；`ui.DecodeImage(data)` 对 SVG 数据返回 `*ui.SVG`，对其他数据返回 `*ui.Bitmap`。位图显示过一次后，`b.ReleasePixels()` 会释放它在内存中的像素，GPU 仍保留着它们：CPU 渲染器需要时，会从创建位图的来源重新生成。由应用不再保留的图像创建的位图，或被 `Update` 改变过的位图，会保留像素。
+`ui.DecodeBitmap` 解码 PNG、JPEG 和 GIF，并按照片的 EXIF 方向把它们摆正。`ui.DecodeBitmapScaled(data, maxSide)` 解码为任一边都不超过 `maxSide` 像素的位图，正是缩略图列表所需要的；`ui.DecodeImage(data)` 对 SVG 数据返回 `*ui.SVG`，对其他数据返回 `*ui.Bitmap`。位图显示过一次后，`b.ReleasePixels()` 会释放它在内存中的像素，GPU 仍保留着它们：CPU 渲染器需要时，会从创建位图的来源重新生成。由应用不再保留的图像创建的位图，或被 `Update` 改变过的位图，会保留像素。对于应用自己能重新生成的位图（用它自己的解码器解码，或由 `DecodeBitmapScaled` 解码），`b.ReleasePixelsWith(restore)` 同样会释放像素：`restore` 返回摆正的图片，比位图大的会缩小到位图的尺寸。
+
+```go
+thumb, _ := ui.DecodeBitmapScaled(data, 256)
+// 显示过一次后：
+thumb.ReleasePixelsWith(func() (image.Image, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	return img, err
+})
+```
 
 解码器给出的 YUV 视频帧无需在 CPU 上转换即可显示：`b.UpdateYUV(&ui.YUVImage{Format: ui.NV12, Width: w, Height: h,
 Matrix: ui.BT709, Planes: …, Strides: …})`（或 `ui.I420`、`ui.BT601`、`ui.BT2020`、`FullRange`）让 GPU 在绘制时转换它们。

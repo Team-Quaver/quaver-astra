@@ -195,7 +195,7 @@ func readsAsRuns() []Run {
 	linked := Attributes{Link: "https://example.com"}
 	attachment := &Attachment{Name: "a cat", URL: "cat.png"}
 	var runs []Run
-	for repeat := 0; repeat < 32; repeat++ {
+	for range 32 {
 		runs = append(runs,
 			Run{Text: "a é "},
 			Run{Text: "bold", Attributes: bold},
@@ -283,4 +283,64 @@ func benchTester(doc *Document) *ui.Tester {
 	}, 1000, 800)
 	tt.Focus("Rich text")
 	return tt
+}
+
+// BenchmarkCopySelection includes slicing the selection and preparing
+// all three clipboard representations, without system clipboard I/O.
+func BenchmarkCopySelection(b *testing.B) {
+	for _, n := range []int{1, 100, 1000} {
+		doc := longText(n)
+		b.Run(fmt.Sprintf("Styled/%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				clipboardData(doc.Slice(0, doc.Len()))
+			}
+		})
+	}
+}
+
+// BenchmarkTextOf builds a document from styled paragraphs, as a
+// paste from HTML does, and from a single run of plain pasted text.
+func BenchmarkTextOf(b *testing.B) {
+	for _, n := range []int{1, 100, 10000} {
+		paras := make([]Paragraph, n)
+		for i := range paras {
+			paras[i].Runs = []Run{{Text: "项目 ", Attributes: Attributes{Weight: 700}}, {Text: fmt.Sprintf("%d is ready for review.", i)}}
+		}
+		plain := TextOf(paras...).String()
+		b.Run(fmt.Sprintf("Styled/%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				TextOf(paras...)
+			}
+		})
+		b.Run(fmt.Sprintf("Plain/%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				NewText(plain)
+			}
+		})
+	}
+}
+
+// BenchmarkPasteParagraphs measures inserting clipboard text into an
+// existing paragraph, without clipboard I/O or layout.
+func BenchmarkPasteParagraphs(b *testing.B) {
+	doc := NewText("[]")
+	for _, n := range []int{1, 10000} {
+		s := strings.Repeat("项目 123\n", n-1) + "end"
+		rich := NewText(s)
+		b.Run(fmt.Sprintf("Plain/%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				doc.ReplaceString(1, 1, s, Attributes{})
+			}
+		})
+		b.Run(fmt.Sprintf("Rich/%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				doc.Replace(1, 1, rich)
+			}
+		})
+	}
 }

@@ -58,9 +58,10 @@ type localeState struct {
 
 // shownLocale is the language and the formats the app shows.
 type shownLocale struct {
-	locale    string
-	preferred []string
-	region    Region
+	locale         string
+	preferred      []string
+	region         Region
+	catalogVersion uint64
 }
 
 var locales localeState
@@ -263,7 +264,22 @@ func (a *Application) OnRegionChanged(fn func(Region)) (off func()) {
 
 // The accessors of catalogs (package i18n), the app's and MyGo's own, say
 // their messages in the language the app shows.
-func init() { i18n.SetLocaleFunc(currentLocale) }
+func init() {
+	i18n.SetLocaleFunc(currentLocale)
+	onCatalogChanged := App.catalogChanged
+	i18nlink.OnCatalogChanged.Store(&onCatalogChanged)
+}
+
+// catalogChanged tells the app that a registered or library catalog's
+// languages or messages changed (i18n.Register, Catalog.Add, Catalog.Set,
+// Catalog.Remove).
+func (a *Application) catalogChanged() {
+	if !a.isRunning() {
+		locales.shown.Store(nil)
+		return
+	}
+	postMain(func() { a.updateLocale(true) })
+}
 
 // currentLocale returns the language the app shows, from any goroutine,
 // for the accessors of catalogs: as App.Locale does once the app works it
@@ -381,28 +397,32 @@ func (a *Application) localeChangedFromSystem() {
 func (a *Application) updateLocale(tell bool) {
 	loadLocale()
 	ctl := backend().App()
-	next := &shownLocale{preferred: normalizeTags(ctl.PreferredLanguages())}
+	next := &shownLocale{
+		preferred:      normalizeTags(ctl.PreferredLanguages()),
+		catalogVersion: i18nlink.CatalogVersion.Load(),
+	}
 	locales.mu.Lock()
 	next.locale = resolveLocale(locales.override, next.preferred, appLanguages(locales.languages))
 	locales.mu.Unlock()
 	next.region = regionOf(ctl.Region(), next.preferred)
 	before := locales.shown.Swap(next)
-	if before == nil || before.locale != next.locale {
+	localeChanged := before == nil || before.locale != next.locale
+	catalogChanged := before != nil && before.catalogVersion != next.catalogVersion
+	if localeChanged || catalogChanged {
 		platform.SetTexts(platformTexts(next.locale))
 	}
 	if before == nil {
 		return // nothing heard of a language before
 	}
-	localeChanged := before.locale != next.locale
 	if (localeChanged || !slices.Equal(before.preferred, next.preferred)) && a.initialized {
 		ctl.SetLanguages(webLanguages(next), appRightToLeft())
 	}
 	regionChanged := before.region != next.region
-	if !tell || !localeChanged && !regionChanged {
+	if !tell || !localeChanged && !regionChanged && !catalogChanged {
 		return
 	}
 	contentLocaleChanged()
-	if localeChanged {
+	if localeChanged || catalogChanged {
 		pagesLocaleChanged(next.locale)
 		relabelMenus()
 		fire1(&locales.onLocaleChanged, next.locale)
@@ -545,7 +565,7 @@ func regionLocale(locale string) string {
 	if i := strings.IndexByte(locale, '@'); i >= 0 {
 		// Keywords, as "@calendar=japanese;rg=gbzzzz".
 		var rg string
-		for _, kw := range strings.Split(locale[i+1:], ";") {
+		for kw := range strings.SplitSeq(locale[i+1:], ";") {
 			if k, v, ok := strings.Cut(kw, "="); ok && strings.EqualFold(k, "rg") {
 				rg = v
 			}

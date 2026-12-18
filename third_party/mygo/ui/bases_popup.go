@@ -55,6 +55,10 @@ type popupBase struct {
 	// groups are the groups of items made in the popup (MenuParts.Group),
 	// which the keys take as one stop each.
 	groups []nodeID
+	// madeFrom is the layer's from while a context menu is not open from
+	// its target (ContextMenuBase), which it gets back as the menu closes.
+	madeFrom    nodeID
+	madeFromGen uint32
 }
 
 type popupItem struct {
@@ -146,6 +150,9 @@ func (p *popupBase) popup(role AccessRole, fn func(panel Element), place []Place
 		OnCleanup(func() {
 			p.stopAim()
 			p.panel = 0
+			if p.l.byFrom {
+				p.l.from, p.l.fromGen, p.l.byFrom = p.madeFrom, p.madeFromGen, false
+			}
 			if p.parent != nil && p.parent.sub == p {
 				p.parent.sub = nil
 			}
@@ -703,6 +710,12 @@ func ContextMenuBase(target Element, open *Signal[bool]) *MenuParts {
 	e := c.e
 	e.x(id).onMenu = func(at Point, keys bool) {
 		p.l.at = Rect{at.X, at.Y, 0, 0}
+		// Opened from target, as a drawn context menu is (menu.go): it
+		// keeps target's tip away while it shows, and goes with it.
+		if !p.l.byFrom {
+			p.madeFrom, p.madeFromGen = p.l.from, p.l.fromGen
+		}
+		p.l.from, p.l.fromGen, p.l.byFrom = id, e.n(id).gen, true
 		if open.Peek() {
 			// Open already: it moves to where it was asked.
 			e.mark(p.l.root, dirtyLayout)

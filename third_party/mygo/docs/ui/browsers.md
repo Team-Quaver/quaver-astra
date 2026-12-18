@@ -103,8 +103,9 @@ family name, and draws once the browser loads it. The clipboard's text
 comes from the system when a paste brings it: the view's own Paste
 command pastes what the app copied last.
 
-The first [`ui.Router`](navigation.md) a window mounts follows the
-browser tab's history in the URL's fragment (`#/...`).
+The first [`ui.Router`](navigation.md#browser-history) a window mounts
+follows the tab's history in the URL's fragment (`#/...`) by default,
+or in its path and query with `ui.HistoryPath`.
 
 ## Size
 

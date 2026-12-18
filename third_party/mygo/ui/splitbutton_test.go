@@ -239,7 +239,6 @@ func TestSplitButtonMenuBase(t *testing.T) {
 			menu.Popup(func(panel Element) {
 				panel.Label("Save menu").Style(style.Padding(6), style.Radius(10))
 				for _, name := range []string{"Save As…", "Save a Copy"} {
-					name := name
 					menu.Item().Label(name).Style(style.Padding(8, 12)).
 						OnClick(func() { chose = append(chose, name) }).Children(func() { Text(name) })
 				}

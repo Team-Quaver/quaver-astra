@@ -125,19 +125,20 @@ type voice struct {
 	loop               bool
 	loopStart, loopEnd int64 // frames, loopEnd 0 for the end
 
-	// The source frames around the output, stereo: frame f at f mod
-	// ringFrames, and again ringFrames after, so that any ringFrames in a
-	// row are in a row. The output is phase past frame idx, and head is
-	// the frame that comes in next, as far ahead as the interpolation
-	// reaches.
-	ring  [][2]float32
+	// Each channel keeps frame f at f mod ringFrames and again ringFrames
+	// later, so every kernel reads a contiguous slice. The output is
+	// phase past frame idx, and head is the frame that comes in next.
+	ringL []float32
+	ringR []float32 // nil for mono
 	idx   int64
 	phase float64
 	head  int64
 	end   int64 // the frame after the last, once the source ended, or -1
 
-	// The sinc's weights while the voice downsamples.
-	bank sincBank
+	// On the shared table's grid, phase is exactly fullPhase/ft.phases.
+	ft          *fullTable
+	fullPhase   int
+	fullAligned bool
 
 	in    []float32 // frames read from the source and not yet used
 	inPos int
@@ -175,8 +176,12 @@ type mark struct {
 // has moved there.
 func (v *voice) reset(f int64) {
 	// Silence before f.
-	clear(v.ring)
+	clear(v.ringL)
+	if v.ringR != nil {
+		clear(v.ringR)
+	}
 	v.idx, v.phase, v.head = f, 0, f
+	v.ft, v.fullPhase, v.fullAligned = nil, 0, true
 	v.end = -1
 	v.inPos, v.inLen = 0, 0
 	if v.st != nil {
@@ -290,8 +295,11 @@ func (v *voice) next() bool {
 	if v.mono {
 		ch = 1
 	}
-	if v.ring == nil {
-		v.ring = make([][2]float32, 2*ringFrames)
+	if v.ringL == nil {
+		v.ringL = make([]float32, 2*ringFrames)
+	}
+	if !v.mono && v.ringR == nil {
+		v.ringR = make([]float32, 2*ringFrames)
 	}
 	if v.inPos >= v.inLen {
 		if v.end >= 0 {
@@ -341,8 +349,10 @@ func (v *voice) next() bool {
 // push puts frame head into the ring.
 func (v *voice) push(l, r float32) {
 	k := v.head & (ringFrames - 1)
-	v.ring[k] = [2]float32{l, r}
-	v.ring[k+ringFrames] = [2]float32{l, r}
+	v.ringL[k], v.ringL[k+ringFrames] = l, l
+	if !v.mono {
+		v.ringR[k], v.ringR[k+ringFrames] = r, r
+	}
 	v.head++
 }
 
@@ -414,23 +424,70 @@ func (v *voice) mix(out []float32, master float64, at, heard int64, rate int) bo
 // through its source for, and whether it is still active.
 func (v *voice) play(out []float32, master float64, rate int) (int, bool) {
 	v.retarget(v.gains(master))
-	step := v.rate / float64(rate) * v.speed
+	effSpeed := v.speed
 	if v.st != nil && v.st.on {
 		// Stretched to the speed already.
-		step = v.rate / float64(rate)
+		effSpeed = 1
 	}
-	// The spline reaches 2 frames ahead, the sinc further the faster.
-	reach := 2
-	if step > 1 {
-		v.bank.set(step)
-		reach = v.bank.reach
+	step := v.rate / float64(rate) * effSpeed
+	scale := max(step, 1.0)
+	const (
+		modePass = iota
+		modeFull
+		modeInter
+	)
+	mode, reach := modeInter, 0
+	if effSpeed == 1 && !v.fullAligned && v.phase == math.Trunc(v.phase) {
+		// A speed change left us exactly on a source frame.
+		v.idx += int64(v.phase)
+		v.phase, v.fullAligned = 0, true
 	}
+	if effSpeed == 1 && v.fullAligned {
+		srcRate := int(v.rate)
+		switch {
+		case srcRate == rate:
+			if v.phase == 0 {
+				mode = modePass
+			}
+		case v.ft != nil && v.ft.srcRate == srcRate && v.ft.outRate == rate:
+			mode = modeFull
+		default:
+			// A change of output rate can put the voice between phases
+			// of the new table. Keep that position instead of rounding it.
+			if ft := getFullTable(srcRate, rate); ft != nil {
+				pf := v.phase * float64(ft.phases)
+				pi := int(math.Round(pf))
+				if math.Abs(pf-float64(pi)) < 1e-6 {
+					if pi == ft.phases {
+						v.idx++
+						pi = 0
+					}
+					v.ft, v.fullPhase = ft, pi
+					v.phase = float64(pi) / float64(ft.phases)
+					mode = modeFull
+				}
+			}
+		}
+	}
+	switch mode {
+	case modeFull:
+		reach = v.ft.reach
+	case modeInter:
+		v.ft, v.fullPhase, v.fullAligned = nil, 0, false
+		reach = min(int(math.Ceil(interReach*scale)), maxReach)
+	}
+	// Pass-through needs no filter taps. Keep two frames ahead for the
+	// stretcher's position tags and the same underrun boundary on streams.
+	ahead := int64(max(reach, 2))
 	// The last sample mixed, which a seek fades out from, kept in
 	// locals while mixing and in the voice once it stops.
 	lastL, lastR := v.lastL, v.lastR
 	for i := 0; i < len(out); i += 2 {
-		n := int64(v.phase)
-		for v.head <= v.idx+n+int64(reach) {
+		var n int64
+		if mode == modeInter {
+			n = int64(v.phase)
+		}
+		for v.head <= v.idx+n+ahead {
 			if !v.next() {
 				v.lastL, v.lastR = lastL, lastR
 				// The stream is late: silence until it catches up.
@@ -479,8 +536,10 @@ func (v *voice) play(out []float32, master float64, rate int) (int, bool) {
 				return i / 2, true
 			}
 		}
-		v.idx += n
-		v.phase -= float64(n)
+		if n != 0 {
+			v.idx += n
+			v.phase -= float64(n)
+		}
 		if v.ended() {
 			v.lastL, v.lastR = lastL, lastR
 			v.atEnd = v.atEnd || v.playing
@@ -511,10 +570,43 @@ func (v *voice) play(out []float32, master float64, rate int) (int, bool) {
 			return i / 2, false
 		}
 		var l, r float32
-		if step > 1 {
-			l, r = v.sinc()
-		} else {
-			l, r = v.sample()
+		switch mode {
+		case modePass:
+			k := v.idx & (ringFrames - 1)
+			l = v.ringL[k]
+			r = l
+			if !v.mono {
+				r = v.ringR[k]
+			}
+			v.idx++
+		case modeFull:
+			ft := v.ft
+			o := int((v.idx - int64(ft.reach) + 1) & (ringFrames - 1))
+			xl := v.ringL[o : o+ft.taps]
+			start := v.fullPhase * ft.taps
+			w := ft.weights[start : start+ft.taps]
+			if v.mono {
+				if ft.sym {
+					l = dotMonoSym(w, xl)
+				} else {
+					l = dotMono(w, xl)
+				}
+				r = l
+			} else {
+				xr := v.ringR[o : o+ft.taps]
+				if ft.sym {
+					l, r = dotStereoSym(w, xl, xr)
+				} else {
+					l, r = dotStereo(w, xl, xr)
+				}
+			}
+			v.fullPhase += ft.inStep
+			v.idx += int64(v.fullPhase / ft.phases)
+			v.fullPhase %= ft.phases
+			v.phase = float64(v.fullPhase) / float64(ft.phases)
+		case modeInter:
+			l, r = v.sampleInter(step, scale, reach)
+			v.phase += step
 		}
 		left := l*v.gain[0] + r*v.gain[2]
 		right := l*v.gain[1] + r*v.gain[3]
@@ -527,22 +619,9 @@ func (v *voice) play(out []float32, master float64, rate int) (int, bool) {
 		lastL, lastR = left, right
 		out[i] += left
 		out[i+1] += right
-		v.phase += step
 	}
 	v.lastL, v.lastR = lastL, lastR
 	return len(out) / 2, true
-}
-
-// sample interpolates between frames idx and idx+1 with a Catmull-Rom
-// spline through the frames either side.
-func (v *voice) sample() (l, r float32) {
-	t := float32(v.phase)
-	o := (v.idx - 1) & (ringFrames - 1)
-	h := v.ring[o : o+4]
-	cr := func(p0, p1, p2, p3 float32) float32 {
-		return p1 + 0.5*t*(p2-p0+t*(2*p0-5*p1+4*p2-p3+t*(3*(p1-p2)+p3-p0)))
-	}
-	return cr(h[0][0], h[1][0], h[2][0], h[3][0]), cr(h[0][1], h[1][1], h[2][1], h[3][1])
 }
 
 // mix fills out, interleaved stereo, with the voices playing, and reports

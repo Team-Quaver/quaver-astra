@@ -1,4 +1,4 @@
-//go:build !(darwin && !ios) && !windows && !(linux && !android && (amd64 || arm64))
+//go:build !(darwin && !ios) && !windows && !(linux && !android && (amd64 || arm64 || loong64))
 
 package render
 

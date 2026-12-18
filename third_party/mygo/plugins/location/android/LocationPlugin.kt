@@ -14,6 +14,8 @@ class LocationPlugin : MyGoPlugin {
     private val manager get() = PluginHost.context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
     private val perms = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
     private var listener: LocationListener? = null
+    // The calls of Watch that go on, which share the listener.
+    private val watches = HashSet<Long>()
 
     private fun encode(l: Location) = JSONObject()
         .put("latitude", l.latitude).put("longitude", l.longitude)
@@ -56,21 +58,33 @@ class LocationPlugin : MyGoPlugin {
                     manager.requestSingleUpdate(p, { l: Location -> reply.success(encode(l)) }, Looper.getMainLooper())
                 }
             }
-            "start" -> PluginHost.requestPermissions(perms) { granted ->
-                val p = provider()
-                if (!granted || p == null) {
-                    reply.failure(PluginFailure("Denied", "the app may not know where the device is"))
-                    return@requestPermissions
+            "start" -> {
+                val watch = args.optLong("watch")
+                watches.add(watch)
+                PluginHost.requestPermissions(perms) { granted ->
+                    val p = provider()
+                    if (!granted || p == null) {
+                        watches.remove(watch)
+                        reply.failure(PluginFailure("Denied", "the app may not know where the device is"))
+                        return@requestPermissions
+                    }
+                    // It may have stopped while the user was asked.
+                    if (watch in watches) {
+                        // Anew for each watch: a listener hears of a device that keeps still only once.
+                        listener?.let { manager.removeUpdates(it) }
+                        val l = LocationListener { loc -> PluginHost.emit("location", "fix", encode(loc)) }
+                        listener = l
+                        manager.requestLocationUpdates(p, 1000L, 1f, l, Looper.getMainLooper())
+                    }
+                    reply.success(null)
                 }
-                listener?.let { manager.removeUpdates(it) }
-                val l = LocationListener { loc -> PluginHost.emit("location", "fix", encode(loc)) }
-                listener = l
-                manager.requestLocationUpdates(p, 1000L, 1f, l, Looper.getMainLooper())
-                reply.success(null)
             }
             "stop" -> {
-                listener?.let { manager.removeUpdates(it) }
-                listener = null
+                watches.remove(args.optLong("watch"))
+                if (watches.isEmpty()) {
+                    listener?.let { manager.removeUpdates(it) }
+                    listener = null
+                }
                 reply.success(null)
             }
             else -> reply.failure(PluginFailure("NoMethod", method))

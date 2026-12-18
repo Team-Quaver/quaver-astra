@@ -72,7 +72,7 @@ func iosDoctorLines(f iosFacts) []doctorLine {
 
 // parseXcodeVersion reads xcodebuild -version.
 func parseXcodeVersion(out string) (version, build string) {
-	for _, l := range strings.Split(out, "\n") {
+	for l := range strings.SplitSeq(out, "\n") {
 		if v, ok := strings.CutPrefix(l, "Build version "); ok {
 			build = strings.TrimSpace(v)
 		} else if strings.HasPrefix(l, "Xcode ") {
@@ -86,7 +86,7 @@ func parseXcodeVersion(out string) (version, build string) {
 // sign for devices, and for the App Store.
 func countSigningIdentities(out string) (development, distribution int) {
 	re := regexp.MustCompile(`^\s*\d+\) [0-9A-F]{40} "(Apple Development|iPhone Developer|Apple Distribution|iPhone Distribution)`)
-	for _, l := range strings.Split(out, "\n") {
+	for l := range strings.SplitSeq(out, "\n") {
 		m := re.FindStringSubmatch(l)
 		switch {
 		case m == nil:

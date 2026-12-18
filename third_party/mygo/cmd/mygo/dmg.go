@@ -254,7 +254,7 @@ func attachRetryingWith(attach func(...string) (string, error), sleep func(time.
 
 // attachedDisk returns the first device that "hdiutil attach" prints.
 func attachedDisk(out string) (string, error) {
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if f := strings.Fields(line); len(f) > 0 && strings.HasPrefix(f[0], "/dev/disk") {
 			return f[0], nil
 		}

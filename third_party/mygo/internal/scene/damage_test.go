@@ -3,6 +3,7 @@ package scene
 import (
 	"image"
 	"math"
+	"reflect"
 	"testing"
 )
 
@@ -295,5 +296,81 @@ func TestOutsetEdges(t *testing.T) {
 	}
 	if r := outsetEdges(10.5, 10.5, 10.5, 10.5, 0); r != (image.Rect(10, 10, 11, 11)) {
 		t.Errorf("outsetEdges of a point = %v, want (10, 10, 11, 11)", r)
+	}
+}
+
+func TestDifferSameOpAndGlyphFields(t *testing.T) {
+	// Guard against adding fields to Op or Glyph without updating Differ.same / sameGlyph.
+	if got := reflect.TypeFor[Op]().NumField(); got != 26 {
+		t.Fatalf("Op has %d fields, update Differ.same", got)
+	}
+	if got := reflect.TypeFor[Glyph]().NumField(); got != 15 {
+		t.Fatalf("Glyph has %d fields, update sameGlyph", got)
+	}
+	img := NewImageRGBA(4, 4, make([]byte, 64))
+	checkDiff := func(name string, a, b *Scene, wantDamage bool) {
+		t.Helper()
+		d := Differ{Reach: 1, Wide: true}
+		d.Diff(a)
+		d.Remember(a)
+		damage, ok := d.Diff(b)
+		if !ok {
+			t.Fatalf("%s: Diff returned ok=false", name)
+		}
+		if (len(damage) > 0) != wantDamage {
+			t.Errorf("%s: damage=%v, wantDamage=%v", name, damage, wantDamage)
+		}
+	}
+	rect := Rect{X: 10, Y: 10, W: 20, H: 20}
+	checkDiff("fill opacity",
+		&Scene{Width: 100, Height: 100, Ops: []Op{{Kind: OpFill, Rect: rect, Color: Color{R: 255, A: 255}, Opacity: 0.5}}},
+		&Scene{Width: 100, Height: 100, Ops: []Op{{Kind: OpFill, Rect: rect, Color: Color{R: 255, A: 255}, Opacity: 0.8}}},
+		true)
+	checkDiff("fill border dashed",
+		&Scene{Width: 100, Height: 100, Ops: []Op{{Kind: OpFill, Rect: rect, Border: Uniform(1), BorderColor: Color{A: 255}}}},
+		&Scene{Width: 100, Height: 100, Ops: []Op{{Kind: OpFill, Rect: rect, Border: Uniform(1), BorderColor: Color{A: 255}, Dashed: true}}},
+		true)
+	checkDiff("fill borderPaint without border",
+		&Scene{Width: 100, Height: 100, Ops: []Op{{Kind: OpFill, Rect: rect, Paint: PaintLinear, Color: Color{R: 255, A: 255}, Color2: Color{B: 255, A: 255}, Gradient: [4]float32{10, 10, 30, 10}}}},
+		&Scene{Width: 100, Height: 100, Ops: []Op{{Kind: OpFill, Rect: rect, Paint: PaintLinear, Color: Color{R: 255, A: 255}, Color2: Color{B: 255, A: 255}, Gradient: [4]float32{10, 10, 30, 10}, BorderPaint: true}}},
+		true)
+	checkDiff("shadow blur",
+		&Scene{Width: 100, Height: 100, Ops: []Op{{Kind: OpShadow, Rect: rect, Cast: rect, Color: Color{A: 128}, Blur: 4}}},
+		&Scene{Width: 100, Height: 100, Ops: []Op{{Kind: OpShadow, Rect: rect, Cast: rect, Color: Color{A: 128}, Blur: 8}}},
+		true)
+	checkDiff("image pixelated",
+		&Scene{Width: 100, Height: 100, Ops: []Op{{Kind: OpImage, Rect: rect, Image: img, Src: Rect{W: 4, H: 4}}}},
+		&Scene{Width: 100, Height: 100, Ops: []Op{{Kind: OpImage, Rect: rect, Image: img, Src: Rect{W: 4, H: 4}, Pixelated: true}}},
+		true)
+	checkDiff("hole opacity",
+		&Scene{Width: 100, Height: 100, Ops: []Op{{Kind: OpHole, Rect: rect, Opacity: 0.5}}},
+		&Scene{Width: 100, Height: 100, Ops: []Op{{Kind: OpHole, Rect: rect, Opacity: 1}}},
+		true)
+	checkDiff("glyph thin flag",
+		&Scene{Width: 100, Height: 100, Glyphs: []Glyph{{X: 10, Y: 10, W: 8, H: 12, UW: 8, VH: 12, Color: Color{A: 255}}}, Ops: []Op{{Kind: OpGlyphs, Start: 0, End: 1}}},
+		&Scene{Width: 100, Height: 100, Glyphs: []Glyph{{X: 10, Y: 10, W: 8, H: 12, UW: 8, VH: 12, Color: Color{A: 255}, Thin: true}}, Ops: []Op{{Kind: OpGlyphs, Start: 0, End: 1}}},
+		true)
+	checkDiff("glyph identical",
+		&Scene{Width: 100, Height: 100, Glyphs: []Glyph{{X: 10, Y: 10, W: 8, H: 12, UW: 8, VH: 12, Color: Color{A: 255}}}, Ops: []Op{{Kind: OpGlyphs, Start: 0, End: 1}}},
+		&Scene{Width: 100, Height: 100, Glyphs: []Glyph{{X: 10, Y: 10, W: 8, H: 12, UW: 8, VH: 12, Color: Color{A: 255}}}, Ops: []Op{{Kind: OpGlyphs, Start: 0, End: 1}}},
+		false)
+	// A zero-sized glyph positioned inside a changed atlas region does not overlap it.
+	atlas := NewAtlas(1, 32, 32)
+	emptyGlyphScene := func() *Scene {
+		return &Scene{
+			Width:     100,
+			Height:    100,
+			MaskAtlas: atlas,
+			Glyphs:    []Glyph{{X: 10, Y: 10, W: 8, H: 12, U: 4, V: 4, UW: 0, VH: 0, Color: Color{A: 255}}},
+			Ops:       []Op{{Kind: OpGlyphs, Start: 0, End: 1}},
+		}
+	}
+	d := Differ{Reach: 1}
+	s0 := emptyGlyphScene()
+	d.Diff(s0)
+	d.Remember(s0)
+	atlas.Put(0, 0, 16, 16, make([]byte, 16*16), 16)
+	if damage, ok := d.Diff(emptyGlyphScene()); !ok || len(damage) != 0 {
+		t.Errorf("zero-sized glyph inside changed atlas rect: damage=%v, ok=%v, want no damage", damage, ok)
 	}
 }

@@ -33,7 +33,7 @@ func rpmQuery(t *testing.T, rpm, file string, args ...string) string {
 func rpmRequirements(t *testing.T, rpm, file string) []string {
 	t.Helper()
 	var depends []string
-	for _, dep := range strings.Split(strings.TrimSpace(rpmQuery(t, rpm, file, "-qp", "--requires")), "\n") {
+	for dep := range strings.SplitSeq(strings.TrimSpace(rpmQuery(t, rpm, file, "-qp", "--requires")), "\n") {
 		if !strings.HasPrefix(dep, "rpmlib(") {
 			depends = append(depends, dep)
 		}
@@ -163,6 +163,7 @@ func TestRpmDepends(t *testing.T) {
 		}{
 			{"amd64", nil, nil, []string{"libgtk-4.so.1()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)", "libwebkitgtk-6.0.so.4()(64bit)"}},
 			{"arm64", new(true), nil, []string{"libgtk-4.so.1()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)", "libwebkitgtk-6.0.so.4()(64bit)"}},
+			{"loong64", new(false), nil, []string{"libgtk-4.so.1()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)"}},
 			{"riscv64", new(false), nil, []string{"libgtk-4.so.1()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)"}},
 			{"386", nil, nil, []string{"libgtk-4.so.1", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)", "libwebkitgtk-6.0.so.4"}},
 			{"arm", new(false), nil, []string{"libgtk-4.so.1", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)"}},
@@ -186,6 +187,7 @@ func TestRPMMetadata(t *testing.T) {
 		{"arm64", "aarch64"},
 		{"386", "i386"},
 		{"arm", "armv7hl"},
+		{"loong64", "loongarch64"},
 		{"riscv64", "riscv64"},
 	} {
 		c := &Config{Name: "My App", Version: "1.0.0", License: "MIT"}
@@ -308,10 +310,11 @@ func TestRPM(t *testing.T) {
 		t.Errorf("Requires %q, want %q", depends, wantDepends)
 	}
 	recommends := rpmQuery(t, rpm, written, "-qp", "--recommends")
-	for _, want := range []string{"libsecret-1.so.0()(64bit)", "libayatana-appindicator3.so.1()(64bit)"} {
-		if !strings.Contains(recommends, want) {
-			t.Errorf("Recommends %q, want %q", recommends, want)
-		}
+	if !strings.Contains(recommends, "libsecret-1.so.0()(64bit)") {
+		t.Errorf("Recommends %q, want libsecret-1.so.0()(64bit)", recommends)
+	}
+	if strings.Contains(recommends, "appindicator") {
+		t.Errorf("Recommends %q: tray icons need no AppIndicator library", recommends)
 	}
 	if out := rpmQuery(t, rpm, written, "-K"); !strings.Contains(strings.ToLower(out), "digests ok") {
 		t.Errorf("RPM digests: %s", out)
@@ -340,7 +343,7 @@ func TestRPM(t *testing.T) {
 	})
 	files := map[string]string{}
 	entries := rpmQuery(t, rpm, written, "-qp", "--qf", "[%{FILENAMES}\t%{FILEMODES:octal}\t%{FILELINKTOS}\t%{FILEDIGESTS}\t%{FILEUSERNAME}\t%{FILEGROUPNAME}\n]")
-	for _, line := range strings.Split(strings.TrimSuffix(entries, "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSuffix(entries, "\n"), "\n") {
 		name, attrs, _ := strings.Cut(line, "\t")
 		files[name] = attrs
 	}

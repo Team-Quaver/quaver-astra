@@ -28,20 +28,25 @@ export default defineConfig({
 
 ## 应用扩展
 
-应用扩展（如 VPN 客户端的 Network Extension，即它的 packet tunnel provider）是应用 `PlugIns/` 中一个独立的包，有自己的描述文件和权限。用 Xcode 单独构建它，然后在 `ios.extensions` 中列出：
+应用扩展是应用 `PlugIns/` 中一个独立的包，有自己的描述文件和权限：WidgetKit 小组件、ActivityKit 实时活动的 widget，或 VPN 客户端的 Network Extension（即它的 packet tunnel provider）。用 Xcode 单独构建它，然后在 `ios.extensions` 中列出：
 
 ```json
 {
   "identifier": "com.example.vpn",
   "ios": {
     "extensions": [
-      { "path": "build/PacketTunnel.appex", "provisioningProfile": "PacketTunnel App Store" }
+      { "path": "build/PacketTunnel.appex", "provisioningProfile": "PacketTunnel App Store" },
+      { "path": "build/ScoreWidget.appex" }
     ]
   }
 }
 ```
 
-CLI 把每个扩展复制进 `PlugIns/`，并在签名应用之前用应用的证书为它签名：它的描述文件作为 `embedded.mobileprovision` 放进扩展中，扩展以该描述文件的权限签名。`provisioningProfile` 是描述文件的名称、UUID 或 `.mobileprovision` 的路径；不设置时，使用已安装的、最符合扩展标识符和 `ios.distribution` 的那个。标识符必须以应用的标识符加一个点开头，如 `com.example.vpn.tunnel`，否则 iOS 拒绝安装；它的版本号和构建号应与应用的相同，App Store Connect 会检查。模拟器的构建以 ad hoc 方式为扩展签名。在设备上运行 `mygo dev` 时用开发描述文件为它们签名，开发应用 `com.example.vpn.dev` 以 `com.example.vpn.dev.tunnel` 携带扩展：在应用的代码中从 `Bundle.main.bundleIdentifier` 得出扩展的标识符。
+iOS 的包是扁平的：扩展的 `Info.plist` 位于 `PlugIns/ScoreWidget.appex/Info.plist`，不像 macOS 的 `Contents/PlugIns`。CLI 把每个扩展复制进 `PlugIns/`，去掉 Xcode 构建时留下的签名和描述文件，并在签名应用之前用应用的证书为它签名：它的描述文件作为 `embedded.mobileprovision` 放进扩展中，扩展以该描述文件的权限签名。先签名应用自己的 Frameworks，再签名每个扩展内部的 Frameworks 与扩展本身，最后才是应用；`codesign --verify --deep --strict` 从内到外验证结果。
+
+`provisioningProfile` 是描述文件的名称、UUID 或 `.mobileprovision` 的路径；不设置时，使用已安装的、最符合扩展标识符和 `ios.distribution` 的那个。每个扩展都需要一份匹配自己标识符与分发类型、且使用应用证书的描述文件；找不到时构建会在编译之前就停下。标识符必须以应用的标识符加一个点开头，如 `com.example.vpn.tunnel`，否则 iOS 拒绝安装；设置了 `ios.identifier` 时，应用的标识符以它为准。扩展的版本号和构建号应与应用的相同，App Store Connect 会检查。
+
+模拟器的构建以 ad hoc 方式为扩展签名，不带描述文件；`ios.distribution: "unsigned"` 只嵌入扩展，不签名也不放描述文件，供签名工具之后为 `.ipa` 签名。在设备上运行 `mygo dev` 时用开发描述文件为它们签名，开发应用 `com.example.vpn.dev` 以 `com.example.vpn.dev.tunnel` 携带扩展：在应用的代码中从 `Bundle.main.bundleIdentifier` 得出扩展的标识符。
 
 ## 发布
 

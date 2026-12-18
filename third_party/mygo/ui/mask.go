@@ -447,9 +447,16 @@ func (e *engine) keptMask(key uint64) *scene.Image {
 		c.used = e.paints
 		return c.img
 	}
-	for k, c := range ps.clips {
-		if c.used+1 < e.paints {
-			delete(ps.clips, k)
+	// Sweep stale masks at most once a paint: entries made or used
+	// in this paint carry used == e.paints, so rescanning between
+	// their creations deletes nothing new, and N distinct masks in
+	// one paint would otherwise scan O(N^2) entries.
+	if ps.swept < e.paints {
+		ps.swept = e.paints
+		for k, c := range ps.clips {
+			if c.used+1 < e.paints {
+				delete(ps.clips, k)
+			}
 		}
 	}
 	return nil

@@ -251,7 +251,7 @@ in order:
 | `text` | `text`: text typed, or committed by an input method |
 
 `button` is `left` (the default), `right` or `middle`; `clicks` counts
-the presses of a double or triple click; `mods` lists `shift`, `ctrl`,
+the presses of a double or triple click, up to 8; `mods` lists `shift`, `ctrl`,
 `alt`, `super` and `cmdOrCtrl`. A key event types no text: send the text
 with a `text` event, as backends send both for a key that types.
 

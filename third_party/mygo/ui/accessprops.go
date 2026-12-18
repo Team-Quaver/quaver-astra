@@ -52,7 +52,14 @@ func (el Element) IgnoreInput[V BoolValue](v V) Element {
 			if on && e.focused != 0 && e.within(e.focused, id) {
 				e.setFocus(0, false)
 			}
-			e.rehover()
+			if e.n(id).laid {
+				e.rehover()
+			} else {
+				// One made ignoring input is under the pointer only once
+				// it laid out: mounting it is no hit test of its own
+				// (#3302); the frame rehovers once for them all.
+				e.moved++
+			}
 		})
 	}
 	return el
@@ -153,10 +160,8 @@ func (el Element) Lang[V StringValue](v V) Element {
 func (el Element) Controls(target Element) Element {
 	if id := el.node(); id != 0 && target.node() != 0 {
 		x := el.c.e.x(id)
-		for _, t := range x.controls {
-			if t == target {
-				return el
-			}
+		if slices.Contains(x.controls, target) {
+			return el
 		}
 		x.controls = append(x.controls, target)
 		el.c.e.mark(id, dirtyAccess)

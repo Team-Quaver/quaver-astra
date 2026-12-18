@@ -329,13 +329,13 @@ func parseADBDevices(out string) []adbDevice {
 		return nil
 	}
 	var devs []adbDevice
-	for _, l := range strings.Split(list, "\n") {
+	for l := range strings.SplitSeq(list, "\n") {
 		m := adbLine.FindStringSubmatch(strings.TrimRight(l, "\r "))
 		if m == nil {
 			continue
 		}
 		d := adbDevice{serial: m[1], state: m[2]}
-		for _, x := range strings.Fields(m[3]) {
+		for x := range strings.FieldsSeq(m[3]) {
 			if v, ok := strings.CutPrefix(x, "model:"); ok {
 				d.model = strings.ReplaceAll(v, "_", " ")
 			}
@@ -347,7 +347,7 @@ func parseADBDevices(out string) []adbDevice {
 
 // parseAVDName reads adb emu avd name: the name, then the console's OK.
 func parseAVDName(out string) string {
-	for _, l := range strings.Split(out, "\n") {
+	for l := range strings.SplitSeq(out, "\n") {
 		if l = strings.TrimSpace(l); l != "" && l != "OK" && !strings.HasPrefix(l, "KO") {
 			return l
 		}
@@ -359,7 +359,7 @@ func parseAVDName(out string) string {
 // system on lines that name no AVD, as an AVD's name cannot hold what they do.
 func parseAVDs(out string) []string {
 	var names []string
-	for _, l := range strings.Split(out, "\n") {
+	for l := range strings.SplitSeq(out, "\n") {
 		l = strings.TrimSpace(l)
 		if l == "" || strings.ContainsAny(l, " :|") {
 			continue
@@ -633,7 +633,7 @@ func runWithContext(ctx context.Context, cmd *exec.Cmd) error {
 
 // parseNDKVersion reads Pkg.Revision in an NDK's source.properties.
 func parseNDKVersion(properties string) string {
-	for _, l := range strings.Split(properties, "\n") {
+	for l := range strings.SplitSeq(properties, "\n") {
 		if k, v, ok := strings.Cut(l, "="); ok && strings.TrimSpace(k) == "Pkg.Revision" {
 			return strings.TrimSpace(v)
 		}

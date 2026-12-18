@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -88,9 +88,11 @@ type trayTestHandler struct {
 	changed             func()
 }
 
-func (h *trayTestHandler) Clicked()            { h.clicks++ }
-func (h *trayTestHandler) RightClicked()       { h.rightClicks++ }
-func (h *trayTestHandler) VisibleChanged(bool) {}
+func (h *trayTestHandler) Clicked()              { h.clicks++ }
+func (h *trayTestHandler) RightClicked()         { h.rightClicks++ }
+func (h *trayTestHandler) FileDragOver(bool)     {}
+func (h *trayTestHandler) FilesDropped([]string) {}
+func (h *trayTestHandler) VisibleChanged(bool)   {}
 func (h *trayTestHandler) AppearanceChanged() {
 	if h.changed != nil {
 		h.changed()

@@ -232,3 +232,67 @@ func TestSidebarSectionAction(t *testing.T) {
 		t.Errorf("a click on the title ran the action: %d adds", adds)
 	}
 }
+
+// SidebarSection, SidebarSectionWith and SidebarItem accept reactive StringValue
+// labels, updating rendered text, accessibility names and typeahead in place
+// without remounting.
+func TestSidebarReactiveLabels(t *testing.T) {
+	place := NewSignal("recents")
+	sectionTitle := NewSignal("Favorites")
+	actionSectionTitle := NewSignal("Feeds")
+	itemLabel := NewSignal("Documents")
+	derived := NewMemo(func() string { return "All " + itemLabel.Get() })
+	var itemEl Element
+	tt := NewTester(func() {
+		Sidebar(place, func() {
+			SidebarSection(sectionTitle, nil, func() {
+				SidebarItem("recents", nil, func() string { return "Recents" })
+				itemEl = SidebarItem("documents", nil, itemLabel).Children(func() { Badge("2") })
+				SidebarItem("derived", nil, derived)
+			})
+			SidebarSectionWith(actionSectionTitle, nil, SidebarSectionOptions{
+				Action: &SidebarAction{Label: "New Feed"},
+			}, func() {})
+		}).Style(style.Width(220), style.Height(style.Fill))
+	}, 400, 300)
+
+	origID, origGen := itemEl.id, itemEl.gen
+	tt.Click("Recents")
+	sectionTitle.Set("Pinned")
+	actionSectionTitle.Set("Streams")
+	itemLabel.Set("Zebra")
+	tt.Frame()
+
+	if itemEl.id != origID || itemEl.gen != origGen || !itemEl.Valid() {
+		t.Fatal("SidebarItem remounted on label change")
+	}
+	if !tt.HasText("Pinned") || tt.HasText("Favorites") {
+		t.Errorf("section title did not update: %q", tt.Texts())
+	}
+	if !tt.HasText("Streams") || tt.HasText("Feeds") {
+		t.Errorf("action section title did not update: %q", tt.Texts())
+	}
+	if !tt.HasText("Zebra") || tt.HasText("Documents") || !tt.HasText("All Zebra") {
+		t.Errorf("item labels did not update: %q", tt.Texts())
+	}
+	tree := tt.Access()
+	accessNode(t, tree, platform.RoleTreeItem, "Pinned")
+	accessNode(t, tree, platform.RoleTreeItem, "Streams")
+	accessNode(t, tree, platform.RoleTreeItem, "Zebra 2")
+	accessNode(t, tree, platform.RoleTreeItem, "All Zebra")
+
+	// Typeahead matches the updated label.
+	tt.Key(0, KeyZ)
+	if place.Peek() != "documents" {
+		t.Errorf("typing z chose %q, want %q", place.Peek(), "documents")
+	}
+	if got := tt.Untracked(); len(got) != 0 {
+		t.Errorf("untracked reads: %q", got)
+	}
+	if got := tt.OwnedWrites(); len(got) != 0 {
+		t.Errorf("owned writes: %q", got)
+	}
+	if got := tt.StaticEffects(); len(got) != 0 {
+		t.Errorf("static effects: %q", got)
+	}
+}

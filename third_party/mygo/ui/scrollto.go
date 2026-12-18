@@ -13,6 +13,12 @@ import (
 // scroll on its way. While the desktop asks for less motion, it scrolls
 // at once.
 //
+// A TextArea scrolls its text so, in the DIPs TrackLines reports, as the
+// web's textarea.scrollTo does: the caret and the selection stay where
+// they are, and the next paint clamps (x, y) to the text, laying out only
+// the lines that come into view. Typing or moving the caret then brings
+// it into view as usual. It scrolls sideways only with NoWrap.
+//
 //	view.ScrollTo(0, 0, ui.Smooth) // back to the top
 func (el Element) ScrollTo(x, y float32, a ...Animation) {
 	id := el.node()
@@ -249,6 +255,9 @@ func virtualList(xe *nodeExt) virtualLayout {
 // scrollOffset returns how far xe scrolls its content: a virtual list's
 // rows as far down as its view shows them.
 func (e *engine) scrollOffset(xe *nodeExt) (x, y float32) {
+	if o, ok := xe.widget.(ownScroller); ok {
+		return o.ownScroll()
+	}
 	if v := virtualList(xe); v != nil {
 		off, _, _ := v.bar()
 		return 0, float32(off)
@@ -256,9 +265,21 @@ func (e *engine) scrollOffset(xe *nodeExt) (x, y float32) {
 	return xe.scrollX, xe.scrollY
 }
 
+// ownScroller is a widget that scrolls what it shows itself, as a text
+// area its text (textEdit), which ScrollTo scrolls through it.
+type ownScroller interface {
+	ownScroll() (x, y float32)
+	ownScrollTo(x, y float32)
+}
+
 // scrollStep scrolls id by (dx, dy) on the way of a ScrollTo: a virtual
 // list by its wheel, down only.
 func (e *engine) scrollStep(id nodeID, xe *nodeExt, dx, dy float32) {
+	if o, ok := xe.widget.(ownScroller); ok {
+		x, y := o.ownScroll()
+		o.ownScrollTo(x+dx, y+dy)
+		return
+	}
 	if virtualList(xe) != nil {
 		if g, ok := xe.virt.(interface{ scrollFor(dy float32) }); ok && dy != 0 {
 			g.scrollFor(dy)

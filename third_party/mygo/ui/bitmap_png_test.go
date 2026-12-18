@@ -292,13 +292,13 @@ func randomPNG(r *rand.Rand) ([]byte, int) {
 	if depth < 8 && ct == 3 {
 		npal = 1 + r.IntN(1<<depth)
 	}
-	for y := 0; y < h; y++ {
+	for range h {
 		f := byte(r.IntN(5))
 		if r.IntN(400) == 0 {
 			f = 5
 		}
 		raw = append(raw, f)
-		for i := 0; i < rowBytes; i++ {
+		for range rowBytes {
 			v := byte(r.IntN(256))
 			if ct == 3 && f == 0 && r.IntN(3) > 0 {
 				v = byte(r.IntN(npal))
@@ -373,7 +373,7 @@ func randomPNG(r *rand.Rand) ([]byte, int) {
 		}
 	}
 	n := 1 + r.IntN(3)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		a, b := len(idat)*i/n, len(idat)*(i+1)/n
 		chunks = append(chunks, pngChunk("IDAT", idat[a:b]))
 		if i < n-1 && r.IntN(30) == 0 {
@@ -431,9 +431,9 @@ func filteredPNG(w, h int, filter byte) []byte {
 	bpp := 4
 	previous := make([]byte, w*bpp)
 	var raw bytes.Buffer
-	for y := 0; y < h; y++ {
+	for y := range h {
 		source := make([]byte, w*bpp)
-		for x := 0; x < w; x++ {
+		for x := range w {
 			source[4*x+0] = uint8(7*x + 13*y)
 			source[4*x+1] = uint8(11*x + 5*y)
 			source[4*x+2] = uint8(3*x + 17*y)

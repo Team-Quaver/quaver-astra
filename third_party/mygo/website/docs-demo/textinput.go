@@ -207,45 +207,22 @@ const textinputText = "The quick brown fox jumps over the lazy dog. The dog slee
 func textinputFindBar() {
 	demo("find-bar", func() {
 		finding, query, match := ui.NewSignal(true), ui.NewSignal("fox"), ui.NewSignal(0)
-		// The app finds: the matches of the query, by their byte offsets.
-		matches := ui.NewMemoFunc(func() []int {
-			var at []int
-			if q := strings.ToLower(query.Get()); q != "" {
-				lower := strings.ToLower(textinputText)
-				for i := 0; ; {
-					j := strings.Index(lower[i:], q)
-					if j < 0 {
-						break
-					}
-					at = append(at, i+j)
-					i += j + len(q)
+		// The matches of the query, marked over the text, the current one
+		// in orange.
+		found := &ui.TextHighlight{
+			Terms: func() []string {
+				if !finding.Get() {
+					return nil
 				}
-			}
-			return at
-		}, nil)
+				return []string{query.Get()}
+			},
+			Current: match.Get,
+		}
 		ui.Shortcut(ui.Cmd, ui.KeyF, func() { finding.Set(true) })
 		ui.Column().Style(s.Width(480), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(8), s.Overflow(s.Clip)).Children(func() {
-			ui.FindBar(finding, query, func() int { return len(matches.Get()) }, match)
+			ui.FindBar(finding, query, found.Count, match)
 			ui.Column().Style(s.Padding(12), s.Gap(10)).Children(func() {
-				// The text, its matches highlighted, the current one in the
-				// accent color.
-				ui.Spans(func() []ui.Span {
-					var spans []ui.Span
-					at, n := 0, len(query.Get())
-					for i, m := range matches.Get() {
-						spans = append(spans, ui.Span{Text: textinputText[at:m]})
-						sp := ui.Span{Text: textinputText[m : m+n]}
-						switch {
-						case finding.Get() && i == match.Get():
-							sp.Style = s.Of(s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText))
-						case finding.Get():
-							sp.Style = s.Background(s.Palette.Selection)
-						}
-						spans = append(spans, sp)
-						at = m + n
-					}
-					return append(spans, ui.Span{Text: textinputText[at:]})
-				})
+				ui.Text(textinputText).HighlightText(found)
 				ui.Show(func() bool { return !finding.Get() }, func() {
 					ui.Button("Find…").Style(s.AlignSelf(s.Start)).OnClick(func() { finding.Set(true) })
 				})

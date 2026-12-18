@@ -123,6 +123,21 @@ selection, completing the emphasis, code and links it cuts through, or the
 whole document when nothing is selected. Text keeps its selection as a
 reply streams in.
 
+Use `Options.Menu` to add actions after Copy as Markdown. The callback
+receives the selected Markdown when the menu opens, or an empty string
+when nothing is selected. For example, a chat can offer to quote the
+selection in a reply without changing the clipboard. A view with
+`ShareSelection` leaves the menu to its container and skips the callback.
+
+```go
+opts.Menu = func(m *ui.Menu, selection string) {
+	if selection != "" {
+		m.Separator()
+		m.Item("Quote").OnClick(func() { quote(selection) })
+	}
+}
+```
+
 `ShareSelection` leaves the selection to a `Selectable` container around
 the view, as one across a chat's messages. A view sharing the selection
 within another, as one a `Code` hook makes of a block of Markdown, shares
@@ -148,6 +163,23 @@ msg = ui.Column().Selectable().CopyData(markdown.CopyData).
 		markdown.Stream(reply, done, &markdown.Options{ShareSelection: true})
 		toolCalls()
 	})
+```
+
+### Finding in a view
+
+`HighlightText` marks what a [`ui.TextHighlight`](find-bar.md#finding-in-texts)
+finds in what the view shows, not in its source: in paragraphs, headings,
+lists, quotes, tables and code blocks alike, under the glyphs, leaving the
+source and what Copy and Copy as Markdown copy as they are. It follows a
+reply as it streams in. With `ui.FindBar`, it is a find in the document:
+
+```go
+found := &ui.TextHighlight{
+	Terms:   func() []string { return []string{query.Get()} },
+	Current: func() int { return match.Get() },
+}
+ui.FindBar(finding, query, found.Count, match)
+markdown.View(doc, nil).HighlightText(found)
 ```
 
 ## Links, mentions, and images
@@ -259,6 +291,25 @@ opts.AnchorBlock = func(d *parser.Document, name string) int {
 
 A table's row or cell scrolls the table into view. The document is the
 view's: read it, never change it.
+
+### Table of contents
+
+`md.Headings()` returns the displayed document's top-level Markdown
+headings in order, with each heading's `Text`, `Level`, and `Anchor`.
+The anchors use the view's built-in numbering for duplicate names,
+including names taken by headings within a quote or list. Pass an anchor
+to `md.ScrollToAnchor` to navigate from a sidebar.
+
+```go
+ui.For(md.Headings, func(h markdown.Heading) string { return h.Anchor }, func(h markdown.Heading) {
+	ui.Button(h.Text).Style(s.Margin(0, 0, 0, float32(h.Level-1)*12)).
+		OnClick(func() { md.ScrollToAnchor(h.Anchor) })
+})
+```
+
+The list follows edits to the source and headings as a stream reveals
+them. The view reads its existing parsed document and updates the list
+only when the headings change.
 
 ### Link icons
 
@@ -397,7 +448,9 @@ changes.
 Raw HTML blocks show as text by default so replies cannot hide content.
 `Options.HTML` renders HTML blocks instead (such as `<details>` or `<think>`).
 Within inline text, formatting tags (`<b>`, `<i>`, `<u>`, `<s>`, `<code>`,
-`<kbd>`, `<mark>`, `<sub>`, `<sup>`, and `<br>`) apply automatically.
+`<kbd>`, `<mark>`, `<sub>`, `<sup>`, and `<br>`) apply automatically; an
+`<img>` shows its `alt` as a Markdown image within text does, and the
+`<picture>` and `<source>` tags around it show as nothing.
 
 `InlineMath` makes math within text an `InlineObject` of the paragraph,
 from its TeX and the size of the text around it, which wraps with the

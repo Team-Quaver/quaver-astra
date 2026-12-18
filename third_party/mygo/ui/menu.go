@@ -400,6 +400,21 @@ func (c *Context) SetMenuPresentation(p MenuPresentation) {
 	}
 }
 
+// PopoverMenuOpen reports whether an element's menu shows drawn in the
+// window: a PopoverMenu, a PopoverMenuButton's, or a ContextMenu's or
+// Menu's while the window draws its menus, whichever element it is of.
+// The menus the system shows do not count, nor those of MenuBase and
+// ContextMenuBase, which have a signal of the app's. A binding, memo or
+// effect reading it runs again as it changes: an app showing controls on
+// the row under the pointer keeps them there until the menu opened from
+// the row closes. Whether one button's menu shows is its
+// PopoverMenuButtonOptions.Open.
+func (c *Context) PopoverMenuOpen() bool {
+	readWindowValue(&c.e.menuSig)
+	t, _ := c.e.menuOpen.(*menuTrigger)
+	return t != nil && t.dm != nil
+}
+
 // ContextMenu gives the element a context menu, which build fills as it
 // opens. It opens where the element is clicked with the secondary button,
 // or Control-clicked on macOS, and below the element for the menu key or
@@ -740,6 +755,7 @@ func (t *menuTrigger) show(p Point, keys bool) {
 			e.menuOpen = nil
 		}
 		t.open.Set(false)
+		e.changed(e.menuSig)
 	}}
 	// A press outside closes it and goes on to what it is on: a
 	// right-click elsewhere opens the menu there, a press on a button
@@ -760,6 +776,7 @@ func (t *menuTrigger) show(p Point, keys bool) {
 	t.dm = dm
 	t.open.Set(true)
 	dm.show(keys)
+	e.changed(e.menuSig)
 	if !t.button && !keys && e.pressed == 0 {
 		// A context menu the pointer opened: releasing the button on an
 		// item chooses it.
@@ -1748,9 +1765,6 @@ func shortcutText(mods Modifiers, key Key) string {
 	if name == "" {
 		return ""
 	}
-	if len(name) == 1 {
-		name = strings.ToUpper(name)
-	}
 	var b strings.Builder
 	if platform.MacKeys || platform.MacBrowser {
 		if platform.MacBrowser {
@@ -1807,7 +1821,7 @@ var macKeySymbols = map[Key]string{
 func keyName(k Key) string {
 	switch {
 	case k >= KeyA && k <= KeyZ:
-		return string(rune('a' + k - KeyA))
+		return string(rune('A' + k - KeyA))
 	case k >= Key0 && k <= Key9:
 		return string(rune('0' + k - Key0))
 	case k >= KeyF1 && k <= KeyF12:

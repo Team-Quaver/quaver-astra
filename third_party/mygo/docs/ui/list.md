@@ -189,11 +189,12 @@ ui.List(entries, func(e Entry) int { return e.ID }, entryRow).KeepOffset(atTop)
 `FollowEnd()` starts the list at its end and keeps the end in view as rows
 come or grow while it shows it, as a chat or a log does. Scrolling away
 from the end stops following it, and scrolling back to it follows again.
-`FollowAnimation(a)` glides to the end as rows come instead of jumping
-there, as `a` says (`ui.Smooth`, a spring or a curve): a glide on its way
-goes on from where it is as more comes, the user scrolling stops it, and
-rows loading above (older messages) neither move the rows in view nor
-start one. Where the desktop asks for less motion the end shows at once.
+`FollowAnimation(a)` glides to the end as rows come or grow in view
+instead of jumping there, as `a` says (`ui.Smooth`, a spring or a curve):
+a glide on its way goes on from where it is as more comes, the user
+scrolling stops it, and rows loading above (older messages), or growing
+above the view, neither move the rows in view nor start one. Where the
+desktop asks for less motion the end shows at once.
 
 - `list.AtEnd()` reports whether the list showed its end in its last
   frame; a binding reading it follows it.

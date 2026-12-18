@@ -119,6 +119,7 @@ func (a appController) SetLanguages(tags []string, _ bool) {
 		return
 	}
 	a.b.languages = slices.Clone(tags)
+	a.b.dropMenuFonts()
 	var list []uint16
 	for _, t := range tags {
 		list = append(list, utf16z(t)...)

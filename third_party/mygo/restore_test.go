@@ -82,9 +82,7 @@ func TestOnSaveStateRace(t *testing.T) {
 	stop := make(chan struct{})
 	t.Cleanup(func() { App.OnSaveState(nil) })
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for {
 			select {
 			case <-stop:
@@ -94,7 +92,7 @@ func TestOnSaveStateRace(t *testing.T) {
 				runtime.Gosched()
 			}
 		}
-	}()
+	})
 	for range 200 {
 		onMain(func() { App.writeState() })
 	}

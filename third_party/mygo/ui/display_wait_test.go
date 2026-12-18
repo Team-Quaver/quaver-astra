@@ -19,6 +19,7 @@ type pacedSurface struct {
 	h                  *windowHost
 	pixels, now, asked int
 	hidden             bool
+	occludedAsked      int
 }
 
 func (s *pacedSurface) Native() platform.SurfaceNative           { return platform.SurfaceNative{HWND: 1} }
@@ -30,7 +31,7 @@ func (s *pacedSurface) SetCursor(platform.Cursor)                {}
 func (s *pacedSurface) SetTextInput(platform.TextInputState)     {}
 func (s *pacedSurface) UpdateAccessibility(*platform.AccessTree) {}
 func (s *pacedSurface) SetFrameRate(float64)                     {}
-func (s *pacedSurface) Occluded() bool                           { return s.hidden }
+func (s *pacedSurface) Occluded() bool                           { s.occludedAsked++; return s.hidden }
 
 func (s *pacedSurface) FrameNow() {
 	s.now++

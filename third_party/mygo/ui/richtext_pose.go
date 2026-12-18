@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"slices"
+
 	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/text"
 )
@@ -9,13 +11,21 @@ import (
 // them, about the box around them, as an element's pose moves what it
 // paints: the text paints in parts (paintText), the words of the runs
 // without a pose first, then each posed run's under its pose, and the
-// pointer finds a posed run's words where they show (linkAt).
+// pointer finds a posed run's words where they show (linkAt). A pose
+// turning the run in 3D is a projective map (pose3D), under which its
+// glyphs paint as an element's do; with BackfaceHidden, a run whose back
+// it turns to the viewer paints nothing and takes no pointer. A run with
+// a Blur paints apart too, its words blurred (richtext_blur.go).
 
-// posedRun is a run of a text with a pose, as it paints: the run, and
-// its pose about the box of its words.
+// posedRun is a run of a text that paints apart, as it paints: the run,
+// its pose about the box of its words, if posed, whether that turns its
+// hidden back to the viewer, and its blur, in DIPs.
 type posedRun struct {
-	id nodeID
-	m  scene.Affine
+	id    nodeID
+	m     scene.Affine
+	posed bool
+	away  bool
+	blur  float32
 }
 
 // runRange returns the runes of run id's words in tn: from start to end,
@@ -46,6 +56,12 @@ func (tn *textNode) runPosed(id nodeID) bool {
 	return id != 0 && tn.e.n(id).flags&(flagPosed|flagMoving) != 0
 }
 
+// runAway reports whether run id of tn, posed, hides its back and its
+// pose turns that to the viewer (s.BackfaceHidden), as an element's.
+func (tn *textNode) runAway(id nodeID) bool {
+	return backTurned(tn.e.paintStyle(id))
+}
+
 // runPose returns the pose of run id of tn laid out as lay from (x, y),
 // about the box of its words, and whether it has one.
 func (tn *textNode) runPose(id nodeID, lay *text.Layout, x, y float32) (scene.Affine, bool) {
@@ -59,18 +75,32 @@ func (tn *textNode) runPose(id nodeID, lay *text.Layout, x, y float32) (scene.Af
 	return tn.e.matrixOf(id, linkBox(lay, Rect{x, y, 0, 0}, 0, 0, start, end, false))
 }
 
-// posedRuns returns the runs of tn with a pose, laid out as lay from
-// (x, y), in the order of their words, in buf.
+// posedRuns returns the runs of tn that paint apart, with a pose or a
+// blur, laid out as lay from (x, y), in the order of their words, in buf.
 func (tn *textNode) posedRuns(buf []posedRun, lay *text.Layout, x, y float32) []posedRun {
-	if !tn.composed || tn.e.n(tn.id).flags&flagOverflows == 0 {
-		return buf // a posed run reaches out of the text (noteOverflow)
+	if !tn.composed {
+		return buf
+	}
+	// A posed run reaches out of the text (noteOverflow).
+	posed := tn.e.n(tn.id).flags&flagOverflows != 0
+	blurs := tn.blurs && paintRunBlur != nil
+	if !posed && !blurs {
+		return buf
 	}
 	for k, id := range tn.runs {
-		if !tn.runPosed(id) || k > 0 && tn.runs[k-1] == id {
+		if id == 0 || k > 0 && tn.runs[k-1] == id {
 			continue
 		}
-		if m, ok := tn.runPose(id, lay, x, y); ok {
-			buf = append(buf, posedRun{id, m})
+		r := posedRun{id: id}
+		if posed && tn.runPosed(id) {
+			r.m, r.posed = tn.runPose(id, lay, x, y)
+			r.away = r.posed && tn.runAway(id)
+		}
+		if blurs {
+			r.blur = tn.runBlur(id)
+		}
+		if r.posed || r.blur > 0 {
+			buf = append(buf, r)
 		}
 	}
 	return buf
@@ -98,18 +128,25 @@ func (tn *textNode) skips(k int) bool {
 }
 
 // paintParts paints tn, laid out as l from (x, y), in parts: the words
-// of the runs without a pose, then those of each posed run in posed,
-// under its pose.
+// of the runs that paint in place, then those of each run in posed,
+// under its pose and blurred by its blur.
 func (tn *textNode) paintParts(p *Painter, l *text.Layout, x, y float32, ts *textStyle) {
 	tn.parted, tn.part = true, 0
 	defer func() { tn.parted, tn.part, tn.posed = false, 0, tn.posed[:0] }()
 	tn.paintAll(p, l, x, y, ts)
 	for _, r := range tn.posed {
+		if r.away {
+			continue // its back turned, nothing of it shows
+		}
 		tn.part = r.id
 		xf, clip := p.xf, p.clip
-		p.xf = p.xf.Mul(r.m.Pixels(p.scale))
-		p.clip = posedClip(p.clip, r.m)
-		tn.paintAll(p, l, x, y, ts)
+		if r.posed {
+			p.xf = p.xf.Mul(r.m.Pixels(p.scale))
+			p.clip = posedClip(p.clip, r.m)
+		}
+		if r.blur <= 0 || !paintRunBlur(tn, p, l, x, y, ts, r.blur) {
+			tn.paintAll(p, l, x, y, ts)
+		}
 		p.xf, p.clip = xf, clip
 	}
 }
@@ -156,7 +193,7 @@ func (tn *textNode) posedLinkAt(lay *text.Layout, l, t, x, y float32) int {
 			continue
 		}
 		m, ok := tn.runPose(id, lay, l, t)
-		if !ok {
+		if !ok || tn.runAway(id) {
 			continue
 		}
 		inv, ok := m.Inverse()
@@ -186,12 +223,7 @@ func (ic inlineCode) posed(id nodeID) bool {
 	if !ok || !tn.composed {
 		return false
 	}
-	for _, r := range tn.runs {
-		if tn.runPosed(r) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(tn.runs, tn.runPosed)
 }
 
 func (ic inlineCode) posedAt(id nodeID, p Point, r Rect) bool {

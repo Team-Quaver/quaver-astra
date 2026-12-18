@@ -197,6 +197,7 @@ func TestClosedWindowTextHandles(t *testing.T) {
 		"ReadOnly signal":           func() { ro.Set(true) },
 		"TextArea.Lines":            func() { area.Lines(1, 8) },
 		"TextArea.SetTextSelection": func() { area.SetTextSelection(0, 1) },
+		"TextArea.ScrollTo":         func() { area.ScrollTo(0, 100) },
 		"TextArea.ReplaceText":      func() { area.ReplaceText(0, 1, "x") },
 		"TextArea.ReadOnly":         func() { area.ReadOnly(true) },
 		"TextRanges":                func() { in.TextRanges([]TextRange{{Start: 0, End: 2}}) },

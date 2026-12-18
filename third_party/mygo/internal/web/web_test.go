@@ -209,6 +209,56 @@ func TestDevice(t *testing.T) {
 	}
 }
 
+func TestCoalescedPointerEvents(t *testing.T) {
+	makeSample := func(time float64) js.Value {
+		e := js.Global().Get("Object").New()
+		e.Set("timeStamp", time)
+		return e
+	}
+	samples := js.Global().Get("Array").New()
+	samples.Call("push", makeSample(10.25), makeSample(10.5), makeSample(10.75))
+	getSamples := js.FuncOf(func(js.Value, []js.Value) any { return samples })
+	defer getSamples.Release()
+	e := js.Global().Get("Object").New()
+	e.Set("getCoalescedEvents", getSamples)
+
+	got := coalescedPointerEvents(e)
+	if !got.Truthy() || got.Length() != 3 {
+		t.Fatalf("coalesced events = %v, want 3 samples", got)
+	}
+	for i, want := range []float64{10.25, 10.5, 10.75} {
+		if time := got.Index(i).Get("timeStamp").Float(); time != want {
+			t.Errorf("coalesced sample %d time = %v, want %v", i, time, want)
+		}
+	}
+	if got := coalescedPointerEvents(js.Global().Get("Object").New()); got.Truthy() {
+		t.Errorf("event without coalesced samples returned %v", got)
+	}
+}
+
+func TestPointerSample(t *testing.T) {
+	for _, tc := range []struct {
+		props map[string]any
+		want  platform.SurfaceEvent
+	}{
+		{map[string]any{"pointerType": "pen", "pressure": 0.75, "timeStamp": 10.25, "tiltX": -20, "tiltY": 15, "twist": 90},
+			platform.SurfaceEvent{Kind: platform.PointerMove, Pointer: platform.PointerPen, Pressure: 0.75, Time: 10.25, TiltX: -20, TiltY: 15, Twist: 90}},
+		{map[string]any{"pointerType": "mouse", "pressure": 0.5, "timeStamp": 11.5},
+			platform.SurfaceEvent{Kind: platform.PointerMove, Pointer: platform.PointerMouse, Pressure: 0.5, Time: 11.5}},
+		{map[string]any{}, platform.SurfaceEvent{Kind: platform.PointerMove}},
+	} {
+		e := js.Global().Get("Object").New()
+		for key, value := range tc.props {
+			e.Set(key, value)
+		}
+		got := pointerSample(platform.PointerMove, e)
+		if got.Kind != tc.want.Kind || got.Pointer != tc.want.Pointer || got.Pressure != tc.want.Pressure ||
+			got.Time != tc.want.Time || got.TiltX != tc.want.TiltX || got.TiltY != tc.want.TiltY || got.Twist != tc.want.Twist {
+			t.Errorf("pointer sample = %+v, want %+v", got, tc.want)
+		}
+	}
+}
+
 func TestContact(t *testing.T) {
 	// A PointerEvent's width and height, in CSS pixels: 1 by 1 where the
 	// browser does not tell the contact, as for a mouse, and an event of a
@@ -463,5 +513,14 @@ func TestToStraightRGBA(t *testing.T) {
 	toStraightRGBA(dst[:8], pix, 4*w, image.Rect(0, 0, 2, 1))
 	if want := []byte{0x40, 0x20, 0, 255, 0x40, 0x20, 1, 255}; !slices.Equal(dst[:8], want) {
 		t.Errorf("opaque: got %v, want %v", dst[:8], want)
+	}
+}
+
+// TestMainBeforeInit checks that before Init only the goroutine main runs
+// on, which initializes packages, passes for the main thread: a test runs
+// on another (#3678).
+func TestMainBeforeInit(t *testing.T) {
+	if New().IsMainThread() {
+		t.Error("a goroutine other than main passes for the main thread before Init")
 	}
 }

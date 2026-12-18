@@ -163,6 +163,84 @@ func TestAutocompleteFollowsSuggestions(t *testing.T) {
 	}
 }
 
+// TestAutocompleteOpenOnClick checks an autocomplete that lists all its
+// suggestions for a click, Down and an empty field, and still keeps what
+// was typed (#3542).
+func TestAutocompleteOpenOnClick(t *testing.T) {
+	city := NewSignal("")
+	other := NewSignal("")
+	submitted := 0
+	cities := strings_(nil)
+	tt := NewTester(func() {
+		Column().Children(func() {
+			Autocomplete(city, cities, AutocompleteOptions{OpenOnClick: true}).OnSubmit(func() { submitted++ }).Label("City").Style(style.Width(200))
+			TextInput(other).Label("Other")
+		})
+	}, 400, 400)
+	field := func() platform.AccessNode { return accessNode(t, tt.Access(), platform.RoleComboBox, "City") }
+	// Without suggestions it is a field alone, which shows them as they
+	// come while it is open.
+	tt.Click("City")
+	if n := field(); n.States&platform.AccessExpanded != 0 {
+		t.Errorf("without suggestions, the field reads %+v", n)
+	}
+	cities.Set([]string{"Paris", "Parma", "Lyon", "Comparis"})
+	tt.Frame()
+	for _, c := range cities.Peek() {
+		if !tt.HasText(c) {
+			t.Fatalf("a click shows %q", tt.Texts())
+		}
+	}
+	if n := field(); n.States&platform.AccessExpanded == 0 {
+		t.Errorf("listing all, the field reads %+v", n)
+	}
+	// None is highlighted: Enter is the submit.
+	tt.Key(0, KeyEnter)
+	if submitted != 1 || city.Peek() != "" {
+		t.Errorf("Enter on none: %q, %d submitted", city.Peek(), submitted)
+	}
+	// Typing filters, and taking it out lists all again.
+	tt.Type("par")
+	if !tt.HasText("Paris") || !tt.HasText("Comparis") || tt.HasText("Lyon") {
+		t.Fatalf("par suggests %q", tt.Texts())
+	}
+	for range 3 {
+		tt.Key(0, KeyBackspace)
+	}
+	if !tt.HasText("Lyon") || !tt.HasText("Paris") {
+		t.Fatalf("emptied, the field suggests %q", tt.Texts())
+	}
+	tt.Key(0, KeyEscape)
+	if tt.HasText("Lyon") || !tt.Focused("City") {
+		t.Fatal("Escape left the suggestions, or the field")
+	}
+	// Down lists all from the first.
+	tt.Key(0, KeyDown)
+	tt.Key(0, KeyDown)
+	tt.Key(0, KeyEnter)
+	if city.Peek() != "Parma" {
+		t.Errorf("Down, Down, Enter took %q", city.Peek())
+	}
+	// What was typed stays as the field loses the focus.
+	tt.Key(Cmd, KeyA)
+	tt.Type("Nice")
+	tt.Click("Other")
+	if city.Peek() != "Nice" || tt.HasText("Lyon") {
+		t.Errorf("left, the field holds %q and shows %q", city.Peek(), tt.Texts())
+	}
+	// A click on a field holding text lists all, for another.
+	tt.Click("City")
+	if err := tt.Click("Lyon"); err != nil {
+		t.Fatal(err)
+	}
+	if city.Peek() != "Lyon" || !tt.Focused("City") {
+		t.Errorf("a click took %q", city.Peek())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+}
+
 func TestTokenField(t *testing.T) {
 	tags := strings_([]string{"go"})
 	langs := []string{"typescript", "python", "rust"}
@@ -253,6 +331,38 @@ func TestTokenFieldWithoutSuggestions(t *testing.T) {
 	tt.Key(0, KeyEnter)
 	if len(labels.Peek()) != 2 {
 		t.Errorf("Enter on nothing: %q", labels.Peek())
+	}
+}
+
+// TestTokenFieldsBoxIsNoGroup: a token field's box, which a press beside
+// its chips focuses the input through, is no node of its own to
+// assistive technology, which would read it as a group with no name; the
+// field's tip describes its input.
+func TestTokenFieldsBoxIsNoGroup(t *testing.T) {
+	for _, suggestions := range [][]string{nil, {"go"}} {
+		var f *TokenFieldElement
+		tt := NewTester(func() {
+			f = TokenField(strings_([]string{"bug", "ui"}), suggestions).Label("Labels").Tooltip("One label, then Enter")
+			f.Style(style.Width(300))
+		}, 400, 200)
+		role := platform.RoleComboBox
+		if suggestions == nil {
+			role = platform.RoleTextField
+		}
+		if in := accessNode(t, tt.Access(), role, "Labels"); in.Description != "One label, then Enter" {
+			t.Errorf("suggestions %q: the input describes itself %q; want the field's tip", suggestions, in.Description)
+		}
+		for _, n := range tt.Access().Nodes {
+			if n.ID == uint64(f.id) || n.Role == platform.RoleGroup && n.Label == "" {
+				t.Errorf("suggestions %q: the field's box reads %+v", suggestions, n)
+			}
+		}
+		accessNode(t, tt.Access(), platform.RoleButton, "Remove ui")
+		r := f.Bounds()
+		tt.ClickAt(Point{r.X + r.W - 4, r.Y + r.H/2})
+		if !tt.Focused("Labels") {
+			t.Errorf("suggestions %q: a press beside the chips left the input without the focus", suggestions)
+		}
 	}
 }
 

@@ -20,7 +20,7 @@ func TestMobilePointerEventsCarryHostTimestamps(t *testing.T) {
 	}
 	kinds := [...]platform.SurfaceEventKind{platform.PointerDown, platform.PointerMove, platform.PointerUp}
 	for i, event := range handler.events[1:4] {
-		if event.Kind != kinds[i] || event.TouchTime != timestamps[i] {
+		if event.Kind != kinds[i] || event.TouchTime != timestamps[i] || event.Time != timestamps[i]*1000 {
 			t.Fatalf("%s lost native event time: %+v", phases[i], event)
 		}
 	}

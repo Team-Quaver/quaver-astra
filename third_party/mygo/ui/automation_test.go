@@ -4,11 +4,14 @@ package ui
 
 import (
 	"fmt"
-
+	"maps"
+	"net/url"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/surface"
+	"github.com/egoist/mygo/internal/wait"
 )
 
 // automationFixture is a view with what plugins/automation drives: a
@@ -47,6 +50,37 @@ func TestAutomationKeys(t *testing.T) {
 		if byKey[k] != label {
 			t.Errorf("key %v names %q, not %q (keys %v)", k, byKey[k], label, byKey)
 		}
+	}
+}
+
+// TestAutomationKeysOfPointers: a row keyed by a pointer has no key, as
+// what it points to is the app's own and changes, and the row around it
+// keeps its own.
+func TestAutomationKeysOfPointers(t *testing.T) {
+	type task struct {
+		title string
+		done  bool
+	}
+	days := NewSignalFunc([]string{"monday", "tuesday"}, nil)
+	tasks := NewSignalFunc([]*task{{title: "Milk"}, {title: "Bread"}}, nil)
+	link := &url.URL{Scheme: "https", Host: "mygo.dev"}
+	tt := NewTester(func() {
+		For(days, func(d string) string { return d }, func(d string) {
+			For(tasks, func(k *task) *task { return k }, func(k *task) { Button(d + " " + k.title) })
+		})
+		Button("Open").Key(link)
+	}, 400, 300)
+	tree := tt.Access()
+	keys := tt.e.automationKeys(tree)
+	got := map[string]any{}
+	for _, n := range tree.Nodes {
+		if k, ok := keys[n.ID]; ok {
+			got[n.Label] = k
+		}
+	}
+	want := map[string]any{"monday Milk": "monday", "tuesday Milk": "tuesday", "Open": link}
+	if !maps.Equal(got, want) {
+		t.Errorf("keys by label: %v, want %v", got, want)
 	}
 }
 
@@ -169,5 +203,72 @@ func TestAutomationSettlesOutOfSight(t *testing.T) {
 	h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
 	if a.FramePending() || find("Count: 2") == 0 {
 		t.Errorf("after its frame: pending %v", a.FramePending())
+	}
+}
+
+// TestAutomationSettlesAnimationOutOfSight starts an animation in a window
+// out of sight with a press (#3696): what moves after the frame Settle
+// built reads as pending, and each Settle moves it on to where the time
+// puts it, so that reading the tree after it ended shows its end. Once
+// it ended, nothing is pending and settling builds nothing.
+func TestAutomationSettlesAnimationOutOfSight(t *testing.T) {
+	t.Setenv("MYGO_GPU", "0")
+	s := &automatedSurface{}
+	now := time.Now()
+	h := &windowHost{conn: &surface.Conn{Surface: s, Post: func(f func()) { f() }}, clock: func() time.Time { return now }}
+	h.e = newEngine(h)
+	open := NewSignal(false)
+	var w *Animated
+	builds := 0
+	h.view = func() {
+		w = AnimateTo(func() float32 {
+			if open.Get() {
+				return 200
+			}
+			return 0
+		}, Animation{Duration: 20 * time.Millisecond})
+		Column().Children(func() {
+			Button("Toggle").OnClick(func() { open.Set(!open.Peek()) })
+			Text(func() string { builds++; return fmt.Sprintf("Width: %.0f", w.Get()) })
+		})
+	}
+	a := automated{h}
+	find := func(label string) uint64 {
+		tree, _ := a.AutomationTree()
+		for _, n := range tree.Nodes {
+			if n.Label == label {
+				return n.ID
+			}
+		}
+		return 0
+	}
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
+	toggle := find("Toggle")
+	if toggle == 0 {
+		t.Fatal("no button")
+	}
+	s.occluded = true
+
+	for i, want := range []string{"Width: 200", "Width: 0", "Width: 200"} {
+		h.event(platform.SurfaceEvent{Kind: platform.AccessAction, ID: toggle, Action: platform.AccessPress})
+		a.Settle()
+		if !a.FramePending() {
+			t.Fatalf("toggle %d: the animation it started is not pending", i)
+		}
+		// As plugins/automation's idle does, until it has settled, the
+		// clock moving on between frames.
+		wait.Until(t, "the animation to settle", func() bool {
+			now = now.Add(5 * time.Millisecond)
+			a.Settle()
+			return !a.FramePending()
+		})
+		if find(want) == 0 {
+			t.Fatalf("toggle %d: the tree shows width %v, want %q", i, w.Peek(), want)
+		}
+		built := builds
+		a.Settle()
+		if builds != built || a.FramePending() {
+			t.Errorf("toggle %d: settled, settling again built %d more, pending %v", i, builds-built, a.FramePending())
+		}
 	}
 }

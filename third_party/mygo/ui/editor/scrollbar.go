@@ -42,7 +42,11 @@ func (s scrollbar) Thumb() (start, length float32) {
 	content := max(s.Content, s.View)
 	length = room
 	if content > 0 {
-		length = max(room*s.View/content, min(s.Style.MinLength, room))
+		length = room * s.View / content
+		if r := s.Style.MaxLengthRatio; r > 0 && r < 1 {
+			length = min(length, room*r)
+		}
+		length = min(max(length, s.Style.MinLength), room)
 	}
 	start = pos + inset
 	if reach := content - s.View; reach > 0 {

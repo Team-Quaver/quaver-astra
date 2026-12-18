@@ -11,6 +11,7 @@ package location
 import (
 	"context"
 	"encoding/json"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -65,6 +66,10 @@ func Current(ctx context.Context) (Fix, error) {
 	return w.fix(), nil
 }
 
+// watches numbers the calls of Watch: the native code has one watch for all of
+// them, which ends with the last.
+var watches atomic.Int64
+
 // Watch calls fn on the main thread as the device moves, until stop is called.
 func Watch(ctx context.Context, fn func(Fix)) (stop func(), err error) {
 	p := mygo.Native(pluginID)
@@ -74,12 +79,14 @@ func Watch(ctx context.Context, fn func(Fix)) (stop func(), err error) {
 			fn(w.fix())
 		}
 	})
-	if err := p.Call(ctx, "start", nil, nil); err != nil {
+	args := map[string]any{"watch": watches.Add(1)}
+	stop = func() {
 		off()
+		go p.Call(context.Background(), "stop", args, nil)
+	}
+	if err := p.Call(ctx, "start", args, nil); err != nil {
+		stop()
 		return nil, err
 	}
-	return func() {
-		off()
-		go p.Call(context.Background(), "stop", nil, nil)
-	}, nil
+	return stop, nil
 }

@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -126,12 +127,7 @@ func TestMacCodeBindings(t *testing.T) {
 		}
 	}
 	has := func(b Binding) bool {
-		for _, x := range bs {
-			if x == b {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(bs, b)
 	}
 	cmd, ctrl, alt := ui.Super, ui.Ctrl, ui.Alt
 	for _, b := range []Binding{

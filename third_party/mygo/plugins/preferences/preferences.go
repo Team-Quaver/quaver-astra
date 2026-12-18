@@ -66,7 +66,8 @@ func Get(key string, v any) bool {
 	return json.Unmarshal(raw, v) == nil
 }
 
-// Set keeps v, as JSON, under key, and writes the file.
+// Set keeps v, as JSON, under key, and writes the file. A failed write
+// leaves the previous preferences in effect.
 func Set(key string, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -77,19 +78,17 @@ func Set(key string, v any) error {
 	if err := load(); err != nil {
 		return err
 	}
-	values[key] = raw
-	return save()
+	return write(key, raw)
 }
 
-// Delete forgets the value of key.
+// Delete forgets the value of key. A failed write leaves it in effect.
 func Delete(key string) error {
 	mu.Lock()
 	defer mu.Unlock()
 	if err := load(); err != nil {
 		return err
 	}
-	delete(values, key)
-	return save()
+	return write(key, nil)
 }
 
 // Keys lists the keys with values, in no order.
@@ -102,6 +101,24 @@ func Keys() []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+func write(key string, raw json.RawMessage) error {
+	old, exists := values[key]
+	if raw == nil {
+		delete(values, key)
+	} else {
+		values[key] = raw
+	}
+	if err := save(); err != nil {
+		if exists {
+			values[key] = old
+		} else {
+			delete(values, key)
+		}
+		return err
+	}
+	return nil
 }
 
 func save() error {

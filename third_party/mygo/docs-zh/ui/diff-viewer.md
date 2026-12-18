@@ -29,6 +29,12 @@ editor.DiffView(diff).Style(s.Grow(1), s.Width(s.Fill))
 
 不可编辑的空的一侧不显示任何行（与 `git diff` 的计数方式一致）。比较行时连同末尾的换行符一起比较，缺少末尾换行符时标记 `"No newline at end of file"`。`Editable` 的差异会保留末尾换行符之后的空行，以便通过键入追加行。
 
+## 空白比较
+
+设置 `IgnoreWhitespace: true` 后，行匹配会忽略行内的 ASCII 空白。重新缩进的代码块中，仅涉及空白的编辑在视图、`Hunks()` 和 `Stats()` 中按未更改处理。展开这些行时，两侧仍显示各自的原始文本。更改行内的高亮也不包含更改词前后的空白。新增或删除的行，以及只读视图中的文件末尾换行差异，仍会参与比较。
+
+在缩进影响语法的语言中，或在字符串内部，空白变化可能改变程序行为。应用可以让审查者在默认的精确比较与此模式之间切换。视图挂载后修改 `diff.IgnoreWhitespace` 并调用 `diff.Refresh()` 即可。Revert 和 Keep 会复制当前差异块的原始行，包括其中的空白。`SetPatch` 加载的局部补丁遵循补丁给出的更改。用 `SetPatchFiles` 加载完整文件时，切换模式会重新比较缓冲区。
+
 ## 布局
 
 - `Layout`：`editor.DiffSplit`（旧文本在左，新文本在右，一起滚动）或 `editor.DiffUnified`（删除的行在其更改上方行内显示）。
@@ -106,7 +112,7 @@ ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 
 ### 用 `OnView` 实现缩略图
 
-`ScrollY`、`SetScrollY`、`ViewportHeight` 和 `LineTop(side, line)` 报告和控制滚动的几何信息；差异视图滚动、改变尺寸或改变高度时，`OnView` 都会运行，这样自定义的缩略图只在需要时重绘：
+`ScrollX(side)` 和 `MaxScrollX(side)` 报告某一侧的行横向滚动了多少、最多能滚多少，供查看器外层的 `OnScroll` 判断一次横向滑动是否该交给查看器。`ScrollY`、`SetScrollY`、`ViewportHeight` 和 `LineTop(side, line)` 报告和控制滚动的几何信息；差异视图滚动、改变尺寸或改变高度时，`OnView` 都会运行，这样自定义的缩略图只在需要时重绘：
 
 ```go
 var scale float64

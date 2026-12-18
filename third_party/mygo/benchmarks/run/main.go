@@ -88,7 +88,7 @@ func main() {
 	selected := frameworks
 	if *only != "" {
 		selected = nil
-		for _, s := range strings.Split(*only, ",") {
+		for s := range strings.SplitSeq(*only, ",") {
 			if s = strings.TrimSpace(s); s != "" {
 				selected = append(selected, s)
 			}

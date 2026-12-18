@@ -317,3 +317,216 @@ func TestNativeDestinationRejectsMismatchDisabledAndFailedData(t *testing.T) {
 		t.Fatal("data that failed to read was dropped")
 	}
 }
+
+// The paths of files dragged in reach OnDataDragOver as the system offers
+// them, in a copy of their own: neither the driver's slice nor what an
+// element's handler does to its offer changes what the next element hears.
+func TestDataDragOverOffersFiles(t *testing.T) {
+	type heard struct {
+		files []string
+		over  bool
+	}
+	var a, b []heard
+	opts := transfer.DropOptions{Formats: []transfer.Format{transfer.FileList}, Operations: transfer.Copy}
+	tt := NewTester(func() {
+		Row().Children(func() {
+			Box().Style(style.Width(100), style.Height(100)).OnDataDrop(opts, func(transfer.Drop) {}).
+				OnDataDragOver(func(o transfer.Offer, over bool) {
+					a = append(a, heard{slices.Clone(o.Files), over})
+					if len(o.Files) > 0 {
+						o.Files[0] = "changed by a"
+					}
+				})
+			Box().Style(style.Width(100), style.Height(100)).OnDataDrop(opts, func(transfer.Drop) {}).
+				OnDataDragOver(func(o transfer.Offer, over bool) { b = append(b, heard{slices.Clone(o.Files), over}) })
+		})
+	}, 200, 100)
+	files := []string{"/tmp/a.png", "/tmp/b.pdf"}
+	d := &platform.DataDragEvent{Offer: transfer.Offer{Formats: []transfer.Format{transfer.FileList}, Files: files, Operations: transfer.Copy}}
+	if !tcDataEvent(tt, platform.DataDragOver, Point{10, 10}, d) {
+		t.Fatal("the files were refused")
+	}
+	files[1] = "changed by the driver"
+	tt.Frame()
+	if !tcDataEvent(tt, platform.DataDragOver, Point{150, 10}, d) {
+		t.Fatal("the second element refused the files")
+	}
+	tt.Frame()
+	want := []string{"/tmp/a.png", "/tmp/b.pdf"}
+	if len(a) != 2 || !slices.Equal(a[0].files, want) || !a[0].over || a[1].over {
+		t.Fatalf("a heard %v", a)
+	}
+	if len(b) != 1 || !slices.Equal(b[0].files, []string{"/tmp/a.png", "changed by the driver"}) || !b[0].over {
+		t.Fatalf("b heard %v", b)
+	}
+	if !slices.Equal(d.Offer.Files, []string{"/tmp/a.png", "changed by the driver"}) {
+		t.Fatalf("the driver's files are %v", d.Offer.Files)
+	}
+	tt.send(platform.SurfaceEvent{Kind: platform.DataDragLeave})
+	tt.Frame()
+	if len(b) != 2 || b[1].over {
+		t.Fatalf("b heard %v after the drag left", b)
+	}
+}
+
+// OnDropOperation chooses Move or Copy for typed drops, refuses invalid targets
+// without falling through to ancestor OnDrop or same-element OnDataDrop, and
+// syncs modifiers held during native drags to Context.Modifiers.
+func TestOnDropOperationAndNativeDragModifiers(t *testing.T) {
+	type fileDrag string
+	var dropped []string
+	var dataDrops int
+	var over []bool
+	var seenMods []Modifiers
+	var c *Context
+	tt := NewTester(func() {
+		c = Current()
+		Box().Style(style.Width(200), style.Height(200)).
+			OnDrop(func(v fileDrag, _ Point) { dropped = append(dropped, "parent:"+string(v)) }).
+			Children(func() {
+				Box().Style(style.Width(100), style.Height(100)).
+					OnDropOperation(func(v fileDrag, offer transfer.Offer) transfer.Operation {
+						if v == "self" {
+							return transfer.None
+						}
+						if offer.Suggested == transfer.Copy && offer.Operations&transfer.Copy != 0 {
+							return transfer.Copy
+						}
+						if offer.Operations&transfer.Move != 0 {
+							return transfer.Move
+						}
+						return transfer.Copy
+					}).
+					OnDragOver(func(_ fileDrag, in bool) {
+						over = append(over, in)
+						if in {
+							seenMods = append(seenMods, c.Modifiers())
+						}
+					}).
+					OnDrop(func(v fileDrag, _ Point) {
+						seenMods = append(seenMods, c.Modifiers())
+						dropped = append(dropped, "child:"+string(v))
+					}).
+					OnDataDrop(transfer.DropOptions{Formats: []transfer.Format{transfer.Text}}, func(transfer.Drop) { dataDrops++ })
+			})
+	}, 200, 200)
+
+	// Refused typed value does not bubble to parent OnDrop or fall through to OnDataDrop.
+	d := &platform.DataDragEvent{
+		Offer: transfer.Offer{Formats: []transfer.Format{transfer.Text}, Operations: transfer.Copy | transfer.Move},
+		Local: fileDrag("self"),
+	}
+	if tcDataEvent(tt, platform.DataDragOver, Point{20, 20}, d) || !d.Refused || d.Operation != transfer.None {
+		t.Fatalf("refused hover: refused=%v op=%v", d.Refused, d.Operation)
+	}
+	if tcDataEvent(tt, platform.DataDrop, Point{20, 20}, d) || len(dropped) != 0 || dataDrops != 0 {
+		t.Fatalf("refused drop fell through: dropped=%v dataDrops=%d", dropped, dataDrops)
+	}
+
+	// Valid value defaults to Move, switches to Copy with modifier, and updates Context.Modifiers.
+	d = &platform.DataDragEvent{
+		Offer: transfer.Offer{Formats: []transfer.Format{transfer.Text}, Operations: transfer.Copy | transfer.Move},
+		Local: fileDrag("other"),
+	}
+	if !tcDataEvent(tt, platform.DataDragOver, Point{20, 20}, d) || d.Operation != transfer.Move {
+		t.Fatalf("default move over: op=%v", d.Operation)
+	}
+	d.Offer.Suggested = transfer.Copy
+	if !tt.send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: 20, Y: 20, Mods: platform.ModAlt, Drag: d}) || d.Operation != transfer.Copy {
+		t.Fatalf("copy over with Alt: op=%v", d.Operation)
+	}
+	if c.Modifiers() != Alt {
+		t.Fatalf("Context.Modifiers() during native drag = %v; want Alt", c.Modifiers())
+	}
+	if !tt.send(platform.SurfaceEvent{Kind: platform.DataDrop, X: 20, Y: 20, Mods: platform.ModAlt, Drag: d}) || d.Operation != transfer.Copy {
+		t.Fatalf("copy drop with Alt: op=%v", d.Operation)
+	}
+	if len(dropped) != 1 || dropped[0] != "child:other" || dataDrops != 0 {
+		t.Fatalf("dropped=%v dataDrops=%d", dropped, dataDrops)
+	}
+	if len(seenMods) < 2 || seenMods[0] != 0 || seenMods[len(seenMods)-1] != Alt {
+		t.Fatalf("seenMods=%v; want [0 Alt]", seenMods)
+	}
+}
+
+// In-window Drag respects OnDropOperation and re-evaluates when modifiers change
+// without moving the pointer.
+func TestInWindowDragOnDropOperationAndModifiers(t *testing.T) {
+	type item string
+	var over []bool
+	var dropped []item
+	copyMod := Ctrl
+	if macOS {
+		copyMod = Alt
+	}
+	tt := NewTester(func() {
+		Column().Style(style.Gap(20), style.Padding(20)).Children(func() {
+			Box().Label("Src").Style(style.Width(100), style.Height(40)).Drag(item("same-dir"))
+			Box().Label("Dst").Style(style.Width(200), style.Height(100)).
+				OnDropOperation(func(v item, offer transfer.Offer) transfer.Operation {
+					if v == "same-dir" && offer.Suggested != transfer.Copy {
+						return transfer.None
+					}
+					return transfer.Copy
+				}).
+				OnDragOver(func(_ item, in bool) { over = append(over, in) }).
+				OnDrop(func(v item, _ Point) { dropped = append(dropped, v) })
+		})
+	}, 400, 400)
+
+	src, _ := tt.Find("Src")
+	dst, _ := tt.Find("Dst")
+	tt.Press(Point{src.X + 10, src.Y + 10}, 0)
+	tt.MoveTo(Point{src.X + 30, src.Y + 30})
+	tt.MoveTo(Point{dst.X + 20, dst.Y + 20})
+	if len(over) != 0 {
+		t.Fatalf("refused without copy modifier: over=%v", over)
+	}
+	// Holding copy modifier without moving pointer re-evaluates OnDropOperation.
+	tt.HoldModifiers(copyMod)
+	if len(over) != 1 || !over[0] {
+		t.Fatalf("after holding copy modifier: over=%v; want [true]", over)
+	}
+	tt.Release(Point{dst.X + 20, dst.Y + 20})
+	if len(dropped) != 1 || dropped[0] != "same-dir" {
+		t.Fatalf("dropped=%v; want [same-dir]", dropped)
+	}
+}
+
+// Dropping onto an unfocused window exposes held modifiers inside the drop
+// handler and resets Context.Modifiers() afterwards so they do not stick.
+func TestUnfocusedNativeDropResetsModifiers(t *testing.T) {
+	type fileDrag string
+	var c *Context
+	var dropMods Modifiers
+	tt := NewTester(func() {
+		c = Current()
+		Box().Style(style.Width(200), style.Height(200)).
+			OnDrop(func(_ fileDrag, _ Point) { dropMods = c.Modifiers() })
+	}, 200, 200)
+
+	tt.send(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
+	d := &platform.DataDragEvent{
+		Offer: transfer.Offer{Formats: []transfer.Format{transfer.Text}, Operations: transfer.Copy},
+		Local: fileDrag("a"),
+	}
+	if !tt.send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: 20, Y: 20, Mods: platform.ModAlt, Drag: d}) {
+		t.Fatal("over not accepted")
+	}
+	if c.Modifiers() != Alt {
+		t.Fatalf("during over: Modifiers() = %v; want Alt", c.Modifiers())
+	}
+	tt.send(platform.SurfaceEvent{Kind: platform.DataDragLeave, Drag: &platform.DataDragEvent{}})
+	if c.Modifiers() != 0 {
+		t.Fatalf("after leave while unfocused: Modifiers() = %v; want 0", c.Modifiers())
+	}
+	if !tt.send(platform.SurfaceEvent{Kind: platform.DataDrop, X: 20, Y: 20, Mods: platform.ModAlt, Drag: d}) {
+		t.Fatal("drop not accepted")
+	}
+	if dropMods != Alt {
+		t.Fatalf("inside drop handler: Modifiers() = %v; want Alt", dropMods)
+	}
+	if c.Modifiers() != 0 {
+		t.Fatalf("after drop while unfocused: Modifiers() = %v; want 0", c.Modifiers())
+	}
+}

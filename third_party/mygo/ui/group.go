@@ -205,6 +205,18 @@ func overlapping(s *scene.Scene, ops []scene.Op, clip scene.Rect) (over, flat bo
 	return over, flat
 }
 
+// blocksLayer reports whether op, of s, is a hole (a web view's) or an
+// effect reading its backdrop, which would not show through a layer.
+func blocksLayer(s *scene.Scene, op *scene.Op) bool {
+	switch op.Kind {
+	case scene.OpHole:
+		return true
+	case scene.OpEffect:
+		return int(op.Start) < len(s.Effects) && s.Effects[op.Start].Effect != nil && s.Effects[op.Start].Effect.Backdrop
+	}
+	return false
+}
+
 // eachPainted calls fn with the box each op of ops, of s, paints in, as
 // far as its bounds tell, within clip and the clips the ops push, until fn
 // returns false; and with hole for a hole (a web view's) or an effect
@@ -231,11 +243,8 @@ func eachPainted(s *scene.Scene, ops []scene.Op, clip scene.Rect, fn func(b scen
 			}
 			depth = max(depth, 0)
 			continue
-		case scene.OpHole:
-			hole = true
-			b = op.Transform.Bounds(op.Rect)
-		case scene.OpEffect:
-			hole = int(op.Start) < len(s.Effects) && s.Effects[op.Start].Effect != nil && s.Effects[op.Start].Effect.Backdrop
+		case scene.OpHole, scene.OpEffect:
+			hole = blocksLayer(s, op)
 			b = op.Transform.Bounds(op.Rect)
 		case scene.OpShadow:
 			b = op.Cast

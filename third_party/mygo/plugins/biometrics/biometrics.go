@@ -46,8 +46,7 @@ func Available(ctx context.Context) (Kind, error) {
 // nil once they did. Call it off the main goroutine, as it waits for the user.
 func Authenticate(ctx context.Context, reason string) error {
 	err := mygo.Native(pluginID).Call(ctx, "authenticate", map[string]string{"reason": reason}, nil)
-	var n *mygo.NativeError
-	if errors.As(err, &n) {
+	if n, ok := errors.AsType[*mygo.NativeError](err); ok {
 		switch n.Code {
 		case "Canceled":
 			return ErrCanceled

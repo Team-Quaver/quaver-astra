@@ -59,6 +59,39 @@ func TestPassThrough(t *testing.T) {
 	}
 }
 
+// TestPassThroughMountedWarm checks that an element made passing the
+// pointer through, over one whose tooltip shows at once as another just
+// showed, hands the hover on as the frame lays it out, not in the body
+// making it: the tooltip's write is not the body's.
+func TestPassThroughMountedWarm(t *testing.T) {
+	cover := style.Of(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(160), style.Height(30))
+	blocks := NewSignal(true)
+	tt := NewTester(func() {
+		Box().Style(cover).Children(func() {
+			Button("target").Tooltip("the target tooltip")
+		})
+		Show(blocks, func() {
+			Button("cover").Style(cover).PassThrough(false)
+		}, func() {
+			Button("cover").Style(cover).PassThrough(true)
+		})
+		Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(50), style.Width(160), style.Height(30)).Children(func() {
+			Button("warm source").Tooltip("the warm source tooltip")
+		})
+	}, 200, 120)
+	tt.Hover("warm source")
+	tt.Advance(2 * time.Second)
+	tt.MoveTo(Point{X: 20, Y: 20})
+	blocks.Set(false)
+	tt.Frame()
+	if !tt.HasText("the target tooltip") {
+		t.Fatalf("once the cover passes the pointer through, the window shows %q", tt.Texts())
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("the hover moving is reported as the body's write: %v", w)
+	}
+}
+
 // TestHitTest checks that an element takes the pointer where its HitTest
 // says, and what is under it elsewhere: a ring's hole.
 func TestHitTest(t *testing.T) {

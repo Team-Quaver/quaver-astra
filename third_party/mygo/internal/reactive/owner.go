@@ -1,5 +1,7 @@
 package reactive
 
+import "slices"
+
 // Owner is what memos, effects and other owners belong to: a component, a
 // branch of a Show, a row of a For. Disposing it disposes what it owns,
 // innermost and last made first, and runs its cleanups.
@@ -22,6 +24,31 @@ type Owner struct {
 	// root is set on an owner made with NewRoot, which its maker
 	// disposes: an owner it was made under going does not take it.
 	root bool
+	// out and outSig hold this root's outside-value signal (outside.go),
+	// referenced weakly by out so an unclosed root goes once unreachable.
+	out    *outside
+	outSig *Signal[int]
+	// scope is the host context (ui's *Context) inherited by owners and
+	// entered while computations owned by this owner run.
+	scope any
+}
+
+// CurrentScope, EnterScope and ExitScope let the UI package associate an
+// Owner with its window's Context so memos, bindings and effects owned by
+// a window run with that window's Context current even when re-evaluated
+// outside a frame or from another window's handler.
+var (
+	CurrentScope func() any
+	EnterScope   func(scope any) int
+	ExitScope    func(saved int)
+)
+
+// SetScope associates o with a host context (e.g. a window's *ui.Context)
+// inherited by child owners and entered while computations owned by o run.
+func (o *Owner) SetScope(scope any) {
+	if o != nil {
+		o.scope = scope
+	}
 }
 
 // ownedThing is a memo or effect, or an owner made with NewOwner.
@@ -48,7 +75,11 @@ func currentOwner() *Owner {
 		return nil
 	}
 	if n.inner == nil {
-		n.inner = &Owner{depth: n.depth, up: n.owner, disposed: n.flags&disposed != 0}
+		var scope any
+		if n.owner != nil {
+			scope = n.owner.scope
+		}
+		n.inner = &Owner{depth: n.depth, up: n.owner, scope: scope, disposed: n.flags&disposed != 0}
 	}
 	rt.owner = n.inner
 	return n.inner
@@ -76,12 +107,14 @@ func (p *Owner) own(t ownedThing) {
 func NewOwner() *Owner {
 	o := &Owner{}
 	if p := currentOwner(); p != nil {
-		o.parent, o.up, o.depth = p, p, p.depth+1
+		o.parent, o.up, o.depth, o.scope = p, p, p.depth+1, p.scope
 		if p.disposed {
 			o.disposed = true
 			return o
 		}
 		p.own(ownedThing{owner: o})
+	} else if CurrentScope != nil {
+		o.scope = CurrentScope()
 	}
 	return o
 }
@@ -90,7 +123,9 @@ func NewOwner() *Owner {
 func NewRoot() *Owner {
 	o := &Owner{root: true}
 	if p := currentOwner(); p != nil {
-		o.up, o.depth = p, p.depth+1
+		o.up, o.depth, o.scope = p, p.depth+1, p.scope
+	} else if CurrentScope != nil {
+		o.scope = CurrentScope()
 	}
 	return o
 }
@@ -152,12 +187,13 @@ func (n Node) Retry() { Retry(n) }
 func Retry(nodes ...Node) {
 	seen := map[*node]bool{}
 	Batch(func() {
+		var sources []*node
 		for _, n := range nodes {
 			if n.n == nil || n.n.flags&disposed != 0 || seen[n.n] {
 				continue
 			}
 			seen[n.n] = true
-			retrySources(n.n, seen)
+			sources = appendRetrySources(sources, n.n, seen)
 			n.n.flags |= dirty
 			switch n.n.kind {
 			case kindEffect:
@@ -169,12 +205,18 @@ func Retry(nodes ...Node) {
 				}
 			}
 		}
+		// A retry can flush the queue and change the links we just walked.
+		for _, src := range sources {
+			if src.flags&disposed == 0 && src.status&errored != 0 {
+				src.self.(asyncNode).retry()
+			}
+		}
 	})
 }
 
-// retrySources has the failed sources of n ask again, each once (seen):
-// memos compute when read next, an Async fetches again.
-func retrySources(n *node, seen map[*node]bool) {
+// appendRetrySources collects the failed Asyncs n read, each once, and
+// marks failed memos to compute when read next.
+func appendRetrySources(sources []*node, n *node, seen map[*node]bool) []*node {
 	for l := n.deps; l != nil; l = l.nextDep {
 		src := l.src
 		if src.status&errored == 0 || seen[src] {
@@ -183,12 +225,13 @@ func retrySources(n *node, seen map[*node]bool) {
 		seen[src] = true
 		switch src.kind {
 		case kindAsync:
-			src.self.(asyncNode).retry()
+			sources = append(sources, src)
 		case kindMemo:
-			retrySources(src, seen)
+			sources = appendRetrySources(sources, src, seen)
 			src.flags |= dirty
 		}
 	}
+	return sources
 }
 
 // Throw gives err to the innermost owner from o up that takes errors
@@ -272,6 +315,9 @@ func fail(n *node, err any) bool {
 			continue
 		}
 		n.status &^= held
+		if n.kind == kindMemo && n.status&failed == 0 {
+			failedMemos = append(failedMemos, n)
+		}
 		n.status |= failed
 		if load != nil && load != o {
 			block(n)
@@ -295,10 +341,40 @@ func settled(n *node) {
 // recovered says that n failed no more.
 func recovered(n *node) {
 	n.status &^= failed
+	if n.kind == kindMemo {
+		failedMemos = slices.DeleteFunc(failedMemos, func(m *node) bool { return m == n })
+	}
 	if o := boundaryOf(n.owner, false); o != nil && o.bound.Recover != nil {
 		fn := o.bound.Recover
 		Untrack(func() struct{} { fn(Node{n}); return struct{}{} })
 	}
+}
+
+// failedMemos are the memos that failed in their turn of a flush.
+var failedMemos []*node
+
+// settleUnread settles the failed memos that no effect reads any more,
+// itself or through other memos: nothing would compute them again, nor
+// end their failure.
+func settleUnread() {
+	for {
+		i := slices.IndexFunc(failedMemos, func(m *node) bool { return !watched(m) })
+		if i < 0 {
+			return
+		}
+		settled(failedMemos[i])
+	}
+}
+
+// watched reports whether an effect reads memo m, itself or through other
+// memos.
+func watched(m *node) bool {
+	for l := m.subs; l != nil; l = l.nextSub {
+		if l.obs.kind != kindMemo || watched(l.obs) {
+			return true
+		}
+	}
+	return false
 }
 
 // block tells n's loading boundary that it waits for n.

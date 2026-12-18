@@ -36,9 +36,15 @@ ui.Button("Commit").
   feels instant.
 - **Placement.** The tip goes above the element, centered (`SideTop`, offset
   `6`), or flips below it when there is no room above.
+  [`TooltipPlacement` and `TooltipFollowsPointer`](#placement) place it
+  otherwise.
 - **Dismissal.** Moving the pointer off the element hides the tip. Pressing
   the element or pressing Escape hides it until the pointer (or focus) leaves
   and returns.
+- **Scrolling.** The tip hides as the wheel or a touchpad scrolls its element,
+  and shows again after the delay once the pointer moves. An element that the
+  scroll brings under the pointer shows its tip once the scrolling stops and
+  the delay passes.
 - **Nesting and disabled elements.** Over nested elements, the innermost
   element's tip shows, and only one tip shows at a time. A disabled element
   still shows its tip under the pointer so it can explain why it is
@@ -50,9 +56,7 @@ its text.
 ## The delay
 
 `Theme.TooltipDelay` controls how long the pointer rests before a tip appears:
-`0` is `0.6` seconds, and a negative duration shows tips immediately. The warm
-window where the next tip appears immediately scales with it (two thirds of
-the delay):
+`0` is `0.6` seconds, and a negative duration shows tips immediately:
 
 ```go
 c := ui.Current()
@@ -60,6 +64,57 @@ t := *c.Theme()
 t.TooltipDelay = 300 * time.Millisecond
 c.SetTheme(&t)
 ```
+
+`Theme.TooltipWarm` controls how long after a tip hides the next one appears
+immediately: `0` is two thirds of the delay. A negative duration makes the
+pointer rest on every element for the whole delay, even when it comes straight
+from an element whose tip shows. That suits a dense list, where tips following
+the pointer would cover the rows below.
+[`ui.Themed`](styling.md#themes-for-part-of-a-view) sets it for the list alone,
+while the toolbar above it keeps the default:
+
+```go
+c := ui.Current()
+ui.Themed(func() *ui.Theme {
+	t := *c.Theme()
+	t.TooltipWarm = -1
+	return &t
+}).Style(s.Background(s.Transparent)).Children(func() {
+	ui.For(files, key, func(f File) {
+		ui.Text(f.Name).Tooltip(f.Path)
+	})
+})
+```
+
+The theme around the element the pointer comes to decides, and a tip shown for
+keyboard focus always appears immediately.
+
+## Placement
+
+`TooltipPlacement` places an element's tip on another side, aligned
+another way, or further from it, as any overlay's
+[`ui.Placement`](overlays.md); it still flips where there is no room and
+stays in the window:
+
+```go
+ui.Button("Back").Tooltip("Go back").TooltipPlacement(ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 4})
+```
+
+`TooltipFollowsPointer` has the tip follow the pointer while it is on the
+element. With no axis, the tip goes by the pointer itself, so a wide row's
+preview shows where the pointer is rather than over the row's middle.
+Along `s.Horizontal` alone, it stays beside the element and follows the
+pointer's x, as a chart's value above its plot does, and along
+`s.Vertical` its y. A tip shown for the keyboard focus goes by the element:
+
+```go
+ui.For(results, key, func(r Result) {
+	ui.Row().Style(s.Width(s.Fill)).Tooltip(r.Snippet).TooltipFollowsPointer()
+})
+chart.Tooltip(value).TooltipFollowsPointer(s.Horizontal)
+```
+
+Both work for `ui.TooltipBase`'s tips too.
 
 ## Custom tips
 

@@ -198,7 +198,7 @@ doc.Changed()
 ]
 ```
 
-在 Linux 和 Windows 上，每个打开的文件都会再次启动应用：调用 `App.RequestSingleInstanceLock`，让第一个实例打开它们。
+在 Android 上，`fileAssociations` 也会让应用出现在匹配 MIME 类型的系统分享面板中。分享的 `content://` 文件会先复制到应用缓存，再把本地路径传给 `App.OnOpenFile`。在 Linux 和 Windows 上，每个打开的文件都会再次启动应用：调用 `App.RequestSingleInstanceLock`，让第一个实例打开它们。
 
 打开已打开的文件时，会聚焦对应窗口。在 macOS 上，应用会像文稿应用那样在没有窗口时保持运行，点击它的 Dock 图标会创建一个无标题文稿。
 

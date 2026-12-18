@@ -31,13 +31,11 @@ func PrecompileEffect(src string) {
 		sharedEffectCode.Store(&code)
 	})
 	e := effects.entry(src)
-	effects.running.Add(1)
-	go func() {
-		defer effects.running.Done()
+	effects.running.Go(func() {
 		effects.sem <- struct{}{}
 		defer func() { <-effects.sem }()
 		e.run()
-	}()
+	})
 }
 
 // WaitPrecompiles waits for the goroutines PrecompileEffect started,

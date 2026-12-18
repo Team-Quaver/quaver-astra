@@ -18,6 +18,11 @@ type SplitLimits struct {
 	SecondMin, SecondMax float32
 }
 
+// clamped returns l with no limit under zero, which is none.
+func (l SplitLimits) clamped() SplitLimits {
+	return SplitLimits{FirstMin: max(l.FirstMin, 0), FirstMax: max(l.FirstMax, 0), SecondMin: max(l.SecondMin, 0), SecondMax: max(l.SecondMax, 0)}
+}
+
 // swapped returns l with its panes' limits swapped.
 func (l SplitLimits) swapped() SplitLimits {
 	return SplitLimits{FirstMin: l.SecondMin, FirstMax: l.SecondMax, SecondMin: l.FirstMin, SecondMax: l.FirstMax}
@@ -63,7 +68,9 @@ type splitState struct {
 	second                bool
 	gap                   float32
 	gapSet                bool
+	collapsed             bool
 	lim                   SplitLimits
+	limFn                 func(room float32) SplitLimits
 	reset                 float32
 	resetSet              bool
 	dragFrom, dragPointer float32
@@ -90,8 +97,9 @@ const (
 // double click on the divider put first back at a size the app chooses,
 // and Second makes size the width of second instead, as a panel at the
 // end of a window takes. Gap spaces the panes apart without drawing the
-// divider's line, and Limits gives either pane a minimum and a maximum
-// size. Dragging the divider lays out the two panes, and what in them
+// divider's line, and Limits and LimitsFunc give either pane a minimum and
+// a maximum size; Collapsed hides first, and the divider, while second takes all
+// the room. Dragging the divider lays out the two panes, and what in them
 // follows their size.
 //
 //	ui.Split(app.sidebarWidth, app.files, app.editor).Style(s.Width(s.Fill), s.Height(s.Fill))
@@ -129,8 +137,45 @@ func (sp *SplitElement) Reset(v float32) *SplitElement {
 // window: the first pane then takes the rest of the room.
 func (sp *SplitElement) Second() *SplitElement {
 	sp.s.second = true
+	if sp.s.collapsed {
+		sp.s.hide(sp.c)
+	}
 	sp.s.layout()
 	return sp
+}
+
+// Collapsed hides the pane the size measures, and the divider, while v is
+// true, as a sidebar or an inspector the user hides: the other pane takes
+// all the room, and the size stays for when it shows again. The pane
+// hidden keeps what is in it, as Hidden does: its scroll positions, what
+// it measured, its state; the focus inside it moves out. With Second, it
+// is the second pane that collapses.
+//
+//	ui.Split(app.sidebarWidth, app.files, app.editor).Collapsed(app.sidebarHidden)
+func (sp *SplitElement) Collapsed[V BoolValue](v V) *SplitElement {
+	s := sp.s
+	bindBool(v, func(on bool) {
+		if sp.node() == 0 || s.collapsed == on {
+			return
+		}
+		s.collapsed = on
+		s.hide(sp.c)
+		s.layout()
+	})
+	return sp
+}
+
+// hide hides the pane the size measures and the divider while the split
+// is collapsed, and shows the other pane.
+func (s *splitState) hide(c *Context) {
+	sized, rest := s.a, s.b
+	if s.second {
+		sized, rest = s.b, s.a
+	}
+	el := func(id nodeID) Element { return Element{c: c, id: id, gen: s.e.n(id).gen} }
+	el(rest).Hidden(false)
+	el(sized).Hidden(s.collapsed)
+	el(s.div).Hidden(s.collapsed)
 }
 
 // Gap spaces the two panes apart by v DIPs without drawing the 1 DIP line
@@ -148,9 +193,25 @@ func (sp *SplitElement) Gap(v float32) *SplitElement {
 // from either edge, both as the user drags it and as the arrows move it,
 // and the panes keep within them as the room changes.
 func (sp *SplitElement) Limits(l SplitLimits) *SplitElement {
-	l.FirstMin, l.FirstMax = max(l.FirstMin, 0), max(l.FirstMax, 0)
-	l.SecondMin, l.SecondMax = max(l.SecondMin, 0), max(l.SecondMax, 0)
-	sp.s.lim = l
+	sp.s.lim, sp.s.limFn = l.clamped(), nil
+	sp.s.layout()
+	return sp
+}
+
+// LimitsFunc gives the panes limits that depend on the room: fn returns
+// them for room, the DIPs the panes and the divider share along the split,
+// as the split is laid out, so that they hold from its first frame and as
+// the room changes, as Limits' would. It runs as the divider moves too:
+// keep it a computation of room. After what else it reads changes, call
+// LimitsFunc again, as in an Effect. Of Limits and LimitsFunc, the last
+// called decides, and a nil fn sets no limits.
+//
+//	// The first pane takes a fifth of the room at most.
+//	sp.LimitsFunc(func(room float32) ui.SplitLimits {
+//		return ui.SplitLimits{FirstMax: room / 5}
+//	})
+func (sp *SplitElement) LimitsFunc(fn func(room float32) SplitLimits) *SplitElement {
+	sp.s.lim, sp.s.limFn = SplitLimits{}, fn
 	sp.s.layout()
 	return sp
 }
@@ -191,6 +252,12 @@ func split(c *Context, size *Signal[float32], first, second func(), vertical, pe
 			s.grip = grip.id
 			grip.OnHover(func(in bool) { s.hovered.Set(in) })
 			grip.OnPointer(s.pointer)
+			// A finger moving along the divider's axis drags it rather
+			// than a draggable ancestor.
+			e.touchOf(grip.id).drags = panX
+			if vertical {
+				e.touchOf(grip.id).drags = panY
+			}
 		})
 		s.b = c.add(kindBox).baseStyle(style.Overflow(style.Clip)).Children(second).id
 		div.OnKey(s.key)
@@ -245,12 +312,16 @@ func (s *splitState) access(n *platform.AccessNode) {
 func (s *splitState) lineShown() bool { return s.dragging || s.hovered.Peek() }
 
 // limits returns the split's limits with the pane its size measures
-// first.
+// first, in the room it has where they depend on it (LimitsFunc).
 func (s *splitState) limits() SplitLimits {
-	if s.second {
-		return s.lim.swapped()
+	l := s.lim
+	if s.limFn != nil {
+		l = s.limFn(max(s.total(), 0)).clamped()
 	}
-	return s.lim
+	if s.second {
+		return l.swapped()
+	}
+	return l
 }
 
 // total returns the room the panes share, as last laid out.
@@ -296,6 +367,11 @@ func (s *splitState) fit(iw, ih float32) {
 	sized, rest := s.a, s.b
 	if s.second {
 		sized, rest = s.b, s.a
+	}
+	if s.collapsed {
+		// The pane shown takes all the room, the other hidden.
+		s.size1(rest, s.along(room))
+		return
 	}
 	s.size1(sized, s.along(at))
 	s.size1(rest, s.along(s.rest(at, room)))
@@ -408,9 +484,11 @@ func (s *splitState) key(k KeyEvent) bool {
 // double click.
 func (s *splitState) pointer(ev PointerEvent) {
 	e := s.e
-	along := ev.Window.X
+	// Where the panes are laid out, under the poses around them.
+	at := e.unpose(s.box, ev.Window)
+	along := at.X
 	if s.vertical {
-		along = ev.Window.Y
+		along = at.Y
 	}
 	if ev.Button != 0 && (ev.Kind == PointerPress || ev.Kind == PointerMove) {
 		return

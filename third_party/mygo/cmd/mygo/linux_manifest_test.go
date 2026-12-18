@@ -183,7 +183,7 @@ func TestLinuxManifestPackages(t *testing.T) {
 	if !strings.Contains(control, "\nDepends: libgtk-4-1 (>= 4.14), gst-base\n") {
 		t.Errorf("the package does not depend on the packages of the app's packages:\n%s", control)
 	}
-	if !strings.Contains(control, "\nRecommends: gst-libav, libsecret-1-0, libayatana-appindicator3-1\n") {
+	if !strings.Contains(control, "\nRecommends: gst-libav, libsecret-1-0\n") {
 		t.Errorf("the package does not recommend them:\n%s", control)
 	}
 	pkgbuild, err := os.ReadFile(filepath.Join(stage, pkgbuildName))
@@ -193,7 +193,7 @@ func TestLinuxManifestPackages(t *testing.T) {
 	if !strings.Contains(string(pkgbuild), "\ndepends=('gtk4>=1:4.14' 'gst-base')\n") {
 		t.Errorf("the PKGBUILD does not depend on them:\n%s", pkgbuild)
 	}
-	if !strings.Contains(string(pkgbuild), "\noptdepends=('gst-libav: h.264' 'libsecret: store secrets in the system keyring' 'libayatana-appindicator: show a tray icon')\n") {
+	if !strings.Contains(string(pkgbuild), "\noptdepends=('gst-libav: h.264' 'libsecret: store secrets in the system keyring')\n") {
 		t.Errorf("the PKGBUILD does not recommend them:\n%s", pkgbuild)
 	}
 	if tool, err := exec.LookPath("rpm"); err == nil {

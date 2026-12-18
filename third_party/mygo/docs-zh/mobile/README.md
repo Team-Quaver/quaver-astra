@@ -78,6 +78,7 @@ mygo.KeepState(a)
 - **辅助功能**：VoiceOver 和 TalkBack 能朗读原生 UI 的元素并对它们操作。
 - **Android 的返回**会弹出最后推入的窗口、在网页中后退、关闭原生 UI 中 Escape 会关闭的东西、在 `ui.Router` 中后退，否则让应用在后台继续运行。系统会提前知道这些，以支持预测性返回：`ui.Router` 的页面跟随手势移动，没有可返回的内容时，系统显示应用离开的动画。
 - **生命周期**：应用从不自己退出。进入后台是电源事件 `"suspend"`（`Power.OnSuspend`），回到前台是 `"resume"` 和 `App.OnActivate`。两者之间帧会停止。系统可能在后台结束应用：`App.OnSaveState` 保存恢复所需的内容，下次启动时可以在 `App.RestoredState` 中找到。
+- **文件关联**（`fileAssociations`）让“文件”应用为这些文件列出此应用，它们会传给 `App.OnOpenFile`：在 iOS 上是文件所在的位置，在 Android 上是应用缓存中的副本。在 Android 上，应用还会成为这些 MIME 类型的分享面板目标。
 - **内存**：系统内存不足时会调用 `App.OnMemoryWarning`。原生 UI 这时会释放渲染器的纹理和文本缓存，下一帧再重新创建。
 - **深度链接**（`urlSchemes`）通过 `App.OnOpenURL` 打开应用。
 - **对话框**：消息框是系统的警告框；`Dialog.Open` 显示系统的文稿选择器，并在应用的临时文件中提供所选文件的副本。`Dialog.Save` 提供一个用于写入的临时文件；`Dialog.SaveCopy` 让用户选择应用生成的文件存放到哪里。

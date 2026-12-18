@@ -70,7 +70,12 @@ var linkSpan = &lazyStyle{make: func() style.Attr {
 // Its Margin's left and right keep room outside that, between the run
 // and the words beside it, as code in a sentence: none at the start or
 // end of a line, as the spacing CJK typesetting puts between scripts.
-// Its BaselineShift raises it, as a superscript.
+// Its BaselineShift raises it, as a superscript. Its Pose shows its
+// words where it puts them, about their box, turning them in 3D
+// (RotateX, RotateY, Z, Perspective) as it turns an element, and
+// BackfaceHidden hides them while their back is turned; its Opacity
+// fades them and its Blur (Element.Blur) blurs them, all without moving
+// the words around them.
 //
 // A run with OnClick, as a Link, is a link: Tab and Shift+Tab stop at it,
 // the focus ring goes around its words on each line they take, and Enter
@@ -189,6 +194,9 @@ type textNode struct {
 	// hover is the run the pointer is on, press the one it pressed, fl
 	// the link with the keyboard's focus, -1 for none.
 	hover, press, fl int
+	// linkPress is the press on the link press is, which a drag from it
+	// selects from.
+	linkPress PointerEvent
 	// tips says runs have tooltips (richtext_tips.go).
 	tips bool
 	// posed are the runs with a pose as the text paints, which then
@@ -197,6 +205,8 @@ type textNode struct {
 	posed  []posedRun
 	parted bool
 	part   nodeID
+	// blurs says a run has a Blur (richtext_blur.go), as last composed.
+	blurs bool
 
 	// selectable lets the pointer select the text; caret and anchor are
 	// the ends of the selection, unit, from and to what a press selected,
@@ -521,7 +531,7 @@ func (tn *textNode) pointerOver(x, y float32) style.CursorShape {
 	if k >= 0 && tn.isLink(k) {
 		return style.CursorPointer
 	}
-	if tn.selectable || !tn.unselectable && tn.e.selScopeAround(tn.id) != nil {
+	if tn.selects() {
 		return style.CursorText
 	}
 	return 0
@@ -535,7 +545,9 @@ func (tn *textNode) hovered(in bool) {
 }
 
 // pointer follows a press: on a link, a release on it opens it; elsewhere
-// it selects, as in a text input.
+// it selects, as in a text input. A drag from a link in a text that
+// selects selects once it went a few DIPs, as in NSTextView, and the
+// link no longer opens.
 func (tn *textNode) pointer(ev PointerEvent) {
 	e := tn.e
 	switch ev.Kind {
@@ -548,31 +560,18 @@ func (tn *textNode) pointer(ev PointerEvent) {
 			tn.focusLink(tn.press)
 		}
 		tn.scoped = nil
-		if tn.press < 0 && !tn.selectable && !tn.unselectable {
-			// A press beside the links of a text in a Selectable
-			// container selects in the container.
-			if sc := e.selScopeAround(tn.id); sc != nil {
-				tn.scoped = sc
-				sc.pointer(ev)
-				return
-			}
-		}
-		if tn.press >= 0 || !tn.selectable || ev.Button != 0 {
+		if tn.press >= 0 {
+			tn.linkPress = ev
 			return
 		}
-		e.setFocus(tn.id, false)
-		i := tn.indexAt(ev.X, ev.Y)
-		tn.unit = max(1, min(ev.Clicks, 3))
-		if ev.Mods&Shift != 0 && tn.unit == 1 {
-			tn.caret = i
-			tn.from, tn.to = tn.anchor, tn.anchor
-		} else {
-			tn.from, tn.to = tn.unitAt(i, tn.unit)
-			tn.anchor, tn.caret = tn.from, tn.to
-		}
-		tn.selectingChanged()
-		e.mark(tn.id, dirtyPaint)
+		tn.startSelection(ev)
 	case PointerMove:
+		if p := tn.linkPress; tn.press >= 0 && p.Button == 0 && tn.selects() {
+			if dx, dy := ev.Window.X-p.Window.X, ev.Window.Y-p.Window.Y; dx*dx+dy*dy >= dragSlop*dragSlop {
+				tn.press = -1
+				tn.startSelection(p)
+			}
+		}
 		if tn.scoped != nil {
 			tn.scoped.pointer(ev)
 			return
@@ -600,6 +599,42 @@ func (tn *textNode) pointer(ev PointerEvent) {
 			tn.open(k)
 		}
 	}
+}
+
+// selects reports whether a press on the text selects, in it or in the
+// Selectable container around it.
+func (tn *textNode) selects() bool {
+	return tn.selectable || !tn.unselectable && tn.e.selScopeAround(tn.id) != nil
+}
+
+// startSelection begins the selection the press ev makes, beside the
+// links or dragging from one.
+func (tn *textNode) startSelection(ev PointerEvent) {
+	e := tn.e
+	if !tn.selectable && !tn.unselectable {
+		// A press in a text that selects nothing selects in the
+		// Selectable container around it.
+		if sc := e.selScopeAround(tn.id); sc != nil {
+			tn.scoped = sc
+			sc.pointer(ev)
+			return
+		}
+	}
+	if !tn.selectable || ev.Button != 0 {
+		return
+	}
+	e.setFocus(tn.id, false)
+	i := tn.indexAt(ev.X, ev.Y)
+	tn.unit = max(1, min(ev.Clicks, 3))
+	if ev.Mods&Shift != 0 && tn.unit == 1 {
+		tn.caret = i
+		tn.from, tn.to = tn.anchor, tn.anchor
+	} else {
+		tn.from, tn.to = tn.unitAt(i, tn.unit)
+		tn.anchor, tn.caret = tn.from, tn.to
+	}
+	tn.selectingChanged()
+	e.mark(tn.id, dirtyPaint)
 }
 
 // isSelecting reports whether the pointer pressed on the text alone is
@@ -800,6 +835,9 @@ func (tn *textNode) paintAll(p *Painter, l *text.Layout, x, y float32, ts *textS
 	}
 	if len(tn.spans) > 0 {
 		tn.paintBackgrounds(p, l, x, y)
+	}
+	if tn.e.marks != nil {
+		tn.e.marks.paint(p, tn.id, l, x, y, tn.selParts)
 	}
 	tn.paintSelection(p, l, x, y, ts)
 	if len(tn.spans) == 0 {

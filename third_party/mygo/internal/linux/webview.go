@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -49,7 +49,7 @@ func initWebViewCallbacks() {
 		s := w.host.surface
 		sx, sy := surfacePoint(event)
 		x, y := w.host.toWidget(s.area, sx, sy)
-		s.send(scrollEvent(event, x, y))
+		s.send(s.scrollEvent(event, x, y))
 		return true
 	})
 	// A key the page leaves unhandled, which WebKit forwards to the view's
@@ -223,7 +223,11 @@ func (w *window) present(p *platform.WebViewPlacement, width int32) {
 		scale = float64(width) / pw
 	}
 	if old := cmp.Or(w.pageScale, 1); scale != old {
-		webkitWebViewSetZoomLevel(w.web, webkitWebViewGetZoomLevel(w.web)/old*scale)
+		// A new zoom repaints the page too: a nudge in flight
+		// (nudgeZoom) has nothing left to restore.
+		zoom := w.zoomLevel()
+		w.scaleZoom = 0
+		webkitWebViewSetZoomLevel(w.web, zoom/old*scale)
 		w.pageScale = scale
 	}
 	var corners [4]float64

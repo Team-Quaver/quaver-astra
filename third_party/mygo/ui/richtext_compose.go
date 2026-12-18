@@ -89,7 +89,7 @@ func (tn *textNode) compose() {
 	t := &e.styles
 	tn.slots = tn.slots[:0]
 	at := 0
-	tips, menus := false, false
+	tips, menus, blurs := false, false, false
 	// walk takes the runs and the elements inside p, the style of the
 	// RichTexts they are in (under) under theirs.
 	var walk func(p nodeID, under *cstyle)
@@ -132,6 +132,7 @@ func (tn *textNode) compose() {
 				if x != nil {
 					tips = tips || x.desc != "" || n.flags&flagTip != 0
 					menus = menus || x.run != nil && x.run.menu != nil
+					blurs = blurs || x.fx != nil // a layer, of its Blur
 				}
 			default:
 				// An element in the lines: one object.
@@ -154,6 +155,7 @@ func (tn *textNode) compose() {
 		}
 	}
 	tn.apply(spans, runs, looks)
+	tn.blurs = blurs
 	if tips {
 		tn.tips = true
 		e.n(id).flags |= flagTip | flagHovers

@@ -253,10 +253,12 @@ busy. It plays in stereo, about 40 ms ahead, at the rate of the voice that
 starts it: a sound of 44.1 kHz is not resampled to 48 kHz first, and the
 system hears the rate the file has, which PipeWire and the other system
 mixers can follow. Players of other rates are resampled as they play.
-Those that play faster than the output, a sound of 88.2, 96 or 192 kHz or
-one sped up, go through a low-pass first, flat to 20 kHz and 80 dB down
-from 24 kHz, so that what they have above 24 kHz does not fold back as a
-tone you hear; it costs about 1% of a core for each such player at 96 kHz.
+Upsampling and downsampling use the same linear-phase polyphase Kaiser-Sinc
+resampler. At normal playback speed, the response is flat through 20 kHz
+at both 44.1 and 48 kHz output, with at least 115 dB of stopband
+attenuation and image rejection. Even as playback speed changes, alias
+suppression stays at 16-bit quality. The resampler allocates no memory
+on the hot path.
 
 An app that plays music and effects marks the music primary, so that the
 output takes the music's rate and the effects are mixed into it:

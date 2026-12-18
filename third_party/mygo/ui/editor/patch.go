@@ -154,8 +154,8 @@ func gitNames(s string) (string, string, bool) {
 			return strings.TrimPrefix(a, "a/"), strings.TrimPrefix(b, "b/"), true
 		}
 	}
-	if i := strings.Index(s, " b/"); i >= 0 {
-		return strings.TrimPrefix(s[:i], "a/"), s[i+3:], true
+	if before, after, ok := strings.Cut(s, " b/"); ok {
+		return strings.TrimPrefix(before, "a/"), after, true
 	}
 	return "", "", false
 }
@@ -378,9 +378,10 @@ func (d *DiffState) SetPatch(p FilePatch) {
 // SetPatchFiles shows a file's patch with the files it was made from: Old
 // and New become old and new, and the patch's runs of - and + lines are
 // the changes, as git diff found them, not what comparing the texts would
-// find. Unchanged lines between them collapse and expand as in any diff,
-// and the lines are numbered as in the files. It returns an error, and
-// changes nothing, when the patch is binary or does not make new from old.
+// find. With IgnoreWhitespace enabled, it compares the complete files.
+// Unchanged lines collapse and expand as in any diff, and the lines are
+// numbered as in the files. It returns an error, and changes nothing,
+// when the patch is binary or does not make new from old.
 func (d *DiffState) SetPatchFiles(p FilePatch, old, new string) error {
 	defer d.update()
 	got, err := p.Apply(old)
@@ -413,7 +414,7 @@ func (d *DiffState) showPatch(p FilePatch, old, new *Buffer, hunks []diff.Hunk) 
 	d.partial = nil
 	d.prepared = diffPrepared{}
 	m := &d.model
-	m.set(d.Old, d.New, !d.Editable)
+	m.set(d.Old, d.New, !d.Editable, false)
 	m.oldText, m.oldVer = d.Old.snapshot()
 	m.newText, m.newVer = d.New.snapshot()
 	m.hunks, m.words = hunks, nil

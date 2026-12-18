@@ -125,3 +125,42 @@ func TestListWheelPassesOnAtItsEnd(t *testing.T) {
 		t.Fatalf("notches past the end of the list left the view around it at %v", got)
 	}
 }
+
+// Turned back at the list's end before the first notch's frame, the
+// notches the other way take the glide back there, as in a scroll view
+// (TestWheelReversedAtEnd).
+func TestListWheelReversedAtEnd(t *testing.T) {
+	tt, l := listWheelView()
+	p := Point{50, 50}
+	tt.MoveTo(p)
+	for range 50 {
+		wheelNotch(tt, p, 120)
+		tt.Advance(2 * wheelDuration)
+	}
+	end := listOffset(tt, l)
+	if end != 3900 {
+		t.Fatalf("scrolled to %v, want the end at 3900", end)
+	}
+	wheelNotch(tt, p, -99)
+	if !wheelNotch(tt, p, 99) {
+		t.Error("the notch back down was not taken")
+	}
+	for range 5 {
+		wheelNotch(tt, p, 99)
+	}
+	tt.Advance(time.Second)
+	if got := listOffset(tt, l); got != end {
+		t.Errorf("rests at %v, want %v", got, end)
+	}
+	// A diagonal notch reversing a vertical-only list does not claim to
+	// have scrolled sideways.
+	wheelNotch(tt, p, -99)
+	took, sideways := tt.e.scroll(p, 40, 99, false)
+	if !took || sideways {
+		t.Errorf("diagonal reversal on vertical list: took=%v sideways=%v, want true false", took, sideways)
+	}
+	tt.Advance(time.Second)
+	if got := listOffset(tt, l); got != end {
+		t.Errorf("after diagonal reversal rests at %v, want %v", got, end)
+	}
+}

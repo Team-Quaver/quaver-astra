@@ -49,10 +49,12 @@ the nearest element that sets one gives it, `false` and `0` too:
 - `s.NoWrap`: keeps text on a single line per paragraph, breaking only at
   newlines.
 - `s.FixedLineHeight`: the height of a line in DIPs, whatever the font
-  size, over `LineHeight`: rows of text that line up with a grid. A line
-  is never shorter than its font's ascent and descent, and a run that falls
-  back to a taller font, as Urdu's Nastaliq beside a Latin font, doesn't
-  make it taller: its ink reaches past the line.
+  size, over `LineHeight`: rows of text that line up with a grid, or a
+  display title set tight. As CSS's `line-height` in px, a line takes that
+  height even under its font's ascent and descent, with the font's box
+  centred on it, and a run that falls back to a taller font, as Urdu's
+  Nastaliq beside a Latin font, doesn't make it taller: their ink reaches
+  past the line. Inline elements still make room for themselves.
 - `s.WavyUnderline` and `s.DottedUnderline`: an underline in a wave, as spell
   checkers mark a word, or in dots. `s.DecorationColor`,
   `s.DecorationThickness` and `s.UnderlineOffset` set the color, the
@@ -292,6 +294,52 @@ ui.RichText(func() {
 	ui.Text("2").Style(s.FontSize(9), s.BaselineShift(6))
 	ui.Text(" · ")
 	ui.Text("Sale").Style(ui.TextShadow(0, 2, 3, s.Palette.Accent))
+})
+```
+
+A run moves, fades and blurs on its own, as an element does, without
+moving the words around it: its `Pose` shows its words where it puts
+them, about the box around them, and takes clicks there, turning them
+in 3D as it turns an element (`RotateX`, `RotateY`, `Z`, `Perspective`,
+or `ui.Transforms`; see [Transforms](transforms.md)), with
+`s.BackfaceHidden` hiding them while their back is turned; its `Opacity`
+fades them and `Invisible` hides them, keeping their place; and
+`Element.Blur` blurs them, where they are or where the pose shows them,
+the words beside them crisp. Each letter a run of its own, a title
+comes in letter by letter:
+
+```go
+ui.RichText(func() {
+	for i, r := range "Welcome" {
+		// in(i) goes from 0 to 1 as letter i comes in.
+		ui.Text(string(r)).
+			Style(s.Dynamic(func() s.Attr {
+				return s.Of(s.Translate(0, 12*(1-in(i))), s.Opacity(in(i)))
+			})).
+			Blur(func() float64 { return 8 * float64(1-in(i)) })
+	}
+}).Style(s.FontSize(40))
+```
+
+Or each letter flips up into place about its horizontal axis, seen in
+perspective, and the letters of a word roll by on a drum, those turned
+past its edge hidden:
+
+```go
+ui.RichText(func() {
+	for i, r := range "Welcome" {
+		ui.Text(string(r)).Style(s.Pose(func() s.Transform {
+			return s.Transform{RotateX: -90 * (1 - in(i)), Perspective: 200}
+		}))
+	}
+})
+ui.RichText(func() {
+	// roll turns the drum, in degrees.
+	for i, r := range "Rolling" {
+		ui.Text(string(r)).Style(s.BackfaceHidden(true), s.Pose(func() s.Transform {
+			return s.Transform{RotateY: roll.Get() + float32(i)*30, Perspective: 120}
+		}))
+	}
 })
 ```
 

@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -21,18 +21,31 @@ import (
 // file reads whole, asynchronously, as the main loop runs.
 
 var (
-	contentOnce                     sync.Once
-	gdkContentFormatsGetMimeTypes   func(f ptr, n *uintptr) ptr
-	gdkContentFormatsNew            func(mimes **byte, n uint32) ptr
-	gdkContentFormatsUnref          func(f ptr)
-	gdkDropReadAsync                func(drop ptr, mimes **byte, prio int32, cancellable, cb, data ptr)
-	gdkDropReadFinish               func(drop, res ptr, mime *ptr, gerr *ptr) ptr
-	gdkClipboardReadAsync           func(cb ptr, mimes **byte, prio int32, cancellable, cb2, data ptr)
-	gdkClipboardReadFinish          func(cb, res ptr, mime *ptr, gerr *ptr) ptr
-	gMemoryOutputStreamNewResizable func() ptr
-	gMemoryOutputStreamStealBytes   func(s ptr) ptr
-	gOutputStreamSpliceAsync        func(out, in ptr, flags, prio int32, cancellable, cb, data ptr)
-	gOutputStreamSpliceFinish       func(out, res ptr, gerr *ptr) int64
+	contentOnce                             sync.Once
+	gdkContentFormatsGetMimeTypes           func(f ptr, n *uintptr) ptr
+	gdkContentFormatsNew                    func(mimes **byte, n uint32) ptr
+	gdkContentFormatsRef                    func(f ptr) ptr
+	gdkContentFormatsUnref                  func(f ptr)
+	gdkContentFormatsUnionDeserializeGTypes func(f ptr) ptr
+	gdkContentFormatsContainGType           func(f, gtype ptr) bool
+	gdkContentFormatsBuilderNew             func() ptr
+	gdkContentFormatsBuilderAddGType        func(b, gtype ptr)
+	gdkContentFormatsBuilderAddMimeType     func(b ptr, mime *byte)
+	gdkContentFormatsBuilderFreeToFormats   func(b ptr) ptr
+	gdkFileListGetType                      func() ptr
+	gdkFileListGetFiles                     func(list ptr) ptr
+	gdkDropReadAsync                        func(drop ptr, mimes **byte, prio int32, cancellable, cb, data ptr)
+	gdkDropReadFinish                       func(drop, res ptr, mime *ptr, gerr *ptr) ptr
+	gdkDropReadValueAsync                   func(drop, gtype ptr, prio int32, cancellable, cb, data ptr)
+	gdkDropReadValueFinish                  func(drop, res ptr, gerr *ptr) ptr
+	gValueGetBoxed                          func(v ptr) ptr
+	gSListFree                              func(list ptr)
+	gdkClipboardReadAsync                   func(cb ptr, mimes **byte, prio int32, cancellable, cb2, data ptr)
+	gdkClipboardReadFinish                  func(cb, res ptr, mime *ptr, gerr *ptr) ptr
+	gMemoryOutputStreamNewResizable         func() ptr
+	gMemoryOutputStreamStealBytes           func(s ptr) ptr
+	gOutputStreamSpliceAsync                func(out, in ptr, flags, prio int32, cancellable, cb, data ptr)
+	gOutputStreamSpliceFinish               func(out, res ptr, gerr *ptr) int64
 
 	gdkContentProviderGetType   func() ptr
 	gObjectWeakRef              func(obj, notify, data ptr)
@@ -185,9 +198,24 @@ func loadContent() {
 		t, o := libGTK, libGIO
 		mustBind(t, &gdkContentFormatsGetMimeTypes, "gdk_content_formats_get_mime_types")
 		mustBind(t, &gdkContentFormatsNew, "gdk_content_formats_new")
+		mustBind(t, &gdkContentFormatsRef, "gdk_content_formats_ref")
 		mustBind(t, &gdkContentFormatsUnref, "gdk_content_formats_unref")
+		mustBind(t, &gdkContentFormatsUnionDeserializeGTypes, "gdk_content_formats_union_deserialize_gtypes")
+		mustBind(t, &gdkContentFormatsContainGType, "gdk_content_formats_contain_gtype")
+		mustBind(t, &gdkContentFormatsBuilderNew, "gdk_content_formats_builder_new")
+		mustBind(t, &gdkContentFormatsBuilderAddGType, "gdk_content_formats_builder_add_gtype")
+		mustBind(t, &gdkContentFormatsBuilderAddMimeType, "gdk_content_formats_builder_add_mime_type")
+		mustBind(t, &gdkContentFormatsBuilderFreeToFormats, "gdk_content_formats_builder_free_to_formats")
+		if bind(t, &gdkFileListGetType, "gdk_file_list_get_type") {
+			bind(t, &gdkFileListGetFiles, "gdk_file_list_get_files")
+		}
 		mustBind(t, &gdkDropReadAsync, "gdk_drop_read_async")
 		mustBind(t, &gdkDropReadFinish, "gdk_drop_read_finish")
+		mustBind(t, &gdkDropReadValueAsync, "gdk_drop_read_value_async")
+		mustBind(t, &gdkDropReadValueFinish, "gdk_drop_read_value_finish")
+		mustBind(libGObject, &gValueGetBoxed, "g_value_get_boxed")
+		mustBind(libGLib, &gSListFree, "g_slist_free")
+		mustBind(o, &gFileGetPath, "g_file_get_path")
 		mustBind(t, &gdkClipboardReadAsync, "gdk_clipboard_read_async")
 		mustBind(t, &gdkClipboardReadFinish, "gdk_clipboard_read_finish")
 		mustBind(o, &gMemoryOutputStreamNewResizable, "g_memory_output_stream_new_resizable")
@@ -270,6 +298,101 @@ func newContentFormats(mimes []string) ptr {
 	return gdkContentFormatsNew(&strs[0], uint32(len(mimes)))
 }
 
+const (
+	portalFileTransferMIME = "application/vnd.portal.filetransfer"
+	portalFilesMIME        = "application/vnd.portal.files"
+	gnomeCopiedFilesMIME   = "x-special/gnome-copied-files"
+)
+
+// newDropContentFormats returns a GdkContentFormats for a drop target,
+// including GdkFileList and portal file-transfer MIME types when files or
+// URI lists are requested (as GNOME Files/Nautilus and Flatpak apps send on
+// Wayland).
+func newDropContentFormats(formats []transfer.Format) ptr {
+	b := gdkContentFormatsBuilderNew()
+	mimes := mimeTypes(formats)
+	for _, m := range mimes {
+		gdkContentFormatsBuilderAddMimeType(b, cs(m))
+	}
+	if slices.Contains(formats, transfer.FileList) || slices.Contains(formats, transfer.URIList) {
+		if gdkFileListGetType != nil {
+			gdkContentFormatsBuilderAddGType(b, gdkFileListGetType())
+		}
+		for _, extra := range []string{portalFileTransferMIME, portalFilesMIME, gnomeCopiedFilesMIME} {
+			if !slices.Contains(mimes, extra) {
+				gdkContentFormatsBuilderAddMimeType(b, cs(extra))
+			}
+		}
+	}
+	return gdkContentFormatsBuilderFreeToFormats(b)
+}
+
+// formatsHaveFileList reports whether f can deserialize a GdkFileList (from
+// an in-process GdkFileList, application/vnd.portal.filetransfer,
+// application/vnd.portal.files, or text/uri-list).
+func formatsHaveFileList(f ptr) bool {
+	if f == 0 || gdkFileListGetType == nil || gdkFileListGetFiles == nil {
+		return false
+	}
+	u := gdkContentFormatsUnionDeserializeGTypes(gdkContentFormatsRef(f))
+	ok := gdkContentFormatsContainGType(u, gdkFileListGetType())
+	gdkContentFormatsUnref(u)
+	return ok
+}
+
+// readDropFileList reads a GdkFileList value asynchronously from drop via
+// GTK's built-in deserializers (covering portal file transfers, GdkFileList,
+// and text/uri-list), returning local file paths and file URIs.
+func readDropFileList(drop ptr, done func(paths, uris []string, ok bool)) {
+	loadContent()
+	if gdkFileListGetType == nil || gdkFileListGetFiles == nil {
+		done(nil, nil, false)
+		return
+	}
+	gObjectRef(drop)
+	id := pending.add(func(source, res ptr) {
+		defer gObjectUnref(drop)
+		var gerr ptr
+		val := gdkDropReadValueFinish(drop, res, &gerr)
+		if val == 0 {
+			gErrorFree(gerr)
+			done(nil, nil, false)
+			return
+		}
+		list := gValueGetBoxed(val)
+		if list == 0 {
+			done(nil, nil, false)
+			return
+		}
+		files := gdkFileListGetFiles(list)
+		if files == 0 {
+			done(nil, nil, false)
+			return
+		}
+		defer gSListFree(files)
+		var paths, uris []string
+		for node := files; node != 0; node = field[ptr](node, 8) {
+			f := field[ptr](node, 0)
+			if f == 0 {
+				continue
+			}
+			p := takeStr(gFileGetPath(f))
+			u := takeStr(gFileGetURI(f))
+			if p != "" {
+				paths = append(paths, p)
+				if u == "" {
+					u = fileURI(p)
+				}
+			}
+			if u != "" {
+				uris = append(uris, u)
+			}
+		}
+		done(paths, uris, len(paths) > 0 || len(uris) > 0)
+	})
+	gdkDropReadValueAsync(drop, gdkFileListGetType(), 0, 0, cbAsyncReady, id)
+}
+
 // offered returns the formats of data offered as MIME types, and the MIME
 // type to read each from, preferring a format's own type over its
 // aliases: a URI list is a list of files too, and any image a PNG, which
@@ -298,7 +421,24 @@ func offered(mimes []string) ([]transfer.Format, map[transfer.Format]string) {
 		}
 		add(f, mime)
 		if f == transfer.URIList {
-			add(transfer.FileList, mime)
+			if !slices.Contains(formats, transfer.FileList) {
+				formats = append(formats, transfer.FileList)
+			}
+			// Prefer standard text/uri-list over portal/desktop-specific aliases
+			// when falling back to raw MIME reads.
+			from[transfer.FileList] = mime
+		}
+		if mime == portalFileTransferMIME || mime == portalFilesMIME || mime == gnomeCopiedFilesMIME {
+			if from[transfer.FileList] == "" {
+				add(transfer.FileList, mime)
+			} else if !slices.Contains(formats, transfer.FileList) {
+				formats = append(formats, transfer.FileList)
+			}
+			if from[transfer.URIList] == "" {
+				add(transfer.URIList, mime)
+			} else if !slices.Contains(formats, transfer.URIList) {
+				formats = append(formats, transfer.URIList)
+			}
 		}
 		if strings.HasPrefix(mime, "image/") && f != transfer.PNG && from[transfer.PNG] == "" {
 			add(transfer.PNG, mime)
@@ -386,7 +526,7 @@ func readClipboard(board ptr, mime string, cancellable ptr, done func([]byte)) {
 // uriListPaths returns the paths of the local files of a URI list.
 func uriListPaths(data []byte) []string {
 	var paths []string
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue

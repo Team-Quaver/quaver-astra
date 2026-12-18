@@ -395,7 +395,8 @@ func buildSwiftModule(dir, goarch string, release bool) (nativeBuild, error) {
 	if err != nil {
 		return nativeBuild{}, err
 	}
-	key := fmt.Sprint(m.Name, " ", goarch, " ", release, " ", hash)
+	var key strings.Builder
+	fmt.Fprint(&key, m.Name, " ", goarch, " ", release, " ", hash)
 	var depFlags []string
 	for _, path := range slices.Sorted(maps.Keys(m.Deps)) {
 		dep := m.Deps[path]
@@ -413,9 +414,9 @@ func buildSwiftModule(dir, goarch string, release bool) (nativeBuild, error) {
 		// SwiftPM puts the .swiftmodule of a build in Modules, from Swift
 		// 6, and next to the library before.
 		depFlags = append(depFlags, "-Xswiftc", "-I", "-Xswiftc", filepath.Join(bin, "Modules"), "-Xswiftc", "-I", "-Xswiftc", bin, "-Xlinker", "-L", "-Xlinker", bin, "-Xlinker", "-l"+dep.Name)
-		key += " " + d.key // it changes with them
+		key.WriteString(" " + d.key) // it changes with them
 	}
-	return buildSwiftProduct(dir, filepath.Join(dir, "swift"), m.Name, "native module "+m.Package, depFlags, key, goarch, release)
+	return buildSwiftProduct(dir, filepath.Join(dir, "swift"), m.Name, "native module "+m.Package, depFlags, key.String(), goarch, release)
 }
 
 // buildSwiftLibrary builds the Swift library lib that the package in dir
@@ -673,9 +674,7 @@ func nativeEntitlements(c *Config, dir string) (string, error) {
 		return app, nil
 	}
 	merged := map[string]any{}
-	for k, v := range c.native.entitlements {
-		merged[k] = v
-	}
+	maps.Copy(merged, c.native.entitlements)
 	if app != "" {
 		data, err := os.ReadFile(app)
 		if err != nil {
@@ -685,9 +684,7 @@ func nativeEntitlements(c *Config, dir string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%s: %w", c.MacOS.Entitlements, err)
 		}
-		for k, v := range own {
-			merged[k] = v
-		}
+		maps.Copy(merged, own)
 	}
 	var b bytes.Buffer
 	b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n")

@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -26,7 +26,7 @@ var (
 	portalTokens     int
 	vardictType      ptr
 	// portalSettingsCache caches ReadAll for the settings namespaces we read,
-	// invalidated whenever the portal emits SettingChanged.
+	// invalidated on SettingChanged and when the portal changes owners.
 	portalSettingsCache ptr
 	portalSubscribed    bool
 )
@@ -52,28 +52,35 @@ func portalSignal(conn, sender, path, iface, signal, params, data ptr) {
 		if changed := theBackend.portal.changed; changed != nil {
 			changed(params)
 		}
+	case "NameOwnerChanged":
+		// The registration and settings belonged to the old portal. A new
+		// owner need not emit SettingChanged for its initial preferences.
+		portalRegistered = false
+		clearPortalSettingsCache()
+		if childString(params, 2) != "" { // new owner; don't start a portal that just exited
+			portalAppearanceChanged()
+		}
 	case "SettingChanged":
 		clearPortalSettingsCache()
-		// A preference, or the color scheme, changed.
-		ns := gVariantGetChildValue(params, 0)
-		name := goStr(gVariantGetString(ns, nil))
-		gVariantUnref(ns)
-		k := gVariantGetChildValue(params, 1)
-		key := goStr(gVariantGetString(k, nil))
-		gVariantUnref(k)
-		if name != appearanceSettings && name != gnomeInterfaceSettings {
-			return
+		name := childString(params, 0)
+		if name == appearanceSettings && childString(params, 1) == "color-scheme" {
+			portalAppearanceChanged()
+		} else if name == appearanceSettings || name == gnomeInterfaceSettings {
+			theBackend.h.ThemeChanged()
 		}
-		if name == appearanceSettings && key == "color-scheme" && traysAppearanceChanged != nil {
-			// The panels follow the desktop's scheme, whatever the app's.
-			traysAppearanceChanged()
-		}
-		// GTK tells ThemeChanged itself when its setting changes.
-		if name == appearanceSettings && key == "color-scheme" && followsSystem() && followSystemScheme(gtkSettingsGetDefault()) {
-			return
-		}
-		theBackend.h.ThemeChanged()
 	}
+}
+
+// The panels follow the desktop's scheme, whatever the app's.
+func portalAppearanceChanged() {
+	if traysAppearanceChanged != nil {
+		traysAppearanceChanged()
+	}
+	// GTK tells ThemeChanged itself when its setting changes.
+	if followsSystem() && followSystemScheme(gtkSettingsGetDefault()) {
+		return
+	}
+	theBackend.h.ThemeChanged()
 }
 
 // The namespaces of the settings portal that preferences come from.
@@ -87,6 +94,8 @@ func subscribePortalSettings(conn ptr) {
 		return
 	}
 	portalSubscribed = true
+	gDBusConnectionSignalSubscribe(conn, cs("org.freedesktop.DBus"), cs("org.freedesktop.DBus"), cs("NameOwnerChanged"),
+		cs("/org/freedesktop/DBus"), cs(portalName), 0, cbPortalSignal, 0, 0)
 	gDBusConnectionSignalSubscribe(conn, cs(portalName), cs("org.freedesktop.portal.Settings"), cs("SettingChanged"), cs(portalPath), nil, 0, cbPortalSignal, 0, 0)
 }
 
@@ -131,7 +140,7 @@ func isCachedPortalNS(ns string) bool {
 
 // portalSettings reads the settings of namespaces from the desktop portal,
 // as a{sa{sv}}, which the caller unrefs. Read-only settings queries share a
-// single cached ReadAll snapshot, invalidated on SettingChanged.
+// single cached ReadAll snapshot for the current portal.
 func portalSettings(namespaces ...string) (ptr, bool) {
 	allCached := len(namespaces) > 0
 	for _, n := range namespaces {

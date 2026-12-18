@@ -496,8 +496,8 @@ type WindowOptions struct {
 	// AppKit's traffic lights on macOS, and on Linux and Windows controls
 	// the backend puts over the page (see Window.TitleBar).
 	TitleBarStyle string
-	// TitleBarHeight is the height of a hidden title bar in DIPs (Linux,
-	// Windows); 0 is the backend's own.
+	// TitleBarHeight is the height of a hidden title bar in DIPs; 0 is the
+	// backend's own.
 	TitleBarHeight int
 	// HideWindowButtons hides the window controls of a hidden title bar,
 	// which the page draws itself: TitleBar is then zero.
@@ -1439,11 +1439,18 @@ type LaterClipboard interface {
 	WriteTextThen(text string, done func(error))
 }
 
+// FileManager selects a file or directory in its parent. It is separate
+// from Shell so apps that bind services only link it when they use it.
+type FileManager interface {
+	ShowItemInFolder(path string)
+	// RevealItem reports the result on the main thread. The path is absolute.
+	RevealItem(path string, done func(error))
+}
+
 // Shell integrates with the desktop environment.
 type Shell interface {
 	OpenExternal(url string) error
 	OpenPath(path string) error
-	ShowItemInFolder(path string)
 	TrashItem(path string) error
 	// TrashItemResult moves the item at path to the trash and returns the
 	// path where it landed inside the trash directory. It is supported on
@@ -1470,6 +1477,21 @@ type Shell interface {
 	// is supported on macOS, Linux and Windows; other platforms return
 	// (Application{}, ErrUnsupported).
 	DefaultApp(url string) (Application, error)
+}
+
+// ProcessLauncher lets a Shell handle process launches itself (the fake
+// records them). Native launchers are functions so an app that never
+// launches a process doesn't link them through its Shell's method set.
+type ProcessLauncher interface {
+	LaunchExecutable(path string, options LaunchOptions) error
+}
+
+// LaunchOptions describes the arguments, environment and working directory
+// of a new process. A nil Env inherits, an empty one starts clean.
+type LaunchOptions struct {
+	Args []string
+	Env  []string
+	Dir  string
 }
 
 // Application is an installed application (Backend.Applications): Path is
@@ -1530,6 +1552,12 @@ type Preferences struct {
 	// HighContrast asks for more contrast: macOS's Increase Contrast,
 	// Windows's contrast themes, the desktop portal's higher contrast.
 	HighContrast bool
+	// AlwaysShowScrollbars reports that the desktop prefers scroll bars to
+	// stay visible rather than hide until scrolling: macOS's "Show scroll
+	// bars: Always" (or an external mouse under "Automatically based on
+	// mouse or trackpad"), Windows's "Always show scrollbars", and Linux's
+	// gtk-overlay-scrolling or GNOME's overlay-scrolling turned off.
+	AlwaysShowScrollbars bool
 	// TextScale is how many times larger than usual text should be, as
 	// Windows's and GNOME's text size settings say; 0 or 1 for usual.
 	TextScale float64
@@ -1669,6 +1697,36 @@ type Network interface {
 // no secret for the service and account.
 var ErrSecretNotFound = errors.New("mygo: secret not found")
 
+// ErrSecretCanceled is what Secrets.Secret fails with when the user
+// dismissed the system's prompt of a secret stored with a presence.
+var ErrSecretCanceled = errors.New("mygo: secret: the user canceled")
+
+// ErrSecretInvalidated is what Secrets.Secret fails with when the secret
+// can no longer be read: its presence was SecretPresenceBiometry and the
+// enrolled biometry changed, or, on Android, the screen lock was removed
+// or the item came from another device's backup.
+var ErrSecretInvalidated = errors.New("mygo: secret: no longer readable on this device")
+
+// SecretPresence is who must confirm they are there for a secret to be
+// read (mygo.SecretPresence).
+type SecretPresence int
+
+const (
+	SecretPresenceNone SecretPresence = iota
+	// SecretPresenceUser: biometry or the device's passcode.
+	SecretPresenceUser
+	// SecretPresenceBiometry: biometry as enrolled when the secret was
+	// stored.
+	SecretPresenceBiometry
+)
+
+// SecretOptions is how a secret is stored (mygo.SecretOptions). The core
+// sets ThisDeviceOnly with a presence.
+type SecretOptions struct {
+	ThisDeviceOnly bool
+	Presence       SecretPresence
+}
+
 // Secrets keeps small secrets in the system's credential store: the
 // Keychain on macOS, the Secret Service on Linux (through libsecret) and
 // the Credential Manager on Windows. A secret is identified by a service,
@@ -1678,9 +1736,15 @@ var ErrSecretNotFound = errors.New("mygo: secret not found")
 // and they may block while the system asks the user, e.g. to unlock the
 // keyring: the core never calls them on the main thread of a running app.
 type Secrets interface {
-	SetSecret(service, account string, secret []byte) error
-	// Secret fails with ErrSecretNotFound when there is none.
-	Secret(service, account string) ([]byte, error)
+	// SetSecret replaces what the store has for service and account with a
+	// secret stored as options say, and fails with ErrUnsupported for
+	// options the store can't keep.
+	SetSecret(service, account string, secret []byte, options SecretOptions) error
+	// Secret fails with ErrSecretNotFound when there is none. Reading a
+	// secret stored with a presence shows the system's prompt with prompt,
+	// the reason, or the system's own words when empty, and fails with
+	// ErrSecretCanceled when the user dismisses it.
+	Secret(service, account, prompt string) ([]byte, error)
 	// DeleteSecret succeeds when there is no secret to delete.
 	DeleteSecret(service, account string) error
 }
@@ -1692,6 +1756,12 @@ type TrayHandler interface {
 	// AppearanceChanged tells that the bar the icon shows on turned dark
 	// or light.
 	AppearanceChanged()
+	// FileDragOver reports local files entering or leaving the icon when
+	// file drops are enabled (macOS).
+	FileDragOver(over bool)
+	// FilesDropped delivers local file paths dropped onto the icon when
+	// file drops are enabled (macOS).
+	FilesDropped(paths []string)
 	// VisibleChanged tells that the icon became visible or hidden (for
 	// example, when the user ⌘-drags a removable icon out of the macOS
 	// menu bar).
@@ -1712,6 +1782,16 @@ type Tray interface {
 	// Dark reports whether the bar the icon shows on is dark.
 	Dark() bool
 	SetImage(png []byte, template bool) error
+	// SetImageSize replaces the icon with a PNG image at an explicit logical
+	// size in points where supported (macOS); an empty png clears the image.
+	// Platforms without explicit logical sizing fall back to SetImage.
+	SetImageSize(png []byte, template bool, width, height int) error
+	// SetAccessibilityLabel sets the accessibility label describing an
+	// image-only status item (macOS). Other platforms ignore it.
+	SetAccessibilityLabel(label string)
+	// SetFileDropEnabled opts the status icon into native file drops (macOS).
+	// Other platforms ignore it.
+	SetFileDropEnabled(enabled bool)
 	SetTitle(title string)
 	// SetTitleMonospaced draws the title in the system's monospaced font,
 	// every character as wide as the others, where the icon has a title

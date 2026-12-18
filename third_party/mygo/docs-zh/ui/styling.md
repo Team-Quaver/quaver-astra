@@ -273,7 +273,7 @@ c.SetTheme(&t)
 - `c.Theme()` 返回窗口当前的 `*ui.Theme`。
 - `c.SetTheme(t)` 把窗口锁定为 `t`；`c.SetTheme(nil)` 恢复跟随系统外观。
 - `c.SetThemes(light, dark)` 以你自己的一对主题跟随系统的浅色/深色设置（`c.SetThemes(nil, nil)` 恢复默认值）。
-- `ui.Theme` 包含 `Dark`、20 种调色板颜色、`Radius`、`FontSize`、`Font`、`Spacing`、`FocusRingWidth`、`FocusRingOffset`、`ScrollbarWidth`、`ScrollbarStyle` 和 `TooltipDelay`（默认 `0.6s`；为负时立即显示）。
+- `ui.Theme` 包含 `Dark`、20 种调色板颜色、`Radius`、`FontSize`、`Font`、`Spacing`、`FocusRingWidth`、`FocusRingOffset`、`ScrollbarWidth`、`ScrollbarStyle`、`TooltipDelay`（默认 `0.6s`；为负时立即显示）和 `TooltipWarm`（一条提示隐藏后多久之内下一条立即显示；为负时从不）。
 - `Theme.Space(n)` 返回主题 `Spacing`（默认 4 DIP）的 `n` 倍，`Theme.Rem(n)` 返回它 `FontSize` 的 `n` 倍，如同 CSS 的 `rem`，让应用自己的元素保持一致的比例：`Spacing` 更大的主题会把它们排得更开。内置控件也随所在主题（窗口的或 `Themed` 的）的 `Spacing` 缩放：它们按 4 设计的内边距、间距和尺寸随之变化（3 紧凑，5 宽松），你自己组件的基础样式（`Element.BaseStyle`）也一样；`Style` 设置的保持不变。
 
 ```go

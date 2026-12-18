@@ -152,6 +152,62 @@ func TestViewCopyAsMarkdownMenu(t *testing.T) {
 	}
 }
 
+// The view keeps its edit commands. An action can use the selection's
+// Markdown directly, without copying it to the clipboard.
+func TestViewMenu(t *testing.T) {
+	const src = "Some **bold** words.\n\nA second paragraph."
+	var quoted string
+	tt := ui.NewTester(func() {
+		View(src, &Options{Menu: func(m *ui.Menu, selection string) {
+			if selection != "" {
+				m.Separator()
+				m.Item("Quote").OnClick(func() { quoted = selection })
+			}
+		}})
+	}, 600, 400)
+	tt.SetClipboard("unchanged")
+	if err := tt.RightClick("A second paragraph."); err != nil {
+		t.Fatal(err)
+	}
+	menu := tt.Menu()
+	if !slices.Contains(menu, "Copy") || !slices.Contains(menu, "Select All") || menu[len(menu)-1] != "Copy as Markdown" {
+		t.Fatalf("menu without a selection: %q", menu)
+	}
+	tt.CloseMenu()
+	a, _ := tt.Find("Some bold words.")
+	b, _ := tt.Find("A second paragraph.")
+	from := ui.Point{X: a.X + textX("Some ") + 1, Y: a.Y + a.H/2}
+	to := ui.Point{X: b.X + textX("A second") + 1, Y: b.Y + b.H/2}
+	tt.Drag(from, to)
+	tt.RightClickAt(ui.Point{X: b.X + 3, Y: b.Y + b.H/2})
+	if got, want := tt.Menu(), append(menu, "-", "Quote"); !slices.Equal(got, want) {
+		t.Fatalf("menu %q, want %q", got, want)
+	}
+	if err := tt.ChooseMenuItem("Quote"); err != nil {
+		t.Fatal(err)
+	}
+	if quoted != "**bold** words.\n\nA second" || tt.Clipboard() != "unchanged" {
+		t.Fatalf("quoted %q, clipboard %q", quoted, tt.Clipboard())
+	}
+}
+
+func TestViewMenuShared(t *testing.T) {
+	tt := ui.NewTester(func() {
+		ui.Column().Selectable().ContextMenu(func(m *ui.Menu) { m.Item("Outer") }).Children(func() {
+			View("Shared text.", &Options{
+				ShareSelection: true,
+				Menu:           func(*ui.Menu, string) { t.Error("shared view built its own menu") },
+			})
+		})
+	}, 600, 400)
+	if err := tt.RightClick("Shared text."); err != nil {
+		t.Fatal(err)
+	}
+	if got := tt.Menu(); !slices.Equal(got, []string{"Outer"}) {
+		t.Fatalf("shared menu %q", got)
+	}
+}
+
 // TestViewUnselectableMarkers keeps lists' markers, footnotes' numbers
 // and code blocks' languages out of the selection.
 func TestViewUnselectableMarkers(t *testing.T) {

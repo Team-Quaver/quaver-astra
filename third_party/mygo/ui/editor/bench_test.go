@@ -38,6 +38,16 @@ func newBenchEditor(b *testing.B, text string, wrap bool) (*State, *tester) {
 	return st, tt
 }
 
+// Selecting a quote in a single line of compact JSON highlights many matches.
+func BenchmarkCodeEditorWrappedOccurrences(b *testing.B) {
+	_, tt := newBenchEditor(b, strings.Repeat(`"key":123,`, 100_000), true)
+	b.ReportAllocs()
+	for b.Loop() {
+		tt.Key(ui.Shift, ui.KeyRight)
+		tt.Key(ui.Shift, ui.KeyLeft)
+	}
+}
+
 // BenchmarkCodeEditorScroll renders the frames of scrolling a Go file of
 // 100,000 lines a few lines at a time: building, laying out the rows that
 // come into view, painting and drawing on the CPU.
@@ -401,5 +411,31 @@ func BenchmarkCodeEditorTypeReplacements(b *testing.B) {
 				tt.Frame()
 			}
 		})
+	}
+}
+
+// BenchmarkReplaceAll times the command after find has shown the matches.
+func BenchmarkReplaceAll(b *testing.B) {
+	src := strings.Repeat("2026-12-12 15:35:20 INFO request completed\n", 10000)
+	st := &State{Buffer: NewBuffer(src)}
+	tt := newTester(func() { focus(View(st).Style(fillStyle)) }, 800, 600)
+	f := &st.ed.find
+	f.open, f.regex, f.caseSens, f.stale = true, true, true, true
+	f.query, f.replace = `(\d{4})-(\d{2})-(\d{2})`, "$3/$2/$1"
+	b.ReportAllocs()
+	for b.Loop() {
+		b.StopTimer()
+		tt.Frame()
+		f.search(&st.ed)
+		if len(f.matches) != 10000 {
+			b.Fatal("missing matches")
+		}
+		b.StartTimer()
+		f.replaceAll(&st.ed)
+		b.StopTimer()
+		if !st.Buffer.Undo() {
+			b.Fatal("nothing replaced")
+		}
+		b.StartTimer()
 	}
 }

@@ -116,6 +116,10 @@ type Language struct {
 	// a run of them folds as one, the lines in brackets of each with
 	// them, and State.FoldImports folds the first.
 	Imports *regexp.Regexp
+	// IndentScopes says indentation, not Brackets, makes the scopes, as
+	// in Python and YAML: editors pin the less indented lines above as
+	// the headers of where they are.
+	IndentScopes bool
 	// WordChars are characters other than letters, digits and _ that
 	// words hold, as - in CSS.
 	WordChars string

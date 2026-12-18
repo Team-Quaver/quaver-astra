@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/egoist/mygo/internal/nativelib"
 	"github.com/egoist/mygo/internal/uimigrate"
 )
 
@@ -74,7 +75,22 @@ func migrateUI(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	results, err := uimigrate.Files(sources)
+	root, _ := nativelib.ModuleRoot(dir)
+	var module string
+	if root != "" {
+		data, err := os.ReadFile(filepath.Join(root, "go.mod"))
+		if err != nil {
+			return err
+		}
+		for line := range strings.SplitSeq(string(data), "\n") {
+			line, _, _ = strings.Cut(line, "//")
+			if fields := strings.Fields(line); len(fields) >= 2 && fields[0] == "module" {
+				module = strings.Trim(fields[1], `"`)
+				break
+			}
+		}
+	}
+	results, err := uimigrate.ModuleFiles(sources, root, module)
 	if err != nil {
 		return err
 	}

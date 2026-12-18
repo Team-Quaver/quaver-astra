@@ -470,6 +470,27 @@ the finite-run count. Queries binary-search each run, skip whole blocks inside
 a pixel column, and scan blocks crossing a column boundary. For small data, a
 single query, frequently edited samples, or very many gaps, prefer `MinMax`.
 
+### Scaling Y to the current viewport
+
+`index.YExtent(lo, hi)` returns exact Y bounds of the samples whose X lies
+within the viewport, including both endpoints and duplicate X values. It
+uses the same index as `Query`, works before drawing or choosing a pixel
+width, and reports `ok == false` when the viewport contains no finite sample
+or its bounds are invalid.
+
+```go
+y := chart.NewLinear(0, 1) // the app's fallback scale
+if minY, maxY, ok := index.YExtent(lo, hi); ok {
+	y = chart.NewLinear(float64(minY), float64(maxY)).Nice(5)
+}
+```
+
+The extent describes sampled values inside the viewport. A curve can also
+pass through the viewport between samples, using the neighbors `Query`
+keeps for drawing. Use the app's scale policy for that case. The extent
+query checks each finite run, reads stored extrema for complete blocks,
+and visits individual samples at the ends of the matching ranges.
+
 ## Accessibility
 
 Name the plot (or its area) with `Label`, and name any interactive marks

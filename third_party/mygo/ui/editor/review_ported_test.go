@@ -99,13 +99,13 @@ func TestReviewWrapRowEnd(t *testing.T) {
 	}
 }
 
-// Lines deleted after the last line are marked on it, and reverting
+// Lines deleted after the last line are marked below it, and reverting
 // their hunk brings them back.
 func TestReviewDiffDeletionAtEnd(t *testing.T) {
 	st := &State{Buffer: NewBuffer("a\nb"), DiffBase: NewBuffer("a\nb\nc")}
 	tt := newViewTest(st, 400, 200)
 	tt.Frame()
-	if g := st.ed.gitDiff; g == nil || g.status(1) != 3 {
+	if g := st.ed.gitDiff; g == nil || g.status(1) != 4 {
 		t.Fatal("no mark of the lines deleted after the last line")
 	}
 	st.Select(3, 3)

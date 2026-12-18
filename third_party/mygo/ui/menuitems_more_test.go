@@ -721,8 +721,8 @@ func TestAccelerator(t *testing.T) {
 		key  Key
 		want string
 	}{
-		{Super, KeyC, "Super+c"},
-		{Ctrl | Shift, KeyZ, "Ctrl+Shift+z"},
+		{Super, KeyC, "Super+C"},
+		{Ctrl | Shift, KeyZ, "Ctrl+Shift+Z"},
 		{Alt, KeyF4, "Alt+F4"},
 		{0, KeyDelete, "Delete"},
 		{Ctrl, KeyComma, "Ctrl+,"},

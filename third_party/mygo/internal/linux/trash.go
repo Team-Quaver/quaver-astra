@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -142,7 +142,7 @@ func scanTrash(path, real string, dirs []trashDir, match func(name string) bool)
 // specification percent-encodes. GIO writes it absolute in the home
 // trash and relative to the volume's top directory in the others.
 func trashInfoPath(b []byte) (string, bool) {
-	for _, line := range strings.Split(string(b), "\n") {
+	for line := range strings.SplitSeq(string(b), "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "Path="); ok {
 			p, err := url.PathUnescape(v)
 			return p, err == nil

@@ -45,7 +45,7 @@ func TestFlyoutPressKeepsKeyboard(t *testing.T) {
 					s.message(fly, wmLButtonDown, 1, lp)
 					s.message(fly, wmLButtonUp, 0, lp)
 				} else {
-					s.sendTouch([]platform.SurfaceEvent{{Kind: platform.PointerDown, X: 10, Y: 10}}, 0.5, 0)
+					s.sendTouch([]platform.SurfaceEvent{{Kind: platform.PointerDown, X: 10, Y: 10}}, 0.5, 0, 0)
 				}
 				procReleaseCapture.Call()
 				want, who := parent, "the parent"

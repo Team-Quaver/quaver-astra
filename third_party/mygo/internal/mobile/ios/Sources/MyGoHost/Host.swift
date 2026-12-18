@@ -5,6 +5,7 @@ import WebKit
 import UserNotifications
 import UniformTypeIdentifiers
 import Security
+import LocalAuthentication
 import Network
 
 final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocumentPickerDelegate {
@@ -180,7 +181,9 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
         Navigation.shared.push(w, over: p, title: c.title, animated: c.animated, hideTabs: c.hideTabs)
     }
     func setStack(_ c: SetStackCall) -> SetStackReply {
-        if let w = windows[c.id] { Navigation.shared.setStack(w, titles: c.titles, keys: c.keys, hideTabs: c.hideTabs) }
+        if let w = windows[c.id] {
+            Navigation.shared.setStack(w, titles: c.titles, keys: c.keys, hideTabs: c.hideTabs, preventPop: c.preventPop)
+        }
         return SetStackReply()
     }
     func stackShown(_ c: StackShownCall) { windows[c.id].map { Navigation.shared.stackShown($0) } }
@@ -343,32 +346,106 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
     }
 
-    func secretGet(_ c: SecretGetCall) -> SecretGetReply {
-        var r = SecretGetReply()
-        var q = secretQuery(c.service, c.account)
+    /// Reads a secret with ctx, which may ask the user: on another thread
+    /// than the UI one, as SecItemCopyMatching waits for them.
+    static func secretRead(_ query: [String: Any], _ ctx: LAContext) -> (status: OSStatus, value: [UInt8], found: Bool, error: String, code: Int) {
+        var q = query
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
+        q[kSecUseAuthenticationContext as String] = ctx
         var out: CFTypeRef?
         let status = SecItemCopyMatching(q as CFDictionary, &out)
         switch status {
         case errSecSuccess:
-            r.value = Array((out as? Data) ?? Data())
-            r.found = true
+            return (status, Array((out as? Data) ?? Data()), true, "", 0)
         case errSecItemNotFound:
-            break
+            // An item whose biometry changed is there, but can't be read.
+            var a = query
+            a[kSecReturnAttributes as String] = true
+            let noUI = LAContext()
+            noUI.interactionNotAllowed = true
+            a[kSecUseAuthenticationContext as String] = noUI
+            if SecItemCopyMatching(a as CFDictionary, nil) == errSecSuccess {
+                return (status, [], false, "", 2)
+            }
+            return (status, [], false, "", 0)
+        case errSecUserCanceled:
+            return (status, [], false, "", 1)
         default:
-            r.error = "mygo: keychain error \(status)"
+            return (status, [], false, "mygo: keychain error \(status)", 0)
         }
+    }
+
+    func secretGet(_ c: SecretGetCall) -> SecretGetReply {
+        var r = SecretGetReply()
+        let q = secretQuery(c.service, c.account)
+        // What would ask the user fails here, rather than wait on the UI
+        // thread, and is asked on another, answered by SecretResult.
+        let noUI = LAContext()
+        noUI.interactionNotAllowed = true
+        let got = Host.secretRead(q, noUI)
+        if got.status == errSecInteractionNotAllowed {
+            r.pending = true
+            let req = c.req, prompt = c.prompt
+            DispatchQueue.global(qos: .userInitiated).async {
+                let ctx = LAContext()
+                if !prompt.isEmpty { ctx.localizedReason = prompt }
+                let got = Host.secretRead(q, ctx)
+                Go.send(Event.secretResult(req: req, value: got.value, found: got.found, error: got.error, code: got.code))
+            }
+            return r
+        }
+        (r.value, r.found, r.error, r.code) = (got.value, got.found, got.error, got.code)
         return r
     }
 
     func secretSet(_ c: SecretSetCall) -> SecretSetReply {
         var r = SecretSetReply()
         let q = secretQuery(c.service, c.account)
-        let attrs: [String: Any] = [kSecValueData as String: Data(c.value),
-                                    kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock]
-        var status = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
-        if status == errSecItemNotFound {
+        if c.presence == 0 {
+            let attrs: [String: Any] = [kSecValueData as String: Data(c.value),
+                                        kSecAttrAccessible as String: c.thisDeviceOnly ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleAfterFirstUnlock]
+            // An item with a presence fails to update rather than ask the
+            // user, and is replaced: it can't take another accessibility.
+            var u = q
+            let noUI = LAContext()
+            noUI.interactionNotAllowed = true
+            u[kSecUseAuthenticationContext as String] = noUI
+            var status = SecItemUpdate(u as CFDictionary, attrs as CFDictionary)
+            // The same status for any item while the device is locked
+            // (before its first unlock): there nothing is replaced.
+            if (status == errSecInteractionNotAllowed || status == errSecAuthFailed) && UIApplication.shared.isProtectedDataAvailable {
+                status = SecItemDelete(q as CFDictionary)
+                if status == errSecSuccess { status = errSecItemNotFound }
+            }
+            if status == errSecItemNotFound {
+                status = SecItemAdd(q.merging(attrs) { $1 } as CFDictionary, nil)
+            }
+            if status != errSecSuccess { r.error = "mygo: keychain error \(status)" }
+            return r
+        }
+        // What would make the add fail is checked before the item it
+        // replaces goes.
+        guard UIApplication.shared.isProtectedDataAvailable else {
+            r.error = "mygo: keychain: a secret of the user's presence is stored while the device is unlocked"
+            return r
+        }
+        var laErr: NSError?
+        guard LAContext().canEvaluatePolicy(c.presence == 2 ? .deviceOwnerAuthenticationWithBiometrics : .deviceOwnerAuthentication, error: &laErr) else {
+            r.error = "mygo: keychain: the device can't confirm the user: \(laErr?.localizedDescription ?? "")"
+            return r
+        }
+        var e: Unmanaged<CFError>?
+        guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                                                       c.presence == 2 ? .biometryCurrentSet : .userPresence, &e) else {
+            r.error = "mygo: keychain: \(e?.takeRetainedValue().localizedDescription ?? "cannot create the access control")"
+            return r
+        }
+        let attrs: [String: Any] = [kSecValueData as String: Data(c.value), kSecAttrAccessControl as String: ac]
+        // A new item: an update keeps the item's access control, and asks
+        // the user to change one that has a presence. Deleting asks no one.
+        var status = SecItemDelete(q as CFDictionary)
+        if status == errSecSuccess || status == errSecItemNotFound {
             status = SecItemAdd(q.merging(attrs) { $1 } as CFDictionary, nil)
         }
         if status != errSecSuccess { r.error = "mygo: keychain error \(status)" }
@@ -647,15 +724,34 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
         return AudioCloseReply()
     }
 
+    private lazy var selectionHaptic = UISelectionFeedbackGenerator()
+    private lazy var lightHaptic = UIImpactFeedbackGenerator(style: .light)
+    private lazy var mediumHaptic = UIImpactFeedbackGenerator(style: .medium)
+    private lazy var heavyHaptic = UIImpactFeedbackGenerator(style: .heavy)
+    private lazy var notificationHaptic = UINotificationFeedbackGenerator()
+
     func haptic(_ c: HapticCall) {
         switch c.kind {
-        case "selection": UISelectionFeedbackGenerator().selectionChanged()
-        case "light": UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        case "heavy": UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-        case "success": UINotificationFeedbackGenerator().notificationOccurred(.success)
-        case "warning": UINotificationFeedbackGenerator().notificationOccurred(.warning)
-        case "error": UINotificationFeedbackGenerator().notificationOccurred(.error)
-        default: UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        case "selection": selectionHaptic.selectionChanged()
+        case "light": lightHaptic.impactOccurred()
+        case "heavy": heavyHaptic.impactOccurred()
+        case "success": notificationHaptic.notificationOccurred(.success)
+        case "warning": notificationHaptic.notificationOccurred(.warning)
+        case "error": notificationHaptic.notificationOccurred(.error)
+        default: mediumHaptic.impactOccurred()
+        }
+    }
+
+    // The icon's badge, which App.SetBadgeCount sets. A push's badge sets the
+    // same number, so the app can correct one that a missed push left behind.
+    func setAppBadge(_ c: SetAppBadgeCall) {
+        let count = max(0, c.count)
+        if #available(iOS 16.0, *) {
+            UNUserNotificationCenter.current().setBadgeCount(count) { error in
+                if let error { NSLog("mygo: badge: %@", error.localizedDescription) }
+            }
+        } else {
+            UIApplication.shared.applicationIconBadgeNumber = count
         }
     }
 

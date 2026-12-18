@@ -333,7 +333,7 @@ func androidManifest(c *Config, plugins mobilePlugins) []byte {
 	var b strings.Builder
 	b.WriteString(`<manifest xmlns:android="http://schemas.android.com/apk/res/android">` + "\n")
 	for _, p := range perms {
-		fmt.Fprintf(&b, "    <uses-permission android:name=%q />\n", p)
+		fmt.Fprintf(&b, "    <uses-permission android:name=\"%s\" />\n", xmlEscape(p))
 	}
 	banner, leanback := "", ""
 	if c.Android.TVBanner != "" {
@@ -344,13 +344,20 @@ func androidManifest(c *Config, plugins mobilePlugins) []byte {
 		banner = "\n        android:banner=\"@drawable/mygo_tv_banner\""
 		leanback = "\n                <category android:name=\"android.intent.category.LEANBACK_LAUNCHER\" />"
 	}
-	theme := "Theme.MyGo"
+	theme := c.Android.windowTheme()
 	if c.Android.Splash != "" || c.Android.HideSplashIcon {
 		theme = androidSplashTheme
 	}
 	security := ""
 	if len(c.Android.cleartextHosts(c.DevURL)) > 0 {
 		security = "\n        android:networkSecurityConfig=\"@xml/" + androidNetworkSecurity + "\""
+	}
+	// An app that reads the shared storage by path (All files access from
+	// Android 11) keeps the storage permissions' access to it on Android
+	// 10, which would otherwise give it media alone; later versions ignore
+	// it.
+	if slices.Contains(perms, "android.permission.MANAGE_EXTERNAL_STORAGE") {
+		security += "\n        android:requestLegacyExternalStorage=\"true\""
 	}
 	b.WriteString(`    <application
         android:label="${mygoAppName}"
@@ -380,17 +387,17 @@ func androidManifest(c *Config, plugins mobilePlugins) []byte {
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme=%q />
+                <data android:scheme="%s" />
             </intent-filter>
-`, s)
+`, xmlEscape(s))
 	}
 	for _, l := range c.Android.AppLinks {
 		// One filter a host: Android verifies the hosts of a filter together.
 		// A path keeps the host's other pages in the browser.
 		h, path, ok := strings.Cut(l, "/")
-		data := fmt.Sprintf("android:host=%q", h)
+		data := fmt.Sprintf(`android:host="%s"`, xmlEscape(h))
 		if ok {
-			data += fmt.Sprintf(" android:path=%q", "/"+path)
+			data += fmt.Sprintf(` android:path="%s"`, xmlEscape("/"+path))
 		}
 		fmt.Fprintf(&b, `            <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
@@ -399,6 +406,34 @@ func androidManifest(c *Config, plugins mobilePlugins) []byte {
                 <data android:scheme="https" %s />
             </intent-filter>
 `, data)
+	}
+	mimeFilter := func(action, mimeType string) {
+		fmt.Fprintf(&b, `            <intent-filter>
+                <action android:name="%s" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="%s" />
+            </intent-filter>
+`, xmlEscape(action), xmlEscape(mimeType))
+	}
+	shareMIMEs := make(map[string]bool)
+	for _, fa := range c.FileAssociations {
+		mimeType := fa.MimeType
+		if mimeType == "" && len(fa.Ext) > 0 {
+			mimeType, _ = c.mimeType(fa)
+		}
+		if mimeType == "" || shareMIMEs[mimeType] {
+			continue
+		}
+		shareMIMEs[mimeType] = true
+		// File associations are also Android's share target declaration. Keep
+		// each action in its own filter so Android can match the same MIME type
+		// for opening one file and sharing one or many files.
+		for _, action := range []string{"android.intent.action.VIEW", "android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE"} {
+			mimeFilter(action, mimeType)
+		}
+	}
+	if c.Android.ReceiveSharedText && !shareMIMEs["text/plain"] {
+		mimeFilter("android.intent.action.SEND", "text/plain")
 	}
 	b.WriteString("        </activity>\n")
 	if alias != "" {
@@ -519,6 +554,35 @@ func flattenAdaptiveIcon(fg image.Image, background string) (image.Image, error)
 // icon.
 const androidSplashTheme = "Theme.MyGo.Splash"
 
+const androidTransparentNavigationTheme = "Theme.MyGo.TransparentNavigation"
+
+func (o Android) windowTheme() string {
+	if o.DisableNavigationBarContrast {
+		return androidTransparentNavigationTheme
+	}
+	return "Theme.MyGo"
+}
+
+func writeAndroidTheme(res string, options Android) error {
+	if options.DisableNavigationBarContrast {
+		style := func(items string) string {
+			return "<resources>\n    <style name=\"" + androidTransparentNavigationTheme +
+				"\" parent=\"Theme.MyGo\">\n" + items + "    </style>\n</resources>\n"
+		}
+		const item = "        <item name=\"android:enforceNavigationBarContrast\">false</item>\n"
+		if err := writeResFiles(res, map[string]string{
+			filepath.Join("values", "mygo_navigation.xml"):     style(""),
+			filepath.Join("values-v29", "mygo_navigation.xml"): style(item),
+		}); err != nil {
+			return err
+		}
+	}
+	if options.Splash != "" || options.HideSplashIcon {
+		return writeAndroidSplash(res, options)
+	}
+	return nil
+}
+
 // writeAndroidSplash writes the style of the splash screen into res. Android
 // 12 and later take its color from windowSplashScreenBackground and show
 // the app's icon on it unless windowSplashScreenAnimatedIcon hides it, and
@@ -527,7 +591,7 @@ const androidSplashTheme = "Theme.MyGo.Splash"
 func writeAndroidSplash(res string, o Android) error {
 	style := func(items string) string {
 		return `<resources>
-    <style name="` + androidSplashTheme + `" parent="Theme.MyGo">
+    <style name="` + androidSplashTheme + `" parent="` + o.windowTheme() + `">
 ` + items + `    </style>
 </resources>
 `
@@ -652,10 +716,8 @@ func (t *androidToolchain) gradle(ctx context.Context, c, dc *Config, dir, work,
 	if err != nil {
 		return err
 	}
-	if dc.Android.Splash != "" || dc.Android.HideSplashIcon {
-		if err := writeAndroidSplash(res, dc.Android); err != nil {
-			return err
-		}
+	if err := writeAndroidTheme(res, dc.Android); err != nil {
+		return err
 	}
 	if b := dc.Android.TVBanner; b != "" {
 		if err := writeTVBanner(dc.path(b), res); err != nil {

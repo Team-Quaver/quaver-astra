@@ -569,3 +569,101 @@ func TestSnapRevealLargeElement(t *testing.T) {
 		t.Errorf("revealed: at %v, want 470", s.Y())
 	}
 }
+
+// flickX pans the strip at y from x0 to x1 in steps over the time ms takes,
+// and lifts the finger: quick, it flings.
+func flickX(tt *Tester, y, x0, x1 float32, ms int) {
+	tt.FingerDown(Point{x0, y})
+	const n = 6
+	for i := 1; i <= n; i++ {
+		tt.Advance(time.Duration(ms/n) * time.Millisecond)
+		tt.FingerMove(Point{x0 + (x1-x0)*float32(i)/n, y})
+	}
+	tt.FingerUp(Point{x1, y})
+}
+
+// panStillX pans the strip at y from x0 to x1, holds the finger still, and
+// lifts it: it does not fling.
+func panStillX(tt *Tester, y, x0, x1 float32) {
+	tt.FingerDown(Point{x0, y})
+	const n = 6
+	for i := 1; i <= n; i++ {
+		tt.Advance(50 * time.Millisecond)
+		tt.FingerMove(Point{x0 + (x1-x0)*float32(i)/n, y})
+	}
+	tt.Advance(300 * time.Millisecond)
+	tt.FingerUp(Point{x1, y})
+}
+
+// SnapPaged: a flick goes one place on, however fast or gentle, and back;
+// a drag let go of still rests at the nearest; the ends hold.
+func TestSnapPagedOnePlaceAFlick(t *testing.T) {
+	s := NewScrollState()
+	tt := NewTester(cardStrip(s, style.SnapPaged, 10, 150, style.Start), 400, 200)
+	for i, want := range []float32{150, 300, 450} {
+		flickX(tt, 50, 300, 180, 96) // 1250 DIPs a second
+		settle(tt)
+		if s.X() != want {
+			t.Fatalf("flick %d: at %v, want %v", i+1, s.X(), want)
+		}
+	}
+	flickX(tt, 50, 180, 300, 96)
+	settle(tt)
+	if s.X() != 300 {
+		t.Errorf("a flick back: at %v, want 300", s.X())
+	}
+	panStillX(tt, 50, 200, 140)
+	settle(tt)
+	if s.X() != 300 {
+		t.Errorf("a drag of 60: at %v, want back at 300", s.X())
+	}
+	panStillX(tt, 50, 200, 100) // past half a card
+	settle(tt)
+	if s.X() != 450 {
+		t.Errorf("a drag of 100: at %v, want 450", s.X())
+	}
+	flickX(tt, 50, 200, 160, 96) // a gentle flick, 40 DIPs in 96 ms
+	settle(tt)
+	if s.X() != 600 {
+		t.Errorf("a gentle flick: at %v, want 600", s.X())
+	}
+	flickX(tt, 50, 160, 200, 96)
+	settle(tt)
+	if s.X() != 450 {
+		t.Errorf("a gentle flick back: at %v, want 450", s.X())
+	}
+	s.ScrollTo(0, 0)
+	settle(tt)
+	flickX(tt, 50, 180, 300, 96)
+	settle(tt)
+	if s.X() != 0 {
+		t.Errorf("a flick back at the start: at %v, want 0", s.X())
+	}
+	// A column pages down as a row does across.
+	v := NewScrollState()
+	tv := NewTester(func() {
+		Column().ScrollSnap(style.SnapPaged).TrackScroll(v).Style(style.Overflow(style.Scroll), style.Width(400), style.Height(200)).Children(func() {
+			for range 10 {
+				Box().Style(style.Height(200), style.Width(100), style.NoShrink(true), style.SnapAlign(style.Start))
+			}
+		})
+	}, 400, 200)
+	tv.FingerDown(Point{50, 190})
+	for i := 1; i <= 6; i++ {
+		tv.Advance(16 * time.Millisecond)
+		tv.FingerMove(Point{50, 190 - 120*float32(i)/6})
+	}
+	tv.FingerUp(Point{50, 70})
+	settle(tv)
+	if v.Y() != 200 {
+		t.Errorf("a column flicked up: at %v, want 200", v.Y())
+	}
+	// Mandatory flings on past the next card.
+	m := NewScrollState()
+	tm := NewTester(cardStrip(m, style.SnapMandatory, 10, 150, style.Start), 400, 200)
+	flickX(tm, 50, 300, 180, 96)
+	settle(tm)
+	if m.X() <= 150 {
+		t.Errorf("a mandatory strip flung to %v: the test's flick is too slow", m.X())
+	}
+}

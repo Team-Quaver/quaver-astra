@@ -3,6 +3,7 @@
 package d3d11
 
 import (
+	"fmt"
 	"runtime"
 	"slices"
 	"syscall"
@@ -90,6 +91,13 @@ func TestDrawsAsTheCPURenderer(t *testing.T) {
 			}
 			pix, stride := r.readBack(t)
 			gputest.Compare(t, "d3d11-translated"+[]string{"", "-between-pixels"}[i], pix, stride, s)
+		}
+		for i, s := range gputest.ScaledGlyphsScenes() {
+			if err := r.draw(s); err != nil {
+				t.Fatal(err)
+			}
+			pix, stride := r.readBack(t)
+			gputest.Compare(t, fmt.Sprintf("d3d11-scaled-glyphs-%d", i), pix, stride, s)
 		}
 		s = gputest.MaskedClipScene()
 		for range 2 {

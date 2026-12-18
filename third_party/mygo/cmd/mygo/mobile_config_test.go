@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/xml"
 	"image"
 	"image/color"
 	"image/png"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -204,6 +207,141 @@ func TestAndroidAppLinkPath(t *testing.T) {
 	}
 }
 
+func TestAndroidManifestFileAssociationsAreShareTargets(t *testing.T) {
+	without := string(androidManifest(&Config{}, nil))
+	for _, action := range []string{"android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE"} {
+		if strings.Contains(without, action) {
+			t.Fatalf("unconfigured manifest has %s filter:\n%s", action, without)
+		}
+	}
+	c := &Config{Slug: "notes", FileAssociations: []FileAssociation{
+		{Ext: []string{"md", "markdown"}, MimeType: "text/markdown"},
+		{Ext: []string{"note"}},
+	}}
+	m := string(androidManifest(c, nil))
+	for _, want := range []string{
+		`<action android:name="android.intent.action.VIEW" />`,
+		`<action android:name="android.intent.action.SEND" />`,
+		`<action android:name="android.intent.action.SEND_MULTIPLE" />`,
+		`<data android:mimeType="text/markdown" />`,
+		`<data android:mimeType="application/x-notes-note" />`,
+	} {
+		if !strings.Contains(m, want) {
+			t.Errorf("configured manifest lacks %s:\n%s", want, m)
+		}
+	}
+}
+
+func TestAndroidManifestEscapesFileAssociationMIMEType(t *testing.T) {
+	m := androidManifest(&Config{FileAssociations: []FileAssociation{{MimeType: "text/a&b"}}}, nil)
+	if !strings.Contains(string(m), `android:mimeType="text/a&amp;b"`) {
+		t.Fatalf("manifest does not escape MIME type:\n%s", m)
+	}
+	var manifest struct {
+		XMLName xml.Name `xml:"manifest"`
+	}
+	if err := xml.Unmarshal(m, &manifest); err != nil {
+		t.Fatalf("manifest is not valid XML: %v\n%s", err, m)
+	}
+}
+
+func TestIOSDocumentTypes(t *testing.T) {
+	system := map[string]string{"md": "net.daringfireball.markdown", "markdown": "net.daringfireball.markdown", "json": "public.json"}
+	c := &Config{Slug: "notes", Identifier: "com.example.notes", FileAssociations: []FileAssociation{
+		{Ext: []string{"md", "markdown"}, Name: "Markdown", MimeType: "text/markdown"},
+		{Ext: []string{"note"}, Role: "Viewer"},
+		{Ext: []string{"Ab_c"}, MimeType: "application/vnd.example"},
+		{Ext: []string{"json"}},
+		{Name: "no extensions"},
+	}}
+	docs, exported, imported := iosDocumentTypes(c, func(ext string) string { return system[ext] })
+	want := []any{
+		map[string]any{"CFBundleTypeName": "Markdown", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Default",
+			"LSItemContentTypes": []any{"net.daringfireball.markdown"}},
+		map[string]any{"CFBundleTypeName": "NOTE file", "CFBundleTypeRole": "Viewer", "LSHandlerRank": "Default",
+			"LSItemContentTypes": []any{"com.example.notes.note"}},
+		map[string]any{"CFBundleTypeName": "AB_C file", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Default",
+			"LSItemContentTypes": []any{"com.example.notes.ab-c"}},
+		map[string]any{"CFBundleTypeName": "JSON file", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Default",
+			"LSItemContentTypes": []any{"public.json"}},
+	}
+	if !reflect.DeepEqual(docs, want) {
+		t.Errorf("document types\n%#v\nwant\n%#v", docs, want)
+	}
+	wantExported := []any{map[string]any{
+		"UTTypeIdentifier": "com.example.notes.note", "UTTypeDescription": "NOTE file",
+		"UTTypeConformsTo": []any{"public.data", "public.content"},
+		"UTTypeTagSpecification": map[string]any{
+			"public.filename-extension": []any{"note"}, "public.mime-type": []any{"application/x-notes-note"}},
+	}}
+	if !reflect.DeepEqual(exported, wantExported) {
+		t.Errorf("exported types\n%#v\nwant\n%#v", exported, wantExported)
+	}
+	wantImported := []any{map[string]any{
+		"UTTypeIdentifier": "com.example.notes.ab-c", "UTTypeDescription": "AB_C file",
+		"UTTypeConformsTo": []any{"public.data", "public.content"},
+		"UTTypeTagSpecification": map[string]any{
+			"public.filename-extension": []any{"Ab_c"}, "public.mime-type": []any{"application/vnd.example"}},
+	}}
+	if !reflect.DeepEqual(imported, wantImported) {
+		t.Errorf("imported types\n%#v\nwant\n%#v", imported, wantImported)
+	}
+}
+
+func TestIOSInfoPlistFileAssociations(t *testing.T) {
+	if _, err := exec.LookPath("xcrun"); err != nil {
+		t.Skip("xcrun is not installed")
+	}
+	tt := &iosToolchain{sdkName: "iphoneos", minimumVersion: "17.0"}
+	info, err := tt.infoPlist(&Config{
+		Name: "Notes", Identifier: "com.example.notes", Version: "1.0",
+		FileAssociations: []FileAssociation{{Ext: []string{"md"}, Name: "Markdown", MimeType: "text/markdown"}},
+	}, "Notes")
+	if err != nil {
+		t.Skipf("iOS SDK is not installed: %v", err)
+	}
+	docs, _ := info["CFBundleDocumentTypes"].([]any)
+	if len(docs) != 1 {
+		t.Fatalf("document types %#v", info["CFBundleDocumentTypes"])
+	}
+	if types := docs[0].(map[string]any)["LSItemContentTypes"]; !reflect.DeepEqual(types, []any{"net.daringfireball.markdown"}) {
+		t.Errorf("Markdown documents are of types %#v", types)
+	}
+	if info["LSSupportsOpeningDocumentsInPlace"] != true {
+		t.Errorf("documents are not opened in place: %#v", info["LSSupportsOpeningDocumentsInPlace"])
+	}
+	if _, ok := info["UISupportsDocumentBrowser"]; ok {
+		t.Errorf("Info.plist unconditionally enables the document browser: %#v", info["UISupportsDocumentBrowser"])
+	}
+}
+
+// Text sharing alone registers only SEND. An existing text/plain file
+// association keeps its three actions without a second SEND filter.
+func TestAndroidManifestReceiveSharedText(t *testing.T) {
+	dir := t.TempDir()
+	writeBytes(t, filepath.Join(dir, jsonConfig), []byte(`{"android":{"receiveSharedText":true}}`))
+	c, err := loadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := string(androidManifest(c, nil))
+	if strings.Count(m, `android.intent.action.SEND"`) != 1 || strings.Count(m, `android:mimeType="text/plain"`) != 1 ||
+		strings.Contains(m, "android.intent.action.SEND_MULTIPLE") || strings.Contains(m, "android.intent.action.VIEW") {
+		t.Fatalf("unexpected text share filters:\n%s", m)
+	}
+	c.FileAssociations = []FileAssociation{
+		{Ext: []string{"txt"}, MimeType: "text/plain"},
+		{Ext: []string{"log"}, MimeType: "text/plain"},
+	}
+	m = string(androidManifest(c, nil))
+	for _, action := range []string{"VIEW", "SEND", "SEND_MULTIPLE"} {
+		want := `android:name="android.intent.action.` + action + `"`
+		if got := strings.Count(m, want); got != 1 {
+			t.Errorf("%s filters = %d, want 1\n%s", action, got, m)
+		}
+	}
+}
+
 func TestAndroidAdaptiveIcon(t *testing.T) {
 	dir := t.TempDir()
 	writeBytes(t, filepath.Join(dir, "fg.png"), solidPNG(t, 432, color.NRGBA{255, 0, 0, 255}))
@@ -276,7 +414,7 @@ func TestAndroidIconsWithoutOne(t *testing.T) {
 // another of the same name there would clash with.
 func TestAndroidSplash(t *testing.T) {
 	res := t.TempDir()
-	if err := writeAndroidSplash(res, Android{Splash: "#102030"}); err != nil {
+	if err := writeAndroidTheme(res, Android{Splash: "#102030"}); err != nil {
 		t.Fatal(err)
 	}
 	read := func(name string) string {
@@ -360,6 +498,37 @@ func TestAndroidSplashDark(t *testing.T) {
 		writeBytes(t, filepath.Join(dir, jsonConfig), []byte(cfg))
 		if _, err := loadConfig(dir); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", cfg, err)
+		}
+	}
+}
+
+func TestAndroidNavigationContrastIsAnOptInThemeAttribute(t *testing.T) {
+	c := &Config{Android: Android{DisableNavigationBarContrast: true}}
+	if m := string(androidManifest(c, nil)); !strings.Contains(m, `android:theme="@style/`+androidTransparentNavigationTheme+`"`) {
+		t.Fatalf("manifest does not opt into the navigation theme:\n%s", m)
+	}
+	c.Android.Splash = "#102030"
+	res := t.TempDir()
+	if err := writeAndroidTheme(res, c.Android); err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(res, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if s := read("values/mygo_navigation.xml"); strings.Contains(s, "enforceNavigationBarContrast") {
+		t.Errorf("the contrast attribute is unavailable before Android 10:\n%s", s)
+	}
+	if s := read("values-v29/mygo_navigation.xml"); !strings.Contains(s, `name="android:enforceNavigationBarContrast">false<`) {
+		t.Errorf("the navigation theme still enforces contrast:\n%s", s)
+	}
+	for _, version := range []string{"values", "values-v31"} {
+		if s := read(filepath.Join(version, "mygo_splash.xml")); !strings.Contains(s, `parent="`+androidTransparentNavigationTheme+`"`) {
+			t.Errorf("splash theme did not inherit contrast opt-in:\n%s", s)
 		}
 	}
 }
@@ -818,5 +987,18 @@ func TestAndroidTVBannerWithAlias(t *testing.T) {
 	alias := strings.Index(m, "<activity-alias")
 	if alias < 0 || strings.Count(m, "LEANBACK_LAUNCHER") != 1 || strings.Index(m, "LEANBACK_LAUNCHER") < alias {
 		t.Errorf("LEANBACK_LAUNCHER not in the alias alone:\n%s", m)
+	}
+}
+
+func TestAndroidManifestAllFilesAccessKeepsLegacyStorage(t *testing.T) {
+	if m := string(androidManifest(&Config{Android: Android{Permissions: []string{"CAMERA"}}}, nil)); strings.Contains(m, "requestLegacyExternalStorage") {
+		t.Fatalf("manifest without MANAGE_EXTERNAL_STORAGE asks for legacy storage:\n%s", m)
+	}
+	for _, p := range []string{"MANAGE_EXTERNAL_STORAGE", "android.permission.MANAGE_EXTERNAL_STORAGE"} {
+		m := string(androidManifest(&Config{Android: Android{Permissions: []string{p}}}, nil))
+		if !strings.Contains(m, `<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />`) ||
+			!strings.Contains(m, `android:requestLegacyExternalStorage="true"`) {
+			t.Fatalf("manifest of %s:\n%s", p, m)
+		}
 	}
 }

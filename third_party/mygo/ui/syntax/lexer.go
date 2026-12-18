@@ -49,6 +49,97 @@ type lexer struct {
 	// lifetimes distinguishes 'ident lifetimes/labels from 'c' char literals, as in Rust.
 	lifetimes bool
 	operators string
+
+	// Precomputed by compile() at construction time (immutable after).
+	compiled         bool
+	hasPrefixes      bool
+	nonASCIIBlockCmt bool
+	nonASCIILineCmt  bool
+	nonASCIIStrOpen  bool
+	ascii            [utf8.RuneSelf]uint8
+}
+
+const (
+	lexWS uint8 = 1 << iota
+	lexIdentStart
+	lexIdentPart
+	lexPunct
+	lexOp
+	lexBlockCmt
+	lexLineCmt
+	lexStrOpen
+)
+
+func (lx *lexer) compile() {
+	if lx.compiled {
+		return
+	}
+	lx.compiled = true
+	lx.ascii[' '] |= lexWS
+	lx.ascii['\t'] |= lexWS
+	lx.ascii['\r'] |= lexWS
+	lx.ascii['\f'] |= lexWS
+	lx.ascii['_'] |= lexIdentStart | lexIdentPart
+	for c := byte('a'); c <= 'z'; c++ {
+		lx.ascii[c] |= lexIdentStart | lexIdentPart
+	}
+	for c := byte('A'); c <= 'Z'; c++ {
+		lx.ascii[c] |= lexIdentStart | lexIdentPart
+	}
+	for c := byte('0'); c <= '9'; c++ {
+		lx.ascii[c] |= lexIdentPart
+	}
+	for i := 0; i < len(lx.identChars); i++ {
+		c := lx.identChars[i]
+		if c < utf8.RuneSelf {
+			lx.ascii[c] |= lexIdentPart
+			if c != '-' && c != '.' {
+				lx.ascii[c] |= lexIdentStart
+			}
+		}
+	}
+	for _, c := range []byte("()[]{},;") {
+		lx.ascii[c] |= lexPunct
+	}
+	for i := 0; i < len(lx.operators); i++ {
+		if c := lx.operators[i]; c < utf8.RuneSelf {
+			lx.ascii[c] |= lexOp
+		}
+	}
+	for _, b := range lx.blockComments {
+		if len(b[0]) == 0 {
+			continue
+		}
+		if c := b[0][0]; c < utf8.RuneSelf {
+			lx.ascii[c] |= lexBlockCmt
+		} else {
+			lx.nonASCIIBlockCmt = true
+		}
+	}
+	for _, p := range lx.lineComments {
+		if len(p) == 0 {
+			continue
+		}
+		if c := p[0]; c < utf8.RuneSelf {
+			lx.ascii[c] |= lexLineCmt
+		} else {
+			lx.nonASCIILineCmt = true
+		}
+	}
+	for _, s := range lx.strings {
+		if s.prefix != "" {
+			lx.hasPrefixes = true
+			continue
+		}
+		if len(s.open) == 0 {
+			continue
+		}
+		if c := s.open[0]; c < utf8.RuneSelf {
+			lx.ascii[c] |= lexStrOpen
+		} else {
+			lx.nonASCIIStrOpen = true
+		}
+	}
 }
 
 // lexString is a kind of string literal.
@@ -74,9 +165,16 @@ const (
 	lexModeString  = 32
 )
 
-type lexOut struct{ toks []Token }
+type lexOut struct {
+	toks []Token
+	base int
+}
 
 func (o *lexOut) add(end int, k TokenKind) {
+	if end == 0 && len(o.toks) == 0 {
+		return
+	}
+	end += o.base
 	if n := len(o.toks); n > 0 {
 		last := &o.toks[n-1]
 		if last.End >= end {
@@ -86,6 +184,8 @@ func (o *lexOut) add(end int, k TokenKind) {
 			last.End = end
 			return
 		}
+	} else if end == 0 {
+		return
 	}
 	o.toks = append(o.toks, Token{End: end, Kind: k})
 }
@@ -121,17 +221,75 @@ func (lx *lexer) Tokenize(line string, state uint64, tokens []Token) ([]Token, u
 	return st.out.toks, uint64(st.mode) | uint64(st.depth&0xff)<<8 | st.stack<<16
 }
 
+// tokenizeUntilBrace lexes line from base directly into out until a top-level
+// '}' punctuation token closes the expression at depth 0, or the line ends.
+// It returns end >= 0 (offset in line of the closing '}') if closed, else -1.
+func (lx *lexer) tokenizeUntilBrace(line string, base int, state uint64, out *lexOut, depth int) (end int, next uint64, nextDepth int) {
+	st := lexState{line: line, out: lexOut{toks: out.toks, base: base}, mode: int(state & 0xff), depth: int(state >> 8 & 0xff),
+		stack: state >> 16 & 0xffffff, regexOK: true}
+	for i := 0; i < len(line); {
+		switch {
+		case st.mode >= lexModeString:
+			i = lx.inString(&st, i)
+		case st.mode >= lexModeComment:
+			i = lx.inComment(&st, i)
+		default:
+			prevEnd := base
+			if n := len(st.out.toks); n > 0 {
+				prevEnd = st.out.toks[n-1].End
+			}
+			nextI := lx.code(&st, i)
+			if n := len(st.out.toks); n > 0 && st.out.toks[n-1].Kind == TokenPunctuation && st.out.toks[n-1].End > prevEnd {
+				for k := i; k < nextI; k++ {
+					switch line[k] {
+					case '{':
+						depth = min(depth+1, 0x3f)
+					case '}':
+						if depth == 0 {
+							if k+1 < nextI {
+								st.out.toks[n-1].End = base + k + 1
+							}
+							out.toks = st.out.toks
+							return k, 0, 0
+						}
+						depth--
+					}
+				}
+			}
+			i = nextI
+		}
+	}
+	if st.mode >= lexModeString && !lx.strings[st.mode-lexModeString].multiline {
+		st.mode = 0
+		st.stack = 0
+	}
+	out.toks = st.out.toks
+	return -1, uint64(st.mode) | uint64(st.depth&0xff)<<8 | st.stack<<16, depth
+}
+
 func (lx *lexer) inComment(st *lexState, i int) int {
 	c := lx.blockComments[st.mode-lexModeComment]
 	line := st.line
+	if !lx.nestComments && st.depth == 0 {
+		if end := strings.Index(line[i:], c[1]); end >= 0 {
+			j := i + end + len(c[1])
+			st.mode = 0
+			st.out.add(j, TokenComment)
+			return j
+		}
+		st.out.add(len(line), TokenComment)
+		return len(line)
+	}
+	open0, close0 := c[0][0], c[1][0]
 	j := i
 	for j < len(line) {
-		if lx.nestComments && strings.HasPrefix(line[j:], c[0]) {
+		b := line[j]
+		if lx.nestComments && b == open0 && strings.HasPrefix(line[j:], c[0]) {
 			st.depth++
 			j += len(c[0])
 			continue
 		}
-		if strings.HasPrefix(line[j:], c[1]) {
+		if b == close0 && strings.HasPrefix(line[j:], c[1]) {
 			j += len(c[1])
 			if st.depth > 0 {
 				st.depth--
@@ -153,9 +311,58 @@ func (lx *lexer) inString(st *lexState, i int) int {
 	s := &lx.strings[k]
 	line := st.line
 	n := len(line)
+	esc := s.escape
+	closeStr := s.close
+	if esc == 0 && s.interpOpen == "" && !s.dollar && closeStr != "" {
+		if end := strings.Index(line[i:], closeStr); end >= 0 {
+			j := i + end + len(closeStr)
+			st.out.add(j, s.kind)
+			st.mode = 0
+			st.regexOK = false
+			return j
+		}
+		st.out.add(n, s.kind)
+		return n
+	}
+	if esc != 0 && len(closeStr) == 1 && s.interpOpen == "" && !s.dollar {
+		close0 := closeStr[0]
+		for j := i; j < n; {
+			c := line[j]
+			if c == esc {
+				st.out.add(j, s.kind)
+				e := min(n, j+2)
+				if j+1 < n && line[j+1] >= utf8.RuneSelf {
+					_, size := utf8.DecodeRuneInString(line[j+1:])
+					e = j + 1 + size
+				}
+				st.out.add(e, TokenEscape)
+				j = e
+				continue
+			}
+			if c == close0 {
+				st.out.add(j+1, s.kind)
+				st.mode = 0
+				st.regexOK = false
+				return j + 1
+			}
+			j++
+		}
+		st.out.add(n, s.kind)
+		return n
+	}
+	hasClose := closeStr != ""
+	var close0 byte
+	if hasClose {
+		close0 = closeStr[0]
+	}
+	hasInterp := s.interpOpen != ""
+	var interp0 byte
+	if hasInterp {
+		interp0 = s.interpOpen[0]
+	}
 	for j := i; j < n; {
 		c := line[j]
-		if s.escape != 0 && c == s.escape {
+		if esc != 0 && c == esc {
 			st.out.add(j, s.kind)
 			e := min(n, j+2)
 			if j+1 < n && line[j+1] >= utf8.RuneSelf {
@@ -166,13 +373,13 @@ func (lx *lexer) inString(st *lexState, i int) int {
 			j = e
 			continue
 		}
-		if strings.HasPrefix(line[j:], s.close) {
-			st.out.add(j+len(s.close), s.kind)
+		if !hasClose || (c == close0 && (len(closeStr) == 1 || strings.HasPrefix(line[j:], closeStr))) {
+			st.out.add(j+len(closeStr), s.kind)
 			st.mode = 0
 			st.regexOK = false
-			return j + len(s.close)
+			return j + len(closeStr)
 		}
-		if s.interpOpen != "" && strings.HasPrefix(line[j:], s.interpOpen) {
+		if hasInterp && c == interp0 && strings.HasPrefix(line[j:], s.interpOpen) {
 			st.out.add(j, s.kind)
 			e := j + len(s.interpOpen)
 			st.out.add(e, TokenEscape)
@@ -225,13 +432,17 @@ func (lx *lexer) code(st *lexState, i int) int {
 	n := len(line)
 	c := line[i]
 	out := &st.out
-	if c == ' ' || c == '\t' || c == '\r' || c == '\f' {
-		j := i + 1
-		for j < n && (line[j] == ' ' || line[j] == '\t' || line[j] == '\r' || line[j] == '\f') {
-			j++
+	var mask uint8
+	if c < utf8.RuneSelf {
+		mask = lx.ascii[c]
+		if mask&lexWS != 0 {
+			j := i + 1
+			for j < n && line[j] < utf8.RuneSelf && lx.ascii[line[j]]&lexWS != 0 {
+				j++
+			}
+			out.add(j, TokenText)
+			return j
 		}
-		out.add(j, TokenText)
-		return j
 	}
 	// An interpolation's braces, and its end going back into its string.
 	if st.stack != 0 {
@@ -257,17 +468,21 @@ func (lx *lexer) code(st *lexState, i int) int {
 		}
 	}
 	// Block comments first: Lua's --[[ starts with its line comment's --.
-	for k, b := range lx.blockComments {
-		if strings.HasPrefix(line[i:], b[0]) {
-			st.mode, st.depth = lexModeComment+k, 0
-			out.add(i+len(b[0]), TokenComment)
-			return i + len(b[0])
+	if mask&lexBlockCmt != 0 || (c >= utf8.RuneSelf && lx.nonASCIIBlockCmt) {
+		for k, b := range lx.blockComments {
+			if strings.HasPrefix(line[i:], b[0]) {
+				st.mode, st.depth = lexModeComment+k, 0
+				out.add(i+len(b[0]), TokenComment)
+				return i + len(b[0])
+			}
 		}
 	}
-	for _, p := range lx.lineComments {
-		if strings.HasPrefix(line[i:], p) {
-			out.add(n, TokenComment)
-			return n
+	if mask&lexLineCmt != 0 || (c >= utf8.RuneSelf && lx.nonASCIILineCmt) {
+		for _, p := range lx.lineComments {
+			if strings.HasPrefix(line[i:], p) {
+				out.add(n, TokenComment)
+				return n
+			}
 		}
 	}
 	if lx.lifetimes && c == '\'' {
@@ -275,8 +490,10 @@ func (lx *lexer) code(st *lexState, i int) int {
 			return j
 		}
 	}
-	if j, ok := lx.stringStart(st, i, ""); ok {
-		return j
+	if mask&lexStrOpen != 0 || (c >= utf8.RuneSelf && lx.nonASCIIStrOpen) {
+		if j, ok := lx.stringStart(st, i, ""); ok {
+			return j
+		}
 	}
 	if lx.directives && c == '#' && strings.TrimLeft(line[:i], " \t") == "" {
 		j := i + 1
@@ -331,11 +548,16 @@ func (lx *lexer) code(st *lexState, i int) int {
 		st.prevDot, st.regexOK = false, false
 		return j
 	}
-	if identStart(line[i:], lx.identChars) {
+	isIdent := mask&lexIdentStart != 0
+	if !isIdent && c >= utf8.RuneSelf {
+		r, _ := utf8.DecodeRuneInString(line[i:])
+		isIdent = unicode.IsLetter(r)
+	}
+	if isIdent {
 		j := lx.scanIdent(line, i)
 		word := line[i:j]
 		// A string's prefix, as Python's f"…" or Rust's b"…".
-		if j < n && lx.prefixes() {
+		if j < n && lx.hasPrefixes {
 			if k, ok := lx.stringStart(st, j, word); ok {
 				return k
 			}
@@ -365,7 +587,7 @@ func (lx *lexer) code(st *lexState, i int) int {
 				kind = TokenFunction
 			case st.prevDot:
 				kind = TokenProperty
-			case lx.capitalTypes && unicode.IsUpper(firstRune(word)):
+			case lx.capitalTypes && (c < utf8.RuneSelf && c >= 'A' && c <= 'Z' || c >= utf8.RuneSelf && unicode.IsUpper(firstRune(word))):
 				kind = TokenType
 			}
 		}
@@ -402,7 +624,7 @@ func (lx *lexer) code(st *lexState, i int) int {
 			return j
 		}
 	}
-	if strings.IndexByte("()[]{},;", c) >= 0 {
+	if mask&lexPunct != 0 {
 		out.add(i+1, TokenPunctuation)
 		st.prevDot = false
 		st.regexOK = c != ')' && c != ']' && c != '}'
@@ -413,16 +635,22 @@ func (lx *lexer) code(st *lexState, i int) int {
 		st.prevDot, st.regexOK = true, false
 		return i + 1
 	}
-	if strings.IndexByte(lx.operators, c) >= 0 {
+	if mask&lexOp != 0 {
 		j := i + 1
-		for j < n && strings.IndexByte(lx.operators, line[j]) >= 0 && !lx.startsComment(line[j:]) {
+		for j < n && line[j] < utf8.RuneSelf && lx.ascii[line[j]]&lexOp != 0 {
+			if lx.ascii[line[j]]&(lexBlockCmt|lexLineCmt) != 0 && lx.startsComment(line[j:]) {
+				break
+			}
 			j++
 		}
 		out.add(j, TokenOperator)
 		st.prevDot, st.regexOK = false, true
 		return j
 	}
-	_, k := utf8.DecodeRuneInString(line[i:])
+	k := 1
+	if c >= utf8.RuneSelf {
+		_, k = utf8.DecodeRuneInString(line[i:])
+	}
 	out.add(i+k, TokenText)
 	st.prevDot = false
 	return i + k
@@ -458,15 +686,6 @@ func assignAhead(line string, i int, identChars string) bool {
 		i++
 	}
 	return i < n && line[i] == '=' && (i+1 == n || line[i+1] != '=')
-}
-
-func (lx *lexer) prefixes() bool {
-	for _, s := range lx.strings {
-		if s.prefix != "" {
-			return true
-		}
-	}
-	return false
 }
 
 func (lx *lexer) startsComment(s string) bool {
@@ -512,11 +731,18 @@ func (lx *lexer) lifetimeOrChar(st *lexState, i int) (int, bool) {
 
 func (lx *lexer) scanIdent(line string, i int) int {
 	n := len(line)
-	for i < n && identPart(line[i:], lx.identChars) {
-		if line[i] < utf8.RuneSelf {
+	for i < n {
+		c := line[i]
+		if c < utf8.RuneSelf {
+			if lx.ascii[c]&lexIdentPart == 0 {
+				break
+			}
 			i++
 		} else {
-			_, k := utf8.DecodeRuneInString(line[i:])
+			r, k := utf8.DecodeRuneInString(line[i:])
+			if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.Is(unicode.Mn, r) {
+				break
+			}
 			i += k
 		}
 	}
@@ -578,7 +804,7 @@ func words(kinds ...any) map[string]TokenKind {
 		case TokenKind:
 			k = v
 		case string:
-			for _, w := range strings.Fields(v) {
+			for w := range strings.FieldsSeq(v) {
 				m[w] = k
 			}
 		}

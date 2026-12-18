@@ -291,13 +291,17 @@ func (b Band) step() (step, start float32) {
 func (b Band) Band(i int) Span {
 	step, start := b.step()
 	lo := start + step*float32(i)
-	return Span{lo, lo + b.Width()}
+	return Span{lo, lo + b.width(step)}
 }
 
 // Width returns the width of a band, in a fraction of the plot.
 func (b Band) Width() float32 {
 	step, _ := b.step()
-	return step * (1 - b.Inner)
+	return b.width(step)
+}
+
+func (b Band) width(step float32) float32 {
+	return float32(step * (1 - b.Inner))
 }
 
 // At returns the middle of the i-th band.
@@ -322,8 +326,14 @@ func (b Band) Index(f float32) (i int, ok bool) {
 // Ticks returns a tick in the middle of each band, labeled with its label.
 func (b Band) Ticks() []Tick {
 	out := make([]Tick, len(b.Labels))
+	if len(out) == 0 {
+		return out
+	}
+	step, start := b.step()
+	width := b.Width()
 	for i, l := range b.Labels {
-		out[i] = Tick{At: b.At(i), Value: float64(i), Label: l}
+		lo := start + step*float32(i)
+		out[i] = Tick{At: (Span{lo, lo + width}).Mid(), Value: float64(i), Label: l}
 	}
 	return out
 }

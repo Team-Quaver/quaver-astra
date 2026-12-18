@@ -76,7 +76,7 @@ term, err := terminal.New(terminal.Options{
 ```
 
 - `Command` 运行程序而不是 shell。shell 作为登录 shell（`-zsh`）运行，如同终端应用启动它，以便读取用户的配置文件：`$SHELL`，否则 macOS 上是 `/bin/zsh`，其他地方是 `/bin/sh`，Windows 上是 PowerShell。
-- `ShellIntegration: true` 启用 zsh 提示符集成。临时的 `.zshenv` 会在加载用户的启动文件之前恢复原来的 `ZDOTDIR`，并在用户的提示符主题之后安装 OSC 133 提示符标记。Powerlevel10k 会被要求为异步重绘发出自己的标记。当列数改变时，在重排之前按原宽度清除已标记的提示符，zsh 在 `SIGWINCH` 之后重绘它；因此右侧和多行提示符不会在回滚缓冲区中累积。命令输出和备用屏幕保留其正常的调整大小行为。用户的文件从不会被修改，临时文件在终端退出或关闭时删除，其他本地 shell 不变。使用 `Conn` 时，数据源必须提供 OSC 133 标记并在调整大小时重绘其提示符；插件不会向远程会话注入 shell 启动配置。集成默认关闭。
+- `ShellIntegration: true` 启用 zsh 提示符集成。临时的 `.zshenv` 会在加载用户的启动文件之前恢复原来的 `ZDOTDIR`，并在用户的提示符主题之后安装 OSC 133 提示符标记。Powerlevel10k 会被要求为异步重绘发出自己的标记。zsh 还会为 `Dir()` 和 `OnDirChange` 报告其工作目录（OSC 7），在每个提示符和 `cd` 时报告，但不会从子 shell、命令替换或重定向的输出中报告。当列数改变时，在重排之前按原宽度清除已标记的提示符，zsh 在 `SIGWINCH` 之后重绘它；因此右侧和多行提示符不会在回滚缓冲区中累积。命令输出和备用屏幕保留其正常的调整大小行为。用户的文件从不会被修改，临时文件在终端退出或关闭时删除，其他本地 shell 不变。使用 `Conn` 时，数据源必须提供 OSC 133 标记并在调整大小时重绘其提示符；插件不会向远程会话注入 shell 启动配置。集成默认关闭。
 - `Env` 添加到环境，环境中已有 `TERM=xterm-256color`、`COLORTERM=truecolor`，在没有设置区域设置时有 `LANG=en_US.UTF-8`，如同从 Finder 启动的应用。
 - `Font` 设置字体：默认是 13 DIP 的系统等宽字体（见[字体](#字体)）。
 - `Theme` 设置颜色：前景、背景、光标及其下方文本、选择及选中文本，以及 16 色调色板；如果也设置了 `DarkTheme`，它会设置深色窗口的对应颜色（见[主题](#主题)）。`terminal.DarkTheme()` 和 `terminal.LightTheme()` 使用窗口的背景和文本颜色，配上 Visual Studio Code 的调色板；没有主题时，终端会采用窗口当前外观的主题，并随外观变化而更新。程序可以更改颜色（OSC 4、10、11、12）。
@@ -96,7 +96,15 @@ term, err := terminal.New(terminal.Options{
 - `OptionAsAlt` 让 macOS 上的 Option 成为程序的 Alt 键（Meta），而不是输入重音字母的键：Option-E 发送 Esc 和 e，而不是原本会输入的 ´。
 - `CopyOnSelect: terminal.CopyOnSelectClipboard` 在指针结束选择时以及全选形成选择时，把选择内容复制到剪贴板，如同 Ghostty 的 `copy-on-select = clipboard`。Ghostty 的 `primary`（Linux 的选择剪贴板）在这里没有提供，因为原生 UI 没有这种剪贴板。`SetCopyOnSelect` 在运行中的终端里更改它。
 - `Keybinds` 在默认值之上把按键绑定到动作（见[按键](#按键)）。
-- `RightClick` 是次要点击所做的事，如同 Ghostty 的 `right-click-action`：默认是上下文菜单，`RightClickPaste`、`RightClickCopy`、`RightClickCopyOrPaste`（复制选择，没有选择时粘贴，如同 Windows Terminal）或 `RightClickIgnore`。复制后会取消选择。接收鼠标的程序仍会收到点击，除非按住 Shift。
+- `RightClick` 是次要点击所做的事，如同 Ghostty 的 `right-click-action`：默认是上下文菜单，`RightClickPaste`、`RightClickCopy`、`RightClickCopyOrPaste`（复制选择，没有选择时粘贴，如同 Windows Terminal）或 `RightClickIgnore`。复制后会取消选择。接收鼠标的程序仍会收到点击，除非按住 Shift。`EditMenu` 把上下文菜单里的复制、粘贴和全选加到终端之外的应用菜单上，比如标签页的菜单：`tab.Menu(term.EditMenu)`。程序结束后，粘贴会被禁用。
+- `ContextMenu` 让应用在“清除”之后追加菜单项。终端构建自己的菜单时，会在主线程上调用它。右键执行其他操作或由程序接收时，不会调用它。对于窗口自绘的菜单，回调通过 `Get` 读取的信号发生变化时，菜单会再次调用回调。可按需添加分隔线，把操作放在 `OnClick` 里。
+
+  ```go
+  ContextMenu: func(m *ui.Menu) {
+      m.Separator()
+      m.Item("向右分屏").OnClick(splitRight)
+  },
+  ```
 - `MiddleClickPaste` 在按下中键时粘贴系统剪贴板，并取消选择。它和粘贴快捷键走同一路径，先调用 `OnPaste`，并在程序请求时使用 bracketed paste。启用鼠标报告的程序会收到中键点击，按住 Shift 时则由终端粘贴。即使先松开 Shift，这次粘贴的中键释放事件也由终端处理。
 - `NoClipboardWrite` 阻止程序写入剪贴板（OSC 52 和 OSC 5522），如同 Ghostty 的 `clipboard-write = deny`；读取由 `ClipboardRead` 管理，而粘贴时向程序提供的内容仍会得到回应。
 - `ClipboardRead` 决定如何处理程序的剪贴板读取请求（OSC 52 的“?”，以及 Kitty 剪贴板协议的 OSC 5522）：默认为 `ClipboardDeny`，对应 Ghostty 的 `clipboard-read = deny`（Ghostty 默认询问，但询问需要有视图显示终端）；`ClipboardAllow` 用剪贴板内容响应，`ClipboardAsk` 则先询问应用。视图刷新时，会在主线程上读取剪贴板并写入响应，终端自带的提示框也在这时显示：没有视图显示的终端会等待，已关闭的终端则不会再响应读取请求。
@@ -129,6 +137,11 @@ term, err := terminal.New(terminal.Options{
 - `OnClear` 在终端执行用户的清除操作前于主线程上调用：绑定到 `ActionClearScreen` 的按键和上下文菜单中的清除操作都会传入 `ClearScreen`。返回值表示是否接管操作；若接管，本地终端便不执行清除。显示服务器终端的窗口可接管操作，交由服务器端清除（见[在别处显示服务器的终端](#在别处显示服务器的终端)）。在全屏程序的屏幕上不会调用此回调。
 - `OnTitle`、`OnExit`、`OnBell` 和 `OnNotify` 在程序设置标题、结束、响铃或请求桌面通知时，于终端的 goroutine 上运行。它们可能在显示终端的窗口存在之前运行，而窗口由 `NewWindow` 在 `New` 之后创建：使用窗口的回调会等待它，如同终端示例所做（在 `win` 之前 `<-ready`，`NewWindow` 设置 `win` 后 `close(ready)`）。`Done` 在程序退出后关闭，`ExitCode` 返回其代码（无法启动的程序为 -1）；终端随后显示“[Process exited]”（使用 `Conn` 时为“[Disconnected]”）。
 - `NoExitMessage` 不写这一行，适用于自己提示程序已结束或直接关闭视图的应用：`OnExit`、`Done` 和 `ExitCode` 不受影响。
+- `ShellStatus()` 读取 shell 通过 OSC 133 报告的活动和命令结果。设置 `OnShellStatus` 可跟踪任何会输出这些标记的 shell（fish 默认就会输出）；`ShellIntegration` 让本地 zsh 输出标记，单独启用时只跟踪该 zsh 或 `Conn`。`ShellUnknown` 是初始状态，`ShellIdle` 表示已到提示符或命令已结束，`ShellRunning` 表示命令已开始。`HasExitCode` 表示确实收到退出码，其中零表示成功。终端标签页可据此显示运行或失败状态。若一个输出片段的最终状态发生变化，解析后会在读取 goroutine 或 `Feed` 调用中执行 `OnShellStatus`。整个会话的结束可通过 `Done` 或 `OnExit` 判断。由镜像绘制的终端收到的是绘制用的标记，而不是 shell 的标记：请把服务器终端的状态发送给它（见[在别处显示服务器的终端](#在别处显示服务器的终端)）。
+- 设置 `OnProgramStatus` 后，终端会跟踪程序通过[程序状态协议](https://www.superlogical.com/rex/docs/build/program-status)（OSC 7501）报告的任务，并应答协议探测。使用 `Command` 或 `Conn` 均可。例如，shell 仍处于 `ShellRunning` 时，标签页可以根据任务的 `ProgramBlocked` 状态和 `"permission"` 类型提示用户授权。`HasProgress` 表示程序提供了进度百分比，包括 0%。
+  `ProgramStatuses()` 和回调分别提供按 `ID` 排序的全部记录副本。根记录的 ID 为空。每次报告完整替换一条记录，子任务从最近的、指定了 `App` 的祖先继承该字段。请将解码后的 `Title` 和 `Message` 作为不可信的纯文本显示。
+  清除记录时会一并清除其子孙记录。出现新提示符（OSC 133 A）或会话结束时，终端移除正在工作和等待用户操作的记录，保留空闲、已完成和出错的记录。完全重置会清除所有记录。每次解析完一批输出或会话结束时，如果最终记录集发生变化，终端会在释放锁后调用回调，记录清空时也会通知。如果其他回调调用 `Feed`，先发布了更新的快照，终端会跳过尚未发出的旧快照。回调可能嵌套或并发执行，可调用 `ProgramStatuses()` 读取当前记录。未设置回调时，终端不保存记录，也不应答探测。
+- `OnResize(cols, rows)` 报告网格列数或行数的每次变化。用 `Size()` 读取初始尺寸（80×24）。只有首个视图能容纳的行列数与当前网格不同时，才会报告变化。仅改变单元格的像素尺寸不会触发回调。使用 `ResizeByConn` 时，视图的请求也不会触发回调，直到应用用 `Resize` 或 `ResizePixels` 设置新尺寸。视图调整尺寸时，回调在主线程上同步执行，调用这两个方法时则在调用方同步执行。回调应尽快返回。它可以调用终端的方法，包括 `Close`。回调可能嵌套、并发执行或乱序到达，因此 `Size()` 的返回值可能已与参数不同。`Close` 不会等待先前尺寸变化触发的回调。
 - `OpenLink` 在主线程上接收 Command+click 打开的链接；有了它，也能接收作为文本打印的文件路径（`/abs/path`、`~/notes.md`、`./a.go`、`src/app.go:12:3`、`main.go:250`、`app.ts(12,3)`、从盘符开始的 `D:\dev\main.go` 与 `C:/Users/me/a.png`、`app.go#L12C3`、带空格且用引号括起的路径、中文行文中两侧没有空格的路径），无论文件中的位置原本怎样打印，都会以 `path:line:col` 给出，并去掉引号；相对路径相对于程序的 `Dir`。它报告是否打开了链接；它留下的超链接或 URL 会用系统打开，如同没有 `OpenLink` 时每个链接都会那样。应用可以用这种方式在自己的预览中打开远程 shell 的路径，而不是让系统在本地打开它们。
 - `OnPaste` 在按键、粘贴菜单项或次要点击触发剪贴板粘贴时于主线程上调用，参数为包含剪贴板所有格式的 `transfer.Data`。返回 true 表示接管操作，终端不再自行粘贴。驱动远程 shell 的应用可借此上传剪贴板中的文件（`d.Files()`）或图像（`d.Read(transfer.PNG)`），改用 `Paste` 粘贴远程路径：
 

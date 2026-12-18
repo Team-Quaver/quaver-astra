@@ -322,20 +322,7 @@ func (c *compiler) construct(t shaderir.Type, args []operand) operand {
 			}
 		}}
 	}
-	convs := make([]func(uint32) uint32, len(args))
-	for i, a := range args {
-		convs[i] = convert(a.t.Scalar(), kind)
-	}
-	return operand{off: o.off, t: t, run: func(s *state) {
-		k := 0
-		for i, a := range args {
-			eval(s, a)
-			for j := 0; j < a.n() && k < n; j++ {
-				s.r[o.off+k] = convs[i](s.r[a.off+j])
-				k++
-			}
-		}
-	}}
+	return constructParts(o, args, kind)
 }
 
 // texelAt compiles the pixel of an image at a position, transparent

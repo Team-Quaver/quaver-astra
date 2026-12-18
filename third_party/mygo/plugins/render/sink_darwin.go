@@ -3,6 +3,7 @@
 package render
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -253,7 +254,7 @@ type avSceneSink struct {
 	pending avFrame
 }
 
-func newVideoSink(spec videoSpec, d drawer) (sink, error) {
+func newVideoSink(_ context.Context, spec videoSpec, d drawer) (sink, error) {
 	if spec.container == webm {
 		return nil, fmt.Errorf("render: %w: macOS has no WebM encoder: encode it with Options{Encoder: render.FFmpeg}", errors.ErrUnsupported)
 	}

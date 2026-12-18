@@ -132,3 +132,40 @@ func TestTitleScrollAndExtendUnderTop(t *testing.T) {
 		t.Fatalf("after scroll back to top, last SetTitleScroll = %v, want 0", got)
 	}
 }
+
+// TestReserved: Context.Reserved reads what the system keeps of the
+// window as a signal, which an equal report does not wake, and maps it to
+// the content's DIPs as the content zooms.
+func TestReserved(t *testing.T) {
+	var got Reserved
+	runs := 0
+	tt := NewTester(func() {
+		c := Current()
+		Effect(func() { got = c.Reserved().Get(); runs++ })
+		Box().Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 669, 951)
+	if runs != 1 || got.VerticalBar != 0 || got.Divisions != nil {
+		t.Fatalf("before any report: %d runs, %+v", runs, got)
+	}
+	fold := Reserved{Divisions: []Rect{{0, 455.5, 669, 40}}, Occlusions: []Rect{{300, 10, 60, 30}}, VerticalBar: SideRight}
+	tt.SetReserved(fold)
+	if runs != 2 || !reservedEqual(got, fold) {
+		t.Errorf("after a report: %d runs, %+v", runs, got)
+	}
+	tt.SetReserved(Reserved{Divisions: []Rect{{0, 455.5, 669, 40}}, Occlusions: []Rect{{300, 10, 60, 30}}, VerticalBar: SideRight})
+	if runs != 2 {
+		t.Errorf("an equal report ran the effect again")
+	}
+	tt.SetZoom(2)
+	if want := (Rect{0, 227.75, 334.5, 20}); runs != 3 || len(got.Divisions) != 1 || got.Divisions[0] != want {
+		t.Errorf("zoomed 2: %d runs, %+v, want the fold at %+v", runs, got.Divisions, want)
+	}
+	tt.SetReserved(Reserved{VerticalBar: SideLeft})
+	if runs != 4 || got.Divisions != nil || got.VerticalBar != SideLeft {
+		t.Errorf("the bar on the left: %d runs, %+v", runs, got)
+	}
+	tt.SetReserved(Reserved{})
+	if runs != 5 || got.Divisions != nil || got.VerticalBar != 0 {
+		t.Errorf("open flat: %d runs, %+v", runs, got)
+	}
+}

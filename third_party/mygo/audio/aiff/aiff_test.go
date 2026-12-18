@@ -97,7 +97,7 @@ func TestDetectionDecodeSoundAndPCM(t *testing.T) {
 func bytesForBE(values []int32, width int) []byte {
 	out := make([]byte, len(values)*width)
 	for i, v := range values {
-		for j := 0; j < width; j++ {
+		for j := range width {
 			out[i*width+j] = byte(uint32(v) >> uint(8*(width-j-1)))
 		}
 	}
@@ -107,7 +107,7 @@ func bytesForBE(values []int32, width int) []byte {
 func bytesForLE(values []int32, width int) []byte {
 	out := make([]byte, len(values)*width)
 	for i, v := range values {
-		for j := 0; j < width; j++ {
+		for j := range width {
 			out[i*width+j] = byte(uint32(v) >> uint(8*j))
 		}
 	}

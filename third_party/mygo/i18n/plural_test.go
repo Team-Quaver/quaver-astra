@@ -211,12 +211,12 @@ func TestPluralSamples(t *testing.T) {
 // integer from 2 to 16, 0.0~1.5 every number from 0.0 to 1.5 by tenths.
 func expandSamples(s string) []string {
 	var out []string
-	for _, group := range strings.Split(s, "@") {
+	for group := range strings.SplitSeq(s, "@") {
 		_, list, ok := strings.Cut(strings.TrimSpace(group), " ")
 		if !ok {
 			continue
 		}
-		for _, item := range strings.Split(list, ",") {
+		for item := range strings.SplitSeq(list, ",") {
 			item = strings.TrimSpace(item)
 			if item == "" || item == "…" {
 				continue

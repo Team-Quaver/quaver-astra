@@ -3,6 +3,7 @@
 package darwin
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/ebitengine/purego"
@@ -151,5 +152,86 @@ func TestTwoFingerSwipe(t *testing.T) {
 				t.Fatalf("scroll with swiping between pages off = %+v, want no Swipe", ev)
 			}
 		}
+	})
+}
+
+// TestScrollPhase sends a touchpad's gestures as AppKit's NSEvents to a
+// surface, and checks the phases the content hears: the gesture begins
+// as the fingers touch (may begin), and ends as they lift.
+func TestScrollPhase(t *testing.T) {
+	load()
+	defer func(f func() bool) { swipeFromScrolls = f }(swipeFromScrolls)
+	swipeFromScrolls = func() bool { return false }
+	var createScroll func(uintptr, uint32, uint32, int32) uintptr
+	purego.RegisterLibFunc(&createScroll, libCG, "CGEventCreateScrollWheelEvent")
+	var setInt func(uintptr, uint32, int64)
+	purego.RegisterLibFunc(&setInt, libCG, "CGEventSetIntegerValueField")
+	var release func(uintptr)
+	purego.RegisterLibFunc(&release, libCG, "CFRelease")
+	// A scroll of a touchpad: kCGScrollPhase (99) or kCGMomentumScrollPhase
+	// (123), as CGEventSetIntegerValueField names them; 0 and 0 for a wheel.
+	type step struct {
+		phase, momentum int64
+		dy              int32
+	}
+	const (
+		mayBegin  = 128
+		began     = 1
+		changed   = 2
+		ended     = 4
+		cancelled = 8
+	)
+	withPool(func() {
+		view := msgInitRect(send(class("NSView"), "alloc"), sel("initWithFrame:"), NSRect{Size: NSSize{Width: 400, Height: 300}})
+		defer send(view, "release")
+		h := &swipeHandler{}
+		s := &surface{w: &window{h: h}, view: view}
+		play := func(steps ...step) []platform.SurfaceEvent {
+			h.events = nil
+			for _, st := range steps {
+				unit := uint32(0) // kCGScrollEventUnitPixel
+				if st.phase == 0 && st.momentum == 0 {
+					unit = 1 // kCGScrollEventUnitLine
+				}
+				cg := createScroll(0, unit, 1, st.dy)
+				if unit == 0 {
+					setInt(cg, 96, int64(st.dy)) // kCGScrollWheelEventPointDeltaAxis1
+					setInt(cg, 99, st.phase)
+					setInt(cg, 123, st.momentum)
+				}
+				ev := send(class("NSEvent"), "eventWithCGEvent:", cg)
+				release(cg)
+				scrollWheel(s, ev)
+			}
+			return h.events
+		}
+		phases := func(evs []platform.SurfaceEvent) []platform.ScrollPhase {
+			var ps []platform.ScrollPhase
+			for _, ev := range evs {
+				ps = append(ps, ev.Phase)
+			}
+			return ps
+		}
+		check := func(name string, evs []platform.SurfaceEvent, want ...platform.ScrollPhase) {
+			t.Helper()
+			if got := phases(evs); !slices.Equal(got, want) {
+				t.Errorf("%s: phases = %v, want %v", name, got, want)
+			}
+		}
+		evs := play(step{phase: mayBegin}, step{phase: began, dy: 5}, step{phase: changed, dy: 10}, step{phase: ended},
+			step{momentum: 1, dy: 8}, step{momentum: 2, dy: 4}, step{momentum: 4})
+		check("a gesture and its momentum", evs, platform.ScrollBegan, platform.ScrollMoved, platform.ScrollMoved, platform.ScrollEnded,
+			platform.ScrollNoPhase, platform.ScrollNoPhase, platform.ScrollNoPhase)
+		if !evs[2].Precise || evs[2].DY != -10 || evs[2].Momentum {
+			t.Errorf("a move = %+v, want precise, DY -10", evs[2])
+		}
+		if !evs[4].Momentum {
+			t.Errorf("momentum = %+v, want Momentum", evs[4])
+		}
+		check("fingers resting and lifting", play(step{phase: mayBegin}, step{phase: cancelled}), platform.ScrollBegan, platform.ScrollCanceled)
+		check("a gesture without may begin", play(step{phase: began, dy: 5}, step{phase: changed, dy: 5}, step{phase: cancelled}),
+			platform.ScrollBegan, platform.ScrollMoved, platform.ScrollCanceled)
+		check("a stray end", play(step{phase: cancelled}, step{phase: ended}), platform.ScrollNoPhase, platform.ScrollNoPhase)
+		check("a wheel", play(step{dy: 1}), platform.ScrollNoPhase)
 	})
 }

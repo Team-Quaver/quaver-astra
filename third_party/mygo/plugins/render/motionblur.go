@@ -19,11 +19,9 @@ func parts(n int, fn func(from, to int)) {
 	pixels := n / 4
 	for k := range workers {
 		from, to := 4*(pixels*k/workers), 4*(pixels*(k+1)/workers)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			fn(from, to)
-		}()
+		})
 	}
 	wg.Wait()
 }

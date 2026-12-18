@@ -499,6 +499,38 @@ func (ed *textEdit) editKey(k KeyEvent) bool {
 		move(0)
 	case k.Key == KeyEnd && mods == Ctrl, mac && k.Key == KeyDown && mods == Super:
 		move(n)
+	case (k.Key == KeyUp || k.Key == KeyDown) && mods == word:
+		// By paragraphs, as the rich text editor (package richtext): up
+		// to the start of the caret's paragraph, or the one before's when
+		// it is there; down to its end, or the one after's, on macOS
+		// (AppKit's moveParagraphForwardAndModifySelection:), and to the
+		// start of the next elsewhere, as Windows' rich edit controls.
+		// An input's are its start and its end. A selection collapses to
+		// its edge on the arrow's side first.
+		at := ed.caret
+		collapse := a != b && !shift
+		if collapse {
+			at = b
+			if k.Key == KeyUp {
+				at = a
+			}
+		}
+		p := ed.paraOf(at)
+		s, e := ed.edges(p)
+		switch {
+		case k.Key == KeyUp && (at > s || collapse):
+			move(s)
+		case k.Key == KeyUp:
+			s, _ = ed.edges(max(p-1, 0))
+			move(s)
+		case !mac:
+			move(e + 1)
+		case at < e || collapse:
+			move(e)
+		default:
+			_, e = ed.edges(min(p+1, ed.count()-1))
+			move(e)
+		}
 	case ed.multi && mods == 0 && (k.Key == KeyUp || k.Key == KeyDown):
 		vertical = true
 		move(ed.vertical(k.Key))

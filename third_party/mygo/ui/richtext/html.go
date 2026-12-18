@@ -22,12 +22,20 @@ import (
 // styles of their attributes, as browsers, mail and word processors paste
 // it.
 func (t Text) HTML() string {
-	var b strings.Builder
-	b.WriteString(`<meta charset="utf-8">`)
-	var paras []Paragraph
+	return paragraphsHTML(t.collectParagraphs())
+}
+
+func (t Text) collectParagraphs() []Paragraph {
+	paras := make([]Paragraph, 0, t.ParagraphCount())
 	for _, p := range t.Paragraphs() {
 		paras = append(paras, p)
 	}
+	return paras
+}
+
+func paragraphsHTML(paras []Paragraph) string {
+	var b strings.Builder
+	b.WriteString(`<meta charset="utf-8">`)
 	writeBlocks(&b, paras)
 	return b.String()
 }
@@ -170,7 +178,7 @@ func preLanguage(n *xhtml.Node) string {
 		}
 	}
 	for _, n := range nodes {
-		for _, class := range strings.Fields(attr(n, "class")) {
+		for class := range strings.FieldsSeq(attr(n, "class")) {
 			for _, prefix := range []string{"language-", "lang-"} {
 				if lang, ok := strings.CutPrefix(class, prefix); ok && lang != "" {
 					return lang
@@ -301,11 +309,14 @@ func writeRun(b *strings.Builder, r Run) {
 	for _, t := range tags {
 		b.WriteString("<" + t + ">")
 	}
-	for k, part := range strings.Split(r.Text, string(LineSeparator)) {
-		if k > 0 {
-			b.WriteString("<br>")
-		}
+	for rest := r.Text; ; {
+		part, after, more := strings.Cut(rest, string(LineSeparator))
 		b.WriteString(html.EscapeString(part))
+		if !more {
+			break
+		}
+		b.WriteString("<br>")
+		rest = after
 	}
 	for k := len(tags) - 1; k >= 0; k-- {
 		b.WriteString("</" + tags[k] + ">")
@@ -697,7 +708,7 @@ func (b *htmlBuilder) node(n *xhtml.Node, a Attributes) {
 // attributes and, for a block, its paragraph's style: weights, italics,
 // lines and alignment; fonts, sizes and colors are left out.
 func applyCSS(style string, a Attributes, ps *ParagraphStyle, block bool) Attributes {
-	for _, decl := range strings.Split(style, ";") {
+	for decl := range strings.SplitSeq(style, ";") {
 		name, value, ok := strings.Cut(decl, ":")
 		if !ok {
 			continue

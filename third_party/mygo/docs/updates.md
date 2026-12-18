@@ -370,6 +370,9 @@ func checkForUpdates(ctx context.Context) {
 - `Enabled` reports whether the app can update itself: it was built with
   updates, and it can write where it is installed. Development builds
   cannot, and `Check` returns `mygo.ErrUpdatesDisabled` in them.
+- `mygo.CompareUpdateVersions(a, b)` orders version strings the same way
+  `Check` does (numeric fields, pre-releases before releases), returning
+  `-1`, `0`, or `1`, for apps that compare versions in their own update UI.
 - `Check` and `Install` go through the proxy of the system's settings,
   or of `HTTPS_PROXY` when it is set (see [proxies](native.md#proxies)).
   They follow a redirect only to HTTPS, and not past ten.

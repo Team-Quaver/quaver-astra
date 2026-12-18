@@ -498,6 +498,33 @@ func TestPlotLayout(t *testing.T) {
 	}
 }
 
+func TestPlotAxisUsesIndexedYExtent(t *testing.T) {
+	var index MinMaxIndex
+	index.Update([]float32{0, 1, 2, 3, 4, 5, 6}, []float32{1000, 2, 8, 1000, 20, 80, 1000})
+	window := ui.NewSignal([2]float32{1, 2})
+	tt := ui.NewTester(func() {
+		Plot(Axes{Ticks: func(side Side) []Tick {
+			if side != Left {
+				return nil
+			}
+			x := window.Get()
+			lo, hi, ok := index.YExtent(x[0], x[1])
+			if !ok {
+				return nil
+			}
+			return NewLinear(float64(lo), float64(hi)).Ticks(3)
+		}}, func(ui.Element) {}).Style(style.Width(300), style.Height(180))
+	}, 300, 180)
+	if ticks := tt.Texts(); !slices.Contains(ticks, "2") || !slices.Contains(ticks, "8") || slices.Contains(ticks, "1000") {
+		t.Fatalf("initial axis ticks = %v", ticks)
+	}
+	window.Set([2]float32{4, 5})
+	tt.Frame()
+	if ticks := tt.Texts(); !slices.Contains(ticks, "20") || !slices.Contains(ticks, "80") || slices.Contains(ticks, "8") || slices.Contains(ticks, "1000") {
+		t.Fatalf("axis ticks after panning = %v", ticks)
+	}
+}
+
 func TestSelect(t *testing.T) {
 	xs := []float32{0.1, 0.5, 0.9}
 	selected := ui.NewSignal(-1)

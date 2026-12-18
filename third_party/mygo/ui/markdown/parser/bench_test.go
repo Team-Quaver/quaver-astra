@@ -2,6 +2,7 @@ package parser
 
 import (
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -99,5 +100,26 @@ func BenchmarkEdit(b *testing.B) {
 		inlinesAll(d)
 		d.Edit(mid, mid+1, "")
 		inlinesAll(d)
+	}
+}
+
+// BenchmarkEditTable changes one cell in a live preview. The table
+// reparses as a block, but the other cells keep their inline content.
+func BenchmarkEditTable(b *testing.B) {
+	for _, rows := range []int{10, 100, 1000} {
+		b.Run(strconv.Itoa(rows), func(b *testing.B) {
+			const header = "| Name | Value | Type | Status |\n| --- | --- | --- | --- |\n"
+			const row = "| Item | 123 | **number** | active |\n"
+			d := Parse(header + strings.Repeat(row, rows))
+			inlinesAll(d)
+			at := len(header) + rows/2*len(row) + strings.Index(row, "123")
+			b.ReportAllocs()
+			for b.Loop() {
+				d.Edit(at, at+1, "4")
+				inlinesAll(d)
+				d.Edit(at, at+1, "1")
+				inlinesAll(d)
+			}
+		})
 	}
 }

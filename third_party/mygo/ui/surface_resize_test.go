@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
@@ -13,11 +14,11 @@ import (
 // resizes a window's, and that counts the frames asked for.
 type resizableSurface struct {
 	platform.Surface
-	w, h  float64
-	asked int
+	w, h, scale float64
+	asked       int
 }
 
-func (s *resizableSurface) Size() (float64, float64, float64) { return s.w, s.h, 1 }
+func (s *resizableSurface) Size() (float64, float64, float64) { return s.w, s.h, s.scale }
 func (s *resizableSurface) RequestFrame()                     { s.asked++ }
 func (s *resizableSurface) SetCursor(platform.Cursor)         {}
 func (s *resizableSurface) Native() platform.SurfaceNative {
@@ -40,10 +41,42 @@ func resizeHost(t *testing.T, view func()) (*windowHost, *resizableSurface, *rec
 	g := &recordingGPU{}
 	newGPU = func(platform.SurfaceNative) (gpuRenderer, error) { return g, nil }
 	t.Cleanup(func() { newGPU = newGPURenderer })
-	s := &resizableSurface{w: 300, h: 200}
+	s := &resizableSurface{w: 300, h: 200, scale: 1}
 	h := &windowHost{conn: &surface.Conn{Surface: s}, shown: true, gpuAsked: true, view: view}
 	h.e = newEngine(h)
 	return h, s, g
+}
+
+// Moving to another display can change both the scale and the size in
+// DIPs. A binding sees them together, even if the pixel size stays put.
+func TestSurfaceResizeScale(t *testing.T) {
+	type sample struct {
+		size  Size
+		scale float32
+	}
+	var seen []sample
+	h, s, _ := resizeHost(t, func() {
+		size, scale := Current().Size(), Current().Scale()
+		Effect(func() { seen = append(seen, sample{size.Get(), scale.Get()}) })
+		Box()
+	})
+	s.scale = 1.5
+	h.size()
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
+	s.asked = 0
+	s.w, s.h, s.scale = 225, 150, 2
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceResize})
+	if s.asked == 0 {
+		t.Fatal("moving to another display asked for no frame")
+	}
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
+	// A frame also picks up a change of scale without a resize event.
+	s.scale = 1.25
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
+	want := []sample{{Size{300, 200}, 1.5}, {Size{225, 150}, 2}, {Size{225, 150}, 1.25}}
+	if !slices.Equal(seen, want) {
+		t.Fatalf("size and scale: got %v, want %v", seen, want)
+	}
 }
 
 // TestResizeDuringBuildUsesCurrentSurface: a surface resized as the view

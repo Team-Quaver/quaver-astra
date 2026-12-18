@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/style"
+	"golang.org/x/image/font/gofont/goregular"
 )
 
 var testSVG = MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="12" r="10" fill="#ff0000"/></svg>`))
@@ -133,5 +134,38 @@ func TestImageStretchesBetweenInsets(t *testing.T) {
 		if r, ok := tt.Find(c.label); !ok || r != c.want {
 			t.Errorf("%s: %v, want %v", c.label, r, c.want)
 		}
+	}
+}
+
+// TestIconWithText: an SVG with text masked by Icon lays its text out
+// with the text stack from inside the mask draw, which the system ran
+// holding its mutex — Shape or GlyphBitmap there deadlocked the whole app
+// (the first inline formula Painter.Icon masked froze it). Mask now draws
+// without the mutex, and the glyph draws in the icon's color.
+func TestIconWithText(t *testing.T) {
+	const family = "MyGo Test Icon With Text"
+	if err := RegisterFont(goregular.TTF, family); err != nil {
+		t.Fatal(err)
+	}
+	s := MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><text x="4" y="32" font-family="` + family + `" font-size="30" fill="currentColor">Ag</text></svg>`))
+	tt := NewTester(func() {
+		Row().Style(style.TextColor(style.RGB(0, 0, 255)), style.Font(family), style.FontSize(30)).Children(func() {
+			Icon(s).Label("icon")
+		})
+	}, 200, 100)
+	r := box(t, tt, "icon")
+	if r.H <= 0 {
+		t.Fatalf("icon box %v", r)
+	}
+	found := false
+	for x := r.X; x < r.X+r.W && !found; x++ {
+		for y := r.Y; y < r.Y+r.H && !found; y++ {
+			if c := pixel(tt, Point{x, y}); c.A > 0 && c.R < 5 && c.B > 250 {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Error("an SVG with text drawn through Icon left no ink in the icon's color")
 	}
 }

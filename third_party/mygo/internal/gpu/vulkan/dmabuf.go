@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package vulkan
 
@@ -134,7 +134,7 @@ func (r *Renderer) share(im *vkImage, give bool) {
 		other = queueFamilyForeign
 	}
 	b := &r.scratch.barrier
-	*b = imageMemoryBarrier{sType: stImageMemoryBarrier, image: im.img, subresourceRange: subresourceRange{aspect: aspectColor, levels: 1, layers: 1}}
+	*b = imageMemoryBarrier{sType: stImageMemoryBarrier, image: im.img, aspect: aspectColor, levels: 1, layers: 1}
 	src, dst := uintptr(stageAll), uintptr(stageAll)
 	if give {
 		b.src = accessMemoryWrite
@@ -577,7 +577,7 @@ func (o *memoryOutput) copyOut(rects []image.Rectangle) {
 			continue
 		}
 		copies = append(copies, bufferImageCopy{offset: uint64((rc.Min.Y*im.w + rc.Min.X) * 4), rowLength: uint32(im.w),
-			subresourceLayers: subresourceLayers{aspect: aspectColor, layers: 1}, imageOffset: offset3D{int32(rc.Min.X), int32(rc.Min.Y), 0},
+			aspect: aspectColor, layers: 1, imageOffset: offset3D{int32(rc.Min.X), int32(rc.Min.Y), 0},
 			imageExtent: extent3D{uint32(rc.Dx()), uint32(rc.Dy()), 1}})
 	}
 	if len(copies) > 0 {

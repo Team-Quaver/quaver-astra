@@ -192,6 +192,69 @@ func TestContentDrawsAndHandlesInput(t *testing.T) {
 	}
 }
 
+func TestContentPointerSamples(t *testing.T) {
+	var got []ui.PointerEvent
+	_, _, surface := contentWindow(t, func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).OnPointer(func(ev ui.PointerEvent) {
+			got = append(got, ev)
+		})
+	})
+	input := []platform.SurfaceEvent{
+		{Kind: platform.PointerDown, X: 10, Y: 20, Clicks: 1, Pointer: platform.PointerPen, Pressure: 0.25, Time: 10.25, TiltX: -20, TiltY: 15, Twist: 90},
+		{Kind: platform.PointerMove, X: 12, Y: 22, Pointer: platform.PointerPen, Pressure: 0.5, Time: 10.50, TiltX: -30, TiltY: 20, Twist: 180},
+		{Kind: platform.PointerMove, X: 14, Y: 24, Pointer: platform.PointerPen, Pressure: 0.75, Time: 10.75, TiltX: -40, TiltY: 25, Twist: 270},
+		{Kind: platform.PointerUp, X: 14, Y: 24, Pointer: platform.PointerPen, Time: 11.00, TiltX: -40, TiltY: 25, Twist: 270},
+	}
+	onMain(func() {
+		for _, ev := range input {
+			surface.Send(ev)
+		}
+	})
+	want := []ui.PointerEvent{
+		{Kind: ui.PointerPress, X: 10, Y: 20, Window: ui.Point{X: 10, Y: 20}, Clicks: 1, Pointer: ui.PointerPen, Pressure: 0.25, Time: 10.25, TiltX: -20, TiltY: 15, Twist: 90},
+		{Kind: ui.PointerMove, X: 12, Y: 22, Window: ui.Point{X: 12, Y: 22}, Pointer: ui.PointerPen, Pressure: 0.5, Time: 10.50, TiltX: -30, TiltY: 20, Twist: 180},
+		{Kind: ui.PointerMove, X: 14, Y: 24, Window: ui.Point{X: 14, Y: 24}, Pointer: ui.PointerPen, Pressure: 0.75, Time: 10.75, TiltX: -40, TiltY: 25, Twist: 270},
+		{Kind: ui.PointerRelease, X: 14, Y: 24, Window: ui.Point{X: 14, Y: 24}, Clicks: 1, Pointer: ui.PointerPen, Time: 11.00, TiltX: -40, TiltY: 25, Twist: 270},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("pointer samples:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+func TestContentPointerSampleCancel(t *testing.T) {
+	for _, ending := range []platform.SurfaceEvent{
+		{Kind: platform.PointerCancel},
+		{Kind: platform.SurfaceBlur},
+		{Kind: platform.PointerUp, Canceled: true, Pointer: platform.PointerPen, Time: 12.5, TiltX: 30, TiltY: -15, Twist: 270},
+	} {
+		t.Run(fmt.Sprint(ending.Kind), func(t *testing.T) {
+			var got []ui.PointerEvent
+			_, _, surface := contentWindow(t, func() {
+				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).OnPointer(func(ev ui.PointerEvent) {
+					got = append(got, ev)
+				})
+			})
+			onMain(func() {
+				surface.Send(platform.SurfaceEvent{Kind: platform.PointerDown, Clicks: 1, Pointer: platform.PointerPen,
+					Pressure: 0.75, Time: 10.25, TiltX: -20, TiltY: 15, Twist: 90})
+				surface.Send(ending)
+				surface.Send(platform.SurfaceEvent{Kind: platform.PointerDown, Clicks: 1})
+				surface.Send(platform.SurfaceEvent{Kind: platform.PointerUp})
+			})
+			if len(got) != 4 {
+				t.Fatalf("got %d pointer events, want press, cancel, mouse press, mouse release: %+v", len(got), got)
+			}
+			if ev := got[1]; ev.Kind != ui.PointerCancel || ev.Pointer != ui.PointerPen || ev.Pressure != 0 ||
+				ev.Time != 0 || ev.TiltX != 0 || ev.TiltY != 0 || ev.Twist != 0 {
+				t.Errorf("cancel retained a stale pen sample: %+v", ev)
+			}
+			if ev := got[2]; ev.Pointer != ui.PointerMouse || ev.Pressure != 0.5 || ev.Time != 0 || ev.TiltX != 0 || ev.TiltY != 0 || ev.Twist != 0 {
+				t.Errorf("mouse press retained a stale pen sample: %+v", ev)
+			}
+		})
+	}
+}
+
 // Update changes what the view shows, in one frame; Invalidate with
 // nothing changed asks for a frame that draws nothing new.
 func TestContentInvalidateAndUpdate(t *testing.T) {
@@ -587,7 +650,8 @@ func TestContentFollowsPreferences(t *testing.T) {
 	})
 	t.Cleanup(func() { onMain(func() { fb.SetPreferences(platform.Preferences{}) }) })
 	onMain(func() {
-		fb.SetPreferences(platform.Preferences{Accent: platform.Color{R: 255, G: 128, A: 255}, ReduceMotion: true, TextScale: 1.25,
+		fb.SetPreferences(platform.Preferences{Accent: platform.Color{R: 255, G: 128, A: 255}, ReduceMotion: true,
+			AlwaysShowScrollbars: true, TextScale: 1.25,
 			Pointer: platform.PointerCoarse, NoHover: true})
 	})
 	w.Update(func() { box.Repaint() })
@@ -595,7 +659,7 @@ func TestContentFollowsPreferences(t *testing.T) {
 	if !reduce {
 		t.Error("the content does not see less motion asked for")
 	}
-	if prefs.TextScale != 1.25 || accent != style.RGB(255, 128, 0) ||
+	if !prefs.AlwaysShowScrollbars || prefs.TextScale != 1.25 || accent != style.RGB(255, 128, 0) ||
 		prefs.Pointer != ui.PointerCoarse || prefs.AnyPointer != ui.PointerFine || prefs.Hover() || !prefs.AnyHover() {
 		t.Errorf("the content sees %+v, accent %v", prefs, accent)
 	}
@@ -677,5 +741,51 @@ func TestContentMenuRightToLeft(t *testing.T) {
 	}
 	if want := []string{"Left to right false", "Right to left true"}; !slices.Equal(got, want) {
 		t.Errorf("the menus shown are %q, want %q", got, want)
+	}
+}
+
+// TestCurrentWindow checks that CurrentWindow finds the window of the
+// native UI that runs, in its view and its handlers, whichever window is
+// focused, a flyout's own, and nil outside native UI and off the main
+// thread (#3632).
+func TestCurrentWindow(t *testing.T) {
+	type seen struct{ view, click *Window }
+	press := func(s *fake.Surface) {
+		onMain(func() {
+			s.Send(platform.SurfaceEvent{Kind: platform.PointerDown, X: 50, Y: 30})
+			s.Send(platform.SurfaceEvent{Kind: platform.PointerUp, X: 50, Y: 30})
+			s.Frame()
+		})
+	}
+	view := func(got *seen) func() {
+		return func() {
+			got.view = CurrentWindow()
+			ui.Button("Press").Style(style.Position(style.Absolute), style.Left(10), style.Top(10), style.Width(100), style.Height(40)).
+				OnClick(func() { got.click = CurrentWindow() })
+		}
+	}
+	var a, b seen
+	wa, _, sa := contentWindow(t, view(&a))
+	wb, _, sb := contentWindow(t, view(&b))
+	wb.Focus()
+	press(sa)
+	press(sb)
+	if a.view != wa || a.click != wa || b.view != wb || b.click != wb {
+		t.Errorf("window a saw %p, %p, want %p; window b saw %p, %p, want %p", a.view, a.click, wa, b.view, b.click, wb)
+	}
+
+	var f seen
+	fl, fw := testFlyout(t, FlyoutOptions{Parent: wa, Width: 150, Height: 100, Content: ui.View(view(&f))})
+	onMain(func() {})
+	frame(fw.FakeSurface())
+	press(fw.FakeSurface())
+	if f.view != fl || f.click != fl {
+		t.Errorf("the flyout saw %p, %p, want %p", f.view, f.click, fl)
+	}
+
+	var outside *Window
+	onMain(func() { outside = CurrentWindow() })
+	if outside != nil || CurrentWindow() != nil {
+		t.Errorf("outside native UI: %p on the main thread, %p off it", outside, CurrentWindow())
 	}
 }

@@ -66,7 +66,9 @@ type Transform struct {
 - `Perspective` is how far the viewer is from the element, in DIPs, as
   CSS's `perspective()` (800 looks natural for a card turning over);
   without it, a turn only looks narrower. Each element flattens its 3D
-  pose into its parent's plane, as CSS's flat `transform-style`.
+  pose into its parent's plane, as CSS's flat `transform-style`. A run
+  of a [`RichText`](text.md#rich-text) turns its words so, about their
+  box, as a letter of a title flipping in.
 
 ```go
 var front = s.Of(s.Pose(s.Transform{Scale: 1, Perspective: 800}), s.BackfaceHidden(true),

@@ -425,10 +425,7 @@ func playhead(raw, d time.Duration, repeat int, alternate bool, repeatDelay time
 		return raw, 0, false
 	}
 	plays := int64(repeat) + 1 // zero when it plays for ever
-	period := d + repeatDelay
-	if period < d {
-		period = d
-	}
+	period := max(d+repeatDelay, d)
 	iteration, rest := int64(raw/period), raw%period
 	if repeat != RepeatForever && (iteration >= plays || iteration == plays-1 && rest >= d) {
 		if alternate && plays%2 == 0 {

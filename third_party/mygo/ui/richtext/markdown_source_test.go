@@ -23,6 +23,10 @@ func TestMarkdownGivesSourceBack(t *testing.T) {
 		"```go title=main.go\npackage main\n```",
 		"~~~py `x`\nprint()\n~~~",
 		"```go\na\n```\n\n```py\nb\n```",
+		// A fence longer than any backtick (or tilde) run inside.
+		"````\na```b\n````",
+		"`````\na````b\n`````",
+		"~~~go`x\na~~b\n~~~",
 		"- item\n\n  ```sh\n  ls\n  ```",
 		// Lines in a paragraph, an item, a quotation.
 		"one\ntwo\nthree",

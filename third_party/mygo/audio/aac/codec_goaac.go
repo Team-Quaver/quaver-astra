@@ -1,4 +1,4 @@
-//go:build (!darwin && !windows) || ios
+//go:build (!darwin && !windows && !(linux && !android && (amd64 || arm64 || loong64))) || ios
 
 package aac
 

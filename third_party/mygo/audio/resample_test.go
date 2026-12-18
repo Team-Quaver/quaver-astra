@@ -7,25 +7,55 @@ import (
 	"time"
 )
 
-// Mixing one looping stereo voice, a buffer of 10 ms at a time, at the
-// rates sounds come in.
+func mixAtRate(out []float32, rate int) {
+	mu.Lock()
+	defer mu.Unlock()
+	mixLocked(out, rate)
+}
+
+var fullRates = []struct{ src, out int }{
+	{44100, 48000}, {88200, 48000}, {96000, 48000}, {192000, 48000},
+	{48000, 44100}, {88200, 44100}, {96000, 44100}, {192000, 44100},
+}
+
+// Mix one looping stereo voice, a buffer of 10 ms at a time.
 func BenchmarkMix(b *testing.B) {
-	for _, rate := range []int{44100, 48000, 88200, 96000, 192000} {
-		b.Run(fmt.Sprint(rate), func(b *testing.B) {
-			mu.Lock()
-			testMode = true
-			voices = nil
-			volume = 1
-			mu.Unlock()
-			NewSound(rate, 2, sine(rate, 1, 440, 660)).NewPlayer().SetLoop(true).Play()
-			buf := make([]float32, sampleRate/100*channels)
-			// The first allocates the voice's ring, and its kernels.
-			mix(buf)
-			b.ReportAllocs()
-			for b.Loop() {
-				mix(buf)
-			}
+	b.Run("48000->48000", func(b *testing.B) {
+		benchmarkMix(b, 48000, 48000, false)
+	})
+	for _, r := range fullRates {
+		b.Run(fmt.Sprintf("%d->%d", r.src, r.out), func(b *testing.B) {
+			benchmarkMix(b, r.src, r.out, false)
 		})
+	}
+	b.Run("inter/48000->48000", func(b *testing.B) {
+		benchmarkMix(b, 48000, 48000, true)
+	})
+}
+
+func benchmarkMix(b *testing.B, src, rate int, inter bool) {
+	mu.Lock()
+	testMode = true
+	voices = nil
+	volume = 1
+	held, unheard = 0, 0
+	mu.Unlock()
+	p := NewSound(src, 2, sine(src, 1, 440, 660)).NewPlayer().SetLoop(true)
+	speeds := [...]float64{0.8, 1.25, 2, 3}
+	if inter {
+		p.SetSpeed(speeds[0])
+	}
+	p.Play()
+	buf := make([]float32, rate/100*channels)
+	mixAtRate(buf, rate) // Allocate the ring and build the table before timing.
+	b.ReportAllocs()
+	i := 0
+	for b.Loop() {
+		if inter {
+			i = (i + 1) % len(speeds)
+			p.SetSpeed(speeds[i])
+		}
+		mixAtRate(buf, rate)
 	}
 }
 
@@ -173,8 +203,7 @@ func TestDownsampleAcrossBuffers(t *testing.T) {
 	}
 }
 
-// Changing speed, a voice goes from the spline to the sinc and back, and
-// from one kernel to another, without a click.
+// Changing speed, a voice switches kernels without a click.
 func TestDownsampleSpeedChanges(t *testing.T) {
 	setup(t)
 	p := NewSound(sampleRate, 1, sine(sampleRate, 2, 1000)).NewPlayer()
@@ -208,5 +237,136 @@ func TestDownsampleAllocatesNothing(t *testing.T) {
 		}
 	}); n != 0 {
 		t.Errorf("%v allocations a buffer", n)
+	}
+}
+
+// hannDB measures a tone relative to the 0.5 peak of sine. Project at the
+// exact frequency, even between bins, and normalize by the Hann window's sum.
+func hannDB(out []float32, rate, ch, hz int) float64 {
+	n := len(out) / channels
+	var re, im, sum float64
+	for i := range n {
+		w := 0.5 - 0.5*math.Cos(2*math.Pi*float64(i)/float64(n))
+		s, c := math.Sincos(2 * math.Pi * float64(hz) * float64(i) / float64(rate))
+		x := w * float64(out[i*channels+ch])
+		re += x * c
+		im += x * s
+		sum += w
+	}
+	peak := 2 * math.Hypot(re, im) / sum
+	return 20 * math.Log10(peak/0.5)
+}
+
+// fullTones returns 100 ms clear of startup and the end of the sound.
+func fullTones(t *testing.T, src, rate int, hz ...float64) []float32 {
+	t.Helper()
+	setup(t)
+	p := NewSound(src, len(hz), sine(src, 0.25, hz...)).Play()
+	// The extra frame checks Position between source frames at fractional ratios.
+	n := rate/5 + 1
+	out := make([]float32, n*channels)
+	mixAtRate(out, rate)
+	if got, want := p.Position(), frames(int64(n), rate); (got - want).Abs() > time.Microsecond {
+		t.Errorf("%d->%d: Position = %v, want %v", src, rate, got, want)
+	}
+	return out[(n-rate/10)*channels:]
+}
+
+func TestFullPassband(t *testing.T) {
+	for _, r := range fullRates {
+		// Exercise both mono and stereo kernels.
+		mono := fullTones(t, r.src, r.out, 1000)
+		stereo := fullTones(t, r.src, r.out, 15000, 20000)
+		low := hannDB(mono, r.out, 0, 1000)
+		mid := hannDB(stereo, r.out, 0, 15000)
+		high := hannDB(stereo, r.out, 1, 20000)
+		t.Logf("%d->%d: 1/15/20 kHz: %+.6f, %+.6f, %+.6f dB", r.src, r.out, low, mid, high)
+		if !(math.Abs(low) <= 0.1 && math.Abs(mid) <= 0.1 && math.Abs(high) <= 0.1) {
+			t.Errorf("%d->%d: passband outside ±0.1 dB", r.src, r.out)
+		}
+	}
+}
+
+func TestFullStopband(t *testing.T) {
+	for _, src := range []int{48000, 88200, 96000} {
+		out := fullTones(t, src, 44100, 1000, 22100)
+		db := hannDB(out, 44100, 1, 22000)
+		t.Logf("%d->44100: 22100 Hz alias at 22000 Hz: %.3f dB", src, db)
+		if !(db <= -65) {
+			t.Errorf("%d->44100: 22100 Hz alias exceeds -65 dB", src)
+		}
+	}
+	for _, r := range fullRates {
+		tones := []int{24500, 25000, 30000, 33625, 40000, 60000, 90000}
+		if r.out == 44100 {
+			tones = append([]int{22400, 23000, 23755}, tones...)
+		}
+		if r.src < r.out {
+			tones = []int{16000, 18000, 20000}
+		}
+		for _, hz := range tones {
+			if hz >= r.src/2 {
+				break
+			}
+			out := fullTones(t, r.src, r.out, 1000, float64(hz))
+			control := hannDB(out, r.out, 0, 1000)
+			kind, freq := "alias", hz
+			if r.src < r.out {
+				// The first image at src-hz folds about the output Nyquist.
+				kind, freq = "image", r.src-hz
+				control = hannDB(out, r.out, 1, hz)
+			}
+			if !(math.Abs(control) <= 0.1) {
+				t.Errorf("%d->%d: %d Hz test control = %+.6f dB", r.src, r.out, hz, control)
+			}
+			freq %= r.out
+			freq = min(freq, r.out-freq)
+			db := hannDB(out, r.out, 1, freq)
+			t.Logf("%d->%d: %d Hz %s at %d Hz: %.3f dB", r.src, r.out, hz, kind, freq, db)
+			if !(db <= -115) {
+				t.Errorf("%d->%d: %d Hz %s exceeds -115 dB", r.src, r.out, hz, kind)
+			}
+		}
+	}
+}
+
+func TestFullAcrossBuffers(t *testing.T) {
+	for _, r := range fullRates {
+		sound := NewSound(r.src, 2, sine(r.src, 0.25, 997, 17003))
+		n := r.out / 5
+		whole := make([]float32, n*channels)
+		setup(t)
+		sound.Play()
+		mixAtRate(whole, r.out)
+
+		parts := make([]float32, len(whole))
+		setup(t)
+		sound.Play()
+		sizes := [...]int{1, 7, 64, 333, 2, 480, 129}
+		for i, k := 0, 0; i < n; k++ {
+			end := min(i+sizes[k%len(sizes)], n)
+			mixAtRate(parts[i*channels:end*channels], r.out)
+			i = end
+		}
+		for i, want := range whole {
+			if math.Float32bits(parts[i]) != math.Float32bits(want) {
+				t.Fatalf("%d->%d: frame %d channel %d = %v in parts, %v at once",
+					r.src, r.out, i/channels, i%channels, parts[i], want)
+			}
+		}
+	}
+}
+
+func TestFullAllocatesNothing(t *testing.T) {
+	for _, r := range []struct{ src, out int }{{44100, 48000}, {48000, 44100}, {96000, 44100}} {
+		setup(t)
+		NewSound(r.src, 2, sine(r.src, 0.5, 200, 300)).NewPlayer().SetLoop(true).Play()
+		buf := make([]float32, r.out/100*channels)
+		mixAtRate(buf, r.out)
+		n := testing.AllocsPerRun(100, func() { mixAtRate(buf, r.out) })
+		t.Logf("%d->%d: %v allocs/op", r.src, r.out, n)
+		if n != 0 {
+			t.Errorf("%d->%d: %v allocations a buffer", r.src, r.out, n)
+		}
 	}
 }

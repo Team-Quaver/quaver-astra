@@ -62,7 +62,9 @@ send input at explicit `ui.Point` coordinates, whatever is there.
   (a pen at a pressure, for `PointerEvent.Pointer` and `Pressure`),
   `tt.Drag(from, to)`, `tt.Scroll(p, dx, dy)` (precise touchpad scroll),
   `tt.Wheel(p, dx, dy, precise, mods)` (precise DIPs or mouse wheel lines
-  of 40 DIPs each), and `tt.Pinch(p, scale)`.
+  of 40 DIPs each), `tt.SendScroll(p, ev)` (a `ScrollEvent` as the
+  platform sends it, its `Phase` and `Momentum` too, to play a touchpad's
+  gesture from `ScrollBegan` to `ScrollEnded`), and `tt.Pinch(p, scale)`.
 - **Touch.** `tt.FingerDown(p)`, `tt.FingerMove(p)`, `tt.FingerUp(p)`,
   `tt.FingerCancel()` (panning, flinging and overscroll, as on phones),
   `tt.FingersMoving()` (whether a fling or bounce is still running),
@@ -106,9 +108,10 @@ send input at explicit `ui.Point` coordinates, whatever is there.
   is `s`, whole, which a test that "page /a" went while "page /a/b"
   shows needs), `tt.Find(s)`,
   `tt.Checked(s)`, `tt.Cursor()`, `tt.OpenedURLs()`, `tt.WebViewAt(p)`
-  (the [web view](web-view.md) taking the pointer at `p`, nil for none),
+  (the [web view](web-view.md) taking the pointer at `p`, nil for none;
+  a test shows a `*ui.TestWebView` where the app shows a window's),
   `tt.Access()` (the accessibility tree), `tt.Image()` (renders the last frame to an
-  `*image.RGBA` on the CPU), and `ui.Render(view, w, h, scale)` (renders
+  `*image.RGBA` on the CPU, over the `Page` of each `TestWebView` it shows), and `ui.Render(view, w, h, scale)` (renders
   a single frame without keeping a tester).
 - **Frames and time.** `tt.Frame()` drains posted callbacks (`c.Post`),
   moves the clock on by 16 ms, runs due timers (`c.After`), and lays out
@@ -304,6 +307,8 @@ take turns, rather than corrupt the graph they share.
 user's formats, and `tt.SetPreferences(p)` the desktop's settings, each
 as the system would, for the signals of `c.WindowActive()`,
 `c.WindowHidden()`, `c.Region()` and `c.Preferences()`.
+`tt.SetScale(s)` simulates a change of display scale and updates
+`c.Scale()` without changing the window's size in DIPs.
 `tt.SetZoom(z)` zooms the content as `c.SetZoom` does; the tester's
 coordinates stay the window's: `Find`, `ClickAt`, `MoveTo`, `Scroll`,
 `Access` and `TextInputState` are in its DIPs, `z` times the view's.

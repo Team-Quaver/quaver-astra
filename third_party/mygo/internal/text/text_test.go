@@ -355,6 +355,25 @@ func square(w int, v byte, calls *int) func() (int, int, []byte) {
 	}
 }
 
+// TestMaskDrawUsesSystem: a mask's draw may shape and rasterize text with
+// the system itself, as an SVG with <text> masked for an icon does, so
+// Mask runs it without holding the system's mutex.
+func TestMaskDrawUsesSystem(t *testing.T) {
+	s := newSystem()
+	s.BeginFrame()
+	g := s.Mask(1, func() (int, int, []byte) {
+		l := s.Shape(Params{Text: "Ag", Style: Style{Size: 14}})
+		for _, gl := range l.Lines[0].Glyphs {
+			s.GlyphBitmap(gl.Font, gl.ID, 1, 0, 0)
+		}
+		return 4, 4, make([]byte, 16)
+	})
+	s.EndFrame()
+	if !g.OK {
+		t.Fatalf("mask %+v", g)
+	}
+}
+
 func (s *System) maskPixel(g GlyphImage) byte {
 	return s.MaskAtlas.Pix[int(g.Y)*s.MaskAtlas.W+int(g.X)]
 }
@@ -1425,7 +1444,7 @@ func TestTruncateStart(t *testing.T) {
 	// The runes it hides, its first too, sit where the text resumes,
 	// after the ellipsis, as those an end cut hides sit before it.
 	at, _, _ := l.Caret(resume)
-	for i := 0; i < resume; i++ {
+	for i := range resume {
 		if x, _, _ := l.Caret(i); x != at {
 			t.Errorf("the caret before hidden rune %d is at %v, not %v", i, x, at)
 		}

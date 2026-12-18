@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -176,6 +177,73 @@ func TestOpenedURLs(t *testing.T) {
 	apptest.Reset()
 	if got := apptest.OpenedURLs(); len(got) != 0 {
 		t.Errorf("opened %q after Reset", got)
+	}
+}
+
+func TestRevealed(t *testing.T) {
+	apptest.Reset()
+	dir := t.TempDir()
+	apptest.FailReveals(os.ErrPermission)
+	t.Cleanup(func() { apptest.FailReveals(nil) })
+	if err := mygo.Shell.RevealItem(dir); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("RevealItem = %v, want permission denied", err)
+	}
+	// The old call still takes a path as given and ignores errors.
+	var show func(string) = mygo.Shell.ShowItemInFolder
+	show("missing")
+	want := []string{dir, "missing"}
+	got := apptest.Revealed()
+	if !slices.Equal(got, want) {
+		t.Fatalf("revealed %q, want %q", got, want)
+	}
+	got[0] = "changed"
+	if !slices.Equal(apptest.Revealed(), want) {
+		t.Error("changing the returned paths changed the record")
+	}
+	apptest.Reset()
+	if got := apptest.Revealed(); len(got) != 0 {
+		t.Errorf("revealed %q after Reset", got)
+	}
+}
+
+func TestLaunches(t *testing.T) {
+	apptest.Reset()
+	app := mygo.InstalledApp{Path: "editor"}
+	if err := mygo.Shell.LaunchApp(app); err != nil {
+		t.Fatal(err)
+	}
+	if err := mygo.Shell.LaunchAppWithOptions(app, mygo.LaunchOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	opts := mygo.LaunchOptions{Args: []string{"a b", ""}, Env: []string{"LANG=C"}, Dir: "docs"}
+	if err := mygo.Shell.LaunchAppWithOptions(app, opts); err != nil {
+		t.Fatal(err)
+	}
+	opts.Args[0], opts.Env[0] = "changed", "LANG=changed"
+	if err := mygo.Shell.LaunchAppWithOptions(app, mygo.LaunchOptions{Env: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mygo.Shell.LaunchExecutable("helper", mygo.LaunchOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	want := []apptest.Launch{
+		{Path: app.Path},
+		{Path: app.Path},
+		{Path: app.Path, NewProcess: true, Options: mygo.LaunchOptions{Args: []string{"a b", ""}, Env: []string{"LANG=C"}, Dir: "docs"}},
+		{Path: app.Path, NewProcess: true, Options: mygo.LaunchOptions{Env: []string{}}},
+		{Path: "helper", NewProcess: true},
+	}
+	got := apptest.Launches()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("launches = %#v, want %#v", got, want)
+	}
+	got[2].Options.Args[0], got[2].Options.Env[0] = "changed", "LANG=changed"
+	if !reflect.DeepEqual(apptest.Launches(), want) {
+		t.Error("Launches shared its slices with the caller")
+	}
+	apptest.Reset()
+	if got := apptest.Launches(); len(got) != 0 {
+		t.Errorf("launches after Reset = %+v", got)
 	}
 }
 

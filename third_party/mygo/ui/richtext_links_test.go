@@ -116,6 +116,32 @@ func TestRichTextLinksAccess(t *testing.T) {
 	}
 }
 
+// TestRichTextLinkRole: a link of a RichText told it is a button reads as
+// one, as an action among the words that a screen reader should call a
+// button; the others read as links, one given a role with states of its
+// own too, which a link's node does not tell.
+func TestRichTextLinkRole(t *testing.T) {
+	checks := 0
+	tt := NewTester(func() {
+		RichText(func() {
+			Text("Not verified. ")
+			Link("Check again", "").Role(RoleButton).Label("Check again: the claim").OnClick(func() { checks++ })
+			Text(" Read ")
+			Link("the guide", "https://example.com/guide")
+			Text(" ")
+			Link("Wrap", "").Role(RoleCheckBox).OnClick(func() {})
+		})
+	}, 400, 100)
+	tree := tt.Access()
+	again := accessNode(t, tree, platform.RoleButton, "Check again: the claim")
+	accessNode(t, tree, platform.RoleLink, "the guide")
+	accessNode(t, tree, platform.RoleLink, "Wrap")
+	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: again.ID, Action: platform.AccessPress})
+	if checks != 1 {
+		t.Fatalf("pressing the button ran its OnClick %d times", checks)
+	}
+}
+
 // A press beside the links of a text that selects nothing goes to what holds
 // it, and one on a link to the link: the text took every press in its box,
 // so a song's row that named its artist in a link couldn't be clicked beside

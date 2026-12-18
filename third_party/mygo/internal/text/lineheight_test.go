@@ -29,17 +29,36 @@ func TestExactLineHeight(t *testing.T) {
 		t.Errorf("exact line's baseline at %v, want %v from the style's font", l.Baseline, want)
 	}
 
-	// Smaller than the style's font's ascent and descent: as high as
-	// they are, as a line of LineHeight is.
+	// Smaller than the style's font's ascent and descent: still its own
+	// height, as CSS's line-height, the font's box centred on it (its ink
+	// reaches past the line by half the difference on each side).
 	small := Style{Size: 15, LineHeight: 1, ExactLineHeight: true}
-	if l := lay(small, nil); !near(l.Height, 16.19+3.76) {
+	l = lay(small, nil)
+	if !near(l.Height, 15) {
 		t.Errorf("an exact line 15 high in a font 19.95 high is %v high", l.Height)
+	}
+	if want := (15-16.19-3.76)/2 + 16.19; !near(l.Baseline, float32(want)) {
+		t.Errorf("tight exact line's baseline at %v, want %v", l.Baseline, want)
 	}
 
 	// An inline object still grows an exact line, by what it adds.
 	obj := []Span{{End: 1}, {End: 2, ObjectWidth: 8, ObjectHeight: 26.19}}
 	if l := lay(exact, obj); !near(l.Height, 30) {
 		t.Errorf("an exact line 20 high with an object 10 above the ascent is %v high, want 30", l.Height)
+	}
+
+	// On a tight exact line an object stands inside the line, growing it
+	// by what it reaches past the part of the font's box the line holds;
+	// one within that part leaves it 15 high.
+	for _, c := range []struct{ object, height float32 }{{26.19, 26.19 + 1.285}, {14, 14 + 1.285}, {10, 15}} {
+		obj := []Span{{End: 1}, {End: 2, ObjectWidth: 8, ObjectHeight: c.object}}
+		l := lay(small, obj)
+		if !near(l.Height, c.height) {
+			t.Errorf("a tight exact line with an object %v high is %v high, want %v", c.object, l.Height, c.height)
+		}
+		if top := l.Baseline - c.object; top < l.Y-1e-3 {
+			t.Errorf("an object %v high on a tight exact line starts at %v, above the line at %v", c.object, top, l.Y)
+		}
 	}
 
 	minimum := Style{Size: 15, LineHeight: 20.0 / 15}
