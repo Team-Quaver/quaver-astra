@@ -137,6 +137,62 @@ func TestApplySystemPackageRejectsUnknownAsset(t *testing.T) {
 	}
 }
 
+// TestDetectAppImage 守住「在别的 AppImage 里启动便携二进制」的回归：
+// APPIMAGE/APPDIR 会被子进程继承，旧逻辑只看 APPIMAGE 非空，于是 12.60
+// 便携版更新时把 OpenCode 的 AppImage 覆盖成 Quaver Astra，重启仍是 12.60
+// 并反复提示更新。只有 exe 位于 APPDIR 挂载目录内时才能认作 AppImage。
+func TestDetectAppImage(t *testing.T) {
+	root := t.TempDir()
+	appDir := filepath.Join(root, "mount")
+	if err := os.MkdirAll(filepath.Join(appDir, "usr", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inside := filepath.Join(appDir, "usr", "bin", "quaver-astra")
+	if err := os.WriteFile(inside, []byte("appimage payload"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	img := filepath.Join(root, "Quaver-Astra.AppImage")
+	if err := os.WriteFile(img, []byte("runtime"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "portable", "quaver-astra")
+	if err := os.MkdirAll(filepath.Dir(outside), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outside, []byte("portable binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := func(img, dir string) func(string) string {
+		return func(key string) string {
+			switch key {
+			case "APPIMAGE":
+				return img
+			case "APPDIR":
+				return dir
+			default:
+				return ""
+			}
+		}
+	}
+
+	if form, exe := detect("linux", inside, env(img, appDir)); form != FormAppImage || exe != img {
+		t.Fatalf("real AppImage detect = %v,%q want %v,%q", form, exe, FormAppImage, img)
+	}
+	// 继承自另一个 AppImage 的环境：exe 在挂载目录外，必须仍是便携二进制。
+	if form, exe := detect("linux", outside, env(img, appDir)); form != FormBinary || exe != outside {
+		t.Fatalf("inherited APPIMAGE detect = %v,%q want %v,%q", form, exe, FormBinary, outside)
+	}
+	if form, exe := detect("linux", outside, env(img, "")); form != FormBinary || exe != outside {
+		t.Fatalf("missing APPDIR detect = %v,%q want %v,%q", form, exe, FormBinary, outside)
+	}
+	if form, exe := detect("linux", inside, env(filepath.Join(root, "missing.AppImage"), appDir)); form != FormBinary || exe != inside {
+		t.Fatalf("missing image detect = %v,%q want %v,%q", form, exe, FormBinary, inside)
+	}
+	if got := appImageOf("relative.AppImage", appDir, inside); got != "" {
+		t.Fatalf("relative APPIMAGE accepted: %q", got)
+	}
+}
+
 func TestZipSlipRejected(t *testing.T) {
 	dest := t.TempDir()
 	if _, err := zipSafeJoin(dest, "../evil"); err == nil {

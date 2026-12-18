@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -128,29 +129,32 @@ func (a *App) updaterCheck(ctx context.Context) (*updater.Release, error) {
 	}, nil
 }
 
+// downloadTarget 为更新产物准备一个不可预测的临时落点。用随机 0700 目录而
+// 不是固定文件名，避免共享 /tmp 里被预置符号链接；同时保留原始产物文件名，
+// 因为 dnf/apt/zypper/pacman 依赖 .rpm/.deb/.pkg.tar.* 后缀识别本地包。
+func downloadTarget(assetName string) (string, func(), error) {
+	dir, err := os.MkdirTemp("", "quaver-astra-update-*")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	base := filepath.Base(strings.TrimSpace(assetName))
+	if base == "" || base == "." || base == ".." || strings.ContainsAny(base, `/\`) {
+		base = "update.bin"
+	}
+	return filepath.Join(dir, base), cleanup, nil
+}
+
 // installUpdate 下载当前平台的发行产物并交给原有安装器原地替换。
 func (a *App) installUpdate(ctx context.Context, rel *update.Release, asset update.Asset, progress func(downloaded, total int64)) error {
 	if a.Upd == nil {
 		return errors.New("更新客户端未初始化")
 	}
-	// 用 CreateTemp 拿不可预测的 0600 路径：旧的固定
-	// "quaver-astra-update-<asset>" 落在全局可写 /tmp，别的本地用户可以
-	// 预置 ".part" 符号链接截断/替换下载产物，随后又交给提权安装器。
-	f, err := os.CreateTemp("", "quaver-astra-update-*")
+	dst, cleanup, err := downloadTarget(asset.Name)
 	if err != nil {
 		return err
 	}
-	dst := f.Name()
-	if cerr := f.Close(); cerr != nil {
-		_ = os.Remove(dst)
-		return cerr
-	}
-	// os.Rename 在 Windows 上不覆盖已存在文件；删掉占位文件，让 Download
-	// 自己在同目录用随机 .part 再原子改名到该路径。
-	if err := os.Remove(dst); err != nil {
-		return err
-	}
-	defer os.Remove(dst)
+	defer cleanup()
 	if err := a.Upd.Download(ctx, asset, dst, progress); err != nil {
 		return err
 	}
@@ -268,10 +272,6 @@ func (a *App) settingsUpdate(t *ui.Theme) {
 
 	ui.Text(a.updateStatusText()).Style(style.FontSize(fz(12)), style.TextColor(a.updateStatusColor(t)), style.MaxLines(3))
 
-	if st.available != "" {
-		ui.Text("更新窗口会显示 Release Notes；Markdown 与图片会按原格式渲染。").
-			Style(style.FontSize(fz(11.5)), style.TextColor(t.TextMuted), style.MaxLines(2))
-	}
 	if st.form == update.FormSystemPackage && st.pkg != update.PackageNone {
 		ui.Text("系统包更新会通过 pkexec 提权，使用 "+st.pkg.ManagerHint()+" 安装下载的更新包。").
 			Style(style.FontSize(fz(11.5)), style.TextColor(t.TextMuted), style.MaxLines(2))

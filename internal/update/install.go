@@ -76,9 +76,16 @@ func Detect(goos string) (InstallForm, string) {
 	if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
 		exe = resolved
 	}
+	return detect(goos, exe, os.Getenv)
+}
+
+func detect(goos, exe string, getenv func(string) string) (InstallForm, string) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
 	switch goos {
 	case "linux":
-		if img := strings.TrimSpace(os.Getenv("APPIMAGE")); img != "" {
+		if img := appImageOf(getenv("APPIMAGE"), getenv("APPDIR"), exe); img != "" {
 			return FormAppImage, img
 		}
 		if underSystemPrefix(exe) {
@@ -95,6 +102,33 @@ func Detect(goos string) (InstallForm, string) {
 	default:
 		return FormUnknown, exe
 	}
+}
+
+// appImageOf 只在当前程序确实运行于该 AppImage 挂载目录内时返回它。
+// AppImage 运行时会把 APPIMAGE/APPDIR 导出给所有子进程并继续继承：从
+// 别的 AppImage（终端、编辑器等）启动的便携二进制若只看 APPIMAGE 非空，
+// 会被误判成那个 AppImage，更新时覆盖掉别的程序而不是自己。
+func appImageOf(img, appDir, exe string) string {
+	img = strings.TrimSpace(img)
+	appDir = strings.TrimSpace(appDir)
+	if img == "" || appDir == "" || !filepath.IsAbs(img) || !filepath.IsAbs(appDir) {
+		return ""
+	}
+	if st, err := os.Stat(img); err != nil || !st.Mode().IsRegular() {
+		return ""
+	}
+	dir, err := filepath.EvalSymlinks(appDir)
+	if err != nil {
+		return ""
+	}
+	if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
+		exe = resolved
+	}
+	rel, err := filepath.Rel(dir, exe)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	return img
 }
 
 func underSystemPrefix(exe string) bool {

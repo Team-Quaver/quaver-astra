@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -110,6 +112,49 @@ func TestSettingsAboutShowsVersion(t *testing.T) {
 	tester.Frame()
 	if !tester.HasText("Quaver Astra（1.2.3）") && !tester.HasText("（1.2.3）") {
 		t.Fatalf("about should show version next to title; texts=%v", tester.Texts())
+	}
+}
+
+// TestDownloadTargetPreservesPackageName 守住系统包更新回归：曾用
+// CreateTemp("", "quaver-astra-update-*") 生成无后缀的 /tmp/quaver-astra-update-123，
+// dnf/apt 等按扩展名识别本地包，直接报 "No match for argument" 导致安装失败。
+func TestDownloadTargetPreservesPackageName(t *testing.T) {
+	names := []string{
+		"Quaver-Astra-12.85-linux-x86_64.rpm",
+		"Quaver-Astra-12.85-linux-amd64.deb",
+		"Quaver-Astra-12.85-linux-x86_64.pkg.tar.zst",
+	}
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		dst, cleanup, err := downloadTarget(name)
+		if err != nil {
+			t.Fatalf("downloadTarget(%q): %v", name, err)
+		}
+		if filepath.Base(dst) != name {
+			t.Fatalf("target basename = %q, want %q", filepath.Base(dst), name)
+		}
+		if seen[dst] {
+			t.Fatalf("target path reused: %q", dst)
+		}
+		seen[dst] = true
+		if info, err := os.Stat(filepath.Dir(dst)); err != nil {
+			t.Fatalf("stat temp dir: %v", err)
+		} else if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
+			t.Fatalf("temp dir mode = %v, want 0700", info.Mode().Perm())
+		}
+		cleanup()
+		if _, err := os.Stat(filepath.Dir(dst)); !os.IsNotExist(err) {
+			t.Fatalf("temp dir not removed after cleanup: %v", err)
+		}
+	}
+	// 恶意/异常产物名不能逃出临时目录。
+	dst, cleanup, err := downloadTarget("../evil")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if filepath.Base(dst) != "evil" {
+		t.Fatalf("sanitized basename = %q", filepath.Base(dst))
 	}
 }
 
